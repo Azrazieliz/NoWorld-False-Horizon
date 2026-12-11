@@ -524,7 +524,8 @@ bool FOGFoundationCharacterRuntime::SetProficiency(const FOGFoundationCharacterC
     return FOGInventoryEquipmentService(Store).SetProficiency(State, Error);
 }
 bool FOGFoundationCharacterRuntime::ChangeDurability(const FOGFoundationCharacterContext& C,
-    const FOGEntityId& ItemId, int32 Amount, bool Restore, const FOGEntityId& Event, int64 Tick, FString& Error)
+    const FOGEntityId& ItemId, int32 Amount, bool Restore, const FOGEntityId& Event, int64 Tick, FString& Error,
+    const FOGCanonicalReadStamp* CombatAuthority)
 {
     FOGFoundationCharacterContext R;
     if (!Resolve(C, R, Tick, Error)) return false;
@@ -557,9 +558,15 @@ bool FOGFoundationCharacterRuntime::ChangeDurability(const FOGFoundationCharacte
     History->SetStringField(FOGPhysicalItemStack::MutationTickField,LexToString(Tick));
     Item.DurabilityStateJson = WriteObject(Durability);
     Item.HistoryStateJson = WriteObject(History);
+    if (CombatAuthority)
+    {
+        FOGCanonicalReadStamp Current;
+        if (!Store.TryGetActiveTransactionReadStamp(Current) || Current!=*CombatAuthority)
+        { Error=TEXT("The native durability consequence lost its exact owning transaction observation."); return false; }
+    }
     if (!Store.BeginTransaction(Error)) return false;
     FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Transition;
-    if (!Vitality.CaptureEquipmentStatTransition(ItemId,nullptr,Transition,Error,Tick))
+    if (!CombatAuthority && !Vitality.CaptureEquipmentStatTransition(ItemId,nullptr,Transition,Error,Tick))
         return Finish(Store,false,Error);
     if (!Store.UpsertItemInstance(Item,Tick,Error) ||
         (bBrokenAfter && !Store.DeleteEquipmentBindingsForItem(ItemId,Error)))
@@ -573,12 +580,33 @@ bool FOGFoundationCharacterRuntime::ChangeDurability(const FOGFoundationCharacte
     Payload->SetBoolField(TEXT("broken_after"),bBrokenAfter);
     FOGWorldEvent Receipt;
     Receipt.EventId=FOGEntityId::NewId(); Receipt.EventType=TEXT("equipment.durability_changed");
-    Receipt.WorldTick=Tick; Receipt.PrimaryEntity=Transition.Origin?Transition.Entity:ItemId;
+    Receipt.WorldTick=Tick; Receipt.PrimaryEntity=CombatAuthority?R.EntityId:(Transition.Origin?Transition.Entity:ItemId);
     Receipt.RelatedEntities.AddUnique(ItemId); Receipt.RelatedEntities.AddUnique(R.EntityId);
     Receipt.PayloadJson=WriteObject(Payload);
     return Finish(Store,Transition.Origin?
         Vitality.AppendOwnedStatTransitionReceipt(Transition,nullptr,Receipt,Error):
         Store.AppendWorldEvent(Receipt,Error),Error);
+}
+bool FOGFoundationCharacterRuntime::ChangeDurabilityInOwnedCombat(const FOGFoundationCharacterContext& C,
+    const FOGEntityId& ItemId,int32 Amount,bool Restore,const FOGEntityId& Event,int64 Tick,
+    const FOGCanonicalReadStamp& Authority,FString& Error)
+{
+    FOGCanonicalReadStamp Current; FOGCanonicalTransactionFrame Frame;
+    if (!IsInGameThread() || Authority.TransactionEpoch==0 || Authority.TransactionDepth<=0 ||
+        !Store.IsWriteTransactionActive() || !Store.TryGetActiveTransactionReadStamp(Current) || Current!=Authority ||
+        !Store.TryGetActiveTransactionFrame(Frame) || Frame.Depth!=Authority.TransactionDepth)
+    { Error=TEXT("Native equipment durability requires the exact Core-owned action transaction."); return false; }
+    bool Found=false; FOGEquipmentBindingRecord Binding;
+    if (!Store.TryReadEquipmentBindingByItem(ItemId,Found,Binding,Error)) return false;
+    if (!Found || Binding.ItemId!=ItemId || Binding.WearerEntityId!=C.EntityId)
+    { Error=TEXT("Native equipment durability must affect this actual participant's bound item."); return false; }
+    // The accepted native operation reprojects its own candidate and the outer
+    // action commits vitality once. This child only writes condition/history.
+    const bool Changed=ChangeDurability(C,ItemId,Amount,Restore,Event,Tick,Error,&Authority);
+    FOGCanonicalTransactionFrame After;
+    if (!Store.TryGetActiveTransactionFrame(After) || After!=Frame)
+    { Error=TEXT("Native equipment durability must preserve its owning action transaction."); return false; }
+    return Changed;
 }
 bool FOGFoundationCharacterRuntime::DamageEquipment(const FOGFoundationCharacterContext& C,
     const FOGEntityId& Item, int32 Amount, const FOGEntityId& Event, int64 Tick, FString& Error)

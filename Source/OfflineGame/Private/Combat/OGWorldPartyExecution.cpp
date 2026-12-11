@@ -7,6 +7,7 @@
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Interaction/OGInteractionParticipantComponent.h"
+#include "Interaction/OGSystemicInteractionRuntime.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "World/OGStartingRegionPresentation.h"
@@ -116,10 +117,21 @@ void UOGWorldPartyExecutionSubsystem::Restore(const FOGEntityId& Id,APawn* Pawn)
     Parked.Remove(Id);
 }
 
+bool UOGWorldPartyExecutionSubsystem::OwnsParkedBody(const AActor* Body,const FOGEntityId& Unit) const
+{
+    const auto* Saved=Parked.Find(Unit);
+    return IsValid(Body) && Saved && Saved->Body.Get()==Body;
+}
+
 bool UOGWorldPartyExecutionSubsystem::ApplyPhysicalParty(const FOGTurnBattleState& State,FString& Error)
 {
     if (bProjecting) return true;
     TGuardValue<bool> Guard(bProjecting,true);
+    if (Core.IsValid() && Core->IsNativeCombatHandoffPending())
+    { Error=TEXT("Native party takeover waits for the committed interaction handoff."); return false; }
+    if (Core.IsValid() && Core->GetWorldStore() && State.Status==EOGTurnBattleStatus::Running &&
+        !FOGSystemicInteractionRuntime::HandoffActiveSessionsForCombat(*Core->GetWorldStore(),State,
+            Core->GetLastNativeBattleReceipt(),Core->GetCanonicalWorldTick(),Error)) return false;
     if (State.ExecutionMode!=EOGCombatExecutionMode::World)
     {
         // The committed Turn formation now owns field/reserve presentation.
@@ -265,6 +277,18 @@ bool UOGWorldPartyExecutionSubsystem::OwnsPendingAssist(const AActor* Body,const
 bool UOGWorldPartyExecutionSubsystem::TriggerAssist(UOGWorldPartyRuntimeComponent& Party,int32 Slot,FString& Error)
 {
     if (!EnsureConfigured(Party,Error) || PendingAssistBody.IsValid()) return false;
+    const auto* PreviousBattle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!PreviousBattle || !Party.GetSlots().IsValidIndex(Slot)) return false;
+    const auto OriginalBattle=PreviousBattle->GetState().BattleId;
+    const auto OriginalSource=Party.GetSlots()[Slot].Unit.UnitEntityId;
+    // Resolve the reserve's actual earned assist before moving its body or
+    // installing the short-lived pending-assist ownership proof.
+    if (!Core->SynchronizeOwnedEarnedKits(Error)) return false;
+    const auto* CurrentBattle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!CurrentBattle || CurrentBattle->GetState().BattleId!=OriginalBattle ||
+        !Party.GetSlots().IsValidIndex(Slot) || Party.GetSlots()[Slot].Unit.UnitEntityId!=OriginalSource ||
+        PendingAssistBody.IsValid())
+    { Error=TEXT("The World party decision changed while its earned assist was synchronized."); return false; }
     FOGResolvedCombatAction Action; APawn* Body=nullptr;
     if (!BuildAssist(Party,Slot,Action,Body,Error)) return false;
     auto* Runner=Body->FindComponentByClass<UOGWorldAbilityExecutionComponent>();

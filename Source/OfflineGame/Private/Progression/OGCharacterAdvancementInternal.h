@@ -11,6 +11,23 @@
 namespace OGAdvancement
 {
 using namespace OGSovereigntyJson;
+inline bool IsSkillOnlyAdvancement(const UOGCharacterAdvancementDefinition& Rule)
+{
+    return Rule.Effects.IsEmpty() && !Rule.Operations.IsEmpty() &&
+        !Rule.Operations.ContainsByPredicate([](const auto& Op)
+        {return Op.Kind!=EOGCharacterAdvancementOperation::Skill && Op.Kind!=EOGCharacterAdvancementOperation::SkillInvention;});
+}
+inline bool ReadAdvancementBoundary(IOGWorldStore& Store,const UOGCharacterAdvancementDefinition& Rule,
+    const FOGEntityId& Subject,int64 Tick,const FOGCharacterKitMutationBoundary& Boundary,
+    FOGCharacterKitBoundaryReadiness& Out,FString& Error)
+{
+    Out={};
+    if (IsSkillOnlyAdvancement(Rule) && Boundary) return Boundary(Subject,Tick,Out,Error);
+    if (!FOGCombatVitalityService(Store).IsOutsideCommittedEncounter(Subject,Out.bAvailable,Error)) return false;
+    if (!Out.bAvailable)
+        Out.Reason=TEXT("This participant belongs to an unsettled canonical encounter; finish or recover it before an independent permanent mutation.");
+    return true;
+}
 inline bool Mentions(const FOGWorldEvent& Event,const FOGEntityId& Id)
 { return Id.IsValid() && (Event.PrimaryEntity==Id || Event.RelatedEntities.Contains(Id)); }
 inline bool ReadSource(IOGWorldStore& Store,const FOGCharacterAdvancementRequest& Request,int64 Tick,

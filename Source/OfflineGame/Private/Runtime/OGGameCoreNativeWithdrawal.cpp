@@ -9,6 +9,7 @@
 
 bool UOGGameCoreSubsystem::RequestNativeWorldWithdrawal(UOGNativeTurnAgentComponent& Agent,FName PolicyRule,FString& Error)
 {
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!AdvanceOwnedWorldCombatTime(Error)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime ||
         bNativeRecoveryAwaitingWorld || !WorldStore || !OwnedLuminousTurnBattle || Agent.Core.Get()!=this ||
@@ -45,6 +46,7 @@ bool UOGGameCoreSubsystem::RequestNativeWorldWithdrawal(UOGNativeTurnAgentCompon
 }
 bool UOGGameCoreSubsystem::CancelNativeWorldWithdrawal(UOGNativeTurnAgentComponent& Agent,FString& Error)
 {
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime ||
         bNativeRecoveryAwaitingWorld || !WorldStore || !OwnedLuminousTurnBattle || Agent.Core.Get()!=this || !Agent.Body.IsValid())
     { Error=TEXT("Native withdrawal cancellation requires its current canonical agent."); return false; }

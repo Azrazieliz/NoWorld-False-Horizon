@@ -1051,6 +1051,7 @@ bool FOGSQLiteWorldStore::TryGetActiveTransactionFrame(FOGCanonicalTransactionFr
 void FOGSQLiteWorldStore::Close()
 {
     ++DatabaseReadEpoch;
+    bRollbackOnlyRoot=false;
     PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
     if (Database == nullptr)
     {
@@ -1452,6 +1453,8 @@ bool FOGSQLiteWorldStore::OwnsOpenedWorldFile(FString& OutError) const
 
 bool FOGSQLiteWorldStore::BeginTransaction(FString& OutError)
 {
+    if (bRollbackOnlyRoot && !bTransactionActive)
+    { OutError=TEXT("A rollback-only root must end before another transaction can begin."); return false; }
     if (!Database || bTransactionActive != (sqlite3_get_autocommit(Database) == 0))
     {
         OutError = TEXT("Cannot begin a world transaction with missing or inconsistent SQLite ownership.");
@@ -1502,6 +1505,8 @@ bool FOGSQLiteWorldStore::CommitTransaction(FString& OutError)
         TransactionFrameIds.Pop();
         return true;
     }
+    if (bRollbackOnlyRoot)
+    { OutError=TEXT("The rollback-only native preview cannot commit or publish its outer transaction."); return false; }
     if (!OwnsOpenedWorldFile(OutError)) return false;
     if (!ExecuteSql(TEXT("COMMIT;"), OutError)) return false;
     bTransactionActive = false;
@@ -1513,6 +1518,14 @@ bool FOGSQLiteWorldStore::CommitTransaction(FString& OutError)
 
 bool FOGSQLiteWorldStore::RollbackTransaction(FString& OutError)
 {
+    if (bRollbackOnlyRoot && (!Database || !bTransactionActive || sqlite3_get_autocommit(Database) || TransactionDepth<=1))
+    {
+        // Only the preview owner can end its outer scope. Closing it here
+        // would expose later legacy writes to SQLite autocommit before the
+        // owner could detect that a handler lost its transaction frame.
+        OutError=TEXT("Only the rollback-only preview owner may discard its outer World transaction.");
+        return false;
+    }
     // SQLITE_FULL, I/O errors or ON CONFLICT ROLLBACK can unwind every
     // SQLite scope at once. Never leave the logical frames/receipts behind.
     if (!bTransactionActive || (Database && sqlite3_get_autocommit(Database)))
@@ -1547,6 +1560,36 @@ bool FOGSQLiteWorldStore::RollbackTransaction(FString& OutError)
     if (!ExecuteSql(TEXT("ROLLBACK;"), OutError)) return false;
     bTransactionActive = false;
     TransactionDepth = 0; PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
+    return true;
+}
+
+bool FOGSQLiteWorldStore::BeginRollbackOnlyTransaction(FString& OutError)
+{
+    OutError.Reset();
+    if (bRollbackOnlyRoot || !Database || bTransactionActive || !sqlite3_get_autocommit(Database))
+    { OutError=TEXT("A rollback-only preview must own a fresh outer World transaction."); return false; }
+    if (!BeginTransaction(OutError)) return false;
+    bRollbackOnlyRoot=true;
+    return true;
+}
+
+bool FOGSQLiteWorldStore::EndRollbackOnlyTransaction(FString& OutError)
+{
+    OutError.Reset();
+    if (!bRollbackOnlyRoot)
+    { OutError=TEXT("No rollback-only World transaction is owned by this preview."); return false; }
+    // Roll back the SQLite root directly. A failed handler may leave nested
+    // savepoints or abort SQLite itself; neither permits a release/commit.
+    if (Database && !sqlite3_get_autocommit(Database) && !ExecuteSql(TEXT("ROLLBACK;"),OutError))
+    {
+        // Keep the outer commit prohibition if storage cannot roll back.
+        // The caller fails closed; Close also discards this uncommitted scope.
+        return false;
+    }
+    ++TransactionReadEpoch;
+    bTransactionActive=false; TransactionDepth=0;
+    PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
+    bRollbackOnlyRoot=false;
     return true;
 }
 

@@ -30,6 +30,8 @@ struct FOGResolvedEncounterParticipant;
 struct FOGTrustedOptionalPackageInstall;
 struct FOGPlayerProfileSettings;
 struct FOGRulerTurnCommandView;
+struct FOGPreparedEarnedKitBoundary;
+class FOGNativeBattlefieldTransaction;
 
 DECLARE_MULTICAST_DELEGATE(FOGCanonicalRuntimeReleasing);
 // Presentation-only signal AFTER an authentic, successful native turn action.
@@ -220,7 +222,12 @@ public:
     bool CancelNativeWorldWithdrawal(UOGNativeTurnAgentComponent& Agent,FString& Error);
     const FOGNativeBattleOutcome& GetLastNativeBattleOutcome() const { return LastNativeBattleOutcome; }
     FOGEntityId GetLastNativeBattleReceipt() const { return LastNativeBattleReceipt; }
-    bool IsNativeOpeningPresentationCurrent() const { return LastNativeOpeningReceipt.IsValid() && LastNativeOpeningReceipt==LastNativeBattleReceipt; }
+    /** Commit actually earned canonical grants at a settled native boundary
+     * before a player or policy freezes the next physical action. */
+    bool SynchronizeOwnedEarnedKits(FString& Error);
+    bool IsNativeCombatHandoffPending() const { return PendingNativeCombatPublication.IsSet(); }
+    UPROPERTY(BlueprintReadOnly,Category="OfflineGame|Combat") FString NativeCombatHandoffStatus;
+    bool IsNativeOpeningPresentationCurrent() const { return !IsNativeCombatHandoffPending() && LastNativeOpeningReceipt.IsValid() && LastNativeOpeningReceipt==LastNativeBattleReceipt; }
     FOGEntityId GetOwnedBattleRulerId() const { return OwnedLuminousTurnBattle ? ActiveCombatRulerId : FOGEntityId(); }
     // Player command preference for the current encounter, not a second battle state.
     bool IsPlayerTurnAutoEnabled() const;
@@ -298,6 +305,9 @@ public:
 
 private:
     friend class UOGWorldAbilityExecutionComponent;
+    bool PreviewOwnedWorldAbilityReplacement(const UOGWorldAbilityExecutionComponent& Runner,
+        const FOGResolvedCombatAction& Replacement,FString& Error);
+    bool DeferCommittedWorldStart(UOGWorldAbilityExecutionComponent& Runner,const FOGEntityId& Cast,FString& Error);
     bool BeginOwnedWorldAbility(const UOGWorldAbilityExecutionComponent& Runner,
         const FOGResolvedCombatAction& Root,FString& Error);
     bool ApplyOwnedWorldAbilityStep(const UOGWorldAbilityExecutionComponent& Runner,const FOGEntityId& CastId,
@@ -339,11 +349,33 @@ private:
     FString ActiveNativeRankRecovery;
     bool PersistNativeEncounter(const FOGTurnBattle& Candidate,const FOGEntityId& Ruler,
         const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error,
-        const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OpeningConsumers=nullptr);
+        const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* PreparedConsumers=nullptr);
     bool bSubmittingNativeAction=false;
     // True only while resolving a detached candidate in this Core's own
     // enclosing canonical action transaction; never an actor/UI permission.
     bool bEvaluatingCanonicalCombatTransaction=false;
+    struct FPendingNativeCombatPublication
+    {
+        IOGWorldStore* Store=nullptr;
+        FOGEntityId FrontierReceipt;
+        FOGEntityId Ruler;
+        FOGTurnBattleState State;
+        FOGWorldEvent Event;
+        TArray<FOGResolvedCombatAction> Actions;
+        TSharedPtr<FOGNativeBattlefieldTransaction> Fields;
+        TWeakObjectPtr<UOGWorldAbilityExecutionComponent> DeferredRunner;
+        FOGEntityId DeferredCast;
+        bool bRecoveryRefreshRequired=false;
+        bool bReleaseCompletedDefinitions=true;
+    };
+    TOptional<FPendingNativeCombatPublication> PendingNativeCombatPublication;
+    bool RequireNativeCombatHandoffReady(FString& Error) const;
+    void QueueNativeCombatPublication(const FOGWorldEvent& Event,TArray<FOGResolvedCombatAction> Actions,
+        FOGNativeBattlefieldTransaction* Fields=nullptr,bool ReleaseCompletedDefinitions=true);
+    bool CompletePendingNativeCombatHandoff(FString& Error);
+    bool RefreshNativeCombatHandoffCheckpoint(FString& Error);
+    bool SettleRetainedNativeCombatHandoff(bool& RequiresCheckpoint,FString& Error);
+    bool bInteractionHandoffSettledForCheckpoint=false;
     TSet<FOGEntityId> CommittedNativeActionIds;
     void SetCommittedNativeCombatProvenance(const FOGWorldEvent& Event,const FOGTurnBattleState& Accepted,
         const FOGResolvedCombatAction* Action);
@@ -376,12 +408,36 @@ private:
     // Owned solely by canonical GameCore; torn down before replacing Store.
     TUniquePtr<FOGTurnBattle> OwnedLuminousTurnBattle;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ActiveEncounterDefinitionConsumers;
+    struct FEarnedKitAttempt
+    {
+        const IOGWorldStore* Store=nullptr;
+        FOGCanonicalReadStamp Stamp;
+        FOGEntityId Battle;
+        FOGEntityId Receipt;
+        int64 DefinitionRevision=-1;
+        int64 WorldTick=-1;
+        TSet<FOGEntityId> BoundaryDeferredOwners;
+    };
+    TOptional<FEarnedKitAttempt> LastEarnedKitAttempt;
+    bool PrepareOwnedEarnedKits(FOGTurnBattle& Candidate,FOGPreparedEarnedKitBoundary& Prepared,
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>& NewConsumers,FString& Error);
+    bool IsOwnedKitBoundarySettled(const FOGEntityId& Owner,FString& Reason) const;
+    bool ShouldPrepareOwnedEarnedKits(bool& Should,FString& Error) const;
+    void RememberOwnedEarnedKitAttempt(const FOGPreparedEarnedKitBoundary& Prepared);
+    bool AttachEarnedKitAdmissionEvidence(const FOGPreparedEarnedKitBoundary& Prepared,
+        FOGWorldEvent& Event,FString& Error) const;
     FOGCombatSourceCapabilityResolver MakeCanonicalCombatCapabilityResolver();
     FOGCombatSkillAuthorityResolver MakeCanonicalCombatSkillResolver();
+    FOGCharacterKitMutationBoundary MakeCharacterKitMutationBoundary();
     FOGCombatCanonicalConditionResolver MakeCanonicalCombatConditionResolver();
     FOGCombatCanonicalOperationExecutor MakeCanonicalCombatOperationExecutor();
     FOGCombatFieldWitnessResolver MakeCanonicalCombatFieldWitnessResolver();
+    friend class UOGNativeBattlefieldSubsystem;
+    bool bObservingNativeFields=false;
     bool SettleNativeCombatFieldObservations(FOGTurnBattle& Candidate,FString& Error);
+    bool ObserveOwnedNativeFields(FString& Error);
+    bool IsNativeBoundaryReceiptSuccessor(const FOGEntityId& Ruler,const FOGEntityId& Battle,const FOGEntityId& Sponsor,
+        const FOGEntityId& Frontier,FString& Error) const;
     FOGCombatSpatialConditionResolver MakeCanonicalCombatSpatialResolver();
     bool AttachCanonicalCombatEvidence(const FOGTurnBattle& Candidate,int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const;
     bool ValidateCanonicalEncounterParticipants(const FOGTurnBattleState& State,

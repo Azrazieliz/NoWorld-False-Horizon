@@ -113,6 +113,7 @@ private:
         bool bUpdateRateOptimization = false;
         bool bHadClip = false;
         bool bOwnsClip = false;
+        TWeakObjectPtr<UAnimSequence> OwnedSequence;
         FOGDiagnosticAnimationClip PreviousClip;
         TStrongObjectPtr<UAnimSequence> PreviousSequence;
     };

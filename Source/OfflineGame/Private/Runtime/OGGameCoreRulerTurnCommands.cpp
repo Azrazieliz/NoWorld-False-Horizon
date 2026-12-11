@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGEarnedKitBoundaryPreparation.h"
 #include "Combat/OGNativeBattlefieldSubsystem.h"
 
 #include "Combat/OGRulerTurnCommand.h"
@@ -251,6 +252,20 @@ bool UOGGameCoreSubsystem::SubmitRulerTurnCommand(const FOGEntityId& Participant
         Error = TEXT("Wait for the current battle action to settle.");
         return false;
     }
+    const auto OriginalBattle=Battle->GetState().BattleId;
+    if (!SynchronizeOwnedEarnedKits(Error)) return false;
+    Battle=GetOwnedLuminousTurnBattle();
+    Command=FindCommand(Id);
+    if (!IsCoreReady() || bReleasingCanonicalRuntime || bSubmittingNativeAction ||
+        !Battle || Battle->GetState().BattleId!=OriginalBattle ||
+        Battle->GetState().Status!=EOGTurnBattleStatus::Running ||
+        Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn ||
+        !Command || Command->Effect!=EOGRulerTurnCommandEffect::FieldAttack ||
+        HasStagedTurnMotion(Battle->GetState()) || !Battle->GetPendingTriggeredActions().IsEmpty())
+    {
+        Error=TEXT("The Ruler decision changed while its earned skills were synchronized.");
+        return false;
+    }
     TArray<FOGRulerTurnCommandView> Views;
     if (!ReadRulerTurnCommands(Participant, Focus, Views, Error)) return false;
     const auto* Offer = Views.FindByPredicate([&](const auto& View) { return View.Id == Id; });
@@ -299,6 +314,7 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
     const FOGContentId& Id, const UOGTurnContactActionComponent* Contact, const FOGResolvedCombatAction* Proof, FString& Error)
 {
     Error.Reset();
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     const auto* Battle = GetOwnedLuminousTurnBattle();
     if (!IsInGameThread() || !IsCoreReady() || bReleasingCanonicalRuntime || bSubmittingNativeAction ||
         !Battle || !WorldStore || WorldStore->IsWriteTransactionActive() || bNativeRecoveryAwaitingWorld ||
@@ -316,12 +332,26 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
         return false;
     }
     TGuardValue<bool> Submitting(bSubmittingNativeAction, true);
+    const auto Encounter=Battle->GetState().BattleId;
+    if (!ObserveOwnedNativeFields(Error)) return false;
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
+    Battle=GetOwnedLuminousTurnBattle();
+    if (!Battle || Battle->GetState().BattleId!=Encounter || Battle->GetState().Status!=EOGTurnBattleStatus::Running ||
+        Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn ||
+        (Contact && (!IsValid(Contact) || StagedRulerCommand.Get()!=Contact || !IsRulerTurnCommandStaged())))
+    { Error=TEXT("Actual field consequences ended the original Ruler Command decision."); return false; }
     FOGTurnBattle Candidate=*Battle;
+    FOGPreparedEarnedKitBoundary EarnedKits;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> EarnedConsumers;
+    if (!PrepareOwnedEarnedKits(Candidate,EarnedKits,EarnedConsumers,Error)) return false;
+    const bool bEarnedKitsChanged=Candidate.GetNativeAbilityRevision()!=Battle->GetNativeAbilityRevision();
     FOGNativeBattlefieldTransaction NativeFields;
     if (!NativeFields.Begin(*this,Candidate,Error)) return false;
     if (!WorldStore->BeginTransaction(Error)) return false;
     const auto Rollback = [&]() { FString Ignored; WorldStore->RollbackTransaction(Ignored); return false; };
 
+    if (!FOGEarnedKitBoundaryPreparation::ValidateTransaction(*WorldStore,*Battle,
+        LastNativeBattleReceipt,GetCanonicalWorldTick(),EarnedKits,Error)) return Rollback();
     if (!ReconcileOwnedActionBaseline(Candidate,Error)) return Rollback();
     TArray<FOGRulerTurnCommandView> Views;
     if (!ReadRulerTurnCommandsFor(Candidate,Participant,Focus,Views,Error)) return Rollback();
@@ -397,18 +427,20 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
         !FOGCombatActionJournal::BuildRulerCommandEvent(Before, After, Action, Candidate.GetLastNativeReactions(),
             ActiveCombatRulerId, ActionWorldTick, Event, Error) ||
         !AttachCanonicalCombatEvidence(Candidate,Battle->GetLog().GetNextSequence(),Event,Error) ||
+        !AttachEarnedKitAdmissionEvidence(EarnedKits,Event,Error) ||
         !WorldStore->AppendWorldEvent(Event, Error) ||
         !FOGFactionWarService(*WorldStore).ObservePhysicalCombatReceipt(Event.EventId,ActionWorldTick,Error) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before, After, ActiveCombatRulerId, Event, Error) ||
         (After.Status == EOGTurnBattleStatus::Completed &&
             !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(After, ActiveCombatRulerId, Event, Outcome, Error)) ||
-        !PersistNativeEncounter(Candidate, ActiveCombatRulerId, Event, &Action, false, Error) ||
+        !PersistNativeEncounter(Candidate, ActiveCombatRulerId, Event, &Action, false, Error,
+            bEarnedKitsChanged?&EarnedConsumers:nullptr) ||
         !WorldStore->CommitTransaction(Error)) return Rollback();
 
     *OwnedLuminousTurnBattle = MoveTemp(Candidate);
+    if (bEarnedKitsChanged) ActiveEncounterDefinitionConsumers=MoveTemp(EarnedConsumers);
     LastNativeBattleOutcome = MoveTemp(Outcome);
     LastNativeBattleReceipt = Event.EventId;
-    NativeFields.Commit(*OwnedLuminousTurnBattle);
     const auto State = OwnedLuminousTurnBattle->GetState();
     const auto Reactions = OwnedLuminousTurnBattle->GetLastNativeReactions();
     SetCommittedNativeCombatProvenance(Event,State,&Action);
@@ -424,10 +456,9 @@ bool UOGGameCoreSubsystem::CommitRulerTurnCommand(const FOGEntityId& Participant
             if (!Session->RefreshCanonicalProjections(Warning))
                 UE_LOG(LogTemp, Warning, TEXT("Ruler Command rewards saved; roster refresh failed: %s"), *Warning);
         }
-    OnNativeBattleStateCommitted.Broadcast(State, Event.EventId);
-    PublishNativeAction(Action, Event, State);
+    TArray<FOGResolvedCombatAction> Notifications; Notifications.Add(Action);
     for (const auto& Reaction : Reactions)
-        if (Reaction.bExecuted) PublishNativeAction(Reaction.Action, Event, State);
-    ReleaseCompletedEncounterDefinitions();
+        if (Reaction.bExecuted) Notifications.Add(Reaction.Action);
+    QueueNativeCombatPublication(Event,MoveTemp(Notifications),&NativeFields);
     return true;
 }

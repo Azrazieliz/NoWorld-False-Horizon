@@ -354,8 +354,6 @@ bool UOGFoundationInteractionHost::BeginContext(FName Context,
     const TArray<FOGInteractionParticipant>& Participants, const FOGEntityId& ContextEvent)
 {
     if (!Initialize() || IsActive()) return false;
-    if (const auto* Battle = Core->GetOwnedLuminousTurnBattle(); Battle && Battle->GetState().Status == EOGTurnBattleStatus::Running)
-    { Status = TEXT("Finish the active combat encounter before entering an interaction."); return false; }
     FOGInteractionParticipant Ruler; FString Error;
     if (!UOGInteractionParticipantComponent::ResolveActualRulerParticipant(
         GetWorld(), *BoundStore, BoundRulerId, Ruler, Error))
@@ -392,8 +390,9 @@ bool UOGFoundationInteractionHost::BeginContext(FName Context,
     else if (HasExplicitFoundationFixtures() && Combat.IsValid() && Combat->IsActive())
         Graph = FOGSystemicInteractionRuntime::MakeNeutralDiagnosticGraph();
     else { Status = TEXT("Install the approved original action definition before starting interaction."); return false; }
-    if (!EnterAuthored(Entry, Graph)) return false;
     ActiveDefinitionConsumer = MoveTemp(DefinitionConsumer);
+    if (!EnterAuthored(Entry, Graph))
+    { if (!IsActive()) ActiveDefinitionConsumer.Reset(); return false; }
     return true;
 }
 
@@ -458,6 +457,7 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
     const FOGInteractionActionGraph& Graph)
 {
     if (!Initialize() || IsActive()) return false;
+    if (!Runtime->ValidateCombatAvailability(Entry,Status)) return false;
     if (!PendingResumeSession.IsValid() && Entry.Context==TEXT("post_combat") &&
         (!Entry.ContextEventId.IsValid() || Entry.ContextEventId!=GetAcceptedContextEvent(true)))
     {
@@ -520,7 +520,10 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
         Runtime->Enter(Entry,Graph,LastTick,Error);
     if (!Entered)
     {
-        if (bSwitch && PreviousPawn.IsValid()) Controller->Possess(PreviousPawn.Get());
+        // A committed entry can trigger combat before its source action starts.
+        // A pending handoff keeps the exact coordinator/lease for retry.
+        if (Runtime->IsActive()) { Status=Error; return false; }
+        if (bSwitch && PreviousPawn.IsValid() && !Core->IsNativeCombatHandoffPending()) Controller->Possess(PreviousPawn.Get());
         RestoreGameplay(); Status = Error; return false;
     }
     if (Controller && GetWorld()->GetGameInstance())
@@ -715,6 +718,7 @@ void UOGFoundationInteractionHost::Cancel(FName Reason)
         const int64 Tick = Core.IsValid() && Core->GetCanonicalWorldTick() >= 0 ? Core->GetCanonicalWorldTick() : LastTick;
         const bool bSaved = Runtime->Exit(Reason, Tick, Error);
         Status = bSaved ? TEXT("Returned to ordinary gameplay.") : Error;
+        if (Runtime->IsActive()) return;
     }
     RestoreGameplay();
 }
@@ -725,12 +729,13 @@ void UOGFoundationInteractionHost::TickComponent(float Delta, ELevelTick Tick,
     Super::TickComponent(Delta, Tick, Function);
     if (!IsActive()) return;
     if (!EnsureRuntime()) { Cancel(TEXT("core_unavailable")); return; }
+    if (const auto* Battle=Core->GetOwnedLuminousTurnBattle(); Core->IsNativeCombatHandoffPending() &&
+        Battle && Runtime->HasCombatParticipants(Battle->GetState()))
+    { Status=TEXT("Interaction is waiting for its committed combat handoff to be saved."); return; }
     if (const auto* Battle = Core->GetOwnedLuminousTurnBattle();
-        Battle && Battle->GetState().Status == EOGTurnBattleStatus::Running)
+        Battle && Battle->GetState().Status==EOGTurnBattleStatus::Running && Runtime->HasCombatParticipants(Battle->GetState()))
     {
-        TWeakObjectPtr<AOGWorldPresentationHud> Hud = InteractionHud;
-        Cancel(TEXT("combat_started"));
-        if (Hud.IsValid()) Hud->CloseInteractionForCombat();
+        HandleBattleCommitted(Battle->GetState(),Core->GetLastNativeBattleReceipt());
         return;
     }
     if (const AOGWorldPrototypeCharacter* Player = Cast<AOGWorldPrototypeCharacter>(GetOwner()))
@@ -770,7 +775,10 @@ void UOGFoundationInteractionHost::ApplyCharacter(const FOGInteractionParticipan
     // completed action must not leak into a subsequent unbound action.
     if (FMeshRestore* Saved = MeshRestores.Find(State.Binding.Character.EntityId);
         Saved && Saved->bOwnsClip && Saved->Animation.IsValid())
-    { Saved->Animation->SetPresentedState(NAME_None); Saved->bOwnsClip = false; }
+    {
+        if (Saved->Animation->GetPresentedState()==InteractionClip) Saved->Animation->SetPresentedState(NAME_None);
+        Saved->bOwnsClip=false;
+    }
     if (AActor* Physical = FindBoundActor(State.Binding.Character.EntityId))
         if (auto* Participant = Physical->FindComponentByClass<UOGInteractionParticipantComponent>())
         { FString Error; if (!Participant->RefreshFromCanonical(Error)) Status = Error; }
@@ -779,6 +787,7 @@ void UOGFoundationInteractionHost::ApplyCharacter(const FOGInteractionParticipan
 
 void UOGFoundationInteractionHost::SetSignificance(const FOGEntityId& Entity, bool bAction, bool bCamera)
 {
+    if (Runtime && Runtime->IsCombatTakeoverBody(Entity)) return;
     if (AActor* Physical = FindBoundActor(Entity))
         if (auto* Participant = Physical->FindComponentByClass<UOGInteractionParticipantComponent>())
             Participant->SetInteractionSignificance(bAction, bCamera);
@@ -874,8 +883,8 @@ void UOGFoundationInteractionHost::StopSharedScene()
         Motion->OnNativeMotionFinished.RemoveAll(this); Motion->RemoveTickPrerequisiteComponent(this);
         // A later combat/interaction owner must never be stopped by an old session.
         if (Motion->GetPlaybackGeneration()!=Saved.Generation) continue;
-        if (Saved.bOwnsPlayback && Motion->IsPlayingAction()) Motion->StopAction();
         Motion->bPermitAuthoritativeRootMotion=Saved.bRootMotion; Motion->SetExternalPacing(Saved.Pacing);
+        if (Saved.bOwnsPlayback && Motion->IsPlayingAction()) Motion->StopOwnedPresentationAction(Saved.Generation);
     }
     OwnedMotions.Reset();
     if (IsValid(ActiveSharedScene)) ActiveSharedScene->StopSynchronizedScene();
@@ -893,7 +902,7 @@ void UOGFoundationInteractionHost::ApplyAnimation(const FOGEntityId& Entity, UOb
         !Saved->Mesh->GetSkeletalMeshAsset() ||
         Sequence->GetSkeleton() != Saved->Mesh->GetSkeletalMeshAsset()->GetSkeleton()) return;
     FOGDiagnosticAnimationClip Clip; Clip.Sequence = Sequence; Clip.bLoop = true;
-    Saved->Animation->Clips.Add(InteractionClip, Clip); Saved->bOwnsClip = true;
+    Saved->Animation->Clips.Add(InteractionClip, Clip); Saved->bOwnsClip = true; Saved->OwnedSequence=Sequence;
     Saved->Animation->SetPresentedState(NAME_None);
     Saved->Animation->SetPresentedState(InteractionClip);
     UpdateAnimationPacing();
@@ -904,7 +913,10 @@ void UOGFoundationInteractionHost::EndAction()
     ClearActionExpressions();
     for (auto& Pair : MeshRestores)
         if (Pair.Value.bOwnsClip && Pair.Value.Animation.IsValid())
-        { Pair.Value.Animation->SetPresentedState(NAME_None); Pair.Value.bOwnsClip = false; }
+        {
+            if (Pair.Value.Animation->GetPresentedState()==InteractionClip) Pair.Value.Animation->SetPresentedState(NAME_None);
+            Pair.Value.bOwnsClip=false;
+        }
 }
 
 void UOGFoundationInteractionHost::ApplyReaction(const FOGEntityId& Entity, UObject* Expression, UObject* Reaction)
@@ -921,7 +933,8 @@ void UOGFoundationInteractionHost::UpdateAnimationPacing()
 {
     if (!Runtime) return;
     for (const auto& Saved : OwnedMotions)
-        if (auto* Motion = Saved.Motion.Get()) Motion->SetExternalPacing(static_cast<float>(Runtime->GetPacing()));
+        if (auto* Motion = Saved.Motion.Get(); Motion && Motion->GetPlaybackGeneration()==Saved.Generation)
+            Motion->SetExternalPacing(static_cast<float>(Runtime->GetPacing()));
     for (auto& Pair : MeshRestores)
         if (Pair.Value.bOwnsClip && Pair.Value.Mesh.IsValid() && Pair.Value.Animation.IsValid())
             if (const auto* Clip = Pair.Value.Animation->Clips.Find(InteractionClip))
@@ -932,9 +945,11 @@ void UOGFoundationInteractionHost::UpdateAnimationPacing()
 
 void UOGFoundationInteractionHost::RestoreGameplay()
 {
+    const bool CombatHandoff=Runtime && Runtime->IsHandingOffToCombat();
     StopSharedScene();
     for (const auto& Pair : BoundActors) if (auto* Actor = Pair.Value.Get())
-        if (auto* Participant = Actor->FindComponentByClass<UOGInteractionParticipantComponent>()) Participant->RestoreSignificance();
+        if (auto* Participant = Actor->FindComponentByClass<UOGInteractionParticipantComponent>())
+            Participant->RestoreSignificance(!(Runtime && Runtime->IsCombatTakeoverBody(Pair.Key)));
     // Restore ALL participant native motion tracks before the canonical
     // interaction returns the characters to ordinary World control.
     if (IsValid(ActiveSharedScene))
@@ -947,11 +962,16 @@ void UOGFoundationInteractionHost::RestoreGameplay()
         FMeshRestore& Saved = Pair.Value;
         if (Saved.Animation.IsValid())
         {
-            if (Saved.bOwnsClip) Saved.Animation->SetPresentedState(NAME_None);
-            if (Saved.bHadClip) Saved.Animation->Clips.Add(InteractionClip, Saved.PreviousClip);
-            else Saved.Animation->Clips.Remove(InteractionClip);
+            if (Saved.bOwnsClip && Saved.Animation->GetPresentedState()==InteractionClip)
+                Saved.Animation->SetPresentedState(NAME_None);
+            const auto* Current=Saved.Animation->Clips.Find(InteractionClip);
+            if (Saved.OwnedSequence.IsValid() && Current && Current->Sequence==Saved.OwnedSequence.Get())
+            {
+                if (Saved.bHadClip) Saved.Animation->Clips.Add(InteractionClip, Saved.PreviousClip);
+                else Saved.Animation->Clips.Remove(InteractionClip);
+            }
         }
-        if (Saved.Mesh.IsValid())
+        if (Saved.Mesh.IsValid() && !(Runtime && Runtime->IsCombatTakeoverBody(Pair.Key)))
         {
             Saved.Mesh->VisibilityBasedAnimTickOption = static_cast<EVisibilityBasedAnimTickOption>(Saved.TickPolicy);
             Saved.Mesh->bEnableUpdateRateOptimizations = Saved.bUpdateRateOptimization;
@@ -961,10 +981,14 @@ void UOGFoundationInteractionHost::RestoreGameplay()
     if (bOwnsPresentationMode)
     {
         bOwnsPresentationMode = false;
-        if (PresentationMode.IsValid()) PresentationMode->SetMode(SavedPresentationMode);
+        if (!CombatHandoff && PresentationMode.IsValid()) PresentationMode->SetMode(SavedPresentationMode);
     }
     PresentationMode.Reset();
-    if (InteractionHud.IsValid()) InteractionHud->SetInteractionSurface(SavedHudSurface);
+    if (InteractionHud.IsValid())
+    {
+        if (CombatHandoff) InteractionHud->CloseInteractionForCombat();
+        else InteractionHud->SetInteractionSurface(SavedHudSurface);
+    }
     InteractionHud.Reset(); SavedHudSurface = NAME_None;
     ActiveDefinitionConsumer.Reset();
 }
@@ -981,11 +1005,14 @@ void UOGFoundationInteractionHost::EndPlay(const EEndPlayReason::Type Reason)
     Super::EndPlay(Reason);
 }
 
-void UOGFoundationInteractionHost::HandleBattleCommitted(const FOGTurnBattleState& State,const FOGEntityId&)
+void UOGFoundationInteractionHost::HandleBattleCommitted(const FOGTurnBattleState& State,const FOGEntityId& Receipt)
 {
-    if (!IsActive() || State.Status!=EOGTurnBattleStatus::Running) return;
-    auto Hud=InteractionHud; Cancel(TEXT("combat_started"));
-    if (Hud.IsValid()) Hud->CloseInteractionForCombat();
+    if (!IsActive() || State.Status!=EOGTurnBattleStatus::Running || !Runtime->HasCombatParticipants(State)) return;
+    if (Core->IsNativeCombatHandoffPending())
+    { Status=TEXT("Interaction is waiting for its committed combat handoff to be saved."); return; }
+    FString Error;
+    const bool Saved=Runtime->SuspendForCombat(State,Receipt,Core->GetCanonicalWorldTick(),Error);
+    Status=Saved?TEXT("Interaction suspended for its participant's combat encounter; its original action can be recovered."):Error;
 }
 
 void UOGFoundationInteractionHost::MarkOwnedPlayback(UOGSharedMotionControllerComponent* Motion)

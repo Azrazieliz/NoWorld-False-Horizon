@@ -21,14 +21,21 @@ int64 FOGTurnBattle::GetNextNativeWorldEffectTime() const
             (I.ExpiresAtWorldMilliseconds<0 || I.NextWorldTickMilliseconds<=I.ExpiresAtWorldMilliseconds))
             Consider(I.NextWorldTickMilliseconds);
     }
-    for (const auto& Pair:NativeFields) Consider(Pair.Value.ExpiresAtWorldMilliseconds);
+    for (const auto& Pair:NativeFields)
+    {
+        const auto& Field=Pair.Value;
+        Consider(Field.ExpiresAtWorldMilliseconds);
+        if (Field.NextWorldPulseMilliseconds>=0 &&
+            (Field.ExpiresAtWorldMilliseconds<0 || Field.NextWorldPulseMilliseconds<=Field.ExpiresAtWorldMilliseconds))
+            Consider(Field.NextWorldPulseMilliseconds);
+    }
     return Next;
 }
 bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
 {
     // One deterministic event at a time. Resolve its reactions before selecting the next event:
     // a dispel, refresh or death can invalidate another event at the same millisecond.
-    FOGEntityId TargetId,InstanceId; bool Tick=false,FieldExpiry=false; int64 Best=MAX_int64;
+    FOGEntityId TargetId,InstanceId; bool Tick=false,FieldExpiry=false,FieldPulse=false; int64 Best=MAX_int64;
     FString BestKey;
     for (const auto& Unit:State.Units) for (const auto& I:Unit.NativeEffects)
     {
@@ -42,13 +49,31 @@ bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
     }
     for (const auto& Pair:NativeFields)
     {
-        const auto& I=Pair.Value; const int64 Due=I.ExpiresAtWorldMilliseconds;
+        const auto& I=Pair.Value;
+        const bool HasPulse=I.NextWorldPulseMilliseconds>=0 &&
+            (I.ExpiresAtWorldMilliseconds<0 || I.NextWorldPulseMilliseconds<=I.ExpiresAtWorldMilliseconds);
+        const int64 Due=HasPulse?I.NextWorldPulseMilliseconds:I.ExpiresAtWorldMilliseconds;
         if (Due<0 || Due>At) continue;
         const FString Key=I.OwnerUnitId.ToString()+TEXT("|")+I.InstanceId.ToString();
         if (!InstanceId.IsValid() || Due<Best || (Due==Best && Key<BestKey))
-        { TargetId=I.OwnerUnitId; InstanceId=I.InstanceId; FieldExpiry=true; Tick=false; Best=Due; BestKey=Key; }
+        { TargetId=I.OwnerUnitId; InstanceId=I.InstanceId; FieldExpiry=!HasPulse; FieldPulse=HasPulse; Tick=false; Best=Due; BestKey=Key; }
     }
     if (!InstanceId.IsValid()) return true;
+    if (FieldPulse)
+    {
+        auto* Field=NativeFields.Find(InstanceId);
+        const auto* Definition=Field?NativeFieldDefinitions.Find(Field->DefinitionId):nullptr;
+        if (!Field || !Definition || Definition->WorldPulseIntervalMilliseconds<=0)
+        { Error=TEXT("The due field pulse lost its exact instance or authored World interval."); return false; }
+        int64 Next=0;
+        if (!OGCheckedCombatClock::TryAdd(Field->NextWorldPulseMilliseconds,Definition->WorldPulseIntervalMilliseconds,Next) ||
+            (Field->ExpiresAtWorldMilliseconds>=0 && Next>Field->ExpiresAtWorldMilliseconds))
+            Field->NextWorldPulseMilliseconds=-1;
+        else Field->NextWorldPulseMilliseconds=Next;
+        // The existing one-event due queue settles all consequences before
+        // selecting another field/effect, including expiry at this timestamp.
+        return PulseNativeField(InstanceId,TEXT("world_interval"),Error);
+    }
     if (FieldExpiry)
     {
         if (!RemoveNativeField(InstanceId,TEXT("world_expired"),Error) || !RefreshNativeFields(Error)) return false;

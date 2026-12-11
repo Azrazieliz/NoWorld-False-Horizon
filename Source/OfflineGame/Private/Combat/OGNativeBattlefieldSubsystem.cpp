@@ -213,8 +213,45 @@ bool UOGNativeBattlefieldSubsystem::BeginAction(UOGGameCoreSubsystem& Owner,FOGT
         for (auto& Pair:Active) DestroyProjection(Pair.Value); Active.Reset(); Sources.Reset(); SourceFailures.Reset();
     }
     BattleId=Battle.GetState().BattleId;
+    // A lost presentation actor is recovered from the same retained field
+    // definition and anchor. No live actor is removed during preparation.
+    for (auto It=Active.CreateIterator();It;++It)
+        if (!It.Value() || !It.Value()->Actor.IsValid() || It.Value()->Actor->IsActorBeingDestroyed()) It.RemoveCurrent();
     if (!PrepareSources(Battle,Error)) return false;
     bStaging=true; PreparedFields.Reset(); return true;
+}
+bool UOGNativeBattlefieldSubsystem::HasPendingObservations(const FOGTurnBattle& Battle,bool& Changed,FString& Error)
+{
+    Changed=false;
+    if (!IsInGameThread() || bStaging || bProjecting || !Core.IsValid() || !BoundStore ||
+        Core->GetWorldStore()!=BoundStore || BoundStore->IsWriteTransactionActive() || Battle.GetState().BattleId!=BattleId)
+        return FailField(Error,TEXT("A field change query requires the settled original native projection."));
+    TArray<FOGNativeFieldInstance> Previous; Battle.GetNativeFields(Previous);
+    for (const auto& Field:Previous)
+    {
+        const auto Projection=Active.FindRef(Field.InstanceId);
+        if (!Projection || !Projection->Actor.IsValid() || Projection->Actor->IsActorBeingDestroyed())
+        { Changed=true; return true; }
+    }
+    // This copy only derives actual geometry/recipients and queues local
+    // lifecycle records. No native reactions, clocks or canonical writes run.
+    FOGTurnBattle Preview=Battle;
+    if (!Preview.RefreshNativeFields(Error)) return false;
+    TArray<FOGNativeFieldInstance> Actual; Preview.GetNativeFields(Actual);
+    Changed=Previous.Num()!=Actual.Num();
+    for (int32 I=0;!Changed && I<Previous.Num();++I)
+        Changed=!FOGNativeFieldInstance::StaticStruct()->CompareScriptStruct(&Previous[I],&Actual[I],0);
+    return true;
+}
+bool UOGNativeBattlefieldSubsystem::BeginReadOnlyPreviewAction(UOGGameCoreSubsystem& Owner,
+    const FOGTurnBattle& Battle,FString& Error)
+{
+    if (!IsInGameThread() || bStaging || bProjecting || bReadOnlyPreview || !Staged.IsEmpty() ||
+        !PreparedFields.IsEmpty() || Core.Get()!=&Owner || !GetWorld() || Owner.GetWorld()!=GetWorld() ||
+        !BoundStore || Owner.GetWorldStore()!=BoundStore || !BoundStore->IsOpen() || BoundStore->IsWriteTransactionActive() ||
+        BattleId!=Battle.GetState().BattleId)
+        return FailField(Error,TEXT("A field preview requires the same settled existing native projection and Store."));
+    bStaging=true; bReadOnlyPreview=true; return true;
 }
 bool UOGNativeBattlefieldSubsystem::ResolveTransform(const FOGTurnBattleState& State,
     const FOGNativeCombatFieldSpecification& Spec,FOGNativeFieldInstance& Field,FTransform& Out,FString& Error) const
@@ -253,8 +290,14 @@ bool UOGNativeBattlefieldSubsystem::StageProjection(const FOGNativeCombatFieldSp
             Out->Field.SourceTargetId!=Field.SourceTargetId || Out->Field.SourceOperationIndex!=Field.SourceOperationIndex ||
             !Out->Source->Lease->ValidateResidency(Error))
             return FailField(Error,TEXT("A retained field no longer owns its original actor, source or activation."));
+        const auto* Root=Out->Actor->GetRootComponent();
+        if (!Root || !Root->IsRegistered() ||
+            (!Transform.Equals(Out->Actor->GetActorTransform(),0.f) && Root->Mobility!=EComponentMobility::Movable))
+            return FailField(Error,TEXT("The retained field has no registered movable root for its actual pending placement."));
         return true;
     }
+    if (bReadOnlyPreview)
+        return FailField(Error,TEXT("Cancellation preview requires a new or missing native field actor; authored construction cannot be rolled back."));
     if (!bStaging) return FailField(Error,TEXT("An absent native field requires the actual action or recovery staging boundary."));
     const auto* Prepared=Sources.Find(Spec.FieldId);
     if (!Prepared) { Error=SourceFailures.FindRef(Spec.FieldId); if (Error.IsEmpty()) Error=TEXT("The original field class was not prepared before the canonical action."); return false; }
@@ -275,8 +318,9 @@ bool UOGNativeBattlefieldSubsystem::StageProjection(const FOGNativeCombatFieldSp
     { Out->ComponentTicks.Emplace(Component,Component->IsComponentTickEnabled()); Component->SetComponentTickEnabled(false); }
     Out->Presentation=Actor->FindComponentByClass<UOGNativeBattlefieldPresentationComponent>();
     Out->Geometry=FindVolume(*Actor,Spec.GeometryComponentName,Error);
+    const auto* Root=Actor->GetRootComponent();
     FCollisionShape Shape;
-    if (!Out->Presentation.IsValid() || !Out->Geometry.IsValid() ||
+    if (!Root || !Root->IsRegistered() || !Out->Presentation.IsValid() || !Out->Geometry.IsValid() ||
         !Out->Presentation->ValidateActualPresentation(*Source->Lease,Error) || !ReadShape(*Out->Geometry.Get(),Shape,Error))
     { if (Error.IsEmpty()) Error=TEXT("The installed actor lacks its reusable actual field presentation component."); DestroyProjection(Out); return false; }
     Staged.Add(Field.InstanceId,Out); return true;
@@ -314,7 +358,7 @@ bool UOGNativeBattlefieldSubsystem::CaptureWitness(const FOGTurnBattleState& Sta
 }
 bool UOGNativeBattlefieldSubsystem::PrepareCommit(const FOGTurnBattle& Battle,FString& Error)
 {
-    if (!bStaging || Battle.GetState().BattleId!=BattleId) return FailField(Error,TEXT("Native field preparation lost its action boundary."));
+    if (!bStaging || bReadOnlyPreview || Battle.GetState().BattleId!=BattleId) return FailField(Error,TEXT("Native field preparation lost its publishable action boundary."));
     Battle.GetNativeFields(PreparedFields);
     for (const auto& Field:PreparedFields)
     {
@@ -332,6 +376,7 @@ bool UOGNativeBattlefieldSubsystem::PrepareCommit(const FOGTurnBattle& Battle,FS
 }
 void UOGNativeBattlefieldSubsystem::Commit(const FOGTurnBattle& Battle)
 {
+    if (bReadOnlyPreview) { Status=TEXT("A read-only field preview cannot publish native presentation."); Rollback(); return; }
     if (!bStaging || Battle.GetState().BattleId!=BattleId) return;
     TGuardValue<bool> Projecting(bProjecting,true);
     Status.Reset();
@@ -374,7 +419,7 @@ void UOGNativeBattlefieldSubsystem::DestroyProjection(TSharedPtr<FProjection>& P
 void UOGNativeBattlefieldSubsystem::Rollback()
 {
     for (auto& Pair:Staged) DestroyProjection(Pair.Value);
-    Staged.Reset(); PreparedFields.Reset(); bStaging=false;
+    Staged.Reset(); PreparedFields.Reset(); bStaging=false; bReadOnlyPreview=false;
 }
 bool UOGNativeBattlefieldSubsystem::Recover(UOGGameCoreSubsystem& Owner,FOGTurnBattle& Battle,FString& Error)
 {
@@ -392,20 +437,14 @@ void UOGNativeBattlefieldSubsystem::ReleaseRuntime()
 }
 void UOGNativeBattlefieldSubsystem::Tick(float)
 {
-    if (bStaging || bProjecting || !Core.IsValid() || !Core->IsCoreReady() || Core->IsNativeEncounterAwaitingWorldRebind()) return;
+    if (bStaging || bProjecting || !Core.IsValid() || !Core->IsCoreReady() || Core->IsNativeEncounterAwaitingWorldRebind() ||
+        Core->bSubmittingNativeAction || !BoundStore || BoundStore->IsWriteTransactionActive()) return;
     const auto* Battle=Core->GetOwnedLuminousTurnBattle();
     if (!Battle || Battle->GetState().BattleId!=BattleId) { ReleaseRuntime(); return; }
-    for (auto& Pair:Active)
-    {
-        auto& Projection=Pair.Value; if (!Projection || !Projection->Actor.IsValid()) continue;
-        if (Projection->Source->Specification.bFollowAnchor)
-        {
-            FTransform Transform; auto Witness=Projection->Field; FString Error;
-            if (!ResolveTransform(Battle->GetState(),Projection->Source->Specification,Witness,Transform,Error))
-            { Status=Error; continue; }
-            Projection->Actor->SetActorTransform(Transform,false,nullptr,ETeleportType::TeleportPhysics);
-        }
-    }
+    // CaptureWitness queries the pending transform without moving the live
+    // actor. Only a successful canonical Commit publishes that placement.
+    FString Error;
+    if (!Core->ObserveOwnedNativeFields(Error)) Status=Error;
 }
 FOGNativeBattlefieldTransaction::~FOGNativeBattlefieldTransaction() { if (Runtime.IsValid()) Runtime->Rollback(); }
 bool FOGNativeBattlefieldTransaction::Begin(UOGGameCoreSubsystem& Core,FOGTurnBattle& Battle,FString& Error)
@@ -417,6 +456,24 @@ bool FOGNativeBattlefieldTransaction::Begin(UOGGameCoreSubsystem& Core,FOGTurnBa
         return Fields.IsEmpty() || FailField(Error,TEXT("The native battlefield subsystem is not available in this actual World."));
     }
     if (!Native->BeginAction(Core,Battle,Error)) return false;
+    Runtime=Native; return true;
+}
+bool FOGNativeBattlefieldTransaction::BeginReadOnlyPreview(UOGGameCoreSubsystem& Core,FOGTurnBattle& Battle,FString& Error)
+{
+    TArray<FOGNativeFieldInstance> Fields; Battle.GetNativeFields(Fields);
+    if (Fields.IsEmpty())
+    {
+        // No current actor can witness a newly created field. Reject the exact
+        // creation if the simulated cancellation reaches it, without loading
+        // or constructing any authored class merely to answer a preview.
+        Battle.BindFieldWitnesses([](const FOGTurnBattleState&,const FOGNativeCombatFieldSpecification&,
+            FOGNativeFieldInstance&,FString& Failure)
+        { return FailField(Failure,TEXT("Cancellation preview requires a new native field actor; authored construction cannot be rolled back.")); });
+        return true;
+    }
+    auto* World=Core.GetWorld(); auto* Native=World?World->GetSubsystem<UOGNativeBattlefieldSubsystem>():nullptr;
+    if (!Native || !Native->BeginReadOnlyPreviewAction(Core,Battle,Error))
+    { if (Error.IsEmpty()) Error=TEXT("Cancellation preview has no current retained native field projections."); return false; }
     Runtime=Native; return true;
 }
 bool FOGNativeBattlefieldTransaction::Prepare(const FOGTurnBattle& Battle,FString& Error)

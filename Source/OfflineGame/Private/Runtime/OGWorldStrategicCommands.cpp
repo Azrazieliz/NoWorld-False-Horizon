@@ -188,7 +188,7 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         {
             if (!RequireIndividual(Store,Ruler,Request.SubjectId,Observed,true,Failure)) return false;
             bool Applied=false;
-            if (!FOGCharacterSkillSelectionService(Store,Host).Execute(Request,Observed,Applied,Failure)) return false;
+            if (!FOGCharacterSkillSelectionService(Store,Host,KitBoundary).Execute(Request,Observed,Applied,Failure)) return false;
             bool Exists=false; FOGWorldEvent Selection;
             if (!Store.TryReadWorldEvent(Request.RequestId,Exists,Selection,Failure) || !Exists) return false;
             Out.EntityId=Request.SubjectId; Out.ReceiptId=ReceiptId; Out.StateJson=Selection.PayloadJson;
@@ -234,7 +234,7 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         {
             if (!RequireIndividual(Store,Ruler,Command.SubjectId,Observed,true,Failure)) return false;
             bool Applied=false;
-            if (!FOGCharacterAdvancementService(Store,Host).Execute(Request,Observed,Effects,Applied,Failure)) return false;
+            if (!FOGCharacterAdvancementService(Store,Host,KitBoundary).Execute(Request,Observed,Effects,Applied,Failure)) return false;
             Out.EntityId=Command.SubjectId; Out.ReceiptId=ReceiptId;
             bool Exists=false; FName Kind; int64 Revision=0;
             if (!Store.TryReadEntity(Out.EntityId,Exists,Kind,Out.StateJson,Revision,Failure)) return false;

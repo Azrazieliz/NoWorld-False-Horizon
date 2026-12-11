@@ -516,9 +516,9 @@ void UOGInteractionParticipantComponent::SetInteractionSignificance(bool bAction
     if (bChanged) OnSignificanceChanged.Broadcast(bAction, bCamera);
 }
 
-void UOGInteractionParticipantComponent::RestoreSignificance()
+void UOGInteractionParticipantComponent::RestoreSignificance(bool bRestoreNativePolicy)
 {
-    for (const auto& Saved : SignificanceRestore)
+    if (bRestoreNativePolicy) for (const auto& Saved : SignificanceRestore)
         if (auto* Part = Saved.Part.Get())
         {
             Part->bEnableUpdateRateOptimizations = Saved.bUpdateRateOptimizations;

@@ -12,6 +12,10 @@ struct OFFLINEGAME_API FOGCombatResourceSpecification
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FText DisplayName;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 Maximum=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 OpeningValue=0;
+    /** A meter first earned after encounter opening needs its own authored
+     * admission amount. OpeningValue never supplies this missing rule. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bHasEarnedAdmissionValue=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(EditCondition="bHasEarnedAdmissionValue")) int64 EarnedAdmissionValue=0;
     bool Validate(FString& Error) const;
     bool operator==(const FOGCombatResourceSpecification& Other) const;
 };

@@ -22,7 +22,8 @@ namespace
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
 // v8 records explicitly scoped specialized passive-action bindings.
 // v9 uses the same payload but requires live-authored effect clock invariants.
-constexpr int32 CheckpointVersion=17;
+constexpr int32 CheckpointVersion=18;
+constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
 constexpr int32 NativeRuleBudgetVersion=16;
 constexpr int32 NativeWorldCastAbilityKeyVersion=14;
@@ -167,6 +168,8 @@ public:
             });
         if (Version>=NativeFieldVersion)
         { F.Map(B.NativeFieldDefinitions); F.Map(B.NativeFields); }
+        if (Version>=EarnedKitAdmissionVersion)
+            F.MapWith(B.NativeKitAdmissionHistory,[&](auto& History){ F.Array(History); });
         return !Archive.IsError();
     }
     static bool HasExactEffectClock(const FOGTurnBattle& B,const FOGCombatUnitState& Target,
@@ -395,6 +398,15 @@ public:
                 (D->bFollowAnchor && (!Anchor->IsAlive() || Anchor->Presence==EOGCombatPresence::Removed)))
                 return Bad(TEXT("Recovered field has inconsistent source, anchor, accepted ability or exact lifetime."));
             const auto& Operation=Ability->Effects[F.SourceOperationIndex];
+            const int64 Pulse=D->WorldPulseIntervalMilliseconds,Now=B.State.WorldElapsedMilliseconds;
+            if ((D->TurnPulseIntervalOwnerActions==0?F.RemainingOwnerActionsToPulse!=0:
+                    (F.RemainingOwnerActionsToPulse<1 || F.RemainingOwnerActionsToPulse>D->TurnPulseIntervalOwnerActions)) ||
+                (Pulse==0?F.NextWorldPulseMilliseconds!=-1:
+                    (F.NextWorldPulseMilliseconds==-1?
+                        (F.ExpiresAtWorldMilliseconds>=0?F.ExpiresAtWorldMilliseconds-Now>=Pulse:Pulse<=MAX_int64-Now):
+                        (F.NextWorldPulseMilliseconds<Now || F.NextWorldPulseMilliseconds-Now>Pulse ||
+                         (F.ExpiresAtWorldMilliseconds>=0 && F.NextWorldPulseMilliseconds>F.ExpiresAtWorldMilliseconds)))))
+                return Bad(TEXT("Recovered field pulse cursor contradicts its authored mode-specific interval."));
             if (Operation.Operation!=EOGNativeEffectOperation::BeginField || Operation.Id!=F.DefinitionId ||
                 (Operation.bToSource && F.SourceTargetId!=F.OwnerUnitId) ||
                 F.AnchorUnitId!=(D->bAnchorToTarget?F.SourceTargetId:F.OwnerUnitId) || Ended.Contains(F.InstanceId))
@@ -430,6 +442,12 @@ public:
                 !Matches(TEXT("source_ability_key"),F.SourceAbilityKey) ||
                 !Data->TryGetNumberField(TEXT("source_operation_index"),OperationIndex) || OperationIndex!=F.SourceOperationIndex)
                 return Bad(TEXT("Recovered field activation differs from its immutable causal receipt."));
+            FString StartedText; int64 StartedAt=-1;
+            if (!Data->TryGetStringField(TEXT("observed_world_ms_exact"),StartedText) ||
+                !LexTryParseString(StartedAt,*StartedText) || StartedText!=LexToString(StartedAt) || StartedAt<0 || StartedAt>Now ||
+                (F.NextWorldPulseMilliseconds>=0 &&
+                    (F.NextWorldPulseMilliseconds<StartedAt || (F.NextWorldPulseMilliseconds-StartedAt)%Pulse!=0)))
+                return Bad(TEXT("Recovered field pulse cadence differs from its actual activation clock."));
         }
         // Geometry and recipient/overlap reconstruction run only after the
         // owning Core reconnects the actual saved native bodies and leases.
@@ -605,13 +623,42 @@ public:
             if (auto* Existing=QueueBindings.Find(Key)) *Existing=nullptr;
             else QueueBindings.Add(Key,&Binding);
         }
+        const auto ReadKitTick=[&](const FOGCombatUnitState& Owner,const FOGResolvedSkillSet& Skills,
+            const FString& Json,int64& Tick)
+        {
+            TSharedPtr<FJsonObject> Data; FString Schema,Entity,Identity,VersionText,Exact;
+            return !Json.IsEmpty() && Skills.CurrentForm==Owner.SkillSet.CurrentForm && !Skills.HasDuplicateSkills() &&
+                FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Data) && Data &&
+                Data->TryGetStringField(TEXT("schema"),Schema) && Schema==TEXT("noworld.effective_kit.v1") &&
+                Data->TryGetStringField(TEXT("entity_id"),Entity) && Entity==Owner.UnitEntityId.ToString() &&
+                Data->TryGetStringField(TEXT("identity_id"),Identity) && Identity==Owner.IdentityId.ToString() &&
+                Data->TryGetStringField(TEXT("version_id"),VersionText) && VersionText==Skills.CurrentForm.ToString() &&
+                Data->TryGetStringField(TEXT("world_tick_exact"),Exact) && LexTryParseString(Tick,*Exact) && Tick>=0 && Exact==LexToString(Tick);
+        };
+        for (const auto& Pair:B.NativeKitAdmissionHistory)
+        {
+            const auto* Owner=B.FindUnit(Pair.Key); int64 CurrentTick=-1,PreviousTick=-1;
+            if (!Owner || Pair.Value.IsEmpty() || !ReadKitTick(*Owner,Owner->SkillSet,Owner->EffectiveKitAuthorityJson,CurrentTick))
+            { Error=TEXT("Retained earned-kit history has no exact current owner/version proof."); return false; }
+            for (const auto& Snapshot:Pair.Value)
+            {
+                int64 Tick=-1;
+                if (!ReadKitTick(*Owner,Snapshot.Skills,Snapshot.AuthorityJson,Tick) || Tick<PreviousTick || Tick>CurrentTick)
+                { Error=TEXT("Retained earned-kit admissions contradict their original source chronology."); return false; }
+                PreviousTick=Tick;
+            }
+        }
         TSet<FString> PassiveActionOwners;
         for (const auto& Pair:B.NativePassiveRules)
         {
             const auto& P=Pair.Value;
             const auto* Owner=B.FindUnit(P.OwnerUnitId);
             const auto* Binding=QueueBindings.FindRef(Pair.Key);
-            if (!Owner || !Owner->SkillSet.PassiveSkills.Contains(P.PassiveSkillId)) return Bad();
+            bool Owned=Owner && Owner->SkillSet.PassiveSkills.Contains(P.PassiveSkillId);
+            if (!Owned && Owner)
+                if (const auto* History=B.NativeKitAdmissionHistory.Find(Owner->UnitEntityId))
+                    Owned=History->ContainsByPredicate([&](const auto& Prior){return Prior.Skills.PassiveSkills.Contains(P.PassiveSkillId);});
+            if (!Owner || !Owned) return Bad();
             if (bExactPassiveBindings &&
                 (Pair.Key!=FOGTurnBattle::NativePassiveKey(P.OwnerUnitId,P.Rule.Trigger.TriggerId) || !Binding ||
                  Binding->bAllowReactionOrigin!=P.Rule.bAllowReactionOrigin ||
@@ -870,7 +917,7 @@ public:
         for (const auto& E:B.Log.Events)
         {
             if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence ||
-                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::FieldEnded)) return Bad();
+                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::FieldPulsed)) return Bad();
             if (E.Type==EOGCombatLogEventType::BattleEnded) ++BattleEndReceipts;
             if (E.Type==EOGCombatLogEventType::CanonicalOperationApplied)
             {

@@ -142,12 +142,19 @@ bool FOGWorldStrategicRuntime::ObserveCharacterAdvancement(const FOGEntityId& So
         [this](const auto& Batch,const auto& Context,const auto& Cause,bool& Succeeded,FString& Reason,FString& E)
         { return ApplyEffects(Batch,Context,Cause,Succeeded,Reason,E); };
     bool Applied=false; TSharedPtr<FJsonObject> Consequences;
-    if (!FOGCharacterAdvancementService(Store,Host).ObserveCanonicalEvent(SourceId,Tick,Effects,Error,&Applied,&Consequences)) return false;
+    if (!FOGCharacterAdvancementService(Store,Host,KitBoundary).ObserveCanonicalEvent(SourceId,Tick,Effects,Error,&Applied,&Consequences)) return false;
+    bool Deferred=false;
+    if (Consequences && Consequences->HasField(TEXT("has_deferred_opportunities")) &&
+        !Consequences->TryGetBoolField(TEXT("has_deferred_opportunities"),Deferred))
+    { Error=TEXT("Character observation lost its retained opportunity outcome."); return false; }
     auto Result=MakeShared<FJsonObject>(); Result->SetStringField(TEXT("source_event_id"),SourceId.ToString());
-    Result->SetBoolField(TEXT("effects_applied"),Applied); Result->SetStringField(TEXT("status"),TEXT("observed"));
+    Result->SetBoolField(TEXT("effects_applied"),Applied); Result->SetStringField(TEXT("status"),Deferred?TEXT("deferred"):TEXT("observed"));
     const TArray<TSharedPtr<FJsonValue>>* Scopes=nullptr;
     if (Consequences && Consequences->TryGetArrayField(TEXT("consequence_scopes"),Scopes))
         Result->SetArrayField(TEXT("applied_consequence_scopes"),*Scopes);
+    // This due attempt completes normally, but the original source observation
+    // is final only after its retained opportunities have actually settled.
+    if (Deferred) { Outcome=LivingJson(Result); return true; }
     FOGWorldEvent Receipt; Receipt.EventId=Completion; Receipt.EventType=TEXT("character.advancement_observation_completed");
     Receipt.PrimaryEntity=Source.PrimaryEntity; Receipt.WorldTick=Tick; Receipt.RelatedEntities={SourceId};
     Receipt.PayloadJson=LivingJson(Result); if (!Store.AppendWorldEvent(Receipt,Error)) return false;

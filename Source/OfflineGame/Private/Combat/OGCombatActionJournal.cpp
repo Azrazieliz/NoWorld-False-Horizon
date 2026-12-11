@@ -798,8 +798,13 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
         (Operation!=TEXT("combat.world_mode_changed") && Operation!=TEXT("combat.world_cast_started") &&
          Operation!=TEXT("combat.world_impact_resolved") && Operation!=TEXT("combat.world_cast_cancelled") &&
          Operation!=TEXT("combat.world_clock_advanced") && Operation!=TEXT("combat.world_party_configured") &&
-         Operation!=TEXT("combat.world_party_switched") && Operation!=TEXT("combat.world_withdrawal_changed")))
+         Operation!=TEXT("combat.world_party_switched") && Operation!=TEXT("combat.world_withdrawal_changed") &&
+         Operation!=TEXT("combat.native_fields_observed") && Operation!=TEXT("combat.earned_kits_admitted")))
     { Error=TEXT("World combat receipt requires exact encounter, owner, clock and operation."); return false; }
+    if ((Operation==TEXT("combat.native_fields_observed") || Operation==TEXT("combat.earned_kits_admitted")) &&
+        (Cause || StepIndex!=INDEX_NONE || Before.ExecutionMode!=After.ExecutionMode ||
+         Before.WorldElapsedMilliseconds!=After.WorldElapsedMilliseconds))
+    { Error=TEXT("A field observation or earned-kit admission cannot invent an action, contact, mode change or elapsed combat time."); return false; }
     auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("battle_id"),After.BattleId.ToString());
     Payload->SetNumberField(TEXT("mode_before"),static_cast<uint8>(Before.ExecutionMode));
     Payload->SetNumberField(TEXT("mode_after"),static_cast<uint8>(After.ExecutionMode));

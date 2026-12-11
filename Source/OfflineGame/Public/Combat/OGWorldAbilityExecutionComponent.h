@@ -59,6 +59,9 @@ struct OFFLINEGAME_API FOGCombatBodyCheckpoint
     UPROPERTY() FVector Velocity=FVector::ZeroVector;
     UPROPERTY() uint8 MovementMode=0;
     UPROPERTY() uint8 CustomMovementMode=0;
+    /** Optional in older images; an explicit native visibility witness. */
+    UPROPERTY() bool bHasActorHiddenState=false;
+    UPROPERTY() bool bActorHidden=false;
 };
 USTRUCT()
 struct OFFLINEGAME_API FOGWorldEncounterPresentationCheckpoint
@@ -143,6 +146,7 @@ private:
     TArray<FAcceptedNativePart> SourceParts;
     friend struct FOGNativeCombatExecutionTestAccess;
     friend class UOGGameCoreSubsystem;
+    bool AdoptCommittedNativeStart(const FOGEntityId& Battle,const FOGEntityId& Cast,FString& Error);
     friend class AOGNativeWorldProjectile;
     friend class UOGNativeTurnAgentComponent;
     bool ReadAuthoredTargetApproach(const FOGWorldAbilitySpecification& Spec,AActor& Focus,bool& bNeedsApproach,

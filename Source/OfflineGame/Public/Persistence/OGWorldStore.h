@@ -106,6 +106,15 @@ public:
     virtual bool BeginTransaction(FString& OutError) = 0;
     virtual bool CommitTransaction(FString& OutError) = 0;
     virtual bool RollbackTransaction(FString& OutError) = 0;
+    /** Native hypothetical execution against this actual Store. Its outer
+     * frame can never commit or publish events; balanced child savepoints may
+     * release into it. Unsupported backends must reject before any write. */
+    virtual bool BeginRollbackOnlyTransaction(FString& OutError)
+    { OutError=TEXT("This World store has no rollback-only execution scope."); return false; }
+    /** Always discards the complete owned preview, including unbalanced
+     * child frames and their buffered events. Never commits a transaction. */
+    virtual bool EndRollbackOnlyTransaction(FString& OutError)
+    { OutError=TEXT("This World store has no rollback-only execution scope."); return false; }
     virtual int32 GetSchemaVersion(FString& OutError) const = 0;
 
     virtual bool UpsertEntity(const FOGEntityId&, FName, int64, const FString&, FString&) = 0;

@@ -178,6 +178,14 @@ struct FOGLegacyLuminousCombatState;
 class IOGWorldStore;
 struct FOGNativeTacticalAssessment;
 struct FOGWorldEvent;
+struct FOGNativeEarnedKitAdmission;
+USTRUCT()
+struct OFFLINEGAME_API FOGNativeKitAdmissionSnapshot
+{
+    GENERATED_BODY()
+    UPROPERTY() FOGResolvedSkillSet Skills;
+    UPROPERTY() FString AuthorityJson;
+};
 /** Successful query distinguishes an absent capability from unavailable canonical authority. */
 using FOGCombatSourceCapabilityResolver=TFunction<bool(const FOGCombatUnitState&,const TArray<FName>&,bool&,FString&)>;
 using FOGCombatSkillAuthorityResolver=TFunction<bool(const FOGCombatUnitState&,const FOGContentId&,bool&,FString&)>;
@@ -303,6 +311,8 @@ public:
     /** Production sessions require an actual executor; isolated timeline/replay adapters opt in explicitly. */
     void RequireNativeActionExecutors(bool Required) { bRequireNativeExecutors=Required; }
     bool ConfigureNativeResource(const FOGEntityId& UnitId,const FOGCombatResourceSpecification& Specification,FString& Error);
+    bool CanApplyEarnedKitAdmission(const FOGEntityId& Owner,FString& Error) const;
+    bool ApplyEarnedKitAdmission(const FOGNativeEarnedKitAdmission& Admission,FString& Error);
     /** Installed read-only authority; executable callbacks are never loaded from a save. */
     void BindSourceCapabilities(FOGCombatSourceCapabilityResolver Resolver) { SourceCapabilities=MoveTemp(Resolver); }
     void BindSkillAuthority(FOGCombatSkillAuthorityResolver Resolver) { SkillAuthority=MoveTemp(Resolver); }
@@ -476,6 +486,8 @@ private:
     static FString NativePassiveKey(const FOGEntityId& Owner,const FOGContentId& Id);
     bool InitializeNativePassives(const TArray<FOGNativePassiveBinding>& Passives,
         TArray<FOGCombatTriggerBinding>& Bindings,FString& Error);
+    bool AppendNativePassives(const TArray<FOGNativePassiveBinding>& Passives,FString& Error);
+    bool IsNativePassiveCurrentlyOwned(const FOGEntityId& Owner,const FOGContentId& Passive) const;
     bool EvaluateNativePassiveCondition(const FOGCombatTriggerBinding& Binding,
         const FOGConditionDefinition& Condition,const FOGCombatTriggerContext& Context) const;
     bool IsNativeAbilityAuthorized(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
@@ -527,6 +539,7 @@ private:
     TMap<FOGContentId,FOGNativeEffectDefinition> NativeEffectDefinitions;
     TMap<FOGContentId,FOGNativeCombatFieldSpecification> NativeFieldDefinitions;
     TMap<FOGEntityId,FOGNativeFieldInstance> NativeFields;
+    bool PulseNativeField(const FOGEntityId& Instance,const TCHAR* Reason,FString& Error);
     FOGCombatFieldWitnessResolver NativeFieldWitnesses;
     TMap<FOGEntityId,TArray<FOGNativeEffectModifier>> FieldStatProjections;
     TMap<FOGEntityId,TArray<FOGNativeContextualRule>> FieldRuleProjections;
@@ -593,6 +606,7 @@ private:
     TMap<FString,FOGNativeAbilityDefinition> NativeAbilities;
     /** Exact installed source paths for direct authored ability admissions. */
     TMap<FString,FString> NativeAbilityAssetPaths;
+    TMap<FOGEntityId,TArray<FOGNativeKitAdmissionSnapshot>> NativeKitAdmissionHistory;
     FOGCombatSourceCapabilityResolver SourceCapabilities;
     FOGCombatSkillAuthorityResolver SkillAuthority;
     FOGCombatCanonicalConditionResolver CanonicalConditions;

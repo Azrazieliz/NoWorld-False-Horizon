@@ -14,6 +14,28 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 
+namespace
+{
+bool SynchronizePlayerBattleDecision(AOGWorldPrototypeCharacter& Player,FString& Error)
+{
+    FOGEntityId Controlled;
+    if (!Player.ReadControlledCanonicalBattleUnit(Controlled,Error)) return false;
+    auto* Core=Player.GetGameInstance()?Player.GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!Battle || Battle->GetState().Status!=EOGTurnBattleStatus::Running)
+    { Error=TEXT("The controlled character has no running native decision."); return false; }
+    const auto OriginalBattle=Battle->GetState().BattleId;
+    if (!Core->SynchronizeOwnedEarnedKits(Error)) return false;
+    Battle=Core->GetOwnedLuminousTurnBattle();
+    FOGEntityId Current;
+    if (!Battle || Battle->GetState().BattleId!=OriginalBattle ||
+        Battle->GetState().Status!=EOGTurnBattleStatus::Running ||
+        !Player.ReadControlledCanonicalBattleUnit(Current,Error) || Current!=Controlled)
+    { if (Error.IsEmpty()) Error=TEXT("The controlled native decision changed while its earned skills were synchronized."); return false; }
+    return true;
+}
+}
+
 bool AOGWorldPrototypeCharacter::HasNativeOwnedLuminousEncounter() const
 {
     const auto* Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -102,6 +124,9 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldAction(int32 Slot,FN
 {
     if (IsLocallyControlled() && GetGameInstance())
         if (auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>()) Core->SetPlayerTurnAutoEnabled(false);
+    if (!IsFoundationWorldInputAllowed())
+    { Error=TEXT("World battle input is currently suspended."); return false; }
+    if (!SynchronizePlayerBattleDecision(*this,Error)) return false;
     FOGNativeBattleCommandSet Set;
     if (!ReadOwnedLuminousBattleCommands(Set,Error)) return false;
     const auto* Choice=Set.Commands.FindByPredicate([Slot,Branch](const FOGNativeBattleCommand& C)
@@ -116,6 +141,7 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldCommand(FName Comman
         if (auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>()) Core->SetPlayerTurnAutoEnabled(false);
     if (!IsFoundationWorldInputAllowed())
     { Error=TEXT("World battle input is currently suspended."); return false; }
+    if (!SynchronizePlayerBattleDecision(*this,Error)) return false;
     FOGNativeBattleCommandSet Set;
     if (!ReadOwnedLuminousBattleCommands(Set,Error)) return false;
     const auto* Command=Set.Commands.FindByPredicate([CommandId](const FOGNativeBattleCommand& C) { return C.Id==CommandId; });

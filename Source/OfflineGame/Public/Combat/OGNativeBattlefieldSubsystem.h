@@ -47,6 +47,10 @@ public:
     virtual TStatId GetStatId() const override;
     void BindBattle(UOGGameCoreSubsystem& Core,FOGTurnBattle& Battle);
     bool BeginAction(UOGGameCoreSubsystem& Core,FOGTurnBattle& Battle,FString& Error);
+    /** Query only the current retained projections; no actor/source creation,
+     * loading, presentation callback or active transform mutation. */
+    bool BeginReadOnlyPreviewAction(UOGGameCoreSubsystem& Core,const FOGTurnBattle& Battle,FString& Error);
+    bool HasPendingObservations(const FOGTurnBattle& Battle,bool& Changed,FString& Error);
     bool PrepareCommit(const FOGTurnBattle& Battle,FString& Error);
     void Commit(const FOGTurnBattle& Battle);
     void Rollback();
@@ -73,7 +77,7 @@ private:
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     IOGWorldStore* BoundStore=nullptr;
     FOGEntityId BattleId;
-    bool bStaging=false,bProjecting=false;
+    bool bStaging=false,bProjecting=false,bReadOnlyPreview=false;
     TMap<FOGContentId,TSharedPtr<FSource>> Sources;
     TMap<FOGContentId,FString> SourceFailures;
     TMap<FOGEntityId,TSharedPtr<FProjection>> Active;
@@ -94,8 +98,14 @@ private:
 class OFFLINEGAME_API FOGNativeBattlefieldTransaction
 {
 public:
+    FOGNativeBattlefieldTransaction()=default;
+    FOGNativeBattlefieldTransaction(const FOGNativeBattlefieldTransaction&)=delete;
+    FOGNativeBattlefieldTransaction& operator=(const FOGNativeBattlefieldTransaction&)=delete;
+    FOGNativeBattlefieldTransaction(FOGNativeBattlefieldTransaction&& Other) noexcept
+        : Runtime(Other.Runtime) { Other.Runtime.Reset(); }
     ~FOGNativeBattlefieldTransaction();
     bool Begin(UOGGameCoreSubsystem& Core,FOGTurnBattle& Battle,FString& Error);
+    bool BeginReadOnlyPreview(UOGGameCoreSubsystem& Core,FOGTurnBattle& Battle,FString& Error);
     bool Prepare(const FOGTurnBattle& Battle,FString& Error);
     void Commit(const FOGTurnBattle& Battle);
 private:

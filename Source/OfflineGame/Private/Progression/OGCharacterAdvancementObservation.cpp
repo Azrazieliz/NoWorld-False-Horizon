@@ -11,7 +11,77 @@ struct FAdvancePlan
     FOGCharacterAdvancementRequest Request;
     TSharedPtr<FJsonObject> Source;
     FOGEntityId Root;
+    bool bEncounterDeferred=false;
 };
+struct FRetainedOpportunity
+{
+    bool bExists=false,bResolvedRequests=false;
+    int64 Attempt=0;
+    FOGWorldEvent Source;
+    TMap<FOGEntityId,TSharedPtr<FJsonObject>> Pending;
+};
+FOGEntityId OpportunityId(const FOGEntityId& Source)
+{ return StableId(TEXT("character_advancement_opportunity"),Source.ToString()); }
+bool ReadOpportunity(IOGWorldStore& Store,const FOGEntityId& Source,int64 Tick,
+    FRetainedOpportunity& Out,FString& Error)
+{
+    Out={}; TSharedPtr<FJsonObject> State;
+    const auto Record=OpportunityId(Source);
+    if (!Load(Store,Record,TEXT("character_advancement_opportunity"),Out.bExists,State,Error)) return false;
+    if (!Out.bExists) return true;
+    FString Schema,Status; FOGEntityId SavedSource,ReceiptId; int64 Observed=-1;
+    const TArray<TSharedPtr<FJsonValue>>* Pending=nullptr;
+    if (!State->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.character_advancement_opportunity.v1") ||
+        !Id(State,TEXT("source_event_id"),SavedSource) || SavedSource!=Source ||
+        !Id(State,TEXT("receipt_id"),ReceiptId) || !Integer(State,TEXT("attempt_ordinal_exact"),Out.Attempt) || Out.Attempt<=0 ||
+        !Integer(State,TEXT("observed_world_tick_exact"),Observed,-1) || Observed<0 || Observed>Tick ||
+        !State->TryGetStringField(TEXT("state"),Status) || (Status!=TEXT("pending") && Status!=TEXT("resolved")) ||
+        !State->TryGetArrayField(TEXT("pending_requests"),Pending))
+    { Error=TEXT("Retained character opportunity has lost its actual source, attempt or chronology."); return false; }
+    bool Found=false; FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(ReceiptId,Found,Receipt,Error)) return false;
+    TSharedPtr<FJsonObject> Proof;
+    if (!Found || Receipt.EventType!=TEXT("character.advancement_opportunity_updated") || Receipt.PrimaryEntity!=Record ||
+        Receipt.WorldTick!=Observed || !Receipt.RelatedEntities.Contains(Source) ||
+        !Read(Receipt.PayloadJson,Proof,Error) || Write(Proof)!=Write(State))
+    { Error=TEXT("Retained character opportunity has no matching immutable observation receipt."); return false; }
+    for (const auto& Value:*Pending)
+    {
+        const auto Row=Value.IsValid() && Value->Type==EJson::Object?Value->AsObject():nullptr;
+        FOGEntityId RequestId; const TSharedPtr<FJsonObject>* Request=nullptr;
+        if (!Row || !Id(Row,TEXT("request_id"),RequestId) || Out.Pending.Contains(RequestId) ||
+            !Row->TryGetObjectField(TEXT("request"),Request))
+        { Error=TEXT("Retained character opportunity has an invalid or repeated original request."); return false; }
+        Out.Pending.Add(RequestId,*Request);
+    }
+    if ((Status==TEXT("pending"))!=!Out.Pending.IsEmpty())
+    { Error=TEXT("Retained character opportunity state contradicts its unresolved requests."); return false; }
+    return true;
+}
+bool SaveOpportunity(IOGWorldStore& Store,const FOGEntityId& Source,int64 Tick,
+    FRetainedOpportunity& Opportunity,FString& Error)
+{
+    if (!Opportunity.bExists && Opportunity.Pending.IsEmpty()) return true;
+    if (!Store.IsWriteTransactionActive() || Opportunity.Attempt==MAX_int64)
+    { Error=TEXT("Character opportunity observation requires its canonical transaction and exact attempt ordinal."); return false; }
+    const auto Record=OpportunityId(Source); ++Opportunity.Attempt;
+    const auto ReceiptId=StableId(TEXT("character_advancement_opportunity_observation"),Source.ToString()+TEXT(":")+LexToString(Opportunity.Attempt));
+    auto State=MakeShared<FJsonObject>(); State->SetStringField(TEXT("schema"),TEXT("noworld.character_advancement_opportunity.v1"));
+    State->SetStringField(TEXT("source_event_id"),Source.ToString()); State->SetStringField(TEXT("receipt_id"),ReceiptId.ToString());
+    State->SetStringField(TEXT("state"),Opportunity.Pending.IsEmpty()?TEXT("resolved"):TEXT("pending"));
+    PutInteger(State,TEXT("attempt_ordinal_exact"),Opportunity.Attempt); PutInteger(State,TEXT("observed_world_tick_exact"),Tick);
+    TArray<FOGEntityId> Requests; Opportunity.Pending.GetKeys(Requests);
+    Requests.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    TArray<TSharedPtr<FJsonValue>> Pending;
+    for (const auto& RequestId:Requests)
+    {
+        auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("request_id"),RequestId.ToString());
+        Row->SetObjectField(TEXT("request"),Opportunity.Pending.FindChecked(RequestId)); Pending.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    State->SetArrayField(TEXT("pending_requests"),Pending);
+    return Emit(Store,ReceiptId,TEXT("character.advancement_opportunity_updated"),Record,Tick,State,{Source},Error) &&
+        Save(Store,Record,TEXT("character_advancement_opportunity"),Tick,State,Error);
+}
 bool Definitions(TArray<UOGCharacterAdvancementDefinition*>& Out,FString& Error)
 {
     Out.Reset(); auto* Library=UOGDefinitionLibrary::Get();
@@ -27,11 +97,14 @@ bool Definitions(TArray<UOGCharacterAdvancementDefinition*>& Out,FString& Error)
     return true;
 }
 bool Plans(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& SourceId,int64 Tick,
-    TArray<FAdvancePlan>& Out,FString& Error)
+    const FOGCharacterKitMutationBoundary& KitBoundary,TArray<FAdvancePlan>& Out,FRetainedOpportunity& Opportunity,FString& Error)
 {
     Out.Reset(); bool Found=false; FOGWorldEvent Event;
     if (!Store.TryReadWorldEvent(SourceId,Found,Event,Error)) return false;
     if (!Found || Event.WorldTick>Tick) { Error=TEXT("Autonomous development requires its retained canonical source."); return false; }
+    if (!ReadOpportunity(Store,SourceId,Tick,Opportunity,Error)) return false;
+    Opportunity.Source=Event;
+    if (Opportunity.bExists && Opportunity.Pending.IsEmpty()) return true;
     TSharedPtr<FJsonObject> Source;
     if (!Read(Event.PayloadJson,Source,Error)) return false;
     FOGEntityId Root;
@@ -49,15 +122,11 @@ bool Plans(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& 
             FName Kind; FString State; int64 Revision=0;
             if (!Store.TryReadEntity(Subject,Found,Kind,State,Revision,Error)) return false;
             if (!Found || !Rule->SubjectKinds.Contains(Kind)) continue;
-            const auto Marker=StableId(TEXT("character_advancement_application"),Rule->DefinitionId.ToString()+TEXT(":")+
-                Subject.ToString()+(Rule->bRepeatable?TEXT(":")+Root.ToString():FString()));
-            TSharedPtr<FJsonObject> Mark;
-            if (!Load(Store,Marker,TEXT("character_advancement_application"),Found,Mark,Error)) return false;
-            if (Found) continue;
             FAdvancePlan Plan; Plan.Rule=Rule; Plan.Source=Source; Plan.Root=Root;
             Plan.Request.ActorId=Plan.Request.SubjectId=Subject; Plan.Request.DefinitionId=Rule->DefinitionId;
             Plan.Request.SourceEventId=SourceId;
             Plan.Request.RequestId=StableId(TEXT("autonomous_character_advancement"),Rule->DefinitionId.ToString()+TEXT(":")+Subject.ToString()+TEXT(":")+Root.ToString());
+            if (Opportunity.bExists && !Opportunity.Pending.Contains(Plan.Request.RequestId)) continue;
             const TSharedPtr<FJsonObject>* Selections=nullptr;
             if (Source->TryGetObjectField(TEXT("advancement_selections"),Selections))
                 for (const auto& Pair:(*Selections)->Values)
@@ -75,9 +144,34 @@ bool Plans(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& 
                     { Error=TEXT("Canonical skill invention input selection is malformed."); return false; }
                     Plan.Request.SkillInputs.Add(FName(*Pair.Key),FOGContentId(Pair.Value->AsString()));
                 }
+            if (Opportunity.bExists && Write(Opportunity.Pending.FindChecked(Plan.Request.RequestId))!=Write(SerializeRequest(Plan.Request)))
+            { Error=TEXT("A deferred advancement cannot substitute another original source or request selection."); return false; }
+            const auto Marker=StableId(TEXT("character_advancement_application"),Rule->DefinitionId.ToString()+TEXT(":")+
+                Subject.ToString()+(Rule->bRepeatable?TEXT(":")+Root.ToString():FString()));
+            TSharedPtr<FJsonObject> Mark;
+            if (!Load(Store,Marker,TEXT("character_advancement_application"),Found,Mark,Error)) return false;
+            if (Found)
+            {
+                Opportunity.bResolvedRequests|=Opportunity.Pending.Remove(Plan.Request.RequestId)>0;
+                continue;
+            }
+            // Retired historical bodies keep their unspent opportunity; they
+            // cannot turn its later re-evaluation into an unrelated World error.
+            FOGCharacterManifestationRecord Copy;
+            if (Opportunity.bExists)
+            {
+                if (!Store.TryReadCharacterManifestation(Subject,Found,Copy,Error)) return false;
+                if (Found && !Copy.IsLiveLifecycle()) continue;
+            }
             FOGCharacterAdvancementQualification Q;
             if (!FOGCharacterAdvancementService(Store,Host).Qualify(Plan.Request,Tick,Q,Error)) return false;
-            if (Q.bQualified) Out.Add(MoveTemp(Plan));
+            if (Q.bQualified)
+            {
+                FOGCharacterKitBoundaryReadiness Boundary;
+                if (!ReadAdvancementBoundary(Store,*Rule,Subject,Tick,KitBoundary,Boundary,Error)) return false;
+                Plan.bEncounterDeferred=!Boundary.bAvailable;
+                Out.Add(MoveTemp(Plan));
+            }
         }
     }
     return true;
@@ -182,11 +276,12 @@ bool FOGCharacterAdvancementService::WatchesEventType(FName EventType,bool& Watc
 bool FOGCharacterAdvancementService::DescribeCanonicalEvent(const FOGEntityId& Source,int64 Tick,
     TSharedPtr<FJsonObject>& Out,FString& Error) const
 {
-    Out=MakeShared<FJsonObject>(); TArray<FAdvancePlan> Selected;
-    if (!Plans(Store,Host,Source,Tick,Selected,Error)) return false;
+    Out=MakeShared<FJsonObject>(); TArray<FAdvancePlan> Selected; FRetainedOpportunity Opportunity;
+    if (!Plans(Store,Host,Source,Tick,KitBoundary,Selected,Opportunity,Error)) return false;
     TArray<TSharedPtr<FJsonValue>> Scopes;
     for (const auto& Plan:Selected)
     {
+        if (Plan.bEncounterDeferred) continue;
         TSharedPtr<FJsonObject> Description;
         if (!DescribePlan(Store,Host,Plan,Tick,Description,Error)) return false;
         AppendScopes(Description,Scopes);
@@ -194,34 +289,82 @@ bool FOGCharacterAdvancementService::DescribeCanonicalEvent(const FOGEntityId& S
     Aggregate(Out,Scopes); return true;
 }
 
+bool FOGCharacterAdvancementService::ListReadyOpportunities(int64 Tick,
+    TArray<FOGCharacterAdvancementOpportunity>& Out,FString& Error) const
+{
+    Out.Reset(); TArray<FOGEntityId> Records;
+    if (Tick<0 || !Store.ListEntityIdsByKind(TEXT("character_advancement_opportunity"),Records,Error)) return false;
+    for (const auto& Record:Records)
+    {
+        bool Found=false; TSharedPtr<FJsonObject> State;
+        if (!Load(Store,Record,TEXT("character_advancement_opportunity"),Found,State,Error)) return false;
+        if (!Found) continue;
+        FString Status; FOGEntityId Source; int64 Observed=-1;
+        if (!State->TryGetStringField(TEXT("state"),Status) || !Id(State,TEXT("source_event_id"),Source) || Record!=OpportunityId(Source))
+        { Error=TEXT("Character opportunity discovery lost its retained source identity."); return false; }
+        if (Status==TEXT("resolved")) continue;
+        if (!Integer(State,TEXT("observed_world_tick_exact"),Observed,-1) || Observed<0)
+        { Error=TEXT("Character opportunity discovery lost its actual observation chronology."); return false; }
+        if (Observed>Tick) continue;
+        TArray<FAdvancePlan> Selected; FRetainedOpportunity Opportunity;
+        if (!Plans(Store,Host,Source,Tick,KitBoundary,Selected,Opportunity,Error)) return false;
+        if (!Opportunity.bResolvedRequests &&
+            !Selected.ContainsByPredicate([](const auto& Plan){return !Plan.bEncounterDeferred;})) continue;
+        FOGCharacterAdvancementOpportunity Ready;
+        Ready.SourceEventId=Source; Ready.AttemptOrdinal=Opportunity.Attempt;
+        Ready.OwnerId=Opportunity.Source.PrimaryEntity.IsValid()?Opportunity.Source.PrimaryEntity:Record;
+        Out.Add(Ready);
+    }
+    Out.Sort([](const auto& A,const auto& B){return A.SourceEventId.ToString()<B.SourceEventId.ToString();});
+    return true;
+}
+
 bool FOGCharacterAdvancementService::ObserveCanonicalEvent(const FOGEntityId& Source,int64 Tick,
     const FOGWorldStrategicEffectExecutor& Effects,FString& Error,bool* OutApplied,TSharedPtr<FJsonObject>* OutConsequences)
 {
     if (OutApplied) *OutApplied=false;
     if (OutConsequences) *OutConsequences=MakeShared<FJsonObject>();
-    TArray<FAdvancePlan> Selected;
-    if (!Plans(Store,Host,Source,Tick,Selected,Error)) return false;
+    TArray<FAdvancePlan> Selected; FRetainedOpportunity Opportunity;
+    if (!Plans(Store,Host,Source,Tick,KitBoundary,Selected,Opportunity,Error)) return false;
     // Freeze candidate admission before mutations. One rule cannot enlarge this
     // event's preassessed consequences by qualifying another in the same loop.
     TArray<TSharedPtr<FJsonObject>> Descriptions;
     for (const auto& Plan:Selected)
     {
         TSharedPtr<FJsonObject> Description;
-        if (!DescribePlan(Store,Host,Plan,Tick,Description,Error)) return false;
+        if (!Plan.bEncounterDeferred && !DescribePlan(Store,Host,Plan,Tick,Description,Error)) return false;
         Descriptions.Add(Description);
     }
     TArray<TSharedPtr<FJsonValue>> Scopes;
     for (int32 Index=0;Index<Selected.Num();++Index)
     {
+        const auto& Plan=Selected[Index];
+        if (Plan.bEncounterDeferred)
+        {
+            Opportunity.Pending.Add(Plan.Request.RequestId,SerializeRequest(Plan.Request));
+            continue;
+        }
         bool Applied=false;
-        if (!Execute(Selected[Index].Request,Tick,Effects,Applied,Error)) return false;
+        // An earlier rule may have created an encounter in this same source
+        // observation. Recheck the existing boundary before spending anything.
+        FOGCharacterKitBoundaryReadiness Boundary;
+        if (!ReadAdvancementBoundary(Store,*Plan.Rule,Plan.Request.SubjectId,Tick,KitBoundary,Boundary,Error)) return false;
+        if (!Boundary.bAvailable)
+        { Opportunity.Pending.Add(Plan.Request.RequestId,SerializeRequest(Plan.Request)); continue; }
+        if (!Execute(Plan.Request,Tick,Effects,Applied,Error)) return false;
         if (Applied)
         {
+            Opportunity.Pending.Remove(Plan.Request.RequestId);
             if (OutApplied) *OutApplied=true;
             AppendScopes(Descriptions[Index],Scopes);
         }
     }
-    if (OutConsequences) Aggregate(*OutConsequences,Scopes);
+    if (!SaveOpportunity(Store,Source,Tick,Opportunity,Error)) return false;
+    if (OutConsequences)
+    {
+        Aggregate(*OutConsequences,Scopes);
+        (*OutConsequences)->SetBoolField(TEXT("has_deferred_opportunities"),!Opportunity.Pending.IsEmpty());
+    }
     return true;
 }
 

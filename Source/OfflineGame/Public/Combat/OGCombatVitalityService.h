@@ -36,6 +36,9 @@ public:
     /** Out-of-encounter permanent mutations must not invalidate an admitted,
      * durable encounter snapshot. The admitted combat operation path is separate. */
     bool RequireOutsideCommittedEncounter(const FOGEntityId& Entity,FString& Error) const;
+    /** Same retained reservation proof, with temporary ineligibility separated
+     * from an unreadable or contradictory canonical record. */
+    bool IsOutsideCommittedEncounter(const FOGEntityId& Entity,bool& Outside,FString& Error) const;
     /** Project exact stored HP, clamped down to the current resolved maximum. Never grants healing. */
     bool Project(FOGCombatUnitState& Unit,FString& Error) const;
     static bool TryResolveRestoredHealth(const FOGStoredCombatVitality& Saved,int32 RestoreHealthBps,

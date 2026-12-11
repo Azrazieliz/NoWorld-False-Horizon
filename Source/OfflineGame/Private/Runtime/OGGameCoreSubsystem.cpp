@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGEarnedKitBoundaryPreparation.h"
 #include "Combat/OGNativeBattlefieldSubsystem.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Combat/OGCombatIntentKnowledge.h"
@@ -314,7 +315,8 @@ bool UOGGameCoreSubsystem::InitializeCanonicalClock(FString& OutError)
         ReleaseCanonicalRuntime();
         return false;
     }
-    WorldStrategicRuntime=MakeUnique<FOGWorldStrategicRuntime>(*WorldStore,*CanonicalClock,OptionalPackageHost.Get());
+    WorldStrategicRuntime=MakeUnique<FOGWorldStrategicRuntime>(*WorldStore,*CanonicalClock,OptionalPackageHost.Get(),
+        MakeCharacterKitMutationBoundary());
     if (!WorldStrategicRuntime->Attach(OutError))
     {
         ReleaseCanonicalRuntime();
@@ -579,7 +581,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
         return false;
     }
     TGuardValue<bool> ReleasingCall(bCanonicalReleaseCallInProgress,true);
-    if (OwnedLuminousTurnBattle && WorldStore && WorldStore->IsOpen())
+    if (OwnedLuminousTurnBattle && WorldStore && WorldStore->IsOpen() && !IsNativeCombatHandoffPending())
     {
         FString CheckpointError;
         if (!CheckpointOwnedNativeEncounter(CheckpointError))
@@ -591,6 +593,10 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     }
     bReleasingCanonicalRuntime = true;
     bCoreReady = false;
+    // A pending handoff already owns a durable combat recovery record. Do not
+    // overwrite it with unsettled physical placement; discard only the retained
+    // staged presentation and notifications as this runtime is released.
+    PendingNativeCombatPublication.Reset(); NativeCombatHandoffStatus.Reset();
     if (auto* Contact = StagedRulerCommand.Get()) Contact->CancelUncommittedTurnAction();
     StagedRulerCommand.Reset();
     ReleaseWorldEventFeed();
@@ -608,6 +614,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     // Combat callbacks borrow live canonical Registry/WorldStore authority.
     OwnedLuminousTurnBattle.Reset();
     ActiveEncounterDefinitionConsumers.Reset();
+    LastEarnedKitAttempt.Reset();
     TurnInspectionOwner.Reset();
     TurnInspectionBattleId = FOGEntityId();
     PlayerTurnAutoBattleId=FOGEntityId();
@@ -1664,6 +1671,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     FOGNativeCombatAuthorityOverrides AuthorityOverrides,
     FString& OutError,FName RecoveryProvider)
 {
+    if (!RequireNativeCombatHandoffReady(OutError)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction) { OutError=TEXT("Native encounter replacement cannot reenter an action transaction."); return false; }
     TGuardValue<bool> Submitting(bSubmittingNativeAction,true);
     if(OwnedLuminousTurnBattle &&
@@ -1974,7 +1982,6 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     const auto OpeningReactions=OwnedLuminousTurnBattle->GetLastNativeReactions();
     const auto OpeningState=OwnedLuminousTurnBattle->GetState();
     LastNativeOpeningReceipt=LastNativeBattleReceipt=OpeningEvent.EventId;
-    NativeFields.Commit(*OwnedLuminousTurnBattle);
     // An authored BattleStart reaction can already settle the encounter.
     // Expose its actual receipt, not a fictional ordinary action.
     if (OpeningState.Status==EOGTurnBattleStatus::Completed)
@@ -1983,10 +1990,10 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         if (auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
             Session && Session->BoundRulerId==ActiveCombatRulerId)
         { FString Warning; if (!Session->RefreshCanonicalProjections(Warning)) UE_LOG(LogTemp,Warning,TEXT("Opening rewards saved; Ruler view refresh failed: %s"),*Warning); }
-    OnNativeBattleStateCommitted.Broadcast(OpeningState,OpeningEvent.EventId);
+    TArray<FOGResolvedCombatAction> OpeningNotifications;
     for (const auto& Reaction:OpeningReactions)
-        if (Reaction.bExecuted) PublishNativeAction(Reaction.Action,OpeningEvent,OpeningState);
-    ReleaseCompletedEncounterDefinitions();
+        if (Reaction.bExecuted) OpeningNotifications.Add(Reaction.Action);
+    QueueNativeCombatPublication(OpeningEvent,MoveTemp(OpeningNotifications),&NativeFields);
     return true;
 }
 
@@ -1994,6 +2001,7 @@ bool UOGGameCoreSubsystem::ConfigureOwnedNativeAbilities(const FOGEntityId& Unit
     const TArray<UOGNativeCombatAbility*>& Abilities,const TArray<FOGContentId>& RequiredSkills,FString& Error)
 {
     Error.Reset();
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle ||
         OwnedLuminousTurnBattle->GetState().Status!=EOGTurnBattleStatus::Running || RequiredSkills.IsEmpty())
     { Error=TEXT("No live owned encounter is available for native ability admission."); return false; }
@@ -2055,6 +2063,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedLuminousTurnAction(
 bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedCombatAction& Action,
     const UOGTurnContactActionComponent* Contact,FString& OutError)
 {
+    if (!RequireNativeCombatHandoffReady(OutError)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction) { OutError=TEXT("Native combat actions cannot reenter an active transaction."); return false; }
     TGuardValue<bool> Submitting(bSubmittingNativeAction,true);
     if(!bCoreReady || bReleasingCanonicalRuntime ||
@@ -2087,6 +2096,22 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
             !Contact->OwnsResolvedPhysicalSettlement(Encounter,Action))
         { OutError=TEXT("Embodied Turn action requires its exact source motion contact."); return false; }
     }
+    if (!ObserveOwnedNativeFields(OutError)) return false;
+    if (!RequireNativeCombatHandoffReady(OutError)) return false;
+    if (!OwnedLuminousTurnBattle || OwnedLuminousTurnBattle->GetState().BattleId!=Encounter ||
+        OwnedLuminousTurnBattle->GetState().Status!=EOGTurnBattleStatus::Running ||
+        OwnedLuminousTurnBattle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn)
+    { OutError=TEXT("The actual field observation ended the original Turn decision."); return false; }
+    if (Contact && (!IsValid(Contact) || !IsValid(SourceBody) ||
+        UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),Encounter,Action.SourceUnitId)!=SourceBody ||
+        !Contact->OwnsResolvedPhysicalSettlement(Encounter,Action)))
+    { OutError=TEXT("Field consequences invalidated the original physical Turn contact."); return false; }
+    FOGTurnBattle Candidate = *OwnedLuminousTurnBattle;
+    FOGPreparedEarnedKitBoundary EarnedKits;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> EarnedConsumers;
+    if (!PrepareOwnedEarnedKits(Candidate,EarnedKits,EarnedConsumers,OutError)) return false;
+    const bool bEarnedKitsChanged=Candidate.GetNativeAbilityRevision()!=OwnedLuminousTurnBattle->GetNativeAbilityRevision();
+    const auto& CommandConsumers=bEarnedKitsChanged?EarnedConsumers:ActiveEncounterDefinitionConsumers;
     const auto* CommandLibrary=UOGDefinitionLibrary::Get();
     const int64 CommandDefinitionRevision=CommandLibrary?CommandLibrary->GetRevision():-1;
     const FGuid CommandSetupGeneration=PlayerTurnSetupGeneration;
@@ -2094,11 +2119,12 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     bool bLiveSetupContinuity=LiveTurnSetupWitness.IsSet() && !bNativeEncounterRestored &&
         LiveTurnSetupWitness->Battle==Encounter && LiveTurnSetupWitness->DefinitionRevision==CommandDefinitionRevision &&
         WorldStore->TryGetCanonicalReadStamp(CommandStart) && CommandStart==LiveTurnSetupWitness->Stamp;
-    FOGTurnBattle Candidate = *OwnedLuminousTurnBattle;
     FOGNativeBattlefieldTransaction NativeFields;
     if (!NativeFields.Begin(*this,Candidate,OutError)) return false;
     if (!WorldStore->BeginTransaction(OutError)) return false;
     auto RollbackAction=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+    if (!FOGEarnedKitBoundaryPreparation::ValidateTransaction(*WorldStore,*OwnedLuminousTurnBattle,
+        LastNativeBattleReceipt,GetCanonicalWorldTick(),EarnedKits,OutError)) return RollbackAction();
     if (!ReconcileOwnedActionBaseline(Candidate,OutError)) return RollbackAction();
     bool bStillOwned=false;
     if (!TryIsPlayerBattleParticipant(Action.SourceUnitId,bStillOwned,OutError)) return RollbackAction();
@@ -2120,8 +2146,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     if (Before.EncounterDefinitionId.IsValid())
     {
         FString SetupError;
-        if (EncodeEncounterDefinitionClosure(ActiveEncounterDefinitionConsumers,PackageClosure,SetupError) &&
-            EncodeEncounterDefinitionSources(ActiveEncounterDefinitionConsumers,SourceClosure,SetupError))
+        if (EncodeEncounterDefinitionClosure(CommandConsumers,PackageClosure,SetupError) &&
+            EncodeEncounterDefinitionSources(CommandConsumers,SourceClosure,SetupError))
         {
             const auto Setup=FOGCombatActionJournal::CaptureTurnOpeningSetupReferences(*WorldStore,Before,ActiveCombatRulerId,
                 GetPlayerTurnTactics(),PackageClosure,SourceClosure);
@@ -2169,6 +2195,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     FOGNativeBattleOutcome Outcome;
     const int64 FirstSequence=OwnedLuminousTurnBattle->GetLog().GetNextSequence();
     if (!AttachCanonicalCombatEvidence(Candidate,FirstSequence,ActionEvent,OutError) ||
+        !AttachEarnedKitAdmissionEvidence(EarnedKits,ActionEvent,OutError) ||
         !AttachAuthoredPhaseRequest(Candidate,FirstSequence,ActionEvent,OutError) ||
         !WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
         !FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).CommitUse(EquipmentUse,ActionEvent,OutError) ||
@@ -2177,12 +2204,14 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore, Before, ActiveCombatRulerId, CompleteAction, ActionEvent, OutError) ||
         (Candidate.GetState().Status==EOGTurnBattleStatus::Completed &&
          !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(Candidate.GetState(),ActiveCombatRulerId,ActionEvent,Outcome,OutError)) ||
-        !PersistNativeEncounter(Candidate,ActiveCombatRulerId,ActionEvent,&CompleteAction,false,OutError)) return RollbackAction();
+        !PersistNativeEncounter(Candidate,ActiveCombatRulerId,ActionEvent,&CompleteAction,false,OutError,
+            bEarnedKitsChanged?&EarnedConsumers:nullptr)) return RollbackAction();
     FOGCanonicalReadStamp ActionFinal;
     const bool bCaptureActionSetup=bLiveSetupContinuity && WorldStore->TryGetActiveTransactionReadStamp(ActionFinal);
     if (!WorldStore->CommitTransaction(OutError)) return RollbackAction();
     CaptureLiveTurnSetupWitness(Encounter,ActionFinal,CommandDefinitionRevision,CommandSetupGeneration,bCaptureActionSetup);
     *OwnedLuminousTurnBattle=MoveTemp(Candidate);
+    if (bEarnedKitsChanged) ActiveEncounterDefinitionConsumers=MoveTemp(EarnedConsumers);
     LastNativeBattleOutcome=MoveTemp(Outcome);
     // Copy notifications before invoking external presentation listeners.
     const auto Reactions=OwnedLuminousTurnBattle->GetLastNativeReactions();
@@ -2190,18 +2219,16 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     CommittedNativeActionIds.Add(CompleteAction.ActionId);
     for (const auto& Reaction:Reactions) if (Reaction.bExecuted) CommittedNativeActionIds.Add(Reaction.Action.ActionId);
     LastNativeBattleReceipt=ActionEvent.EventId;
-    NativeFields.Commit(*OwnedLuminousTurnBattle);
     SetCommittedNativeCombatProvenance(ActionEvent,AcceptedState,&CompleteAction);
     QueueCommittedAuthoredPhaseRequest(ActionEvent);
     if (!LastNativeBattleOutcome.RewardEventIds.IsEmpty())
         if (auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
             Session && Session->BoundRulerId==ActiveCombatRulerId)
         { FString Warning; if (!Session->RefreshCanonicalProjections(Warning)) UE_LOG(LogTemp,Warning,TEXT("Rewards saved; Ruler view refresh failed: %s"),*Warning); }
-    OnNativeBattleStateCommitted.Broadcast(AcceptedState,ActionEvent.EventId);
-    PublishNativeAction(CompleteAction,ActionEvent,AcceptedState);
+    TArray<FOGResolvedCombatAction> Notifications; Notifications.Add(CompleteAction);
     for (const auto& Reaction:Reactions) if (Reaction.bExecuted)
-        PublishNativeAction(Reaction.Action,ActionEvent,AcceptedState);
-    ReleaseCompletedEncounterDefinitions();
+        Notifications.Add(Reaction.Action);
+    QueueNativeCombatPublication(ActionEvent,MoveTemp(Notifications),&NativeFields);
     return true;
 }
 
@@ -2211,6 +2238,7 @@ bool UOGGameCoreSubsystem::ResolveOwnedLuminousRegisteredContest(
     bool& bOutWon,FString& OutError)
 {
     bOutWon=false;
+    if (!RequireNativeCombatHandoffReady(OutError)) return false;
     if(!bCoreReady || bReleasingCanonicalRuntime ||
        !OwnedLuminousTurnBattle ||
        OwnedLuminousTurnBattle->GetState().Status!=EOGTurnBattleStatus::Running)

@@ -18,7 +18,7 @@ bool EntityCondition(FName Predicate)
 bool OGNativeFieldEventEvidence::IsEvent(FName Type)
 {
     return Type==TEXT("OnFieldStarted") || Type==TEXT("OnFieldEntered") ||
-        Type==TEXT("OnFieldExited") || Type==TEXT("OnFieldEnded");
+        Type==TEXT("OnFieldExited") || Type==TEXT("OnFieldEnded") || Type==TEXT("OnFieldPulsed");
 }
 bool OGNativeFieldEventEvidence::IsPredicate(FName Predicate)
 {
@@ -42,7 +42,8 @@ bool OGNativeFieldEventEvidence::Read(const FOGCombatLogEvent& Event,FName Event
     Out={};
     const auto Expected=EventType==TEXT("OnFieldStarted")?EOGCombatLogEventType::FieldStarted:
         EventType==TEXT("OnFieldEntered")?EOGCombatLogEventType::FieldEntered:
-        EventType==TEXT("OnFieldExited")?EOGCombatLogEventType::FieldExited:EOGCombatLogEventType::FieldEnded;
+        EventType==TEXT("OnFieldExited")?EOGCombatLogEventType::FieldExited:
+        EventType==TEXT("OnFieldPulsed")?EOGCombatLogEventType::FieldPulsed:EOGCombatLogEventType::FieldEnded;
     if (!IsEvent(EventType) || Event.Type!=Expected || !Event.SourceUnitId.IsValid() ||
         !Event.TargetUnitId.IsValid() || !Event.SkillId.IsValid())
     { Error=TEXT("The queued field event does not match an actual retained lifecycle receipt."); return false; }

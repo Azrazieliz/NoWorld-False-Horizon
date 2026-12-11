@@ -72,6 +72,7 @@ bool Grant(FOGCharacterEffectiveKitProjection& Out,const FOGContentId& Identity,
     {
         const auto* Passive=Library?Cast<UOGNativeCombatPassive>(Library->Resolve(Ref.System,Ref.Id)):nullptr;
         FOGCombatUnitState Source; Source.IdentityId=Identity; Source.SkillSet=Out.Skills;
+        Source.SkillSet.PassiveSkills.AddUnique(Ref.Id);
         if (Ref.System!=TEXT("passive") || !Passive || !Passive->ValidateDefinition(Error) || !Passive->Specification.MatchesSource(Source))
         { if (Error.IsEmpty()) Error=TEXT("Selected passive lacks its installed compatible execution source."); return false; }
     }

@@ -27,7 +27,6 @@ bool FOGTurnBattle::InitializeNativePassives(const TArray<FOGNativePassiveBindin
         { if (Error.IsEmpty()) Error=TEXT("Native passive requires its actual participant and exact owned passive kit."); return false; }
         for (const auto& Rule:B.Specification.Triggers)
         {
-            if (Rule.bRequiresTeamLeader && !IsTurnTeamLeader(*Owner)) continue;
             for (const auto& Action:Rule.Trigger.ActionIds)
             {
                 const auto* M=FOGNativeCombatMechanisms::FindForSkill(*Owner,Action);
@@ -54,6 +53,8 @@ bool FOGTurnBattle::HasNativeReactionProof(const FOGCombatUnitState& Unit,const 
     const auto& Q=NativeReactionProof.GetValue();
     const auto* Rule=NativePassiveRules.Find(NativePassiveKey(Unit.UnitEntityId,Q.TriggerId));
     return Q.OwnerUnitId==Unit.UnitEntityId && Q.ActionId==Skill && Rule &&
+        IsNativePassiveCurrentlyOwned(Unit.UnitEntityId,Rule->PassiveSkillId) &&
+        (!Rule->Rule.bRequiresTeamLeader || IsTurnTeamLeader(Unit)) &&
         Rule->Rule.Trigger.ActionIds.Contains(Skill) && OutstandingTriggeredActionSequences.Contains(Q.QueueSequence);
 }
 bool FOGTurnBattle::IsNativeAbilityAuthorized(const FOGCombatUnitState& Unit,const FOGContentId& Skill) const
@@ -326,7 +327,18 @@ bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* R
         const FString Group=Trigger+FString::Printf(TEXT("|%lld"),static_cast<long long>(Q.SourceSequence));
         FString Unavailable;
         const auto* Owner=FindUnit(Q.OwnerUnitId);
-        if (!Owner || !HasAdmittedReactionExecutor(*Owner,Registered.Rule,Q.ActionId))
+        if (!Owner)
+        { Error=TEXT("The retained native reaction owner is absent."); return false; }
+        bool Owned=IsNativePassiveCurrentlyOwned(Q.OwnerUnitId,Registered.PassiveSkillId);
+        if (Owned && SkillAuthority && !SkillAuthority(*Owner,Registered.PassiveSkillId,Owned,Error)) return false;
+        if (!Owned)
+        {
+            Record.Outcome=TEXT("passive_grant_no_longer_current");
+            LastNativeReactions.Add(MoveTemp(Record));
+            if (!CompleteTriggeredActionMutating(Q.QueueSequence,Error)) return false;
+            continue;
+        }
+        if (!HasAdmittedReactionExecutor(*Owner,Registered.Rule,Q.ActionId))
         { Error=TEXT("Missing admitted native reaction executor: ")+Q.ActionId.ToString(); return false; }
         if (Registered.Rule.bRequiresTeamLeader && !IsTurnTeamLeader(*Owner))
         {

@@ -282,9 +282,10 @@ bool UOGTurnContactActionComponent::StageTurnAction(
         ? GI->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     const FOGTurnBattle* Battle =
         Core && Core->IsCoreReady() ? Core->GetOwnedLuminousTurnBattle() : nullptr;
-    if (!World || !World->IsGameWorld() || !GetOwner() ||
+    if (!IsInGameThread() || !World || !World->IsGameWorld() || !GetOwner() ||
         !Battle || Battle->GetState().Status != EOGTurnBattleStatus::Running ||
         Battle->GetState().ExecutionMode != EOGCombatExecutionMode::Turn ||
+        Core->bSubmittingNativeAction ||
         !Requested.SourceUnitId.IsValid() || !Requested.SkillId.IsValid() ||
         ApprovedMotionSemantic.IsNone())
     {
@@ -296,13 +297,6 @@ bool UOGTurnContactActionComponent::StageTurnAction(
         OutError = TEXT("Wait for the current Turn interaction to finish.");
         return false;
     }
-    const int32 Acting = Battle->SelectNextActingUnitIndex();
-    if (!Battle->GetState().Units.IsValidIndex(Acting) ||
-        Battle->GetState().Units[Acting].UnitEntityId != Requested.SourceUnitId)
-    {
-        OutError = TEXT("This real character is not the current action-value actor.");
-        return false;
-    }
     // Never stage a canonical battle action on an unbound or unrelated World
     // actor: the real embodied participant must own this exact battle/unit.
     const auto* Binding =
@@ -311,6 +305,31 @@ bool UOGTurnContactActionComponent::StageTurnAction(
             Battle->GetState().BattleId, Requested.SourceUnitId))
     {
         OutError = TEXT("The original World character is not bound to this battle unit.");
+        return false;
+    }
+    const auto OriginalBattle = Battle->GetState().BattleId;
+    const TWeakObjectPtr<AActor> OriginalBody(GetOwner());
+    // Admit actual earned sources before this component becomes a held contact.
+    // The durable refresh may publish callbacks, so reacquire its live projection.
+    if (!Core->SynchronizeOwnedEarnedKits(OutError)) return false;
+    Battle = Core->IsCoreReady() ? Core->GetOwnedLuminousTurnBattle() : nullptr;
+    const auto* CurrentBinding = GetOwner()
+        ? GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>() : nullptr;
+    if (!OriginalBody.IsValid() || GetOwner()!=OriginalBody.Get() || GetWorld()!=World ||
+        bStaged || bResolving || !Battle || Battle->GetState().BattleId!=OriginalBattle ||
+        Battle->GetState().Status!=EOGTurnBattleStatus::Running ||
+        Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn ||
+        Core->bSubmittingNativeAction || Core->IsNativeTurnInspectionPaused() || Core->IsRulerTurnCommandStaged() ||
+        !CurrentBinding || !CurrentBinding->IsBoundTo(OriginalBattle,Requested.SourceUnitId))
+    {
+        OutError = TEXT("The actual Turn decision changed while its earned skills were synchronized.");
+        return false;
+    }
+    const int32 Acting = Battle->SelectNextActingUnitIndex();
+    if (!Battle->GetState().Units.IsValidIndex(Acting) ||
+        Battle->GetState().Units[Acting].UnitEntityId != Requested.SourceUnitId)
+    {
+        OutError = TEXT("This real character is not the current action-value actor.");
         return false;
     }
     const auto* Appearance =

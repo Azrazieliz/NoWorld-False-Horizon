@@ -20,4 +20,11 @@ public:
     static bool Execute(IOGWorldStore& Store,const FOGEntityId& BattleId,const FOGResolvedCombatAction& Action,
         const FOGCombatUnitState& Source,FOGCombatUnitState& Target,const FOGNativeAbilityEffectOperation& Operation,
         int32 Index,int64 Tick,FOGEntityId& Receipt,FString& Error,const FOGEquipmentCatalog* AdmittedEquipment=nullptr);
+private:
+    friend class UOGGameCoreSubsystem;
+    /** Only the live Core callback can use its enclosing native vitality commit.
+     * Ordinary callers retain the independent equipment/stat transition guard. */
+    static bool ExecuteOwned(IOGWorldStore& Store,const FOGEntityId& BattleId,const FOGResolvedCombatAction& Action,
+        const FOGCombatUnitState& Source,FOGCombatUnitState& Target,const FOGNativeAbilityEffectOperation& Operation,
+        int32 Index,int64 Tick,FOGEntityId& Receipt,FString& Error);
 };

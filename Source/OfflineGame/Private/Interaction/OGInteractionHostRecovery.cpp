@@ -30,6 +30,7 @@ bool UOGFoundationInteractionHost::SuspendForRecovery(FName Reason,FString& Erro
     if (!Runtime || !Runtime->IsActive()) return true;
     const int64 Tick=Core.IsValid()?Core->GetCanonicalWorldTick():LastTick;
     const bool Saved=Runtime->Suspend(Reason,Tick,Error);
+    if (Runtime->IsActive()) { Status=Error; return false; }
     RestoreGameplay();
     Status=Saved?TEXT("Interaction suspended with its exact action phase and participant identities."):Error;
     return Saved;
@@ -38,8 +39,6 @@ bool UOGFoundationInteractionHost::ResumeSession(const FOGEntityId& Session,FStr
 {
     if (!Initialize() || !Runtime || IsActive() || PendingResumeSession.IsValid())
     { Error=IsActive()?TEXT("Finish the active native interaction before recovering another session."):Status; return false; }
-    if (const auto* Battle=Core->GetOwnedLuminousTurnBattle(); Battle && Battle->GetState().Status==EOGTurnBattleStatus::Running)
-    { Error=TEXT("Interaction recovery waits for the current combat encounter to end."); return false; }
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
     TSharedPtr<FJsonObject> Record;
     if (!BoundStore->TryReadEntity(Session,Found,Kind,Json,Revision,Error) || !Found || Kind!=TEXT("interaction_session") ||
@@ -108,8 +107,13 @@ bool UOGFoundationInteractionHost::ResumeSession(const FOGEntityId& Session,FStr
     }
     const auto PreviousDefinition=SelectedDefinition; const auto PreviousGraph=SelectedGraphId;
     SelectedDefinition=Definition; SelectedGraphId=Definition->GraphId;
+    ActiveDefinitionConsumer=MoveTemp(Consumer);
     TGuardValue<FOGEntityId> Recovery(PendingResumeSession,Session);
     if (!EnterAuthored(Entry,Graph))
-    { Error=Status; SelectedDefinition=PreviousDefinition; SelectedGraphId=PreviousGraph; return false; }
-    ActiveDefinitionConsumer=MoveTemp(Consumer); return true;
+    {
+        Error=Status;
+        if (!IsActive()) { ActiveDefinitionConsumer.Reset(); SelectedDefinition=PreviousDefinition; SelectedGraphId=PreviousGraph; }
+        return false;
+    }
+    return true;
 }

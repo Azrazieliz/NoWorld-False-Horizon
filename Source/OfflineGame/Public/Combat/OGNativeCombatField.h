@@ -29,6 +29,11 @@ struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
      * The two clocks advance only in their actual mode; no conversion is made. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 TurnOwnerActions=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 WorldDurationMilliseconds=0;
+    /** Optional authored pulse intervals; zero disables that mode. Turn
+     * countdowns pause in World, and World deadlines pause in Turn. A pulse
+     * exactly at expiry precedes removal, matching shared periodic effects. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 TurnPulseIntervalOwnerActions=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 WorldPulseIntervalMilliseconds=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequiresLivingOwner=true;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bIncludeReserves=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldRecipients Recipients=EOGNativeFieldRecipients::All;
@@ -83,6 +88,8 @@ struct OFFLINEGAME_API FOGNativeFieldInstance
     UPROPERTY(BlueprintReadOnly) int64 AppliedAtOwnerAction=0;
     UPROPERTY(BlueprintReadOnly) int64 RemainingOwnerActions=0;
     UPROPERTY(BlueprintReadOnly) int64 ExpiresAtWorldMilliseconds=-1;
+    UPROPERTY(BlueprintReadOnly) int64 RemainingOwnerActionsToPulse=0;
+    UPROPERTY(BlueprintReadOnly) int64 NextWorldPulseMilliseconds=-1;
     UPROPERTY(BlueprintReadOnly) TArray<FOGEntityId> Members;
     UPROPERTY(BlueprintReadOnly) TArray<FOGEntityId> EffectiveMembers;
 };

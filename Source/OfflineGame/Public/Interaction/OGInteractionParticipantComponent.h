@@ -85,7 +85,7 @@ public:
     /** Applies ordinary mesh update policy to every native part; restores exact
      * prior settings on release, unbind, destruction, and part replacement. */
     void SetInteractionSignificance(bool bActionRelevant, bool bCameraRelevant);
-    void RestoreSignificance();
+    void RestoreSignificance(bool bRestoreNativePolicy=true);
     bool IsInInteractionPresentation() const { return bHasSignificance; }
     FOGInteractionParticipantSignificanceChanged OnSignificanceChanged;
 

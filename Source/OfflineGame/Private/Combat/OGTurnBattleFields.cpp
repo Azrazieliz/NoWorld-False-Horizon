@@ -1,4 +1,5 @@
 #include "Combat/OGTurnBattle.h"
+#include "Math/OGCheckedCombatClock.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonSerializer.h"
@@ -64,6 +65,8 @@ bool FOGTurnBattle::RecordNativeField(EOGCombatLogEventType Type,const FOGNative
     Data->SetNumberField(TEXT("source_operation_index"),Field.SourceOperationIndex);
     Data->SetStringField(TEXT("remaining_owner_actions_exact"),LexToString(Field.RemainingOwnerActions));
     Data->SetStringField(TEXT("expires_world_ms_exact"),LexToString(Field.ExpiresAtWorldMilliseconds));
+    Data->SetStringField(TEXT("remaining_owner_actions_to_pulse_exact"),LexToString(Field.RemainingOwnerActionsToPulse));
+    Data->SetStringField(TEXT("next_world_pulse_ms_exact"),LexToString(Field.NextWorldPulseMilliseconds));
     Data->SetStringField(TEXT("observed_world_ms_exact"),LexToString(State.WorldElapsedMilliseconds));
     Data->SetStringField(TEXT("reason"),Reason);
     FOGCombatLogEvent Event; Event.Type=Type; Event.SourceUnitId=Field.OwnerUnitId;
@@ -72,7 +75,8 @@ bool FOGTurnBattle::RecordNativeField(EOGCombatLogEventType Type,const FOGNative
     const int64 Sequence=Log.GetNextSequence(); Log.Append(MoveTemp(Event));
     const FName Trigger=Type==EOGCombatLogEventType::FieldStarted?TEXT("OnFieldStarted"):
         Type==EOGCombatLogEventType::FieldEntered?TEXT("OnFieldEntered"):
-        Type==EOGCombatLogEventType::FieldExited?TEXT("OnFieldExited"):TEXT("OnFieldEnded");
+        Type==EOGCombatLogEventType::FieldExited?TEXT("OnFieldExited"):
+        Type==EOGCombatLogEventType::FieldPulsed?TEXT("OnFieldPulsed"):TEXT("OnFieldEnded");
     if (State.Status==EOGTurnBattleStatus::Running)
         QueueTriggerEvent(Trigger,Field.OwnerUnitId,Participant,Field.SourceSkillId,Sequence);
     return true;
@@ -245,11 +249,19 @@ bool FOGTurnBattle::ExecuteNativeFieldOperation(const FOGResolvedCombatAction& A
         ++Field.AppliedAtOwnerAction;
     }
     Field.RemainingOwnerActions=Definition->TurnOwnerActions;
+    Field.RemainingOwnerActionsToPulse=Definition->TurnPulseIntervalOwnerActions;
     if (Definition->WorldDurationMilliseconds>0)
     {
         if (Definition->WorldDurationMilliseconds>MAX_int64-State.WorldElapsedMilliseconds)
         { Error=TEXT("Field World duration exceeds the existing exact combat clock."); return false; }
         Field.ExpiresAtWorldMilliseconds=State.WorldElapsedMilliseconds+Definition->WorldDurationMilliseconds;
+    }
+    if (Definition->WorldPulseIntervalMilliseconds>0)
+    {
+        int64 Due=0;
+        if (OGCheckedCombatClock::TryAdd(State.WorldElapsedMilliseconds,Definition->WorldPulseIntervalMilliseconds,Due) &&
+            (Field.ExpiresAtWorldMilliseconds<0 || Due<=Field.ExpiresAtWorldMilliseconds))
+            Field.NextWorldPulseMilliseconds=Due;
     }
     if (!NativeFieldWitnesses || !NativeFieldWitnesses(State,*Definition,Field,Error) || !Field.bHasAnchorTransform)
     { if (Error.IsEmpty()) Error=TEXT("Field activation cannot substitute an invisible aura for its actual authored native representation."); return false; }
@@ -257,15 +269,46 @@ bool FOGTurnBattle::ExecuteNativeFieldOperation(const FOGResolvedCombatAction& A
     if (!RecordNativeField(EOGCombatLogEventType::FieldStarted,Field,Field.AnchorUnitId,TEXT("accepted_authored_activation"),Error)) return false;
     return RefreshNativeFields(Error);
 }
+bool FOGTurnBattle::PulseNativeField(const FOGEntityId& InstanceId,const TCHAR* Reason,FString& Error)
+{
+    // Membership is witnessed at this real clock boundary. One pulse queues
+    // its exact recipient snapshot through the same lifecycle trigger runtime
+    // as entry/exit; it never supplies a substitute damage or healing packet.
+    if (!RefreshNativeFields(Error)) return false;
+    const auto* Field=NativeFields.Find(InstanceId);
+    if (Field)
+    {
+        const auto Snapshot=*Field;
+        for (const auto& Member:Snapshot.EffectiveMembers)
+            if (!RecordNativeField(EOGCombatLogEventType::FieldPulsed,Snapshot,Member,Reason,Error)) return false;
+    }
+    FlushTriggerRuntimeQueueToBattleQueue();
+    return ResolveNativeReactions(Error) && ResolvePendingReplacementsMutating(Error) && ResolveNativeReactions(Error);
+}
 bool FOGTurnBattle::AdvanceNativeFieldOwnerAction(const FOGEntityId& Owner,FString& Error)
 {
     if (State.ExecutionMode!=EOGCombatExecutionMode::Turn) return true;
-    TArray<FOGEntityId> Expired;
-    for (auto& Pair:NativeFields)
-        if (Pair.Value.OwnerUnitId==Owner && NativeOwnerActions.FindRef(Owner)>Pair.Value.AppliedAtOwnerAction &&
-            Pair.Value.RemainingOwnerActions>0 && --Pair.Value.RemainingOwnerActions==0) Expired.Add(Pair.Key);
-    SortIds(Expired);
-    for (const auto& Id:Expired) if (!RemoveNativeField(Id,TEXT("authored_owner_action_expiry"),Error)) return false;
+    TArray<FOGEntityId> Due;
+    for (const auto& Pair:NativeFields)
+        if (Pair.Value.OwnerUnitId==Owner && NativeOwnerActions.FindRef(Owner)>Pair.Value.AppliedAtOwnerAction) Due.Add(Pair.Key);
+    SortIds(Due);
+    for (const auto& Id:Due)
+    {
+        auto* Field=NativeFields.Find(Id); if (!Field) continue;
+        const auto* Definition=NativeFieldDefinitions.Find(Field->DefinitionId);
+        if (!Definition) { Error=TEXT("A field owner-action pulse lost its admitted source definition."); return false; }
+        const bool Expired=Field->RemainingOwnerActions>0 && --Field->RemainingOwnerActions==0;
+        const bool Pulse=Field->RemainingOwnerActionsToPulse>0 && --Field->RemainingOwnerActionsToPulse==0;
+        if (Pulse)
+        {
+            Field->RemainingOwnerActionsToPulse=Definition->TurnPulseIntervalOwnerActions;
+            // Shared periodic ordering is inclusive: the last due pulse is
+            // resolved before this exact field is removed at the same boundary.
+            if (!PulseNativeField(Id,TEXT("owner_action_interval"),Error)) return false;
+        }
+        // A pulse reaction may already have removed this original instance.
+        if (Expired && !RemoveNativeField(Id,TEXT("authored_owner_action_expiry"),Error)) return false;
+    }
     return RefreshNativeFields(Error);
 }
 const FOGNativeContextualRule* FOGTurnBattle::FindNativeContextualRule(const FOGEntityId& Recipient,const FOGEntityId& Instance) const

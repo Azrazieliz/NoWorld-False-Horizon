@@ -109,8 +109,14 @@ bool FOGCharacterSkillSelectionService::Execute(const FOGCharacterSkillSelection
         Applied=true; return true;
     }
     FTransaction Transaction(Store,Error); if (!Transaction) return false;
-    if (!Learner(Store,Request.ActorId,Request.SubjectId,Tick,Error) ||
-        !FOGCombatVitalityService(Store).RequireOutsideCommittedEncounter(Request.SubjectId,Error)) return false;
+    if (!Learner(Store,Request.ActorId,Request.SubjectId,Tick,Error)) return false;
+    if (KitBoundary)
+    {
+        FOGCharacterKitBoundaryReadiness Boundary;
+        if (!KitBoundary(Request.SubjectId,Tick,Boundary,Error)) return false;
+        if (!Boundary.bAvailable) { Error=Boundary.Reason; return false; }
+    }
+    else if (!FOGCombatVitalityService(Store).RequireOutsideCommittedEncounter(Request.SubjectId,Error)) return false;
     TArray<FOGEntitySkillRecord> Skills;
     if (!Store.ListEntitySkills(Request.SubjectId,Skills,Error)) return false;
     TArray<FOGContentId> Keys; Request.Selections.GetKeys(Keys);

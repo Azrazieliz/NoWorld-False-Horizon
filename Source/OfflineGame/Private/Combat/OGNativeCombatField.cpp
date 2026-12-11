@@ -7,6 +7,7 @@ bool FOGNativeCombatFieldSpecification::Validate(FString& Error) const
         GeometryComponentName.IsNone() || RelativeTransform.ContainsNaN() ||
         (TurnOwnerActions!=-1 && TurnOwnerActions<=0) ||
         (WorldDurationMilliseconds!=-1 && WorldDurationMilliseconds<=0) ||
+        TurnPulseIntervalOwnerActions<0 || WorldPulseIntervalMilliseconds<0 ||
         static_cast<uint8>(Recipients)>static_cast<uint8>(EOGNativeFieldRecipients::Owner) ||
         ConflictGroup.IsNone() || (OverlapPolicy!=TEXT("exclusive") && OverlapPolicy!=TEXT("additive")) ||
         !Priority.SourceRuleId.IsValid() || (bLifecycleOnly?(!StatEffects.IsEmpty() || !RuleEffects.IsEmpty()):(StatEffects.IsEmpty() && RuleEffects.IsEmpty())))

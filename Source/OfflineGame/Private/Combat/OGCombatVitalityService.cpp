@@ -17,7 +17,8 @@ namespace
 constexpr const TCHAR* VitalityField=TEXT("native_combat_vitality");
 bool IsCombatReceipt(FName Type)
 {
-    return Type==TEXT("combat.encounter_started") || Type==TEXT("combat.turn_action_resolved") ||
+    return Type==TEXT("combat.encounter_started") || Type==TEXT("combat.turn_action_resolved") || Type==TEXT("combat.native_fields_observed") ||
+        Type==TEXT("combat.earned_kits_admitted") ||
         Type==TEXT("combat.world_mode_changed") || Type==TEXT("combat.world_cast_started") ||
         Type==TEXT("combat.world_impact_resolved") || Type==TEXT("combat.world_cast_cancelled") ||
         (Type==TEXT("combat.world_clock_advanced") || Type==TEXT("combat.world_party_configured") || Type==TEXT("combat.world_party_switched") || Type==TEXT("combat.world_withdrawal_changed")) || Type==TEXT("combat.ruler_command");
@@ -161,7 +162,8 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
         Battle!=Saved.BattleId.ToString())
     { Error=TEXT("Stored health lost its actual gameplay receipt."); return false; }
     const bool Opening=Event.EventType==TEXT("combat.encounter_started");
-    const bool Allowed=Opening || Event.EventType==TEXT("combat.turn_action_resolved") ||
+    const bool Allowed=Opening || Event.EventType==TEXT("combat.turn_action_resolved") || Event.EventType==TEXT("combat.native_fields_observed") ||
+        Event.EventType==TEXT("combat.earned_kits_admitted") ||
         Event.EventType==TEXT("combat.world_mode_changed") || Event.EventType==TEXT("combat.world_cast_started") ||
         Event.EventType==TEXT("combat.world_impact_resolved") || Event.EventType==TEXT("combat.world_cast_cancelled") ||
         (Event.EventType==TEXT("combat.world_clock_advanced") || Event.EventType==TEXT("combat.world_party_configured") || Event.EventType==TEXT("combat.world_party_switched") || Event.EventType==TEXT("combat.world_withdrawal_changed")) || Event.EventType==TEXT("combat.ruler_command");
@@ -328,13 +330,21 @@ bool FOGCombatVitalityService::Read(const FOGEntityId& Entity,bool& Found,FOGSto
 }
 bool FOGCombatVitalityService::RequireOutsideCommittedEncounter(const FOGEntityId& Entity,FString& Error) const
 {
+    bool Outside=false;
+    if (!IsOutsideCommittedEncounter(Entity,Outside,Error)) return false;
+    if (!Outside)
+    { Error=TEXT("This participant belongs to an unsettled canonical encounter; finish or recover it before an independent permanent mutation."); return false; }
+    return true;
+}
+bool FOGCombatVitalityService::IsOutsideCommittedEncounter(const FOGEntityId& Entity,bool& Outside,FString& Error) const
+{
+    Outside=false;
     bool Found=false; FOGStoredCombatVitality Saved;
     if (!Read(Entity,Found,Saved,Error)) return false;
-    if (!Found) return true;
+    if (!Found) { Outside=true; return true; }
     FOGEntityId Owner; bool ProviderRequired=false;
     if (!ReadCommittedEncounterReservation(Store,Saved,Owner,ProviderRequired,Error)) return false;
-    if (Owner.IsValid())
-    { Error=TEXT("This participant belongs to an unsettled canonical encounter; finish or recover it before an independent permanent mutation."); return false; }
+    Outside=!Owner.IsValid();
     return true;
 }
 
@@ -663,7 +673,8 @@ bool FOGCombatVitalityService::Commit(const FOGTurnBattleState& Before,const FOG
     bool Exists=false; FOGWorldEvent Durable; TSharedPtr<FJsonObject> Proof; FString Battle;
     if (!Store.TryReadWorldEvent(Receipt.EventId,Exists,Durable,Error)) return false;
     const bool Opening=Receipt.EventType==TEXT("combat.encounter_started");
-    const bool Allowed=Opening || Receipt.EventType==TEXT("combat.turn_action_resolved") ||
+    const bool Allowed=Opening || Receipt.EventType==TEXT("combat.turn_action_resolved") || Receipt.EventType==TEXT("combat.native_fields_observed") ||
+        Receipt.EventType==TEXT("combat.earned_kits_admitted") ||
         Receipt.EventType==TEXT("combat.world_mode_changed") || Receipt.EventType==TEXT("combat.world_cast_started") ||
         Receipt.EventType==TEXT("combat.world_impact_resolved") || Receipt.EventType==TEXT("combat.world_cast_cancelled") ||
         (Receipt.EventType==TEXT("combat.world_clock_advanced") || Receipt.EventType==TEXT("combat.world_party_configured") || Receipt.EventType==TEXT("combat.world_party_switched") || Receipt.EventType==TEXT("combat.world_withdrawal_changed")) || Receipt.EventType==TEXT("combat.ruler_command");

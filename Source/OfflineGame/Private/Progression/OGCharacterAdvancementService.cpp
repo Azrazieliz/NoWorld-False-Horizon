@@ -85,9 +85,11 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
     FOGCharacterAdvancementQualification Qualification;
     if (!QualifyResolved(*Rule,Request,Tick,Qualification,Error)) return false;
     if (!Qualification.bQualified) return Transaction.Commit();
-    // Out-of-encounter development does not silently rewrite an independently
-    // checkpointed native battle. Its queued source remains available on resume.
-    if (!FOGCombatVitalityService(Store).RequireOutsideCommittedEncounter(Request.SubjectId,Error)) return false;
+    // Only the actual encounter owner may admit an earned-kit mutation at its
+    // settled boundary. Mixed physical/stat/World consequences keep their own authority.
+    FOGCharacterKitBoundaryReadiness Boundary;
+    if (!ReadAdvancementBoundary(Store,*Rule,Request.SubjectId,Tick,KitBoundary,Boundary,Error)) return false;
+    if (!Boundary.bAvailable) { Error=Boundary.Reason; return false; }
     if (!Spend(Store,Request.ActorId,Rule->Costs,Tick,Error)) return false;
     TSharedPtr<FJsonObject> Evidence;
     if (!Read(Qualification.EvidenceJson,Evidence,Error)) return false;

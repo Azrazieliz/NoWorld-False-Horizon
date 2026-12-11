@@ -74,17 +74,26 @@ using FOGCombatConditionEvaluator =
         const FOGConditionDefinition&,
         const FOGCombatTriggerContext&)>;
 
+/** Per-event ownership gate, including bindings with no ordinary conditions. */
+using FOGCombatTriggerBindingAdmission =
+    TFunction<bool(const FOGCombatTriggerBinding&,const FOGCombatTriggerContext&)>;
+
 class OFFLINEGAME_API FOGCombatTriggerRuntime
 {
 public:
     void SetBindings(TArray<FOGCombatTriggerBinding> InBindings);
+    /** Adds only genuinely new exact bindings; queued evidence and sequence
+     * counters remain intact. Existing bindings cannot be replaced. */
+    bool AppendBindings(const TArray<FOGCombatTriggerBinding>& InBindings,FString& Error);
     void SetConditionEvaluator(FOGCombatConditionEvaluator InEvaluator)
     {
         ConditionEvaluator = MoveTemp(InEvaluator);
     }
 
-    void QueueForEvent(const FOGCombatTriggerContext& Context,const FOGCombatConditionEvaluator* Override=nullptr);
+    void QueueForEvent(const FOGCombatTriggerContext& Context,const FOGCombatConditionEvaluator* Override=nullptr,
+        const FOGCombatTriggerBindingAdmission* Admission=nullptr);
     bool HasSequenceFailure() const { return bSequenceFailure; }
+    bool HasQueuedActions() const { return !QueuedActions.IsEmpty(); }
     TArray<FOGQueuedTriggeredAction> DrainQueuedActions();
     void Reset();
 

@@ -23,7 +23,9 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "UObject/SoftObjectPath.h"
 #include "World/OGDomainPowerExecution.h"
+#include "Interaction/OGSystemicInteractionRuntime.h"
 
 namespace
 {
@@ -42,7 +44,8 @@ bool ReceiptDeclaresCombatRoot(FName EventType)
 
 bool IsEncounterCombatReceipt(FName EventType)
 {
-    return ReceiptDeclaresCombatRoot(EventType) || EventType==TEXT("combat.encounter_started") ||
+    return ReceiptDeclaresCombatRoot(EventType) || EventType==TEXT("combat.encounter_started") || EventType==TEXT("combat.native_fields_observed") ||
+        EventType==TEXT("combat.earned_kits_admitted") ||
         EventType==TEXT("combat.world_mode_changed") || EventType==TEXT("combat.world_impact_resolved") ||
         EventType==TEXT("combat.world_cast_cancelled") || (EventType==TEXT("combat.world_clock_advanced") || EventType==TEXT("combat.world_party_configured") || EventType==TEXT("combat.world_party_switched") || EventType==TEXT("combat.world_withdrawal_changed"));
 }
@@ -68,7 +71,8 @@ bool ReadVerifiedEncounterCheckpointReceipt(IOGWorldStore& Store,const FOGEntity
 
 bool VerifyCommittedWorldCastProjection(const FOGTurnBattle& Battle,const FOGWorldEvent& Committed,FString& Error)
 {
-    if (!Committed.EventType.ToString().StartsWith(TEXT("combat.world_"))) return true;
+    if (!Committed.EventType.ToString().StartsWith(TEXT("combat.world_")) && Committed.EventType!=TEXT("combat.native_fields_observed") &&
+        Committed.EventType!=TEXT("combat.earned_kits_admitted")) return true;
     const auto Invalid=[&](){Error=TEXT("Recovered World casts differ from the committed encounter receipt."); return false;};
     TSharedPtr<FJsonObject> Payload;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Committed.PayloadJson),Payload) || !Payload) return Invalid();
@@ -346,14 +350,163 @@ bool UOGGameCoreSubsystem::VerifyAuthoredPhaseSponsorFrontier(const FAuthoredPha
         !Record->TryGetStringField(TEXT("state"),State) || (State!=TEXT("available") && State!=TEXT("provider_required")) ||
         !ReadEncounterRecoveryId(*Record,TEXT("ruler_id"),Owner) || Owner!=ActiveCombatRulerId ||
         !ReadEncounterRecoveryId(*Record,TEXT("battle_id"),Battle) || Battle!=Request.Battle ||
-        !ReadEncounterRecoveryId(*Record,TEXT("receipt_id"),Receipt) || Receipt!=Request.Receipt)
+        !ReadEncounterRecoveryId(*Record,TEXT("receipt_id"),Receipt) || Receipt!=LastNativeBattleReceipt ||
+        !IsNativeBoundaryReceiptSuccessor(ActiveCombatRulerId,Request.Battle,Request.Receipt,Receipt,Error))
     { Error=TEXT("Canonical encounter advanced past the authored phase sponsor."); return false; }
     return true;
 }
 
+namespace
+{
+struct FRetainedInteractionBodyControl
+{
+    FOGEntityId Session;
+    FOGEntityId Participant;
+    FString ActorClass;
+    bool bMovement=false;
+    uint8 Movement=0;
+    uint8 CustomMovement=0;
+    bool bHidden=false;
+    bool Hidden=false;
+};
+struct FRetainedInteractionHandoff
+{
+    FOGTurnBattleState State;
+    TArray<FOGEntityId> Sessions;
+    TArray<FRetainedInteractionBodyControl> Bodies;
+};
+
+bool ReadInteractionHandoff(const FJsonObject& Marker,const FOGEntityId& Ruler,
+    const FOGEntityId& Battle,const FOGEntityId& Receipt,int64 ReceiptTick,EOGTurnBattleStatus Status,
+    const FOGTurnBattleState* Expected,FRetainedInteractionHandoff& Out,FString& Error)
+{
+    Out={}; FString Schema,Tick,Runtime; FOGEntityId SavedRuler,SavedBattle,SavedReceipt; int64 At=-1;
+    const TArray<TSharedPtr<FJsonValue>>* Sessions=nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Bodies=nullptr;
+    if (!Marker.TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.interaction_combat_handoff.v1") ||
+        !ReadEncounterRecoveryId(Marker,TEXT("ruler_id"),SavedRuler) || SavedRuler!=Ruler ||
+        !ReadEncounterRecoveryId(Marker,TEXT("battle_id"),SavedBattle) || SavedBattle!=Battle ||
+        !ReadEncounterRecoveryId(Marker,TEXT("receipt_id"),SavedReceipt) || SavedReceipt!=Receipt ||
+        !Marker.TryGetStringField(TEXT("world_tick_exact"),Tick) || !LexTryParseString(At,*Tick) ||
+        At<0 || Tick!=LexToString(At) || At!=ReceiptTick ||
+        !Marker.TryGetArrayField(TEXT("session_ids"),Sessions) || !Sessions || Sessions->IsEmpty() ||
+        !Marker.TryGetArrayField(TEXT("body_controls"),Bodies) || !Bodies ||
+        !Marker.TryGetStringField(TEXT("battle_state_base64"),Runtime) || Runtime.IsEmpty() ||
+        Runtime.Len()>MaximumRecoveryRuntimeCharacters)
+    { Error=TEXT("The pending interaction handoff lacks its exact canonical battle, receipt and source sessions."); return false; }
+    TArray<uint8> Bytes;
+    if (!FBase64::Decode(Runtime,Bytes))
+    { Error=TEXT("The pending interaction handoff has no readable admitted battle snapshot."); return false; }
+    FMemoryReader Memory(Bytes,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
+    FOGTurnBattleState::StaticStruct()->SerializeItem(Archive,&Out.State,nullptr);
+    if (Archive.IsError() || Memory.Tell()!=Memory.TotalSize() || Out.State.BattleId!=Battle || Out.State.Status!=Status ||
+        (Expected && !FOGTurnBattleState::StaticStruct()->CompareScriptStruct(&Out.State,Expected,0)))
+    { Error=TEXT("The pending interaction handoff differs from its original accepted battle state."); return false; }
+    TSet<FOGEntityId> Participants,SeenSessions,SeenBodies;
+    for (const auto& Unit:Out.State.Units)
+    {
+        if (!Unit.UnitEntityId.IsValid() || Participants.Contains(Unit.UnitEntityId))
+        { Error=TEXT("The handoff battle snapshot has invalid or duplicate participants."); return false; }
+        Participants.Add(Unit.UnitEntityId);
+    }
+    for (const auto& Value:*Sessions)
+    {
+        FString Text; FGuid Id;
+        if (!Value || !Value->TryGetString(Text) || !FGuid::ParseExact(Text,EGuidFormats::DigitsWithHyphensLower,Id) ||
+            !Id.IsValid() || SeenSessions.Contains(FOGEntityId(Id)))
+        { Error=TEXT("The handoff's retained session list is invalid or duplicated."); return false; }
+        SeenSessions.Add(FOGEntityId(Id)); Out.Sessions.Add(FOGEntityId(Id));
+    }
+    for (const auto& Value:*Bodies)
+    {
+        const TSharedPtr<FJsonObject>* Row=nullptr; FRetainedInteractionBodyControl Body;
+        double Movement=-1,Custom=-1;
+        if (!Value || !Value->TryGetObject(Row) || !Row || !Row->IsValid() ||
+            !ReadEncounterRecoveryId(**Row,TEXT("session_id"),Body.Session) || !SeenSessions.Contains(Body.Session) ||
+            !ReadEncounterRecoveryId(**Row,TEXT("participant_id"),Body.Participant) || SeenBodies.Contains(Body.Participant) ||
+            !(*Row)->TryGetStringField(TEXT("source_actor_class"),Body.ActorClass) || !FSoftObjectPath(Body.ActorClass).IsValid() ||
+            !(*Row)->TryGetBoolField(TEXT("restore_movement"),Body.bMovement) ||
+            !(*Row)->TryGetNumberField(TEXT("movement_mode"),Movement) || !FMath::IsFinite(Movement) ||
+            Movement<0 || Movement>=MOVE_MAX || FMath::TruncToDouble(Movement)!=Movement ||
+            !(*Row)->TryGetNumberField(TEXT("custom_movement_mode"),Custom) || !FMath::IsFinite(Custom) ||
+            Custom<0 || Custom>MAX_uint8 || FMath::TruncToDouble(Custom)!=Custom ||
+            !(*Row)->TryGetBoolField(TEXT("restore_hidden"),Body.bHidden) ||
+            !(*Row)->TryGetBoolField(TEXT("hidden"),Body.Hidden) || (!Body.bMovement && !Body.bHidden))
+        { Error=TEXT("The handoff's actual body-control restoration witness is inconsistent."); return false; }
+        const auto* Unit=Out.State.Units.FindByPredicate([&](const auto& Candidate){return Candidate.UnitEntityId==Body.Participant;});
+        if (!Unit || Unit->Presence==EOGCombatPresence::Removed)
+        { Error=TEXT("A handoff control witness must belong to an actual remaining combat participant."); return false; }
+        Body.Movement=static_cast<uint8>(Movement); Body.CustomMovement=static_cast<uint8>(Custom);
+        SeenBodies.Add(Body.Participant); Out.Bodies.Add(MoveTemp(Body));
+    }
+    return true;
+}
+
+bool CaptureInteractionHandoff(IOGWorldStore& Store,const FOGTurnBattleState& State,
+    const FOGEntityId& Ruler,const FOGWorldEvent& Receipt,TSharedPtr<FJsonObject>& Marker,FString& Error)
+{
+    Marker.Reset(); FOGInteractionCombatRecoveryWitness Witness;
+    if (!FOGSystemicInteractionRuntime::CaptureCombatHandoffRecovery(Store,State,Witness,Error)) return false;
+    if (Witness.SessionIds.IsEmpty()) return true;
+    auto Result=MakeShared<FJsonObject>();
+    Result->SetStringField(TEXT("schema"),TEXT("noworld.interaction_combat_handoff.v1"));
+    Result->SetStringField(TEXT("ruler_id"),Ruler.ToString()); Result->SetStringField(TEXT("battle_id"),State.BattleId.ToString());
+    Result->SetStringField(TEXT("receipt_id"),Receipt.EventId.ToString());
+    Result->SetStringField(TEXT("world_tick_exact"),LexToString(Receipt.WorldTick));
+    TArray<uint8> Bytes; FMemoryWriter Memory(Bytes,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
+    FOGTurnBattleState Snapshot=State; FOGTurnBattleState::StaticStruct()->SerializeItem(Archive,&Snapshot,nullptr);
+    FString Encoded;
+    if (Archive.IsError() || !EncodeRecoveryBase64(Bytes,MaximumRecoveryRuntimeCharacters,Encoded))
+    { Error=TEXT("Cannot preserve the exact interaction takeover state within the existing recovery budget."); return false; }
+    Result->SetStringField(TEXT("battle_state_base64"),Encoded);
+    Witness.SessionIds.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    TArray<TSharedPtr<FJsonValue>> Sessions,Bodies;
+    for (const auto& Session:Witness.SessionIds) Sessions.Add(MakeShared<FJsonValueString>(Session.ToString()));
+    for (const auto& Control:Witness.Bodies)
+    {
+        const auto* Actor=Control.Actor.Get();
+        if (!Actor || Actor->IsActorBeingDestroyed())
+        { Error=TEXT("The original interaction body disappeared before its takeover witness could be retained."); return false; }
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("session_id"),Control.SessionId.ToString());
+        Row->SetStringField(TEXT("participant_id"),Control.ParticipantId.ToString());
+        Row->SetStringField(TEXT("source_actor_class"),Actor->GetClass()->GetPathName());
+        Row->SetBoolField(TEXT("restore_movement"),Control.bRestoreMovement);
+        Row->SetNumberField(TEXT("movement_mode"),Control.MovementMode);
+        Row->SetNumberField(TEXT("custom_movement_mode"),Control.CustomMovementMode);
+        Row->SetBoolField(TEXT("restore_hidden"),Control.bRestoreHidden);
+        Row->SetBoolField(TEXT("hidden"),Control.bHidden);
+        Bodies.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    Result->SetArrayField(TEXT("session_ids"),MoveTemp(Sessions));
+    Result->SetArrayField(TEXT("body_controls"),MoveTemp(Bodies));
+    FRetainedInteractionHandoff Exact;
+    if (!ReadInteractionHandoff(*Result,Ruler,State.BattleId,Receipt.EventId,Receipt.WorldTick,State.Status,&State,Exact,Error)) return false;
+    Marker=MoveTemp(Result); return true;
+}
+
+bool OverlayInteractionControls(const FRetainedInteractionHandoff& Handoff,
+    FOGWorldEncounterPresentationCheckpoint& Physical,FString& Error)
+{
+    for (const auto& Control:Handoff.Bodies)
+    {
+        auto* Body=Physical.Bodies.FindByPredicate([&](const auto& Row){return Row.UnitId==Control.Participant;});
+        // A legitimately nonembodied Turn participant has no saved body to
+        // repair. Never synthesize geometry from an interaction participant ID.
+        if (!Body) continue;
+        if (Body->SourceActorClassPath!=Control.ActorClass || (Control.bMovement && !Body->bCharacterMovement))
+        { Error=TEXT("The retained interaction control belongs to a different original native body."); return false; }
+        if (Control.bMovement)
+        { Body->MovementMode=Control.Movement; Body->CustomMovementMode=Control.CustomMovement; }
+        if (Control.bHidden) { Body->bHasActorHiddenState=true; Body->bActorHidden=Control.Hidden; }
+    }
+    return true;
+}
+}
+
 bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate,const FOGEntityId& Ruler,
     const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error,
-    const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OpeningConsumers)
+    const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* PreparedConsumers)
 {
     const bool Supported=Opening?bPendingNativeRecovery:bActiveNativeRecovery;
     if (!WorldStore || !WorldStore->IsWriteTransactionActive() || !Ruler.IsValid() ||
@@ -427,10 +580,37 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
     Record->SetStringField(TEXT("controlled_entity_id"),Controlled.ToString());
     const bool Complete=Candidate.GetState().Status==EOGTurnBattleStatus::Completed;
     Record->SetStringField(TEXT("state"),Complete?TEXT("completed"):(Supported?TEXT("available"):TEXT("provider_required")));
+    TSharedPtr<FJsonObject> HandoffMarker; FRetainedInteractionHandoff Handoff;
+    if (!bInteractionHandoffSettledForCheckpoint)
+    {
+        bool Found=false; FName Kind; FString PreviousJson; int64 Revision=0;
+        if (!WorldStore->TryReadEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(Ruler),Found,Kind,PreviousJson,Revision,Error)) return false;
+        TSharedPtr<FJsonObject> Previous;
+        if (Found)
+        {
+            if (Kind!=TEXT("native_encounter_recovery") ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(PreviousJson),Previous) || !Previous)
+            { Error=TEXT("Cannot preserve the previous native recovery handoff authority."); return false; }
+            if (Previous->HasField(TEXT("interaction_handoff")))
+            {
+                const TSharedPtr<FJsonObject>* Existing=nullptr;
+                if (!Previous->TryGetObjectField(TEXT("interaction_handoff"),Existing) || !Existing || !Existing->IsValid())
+                { Error=TEXT("The preceding interaction handoff marker is malformed; it cannot be discarded."); return false; }
+                HandoffMarker=*Existing;
+            }
+        }
+        if (!HandoffMarker && !CaptureInteractionHandoff(*WorldStore,BattleState,Ruler,Committed,HandoffMarker,Error)) return false;
+        if (HandoffMarker)
+        {
+            if (!ReadInteractionHandoff(*HandoffMarker,Ruler,BattleState.BattleId,Receipt.EventId,Committed.WorldTick,
+                BattleState.Status,&BattleState,Handoff,Error)) return false;
+            Record->SetObjectField(TEXT("interaction_handoff"),HandoffMarker);
+        }
+    }
     if (Supported && !Complete)
     {
         FString DefinitionClosure,DefinitionSources;
-        const auto& Consumers=OpeningConsumers?*OpeningConsumers:ActiveEncounterDefinitionConsumers;
+        const auto& Consumers=PreparedConsumers?*PreparedConsumers:ActiveEncounterDefinitionConsumers;
         if (!EncodeEncounterDefinitionClosure(Consumers,DefinitionClosure,Error) ||
             !EncodeEncounterDefinitionSources(Consumers,DefinitionSources,Error)) return false;
         Record->SetStringField(TEXT("definition_package_closure"),DefinitionClosure);
@@ -476,6 +656,7 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
                 {
                     FOGCombatBodyCheckpoint Body; Body.UnitId=Unit.UnitEntityId; Body.Transform=Actor->GetActorTransform();
                     Body.SourceActorClassPath=Actor->GetClass()->GetPathName();
+                    Body.bHasActorHiddenState=true; Body.bActorHidden=Actor->IsHidden();
                     if (const auto* Character=Cast<ACharacter>(Actor))
                         if (const auto* Movement=Character->GetCharacterMovement())
                         {
@@ -506,6 +687,7 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
             Saved.Projectiles.RemoveAll([&](const auto& Projectile)
             { return Settled.Contains(Projectile.StepIndex); });
         }
+        if (HandoffMarker && !OverlayInteractionControls(Handoff,Physical,Error)) return false;
         // A paused legacy image can be re-saved without inventing class provenance.
         const bool bRequiresSources=Opening || !bNativeRecoveryAwaitingWorld ||
             !Physical.Bodies.ContainsByPredicate([](const auto& Body){return Body.SourceActorClassPath.IsEmpty();});
@@ -523,14 +705,60 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
     { Error=TEXT("Cannot encode native encounter recovery record."); return false; }
     return WorldStore->UpsertEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(Ruler),TEXT("native_encounter_recovery"),Receipt.WorldTick,Json,Error);
 }
+bool UOGGameCoreSubsystem::SettleRetainedNativeCombatHandoff(bool& RequiresCheckpoint,FString& Error)
+{
+    RequiresCheckpoint=false;
+    if (!IsInGameThread() || !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() ||
+        !OwnedLuminousTurnBattle || !ActiveCombatRulerId.IsValid() || !LastNativeBattleReceipt.IsValid())
+    { Error=TEXT("Retained interaction handoff requires its current committed native encounter."); return false; }
+    const auto& Current=OwnedLuminousTurnBattle->GetState();
+    bool Found=false; FName Kind; FString Json,Schema,SavedState,Tick; int64 Revision=0,CheckpointTick=-1;
+    if (!WorldStore->TryReadEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(ActiveCombatRulerId),
+        Found,Kind,Json,Revision,Error)) return false;
+    TSharedPtr<FJsonObject> Record; FOGEntityId Ruler,Battle,Receipt;
+    if (!Found || Kind!=TEXT("native_encounter_recovery") ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Record) || !Record ||
+        !Record->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.native_encounter_recovery.v1") ||
+        !ReadEncounterRecoveryId(*Record,TEXT("ruler_id"),Ruler) || Ruler!=ActiveCombatRulerId ||
+        !ReadEncounterRecoveryId(*Record,TEXT("battle_id"),Battle) || Battle!=Current.BattleId ||
+        !ReadEncounterRecoveryId(*Record,TEXT("receipt_id"),Receipt) || Receipt!=LastNativeBattleReceipt ||
+        !Record->TryGetStringField(TEXT("state"),SavedState) ||
+        (SavedState!=TEXT("available") && SavedState!=TEXT("provider_required") && SavedState!=TEXT("completed")) ||
+        ((SavedState==TEXT("completed"))!=(Current.Status==EOGTurnBattleStatus::Completed)) ||
+        !Record->TryGetStringField(TEXT("world_tick_exact"),Tick) || !LexTryParseString(CheckpointTick,*Tick) ||
+        CheckpointTick<0 || CheckpointTick>GetCanonicalWorldTick() || Tick!=LexToString(CheckpointTick))
+    { Error=TEXT("The retained interaction handoff no longer matches its exact saved combat frontier."); return false; }
+    if (!Record->HasField(TEXT("interaction_handoff"))) return true;
+    const TSharedPtr<FJsonObject>* Marker=nullptr; FOGWorldEvent Committed; FRetainedInteractionHandoff Handoff;
+    if (!Record->TryGetObjectField(TEXT("interaction_handoff"),Marker) || !Marker || !Marker->IsValid() ||
+        !ReadVerifiedEncounterCheckpointReceipt(*WorldStore,Ruler,Battle,Receipt,CheckpointTick,Current.Status,Committed,Error) ||
+        !ReadInteractionHandoff(**Marker,Ruler,Battle,Receipt,Committed.WorldTick,Current.Status,nullptr,Handoff,Error))
+    { if (Error.IsEmpty()) Error=TEXT("The saved combat interaction handoff is malformed."); return false; }
+    // Recovery may have refreshed derived Domain stats. The retained marker is
+    // the original receipt's exact participant snapshot, not a new stat source.
+    if (Handoff.State.Units.Num()!=Current.Units.Num())
+    { Error=TEXT("The pending handoff's original participant roster changed."); return false; }
+    for (const auto& Unit:Handoff.State.Units)
+    {
+        const auto* Actual=Current.Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Unit.UnitEntityId;});
+        if (!Actual || Actual->IdentityId!=Unit.IdentityId || Actual->SkillSet.CurrentForm!=Unit.SkillSet.CurrentForm)
+        { Error=TEXT("The pending handoff no longer has its original participant identities and Versions."); return false; }
+    }
+    RequiresCheckpoint=true;
+    return FOGSystemicInteractionRuntime::SuspendSavedSessionsForCombat(*WorldStore,Handoff.State,
+        Receipt,GetCanonicalWorldTick(),Handoff.Sessions,Error);
+}
 bool UOGGameCoreSubsystem::CheckpointOwnedNativeEncounter(FString& Error)
 {
     Error.Reset();
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!OwnedLuminousTurnBattle) return true;
     if (bSubmittingNativeAction) { Error=TEXT("Encounter checkpoint waits for the current action transaction."); return false; }
     if (!IsInGameThread() || !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() ||
         !LastNativeBattleReceipt.IsValid())
     { Error=TEXT("No committed native receipt or available checkpoint transaction."); return false; }
+    if (!bNativeRecoveryAwaitingWorld && !ObserveOwnedNativeFields(Error)) return false;
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     FOGWorldEvent Receipt; Receipt.EventId=LastNativeBattleReceipt;
     Receipt.WorldTick=CanonicalClock?CanonicalClock->GetCanonicalWorldTick():-1;
     FOGTurnBattle Candidate=*OwnedLuminousTurnBattle;
@@ -565,6 +793,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     const FOGEntityId& ExpectedReceipt,bool& Restored,FString& Error)
 {
     Restored=false; Error.Reset();
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime ||
         !WorldStore || !WorldStore->IsOpen() || !Ruler.IsValid())
     { Error=TEXT("Encounter restore requires the live canonical World and stored Ruler."); return false; }
@@ -621,10 +850,55 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
         if (!ReadCanonicalEncounterOpening(*WorldStore,Ruler,BattleId,OpeningId,
             Committed.WorldTick,OpeningDefinition,Error)) return false;
     }
+    TOptional<FRetainedInteractionHandoff> RecoveryInteractionHandoff;
+    if (Record->HasField(TEXT("interaction_handoff")))
+    {
+        const TSharedPtr<FJsonObject>* Marker=nullptr; FRetainedInteractionHandoff Handoff;
+        if (!Record->TryGetObjectField(TEXT("interaction_handoff"),Marker) || !Marker || !Marker->IsValid() ||
+            !ReadInteractionHandoff(**Marker,Ruler,BattleId,Receipt,Committed.WorldTick,ExpectedStatus,nullptr,Handoff,Error))
+        { if (Error.IsEmpty()) Error=TEXT("The saved interaction takeover marker is malformed; original bytes preserved."); return false; }
+        RecoveryInteractionHandoff=MoveTemp(Handoff);
+        if (State==TEXT("completed") || State==TEXT("provider_required"))
+        {
+            // These records have no running native object to publish. Settle
+            // only their named saved sessions before the ordinary early return.
+            if (!SameAdmission() || !FOGSystemicInteractionRuntime::SuspendSavedSessionsForCombat(*WorldStore,
+                RecoveryInteractionHandoff->State,Receipt,AdmissionWorldTick,RecoveryInteractionHandoff->Sessions,Error)) return false;
+            if (WorldStore.Get()!=AdmissionStore || GetCanonicalWorldTick()!=AdmissionWorldTick ||
+                !WorldStore->TryGetCanonicalReadStamp(AdmissionStamp))
+            { Error=TEXT("Canonical World changed while settling the completed encounter's interaction handoff."); return false; }
+            if (!WorldStore->BeginTransaction(Error)) return false;
+            const auto FailHandoff=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+            bool StillFound=false; FName CurrentKind; FString CurrentJson; int64 CurrentRevision=0;
+            if (!WorldStore->TryReadEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(Ruler),StillFound,
+                CurrentKind,CurrentJson,CurrentRevision,Error) || !StillFound || CurrentKind!=Kind ||
+                CurrentJson!=Json || CurrentRevision!=Revision)
+            { if (Error.IsEmpty()) Error=TEXT("The exact terminal handoff checkpoint changed before marker settlement."); return FailHandoff(); }
+            Record->RemoveField(TEXT("interaction_handoff")); FString SettledJson;
+            if (!FJsonSerializer::Serialize(Record.ToSharedRef(),TJsonWriterFactory<>::Create(&SettledJson)) ||
+                !WorldStore->UpsertEntity(FOGCombatActionJournal::EncounterRecoveryRecordId(Ruler),Kind,
+                    AdmissionWorldTick,SettledJson,Error) || !WorldStore->CommitTransaction(Error)) return FailHandoff();
+            Json=MoveTemp(SettledJson);
+            if (!WorldStore->TryGetCanonicalReadStamp(AdmissionStamp))
+            { Error=TEXT("Cannot establish the settled interaction recovery observation."); return false; }
+            // A still-present original body may retain its old interaction
+            // freeze. Apply only the recorded controls, never an old pose/velocity.
+            for (const auto& Control:RecoveryInteractionHandoff->Bodies)
+                if (auto* Body=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,Control.Participant);
+                    Body && Body->GetClass()->GetPathName()==Control.ActorClass)
+                {
+                    if (Control.bMovement)
+                        if (auto* Character=Cast<ACharacter>(Body))
+                            if (auto* Movement=Character->GetCharacterMovement())
+                                Movement->SetMovementMode(static_cast<EMovementMode>(Control.Movement),Control.CustomMovement);
+                    if (Control.bHidden) Body->SetActorHiddenInGame(Control.Hidden);
+                }
+        }
+    }
     if (State==TEXT("completed"))
     {
         // Restore only the context projection for this verified receipt.
-        // No live encounter, action, reward or new event is reconstructed.
+        // No live combat action, opening or reward is reconstructed.
         if (HasOpeningLink)
         {
             if (!SameAdmission() || Committed.EventId!=Receipt)
@@ -687,6 +961,9 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
         Candidate->GetState().BattleId!=BattleId || Candidate->GetState().Status!=EOGTurnBattleStatus::Running ||
         (HasOpeningLink && OpeningDefinition.IsValid() && Candidate->GetState().EncounterDefinitionId!=OpeningDefinition))
     { if (Error.IsEmpty()) Error=TEXT("Encounter recovery identity differs."); return false; }
+    if (RecoveryInteractionHandoff.IsSet() && !FOGTurnBattleState::StaticStruct()->CompareScriptStruct(
+        &Candidate->GetState(),&RecoveryInteractionHandoff->State,0))
+    { Error=TEXT("The pending interaction handoff does not match the original native checkpoint."); return false; }
     if (!SameAdmission())
     { Error=TEXT("Canonical World changed while rebinding native recovery callbacks."); return false; }
     for (const auto& Log:Candidate->GetLog().GetEvents())
@@ -764,7 +1041,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
                     FOGWorldEvent Parent;
                     if (!ReadEncounterRecoveryId(**Proof,TEXT("request_receipt_id"),RequestedReceipt) ||
                         !ReadEncounterRecoveryId(*Payload,TEXT("previous_combat_receipt_id"),PreviousReceipt) ||
-                        RequestedReceipt!=PreviousReceipt ||
+                        !IsNativeBoundaryReceiptSuccessor(Ruler,BattleId,RequestedReceipt,PreviousReceipt,Error) ||
                         !(*Proof)->TryGetStringField(TEXT("request_first_sequence_exact"),FirstText) ||
                         !LexTryParseString(First,*FirstText) || FirstText!=LexToString(First) ||
                         First<PreviousPhase || First>Completion ||
@@ -808,7 +1085,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
                     else
                     {
                         const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
-                        if (!Parent.EventType.ToString().StartsWith(TEXT("combat.world_")) ||
+                        if ((!Parent.EventType.ToString().StartsWith(TEXT("combat.world_")) && Parent.EventType!=TEXT("combat.native_fields_observed")) ||
                             !ParentPayload->TryGetArrayField(TEXT("world_cast_terminals"),Rows) || !Rows ||
                             !Rows->ContainsByPredicate([&](const auto& Value)
                             {
@@ -936,6 +1213,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     FOGWorldEncounterPresentationCheckpoint::StaticStruct()->SerializeItem(GeometryArchive,&Physical,nullptr);
     if (GeometryArchive.IsError() || GeometryMemory.Tell()!=GeometryMemory.TotalSize())
     { Error=TEXT("Encounter physical checkpoint could not be restored."); return false; }
+    if (RecoveryInteractionHandoff.IsSet() && !OverlayInteractionControls(RecoveryInteractionHandoff.GetValue(),Physical,Error)) return false;
     const bool bRequiresSources=Record->HasField(TEXT("physical_body_source_version"));
     double SourceVersion=0;
     if (bRequiresSources && (!Record->HasTypedField<EJson::Number>(TEXT("physical_body_source_version")) ||
@@ -979,6 +1257,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
     NativeWorldCastRequests=MoveTemp(RestoredRequests);
     OwnedLuminousTurnBattle=MoveTemp(Candidate);
     ActiveEncounterDefinitionConsumers=MoveTemp(RecoveredConsumers); ActiveCombatRulerId=Ruler;
+    LastEarnedKitAttempt.Reset();
     LiveTurnSetupWitness.Reset(); // A recovery is not proof of an uninterrupted live setup.
     CommittedNativeActionIds=MoveTemp(Seen); LastNativeBattleReceipt=Receipt; LastNativeOpeningReceipt=FOGEntityId();
     LastNativeCombatEvent=FOGNativeCombatEventProvenance(); LastNativeBattleOutcome=FOGNativeBattleOutcome();
@@ -992,13 +1271,13 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
         : TEXT("Turn encounter recovered at its last committed action.");
     PendingNativeRecoveryRetry={}; Restored=true;
     // Restore is a presentation refresh, not a new combat action or World event.
-    const auto RestoredState=OwnedLuminousTurnBattle->GetState();
-    OnNativeBattleStateCommitted.Broadcast(RestoredState,Receipt);
+    QueueNativeCombatPublication(Committed,{},nullptr,false);
     return true;
 }
 bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
 {
     Error.Reset();
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime)
     { Error=TEXT("World recovery waits for the settled native game thread."); return false; }
     if (!bNativeRecoveryAwaitingWorld) return true;
@@ -1068,6 +1347,7 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
     const auto BodyMatchesSavedState=[](const AActor& Actor,const FOGCombatBodyCheckpoint& Body)
     {
         if (!MatchesSavedPhysicalBodySource(Actor,Body) || !Actor.GetActorTransform().Equals(Body.Transform)) return false;
+        if (Body.bHasActorHiddenState && Actor.IsHidden()!=Body.bActorHidden) return false;
         if (!Body.bCharacterMovement) return true;
         const auto* Character=Cast<ACharacter>(&Actor);
         const auto* Movement=Character?Character->GetCharacterMovement():nullptr;
@@ -1113,6 +1393,11 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
             if (!StillPlaced() || Character->GetCharacterMovement()!=Movement)
             { Error=TEXT("Recovered body changed during movement restoration."); return false; }
             Movement->Velocity=Body.Velocity;
+        }
+        if (Body.bHasActorHiddenState)
+        {
+            Placed->SetActorHiddenInGame(Body.bActorHidden);
+            if (!StillPlaced()) { Error=TEXT("Recovered body changed during exact visibility restoration."); return false; }
         }
         if (!BodyMatchesSavedState(*Placed.Get(),Body))
         { Error=TEXT("Recovered body could not apply its saved movement state."); return false; }

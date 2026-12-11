@@ -83,6 +83,7 @@ bool FOGTurnBattle::Initialize(
     NativeFieldDefinitions.Reset(); NativeFields.Reset(); NativeFieldWitnesses={};
     FieldStatProjections.Reset(); FieldRuleProjections.Reset(); bRefreshingNativeFields=false;
     NativeRootActivationBudget=nullptr;
+    NativeKitAdmissionHistory.Reset();
     DomainStatProjections.Reset();
     DomainRuleProjections.Reset();
     DomainConditionEffectIds.Reset();
@@ -1636,7 +1637,15 @@ void FOGTurnBattle::QueueTriggerEvent(
     const FOGCombatConditionEvaluator Evaluate=[this](const FOGCombatTriggerBinding& B,
         const FOGConditionDefinition& C,const FOGCombatTriggerContext& E)
         { return EvaluateNativePassiveCondition(B,C,E); };
-    TriggerRuntime.QueueForEvent(Context,&Evaluate);
+    const FOGCombatTriggerBindingAdmission Admitted=[this](const FOGCombatTriggerBinding& B,const FOGCombatTriggerContext&)
+    {
+        const auto* Native=NativePassiveRules.Find(NativePassiveKey(B.OwnerUnitId,B.Trigger.TriggerId));
+        if (!Native) return true;
+        const auto* Owner=FindUnit(B.OwnerUnitId);
+        return Owner && IsNativePassiveCurrentlyOwned(B.OwnerUnitId,Native->PassiveSkillId) &&
+            (!Native->Rule.bRequiresTeamLeader || IsTurnTeamLeader(*Owner));
+    };
+    TriggerRuntime.QueueForEvent(Context,&Evaluate,&Admitted);
 }
 
 void FOGTurnBattle::FlushTriggerRuntimeQueueToBattleQueue()

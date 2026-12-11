@@ -55,16 +55,25 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
     const FOGTurnBattle* Battle = Core->GetOwnedLuminousTurnBattle();
     if (!Battle || Battle->GetState().Status != EOGTurnBattleStatus::Running)
         return;
-    const FOGTurnBattleState& State = Battle->GetState();
     // Real-time World actions belong to UOGNativeTurnAgentComponent and
     // UOGWorldAbilityExecutionComponent, never this turn-contact fallback.
-    if (State.ExecutionMode!=EOGCombatExecutionMode::Turn) return;
+    if (Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn) return;
     // This is the same canonical source/possessed-body authority used by
     // native player turn input. A genuine bound Ruler pawn can therefore keep
     // opponents acting; this requires neither a selected Luminous copy nor
     // a manufactured owned character.
     FOGEntityId Controlled; FString ControlError;
     if (!ReadControlledCanonicalBattleUnit(Controlled,ControlError)) return;
+    const auto OriginalBattle=Battle->GetState().BattleId;
+    if (!Core->SynchronizeOwnedEarnedKits(ControlError)) return;
+    Battle=Core->GetOwnedLuminousTurnBattle();
+    FOGEntityId CurrentControlled;
+    if (!Battle || Battle->GetState().BattleId!=OriginalBattle ||
+        Battle->GetState().Status!=EOGTurnBattleStatus::Running ||
+        Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn ||
+        !ReadControlledCanonicalBattleUnit(CurrentControlled,ControlError) || CurrentControlled!=Controlled ||
+        Core->IsNativeTurnInspectionPaused() || Core->IsRulerTurnCommandStaged()) return;
+    const FOGTurnBattleState& State = Battle->GetState();
     const FOGCombatUnitState* Owned = State.Units.FindByPredicate(
         [&Controlled](const FOGCombatUnitState& U)
         { return U.UnitEntityId==Controlled; });

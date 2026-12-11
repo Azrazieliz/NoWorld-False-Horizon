@@ -6,6 +6,16 @@
 class IOGWorldStore;
 class FOGOptionalPackageHost;
 
+struct OFFLINEGAME_API FOGCharacterKitBoundaryReadiness
+{
+    bool bAvailable=false;
+    FString Reason;
+};
+/** Supplied only by the owning native encounter runtime. False reports an
+ * authority/read failure; a successful read can retain a temporary wait reason. */
+using FOGCharacterKitMutationBoundary=TFunction<bool(const FOGEntityId& Subject,int64 Tick,
+    FOGCharacterKitBoundaryReadiness& Out,FString& Error)>;
+
 struct OFFLINEGAME_API FOGCharacterAdvancementRequest
 {
     FOGEntityId ActorId,SubjectId,SourceEventId,RequestId;
@@ -36,14 +46,21 @@ struct OFFLINEGAME_API FOGNativeLearnedSkillIntegration
     FOGEntityId SourceReceiptId;
 };
 
+struct OFFLINEGAME_API FOGCharacterAdvancementOpportunity
+{
+    FOGEntityId SourceEventId,OwnerId;
+    int64 AttemptOrdinal=0;
+};
+
 /** Resolves actual qualification and applies it through the existing canonical
  * progression services. Receipts, costs, physical changes and side effects share
  * the caller's WorldStore transaction. No second development state is created. */
 class OFFLINEGAME_API FOGCharacterAdvancementService
 {
 public:
-    explicit FOGCharacterAdvancementService(IOGWorldStore& InStore,FOGOptionalPackageHost* InHost=nullptr)
-        :Store(InStore),Host(InHost) {}
+    explicit FOGCharacterAdvancementService(IOGWorldStore& InStore,FOGOptionalPackageHost* InHost=nullptr,
+        FOGCharacterKitMutationBoundary InKitBoundary={})
+        :Store(InStore),Host(InHost),KitBoundary(MoveTemp(InKitBoundary)) {}
     bool Qualify(const FOGCharacterAdvancementRequest&,int64 Tick,
         FOGCharacterAdvancementQualification& Out,FString& Error) const;
     bool Execute(const FOGCharacterAdvancementRequest&,int64 Tick,
@@ -53,6 +70,9 @@ public:
         TSharedPtr<FJsonObject>* OutAppliedConsequences=nullptr);
     bool DescribeCanonicalEvent(const FOGEntityId& SourceEvent,int64 Tick,
         TSharedPtr<FJsonObject>& Out,FString& Error) const;
+    /** Existing Director retries retained source opportunities only when their
+     * original qualification and actual mutation boundary can be reconsidered. */
+    bool ListReadyOpportunities(int64 Tick,TArray<FOGCharacterAdvancementOpportunity>& Out,FString& Error) const;
     static bool WatchesEventType(FName EventType,bool& bWatches,FString& Error);
     /** Native kit consumers use the immutable learning receipt and any separate
      * proven selection. Available unselected skills retain their source metadata
@@ -64,4 +84,5 @@ private:
         int64 Tick,FOGCharacterAdvancementQualification& Out,FString& Error) const;
     IOGWorldStore& Store;
     FOGOptionalPackageHost* Host=nullptr;
+    FOGCharacterKitMutationBoundary KitBoundary;
 };

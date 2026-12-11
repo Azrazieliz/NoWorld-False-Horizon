@@ -1,4 +1,5 @@
 #include "Interaction/OGSystemicInteractionRuntime.h"
+#include "Combat/OGTurnBattle.h"
 #include "Persistence/OGWorldStore.h"
 #include "Dom/JsonObject.h"
 #include "Content/OGDefinitionLibrary.h"
@@ -62,6 +63,24 @@ void FOGSystemicInteractionRuntime::ReleaseLiveSession()
         if (Sessions->IsEmpty()) LiveSessions.Remove(&Store);
     }
 }
+bool FOGSystemicInteractionRuntime::HasLiveSession(IOGWorldStore& Store,const FOGEntityId& Session)
+{
+    const auto* Sessions=LiveSessions.Find(&Store);
+    return Sessions && Sessions->Contains(Session);
+}
+bool FOGSystemicInteractionRuntime::CaptureCombatHandoffRecovery(IOGWorldStore& Store,
+    const FOGTurnBattleState& State,FOGInteractionCombatRecoveryWitness& Out,FString& Error)
+{
+    Out=FOGInteractionCombatRecoveryWitness();
+    if (!IsInGameThread()) { Error=TEXT("Interaction ownership is captured on the game thread."); return false; }
+    const auto* Sessions=LiveSessions.Find(&Store); if (!Sessions) return true;
+    for (const auto& Pair:*Sessions)
+        if (Pair.Value && (Pair.Value->IsActive() || Pair.Value->bCommittingEvent) && Pair.Value->HasCombatParticipants(State) &&
+            !Pair.Value->CaptureCombatHandoffRecovery(State,Out,Error)) return false;
+    Out.SessionIds.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    Out.Bodies.Sort([](const auto& A,const auto& B){return A.ParticipantId.ToString()<B.ParticipantId.ToString();});
+    return true;
+}
 bool FOGSystemicInteractionRuntime::CheckpointActiveSessions(IOGWorldStore& Store,int64 Tick,FString& Error)
 {
     if (!IsInGameThread()) { Error=TEXT("Native interaction save boundaries run on the game thread."); return false; }
@@ -69,6 +88,32 @@ bool FOGSystemicInteractionRuntime::CheckpointActiveSessions(IOGWorldStore& Stor
     const auto Snapshot=*Sessions;
     for (const auto& Pair:Snapshot)
         if (Pair.Value && Pair.Value->IsActive() && !Pair.Value->Checkpoint(Tick,Error)) return false;
+    return true;
+}
+bool FOGSystemicInteractionRuntime::HandoffActiveSessionsForCombat(IOGWorldStore& Store,
+    const FOGTurnBattleState& State,const FOGEntityId& Receipt,int64 Tick,FString& Error,bool* ReleasedAny,
+    TArray<FOGEntityId>* ReleasedBodyIds)
+{
+    if (ReleasedAny) *ReleasedAny=false;
+    if (ReleasedBodyIds) ReleasedBodyIds->Reset();
+    if (!IsInGameThread()) { Error=TEXT("Native interaction handoff runs on the game thread."); return false; }
+    if (State.Status!=EOGTurnBattleStatus::Running && State.Status!=EOGTurnBattleStatus::Completed) return true;
+    const auto* Sessions=LiveSessions.Find(&Store); if (!Sessions) return true;
+    const auto Snapshot=*Sessions;
+    for (const auto& Pair:Snapshot)
+    {
+        // A preceding suspension may deliver committed events. Recheck the
+        // actual coordinator before using a pointer from the snapshot.
+        const auto* Current=LiveSessions.Find(&Store);
+        if (!Current || Current->FindRef(Pair.Key)!=Pair.Value) continue;
+        if (Pair.Value && (Pair.Value->IsActive() || Pair.Value->bCommittingEvent) && Pair.Value->HasCombatParticipants(State))
+        {
+            TArray<FOGEntityId> Bodies;
+            if (!Pair.Value->SuspendForCombat(State,Receipt,Tick,Error,&Bodies)) return false;
+            if (ReleasedAny && !Pair.Value->IsActive()) *ReleasedAny=true;
+            if (ReleasedBodyIds) for (const auto& Id:Bodies) ReleasedBodyIds->AddUnique(Id);
+        }
+    }
     return true;
 }
 bool FOGSystemicInteractionRuntime::ListRecoverableSessions(IOGWorldStore& Store,const FOGEntityId& Ruler,
@@ -270,11 +315,17 @@ bool FOGSystemicInteractionRuntime::Checkpoint(int64 Tick,FString& Error)
 {
     if (!bActive) return true;
     if (Tick<LastWorldTick) { Error=TEXT("An interaction checkpoint cannot move its canonical clock backward."); return false; }
+    bool HandedOff=false;
+    if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
+    if (HandedOff) return true;
     return CommitEvent(TEXT("interaction.checkpointed"),TEXT("save_boundary"),Tick,nullptr,Error);
 }
 bool FOGSystemicInteractionRuntime::Suspend(FName Reason,int64 Tick,FString& Error)
 {
     if (!bActive) return true;
+    bool HandedOff=false;
+    if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
+    if (HandedOff) return true;
     const bool Saved=Tick>=LastWorldTick && CommitEvent(TEXT("interaction.suspended"),Reason,Tick,nullptr,Error);
     FString Warning; RestoreGameplay(Tick,Warning);
     if (!Warning.IsEmpty()) Error+=(Error.IsEmpty()?FString():TEXT(" "))+Warning;

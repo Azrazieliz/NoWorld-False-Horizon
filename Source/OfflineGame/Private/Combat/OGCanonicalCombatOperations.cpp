@@ -17,6 +17,9 @@
 
 namespace
 {
+using FDurabilityMutation=TFunctionRef<bool(const FOGEntityId& Wearer,const FOGEntityId& Item,int32 Amount,
+    bool Restore,const FOGEntityId& SourceEvent,int64 Tick,FString& Error)>;
+
 bool BuildOperationReceiptId(const FOGEntityId& Battle,const FOGEntityId& Action,int32 Index,
     const FOGEntityId& Target,FOGEntityId& Out)
 {
@@ -111,7 +114,7 @@ bool ProjectEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog& Catalog,
 bool ApplyEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog* AdmittedEquipment,
     const FOGNativeAbilityEffectOperation& Op,const FOGCombatUnitState& Target,
     const FOGEntityId& EventId,int64 Tick,FOGCombatUnitState& Candidate,
-    FJsonObject& Payload,FOGEntityId& ChangedItem,bool& Changed,FString& Error)
+    FJsonObject& Payload,FOGEntityId& ChangedItem,bool& Changed,FString& Error,FDurabilityMutation MutateDurability)
 {
     bool Found=false; FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Target.UnitEntityId,Found,Copy,Error)) return false;
@@ -147,10 +150,7 @@ bool ApplyEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog* AdmittedEqui
     FOGItemDurabilityState Prior;
     if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Prior,Error)) return false;
     const bool Restore=IsEquipmentRestore(Op);
-    FOGFoundationCharacterContext Context; Context.EntityId=Target.UnitEntityId;
-    FOGFoundationCharacterRuntime Runtime(Store);
-    if (!(Restore?Runtime.RestoreEquipment(Context,Item.ItemId,Op.CanonicalMagnitudeBps,EventId,Tick,Error):
-        Runtime.DamageEquipment(Context,Item.ItemId,Op.CanonicalMagnitudeBps,EventId,Tick,Error))) return false;
+    if (!MutateDurability(Target.UnitEntityId,Item.ItemId,Op.CanonicalMagnitudeBps,Restore,EventId,Tick,Error)) return false;
     FOGItemInstanceRecord AfterItem; FOGItemDurabilityState After;
     if (!Store.TryReadItemInstance(Item.ItemId,Found,AfterItem,Error) || !Found ||
         !FOGItemDurabilityState::Read(AfterItem.DurabilityStateJson,After,Error)) return false;
@@ -244,13 +244,15 @@ bool FOGCanonicalCombatOperations::ReadVerifiedReceipt(IOGWorldStore& Store,cons
     return true;
 }
 
-bool FOGCanonicalCombatOperations::Execute(IOGWorldStore& Store,const FOGEntityId& BattleId,
+namespace
+{
+bool ExecuteCanonicalOperation(IOGWorldStore& Store,const FOGEntityId& BattleId,
     const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FOGCombatUnitState& Target,
     const FOGNativeAbilityEffectOperation& Op,int32 Index,int64 Tick,FOGEntityId& Receipt,FString& Error,
-    const FOGEquipmentCatalog* AdmittedEquipment)
+    const FOGEquipmentCatalog* AdmittedEquipment,FDurabilityMutation MutateDurability)
 {
     Receipt=FOGEntityId(); bool Harmful=false;
-    if (!Validate(Op,Harmful,Error)) return false;
+    if (!FOGCanonicalCombatOperations::Validate(Op,Harmful,Error)) return false;
     FOGCanonicalReadStamp Stamp;
     if (!IsInGameThread() || !Store.IsWriteTransactionActive() || !Store.TryGetActiveTransactionReadStamp(Stamp) ||
         !BattleId.IsValid() || !Action.ActionId.IsValid() || Source.UnitEntityId!=Action.SourceUnitId ||
@@ -285,7 +287,8 @@ bool FOGCanonicalCombatOperations::Execute(IOGWorldStore& Store,const FOGEntityI
         Payload->SetNumberField(TEXT("injury_severity_before_bps"),BeforeSeverity);
         Payload->SetNumberField(TEXT("injury_severity_after_bps"),AfterSeverity);
     }
-    else if (!ApplyEquipment(Store,AdmittedEquipment,Op,Target,EventId,Tick,Candidate,*Payload,ChangedItem,Changed,Error)) return false;
+    else if (!ApplyEquipment(Store,AdmittedEquipment,Op,Target,EventId,Tick,Candidate,*Payload,ChangedItem,Changed,Error,
+        MutateDurability)) return false;
     Payload->SetStringField(TEXT("battle_id"),BattleId.ToString());
     Payload->SetStringField(TEXT("action_id"),Action.ActionId.ToString());
     Payload->SetStringField(TEXT("source_unit_id"),Source.UnitEntityId.ToString());
@@ -307,4 +310,56 @@ bool FOGCanonicalCombatOperations::Execute(IOGWorldStore& Store,const FOGEntityI
     { if (Error.IsEmpty()) Error=TEXT("Cannot record canonical operation receipt."); return false; }
     Target=MoveTemp(Candidate);
     Receipt=EventId; return true;
+}
+}
+
+bool FOGCanonicalCombatOperations::Execute(IOGWorldStore& Store,const FOGEntityId& BattleId,
+    const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FOGCombatUnitState& Target,
+    const FOGNativeAbilityEffectOperation& Op,int32 Index,int64 Tick,FOGEntityId& Receipt,FString& Error,
+    const FOGEquipmentCatalog* AdmittedEquipment)
+{
+    const auto Mutate=[&Store](const FOGEntityId& Wearer,const FOGEntityId& Item,int32 Amount,bool Restore,
+        const FOGEntityId& Event,int64 At,FString& Failure)
+    {
+        FOGFoundationCharacterContext Context; Context.EntityId=Wearer;
+        FOGFoundationCharacterRuntime Runtime(Store);
+        return Restore?Runtime.RestoreEquipment(Context,Item,Amount,Event,At,Failure):
+            Runtime.DamageEquipment(Context,Item,Amount,Event,At,Failure);
+    };
+    return ExecuteCanonicalOperation(Store,BattleId,Action,Source,Target,Op,Index,Tick,Receipt,Error,
+        AdmittedEquipment,Mutate);
+}
+
+bool FOGCanonicalCombatOperations::ExecuteOwned(IOGWorldStore& Store,const FOGEntityId& BattleId,
+    const FOGResolvedCombatAction& Action,const FOGCombatUnitState& Source,FOGCombatUnitState& Target,
+    const FOGNativeAbilityEffectOperation& Op,int32 Index,int64 Tick,FOGEntityId& Receipt,FString& Error)
+{
+    Receipt={}; FOGCanonicalReadStamp Authority; FOGCanonicalTransactionFrame Frame;
+    FOGEntityId ExpectedReceipt;
+    if (!IsInGameThread() || !Store.IsWriteTransactionActive() ||
+        !Store.TryGetActiveTransactionReadStamp(Authority) || Authority.TransactionEpoch==0 ||
+        !Store.TryGetActiveTransactionFrame(Frame) || Frame.Depth!=Authority.TransactionDepth ||
+        !BuildOperationReceiptId(BattleId,Action.ActionId,Index,Target.UnitEntityId,ExpectedReceipt))
+    { Error=TEXT("The native operation lost its actual Core-owned transaction and subreceipt."); return false; }
+    const auto ExpectedTarget=Target.UnitEntityId;
+    const auto Mutate=[&Store,&Authority,&Op,ExpectedTarget,ExpectedReceipt,Tick](
+        const FOGEntityId& Wearer,const FOGEntityId& Item,int32 Amount,bool Restore,
+        const FOGEntityId& Event,int64 At,FString& Failure)
+    {
+        if (Wearer!=ExpectedTarget || Event!=ExpectedReceipt || At!=Tick || Amount!=Op.CanonicalMagnitudeBps ||
+            Restore!=IsEquipmentRestore(Op) || (!IsEquipmentDamage(Op) && !IsEquipmentRestore(Op)))
+        { Failure=TEXT("The equipment consequence differs from its admitted target, operation and subreceipt."); return false; }
+        bool Found=false; FOGEquipmentBindingRecord Binding;
+        if (!Store.TryReadEquipmentBinding(Wearer,Op.CanonicalEquipmentSlot,Found,Binding,Failure)) return false;
+        if (!Found || Binding.ItemId!=Item || Binding.WearerEntityId!=Wearer || Binding.SlotId!=Op.CanonicalEquipmentSlot)
+        { Failure=TEXT("The equipment consequence lost its exact authored slot and bound item."); return false; }
+        FOGFoundationCharacterContext Context; Context.EntityId=Wearer;
+        return FOGFoundationCharacterRuntime(Store).ChangeDurabilityInOwnedCombat(
+            Context,Item,Amount,Restore,Event,At,Authority,Failure);
+    };
+    const bool Applied=ExecuteCanonicalOperation(Store,BattleId,Action,Source,Target,Op,Index,Tick,Receipt,Error,nullptr,Mutate);
+    FOGCanonicalTransactionFrame After;
+    if (!Store.TryGetActiveTransactionFrame(After) || After!=Frame)
+    { Receipt={}; Error=TEXT("The native operation must remain inside its original enclosing action transaction."); return false; }
+    return Applied;
 }

@@ -27,6 +27,8 @@ public:
     virtual bool BeginTransaction(FString&) override;
     virtual bool CommitTransaction(FString&) override;
     virtual bool RollbackTransaction(FString&) override;
+    virtual bool BeginRollbackOnlyTransaction(FString&) override;
+    virtual bool EndRollbackOnlyTransaction(FString&) override;
     virtual int32 GetSchemaVersion(FString&) const override;
 
     static int32 LatestSchemaVersion();
@@ -479,6 +481,7 @@ private:
     uint64 TransactionReadEpoch=0;
     FString DatabasePath;
     bool bTransactionActive = false;
+    bool bRollbackOnlyRoot=false;
     int32 TransactionDepth = 0;
     TSharedPtr<FOGWorldStoreCommittedEvents> CommittedFeed;
     TArray<FOGWorldEvent> PendingCommittedEvents;

@@ -47,7 +47,7 @@ TSharedPtr<FOGWorldStoreCommittedEvents> UOGGameCoreSubsystem::GetEntityEventFee
 }
 void UOGGameCoreSubsystem::FlushCommittedWorldEvents()
 {
-    if (bFlushingCommittedWorldEvents || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime ||
+    if (bFlushingCommittedWorldEvents || bSubmittingNativeAction || IsNativeCombatHandoffPending() || !bCoreReady || bReleasingCanonicalRuntime ||
         !WorldStore || WorldStore->IsWriteTransactionActive() || QueuedCommittedWorldEvents.IsEmpty()) return;
     TGuardValue<bool> Guard(bFlushingCommittedWorldEvents,true);
     const uint64 Generation=WorldEventFeedGeneration;
@@ -58,6 +58,7 @@ void UOGGameCoreSubsystem::FlushCommittedWorldEvents()
     {
         if (WorldStrategicRuntime && (Event.EventType==TEXT("combat.turn_action_resolved") ||
             Event.EventType==TEXT("combat.ruler_command") || Event.EventType==TEXT("combat.world_impact_resolved") ||
+            Event.EventType==TEXT("combat.native_fields_observed") || Event.EventType==TEXT("combat.earned_kits_admitted") ||
             (Event.EventType==TEXT("combat.world_clock_advanced") || Event.EventType==TEXT("combat.world_party_configured") || Event.EventType==TEXT("combat.world_party_switched") || Event.EventType==TEXT("combat.world_withdrawal_changed"))))
         {
             FString Error;
@@ -73,8 +74,15 @@ void UOGGameCoreSubsystem::FlushCommittedWorldEvents()
                 UE_LOG(LogTemp,Warning,TEXT("Encounter health reconciliation: %s"),*Error);
             if (HealthChanged)
             {
-                const auto State=OwnedLuminousTurnBattle->GetState();
-                OnNativeBattleStateCommitted.Broadcast(State,Event.EventId);
+                QueueNativeCombatPublication(Event,{},nullptr,false);
+                if (IsNativeCombatHandoffPending())
+                {
+                    // No general event consumers have seen this batch yet.
+                    // Reconciliation is idempotent; preserve delivery while
+                    // the exact native health notification waits for handoff.
+                    QueuedCommittedWorldEvents.Insert(Batch,0);
+                    return;
+                }
                 if (!bCoreReady || bReleasingCanonicalRuntime || Generation!=WorldEventFeedGeneration) return;
             }
         }

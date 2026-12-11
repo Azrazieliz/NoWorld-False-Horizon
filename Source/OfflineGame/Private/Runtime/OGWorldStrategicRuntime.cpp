@@ -129,7 +129,7 @@ bool FOGWorldStrategicRuntime::Attach(FString& Error)
         else if (Kind==TEXT("living_world_receipt"))
         { if (!FOGCharacterWorldStateService(Store).DescribeCanonicalEvent(Subject,Tick,Actual,E,Host)) return false; }
         else if (Kind==TEXT("character_advancement_receipt"))
-        { if (!FOGCharacterAdvancementService(Store,Host).DescribeCanonicalEvent(Subject,Tick,Actual,E)) return false; }
+        { if (!FOGCharacterAdvancementService(Store,Host,KitBoundary).DescribeCanonicalEvent(Subject,Tick,Actual,E)) return false; }
         else if (Kind==TEXT("narrative_project"))
         { if (!FOGNarrativeService(Store).DescribeLifecycleConsequences(Subject,Tick,Actual,E)) return false; }
         else if (Kind==TEXT("object_work"))
@@ -279,6 +279,21 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
 {
     if (Tick<0 || !Store.IsWriteTransactionActive()) return false;
     if (!IngestCanonicalReceipts(Tick,Error)) return false;
+    TArray<FOGCharacterAdvancementOpportunity> Opportunities;
+    if (!FOGCharacterAdvancementService(Store,Host,KitBoundary).ListReadyOpportunities(Tick,Opportunities,Error)) return false;
+    for (const auto& Opportunity:Opportunities)
+    {
+        FOGStrategicScheduleSpec S; S.SubjectId=Opportunity.SourceEventId; S.OwnerId=Opportunity.OwnerId;
+        S.Kind=TEXT("character_advancement_receipt"); S.Tick=Tick;
+        S.Earliest=S.Latest=S.PreferredStart=S.PreferredEnd=Tick;
+        S.ContentId=FOGContentId(TEXT("world_runtime:advancement_receipt/")+Opportunity.SourceEventId.ToString()+
+            TEXT("/opportunity/")+LexToString(Opportunity.AttemptOrdinal));
+        auto P=MakeShared<FJsonObject>(); P->SetStringField(TEXT("source_event_id"),Opportunity.SourceEventId.ToString());
+        P->SetStringField(TEXT("opportunity_attempt_exact"),LexToString(Opportunity.AttemptOrdinal));
+        P->SetStringField(TEXT("audit_reason"),TEXT("Reconsider the retained original advancement after its actual encounter restriction clears."));
+        S.ProvenanceJson=Json(P); FOGWorldDirectorScheduleRecord Scheduled;
+        if (!Schedule(S,Scheduled,Error)) return false;
+    }
     bool HistoricalWork=false;
     auto Enqueue=[&](FName Kind,const FOGEntityId& Subject,FOGEntityId Owner,int64 Due,const TSharedPtr<FJsonObject>& State)
     {

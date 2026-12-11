@@ -60,6 +60,8 @@ bool UOGNativeTurnAgentComponent::StepWorldWithdrawal(FName Phase,bool& Handled,
     if (Pending && Pending->Rule.RuleId!=Choice.EncounterRuleId)
     { if (!Core->CancelNativeWorldWithdrawal(*this,Error)) return false; Pending=nullptr; StopAbilityApproach(); }
     if (!Pending && !Core->RequestNativeWorldWithdrawal(*this,Choice.RuleId,Error)) return false;
+    if (Core->IsNativeCombatHandoffPending())
+    { Handled=true; Status=Core->NativeCombatHandoffStatus; return true; }
     Battle=Core->GetOwnedLuminousTurnBattle();
     if (!Battle || Battle->GetState().Status!=EOGTurnBattleStatus::Running) return true;
     Pending=Battle->GetState().WorldWithdrawalRequests.Find(BoundUnitId); if (!Pending) return true;

@@ -22,7 +22,7 @@ FOGCombatCanonicalOperationExecutor UOGGameCoreSubsystem::MakeCanonicalCombatOpe
             !Core->bSubmittingNativeAction || !Core->bEvaluatingCanonicalCombatTransaction ||
             !Store->IsWriteTransactionActive())
         { Error=TEXT("Canonical operation is outside its owning action transaction."); return false; }
-        return FOGCanonicalCombatOperations::Execute(*Store,BattleId,Action,Source,Target,Op,Index,
+        return FOGCanonicalCombatOperations::ExecuteOwned(*Store,BattleId,Action,Source,Target,Op,Index,
             Core->GetCanonicalWorldTick(),Receipt,Error);
     };
 }
@@ -37,7 +37,8 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
     {
         if (Log.Sequence<FirstSequence) continue;
         if (Log.Type==EOGCombatLogEventType::ActionResolved && !Log.bInterrupt &&
-            Event.EventType.ToString().StartsWith(TEXT("combat.world_")))
+            (Event.EventType.ToString().StartsWith(TEXT("combat.world_")) || Event.EventType==TEXT("combat.native_fields_observed") ||
+             Event.EventType==TEXT("combat.earned_kits_admitted")))
         {
             TSharedPtr<FJsonObject> Terminal;
             if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Log.PayloadJson),Terminal) && Terminal &&

@@ -13,6 +13,25 @@ class APlayerController;
 class UWorld;
 class IOGWorldStore;
 class FJsonObject;
+class UAnimInstance;
+class UAnimMontage;
+struct FOGTurnBattleState;
+
+/** Read-only native control ownership, captured before combat's durable write.
+ * Position and velocity always come from the actual current combat body. */
+struct OFFLINEGAME_API FOGInteractionCombatBodyWitness
+{
+    FOGEntityId SessionId,ParticipantId;
+    TWeakObjectPtr<AActor> Actor;
+    bool bRestoreMovement=false;
+    uint8 MovementMode=0,CustomMovementMode=0;
+    bool bRestoreHidden=false,bHidden=false;
+};
+struct OFFLINEGAME_API FOGInteractionCombatRecoveryWitness
+{
+    TArray<FOGEntityId> SessionIds;
+    TArray<FOGInteractionCombatBodyWitness> Bodies;
+};
 
 /** Context labels are extensible; they are provenance, not access gates. */
 struct OFFLINEGAME_API FOGInteractionParticipant
@@ -197,6 +216,22 @@ public:
         const FOGInteractionActionGraph&,int64 WorldTick,FString&);
     bool Checkpoint(int64 WorldTick,FString&);
     bool Suspend(FName Reason,int64 WorldTick,FString&);
+    /** Combat takes only its actual canonical participants. A failed journal
+     * keeps the existing coordinator, cursor, claims and leases for retry. */
+    static bool HandoffActiveSessionsForCombat(IOGWorldStore&,const FOGTurnBattleState&,
+        const FOGEntityId& Receipt,int64 WorldTick,FString&,bool* ReleasedAny=nullptr,
+        TArray<FOGEntityId>* ReleasedBodyIds=nullptr);
+    static bool CaptureCombatHandoffRecovery(IOGWorldStore&,const FOGTurnBattleState&,
+        FOGInteractionCombatRecoveryWitness&,FString&);
+    static bool SuspendSavedSessionsForCombat(IOGWorldStore&,const FOGTurnBattleState&,
+        const FOGEntityId& Receipt,int64 WorldTick,const TArray<FOGEntityId>& SessionIds,FString&);
+    bool HasCombatParticipants(const FOGTurnBattleState&) const;
+    bool SuspendForCombat(const FOGTurnBattleState&,const FOGEntityId& Receipt,int64 WorldTick,FString&,
+        TArray<FOGEntityId>* ReleasedBodyIds=nullptr);
+    /** Shared entry/resume gate, including while an admitted combat body awaits rebind. */
+    bool ValidateCombatAvailability(const FOGInteractionEntry&,FString&) const;
+    bool IsHandingOffToCombat() const;
+    bool IsCombatTakeoverBody(const FOGEntityId&) const;
     bool AbandonSavedSession(const FOGEntityId& SavedSession,int64 WorldTick,FString&);
     static bool ListRecoverableSessions(IOGWorldStore&,const FOGEntityId& Ruler,TArray<FOGEntityId>&,FString&);
     static bool CheckpointActiveSessions(IOGWorldStore&,int64 WorldTick,FString&);
@@ -228,7 +263,9 @@ private:
         FVector Velocity = FVector::ZeroVector;
         uint8 MovementMode = 0;
         uint8 CustomMovementMode = 0;
+        bool bOwnsMovementFreeze = false;
         bool bHidden = false;
+        bool bOwnsPrivacyMask = false;
         bool bHasPresence = false;
         FOGWorldPresenceRecord Presence;
     };
@@ -245,6 +282,10 @@ private:
     bool ValidateSessionFrontier(bool bEntering,FString&) const;
     bool WriteSessionSnapshot(const FOGWorldEvent&,FString&);
     bool RetainParticipantClaims(bool bActive,const FOGEntityId& Receipt,int64,FString&);
+    static bool HasLiveSession(IOGWorldStore&,const FOGEntityId&);
+    bool CaptureCombatHandoffRecovery(const FOGTurnBattleState&,FOGInteractionCombatRecoveryWitness&,FString&) const;
+    bool AppendCombatHandoffEvidence(FOGWorldEvent&,const TSharedRef<FJsonObject>&,int64,FString&) const;
+    bool ReconcileCurrentCombat(int64 WorldTick,bool& HandedOff,FString&);
     bool ClaimLiveSession(FString&);
     void ReleaseLiveSession();
     static FOGEntityId SessionEventId(const FOGEntityId&,int64);
@@ -280,8 +321,23 @@ private:
     double Pacing = 1;
     bool bActive = false;
     bool bCommittingEvent = false;
+    bool bStagingNativePresentation = false;
     int64 LastWorldTick = -1;
-    TMap<TWeakObjectPtr<AActor>, TWeakObjectPtr<UObject>> PlayedMontages;
+    struct FMontagePlayback
+    {
+        TWeakObjectPtr<UAnimInstance> Animation;
+        TWeakObjectPtr<UAnimMontage> Montage;
+        int32 InstanceId=INDEX_NONE;
+    };
+    TMap<TWeakObjectPtr<AActor>,FMontagePlayback> PlayedMontages;
+    struct FCombatHandoff
+    {
+        const FOGTurnBattleState* State=nullptr;
+        FOGEntityId Receipt;
+        TArray<FOGEntityId> Participants;
+        TSet<TWeakObjectPtr<AActor>> PhysicalBodies;
+    };
+    TOptional<FCombatHandoff> CombatHandoff;
     bool bInputSuppressed = false;
     bool bMoveSuppressed = false;
     bool bLookSuppressed = false;

@@ -26,6 +26,7 @@ FOGEntityId ActualControlledUnit(UWorld* World,const FOGTurnBattleState& State)
 }
 bool UOGGameCoreSubsystem::RequestOwnedWorldWithdrawal(const FOGContentId& RuleId,FString& Error)
 {
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!AdvanceOwnedWorldCombatTime(Error)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime ||
         bNativeRecoveryAwaitingWorld || !WorldStore || !OwnedLuminousTurnBattle)
@@ -54,6 +55,7 @@ bool UOGGameCoreSubsystem::RequestOwnedWorldWithdrawal(const FOGContentId& RuleI
 }
 bool UOGGameCoreSubsystem::CancelOwnedWorldWithdrawal(FString& Error)
 {
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime ||
         bNativeRecoveryAwaitingWorld || !OwnedLuminousTurnBattle)
     { Error=TEXT("There is no settled World withdrawal to cancel."); return false; }
@@ -68,6 +70,7 @@ bool UOGGameCoreSubsystem::CancelOwnedWorldWithdrawal(FString& Error)
 }
 bool UOGGameCoreSubsystem::AdvanceWorldWithdrawals(FString& Error)
 {
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!OwnedLuminousTurnBattle || OwnedLuminousTurnBattle->GetState().Status!=EOGTurnBattleStatus::Running ||
         OwnedLuminousTurnBattle->GetState().ExecutionMode!=EOGCombatExecutionMode::World) return true;
     TArray<FOGEntityId> Requests; OwnedLuminousTurnBattle->GetState().WorldWithdrawalRequests.GetKeys(Requests);

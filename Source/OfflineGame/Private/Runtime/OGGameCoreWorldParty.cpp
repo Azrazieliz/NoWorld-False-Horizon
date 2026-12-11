@@ -15,6 +15,7 @@
 bool UOGGameCoreSubsystem::ConfigureOwnedWorldParty(const TArray<FOGEntityId>& Members,
     const FOGEntityId& Controlled,FString& Error)
 {
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime ||
         !WorldStore || !OwnedLuminousTurnBattle || bNativeRecoveryAwaitingWorld)
     { Error=TEXT("The immediate World party has no settled canonical encounter."); return false; }
@@ -45,6 +46,7 @@ bool UOGGameCoreSubsystem::ConfigureOwnedWorldParty(const TArray<FOGEntityId>& M
 
 bool UOGGameCoreSubsystem::SwitchOwnedWorldParty(const FOGEntityId& Target,FString& Error)
 {
+    if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!AdvanceOwnedWorldCombatTime(Error)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime ||
         !WorldStore || !OwnedLuminousTurnBattle || bNativeRecoveryAwaitingWorld)

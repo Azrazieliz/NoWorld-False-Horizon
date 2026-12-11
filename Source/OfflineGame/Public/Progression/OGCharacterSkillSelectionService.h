@@ -25,12 +25,14 @@ struct OFFLINEGAME_API FOGCharacterSkillSelectionChoice
 class OFFLINEGAME_API FOGCharacterSkillSelectionService
 {
 public:
-    explicit FOGCharacterSkillSelectionService(IOGWorldStore& InStore,FOGOptionalPackageHost* InHost=nullptr)
-        :Store(InStore),Host(InHost) {}
+    explicit FOGCharacterSkillSelectionService(IOGWorldStore& InStore,FOGOptionalPackageHost* InHost=nullptr,
+        FOGCharacterKitMutationBoundary InKitBoundary={})
+        :Store(InStore),Host(InHost),KitBoundary(MoveTemp(InKitBoundary)) {}
     bool ListChoices(const FOGEntityId& Actor,const FOGEntityId& Subject,int64 Tick,
         TArray<FOGCharacterSkillSelectionChoice>& Out,FString& Error) const;
     bool Execute(const FOGCharacterSkillSelectionRequest&,int64 Tick,bool& bApplied,FString& Error);
 private:
     IOGWorldStore& Store;
     FOGOptionalPackageHost* Host=nullptr;
+    FOGCharacterKitMutationBoundary KitBoundary;
 };

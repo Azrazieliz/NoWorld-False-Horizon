@@ -6,6 +6,7 @@
 #include "World/OGTerritoryStateRecords.h"
 #include "World/OGWorldStrategicEventDefinition.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
+#include "Progression/OGCharacterAdvancementService.h"
 #include "OGWorldStrategicRuntime.generated.h"
 
 UENUM(BlueprintType)
@@ -53,8 +54,9 @@ struct OFFLINEGAME_API FOGWorldStrategicCommandResult
 class OFFLINEGAME_API FOGWorldStrategicRuntime
 {
 public:
-    FOGWorldStrategicRuntime(IOGWorldStore& InStore,FOGCanonicalClockRuntime& InClock,FOGOptionalPackageHost* InHost)
-        :Store(InStore),Clock(InClock),Host(InHost) {}
+    FOGWorldStrategicRuntime(IOGWorldStore& InStore,FOGCanonicalClockRuntime& InClock,FOGOptionalPackageHost* InHost,
+        FOGCharacterKitMutationBoundary InKitBoundary={})
+        :Store(InStore),Clock(InClock),Host(InHost),KitBoundary(MoveTemp(InKitBoundary)) {}
     ~FOGWorldStrategicRuntime();
     bool Attach(FString& Error);
     bool Refresh(FString& Error);
@@ -80,6 +82,7 @@ private:
     IOGWorldStore& Store;
     FOGCanonicalClockRuntime& Clock;
     FOGOptionalPackageHost* Host=nullptr;
+    FOGCharacterKitMutationBoundary KitBoundary;
     TArray<FOGCanonicalDueActionRegistration> RootRegistrations;
     bool bAttached=false;
 };

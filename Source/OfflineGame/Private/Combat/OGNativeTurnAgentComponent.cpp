@@ -259,12 +259,23 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
         return false;
     if (ObserveHumanControl())
     { Error = TEXT("Human control replaced this opponent's AI control."); Status = Error; ReadyAtSeconds = -1.0; return false; }
+    const auto OriginalBattle=BoundBattleId;
+    const auto OriginalUnit=BoundUnitId;
+    TGuardValue<bool> Submitting(bSubmitting, true);
+    // Build authored policy choices from the admitted current kit, before a
+    // Turn contact or World pending-start proof can hold this owner boundary.
+    if (!Core->SynchronizeOwnedEarnedKits(Error)) { Status=Error; return false; }
+    Battle=Core.IsValid() && Core->IsCoreReady()?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!Battle || !ActivePolicy || BoundBattleId!=OriginalBattle || BoundUnitId!=OriginalUnit ||
+        Battle->GetState().BattleId!=OriginalBattle || Battle->GetState().Status!=EOGTurnBattleStatus::Running ||
+        !Body.IsValid() || !Body->IsBoundTo(OriginalBattle,OriginalUnit) || ObserveHumanControl() ||
+        Core->IsNativeTurnInspectionPaused() || Core->IsRulerTurnCommandStaged())
+    { Error=TEXT("The autonomous decision changed while its earned skills were synchronized."); Status=Error; return false; }
     const bool WorldMode=Battle->GetState().ExecutionMode==EOGCombatExecutionMode::World;
     const int32 Acting=WorldMode?Battle->GetState().Units.IndexOfByPredicate([&](const auto& U){return U.UnitEntityId==BoundUnitId;}):Battle->SelectNextActingUnitIndex();
     if (!Battle->GetState().Units.IsValidIndex(Acting) || Battle->GetState().Units[Acting].UnitEntityId != BoundUnitId) return false;
     const int64 Sequence = Battle->GetLog().GetNextSequence();
     if (!WorldMode && IsTurnDecisionBlocked(*Battle)) { Error = Status; return false; }
-    TGuardValue<bool> Submitting(bSubmitting, true);
     PendingTurnTargetBodies.Reset();
     FName Phase;
     if (!ReadCanonicalPhase(Battle->GetState().Units[Acting], Phase, Error))
@@ -430,6 +441,7 @@ void UOGNativeTurnAgentComponent::TickComponent(float DeltaTime, ELevelTick Tick
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
     if (!bAutoBindingEnabled || !Core.IsValid() || !Core->IsCoreReady() || bSubmitting) return;
+    if (Core->IsNativeCombatHandoffPending()) { StopAbilityApproach(); ReadyAtSeconds=-1.0; return; }
     if (Core->IsNativeTurnInspectionPaused() || Core->IsRulerTurnCommandStaged()) { ReadyAtSeconds = -1.; return; }
     const UOGPresentationModeSubsystem* Mode = GetWorld()->GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>();
     const auto* CurrentBattle=Core->GetOwnedLuminousTurnBattle();

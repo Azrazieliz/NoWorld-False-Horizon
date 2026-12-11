@@ -191,11 +191,14 @@ public:
         uint32, FOGFoundationDialogueProjection&, FString&) const;
 
 private:
+    friend class FOGCanonicalCombatOperations;
     bool Resolve(const FOGFoundationCharacterContext&, FOGFoundationCharacterContext&, int64, FString&,
         bool bRequireActivePhysicalSubject = false) const;
     bool RequireManifestation(const FOGFoundationCharacterContext&, int64, FString&) const;
     bool ChangeDurability(const FOGFoundationCharacterContext&, const FOGEntityId&, int32,
-        bool, const FOGEntityId&, int64, FString&);
+        bool, const FOGEntityId&, int64, FString&,const FOGCanonicalReadStamp* CombatAuthority=nullptr);
+    bool ChangeDurabilityInOwnedCombat(const FOGFoundationCharacterContext&,const FOGEntityId&,int32,
+        bool,const FOGEntityId&,int64,const FOGCanonicalReadStamp&,FString&);
     bool FilterDialogue(const FOGFoundationCharacterContext&, const TArray<FOGFoundationDialogueLine>&,
         TArray<FOGFoundationDialogueLine>&, FOGFoundationDialogueProjection&, FString&) const;
     IOGWorldStore& Store;

@@ -1,4 +1,7 @@
 #include "Interaction/OGSystemicInteractionRuntime.h"
+#include "Interaction/OGInteractionParticipantComponent.h"
+#include "Animation/OGSharedMotionControllerComponent.h"
+#include "Combat/OGWorldPartyExecution.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGWorldSimulationReceiver.h"
@@ -290,6 +293,8 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
         return FailSystemicInteraction(Error, TEXT("Interaction entry requires its own canonical transaction."));
     if (!RulerId.IsValid() || Tick < 0 || !Definition.GraphId.IsValid() || Request.Participants.IsEmpty())
         return FailSystemicInteraction(Error, TEXT("A canonical Ruler, clock, graph and participants are required."));
+    if (!ValidateCombatAvailability(Request,Error)) return false;
+    TGuardValue<bool> NativeStaging(bStagingNativePresentation,true);
     TSet<FOGEntityId> Entities;
     TSet<AActor*> Actors;
     int32 PlayerCount = 0;
@@ -381,6 +386,12 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
     // Admission/resumption and role claims precede native control changes.
     if (!CommitEvent(Recovering?FName(TEXT("interaction.resumed")):FName(TEXT("interaction.entered")),Entry.Context,Tick,nullptr,Error))
     { ReleaseLiveSession(); Participants.Reset(); return false; }
+    // A committed entry may itself cause an encounter through ordinary World
+    // event consumers. Do not stage bodies after that canonical takeover.
+    bActive=true;
+    bool HandedOff=false;
+    if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
+    if (HandedOff) { Error=TEXT("Interaction admission was suspended by its participant's committed combat encounter."); return false; }
     for (auto& Participant : Participants) if (auto* Actor = Participant.Binding.Actor.Get())
     {
         FActorRestore Saved;
@@ -393,10 +404,19 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
             Saved.Velocity = Movement->Velocity;
             Saved.MovementMode = static_cast<uint8>(Movement->MovementMode);
             Saved.CustomMovementMode = Movement->CustomMovementMode;
+            Saved.bOwnsMovementFreeze=true;
+        }
+        // A native movement/overlap callback may cause combat. Its durable
+        // capture must already see the original owned control witness.
+        Restore.Add(Saved);
+        if (auto* Character=Cast<ACharacter>(Actor))
+        {
+            auto* Movement=Character->GetCharacterMovement();
             Movement->StopMovementImmediately(); Movement->DisableMovement();
         }
-        Restore.Add(Saved);
+        if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
         Actor->SetActorTransform(Participant.StagingTransform, false, nullptr, ETeleportType::TeleportPhysics);
+        if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
     }
     if (auto* Controller = Entry.ReturnController.Get())
     {
@@ -705,11 +725,11 @@ bool FOGSystemicInteractionRuntime::SetPacing(double Rate, FString& Error)
     if (!CommitEvent(TEXT("interaction.pacing_changed"),TEXT("player_pacing"),LastWorldTick,nullptr,Error))
     { Pacing=Previous; return false; }
     for (const auto& Pair : PlayedMontages)
-        if (auto* Character = Cast<ACharacter>(Pair.Key.Get()))
-            if (auto* Montage = Cast<UAnimMontage>(Pair.Value.Get()))
-                if (auto* Mesh = Character->GetMesh())
-                    if (auto* Anim = Mesh->GetAnimInstance())
-                        Anim->Montage_SetPlayRate(Montage, static_cast<float>(FMath::Min(Rate, static_cast<double>(MAX_flt))));
+        if (auto* Anim=Pair.Value.Animation.Get())
+            if (auto* Montage=Pair.Value.Montage.Get())
+                if (const auto* Instance=Anim->GetActiveInstanceForMontage(Montage);
+                    Instance && Instance->GetInstanceID()==Pair.Value.InstanceId)
+                    Anim->Montage_SetPlayRate(Montage,static_cast<float>(FMath::Min(Rate,static_cast<double>(MAX_flt))));
     return true;
 }
 
@@ -720,6 +740,9 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
         return FailSystemicInteraction(Error, TEXT("Interaction advancement requires committed canonical state."));
     if (!FMath::IsFinite(Delta) || Delta < 0 || Tick < 0 || Tick < LastWorldTick) return FailSystemicInteraction(Error, TEXT("Invalid frame duration or backward canonical tick."));
     LastWorldTick = Tick;
+    bool HandedOff=false;
+    if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
+    if (HandedOff) return true;
     if (!LastPresentationError.IsEmpty()) { Error=LastPresentationError; return false; }
     if (!ValidateActualParticipants(Error)) return false;
     for (const auto& Saved : Restore)
@@ -791,11 +814,13 @@ bool FOGSystemicInteractionRuntime::LoadOptional(const FOGOptionalAssetReference
 
 void FOGSystemicInteractionRuntime::StopActionPresentation()
 {
+    TGuardValue<bool> NativeStaging(bStagingNativePresentation,true);
     for (const auto& Pair : PlayedMontages)
-        if (auto* Character = Cast<ACharacter>(Pair.Key.Get()))
-            if (auto* Montage = Cast<UAnimMontage>(Pair.Value.Get()))
-                if (auto* Mesh = Character->GetMesh())
-                    if (auto* Anim = Mesh->GetAnimInstance()) Anim->Montage_Stop(0.1f, Montage);
+        if (auto* Anim=Pair.Value.Animation.Get())
+            if (auto* Montage=Pair.Value.Montage.Get())
+                if (const auto* Instance=Anim->GetActiveInstanceForMontage(Montage);
+                    Instance && Instance->GetInstanceID()==Pair.Value.InstanceId)
+                    Anim->Montage_Stop(0.1f,Montage);
     PlayedMontages.Reset();
     // Never let a previous scene continue into a different authored action
     // (including a privacy-masked or non-scene node).
@@ -811,6 +836,7 @@ void FOGSystemicInteractionRuntime::StopActionPresentation()
 
 void FOGSystemicInteractionRuntime::UpdatePresentation(const FOGInteractionActionNode& Node)
 {
+    TGuardValue<bool> NativeStaging(bStagingNativePresentation,true);
     StopActionPresentation();
     // Apply the original multi-actor action as a single synchronized native
     // scene. The presentation bridge verifies all compatible source roles,
@@ -855,7 +881,12 @@ void FOGSystemicInteractionRuntime::UpdatePresentation(const FOGInteractionActio
                         if (Mesh->GetAnimInstance()->Montage_Play(Montage, FMath::Max(0.01f, MontageRate)) > 0)
                         {
                             Mesh->GetAnimInstance()->Montage_SetPlayRate(Montage, MontageRate);
-                            PlayedMontages.Add(Participant.Binding.Actor, TWeakObjectPtr<UObject>(Montage));
+                            if (const auto* Instance=Mesh->GetAnimInstance()->GetActiveInstanceForMontage(Montage))
+                            {
+                                FMontagePlayback Owned; Owned.Animation=Mesh->GetAnimInstance();
+                                Owned.Montage=Montage; Owned.InstanceId=Instance->GetInstanceID();
+                                PlayedMontages.Add(Participant.Binding.Actor,Owned);
+                            }
                             Participant.bHasOptionalPresentation = true;
                         }
                     }
@@ -920,7 +951,11 @@ void FOGSystemicInteractionRuntime::SetPrivacyPresentation(bool Privacy)
     Entry.bPrivacyPresentation = Privacy;
     // Mask only presentation. Runtime state, participant binding and consequences
     // are untouched, even when optional assets are missing.
-    for (auto& Saved : Restore) if (auto* Actor = Saved.Actor.Get()) Actor->SetActorHiddenInGame(Privacy || Saved.bHidden);
+    for (auto& Saved : Restore) if (auto* Actor = Saved.Actor.Get())
+    {
+        Saved.bOwnsPrivacyMask=Privacy && !Saved.bHidden;
+        Actor->SetActorHiddenInGame(Privacy || Saved.bHidden);
+    }
     if (Presentation) Presentation->SetPrivacy(Privacy);
     if (bActive) if (const auto* Node = FindNode(CurrentNode)) UpdatePresentation(*Node);
 }
@@ -1037,6 +1072,7 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
     if (Consequences && !ValidatePatches(*Consequences, Entry.Participants, Error)) return Abort();
     const bool bEntering = Type == TEXT("interaction.entered");
     if (!ValidateSessionFrontier(bEntering,Error)) return Abort();
+    if ((bEntering || Type==TEXT("interaction.resumed")) && !ValidateCombatAvailability(Entry,Error)) return Abort();
     TSharedPtr<FJsonObject> PhysicalEvidence;
     if (Consequences)
     {
@@ -1128,6 +1164,7 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
     }
     Payload->SetArrayField(TEXT("participants"), Bindings);
     if (PhysicalEvidence) Payload->SetObjectField(TEXT("physical_evidence"),PhysicalEvidence);
+    if (!AppendCombatHandoffEvidence(Event,Payload,Tick,Error)) return Abort();
     TArray<FOGKnowledgeFactRecord> PreparedKnowledge;
     TArray<TSharedPtr<FJsonValue>> KnowledgeProofs;
     if (Consequences)
@@ -1200,6 +1237,26 @@ void FOGSystemicInteractionRuntime::RestoreGameplay(int64 Tick, FString& Error)
     StopActionPresentation();
     for (const auto& Saved : Restore) if (auto* Actor = Saved.Actor.Get())
     {
+        const auto* Original=Participants.FindByPredicate([&](const auto& P){return P.Binding.Actor==Saved.Actor;});
+        if (Original && IsCombatTakeoverBody(Original->Binding.Character.EntityId))
+        {
+            // The same actual body remains where combat admitted it. Release
+            // only interaction-owned freezing/masking, never old placement,
+            // velocity or a later combat/party owner's native controls.
+            const auto* Party=Actor->GetWorld()?Actor->GetWorld()->GetSubsystem<UOGWorldPartyExecutionSubsystem>():nullptr;
+            const bool Parked=Party && Party->OwnsParkedBody(Actor,Original->Binding.Character.EntityId);
+            const auto* Binding=Actor->FindComponentByClass<UOGInteractionParticipantComponent>();
+            const auto* Motion=Binding?Binding->GetMotionController():nullptr;
+            const bool PlayingCombat=Motion && (Motion->GetActiveCombatReceipt().IsValid() || Motion->GetFinishingCombatReceipt().IsValid());
+            if (!Parked && !PlayingCombat)
+            {
+                if (Saved.bOwnsPrivacyMask && Actor->IsHidden()) Actor->SetActorHiddenInGame(false);
+                if (auto* Character=Cast<ACharacter>(Actor))
+                    if (auto* Movement=Character->GetCharacterMovement(); Saved.bOwnsMovementFreeze && Movement && Movement->MovementMode==MOVE_None)
+                        Movement->SetMovementMode(static_cast<EMovementMode>(Saved.MovementMode),Saved.CustomMovementMode);
+            }
+            continue;
+        }
         FTransform ReturnTransform = Saved.Transform;
         bool bRelocated=false, bRestorePlacement=true;
         for (const auto& Participant : Participants)
@@ -1269,7 +1326,7 @@ void FOGSystemicInteractionRuntime::RestoreGameplay(int64 Tick, FString& Error)
             Controller->GetViewTarget()==CameraActor.Get())
         {
             if (ReturnViewTarget.IsValid()) Controller->SetViewTarget(ReturnViewTarget.Get());
-            Controller->SetControlRotation(ReturnControlRotation);
+            if (!IsHandingOffToCombat()) Controller->SetControlRotation(ReturnControlRotation);
         }
     }
     if (CameraActor.IsValid()) CameraActor->Destroy();
@@ -1288,6 +1345,12 @@ bool FOGSystemicInteractionRuntime::Exit(FName Reason, int64 Tick, FString& Erro
     if (bCommittingEvent)
         return FailSystemicInteraction(Error, TEXT("Finish the canonical interaction event before exiting."));
     if (!bActive) return true;
+    bool HandedOff=false;
+    if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
+    if (HandedOff)
+        // The explicit exit still closes the saved session, after combat-safe
+        // release. It cannot replay the old placement or complete this action.
+        return AbandonSavedSession(SessionId,LastWorldTick,Error);
     bool Persisted=false;
     if (Tick>=LastWorldTick && Tick>=0)
     {

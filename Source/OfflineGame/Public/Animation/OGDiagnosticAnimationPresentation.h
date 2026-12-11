@@ -54,6 +54,8 @@ public:
     // Death preempts the presentation timer; physical defeat remains actor-owned.
     UFUNCTION(BlueprintCallable, Category="OfflineGame|DiagnosticAnimation")
     void SetPresentedState(FName State);
+    /** Read-only ownership witness for the existing presentation driver. */
+    FName GetPresentedState() const { return PresentedState; }
 
     // Call only after an existing runtime accepts an action/interaction/damage.
     // Returns a token to clear on accepted cancellation; 0 means no usable presentation.

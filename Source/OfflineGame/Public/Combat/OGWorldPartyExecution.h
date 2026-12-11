@@ -28,6 +28,8 @@ public:
     bool HasReadyAssist(const UOGWorldPartyRuntimeComponent& Party,int32 Slot) const;
     /** A stack-lifetime proof for the actual reserve body, never a saved or UI flag. */
     bool OwnsPendingAssist(const AActor* Body,const FOGEntityId& Source) const;
+    /** Native parking ownership; other body consumers must not restore older flags over it. */
+    bool OwnsParkedBody(const AActor* Body,const FOGEntityId& Unit) const;
     UPROPERTY(BlueprintReadOnly) FString Status;
 private:
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
