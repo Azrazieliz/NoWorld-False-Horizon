@@ -2,9 +2,30 @@
 
 #include <cstdint>
 #include <limits>
+#include <numeric>
 
 namespace OGCheckedTimeProjection
 {
+// (Numerator/Denominator)/Divisor. Reduce both common factors before
+// multiplying, so only an unrepresentable result fails.
+template<typename T>
+inline bool TryDivideRate(T Numerator, T Denominator, T Divisor, T& OutNumerator, T& OutDenominator)
+{
+    static_assert(std::numeric_limits<T>::is_signed && std::numeric_limits<T>::digits==63,
+        "signed 64-bit time representation required");
+    if (Numerator<=0 || Denominator<=0 || Divisor<=0) return false;
+    const T ExistingFactor=std::gcd(Numerator, Denominator);
+    Numerator/=ExistingFactor;
+    Denominator/=ExistingFactor;
+    const T DivisorFactor=std::gcd(Numerator, Divisor);
+    Numerator/=DivisorFactor;
+    Divisor/=DivisorFactor;
+    if (Denominator>std::numeric_limits<T>::max()/Divisor) return false;
+    OutNumerator=Numerator;
+    OutDenominator=Denominator*Divisor;
+    return true;
+}
+
 // Exact unsigned quotient of A*B/D for positive signed-64-bit rates.
 // Intermediates are deliberately unsigned; D <= INT64_MAX guarantees
 // both remainder doubling and addition fit in uint64. A quotient wider

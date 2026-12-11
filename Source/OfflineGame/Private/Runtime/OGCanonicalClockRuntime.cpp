@@ -1,4 +1,6 @@
 #include "Runtime/OGCanonicalClockRuntime.h"
+#include "Math/OGCheckedTimeProjection.h"
+#include "Misc/ScopeExit.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/FileHelper.h"
@@ -580,6 +582,23 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
 bool FOGCanonicalClockRuntime::SetLocalTurnBattle(const FOGEntityId& DomainId, bool bActive, FString& OutError)
 {
     if (!bLoaded || !DomainId.IsValid()) { OutError = TEXT("Local turn battle needs ready canonical time/domain."); return false; }
+    if (!Store.BeginTransaction(OutError)) return false;
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            if (!Store.RollbackTransaction(RollbackError))
+                OutError += TEXT(" | Rollback error: ") + RollbackError;
+        }
+    };
+    auto Commit = [&]()
+    {
+        bCommitted = Store.CommitTransaction(OutError);
+        return bCommitted;
+    };
+
     bool bFound = false;
     FOGTimeDomainRecord Domain;
     if (!Store.TryReadTimeDomain(DomainId, bFound, Domain, OutError)) return false;
@@ -588,7 +607,7 @@ bool FOGCanonicalClockRuntime::SetLocalTurnBattle(const FOGEntityId& DomainId, b
     if (!ParseObject(Domain.StateJson, Metadata, OutError)) return false;
     const TSharedPtr<FJsonObject>* Prior = nullptr;
     const bool bFrozen = Metadata->TryGetObjectField(TEXT("canonical_clock_turn_restore"), Prior);
-    if (bFrozen == bActive) return true;
+    if (bFrozen == bActive) return Commit();
     FOGWorldTimeService Time(Store);
     FOGLocalTimeProjection Local;
     if (!Time.ProjectCanonicalTick(DomainId, State.CurrentWorldTick, Local, OutError)) return false;
@@ -601,13 +620,16 @@ bool FOGCanonicalClockRuntime::SetLocalTurnBattle(const FOGEntityId& DomainId, b
     }
     if (bActive)
     {
-        if (Domain.RateDenominator > MAX_int64 / Policy.TurnLocalRateDivisor)
-        { OutError = TEXT("Authored local turn slowdown exceeds rational rate range."); return false; }
+        int64 SlowNumerator = 0, SlowDenominator = 0;
+        if (!OGCheckedTimeProjection::TryDivideRate(Domain.RateNumerator, Domain.RateDenominator,
+                Policy.TurnLocalRateDivisor, SlowNumerator, SlowDenominator))
+        { OutError = TEXT("Authored local turn slowdown exceeds exact rational rate range."); return false; }
         auto Restore = MakeShared<FJsonObject>();
         Integer(Restore, TEXT("numerator"), Domain.RateNumerator);
         Integer(Restore, TEXT("denominator"), Domain.RateDenominator);
         Metadata->SetObjectField(TEXT("canonical_clock_turn_restore"), Restore);
-        Domain.RateDenominator *= Policy.TurnLocalRateDivisor;
+        Domain.RateNumerator = SlowNumerator;
+        Domain.RateDenominator = SlowDenominator;
     }
     else
     {
@@ -618,5 +640,6 @@ bool FOGCanonicalClockRuntime::SetLocalTurnBattle(const FOGEntityId& DomainId, b
     Domain.ParentEpochTick = ParentTick;
     Domain.LocalEpochTick = Local.LocalTick;
     Domain.StateJson = Serialize(Metadata);
-    return Time.SaveTimeDomain(Domain, State.CurrentWorldTick, OutError);
+    if (!Time.SaveTimeDomain(Domain, State.CurrentWorldTick, OutError)) return false;
+    return Commit();
 }

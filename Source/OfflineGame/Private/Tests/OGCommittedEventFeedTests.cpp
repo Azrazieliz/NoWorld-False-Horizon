@@ -85,4 +85,33 @@ bool FOGCommittedEventRollbackTest::RunTest(const FString&)
     TestFalse(TEXT("Aborted event was never persisted"),bFound);
     Feed->Remove(Handle); return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCommittedEventPayloadTest,
+    "OfflineGame.Persistence.EventFeed.PayloadMatchesDurableReceipt",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGCommittedEventPayloadTest::RunTest(const FString&)
+{
+    FCommittedEventFixture F; if (!F.Open()) return false;
+    auto Feed=F.Store.GetCommittedEventFeed(); TArray<FOGWorldEvent> Seen;
+    const auto Handle=Feed->AddLambda([&](const TArray<FOGWorldEvent>& Batch){Seen.Append(Batch);});
+    auto Empty=F.Event(), Transactional=F.Event(), Explicit=F.Event();
+    Empty.PayloadJson.Reset(); Transactional.PayloadJson.Reset();
+    Explicit.PayloadJson=TEXT("{ \"kept\": 1 }");
+    if (!F.Store.AppendWorldEvent(Empty,F.Error) || !F.Store.BeginTransaction(F.Error) ||
+        !F.Store.AppendWorldEvent(Transactional,F.Error) ||
+        !F.Store.AppendWorldEvent(Explicit,F.Error) || !F.Store.CommitTransaction(F.Error))
+    { Feed->Remove(Handle); return false; }
+    if (!TestEqual(TEXT("Both paths publish all three events"),Seen.Num(),3))
+    { Feed->Remove(Handle); return false; }
+    TestEqual(TEXT("Autocommit uses the canonical default"),Seen[0].PayloadJson,FString(TEXT("{}")));
+    TestEqual(TEXT("A transaction uses the canonical default"),Seen[1].PayloadJson,FString(TEXT("{}")));
+    TestEqual(TEXT("Non-empty payload is preserved exactly"),Seen[2].PayloadJson,Explicit.PayloadJson);
+    for (const auto& Published:Seen)
+    {
+        bool Found=false; FOGWorldEvent Stored;
+        if (!TestTrue(TEXT("Find the persisted receipt"),F.Store.TryReadWorldEvent(Published.EventId,Found,Stored,F.Error) && Found))
+            continue;
+        TestEqual(TEXT("Published receipt payload equals canonical replay"),Published.PayloadJson,Stored.PayloadJson);
+    }
+    Feed->Remove(Handle); return true;
+}
 #endif

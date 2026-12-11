@@ -155,11 +155,12 @@ public:
 private:
     friend class FOGCharacterConstitutionQuery;
     friend class FOGDefinitionConsumerLease;
-    bool RetainDefinitionClosure(const FString& Root,FOGDefinitionConsumerLease& Consumer,FString& Error);
+    bool RetainDefinitionClosure(const TArray<FString>& Roots,FOGDefinitionConsumerLease& Consumer,FString& Error);
     bool RetainDefinitionKeys(const TArray<FString>& Keys,FString& Error);
     void ReleaseDefinitionKeys(const TArray<FString>& Keys);
     TUniquePtr<FOGDefinitionConsumerLease> AcquireConsumerInternal(FName System,const FOGContentId& Id,
-        UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,bool bAllowUnregisteredBase,bool bActionTransaction);
+        UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,bool bAllowUnregisteredBase,bool bActionTransaction,
+        const TArray<FString>* AliasKeys=nullptr);
     struct FCatalogAdapter
     {
         FString BasePath,EmptyJson;

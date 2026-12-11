@@ -634,7 +634,7 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumer(FNa
 }
 TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumerInternal(FName System,
     const FOGContentId& Id,UDataAsset* Expected,FOGOptionalPackageHost* Host,FString& Error,
-    bool bAllowUnregisteredBase,bool bActionTransaction)
+    bool bAllowUnregisteredBase,bool bActionTransaction,const TArray<FString>* AliasKeys)
 {
     Error.Reset();
     if (!IsInGameThread() || bPublishing || !IsValid(Expected) || !Id.IsValid() || System.IsNone() ||
@@ -667,7 +667,7 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireConsumerInte
         if (!Found || Found->Asset!=Expected || Found->PackageOwner!=Owner)
         { Error=TEXT("Published definition changed while acquiring its closure."); return nullptr; }
     }
-    if (!Result->ValidateAsset(FSoftObjectPath(Expected),Error) || !RetainDefinitionClosure(EntryKey,*Result,Error)) return nullptr;
+    if (!Result->ValidateAsset(FSoftObjectPath(Expected),Error) || !RetainDefinitionClosure(AliasKeys?*AliasKeys:TArray<FString>{EntryKey},*Result,Error)) return nullptr;
     return Result;
 }
 TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireAssetConsumer(
@@ -678,12 +678,13 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireAssetConsume
     { Error=TEXT("Asset consumers require stable published definitions."); return nullptr; }
     EnsureDiscovered();
     const FResolvedEntry* Found=nullptr;
+    TArray<FString> AliasKeys;
     for (const auto& Pair:Entries)
         if (Pair.Value.Asset==Expected)
         {
             if (Found && Found->PackageOwner!=Pair.Value.PackageOwner)
             { Error=TEXT("Ambiguous published asset ownership."); return nullptr; }
-            Found=&Pair.Value;
+            Found=&Pair.Value; AliasKeys.Add(Pair.Key);
         }
     if (!Found)
     {
@@ -695,9 +696,11 @@ TUniquePtr<FOGDefinitionConsumerLease> UOGDefinitionLibrary::AcquireAssetConsume
         }
         Error=TEXT("Asset consumer requires an exact published definition."); return nullptr;
     }
+    AliasKeys.Sort();
+    Found=Entries.Find(AliasKeys[0]);
     const FName System=Found->Entry.System;
     const FOGContentId Id=Found->Entry.Id;
-    return AcquireConsumer(System,Id,Expected,Host,Error);
+    return AcquireConsumerInternal(System,Id,Expected,Host,Error,false,false,&AliasKeys);
 }
 
 bool UOGDefinitionLibrary::RetainDefinitionKeys(const TArray<FString>& Keys,FString& Error)
@@ -718,9 +721,9 @@ void UOGDefinitionLibrary::ReleaseDefinitionKeys(const TArray<FString>& Keys)
             if (--*Count==0) ActiveDefinitionConsumers.Remove(K);
         }
 }
-bool UOGDefinitionLibrary::RetainDefinitionClosure(const FString& Root,FOGDefinitionConsumerLease& Consumer,FString& Error)
+bool UOGDefinitionLibrary::RetainDefinitionClosure(const TArray<FString>& Roots,FOGDefinitionConsumerLease& Consumer,FString& Error)
 {
-    TArray<FString> Work={Root},Keys,Descriptors;
+    TArray<FString> Work=Roots,Keys,Descriptors;
     TSet<FString> Seen;
     for (int32 I=0;I<Work.Num();++I)
     {

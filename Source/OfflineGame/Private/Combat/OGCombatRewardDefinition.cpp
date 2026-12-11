@@ -16,6 +16,57 @@ FOGEntityId RewardId(const FString& Key)
 }
 bool Json(const FString& Text,TSharedPtr<FJsonObject>& Out)
 { return FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),Out) && Out.IsValid(); }
+bool IsRewardCompletionType(FName Type)
+{
+    return Type==TEXT("combat.turn_action_resolved") || Type==TEXT("combat.encounter_started") ||
+        Type==TEXT("combat.world_impact_resolved") || Type==TEXT("combat.world_clock_advanced") ||
+        Type==TEXT("combat.world_cast_cancelled") || Type==TEXT("combat.ruler_command");
+}
+bool RewardGuid(const FJsonObject& Object,const TCHAR* Field,FOGEntityId& Id)
+{
+    FString Text; FGuid Guid;
+    if (!Object.TryGetStringField(Field,Text) || !FGuid::Parse(Text,Guid) || !Guid.IsValid()) return false;
+    Id=FOGEntityId(Guid);
+    return true;
+}
+bool CheckPriorReward(IOGWorldStore& Store,const FOGWorldEvent& Award,const FOGEntityId& Claim,
+    const FOGEntityId& Ruler,const FOGEntityId& Enemy,const FOGEntityId& Life,const FOGEntityId& Inventory,FString& Error)
+{
+    const auto Unproven=[&]()
+    { Error=TEXT("Reward claim does not match its canonical combat and inventory receipts."); return false; };
+    TSharedPtr<FJsonObject> AwardJson;
+    FOGEntityId EnemyId,LifeId,Battle,Completion,InventoryId;
+    FString Definition;
+    if (Award.EventId!=Claim || Award.EventType!=TEXT("combat_reward_claimed") ||
+        Award.PrimaryEntity!=Ruler || Award.WorldTick<0 || !Json(Award.PayloadJson,AwardJson) ||
+        !RewardGuid(*AwardJson,TEXT("enemy_id"),EnemyId) || EnemyId!=Enemy ||
+        !RewardGuid(*AwardJson,TEXT("enemy_life_id"),LifeId) || LifeId!=Life ||
+        !RewardGuid(*AwardJson,TEXT("battle_id"),Battle) ||
+        !RewardGuid(*AwardJson,TEXT("completion_event_id"),Completion) ||
+        !RewardGuid(*AwardJson,TEXT("inventory_event_id"),InventoryId) || InventoryId!=Inventory ||
+        !AwardJson->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid() ||
+        !Award.RelatedEntities.Contains(Enemy) || !Award.RelatedEntities.Contains(Battle) ||
+        !Award.RelatedEntities.Contains(Completion) || !Award.RelatedEntities.Contains(Inventory)) return Unproven();
+
+    FOGWorldEvent Finish,Grant; bool Found=false;
+    if (!Store.TryReadWorldEvent(Completion,Found,Finish,Error)) return false;
+    TSharedPtr<FJsonObject> FinishJson;
+    FOGEntityId FinishBattle; double Status=-1;
+    if (!Found || Finish.EventId!=Completion || Finish.PrimaryEntity!=Ruler || Finish.WorldTick!=Award.WorldTick ||
+        !IsRewardCompletionType(Finish.EventType) || !Json(Finish.PayloadJson,FinishJson) ||
+        !RewardGuid(*FinishJson,TEXT("battle_id"),FinishBattle) || FinishBattle!=Battle ||
+        !FinishJson->TryGetNumberField(TEXT("battle_status_after"),Status) ||
+        Status!=static_cast<uint8>(EOGTurnBattleStatus::Completed)) return Unproven();
+
+    if (!Store.TryReadWorldEvent(Inventory,Found,Grant,Error)) return false;
+    TSharedPtr<FJsonObject> GrantJson;
+    FOGEntityId Grantee; FString GrantedAction;
+    if (!Found || Grant.EventId!=Inventory || Grant.PrimaryEntity!=Ruler || Grant.WorldTick!=Award.WorldTick ||
+        Grant.EventType!=TEXT("object_action_applied") || !Json(Grant.PayloadJson,GrantJson) ||
+        !RewardGuid(*GrantJson,TEXT("ruler_id"),Grantee) || Grantee!=Ruler ||
+        !GrantJson->TryGetStringField(TEXT("action_id"),GrantedAction) || GrantedAction!=Definition) return Unproven();
+    return true;
+}
 }
 bool UOGCombatRewardDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
@@ -71,9 +122,7 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
     if (!Store.TryReadWorldEvent(Completion.EventId,Found,Stored,Error)) return false;
     if (!Found || Stored.PrimaryEntity!=Ruler || Stored.EventType!=Completion.EventType ||
         Stored.WorldTick!=Completion.WorldTick ||
-        (Stored.EventType!=TEXT("combat.turn_action_resolved") && Stored.EventType!=TEXT("combat.encounter_started") &&
-         Stored.EventType!=TEXT("combat.world_impact_resolved") && Stored.EventType!=TEXT("combat.world_clock_advanced") &&
-         Stored.EventType!=TEXT("combat.world_cast_cancelled") && Stored.EventType!=TEXT("combat.ruler_command")) ||
+        !IsRewardCompletionType(Stored.EventType) ||
         Stored.PayloadJson!=Completion.PayloadJson || !Json(Stored.PayloadJson,Proof) ||
         !Proof->TryGetStringField(TEXT("battle_id"),BattleId) || BattleId!=State.BattleId.ToString() ||
         !Proof->TryGetNumberField(TEXT("battle_status_after"),Status) || Status!=static_cast<uint8>(EOGTurnBattleStatus::Completed))
@@ -156,16 +205,13 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
             Life=FOGEntityId(Guid);
         }
         const auto Claim=RewardId(TEXT("combat_reward_claim|")+Ruler.ToString()+TEXT("|")+Unit->UnitEntityId.ToString()+TEXT("|")+Life.ToString());
+        const auto InventoryEvent=RewardId(Claim.ToString()+TEXT("|inventory"));
         FOGWorldEvent Prior; bool Claimed=false;
         if (!Store.TryReadWorldEvent(Claim,Claimed,Prior,Error)) return false;
         if (Claimed)
         {
-            TSharedPtr<FJsonObject> PriorJson; FString EnemyId,LifeId;
-            if (Prior.EventType!=TEXT("combat_reward_claimed") || Prior.PrimaryEntity!=Ruler || !Json(Prior.PayloadJson,PriorJson) ||
-                !PriorJson->TryGetStringField(TEXT("enemy_id"),EnemyId) || EnemyId!=Unit->UnitEntityId.ToString() ||
-                !PriorJson->TryGetStringField(TEXT("enemy_life_id"),LifeId) || LifeId!=Life.ToString())
-            { Error=TEXT("Reward claim identity belongs to a conflicting event."); return false; }
-            continue; // Same canonical enemy life never pays again after encounter restart.
+            if (!CheckPriorReward(Store,Prior,Claim,Ruler,Unit->UnitEntityId,Life,InventoryEvent,Error)) return false;
+            continue; // Same proven canonical enemy life never pays again after encounter restart.
         }
         TStrongObjectPtr<UOGObjectActionDefinition> Grant(NewObject<UOGObjectActionDefinition>());
         Grant->DefinitionId=D->DefinitionId; Grant->DisplayName=D->DisplayName; Grant->OriginalSourceReference=D->OriginalSourceReference;
@@ -174,8 +220,9 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
         FOGObjectActionService Objects(Store);
         if (!Objects.Preview(*Grant.Get(),Context,Stored.WorldTick,Review,Error)) return false;
         bool Already=false; TArray<FOGEntityId> Created;
-        const auto InventoryEvent=RewardId(Claim.ToString()+TEXT("|inventory"));
         if (!Objects.ApplyWithinTransaction(*Grant.Get(),Review,InventoryEvent,Stored.WorldTick,Already,Created,Error)) return false;
+        if (Already)
+        { Error=TEXT("Victory inventory receipt exists without its atomic reward claim."); return false; }
         auto Payload=MakeShared<FJsonObject>();
         Payload->SetStringField(TEXT("enemy_id"),Unit->UnitEntityId.ToString());
         Payload->SetStringField(TEXT("enemy_life_id"),Life.ToString());

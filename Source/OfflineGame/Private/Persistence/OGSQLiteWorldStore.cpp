@@ -1534,6 +1534,7 @@ bool FOGSQLiteWorldStore::AppendWorldEvent(const FOGWorldEvent& Event, FString& 
         ? Event.PrimaryEntity.ToString()
         : FString();
 
+    const FString PersistedPayload = Event.PayloadJson.IsEmpty() ? TEXT("{}") : Event.PayloadJson;
     const bool bBound =
         BindText(Statement, 1, Event.EventId.ToString()) &&
         BindText(Statement, 2, Event.EventType.ToString()) &&
@@ -1542,7 +1543,7 @@ bool FOGSQLiteWorldStore::AppendWorldEvent(const FOGWorldEvent& Event, FString& 
             ? sqlite3_bind_null(Statement, 4) == SQLITE_OK
             : BindText(Statement, 4, PrimaryEntity)) &&
         BindText(Statement, 5, RelatedEntitiesToJson(Event.RelatedEntities)) &&
-        BindText(Statement, 6, Event.PayloadJson.IsEmpty() ? TEXT("{}") : Event.PayloadJson) &&
+        BindText(Statement, 6, PersistedPayload) &&
         sqlite3_bind_int(Statement, 7, Event.bChronicleEligible ? 1 : 0) == SQLITE_OK;
 
     const bool bSucceeded = bBound && sqlite3_step(Statement) == SQLITE_DONE;
@@ -1554,8 +1555,11 @@ bool FOGSQLiteWorldStore::AppendWorldEvent(const FOGWorldEvent& Event, FString& 
     sqlite3_finalize(Statement);
     if (bSucceeded && CommittedFeed)
     {
-        if (bTransactionActive) PendingCommittedEvents.Add(Event);
-        else { const TArray<FOGWorldEvent> Batch{Event}; CommittedFeed->Broadcast(Batch); }
+        // The feed must agree exactly with a subsequent replay from SQLite.
+        FOGWorldEvent Published = Event;
+        Published.PayloadJson = PersistedPayload;
+        if (bTransactionActive) PendingCommittedEvents.Add(MoveTemp(Published));
+        else { const TArray<FOGWorldEvent> Batch{MoveTemp(Published)}; CommittedFeed->Broadcast(Batch); }
     }
     return bSucceeded;
 }

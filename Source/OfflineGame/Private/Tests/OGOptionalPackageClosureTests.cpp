@@ -24,6 +24,7 @@
 #include "Engine/Engine.h"
 #include "Engine/StaticMesh.h"
 #include "Content/OGDefinitionLibrary.h"
+#include "Runtime/OGAdaptiveScoreComponent.h"
 #include "Content/OGSystemBindingComponent.h"
 #include "sqlite/sqlite3.h"
 
@@ -731,6 +732,19 @@ bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
     FOGDefinitionAssetEntry Entry;
     Entry.System=Definition->System; Entry.Id=Definition->DefinitionId; Entry.Asset=Definition.Get();
     Bundle->Assets.Add(Entry);
+    TStrongObjectPtr<UOGAdaptiveScoreDefinition> Score(
+        NewObject<UOGAdaptiveScoreDefinition>(Package,TEXT("Score"),RF_Public));
+    FOGDefinitionAssetEntry ScoreA;
+    ScoreA.System=TEXT("score"); ScoreA.Id=FOGContentId(TEXT("diagnostic:definition.score.a"));
+    ScoreA.Asset=Score.Get();
+    Bundle->Assets.Add(ScoreA);
+    FOGDefinitionAssetEntry ScoreB=ScoreA;
+    ScoreB.Id=FOGContentId(TEXT("diagnostic:definition.score.b"));
+    FOGDefinitionReference MeshRef;
+    MeshRef.System=Entry.System; MeshRef.Id=Entry.Id; MeshRef.MinimumVersion=1;
+    ScoreB.Dependencies.Add(MeshRef);
+    Bundle->Assets.Add(ScoreB);
+
     auto C=F.Callbacks();
     C.AdmitContent=[&](const FOGContentPackageRecord& P,const FOGOptionalPackageContainer&,
         const TArray<FOGContentId>& Allowed,FString& Error)
@@ -762,6 +776,12 @@ bool FOGDefinitionConsumerLeaseTest::RunTest(const FString&)
     Edge.MinimumVersion=1;
     if (!F.Store.UpsertPackageDependency(Edge,F.Error)) return false;
     const int32 MountedBefore=F.MountCalls.Num();
+    auto Aliased=Library->AcquireAssetConsumer(Score.Get(),&Host,F.Error);
+    if (!TestTrue(TEXT("Acquire a shared object declared under two keys"),Aliased.IsValid())) return false;
+    TestEqual(TEXT("Reverse lookup retains every alias and its distinct dependency"),
+        Aliased->GetDefinitionSources().Num(),3);
+    Aliased.Reset();
+
     auto Lease=Library->AcquireAssetConsumer(Definition.Get(),&Host,F.Error);
     if (!TestTrue(TEXT("Resolve definition owner and acquire actual dependency closure"),Lease.IsValid())) return false;
     TestTrue(TEXT("Consumer may use its declared native asset"),Lease->ValidateAsset(FSoftObjectPath(Definition.Get()),F.Error));
