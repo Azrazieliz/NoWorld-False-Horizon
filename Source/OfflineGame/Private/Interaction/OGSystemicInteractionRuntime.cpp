@@ -1,4 +1,5 @@
 #include "Interaction/OGSystemicInteractionRuntime.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "Animation/AnimInstance.h"
@@ -557,7 +558,8 @@ bool ValidateParticipantContinuity(IOGWorldStore& Store, const FOGInteractionPar
         }
     }
     const auto& Admitted = Participant.Character.Manifestation;
-    if (Found != Participant.Character.bHasManifestation ||
+    if (Found != (Kind==TEXT("character_manifestation")) ||
+        Found != Participant.Character.bHasManifestation ||
         (Found && (!Current.IsLiveLifecycle() || Current.AcquisitionWorldTick<0 || Current.AcquisitionWorldTick>Tick ||
             Current.ManifestationId != Admitted.ManifestationId ||
             Current.OwningRulerId != Admitted.OwningRulerId || Current.IdentityId != Admitted.IdentityId ||
@@ -566,7 +568,7 @@ bool ValidateParticipantContinuity(IOGWorldStore& Store, const FOGInteractionPar
         Error = TEXT("An admitted interaction participant changed its canonical Manifestation or Version.");
         return false;
     }
-    return true;
+    return !Found || FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Current,Tick,Error);
 }
 }
 

@@ -88,6 +88,17 @@ const TCHAR* ActionKey(EOGRulerDiplomacyAction Action)
     }
     return TEXT("");
 }
+bool MatchesDiplomacyParties(const FOGWorldEvent& Event,const FOGEntityId& Ruler,
+    const FOGEntityId& Own,const FOGEntityId& Other,const TSharedPtr<FJsonObject>& Payload)
+{
+    FString From,To;
+    return Own.IsValid() && Other.IsValid() && Own!=Other &&
+        Event.EventId.IsValid() && Event.PrimaryEntity==Ruler && Event.RelatedEntities.Contains(Own) &&
+        Event.RelatedEntities.Contains(Other) && Payload &&
+        Payload->TryGetStringField(TEXT("acting_faction_id"),From) && From==Own.ToString() &&
+        Payload->TryGetStringField(TEXT("foreign_faction_id"),To) && To==Other.ToString();
+}
+
 }
 
 FString FOGRulerDiplomacyService::ActionLabel(EOGRulerDiplomacyAction Action)
@@ -183,22 +194,41 @@ bool FOGRulerDiplomacyService::ReadRecentReplies(const FOGEntityId& Ruler,const 
     if (!Led.ContainsByPredicate([&](const auto& F){return F.Id==Own;}) ||
         !Known.ContainsByPredicate([&](const auto& F){return F.Id==Other;}))
     { Error=TEXT("Choose a led faction and a known foreign faction."); return false; }
-    TArray<FOGWorldEvent> Events;
-    if (!Store.ListWorldEvents(Other,ProposalEvent,false,20,Events,Error)) return false;
-    for (const auto& Event:Events)
+    // A busy foreign faction's unrelated or future responses cannot hide
+    // this pair's recent decisions. Limit the visible replies, not the scan.
+    FOGWorldEventCursor Cursor;
+    while (true)
     {
-        if (Event.WorldTick<0 || Event.WorldTick>AsOfWorldTick || Event.PrimaryEntity!=Ruler || !Event.RelatedEntities.Contains(Own) || !Event.RelatedEntities.Contains(Other)) continue;
-        TSharedPtr<FJsonObject> Payload;
-        FString From,To,Reply;
-        bool Accepted=false;
-        if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) && Payload &&
-            Payload->TryGetStringField(TEXT("acting_faction_id"),From) && From==Own.ToString() &&
-            Payload->TryGetStringField(TEXT("foreign_faction_id"),To) && To==Other.ToString() &&
-            Payload->TryGetStringField(TEXT("reply"),Reply) && Payload->TryGetBoolField(TEXT("accepted"),Accepted))
-            Out.Add(FString(Accepted?TEXT("Accepted / "):TEXT("Refused / "))+Reply);
-        if (Out.Num()==3) break;
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Other,ProposalEvent,false,64,Cursor,Events,Next,Error)) return false;
+        for (const auto& Event:Events)
+        {
+            if (Event.EventType!=ProposalEvent || Event.WorldTick<0 || Event.WorldTick>AsOfWorldTick) continue;
+            TSharedPtr<FJsonObject> Payload;
+            FString Reply,Command,Token;
+            bool Accepted=false;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) &&
+                MatchesDiplomacyParties(Event,Ruler,Own,Other,Payload) &&
+                Payload->TryGetStringField(TEXT("confirmation_token"),Token) && !Token.IsEmpty() &&
+                Payload->TryGetStringField(TEXT("command"),Command) &&
+                (Command==ActionKey(EOGRulerDiplomacyAction::RequestAlliance) ||
+                 Command==ActionKey(EOGRulerDiplomacyAction::RequestSupport) ||
+                 Command==ActionKey(EOGRulerDiplomacyAction::OfferSubordination)) &&
+                Payload->TryGetStringField(TEXT("reply"),Reply) && Payload->TryGetBoolField(TEXT("accepted"),Accepted))
+                Out.Add(FString(Accepted?TEXT("Accepted / "):TEXT("Refused / "))+Reply);
+            if (Out.Num()==3) return true;
+        }
+        if (!Next.EventId.IsValid()) return true;
+        if (Cursor.EventId.IsValid() && (Next.WorldTick>Cursor.WorldTick ||
+            (Next.WorldTick==Cursor.WorldTick && Next.EventId.ToString()>=Cursor.EventId.ToString())))
+        {
+            Out.Reset();
+            Error=TEXT("Canonical faction reply history did not advance.");
+            return false;
+        }
+        Cursor=Next;
     }
-    return true;
 }
 
 bool FOGRulerDiplomacyService::Review(const FOGEntityId& Ruler,const FOGEntityId& Own,const FOGEntityId& Other,
@@ -268,12 +298,12 @@ bool FOGRulerDiplomacyService::Confirm(const FOGRulerDiplomacyReview& Reviewed,
     if (!Store.TryReadWorldEvent(Request,Found,Previous,Error)) return Rollback();
     if (Found)
     {
-        TSharedPtr<FJsonObject> Proof; FString Token;
-        if (Previous.WorldTick<0 || Previous.WorldTick>Tick || Previous.EventType!=EventType || Previous.PrimaryEntity!=Reviewed.RulerId ||
-            !Previous.RelatedEntities.Contains(Reviewed.OwnFactionId) ||
-            !Previous.RelatedEntities.Contains(Reviewed.OtherFactionId) ||
+        TSharedPtr<FJsonObject> Proof; FString Token,Command;
+        if (Previous.EventId!=Request || Previous.WorldTick<0 || Previous.WorldTick>Tick || Previous.EventType!=EventType ||
             !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Previous.PayloadJson),Proof) ||
-            !Proof || !Proof->TryGetStringField(TEXT("confirmation_token"),Token) || Token!=Reviewed.Token)
+            !MatchesDiplomacyParties(Previous,Reviewed.RulerId,Reviewed.OwnFactionId,Reviewed.OtherFactionId,Proof) ||
+            !Proof->TryGetStringField(TEXT("command"),Command) || Command!=ActionKey(Reviewed.Action) ||
+            !Proof->TryGetStringField(TEXT("confirmation_token"),Token) || Token!=Reviewed.Token)
         { Error=TEXT("This request belongs to a different diplomacy command."); return Rollback(); }
         if (Reply && IsProposal)
         {

@@ -1,4 +1,5 @@
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "UI/OGGate12OwnedWorldCharacterBinding.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedAnimationRoutes.h"
@@ -245,6 +246,7 @@ bool UOGCanonicalCombatActorBindingComponent::IsCurrentPhysicalBodyFor(
         Copy.IdentityId!=BoundIdentity || Copy.ActiveVersionId!=BoundVersion || !Copy.IsLiveLifecycle() ||
         Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)
         return false;
+    if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(*Store,Copy,Tick,Error)) return false;
     // The transaction's canonical geometry paths cannot ask presentation to
     // read uncommitted wardrobes. The retained exact binding and canonical
     // typed proof above still fence source/target geometry inside that scope.

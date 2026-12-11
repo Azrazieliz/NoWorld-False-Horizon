@@ -46,7 +46,7 @@ class RecoveryCatalogSelectionTests(unittest.TestCase):
         self.assertNotIn("Entries.IsValidIndex", handler)
         for field in ("Id", "Path", "Hash"):
             self.assertIn("PendingBackupRestore" + field, handler)
-        self.assertIn("ImportCanonicalWorldBackup(ConfirmedPath, PreservedPath, Error, ConfirmedHash)", handler)
+        self.assertIn("ImportCanonicalWorldBackup(ConfirmedPath, PreservedPath, Error, ConfirmedHash, &bReplacementCommitted)", handler)
         core = (SOURCE / "Runtime/OGGameCoreSubsystem.cpp").read_text(encoding="utf-8")
         importer = core.split("::ImportCanonicalWorldBackup(", 1)[1].split("::ClearCanonicalWorld(", 1)[0]
         self.assertIn("&bCanonicalWorldSafeToOpen,\n            ExpectedSourceHash", importer)

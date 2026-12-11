@@ -100,11 +100,14 @@ public:
         FString& OutBackupId,
         FString& OutError);
 
+    /** Returns true only if replacement commits and gameplay resumes. The commit receipt
+     * is independent: replacement can commit before runtime startup refuses. */
     bool ImportCanonicalWorldBackup(
         const FString& SourceBackupPath,
         FString& OutPreservedWorldPath,
         FString& OutError,
-        const FString& ExpectedSourceHash = FString());
+        const FString& ExpectedSourceHash = FString(),
+        bool* OutCanonicalReplacementCommitted = nullptr);
 
     bool ClearCanonicalWorld(
         bool bDeleteBackups,

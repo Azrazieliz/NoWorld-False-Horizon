@@ -11095,15 +11095,22 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
             {
                 FString PreservedPath;
                 FString Error;
+                bool bReplacementCommitted = false;
                 if (Core->ImportCanonicalWorldBackup(
                         Candidate,
                         PreservedPath,
                         Error,
-                        ConfirmedHash))
+                        ConfirmedHash,
+                        &bReplacementCommitted))
                 {
                     FoundationStatusMessage =
                         TEXT("Imported backup validated and restored.");
                     ReloadConfiguredApplicationCarrier(this);
+                }
+                else if (bReplacementCommitted)
+                {
+                    FoundationStatusMessage = FString::Printf(
+                        TEXT("Backup restored, but the World could not resume: %s"), *Error);
                 }
                 else
                 {
@@ -11203,10 +11210,16 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
             UGameInstance* Game = GetGameInstance();
             auto* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
             FString PreservedPath;
-            if (Core && Core->ImportCanonicalWorldBackup(ConfirmedPath, PreservedPath, Error, ConfirmedHash))
+            bool bReplacementCommitted = false;
+            if (Core && Core->ImportCanonicalWorldBackup(ConfirmedPath, PreservedPath, Error, ConfirmedHash, &bReplacementCommitted))
             {
                 FoundationStatusMessage = TEXT("Backup validated and restored.");
                 ReloadConfiguredApplicationCarrier(this);
+            }
+            else if (bReplacementCommitted)
+            {
+                FoundationStatusMessage = FString::Printf(
+                    TEXT("Backup restored, but the World could not resume: %s"), *Error);
             }
             else
             {

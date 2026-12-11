@@ -19,6 +19,8 @@ class InteractionParticipantContinuityTests(unittest.TestCase):
         self.assertIn("Store.TryReadWorldPresence(Entity,bPresent,Presence,Error)", bound)
         self.assertIn("Presence.LocationId!=Participant.Character.Presence.LocationId", bound)
         self.assertIn("Current.AcquisitionWorldTick>Tick", bound)
+        self.assertIn('Found != (Kind==TEXT("character_manifestation"))', bound)
+        self.assertIn("!Found || FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Current,Tick,Error)", bound)
         self.assertLess(text.index("if (bEntering || Consequences)"), text.index("Store.AppendWorldEvent(Event, Error)"))
         self.assertIn("if (!ApplyStatePatches(*Consequences", text)
 

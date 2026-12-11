@@ -160,6 +160,42 @@ bool ReadProjectPhysicalAssignee(IOGWorldStore& Store, const FOGEntityId& Assign
     return true;
 }
 
+bool ReadProjectAssigneeAtDeadline(IOGWorldStore& Store, const FOGCharacterManifestationRecord& Copy,
+    int64 Deadline, TOptional<bool>& OutLive, FString& Error)
+{
+    OutLive.Reset();
+    if (Copy.IsLiveLifecycle())
+    { OutLive = true; return true; }
+    if (Copy.LifecycleState != TEXT("converged"))
+    { OutLive = false; return true; }
+
+    // Convergence is the dated terminal writer: the authoritative source
+    // link is published with its result in the same World transaction.
+    TArray<FOGCharacterConvergenceRecord> Convergences;
+    if (!Store.ListCharacterConvergencesByIdentity(Copy.IdentityId, Convergences, Error)) return false;
+    TOptional<int64> RetiredAt;
+    for (const FOGCharacterConvergenceRecord& Convergence : Convergences)
+    {
+        TArray<FOGCharacterConvergenceSourceRecord> Sources;
+        if (!Store.ListCharacterConvergenceSources(Convergence.ConvergenceId, Sources, Error)) return false;
+        if (!Sources.ContainsByPredicate([&](const auto& Source)
+            {
+                return Source.ConvergenceId == Convergence.ConvergenceId &&
+                    Source.SourceManifestationId == Copy.ManifestationId;
+            })) continue;
+        if (RetiredAt.IsSet() || Convergence.IdentityId != Copy.IdentityId ||
+            Convergence.ResultManifestationId == Copy.ManifestationId ||
+            !(Convergence.WorldTick >= Copy.AcquisitionWorldTick))
+        { Error = TEXT("The Project assignee has inconsistent canonical Convergence history."); return false; }
+        RetiredAt = Convergence.WorldTick;
+    }
+    if (RetiredAt.IsSet() && RetiredAt.GetValue() <= Deadline)
+        OutLive = false;
+    // A later terminal state cannot prove the earlier deadline. An undated
+    // legacy tombstone also cannot supply a known earlier negative result.
+    return true;
+}
+
 bool ReadTrainingLearners(IOGWorldStore& Store, const FOGProjectRecord& Project,
     const FOGProjectPhaseRecord& Phase, const FOGProjectTrainingPlan& Training,
     TArray<FOGEntityId>& Learners, FString& Unmet, FString& Error)
@@ -174,10 +210,15 @@ bool ReadTrainingLearners(IOGWorldStore& Store, const FOGProjectRecord& Project,
         bool bFound = false;
         if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Learner, Error)) return false;
         if (!bFound || Learner.ManifestationId != Assignment.AssigneeEntityId ||
-            Learner.OwningRulerId != Project.OwnerEntityId || !Learner.IsLiveLifecycle()) continue;
+            Learner.OwningRulerId != Project.OwnerEntityId) continue;
         bool bPhysical = false;
         if (!ReadProjectPhysicalAssignee(Store, Assignment.AssigneeEntityId, bPhysical, Error)) return false;
         if (!bPhysical) continue;
+        TOptional<bool> LiveAtDeadline;
+        if (!ReadProjectAssigneeAtDeadline(Store, Learner, Phase.ResolveWorldTick, LiveAtDeadline, Error)) return false;
+        if (!LiveAtDeadline.IsSet())
+        { Error = TEXT("Training cannot infer the learner's state before a later or unproved retirement."); return false; }
+        if (!LiveAtDeadline.GetValue()) continue;
         TSharedPtr<FJsonObject> State;
         bool bAssigned = false, bHasTick = false;
         int64 Tick = 0;
@@ -472,7 +513,7 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
     {
         TArray<FOGProjectAssignmentRecord> Assignments;
         if (!Store.ListProjectAssignments(Project.ProjectId, Assignments, Error)) return false;
-        TSet<FOGContentId> FilledRoles;
+        TSet<FOGContentId> FilledRoles, UnknownRoles;
         for (const auto& Assignment : Assignments)
         {
             if (!Plan.RequiredAssignmentRoles.Contains(Assignment.RoleId) || FilledRoles.Contains(Assignment.RoleId))
@@ -493,22 +534,30 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
             bool bFound = false;
             if (!Store.TryReadCharacterManifestation(Assignment.AssigneeEntityId, bFound, Assigned, Error)) return false;
             if (bFound && Assigned.ManifestationId == Assignment.AssigneeEntityId &&
-                Assigned.OwningRulerId == Project.OwnerEntityId && Assigned.IsLiveLifecycle() &&
+                Assigned.OwningRulerId == Project.OwnerEntityId &&
                 Assigned.AcquisitionWorldTick >= 0 &&
                 Assigned.AcquisitionWorldTick <= (bHasAssignmentTick ? AssignmentTick : Phase.ResolveWorldTick))
             {
                 bool bPhysical = false;
                 if (!ReadProjectPhysicalAssignee(Store, Assignment.AssigneeEntityId, bPhysical, Error)) return false;
-                if (bPhysical) FilledRoles.Add(Assignment.RoleId);
+                if (!bPhysical) continue;
+                TOptional<bool> LiveAtDeadline;
+                if (!ReadProjectAssigneeAtDeadline(Store, Assigned, Phase.ResolveWorldTick, LiveAtDeadline, Error)) return false;
+                if (!LiveAtDeadline.IsSet()) UnknownRoles.Add(Assignment.RoleId);
+                else if (LiveAtDeadline.GetValue()) FilledRoles.Add(Assignment.RoleId);
             }
         }
 
+        bool bUnprovedRole = false;
         for (const FOGContentId& Role : Plan.RequiredAssignmentRoles)
             if (!FilledRoles.Contains(Role))
             {
+                if (UnknownRoles.Contains(Role)) { bUnprovedRole = true; continue; }
                 Unmet = TEXT("Requires a current Manifestation assignment for ") + Role.ToString();
                 break;
             }
+        if (Unmet.IsEmpty() && bUnprovedRole)
+        { Error = TEXT("Project cannot infer a required assignee's state before a later or unproved retirement."); return false; }
     }
 
     FOGEcologySourceState Destination, Donor;

@@ -57,6 +57,8 @@ class WorldOwnedGeometryAuthority(unittest.TestCase):
                       "Copy.OwningRulerId!=BoundOwningRuler", "Copy.AcquisitionWorldTick>Tick",
                       "Store->IsWriteTransactionActive()", "OwnedBody->MatchesOwnedCombatBody"):
             self.assertIn(token, proof)
+        self.assertLess(proof.index("ValidateCurrentVersionAt(*Store,Copy,Tick,Error)"),
+                        proof.index("Store->IsWriteTransactionActive()"))
         self.assertIn("Binding->IsCurrentPhysicalBodyFor(BattleId,UnitId)", lookup)
         self.assertIn("Reservation->IsBoundTo(State.BattleId,UnitId)", binding)
 

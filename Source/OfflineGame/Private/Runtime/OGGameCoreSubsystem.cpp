@@ -948,8 +948,10 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
     const FString& SourceBackupPath,
     FString& OutPreservedWorldPath,
     FString& OutError,
-    const FString& ExpectedSourceHash)
+    const FString& ExpectedSourceHash,
+    bool* OutCanonicalReplacementCommitted)
 {
+    if (OutCanonicalReplacementCommitted) *OutCanonicalReplacementCommitted = false;
     OutPreservedWorldPath.Reset();
     OutError.Reset();
 
@@ -1025,6 +1027,8 @@ bool UOGGameCoreSubsystem::ImportCanonicalWorldBackup(
             &bCanonicalWorldSafeToOpen,
             ExpectedSourceHash,
             QuiescePriorWorld);
+
+    if (OutCanonicalReplacementCommitted) *OutCanonicalReplacementCommitted = bImported;
 
     // A rejected staging image never borrowed or closed the live World.
     if (!bRuntimeQuiesced) return false;
