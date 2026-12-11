@@ -2083,6 +2083,22 @@
               "evidence_commit": "b6f3850fcbc66f88ec587572b993cbbfabb9b033",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable dialogue status provenance cases passed."
+            },
+            {
+              "source_range": [
+                589,
+                622
+              ],
+              "responsibility": "KNOW / ECON",
+              "implementation": "Actual Codex same-entry/category strictly stronger authored observation may promote rumor after exact causal receipt; durable first-learned tick stays, weaker repeats cannot rewrite, and stronger source remains exact.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Narrative/OGNarrativeKnowledge.cpp",
+                "Scripts/production/qualification/test_codex_verified_belief_promotion.py"
+              ],
+              "remaining": "No generic confidence threshold or speculative facts.",
+              "evidence_commit": "2dc694ebc8242079d5673f2566ff29ccfac06a75",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact witness and earlier credited narrative checks passed; native fixture unrun."
             }
           ]
         },
@@ -7834,6 +7850,22 @@
               "evidence_commit": "7d46469dc025f06a34453a40347eb1b63f200126",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable exact approved state and threshold cases passed."
+            },
+            {
+              "source_range": [
+                497,
+                513
+              ],
+              "responsibility": "COMBAT / NUM",
+              "implementation": "Existing independent approved Alter Open Vein and Desperation now consume actual active registered Bleed; Pursuit still uniquely requires exact pre-hit ownership. No change to 40% gate, formula, or generic behavior.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousAlterV1.cpp",
+                "Scripts/production/qualification/test_alter_live_registered_bleed.py"
+              ],
+              "remaining": "Crown typed dispel still lacks installed exact native effect identity; no ghost effect synthesized.",
+              "evidence_commit": "2dc694ebc8242079d5673f2566ff29ccfac06a75",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable real registered-vs-private cases passed."
             }
           ]
         },
@@ -15996,6 +16028,22 @@
               "evidence_commit": "8886916b9aaf26f5b5e539b1edc14f3734e9aa38",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable actual ecology witness and older Dispatch proof passed."
+            },
+            {
+              "source_range": [
+                80,
+                94
+              ],
+              "responsibility": "WORLD / STRAT",
+              "implementation": "Actual physical Ecology Dispatch launch and extraction require same exact surveyed site geometry and access before using source state; a secured claim alone does not permit extraction from canonically inaccessible physical site. Unknown later geometry defers; real unavailable site/actor resolves no work without unrelated population access.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGGatheringDispatch.cpp",
+                "Scripts/production/qualification/test_dispatch_ecology_site_gate.py"
+              ],
+              "remaining": "Abstract stock and Support unchanged; no operational Facility/town actor guessed.",
+              "evidence_commit": "49098ef061f7d78ff2887ee6d0be915720efec3c",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Nine portable actual operation/dependency checks passed."
             }
           ]
         },
@@ -16717,6 +16765,23 @@
               "evidence_commit": "7d46469dc025f06a34453a40347eb1b63f200126",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable genuine/forged unit and existing replay guard passed."
+            },
+            {
+              "source_range": [
+                204,
+                216
+              ],
+              "responsibility": "ECON / STORE",
+              "implementation": "Actual native or restock legacy merchant allocation without typed publication must prove unique original compatible committed offer matching installed profile and exact terms. A lawfully reduced finite balance remains valid; unrelated ambiguous old stock cannot fund current profile.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Objects/OGObjectActionService.cpp",
+                "Source/OfflineGame/Private/Objects/OGMerchantRestock.cpp",
+                "Scripts/production/qualification/test_native_trade_legacy_exact_allocation.py"
+              ],
+              "remaining": "No new prices, rules, migration reinterpretation or market quantities.",
+              "evidence_commit": "13a3d63fff482ae7399b2bc5cd34a4cfe0508309",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Six portable current/retained allocation paths passed; native fixture unrun."
             }
           ]
         },
@@ -20839,6 +20904,22 @@
               "evidence_commit": "2521863644fb0a0de0cbe4bfee1f8fccf0bf15bf",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable unique claims and actual write boundary tests passed."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG / STORE",
+              "implementation": "Actual storage transition records exact observed preceding native receipt bytes, including previously allowed alternate path; exact expected prior/transition is required before publish/finalize/rollback so a newer independent transition cannot be erased.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGLocallyInstalledPackageProvider.cpp",
+                "Scripts/production/qualification/test_native_storage_receipt_transition_custody.py"
+              ],
+              "remaining": "No unsupported external filesystem guarantee.",
+              "evidence_commit": "2dc694ebc8242079d5673f2566ff29ccfac06a75",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable real stale transition source guards passed; updated native fixture unrun."
             }
           ]
         },
@@ -22949,6 +23030,25 @@
               "evidence_commit": "49010404e3f3c863028105bc38414921e2938cf9",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Four portable SQLite/source cases passed; updated native fixture unrun."
+            },
+            {
+              "source_range": [
+                187,
+                200
+              ],
+              "responsibility": "CHAR / COMBAT",
+              "implementation": "Actual shared live/headless body predicates distinguish exact Factor acquisition from mutable emphasis, immutable higher-order unlock from mutable expression and latest Rank observation from past capability. Future changes cannot grant or negate an earlier authored condition. Same exact exclusive worn-slot/no-stowed proof is reused during real Version transition even without existing vitality state.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterConstitution.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Scripts/production/qualification/test_constitution_factor_chronology.py",
+                "Scripts/production/qualification/test_constitution_higher_order_chronology.py",
+                "Scripts/production/qualification/test_constitution_rank_chronology.py"
+              ],
+              "remaining": "No new formula, historical unsupported inference or actor-specific template.",
+              "evidence_commit": "13a3d63fff482ae7399b2bc5cd34a4cfe0508309",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact causal clock and Version equipment source checks passed."
             }
           ]
         },
@@ -25552,6 +25652,22 @@
               "evidence_commit": "2521863644fb0a0de0cbe4bfee1f8fccf0bf15bf",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable actual button/path and archive admission checks passed."
+            },
+            {
+              "source_range": [
+                553,
+                574
+              ],
+              "responsibility": "STORE / UI",
+              "implementation": "Actual recovery screen loads existing protected recovery catalog independently of successful live Ruler/World projections. Missing or rejected canonical World can show archived recovery rows; exact catalog read failure is explicit.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Scripts/production/qualification/test_recovery_catalog_offline_world_access.py"
+              ],
+              "remaining": "No native or user save touched; older visibility capacity separate.",
+              "evidence_commit": "2dc694ebc8242079d5673f2566ff29ccfac06a75",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable real offline entry and catalog cases passed."
             }
           ]
         },
@@ -29311,6 +29427,42 @@
               "evidence_commit": "8886916b9aaf26f5b5e539b1edc14f3734e9aa38",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable real source and live-version checks passed."
+            },
+            {
+              "source_range": [
+                516,
+                529
+              ],
+              "responsibility": "CHAR / COMBAT",
+              "implementation": "Actual shared live/headless body predicates distinguish exact Factor acquisition from mutable emphasis, immutable higher-order unlock from mutable expression and latest Rank observation from past capability. Future changes cannot grant or negate an earlier authored condition. Same exact exclusive worn-slot/no-stowed proof is reused during real Version transition even without existing vitality state.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterConstitution.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Scripts/production/qualification/test_constitution_factor_chronology.py",
+                "Scripts/production/qualification/test_constitution_higher_order_chronology.py",
+                "Scripts/production/qualification/test_constitution_rank_chronology.py"
+              ],
+              "remaining": "No new formula, historical unsupported inference or actor-specific template.",
+              "evidence_commit": "13a3d63fff482ae7399b2bc5cd34a4cfe0508309",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact causal clock and Version equipment source checks passed."
+            },
+            {
+              "source_range": [
+                516,
+                529
+              ],
+              "responsibility": "CHAR / COMBAT",
+              "implementation": "Actual manual/tactical/automatic owned-kit lookup and scoped Constitution use one canonical immutable acquisition/Version/synthesis authority, before resolving installed current kit; a later switch/synthesis cannot supply an earlier action.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterConstitution.cpp",
+                "Scripts/production/qualification/test_owned_version_identity.py"
+              ],
+              "remaining": "No invented past state, independent kits and legacy original acquisition respected.",
+              "evidence_commit": "49098ef061f7d78ff2887ee6d0be915720efec3c",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Three portable exact current-body source checks passed."
             }
           ]
         },
@@ -30077,6 +30229,42 @@
               "evidence_commit": "e5183c4cfb8dfc802e7a262a705898a1a9984e87",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable exact body clock and history preservation cases passed."
+            },
+            {
+              "source_range": [
+                624,
+                639
+              ],
+              "responsibility": "CHAR / COMBAT",
+              "implementation": "Actual shared live/headless body predicates distinguish exact Factor acquisition from mutable emphasis, immutable higher-order unlock from mutable expression and latest Rank observation from past capability. Future changes cannot grant or negate an earlier authored condition. Same exact exclusive worn-slot/no-stowed proof is reused during real Version transition even without existing vitality state.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterConstitution.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Scripts/production/qualification/test_constitution_factor_chronology.py",
+                "Scripts/production/qualification/test_constitution_higher_order_chronology.py",
+                "Scripts/production/qualification/test_constitution_rank_chronology.py"
+              ],
+              "remaining": "No new formula, historical unsupported inference or actor-specific template.",
+              "evidence_commit": "13a3d63fff482ae7399b2bc5cd34a4cfe0508309",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact causal clock and Version equipment source checks passed."
+            },
+            {
+              "source_range": [
+                624,
+                639
+              ],
+              "responsibility": "CHAR / COMBAT",
+              "implementation": "Actual manual/tactical/automatic owned-kit lookup and scoped Constitution use one canonical immutable acquisition/Version/synthesis authority, before resolving installed current kit; a later switch/synthesis cannot supply an earlier action.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterConstitution.cpp",
+                "Scripts/production/qualification/test_owned_version_identity.py"
+              ],
+              "remaining": "No invented past state, independent kits and legacy original acquisition respected.",
+              "evidence_commit": "49098ef061f7d78ff2887ee6d0be915720efec3c",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Three portable exact current-body source checks passed."
             }
           ]
         },
@@ -30927,6 +31115,23 @@
               "evidence_commit": "79965ea452652eb593cfec0e658ac30045dd9a83",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable acquisition/lifecycle cases passed; updated native fusion fixture not run."
+            },
+            {
+              "source_range": [
+                687,
+                703
+              ],
+              "responsibility": "CHAR / COMBAT",
+              "implementation": "Actual manual/tactical/automatic owned-kit lookup and scoped Constitution use one canonical immutable acquisition/Version/synthesis authority, before resolving installed current kit; a later switch/synthesis cannot supply an earlier action.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Source/OfflineGame/Private/Characters/OGCharacterConstitution.cpp",
+                "Scripts/production/qualification/test_owned_version_identity.py"
+              ],
+              "remaining": "No invented past state, independent kits and legacy original acquisition respected.",
+              "evidence_commit": "49098ef061f7d78ff2887ee6d0be915720efec3c",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Three portable exact current-body source checks passed."
             }
           ]
         },
@@ -31995,6 +32200,24 @@
               "evidence_commit": "7d46469dc025f06a34453a40347eb1b63f200126",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Eleven adjacent portable proof cases passed."
+            },
+            {
+              "source_range": [
+                820,
+                825
+              ],
+              "responsibility": "WORLD / STRAT",
+              "implementation": "Actual authored Dispatch completion at Director cannot predate its exact committed owned consequence at observed tick. Within production transfer path, definitive lost access or insufficient exact source stops unnecessary independent destination wallet read; any possible transfer still requires exact source and receiver availability.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGGatheringDispatch.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Scripts/production/qualification/test_dispatch_director_effect_time.py",
+                "Scripts/production/qualification/test_dispatch_transfer_causal_dependencies.py"
+              ],
+              "remaining": "General earlier mutable role/lifecycle/control history still unproved; no earlier redispatch or cross-action reorder.",
+              "evidence_commit": "13a3d63fff482ae7399b2bc5cd34a4cfe0508309",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact floor and live dependency source checks passed."
             }
           ]
         },
@@ -36373,6 +36596,25 @@
               "evidence_commit": "e5183c4cfb8dfc802e7a262a705898a1a9984e87",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Actual SQLite exact production query cases passed."
+            },
+            {
+              "source_range": [
+                731,
+                744
+              ],
+              "responsibility": "CHAR / COMBAT",
+              "implementation": "Actual shared live/headless body predicates distinguish exact Factor acquisition from mutable emphasis, immutable higher-order unlock from mutable expression and latest Rank observation from past capability. Future changes cannot grant or negate an earlier authored condition. Same exact exclusive worn-slot/no-stowed proof is reused during real Version transition even without existing vitality state.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Characters/OGCharacterConstitution.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Scripts/production/qualification/test_constitution_factor_chronology.py",
+                "Scripts/production/qualification/test_constitution_higher_order_chronology.py",
+                "Scripts/production/qualification/test_constitution_rank_chronology.py"
+              ],
+              "remaining": "No new formula, historical unsupported inference or actor-specific template.",
+              "evidence_commit": "13a3d63fff482ae7399b2bc5cd34a4cfe0508309",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact causal clock and Version equipment source checks passed."
             }
           ]
         },
@@ -37387,6 +37629,22 @@
               "evidence_commit": "2521863644fb0a0de0cbe4bfee1f8fccf0bf15bf",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable unique claims and actual write boundary tests passed."
+            },
+            {
+              "source_range": [
+                818,
+                834
+              ],
+              "responsibility": "PKG / STORE",
+              "implementation": "Actual storage transition records exact observed preceding native receipt bytes, including previously allowed alternate path; exact expected prior/transition is required before publish/finalize/rollback so a newer independent transition cannot be erased.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGLocallyInstalledPackageProvider.cpp",
+                "Scripts/production/qualification/test_native_storage_receipt_transition_custody.py"
+              ],
+              "remaining": "No unsupported external filesystem guarantee.",
+              "evidence_commit": "2dc694ebc8242079d5673f2566ff29ccfac06a75",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable real stale transition source guards passed; updated native fixture unrun."
             }
           ]
         },
@@ -40146,6 +40404,22 @@
               "evidence_commit": "3b8b2eecd59fa842df71bc6a5fe397926c0f42c0",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Actual SQLite reproduced coercible fractional confidence. Portable suite passed; native alias/reopen fixture unrun."
+            },
+            {
+              "source_range": [
+                430,
+                440
+              ],
+              "responsibility": "KNOW / ECON",
+              "implementation": "Actual Codex same-entry/category strictly stronger authored observation may promote rumor after exact causal receipt; durable first-learned tick stays, weaker repeats cannot rewrite, and stronger source remains exact.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Narrative/OGNarrativeKnowledge.cpp",
+                "Scripts/production/qualification/test_codex_verified_belief_promotion.py"
+              ],
+              "remaining": "No generic confidence threshold or speculative facts.",
+              "evidence_commit": "2dc694ebc8242079d5673f2566ff29ccfac06a75",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact witness and earlier credited narrative checks passed; native fixture unrun."
             }
           ]
         },
@@ -40937,6 +41211,40 @@
               "evidence_commit": "a572712b113f0c93e2da056a79478cf8cd439ed8",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable actual raw/production and retained diagnostic paths passed."
+            },
+            {
+              "source_range": [
+                496,
+                507
+              ],
+              "responsibility": "WORLD / STRAT",
+              "implementation": "Actual authored Dispatch completion at Director cannot predate its exact committed owned consequence at observed tick. Within production transfer path, definitive lost access or insufficient exact source stops unnecessary independent destination wallet read; any possible transfer still requires exact source and receiver availability.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGGatheringDispatch.cpp",
+                "Source/OfflineGame/Private/Runtime/OGCanonicalClockRuntime.cpp",
+                "Scripts/production/qualification/test_dispatch_director_effect_time.py",
+                "Scripts/production/qualification/test_dispatch_transfer_causal_dependencies.py"
+              ],
+              "remaining": "General earlier mutable role/lifecycle/control history still unproved; no earlier redispatch or cross-action reorder.",
+              "evidence_commit": "13a3d63fff482ae7399b2bc5cd34a4cfe0508309",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact floor and live dependency source checks passed."
+            },
+            {
+              "source_range": [
+                496,
+                507
+              ],
+              "responsibility": "WORLD / STRAT",
+              "implementation": "Actual physical Ecology Dispatch launch and extraction require same exact surveyed site geometry and access before using source state; a secured claim alone does not permit extraction from canonically inaccessible physical site. Unknown later geometry defers; real unavailable site/actor resolves no work without unrelated population access.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGGatheringDispatch.cpp",
+                "Scripts/production/qualification/test_dispatch_ecology_site_gate.py"
+              ],
+              "remaining": "Abstract stock and Support unchanged; no operational Facility/town actor guessed.",
+              "evidence_commit": "49098ef061f7d78ff2887ee6d0be915720efec3c",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Nine portable actual operation/dependency checks passed."
             }
           ]
         },
