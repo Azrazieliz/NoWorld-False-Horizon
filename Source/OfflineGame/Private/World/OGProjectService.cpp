@@ -268,16 +268,38 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         if (!FOGProjectService(Store).ListOwnedProjects(Project.OwnerEntityId, Project.LocationId, LocalOrders, Error))
             return false;
         for (const FOGContentId& Facility : Plan.RequiredFacilityOrders)
-            if (!LocalOrders.ContainsByPredicate([&](const FOGProjectRecord& Order)
+        {
+            bool bProven = false;
+            for (const FOGProjectRecord& Order : LocalOrders)
+            {
+                if (Order.ProjectId == Project.ProjectId || Order.ProjectTypeId != Facility ||
+                    Order.Status != EOGProjectStatus::Completed || Order.ProgressBps != 10000 ||
+                    Order.ResolveWorldTick > Phase.ResolveWorldTick) continue;
+
+                // Parent completion alone can be reached by its generic
+                // clock while later authored work is still planned. Prove
+                // the actual joined work before granting dependent production.
+                TArray<FOGProjectPhaseRecord> FacilityPhases;
+                if (!Store.ListProjectPhases(Order.ProjectId, FacilityPhases, Error)) return false;
+                bProven = !FacilityPhases.ContainsByPredicate([&](const auto& Work)
                 {
-                    return Order.ProjectId != Project.ProjectId && Order.ProjectTypeId == Facility &&
-                        Order.Status == EOGProjectStatus::Completed && Order.ProgressBps == 10000 &&
-                        Order.ResolveWorldTick <= Phase.ResolveWorldTick;
-                }))
+                    if (!(Work.ProjectId == Order.ProjectId &&
+                          Work.ResolveWorldTick <= Phase.ResolveWorldTick)) return true;
+                    if (Work.Status == TEXT("completed") && Work.ProgressBps == 10000) return false;
+                    if (Work.Status != TEXT("skipped")) return true;
+                    FOGProjectPhasePlan WorkPlan;
+                    FString PlanError;
+                    return !FOGProjectPhasePlan::ReadFrom(Work.PayloadJson, WorkPlan, PlanError) ||
+                        !WorkPlan.bOptional;
+                });
+                if (bProven) break;
+            }
+            if (!bProven)
             {
                 Unmet = TEXT("Requires a completed local facility order: ") + Facility.ToString();
                 break;
             }
+        }
     }
     if (Unmet.IsEmpty() && !Plan.RequiredAssignmentRoles.IsEmpty())
     {

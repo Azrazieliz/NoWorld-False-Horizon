@@ -16,7 +16,7 @@ class ProjectSiteAndTypeWitnessTests(unittest.TestCase):
                        'Receipt->HasField(TEXT("project_location_id"))',
                        "ReceiptType != Project.ProjectTypeId.ToString()", "ReceiptLocation != Project.LocationId.ToString()"):
             self.assertLess(owned.index(marker),owned.index("Out.Add(MoveTemp(Project))"))
-        self.assertIn("Order.Status == EOGProjectStatus::Completed && Order.ProgressBps == 10000",project)
+        self.assertIn("Order.Status != EOGProjectStatus::Completed || Order.ProgressBps != 10000",project)
 
 
 if __name__ == "__main__":

@@ -27,9 +27,18 @@ def unique_pairs(pairs):
         out[key] = value
     return out
 
-def read_json(path):
-    return json.loads(Path(path).read_text(encoding='utf-8'), object_pairs_hook=unique_pairs,
+def decode_json(raw):
+    return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_pairs,
                       parse_constant=lambda x: (_ for _ in ()).throw(Rejected(f'nonfinite JSON: {x}')))
+
+def read_json(path):
+    return decode_json(Path(path).read_bytes())
+
+def read_pinned_json(path, expected, message):
+    # A second filesystem read is not evidence for the document just parsed.
+    raw=Path(path).read_bytes()
+    require(sha(expected) and hashlib.sha256(raw).hexdigest()==expected,message)
+    return decode_json(raw)
 
 def digest(path):
     h = hashlib.sha256()
@@ -242,21 +251,24 @@ def validate_plan(path, mode='fixture'):
         require(release.get('fixture') is False,'fixture release cannot qualify actual artifacts')
         for field,digest_field in [('apk','apk_sha256'),('engine_build_id_file','engine_build_id_sha256'),('release_registry','release_registry_sha256')]:
             require(digest(safe_file(root,release[field]))==release[digest_field],f'baseline {field} bytes mismatch')
-    base_file=safe_file(root,release['base_inventory']);require(sha(release.get('base_inventory_sha256')) and digest(base_file)==release['base_inventory_sha256'],'base inventory digest mismatch')
-    base_files=read_json(base_file);base=inventory(base_files,False)
+    base_file=safe_file(root,release['base_inventory'])
+    base_files=read_pinned_json(base_file,release.get('base_inventory_sha256'),'base inventory digest mismatch')
+    base=inventory(base_files,False)
     indexed_files={name.casefold():'base' for name in base_files}
     require(not any(x.startswith(PREFIX.casefold()) for x in base),'base inventory contains optional namespace')
     versions={}; p_edges={}; declarations={}; by_id={}; b_versions={}; b_edges={}; b_owner={}; d_versions={}; d_edges={}; d_owner={}; locations={}; identities={}; ownership={k:'base' for k in base}; files_by_id={}; native_refs={}; mappings_by_id={}
     for item in array(plan.get('packages'),'packages'):
         p=obj(item,'package'); pid=p.get('package_id'); ver=p.get('version'); require(cid(pid) and integer(ver),'invalid package ID/version');require(pid not in versions,'multiple simultaneous revisions of one package')
         require(integer(p.get('mount_order'),0,100),'invalid mount order');versions[pid]=ver;by_id[pid]=p
-        mf=safe_file(root,p['manifest']); native=read_json(mf);bundles,regions=manifest(native);require(sha(p.get('manifest_sha256')) and digest(mf)==p['manifest_sha256'],'manifest byte hash mismatch')
+        mf=safe_file(root,p['manifest'])
+        native=read_pinned_json(mf,p.get('manifest_sha256'),'manifest byte hash mismatch');bundles,regions=manifest(native)
         declared=package_dependencies(native.get('dependencies',[]),pid)
         require(declared==package_dependencies(p.get('dependencies',[]),pid),'native manifest/plan dependency mismatch')
         declarations[pid]=declared
         p_edges[pid]=[(r['package_id'],r['minimum_version']) for r in declared]
         require(bundles or regions,'validation kit requires at least one real declared content root')
-        file_list=read_json(safe_file(root,p['inventory']));require(digest(safe_file(root,p['inventory']))==p.get('inventory_sha256'),'inventory digest mismatch');mains=inventory(file_list);files_by_id[pid]=mains
+        file_list=read_pinned_json(safe_file(root,p['inventory']),p.get('inventory_sha256'),'inventory digest mismatch')
+        mains=inventory(file_list);files_by_id[pid]=mains
         for key in mains:
             require(key not in ownership,f'native package collision with {ownership.get(key)}: {key}');ownership[key]=pid
         for name in file_list:
@@ -279,13 +291,13 @@ def validate_plan(path, mode='fixture'):
             # against the same manifest the native runtime authenticates.
             registry_file=safe_file(root,p['cooked_registry_file'])
             require(registry_file.name.endswith(REGISTRY_SUFFIX),'expected cooked registry evidence file')
-            input_receipt=safe_file(root,p['cooked_input_receipt'])
-            require(sha(p.get('cooked_input_receipt_sha256')) and digest(input_receipt)==p['cooked_input_receipt_sha256'],'cooked input receipt digest mismatch')
+            input_receipt=read_pinned_json(safe_file(root,p['cooked_input_receipt']),
+                p.get('cooked_input_receipt_sha256'),'cooked input receipt digest mismatch')
             validate_pak_input_binding(report,p['cooked_input_receipt_sha256'])
             validate_registry_binding(native,file_list,release['release_registry_sha256'],
-                                      digest(registry_file),registry_file.stat().st_size,read_json(input_receipt))
+                                      digest(registry_file),registry_file.stat().st_size,input_receipt)
         else: require(p.get('fixture') is True,'fixture mode cannot validate a real package as fixture')
-        descriptors=read_json(safe_file(root,p['definitions']));require(digest(safe_file(root,p['definitions']))==p.get('definitions_sha256'),'definition descriptor hash mismatch')
+        descriptors=read_pinned_json(safe_file(root,p['definitions']),p.get('definitions_sha256'),'definition descriptor hash mismatch')
         require(set(bundles)=={b.get('asset') for b in array(descriptors.get('bundles'),'bundle descriptors')},'bundle descriptor coverage mismatch')
         refs=native_refs[pid]=set()
         for b in descriptors['bundles']:
@@ -311,7 +323,7 @@ def validate_plan(path, mode='fixture'):
             # Catalog fragments must actually be registered engine systems; do not infer support offline.
             for c in array(b.get('catalogs',[]),'catalog fragments'):
                 require(isinstance(c.get('system'),str) and isinstance(c.get('json'),str),'invalid catalog fragment');obj(json.loads(c['json'],object_pairs_hook=unique_pairs),'catalog JSON')
-        graph=read_json(safe_file(root,p['asset_graph']));require(digest(safe_file(root,p['asset_graph']))==p.get('asset_graph_sha256'),'asset graph digest mismatch')
+        graph=read_pinned_json(safe_file(root,p['asset_graph']),p.get('asset_graph_sha256'),'asset graph digest mismatch')
         # Export must cover every cooked main package. Verify all declared refs, including transitive native dependencies.
         require(isinstance(graph,dict) and len(graph)==len(mains) and set(k.casefold() for k in graph)==set(mains),'asset graph does not cover every cooked main package')
         for k, dependencies in graph.items():
@@ -319,8 +331,8 @@ def validate_plan(path, mode='fixture'):
             for dependency in array(dependencies,'asset graph dependencies'):
                 require(isinstance(dependency,str) and dependency.startswith('/Game/'),'graph dependency outside /Game; list engine/script imports separately in native audit')
                 refs.add(dependency+'.'+dependency.rsplit('/',1)[1])
-        mappings_by_id[pid]=validate_asterion(read_json(safe_file(root,p['provenance'])),root,release,mode)
-        require(digest(safe_file(root,p['provenance']))==p.get('provenance_sha256'),'provenance digest mismatch')
+        provenance=read_pinned_json(safe_file(root,p['provenance']),p.get('provenance_sha256'),'provenance digest mismatch')
+        mappings_by_id[pid]=validate_asterion(provenance,root,release,mode)
     require(versions,'empty package set')
     order=topo(versions,p_edges,'package');topo(b_versions,b_edges,'bundle');topo(d_versions,d_edges,'definition')
     check_dependency_pins(declarations,versions,{pid:row['sha256'] for pid,row in by_id.items()})

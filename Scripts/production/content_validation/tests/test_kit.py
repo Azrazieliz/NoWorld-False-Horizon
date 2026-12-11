@@ -154,6 +154,20 @@ class FixtureTest(unittest.TestCase):
                             "/Game/NoWorld/Packages/Validation/Territory/Bundle.Bundle"])]:
             with self.assertRaisesRegex(Rejected,"Director first release"):
                 manifest(invalid)
+    def test_validator_authenticates_the_same_manifest_bytes_it_parses(self):
+        from unittest.mock import patch
+        row=self.plan['packages'][2]
+        path=self.root/row['manifest']
+        original=Path.read_bytes
+        authenticated=digest(path)
+        doc=read_json(path)
+        doc['director_first_release_content_id']='kit:release.unauthenticated'
+        wrong=json.dumps(doc).encode()
+        with patch.object(Path,'read_bytes',lambda file: wrong if file==path else original(file)):
+            self.assertEqual(digest(path),authenticated)
+            with self.assertRaisesRegex(Rejected,'manifest byte hash mismatch'):
+                validate_plan(self.path)
+
     def test_bad_location_guid(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(location_id='invalid'));self.reject('invalid canonical location')
     def test_world_path_outside_namespace(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/Maps/StartingWorld.StartingWorld'));self.reject('outside optional')
     def test_map_wrong_object(self):self.change_file(2,'manifest',lambda m:m['world_regions'][0].update(level='/Game/NoWorld/Packages/Validation/Territory/Terrace.Other'));self.reject('object name mismatch')
