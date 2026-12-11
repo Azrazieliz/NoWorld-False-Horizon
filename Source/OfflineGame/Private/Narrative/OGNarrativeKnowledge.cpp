@@ -27,7 +27,7 @@ FName DiscoveryKey(const FOGContentId& EntryId)
 
 bool HasNarrativeReceipt(IOGWorldStore& Store, const FOGKnowledgeFactRecord& Fact,
     const FOGEntityId& Ruler, const FOGEntityId& Witness, const FOGEntityId& Counterpart,
-    bool& bVerified, FString& Error, const FOGContentId* FactId=nullptr, const FOGContentId* ValueId=nullptr)
+    bool& bVerified, FString& Error, const FOGContentId* FactId=nullptr, const FOGContentId* ValueId=nullptr, const FString* DiscoveryProof=nullptr)
 {
     using namespace OGNarrative;
     bVerified = false;
@@ -49,10 +49,26 @@ bool HasNarrativeReceipt(IOGWorldStore& Store, const FOGKnowledgeFactRecord& Fac
     FString ParseError, Schema, CommandHash, ConfirmationToken;
     bVerified = ReadObject(Event.PayloadJson,Receipt,ParseError) &&
         Receipt->TryGetStringField(TEXT("schema"),Schema) &&
-        (Schema == NarrativeReceiptSchema || Schema == NarrativeCommandReceiptSchema) &&
+        IsNarrativeReceiptSchema(Schema) &&
         Receipt->TryGetStringField(TEXT("command_hash"),CommandHash) && !CommandHash.IsEmpty() &&
         Receipt->TryGetStringField(TEXT("confirmation_token"),ConfirmationToken) && !ConfirmationToken.IsEmpty();
-    if (!bVerified || !FactId || Schema == NarrativeReceiptSchema) return true;
+    if (!bVerified) return true;
+    if (DiscoveryProof && Schema == NarrativeCommandReceiptSchema)
+    {
+        bVerified = false;
+        const FArray* Proofs = nullptr;
+        if (!Receipt->TryGetArrayField(TEXT("discovery_fingerprints"),Proofs) || !Proofs) return true;
+        int32 Matches = 0;
+        for (const auto& Proof : *Proofs)
+        {
+            FString Fingerprint;
+            if (!Proof.IsValid() || Proof->Type != EJson::String || !Proof->TryGetString(Fingerprint)) return true;
+            if (Fingerprint.Equals(*DiscoveryProof,ESearchCase::CaseSensitive)) ++Matches;
+        }
+        bVerified = Matches == 1;
+        return true;
+    }
+    if (!FactId || Schema == NarrativeReceiptSchema) return true;
     // v1 predates the exact effect list. Keep its verified historical participant
     // and outcome evidence, but never let a v2 receipt stand in for another effect.
     bVerified = false;
@@ -82,6 +98,29 @@ bool IsCodexCategory(FName Category)
 {
     static const TArray<FName> Categories = FOGUiViewModelService::BuildCodex({},FString(),NAME_None).Categories;
     return Categories.Contains(Category);
+}
+
+bool ReadDiscoveryPayload(const FOGKnowledgeFactRecord& Fact, const FOGEntityId& Ruler,
+    FOGNarrativeDiscovery& Discovery)
+{
+    using namespace OGNarrative;
+    if (Fact.OwnerEntityId != Ruler || Fact.SubjectEntityId.IsValid()) return false;
+    FObject Value;
+    FString ParseError, Schema, Category;
+    if (!ReadObject(Fact.ValueJson,Value,ParseError) ||
+        !Value->TryGetStringField(TEXT("schema"),Schema) || Schema != DiscoverySchema ||
+        !Value->TryGetStringField(TEXT("entry_id"),Discovery.EntryId.Value) ||
+        !Value->TryGetStringField(TEXT("category"),Category) ||
+        !Value->TryGetStringField(TEXT("display_name"),Discovery.DisplayName) ||
+        !Value->TryGetStringField(TEXT("summary"),Discovery.Summary) ||
+        !IsNarrativeDiscoveryId(Discovery.EntryId) || Fact.FactKey != DiscoveryKey(Discovery.EntryId)) return false;
+    Discovery.Category = FName(*Category);
+    Discovery.BeliefState = Fact.BeliefState;
+    Discovery.ConfidenceBps = Fact.ConfidenceBps;
+    return IsCodexCategory(Discovery.Category) && !Discovery.DisplayName.TrimStartAndEnd().IsEmpty() &&
+        !Discovery.Summary.TrimStartAndEnd().IsEmpty() &&
+        (Discovery.BeliefState == TEXT("confirmed") || Discovery.BeliefState == TEXT("estimated") ||
+            Discovery.BeliefState == TEXT("rumor")) && Discovery.ConfidenceBps >= 0 && Discovery.ConfidenceBps <= 10000;
 }
 }
 
@@ -176,15 +215,28 @@ bool IsNarrativeDiscoveryId(const FOGContentId& Id)
     return Id.IsValid() && Id.Value.Len() <= 256 && !Id.Value.StartsWith(TEXT("diagnostic:"));
 }
 
+FString DiscoveryFingerprint(const FOGNarrativeDiscovery& Discovery, const FOGEntityId& Source)
+{
+    FString Input;
+    for (const auto& Field : {Discovery.EntryId.Value, Discovery.Category.ToString(), Discovery.DisplayName,
+        Discovery.Summary, Discovery.BeliefState.ToString(), LexToString(Discovery.ConfidenceBps),
+        Source.IsValid() ? Source.ToString() : FString()})
+        Part(Input,Field);
+    return Digest(Input);
+}
+
 bool ReadDiscoveryFact(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentId& Id,
     bool& bFound, FOGKnowledgeFactRecord& Out, FString& Error)
 {
     if (!Store.TryReadKnowledgeFact(Ruler,DiscoveryKey(Id),FOGEntityId(),bFound,Out,Error)) return false;
     if (!bFound) return true;
-    if (Out.OwnerEntityId != Ruler || Out.FactKey != DiscoveryKey(Id) || Out.SubjectEntityId.IsValid())
-        return Fail(Error,TEXT("Codex"),TEXT("invalid saved discovery identity"));
+    FOGNarrativeDiscovery Discovery;
+    if (!ReadDiscoveryPayload(Out,Ruler,Discovery) || Discovery.EntryId != Id)
+        return Fail(Error,TEXT("Codex"),TEXT("invalid saved discovery payload or identity"));
+    const FString Proof = DiscoveryFingerprint(Discovery,Out.SourceEntityId);
     bool bVerified = false;
-    if (!HasNarrativeReceipt(Store,Out,Ruler,FOGEntityId(),FOGEntityId(),bVerified,Error)) return false;
+    if (!HasNarrativeReceipt(Store,Out,Ruler,FOGEntityId(),FOGEntityId(),bVerified,Error,nullptr,nullptr,&Proof))
+        return false;
     if (!bVerified) return Fail(Error,TEXT("Codex"),TEXT("the claimed discovery source is not its canonical narrative outcome"));
     return true;
 }
@@ -270,32 +322,21 @@ bool UOGNarrativeSessionSubsystem::ReadCodexDiscoveries(const FString& SearchTex
             !Fact.SourceEventId.IsValid() || Fact.LearnedWorldTick > Now || Fact.UpdatedWorldTick > Now)
             continue;
 
+        FOGNarrativeDiscovery Discovery;
+        if (!ReadDiscoveryPayload(Fact,Ruler->BoundRulerId,Discovery)) continue;
+        const FString Proof = DiscoveryFingerprint(Discovery,Fact.SourceEntityId);
         bool bVerified = false;
-        if (!HasNarrativeReceipt(*Store,Fact,Ruler->BoundRulerId,FOGEntityId(),FOGEntityId(),bVerified,Error))
-            return false;
+        if (!HasNarrativeReceipt(*Store,Fact,Ruler->BoundRulerId,FOGEntityId(),FOGEntityId(),bVerified,Error,
+            nullptr,nullptr,&Proof)) return false;
         if (!bVerified) continue;
 
-        FObject Value;
-        FString ParseError, Schema, Id, Category;
         FOGCodexEntryViewModel Entry;
-        if (!ReadObject(Fact.ValueJson,Value,ParseError) ||
-            !Value->TryGetStringField(TEXT("schema"),Schema) || Schema != DiscoverySchema ||
-            !Value->TryGetStringField(TEXT("entry_id"),Id) ||
-            !Value->TryGetStringField(TEXT("category"),Category) ||
-            !Value->TryGetStringField(TEXT("display_name"),Entry.DisplayNameKey) || Entry.DisplayNameKey.IsEmpty())
-            continue;
-
-        Entry.EntryId = FOGContentId(MoveTemp(Id));
-        Entry.Category = FName(*Category);
-        if (!IsNarrativeDiscoveryId(Entry.EntryId) ||
-            Fact.FactKey != DiscoveryKey(Entry.EntryId) || !IsCodexCategory(Entry.Category))
-            continue;
-
+        Entry.EntryId = Discovery.EntryId;
+        Entry.Category = Discovery.Category;
+        Entry.DisplayNameKey = Discovery.DisplayName;
         const FOGKnowledgeFactViewModel Knowledge = FOGUiViewModelService::ProjectKnowledgeFact(&Fact,false);
         Entry.KnowledgeState = Knowledge.KnowledgeState;
-        FString Summary;
-        if (Knowledge.bExactValueVisible && Value->TryGetStringField(TEXT("summary"),Summary))
-            KnownSummaries.Add(Entry.EntryId,MoveTemp(Summary));
+        if (Knowledge.bExactValueVisible) KnownSummaries.Add(Entry.EntryId,MoveTemp(Discovery.Summary));
         KnownEntries.Add(MoveTemp(Entry));
     }
 

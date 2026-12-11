@@ -980,6 +980,13 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         WitnessedFacts.Add(MakeShared<FJsonValueObject>(Witnessed));
     }
     Receipt->SetArrayField(TEXT("witnessed_facts"),MoveTemp(WitnessedFacts));
+    const bool bRemoteTurnInAllowed = Q && Command.Kind == EOGNarrativeCommand::CompleteQuest &&
+        Q->bAllowRemoteCompletion;
+    const FOGEntityId Source = Q ? (bRemoteTurnInAllowed ? FOGEntityId() : Quote.Quest.SubjectId) : C.SubjectId;
+    FArray DiscoveryFingerprints;
+    for (const auto& Discovery : Effects->Discoveries)
+        DiscoveryFingerprints.Add(MakeShared<FJsonValueString>(DiscoveryFingerprint(Discovery,Source)));
+    Receipt->SetArrayField(TEXT("discovery_fingerprints"),MoveTemp(DiscoveryFingerprints));
     if (!BranchChanges.IsEmpty())
         Receipt->SetArrayField(TEXT("branch_changes"), MoveTemp(BranchChanges));
     FOGWorldEvent Event; Event.EventId = RequestId; Event.EventType = NarrativeReceiptType; Event.PrimaryEntity = C.RulerId;
@@ -987,9 +994,6 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
     if (C.InteractorEntityId.IsValid() && C.InteractorEntityId != C.RulerId) Event.RelatedEntities.AddUnique(C.InteractorEntityId);
     Event.WorldTick = Tick; Event.PayloadJson = Write(Receipt); Event.bChronicleEligible = true;
     if (!Store.AppendWorldEvent(Event,Error)) return false;
-    const bool bRemoteTurnInAllowed = Q && Command.Kind == EOGNarrativeCommand::CompleteQuest &&
-        Q->bAllowRemoteCompletion;
-    const FOGEntityId Source = Q ? (bRemoteTurnInAllowed ? FOGEntityId() : Quote.Quest.SubjectId) : C.SubjectId;
     if (!RecordDiscoveries(Store,Effects->Discoveries,C.RulerId,Source,RequestId,Tick,Error) ||
         !RecordWitnessedFacts(Store,C,Effects->WitnessedFacts,RequestId,Tick,Error)) return false;
     return Transaction.Commit();

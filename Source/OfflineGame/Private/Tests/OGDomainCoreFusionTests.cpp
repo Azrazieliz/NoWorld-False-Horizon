@@ -109,6 +109,71 @@ FOGDomainCoreRecord MakeAwakenedCore(
 }
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FOGDomainCoreWriterNestedAtomicityTest,
+    "OfflineGame.DomainCore.Persistence.ConceptFailureRollsBackOnlyCoreWrite",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGDomainCoreWriterNestedAtomicityTest::RunTest(const FString&)
+{
+    const FString Directory = MakeDomainCoreTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory, true);
+    const FString Path = FPaths::Combine(Directory, TEXT("core_writer.db"));
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    if (!TestTrue(TEXT("Open canonical store"), Store.Open(Path, Error))) return false;
+    const auto Ruler = FOGEntityId::NewId(), Location = FOGEntityId::NewId();
+    const auto Territory = FOGEntityId::NewId(), CoreId = FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Persist Territory for the Core"),
+        PersistCoreTestRuler(Store, Ruler, Error) &&
+        PersistCoreTestTerritory(Store, Ruler, Location, Territory, Error))) return false;
+    auto Core = MakeAwakenedCore(CoreId, Territory, Ruler, FOGContentId(TEXT("test:concept.original")), 4, 100);
+    if (!TestTrue(TEXT("Persist original Core"), Store.UpsertDomainCore(Core, 10, Error))) return false;
+
+    bool bFound = false;
+    FName Kind;
+    FString State;
+    int64 RevisionBefore = 0;
+    if (!TestTrue(TEXT("Read original entity revision"),
+        Store.TryReadEntity(CoreId, bFound, Kind, State, RevisionBefore, Error) && bFound)) return false;
+
+    // Reject the final Concept projection after the Core and Aspect writes.
+    sqlite3* Raw = nullptr;
+    FTCHARToUTF8 PathUtf8(*Path);
+    const bool bOpened = sqlite3_open_v2(PathUtf8.Get(), &Raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK;
+    const bool bInjected = bOpened && sqlite3_exec(Raw,
+        "CREATE TRIGGER reject_test_concept BEFORE INSERT ON domain_core_concepts "
+        "WHEN NEW.concept_content_id='test:concept.reject_fixture' "
+        "BEGIN SELECT RAISE(ABORT,'fixture Concept rejected'); END;",
+        nullptr, nullptr, nullptr) == SQLITE_OK;
+    if (Raw) sqlite3_close(Raw);
+    if (!TestTrue(TEXT("Install isolated fixture rejection"), bInjected)) return false;
+
+    const auto Sibling = FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Stage unrelated parent mutation"),
+        Store.BeginTransaction(Error) && PersistCoreTestRuler(Store, Sibling, Error))) return false;
+    Core.CurrentDurability = FOGLargeNumber::FromInt64(75);
+    Core.Aspects[0].AspectId = FOGContentId(TEXT("test:concept.reject_fixture"));
+    TestFalse(TEXT("Reject failed Concept projection"), Store.UpsertDomainCore(Core, 11, Error));
+    TestTrue(TEXT("Reached late Concept failure"), Error.Contains(TEXT("fixture Concept rejected")));
+    if (!TestTrue(TEXT("Unrelated parent mutation still commits"), Store.CommitTransaction(Error))) return false;
+
+    FOGDomainCoreRecord Retained;
+    TestTrue(TEXT("Persisted Core retains original durability and Aspect"),
+        Store.TryReadDomainCore(CoreId, bFound, Retained, Error) && bFound &&
+        Retained.CurrentDurability == FOGLargeNumber::FromInt64(100) &&
+        Retained.Aspects.Num() == 1 && Retained.Aspects[0].AspectId == FOGContentId(TEXT("test:concept.original")));
+    int64 RevisionAfter = 0;
+    TestTrue(TEXT("Rejected Core write retains old revision"),
+        Store.TryReadEntity(CoreId, bFound, Kind, State, RevisionAfter, Error) && bFound && RevisionBefore == RevisionAfter);
+    TestTrue(TEXT("Parent entity survives rejection"),
+        Store.TryReadEntity(Sibling, bFound, Kind, State, RevisionAfter, Error) && bFound);
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGDomainCoreFusionLineageTest,
     "OfflineGame.DomainCore.Fusion.AsymmetricConceptsLineageAndHeartLoss",

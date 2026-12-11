@@ -40,6 +40,22 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.assertEqual(self.changes(write,updated),1)
         self.assertEqual(self.db.execute("SELECT acquired_world_tick,maturity_bps,expression_weight_bps FROM factor_instances").fetchone(),(10,8000,2000))
 
+    def test_factor_cannot_replace_or_retroactively_invent_original_source(self):
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertFactorInstance")
+        original = ("factor","owner","dragon","owner",10,5000,0,5000,1000,"{}")
+        self.assertEqual(self.changes(write, original), 1)
+        for replacement in ("other", None):
+            candidate = (*original[:3], replacement, *original[4:])
+            self.assertEqual(self.changes(write, candidate), 0)
+        # Growth/transfer changes do not replace the acquisition source.
+        self.assertEqual(self.changes(write, ("factor","other","dragon","owner",10,5000,2000,5000,1000,"{}")), 1)
+        self.assertEqual(self.db.execute("SELECT source_entity_id,maturity_bps FROM factor_instances WHERE factor_instance_id='factor'").fetchone(),
+                         ("owner",2000))
+        without_source = ("record","owner","ambient",None,20,5000,0,5000,1000,"{}")
+        self.assertEqual(self.changes(write, without_source), 1)
+        self.assertEqual(self.changes(write, without_source), 1)
+        self.assertEqual(self.changes(write, (*without_source[:3], "owner", *without_source[4:])), 0)
+
     def test_class_writer_cannot_backdate_crown_eligibility(self):
         write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertEntityClass")
         self.assertEqual(self.changes(write, ("owner","sword","normal","expressible",10,10,"{}")), 1)
@@ -64,6 +80,18 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.db.execute("UPDATE entity_classes SET updated_world_tick=30")
         self.assertEqual(self.changes(write, (*admitted[:4],'{"mandate":"revised"}')), 1)
         self.assertEqual(self.db.execute("SELECT appointed_world_tick, bearer_entity_id FROM grand_class_seats").fetchone(), (21,"owner"))
+
+    def test_existing_skill_source_cannot_be_backdated_by_raw_writers(self):
+        skill = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertEntitySkill")
+        self.assertEqual(self.changes(skill, ("owner","sword",20,"learned","{}")), 1)
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertSkillProvenance")
+        source = ("owner", "sword", "training", "project/phase")
+        self.assertEqual(self.changes(write, (*source, 30)), 1)
+        self.assertEqual(self.changes(write, (*source, 29)), 0)
+        self.assertEqual(self.changes(write, (*source, 30)), 1)
+        self.assertEqual(self.changes(write, (*source, 31)), 1)
+        self.assertEqual(self.db.execute("SELECT source_world_tick FROM skill_provenance").fetchone(), (30,))
+        self.assertEqual(self.changes(write, (*source[:3], "older-independent-proof", 15)), 1)
 
     def test_heroic_death_proof_and_immutable_origin(self):
         self.db.executemany("INSERT INTO world_events(event_id,event_type,world_tick,primary_entity_id) VALUES(?,?,?,?)",

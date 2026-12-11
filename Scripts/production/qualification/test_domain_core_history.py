@@ -1,5 +1,6 @@
 """Prove a replacement heart can coexist with retained Core history in SQLite."""
 from pathlib import Path
+import json
 import re
 import sqlite3
 import unittest
@@ -116,6 +117,55 @@ class DomainCoreHistoryMigrationTests(unittest.TestCase):
                          ("historic-core",))
         with self.assertRaisesRegex(sqlite3.IntegrityError, "UNIQUE"):
             self.create_core("new-core", 1)
+
+
+    def test_late_concept_rejection_cannot_commit_revision_or_partial_core(self):
+        self.migrate()
+        territory_file = STORE.with_name("OGSQLiteWorldStore.Territory.cpp")
+        body = territory_file.read_text(encoding="utf-8").split(
+            "bool FOGSQLiteWorldStore::UpsertDomainCore(", 1
+        )[1].split("bool FOGSQLiteWorldStore::TryReadDomainCore(", 1)[0]
+        entity_body = STORE.read_text(encoding="utf-8").split("bool FOGSQLiteWorldStore::UpsertEntity(", 1)[1]
+
+        def extract(source, name):
+            code = re.search(rf"const char\* {name} =\s*(.*?);\s*\n", source, re.S).group(1)
+            return "".join(json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', code))
+
+        writer_sql = extract(body, "Sql")
+        entity_sql = extract(entity_body, "Sql")
+        aspect_sql = extract(body, "AspectSql")
+        concept_sql = extract(body, "ConceptSql")
+        reset_sql = re.search(r'"DELETE FROM domain_core_aspects WHERE core_entity_id = \?;"', body).group(0)[1:-1]
+        self.db.execute("INSERT INTO domain_core_aspects VALUES ('active-core','core:original',4)")
+        self.db.execute(
+            "CREATE TRIGGER reject_test_concept BEFORE INSERT ON domain_core_concepts "
+            "WHEN NEW.concept_content_id='core:reject_fixture' "
+            "BEGIN SELECT RAISE(ABORT,'fixture Concept rejected'); END;"
+        )
+        self.db.commit()
+        self.db.execute("BEGIN IMMEDIATE")
+        self.db.execute(entity_sql, ("unrelated", "ruler", 2, "{}"))
+        local_frame = bool(re.search(r"if \(!BeginTransaction\(OutError\)\)", body))
+        if local_frame:
+            self.db.execute("SAVEPOINT core_write")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "fixture Concept rejected"):
+            self.db.execute(entity_sql, ("active-core", "domain_core", 2, "{}"))
+            self.db.execute(writer_sql, ("active-core", "territory-b", "ruler", 1, 150000000, 0,
+                                         200000000, 0, "150000000e0", "200000000e0"))
+            self.db.execute(reset_sql, ("active-core",))
+            self.db.execute(aspect_sql, ("active-core", "core:reject_fixture", 7))
+            self.db.execute(concept_sql, ("active-core", "core:reject_fixture", 7, "active-core"))
+        if local_frame:
+            self.db.execute("ROLLBACK TO core_write")
+            self.db.execute("RELEASE core_write")
+        self.db.commit()
+        self.assertEqual(self.db.execute("SELECT id,revision FROM entities "
+                                         "WHERE id IN ('active-core','unrelated') ORDER BY id").fetchall(),
+                         [("active-core", 0), ("unrelated", 0)])
+        self.assertEqual(self.db.execute("SELECT durability_exact FROM domain_cores "
+                                         "WHERE core_entity_id='active-core'").fetchone(), ("200000000e0",))
+        self.assertEqual(self.db.execute("SELECT aspect_content_id,grade FROM domain_core_aspects "
+                                         "WHERE core_entity_id='active-core'").fetchall(), [("core:original", 4)])
 
 
 if __name__ == "__main__":

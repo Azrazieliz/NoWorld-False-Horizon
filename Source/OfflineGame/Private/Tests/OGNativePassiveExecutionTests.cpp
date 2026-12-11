@@ -4,6 +4,8 @@
 #include "Misc/ScopeExit.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/Crc.h"
+#include "Serialization/MemoryWriter.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonReader.h"
@@ -45,6 +47,42 @@ FOGResolvedCombatAction Strike(const FOGCombatUnitState& A,const FOGCombatUnitSt
     FOGResolvedCombatAction R; R.ActionId=FOGEntityId::NewId(); R.SourceUnitId=A.UnitEntityId;
     R.TargetUnitIds={B.UnitEntityId}; R.SkillId=A.SkillSet.ActiveSkills[0]; R.ActionDelay=A.DefaultActionDelay; return R;
 }
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativePassiveCheckpointBindingTest,
+    "OfflineGame.Combat.Recovery.NativePassivesRequireTheirAdmittedTriggerBinding",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativePassiveCheckpointBindingTest::RunTest(const FString&)
+{
+    auto A=PassiveUnit(0),B=PassiveUnit(1); A.SkillSet.ActiveSkills={FOGContentId(TEXT("test:root.strike"))};
+    B.SkillSet.PassiveSkills={FOGContentId(TEXT("test:enemy.counter"))};
+    const FOGContentId Child(TEXT("test:enemy.counter_action")); FOGTurnBattle Battle; FString Error;
+    if (!Battle.Initialize(PassiveState(A,B),{}, {},{}, {},{Counter(B,Child)},Error) ||
+        !Battle.RegisterNativeAbility(PassiveDamage(A.SkillSet.ActiveSkills[0],100),Error) ||
+        !Battle.RegisterNativeAbility(PassiveDamage(Child,50),Error)) return false;
+    TArray<uint8> Bytes;
+    if (!Battle.ExportNativeCheckpoint(Bytes,Error)) return false;
+    FOGTurnBattle Restored;
+    if (!TestTrue(TEXT("Consistent passive and trigger restore together"),Restored.RestoreNativeCheckpoint(Bytes,{},Error))) return false;
+    const auto Before=Restored.GetState().BattleId;
+
+    // Change only the independently serialized queue binding. Keep the
+    // envelope CRC consistent so validation must reach the authority check.
+    constexpr char Marker[]="OnDamageReceived";
+    constexpr int32 MarkerLength=sizeof(Marker)-1, EnvelopeSize=sizeof(int32)+sizeof(uint32);
+    TArray<int32> Offsets;
+    for (int32 I=EnvelopeSize;I<=Bytes.Num()-MarkerLength;++I)
+        if (FMemory::Memcmp(Bytes.GetData()+I,Marker,MarkerLength)==0) Offsets.Add(I);
+    if (!TestEqual(TEXT("Locate the admitted event and its queue binding"),Offsets.Num(),2)) return false;
+    Bytes[Offsets.Last()+MarkerLength-1]='z';
+    uint32 Crc=FCrc::MemCrc32(Bytes.GetData()+EnvelopeSize,Bytes.Num()-EnvelopeSize);
+    FMemoryWriter Header(Bytes,true); Header.Seek(sizeof(int32)); Header<<Crc;
+    TestFalse(TEXT("Reject a recovered binding with a different causal event"),
+        Restored.RestoreNativeCheckpoint(Bytes,{},Error));
+    TestTrue(TEXT("Rejected state does not replace the live battle"),Restored.GetState().BattleId==Before);
+    TestTrue(TEXT("Original trigger remains executable"),Restored.ApplyResolvedAction(Strike(A,B),Error));
+    TestTrue(TEXT("Original owned reaction still responds to damage"),
+        Restored.GetState().Units[0].CurrentHp==FOGLargeNumber::FromInt64(950));
+    return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativePassiveCounterTest,
     "OfflineGame.Combat.Passives.CounterExecutesWithOwnedQueueProof",

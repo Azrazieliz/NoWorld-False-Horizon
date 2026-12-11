@@ -428,4 +428,49 @@ bool FOGNarrativeKnowledgeExactEffectTest::RunTest(const FString&)
         ReadWitnessedFact(F.Store,Witness,Ruler,Learned.FactId,2,Found,Resolved,Other,Error));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeKnowledgeExactDiscoveryTest,
+    "OfflineGame.Narrative.Knowledge.CommandReceiptBindsExactDiscovery",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeKnowledgeExactDiscoveryTest::RunTest(const FString&)
+{
+    using namespace OGNarrative;
+    FString Error;
+    FFixture F;
+    if (!F.Open(Error)) return false;
+    FOGNarrativeDiscovery Discovery;
+    Discovery.EntryId=FOGContentId(TEXT("test:codex.fixture"));
+    Discovery.Category=TEXT("character_identities");
+    Discovery.DisplayName=TEXT("Fixture discovery");
+    Discovery.Summary=TEXT("Fixture excerpt");
+    Discovery.BeliefState=TEXT("estimated");
+    Discovery.ConfidenceBps=5400;
+    F.Catalog.Dialogues[0].Nodes[0].Choices[0].Effects.Discoveries.Add(Discovery);
+    if (!F.Execute(F.Command(EOGNarrativeCommand::StartDialogue),1,Error)) return false;
+    auto Choice=F.Command(EOGNarrativeCommand::ChooseDialogue);
+    Choice.ChoiceId=FOGContentId(TEXT("test:choice.left"));
+    if (!F.Execute(Choice,2,Error)) return false;
+    const auto& Ruler=F.Context.RulerId;
+    bool Found=false;
+    FOGKnowledgeFactRecord Fact;
+    if (!TestTrue(TEXT("The actual choice writes a discovery substantiated by its receipt"),
+        ReadDiscoveryFact(F.Store,Ruler,Discovery.EntryId,Found,Fact,Error) && Found)) return false;
+    const FOGKnowledgeFactRecord Original=Fact;
+    auto Reject = [&](const FOGKnowledgeFactRecord& Alternate, const TCHAR* Message)
+    {
+        if (!F.Store.UpsertKnowledgeFact(Alternate,Error)) return false;
+        FOGKnowledgeFactRecord Other;
+        return TestFalse(Message,ReadDiscoveryFact(F.Store,Ruler,Discovery.EntryId,Found,Other,Error));
+    };
+    Fact.ValueJson.ReplaceInline(TEXT("Fixture excerpt"),TEXT("Different excerpt"));
+    if (!Reject(Fact,TEXT("Changing the excerpt invalidates receipt evidence"))) return false;
+    Fact=Original;
+    Fact.ConfidenceBps=9500;
+    if (!Reject(Fact,TEXT("Inflating confidence invalidates receipt evidence"))) return false;
+    Fact=Original;
+    Fact.SourceEntityId=Ruler;
+    if (!Reject(Fact,TEXT("Changing the source entity invalidates receipt evidence"))) return false;
+    return F.Store.UpsertKnowledgeFact(Original,Error) &&
+        TestTrue(TEXT("The correct saved discovery remains readable"),
+            ReadDiscoveryFact(F.Store,Ruler,Discovery.EntryId,Found,Fact,Error) && Found);
+}
 #endif

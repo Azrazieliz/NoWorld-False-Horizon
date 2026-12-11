@@ -138,9 +138,10 @@ bool ReadSchemaVersionWithoutMutation(
     return OutSchemaVersion != INDEX_NONE;
 }
 
-bool BackupDatabaseWithoutMutatingSource(
+bool CopyDatabaseWithoutMigrating(
     const FString& SourcePath,
     const FString& DestinationPath,
+    bool bReplaceExistingDestination,
     FString& OutError)
 {
     OutError.Reset();
@@ -159,7 +160,11 @@ bool BackupDatabaseWithoutMutatingSource(
         return false;
     }
 
-    Files.Delete(*DestinationPath, false, true, true);
+    if (!bReplaceExistingDestination && Files.FileExists(*DestinationPath))
+    {
+        OutError = TEXT("Pre-migration recovery path already exists; the previous copy was not replaced.");
+        return false;
+    }
 
     sqlite3* SourceDatabase = nullptr;
     if (!OpenReadOnlyDatabase(
@@ -176,7 +181,7 @@ bool BackupDatabaseWithoutMutatingSource(
         DestinationUtf8.Get(),
         &DestinationDatabase,
         SQLITE_OPEN_READWRITE |
-            SQLITE_OPEN_CREATE |
+            (bReplaceExistingDestination ? 0 : SQLITE_OPEN_CREATE) |
             SQLITE_OPEN_FULLMUTEX,
         nullptr);
 
@@ -187,7 +192,7 @@ bool BackupDatabaseWithoutMutatingSource(
             ? UTF8_TO_TCHAR(sqlite3_errmsg(DestinationDatabase))
             : TEXT("database handle is null");
         OutError = FString::Printf(
-            TEXT("Failed to create pre-migration recovery database: %s"),
+            TEXT("Failed to open migration copy destination: %s"),
             *Detail);
 
         if (DestinationDatabase)
@@ -207,7 +212,7 @@ bool BackupDatabaseWithoutMutatingSource(
     if (!Backup)
     {
         OutError = FString::Printf(
-            TEXT("Failed to initialize pre-migration SQLite backup: %s"),
+            TEXT("Failed to initialize migration SQLite copy: %s"),
             UTF8_TO_TCHAR(sqlite3_errmsg(DestinationDatabase)));
         sqlite3_close_v2(DestinationDatabase);
         sqlite3_close_v2(SourceDatabase);
@@ -219,22 +224,19 @@ bool BackupDatabaseWithoutMutatingSource(
     const int32 FinishResult =
         sqlite3_backup_finish(Backup);
 
-    const bool bSucceeded =
-        (StepResult == SQLITE_DONE ||
-         StepResult == SQLITE_OK) &&
-        FinishResult == SQLITE_OK;
+    const bool bSucceeded = StepResult == SQLITE_DONE && FinishResult == SQLITE_OK;
 
     if (!bSucceeded)
     {
         OutError = FString::Printf(
-            TEXT("Pre-migration SQLite backup failed: %s"),
+            TEXT("Migration SQLite copy failed: %s"),
             UTF8_TO_TCHAR(sqlite3_errmsg(DestinationDatabase)));
     }
 
     sqlite3_close_v2(DestinationDatabase);
     sqlite3_close_v2(SourceDatabase);
 
-    if (!bSucceeded)
+    if (!bSucceeded && !bReplaceExistingDestination)
     {
         Files.Delete(*DestinationPath, false, true, true);
     }
@@ -394,57 +396,9 @@ bool WriteMigrationReport(
 bool RestoreAuthoritativeDatabase(
     const FString& DatabasePath,
     const FString& RecoveryPath,
-    const FString& Token,
     FString& OutError)
 {
-    OutError.Reset();
-
-    IFileManager& Files = IFileManager::Get();
-    const FString RestoreWorkingPath =
-        DatabasePath +
-        FString::Printf(
-            TEXT(".restore_%s"),
-            *Token);
-
-    Files.Delete(
-        *RestoreWorkingPath,
-        false,
-        true,
-        true);
-
-    if (Files.Copy(
-            *RestoreWorkingPath,
-            *RecoveryPath,
-            true,
-            true) != COPY_OK)
-    {
-        OutError =
-            TEXT("Failed to stage recovery database for authoritative restore.");
-        return false;
-    }
-
-    DeleteSqliteSidecars(DatabasePath);
-
-    if (!Files.Move(
-            *DatabasePath,
-            *RestoreWorkingPath,
-            true,
-            true,
-            false,
-            true))
-    {
-        OutError =
-            TEXT("Failed to atomically restore the authoritative database from recovery.");
-        Files.Delete(
-            *RestoreWorkingPath,
-            false,
-            true,
-            true);
-        return false;
-    }
-
-    DeleteSqliteSidecars(DatabasePath);
-    return true;
+    return CopyDatabaseWithoutMigrating(RecoveryPath, DatabasePath, true, OutError);
 }
 }
 
@@ -538,9 +492,10 @@ bool FOGWorldBootstrap::PrepareWorld(
             *Token);
 
     FString ReportError;
-    if (!BackupDatabaseWithoutMutatingSource(
+    if (!CopyDatabaseWithoutMigrating(
             AbsoluteDatabasePath,
             OutResult.RecoveryDatabasePath,
+            false,
             OutError))
     {
         WriteMigrationReport(
@@ -697,19 +652,14 @@ bool FOGWorldBootstrap::PrepareWorld(
         return false;
     }
 
-    DeleteSqliteSidecars(AbsoluteDatabasePath);
-    DeleteSqliteSidecars(WorkingPath);
-
-    if (!Files.Move(
-            *AbsoluteDatabasePath,
-            *WorkingPath,
-            true,
-            true,
-            false,
-            true))
+    // Let SQLite publish the already validated working image as a destination
+    // transaction. Never unlink the canonical database or its recovery journal
+    // to make way for promotion; SQLite owns recovery of an interrupted copy.
+    if (!CopyDatabaseWithoutMigrating(WorkingPath, AbsoluteDatabasePath, true, OutError))
     {
-        OutError =
-            TEXT("Atomic promotion of the validated migration working copy failed.");
+        OutError = FString::Printf(
+            TEXT("Transactional promotion of the validated migration working copy failed: %s"),
+            *OutError);
         WriteMigrationReport(
             OutResult.MigrationReportPath,
             TEXT("promotion_failed"),
@@ -718,9 +668,12 @@ bool FOGWorldBootstrap::PrepareWorld(
             OutResult,
             OutError,
             ReportError);
+        DeleteSqliteSidecars(WorkingPath);
         Files.Delete(*WorkingPath, false, true, true);
         return false;
     }
+    DeleteSqliteSidecars(WorkingPath);
+    Files.Delete(*WorkingPath, false, true, true);
 
     OutResult.bMigrationPerformed = true;
 
@@ -737,7 +690,6 @@ bool FOGWorldBootstrap::PrepareWorld(
         RestoreAuthoritativeDatabase(
             AbsoluteDatabasePath,
             OutResult.RecoveryDatabasePath,
-            Token,
             RestoreError);
 
         OutResult.bMigrationPerformed = false;
@@ -780,7 +732,6 @@ bool FOGWorldBootstrap::PrepareWorld(
             RestoreAuthoritativeDatabase(
                 AbsoluteDatabasePath,
                 OutResult.RecoveryDatabasePath,
-                Token,
                 RestoreError);
 
             OutResult.bMigrationPerformed = false;

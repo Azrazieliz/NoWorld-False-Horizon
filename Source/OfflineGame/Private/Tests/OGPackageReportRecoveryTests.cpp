@@ -15,6 +15,7 @@
 
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "sqlite/sqlite3.h"
 
@@ -565,6 +566,27 @@ bool FOGProfileAndRecoverySidecarsTest::RunTest(
 
     FString Error;
     TestTrue(TEXT("Save non-authoritative profile sidecar"), FOGPlayerProfileSettingsService::Save(SettingsPath, Profile, Error));
+    const FString VersionPath = FPaths::Combine(Directory, TEXT("profile_versions.json"));
+    const FString PreviousVersionPath = VersionPath + TEXT(".previous");
+    FOGPlayerProfileSettings VersionedProfile;
+    TestTrue(TEXT("Stage a valid prior profile"), FFileHelper::SaveStringToFile(
+        TEXT("{\"version\":3,\"invert_camera_x\":true}"), *PreviousVersionPath));
+    for (const TCHAR* InvalidVersion : {TEXT("4294967300"), TEXT("4.25"), TEXT("-1"), TEXT("null"), TEXT("\"4\"")})
+    {
+        TestTrue(TEXT("Stage malformed schema version"), FFileHelper::SaveStringToFile(
+            FString::Printf(TEXT("{\"version\":%s}"), InvalidVersion), *VersionPath));
+        TestTrue(TEXT("Malformed version uses the valid previous profile"),
+            FOGPlayerProfileSettingsService::Load(VersionPath, VersionedProfile, Error));
+        TestEqual(TEXT("Malformed version never narrows to a new schema"), VersionedProfile.Version, 3);
+        TestTrue(TEXT("Previous preference remains recoverable"), VersionedProfile.bInvertCameraX);
+    }
+    TestTrue(TEXT("Stage historical versionless profile"), FFileHelper::SaveStringToFile(
+        TEXT("{\"invert_camera_y\":true}"), *VersionPath));
+    TestTrue(TEXT("Historical profile remains readable"),
+        FOGPlayerProfileSettingsService::Load(VersionPath, VersionedProfile, Error));
+    TestEqual(TEXT("Versionless profile retains the default version"), VersionedProfile.Version, Defaults.Version);
+    TestTrue(TEXT("Versionless profile retains its own preference"), VersionedProfile.bInvertCameraY);
+
     TestEqual(
         TEXT("Player orientation lock overrides device"),
         FOGPlayerProfileSettingsService::ResolveOrientation(

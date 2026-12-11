@@ -10,12 +10,34 @@
 
 namespace
 {
-bool ReadSavedProfile(const FString& Path, TSharedPtr<FJsonObject>& Out)
+bool ReadSavedProfile(const FString& Path, TSharedPtr<FJsonObject>& Out, int32& OutVersion)
 {
     Out.Reset();
     FString Json;
-    return FFileHelper::LoadFileToString(Json, *Path) &&
-        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Out) && Out.IsValid();
+    if (!FFileHelper::LoadFileToString(Json, *Path) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Out) || !Out.IsValid())
+    {
+        return false;
+    }
+
+    // Versionless historical sidecars retain the established default. An
+    // explicitly malformed version must not mask a valid previous sidecar.
+    const TSharedPtr<FJsonValue> VersionField = Out->TryGetField(TEXT("version"));
+    if (!VersionField.IsValid())
+    {
+        OutVersion = FOGPlayerProfileSettings().Version;
+        return true;
+    }
+    double Version = 0.0;
+    if (VersionField->Type != EJson::Number || !VersionField->TryGetNumber(Version) ||
+        !FMath::IsFinite(Version) || Version < 1.0 || Version > MAX_int32 ||
+        FMath::FloorToDouble(Version) != Version)
+    {
+        Out.Reset();
+        return false;
+    }
+    OutVersion = static_cast<int32>(Version);
+    return true;
 }
 
 FString JsonOrDefault(
@@ -79,20 +101,13 @@ bool FOGPlayerProfileSettingsService::Load(
     }
 
     TSharedPtr<FJsonObject> Root;
-    if (!ReadSavedProfile(ProfilePath, Root) && !ReadSavedProfile(PreviousPath, Root))
+    if (!ReadSavedProfile(ProfilePath, Root, OutSettings.Version) &&
+        !ReadSavedProfile(PreviousPath, Root, OutSettings.Version))
     {
         OutError = TEXT("Neither the current nor previous player profile is readable.");
         return false;
     }
 
-    OutSettings.Version =
-        FMath::Max(
-            1,
-            static_cast<int32>(
-                NumberOrDefault(
-                    Root,
-                    TEXT("version"),
-                    4.0)));
     OutSettings.bSfwPresentation =
         BoolOrDefault(
             Root,
@@ -570,7 +585,8 @@ bool FOGPlayerProfileSettingsService::Save(
     // If Android terminates between these operations, Load still has it.
     const FString PreviousPath = ProfilePath + TEXT(".previous");
     TSharedPtr<FJsonObject> Current;
-    if (ReadSavedProfile(ProfilePath, Current) &&
+    int32 CurrentVersion = 0;
+    if (ReadSavedProfile(ProfilePath, Current, CurrentVersion) &&
         Files.Copy(*PreviousPath, *ProfilePath, true, true) != COPY_OK)
     {
         Files.Delete(*PendingPath, false, true, true);

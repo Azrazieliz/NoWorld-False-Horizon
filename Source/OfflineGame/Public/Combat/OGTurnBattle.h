@@ -374,6 +374,7 @@ private:
     FOGCombatConditionEvaluator NativeFallbackConditions;
     TOptional<FOGQueuedTriggeredAction> NativeReactionProof;
     TArray<FOGNativeReactionRecord> LastNativeReactions;
+    static FString NativePassiveKey(const FOGEntityId& Owner,const FOGContentId& Id);
     bool InitializeNativePassives(const TArray<FOGNativePassiveBinding>& Passives,
         TArray<FOGCombatTriggerBinding>& Bindings,FString& Error);
     bool EvaluateNativePassiveCondition(const FOGCombatTriggerBinding& Binding,

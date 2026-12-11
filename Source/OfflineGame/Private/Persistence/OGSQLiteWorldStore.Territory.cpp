@@ -442,37 +442,23 @@ bool FOGSQLiteWorldStore::UpsertDomainCore(
             Aspect.AspectId);
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    // The entity revision, exact Core state, Aspects and Concept projections
+    // are one mutation, including when a parent writer handles a rejection.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail =
-        [this, bOwnTransaction, &OutError](
-            const FString& Error)
+    auto Fail = [this, &OutError](const FString& Error)
+    {
+        OutError = Error;
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
         {
-            OutError = Error;
-
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-
-                if (!RollbackError.IsEmpty())
-                {
-                    OutError += FString::Printf(
-                        TEXT(" | Rollback error: %s"),
-                        *RollbackError);
-                }
-            }
-
-            return false;
-        };
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        }
+        return false;
+    };
 
     FString EntityError;
     if (!UpsertEntity(
@@ -725,13 +711,9 @@ bool FOGSQLiteWorldStore::UpsertDomainCore(
         }
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
+    if (!CommitTransaction(OutError))
     {
-        FString RollbackError;
-        RollbackTransaction(
-            RollbackError);
-        return false;
+        return Fail(FString(OutError));
     }
 
     return true;

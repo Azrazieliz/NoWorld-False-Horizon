@@ -19,6 +19,7 @@ namespace
 // v9 uses the same payload but requires live-authored effect clock invariants.
 constexpr int32 CheckpointVersion=9;
 constexpr int32 ExactEffectClockVersion=9;
+constexpr int32 ExactPassiveBindingVersion=9;
 enum ECallbackRequirement : uint32 { IdentityCallback=1,ConditionCallback=2,RankCallback=4 };
 constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 }
@@ -281,13 +282,43 @@ public:
             }
         }
         if (S.ExecutionMode==EOGCombatExecutionMode::Turn && Formed.Num()!=S.Units.Num()) return Bad();
+        const bool bExactPassiveBindings=Version>=ExactPassiveBindingVersion;
+        TMap<FString,const FOGCombatTriggerBinding*> QueueBindings;
+        if (bExactPassiveBindings) for (const auto& Binding:B.TriggerRuntime.Bindings)
+        {
+            const auto Key=FOGTurnBattle::NativePassiveKey(Binding.OwnerUnitId,Binding.Trigger.TriggerId);
+            // Old generic bindings are separate; an ambiguous native owner/
+            // trigger key, however, cannot produce its one authored binding.
+            if (auto* Existing=QueueBindings.Find(Key)) *Existing=nullptr;
+            else QueueBindings.Add(Key,&Binding);
+        }
+        TSet<FString> PassiveActionOwners;
         for (const auto& Pair:B.NativePassiveRules)
         {
             const auto& P=Pair.Value;
             const auto* Owner=B.FindUnit(P.OwnerUnitId);
+            const auto* Binding=QueueBindings.FindRef(Pair.Key);
             if (!Owner || !Owner->SkillSet.PassiveSkills.Contains(P.PassiveSkillId)) return Bad();
+            if (bExactPassiveBindings &&
+                (Pair.Key!=FOGTurnBattle::NativePassiveKey(P.OwnerUnitId,P.Rule.Trigger.TriggerId) || !Binding ||
+                 Binding->bAllowReactionOrigin!=P.Rule.bAllowReactionOrigin ||
+                 !FOGTriggerDefinition::StaticStruct()->CompareScriptStruct(&Binding->Trigger,&P.Rule.Trigger,0)))
+            {
+                Error=TEXT("Encounter checkpoint passive rule differs from its owned trigger binding.");
+                return false;
+            }
             for (const auto& Action:P.Rule.Trigger.ActionIds)
+            {
                 if (!B.HasAdmittedReactionExecutor(*Owner,P.Rule,Action)) return Bad();
+                if (bExactPassiveBindings)
+                    PassiveActionOwners.Add(FOGTurnBattle::NativePassiveKey(P.OwnerUnitId,Action));
+            }
+        }
+        if (bExactPassiveBindings)
+        {
+            if (PassiveActionOwners.Num()!=B.NativePassiveActionOwners.Num()) return Bad();
+            for (const auto& Key:PassiveActionOwners)
+                if (!B.NativePassiveActionOwners.Contains(Key)) return Bad();
         }
         for (const auto& Pair:B.NativeAbilities)
         {

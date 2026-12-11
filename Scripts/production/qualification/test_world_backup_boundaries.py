@@ -47,7 +47,10 @@ class WorldBackupBoundaryTests(unittest.TestCase):
         self.assertLess(helper.index("PRAGMA main.journal_mode;"), helper.index("sqlite3_wal_checkpoint_v2"))
         self.assertIn("return CheckpointResult == SQLITE_OK", helper)
         promotion = bootstrap.rsplit("if (!CheckpointSourceWithoutMigration(", 1)[1]
-        self.assertLess(promotion.index("return false;"), promotion.index("DeleteSqliteSidecars(AbsoluteDatabasePath)"))
+        self.assertLess(
+            promotion.index("return false;"),
+            promotion.index("CopyDatabaseWithoutMigrating(WorkingPath, AbsoluteDatabasePath, true, OutError)"),
+        )
 
         # Separate fresh migration handle, with no writes to the source before
         # checkpoint. An older reader leaves committed state in the WAL.

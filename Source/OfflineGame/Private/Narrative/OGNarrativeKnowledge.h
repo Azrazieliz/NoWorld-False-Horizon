@@ -5,6 +5,7 @@
 namespace OGNarrative
 {
 bool IsNarrativeDiscoveryId(const FOGContentId& Id);
+FString DiscoveryFingerprint(const FOGNarrativeDiscovery& Discovery, const FOGEntityId& Source);
 bool ReadDiscoveryFact(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentId& Id,
     bool& bFound, FOGKnowledgeFactRecord& Out, FString& Error);
 bool ValidateDiscoveries(const TArray<FOGNarrativeDiscovery>& Discoveries,

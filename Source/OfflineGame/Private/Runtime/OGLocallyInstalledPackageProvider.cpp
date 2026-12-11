@@ -863,6 +863,9 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     if (!Store.TryReadContentPackageRecord(Expected.PackageId,Found,Previous,Error)) return false;
     if (Found && Previous.bActivated)
     { Error=TEXT("Deactivate the current package revision before restoring a retained revision."); return false; }
+    if (Found && !Previous.InstallUri.IsEmpty() && !FPaths::IsRelative(Previous.InstallUri) &&
+        IsMountedNativePakPath(Normalize(Previous.InstallUri)))
+    { Error=TEXT("Unmount the current native revision before changing its installation."); return false; }
     if (const auto* Existing=VerifiedPaths.Find(Expected.PackageId))
         if (auto* Backend=PakBackend())
         {
@@ -948,6 +951,9 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (!Store.TryReadContentPackageRecord(Expected.PackageId, Found, Previous, Error)) return false;
     if ((Found && Previous.bActivated) || Residency.Contains(Expected.PackageId) || Store.IsWriteTransactionActive())
     { Error = TEXT("Deactivate, retire optional consumers and complete the current transaction before replacing their installation."); return false; }
+    if (Found && !Previous.InstallUri.IsEmpty() && !FPaths::IsRelative(Previous.InstallUri) &&
+        IsMountedNativePakPath(Normalize(Previous.InstallUri)))
+    { Error=TEXT("Unmount the current native revision before changing its installation."); return false; }
     if (const TSet<FString>* Existing = VerifiedPaths.Find(Expected.PackageId))
     {
         FPakPlatformFile* Backend = PakBackend();

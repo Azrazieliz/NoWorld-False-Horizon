@@ -445,14 +445,14 @@ bool FOGSQLiteWorldStore::UpsertFactorInstance(
         "ON CONFLICT(factor_instance_id) DO UPDATE SET "
         "owner_entity_id = excluded.owner_entity_id, "
         "factor_content_id = excluded.factor_content_id, "
-        "source_entity_id = excluded.source_entity_id, "
         "acquired_world_tick = factor_instances.acquired_world_tick, "
         "purity_bps = excluded.purity_bps, "
         "maturity_bps = excluded.maturity_bps, "
         "completeness_bps = excluded.completeness_bps, "
         "expression_weight_bps = excluded.expression_weight_bps, "
         "state_json = excluded.state_json "
-        "WHERE factor_instances.acquired_world_tick = excluded.acquired_world_tick;";
+        "WHERE factor_instances.acquired_world_tick = excluded.acquired_world_tick "
+        "AND factor_instances.source_entity_id IS excluded.source_entity_id;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -513,7 +513,7 @@ bool FOGSQLiteWorldStore::UpsertFactorInstance(
         bBound && sqlite3_step(Statement) == SQLITE_DONE;
     const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     const FString SqlError = bSucceeded ? FString() :
-        (bStepped ? TEXT("Factor acquisition chronology is immutable.") :
+        (bStepped ? TEXT("Factor acquisition tick and original source are immutable.") :
             LastError(TEXT("Upsert Factor instance")));
     sqlite3_finalize(Statement);
 
@@ -1662,7 +1662,10 @@ bool FOGSQLiteWorldStore::UpsertSkillProvenance(
         ") VALUES(?, ?, ?, ?, ?) "
         "ON CONFLICT(owner_entity_id, skill_content_id, source_kind, "
         "source_content_or_entity_id) DO UPDATE SET "
-        "source_world_tick = MIN(skill_provenance.source_world_tick, excluded.source_world_tick);";
+        "source_world_tick = skill_provenance.source_world_tick "
+        "WHERE typeof(skill_provenance.source_world_tick) = 'integer' "
+        "AND skill_provenance.source_world_tick >= 0 "
+        "AND excluded.source_world_tick >= skill_provenance.source_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1676,7 +1679,7 @@ bool FOGSQLiteWorldStore::UpsertSkillProvenance(
         return false;
     }
 
-    const bool bSucceeded =
+    const bool bStepped =
         BindProgressionText(
             Statement,
             1,
@@ -1700,10 +1703,12 @@ bool FOGSQLiteWorldStore::UpsertSkillProvenance(
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
+    const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     if (!bSucceeded)
     {
-        OutError =
-            LastError(TEXT("Upsert skill provenance"));
+        OutError = bStepped
+            ? TEXT("An existing skill source cannot be backdated.")
+            : LastError(TEXT("Upsert skill provenance"));
     }
 
     sqlite3_finalize(Statement);

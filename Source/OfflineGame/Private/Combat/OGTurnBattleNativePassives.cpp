@@ -2,10 +2,11 @@
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Misc/SecureHash.h"
 
+FString FOGTurnBattle::NativePassiveKey(const FOGEntityId& Owner,const FOGContentId& Id)
+{ return Owner.ToString()+TEXT("|")+Id.ToString(); }
+
 namespace
 {
-FString PassiveKey(const FOGEntityId& Owner,const FOGContentId& Id)
-{ return Owner.ToString()+TEXT("|")+Id.ToString(); }
 bool OrdinaryOwns(const FOGCombatUnitState& Unit,const FOGContentId& Skill)
 { return !Unit.SkillSet.HasDuplicateSkills() && (Unit.SkillSet.ActiveSkills.Contains(Skill) || Unit.SkillSet.IsUltimate(Skill)); }
 }
@@ -13,7 +14,7 @@ bool FOGTurnBattle::InitializeNativePassives(const TArray<FOGNativePassiveBindin
     TArray<FOGCombatTriggerBinding>& Bindings,FString& Error)
 {
     TSet<FString> Keys;
-    for (const auto& B:Bindings) Keys.Add(PassiveKey(B.OwnerUnitId,B.Trigger.TriggerId));
+    for (const auto& B:Bindings) Keys.Add(NativePassiveKey(B.OwnerUnitId,B.Trigger.TriggerId));
     for (const auto& B:Passives)
     {
         const auto* Owner=FindUnit(B.OwnerUnitId);
@@ -29,25 +30,25 @@ bool FOGTurnBattle::InitializeNativePassives(const TArray<FOGNativePassiveBindin
                 if (Rule.SpecializedActionIds.Contains(Action)?(!M || !M->AdmitsReaction(Action)):M!=nullptr)
                 { Error=TEXT("Passive action conflicts with the installed specialized/shared reaction admission."); return false; }
             }
-            const FString Key=PassiveKey(B.OwnerUnitId,Rule.Trigger.TriggerId);
+            const FString Key=NativePassiveKey(B.OwnerUnitId,Rule.Trigger.TriggerId);
             if (Keys.Contains(Key)) { Error=TEXT("Duplicate owner/trigger registration."); return false; }
             Keys.Add(Key);
             FNativePassiveRule Native; Native.OwnerUnitId=B.OwnerUnitId; Native.PassiveSkillId=B.Specification.PassiveSkillId; Native.Rule=Rule;
             NativePassiveRules.Add(Key,Native);
             FOGCombatTriggerBinding Trigger; Trigger.OwnerUnitId=B.OwnerUnitId; Trigger.Trigger=Rule.Trigger;
             Trigger.bAllowReactionOrigin=Rule.bAllowReactionOrigin; Bindings.Add(Trigger);
-            for (const auto& Action:Rule.Trigger.ActionIds) NativePassiveActionOwners.Add(PassiveKey(B.OwnerUnitId,Action));
+            for (const auto& Action:Rule.Trigger.ActionIds) NativePassiveActionOwners.Add(NativePassiveKey(B.OwnerUnitId,Action));
         }
     }
     return true;
 }
 bool FOGTurnBattle::CanAdmitNativeAbility(const FOGCombatUnitState& Unit,const FOGContentId& Skill) const
-{ return OrdinaryOwns(Unit,Skill) || NativePassiveActionOwners.Contains(PassiveKey(Unit.UnitEntityId,Skill)); }
+{ return OrdinaryOwns(Unit,Skill) || NativePassiveActionOwners.Contains(NativePassiveKey(Unit.UnitEntityId,Skill)); }
 bool FOGTurnBattle::HasNativeReactionProof(const FOGCombatUnitState& Unit,const FOGContentId& Skill) const
 {
     if (!NativeReactionProof.IsSet()) return false;
     const auto& Q=NativeReactionProof.GetValue();
-    const auto* Rule=NativePassiveRules.Find(PassiveKey(Unit.UnitEntityId,Q.TriggerId));
+    const auto* Rule=NativePassiveRules.Find(NativePassiveKey(Unit.UnitEntityId,Q.TriggerId));
     return Q.OwnerUnitId==Unit.UnitEntityId && Q.ActionId==Skill && Rule &&
         Rule->Rule.Trigger.ActionIds.Contains(Skill) && OutstandingTriggeredActionSequences.Contains(Q.QueueSequence);
 }
@@ -63,7 +64,7 @@ bool FOGTurnBattle::DoesLeaderReactionReachReserves(const FOGCombatUnitState& Un
     const FOGResolvedCombatAction& Action) const
 {
     if (!IsTurnTeamLeader(Unit) || !HasNativeReactionProof(Unit, Action.SkillId)) return false;
-    const auto* Rule = NativePassiveRules.Find(PassiveKey(Unit.UnitEntityId, NativeReactionProof.GetValue().TriggerId));
+    const auto* Rule = NativePassiveRules.Find(NativePassiveKey(Unit.UnitEntityId, NativeReactionProof.GetValue().TriggerId));
     return Rule && Rule->Rule.bRequiresTeamLeader && Rule->Rule.bLeaderIncludesReserves;
 }
 
@@ -71,7 +72,7 @@ bool FOGTurnBattle::AllowsNativeReactionSource(const FOGCombatUnitState& Unit,co
 {
     if (Action.InterruptPriority<=0 || !HasNativeReactionProof(Unit,Action.SkillId)) return false;
     const auto& Q=NativeReactionProof.GetValue();
-    const auto* Rule=NativePassiveRules.Find(PassiveKey(Unit.UnitEntityId,Q.TriggerId));
+    const auto* Rule=NativePassiveRules.Find(NativePassiveKey(Unit.UnitEntityId,Q.TriggerId));
     const bool bLeader = Rule->Rule.bRequiresTeamLeader && IsTurnTeamLeader(Unit);
     if (Rule->Rule.bRequiresTeamLeader && !bLeader) return false;
     // A defeat passive is an explicit reaction to this body's own
@@ -88,7 +89,7 @@ bool FOGTurnBattle::AllowsNativeReactionSource(const FOGCombatUnitState& Unit,co
 bool FOGTurnBattle::EvaluateNativePassiveCondition(const FOGCombatTriggerBinding& B,
     const FOGConditionDefinition& C,const FOGCombatTriggerContext& E) const
 {
-    if (!NativePassiveRules.Contains(PassiveKey(B.OwnerUnitId,B.Trigger.TriggerId)))
+    if (!NativePassiveRules.Contains(NativePassiveKey(B.OwnerUnitId,B.Trigger.TriggerId)))
         return NativeFallbackConditions && NativeFallbackConditions(B,C,E);
     const auto* Owner=FindUnit(B.OwnerUnitId); if (!Owner) return false;
     const auto* Source=FindUnit(E.SourceUnitId); const auto* Target=FindUnit(E.TargetUnitId);
@@ -205,20 +206,20 @@ bool FOGTurnBattle::ResolveNativeReactions(FString& Error,TMap<FString,int32>* R
         for (int32 I=0;I<PendingTriggeredActions.Num();++I)
         {
             const auto& Q=PendingTriggeredActions[I];
-            const auto* Rule=NativePassiveRules.Find(PassiveKey(Q.OwnerUnitId,Q.TriggerId));
+            const auto* Rule=NativePassiveRules.Find(NativePassiveKey(Q.OwnerUnitId,Q.TriggerId));
             if (Rule && (Index==INDEX_NONE || Rule->Rule.Priority>BestPriority ||
                 (Rule->Rule.Priority==BestPriority && Q.QueueSequence<PendingTriggeredActions[Index].QueueSequence)))
             { Index=I; BestPriority=Rule->Rule.Priority; }
         }
         if (Index==INDEX_NONE) break; // Existing external trigger consumers retain their own pending queue.
         const auto Q=PendingTriggeredActions[Index]; PendingTriggeredActions.RemoveAt(Index);
-        const auto Registered=NativePassiveRules.FindChecked(PassiveKey(Q.OwnerUnitId,Q.TriggerId));
+        const auto Registered=NativePassiveRules.FindChecked(NativePassiveKey(Q.OwnerUnitId,Q.TriggerId));
         FOGNativeReactionRecord Record; Record.QueueSequence=Q.QueueSequence; Record.SourceSequence=Q.SourceSequence;
         Record.PassiveSkillId=Registered.PassiveSkillId; Record.TriggerId=Q.TriggerId;
         Record.EventType=Q.EventType; Record.EventSourceUnitId=Q.EventSourceUnitId;
         Record.EventTargetUnitId=Q.EventTargetUnitId; Record.EventSkillId=Q.EventSkillId;
         Record.Action.SourceUnitId=Q.OwnerUnitId; Record.Action.SkillId=Q.ActionId;
-        const FString Trigger=PassiveKey(Q.OwnerUnitId,Q.TriggerId);
+        const FString Trigger=NativePassiveKey(Q.OwnerUnitId,Q.TriggerId);
         const FString Group=Trigger+FString::Printf(TEXT("|%lld"),static_cast<long long>(Q.SourceSequence));
         FString Unavailable;
         const auto* Owner=FindUnit(Q.OwnerUnitId);
