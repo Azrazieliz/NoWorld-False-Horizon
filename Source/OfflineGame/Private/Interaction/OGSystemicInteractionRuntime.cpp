@@ -908,9 +908,31 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         if (!Store.TryReadCharacterManifestation(Participant.Binding.Character.EntityId, Found, Current, Error)) return Abort();
         if (bEntering || Consequences)
         {
+            const FOGEntityId Entity=Participant.Binding.Character.EntityId;
+            bool EntityFound=false; FName Kind; FString State; int64 Revision=0;
+            if (!Store.TryReadEntity(Entity,EntityFound,Kind,State,Revision,Error)) return Abort();
+            if (!EntityFound || Kind!=Participant.Character.EntityKind)
+            {
+                Error=TEXT("An admitted interaction participant no longer has the same canonical entity.");
+                return Abort();
+            }
+            // Staging is presentation only. A real location change during
+            // playback cannot witness a local action at the old location.
+            if (Participant.Character.bHasPresence)
+            {
+                bool bPresent=false; FOGWorldPresenceRecord Presence;
+                if (!Store.TryReadWorldPresence(Entity,bPresent,Presence,Error)) return Abort();
+                if (!bPresent || Presence.LocationId!=Participant.Character.Presence.LocationId ||
+                    Presence.UpdatedWorldTick>Tick)
+                {
+                    Error=TEXT("An admitted interaction participant's canonical presence changed locations or is not effective yet.");
+                    return Abort();
+                }
+            }
             const auto& Admitted = Participant.Character.Manifestation;
             if (Found != Participant.Character.bHasManifestation ||
-                (Found && (!Current.IsLiveLifecycle() || Current.ManifestationId != Admitted.ManifestationId ||
+                (Found && (!Current.IsLiveLifecycle() || Current.AcquisitionWorldTick<0 || Current.AcquisitionWorldTick>Tick ||
+                    Current.ManifestationId != Admitted.ManifestationId ||
                     Current.OwningRulerId != Admitted.OwningRulerId || Current.IdentityId != Admitted.IdentityId ||
                     Current.ActiveVersionId != Admitted.ActiveVersionId)))
             {

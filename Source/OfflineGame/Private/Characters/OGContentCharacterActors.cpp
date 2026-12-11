@@ -39,6 +39,29 @@ bool AOGContentPlayableCharacter::BindOwnedWorldCharacter_Implementation(
         UE_LOG(LogTemp, Warning, TEXT("Character appearance binding failed: %s"), *Error);
         return false;
     }
+    if (auto* Participant = FindComponentByClass<UOGInteractionParticipantComponent>())
+    {
+        auto* Motion = Appearance->GetMotionController();
+        const FString Rig = Motion ? Motion->RigProfile.ToString().ToLower() : FString();
+        const FOGContentId Family = FOGContentId(Rig).IsValid() ? FOGContentId(Rig) : FOGContentId(TEXT("rig:") + Rig);
+        if (!Participant->BindActualNativeParticipant(Manifestation, Family, Error))
+        {
+            UE_LOG(LogTemp, Warning, TEXT("Native participant binding unavailable: %s"), *Error);
+            ClearOwnedWorldBinding();
+            return false;
+        }
+    }
+    if (SystemBindings && !SystemBindings->BindCanonicalEntity(Manifestation,Error))
+    {
+        UE_LOG(LogTemp,Warning,TEXT("Shared character bindings unavailable: %s"),*Error);
+        // No composition is a successful binding result for legacy bodies. A
+        // failed explicit or Version-authored composition must not admit gameplay.
+        ClearOwnedWorldBinding();
+        return false;
+    }
+
+    // Only the complete native body publishes a playable binding and subscribes
+    // to canonical combat. Any prior listener must be detached first.
     if (BoundCore.IsValid()) BoundCore->OnNativeCombatActionResolved.RemoveAll(this);
     UOGGameCoreSubsystem* Core = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     BoundCore = Core;
@@ -50,26 +73,19 @@ bool AOGContentPlayableCharacter::BindOwnedWorldCharacter_Implementation(
     LastPresentedActionId = FOGEntityId();
     LastMotionController.Reset();
     if (Core) Core->OnNativeCombatActionResolved.AddUObject(this, &ThisClass::HandleResolvedCombatAction);
-    if (auto* Participant = FindComponentByClass<UOGInteractionParticipantComponent>())
-    {
-        auto* Motion = Appearance->GetMotionController();
-        const FString Rig = Motion ? Motion->RigProfile.ToString().ToLower() : FString();
-        const FOGContentId Family = FOGContentId(Rig).IsValid() ? FOGContentId(Rig) : FOGContentId(TEXT("rig:") + Rig);
-        if (!Participant->BindActualNativeParticipant(Manifestation, Family, Error))
-        { UE_LOG(LogTemp, Warning, TEXT("Native participant binding unavailable: %s"), *Error); return false; }
-    }
-    if (SystemBindings && !SystemBindings->BindCanonicalEntity(Manifestation,Error))
-    {
-        UE_LOG(LogTemp,Warning,TEXT("Shared character bindings unavailable: %s"),*Error);
-        // No composition is a successful binding result for legacy bodies. A
-        // failed explicit or Version-authored composition must not admit gameplay.
-        SystemBindings->ReleaseBinding();
-        if (auto* Capabilities=GetTraversalCapabilities()) Capabilities->RequireCanonicalConstitution();
-        if (BoundCore.IsValid()) BoundCore->OnNativeCombatActionResolved.RemoveAll(this);
-        BoundCore.Reset(); BoundManifestation={}; BoundRuler={}; BoundIdentity={}; BoundVersion={};
-        return false;
-    }
     return true;
+}
+
+void AOGContentPlayableCharacter::ClearOwnedWorldBinding()
+{
+    if (BoundCore.IsValid()) BoundCore->OnNativeCombatActionResolved.RemoveAll(this);
+    BoundCore.Reset(); BoundManifestation = {}; BoundRuler = {}; BoundIdentity = {}; BoundVersion = {};
+    if (CombatBody) CombatBody->UnbindVisual();
+    if (auto* Participant = FindComponentByClass<UOGInteractionParticipantComponent>()) Participant->Unbind();
+    if (SystemBindings) SystemBindings->ReleaseBinding();
+    if (auto* Capabilities = GetTraversalCapabilities()) Capabilities->RequireCanonicalConstitution();
+    if (Appearance) Appearance->ReleaseOwnedManifestation();
+    LastMotionController.Reset(); LastPresentedActionId = {}; FailedTraversalAction = NAME_None;
 }
 
 bool AOGContentPlayableCharacter::IsBoundToOwnedCombatUnit(const FOGEntityId& Ruler,
@@ -188,8 +204,7 @@ void AOGContentPlayableCharacter::Tick(float DeltaSeconds)
 
 void AOGContentPlayableCharacter::EndPlay(const EEndPlayReason::Type Reason)
 {
-    if (BoundCore.IsValid()) BoundCore->OnNativeCombatActionResolved.RemoveAll(this);
-    BoundCore.Reset();
+    ClearOwnedWorldBinding();
     Super::EndPlay(Reason);
 }
 

@@ -924,4 +924,37 @@ bool FOGInteractionCanonicalTransactionTest::RunTest(const FString&)
     TestTrue(TEXT("Restore ordinary gameplay"), Runtime.Exit(TEXT("test_finished"), 8, F.Error));
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGInteractionParticipantContinuityTest,
+    "OfflineGame.Foundation.Interaction.CanonicalParticipantAndLocationContinuity",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGInteractionParticipantContinuityTest::RunTest(const FString&)
+{
+    FInteractionFixture F;
+    if (!F.Open(2)) return false;
+    FOGSystemicInteractionRuntime Runtime(F.Store,F.Ruler);
+    auto Graph=F.GraphWithConsequences();
+    if (!Runtime.Enter(F.Entry,Graph,5,F.Error)) return false;
+    const auto Npc=F.Entry.Participants.Last().Character.EntityId;
+    if (!F.Store.UpsertEntity(Npc,TEXT("world_anchor"),6,TEXT("{}"),F.Error)) return false;
+    TestFalse(TEXT("Replacing the NPC's canonical kind cannot complete its active action"),
+        Runtime.Advance(1,6,F.Error));
+    if (!F.Store.UpsertEntity(Npc,TEXT("npc"),7,TEXT("{}"),F.Error)) return false;
+    FOGLocationRecord Other;
+    Other.LocationId=FOGEntityId::NewId(); Other.Kind=TEXT("test_context");
+    FOGWorldPresenceRecord Moved;
+    Moved.EntityId=Npc; Moved.LocationId=Other.LocationId; Moved.MovementContext=TEXT("ground");
+    Moved.UpdatedWorldTick=7;
+    if (!F.Store.UpsertLocation(Other,7,F.Error) || !F.Store.UpsertWorldPresence(Moved,F.Error)) return false;
+    TestFalse(TEXT("Moving the NPC to another location cannot complete the old location's action"),
+        Runtime.Advance(0,7,F.Error));
+    TArray<FOGWorldEvent> Events;
+    TestTrue(TEXT("No incompatible action outcome was committed"),F.Events(Events) && Events.Num()==1);
+    Moved.LocationId=F.Location; Moved.UpdatedWorldTick=8;
+    if (!F.Store.UpsertWorldPresence(Moved,F.Error)) return false;
+    TestTrue(TEXT("Genuine same-location participant can complete"),
+        Runtime.Advance(0,8,F.Error) && F.Events(Events) && Events.Num()==2);
+    return Runtime.Exit(TEXT("test_finished"),9,F.Error);
+}
+
 #endif

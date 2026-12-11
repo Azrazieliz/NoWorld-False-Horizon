@@ -115,8 +115,11 @@ class CharacterPackageTests(unittest.TestCase):
         receipt = {"schema": "noworld.asterion.intake-receipt/1",
                    "state": "candidate-needs-independent-review", "published": False, "runtime_verified": False,
                    "runtime_identity": {"native_library_sha256": "1"*64, "trust_file_sha256": "2"*64},
-                   "sources": [dict(pin, sha256="3"*64, closure={"complete": True,
-                               "report": dict(pin, authority="authorized-for-observation")})],
+                   "sources": [dict(pin, sha256="3"*64,
+                                   capabilities=dict(pin,protocol="asterion.native/1",authority="Authorized",
+                                                     edit=False,compute=False),
+                                   closure={"complete": True, "closure":{"complete":True},
+                                            "report": dict(pin, authority="authorized-for-observation")})],
                    "request": dict(pin,method="derivativeInvoke",operation="fixture",seed=4,inputs={"color":"blue"}),
                    "native_result": dict(pin,published=False,artifacts=[],inputBinding=dict(pin,seed=4,
                        roles=["color"],contract="fixture:contract",inputsDigest="4"*64)),
@@ -144,6 +147,17 @@ class CharacterPackageTests(unittest.TestCase):
         write_receipt()
         plan = self.validate()
         self.assertEqual(next(row for row in plan["manifest"]["provenance"] if row["source_id"] == "color"), proof)
+        observation=receipt["sources"][0]
+        observation["closure"]["closure"]["complete"]=False
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError,"native source observation"):
+            self.validate()
+        observation["closure"]["closure"]["complete"]=True
+        observation["capabilities"]["compute"]=True
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError,"native source observation"):
+            self.validate()
+        observation["capabilities"]["compute"]=False
         receipt["artifacts"][0]["sha256"] = "0"*64
         write_receipt()
         with self.assertRaisesRegex(self.mod.ValidationError, "direct export"):

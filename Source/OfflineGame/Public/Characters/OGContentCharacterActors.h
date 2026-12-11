@@ -70,6 +70,7 @@ private:
     FOGContentId BoundVersion;
     FName FailedTraversalAction = NAME_None;
     FOGEntityId LastPresentedActionId;
+    void ClearOwnedWorldBinding();
     void HandleResolvedCombatAction(const FOGResolvedCombatAction& Action);
 };
 

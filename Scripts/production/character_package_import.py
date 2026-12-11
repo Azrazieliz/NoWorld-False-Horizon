@@ -202,7 +202,13 @@ def _validate_asterion_export(binding, provenance, source, verified):
         pins = {}
         for row in receipt["sources"]:
             pin = (row["namespace"], row["revision"])
-            _require(pin not in pins and row["closure"]["complete"] is True and
+            capabilities = row["capabilities"]
+            _require(all(isinstance(value, str) and value.strip() for value in pin) and
+                     pin not in pins and capabilities["protocol"] == "asterion.native/1" and
+                     capabilities["authority"] == "Authorized" and
+                     (capabilities["namespace"], capabilities["revision"]) == pin and
+                     capabilities["edit"] is False and capabilities["compute"] is False and
+                     row["closure"]["complete"] is True and row["closure"]["closure"]["complete"] is True and
                      row["closure"]["report"]["authority"] == "authorized-for-observation" and
                      (row["closure"]["report"]["namespace"], row["closure"]["report"]["revision"]) == pin and
                      re.fullmatch("[0-9a-f]{64}", row["sha256"]), "Invalid or duplicate native source observation")

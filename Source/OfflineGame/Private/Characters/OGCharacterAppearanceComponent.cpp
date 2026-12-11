@@ -620,6 +620,11 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
     if (!SemanticWeights.IsEmpty()) ApplyExpressionWeights();
 }
 
+void UOGCharacterAppearanceComponent::ReleaseOwnedManifestation()
+{
+    if (bOwnedBound) ReleaseAppearance(false);
+}
+
 void UOGCharacterAppearanceComponent::HandleCanonicalRuntimeReleasing()
 {
     // Never retain a stale owned projection after clear/import/recovery. No Store pointers are cached.

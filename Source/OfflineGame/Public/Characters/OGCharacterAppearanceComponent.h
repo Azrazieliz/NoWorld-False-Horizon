@@ -47,6 +47,9 @@ public:
     bool BindOwnedManifestation(const FOGEntityId& Ruler, const FOGContentId& Identity,
         const FOGContentId& Version, const FOGEntityId& Manifestation, bool bSfw, FString& Error);
 
+    /** Withdraw a staged or expired owned body without changing the saved copy. */
+    void ReleaseOwnedManifestation();
+
     /** Local real-asset preview only. Cannot replace an owned binding or manufacture ownership. */
     UFUNCTION(BlueprintCallable, Category="Appearance|Preview")
     bool InitializePreviewDefinition(UOGCharacterAppearanceDefinition* Definition,
