@@ -283,15 +283,11 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
                 GetWorld(),BoundBattleId,Proposal.TargetUnitIds[0]);
             if (!Proposal.TargetUnitIds.IsEmpty() && !Target)
             { LastFailure=TEXT("Authored World target has no connected native body."); continue; }
-            float Range=0;
-            for (const auto& Step:Timing->Steps) if (Step.RangeCentimeters>0 && (Range==0 || Step.RangeCentimeters<Range)) Range=Step.RangeCentimeters;
-            if (Target && Target!=GetOwner() && Range>0)
+            if (Target && Target!=GetOwner())
             {
-                FHitResult Occlusion; FCollisionQueryParams Query(SCENE_QUERY_STAT(NativeWorldAIAim),false,GetOwner());
-                const auto& First=Timing->Steps[0];
-                const bool Blocked=First.bRequireLineOfSight && GetWorld()->LineTraceSingleByChannel(Occlusion,
-                    GetOwner()->GetActorLocation(),Target->GetActorLocation(),First.VisibilityChannel,Query) && Occlusion.GetActor()!=Target;
-                if (Blocked || FVector::DistSquared(GetOwner()->GetActorLocation(),Target->GetActorLocation())>FMath::Square(Range))
+                bool bNeedsApproach=false; float AcceptanceRange=0.f;
+                if (!Execution->ReadAuthoredTargetApproach(*Timing,*Target,bNeedsApproach,AcceptanceRange,LastFailure)) continue;
+                if (bNeedsApproach)
                 {
                     if (auto* Pawn=Cast<APawn>(GetOwner()))
                     {
@@ -301,7 +297,7 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
                         {
                             if (ApproachController.Get()!=AI) StopAbilityApproach();
                             ApproachController=AI;
-                            AI->MoveToActor(Target,Blocked?0.f:Range,false,true,true,nullptr,true);
+                            AI->MoveToActor(Target,AcceptanceRange,false,true,true,nullptr,true);
                         }
                     }
                     Status=TEXT("Approaching the authored ability range."); return false;

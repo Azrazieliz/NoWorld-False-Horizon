@@ -1601,6 +1601,42 @@ bool FOGSQLiteWorldStore::UpsertWar(
     {
         return Fail(TEXT("War cannot reuse an entity ID of another kind."));
     }
+    bool bWarFound = false;
+    FOGWarRecord Recorded;
+    if (!TryReadWar(War.WarId, bWarFound, Recorded, EntityError))
+    {
+        return Fail(EntityError);
+    }
+    if (bWarFound && Recorded.Status != EOGWarStatus::Active)
+    {
+        // A terminal War is canonical outcome evidence, not an editable snapshot.
+        // Roster order is not authority: the persisted roster is read in SQL order.
+        const bool bSameRoster = War.Participants.Num() == Recorded.Participants.Num() &&
+            !War.Participants.ContainsByPredicate([&Recorded](const FOGWarParticipant& Candidate)
+            {
+                return !Recorded.Participants.ContainsByPredicate([&Candidate](const FOGWarParticipant& Saved)
+                {
+                    return Saved.FactionId == Candidate.FactionId &&
+                        Saved.SideIndex == Candidate.SideIndex && Saved.bPrimary == Candidate.bPrimary;
+                });
+            });
+        const FString Resolution = War.ResolutionJson.IsEmpty() ? TEXT("{}") : War.ResolutionJson;
+        if (!bSameRoster || War.Status != Recorded.Status ||
+            War.StartWorldTick != Recorded.StartWorldTick || War.EndWorldTick != Recorded.EndWorldTick ||
+            War.ObjectiveType != Recorded.ObjectiveType ||
+            War.ObjectiveTargetEntityId != Recorded.ObjectiveTargetEntityId ||
+            Resolution != Recorded.ResolutionJson)
+        {
+            return Fail(TEXT("A terminal War cannot replace its objective, participants or outcome."));
+        }
+        // Exact replay leaves entity revision, outcome and participants unchanged.
+        if (!CommitTransaction(OutError))
+        {
+            return Fail(OutError);
+        }
+        return true;
+    }
+
     if (!UpsertEntity(
             War.WarId,
             TEXT("war"),

@@ -28,7 +28,8 @@ class LocationDiscoveryAuthorityTests(unittest.TestCase):
         self.assertIn("(*Value)->Type != EJson::Number", self.text)
         self.assertIn("Number != static_cast<int32>(Number)", self.text)
         self.assertIn("ParseDiscoveryLevel(Existing, PriorLevel, OutError)", writer)
-        self.assertIn("ParseDiscoveryLevel(Fact, OutLevel, OutError)", reader)
+        self.assertLess(reader.index("ParseDiscoveryLevel(Fact, Level, OutError)"),
+                        reader.index("OutLevel = Level;"))
 
 
 if __name__ == "__main__":

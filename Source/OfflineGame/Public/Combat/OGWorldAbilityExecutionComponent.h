@@ -10,6 +10,7 @@ class AController;
 class FOGTurnBattle;
 class UOGCanonicalCombatActorBindingComponent;
 class UOGWorldAbilityExecutionComponent;
+class UOGNativeTurnAgentComponent;
 class USphereComponent;
 class UStaticMeshComponent;
 class UProjectileMovementComponent;
@@ -139,6 +140,10 @@ private:
     friend struct FOGNativeCombatExecutionTestAccess;
     friend class UOGGameCoreSubsystem;
     friend class AOGNativeWorldProjectile;
+    friend class UOGNativeTurnAgentComponent;
+    bool ReadAuthoredTargetApproach(const FOGWorldAbilitySpecification& Spec,AActor& Focus,bool& bNeedsApproach,
+        float& AcceptanceRange,FString& Error) const;
+    bool ResolveProjectileLaunchOrigin(const FOGWorldAbilityStep& Step,FVector& Origin,FString& Error) const;
     bool CommitProjectileContact(const AOGNativeWorldProjectile* Projectile,const FOGEntityId& Cast,int32 Step,
         AActor* Contact,const FVector& ContactPoint,FString& Error);
     bool ResumePreparedRecoveredCast(const FOGEntityId& Cast,FString& Error);

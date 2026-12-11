@@ -38,6 +38,30 @@ bool ParseDiscoveryLevel(const FOGKnowledgeFactRecord& Fact,
     Out = static_cast<EOGLocationKnowledgeLevel>(static_cast<int32>(Number));
     return true;
 }
+bool MatchesDispatchLocationReport(IOGWorldStore& Store, const FOGEntityId& ReceiptId,
+    const FOGEntityId& KnowledgeOwner, const FOGEntityId& LocationId,
+    EOGLocationKnowledgeLevel Level, int64 WorldTick, FString& Error)
+{
+    bool bFound = false;
+    FOGWorldEvent Event;
+    if (!Store.TryReadWorldEvent(ReceiptId, bFound, Event, Error)) return false;
+    TSharedPtr<FJsonObject> Proof;
+    FString Site;
+    double ReportedLevel = 0;
+    if (!bFound || Event.EventId != ReceiptId || Event.EventType != TEXT("dispatch.authored_resolved") ||
+        Event.PrimaryEntity != KnowledgeOwner || Event.WorldTick != WorldTick ||
+        !Event.RelatedEntities.Contains(LocationId) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Proof) || !Proof ||
+        !Proof->TryGetStringField(TEXT("revealed_location_id"), Site) || Site != LocationId.ToString() ||
+        !Proof->HasTypedField<EJson::Number>(TEXT("reported_location_knowledge_level")) ||
+        !Proof->TryGetNumberField(TEXT("reported_location_knowledge_level"), ReportedLevel) ||
+        ReportedLevel != static_cast<int32>(Level))
+    {
+        Error = TEXT("Location discovery requires the matching canonical Dispatch report evidence.");
+        return false;
+    }
+    return true;
+}
 }
 
 FName FOGSharedWorldStateService::LocationKnowledgeFactKey()
@@ -63,27 +87,9 @@ bool FOGSharedWorldStateService::RecordLocationDiscovery(
         return false;
     }
 
-    if (DispatchReceiptId.IsValid())
-    {
-        bool bFound = false;
-        FOGWorldEvent Event;
-        if (!Store.TryReadWorldEvent(DispatchReceiptId, bFound, Event, OutError)) return false;
-        TSharedPtr<FJsonObject> Proof;
-        FString Site;
-        double ReportedLevel = 0;
-        if (!bFound || Event.EventId != DispatchReceiptId || Event.EventType != TEXT("dispatch.authored_resolved") ||
-            Event.PrimaryEntity != KnowledgeOwnerId || Event.WorldTick != WorldTick ||
-            !Event.RelatedEntities.Contains(LocationId) ||
-            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Proof) || !Proof ||
-            !Proof->TryGetStringField(TEXT("revealed_location_id"), Site) || Site != LocationId.ToString() ||
-            !Proof->HasTypedField<EJson::Number>(TEXT("reported_location_knowledge_level")) ||
-            !Proof->TryGetNumberField(TEXT("reported_location_knowledge_level"), ReportedLevel) ||
-            ReportedLevel != static_cast<int32>(Level))
-        {
-            OutError = TEXT("Location discovery requires the matching canonical Dispatch report evidence.");
-            return false;
-        }
-    }
+    if (DispatchReceiptId.IsValid() &&
+        !MatchesDispatchLocationReport(Store, DispatchReceiptId, KnowledgeOwnerId, LocationId, Level, WorldTick, OutError))
+        return false;
 
     bool bExisting = false;
     FOGKnowledgeFactRecord Existing;
@@ -194,7 +200,25 @@ bool FOGSharedWorldStateService::TryReadLocationKnowledge(
         bOutKnown = false;
         return true;
     }
-    return ParseDiscoveryLevel(Fact, OutLevel, OutError);
+    EOGLocationKnowledgeLevel Level;
+    if (!ParseDiscoveryLevel(Fact, Level, OutError))
+    { bOutKnown = false; return false; }
+    // Manual and historical source-less observations remain valid. Once a
+    // fact claims a Dispatch receipt, read the exact same proof as its writer.
+    if (Fact.SourceEventId.IsValid())
+    {
+        if (!Fact.bHasEvidenceWorldTick || Fact.EvidenceWorldTick != Fact.UpdatedWorldTick)
+        {
+            bOutKnown = false;
+            OutError = TEXT("Location report evidence does not match the retained observation tick.");
+            return false;
+        }
+        if (!MatchesDispatchLocationReport(Store, Fact.SourceEventId, KnowledgeOwnerId,
+                LocationId, Level, Fact.UpdatedWorldTick, OutError))
+        { bOutKnown = false; return false; }
+    }
+    OutLevel = Level;
+    return true;
 }
 
 bool FOGSharedWorldStateService::UpdatePhysicalPresence(

@@ -20,6 +20,7 @@
 #include "Misc/SecureHash.h"
 #include "PlatformCryptoTypes.h"
 #include "Serialization/Archive.h"
+#include "Serialization/MemoryReader.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -480,12 +481,11 @@ FString FOGLocallyInstalledPackageProvider::DefaultRoot()
 FOGLocallyInstalledPackageProvider::FOGLocallyInstalledPackageProvider(const FString& InRoot)
     : Root(InRoot.IsEmpty() ? DefaultRoot() : Normalize(InRoot)) {}
 
-bool FOGLocallyInstalledPackageProvider::HashFileSha256(const FString& Filename, FString& Hash, FString& Error)
+namespace
+{
+bool HashArchiveSha256(FArchive& Reader,FString& Hash,FString& Error)
 {
     Hash.Reset();
-    TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*Filename));
-    if (!Reader || Reader->TotalSize() < 0)
-    { Error = TEXT("Cannot read optional artifact bytes."); return false; }
     auto Context = IPlatformCrypto::Get().CreateContext();
     if (!Context) { Error = TEXT("Platform SHA256 verification is unavailable."); return false; }
     auto Hasher = Context->CreateSHA256Hasher();
@@ -493,35 +493,68 @@ bool FOGLocallyInstalledPackageProvider::HashFileSha256(const FString& Filename,
     { Error = TEXT("Cannot initialize optional artifact SHA256."); return false; }
     TArray<uint8> Buffer;
     Buffer.SetNumUninitialized(64 * 1024);
-    int64 Remaining = Reader->TotalSize();
+    int64 Remaining = Reader.TotalSize();
     while (Remaining > 0)
     {
         const int32 Count = static_cast<int32>(FMath::Min<int64>(Remaining, Buffer.Num()));
-        Reader->Serialize(Buffer.GetData(), Count);
-        if (Reader->IsError() || Hasher.Update(MakeArrayView<const uint8>(Buffer.GetData(), Count)) != EPlatformCryptoResult::Success)
+        Reader.Serialize(Buffer.GetData(), Count);
+        if (Reader.IsError() || Hasher.Update(MakeArrayView<const uint8>(Buffer.GetData(), Count)) != EPlatformCryptoResult::Success)
         { Error = TEXT("Cannot hash all optional artifact bytes."); return false; }
         Remaining -= Count;
     }
     uint8 Digest[32];
-    if (Reader->IsError() || Hasher.Finalize(MakeArrayView(Digest)) != EPlatformCryptoResult::Success)
+    if (Reader.IsError() || Hasher.Finalize(MakeArrayView(Digest)) != EPlatformCryptoResult::Success)
     { Error = TEXT("Cannot finalize optional artifact SHA256."); return false; }
     Hash = BytesToHex(Digest, UE_ARRAY_COUNT(Digest)).ToLower();
     return true;
+}
+
+
+bool LoadVerifiedCookedRegistry(const FString& Filename,const FString& ExpectedSha256,
+    const FAssetRegistryLoadOptions& Options,FAssetRegistryState& State,FString& Error)
+{
+    if (!IsSha256(ExpectedSha256))
+    { Error=TEXT("Cooked registry requires a trusted SHA256."); return false; }
+    // Read once. File-path hash/parse/hash sequences do not prove which
+    // mutable registry bytes actually determined dependency ownership.
+    TArray64<uint8> RegistryBytes;
+    {
+        TUniquePtr<FArchive> RegistryFile(IFileManager::Get().CreateFileReader(*Filename));
+        if (!RegistryFile || RegistryFile->TotalSize()<=0)
+        { Error=TEXT("Cannot read the supplied cooked registry."); return false; }
+        RegistryBytes.SetNumUninitialized(RegistryFile->TotalSize());
+        RegistryFile->Serialize(RegistryBytes.GetData(),RegistryBytes.Num());
+        if (RegistryFile->IsError())
+        { Error=TEXT("Cannot read all cooked registry bytes."); return false; }
+    }
+    FMemoryReaderView Snapshot(MakeArrayView(RegistryBytes),true);
+    FString Hash;
+    if (!HashArchiveSha256(Snapshot,Hash,Error) || !Hash.Equals(ExpectedSha256,ESearchCase::IgnoreCase))
+    { if (Error.IsEmpty()) Error=TEXT("Cooked registry bytes do not match the trusted digest."); return false; }
+    Snapshot.Seek(0);
+    if (!State.Load(Snapshot,Options,nullptr) || Snapshot.IsError())
+    { Error=TEXT("Matching Unreal runtime could not read the supplied cooked registry."); return false; }
+    return true;
+}
+}
+
+bool FOGLocallyInstalledPackageProvider::HashFileSha256(const FString& Filename, FString& Hash, FString& Error)
+{
+    Hash.Reset();
+    TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*Filename));
+    if (!Reader || Reader->TotalSize() < 0)
+    { Error = TEXT("Cannot read optional artifact bytes."); return false; }
+    return HashArchiveSha256(*Reader,Hash,Error);
 }
 
 bool FOGLocallyInstalledPackageProvider::ReadCookedNativeReferences(const FString& Filename,
     const FString& ExpectedSha256,const TArray<FName>& Owned,TArray<FOGCookedNativeReference>& Out,FString& Error)
 {
     Out.Reset(); Error.Reset();
-    FString Hash;
-    if (!IsSha256(ExpectedSha256) || !HashFileSha256(Filename,Hash,Error) ||
-        !Hash.Equals(ExpectedSha256,ESearchCase::IgnoreCase))
-    { if (Error.IsEmpty()) Error=TEXT("Cooked registry bytes do not match the trusted digest."); return false; }
     FAssetRegistryState State;
     FAssetRegistryLoadOptions Options;
     Options.bLoadDependencies=true; Options.bLoadPackageData=true;
-    if (!FAssetRegistryState::LoadFromDisk(*Filename,Options,State,nullptr))
-    { Error=TEXT("Matching Unreal runtime could not read the supplied cooked registry."); return false; }
+    if (!LoadVerifiedCookedRegistry(Filename,ExpectedSha256,Options,State,Error)) return false;
     TArray<FOGCookedNativeReference> Candidate;
     TSet<FName> Visited;
     for (const FName Source:Owned)
@@ -548,8 +581,6 @@ bool FOGLocallyInstalledPackageProvider::ReadCookedNativeReferences(const FStrin
             Candidate.Add(Ref);
         }
     }
-    if (!HashFileSha256(Filename,Hash,Error) || !Hash.Equals(ExpectedSha256,ESearchCase::IgnoreCase))
-    { if (Error.IsEmpty()) Error=TEXT("Cooked registry changed while reading dependencies."); return false; }
     Candidate.Sort([](const auto& A,const auto& B)
     {
         if (A.Source!=B.Source) return FNameLexicalLess()(A.Source,B.Source);
@@ -808,14 +839,11 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
             // optional Content mount tree. A foreign mount or an on-disk
             // package alone cannot satisfy base ownership.
             const FString BaseFile=Normalize(FPaths::ProjectDir()/TEXT("AssetRegistry.bin"));
-            FString BaseHash;
             FAssetRegistryState BaseRegistry;
             FAssetRegistryLoadOptions BaseOptions;
             BaseOptions.bLoadDependencies=false; BaseOptions.bLoadPackageData=true;
-            if (BaseFile.IsEmpty() || !HashFileSha256(BaseFile,BaseHash,Error) ||
-                BaseHash!=Container.BaseRegistrySha256 ||
-                !FAssetRegistryState::LoadFromDisk(*BaseFile,BaseOptions,BaseRegistry,nullptr) ||
-                !HashFileSha256(BaseFile,BaseHash,Error) || BaseHash!=Container.BaseRegistrySha256)
+            if (BaseFile.IsEmpty() ||
+                !LoadVerifiedCookedRegistry(BaseFile,Container.BaseRegistrySha256,BaseOptions,BaseRegistry,Error))
             { if (Error.IsEmpty()) Error=TEXT("Installed base registry differs from the trusted cooked content baseline."); return false; }
             for (const auto& Ref:References)
             {

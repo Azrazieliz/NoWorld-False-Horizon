@@ -307,6 +307,18 @@ bool FOGSharedWorldStateCrossModeTest::RunTest(
             RulerMode.TryReadLocationKnowledge(RulerId, RuinLocationId, bMalformedKnown, MalformedLevel, Error));
         if (!Store.UpsertKnowledgeFact(Original, Error)) return false;
 
+        FOGWorldEvent Unrelated;
+        Unrelated.EventId=FOGEntityId::NewId(); Unrelated.EventType=TEXT("test.unrelated_receipt");
+        Unrelated.PrimaryEntity=RulerId; Unrelated.WorldTick=Original.UpdatedWorldTick;
+        Unrelated.RelatedEntities.Add(RuinLocationId); Unrelated.PayloadJson=TEXT("{}");
+        Fact=Original; Fact.SourceEventId=Unrelated.EventId;
+        Fact.bHasEvidenceWorldTick=true; Fact.EvidenceWorldTick=Original.UpdatedWorldTick;
+        if (!Store.AppendWorldEvent(Unrelated, Error) || !Store.UpsertKnowledgeFact(Fact, Error)) return false;
+        TestFalse(TEXT("An unrelated event cannot act as the retained Dispatch report"),
+            RulerMode.TryReadLocationKnowledge(RulerId,RuinLocationId,bMalformedKnown,MalformedLevel,Error));
+        TestFalse(TEXT("Invalid report cannot mark the location known"), bMalformedKnown);
+        if (!Store.UpsertKnowledgeFact(Original, Error)) return false;
+
         TestEqual(
             TEXT("Highest acquired knowledge is retained"),
             Knowledge,

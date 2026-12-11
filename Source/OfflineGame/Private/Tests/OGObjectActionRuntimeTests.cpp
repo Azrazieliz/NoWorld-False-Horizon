@@ -174,6 +174,18 @@ bool FOGMerchantRestockPhysicalUnitsTest::RunTest(const FString&)
     Route.OriginLocationId=Origin.LocationId;
     Route.DestinationLocationId=Destination.LocationId;
     Route.TransportCapabilityId=ObjectTestId(TEXT("road"));
+    FOGLargeNumber SparseCapacity;
+    if (!FOGLargeNumber::TryAccumulate(FOGLargeNumber(1,15),FOGLargeNumber(1,0),SparseCapacity) ||
+        !SparseCapacity.HasExactAccumulation()) return false;
+    Route.Capacity=SparseCapacity;
+    if (!F.Store.UpsertLogisticsRoute(Route,0,F.Error)) return false;
+    F.Store.Close();
+    if (!F.Store.Open(F.Database,F.Error)) return false;
+    bool RouteFound=false; FOGLogisticsRouteRecord ReopenedRoute;
+    if (!F.Store.TryReadLogisticsRoute(Route.RouteId,RouteFound,ReopenedRoute,F.Error)) return false;
+    TestTrue(TEXT("Reopened physical route retains the one-unit remainder beside a large load"),
+        RouteFound && ReopenedRoute.Capacity==SparseCapacity &&
+        FOGLargeNumber::Compare(ReopenedRoute.Capacity,FOGLargeNumber(1,15))>0);
     Route.Capacity=FOGLargeNumber(1,0);
     if (!F.Store.UpsertLogisticsRoute(Route,0,F.Error)) return false;
 

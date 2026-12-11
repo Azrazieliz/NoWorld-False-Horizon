@@ -21,10 +21,13 @@ class DispatchLocationWitnessTests(unittest.TestCase):
 
     def test_shared_location_writer_verifies_and_retains_source_receipt(self):
         writer = (ROOT / "OGSharedWorldStateService.cpp").read_text()
-        self.assertIn("Store.TryReadWorldEvent(DispatchReceiptId", writer)
-        self.assertIn("Event.PrimaryEntity != KnowledgeOwnerId", writer)
-        self.assertIn("Event.WorldTick != WorldTick", writer)
-        self.assertIn("Event.RelatedEntities.Contains(LocationId)", writer)
+        proof = writer.split("bool MatchesDispatchLocationReport(", 1)[1].split(
+            "FName FOGSharedWorldStateService::LocationKnowledgeFactKey()", 1)[0]
+        self.assertIn("Store.TryReadWorldEvent(ReceiptId", proof)
+        self.assertIn("Event.PrimaryEntity != KnowledgeOwner", proof)
+        self.assertIn("Event.WorldTick != WorldTick", proof)
+        self.assertIn("Event.RelatedEntities.Contains(LocationId)", proof)
+        self.assertIn("MatchesDispatchLocationReport(Store, DispatchReceiptId, KnowledgeOwnerId", writer)
         self.assertIn("Fact.SourceEventId = DispatchReceiptId", writer)
         self.assertIn("Fact.EvidenceWorldTick = WorldTick", writer)
         self.assertIn("if (Level <= PriorLevel) return true;", writer)

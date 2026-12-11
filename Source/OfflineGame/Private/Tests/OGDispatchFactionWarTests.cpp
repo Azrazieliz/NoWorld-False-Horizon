@@ -553,6 +553,22 @@ bool FOGFactionArmyWarStateTest::RunTest(
         War.ResolutionJson,
         FString(TEXT("{\"outcome\":\"objective_completed\"}")));
 
+    FOGWarRecord Replay = War;
+    Replay.Participants.Swap(0, 1);
+    TestTrue(TEXT("Terminal War replay ignores participant iteration order"),
+        Store.UpsertWar(Replay, War.StartWorldTick, Error));
+    Replay.ResolutionJson = TEXT("{\"outcome\":\"different\"}");
+    TestFalse(TEXT("Same terminal tick cannot replace the decision"),
+        Store.UpsertWar(Replay, War.StartWorldTick, Error));
+    Replay = War;
+    Replay.Participants[0].bPrimary = !Replay.Participants[0].bPrimary;
+    TestFalse(TEXT("Same terminal tick cannot replace participant authority"),
+        Store.UpsertWar(Replay, War.StartWorldTick, Error));
+    Replay = War;
+    Replay.ObjectiveType = TEXT("different_objective");
+    TestFalse(TEXT("Same terminal tick cannot replace the objective"),
+        Store.UpsertWar(Replay, War.StartWorldTick, Error));
+
     Store.Close();
     IFileManager::Get().DeleteDirectory(
         *Directory,

@@ -241,6 +241,56 @@ bool UOGWorldAbilityExecutionComponent::HasStartControl(const FOGEntityId& Sourc
     return FromAI?!Human:(Human && Session && Core.IsValid() && Core->GetOwnedBattleRulerId()==Session->BoundRulerId &&
         (Source==Session->SelectedManifestationId || Source==Session->BoundRulerId));
 }
+bool UOGWorldAbilityExecutionComponent::ResolveProjectileLaunchOrigin(const FOGWorldAbilityStep& Step,
+    FVector& Origin,FString& Error) const
+{
+    if (!GetOwner()) { Error=TEXT("World projectile needs its actual source body."); return false; }
+    Origin=GetOwner()->GetActorLocation();
+    if (!Step.StartSocket.IsNone())
+    {
+        FName Start,End;
+        const auto* Part=TracePart(Step,Start,End,Error);
+        if (!Part) return false;
+        Origin=Part->GetSocketLocation(Start);
+    }
+    if (Origin.ContainsNaN()) { Error=TEXT("World projectile launch location is invalid."); return false; }
+    return true;
+}
+bool UOGWorldAbilityExecutionComponent::ReadAuthoredTargetApproach(const FOGWorldAbilitySpecification& Spec,
+    AActor& Focus,bool& bNeedsApproach,float& AcceptanceRange,FString& Error) const
+{
+    bNeedsApproach=false; AcceptanceRange=0.f;
+    auto* Owner=GetOwner();
+    auto* World=GetWorld();
+    if (!Owner || !World || Focus.GetWorld()!=World)
+    { Error=TEXT("World aim needs the source and focus in the same actual world."); return false; }
+    if (Owner==&Focus) return true;
+    const FVector Root=Owner->GetActorLocation(),Target=Focus.GetActorLocation();
+    if (Root.ContainsNaN() || Target.ContainsNaN())
+    { Error=TEXT("World aim needs finite actor geometry."); return false; }
+    bool bHasRange=false,bNeedsLineOfSight=false;
+    for (const auto& Step:Spec.Steps)
+    {
+        // Keep authored melee approach range, but no instantaneous body line
+        // can stand in for the future actual socket sweep's visibility.
+        const bool bMelee=Step.Delivery==EOGWorldAbilityDelivery::MeleeSweep;
+        FVector Origin=Root;
+        if (Step.Delivery==EOGWorldAbilityDelivery::Projectile && !ResolveProjectileLaunchOrigin(Step,Origin,Error)) return false;
+        if (!bMelee && Step.bRequireLineOfSight && !VisibleBetween(World,Owner,&Focus,Origin,Target,Step.VisibilityChannel))
+        { bNeedsApproach=true; bNeedsLineOfSight=true; }
+        if (Step.RangeCentimeters>0.f && FVector::DistSquared(Origin,Target)>FMath::Square(Step.RangeCentimeters))
+        {
+            bNeedsApproach=true;
+            if (!bHasRange || Step.RangeCentimeters<AcceptanceRange) AcceptanceRange=Step.RangeCentimeters;
+            bHasRange=true;
+        }
+    }
+    // Navigation must not declare arrival merely because the body is
+    // inside a radius the actual launch socket has not yet reached.
+    if (bNeedsLineOfSight || (bHasRange && FVector::DistSquared(Root,Target)<=FMath::Square(AcceptanceRange)))
+        AcceptanceRange=0.f;
+    return true;
+}
 bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedCombatAction& Request,bool FromAI,FString& Error)
 {
     Error.Reset();
@@ -775,18 +825,12 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
             // Source-authored projectile socket is authoritative whenever
             // declared; spawning at the pawn origin could immediately hit
             // the ground or pass through the character's real geometry.
-            FVector LaunchPosition=GetOwner()->GetActorLocation();
-            if (!Step.StartSocket.IsNone())
+            FVector LaunchPosition; FString SocketError;
+            if (!ResolveProjectileLaunchOrigin(Step,LaunchPosition,SocketError))
             {
-                FName Start,End; FString SocketError;
-                if (USceneComponent* Part=TracePart(Step,Start,End,SocketError))
-                    LaunchPosition=Part->GetSocketLocation(Start);
-                else
-                {
-                    Status=SocketError;
-                    CommitContacts(Index,{},Error);
-                    continue;
-                }
+                Status=SocketError;
+                CommitContacts(Index,{},Error);
+                continue;
             }
             FVector Direction=GetOwner()->GetActorForwardVector();
             if (!Root.TargetUnitIds.IsEmpty())

@@ -2573,6 +2573,7 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
         (!Route.DestinationLocationId.IsValid() &&
          !Route.DestinationRealityId.IsValid()) ||
         !Route.TransportCapabilityId.IsValid() ||
+        !Route.Capacity.HasValidExactEncoding() ||
         Route.RiskBps < 0 ||
         Route.RiskBps > 10000 ||
         Route.Status.IsNone())
@@ -2616,7 +2617,10 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
     if (bEntityFound &&
         (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(State), EntityPayload) || !EntityPayload))
         return Fail(TEXT("Cannot safely update the saved Logistics route entity."));
+    const FOGLargeNumber Capacity=Route.Capacity.HasExactAccumulation()?Route.Capacity:
+        FOGLargeNumber(Route.Capacity.Significand,Route.Capacity.Exponent10);
     EntityPayload->SetStringField(TEXT("route_written_world_tick_exact"), LexToString(CreatedWorldTick));
+    EntityPayload->SetStringField(TEXT("route_capacity_exact"),Capacity.ToExactString());
     if (!FJsonSerializer::Serialize(EntityPayload.ToSharedRef(), TJsonWriterFactory<>::Create(&State)))
         return Fail(TEXT("Cannot persist the exact Logistics route write tick."));
     if (!UpsertEntity(
@@ -2689,11 +2693,11 @@ bool FOGSQLiteWorldStore::UpsertLogisticsRoute(
         sqlite3_bind_int64(
             Statement,
             8,
-            Route.Capacity.Significand) == SQLITE_OK &&
+            Capacity.Significand) == SQLITE_OK &&
         sqlite3_bind_int(
             Statement,
             9,
-            Route.Capacity.Exponent10) == SQLITE_OK &&
+            Capacity.Exponent10) == SQLITE_OK &&
         sqlite3_bind_int(
             Statement,
             10,
@@ -2782,7 +2786,16 @@ bool FOGSQLiteWorldStore::TryReadLogisticsRoute(
         sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
-        bOutFound = true;
+        if (!OGSQLiteExactInteger::InRange(Statement, 6, -FOGLargeNumber::MaxSignificand, FOGLargeNumber::MaxSignificand) ||
+            !OGSQLiteExactInteger::InRange(Statement, 7, MIN_int32, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement, 8, 0, 10000))
+        {
+            OutError=TEXT("Stored Logistics route capacity or risk has an inexact physical representation.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        const int64 CapacitySig=sqlite3_column_int64(Statement, 6);
+        const int32 CapacityExp=sqlite3_column_int(Statement, 7);
         OutRoute.RouteId =
             RouteId;
         OutRoute.OwnerEntityId =
@@ -2815,14 +2828,6 @@ bool FOGSQLiteWorldStore::TryReadLogisticsRoute(
                 ExpansionColumnText(
                     Statement,
                     5));
-        OutRoute.Capacity =
-            FOGLargeNumber(
-                sqlite3_column_int64(
-                    Statement,
-                    6),
-                sqlite3_column_int(
-                    Statement,
-                    7));
         OutRoute.RiskBps =
             sqlite3_column_int(
                 Statement,
@@ -2846,6 +2851,24 @@ bool FOGSQLiteWorldStore::TryReadLogisticsRoute(
             sqlite3_finalize(Statement);
             return false;
         }
+        // A legacy route's only retained quantity is its numeric projection.
+        // New routes additionally carry the exact physical capacity in their
+        // existing canonical envelope, published with the corresponding row.
+        FOGLargeNumber ExactCapacity(CapacitySig,CapacityExp);
+        if (EntityPayload->HasField(TEXT("route_capacity_exact")))
+        {
+            FString Exact;
+            if (!EntityPayload->TryGetStringField(TEXT("route_capacity_exact"),Exact) ||
+                !FOGLargeNumber::TryParseExactString(Exact,ExactCapacity) ||
+                ExactCapacity.Significand!=CapacitySig || ExactCapacity.Exponent10!=CapacityExp)
+            {
+                OutError=TEXT("Stored Logistics route capacity disagrees with its exact authority.");
+                OutRoute={};
+                sqlite3_finalize(Statement);
+                return false;
+            }
+        }
+        OutRoute.Capacity=MoveTemp(ExactCapacity);
         if (EntityPayload->HasField(TEXT("route_written_world_tick_exact")))
         {
             FString Exact;
@@ -2870,6 +2893,7 @@ bool FOGSQLiteWorldStore::TryReadLogisticsRoute(
             sqlite3_finalize(Statement);
             return false;
         }
+        bOutFound=true;
     }
     else if (Step != SQLITE_DONE)
     {
