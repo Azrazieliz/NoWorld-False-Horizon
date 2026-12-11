@@ -1,4 +1,5 @@
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "UI/OGGate12OwnedWorldCharacterBinding.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedAnimationRoutes.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
@@ -228,13 +229,32 @@ void UOGCanonicalCombatActorBindingComponent::EndPlay(
     Super::EndPlay(Reason);
 }
 
+namespace
+{
+bool CanPresentOnCurrentCombatBody(const AActor* Owner, const UOGGameCoreSubsystem& Core,
+    const FOGCombatUnitState& Unit)
+{
+    if (!IsValid(Owner) || Owner->IsActorBeingDestroyed()) return false;
+    const auto* OwnedBody=Cast<IOGGate12OwnedWorldCharacterBinding>(Owner);
+    return !OwnedBody || OwnedBody->MatchesOwnedCombatBody(
+        Core.GetOwnedBattleRulerId(), Unit.UnitEntityId, Unit.SkillSet.CurrentForm);
+}
+
+UOGSharedMotionControllerComponent* ResolveCombatPresentationMotion(AActor& Owner)
+{
+    if (auto* Appearance=Owner.FindComponentByClass<UOGCharacterAppearanceComponent>())
+        return Appearance->GetMotionController();
+    return Owner.FindComponentByClass<UOGSharedMotionControllerComponent>();
+}
+}
+
 void UOGCanonicalCombatActorBindingComponent::HandleNativeAction(const FOGResolvedCombatAction& Action)
 {
     if (!BoundCore.IsValid() || Action.SourceUnitId!=BoundUnitId || !Action.ActionId.IsValid() || LastPresentedAction==Action.ActionId) return;
     const auto* Battle=BoundCore->GetOwnedLuminousTurnBattle();
     if (!Battle || Battle->GetState().BattleId!=BoundBattleId) return;
     const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==BoundUnitId;});
-    if (!Unit || !Unit->IsAlive()) return;
+    if (!Unit || !Unit->IsAlive() || !CanPresentOnCurrentCombatBody(GetOwner(),*BoundCore.Get(),*Unit)) return;
     for (const auto& TargetId:Action.TargetUnitIds)
         if (auto* Target=FindActualWorldActor(GetWorld(),BoundBattleId,TargetId); Target && Target!=GetOwner())
         {
@@ -270,9 +290,7 @@ void UOGCanonicalCombatActorBindingComponent::HandleNativeAction(const FOGResolv
         ? FOGNativeBattleCommands::MotionForResolvedAction(
             *Unit,Action,Battle->ResolveNativeAbilityMotion(*Unit,Action.SkillId))
         : AuthoredWorldMotion;
-    auto* Appearance=GetOwner()?GetOwner()->FindComponentByClass<UOGCharacterAppearanceComponent>():nullptr;
-    auto* Motion=Appearance?Appearance->GetMotionController():nullptr;
-    if (!Motion && GetOwner()) Motion=GetOwner()->FindComponentByClass<UOGSharedMotionControllerComponent>();
+    auto* Motion=ResolveCombatPresentationMotion(*GetOwner());
     if (Motion && !Semantic.IsNone())
     {
         const bool Presented=bImmediateWorldAction?
@@ -284,16 +302,15 @@ void UOGCanonicalCombatActorBindingComponent::HandleNativeAction(const FOGResolv
 
 void UOGCanonicalCombatActorBindingComponent::HandleCommittedState(const FOGTurnBattleState& State,const FOGEntityId& Receipt)
 {
-    if (State.BattleId!=BoundBattleId || !GetOwner()) return;
-    const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==BoundUnitId;}); if (!Unit) return;
+    if (State.BattleId!=BoundBattleId || !BoundCore.IsValid()) return;
+    const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==BoundUnitId;});
+    if (!Unit || !CanPresentOnCurrentCombatBody(GetOwner(),*BoundCore.Get(),*Unit)) return;
     const auto Before=LastVisualHp; const bool Changed=bHasVisualHp && Before!=Unit->CurrentHp;
     LastVisualHp=Unit->CurrentHp; bHasVisualHp=true;
     if (!Changed) return; // All canonical commits, including turn reactions and owner-action effects.
     if (auto* Player=UGameplayStatics::GetPlayerController(this,0))
         if (auto* Hud=Cast<AOGWorldPresentationHud>(Player->GetHUD())) Hud->RegisterCanonicalCombatImpact(GetOwner(),Before,Unit->CurrentHp);
-    auto* Appearance=GetOwner()->FindComponentByClass<UOGCharacterAppearanceComponent>();
-    auto* Motion=Appearance?Appearance->GetMotionController():nullptr;
-    if (!Motion) Motion=GetOwner()->FindComponentByClass<UOGSharedMotionControllerComponent>();
+    auto* Motion=ResolveCombatPresentationMotion(*GetOwner());
     if (!Motion) return;
     if (!Unit->IsAlive()) Motion->PlayAction(TEXT("Combat.Reaction.Death"),TEXT("Combat"),false,1);
     else Motion->EnqueueCombatCue(FOGLargeNumber::Compare(Unit->CurrentHp,Before)<0?

@@ -126,5 +126,27 @@ class OwnedPresentationExpiryTests(unittest.TestCase):
         self.assertIn("GetActiveCombatReceipt().IsValid() || SharedMotionController->IsSceneTimeLocked()", traversal)
 
 
+class OwnedCombatVisualAuthorityTests(unittest.TestCase):
+    def test_action_and_reaction_require_the_current_owned_body_and_exact_controller(self):
+        binding = (ROOT / "Source/OfflineGame/Private/Combat/OGCanonicalCombatActorBindingComponent.cpp").read_text()
+        proof = binding.split("bool CanPresentOnCurrentCombatBody(", 1)[1].split(
+            "UOGSharedMotionControllerComponent* ResolveCombatPresentationMotion(", 1)[0]
+        self.assertIn("OwnedBody->MatchesOwnedCombatBody(", proof)
+        self.assertIn("Core.GetOwnedBattleRulerId(), Unit.UnitEntityId, Unit.SkillSet.CurrentForm", proof)
+        resolver = binding.split("UOGSharedMotionControllerComponent* ResolveCombatPresentationMotion(", 1)[1].split(
+            "::HandleNativeAction(", 1)[0]
+        self.assertIn("return Appearance->GetMotionController();", resolver)
+        self.assertIn("return Owner.FindComponentByClass<UOGSharedMotionControllerComponent>();", resolver)
+        action, reaction = binding.split("::HandleNativeAction(", 1)[1].split("::HandleCommittedState(", 1)
+        self.assertLess(action.index("CanPresentOnCurrentCombatBody"), action.index("SetActorRotation"))
+        self.assertLess(reaction.index("CanPresentOnCurrentCombatBody"), reaction.index("RegisterCanonicalCombatImpact"))
+        for path in (action, reaction):
+            self.assertIn("ResolveCombatPresentationMotion(*GetOwner())", path)
+        ordinary = (ROOT / "Source/OfflineGame/Private/Characters/OGContentCharacterActors.cpp").read_text()
+        fallback = ordinary.split("::HandleResolvedCombatAction(", 1)[1].split("::Tick(", 1)[0]
+        self.assertIn("Unit->IdentityId != BoundIdentity", fallback)
+        self.assertIn("Unit->SkillSet.CurrentForm != BoundVersion", fallback)
+
+
 if __name__ == "__main__":
     unittest.main()

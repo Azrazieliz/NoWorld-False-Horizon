@@ -229,6 +229,9 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     Candidate.WorldAbilityReadyAt.Add(WorldKey(Root.SourceUnitId,Root.SkillId),State.WorldElapsedMilliseconds+Spec->CooldownMilliseconds);
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::ActionDeclared; Event.SourceUnitId=Root.SourceUnitId;
     Event.SkillId=Root.SkillId; Event.PayloadJson=TEXT("{\"world_cast\":true}"); Candidate.Log.Append(MoveTemp(Event));
+    // Authored accepted-start effects queue native events before the first
+    // contact. Resolve those under this cast's existing root before publish.
+    Candidate.FlushTriggerRuntimeQueueToBattleQueue();
     if (!Candidate.ResolveNativeReactions(Error,&Candidate.WorldCasts.FindChecked(Root.ActionId).Activations)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }

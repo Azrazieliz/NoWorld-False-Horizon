@@ -103,7 +103,8 @@ void AOGContentPlayableCharacter::HandleResolvedCombatAction(const FOGResolvedCo
     const FOGTurnBattle* Battle = BoundCore.IsValid() ? BoundCore->GetOwnedLuminousTurnBattle() : nullptr;
     const FOGCombatUnitState* Unit = Battle ? Battle->GetState().Units.FindByPredicate(
         [this](const FOGCombatUnitState& U) { return U.UnitEntityId == BoundManifestation; }) : nullptr;
-    if (!Unit || !Unit->IsAlive()) return;
+    if (!Unit || !Unit->IsAlive() || Unit->IdentityId != BoundIdentity ||
+        Unit->SkillSet.CurrentForm != BoundVersion) return;
     if (auto* Routes=FindComponentByClass<UOGSharedAnimationReceiver>())
     {
         bool Handled=false; FString Error;
