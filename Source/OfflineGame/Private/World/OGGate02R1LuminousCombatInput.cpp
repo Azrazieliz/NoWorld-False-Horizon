@@ -188,7 +188,7 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldCommand(FName Comman
         Error=TEXT("This exact character skill branch has no original source motion.");
         return false;
     }
-    if (!Contact->StageActualTurnAction(
+    if (!Contact->StageLocalPlayerTurnAction(
             Action,ExactMotion, Error))
         return false;
     ClearSelectedCanonicalTurnTargets();

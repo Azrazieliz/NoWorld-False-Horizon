@@ -138,6 +138,8 @@ private:
     TArray<FAcceptedNativePart> SourceParts;
     friend struct FOGNativeCombatExecutionTestAccess;
     friend class UOGGameCoreSubsystem;
+    bool ResumePreparedRecoveredCast(const FOGEntityId& Cast,FString& Error);
+    void PausePreparedRecoveredCast();
     struct FPendingWorldStart
     {
         const FOGResolvedCombatAction* Action=nullptr;

@@ -32,7 +32,8 @@ public:
         const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error);
     static bool BuildResolvedActionEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
         const FOGResolvedCombatAction& Action,const TArray<FOGNativeReactionRecord>& Reactions,
-        const FOGEntityId& RulerId,int64 WorldTick,FOGWorldEvent& Out,FString& Error);
+        const FOGEntityId& RulerId,int64 WorldTick,FOGWorldEvent& Out,FString& Error,
+        bool bLocalPlayerCommand=false);
     static bool BuildResolvedActionEvent(
         const FOGTurnBattleState& Before,
         const FOGTurnBattleState& After,

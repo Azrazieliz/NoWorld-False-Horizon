@@ -494,53 +494,82 @@ bool UOGWorldAbilityExecutionComponent::CanRecoverAcceptedCast(const FOGWorldCas
     { Error=TEXT("Recovered cast waits for its original native motion and rig."); return false; }
     return true;
 }
+bool UOGWorldAbilityExecutionComponent::ResumePreparedRecoveredCast(const FOGEntityId& Cast,FString& Error)
+{
+    const auto* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+    FOGWorldAbilityCastView View;
+    if (Cast!=ActiveCast || !IsAcceptedBodyCurrent() || !Battle || Battle->GetState().BattleId!=BattleId ||
+        !Battle->ReadWorldCast(Cast,View) || View.SourceUnitId!=Root.SourceUnitId ||
+        Battle->GetState().WorldElapsedMilliseconds<StartedAt)
+    { Error=TEXT("Prepared recovery no longer owns its original native cast and body."); return false; }
+    if (auto* Actions=GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>())
+    {
+        auto State=Specification.TraversalAndCancel; State.ActionId=FName(*Root.SkillId.ToString());
+        if (!Actions->RestoreAuthoredAction(State,static_cast<float>((Battle->GetState().WorldElapsedMilliseconds-StartedAt)/1000.0)))
+        { Error=TEXT("Recovered World cast could not restore its authored action state."); return false; }
+    }
+    if (SourceMotion.IsValid() && !SourceMotion->SetExternalPacing(1.f))
+    { Error=TEXT("Recovered World cast could not resume its accepted native motion."); return false; }
+    return true;
+}
+void UOGWorldAbilityExecutionComponent::PausePreparedRecoveredCast()
+{
+    if (SourceMotion.IsValid() && IsAcceptedBodyCurrent()) SourceMotion->SetExternalPacing(0.f);
+}
 bool UOGWorldAbilityExecutionComponent::RecoverAcceptedCast(const FOGWorldCastPresentationCheckpoint& Saved,FString& Error)
 {
     if (!CanRecoverAcceptedCast(Saved,Error)) return false;
     if (ActiveCast==Saved.CastId)
-    {
-        if (auto* Motion=WorldMotion(GetOwner())) Motion->SetExternalPacing(IsRecoveryPaused()?0.f:1.f);
-        if (!IsRecoveryPaused()) if (auto* Actions=GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>())
-        {
-            auto State=Specification.TraversalAndCancel; State.ActionId=FName(*Root.SkillId.ToString());
-            const int64 Now=Core->GetOwnedLuminousTurnBattle()->GetState().WorldElapsedMilliseconds;
-            Actions->RestoreAuthoredAction(State,static_cast<float>((Now-StartedAt)/1000.0));
-        }
-        return true;
-    }
+        return IsRecoveryPaused()?IsAcceptedBodyCurrent():ResumePreparedRecoveredCast(Saved.CastId,Error);
     const auto* Battle=Core->GetOwnedLuminousTurnBattle();
     if (!Battle->ReadWorldCastRecovery(Saved.CastId,Root,Specification,Completed,StartedAt)) return false;
-    BattleId=Battle->GetState().BattleId; ActiveCast=Saved.CastId; SpawnedProjectiles=Saved.SpawnedSteps;
+    const auto RecoveredBattle=Battle->GetState().BattleId;
+    const auto RecoveredSource=Root.SourceUnitId;
+    const int64 Now=Battle->GetState().WorldElapsedMilliseconds;
+    const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==RecoveredSource;});
+    const FName Semantic=Unit?Battle->ResolveNativeAbilityMotion(*Unit,Root.SkillId):NAME_None;
+    const float Elapsed=static_cast<float>((Now-StartedAt)/1000.0);
+    BattleId=RecoveredBattle; ActiveCast=Saved.CastId; SpawnedProjectiles=Saved.SpawnedSteps;
     PreviousStarts=Saved.PreviousStarts; PreviousEnds=Saved.PreviousEnds;
+    const auto StillRecovering=[&]()
+    {
+        const auto* Current=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+        return ActiveCast==Saved.CastId && BattleId==RecoveredBattle && Current &&
+            Current->GetState().BattleId==RecoveredBattle && GetOwner() &&
+            UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),RecoveredBattle,RecoveredSource)==GetOwner();
+    };
+    const auto Failed=[&]()
+    {
+        if (ActiveCast==Saved.CastId && BattleId==RecoveredBattle) EndLocalCast();
+        if (Error.IsEmpty()) Error=TEXT("Recovered World cast lost its exact native source during preparation.");
+        return false;
+    };
     for (const auto& State:Saved.Projectiles)
     {
         if (Completed.Contains(State.StepIndex)) continue; // Contact already committed; never recreate its hit.
-        const auto& Step=Specification.Steps[State.StepIndex];
+        const auto Step=Specification.Steps[State.StepIndex];
         FActorSpawnParameters Params; Params.Owner=GetOwner(); Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
         auto* Projectile=GetWorld()->SpawnActor<AOGNativeWorldProjectile>(AOGNativeWorldProjectile::StaticClass(),State.Transform,Params);
         FVector Direction=State.Velocity.GetSafeNormal(); if (Direction.IsNearlyZero()) Direction=State.Transform.GetRotation().GetForwardVector();
-        if (!Projectile || !Projectile->InitializeAcceptedStep(this,ActiveCast,State.StepIndex,Step,Direction,Error) ||
+        if (!IsValid(Projectile) || !StillRecovering() ||
+            !Projectile->InitializeAcceptedStep(this,ActiveCast,State.StepIndex,Step,Direction,Error) ||
             !Projectile->RestoreCheckpoint(State,Error))
         {
-            if (Projectile) Projectile->Destroy(); EndLocalCast(); return false;
+            if (IsValid(Projectile)) Projectile->Destroy();
+            return Failed();
         }
         Projectiles.Add(Projectile);
     }
-    if (auto* Actions=GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>())
+    if (!StillRecovering()) return Failed();
+    if (!Semantic.IsNone())
     {
-        auto State=Specification.TraversalAndCancel; State.ActionId=FName(*Root.SkillId.ToString());
-        Actions->RestoreAuthoredAction(State,static_cast<float>((Battle->GetState().WorldElapsedMilliseconds-StartedAt)/1000.0));
+        auto* Motion=WorldMotion(GetOwner());
+        if (!Motion || !Motion->StartImmediateCombatAction(Semantic,BattleId,ActiveCast) ||
+            !StillRecovering() || !Motion->RestorePlaybackPhase(Elapsed) ||
+            !Motion->SetExternalPacing(IsRecoveryPaused()?0.f:1.f)) return Failed();
     }
-    const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Root.SourceUnitId;});
-    const FName Semantic=Unit?Battle->ResolveNativeAbilityMotion(*Unit,Root.SkillId):NAME_None;
-    if (!Semantic.IsNone()) if (auto* Motion=WorldMotion(GetOwner()))
-    {
-        if (!Motion->StartImmediateCombatAction(Semantic,BattleId,ActiveCast)) { EndLocalCast(); return false; }
-        const float Elapsed=static_cast<float>((Battle->GetState().WorldElapsedMilliseconds-StartedAt)/1000.0);
-        Motion->RestorePlaybackPhase(Elapsed);
-        Motion->SetExternalPacing(IsRecoveryPaused()?0.f:1.f);
-    }
-    if (!TrackAcceptedMotion(Error)) { EndLocalCast(); return false; }
+    if (!StillRecovering() || !TrackAcceptedMotion(Error)) return Failed();
+    // Traversal/cancel state is activated as part of the final group handoff.
     Status=TEXT("Accepted World cast recovered without repeating costs or committed contacts.");
     return true;
 }
@@ -668,6 +697,7 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
     FString Error;
     if (!IsAcceptedBodyCurrent())
     { CancelActiveCast(); return; }
+    if (IsRecoveryPaused()) return;
     if (!Core->AdvanceOwnedWorldCombatTime(Error)) { Status=Error; return; }
     const auto* Battle=Core->GetOwnedLuminousTurnBattle(); FOGWorldAbilityCastView View;
     if (!Battle || Battle->GetState().BattleId!=BattleId || !Battle->ReadWorldCast(ActiveCast,View))

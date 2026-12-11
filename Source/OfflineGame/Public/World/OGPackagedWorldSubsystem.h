@@ -6,6 +6,7 @@
 #include "UObject/SoftObjectPath.h"
 #include "OGPackagedWorldSubsystem.generated.h"
 
+class APawn;
 class ULevelStreamingDynamic;
 class UOGGameCoreSubsystem;
 
@@ -40,6 +41,10 @@ private:
     bool bReleasing=false;
     // A failed unload remains a pending release, not an available region.
     bool bRegionReleasePending=false;
-    bool bEntryPositionApplied=false;
+    // Placement evidence belongs to a specific local body and checkpoint,
+    // not to the lifetime of the streamed level.
+    TWeakObjectPtr<APawn> AppliedEntryPawn;
+    int64 AppliedPresenceTick=-1;
+    FVector AppliedPresencePosition=FVector::ZeroVector;
     void OnCanonicalRuntimeReleasing();
 };

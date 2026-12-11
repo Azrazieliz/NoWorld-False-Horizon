@@ -185,7 +185,7 @@ namespace
 {
 bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,const FOGResolvedCombatAction& Action,
     const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& OwningRulerId,int64 WorldTick,
-    FOGWorldEvent& OutEvent,FString& OutError, bool bRulerCommand)
+    FOGWorldEvent& OutEvent,FString& OutError, bool bRulerCommand,bool bLocalPlayerCommand=false)
 {
     OutEvent = FOGWorldEvent();
     OutError.Reset();
@@ -223,6 +223,8 @@ bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleSt
     AddOutcomeState(After,Payload);
     Payload->SetStringField(TEXT("action_id"), Action.ActionId.ToString());
     Payload->SetStringField(TEXT("source_unit_id"), Action.SourceUnitId.ToString());
+    if (!bRulerCommand && bLocalPlayerCommand)
+        Payload->SetStringField(TEXT("command_provenance"), TEXT("local_player_turn_contact"));
     if (!bRulerCommand)
     {
         const auto* Source=FindUnit(Before,Action.SourceUnitId);
@@ -326,9 +328,9 @@ FString FOGCombatActionJournal::TerminalRewardRosterProof(const FOGTurnBattleSta
 
 bool FOGCombatActionJournal::BuildResolvedActionEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
     const FOGResolvedCombatAction& Action, const TArray<FOGNativeReactionRecord>& Reactions,
-    const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error)
+    const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error,bool bLocalPlayerCommand)
 {
-    return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, false);
+    return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, false,bLocalPlayerCommand);
 }
 
 bool FOGCombatActionJournal::BuildRulerCommandEvent(const FOGTurnBattleState& Before, const FOGTurnBattleState& After,

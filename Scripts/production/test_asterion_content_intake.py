@@ -27,6 +27,14 @@ class FakeLibrary:
         self.calls.append(("open", copy.deepcopy(options)))
         yield self
 
+    @staticmethod
+    def bound_digest(inputs):
+        import json
+        raw=json.dumps(inputs,sort_keys=True,separators=(",",":")).encode()
+        domain=b"derivative-bound-native-input"
+        return hashlib.sha256(b"ASTERION/request/v1\0"+len(domain).to_bytes(8,"little")+domain+
+                              len(raw).to_bytes(8,"little")+raw).hexdigest()
+
     def request(self, q):
         self.calls.append((q["method"], copy.deepcopy(q)))
         method = q["method"]
@@ -40,7 +48,8 @@ class FakeLibrary:
         if method == "derivativeInvoke":
             bound_roles=[] if self.flaw=="input-not-bound" else list(q["inputs"])
             binding=dict(self.pin,seed=q["seed"],contract="fixture:contract",roles=bound_roles,
-                         inputsDigest="0"*64)
+                         inputsDigest=("1"*64 if self.flaw=="wrong-input-digest" else
+                                       self.bound_digest(q["inputs"])))
             handle = dict(pin, id="root:out", resource="root:out", mime="image/png", size=len(self.raw),
                           sha256=self.sha, filename="native.png", outputView=False)
             if self.flaw == "filename-absent":
@@ -142,6 +151,11 @@ class IntakeTests(unittest.TestCase):
     def test_rejects_provided_input_dropped_by_native_binding(self):
         with self.assertRaisesRegex(ValueError,"exact retained candidate provenance"):
             self.run_stage("input-not-bound")
+        self.assertFalse(self.out.exists())
+
+    def test_rejects_mismatched_independently_reproducible_input_digest(self):
+        with self.assertRaisesRegex(ValueError,"bound input digest"):
+            self.run_stage("wrong-input-digest")
         self.assertFalse(self.out.exists())
 
     def test_retained_aliases_and_nested_outputs(self):

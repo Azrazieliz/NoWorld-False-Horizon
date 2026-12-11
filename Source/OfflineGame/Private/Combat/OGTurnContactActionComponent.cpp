@@ -250,6 +250,20 @@ bool UOGTurnContactActionComponent::StageActualTurnAction(
     const FOGResolvedCombatAction& Requested,
     FName ApprovedMotionSemantic, FString& OutError)
 {
+    return StageTurnAction(Requested,ApprovedMotionSemantic,false,OutError);
+}
+
+bool UOGTurnContactActionComponent::StageLocalPlayerTurnAction(
+    const FOGResolvedCombatAction& Requested,
+    FName ApprovedMotionSemantic, FString& OutError)
+{
+    return StageTurnAction(Requested,ApprovedMotionSemantic,true,OutError);
+}
+
+bool UOGTurnContactActionComponent::StageTurnAction(
+    const FOGResolvedCombatAction& Requested,
+    FName ApprovedMotionSemantic, bool bLocalPlayerCommand, FString& OutError)
+{
     OutError.Reset();
     if (bStaged || bResolving)
     {
@@ -361,6 +375,7 @@ bool UOGTurnContactActionComponent::StageActualTurnAction(
     BoundMotion = Motion;
     OriginalPawnController = Cast<APawn>(GetOwner())
         ? Cast<APawn>(GetOwner())->GetController() : nullptr;
+    bStagedLocalPlayerCommand = bLocalPlayerCommand;
     bStaged = true;
     Motion->OnAuthoredContact.AddUniqueDynamic(
         this, &ThisClass::HandleSourceContact);
@@ -566,6 +581,7 @@ void UOGTurnContactActionComponent::DropStagedAction(bool bStopSourcePlayback)
     const FOGEntityId OldScope = BattleId;
     const FOGEntityId OldReceipt = StagedAction.ActionId;
     bStaged = false;
+    bStagedLocalPlayerCommand = false;
     bStagedRulerCommand = false;
     RulerCommandParticipant = RulerCommandFocus = FOGEntityId();
     bNaturalCompletionAuthorized = false;

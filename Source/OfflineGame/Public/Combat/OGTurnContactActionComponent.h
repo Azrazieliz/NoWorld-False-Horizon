@@ -67,6 +67,11 @@ protected:
 
 private:
     friend class UOGGameCoreSubsystem;
+    friend class AOGWorldPrototypeCharacter;
+    bool StageLocalPlayerTurnAction(const FOGResolvedCombatAction& Requested,
+        FName ApprovedMotionSemantic, FString& OutError);
+    bool StageTurnAction(const FOGResolvedCombatAction& Requested,
+        FName ApprovedMotionSemantic, bool bLocalPlayerCommand, FString& OutError);
     bool OwnsResolvedPhysicalSettlement(const FOGEntityId& Encounter,const FOGResolvedCombatAction& Action) const
     {
         return bStaged && bResolving && !bStagedRulerCommand && BattleId==Encounter &&
@@ -101,6 +106,7 @@ private:
     FOGEntityId RulerCommandParticipant, RulerCommandFocus;
     bool bStaged = false;
     bool bStagedRulerCommand = false;
+    bool bStagedLocalPlayerCommand = false;
     bool bPhysicalMeleeContact = false;
     bool bNaturalCompletionAuthorized = false;
     bool bResolving = false;

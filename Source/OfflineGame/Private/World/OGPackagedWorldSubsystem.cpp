@@ -70,7 +70,7 @@ bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)
     StreamingWorld.Reset(); OwnerId=FOGEntityId(); LocationId=FOGEntityId();
     PackageId=FOGContentId(); LevelPath.Reset(); PackageVersion=0;
     PackageHash.Reset(); PackageManifest.Reset(); PackageInstallUri.Reset();
-    bEntryPositionApplied=false; bRegionReleasePending=false;
+    AppliedEntryPawn.Reset(); AppliedPresenceTick=-1; bRegionReleasePending=false;
     return true;
 }
 
@@ -81,8 +81,8 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     { Error=TEXT("Canonical World preparation is unavailable."); return false; }
     auto* Store=Core->GetWorldStore(); auto* Host=Core->GetOptionalPackageHost();
     UWorld* World=GetWorld();
-    if (!World || !Store || !Store->IsOpen() || !Host)
-    { Error=TEXT("Canonical World, store and package host are required."); return false; }
+    if (!World || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() || !Host)
+    { Error=TEXT("World entry requires a committed canonical store and package host."); return false; }
     bool Found=false;
     FOGWorldPresenceRecord Presence;
     if (!Store->TryReadWorldPresence(Ruler,Found,Presence,Error)) return false;
@@ -91,6 +91,11 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
         if (Lease.IsValid() && !ReleaseRegion(Error)) return false;
         return true; // No canonical location to resolve; do not invent one.
     }
+
+    const int64 WorldTick=Core->GetCanonicalWorldTick();
+    if (WorldTick<0 || Presence.EntityId!=Ruler || !Presence.LocationId.IsValid() ||
+        Presence.UpdatedWorldTick<0 || Presence.UpdatedWorldTick>WorldTick || Presence.LocalPosition.ContainsNaN())
+    { Error=TEXT("The saved Ruler presence is not a causal World-entry checkpoint."); return false; }
 
     TArray<FOGContentPackageRecord> Packages;
     if (!Store->ListContentPackageRecords(Packages,Error)) return false;
@@ -132,7 +137,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
 
     FOGLocationRecord Location;
     if (!Store->TryReadLocation(Presence.LocationId,Found,Location,Error)) return false;
-    if (!Found || !Location.bPhysicallyAccessible || Presence.LocalPosition.ContainsNaN())
+    if (!Found || !Location.bPhysicallyAccessible)
     { Error=TEXT("The actual canonical World location is unavailable or inaccessible."); return false; }
 
     const bool Same=HasAdmittedRegion(World) && OwnerId==Ruler && LocationId==Presence.LocationId &&
@@ -151,7 +156,8 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
         OwnerId=Ruler; LocationId=Presence.LocationId; PackageId=Selected.PackageId;
         PackageVersion=Selected.Version; LevelPath=Region.Level;
         PackageHash=Selected.ContentHash; PackageManifest=Selected.ManifestJson;
-        PackageInstallUri=Selected.InstallUri; bEntryPositionApplied=false;
+        PackageInstallUri=Selected.InstallUri;
+        AppliedEntryPawn.Reset(); AppliedPresenceTick=-1;
         if (!Host->ValidateAssetAccess(Lease,Region.Level,Error))
         {
             FString ReleaseError;
@@ -173,14 +179,18 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
     if (!IsRegionReady(World))
     { Error=TEXT("The selected World is loading. Remain in Ruler Mode until the level is ready."); return false; }
 
-    if (!bEntryPositionApplied)
+    APlayerController* Controller=UGameplayStatics::GetPlayerController(World,0);
+    APawn* Body=Controller?Controller->GetPawn():nullptr;
+    if (!IsValid(Body) || !Controller->IsLocalController())
+    { Error=TEXT("World entry requires its current locally possessed body."); return false; }
+    if (AppliedEntryPawn.Get()!=Body || AppliedPresenceTick!=Presence.UpdatedWorldTick ||
+        AppliedPresencePosition!=Presence.LocalPosition)
     {
-        APlayerController* Controller=UGameplayStatics::GetPlayerController(World,0);
-        APawn* Body=Controller?Controller->GetPawn():nullptr;
-        if (!IsValid(Body) || !Controller->IsLocalController() ||
-            !Body->SetActorLocation(Presence.LocalPosition,false,nullptr,ETeleportType::TeleportPhysics))
+        if (!Body->SetActorLocation(Presence.LocalPosition,false,nullptr,ETeleportType::TeleportPhysics))
         { Error=TEXT("The existing local body could not be placed at its canonical location."); return false; }
-        bEntryPositionApplied=true;
+        AppliedEntryPawn=Body;
+        AppliedPresenceTick=Presence.UpdatedWorldTick;
+        AppliedPresencePosition=Presence.LocalPosition;
     }
     return true;
 }

@@ -429,58 +429,101 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
     { Error=TEXT("World recovery waits for the settled native game thread."); return false; }
     if (!bNativeRecoveryAwaitingWorld) return true;
     if (!OwnedLuminousTurnBattle || !GetWorld()) { Error=TEXT("Recovered World is not available."); return false; }
-    const auto& State=OwnedLuminousTurnBattle->GetState();
-    if (State.EncounterDefinitionId.IsValid())
+    const auto State=OwnedLuminousTurnBattle->GetState();
+    const auto Presentation=NativeWorldRecoveryPresentation;
+    const TWeakObjectPtr<UWorld> RecoveryWorld(GetWorld());
+    const auto IsCurrentRecovery=[&]()
     {
-        // Opening attached these bindings to the actors at runtime. After a restart,
-        // reconnect each streamed participant before restoring transforms or accepted casts.
-        if (UOGNativeEncounterReceiver::ReconnectParticipantBodies(GetWorld(),State)>0)
-        { Error=TEXT("Recovered encounter waits for its actual participant bodies."); return false; }
-    }
-    else
+        return bCoreReady && !bReleasingCanonicalRuntime && bNativeRecoveryAwaitingWorld &&
+            RecoveryWorld.IsValid() && RecoveryWorld.Get()==GetWorld() && OwnedLuminousTurnBattle &&
+            OwnedLuminousTurnBattle->GetState().BattleId==State.BattleId;
+    };
+    const auto FindRunner=[&](const FOGEntityId& Cast)
+        ->UOGWorldAbilityExecutionComponent*
     {
-        for (const auto& Unit:State.Units) if (Unit.CanAct())
-            if (!UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),State.BattleId,Unit.UnitEntityId))
-            { Error=TEXT("Recovered encounter waits for its actual participant bodies."); return false; }
-    }
-    for (const auto& Cast:NativeWorldRecoveryPresentation.Casts)
-    {
+        if (!IsCurrentRecovery()) return nullptr;
         FOGWorldAbilityCastView View;
-        if (!OwnedLuminousTurnBattle->ReadWorldCast(Cast.CastId,View)) { Error=TEXT("Recovered native cast disappeared before physical reconnection."); return false; }
-        auto* Actor=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),State.BattleId,View.SourceUnitId);
-        auto* Runner=Actor?Actor->FindComponentByClass<UOGWorldAbilityExecutionComponent>():nullptr;
+        if (!OwnedLuminousTurnBattle->ReadWorldCast(Cast,View)) return nullptr;
+        auto* Actor=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(RecoveryWorld.Get(),State.BattleId,View.SourceUnitId);
+        return Actor?Actor->FindComponentByClass<UOGWorldAbilityExecutionComponent>():nullptr;
+    };
+    if (State.EncounterDefinitionId.IsValid() &&
+        UOGNativeEncounterReceiver::ReconnectParticipantBodies(RecoveryWorld.Get(),State)>0)
+    { Error=TEXT("Recovered encounter waits for its actual participant bodies."); return false; }
+    if (!IsCurrentRecovery()) { Error=TEXT("Original World recovery changed during body reconnection."); return false; }
+    for (const auto& Unit:State.Units)
+        if (Unit.CanAct() && !UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+            RecoveryWorld.Get(),State.BattleId,Unit.UnitEntityId))
+        { Error=TEXT("Recovered encounter waits for its actual participant bodies."); return false; }
+
+    struct FPreparedCast
+    {
+        FOGEntityId CastId;
+        TWeakObjectPtr<UOGWorldAbilityExecutionComponent> Runner;
+    };
+    TArray<FPreparedCast> PreparedCasts;
+    for (const auto& Cast:Presentation.Casts)
+    {
+        auto* Runner=FindRunner(Cast.CastId);
         if (!Runner) { Error=TEXT("Recovered encounter waits for its native cast runner."); return false; }
         if (!Runner->CanRecoverAcceptedCast(Cast,Error)) return false;
+        PreparedCasts.Add(FPreparedCast{Cast.CastId,TWeakObjectPtr<UOGWorldAbilityExecutionComponent>(Runner)});
     }
-    for (const auto& Cast:NativeWorldRecoveryPresentation.Casts)
+    for (int32 Index=0;Index<PreparedCasts.Num();++Index)
     {
-        FOGWorldAbilityCastView View; OwnedLuminousTurnBattle->ReadWorldCast(Cast.CastId,View);
-        auto* Actor=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),State.BattleId,View.SourceUnitId);
-        auto* Runner=Actor?Actor->FindComponentByClass<UOGWorldAbilityExecutionComponent>():nullptr;
-        if (!Runner || !Runner->RecoverAcceptedCast(Cast,Error)) return false;
+        const auto& Prepared=PreparedCasts[Index];
+        auto* Runner=Prepared.Runner.Get();
+        if (!Runner || FindRunner(Prepared.CastId)!=Runner)
+        { Error=TEXT("Recovered cast runner changed before native preparation."); return false; }
+        if (!Runner->RecoverAcceptedCast(Presentation.Casts[Index],Error))
+        { if (Error.IsEmpty()) Error=TEXT("Recovered cast is not physically prepared."); return false; }
     }
-    if (!bNativeRecoveryBodiesRestored)
+    for (const auto& Body:Presentation.Bodies)
     {
-        for (const auto& Body:NativeWorldRecoveryPresentation.Bodies)
-            if (auto* Actor=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),State.BattleId,Body.UnitId))
-            {
-                Actor->SetActorTransform(Body.Transform,false,nullptr,ETeleportType::TeleportPhysics);
-                if (Body.bCharacterMovement) if (auto* Character=Cast<ACharacter>(Actor))
-                {
-                    auto* Movement=Character->GetCharacterMovement();
-                    Movement->SetMovementMode(static_cast<EMovementMode>(Body.MovementMode),Body.CustomMovementMode); Movement->Velocity=Body.Velocity;
-                }
-            }
-        bNativeRecoveryBodiesRestored=true;
+        if (!IsCurrentRecovery()) { Error=TEXT("Original World recovery changed during physical placement."); return false; }
+        auto* Actor=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(RecoveryWorld.Get(),State.BattleId,Body.UnitId);
+        if (!Actor) continue; // An optional, inactive body may still be unstreamed.
+        const TWeakObjectPtr<AActor> Placed(Actor);
+        Actor->SetActorTransform(Body.Transform,false,nullptr,ETeleportType::TeleportPhysics);
+        const auto StillPlaced=[&]()
+        {
+            return IsCurrentRecovery() && Placed.IsValid() &&
+                UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(RecoveryWorld.Get(),State.BattleId,Body.UnitId)==Placed.Get();
+        };
+        if (!StillPlaced()) { Error=TEXT("Recovered body changed during physical placement."); return false; }
+        if (Body.bCharacterMovement) if (auto* Character=Cast<ACharacter>(Placed.Get()))
+        {
+            auto* Movement=Character->GetCharacterMovement();
+            Movement->SetMovementMode(static_cast<EMovementMode>(Body.MovementMode),Body.CustomMovementMode);
+            if (!StillPlaced() || Character->GetCharacterMovement()!=Movement)
+            { Error=TEXT("Recovered body changed during movement restoration."); return false; }
+            Movement->Velocity=Body.Velocity;
+        }
     }
+
+    if (!IsCurrentRecovery()) { Error=TEXT("Original World recovery changed before activation."); return false; }
+    for (const auto& Unit:State.Units)
+        if (Unit.CanAct() && !UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+            RecoveryWorld.Get(),State.BattleId,Unit.UnitEntityId))
+        { Error=TEXT("Recovered encounter lost a required native body before activation."); return false; }
+    for (const auto& Prepared:PreparedCasts)
+    {
+        auto* Runner=Prepared.Runner.Get();
+        if (!Runner || FindRunner(Prepared.CastId)!=Runner)
+        { Error=TEXT("Recovered cast runner changed during physical placement."); return false; }
+    }
+    // Keep gameplay fenced throughout native activation. If any runner
+    // refuses, restore the pause on every prepared playback and retry later.
+    for (const auto& Prepared:PreparedCasts)
+        if (!Prepared.Runner.IsValid() || !Prepared.Runner->ResumePreparedRecoveredCast(Prepared.CastId,Error))
+        {
+            for (const auto& Pending:PreparedCasts)
+                if (auto* Runner=Pending.Runner.Get()) Runner->PausePreparedRecoveredCast();
+            if (Error.IsEmpty()) Error=TEXT("Recovered cast activation did not complete.");
+            return false;
+        }
+    bNativeRecoveryBodiesRestored=true;
     bNativeRecoveryAwaitingWorld=false; LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0;
-    for (const auto& Cast:NativeWorldRecoveryPresentation.Casts)
-    {
-        FOGWorldAbilityCastView View; OwnedLuminousTurnBattle->ReadWorldCast(Cast.CastId,View);
-        auto* Actor=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),State.BattleId,View.SourceUnitId);
-        if (auto* Runner=Actor?Actor->FindComponentByClass<UOGWorldAbilityExecutionComponent>():nullptr)
-        { FString PresentationError; Runner->RecoverAcceptedCast(Cast,PresentationError); }
-    }
     NativeEncounterRecoveryStatus=TEXT("World encounter recovered; native bodies and cast runners reconnected.");
     return true;
 }

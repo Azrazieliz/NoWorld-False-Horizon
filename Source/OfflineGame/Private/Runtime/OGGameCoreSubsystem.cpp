@@ -1641,6 +1641,17 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     if (!WorldStore->BeginTransaction(OutError)) return false;
     auto RollbackAction=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
     if (!ReconcileOwnedActionBaseline(Candidate,OutError)) return RollbackAction();
+    const bool bLocalPlayerCommand=Contact && Contact->bStagedLocalPlayerCommand;
+    if (bLocalPlayerCommand)
+    {
+        bool bStillOwned=false;
+        if (!TryIsPlayerBattleParticipant(Action.SourceUnitId,bStillOwned,OutError)) return RollbackAction();
+        if (!bStillOwned)
+        {
+            OutError=TEXT("The manually commanded Turn participant no longer belongs to the local player.");
+            return RollbackAction();
+        }
+    }
     const FOGTurnBattleState Before=Candidate.GetState();
     FOGResolvedCombatAction CompleteAction;
     {
@@ -1659,7 +1670,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     FOGWorldEvent ActionEvent;
     if(!FOGCombatActionJournal::BuildResolvedActionEvent(
          Before, Candidate.GetState(), CompleteAction, Candidate.GetLastNativeReactions(), ActiveCombatRulerId,
-         WorldTick, ActionEvent, OutError)) return RollbackAction();
+         WorldTick, ActionEvent, OutError,bLocalPlayerCommand)) return RollbackAction();
     FOGNativeBattleOutcome Outcome;
     if (!AttachCanonicalCombatEvidence(Candidate,OwnedLuminousTurnBattle->GetLog().GetNextSequence(),ActionEvent,OutError) ||
         !WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
