@@ -690,6 +690,16 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
                 Edge->BossVersionId!=Boss->SkillSet.CurrentForm || Edge->To!=State.ExecutionMode ||
                 BeforeMode!=static_cast<uint8>(Edge->From) || AfterMode!=static_cast<uint8>(Edge->To))
                 return InvalidPhase();
+            // A previously settled legacy transition remains readable, but does not
+            // confer new phase authority. Modern witnesses must match the saved completion.
+            const auto* AcceptedVersion=Candidate->NativeCompletionVersions.Find(Completion);
+            if (AcceptedVersion || (*Proof)->HasField(TEXT("boss_completed_version_id")))
+            {
+                FString CompletedVersion;
+                if (!AcceptedVersion || !(*Proof)->TryGetStringField(TEXT("boss_completed_version_id"),CompletedVersion) ||
+                    CompletedVersion!=Edge->BossVersionId.ToString() || CompletedVersion!=AcceptedVersion->ToString())
+                    return InvalidPhase();
+            }
             if ((*Proof)->HasField(TEXT("requested_by_named_skill_completion")))
             {
                 bool Requested=false;
@@ -714,6 +724,30 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
                     TSharedPtr<FJsonObject> ParentPayload;
                     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Parent.PayloadJson),ParentPayload) ||
                         !ParentPayload) return InvalidPhase();
+                    if (ParentPayload->HasField(TEXT("pending_authored_phase_request")))
+                    {
+                        const TSharedPtr<FJsonObject>* Pending=nullptr;
+                        FString PendingEdge,PendingSkill,PendingFirst,PendingCompletion,PendingPhase;
+                        FOGEntityId PendingBoss,ClaimSponsor;
+                        FOGWorldEvent Claim; bool bClaimFound=false;
+                        TSharedPtr<FJsonObject> ClaimPayload;
+                        FString ClaimEdge;
+                        if (!ParentPayload->TryGetObjectField(TEXT("pending_authored_phase_request"),Pending) || !Pending || !*Pending ||
+                            !ReadEncounterRecoveryId(**Pending,TEXT("boss_unit_id"),PendingBoss) || PendingBoss!=BossId ||
+                            !(*Pending)->TryGetStringField(TEXT("edge_id"),PendingEdge) || PendingEdge!=EdgeText ||
+                            !(*Pending)->TryGetStringField(TEXT("skill_id"),PendingSkill) || PendingSkill!=SkillText ||
+                            !(*Pending)->TryGetStringField(TEXT("first_sequence_exact"),PendingFirst) || PendingFirst!=FirstText ||
+                            !(*Pending)->TryGetStringField(TEXT("completion_sequence_exact"),PendingCompletion) || PendingCompletion!=CompletionText ||
+                            !(*Pending)->TryGetStringField(TEXT("phase_sequence_exact"),PendingPhase) || PendingPhase!=PreviousText ||
+                            !WorldStore->TryReadWorldEvent(AuthoredPhaseClaimId(RequestedReceipt),bClaimFound,Claim,Error) || !bClaimFound ||
+                            Claim.EventType!=TEXT("combat.authored_phase_request_claimed") || Claim.PrimaryEntity!=Ruler ||
+                            !Claim.RelatedEntities.Contains(BattleId) || !Claim.RelatedEntities.Contains(BossId) ||
+                            Claim.WorldTick<Parent.WorldTick || Claim.WorldTick>Committed.WorldTick ||
+                            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Claim.PayloadJson),ClaimPayload) || !ClaimPayload ||
+                            !ReadEncounterRecoveryId(*ClaimPayload,TEXT("sponsor_receipt_id"),ClaimSponsor) || ClaimSponsor!=RequestedReceipt ||
+                            !ClaimPayload->TryGetStringField(TEXT("edge_id"),ClaimEdge) || ClaimEdge!=EdgeText)
+                            return InvalidPhase();
+                    }
                     if (Edge->From==EOGCombatExecutionMode::Turn)
                     {
                         FOGEntityId Source; FString Skill;
@@ -881,11 +915,14 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
             !EncodeEncounterDefinitionSources(RecoveredConsumers,Actual,Error) || Required!=Actual)
         { if (Error.IsEmpty()) Error=TEXT("Recovered encounter's exact registered or embedded definition source changed; checkpoint preserved."); return false; }
     }
+    TOptional<FAuthoredPhaseRequest> RestoredPhaseRequest;
+    if (!ReadAuthoredPhaseRequest(*Candidate,Committed,RestoredPhaseRequest,Error)) return false;
     FOGCanonicalReadStamp PublicationStamp;
     if (!bCoreReady || bReleasingCanonicalRuntime || WorldStore.Get()!=AdmissionStore ||
         !AdmissionStore->TryGetCanonicalReadStamp(PublicationStamp) || PublicationStamp!=AdmissionStamp ||
         GetCanonicalWorldTick()!=AdmissionWorldTick)
     { Error=TEXT("Canonical World changed before native recovery publication; checkpoint preserved."); return false; }
+    PendingAuthoredPhaseRequest=MoveTemp(RestoredPhaseRequest);
     NativeWorldCastRequests=MoveTemp(RestoredRequests);
     OwnedLuminousTurnBattle=MoveTemp(Candidate);
     ActiveEncounterDefinitionConsumers=MoveTemp(RecoveredConsumers); ActiveCombatRulerId=Ruler;

@@ -145,16 +145,33 @@ bool CheckFaction(IOGWorldStore& Store, const FOGFoundationStrategicContext& Con
     if (!Store.TryReadFaction(Context.FactionId, bFound, Faction, Error)) return false;
     return bFound && Faction.LeaderRulerId == Context.OwnerId ? true : Fail(Error, TEXT("This context does not lead the selected Faction."));
 }
-bool CheckWar(IOGWorldStore& Store, const FOGFoundationStrategicContext& Context, FString& Error)
+bool CheckWar(IOGWorldStore& Store, const FOGFoundationStrategicContext& Context, int64 WorldTick, FString& Error)
 {
     if (!CheckFaction(Store, Context, Error)) return false;
     bool bFound = false;
     FOGWarRecord War;
     if (!Store.TryReadWar(Context.WarId, bFound, War, Error)) return false;
-    if (bFound && War.Status == EOGWarStatus::Active)
-        for (const auto& Participant : War.Participants)
-            if (Participant.FactionId == Context.FactionId) return true;
-    return Fail(Error, TEXT("The selected Faction is not participating in an active War."));
+    if (!bFound || War.Status != EOGWarStatus::Active || WorldTick < War.StartWorldTick)
+        return Fail(Error, TEXT("The selected Faction is not participating in an active War at this tick."));
+    const auto* Participant = War.Participants.FindByPredicate([&Context](const auto& Entry)
+        { return Entry.FactionId == Context.FactionId; });
+    if (!Participant) return Fail(Error, TEXT("The selected Faction is not a current participant in this War."));
+
+    TArray<FOGWarParticipantHistoryRecord> History;
+    if (!Store.ListWarParticipantHistory(War.WarId, History, Error)) return false;
+    int32 OpenMemberships = 0;
+    for (const auto& Membership : History)
+    {
+        if (Membership.FactionId != Context.FactionId || Membership.bHasLeftWorldTick) continue;
+        if (Membership.WarId != War.WarId || Membership.SideIndex != Participant->SideIndex ||
+            Membership.JoinedWorldTick < War.StartWorldTick || Membership.JoinedWorldTick > WorldTick)
+            return Fail(Error, TEXT("The current War participant cannot prove this command's issue tick or side."));
+        if (++OpenMemberships > 1)
+            return Fail(Error, TEXT("The current War participant has ambiguous open history."));
+    }
+    if (OpenMemberships != 1)
+        return Fail(Error, TEXT("The current War participant has no retained open membership evidence."));
+    return true;
 }
 bool CheckDispatchParticipants(IOGWorldStore& Store, const FOGFoundationStrategicContext& Context,
     const TArray<FOGEntityId>& Participants, FString& Error)
@@ -317,6 +334,8 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
     case EOGFoundationStrategicAction::ReclaimClaim:
     case EOGFoundationStrategicAction::ExpireClaim:
     {
+        if (Action == EOGFoundationStrategicAction::ReclaimClaim && !Context.bDiagnostic)
+            return Fail(Error, TEXT("Reclamation requires an actual World outcome that re-establishes effective control."));
         bool bFound = false;
         FOGTerritoryClaimRecord Claim;
         if (!Store.TryReadTerritoryClaim(Context.ClaimId, bFound, Claim, Error)) return false;
@@ -411,13 +430,13 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
             Context.TerritoryId, C.WorldTick, Result.EntityId, Error);
         break;
     case EOGFoundationStrategicAction::CreateWarFront:
-        if (!CheckWar(Store, Context, Error)) return false;
+        if (!CheckWar(Store, Context, C.WorldTick, Error)) return false;
         bOk = FOGFactionWarService(Store).CreateWarFront(Context.WarId, Context.LocationId,
             Context.RealityId, C.WorldTick, C.PayloadJson, Result.EntityId, Error);
         break;
     case EOGFoundationStrategicAction::IssueWarOrder:
     {
-        if (!CheckWar(Store, Context, Error)) return false;
+        if (!CheckWar(Store, Context, C.WorldTick, Error)) return false;
         // The ordinary Army command acts on the selected force the issuer's
         // faction actually commands. Other authored delegated orders use the
         // shared War service, not an arbitrary target in this command.
@@ -434,13 +453,13 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
     }
     case EOGFoundationStrategicAction::RecordWarOrderOutcome:
         if (!Context.bDiagnostic) return Fail(Error, TEXT("Order outcomes require an authored Army resolution; direct outcome trigger is diagnostic only."));
-        if (!CheckWar(Store, Context, Error)) return false;
+        if (!CheckWar(Store, Context, C.WorldTick, Error)) return false;
         Result.EntityId = Context.OrderId;
         bOk = FOGFactionWarService(Store).RecordWarOrderOutcome(Context.OrderId, C.State, C.PayloadJson, C.WorldTick, Error);
         break;
     case EOGFoundationStrategicAction::ResolveWar:
         if (!Context.bDiagnostic) return Fail(Error, TEXT("A War cannot be resolved from a menu without an actual strategic outcome."));
-        if (!CheckWar(Store, Context, Error)) return false;
+        if (!CheckWar(Store, Context, C.WorldTick, Error)) return false;
         Result.EntityId = Context.WarId;
         bOk = FOGFactionWarService(Store).ResolveWar(Context.WarId, C.WarFinalStatus, C.WorldTick, C.PayloadJson, Error);
         break;
@@ -645,7 +664,6 @@ TArray<FOGFoundationStrategicMenuEntry> FOGFoundationStrategicRuntime::GetMenuEn
         C.bDiagnostic && !C.ProjectIds.IsEmpty(), TEXT("Production Projects settle through their canonical deadlines."));
     Add(EOGFoundationStrategicAction::ResolveDispatch, TEXT("Resolve due Dispatch"), C.bDiagnostic && !C.DispatchIds.IsEmpty(), TEXT("Resolution requires an authored mission resolver."));
     Add(EOGFoundationStrategicAction::ActivateCore, TEXT("Activate awakened Domain Core"), C.CoreId.IsValid(), TEXT("Select an awakened controlled Core."));
-    Add(EOGFoundationStrategicAction::ReclaimClaim, TEXT("Reclaim displaced Territory"), C.ClaimId.IsValid(), TEXT("Select a displaced owned claim."));
     Add(EOGFoundationStrategicAction::DeclareWar, TEXT("Declare War"), C.FactionId.IsValid() && C.OtherFactionId.IsValid(), TEXT("Select distinct existing Factions."));
     Add(EOGFoundationStrategicAction::CreateWarFront, TEXT("Create War front"), C.WarId.IsValid(), TEXT("No selected active War."));
     Add(EOGFoundationStrategicAction::IssueWarOrder, TEXT("Issue Army order"), C.FrontId.IsValid() && C.ArmyId.IsValid(), TEXT("Select a War front and recipient Army."));
@@ -655,6 +673,8 @@ TArray<FOGFoundationStrategicMenuEntry> FOGFoundationStrategicRuntime::GetMenuEn
     if (C.bDiagnostic)
     {
         Add(EOGFoundationStrategicAction::DisplaceClaim, TEXT("Diagnostic: displace claim"), true, TEXT(""));
+        Add(EOGFoundationStrategicAction::ReclaimClaim, TEXT("Diagnostic: reclaim fixture claim"),
+            C.ClaimId.IsValid(), TEXT("Select a displaced diagnostic claim."));
         Add(EOGFoundationStrategicAction::ExpireClaim, TEXT("Diagnostic: evaluate reclaim deadline"), true, TEXT(""));
         Add(EOGFoundationStrategicAction::DamageCore, TEXT("Diagnostic: damage Domain Core"), true, TEXT(""));
         Add(EOGFoundationStrategicAction::RefreshHeart, TEXT("Diagnostic: refresh Domain consequences"), true, TEXT(""));

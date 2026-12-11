@@ -20,7 +20,7 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
         literals = re.search(r"const char\* Sql =\s*(.*?);\s*\n", body, re.S).group(1)
         self.sql = "".join(json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', literals))
         self.start = ("schedule","event","template","scheduled",100,120,180,42,"{}")
-        self.assertEqual(self.write(self.start), 1)
+        self.assertEqual(self.write(self.start, lifecycle_authority=True), 1)
 
     def write(self, row, retiming_proof=False, lifecycle_authority=False):
         self.db.execute(self.sql, (*row, int(retiming_proof), int(lifecycle_authority)))
@@ -73,6 +73,19 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT status FROM world_director_schedule").fetchall(),
                          [("scheduled",)])
 
+    def test_raw_writer_cannot_mint_schedule_or_pin_first_eligibility(self):
+        self.db.execute("INSERT INTO entities(id,kind,created_world_tick) "
+                        "VALUES ('forged','world_director_schedule',100)")
+        self.assertEqual(self.write(self.modified(self.start, id="forged")), 0)
+        self.assertEqual(self.write(self.modified(self.start, id="forged"), lifecycle_authority=True), 1)
+        write = self.unlock_writer()
+        self.assertEqual(write("eligible", eligible=180), 0)
+        self.assertEqual(write("sealed"), 1)
+        self.assertEqual(write("eligible", eligible=180), 0)
+        self.assertEqual(write("eligible", eligible=100, authority=True), 1)
+        self.assertEqual(write("eligible", eligible=100), 1)  # exact legacy replay
+        self.assertEqual(write("eligible", eligible=180), 0)
+
     def unlock_writer(self):
         body = STORE.read_text(encoding="utf-8").split("bool FOGSQLiteWorldStore::UpsertContentUnlockState(", 1)[1]
         literals = re.search(r"const char\* Sql =\s*(.*?);\s*\n", body, re.S).group(1)
@@ -84,7 +97,7 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
 
     def test_raw_release_cannot_poison_first_release_timestamp(self):
         write = self.unlock_writer()
-        self.assertEqual(write("eligible", eligible=100), 1)
+        self.assertEqual(write("eligible", eligible=100, authority=True), 1)
         self.assertEqual(write("released", eligible=100, released=159), 0)
         self.assertEqual(self.db.execute("SELECT state,released_world_tick FROM content_unlock_state").fetchone(),
                          ("eligible", None))
@@ -92,7 +105,7 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
     def test_release_history_is_monotonic_and_exact(self):
         write = self.unlock_writer()
         self.assertEqual(write("sealed"), 1)
-        self.assertEqual(write("eligible", eligible=100), 1)
+        self.assertEqual(write("eligible", eligible=100, authority=True), 1)
         self.assertEqual(write("released", eligible=100, released=159, authority=True), 1)
         self.assertEqual(write("released", eligible=100, released=159), 1)
         for args in (("sealed",), ("eligible", 100), ("released", 110, 159), ("released", 100, 160)):
@@ -109,7 +122,7 @@ class DirectorScheduleHistoryTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(write(*args), 0)
         self.assertEqual(write("released", 100, 159, authority=True), 0)
-        self.assertEqual(write("eligible", 100), 1)
+        self.assertEqual(write("eligible", 100, authority=True), 1)
         self.assertEqual(write("sealed"), 0)
         self.assertEqual(write("released", 100, 159, authority=True), 1)
 

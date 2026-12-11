@@ -190,10 +190,11 @@ bool FOGWorldDirectorService::ScheduleEligibleContent(
         return false;
     }
 
+    const FOGDirectorLifecycleWriteAuthority AdmissionAuthority;
     if (!Store.UpsertWorldDirectorSchedule(
             Schedule,
             Request.EligibleSinceWorldTick,
-            OutError))
+            OutError, FOGEntityId(), &AdmissionAuthority))
     {
         FString RollbackError;
         Store.RollbackTransaction(
@@ -230,7 +231,7 @@ bool FOGWorldDirectorService::ScheduleEligibleContent(
 
         if (!Store.UpsertContentUnlockState(
                 Unlock,
-                OutError))
+                OutError, &AdmissionAuthority))
         {
             FString RollbackError;
             Store.RollbackTransaction(

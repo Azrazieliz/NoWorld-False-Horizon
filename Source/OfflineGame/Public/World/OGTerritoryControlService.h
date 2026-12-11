@@ -32,11 +32,6 @@ public:
         int64 FiveDayReclaimDeadlineWorldTick,
         FString& OutError);
 
-    bool ReclaimTerritory(
-        const FOGEntityId& ClaimId,
-        int64 WorldTick,
-        FString& OutError);
-
     bool ExpireReclamationIfDue(
         const FOGEntityId& ClaimId,
         int64 WorldTick,
@@ -91,6 +86,18 @@ public:
         FOGEntityId& OutTerritoryId, FString& OutError);
 
 private:
+    friend class FOGFoundationStrategicRuntime;
+    friend class FOGVerticalSliceScenarioHarness;
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FOGTerritoryReclamationAndSovereigntyTest;
+#endif
+    // Fixture-only deadline transition. Production reclamation will require
+    // its actual regained-control producer, not ownership plus elapsed time.
+    bool ReclaimTerritory(
+        const FOGEntityId& ClaimId,
+        int64 WorldTick,
+        FString& OutError);
+
     bool AnchorManifestation(
         const FOGEntityId& RulerId, const FOGEntityId& ManifestationId,
         const FOGEntityId* PhysicalLocationId, int64 WorldTick,

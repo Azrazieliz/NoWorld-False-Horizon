@@ -10,8 +10,8 @@ class QuestExpirationAsOfTests(unittest.TestCase):
         text = SOURCE.read_text(encoding="utf-8")
         helper = text.split("bool FindNarrativeEventAsOf(", 1)[1].split("bool AcceptanceBaseline(", 1)[0]
         self.assertIn("Store.ListWorldEventsPage(EventSubject,Rule.EventType", helper)
-        self.assertIn("if (Event.WorldTick > Tick || !EventPayloadMatches(Event,Rule)) continue;", helper)
-        self.assertLess(helper.index("if (Event.WorldTick > Tick || !EventPayloadMatches(Event,Rule)) continue;"), helper.index("Out = Event;"))
+        self.assertIn("if (Event.WorldTick > Tick || !EventRoleMatches(Event,Rule,EventSubject) || !EventPayloadMatches(Event,Rule)) continue;", helper)
+        self.assertLess(helper.index("if (Event.WorldTick > Tick || !EventRoleMatches(Event,Rule,EventSubject) || !EventPayloadMatches(Event,Rule)) continue;"), helper.index("Out = Event;"))
         self.assertIn("Event.EventType != Rule.EventType || !AppliesTo(Event,EventSubject)", helper)
         self.assertIn("!Next.EventId.IsValid()", helper)
         self.assertIn("narrative event history did not advance", helper)

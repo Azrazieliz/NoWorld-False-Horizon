@@ -76,7 +76,7 @@ bool FOGTurnBattle::Initialize(
     SourceCapabilities=FOGCombatSourceCapabilityResolver(); CanonicalOperations=FOGCombatCanonicalOperationExecutor();
     // Opening resource truth comes only from admitted shared specifications, never caller snapshots.
     for (auto& Unit:State.Units) { Unit.BattleResources.Reset(); Unit.NativeEffects.Reset(); }
-    NativeCompletedSkills.Reset(); NativePhaseStartSequence=0;
+    NativeCompletedSkills.Reset(); NativeCompletionVersions.Reset(); NativePhaseStartSequence=0;
     NativeEffectDefinitions.Reset(); WorldAbilities.Reset(); WorldCasts.Reset(); WorldAbilityReadyAt.Reset(); WorldExecutionProof.Reset();
     State.WorldElapsedMilliseconds=0;
     NativeResourceSpecifications.Reset();
@@ -665,6 +665,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
     OutError.Reset();
     FOGCombatUnitState* Source=FindMutableUnit(Action.SourceUnitId);
     if (!Source) { OutError=TEXT("Validated combat source is unavailable."); return false; }
+    const FOGContentId AcceptedVersion=Source->SkillSet.CurrentForm;
     const bool bInterrupt=Action.InterruptPriority>0;
     if (!bInterrupt && State.ExecutionMode==EOGCombatExecutionMode::Turn && State.ResolvedOrdinaryTurns==MAX_int64)
     { OutError=TEXT("Turn action count exhausted the current representation."); return false; }
@@ -746,6 +747,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
     Resolved.SkillId = Action.SkillId;
     Resolved.PayloadJson = Action.ResolutionJson;
     Resolved.bInterrupt = bInterrupt;
+    if (!bInterrupt && State.ExecutionMode==EOGCombatExecutionMode::Turn) Resolved.AcceptedSkillVersionId=AcceptedVersion;
     if (StandardNext.IsSet())
     {
         TimelineChanges.RemoveAll([&](const FOGCombatTimelineChange& Change) { return Change.ActorId == Action.SourceUnitId; });
@@ -761,7 +763,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
     const int64 ResolvedSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Resolved));
     if (!bInterrupt && State.ExecutionMode==EOGCombatExecutionMode::Turn)
-        RecordNativeCompletedSkill(Action,ResolvedSequence);
+        RecordNativeCompletedSkill(Action,ResolvedSequence,AcceptedVersion);
     QueueTriggerEvent(TEXT("OnActionResolved"),Action.SourceUnitId,
         Action.TargetUnitIds.IsEmpty()?FOGEntityId():Action.TargetUnitIds[0],Action.SkillId,ResolvedSequence);
     if (!bInterrupt) QueueTriggerEvent(TEXT("OnOwnerActionEnd"),Action.SourceUnitId,Action.SourceUnitId,Action.SkillId,ResolvedSequence);
@@ -1030,11 +1032,13 @@ bool FOGTurnBattle::ApplyHealingMutating(
     return true;
 }
 
-void FOGTurnBattle::RecordNativeCompletedSkill(const FOGResolvedCombatAction& Action,int64 Sequence)
+void FOGTurnBattle::RecordNativeCompletedSkill(const FOGResolvedCombatAction& Action,int64 Sequence,const FOGContentId& AcceptedVersion)
 {
     if (!Action.SkillId.IsValid()) return;
     auto& History=NativeCompletedSkills.FindOrAdd(Action.SourceUnitId);
+    if (const auto* Previous=History.Find(Action.SkillId)) NativeCompletionVersions.Remove(*Previous);
     History.Add(Action.SkillId,Sequence);
+    if (AcceptedVersion.IsValid()) NativeCompletionVersions.Add(Sequence,AcceptedVersion);
 }
 
 bool FOGTurnBattle::ChangePresenceMutating(

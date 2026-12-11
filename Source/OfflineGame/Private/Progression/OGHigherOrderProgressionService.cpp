@@ -272,6 +272,30 @@ bool FOGHigherOrderProgressionService::AcquireWorldFantasmFromConvergence(const 
     { Error=TEXT("World Fantasm acquisition has no matching retained Convergence root."); return false; }
     return GrantFirstWorldFantasmFromAttestedMR(Copy,Cause,Tick,Error);
 }
+bool FOGHigherOrderProgressionService::AcquireWorldFantasmFromGacha(const FOGEntityId& CopyId,
+    const FOGEntityId& Pull,int64 Tick,FString& Error)
+{
+    if (!Store.IsWriteTransactionActive() || !Pull.IsValid())
+    { Error=TEXT("A drawn World Fantasm acquisition requires its issuing Gacha transaction."); return false; }
+    bool HasCopy=false; FOGCharacterManifestationRecord Copy;
+    if (!CheckOwnedProgression(Store,CopyId,Tick,true,HasCopy,Copy,Error) ||
+        !FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,Tick,Error)) return false;
+    bool Found=false; FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(Pull,Found,Receipt,Error)) return false;
+    TSharedPtr<FJsonObject> Payload;
+    FString Identity,Version,Rarity;
+    if (!Found || Receipt.EventId!=Pull || Receipt.EventType!=TEXT("gacha_pull") ||
+        Receipt.WorldTick!=Tick || Receipt.PrimaryEntity!=Copy.OwningRulerId ||
+        !Receipt.RelatedEntities.Contains(CopyId) || Copy.ManifestationId!=CopyId ||
+        Copy.OriginPullEventId!=Pull || Copy.AcquisitionWorldTick!=Tick ||
+        !Copy.IsLiveLifecycle() || Copy.CurrentRarity!=TEXT("MR") ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson),Payload) || !Payload ||
+        !Payload->TryGetStringField(TEXT("identity"),Identity) || FOGContentId(Identity)!=Copy.IdentityId ||
+        !Payload->TryGetStringField(TEXT("version"),Version) || FOGContentId(Version)!=Copy.ActiveVersionId ||
+        !Payload->TryGetStringField(TEXT("rarity"),Rarity) || FName(*Rarity)!=TEXT("MR"))
+    { Error=TEXT("World Fantasm acquisition requires this exact directly drawn Current Rarity MR copy."); return false; }
+    return GrantFirstWorldFantasmFromAttestedMR(Copy,Pull,Tick,Error);
+}
 bool FOGHigherOrderProgressionService::GrantFirstWorldFantasmFromAttestedMR(
     const FOGCharacterManifestationRecord& Copy,const FOGEntityId& Cause,int64 Tick,FString& Error)
 {
@@ -285,27 +309,43 @@ bool FOGHigherOrderProgressionService::GrantFirstWorldFantasmFromAttestedMR(
         Error=TEXT("Current Rarity MR promotion cannot predate the retained World Fantasm acquisition.");
         return false;
     }
-    auto* Library=UOGDefinitionLibrary::Get();
-    if (!Library || !Library->bDiscovered || Library->bDiscovering || Library->bPublishing)
-    { Error=TEXT("MR promotion requires the already published immutable Character Identity."); return false; }
-    auto* Source=Cast<UOGCharacterIdentityAsset>(Library->Resolve(TEXT("character_identity"),Copy.IdentityId));
-    if (!Source || Source->DefinitionId!=Copy.IdentityId || Source->Identity.IdentityId!=Copy.IdentityId ||
-        !Source->ValidateDefinition(Error))
-    { if (Error.IsEmpty()) Error=TEXT("MR promotion could not prove an immutable Character Origin Rarity."); return false; }
-    auto Lease=Library->AcquireConsumerInternal(TEXT("character_identity"),Copy.IdentityId,
-        Source,PackageHost,Error,false,true);
-    if (!Lease) return false;
-    for (const auto& Band:OriginGradeBands)
-        if (Band.Rarity==Source->Identity.OriginRarity)
-        { State.GradeId=FOGContentId(Band.Fantasm); break; }
-    if (!State.GradeId.IsValid())
-    { Error=TEXT("The immutable Origin Rarity has no established World Fantasm grade."); return false; }
+    TUniquePtr<FOGDefinitionConsumerLease> Lease;
+    if (!ResolveWorldFantasmGradeSource(Copy.IdentityId,PackageHost,true,State.GradeId,Lease,Error)) return false;
     State.ManifestationId=CopyId;
     State.UnlockedWorldTick=State.UpdatedWorldTick=Tick;
     // Acquisition grants the grade only, not a guessed battlefield expression.
     return Store.UpsertManifestationWorldFantasmState(State,Error) &&
         AppendHigherOrderHistory(Store,CopyId,TEXT("progression.world_fantasm_unlocked"),Tick,Tick,
             State.GradeId,FOGContentId(),State.ExpressionProfileId,State.EvolutionStateJson,FString(),Error,Cause);
+}
+
+bool FOGHigherOrderProgressionService::ResolveWorldFantasmGradeSource(const FOGContentId& Identity,
+    FOGOptionalPackageHost* Host,bool bActionTransaction,FOGContentId& Grade,
+    TUniquePtr<FOGDefinitionConsumerLease>& Lease,FString& Error)
+{
+    Grade=FOGContentId(); Lease.Reset();
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (!IsInGameThread() || !Library || !Identity.IsValid() || Library->bDiscovering || Library->bPublishing ||
+        (bActionTransaction && !Library->bDiscovered))
+    { Error=TEXT("Direct MR requires the published immutable Character Identity."); return false; }
+    auto* Source=Cast<UOGCharacterIdentityAsset>(Library->Resolve(TEXT("character_identity"),Identity));
+    if (!Source || Source->DefinitionId!=Identity || Source->Identity.IdentityId!=Identity ||
+        !Source->ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("Direct MR could not prove an immutable Character Origin Rarity."); return false; }
+    Lease=Library->AcquireConsumerInternal(TEXT("character_identity"),Identity,Source,Host,Error,false,bActionTransaction);
+    if (!Lease) return false;
+    for (const auto& Band:OriginGradeBands)
+        if (Band.Rarity==Source->Identity.OriginRarity)
+        { Grade=FOGContentId(Band.Fantasm); return true; }
+    Error=TEXT("The immutable Origin Rarity has no established World Fantasm grade.");
+    return false;
+}
+
+bool FOGHigherOrderProgressionService::ValidateGachaDirectMRGradeSource(const FOGContentId& Identity,
+    FOGOptionalPackageHost* Host,FString& Error)
+{
+    FOGContentId Grade; TUniquePtr<FOGDefinitionConsumerLease> Lease;
+    return ResolveWorldFantasmGradeSource(Identity,Host,false,Grade,Lease,Error);
 }
 
 bool FOGHigherOrderProgressionService::UnlockOrEvolveWorldFantasm(

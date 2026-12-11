@@ -270,7 +270,7 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
             Memory.MemoryId,
             FName(TEXT("semantic_memory")),
             CreatedWorldTick,
-            TEXT("{}"),
+            bExisting ? ExistingState : TEXT("{}"),
             Error))
     {
         return Fail(Error);
@@ -284,6 +284,10 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
         ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 "
         "WHERE EXISTS (SELECT 1 FROM entities WHERE id = ?1 "
         "AND typeof(created_world_tick) = 'integer' AND created_world_tick BETWEEN 0 AND ?8) "
+        "AND EXISTS (SELECT 1 FROM entities WHERE id = ?2 "
+        "AND typeof(created_world_tick) = 'integer' AND created_world_tick BETWEEN 0 AND ?8) "
+        "AND (?3 IS NULL OR EXISTS (SELECT 1 FROM entities WHERE id = ?3 "
+        "AND typeof(created_world_tick) = 'integer' AND created_world_tick BETWEEN 0 AND ?8)) "
         "AND (?4 IS NULL OR EXISTS (SELECT 1 FROM world_events WHERE event_id = ?4 "
         "AND typeof(world_tick) = 'integer' AND world_tick BETWEEN 0 AND ?8)) "
         "ON CONFLICT(memory_entity_id) DO UPDATE SET "
@@ -322,7 +326,7 @@ bool FOGSQLiteWorldStore::UpsertSemanticMemory(
     }
 
     if (!bApplied)
-        return Fail(TEXT("Semantic memory requires the same owner and causal evidence without erasing retained provenance."));
+        return Fail(TEXT("Semantic memory requires exact owner, optional subject and evidence chronology without erasing retained provenance."));
     if (!CommitTransaction(OutError))
         return Fail(FString(OutError));
     return true;
@@ -346,8 +350,9 @@ bool FOGSQLiteWorldStore::TryReadSemanticMemory(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT owner_entity_id, subject_entity_id, source_event_id, memory_type_content_id, "
-        "salience_bps, state_json FROM semantic_memories WHERE memory_entity_id = ?;";
+        "SELECT m.owner_entity_id, m.subject_entity_id, m.source_event_id, m.memory_type_content_id, "
+        "m.salience_bps, m.state_json, e.kind FROM semantic_memories m "
+        "LEFT JOIN entities e ON e.id=m.memory_entity_id WHERE m.memory_entity_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -365,21 +370,26 @@ bool FOGSQLiteWorldStore::TryReadSemanticMemory(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
-        bOutFound = true;
-        OutMemory.MemoryId = MemoryId;
-        OutMemory.OwnerEntityId = ParseCharacterEntity(CharacterColumnText(Statement, 0));
-        OutMemory.SubjectEntityId = ParseCharacterEntity(CharacterColumnText(Statement, 1));
-        OutMemory.SourceEventId = ParseCharacterEntity(CharacterColumnText(Statement, 2));
-        OutMemory.MemoryTypeId = FOGContentId(CharacterColumnText(Statement, 3));
-        OutMemory.SalienceBps = sqlite3_column_int(Statement, 4);
-        OutMemory.StateJson = CharacterColumnText(Statement, 5);
-
-        if (!OutMemory.OwnerEntityId.IsValid() || !OutMemory.MemoryTypeId.IsValid())
+        FOGSemanticMemoryRecord Candidate;
+        Candidate.MemoryId = MemoryId;
+        Candidate.OwnerEntityId = ParseCharacterEntity(CharacterColumnText(Statement, 0));
+        Candidate.SubjectEntityId = ParseCharacterEntity(CharacterColumnText(Statement, 1));
+        Candidate.SourceEventId = ParseCharacterEntity(CharacterColumnText(Statement, 2));
+        Candidate.MemoryTypeId = FOGContentId(CharacterColumnText(Statement, 3));
+        if (!Candidate.OwnerEntityId.IsValid() || !Candidate.MemoryTypeId.IsValid() ||
+            (sqlite3_column_type(Statement, 1) != SQLITE_NULL && !Candidate.SubjectEntityId.IsValid()) ||
+            (sqlite3_column_type(Statement, 2) != SQLITE_NULL && !Candidate.SourceEventId.IsValid()) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, 0, 10000) ||
+            FName(*CharacterColumnText(Statement, 6)) != TEXT("semantic_memory"))
         {
-            OutError = TEXT("Stored semantic memory is invalid.");
+            OutError = TEXT("Stored semantic memory has invalid canonical identity, salience or provenance.");
             sqlite3_finalize(Statement);
             return false;
         }
+        Candidate.SalienceBps = sqlite3_column_int(Statement, 4);
+        Candidate.StateJson = CharacterColumnText(Statement, 5);
+        OutMemory = MoveTemp(Candidate);
+        bOutFound = true;
     }
     else if (Step != SQLITE_DONE)
     {

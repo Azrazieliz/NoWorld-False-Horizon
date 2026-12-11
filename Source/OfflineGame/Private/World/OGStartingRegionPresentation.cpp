@@ -1,4 +1,5 @@
 #include "World/OGWorldRegionManifest.h"
+#include "Progression/OGHigherOrderProgressionService.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "Misc/ConfigCacheIni.h"
 #include "EngineSettings/GameMapsSettings.h"
@@ -5887,6 +5888,9 @@ bool ValidateInstalledPlayableGachaPool(
     }
     auto CheckMember=[&](const FOGGachaPoolEntry& Pool)
     {
+        if (Pool.Rarity==TEXT("MR") &&
+            !FOGHigherOrderProgressionService::ValidateGachaDirectMRGradeSource(Pool.IdentityId,Host,OutError))
+            return false;
         const FOGGate12CharacterVisualEntry* Installed =
             Catalog->FindExact(Pool.IdentityId,Pool.VersionId,Host);
         if (!Installed || Installed->ApprovedWorldPlayableClass.IsNull())
@@ -6015,7 +6019,7 @@ bool AOGWorldPresentationHud::ExecuteActiveGachaDraw(
         !bHasActiveGachaPresentation || GachaSeedOwner!=DrawRuler || GachaCommandSeed!=DrawSeed ||
         !FOGGachaBannerDefinition::StaticStruct()->CompareScriptStruct(&ActiveGachaBanner,&DrawBanner,0))
     { OutError=TEXT("Canonical acquisition lifetime changed during source validation."); FoundationStatusMessage=OutError; return false; }
-    FOGGachaService Gacha(*Store);
+    FOGGachaService Gacha(*Store,Core->GetOptionalPackageHost());
     TArray<FOGGachaPullResult> Results;
     if (!Gacha.PullBatch(DrawBanner,DrawRuler,
             Tick,DrawSeed,Count, Results, OutError))
@@ -6064,7 +6068,7 @@ bool AOGWorldPresentationHud::ListInstalledGachaBanners(TArray<FOGGachaBannerDef
     const auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     if (!Core || !Core->IsCoreReady() || !Session || !Session->IsBoundToStoredRuler())
     { Out.Reset(); Error=TEXT("No stored player World for live banner discovery."); return false; }
-    return FOGInstalledGachaBannerLibrary::Collect(Core->GetCanonicalWorldTick(),Out,Error);
+    return FOGInstalledGachaBannerLibrary::Collect(Core->GetCanonicalWorldTick(),Out,Error,nullptr,Core->GetOptionalPackageHost());
 }
 bool AOGWorldPresentationHud::SelectInstalledGachaBanner(const FOGContentId& Id,FString& Error)
 {

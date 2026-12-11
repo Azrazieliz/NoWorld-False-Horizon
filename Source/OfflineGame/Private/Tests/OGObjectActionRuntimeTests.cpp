@@ -204,6 +204,7 @@ bool FOGObjectActionOutputArchetypeQuoteTest::RunTest(const FString&)
         F.Store.TryReadItemInstance(Created[0],Found,Item,F.Error) && Found &&
         Item.CurrentRankId==F.Product->InitialRankId && Item.QualityId==F.Product->InitialQualityId &&
         Item.OwnerEntityId==F.Ruler);
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionExactFacilityTest,
     "OfflineGame.Objects.Crafting.CanonicalFacilityPresenceQualifiesAuthoredRecipe",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)

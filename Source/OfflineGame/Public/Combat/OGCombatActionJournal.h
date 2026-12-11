@@ -8,7 +8,7 @@
 /** Exact already-accepted boss/phase evidence supplied by the owning World transaction. */
 struct FOGCombatPhaseTransitionWitness
 {
-    FOGContentId EdgeId,CompletedSkillId;
+    FOGContentId EdgeId,CompletedSkillId,BossCompletedVersionId;
     FOGEntityId BossUnitId;
     int64 BossCompletionSequence=-1;
     int64 PreviousPhaseStartSequence=-1;

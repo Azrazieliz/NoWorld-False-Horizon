@@ -9,7 +9,7 @@ class QuestRewardEvidenceTests(unittest.TestCase):
     def test_completion_and_advancement_share_the_event_eligibility_predicate(self):
         text = SOURCE.read_text(encoding="utf-8")
         proof = text.split("bool FOGNarrativeService::MatchesQuestObjectiveEvidence(", 1)[1].split("bool FOGNarrativeService::Preview(", 1)[0]
-        for condition in ("Event.EventType==Objective.Event.EventType", "Event.PrimaryEntity==Subject || Event.RelatedEntities.Contains(Subject)",
+        for condition in ("Event.EventType==Objective.Event.EventType", "EventRoleMatches(Event,Objective.Event,Subject)",
                           "Event.WorldTick<=AsOf", "Objective.bAllowHistoricalEvents",
                           "!Baseline->Contains(Event.EventId)", "State.StartedWorldTick"):
             self.assertIn(condition, proof)

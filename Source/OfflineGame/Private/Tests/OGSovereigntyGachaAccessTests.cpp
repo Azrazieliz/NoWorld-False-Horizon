@@ -1,6 +1,7 @@
 #include "Gacha/OGGachaService.h"
 #include "Gacha/OGRulerGachaAccessService.h"
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Runtime/OGFoundationStrategicRuntime.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGTerritoryControlService.h"
 #include "World/OGWorldTimeService.h"
@@ -376,6 +377,25 @@ bool FOGTerritoryReclamationAndSovereigntyTest::RunTest(
             30,
             80,
             Error));
+
+    FOGFoundationStrategicRuntime Strategy(Store);
+    FOGFoundationStrategicContext Ordinary;
+    Ordinary.OwnerId = RulerA;
+    Ordinary.ClaimId = ClaimAId;
+    FOGFoundationStrategicCommand Reclaim;
+    Reclaim.Action = EOGFoundationStrategicAction::ReclaimClaim;
+    Reclaim.WorldTick = 31;
+    FOGFoundationStrategicCommandResult DirectResult;
+    TestFalse(TEXT("Ownership and a valid deadline cannot substitute for regained control"),
+        Strategy.Execute(Ordinary, Reclaim, DirectResult, Error));
+    TestFalse(TEXT("Ordinary strategy does not expose a universal reclaim action"),
+        FOGFoundationStrategicRuntime::GetMenuEntries(Ordinary).ContainsByPredicate([](const auto& Entry)
+        { return Entry.Action == EOGFoundationStrategicAction::ReclaimClaim; }));
+    bool bClaimStillFound = false;
+    FOGTerritoryClaimRecord StillDisplaced;
+    TestTrue(TEXT("The rejected action leaves displaced sovereignty intact"),
+        Store.TryReadTerritoryClaim(ClaimAId, bClaimStillFound, StillDisplaced, Error) &&
+        bClaimStillFound && StillDisplaced.ControlState == TEXT("displaced"));
 
     TestTrue(
         TEXT("Suspend gacha qualification during reclamation grace"),

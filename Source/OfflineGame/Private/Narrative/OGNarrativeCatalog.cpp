@@ -32,6 +32,7 @@ bool ReadEvent(const FObject& O, FOGNarrativeEventRule& Out, const FString& At, 
     if (!Subject.Equals(TEXT("ruler"),ESearchCase::CaseSensitive) && !Subject.Equals(TEXT("subject"),ESearchCase::CaseSensitive))
         return Fail(Error,At,TEXT("subject must be ruler or subject"));
     Out.bSubjectIsRuler = Subject.Equals(TEXT("ruler"),ESearchCase::CaseSensitive);
+    if (!Boolean(O,TEXT("require_primary_subject"),Out.bRequirePrimarySubject,At,Error)) return false;
     if (O->HasField(TEXT("payload_string_equals")))
     {
         FObject Payload;
@@ -43,7 +44,7 @@ bool ReadEvent(const FObject& O, FOGNarrativeEventRule& Out, const FString& At, 
 bool ValidEventPayload(const FOGNarrativeEventRule& Rule)
 {
     if (Rule.PayloadStringEquals.Num()>64 ||
-        (Rule.EventType.IsNone() && !Rule.PayloadStringEquals.IsEmpty())) return false;
+        (Rule.EventType.IsNone() && (!Rule.PayloadStringEquals.IsEmpty() || Rule.bRequirePrimarySubject))) return false;
     for (const auto& Pair:Rule.PayloadStringEquals)
         if (!Token(Pair.Key) || Pair.Value.IsEmpty()) return false;
     return true;
@@ -128,7 +129,7 @@ bool ReadConditions(const FObject& O, FOGNarrativeConditions& Out, const FString
         for (const auto& V : *A)
         {
             FObject E; FOGNarrativeEventRule R;
-            if (!Object(V,E,At,Error) || !Fields(E,{TEXT("event_type"),TEXT("subject"),TEXT("payload_string_equals")},At,Error) || !ReadEvent(E,R,At,Error)) return false;
+            if (!Object(V,E,At,Error) || !Fields(E,{TEXT("event_type"),TEXT("subject"),TEXT("payload_string_equals"),TEXT("require_primary_subject")},At,Error) || !ReadEvent(E,R,At,Error)) return false;
             (Index == 0 ? Out.RequiredEvents : Out.ExcludedEvents).Add(MoveTemp(R));
         }
     }
@@ -275,6 +276,7 @@ bool ValidConditions(const FOGNarrativeConditions& C, bool HasSubject, const FSt
         {
             FString Key = FString(E.bSubjectIsRuler ? TEXT("ruler:") : TEXT("subject:")) + E.EventType.ToString().ToLower();
             TArray<FString> Fields;
+            Key+=E.bRequirePrimarySubject ? TEXT("|primary") : TEXT("|participant");
             E.PayloadStringEquals.GetKeys(Fields); Fields.Sort();
             for (const FString& Field:Fields)
             {
@@ -374,7 +376,7 @@ bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, F
             FObject Expiration;
             const FString ExpirationAt = At + TEXT(".expires_on");
             if (!Child(O,TEXT("expires_on"),Expiration,At,Error) ||
-                !Fields(Expiration,{TEXT("event_type"),TEXT("subject"),TEXT("outcome"),TEXT("payload_string_equals")},ExpirationAt,Error) ||
+                !Fields(Expiration,{TEXT("event_type"),TEXT("subject"),TEXT("outcome"),TEXT("payload_string_equals"),TEXT("require_primary_subject")},ExpirationAt,Error) ||
                 !ReadEvent(Expiration,Q.ExpirationEvent,ExpirationAt,Error)) return false;
             if (Expiration->HasField(TEXT("outcome")))
             {
@@ -389,7 +391,7 @@ bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, F
         for (const auto& Item : *Objectives)
         {
             FObject R; FOGNarrativeObjective Objective;
-            if (!Object(Item,R,At,Error) || !Fields(R,{TEXT("objective_id"),TEXT("display_name"),TEXT("event_type"),TEXT("subject"),TEXT("required_count"),TEXT("allow_historical_events"),TEXT("payload_string_equals")},At,Error) ||
+            if (!Object(Item,R,At,Error) || !Fields(R,{TEXT("objective_id"),TEXT("display_name"),TEXT("event_type"),TEXT("subject"),TEXT("required_count"),TEXT("allow_historical_events"),TEXT("payload_string_equals"),TEXT("require_primary_subject")},At,Error) ||
                 !Id(R,TEXT("objective_id"),Objective.ObjectiveId,At,Error) || !String(R,TEXT("display_name"),Objective.DisplayName,At,Error) ||
                 !ReadEvent(R,Objective.Event,At,Error) || !Integer(R,TEXT("required_count"),Objective.RequiredCount,At,Error,1,1000) ||
                 !Boolean(R,TEXT("allow_historical_events"),Objective.bAllowHistoricalEvents,At,Error)) return false;

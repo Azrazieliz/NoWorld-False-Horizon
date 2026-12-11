@@ -21,7 +21,8 @@ namespace
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
 // v8 records explicitly scoped specialized passive-action bindings.
 // v9 uses the same payload but requires live-authored effect clock invariants.
-constexpr int32 CheckpointVersion=12;
+constexpr int32 CheckpointVersion=13;
+constexpr int32 NativeSkillVersionWitnessVersion=13;
 constexpr int32 NativeCombatPhaseBoundaryVersion=12;
 constexpr int32 NativePriorSkillHistoryVersion=11;
 constexpr int32 CrossSourceStackOwnershipVersion=10;
@@ -77,6 +78,7 @@ public:
             F.Field(V.Root); F.Field(V.Specification); F.Field(V.StartedAt); F.Field(V.Seed);
             F.Set(V.CompletedSteps); F.Map(V.Activations); F.Field(V.bCostsPaid); F.Field(V.bHadContact);
             F.Set(V.BeforeEffectTargets); F.Array(V.ContactTargets);
+            if (Version>=NativeSkillVersionWitnessVersion) F.Field(V.AcceptedVersion);
         });
         F.Map(B.LastEffectiveHpDamage);
         F.Array(B.Log.Events); F.Field(B.Log.NextSequence);
@@ -145,6 +147,7 @@ public:
         if (Version>=NativePriorSkillHistoryVersion)
             F.MapWith(B.NativeCompletedSkills,[&](auto& History){ F.Map(History); });
         if (Version>=NativeCombatPhaseBoundaryVersion) F.Field(B.NativePhaseStartSequence);
+        if (Version>=NativeSkillVersionWitnessVersion) F.Map(B.NativeCompletionVersions);
         return !Archive.IsError();
     }
     static bool HasExactEffectClock(const FOGTurnBattle& B,const FOGCombatUnitState& Target,
@@ -572,6 +575,8 @@ public:
                     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(E.PayloadJson),Payload) || !Payload ||
                         !Payload->TryGetBoolField(TEXT("world_cast"),bWorldCast) || !bWorldCast) continue;
                     RetainedStart=Index;
+                    if (E.AcceptedSkillVersionId!=C.AcceptedVersion)
+                    { Error=TEXT("Held World cast differs from its accepted source Version."); return false; }
                     if (Payload->HasField(TEXT("seed_sequence_exact")) || Payload->HasField(TEXT("action_id")))
                     {
                         FString ActionText,SequenceText; int64 SeedSequence=-1;
@@ -758,10 +763,13 @@ public:
                 if (SkillReceipt.Value>=FirstRetainedSequence)
                 {
                     const auto* Entry=ResolvedSkillReceipts.FindRef(SkillReceipt.Value);
-                    if (!Entry || Entry->SourceUnitId!=OwnerHistory.Key || Entry->SkillId!=SkillReceipt.Key) return Bad();
+                    if (!Entry || Entry->SourceUnitId!=OwnerHistory.Key || Entry->SkillId!=SkillReceipt.Key ||
+                        Entry->AcceptedSkillVersionId!=B.NativeCompletionVersions.FindRef(SkillReceipt.Value)) return Bad();
                 }
             }
         }
+        for (const auto& Witness:B.NativeCompletionVersions)
+            if (!ClaimedSkillReceipts.Contains(Witness.Key) || !Witness.Value.IsValid()) return Bad();
         if (!B.ValidateMechanismStateClosure(Error)) return false;
         for (const auto& Pair:B.MechanismStates)
             if (!Pair.Value.Value->Validate(B,Error)) return false;

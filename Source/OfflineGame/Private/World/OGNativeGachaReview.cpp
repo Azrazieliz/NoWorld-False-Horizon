@@ -37,7 +37,7 @@ bool AOGWorldPresentationHud::ExecuteReviewedGachaDraw(int32 Count,const FString
         !FOGGachaBannerDefinition::StaticStruct()->CompareScriptStruct(&ActiveGachaBanner,&DrawBanner,0))
     { Error=TEXT("Canonical acquisition lifetime changed during source validation."); return false; }
     TArray<FOGGachaPullResult> Results;
-    if (!FOGGachaService(*Store).PullBatchReviewed(DrawBanner,DrawRuler,
+    if (!FOGGachaService(*Store,Core->GetOptionalPackageHost()).PullBatchReviewed(DrawBanner,DrawRuler,
         Tick,DrawSeed,Count,Token,Results,Error,BatchTicketId,DesignatedVersionId)) return false;
     LastGachaResults=MoveTemp(Results);
     for (const auto& Result:LastGachaResults)

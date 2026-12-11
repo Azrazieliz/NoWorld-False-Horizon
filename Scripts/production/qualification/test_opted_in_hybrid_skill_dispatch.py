@@ -18,9 +18,9 @@ class OptedInHybridSkillDispatch(unittest.TestCase):
         world = (SOURCE / "Private/Runtime/OGGameCoreWorldCombat.cpp").read_text()
         turn = (SOURCE / "Private/Runtime/OGGameCoreSubsystem.cpp").read_text()
         self.assertLess(world.index("!WorldStore->CommitTransaction(Error)) return Fail();", world.index("FOGNativeBattleOutcome Outcome;")),
-                        world.index("QueueCommittedAuthoredPhaseRequest(Event,FirstSequence)"))
+                        world.index("QueueCommittedAuthoredPhaseRequest(Event)"))
         branch = turn.split("const bool bCaptureActionSetup=", 1)[1]
-        self.assertLess(branch.index("!WorldStore->CommitTransaction(OutError)"), branch.index("QueueCommittedAuthoredPhaseRequest(ActionEvent,FirstSequence)"))
+        self.assertLess(branch.index("!WorldStore->CommitTransaction(OutError)"), branch.index("QueueCommittedAuthoredPhaseRequest(ActionEvent)"))
         run = world.split("void UOGGameCoreSubsystem::DispatchCommittedAuthoredPhaseRequest", 1)[1].split(
             "bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode", 1)[0]
         self.assertLess(run.index("PendingAuthoredPhaseRequest.Reset()"), run.index("SetOwnedCombatExecutionModeInternal"))

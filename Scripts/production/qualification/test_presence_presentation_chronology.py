@@ -86,6 +86,23 @@ class PresencePresentationChronologyTests(unittest.TestCase):
         self.assertEqual(self.db.execute(sql, at('copy', 'forest', 13)).rowcount, 0)
         self.assertEqual(self.db.execute(sql, at('copy', 'forest', 14)).rowcount, 1)
 
+    def test_canonical_presence_requires_a_live_exact_manifestation_body(self):
+        contents = (PERSISTENCE / 'OGSQLiteWorldStore.World.cpp').read_text(encoding='utf-8')
+        body = contents.split('bool FOGSQLiteWorldStore::UpsertWorldPresence(', 1)[1]
+        literals = re.search(r'const char\* Sql =\s*(.*?);\s*\n', body, re.S).group(1)
+        sql = ''.join(json.loads(literal) for literal in re.findall(r'"(?:\\.|[^"\\])*"', literals))
+        at = lambda tick: ('copy', 'town', 1, 2, 3, 'ground', tick)
+        self.assertEqual(self.db.execute(sql, at(10)).rowcount, 1)
+        self.db.execute("UPDATE character_manifestations SET lifecycle_state='converged'")
+        self.assertEqual(self.db.execute(sql, at(11)).rowcount, 0)
+        self.assertEqual(self.db.execute("SELECT updated_world_tick FROM world_presence").fetchone(), (10,))
+        self.db.execute("UPDATE character_manifestations SET lifecycle_state='grand'")
+        self.assertEqual(self.db.execute(sql, at(11)).rowcount, 1)
+        self.db.execute("UPDATE entities SET kind='npc' WHERE id='copy'")
+        self.assertEqual(self.db.execute(sql, at(12)).rowcount, 0)
+        self.db.execute("INSERT INTO entities(id,kind) VALUES ('missing-copy','character_manifestation')")
+        self.assertEqual(self.db.execute(sql, ('missing-copy', *at(12)[1:])).rowcount, 0)
+
     def test_manifestation_presentation(self):
         self.exercise('OGSQLiteWorldStore.Items.cpp', 'UpsertManifestationPresentationState',
                       'manifestation_presentation_state',

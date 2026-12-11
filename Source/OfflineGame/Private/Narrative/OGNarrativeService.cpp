@@ -99,6 +99,11 @@ bool VerifyQuestOpportunityEvidence(IOGWorldStore& Store,const FOGEntityId& Rule
         return true;
     return FailObservation();
 }
+bool EventRoleMatches(const FOGWorldEvent& Event,const FOGNarrativeEventRule& Rule,const FOGEntityId& Subject)
+{
+    return Subject.IsValid() && (Event.PrimaryEntity==Subject ||
+        (!Rule.bRequirePrimarySubject && Event.RelatedEntities.Contains(Subject)));
+}
 bool EventPayloadMatches(const FOGWorldEvent& Event,const FOGNarrativeEventRule& Rule)
 {
     if (Rule.PayloadStringEquals.IsEmpty()) return true;
@@ -132,7 +137,7 @@ bool VerifySavedQuestClosure(IOGWorldStore& Store,const FOGEntityId& Ruler,const
         Cause.WorldTick>Project.ResolveWorldTick || (!AppliesToClosure(Ruler) && !AppliesToClosure(Subject)))
         return Fail(Error,TEXT("quest closure"),TEXT("saved source does not match the quest timeline or subject"));
     if (Rule && (Rule->EventType.IsNone() || Cause.EventType!=Rule->EventType || !EventPayloadMatches(Cause,*Rule) ||
-        !AppliesToClosure(Rule->bSubjectIsRuler ? Ruler : Subject)))
+        !EventRoleMatches(Cause,*Rule,Rule->bSubjectIsRuler ? Ruler : Subject)))
         return Fail(Error,TEXT("quest closure"),TEXT("saved source does not match the authored closure event type and subject role"));
 
     const FOGEntityId ReceiptId=ProjectId(Ruler,Kind,Quest,CauseId);
@@ -592,7 +597,7 @@ bool FindNarrativeEventAsOf(IOGWorldStore& Store, const FOGNarrativeEventRule& R
             if (!Event.EventId.IsValid() || Event.WorldTick < 0 ||
                 Event.EventType != Rule.EventType || !AppliesTo(Event,EventSubject))
                 return Fail(Error,TEXT("event condition"),TEXT("invalid canonical narrative event evidence"));
-            if (Event.WorldTick > Tick || !EventPayloadMatches(Event,Rule)) continue;
+            if (Event.WorldTick > Tick || !EventRoleMatches(Event,Rule,EventSubject) || !EventPayloadMatches(Event,Rule)) continue;
             Out = Event;
             return true;
         }
@@ -626,7 +631,7 @@ bool AcceptanceBaseline(IOGWorldStore& Store, const FOGNarrativeQuestDefinition&
                 if (E.EventType!=O.Event.EventType || !AppliesTo(E,Subject))
                     return Fail(Error,TEXT("acceptance"),TEXT("store returned an objective event outside its exact scope"));
                 if (E.WorldTick<Tick) { ReachedPast=true; break; }
-                if (!EventPayloadMatches(E,O.Event)) continue;
+                if (!EventRoleMatches(E,O.Event,Subject) || !EventPayloadMatches(E,O.Event)) continue;
                 if (E.WorldTick>Tick)
                     return Fail(Error,TEXT("acceptance"),TEXT("cannot accept before latest canonical objective history"));
                 if (Baseline.Num()==1000)
@@ -679,6 +684,51 @@ bool FindQuestCompletionReceipt(IOGWorldStore& Store,const FOGEntityId& Ruler,co
         Cursor=Next;
     }
 }
+bool VerifyLanguageTeachingEvidence(IOGWorldStore& Store, const FOGEntityLanguageRecord& Language,
+    bool& Verified, FOGWorldEvent& Event, FString& Error)
+{
+    Verified=false; Event=FOGWorldEvent();
+    FObject State; FString Invalid, Source;
+    if (!ReadObject(Language.StateJson,State,Invalid)) return true;
+    // Typed observations from other owners need no narrative receipt.
+    if (!State->HasField(TEXT("language_teaching_event_id"))) { Verified=true; return true; }
+    FGuid Guid;
+    if (!String(State,TEXT("language_teaching_event_id"),Source,TEXT("language"),Invalid) ||
+        !FGuid::Parse(Source,Guid) || !Guid.IsValid() || !Language.bHasObservedWorldTick ||
+        Language.ObservedWorldTick<0) return true;
+    const FOGEntityId ReceiptId(Guid);
+    bool Found=false;
+    if (!Store.TryReadWorldEvent(ReceiptId,Found,Event,Error)) return false;
+    if (!Found || Event.EventId!=ReceiptId || Event.EventType!=NarrativeReceiptType ||
+        Event.WorldTick!=Language.ObservedWorldTick || !Event.PrimaryEntity.IsValid() ||
+        (Event.PrimaryEntity!=Language.EntityId && !Event.RelatedEntities.Contains(Language.EntityId))) return true;
+    FObject Receipt; FString Schema, Kind;
+    const FArray* Lessons=nullptr;
+    if (!ReadObject(Event.PayloadJson,Receipt,Invalid) ||
+        !String(Receipt,TEXT("schema"),Schema,TEXT("lesson"),Invalid) || Schema!=NarrativeCommandReceiptSchema ||
+        !String(Receipt,TEXT("kind"),Kind,TEXT("lesson"),Invalid) ||
+        (Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::ChooseDialogue)) &&
+         Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::AcceptQuest)) &&
+         Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::CompleteQuest))) ||
+        !Array(Receipt,TEXT("language_teaching"),Lessons,TEXT("lesson"),Invalid,true)) return true;
+    int32 MatchingLessons=0;
+    for (const auto& Value:*Lessons)
+    {
+        FObject Lesson; FString Learner; FOGContentId Id;
+        if (!Object(Value,Lesson,TEXT("lesson"),Invalid) ||
+            !String(Lesson,TEXT("learner_id"),Learner,TEXT("lesson"),Invalid) ||
+            !OGNarrative::Id(Lesson,TEXT("language_id"),Id,TEXT("lesson"),Invalid)) return true;
+        if (Learner!=Language.EntityId.ToString() || Id!=Language.LanguageId) continue;
+        int32 Spoken=0, Written=0;
+        if (!Integer(Lesson,TEXT("spoken_proficiency_bps"),Spoken,TEXT("lesson"),Invalid,0,10000,true) ||
+            !Integer(Lesson,TEXT("written_proficiency_bps"),Written,TEXT("lesson"),Invalid,0,10000,true)) return true;
+        if (!(Spoken==Language.SpokenProficiencyBps && Written==Language.WrittenProficiencyBps)) return true;
+        ++MatchingLessons;
+    }
+    Verified=MatchingLessons==1;
+    return true;
+}
+
 bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOGNarrativeContext& Context,
     const FLocks& Locks, int64 Tick, FString& Stamp, TArray<FString>& Missing, FString& Error)
 {
@@ -692,8 +742,10 @@ bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOG
         {
             const auto* Proof=Languages.FindByPredicate([&](const auto& Language)
             { return Language.EntityId==Interactor && Language.LanguageId==Need.LanguageId; });
-            const bool Known=Proof && Proof->bHasObservedWorldTick &&
+            bool Known=Proof && Proof->bHasObservedWorldTick &&
                 Proof->ObservedWorldTick>=0 && Proof->ObservedWorldTick<=Tick;
+            FOGWorldEvent Lesson;
+            if (Known && !VerifyLanguageTeachingEvidence(Store,*Proof,Known,Lesson,Error)) return false;
             const int32 Proficiency=Known ? (Need.bWritten ? Proof->WrittenProficiencyBps : Proof->SpokenProficiencyBps) : 0;
             Part(Stamp,Interactor.ToString()); Part(Stamp,Need.LanguageId.ToString());
             Part(Stamp,LexToString(Known));
@@ -701,6 +753,7 @@ bool Conditions(IOGWorldStore& Store, const FOGNarrativeConditions& C, const FOG
             {
                 Part(Stamp,LexToString(Proficiency));
                 Part(Stamp,LexToString(Proof->ObservedWorldTick));
+                if (Lesson.EventId.IsValid()) StampEvent(Stamp,Lesson);
             }
             if (!Known || Proficiency<Need.MinimumProficiencyBps)
                 Missing.AddUnique(TEXT("The current character cannot establish the required language understanding."));
@@ -795,6 +848,13 @@ bool ReviewLanguageTeaching(IOGWorldStore& Store,const FOGNarrativeContext& Cont
         const int32 BeforeWritten=Prior?Prior->WrittenProficiencyBps:0;
         if (Prior && Prior->bHasObservedWorldTick && Prior->ObservedWorldTick>Tick)
             return Fail(Error,TEXT("language teaching"),TEXT("lesson cannot precede retained language history"));
+        if (Prior)
+        {
+            FOGWorldEvent Lesson; bool Verified=false;
+            if (!VerifyLanguageTeachingEvidence(Store,*Prior,Verified,Lesson,Error)) return false;
+            if (!Verified) return Fail(Error,TEXT("language teaching"),TEXT("retained lesson has no matching causal outcome"));
+            if (Lesson.EventId.IsValid()) StampEvent(Stamp,Lesson);
+        }
         for (const auto& Value:{Learner.ToString(),Rule.LanguageId.ToString(),LexToString(BeforeSpoken),
             LexToString(BeforeWritten),Prior?Prior->StateJson:FString()})
             Part(Stamp,Value);
@@ -1081,7 +1141,7 @@ bool FindFirstQuestClosure(IOGWorldStore& Store, const FOGNarrativeEventRule& Ru
         {
             if (Event.WorldTick < Since) return true;
             if (Event.WorldTick <= Tick && Event.EventId.IsValid() && Event.EventType == Rule.EventType &&
-                AppliesTo(Event, EventSubject) && EventPayloadMatches(Event,Rule))
+                EventRoleMatches(Event,Rule,EventSubject) && EventPayloadMatches(Event,Rule))
                 Out = Event;
         }
         Before = Next;
@@ -1229,8 +1289,8 @@ bool FOGNarrativeService::MatchesQuestObjectiveEvidence(const FOGWorldEvent& Eve
     const FOGEntityId Subject=Objective.Event.bSubjectIsRuler ? Ruler : State.SubjectId;
     const auto* Baseline=State.AcceptanceBaseline.Find(Objective.ObjectiveId);
     return Event.EventId.IsValid() && Event.WorldTick>=0 && Event.WorldTick<=AsOf &&
-        Event.EventType==Objective.Event.EventType && EventPayloadMatches(Event,Objective.Event) && Subject.IsValid() &&
-        (Event.PrimaryEntity==Subject || Event.RelatedEntities.Contains(Subject)) &&
+        Event.EventType==Objective.Event.EventType && EventPayloadMatches(Event,Objective.Event) &&
+        EventRoleMatches(Event,Objective.Event,Subject) &&
         (Objective.bAllowHistoricalEvents || Event.WorldTick>State.StartedWorldTick ||
             (Event.WorldTick==State.StartedWorldTick && Baseline && !Baseline->Contains(Event.EventId)));
 }

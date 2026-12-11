@@ -65,24 +65,41 @@ bool UOGSharedGachaBannerDefinition::ValidateResolvedReferences(const FOGDefinit
     return true;
 }
 bool FOGInstalledGachaBannerLibrary::Collect(int64 Tick, TArray<FOGGachaBannerDefinition>& Out,
-    FString& Error, int64* OutNextBoundaryWorldTick)
+    FString& Error,int64* OutNextBoundaryWorldTick,FOGOptionalPackageHost* Host)
+{
+    return CollectWithSources(Tick,Out,Error,OutNextBoundaryWorldTick,Host,nullptr);
+}
+bool FOGInstalledGachaBannerLibrary::CollectWithSources(int64 Tick,TArray<FOGGachaBannerDefinition>& Out,
+    FString& Error,int64* OutNextBoundaryWorldTick,FOGOptionalPackageHost* Host,
+    TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>>* ActiveSources)
 {
     if (OutNextBoundaryWorldTick) *OutNextBoundaryWorldTick = -1;
     Out.Reset(); Error.Reset();
     if (Tick<0) { Error=TEXT("Banner discovery requires actual canonical World time."); return false; }
     TArray<FOGInstalledScheduledGachaBanner> Schedules;
+    if (ActiveSources) ActiveSources->Reset();
+    TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>> LiveSources;
     TArray<UDataAsset*> Shared;
     if (auto* Library=UOGDefinitionLibrary::Get())
-        Library->List(TEXT("gacha"),UOGSharedGachaBannerDefinition::StaticClass(),Shared);
-    for (const auto* Asset:Shared)
     {
-        const auto* Definition=CastChecked<UOGSharedGachaBannerDefinition>(Asset);
-        if (!Definition->ValidateDefinition(Error)) return false;
-        Schedules.Add(Definition->Schedule);
+        Library->List(TEXT("gacha"),UOGSharedGachaBannerDefinition::StaticClass(),Shared);
+        for (auto* Asset:Shared)
+        {
+            FString SourceError;
+            auto Source=Library->AcquireAssetConsumer(Asset,Host,SourceError);
+            if (!Source) continue; // An unavailable package is not a visible schedule or competing authority.
+            const auto* Definition=CastChecked<UOGSharedGachaBannerDefinition>(Asset);
+            if (!Definition->ValidateDefinition(Error)) return false;
+            Schedules.Add(Definition->Schedule);
+            if (IsScheduleActive(Definition->Schedule,Tick))
+                LiveSources.Add(Definition->Schedule.Banner.BannerId,MoveTemp(Source));
+        }
     }
-    if (const auto* Legacy=LoadObject<UOGApprovedGachaBannerCatalog>(nullptr,
-        TEXT("/Game/NoWorld/Gacha/DA_NoWorld_ApprovedBanners.DA_NoWorld_ApprovedBanners")))
-        Schedules.Append(Legacy->ActiveSchedules);
+    const FSoftObjectPath LegacyPath(TEXT("/Game/NoWorld/Gacha/DA_NoWorld_ApprovedBanners.DA_NoWorld_ApprovedBanners"));
+    FString LegacyError;
+    if (FOGDefinitionConsumerLease::ForBase(Host,LegacyPath,LegacyError))
+        if (const auto* Legacy=LoadObject<UOGApprovedGachaBannerCatalog>(nullptr,*LegacyPath.ToString(),nullptr,LOAD_NoWarn);
+            Legacy && FSoftObjectPath(Legacy)==LegacyPath) Schedules.Append(Legacy->ActiveSchedules);
     if (!FilterSchedules(Schedules, Tick, Out, Error))
     {
         return false;
@@ -100,6 +117,7 @@ bool FOGInstalledGachaBannerLibrary::Collect(int64 Tick, TArray<FOGGachaBannerDe
             }
         }
     }
+    if (ActiveSources) *ActiveSources=MoveTemp(LiveSources);
     return true;
 }
 bool FOGInstalledGachaBannerLibrary::FilterSchedules(const TArray<FOGInstalledScheduledGachaBanner>& Schedules,
@@ -121,15 +139,19 @@ bool FOGInstalledGachaBannerLibrary::FilterSchedules(const TArray<FOGInstalledSc
     Out.Sort([](const auto& A,const auto& B){return A.BannerId.Value<B.BannerId.Value;});
     return true;
 }
-FString FOGInstalledGachaBannerLibrary::DisplayName(const FOGGachaBannerDefinition& Banner,int64 Tick)
+FString FOGInstalledGachaBannerLibrary::DisplayName(const FOGGachaBannerDefinition& Banner,int64 Tick,FOGOptionalPackageHost* Host)
 {
     auto* Library=UOGDefinitionLibrary::Get();
-    const auto* Definition=Library?Cast<UOGSharedGachaBannerDefinition>(Library->Resolve(TEXT("gacha"),Banner.BannerId)):nullptr;
-    // A dormant reusable source sharing a stable banner identity must not
-    // disclose its future name through the active legacy presentation.
-    return Definition && IsScheduleActive(Definition->Schedule,Tick) &&
-        FOGGachaBannerDefinition::StaticStruct()->CompareScriptStruct(&Definition->Schedule.Banner,&Banner,0) &&
-        !Definition->DisplayName.IsEmpty()?Definition->DisplayName.ToString():Banner.BannerId.ToString();
+    auto* Definition=Library?Cast<UOGSharedGachaBannerDefinition>(Library->Resolve(TEXT("gacha"),Banner.BannerId)):nullptr;
+    // A dormant or unavailable shared source cannot name an ordinary banner.
+    if (Definition && IsScheduleActive(Definition->Schedule,Tick) &&
+        FOGGachaBannerDefinition::StaticStruct()->CompareScriptStruct(&Definition->Schedule.Banner,&Banner,0))
+    {
+        FString Error;
+        const auto Source=Library->AcquireConsumer(TEXT("gacha"),Banner.BannerId,Definition,Host,Error);
+        if (Source && !Definition->DisplayName.IsEmpty()) return Definition->DisplayName.ToString();
+    }
+    return Banner.BannerId.ToString();
 }
 
 bool FOGInstalledGachaBannerLibrary::AcquireDrawSource(const FOGGachaBannerDefinition& Banner,int64 Tick,
@@ -137,25 +159,13 @@ bool FOGInstalledGachaBannerLibrary::AcquireDrawSource(const FOGGachaBannerDefin
 {
     Out.Reset();
     TArray<FOGGachaBannerDefinition> Current;
-    if (!Collect(Tick,Current,Error)) return false;
+    TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>> Sources;
+    if (!CollectWithSources(Tick,Current,Error,nullptr,Host,&Sources)) return false;
     const auto* Selected=Current.FindByPredicate([&](const auto& B){return B.BannerId==Banner.BannerId;});
     if (!Selected || !FOGGachaBannerDefinition::StaticStruct()->CompareScriptStruct(Selected,&Banner,0))
     { Error=TEXT("The current installed acquisition source differs from the selected banner."); return false; }
-    if (auto* Library=UOGDefinitionLibrary::Get())
-    {
-        if (auto* Asset=Library->Resolve(TEXT("gacha"),Banner.BannerId))
-        {
-            auto* Shared=Cast<UOGSharedGachaBannerDefinition>(Asset);
-            if (!Shared)
-            { Error=TEXT("The selected shared acquisition source changed."); return false; }
-            // Collect has proved this exact banner is available. If this
-            // registry source is dormant, only the legacy schedule supplied it.
-            if (!IsScheduleActive(Shared->Schedule,Tick)) return true;
-            if (!FOGGachaBannerDefinition::StaticStruct()->CompareScriptStruct(&Shared->Schedule.Banner,&Banner,0))
-            { Error=TEXT("The selected shared acquisition source changed."); return false; }
-            Out=Library->AcquireConsumer(TEXT("gacha"),Banner.BannerId,Shared,Host,Error);
-            if (!Out) return false;
-        }
-    }
+    // Carry the exact closure selected while projecting this same schedule.
+    // An embedded legacy source is the only validated result without one.
+    if (auto* Source=Sources.Find(Banner.BannerId)) Out=MoveTemp(*Source);
     return true;
 }

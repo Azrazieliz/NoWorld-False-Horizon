@@ -5,6 +5,7 @@
 #include "Progression/OGProgressionRecords.h"
 
 class FOGOptionalPackageHost;
+class FOGDefinitionConsumerLease;
 
 /**
  * Explicit persistence for irreversible Transcendence and higher-order personal
@@ -18,6 +19,11 @@ public:
         : Store(InStore), PackageHost(InPackageHost)
     {
     }
+
+    // A native banner may offer direct MR only if its gameplay-required
+    // immutable grade source can actually be retained by the current host.
+    static bool ValidateGachaDirectMRGradeSource(const FOGContentId& Identity,
+        FOGOptionalPackageHost* Host,FString& Error);
 
     bool CommitValidatedTranscendence(
         const FOGEntityTranscendenceStateRecord& State,
@@ -40,8 +46,13 @@ private:
     friend class FOGGrandConvergenceService;
     bool AcquireWorldFantasmFromConvergence(const FOGEntityId& Copy,const FOGEntityId& Convergence,
         const FOGEntityId& Cause,int64 Tick,FString& Error);
+    friend class FOGGachaService;
+    bool AcquireWorldFantasmFromGacha(const FOGEntityId& Copy,const FOGEntityId& Pull,
+        int64 Tick,FString& Error);
     bool GrantFirstWorldFantasmFromAttestedMR(const FOGCharacterManifestationRecord& Copy,const FOGEntityId& Cause,
         int64 Tick,FString& Error);
+    static bool ResolveWorldFantasmGradeSource(const FOGContentId& Identity,FOGOptionalPackageHost* Host,
+        bool bActionTransaction,FOGContentId& Grade,TUniquePtr<FOGDefinitionConsumerLease>& Lease,FString& Error);
     IOGWorldStore& Store;
     FOGOptionalPackageHost* PackageHost=nullptr;
 };

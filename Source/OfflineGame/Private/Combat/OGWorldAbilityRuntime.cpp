@@ -225,6 +225,7 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     const int64 SeedSequence=Log.GetNextSequence();
     Cast.Seed=BuildWorldCastSeed(State.BattleId,Root.SourceUnitId,Root.SkillId,SeedSequence);
     auto* Owner=Candidate.FindMutableUnit(Root.SourceUnitId);
+    Cast.AcceptedVersion=Owner->SkillSet.CurrentForm;
     if (Spec->CostTiming==EOGWorldAbilityCostTiming::AcceptedStart)
     {
         FOGDeterministicRng Rng(Cast.Seed);
@@ -236,7 +237,7 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     Candidate.WorldCasts.Add(Root.ActionId,Cast);
     Candidate.WorldAbilityReadyAt.Add(WorldKey(Root.SourceUnitId,Root.SkillId),State.WorldElapsedMilliseconds+Spec->CooldownMilliseconds);
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::ActionDeclared; Event.SourceUnitId=Root.SourceUnitId;
-    Event.SkillId=Root.SkillId;
+    Event.SkillId=Root.SkillId; Event.AcceptedSkillVersionId=Cast.AcceptedVersion;
     auto Receipt=MakeShared<FJsonObject>();
     Receipt->SetBoolField(TEXT("world_cast"),true);
     Receipt->SetStringField(TEXT("action_id"),Root.ActionId.ToString());
@@ -321,7 +322,7 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
 bool FOGTurnBattle::CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root,FString& Error,bool bCompletedCast,
-    TMap<FString,int32>* RootActivations)
+    TMap<FString,int32>* RootActivations,const FOGContentId& AcceptedVersion)
 {
     auto& Count=NativeOwnerActions.FindOrAdd(Root.SourceUnitId);
     if (Count==MAX_int64) { Error=TEXT("Owner action clock exhausted."); return false; }
@@ -331,12 +332,13 @@ bool FOGTurnBattle::CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root
     Event.SkillId=Root.SkillId;
     if (bCompletedCast)
     {
+        Event.AcceptedSkillVersionId=AcceptedVersion;
         if (!SetWorldTerminalPayload(Root.ActionId,true,Event.PayloadJson))
         { Error=TEXT("Cannot write the completed World cast evidence."); return false; }
     }
     else Event.PayloadJson=TEXT("{\"world_action_cancelled_owner_action\":true}");
     const int64 Sequence=Log.GetNextSequence(); Log.Append(MoveTemp(Event));
-    if (bCompletedCast) RecordNativeCompletedSkill(Root,Sequence);
+    if (bCompletedCast) RecordNativeCompletedSkill(Root,Sequence,AcceptedVersion);
     QueueTriggerEvent(TEXT("OnActionResolved"),Root.SourceUnitId,Root.TargetUnitIds.IsEmpty()?FOGEntityId():Root.TargetUnitIds[0],Root.SkillId,Sequence);
     QueueTriggerEvent(TEXT("OnOwnerActionEnd"),Root.SourceUnitId,Root.SourceUnitId,Root.SkillId,Sequence);
     FlushTriggerRuntimeQueueToBattleQueue(); return ResolveNativeReactions(Error,RootActivations) && ResolvePendingReplacementsMutating(Error);
@@ -364,7 +366,7 @@ bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
         FOGDeterministicRng Rng(Cast.Seed^0xd1b54a32d192ed03ull);
         if (!ExecuteNativeEffects(Root,false,Rng,Error) || !GrantNativeAbilityResources(Root,*Source,Error)) return false;
     }
-    auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Root,Error,true,&Activations);
+    auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Root,Error,true,&Activations,Cast.AcceptedVersion);
 }
 bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Error)
 {

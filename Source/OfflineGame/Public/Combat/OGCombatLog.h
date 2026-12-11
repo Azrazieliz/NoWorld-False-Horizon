@@ -62,6 +62,7 @@ struct OFFLINEGAME_API FOGCombatLogEvent
     UPROPERTY(BlueprintReadOnly) bool bInterrupt = false;
     /** Actual committed WorldStore event, not an inferred effect or UI receipt. */
     UPROPERTY(BlueprintReadOnly) FOGEntityId CanonicalReceiptId;
+    UPROPERTY(BlueprintReadOnly) FOGContentId AcceptedSkillVersionId;
 };
 
 USTRUCT()

@@ -403,7 +403,12 @@ private:
     TOptional<FAuthoredPhaseRequest> PendingAuthoredPhaseRequest;
     bool FindCommittedAuthoredPhaseRequest(const FOGTurnBattle& Battle,const FOGEntityId& Receipt,
         int64 FirstSequence,FAuthoredPhaseRequest& Out) const;
-    void QueueCommittedAuthoredPhaseRequest(const FOGWorldEvent& Event,int64 FirstSequence);
+    bool AttachAuthoredPhaseRequest(const FOGTurnBattle& Candidate,int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const;
+    bool ReadAuthoredPhaseRequest(const FOGTurnBattle& Battle,const FOGWorldEvent& Event,
+        TOptional<FAuthoredPhaseRequest>& Request,FString& Error) const;
+    static FOGEntityId AuthoredPhaseClaimId(const FOGEntityId& Sponsor);
+    bool TryClaimAuthoredPhaseRequest(const FAuthoredPhaseRequest& Request,FString& Error);
+    void QueueCommittedAuthoredPhaseRequest(const FOGWorldEvent& Event);
     void DispatchCommittedAuthoredPhaseRequest();
     bool SetOwnedCombatExecutionModeInternal(const FOGContentId& PhaseEdgeId,const FAuthoredPhaseRequest* Request,FString& Error);
     bool ValidateOwnedWorldParticipants(const FOGTurnBattleState& State,const FOGEntityId& Ruler,FString& Error) const;

@@ -1,5 +1,6 @@
 """Portable call-path fixture for existing embedded visual and appearance content."""
 from pathlib import Path
+import re
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private"
@@ -22,7 +23,9 @@ class EmbeddedCharacterCompatibilityCustody(unittest.TestCase):
                         factory.index("LoadObject<UOGCharacterAppearanceDefinition>"))
         for file in ("OGGate12NativeRulerWidget.cpp","OGGate12NativeRulerGacha.cpp","OGGate12NativeRulerFormation.cpp"):
             src=(SOURCE/"UI"/file).read_text()
-            self.assertEqual(src.count("->FindExact("),src.count("GetVisualPackageHost())"))
+            calls=re.findall(r"->FindExact\(([^()]+),\s*(GetVisualPackageHost\(\))?\)", src)
+            self.assertEqual(len(calls),src.count("->FindExact("))
+            self.assertTrue(all(host=="GetVisualPackageHost()" for _,host in calls))
         world=(SOURCE/"World/OGStartingRegionPresentation.cpp").read_text()
         self.assertIn("FindExact(Pool.IdentityId,Pool.VersionId,Host)",world)
         ruler=(SOURCE/"Runtime/OGGate12RulerSessionSubsystem.cpp").read_text()

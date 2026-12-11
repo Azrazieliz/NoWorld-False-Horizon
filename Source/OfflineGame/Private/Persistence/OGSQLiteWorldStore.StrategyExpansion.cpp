@@ -1834,6 +1834,23 @@ bool FOGSQLiteWorldStore::ListWarParticipantHistory(
             return false;
         }
 
+        using OGSQLiteExactInteger::InRange;
+        if (!InRange(Statement, 1, 0, MAX_int32) || !InRange(Statement, 2, 0, MAX_int64))
+        {
+            OutError = TEXT("Stored War participation side or join tick is not an exact integer.");
+            sqlite3_finalize(Statement);
+            OutHistory.Reset();
+            return false;
+        }
+        const int64 Joined = sqlite3_column_int64(Statement, 2);
+        if (sqlite3_column_type(Statement, 3) != SQLITE_NULL && !InRange(Statement, 3, Joined, MAX_int64))
+        {
+            OutError = TEXT("Stored War participation exit is not exact or precedes its join.");
+            sqlite3_finalize(Statement);
+            OutHistory.Reset();
+            return false;
+        }
+
         FOGWarParticipantHistoryRecord History;
         History.WarId =
             WarId;
@@ -1846,10 +1863,7 @@ bool FOGSQLiteWorldStore::ListWarParticipantHistory(
             sqlite3_column_int(
                 Statement,
                 1);
-        History.JoinedWorldTick =
-            sqlite3_column_int64(
-                Statement,
-                2);
+        History.JoinedWorldTick = Joined;
 
         if (sqlite3_column_type(
                 Statement,

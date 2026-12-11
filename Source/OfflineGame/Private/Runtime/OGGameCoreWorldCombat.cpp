@@ -8,6 +8,9 @@
 #include "Combat/OGCombatIntentKnowledge.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Engine/GameInstance.h"
+#include "Dom/JsonObject.h"
+#include "Misc/SecureHash.h"
+#include "Serialization/JsonSerializer.h"
 #include "Engine/World.h"
 #include "World/OGStartingRegionPresentation.h"
 
@@ -51,6 +54,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     FOGNativeBattleOutcome Outcome;
     const bool bCanObserveContact=Operation==TEXT("combat.world_impact_resolved") && Cause && !Cause->TargetUnitIds.IsEmpty();
     if (!AttachCanonicalCombatEvidence(Candidate,FirstSequence,Event,Error) ||
+        (Operation!=TEXT("combat.world_mode_changed") && !AttachAuthoredPhaseRequest(Candidate,FirstSequence,Event,Error)) ||
         !WorldStore->AppendWorldEvent(Event,Error) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,Event,Error) ||
         (bCanObserveContact &&
@@ -62,7 +66,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     *OwnedLuminousTurnBattle=MoveTemp(Candidate); LastNativeBattleOutcome=MoveTemp(Outcome); LastNativeBattleReceipt=Event.EventId;
     const auto State=OwnedLuminousTurnBattle->GetState(); const auto Reactions=OwnedLuminousTurnBattle->GetLastNativeReactions();
     SetCommittedNativeCombatProvenance(Event,State,Cause);
-    if (Operation!=TEXT("combat.world_mode_changed")) QueueCommittedAuthoredPhaseRequest(Event,FirstSequence);
+    if (Operation!=TEXT("combat.world_mode_changed")) QueueCommittedAuthoredPhaseRequest(Event);
     if (Operation==TEXT("combat.world_cast_started") && Cause) CommittedNativeActionIds.Add(Cause->ActionId);
     for (const auto& R:Reactions) if (R.bExecuted) CommittedNativeActionIds.Add(R.Action.ActionId);
     for (auto It=NativeWorldCastRequests.CreateIterator();It;++It)
@@ -106,24 +110,118 @@ bool UOGGameCoreSubsystem::FindCommittedAuthoredPhaseRequest(const FOGTurnBattle
     return true;
 }
 
-void UOGGameCoreSubsystem::QueueCommittedAuthoredPhaseRequest(const FOGWorldEvent& Event,int64 FirstSequence)
+bool UOGGameCoreSubsystem::AttachAuthoredPhaseRequest(const FOGTurnBattle& Candidate,
+    int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const
 {
-    PendingAuthoredPhaseRequest.Reset();
     FAuthoredPhaseRequest Request;
-    if (OwnedLuminousTurnBattle && LastNativeBattleReceipt==Event.EventId &&
-        FindCommittedAuthoredPhaseRequest(*OwnedLuminousTurnBattle,Event.EventId,FirstSequence,Request))
-        PendingAuthoredPhaseRequest=Request;
+    if (!FindCommittedAuthoredPhaseRequest(Candidate,Event.EventId,FirstSequence,Request)) return true;
+    TSharedPtr<FJsonObject> Payload;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload ||
+        Payload->HasField(TEXT("pending_authored_phase_request")))
+    { Error=TEXT("Cannot attach an explicit authored phase request to its sponsor."); return false; }
+    auto Proof=MakeShared<FJsonObject>();
+    Proof->SetStringField(TEXT("edge_id"),Request.Edge.ToString());
+    Proof->SetStringField(TEXT("boss_unit_id"),Request.Boss.ToString());
+    Proof->SetStringField(TEXT("skill_id"),Request.Skill.ToString());
+    Proof->SetStringField(TEXT("first_sequence_exact"),LexToString(Request.FirstSequence));
+    Proof->SetStringField(TEXT("completion_sequence_exact"),LexToString(Request.Completion));
+    Proof->SetStringField(TEXT("phase_sequence_exact"),LexToString(Request.Phase));
+    Payload->SetObjectField(TEXT("pending_authored_phase_request"),Proof);
+    Event.RelatedEntities.AddUnique(Request.Boss);
+    if (!FJsonSerializer::Serialize(Payload.ToSharedRef(),TJsonWriterFactory<>::Create(&Event.PayloadJson)))
+    { Error=TEXT("Cannot serialize the exact authored phase request."); return false; }
+    return true;
 }
 
-// Called after the accepted action's mutation and presentation callbacks
-// unwind. An unsettled, stale or ambiguous request is never retried.
+bool UOGGameCoreSubsystem::ReadAuthoredPhaseRequest(const FOGTurnBattle& Battle,
+    const FOGWorldEvent& Event,TOptional<FAuthoredPhaseRequest>& Request,FString& Error) const
+{
+    Request.Reset();
+    TSharedPtr<FJsonObject> Payload;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload)
+    { Error=TEXT("Cannot read the canonical authored phase sponsor."); return false; }
+    if (!Payload->HasField(TEXT("pending_authored_phase_request"))) return true;
+    const TSharedPtr<FJsonObject>* Proof=nullptr;
+    auto IsExact=[](const FJsonObject& Object,const TCHAR* Key,const FString& Expected)
+    { FString Value; return Object.TryGetStringField(Key,Value) && Value==Expected; };
+    FString FirstText; int64 First=-1;
+    FAuthoredPhaseRequest Exact;
+    if (!Payload->TryGetObjectField(TEXT("pending_authored_phase_request"),Proof) || !Proof || !*Proof ||
+        !(*Proof)->TryGetStringField(TEXT("first_sequence_exact"),FirstText) ||
+        !LexTryParseString(First,*FirstText) || FirstText!=LexToString(First) ||
+        !FindCommittedAuthoredPhaseRequest(Battle,Event.EventId,First,Exact) || !Event.RelatedEntities.Contains(Exact.Boss) ||
+        !IsExact(**Proof,TEXT("edge_id"),Exact.Edge.ToString()) ||
+        !IsExact(**Proof,TEXT("boss_unit_id"),Exact.Boss.ToString()) ||
+        !IsExact(**Proof,TEXT("skill_id"),Exact.Skill.ToString()) ||
+        !IsExact(**Proof,TEXT("completion_sequence_exact"),LexToString(Exact.Completion)) ||
+        !IsExact(**Proof,TEXT("phase_sequence_exact"),LexToString(Exact.Phase)))
+    { Error=TEXT("Authored phase request does not match the exact canonical sponsor and current phase."); return false; }
+    Request=Exact;
+    return true;
+}
+
+void UOGGameCoreSubsystem::QueueCommittedAuthoredPhaseRequest(const FOGWorldEvent& Event)
+{
+    PendingAuthoredPhaseRequest.Reset();
+    FString Ignored;
+    if (OwnedLuminousTurnBattle && LastNativeBattleReceipt==Event.EventId)
+        ReadAuthoredPhaseRequest(*OwnedLuminousTurnBattle,Event,PendingAuthoredPhaseRequest,Ignored);
+}
+
+FOGEntityId UOGGameCoreSubsystem::AuthoredPhaseClaimId(const FOGEntityId& Sponsor)
+{
+    FGuid ClaimId;
+    FGuid::ParseExact(FMD5::HashAnsiString(*(TEXT("combat.authored_phase_request_claimed|")+Sponsor.ToString())),
+        EGuidFormats::Digits,ClaimId);
+    return FOGEntityId(ClaimId);
+}
+
+bool UOGGameCoreSubsystem::TryClaimAuthoredPhaseRequest(const FAuthoredPhaseRequest& Request,FString& Error)
+{
+    if (!OwnedLuminousTurnBattle || LastNativeBattleReceipt!=Request.Receipt ||
+        OwnedLuminousTurnBattle->GetState().BattleId!=Request.Battle ||
+        !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive()) return false;
+    TGuardValue<bool> Guard(bSubmittingNativeAction,true);
+    if (!WorldStore->BeginTransaction(Error)) return false;
+    auto Rollback=[&](){FString Ignored; WorldStore->RollbackTransaction(Ignored); return false;};
+    bool bFound=false;
+    FOGWorldEvent Sponsor;
+    TOptional<FAuthoredPhaseRequest> Exact;
+    if (!WorldStore->TryReadWorldEvent(Request.Receipt,bFound,Sponsor,Error) || !bFound ||
+        Sponsor.PrimaryEntity!=ActiveCombatRulerId || !Sponsor.RelatedEntities.Contains(Request.Battle) ||
+        !ReadAuthoredPhaseRequest(*OwnedLuminousTurnBattle,Sponsor,Exact,Error) || !Exact.IsSet() ||
+        Exact->Edge!=Request.Edge || Exact->Boss!=Request.Boss || Exact->Skill!=Request.Skill ||
+        Exact->FirstSequence!=Request.FirstSequence || Exact->Completion!=Request.Completion || Exact->Phase!=Request.Phase)
+        return Rollback();
+
+    FOGWorldEvent Claim;
+    Claim.EventId=AuthoredPhaseClaimId(Request.Receipt);
+    if (!Claim.EventId.IsValid()) return Rollback();
+    FOGWorldEvent Previous;
+    if (!WorldStore->TryReadWorldEvent(Claim.EventId,bFound,Previous,Error) || bFound) return Rollback();
+    Claim.EventType=TEXT("combat.authored_phase_request_claimed");
+    Claim.WorldTick=GetCanonicalWorldTick();
+    if (Claim.WorldTick<Sponsor.WorldTick) return Rollback();
+    Claim.PrimaryEntity=ActiveCombatRulerId;
+    Claim.RelatedEntities={Request.Battle,Request.Boss};
+    auto Payload=MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("sponsor_receipt_id"),Request.Receipt.ToString());
+    Payload->SetStringField(TEXT("edge_id"),Request.Edge.ToString());
+    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Claim.PayloadJson)) ||
+        !WorldStore->AppendWorldEvent(Claim,Error) || !WorldStore->CommitTransaction(Error)) return Rollback();
+    return true;
+}
+
+// The canonical claim is a consumed attempt, not a phase receipt. A failed
+// check or a crash after the claim never retries, even if no transition committed.
 void UOGGameCoreSubsystem::DispatchCommittedAuthoredPhaseRequest()
 {
     if (!PendingAuthoredPhaseRequest.IsSet()) return;
     const auto Request=PendingAuthoredPhaseRequest.GetValue();
     PendingAuthoredPhaseRequest.Reset();
     FString Ignored;
-    SetOwnedCombatExecutionModeInternal(Request.Edge,&Request,Ignored);
+    if (TryClaimAuthoredPhaseRequest(Request,Ignored))
+        SetOwnedCombatExecutionModeInternal(Request.Edge,&Request,Ignored);
 }
 
 bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(const FOGContentId& PhaseEdgeId,FString& Error)
@@ -388,13 +486,15 @@ bool UOGGameCoreSubsystem::ResolveOwnedCombatPhaseEdge(const FOGTurnBattle& Batt
         }
     const auto* History=Boss?Battle.NativeCompletedSkills.Find(Boss->UnitEntityId):nullptr;
     const auto* Receipt=History?History->Find(Edge->CompletedSkillId):nullptr;
-    if (!Receipt || *Receipt<Battle.NativePhaseStartSequence)
+    const auto* AcceptedVersion=Receipt?Battle.NativeCompletionVersions.Find(*Receipt):nullptr;
+    if (!Receipt || *Receipt<Battle.NativePhaseStartSequence || !AcceptedVersion || *AcceptedVersion!=Edge->BossVersionId)
     { Error=TEXT("The exact authored boss has not completed the transition skill in this phase."); return false; }
     OutMode=Edge->To;
     if (OutWitness)
     {
         OutWitness->EdgeId=Edge->EdgeId;
         OutWitness->BossUnitId=Boss->UnitEntityId;
+        OutWitness->BossCompletedVersionId=*AcceptedVersion;
         OutWitness->CompletedSkillId=Edge->CompletedSkillId;
         OutWitness->BossCompletionSequence=*Receipt;
         OutWitness->PreviousPhaseStartSequence=Battle.NativePhaseStartSequence;

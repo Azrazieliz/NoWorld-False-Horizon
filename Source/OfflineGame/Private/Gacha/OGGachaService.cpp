@@ -1,4 +1,5 @@
 #include "Gacha/OGGachaService.h"
+#include "Progression/OGHigherOrderProgressionService.h"
 
 #include "Events/OGWorldEvent.h"
 #include "Dom/JsonObject.h"
@@ -750,6 +751,10 @@ bool FOGGachaService::PullInternal(
     {
         return Fail(Error);
     }
+
+    if (Manifestation.CurrentRarity==TEXT("MR") &&
+        !FOGHigherOrderProgressionService(Store,PackageHost).AcquireWorldFantasmFromGacha(
+            Manifestation.ManifestationId,Event.EventId,WorldTick,Error)) return Fail(Error);
 
     if (bOwnTransaction && !Store.CommitTransaction(OutError))
     {

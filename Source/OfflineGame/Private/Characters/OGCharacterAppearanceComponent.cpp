@@ -469,6 +469,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
 
     if (Core && (!Core->IsCoreReady() || Core->GetOptionalPackageHost()!=Host))
         return AppearanceError(Error,TEXT("Canonical content authority changed during appearance preparation."));
+    if (!CandidateLease->ValidateResidency(Error)) return false;
     // All fallible checks are complete. Existing geometry/playback is untouched until this boundary.
     if (UOGGameCoreSubsystem* PreviousCore = BoundCore.Get())
         PreviousCore->OnCanonicalRuntimeReleasing.RemoveAll(this);
@@ -521,7 +522,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     AddTickPrerequisiteComponent(CandidateController);
     for (USkeletalMeshComponent* Candidate : Candidates) Candidate->AddTickPrerequisiteComponent(this);
     ApplyExpressionWeights();
-    SetComponentTickEnabled(bOwnedBound || !SemanticWeights.IsEmpty());
+    SetComponentTickEnabled(bOwnedBound || bPreviewInitialized || !SemanticWeights.IsEmpty());
     for (USkeletalMeshComponent* Candidate : Candidates)
     {
         Candidate->SetHiddenInGame(false, false);
@@ -536,6 +537,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
 
 bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
 {
+    FString ResidencyError;
+    if (!ActiveDefinitionLease || !ActiveDefinitionLease->ValidateResidency(ResidencyError)) return false;
     if (!IsValid(ActiveDefinition.Get()) || !IsValid(ActiveMotionController.Get()) ||
         !ActiveMotionController->IsRegistered() || ActiveWardrobeContract.ExpectedPartCount <= 0 ||
         ActiveParts.Num() != ActiveWardrobeContract.ExpectedPartCount ||
@@ -627,7 +630,7 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
     if (bInstalling) return;
-    if (bOwnedBound && FMath::IsFinite(DeltaTime) && DeltaTime > 0.f)
+    if ((bOwnedBound || bPreviewInitialized) && FMath::IsFinite(DeltaTime) && DeltaTime > 0.f)
     {
         CanonicalRefreshElapsedSeconds += FMath::Min(DeltaTime, CanonicalAppearanceRefreshIntervalSeconds);
         if (CanonicalRefreshElapsedSeconds >= CanonicalAppearanceRefreshIntervalSeconds)
@@ -635,7 +638,15 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
             // One read-only refresh per interval, including on failure; never catch up in a loop.
             CanonicalRefreshElapsedSeconds = 0.f;
             FString Error;
-            RefreshCanonicalAppearance(Error);
+            if (!ActiveDefinitionLease || !ActiveDefinitionLease->ValidateResidency(Error))
+            {
+                // Invalidated native geometry is not the previous valid body.
+                // Keep persistent Identity/Version/outfit untouched; never
+                // reveal the replaced authored body as a substitute.
+                ReleaseAppearance(false);
+                return;
+            }
+            if (bOwnedBound) RefreshCanonicalAppearance(Error);
         }
     }
     // Expression overlays retain their per-frame ordering after the shared motion controller.

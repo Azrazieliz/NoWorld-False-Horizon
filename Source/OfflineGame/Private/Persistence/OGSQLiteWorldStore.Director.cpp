@@ -223,7 +223,8 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         "eligible_since_world_tick, scheduled_start_world_tick, latest_start_world_tick, "
         "resolution_seed, decision_provenance_json"
         ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 "
-        "WHERE ?4 = 'scheduled' OR EXISTS (SELECT 1 FROM world_director_schedule WHERE schedule_entity_id = ?1) "
+        "WHERE (?4 = 'scheduled' AND ?11 = 1) "
+        "OR EXISTS (SELECT 1 FROM world_director_schedule WHERE schedule_entity_id = ?1) "
         "ON CONFLICT(schedule_entity_id) DO UPDATE SET "
         "status = excluded.status, "
         "scheduled_start_world_tick = excluded.scheduled_start_world_tick "
@@ -239,7 +240,7 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         "OR (excluded.scheduled_start_world_tick IS world_director_schedule.scheduled_start_world_tick "
         "AND (excluded.status = world_director_schedule.status "
         "OR (?11 = 1 AND ((world_director_schedule.status = 'scheduled' AND excluded.status = 'active') "
-        "OR (world_director_schedule.status = 'active' AND excluded.status = 'completed'))))))"";
+        "OR (world_director_schedule.status = 'active' AND excluded.status = 'completed'))))))";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -597,7 +598,9 @@ bool FOGSQLiteWorldStore::UpsertContentUnlockState(
         "content_id, state, eligible_world_tick, released_world_tick, state_json"
         ") SELECT ?1, ?2, ?3, ?4, ?5 WHERE "
         "(?2 = 'sealed' AND ?3 IS NULL AND ?4 IS NULL) OR "
-        "(?2 = 'eligible' AND typeof(?3) = 'integer' AND ?3 >= 0 AND ?4 IS NULL) OR "
+        "(?2 = 'eligible' AND typeof(?3) = 'integer' AND ?3 >= 0 AND ?4 IS NULL "
+        "AND (?6 = 1 OR EXISTS(SELECT 1 FROM content_unlock_state AS prior WHERE prior.content_id = ?1 "
+        "AND lower(prior.state) = 'eligible' AND prior.eligible_world_tick IS ?3))) OR "
         "(?2 = 'released' AND typeof(?3) = 'integer' AND typeof(?4) = 'integer' "
         "AND ?3 >= 0 AND ?4 >= ?3 "
         "AND EXISTS(SELECT 1 FROM content_unlock_state AS prior WHERE prior.content_id = ?1 "

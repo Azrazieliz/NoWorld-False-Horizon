@@ -19,4 +19,4 @@ class GrandMRWorldFantasmTrigger(unittest.TestCase):
         self.assertIn('Receipt.EventType!=TEXT("character.grand_convergence")', proof)
         self.assertIn("Row.ConvergenceId==Convergence && Row.ResultManifestationId==CopyId", proof)
         self.assertIn("Row.WorldTick==Tick && Row.RuleId==FOGContentId(Rule)", proof)
-        self.assertEqual(state.count("return GrantFirstWorldFantasmFromAttestedMR("), 2)
+        self.assertIn("return GrantFirstWorldFantasmFromAttestedMR(Copy,Cause,Tick,Error)", proof)

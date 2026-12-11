@@ -4,6 +4,8 @@
 #include "Gacha/OGGachaDefinitions.h"
 #include "Persistence/OGWorldStore.h"
 
+class FOGOptionalPackageHost;
+
 /** Exact existing account inputs; tickets retain authored priority. */
 struct OFFLINEGAME_API FOGGachaPaymentPreview
 {
@@ -33,8 +35,8 @@ struct OFFLINEGAME_API FOGGachaBatchPreview
 class OFFLINEGAME_API FOGGachaService
 {
 public:
-    explicit FOGGachaService(IOGWorldStore& InStore)
-        : Store(InStore)
+    explicit FOGGachaService(IOGWorldStore& InStore,FOGOptionalPackageHost* InPackageHost=nullptr)
+        : Store(InStore), PackageHost(InPackageHost)
     {
     }
 
@@ -84,4 +86,5 @@ private:
         const FOGEntityId& PaymentBatchId=FOGEntityId(),bool bFirstPrepaidPull=false,bool bPreserveBannerPity=false,
         const FOGGachaPoolEntry* Designation=nullptr);
     IOGWorldStore& Store;
+    FOGOptionalPackageHost* PackageHost=nullptr;
 };

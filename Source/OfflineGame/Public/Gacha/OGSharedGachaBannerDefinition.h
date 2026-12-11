@@ -23,12 +23,16 @@ class OFFLINEGAME_API FOGInstalledGachaBannerLibrary
 public:
     /** Next future activation/expiry from the same installed schedules, or -1 if none. */
     static bool Collect(int64 WorldTick, TArray<FOGGachaBannerDefinition>& Out, FString& Error,
-        int64* OutNextBoundaryWorldTick = nullptr);
+        int64* OutNextBoundaryWorldTick=nullptr,FOGOptionalPackageHost* Host=nullptr);
     static bool FilterSchedules(const TArray<FOGInstalledScheduledGachaBanner>& Schedules,int64 WorldTick,
         TArray<FOGGachaBannerDefinition>& Out,FString& Error);
-    static FString DisplayName(const FOGGachaBannerDefinition& Banner,int64 Tick);
+    static FString DisplayName(const FOGGachaBannerDefinition& Banner,int64 Tick,FOGOptionalPackageHost* Host=nullptr);
     /** Both native acquisition routes retain the exact current published source.
      * An embedded legacy source needs no optional-package lease. */
     static bool AcquireDrawSource(const FOGGachaBannerDefinition& Banner,int64 Tick,
         FOGOptionalPackageHost* Host,TUniquePtr<FOGDefinitionConsumerLease>& Out,FString& Error);
+private:
+    static bool CollectWithSources(int64 Tick,TArray<FOGGachaBannerDefinition>& Out,FString& Error,
+        int64* NextBoundary,FOGOptionalPackageHost* Host,
+        TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>>* ActiveSources);
 };

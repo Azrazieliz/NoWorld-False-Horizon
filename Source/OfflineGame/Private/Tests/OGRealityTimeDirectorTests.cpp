@@ -1048,8 +1048,17 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
     Unwitnessed.State=FName(TEXT("eligible"));
     Unwitnessed.bHasEligibleWorldTick=true;
     Unwitnessed.EligibleWorldTick=100;
-    TestTrue(TEXT("Inject eligible row in disposable fixture"),
+    TestFalse(TEXT("Raw store cannot pin eligibility without an actual Director admission"),
         Store.UpsertContentUnlockState(Unwitnessed,Error));
+    auto EligibilityRequest = Request;
+    EligibilityRequest.ContentId = Unwitnessed.ContentId;
+    FOGWorldDirectorScheduleRecord EligibilitySchedule;
+    if (!TestTrue(TEXT("The actual Director admission establishes eligibility"),
+        Director.ScheduleEligibleContent(EligibilityRequest, EligibilitySchedule, Error))) return false;
+    auto UnissuedSchedule = EligibilitySchedule;
+    UnissuedSchedule.ScheduleId = FOGEntityId::NewId();
+    TestFalse(TEXT("Raw store cannot mint another schedule from that eligibility"),
+        Store.UpsertWorldDirectorSchedule(UnissuedSchedule, Request.EligibleSinceWorldTick, Error));
     Unwitnessed.State=FName(TEXT("released"));
     Unwitnessed.bHasReleasedWorldTick=true;
     Unwitnessed.ReleasedWorldTick=Request.LatestStartWorldTick;

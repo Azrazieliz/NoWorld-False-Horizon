@@ -425,6 +425,7 @@ private:
     struct FWorldCast
     {
         FOGResolvedCombatAction Root;
+        FOGContentId AcceptedVersion;
         FOGWorldAbilitySpecification Specification;
         int64 StartedAt=0;
         uint64 Seed=0;
@@ -446,8 +447,8 @@ private:
     bool FinishWorldAbility(const FOGEntityId& CastId,FString& Error);
     bool CancelWorldAbilityMutating(const FOGEntityId& CastId,FString& Error);
     bool CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root,FString& Error,bool bCompletedCast,
-        TMap<FString,int32>* RootActivations=nullptr);
-    void RecordNativeCompletedSkill(const FOGResolvedCombatAction& Action,int64 Sequence);
+        TMap<FString,int32>* RootActivations=nullptr, const FOGContentId& AcceptedVersion=FOGContentId());
+    void RecordNativeCompletedSkill(const FOGResolvedCombatAction& Action,int64 Sequence,const FOGContentId& AcceptedVersion);
     TMap<FOGContentId,FOGNativeEffectDefinition> NativeEffectDefinitions;
     static bool IsNativeEffectExclusivelyOwned(const FOGNativeEffectDefinition& Definition,
         const FOGNativeEffectInstance& Effect,const FOGEntityId& Owner);
@@ -492,6 +493,7 @@ private:
     TMap<FOGEntityId,int64> NativeOwnerActions;
     // Most recent real completion witness per actually executed Unit/Skill.
     TMap<FOGEntityId,TMap<FOGContentId,int64>> NativeCompletedSkills;
+    TMap<int64,FOGContentId> NativeCompletionVersions;
     int64 NativePhaseStartSequence=0;
     TMap<FString,int64> NativeAbilityReadyActions;
     const FOGNativeAbilityDefinition* FindNativeAbility(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;

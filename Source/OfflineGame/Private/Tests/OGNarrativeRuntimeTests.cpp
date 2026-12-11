@@ -179,6 +179,7 @@ bool FOGNarrativeWorldResolvedQuestTest::RunTest(const FString&)
         F.Store.TryReadResourceBalance(F.Context.RulerId,F.ResourceId,Found,Balance,Error) && Found && Balance==7);
     return TestTrue(TEXT("Typed terminal result recovers from its exact cause"),
         Narrative.ReadQuest(F.Context.RulerId,F.QuestId,State,Error) && State.bResolvedByWorld);
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeExactWorldOutcomeTest,
     "OfflineGame.Narrative.Quest.SameEventTypeDifferentOutcomeCannotCreditObjective",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
@@ -188,6 +189,7 @@ bool FOGNarrativeExactWorldOutcomeTest::RunTest(const FString&)
     if (!F.Open(Error)) return false;
     auto& Objective=F.Catalog.Quests[0].Objectives[0];
     Objective.Event.PayloadStringEquals.Add(TEXT("outcome"),TEXT("rescued"));
+    Objective.Event.bRequirePrimarySubject=true;
     if (!F.Execute(F.Command(EOGNarrativeCommand::AcceptQuest),1,Error)) return false;
     FOGWorldEvent Failure;
     Failure.EventId=FOGEntityId::NewId(); Failure.EventType=Objective.Event.EventType;
@@ -197,7 +199,11 @@ bool FOGNarrativeExactWorldOutcomeTest::RunTest(const FString&)
     Success.EventId=FOGEntityId::NewId(); Success.PayloadJson=TEXT("{\"outcome\":\"rescued\"}");
     if (!F.Store.AppendWorldEvent(Failure,Error) || !F.Store.AppendWorldEvent(Success,Error)) return false;
     auto Advance=F.Command(EOGNarrativeCommand::AdvanceQuest);
-    Advance.EvidenceEventIds={Failure.EventId,Success.EventId};
+    auto Related=Success;
+    Related.EventId=FOGEntityId::NewId(); Related.PrimaryEntity=F.Context.SubjectId;
+    Related.RelatedEntities={F.Context.RulerId};
+    if (!F.Store.AppendWorldEvent(Related,Error)) return false;
+    Advance.EvidenceEventIds={Failure.EventId,Related.EventId,Success.EventId};
     if (!F.Execute(Advance,2,Error)) return false;
     FOGNarrativeQuestState State;
     if (!FOGNarrativeService(F.Store).ReadQuest(F.Context.RulerId,F.QuestId,State,Error)) return false;
@@ -257,10 +263,22 @@ bool FOGNarrativeLanguageTeachingTest::RunTest(const FString&)
     if (!F.Execute(Selection,2,Error)) return false;
     TArray<FOGEntityLanguageRecord> Retained;
     if (!F.Store.ListEntityLanguages(F.Context.RulerId,Retained,Error) || Retained.Num()!=1) return false;
-    return TestTrue(TEXT("Actual lesson improves speech without erasing literacy and retains provenance"),
+    if (!TestTrue(TEXT("Actual lesson improves speech without erasing literacy and retains provenance"),
         Retained[0].SpokenProficiencyBps==7000 && Retained[0].WrittenProficiencyBps==5000 &&
         Retained[0].bHasObservedWorldTick && Retained[0].ObservedWorldTick==2 &&
-        Retained[0].StateJson.Contains(TEXT("language_teaching_event_id")));
+        Retained[0].StateJson.Contains(TEXT("language_teaching_event_id")))) return false;
+    FOGNarrativeLanguageCondition Need;
+    Need.LanguageId=Lesson.LanguageId; Need.MinimumProficiencyBps=7000;
+    F.Catalog.Quests[0].Conditions.RequiredLanguages.Add(Need);
+    FOGNarrativeService Narrative(F.Store); FOGNarrativePreview Quote;
+    const auto Accept=F.Command(EOGNarrativeCommand::AcceptQuest);
+    if (!TestTrue(TEXT("The actual lesson unlocks an authored quest condition"),
+        Narrative.Preview(F.Catalog,Accept,2,Quote,Error) && Quote.bCanApply)) return false;
+    // Simulate a recovered projection with the genuine receipt pointer but an unearned value.
+    Retained[0].SpokenProficiencyBps=9000;
+    if (!F.Store.UpsertEntityLanguage(Retained[0],Error)) return false;
+    return TestTrue(TEXT("A mismatched lesson projection cannot unlock the authored quest"),
+        Narrative.Preview(F.Catalog,Accept,2,Quote,Error) && !Quote.bCanApply);
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeCatalogContractTest,
     "OfflineGame.Narrative.Catalog.StrictTypedContract",

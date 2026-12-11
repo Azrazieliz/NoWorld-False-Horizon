@@ -11,7 +11,7 @@ class AuthoredMRWorldFantasmTrigger(unittest.TestCase):
         proof = proof.split("::UnlockOrEvolveWorldFantasm(", 1)[0]
         for marker in ("Store.IsWriteTransactionActive()", 'Receipt.EventType!=TEXT("character.development_applied")',
                        "Receipt.WorldTick!=Tick", "Receipt.PrimaryEntity!=CopyId", "OriginGradeBands",
-                       "Source->Identity.OriginRarity", "Source,PackageHost,Error,false,true",
+                       "Source->Identity.OriginRarity", "ResolveWorldFantasmGradeSource(Copy.IdentityId,PackageHost,true",
                        "State.UnlockedWorldTick=State.UpdatedWorldTick=Tick",
                        "Store.UpsertManifestationWorldFantasmState(State,Error)",
                        'AppendHigherOrderHistory(Store,CopyId,TEXT("progression.world_fantasm_unlocked")'):

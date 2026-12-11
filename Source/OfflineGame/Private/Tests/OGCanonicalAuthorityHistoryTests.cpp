@@ -1,5 +1,6 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "World/OGFactionWarService.h"
+#include "Runtime/OGFoundationStrategicRuntime.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -184,6 +185,30 @@ bool FOGCanonicalWarHistoryTest::RunTest(const FString& Parameters)
     Objective.FrontId = FrontId;
     Objective.WarId = WarA;
     TestTrue(TEXT("Accept the current War's own front"), Store.UpsertWarObjective(Objective, Error));
+
+    const FOGEntityId LaterLeader = FOGEntityId::NewId();
+    auto JoinedLater = Attacker;
+    JoinedLater.FactionId = FOGEntityId::NewId();
+    JoinedLater.LeaderRulerId = LaterLeader;
+    if (!Store.UpsertEntity(LaterLeader, TEXT("ruler"), 0, TEXT("{}"), Error) ||
+        !Store.UpsertFaction(JoinedLater, 0, Error) ||
+        !Wars.JoinWar(WarA, JoinedLater.FactionId, 0, false, 16, Error)) return false;
+    FOGFoundationStrategicRuntime Strategy(Store);
+    FOGFoundationStrategicContext Context;
+    Context.OwnerId = LaterLeader;
+    Context.FactionId = JoinedLater.FactionId;
+    Context.WarId = WarA;
+    Context.LocationId = Location.LocationId;
+    FOGFoundationStrategicCommand Command;
+    Command.Action = EOGFoundationStrategicAction::CreateWarFront;
+    Command.PayloadJson = TEXT("{}");
+    Command.WorldTick = 15;
+    FOGFoundationStrategicCommandResult Result;
+    TestFalse(TEXT("Later participant cannot act in an earlier front"),
+        Strategy.Execute(Context, Command, Result, Error));
+    Command.WorldTick = 16;
+    TestTrue(TEXT("The actual joined faction can open a front at its lawful tick"),
+        Strategy.Execute(Context, Command, Result, Error));
 
     FOGWarFrontRecord Front;
     bool bFound = false;

@@ -1,5 +1,10 @@
 #include "Gacha/OGGachaService.h"
+#include "Progression/OGHigherOrderProgressionService.h"
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Characters/OGCharacterSourceDefinition.h"
+#include "Content/OGDefinitionLibrary.h"
+#include "Misc/ScopeExit.h"
+#include "UObject/Package.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -466,6 +471,66 @@ struct FNativeGachaQuoteFixture
     { bool Found=false; int64 Amount=-1; Store.TryReadResourceBalance(Ruler,Resource,Found,Amount,Error); return Amount; }
     ~FNativeGachaQuoteFixture() { Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true); }
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGGachaDirectMRWorldFantasmTest,
+    "OfflineGame.Gacha.Acquisition.DirectMRAwardsExactlyOneOriginWorldFantasm",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGGachaDirectMRWorldFantasmTest::RunTest(const FString&)
+{
+    FNativeGachaQuoteFixture F;
+    if (!F.Open()) return false;
+    const auto IdentityId=FOGContentId(TEXT("test:direct_gacha_mr.identity"));
+    F.Banner.TopRarity=TEXT("MR");
+    F.Banner.Entries[0].IdentityId=IdentityId;
+    F.Banner.Entries[0].VersionId=FOGContentId(TEXT("test:direct_gacha_mr.version"));
+    F.Banner.Entries[0].Rarity=TEXT("MR");
+    FOGGachaService Service(F.Store);
+    FOGGachaPullResult Draw;
+    TestFalse(TEXT("A visual-only MR offer cannot advertise a grade it cannot award"),
+        FOGHigherOrderProgressionService::ValidateGachaDirectMRGradeSource(IdentityId,nullptr,F.Error));
+    TestFalse(TEXT("Missing authentic immutable Origin rolls back the selected MR draw"),
+        Service.Pull(F.Banner,F.Ruler,5,11,Draw,F.Error));
+    TArray<FOGCharacterManifestationRecord> Copies;
+    TestTrue(TEXT("Failed origin proof does not retain a partial copy"),
+        F.Store.ListCharacterManifestationsByOwnerAndIdentity(F.Ruler,IdentityId,Copies,F.Error) && Copies.IsEmpty());
+    TestEqual(TEXT("Missing origin proof does not charge currency"),F.Balance(F.Banner.CurrencyId),int64(1000));
+
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (!Library) return false;
+    Library->EnsureDiscovered();
+    const FString Suffix=FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    auto* Package=CreatePackage(*(TEXT("/Game/NoWorldQualification/GachaOrigin_")+Suffix));
+    auto* Identity=NewObject<UOGCharacterIdentityAsset>(Package,TEXT("Identity"),RF_Public|RF_Standalone);
+    Identity->DefinitionId=IdentityId; Identity->Identity.IdentityId=IdentityId;
+    Identity->Identity.DisplayNameKey=TEXT("test.identity.direct_mr");
+    Identity->Identity.OriginRarity=TEXT("MR");
+    Identity->OriginalSourceReference=TEXT("isolated direct draw origin fixture");
+    auto* Bundle=NewObject<UOGDefinitionBundle>(Package,TEXT("Bundle"),RF_Public|RF_Standalone);
+    Bundle->BundleId=FOGContentId(TEXT("test:gacha.direct_mr.")+Suffix);
+    FOGDefinitionAssetEntry Entry; Entry.System=TEXT("character_identity"); Entry.Id=IdentityId; Entry.Asset=Identity;
+    Bundle->Assets={Entry};
+    if (!Library->InstallBundle(Bundle,F.Error)) return false;
+    ON_SCOPE_EXIT { FString Cleanup; Library->RemoveBundle(Bundle->BundleId,Cleanup); };
+    TestTrue(TEXT("Authentic base MR offer resolves its actual immutable grade source"),
+        FOGHigherOrderProgressionService::ValidateGachaDirectMRGradeSource(IdentityId,nullptr,F.Error));
+    if (!Service.Pull(F.Banner,F.Ruler,5,11,Draw,F.Error)) return false;
+    FOGManifestationWorldFantasmStateRecord State; bool Found=false;
+    TestTrue(TEXT("First drawn MR grants direct Origin-MR World Negation without an invented field"),
+        F.Store.TryReadManifestationWorldFantasmState(Draw.ManifestationId,Found,State,F.Error) && Found &&
+        State.UnlockedWorldTick==5 && State.GradeId==FOGContentId(TEXT("core:world_fantasm.world_negation")) &&
+        State.ExpressionProfileId.IsEmpty());
+    TArray<FOGWorldEvent> History;
+    TestTrue(TEXT("The acquisition has one personal World Fantasm history event"),
+        F.Store.ListWorldEvents(Draw.ManifestationId,TEXT("progression.world_fantasm_unlocked"),true,10,History,F.Error) &&
+        History.Num()==1 && History[0].WorldTick==5);
+    FOGGachaPullResult Duplicate;
+    if (!Service.Pull(F.Banner,F.Ruler,6,12,Duplicate,F.Error)) return false;
+    TestTrue(TEXT("A separate drawn copy has its own acquisition and World Fantasm"),
+        Duplicate.ManifestationId!=Draw.ManifestationId &&
+        F.Store.TryReadManifestationWorldFantasmState(Duplicate.ManifestationId,Found,State,F.Error) &&
+        Found && State.UnlockedWorldTick==6);
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGGachaHistoryEncodingTest,

@@ -355,8 +355,10 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
         "AND actor.created_world_tick BETWEEN 0 AND ?7 "
         "AND typeof(place.created_world_tick) = 'integer' "
         "AND place.created_world_tick BETWEEN 0 AND ?7 "
-        "AND (copy.manifestation_entity_id IS NULL OR ("
-        "typeof(copy.acquisition_world_tick) = 'integer' AND copy.acquisition_world_tick BETWEEN 0 AND ?7)) "
+        "AND ((actor.kind <> 'character_manifestation' COLLATE NOCASE AND copy.manifestation_entity_id IS NULL) OR ("
+        "actor.kind = 'character_manifestation' COLLATE NOCASE "
+        "AND lower(copy.lifecycle_state) IN ('active', 'grand') "
+        "AND typeof(copy.acquisition_world_tick) = 'integer' AND copy.acquisition_world_tick BETWEEN 0 AND ?7)) "
         "ON CONFLICT(entity_id) DO UPDATE SET "
         "location_entity_id = excluded.location_entity_id, "
         "local_x = excluded.local_x, "
@@ -427,7 +429,7 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
     }
     const bool bPersisted = bSucceeded && sqlite3_changes(Database) == 1;
     if (bSucceeded && !bPersisted)
-        OutError = TEXT("World presence must follow actor/location creation and Manifestation acquisition, and cannot overwrite newer or invalid history.");
+        OutError = TEXT("World presence requires exact actor/location chronology and a live acquired Manifestation, and cannot overwrite newer or invalid history.");
 
     sqlite3_finalize(Statement);
     return bPersisted;
@@ -453,9 +455,12 @@ bool FOGSQLiteWorldStore::TryReadWorldPresence(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT location_entity_id, local_x, local_y, local_z, "
-        "movement_context, updated_world_tick "
-        "FROM world_presence WHERE entity_id = ?;";
+        "SELECT p.location_entity_id, p.local_x, p.local_y, p.local_z, p.movement_context, p.updated_world_tick, "
+        "actor.created_world_tick, place.created_world_tick, copy.manifestation_entity_id, copy.acquisition_world_tick "
+        "FROM world_presence p LEFT JOIN entities actor ON actor.id=p.entity_id "
+        "LEFT JOIN locations site ON site.location_entity_id=p.location_entity_id "
+        "LEFT JOIN entities place ON place.id=site.location_entity_id "
+        "LEFT JOIN character_manifestations copy ON copy.manifestation_entity_id=p.entity_id WHERE p.entity_id = ?;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -493,12 +498,23 @@ bool FOGSQLiteWorldStore::TryReadWorldPresence(
                     Statement,
                     0));
 
+        const int32 XType = sqlite3_column_type(Statement, 1);
+        const int32 YType = sqlite3_column_type(Statement, 2);
+        const int32 ZType = sqlite3_column_type(Statement, 3);
         const FVector3d Position(sqlite3_column_double(Statement, 1),
             sqlite3_column_double(Statement, 2), sqlite3_column_double(Statement, 3));
+        const int64 UpdatedTick = sqlite3_column_int64(Statement, 5);
         if (!LocationId.IsValid() || Position.ContainsNaN() ||
-            !OGSQLiteExactInteger::InRange(Statement, 5, 0, MAX_int64))
+            (XType != SQLITE_FLOAT && XType != SQLITE_INTEGER) ||
+            (YType != SQLITE_FLOAT && YType != SQLITE_INTEGER) ||
+            (ZType != SQLITE_FLOAT && ZType != SQLITE_INTEGER) ||
+            !OGSQLiteExactInteger::InRange(Statement, 5, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 6, 0, UpdatedTick) ||
+            !OGSQLiteExactInteger::InRange(Statement, 7, 0, UpdatedTick) ||
+            (sqlite3_column_type(Statement, 8) != SQLITE_NULL &&
+             !OGSQLiteExactInteger::InRange(Statement, 9, 0, UpdatedTick)))
         {
-            OutError = TEXT("Stored world presence has an invalid location, coordinates or canonical tick.");
+            OutError = TEXT("Stored world presence has invalid coordinates, entity/location identity or canonical chronology.");
             sqlite3_finalize(Statement);
             return false;
         }

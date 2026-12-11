@@ -6,6 +6,19 @@ WORLD = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private/World"
 
 
 class GachaNativeDrawCustodyTests(unittest.TestCase):
+    def test_direct_mr_source_is_required_before_native_draw_not_inferred_from_visual(self):
+        canvas = (WORLD / "OGStartingRegionPresentation.cpp").read_text(encoding="utf-8")
+        pool = canvas.split("bool ValidateInstalledPlayableGachaPool(", 1)[1]
+        pool = pool.split("::SetActiveGachaPresentation(", 1)[0]
+        self.assertIn('Pool.Rarity==TEXT("MR")', pool)
+        self.assertLess(pool.index("ValidateGachaDirectMRGradeSource(Pool.IdentityId,Host,OutError)"),
+                        pool.index("Catalog->FindExact("))
+        for variant in ["Banner.Entries","Banner.CompatibleGuaranteedTickets","Banner.CompatibleSelectorTickets"]:
+            self.assertIn(variant,pool)
+        higher = (WORLD.parent / "Progression/OGHigherOrderProgressionService.cpp").read_text(encoding="utf-8")
+        self.assertIn("ResolveWorldFantasmGradeSource(Identity,Host,false,Grade,Lease,Error)",higher)
+        self.assertIn("ResolveWorldFantasmGradeSource(Copy.IdentityId,PackageHost,true,State.GradeId,Lease,Error)",higher)
+
     def test_both_paid_routes_pin_owner_exact_banner_tick_and_seed_through_lease(self):
         canvas = (WORLD / "OGStartingRegionPresentation.cpp").read_text(encoding="utf-8")
         canvas = canvas.split("bool AOGWorldPresentationHud::ExecuteActiveGachaDraw(",1)[1].split(

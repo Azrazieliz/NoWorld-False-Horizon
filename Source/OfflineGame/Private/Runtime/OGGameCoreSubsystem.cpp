@@ -1917,6 +1917,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     FOGNativeBattleOutcome Outcome;
     const int64 FirstSequence=OwnedLuminousTurnBattle->GetLog().GetNextSequence();
     if (!AttachCanonicalCombatEvidence(Candidate,FirstSequence,ActionEvent,OutError) ||
+        !AttachAuthoredPhaseRequest(Candidate,FirstSequence,ActionEvent,OutError) ||
         !WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(Before,Candidate.GetState(),ActiveCombatRulerId,ActionEvent,OutError) ||
         !OGCombatIntentKnowledge::RecordObservedAction(*WorldStore, Before, ActiveCombatRulerId, CompleteAction, ActionEvent, OutError) ||
@@ -1936,7 +1937,7 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     for (const auto& Reaction:Reactions) if (Reaction.bExecuted) CommittedNativeActionIds.Add(Reaction.Action.ActionId);
     LastNativeBattleReceipt=ActionEvent.EventId;
     SetCommittedNativeCombatProvenance(ActionEvent,AcceptedState,&CompleteAction);
-    QueueCommittedAuthoredPhaseRequest(ActionEvent,FirstSequence);
+    QueueCommittedAuthoredPhaseRequest(ActionEvent);
     if (!LastNativeBattleOutcome.RewardEventIds.IsEmpty())
         if (auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
             Session && Session->BoundRulerId==ActiveCombatRulerId)

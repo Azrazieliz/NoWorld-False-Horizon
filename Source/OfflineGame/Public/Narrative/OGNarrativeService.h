@@ -28,6 +28,8 @@ struct OFFLINEGAME_API FOGNarrativeEventRule
     bool bSubjectIsRuler = true;
     /** Optional exact authored fields on the retained canonical event itself. */
     TMap<FString,FString> PayloadStringEquals;
+    /** Opt in when the actual principal World actor, not a related entity, is the evidence. */
+    bool bRequirePrimarySubject = false;
 };
 
 struct OFFLINEGAME_API FOGNarrativeBranch

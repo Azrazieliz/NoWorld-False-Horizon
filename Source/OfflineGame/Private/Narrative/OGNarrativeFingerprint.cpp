@@ -36,6 +36,7 @@ void SubjectFacts(FString& S, const TCHAR* Label, const TArray<FOGNarrativeSubje
 }
 void EventPayload(FString& S,const FOGNarrativeEventRule& Event)
 {
+    if (Event.bRequirePrimarySubject) Part(S,TEXT("event_primary_subject.v1"));
     if (Event.PayloadStringEquals.IsEmpty()) return;
     Part(S,TEXT("event_payload_string_equals.v1"));
     TArray<FString> Keys;

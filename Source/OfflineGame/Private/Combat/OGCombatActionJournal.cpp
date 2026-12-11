@@ -771,7 +771,7 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
     {
         const auto& W=*PhaseWitness;
         if (Cause || !Before.EncounterDefinitionId.IsValid() || Before.EncounterDefinitionId!=After.EncounterDefinitionId ||
-            Before.ExecutionMode==After.ExecutionMode || !W.EdgeId.IsValid() || !W.CompletedSkillId.IsValid() ||
+            Before.ExecutionMode==After.ExecutionMode || !W.EdgeId.IsValid() || !W.CompletedSkillId.IsValid() || !W.BossCompletedVersionId.IsValid() ||
             !FindUnit(Before,W.BossUnitId) || !FindUnit(After,W.BossUnitId) || W.PreviousPhaseStartSequence<0 ||
             W.BossCompletionSequence<W.PreviousPhaseStartSequence || W.BossCompletionSequence>=W.NextPhaseStartSequence)
         { Error=TEXT("Hybrid transition receipt contradicts its authored phase and boss completion."); return false; }
@@ -779,6 +779,7 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
         Proof->SetStringField(TEXT("edge_id"),W.EdgeId.ToString());
         Proof->SetStringField(TEXT("boss_unit_id"),W.BossUnitId.ToString());
         Proof->SetStringField(TEXT("boss_skill_id"),W.CompletedSkillId.ToString());
+        Proof->SetStringField(TEXT("boss_completed_version_id"),W.BossCompletedVersionId.ToString());
         Proof->SetStringField(TEXT("boss_completed_skill_sequence_exact"),LexToString(W.BossCompletionSequence));
         Proof->SetStringField(TEXT("previous_phase_start_sequence_exact"),LexToString(W.PreviousPhaseStartSequence));
         Proof->SetStringField(TEXT("next_phase_start_sequence_exact"),LexToString(W.NextPhaseStartSequence));
