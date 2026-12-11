@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 #include "sqlite/sqlite3.h"
 
@@ -112,6 +113,9 @@ bool FOGSQLiteWorldStore::UpsertDispatch(
     if (static_cast<uint8>(Dispatch.Status) > static_cast<uint8>(EOGDispatchStatus::Cancelled) ||
         !Dispatch.DispatchId.IsValid() ||
         !Dispatch.OwnerEntityId.IsValid() ||
+        static_cast<uint8>(Dispatch.Type)>static_cast<uint8>(EOGDispatchType::Other) ||
+        static_cast<uint8>(Dispatch.Status)>static_cast<uint8>(EOGDispatchStatus::Cancelled) ||
+        Dispatch.StartWorldTick < 0 ||
         Dispatch.ResolveWorldTick <
             Dispatch.StartWorldTick ||
         Dispatch.RiskBps < 0 ||
@@ -498,6 +502,23 @@ bool FOGSQLiteWorldStore::TryReadDispatch(
             return false;
         }
 
+        // A stored fractional deadline or wide enum must never become an
+        // earlier deadline or a valid active job when the resolver opens it.
+        const int64 StartTick=sqlite3_column_int64(Statement, 4);
+        if (!OGSQLiteExactInteger::InRange(Statement, 2, 0, static_cast<int64>(EOGDispatchType::Other)) ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, static_cast<int64>(EOGDispatchStatus::Cancelled)) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 5, StartTick, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 6, 0, 10000) ||
+            !OGSQLiteExactInteger::InRange(Statement, 7, 0, 10000) ||
+            (sqlite3_column_type(Statement, 10)!=SQLITE_NULL &&
+             !OGSQLiteExactInteger::InRange(Statement, 10, StartTick, MAX_int64)) ||
+            !OGSQLiteExactInteger::IsExact(Statement, 11))
+        {
+            OutError = TEXT("Stored Dispatch type, risk or settlement chronology is not canonical.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutDispatch.DispatchId =
             DispatchId;
@@ -588,7 +609,7 @@ bool FOGSQLiteWorldStore::TryReadDispatch(
 
     sqlite3_stmt* Participants = nullptr;
     const char* ParticipantSql =
-        "SELECT participant_entity_id "
+        "SELECT participant_entity_id, ordinal "
         "FROM dispatch_participants "
         "WHERE dispatch_entity_id = ? "
         "ORDER BY ordinal;";
@@ -632,10 +653,13 @@ bool FOGSQLiteWorldStore::TryReadDispatch(
                         Participants,
                         0));
 
-            if (!ParticipantId.IsValid())
+            const int64 ExpectedOrdinal=OutDispatch.ParticipantEntityIds.Num();
+            if (!ParticipantId.IsValid() ||
+                !OGSQLiteExactInteger::InRange(Participants, 1, ExpectedOrdinal, ExpectedOrdinal))
             {
-                OutError =
-                    TEXT("Stored dispatch participant ID is invalid.");
+                OutError = TEXT("Stored Dispatch participant has invalid identity or canonical order.");
+                bOutFound = false;
+                OutDispatch = FOGDispatchRecord();
                 sqlite3_finalize(Participants);
                 return false;
             }

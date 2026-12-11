@@ -340,7 +340,7 @@ private:
     FOGCombatCanonicalOperationExecutor MakeCanonicalCombatOperationExecutor();
     bool AttachCanonicalCombatEvidence(const FOGTurnBattle& Candidate,int64 FirstSequence,FOGWorldEvent& Event,FString& Error) const;
     bool ValidateCanonicalEncounterParticipants(const FOGTurnBattleState& State,
-        const FOGEntityId& Ruler,FString& Error) const;
+        const FOGEntityId& Ruler,int64 WorldTick,FString& Error) const;
     bool ReconcileOwnedActionBaseline(FOGTurnBattle& Candidate,FString& Error) const;
     bool ReadRulerTurnCommandsFor(const FOGTurnBattle& Battle,const FOGEntityId& Participant,
         const FOGEntityId& Focus,TArray<FOGRulerTurnCommandView>& Out,FString& Error) const;

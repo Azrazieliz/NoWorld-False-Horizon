@@ -29,8 +29,10 @@ FOGCombatSourceCapabilityResolver UOGGameCoreSubsystem::MakeCanonicalCombatCapab
         { Error=TEXT("Combat constitution requires the current canonical World or its owned action transaction."); return false; }
         bool HasCopy=false; FOGCharacterManifestationRecord Copy;
         if (!Store->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
-        if (HasCopy && (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
-            !Copy.IsLiveLifecycle()))
+        const int64 WorldTick = Core->GetCanonicalWorldTick();
+        if (HasCopy && (Copy.ManifestationId != Unit.UnitEntityId || Copy.IdentityId!=Unit.IdentityId ||
+            Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm || !Copy.IsLiveLifecycle() ||
+            Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > WorldTick))
         { Error=TEXT("Combat source no longer matches its canonical Manifestation identity/version."); return false; }
         FOGFoundationCharacterContext Context; Context.EntityId=Unit.UnitEntityId;
         FOGCommittedCharacterConstitution Resolved;
@@ -46,9 +48,9 @@ FOGCombatSourceCapabilityResolver UOGGameCoreSubsystem::MakeCanonicalCombatCapab
 }
 
 bool UOGGameCoreSubsystem::ValidateCanonicalEncounterParticipants(const FOGTurnBattleState& State,
-    const FOGEntityId& Ruler,FString& Error) const
+    const FOGEntityId& Ruler,int64 WorldTick,FString& Error) const
 {
-    if (!IsInGameThread() || !WorldStore || !WorldStore->IsOpen() || !Ruler.IsValid())
+    if (!IsInGameThread() || !WorldStore || !WorldStore->IsOpen() || !Ruler.IsValid() || WorldTick < 0)
     { Error=TEXT("Canonical encounter participant authority is unavailable."); return false; }
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
     if (!WorldStore->TryReadEntity(Ruler,Found,Kind,Json,Revision,Error)) return false;
@@ -69,11 +71,14 @@ bool UOGGameCoreSubsystem::ValidateCanonicalEncounterParticipants(const FOGTurnB
         { Error=TEXT("The admitted participant no longer has its actual canonical entity."); return false; }
         bool HasCopy=false; FOGCharacterManifestationRecord Copy;
         if (!WorldStore->TryReadCharacterManifestation(Unit.UnitEntityId,HasCopy,Copy,Error)) return false;
+        if (HasCopy != (Kind == TEXT("character_manifestation")))
+        { Error=TEXT("An encounter participant cannot bypass its declared Manifestation type."); return false; }
         if (HasCopy)
         {
-            if (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
-                !Copy.IsLiveLifecycle())
-            { Error=TEXT("The encounter participant no longer matches its canonical Manifestation."); return false; }
+            if (Copy.ManifestationId != Unit.UnitEntityId || Copy.IdentityId!=Unit.IdentityId ||
+                Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm || !Copy.IsLiveLifecycle() ||
+                Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > WorldTick)
+            { Error=TEXT("The encounter participant no longer matches a live canonical Manifestation acquired at its authority tick."); return false; }
             continue;
         }
         if (Unit.UnitEntityId==Ruler)
@@ -109,7 +114,7 @@ bool UOGGameCoreSubsystem::ReconcileOwnedActionBaseline(FOGTurnBattle& Candidate
     // At transaction entry the only visible changes are previously committed
     // canonical facts. Do not depend on the asynchronous presentation feed.
     if (!WorldStore || !WorldStore->IsWriteTransactionActive() || !LastNativeBattleReceipt.IsValid() ||
-        !ValidateCanonicalEncounterParticipants(Candidate.GetState(),ActiveCombatRulerId,Error))
+        !ValidateCanonicalEncounterParticipants(Candidate.GetState(),ActiveCombatRulerId,GetCanonicalWorldTick(),Error))
     { if (Error.IsEmpty()) Error=TEXT("Encounter action has no canonical baseline."); return false; }
     bool Found=false; FOGWorldEvent Previous;
     if (!WorldStore->TryReadWorldEvent(LastNativeBattleReceipt,Found,Previous,Error)) return false;

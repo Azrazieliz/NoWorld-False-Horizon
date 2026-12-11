@@ -358,7 +358,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
         (HasOpeningLink && OpeningDefinition.IsValid() && Candidate->GetState().EncounterDefinitionId!=OpeningDefinition))
     { if (Error.IsEmpty()) Error=TEXT("Encounter recovery identity differs."); return false; }
     bool HealthChanged=false;
-    if (!ValidateCanonicalEncounterParticipants(Candidate->GetState(),Ruler,Error) ||
+    if (!ValidateCanonicalEncounterParticipants(Candidate->GetState(),Ruler,Committed.WorldTick,Error) ||
         !Candidate->ReconcileCommittedHealth(*WorldStore,Ruler,Committed.WorldTick,GetCanonicalWorldTick(),HealthChanged,Error))
         return false;
     int32 Ranked=0;

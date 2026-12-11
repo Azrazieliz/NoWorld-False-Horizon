@@ -1018,7 +1018,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     TArray<FSoftObjectPath> BundlePaths;
     if (!ParseBundlePaths(Expected.ManifestJson,BundlePaths,Error)) return false;
     TArray<FOGPackagedWorldRegion> Regions;
-    if (!FOGWorldRegionManifest::Parse(Expected.ManifestJson,Regions,Error) ||
+    FOGContentId FirstRelease;
+    if (!FOGWorldRegionManifest::Parse(Expected.ManifestJson,Regions,Error,&FirstRelease) ||
         !RequireUniqueWorldLocationClaims(Store,Root,Expected.PackageId,Regions,Error)) return false;
     if (HasIoStoreCompanion(SourcePak))
     { Error = TEXT("IoStore installation is unsupported; supply a standalone pak."); return false; }
@@ -1039,6 +1040,22 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
             for (const FString& Filename : Mounted)
                 if (Existing->Contains(Normalize(Filename)))
                 { Error = TEXT("Unmount optional content before replacing its installation."); return false; }
+        }
+    }
+    if (Found && Expected.Version>Previous.Version)
+    {
+        // Match forward-update preflight without treating an imported save's
+        // manifest as authority or changing independently selected rollback.
+        FOGOptionalPackageContainer Prior;
+        FString PriorError;
+        if (Resolve(Previous,Prior,PriorError))
+        {
+            TArray<FOGPackagedWorldRegion> PriorRegions;
+            FOGContentId PriorFirstRelease;
+            if (!FOGWorldRegionManifest::Parse(Previous.ManifestJson,PriorRegions,Error,&PriorFirstRelease))
+                return false;
+            if (PriorFirstRelease.IsValid() && PriorFirstRelease!=FirstRelease)
+            { Error=TEXT("Existing Director first-release binding changed; explicit release-authority migration required."); return false; }
         }
     }
     FString Hash;

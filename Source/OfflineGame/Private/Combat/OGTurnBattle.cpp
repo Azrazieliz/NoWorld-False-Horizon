@@ -1460,8 +1460,11 @@ bool FOGTurnBattle::PromoteIntoLane(
     int32 BattlefieldLane,
     const TCHAR* Reason,FString& Error)
 {
-    int64 EntryValue=0;
-    if (!OGCheckedCombatClock::TryAdd(State.CurrentActionValue,FMath::Max<int64>(1,Unit.DefaultActionDelay),EntryValue))
+    // Normal succession joins the same speed/action-value timeline as
+    // ordinary actions. Preserved SPD effects matter at the first action too.
+    int64 EntryDelay=0,EntryValue=0;
+    if (!NativeEffectActionDelay(Unit,FMath::Max<int64>(1,Unit.DefaultActionDelay),EntryDelay,Error)) return false;
+    if (!OGCheckedCombatClock::TryAdd(State.CurrentActionValue,EntryDelay,EntryValue))
     { Error=TEXT("Reserve entry exceeds the current Turn representation."); return false; }
     Unit.Presence=EOGCombatPresence::Active;
     Unit.OccupiedLaneIndex=BattlefieldLane;

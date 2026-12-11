@@ -136,12 +136,12 @@ bool ReadStock(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGContentId&
     if (Out>=0) return true;
     Error=TEXT("The saved resource balance is invalid."); return false;
 }
-bool IsActiveOwned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Participant,bool& Owned,FString& Error)
+bool IsActiveOwned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Participant,int64 Tick,bool& Owned,FString& Error)
 {
     FOGCharacterManifestationRecord Copy; bool Found=false;
     if (!Store.TryReadCharacterManifestation(Participant,Found,Copy,Error)) return false;
     Owned=Found && Copy.ManifestationId==Participant && Copy.OwningRulerId==Ruler &&
-        Copy.IsLiveLifecycle();
+        Copy.IsLiveLifecycle() && Copy.AcquisitionWorldTick>=0 && Copy.AcquisitionWorldTick<=Tick;
     return true;
 }
 
@@ -152,7 +152,7 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     FOGEcologySourceState Source;
     bool bAccess = false, bOwned = false, bKnown = false;
     if (!HasHoldingAccess(Store, Order.OwnerEntityId, Plan.Territory, Plan.Origin, Tick, bAccess, Error) ||
-        !IsActiveOwned(Store, Order.OwnerEntityId, Participant, bOwned, Error) ||
+        !IsActiveOwned(Store, Order.OwnerEntityId, Participant, Tick, bOwned, Error) ||
         !Source.Read(Store, Plan.Ecology.OriginalId, Error) ||
         !Source.RequirePopulationStateAt(Tick, Error) ||
         !Source.IsKnownTo(Store, Order.OwnerEntityId, Order.ResolveWorldTick, bKnown, Error))
@@ -372,7 +372,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     {
         if (!Out.Reason.IsEmpty()) break;
         bool Owned=false;
-        if (!IsActiveOwned(Store,Ruler,Participant,Owned,Error)) return false;
+        if (!IsActiveOwned(Store,Ruler,Participant,Tick,Owned,Error)) return false;
         if (!Owned) Out.Reason=TEXT("A selected participant is no longer an active owned copy.");
         else if (Assigned.Contains(Participant)) Out.Reason=TEXT("A selected participant already has an active dispatch.");
         else
@@ -611,7 +611,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
             for (const auto& Participant:Order.ParticipantEntityIds)
             {
                 bool Owned=false;
-                if (!IsActiveOwned(Store,Order.OwnerEntityId,Participant,Owned,Failure)) return false;
+                if (!IsActiveOwned(Store,Order.OwnerEntityId,Participant,Tick,Owned,Failure)) return false;
                 if (!Owned) Unavailable.Add(Participant);
             }
             return OGDispatchAuthored::Evaluate(Store,Order,Context,Plan.Origin,Current.ScheduleId,Tick,bOffline,Access,Unavailable,Result,Failure);
@@ -627,7 +627,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         bool Access=false,Owned=false;
         int64 Source=0,Wallet=0;
         if (!HasHoldingAccess(Store,Order.OwnerEntityId,Plan.Territory,Order.TargetEntityId,Tick,Access,Failure) ||
-            !IsActiveOwned(Store,Order.OwnerEntityId,Order.ParticipantEntityIds[0],Owned,Failure) ||
+            !IsActiveOwned(Store,Order.OwnerEntityId,Order.ParticipantEntityIds[0],Tick,Owned,Failure) ||
             !ReadStock(Store,Order.TargetEntityId,Plan.Resource,Source,Failure) ||
             !ReadStock(Store,Order.OwnerEntityId,Plan.Resource,Wallet,Failure)) return false;
         Result.bMandatoryObjectivesEvaluated=true; Result.bHardConstraintsEvaluated=true;

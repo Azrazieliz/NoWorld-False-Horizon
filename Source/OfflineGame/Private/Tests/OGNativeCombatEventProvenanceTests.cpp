@@ -85,6 +85,24 @@ bool FOGNativeCombatEventProvenanceTest::RunTest(const FString& Parameters)
     State.BattleId = FOGEntityId::NewId();
     State.Units = {ProvenanceUnit(Source, 0, 0), ProvenanceUnit(Target, 1, 1000)};
     State.Teams = {ProvenanceTeam(0, Source), ProvenanceTeam(1, Target)};
+    const auto CopyId = FOGEntityId::NewId();
+    auto Probe = State;
+    Probe.Units[0].UnitEntityId = CopyId;
+    if (!SQLite->UpsertEntity(CopyId, TEXT("character_manifestation"), 0, TEXT("{}"), Error)) return false;
+    TestFalse(TEXT("Legacy native opening cannot treat a bare Manifestation shell as an NPC"),
+        Core->ValidateCanonicalEncounterParticipants(Probe, Ruler, 7, Error));
+    FOGCharacterManifestationRecord Copy;
+    Copy.ManifestationId = CopyId; Copy.OwningRulerId = Ruler; Copy.AcquisitionWorldTick = 8;
+    Copy.IdentityId = Probe.Units[0].IdentityId;
+    Copy.ActiveVersionId = Probe.Units[0].SkillSet.CurrentForm;
+    if (!SQLite->UpsertCharacterManifestation(Copy, 0, Error)) return false;
+    TestFalse(TEXT("Historical receipt cannot admit a Manifestation acquired later"),
+        Core->ValidateCanonicalEncounterParticipants(Probe, Ruler, 7, Error));
+    TestTrue(TEXT("Exact copy is admitted at its acquisition tick"),
+        Core->ValidateCanonicalEncounterParticipants(Probe, Ruler, 8, Error));
+    TestTrue(TEXT("Ordinary trusted legacy NPCs still require no synthetic roster data"),
+        Core->ValidateCanonicalEncounterParticipants(State, Ruler, 8, Error));
+
     Core->OwnedLuminousTurnBattle = MakeUnique<FOGTurnBattle>();
     if (!TestTrue(TEXT("Use the existing native executor"), Core->OwnedLuminousTurnBattle->Initialize(State, Error))) return false;
     auto InstallFixtureExecutors=[&]()
