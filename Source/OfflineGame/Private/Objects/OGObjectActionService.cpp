@@ -434,19 +434,28 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
 }
 bool FOGObjectActionService::Apply(const UOGObjectActionDefinition& Definition,const FOGObjectActionPreview& Reviewed,
     const FOGEntityId& Request,int64 Tick,bool& Already,TArray<FOGEntityId>& Created,FString& Error)
-{ return ApplyImpl(Definition,Reviewed,Request,Tick,Already,Created,Error,true); }
+{ return ApplyImpl(Definition,Reviewed,Request,Tick,Already,Created,Error,false); }
 bool FOGObjectActionService::ApplyWithinTransaction(const UOGObjectActionDefinition& Definition,const FOGObjectActionPreview& Reviewed,
     const FOGEntityId& Request,int64 Tick,bool& Already,TArray<FOGEntityId>& Created,FString& Error)
-{ return ApplyImpl(Definition,Reviewed,Request,Tick,Already,Created,Error,false); }
+{ return ApplyImpl(Definition,Reviewed,Request,Tick,Already,Created,Error,true); }
 bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const FOGObjectActionPreview& Reviewed,
-    const FOGEntityId& RequestId,int64 Tick,bool& AlreadyApplied,TArray<FOGEntityId>& CreatedItems,FString& Error,bool OwnTransaction)
+    const FOGEntityId& RequestId,int64 Tick,bool& AlreadyApplied,TArray<FOGEntityId>& CreatedItems,FString& Error,bool bRequiresCallerTransaction)
 {
     AlreadyApplied=false; CreatedItems.Reset(); Error.Reset();
-    if (!OwnTransaction && !Store.IsWriteTransactionActive())
+    if (bRequiresCallerTransaction && !Store.IsWriteTransactionActive())
     { Error=TEXT("Cross-system object execution requires the caller's active write transaction."); return false; }
     if (!IsInGameThread() || !RequestId.IsValid() || Reviewed.ConfirmationToken.IsEmpty() || Reviewed.ActionId!=D.DefinitionId || Tick<0 ||
-        (OwnTransaction && !Store.BeginTransaction(Error))) return false;
-    auto Fail=[&](){FString Ignored; if (OwnTransaction) Store.RollbackTransaction(Ignored); CreatedItems.Reset(); return false;};
+        !Store.BeginTransaction(Error)) return false;
+    // The Store opens a savepoint when the reward/parent transaction is
+    // already active. A failed operation must not leave partial wallet or
+    // item mutations eligible for the caller's later commit.
+    auto Fail=[&]()
+    {
+        FString RollbackError;
+        if (!Store.RollbackTransaction(RollbackError)) Error+=TEXT(" | Rollback: ")+RollbackError;
+        CreatedItems.Reset();
+        return false;
+    };
     bool Found=false; FOGWorldEvent Previous;
     if (!Store.TryReadWorldEvent(RequestId,Found,Previous,Error)) return Fail();
     if (Found)
@@ -495,7 +504,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
             { Error=TEXT("Stored created item no longer has matching canonical creation provenance."); return Fail(); }
             CreatedItems.Add(Id);
         }
-        if (OwnTransaction && !Store.CommitTransaction(Error)) return Fail();
+        if (!Store.CommitTransaction(Error)) return Fail();
         AlreadyApplied=true; return true;
     }
     FOGObjectActionPreview Fresh;
@@ -643,7 +652,7 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
             Store.AppendWorldEvent(Event,Error)) ||
         (Fresh.bRestoresHealth && !FOGCombatVitalityService(Store).CommitConsumableRestoration(
             Fresh.Context.HealthRecipientId,D.RestoreHealthBps,Event,Error)) ||
-        (OwnTransaction && !Store.CommitTransaction(Error))) return Fail();
+        !Store.CommitTransaction(Error)) return Fail();
     return true;
 }
 bool FOGObjectActionService::PublishOffer(const UOGObjectActionDefinition& Definition,

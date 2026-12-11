@@ -33,6 +33,6 @@ private:
         const FOGEntityId& Counterparty, const FOGEntityId& AllowedRuler, int64 RemainingUses,
         int64 OpensTick, int64 ClosesTick, const FOGEntityId& RequestId, int64 WorldTick, FString& Error);
     bool ApplyImpl(const UOGObjectActionDefinition&,const FOGObjectActionPreview&,const FOGEntityId&,int64,
-        bool&,TArray<FOGEntityId>&,FString&,bool OwnTransaction);
+        bool&,TArray<FOGEntityId>&,FString&,bool bRequiresCallerTransaction);
     IOGWorldStore& Store;
 };

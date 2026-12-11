@@ -6,6 +6,21 @@
 #include "Persistence/OGWorldStore.h"
 #include "Runtime/OGOptionalPackageHost.h"
 
+namespace
+{
+// Keep the authenticated manifest field identical to the portable ID grammar.
+// FOGContentId also admits platform-classified alphanumeric characters; do not
+// let a native install accept a binding the production validator cannot ship.
+bool IsDirectorBindingToken(const FString& Value)
+{
+    for (const TCHAR C:Value)
+        if (!((C>=TEXT('a') && C<=TEXT('z')) || (C>=TEXT('0') && C<=TEXT('9')) ||
+              C==TEXT('_') || C==TEXT('.') || C==TEXT('/') || C==TEXT('-') || C==TEXT(':')))
+            return false;
+    return true; // FOGContentId enforces one interior separator and nonempty sides.
+}
+}
+
 bool FOGWorldRegionManifest::Parse(const FString& Json,TArray<FOGPackagedWorldRegion>& Out,FString& Error,
     FOGContentId* OutDirectorFirstRelease)
 {
@@ -19,7 +34,7 @@ bool FOGWorldRegionManifest::Parse(const FString& Json,TArray<FOGPackagedWorldRe
     {
         FString Id;
         const TArray<TSharedPtr<FJsonValue>>* Bundles=nullptr;
-        if (!Root->TryGetStringField(TEXT("director_first_release_content_id"),Id) ||
+        if (!Root->TryGetStringField(TEXT("director_first_release_content_id"),Id) || !IsDirectorBindingToken(Id) ||
             !(DirectorFirstRelease=FOGContentId(MoveTemp(Id))).IsValid() ||
             !Root->HasField(TEXT("world_regions")) ||
             (Root->HasField(TEXT("definition_bundles")) &&

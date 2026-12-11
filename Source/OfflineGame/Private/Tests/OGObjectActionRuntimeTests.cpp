@@ -372,4 +372,41 @@ bool FOGNativeVictoryRewardsTest::RunTest(const FString&)
     TestTrue(TEXT("Victory output survives cold reopen"),Found && Item.OwnerEntityId==F.Ruler && Item.DefinitionId==F.Product->DefinitionId);
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionCallerSavepointTest,
+    "OfflineGame.Objects.Crafting.RejectedNestedActionLeavesParentTransactionIntact",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGObjectActionCallerSavepointTest::RunTest(const FString&)
+{
+    FObjectActionFixture F;
+    if (!F.Open()) return false;
+    FOGObjectActionService Service(F.Store);
+    FOGObjectActionContext Context; Context.RulerId=F.Ruler;
+    FOGObjectActionPreview Review;
+    if (!Service.Preview(*F.Craft,Context,2,Review,F.Error) || !Review.bCanApply) return false;
+    const auto Request=FOGEntityId::NewId();
+    const FString OutputKey=Request.ToString()+TEXT("|output|0");
+    FGuid Occupied;
+    if (!FGuid::ParseExact(FMD5::HashAnsiString(*OutputKey),EGuidFormats::Digits,Occupied) ||
+        !F.Store.BeginTransaction(F.Error) ||
+        !F.Store.UpsertEntity(FOGEntityId(Occupied),TEXT("test_collision"),2,TEXT("{}"),F.Error) ||
+        !F.Store.SetResourceBalance(F.Merchant,ObjectTestId(TEXT("currency")),41,F.Error)) return false;
+    TArray<FOGEntityId> Created; bool Already=false;
+    TestFalse(TEXT("Late output identity collision rejects the nested action"),
+        Service.ApplyWithinTransaction(*F.Craft,Review,Request,2,Already,Created,F.Error));
+    TestTrue(TEXT("Fixture reached the late output allocation failure"),F.Error.Contains(TEXT("Output identity already exists")));
+    TestTrue(TEXT("Failure leaves the outer work open with no new outcomes"),
+        F.Store.IsWriteTransactionActive() && Created.IsEmpty() && !Already);
+    if (!F.Store.CommitTransaction(F.Error)) return false;
+    TestEqual(TEXT("Parent change committed normally"),F.Balance(F.Merchant),int64(41));
+    TestEqual(TEXT("Nested rejection cannot debit the buyer"),F.Balance(F.Ruler),int64(20));
+    bool Found=false; FOGItemInstanceRecord Ingredient;
+    TestTrue(TEXT("Nested rejection cannot consume the real ingredient"),
+        F.Store.TryReadItemInstance(F.Ingredient,Found,Ingredient,F.Error) && Found && Ingredient.OwnerEntityId==F.Ruler);
+    FOGWorldEvent Event;
+    TestTrue(TEXT("Failed action has no immutable receipt"),
+        F.Store.TryReadWorldEvent(Request,Found,Event,F.Error) && !Found);
+    return true;
+}
+
 #endif
