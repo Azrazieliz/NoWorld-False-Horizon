@@ -445,6 +445,35 @@ bool FOGOptionalPackageHost::RestorePublication(const FOGContentId& Id,FString& 
     if (!Entry || Entry->bContentAdmitted) return Entry!=nullptr;
     if (!Callbacks.AdmitContent)
     { Error=TEXT("Missing optional registry restoration authority."); return false; }
+    const auto CanRestore=[&](const FOGContentId& PackageId,const FMounted& Resident)
+    {
+        bool Found=false;
+        FOGContentPackageRecord Current;
+        if (!Store.TryReadContentPackageRecord(PackageId,Found,Current,Error)) return false;
+        if (!Found || !Current.bActivated || !Current.bInstalled || !Current.bValidated ||
+            Current.DownloadState!=FName(TEXT("installed")) || Current.Version!=Resident.Record.Version ||
+            !Current.ContentHash.Equals(Resident.Record.ContentHash,ESearchCase::CaseSensitive) ||
+            !Current.ManifestJson.Equals(Resident.Record.ManifestJson,ESearchCase::CaseSensitive) ||
+            !Current.InstallUri.Equals(Resident.Record.InstallUri,ESearchCase::CaseSensitive))
+        { Error=TEXT("Cannot restore publication over a different or inactive canonical package."); return false; }
+        if (Resident.Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted &&
+            !Callbacks.StillPhysicallyMounted(PackageId,Resident.Container.Filename))
+        { Error=TEXT("Cannot restore publication without its exact native mount."); return false; }
+        TArray<FOGPackageDependencyRecord> Edges;
+        if (!Store.ListPackageDependencies(PackageId,Edges,Error)) return false;
+        if (Edges.Num()!=Resident.Dependencies.Num())
+        { Error=TEXT("Cannot restore publication across a changed package dependency graph."); return false; }
+        for (const auto& Edge:Edges)
+        {
+            const auto* Minimum=Resident.Dependencies.Find(Edge.DependencyPackageId);
+            if (!Minimum || *Minimum!=Edge.MinimumVersion)
+            { Error=TEXT("Cannot restore publication across changed package dependency requirements."); return false; }
+        }
+        return true;
+    };
+    if (Store.IsWriteTransactionActive())
+    { Error=TEXT("Registry restoration requires a confirmed committed canonical package snapshot."); return false; }
+    if (!CanRestore(Id,*Entry)) return false;
     TSet<FOGContentId> Seen;
     TArray<FOGContentId> Pending,Allowed;
     for (const auto& Edge:Entry->Dependencies) Pending.Add(Edge.Key);
@@ -456,6 +485,9 @@ bool FOGOptionalPackageHost::RestorePublication(const FOGContentId& Id,FString& 
         Seen.Add(Current); Allowed.Add(Current);
         const auto* Dep=Mounted.Find(Current);
         if (!Dep) { Error=TEXT("A resident dependency vanished during publication restoration."); return false; }
+        if (Dep->Container.Format!=TEXT("embedded") && !Dep->bContentAdmitted)
+        { Error=TEXT("A required native dependency could not restore its publication."); return false; }
+        if (!CanRestore(Current,*Dep)) return false;
         for (const auto& Edge:Dep->Dependencies) Pending.Add(Edge.Key);
     }
     if (!Callbacks.AdmitContent(Entry->Record,Entry->Container,Allowed,Error)) return false;
@@ -479,7 +511,11 @@ bool FOGOptionalPackageHost::Deactivate(const FOGContentId& Id,FString& Error)
     const auto Rollback=[&]()
     {
         FString Failure;
-        if (!Store.RollbackTransaction(Failure)) Error+=TEXT(" Canonical rollback failed: ")+Failure;
+        if (!Store.RollbackTransaction(Failure) || Store.IsWriteTransactionActive())
+        {
+            Error+=TEXT(" Canonical rollback could not be confirmed; native publication remains withdrawn. ")+Failure;
+            return false;
+        }
         // Restore dependency definitions before dependent publications. If a
         // native restoration fails, keep the exact containers tracked and
         // explicitly report the recovery requirement rather than discard bytes.

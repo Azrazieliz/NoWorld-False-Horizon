@@ -116,6 +116,18 @@ bool FOGGrandConvergenceService::PerformResolved(
             return false;
         }
 
+    const FOGCharacterProgressionService Progression(Store);
+    const auto CheckSkillSnapshot = [&Progression,WorldTick,&OutError](const TArray<FOGEntitySkillRecord>& Skills)
+    {
+        for (const auto& Skill : Skills)
+        {
+            bool bMatches = false;
+            if (!Progression.ReadSkillStateAt(Skill,Skill.CurrentState,WorldTick,bMatches,OutError)) return false;
+            if (!bMatches)
+            { OutError=TEXT("Convergence cannot consume future technique progression."); return false; }
+        }
+        return true;
+    };
     TSet<FOGContentId> SelectedLineages;
     TArray<FOGEntitySkillRecord> SourceSkills;
     TArray<FOGManifestationFormRecord> SourceForms;
@@ -232,7 +244,7 @@ bool FOGGrandConvergenceService::PerformResolved(
         TArray<FOGEntitySkillRecord> Skills;
         if (!Store.ListManifestationRouteNodes(SourceId,Nodes,OutError) ||
             !Store.ListManifestationForms(SourceId,Forms,OutError) ||
-            !Store.ListEntitySkills(SourceId,Skills,OutError)) return false;
+            !Store.ListEntitySkills(SourceId,Skills,OutError) || !CheckSkillSnapshot(Skills)) return false;
         for (const auto& R:Need->CompletedNodes)
             if (!Nodes.ContainsByPredicate([&](const auto& N){return N.RouteId==R.RouteId &&
                 N.NodeId==R.NodeId && N.State==TEXT("completed") && N.bHasCompletedWorldTick && N.CompletedWorldTick<=WorldTick;}))
@@ -247,7 +259,6 @@ bool FOGGrandConvergenceService::PerformResolved(
             { OutError=TEXT("Selected source lacks required unlocked form."); return false; }
         if (Source.AcquisitionWorldTick>WorldTick || Reinforcement.UpdatedWorldTick>WorldTick ||
             Nodes.ContainsByPredicate([&](const auto& N){return (N.bHasEnteredWorldTick && N.EnteredWorldTick>WorldTick) || (N.bHasCompletedWorldTick && N.CompletedWorldTick>WorldTick);}) ||
-            Skills.ContainsByPredicate([&](const auto& S){return S.LearnedWorldTick>WorldTick;}) ||
             Forms.ContainsByPredicate([&](const auto& F){return F.UnlockedWorldTick>WorldTick;}))
         { OutError=TEXT("Convergence cannot consume future progression."); return false; }
         SourceSkills.Append(Skills); SourceForms.Append(Forms); SourceNodes.Append(Nodes);
@@ -323,9 +334,9 @@ bool FOGGrandConvergenceService::PerformResolved(
     TArray<FOGManifestationRouteNodeRecord> ExistingNodes;
     if (bResultFound && (!Store.ListEntitySkills(ResultManifestation.ManifestationId,ExistingSkills,OutError) ||
         !Store.ListManifestationForms(ResultManifestation.ManifestationId,ExistingForms,OutError) ||
-        !Store.ListManifestationRouteNodes(ResultManifestation.ManifestationId,ExistingNodes,OutError))) return false;
+        !Store.ListManifestationRouteNodes(ResultManifestation.ManifestationId,ExistingNodes,OutError) ||
+        !CheckSkillSnapshot(ExistingSkills))) return false;
     if (ExistingNodes.ContainsByPredicate([&](const auto& N){return (N.bHasEnteredWorldTick && N.EnteredWorldTick>WorldTick) || (N.bHasCompletedWorldTick && N.CompletedWorldTick>WorldTick);}) ||
-        ExistingSkills.ContainsByPredicate([&](const auto& S){return S.LearnedWorldTick>WorldTick;}) ||
         ExistingForms.ContainsByPredicate([&](const auto& F){return F.UnlockedWorldTick>WorldTick;}))
     { OutError=TEXT("Grand extension cannot precede existing progression."); return false; }
     const auto HasSkill=[&](const FOGContentId& Id)

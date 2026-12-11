@@ -813,6 +813,9 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
             Battle->GetState().WorldElapsedMilliseconds>=StartedAt+Specification.DurationMilliseconds);
         return;
     }
+    // Catch-up is bounded per clock advance. Keep the existing cast, but
+    // don't sample new physical geometry at an intermediate gameplay time.
+    if (Core->WorldCombatFractionalMilliseconds>=1.0) return;
     const int64 Elapsed=Battle->GetState().WorldElapsedMilliseconds-StartedAt;
     for (int32 Index=0;Index<Specification.Steps.Num() && OwnsTick();++Index)
     {

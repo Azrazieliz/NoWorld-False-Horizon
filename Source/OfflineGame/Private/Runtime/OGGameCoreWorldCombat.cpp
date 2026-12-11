@@ -115,6 +115,8 @@ bool UOGGameCoreSubsystem::BeginOwnedWorldAbility(const UOGWorldAbilityExecution
 {
     if (bNativeRecoveryAwaitingWorld) { Error=TEXT("Recovered World encounter is reconnecting its native bodies."); return false; }
     Error.Reset(); if (!AdvanceOwnedWorldCombatTime(Error)) return false;
+    if (WorldCombatFractionalMilliseconds>=1.0)
+    { Error=TEXT("Settle outstanding whole World milliseconds before starting a new cast."); return false; }
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle ||
         !Root.ActionId.IsValid() || CommittedNativeActionIds.Contains(Root.ActionId))
     { Error=TEXT("World cast requires a fresh request and its actual bound native actor."); return false; }

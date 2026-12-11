@@ -1111,6 +1111,24 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
         Perform(Result,{SourceA},{SameLineage},*Definition.Get(),119,ConvergenceId));
     TestFalse(TEXT("Duplicate declared lineages cannot satisfy initial Convergence"),
         Perform(Result,{SourceA,SourceB},{SameLineage,SameLineage},*Definition.Get(),119,ConvergenceId));
+    FOGEntitySkillRecord RevisedSourceSkill;
+    RevisedSourceSkill.OwnerEntityId=SourceA; RevisedSourceSkill.SkillId=ASkill; RevisedSourceSkill.LearnedWorldTick=31;
+    FOGSkillProvenanceRecord SkillStateCause;
+    SkillStateCause.OwnerEntityId=SourceA; SkillStateCause.SkillId=ASkill;
+    SkillStateCause.SourceKind=TEXT("authored_lesson");
+    SkillStateCause.SourceContentOrEntityId=TEXT("test:convergence.source_skill_seal");
+    SkillStateCause.SourceWorldTick=118;
+    RevisedSourceSkill.CurrentState=TEXT("sealed");
+    FOGCharacterProgressionService SkillAuthority(Store);
+    if (!SkillAuthority.LearnSkill(RevisedSourceSkill,{SkillStateCause},Error)) return false;
+    SkillStateCause.SourceContentOrEntityId=TEXT("test:convergence.source_skill_restore");
+    SkillStateCause.SourceWorldTick=120;
+    RevisedSourceSkill.CurrentState=TEXT("learned");
+    if (!SkillAuthority.LearnSkill(RevisedSourceSkill,{SkillStateCause},Error)) return false;
+    TestFalse(TEXT("Current restored source skill cannot qualify an earlier Convergence"),
+        Perform(Result,{SourceA,SourceB},{SameLineage,OtherLineage},*Definition.Get(),119,ConvergenceId));
+    TestTrue(TEXT("Rejection identifies exact technique observation"),
+        Error.Contains(TEXT("later technique state")));
     // Inject the exact committed event kind used by the Version writer.
     // The source is already set to the destination Version in this fixture.
     FOGWorldEvent SourceVersion;

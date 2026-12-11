@@ -80,5 +80,16 @@ class SkillStateObservation(unittest.TestCase):
             self.assertIn("ReadSkillStateAt(", (SOURCE / "World" / file).read_text())
 
 
+class ConvergenceSkillObservationTests(unittest.TestCase):
+    def test_selected_source_and_continuing_grand_share_the_same_exact_observation(self):
+        grand = (ROOT / "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp").read_text(
+            encoding="utf-8")
+        self.assertIn("Progression.ReadSkillStateAt(Skill,Skill.CurrentState,WorldTick", grand)
+        source = grand.split("!CheckSkillSnapshot(Skills)", 1)[1]
+        self.assertIn("Need->RequiredSkills", source)
+        self.assertIn("!CheckSkillSnapshot(ExistingSkills)", grand)
+        self.assertLess(grand.index("!CheckSkillSnapshot(ExistingSkills)"), grand.index("if (!HasSkill(I))"))
+
+
 if __name__ == "__main__":
     unittest.main()
