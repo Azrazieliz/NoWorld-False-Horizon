@@ -32,6 +32,38 @@ class JunctionHistoryTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT state,opened_world_tick,closed_world_tick FROM junctions")
                              .fetchone(), ("closed", 21, 21))
 
+    def test_transitioned_junction_cannot_move_its_original_link(self):
+        with sqlite3.connect(":memory:") as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            for path in sorted((ROOT / "Database" / "Migrations").glob("*.sql")):
+                db.executescript(path.read_text(encoding="utf-8"))
+            db.executemany("INSERT INTO entities(id,kind) VALUES (?,?)",
+                           (("a", "world"), ("b", "world"), ("c", "world"), ("j", "junction")))
+            db.executemany("INSERT INTO reality_nodes(reality_entity_id,kind) VALUES (?,'world')",
+                           (("a",), ("b",), ("c",)))
+            sql = statement(writer("OGSQLiteWorldStore.RealityTime.cpp", "UpsertJunction"))
+            def save(to, state, opened, closed):
+                return db.execute(sql, ("j", "a", to, state, 9000, opened, closed, "{}")).rowcount
+            self.assertEqual(save("b", "closed", None, None), 1)
+            self.assertEqual(save("c", "closed", None, None), 1)  # pristine authored link
+            self.assertEqual(save("c", "open", 10, None), 1)
+            self.assertEqual(save("b", "closed", 10, 20), 0)
+            self.assertEqual(save("c", "closed", 10, 20), 1)
+            self.assertEqual(save("b", "open", 21, None), 0)
+            self.assertEqual(save("c", "open", 21, None), 1)
+            db.execute("UPDATE junctions SET opened_world_tick=21.5 WHERE junction_entity_id='j'")
+            self.assertEqual(save("c", "open", 22, None), 0)
+            self.assertEqual(db.execute("SELECT to_reality_entity_id,opened_world_tick FROM junctions")
+                             .fetchone(), ("c", 21.5))
+
+    def test_junction_reader_checks_exact_numbers_before_conversion(self):
+        body = writer("OGSQLiteWorldStore.RealityTime.cpp", "TryReadJunction")
+        self.assertLess(body.index("OGSQLiteExactInteger::InRange(Statement, 3, 0, 10000)"),
+                        body.index("sqlite3_column_int("))
+        for column in (4, 5):
+            self.assertIn(f"OGSQLiteExactInteger::InRange(Statement, {column}, 0, MAX_int64)", body)
+        self.assertIn("OutJunction.ClosedWorldTick < OutJunction.OpenedWorldTick", body)
+
     def test_service_checks_chronology_before_retry_and_writer_rejects_reversed_interval(self):
         source = SERVICE.read_text(encoding="utf-8")
         for method in ("OpenJunction", "CloseJunction"):

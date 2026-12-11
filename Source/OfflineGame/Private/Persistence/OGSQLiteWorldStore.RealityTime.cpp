@@ -736,6 +736,7 @@ bool FOGSQLiteWorldStore::UpsertJunction(
         Junction.FromRealityId ==
             Junction.ToRealityId ||
         Junction.State.IsNone() ||
+        CreatedWorldTick < 0 ||
         Junction.StabilityBps < 0 ||
         Junction.StabilityBps > 10000 ||
         (Junction.bHasOpenedWorldTick &&
@@ -766,7 +767,15 @@ bool FOGSQLiteWorldStore::UpsertJunction(
         return false;
     };
 
-    FString Error;
+    FString Error,ExistingJson;
+    bool Found=false;
+    FName ExistingKind;
+    int64 ExistingRevision=0;
+    if (!TryReadEntity(Junction.JunctionId,Found,ExistingKind,ExistingJson,ExistingRevision,Error))
+        return Fail(Error);
+    if (Found && ExistingKind!=TEXT("junction"))
+        return Fail(TEXT("Junction identity is already owned by another canonical entity kind."));
+
     if (!UpsertEntity(
             Junction.JunctionId,
             TEXT("junction"),
@@ -791,7 +800,17 @@ bool FOGSQLiteWorldStore::UpsertJunction(
         "opened_world_tick = excluded.opened_world_tick, "
         "closed_world_tick = excluded.closed_world_tick, "
         "requirements_json = excluded.requirements_json "
-        "WHERE max(coalesce(excluded.opened_world_tick,-1),coalesce(excluded.closed_world_tick,-1)) "
+        "WHERE (junctions.opened_world_tick IS NULL OR "
+        "(typeof(junctions.opened_world_tick)='integer' AND junctions.opened_world_tick>=0)) "
+        "AND (junctions.closed_world_tick IS NULL OR "
+        "(typeof(junctions.closed_world_tick)='integer' AND junctions.closed_world_tick>=0)) "
+        "AND (junctions.opened_world_tick IS NULL OR junctions.closed_world_tick IS NULL "
+        "OR junctions.closed_world_tick>=junctions.opened_world_tick) "
+        "AND typeof(junctions.stability_bps)='integer' AND junctions.stability_bps BETWEEN 0 AND 10000 "
+        "AND ((junctions.opened_world_tick IS NULL AND junctions.closed_world_tick IS NULL AND lower(junctions.state)<>'open') "
+        "OR (junctions.from_reality_entity_id=excluded.from_reality_entity_id "
+        "AND junctions.to_reality_entity_id=excluded.to_reality_entity_id)) "
+        "AND max(coalesce(excluded.opened_world_tick,-1),coalesce(excluded.closed_world_tick,-1)) "
         ">= max(coalesce(junctions.opened_world_tick,-1),coalesce(junctions.closed_world_tick,-1));";
 
     if (sqlite3_prepare_v2(
@@ -859,7 +878,7 @@ bool FOGSQLiteWorldStore::UpsertJunction(
 
     if (!bApplied)
     {
-        return Fail(TEXT("Junction write predates a retained transition."));
+        return Fail(TEXT("Junction cannot rewrite retained endpoints, chronology or an inexact saved transition."));
     }
 
     if (!CommitTransaction(OutError))
@@ -921,6 +940,14 @@ bool FOGSQLiteWorldStore::TryReadJunction(
         sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 3, 0, 10000) ||
+            (sqlite3_column_type(Statement,4)!=SQLITE_NULL && !OGSQLiteExactInteger::InRange(Statement, 4, 0, MAX_int64)) ||
+            (sqlite3_column_type(Statement,5)!=SQLITE_NULL && !OGSQLiteExactInteger::InRange(Statement, 5, 0, MAX_int64)))
+        {
+            OutError=TEXT("Stored Junction stability or chronology is not an exact bounded integer.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutJunction.JunctionId =
             JunctionId;
@@ -974,10 +1001,15 @@ bool FOGSQLiteWorldStore::TryReadJunction(
 
         if (!OutJunction.FromRealityId.IsValid() ||
             !OutJunction.ToRealityId.IsValid() ||
+            OutJunction.FromRealityId == OutJunction.ToRealityId ||
+            (OutJunction.bHasOpenedWorldTick && OutJunction.bHasClosedWorldTick &&
+             OutJunction.ClosedWorldTick < OutJunction.OpenedWorldTick) ||
             OutJunction.State.IsNone() ||
             OutJunction.StabilityBps < 0 ||
             OutJunction.StabilityBps > 10000)
         {
+            bOutFound=false;
+            OutJunction=FOGJunctionRecord();
             OutError =
                 TEXT("Stored Junction record is invalid.");
             sqlite3_finalize(Statement);

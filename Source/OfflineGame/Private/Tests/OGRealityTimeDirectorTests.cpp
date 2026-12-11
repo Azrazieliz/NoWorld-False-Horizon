@@ -756,6 +756,11 @@ bool FOGRealityGraphAndJunctionTest::RunTest(
         StoredJunction.State,
         FName(TEXT("open")));
 
+    auto Retargeted=StoredJunction;
+    Retargeted.ToRealityId=DimensionId;
+    TestFalse(TEXT("An opened Junction ID cannot silently acquire another endpoint"),
+        Reality.SaveJunction(Retargeted,22,Error));
+
     TestTrue(
         TEXT("Close Junction causally"),
         Reality.CloseJunction(
