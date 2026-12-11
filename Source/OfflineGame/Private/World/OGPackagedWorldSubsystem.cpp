@@ -37,8 +37,23 @@ bool UOGPackagedWorldSubsystem::HasAdmittedRegion(const UWorld* World) const
         StreamingWorld.Get()==World && IsValid(StreamingLevel) && Lease.IsValid() && LevelPath.IsValid();
     if (!bAdmittedStream) return false;
     auto* Host=Core.IsValid()?Core->GetOptionalPackageHost():nullptr;
+    auto* Store=Core.IsValid()?Core->GetWorldStore():nullptr;
+    if (!Host || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive()) return false;
+    bool Found=false;
+    FOGContentPackageRecord Current;
     FString Error;
-    return Host && Host->ValidateAssetAccess(Lease,LevelPath,Error);
+    // The managed stream can outlive a canonical rollback or replacement.
+    // Its exact lease protects the bytes, but does not confer gameplay authority
+    // over a different or no-longer-active canonical installation.
+    if (!Store->TryReadContentPackageRecord(PackageId,Found,Current,Error) ||
+        !Found || !Current.bActivated || !Current.bInstalled || !Current.bValidated ||
+        Current.DownloadState!=FName(TEXT("installed")) || Current.Version!=PackageVersion ||
+        !Current.ContentHash.Equals(PackageHash,ESearchCase::CaseSensitive) ||
+        !Current.ManifestJson.Equals(PackageManifest,ESearchCase::CaseSensitive) ||
+        !Current.InstallUri.Equals(PackageInstallUri,ESearchCase::CaseSensitive)) return false;
+    return FOGWorldRegionManifest::HasCommittedFirstRelease(*Store,DirectorFirstReleaseId,
+               Core->GetCanonicalWorldTick(),Error) &&
+           Host->ValidateAssetAccess(Lease,LevelPath,Error);
 }
 bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
 {
@@ -115,7 +130,7 @@ bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)
         Lease.Invalidate();
     }
     StreamingWorld.Reset(); OwnerId=FOGEntityId(); LocationId=FOGEntityId();
-    PackageId=FOGContentId(); LevelPath.Reset(); PackageVersion=0;
+    PackageId=FOGContentId(); DirectorFirstReleaseId=FOGContentId(); LevelPath.Reset(); PackageVersion=0;
     PackageHash.Reset(); PackageManifest.Reset(); PackageInstallUri.Reset();
     AppliedEntryPawn.Reset(); AppliedPresenceTick=-1; bRegionReleasePending=false;
     return true;
@@ -227,6 +242,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
         Lease=NewLease; StreamingWorld=World;
         OwnerId=Ruler; LocationId=Presence.LocationId; PackageId=Selected.PackageId;
         PackageVersion=Selected.Version; LevelPath=Region.Level;
+        DirectorFirstReleaseId=SelectedFirstRelease;
         PackageHash=Selected.ContentHash; PackageManifest=Selected.ManifestJson;
         PackageInstallUri=Selected.InstallUri;
         AppliedEntryPawn.Reset(); AppliedPresenceTick=-1;

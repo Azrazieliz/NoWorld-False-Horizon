@@ -37,7 +37,7 @@ private:
     TWeakObjectPtr<UWorld> StreamingWorld;
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     FOGEntityId OwnerId,LocationId;
-    FOGContentId PackageId;
+    FOGContentId PackageId,DirectorFirstReleaseId;
     FSoftObjectPath LevelPath;
     FGuid Lease;
     int32 PackageVersion=0;
