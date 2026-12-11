@@ -51,6 +51,15 @@ class FactorLineageTests(unittest.TestCase):
         self.assertEqual(self.edge("d","c"),1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM factor_lineage").fetchone(),(3,))
 
+    def test_chronology_requires_both_factors_and_a_nonfuture_parent(self):
+        self.db.execute("UPDATE factor_instances SET acquired_world_tick = 2 WHERE factor_instance_id = 'b'")
+        self.assertEqual(self.edge("a", "b"), 0)
+        self.assertEqual(self.edge("b", "a"), 1)
+        self.assertEqual(self.edge("d", "c"), 1)
+        self.assertEqual(self.edge("e", "missing"), 0)
+        self.assertEqual(self.edge("missing", "a"), 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM factor_lineage").fetchone(), (2,))
+
     def test_caller_transaction_rolls_back_partial_acquisition(self):
         self.db.commit()
         self.db.execute("BEGIN")

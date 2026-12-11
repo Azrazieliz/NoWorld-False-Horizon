@@ -793,6 +793,12 @@ bool FOGSQLiteWorldStore::UpsertFactorLineage(
         "child_factor_instance_id, parent_factor_instance_id, relation_kind, ordinal"
         ") SELECT ?1, ?2, ?3, ?4 "
         "WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE id = ?1) "
+        "AND EXISTS (SELECT 1 FROM factor_instances child "
+        "JOIN factor_instances parent ON parent.factor_instance_id = ?2 "
+        "WHERE child.factor_instance_id = ?1 "
+        "AND typeof(child.acquired_world_tick) = 'integer' AND child.acquired_world_tick >= 0 "
+        "AND typeof(parent.acquired_world_tick) = 'integer' AND parent.acquired_world_tick >= 0 "
+        "AND parent.acquired_world_tick <= child.acquired_world_tick) "
         "ON CONFLICT(child_factor_instance_id, parent_factor_instance_id) DO UPDATE SET "
         "relation_kind = excluded.relation_kind, ordinal = excluded.ordinal;";
 
@@ -833,7 +839,7 @@ bool FOGSQLiteWorldStore::UpsertFactorLineage(
     if (!bSucceeded)
     {
         OutError = bStepped
-            ? TEXT("Factor lineage would introduce or retain a causal cycle.")
+            ? TEXT("Factor lineage requires existing, chronologically ordered Factors and cannot introduce or retain a causal cycle.")
             : LastError(TEXT("Upsert Factor lineage"));
     }
 
