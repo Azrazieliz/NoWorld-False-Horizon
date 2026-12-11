@@ -27,7 +27,8 @@ bool BuildOperationReceiptId(const FOGEntityId& Battle,const FOGEntityId& Action
     return true;
 }
 
-bool ReadParticipant(IOGWorldStore& Store,const FOGCombatUnitState& Unit,TSharedPtr<FJsonObject>& State,FString& Error)
+bool ReadParticipant(IOGWorldStore& Store,const FOGCombatUnitState& Unit,int64 Tick,
+    TSharedPtr<FJsonObject>& State,FString& Error)
 {
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
     if (!Unit.UnitEntityId.IsValid() || !Unit.IdentityId.IsValid() || !Unit.SkillSet.CurrentForm.IsValid())
@@ -38,8 +39,10 @@ bool ReadParticipant(IOGWorldStore& Store,const FOGCombatUnitState& Unit,TShared
     { Error=TEXT("Canonical operation requires an actual existing character record."); return false; }
     FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Unit.UnitEntityId,Found,Copy,Error)) return false;
-    if (Found && (Copy.IdentityId!=Unit.IdentityId || Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm ||
-        !Copy.IsLiveLifecycle()))
+    if (Found!=(Kind==TEXT("character_manifestation")) ||
+        (Found && (Copy.ManifestationId!=Unit.UnitEntityId || Copy.IdentityId!=Unit.IdentityId ||
+            Copy.ActiveVersionId!=Unit.SkillSet.CurrentForm || !Copy.IsLiveLifecycle() ||
+            Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)))
     { Error=TEXT("Canonical operation participant no longer matches its admitted Manifestation."); return false; }
     return true;
 }
@@ -254,7 +257,7 @@ bool FOGCanonicalCombatOperations::Execute(IOGWorldStore& Store,const FOGEntityI
         (Op.bToSource?Target.UnitEntityId!=Action.SourceUnitId:!Action.TargetUnitIds.Contains(Target.UnitEntityId)))
     { Error=TEXT("Canonical operations require the admitted source, target and active owner transaction."); return false; }
     TSharedPtr<FJsonObject> SourceState,TargetState;
-    if (!ReadParticipant(Store,Source,SourceState,Error) || !ReadParticipant(Store,Target,TargetState,Error)) return false;
+    if (!ReadParticipant(Store,Source,Tick,SourceState,Error) || !ReadParticipant(Store,Target,Tick,TargetState,Error)) return false;
     FOGEntityId EventId;
     if (!BuildOperationReceiptId(BattleId,Action.ActionId,Index,Target.UnitEntityId,EventId))
     { Error=TEXT("Cannot derive canonical operation identity."); return false; }
@@ -271,7 +274,7 @@ bool FOGCanonicalCombatOperations::Execute(IOGWorldStore& Store,const FOGEntityI
         FOGFoundationCharacterContext Context; Context.EntityId=Target.UnitEntityId;
         if (!FOGFoundationCharacterRuntime(Store).SetInjury(Context,Op.CanonicalState,Op.CanonicalMagnitudeBps,EventId,Tick,Error,true)) return false;
         TSharedPtr<FJsonObject> AfterState; FString After; int32 AfterSeverity=0;
-        if (!ReadParticipant(Store,Target,AfterState,Error) || !ReadInjury(AfterState,After,AfterSeverity,Error)) return false;
+        if (!ReadParticipant(Store,Target,Tick,AfterState,Error) || !ReadInjury(AfterState,After,AfterSeverity,Error)) return false;
         if (FName(*After)!=Op.CanonicalState || AfterSeverity!=Op.CanonicalMagnitudeBps)
         { Error=TEXT("Canonical injury mutation did not produce its declared consequence."); return false; }
         Changed=FName(*Before)!=FName(*After) || BeforeSeverity!=AfterSeverity;

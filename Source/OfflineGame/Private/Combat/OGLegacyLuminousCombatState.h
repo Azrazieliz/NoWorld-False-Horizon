@@ -4,6 +4,24 @@
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Math/OGOwnerActionDeadline.h"
 
+// Alter v1's published HP gates compare canonical nominal HP, not its formula projection.
+inline bool CompareAlterNominalHp(const FOGLargeNumber& Hp,const FOGLargeNumber& MaxHp,int32 Bps,int32& Order)
+{
+    return Hp.GetSign()>=0 && MaxHp.GetSign()>0 &&
+        FOGLargeNumber::TryCompareIntegerScaled(Hp,10000,MaxHp,Bps,Order);
+}
+
+inline bool AlterSelfPaymentAllowed(const FOGCombatUnitState& Source,const FOGLargeNumber& Remaining,bool bA1,bool bA3)
+{
+    int32 Order=0;
+    if (bA3 && (!CompareAlterNominalHp(Source.CurrentHp,Source.Stats.MaxHp,1500,Order) || Order<=0))
+        return false;
+    if (bA1)
+        return CompareAlterNominalHp(Remaining,Source.Stats.MaxHp,800,Order) && Order>0;
+    // Martyr Communion's approved post-payment boundary is strictly >1 HP.
+    return Remaining.HasValidExactEncoding() && FOGLargeNumber::Compare(Remaining,FOGLargeNumber::FromInt64(bA3?1:0))>0;
+}
+
 struct FLuminousFieldState
 {
     FOGContentId OwnerFantasmId;

@@ -87,6 +87,7 @@ private:
     bool Save(const FOGCanonicalClockState& Candidate, int64 UtcAnchor, FString& OutError);
     bool AdvanceSource(int64 Milliseconds, int64 Numerator, int64 UtcAnchor, bool bOffline, FString& OutError);
     bool DrainDueActions(bool bCanResolveDeferred, FString& OutError);
+    friend class UOGTerritoryProjectDefinition;
     IOGWorldStore& Store;
     FOGWorldDirectorService Director;
     FOGCanonicalClockPolicy Policy;

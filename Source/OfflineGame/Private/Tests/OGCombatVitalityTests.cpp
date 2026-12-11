@@ -283,6 +283,19 @@ bool FOGCanonicalOperationTransactionTest::RunTest(const FString&)
     FString Before,During,After;
     if (!ReadTarget(Before)) return false;
     TestFalse(TEXT("Physical mutation without owned transaction is rejected"),Execute());
+    // A prepared combat unit cannot provide an owned copy's physical
+    // authority if the corresponding specialized body record is missing.
+    if (!F.Store.BeginTransaction(F.Error)) return false;
+    auto OrphanSource=F.State.Units[0];
+    OrphanSource.UnitEntityId=FOGEntityId::NewId();
+    auto OrphanAction=Action; OrphanAction.SourceUnitId=OrphanSource.UnitEntityId;
+    if (!F.Store.UpsertEntity(OrphanSource.UnitEntityId,TEXT("character_manifestation"),F.Tick,TEXT("{}"),F.Error))
+    { FString Ignored; F.Store.RollbackTransaction(Ignored); return false; }
+    TestFalse(TEXT("Unproven Manifestation source cannot injure a valid opponent"),
+        FOGCanonicalCombatOperations::Execute(F.Store,F.State.BattleId,OrphanAction,
+            OrphanSource,F.State.Units[1],Op,0,F.Tick,Receipt,F.Error));
+    TestFalse(TEXT("Unproven source yields no receipt"),Receipt.IsValid());
+    if (!F.Store.RollbackTransaction(F.Error)) return false;
     if (!F.Store.BeginTransaction(F.Error)) return false;
     if (!Execute() || !Receipt.IsValid() || !ReadTarget(During))
     { AddError(F.Error); FString Ignored; F.Store.RollbackTransaction(Ignored); return false; }

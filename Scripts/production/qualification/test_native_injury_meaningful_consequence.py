@@ -15,6 +15,16 @@ class NativeInjuryMeaningfulConsequence(unittest.TestCase):
         header = (SOURCE / "Public/Runtime/OGFoundationCharacterRuntime.h").read_text()
         self.assertIn("bool bOnlyOnStateChange=false", header)
 
+    def test_both_operation_bodies_require_exact_owned_manifestation_as_of_action(self):
+        cpp = (SOURCE / "Private/Combat/OGCanonicalCombatOperations.cpp").read_text()
+        body = cpp.split("bool ReadParticipant(", 1)[1].split("bool ReadInjury(", 1)[0]
+        self.assertIn('Found!=(Kind==TEXT("character_manifestation"))', body)
+        self.assertIn("Copy.ManifestationId!=Unit.UnitEntityId", body)
+        self.assertIn("Copy.AcquisitionWorldTick>Tick", body)
+        self.assertIn("ReadParticipant(Store,Source,Tick,SourceState,Error)", cpp)
+        self.assertIn("ReadParticipant(Store,Target,Tick,TargetState,Error)", cpp)
+        self.assertIn("ReadParticipant(Store,Target,Tick,AfterState,Error)", cpp)
+
     def test_native_operation_retains_no_change_receipt_but_not_false_chronicle(self):
         cpp = (SOURCE / "Private/Combat/OGCanonicalCombatOperations.cpp").read_text()
         self.assertIn("EventId,Tick,Error,true)", cpp)

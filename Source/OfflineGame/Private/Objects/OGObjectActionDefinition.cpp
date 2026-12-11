@@ -1,4 +1,5 @@
 #include "Objects/OGObjectActionDefinition.h"
+#include "Narrative/OGNarrativeKnowledge.h"
 #include "World/OGItemDurabilityState.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -41,6 +42,9 @@ bool UOGObjectActionDefinition::ValidateDefinition_Implementation(FString& Error
         (Inputs.IsEmpty() && Outputs.IsEmpty() && Resources.IsEmpty() &&
          Kind!=EOGObjectActionKind::Repair && Kind!=EOGObjectActionKind::Enhance))
     { Error=TEXT("Object action requires a sourced definition and actual executable operations."); return false; }
+    if (!RequiredRecipeDiscoveryId.IsEmpty() &&
+        (Kind!=EOGObjectActionKind::Craft || !OGNarrative::IsNarrativeDiscoveryId(RequiredRecipeDiscoveryId)))
+    { Error=TEXT("Crafting knowledge requires an exact authored Codex discovery ID."); return false; }
     bool Cost=false; int64 OutputCount=0;
     for (const auto& I:Inputs)
     {
@@ -150,6 +154,11 @@ FString UOGObjectActionDefinition::Fingerprint() const
             AppendObjectDefinitionPart(S,Grade.GradeId.ToString());
             AppendObjectDefinitionPart(S,LexToString(Grade.MinimumValue));
         }
+    }
+    if (!RequiredRecipeDiscoveryId.IsEmpty())
+    {
+        AppendObjectDefinitionPart(S,TEXT("required_recipe_discovery"));
+        AppendObjectDefinitionPart(S,RequiredRecipeDiscoveryId.ToString());
     }
     return FMD5::HashAnsiString(*S);
 }

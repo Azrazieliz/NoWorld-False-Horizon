@@ -94,6 +94,11 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
         Error = TEXT("The selected holding or project timing is unavailable.");
         return false;
     }
+    if (&Runtime.Store != &Store || (Clock && &Clock->Store != &Store))
+    {
+        Error = TEXT("Project issuance, phases and deadlines must use the same canonical World store.");
+        return false;
+    }
     if (Clock && Store.IsWriteTransactionActive())
     {
         Error = TEXT("Issuing a Project requires its own transaction for the order and deadlines.");
@@ -130,7 +135,7 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
     Command.ResourceCosts = ResourceCosts;
     Command.PayloadJson = SaveProjectLabel(DisplayName, &OriginalSourceReference);
     FOGFoundationStrategicCommandResult Result;
-    if (!Runtime.Execute(Context, Command, Result, Error))
+    if (!Runtime.ExecuteInternal(Context, Command, Result, Error, false, true))
         return Rollback();
 
     FOGProjectService Projects(Store);

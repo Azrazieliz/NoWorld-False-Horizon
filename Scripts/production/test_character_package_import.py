@@ -122,8 +122,15 @@ class CharacterPackageTests(unittest.TestCase):
                    "sources": [dict(pin, sha256="3"*64,
                                    capabilities=dict(pin,protocol="asterion.native/1",authority="Authorized",
                                                      edit=False,compute=False),
-                                   closure={"complete": True, "closure":{"complete":True},
-                                            "report": dict(pin, authority="authorized-for-observation")})],
+                                   closure={"complete": True,"revision":pin["revision"],"materializedChunks":2,
+                                            "materializedBytes":37,"closure":{"complete":True,"chunks":2,"rawBytes":37,
+                                                "closureDigest":"a"*64,"roots":["b"*64],"pinsChecked":0,
+                                                "includeReplay":False,"includeOptional":False},
+                                            "semanticTables":{"objects":{"root":"c"*64,"entries":1,"height":1,
+                                                                         "nodesRead":1,"complete":True}},
+                                            "report": dict(pin, authority="authorized-for-observation",
+                                                implementation="asterion.native-rust-reader/1",signedManifestChunk="d"*64,
+                                                mechanismsExecuted=False,domainCompetenceObserved=False)})],
                    "request": dict(pin,method="derivativeInvoke",operation="fixture",seed=4,inputs={"color":"blue"}),
                    "native_result": dict(pin,published=False,artifacts=[],inputBinding=dict(pin,seed=4,
                        roles=["color"],contract="fixture:contract",inputsDigest=correct_digest)),
@@ -171,6 +178,7 @@ class CharacterPackageTests(unittest.TestCase):
         observation.update(foreign)
         observation["capabilities"].update(foreign)
         observation["closure"]["report"].update(foreign)
+        observation["closure"]["revision"]=foreign["revision"]
         receipt["sources"].append(observation)
         for row in (proof["asterion_export"],handle,export,receipt["semantic_records"][0],
                     receipt["native_result"]["outputs"][0]["production"]):
@@ -196,6 +204,11 @@ class CharacterPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(self.mod.ValidationError,"native source observation"):
             self.validate()
         observation["closure"]["closure"]["complete"]=True
+        observation["closure"]["closure"]["rawBytes"]=38
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError,"native source observation"):
+            self.validate()
+        observation["closure"]["closure"]["rawBytes"]=37
         observation["capabilities"]["compute"]=True
         write_receipt()
         with self.assertRaisesRegex(self.mod.ValidationError,"native source observation"):

@@ -174,8 +174,10 @@ public:
         FOGWorldDirectorScheduleRecord& OutSchedule, FString& OutError);
 
 private:
+    friend class UOGTerritoryProjectDefinition;
     bool ExecuteInternal(FOGFoundationStrategicContext& Context,
         const FOGFoundationStrategicCommand& Command, FOGFoundationStrategicCommandResult& OutResult,
-        FString& OutError, bool bValidatedStrategicDeadline);
+        FString& OutError, bool bValidatedStrategicDeadline,
+        bool bValidatedAuthoredProjectStart = false);
     IOGWorldStore& Store;
 };

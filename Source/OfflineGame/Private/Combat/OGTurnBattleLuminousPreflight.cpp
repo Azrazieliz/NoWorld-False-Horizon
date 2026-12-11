@@ -202,20 +202,12 @@ bool FOGTurnBattle::PrevalidateLuminousActionWithoutSideEffects(
             (Branch==TEXT("ruin")?100:150):0;
         const int32 SelfCostBps=bA1?200:bA2?400:bA3?800:bUlt?
             (Branch==TEXT("ruin")?500:800):0;
-        const int32 Threshold=bA1?800:0;
-        const bool bA3SourceHpEligible=!bA3 ||
-            FOGLargeNumber::Compare(Source.CurrentHp,
-                FOGLargeNumber::ScaleByBasisPoints(
-                    Source.Stats.MaxHp,1500))>0;
         FOGLargeNumber Remaining;
         if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,
             FOGLargeNumber::ScaleByBasisPoints(Source.Stats.MaxHp,SelfCostBps),Remaining))
             return FailPreflight(OutError,TEXT("Invalid exact self payment projection."));
         if(AlterCurrentTithe<TitheCost || CurrentCharge<ChargeCost ||
-           !bA3SourceHpEligible ||
-           FOGLargeNumber::Compare(Remaining,
-               FOGLargeNumber::ScaleByBasisPoints(
-                   Source.Stats.MaxHp,Threshold))<=0)
+           !AlterSelfPaymentAllowed(Source,Remaining,bA1,bA3))
             return FailPreflight(OutError,
                 TEXT("Alter lacks Tithe, charge, or safe actual HP for lawful cast."));
     }

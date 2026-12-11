@@ -1559,6 +1559,14 @@ bool FOGSQLiteWorldStore::UpsertEntity(
     FString& OutError)
 {
     OutError.Reset();
+    if (!Database || bTransactionActive != (sqlite3_get_autocommit(Database) == 0))
+    {
+        OutError = TEXT("Cannot persist a World entity outside its recorded SQLite write scope.");
+        return false;
+    }
+    // Some historical World writers use this API directly in autocommit.
+    // They do not pass through the root transaction's file authority gate.
+    if (!bTransactionActive && !OwnsOpenedWorldFile(OutError)) return false;
     if (!EntityId.IsValid() || Kind.IsNone())
     {
         OutError = TEXT("Cannot persist an entity without a valid ID and kind.");
@@ -1570,10 +1578,10 @@ bool FOGSQLiteWorldStore::UpsertEntity(
         "INSERT INTO entities(id, kind, created_world_tick, revision, state_json) "
         "VALUES(?, ?, ?, 0, ?) "
         "ON CONFLICT(id) DO UPDATE SET "
-        "kind = excluded.kind, "
         "revision = entities.revision + 1, "
         "state_json = excluded.state_json "
-        "WHERE typeof(entities.revision) = 'integer' "
+        "WHERE entities.kind = excluded.kind COLLATE NOCASE "
+        "AND typeof(entities.revision) = 'integer' "
         "AND entities.revision >= 0 AND entities.revision < 9223372036854775807;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
@@ -1593,7 +1601,7 @@ bool FOGSQLiteWorldStore::UpsertEntity(
     if (!bSucceeded)
     {
         OutError = bExecuted
-            ? TEXT("Canonical entity revision is exhausted or not an exact nonnegative signed 64-bit integer.")
+            ? TEXT("Canonical entity kind cannot be reassigned, or its revision is not an incrementable exact nonnegative signed 64-bit integer.")
             : LastError(TEXT("Upsert entity"));
     }
 
@@ -1663,6 +1671,8 @@ bool FOGSQLiteWorldStore::AppendWorldEvent(const FOGWorldEvent& Event, FString& 
         OutError = TEXT("Cannot append a world event outside its recorded SQLite transaction scope.");
         return false;
     }
+
+    if (!bTransactionActive && !OwnsOpenedWorldFile(OutError)) return false;
 
     if (!Event.EventId.IsValid() || Event.EventType.IsNone() || Event.WorldTick < 0)
     {

@@ -178,6 +178,37 @@ def _permits_export(tokens):
     return isinstance(tokens,list) and all(isinstance(item,str) for item in tokens) and "export" in tokens
 
 
+def native_source_observation_is_bound(reply, scope):
+    """Check the pinned reader's observed byte closure, not competence or trust."""
+    if not isinstance(reply, dict):
+        return False
+
+    def extent(value):
+        return type(value) is int and 0 <= value < (1 << 64)
+
+    def pin(value):
+        return isinstance(value,str) and re.fullmatch("[0-9a-f]{64}",value) is not None
+
+    closure, report, tables = (reply.get(field) for field in ("closure","report","semanticTables"))
+    if not all(isinstance(value, dict) for value in (closure, report, tables)):
+        return False
+    return (reply.get("complete") is True and reply.get("revision") == scope[1] and
+            closure.get("complete") is True and closure.get("includeReplay") is False and
+            closure.get("includeOptional") is False and pin(closure.get("closureDigest")) and
+            all(extent(closure.get(field)) for field in ("chunks","rawBytes","pinsChecked")) and
+            all(extent(reply.get(field)) for field in ("materializedChunks","materializedBytes")) and
+            reply["materializedChunks"] == closure["chunks"] and reply["materializedBytes"] == closure["rawBytes"] and
+            isinstance(closure.get("roots"),list) and all(pin(value) for value in closure["roots"]) and
+            (report.get("namespace"),report.get("revision")) == scope and
+            report.get("implementation") == "asterion.native-rust-reader/1" and
+            report.get("authority") == "authorized-for-observation" and pin(report.get("signedManifestChunk")) and
+            report.get("mechanismsExecuted") is False and report.get("domainCompetenceObserved") is False and
+            all(isinstance(role,str) and role.strip() and isinstance(table,dict) and
+                table.get("complete") is True and pin(table.get("root")) and
+                all(extent(table.get(field)) for field in ("entries","height","nodesRead"))
+                for role,table in tables.items()))
+
+
 def native_output_view_matches(row, producer, root):
     """The native production host is a root session, not an output-only view."""
     return isinstance(row, dict) and row.get("outputView") is (producer != root)
@@ -258,9 +289,7 @@ def _validate_asterion_export(binding, provenance, source, verified):
                      capabilities["authority"] == "Authorized" and
                      (capabilities["namespace"], capabilities["revision"]) == pin and
                      capabilities["edit"] is False and capabilities["compute"] is False and
-                     row["closure"]["complete"] is True and row["closure"]["closure"]["complete"] is True and
-                     row["closure"]["report"]["authority"] == "authorized-for-observation" and
-                     (row["closure"]["report"]["namespace"], row["closure"]["report"]["revision"]) == pin and
+                     native_source_observation_is_bound(row["closure"],pin) and
                      re.fullmatch("[0-9a-f]{64}", row["sha256"]), "Invalid or duplicate native source observation")
             pins[pin] = row
         wanted = (binding["namespace"], binding["revision"])

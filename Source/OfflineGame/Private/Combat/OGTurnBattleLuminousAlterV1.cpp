@@ -143,21 +143,13 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
     const int32 CostCharge=bUlt?(Branch==TEXT("ruin")?100:150):0;
     const int32 SelfCostBps=bA1?200:bA2?400:bA3?800:
         bUlt?(Branch==TEXT("ruin")?500:800):0;
-    const int32 MinRemainingBps=bA1?800:0;
     const FOGLargeNumber SelfCost=FOGLargeNumber::ScaleByBasisPoints(
         Source.Stats.MaxHp,SelfCostBps);
     FOGLargeNumber PostPayment;
     if (!FOGLargeNumber::TrySubtract(Source.CurrentHp,SelfCost,PostPayment))
     { OutError=TEXT("Invalid exact self payment."); return false; }
-    const bool bA3SourceHpEligible=!bA3 ||
-        FOGLargeNumber::Compare(Source.CurrentHp,
-            FOGLargeNumber::ScaleByBasisPoints(
-                Source.Stats.MaxHp,1500))>0;
     if(Own.RedTithe<CostRed || Own.UltimateChargePercent<CostCharge ||
-       !bA3SourceHpEligible ||
-       FOGLargeNumber::Compare(PostPayment,
-           FOGLargeNumber::ScaleByBasisPoints(Source.Stats.MaxHp,
-                                              MinRemainingBps))<=0)
+       !AlterSelfPaymentAllowed(Source,PostPayment,bA1,bA3))
     {
         OutError=TEXT("Alter lacks Red Tithe, ultimate charge or safe HP for the lawful self-cost.");
         return false;
@@ -336,10 +328,13 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             Req.AdditionalMultiplierBps.Add(13000);
         else if (!bUlt && Own.SeveringWounds.FindRef(Id) >= 2)
             Req.AdditionalMultiplierBps.Add(11400);
-        if(FOGLargeNumber::Compare(Source.CurrentHp,
-            FOGLargeNumber::ScaleByBasisPoints(Source.Stats.MaxHp,4000))<=0 &&
-           Own.SeveringWounds.FindRef(Id)>0)
-            Req.AdditionalMultiplierBps.Add(11200);
+        if(Own.SeveringWounds.FindRef(Id)>0)
+        {
+            int32 Order=0;
+            if (!CompareAlterNominalHp(Source.CurrentHp,Source.Stats.MaxHp,4000,Order))
+            { OutError=TEXT("Cannot compare Alter's exact Desperation HP threshold."); return false; }
+            if (Order<=0) Req.AdditionalMultiplierBps.Add(11200);
+        }
         const FOGDamageResolution D=FOGCombatMath::ResolveDamage(
             Req,Attacker,GetNativeEffectiveStats(T->UnitEntityId),Rng,StrikeRates);
         if(D.TotalDamage.IsZero())return true;
@@ -501,9 +496,13 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         for(int32 I=0;I<6;++I)
         {
             int32 Scale=Steps[I];
-            if(I>=4 && FOGLargeNumber::Compare(Source.CurrentHp,
-                FOGLargeNumber::ScaleByBasisPoints(Source.Stats.MaxHp,4000))<=0)
-                Scale=Scale*12000/10000;
+            if(I>=4)
+            {
+                int32 Order=0;
+                if (!CompareAlterNominalHp(Source.CurrentHp,Source.Stats.MaxHp,4000,Order))
+                { OutError=TEXT("Cannot compare Alter's exact Hollow Crown HP threshold."); return false; }
+                if (Order<=0) Scale=Scale*12000/10000;
+            }
             FOGLargeNumber ThisHit;
             if(!Strike(Id,Scale,2200,false,false,&ThisHit))return false;
             if(I==0 && bEligibleFinisher && ThisHit.GetSign()>0)

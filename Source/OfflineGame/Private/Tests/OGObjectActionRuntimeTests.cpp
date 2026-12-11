@@ -2,6 +2,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Objects/OGObjectActionService.h"
+#include "Narrative/OGNarrativeChronicle.h"
+#include "Narrative/OGNarrativeKnowledge.h"
+#include "Narrative/OGNarrativeJson.h"
 #include "Objects/OGObjectOfferDefinition.h"
 #include "Combat/OGCombatRewardDefinition.h"
 #include "Combat/OGCombatActionJournal.h"
@@ -102,6 +105,54 @@ bool FOGObjectActionCraftTest::RunTest(const FString&)
     TestTrue(TEXT("Consumed provenance is retained"),Input.HistoryStateJson.Contains(TEXT("consumed_by_object_action_event")));
     TestTrue(TEXT("Cold reopen retains genuine output ownership"),Output.OwnerEntityId==F.Ruler && Output.DefinitionId==F.Product->DefinitionId);
     return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionConfirmedRecipeTest,
+    "OfflineGame.Objects.Crafting.CanonicalKnowledgeEnablesExactKnownRecipe",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGObjectActionConfirmedRecipeTest::RunTest(const FString&)
+{
+    FObjectActionFixture F; if (!F.Open()) return false;
+    FOGNarrativeDiscovery Discovery;
+    Discovery.EntryId=FOGContentId(TEXT("noworld:recipe.test_preparation"));
+    Discovery.Category=TEXT("items");
+    Discovery.DisplayName=TEXT("Fixture preparation");
+    Discovery.Summary=TEXT("Fixture instruction");
+    Discovery.BeliefState=TEXT("confirmed");
+    Discovery.ConfidenceBps=10000;
+    F.Craft->RequiredRecipeDiscoveryId=Discovery.EntryId;
+    FOGObjectActionService Service(F.Store);
+    FOGObjectActionContext Context; Context.RulerId=F.Ruler;
+    FOGObjectActionPreview Review;
+    if (!TestTrue(TEXT("Catalog installation does not confer recipe knowledge"),
+        Service.Preview(*F.Craft,Context,1,Review,F.Error) && !Review.bCanApply)) return false;
+    FOGWorldEvent Evidence;
+    Evidence.EventId=FOGEntityId::NewId(); Evidence.EventType=OGNarrative::NarrativeReceiptType;
+    Evidence.WorldTick=2; Evidence.PrimaryEntity=F.Ruler;
+    auto Proof=MakeShared<FJsonObject>();
+    Proof->SetStringField(TEXT("schema"),OGNarrative::NarrativeCommandReceiptSchema);
+    Proof->SetStringField(TEXT("command_hash"),TEXT("fixture"));
+    Proof->SetStringField(TEXT("confirmation_token"),TEXT("fixture"));
+    OGNarrative::FArray Fingerprints;
+    Fingerprints.Add(MakeShared<FJsonValueString>(OGNarrative::DiscoveryFingerprint(Discovery,F.Ruler)));
+    Proof->SetArrayField(TEXT("discovery_fingerprints"),Fingerprints);
+    Evidence.PayloadJson=OGNarrative::Write(Proof);
+    if (!F.Store.BeginTransaction(F.Error) || !F.Store.AppendWorldEvent(Evidence,F.Error) ||
+        !OGNarrative::RecordDiscoveries(F.Store,TArray<FOGNarrativeDiscovery>{Discovery},F.Ruler,F.Ruler,Evidence.EventId,2,F.Error) ||
+        !F.Store.CommitTransaction(F.Error)) return false;
+    if (!TestTrue(TEXT("Future teaching is not available before its receipt"),
+        Service.Preview(*F.Craft,Context,1,Review,F.Error) && !Review.bCanApply)) return false;
+    if (!TestTrue(TEXT("Real confirmed knowledge enables the same shared recipe"),
+        Service.Preview(*F.Craft,Context,2,Review,F.Error) && Review.bCanApply &&
+        Review.RecipeKnowledgeSourceEventId==Evidence.EventId)) return false;
+    TArray<FOGEntityId> Outputs;
+    bool Replayed=false;
+    const auto Request=FOGEntityId::NewId();
+    if (!TestTrue(TEXT("Confirmed recipe commits physical product"),
+        Service.Apply(*F.Craft,Review,Request,2,Replayed,Outputs,F.Error) && Outputs.Num()==1)) return false;
+    FOGWorldEvent Outcome; bool Found=false;
+    return TestTrue(TEXT("Craft outcome retains exact learned source"),
+        F.Store.TryReadWorldEvent(Request,Found,Outcome,F.Error) && Found &&
+        Outcome.PayloadJson.Contains(Evidence.EventId.ToString()));
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionExchangeTest,
     "OfflineGame.Objects.Exchange.RealStockCurrencyConservationAndOfferRetry",

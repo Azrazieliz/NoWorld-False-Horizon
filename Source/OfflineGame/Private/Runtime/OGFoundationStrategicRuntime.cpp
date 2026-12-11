@@ -207,7 +207,7 @@ bool FOGFoundationStrategicRuntime::Execute(FOGFoundationStrategicContext& Conte
 
 bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContext& Context,
     const FOGFoundationStrategicCommand& C, FOGFoundationStrategicCommandResult& OutResult, FString& Error,
-    bool bValidatedStrategicDeadline)
+    bool bValidatedStrategicDeadline, bool bValidatedAuthoredProjectStart)
 {
     OutResult = FOGFoundationStrategicCommandResult();
     Error.Reset();
@@ -228,6 +228,8 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
     switch (Action)
     {
     case EOGFoundationStrategicAction::StartProject:
+        if (!Context.bDiagnostic && !bValidatedAuthoredProjectStart)
+            return Fail(Error, TEXT("Production Projects must start through their installed authored definition."));
         if (!CheckControlledTerritory(Store, Context, C.WorldTick, Error)) return false;
         {
             bool bSecured = false;

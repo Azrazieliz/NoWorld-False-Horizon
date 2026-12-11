@@ -43,8 +43,15 @@ class FakeLibrary:
             return dict(pin, protocol="asterion.native/1", authority="VerifiedOriginOnly" if self.flaw == "untrusted" else "Authorized",
                         edit=False, compute=self.options["compute"])
         if method == "verifyClosure":
-            return dict(complete=self.flaw != "incomplete", closure={"complete": True},
-                        report=dict(pin, authority="authorized-for-observation"))
+            return dict(complete=self.flaw != "incomplete", revision=pin["revision"],
+                        materializedChunks=2, materializedBytes=37,
+                        closure={"complete": True, "chunks":2, "rawBytes":37, "closureDigest":"a"*64,
+                                 "roots":["b"*64], "pinsChecked":0, "includeReplay":False, "includeOptional":False},
+                        semanticTables=None if self.flaw=="missing-semantic-projection" else
+                            {"objects":{"root":"c"*64,"entries":1,"height":1,"nodesRead":1,"complete":True}},
+                        report=dict(pin, authority="authorized-for-observation",
+                                    implementation="asterion.native-rust-reader/1", signedManifestChunk="d"*64,
+                                    mechanismsExecuted=False,domainCompetenceObserved=False))
         if method == "derivativeInvoke":
             bound_roles=[] if self.flaw=="input-not-bound" else list(q["inputs"])
             binding=dict(self.pin,seed=q["seed"],contract="fixture:contract",roles=bound_roles,
@@ -133,6 +140,11 @@ class IntakeTests(unittest.TestCase):
         library = FakeLibrary(flaw=flaw)
         receipt = stage(self.plan, library, {"fixture": "key"}, self.out, chunk_bytes=5, **options)
         return receipt, library
+
+    def test_completed_closure_requires_observed_semantic_projection(self):
+        with self.assertRaisesRegex(ValueError,"source closure"):
+            self.run_stage("missing-semantic-projection")
+        self.assertFalse(self.out.exists())
 
     def test_native_root_handles_must_explicitly_declare_output_view(self):
         with self.assertRaisesRegex(ValueError, "retained output view"):

@@ -99,6 +99,8 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(ClampMin="0",ClampMax="10000")) int32 RestoreHealthBps=0;
     /** Optional original practice rule for the tool this action really uses and retains. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGObjectPractice Practice;
+    /** Optional exact Codex discovery required for this authored known recipe. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RequiredRecipeDiscoveryId;
     /** Any counterparty access requires a real, explicitly published canonical offer. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CounterpartyEntityKind;
     bool UsesCounterparty() const;
@@ -174,6 +176,7 @@ struct OFFLINEGAME_API FOGObjectActionPreview
     UPROPERTY(BlueprintReadOnly) FString ConfirmationToken;
     /** Internal canonical offer snapshot, included in the confirmation fingerprint. */
     FOGEntityId HealthBattleId;
+    FOGEntityId RecipeKnowledgeSourceEventId;
     FOGEntityId OfferId;
     FString OfferStateJson;
     int64 OfferRemaining=0;

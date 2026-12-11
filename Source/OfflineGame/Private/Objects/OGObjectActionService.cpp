@@ -1,4 +1,5 @@
 #include "Objects/OGObjectActionService.h"
+#include "Narrative/OGNarrativeKnowledge.h"
 #include "World/OGItemDurabilityState.h"
 #include "Objects/OGObjectOfferDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
@@ -315,6 +316,23 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
                 Out.MissingRequirements.Add(TEXT("This character would not regain any HP."));
             for (const auto& Value:{C.HealthRecipientId.ToString(),Saved.LifeId.ToString(),Saved.ReceiptId.ToString(),
                 Out.HealthBefore.ToExactString(),Out.HealthAfter.ToExactString(),Out.HealthMaximum.ToExactString()})
+                AppendObjectServicePart(Quote,Value);
+        }
+    }
+    if (!D.RequiredRecipeDiscoveryId.IsEmpty())
+    {
+        FOGKnowledgeFactRecord Fact;
+        bool Found=false;
+        if (!OGNarrative::ReadDiscoveryFact(Store,C.RulerId,D.RequiredRecipeDiscoveryId,Found,Fact,Error))
+            return false;
+        if (!Found || Fact.BeliefState!=TEXT("confirmed") ||
+            Fact.LearnedWorldTick>Tick || Fact.UpdatedWorldTick>Tick)
+            Out.MissingRequirements.Add(TEXT("This recipe's required knowledge has not been confirmed."));
+        else
+        {
+            Out.RecipeKnowledgeSourceEventId=Fact.SourceEventId;
+            for (const auto& Value:{Fact.SourceEventId.ToString(),Fact.SourceEntityId.ToString(),
+                LexToString(Fact.UpdatedWorldTick),LexToString(Fact.ConfidenceBps),Fact.ValueJson})
                 AppendObjectServicePart(Quote,Value);
         }
     }
@@ -717,6 +735,11 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     }
     if (Fresh.bGrantsPractice && !Store.UpsertEquipmentProficiency(Fresh.PracticeAfter,Error)) return Fail();
     auto Receipt=MakeShared<FJsonObject>();
+    if (Fresh.RecipeKnowledgeSourceEventId.IsValid())
+    {
+        Receipt->SetStringField(TEXT("recipe_discovery_id"),D.RequiredRecipeDiscoveryId.ToString());
+        Receipt->SetStringField(TEXT("recipe_knowledge_source_event_id"),Fresh.RecipeKnowledgeSourceEventId.ToString());
+    }
     if (Fresh.OfferId.IsValid())
     {
         Receipt->SetStringField(TEXT("offer_id"),Fresh.OfferId.ToString());

@@ -439,7 +439,14 @@ bool FOGTurnBattle::ResolveNativePacketMagnitude(const FOGNativeAbilityPacket& P
             Stat=FOGLargeNumber::FromInt64(Count);
         }
         else if (!ResolvePacketScaleStat(Attacker,Defender,Target,Term.Stat,Stat,Error)) return false;
-        Amount=FOGLargeNumber::Add(Amount,FOGLargeNumber::ScaleByBasisPoints(Stat,Term.MultiplierBps));
+        // A sole identity-weight nominal heal is the exact resolved
+        // quantity. Formula Scale and Add would both project that value.
+        const bool bExactNominalIdentity=Packet.Effect==EOGNativeAbilityEffect::Healing &&
+            Packet.Scaling.Num()==1 && Packet.FlatAmount.IsZero() && Term.MultiplierBps==10000 &&
+            (Term.Stat==EOGNativeScaleStat::MaxHp || Term.Stat==EOGNativeScaleStat::TargetCurrentNominalHp ||
+             Term.Stat==EOGNativeScaleStat::TargetMissingNominalHp);
+        if (bExactNominalIdentity) Amount=MoveTemp(Stat);
+        else Amount=FOGLargeNumber::Add(Amount,FOGLargeNumber::ScaleByBasisPoints(Stat,Term.MultiplierBps));
     }
     if (Amount.GetSign()<0) { Error=TEXT("Authored scaling resolved to negative magnitude."); return false; }
     return true;

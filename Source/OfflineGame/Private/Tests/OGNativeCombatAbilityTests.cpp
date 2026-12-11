@@ -889,4 +889,29 @@ bool FOGIntegerScaledHealthSparseEndpointTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeSingleTermExactHealTest,
+    "OfflineGame.Combat.Numeric.NativeIdentityHealKeepsExactMissingHP",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeSingleTermExactHealTest::RunTest(const FString&)
+{
+    auto Source=NativeTestUnit(0,TEXT("test:identity_heal.source"));
+    Source.SkillSet.ActiveSkills.Add(FOGContentId(TEXT("test:identity_heal.skill")));
+    const auto Enemy=NativeTestUnit(1,TEXT("test:identity_heal.enemy"));
+    if (!FOGLargeNumber::TryParseExactString(TEXT("bd1;9223372036854775807:400000000"),Source.Stats.MaxHp) ||
+        !FOGLargeNumber::TryParseExactString(TEXT("bd1;9223372036854775807:300000000"),Source.CurrentHp))
+        return false;
+    auto Ability=NativeStrike(Source,EOGNativeAbilityTargets::Self);
+    auto& Packet=Ability.Packets[0];
+    Packet.DefenseReference=EOGNativeDefenseReference::Unspecified;
+    Packet.Effect=EOGNativeAbilityEffect::Healing;
+    Packet.Repeats=1;
+    Packet.Scaling[0].Stat=EOGNativeScaleStat::TargetMissingNominalHp;
+    FOGTurnBattle Battle; FString Error;
+    if (!Battle.Initialize(NativeInitial(Source,{Enemy}),Error) || !Battle.RegisterNativeAbility(Ability,Error) ||
+        !Battle.ApplyResolvedAction(NativeAction(Source,Source.UnitEntityId),Error))
+    { AddError(Error); return false; }
+    return TestTrue(TEXT("100% of exact missing nominal HP reaches exact max"),
+        Battle.GetState().Units[0].CurrentHp==Source.Stats.MaxHp);
+}
+
 #endif
