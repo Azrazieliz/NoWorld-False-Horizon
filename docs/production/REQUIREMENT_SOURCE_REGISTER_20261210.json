@@ -7133,6 +7133,22 @@
               "evidence_commit": "dcf7f054d9edf9b0dc26f384a489ee8835723952",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Exact portable HP authoring and arithmetic checks passed."
+            },
+            {
+              "source_range": [
+                458,
+                478
+              ],
+              "responsibility": "COMBAT / NUM",
+              "implementation": "Explicit authored target ATK and DEF terms sample the actual recipient effective values per repeat, preserve signed Defense and exact negative-total admission, and leave existing formulas intact.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGTurnBattleNativeAbilities.cpp",
+                "Source/OfflineGame/Private/Combat/OGNativeCombatAbility.cpp"
+              ],
+              "remaining": "No generic target MaxHP attack term or new coefficients.",
+              "evidence_commit": "3fa0473c30e2317103386489a9f1e90abf801797",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable numeric/source checks passed."
             }
           ]
         },
@@ -12333,6 +12349,23 @@
               "evidence_commit": "dcf7f054d9edf9b0dc26f384a489ee8835723952",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable source checks passed."
+            },
+            {
+              "source_range": [
+                557,
+                565
+              ],
+              "responsibility": "WORLD / STORE",
+              "implementation": "Location writer retains exact geometry write time and metadata, rejecting stale mutation. Physical package entry/containment, movement and ecology reject newer-than-observation geometry. NPC authorized movement capabilities are reprojected in the same canonical transaction as activation/checkpoint.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGSQLiteWorldStore.World.cpp",
+                "Source/OfflineGame/Private/Runtime/OGFoundationWorldSimulationRuntime.cpp",
+                "Source/OfflineGame/Private/World/OGPackagedWorldSubsystem.cpp"
+              ],
+              "remaining": "Legacy creation lower bound retained; no fabricated historical geometry or real Reclaim producer.",
+              "evidence_commit": "6de0b2d5979108fd5a6695cbc863207f768f2a8f",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact geometry and transaction chronology checks passed."
             }
           ]
         },
@@ -14744,6 +14777,22 @@
               "evidence_commit": "c88d34a6dbd67e219e1417ae0390d06f1b8629e9",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable SQL and current call-path checks passed."
+            },
+            {
+              "source_range": [
+                80,
+                94
+              ],
+              "responsibility": "WORLD / ECON",
+              "implementation": "Direct and packaged harvest retries prove exact source/participant and linked item/compartment when physical delivery exists. Packaged resource and physical payout both prove exact live owned recipient acquired by payout before mutation. Later lawful item movement does not invalidate historical replay.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGGate02R1EcologyMutation.cpp",
+                "Source/OfflineGame/Private/World/OGPackagedEcologySource.cpp"
+              ],
+              "remaining": "Actual native payouts and complete production ecology remain distinct.",
+              "evidence_commit": "80f862207ca48cfdc772b9e73f7e920969ab5861",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable source ingress and replay checks passed."
             }
           ]
         },
@@ -18596,6 +18645,21 @@
               "evidence_commit": "dcf7f054d9edf9b0dc26f384a489ee8835723952",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Targeted portable source check passed."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG / COMBAT",
+              "implementation": "Native turn agent ability preparation authenticates and carries exact admitted policy/ability closure before load until canonical GameCore owns battle admission. Embedded fallback retains existing boundary.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGNativeTurnAgentComponent.cpp"
+              ],
+              "remaining": "Native mount/teardown still unqualified.",
+              "evidence_commit": "3fa0473c30e2317103386489a9f1e90abf801797",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact lease ingress verified."
             }
           ]
         },
@@ -35446,6 +35510,21 @@
               "evidence_commit": "dcf7f054d9edf9b0dc26f384a489ee8835723952",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable live source tests passed."
+            },
+            {
+              "source_range": [
+                496,
+                507
+              ],
+              "responsibility": "CHAR / STRAT",
+              "implementation": "Live Project assignment, role fulfillment and training require exact canonical typed Manifestation at settlement as well as prior acquired ownership; stale release remains possible.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGProjectService.cpp"
+              ],
+              "remaining": "Actual live facilities and native execution still separate.",
+              "evidence_commit": "3fa0473c30e2317103386489a9f1e90abf801797",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable Project checks; source native fixture authored but unexecuted."
             }
           ]
         },
