@@ -25,3 +25,30 @@ class PreviousManualSetupEvidenceTests(unittest.TestCase):
         self.assertIn('TEXT("previous_manual_turn_same_opening_setup_evidence")', opening)
         self.assertNotIn("trusted_auto_clear", opening)
         self.assertNotIn("SetPlayerTurnAutoEnabled(", opening)
+
+    def test_retained_manual_summary_cannot_replace_the_actual_receipt_chain(self):
+        journal = (SOURCE / "Combat/OGCombatActionJournal.cpp").read_text()
+        match = journal.split("::PreviousManualTurnOpeningSetupMatches(", 1)[1]
+        match = match.split("::BuildEncounterStartedEvent(", 1)[0]
+        self.assertIn('SetupTeam!=WinningTeam', match)
+        self.assertIn('LivingTeams->Num()!=1', match)
+        self.assertIn('(*LivingTeams)[0]->AsNumber()!=WinningTeam', match)
+        rederive = match.index("AnnotateManualTurnParticipation(Store,Rechecked)")
+        for field in ("manual_turn_participation_verified",
+                      "opening_setup_references_match_at_all_recorded_turn_commands",
+                      "manual_turn_live_setup_continuity_verified",
+                      "manual_turn_opening_receipt_id"):
+            self.assertLess(match.index('RemoveField(TEXT("' + field + '"))'), rederive)
+            self.assertIn(field, match[rederive:])
+        self.assertIn("FOGWorldEvent Rechecked=PriorCompletion", match)
+        self.assertIn("RecheckedOpening.Equals(PriorOpeningText", match[rederive:])
+        self.assertIn("!bRecheckedManual", match[rederive:])
+        self.assertIn("!bRecheckedSetup", match[rederive:])
+        self.assertNotIn("AppendWorldEvent", match)
+        annotation = journal.split("::AnnotateManualTurnParticipation(", 1)[1]
+        self.assertIn('HasTypedField<EJson::Boolean>(TEXT("opening_setup_references_match"))', annotation)
+
+    def test_strict_proof_implies_weaker_proof_without_duplicate_chain_walk(self):
+        core = (SOURCE / "Runtime/OGGameCoreSubsystem.cpp").read_text()
+        self.assertIn("const bool bContinuousPriorSetup=FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches", core)
+        self.assertIn("if (bContinuousPriorSetup || FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches", core)

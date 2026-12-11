@@ -659,7 +659,48 @@ bool FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(IOGWorldStore
         return false;
     const auto* PriorFormation=MatchingSetupFormation(*Prior,**PriorSetup);
     const auto* CurrentFormation=MatchingSetupFormation(*Current,**CurrentSetup);
-    return PriorFormation && CurrentFormation && SameSetupObjects(*PriorFormation,*CurrentFormation);
+    if (!PriorFormation || !CurrentFormation || !SameSetupObjects(*PriorFormation,*CurrentFormation))
+        return false;
+
+    // A summary of a manual input chain is not a substitute for its retained
+    // causal receipts. Bind the positive outcome to the actual owned setup
+    // and its single surviving team, then rederive the manual evidence on a
+    // detached copy. Failure withholds optional setup evidence only.
+    double SetupTeam=-1,WinningTeam=-1;
+    const TArray<TSharedPtr<FJsonValue>>* LivingTeams=nullptr;
+    if (!(*PriorSetup)->HasTypedField<EJson::Number>(TEXT("team_index")) ||
+        !(*PriorSetup)->TryGetNumberField(TEXT("team_index"),SetupTeam) ||
+        !Victory->HasTypedField<EJson::Number>(TEXT("winning_team_index")) ||
+        !Victory->TryGetNumberField(TEXT("winning_team_index"),WinningTeam) ||
+        SetupTeam!=WinningTeam ||
+        !Terminal->TryGetArrayField(TEXT("living_team_indices_after"),LivingTeams) || !LivingTeams ||
+        LivingTeams->Num()!=1 || !(*LivingTeams)[0].IsValid() ||
+        (*LivingTeams)[0]->Type!=EJson::Number || (*LivingTeams)[0]->AsNumber()!=WinningTeam)
+        return false;
+
+    Terminal->RemoveField(TEXT("manual_turn_participation_verified"));
+    Terminal->RemoveField(TEXT("opening_setup_references_match_at_all_recorded_turn_commands"));
+    Terminal->RemoveField(TEXT("manual_turn_live_setup_continuity_verified"));
+    Terminal->RemoveField(TEXT("manual_turn_opening_receipt_id"));
+    FOGWorldEvent Rechecked=PriorCompletion;
+    if (!FJsonSerializer::Serialize(Terminal.ToSharedRef(),TJsonWriterFactory<>::Create(&Rechecked.PayloadJson)))
+        return false;
+    AnnotateManualTurnParticipation(Store,Rechecked);
+    TSharedPtr<FJsonObject> RecheckedPayload;
+    FString RecheckedOpening;
+    bool bRecheckedManual=false,bRecheckedSetup=false,bRecheckedContinuity=false;
+    if (!Read(Rechecked,RecheckedPayload) ||
+        !RecheckedPayload->HasTypedField<EJson::Boolean>(TEXT("manual_turn_participation_verified")) ||
+        !RecheckedPayload->TryGetBoolField(TEXT("manual_turn_participation_verified"),bRecheckedManual) || !bRecheckedManual ||
+        !RecheckedPayload->HasTypedField<EJson::Boolean>(TEXT("opening_setup_references_match_at_all_recorded_turn_commands")) ||
+        !RecheckedPayload->TryGetBoolField(TEXT("opening_setup_references_match_at_all_recorded_turn_commands"),bRecheckedSetup) || !bRecheckedSetup ||
+        !RecheckedPayload->TryGetStringField(TEXT("manual_turn_opening_receipt_id"),RecheckedOpening) ||
+        !RecheckedOpening.Equals(PriorOpeningText,ESearchCase::CaseSensitive))
+        return false;
+    return !bRequireLiveContinuity ||
+        (RecheckedPayload->HasTypedField<EJson::Boolean>(TEXT("manual_turn_live_setup_continuity_verified")) &&
+         RecheckedPayload->TryGetBoolField(TEXT("manual_turn_live_setup_continuity_verified"),bRecheckedContinuity) &&
+         bRecheckedContinuity);
 }
 
 bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
@@ -912,6 +953,7 @@ void FOGCombatActionJournal::AnnotateManualTurnParticipation(IOGWorldStore& Stor
         bHasManualOrdinaryAction |= Provenance == TEXT("local_player_turn_contact") && TurnOrdinal > BeforeOrdinal;
         bool bMatches=false;
         bAllRecordedSetupReferencesMatch &=
+            Payload->HasTypedField<EJson::Boolean>(TEXT("opening_setup_references_match")) &&
             Payload->TryGetBoolField(TEXT("opening_setup_references_match"),bMatches) && bMatches;
         bool bContinuous=false;
         bContinuousSetup &= Payload->HasTypedField<EJson::Boolean>(TEXT("live_turn_setup_continuity_witness")) &&

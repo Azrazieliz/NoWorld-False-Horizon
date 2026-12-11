@@ -1703,11 +1703,15 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
             {
                 OpeningPayload->SetStringField(TEXT("previous_authored_victory_receipt_id"),PreviousVictory.EventId.ToString());
                 OpeningPayload->SetStringField(TEXT("previous_authored_victory_opening_id"),PreviousOpening.ToString());
-                if (FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(*WorldStore,OpeningEvent,
-                    PreviousVictory,PreviousOpening))
+                // Strict continuous proof includes the weaker same-setup
+                // proof; avoid walking the retained input chain twice when
+                // the stronger evidence is already established.
+                const bool bContinuousPriorSetup=FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(
+                    *WorldStore,OpeningEvent,PreviousVictory,PreviousOpening,true);
+                if (bContinuousPriorSetup || FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(
+                    *WorldStore,OpeningEvent,PreviousVictory,PreviousOpening))
                     OpeningPayload->SetBoolField(TEXT("previous_manual_turn_same_opening_setup_evidence"),true);
-                if (FOGCombatActionJournal::PreviousManualTurnOpeningSetupMatches(*WorldStore,OpeningEvent,
-                    PreviousVictory,PreviousOpening,true))
+                if (bContinuousPriorSetup)
                     OpeningPayload->SetBoolField(TEXT("previous_manual_turn_continuous_setup_evidence"),true);
                 FString WithContext;
                 if (FJsonSerializer::Serialize(OpeningPayload.ToSharedRef(),TJsonWriterFactory<>::Create(&WithContext)))
