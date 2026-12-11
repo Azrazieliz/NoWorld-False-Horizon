@@ -51,6 +51,25 @@ struct OFFLINEGAME_API FOGProjectTrainingPlan
     }
 };
 
+/** Authored changes to a persistent facility, independent of order completion. */
+UENUM(BlueprintType)
+enum class EOGProjectFacilityChange : uint8
+{
+    None, Commission, Withdraw, Restore
+};
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGProjectFacilityPlan
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) EOGProjectFacilityChange Operation = EOGProjectFacilityChange::None;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId FacilityId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId FacilityTypeId;
+
+    bool IsConfigured() const { return Operation != EOGProjectFacilityChange::None; }
+    const TCHAR* OperationId() const;
+};
+
 /** An optional conditional stage in an existing Project order. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGProjectPhasePlan
@@ -58,7 +77,10 @@ struct OFFLINEGAME_API FOGProjectPhasePlan
     GENERATED_BODY()
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGContentId> RequiredEarlierPhases;
+    /** Historical completed-order requirements do not prove a live facility. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGContentId> RequiredFacilityOrders;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGEntityId> RequiredOperationalFacilities;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGProjectFacilityPlan FacilityChange;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGContentId> RequiredAssignmentRoles;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> MinimumBalances;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Consumes;
@@ -69,6 +91,7 @@ struct OFFLINEGAME_API FOGProjectPhasePlan
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bOptional = false;
 
     bool IsConfigured() const;
+    bool HasFacilityAuthority() const { return !RequiredOperationalFacilities.IsEmpty() || FacilityChange.IsConfigured(); }
     bool Validate(FString& Error) const;
     void WriteTo(FJsonObject& Payload) const;
     static bool ReadFrom(const FString& Payload, FOGProjectPhasePlan& Out, FString& Error);

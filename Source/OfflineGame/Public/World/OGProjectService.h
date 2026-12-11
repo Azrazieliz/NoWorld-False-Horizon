@@ -40,6 +40,11 @@ public:
         FString& OutError,
         TArray<FOGEntityId>* OutPhaseReceipts = nullptr);
 
+    /** Receipt-backed physical facility observation, distinct from Project completion.
+     * Missing or withdrawn is a negative; inconsistent evidence is an error. */
+    static bool ReadOperationalFacilityAt(IOGWorldStore& Store, const FOGEntityId& Facility,
+        const FOGEntityId& Location, int64 Tick, bool& bOperational, FOGEntityId& OutReceipt, FString& Error);
+
     bool SetProjectPhase(
         const FOGProjectPhaseRecord& Phase,
         FString& OutError);

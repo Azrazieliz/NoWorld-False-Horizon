@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "World/OGProjectPhasePlan.h"
 #include "Persistence/OGSQLiteExactInteger.h"
 
 #include "Dom/JsonObject.h"
@@ -1975,6 +1976,10 @@ bool FOGSQLiteWorldStore::UpsertProjectPhase(
     };
     if (!Authority)
     {
+        FOGProjectPhasePlan Plan;
+        FString PlanError;
+        if (FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, PlanError) && Plan.HasFacilityAuthority())
+        { OutError = TEXT("Generic phase storage cannot introduce operational facility authority."); return false; }
         FOGProjectRecord Parent;
         bool bFound = false;
         if (!TryReadProject(Phase.ProjectId, bFound, Parent, OutError)) return false;

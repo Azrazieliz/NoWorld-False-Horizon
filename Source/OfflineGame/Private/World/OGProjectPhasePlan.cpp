@@ -7,7 +7,44 @@
 
 namespace
 {
-constexpr const TCHAR* PlanField = TEXT("conditional_phase_v1");
+constexpr const TCHAR* PlanFieldV1 = TEXT("conditional_phase_v1");
+constexpr const TCHAR* PlanFieldV2 = TEXT("conditional_phase_v2");
+
+bool ReadExactEntityId(const FString& Value, FOGEntityId& Out)
+{
+    FGuid Guid;
+    if (!FGuid::ParseExact(Value, EGuidFormats::DigitsWithHyphens, Guid) || !Guid.IsValid()) return false;
+    Out = FOGEntityId(Guid);
+    return Out.ToString().Equals(Value, ESearchCase::CaseSensitive);
+}
+
+bool ReadFacilityAuthority(const FJsonObject& Plan, FOGProjectPhasePlan& Out)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Rows = nullptr;
+    if (!Plan.TryGetArrayField(TEXT("operational_facility_ids"), Rows) || !Rows) return false;
+    for (const auto& Row : *Rows)
+    {
+        FString Value; FOGEntityId Id;
+        if (!Row || Row->Type != EJson::String || !Row->TryGetString(Value) || !ReadExactEntityId(Value, Id)) return false;
+        Out.RequiredOperationalFacilities.Add(Id);
+    }
+    if (!Plan.HasField(TEXT("facility_change"))) return true;
+    const TSharedPtr<FJsonObject>* Change = nullptr;
+    FString Operation, Id;
+    if (!Plan.TryGetObjectField(TEXT("facility_change"), Change) || !Change || !Change->IsValid() ||
+        !(*Change)->HasTypedField<EJson::String>(TEXT("operation")) ||
+        !(*Change)->TryGetStringField(TEXT("operation"), Operation) ||
+        !(*Change)->HasTypedField<EJson::String>(TEXT("facility_id")) ||
+        !(*Change)->TryGetStringField(TEXT("facility_id"), Id) ||
+        !ReadExactEntityId(Id, Out.FacilityChange.FacilityId) ||
+        !(*Change)->HasTypedField<EJson::String>(TEXT("facility_type_id")) ||
+        !(*Change)->TryGetStringField(TEXT("facility_type_id"), Out.FacilityChange.FacilityTypeId.Value)) return false;
+    if (Operation.Equals(TEXT("commission"), ESearchCase::CaseSensitive)) Out.FacilityChange.Operation = EOGProjectFacilityChange::Commission;
+    else if (Operation.Equals(TEXT("withdraw"), ESearchCase::CaseSensitive)) Out.FacilityChange.Operation = EOGProjectFacilityChange::Withdraw;
+    else if (Operation.Equals(TEXT("restore"), ESearchCase::CaseSensitive)) Out.FacilityChange.Operation = EOGProjectFacilityChange::Restore;
+    else return false;
+    return true;
+}
 
 bool ValidIds(const TArray<FOGContentId>& Ids)
 {
@@ -138,10 +175,21 @@ const TCHAR* FOGEcologyRestorationPlan::ReviewText() const
     }
 }
 
+const TCHAR* FOGProjectFacilityPlan::OperationId() const
+{
+    switch (Operation)
+    {
+    case EOGProjectFacilityChange::Commission: return TEXT("commission");
+    case EOGProjectFacilityChange::Withdraw: return TEXT("withdraw");
+    case EOGProjectFacilityChange::Restore: return TEXT("restore");
+    default: return TEXT("");
+    }
+}
+
 bool FOGProjectPhasePlan::IsConfigured() const
 {
     return bOptional || !RequiredEarlierPhases.IsEmpty() || !MinimumBalances.IsEmpty() ||
-        !Consumes.IsEmpty() || !Produces.IsEmpty() || !RequiredFacilityOrders.IsEmpty() || !RequiredAssignmentRoles.IsEmpty() || EcologyRestoration.IsConfigured() || Training.IsConfigured();
+        !Consumes.IsEmpty() || !Produces.IsEmpty() || !RequiredFacilityOrders.IsEmpty() || !RequiredAssignmentRoles.IsEmpty() || EcologyRestoration.IsConfigured() || Training.IsConfigured() || HasFacilityAuthority();
 }
 
 bool FOGProjectPhasePlan::Validate(FString& Error) const
@@ -151,6 +199,19 @@ bool FOGProjectPhasePlan::Validate(FString& Error) const
         Error = TEXT("A Project phase requires valid, distinct predecessor, facility and assignment identities.");
         return false;
     }
+    TSet<FOGEntityId> Facilities;
+    for (const auto& Id : RequiredOperationalFacilities)
+    {
+        if (!Id.IsValid() || Facilities.Contains(Id))
+        { Error = TEXT("Operational facility requirements need distinct exact entity identities."); return false; }
+        Facilities.Add(Id);
+    }
+    if (FacilityChange.IsConfigured() ?
+        (!FacilityChange.FacilityId.IsValid() || !FacilityChange.FacilityTypeId.IsValid() ||
+         FString(FacilityChange.OperationId()).IsEmpty() ||
+         (FacilityChange.Operation != EOGProjectFacilityChange::Withdraw && Facilities.Contains(FacilityChange.FacilityId))) :
+        (FacilityChange.FacilityId.IsValid() || !FacilityChange.FacilityTypeId.Value.IsEmpty()))
+    { Error = TEXT("A facility change needs an exact facility, type and compatible authored operation."); return false; }
     if (!ValidAmounts(MinimumBalances) || !ValidAmounts(Consumes) || !ValidAmounts(Produces))
     {
         Error = TEXT("Project phase resource requirements and outputs need positive amounts and distinct resource IDs.");
@@ -216,7 +277,21 @@ void FOGProjectPhasePlan::WriteTo(FJsonObject& Payload) const
         Row->SetStringField(TEXT("minimum_assignment_ticks_exact"), LexToString(Training.MinimumAssignmentWorldTicks));
         Plan->SetObjectField(TEXT("training"), Row);
     }
-    Payload.SetObjectField(PlanField, Plan);
+    if (HasFacilityAuthority())
+    {
+        TArray<TSharedPtr<FJsonValue>> Rows;
+        for (const auto& Id : RequiredOperationalFacilities) Rows.Add(MakeShared<FJsonValueString>(Id.ToString()));
+        Plan->SetArrayField(TEXT("operational_facility_ids"), MoveTemp(Rows));
+        if (FacilityChange.IsConfigured())
+        {
+            auto Change = MakeShared<FJsonObject>();
+            Change->SetStringField(TEXT("operation"), FacilityChange.OperationId());
+            Change->SetStringField(TEXT("facility_id"), FacilityChange.FacilityId.ToString());
+            Change->SetStringField(TEXT("facility_type_id"), FacilityChange.FacilityTypeId.ToString());
+            Plan->SetObjectField(TEXT("facility_change"), Change);
+        }
+    }
+    Payload.SetObjectField(HasFacilityAuthority() ? PlanFieldV2 : PlanFieldV1, Plan);
 }
 
 bool FOGProjectPhasePlan::ReadFrom(const FString& Payload, FOGProjectPhasePlan& Out, FString& Error)
@@ -229,6 +304,8 @@ bool FOGProjectPhasePlan::ReadFrom(const FString& Payload, FOGProjectPhasePlan& 
         Error = TEXT("The saved Project phase plan could not be decoded.");
         return false;
     }
+    const bool bV2 = Root->HasField(PlanFieldV2);
+    const TCHAR* PlanField = bV2 ? PlanFieldV2 : PlanFieldV1;
     for (const auto& Field : Root->Values)
     {
         if (Field.Key.StartsWith(TEXT("conditional_phase_"), ESearchCase::IgnoreCase) && !Field.Key.Equals(PlanField, ESearchCase::CaseSensitive))
@@ -247,7 +324,9 @@ bool FOGProjectPhasePlan::ReadFrom(const FString& Payload, FOGProjectPhasePlan& 
         !ReadAmounts(**Plan, TEXT("minimum_balances"), Out.MinimumBalances) ||
         !ReadAmounts(**Plan, TEXT("consumes"), Out.Consumes) ||
         !ReadAmounts(**Plan, TEXT("produces"), Out.Produces) ||
-        !ReadRestoration(**Plan, Out.EcologyRestoration) || !ReadTraining(**Plan, Out.Training))
+        !ReadRestoration(**Plan, Out.EcologyRestoration) || !ReadTraining(**Plan, Out.Training) ||
+        (bV2 ? !ReadFacilityAuthority(**Plan, Out) || !Out.HasFacilityAuthority() :
+         ((*Plan)->HasField(TEXT("operational_facility_ids")) || (*Plan)->HasField(TEXT("facility_change")))))
     {
         Error = TEXT("The saved Project phase plan is incomplete.");
         return false;

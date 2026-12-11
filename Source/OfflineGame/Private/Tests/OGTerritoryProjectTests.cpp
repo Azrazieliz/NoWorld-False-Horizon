@@ -894,6 +894,8 @@ bool FOGProjectPlanVersionCustodyTest::RunTest(const FString&)
     TestFalse(TEXT("Corrupt JSON cannot be treated as unconditional"),
         FOGProjectPhasePlan::ReadFrom(TEXT("{\"conditional_ph"), Plan, Error));
     TestFalse(TEXT("An unsupported conditional plan cannot become elapsed-only work"),
+        FOGProjectPhasePlan::ReadFrom(TEXT("{\"conditional_phase_v3\":{}}"), Plan, Error));
+    TestFalse(TEXT("Incomplete facility plan cannot become elapsed-only work"),
         FOGProjectPhasePlan::ReadFrom(TEXT("{\"conditional_phase_v2\":{}}"), Plan, Error));
     TestFalse(TEXT("A bad known plan could never supply a saved prerequisite"),
         FOGProjectPhasePlan::ReadFrom(TEXT("{\"conditional_phase_v1\":null}"), Plan, Error));
@@ -914,6 +916,27 @@ bool FOGProjectPlanVersionCustodyTest::RunTest(const FString&)
     Original.ResolveWorldTick = 15;
     Original.Status = TEXT("planned");
     if (!Store.UpsertProjectPhase(Original, Error)) return false;
+    FOGProjectPhasePlan FacilityPlan;
+    FacilityPlan.FacilityChange.Operation = EOGProjectFacilityChange::Commission;
+    FacilityPlan.FacilityChange.FacilityId = FOGEntityId::NewId();
+    FacilityPlan.FacilityChange.FacilityTypeId = FOGContentId(TEXT("test:facility.workshop"));
+    auto FacilityJson = MakeShared<FJsonObject>();
+    FacilityPlan.WriteTo(*FacilityJson);
+    FOGProjectPhaseRecord FacilityPhase = Original;
+    FacilityPhase.PhaseId = FOGContentId(TEXT("test:phase.commission"));
+    if (!FJsonSerializer::Serialize(FacilityJson, TJsonWriterFactory<>::Create(&FacilityPhase.PayloadJson))) return false;
+    FOGProjectPhasePlan RecoveredPlan;
+    TestTrue(TEXT("Facility plan retains exact identity and operation in version two"),
+        FOGProjectPhasePlan::ReadFrom(FacilityPhase.PayloadJson, RecoveredPlan, Error) &&
+        RecoveredPlan.FacilityChange.FacilityId == FacilityPlan.FacilityChange.FacilityId &&
+        RecoveredPlan.FacilityChange.FacilityTypeId == FacilityPlan.FacilityChange.FacilityTypeId &&
+        RecoveredPlan.FacilityChange.Operation == EOGProjectFacilityChange::Commission);
+    TestFalse(TEXT("Generic service cannot issue a facility lifecycle"), Projects.SetProjectPhase(FacilityPhase, Error));
+    TestFalse(TEXT("Generic storage cannot issue a facility lifecycle"), Store.UpsertProjectPhase(FacilityPhase, Error));
+    bool bOperational = true; FOGEntityId FacilityReceipt;
+    TestTrue(TEXT("No independent facility means no operational proof"),
+        FOGProjectService::ReadOperationalFacilityAt(Store, FacilityPlan.FacilityChange.FacilityId,
+            Location, 15, bOperational, FacilityReceipt, Error) && !bOperational && !FacilityReceipt.IsValid());
     // This fixture writes the same direct issue shape as installed admission.
     FOGWorldEvent Issue;
     Issue.EventId = FOGEntityId::NewId();

@@ -377,9 +377,214 @@ bool VerifyProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Pro
     return false;
 }
 
+
+struct FFacilityWitness
+{
+    FOGEntityId Facility, Location, Project, Receipt, Previous;
+    FOGContentId Type, Phase;
+    FString Operation;
+    int64 Tick = -1;
+    bool bOperational = false;
+};
+
+bool ReadFacilityId(const FJsonObject& Object, const TCHAR* Field, FOGEntityId& Out, bool bAllowEmpty = false)
+{
+    FString Value;
+    if (!Object.HasTypedField<EJson::String>(Field) || !Object.TryGetStringField(Field, Value)) return false;
+    if (bAllowEmpty && Value.IsEmpty()) { Out = FOGEntityId(); return true; }
+    FGuid Guid;
+    if (!FGuid::ParseExact(Value, EGuidFormats::DigitsWithHyphens, Guid) || !Guid.IsValid()) return false;
+    Out = FOGEntityId(Guid);
+    return Value.Equals(Out.ToString(), ESearchCase::CaseSensitive);
+}
+
+TSharedRef<FJsonObject> EncodeFacility(const FFacilityWitness& State)
+{
+    auto Json = MakeShared<FJsonObject>();
+    Json->SetStringField(TEXT("facility_id"), State.Facility.ToString());
+    Json->SetStringField(TEXT("location_id"), State.Location.ToString());
+    Json->SetStringField(TEXT("project_id"), State.Project.ToString());
+    Json->SetStringField(TEXT("phase_id"), State.Phase.ToString());
+    Json->SetStringField(TEXT("facility_type_id"), State.Type.ToString());
+    Json->SetStringField(TEXT("receipt_event_id"), State.Receipt.ToString());
+    Json->SetStringField(TEXT("previous_facility_receipt_id"), State.Previous.IsValid() ? State.Previous.ToString() : TEXT(""));
+    Json->SetStringField(TEXT("changed_world_tick_exact"), LexToString(State.Tick));
+    Json->SetStringField(TEXT("operation"), State.Operation);
+    Json->SetBoolField(TEXT("operational"), State.bOperational);
+    return Json;
+}
+
+bool DecodeFacility(const FJsonObject& Json, FFacilityWitness& State)
+{
+    FString Tick;
+    return ReadFacilityId(Json, TEXT("facility_id"), State.Facility) &&
+        ReadFacilityId(Json, TEXT("location_id"), State.Location) &&
+        ReadFacilityId(Json, TEXT("project_id"), State.Project) &&
+        ReadFacilityId(Json, TEXT("receipt_event_id"), State.Receipt) &&
+        ReadFacilityId(Json, TEXT("previous_facility_receipt_id"), State.Previous, true) &&
+        Json.HasTypedField<EJson::String>(TEXT("facility_type_id")) &&
+        Json.TryGetStringField(TEXT("facility_type_id"), State.Type.Value) && State.Type.IsValid() &&
+        Json.HasTypedField<EJson::String>(TEXT("phase_id")) &&
+        Json.TryGetStringField(TEXT("phase_id"), State.Phase.Value) && State.Phase.IsValid() &&
+        Json.HasTypedField<EJson::String>(TEXT("changed_world_tick_exact")) &&
+        Json.TryGetStringField(TEXT("changed_world_tick_exact"), Tick) &&
+        LexTryParseString(State.Tick, *Tick) && State.Tick >= 0 && Tick == LexToString(State.Tick) &&
+        Json.HasTypedField<EJson::String>(TEXT("operation")) &&
+        Json.TryGetStringField(TEXT("operation"), State.Operation) &&
+        Json.HasTypedField<EJson::Boolean>(TEXT("operational")) &&
+        Json.TryGetBoolField(TEXT("operational"), State.bOperational) &&
+        ((State.Operation.Equals(TEXT("commission"), ESearchCase::CaseSensitive) && !State.Previous.IsValid() && State.bOperational) ||
+         (State.Operation.Equals(TEXT("withdraw"), ESearchCase::CaseSensitive) && State.Previous.IsValid() && !State.bOperational) ||
+         (State.Operation.Equals(TEXT("restore"), ESearchCase::CaseSensitive) && State.Previous.IsValid() && State.bOperational));
+}
+
+bool SameFacilityWitness(const FFacilityWitness& A, const FFacilityWitness& B)
+{
+    return A.Facility == B.Facility && A.Location == B.Location && A.Project == B.Project &&
+        A.Receipt == B.Receipt && A.Previous == B.Previous && A.Type == B.Type && A.Phase == B.Phase &&
+        A.Tick == B.Tick && A.Operation.Equals(B.Operation, ESearchCase::CaseSensitive) && A.bOperational == B.bOperational;
+}
+
+bool ReadFacilityReceipt(IOGWorldStore& Store, const FOGEntityId& Id, FFacilityWitness& State, FString& Error)
+{
+    bool Found = false; FOGWorldEvent Event;
+    if (!Store.TryReadWorldEvent(Id, Found, Event, Error)) return false;
+    TSharedPtr<FJsonObject> Receipt;
+    const TSharedPtr<FJsonObject>* Json = nullptr;
+    FString Phase, Status;
+    if (!Found || Event.EventId != Id || Event.EventType != TEXT("project.phase_resolved") ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Receipt) || !Receipt ||
+        !Receipt->TryGetObjectField(TEXT("facility_state"), Json) || !Json || !Json->IsValid() ||
+        !DecodeFacility(**Json, State) || State.Receipt != Id || State.Tick != Event.WorldTick ||
+        !Event.RelatedEntities.Contains(State.Facility) || !Event.RelatedEntities.Contains(State.Location) ||
+        !Event.RelatedEntities.Contains(State.Project) ||
+        !Receipt->TryGetStringField(TEXT("phase_id"), Phase) || Phase != State.Phase.ToString() ||
+        !Receipt->TryGetStringField(TEXT("status"), Status) || Status != TEXT("completed"))
+    { Error = TEXT("Facility state has no exact successful phase receipt."); return false; }
+    FOGProjectRecord Project;
+    if (!Store.TryReadProject(State.Project, Found, Project, Error)) return false;
+    bool bOwnedPlan = false;
+    if (!Found || Project.ProjectId != State.Project || Project.LocationId != State.Location ||
+        Project.OwnerEntityId != Event.PrimaryEntity || State.Tick < Project.StartWorldTick ||
+        State.Tick > Project.ResolveWorldTick)
+    { Error = TEXT("Facility receipt does not match the canonical issuing Project."); return false; }
+    if (!Store.RequiresOwnedProjectExecution(Project, bOwnedPlan, Error)) return false;
+    if (!bOwnedPlan) { Error = TEXT("Facility changes require the installed Project authority."); return false; }
+    TArray<FOGProjectPhaseRecord> Phases;
+    if (!Store.ListProjectPhases(State.Project, Phases, Error)) return false;
+    const auto* Work = Phases.FindByPredicate([&](const auto& Row) { return Row.PhaseId == State.Phase; });
+    TSharedPtr<FJsonObject> WorkPayload; FString Link;
+    FOGProjectPhasePlan Plan;
+    if (!Work || Work->ProjectId != State.Project || Work->ResolveWorldTick != State.Tick ||
+        Work->Status != TEXT("completed") || Work->ProgressBps != 10000 ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Work->PayloadJson), WorkPayload) || !WorkPayload ||
+        !WorkPayload->TryGetStringField(TEXT("phase_receipt_event_id"), Link) || Link != Id.ToString() ||
+        !FOGProjectPhasePlan::ReadFrom(Work->PayloadJson, Plan, Error) ||
+        !Plan.FacilityChange.IsConfigured() || Plan.FacilityChange.FacilityId != State.Facility ||
+        Plan.FacilityChange.FacilityTypeId != State.Type ||
+        !State.Operation.Equals(Plan.FacilityChange.OperationId(), ESearchCase::CaseSensitive))
+    { Error = TEXT("Facility receipt disagrees with its immutable issued phase."); return false; }
+    return true;
+}
+
+bool ReadFacilityHistory(IOGWorldStore& Store, const FOGEntityId& Facility, int64 Tick,
+    bool& bExists, FFacilityWitness& At, FFacilityWitness& Latest, FString& Error)
+{
+    bExists = false; At = FFacilityWitness(); Latest = FFacilityWitness();
+    if (!Facility.IsValid() || Tick < 0)
+    { Error = TEXT("Facility observation needs an exact entity and tick."); return false; }
+    // Prove all retained transitions belong to this projection's linked chain.
+    // In particular, a stale but once valid commission cannot hide a withdrawal.
+    TSet<FOGEntityId> Retained;
+    FOGWorldEventCursor Before;
+    do
+    {
+        TArray<FOGWorldEvent> Events; FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(Facility, TEXT("project.phase_resolved"), false, 128, Before, Events, Next, Error))
+            return false;
+        for (const auto& Event : Events)
+        {
+            TSharedPtr<FJsonObject> Payload;
+            const TSharedPtr<FJsonObject>* Witness = nullptr;
+            if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Payload) || !Payload)
+            { Error = TEXT("Unreadable retained facility-related phase history."); return false; }
+            if (!Payload->HasField(TEXT("facility_state"))) continue;
+            FFacilityWitness State;
+            if (!Payload->TryGetObjectField(TEXT("facility_state"), Witness) || !Witness || !Witness->IsValid() ||
+                !DecodeFacility(**Witness, State))
+            { Error = TEXT("Malformed retained facility transition."); return false; }
+            if (State.Facility != Facility) continue;
+            if (!Event.RelatedEntities.Contains(Facility) || Retained.Contains(Event.EventId))
+            { Error = TEXT("Contradictory facility transition index."); return false; }
+            Retained.Add(Event.EventId);
+        }
+        if (Before.EventId.IsValid() && Next.EventId.IsValid() &&
+            (Next.WorldTick > Before.WorldTick || (Next.WorldTick == Before.WorldTick &&
+              Next.EventId.ToString() >= Before.EventId.ToString())))
+        { Error = TEXT("Facility history pagination did not advance."); return false; }
+        Before = Next;
+    } while (Before.EventId.IsValid());
+
+    bool Found = false; FName Kind; FString StateJson; int64 Revision = 0;
+    if (!Store.TryReadEntity(Facility, Found, Kind, StateJson, Revision, Error)) return false;
+    if (!Found)
+    {
+        if (Retained.IsEmpty()) return true;
+        Error = TEXT("A retained facility lifecycle is missing its canonical entity."); return false;
+    }
+    TSharedPtr<FJsonObject> Projection;
+    FFacilityWitness Saved;
+    if (Kind != TEXT("production_facility") ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(StateJson), Projection) || !Projection ||
+        !DecodeFacility(*Projection, Saved) || Saved.Facility != Facility ||
+        !ReadFacilityReceipt(Store, Saved.Receipt, Latest, Error) || !SameFacilityWitness(Saved, Latest))
+    { if (Error.IsEmpty()) Error = TEXT("Facility projection does not match its canonical receipt."); return false; }
+
+    FFacilityWitness Cursor = Latest;
+    for (;;)
+    {
+        if (!Retained.Remove(Cursor.Receipt))
+        { Error = TEXT("Facility lifecycle receipt is absent, repeated or cyclic."); return false; }
+        if (!bExists && Cursor.Tick <= Tick) { At = Cursor; bExists = true; }
+        if (!Cursor.Previous.IsValid()) break;
+        FFacilityWitness Prior;
+        if (!ReadFacilityReceipt(Store, Cursor.Previous, Prior, Error)) return false;
+        if (Prior.Facility != Cursor.Facility || Prior.Location != Cursor.Location ||
+            Prior.Type != Cursor.Type || Prior.Tick > Cursor.Tick || Prior.bOperational == Cursor.bOperational)
+        { Error = TEXT("Facility lifecycle receipt chain has contradictory identity or state."); return false; }
+        Cursor = MoveTemp(Prior);
+    }
+    if (!Retained.IsEmpty())
+    { Error = TEXT("Facility projection omits a retained transition."); return false; }
+    return true;
+}
+
+bool PrepareFacilityChange(IOGWorldStore& Store, const FOGProjectRecord& Project,
+    const FOGProjectPhaseRecord& Phase, const FOGProjectFacilityPlan& Change,
+    FFacilityWitness& State, FString& Unmet, FString& Error)
+{
+    bool bExists = false;
+    FFacilityWitness At, Latest;
+    if (!ReadFacilityHistory(Store, Change.FacilityId, Phase.ResolveWorldTick, bExists, At, Latest, Error)) return false;
+    if (Latest.Receipt.IsValid() && Latest.Tick > Phase.ResolveWorldTick)
+    { Error = TEXT("Facility transition cannot overwrite a later canonical lifecycle."); return false; }
+    const bool Commission = Change.Operation == EOGProjectFacilityChange::Commission;
+    if (Commission ? bExists : !bExists)
+    { Unmet = Commission ? TEXT("Facility identity was already commissioned.") : TEXT("The exact facility has not been commissioned."); return true; }
+    if (!Commission && (At.Location != Project.LocationId || At.Type != Change.FacilityTypeId ||
+        At.bOperational != (Change.Operation == EOGProjectFacilityChange::Withdraw)))
+    { Unmet = TEXT("The exact facility is at a different site, has a different type, or is not in the required operational state."); return true; }
+    State.Facility = Change.FacilityId; State.Type = Change.FacilityTypeId; State.Location = Project.LocationId;
+    State.Project = Project.ProjectId; State.Phase = Phase.PhaseId; State.Tick = Phase.ResolveWorldTick;
+    State.Operation = Change.OperationId(); State.bOperational = Change.Operation != EOGProjectFacilityChange::Withdraw;
+    if (bExists) State.Previous = At.Receipt;
+    return true;
+}
+
 bool AppendProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Project,
     FOGProjectPhaseRecord& Phase, const FString& Unmet, const FOGContentId& TrainingSkillId,
-    const TArray<FOGEntityId>& Learners, FOGEntityId& OutReceiptId, FString& Error)
+    const TArray<FOGEntityId>& Learners, FOGEntityId& OutReceiptId, FString& Error,
+    FFacilityWitness* Facility = nullptr, const TArray<FOGEntityId>* FacilityEvidence = nullptr)
 {
     auto Receipt = MakeShared<FJsonObject>();
     Receipt->SetStringField(TEXT("phase_id"), Phase.PhaseId.ToString());
@@ -400,6 +605,25 @@ bool AppendProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Pro
     Event.RelatedEntities.Add(Project.ProjectId);
     if (TrainingSkillId.IsValid())
         for (const auto& Learner : Learners) Event.RelatedEntities.AddUnique(Learner);
+    if (FacilityEvidence && !FacilityEvidence->IsEmpty())
+    {
+        TArray<TSharedPtr<FJsonValue>> Proofs;
+        for (const auto& Id : *FacilityEvidence) Proofs.Add(MakeShared<FJsonValueString>(Id.ToString()));
+        Receipt->SetArrayField(TEXT("operational_facility_receipts"), MoveTemp(Proofs));
+    }
+    if (Facility)
+    {
+        if (Phase.Status != TEXT("completed") || !Store.IsWriteTransactionActive())
+        { Error = TEXT("A facility change requires successful settlement in the owning transaction."); return false; }
+        Facility->Receipt = Event.EventId;
+        auto Witness = EncodeFacility(*Facility);
+        FString Projection;
+        if (!FJsonSerializer::Serialize(Witness, TJsonWriterFactory<>::Create(&Projection)) ||
+            !Store.UpsertEntity(Facility->Facility, TEXT("production_facility"), Facility->Tick, Projection, Error)) return false;
+        Receipt->SetObjectField(TEXT("facility_state"), Witness);
+        Event.RelatedEntities.AddUnique(Facility->Facility);
+        Event.RelatedEntities.AddUnique(Facility->Location);
+    }
     if (!FJsonSerializer::Serialize(Receipt, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     {
         Error = TEXT("Could not save the Project phase receipt.");
@@ -508,6 +732,27 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
                 break;
             }
         }
+    }
+    FFacilityWitness Facility;
+    TArray<FOGEntityId> FacilityEvidence;
+    if (Unmet.IsEmpty() && Plan.HasFacilityAuthority())
+    {
+        bool bSecured = false;
+        if (!FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
+                Project.LocationId, Project.OwnerEntityId, FOGEntityId(), Phase.ResolveWorldTick,
+                bSecured, Error)) return false;
+        if (!bSecured) Unmet = TEXT("The exact facility site no longer has secured control.");
+        for (const auto& Id : Plan.RequiredOperationalFacilities)
+        {
+            if (!Unmet.IsEmpty()) break;
+            bool bOperational = false; FOGEntityId Receipt;
+            if (!FOGProjectService::ReadOperationalFacilityAt(Store, Id, Project.LocationId,
+                    Phase.ResolveWorldTick, bOperational, Receipt, Error)) return false;
+            if (!bOperational) Unmet = TEXT("Requires the exact operational facility: ") + Id.ToString();
+            else FacilityEvidence.Add(Receipt);
+        }
+        if (Unmet.IsEmpty() && Plan.FacilityChange.IsConfigured() &&
+            !PrepareFacilityChange(Store, Project, Phase, Plan.FacilityChange, Facility, Unmet, Error)) return false;
     }
     if (Unmet.IsEmpty() && !Plan.RequiredAssignmentRoles.IsEmpty())
     {
@@ -654,10 +899,26 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
     }
 
     const FOGContentId TrainingSkillId = Unmet.IsEmpty() ? Plan.Training.SkillId : FOGContentId();
-    return AppendProjectPhaseReceipt(Store, Project, Phase, Unmet, TrainingSkillId, Learners, OutReceiptId, Error);
+    return AppendProjectPhaseReceipt(Store, Project, Phase, Unmet, TrainingSkillId, Learners, OutReceiptId, Error,
+        Unmet.IsEmpty() && Plan.FacilityChange.IsConfigured() ? &Facility : nullptr,
+        Unmet.IsEmpty() ? &FacilityEvidence : nullptr);
 }
 }
 
+
+bool FOGProjectService::ReadOperationalFacilityAt(IOGWorldStore& Store, const FOGEntityId& Facility,
+    const FOGEntityId& Location, int64 Tick, bool& bOperational, FOGEntityId& OutReceipt, FString& Error)
+{
+    bOperational = false; OutReceipt = FOGEntityId();
+    if (!Location.IsValid())
+    { Error = TEXT("Facility observation requires its exact physical site."); return false; }
+    bool bExists = false;
+    FFacilityWitness At, Latest;
+    if (!ReadFacilityHistory(Store, Facility, Tick, bExists, At, Latest, Error)) return false;
+    if (bExists && At.Location == Location && At.bOperational)
+    { bOperational = true; OutReceipt = At.Receipt; }
+    return true;
+}
 
 int32 FOGProjectService::ObservedPendingProgress(int64 Start, int64 Due, int64 Tick, int32 StoredBps)
 {
@@ -929,6 +1190,8 @@ bool FOGProjectService::SetProjectPhaseInternal(const FOGProjectPhaseRecord& Pha
     }
     FOGProjectPhasePlan Incoming;
     if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Incoming, OutError)) return false;
+    if (Incoming.HasFacilityAuthority() && !bIssuedPlan)
+    { OutError = TEXT("Operational facility plans require installed Project issuance."); return false; }
     TArray<FOGProjectPhaseRecord> Existing;
     if (!Store.ListProjectPhases(Phase.ProjectId, Existing, OutError)) return false;
     for (const auto& Row : Existing)
@@ -936,7 +1199,8 @@ bool FOGProjectService::SetProjectPhaseInternal(const FOGProjectPhaseRecord& Pha
         if (Row.PhaseId != Phase.PhaseId) continue;
         FOGProjectPhasePlan Previous;
         if (!FOGProjectPhasePlan::ReadFrom(Row.PayloadJson, Previous, OutError)) return false;
-        if (Previous.Training.IsConfigured() || Incoming.Training.IsConfigured())
+        if (Previous.Training.IsConfigured() || Incoming.Training.IsConfigured() ||
+            Previous.HasFacilityAuthority() || Incoming.HasFacilityAuthority())
         {
             OutError = TEXT("An issued training phase cannot be replaced or reset.");
             return false;
@@ -1291,6 +1555,12 @@ bool FOGProjectService::RefreshProjectPhasesInternal(const FOGEntityId& ProjectI
             {
                 FOGProjectPhasePlan Plan;
                 if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, OutError)) return Rollback();
+                if (Plan.HasFacilityAuthority())
+                {
+                    bool bIssued = false;
+                    if (!bOwnsExecution || !Store.RequiresOwnedProjectExecution(Project, bIssued, OutError) || !bIssued)
+                    { if (OutError.IsEmpty()) OutError = TEXT("Facility execution requires its installed Project resolver."); return Rollback(); }
+                }
                 FOGEntityId ReceiptId;
                 if (Plan.IsConfigured())
                 {

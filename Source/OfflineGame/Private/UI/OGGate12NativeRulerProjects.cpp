@@ -288,6 +288,11 @@ void UOGGate12NativeRulerWidget::BuildTerritoryProjectOrders(const UOGGate12Rule
                 AddMessage(Content, TEXT("Requires a completed local facility: ") +
                     (Installed ? Installed->DisplayName.ToString() : Facility.ToString()), 15);
             }
+            for (const FOGEntityId& Facility : Phase.Plan.RequiredOperationalFacilities)
+                AddMessage(Content, TEXT("Requires operational facility: ") + Facility.ToString(), 15);
+            if (Phase.Plan.FacilityChange.IsConfigured())
+                AddMessage(Content, FString(TEXT("Facility ")) + Phase.Plan.FacilityChange.OperationId() +
+                    TEXT(": ") + Phase.Plan.FacilityChange.FacilityTypeId.ToString(), 15);
             for (const FOGContentId& Role : Phase.Plan.RequiredAssignmentRoles)
                 AddMessage(Content, TEXT("Requires a Manifestation assigned to ") + Role.ToString(), 15);
             AddAmounts(TEXT("Minimum balance"), Phase.Plan.MinimumBalances);
