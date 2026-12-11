@@ -8826,6 +8826,23 @@
               "evidence_commit": "0f82c8603450f99cba0f8024aea4774b6044e886",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable wide exact arithmetic and slope checks passed; native sparse fixtures available, not run."
+            },
+            {
+              "source_range": [
+                621,
+                637
+              ],
+              "responsibility": "COMBAT / STORE",
+              "implementation": "The actual previous-clear opening matcher now revalidates the retained manual action chain rather than trusting persisted summary booleans. It requires the exact prior owned setup, actual winning team and sole terminal living team to agree, and regenerates the manual continuity evidence from the original action receipts. Strict continuous proof implies the weaker same-setup evidence without another full walk. This cannot itself authorize Auto or change any combat rules.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatActionJournal.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Scripts/production/qualification/test_previous_manual_setup_evidence.py"
+              ],
+              "remaining": "Full reusable prior-clear/configuration admission, durable trusted baseline indexing, replay after resume and delegated solved-content result ownership remain open; this is a correction to evidence, not implementation of replay authorization.",
+              "evidence_commit": "d246dea847d01fadbc66ac104a4df9aa015653ff",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48747923856 passed, including 1,115 qualification tests and 142 other offline tests (1,257 total); 444 literal native registrations and 81 selected names checked, none executed."
             }
           ]
         },
@@ -14123,6 +14140,23 @@
               "evidence_commit": "bf4538edc9eec134dd4c01eb8679a2f1067e20cd",
               "source_maturity": "SECTION_CLAUSES_REVIEWED_OPEN_SOURCE_RECONCILIATION",
               "executed_evidence": "Full original range read and exact repository source inspected; no native or physical execution."
+            },
+            {
+              "source_range": [
+                693,
+                703
+              ],
+              "responsibility": "COMBAT / STRAT",
+              "implementation": "Previous manual setup evidence for solved-content reuse is now derived anew from the actual canonical receipt chain and matched to the actual winning team, not accepted from persisted summary markers.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGCombatActionJournal.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGameCoreSubsystem.cpp",
+                "Scripts/production/qualification/test_previous_manual_setup_evidence.py"
+              ],
+              "remaining": "Retained difficulty/configuration authority, eligible solved-content replay and delegated reward/result application remain open. No generic skip-ticket or new permission introduced.",
+              "evidence_commit": "d246dea847d01fadbc66ac104a4df9aa015653ff",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48747923856 passed; portable proof-path assertions passed, no native run."
             }
           ]
         },
@@ -26134,6 +26168,23 @@
               "evidence_commit": "bbbe281acf87258dc394b73d35741d732d002c18",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Seven portable import/select/commit cases passed."
+            },
+            {
+              "source_range": [
+                553,
+                574
+              ],
+              "responsibility": "STORE",
+              "implementation": "Digest-bound backup identities preserve their already recorded creation chronology and originating source build, in addition to the original path, bytes, schema and World identity. Known metadata cannot be silently rewritten during revalidation; existing digest-less legacy completion path remains.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGRecoveryCatalogService.cpp",
+                "Source/OfflineGame/Private/Tests/OGRecoveryDiagnosticsTests.cpp",
+                "Scripts/production/qualification/test_recovery_catalog_artifact_identity.py"
+              ],
+              "remaining": "Full native Android document-provider and external backup recovery qualification remain separate. Existing legacy unknowns are not fabricated; no real user save changed.",
+              "evidence_commit": "556df2c077ba7ab6afa2531c2a1421ac6b5c5523",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48748710629 passed 1,258 offline tests including the added portable guard checks; native fixture expanded but not run."
             }
           ]
         },
@@ -54220,6 +54271,23 @@
               "evidence_commit": "7e8ea6153bc5bf82224c86b052de0dd68bd3ebca",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Two portable SQLite/provenance checks passed."
+            },
+            {
+              "source_range": [
+                864,
+                880
+              ],
+              "responsibility": "STORE",
+              "implementation": "The protected recovery catalog rejects a mutation that would reassign known creation time or originating app/build version to the same digest-bound backup ID. Validation state can advance without relabeling historical evidence.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Persistence/OGRecoveryCatalogService.cpp",
+                "Source/OfflineGame/Private/Tests/OGRecoveryDiagnosticsTests.cpp",
+                "Scripts/production/qualification/test_recovery_catalog_artifact_identity.py"
+              ],
+              "remaining": "Native process-death, provider/storage behavior and real recovery acceptance remain unexecuted; no change to catalog schema or unrelated retention policy.",
+              "evidence_commit": "556df2c077ba7ab6afa2531c2a1421ac6b5c5523",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Exact-source CI 48748710629 passed; portable assertions and native fixture source recorded, no native execution."
             }
           ]
         },
