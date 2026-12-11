@@ -458,8 +458,16 @@ bool FOGReportProjectionTest::RunTest(
     FString EntityJson;
     TestTrue(TEXT("Read Report entity before rejected child operation"),
         Store.TryReadEntity(ReportId, bEntityFound, EntityKind, EntityJson, RevisionBefore, Error));
+    const FOGEntityId OtherOwner = FOGEntityId::NewId();
+    if (!Persist0014Entity(Store, OtherOwner, TEXT("ruler"), Error)) return false;
     if (!TestTrue(TEXT("Begin outer transaction"), Store.BeginTransaction(Error))) return false;
     FOGReportRecord Forged = ExistingReport;
+    Forged.OwnerEntityId = OtherOwner;
+    TestFalse(TEXT("Raw report writer cannot move history to another recipient"), Store.UpsertReport(Forged, 101, Error));
+    Forged = ExistingReport;
+    Forged.ReportId = OtherOwner;
+    TestFalse(TEXT("Raw report writer cannot occupy an existing Ruler ID"), Store.UpsertReport(Forged, 101, Error));
+    Forged = ExistingReport;
     Forged.SourceWorldEventId = FOGEntityId();
     TestFalse(TEXT("Raw writer cannot clear the original source"), Store.UpsertReport(Forged, 101, Error));
     Forged = ExistingReport;
@@ -475,6 +483,10 @@ bool FOGReportProjectionTest::RunTest(
     TestTrue(TEXT("Read Report after rejected child operations"),
         Store.TryReadReport(ReportId, bReportFound, ExistingReport, Error));
     TestEqual(TEXT("Stored source remains the original event"), ExistingReport.SourceWorldEventId, SourceEvent.EventId);
+    TestEqual(TEXT("Original recipient remains bound"), ExistingReport.OwnerEntityId, OwnerId);
+    TestTrue(TEXT("Read the unmodified foreign Ruler"),
+        Store.TryReadEntity(OtherOwner, bEntityFound, EntityKind, EntityJson, RevisionAfter, Error));
+    TestTrue(TEXT("The foreign Ruler was not overwritten"), bEntityFound && EntityKind == TEXT("ruler"));
     TestTrue(TEXT("Acknowledgement remains persisted at its causal tick"),
         ExistingReport.bAcknowledged && ExistingReport.AcknowledgedWorldTick == 102);
 

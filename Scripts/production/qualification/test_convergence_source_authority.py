@@ -30,8 +30,17 @@ class ConvergenceSourceAuthorityTests(unittest.TestCase):
             db.executemany("INSERT INTO character_convergences(convergence_entity_id,identity_content_id,"
                            "result_manifestation_entity_id,rule_content_id,world_tick) VALUES(?,'hero','result',?,10)",
                            [("merge","rule"),("merge2","rule2")])
-            body = STORE.read_text(encoding="utf-8").split(
-                "bool FOGSQLiteWorldStore::UpsertCharacterConvergenceSource(", 1)[1]
+            store = STORE.read_text(encoding="utf-8")
+            receipt = store.split("bool FOGSQLiteWorldStore::UpsertCharacterConvergence(", 1)[1].split(
+                "\nbool FOGSQLiteWorldStore::", 1)[0]
+            self.assertLess(receipt.index("TryReadEntity(Convergence.ConvergenceId"), receipt.index("!UpsertEntity("))
+            self.assertIn("sqlite3_changes(Database) == 1", receipt)
+            receipt_sql = re.search(r"const char\* Sql =\s*(.*?);\s*\n", receipt, re.S).group(1)
+            receipt_write = "".join(json.loads(value) for value in re.findall(r'"(?:[^"\\]|\\.)*"', receipt_sql))
+            self.assertEqual(db.execute(receipt_write, ("merge", "hero", "result", "replacement", 20, "{}")).rowcount, 0)
+            self.assertEqual(db.execute("SELECT rule_content_id, world_tick FROM character_convergences "
+                                        "WHERE convergence_entity_id='merge'").fetchone(), ("rule", 10))
+            body = store.split("bool FOGSQLiteWorldStore::UpsertCharacterConvergenceSource(", 1)[1]
             definition = re.search(r"const char\* Sql =\s*(.*?);\s*\n", body, re.S).group(1)
             write = "".join(json.loads(value) for value in re.findall(r'"(?:[^"\\]|\\.)*"', definition))
             for invalid in ("result", "other", "foreign", "later"):

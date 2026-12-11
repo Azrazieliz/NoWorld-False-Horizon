@@ -114,7 +114,7 @@ bool FOGTurnBattle::HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId
     return Unit->NativeEffects.ContainsByPredicate([&](const FOGNativeEffectInstance& I)
     {
         const auto* D=NativeEffectDefinitions.Find(I.EffectId);
-        return D && (Family?D->Effect.FamilyId==Id:I.EffectId==Id);
+        return D && (Family?D->MatchesSynergyFamily(Id):I.EffectId==Id);
     });
 }
 FString FOGTurnBattle::DescribeNativeEffects(const FOGEntityId& UnitId) const

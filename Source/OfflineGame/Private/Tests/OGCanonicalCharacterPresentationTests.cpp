@@ -218,6 +218,11 @@ bool FOGCanonicalVisualMetadataTest::RunTest(const FString& Parameters)
     Convergence.StateJson = TEXT("{\"body_influence\":\"convergence_authored\"}");
     TestTrue(TEXT("Persist existing current-result convergence metadata"),
         F.Store.UpsertCharacterConvergence(Convergence, 2, F.Error));
+    auto Rewritten = Convergence;
+    Rewritten.WorldTick = 3;
+    Rewritten.StateJson = TEXT("{}");
+    TestFalse(TEXT("Direct canonical writer cannot rewrite retained Convergence history"),
+        F.Store.UpsertCharacterConvergence(Rewritten, 3, F.Error));
     FOGManifestationPresentationStateRecord Presentation;
     Presentation.SelectedSkinId = FOGContentId(TEXT("test:skin.current"));
     Presentation.OutfitStateJson = TEXT("{\"outfit_id\":\"test:outfit.current\",\"damage_bps\":2000}");

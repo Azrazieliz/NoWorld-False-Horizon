@@ -32,6 +32,13 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
     if (Exceptional && (!bBeneficial || !bRemoveOnDefeat || bRefillBarrierOnRefresh ||
         Effect.Lifetime.Kind==EOGEffectLifetimeKind::Encounter))
     { Error=TEXT("Exceptional overheal layers require an explicit finite beneficial lifetime, empty opening balance, and defeat removal."); return false; }
+    TSet<FOGContentId> SeenFamilies;
+    for (const auto& Family:SynergyFamilies)
+    {
+        if (!Family.IsValid() || Family==Effect.FamilyId || SeenFamilies.Contains(Family))
+        { Error=TEXT("Effect synergy families require distinct explicit IDs beyond its primary family."); return false; }
+        SeenFamilies.Add(Family);
+    }
     TSet<EOGNativeEffectStat> Seen;
     for (const auto& M:Modifiers)
     {
@@ -52,9 +59,13 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
     { Error=TEXT("A barrier or periodic effect requires a positive explicit magnitude and no stat modifiers."); return false; }
     return true;
 }
+bool FOGNativeEffectDefinition::MatchesSynergyFamily(const FOGContentId& Family) const
+{
+    return Family.IsValid() && (Family==Effect.FamilyId || SynergyFamilies.Contains(Family));
+}
 bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) const
 {
-    return Effect.EffectId==V.Effect.EffectId && Effect.FamilyId==V.Effect.FamilyId &&
+    return Effect.EffectId==V.Effect.EffectId && Effect.FamilyId==V.Effect.FamilyId && SynergyFamilies==V.SynergyFamilies &&
         Effect.MechanicKind==V.Effect.MechanicKind && Effect.PotencyTier==V.Effect.PotencyTier &&
         Effect.MaxStacks==V.Effect.MaxStacks && Effect.Lifetime.Kind==V.Effect.Lifetime.Kind &&
         Effect.Lifetime.Magnitude==V.Effect.Lifetime.Magnitude && SamePriority(Effect.RulePriority,V.Effect.RulePriority) &&

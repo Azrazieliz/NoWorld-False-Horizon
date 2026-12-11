@@ -862,6 +862,13 @@ bool FOGProjectPredecessorDeadlineTest::RunTest(const FString&)
         int64 Balance=0;
         if (!Service.RefreshProject(ProjectId,40,Project,Error) ||
             !Store.TryReadResourceBalance(Ruler,Product,Found,Balance,Error) || !Found) return false;
+        if (ShouldProduce)
+        {
+            TestFalse(TEXT("Raw phase writer cannot reopen a settled resource consequence"),
+                Store.UpsertProjectPhase(Producing,Error));
+            if (!Service.RefreshProject(ProjectId,41,Project,Error) ||
+                !Store.TryReadResourceBalance(Ruler,Product,Found,Balance,Error) || !Found) return false;
+        }
         return TestEqual(TEXT("Only a prior and due phase can authorize resource output"),
             Balance,ShouldProduce?int64(5):int64(0));
     };

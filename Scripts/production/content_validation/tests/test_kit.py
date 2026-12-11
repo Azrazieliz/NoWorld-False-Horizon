@@ -190,6 +190,37 @@ class FixtureTest(unittest.TestCase):
         self.path.write_text('{"kit_schema":1,"kit_schema":1}');
         with self.assertRaisesRegex(Rejected,'duplicate JSON key'):validate_plan(self.path)
 
+class SealPublicationTest(unittest.TestCase):
+    def test_only_validated_plan_reaches_public_filename_and_never_overwrites(self):
+        import seal_artifact_plan
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as t:
+            out=Path(t)/'sealed_plan.json'
+            draft={'fixture':'pure validation seam'}
+            def invalid(candidate,mode):
+                self.assertEqual(candidate.parent,out.parent)
+                self.assertEqual(mode,'artifact')
+                self.assertFalse(out.exists())
+                self.assertEqual(read_json(candidate),draft)
+                raise Rejected('bad evidence')
+            with patch.object(seal_artifact_plan,'validate_plan',side_effect=invalid):
+                with self.assertRaisesRegex(Rejected,'bad evidence'):
+                    seal_artifact_plan.publish_validated_plan(draft,out)
+            self.assertEqual(list(out.parent.iterdir()),[])
+            def racing(candidate,mode):
+                out.write_text('a prior writer owns this output',encoding='utf-8')
+                return {'status':'PASS'}
+            with patch.object(seal_artifact_plan,'validate_plan',side_effect=racing):
+                with self.assertRaises(FileExistsError):
+                    seal_artifact_plan.publish_validated_plan(draft,out)
+            self.assertEqual(out.read_text(encoding='utf-8'),'a prior writer owns this output')
+            out.unlink()
+            with patch.object(seal_artifact_plan,'validate_plan',return_value={'status':'PASS'}):
+                self.assertEqual(seal_artifact_plan.publish_validated_plan(draft,out),{'status':'PASS'})
+            self.assertEqual(read_json(out),draft)
+            self.assertEqual(list(out.parent.iterdir()),[out])
+
+
 class PakPlanTest(unittest.TestCase):
     def test_pak_inputs_are_exact_private_snapshots_not_mutable_originals(self):
         import package_cooked

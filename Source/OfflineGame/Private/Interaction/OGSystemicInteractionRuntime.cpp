@@ -927,9 +927,24 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
             return Abort();
         }
     }
+    // A supplied location is causal evidence for this action, not an
+    // eligibility category. Keep location optional and let staging adapt.
+    if ((bEntering || Consequences) && Entry.LocationId.IsValid())
+    {
+        bool LocationFound=false;
+        FOGLocationRecord Location;
+        if (!Store.TryReadLocation(Entry.LocationId, LocationFound, Location, Error)) return Abort();
+        if (!LocationFound || Location.LocationId != Entry.LocationId || Location.LatestGeometryWorldTick > Tick)
+        {
+            Error = TEXT("The interaction's recorded Location is not established at this tick.");
+            return Abort();
+        }
+    }
     FOGWorldEvent Event;
     Event.EventId = FOGEntityId::NewId(); Event.EventType = Type; Event.WorldTick = Tick; Event.PrimaryEntity = RulerId;
     for (const auto& Participant : Participants) Event.RelatedEntities.Add(Participant.Binding.Character.EntityId);
+    if ((bEntering || Consequences) && Entry.LocationId.IsValid())
+        Event.RelatedEntities.AddUnique(Entry.LocationId);
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("session_id"), SessionId.ToString());
     Payload->SetStringField(TEXT("graph_id"), Graph.GraphId.ToString());

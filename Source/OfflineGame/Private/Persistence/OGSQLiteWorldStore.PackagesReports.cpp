@@ -449,7 +449,15 @@ bool FOGSQLiteWorldStore::UpsertReport(
         return false;
     };
 
-    FString Error;
+    FString Error,ExistingJson;
+    bool Found=false;
+    FName ExistingKind;
+    int64 ExistingRevision=0;
+    if (!TryReadEntity(Report.ReportId,Found,ExistingKind,ExistingJson,ExistingRevision,Error))
+        return Fail(Error);
+    if (Found && ExistingKind!=TEXT("report"))
+        return Fail(TEXT("Report identity is already owned by another canonical entity kind."));
+
     if (!UpsertEntity(
             Report.ReportId,
             FName(TEXT("report")),
@@ -468,10 +476,11 @@ bool FOGSQLiteWorldStore::UpsertReport(
         "WHERE (?3 IS NULL OR EXISTS (SELECT 1 FROM world_events e WHERE e.event_id = ?3 "
         "AND typeof(e.world_tick) = 'integer' AND e.world_tick >= 0 AND e.world_tick <= ?6)) "
         "ON CONFLICT(report_entity_id) DO UPDATE SET "
-        "owner_entity_id = excluded.owner_entity_id, category = excluded.category, "
+        "category = excluded.category, "
         "priority = excluded.priority, acknowledged_world_tick = excluded.acknowledged_world_tick, "
         "payload_json = excluded.payload_json "
-        "WHERE reports.source_world_event_id IS excluded.source_world_event_id "
+        "WHERE reports.owner_entity_id = excluded.owner_entity_id "
+        "AND reports.source_world_event_id IS excluded.source_world_event_id "
         "AND reports.created_world_tick = excluded.created_world_tick "
         "AND (reports.acknowledged_world_tick IS NULL OR "
         "(excluded.acknowledged_world_tick IS NOT NULL AND "
@@ -495,7 +504,7 @@ bool FOGSQLiteWorldStore::UpsertReport(
 
     const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
     const FString SqlError = !bSucceeded ? LastError(TEXT("Upsert report")) :
-        (!bAccepted ? TEXT("Report source and creation chronology are immutable; acknowledgement cannot regress.") : TEXT(""));
+        (!bAccepted ? TEXT("Report recipient, source and creation chronology are immutable; acknowledgement cannot regress.") : TEXT(""));
     sqlite3_finalize(Statement);
 
     if (!bAccepted)

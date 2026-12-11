@@ -27,13 +27,13 @@ class ReportOriginHistoryTests(unittest.TestCase):
         self.db.executescript(
             "PRAGMA foreign_keys=ON; CREATE TABLE entities(id TEXT PRIMARY KEY); "
             "CREATE TABLE world_events(event_id TEXT PRIMARY KEY, world_tick INTEGER); "
-            "INSERT INTO entities VALUES ('report'), ('none'), ('owner'); "
+            "INSERT INTO entities VALUES ('report'), ('none'), ('owner'), ('foreign'); "
             "INSERT INTO world_events VALUES ('original',100), ('other',99), ('future',103), ('fractional',99.5); "
             + reports_ddl
         )
 
-    def upsert(self, report="report", source="original", created=101, ack=None, payload="{}"):
-        return self.db.execute(self.sql, (report, "owner", source, "threat", 1, created, ack, payload)).rowcount
+    def upsert(self, report="report", source="original", created=101, ack=None, payload="{}", owner="owner"):
+        return self.db.execute(self.sql, (report, owner, source, "threat", 1, created, ack, payload)).rowcount
 
     def read(self, report="report"):
         return self.db.execute(
@@ -52,6 +52,19 @@ class ReportOriginHistoryTests(unittest.TestCase):
         self.assertEqual(self.upsert(ack=101), 0)
         self.assertEqual(self.upsert(ack=None), 0)
         self.assertEqual(self.read(), ("original", 101, 102, "updated"))
+
+    def test_existing_recipient_cannot_be_rebound_by_raw_projection_write(self):
+        self.assertEqual(self.upsert(), 1)
+        self.assertEqual(self.upsert(owner="foreign", ack=102, payload="foreign replacement"), 0)
+        self.assertEqual(self.db.execute("SELECT owner_entity_id, payload_json FROM reports").fetchone(),
+                         ("owner", "{}"))
+        self.assertEqual(self.upsert(ack=102, payload="original owner acknowledgement"), 1)
+
+    def test_entity_kind_custody_is_inside_the_local_savepoint(self):
+        method = SOURCE.read_text().split("::UpsertReport(", 1)[1].split("::TryReadReport(", 1)[0]
+        self.assertLess(method.index("BeginTransaction"), method.index("TryReadEntity(Report.ReportId"))
+        self.assertLess(method.index('Found && ExistingKind!=TEXT("report")'), method.index("UpsertEntity"))
+        self.assertIn('if (Found && ExistingKind!=TEXT("report"))\n        return Fail(', method)
 
     def test_source_can_be_absent_but_cannot_be_forged_or_follow_report(self):
         for source in ("future", "missing", "fractional"):

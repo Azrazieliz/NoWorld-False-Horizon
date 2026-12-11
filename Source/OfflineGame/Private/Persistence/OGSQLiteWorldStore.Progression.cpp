@@ -3170,7 +3170,15 @@ bool FOGSQLiteWorldStore::UpsertCharacterConvergence(
             return false;
         };
 
+    bool bEntityFound = false;
+    FName ExistingKind;
+    FString ExistingState;
+    int64 ExistingRevision = 0;
     FString Error;
+    if (!TryReadEntity(Convergence.ConvergenceId,bEntityFound,ExistingKind,ExistingState,ExistingRevision,Error))
+        return Fail(Error);
+    if (bEntityFound)
+        return Fail(TEXT("A Convergence receipt cannot replace an existing canonical entity or history."));
     if (!UpsertEntity(
             Convergence.ConvergenceId,
             TEXT("character_convergence"),
@@ -3187,12 +3195,7 @@ bool FOGSQLiteWorldStore::UpsertCharacterConvergence(
         "convergence_entity_id, identity_content_id, result_manifestation_entity_id, "
         "rule_content_id, world_tick, state_json"
         ") VALUES(?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(convergence_entity_id) DO UPDATE SET "
-        "identity_content_id = excluded.identity_content_id, "
-        "result_manifestation_entity_id = excluded.result_manifestation_entity_id, "
-        "rule_content_id = excluded.rule_content_id, "
-        "world_tick = excluded.world_tick, "
-        "state_json = excluded.state_json;";
+        "ON CONFLICT(convergence_entity_id) DO NOTHING;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -3233,7 +3236,7 @@ bool FOGSQLiteWorldStore::UpsertCharacterConvergence(
                 ? TEXT("{}")
                 : Convergence.StateJson) &&
         sqlite3_step(Statement) ==
-            SQLITE_DONE;
+            SQLITE_DONE && sqlite3_changes(Database) == 1;
 
     const FString SqlError =
         bSucceeded

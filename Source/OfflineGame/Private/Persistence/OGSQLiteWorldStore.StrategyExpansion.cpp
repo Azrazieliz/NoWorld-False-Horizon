@@ -1886,7 +1886,14 @@ bool FOGSQLiteWorldStore::UpsertProjectPhase(
         "ON CONFLICT(project_entity_id, phase_content_id) DO UPDATE SET "
         "sequence = excluded.sequence, status = excluded.status, "
         "start_world_tick = excluded.start_world_tick, resolve_world_tick = excluded.resolve_world_tick, "
-        "progress_bps = excluded.progress_bps, payload_json = excluded.payload_json;";
+        "progress_bps = excluded.progress_bps, payload_json = excluded.payload_json "
+        "WHERE lower(project_phases.status) NOT IN ('completed','failed','skipped','cancelled') "
+        "OR (lower(project_phases.status) = lower(excluded.status) "
+        "AND project_phases.sequence = excluded.sequence "
+        "AND project_phases.start_world_tick = excluded.start_world_tick "
+        "AND project_phases.resolve_world_tick = excluded.resolve_world_tick "
+        "AND project_phases.progress_bps = excluded.progress_bps "
+        "AND project_phases.payload_json = excluded.payload_json);";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1943,8 +1950,11 @@ bool FOGSQLiteWorldStore::UpsertProjectPhase(
             LastError(TEXT("Upsert Project phase"));
     }
 
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    if (bSucceeded && !bApplied)
+        OutError = TEXT("A settled Project phase cannot be reopened or have its outcome rewritten.");
+    return bApplied;
 }
 
 bool FOGSQLiteWorldStore::ListProjectPhases(

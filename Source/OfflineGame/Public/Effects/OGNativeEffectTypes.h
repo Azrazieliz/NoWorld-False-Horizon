@@ -40,6 +40,8 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
 {
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEffectDefinition Effect;
+    /** Explicit family membership for status-synergy queries only; not a stack/cleanse alias. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> SynergyFamilies;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FText DisplayName;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeEffectMechanic Mechanic=EOGNativeEffectMechanic::StatModifier;
@@ -65,6 +67,7 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     /** Periodic damage is an explicitly authored HP-loss packet, rank-scaled, then barriers. */
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeEffectDefinition& V) const;
+    bool MatchesSynergyFamily(const FOGContentId& Family) const;
     bool HasMergedSourceStacks() const { return !bPerSource && Stacking==EOGNativeEffectStacking::AddAndRefresh; }
 };
 
