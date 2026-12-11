@@ -24,12 +24,12 @@ UOGGameCoreSubsystem* GetEcologyCore(const UWorld* World)
     return Core && Core->IsCoreReady() && Core->GetWorldStore() && Core->GetWorldStore()->IsOpen() ? Core : nullptr;
 }
 
-bool IsAdmittedSourceActor(const AActor* Actor)
+bool IsAdmittedSourceActor(const AActor* Actor,const FOGEntityId& ExpectedLocation)
 {
     auto* World=Actor ? Actor->GetWorld() : nullptr;
     auto* Game=World ? World->GetGameInstance() : nullptr;
     auto* Packages=Game ? Game->GetSubsystem<UOGPackagedWorldSubsystem>() : nullptr;
-    return Packages && Packages->OwnsReadyActor(Actor);
+    return Packages && Packages->OwnsReadyActor(Actor,ExpectedLocation);
 }
 
 bool IsOwnedActive(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Unit,FString& Error)
@@ -76,7 +76,7 @@ const UOGEcologyHarvestDefinition* AOGPackagedEcologySource::ReadBinding(FString
         UOGEcologyHarvestDefinition::SystemId(),HarvestDefinitionId)) : nullptr;
     if (!FOGEcologySourceState::IsQualifiedSource(SourceIdentity.ToString()) ||
         !Rule || !Rule->ValidateDefinition(Error) ||
-        !Rule->SurveySites.FindRef(SourceIdentity.ToString()).IsValid() ||
+        !IsAdmittedSourceActor(this,Rule->SurveySites.FindRef(SourceIdentity.ToString())) ||
         !SourceMesh || !SourceMesh->IsRegistered() || !SourceMesh->GetStaticMesh() ||
         Rule->SourceMesh.ToSoftObjectPath()!=FSoftObjectPath(SourceMesh->GetStaticMesh()))
     {
@@ -91,7 +91,7 @@ bool AOGPackagedEcologySource::ResolveEcologyHit(const FHitResult& Hit,FString& 
     OutSource.Reset(); Error.Reset();
     UWorld* World=GetWorld();
     if (!IsInGameThread() || !World || !World->IsGameWorld() ||
-        !IsAdmittedSourceActor(this) || Hit.GetActor()!=this || Hit.GetComponent()!=SourceMesh ||
+        Hit.GetActor()!=this || Hit.GetComponent()!=SourceMesh ||
         !Hit.bBlockingHit || !Hit.ImpactPoint.IsFinite() || !GetActorEnableCollision() || !SourceMesh ||
         !SourceMesh->Bounds.GetBox().ExpandBy(25.).IsInsideOrOn(Hit.ImpactPoint))
     { Error=TEXT("No current admitted physical ecology hit."); return false; }
@@ -106,7 +106,7 @@ bool AOGPackagedEcologySource::ResolveEcologyHit(const FHitResult& Hit,FString& 
     const auto Location=Rule->SurveySites.FindRef(Id);
     bool Found=false; FOGLocationRecord Place;
     auto& Store=*Core->GetWorldStore();
-    if (!Store.TryReadLocation(Location,Found,Place,Error) || !Found ||
+    if (!Store.TryReadLocation(Location,Found,Place,Error) || !Found || !Place.bPhysicallyAccessible ||
         !State.Read(Store,Id,Error) || State.bRemoved ||
         (State.Location.IsValid() && (State.Location!=Location || State.HarvestRule!=Rule->DefinitionId))) return false;
     OutSource=Id;
@@ -121,7 +121,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     auto* Core=GetEcologyCore(World);
     auto* Game=World ? World->GetGameInstance() : nullptr;
     const auto* Session=Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!IsInGameThread() || !World || !World->IsGameWorld() || !IsAdmittedSourceActor(this) ||
+    if (!IsInGameThread() || !World || !World->IsGameWorld() ||
         !Core || !Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Ruler ||
         !Unit.IsValid() || !Request.IsValid() || Source!=SourceIdentity.ToString() || ReadBinding(Error)!=&Rule)
     { if (Error.IsEmpty()) Error=TEXT("The selected source or local World authority changed."); return false; }
@@ -149,7 +149,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     bool LocationFound=false,Known=false; FOGLocationRecord Place;
     if (!Store.TryReadLocation(Location,LocationFound,Place,Error) ||
         !State.IsKnownTo(Store,Ruler,Tick,Known,Error) || !IsOwnedActive(Store,Ruler,Unit,Error)) return Rollback();
-    if (!LocationFound || !Known || State.bRemoved || State.Location!=Location || State.HarvestRule!=Rule.DefinitionId)
+    if (!LocationFound || !Place.bPhysicallyAccessible || !Known || State.bRemoved || State.Location!=Location || State.HarvestRule!=Rule.DefinitionId)
     { Error=TEXT("The surveyed source is depleted or its exact binding changed."); return Rollback(); }
     FString Unmet;
     if (!Rule.ReadQualification(Store,Ruler,Unit,Unmet,Error)) return Rollback();
@@ -210,13 +210,13 @@ void AOGPackagedEcologySource::RefreshCanonicalPresence()
     auto* Core=GetEcologyCore(GetWorld());
     const auto* Rule=ReadBinding(Error);
     bool Available=false;
-    if (Core && Rule && IsAdmittedSourceActor(this) && !Core->GetWorldStore()->IsWriteTransactionActive())
+    if (Core && Rule && !Core->GetWorldStore()->IsWriteTransactionActive())
     {
         FOGEcologySourceState State;
         bool Found=false; FOGLocationRecord Place;
         auto& Store=*Core->GetWorldStore();
         const auto Location=Rule->SurveySites.FindRef(SourceIdentity.ToString());
-        Available=Store.TryReadLocation(Location,Found,Place,Error) && Found &&
+        Available=Store.TryReadLocation(Location,Found,Place,Error) && Found && Place.bPhysicallyAccessible &&
             State.Read(Store,SourceIdentity.ToString(),Error) && !State.bRemoved &&
             (!State.Location.IsValid() || (State.Location==Location && State.HarvestRule==Rule->DefinitionId));
     }

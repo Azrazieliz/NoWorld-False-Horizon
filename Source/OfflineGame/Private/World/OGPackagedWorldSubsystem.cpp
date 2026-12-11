@@ -37,10 +37,28 @@ bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
 {
     return HasAdmittedRegion(World) && StreamingLevel->IsLevelLoaded() && StreamingLevel->IsLevelVisible();
 }
-bool UOGPackagedWorldSubsystem::OwnsReadyActor(const AActor* Actor) const
+bool UOGPackagedWorldSubsystem::OwnsReadyActor(const AActor* Actor, const FOGEntityId& ExpectedLocation) const
 {
-    return IsValid(Actor) && IsRegionReady(Actor->GetWorld()) &&
-        Actor->GetLevel()==StreamingLevel->GetLoadedLevel();
+    if (!IsInGameThread() || !ExpectedLocation.IsValid() || !LocationId.IsValid() || !IsValid(Actor) ||
+        !IsRegionReady(Actor->GetWorld()) || Actor->GetLevel()!=StreamingLevel->GetLoadedLevel())
+        return false;
+    auto* Store=Core.IsValid()?Core->GetWorldStore():nullptr;
+    if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive()) return false;
+    TSet<FOGEntityId> Seen;
+    FOGEntityId Cursor=ExpectedLocation;
+    while (Cursor.IsValid() && !Seen.Contains(Cursor))
+    {
+        Seen.Add(Cursor);
+        FOGLocationRecord Location;
+        bool Found=false;
+        FString Error;
+        if (!Store->TryReadLocation(Cursor,Found,Location,Error) || !Found ||
+            ((Cursor==ExpectedLocation || Cursor==LocationId) && !Location.bPhysicallyAccessible))
+            return false;
+        if (Cursor==LocationId) return true;
+        Cursor=Location.ParentLocationId;
+    }
+    return false;
 }
 
 bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)

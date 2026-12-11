@@ -37,7 +37,8 @@ struct FParticipantFixture
         IFileManager::Get().MakeDirectory(*Directory, true);
         if (!Store.Open(FPaths::Combine(Directory, TEXT("participants.db")), Error) ||
             !Store.UpsertEntity(Ruler, TEXT("ruler"), 0, TEXT("{}"), Error) ||
-            !Store.UpsertEntity(Entity, TEXT("character"), 0, TEXT("{\"history\":\"retained\"}"), Error)) return false;
+            !Store.UpsertEntity(Entity, bManifestation ? TEXT("character_manifestation") : TEXT("character"),
+                0, TEXT("{\"history\":\"retained\"}"), Error)) return false;
         if (bManifestation)
         {
             Manifestation.ManifestationId = Entity;
@@ -97,7 +98,7 @@ bool FOGParticipantOwnershipTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Failed output cannot leak stale actor"), Participant.Actor.IsValid());
     FOGFoundationCharacterProjection P;
     TestTrue(TEXT("Update canonical data outside binding"), F.Store.UpsertEntity(F.Entity,
-        TEXT("character"), 7, TEXT("{\"history\":\"changed\",\"injury_severity_bps\":2500}"), F.Error));
+        TEXT("character_manifestation"), 7, TEXT("{\"history\":\"changed\",\"injury_severity_bps\":2500}"), F.Error));
     TestTrue(TEXT("Fresh projection reads changed data"), F.Binding->GetCurrentProjection(P, F.Error));
     TestTrue(TEXT("No cached state fallback"), P.EntityStateJson.Contains(TEXT("changed")));
     TestTrue(TEXT("Native regular presentation refresh"), F.Binding->RefreshFromCanonical(F.Error));
@@ -113,6 +114,18 @@ bool FOGParticipantOwnershipTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Refresh adopts exact current Version on regular adapter"), F.Binding->RefreshFromCanonical(F.Error));
     TestTrue(TEXT("Read refreshed canonical Version"), F.Binding->GetCurrentProjection(P, F.Error));
     TestTrue(TEXT("No base-Version substitution"), P.Manifestation.ActiveVersionId == F.Manifestation.ActiveVersionId);
+    if (!F.Store.SetManifestationLifecycle(F.Entity, TEXT("converged"), F.Error)) return false;
+    TestFalse(TEXT("Retired saved copy no longer emits a live participant"),
+        F.Binding->BuildParticipant(TEXT("npc"), Participant, F.Error));
+    TestTrue(TEXT("Failure is the terminal lifecycle rather than just stale visuals"),
+        F.Error.Contains(TEXT("retired Manifestation")));
+    F.Binding->Unbind();
+    TestFalse(TEXT("Fresh native binding cannot revive a retained source"), F.Bind());
+    FOGFoundationCharacterContext Historical; Historical.EntityId = F.Entity;
+    TestTrue(TEXT("The actual copy and Version remain readable as history"),
+        FOGFoundationCharacterRuntime(F.Store).Project(Historical, P, F.Error) &&
+        P.bHasManifestation && P.Manifestation.ActiveVersionId == F.Manifestation.ActiveVersionId &&
+        !P.Manifestation.IsLiveLifecycle());
     F.Store.Close();
     TestFalse(TEXT("Closed Store cannot emit cached participant"), F.Binding->BuildParticipant(TEXT("npc"), Participant, F.Error));
     TestFalse(TEXT("Unavailable Store resets actor output"), Participant.Actor.IsValid());

@@ -60,6 +60,8 @@ bool CheckActorSelection(AActor* Actor, const FOGFoundationCharacterProjection& 
 {
     if (!IsInGameThread() || !IsValid(Actor) || Actor->IsActorBeingDestroyed() || !Actor->GetWorld())
         return Fail(Error, TEXT("Canonical participant requires a live native world actor."));
+    if (P.bHasManifestation && !P.Manifestation.IsLiveLifecycle())
+        return Fail(Error, TEXT("A retained retired Manifestation cannot bind or project as an active participant."));
     bool bEvidence = false;
     TArray<UOGCanonicalCharacterPresentation*> Canonicals;
     Actor->GetComponents<UOGCanonicalCharacterPresentation>(Canonicals);
