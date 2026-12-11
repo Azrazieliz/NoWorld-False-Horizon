@@ -41,6 +41,13 @@ class InventoryPlacementAuthorityTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT * FROM container_contents").fetchall(),
                          [("bag", "item", 5)])
 
+    def test_equipped_identity_cannot_also_acquire_storage_placement(self):
+        self.db.execute("INSERT INTO equipment_bindings(wearer_entity_id,slot_content_id,item_entity_id) "
+                        "VALUES('owner','test:main','item')")
+        self.assertEqual(self.db.execute(self.sql, ("bag", "item", 1)).rowcount, 0)
+        self.db.execute("DELETE FROM equipment_bindings WHERE item_entity_id='item'")
+        self.assertEqual(self.db.execute(self.sql, ("bag", "item", 1)).rowcount, 1)
+
     def test_same_location_quantity_update_and_explicit_relocation_preserve_one_row(self):
         self.assertEqual(self.db.execute(self.sql, ("bag", "item", 5)).rowcount, 1)
         largest = (1 << 63) - 1

@@ -434,7 +434,8 @@ bool FOGSQLiteWorldStore::UpsertEquipmentBinding(
 
     // Physically bind only a live Manifestation's own property or its
     // Ruler's property; other wearer types may bind their own property.
-    // Prove the existing one-slot constraint in the same mutation.
+    // The reviewed storage handoff removes one owned unit before binding.
+    // Do not allow this writer to bind a stowed stock stack or duplicate custody.
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO equipment_bindings(wearer_entity_id, slot_content_id, item_entity_id, state_json) "
@@ -445,6 +446,7 @@ bool FOGSQLiteWorldStore::UpsertEquipmentBinding(
         "(wearer.kind <> 'character_manifestation' AND m.manifestation_entity_id IS NULL AND i.owner_entity_id = ?1) OR "
         "(wearer.kind = 'character_manifestation' AND lower(m.lifecycle_state) IN ('active', 'grand') "
         "AND i.owner_entity_id IN (?1, m.owning_ruler_entity_id))) "
+        "AND NOT EXISTS(SELECT 1 FROM container_contents stored WHERE stored.item_entity_id = ?3) "
         "AND NOT EXISTS(SELECT 1 FROM equipment_bindings prior WHERE prior.item_entity_id = ?3 "
         "AND (prior.wearer_entity_id <> ?1 OR prior.slot_content_id <> ?2)) "
         "ON CONFLICT(wearer_entity_id, slot_content_id) DO UPDATE SET "
@@ -470,7 +472,7 @@ bool FOGSQLiteWorldStore::UpsertEquipmentBinding(
     const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
     if (bSucceeded && !bAccepted)
     {
-        OutError = TEXT("Equipment requires lawful live custody and an item not already bound to another slot.");
+        OutError = TEXT("Equipment requires lawful live custody, no storage placement and no other equipped slot.");
     }
     sqlite3_finalize(Statement);
     return bAccepted;
@@ -945,7 +947,7 @@ bool FOGSQLiteWorldStore::UpsertContainerContent(
         ") AND NOT EXISTS ("
         "SELECT 1 FROM container_contents AS prior "
         "WHERE prior.item_entity_id = ?2 AND prior.container_entity_id <> ?1"
-        ") "
+        ") AND NOT EXISTS (SELECT 1 FROM equipment_bindings bound WHERE bound.item_entity_id = ?2) "
         "ON CONFLICT(container_entity_id, item_entity_id) DO UPDATE SET amount = excluded.amount;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
@@ -964,7 +966,7 @@ bool FOGSQLiteWorldStore::UpsertContainerContent(
     if (!bPlaced)
     {
         OutError = bSucceeded
-            ? TEXT("Physical placement requires the same owner and no other stored location.")
+            ? TEXT("Physical placement requires the same owner, no other stored location and no equipped slot.")
             : LastError(TEXT("Upsert container content"));
     }
     sqlite3_finalize(Statement);

@@ -44,6 +44,29 @@ class EquipmentBindingAuthorityTests(unittest.TestCase):
         self.assertEqual(self.bind("other", "foreign"), 1)
         self.assertEqual(self.bind("copy", "owned"), 1)
 
+    def test_stowed_stock_cannot_bind_without_exact_transactional_handoff(self):
+        src = (ROOT / "Source/OfflineGame/Private/World/OGOwnedEquipmentService.cpp").read_text(encoding="utf-8")
+        apply = src.split("bool FOGOwnedEquipmentService::Apply(", 1)[1]
+        apply = apply.split("bool FOGOwnedEquipmentService::ProjectCombatUnit(", 1)[0]
+        self.assertIn("Store.RollbackTransaction", apply)
+        self.assertLess(apply.index("Store.DeleteContainerContentsForItem("),
+                        apply.index("FOGInventoryEquipmentService(Store).EquipItem("))
+        self.db.execute("INSERT INTO entities(id,kind,created_world_tick) VALUES('bag','inventory_container',0)")
+        self.db.execute("INSERT INTO inventory_containers VALUES('bag','ruler','test:bag','{}')")
+        for amount in (2, 1):
+            self.db.execute("INSERT OR REPLACE INTO container_contents VALUES('bag','held',?)", (amount,))
+            self.assertEqual(self.bind("copy", "held"), 0)
+            self.assertEqual(self.db.execute("SELECT amount FROM container_contents").fetchone(), (amount,))
+        self.db.execute("SAVEPOINT confirmed")
+        self.db.execute("DELETE FROM container_contents WHERE item_entity_id='held'")
+        self.assertEqual(self.bind("retired", "held"), 0)
+        self.db.execute("ROLLBACK TO confirmed")
+        self.assertEqual(self.db.execute("SELECT amount FROM container_contents").fetchone(), (1,))
+        self.db.execute("DELETE FROM container_contents WHERE item_entity_id='held'")
+        self.assertEqual(self.bind("copy", "held"), 1)
+        self.db.execute("RELEASE confirmed")
+        self.assertEqual(self.db.execute("SELECT amount FROM container_contents").fetchall(), [])
+
     def test_exact_live_owner_and_unique_binding(self):
         self.assertEqual(self.bind("copy", "held"), 1)
         self.assertEqual(self.bind("copy", "held"), 1)

@@ -395,9 +395,11 @@ bool FOGOwnedEquipmentService::Apply(const FOGOwnedEquipmentPreview& Reviewed,
             { E = TEXT("Installed exact equipment rule no longer admits this item."); return false; }
             return true;
         };
-        if (!FOGInventoryEquipmentService(Store).EquipItem(Fresh.Target.ManifestationId,
-                Fresh.SlotId, Fresh.Item.ItemId, Strict, Error) ||
-            (Fresh.StorageContainerId.IsValid() && !Store.DeleteContainerContentsForItem(Fresh.Item.ItemId,Error)))
+        // Preview verified one exact unit in this owned compartment. Move it
+        // out before binding; a failed binding rolls this removal back too.
+        if ((Fresh.StorageContainerId.IsValid() && !Store.DeleteContainerContentsForItem(Fresh.Item.ItemId,Error)) ||
+            !FOGInventoryEquipmentService(Store).EquipItem(Fresh.Target.ManifestationId,
+                Fresh.SlotId, Fresh.Item.ItemId, Strict, Error))
             return Fail();
     }
     for (const auto& Item : PhysicalChanges)

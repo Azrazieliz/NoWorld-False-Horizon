@@ -2096,10 +2096,20 @@ bool FOGSQLiteWorldStore::RestoreFrom(const FString& AbsoluteBackupPath, FString
         return false;
     }
 
-    if (bTransactionActive)
+    if (bTransactionActive || !sqlite3_get_autocommit(Database))
     {
         OutError = TEXT("Cannot restore while a world-store transaction is active.");
         return false;
+    }
+
+    if (!OwnsOpenedWorldFile(OutError)) return false;
+    for (const TCHAR* Suffix : {TEXT(""), TEXT("-wal"), TEXT("-shm"), TEXT("-journal")})
+    {
+        if (FPaths::IsSamePath(AbsoluteBackupPath, DatabasePath + Suffix))
+        {
+            OutError = TEXT("Restore source overlaps the canonical World or a SQLite sidecar.");
+            return false;
+        }
     }
 
     sqlite3* BackupDatabase = nullptr;
@@ -2132,7 +2142,7 @@ bool FOGSQLiteWorldStore::RestoreFrom(const FString& AbsoluteBackupPath, FString
     const int32 FinishResult = sqlite3_backup_finish(Restore);
     sqlite3_close_v2(BackupDatabase);
 
-    if (!((StepResult == SQLITE_DONE || StepResult == SQLITE_OK) && FinishResult == SQLITE_OK))
+    if (StepResult != SQLITE_DONE || FinishResult != SQLITE_OK)
     {
         OutError = LastError(TEXT("Restore database"));
         return false;
