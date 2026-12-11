@@ -253,7 +253,7 @@ FString UOGEcologyHarvestComponent::ReadPrompt()
         FOGEcologySourceState State;
         bool bKnown = false;
         if (!Core || !State.Read(*Core->GetWorldStore(), Source, Error) ||
-            !State.IsKnownTo(*Core->GetWorldStore(), Owner, bKnown, Error)) return Prompt;
+            !State.IsKnownTo(*Core->GetWorldStore(), Owner, Core->GetCanonicalWorldTick(), bKnown, Error)) return Prompt;
         bSurvey = !bKnown;
     }
     Prompt = FString(bSurvey ? TEXT("Survey ") : TEXT("Harvest ")) + Definition->DisplayName.ToString();
@@ -291,7 +291,7 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
         auto& Store = *Core->GetWorldStore();
         FOGEcologySourceState State;
         bool bKnown = false;
-        if (!State.Read(Store, Source, Feedback) || !State.IsKnownTo(Store, Ruler, bKnown, Feedback)) return true;
+        if (!State.Read(Store, Source, Feedback) || !State.IsKnownTo(Store, Ruler, Core->GetCanonicalWorldTick(), bKnown, Feedback)) return true;
         if (!bKnown)
         {
             if (FOGEcologySourceState::Survey(Store, Source, *Location, Definition->DefinitionId,

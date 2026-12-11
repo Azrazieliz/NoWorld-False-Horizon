@@ -20,7 +20,7 @@ struct FOGEcologySourceState
     static FOGEntityId SourceId(const FString& OriginalId);
     bool Read(IOGWorldStore& Store, const FString& OriginalId, FString& Error);
     bool Write(IOGWorldStore& Store, bool bRemove, FString& Error);
-    bool IsKnownTo(IOGWorldStore& Store, const FOGEntityId& Ruler, bool& bKnown, FString& Error) const;
+    bool IsKnownTo(IOGWorldStore& Store, const FOGEntityId& Ruler, int64 AsOfWorldTick, bool& bKnown, FString& Error) const;
     static bool Survey(IOGWorldStore& Store, const FString& OriginalId, const FOGEntityId& Location,
         const FOGContentId& Rule, const FOGEntityId& Ruler, const FOGEntityId& Observer,
         int64 Tick, FString& Error);

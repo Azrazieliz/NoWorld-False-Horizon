@@ -1,4 +1,5 @@
 #include "World/OGOwnedEquipmentService.h"
+#include "Runtime/OGFoundationCharacterRuntime.h"
 #include "World/OGPhysicalItemStack.h"
 #include "Combat/OGCanonicalCombatOperations.h"
 #include "Combat/OGCombatActionJournal.h"
@@ -180,6 +181,37 @@ bool FOGOwnedEquipmentTransactionTest::RunTest(const FString&)
     TestEqual(TEXT("Replacement and unequip never delete or duplicate owned items"), Inventory.Items.Num(), 2);
     TestTrue(TEXT("Original item history is preserved"), Inventory.Items.ContainsByPredicate(
         [&](const auto& I) { return I.Item.ItemId == F.Item && I.Item.HistoryStateJson.Contains(TEXT("created")); }));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOwnedEquipmentDuplicateProjectionTest,
+    "OfflineGame.Inventory.LegacyDuplicateCannotProjectPhysicalEquipment",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FOGOwnedEquipmentDuplicateProjectionTest::RunTest(const FString&)
+{
+    FOwnedEquipmentFixture F;
+    if (!F.Open()) { AddError(F.Error); return false; }
+    FOGOwnedEquipmentService Service(F.Store);
+    FOGOwnedEquipmentPreview Review;
+    bool Already = false;
+    if (!F.Preview(F.Item, false, Review) ||
+        !Service.Apply(Review, F.Catalog, FOGEntityId::NewId(), 2, Already, F.Error))
+    { AddError(F.Error); return false; }
+    FOGFoundationCharacterContext Context;
+    Context.EntityId = F.Copy.ManifestationId; Context.OwnerEntityId = F.Ruler;
+    FOGFoundationCharacterRuntime Characters(F.Store);
+    FOGFoundationCharacterPhysicalProjection Body;
+    if (!TestTrue(TEXT("A single physical binding projects"), Characters.ProjectPhysicalState(Context, Body, F.Error))) return false;
+    const FString LegacyDuplicate = FString::Printf(
+        TEXT("INSERT INTO equipment_bindings(wearer_entity_id,slot_content_id,item_entity_id) VALUES('%s','test:legacy_slot','%s');"),
+        *F.Ruler.ToString(), *F.Item.ToString());
+    if (!F.Store.ExecuteSql(LegacyDuplicate, F.Error)) { AddError(F.Error); return false; }
+    TestFalse(TEXT("Another wearer's retained binding cannot grant this body the same physical item"),
+        Characters.ProjectPhysicalState(Context, Body, F.Error));
+    TestTrue(TEXT("Projection identifies duplicate physical custody"), F.Error.Contains(TEXT("multiple equipment bindings")));
+    TArray<FOGEquipmentBindingRecord> Historical;
+    TestTrue(TEXT("Legacy rows remain available for custody recovery"),
+        F.Store.ListEquipmentBindings(F.Ruler, Historical, F.Error) && Historical.Num() == 1);
     return true;
 }
 

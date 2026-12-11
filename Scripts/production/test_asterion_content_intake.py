@@ -71,6 +71,10 @@ class FakeLibrary:
         if method == "nativeQuery":
             rights = {"modes": ["local"] if self.flaw == "rights" else ["local", "export"], "originRevision": "r1"}
             consumption = [] if self.flaw != "unbound" else [{"namespace": "unknown", "revision": "r3", "retention": ["export"]}]
+            if self.flaw == "string-rights":
+                rights["modes"] = "export-forbidden"
+            if self.flaw == "string-retention":
+                consumption = [dict(pin,retention="export-forbidden")]
             metadata = ({"mime": "image/png", "size": len(self.raw),
                          "sha256": "0"*64 if self.flaw == "record-descriptor" else self.sha,
                          "filename": "native.png"} if q["id"] == "root:out" else {})
@@ -123,6 +127,14 @@ class IntakeTests(unittest.TestCase):
                     self.run_stage(flaw)
                 self.assertFalse(self.out.exists())
                 self.source.write_bytes(b"NONCANONICAL SOURCE")
+
+    def test_native_rights_must_be_explicit_token_lists(self):
+        for flaw in ("string-rights", "string-retention"):
+            with self.subTest(flaw=flaw):
+                output=self.root/flaw
+                with self.assertRaises(ValueError):
+                    stage(self.plan, FakeLibrary(flaw=flaw), {"fixture": "key"}, output)
+                self.assertFalse(output.exists())
 
     def test_retained_aliases_and_nested_outputs(self):
         receipt, library = self.run_stage("nested")

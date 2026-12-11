@@ -53,13 +53,13 @@ def run_tool(tool,args,log):
     r=subprocess.run([str(tool),*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')
     Path(log).write_text(r.stdout,encoding='utf-8');require(r.returncode==0,f'UnrealPak failed ({r.returncode}): {log}');return r.stdout
 
-def verify_pak(tool,pak,inv,out):
+def verify_pak(tool,pak,inv,out,input_receipt_sha256):
     require(pak.is_file() and pak.suffix.lower()=='.pak','standalone Pak required')
     require(not any(pak.with_suffix(e).exists() for e in ('.utoc','.ucas')),'IoStore companion rejected')
     pre=digest(pak); listed=parse_list(run_tool(tool,[str(pak),'-List'],out/'pak_list.log'))
     require(listed==sorted(inv),'actual Pak index differs from declared inventory')
     run_tool(tool,[str(pak),'-Test'],out/'pak_test.log');require(digest(pak)==pre,'Pak changed during verification')
-    report={'status':'UNREALPAK_LIST_AND_TEST_PASSED','sha256':pre,'files':inv,'runtime_verified':False}
+    report={'status':'UNREALPAK_LIST_AND_TEST_PASSED','sha256':pre,'files':inv,'cooked_input_receipt_sha256':input_receipt_sha256,'runtime_verified':False}
     (out/'pak_verification.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');return report
 
 def main():
@@ -73,7 +73,9 @@ def main():
             run_tool(tool,[str(pak),'-Create='+str(response),'-compress','-compressionformats=Zlib'],out/'pak_create.log')
             for item in source:
                 p=Path(args.cooked_content)/item['file'].removeprefix('/Game/');require(digest(p)==item['sha256'],'cooked input changed during packing')
-            result=verify_pak(tool,pak,inv,out);result['input_files']=source;(out/'cooked_input_receipt.json').write_text(json.dumps(source,indent=2)+'\n',encoding='utf-8')
+            receipt=out/'cooked_input_receipt.json'
+            receipt.write_text(json.dumps(source,indent=2)+'\n',encoding='utf-8')
+            result=verify_pak(tool,pak,inv,out,digest(receipt));result['input_files']=source
         print(json.dumps(result,indent=2));return 0
     except (OSError,ValueError,TypeError,KeyError) as e:print(json.dumps({'status':'REJECTED','error':str(e)}),file=sys.stderr);return 2
 if __name__=='__main__':raise SystemExit(main())

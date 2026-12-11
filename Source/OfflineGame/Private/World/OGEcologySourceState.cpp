@@ -93,7 +93,7 @@ bool FOGEcologySourceState::Write(IOGWorldStore& Store, bool bRemove, FString& E
     return Store.UpsertEntity(Id, RecordKind, CreatedAt, Json, Error);
 }
 
-bool FOGEcologySourceState::IsKnownTo(IOGWorldStore& Store, const FOGEntityId& Ruler, bool& bKnown, FString& Error) const
+bool FOGEcologySourceState::IsKnownTo(IOGWorldStore& Store, const FOGEntityId& Ruler, int64 AsOfWorldTick, bool& bKnown, FString& Error) const
 {
     bKnown = false;
     if (!Location.IsValid() || !HarvestRule.IsValid()) return true;
@@ -117,7 +117,7 @@ bool FOGEcologySourceState::IsKnownTo(IOGWorldStore& Store, const FOGEntityId& R
     FString WitnessedLocation, WitnessedRule;
     bKnown = bFound && Receipt.EventType == SurveyFact && Receipt.PrimaryEntity == Ruler &&
         Receipt.RelatedEntities.Contains(Id) && Receipt.RelatedEntities.Contains(Location) &&
-        Receipt.RelatedEntities.Contains(Fact.SourceEntityId) && Receipt.WorldTick >= 0 &&
+        Receipt.RelatedEntities.Contains(Fact.SourceEntityId) && Receipt.WorldTick >= 0 && Receipt.WorldTick <= AsOfWorldTick &&
         Receipt.WorldTick == Fact.UpdatedWorldTick &&
         (!Fact.bHasEvidenceWorldTick || Receipt.WorldTick == Fact.EvidenceWorldTick) &&
         Decode(Receipt.PayloadJson, ReceiptValue) &&
@@ -150,11 +150,20 @@ bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& Original
         return Rollback();
     }
     bool bKnown = false;
-    if (!Source.IsKnownTo(Store, Ruler, bKnown, Error)) return Rollback();
+    if (!Source.IsKnownTo(Store, Ruler, Tick, bKnown, Error)) return Rollback();
     if (bKnown)
     {
         if (!Store.CommitTransaction(Error)) return Rollback();
         return true;
+    }
+
+    FOGKnowledgeFactRecord Prior;
+    bool bHasPrior = false;
+    if (!Store.TryReadKnowledgeFact(Ruler, SurveyFact, Source.Id, bHasPrior, Prior, Error)) return Rollback();
+    if (bHasPrior && Prior.UpdatedWorldTick > Tick)
+    {
+        Error = TEXT("Survey cannot precede this observer's retained source history.");
+        return Rollback();
     }
 
     if (!Source.Payload)

@@ -153,6 +153,16 @@ class CharacterPackageTests(unittest.TestCase):
         with self.assertRaisesRegex(self.mod.ValidationError, "permit export"):
             self.validate()
 
+        resource["outputRights"]["modes"] = "export-forbidden"
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError, "permit export"):
+            self.validate()
+        resource["outputRights"]["modes"] = ["export"]
+        resource["consumption"] = [dict(pin,retention="export-forbidden")]
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError, "permit export"):
+            self.validate()
+
     def test_hashes_use_exact_bytes_and_detect_source_changes(self):
         (self.root / "cloth.fbx").write_bytes(b"modified")
         with self.assertRaisesRegex(self.mod.ValidationError, "SHA256"):

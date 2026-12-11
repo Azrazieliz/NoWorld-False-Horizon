@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 #include "sqlite/sqlite3.h"
 
@@ -1985,6 +1986,19 @@ bool FOGSQLiteWorldStore::ListProjectPhases(
             return false;
         }
 
+        // A stored fractional deadline must not become an earlier integral
+        // deadline when the strategic service settles this phase.
+        if (!OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 5, 0, 10000) ||
+            sqlite3_column_int64(Statement, 4) < sqlite3_column_int64(Statement, 3))
+        {
+            OutError = TEXT("Stored Project phase has noncanonical order, deadline or progress.");
+            sqlite3_finalize(Statement);
+            OutPhases.Reset();
+            return false;
+        }
         FOGProjectPhaseRecord Phase;
         Phase.ProjectId =
             ProjectId;

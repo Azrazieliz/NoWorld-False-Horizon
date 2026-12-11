@@ -228,24 +228,53 @@ USceneComponent* UOGWorldAbilityExecutionComponent::TracePart(const FOGWorldAbil
     }
     Error=TEXT("Authored physical trace sockets do not exist on the connected actual rig."); return nullptr;
 }
-bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedCombatAction& Request,bool FromAI,FString& Error)
+bool UOGWorldAbilityExecutionComponent::HasStartControl(const FOGEntityId& Source,bool FromAI) const
 {
-    Error.Reset(); if (!ResolveRuntime(Error)) return false;
-    const auto* Binding=GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
-    const auto* Battle=Core->GetOwnedLuminousTurnBattle();
-    const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Binding->GetBoundUnitId();});
-    if (!Unit || Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World || Request.SourceUnitId!=Unit->UnitEntityId)
-    { Error=TEXT("World command source differs from this actual connected actor."); return false; }
     const auto* Pawn=Cast<APawn>(GetOwner());
     const bool Human=Pawn && Cast<APlayerController>(Pawn->GetController());
-    const auto* Session=GetWorld()->GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>();
-    if ((!FromAI && (!Human || !Session || Core->GetOwnedBattleRulerId()!=Session->BoundRulerId ||
-        (Unit->UnitEntityId!=Session->SelectedManifestationId && Unit->UnitEntityId!=Session->BoundRulerId))) || (FromAI && Human))
+    auto* GI=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    const auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    return FromAI?!Human:(Human && Session && Core.IsValid() && Core->GetOwnedBattleRulerId()==Session->BoundRulerId &&
+        (Source==Session->SelectedManifestationId || Source==Session->BoundRulerId));
+}
+bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedCombatAction& Request,bool FromAI,FString& Error)
+{
+    Error.Reset();
+    if (bStartingNativeAction) { Error=TEXT("A native World start is already resolving."); return false; }
+    TGuardValue<bool> StartGuard(bStartingNativeAction,true);
+    if (!ResolveRuntime(Error)) return false;
+    const auto* Battle=Core->GetOwnedLuminousTurnBattle();
+    const auto OriginalBattle=Battle->GetState().BattleId;
+    const auto* OriginalBinding=GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
+    if (!OriginalBinding || !OriginalBinding->IsBoundTo(OriginalBattle,Request.SourceUnitId) ||
+        Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World || !HasStartControl(Request.SourceUnitId,FromAI))
+    { Error=TEXT("World command does not belong to this current connected actor."); return false; }
+    const auto* OriginalPawn=Cast<APawn>(GetOwner());
+    auto* Controller=OriginalPawn?OriginalPawn->GetController():nullptr;
+    const TWeakObjectPtr<AController> OriginalController(Controller);
+    const bool bHadController=Controller!=nullptr;
+    if (HasActiveCast() && Battle->GetUnitWorldCast(Request.SourceUnitId)!=ActiveCast)
+    {
+        // Old local cleanup may publish callbacks that replace the encounter.
+        EndLocalCast();
+        if (!ResolveRuntime(Error)) return false;
+        Battle=Core->GetOwnedLuminousTurnBattle();
+    }
+    const auto* Binding=GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
+    const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Request.SourceUnitId;});
+    if (Battle->GetState().BattleId!=OriginalBattle || !Unit || !Binding ||
+        !Binding->IsBoundTo(OriginalBattle,Request.SourceUnitId) ||
+        Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World)
+    { Error=TEXT("World command source differs from this actual connected actor."); return false; }
+    if (!HasStartControl(Unit->UnitEntityId,FromAI))
     { Error=TEXT("World command does not belong to this local player or canonical AI body."); return false; }
-    if (HasActiveCast() && Battle->GetUnitWorldCast(Unit->UnitEntityId)!=ActiveCast) EndLocalCast();
     const auto* Spec=Battle->FindWorldAbility(*Unit,Request.SkillId);
     if (!Spec) { Error=TEXT("This skill's original World staging is not installed."); return false; }
-    for (const auto& Step:Spec->Steps)
+    const auto FrozenSpec=*Spec;
+    const FName Semantic=Battle->ResolveNativeAbilityMotion(*Unit,Request.SkillId);
+    const auto Destination=Unit->SkillSet.IsUltimate(Request.SkillId)?EOGActionCancelDestination::Ultimate:EOGActionCancelDestination::Skill;
+    FOGTurnBattle Preview=*Battle;
+    for (const auto& Step:FrozenSpec.Steps)
     {
         if (Step.Delivery==EOGWorldAbilityDelivery::MeleeSweep)
         { FName Start,End; if (!TracePart(Step,Start,End,Error)) return false; }
@@ -260,43 +289,63 @@ bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedComba
             }
         }
     }
-    const FName Semantic=Battle->ResolveNativeAbilityMotion(*Unit,Request.SkillId);
     if (!Semantic.IsNone())
     {
         auto* Motion=WorldMotion(GetOwner());
         if (!Motion || !Motion->CanPlayAction(Semantic,TEXT("Combat"),false,1,NAME_None))
         { Error=TEXT("The original action motion is not connected to this actual rig."); return false; }
     }
-    const auto FrozenSpec=*Spec;
     auto Pending=Request; if (!Pending.ActionId.IsValid()) Pending.ActionId=FOGEntityId::NewId();
+    FPendingWorldStart Witness;
+    Witness.Action=&Pending; Witness.Specification=&FrozenSpec; Witness.Battle=OriginalBattle;
+    Witness.Controller=OriginalController; Witness.bHadController=bHadController; Witness.bFromAI=FromAI;
     // Validate the requested follow-up against a copy before ending the live action.
     // An unaffordable, cooling-down or invalid-target command must not cancel the current cast.
-    FOGTurnBattle Preview=*Battle;
     if (HasActiveCast() && !Preview.CancelWorldAbility(ActiveCast,Error)) return false;
     if (!Preview.CanBeginWorldAbility(Pending,Error)) return false;
     auto* Actions=GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>();
     if (Actions && Actions->HasActiveAction())
     {
-        const auto Destination=Unit->SkillSet.IsUltimate(Request.SkillId)?EOGActionCancelDestination::Ultimate:EOGActionCancelDestination::Skill;
         if (!Actions->CanCancelTo(Destination)) { Error=TEXT("Current action has no authored cancel window for this command."); return false; }
         Actions->EndAuthoredAction();
         if (HasActiveCast()) { Error=TEXT("The previous World cast could not be cancelled."); return false; }
     }
     else if (HasActiveCast())
     { Error=TEXT("Finish the active World action before starting another."); return false; }
-    Root=MoveTemp(Pending);
-    if (!Core->BeginOwnedWorldAbility(Root,Error)) return false;
-    FOGWorldAbilityCastView View;
-    if (!Core->GetOwnedLuminousTurnBattle()->ReadWorldCast(Root.ActionId,View)) return true;
-    ActiveCast=Root.ActionId; BattleId=Battle->GetState().BattleId; Specification=FrozenSpec; StartedAt=View.StartedAtMilliseconds;
-    Completed.Reset(); SpawnedProjectiles.Reset(); PreviousStarts.Reset(); PreviousEnds.Reset();
-    if (Actions) { auto State=Specification.TraversalAndCancel; State.ActionId=FName(*Root.SkillId.ToString()); Actions->BeginAuthoredAction(State); }
+    if (!Core.IsValid()) { Error=TEXT("World cast lost its canonical runtime."); return false; }
+    TGuardValue<const FPendingWorldStart*> PendingProof(PendingStart,&Witness);
+    if (!Core->BeginOwnedWorldAbility(*this,Pending,Error)) return false;
+    // The committed event may synchronously release or replace the encounter.
+    const auto* AcceptedBattle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!AcceptedBattle || AcceptedBattle->GetState().BattleId!=Witness.Battle ||
+        !GetOwner() || UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+            GetWorld(),Witness.Battle,Pending.SourceUnitId)!=GetOwner() ||
+        !AcceptedBattle->ReadWorldCastRecovery(Pending.ActionId,Root,Specification,Completed,StartedAt))
+        return true;
+    ActiveCast=Pending.ActionId; BattleId=Witness.Battle;
+    SpawnedProjectiles.Reset(); PreviousStarts.Reset(); PreviousEnds.Reset();
+    if (auto* CurrentActions=GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>())
+    { auto State=Specification.TraversalAndCancel; State.ActionId=FName(*Root.SkillId.ToString()); CurrentActions->BeginAuthoredAction(State); }
     if (!TrackAcceptedMotion(Error))
     {
         // Already committed: cancel through canonical authority, never refund or apply packets locally.
         Status=Error; CancelActiveCast(); return true;
     }
     return true;
+}
+bool UOGWorldAbilityExecutionComponent::OwnsPendingStart(const FOGTurnBattle& Battle,
+    const FOGResolvedCombatAction& Action) const
+{
+    if (!bStartingNativeAction || !PendingStart || PendingStart->Action!=&Action ||
+        PendingStart->Battle!=Battle.GetState().BattleId || !PendingStart->Specification ||
+        !HasStartControl(Action.SourceUnitId,PendingStart->bFromAI)) return false;
+    const auto* Pawn=Cast<APawn>(GetOwner());
+    const auto* Controller=Pawn?Pawn->GetController():nullptr;
+    if ((PendingStart->bHadController && !PendingStart->Controller.IsValid()) ||
+        Controller!=PendingStart->Controller.Get()) return false;
+    const auto* Unit=Battle.GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Action.SourceUnitId;});
+    const auto* Spec=Unit?Battle.FindWorldAbility(*Unit,Action.SkillId):nullptr;
+    return Spec && FOGWorldAbilitySpecification::StaticStruct()->CompareScriptStruct(Spec,PendingStart->Specification,0);
 }
 bool UOGWorldAbilityExecutionComponent::OwnsAcceptedImpact(const FOGEntityId& Battle,
     const FOGResolvedCombatAction& Accepted,int32 Step) const

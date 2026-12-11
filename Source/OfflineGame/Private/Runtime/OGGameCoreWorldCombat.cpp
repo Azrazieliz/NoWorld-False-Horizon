@@ -87,14 +87,19 @@ bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode(EOGCombatExecutionMode Mo
         [Mode](FOGTurnBattle& Candidate,FString& E){return Candidate.SetExecutionMode(Mode,E);},Error)) return false;
     LastWorldCombatSeconds=-1; WorldCombatFractionalMilliseconds=0; return true;
 }
-bool UOGGameCoreSubsystem::BeginOwnedWorldAbility(const FOGResolvedCombatAction& Root,FString& Error)
+bool UOGGameCoreSubsystem::BeginOwnedWorldAbility(const UOGWorldAbilityExecutionComponent& Runner,
+    const FOGResolvedCombatAction& Root,FString& Error)
 {
     if (bNativeRecoveryAwaitingWorld) { Error=TEXT("Recovered World encounter is reconnecting its native bodies."); return false; }
     Error.Reset(); if (!AdvanceOwnedWorldCombatTime(Error)) return false;
     if (!IsInGameThread() || bSubmittingNativeAction || !bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle ||
-        !Root.ActionId.IsValid() || CommittedNativeActionIds.Contains(Root.ActionId) ||
-        !UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),OwnedLuminousTurnBattle->GetState().BattleId,Root.SourceUnitId))
+        !Root.ActionId.IsValid() || CommittedNativeActionIds.Contains(Root.ActionId))
     { Error=TEXT("World cast requires a fresh request and its actual bound native actor."); return false; }
+    const auto* SourceBody=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),
+        OwnedLuminousTurnBattle->GetState().BattleId,Root.SourceUnitId);
+    if (!SourceBody || SourceBody!=Runner.GetOwner() || Runner.GetWorld()!=GetWorld() ||
+        !Runner.OwnsPendingStart(*OwnedLuminousTurnBattle,Root))
+    { Error=TEXT("World cast lost its exact source, controller or admitted staging before acceptance."); return false; }
     TGuardValue<bool> Guard(bSubmittingNativeAction,true);
     // Keep immutable request context available before source-motion callbacks are published.
     NativeWorldCastRequests.Add(Root.ActionId,Root);

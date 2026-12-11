@@ -2,6 +2,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Events/OGWorldEvent.h"
+#include "Math/OGCheckedTimeProjection.h"
 #include "Misc/LexFromString.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Serialization/JsonReader.h"
@@ -13,6 +14,22 @@
 
 namespace
 {
+bool ProjectProgressAt(int64 Start, int64 Due, int64 Tick, int32& OutProgressBps, FString& Error)
+{
+    // Match floor(elapsed / duration * 10000), without rounding a tick
+    // before an exact milestone up to the milestone itself.
+    std::uint64_t ExactBps = 0;
+    if (Start < 0 || Tick < Start || Tick >= Due ||
+        !OGCheckedTimeProjection::TryMulDiv(static_cast<std::uint64_t>(Tick - Start),
+            10000, static_cast<std::uint64_t>(Due - Start), ExactBps))
+    {
+        Error = TEXT("Cannot project exact progress for this saved Project interval.");
+        return false;
+    }
+    OutProgressBps = static_cast<int32>(ExactBps);
+    return true;
+}
+
 bool ControlsEcologyLocation(IOGWorldStore& Store, const FOGEntityId& Ruler,
     const FOGEntityId& Location, int64 Tick, bool& bControlled, FString& Error)
 {
@@ -27,7 +44,7 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
     const auto& Restoration = Plan.EcologyRestoration;
     bool bKnown = false;
     if (!Destination.Read(Store, Restoration.DestinationSourceId, Error) ||
-        !Destination.IsKnownTo(Store, Project.OwnerEntityId, bKnown, Error)) return false;
+        !Destination.IsKnownTo(Store, Project.OwnerEntityId, Phase.ResolveWorldTick, bKnown, Error)) return false;
     if (!bKnown || Destination.Location != Project.LocationId)
     {
         Unmet = TEXT("The Project needs its exact surveyed source at this location.");
@@ -73,7 +90,7 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
         return true;
     }
     if (!Donor.Read(Store, Restoration.DonorSourceId, Error) ||
-        !Donor.IsKnownTo(Store, Project.OwnerEntityId, bKnown, Error)) return false;
+        !Donor.IsKnownTo(Store, Project.OwnerEntityId, Phase.ResolveWorldTick, bKnown, Error)) return false;
     if (!bKnown || Donor.bRemoved || Donor.HarvestRule != Destination.HarvestRule || Donor.Id == Destination.Id ||
         Rule->SurveySites.FindRef(Restoration.DonorSourceId) != Donor.Location)
     {
@@ -592,9 +609,8 @@ bool FOGProjectService::RefreshProject(
                 Project.ProgressBps = 0;
             else
             {
-                const double Elapsed = static_cast<double>(CurrentWorldTick - Project.StartWorldTick);
-                const double Duration = static_cast<double>(Project.ResolveWorldTick - Project.StartWorldTick);
-                Project.ProgressBps = FMath::Clamp(FMath::FloorToInt(Elapsed / Duration * 10000.0), 0, 10000);
+                if (!ProjectProgressAt(Project.StartWorldTick, Project.ResolveWorldTick, CurrentWorldTick,
+                        Project.ProgressBps, OutError)) return Rollback();
             }
         }
         if ((Project.Status != PreviousStatus || Project.ProgressBps != PreviousProgress) &&
@@ -938,9 +954,8 @@ bool FOGProjectService::RefreshProjectPhases(
             }
             else
             {
-                const double Elapsed = static_cast<double>(CurrentWorldTick - Phase.StartWorldTick);
-                const double Duration = static_cast<double>(Phase.ResolveWorldTick - Phase.StartWorldTick);
-                Phase.ProgressBps = FMath::Clamp(FMath::FloorToInt(Elapsed / Duration * 10000.0), 0, 10000);
+                if (!ProjectProgressAt(Phase.StartWorldTick, Phase.ResolveWorldTick, CurrentWorldTick,
+                        Phase.ProgressBps, OutError)) return Rollback();
                 Phase.Status = TEXT("active");
             }
             if ((Phase.Status != Before || Phase.ProgressBps != BeforeProgress) &&

@@ -141,6 +141,15 @@ bool FOGFoundationCharacterRuntime::ProjectPhysicalState(const FOGFoundationChar
             PhysicalItems.Contains(Binding.ItemId))
         { Error=TEXT("Canonical equipment has an inconsistent physical binding."); return false; }
         PhysicalItems.Add(Binding.ItemId);
+        // A historical duplicate on another wearer is not visible in the
+        // per-body list. Require a unique reverse claim before providing any
+        // constitution, animation, equipment or gameplay contribution.
+        FOGEquipmentBindingRecord ExactBinding;
+        if (!Store.TryReadEquipmentBindingByItem(Binding.ItemId, Found, ExactBinding, Error))
+            return false;
+        if (!Found || ExactBinding.WearerEntityId != Binding.WearerEntityId ||
+            ExactBinding.SlotId != Binding.SlotId || ExactBinding.StateJson != Binding.StateJson)
+        { Error=TEXT("Canonical equipment has no single matching physical claim."); return false; }
         FOGFoundationEquippedItemProjection Item;
         Item.Binding = Binding;
         if (!Store.TryReadItemInstance(Binding.ItemId, Found, Item.Item, Error)) return false;

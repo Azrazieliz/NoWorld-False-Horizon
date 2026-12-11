@@ -20,6 +20,13 @@ def registry_logical_path(relative):
     return '/Game/' + relative
 
 
+def validate_pak_input_binding(report, receipt_sha256):
+    """The verifier and the sealed plan must name the same exact input ledger."""
+    require(isinstance(receipt_sha256, str) and _SHA256.fullmatch(receipt_sha256)
+            and report.get('cooked_input_receipt_sha256') == receipt_sha256,
+            'Pak verification report does not bind the exact cooked input receipt')
+
+
 def validate_registry_binding(manifest, inventory, base_sha256, registry_sha256,
                               registry_size, cooked_inputs):
     """Validate the exact evidence joining a registry to a Pak input and base.
@@ -47,6 +54,10 @@ def validate_registry_binding(manifest, inventory, base_sha256, registry_sha256,
     names = [item.get('file') for item in cooked_inputs]
     require(all(isinstance(name, str) for name in names) and len(names) == len(set(names))
             and set(names) == set(inventory), 'cooked input receipt does not cover the exact inventory')
+    for item in cooked_inputs:
+        require(isinstance(item.get('sha256'),str) and _SHA256.fullmatch(item['sha256'])
+                and type(item.get('size')) is int and item['size']>0,
+                'invalid cooked input byte evidence')
     match = next(item for item in cooked_inputs if item['file'] == logical)
     require(match.get('sha256') == registry_sha256 and type(match.get('size')) is int
             and match['size'] == registry_size, 'cooked registry differs from Pak input receipt')

@@ -52,8 +52,12 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
     TestTrue(TEXT("Survey retains exact rule and location"),State.Location==Location && State.HarvestRule==Rule);
     TestTrue(TEXT("New source has independent record kind"),State.RecordKind==TEXT("noworld_ecology_source_v1"));
     bool Known=false;
-    TestTrue(TEXT("Owner knows surveyed source"),State.IsKnownTo(Store,Ruler,Known,Error) && Known);
-    TestTrue(TEXT("Uninvolved Ruler does not inherit knowledge"),State.IsKnownTo(Store,Other,Known,Error) && !Known);
+    TestTrue(TEXT("Future survey cannot qualify at an earlier world moment"),
+        State.IsKnownTo(Store,Ruler,0,Known,Error) && !Known);
+    TestFalse(TEXT("Earlier survey cannot replace retained later witness"),
+        FOGEcologySourceState::Survey(Store,Source,Location,Rule,Ruler,Ruler,0,Error));
+    TestTrue(TEXT("Owner knows surveyed source"),State.IsKnownTo(Store,Ruler,1,Known,Error) && Known);
+    TestTrue(TEXT("Uninvolved Ruler does not inherit knowledge"),State.IsKnownTo(Store,Other,1,Known,Error) && !Known);
     bool HasSurvey = false;
     FOGKnowledgeFactRecord Survey;
     if (!TestTrue(TEXT("Read canonical survey fact"), Store.TryReadKnowledgeFact(
@@ -61,7 +65,7 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
     auto FalseSurvey = Survey;
     FalseSurvey.SourceEventId = FOGEntityId::NewId();
     TestTrue(TEXT("A nonexistent receipt cannot authorize a source"),
-        Store.UpsertKnowledgeFact(FalseSurvey, Error) && State.IsKnownTo(Store, Ruler, Known, Error) && !Known);
+        Store.UpsertKnowledgeFact(FalseSurvey, Error) && State.IsKnownTo(Store, Ruler, 1, Known, Error) && !Known);
 
     FOGWorldEvent WrongReceipt;
     WrongReceipt.EventId = FOGEntityId::NewId();
@@ -73,14 +77,14 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
     FalseSurvey.SourceEventId = WrongReceipt.EventId;
     TestTrue(TEXT("A different canonical event cannot authorize a survey"),
         Store.AppendWorldEvent(WrongReceipt, Error) && Store.UpsertKnowledgeFact(FalseSurvey, Error) &&
-        State.IsKnownTo(Store, Ruler, Known, Error) && !Known);
+        State.IsKnownTo(Store, Ruler, 1, Known, Error) && !Known);
 
     FalseSurvey = Survey;
     ++FalseSurvey.EvidenceWorldTick;
     TestTrue(TEXT("Even matching receipt identity needs matching evidence chronology"),
-        Store.UpsertKnowledgeFact(FalseSurvey, Error) && State.IsKnownTo(Store, Ruler, Known, Error) && !Known);
+        Store.UpsertKnowledgeFact(FalseSurvey, Error) && State.IsKnownTo(Store, Ruler, 1, Known, Error) && !Known);
     TestTrue(TEXT("Restoring exact witnessed survey brings authorization back"),
-        Store.UpsertKnowledgeFact(Survey, Error) && State.IsKnownTo(Store, Ruler, Known, Error) && Known);
+        Store.UpsertKnowledgeFact(Survey, Error) && State.IsKnownTo(Store, Ruler, 1, Known, Error) && Known);
 
     TestFalse(TEXT("Cannot deplete outside a transaction"),State.Write(Store,true,Error));
     if (!TestTrue(TEXT("Begin depletion"),Store.BeginTransaction(Error))) return false;

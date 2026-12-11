@@ -6,6 +6,8 @@
 #include "OGWorldAbilityExecutionComponent.generated.h"
 
 class UOGGameCoreSubsystem;
+class AController;
+class FOGTurnBattle;
 class UOGCanonicalCombatActorBindingComponent;
 class UOGWorldAbilityExecutionComponent;
 class USphereComponent;
@@ -136,6 +138,19 @@ private:
     TArray<FAcceptedNativePart> SourceParts;
     friend struct FOGNativeCombatExecutionTestAccess;
     friend class UOGGameCoreSubsystem;
+    struct FPendingWorldStart
+    {
+        const FOGResolvedCombatAction* Action=nullptr;
+        const FOGWorldAbilitySpecification* Specification=nullptr;
+        FOGEntityId Battle;
+        TWeakObjectPtr<AController> Controller;
+        bool bHadController=false;
+        bool bFromAI=false;
+    };
+    const FPendingWorldStart* PendingStart=nullptr;
+    bool bStartingNativeAction=false;
+    bool HasStartControl(const FOGEntityId& Source,bool FromAI) const;
+    bool OwnsPendingStart(const FOGTurnBattle& Battle,const FOGResolvedCombatAction& Action) const;
     bool OwnsAcceptedImpact(const FOGEntityId& Battle,const FOGResolvedCombatAction& Accepted,int32 Step) const;
     bool IsAcceptedBodyCurrent() const;
     bool TrackAcceptedMotion(FString& Error);

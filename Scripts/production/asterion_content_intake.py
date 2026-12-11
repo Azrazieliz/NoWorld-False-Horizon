@@ -22,6 +22,10 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def permits_export(tokens):
+    return isinstance(tokens,list) and all(isinstance(item,str) for item in tokens) and "export" in tokens
+
+
 def digest(path):
     h = hashlib.sha256()
     with Path(path).open("rb") as stream:
@@ -169,12 +173,12 @@ def stage(plan, library, trust, output, *, chunk_bytes=65536, runtime_identity=N
                         ("type" not in handle or value["type"] == handle["type"]), "Retained object identity changed")
                 payload = value["payload"]
                 rights = payload.get("outputRights", {})
-                require("export" in rights.get("modes", []) and rights.get("originRevision") == handle["revision"],
+                require(permits_export(rights.get("modes")) and rights.get("originRevision") == handle["revision"],
                         "Native semantic record has no export right")
                 consumption = payload.get("consumption")
                 require(isinstance(consumption, list), "Missing observed native dependency lineage")
                 for consumed in consumption:
-                    require(key(consumed) in selected and "export" in consumed.get("retention", []),
+                    require(key(consumed) in selected and permits_export(consumed.get("retention")),
                             "Consumed dependency is unpinned or denies export")
                 seen[identity] = value
                 records.append({"namespace": scope["namespace"], "revision": scope["revision"], "record": value})

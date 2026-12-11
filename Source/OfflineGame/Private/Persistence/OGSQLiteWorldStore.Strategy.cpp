@@ -1085,35 +1085,35 @@ bool FOGSQLiteWorldStore::UpsertArmy(
         Commanders.Add(Commander);
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    // Army entity, strength/location and ordered commanders are one write.
+    // The local savepoint shields other canonical settlement work on failure.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail =
-        [this, bOwnTransaction, &OutError](
-            const FString& Error)
-        {
-            OutError = Error;
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
-            return false;
-        };
+    auto Fail = [this, &OutError](const FString& Error)
+    {
+        OutError = Error;
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        return false;
+    };
 
-    FString EntityError;
+    FString EntityError, ExistingState;
+    bool bExisting = false;
+    FName ExistingKind;
+    int64 ExistingRevision = 0;
+    if (!TryReadEntity(Army.ArmyId, bExisting, ExistingKind, ExistingState, ExistingRevision, EntityError))
+        return Fail(EntityError);
+    if (bExisting && ExistingKind != TEXT("army"))
+        return Fail(TEXT("An Army cannot replace an unrelated canonical entity."));
     if (!UpsertEntity(
             Army.ArmyId,
             TEXT("army"),
             CreatedWorldTick,
-            TEXT("{}"),
+            bExisting ? ExistingState : TEXT("{}"),
             EntityError))
     {
         return Fail(EntityError);
@@ -1280,14 +1280,8 @@ bool FOGSQLiteWorldStore::UpsertArmy(
         }
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
-    {
-        FString RollbackError;
-        RollbackTransaction(
-            RollbackError);
-        return false;
-    }
+    if (!CommitTransaction(OutError))
+        return Fail(FString(OutError));
 
     return true;
 }

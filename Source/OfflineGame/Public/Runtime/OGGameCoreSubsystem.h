@@ -199,7 +199,6 @@ public:
         FOGIdentityExclusivityContext IdentityContext,FString& Error,FName RecoveryProvider=NAME_None);
     bool SetOwnedCombatExecutionMode(EOGCombatExecutionMode Mode,FString& Error);
     bool CanSetOwnedCombatExecutionMode(EOGCombatExecutionMode Mode,FString& Error) const;
-    bool BeginOwnedWorldAbility(const FOGResolvedCombatAction& Root,FString& Error);
     bool CancelOwnedWorldAbility(const FOGEntityId& CastId,FString& Error);
     bool AdvanceOwnedWorldCombatTime(FString& Error);
     const FOGNativeBattleOutcome& GetLastNativeBattleOutcome() const { return LastNativeBattleOutcome; }
@@ -272,6 +271,8 @@ public:
 
 private:
     friend class UOGWorldAbilityExecutionComponent;
+    bool BeginOwnedWorldAbility(const UOGWorldAbilityExecutionComponent& Runner,
+        const FOGResolvedCombatAction& Root,FString& Error);
     bool ApplyOwnedWorldAbilityStep(const UOGWorldAbilityExecutionComponent& Runner,const FOGEntityId& CastId,
         int32 Step,const TArray<FOGWorldPhysicalContact>& Contacts,FString& Error);
     friend class UOGTurnContactActionComponent;

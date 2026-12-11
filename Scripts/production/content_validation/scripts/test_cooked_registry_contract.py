@@ -58,6 +58,18 @@ class RegistryBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exact inventory'):
             self.check()
 
+    def test_exact_input_receipt_is_bound_to_actual_pak_report(self):
+        from cooked_registry_contract import validate_pak_input_binding
+        receipt_sha='e'*64
+        report={'cooked_input_receipt_sha256':receipt_sha}
+        validate_pak_input_binding(report,receipt_sha)
+        with self.assertRaisesRegex(ValueError,'Pak verification'):
+            validate_pak_input_binding(report,'f'*64)
+
+    def test_non_registry_input_still_needs_exact_positive_bytes_evidence(self):
+        self.receipt[0]['sha256']='unmeasured'
+        with self.assertRaisesRegex(ValueError,'cooked input byte evidence'):
+            self.check()
     def test_input_receipt_binds_registry_bytes(self):
         self.receipt[-1]['sha256'] = 'e' * 64
         with self.assertRaisesRegex(ValueError, 'differs from Pak input'):

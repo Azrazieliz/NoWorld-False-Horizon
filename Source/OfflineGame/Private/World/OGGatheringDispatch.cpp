@@ -154,7 +154,7 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     if (!HasHoldingAccess(Store, Order.OwnerEntityId, Plan.Territory, Plan.Origin, Tick, bAccess, Error) ||
         !IsActiveOwned(Store, Order.OwnerEntityId, Participant, bOwned, Error) ||
         !Source.Read(Store, Plan.Ecology.OriginalId, Error) ||
-        !Source.IsKnownTo(Store, Order.OwnerEntityId, bKnown, Error))
+        !Source.IsKnownTo(Store, Order.OwnerEntityId, Order.ResolveWorldTick, bKnown, Error))
         return false;
 
     const auto* Rule = FindEcologyRule(Plan.Ecology.HarvestRule);
@@ -336,7 +336,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
         FOGEcologySourceState Source;
         bool bKnown = false;
         if (!Source.Read(Store, Definition.EcologySourceId, Error) ||
-            !Source.IsKnownTo(Store, Ruler, bKnown, Error)) return false;
+            !Source.IsKnownTo(Store, Ruler, Tick, bKnown, Error)) return false;
         Out.bVisible = bKnown && Source.Location == Definition.LocationId;
         if (!Out.bVisible) return true;
         EcologyRule = FindEcologyRule(Source.HarvestRule);

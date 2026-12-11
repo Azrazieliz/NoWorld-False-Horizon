@@ -174,6 +174,10 @@ def _sha256(path):
     return digest.hexdigest()
 
 
+def _permits_export(tokens):
+    return isinstance(tokens,list) and all(isinstance(item,str) for item in tokens) and "export" in tokens
+
+
 def _validate_asterion_export(binding, provenance, source, verified):
     """Check direct byte lineage, not trust or independent semantic acceptance.
 
@@ -247,11 +251,11 @@ def _validate_asterion_export(binding, provenance, source, verified):
                  all(field in artifact and field in payload and artifact[field] == payload[field]
                      for field in ("mime", "size", "sha256", "filename")),
                  "Asterion semantic resource descriptor differs from the direct export")
-        _require("export" in payload["outputRights"]["modes"] and
+        _require(_permits_export(payload["outputRights"]["modes"]) and
                  payload["outputRights"]["originRevision"] == wanted[1], "Asterion record does not permit export")
         _require(isinstance(payload["consumption"], list), "Missing native consumption lineage")
         for consumed in payload["consumption"]:
-            _require((consumed["namespace"], consumed["revision"]) in pins and "export" in consumed["retention"],
+            _require((consumed["namespace"], consumed["revision"]) in pins and _permits_export(consumed["retention"]),
                      "Asterion source lineage is unpinned or does not permit export")
     except (OSError, UnicodeError, KeyError, TypeError, AttributeError, ValueError) as exc:
         raise ValidationError("Invalid Asterion direct export evidence: " + str(exc)) from exc

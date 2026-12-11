@@ -148,7 +148,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     const auto Location=Rule.SurveySites.FindRef(Source);
     bool LocationFound=false,Known=false; FOGLocationRecord Place;
     if (!Store.TryReadLocation(Location,LocationFound,Place,Error) ||
-        !State.IsKnownTo(Store,Ruler,Known,Error) || !IsOwnedActive(Store,Ruler,Unit,Error)) return Rollback();
+        !State.IsKnownTo(Store,Ruler,Tick,Known,Error) || !IsOwnedActive(Store,Ruler,Unit,Error)) return Rollback();
     if (!LocationFound || !Known || State.bRemoved || State.Location!=Location || State.HarvestRule!=Rule.DefinitionId)
     { Error=TEXT("The surveyed source is depleted or its exact binding changed."); return Rollback(); }
     FString Unmet;

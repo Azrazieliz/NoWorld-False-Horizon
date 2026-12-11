@@ -7,7 +7,7 @@ import re
 import sys
 import uuid
 from pathlib import Path, PurePosixPath
-from cooked_registry_contract import REGISTRY_SUFFIX, registry_logical_path, validate_registry_binding
+from cooked_registry_contract import REGISTRY_SUFFIX, registry_logical_path, validate_registry_binding,validate_pak_input_binding
 
 PIN = '7cccfc9104758ff912743d5ec568b2a387abea3a'
 PREFIX = '/Game/NoWorld/Packages/'
@@ -278,6 +278,7 @@ def validate_plan(path, mode='fixture'):
             require(registry_file.name.endswith(REGISTRY_SUFFIX),'expected cooked registry evidence file')
             input_receipt=safe_file(root,p['cooked_input_receipt'])
             require(sha(p.get('cooked_input_receipt_sha256')) and digest(input_receipt)==p['cooked_input_receipt_sha256'],'cooked input receipt digest mismatch')
+            validate_pak_input_binding(report,p['cooked_input_receipt_sha256'])
             validate_registry_binding(native,file_list,release['release_registry_sha256'],
                                       digest(registry_file),registry_file.stat().st_size,read_json(input_receipt))
         else: require(p.get('fixture') is True,'fixture mode cannot validate a real package as fixture')
