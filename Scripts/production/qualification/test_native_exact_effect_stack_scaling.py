@@ -14,7 +14,7 @@ class ExactEffectStackScaling(unittest.TestCase):
         self.assertIn("!Scale.EffectStackTypeId.IsValid()", definition)
         self.assertIn("SourceStackEffects:TargetStackEffects", definition)
         execution = read("Combat/OGTurnBattleNativeAbilities.cpp")
-        self.assertIn("Term.Stat==EOGNativeScaleStat::SourceExactEffectStacks?Source:*Target", execution)
+        self.assertIn("Term.Stat==EOGNativeScaleStat::SourceExactEffectStacks?Source:&Target", execution)
         self.assertIn("I.EffectId==Term.EffectStackTypeId", execution)
         self.assertIn("Count+=I.Stacks", execution)
         self.assertIn("Stat=FOGLargeNumber::FromInt64(Count)", execution)

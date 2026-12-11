@@ -1,7 +1,9 @@
 #include "Combat/OGRulerTurnCommand.h"
 
 #include "Combat/OGTurnBattle.h"
+#include "Effects/OGNativeCombatEffect.h"
 #include "Math/OGCheckedCombatClock.h"
+#include "Math/OGCombatRateArithmetic.h"
 #include "Dom/JsonObject.h"
 #include "Persistence/OGWorldStore.h"
 #include "Random/OGDeterministicRng.h"
@@ -55,7 +57,9 @@ bool UOGRulerTurnCommand::ValidateDefinition_Implementation(FString& Error) cons
                     Packet.Scaling.ContainsByPredicate([](const auto& Scale)
                     {
                         return Scale.Stat!=EOGNativeScaleStat::Attack && Scale.Stat!=EOGNativeScaleStat::Defense &&
-                               Scale.Stat!=EOGNativeScaleStat::MaxHp;
+                               Scale.Stat!=EOGNativeScaleStat::MaxHp && Scale.Stat!=EOGNativeScaleStat::TargetAttack &&
+                               Scale.Stat!=EOGNativeScaleStat::TargetDefense && Scale.Stat!=EOGNativeScaleStat::TargetMissingNominalHp &&
+                               Scale.Stat!=EOGNativeScaleStat::TargetExactEffectStacks;
                     });
             }))
             break;
@@ -74,6 +78,36 @@ bool UOGRulerTurnCommand::ValidateDefinition_Implementation(FString& Error) cons
     {
         Error = TEXT("The command's effect must match its exact targets and magnitude.");
         return false;
+    }
+    return true;
+}
+
+void UOGRulerTurnCommand::CollectRecipientStackEffects(TArray<FOGDefinitionReference>& Out) const
+{
+    for (const auto& Packet:DamagePackets) for (const auto& Scale:Packet.Scaling)
+        if (Scale.Stat==EOGNativeScaleStat::TargetExactEffectStacks &&
+            !Out.ContainsByPredicate([&](const auto& Ref){return Ref.System==TEXT("effect") && Ref.Id==Scale.EffectStackTypeId;}))
+        {
+            FOGDefinitionReference Ref; Ref.System=TEXT("effect"); Ref.Id=Scale.EffectStackTypeId;
+            Out.Add(Ref);
+        }
+}
+
+void UOGRulerTurnCommand::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
+{
+    Super::CollectRequiredDefinitions(Out);
+    CollectRecipientStackEffects(Out);
+}
+
+bool UOGRulerTurnCommand::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
+{
+    TArray<FOGDefinitionReference> Effects;
+    CollectRecipientStackEffects(Effects);
+    for (const auto& Ref:Effects)
+    {
+        const auto* Effect=Cast<UOGNativeCombatEffect>(Resolve(Ref.System,Ref.Id));
+        if (!Effect || !Effect->ValidateDefinition(Error))
+        { if (Error.IsEmpty()) Error=TEXT("Ruler Command requires an installed exact recipient effect."); return false; }
     }
     return true;
 }
@@ -236,29 +270,23 @@ bool FOGTurnBattle::ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition,
     }
     FOGDeterministicRng Rng(Seed);
     const auto& Attacker = PowerSource.Stats;
-    const auto Stat = [&](EOGNativeScaleStat Type)
-    {
-        if (Type == EOGNativeScaleStat::Defense) return Attacker.Defense;
-        if (Type == EOGNativeScaleStat::MaxHp) return Attacker.MaxHp;
-        return Attacker.Attack;
-    };
     for (const auto& Packet : Definition.DamagePackets)
     {
-        FOGLargeNumber Amount = Packet.FlatAmount;
-        for (const auto& Scale : Packet.Scaling)
-            Amount = FOGLargeNumber::Add(Amount, FOGLargeNumber::ScaleByBasisPoints(Stat(Scale.Stat), Scale.MultiplierBps));
         const auto Reference = Packet.ResolveDefenseReference(Attacker);
-        if (Amount.GetSign() < 0 || (Packet.DamageType == EOGBaseDamageType::Physical && Reference.GetSign() <= 0))
+        if (Packet.DamageType == EOGBaseDamageType::Physical && Reference.GetSign() <= 0)
         {
             Error = TEXT("The Ruler's resolved power does not satisfy this damage packet.");
             return false;
         }
-
         for (int32 Repeat = 0; Repeat < Packet.Repeats; ++Repeat)
         for (const auto& Id : Targets)
         {
             const auto* Target = FindUnit(Id);
             if (!Target || !Target->IsLivingFieldTarget()) continue;
+            FNativeWideRates DefenderRates;
+            FOGCombatStats Defender;
+            FOGLargeNumber Amount;
+            if (!ResolveNativePacketMagnitude(Packet,Attacker,nullptr,*Target,Defender,DefenderRates,Amount,Error)) return false;
             FOGDamageRequest Request;
             Request.BaseDamage = Amount;
             Request.DamageType = Packet.DamageType;
@@ -270,7 +298,9 @@ bool FOGTurnBattle::ApplyRulerFieldAttack(const UOGRulerTurnCommand& Definition,
             if (Packet.RankDamageBypassSourceReference.IsEmpty() &&
                 !FOGCombatRankHooks::ResolveChannelMultiplier(PowerSource, *Target, OGRankSuppressionChannels::Damage(),
                 RankSuppressionResolver, Request.RankSuppressionMultiplierBps, Error)) return false;
-            const auto Hit = FOGCombatMath::ResolveDamage(Request, Attacker, GetNativeEffectiveStats(Id), Rng);
+            OGCombatRateArithmetic::FBonuses WideBonuses;
+            WideBonuses.DamageTakenProjectionDeltaBps=DefenderRates.DamageTaken-Defender.DamageTakenMultiplierBps;
+            const auto Hit = FOGCombatMath::ResolveDamage(Request, Attacker, Defender, Rng, WideBonuses);
             if (!Hit.TotalDamage.IsZero() && !ApplyDamageMutating(PowerSource.UnitEntityId, Id, Hit.TotalDamage,
                 Definition.DefinitionId, Error)) return false;
         }

@@ -57,6 +57,9 @@ public:
     /** Zero means there is no separate encounter use limit. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 MaxUses = 0;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+    virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
+    void CollectRecipientStackEffects(TArray<FOGDefinitionReference>& Out) const;
     bool TryReadClockAdmission(const struct FOGTurnBattleState& State, int32& NextUses,
         int64& NextReadyAt, FString& Reason) const;
     bool IsKnownTo(const IOGWorldStore& Store, const FOGEntityId& Ruler, bool& bKnown, FString& Error) const;

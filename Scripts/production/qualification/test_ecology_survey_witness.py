@@ -23,6 +23,17 @@ class EcologySurveyWitnessSourceTests(unittest.TestCase):
         ):
             self.assertIn(field, reader)
 
+    def test_survey_writer_proves_actual_actor_and_live_site_before_knowledge(self):
+        writer = SOURCE.read_text().split("bool FOGEcologySourceState::Survey(", 1)[1]
+        for rule in ('OwnerKind != TEXT("ruler")', 'Copy.ManifestationId != Observer',
+                     'Copy.OwningRulerId != Ruler', 'Copy.AcquisitionWorldTick > Tick',
+                     '!Place.bPhysicallyAccessible', 'Place.LatestGeometryWorldTick > Tick'):
+            self.assertLess(writer.index(rule), writer.index("Store.AppendWorldEvent("))
+        live = SOURCE.with_name("OGEcologyHarvest.cpp").read_text().split("::ResolveWorldAuthority(", 1)[1]
+        self.assertIn("Record.AcquisitionWorldTick > Core->GetCanonicalWorldTick()",
+                      live.split("::CanHarvest(", 1)[0])
+
+
 
 if __name__ == "__main__":
     unittest.main()

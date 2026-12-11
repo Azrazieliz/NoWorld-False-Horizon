@@ -246,6 +246,8 @@ private:
     friend struct FOGSharedSceneLifecycleTestAccess;
     friend struct FOGSharedAnimationRouteLifetimeTestAccess;
     friend class UOGSharedAnimationReceiver;
+    friend class AOGContentPlayableCharacter;
+    friend class AOGLuminousV3PlayableCharacter;
     void StopOwnedPresentationAction(uint64 ExpectedGeneration);
     const FOGDefinitionConsumerLease* NativeAssetAuthority=nullptr;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ActiveMotionLeases;

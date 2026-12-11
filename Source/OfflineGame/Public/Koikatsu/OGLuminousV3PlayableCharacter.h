@@ -285,6 +285,12 @@ private:
     bool bLuminousReady = false;
     bool bGate09EmotePlaying = false;
     float Gate09EmoteEndTime = 0.f;
+    uint64 NativeClipGeneration = 0;
+    uint64 EmoteNativeClipGeneration = 0;
+    uint64 EmoteControllerGenerationAtStart = 0;
+    bool bEmoteUsesSharedController = false;
+    bool OwnsGate09EmotePlayback() const;
+    void RecordGate09EmotePlayback(bool bShared, float EndTime);
     float SharedActionEndTime = 0.f;
     bool bSharedActionPlaying = false;
     // Gate09's authentic flight-start clip is a one-shot takeoff, NEVER a

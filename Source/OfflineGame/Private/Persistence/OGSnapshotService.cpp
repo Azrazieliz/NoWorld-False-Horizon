@@ -5,6 +5,37 @@
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 
+bool FOGSnapshotService::ValidateRecoveryImage(
+    const FString& SnapshotPath,
+    int32& OutSchemaVersion,
+    FString& OutError)
+{
+    OutSchemaVersion = INDEX_NONE;
+    IFileManager& Files = IFileManager::Get();
+    if (!Files.FileExists(*SnapshotPath))
+    {
+        OutError = TEXT("Recovery image does not exist.");
+        return false;
+    }
+
+    FOGSQLiteWorldStore ValidationStore;
+    FString ApplicationReport;
+    // The full application validator includes schema, foreign keys, semantic
+    // validators and SQLite integrity_check for this exact copied image.
+    if (!ValidationStore.Open(SnapshotPath, OutError) ||
+        !ValidationStore.RunApplicationValidation(ApplicationReport, OutError))
+    {
+        return false;
+    }
+    const int32 SchemaVersion = ValidationStore.GetSchemaVersion(OutError);
+    const bool bCheckpointed = SchemaVersion > 0 && ValidationStore.Checkpoint(OutError);
+    ValidationStore.Close();
+    if (!bCheckpointed) return false;
+
+    OutSchemaVersion = SchemaVersion;
+    return true;
+}
+
 bool FOGSnapshotService::CreateRotatingSnapshot(
     IOGWorldStore& Store,
     const FString& SnapshotDirectory,
@@ -82,49 +113,13 @@ bool FOGSnapshotService::CreateRotatingSnapshot(
         return false;
     }
 
-    // A recovery artifact is not called validated merely because SQLite backup
-    // completed. Reopen the produced file, confirm schema/application
-    // invariants and run integrity_check before it enters rotation/catalog.
-    int32 SchemaVersion=INDEX_NONE;
+    int32 SchemaVersion = INDEX_NONE;
+    if (!ValidateRecoveryImage(OutSnapshotPath, SchemaVersion, OutError))
     {
-        FOGSQLiteWorldStore ValidationStore;
-        FString ValidationError;
-        FString ApplicationReport;
-        FString IntegrityReport;
-
-        const bool bOpened =
-            ValidationStore.Open(
-                OutSnapshotPath,
-                ValidationError);
-        const bool bApplicationValid =
-            bOpened &&
-            ValidationStore.RunApplicationValidation(
-                ApplicationReport,
-                ValidationError);
-        const bool bIntegrityValid =
-            bApplicationValid &&
-            ValidationStore.RunIntegrityCheck(
-                IntegrityReport,
-                ValidationError);
-
-        if (bIntegrityValid)
-            SchemaVersion=ValidationStore.GetSchemaVersion(ValidationError);
-        const bool bCheckpointed=bIntegrityValid && SchemaVersion>0 && ValidationStore.Checkpoint(ValidationError);
-        ValidationStore.Close();
-
-        if (!bCheckpointed)
-        {
-            IFileManager::Get().Delete(
-                *OutSnapshotPath,
-                false,
-                true,
-                true);
-            OutSnapshotPath.Reset();
-            OutError = FString::Printf(
-                TEXT("Snapshot validation failed: %s"),
-                *ValidationError);
-            return false;
-        }
+        Files.Delete(*OutSnapshotPath, false, true, true);
+        OutSnapshotPath.Reset();
+        OutError = FString::Printf(TEXT("Snapshot validation failed: %s"), *OutError);
+        return false;
     }
 
     // Publish the validated fallback before making any more space. A failed

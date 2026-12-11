@@ -30,6 +30,8 @@ struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks
     TFunction<bool(const FOGContentPackageRecord&)> UsesContainer;
     /** Authenticate the exact external declaration against installation provenance, without mounting. */
     TFunction<bool(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&)> ResolveContainer;
+    /** Opacity veto only: an existing receipt names a first-release binding even if imported metadata omits it. */
+    TFunction<bool(const FOGContentPackageRecord&)> HasReceiptAuthoredFirstReleaseBinding;
     /** Verify actual bytes, then replace manifest-only claims with the complete inspected index. */
     TFunction<bool(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&)> VerifyArtifact;
     /** Reject a container already mounted by engine startup or a different owner. */
@@ -82,6 +84,7 @@ public:
     bool RequiresContainer(const FOGContentId& PackageId, bool& OutRequired, FString& OutError) const;
     /** Declaration provenance only: no residency, activation, or byte-verification grant. */
     bool AuthenticateExternalDeclaration(const FOGContentPackageRecord& Record,FString& OutError) const;
+    bool HasReceiptAuthoredFirstReleaseBinding(const FOGContentPackageRecord& Record) const;
     bool EnsureMounted(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError)
     { return Acquire(PackageId, OutLease, OutError); }
     bool Release(const FGuid& Lease, FString& OutError);

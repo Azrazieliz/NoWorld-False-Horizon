@@ -799,6 +799,28 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
     Result.UsesContainer = [](const FOGContentPackageRecord& Package)
     { return !Package.InstallUri.IsEmpty() && !Package.InstallUri.StartsWith(TEXT("embedded:"), ESearchCase::CaseSensitive); };
     Result.ResolveContainer = [this](const auto& P, auto& C, auto& E) { return Resolve(P, C, E); };
+    Result.HasReceiptAuthoredFirstReleaseBinding=[this](const FOGContentPackageRecord& Record)
+    {
+        if (Record.Version<=0 || !Record.ContentHash.StartsWith(TEXT("sha256:"),ESearchCase::CaseSensitive) ||
+            !IsSha256(Record.ContentHash.RightChop(7))) return false;
+        FString Raw,Error;
+        const FString Filename=ReceiptFile(Root,Record);
+        TSharedPtr<FJsonObject> Candidate;
+        if (!SafePath(Filename,Root,Error) || !FFileHelper::LoadFileToString(Raw,*Filename) ||
+            !UOGDefinitionLibrary::ValidateUnambiguousJson(Raw,Error) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw),Candidate) || !Candidate) return false;
+        // Never return the private manifest. Only the exact managed receipt,
+        // checked again against package ID/version/hash and its own path, can
+        // veto disclosure. This is not authorization to discover or mount.
+        FOGContentPackageRecord Native=Record;
+        TSharedPtr<FJsonObject> Authenticated,Manifest;
+        if (!Candidate->TryGetStringField(TEXT("manifest"),Native.ManifestJson) ||
+            !Candidate->TryGetStringField(TEXT("path"),Native.InstallUri) ||
+            !ReadReceipt(Root,Native,Authenticated,Raw,Error) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Native.ManifestJson),Manifest) || !Manifest)
+            return false;
+        return Manifest->HasField(TEXT("director_first_release_content_id"));
+    };
     Result.VerifyArtifact = [this,&Store](const auto& P, auto& C, auto& E)
     { return VerifyTrustedDependencies(Store,P,E,true) && Verify(P,C,E); };
     Result.CanTakeOwnership = [this](const auto& C, auto& E) { return CanTakeOwnership(C, E); };

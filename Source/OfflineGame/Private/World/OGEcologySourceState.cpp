@@ -190,13 +190,37 @@ bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& Original
     if (!Store.BeginTransaction(Error)) return false;
     const auto Rollback = [&]() { FString Ignored; Store.RollbackTransaction(Ignored); return false; };
 
+    bool bOwnerFound = false;
+    FName OwnerKind;
+    FString OwnerState;
+    int64 OwnerRevision = 0;
+    if (!Store.TryReadEntity(Ruler, bOwnerFound, OwnerKind, OwnerState, OwnerRevision, Error)) return Rollback();
+    if (!bOwnerFound || OwnerKind != TEXT("ruler"))
+    {
+        Error = TEXT("Survey knowledge needs its actual canonical Ruler.");
+        return Rollback();
+    }
+    if (Observer != Ruler)
+    {
+        bool bObserverFound = false;
+        FOGCharacterManifestationRecord Copy;
+        if (!Store.TryReadCharacterManifestation(Observer, bObserverFound, Copy, Error)) return Rollback();
+        if (!bObserverFound || Copy.ManifestationId != Observer || Copy.OwningRulerId != Ruler ||
+            !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > Tick)
+        {
+            Error = TEXT("Survey requires a live owned observer already acquired at this World tick.");
+            return Rollback();
+        }
+    }
+
     bool bFound = false;
     FOGLocationRecord Place;
     FOGEcologySourceState Source;
     if (!Store.TryReadLocation(Location, bFound, Place, Error) || !Source.Read(Store, OriginalId, Error) ||
         !Source.RequirePopulationStateAt(Tick, Error))
         return Rollback();
-    if (!bFound || Source.bRemoved || (Source.Location.IsValid() && (Source.Location != Location || Source.HarvestRule != Rule)))
+    if (!bFound || !Place.bPhysicallyAccessible || Place.LatestGeometryWorldTick > Tick ||
+        Source.bRemoved || (Source.Location.IsValid() && (Source.Location != Location || Source.HarvestRule != Rule)))
     {
         Error = TEXT("The source is depleted or its location cannot be established.");
         return Rollback();

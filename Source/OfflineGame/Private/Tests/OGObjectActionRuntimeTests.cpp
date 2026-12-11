@@ -208,6 +208,7 @@ bool FOGMerchantRestockPhysicalUnitsTest::RunTest(const FString&)
     Rule.DeliveryIntervalTicks=2;
     Rule.RouteLoadPerItem=FOGLargeNumber(1,0);
     FOGObjectActionService Service(F.Store);
+    if (!Service.PublishOffers(*Profile,F.Merchant,1,F.Error)) return false;
     TArray<FOGItemInstanceRecord> Stock;
     if (!TestTrue(TEXT("A full merchant stack does not try to restock"),Service.RestockOffers(*Profile,F.Merchant,1,F.Error)) ||
         !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error)) return false;
@@ -263,6 +264,13 @@ bool FOGMerchantRestockPhysicalUnitsTest::RunTest(const FString&)
     bool bBindingRetained=false;
     TestTrue(TEXT("Restock leaves the merchant's equipped property equipped"),
         F.Store.TryReadEquipmentBindingByItem(EquippedStock,bBindingRetained,Binding,F.Error) && bBindingRetained);
+    Rule.MaximumOnHand=4; // Eligible demand remains after the next cooldown.
+    auto* NewProfile=DuplicateObject<UOGObjectOfferDefinition>(Profile,GetTransientPackage());
+    NewProfile->Offers[0].PublicationId=ObjectTestId(TEXT("replacement"));
+    if (!Service.PublishOffers(*NewProfile,F.Merchant,8,F.Error) ||
+        !Service.RestockOffers(*Profile,F.Merchant,8,F.Error) ||
+        !F.Store.ListContainerPlacementsForItem(Supply,Remaining,F.Error) || Remaining.Num()!=1) return false;
+    TestEqual(TEXT("Withdrawn allocation cannot move supplier stock for the replacement"),Remaining[0].Amount,int64(3));
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGObjectActionExchangeDefinitionTest,

@@ -4,6 +4,7 @@
 #include "Persistence/OGWorldStore.h"
 
 class UOGObjectOfferDefinition;
+struct FOGObjectOfferSpecification;
 
 /** One canonical transaction for use, crafting, repair and stocked exchanges.
  * No UI-provided prices/grants and no alternate item database or wallet. */
@@ -31,6 +32,8 @@ public:
     bool PublishOffers(const UOGObjectOfferDefinition& Profile, const FOGEntityId& Counterparty,
         int64 WorldTick, FString& Error);
 private:
+    bool ReadActiveAuthoredAllocation(const FOGEntityId& Counterparty, const FOGObjectOfferSpecification& Spec,
+        int64 Tick, bool& Active, FString& Error) const;
     bool PublishOfferInTransaction(const UOGObjectActionDefinition& Definition,
         const FOGEntityId& Counterparty, const FOGEntityId& AllowedRuler, int64 RemainingUses,
         int64 OpensTick, int64 ClosesTick, const FOGEntityId& RequestId, int64 WorldTick, FString& Error);

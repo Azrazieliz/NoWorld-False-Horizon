@@ -167,7 +167,9 @@ UOGGameCoreSubsystem* UOGEcologyHarvestComponent::ResolveWorldAuthority(
         FOGCharacterManifestationRecord Record;
         bool bFound = false;
         if (!Store->TryReadCharacterManifestation(ControlledUnit, bFound, Record, Error)) return nullptr;
-        if (!bFound || Record.OwningRulerId != Ruler || !Record.IsLiveLifecycle())
+        if (!bFound || Record.ManifestationId != ControlledUnit || Record.OwningRulerId != Ruler ||
+            !Record.IsLiveLifecycle() || Record.AcquisitionWorldTick < 0 ||
+            Record.AcquisitionWorldTick > Core->GetCanonicalWorldTick())
         {
             Error = TEXT("The controlled Manifestation is no longer owned and active.");
             return nullptr;

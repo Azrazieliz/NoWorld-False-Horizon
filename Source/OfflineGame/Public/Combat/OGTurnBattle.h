@@ -462,6 +462,9 @@ private:
     bool AllocateNativeOverhealing(const FOGEntityId& Target,FOGLargeNumber Excess,
         FOGLargeNumber& OverflowHealing,FOGLargeNumber& BarrierGranted,FString& Error);
     struct FNativeWideRates { int64 Speed=0,DamageDealt=0,DamageTaken=0; };
+    bool ResolveNativePacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatStats& Attacker,
+        const FOGCombatUnitState* Source,const FOGCombatUnitState& Target,FOGCombatStats& Defender,
+        FNativeWideRates& DefenderRates,FOGLargeNumber& Amount,FString& Error) const;
     FOGCombatStats GetNativeEffectiveStatsWithRates(const FOGEntityId& UnitId,FNativeWideRates& Rates) const;
     bool NativeEffectActionDelay(const FOGCombatUnitState& Source,int64 Delay,int64& OutDelay,FString& Error) const;
     bool bRequireNativeExecutors=false;

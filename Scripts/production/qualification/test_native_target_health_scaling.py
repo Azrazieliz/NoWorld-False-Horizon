@@ -11,8 +11,8 @@ class TargetVitalityScaling(unittest.TestCase):
         self.assertIn("TrySubtract(Target.Stats.MaxHp,Target.CurrentHp,Out)", cpp)
         self.assertIn("Target.CurrentHp.HasValidExactEncoding()", cpp)
         execute = cpp.split("::ExecuteNativePacketSlices", 1)[1]
-        self.assertLess(execute.index("for (int32 Hit=Slice.FirstRepeat"), execute.index("ResolvePacketScaleStat(Attacker,Defender,*Target"))
-        self.assertIn("ScaleByBasisPoints(Stat,Term.MultiplierBps)", execute)
+        self.assertLess(execute.index("for (int32 Hit=Slice.FirstRepeat"), execute.index("ResolveNativePacketMagnitude(Packet,Attacker,&Source,*Target"))
+        self.assertIn("ScaleByBasisPoints(Stat,Term.MultiplierBps)", cpp.split("::ResolveNativePacketMagnitude", 1)[1].split("::ExecuteNativePacketSlices", 1)[0])
 
     def test_new_terms_do_not_generalize_offensive_percentage_max_hp(self):
         public = (SOURCE / "Public/Combat/OGNativeCombatAbility.h").read_text()

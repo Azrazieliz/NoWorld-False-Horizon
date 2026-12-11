@@ -94,9 +94,15 @@ bool FOGWorldRegionManifest::IsPlayerVisible(const FOGContentPackageRecord& Reco
     if (Record.SealedState==FName(TEXT("sealed"))) return false;
     TSharedPtr<FJsonObject> Root;
     const TCHAR* Field=TEXT("director_first_release_content_id");
-    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Record.ManifestJson),Root) || !Root)
-        return !Record.ManifestJson.Contains(Field,ESearchCase::CaseSensitive);
-    if (!Root->HasField(Field)) return true;
+    const bool bParsed=FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Record.ManifestJson),Root) && Root.IsValid();
+    if (!bParsed || !Root->HasField(Field))
+    {
+        // Imported catalog metadata can omit a field, but cannot declassify a
+        // previously receipted native package. Only the exact normal release
+        // check below can disclose an opted-in package.
+        const bool bReceiptBound=Host && Host->HasReceiptAuthoredFirstReleaseBinding(Record);
+        return !bReceiptBound && (bParsed || !Record.ManifestJson.Contains(Field,ESearchCase::CaseSensitive));
+    }
 
     TArray<FOGPackagedWorldRegion> Regions;
     FOGContentId ReleaseId;

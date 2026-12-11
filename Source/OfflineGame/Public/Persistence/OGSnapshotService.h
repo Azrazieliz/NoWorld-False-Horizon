@@ -13,6 +13,12 @@
 class OFFLINEGAME_API FOGSnapshotService
 {
 public:
+    /** Validate and checkpoint a dedicated SQLite recovery image before publication. */
+    static bool ValidateRecoveryImage(
+        const FString& SnapshotPath,
+        int32& OutSchemaVersion,
+        FString& OutError);
+
     static bool CreateRotatingSnapshot(
         IOGWorldStore& Store,
         const FString& SnapshotDirectory,

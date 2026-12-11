@@ -807,6 +807,44 @@ FOGEntityId FOGObjectActionService::AuthoredPublicationId(const FOGEntityId& Cou
         TEXT("|") + PublicationId.ToString() + TEXT("|") + ActionId.ToString());
 }
 
+bool FOGObjectActionService::ReadActiveAuthoredAllocation(const FOGEntityId& Counterparty,
+    const FOGObjectOfferSpecification& Spec, int64 Tick, bool& Active, FString& Error) const
+{
+    Active=false;
+    const auto Id=OfferId(Counterparty,Spec.ActionId);
+    bool Found=false;
+    FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(Id,Found,Kind,State,Revision,Error)) return false;
+    TSharedPtr<FJsonObject> Offer;
+    if (!Found || Kind!=TEXT("object_action_offer") || !Object(State,Offer)) return true;
+    const auto ExpectedPublication=AuthoredPublicationId(Counterparty,Spec.PublicationId,Spec.ActionId);
+    FString RetainedPublication, Action, Merchant, Allowed;
+    int64 Opens=0,Closes=0,Remaining=0,AvailabilityTick=0;
+    if (Offer->HasField(TEXT("publication_event_id")) &&
+        (!Offer->TryGetStringField(TEXT("publication_event_id"),RetainedPublication) ||
+         RetainedPublication!=ExpectedPublication.ToString()))
+        return true;
+    if (!Offer->TryGetStringField(TEXT("action_id"),Action) || Action!=Spec.ActionId.ToString() ||
+        !Offer->TryGetStringField(TEXT("counterparty_id"),Merchant) || Merchant!=Counterparty.ToString() ||
+        !Offer->TryGetStringField(TEXT("allowed_ruler_id"),Allowed) ||
+        Allowed!=(Spec.AllowedRuler.IsValid()?Spec.AllowedRuler.ToString():TEXT("")) ||
+        !Integer(Offer,TEXT("opens_tick_exact"),Opens) || Opens!=Spec.OpensTick ||
+        !Integer(Offer,TEXT("closes_tick_exact"),Closes) || Closes!=Spec.ClosesTick ||
+        !Integer(Offer,TEXT("remaining_uses_exact"),Remaining) || Remaining!=Spec.RemainingUses ||
+        (Offer->HasField(TEXT("availability_tick_exact")) &&
+         (!Integer(Offer,TEXT("availability_tick_exact"),AvailabilityTick) || AvailabilityTick<0 || AvailabilityTick>Tick)))
+        return true;
+    if (!CheckOfferAvailabilityReceipt(Store,Id,Offer,Action,Merchant,Allowed,Remaining,AvailabilityTick,Error)) return false;
+    // Untyped historical rows can still prove this exact installed allocation
+    // using the deterministic, immutable publication rather than guessing.
+    Offer->SetStringField(TEXT("publication_event_id"),ExpectedPublication.ToString());
+    bool Proven=false;
+    if (!FindOfferPublication(Store,Id,Offer,Action,Merchant,Allowed,Opens,Closes,Remaining,Tick,Proven,Error)) return false;
+    if (!Proven) return true;
+    Active=true;
+    return true;
+}
+
 bool FOGObjectActionService::PublishOffers(const UOGObjectOfferDefinition& Profile,
     const FOGEntityId& Counterparty, int64 Tick, FString& Error)
 {

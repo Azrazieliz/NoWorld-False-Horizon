@@ -1,4 +1,5 @@
 #include "Koikatsu/OGLuminousV3PlayableCharacter.h"
+#include "Animation/AnimSingleNodeInstance.h"
 #include "Combat/OGTurnContactActionComponent.h"
 #include "Koikatsu/OGExactOriginalLuminousParts.h"
 #include "Interaction/OGInteractionParticipantComponent.h"
@@ -762,6 +763,7 @@ bool AOGLuminousV3PlayableCharacter::SetLuminousNativeMotionClip(UAnimSequence* 
         if (Index != LeaderIndex) RuntimeParts[Index]->SetLeaderPoseComponent(Leader);
     Leader->SetAnimationMode(EAnimationMode::AnimationSingleNode);
     Leader->PlayAnimation(Clip, bLoop);
+    ++NativeClipGeneration;
     CurrentNativeClip = Clip;
     ActiveMotionLeaderIndex = LeaderIndex;
     bCompatibleNativeMotion = true;
@@ -976,9 +978,8 @@ bool AOGLuminousV3PlayableCharacter::PlayGate09AuthoredEmote(
                     ActiveMotionLeaderIndex = INDEX_NONE;
                     bCompatibleNativeMotion = true;
                 }
-                bGate09EmotePlaying = true;
-                Gate09EmoteEndTime = GetWorld()->GetTimeSeconds() +
-                    Shared->GetPlayLength() / FMath::Max(0.01f, Entry ? Entry->PlayRate : 1.f);
+                RecordGate09EmotePlayback(bControllerPlayed, GetWorld()->GetTimeSeconds() +
+                    Shared->GetPlayLength() / FMath::Max(0.01f, Entry ? Entry->PlayRate : 1.f));
                 return true;
             }
         }
@@ -996,21 +997,48 @@ bool AOGLuminousV3PlayableCharacter::PlayGate09AuthoredEmote(
     }
     if (!Clip || !SetLuminousNativeMotionClip(Clip, false))
         return false; // Existing strict reference-skeleton / pose checks.
-    bGate09EmotePlaying = true;
-    Gate09EmoteEndTime = GetWorld()->GetTimeSeconds() + Clip->GetPlayLength();
+    RecordGate09EmotePlayback(false, GetWorld()->GetTimeSeconds() + Clip->GetPlayLength());
     UE_LOG(LogTemp,Display,TEXT("G12_GATE09_EMOTE_STARTED index=%d clip=%s"),
         Index,*Clip->GetPathName());
     return true;
 }
+void AOGLuminousV3PlayableCharacter::RecordGate09EmotePlayback(bool bShared, float EndTime)
+{
+    bGate09EmotePlaying = true;
+    bEmoteUsesSharedController = bShared;
+    EmoteNativeClipGeneration = NativeClipGeneration;
+    EmoteControllerGenerationAtStart = SharedMotionController ? SharedMotionController->GetPlaybackGeneration() : 0;
+    Gate09EmoteEndTime = EndTime;
+}
+
+bool AOGLuminousV3PlayableCharacter::OwnsGate09EmotePlayback() const
+{
+    if (!bGate09EmotePlaying ||
+        (SharedMotionController ? SharedMotionController->GetPlaybackGeneration() : 0) !=
+            EmoteControllerGenerationAtStart)
+        return false;
+    if (bEmoteUsesSharedController)
+        return SharedMotionController && SharedMotionController->IsPlayingAction();
+    if (NativeClipGeneration != EmoteNativeClipGeneration || !CurrentNativeClip ||
+        !RuntimeParts.IsValidIndex(ActiveMotionLeaderIndex))
+        return false;
+    const auto* Leader = RuntimeParts[ActiveMotionLeaderIndex].Get();
+    const auto* Instance = Leader ? Leader->GetSingleNodeInstance() : nullptr;
+    return Instance && Instance->GetCurrentAsset() == CurrentNativeClip.Get() &&
+        (!SharedMotionController || !SharedMotionController->IsPlayingAction());
+}
+
 void AOGLuminousV3PlayableCharacter::InterruptGate09AuthoredEmote()
 {
     if (!bGate09EmotePlaying) return;
-    if (SharedMotionController && SharedMotionController->IsPlayingAction())
-        SharedMotionController->StopAction();
-    if (RuntimeParts.IsValidIndex(ActiveMotionLeaderIndex) && RuntimeParts[ActiveMotionLeaderIndex])
-        RuntimeParts[ActiveMotionLeaderIndex]->Stop();
+    const bool bStillOwnsPlayback = OwnsGate09EmotePlayback();
     bGate09EmotePlaying = false;
     Gate09EmoteEndTime = 0.f;
+    if (!bStillOwnsPlayback) return; // A later source owns motion and its state.
+    if (bEmoteUsesSharedController)
+        SharedMotionController->StopOwnedPresentationAction(EmoteControllerGenerationAtStart);
+    else
+        RuntimeParts[ActiveMotionLeaderIndex]->Stop();
     CurrentNativeClip = nullptr;
     CurrentMotionPhase = EOGLuminousV3MotionPhase::Idle;
 }
@@ -1414,7 +1442,9 @@ void AOGLuminousV3PlayableCharacter::Tick(float DeltaSeconds)
     if (bGate09EmotePlaying)
     {
         const UCharacterMovementComponent* Move = GetCharacterMovement();
-        if (Now >= Gate09EmoteEndTime ||
+        if (!OwnsGate09EmotePlayback() || Now >= Gate09EmoteEndTime ||
+            (bNativeOwnedCharacterBound &&
+             !IsBoundToOwnedLuminousCombatUnit(BoundOwnedRuler,BoundOwnedManifestation,BoundOwnedVersion)) ||
             (Move && (!Move->IsMovingOnGround() ||
               GetVelocity().SizeSquared2D() > FMath::Square(12.f))))
             InterruptGate09AuthoredEmote();

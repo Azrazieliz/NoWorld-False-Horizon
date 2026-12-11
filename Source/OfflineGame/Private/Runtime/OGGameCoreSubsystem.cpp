@@ -19,6 +19,7 @@
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Effects/OGNativeCombatEffect.h"
+#include "Combat/OGRulerTurnCommand.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Combat/OGWorldAbilityDefinition.h"
 #include "Progression/OGCharacterDevelopmentService.h"
@@ -665,7 +666,9 @@ void UOGGameCoreSubsystem::QueueAutomaticExternalBackup()
         *FGuid::NewGuid().ToString(EGuidFormats::Digits));
     const FString Snapshot = FPaths::Combine(Directory, Name);
     FString Error;
+    int32 SchemaVersion = INDEX_NONE;
     if (!WorldStore->BackupTo(Snapshot, Error) ||
+        !FOGSnapshotService::ValidateRecoveryImage(Snapshot, SchemaVersion, Error) ||
         !FOGAndroidBackupDocumentBridge::QueueAutomaticBackup(Snapshot, Name, Error))
     {
         Files.Delete(*Snapshot, false, true, true);
@@ -1464,6 +1467,21 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
                 if (!Resource || !Candidate->ConfigureNativeResource(Unit.UnitEntityId,Resource->Specification,OutError)) return false;
             }
         }
+    for (const auto& Id:Candidate->GetState().RulerCommandSlots)
+    {
+        if (Id.IsEmpty()) continue;
+        const auto* Command=Definitions?Cast<UOGRulerTurnCommand>(Definitions->Resolve(UOGRulerTurnCommand::SystemId(),Id)):nullptr;
+        if (!Command || !Command->ValidateDefinition(OutError))
+        { if (OutError.IsEmpty()) OutError=TEXT("An equipped Ruler Command is not installed."); return false; }
+        TArray<FOGDefinitionReference> Effects;
+        Command->CollectRecipientStackEffects(Effects);
+        for (const auto& Ref:Effects)
+        {
+            const auto* Effect=Cast<UOGNativeCombatEffect>(Definitions->Resolve(Ref.System,Ref.Id));
+            if (!Effect || !Effect->ValidateDefinition(OutError) || !Candidate->RegisterNativeEffect(Effect->Specification,OutError))
+            { if (OutError.IsEmpty()) OutError=TEXT("An equipped Ruler Command has no admitted recipient effect."); return false; }
+        }
+    }
     // Admit the shared skill library once per encounter. Copies connect by their actual owned kit.
     TArray<UDataAsset*> SharedAbilities;
     if (auto* Library=UOGDefinitionLibrary::Get())

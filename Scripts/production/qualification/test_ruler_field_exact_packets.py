@@ -18,6 +18,27 @@ class RulerFieldExactPackets(unittest.TestCase):
         for stat in ("Attack", "Defense", "MaxHp"):
             self.assertIn(f"Scale.Stat!=EOGNativeScaleStat::{stat}", validation)
 
+    def test_recipient_scaling_uses_shared_live_projection_per_repeat(self):
+        field = SOURCE.read_text().split("bool FOGTurnBattle::ApplyRulerFieldAttack", 1)[1]
+        shared = SOURCE.with_name("OGTurnBattleNativeAbilities.cpp").read_text()
+        self.assertIn("Scale.Stat!=EOGNativeScaleStat::TargetAttack", SOURCE.read_text())
+        self.assertIn("Scale.Stat!=EOGNativeScaleStat::TargetMissingNominalHp", SOURCE.read_text())
+        self.assertLess(field.index("for (int32 Repeat"), field.index("ResolveNativePacketMagnitude"))
+        self.assertIn("ResolveNativePacketMagnitude(Packet,Attacker,nullptr,*Target", field)
+        self.assertIn("ResolveNativePacketMagnitude(Packet,Attacker,&Source,*Target", shared)
+        self.assertIn("WideBonuses.DamageTakenProjectionDeltaBps", field)
+
+    def test_exact_recipient_stacks_are_admitted_and_pinned(self):
+        field = SOURCE.read_text()
+        self.assertIn("Scale.Stat!=EOGNativeScaleStat::TargetExactEffectStacks", field)
+        self.assertIn('Ref.System=TEXT("effect"); Ref.Id=Scale.EffectStackTypeId', field)
+        self.assertIn("Cast<UOGNativeCombatEffect>(Resolve(Ref.System,Ref.Id))", field)
+        runtime = SOURCE.parents[1] / "Runtime"
+        opening = (runtime / "OGGameCoreSubsystem.cpp").read_text()
+        self.assertIn("!Candidate->RegisterNativeEffect(Effect->Specification,OutError)", opening)
+        pins = (runtime / "OGGameCoreEncounterDefinitions.cpp").read_text()
+        self.assertIn("Battle.NativeEffectDefinitions.Contains(Ref.Id)", pins)
+
 
 if __name__ == "__main__":
     unittest.main()

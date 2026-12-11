@@ -398,6 +398,46 @@ bool FOGTurnBattle::GrantNativeAbilityResources(const FOGResolvedCombatAction& A
     }
     return true;
 }
+bool FOGTurnBattle::ResolveNativePacketMagnitude(const FOGNativeAbilityPacket& Packet,const FOGCombatStats& Attacker,
+    const FOGCombatUnitState* Source,const FOGCombatUnitState& Target,FOGCombatStats& Defender,
+    FNativeWideRates& DefenderRates,FOGLargeNumber& Amount,FString& Error) const
+{
+    const bool HasTargetAttackTerm=Packet.Scaling.ContainsByPredicate([](const auto& Term)
+    { return Term.Stat==EOGNativeScaleStat::TargetAttack; });
+    Defender=GetNativeEffectiveStatsWithRates(Target.UnitEntityId,DefenderRates);
+    if (HasTargetAttackTerm)
+    {
+        // Use the target's actual outward ATK modifiers, without
+        // changing the defensive projection or damage resistance fields.
+        auto TargetOffense=Defender;
+        for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
+            if (Family->ProjectOffensiveStats) Family->ProjectOffensiveStats(*this,Target.UnitEntityId,TargetOffense);
+        Defender.Attack=TargetOffense.Attack;
+    }
+    Amount=Packet.FlatAmount;
+    for (const auto& Term:Packet.Scaling)
+    {
+        FOGLargeNumber Stat;
+        if (Term.IsEffectStackScale())
+        {
+            if (!NativeEffectDefinitions.Contains(Term.EffectStackTypeId))
+            { Error=TEXT("Packet stack scaling lost its admitted exact effect."); return false; }
+            const auto* Holder=Term.Stat==EOGNativeScaleStat::SourceExactEffectStacks?Source:&Target;
+            if (!Holder) { Error=TEXT("Packet lacks an admitted source effect runtime."); return false; }
+            int64 Count=0;
+            for (const auto& I:Holder->NativeEffects) if (I.EffectId==Term.EffectStackTypeId)
+            {
+                if (I.Stacks<=0) { Error=TEXT("Exact active stack count is invalid."); return false; }
+                Count+=I.Stacks;
+            }
+            Stat=FOGLargeNumber::FromInt64(Count);
+        }
+        else if (!ResolvePacketScaleStat(Attacker,Defender,Target,Term.Stat,Stat,Error)) return false;
+        Amount=FOGLargeNumber::Add(Amount,FOGLargeNumber::ScaleByBasisPoints(Stat,Term.MultiplierBps));
+    }
+    if (Amount.GetSign()<0) { Error=TEXT("Authored scaling resolved to negative magnitude."); return false; }
+    return true;
+}
 bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Action,FOGCombatUnitState& Source,
     const TArray<FOGNativeAbilityPacketSlice>& Slices,FOGDeterministicRng& Rng,FString& Error)
 {
@@ -422,40 +462,10 @@ bool FOGTurnBattle::ExecuteNativePacketSlices(const FOGResolvedCombatAction& Act
         WideBonuses.DamageDealtProjectionDeltaBps=AttackerRates.DamageDealt-Attacker.DamageDealtMultiplierBps;
         for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
             if (Family->ProjectOffensiveStats) Family->ProjectOffensiveStats(*this,Source.UnitEntityId,Attacker);
-        const bool HasTargetAttackTerm=Packet.Scaling.ContainsByPredicate([](const auto& Term)
-        { return Term.Stat==EOGNativeScaleStat::TargetAttack; });
         FNativeWideRates DefenderRates;
-        FOGCombatStats Defender=GetNativeEffectiveStatsWithRates(Id,DefenderRates);
-        if (HasTargetAttackTerm)
-        {
-            // Use the target's actual outward ATK modifiers, without
-            // changing the defensive projection or damage resistance fields.
-            auto TargetOffense=Defender;
-            for (const auto* Family:FOGNativeCombatMechanisms::ActiveAuthorities(State.Units))
-                if (Family->ProjectOffensiveStats) Family->ProjectOffensiveStats(*this,Id,TargetOffense);
-            Defender.Attack=TargetOffense.Attack;
-        }
-        FOGLargeNumber Amount=Packet.FlatAmount;
-        for (const auto& Term:Packet.Scaling)
-        {
-            FOGLargeNumber Stat;
-            if (Term.IsEffectStackScale())
-            {
-                if (!NativeEffectDefinitions.Contains(Term.EffectStackTypeId))
-                { Error=TEXT("Packet stack scaling lost its admitted exact effect."); return false; }
-                const auto& Holder=Term.Stat==EOGNativeScaleStat::SourceExactEffectStacks?Source:*Target;
-                int64 Count=0;
-                for (const auto& I:Holder.NativeEffects) if (I.EffectId==Term.EffectStackTypeId)
-                {
-                    if (I.Stacks<=0) { Error=TEXT("Exact active stack count is invalid."); return false; }
-                    Count+=I.Stacks;
-                }
-                Stat=FOGLargeNumber::FromInt64(Count);
-            }
-            else if (!ResolvePacketScaleStat(Attacker,Defender,*Target,Term.Stat,Stat,Error)) return false;
-            Amount=FOGLargeNumber::Add(Amount,FOGLargeNumber::ScaleByBasisPoints(Stat,Term.MultiplierBps));
-        }
-        if (Amount.GetSign()<0) { Error=TEXT("Authored scaling resolved to negative magnitude."); return false; }
+        FOGCombatStats Defender;
+        FOGLargeNumber Amount;
+        if (!ResolveNativePacketMagnitude(Packet,Attacker,&Source,*Target,Defender,DefenderRates,Amount,Error)) return false;
         if (Packet.Effect==EOGNativeAbilityEffect::Healing)
         {
             if (!ApplyHealingMutating(Source.UnitEntityId,Id,Amount,Action.SkillId,Error)) return false;

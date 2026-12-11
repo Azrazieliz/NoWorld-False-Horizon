@@ -172,6 +172,15 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
             (!Plan || !Plan->RulerCommands.ContainsByPredicate([&](const auto& Ref){return Ref.Id==Id;})))
         { Error=TEXT("Encounter command slots differ from the original encounter plan."); return false; }
         if (!PinDeclared(UOGRulerTurnCommand::SystemId(),Id)) return false;
+        if (Id.IsEmpty()) continue;
+        const auto* Command=Cast<UOGRulerTurnCommand>(Resolve(UOGRulerTurnCommand::SystemId(),Id));
+        if (!Command || !Command->ValidateDefinition(Error))
+        { if (Error.IsEmpty()) Error=TEXT("An accepted command has no installed native definition."); return false; }
+        TArray<FOGDefinitionReference> Effects;
+        Command->CollectRecipientStackEffects(Effects);
+        for (const auto& Ref:Effects)
+            if (!Battle.NativeEffectDefinitions.Contains(Ref.Id))
+            { Error=TEXT("An accepted Ruler Command is missing its exact recipient effect."); return false; }
     }
     for (const auto& Unit:State.Units)
     {

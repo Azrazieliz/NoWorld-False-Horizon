@@ -97,5 +97,26 @@ class OwnedWorldEmoteAuthorityTests(unittest.TestCase):
                         producer.index("Owned Version changed during authored emote loading."))
 
 
+class OwnedPresentationExpiryTests(unittest.TestCase):
+    def test_expiry_stops_only_its_original_playback_and_does_not_flush_combat(self):
+        controller = (ROOT / "Source/OfflineGame/Public/Animation/OGSharedMotionControllerComponent.h").read_text()
+        private = controller.split("\nprivate:", 1)[1]
+        self.assertIn("friend class AOGContentPlayableCharacter;", private)
+        self.assertIn("friend class AOGLuminousV3PlayableCharacter;", private)
+        self.assertIn("void StopOwnedPresentationAction(uint64 ExpectedGeneration);", private)
+        ordinary = (ROOT / "Source/OfflineGame/Private/Characters/OGContentCharacterActors.cpp").read_text()
+        self.assertIn("StopOwnedPresentationAction(FallbackFlightPlaybackGeneration.GetValue())", ordinary)
+        luminous = (ROOT / "Source/OfflineGame/Private/Koikatsu/OGLuminousV3PlayableCharacter.cpp").read_text()
+        owned, stop = luminous.split("::OwnsGate09EmotePlayback(", 1)[1].split(
+            "::InterruptGate09AuthoredEmote(", 1)
+        self.assertIn("EmoteControllerGenerationAtStart", owned)
+        self.assertIn("NativeClipGeneration != EmoteNativeClipGeneration", owned)
+        self.assertIn("Instance->GetCurrentAsset() == CurrentNativeClip.Get()", owned)
+        stop = stop.split("::PlayResolvedTraversal(", 1)[0]
+        self.assertIn("if (!bStillOwnsPlayback) return;", stop)
+        self.assertIn("StopOwnedPresentationAction(EmoteControllerGenerationAtStart)", stop)
+        self.assertNotIn("->StopAction()", stop)
+
+
 if __name__ == "__main__":
     unittest.main()

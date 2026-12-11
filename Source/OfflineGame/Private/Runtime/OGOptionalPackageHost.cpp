@@ -69,6 +69,13 @@ bool FOGOptionalPackageHost::BuildClosure(const FOGContentId& Id, TSet<FOGConten
     return true;
 }
 
+bool FOGOptionalPackageHost::HasReceiptAuthoredFirstReleaseBinding(const FOGContentPackageRecord& Record) const
+{
+    return IsInGameThread() && !bMutatingResidency && Record.PackageId.IsValid() &&
+        Callbacks.HasReceiptAuthoredFirstReleaseBinding &&
+        Callbacks.HasReceiptAuthoredFirstReleaseBinding(Record);
+}
+
 bool FOGOptionalPackageHost::AuthenticateExternalDeclaration(const FOGContentPackageRecord& Record,FString& Error) const
 {
     Error.Reset();

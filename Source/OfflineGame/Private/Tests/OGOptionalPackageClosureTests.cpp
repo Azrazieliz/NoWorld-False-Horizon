@@ -1,5 +1,6 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "World/OGWorldRegionManifest.h"
 #include "Runtime/OGOptionalAssetRuntime.h"
 #include "Runtime/OGOptionalPackageHost.h"
 #include "Runtime/OGPackageManagerService.h"
@@ -454,6 +455,21 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     TestTrue(TEXT("World declaration may resolve exact native receipt without a mount"),
         DeclarationHost.AuthenticateExternalDeclaration(Record,F.Error));
     TestFalse(TEXT("Declaration lookup grants no residency"),DeclarationHost.IsMounted(Record.PackageId));
+    TestTrue(TEXT("An authentic older unbound installation remains discoverable"),
+        FOGWorldRegionManifest::IsPlayerVisible(Record,F.Store,&DeclarationHost,0));
+    // Simulate older receipted bound metadata and an imported row omitting
+    // the binding. This is a privacy veto fixture, not an actual map admission.
+    Receipt->SetStringField(TEXT("manifest"),TEXT("{\"director_first_release_content_id\":\"test:event.opaque\"}"));
+    FString BoundReceipt;
+    if (!FJsonSerializer::Serialize(Receipt.ToSharedRef(),TJsonWriterFactory<>::Create(&BoundReceipt)) ||
+        !FFileHelper::SaveStringToFile(BoundReceipt,*ReceiptPath)) return false;
+    TestFalse(TEXT("Import cannot reveal a bound package by dropping its native manifest field"),
+        FOGWorldRegionManifest::IsPlayerVisible(Record,F.Store,&DeclarationHost,0));
+    FOGContentPackageRecord RelabeledAsEmbedded=Record;
+    RelabeledAsEmbedded.InstallUri=TEXT("embedded:imported-label");
+    TestFalse(TEXT("Untrusted URI classification cannot defeat the same native receipt opacity veto"),
+        FOGWorldRegionManifest::IsPlayerVisible(RelabeledAsEmbedded,F.Store,&DeclarationHost,0));
+    if (!FFileHelper::SaveStringToFile(OriginalReceipt,*ReceiptPath)) return false;
     FOGContentPackageRecord FalseWorld=Record;
     FalseWorld.ManifestJson=TEXT("{\"purpose\":\"false-world-mapping\"}");
     TestFalse(TEXT("An imported manifest cannot authorize a competing World declaration"),

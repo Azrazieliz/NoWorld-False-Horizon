@@ -148,6 +148,9 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         const auto* Action=CastChecked<UOGObjectActionDefinition>(Library->Resolve(TEXT("object_action"),Offer.ActionId));
         if (Action->CounterpartyEntityKind!=MerchantKind || Merchant==Rule.SupplierId ||
             Tick<Offer.OpensTick || (Offer.ClosesTick>=0 && Tick>=Offer.ClosesTick)) continue;
+        bool ActiveAllocation=false;
+        if (!ReadActiveAuthoredAllocation(Merchant,Offer,Tick,ActiveAllocation,Error)) return Rollback();
+        if (!ActiveAllocation) continue;
         const auto StateId=DeliveryStateId(Merchant,Rule.RestockId);
         int64 Last=-1;
         if (!ReadDeliveryTick(Store,StateId,Merchant,Rule.RestockId,Last,Error)) return Rollback();
