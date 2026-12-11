@@ -212,6 +212,32 @@ def _validate_asterion_export(binding, provenance, source, verified):
         _require(artifact["published"] is False and artifact["sha256"] == source["sha256"] and
                  type(artifact["size"]) is int and artifact["size"] == Path(source["resolved_path"]).stat().st_size,
                  "Asterion direct export differs from the selected import source bytes")
+        # The producer records both the raw retained invocation and exported
+        # bytes. A sidecar descriptor alone does not establish that the exact
+        # resource was produced by this invocation (including nested outputs).
+        work = [receipt["native_result"]]
+        found_invocation_artifact = False
+        while work:
+            invocation = work.pop()
+            _require(isinstance(invocation, dict) and invocation.get("published") is False and
+                     (invocation.get("namespace"), invocation.get("revision")) in pins and
+                     isinstance(invocation.get("artifacts", []), list) and
+                     isinstance(invocation.get("outputs", []), list),
+                     "Invalid retained invocation artifact provenance")
+            for handle in invocation.get("artifacts", []):
+                if (handle.get("namespace"), handle.get("revision"), handle.get("resource")) != (
+                        *wanted, binding["resource"]):
+                    continue
+                _require(handle.get("id") == binding["resource"] and type(handle.get("size")) is int and
+                         type(handle.get("outputView")) is bool and type(artifact.get("outputView")) is bool and
+                         all(field in handle and field in artifact and handle[field] == artifact[field]
+                             for field in ("outputView", "mime", "size", "sha256", "filename")),
+                         "Retained invocation artifact descriptor differs from the direct export")
+                found_invocation_artifact = True
+            for child in invocation.get("outputs", []):
+                if "production" in child:
+                    work.append(child["production"])
+        _require(found_invocation_artifact, "Missing exact retained invocation artifact")
         records = [row["record"] for row in receipt["semantic_records"] if
                    (row["namespace"], row["revision"], row["record"]["id"]) == (*wanted, binding["resource"])]
         _require(len(records) == 1 and records[0]["type"] == "native:resource", "Missing exact native semantic resource")

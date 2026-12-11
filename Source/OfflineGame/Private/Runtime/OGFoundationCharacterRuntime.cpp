@@ -2,6 +2,7 @@
 #include "World/OGItemDurabilityState.h"
 #include "Combat/OGCombatVitalityService.h"
 
+#include "Misc/ScopeExit.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -551,17 +552,41 @@ bool FOGFoundationCharacterRuntime::SetInjury(const FOGFoundationCharacterContex
     if (!Resolve(C, R, Tick, Error, true)) return false;
     if (Injury.IsNone() || Severity < 0 || Severity > 10000 || !Event.IsValid())
     { Error = TEXT("Injury requires authored state, basis-point severity and source event."); return false; }
+    if (!Store.BeginTransaction(Error)) return false;
+    bool Committed = false;
+    ON_SCOPE_EXIT { if (!Committed) { FString RollbackError; Store.RollbackTransaction(RollbackError); } };
     bool Found = false;
     FName Kind;
     FString Json;
     int64 Revision = 0;
     if (!Store.TryReadEntity(R.EntityId, Found, Kind, Json, Revision, Error)) return false;
     TSharedPtr<FJsonObject> State;
-    if (!ReadObject(Json, State, Error)) return false;
+    if (!Found || !ReadObject(Json, State, Error)) return false;
+    const TArray<TSharedPtr<FJsonValue>>* History = nullptr;
+    if (State->HasField(TEXT("foundation_changes")) &&
+        !State->TryGetArrayField(TEXT("foundation_changes"), History))
+    { Error = TEXT("Cannot change injury with unreadable retained character history."); return false; }
+    if (History)
+        for (const auto& Entry : *History)
+        {
+            const TSharedPtr<FJsonObject>* Change = nullptr;
+            FString Action, ExactTick;
+            if (!Entry || !Entry->TryGetObject(Change) || !Change || !*Change ||
+                !(*Change)->TryGetStringField(TEXT("action"), Action) ||
+                (Action != TEXT("injured") && Action != TEXT("injury_restored"))) continue;
+            int64 PriorTick = 0;
+            if (!(*Change)->TryGetStringField(TEXT("world_tick"), ExactTick) ||
+                !LexTryParseString(PriorTick, *ExactTick) || PriorTick < 0 ||
+                LexToString(PriorTick) != ExactTick || PriorTick > Tick)
+            { Error = TEXT("Injury changes may not precede retained injury history or rely on an invalid tick."); return false; }
+        }
     State->SetStringField(TEXT("injury_state"), Injury.ToString());
     State->SetNumberField(TEXT("injury_severity_bps"), Severity);
     AddHistory(State, Severity == 0 ? TEXT("injury_restored") : TEXT("injured"), Event, Tick);
-    return Store.UpsertEntity(R.EntityId, Kind, Tick, WriteObject(State), Error);
+    if (!Store.UpsertEntity(R.EntityId, Kind, Tick, WriteObject(State), Error) ||
+        !Store.CommitTransaction(Error)) return false;
+    Committed = true;
+    return true;
 }
 bool FOGFoundationCharacterRuntime::RestoreInjury(const FOGFoundationCharacterContext& C,
     const FOGEntityId& Event, int64 Tick, FString& Error)

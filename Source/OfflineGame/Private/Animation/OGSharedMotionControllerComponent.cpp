@@ -1043,9 +1043,10 @@ void UOGSharedMotionControllerComponent::TickComponent(
         {
             TGuardValue<FOGEntityId> FinishedScope(FinishingCombatReceipt,FinishedReceipt);
             TGuardValue<TOptional<uint64>> NaturalWitness(NaturalCombatCompletionGeneration,
-                bAuthoredNaturalContact?TOptional<uint64>(FinishedGeneration):TOptional<uint64>());
-            TGuardValue<FName> NaturalMotion(NaturalCombatCompletionMotion,
-                bAuthoredNaturalContact?FinishedMotion:NAME_None);
+                TOptional<uint64>(FinishedGeneration));
+            TGuardValue<FName> NaturalMotion(NaturalCombatCompletionMotion,FinishedMotion);
+            TGuardValue<uint64> NaturalSource(NaturalCombatSourceGeneration,Generation);
+            TGuardValue<bool> NaturalContact(bDispatchingAuthoredNaturalContact,bAuthoredNaturalContact);
             OnNativeMotionFinished.Broadcast(this,FinishedAction,FinishedMotion);
             OnMotionFinished.Broadcast(FinishedAction, FinishedMotion);
         }

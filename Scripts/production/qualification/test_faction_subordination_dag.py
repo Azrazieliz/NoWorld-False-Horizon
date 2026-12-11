@@ -49,6 +49,19 @@ class FactionSubordinationDagTests(unittest.TestCase):
         self.assertEqual(self.write("a", "c", kind=ALLIANCE), 1)
         self.assertEqual(self.write("a", "b"), 1)
 
+    def test_all_live_link_types_keep_the_latest_retained_tick(self):
+        for kind in (ALLIANCE, SUPPORT, SUBORDINATION):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.write("a", "b", kind, active=1, tick=-1), 0)
+                self.assertEqual(self.write("a", "b", kind, active=1, tick=20), 1)
+                self.assertEqual(self.write("a", "b", kind, active=0, tick=19), 0)
+                self.assertEqual(self.db.execute("SELECT active,updated_world_tick FROM faction_links "
+                                                 "WHERE source_faction_entity_id='a' AND target_faction_entity_id='b' "
+                                                 "AND link_type=?", (kind,)).fetchone(), (1,20))
+                self.assertEqual(self.write("a", "b", kind, active=0, tick=20), 1)
+                self.assertEqual(self.write("a", "b", kind, active=1, tick=19), 0)
+                self.assertEqual(self.write("a", "b", kind, active=1, tick=21), 1)
+
     def test_deactivation_can_repair_a_legacy_active_cycle(self):
         self.db.executemany("INSERT INTO faction_links VALUES(?,?,2,1,1)", (("a","b"),("b","a")))
         self.assertEqual(self.write("b", "a"), 0)

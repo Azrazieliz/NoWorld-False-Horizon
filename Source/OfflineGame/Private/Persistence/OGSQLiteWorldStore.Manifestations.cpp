@@ -575,8 +575,9 @@ bool FOGSQLiteWorldStore::SetManifestationLifecycle(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "UPDATE character_manifestations "
-        "SET lifecycle_state = ? "
-        "WHERE manifestation_entity_id = ?;";
+        "SET lifecycle_state = ?1 "
+        "WHERE manifestation_entity_id = ?2 "
+        "AND (lower(lifecycle_state) <> 'converged' OR lower(?1) = 'converged');";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -621,7 +622,7 @@ bool FOGSQLiteWorldStore::SetManifestationLifecycle(
     if (Changed != 1)
     {
         OutError =
-            TEXT("Cannot update lifecycle for an unknown Manifestation.");
+            TEXT("Cannot update lifecycle for an unknown Manifestation or revive a converged source.");
         return false;
     }
 

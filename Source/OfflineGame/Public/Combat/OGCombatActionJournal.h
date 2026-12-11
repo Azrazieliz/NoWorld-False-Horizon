@@ -15,6 +15,8 @@
 class OFFLINEGAME_API FOGCombatActionJournal
 {
 public:
+    /** Terminal payout authority binds the reward-relevant result, not only battle ID. */
+    static FString TerminalRewardRosterProof(const FOGTurnBattleState& State);
     /** Stable identities shared by receipt production and canonical admission checks. */
     static FOGEntityId EncounterOpeningReceiptId(const FOGEntityId& Battle);
     static FOGEntityId EncounterRecoveryRecordId(const FOGEntityId& Ruler);

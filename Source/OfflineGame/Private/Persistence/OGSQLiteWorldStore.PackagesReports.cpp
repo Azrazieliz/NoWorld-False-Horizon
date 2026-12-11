@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 #include "sqlite/sqlite3.h"
 
@@ -175,6 +176,15 @@ bool FOGSQLiteWorldStore::TryReadContentPackageRecord(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 0, 1, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement, 2, 0, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, 0, 1))
+        {
+            OutError = TEXT("Stored content package revision or lifecycle flags are not exact canonical values.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutPackage.PackageId = PackageId;
         OutPackage.Version = sqlite3_column_int(Statement, 0);
@@ -376,6 +386,13 @@ bool FOGSQLiteWorldStore::ListPackageDependencies(
             return false;
         }
 
+        if (!OGSQLiteExactInteger::InRange(Statement, 1, 1, MAX_int32))
+        {
+            OutError = TEXT("Stored package dependency minimum revision is not an exact positive int32.");
+            sqlite3_finalize(Statement);
+            OutDependencies.Reset();
+            return false;
+        }
         FOGPackageDependencyRecord Row;
         Row.PackageId = PackageId;
         Row.DependencyPackageId = FOGContentId(P14Text(Statement, 0));

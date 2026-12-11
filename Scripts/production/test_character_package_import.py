@@ -117,7 +117,8 @@ class CharacterPackageTests(unittest.TestCase):
                    "runtime_identity": {"native_library_sha256": "1"*64, "trust_file_sha256": "2"*64},
                    "sources": [dict(pin, sha256="3"*64, closure={"complete": True,
                                "report": dict(pin, authority="authorized-for-observation")})],
-                   "artifacts": [dict(pin, resource="fixture:color", published=False, **metadata)],
+                   "native_result": dict(pin,published=False,artifacts=[]),
+                   "artifacts": [dict(pin, resource="fixture:color", published=False, outputView=False, **metadata)],
                    "semantic_records": [dict(pin, record={"id": "fixture:color", "type": "native:resource",
                        "payload": {"outputRights": {"modes": ["export"], "originRevision": pin["revision"]},
                                    "consumption": [], **metadata}})]}
@@ -127,6 +128,12 @@ class CharacterPackageTests(unittest.TestCase):
             (self.root / evidence["path"]).write_bytes(data)
             evidence["sha256"] = hashlib.sha256(data).hexdigest()
 
+        write_receipt()
+        with self.assertRaisesRegex(self.mod.ValidationError, "invocation artifact"):
+            self.validate()
+        receipt["native_result"]["outputs"] = [
+            {"production":dict(pin,published=False,artifacts=[
+                dict(pin,id="fixture:color",resource="fixture:color",outputView=False,**metadata)])}]
         write_receipt()
         plan = self.validate()
         self.assertEqual(next(row for row in plan["manifest"]["provenance"] if row["source_id"] == "color"), proof)

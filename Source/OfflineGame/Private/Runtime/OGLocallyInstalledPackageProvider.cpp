@@ -1066,8 +1066,19 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     const FString Destination = FPaths::Combine(PayloadDirectory, TEXT("content.pak"));
     if (!SafePath(Destination, Root, Error)) return false;
     IFileManager& Files = IFileManager::Get();
-    if (!Files.MakeDirectory(*PayloadDirectory, true) || Files.Copy(*Destination, *SourcePak, false, false) != COPY_OK)
-    { Error = TEXT("Optional installation copy failed; no installation was registered."); return false; }
+    if (Files.DirectoryExists(*PayloadDirectory) || Files.FileExists(*PayloadDirectory) ||
+        !Files.MakeDirectory(*PayloadDirectory, true))
+    { Error=TEXT("Cannot create a fresh optional package artifact directory."); return false; }
+    // A copy may fail after bytes have been written (for example during
+    // storage exhaustion). Only this invocation's fresh payload is cleanup
+    // territory; all existing receipts and prior revision bytes are retained.
+    if (Files.Copy(*Destination,*SourcePak,false,false)!=COPY_OK)
+    {
+        Error=TEXT("Optional installation copy failed; no installation was registered.");
+        if (!Files.DeleteDirectory(*PayloadDirectory,false,true))
+            Error+=TEXT(" Unregistered partial artifact requires cleanup.");
+        return false;
+    }
     if (!HashFileSha256(Destination, Hash, Error) || !Hash.Equals(Expected.Sha256, ESearchCase::IgnoreCase))
     { Files.DeleteDirectory(*PayloadDirectory, false, true); if (Error.IsEmpty()) Error = TEXT("Copied optional bytes failed SHA256 verification."); return false; }
     TRefCountPtr<FPakFile> Pak = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *Destination, false);

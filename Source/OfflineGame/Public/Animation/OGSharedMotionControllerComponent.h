@@ -217,12 +217,18 @@ public:
             MotionId==CurrentMotionId && AuthoredContactGeneration.IsSet() &&
             AuthoredContactGeneration.GetValue()==PlaybackGeneration;
     }
-    bool IsDispatchingNaturalCombatCompletion(const FOGEntityId& Receipt,FName MotionId) const
+    bool IsDispatchingNaturalCombatPlaybackEnd(const FOGEntityId& Receipt,FName MotionId,
+        TOptional<uint64> ExpectedSourceGeneration=TOptional<uint64>()) const
     {
         return Receipt.IsValid() && Receipt==FinishingCombatReceipt &&
             !MotionId.IsNone() && MotionId==NaturalCombatCompletionMotion &&
             NaturalCombatCompletionGeneration.IsSet() &&
-            NaturalCombatCompletionGeneration.GetValue()==PlaybackGeneration;
+            NaturalCombatCompletionGeneration.GetValue()==PlaybackGeneration &&
+            (!ExpectedSourceGeneration.IsSet() || ExpectedSourceGeneration.GetValue()==NaturalCombatSourceGeneration);
+    }
+    bool IsDispatchingNaturalCombatCompletion(const FOGEntityId& Receipt,FName MotionId) const
+    {
+        return bDispatchingAuthoredNaturalContact && IsDispatchingNaturalCombatPlaybackEnd(Receipt,MotionId);
     }
     bool IsCombatMotionPending(const FOGEntityId& Receipt) const;
 
@@ -292,6 +298,8 @@ private:
     TOptional<uint64> AuthoredContactGeneration;
     TOptional<uint64> NaturalCombatCompletionGeneration;
     FName NaturalCombatCompletionMotion;
+    uint64 NaturalCombatSourceGeneration=0;
+    bool bDispatchingAuthoredNaturalContact=false;
     bool bApplyingRootMotion = false;
     bool bSceneTimeLocked = false;
     float SceneWorldStartTime = 0.f;

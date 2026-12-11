@@ -1,4 +1,5 @@
 #include "Combat/OGCombatRewardDefinition.h"
+#include "Combat/OGCombatActionJournal.h"
 #include "Objects/OGObjectActionService.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -118,14 +119,16 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
     if (State.Status!=EOGTurnBattleStatus::Completed || !Ruler.IsValid() || Completion.PrimaryEntity!=Ruler ||
         !Completion.EventId.IsValid() || Completion.WorldTick<0)
     { Error=TEXT("Victory resolution requires an actual completed owned battle and durable finishing event."); return false; }
-    bool Found=false; FOGWorldEvent Stored; TSharedPtr<FJsonObject> Proof; FString BattleId; double Status=-1;
+    bool Found=false; FOGWorldEvent Stored; TSharedPtr<FJsonObject> Proof; FString BattleId,RosterProof; double Status=-1;
     if (!Store.TryReadWorldEvent(Completion.EventId,Found,Stored,Error)) return false;
     if (!Found || Stored.PrimaryEntity!=Ruler || Stored.EventType!=Completion.EventType ||
         Stored.WorldTick!=Completion.WorldTick ||
         !IsRewardCompletionType(Stored.EventType) ||
         Stored.PayloadJson!=Completion.PayloadJson || !Json(Stored.PayloadJson,Proof) ||
         !Proof->TryGetStringField(TEXT("battle_id"),BattleId) || BattleId!=State.BattleId.ToString() ||
-        !Proof->TryGetNumberField(TEXT("battle_status_after"),Status) || Status!=static_cast<uint8>(EOGTurnBattleStatus::Completed))
+        !Proof->TryGetNumberField(TEXT("battle_status_after"),Status) || Status!=static_cast<uint8>(EOGTurnBattleStatus::Completed) ||
+        !Proof->TryGetStringField(TEXT("terminal_reward_roster_proof"),RosterProof) ||
+        RosterProof!=FOGCombatActionJournal::TerminalRewardRosterProof(State))
     { Error=TEXT("Finishing action proof does not match the durable completed battle."); return false; }
     Out.BattleId=State.BattleId; Out.CompletionEventId=Completion.EventId;
     for (const auto& Unit:State.Units)

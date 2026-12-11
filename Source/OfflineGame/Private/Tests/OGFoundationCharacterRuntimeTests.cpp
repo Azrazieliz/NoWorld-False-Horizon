@@ -181,8 +181,13 @@ bool FOGFoundationCharacterEquipmentTest::RunTest(const FString& Parameters)
     Presentation.OutfitStateJson = TEXT("{\"layers\":[{\"id\":\"test:layer.outer\",\"condition_bps\":8500}]}");
     Presentation.PresentationVariantStateJson = TEXT("{\"hairstyle\":\"test:hair.neutral\"}");
     TestTrue(TEXT("Protagonist uses canonical entity presentation"), Runtime.SetPresentation(F.Context, Presentation, 4, F.Error));
+    constexpr int64 InjuryTick = 9007199254740993LL;
     TestTrue(TEXT("Injury uses existing canonical entity"), Runtime.SetInjury(F.Context,
-        FName(TEXT("wounded")), 2500, F.Source, 5, F.Error));
+        FName(TEXT("wounded")), 2500, F.Source, InjuryTick, F.Error));
+    TestFalse(TEXT("Restore cannot precede exact retained injury date"),
+        Runtime.RestoreInjury(F.Context, F.Source, InjuryTick - 1, F.Error));
+    TestTrue(TEXT("Another valid same-tick injury is not suppressed"), Runtime.SetInjury(F.Context,
+        FName(TEXT("wounded")), 5000, F.Source, InjuryTick, F.Error));
     TestTrue(TEXT("Project retained presentation and injury"), Runtime.Project(F.Context, P, F.Error));
     TestTrue(TEXT("Existing entity history survives"), P.EntityStateJson.Contains(TEXT("custom_history")));
     TestTrue(TEXT("Existing presentation survives injury"), P.bHasPresentation);

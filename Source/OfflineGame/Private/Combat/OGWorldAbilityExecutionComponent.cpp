@@ -324,19 +324,21 @@ bool UOGWorldAbilityExecutionComponent::IsAcceptedBodyCurrent() const
     // Natural finish permits later cosmetic playback on the same physical rig.
     return bSourceMotionFinished ||
         (SourceMotion->GetActiveCombatReceipt()==ActiveCast &&
-         (Specification.MotionSemantic.IsNone() || SourceMotion->CurrentAction==Specification.MotionSemantic));
+         SourceMotion->CurrentAction==SourceMotionAction && SourceMotion->CurrentMotionId==SourceMotionId &&
+         SourceMotion->GetPlaybackGeneration()==SourcePlaybackGeneration);
 }
 void UOGWorldAbilityExecutionComponent::ClearSourceMotionTracking()
 {
     if (SourceMotion.IsValid())
     {
-        SourceMotion->OnMotionFinished.RemoveAll(this);
+        SourceMotion->OnNativeMotionFinished.RemoveAll(this);
         RemoveTickPrerequisiteComponent(SourceMotion.Get());
     }
     // Registered parts may already have changed. Release the original prerequisites.
     for (const auto& Accepted:SourceParts)
         if (Accepted.Part.IsValid()) RemoveTickPrerequisiteComponent(Accepted.Part.Get());
-    SourceParts.Reset(); SourceMotion.Reset(); bSourceMotionFinished=false; bTracksSourceMotion=false;
+    SourceParts.Reset(); SourceMotion.Reset(); SourceMotionAction=SourceMotionId=NAME_None;
+    SourcePlaybackGeneration=0; bSourceMotionFinished=false; bTracksSourceMotion=false;
 }
 bool UOGWorldAbilityExecutionComponent::CaptureSourceRig(UOGSharedMotionControllerComponent& Motion,FString& Error)
 {
@@ -351,7 +353,9 @@ bool UOGWorldAbilityExecutionComponent::CaptureSourceRig(UOGSharedMotionControll
     if (Captured.IsEmpty())
     { Error=TEXT("Accepted World action has no connected native parts."); return false; }
     SourceMotion=&Motion; SourceParts=MoveTemp(Captured); bTracksSourceMotion=true;
-    Motion.OnMotionFinished.AddUniqueDynamic(this,&ThisClass::HandleSourceMotionFinished);
+    SourceMotionAction=Motion.CurrentAction; SourceMotionId=Motion.CurrentMotionId;
+    SourcePlaybackGeneration=Motion.GetPlaybackGeneration();
+    Motion.OnNativeMotionFinished.AddUObject(this,&ThisClass::HandleSourceMotionFinished);
     AddTickPrerequisiteComponent(&Motion);
     for (const auto& Accepted:SourceParts) AddTickPrerequisiteComponent(Accepted.Part.Get());
     return true;
@@ -360,7 +364,7 @@ bool UOGWorldAbilityExecutionComponent::TrackAcceptedMotion(FString& Error)
 {
     ClearSourceMotionTracking();
     auto* Motion=WorldMotion(GetOwner());
-    if (Motion && Motion->GetActiveCombatReceipt()==ActiveCast &&
+    if (Motion && !Motion->CurrentMotionId.IsNone() && Motion->GetActiveCombatReceipt()==ActiveCast &&
         (Specification.MotionSemantic.IsNone() || Motion->CurrentAction==Specification.MotionSemantic))
         return CaptureSourceRig(*Motion,Error);
     const auto* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
@@ -370,10 +374,14 @@ bool UOGWorldAbilityExecutionComponent::TrackAcceptedMotion(FString& Error)
     { Error=TEXT("Accepted World action has no matching source motion and receipt on its actual body."); return false; }
     return true; // Motionless source staging remains valid.
 }
-void UOGWorldAbilityExecutionComponent::HandleSourceMotionFinished(FName,FName)
+void UOGWorldAbilityExecutionComponent::HandleSourceMotionFinished(
+    UOGSharedMotionControllerComponent* Source,FName Action,FName MotionId)
 {
-    if (SourceMotion.IsValid() && SourceMotion->GetFinishingCombatReceipt()==ActiveCast)
-        bSourceMotionFinished=true; // Original finish is distinct from the authored cast recovery interval.
+    // An explicit interruption can broadcast the same generic finishing
+    // notification. Only the original clip's actual end releases its lease.
+    if (Source && Source==SourceMotion.Get() && Action==SourceMotionAction && MotionId==SourceMotionId &&
+        Source->IsDispatchingNaturalCombatPlaybackEnd(ActiveCast,MotionId,TOptional<uint64>(SourcePlaybackGeneration)))
+        bSourceMotionFinished=true;
 }
 bool UOGWorldAbilityExecutionComponent::IsRecoveryPaused() const
 { return Core.IsValid() && Core->IsNativeEncounterAwaitingWorldRebind(); }

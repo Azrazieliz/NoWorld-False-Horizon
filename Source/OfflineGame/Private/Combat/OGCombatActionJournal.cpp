@@ -22,6 +22,8 @@ void AddOutcomeState(const FOGTurnBattleState& State,const TSharedRef<FJsonObjec
 {
     if (State.EncounterDefinitionId.IsValid()) Payload->SetStringField(TEXT("encounter_definition_id"),State.EncounterDefinitionId.ToString());
     Payload->SetNumberField(TEXT("battle_status_after"),static_cast<uint8>(State.Status));
+    if (State.Status==EOGTurnBattleStatus::Completed)
+        Payload->SetStringField(TEXT("terminal_reward_roster_proof"),FOGCombatActionJournal::TerminalRewardRosterProof(State));
     TArray<int32> Living;
     for (const auto& Unit:State.Units)
         if (Unit.IsAlive() && Unit.Presence!=EOGCombatPresence::Removed) Living.AddUnique(Unit.TeamIndex);
@@ -298,6 +300,28 @@ bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleSt
     return true;
 }
 
+}
+
+FString FOGCombatActionJournal::TerminalRewardRosterProof(const FOGTurnBattleState& State)
+{
+    const auto Append=[](FString& Out,const FString& Value)
+    { Out+=LexToString(Value.Len())+TEXT(":")+Value; };
+    TArray<FString> Units;
+    for (const auto& Unit:State.Units)
+    {
+        FString Row;
+        for (const auto& Value:{Unit.UnitEntityId.ToString(),Unit.IdentityId.ToString(),
+            Unit.SkillSet.CurrentForm.ToString(),LexToString(Unit.TeamIndex),
+            LexToString(static_cast<int32>(Unit.Presence)),LexToString(static_cast<int32>(Unit.IsAlive()))})
+            Append(Row,Value);
+        Units.Add(MoveTemp(Row));
+    }
+    Units.Sort();
+    FString Encoded=TEXT("combat.terminal_reward_roster.v1");
+    Append(Encoded,LexToString(static_cast<int32>(State.ExecutionMode)));
+    Append(Encoded,LexToString(Units.Num()));
+    for (const auto& Row:Units) Append(Encoded,Row);
+    return Encoded;
 }
 
 bool FOGCombatActionJournal::BuildResolvedActionEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,

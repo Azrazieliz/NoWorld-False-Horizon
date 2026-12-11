@@ -114,8 +114,11 @@ bool FOGObjectActionExchangeTest::RunTest(const FString&)
     if (!Service.Preview(*F.Trade,Context,1,Review,F.Error)) return false;
     TestFalse(TEXT("Merely knowing a counterparty never creates an offer"),Review.bCanApply);
     const auto OfferRequest=FOGEntityId::NewId();
-    if (!Service.PublishOffer(*F.Trade,F.Merchant,F.Ruler,1,0,-1,OfferRequest,1,F.Error) ||
-        !Service.Preview(*F.Trade,Context,1,Review,F.Error)) return false;
+    if (!Service.PublishOffer(*F.Trade,F.Merchant,F.Ruler,1,0,-1,OfferRequest,1,F.Error)) return false;
+    FOGObjectActionPreview Premature;
+    if (!TestTrue(TEXT("An open window cannot authorize trade before the allocation is published"),
+        Service.Preview(*F.Trade,Context,0,Premature,F.Error) && !Premature.bCanApply &&
+        Premature.OfferStateJson.IsEmpty()) || !Service.Preview(*F.Trade,Context,1,Review,F.Error)) return false;
     bool Already=false; TArray<FOGEntityId> Created;
     if (!TestTrue(TEXT("Execute real stocked exchange"),Service.Apply(*F.Trade,Review,FOGEntityId::NewId(),1,Already,Created,F.Error))) return false;
     TestTrue(TEXT("Trade creates no replacement stock"),Created.IsEmpty());
@@ -345,6 +348,11 @@ bool FOGNativeVictoryRewardsTest::RunTest(const FString&)
             return Rollback();
         TestTrue(TEXT("No retimestamped item or reward receipt was produced"),
             DisallowedOutcome.CreatedItemIds.IsEmpty() && DisallowedOutcome.RewardEventIds.IsEmpty());
+        auto Misattributed=After;
+        Misattributed.Units[1].TeamIndex=Misattributed.Units[0].TeamIndex;
+        if (!TestFalse(TEXT("The real finishing receipt cannot authorize a different defeated roster"),
+            FOGCombatRewardService(F.Store).ApplyCommittedVictory(Misattributed,F.Ruler,Completion,DisallowedOutcome,F.Error)))
+            return Rollback();
         if (!FOGCombatRewardService(F.Store).ApplyCommittedVictory(After,F.Ruler,Completion,Outcome,F.Error) ||
             !F.Store.CommitTransaction(F.Error)) return Rollback();
         return true;

@@ -126,6 +126,8 @@ private:
     bool bSourceMotionFinished=false;
     bool bTracksSourceMotion=false;
     TWeakObjectPtr<UOGSharedMotionControllerComponent> SourceMotion;
+    FName SourceMotionAction,SourceMotionId;
+    uint64 SourcePlaybackGeneration=0;
     struct FAcceptedNativePart
     {
         TWeakObjectPtr<USkeletalMeshComponent> Part;
@@ -139,7 +141,7 @@ private:
     bool TrackAcceptedMotion(FString& Error);
     bool CaptureSourceRig(UOGSharedMotionControllerComponent& Motion,FString& Error);
     void ClearSourceMotionTracking();
-    UFUNCTION() void HandleSourceMotionFinished(FName Action,FName MotionId);
+    void HandleSourceMotionFinished(UOGSharedMotionControllerComponent* Source,FName Action,FName MotionId);
     bool ResolveRuntime(FString& Error);
     USceneComponent* TracePart(const FOGWorldAbilityStep& Step,FName& Start,FName& End,FString& Error) const;
     void QueryContacts(const FOGWorldAbilityStep&,int32 StepIndex,TArray<FOGWorldPhysicalContact>& Out);

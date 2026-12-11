@@ -881,10 +881,11 @@ bool FOGSQLiteWorldStore::UpsertFactionLink(
     if (!Link.SourceFactionId.IsValid() ||
         !Link.TargetFactionId.IsValid() ||
         Link.SourceFactionId ==
-            Link.TargetFactionId)
+            Link.TargetFactionId ||
+        Link.UpdatedWorldTick < 0)
     {
         OutError =
-            TEXT("Faction link requires two distinct valid factions.");
+            TEXT("Faction link requires distinct valid factions and nonnegative chronology.");
         return false;
     }
 
@@ -900,9 +901,11 @@ bool FOGSQLiteWorldStore::UpsertFactionLink(
         "JOIN superior s ON l.source_faction_entity_id=s.id WHERE l.link_type=2 AND l.active=1"
         ") INSERT INTO faction_links("
         "source_faction_entity_id, target_faction_entity_id, link_type, active, updated_world_tick"
-        ") SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS (SELECT 1 FROM superior WHERE id=?1) "
+        ") SELECT ?1,?2,?3,?4,?5 WHERE ?5>=0 "
+        "AND NOT EXISTS (SELECT 1 FROM superior WHERE id=?1) "
         "ON CONFLICT(source_faction_entity_id, target_faction_entity_id, link_type) "
-        "DO UPDATE SET active = excluded.active, updated_world_tick = excluded.updated_world_tick;";
+        "DO UPDATE SET active = excluded.active, updated_world_tick = excluded.updated_world_tick "
+        "WHERE excluded.updated_world_tick >= faction_links.updated_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -946,7 +949,7 @@ bool FOGSQLiteWorldStore::UpsertFactionLink(
     if (!bSucceeded)
     {
         OutError = bExecuted
-            ? TEXT("Active faction Subordination would create a cycle of delegated authority.")
+            ? TEXT("Faction link predates retained diplomacy or would create a Subordination cycle.")
             : LastError(TEXT("Upsert faction link"));
     }
 

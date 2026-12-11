@@ -28,6 +28,54 @@ FString Write(const TSharedRef<FJsonObject>& J)
 { FString S; FJsonSerializer::Serialize(J,TJsonWriterFactory<>::Create(&S)); return S; }
 bool Integer(const TSharedPtr<FJsonObject>& J,const TCHAR* Name,int64& Out)
 { FString S; return J && J->TryGetStringField(Name,S) && LexTryParseString(Out,*S) && LexToString(Out)==S; }
+bool FindOfferPublication(IOGWorldStore& Store,const FOGEntityId& OfferId,const TSharedPtr<FJsonObject>& Offer,
+    const FString& Action,const FString& Counterparty,const FString& Allowed,int64 Opens,int64 Closes,
+    int64 Remaining,int64 Tick,bool& Proven,FString& Error)
+{
+    Proven=false;
+    const auto Matches=[&](const FOGWorldEvent& Event)
+    {
+        if (!Event.EventId.IsValid() || Event.EventType!=OfferEvent || Event.PrimaryEntity!=OfferId ||
+            Event.WorldTick<0 || Event.WorldTick>Tick) return false;
+        TSharedPtr<FJsonObject> Source;
+        FString SourceAction,SourceCounterparty,SourceAllowed;
+        int64 SourceOpens=0,SourceCloses=0,Initial=0;
+        return Object(Event.PayloadJson,Source) &&
+            Source->TryGetStringField(TEXT("action_id"),SourceAction) && SourceAction==Action &&
+            Source->TryGetStringField(TEXT("counterparty_id"),SourceCounterparty) && SourceCounterparty==Counterparty &&
+            Source->TryGetStringField(TEXT("allowed_ruler_id"),SourceAllowed) && SourceAllowed==Allowed &&
+            Integer(Source,TEXT("opens_tick_exact"),SourceOpens) && SourceOpens==Opens &&
+            Integer(Source,TEXT("closes_tick_exact"),SourceCloses) && SourceCloses==Closes &&
+            Integer(Source,TEXT("remaining_uses_exact"),Initial) &&
+            (Initial==-1 ? Remaining==-1 : Remaining>=0 && Remaining<=Initial);
+    };
+    if (Offer->HasField(TEXT("publication_event_id")))
+    {
+        FString IdText; FGuid Guid;
+        if (!Offer->TryGetStringField(TEXT("publication_event_id"),IdText) ||
+            !FGuid::ParseExact(IdText,EGuidFormats::DigitsWithHyphens,Guid) || !Guid.IsValid()) return true;
+        FOGWorldEvent Event; bool Found=false;
+        if (!Store.TryReadWorldEvent(FOGEntityId(Guid),Found,Event,Error)) return false;
+        Proven=Found && Event.EventId==FOGEntityId(Guid) && Matches(Event);
+        return true;
+    }
+    // Historical allocations did not retain the publication ID in their
+    // mutable stock row. Reopen exact typed history for that offer entity.
+    FOGWorldEventCursor Cursor;
+    while (true)
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(OfferId,OfferEvent,false,64,Cursor,Events,Next,Error)) return false;
+        for (const auto& Event:Events)
+            if (Matches(Event)) { Proven=true; return true; }
+        if (!Next.EventId.IsValid()) return true;
+        if (Cursor.EventId.IsValid() && (Next.WorldTick>Cursor.WorldTick ||
+            (Next.WorldTick==Cursor.WorldTick && Next.EventId.ToString()>=Cursor.EventId.ToString())))
+        { Error=TEXT("Canonical offer publication history did not advance."); return false; }
+        Cursor=Next;
+    }
+}
 FOGEntityId Party(const FOGObjectActionContext& C,EOGObjectActionParty Which)
 { return Which==EOGObjectActionParty::Ruler?C.RulerId:C.CounterpartyId; }
 void ItemQuote(FString& S,const FOGItemInstanceRecord& I)
@@ -123,10 +171,17 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         { Out.MissingRequirements.Add(TEXT("No valid canonical offer is available from this counterparty.")); }
         else
         {
-            if ((!Allowed.IsEmpty() && Allowed!=C.RulerId.ToString()) || Remaining==0 || Tick<Opens || (Closes>=0 && Tick>=Closes))
-                Out.MissingRequirements.Add(TEXT("This stored offer is unavailable, exhausted or outside its availability window."));
-            Out.OfferStateJson=OfferState; Out.OfferRemaining=Remaining;
-            AppendObjectServicePart(Quote,OfferState); AppendObjectServicePart(Quote,LexToString(OfferRevision));
+            bool Proven=false;
+            if (!FindOfferPublication(Store,Out.OfferId,Offer,Action,Counterparty,Allowed,Opens,Closes,Remaining,Tick,Proven,Error)) return false;
+            if (!Proven)
+                Out.MissingRequirements.Add(TEXT("This offer does not have a matching canonical publication at this time."));
+            else
+            {
+                if ((!Allowed.IsEmpty() && Allowed!=C.RulerId.ToString()) || Remaining==0 || Tick<Opens || (Closes>=0 && Tick>=Closes))
+                    Out.MissingRequirements.Add(TEXT("This stored offer is unavailable, exhausted or outside its availability window."));
+                Out.OfferStateJson=OfferState; Out.OfferRemaining=Remaining;
+                AppendObjectServicePart(Quote,OfferState); AppendObjectServicePart(Quote,LexToString(OfferRevision));
+            }
         }
     }
     else if (C.CounterpartyId.IsValid())
@@ -645,7 +700,8 @@ bool FOGObjectActionService::PublishOfferInTransaction(const UOGObjectActionDefi
         { Error=TEXT("Offer request ID belongs to a different event."); return false; }
         return true; // Never replenish already-consumed stock on publication retries.
     }
-    if (!Store.UpsertEntity(Id,TEXT("object_action_offer"),Tick,Json,Error)) return false;
+    Offer->SetStringField(TEXT("publication_event_id"),RequestId.ToString());
+    if (!Store.UpsertEntity(Id,TEXT("object_action_offer"),Tick,Write(Offer),Error)) return false;
     FOGWorldEvent Event; Event.EventId=RequestId; Event.EventType=OfferEvent; Event.PrimaryEntity=Id;
     Event.RelatedEntities={Counterparty}; if (AllowedRuler.IsValid()) Event.RelatedEntities.Add(AllowedRuler);
     Event.WorldTick=Tick; Event.PayloadJson=Json;

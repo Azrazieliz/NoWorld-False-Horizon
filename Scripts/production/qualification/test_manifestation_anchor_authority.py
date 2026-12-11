@@ -32,13 +32,23 @@ class ManifestationAnchorAuthorityTests(unittest.TestCase):
         return self.db.execute("SELECT changes()").fetchone()[0]
 
     def row(self, territory=None, tick=None, level=1, acquired=10, ordinal=0,
-            pull=None, reconstruct=False):
+            pull=None, reconstruct=False, lifecycle="active"):
         return ("copy", "ruler", "identity", "version", level, "MR", "{}", acquired, ordinal,
-                pull, territory, tick, "active", "", int(reconstruct))
+                pull, territory, tick, lifecycle, "", int(reconstruct))
 
     def read(self):
         return self.db.execute("SELECT world_mode_anchor_territory_id,world_mode_anchor_tick,level "
                                "FROM character_manifestations WHERE manifestation_entity_id = 'copy'").fetchone()
+
+    def test_convergence_terminal_lifecycle_cannot_be_reactivated_or_relabeled(self):
+        lifecycle = sql("OGSQLiteWorldStore.Manifestations.cpp", "SetManifestationLifecycle")
+        self.assertEqual(self.write(lifecycle, ("converged", "copy")), 1)
+        self.assertEqual(self.write(lifecycle, ("converged", "copy")), 1)
+        for target in ("active", "grand", "archived"):
+            self.assertEqual(self.write(lifecycle, (target, "copy")), 0)
+            self.assertEqual(self.write(self.upsert, self.row(lifecycle=target)), 0)
+        self.assertEqual(self.db.execute("SELECT lifecycle_state FROM character_manifestations").fetchone(),
+                         ("converged",))
 
     def test_generic_writer_cannot_establish_first_anchor(self):
         self.assertEqual(self.write(self.upsert, self.row("controlled", 20, 2)), 0)

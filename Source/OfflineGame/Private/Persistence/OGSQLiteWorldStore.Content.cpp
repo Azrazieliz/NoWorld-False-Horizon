@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 #include "sqlite/sqlite3.h"
 
@@ -138,6 +139,8 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestationRow(
         "build_label = excluded.build_label "
         "WHERE character_manifestations.world_mode_anchor_territory_id IS excluded.world_mode_anchor_territory_id "
         "AND character_manifestations.world_mode_anchor_tick IS excluded.world_mode_anchor_tick "
+        "AND (lower(character_manifestations.lifecycle_state) <> 'converged' "
+        "OR lower(excluded.lifecycle_state) = 'converged') "
         "AND (?15 = 1 OR ("
         "character_manifestations.acquisition_world_tick IS excluded.acquisition_world_tick "
         "AND character_manifestations.acquisition_ordinal IS excluded.acquisition_ordinal "
@@ -202,7 +205,7 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestationRow(
     const bool bStepped = bBound && sqlite3_step(Statement) == SQLITE_DONE;
     const bool bSucceeded = bStepped && sqlite3_changes(Database) == 1;
     const FString SqlError = bSucceeded ? FString() :
-        (bStepped ? TEXT("Acquisition or first World Mode anchor evidence cannot be changed through a Manifestation update.") :
+        (bStepped ? TEXT("Manifestation update cannot alter acquisition, first World Mode anchor, or terminal Convergence lifecycle.") :
             LastError(TEXT("Upsert Character Manifestation")));
     sqlite3_finalize(Statement);
 
@@ -473,6 +476,12 @@ bool FOGSQLiteWorldStore::IsContentPackageActivated(
     const int32 StepResult = sqlite3_step(Statement);
     if (StepResult == SQLITE_ROW)
     {
+        if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, 1))
+        {
+            OutError = TEXT("Stored package activation is not a canonical boolean.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutKnown = true;
         bOutActivated = sqlite3_column_int(Statement, 0) != 0;
     }
