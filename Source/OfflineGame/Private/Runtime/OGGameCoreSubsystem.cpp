@@ -852,30 +852,34 @@ bool UOGGameCoreSubsystem::GenerateDiagnosticsBundle(
         OutError);
 }
 
+bool UOGGameCoreSubsystem::PrepareCanonicalRecoveryCapture(FString& OutError)
+{
+    OutError.Reset();
+    if (!WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() ||
+        bCanonicalReleaseCallInProgress || bSubmittingNativeAction)
+    {
+        OutError = TEXT("Recovery capture requires an open, settled canonical World.");
+        return false;
+    }
+
+    // A valid World may outlive a refused package or gameplay startup.
+    // Back up its committed state without pumping a partial runtime.
+    if (bCoreReady && !bReleasingCanonicalRuntime &&
+        (!FlushCanonicalClockBoundary(OutError) ||
+         !CheckpointOwnedNativeEncounter(OutError) ||
+         !CheckpointPlayerWorldState(OutError)))
+    {
+        return false;
+    }
+    return WorldStore->Checkpoint(OutError);
+}
+
 bool UOGGameCoreSubsystem::CreateManualRecoverySnapshot(
     FString& OutSnapshotPath,
     FString& OutError)
 {
     OutSnapshotPath.Reset();
-    OutError.Reset();
-
-    if (!WorldStore || !WorldStore->IsOpen())
-    {
-        OutError = TEXT("Authoritative game core is not ready.");
-        return false;
-    }
-    if (bCanonicalReleaseCallInProgress)
-    { OutError=TEXT("Cannot snapshot while canonical teardown callbacks are executing."); return false; }
-    // On a refused teardown the store is still open, but live consumers have
-    // already released. A retry may snapshot the committed store, not pump a
-    // partially destroyed simulation or recreate released presentation state.
-    if (!bReleasingCanonicalRuntime)
-    {
-        if (!FlushCanonicalClockBoundary(OutError) || !CheckpointOwnedNativeEncounter(OutError)) return false;
-        if (!CheckpointPlayerWorldState(OutError)) return false;
-    }
-    else if (!WorldStore->Checkpoint(OutError)) return false;
-
+    if (!PrepareCanonicalRecoveryCapture(OutError)) return false;
     return CreateSettledManualRecoverySnapshot(OutSnapshotPath, OutError);
 }
 
@@ -920,22 +924,7 @@ bool UOGGameCoreSubsystem::ExportCanonicalWorldBackup(
     OutBackupId.Reset();
     OutError.Reset();
 
-    if (!WorldStore || !WorldStore->IsOpen())
-    {
-        OutError = TEXT("Authoritative game core is not ready.");
-        return false;
-    }
-    if (!FlushCanonicalClockBoundary(OutError) || !CheckpointOwnedNativeEncounter(OutError)) return false;
-    if (!CheckpointPlayerWorldState(OutError)) return false;
-
-    FString CheckpointError;
-    if (!WorldStore->Checkpoint(CheckpointError))
-    {
-        OutError = FString::Printf(
-            TEXT("World checkpoint failed before export: %s"),
-            *CheckpointError);
-        return false;
-    }
+    if (!PrepareCanonicalRecoveryCapture(OutError)) return false;
 
     const FString DatabaseDirectory =
         FPaths::Combine(

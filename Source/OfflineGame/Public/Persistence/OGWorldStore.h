@@ -305,7 +305,8 @@ public:
     virtual bool ListProjectPhases(
         const FOGEntityId&, TArray<FOGProjectPhaseRecord>&, FString&) const = 0;
     virtual bool UpsertProjectAssignment(
-        const FOGProjectAssignmentRecord&, FString&) = 0;
+        const FOGProjectAssignmentRecord&, FString&,
+        const FOGProjectWriteAuthority* Authority = nullptr) = 0;
     virtual bool ListProjectAssignments(
         const FOGEntityId&, TArray<FOGProjectAssignmentRecord>&, FString&) const = 0;
 

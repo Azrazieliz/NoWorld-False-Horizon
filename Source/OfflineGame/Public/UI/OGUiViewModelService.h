@@ -117,6 +117,10 @@ public:
         FOGWorldHudViewModel& OutViewModel,
         FString& OutError) const;
 
+    /** Shared read-only proof for knowledge reused by Intelligence and report analysis. */
+    static bool VerifyProjectedKnowledgeFact(IOGWorldStore& Store,const FOGKnowledgeFactRecord& Fact,
+        int64 AsOfWorldTick,bool& Visible,FString& Error);
+
     static FOGKnowledgeFactViewModel ProjectKnowledgeFact(
         const FOGKnowledgeFactRecord* Fact,
         bool bOutdated);

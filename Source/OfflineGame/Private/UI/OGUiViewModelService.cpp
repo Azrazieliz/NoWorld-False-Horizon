@@ -1250,6 +1250,33 @@ bool MatchesTypedDispatchFact(const FOGKnowledgeFactRecord& Fact, const FOGWorld
 }
 }
 
+bool FOGUiViewModelService::VerifyProjectedKnowledgeFact(IOGWorldStore& Store,const FOGKnowledgeFactRecord& Fact,
+    int64 AsOfWorldTick,bool& Visible,FString& Error)
+{
+    Visible=false;
+    if (Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick<Fact.LearnedWorldTick ||
+        Fact.UpdatedWorldTick>AsOfWorldTick || (Fact.bHasEvidenceWorldTick &&
+        (Fact.EvidenceWorldTick<0 || Fact.EvidenceWorldTick>Fact.UpdatedWorldTick)))
+        return true;
+    if (Fact.FactKey==FOGSharedWorldStateService::LocationKnowledgeFactKey())
+    {
+        EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
+        return FOGSharedWorldStateService(Store).TryReadLocationKnowledge(Fact.OwnerEntityId,
+            Fact.SubjectEntityId,Visible,Level,Error,AsOfWorldTick);
+    }
+    if (!Fact.SourceEventId.IsValid())
+    {
+        Visible=true; // Legacy/source-less belief is not a claimed event.
+        return true;
+    }
+    bool Found=false;
+    FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Receipt,Error)) return false;
+    Visible=Found && Receipt.EventId==Fact.SourceEventId && Receipt.WorldTick>=0 &&
+        Receipt.WorldTick<=Fact.UpdatedWorldTick && MatchesTypedDispatchFact(Fact, Receipt);
+    return true;
+}
+
 bool FOGUiViewModelService::BuildIntelligence(
     const FOGEntityId& RulerId,
     TArray<FOGIntelligenceEntryViewModel>& OutEntries,
@@ -1278,16 +1305,10 @@ bool FOGUiViewModelService::BuildIntelligence(
          Facts)
     {
         if (Fact.OwnerEntityId != RulerId) continue;
-        if (Fact.SourceEventId.IsValid() && Fact.FactKey != FOGSharedWorldStateService::LocationKnowledgeFactKey())
-        {
-            bool Found = false;
-            FOGWorldEvent Receipt;
-            if (!Store.TryReadWorldEvent(Fact.SourceEventId, Found, Receipt, OutError))
-            { OutEntries.Reset(); return false; }
-            // Keep other knowledge producers' rules as-is. The exact
-            // authored Dispatch receipt below can only attest its own fact.
-            if (Found && !MatchesTypedDispatchFact(Fact, Receipt)) continue;
-        }
+        bool Visible=false;
+        if (!VerifyProjectedKnowledgeFact(Store,Fact,MAX_int64,Visible,OutError))
+        { OutEntries.Reset(); return false; }
+        if (!Visible) continue;
         FOGIntelligenceEntryViewModel View;
         View.FactKey =
             Fact.FactKey;

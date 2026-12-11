@@ -10,7 +10,7 @@ class ProjectAssignmentAcquisitionTests(unittest.TestCase):
     def test_assignment_writer_requires_actual_acquisition_before_reserving(self):
         writer = SRC.split("bool FOGProjectService::SetOwnedPhaseAssignment(", 1)[1]
         self.assertIn("bAssigned && (!Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick < 0 || Copy.AcquisitionWorldTick > Tick)", writer)
-        self.assertLess(writer.index("Copy.AcquisitionWorldTick > Tick"), writer.index("AssignProjectRole(Assignment"))
+        self.assertLess(writer.index("Copy.AcquisitionWorldTick > Tick"), writer.index("Store.UpsertProjectAssignment(Assignment"))
 
     def test_legacy_roles_and_dated_training_cannot_borrow_future_manifests(self):
         phase = SRC.split("bool SettleConditionalPhase(", 1)[1]
@@ -26,7 +26,7 @@ class ProjectAssignmentAcquisitionTests(unittest.TestCase):
         proof = writer.index("ListOwnedProjects(Owner, ExpectedIssuedLocation, Issued, Error, ProjectId)")
         self.assertIn("Project.LocationId != ExpectedIssuedLocation", writer)
         self.assertLess(writer.index("BeginTransaction("), proof)
-        self.assertLess(proof, writer.index("AssignProjectRole(Assignment, Error)"))
+        self.assertLess(proof, writer.index("Store.UpsertProjectAssignment(Assignment, Error, &Authority)"))
         native = ROOT / "Source/OfflineGame/Private/UI/OGGate12NativeRulerProjects.cpp"
         slot = native.read_text().split(".SetOwnedPhaseAssignment(", 1)[1].split("ProjectOrderFeedback", 1)[0]
         self.assertIn("Holding->RootLocationId", slot)

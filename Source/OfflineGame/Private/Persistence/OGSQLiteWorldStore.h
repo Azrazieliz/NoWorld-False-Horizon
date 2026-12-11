@@ -260,7 +260,8 @@ public:
     virtual bool ListProjectPhases(
         const FOGEntityId&, TArray<FOGProjectPhaseRecord>&, FString&) const override;
     virtual bool UpsertProjectAssignment(
-        const FOGProjectAssignmentRecord&, FString&) override;
+        const FOGProjectAssignmentRecord&, FString&,
+        const FOGProjectWriteAuthority* Authority = nullptr) override;
     virtual bool ListProjectAssignments(
         const FOGEntityId&, TArray<FOGProjectAssignmentRecord>&, FString&) const override;
 

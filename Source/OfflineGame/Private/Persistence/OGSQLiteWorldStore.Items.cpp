@@ -1,4 +1,6 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Progression/OGCharacterProgressionService.h"
+#include "Misc/ScopeExit.h"
 
 #include "sqlite/sqlite3.h"
 #include "Persistence/OGSQLiteExactInteger.h"
@@ -1468,12 +1470,27 @@ bool FOGSQLiteWorldStore::UpsertManifestationPresentationState(
         return false;
     }
 
+    // Wardrobe commands and authored interactions commit to this same
+    // body row. Observe its current Version inside the writer transaction.
+    if (!BeginTransaction(OutError)) return false;
+    bool Committed=false;
+    ON_SCOPE_EXIT { if (!Committed) { FString Ignored; RollbackTransaction(Ignored); } };
+    FOGCharacterManifestationRecord Copy; bool Found=false;
+    if (!TryReadCharacterManifestation(State.ManifestationId,Found,Copy,OutError)) return false;
+    if (!Found || Copy.ManifestationId!=State.ManifestationId)
+    { OutError=TEXT("Presentation requires the actual canonical Manifestation body."); return false; }
+    if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(*this,Copy,State.UpdatedWorldTick,OutError))
+        return false;
+
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO manifestation_presentation_state("
         "manifestation_entity_id, selected_skin_content_id, outfit_state_json, presentation_variant_state_json, updated_world_tick"
         ") SELECT ?1, ?2, ?3, ?4, ?5 FROM character_manifestations m "
+        "JOIN entities e ON e.id = m.manifestation_entity_id "
         "WHERE m.manifestation_entity_id = ?1 AND lower(m.lifecycle_state) IN ('active', 'grand') "
+        "AND e.kind = 'character_manifestation' AND typeof(e.created_world_tick) = 'integer' "
+        "AND e.created_world_tick BETWEEN 0 AND ?5 "
         "AND typeof(m.acquisition_world_tick) = 'integer' AND m.acquisition_world_tick BETWEEN 0 AND ?5 "
         "ON CONFLICT(manifestation_entity_id) DO UPDATE SET "
         "selected_skin_content_id = excluded.selected_skin_content_id, "
@@ -1505,7 +1522,9 @@ bool FOGSQLiteWorldStore::UpsertManifestationPresentationState(
     if (bSucceeded && !bPersisted)
         OutError = TEXT("Manifestation presentation requires a live acquired copy and cannot overwrite newer or invalid canonical history.");
     sqlite3_finalize(Statement);
-    return bPersisted;
+    if (!bPersisted || !CommitTransaction(OutError)) return false;
+    Committed=true;
+    return true;
 }
 
 bool FOGSQLiteWorldStore::TryReadManifestationPresentationState(

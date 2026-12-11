@@ -1023,6 +1023,13 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
         Error = TEXT("This is not an active owned Project.");
         return Rollback();
     }
+    bool bRequiresOwner = false;
+    if (!Store.RequiresOwnedProjectExecution(Project, bRequiresOwner, Error)) return Rollback();
+    if (bRequiresOwner && !ExpectedIssuedLocation.IsValid())
+    {
+        Error = TEXT("Select the issued holding before changing an installed Project role.");
+        return Rollback();
+    }
     if (ExpectedIssuedLocation.IsValid())
     {
         TArray<FOGProjectRecord> Issued;
@@ -1116,7 +1123,8 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
         Error = TEXT("Could not save the selected Project assignment.");
         return Rollback();
     }
-    if (!AssignProjectRole(Assignment, Error) || !Store.CommitTransaction(Error)) return Rollback();
+    const FOGProjectWriteAuthority Authority;
+    if (!Store.UpsertProjectAssignment(Assignment, Error, &Authority) || !Store.CommitTransaction(Error)) return Rollback();
     return true;
 }
 

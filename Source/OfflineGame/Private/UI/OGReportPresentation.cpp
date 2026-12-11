@@ -50,13 +50,16 @@ bool FOGReportPresentation::Read(IOGWorldStore& Store, const FOGEntityId& Ruler,
 {
     Out = FOGReportPresentation();
     Error.Reset();
-    if (!Ruler.IsValid() || Report.OwnerEntityId != Ruler || !Report.ReportId.IsValid() || WorldTick < 0)
+    if (!Ruler.IsValid() || Report.OwnerEntityId != Ruler || !Report.ReportId.IsValid() || WorldTick < 0 ||
+        Report.CreatedWorldTick<0 || Report.CreatedWorldTick>WorldTick ||
+        (Report.bAcknowledged && Report.AcknowledgedWorldTick<Report.CreatedWorldTick))
     {
         Error = TEXT("This report is unavailable for the current Ruler.");
         return false;
     }
 
-    Out.bUrgent = !Report.bAcknowledged && Report.Priority >= FOGReportService::UrgentPriority;
+    const bool bAcknowledgedAt=Report.bAcknowledged && Report.AcknowledgedWorldTick<=WorldTick;
+    Out.bUrgent = !bAcknowledgedAt && Report.Priority >= FOGReportService::UrgentPriority;
     TSharedPtr<FJsonObject> Payload;
     if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Report.PayloadJson), Payload) && Payload)
     {
@@ -73,6 +76,12 @@ bool FOGReportPresentation::Read(IOGWorldStore& Store, const FOGEntityId& Ruler,
     bool bSourceFound = false;
     if (Report.SourceWorldEventId.IsValid() &&
         !Store.TryReadWorldEvent(Report.SourceWorldEventId, bSourceFound, Source, Error)) return false;
+    if (bSourceFound && (Source.EventId!=Report.SourceWorldEventId ||
+        Source.WorldTick<0 || Source.WorldTick>Report.CreatedWorldTick))
+    {
+        Error=TEXT("This report's retained source falls outside its causal history.");
+        return false;
+    }
     if (bSourceFound && Source.EventType == TEXT("territory.displaced"))
     {
         Out.bUrgent = false;
@@ -88,7 +97,7 @@ bool FOGReportPresentation::Read(IOGWorldStore& Store, const FOGEntityId& Ruler,
                 Claim.ReclaimDeadlineWorldTick >= WorldTick)
             {
                 Out.DeadlineWorldTick = Claim.ReclaimDeadlineWorldTick;
-                Out.bUrgent = !Report.bAcknowledged;
+                Out.bUrgent = !bAcknowledgedAt;
             }
         }
     }
@@ -106,8 +115,12 @@ bool FOGReportPresentation::Read(IOGWorldStore& Store, const FOGEntityId& Ruler,
     if (!Store.ListKnowledgeFactsByOwner(Ruler, Facts, Error)) return false;
     for (const FOGKnowledgeFactRecord& Fact : Facts)
     {
-        if (Fact.SourceEventId != Source.EventId && Fact.SubjectEntityId != Source.PrimaryEntity &&
-            !Source.RelatedEntities.Contains(Fact.SubjectEntityId)) continue;
+        if (Fact.OwnerEntityId!=Ruler || (Fact.SourceEventId!=Source.EventId &&
+            (!Fact.SubjectEntityId.IsValid() || (Fact.SubjectEntityId!=Source.PrimaryEntity &&
+            !Source.RelatedEntities.Contains(Fact.SubjectEntityId))))) continue;
+        bool Visible=false;
+        if (!FOGUiViewModelService::VerifyProjectedKnowledgeFact(Store,Fact,WorldTick,Visible,Error)) return false;
+        if (!Visible) continue;
 
         const auto Knowledge = FOGUiViewModelService::ProjectKnowledgeFact(&Fact, false);
         const FString Belief = KnowledgeStateLabel(Knowledge.KnowledgeState);

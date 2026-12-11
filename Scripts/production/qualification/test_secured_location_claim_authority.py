@@ -26,7 +26,7 @@ class SecuredLocationClaimsTests(unittest.TestCase):
             "bool FOGProjectService::AssignProjectRole(", 1)[0]
         self.assertIn("Project.LocationId, Owner, FOGEntityId(), Tick, bControlled", assignment)
         self.assertLess(assignment.index(".HasSecuredControlAtLocation("), assignment.index("if (!bControlled)"))
-        self.assertLess(assignment.index("if (!bControlled)"), assignment.index("AssignProjectRole(Assignment, Error)"))
+        self.assertLess(assignment.index("if (!bControlled)"), assignment.index("Store.UpsertProjectAssignment(Assignment, Error, &Authority)"))
 
     def test_foreign_claim_checked_across_all_live_territories(self):
         source = (ROOT / "World/OGTerritoryControlService.cpp").read_text(encoding="utf-8")

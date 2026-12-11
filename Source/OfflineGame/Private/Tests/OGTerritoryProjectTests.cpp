@@ -931,6 +931,17 @@ bool FOGProjectPlanVersionCustodyTest::RunTest(const FString&)
     TestFalse(TEXT("The raw store cannot retime an installed pending phase"), Store.UpsertProjectPhase(Edited, Error));
     Edited.PhaseId = FOGContentId(TEXT("test:phase.injection"));
     TestFalse(TEXT("Generic service cannot append a new phase to an issued plan"), Projects.SetProjectPhase(Edited, Error));
+    FOGProjectAssignmentRecord Unwitnessed;
+    Unwitnessed.ProjectId = ProjectId;
+    Unwitnessed.AssigneeEntityId = Ruler;
+    Unwitnessed.RoleId = FOGContentId(TEXT("test:role.unwitnessed"));
+    TestFalse(TEXT("Direct store cannot create a raw assignment for an installed Project"),
+        Store.UpsertProjectAssignment(Unwitnessed, Error));
+    TestFalse(TEXT("Generic service cannot inject a dated assignment into installed work"),
+        Projects.AssignProjectRole(Unwitnessed, Error));
+    TArray<FOGProjectAssignmentRecord> SavedAssignments;
+    TestTrue(TEXT("No rejected assignment was persisted"),
+        Store.ListProjectAssignments(ProjectId, SavedAssignments, Error) && SavedAssignments.IsEmpty());
     FOGProjectRecord Header;
     TArray<FOGProjectPhaseRecord> Saved;
     bool bHeaderFound = false;

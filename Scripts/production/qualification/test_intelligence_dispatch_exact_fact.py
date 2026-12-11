@@ -22,7 +22,7 @@ class IntelligenceDispatchExactFact(unittest.TestCase):
             self.assertIn(marker, src)
         view = src.split("bool FOGUiViewModelService::BuildIntelligence(", 1)[1]
         view = view.split("FOGKnowledgeFactViewModel FOGUiViewModelService::ProjectKnowledgeFact", 1)[0]
-        self.assertLess(view.index("MatchesTypedDispatchFact(Fact, Receipt)"),
+        self.assertLess(view.index("VerifyProjectedKnowledgeFact(Store,Fact,MAX_int64"),
                         view.index("ProjectKnowledgeFact("))
 
     def test_legacy_dispatch_receipts_remain_key_bound(self):

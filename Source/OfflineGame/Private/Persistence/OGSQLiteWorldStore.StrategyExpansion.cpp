@@ -2169,7 +2169,8 @@ bool FOGSQLiteWorldStore::ListProjectPhases(
 
 bool FOGSQLiteWorldStore::UpsertProjectAssignment(
     const FOGProjectAssignmentRecord& Assignment,
-    FString& OutError)
+    FString& OutError,
+    const FOGProjectWriteAuthority* Authority)
 {
     OutError.Reset();
 
@@ -2181,6 +2182,27 @@ bool FOGSQLiteWorldStore::UpsertProjectAssignment(
             TEXT("Project assignment is invalid.");
         return false;
     }
+
+    if (Authority && !IsWriteTransactionActive())
+    { OutError = TEXT("Owned Project assignment needs its originating World transaction."); return false; }
+    if (!BeginTransaction(OutError)) return false;
+    bool bCommitted = false;
+    ON_SCOPE_EXIT
+    {
+        if (!bCommitted)
+        {
+            FString RollbackError;
+            if (!RollbackTransaction(RollbackError)) OutError += TEXT(" | Rollback: ") + RollbackError;
+        }
+    };
+    FOGProjectRecord Parent;
+    bool bFound = false, bRequiresOwner = false;
+    if (!TryReadProject(Assignment.ProjectId, bFound, Parent, OutError)) return false;
+    if (!bFound)
+    { OutError = TEXT("Project assignment requires its canonical parent."); return false; }
+    if (!RequiresOwnedProjectExecution(Parent, bRequiresOwner, OutError)) return false;
+    if (bRequiresOwner && !Authority)
+    { OutError = TEXT("Installed Project assignments require the owning holding and authored role."); return false; }
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
@@ -2230,7 +2252,9 @@ bool FOGSQLiteWorldStore::UpsertProjectAssignment(
     }
 
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    if (!bSucceeded || !CommitTransaction(OutError)) return false;
+    bCommitted = true;
+    return true;
 }
 
 bool FOGSQLiteWorldStore::ListProjectAssignments(
