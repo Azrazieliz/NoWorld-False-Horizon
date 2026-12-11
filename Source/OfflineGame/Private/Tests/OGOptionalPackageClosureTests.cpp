@@ -268,7 +268,19 @@ bool FOGOptionalPackageRollbackTest::RunTest(const FString&)
     FOGPackageDependencyRecord Edge;
     Edge.PackageId = Parent.PackageId; Edge.DependencyPackageId = Dep.PackageId;
     if (!FOGPackageManagerService(F.Store).SetDependency(Edge, F.Error)) return false;
-    FOGOptionalPackageHost Host(F.Store, F.Callbacks(), F.Engine());
+    auto Callbacks=F.Callbacks();
+    TSet<FOGContentId> Published;
+    bool bRejectParentWithdrawal=false;
+    Callbacks.AdmitContent=[&](const FOGContentPackageRecord& Record,const FOGOptionalPackageContainer&,
+        const TArray<FOGContentId>&,FString&)
+    { Published.Add(Record.PackageId); return true; };
+    Callbacks.WithdrawContent=[&](const FOGContentId& Id,FString& Error)
+    {
+        if (Id==Parent.PackageId && bRejectParentWithdrawal)
+        { Error=TEXT("fixture parent withdrawal rejection"); return false; }
+        return Published.Remove(Id)==1;
+    };
+    FOGOptionalPackageHost Host(F.Store,MoveTemp(Callbacks),F.Engine());
     FGuid Lease;
     F.RejectMount = Parent.InstallUri;
     TestFalse(TEXT("Second physical mount failure rolls back first mount"), Host.Acquire(Parent.PackageId, Lease, F.Error));
@@ -285,6 +297,7 @@ bool FOGOptionalPackageRollbackTest::RunTest(const FString&)
         "WHEN NEW.package_id = 'diagnostic:optional.rollback_parent' AND NEW.activated = 1 "
         "BEGIN SELECT RAISE(ABORT, 'fixture activation rejection'); END;"));
     F.RejectUnmount = Parent.InstallUri;
+    bRejectParentWithdrawal=true;
     TestFalse(TEXT("Canonical activation failure rolls back logical activation"), Host.Acquire(Parent.PackageId, Lease, F.Error));
     FOGContentPackageRecord Read;
     TestTrue(TEXT("Read original dependency after rollback"), F.Read(Dep.PackageId, Read));
@@ -294,9 +307,13 @@ bool FOGOptionalPackageRollbackTest::RunTest(const FString&)
     TestTrue(TEXT("Failed parent unmount remains tracked"), Host.IsMounted(Parent.PackageId));
     TestTrue(TEXT("Still-mounted dependent protects dependency"), Host.IsMounted(Dep.PackageId));
     TestFalse(TEXT("Canonical failure grants no consumer lease"), Host.HasOutstandingLeases());
+    TestTrue(TEXT("Failed dependent withdrawal preserves its published dependency"),
+        Published.Contains(Parent.PackageId) && Published.Contains(Dep.PackageId));
+    bRejectParentWithdrawal=false;
     F.RejectUnmount.Reset();
     TestTrue(TEXT("Remove canonical failure trigger"), F.Trigger("DROP TRIGGER reject_optional_activation;"));
     TestTrue(TEXT("Retry reverse dependency cleanup"), Host.UnmountAll(F.Error));
+    TestTrue(TEXT("Successful retry withdraws both definitions"),Published.IsEmpty());
     return true;
 }
 

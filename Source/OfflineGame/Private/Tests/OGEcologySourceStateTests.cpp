@@ -1,5 +1,6 @@
 #include "World/OGEcologySourceState.h"
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Events/OGWorldEvent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "HAL/FileManager.h"
@@ -53,6 +54,34 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
     bool Known=false;
     TestTrue(TEXT("Owner knows surveyed source"),State.IsKnownTo(Store,Ruler,Known,Error) && Known);
     TestTrue(TEXT("Uninvolved Ruler does not inherit knowledge"),State.IsKnownTo(Store,Other,Known,Error) && !Known);
+    bool HasSurvey = false;
+    FOGKnowledgeFactRecord Survey;
+    if (!TestTrue(TEXT("Read canonical survey fact"), Store.TryReadKnowledgeFact(
+        Ruler, TEXT("ecology.source_surveyed"), State.Id, HasSurvey, Survey, Error) && HasSurvey)) return false;
+    auto FalseSurvey = Survey;
+    FalseSurvey.SourceEventId = FOGEntityId::NewId();
+    TestTrue(TEXT("A nonexistent receipt cannot authorize a source"),
+        Store.UpsertKnowledgeFact(FalseSurvey, Error) && State.IsKnownTo(Store, Ruler, Known, Error) && !Known);
+
+    FOGWorldEvent WrongReceipt;
+    WrongReceipt.EventId = FOGEntityId::NewId();
+    WrongReceipt.EventType = TEXT("ecology.source_harvested");
+    WrongReceipt.PrimaryEntity = Ruler;
+    WrongReceipt.RelatedEntities = {Ruler, State.Id, State.Location};
+    WrongReceipt.WorldTick = Survey.UpdatedWorldTick;
+    WrongReceipt.PayloadJson = Survey.ValueJson;
+    FalseSurvey.SourceEventId = WrongReceipt.EventId;
+    TestTrue(TEXT("A different canonical event cannot authorize a survey"),
+        Store.AppendWorldEvent(WrongReceipt, Error) && Store.UpsertKnowledgeFact(FalseSurvey, Error) &&
+        State.IsKnownTo(Store, Ruler, Known, Error) && !Known);
+
+    FalseSurvey = Survey;
+    ++FalseSurvey.EvidenceWorldTick;
+    TestTrue(TEXT("Even matching receipt identity needs matching evidence chronology"),
+        Store.UpsertKnowledgeFact(FalseSurvey, Error) && State.IsKnownTo(Store, Ruler, Known, Error) && !Known);
+    TestTrue(TEXT("Restoring exact witnessed survey brings authorization back"),
+        Store.UpsertKnowledgeFact(Survey, Error) && State.IsKnownTo(Store, Ruler, Known, Error) && Known);
+
     TestFalse(TEXT("Cannot deplete outside a transaction"),State.Write(Store,true,Error));
     if (!TestTrue(TEXT("Begin depletion"),Store.BeginTransaction(Error))) return false;
     if (!TestTrue(TEXT("Stage depletion"),State.Write(Store,true,Error))) return false;

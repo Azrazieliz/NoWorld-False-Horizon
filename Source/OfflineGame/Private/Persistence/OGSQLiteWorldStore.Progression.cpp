@@ -1274,13 +1274,21 @@ bool FOGSQLiteWorldStore::UpsertGrandClassSeat(
         "class_content_id, bearer_entity_id, appointed_world_tick, "
         "seat_state, mandate_state_json"
         " ) SELECT ?1, ?2, ?3, ?4, ?5 WHERE "
-        "EXISTS (SELECT 1 FROM grand_class_seats WHERE class_content_id = ?1 "
+        "EXISTS (SELECT 1 FROM entities bearer "
+        "LEFT JOIN character_manifestations m ON m.manifestation_entity_id = bearer.id "
+        "WHERE bearer.id = ?2 AND typeof(bearer.created_world_tick) = 'integer' "
+        "AND bearer.created_world_tick >= 0 AND bearer.created_world_tick <= ?3 "
+        "AND ((m.manifestation_entity_id IS NULL AND lower(bearer.kind) <> 'character_manifestation') "
+        "OR (lower(m.lifecycle_state) IN ('active', 'grand') "
+        "AND typeof(m.acquisition_world_tick) = 'integer' "
+        "AND m.acquisition_world_tick >= 0 AND m.acquisition_world_tick <= ?3))) "
+        "AND (EXISTS (SELECT 1 FROM grand_class_seats WHERE class_content_id = ?1 "
         "AND bearer_entity_id = ?2 AND appointed_world_tick = ?3) OR "
         "EXISTS (SELECT 1 FROM entity_classes WHERE class_content_id = ?1 "
         "AND owner_entity_id = ?2 AND attained_tier = 'crown' "
         "AND typeof(recognized_world_tick) = 'integer' AND recognized_world_tick >= 0 "
         "AND typeof(updated_world_tick) = 'integer' AND updated_world_tick >= recognized_world_tick "
-        "AND updated_world_tick <= ?3) "
+        "AND updated_world_tick <= ?3)) "
         "ON CONFLICT(class_content_id) DO UPDATE SET "
         "appointed_world_tick = grand_class_seats.appointed_world_tick, "
         "seat_state = excluded.seat_state, "
@@ -1334,7 +1342,7 @@ bool FOGSQLiteWorldStore::UpsertGrandClassSeat(
     {
         OutError =
             bStepped
-                ? TEXT("Grand Class write requires attained Crown at appointment and immutable current bearer/appointment; explicit vacancy is required for succession.")
+                ? TEXT("Grand Class write requires an existing live bearer, attained Crown at appointment and immutable appointment; explicit vacancy is required for succession.")
                 : LastError(TEXT("Upsert Grand Class seat"));
     }
 

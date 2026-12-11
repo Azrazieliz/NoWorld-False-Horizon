@@ -171,5 +171,28 @@ class ProgressionHistoryTests(unittest.TestCase):
                          ("death","locked"))
 
 
+    def test_grand_admission_requires_live_crown_with_canonical_origin(self):
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertGrandClassSeat")
+        self.db.execute("UPDATE entities SET created_world_tick=14 WHERE id='owner'")
+        self.db.execute("UPDATE entities SET kind='character_manifestation' WHERE id='other'")
+        self.db.executemany("INSERT INTO entity_classes "
+                            "(owner_entity_id,class_content_id,attained_tier,recognized_world_tick,updated_world_tick) "
+                            "VALUES(?,?,'crown',5,5)", [("owner","sword"),("other","shield"),("other","bow")])
+        self.assertEqual(self.changes(write, ("sword","owner",13,"active","{}")), 0)
+        self.assertEqual(self.changes(write, ("sword","owner",14,"active","{}")), 1)
+        self.assertEqual(self.changes(write, ("shield","other",20,"active","{}")), 0)  # missing typed owner
+        self.db.execute("INSERT INTO character_manifestations "
+                        "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id,acquisition_world_tick) "
+                        "VALUES('other','owner','identity','version',21)")
+        self.assertEqual(self.changes(write, ("shield","other",20,"active","{}")), 0)
+        self.assertEqual(self.changes(write, ("shield","other",21,"active","{}")), 1)
+        self.db.execute("UPDATE character_manifestations SET lifecycle_state='grand'")
+        self.assertEqual(self.changes(write, ("shield","other",21,"active",'{"mandate":"retained"}')), 1)
+        self.db.execute("UPDATE character_manifestations SET lifecycle_state='converged'")
+        self.assertEqual(self.changes(write, ("bow","other",23,"active","{}")), 0)
+        self.assertEqual(self.changes(write, ("shield","other",21,"active",'{"mandate":"rewrite"}')), 0)
+        self.assertEqual(self.db.execute("SELECT mandate_state_json FROM grand_class_seats WHERE class_content_id='shield'").fetchone(),
+                         ('{"mandate":"retained"}',))
+
 if __name__ == "__main__":
     unittest.main()

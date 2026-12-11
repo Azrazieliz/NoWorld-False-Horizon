@@ -104,10 +104,25 @@ bool FOGEcologySourceState::IsKnownTo(IOGWorldStore& Store, const FOGEntityId& R
 
     TSharedPtr<FJsonObject> Value;
     FString RecordedLocation, RecordedRule;
-    bKnown = Fact.OwnerEntityId == Ruler && Fact.SubjectEntityId == Id && Fact.SourceEventId.IsValid() &&
-        Fact.BeliefState == TEXT("confirmed") && Decode(Fact.ValueJson, Value) &&
-        Value->TryGetStringField(TEXT("location_id"), RecordedLocation) && RecordedLocation == Location.ToString() &&
-        Value->TryGetStringField(TEXT("harvest_rule_id"), RecordedRule) && RecordedRule == HarvestRule.ToString();
+    if (Fact.OwnerEntityId != Ruler || Fact.SubjectEntityId != Id || !Fact.SourceEventId.IsValid() ||
+        !Fact.SourceEntityId.IsValid() || Fact.BeliefState != TEXT("confirmed") ||
+        !Decode(Fact.ValueJson, Value) ||
+        !Value->TryGetStringField(TEXT("location_id"), RecordedLocation) || RecordedLocation != Location.ToString() ||
+        !Value->TryGetStringField(TEXT("harvest_rule_id"), RecordedRule) || RecordedRule != HarvestRule.ToString())
+        return true;
+
+    FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(Fact.SourceEventId, bFound, Receipt, Error)) return false;
+    TSharedPtr<FJsonObject> ReceiptValue;
+    FString WitnessedLocation, WitnessedRule;
+    bKnown = bFound && Receipt.EventType == SurveyFact && Receipt.PrimaryEntity == Ruler &&
+        Receipt.RelatedEntities.Contains(Id) && Receipt.RelatedEntities.Contains(Location) &&
+        Receipt.RelatedEntities.Contains(Fact.SourceEntityId) && Receipt.WorldTick >= 0 &&
+        Receipt.WorldTick == Fact.UpdatedWorldTick &&
+        (!Fact.bHasEvidenceWorldTick || Receipt.WorldTick == Fact.EvidenceWorldTick) &&
+        Decode(Receipt.PayloadJson, ReceiptValue) &&
+        ReceiptValue->TryGetStringField(TEXT("location_id"), WitnessedLocation) && WitnessedLocation == RecordedLocation &&
+        ReceiptValue->TryGetStringField(TEXT("harvest_rule_id"), WitnessedRule) && WitnessedRule == RecordedRule;
     return true;
 }
 

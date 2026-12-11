@@ -567,6 +567,25 @@ void FOGOptionalPackageHost::RollbackContent(const TArray<FOGContentId>& NewlyAd
     {
         auto* Entry=Mounted.Find(NewlyAdmitted[I]);
         if (!Entry || !Entry->bContentAdmitted) continue;
+        // A failed dependent withdrawal leaves its published definitions
+        // live. Retain the dependency publication as well until a safe retry.
+        bool bPublishedDependent=false;
+        TSet<FOGContentId> Seen;
+        TArray<FOGContentId> Pending{NewlyAdmitted[I]};
+        while (!Pending.IsEmpty() && !bPublishedDependent)
+        {
+            const FOGContentId Current=Pending.Pop();
+            if (Seen.Contains(Current)) continue;
+            Seen.Add(Current);
+            for (const auto& Other:Mounted)
+                if (Other.Value.Dependencies.Contains(Current))
+                {
+                    if (Other.Value.bContentAdmitted) { bPublishedDependent=true; break; }
+                    Pending.Add(Other.Key);
+                }
+        }
+        if (bPublishedDependent)
+        { Error+=TEXT(" Definition rollback retained a published dependency."); continue; }
         FString WithdrawalError;
         if (Callbacks.WithdrawContent && Callbacks.WithdrawContent(NewlyAdmitted[I],WithdrawalError))
             Entry->bContentAdmitted=false;
