@@ -414,6 +414,7 @@ private:
     bool DoesLeaderReactionReachReserves(const FOGCombatUnitState& Unit, const FOGResolvedCombatAction& Action) const;
     bool ResolveNativeReactions(FString& Error,TMap<FString,int32>* RootActivations=nullptr);
     bool HasAdmittedReactionExecutor(const FOGCombatUnitState& Owner,const FOGNativePassiveTrigger& Rule,const FOGContentId& Action) const;
+    static FOGEntityId NativeReactionActionId(const FOGEntityId& BattleId,int64 QueueSequence);
     bool SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Queued,const FNativePassiveRule& Rule,
         FOGResolvedCombatAction& Action,FString& Error,bool& AuthorityFailed) const;
     struct FWorldCast

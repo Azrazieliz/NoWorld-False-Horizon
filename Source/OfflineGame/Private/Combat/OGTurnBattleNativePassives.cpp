@@ -132,6 +132,12 @@ bool FOGTurnBattle::HasAdmittedReactionExecutor(const FOGCombatUnitState& Owner,
     return Rule.SpecializedActionIds.Contains(Action)?(M && M->AdmitsReaction(Action)):
         (!M && FindNativeAbility(Owner,Action)!=nullptr);
 }
+FOGEntityId FOGTurnBattle::NativeReactionActionId(const FOGEntityId& BattleId,int64 QueueSequence)
+{
+    const FString Identity=BattleId.ToString()+FString::Printf(TEXT(":reaction:%lld"),static_cast<long long>(QueueSequence));
+    FGuid Guid; FGuid::ParseExact(FMD5::HashAnsiString(*Identity),EGuidFormats::Digits,Guid);
+    return FOGEntityId(Guid);
+}
 bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q,const FNativePassiveRule& Registered,
     FOGResolvedCombatAction& Action,FString& Error,bool& AuthorityFailed) const
 {
@@ -140,8 +146,7 @@ bool FOGTurnBattle::SelectNativeReactionTarget(const FOGQueuedTriggeredAction& Q
     Action.InterruptPriority=Registered.Rule.Priority; Action.ActionDelay=0;
     const auto* Owner=FindUnit(Q.OwnerUnitId);
     if (!Owner) { Error=TEXT("Reaction owner is absent."); return false; }
-    const FString Identity=State.BattleId.ToString()+FString::Printf(TEXT(":reaction:%lld"),static_cast<long long>(Q.QueueSequence));
-    FGuid Guid; FGuid::ParseExact(FMD5::HashAnsiString(*Identity),EGuidFormats::Digits,Guid); Action.ActionId=FOGEntityId(Guid);
+    Action.ActionId=NativeReactionActionId(State.BattleId,Q.QueueSequence);
     if (Registered.Rule.SpecializedActionIds.Contains(Q.ActionId))
     {
         const auto* M=FOGNativeCombatMechanisms::FindForSkill(*Owner,Q.ActionId);

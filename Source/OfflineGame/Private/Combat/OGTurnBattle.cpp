@@ -1552,10 +1552,10 @@ void FOGTurnBattle::FlushTriggerRuntimeQueueToBattleQueue()
             Queued.ActionId;
         LogEvent.PayloadJson =
             FString::Printf(
-                TEXT("{\"queue_sequence\":%lld,\"trigger\":\"%s\",\"source_sequence\":%lld}"),
+                TEXT("{\"queue_sequence\":%lld,\"trigger\":\"%s\",\"source_sequence\":%lld,\"queue_sequence_exact\":\"%lld\",\"source_sequence_exact\":\"%lld\"}"),
                 Queued.QueueSequence,
                 *Queued.TriggerId.ToString(),
-                Queued.SourceSequence);
+                Queued.SourceSequence,Queued.QueueSequence,Queued.SourceSequence);
         Log.Append(MoveTemp(LogEvent));
         if (Log.HasSequenceFailure()) return;
         OutstandingTriggeredActionSequences.Add(Queued.QueueSequence);

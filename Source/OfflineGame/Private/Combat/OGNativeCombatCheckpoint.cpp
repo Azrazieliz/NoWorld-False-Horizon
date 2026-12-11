@@ -8,6 +8,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Misc/Crc.h"
+#include "Misc/LexFromString.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -612,6 +613,13 @@ public:
             if (!Units.Contains(Pair.Key) || !Pair.Value.HasValidExactEncoding() || Pair.Value.GetSign()<0) return Bad();
         int64 Previous=-1;
         TSet<FOGEntityId> OperationReceipts;
+        struct FRetainedQueueWitness
+        {
+            FOGEntityId Owner;
+            FOGContentId Action,Trigger;
+            int64 SourceSequence,LogSequence;
+        };
+        TMap<int64,FRetainedQueueWitness> RetainedQueueWitnesses;
         TMap<int64,const FOGCombatLogEvent*> ResolvedSkillReceipts;
         for (const auto& E:B.Log.Events)
         {
@@ -624,11 +632,53 @@ public:
                 OperationReceipts.Add(E.CanonicalReceiptId);
             }
             else if (E.CanonicalReceiptId.IsValid()) return Bad();
+            if (Version>=NativeCombatPhaseBoundaryVersion && E.Type==EOGCombatLogEventType::TriggeredActionQueued)
+            {
+                TSharedPtr<FJsonObject> Queue;
+                if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(E.PayloadJson),Queue) || !Queue) return Bad();
+                // Older native logs retain only the numeric projections. Do not
+                // reinterpret their potentially rounded JSON doubles as exact.
+                if (Queue->HasField(TEXT("queue_sequence_exact")) || Queue->HasField(TEXT("source_sequence_exact")))
+                {
+                    FString QueueText,SourceText,TriggerText; int64 QueueSequence=-1,SourceSequence=-1;
+                    if (!Queue->TryGetStringField(TEXT("queue_sequence_exact"),QueueText) ||
+                        !Queue->TryGetStringField(TEXT("source_sequence_exact"),SourceText) ||
+                        !Queue->TryGetStringField(TEXT("trigger"),TriggerText) ||
+                        !LexTryParseString(QueueSequence,*QueueText) || QueueText!=LexToString(QueueSequence) ||
+                        !LexTryParseString(SourceSequence,*SourceText) || SourceText!=LexToString(SourceSequence) ||
+                        QueueSequence<0 || QueueSequence>=B.TriggerRuntime.NextQueueSequence ||
+                        SourceSequence<0 || SourceSequence>=E.Sequence || RetainedQueueWitnesses.Contains(QueueSequence))
+                        return Bad();
+                    RetainedQueueWitnesses.Add(QueueSequence,FRetainedQueueWitness{
+                        E.SourceUnitId,E.SkillId,FOGContentId(MoveTemp(TriggerText)),SourceSequence,E.Sequence});
+                }
+            }
             Previous=E.Sequence;
             if (E.Type==EOGCombatLogEventType::ActionResolved && !E.bInterrupt &&
                 E.PayloadJson!=TEXT("{\"world_cast_cancelled\":true}") &&
                 E.PayloadJson!=TEXT("{\"world_action_cancelled_owner_action\":true}"))
                 ResolvedSkillReceipts.Add(E.Sequence,&E);
+        }
+        if (Version>=NativeCombatPhaseBoundaryVersion)
+        {
+            TSet<int64> RecentQueues;
+            for (const auto& Reaction:B.LastNativeReactions)
+            {
+                const auto* Rule=B.NativePassiveRules.Find(FOGTurnBattle::NativePassiveKey(Reaction.Action.SourceUnitId,Reaction.TriggerId));
+                if (!Rule || Rule->Rule.Trigger.TriggerId!=Reaction.TriggerId || Rule->PassiveSkillId!=Reaction.PassiveSkillId ||
+                    Rule->Rule.Trigger.EventType!=Reaction.EventType || !Rule->Rule.Trigger.ActionIds.Contains(Reaction.Action.SkillId) ||
+                    Reaction.QueueSequence<0 || Reaction.QueueSequence>=B.TriggerRuntime.NextQueueSequence ||
+                    Reaction.SourceSequence<0 || Reaction.SourceSequence>=B.Log.NextSequence ||
+                    RecentQueues.Contains(Reaction.QueueSequence) || Reaction.Outcome.IsEmpty()) return Bad();
+                RecentQueues.Add(Reaction.QueueSequence);
+                if (const auto* Witness=RetainedQueueWitnesses.Find(Reaction.QueueSequence))
+                    if (Witness->Owner!=Reaction.Action.SourceUnitId || Witness->Action!=Reaction.Action.SkillId ||
+                        Witness->Trigger!=Reaction.TriggerId || Witness->SourceSequence!=Reaction.SourceSequence ||
+                        Witness->LogSequence<=Reaction.SourceSequence) return Bad();
+                if (Reaction.bExecuted &&
+                    (Reaction.Action.ActionId!=FOGTurnBattle::NativeReactionActionId(S.BattleId,Reaction.QueueSequence) ||
+                     Reaction.Action.InterruptPriority!=Rule->Rule.Priority)) return Bad();
+            }
         }
         if (B.NativePhaseStartSequence<0 || B.NativePhaseStartSequence>B.Log.NextSequence) return Bad();
         TSet<int64> ClaimedSkillReceipts;
