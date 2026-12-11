@@ -71,6 +71,40 @@ struct FDevelopmentFixture
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCharacterDevelopmentRouteProofTest,
+    "OfflineGame.Progression.Development.RequiredRouteChronology",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FOGCharacterDevelopmentRouteProofTest::RunTest(const FString& Parameters)
+{
+    FDevelopmentFixture F;
+    if (!TestTrue(TEXT("Canonical development fixture"), F.Initialize())) return false;
+    auto Definition = F.Definition();
+    FOGManifestationRouteNodeRecord Node;
+    Node.ManifestationId = F.CopyA;
+    Node.RouteId = FOGContentId(TEXT("fixture:route.training"));
+    Node.NodeId = FOGContentId(TEXT("fixture:node.training"));
+    Node.State = TEXT("completed");
+    Node.bHasEnteredWorldTick = Node.bHasCompletedWorldTick = true;
+    Node.EnteredWorldTick = 10;
+    Node.CompletedWorldTick = 20;
+    Node.StateJson = TEXT("{}");
+    Definition.RequiredRoutes.Add({Node.RouteId, Node.NodeId, Node.State});
+    if (!TestTrue(TEXT("Persist exact prerequisite"), F.Store.UpsertManifestationRouteNode(Node, F.Error))) return false;
+    FOGCharacterDevelopmentService Service(F.Store);
+    FOGCharacterDevelopmentPreview Quote;
+    if (!TestTrue(TEXT("Preview canonical route requirement"), Service.Preview(F.Ruler, F.CopyA, Definition, Quote, F.Error)))
+        return false;
+    TestEqual(TEXT("Completion witnesses the earliest eligible action"), Quote.EarliestWorldTick, int64(20));
+    const FOGEntityId Request = FOGEntityId::NewId();
+    bool Already = false;
+    TestFalse(TEXT("Current persisted state cannot authorize development before the prerequisite completes"),
+        Service.Apply(F.Ruler, F.CopyA, Definition, Quote.ConfirmationToken, Request, 19, Already, F.Error));
+    TestTrue(TEXT("Completion at the exact same tick qualifies without a new delay"),
+        Service.Apply(F.Ruler, F.CopyA, Definition, Quote.ConfirmationToken, Request, 20, Already, F.Error));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGCharacterDevelopmentTransactionTest,
     "OfflineGame.Progression.Development.OwnedAtomicIdempotentAndPersistent",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

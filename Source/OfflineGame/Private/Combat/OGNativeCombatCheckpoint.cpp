@@ -377,6 +377,9 @@ public:
         for (const auto& Pair:B.NativeAbilities)
         {
             if (!Pair.Value.Validate(Error)) return false;
+            for (const auto& Condition:Pair.Value.SourceEffectReadiness)
+                if (!B.NativeEffectDefinitions.Contains(Condition.EffectId))
+                { Error=TEXT("Encounter checkpoint ability is missing an admitted effect readiness definition."); return false; }
             if (!Pair.Value.RequiredSourceCapabilities.IsEmpty() && !B.SourceCapabilities)
             { Error=TEXT("Encounter recovery requires installed canonical constitution authority."); return false; }
             if (!B.CanonicalOperations && Pair.Value.Effects.ContainsByPredicate([](const auto& Op){return Op.Operation==EOGNativeEffectOperation::CanonicalOperation;}))

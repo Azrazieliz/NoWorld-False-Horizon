@@ -24,7 +24,7 @@ bool FOGNativeAbilityDefinition::operator==(const FOGNativeAbilityDefinition& V)
 {
     return IdentityId==V.IdentityId && VersionId==V.VersionId && SkillId==V.SkillId &&
         OriginalSourceReference==V.OriginalSourceReference && MotionSemantic==V.MotionSemantic &&
-        RequiredSourceCapabilities==V.RequiredSourceCapabilities &&
+        RequiredSourceCapabilities==V.RequiredSourceCapabilities && SourceEffectReadiness==V.SourceEffectReadiness &&
         bNoResourceCost==V.bNoResourceCost && ResourceCosts==V.ResourceCosts &&
         SourceNonlethalHpCost==V.SourceNonlethalHpCost && SourceHpReadiness==V.SourceHpReadiness &&
         SourceHpThresholdBps==V.SourceHpThresholdBps && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
@@ -57,6 +57,13 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
         if (Capability.IsNone() || Capabilities.Contains(Capability))
         { Error=TEXT("Ability constitution requirements must be explicit, distinct capabilities."); return false; }
         Capabilities.Add(Capability);
+    }
+    TSet<FOGContentId> ReadyEffects;
+    for (const auto& Condition:SourceEffectReadiness)
+    {
+        if (!Condition.EffectId.IsValid() || ReadyEffects.Contains(Condition.EffectId))
+        { Error=TEXT("Effect readiness requires distinct exact effect IDs without contradictory conditions."); return false; }
+        ReadyEffects.Add(Condition.EffectId);
     }
     for (const auto* Rows:{&ResourceCosts,&ResourceChanges})
     {

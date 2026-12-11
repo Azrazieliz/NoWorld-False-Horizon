@@ -394,6 +394,28 @@ class CharacterPackageTests(unittest.TestCase):
             finally:
                 original.write_bytes(exact)
 
+    def test_material_verification_uses_editor_api_and_rejects_wrong_exact_texture(self):
+        plan = self.validate()
+        plan["manifest"]["wardrobes"] = []
+        tex = plan["manifest"]["textures"][0]
+        mat = plan["manifest"]["materials"][0]
+        texture = SimpleNamespace(get_path_name=lambda: tex["object_path"],
+                                  get_editor_property={"srgb": True, "compression_settings": "default"}.__getitem__)
+        material = SimpleNamespace(get_path_name=lambda: mat["object_path"],
+                                   get_editor_property={"two_sided": False, "blend_mode": "opaque"}.__getitem__)
+        wrong_texture = SimpleNamespace(get_path_name=lambda: tex["object_path"] + "_different")
+        assets = {tex["object_path"]: texture, mat["object_path"]: material}
+        editor = SimpleNamespace(get_material_used_textures=lambda asset: [texture] if asset is material else [])
+        u = SimpleNamespace(Texture2D=object(), Material=object(), MaterialEditingLibrary=editor,
+                            BlendMode=SimpleNamespace(BLEND_OPAQUE="opaque"),
+                            TextureCompressionSettings=SimpleNamespace(
+                                TC_DEFAULT="default", TC_NORMALMAP="normalmap", TC_MASKS="masks"))
+        with patch.object(self.mod, "_load_exact", side_effect=lambda unreal, path, cls: assets[path]):
+            self.mod._verify_native(u, plan, {"observations": []})
+            editor.get_material_used_textures = lambda asset: [wrong_texture]
+            with self.assertRaisesRegex(self.mod.ValidationError, "exact|references mismatch"):
+                self.mod._verify_native(u, plan, {"observations": []})
+
     def test_native_skeleton_rejects_extra_missing_or_reordered_bones(self):
         contract = self.doc["wardrobes"][0]["skeleton"]
         for names in (["root", "joint"], ["root", "joint", "extra", "unwanted"],

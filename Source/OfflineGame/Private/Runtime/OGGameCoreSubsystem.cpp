@@ -1171,13 +1171,17 @@ namespace
 bool AdmitSharedNativeEffects(FOGTurnBattle& Battle,const FOGNativeAbilityDefinition& Ability,FString& Error)
 {
     auto* Library=UOGDefinitionLibrary::Get();
+    auto Admit=[&](const FOGContentId& Id)
+    {
+        const auto* Asset=Library?Cast<UOGNativeCombatEffect>(Library->Resolve(TEXT("effect"),Id)):nullptr;
+        if (!Asset || !Asset->ValidateDefinition(Error) || !Battle.RegisterNativeEffect(Asset->Specification,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Missing installed shared effect: ")+Id.ToString(); return false; }
+        return true;
+    };
+    for (const auto& Condition:Ability.SourceEffectReadiness)
+        if (!Admit(Condition.EffectId)) return false;
     for (const auto& Operation:Ability.Effects)
-        if (Operation.Operation==EOGNativeEffectOperation::Apply)
-        {
-            const auto* Asset=Library?Cast<UOGNativeCombatEffect>(Library->Resolve(TEXT("effect"),Operation.Id)):nullptr;
-            if (!Asset || !Asset->ValidateDefinition(Error) || !Battle.RegisterNativeEffect(Asset->Specification,Error))
-            { if (Error.IsEmpty()) Error=TEXT("Missing installed shared effect: ")+Operation.Id.ToString(); return false; }
-        }
+        if (Operation.Operation==EOGNativeEffectOperation::Apply && !Admit(Operation.Id)) return false;
     return true;
 }
 }

@@ -523,6 +523,8 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     Provenance->SetObjectField(TEXT("world_state_inputs"),MakeShared<FJsonObject>());
     Provenance->SetObjectField(TEXT("package_versions"),MakeShared<FJsonObject>());
     Provenance->SetStringField(TEXT("dispatch_id"),DispatchId.ToString());
+    Provenance->SetStringField(TEXT("resolver_key"),ResolverKey.ToString());
+    Provenance->SetStringField(TEXT("owner_id"),Fresh.RulerId.ToString());
     FOGWorldDirectorScheduleRequest Schedule;
     Schedule.ContentId=DueContent(DispatchId); Schedule.EligibleSinceWorldTick=Tick;
     Schedule.EarliestStartWorldTick=Due; Schedule.LatestStartWorldTick=Due; Schedule.ResolutionSeed=Seed;
@@ -602,8 +604,32 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         Order.ParticipantEntityIds.IsEmpty() || !IsDistinctDispatchParty(Order.ParticipantEntityIds) ||
         (Order.Type==EOGDispatchType::Gathering && Order.ParticipantEntityIds.Num()!=1))
     { if (Error.IsEmpty()) Error=TEXT("The authored gathering dispatch is no longer readable."); return Rollback(); }
+    // Existing deadlines predate the optional explicit resolver/owner
+    // declaration. If present, both must agree with the exact saved order.
+    FString RecordedResolver; FOGEntityId RecordedOwner;
+    if ((Provenance->HasField(TEXT("resolver_key")) &&
+         (!Provenance->TryGetStringField(TEXT("resolver_key"),RecordedResolver) || FName(*RecordedResolver)!=ResolverKey)) ||
+        (Provenance->HasField(TEXT("owner_id")) &&
+         (!GuidField(*Provenance,TEXT("owner_id"),RecordedOwner) || RecordedOwner!=Order.OwnerEntityId)))
+    { Error=TEXT("The saved Dispatch deadline belongs to another resolver or owner."); return Rollback(); }
+
     if (Order.Status!=EOGDispatchStatus::Active)
     {
+        // The body of this resolver publishes this deterministic receipt
+        // only with the authored outcome and its consequences. An arbitrary
+        // terminal row cannot discharge the clock's remaining obligation.
+        if (Order.Status!=EOGDispatchStatus::Succeeded && Order.Status!=EOGDispatchStatus::Failed)
+        { Error=TEXT("The saved Dispatch has no supported terminal replay state."); return Rollback(); }
+        FOGWorldEvent Receipt;
+        const FName Expected=Order.Type==EOGDispatchType::Gathering?ResolvedEvent:AuthoredResolvedEvent;
+        if (!Store.TryReadWorldEvent(Current.ScheduleId,Found,Receipt,Error)) return Rollback();
+        if (!Found || Receipt.EventType!=Expected || Receipt.PrimaryEntity!=Order.OwnerEntityId ||
+            Receipt.WorldTick<Activation[0].WorldTick || Receipt.WorldTick>Tick ||
+            Receipt.PayloadJson!=Order.ResultJson || !Receipt.RelatedEntities.Contains(Id))
+        { Error=TEXT("The terminal Dispatch has no matching authored settlement receipt."); return Rollback(); }
+        for (const auto& Participant:Order.ParticipantEntityIds)
+            if (!Receipt.RelatedEntities.Contains(Participant))
+            { Error=TEXT("The terminal Dispatch receipt belongs to a different party."); return Rollback(); }
         Outcome=Order.ResultJson;
         if (!Store.CommitTransaction(Error)) return Rollback();
         return true;

@@ -501,7 +501,7 @@ def _verify_native(u, plan, receipt):
     for row in doc["materials"]:
         asset = materials[row["id"]]
         expected = {textures[tid].get_path_name() for tid in row["textures"].values()}
-        actual = {t.get_path_name() for t in u.MaterialEditingLibrary.get_used_textures(asset)}
+        actual = {t.get_path_name() for t in u.MaterialEditingLibrary.get_material_used_textures(asset)}
         _require(actual == expected, "Native material texture references mismatch: " + row["id"])
         _require(asset.get_editor_property("two_sided") == row["two_sided"] and
                  asset.get_editor_property("blend_mode") == getattr(u.BlendMode, "BLEND_" + row["blend_mode"].upper()),

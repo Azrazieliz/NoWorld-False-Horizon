@@ -521,11 +521,27 @@ bool FOGCharacterDevelopmentService::Preview(const FOGEntityId& RulerId,
         if (Completed.Contains(Id.ToString())) Out.MissingRequirements.Add(TEXT("Incompatible with completed choice ") + Id.ToString());
     TArray<FOGManifestationRouteNodeRecord> Routes;
     if (!D.RequiredRoutes.IsEmpty() && !Store.ListManifestationRouteNodes(ManifestationId, Routes, Error)) return false;
-    for (const auto& Required : D.RequiredRoutes)
-        if (!Routes.ContainsByPredicate([&Required](const FOGManifestationRouteNodeRecord& Node)
-            { return Node.RouteId == Required.RouteId && Node.NodeId == Required.NodeId && Node.State == Required.State; }))
-            Out.MissingRequirements.Add(TEXT("Requires route ") + Required.NodeId.ToString() + TEXT(" / ") + Required.State.ToString());
     FString TokenInput = DefinitionFingerprint(D);
+    for (const auto& Required : D.RequiredRoutes)
+    {
+        const auto* Evidence = Routes.FindByPredicate([&Required](const FOGManifestationRouteNodeRecord& Node)
+            { return Node.RouteId == Required.RouteId && Node.NodeId == Required.NodeId && Node.State == Required.State; });
+        FingerprintPart(TokenInput, Evidence ? TEXT("required_route_present") : TEXT("required_route_absent"));
+        if (!Evidence)
+        {
+            Out.MissingRequirements.Add(TEXT("Requires route ") + Required.NodeId.ToString() + TEXT(" / ") + Required.State.ToString());
+            continue;
+        }
+        // An admitted prerequisite cannot qualify an earlier reviewed action.
+        // Undated legacy nodes still satisfy their existing state-only contract.
+        if (Evidence->bHasEnteredWorldTick)
+            Out.EarliestWorldTick = FMath::Max(Out.EarliestWorldTick, Evidence->EnteredWorldTick);
+        if (Evidence->bHasCompletedWorldTick)
+            Out.EarliestWorldTick = FMath::Max(Out.EarliestWorldTick, Evidence->CompletedWorldTick);
+        FingerprintPart(TokenInput, Evidence->bHasEnteredWorldTick ? LexToString(Evidence->EnteredWorldTick) : TEXT("unset"));
+        FingerprintPart(TokenInput, Evidence->bHasCompletedWorldTick ? LexToString(Evidence->CompletedWorldTick) : TEXT("unset"));
+        FingerprintPart(TokenInput, Evidence->StateJson);
+    }
     for (const auto& Required : D.RequiredFacts)
     {
         TArray<FOGWorldEvent> Events;

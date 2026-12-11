@@ -123,6 +123,9 @@ bool FOGTurnBattle::RegisterNativeAbility(const FOGNativeAbilityDefinition& Defi
                     if (!Meter || !ValidateNativeResource(Unit,*Meter,Error))
                     { Error=TEXT("A shared ability references a battle resource not admitted for an actual source unit."); return false; }
                 }
+    for (const auto& Condition:Definition.SourceEffectReadiness)
+        if (!NativeEffectDefinitions.Contains(Condition.EffectId))
+        { Error=TEXT("Ability readiness references an effect not admitted to this encounter."); return false; }
     for (const auto& Operation:Definition.Effects)
         if (Operation.Operation==EOGNativeEffectOperation::Apply)
         {
@@ -262,6 +265,13 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
         default: break;
         }
         if (!Ready) { Error=TEXT("The source's nominal HP does not meet the authored readiness condition."); return false; }
+    }
+    if (!Continuation) for (const auto& Condition:Definition->SourceEffectReadiness)
+    {
+        if (!NativeEffectDefinitions.Contains(Condition.EffectId))
+        { if (AuthorityFailed) *AuthorityFailed=true; Error=TEXT("The required effect definition has no admitted authority."); return false; }
+        if (HasNativeEffect(Source.UnitEntityId,Condition.EffectId,false)!=Condition.bRequirePresent)
+        { Error=TEXT("The source does not meet the authored effect readiness condition."); return false; }
     }
     if (State.ExecutionMode==EOGCombatExecutionMode::World && FindWorldAbility(Source,Action.SkillId) &&
         !Continuation && State.WorldElapsedMilliseconds<WorldAbilityReadyAt.FindRef(CooldownKey))

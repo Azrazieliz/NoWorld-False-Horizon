@@ -66,6 +66,16 @@ UENUM(BlueprintType)
 enum class EOGNativeHpReadiness : uint8 { None, Below, AtMost, Above, AtLeast };
 
 USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeEffectReadiness
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EffectId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequirePresent=true;
+    bool operator==(const FOGNativeEffectReadiness& Other) const
+    { return EffectId==Other.EffectId && bRequirePresent==Other.bRequirePresent; }
+};
+
+USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNativeAbilityDefinition
 {
     GENERATED_BODY()
@@ -78,6 +88,8 @@ struct OFFLINEGAME_API FOGNativeAbilityDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName MotionSemantic;
     /** Optional exact capabilities from the source's committed constitution; no body template is inferred. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RequiredSourceCapabilities;
+    /** Optional exact installed statuses that must be present/absent on the source at acceptance. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeEffectReadiness> SourceEffectReadiness;
     /** Explicit no-cost contract, or exact authored costs paid by this source unit. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bNoResourceCost=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityResourceAmount> ResourceCosts;
