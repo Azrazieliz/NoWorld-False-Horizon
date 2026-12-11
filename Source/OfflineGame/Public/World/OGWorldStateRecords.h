@@ -43,6 +43,10 @@ struct OFFLINEGAME_API FOGLocationRecord
     /** Exact canonical Location creation tick; populated on store read. */
     UPROPERTY(BlueprintReadOnly)
     int64 CreatedWorldTick = 0;
+
+    /** Latest known geometry revision, or the real creation floor for legacy data. */
+    UPROPERTY(BlueprintReadOnly)
+    int64 LatestGeometryWorldTick = 0;
 };
 
 /**

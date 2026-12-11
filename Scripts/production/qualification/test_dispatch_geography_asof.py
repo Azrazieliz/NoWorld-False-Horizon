@@ -16,10 +16,10 @@ class DispatchGeographyAsOfTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.executescript("""
-            CREATE TABLE entities(id TEXT PRIMARY KEY, created_world_tick INTEGER);
+            CREATE TABLE entities(id TEXT PRIMARY KEY, created_world_tick INTEGER, state_json TEXT DEFAULT '{}');
             CREATE TABLE locations(location_entity_id TEXT, parent_location_entity_id TEXT, kind TEXT,
                 territory_entity_id TEXT, physically_accessible INTEGER);
-            INSERT INTO entities VALUES ('site', 9007199254740993);
+            INSERT INTO entities(id, created_world_tick) VALUES ('site', 9007199254740993);
             INSERT INTO locations VALUES ('site',NULL,'site',NULL,1);
         """)
         self.assertEqual(db.execute(sql, ("site",)).fetchone()[4], 9007199254740993)

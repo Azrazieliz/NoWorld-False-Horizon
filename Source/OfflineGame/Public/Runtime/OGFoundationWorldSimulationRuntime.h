@@ -61,7 +61,9 @@ public:
 private:
     bool ReadCanonical(const UOGWorldSimulationDefinition&,const FOGEntityId&,int64,FOGFoundationWorldBodyState&,FString&) const;
     bool ReadMovementAuthority(const UOGWorldSimulationDefinition&,const FOGEntityId&,
-        FOGCommittedCharacterConstitution&,FString&) const;
+        FOGCommittedCharacterConstitution&,FString&,bool bWriteScope=false) const;
+    bool CheckTransactionalMovementAuthority(const UOGWorldSimulationDefinition&,
+        const FOGCommittedCharacterConstitution& Prepared,FOGFoundationWorldBodyState&,FString&) const;
     IOGWorldStore& Store;
     FOGOptionalPackageHost* Host;
 };

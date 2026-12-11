@@ -69,7 +69,7 @@ bool UOGPackagedWorldSubsystem::OwnsReadyActor(const AActor* Actor, const FOGEnt
             Seen.Add(Cursor);
             FOGLocationRecord Location;
             bool Found=false;
-            if (!Store->TryReadLocation(Cursor,Found,Location,Error) || !Found ||
+            if (!Store->TryReadLocation(Cursor,Found,Location,Error) || !Found || Location.LatestGeometryWorldTick>WorldTick ||
                 ((Cursor==StartingLocation || Cursor==LocationId) && !Location.bPhysicallyAccessible))
                 return false;
             if (Cursor==LocationId) return true;
@@ -187,7 +187,7 @@ bool UOGPackagedWorldSubsystem::PrepareForRuler(const FOGEntityId& Ruler,bool& b
 
     FOGLocationRecord Location;
     if (!Store->TryReadLocation(Presence.LocationId,Found,Location,Error)) return false;
-    if (!Found || !Location.bPhysicallyAccessible)
+    if (!Found || Location.LatestGeometryWorldTick>WorldTick || !Location.bPhysicallyAccessible)
     { Error=TEXT("The actual canonical World location is unavailable or inaccessible."); return false; }
 
     const bool Same=HasAdmittedRegion(World) && OwnerId==Ruler && LocationId==Presence.LocationId &&

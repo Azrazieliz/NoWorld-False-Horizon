@@ -123,6 +123,7 @@ bool AOGPackagedEcologySource::ResolveEcologyHit(const FHitResult& Hit,FString& 
     bool Found=false; FOGLocationRecord Place;
     auto& Store=*Core->GetWorldStore();
     if (!Store.TryReadLocation(Location,Found,Place,Error) || !Found || !Place.bPhysicallyAccessible ||
+        Place.LatestGeometryWorldTick>Core->GetCanonicalWorldTick() ||
         !State.Read(Store,Id,Error) || State.bRemoved ||
         (State.Location.IsValid() && (State.Location!=Location || State.HarvestRule!=Rule->DefinitionId))) return false;
     OutSource=Id;
@@ -166,7 +167,7 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     bool LocationFound=false,Known=false; FOGLocationRecord Place;
     if (!Store.TryReadLocation(Location,LocationFound,Place,Error) ||
         !State.IsKnownTo(Store,Ruler,Tick,Known,Error) || !IsOwnedActive(Store,Ruler,Unit,Error)) return Rollback();
-    if (!LocationFound || !Place.bPhysicallyAccessible || !Known || State.bRemoved || State.Location!=Location || State.HarvestRule!=Rule.DefinitionId)
+    if (!LocationFound || !Place.bPhysicallyAccessible || Place.LatestGeometryWorldTick>Tick || !Known || State.bRemoved || State.Location!=Location || State.HarvestRule!=Rule.DefinitionId)
     { Error=TEXT("The surveyed source is depleted or its exact binding changed."); return Rollback(); }
     FString Unmet;
     if (!Rule.ReadQualification(Store,Ruler,Unit,Tick,Unmet,Error)) return Rollback();
@@ -234,6 +235,7 @@ void AOGPackagedEcologySource::RefreshCanonicalPresence()
         auto& Store=*Core->GetWorldStore();
         const auto Location=Rule->SurveySites.FindRef(SourceIdentity.ToString());
         Available=Store.TryReadLocation(Location,Found,Place,Error) && Found && Place.bPhysicallyAccessible &&
+            Place.LatestGeometryWorldTick<=Core->GetCanonicalWorldTick() &&
             State.Read(Store,SourceIdentity.ToString(),Error) && !State.bRemoved &&
             (!State.Location.IsValid() || (State.Location==Location && State.HarvestRule==Rule->DefinitionId));
     }

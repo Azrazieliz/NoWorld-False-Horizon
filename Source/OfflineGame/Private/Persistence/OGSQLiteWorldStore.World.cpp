@@ -1,6 +1,10 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSQLiteExactInteger.h"
 
+#include "Dom/JsonObject.h"
+#include "Misc/LexFromString.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "sqlite/sqlite3.h"
 
 namespace
@@ -74,7 +78,7 @@ bool FOGSQLiteWorldStore::UpsertLocation(
 {
     OutError.Reset();
 
-    if (!Location.LocationId.IsValid() ||
+    if (CreatedWorldTick < 0 || !Location.LocationId.IsValid() ||
         Location.Kind.IsNone())
     {
         OutError =
@@ -100,12 +104,27 @@ bool FOGSQLiteWorldStore::UpsertLocation(
         return false;
     };
 
-    FString EntityError;
+    FString EntityError, EntityState;
+    FName EntityKind;
+    bool bEntityFound = false, bPriorFound = false;
+    int64 EntityRevision = 0;
+    FOGLocationRecord Prior;
+    if (!TryReadEntity(Location.LocationId, bEntityFound, EntityKind, EntityState, EntityRevision, EntityError) ||
+        !TryReadLocation(Location.LocationId, bPriorFound, Prior, EntityError)) return Fail(EntityError);
+    if (bPriorFound && CreatedWorldTick < Prior.LatestGeometryWorldTick)
+        return Fail(TEXT("Location geometry cannot overwrite a later canonical revision."));
+    TSharedPtr<FJsonObject> Geometry = MakeShared<FJsonObject>();
+    if (bEntityFound &&
+        (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(EntityState), Geometry) || !Geometry))
+        return Fail(TEXT("Saved Location entity metadata cannot be updated."));
+    Geometry->SetStringField(TEXT("geometry_written_world_tick_exact"), LexToString(CreatedWorldTick));
+    if (!FJsonSerializer::Serialize(Geometry.ToSharedRef(), TJsonWriterFactory<>::Create(&EntityState)))
+        return Fail(TEXT("Cannot persist the exact Location geometry write tick."));
     if (!UpsertEntity(
             Location.LocationId,
             TEXT("location"),
             CreatedWorldTick,
-            TEXT("{}"),
+            EntityState,
             EntityError))
     {
         return Fail(EntityError);
@@ -210,7 +229,7 @@ bool FOGSQLiteWorldStore::TryReadLocation(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "SELECT l.parent_location_entity_id, l.kind, "
-        "l.territory_entity_id, l.physically_accessible, e.created_world_tick "
+        "l.territory_entity_id, l.physically_accessible, e.created_world_tick, e.state_json "
         "FROM locations l JOIN entities e ON e.id=l.location_entity_id WHERE l.location_entity_id = ?;";
 
     if (sqlite3_prepare_v2(
@@ -249,6 +268,27 @@ bool FOGSQLiteWorldStore::TryReadLocation(
             OutError = TEXT("Stored Location creation tick is invalid.");
             sqlite3_finalize(Statement);
             return false;
+        }
+        OutLocation.LatestGeometryWorldTick = OutLocation.CreatedWorldTick;
+        TSharedPtr<FJsonObject> Geometry;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(WorldColumnText(Statement, 5)), Geometry) || !Geometry)
+        {
+            OutError = TEXT("Stored Location geometry metadata is invalid.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        if (Geometry->HasField(TEXT("geometry_written_world_tick_exact")))
+        {
+            FString Exact;
+            int64 Written = 0;
+            if (!Geometry->TryGetStringField(TEXT("geometry_written_world_tick_exact"), Exact) ||
+                !LexTryParseString(Written, *Exact) || Exact != LexToString(Written) || Written < OutLocation.CreatedWorldTick)
+            {
+                OutError = TEXT("Stored Location geometry write tick is not causal and exact.");
+                sqlite3_finalize(Statement);
+                return false;
+            }
+            OutLocation.LatestGeometryWorldTick = Written;
         }
         bOutFound = true;
         OutLocation.LocationId =

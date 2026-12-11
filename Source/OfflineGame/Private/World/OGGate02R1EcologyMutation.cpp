@@ -53,22 +53,36 @@ bool AOGStartingRegionGenerator::CommitAuthorizedGate02SourceHarvest(
 namespace
 {
 bool MatchesHarvestReceipt(const FOGWorldEvent& Event, const FOGEntityId& Ruler, const FString& Source,
-    const FOGContentId& Resource, int64 Amount, const FOGEcologyItemYield* Item)
+    const FOGEntityId& SourceEntity, const FOGContentId& Resource, int64 Amount, const FOGEcologyItemYield* Item)
 {
     TSharedPtr<FJsonObject> Receipt;
-    FString RecordedSource, RecordedAmount, RecordedResource;
+    FString RecordedSource, RecordedSourceEntity, RecordedAmount, RecordedResource;
     if (Event.EventType != TEXT("ecology.source_harvested") || Event.PrimaryEntity != Ruler ||
+        !Event.RelatedEntities.Contains(SourceEntity) ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson), Receipt) || !Receipt ||
         !Receipt->TryGetStringField(TEXT("source_id"), RecordedSource) || RecordedSource != Source ||
         !Receipt->TryGetStringField(TEXT("amount_exact"), RecordedAmount) || RecordedAmount != LexToString(Amount))
         return false;
+    // Older resource-only receipts can lack a duplicated payload identity;
+    // the immutable event link still must own this exact deterministic source.
+    if (Receipt->HasField(TEXT("source_entity_id")) &&
+        (!Receipt->TryGetStringField(TEXT("source_entity_id"), RecordedSourceEntity) ||
+         RecordedSourceEntity != SourceEntity.ToString()))
+        return false;
     if (!Item)
         return !Receipt->HasField(TEXT("item_definition_id")) &&
             Receipt->TryGetStringField(TEXT("resource_id"), RecordedResource) && RecordedResource == Resource.ToString();
+    const auto LinkedId = [&](const TCHAR* Key)
+    {
+        FString Text; FGuid Id;
+        return Receipt->TryGetStringField(Key, Text) && FGuid::Parse(Text, Id) && Id.IsValid() &&
+            Event.RelatedEntities.Contains(FOGEntityId(Id));
+    };
     FString Definition, Owner, ContainerType;
     return Receipt->TryGetStringField(TEXT("item_definition_id"), Definition) && Definition == Item->Definition.ToString() &&
         Receipt->TryGetStringField(TEXT("item_owner_id"), Owner) && Owner == Item->Owner.ToString() &&
-        Receipt->TryGetStringField(TEXT("container_type_id"), ContainerType) && ContainerType == Item->ContainerType.ToString();
+        Receipt->TryGetStringField(TEXT("container_type_id"), ContainerType) && ContainerType == Item->ContainerType.ToString() &&
+        LinkedId(TEXT("item_id")) && LinkedId(TEXT("container_id"));
 }
 }
 
@@ -142,7 +156,7 @@ bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
             return false;
         if(bReceiptFound)
         {
-            if (!MatchesHarvestReceipt(Previous, RulerId, Gate02StableScatterId, ResourceId, Amount, ItemYield))
+            if (!MatchesHarvestReceipt(Previous, RulerId, Gate02StableScatterId, StableEntityId, ResourceId, Amount, ItemYield))
             {
                 OutError = TEXT("Harvest request ID is already committed to another action.");
                 return false;
@@ -205,7 +219,7 @@ bool AOGStartingRegionGenerator::PersistGate02ScatterMutation(
         }
         if(bReceiptNowFound)
         {
-            const bool bExactReplay = MatchesHarvestReceipt(ReceiptNow, RulerId, Gate02StableScatterId, ResourceId, Amount, ItemYield);
+            const bool bExactReplay = MatchesHarvestReceipt(ReceiptNow, RulerId, Gate02StableScatterId, StableEntityId, ResourceId, Amount, ItemYield);
             FString Ignored; Store->RollbackTransaction(Ignored);
             if(!bExactReplay)
             {
