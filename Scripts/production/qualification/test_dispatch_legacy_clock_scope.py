@@ -41,7 +41,7 @@ class DispatchLegacyClockScopeTests(unittest.TestCase):
             self.assertIn(marker, finder)
         start = cpp.split("::Start(",1)[1].split("::AttachClock(",1)[0]
         self.assertLess(start.index('SetStringField(TEXT("deadline_schedule_id")'), start.index("Store.AppendWorldEvent(Event"))
-        self.assertIn("VerifyIssuedDeadline(Store, Order, Current, Error)", cpp.split("::Resolve(",1)[1])
+        self.assertIn("VerifyIssuedDeadline(Store, Order, Current, Error, &Issuance)", cpp.split("::Resolve(",1)[1])
         service = (ROOT / "World/OGDispatchService.cpp").read_text()
         self.assertIn("FOGGatheringDispatch::VerifyIssuedDeadline(Store, Dispatch, Schedule, Error)", service)
 

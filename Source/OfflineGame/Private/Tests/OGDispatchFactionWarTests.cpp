@@ -712,7 +712,8 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
     };
     const FOGEntityId HoldingOrigin=FOGEntityId::NewId();
     const auto Evaluate=[&](bool Reveal,double Level,const FString& FactKey,const FString& Belief,
-        double Confidence,FOGDispatchResolutionResult& Result,bool bMatchOrigin=true)
+        double Confidence,FOGDispatchResolutionResult& Result,bool bMatchOrigin=true,
+        const TSet<FOGEntityId>* LaunchBaseline=nullptr,FName RequiredEvent=NAME_None)
     {
         auto Plan=MakeShared<FJsonObject>();
         Plan->SetStringField(TEXT("origin"),(bMatchOrigin?HoldingOrigin:FOGEntityId::NewId()).ToString());
@@ -743,11 +744,16 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
         Objective.ObjectiveId=FOGContentId(TEXT("test:survey"));
         Objective.TargetEntityId=Order.TargetEntityId;
         Objective.bMandatory=true;
-        Objective.StateJson=TEXT(R"JSON({"name":"Survey","target_event":"None","requires_access":true,"allow_prior":false})JSON");
+        auto ObjectiveSpec=MakeShared<FJsonObject>();
+        ObjectiveSpec->SetStringField(TEXT("name"),TEXT("Survey"));
+        ObjectiveSpec->SetStringField(TEXT("target_event"),RequiredEvent.ToString());
+        ObjectiveSpec->SetBoolField(TEXT("requires_access"),true);
+        ObjectiveSpec->SetBoolField(TEXT("allow_prior"),false);
+        Objective.StateJson=Write(ObjectiveSpec);
         const auto ReceiptId=FOGEntityId::NewId();
         TOptional<EOGLocationKnowledgeLevel> Discovery;
         TOptional<FOGKnowledgeFactRecord> Knowledge;
-        if (!OGDispatchAuthored::Evaluate(Store,Order,Policy,HoldingOrigin,ReceiptId,10,false,true,{},Result,Discovery,Knowledge,Error)) return false;
+        if (!OGDispatchAuthored::Evaluate(Store,Order,Policy,HoldingOrigin,ReceiptId,10,false,true,{},Result,Discovery,Knowledge,Error,LaunchBaseline)) return false;
         if (!Discovery.IsSet() && !Knowledge.IsSet()) return true;
         if (Knowledge.IsSet())
         {
@@ -767,6 +773,29 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
     };
 
     FOGDispatchResolutionResult Result;
+    const FName SearchWitness(TEXT("test.dispatch.search"));
+    FOGWorldEvent Prior;
+    Prior.EventId=FOGEntityId::NewId(); Prior.EventType=SearchWitness;
+    Prior.PrimaryEntity=Order.TargetEntityId; Prior.WorldTick=Order.StartWorldTick;
+    if (!Store.AppendWorldEvent(Prior,Error)) return false;
+    auto* Authored=NewObject<UOGGatheringDispatchDefinition>();
+    Authored->TargetLocationId=Order.TargetEntityId;
+    Authored->Objectives.AddDefaulted_GetRef().TargetEventType=SearchWitness;
+    TArray<FOGEntityId> PriorIds;
+    if (!Store.BeginTransaction(Error) ||
+        !OGDispatchAuthored::CaptureLaunchEvidence(Store,*Authored,Order.StartWorldTick,PriorIds,Error) ||
+        !Store.CommitTransaction(Error)) return false;
+    TestTrue(TEXT("Capture pre-launch same-tick evidence"),PriorIds.Num()==1 && PriorIds[0]==Prior.EventId);
+    TSet<FOGEntityId> Baseline;
+    for (const auto& Id : PriorIds) Baseline.Add(Id);
+    TestTrue(TEXT("Earlier same-tick evidence does not settle a new objective"),
+        Evaluate(false,0,TEXT("None"),TEXT("None"),-1,Result,true,&Baseline,SearchWitness) && !Result.bSucceeded);
+    auto After=Prior; After.EventId=FOGEntityId::NewId();
+    if (!Store.AppendWorldEvent(After,Error)) return false;
+    TestTrue(TEXT("New same-tick evidence may settle when the launch baseline proves it"),
+        Evaluate(false,0,TEXT("None"),TEXT("None"),-1,Result,true,&Baseline,SearchWitness) && Result.bSucceeded);
+    TestTrue(TEXT("Legacy orders do not guess historical same-tick precedence"),
+        Evaluate(false,0,TEXT("None"),TEXT("None"),-1,Result,true,nullptr,SearchWitness) && !Result.bSucceeded);
     TestFalse(TEXT("Reject a different effect origin even when the holding origin is accessible"),
         Evaluate(false,0,TEXT("None"),TEXT("None"),-1,Result,false));
     TestFalse(TEXT("Reject a fractional saved discovery level"),

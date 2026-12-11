@@ -10,6 +10,7 @@
 class IOGWorldStore;
 class FOGCanonicalClockRuntime;
 struct FOGWorldDirectorScheduleRecord;
+struct FOGWorldEvent;
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGAuthoredDispatchObjective
@@ -110,7 +111,7 @@ public:
     static bool ReadSummary(const FOGDispatchRecord& Order,FString& Name,FString& Outcome);
     static const UOGGatheringDispatchDefinition* FindDefinition(const FOGContentId& Id);
     static bool VerifyIssuedDeadline(IOGWorldStore& Store, const FOGDispatchRecord& Order,
-        const FOGWorldDirectorScheduleRecord& Schedule, FString& Error);
+        const FOGWorldDirectorScheduleRecord& Schedule, FString& Error, FOGWorldEvent* Issuance = nullptr);
     static bool AttachClock(IOGWorldStore& Store,FOGCanonicalClockRuntime& Clock,FString& Error);
     static bool ReadAssignedParticipants(IOGWorldStore& Store,TSet<FOGEntityId>& Out,FString& Error);
     static bool IsAssigned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Participant,

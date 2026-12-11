@@ -303,9 +303,10 @@ bool MatchesDispatchTimer(const FOGDispatchRecord& Order, const FOGWorldDirector
 }
 
 bool FindIssuedDeadline(IOGWorldStore& Store, const FOGDispatchRecord& Order,
-    FOGWorldDirectorScheduleRecord& Out, FString& Error)
+    FOGWorldDirectorScheduleRecord& Out, FString& Error, FOGWorldEvent* Issuance = nullptr)
 {
     Out = FOGWorldDirectorScheduleRecord();
+    if (Issuance) *Issuance = FOGWorldEvent();
     FGatheringPlan Plan;
     if (!DecodePlan(Order, Plan)) return true;
     const FName Started = Order.Type == EOGDispatchType::Gathering ? StartedEvent : AuthoredStartedEvent;
@@ -347,6 +348,7 @@ bool FindIssuedDeadline(IOGWorldStore& Store, const FOGDispatchRecord& Order,
                 return false;
             }
             bHasStart = true;
+            if (Issuance) *Issuance = Event;
         }
         if (Cursor.EventId.IsValid() && Next.EventId.IsValid() &&
             (Next.WorldTick > Cursor.WorldTick ||
@@ -403,10 +405,10 @@ bool RegisterOrder(IOGWorldStore& Store, FOGCanonicalClockRuntime& Clock, const 
 }
 
 bool FOGGatheringDispatch::VerifyIssuedDeadline(IOGWorldStore& Store, const FOGDispatchRecord& Order,
-    const FOGWorldDirectorScheduleRecord& Schedule, FString& Error)
+    const FOGWorldDirectorScheduleRecord& Schedule, FString& Error, FOGWorldEvent* Issuance)
 {
     FOGWorldDirectorScheduleRecord Issued;
-    if (!FindIssuedDeadline(Store, Order, Issued, Error)) return false;
+    if (!FindIssuedDeadline(Store, Order, Issued, Error, Issuance)) return false;
     if (!Issued.ScheduleId.IsValid() || Issued.ScheduleId != Schedule.ScheduleId)
     {
         Error = TEXT("The deadline is not the one issued for this authored Dispatch.");
@@ -704,6 +706,13 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     Receipt->SetStringField(TEXT("dispatch_id"),DispatchId.ToString());
     Receipt->SetStringField(TEXT("deadline_schedule_id"),Deadline.ScheduleId.ToString());
     Receipt->SetStringField(TEXT("confirmation_token"),Fresh.Token);
+    if (!bGathering)
+    {
+        TArray<FOGEntityId> BeforeLaunch;
+        if (!OGDispatchAuthored::CaptureLaunchEvidence(Store, *Definition, Tick, BeforeLaunch, Error))
+            return Rollback();
+        Receipt->SetArrayField(TEXT("objective_evidence_before_launch_at_same_tick"), DispatchPartyJson(BeforeLaunch));
+    }
     Receipt->SetArrayField(TEXT("participant_ids"),DispatchPartyJson(Fresh.ParticipantIds));
     FOGWorldEvent Event; Event.EventId=Request; Event.EventType=bGathering?StartedEvent:AuthoredStartedEvent; Event.WorldTick=Tick;
     Event.PrimaryEntity=Fresh.RulerId; Event.RelatedEntities={DispatchId,Fresh.LocationId};
@@ -774,7 +783,8 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
          (!GuidField(*Provenance,TEXT("owner_id"),RecordedOwner) || RecordedOwner!=Order.OwnerEntityId)))
     { Error=TEXT("The saved Dispatch deadline belongs to another resolver or owner."); return Rollback(); }
 
-    if (!VerifyIssuedDeadline(Store, Order, Current, Error)) return Rollback();
+    FOGWorldEvent Issuance;
+    if (!VerifyIssuedDeadline(Store, Order, Current, Error, &Issuance)) return Rollback();
 
     if (Order.Status!=EOGDispatchStatus::Active)
     {
@@ -805,6 +815,32 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
     TOptional<EOGLocationKnowledgeLevel> LocationDiscovery;
     TOptional<FOGKnowledgeFactRecord> KnowledgeFact;
     const bool bGathering=Order.Type==EOGDispatchType::Gathering;
+    TOptional<TSet<FOGEntityId>> LaunchBaseline;
+    if (!bGathering)
+    {
+        TSharedPtr<FJsonObject> Start;
+        if (!Parse(Issuance.PayloadJson, Start))
+        { Error = TEXT("Authored Dispatch start evidence is unreadable."); return Rollback(); }
+        const TCHAR* Field = TEXT("objective_evidence_before_launch_at_same_tick");
+        if (Start->HasField(Field))
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Items = nullptr;
+            if (!Start->TryGetArrayField(Field, Items) || !Items)
+            { Error = TEXT("Authored Dispatch launch evidence is not a valid event list."); return Rollback(); }
+            TSet<FOGEntityId> Ids;
+            for (const auto& Value : *Items)
+            {
+                FString Text;
+                FGuid Guid;
+                if (!Value || !Value->TryGetString(Text) ||
+                    !FGuid::ParseExact(Text, EGuidFormats::DigitsWithHyphens, Guid) || !Guid.IsValid() ||
+                    Ids.Contains(FOGEntityId(Guid)))
+                { Error = TEXT("Authored Dispatch launch evidence has invalid or duplicate IDs."); return Rollback(); }
+                Ids.Add(FOGEntityId(Guid));
+            }
+            LaunchBaseline = MoveTemp(Ids);
+        }
+    }
     const auto Resolver=[&](const FOGDispatchResolutionContext& Context,FOGDispatchResolutionResult& Result,FString& Failure)
     {
         if (!bGathering)
@@ -818,7 +854,8 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
                 if (!IsActiveOwned(Store,Order.OwnerEntityId,Participant,Tick,Owned,Failure)) return false;
                 if (!Owned) Unavailable.Add(Participant);
             }
-            return OGDispatchAuthored::Evaluate(Store,Order,Context,Plan.Origin,Current.ScheduleId,Tick,bOffline,Access,Unavailable,Result,LocationDiscovery,KnowledgeFact,Failure);
+            return OGDispatchAuthored::Evaluate(Store,Order,Context,Plan.Origin,Current.ScheduleId,Tick,bOffline,Access,Unavailable,Result,LocationDiscovery,KnowledgeFact,Failure,
+                LaunchBaseline.IsSet() ? &LaunchBaseline.GetValue() : nullptr);
         }
         if (Context.MandatoryObjectives.Num()!=1 || !Context.SecondaryObjectives.IsEmpty() || !Context.HardConstraints.IsEmpty() ||
             Context.MandatoryObjectives[0].ObjectiveId!=Plan.Definition ||

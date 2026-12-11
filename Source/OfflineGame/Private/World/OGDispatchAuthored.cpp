@@ -93,7 +93,7 @@ TArray<TSharedPtr<FJsonValue>> AuthoredPartyJson(const TArray<FOGEntityId>& Part
 }
 
 bool FindDispatchEvidence(IOGWorldStore& Store,const FOGDispatchRecord& Order,FName Type,bool bPrior,
-    FOGEntityId& Evidence,FString& Error)
+    FOGEntityId& Evidence,FString& Error,const TSet<FOGEntityId>* LaunchBaseline)
 {
     Evidence=FOGEntityId();
     if (Type.IsNone()) return true;
@@ -106,7 +106,10 @@ bool FindDispatchEvidence(IOGWorldStore& Store,const FOGDispatchRecord& Order,FN
         for (const auto& Event:Events)
         {
             if (Event.WorldTick>Order.ResolveWorldTick) continue;
-            if (!bPrior && Event.WorldTick<=Order.StartWorldTick) return true;
+            if (!bPrior && (Event.WorldTick<Order.StartWorldTick ||
+                (Event.WorldTick==Order.StartWorldTick && !LaunchBaseline))) return true;
+            if (!bPrior && Event.WorldTick==Order.StartWorldTick && LaunchBaseline &&
+                LaunchBaseline->Contains(Event.EventId)) continue;
             if (Event.EventType==Type &&
                 (Event.PrimaryEntity==Order.TargetEntityId || Event.RelatedEntities.Contains(Order.TargetEntityId)))
             {
@@ -124,7 +127,7 @@ bool FindDispatchEvidence(IOGWorldStore& Store,const FOGDispatchRecord& Order,FN
 
 bool EvaluateDispatchObjectives(IOGWorldStore& Store,const FOGDispatchRecord& Order,
     const TArray<FOGDispatchObjectiveRecord>& Objectives,TOptional<bool> Accessible,bool& AllMet,
-    TArray<TSharedPtr<FJsonValue>>& Outcomes,FString& Error)
+    TArray<TSharedPtr<FJsonValue>>& Outcomes,FString& Error,const TSet<FOGEntityId>* LaunchBaseline)
 {
     AllMet=true;
     for (const auto& Objective:Objectives)
@@ -140,7 +143,7 @@ bool EvaluateDispatchObjectives(IOGWorldStore& Store,const FOGDispatchRecord& Or
             return DispatchError(Error,TEXT("The dispatch has an unreadable authored objective."));
         FOGEntityId Evidence;
         const FName RequiredEvent(*EventType);
-        if (!FindDispatchEvidence(Store,Order,RequiredEvent,bPrior,Evidence,Error)) return false;
+        if (!FindDispatchEvidence(Store,Order,RequiredEvent,bPrior,Evidence,Error,LaunchBaseline)) return false;
         const bool bHasRequiredEvidence=RequiredEvent.IsNone() || Evidence.IsValid();
         if (bHasRequiredEvidence && bNeedsAccess && !Accessible.IsSet())
             return DispatchError(Error,TEXT("Newer target geometry cannot establish accessibility at the Dispatch deadline."));
@@ -283,11 +286,53 @@ bool OGDispatchAuthored::CheckQualification(IOGWorldStore& Store,const UOGGather
     return true;
 }
 
+bool OGDispatchAuthored::CaptureLaunchEvidence(IOGWorldStore& Store, const UOGGatheringDispatchDefinition& Definition,
+    int64 Tick, TArray<FOGEntityId>& BeforeLaunch, FString& Error)
+{
+    BeforeLaunch.Reset();
+    if (!Store.IsWriteTransactionActive() || Tick < 0 || !Definition.TargetLocationId.IsValid())
+        return DispatchError(Error, TEXT("Dispatch launch evidence requires its originating World transaction."));
+    TSet<FName> Types;
+    for (const auto& Objective : Definition.Objectives)
+        if (!Objective.bAllowPriorEvidence && !Objective.TargetEventType.IsNone())
+            Types.Add(Objective.TargetEventType);
+    TSet<FOGEntityId> Seen;
+    for (const FName Type : Types)
+    {
+        FOGWorldEventCursor Cursor;
+        bool bReachedOlder = false;
+        do
+        {
+            TArray<FOGWorldEvent> Events;
+            FOGWorldEventCursor Next;
+            if (!Store.ListWorldEventsPage(Definition.TargetLocationId, Type, false, 64, Cursor, Events, Next, Error))
+                return false;
+            for (const auto& Event : Events)
+            {
+                if (Event.WorldTick < Tick) { bReachedOlder = true; break; }
+                if (Event.WorldTick != Tick) continue;
+                if (!Event.EventId.IsValid() || Event.EventType != Type ||
+                    (Event.PrimaryEntity != Definition.TargetLocationId && !Event.RelatedEntities.Contains(Definition.TargetLocationId)))
+                    return DispatchError(Error, TEXT("Dispatch launch history returned evidence outside its authored target."));
+                Seen.Add(Event.EventId);
+            }
+            if (Cursor.EventId.IsValid() && Next.EventId.IsValid() &&
+                (Next.WorldTick > Cursor.WorldTick ||
+                 (Next.WorldTick == Cursor.WorldTick && Next.EventId.ToString() >= Cursor.EventId.ToString())))
+                return DispatchError(Error, TEXT("Dispatch launch evidence history did not advance."));
+            Cursor = Next;
+        } while (!bReachedOlder && Cursor.EventId.IsValid());
+    }
+    BeforeLaunch = Seen.Array();
+    BeforeLaunch.Sort([](const auto& A, const auto& B) { return A.ToString() < B.ToString(); });
+    return true;
+}
+
 bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& Order,
     const FOGDispatchResolutionContext& Policy,const FOGEntityId& HoldingOrigin,const FOGEntityId& ReceiptId,int64 Tick,bool bOffline,
     bool bHoldingAccess,const TArray<FOGEntityId>& UnavailableParticipants,
     FOGDispatchResolutionResult& Result,TOptional<EOGLocationKnowledgeLevel>& OutLocationDiscovery,
-    TOptional<FOGKnowledgeFactRecord>& OutKnowledgeFact,FString& Error)
+    TOptional<FOGKnowledgeFactRecord>& OutKnowledgeFact,FString& Error,const TSet<FOGEntityId>* LaunchBaseline)
 {
     OutLocationDiscovery.Reset();
     OutKnowledgeFact.Reset();
@@ -338,7 +383,7 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
     TArray<TSharedPtr<FJsonValue>> ObjectiveResults;
     bool bMandatory=false,bSecondary=true;
     if (!EvaluateDispatchObjectives(Store,Order,Policy.MandatoryObjectives,Accessible,
-        bMandatory,ObjectiveResults,Error)) return false;
+        bMandatory,ObjectiveResults,Error,LaunchBaseline)) return false;
     Result.bMandatoryObjectivesEvaluated=true;
     const bool bHardConstraints=bHoldingAccess && bTarget && bQualified;
     Result.bHardConstraintsEvaluated=true;
@@ -352,7 +397,7 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
         TEXT("The required objectives were not met by the deadline.");
     const bool bSecondaryEvaluated=bSuccess;
     if (bSecondaryEvaluated && !EvaluateDispatchObjectives(Store,Order,Policy.SecondaryObjectives,
-        Accessible,bSecondary,ObjectiveResults,Error)) return false;
+        Accessible,bSecondary,ObjectiveResults,Error,LaunchBaseline)) return false;
 
     bool bTransfer=false,bReveal=false;
     FString Resource,ResourceName,AmountText,FactKey,KnowledgeSummary,Belief;
