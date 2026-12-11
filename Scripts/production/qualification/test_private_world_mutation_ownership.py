@@ -6,6 +6,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "Source/OfflineGame"
 OWNERS = {
+    "UpsertEntitySkill": {"Private/Progression/OGCharacterProgressionService.cpp"},
+    "UpsertSkillProvenance": {"Private/Progression/OGCharacterProgressionService.cpp"},
     "UpsertDispatchObjective": {"Private/World/OGDispatchService.cpp"},
     "UpsertDispatchConstraint": {"Private/World/OGDispatchService.cpp"},
     "UpsertEntityTranscendenceState": {"Private/Progression/OGHigherOrderProgressionService.cpp"},

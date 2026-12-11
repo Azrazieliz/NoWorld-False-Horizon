@@ -228,7 +228,8 @@ bool ApplyTraining(IOGWorldStore& Store, const FOGProjectRecord& Project,
 
 bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Project,
     FOGProjectPhaseRecord& Phase, const FOGProjectPhasePlan& Plan,
-    const TArray<FOGProjectPhaseRecord>& Phases, const TMap<FOGContentId, int32>& PhaseIndices, FString& Error)
+    const TArray<FOGProjectPhaseRecord>& Phases, const TMap<FOGContentId, int32>& PhaseIndices,
+    FOGEntityId& OutReceiptId, FString& Error)
 {
     FString Unmet;
     for (const FOGContentId& Prerequisite : Plan.RequiredEarlierPhases)
@@ -417,7 +418,9 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
         Error = TEXT("Could not save the Project phase receipt.");
         return false;
     }
-    return Store.AppendWorldEvent(Event, Error);
+    if (!Store.AppendWorldEvent(Event, Error)) return false;
+    OutReceiptId = Event.EventId;
+    return true;
 }
 }
 
@@ -562,9 +565,12 @@ bool FOGProjectService::StartProject(
 }
 
 bool FOGProjectService::RefreshProject(
-    const FOGEntityId& ProjectId, int64 CurrentWorldTick, FOGProjectRecord& OutProject, FString& OutError)
+    const FOGEntityId& ProjectId, int64 CurrentWorldTick, FOGProjectRecord& OutProject, FString& OutError,
+    TArray<FOGEntityId>* OutPhaseReceipts)
 {
     OutProject = FOGProjectRecord();
+    if (OutPhaseReceipts) OutPhaseReceipts->Reset();
+    TArray<FOGEntityId> PhaseReceipts;
     OutError.Reset();
     if (CurrentWorldTick < 0 || !ProjectId.IsValid())
     {
@@ -593,7 +599,7 @@ bool FOGProjectService::RefreshProject(
     if (PreviousStatus == EOGProjectStatus::Active || PreviousStatus == EOGProjectStatus::Completed)
     {
         TArray<FOGProjectPhaseRecord> Phases;
-        if (!RefreshProjectPhases(ProjectId, CurrentWorldTick, Phases, OutError)) return Rollback();
+        if (!RefreshProjectPhases(ProjectId, CurrentWorldTick, Phases, OutError, &PhaseReceipts)) return Rollback();
         if (Phases.ContainsByPredicate([](const auto& Phase) { return Phase.Status == TEXT("failed"); }))
         {
             Project.Status = EOGProjectStatus::Failed;
@@ -618,6 +624,7 @@ bool FOGProjectService::RefreshProject(
     }
     if (!Store.CommitTransaction(OutError)) return Rollback();
     OutProject = MoveTemp(Project);
+    if (OutPhaseReceipts) *OutPhaseReceipts = MoveTemp(PhaseReceipts);
     return true;
 }
 
@@ -897,9 +904,12 @@ bool FOGProjectService::AssignProjectRole(
 
 bool FOGProjectService::RefreshProjectPhases(
     const FOGEntityId& ProjectId, int64 CurrentWorldTick,
-    TArray<FOGProjectPhaseRecord>& OutPhases, FString& OutError)
+    TArray<FOGProjectPhaseRecord>& OutPhases, FString& OutError,
+    TArray<FOGEntityId>* OutPhaseReceipts)
 {
     OutPhases.Reset();
+    if (OutPhaseReceipts) OutPhaseReceipts->Reset();
+    TArray<FOGEntityId> StagedPhaseReceipts;
     OutError.Reset();
     if (!ProjectId.IsValid() || CurrentWorldTick < 0)
     {
@@ -965,7 +975,10 @@ bool FOGProjectService::RefreshProjectPhases(
                 if (!FOGProjectPhasePlan::ReadFrom(Phase.PayloadJson, Plan, OutError)) return Rollback();
                 if (Plan.IsConfigured())
                 {
-                    if (!SettleConditionalPhase(Store, Project, Phase, Plan, OutPhases, PhaseIndices, OutError)) return Rollback();
+                    FOGEntityId ReceiptId;
+                    if (!SettleConditionalPhase(Store, Project, Phase, Plan, OutPhases, PhaseIndices,
+                            ReceiptId, OutError)) return Rollback();
+                    StagedPhaseReceipts.Add(ReceiptId);
                     bStopped = Phase.Status == TEXT("failed");
                 }
                 else
@@ -986,5 +999,6 @@ bool FOGProjectService::RefreshProjectPhases(
     }
 
     if (!Store.CommitTransaction(OutError)) return Rollback();
+    if (OutPhaseReceipts) *OutPhaseReceipts = MoveTemp(StagedPhaseReceipts);
     return true;
 }

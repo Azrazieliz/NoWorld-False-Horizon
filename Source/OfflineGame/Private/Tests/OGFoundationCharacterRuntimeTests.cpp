@@ -180,7 +180,13 @@ bool FOGFoundationCharacterEquipmentTest::RunTest(const FString& Parameters)
     FOGManifestationPresentationStateRecord Presentation;
     Presentation.OutfitStateJson = TEXT("{\"layers\":[{\"id\":\"test:layer.outer\",\"condition_bps\":8500}]}");
     Presentation.PresentationVariantStateJson = TEXT("{\"hairstyle\":\"test:hair.neutral\"}");
-    TestTrue(TEXT("Protagonist uses canonical entity presentation"), Runtime.SetPresentation(F.Context, Presentation, 4, F.Error));
+    constexpr int64 WardrobeTick = 9007199254740993LL;
+    TestTrue(TEXT("Protagonist uses canonical entity presentation"),
+        Runtime.SetPresentation(F.Context, Presentation, WardrobeTick, F.Error));
+    auto StalePresentation = Presentation;
+    StalePresentation.OutfitStateJson = TEXT("{\"stale\":true}");
+    TestFalse(TEXT("Direct protagonist outfit cannot overwrite at a stale exact tick"),
+        Runtime.SetPresentation(F.Context, StalePresentation, WardrobeTick - 1, F.Error));
     constexpr int64 InjuryTick = 9007199254740993LL;
     TestTrue(TEXT("Injury uses existing canonical entity"), Runtime.SetInjury(F.Context,
         FName(TEXT("wounded")), 2500, F.Source, InjuryTick, F.Error));

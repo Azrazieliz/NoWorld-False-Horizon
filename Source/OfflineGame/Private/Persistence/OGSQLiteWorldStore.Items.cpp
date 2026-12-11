@@ -1469,7 +1469,9 @@ bool FOGSQLiteWorldStore::UpsertManifestationPresentationState(
     const char* Sql =
         "INSERT INTO manifestation_presentation_state("
         "manifestation_entity_id, selected_skin_content_id, outfit_state_json, presentation_variant_state_json, updated_world_tick"
-        ") VALUES(?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5 FROM character_manifestations m "
+        "WHERE m.manifestation_entity_id = ?1 AND lower(m.lifecycle_state) IN ('active', 'grand') "
+        "AND typeof(m.acquisition_world_tick) = 'integer' AND m.acquisition_world_tick BETWEEN 0 AND ?5 "
         "ON CONFLICT(manifestation_entity_id) DO UPDATE SET "
         "selected_skin_content_id = excluded.selected_skin_content_id, "
         "outfit_state_json = excluded.outfit_state_json, "
@@ -1498,7 +1500,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationPresentationState(
     }
     const bool bPersisted = bSucceeded && sqlite3_changes(Database) == 1;
     if (bSucceeded && !bPersisted)
-        OutError = TEXT("Manifestation presentation cannot overwrite newer or invalid canonical history.");
+        OutError = TEXT("Manifestation presentation requires a live acquired copy and cannot overwrite newer or invalid canonical history.");
     sqlite3_finalize(Statement);
     return bPersisted;
 }

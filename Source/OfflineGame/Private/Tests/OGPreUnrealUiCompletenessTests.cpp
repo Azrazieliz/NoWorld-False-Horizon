@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "UI/OGUiViewModelService.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGDispatchService.h"
@@ -244,12 +245,6 @@ bool FOGUiCharacterCompletenessTest::RunTest(
         20;
     Skill.CurrentState =
         FName(TEXT("integrated"));
-    TestTrue(
-        TEXT("Persist learned skill"),
-        Store.UpsertEntitySkill(
-            Skill,
-            Error));
-
     FOGSkillProvenanceRecord Provenance;
     Provenance.OwnerEntityId =
         AlphaB;
@@ -261,11 +256,8 @@ bool FOGUiCharacterCompletenessTest::RunTest(
         SwordClass.ToString();
     Provenance.SourceWorldTick =
         20;
-    TestTrue(
-        TEXT("Persist skill provenance"),
-        Store.UpsertSkillProvenance(
-            Provenance,
-            Error));
+    TestTrue(TEXT("Persist learned skill with its actual provenance"),
+        FOGCharacterProgressionService(Store).LearnSkill(Skill, {Provenance}, Error));
 
     FOGManifestationRouteNodeRecord Route;
     Route.ManifestationId =

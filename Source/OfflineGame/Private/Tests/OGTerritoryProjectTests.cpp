@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "World/OGDomainCoreService.h"
 #include "World/OGProjectService.h"
 #include "World/OGProjectPhasePlan.h"
@@ -630,7 +631,12 @@ bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
         }
         FOGEntitySkillRecord Base;
         Base.OwnerEntityId = Learner; Base.SkillId = Prerequisite; Base.LearnedWorldTick = 2;
-        if (!TestTrue(TEXT("Persist already learned prerequisite"), Store.UpsertEntitySkill(Base, Error))) return false;
+        FOGSkillProvenanceRecord BaseProof;
+        BaseProof.OwnerEntityId = Learner; BaseProof.SkillId = Prerequisite;
+        BaseProof.SourceKind = TEXT("authored_lesson"); BaseProof.SourceContentOrEntityId = TEXT("test:lesson.prerequisite");
+        BaseProof.SourceWorldTick = 2;
+        if (!TestTrue(TEXT("Persist already learned prerequisite"),
+            FOGCharacterProgressionService(Store).LearnSkill(Base, {BaseProof}, Error))) return false;
         FOGProjectService Service(Store);
         auto Issue = [&](int64 Start, int64 Due, int64 Assigned, const FOGContentId& Outcome,
             FOGEntityId& Project, FOGProjectPhaseRecord& Phase)
@@ -691,7 +697,12 @@ bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
         FOGEntitySkillRecord Sealed;
         Sealed.OwnerEntityId = Learner; Sealed.SkillId = SkillId; Sealed.LearnedWorldTick = 50;
         Sealed.CurrentState = TEXT("sealed"); Sealed.DevelopmentStateJson = TEXT("{\"retained\":true}");
-        if (!TestTrue(TEXT("Record explicit subsequent seal"), Store.UpsertEntitySkill(Sealed, Error))) return false;
+        FOGSkillProvenanceRecord SealProof;
+        SealProof.OwnerEntityId = Learner; SealProof.SkillId = SkillId;
+        SealProof.SourceKind = TEXT("seal"); SealProof.SourceContentOrEntityId = TEXT("test:seal.retained");
+        SealProof.SourceWorldTick = 51;
+        if (!TestTrue(TEXT("Record explicit subsequent seal"),
+            FOGCharacterProgressionService(Store).LearnSkill(Sealed, {SealProof}, Error))) return false;
         FOGEntityId Second; FOGProjectPhaseRecord Phase;
         if (!TestTrue(TEXT("Issue repeated training"), Issue(60, 100, 60, SkillId, Second, Phase)) ||
             !TestTrue(TEXT("Resolve repeated training"), Service.RefreshProject(Second, 100, Project, Error)) ||
@@ -703,7 +714,7 @@ bool FOGProjectTrainingCausalityTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("Development state retained"), Retained->DevelopmentStateJson, Sealed.DevelopmentStateJson);
         if (!Store.ListSkillProvenance(Learner, SkillId, Sources, Error)) return false;
         TestTrue(TEXT("Repeat training adds its exact causal source without changing the existing technique"),
-            Sources.Num() == 2 && Sources.ContainsByPredicate([&](const auto& Proof)
+            Sources.Num() == 3 && Sources.ContainsByPredicate([&](const auto& Proof)
             {
                 return Proof.SourceKind == TEXT("training") && Proof.SourceWorldTick == 100 &&
                     Proof.SourceContentOrEntityId == Second.ToString() + TEXT("/") + Phase.PhaseId.ToString();

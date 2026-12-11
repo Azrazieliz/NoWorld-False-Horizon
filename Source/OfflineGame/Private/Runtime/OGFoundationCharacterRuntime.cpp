@@ -539,20 +539,38 @@ bool FOGFoundationCharacterRuntime::SetPresentation(const FOGFoundationCharacter
     TSharedPtr<FJsonObject> Outfit, Variant;
     if (!ReadObject(State.OutfitStateJson, Outfit, Error) ||
         !ReadObject(State.PresentationVariantStateJson, Variant, Error)) return false;
+    if (!Store.BeginTransaction(Error)) return false;
+    bool Committed = false;
+    ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
     bool Found = false;
     FName Kind;
     FString Json;
     int64 Revision = 0;
     if (!Store.TryReadEntity(R.EntityId, Found, Kind, Json, Revision, Error)) return false;
     TSharedPtr<FJsonObject> EntityState;
-    if (!ReadObject(Json, EntityState, Error)) return false;
+    if (!Found || !ReadObject(Json, EntityState, Error)) return false;
+    const TSharedPtr<FJsonObject>* Existing = nullptr;
+    if (EntityState->HasField(TEXT("foundation_presentation")) &&
+        !EntityState->TryGetObjectField(TEXT("foundation_presentation"), Existing))
+    { Error = TEXT("Stored personal presentation is not a canonical object."); return false; }
+    if (Existing && (*Existing)->HasField(TEXT("updated_world_tick")))
+    {
+        FString ExactTick; int64 PriorTick = 0;
+        if (!(*Existing)->TryGetStringField(TEXT("updated_world_tick"), ExactTick) ||
+            !LexTryParseString(PriorTick, *ExactTick) || ExactTick != LexToString(PriorTick) ||
+            PriorTick < 0 || PriorTick > Tick)
+        { Error = TEXT("Personal presentation cannot overwrite newer or invalid canonical history."); return false; }
+    }
     TSharedPtr<FJsonObject> Presentation = MakeShared<FJsonObject>();
     Presentation->SetStringField(TEXT("skin_id"), State.SelectedSkinId.ToString());
     Presentation->SetStringField(TEXT("outfit_state_json"), State.OutfitStateJson);
     Presentation->SetStringField(TEXT("variant_state_json"), State.PresentationVariantStateJson);
     Presentation->SetStringField(TEXT("updated_world_tick"), LexToString(Tick));
     EntityState->SetObjectField(TEXT("foundation_presentation"), Presentation);
-    return Store.UpsertEntity(R.EntityId, Kind, Tick, WriteObject(EntityState), Error);
+    if (!Store.UpsertEntity(R.EntityId, Kind, Tick, WriteObject(EntityState), Error) ||
+        !Store.CommitTransaction(Error)) return false;
+    Committed = true;
+    return true;
 }
 bool FOGFoundationCharacterRuntime::SetInjury(const FOGFoundationCharacterContext& C,
     FName Injury, int32 Severity, const FOGEntityId& Event, int64 Tick, FString& Error)

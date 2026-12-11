@@ -34,7 +34,8 @@ public:
         const FOGEntityId& ProjectId,
         int64 CurrentWorldTick,
         FOGProjectRecord& OutProject,
-        FString& OutError);
+        FString& OutError,
+        TArray<FOGEntityId>* OutPhaseReceipts = nullptr);
 
     bool SetProjectPhase(
         const FOGProjectPhaseRecord& Phase,
@@ -58,7 +59,8 @@ public:
         const FOGEntityId& ProjectId,
         int64 CurrentWorldTick,
         TArray<FOGProjectPhaseRecord>& OutPhases,
-        FString& OutError);
+        FString& OutError,
+        TArray<FOGEntityId>* OutPhaseReceipts = nullptr);
 
 private:
     IOGWorldStore& Store;

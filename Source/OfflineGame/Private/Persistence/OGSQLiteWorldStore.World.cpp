@@ -297,7 +297,17 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
         "INSERT INTO world_presence("
         "entity_id, location_entity_id, local_x, local_y, local_z, "
         "movement_context, updated_world_tick"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 "
+        "FROM entities actor JOIN locations site ON site.location_entity_id = ?2 "
+        "JOIN entities place ON place.id = site.location_entity_id "
+        "LEFT JOIN character_manifestations copy ON copy.manifestation_entity_id = actor.id "
+        "WHERE actor.id = ?1 "
+        "AND typeof(actor.created_world_tick) = 'integer' "
+        "AND actor.created_world_tick BETWEEN 0 AND ?7 "
+        "AND typeof(place.created_world_tick) = 'integer' "
+        "AND place.created_world_tick BETWEEN 0 AND ?7 "
+        "AND (copy.manifestation_entity_id IS NULL OR ("
+        "typeof(copy.acquisition_world_tick) = 'integer' AND copy.acquisition_world_tick BETWEEN 0 AND ?7)) "
         "ON CONFLICT(entity_id) DO UPDATE SET "
         "location_entity_id = excluded.location_entity_id, "
         "local_x = excluded.local_x, "
@@ -368,7 +378,7 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
     }
     const bool bPersisted = bSucceeded && sqlite3_changes(Database) == 1;
     if (bSucceeded && !bPersisted)
-        OutError = TEXT("World presence cannot overwrite newer or invalid canonical history.");
+        OutError = TEXT("World presence must follow actor/location creation and Manifestation acquisition, and cannot overwrite newer or invalid history.");
 
     sqlite3_finalize(Statement);
     return bPersisted;

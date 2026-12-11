@@ -156,10 +156,8 @@ public:
     virtual bool TryReadGrandClassSeat(
         const FOGContentId&, bool&, FOGGrandClassSeatRecord&, FString&) const = 0;
 
-    virtual bool UpsertEntitySkill(const FOGEntitySkillRecord&, FString&) = 0;
     virtual bool ListEntitySkills(
         const FOGEntityId&, TArray<FOGEntitySkillRecord>&, FString&) const = 0;
-    virtual bool UpsertSkillProvenance(const FOGSkillProvenanceRecord&, FString&) = 0;
     virtual bool ListSkillProvenance(
         const FOGEntityId&, const FOGContentId&, TArray<FOGSkillProvenanceRecord>&, FString&) const = 0;
 
@@ -454,6 +452,11 @@ private:
         const FOGEntityTranscendenceStateRecord&, FString&) = 0;
     virtual bool UpsertManifestationWorldFantasmState(
         const FOGManifestationWorldFantasmStateRecord&, FString&) = 0;
+
+    // Learning and provenance must commit under one causal service decision.
+    friend class FOGCharacterProgressionService;
+    virtual bool UpsertEntitySkill(const FOGEntitySkillRecord&, FString&) = 0;
+    virtual bool UpsertSkillProvenance(const FOGSkillProvenanceRecord&, FString&) = 0;
 
     // Grand seat mutations belong to the lifecycle service, which checks
     // retained chronology and commits each changed seat with its receipt.

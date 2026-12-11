@@ -130,10 +130,8 @@ public:
     virtual bool TryReadGrandClassSeat(
         const FOGContentId&, bool&, FOGGrandClassSeatRecord&, FString&) const override;
 
-    virtual bool UpsertEntitySkill(const FOGEntitySkillRecord&, FString&) override;
     virtual bool ListEntitySkills(
         const FOGEntityId&, TArray<FOGEntitySkillRecord>&, FString&) const override;
-    virtual bool UpsertSkillProvenance(const FOGSkillProvenanceRecord&, FString&) override;
     virtual bool ListSkillProvenance(
         const FOGEntityId&, const FOGContentId&, TArray<FOGSkillProvenanceRecord>&, FString&) const override;
 
@@ -421,6 +419,8 @@ private:
 
     virtual bool UpsertEntityTranscendenceState(
         const FOGEntityTranscendenceStateRecord&, FString&) override;
+    virtual bool UpsertEntitySkill(const FOGEntitySkillRecord&, FString&) override;
+    virtual bool UpsertSkillProvenance(const FOGSkillProvenanceRecord&, FString&) override;
     virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) override;
     virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) override;
     virtual bool SetManifestationAnchor(

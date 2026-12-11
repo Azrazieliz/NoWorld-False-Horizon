@@ -1,6 +1,7 @@
 #include "World/OGEcologySourceState.h"
 #include "World/OGEcologyHarvest.h"
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "Events/OGWorldEvent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -133,8 +134,11 @@ bool FOGEcologyActiveToolProofTest::RunTest(const FString&)
     FOGEntitySkillRecord Skill;
     Skill.SkillId=Rule->RequiredSkill; Skill.OwnerEntityId=Ruler;
     Skill.LearnedWorldTick=15; Skill.CurrentState=TEXT("learned");
+    FOGSkillProvenanceRecord Lesson;
+    Lesson.OwnerEntityId = Ruler; Lesson.SkillId = Skill.SkillId; Lesson.SourceWorldTick = 15;
+    Lesson.SourceKind = TEXT("authored_lesson"); Lesson.SourceContentOrEntityId = TEXT("test:lesson.harvest");
     if (!Store.UpsertItemInstance(Tool,1,Error) || !Store.UpsertEquipmentBinding(Binding,Error) ||
-        !Store.UpsertEntitySkill(Skill,Error)) return false;
+        !FOGCharacterProgressionService(Store).LearnSkill(Skill, {Lesson}, Error)) return false;
     TestTrue(TEXT("A broken equipped tool cannot satisfy harvesting"),
         Rule->ReadQualification(Store,Ruler,Ruler,16,Unmet,Error) && !Unmet.IsEmpty());
     Tool.DurabilityStateJson=TEXT("{}");

@@ -1,6 +1,7 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "World/OGRealityGraphService.h"
 #include "World/OGWorldDirectorService.h"
+#include "World/OGWorldRegionManifest.h"
 #include "World/OGWorldTimeService.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
 
@@ -923,6 +924,28 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
             250,
             Error));
 
+    TestFalse(TEXT("Map visibility cannot observe the release before its exact causal tick"),
+        FOGWorldRegionManifest::HasCommittedFirstRelease(Store,Request.ContentId,
+            Request.LatestStartWorldTick-1,Error));
+    TestTrue(TEXT("Map visibility recognizes the exact committed Director release"),
+        FOGWorldRegionManifest::HasCommittedFirstRelease(Store,Request.ContentId,
+            Request.LatestStartWorldTick,Error));
+
+    FOGContentUnlockStateRecord Unwitnessed;
+    Unwitnessed.ContentId=FOGContentId(TEXT("test:event.unwitnessed_release"));
+    Unwitnessed.State=FName(TEXT("eligible"));
+    Unwitnessed.bHasEligibleWorldTick=true;
+    Unwitnessed.EligibleWorldTick=100;
+    TestTrue(TEXT("Inject eligible row in disposable fixture"),
+        Store.UpsertContentUnlockState(Unwitnessed,Error));
+    Unwitnessed.State=FName(TEXT("released"));
+    Unwitnessed.bHasReleasedWorldTick=true;
+    Unwitnessed.ReleasedWorldTick=Request.LatestStartWorldTick;
+    TestTrue(TEXT("Inject standalone release row without Director event in disposable fixture"),
+        Store.UpsertContentUnlockState(Unwitnessed,Error));
+    TestFalse(TEXT("An unwitnessed row cannot grant authored map visibility"),
+        FOGWorldRegionManifest::HasCommittedFirstRelease(Store,Unwitnessed.ContentId,250,Error));
+
     TArray<FOGWorldEvent> CompositionAudit;
     TestTrue(TEXT("Delay reason remains a separate decision and retains the exact due tick"),
         Store.ListWorldEvents(First.ScheduleId, TEXT("world_director.delayed"), false, 10, CompositionAudit, Error) &&
@@ -1013,6 +1036,11 @@ bool FOGWorldDirectorDeterminismAndBoundsTest::RunTest(
         TEXT("Completed status survives restart"),
         Stored.Status,
         FName(TEXT("completed")));
+
+    TestTrue(TEXT("Completed Director release still grants historical map visibility after restart"),
+        FOGWorldRegionManifest::HasCommittedFirstRelease(Reopened,Request.ContentId,300,Error));
+    TestFalse(TEXT("An unwitnessed row remains hidden after restart"),
+        FOGWorldRegionManifest::HasCommittedFirstRelease(Reopened,Unwitnessed.ContentId,300,Error));
 
     Reopened.Close();
     IFileManager::Get().DeleteDirectory(

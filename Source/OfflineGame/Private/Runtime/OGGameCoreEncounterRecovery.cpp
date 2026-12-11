@@ -585,27 +585,60 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
         if (!Runner->RecoverAcceptedCast(Presentation.Casts[Index],Error))
         { if (Error.IsEmpty()) Error=TEXT("Recovered cast is not physically prepared."); return false; }
     }
-    for (const auto& Body:Presentation.Bodies)
+    const auto IsRequiredBody=[&](const FOGEntityId& UnitId)
     {
+        return State.Units.ContainsByPredicate([&](const auto& Unit){return Unit.UnitEntityId==UnitId && Unit.CanAct();});
+    };
+    const auto BodyMatchesSavedState=[](const AActor& Actor,const FOGCombatBodyCheckpoint& Body)
+    {
+        if (!Actor.GetActorTransform().Equals(Body.Transform)) return false;
+        if (!Body.bCharacterMovement) return true;
+        const auto* Character=Cast<ACharacter>(&Actor);
+        const auto* Movement=Character?Character->GetCharacterMovement():nullptr;
+        if (!Movement) return false;
+        return Movement->MovementMode==static_cast<EMovementMode>(Body.MovementMode) &&
+            (Body.MovementMode!=MOVE_Custom || Movement->CustomMovementMode==Body.CustomMovementMode) &&
+            Movement->Velocity.Equals(Body.Velocity);
+    };
+    struct FPlacedBody
+    {
+        int32 CheckpointIndex;
+        TWeakObjectPtr<AActor> Actor;
+    };
+    TArray<FPlacedBody> PlacedBodies;
+    for (int32 BodyIndex=0;BodyIndex<Presentation.Bodies.Num();++BodyIndex)
+    {
+        const auto& Body=Presentation.Bodies[BodyIndex];
         if (!IsCurrentRecovery()) { Error=TEXT("Original World recovery changed during physical placement."); return false; }
         auto* Actor=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(RecoveryWorld.Get(),State.BattleId,Body.UnitId);
-        if (!Actor) continue; // An optional, inactive body may still be unstreamed.
+        if (!Actor)
+        {
+            if (IsRequiredBody(Body.UnitId)) { Error=TEXT("Recovered encounter lost a required saved body."); return false; }
+            continue; // An optional, inactive body may still be unstreamed.
+        }
         const TWeakObjectPtr<AActor> Placed(Actor);
-        Actor->SetActorTransform(Body.Transform,false,nullptr,ETeleportType::TeleportPhysics);
         const auto StillPlaced=[&]()
         {
             return IsCurrentRecovery() && Placed.IsValid() &&
                 UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(RecoveryWorld.Get(),State.BattleId,Body.UnitId)==Placed.Get();
         };
-        if (!StillPlaced()) { Error=TEXT("Recovered body changed during physical placement."); return false; }
-        if (Body.bCharacterMovement) if (auto* Character=Cast<ACharacter>(Placed.Get()))
+        if (!Actor->GetActorTransform().Equals(Body.Transform))
+            Actor->SetActorTransform(Body.Transform,false,nullptr,ETeleportType::TeleportPhysics);
+        if (!StillPlaced() || !Placed->GetActorTransform().Equals(Body.Transform))
+        { Error=TEXT("Recovered body changed or could not reach its saved physical placement."); return false; }
+        if (Body.bCharacterMovement)
         {
-            auto* Movement=Character->GetCharacterMovement();
+            auto* Character=Cast<ACharacter>(Placed.Get());
+            auto* Movement=Character?Character->GetCharacterMovement():nullptr;
+            if (!Movement) { Error=TEXT("Recovered body lacks its saved native Character movement."); return false; }
             Movement->SetMovementMode(static_cast<EMovementMode>(Body.MovementMode),Body.CustomMovementMode);
             if (!StillPlaced() || Character->GetCharacterMovement()!=Movement)
             { Error=TEXT("Recovered body changed during movement restoration."); return false; }
             Movement->Velocity=Body.Velocity;
         }
+        if (!BodyMatchesSavedState(*Placed.Get(),Body))
+        { Error=TEXT("Recovered body could not apply its saved movement state."); return false; }
+        PlacedBodies.Add(FPlacedBody{BodyIndex,Placed});
     }
 
     if (!IsCurrentRecovery()) { Error=TEXT("Original World recovery changed before activation."); return false; }
@@ -618,6 +651,15 @@ bool UOGGameCoreSubsystem::CompleteNativeWorldRecovery(FString& Error)
         auto* Runner=Prepared.Runner.Get();
         if (!Runner || FindRunner(Prepared.CastId)!=Runner)
         { Error=TEXT("Recovered cast runner changed during physical placement."); return false; }
+    }
+    for (const auto& Placed:PlacedBodies)
+    {
+        const auto& Body=Presentation.Bodies[Placed.CheckpointIndex];
+        const auto* Actor=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+            RecoveryWorld.Get(),State.BattleId,Body.UnitId);
+        if (!Actor && !IsRequiredBody(Body.UnitId)) continue;
+        if (!Actor || Actor!=Placed.Actor.Get() || !BodyMatchesSavedState(*Actor,Body))
+        { Error=TEXT("A saved native body changed before recovery activation."); return false; }
     }
     // Keep gameplay fenced throughout native activation. If any runner
     // refuses, restore the pause on every prepared playback and retry later.

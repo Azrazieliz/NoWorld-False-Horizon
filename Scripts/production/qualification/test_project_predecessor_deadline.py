@@ -14,7 +14,7 @@ class ProjectPredecessorDeadlineTests(unittest.TestCase):
                       "Earlier->ProjectId != Project.ProjectId", "Earlier->Sequence >= Phase.Sequence",
                       "Earlier->ResolveWorldTick > Phase.ResolveWorldTick"):
             self.assertIn(field, before_outputs)
-        self.assertIn("SettleConditionalPhase(Store, Project, Phase, Plan, OutPhases, PhaseIndices, OutError)", text)
+        self.assertRegex(text, r"SettleConditionalPhase\(Store, Project, Phase, Plan, OutPhases, PhaseIndices,\s+ReceiptId, OutError\)")
 
 
 if __name__ == "__main__":

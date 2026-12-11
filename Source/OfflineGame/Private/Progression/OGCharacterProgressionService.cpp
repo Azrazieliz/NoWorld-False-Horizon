@@ -55,14 +55,21 @@ bool FOGCharacterProgressionService::LearnSkill(
     };
 
     bool Found=false; FOGCharacterManifestationRecord Copy;
+    FName OwnerKind; FString OwnerState; int64 OwnerRevision = 0;
+    if (!Store.TryReadEntity(Skill.OwnerEntityId, Found, OwnerKind, OwnerState, OwnerRevision, OutError)) return Rollback();
+    if (!Found)
+    { OutError=TEXT("Skill changes require an existing canonical learner."); return Rollback(); }
     if (!Store.TryReadCharacterManifestation(Skill.OwnerEntityId,Found,Copy,OutError)) return Rollback();
-    if (Found && !Copy.IsLiveLifecycle())
-    { OutError=TEXT("Retired Manifestation skill history cannot be altered."); return Rollback(); }
+    if (Found != (OwnerKind == TEXT("character_manifestation")) ||
+        (Found && (!Copy.IsLiveLifecycle() || Copy.ManifestationId != Skill.OwnerEntityId)))
+    { OutError=TEXT("Skill changes cannot modify a retired or incomplete Manifestation."); return Rollback(); }
 
     TArray<FOGEntitySkillRecord> Existing;
     if (!Store.ListEntitySkills(Skill.OwnerEntityId, Existing, OutError)) return Rollback();
     const auto* Previous = Existing.FindByPredicate([&](const auto& Row)
         { return Row.SkillId == Skill.SkillId; });
+    if (Found && !Previous && (Copy.AcquisitionWorldTick < 0 || Skill.LearnedWorldTick < Copy.AcquisitionWorldTick))
+    { OutError=TEXT("New skill learning cannot predate the Manifestation's own acquisition."); return Rollback(); }
     const FString RequestedState = Skill.DevelopmentStateJson.IsEmpty() ? TEXT("{}") : Skill.DevelopmentStateJson;
     const bool bStateChanged = !Previous || Previous->CurrentState != Skill.CurrentState ||
         Previous->DevelopmentStateJson != RequestedState;

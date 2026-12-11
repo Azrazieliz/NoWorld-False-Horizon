@@ -244,8 +244,10 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
     {
         FOGProjectRecord Before, After;
         if (!CheckOwnedProject(Store, Context.OwnerId, C.SubjectId, Before, Error)) return false;
-        bOk = FOGProjectService(Store).RefreshProject(C.SubjectId, C.WorldTick, After, Error);
-        Result.bChanged = Before.Status != After.Status || Before.ProgressBps != After.ProgressBps;
+        TArray<FOGEntityId> PhaseReceipts;
+        bOk = FOGProjectService(Store).RefreshProject(C.SubjectId, C.WorldTick, After, Error, &PhaseReceipts);
+        const bool bHeaderChanged = Before.Status != After.Status || Before.ProgressBps != After.ProgressBps;
+        Result.bChanged = bOk && (bHeaderChanged || !PhaseReceipts.IsEmpty());
         if (bOk && Result.bChanged)
         {
             auto Outcome = MakeShared<FJsonObject>();
@@ -257,7 +259,12 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
                 Label = MoveTemp(AuthoredLabel);
             const TCHAR* Status = After.Status == EOGProjectStatus::Completed ? TEXT("completed") :
                 After.Status == EOGProjectStatus::Failed ? TEXT("failed") : TEXT("advanced");
-            Outcome->SetStringField(TEXT("summary"), FString::Printf(TEXT("%s %s."), *Label, Status));
+            Outcome->SetStringField(TEXT("summary"), FString::Printf(TEXT("%s %s."), *Label,
+                bHeaderChanged ? Status : TEXT("settled a phase")));
+            TArray<TSharedPtr<FJsonValue>> ReceiptIds;
+            for (const auto& ReceiptId : PhaseReceipts)
+                ReceiptIds.Add(MakeShared<FJsonValueString>(ReceiptId.ToString()));
+            Outcome->SetArrayField(TEXT("phase_consequence_event_ids"), MoveTemp(ReceiptIds));
             Outcome->SetNumberField(TEXT("progress_bps"), After.ProgressBps);
             Result.OutcomeJson = Serialize(Outcome);
         }
@@ -1105,5 +1112,10 @@ bool FOGFoundationStrategicRuntime::ResolveDueAction(IOGWorldStore& Store,
     auto Outcome = MakeShared<FJsonObject>(); Outcome->SetStringField(TEXT("subject_id"), C.SubjectId.ToString());
     Outcome->SetStringField(TEXT("action_kind"), Kind); Outcome->SetBoolField(TEXT("offline"), bOffline);
     Outcome->SetBoolField(TEXT("changed"), Result.bChanged); Outcome->SetBoolField(TEXT("idempotent_replay"), !Result.bChanged);
+    TSharedPtr<FJsonObject> ResultOutcome;
+    if (!Parse(Result.OutcomeJson, ResultOutcome, Error)) return false;
+    Outcome->SetObjectField(TEXT("strategic_result"), ResultOutcome);
+    if (Result.EventId.IsValid())
+        Outcome->SetStringField(TEXT("strategic_event_id"), Result.EventId.ToString());
     OutcomeJson = Serialize(Outcome); return true;
 }
