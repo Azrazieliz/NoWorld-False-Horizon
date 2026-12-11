@@ -389,7 +389,7 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     if (!F.Open()) return false;
     const FString Source = FPaths::Combine(F.Root, TEXT("native.pak"));
     TestTrue(TEXT("Write a real indexed pak fixture"), WriteEmptyIndexedPak(Source));
-    const FString Vector = FPaths::Combine(F.Root, TEXT("sha256-vector"));
+    const FString Vector = FPaths::Combine(F.Root, TEXT("sha256-vector.pak"));
     const uint8 VectorBytes[] = { 'a', 'b', 'c' };
     TestTrue(TEXT("Write standard SHA256 vector bytes"), FFileHelper::SaveArrayToFile(MakeArrayView(VectorBytes), *Vector));
     FString Hash;
@@ -458,6 +458,16 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     FOGContentPackageRecord Embedded = Record; Embedded.InstallUri = TEXT("embedded:foundation_character_visuals");
     TestFalse(TEXT("Explicit embedded convention grants no external mount authority"), Callbacks.UsesContainer(Embedded));
     TestTrue(TEXT("Resolve original after provenance refusal checks"), Callbacks.ResolveContainer(Record, Container, F.Error));
+    FOGTrustedOptionalPackageInstall SameVersion=Expected;
+    SameVersion.Sha256=Hash;
+    TestFalse(TEXT("New trusted bytes cannot reuse the currently authenticated revision number"),
+        Provider.InstallVerifiedPak(F.Store,SameVersion,Vector,ManagedPath,F.Error));
+    TestTrue(TEXT("Same-revision conflict cannot publish a replacement path"),
+        ManagedPath.IsEmpty() && F.Error.Contains(TEXT("new native package revision")));
+    TestTrue(TEXT("Original authenticated revision remains selected"),F.Read(Expected.PackageId,Record));
+    TestTrue(TEXT("Original bytes and path remain canonical"),
+        Record.ContentHash==TEXT("sha256:")+Expected.Sha256 && FPaths::IsSamePath(Record.InstallUri,Uri));
+
     TestTrue(TEXT("Mutate installed bytes after registration"), FFileHelper::SaveStringToFile(TEXT("tampered bytes"), *Uri));
     TestFalse(TEXT("Receipt metadata alone cannot authorize changed bytes"), Callbacks.VerifyArtifact(Record, Container, F.Error));
     TestTrue(TEXT("Declaration provenance remains distinct from damaged-byte qualification"),

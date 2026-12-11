@@ -1004,6 +1004,16 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (!HashFileSha256(SourcePak, Hash, Error)) return false;
     if (!Hash.Equals(Expected.Sha256, ESearchCase::IgnoreCase))
     { Error = TEXT("Source pak SHA256 does not match the native installer decision."); return false; }
+    // A trusted currently selected release cannot be silently republished
+    // under the same revision number with unrelated bytes. A prior imported
+    // record with no matching native receipt grants no veto over installation.
+    if (Found && Previous.Version==Expected.Version && Previous.ContentHash!=TEXT("sha256:")+Hash)
+    {
+        FOGOptionalPackageContainer Prior;
+        FString PriorError;
+        if (Resolve(Previous,Prior,PriorError))
+        { Error=TEXT("A different artifact requires a new native package revision."); return false; }
+    }
     // Receipt identity and authored manifest are immutable. Prefer reusing a
     // verified retained copy. If every authenticated copy is missing or damaged,
     // the same trusted installer decision may supply the exact bytes again.

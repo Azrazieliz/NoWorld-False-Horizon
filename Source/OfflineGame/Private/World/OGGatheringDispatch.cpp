@@ -529,11 +529,11 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     // The target can be unknown until a successful discovery.
     if (bGathering) Event.RelatedEntities.AddUnique(Fresh.TargetLocationId);
     Event.PayloadJson=Serialize(Receipt); Event.bChronicleEligible=true;
-    if (!Store.AppendWorldEvent(Event,Error) || !Store.CommitTransaction(Error)) return Rollback();
-    // The saved Dispatch and Director schedule survive interruption before clock registration.
-    FString RegistrationError;
-    if (!Clock.RegisterDueAction(Deadline.ScheduleId,ResolverKey,Fresh.RulerId,0,0,false,false,RegistrationError))
-        Error=TEXT("The dispatch was saved. Its deadline will reconnect when the world reloads. ")+RegistrationError;
+    // A visible, reserved Dispatch must also be runnable in this session.
+    // The canonical clock publishes its registry with the originating World write.
+    if (!Store.AppendWorldEvent(Event,Error) ||
+        !Clock.CommitTransactionWithDueActions({Deadline.ScheduleId},ResolverKey,Fresh.RulerId,Error))
+        return Rollback();
     return true;
 }
 
