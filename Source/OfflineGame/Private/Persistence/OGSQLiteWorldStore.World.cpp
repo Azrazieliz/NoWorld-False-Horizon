@@ -484,6 +484,10 @@ bool FOGSQLiteWorldStore::UpsertKnowledgeFact(
         Fact.BeliefState.IsNone() ||
         Fact.ConfidenceBps < 0 ||
         Fact.ConfidenceBps > 10000 ||
+        Fact.LearnedWorldTick < 0 ||
+        Fact.UpdatedWorldTick < Fact.LearnedWorldTick ||
+        (Fact.bHasEvidenceWorldTick &&
+         (Fact.EvidenceWorldTick < 0 || Fact.EvidenceWorldTick > Fact.UpdatedWorldTick)) ||
         (!Fact.LanguageContextId.IsEmpty() &&
          !Fact.LanguageContextId.IsValid()))
     {
@@ -509,7 +513,11 @@ bool FOGSQLiteWorldStore::UpsertKnowledgeFact(
         "source_entity_id = excluded.source_entity_id, "
         "source_event_id = excluded.source_event_id, "
         "evidence_world_tick = excluded.evidence_world_tick, "
-        "language_context_content_id = excluded.language_context_content_id;";
+        "language_context_content_id = excluded.language_context_content_id "
+        "WHERE typeof(knowledge_facts.updated_world_tick) = 'integer' "
+        "AND knowledge_facts.updated_world_tick BETWEEN 0 AND excluded.updated_world_tick "
+        "AND typeof(knowledge_facts.learned_world_tick) = 'integer' "
+        "AND knowledge_facts.learned_world_tick BETWEEN 0 AND knowledge_facts.updated_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -604,8 +612,11 @@ bool FOGSQLiteWorldStore::UpsertKnowledgeFact(
                 TEXT("Upsert knowledge fact"));
     }
 
+    const bool bPersisted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bPersisted)
+        OutError = TEXT("Knowledge fact cannot replace more recent or invalid canonical history.");
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bPersisted;
 }
 
 bool FOGSQLiteWorldStore::TryReadKnowledgeFact(
@@ -683,6 +694,16 @@ bool FOGSQLiteWorldStore::TryReadKnowledgeFact(
 
     if (StepResult == SQLITE_ROW)
     {
+        const int64 UpdatedTick = sqlite3_column_int64(Statement, 2);
+        if (!OGSQLiteExactInteger::InRange(Statement, 2, 0, MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement, 1, 0, UpdatedTick) ||
+            (sqlite3_column_type(Statement, 7) != SQLITE_NULL &&
+             !OGSQLiteExactInteger::InRange(Statement, 7, 0, UpdatedTick)))
+        {
+            OutError = TEXT("Stored knowledge fact contains invalid canonical chronology.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         bOutFound = true;
         OutFact.OwnerEntityId =
             OwnerEntityId;

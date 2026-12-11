@@ -33,6 +33,42 @@ struct FCharacterRuntimeFixture
 };
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGFoundationPhysicalSubjectLifetimeTest,
+    "OfflineGame.Foundation.Character.PhysicalMutationRequiresLiveOwnedBody",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGFoundationPhysicalSubjectLifetimeTest::RunTest(const FString&)
+{
+    FCharacterRuntimeFixture F;
+    if (!F.Open()) { AddError(F.Error); return false; }
+    FOGFoundationCharacterRuntime Runtime(F.Store);
+    FOGCharacterManifestationRecord Copy;
+    Copy.ManifestationId = FOGEntityId::NewId(); Copy.OwningRulerId = F.Character;
+    Copy.IdentityId = FOGContentId(TEXT("test:identity.physical"));
+    Copy.ActiveVersionId = FOGContentId(TEXT("test:version.physical"));
+    Copy.CurrentRarity = TEXT("MR"); Copy.AcquisitionWorldTick = 8;
+    FOGFoundationCharacterContext Context;
+    Context.EntityId = Copy.ManifestationId;
+    if (!F.Store.UpsertEntity(Copy.ManifestationId, TEXT("character_manifestation"), 0, TEXT("{}"), F.Error))
+    { AddError(F.Error); return false; }
+    TestFalse(TEXT("An untyped shell cannot be controlled as an independent NPC"),
+        Runtime.SetInjury(Context, TEXT("wounded"), 5000, F.Source, 0, F.Error));
+    if (!F.Store.UpsertCharacterManifestation(Copy, 0, F.Error)) { AddError(F.Error); return false; }
+    Context.OwnerEntityId = F.Character;
+    TestFalse(TEXT("Future acquisition cannot authorize injury"),
+        Runtime.SetInjury(Context, TEXT("wounded"), 5000, F.Source, 7, F.Error));
+    if (!TestTrue(TEXT("Live body accepts physical injury at acquisition"),
+        Runtime.SetInjury(Context, TEXT("wounded"), 5000, F.Source, 8, F.Error))) return false;
+    if (!F.Store.SetManifestationLifecycle(Copy.ManifestationId, TEXT("converged"), F.Error))
+    { AddError(F.Error); return false; }
+    TestFalse(TEXT("Retired body cannot be physically restored"),
+        Runtime.RestoreInjury(Context, F.Source, 9, F.Error));
+    FOGFoundationCharacterPhysicalProjection History;
+    if (!TestTrue(TEXT("Retained physical history remains readable"),
+        Runtime.ProjectPhysicalState(Context, History, F.Error))) return false;
+    TestTrue(TEXT("Retained injury was not rewritten"), History.EntityStateJson.Contains(TEXT("wounded")));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGFoundationCharacterDialogueTest,
     "OfflineGame.Foundation.Character.LocalDialogueUsesBeliefAndCannotRewriteFacts",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

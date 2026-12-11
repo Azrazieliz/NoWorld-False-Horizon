@@ -470,6 +470,9 @@ bool FOGOptionalPackageHost::Deactivate(const FOGContentId& Id,FString& Error)
         if (!Store.TryReadContentPackageRecord(Key,Found,Record,Error)) return Rollback();
         if (Found && Record.bActivated && !Manager.DeactivatePackage(Key,Error)) return Rollback();
     }
+    FOGCanonicalReadStamp WithdrawalSource;
+    if (!Store.TryGetActiveTransactionReadStamp(WithdrawalSource))
+    { Error=TEXT("Cannot establish package withdrawal transaction custody."); return Rollback(); }
     for (int32 I=MountSequence.Num()-1;I>=0;--I)
     {
         const auto& Key=MountSequence[I];
@@ -480,6 +483,11 @@ bool FOGOptionalPackageHost::Deactivate(const FOGContentId& Id,FString& Error)
         { if (Error.IsEmpty()) Error=TEXT("Optional registry withdrawal failed."); return Rollback(); }
         Entry.bContentAdmitted=false;
         Withdrawn.Add(Key);
+        FOGCanonicalReadStamp AfterCallback;
+        // Publication callbacks may notify runtime observers. Their changes
+        // cannot join the package service's canonical state transition.
+        if (!Store.TryGetActiveTransactionReadStamp(AfterCallback) || AfterCallback!=WithdrawalSource)
+        { Error=TEXT("Canonical state changed during optional package withdrawal."); return Rollback(); }
     }
     if (!Store.CommitTransaction(Error)) return Rollback();
     return true;

@@ -264,16 +264,27 @@ bool ReadExpirationEvent(IOGWorldStore& Store, const FOGNarrativeEventRule& Rule
     const FOGEntityId EventSubject = Rule.bSubjectIsRuler ? Ruler : Subject;
     if (Rule.EventType.IsNone() || !EventSubject.IsValid()) return true;
 
-    TArray<FOGWorldEvent> Events;
-    if (!Store.ListWorldEvents(EventSubject,Rule.EventType,false,1,Events,Error)) return false;
-    if (Events.IsEmpty()) return true;
-
-    const FOGWorldEvent& Event = Events[0];
-    if (!Event.EventId.IsValid() || Event.WorldTick < 0 || Event.WorldTick > Tick ||
-        Event.EventType != Rule.EventType || !AppliesTo(Event,EventSubject))
-        return Fail(Error,TEXT("expiration"),TEXT("invalid canonical quest expiration event"));
-    Out = Event;
-    return true;
+    FOGWorldEventCursor Cursor;
+    while (true)
+    {
+        TArray<FOGWorldEvent> Events;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(EventSubject,Rule.EventType,false,128,Cursor,Events,Next,Error)) return false;
+        for (const FOGWorldEvent& Event : Events)
+        {
+            if (!Event.EventId.IsValid() || Event.WorldTick < 0 ||
+                Event.EventType != Rule.EventType || !AppliesTo(Event,EventSubject))
+                return Fail(Error,TEXT("expiration"),TEXT("invalid canonical quest expiration event"));
+            if (Event.WorldTick > Tick) continue;
+            Out = Event;
+            return true;
+        }
+        if (!Next.EventId.IsValid()) return true;
+        if (Cursor.EventId.IsValid() && (Next.WorldTick > Cursor.WorldTick ||
+            (Next.WorldTick == Cursor.WorldTick && Next.EventId.ToString() >= Cursor.EventId.ToString())))
+            return Fail(Error,TEXT("expiration"),TEXT("quest expiration history did not advance"));
+        Cursor=Next;
+    }
 }
 
 bool AcceptanceBaseline(IOGWorldStore& Store, const FOGNarrativeQuestDefinition& Q, const FOGNarrativeContext& C,

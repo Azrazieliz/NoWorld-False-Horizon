@@ -188,7 +188,8 @@ public:
         uint32, FOGFoundationDialogueProjection&, FString&) const;
 
 private:
-    bool Resolve(const FOGFoundationCharacterContext&, FOGFoundationCharacterContext&, int64, FString&) const;
+    bool Resolve(const FOGFoundationCharacterContext&, FOGFoundationCharacterContext&, int64, FString&,
+        bool bRequireActivePhysicalSubject = false) const;
     bool RequireManifestation(const FOGFoundationCharacterContext&, int64, FString&) const;
     bool ChangeDurability(const FOGFoundationCharacterContext&, const FOGEntityId&, int32,
         bool, const FOGEntityId&, int64, FString&);

@@ -12,6 +12,10 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "Misc/ScopeExit.h"
 #include "IPlatformFilePak.h"
 #include "Serialization/BufferArchive.h"
@@ -406,6 +410,27 @@ bool FOGOptionalNativeReceiptTest::RunTest(const FString&)
     TestTrue(TEXT("External native record needs physical container"), Callbacks.UsesContainer(Record));
     TestTrue(TEXT("Native receipt resolves exact managed path"), Callbacks.ResolveContainer(Record, Container, F.Error));
     TestTrue(TEXT("Real byte verifier approves native-installed artifact"), Callbacks.VerifyArtifact(Record, Container, F.Error));
+    const FString ReceiptKey=Record.PackageId.ToString()+TEXT("|")+FString::FromInt(Record.Version)+TEXT("|")+Record.ContentHash;
+    const FString ReceiptPath=FPaths::Combine(F.Root,TEXT("native-authority"),TEXT("Receipts"),
+        FMD5::HashAnsiString(*ReceiptKey)+TEXT(".json"));
+    FString OriginalReceipt;
+    TSharedPtr<FJsonObject> Receipt;
+    if (!FFileHelper::LoadFileToString(OriginalReceipt,*ReceiptPath) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(OriginalReceipt),Receipt) || !Receipt)
+        return false;
+    for (const TCHAR* Field:{TEXT("receipt_version"),TEXT("version"),TEXT("mount_order")})
+    {
+        const double Exact=Receipt->GetNumberField(Field);
+        Receipt->SetNumberField(Field,Exact+0.125);
+        FString Fractional;
+        if (!FJsonSerializer::Serialize(Receipt.ToSharedRef(),TJsonWriterFactory<>::Create(&Fractional)) ||
+            !FFileHelper::SaveStringToFile(Fractional,*ReceiptPath)) return false;
+        TestFalse(TEXT("Fractional numeric receipt metadata never authorizes installed content"),
+            Callbacks.ResolveContainer(Record,Container,F.Error));
+        Receipt->SetNumberField(Field,Exact);
+    }
+    if (!FFileHelper::SaveStringToFile(OriginalReceipt,*ReceiptPath)) return false;
+
     FOGOptionalPackageHost DeclarationHost(F.Store,Provider.MakeCallbacks(F.Store));
     TestTrue(TEXT("World declaration may resolve exact native receipt without a mount"),
         DeclarationHost.AuthenticateExternalDeclaration(Record,F.Error));
@@ -943,11 +968,19 @@ bool FOGOptionalDeactivationLifecycleTest::RunTest(const FString&)
     auto C=F.Callbacks();
     TSet<FOGContentId> Published;
     bool bRejectWithdrawal=false;
+    bool bWriteDuringWithdrawal=false;
     C.AdmitContent=[&](const auto& R,const auto&,const auto&,FString&)
     { Published.Add(R.PackageId); return true; };
     C.WithdrawContent=[&](const FOGContentId& Id,FString& Error)
     {
         if (bRejectWithdrawal && Id==Dep.PackageId) { Error=TEXT("Fixture withdrawal failure"); return false; }
+        if (bWriteDuringWithdrawal && Id==Root.PackageId)
+        {
+            FOGContentPackageRecord Changed=Root;
+            Changed.StorageClass=FName(TEXT("fixture_wrong_storage"));
+            Changed.bActivated=false;
+            if (!F.Store.UpsertContentPackageRecord(Changed,Error)) return false;
+        }
         Published.Remove(Id); return true;
     };
     FOGOptionalPackageHost Host(F.Store,MoveTemp(C),F.Engine());
@@ -968,6 +1001,13 @@ bool FOGOptionalDeactivationLifecycleTest::RunTest(const FString&)
     TestTrue(TEXT("Root and dependency remain active"),SavedRoot.bActivated && SavedDep.bActivated);
     TestEqual(TEXT("Already withdrawn dependent publication restored"),Published.Num(),2);
     bRejectWithdrawal=false;
+    bWriteDuringWithdrawal=true;
+    TestFalse(TEXT("Unexpected observer write cannot join active package withdrawal"),
+        Host.Deactivate(Dep.PackageId,F.Error));
+    TestTrue(TEXT("Read root after rejected observer write"),F.Read(Root.PackageId,SavedRoot));
+    TestTrue(TEXT("Rollback restores activation and storage, and republishes both definitions"),
+        SavedRoot.bActivated && SavedRoot.StorageClass==Root.StorageClass && Published.Num()==2);
+    bWriteDuringWithdrawal=false;
     TestTrue(TEXT("Deactivate entire dependent graph"),Host.Deactivate(Dep.PackageId,F.Error));
     TestTrue(TEXT("Read deactivated root"),F.Read(Root.PackageId,SavedRoot));
     TestTrue(TEXT("Read deactivated dependency"),F.Read(Dep.PackageId,SavedDep));

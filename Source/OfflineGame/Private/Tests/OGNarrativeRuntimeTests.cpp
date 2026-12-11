@@ -104,6 +104,34 @@ bool FOGNarrativeCatalogContractTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeQuestExpirationAsOfTest,
+    "OfflineGame.Narrative.Quest.ExpirationUsesEffectiveWorldHistory",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNarrativeQuestExpirationAsOfTest::RunTest(const FString&)
+{
+    FFixture F; FString Error;
+    if (!F.Open(Error)) return false;
+    FOGNarrativeService Service(F.Store);
+    auto Quest=F.Catalog.Quests[0];
+    Quest.ExpirationEvent.EventType=TEXT("test.quest.closing_world_event");
+    Quest.ExpirationEvent.bSubjectIsRuler=true;
+    FOGWorldEvent Closing;
+    Closing.EventType=Quest.ExpirationEvent.EventType;
+    Closing.PrimaryEntity=F.Context.RulerId;
+    Closing.EventId=FOGEntityId::NewId();
+    Closing.WorldTick=130;
+    if (!F.Store.AppendWorldEvent(Closing,Error)) return false;
+    bool Expired=true;
+    TestTrue(TEXT("A genuine future close does not hide a currently open opportunity"),
+        Service.ReadQuestExpiration(Quest,F.Context.RulerId,F.Context.SubjectId,5,Expired,Error) && !Expired);
+    Closing.EventId=FOGEntityId::NewId();
+    Closing.WorldTick=7;
+    if (!F.Store.AppendWorldEvent(Closing,Error)) return false;
+    TestTrue(TEXT("An effective older closure is not masked by the more recent future event"),
+        Service.ReadQuestExpiration(Quest,F.Context.RulerId,F.Context.SubjectId,7,Expired,Error) && Expired);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNarrativeQuestPersistenceTest,
     "OfflineGame.Narrative.Quest.CanonicalEvidenceRestartAndIdempotency",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

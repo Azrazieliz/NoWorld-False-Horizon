@@ -105,7 +105,7 @@ bool ReadReceipt(const FString& Root, const FOGContentPackageRecord& Package,
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Receipt) || !Receipt)
     { Error = TEXT("No native installation receipt exists for this optional package."); return false; }
     FString Id, Hash, Manifest, Path, ManagedRoot;
-    int32 Version = 0, ReceiptVersion = 0, Order = -1;
+    double Version = 0., ReceiptVersion = 0., Order = -1.;
     if (!Receipt->TryGetNumberField(TEXT("receipt_version"), ReceiptVersion) || ReceiptVersion != 1 ||
         !Receipt->TryGetStringField(TEXT("package_id"), Id) || Id != Package.PackageId.ToString() ||
         !Receipt->TryGetNumberField(TEXT("version"), Version) || Version != Package.Version ||
@@ -114,7 +114,9 @@ bool ReadReceipt(const FString& Root, const FOGContentPackageRecord& Package,
         !Receipt->TryGetStringField(TEXT("manifest"), Manifest) || Manifest != Package.ManifestJson ||
         !Receipt->TryGetStringField(TEXT("path"), Path) ||
         !Receipt->TryGetStringField(TEXT("managed_root"), ManagedRoot) ||
-        !Receipt->TryGetNumberField(TEXT("mount_order"), Order) || Order < 0 || Order > 100 ||
+        !Receipt->TryGetNumberField(TEXT("mount_order"), Order) ||
+        !FMath::IsFinite(Order) || Order < 0. || Order > 100. ||
+        Order != static_cast<int32>(Order) ||
         Package.InstallUri.IsEmpty() || FPaths::IsRelative(Package.InstallUri))
     { if (Error.IsEmpty()) Error = TEXT("Imported package metadata does not match native installation provenance."); return false; }
     const FString Requested=Normalize(Package.InstallUri);

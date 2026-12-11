@@ -57,7 +57,8 @@ bool FactMatches(const FOGKnowledgeFactRecord& Fact, FName Key,
 }
 
 bool FOGFoundationCharacterRuntime::Resolve(const FOGFoundationCharacterContext& Context,
-    FOGFoundationCharacterContext& Out, int64 Tick, FString& Error) const
+    FOGFoundationCharacterContext& Out, int64 Tick, FString& Error,
+    bool bRequireActivePhysicalSubject) const
 {
     Error.Reset();
     Out = Context;
@@ -73,10 +74,15 @@ bool FOGFoundationCharacterRuntime::Resolve(const FOGFoundationCharacterContext&
     if (Context.ManifestationId.IsValid() && Context.ManifestationId != Context.EntityId)
     { Error = TEXT("Selected Manifestation must be the selected canonical entity."); return false; }
     if (!Store.TryReadCharacterManifestation(Context.EntityId, Found, Manifestation, Error)) return false;
-    if (Context.ManifestationId.IsValid() && !Found)
+    if ((Context.ManifestationId.IsValid() || Kind == TEXT("character_manifestation")) && !Found)
     { Error = TEXT("Character context references an unknown Manifestation."); return false; }
     if (Found)
     {
+        if (Kind != TEXT("character_manifestation") || Manifestation.ManifestationId != Context.EntityId)
+        { Error = TEXT("The selected canonical entity does not match its stored Manifestation."); return false; }
+        if (bRequireActivePhysicalSubject && (!Manifestation.IsLiveLifecycle() ||
+                Manifestation.AcquisitionWorldTick < 0 || Manifestation.AcquisitionWorldTick > Tick))
+        { Error = TEXT("Physical changes require a live, already acquired Manifestation."); return false; }
         if (Context.OwnerEntityId.IsValid() && Context.OwnerEntityId != Manifestation.OwningRulerId)
         { Error = TEXT("Selected Manifestation does not belong to this owner."); return false; }
         Out.ManifestationId = Manifestation.ManifestationId;
@@ -277,7 +283,7 @@ bool FOGFoundationCharacterRuntime::SetPresence(const FOGFoundationCharacterCont
     FOGWorldPresenceRecord State, int64 Tick, FString& Error)
 {
     FOGFoundationCharacterContext R;
-    if (!Resolve(C, R, Tick, Error)) return false;
+    if (!Resolve(C, R, Tick, Error, true)) return false;
     State.EntityId = R.EntityId; State.UpdatedWorldTick = Tick;
     return FOGSharedWorldStateService(Store).UpdatePhysicalPresence(State, Error);
 }
@@ -542,7 +548,7 @@ bool FOGFoundationCharacterRuntime::SetInjury(const FOGFoundationCharacterContex
     FName Injury, int32 Severity, const FOGEntityId& Event, int64 Tick, FString& Error)
 {
     FOGFoundationCharacterContext R;
-    if (!Resolve(C, R, Tick, Error)) return false;
+    if (!Resolve(C, R, Tick, Error, true)) return false;
     if (Injury.IsNone() || Severity < 0 || Severity > 10000 || !Event.IsValid())
     { Error = TEXT("Injury requires authored state, basis-point severity and source event."); return false; }
     bool Found = false;
