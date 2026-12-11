@@ -27,7 +27,8 @@ public:
     bool ActivateAwakenedCoreAsHeart(
         const FOGEntityId& CoreId,
         int64 WorldTick,
-        FString& OutError);
+        FString& OutError,
+        bool* bOutChanged = nullptr);
 
     bool ApplyCoreDurabilityDamage(
         const FOGEntityId& CoreId,

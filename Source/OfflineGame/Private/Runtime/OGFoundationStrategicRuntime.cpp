@@ -322,7 +322,7 @@ bool FOGFoundationStrategicRuntime::ExecuteInternal(FOGFoundationStrategicContex
         if (!bFound || Core.ControllerRulerId != Context.OwnerId) return Fail(Error, TEXT("Select a Core controlled by this context."));
         Result.EntityId = Context.CoreId;
         FOGDomainCoreService Service(Store);
-        if (Action == EOGFoundationStrategicAction::ActivateCore) bOk = Service.ActivateAwakenedCoreAsHeart(Context.CoreId, C.WorldTick, Error);
+        if (Action == EOGFoundationStrategicAction::ActivateCore) bOk = Service.ActivateAwakenedCoreAsHeart(Context.CoreId, C.WorldTick, Error, &Result.bChanged);
         else if (Action == EOGFoundationStrategicAction::DamageCore)
         {
             if (!Context.bDiagnostic) return Fail(Error, TEXT("Direct Core damage is a diagnostic trigger; production damage requires World resolution."));

@@ -26,7 +26,7 @@ public:
         int64* OutNextBoundaryWorldTick = nullptr);
     static bool FilterSchedules(const TArray<FOGInstalledScheduledGachaBanner>& Schedules,int64 WorldTick,
         TArray<FOGGachaBannerDefinition>& Out,FString& Error);
-    static FString DisplayName(const FOGContentId& BannerId);
+    static FString DisplayName(const FOGGachaBannerDefinition& Banner,int64 Tick);
     /** Both native acquisition routes retain the exact current published source.
      * An embedded legacy source needs no optional-package lease. */
     static bool AcquireDrawSource(const FOGGachaBannerDefinition& Banner,int64 Tick,

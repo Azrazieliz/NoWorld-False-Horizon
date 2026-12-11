@@ -2,6 +2,10 @@
 
 #include "sqlite/sqlite3.h"
 #include "OGSQLiteExactInteger.h"
+#include "Dom/JsonObject.h"
+#include "Misc/ScopeExit.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -2119,18 +2123,47 @@ bool FOGSQLiteWorldStore::UpsertManifestationForm(
         return false;
     }
 
+    TSharedPtr<FJsonObject> Incoming;
+    const FString NewState = Form.StateJson.IsEmpty() ? TEXT("{}") : Form.StateJson;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(NewState), Incoming) || !Incoming)
+    { OutError = TEXT("Manifestation form state requires a canonical object."); return false; }
+    if (!BeginTransaction(OutError)) return false;
+    bool Committed = false;
+    ON_SCOPE_EXIT { if (!Committed) { FString Ignored; RollbackTransaction(Ignored); } };
+    TArray<FOGManifestationFormRecord> Forms;
+    if (!ListManifestationForms(Form.ManifestationId, Forms, OutError)) return false;
+    if (const auto* Previous = Forms.FindByPredicate([&](const auto& Row) { return Row.FormId == Form.FormId; }))
+    {
+        TSharedPtr<FJsonObject> Retained;
+        const FString OldState = Previous->StateJson.IsEmpty() ? TEXT("{}") : Previous->StateJson;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(OldState), Retained) || !Retained)
+        { OutError = TEXT("Retained form evidence requires recovery before it can be changed."); return false; }
+        for (const TCHAR* Key : {TEXT("version_id"), TEXT("convergence_id"), TEXT("inherited_from_manifestation")})
+        {
+            if (!Retained->HasField(Key)) continue;
+            FString Original, Current;
+            if (!Retained->TryGetStringField(Key, Original) || Original.IsEmpty() ||
+                !Incoming->TryGetStringField(Key, Current) || !Original.Equals(Current, ESearchCase::CaseSensitive))
+            { OutError = TEXT("An existing form cannot lose or replace its authored Version or inheritance evidence."); return false; }
+        }
+    }
+
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO manifestation_forms("
         "manifestation_entity_id, form_content_id, state, unlocked_world_tick, state_json"
-        ") SELECT ?, ?, ?, ?, ? "
+        ") SELECT ?1, ?2, ?3, ?4, ?5 "
         "WHERE EXISTS (SELECT 1 FROM character_manifestations m "
-        "WHERE m.manifestation_entity_id = ?1 "
-        "AND lower(m.lifecycle_state) IN ('active', 'grand')) "
+        "WHERE m.manifestation_entity_id = ?1 AND lower(m.lifecycle_state) IN ('active', 'grand') "
+        "AND typeof(m.acquisition_world_tick) = 'integer' AND m.acquisition_world_tick >= 0 "
+        "AND (m.acquisition_world_tick <= ?4 OR EXISTS (SELECT 1 FROM manifestation_forms f "
+        "WHERE f.manifestation_entity_id = ?1 AND f.form_content_id = ?2))) "
         "ON CONFLICT(manifestation_entity_id, form_content_id) DO UPDATE SET "
         "state = excluded.state, "
         "unlocked_world_tick = manifestation_forms.unlocked_world_tick, "
-        "state_json = excluded.state_json;";
+        "state_json = excluded.state_json "
+        "WHERE typeof(manifestation_forms.unlocked_world_tick) = 'integer' "
+        "AND manifestation_forms.unlocked_world_tick BETWEEN 0 AND excluded.unlocked_world_tick;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -2161,12 +2194,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationForm(
             Statement,
             4,
             Form.UnlockedWorldTick) == SQLITE_OK &&
-        BindProgressionText(
-            Statement,
-            5,
-            Form.StateJson.IsEmpty()
-                ? TEXT("{}")
-                : Form.StateJson) &&
+        BindProgressionText(Statement, 5, NewState) &&
         sqlite3_step(Statement) ==
             SQLITE_DONE;
 
@@ -2174,12 +2202,14 @@ bool FOGSQLiteWorldStore::UpsertManifestationForm(
     if (!bSucceeded)
     {
         OutError = bStepped
-            ? TEXT("Progression cannot modify the retained history of a non-live Manifestation.")
+            ? TEXT("Form changes require a live acquired copy and a current retained unlock date.")
             : LastError(TEXT("Upsert form"));
     }
 
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    if (!bSucceeded || !CommitTransaction(OutError)) return false;
+    Committed = true;
+    return true;
 }
 
 bool FOGSQLiteWorldStore::ListManifestationForms(

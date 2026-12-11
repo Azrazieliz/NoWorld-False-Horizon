@@ -92,9 +92,11 @@ bool FOGDomainCoreService::EnsureConceptProjection(
 bool FOGDomainCoreService::ActivateAwakenedCoreAsHeart(
     const FOGEntityId& CoreId,
     int64 WorldTick,
-    FString& OutError)
+    FString& OutError,
+    bool* bOutChanged)
 {
     OutError.Reset();
+    if (bOutChanged) *bOutChanged = false;
 
     if (!CoreId.IsValid() ||
         WorldTick < 0)
@@ -133,6 +135,12 @@ bool FOGDomainCoreService::ActivateAwakenedCoreAsHeart(
         return false;
     }
 
+    if (Core.CreatedWorldTick < 0 || Core.CreatedWorldTick > WorldTick)
+    {
+        OutError = TEXT("The selected Domain Core did not exist at this activation tick.");
+        return false;
+    }
+
     if (Core.Lifecycle !=
             EOGDomainCoreLifecycle::Awakened ||
         Core.CurrentDurability.GetSign() <= 0)
@@ -167,6 +175,14 @@ bool FOGDomainCoreService::ActivateAwakenedCoreAsHeart(
         OutError =
             TEXT("Territory already has a different active Domain heart.");
         return false;
+    }
+
+    if (bStateFound && State.ActiveCoreId == Core.CoreId)
+    {
+        // This was an existing heart, not a second genesis. The replay has
+        // no World mutation and must not emit another Chronicle receipt.
+        bCommitted = Store.CommitTransaction(OutError);
+        return bCommitted;
     }
 
     State.TerritoryId =
@@ -219,6 +235,7 @@ bool FOGDomainCoreService::ActivateAwakenedCoreAsHeart(
     }
 
     bCommitted = true;
+    if (bOutChanged) *bOutChanged = true;
     return true;
 }
 

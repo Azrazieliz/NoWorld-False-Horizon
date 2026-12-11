@@ -740,8 +740,8 @@ bool FOGSQLiteWorldStore::TryReadDomainCore(
     const char* Sql =
         "SELECT territory_entity_id, controller_ruler_entity_id, lifecycle, "
         "durability_sig, durability_exp, max_durability_sig, max_durability_exp, "
-        "durability_exact, max_durability_exact "
-        "FROM domain_cores WHERE core_entity_id = ?;";
+        "durability_exact, max_durability_exact, e.created_world_tick "
+        "FROM domain_cores c JOIN entities e ON e.id=c.core_entity_id WHERE c.core_entity_id = ?;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -793,9 +793,10 @@ bool FOGSQLiteWorldStore::TryReadDomainCore(
             !OGSQLiteExactInteger::InRange(Statement, 5, 0, FOGLargeNumber::MaxSignificand) ||
             !OGSQLiteExactInteger::InRange(Statement, 6, MIN_int32, MAX_int32) ||
             sqlite3_column_type(Statement, 7) != SQLITE_TEXT ||
-            sqlite3_column_type(Statement, 8) != SQLITE_TEXT)
+            sqlite3_column_type(Statement, 8) != SQLITE_TEXT ||
+            !OGSQLiteExactInteger::InRange(Statement, 9, 0, MAX_int64))
         {
-            OutError = TEXT("Stored Domain Core lifecycle or durability representation is invalid.");
+            OutError = TEXT("Stored Domain Core lifecycle, durability or creation tick is invalid.");
             sqlite3_finalize(Statement);
             return false;
         }
@@ -815,6 +816,7 @@ bool FOGSQLiteWorldStore::TryReadDomainCore(
             return false;
         }
         OutCore.CoreId = CoreId;
+        OutCore.CreatedWorldTick = sqlite3_column_int64(Statement, 9);
         OutCore.TerritoryId = TerritoryId;
         OutCore.ControllerRulerId = ParseTerritoryEntityId(TerritoryColumnText(Statement, 1));
         OutCore.Lifecycle = static_cast<EOGDomainCoreLifecycle>(sqlite3_column_int(Statement, 2));

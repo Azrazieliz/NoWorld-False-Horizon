@@ -1104,6 +1104,12 @@ bool FOGGrandConvergencePersistenceTest::RunTest(
     TestTrue(TEXT("Inherited form retains source expression metadata"),InheritedForms.ContainsByPredicate([&](const auto& F){
         return F.FormId==AForm && F.StateJson.Contains(TEXT("retained_route_expression")) &&
             F.StateJson.Contains(SourceA.ToString());}));
+    const auto* Synthesized = InheritedForms.FindByPredicate([&](const auto& Form){return Form.FormId == OutputForm;});
+    if (!TestNotNull(TEXT("Actual synthesized form is retained"), Synthesized)) return false;
+    FOGManifestationFormRecord AttemptedOverwrite = *Synthesized;
+    AttemptedOverwrite.StateJson = TEXT("{}");
+    TestFalse(TEXT("Ordinary updates cannot erase the synthesized Version or Convergence source"),
+        Store.UpsertManifestationForm(AttemptedOverwrite, Error));
     TestEqual(TEXT("Only explicitly compatible route node is expressed"),ExpressedNodes.Num(),1);
     FOGResolvedSkillSet ResultKitForTest;
     TestTrue(TEXT("Actual result kit exposes synthesized technique"),UOGCharacterGameplayDefinition::ResolveInstalledKit(

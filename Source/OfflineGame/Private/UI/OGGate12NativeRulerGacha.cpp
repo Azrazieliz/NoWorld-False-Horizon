@@ -286,6 +286,8 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
     auto* Hud=AcquisitionHud(*this);
     const bool Available=Hud&&Hud->HasActiveGachaPresentation();
     const auto* Banner=Available?&Hud->GetActiveGachaBanner():nullptr;
+    const auto* BannerCore=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
+    const int64 BannerWorldTick=BannerCore && BannerCore->IsCoreReady()?BannerCore->GetCanonicalWorldTick():-1;
     const FLinearColor Main(.92f,.91f,.94f,1),GachaMuted(.59f,.59f,.65f,1),Gold(.72f,.62f,.44f,1);
     auto Place=[this](UWidget* W,float X,float Y,float Width,float Height,int32 Z=0)
     {
@@ -364,7 +366,7 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
     if (Featured)
         if (auto* Art=Artwork(Featured->IdentityId,Featured->VersionId)) Place(Art,70,260,724,550);
     Text(TEXT("ACQUISITION"),50,48,550,52,32,Main,true);
-    Text(Banner?FOGInstalledGachaBannerLibrary::DisplayName(Banner->BannerId):TEXT("NO ACTIVE BANNER"),
+    Text(Banner?FOGInstalledGachaBannerLibrary::DisplayName(*Banner,BannerWorldTick):TEXT("NO ACTIVE BANNER"),
         90,812,684,112,35,Main,true);
     if (Featured) Text(Name(Featured->IdentityId),100,754,664,48,21,Main);
     GachaWalletLabel=Text(TEXT(""),45,115,600,88,18,GachaMuted);
@@ -467,7 +469,7 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
         else if (bGachaRatesExpanded&&Banner)
         {
             AddMessage(Rows,TEXT("BANNER DETAILS"),28,Main);
-            AddMessage(Rows,FOGInstalledGachaBannerLibrary::DisplayName(Banner->BannerId),20,Main);
+            AddMessage(Rows,FOGInstalledGachaBannerLibrary::DisplayName(*Banner,BannerWorldTick),20,Main);
             AddMessage(Rows,FString::Printf(TEXT("Soft pity starts at %d. Hard pity: %d.\nTop tier: %s"),
                 Banner->SoftPityStart,Banner->HardPity,*Banner->TopRarity.ToString()),18,GachaMuted);
             if (!Banner->CompatibleMultiPullTickets.IsEmpty() || !Banner->CompatibleGuaranteedTickets.IsEmpty() ||

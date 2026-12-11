@@ -76,6 +76,72 @@ bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Rule
         LedgerActions.Add(Action);
         return true;
     };
+    const auto AddReceiptActions=[&](const FOGWorldEvent& Event,const FJsonObject& Payload)
+    {
+        // Impact/cancel receipts may echo the original cast ID. Only
+        // declarations and executed reactions accept new action IDs.
+        if (ReceiptDeclaresCombatRoot(Event.EventType) && !AddAction(Payload)) return false;
+        if (!Payload.HasField(TEXT("native_reactions"))) return true;
+        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+        if (!Payload.TryGetArrayField(TEXT("native_reactions"),Rows) || !Rows) return false;
+        for (const auto& Value:*Rows)
+        {
+            const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
+            bool Executed=false;
+            if (!Row || !Row->HasTypedField<EJson::Boolean>(TEXT("executed")) ||
+                !Row->TryGetBoolField(TEXT("executed"),Executed) || (Executed && !AddAction(*Row))) return false;
+        }
+        return true;
+    };
+    const auto SameActions=[&]()
+    {
+        if (LedgerActions.Num()!=Saved.Num()) return Invalid();
+        for (const auto& Id:Saved) if (!LedgerActions.Contains(Id)) return Invalid();
+        return true;
+    };
+    FOGWorldEvent Root; bool bFound=false;
+    if (!Store.TryReadWorldEvent(Opening,bFound,Root,Error)) return false;
+    TSharedPtr<FJsonObject> OpeningPayload;
+    if (!bFound || Root.EventId!=Opening || Root.EventType!=TEXT("combat.encounter_started") ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Root.PayloadJson),OpeningPayload) ||
+        !OpeningPayload.IsValid()) return Invalid();
+
+    if (OpeningPayload->HasField(TEXT("combat_receipt_chain_version")))
+    {
+        FOGWorldEvent Current=Latest;
+        TSet<FOGEntityId> Visited;
+        for (;;)
+        {
+            double Version=0;
+            FOGEntityId CurrentBattle;
+            TSharedPtr<FJsonObject> Payload;
+            if (!Current.EventId.IsValid() || Visited.Contains(Current.EventId) || Current.WorldTick<0 ||
+                !IsEncounterCombatReceipt(Current.EventType) || Current.PrimaryEntity!=Ruler ||
+                !Current.RelatedEntities.Contains(Battle) ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Current.PayloadJson),Payload) ||
+                !Payload.IsValid() || !ReadEncounterRecoveryId(*Payload,TEXT("battle_id"),CurrentBattle) ||
+                CurrentBattle!=Battle || !Payload->HasTypedField<EJson::Number>(TEXT("combat_receipt_chain_version")) ||
+                !Payload->TryGetNumberField(TEXT("combat_receipt_chain_version"),Version) || Version!=1 ||
+                !AddReceiptActions(Current,*Payload)) return Invalid();
+            Visited.Add(Current.EventId);
+            if (Current.EventId==Opening)
+            {
+                if (Current.EventType!=TEXT("combat.encounter_started") ||
+                    Payload->HasField(TEXT("previous_combat_receipt_id"))) return Invalid();
+                return SameActions();
+            }
+            FOGEntityId PreviousId;
+            FOGWorldEvent Previous;
+            if (Current.EventType==TEXT("combat.encounter_started") ||
+                !ReadEncounterRecoveryId(*Payload,TEXT("previous_combat_receipt_id"),PreviousId)) return Invalid();
+            if (!Store.TryReadWorldEvent(PreviousId,bFound,Previous,Error)) return false;
+            if (!bFound || Previous.EventId!=PreviousId || Previous.WorldTick>Current.WorldTick) return Invalid();
+            Current=MoveTemp(Previous);
+        }
+    }
+
+    // Old openings have no exact sequence links; retain the earlier compatible
+    // audit, but do not claim a same-tick predecessor proof for those saves.
     bool HasOpening=false,HasLatest=false;
     FOGWorldEventCursor Cursor;
     do
@@ -92,29 +158,14 @@ bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Rule
             if (EventBattle!=Battle) continue;
             if (Event.WorldTick<0 || Event.WorldTick>Latest.WorldTick) return Invalid();
             HasOpening|=Event.EventId==Opening; HasLatest|=Event.EventId==Latest.EventId;
-            // Impacts and cancellations may echo an existing cast ID. Only
-            // the start receipt declares the root; executed reactions are
-            // independent accepted actions regardless of their parent type.
-            if (ReceiptDeclaresCombatRoot(Event.EventType) && !AddAction(*Payload)) return Invalid();
-            if (!Payload->HasField(TEXT("native_reactions"))) continue;
-            const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
-            if (!Payload->TryGetArrayField(TEXT("native_reactions"),Rows) || !Rows) return Invalid();
-            for (const auto& Value:*Rows)
-            {
-                const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
-                bool Executed=false;
-                if (!Row || !Row->TryGetBoolField(TEXT("executed"),Executed) ||
-                    (Executed && !AddAction(*Row))) return Invalid();
-            }
+            if (!AddReceiptActions(Event,*Payload)) return Invalid();
         }
         if (Next.EventId.IsValid() && Cursor.EventId.IsValid() &&
             (Next.WorldTick>Cursor.WorldTick ||
              (Next.WorldTick==Cursor.WorldTick && !(Next.EventId.ToString()<Cursor.EventId.ToString())))) return Invalid();
         Cursor=Next;
     } while (Cursor.EventId.IsValid());
-    if (!HasOpening || !HasLatest || LedgerActions.Num()!=Saved.Num()) return Invalid();
-    for (const auto& Id:Saved) if (!LedgerActions.Contains(Id)) return Invalid();
-    return true;
+    return HasOpening && HasLatest ? SameActions() : Invalid();
 }
 
 constexpr int32 MaximumRecoveryRuntimeCharacters=24*1024*1024;

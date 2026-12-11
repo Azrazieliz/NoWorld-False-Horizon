@@ -236,6 +236,10 @@ struct OFFLINEGAME_API FOGDomainCoreRecord
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     TArray<FOGDomainCoreAspect> Aspects;
+
+    /** Exact canonical entity creation tick, populated by the store on read. */
+    UPROPERTY(BlueprintReadOnly)
+    int64 CreatedWorldTick = 0;
 };
 
 USTRUCT(BlueprintType)

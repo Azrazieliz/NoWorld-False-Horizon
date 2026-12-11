@@ -406,6 +406,14 @@ public:
             }
             if (Version>=ExactWorldCastContactVersion)
             {
+                // Acceptance installs one cooldown for this exact source/skill,
+                // even at zero. No other cast can overwrite it while held.
+                const FString CooldownKey=C.Root.SourceUnitId.ToString()+TEXT("|")+C.Root.SkillId.ToString();
+                const int64* ReadyAt=B.WorldAbilityReadyAt.Find(CooldownKey);
+                int64 ExpectedReadyAt=0;
+                if (!ReadyAt || !OGCheckedCombatClock::TryAdd(C.StartedAt,C.Specification.CooldownMilliseconds,ExpectedReadyAt) ||
+                    *ReadyAt!=ExpectedReadyAt)
+                { Error=TEXT("Encounter checkpoint cast contradicts its accepted World cooldown."); return false; }
                 // The live executor creates these claims together: start-timed
                 // costs settle at acceptance; first-contact costs, joined target
                 // evidence, and a completed step settle on the first real impact.

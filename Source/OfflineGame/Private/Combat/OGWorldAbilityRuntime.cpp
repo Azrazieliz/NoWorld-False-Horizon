@@ -268,14 +268,21 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
         Candidate.WorldExecutionProof.Reset();
     }
     Cast.CompletedSteps.Add(StepIndex);
-    if (Cast.CompletedSteps.Num()==Cast.Specification.Steps.Num() &&
-        Candidate.State.WorldElapsedMilliseconds>=Cast.StartedAt+Cast.Specification.DurationMilliseconds)
-    {
-        if (!Candidate.FinishWorldAbility(Id,Error)) return false;
-        return CommitCombatCandidate(MoveTemp(Candidate),Error);
-    }
+    // A contact at the exact end of a cast must settle its reactions just
+    // like an earlier contact, before terminal effects, grants or completion.
     Candidate.FlushTriggerRuntimeQueueToBattleQueue();
     if (!Candidate.ResolveNativeReactions(Error,&Cast.Activations)) return false;
+    const auto* SettledCast=Candidate.WorldCasts.Find(Id);
+    if (SettledCast && SettledCast->CompletedSteps.Num()==SettledCast->Specification.Steps.Num() &&
+        Candidate.State.WorldElapsedMilliseconds>=SettledCast->StartedAt+SettledCast->Specification.DurationMilliseconds)
+    {
+        const auto* ActingSource=Candidate.FindUnit(SettledCast->Root.SourceUnitId);
+        if (!ActingSource || !ActingSource->CanAct())
+        {
+            if (!Candidate.CancelWorldAbilityMutating(Id,Error)) return false;
+        }
+        else if (!Candidate.FinishWorldAbility(Id,Error)) return false;
+    }
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
 bool FOGTurnBattle::CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root,FString& Error,TMap<FString,int32>* RootActivations)

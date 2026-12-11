@@ -204,6 +204,8 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         }
         FOGStoredCombatVitality Saved; bool Found=false;
         if (!FOGCombatVitalityService(Store).Read(C.HealthRecipientId,Found,Saved,Error)) return false;
+        if (Found && Saved.WorldTick>Tick)
+        { Error=TEXT("Consumable recovery cannot use vitality from after the reviewed World tick."); return false; }
         if (!Found || Saved.CurrentHp.GetSign()<=0)
             Out.MissingRequirements.Add(TEXT("This character has no living saved HP to restore."));
         else
@@ -274,19 +276,21 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
                 {
                     auto Enhanced=*Item;
                     Enhanced.CurrentRankId=D.EnhanceToRankId; Enhanced.QualityId=D.EnhanceToQualityId;
-                    TArray<FOGCharacterManifestationRecord> Copies;
-                    if (!Store.ListCharacterManifestationsByOwner(C.RulerId,Copies,Error)) return false;
-                    TArray<FOGEquipmentBindingRecord> RulerBindings;
-                    if (!Store.ListEquipmentBindings(C.RulerId,RulerBindings,Error)) return false;
-                    bool Compatible=!RulerBindings.ContainsByPredicate([&](const auto& B){return B.ItemId==Item->ItemId;});
-                    for (const auto& Copy:Copies)
-                    {
-                        TArray<FOGEquipmentBindingRecord> Bindings;
-                        if (!Store.ListEquipmentBindings(Copy.ManifestationId,Bindings,Error)) return false;
-                        for (const auto& Binding:Bindings)
-                            if (Binding.ItemId==Item->ItemId && !Equipment.FindRule(Copy,Binding.SlotId,Enhanced))
-                                Compatible=false;
-                    }
+                    // Equipped was established including the global reverse index.
+                    // Prove the actual wearer instead of accepting an empty local
+                    // scan for a historical, foreign, or unprojected binding.
+                    bool Bound=false, WearerFound=false;
+                    FOGEquipmentBindingRecord Binding;
+                    FOGCharacterManifestationRecord Wearer;
+                    if (!Store.TryReadEquipmentBindingByItem(Item->ItemId,Bound,Binding,Error) ||
+                        (Bound && !Store.TryReadCharacterManifestation(Binding.WearerEntityId,WearerFound,Wearer,Error)))
+                        return false;
+                    const bool Compatible=Bound && Binding.ItemId==Item->ItemId &&
+                        Binding.WearerEntityId!=C.RulerId && WearerFound &&
+                        Wearer.ManifestationId==Binding.WearerEntityId && Wearer.OwningRulerId==C.RulerId &&
+                        Wearer.IsLiveLifecycle() &&
+                        (Item->OwnerEntityId==C.RulerId || Item->OwnerEntityId==Wearer.ManifestationId) &&
+                        Equipment.FindRule(Wearer,Binding.SlotId,Enhanced);
                     if (!Compatible)
                         Out.MissingRequirements.Add(TEXT("The resulting item grade has no authored rule for its current equipped slot."));
                     AppendObjectServicePart(Quote,Equipment.Fingerprint());

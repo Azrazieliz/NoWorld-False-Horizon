@@ -193,6 +193,18 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT max_reinforced,updated_world_tick FROM manifestation_reinforcement").fetchone(),
                          (0,acquired + 1))
 
+    def test_form_unlock_requires_acquired_copy_and_retains_its_initial_date(self):
+        self.db.execute("INSERT INTO character_manifestations "
+                        "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id,"
+                        " acquisition_world_tick) VALUES('factor','owner','identity','version',20)")
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertManifestationForm")
+        self.assertEqual(self.changes(write, ("factor","body","unlocked",19,"{}")), 0)
+        self.assertEqual(self.changes(write, ("factor","body","unlocked",20,"{}")), 1)
+        self.assertEqual(self.changes(write, ("factor","body","active",19,"{}")), 0)
+        self.assertEqual(self.changes(write, ("factor","body","active",21,"{}")), 1)
+        self.assertEqual(self.db.execute("SELECT state,unlocked_world_tick FROM manifestation_forms").fetchone(),
+                         ("active",20))
+
     def test_reinforcement_cannot_backdate_a_retained_mastery_state(self):
         self.db.execute("INSERT INTO character_manifestations "
                         "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id) "

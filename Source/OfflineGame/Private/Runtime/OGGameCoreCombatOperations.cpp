@@ -1,4 +1,5 @@
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Combat/OGCombatActionJournal.h"
 #include "Combat/OGCanonicalCombatOperations.h"
 #include "Persistence/OGWorldStore.h"
 #include "Dom/JsonObject.h"
@@ -69,10 +70,21 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
         for (const auto& Related:Child.RelatedEntities)
             if (Related!=Candidate.GetState().BattleId) Event.RelatedEntities.AddUnique(Related);
     }
-    if (Receipts.IsEmpty() && Applications.IsEmpty()) return true;
     TSharedPtr<FJsonObject> Payload;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload)
     { Error=TEXT("Cannot extend the actual action receipt."); return false; }
+    Payload->SetNumberField(TEXT("combat_receipt_chain_version"),1);
+    if (Event.EventType==TEXT("combat.encounter_started"))
+    {
+        if (Event.EventId!=FOGCombatActionJournal::EncounterOpeningReceiptId(Candidate.GetState().BattleId))
+        { Error=TEXT("Combat receipt chain requires the exact canonical opening."); return false; }
+    }
+    else
+    {
+        if (!LastNativeBattleReceipt.IsValid() || LastNativeBattleReceipt==Event.EventId)
+        { Error=TEXT("Combat receipt chain requires the actual previous committed receipt."); return false; }
+        Payload->SetStringField(TEXT("previous_combat_receipt_id"),LastNativeBattleReceipt.ToString());
+    }
     if (!Receipts.IsEmpty()) Payload->SetArrayField(TEXT("canonical_operation_receipts"),MoveTemp(Receipts));
     if (!Applications.IsEmpty()) Payload->SetArrayField(TEXT("native_effect_applications"),MoveTemp(Applications));
     FString Json;

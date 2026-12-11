@@ -345,8 +345,10 @@ bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Re
     { Error=TEXT("Consumable recovery no longer matches this living character's saved vitality."); return false; }
     FOGEntityId EncounterOwner; bool ProviderRequired=false;
     if (!ReadCommittedEncounterReservation(Store,Saved,EncounterOwner,ProviderRequired,Error)) return false;
-    if (EncounterOwner.IsValid() && EncounterOwner!=Receipt.PrimaryEntity)
-    { Error=TEXT("Another admitted encounter owns this participant's health restoration."); return false; }
+    // Inventory use is outside combat; being the encounter's own Ruler
+    // does not give an object action permission to write its reserved HP.
+    if (EncounterOwner.IsValid())
+    { Error=TEXT("An admitted encounter still owns this participant's health state."); return false; }
     FOGLargeNumber After;
     if (!TryResolveRestoredHealth(Saved,RestoreHealthBps,After,Error)) return false;
     const auto Before=Saved.CurrentHp;

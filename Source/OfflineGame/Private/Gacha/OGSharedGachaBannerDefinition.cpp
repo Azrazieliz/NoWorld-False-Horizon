@@ -5,6 +5,12 @@
 
 namespace
 {
+bool IsScheduleActive(const FOGInstalledScheduledGachaBanner& Schedule,int64 Tick)
+{
+    return Tick>=0 && Schedule.bAcceptedInstalledAndActivated &&
+        Tick>=Schedule.BeginsAtWorldTick && Tick<Schedule.EndsBeforeWorldTick;
+}
+
 // All acquisition alternatives are part of the same immutable source closure.
 TArray<const FOGGachaPoolEntry*> SourceEntries(const FOGGachaBannerDefinition& Banner)
 {
@@ -107,7 +113,7 @@ bool FOGInstalledGachaBannerLibrary::FilterSchedules(const TArray<FOGInstalledSc
         if (!S.bAcceptedInstalledAndActivated) continue;
         if (S.BeginsAtWorldTick<0 || S.EndsBeforeWorldTick<=S.BeginsAtWorldTick)
         { Error=TEXT("An activated banner has an invalid World schedule."); Out.Reset(); return false; }
-        if (Tick<S.BeginsAtWorldTick || Tick>=S.EndsBeforeWorldTick) continue;
+        if (!IsScheduleActive(S,Tick)) continue;
         if (!FOGGachaService::ValidateBanner(S.Banner,Error) || Ids.Contains(S.Banner.BannerId))
         { if (Error.IsEmpty()) Error=TEXT("Duplicate active installed banner identity."); Out.Reset(); return false; }
         Ids.Add(S.Banner.BannerId); Out.Add(S.Banner);
@@ -115,11 +121,15 @@ bool FOGInstalledGachaBannerLibrary::FilterSchedules(const TArray<FOGInstalledSc
     Out.Sort([](const auto& A,const auto& B){return A.BannerId.Value<B.BannerId.Value;});
     return true;
 }
-FString FOGInstalledGachaBannerLibrary::DisplayName(const FOGContentId& Id)
+FString FOGInstalledGachaBannerLibrary::DisplayName(const FOGGachaBannerDefinition& Banner,int64 Tick)
 {
     auto* Library=UOGDefinitionLibrary::Get();
-    const auto* Definition=Library?Cast<UOGSharedGachaBannerDefinition>(Library->Resolve(TEXT("gacha"),Id)):nullptr;
-    return Definition && !Definition->DisplayName.IsEmpty()?Definition->DisplayName.ToString():Id.ToString();
+    const auto* Definition=Library?Cast<UOGSharedGachaBannerDefinition>(Library->Resolve(TEXT("gacha"),Banner.BannerId)):nullptr;
+    // A dormant reusable source sharing a stable banner identity must not
+    // disclose its future name through the active legacy presentation.
+    return Definition && IsScheduleActive(Definition->Schedule,Tick) &&
+        FOGGachaBannerDefinition::StaticStruct()->CompareScriptStruct(&Definition->Schedule.Banner,&Banner,0) &&
+        !Definition->DisplayName.IsEmpty()?Definition->DisplayName.ToString():Banner.BannerId.ToString();
 }
 
 bool FOGInstalledGachaBannerLibrary::AcquireDrawSource(const FOGGachaBannerDefinition& Banner,int64 Tick,
@@ -136,9 +146,12 @@ bool FOGInstalledGachaBannerLibrary::AcquireDrawSource(const FOGGachaBannerDefin
         if (auto* Asset=Library->Resolve(TEXT("gacha"),Banner.BannerId))
         {
             auto* Shared=Cast<UOGSharedGachaBannerDefinition>(Asset);
-            if (!Shared || !Shared->Schedule.bAcceptedInstalledAndActivated ||
-                Tick<Shared->Schedule.BeginsAtWorldTick || Tick>=Shared->Schedule.EndsBeforeWorldTick ||
-                !FOGGachaBannerDefinition::StaticStruct()->CompareScriptStruct(&Shared->Schedule.Banner,&Banner,0))
+            if (!Shared)
+            { Error=TEXT("The selected shared acquisition source changed."); return false; }
+            // Collect has proved this exact banner is available. If this
+            // registry source is dormant, only the legacy schedule supplied it.
+            if (!IsScheduleActive(Shared->Schedule,Tick)) return true;
+            if (!FOGGachaBannerDefinition::StaticStruct()->CompareScriptStruct(&Shared->Schedule.Banner,&Banner,0))
             { Error=TEXT("The selected shared acquisition source changed."); return false; }
             Out=Library->AcquireConsumer(TEXT("gacha"),Banner.BannerId,Shared,Host,Error);
             if (!Out) return false;
