@@ -861,7 +861,8 @@ bool FOGCharacterRoutesAndHigherOrderProgressionTest::RunTest(
 
     auto RewrittenProof=Transcendence;
     RewrittenProof.ProofProvenanceJson=TEXT("{\"proofs\":[\"different\"]}");
-    TestFalse(TEXT("Store cannot rewrite irreversible breakthrough proofs"),Store.UpsertEntityTranscendenceState(RewrittenProof,Error));
+    TestFalse(TEXT("Qualified service cannot rewrite irreversible breakthrough proofs"),
+        HigherOrder.CommitValidatedTranscendence(RewrittenProof,Error));
     FOGEntityTranscendenceStateRecord SavedBreakthrough;
     TestTrue(TEXT("Rejected rewrite preserves original proof"),Store.TryReadEntityTranscendenceState(ManifestationId,FoundHigher,SavedBreakthrough,Error) && FoundHigher && SavedBreakthrough.ProofProvenanceJson==Transcendence.ProofProvenanceJson);
     FOGEntityTranscendenceStateRecord DifferentGrade =

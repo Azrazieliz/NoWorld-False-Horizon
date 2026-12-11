@@ -87,6 +87,38 @@ bool FOGTurnBattle::SetExecutionMode(EOGCombatExecutionMode Mode,FString& Error)
     if (!Candidate.SetExecutionModeMutating(Mode,Error)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
+bool FOGTurnBattle::BindWorldTransitionTurnSlots(FString& Error)
+{
+    // A prior Turn phase may have relocated a participant. Preserve valid
+    // occupied slots rather than silently reshuffling a recovered formation.
+    TMap<int32,TSet<int32>> Occupied;
+    for (const auto& Unit:State.Units)
+        if (Unit.CanAct() && Unit.OccupiedLaneIndex!=INDEX_NONE)
+        {
+            auto& Slots=Occupied.FindOrAdd(Unit.TeamIndex);
+            if (Unit.OccupiedLaneIndex<0 || Unit.OccupiedLaneIndex>=FOGTurnTeamState::MaxLaneCount ||
+                Slots.Contains(Unit.OccupiedLaneIndex))
+            { Error=TEXT("Existing Turn slots conflict at the World phase boundary."); return false; }
+            Slots.Add(Unit.OccupiedLaneIndex);
+        }
+    TArray<TPair<int32,int32>> Assignments;
+    for (int32 Index=0;Index<State.Units.Num();++Index)
+    {
+        const auto& Unit=State.Units[Index];
+        if (!Unit.CanAct() || Unit.OccupiedLaneIndex!=INDEX_NONE) continue;
+        const auto* Team=FindTeam(Unit.TeamIndex);
+        const auto* Origin=Team?Team->Lanes.FindByPredicate([&](const auto& Lane)
+        { return Lane.OrderedUnitIds.Contains(Unit.UnitEntityId); }):nullptr;
+        auto& Slots=Occupied.FindOrAdd(Unit.TeamIndex);
+        if (!Origin || Slots.Contains(Origin->LaneIndex))
+        { Error=TEXT("World participant has no unambiguous authored Turn slot."); return false; }
+        Slots.Add(Origin->LaneIndex);
+        Assignments.Emplace(Index,Origin->LaneIndex);
+    }
+    for (const auto& Assignment:Assignments)
+        State.Units[Assignment.Key].OccupiedLaneIndex=Assignment.Value;
+    return true;
+}
 bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString& Error)
 {
     Error.Reset();
@@ -121,7 +153,8 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
         { Error=TEXT("Finish active World cooldowns before changing combat mode."); return false; }
     if (State.ExecutionMode==Mode) return true;
     const auto Previous=State.ExecutionMode; State.ExecutionMode=Mode;
-    if (Mode==EOGCombatExecutionMode::Turn && !ValidateInitialState(Error)) { State.ExecutionMode=Previous; return false; }
+    if (Mode==EOGCombatExecutionMode::Turn && (!ValidateInitialState(Error) || !BindWorldTransitionTurnSlots(Error)))
+    { State.ExecutionMode=Previous; return false; }
     for (auto& Unit:State.Units) for (auto& I:Unit.NativeEffects)
     {
         const auto& D=NativeEffectDefinitions.FindChecked(I.EffectId);

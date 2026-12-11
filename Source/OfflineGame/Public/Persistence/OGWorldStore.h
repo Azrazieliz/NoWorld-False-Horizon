@@ -178,8 +178,6 @@ public:
     virtual bool TryReadManifestationReinforcement(
         const FOGEntityId&, bool&, FOGManifestationReinforcementRecord&, FString&) const = 0;
 
-    virtual bool UpsertEntityTranscendenceState(
-        const FOGEntityTranscendenceStateRecord&, FString&) = 0;
     virtual bool TryReadEntityTranscendenceState(
         const FOGEntityId&, bool&, FOGEntityTranscendenceStateRecord&, FString&) const = 0;
     virtual bool TryReadManifestationWorldFantasmState(
@@ -452,6 +450,8 @@ private:
     // World Fantasm mutations require the qualified service's exact published
     // Origin Rarity evidence and encounter/lifecycle admission.
     friend class FOGHigherOrderProgressionService;
+    virtual bool UpsertEntityTranscendenceState(
+        const FOGEntityTranscendenceStateRecord&, FString&) = 0;
     virtual bool UpsertManifestationWorldFantasmState(
         const FOGManifestationWorldFantasmStateRecord&, FString&) = 0;
 

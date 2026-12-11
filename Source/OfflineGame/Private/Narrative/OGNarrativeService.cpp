@@ -71,6 +71,40 @@ bool SavedIdentity(const FObject& Root, const FOGContentId& Content, FOGEntityId
     if (!FGuid::ParseExact(Text,EGuidFormats::DigitsWithHyphens,Guid) || !Guid.IsValid()) return Fail(Error,TEXT("state.subject_id"),TEXT("invalid entity UUID"));
     Subject = FOGEntityId(Guid); return true;
 }
+bool VerifySavedQuestClosure(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGContentId& Quest,
+    const FOGEntityId& Subject,const FOGProjectRecord& Project,const FObject& State,
+    const TCHAR* Kind,int64& CauseTick,FString& Error)
+{
+    CauseTick=-1;
+    FString CauseText; FGuid CauseGuid;
+    if (!State->TryGetStringField(TEXT("closure_event_id"),CauseText) ||
+        !FGuid::Parse(CauseText,CauseGuid) || !CauseGuid.IsValid())
+        return Fail(Error,TEXT("quest closure"),TEXT("saved outcome does not identify a real source event"));
+    const FOGEntityId CauseId(CauseGuid);
+    FOGWorldEvent Cause; bool Found=false;
+    if (!Store.TryReadWorldEvent(CauseId,Found,Cause,Error)) return false;
+    const auto AppliesToClosure=[&](const FOGEntityId& Entity)
+    { return Entity.IsValid() && (Cause.PrimaryEntity==Entity || Cause.RelatedEntities.Contains(Entity)); };
+    if (!Found || Cause.EventId!=CauseId || Cause.WorldTick<Project.StartWorldTick ||
+        Cause.WorldTick>Project.ResolveWorldTick || (!AppliesToClosure(Ruler) && !AppliesToClosure(Subject)))
+        return Fail(Error,TEXT("quest closure"),TEXT("saved source does not match the quest timeline or subject"));
+
+    const FOGEntityId ReceiptId=ProjectId(Ruler,Kind,Quest,CauseId);
+    FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(ReceiptId,Found,Receipt,Error)) return false;
+    FObject Outcome; FString Schema,SavedKind,Content,SavedCause;
+    if (!Found || Receipt.EventId!=ReceiptId || Receipt.EventType!=NarrativeReceiptType ||
+        Receipt.WorldTick!=Cause.WorldTick || Receipt.PrimaryEntity!=Ruler ||
+        (Subject.IsValid() && !Receipt.RelatedEntities.Contains(Subject)) ||
+        !ReadObject(Receipt.PayloadJson,Outcome,Error) ||
+        !Outcome->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
+        !Outcome->TryGetStringField(TEXT("kind"),SavedKind) || SavedKind!=Kind ||
+        !Outcome->TryGetStringField(TEXT("content_id"),Content) || Content!=Quest.ToString() ||
+        !Outcome->TryGetStringField(TEXT("cause_event_id"),SavedCause) || SavedCause!=CauseId.ToString())
+        return Fail(Error,TEXT("quest closure"),TEXT("saved outcome lacks its exact canonical closure receipt"));
+    CauseTick=Cause.WorldTick;
+    return true;
+}
 bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentId& Id,
     FOGNarrativeQuestState& Out, FOGProjectRecord& P, FString& Definition, FString& Error)
 {
@@ -105,11 +139,11 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
     Out.bFailed = P.Status == EOGProjectStatus::Failed;
     if (Out.bFailed)
     {
-        FString Closure;
-        FGuid Cause;
-        if (Out.bCompleted || !Root->TryGetStringField(TEXT("closure_event_id"), Closure) ||
-            !FGuid::Parse(Closure, Cause) || !Cause.IsValid())
-            return Fail(Error, TEXT("quest state"), TEXT("saved failure is missing its canonical closing event"));
+        if (Out.bCompleted)
+            return Fail(Error,TEXT("quest state"),TEXT("a completed quest cannot be a saved failure"));
+        int64 CauseTick=-1;
+        if (!VerifySavedQuestClosure(Store,Ruler,Id,Out.SubjectId,P,Root,TEXT("quest_failed"),CauseTick,Error))
+            return false;
     }
     else if (Root->HasField(TEXT("closure_event_id")) ||
         P.Status != (Out.bCompleted ? EOGProjectStatus::Completed : EOGProjectStatus::Active))
@@ -724,7 +758,10 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
         if (!SavedIdentity(Payload, Quest.QuestId, Subject, Hash, Error)) return false;
         if (Project.Status == EOGProjectStatus::Failed)
         {
-            bMissed = true;
+            int64 CauseTick=-1;
+            if (!VerifySavedQuestClosure(Store,Ruler,Quest.QuestId,Subject,Project,Payload,TEXT("quest_missed"),CauseTick,Error))
+                return false;
+            bMissed = CauseTick <= Tick;
             return true;
         }
         if (Project.Status != EOGProjectStatus::Active)

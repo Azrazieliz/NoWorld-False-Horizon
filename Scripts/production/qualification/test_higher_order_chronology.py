@@ -28,16 +28,27 @@ class HigherOrderChronologyTests(unittest.TestCase):
     def test_irreversible_breakthrough_actual_sql(self):
         with sqlite3.connect(":memory:") as db:
             table(db, "entity_transcendence_state")
+            db.execute("CREATE TABLE entities (id TEXT PRIMARY KEY, kind TEXT, created_world_tick INTEGER)")
+            db.execute("CREATE TABLE character_manifestations (manifestation_entity_id TEXT PRIMARY KEY, "
+                       "lifecycle_state TEXT, acquisition_world_tick INTEGER, current_rarity TEXT)")
+            db.execute("INSERT INTO entities VALUES('id', 'character_manifestation', 50)")
             write = sql("UpsertEntityTranscendenceState")
             original = ("id", "unbound", 50, '{"qualified":true}', '{"proof":"real"}', '{}')
+            self.assertEqual(db.execute(write, original).rowcount, 0)
+            db.execute("INSERT INTO character_manifestations VALUES('id','active',50,'UR')")
+            self.assertEqual(db.execute(write, original).rowcount, 0)
+            db.execute("UPDATE character_manifestations SET current_rarity='MR'")
+            self.assertEqual(db.execute(write, ("id","unbound",49,*original[3:])).rowcount, 0)
             self.assertEqual(db.execute(write, original).rowcount, 1)
+            db.execute("INSERT INTO entities VALUES('npc', 'npc', 50)")
+            self.assertEqual(db.execute(write, ("npc",*original[1:])).rowcount, 1)
             for column, value in [(1,"absolute"),(2,51),(3,'{}'),(4,'{"proof":"replacement"}')]:
                 changed = list(original); changed[column] = value
                 self.assertEqual(db.execute(write, changed).rowcount, 0)
-                self.assertEqual(db.execute("SELECT * FROM entity_transcendence_state").fetchone(), original)
+                self.assertEqual(db.execute("SELECT * FROM entity_transcendence_state WHERE entity_id='id'").fetchone(), original)
             evolved = (*original[:-1], '{"evolved":true}')
             self.assertEqual(db.execute(write, evolved).rowcount, 1)
-            self.assertEqual(db.execute("SELECT * FROM entity_transcendence_state").fetchone(), evolved)
+            self.assertEqual(db.execute("SELECT * FROM entity_transcendence_state WHERE entity_id='id'").fetchone(), evolved)
 
     def test_fantasm_grade_and_update_clock_actual_sql(self):
         with sqlite3.connect(":memory:") as db:

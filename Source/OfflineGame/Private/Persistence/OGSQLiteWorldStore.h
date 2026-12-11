@@ -152,8 +152,6 @@ public:
     virtual bool TryReadManifestationReinforcement(
         const FOGEntityId&, bool&, FOGManifestationReinforcementRecord&, FString&) const override;
 
-    virtual bool UpsertEntityTranscendenceState(
-        const FOGEntityTranscendenceStateRecord&, FString&) override;
     virtual bool TryReadEntityTranscendenceState(
         const FOGEntityId&, bool&, FOGEntityTranscendenceStateRecord&, FString&) const override;
     virtual bool TryReadManifestationWorldFantasmState(
@@ -425,6 +423,8 @@ private:
     bool UpsertCharacterManifestationRow(
         const FOGCharacterManifestationRecord&, int64, bool bReconstructLegacyAcquisition, FString&);
 
+    virtual bool UpsertEntityTranscendenceState(
+        const FOGEntityTranscendenceStateRecord&, FString&) override;
     virtual bool UpsertGrandClassSeat(const FOGGrandClassSeatRecord&, FString&) override;
     virtual bool DeleteGrandClassSeat(const FOGContentId&, FString&) override;
     virtual bool UpsertProtagonistWorldManifestationState(
