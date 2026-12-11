@@ -20,7 +20,8 @@ namespace
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
 // v8 records explicitly scoped specialized passive-action bindings.
 // v9 uses the same payload but requires live-authored effect clock invariants.
-constexpr int32 CheckpointVersion=10;
+constexpr int32 CheckpointVersion=11;
+constexpr int32 NativePriorSkillHistoryVersion=11;
 constexpr int32 CrossSourceStackOwnershipVersion=10;
 constexpr int32 ExactEffectClockVersion=9;
 constexpr int32 ExactPassiveBindingVersion=9;
@@ -139,6 +140,8 @@ public:
             F.Field(B.Log.bRecapPartial);
         }
         if (Version>=5) F.Map(B.NativeAbilityAssetPaths);
+        if (Version>=NativePriorSkillHistoryVersion)
+            F.MapWith(B.NativeCompletedSkills,[&](auto& History){ F.Map(History); });
         return !Archive.IsError();
     }
     static bool HasExactEffectClock(const FOGTurnBattle& B,const FOGCombatUnitState& Target,
@@ -546,6 +549,7 @@ public:
             if (!Units.Contains(Pair.Key) || !Pair.Value.HasValidExactEncoding() || Pair.Value.GetSign()<0) return Bad();
         int64 Previous=-1;
         TSet<FOGEntityId> OperationReceipts;
+        TMap<int64,const FOGCombatLogEvent*> ResolvedSkillReceipts;
         for (const auto& E:B.Log.Events)
         {
             if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence ||
@@ -558,6 +562,26 @@ public:
             }
             else if (E.CanonicalReceiptId.IsValid()) return Bad();
             Previous=E.Sequence;
+            if (E.Type==EOGCombatLogEventType::ActionResolved && !E.bInterrupt &&
+                E.PayloadJson!=TEXT("{\"world_cast_cancelled\":true}") &&
+                E.PayloadJson!=TEXT("{\"world_action_cancelled_owner_action\":true}"))
+                ResolvedSkillReceipts.Add(E.Sequence,&E);
+        }
+        TSet<int64> ClaimedSkillReceipts;
+        for (const auto& OwnerHistory:B.NativeCompletedSkills)
+        {
+            if (!Units.Contains(OwnerHistory.Key) || OwnerHistory.Value.IsEmpty()) return Bad();
+            for (const auto& SkillReceipt:OwnerHistory.Value)
+            {
+                if (!SkillReceipt.Key.IsValid() || SkillReceipt.Value<0 || SkillReceipt.Value>=B.Log.NextSequence ||
+                    ClaimedSkillReceipts.Contains(SkillReceipt.Value)) return Bad();
+                ClaimedSkillReceipts.Add(SkillReceipt.Value);
+                if (SkillReceipt.Value>=FirstRetainedSequence)
+                {
+                    const auto* Entry=ResolvedSkillReceipts.FindRef(SkillReceipt.Value);
+                    if (!Entry || Entry->SourceUnitId!=OwnerHistory.Key || Entry->SkillId!=SkillReceipt.Key) return Bad();
+                }
+            }
         }
         if (!B.ValidateMechanismStateClosure(Error)) return false;
         for (const auto& Pair:B.MechanismStates)

@@ -439,7 +439,9 @@ private:
     bool ExecuteNativePacketSlices(const FOGResolvedCombatAction&,FOGCombatUnitState&,const TArray<FOGNativeAbilityPacketSlice>&,FOGDeterministicRng&,FString&);
     bool FinishWorldAbility(const FOGEntityId& CastId,FString& Error);
     bool CancelWorldAbilityMutating(const FOGEntityId& CastId,FString& Error);
-    bool CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root,FString& Error,TMap<FString,int32>* RootActivations=nullptr);
+    bool CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root,FString& Error,bool bCompletedCast,
+        TMap<FString,int32>* RootActivations=nullptr);
+    void RecordNativeCompletedSkill(const FOGResolvedCombatAction& Action,int64 Sequence);
     TMap<FOGContentId,FOGNativeEffectDefinition> NativeEffectDefinitions;
     bool ExecuteNativeEffects(const FOGResolvedCombatAction& Action,bool BeforePackets,FOGDeterministicRng& Rng,FString& Error,uint8 Scope=0);
     bool ApplyNativeEffect(const FOGNativeEffectDefinition& Definition,const FOGNativeAbilityEffectOperation& Operation,
@@ -477,6 +479,8 @@ private:
     bool QueryNativeSourceCapabilities(const FOGCombatUnitState& Source,const FOGContentId& Skill,bool& Allowed,FString& Error) const;
     TMap<FString,FOGCombatResourceSpecification> NativeResourceSpecifications;
     TMap<FOGEntityId,int64> NativeOwnerActions;
+    // At most one immutable earlier completion witness per actually executed Unit/Skill.
+    TMap<FOGEntityId,TMap<FOGContentId,int64>> NativeCompletedSkills;
     TMap<FString,int64> NativeAbilityReadyActions;
     const FOGNativeAbilityDefinition* FindNativeAbility(const FOGCombatUnitState& Source,const FOGContentId& Skill) const;
     /** Shared living-target/allegiance rule; only a proven reserve reaction may target its own source. */

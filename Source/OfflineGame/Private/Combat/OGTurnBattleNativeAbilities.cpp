@@ -260,6 +260,12 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
     const bool Continuation=PaidCast && PaidCast->Root.SourceUnitId==Source.UnitEntityId &&
         PaidCast->Root.SkillId==Action.SkillId && WorldExecutionProof.GetValue().SourceUnitId==Source.UnitEntityId;
     const bool AlreadyPaid=Continuation && PaidCast->bCostsPaid;
+    if (!Continuation && Definition->RequiredEarlierResolvedOwnSkill.IsValid())
+    {
+        const auto* History=NativeCompletedSkills.Find(Source.UnitEntityId);
+        if (!History || !History->Contains(Definition->RequiredEarlierResolvedOwnSkill))
+        { Error=TEXT("This source has not completed the exact authored prerequisite skill in this encounter."); return false; }
+    }
     // This is authored acceptance readiness, not a maintenance condition.
     // Once a World cast is held, changes in HP do not re-gate its contacts.
     if (!Continuation && Definition->SourceHpReadiness!=EOGNativeHpReadiness::None)

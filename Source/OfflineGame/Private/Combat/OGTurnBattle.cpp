@@ -76,6 +76,7 @@ bool FOGTurnBattle::Initialize(
     SourceCapabilities=FOGCombatSourceCapabilityResolver(); CanonicalOperations=FOGCombatCanonicalOperationExecutor();
     // Opening resource truth comes only from admitted shared specifications, never caller snapshots.
     for (auto& Unit:State.Units) { Unit.BattleResources.Reset(); Unit.NativeEffects.Reset(); }
+    NativeCompletedSkills.Reset();
     NativeEffectDefinitions.Reset(); WorldAbilities.Reset(); WorldCasts.Reset(); WorldAbilityReadyAt.Reset(); WorldExecutionProof.Reset();
     State.WorldElapsedMilliseconds=0;
     NativeResourceSpecifications.Reset();
@@ -759,6 +760,8 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
     Resolved.TimelineChanges = MoveTemp(TimelineChanges);
     const int64 ResolvedSequence=Log.GetNextSequence();
     Log.Append(MoveTemp(Resolved));
+    if (!bInterrupt && State.ExecutionMode==EOGCombatExecutionMode::Turn)
+        RecordNativeCompletedSkill(Action,ResolvedSequence);
     QueueTriggerEvent(TEXT("OnActionResolved"),Action.SourceUnitId,
         Action.TargetUnitIds.IsEmpty()?FOGEntityId():Action.TargetUnitIds[0],Action.SkillId,ResolvedSequence);
     if (!bInterrupt) QueueTriggerEvent(TEXT("OnOwnerActionEnd"),Action.SourceUnitId,Action.SourceUnitId,Action.SkillId,ResolvedSequence);
@@ -1001,6 +1004,13 @@ bool FOGTurnBattle::ApplyHealingMutating(
         QueueTriggerEvent(TEXT("OnHealingApplied"),SourceUnitId,TargetUnitId,SkillId,HealingSequence);
 
     return true;
+}
+
+void FOGTurnBattle::RecordNativeCompletedSkill(const FOGResolvedCombatAction& Action,int64 Sequence)
+{
+    if (!Action.SkillId.IsValid()) return;
+    auto& History=NativeCompletedSkills.FindOrAdd(Action.SourceUnitId);
+    if (!History.Contains(Action.SkillId)) History.Add(Action.SkillId,Sequence);
 }
 
 bool FOGTurnBattle::ChangePresenceMutating(

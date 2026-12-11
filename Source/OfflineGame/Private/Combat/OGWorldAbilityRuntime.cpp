@@ -301,15 +301,19 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
     }
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
-bool FOGTurnBattle::CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root,FString& Error,TMap<FString,int32>* RootActivations)
+bool FOGTurnBattle::CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root,FString& Error,bool bCompletedCast,
+    TMap<FString,int32>* RootActivations)
 {
     auto& Count=NativeOwnerActions.FindOrAdd(Root.SourceUnitId);
     if (Count==MAX_int64) { Error=TEXT("Owner action clock exhausted."); return false; }
     ++Count;
     if (!ProcessNativeEffectOwnerAction(Root.SourceUnitId,Error)) return false;
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::ActionResolved; Event.SourceUnitId=Root.SourceUnitId;
-    Event.SkillId=Root.SkillId; Event.PayloadJson=TEXT("{\"world_action_complete\":true}");
+    Event.SkillId=Root.SkillId;
+    Event.PayloadJson=bCompletedCast?TEXT("{\"world_action_complete\":true}"):
+        TEXT("{\"world_action_cancelled_owner_action\":true}");
     const int64 Sequence=Log.GetNextSequence(); Log.Append(MoveTemp(Event));
+    if (bCompletedCast) RecordNativeCompletedSkill(Root,Sequence);
     QueueTriggerEvent(TEXT("OnActionResolved"),Root.SourceUnitId,Root.TargetUnitIds.IsEmpty()?FOGEntityId():Root.TargetUnitIds[0],Root.SkillId,Sequence);
     QueueTriggerEvent(TEXT("OnOwnerActionEnd"),Root.SourceUnitId,Root.SourceUnitId,Root.SkillId,Sequence);
     FlushTriggerRuntimeQueueToBattleQueue(); return ResolveNativeReactions(Error,RootActivations) && ResolvePendingReplacementsMutating(Error);
@@ -337,7 +341,7 @@ bool FOGTurnBattle::FinishWorldAbility(const FOGEntityId& Id,FString& Error)
         FOGDeterministicRng Rng(Cast.Seed^0xd1b54a32d192ed03ull);
         if (!ExecuteNativeEffects(Root,false,Rng,Error) || !GrantNativeAbilityResources(Root,*Source,Error)) return false;
     }
-    auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Root,Error,&Activations);
+    auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Root,Error,true,&Activations);
 }
 bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Error)
 {
@@ -360,7 +364,7 @@ bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Er
         }
     }
     if (Cast.Specification.bCancelledCastCountsAsOwnerAction && Owner && Owner->CanAct())
-    { auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Cast.Root,Error,&Activations); }
+    { auto Activations=Cast.Activations; return CompleteWorldOwnerAction(Cast.Root,Error,false,&Activations); }
     return ResolvePendingReplacementsMutating(Error);
 }
 bool FOGTurnBattle::CancelWorldAbility(const FOGEntityId& Id,FString& Error)

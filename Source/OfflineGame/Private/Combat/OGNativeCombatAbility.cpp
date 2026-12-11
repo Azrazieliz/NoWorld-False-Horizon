@@ -26,6 +26,7 @@ bool FOGNativeAbilityDefinition::operator==(const FOGNativeAbilityDefinition& V)
     return IdentityId==V.IdentityId && VersionId==V.VersionId && SkillId==V.SkillId &&
         OriginalSourceReference==V.OriginalSourceReference && MotionSemantic==V.MotionSemantic &&
         RequiredSourceCapabilities==V.RequiredSourceCapabilities && SourceEffectReadiness==V.SourceEffectReadiness &&
+        RequiredEarlierResolvedOwnSkill==V.RequiredEarlierResolvedOwnSkill &&
         bNoResourceCost==V.bNoResourceCost && ResourceCosts==V.ResourceCosts &&
         SourceNonlethalHpCost==V.SourceNonlethalHpCost && SourceHpReadiness==V.SourceHpReadiness &&
         SourceHpThresholdBps==V.SourceHpThresholdBps && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
@@ -52,6 +53,8 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
         SourceHpThresholdBps<0 || SourceHpThresholdBps>10000 ||
         (SourceHpReadiness==EOGNativeHpReadiness::None && SourceHpThresholdBps!=0))
     { Error=TEXT("A source HP readiness condition requires an exact ratio and explicit comparison."); return false; }
+    if (!RequiredEarlierResolvedOwnSkill.IsEmpty() && !RequiredEarlierResolvedOwnSkill.IsValid())
+    { Error=TEXT("Prior-action readiness must name an exact previously resolved skill."); return false; }
     TSet<FName> Capabilities;
     for (const FName Capability:RequiredSourceCapabilities)
     {

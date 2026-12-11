@@ -93,6 +93,8 @@ struct OFFLINEGAME_API FOGNativeAbilityDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RequiredSourceCapabilities;
     /** Optional exact installed statuses that must be present/absent on the source at acceptance. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeEffectReadiness> SourceEffectReadiness;
+    /** Optional exact skill this Unit must have successfully completed earlier in this encounter. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RequiredEarlierResolvedOwnSkill;
     /** Explicit no-cost contract, or exact authored costs paid by this source unit. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bNoResourceCost=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityResourceAmount> ResourceCosts;
