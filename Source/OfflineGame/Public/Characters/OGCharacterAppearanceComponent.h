@@ -132,6 +132,7 @@ private:
 
     UOGCharacterAppearanceDefinition* FindDefinition(
         const FOGContentId& Identity, const FOGContentId& Version, FString& Error) const;
+    bool ReadLiveCanonicalBody(const FOwnedBinding& Binding, UOGGameCoreSubsystem*& Core, FString& Error) const;
     bool ReadCanonicalWardrobe(const FOwnedBinding& Binding,
         const UOGCharacterAppearanceDefinition* Definition, FName& Wardrobe,
         UOGGameCoreSubsystem*& Core, FString& Error) const;

@@ -363,6 +363,7 @@ public:
             {
                 const FString Slot=LexToString(U.TeamIndex)+TEXT("|")+LexToString(U.OccupiedLaneIndex);
                 if (U.OccupiedLaneIndex<0 || U.OccupiedLaneIndex>=FOGTurnTeamState::MaxLaneCount ||
+                    (Version>=NativeCombatPhaseBoundaryVersion && !B.HasAuthoredTurnLane(U.TeamIndex,U.OccupiedLaneIndex)) ||
                     Occupied.Contains(Slot)) return Bad();
                 Occupied.Add(Slot);
             }

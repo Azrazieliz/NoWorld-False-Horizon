@@ -156,21 +156,21 @@ UOGCharacterAppearanceDefinition* UOGCharacterAppearanceComponent::FindDefinitio
     return Match;
 }
 
-bool UOGCharacterAppearanceComponent::ReadCanonicalWardrobe(
-    const FOwnedBinding& Binding, const UOGCharacterAppearanceDefinition* Definition,
-    FName& Wardrobe, UOGGameCoreSubsystem*& Core, FString& Error) const
+bool UOGCharacterAppearanceComponent::ReadLiveCanonicalBody(
+    const FOwnedBinding& Binding, UOGGameCoreSubsystem*& Core, FString& Error) const
 {
-    Wardrobe = NAME_None;
     Core = nullptr;
-    if (!Definition || !Binding.Ruler.IsValid() || !Binding.Manifestation.IsValid() ||
-        !Binding.Identity.IsValid() || !Binding.Version.IsValid() ||
-        Definition->IdentityId != Binding.Identity || Definition->VersionId != Binding.Version)
+    if (!Binding.Ruler.IsValid() || !Binding.Manifestation.IsValid() ||
+        !Binding.Identity.IsValid() || !Binding.Version.IsValid())
         return AppearanceError(Error, TEXT("Appearance binding requires exact valid canonical identifiers."));
     UGameInstance* Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
     Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     IOGWorldStore* Store = Core ? Core->GetWorldStore() : nullptr;
-    if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen())
-        return AppearanceError(Error, TEXT("Live canonical Core Store is unavailable."));
+    if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive())
+        return AppearanceError(Error, TEXT("Appearance requires committed canonical World state."));
+    const int64 WorldTick = Core->GetCanonicalWorldTick();
+    if (WorldTick < 0)
+        return AppearanceError(Error, TEXT("Appearance binding requires an exact canonical World tick."));
 
     bool bFound = false;
     FName Kind;
@@ -179,13 +179,29 @@ bool UOGCharacterAppearanceComponent::ReadCanonicalWardrobe(
     if (!Store->TryReadEntity(Binding.Ruler, bFound, Kind, State, Revision, Error)) return false;
     if (!bFound || Kind != FName(TEXT("ruler")) || State.Contains(TEXT("\"diagnosticFixture\"")))
         return AppearanceError(Error, TEXT("Appearance owner must be an existing canonical Ruler, not a fixture."));
+    if (!Store->TryReadEntity(Binding.Manifestation, bFound, Kind, State, Revision, Error)) return false;
+    if (!bFound || Kind != TEXT("character_manifestation"))
+        return AppearanceError(Error, TEXT("Appearance requires the actual canonical Manifestation entity."));
     FOGCharacterManifestationRecord Record;
     if (!Store->TryReadCharacterManifestation(Binding.Manifestation, bFound, Record, Error)) return false;
     if (!bFound || Record.ManifestationId != Binding.Manifestation || Record.OwningRulerId != Binding.Ruler ||
         Record.IdentityId != Binding.Identity || Record.ActiveVersionId != Binding.Version ||
-        !Record.IsLiveLifecycle())
-        return AppearanceError(Error, TEXT("Exact owner/Identity/Version/active lifecycle binding no longer exists."));
+        !Record.IsLiveLifecycle() || Record.AcquisitionWorldTick < 0 || Record.AcquisitionWorldTick > WorldTick)
+        return AppearanceError(Error, TEXT("Exact owner/Identity/Version and acquired active lifecycle binding no longer exist."));
+    return true;
+}
 
+bool UOGCharacterAppearanceComponent::ReadCanonicalWardrobe(
+    const FOwnedBinding& Binding, const UOGCharacterAppearanceDefinition* Definition,
+    FName& Wardrobe, UOGGameCoreSubsystem*& Core, FString& Error) const
+{
+    Wardrobe = NAME_None;
+    Core = nullptr;
+    if (!Definition || Definition->IdentityId != Binding.Identity || Definition->VersionId != Binding.Version)
+        return AppearanceError(Error, TEXT("Appearance definition must match the exact canonical Identity and Version."));
+    if (!ReadLiveCanonicalBody(Binding, Core, Error)) return false;
+    auto* Store = Core->GetWorldStore();
+    bool bFound = false;
     FOGManifestationPresentationStateRecord Presentation;
     if (!Store->TryReadManifestationPresentationState(Binding.Manifestation, bFound, Presentation, Error)) return false;
     Wardrobe = Definition->SafeDefaultWardrobe;
@@ -214,15 +230,16 @@ bool UOGCharacterAppearanceComponent::BindOwnedManifestation(
     Error.Reset();
     if (!IsInGameThread() || bInstalling)
         return AppearanceError(Error, TEXT("Appearance binding must run without reentry on the game thread."));
-    TStrongObjectPtr<UOGCharacterAppearanceDefinition> Definition(FindDefinition(Identity, Version, Error));
-    if (!Definition.IsValid() || !Definition->ValidateContract(Error)) return false;
     FOwnedBinding Binding;
     Binding.Ruler = Ruler;
     Binding.Identity = Identity;
     Binding.Version = Version;
     Binding.Manifestation = Manifestation;
-    FName Wardrobe;
     UOGGameCoreSubsystem* Core = nullptr;
+    if (!ReadLiveCanonicalBody(Binding, Core, Error)) return false;
+    TStrongObjectPtr<UOGCharacterAppearanceDefinition> Definition(FindDefinition(Identity, Version, Error));
+    if (!Definition.IsValid() || !Definition->ValidateContract(Error)) return false;
+    FName Wardrobe;
     if (!ReadCanonicalWardrobe(Binding, Definition.Get(), Wardrobe, Core, Error)) return false;
     return InstallAppearance(Definition.Get(), Wardrobe, bSfw, &Binding, Error);
 }

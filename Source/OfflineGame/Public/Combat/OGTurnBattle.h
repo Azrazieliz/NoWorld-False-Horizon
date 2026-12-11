@@ -587,6 +587,7 @@ private:
         const FOGCombatUnitState& Defeated);
     FOGCombatUnitState* FindFallbackReserve(
         int32 TeamIndex);
+    bool HasAuthoredTurnLane(int32 TeamIndex,int32 BattlefieldLane) const;
     bool IsBattlefieldLaneOccupied(
         int32 TeamIndex,
         int32 BattlefieldLane) const;

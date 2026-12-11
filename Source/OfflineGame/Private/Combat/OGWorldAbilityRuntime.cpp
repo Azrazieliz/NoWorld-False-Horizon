@@ -113,7 +113,7 @@ bool FOGTurnBattle::BindWorldTransitionTurnSlots(FString& Error)
         {
             auto& Slots=Occupied.FindOrAdd(Unit.TeamIndex);
             if (Unit.OccupiedLaneIndex<0 || Unit.OccupiedLaneIndex>=FOGTurnTeamState::MaxLaneCount ||
-                Slots.Contains(Unit.OccupiedLaneIndex))
+                !HasAuthoredTurnLane(Unit.TeamIndex,Unit.OccupiedLaneIndex) || Slots.Contains(Unit.OccupiedLaneIndex))
             { Error=TEXT("Existing Turn slots conflict at the World phase boundary."); return false; }
             Slots.Add(Unit.OccupiedLaneIndex);
         }

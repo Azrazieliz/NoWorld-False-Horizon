@@ -1038,9 +1038,13 @@ bool FOGTurnBattle::ChangePresenceMutating(
             return false;
         }
 
-        if (Unit->OccupiedLaneIndex == INDEX_NONE)
+        if (Unit->OccupiedLaneIndex == INDEX_NONE ||
+            (State.ExecutionMode==EOGCombatExecutionMode::Turn &&
+             (!HasAuthoredTurnLane(Unit->TeamIndex,Unit->OccupiedLaneIndex) ||
+              (Unit->Presence!=EOGCombatPresence::Active &&
+               IsBattlefieldLaneOccupied(Unit->TeamIndex,Unit->OccupiedLaneIndex)))))
         {
-            OutError = TEXT("Activation requires an occupied battlefield lane. Use promotion/replacement mechanics for a reserve.");
+            OutError = TEXT("Activation requires this team's actual unconflicted authored battlefield lane.");
             return false;
         }
 
@@ -1450,6 +1454,13 @@ FOGTurnBattle::FindFallbackReserve(
     return Best;
 }
 
+bool FOGTurnBattle::HasAuthoredTurnLane(int32 TeamIndex,int32 BattlefieldLane) const
+{
+    const auto* Team=FindTeam(TeamIndex);
+    return Team && Team->Lanes.ContainsByPredicate([BattlefieldLane](const auto& Lane)
+    { return Lane.LaneIndex==BattlefieldLane; });
+}
+
 bool FOGTurnBattle::IsBattlefieldLaneOccupied(
     int32 TeamIndex,
     int32 BattlefieldLane) const
@@ -1473,6 +1484,9 @@ bool FOGTurnBattle::PromoteIntoLane(
     int32 BattlefieldLane,
     const TCHAR* Reason,FString& Error)
 {
+    if (!HasAuthoredTurnLane(Unit.TeamIndex,BattlefieldLane) ||
+        IsBattlefieldLaneOccupied(Unit.TeamIndex,BattlefieldLane))
+    { Error=TEXT("Reserve promotion requires a vacant authored lane of its own team."); return false; }
     // Normal succession joins the same speed/action-value timeline as
     // ordinary actions. Preserved SPD effects matter at the first action too.
     int64 EntryDelay=0,EntryValue=0;
