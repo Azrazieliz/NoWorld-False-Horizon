@@ -59,10 +59,10 @@ bool UOGFactionDiplomacyPolicy::HasProposal(EOGFactionProposal Proposal) const
 
 bool UOGFactionDiplomacyPolicy::Decide(IOGWorldStore& Store,EOGFactionProposal Proposal,
     const FOGFactionRecord& Requester,const FOGFactionRecord& Responder,
-    const FOGFactionProposalRule*& Out,FString& Error) const
+    const FOGFactionProposalRule*& Out,FString& Error,int64 AsOfWorldTick) const
 {
     Out=nullptr;
-    if (!Requester.FactionId.IsValid() || Responder.FactionId!=RespondingFactionId ||
+    if (AsOfWorldTick<0 || !Requester.FactionId.IsValid() || Responder.FactionId!=RespondingFactionId ||
         Requester.FactionId==Responder.FactionId || !ValidateDefinition(Error))
     { if (Error.IsEmpty()) Error=TEXT("The negotiation no longer has its actual factions and policy."); return false; }
 
@@ -90,6 +90,8 @@ bool UOGFactionDiplomacyPolicy::Decide(IOGWorldStore& Store,EOGFactionProposal P
                 Swap(From,To);
             bool Found=false; FOGFactionLinkRecord Row;
             if (!Store.TryReadFactionLink(From,To,Link.Type,Found,Row,Error)) return false;
+            if (Found && Row.UpdatedWorldTick>AsOfWorldTick)
+            { Error=TEXT("A relationship required by this response has no proved state at the decision tick."); return false; }
             if ((Found && Row.bActive)!=Link.bMustBeActive) { Matches=false; break; }
         }
         if (Matches) { Out=&Rule; return true; }

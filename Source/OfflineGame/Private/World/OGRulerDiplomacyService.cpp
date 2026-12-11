@@ -106,9 +106,10 @@ FString FOGRulerDiplomacyService::ActionLabel(EOGRulerDiplomacyAction Action)
 }
 
 bool FOGRulerDiplomacyService::ReadFactions(const FOGEntityId& Ruler,TArray<FOGRulerDiplomacyFaction>& Led,
-    TArray<FOGRulerDiplomacyFaction>& Known,FString& Error) const
+    TArray<FOGRulerDiplomacyFaction>& Known,FString& Error,int64 AsOfWorldTick) const
 {
     Led.Reset(); Known.Reset(); Error.Reset();
+    if (AsOfWorldTick<0) { Error=TEXT("Diplomacy requires a canonical observation tick."); return false; }
     if (!IsRuler(Store,Ruler,Error)) return false;
     TArray<FOGEntityId> Owned;
     if (!Store.ListFactionIdsLedBy(Ruler,Owned,Error)) return false;
@@ -130,7 +131,10 @@ bool FOGRulerDiplomacyService::ReadFactions(const FOGEntityId& Ruler,TArray<FOGR
     for (const auto& Fact:Facts)
     {
         if (Fact.OwnerEntityId!=Ruler || !Fact.SubjectEntityId.IsValid() || Added.Contains(Fact.SubjectEntityId) ||
-            Fact.BeliefState==TEXT("refuted") || Fact.ConfidenceBps<=0) continue;
+            Fact.BeliefState==TEXT("refuted") || Fact.ConfidenceBps<=0 ||
+            Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick<Fact.LearnedWorldTick ||
+            Fact.LearnedWorldTick>AsOfWorldTick || Fact.UpdatedWorldTick>AsOfWorldTick ||
+            (Fact.bHasEvidenceWorldTick && (Fact.EvidenceWorldTick<0 || Fact.EvidenceWorldTick>AsOfWorldTick))) continue;
         auto& Name=Contacts.FindOrAdd(Fact.SubjectEntityId);
         if (Name.IsEmpty()) Name=ReadDisplayName(Fact.ValueJson);
     }
@@ -149,14 +153,18 @@ bool FOGRulerDiplomacyService::ReadFactions(const FOGEntityId& Ruler,TArray<FOGR
 }
 
 bool FOGRulerDiplomacyService::ReadLinks(const FOGEntityId& Ruler,const FOGEntityId& Own,
-    const FOGEntityId& Other,FOGRulerDiplomacyLinks& Out,FString& Error) const
+    const FOGEntityId& Other,FOGRulerDiplomacyLinks& Out,FString& Error,int64 AsOfWorldTick) const
 {
     TArray<FOGRulerDiplomacyFaction> Led,Known;
-    if (!ReadFactions(Ruler,Led,Known,Error)) return false;
+    if (!ReadFactions(Ruler,Led,Known,Error,AsOfWorldTick)) return false;
     if (!Led.ContainsByPredicate([&](const auto& F){return F.Id==Own;}) ||
         !Known.ContainsByPredicate([&](const auto& F){return F.Id==Other;}))
     { Error=TEXT("Choose a led faction and a known foreign faction."); return false; }
-    return LoadLinks(Store,Own,Other,Out,Error);
+    if (!LoadLinks(Store,Own,Other,Out,Error)) return false;
+    for (const auto* Link : {&Out.Alliance,&Out.OutgoingSupport,&Out.IncomingSupport,&Out.Subordination})
+        if (Link->UpdatedWorldTick>AsOfWorldTick)
+        { Error=TEXT("A faction relationship has no provable state at this observation tick."); return false; }
+    return true;
 }
 
 bool FOGRulerDiplomacyService::HasResponse(const FOGEntityId& Other,EOGRulerDiplomacyAction Action)
@@ -167,16 +175,19 @@ bool FOGRulerDiplomacyService::HasResponse(const FOGEntityId& Other,EOGRulerDipl
 }
 
 bool FOGRulerDiplomacyService::ReadRecentReplies(const FOGEntityId& Ruler,const FOGEntityId& Own,
-    const FOGEntityId& Other,TArray<FString>& Out,FString& Error) const
+    const FOGEntityId& Other,TArray<FString>& Out,FString& Error,int64 AsOfWorldTick) const
 {
     Out.Reset();
-    FOGRulerDiplomacyLinks Links;
-    if (!ReadLinks(Ruler,Own,Other,Links,Error)) return false;
+    TArray<FOGRulerDiplomacyFaction> Led,Known;
+    if (!ReadFactions(Ruler,Led,Known,Error,AsOfWorldTick)) return false;
+    if (!Led.ContainsByPredicate([&](const auto& F){return F.Id==Own;}) ||
+        !Known.ContainsByPredicate([&](const auto& F){return F.Id==Other;}))
+    { Error=TEXT("Choose a led faction and a known foreign faction."); return false; }
     TArray<FOGWorldEvent> Events;
     if (!Store.ListWorldEvents(Other,ProposalEvent,false,20,Events,Error)) return false;
     for (const auto& Event:Events)
     {
-        if (Event.PrimaryEntity!=Ruler || !Event.RelatedEntities.Contains(Own) || !Event.RelatedEntities.Contains(Other)) continue;
+        if (Event.WorldTick<0 || Event.WorldTick>AsOfWorldTick || Event.PrimaryEntity!=Ruler || !Event.RelatedEntities.Contains(Own) || !Event.RelatedEntities.Contains(Other)) continue;
         TSharedPtr<FJsonObject> Payload;
         FString From,To,Reply;
         bool Accepted=false;
@@ -191,11 +202,11 @@ bool FOGRulerDiplomacyService::ReadRecentReplies(const FOGEntityId& Ruler,const 
 }
 
 bool FOGRulerDiplomacyService::Review(const FOGEntityId& Ruler,const FOGEntityId& Own,const FOGEntityId& Other,
-    EOGRulerDiplomacyAction Action,FOGRulerDiplomacyReview& Out,FString& Error) const
+    EOGRulerDiplomacyAction Action,FOGRulerDiplomacyReview& Out,FString& Error,int64 AsOfWorldTick) const
 {
     Out=FOGRulerDiplomacyReview();
     TArray<FOGRulerDiplomacyFaction> Led,Known;
-    if (!ReadFactions(Ruler,Led,Known,Error)) return false;
+    if (!ReadFactions(Ruler,Led,Known,Error,AsOfWorldTick)) return false;
     const auto* Actor=Led.FindByPredicate([&](const auto& F){return F.Id==Own;});
     const auto* Target=Known.FindByPredicate([&](const auto& F){return F.Id==Other;});
     if (!Actor || !Target || !*ActionKey(Action))
@@ -207,6 +218,8 @@ bool FOGRulerDiplomacyService::Review(const FOGEntityId& Ruler,const FOGEntityId
     const auto& Link=(Action==EOGRulerDiplomacyAction::EndAlliance || Action==EOGRulerDiplomacyAction::RequestAlliance)
         ?Links.Alliance:(Action==EOGRulerDiplomacyAction::EndSubordination || Action==EOGRulerDiplomacyAction::OfferSubordination)
         ?Links.Subordination:Action==EOGRulerDiplomacyAction::RequestSupport?Links.IncomingSupport:Links.OutgoingSupport;
+    if (Link.UpdatedWorldTick>AsOfWorldTick)
+    { Error=TEXT("This agreement has no provable state at the review tick."); return false; }
     const bool ActiveAfter=IsProposal || Action==EOGRulerDiplomacyAction::PledgeSupport;
     Out.RulerId=Ruler; Out.OwnFactionId=Own; Out.OtherFactionId=Other;
     Out.OwnName=Actor->Name; Out.OtherName=Target->Name; Out.Action=Action;
@@ -220,6 +233,8 @@ bool FOGRulerDiplomacyService::Review(const FOGEntityId& Ruler,const FOGEntityId
         {
             FOGFactionLinkRecord Reverse; bool Found=false;
             if (!Store.TryReadFactionLink(Other,Own,EOGFactionLinkType::Subordination,Found,Reverse,Error)) return false;
+            if (Found && Reverse.UpdatedWorldTick>AsOfWorldTick)
+            { Error=TEXT("The reverse subordination link has no provable state at the review tick."); return false; }
             if (Found && Reverse.bActive)
             { Out.Reason=TEXT("This faction is already subordinate to yours."); return true; }
         }
@@ -254,7 +269,7 @@ bool FOGRulerDiplomacyService::Confirm(const FOGRulerDiplomacyReview& Reviewed,
     if (Found)
     {
         TSharedPtr<FJsonObject> Proof; FString Token;
-        if (Previous.EventType!=EventType || Previous.PrimaryEntity!=Reviewed.RulerId ||
+        if (Previous.WorldTick<0 || Previous.WorldTick>Tick || Previous.EventType!=EventType || Previous.PrimaryEntity!=Reviewed.RulerId ||
             !Previous.RelatedEntities.Contains(Reviewed.OwnFactionId) ||
             !Previous.RelatedEntities.Contains(Reviewed.OtherFactionId) ||
             !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Previous.PayloadJson),Proof) ||
@@ -271,7 +286,7 @@ bool FOGRulerDiplomacyService::Confirm(const FOGRulerDiplomacyReview& Reviewed,
         return true;
     }
     FOGRulerDiplomacyReview Fresh;
-    if (!Review(Reviewed.RulerId,Reviewed.OwnFactionId,Reviewed.OtherFactionId,Reviewed.Action,Fresh,Error)) return Rollback();
+    if (!Review(Reviewed.RulerId,Reviewed.OwnFactionId,Reviewed.OtherFactionId,Reviewed.Action,Fresh,Error,Tick)) return Rollback();
     if (!Fresh.bCanApply || Fresh.Token!=Reviewed.Token)
     { Error=Fresh.Reason.IsEmpty()?TEXT("Diplomacy state changed. Review the command again."):Fresh.Reason; return Rollback(); }
 
@@ -286,7 +301,7 @@ bool FOGRulerDiplomacyService::Confirm(const FOGRulerDiplomacyReview& Reviewed,
         FOGFactionRecord Requester,Responder; FString State; bool Found=false;
         if (!Policy || !ReadProductionFaction(Store,Own,Found,Requester,State,Error) || !Found ||
             !ReadProductionFaction(Store,Other,Found,Responder,State,Error) || !Found ||
-            !Policy->Decide(Store,Proposal,Requester,Responder,Decision,Error) || !Decision)
+            !Policy->Decide(Store,Proposal,Requester,Responder,Decision,Error,Tick) || !Decision)
         { if (Error.IsEmpty()) Error=TEXT("The foreign faction can no longer respond."); return Rollback(); }
     }
 

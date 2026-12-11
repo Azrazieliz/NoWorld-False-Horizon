@@ -737,6 +737,10 @@ bool FOGSQLiteWorldStore::UpsertHeroicRecord(
         "AND typeof(source.created_world_tick) = 'integer' AND source.created_world_tick >= 0 "
         "AND typeof(e.world_tick) = 'integer' AND e.world_tick >= source.created_world_tick "
         "AND e.world_tick <= ?5) "
+        // One authenticated death cannot mint another record or be presented as
+        // a different Identity. Existing records remain repairable by exact ID.
+        "AND (EXISTS (SELECT 1 FROM heroic_records h WHERE h.record_entity_id = ?1) "
+        "OR NOT EXISTS (SELECT 1 FROM heroic_records h WHERE h.death_event_id = ?4)) "
         "ON CONFLICT(record_entity_id) DO UPDATE SET "
         "pattern_content_id = excluded.pattern_content_id, "
         "gacha_access_state = excluded.gacha_access_state, state_json = excluded.state_json "

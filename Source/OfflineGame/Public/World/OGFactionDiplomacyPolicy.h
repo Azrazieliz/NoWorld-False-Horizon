@@ -65,7 +65,7 @@ public:
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     bool HasProposal(EOGFactionProposal Proposal) const;
     bool Decide(IOGWorldStore& Store,EOGFactionProposal Proposal,const FOGFactionRecord& Requester,
-        const FOGFactionRecord& Responder,const FOGFactionProposalRule*& Out,FString& Error) const;
+        const FOGFactionRecord& Responder,const FOGFactionProposalRule*& Out,FString& Error,int64 AsOfWorldTick=MAX_int64) const;
     FString Fingerprint() const;
     static const UOGFactionDiplomacyPolicy* Find(const FOGEntityId& Responder,EOGFactionProposal Proposal,FString& Error);
 };

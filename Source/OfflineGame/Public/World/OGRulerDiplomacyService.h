@@ -42,14 +42,14 @@ public:
     explicit FOGRulerDiplomacyService(IOGWorldStore& InStore):Store(InStore) {}
 
     bool ReadFactions(const FOGEntityId& Ruler,TArray<FOGRulerDiplomacyFaction>& Led,
-        TArray<FOGRulerDiplomacyFaction>& Known,FString& Error) const;
+        TArray<FOGRulerDiplomacyFaction>& Known,FString& Error,int64 AsOfWorldTick=MAX_int64) const;
     bool ReadLinks(const FOGEntityId& Ruler,const FOGEntityId& Own,const FOGEntityId& Other,
-        FOGRulerDiplomacyLinks& Out,FString& Error) const;
+        FOGRulerDiplomacyLinks& Out,FString& Error,int64 AsOfWorldTick=MAX_int64) const;
     bool Review(const FOGEntityId& Ruler,const FOGEntityId& Own,const FOGEntityId& Other,
-        EOGRulerDiplomacyAction Action,FOGRulerDiplomacyReview& Out,FString& Error) const;
+        EOGRulerDiplomacyAction Action,FOGRulerDiplomacyReview& Out,FString& Error,int64 AsOfWorldTick=MAX_int64) const;
     bool Confirm(const FOGRulerDiplomacyReview& Reviewed,const FOGEntityId& Request,int64 Tick,FString& Error,FString* Reply=nullptr);
     bool ReadRecentReplies(const FOGEntityId& Ruler,const FOGEntityId& Own,const FOGEntityId& Other,
-        TArray<FString>& Out,FString& Error) const;
+        TArray<FString>& Out,FString& Error,int64 AsOfWorldTick=MAX_int64) const;
     static bool HasResponse(const FOGEntityId& Other,EOGRulerDiplomacyAction Action);
     static FString ActionLabel(EOGRulerDiplomacyAction Action);
 

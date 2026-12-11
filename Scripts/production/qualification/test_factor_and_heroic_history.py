@@ -148,6 +148,8 @@ class ProgressionHistoryTests(unittest.TestCase):
             candidate = list(original); candidate[field] = value
             self.assertEqual(self.changes(write,candidate),0)
         self.assertEqual(self.changes(write,original),1)
+        self.assertEqual(self.changes(write,("factor",*original[1:])),0)
+        self.assertEqual(self.changes(write,("factor",original[1],"wrong",*original[3:])),0)
         for field,value in ((2,"wrong"),(4,26)):
             candidate = list(original); candidate[field] = value
             self.assertEqual(self.changes(write,candidate),0)

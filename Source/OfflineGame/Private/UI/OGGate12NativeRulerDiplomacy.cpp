@@ -28,10 +28,11 @@ void UOGGate12NativeRulerWidget::BuildDiplomacy(UOGGate12RulerSessionSubsystem& 
     auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
     auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
     if (!Store) return;
+    const int64 WorldTick=Core->GetCanonicalWorldTick();
     FOGRulerDiplomacyService Diplomacy(*Store);
     FString Error;
     TArray<FOGRulerDiplomacyFaction> Led,Known;
-    if (!Diplomacy.ReadFactions(Session.BoundRulerId,Led,Known,Error))
+    if (!Diplomacy.ReadFactions(Session.BoundRulerId,Led,Known,Error,WorldTick))
     { AddMessage(Content,Error,17,DiplomacyMuted); return; }
 
     if (Led.IsEmpty())
@@ -58,7 +59,7 @@ void UOGGate12NativeRulerWidget::BuildDiplomacy(UOGGate12RulerSessionSubsystem& 
     if (DiplomacyRequest.IsValid())
     {
         FOGRulerDiplomacyReview Fresh;
-        if (Diplomacy.Review(Session.BoundRulerId,DiplomacyOwnFaction,DiplomacyOtherFaction,PendingDiplomacy.Action,Fresh,Error) &&
+        if (Diplomacy.Review(Session.BoundRulerId,DiplomacyOwnFaction,DiplomacyOtherFaction,PendingDiplomacy.Action,Fresh,Error,WorldTick) &&
             Fresh.bCanApply && Fresh.Token==PendingDiplomacy.Token)
         {
             AddMessage(Content,FOGRulerDiplomacyService::ActionLabel(Fresh.Action),22,DiplomacyGold);
@@ -73,7 +74,7 @@ void UOGGate12NativeRulerWidget::BuildDiplomacy(UOGGate12RulerSessionSubsystem& 
         AddMessage(Content,Error.IsEmpty()?FString(TEXT("The agreement changed. Review the current terms.")):Error,17,DiplomacyMuted);
     }
     FOGRulerDiplomacyLinks Links;
-    if (!Diplomacy.ReadLinks(Session.BoundRulerId,DiplomacyOwnFaction,DiplomacyOtherFaction,Links,Error))
+    if (!Diplomacy.ReadLinks(Session.BoundRulerId,DiplomacyOwnFaction,DiplomacyOtherFaction,Links,Error,WorldTick))
     { AddMessage(Content,Error,17,DiplomacyMuted); return; }
     AddMessage(Content,Links.Alliance.bActive?TEXT("Alliance active"):TEXT("No active alliance"),17,DiplomacyText);
     if (Links.IncomingSupport.bActive) AddMessage(Content,TEXT("They have pledged support to your faction."),17,DiplomacyText);
@@ -94,7 +95,7 @@ void UOGGate12NativeRulerWidget::BuildDiplomacy(UOGGate12RulerSessionSubsystem& 
     if (!Links.Subordination.bActive && Diplomacy.HasResponse(DiplomacyOtherFaction,EOGRulerDiplomacyAction::OfferSubordination))
         Command(EOGRulerDiplomacyAction::OfferSubordination);
     TArray<FString> Replies;
-    if (Diplomacy.ReadRecentReplies(Session.BoundRulerId,DiplomacyOwnFaction,DiplomacyOtherFaction,Replies,Error) && !Replies.IsEmpty())
+    if (Diplomacy.ReadRecentReplies(Session.BoundRulerId,DiplomacyOwnFaction,DiplomacyOtherFaction,Replies,Error,WorldTick) && !Replies.IsEmpty())
     {
         AddMessage(Content,TEXT("RECENT RESPONSES"),18,DiplomacyGold);
         for (const auto& Reply:Replies) AddMessage(Content,Reply,17,DiplomacyText);
@@ -119,6 +120,7 @@ void UOGGate12NativeRulerWidget::HandleDiplomacyAction(const FString& Action,UOG
     auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
     auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
     if (!Store) return;
+    const int64 WorldTick=Core->GetCanonicalWorldTick();
     FOGRulerDiplomacyService Diplomacy(*Store);
     FString Error;
     if (Action.StartsWith(TEXT("diplomacy/confirm/")))
@@ -161,7 +163,7 @@ void UOGGate12NativeRulerWidget::HandleDiplomacyAction(const FString& Action,UOG
         {
             FOGRulerDiplomacyReview Review;
             if (Diplomacy.Review(Session.BoundRulerId,DiplomacyOwnFaction,DiplomacyOtherFaction,
-                static_cast<EOGRulerDiplomacyAction>(Value),Review,Error))
+                static_cast<EOGRulerDiplomacyAction>(Value),Review,Error,WorldTick))
             {
                 if (Review.bCanApply) { PendingDiplomacy=MoveTemp(Review); DiplomacyRequest=FOGEntityId::NewId(); }
                 else Error=Review.Reason;
