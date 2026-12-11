@@ -377,7 +377,8 @@ private:
     bool ValidateCombatSequenceAdmission(FString& Error) const;
     bool CommitCombatCandidate(FOGTurnBattle&& Candidate,FString& Error);
     bool ApplyDamageMutating(const FOGEntityId& SourceUnitId,const FOGEntityId& TargetUnitId,
-        const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError,bool bPeriodicContribution=false);
+        const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError,bool bPeriodicContribution=false,
+        FOGLargeNumber* OutExactHpLoss=nullptr);
     bool ApplyHealingMutating(const FOGEntityId& SourceUnitId,const FOGEntityId& TargetUnitId,
         const FOGLargeNumber& Amount,const FOGContentId& SkillId,FString& OutError);
     bool ChangePresenceMutating(const FOGEntityId& UnitId,EOGCombatPresence NewPresence,FString& OutError);

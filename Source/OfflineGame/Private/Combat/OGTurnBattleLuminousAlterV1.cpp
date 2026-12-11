@@ -236,15 +236,14 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
 
     // P4 Pursuit must be based on an actual final HP hit, not projected
     // damage, a shield interaction or another Manifestation's kill.
-    auto RegisterPursuitOnDefeat=[&](const FOGEntityId& Victim)->void
+    auto RegisterPursuitOnDefeat=[&](const FOGEntityId& Victim,const FOGLargeNumber& Actual)->void
     {
         const FOGCombatUnitState* Defeated=FindUnit(Victim);
         if(!Defeated || Defeated->IsAlive() ||
            Own.LastPursuitOwnerAction==Current ||
            Own.SeveringWounds.FindRef(Victim)<=0 ||
            Own.WoundExpiryOwnerAction.FindRef(Victim)<Current ||
-           FOGLargeNumber::Compare(
-               GetLastEffectiveHpDamage(Victim),FOGLargeNumber())<=0)
+           Actual.GetSign()<=0)
             return;
         Own.LastPursuitOwnerAction=Current;
         Own.bPursuitDelayPending=true;
@@ -269,12 +268,11 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             Tick=FOGLargeNumber::ScaleByBasisPoints(Tick,12200);
         if(!Tick.IsZero())
         {
-            const FOGLargeNumber Before=T->CurrentHp;
+            FOGLargeNumber Actual;
             if(!ApplyDamageMutating(Source.UnitEntityId,T->UnitEntityId,
-                Tick,Action.SkillId,OutError))return false;
-            const FOGLargeNumber Actual=GetLastEffectiveHpDamage(T->UnitEntityId);
+                Tick,Action.SkillId,OutError,false,&Actual))return false;
             if(Actual.IsZero())continue;
-            RegisterPursuitOnDefeat(T->UnitEntityId);
+            RegisterPursuitOnDefeat(T->UnitEntityId,Actual);
             Own.RedTithe=FMath::Min(100,Own.RedTithe+5);
             // 9% Wound Siphon uses the SAME allowance as direct damage.
             const FOGLargeNumber Heal=FOGLargeNumber::ScaleByBasisPoints(
@@ -295,8 +293,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
                     GetTypeHash(Action.ActionId.ToString()))));
     FOGLargeNumber SiphonSum;
     auto Strike=[&](const FOGEntityId& Id,int32 AtkBps,
-                    int32 SiphonRate,bool bSeal,bool bWound)->bool
+                    int32 SiphonRate,bool bSeal,bool bWound,FOGLargeNumber* HitLoss=nullptr)->bool
     {
+        if (HitLoss) *HitLoss=FOGLargeNumber();
         // Source-owned hit provenance must not inherit a previous strike.
         LastEffectiveHpDamage.Remove(Id);
         FOGCombatUnitState* T=FindMutableUnit(Id);
@@ -344,12 +343,12 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         const FOGDamageResolution D=FOGCombatMath::ResolveDamage(
             Req,Attacker,GetNativeEffectiveStats(T->UnitEntityId),Rng,StrikeRates);
         if(D.TotalDamage.IsZero())return true;
-        const FOGLargeNumber Before=T->CurrentHp;
+        FOGLargeNumber Actual;
         if(!ApplyDamageMutating(Source.UnitEntityId,Id,D.TotalDamage,
-                        Action.SkillId,OutError))return false;
-        const FOGLargeNumber Actual=GetLastEffectiveHpDamage(Id);
+                        Action.SkillId,OutError,false,&Actual))return false;
+        if (HitLoss) *HitLoss=Actual;
         if(!Actual.IsZero())
-            RegisterPursuitOnDefeat(Id);
+            RegisterPursuitOnDefeat(Id,Actual);
         if(!Actual.IsZero()&&Eligible.Contains(Id))
         {
             if(bSeal)
@@ -378,11 +377,11 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
         for(int32 I=0;I<3;++I)
         {
             const int32 Before=Own.RuptureSeals.FindRef(Id);
-            if(!Strike(Id,Steps[I],1800,I==0||I==2,I==2 && Before>=2))
+            FOGLargeNumber ThisHit;
+            if(!Strike(Id,Steps[I],1800,I==0||I==2,I==2 && Before>=2,&ThisHit))
                 return false;
             if(I==2)
-                bActualThirdHit=FOGLargeNumber::Compare(
-                    GetLastEffectiveHpDamage(Id),FOGLargeNumber())>0;
+                bActualThirdHit=ThisHit.GetSign()>0;
             if(I==2 && Before>=3 && bActualThirdHit)
             {
                 Own.RuptureSeals.Remove(Id);
@@ -418,8 +417,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             bool bDamaged = false;
             for (int32 Hit = 0; Hit < 2; ++Hit)
             {
-                if (!Strike(Id, 15000, 2500, false, false)) return false;
-                bDamaged |= GetLastEffectiveHpDamage(Id).GetSign() > 0;
+                FOGLargeNumber ThisHit;
+                if (!Strike(Id, 15000, 2500, false, false,&ThisHit)) return false;
+                bDamaged |= ThisHit.GetSign()>0;
             }
             if (bDamaged && Eligible.Contains(Id))
             {
@@ -462,8 +462,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             for (int32 Hit = 0; Hit < 5; ++Hit)
             {
                 const int32 Power = Hit >= 3 && bAlreadyBleeding ? 19500 : 13000;
-                if (!Strike(Id, Power, 1800, false, false)) return false;
-                if (GetLastEffectiveHpDamage(Id).GetSign() <= 0) continue;
+                FOGLargeNumber ThisHit;
+                if (!Strike(Id, Power, 1800, false, false,&ThisHit)) return false;
+                if (ThisHit.GetSign()<=0) continue;
                 bDamaged = true;
                 Target=FindUnit(Id);
                 if (!Target || !Target->IsAlive())
@@ -503,10 +504,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousAlterAction(
             if(I>=4 && FOGLargeNumber::Compare(Source.CurrentHp,
                 FOGLargeNumber::ScaleByBasisPoints(Source.Stats.MaxHp,4000))<=0)
                 Scale=Scale*12000/10000;
-            if(!Strike(Id,Scale,2200,false,false))return false;
-            if(I==0 && bEligibleFinisher &&
-               FOGLargeNumber::Compare(GetLastEffectiveHpDamage(Id),
-                                         FOGLargeNumber())>0)
+            FOGLargeNumber ThisHit;
+            if(!Strike(Id,Scale,2200,false,false,&ThisHit))return false;
+            if(I==0 && bEligibleFinisher && ThisHit.GetSign()>0)
             {
                 // Hollow Crown v1 consumes three seals on a successful
                 // first hit ONLY; no mark loss on blocked/missed opener.

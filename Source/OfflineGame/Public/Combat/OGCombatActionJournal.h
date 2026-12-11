@@ -33,7 +33,10 @@ public:
     static bool BuildResolvedActionEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
         const FOGResolvedCombatAction& Action,const TArray<FOGNativeReactionRecord>& Reactions,
         const FOGEntityId& RulerId,int64 WorldTick,FOGWorldEvent& Out,FString& Error,
-        EOGTurnCommandProvenance Provenance=EOGTurnCommandProvenance::Unknown);
+        EOGTurnCommandProvenance Provenance=EOGTurnCommandProvenance::Unknown,
+        const FOGEntityId& PreviousReceipt=FOGEntityId());
+    /** Evidence for the complete ordinary Turn input chain, not auto-clear authorization. */
+    static void AnnotateManualTurnParticipation(class IOGWorldStore& Store,FOGWorldEvent& Terminal);
     static bool BuildResolvedActionEvent(
         const FOGTurnBattleState& Before,
         const FOGTurnBattleState& After,

@@ -777,7 +777,7 @@ bool FOGTurnBattle::ApplyDamageMutating(
     const FOGLargeNumber& Amount,
     const FOGContentId& SkillId,
     FString& OutError,
-    bool bPeriodicContribution)
+    bool bPeriodicContribution,FOGLargeNumber* OutExactHpLoss)
 {
     OutError.Reset();
 
@@ -903,11 +903,12 @@ bool FOGTurnBattle::ApplyDamageMutating(
             if (Family->OnDefeat) Family->OnDefeat(*this,TargetUnitId);
     }
 
-    if (LastEffectiveHpDamage.FindRef(TargetUnitId).GetSign()>0)
+    if (ActualLoss.GetSign()>0)
     {
         QueueTriggerEvent(TEXT("OnDamageDealt"),SourceUnitId,TargetUnitId,SkillId,DamageSequence);
         QueueTriggerEvent(TEXT("OnDamageReceived"),SourceUnitId,TargetUnitId,SkillId,DamageSequence);
     }
+    if (OutExactHpLoss) *OutExactHpLoss=ActualLoss;
     return true;
 }
 

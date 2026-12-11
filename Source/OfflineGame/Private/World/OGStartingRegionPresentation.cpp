@@ -6104,8 +6104,13 @@ void AOGWorldPresentationHud::RememberEmbodiedOwnedCharacter(AOGWorldPrototypeCh
     if (!IsValid(Character)) return;
     const auto* Participant = Character->FindComponentByClass<UOGInteractionParticipantComponent>();
     FOGFoundationCharacterProjection Projection; FString Error;
-    if (Participant && Participant->GetCurrentProjection(Projection, Error) && Projection.bHasManifestation &&
-        Projection.Context.OwnerEntityId == GetFoundationRulerPresentationOwner())
+    const auto* Binding = Cast<IOGGate12OwnedWorldCharacterBinding>(Character);
+    if (Participant && Binding && Participant->GetCurrentProjection(Projection, Error) &&
+        Projection.bHasManifestation && Projection.Manifestation.IsLiveLifecycle() &&
+        Projection.Context.OwnerEntityId == GetFoundationRulerPresentationOwner() &&
+        Projection.Manifestation.ManifestationId == Participant->GetBoundCanonicalEntityId() &&
+        Binding->MatchesOwnedCombatBody(Projection.Context.OwnerEntityId,
+            Projection.Manifestation.ManifestationId, Projection.Manifestation.ActiveVersionId))
         EmbodiedOwnedWorldPawns.Add(Projection.Manifestation.ManifestationId, Character);
 }
 
@@ -6238,15 +6243,32 @@ void AOGWorldPresentationHud::OnGate12NativeWorldRequested()
         Spawn.SpawnCollisionHandlingOverride =
             ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
         AOGWorldPrototypeCharacter* Replacement = nullptr;
-        if (auto* Existing = EmbodiedOwnedWorldPawns.Find(Session->SelectedManifestationId))
-            if (Existing->IsValid() && Existing->Get()->IsA(Class))
+        if (auto* Existing = EmbodiedOwnedWorldPawns.Find(Session->SelectedManifestationId); Existing && Existing->IsValid())
+        {
+            AOGWorldPrototypeCharacter* Candidate = Existing->Get();
+            const auto* Participant = Candidate->FindComponentByClass<UOGInteractionParticipantComponent>();
+            const auto* Binding = Cast<IOGGate12OwnedWorldCharacterBinding>(Candidate);
+            FOGFoundationCharacterProjection Projection;
+            const bool StillEmbodiesCopy = Participant &&
+                Participant->GetBoundCanonicalEntityId() == Session->SelectedManifestationId;
+            if (StillEmbodiesCopy && Candidate->IsA(Class) && Binding &&
+                Participant->GetCurrentProjection(Projection, Error) && Projection.bHasManifestation &&
+                Projection.Manifestation.IsLiveLifecycle() &&
+                Projection.Manifestation.ManifestationId == Session->SelectedManifestationId &&
+                Projection.Manifestation.IdentityId == Session->SelectedIdentityId &&
+                Projection.Manifestation.ActiveVersionId == VersionId &&
+                Projection.Manifestation.OwningRulerId == Session->BoundRulerId &&
+                Binding->MatchesOwnedCombatBody(Session->BoundRulerId, Session->SelectedManifestationId, VersionId))
+                Replacement = Candidate;
+            else if (StillEmbodiesCopy)
             {
-                const auto* Participant = Existing->Get()->FindComponentByClass<UOGInteractionParticipantComponent>();
-                FOGFoundationCharacterProjection Projection;
-                if (Participant && Participant->GetCurrentProjection(Projection, Error) && Projection.bHasManifestation &&
-                    Projection.Manifestation.ActiveVersionId == VersionId && Projection.Manifestation.OwningRulerId == Session->BoundRulerId)
-                    Replacement = Existing->Get();
+                // A failed/stale cached actor may still reserve the native entity.
+                // Keep the playable pawn and retained presence; do not spawn a
+                // competing physical embodiment as an implicit repair.
+                FailAndReturnToRuler(TEXT("The parked World body no longer matches its saved exact binding."));
+                return;
             }
+        }
         const bool bReusingBody = Replacement != nullptr;
         if (!Replacement) Replacement = GetWorld()->SpawnActor<AOGWorldPrototypeCharacter>(Class, Previous->GetActorTransform(), Spawn);
         if (!IsValid(Replacement))

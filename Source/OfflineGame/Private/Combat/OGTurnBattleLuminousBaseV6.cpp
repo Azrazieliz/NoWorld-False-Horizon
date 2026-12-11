@@ -326,13 +326,12 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         }
         FOGCombatUnitState* T=FindMutableUnit(Entry.Key);
         if(!T || !T->IsAlive()){Expired.Add(Entry.Key);continue;}
-        const FOGLargeNumber Before=T->CurrentHp;
         const FOGLargeNumber Bleed=FOGLargeNumber::ScaleByBasisPoints(
             GetNativeEffectiveStats(Source.UnitEntityId).Attack,1800*Entry.Value);
-        if(!Bleed.IsZero() &&
-           !ApplyDamageMutating(Source.UnitEntityId,T->UnitEntityId,
-               Bleed,Action.SkillId,OutError)) return false;
-        const FOGLargeNumber Actual=GetLastEffectiveHpDamage(T->UnitEntityId);
+        if(Bleed.IsZero()) continue;
+        FOGLargeNumber Actual;
+        if(!ApplyDamageMutating(Source.UnitEntityId,T->UnitEntityId,
+               Bleed,Action.SkillId,OutError,false,&Actual)) return false;
         const FOGLargeNumber Siphon=FOGLargeNumber::ScaleByBasisPoints(Actual,1200);
         FOGLargeNumber Missing;
         if (!PositiveMissing(Source,Missing,OutError)) return false;
@@ -373,8 +372,9 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
 
     auto Hit=[&](const FOGEntityId& TargetId,int32 AtkBps,
                  int32 SiphonBps,bool bMarkOnEligible,
-                 bool bHemorrhageOnEligible)->bool
+                 bool bHemorrhageOnEligible,FOGLargeNumber* HitLoss=nullptr)->bool
     {
+        if (HitLoss) *HitLoss=FOGLargeNumber();
         // No previous contact may count as this individual hit's HP damage.
         // Especially important for A2 mark consumption after a miss or shield.
         LastEffectiveHpDamage.Remove(TargetId);
@@ -418,11 +418,11 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         const FOGDamageResolution Damage=FOGCombatMath::ResolveDamage(
             Request,EffectiveAttacker,GetNativeEffectiveStats(Target->UnitEntityId),Rng,StrikeRates);
         if(Damage.TotalDamage.IsZero())return true;
-        const FOGLargeNumber Before=Target->CurrentHp;
+        FOGLargeNumber Actual;
         if(!ApplyDamageMutating(Source.UnitEntityId,TargetId,
-                        Damage.TotalDamage,Action.SkillId,OutError))
+                        Damage.TotalDamage,Action.SkillId,OutError,false,&Actual))
             return false;
-        const FOGLargeNumber Actual=GetLastEffectiveHpDamage(TargetId);
+        if (HitLoss) *HitLoss=Actual;
         if(Actual.IsZero())return true;
         if(!bGrantedOnHpDamage && BloodEligible.Contains(TargetId))
         {
@@ -466,11 +466,10 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
         for(int32 HitIndex=0;HitIndex<3;++HitIndex)
         {
             constexpr int32 AtkBps[]={4000,6000,9000};
-            if(!Hit(Id,AtkBps[HitIndex],2400,HitIndex<2,HitIndex==2))
+            FOGLargeNumber ThisHit;
+            if(!Hit(Id,AtkBps[HitIndex],2400,HitIndex<2,HitIndex==2,&ThisHit))
                 return false;
-            if(HitIndex==2 &&
-               FOGLargeNumber::Compare(GetLastEffectiveHpDamage(Id),
-                                        FOGLargeNumber())>0)
+            if(HitIndex==2 && ThisHit.GetSign()>0)
             {
                 StateOfOwner.bNextScarletCadenceDelayReduction=true;
                 if(bHadBleedBeforeA1)
@@ -499,14 +498,12 @@ bool FOGTurnBattle::ExecuteApprovedLuminousBaseAction(
             // refund mark costs on a wholly blocked/missed cast, never
             // manufacture an Eclipse Claim from shield-only contact.
             if(bConsume)StateOfOwner.HemalMarks.Add(Id,Marks-3);
-            if(!Hit(Id,11500,2400,false,false))return false;
-            bool bActualContact=FOGLargeNumber::Compare(
-                GetLastEffectiveHpDamage(Id),FOGLargeNumber())>0;
+            FOGLargeNumber ThisHit;
+            if(!Hit(Id,11500,2400,false,false,&ThisHit))return false;
+            bool bActualContact=ThisHit.GetSign()>0;
             if(!Hit(Id,12500+(bConsume?10000:0)+
-                    (bFourMarkBonus?2500:0),2400,false,false))return false;
-            bActualContact=bActualContact ||
-                FOGLargeNumber::Compare(GetLastEffectiveHpDamage(Id),
-                                         FOGLargeNumber())>0;
+                    (bFourMarkBonus?2500:0),2400,false,false,&ThisHit))return false;
+            bActualContact=bActualContact || ThisHit.GetSign()>0;
             if(bConsume && bActualContact)
             {
                 StateOfOwner.EclipseClaimTargets.Add(Id);

@@ -1,4 +1,6 @@
 #include "Combat/OGCombatActionJournal.h"
+#include "Persistence/OGWorldStore.h"
+#include "Misc/LexFromString.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -185,7 +187,8 @@ namespace
 {
 bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,const FOGResolvedCombatAction& Action,
     const TArray<FOGNativeReactionRecord>& Reactions,const FOGEntityId& OwningRulerId,int64 WorldTick,
-    FOGWorldEvent& OutEvent,FString& OutError, bool bRulerCommand,EOGTurnCommandProvenance Provenance=EOGTurnCommandProvenance::Unknown)
+    FOGWorldEvent& OutEvent,FString& OutError, bool bRulerCommand,EOGTurnCommandProvenance Provenance=EOGTurnCommandProvenance::Unknown,
+    const FOGEntityId& PreviousReceipt=FOGEntityId())
 {
     OutEvent = FOGWorldEvent();
     OutError.Reset();
@@ -238,6 +241,13 @@ bool BuildNativeTurnEvent(const FOGTurnBattleState& Before,const FOGTurnBattleSt
     }
     if (!bRulerCommand && CommandProvenance)
         Payload->SetStringField(TEXT("command_provenance"), CommandProvenance);
+    if (!bRulerCommand && CommandProvenance && PreviousReceipt.IsValid() &&
+        Before.ExecutionMode==EOGCombatExecutionMode::Turn && After.ExecutionMode==EOGCombatExecutionMode::Turn)
+    {
+        Payload->SetStringField(TEXT("previous_turn_receipt_id"), PreviousReceipt.ToString());
+        Payload->SetStringField(TEXT("ordinary_turns_before_exact"), LexToString(Before.ResolvedOrdinaryTurns));
+        Payload->SetStringField(TEXT("ordinary_turns_after_exact"), LexToString(After.ResolvedOrdinaryTurns));
+    }
     if (!bRulerCommand)
     {
         const auto* Source=FindUnit(Before,Action.SourceUnitId);
@@ -341,9 +351,10 @@ FString FOGCombatActionJournal::TerminalRewardRosterProof(const FOGTurnBattleSta
 
 bool FOGCombatActionJournal::BuildResolvedActionEvent(const FOGTurnBattleState& Before,const FOGTurnBattleState& After,
     const FOGResolvedCombatAction& Action, const TArray<FOGNativeReactionRecord>& Reactions,
-    const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error,EOGTurnCommandProvenance Provenance)
+    const FOGEntityId& Ruler, int64 Tick, FOGWorldEvent& Out, FString& Error,EOGTurnCommandProvenance Provenance,
+    const FOGEntityId& PreviousReceipt)
 {
-    return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, false,Provenance);
+    return BuildNativeTurnEvent(Before, After, Action, Reactions, Ruler, Tick, Out, Error, false,Provenance,PreviousReceipt);
 }
 
 bool FOGCombatActionJournal::BuildRulerCommandEvent(const FOGTurnBattleState& Before, const FOGTurnBattleState& After,
@@ -435,6 +446,8 @@ bool FOGCombatActionJournal::BuildEncounterStartedEvent(const FOGTurnBattleState
         Formation.Add(MakeShared<FJsonValueObject>(TeamRow));
     }
     Payload->SetArrayField(TEXT("opening_formation"),MoveTemp(Formation));
+    if (Before.ExecutionMode==EOGCombatExecutionMode::Turn && After.ExecutionMode==EOGCombatExecutionMode::Turn)
+        Payload->SetStringField(TEXT("opening_ordinary_turns_exact"),LexToString(Before.ResolvedOrdinaryTurns));
     TArray<TSharedPtr<FJsonValue>> CommandSlots;
     for (const auto& Slot:Before.RulerCommandSlots)
         CommandSlots.Add(MakeShared<FJsonValueString>(Slot.ToString()));
@@ -499,4 +512,93 @@ bool FOGCombatActionJournal::BuildWorldRuntimeEvent(const FOGTurnBattleState& Be
     Out.EventId=FOGEntityId::NewId(); Out.EventType=Operation; Out.PrimaryEntity=Ruler; Out.RelatedEntities=MoveTemp(Related);
     Out.WorldTick=Tick; Out.bChronicleEligible=After.Status==EOGTurnBattleStatus::Completed;
     Out.PayloadJson.Reset(); return FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Out.PayloadJson));
+}
+
+void FOGCombatActionJournal::AnnotateManualTurnParticipation(IOGWorldStore& Store,FOGWorldEvent& Terminal)
+{
+    // This optional positive evidence must not block victory when a legacy,
+    // mixed or incompletely supported encounter cannot prove its full input.
+    if (!Store.IsWriteTransactionActive() || Terminal.EventType != TEXT("combat.turn_action_resolved") ||
+        !Terminal.EventId.IsValid() || !Terminal.PrimaryEntity.IsValid()) return;
+
+    const auto ReadPayload=[](const FOGWorldEvent& Event,TSharedPtr<FJsonObject>& Payload)
+    { return FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) && Payload.IsValid(); };
+    const auto ReadId=[](const FJsonObject& Payload,const TCHAR* Key,FOGEntityId& Id)
+    {
+        FString Text; FGuid Guid;
+        if (!Payload.TryGetStringField(Key,Text) || !FGuid::Parse(Text,Guid) || !Guid.IsValid()) return false;
+        Id=FOGEntityId(Guid); return true;
+    };
+    const auto ReadCount=[](const FJsonObject& Payload,const TCHAR* Key,int64& Count)
+    {
+        FString Text;
+        return Payload.TryGetStringField(Key,Text) && LexTryParseString(Count,*Text) &&
+            Count >= 0 && Text == LexToString(Count);
+    };
+    TSharedPtr<FJsonObject> TerminalPayload;
+    FOGEntityId BattleId;
+    FString Encounter;
+    double TerminalStatus=-1;
+    int64 ExpectedAfter=0;
+    if (!ReadPayload(Terminal,TerminalPayload) || !ReadId(*TerminalPayload,TEXT("battle_id"),BattleId) ||
+        !TerminalPayload->TryGetStringField(TEXT("encounter_definition_id"),Encounter) || !FOGContentId(Encounter).IsValid() ||
+        !TerminalPayload->TryGetNumberField(TEXT("battle_status_after"),TerminalStatus) ||
+        TerminalStatus != static_cast<uint8>(EOGTurnBattleStatus::Completed) ||
+        !ReadCount(*TerminalPayload,TEXT("ordinary_turns_after_exact"),ExpectedAfter)) return;
+
+    const FOGEntityId OpeningId=EncounterOpeningReceiptId(BattleId);
+    FOGWorldEvent Current=Terminal;
+    TSharedPtr<FJsonObject> Payload=TerminalPayload;
+    TSet<FOGEntityId> Seen;
+    bool bHasManualOrdinaryAction=false;
+    for (;;)
+    {
+        FOGEntityId ReceiptBattle;
+        FString ReceiptEncounter;
+        if (!Current.EventId.IsValid() || Seen.Contains(Current.EventId) || Current.WorldTick < 0 ||
+            Current.PrimaryEntity != Terminal.PrimaryEntity || !Current.RelatedEntities.Contains(BattleId) ||
+            !ReadId(*Payload,TEXT("battle_id"),ReceiptBattle) || ReceiptBattle != BattleId ||
+            !Payload->TryGetStringField(TEXT("encounter_definition_id"),ReceiptEncounter) || ReceiptEncounter != Encounter)
+            return;
+        Seen.Add(Current.EventId);
+        double ReceiptStatus=-1;
+        if (Current.EventId != Terminal.EventId &&
+            (!Payload->TryGetNumberField(TEXT("battle_status_after"),ReceiptStatus) ||
+             ReceiptStatus != static_cast<uint8>(EOGTurnBattleStatus::Running))) return;
+        if (Current.EventId == OpeningId)
+        {
+            int64 OpeningCount=-1;
+            if (Current.EventType != TEXT("combat.encounter_started") || !bHasManualOrdinaryAction ||
+                ExpectedAfter != 0 || !ReadCount(*Payload,TEXT("opening_ordinary_turns_exact"),OpeningCount) ||
+                OpeningCount != 0) return;
+            break;
+        }
+        FString Provenance;
+        FOGEntityId PreviousId;
+        int64 TurnOrdinal=-1, BeforeOrdinal=-1;
+        if (Current.EventType != TEXT("combat.turn_action_resolved") ||
+            !Payload->TryGetStringField(TEXT("command_provenance"),Provenance) ||
+            (Provenance != TEXT("local_player_turn_contact") && Provenance != TEXT("non_player_turn")) ||
+            !ReadId(*Payload,TEXT("previous_turn_receipt_id"),PreviousId) ||
+            !ReadCount(*Payload,TEXT("ordinary_turns_before_exact"),BeforeOrdinal) ||
+            !ReadCount(*Payload,TEXT("ordinary_turns_after_exact"),TurnOrdinal) ||
+            TurnOrdinal != ExpectedAfter || BeforeOrdinal > TurnOrdinal || TurnOrdinal - BeforeOrdinal > 1)
+            return;
+        bHasManualOrdinaryAction |= Provenance == TEXT("local_player_turn_contact") && TurnOrdinal > BeforeOrdinal;
+        ExpectedAfter=BeforeOrdinal;
+
+        FString ReadError; bool bFound=false; FOGWorldEvent Previous;
+        TSharedPtr<FJsonObject> PreviousPayload;
+        if (!Store.TryReadWorldEvent(PreviousId,bFound,Previous,ReadError) || !bFound ||
+            Previous.EventId != PreviousId || Previous.WorldTick > Current.WorldTick ||
+            !ReadPayload(Previous,PreviousPayload)) return;
+        Current=MoveTemp(Previous);
+        Payload=MoveTemp(PreviousPayload);
+    }
+
+    TerminalPayload->SetBoolField(TEXT("manual_turn_participation_verified"),true);
+    TerminalPayload->SetStringField(TEXT("manual_turn_opening_receipt_id"),OpeningId.ToString());
+    FString VerifiedJson;
+    if (FJsonSerializer::Serialize(TerminalPayload.ToSharedRef(),TJsonWriterFactory<>::Create(&VerifiedJson)))
+        Terminal.PayloadJson=MoveTemp(VerifiedJson);
 }

@@ -45,4 +45,4 @@ class ManualTurnReceiptProvenanceTests(unittest.TestCase):
         journal = (SOURCE / "Combat/OGCombatActionJournal.cpp").read_text()
         for value in ("local_player_turn_contact", "local_player_auto_turn_contact",
                       "owned_turn_without_input_proof", "non_player_turn"):
-            self.assertEqual(journal.count(f'TEXT("{value}")'), 1)
+            self.assertEqual(journal.count(f'CommandProvenance = TEXT("{value}")'), 1)

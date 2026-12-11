@@ -1670,7 +1670,9 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     FOGWorldEvent ActionEvent;
     if(!FOGCombatActionJournal::BuildResolvedActionEvent(
          Before, Candidate.GetState(), CompleteAction, Candidate.GetLastNativeReactions(), ActiveCombatRulerId,
-         WorldTick, ActionEvent, OutError,CommandProvenance)) return RollbackAction();
+         WorldTick, ActionEvent, OutError,CommandProvenance,LastNativeBattleReceipt)) return RollbackAction();
+    if (Candidate.GetState().Status==EOGTurnBattleStatus::Completed)
+        FOGCombatActionJournal::AnnotateManualTurnParticipation(*WorldStore,ActionEvent);
     FOGNativeBattleOutcome Outcome;
     if (!AttachCanonicalCombatEvidence(Candidate,OwnedLuminousTurnBattle->GetLog().GetNextSequence(),ActionEvent,OutError) ||
         !WorldStore->AppendWorldEvent(ActionEvent,OutError) ||
