@@ -1239,37 +1239,35 @@ bool FOGSQLiteWorldStore::UpsertProject(
         return false;
     }
 
-    const bool bOwnTransaction =
-        !bTransactionActive;
-
-    if (bOwnTransaction &&
-        !BeginTransaction(OutError))
+    // Project identity/envelope and typed progress form one canonical
+    // update, including when a narrative or strategic caller owns the outer scope.
+    if (!BeginTransaction(OutError))
     {
         return false;
     }
 
-    auto Fail =
-        [this, bOwnTransaction, &OutError](
-            const FString& Error)
-        {
-            OutError = Error;
+    auto Fail = [this, &OutError](const FString& Error)
+    {
+        OutError = Error;
+        FString RollbackError;
+        if (!RollbackTransaction(RollbackError))
+            OutError += TEXT(" | Rollback error: ") + RollbackError;
+        return false;
+    };
 
-            if (bOwnTransaction)
-            {
-                FString RollbackError;
-                RollbackTransaction(
-                    RollbackError);
-            }
-
-            return false;
-        };
-
-    FString EntityError;
+    FString EntityError, ExistingState;
+    bool bExisting = false;
+    FName ExistingKind;
+    int64 ExistingRevision = 0;
+    if (!TryReadEntity(Project.ProjectId, bExisting, ExistingKind, ExistingState, ExistingRevision, EntityError))
+        return Fail(EntityError);
+    if (bExisting && ExistingKind != TEXT("project"))
+        return Fail(TEXT("A Project cannot replace an unrelated canonical entity."));
     if (!UpsertEntity(
             Project.ProjectId,
             TEXT("project"),
             CreatedWorldTick,
-            TEXT("{}"),
+            bExisting ? ExistingState : TEXT("{}"),
             EntityError))
     {
         return Fail(EntityError);
@@ -1283,14 +1281,14 @@ bool FOGSQLiteWorldStore::UpsertProject(
         "progress_bps, payload_json"
         ") VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(project_entity_id) DO UPDATE SET "
-        "owner_entity_id = excluded.owner_entity_id, "
         "location_entity_id = excluded.location_entity_id, "
         "project_type_content_id = excluded.project_type_content_id, "
         "status = excluded.status, "
         "start_world_tick = excluded.start_world_tick, "
         "resolve_world_tick = excluded.resolve_world_tick, "
         "progress_bps = excluded.progress_bps, "
-        "payload_json = excluded.payload_json;";
+        "payload_json = excluded.payload_json "
+        "WHERE projects.owner_entity_id = excluded.owner_entity_id;";
 
     if (sqlite3_prepare_v2(
             Database,
@@ -1360,6 +1358,7 @@ bool FOGSQLiteWorldStore::UpsertProject(
             : LastError(
                 TEXT("Upsert project"));
 
+    const bool bApplied = bSucceeded && sqlite3_changes(Database) == 1;
     sqlite3_finalize(Statement);
 
     if (!bSucceeded)
@@ -1367,14 +1366,10 @@ bool FOGSQLiteWorldStore::UpsertProject(
         return Fail(SqlError);
     }
 
-    if (bOwnTransaction &&
-        !CommitTransaction(OutError))
-    {
-        FString RollbackError;
-        RollbackTransaction(
-            RollbackError);
-        return false;
-    }
+    if (!bApplied)
+        return Fail(TEXT("A Project cannot be reassigned to another owner."));
+    if (!CommitTransaction(OutError))
+        return Fail(FString(OutError));
 
     return true;
 }

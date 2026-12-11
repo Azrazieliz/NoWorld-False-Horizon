@@ -26,7 +26,7 @@ def prepare(cooked_content, inv, base_inv, output):
     # Require all known sidecars from the cooked tree for selected main packages.
     for main in mains.values():
         stem=(root/main.removeprefix('/Game/')).with_suffix('')
-        for extension in EXT:
+        for extension in EXT|{'.m.ubulk'}:
             p=stem.with_suffix(extension)
             if p.exists():require('/Game/'+p.relative_to(root).as_posix() in inv,'missing companion file: '+str(p))
     return lines,source

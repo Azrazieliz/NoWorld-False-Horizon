@@ -992,7 +992,11 @@ bool FOGSQLiteWorldStore::UpsertEntityClass(
         "INSERT INTO entity_classes("
         "owner_entity_id, class_content_id, attained_tier, "
         "current_expression_state, recognized_world_tick, updated_world_tick, state_json"
-        ") VALUES(?, ?, ?, ?, ?, ?, ?) "
+        ") SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 FROM entities e "
+        "LEFT JOIN character_manifestations m ON m.manifestation_entity_id = e.id "
+        "WHERE e.id = ?1 AND ((m.manifestation_entity_id IS NULL AND lower(e.kind) <> 'character_manifestation') "
+        "OR (lower(e.kind) = 'character_manifestation' AND lower(m.lifecycle_state) IN ('active', 'grand') "
+        "AND typeof(m.acquisition_world_tick) = 'integer' AND m.acquisition_world_tick BETWEEN 0 AND ?6)) "
         "ON CONFLICT(owner_entity_id, class_content_id) DO UPDATE SET "
         "attained_tier = excluded.attained_tier, "
         "current_expression_state = excluded.current_expression_state, "
@@ -1055,7 +1059,7 @@ bool FOGSQLiteWorldStore::UpsertEntityClass(
     if (!bSucceeded)
     {
         OutError = bStepped
-            ? TEXT("Class state cannot precede retained Class chronology.")
+            ? TEXT("Class state requires a canonical owner and cannot modify a retired or not-yet-acquired Manifestation or predate retained Class chronology.")
             : LastError(TEXT("Upsert Class state"));
     }
 

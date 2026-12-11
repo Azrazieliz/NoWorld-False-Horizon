@@ -103,6 +103,7 @@ def inventory(data, optional=True):
             key=file.casefold(); require(key not in seen,f'case-insensitive file collision: {file}');seen.add(key)
             continue  # Raw registry evidence is not a native UObject package or bulk sidecar.
         p=PurePosixPath(file); stem=str(p.with_suffix(''))
+        if p.suffix=='.ubulk' and stem.endswith('.m'):stem=stem[:-2]
         require(p.suffix in EXT and re.fullmatch(r'/Game/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+',stem), f'invalid cooked entry: {file}')
         if optional: require(file.startswith(PREFIX), f'optional pak shadows nonoptional root: {file}')
         key=file.casefold(); require(key not in seen,f'case-insensitive file collision: {file}');seen.add(key)

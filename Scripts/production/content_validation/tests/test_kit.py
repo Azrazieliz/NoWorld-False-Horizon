@@ -165,6 +165,21 @@ class PakPlanTest(unittest.TestCase):
             root=Path(t)/'Content';path=root/'NoWorld/Packages/Example/Bundle.uasset';path.parent.mkdir(parents=True);path.write_bytes(b'fake-cooked-test');inv=['/Game/NoWorld/Packages/Example/Bundle.uasset'];lines,source=prepare(root,inv,[],Path(t)/'out');self.assertIn('../../../OfflineGame/Content/NoWorld/Packages/Example/Bundle.uasset',lines[0]);self.assertEqual(source[0]['sha256'],digest(path));self.assertFalse((Path(t)/'out').exists())
             path.with_suffix('.uexp').write_bytes(b'sidecar')
             with self.assertRaisesRegex(Rejected,'missing companion'):prepare(root,inv,[],Path(t)/'out')
+    def test_memory_mapped_bulk_is_required_and_owned_by_its_package(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)/'Content'
+            main='/Game/NoWorld/Packages/Example/Bundle.uasset'
+            bulk='/Game/NoWorld/Packages/Example/Bundle.m.ubulk'
+            for logical in (main,bulk):
+                path=root/logical.removeprefix('/Game/')
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(b'fake-cooked-test')
+            with self.assertRaisesRegex(Rejected,'missing companion'):
+                prepare(root,[main],[],Path(t)/'out')
+            _,inputs=prepare(root,[main,bulk],[],Path(t)/'out')
+            self.assertEqual({row['file'] for row in inputs},{main,bulk})
+            with self.assertRaisesRegex(Rejected,'orphan cooked sidecar'):
+                inventory([bulk])
     def test_listing_relative_and_absolute(self):
         l='LogPakFile: Display: Mount point ../../../OfflineGame/Content/\nLogPakFile: Display: "NoWorld/Packages/Example/B.uasset" offset: 0, size: 2\n';self.assertEqual(parse_list(l),['/Game/NoWorld/Packages/Example/B.uasset']);self.assertEqual(parse_list('LogPakFile: Display: "../../../OfflineGame/Content/NoWorld/Packages/Example/B.uasset" offset: 1'),['/Game/NoWorld/Packages/Example/B.uasset'])
     def test_listing_invalid_mount(self):

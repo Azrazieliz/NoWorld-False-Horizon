@@ -96,6 +96,24 @@ class ProgressionHistoryTests(unittest.TestCase):
         self.assertEqual(self.changes(seat, ("sword","owner",15,"active","{}")), 0)
         self.assertEqual(self.changes(seat, ("sword","owner",20,"active","{}")), 1)
 
+    def test_class_updates_require_acquired_live_manifestation_or_other_valid_owner(self):
+        write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertEntityClass")
+        exact = 2 ** 53 + 1
+        self.db.execute("UPDATE entities SET kind='character_manifestation' WHERE id='factor'")
+        state = ("factor", "sword", "crown", "expressible", exact, exact, "{}")
+        self.assertEqual(self.changes(write, state), 0)
+        self.db.execute("INSERT INTO character_manifestations "
+                        "(manifestation_entity_id,owning_ruler_entity_id,identity_content_id,active_version_content_id,"
+                        " acquisition_world_tick) VALUES('factor','owner','identity','version',?)", (exact,))
+        self.assertEqual(self.changes(write, ("factor","sword","normal","expressible",exact - 1,exact - 1,"{}")), 0)
+        self.assertEqual(self.changes(write, state), 1)
+        self.db.execute("UPDATE character_manifestations SET lifecycle_state='grand'")
+        self.assertEqual(self.changes(write, ("factor","sword","crown","suppressed",exact,exact,"{}")), 1)
+        self.db.execute("UPDATE character_manifestations SET lifecycle_state='converged'")
+        self.assertEqual(self.changes(write, ("factor","sword","crown","expressible",exact,exact + 1,"{}")), 0)
+        self.assertEqual(self.db.execute("SELECT attained_tier,current_expression_state FROM entity_classes").fetchone(),
+                         ("crown","suppressed"))
+
     def test_raw_grand_seat_requires_crown_and_exact_appointment(self):
         write = sql("OGSQLiteWorldStore.Progression.cpp", "UpsertGrandClassSeat")
         seat = ("sword", "owner", 20, "active", "{}")

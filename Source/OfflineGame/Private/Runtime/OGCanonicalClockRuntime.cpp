@@ -84,6 +84,34 @@ namespace
         { Error = FString::Printf(TEXT("Invalid clock registry ID %s."), Key); return false; }
         return true;
     }
+    bool ValidateDueResolverBinding(const FOGWorldDirectorScheduleRecord& Schedule,
+        FName Key, const FOGEntityId& ScopeId, FString& Error)
+    {
+        TSharedPtr<FJsonObject> Provenance;
+        if (!ParseObject(Schedule.DecisionProvenanceJson, Provenance, Error)) return false;
+        FString RecordedResolver;
+        if (Provenance->HasField(TEXT("resolver_key")) &&
+            (!Provenance->TryGetStringField(TEXT("resolver_key"), RecordedResolver) || FName(*RecordedResolver)!=Key))
+        { Error=TEXT("Due action resolver disagrees with its authored Director binding."); return false; }
+        FOGEntityId RecordedOwner;
+        if (Provenance->HasField(TEXT("owner_id")) &&
+            (!ReadId(Provenance,TEXT("owner_id"),RecordedOwner,Error) || RecordedOwner!=ScopeId))
+        { Error=TEXT("Due action scope disagrees with its authored Director owner."); return false; }
+        return true;
+    }
+
+    bool SameDueSchedule(const FOGWorldDirectorScheduleRecord& A, const FOGWorldDirectorScheduleRecord& B)
+    {
+        return A.ScheduleId==B.ScheduleId && A.ContentId==B.ContentId && A.TemplateId==B.TemplateId &&
+            A.Status==B.Status && A.bHasScheduledStartWorldTick==B.bHasScheduledStartWorldTick &&
+            A.ScheduledStartWorldTick==B.ScheduledStartWorldTick &&
+            A.bHasEligibleSinceWorldTick==B.bHasEligibleSinceWorldTick &&
+            A.EligibleSinceWorldTick==B.EligibleSinceWorldTick &&
+            A.bHasLatestStartWorldTick==B.bHasLatestStartWorldTick &&
+            A.LatestStartWorldTick==B.LatestStartWorldTick &&
+            A.ResolutionSeed==B.ResolutionSeed && A.DecisionProvenanceJson==B.DecisionProvenanceJson;
+    }
+
 }
 
 bool FOGCanonicalClockPolicy::LoadJsonFile(const FString& Path, FOGCanonicalClockPolicy& OutPolicy, FString& OutError)
@@ -376,6 +404,15 @@ bool FOGCanonicalClockRuntime::StageDueAction(TArray<FDueAction>& Candidate,cons
     if (!Store.IsWriteTransactionActive() || !bLoaded || !ScheduleId.IsValid() || Key.IsNone() ||
         !ScopeId.IsValid() || Loss<0 || Loss>10000 || MaxLoss<0 || MaxLoss>10000)
     { OutError=TEXT("Invalid canonical due action registration or transaction."); return false; }
+    bool bFound=false;
+    FOGWorldDirectorScheduleRecord Schedule;
+    if (!Store.TryReadWorldDirectorSchedule(ScheduleId,bFound,Schedule,OutError)) return false;
+    if (!bFound || !Schedule.bHasScheduledStartWorldTick)
+    { OutError=TEXT("Due action requires an existing Director schedule."); return false; }
+    if (Schedule.Status==FName(TEXT("completed"))) return true;
+    if ((Schedule.Status!=TEXT("scheduled") && Schedule.Status!=TEXT("active")) ||
+        !ValidateDueResolverBinding(Schedule,Key,ScopeId,OutError))
+    { if (OutError.IsEmpty()) OutError=TEXT("Due action requires pending Director content."); return false; }
     for (const auto& Existing:Candidate)
         if (Existing.ScheduleId==ScheduleId)
         {
@@ -383,12 +420,6 @@ bool FOGCanonicalClockRuntime::StageDueAction(TArray<FDueAction>& Candidate,cons
                 Existing.MaximumLossBps==MaxLoss && Existing.bCausallyLocked==bLocked && Existing.bProtectedCollapse==bProtected) return true;
             OutError=TEXT("Due action registration conflicts with persisted contract."); return false;
         }
-    bool bFound=false;
-    FOGWorldDirectorScheduleRecord Schedule;
-    if (!Store.TryReadWorldDirectorSchedule(ScheduleId,bFound,Schedule,OutError)) return false;
-    if (!bFound || !Schedule.bHasScheduledStartWorldTick)
-    { OutError=TEXT("Due action requires an existing Director schedule."); return false; }
-    if (Schedule.Status==FName(TEXT("completed"))) return true;
     bool bBoundary=false;
     FOGOfflineSimulationStateRecord Boundary;
     if (!Store.TryReadOfflineSimulationState(ScopeId,bBoundary,Boundary,OutError)) return false;
@@ -490,9 +521,6 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
     for (auto& Entry : Ready)
     {
         if (Processed++ >= Policy.MaxDueActionsPerPump) break;
-        const FOGCanonicalDueActionResolver* FoundResolver = Resolvers.Find(Entry.Action.ResolverKey);
-        if (!FoundResolver) { OutError = FString::Printf(TEXT("Missing due action resolver %s."), *Entry.Action.ResolverKey.ToString()); return false; }
-        const FOGCanonicalDueActionResolver Resolver = *FoundResolver;
         if (!Store.BeginTransaction(OutError)) return false;
         auto Rollback = [&]()
         {
@@ -507,6 +535,26 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
             }
             return false;
         };
+        bool bFound = false;
+        FOGWorldDirectorScheduleRecord Current;
+        if (!Store.TryReadWorldDirectorSchedule(Entry.Action.ScheduleId,bFound,Current,OutError)) return Rollback();
+        if (!bFound)
+        { OutError = TEXT("Persisted due action references a missing Director schedule."); return Rollback(); }
+        if (!SameDueSchedule(Current,Entry.Schedule))
+        {
+            // Earlier consequences changed the queue. End this pass without
+            // charging or advancing it, then rebuild the canonical ordering.
+            if (!Store.CommitTransaction(OutError)) return Rollback();
+            return true;
+        }
+        if (!ValidateDueResolverBinding(Current,Entry.Action.ResolverKey,Entry.Action.ScopeId,OutError)) return Rollback();
+        const FOGCanonicalDueActionResolver* FoundResolver = Resolvers.Find(Entry.Action.ResolverKey);
+        if (!FoundResolver)
+        {
+            OutError = FString::Printf(TEXT("Missing due action resolver %s."), *Entry.Action.ResolverKey.ToString());
+            return Rollback();
+        }
+        const FOGCanonicalDueActionResolver Resolver = *FoundResolver;
         const bool bGovernOffline = Entry.Action.OfflineCatchupInterval.IsSet();
         if (bGovernOffline)
         {
