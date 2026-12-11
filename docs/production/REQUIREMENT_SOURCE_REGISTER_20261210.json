@@ -7866,6 +7866,24 @@
               "evidence_commit": "2dc694ebc8242079d5673f2566ff29ccfac06a75",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable real registered-vs-private cases passed."
+            },
+            {
+              "source_range": [
+                497,
+                513
+              ],
+              "responsibility": "COMBAT / NUM",
+              "implementation": "Actual independent optional Alter Open Wound uses owner-approved +14% only on named sword branches against active two own wounds. Unapproved v4 blanket ultimate weighting removed; v4 header explicitly retains Alter v1 as current. Exact checked shared resolved damage aggregates repeated per-hit value without rounding/capping its real total.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Combat/OGTurnBattleLuminousAlterV1.cpp",
+                "Source/OfflineGame/Private/Combat/OGCombatMath.cpp",
+                "Scripts/production/qualification/test_alter_approved_open_wound.py",
+                "Scripts/production/qualification/test_shared_exact_replicated_damage_total.py"
+              ],
+              "remaining": "No new coefficient, proc order, or mechanical cap.",
+              "evidence_commit": "84d83d57cf19f0f22c982b1b6b8bb613b3d09d9e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable tracked-authority and exact integer total passed; native extreme case unrun."
             }
           ]
         },
@@ -12949,6 +12967,23 @@
               "evidence_commit": "602dfab13b273fcb6334fe65fa4736fa393483cb",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable baseline and credit comparison checks passed."
+            },
+            {
+              "source_range": [
+                520,
+                532
+              ],
+              "responsibility": "KNOW / UI",
+              "implementation": "Actual installed quest may author distinct approximate clue and exact target Location. Native Journal uses only exact current accepted quest/definition and canonical location knowledge/geometry as of current tick, shows clue until Located and withholds hidden exact location from copied definition.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Narrative/OGNarrativeService.cpp",
+                "Source/OfflineGame/Private/UI/OGGate12NativeRulerNarrative.cpp",
+                "Scripts/production/qualification/test_narrative_quest_guidance_knowledge.py"
+              ],
+              "remaining": "No inferred waypoint/coordinates or creative outcome.",
+              "evidence_commit": "0bee6fb8f479c03837c395c3dc7251f0d76e9079",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact rumor/future/existing knowledge cases passed; native fixture unrun."
             }
           ]
         },
@@ -15477,6 +15512,24 @@
               "evidence_commit": "8886916b9aaf26f5b5e539b1edc14f3734e9aa38",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable actual ecology witness and older Dispatch proof passed."
+            },
+            {
+              "source_range": [
+                28,
+                42
+              ],
+              "responsibility": "WORLD / KNOW / ECON",
+              "implementation": "Actual physical ecological reward requires noncopyable native contact authority minted only through local view/actual authored tool sweep and exact body/site qualification; just source IDs cannot award through providers. Durable actionable survey can only use exact installed source mapping from actual physical native inspection. Headless authored Dispatch remains separate.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGEcologyHarvest.cpp",
+                "Source/OfflineGame/Private/World/OGEcologySourceState.cpp",
+                "Scripts/production/qualification/test_ecology_physical_contact_owner.py",
+                "Scripts/production/qualification/test_ecology_survey_installed_owner.py"
+              ],
+              "remaining": "Does not infer regional industrial Facility operation or new reach rules.",
+              "evidence_commit": "a1572845d0710d2838542f9aa5138fcf8f194afd",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable actual contact/site producer cases passed; updated native fixture unrun."
             }
           ]
         },
@@ -16044,6 +16097,24 @@
               "evidence_commit": "49098ef061f7d78ff2887ee6d0be915720efec3c",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Nine portable actual operation/dependency checks passed."
+            },
+            {
+              "source_range": [
+                80,
+                94
+              ],
+              "responsibility": "WORLD / KNOW / ECON",
+              "implementation": "Actual physical ecological reward requires noncopyable native contact authority minted only through local view/actual authored tool sweep and exact body/site qualification; just source IDs cannot award through providers. Durable actionable survey can only use exact installed source mapping from actual physical native inspection. Headless authored Dispatch remains separate.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGEcologyHarvest.cpp",
+                "Source/OfflineGame/Private/World/OGEcologySourceState.cpp",
+                "Scripts/production/qualification/test_ecology_physical_contact_owner.py",
+                "Scripts/production/qualification/test_ecology_survey_installed_owner.py"
+              ],
+              "remaining": "Does not infer regional industrial Facility operation or new reach rules.",
+              "evidence_commit": "a1572845d0710d2838542f9aa5138fcf8f194afd",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable actual contact/site producer cases passed; updated native fixture unrun."
             }
           ]
         },
@@ -20920,6 +20991,22 @@
               "evidence_commit": "2dc694ebc8242079d5673f2566ff29ccfac06a75",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable real stale transition source guards passed; updated native fixture unrun."
+            },
+            {
+              "source_range": [
+                759,
+                773
+              ],
+              "responsibility": "PKG / MOTION / UI",
+              "implementation": "Actual adaptive score asset loader pins exact published or existing embedded ownership before synchronous load, validates sound and attenuation asset dependencies under same live closure, and refuses stale mounted score; genuine registry change can retry formerly unavailable source.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGAdaptiveScoreComponent.cpp",
+                "Scripts/production/qualification/test_native_score_sources_before_playback.py"
+              ],
+              "remaining": "No authored sound change or platform playback qualification.",
+              "evidence_commit": "84d83d57cf19f0f22c982b1b6b8bb613b3d09d9e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact sound/closure source checks passed."
             }
           ]
         },
@@ -25668,6 +25755,24 @@
               "evidence_commit": "2dc694ebc8242079d5673f2566ff29ccfac06a75",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable real offline entry and catalog cases passed."
+            },
+            {
+              "source_range": [
+                553,
+                574
+              ],
+              "responsibility": "STORE / UI",
+              "implementation": "Actual recovery catalog pages existing bounded visible slots in newest-publication-first order and disarms exact pending restore on page change. Android picker records exact successfully completed private import path independently of other transfer statuses, and refused busy/new launch cannot disarm valid prior import.",
+              "source_paths": [
+                "Source/OfflineGame/Private/World/OGStartingRegionPresentation.cpp",
+                "Source/OfflineGame/OfflineGame_APL.xml",
+                "Scripts/production/qualification/test_recovery_catalog_history_navigation.py",
+                "Scripts/production/qualification/test_picked_import_transfer_receipt.py"
+              ],
+              "remaining": "No Android UI or native save exercised.",
+              "evidence_commit": "208cf5f6ad57f1d7648efde45e9e84a2457163a6",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable actual picker/canvas/path/chronology cases passed."
             }
           ]
         },
@@ -29463,6 +29568,25 @@
               "evidence_commit": "49098ef061f7d78ff2887ee6d0be915720efec3c",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Three portable exact current-body source checks passed."
+            },
+            {
+              "source_range": [
+                516,
+                529
+              ],
+              "responsibility": "CHAR / WORLD",
+              "implementation": "Actual World deployment/possession, native injury/equipment consequence and encounter opening/ongoing participants all use same exact acquired current Version and Grand synthesis observation as body and combat-kit owner. Authored equipment also proves matching generic typed Body and current Version before choosing exact slot.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterDefinitions.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGate12LocalRulerBootstrap.cpp",
+                "Source/OfflineGame/Private/World/OGOwnedEquipmentService.cpp",
+                "Scripts/production/qualification/test_encounter_body_version_chronology.py",
+                "Scripts/production/qualification/test_owned_equipment_loadout_clock.py"
+              ],
+              "remaining": "No new character, NPC restrictions or owner numerical policy.",
+              "evidence_commit": "208cf5f6ad57f1d7648efde45e9e84a2457163a6",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable shared body/version ownership cases passed."
             }
           ]
         },
@@ -30265,6 +30389,42 @@
               "evidence_commit": "49098ef061f7d78ff2887ee6d0be915720efec3c",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Three portable exact current-body source checks passed."
+            },
+            {
+              "source_range": [
+                624,
+                639
+              ],
+              "responsibility": "CHAR / ECON",
+              "implementation": "Actual existing living Grand result changes Version only with exact authenticated destination kit/slot compatibility, exclusive item custody and action-tick qualification, shared with ordinary Version transition before vitality and receipt. Absence of vitality record does not bypass guard.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Scripts/production/qualification/test_version_retained_gear_chronology.py"
+              ],
+              "remaining": "New Grand/same-Version unaffected; no forced item loss or Grand office policy.",
+              "evidence_commit": "5bfc15d3c200fe777d606627b882a2e3c1549280",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable real retained equipment source check passed."
+            },
+            {
+              "source_range": [
+                624,
+                639
+              ],
+              "responsibility": "CHAR / WORLD",
+              "implementation": "Actual World deployment/possession, native injury/equipment consequence and encounter opening/ongoing participants all use same exact acquired current Version and Grand synthesis observation as body and combat-kit owner. Authored equipment also proves matching generic typed Body and current Version before choosing exact slot.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterDefinitions.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGate12LocalRulerBootstrap.cpp",
+                "Source/OfflineGame/Private/World/OGOwnedEquipmentService.cpp",
+                "Scripts/production/qualification/test_encounter_body_version_chronology.py",
+                "Scripts/production/qualification/test_owned_equipment_loadout_clock.py"
+              ],
+              "remaining": "No new character, NPC restrictions or owner numerical policy.",
+              "evidence_commit": "208cf5f6ad57f1d7648efde45e9e84a2457163a6",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable shared body/version ownership cases passed."
             }
           ]
         },
@@ -30518,6 +30678,22 @@
               "evidence_commit": "2521863644fb0a0de0cbe4bfee1f8fccf0bf15bf",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable real scoped paths passed; native fixtures unrun."
+            },
+            {
+              "source_range": [
+                652,
+                671
+              ],
+              "responsibility": "CHAR / STORE",
+              "implementation": "Actual shared authored development quote checks observed Version/Grand state, attained Rank exact row and causal reinforcement before computing any costs or eligibility. Legitimate untimed browse and exact committed retries remain.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGCharacterDevelopmentService.cpp",
+                "Scripts/production/qualification/test_development_body_progression_chronology.py"
+              ],
+              "remaining": "No new growth formula or historical reconstruction.",
+              "evidence_commit": "a1572845d0710d2838542f9aa5138fcf8f194afd",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable actual shared quote guard passed."
             }
           ]
         },
@@ -31132,6 +31308,23 @@
               "evidence_commit": "49098ef061f7d78ff2887ee6d0be915720efec3c",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Three portable exact current-body source checks passed."
+            },
+            {
+              "source_range": [
+                687,
+                703
+              ],
+              "responsibility": "CHAR / ECON",
+              "implementation": "Actual existing living Grand result changes Version only with exact authenticated destination kit/slot compatibility, exclusive item custody and action-tick qualification, shared with ordinary Version transition before vitality and receipt. Absence of vitality record does not bypass guard.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Progression/OGGrandConvergenceService.cpp",
+                "Source/OfflineGame/Private/Progression/OGCharacterProgressionService.cpp",
+                "Scripts/production/qualification/test_version_retained_gear_chronology.py"
+              ],
+              "remaining": "New Grand/same-Version unaffected; no forced item loss or Grand office policy.",
+              "evidence_commit": "5bfc15d3c200fe777d606627b882a2e3c1549280",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable real retained equipment source check passed."
             }
           ]
         },
@@ -40420,6 +40613,23 @@
               "evidence_commit": "2dc694ebc8242079d5673f2566ff29ccfac06a75",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable exact witness and earlier credited narrative checks passed; native fixture unrun."
+            },
+            {
+              "source_range": [
+                430,
+                440
+              ],
+              "responsibility": "KNOW / UI",
+              "implementation": "Actual installed quest may author distinct approximate clue and exact target Location. Native Journal uses only exact current accepted quest/definition and canonical location knowledge/geometry as of current tick, shows clue until Located and withholds hidden exact location from copied definition.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Narrative/OGNarrativeService.cpp",
+                "Source/OfflineGame/Private/UI/OGGate12NativeRulerNarrative.cpp",
+                "Scripts/production/qualification/test_narrative_quest_guidance_knowledge.py"
+              ],
+              "remaining": "No inferred waypoint/coordinates or creative outcome.",
+              "evidence_commit": "0bee6fb8f479c03837c395c3dc7251f0d76e9079",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact rumor/future/existing knowledge cases passed; native fixture unrun."
             }
           ]
         },
@@ -43007,6 +43217,41 @@
               "evidence_commit": "2521863644fb0a0de0cbe4bfee1f8fccf0bf15bf",
               "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
               "executed_evidence": "Portable real scoped paths passed; native fixtures unrun."
+            },
+            {
+              "source_range": [
+                840,
+                852
+              ],
+              "responsibility": "CHAR / WORLD",
+              "implementation": "Actual World deployment/possession, native injury/equipment consequence and encounter opening/ongoing participants all use same exact acquired current Version and Grand synthesis observation as body and combat-kit owner. Authored equipment also proves matching generic typed Body and current Version before choosing exact slot.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGGameCoreEncounterDefinitions.cpp",
+                "Source/OfflineGame/Private/Runtime/OGGate12LocalRulerBootstrap.cpp",
+                "Source/OfflineGame/Private/World/OGOwnedEquipmentService.cpp",
+                "Scripts/production/qualification/test_encounter_body_version_chronology.py",
+                "Scripts/production/qualification/test_owned_equipment_loadout_clock.py"
+              ],
+              "remaining": "No new character, NPC restrictions or owner numerical policy.",
+              "evidence_commit": "208cf5f6ad57f1d7648efde45e9e84a2457163a6",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable shared body/version ownership cases passed."
+            },
+            {
+              "source_range": [
+                840,
+                852
+              ],
+              "responsibility": "PKG / MOTION / UI",
+              "implementation": "Actual adaptive score asset loader pins exact published or existing embedded ownership before synchronous load, validates sound and attenuation asset dependencies under same live closure, and refuses stale mounted score; genuine registry change can retry formerly unavailable source.",
+              "source_paths": [
+                "Source/OfflineGame/Private/Runtime/OGAdaptiveScoreComponent.cpp",
+                "Scripts/production/qualification/test_native_score_sources_before_playback.py"
+              ],
+              "remaining": "No authored sound change or platform playback qualification.",
+              "evidence_commit": "84d83d57cf19f0f22c982b1b6b8bb613b3d09d9e",
+              "source_maturity": "SCOPED_SOURCE_CORRECTION_ONLY",
+              "executed_evidence": "Portable exact sound/closure source checks passed."
             }
           ]
         },
