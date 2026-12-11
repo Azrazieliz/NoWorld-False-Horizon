@@ -1664,6 +1664,47 @@ bool FOGSQLiteWorldStore::TryReadEntity(
     return true;
 }
 
+bool FOGSQLiteWorldStore::ListEntityIdsByKind(FName Kind, TArray<FOGEntityId>& Out, FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!Database || Kind.IsNone())
+    { Error=TEXT("Entity discovery requires an open World store and an exact kind."); return false; }
+    sqlite3_stmt* Statement=nullptr;
+    if (sqlite3_prepare_v2(Database,"SELECT id FROM entities WHERE kind = ? COLLATE NOCASE ORDER BY id;",-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare entity-kind discovery")); return false; }
+    if (!BindText(Statement,1,Kind.ToString()))
+    { Error=LastError(TEXT("Bind entity-kind discovery")); sqlite3_finalize(Statement); return false; }
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        FGuid Id;
+        if (Step!=SQLITE_ROW || !FGuid::Parse(ColumnText(Statement,0),Id) || !Id.IsValid())
+        { Error=TEXT("Canonical entity-kind discovery encountered an invalid retained identity."); sqlite3_finalize(Statement); Out.Reset(); return false; }
+        Out.Emplace(Id);
+    }
+    sqlite3_finalize(Statement); return true;
+}
+
+bool FOGSQLiteWorldStore::ListCivilizationIds(TArray<FOGEntityId>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!Database) { Error=TEXT("Civilization discovery requires an open World store."); return false; }
+    sqlite3_stmt* Statement=nullptr;
+    if (sqlite3_prepare_v2(Database,"SELECT civilization_entity_id FROM civilization_state ORDER BY civilization_entity_id;",-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare civilization discovery")); return false; }
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        FGuid Id;
+        if (Step!=SQLITE_ROW || !FGuid::Parse(ColumnText(Statement,0),Id) || !Id.IsValid())
+        { Error=TEXT("Civilization discovery encountered an invalid retained identity."); sqlite3_finalize(Statement); Out.Reset(); return false; }
+        Out.Emplace(Id);
+    }
+    sqlite3_finalize(Statement); return true;
+}
+
 bool FOGSQLiteWorldStore::AppendWorldEvent(const FOGWorldEvent& Event, FString& OutError)
 {
     if (!Database || bTransactionActive != (sqlite3_get_autocommit(Database) == 0))

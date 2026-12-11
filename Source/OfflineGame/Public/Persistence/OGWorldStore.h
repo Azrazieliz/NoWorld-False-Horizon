@@ -110,6 +110,9 @@ public:
 
     virtual bool UpsertEntity(const FOGEntityId&, FName, int64, const FString&, FString&) = 0;
     virtual bool TryReadEntity(const FOGEntityId&, bool&, FName&, FString&, int64&, FString&) const = 0;
+    /** Stable discovery of persisted autonomous lifecycles; entity payloads remain canonical. */
+    virtual bool ListEntityIdsByKind(FName, TArray<FOGEntityId>& Out, FString& Error) const
+    { Out.Reset(); Error=TEXT("This World store does not support entity-kind discovery."); return false; }
 
     virtual bool UpsertCharacterManifestation(const FOGCharacterManifestationRecord&, int64, FString&) = 0;
     virtual bool TryReadCharacterManifestation(const FOGEntityId&, bool&, FOGCharacterManifestationRecord&, FString&) const = 0;
@@ -328,6 +331,8 @@ public:
 
     virtual bool UpsertCivilizationState(
         const FOGCivilizationStateRecord&, FString&) = 0;
+    virtual bool ListCivilizationIds(TArray<FOGEntityId>& Out,FString& Error) const
+    { Out.Reset(); Error=TEXT("This World store does not support civilization discovery."); return false; }
     virtual bool TryReadCivilizationState(
         const FOGEntityId&, bool&, FOGCivilizationStateRecord&, FString&) const = 0;
     virtual bool UpsertCivilizationDimension(

@@ -38,6 +38,7 @@ public:
 
     virtual bool UpsertEntity(const FOGEntityId&, FName, int64, const FString&, FString&) override;
     virtual bool TryReadEntity(const FOGEntityId&, bool&, FName&, FString&, int64&, FString&) const override;
+    virtual bool ListEntityIdsByKind(FName, TArray<FOGEntityId>&, FString&) const override;
 
     virtual bool UpsertCharacterManifestation(const FOGCharacterManifestationRecord&, int64, FString&) override;
     virtual bool TryReadCharacterManifestation(const FOGEntityId&, bool&, FOGCharacterManifestationRecord&, FString&) const override;
@@ -271,6 +272,7 @@ public:
         const FOGCivilizationStateRecord&, FString&) override;
     virtual bool TryReadCivilizationState(
         const FOGEntityId&, bool&, FOGCivilizationStateRecord&, FString&) const override;
+    virtual bool ListCivilizationIds(TArray<FOGEntityId>&,FString&) const override;
     virtual bool UpsertCivilizationDimension(
         const FOGCivilizationDimensionRecord&, FString&) override;
     virtual bool ListCivilizationDimensions(

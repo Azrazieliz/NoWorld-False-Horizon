@@ -126,6 +126,7 @@ public:
         TOptional<int64> AsOfWorldTick={});
 private:
     friend class UOGGameCoreSubsystem;
+    friend class FOGStrategicRuleExecution;
     friend class FOGFoundationWorldSimulationRuntime;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGCommittedConstitutionWithoutActorTest;
