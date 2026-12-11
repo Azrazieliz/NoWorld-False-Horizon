@@ -161,7 +161,17 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
         }
         break;
     case EOGConstitutionConditionKind::Form:
-        Match=P.Forms.ContainsByPredicate([&](const auto& R){ return R.FormId==C.Id && R.State==C.State; }); break;
+        if (const auto* Form=P.Forms.FindByPredicate([&](const auto& R){return R.FormId==C.Id;}))
+        {
+            if (AsOfWorldTick.IsSet())
+            {
+                if (Form->UnlockedWorldTick<0)
+                    return Fail(Error,TEXT("Canonical form has an invalid unlock clock."));
+                if (Form->UnlockedWorldTick>AsOfWorldTick.GetValue()) break;
+            }
+            Match=Form->State==C.State;
+        }
+        break;
     case EOGConstitutionConditionKind::Equipment:
         for (const auto& R : P.Equipment)
         {
@@ -178,8 +188,21 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
     case EOGConstitutionConditionKind::EffectiveRank:
         Match=P.bHasRank && P.EffectiveRank.RankId==C.Id; break;
     case EOGConstitutionConditionKind::RouteNode:
-        Match=P.Routes.ContainsByPredicate([&](const auto& R){ return R.RouteId==C.Id &&
-            R.NodeId==C.SecondaryId && R.State==C.State; }); break;
+        if (const auto* Node=P.Routes.FindByPredicate([&](const auto& R)
+            { return R.RouteId==C.Id && R.NodeId==C.SecondaryId; }))
+        {
+            if (AsOfWorldTick.IsSet())
+            {
+                const int64 Tick=AsOfWorldTick.GetValue();
+                // Retained entry/completion clocks constrain the current
+                // route row, but do not reconstruct an older arbitrary state.
+                if ((Node->bHasEnteredWorldTick && Node->EnteredWorldTick>Tick) ||
+                    (Node->bHasCompletedWorldTick && Node->CompletedWorldTick>Tick))
+                    return Fail(Error,TEXT("Current development route state cannot establish earlier physical capability."));
+            }
+            Match=Node->State==C.State;
+        }
+        break;
     case EOGConstitutionConditionKind::Transcendence:
         Match=P.bHasTranscendence && P.Transcendence.GradeId==C.Id; break;
     case EOGConstitutionConditionKind::WorldFantasm:

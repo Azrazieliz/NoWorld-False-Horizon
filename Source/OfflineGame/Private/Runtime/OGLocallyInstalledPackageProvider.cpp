@@ -210,16 +210,23 @@ FString SerializeReceipt(const TSharedPtr<FJsonObject>& Object)
     FJsonSerializer::Serialize(Object.ToSharedRef(), TJsonWriterFactory<>::Create(&Json));
     return Json;
 }
-bool WriteReceipt(const FString& Filename, const FString& Json, FString& Error)
+bool WriteReceipt(const FString& Filename,const FString& Json,FString& Error,bool bAllowReplace=true)
 {
     IFileManager& Files = IFileManager::Get();
     if (!Files.MakeDirectory(*FPaths::GetPath(Filename), true))
     { Error = TEXT("Cannot create the native receipt directory."); return false; }
     const FString Temp = Filename + TEXT(".") + FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".tmp");
     if (!FFileHelper::SaveStringToFile(Json, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ||
-        !Files.Move(*Filename, *Temp, true, true))
+        !Files.Move(*Filename, *Temp, bAllowReplace, true))
     { Files.Delete(*Temp); Error = TEXT("Cannot publish the native installation receipt."); return false; }
     return true;
+}
+bool WriteReceiptIfUnchanged(const FString& Filename,const FString& ExpectedJson,const FString& NewJson,FString& Error)
+{
+    FString Current;
+    if (!FFileHelper::LoadFileToString(Current,*Filename) || !Current.Equals(ExpectedJson,ESearchCase::CaseSensitive))
+    { Error=TEXT("Native receipt changed; retain the existing recovery paths."); return false; }
+    return WriteReceipt(Filename,NewJson,Error);
 }
 bool RequireUniqueWorldLocationClaims(IOGWorldStore& Store,const FString& ReceiptRoot,
     const FOGContentId& CandidateId,const TArray<FOGPackagedWorldRegion>& Regions,FString& Error)
@@ -1223,7 +1230,15 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
         Package.StorageClass=FName((FPaths::IsUnderDirectory(Package.InstallUri,Root) ||
             FPaths::IsUnderDirectory(Package.InstallUri,FullSaved))?TEXT("local_hot"):TEXT("managed_external"));
         const auto RecheckWorldClaims=[&](FString& Failure)
-        { return RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure); };
+        {
+            FOGOptionalPackageContainer CurrentReceipt;
+            if (!Resolve(Package,CurrentReceipt,Failure)) return false;
+            if (!CurrentReceipt.VerificationIdentity.Equals(Container.VerificationIdentity,ESearchCase::CaseSensitive) ||
+                !FPaths::IsSamePath(CurrentReceipt.Filename,Container.Filename) ||
+                CurrentReceipt.MountOrder!=Container.MountOrder)
+            { Failure=TEXT("Verified retained receipt changed before canonical selection."); return false; }
+            return RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure);
+        };
         if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(
                 Package,Dependencies,Found?&Previous:nullptr,Error,RecheckWorldClaims)) return false;
         // An interrupted repair or relocation remains recoverable through the
@@ -1235,7 +1250,7 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
             TSharedPtr<FJsonObject> StableReceipt;
             FString StableJson,Failure;
             if (!ReadReceipt(Root,Package,StableReceipt,StableJson,Failure) ||
-                !WriteReceipt(ReceiptFile(Root,Package),StableJson,Failure))
+                !WriteReceiptIfUnchanged(ReceiptFile(Root,Package),Raw,StableJson,Failure))
                 UE_LOG(LogTemp,Warning,TEXT("Retained native revision selected; receipt finalization pending: %s"),*Failure);
         }
         Uri=Package.InstallUri; Error.Reset();
@@ -1407,26 +1422,38 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     Receipt->SetStringField(TEXT("managed_root"), Root);
     Receipt->SetNumberField(TEXT("mount_order"), Expected.MountOrder);
     const FString ReceiptFilename = ReceiptFile(Root, Package);
-    FString CurrentReceiptJson;
     if (!SafePath(ReceiptFilename,Root,Error))
     { Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
-    if (Files.FileExists(*ReceiptFilename)!=bRepairExistingReceipt ||
-        (bRepairExistingReceipt && (!FFileHelper::LoadFileToString(CurrentReceiptJson,*ReceiptFilename) ||
-            !CurrentReceiptJson.Equals(OriginalReceiptJson,ESearchCase::CaseSensitive))))
-    { Files.DeleteDirectory(*PayloadDirectory,false,true); Error=TEXT("Native receipt changed during installation; retain the existing revision."); return false; }
     const FString StableReceiptJson=SerializeReceipt(Receipt);
     if (bRepairExistingReceipt)
     {
         Receipt->SetStringField(TEXT("move_previous_path"),RepairPreviousPath);
         Receipt->SetStringField(TEXT("move_previous_root"),RepairPreviousRoot);
     }
-    if (!WriteReceipt(ReceiptFilename,SerializeReceipt(Receipt),Error))
-    { Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
+    const FString TransitionReceiptJson=SerializeReceipt(Receipt);
+    bool bReceiptPublished=false;
     const auto RecheckWorldClaims=[&](FString& Failure)
-    { return RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure); };
+    {
+        if (!RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure)) return false;
+        // The canonical writer already holds the exact prior row and its
+        // write lock. Recheck receipt custody here, not before entering it.
+        FString CurrentReceiptJson;
+        if (Files.FileExists(*ReceiptFilename)!=bRepairExistingReceipt ||
+            (bRepairExistingReceipt && (!FFileHelper::LoadFileToString(CurrentReceiptJson,*ReceiptFilename) ||
+                !CurrentReceiptJson.Equals(OriginalReceiptJson,ESearchCase::CaseSensitive))))
+        { Failure=TEXT("Native receipt changed during installation; retain the existing revision."); return false; }
+        bReceiptPublished=WriteReceipt(ReceiptFilename,TransitionReceiptJson,Failure,bRepairExistingReceipt);
+        return bReceiptPublished;
+    };
     if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(
             Package,Dependencies,Found?&Previous:nullptr,Error,RecheckWorldClaims))
     {
+        if (!bReceiptPublished)
+        {
+            // No authority points to the invocation-owned staging directory.
+            Files.DeleteDirectory(*PayloadDirectory,false,true);
+            return false;
+        }
         // Retain the verified candidate. A repair's transitional receipt
         // still authenticates the previous canonical URI; another revision's
         // receipt is untouched. No owned gameplay state is replaced.
@@ -1436,7 +1463,7 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (bRepairExistingReceipt)
     {
         FString Failure;
-        if (!WriteReceipt(ReceiptFilename,StableReceiptJson,Failure))
+        if (!WriteReceiptIfUnchanged(ReceiptFilename,TransitionReceiptJson,StableReceiptJson,Failure))
             UE_LOG(LogTemp,Warning,TEXT("Native repair committed; receipt finalization pending: %s"),*Failure);
     }
     Uri = Destination;

@@ -35,5 +35,6 @@ public:
     static bool PrepareWorld(
         const FString& AbsoluteDatabasePath,
         FOGWorldBootstrapResult& OutResult,
-        FString& OutError);
+        FString& OutError,
+        const FString& RecoveryCatalogPath = FString());
 };

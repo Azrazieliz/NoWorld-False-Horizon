@@ -1992,9 +1992,9 @@ FOGBackupManagerViewModel FOGUiViewModelService::BuildBackupManager(
             Entry.SourceBuildVersion;
         Backup.ValidationState =
             Entry.ValidationState;
-        Backup.SnapshotKind =
-            Entry.BackupId.StartsWith(
-                TEXT("WorldSnapshot_"))
+        Backup.SnapshotKind = Entry.BackupId.StartsWith(TEXT("pre_migration:"))
+            ? FName(TEXT("pre_migration"))
+            : Entry.BackupId.StartsWith(TEXT("WorldSnapshot_"))
                 ? FName(TEXT("automatic"))
                 : FName(TEXT("manual"));
         Backup.Actions =

@@ -126,7 +126,8 @@ void UOGGameCoreSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     if (!FOGWorldBootstrap::PrepareWorld(
             DatabasePath,
             BootstrapResult,
-            Error))
+            Error,
+            FPaths::Combine(DatabaseDirectory, TEXT("RecoveryCatalog.json"))))
     {
         UE_LOG(
             LogOfflineGame,

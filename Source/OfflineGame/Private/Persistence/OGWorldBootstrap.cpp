@@ -4,6 +4,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Persistence/OGRecoveryCatalogService.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSQLiteMigrationLedger.h"
 #include "Serialization/JsonSerializer.h"
@@ -427,7 +428,8 @@ bool RestoreAuthoritativeDatabase(
 bool FOGWorldBootstrap::PrepareWorld(
     const FString& AbsoluteDatabasePath,
     FOGWorldBootstrapResult& OutResult,
-    FString& OutError)
+    FString& OutError,
+    const FString& RecoveryCatalogPath)
 {
     OutResult = FOGWorldBootstrapResult();
     OutError.Reset();
@@ -559,6 +561,27 @@ bool FOGWorldBootstrap::PrepareWorld(
         return false;
     }
 
+    FOGBackupCatalogEntry ArchiveEntry;
+    if (!RecoveryCatalogPath.IsEmpty())
+    {
+        ArchiveEntry.BackupId = TEXT("pre_migration:") + FPaths::GetBaseFilename(OutResult.RecoveryDatabasePath);
+        ArchiveEntry.BackupPathOrUri = OutResult.RecoveryDatabasePath;
+        ArchiveEntry.SchemaVersion = OutResult.SourceSchemaVersion;
+        ArchiveEntry.WorldIdentity = TEXT("offlinegame:canonical_world");
+        ArchiveEntry.CreatedUtc = FDateTime::UtcNow().ToIso8601();
+        ArchiveEntry.ContentHash = FOGRecoveryCatalogService::HashFile(ArchiveEntry.BackupPathOrUri);
+        ArchiveEntry.SourceBuildVersion = TEXT("unknown"); // The prior producing build was not recorded here.
+        ArchiveEntry.ValidationState = TEXT("preserved_legacy");
+        if (ArchiveEntry.ContentHash.IsEmpty() ||
+            !FOGRecoveryCatalogService::AddOrUpdateEntry(RecoveryCatalogPath, ArchiveEntry, OutError))
+        {
+            if (OutError.IsEmpty()) OutError = TEXT("Could not verify the protected pre-migration archive digest.");
+            WriteMigrationReport(OutResult.MigrationReportPath, TEXT("recovery_catalog_refused"),
+                AbsoluteDatabasePath, WorkingPath, OutResult, OutError, ReportError);
+            return false;
+        }
+    }
+
     WriteMigrationReport(
         OutResult.MigrationReportPath,
         TEXT("recovery_preserved"),
@@ -677,6 +700,24 @@ bool FOGWorldBootstrap::PrepareWorld(
         }
 
         WorkingStore.Close();
+    }
+
+    if (!RecoveryCatalogPath.IsEmpty())
+    {
+        // The archive remains at its original schema. The successful isolated
+        // working migration qualifies the exact archived bytes for the normal
+        // explicit import path, which again migrates only its working image.
+        ArchiveEntry.ValidationState = TEXT("validated");
+        if (FOGRecoveryCatalogService::HashFile(ArchiveEntry.BackupPathOrUri) != ArchiveEntry.ContentHash ||
+            !FOGRecoveryCatalogService::AddOrUpdateEntry(RecoveryCatalogPath, ArchiveEntry, OutError))
+        {
+            if (OutError.IsEmpty()) OutError = TEXT("The protected pre-migration archive changed during verification.");
+            WriteMigrationReport(OutResult.MigrationReportPath, TEXT("recovery_catalog_verification_failed"),
+                AbsoluteDatabasePath, WorkingPath, OutResult, OutError, ReportError);
+            DeleteSqliteSidecars(WorkingPath);
+            Files.Delete(*WorkingPath, false, true, true);
+            return false;
+        }
     }
 
     FString CheckpointError;

@@ -16,7 +16,7 @@ class NativeWorldLocationClaimCommit(unittest.TestCase):
         provider = (RUNTIME / "OGLocallyInstalledPackageProvider.cpp").read_text()
         restore, install = provider.split("::RestoreVerifiedRevision(", 1)[1].split("::InstallVerifiedPak(", 1)
         for body in (restore, install):
-            self.assertIn("return RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure);", body)
+            self.assertIn("RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure)", body)
             self.assertIn("Error,RecheckWorldClaims)", body)
 
 
