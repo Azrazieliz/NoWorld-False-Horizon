@@ -29,6 +29,12 @@ bool Matches(const FOGItemInstanceRecord& Item,const FOGMerchantRestockRule& Rul
 bool ReadAnchoredAt(IOGWorldStore& Store,const FOGEntityId& Actor,const FOGEntityId& Location,
     int64 DeliveryTick,bool& At,FString& Error)
 {
+    At=false;
+    if (!Location.IsValid()) return true; // A reality-only route is not a physical delivery endpoint.
+    FOGLocationRecord Site;
+    bool bSiteFound=false;
+    if (!Store.TryReadLocation(Location,bSiteFound,Site,Error)) return false;
+    if (!bSiteFound || Site.LatestGeometryWorldTick>DeliveryTick || !Site.bPhysicallyAccessible) return true;
     if (Actor==Location) { At=true; return true; }
     FOGWorldPresenceRecord Presence; bool Found=false;
     if (!Store.TryReadWorldPresence(Actor,Found,Presence,Error)) return false;

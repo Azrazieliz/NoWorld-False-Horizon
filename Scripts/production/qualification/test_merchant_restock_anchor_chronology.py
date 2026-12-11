@@ -17,6 +17,15 @@ class MerchantRestockAnchorChronologyTests(unittest.TestCase):
                         source.index("FOGPhysicalItemStack::Take("))
         self.assertIn("if (Actor==Location) { At=true; return true; }", helper)
 
+    def test_physical_location_authority_also_gates_direct_site_alias(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        helper = source.split("bool ReadAnchoredAt(", 1)[1].split("bool HasMatchingDeliveryReceipt(", 1)[0]
+        self.assertIn("Store.TryReadLocation(Location,bSiteFound,Site,Error)", helper)
+        gate = "!bSiteFound || Site.LatestGeometryWorldTick>DeliveryTick || !Site.bPhysicallyAccessible"
+        self.assertLess(helper.index(gate), helper.index("if (Actor==Location)"))
+        self.assertLess(helper.index(gate), helper.index("Store.TryReadWorldPresence("))
+
+
 
 if __name__ == "__main__":
     unittest.main()

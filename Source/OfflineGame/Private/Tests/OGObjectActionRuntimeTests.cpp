@@ -244,8 +244,18 @@ bool FOGMerchantRestockPhysicalUnitsTest::RunTest(const FString&)
     Binding.ItemId=EquippedStock;
     Binding.WearerEntityId=F.Merchant;
     Binding.SlotId=ObjectTestId(TEXT("equipped_property"));
+    Origin.bPhysicallyAccessible=false;
     if (!F.Store.UpsertEquipmentBinding(Binding,F.Error) ||
+        !F.Store.UpsertLocation(Origin,5,F.Error) ||
         !Service.RestockOffers(*Profile,F.Merchant,5,F.Error) ||
+        !F.Store.ListContainerPlacementsForItem(Supply,Remaining,F.Error) || Remaining.Num()!=1) return false;
+    TestEqual(TEXT("Supplier presence cannot open a closed physical endpoint"),Remaining[0].Amount,int64(4));
+    Origin.bPhysicallyAccessible=true;
+    if (!F.Store.UpsertLocation(Origin,6,F.Error) ||
+        !Service.RestockOffers(*Profile,F.Merchant,5,F.Error) ||
+        !F.Store.ListContainerPlacementsForItem(Supply,Remaining,F.Error) || Remaining.Num()!=1) return false;
+    TestEqual(TEXT("A future reopening cannot retroactively deliver stock"),Remaining[0].Amount,int64(4));
+    if (!Service.RestockOffers(*Profile,F.Merchant,6,F.Error) ||
         !F.Store.ListItemInstancesByOwner(F.Merchant,Stock,F.Error) ||
         !F.Store.ListContainerPlacementsForItem(Supply,Remaining,F.Error) || Remaining.Num()!=1) return false;
     TestEqual(TEXT("Equipped property cannot suppress replenishment of the actual offer"),Stock.Num(),4);
