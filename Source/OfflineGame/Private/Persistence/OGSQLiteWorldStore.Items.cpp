@@ -63,7 +63,7 @@ bool FOGSQLiteWorldStore::UpsertItemInstance(
 {
     OutError.Reset();
 
-    if (!Item.ItemId.IsValid() ||
+    if (CreatedWorldTick < 0 || !Item.ItemId.IsValid() ||
         !Item.DefinitionId.IsValid() ||
         (!Item.CurrentRankId.IsEmpty() && !Item.CurrentRankId.IsValid()) ||
         (!Item.QualityId.IsEmpty() && !Item.QualityId.IsValid()))
@@ -183,8 +183,8 @@ bool FOGSQLiteWorldStore::TryReadItemInstance(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "SELECT definition_content_id, owner_entity_id, current_rank_content_id, quality_content_id, "
-        "durability_state_json, evolution_state_json, history_state_json "
-        "FROM item_instances WHERE item_entity_id = ?;";
+        "durability_state_json, evolution_state_json, history_state_json, e.created_world_tick "
+        "FROM item_instances i JOIN entities e ON e.id=i.item_entity_id WHERE i.item_entity_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -212,9 +212,11 @@ bool FOGSQLiteWorldStore::TryReadItemInstance(
         OutItem.EvolutionStateJson = ItemColumnText(Statement, 5);
         OutItem.HistoryStateJson = ItemColumnText(Statement, 6);
 
-        if (!OutItem.DefinitionId.IsValid())
+        OutItem.CreatedWorldTick = sqlite3_column_int64(Statement, 7);
+        if (!OutItem.DefinitionId.IsValid() ||
+            sqlite3_column_type(Statement, 7) != SQLITE_INTEGER || OutItem.CreatedWorldTick < 0)
         {
-            OutError = TEXT("Stored item has invalid definition content ID.");
+            OutError = TEXT("Stored item has an invalid definition or creation tick.");
             sqlite3_finalize(Statement);
             return false;
         }

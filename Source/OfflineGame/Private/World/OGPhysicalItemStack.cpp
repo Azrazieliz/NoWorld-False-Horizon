@@ -1,6 +1,7 @@
 #include "World/OGPhysicalItemStack.h"
 
 #include "Dom/JsonObject.h"
+#include "Misc/LexFromString.h"
 #include "Persistence/OGWorldStore.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -30,6 +31,38 @@ bool FOGPhysicalItemStack::Read(IOGWorldStore& Store, const FOGItemInstanceRecor
     return true;
 }
 
+bool FOGPhysicalItemStack::ReadAvailableAt(
+    const FOGItemInstanceRecord& Item, int64 Tick, bool& bAvailable, FString& Error)
+{
+    bAvailable = false;
+    if (Item.CreatedWorldTick < 0 || Tick < 0)
+    {
+        Error = TEXT("Physical stock requires a valid creation and operation tick.");
+        return false;
+    }
+    if (Item.CreatedWorldTick > Tick) return true;
+    TSharedPtr<FJsonObject> History;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Item.HistoryStateJson), History) || !History.IsValid())
+    {
+        Error = TEXT("The item's saved provenance is invalid.");
+        return false;
+    }
+    if (History->HasField(TEXT("physical_stack_mutated_world_tick_exact")))
+    {
+        FString Exact;
+        int64 Written = 0;
+        if (!History->TryGetStringField(TEXT("physical_stack_mutated_world_tick_exact"), Exact) ||
+            !LexTryParseString(Written, *Exact) || Exact != LexToString(Written) || Written < Item.CreatedWorldTick)
+        {
+            Error = TEXT("The item's physical-stack mutation tick is not causal and exact.");
+            return false;
+        }
+        if (Written > Tick) return true;
+    }
+    bAvailable = true;
+    return true;
+}
+
 bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
     const FOGEntityId& Recipient, int32 Units, const FOGEntityId& EventId, int64 Tick,
     TArray<FOGEntityId>& Received, FString& Error, const TCHAR* TransferHistoryKey)
@@ -51,6 +84,13 @@ bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecor
         Error = TEXT("The reserved item changed identity or owner during this action.");
         return false;
     }
+    bool bAvailable = false;
+    if (!ReadAvailableAt(Current, Tick, bAvailable, Error)) return false;
+    if (!bAvailable)
+    {
+        Error = TEXT("The saved physical stock is from after this action.");
+        return false;
+    }
     bool Equipped=false; FOGEquipmentBindingRecord Binding;
     if (!Store.TryReadEquipmentBindingByItem(Current.ItemId,Equipped,Binding,Error)) return false;
     if (Equipped) { Error=TEXT("Unequip the physical item before consuming or exchanging it."); return false; }
@@ -70,6 +110,7 @@ bool FOGPhysicalItemStack::Take(IOGWorldStore& Store, const FOGItemInstanceRecor
     const int64 Remaining = Placement.Amount - Units;
     const bool bTransfer = Recipient.IsValid();
     History->SetStringField(TransferHistoryKey, EventId.ToString());
+    History->SetStringField(TEXT("physical_stack_mutated_world_tick_exact"), LexToString(Tick));
     FOGItemInstanceRecord Source = Current;
     if (Remaining > 0)
     {

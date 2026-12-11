@@ -1026,6 +1026,23 @@ bool FOGRecordsAndGachaHistoryProjectionTest::RunTest(
             PullEvent,
             Error));
 
+    // Span more than one candidate page using events that merely mention
+    // this Ruler. Their private or malformed payload must never be read.
+    for (int32 Index = 0; Index < 70; ++Index)
+    {
+        FOGWorldEvent OtherPull = PullEvent;
+        OtherPull.EventId = FOGEntityId::NewId();
+        OtherPull.WorldTick = 100 + Index;
+        OtherPull.PrimaryEntity = TerritoryId;
+        OtherPull.RelatedEntities.Add(RulerId);
+        OtherPull.PayloadJson = TEXT("{}");
+        if (!TestTrue(TEXT("Persist unrelated payer history candidate"),
+                Store.AppendWorldEvent(OtherPull, Error)))
+        {
+            return false;
+        }
+    }
+
     FOGWorldEvent ChronicleEvent;
     ChronicleEvent.EventId =
         FOGEntityId::NewId();
@@ -1098,7 +1115,7 @@ bool FOGRecordsAndGachaHistoryProjectionTest::RunTest(
         TEXT("Build filterable gacha history projection"),
         Ui.BuildGachaHistory(
             RulerId,
-            20,
+            1,
             GachaHistory,
             Error));
     TestEqual(

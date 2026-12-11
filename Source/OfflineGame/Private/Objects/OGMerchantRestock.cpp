@@ -163,6 +163,9 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         for (const auto& Item:Stock)
         {
             if (Item.OwnerEntityId!=Merchant || !Matches(Item,Rule)) continue;
+            bool bAvailable=false;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,bAvailable,Error)) return Rollback();
+            if (!bAvailable) continue;
             // Equipped property is not saleable stock, as in the actual exchange.
             bool Equipped=false; FOGEquipmentBindingRecord Binding;
             if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return Rollback();
@@ -187,6 +190,9 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         {
             if (Moved.Num()>=Limit) break;
             if (Item.OwnerEntityId!=Rule.SupplierId || !Matches(Item,Rule)) continue;
+            bool bAvailable=false;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,bAvailable,Error)) return Rollback();
+            if (!bAvailable) continue;
             bool Equipped=false; FOGEquipmentBindingRecord Binding;
             if (!Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return Rollback();
             if (Equipped) continue;

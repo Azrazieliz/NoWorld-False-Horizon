@@ -117,6 +117,44 @@ bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Rule
     return true;
 }
 
+constexpr int32 MaximumRecoveryRuntimeCharacters=24*1024*1024;
+constexpr int32 MaximumRecoveryRankCharacters=1024*1024;
+constexpr int32 MaximumRecoveryPhysicalCharacters=8*1024*1024;
+
+bool EncodeRecoveryBase64(const TArray<uint8>& Bytes,int32 MaximumCharacters,FString& Out)
+{
+    const int64 EncodedLength=4*((static_cast<int64>(Bytes.Num())+2)/3);
+    if (EncodedLength>MaximumCharacters) return false;
+    Out=FBase64::Encode(Bytes);
+    return Out.Len()==EncodedLength;
+}
+
+bool VerifyPhysicalRecoveryCheckpoint(const FOGTurnBattle& Candidate,
+    const FOGWorldEncounterPresentationCheckpoint& Physical,FString& Error)
+{
+    TSet<FOGEntityId> Bodies,PhysicalCasts,CastIds;
+    for (const auto& Body:Physical.Bodies)
+    {
+        if (!Candidate.GetState().Units.ContainsByPredicate([&](const auto& U){return U.UnitEntityId==Body.UnitId;}) ||
+            Bodies.Contains(Body.UnitId) || Body.Transform.ContainsNaN() || !Body.Transform.GetRotation().IsNormalized() ||
+            Body.Velocity.ContainsNaN() || (Body.bCharacterMovement && Body.MovementMode>=MOVE_MAX))
+        { Error=TEXT("Encounter physical body checkpoint is inconsistent."); return false; }
+        Bodies.Add(Body.UnitId);
+    }
+    TArray<FOGWorldAbilityCastView> Casts;
+    Candidate.GetWorldCasts(Casts);
+    for (const auto& Cast:Casts) CastIds.Add(Cast.CastId);
+    for (const auto& Cast:Physical.Casts)
+    {
+        if (PhysicalCasts.Contains(Cast.CastId) || !CastIds.Contains(Cast.CastId))
+        { Error=TEXT("Encounter physical cast checkpoint is inconsistent."); return false; }
+        PhysicalCasts.Add(Cast.CastId);
+    }
+    if (PhysicalCasts.Num()!=CastIds.Num())
+    { Error=TEXT("Accepted cast physical checkpoint is missing."); return false; }
+    return true;
+}
+
 bool ReadCanonicalEncounterOpening(IOGWorldStore& Store,const FOGEntityId& Ruler,
     const FOGEntityId& Battle,const FOGEntityId& OpeningId,int64 LatestTick,
     FOGContentId& Definition,FString& Error)
@@ -211,8 +249,13 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
         Record->SetNumberField(TEXT("provider_version"),ProviderVersion);
         Record->SetStringField(TEXT("provider_payload"),ProviderPayload);
         TArray<uint8> Bytes; if (!Candidate.ExportNativeCheckpoint(Bytes,Error)) return false;
-        Record->SetStringField(TEXT("runtime_base64"),FBase64::Encode(Bytes));
-        Record->SetStringField(TEXT("rank_base64"),Opening?PendingNativeRankRecovery:ActiveNativeRankRecovery);
+        FString EncodedRuntime;
+        const FString& Rank=Opening?PendingNativeRankRecovery:ActiveNativeRankRecovery;
+        if (!EncodeRecoveryBase64(Bytes,MaximumRecoveryRuntimeCharacters,EncodedRuntime) ||
+            Rank.Len()>MaximumRecoveryRankCharacters)
+        { Error=TEXT("Encounter runtime or rank checkpoint exceeds its existing recovery encoding budget."); return false; }
+        Record->SetStringField(TEXT("runtime_base64"),EncodedRuntime);
+        Record->SetStringField(TEXT("rank_base64"),Rank);
         TSet<FOGEntityId> Seen=Opening?TSet<FOGEntityId>():CommittedNativeActionIds;
         if (Root && Root->ActionId.IsValid()) Seen.Add(Root->ActionId);
         for (const auto& R:Candidate.GetLastNativeReactions()) if (R.bExecuted) Seen.Add(R.Action.ActionId);
@@ -220,7 +263,18 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
         TArray<TSharedPtr<FJsonValue>> Ids; for (const auto& Id:Sorted) Ids.Add(MakeShared<FJsonValueString>(Id));
         Record->SetArrayField(TEXT("committed_action_ids"),MoveTemp(Ids));
         FOGWorldEncounterPresentationCheckpoint Physical;
-        if (!Opening && bNativeRecoveryAwaitingWorld) Physical=NativeWorldRecoveryPresentation;
+        if (!Opening && bNativeRecoveryAwaitingWorld)
+        {
+            Physical=NativeWorldRecoveryPresentation;
+            // A canonical reconciliation may have cancelled accepted casts
+            // while their World bodies are not yet reattached. Keep only the
+            // still-accepted casts; never synthesize missing physical evidence.
+            Physical.Casts.RemoveAll([&](const auto& Saved)
+            {
+                FOGWorldAbilityCastView Live;
+                return !Candidate.ReadWorldCast(Saved.CastId,Live);
+            });
+        }
         else
         {
             for (const auto& Unit:Candidate.GetState().Units)
@@ -246,10 +300,13 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
                 Physical.Casts.Add(MoveTemp(Saved));
             }
         }
+        if (!VerifyPhysicalRecoveryCheckpoint(Candidate,Physical,Error)) return false;
         TArray<uint8> Geometry; FMemoryWriter Memory(Geometry,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
         FOGWorldEncounterPresentationCheckpoint::StaticStruct()->SerializeItem(Archive,&Physical,nullptr);
-        if (Archive.IsError()) { Error=TEXT("Cannot retain native encounter physical state."); return false; }
-        Record->SetStringField(TEXT("presentation_base64"),FBase64::Encode(Geometry));
+        FString EncodedPhysical;
+        if (Archive.IsError() || !EncodeRecoveryBase64(Geometry,MaximumRecoveryPhysicalCharacters,EncodedPhysical))
+        { Error=TEXT("Cannot retain native encounter physical state within its existing recovery encoding budget."); return false; }
+        Record->SetStringField(TEXT("presentation_base64"),EncodedPhysical);
     }
     FString Json;
     if (!FJsonSerializer::Serialize(Record,TJsonWriterFactory<>::Create(&Json)))
@@ -324,7 +381,7 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     if (State==TEXT("provider_required"))
     { NativeEncounterRecoveryStatus=TEXT("Previous encounter requires its specialized native recovery provider."); return true; }
     if (State!=TEXT("available") || !Record->TryGetStringField(TEXT("runtime_base64"),Runtime) ||
-        Runtime.Len()>24*1024*1024 || !Record->TryGetStringField(TEXT("rank_base64"),Rank) || Rank.Len()>1024*1024)
+        Runtime.Len()>MaximumRecoveryRuntimeCharacters || !Record->TryGetStringField(TEXT("rank_base64"),Rank) || Rank.Len()>MaximumRecoveryRankCharacters)
     { Error=TEXT("Native encounter recovery payload is absent or invalid."); return false; }
     FOGRankSuppressionResolver RankResolver;
     if (!Rank.IsEmpty())
@@ -422,34 +479,18 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounter(const FOGEntityId& Ruler,
     if (Candidate->GetState().ExecutionMode==EOGCombatExecutionMode::World &&
         !ValidateOwnedWorldParticipants(Candidate->GetState(),Ruler,Error)) return false;
     FString Presentation; TArray<uint8> Geometry; FOGWorldEncounterPresentationCheckpoint Physical;
-    if (!Record->TryGetStringField(TEXT("presentation_base64"),Presentation) || Presentation.Len()>8*1024*1024 ||
+    if (!Record->TryGetStringField(TEXT("presentation_base64"),Presentation) || Presentation.Len()>MaximumRecoveryPhysicalCharacters ||
         !FBase64::Decode(Presentation,Geometry))
     { Error=TEXT("Encounter physical checkpoint is absent or invalid."); return false; }
     FMemoryReader GeometryMemory(Geometry,true); FObjectAndNameAsStringProxyArchive GeometryArchive(GeometryMemory,false);
     FOGWorldEncounterPresentationCheckpoint::StaticStruct()->SerializeItem(GeometryArchive,&Physical,nullptr);
     if (GeometryArchive.IsError() || GeometryMemory.Tell()!=GeometryMemory.TotalSize())
     { Error=TEXT("Encounter physical checkpoint could not be restored."); return false; }
-    TSet<FOGEntityId> Bodies,PhysicalCasts;
-    for (const auto& Body:Physical.Bodies)
-    {
-        if (!Candidate->GetState().Units.ContainsByPredicate([&](const auto& U){return U.UnitEntityId==Body.UnitId;}) ||
-            Bodies.Contains(Body.UnitId) || Body.Transform.ContainsNaN() || !Body.Transform.GetRotation().IsNormalized() ||
-            Body.Velocity.ContainsNaN() || (Body.bCharacterMovement && Body.MovementMode>=MOVE_MAX))
-        { Error=TEXT("Encounter physical body checkpoint is inconsistent."); return false; }
-        Bodies.Add(Body.UnitId);
-    }
-    for (const auto& Cast:Physical.Casts)
-    {
-        FOGWorldAbilityCastView View;
-        if (PhysicalCasts.Contains(Cast.CastId) || !Candidate->ReadWorldCast(Cast.CastId,View))
-        { Error=TEXT("Encounter physical cast checkpoint is inconsistent."); return false; }
-        PhysicalCasts.Add(Cast.CastId);
-    }
+    if (!VerifyPhysicalRecoveryCheckpoint(*Candidate,Physical,Error)) return false;
     TMap<FOGEntityId,FOGResolvedCombatAction> RestoredRequests;
     TArray<FOGWorldAbilityCastView> Casts; Candidate->GetWorldCasts(Casts);
     for (const auto& Cast:Casts)
     {
-        if (!PhysicalCasts.Contains(Cast.CastId)) { Error=TEXT("Accepted cast physical checkpoint is missing."); return false; }
         FOGResolvedCombatAction Root; FOGWorldAbilitySpecification Spec; TSet<int32> Completed; int64 Started=0;
         if (!Candidate->ReadWorldCastRecovery(Cast.CastId,Root,Spec,Completed,Started)) return false;
         RestoredRequests.Add(Cast.CastId,MoveTemp(Root));

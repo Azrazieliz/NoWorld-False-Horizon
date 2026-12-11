@@ -783,17 +783,40 @@ bool FOGUiViewModelService::BuildGachaHistory(
         return false;
     }
 
-    TArray<FOGWorldEvent> Events;
-    if (!Store.ListWorldEvents(
-            RulerId,
-            FName(TEXT("gacha_pull")),
-            false,
-            Limit,
-            Events,
-            OutError))
+    if (Limit <= 0 || Limit > 1000)
     {
+        OutError = TEXT("Gacha history limit must be between 1 and 1000.");
         return false;
     }
+
+    // The pull producer records the paying Ruler as primary. The general
+    // event index also finds related entities, which do not own a pull.
+    TArray<FOGWorldEvent> Events;
+    FOGWorldEventCursor Cursor;
+    const int32 PageSize = FMath::Max(64, Limit);
+    do
+    {
+        TArray<FOGWorldEvent> Page;
+        FOGWorldEventCursor Next;
+        if (!Store.ListWorldEventsPage(
+                RulerId, FName(TEXT("gacha_pull")), false, PageSize,
+                Cursor, Page, Next, OutError))
+        {
+            return false;
+        }
+        for (FOGWorldEvent& Event : Page)
+        {
+            if (Event.PrimaryEntity == RulerId)
+            {
+                Events.Add(MoveTemp(Event));
+                if (Events.Num() == Limit)
+                {
+                    break;
+                }
+            }
+        }
+        Cursor = Next;
+    } while (Events.Num() < Limit && Cursor.EventId.IsValid());
 
     for (const FOGWorldEvent& Event :
          Events)

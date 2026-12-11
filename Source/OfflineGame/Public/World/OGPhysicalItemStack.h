@@ -11,6 +11,9 @@ public:
     static bool Read(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
         FOGContainerContentRecord& Placement, FString& Error);
 
+    /** Uses exact creation and known shared physical-stack mutation, not inferred legacy history. */
+    static bool ReadAvailableAt(const FOGItemInstanceRecord& Item, int64 Tick, bool& bAvailable, FString& Error);
+
     /** Called inside the consuming action's WorldStore transaction. An empty recipient consumes the units. */
     static bool Take(IOGWorldStore& Store, const FOGItemInstanceRecord& Item,
         const FOGEntityId& Recipient, int32 Units, const FOGEntityId& EventId, int64 Tick,

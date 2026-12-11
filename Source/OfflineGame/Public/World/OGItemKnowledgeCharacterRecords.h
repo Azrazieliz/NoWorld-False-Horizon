@@ -31,6 +31,10 @@ struct OFFLINEGAME_API FOGItemInstanceRecord
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FString EvolutionStateJson = TEXT("{}");
 
+    /** Canonical entity creation tick, populated by the store on read. */
+    UPROPERTY(BlueprintReadOnly)
+    int64 CreatedWorldTick = 0;
+
     /** Persistent provenance/history; transfers never erase this state. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FString HistoryStateJson = TEXT("{}");

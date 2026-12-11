@@ -11567,8 +11567,15 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 FOGContentPackageRecord Current;
                 bool bFound=false;
                 FString Error;
-                if (!Store || !Store->TryReadContentPackageRecord(Entry.PackageId,bFound,Current,Error) ||
-                    !bFound || !FOGWorldRegionManifest::IsPlayerVisible(Current,*Store,
+                // Index-based hit boxes may outlive their displayed revision.
+                // Recheck the reviewed action and exact displayed installation
+                // before invoking a package-ID-based storage operation.
+                if (!Entry.Actions.Contains(FName(bArchive?TEXT("archive"):TEXT("move"))) ||
+                    !Store || !Store->TryReadContentPackageRecord(Entry.PackageId,bFound,Current,Error) ||
+                    !bFound || Current.Version!=Entry.Version || Current.InstallUri!=Entry.InstallUri ||
+                    Current.StorageClass!=Entry.StorageClass || Current.DownloadState!=Entry.DownloadState ||
+                    !Current.bInstalled || !Current.bValidated || Current.bActivated ||
+                    !FOGWorldRegionManifest::IsPlayerVisible(Current,*Store,
                         Core->GetOptionalPackageHost(),Core->GetCanonicalWorldTick()))
                 {
                     FoundationStatusMessage=TEXT("Package review is stale or unavailable.");

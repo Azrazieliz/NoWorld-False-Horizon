@@ -93,7 +93,7 @@ bool ReadParty(IOGWorldStore& Store,const FOGEntityId& Owner,FName Expected,FStr
     { Error=TEXT("Object action party is not the required real stored entity."); return false; }
     return true;
 }
-bool OwnedItems(IOGWorldStore& Store,const FOGEntityId& Owner,bool IncludeManifestations,
+bool OwnedItems(IOGWorldStore& Store,const FOGEntityId& Owner,bool IncludeManifestations,int64 Tick,
     TArray<FOGItemInstanceRecord>& Out,TSet<FOGEntityId>& Equipped,FString& Quote,FString& Error)
 {
     TArray<FOGEntityId> Owners={Owner};
@@ -112,7 +112,10 @@ bool OwnedItems(IOGWorldStore& Store,const FOGEntityId& Owner,bool IncludeManife
         {
             if (I.OwnerEntityId!=Id || Seen.Contains(I.ItemId))
             { Error=TEXT("Inconsistent canonical object ownership."); return false; }
-            Seen.Add(I.ItemId); Out.Add(I);
+            Seen.Add(I.ItemId);
+            bool bAvailable=false;
+            if (!FOGPhysicalItemStack::ReadAvailableAt(I,Tick,bAvailable,Error)) return false;
+            if (bAvailable) Out.Add(I);
         }
         for (const auto& B:Bindings)
         {
@@ -217,8 +220,8 @@ bool FOGObjectActionService::Preview(const UOGObjectActionDefinition& D,const FO
         }
     }
     TArray<FOGItemInstanceRecord> PlayerItems,OtherItems; TSet<FOGEntityId> Equipped;
-    if (!OwnedItems(Store,C.RulerId,true,PlayerItems,Equipped,Quote,Error) ||
-        (D.UsesCounterparty() && !OwnedItems(Store,C.CounterpartyId,false,OtherItems,Equipped,Quote,Error))) return false;
+    if (!OwnedItems(Store,C.RulerId,true,Tick,PlayerItems,Equipped,Quote,Error) ||
+        (D.UsesCounterparty() && !OwnedItems(Store,C.CounterpartyId,false,Tick,OtherItems,Equipped,Quote,Error))) return false;
     TSet<FOGEntityId> Used;
     if (D.Kind==EOGObjectActionKind::Repair)
     {
