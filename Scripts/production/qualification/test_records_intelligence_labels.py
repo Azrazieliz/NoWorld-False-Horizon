@@ -10,9 +10,13 @@ class RecordsIntelligenceLabelsTests(unittest.TestCase):
         widget = (UI / "OGGate12NativeRulerWidget.cpp").read_text(encoding="utf-8")
         records = widget.split("::BuildRecords()", 1)[1].split(
             "::LoadSelectedPresentationPreference(", 1)[0]
-        intelligence = records.split('"No known Intelligence entries."', 1)[1]
-        self.assertIn("FOGReportPresentation::KnowledgeStateLabel(Entry.Knowledge.KnowledgeState)", intelligence)
-        self.assertIn('TEXT("Unknown")', intelligence)
+        self.assertIn("BuildNativeRecords(Detail,*Session)", records)
+        intelligence = (UI / "OGNativeRulerRecords.cpp").read_text(encoding="utf-8")
+        self.assertIn("FOGReportPresentation::KnowledgeStateLabel(Entry.KnowledgeState)", intelligence)
+        projection = (UI / "OGNativeRecordsPresentation.cpp").read_text().split("::ReadIntelligencePage(", 1)[1]
+        self.assertLess(projection.index("VerifyProjectedKnowledgeFact("), projection.index("Row.Body=FactText(Knowledge.ValueJson)"))
+        self.assertIn("if (Knowledge.KnowledgeState==EOGUiKnowledgeState::Unknown) continue;", projection)
+        self.assertIn("Row.KnowledgeState=Knowledge.KnowledgeState", projection)
         self.assertNotIn('TEXT("Unconfirmed")', intelligence)
         self.assertNotIn("ValueJson", intelligence)
         self.assertNotIn("SourceEntityId", intelligence)

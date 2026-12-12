@@ -19,7 +19,10 @@ class DirectorWorldDiscoveryTests(unittest.TestCase):
 
     def test_player_lists_and_stale_actions_filter_before_disclosing_or_acting(self):
         native = (PRIVATE / "UI/OGNativeRulerContentPackages.cpp").read_text()
-        self.assertLess(native.index("IsPlayerVisible(Record"), native.index("VisibleContentPackages.Add"))
+        library = (PRIVATE / "UI/OGNativeContentLibrary.cpp").read_text()
+        self.assertLess(library.index("IsPlayerVisible(Record"), library.index("Entry.Record=Record"))
+        refresh = native.split("::RefreshContentPackages()", 1)[1].split("::HandleContentPackageSearch(", 1)[0]
+        self.assertLess(refresh.index("FOGNativeContentLibrary::Read("), refresh.index("VisibleContentPackages.Add"))
         self.assertLess(native.index("IsPlayerVisible(Current"), native.index("ActivateInstalledDefinitionPackage"))
         projection = (PRIVATE / "UI/OGUiViewModelService.Advanced.cpp").read_text().split("::BuildPackageStorage(", 1)[1]
         self.assertLess(projection.index("IsPlayerVisible(Package"), projection.index("View.PackageId"))
@@ -38,7 +41,7 @@ class DirectorWorldDiscoveryTests(unittest.TestCase):
         self.assertNotIn("ActivateInstalledDefinitionPackage", callback)
         tick = widget.split("::NativeTick(", 1)[1]
         self.assertIn("Session->CurrentDestination==EOGRulerPrimaryDestination::Records && RecordsSection==4", tick)
-        self.assertIn("if (bRefreshPackages) BuildCurrentPage();", tick)
+        self.assertIn("if (bRefreshPackages) { ClearContentPackageReview(); RefreshContentPackages(); }", tick)
 
 
 if __name__ == "__main__":

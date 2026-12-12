@@ -30,7 +30,9 @@ class DirectorMixedReleasePublication(unittest.TestCase):
         self.assertLess(boot.index("PublishReleasedDefinitionPackages()"),boot.index("CatchupOffline("))
         self.assertLess(boot.index("CanonicalClock->OnCommittedDirectorActivation"),boot.index("CatchupOffline("))
         drain=(SRC/"Private/Runtime/OGCanonicalClockRuntime.cpp").read_text().split("::DrainDueActions(",1)[1].split("::SetLocalTurnBattle(",1)[0]
-        tail=drain.split("// Commit consequences, completion receipt and registry removal together.",1)[1]
+        tail=drain.split("PendingGameplayDueActions.RemoveAll(",1)[1]
+        self.assertLess(tail.index("PersistClockRecord("),tail.index("Store.CommitTransaction(OutError)"))
+        self.assertLess(tail.index("Store.CommitTransaction(OutError)"),tail.index("DueActions=MoveTemp(PendingGameplayDueActions)"))
         self.assertLess(tail.index("Store.CommitTransaction(OutError)"),tail.index("OnCommittedDirectorActivation()"))
         self.assertLess(tail.index("return Rollback()"),tail.index("OnCommittedDirectorActivation()"))
         self.assertIn("if (bNewActivation && OnCommittedDirectorActivation)",tail)

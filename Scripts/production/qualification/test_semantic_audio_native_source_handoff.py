@@ -16,12 +16,20 @@ class SemanticAudioNativeSourceHandoff(unittest.TestCase):
 
     def test_audio_retains_the_existing_source_until_its_consumers_are_dropped(self):
         src=(RUNTIME/"OGSemanticAudioRuntime.cpp").read_text()
-        self.assertIn("EventSources.Add(EventName,Source)",src)
+        self.assertIn("EventSources.Add(EventName,MoveTemp(Source))",src)
         self.assertIn("OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::DiscardVerifiedEventSources)",src)
         unreg=src.split("::UnregisterEventDefinition(",1)[1].split("::HasAuthoredSound",1)[0]
-        self.assertLess(unreg.index("StopSemanticEvent("),unreg.index("EventSources.Remove("))
+        self.assertLess(unreg.index("TSharedPtr<FOGDefinitionConsumerLease> RetainedSource"),unreg.index("EventSources.RemoveAndCopyValue(EventName,RetainedSource)"))
+        self.assertLess(unreg.index("EventSources.RemoveAndCopyValue(EventName,RetainedSource)"),unreg.index("StopSemanticEvent("))
+        self.assertNotIn("RetainedSource.Reset()",unreg)
+        register=src.split("::RegisterDefinition(",1)[1].split("::RegisterVerifiedEventDefinition(",1)[0]
+        self.assertLess(register.index("EventSources.RemoveAndCopyValue(EventName,RetainedSource)"),register.index("StopSemanticEvent("))
+        self.assertLess(register.index("StopSemanticEvent("),register.index("Registration!=DefinitionGeneration"))
         score=(RUNTIME/"OGAdaptiveScoreComponent.cpp").read_text()
-        self.assertIn("RegisterVerifiedEventDefinition(Event,Rule.Audio,ActiveScoreLease,Error)",score)
+        self.assertIn("const auto Lease=ActiveScoreLease",score)
+        self.assertIn("RegisterVerifiedEventDefinition(Event,Rule.Audio,Lease,Error)",score)
+        clear=score.split("::ClearOwnedScore(",1)[1]
+        self.assertLess(clear.index("UnregisterEventDefinition(Pair.Value)"),clear.index("RetiredLease.Reset()"))
 
 
 if __name__ == "__main__":
