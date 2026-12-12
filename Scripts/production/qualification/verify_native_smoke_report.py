@@ -9,7 +9,8 @@ from native_tests import NAMES as CONTENT_NAMES
 
 NAMES = [*CONTENT_NAMES, "OfflineGame.Intelligence.NativeHost.InputAdmission",
          "OfflineGame.Intelligence.NativeHost.SourceCache",
-         "OfflineGame.Persistence.WorldConnectionAdmission"]
+         "OfflineGame.Persistence.WorldConnectionAdmission",
+         "OfflineGame.Runtime.OptionalPackages.NativeMountAndAssetPublicationBoundary"]
 
 def verify(report, required=NAMES):
     data=json.loads(Path(report).read_text(encoding='utf-8-sig'))
