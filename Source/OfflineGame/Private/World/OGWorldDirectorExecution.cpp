@@ -286,7 +286,11 @@ bool UOGWorldStrategicEventDefinition::ValidateDefinition_Implementation(FString
                 }
                 else if (Operation==TEXT("predation"))
                 {
-                    FString Predator,PredatorDefinition,Requirements;
+                    FString Predator,PredatorDefinition,Requirements,HabitatScope;
+                    if (Payload->HasField(TEXT("habitat_scope")) &&
+                        (!Payload->TryGetStringField(TEXT("habitat_scope"),HabitatScope) ||
+                        (HabitatScope!=TEXT("same_location") && HabitatScope!=TEXT("shared_parent"))))
+                    { Error=TEXT("Predation habitat scope must name an exact Location or an actual shared parent."); return false; }
                     if (!Payload->TryGetStringField(TEXT("predator_source_id"),Predator) || Predator==Original ||
                         !Predator.StartsWith(TEXT("ecology:"),ESearchCase::CaseSensitive) || !FOGContentId(Predator).IsValid() ||
                         !Payload->TryGetStringField(TEXT("predator_definition_id"),PredatorDefinition) ||

@@ -844,14 +844,23 @@ bool ReceiptRelates(const FOGWorldEvent& Receipt,const FOGEntityId& Entity)
 
 bool FOGIndividualAutonomyService::WatchesEventType(FName EventType,bool& OutWatches,FString& Error) const
 {
-    OutWatches=false; TArray<FOGEntityId> Profiles;
-    if (!Store.ListEntityIdsByKind(TEXT("individual_autonomy"),Profiles,Error)) return false;
-    for (const auto& Runtime:Profiles)
+    OutWatches=false; FOGEntityId After;
+    // A work page bounds resident identity enumeration, not the number of
+    // individuals the World may contain or whose receipt may be relevant.
+    constexpr int32 PageSize=256;
+    do
     {
-        TSharedPtr<FJsonObject> State; int64 Created=0;
-        if (!Read(Store,Runtime,TEXT("individual_autonomy"),State,Created,Error)) return false;
-        if (WantsReceipt(State,EventType)) { OutWatches=true; break; }
-    }
+        TArray<FOGEntityId> Profiles; FOGEntityId Next;
+        if (!Store.ListEntityIdsByKindPage(TEXT("individual_autonomy"),After,PageSize,Profiles,Next,Error)) return false;
+        for (const auto& Runtime:Profiles)
+        {
+            TSharedPtr<FJsonObject> State; int64 Created=0;
+            if (!Read(Store,Runtime,TEXT("individual_autonomy"),State,Created,Error)) return false;
+            if (WantsReceipt(State,EventType)) { OutWatches=true; return true; }
+        }
+        if (Next.IsValid() && Next==After) { Error=TEXT("Individual watch paging did not advance."); return false; }
+        After=Next;
+    } while (After.IsValid());
     return true;
 }
 
@@ -863,11 +872,15 @@ bool FOGIndividualAutonomyService::ObserveReceipt(const FOGEntityId& ReceiptId,i
     if (!Store.TryReadWorldEvent(ReceiptId,Found,Receipt,Error)) return false;
     if (!Found || Receipt.WorldTick<0 || Receipt.WorldTick>At)
     { Error=TEXT("An individual can only respond to an existing canonical receipt at its actual observation boundary."); return false; }
-    TArray<FOGEntityId> Profiles;
-    if (!Store.ListEntityIdsByKind(TEXT("individual_autonomy"),Profiles,Error)) return false;
     TSharedPtr<FJsonObject> Payload;
-    for (const auto& Runtime:Profiles)
+    FOGEntityId After;
+    constexpr int32 PageSize=256;
+    do
     {
+        TArray<FOGEntityId> Profiles; FOGEntityId Next;
+        if (!Store.ListEntityIdsByKindPage(TEXT("individual_autonomy"),After,PageSize,Profiles,Next,Error)) return false;
+        for (const auto& Runtime:Profiles)
+        {
         TSharedPtr<FJsonObject> State; int64 Created=0;
         if (!Read(Store,Runtime,TEXT("individual_autonomy"),State,Created,Error)) return false;
         if (Receipt.WorldTick<Created || !WantsReceipt(State,Receipt.EventType) || Receipt.PrimaryEntity==Runtime) continue;
@@ -957,7 +970,10 @@ bool FOGIndividualAutonomyService::ObserveReceipt(const FOGEntityId& ReceiptId,i
         State->SetObjectField(TEXT("observed_evidence"),Context.Evidence); State->SetStringField(TEXT("timer_kind"),TEXT("wake"));
         PutTick(State,TEXT("sequence"),Sequence+1); PutTick(State,TEXT("next_due_tick"),At);
         if (!Write(Store,Runtime,TEXT("individual_autonomy"),State,Created,At,Error)) return false;
-    }
+        }
+        if (Next.IsValid() && Next==After) { Error=TEXT("Individual receipt paging did not advance."); return false; }
+        After=Next;
+    } while (After.IsValid());
     if (!Store.CommitTransaction(Error)) return false;
     Committed=true; return true;
 }

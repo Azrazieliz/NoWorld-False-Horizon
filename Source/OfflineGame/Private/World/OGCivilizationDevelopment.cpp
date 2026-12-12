@@ -618,6 +618,7 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             if (!Store.TryReadTerritory(TerritoryId,Found,Territory,Error) || !Found ||
                 !DevelopmentControl(Store,TerritoryId,Program,Tick,Control,Context.ActorId,Error)) return false;
             Facts->SetStringField(TEXT("population_exact"),LexToString(Territory.Population));
+            Context.Bindings.Add(TEXT("sovereign"),Context.ActorId);
             const FName ManagementPermission = Decision->RequiredManagementPermission.IsNone() && Decision->ProjectDefinitionId.IsValid()
                 ? FName(TEXT("development")) : Decision->RequiredManagementPermission;
             if (!ManagementPermission.IsNone())

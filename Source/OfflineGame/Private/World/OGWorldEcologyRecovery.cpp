@@ -260,6 +260,11 @@ bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObj
         // This is a coarse population interaction, not a forged native hit,
         // reward or combat receipt. Both populations must actually share the
         // admitted habitat. More elaborate hunting uses its own travel/action.
+        FString HabitatScope=TEXT("same_location");
+        if (Payload->HasField(TEXT("habitat_scope")) &&
+            (!Payload->TryGetStringField(TEXT("habitat_scope"),HabitatScope) ||
+            (HabitatScope!=TEXT("same_location") && HabitatScope!=TEXT("shared_parent"))))
+        { Error=TEXT("Unknown predation habitat scope."); return false; }
         FString PredatorOriginal,PredatorDefinition,Requirements;
         if (!Payload->TryGetStringField(TEXT("predator_source_id"),PredatorOriginal) ||
             !Payload->TryGetStringField(TEXT("predator_definition_id"),PredatorDefinition) ||
@@ -271,27 +276,49 @@ bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObj
         FOGEntityId PredatorLocation;
         if (!PredatorRule || !PredatorRule->ValidateDefinition(Error) ||
             !PredatorRule->ReadExactSite(Store,PredatorOriginal,Context.WorldTick,PredatorLocation,Error) ||
-            PredatorLocation!=Location)
-        { if (Error.IsEmpty()) Error=TEXT("Predation requires an actual shared authored habitat."); return false; }
+            !PredatorLocation.IsValid())
+        { if (Error.IsEmpty()) Error=TEXT("Predation requires an actual admitted predator habitat."); return false; }
+        FOGLocationRecord PredatorHabitat,SharedHabitat=Habitat;
+        if (!Store.TryReadLocation(PredatorLocation,Found,PredatorHabitat,Error)) return false;
+        if (!Found || PredatorHabitat.CreatedWorldTick>Context.WorldTick || PredatorHabitat.LatestGeometryWorldTick>Context.WorldTick)
+        { Error=TEXT("Predation cannot use future or absent predator geography."); return false; }
+        FOGEntityId SharedLocation=Location;
+        if (HabitatScope==TEXT("shared_parent"))
+        {
+            SharedLocation=Habitat.ParentLocationId;
+            if (!SharedLocation.IsValid() || PredatorHabitat.ParentLocationId!=SharedLocation) return true;
+            if (!Store.TryReadLocation(SharedLocation,Found,SharedHabitat,Error)) return false;
+            if (!Found || SharedHabitat.CreatedWorldTick>Context.WorldTick || SharedHabitat.LatestGeometryWorldTick>Context.WorldTick)
+            { Error=TEXT("Predation cannot use future or absent shared geography."); return false; }
+        }
+        else if (PredatorLocation!=Location) return true;
+        // Both actual sites and the shared habitat must remain physically accessible.
+        if (!Habitat.bPhysicallyAccessible || !PredatorHabitat.bPhysicallyAccessible || !SharedHabitat.bPhysicallyAccessible) return true;
         FOGEcologySourceState Predator;
         if (!Source.Read(Store,Original,Error) || !Predator.Read(Store,PredatorOriginal,Error) ||
             !Source.RequirePopulationStateAt(Context.WorldTick,Error) ||
             !Predator.RequirePopulationStateAt(Context.WorldTick,Error)) return false;
         if (!Source.bReadFound || !Predator.bReadFound || Source.Id==Predator.Id ||
             Source.HarvestRule!=Rule->DefinitionId || Predator.HarvestRule!=PredatorRule->DefinitionId ||
-            Source.Location!=Location || Predator.Location!=Location)
+            Source.Location!=Location || Predator.Location!=PredatorLocation)
         { Error=TEXT("Predation requires both established exact population members."); return false; }
         // Ineligible outcomes are ordinary ecological decisions. No removal or
         // receipt claiming a kill is manufactured if either member is absent.
         if (Source.bRemoved || Predator.bRemoved) return true;
         FOGStrategicRuleContext C=Context;
         C.ActorId=Predator.Id; C.SubjectId=Predator.Id; C.TargetId=Source.Id;
-        C.LocationId=Location; C.TerritoryId=Habitat.TerritoryId; C.PackageHost=Host;
+        C.LocationId=SharedLocation; C.TerritoryId=SharedHabitat.TerritoryId; C.PackageHost=Host;
         C.Bindings.Add(TEXT("predator"),Predator.Id); C.Bindings.Add(TEXT("prey"),Source.Id);
+        C.Bindings.Add(TEXT("predator_location"),PredatorLocation); C.Bindings.Add(TEXT("prey_location"),Location);
+        C.Bindings.Add(TEXT("habitat_location"),SharedLocation);
         C.Facts=MakeShared<FJsonObject>(); C.Evidence=MakeShared<FJsonObject>();
         C.Facts->SetObjectField(TEXT("predator_state"),Predator.Payload);
         C.Facts->SetObjectField(TEXT("prey_state"),Source.Payload);
-        C.Facts->SetBoolField(TEXT("habitat_accessible"),Habitat.bPhysicallyAccessible);
+        C.Facts->SetBoolField(TEXT("habitat_accessible"),SharedHabitat.bPhysicallyAccessible);
+        C.Facts->SetStringField(TEXT("habitat_scope"),HabitatScope);
+        C.Facts->SetStringField(TEXT("habitat_location_id"),SharedLocation.ToString());
+        C.Facts->SetStringField(TEXT("predator_location_id"),PredatorLocation.ToString());
+        C.Facts->SetStringField(TEXT("prey_location_id"),Location.ToString());
         bool Eligible=false;
         if (!Condition(Store,Requirements,C,Eligible,Error)) return false;
         if (!Eligible) return true;
@@ -300,6 +327,9 @@ bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObj
         EventPayload->SetObjectField(TEXT("predator_provenance"),PredatorProvenance);
         EventPayload->SetObjectField(TEXT("resolution_evidence"),C.Evidence);
         EventPayload->SetStringField(TEXT("predator_source_id"),PredatorOriginal);
+        EventPayload->SetStringField(TEXT("habitat_scope"),HabitatScope);
+        Put(EventPayload,TEXT("habitat_location_id"),SharedLocation); Put(EventPayload,TEXT("predator_location_id"),PredatorLocation);
+        Related.AddUnique(SharedLocation); Related.AddUnique(PredatorLocation);
         Put(EventPayload,TEXT("predator_entity_id"),Predator.Id);
         PutTick(EventPayload,TEXT("predator_population_revision_exact"),Predator.PopulationRevision);
         PutTick(EventPayload,TEXT("source_population_revision_before"),Source.PopulationRevision);
