@@ -708,8 +708,12 @@ bool UOGGameCoreSubsystem::ExecuteWorldStrategicCommand(const FOGWorldStrategicC
     if (!Session || !Session->IsBoundToStoredRuler() || !Session->BoundRulerId.IsValid())
     { OutError=TEXT("A stored Ruler must own the strategic command."); return false; }
     const auto Ruler=Session->BoundRulerId;
-    if (!PumpCanonicalClock(OutError) || !WorldStrategicRuntime ||
-        !WorldStrategicRuntime->Execute(Ruler,Command,OutResult,OutError)) return false;
+    const auto* CommandStore=GetWorldStore(); const auto* CommandRuntime=WorldStrategicRuntime.Get();
+    if (!PumpCanonicalClock(OutError)) return false;
+    if (bReleasingCanonicalRuntime || GetWorldStore()!=CommandStore || WorldStrategicRuntime.Get()!=CommandRuntime ||
+        !IsValid(Session) || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Ruler)
+    { OutError=TEXT("The Ruler's canonical session changed before the strategic command."); return false; }
+    if (!WorldStrategicRuntime->Execute(Ruler,Command,OutResult,OutError)) return false;
     FlushCommittedWorldEvents();
     return true;
 }

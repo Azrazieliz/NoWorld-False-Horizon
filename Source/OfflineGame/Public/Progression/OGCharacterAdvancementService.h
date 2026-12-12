@@ -5,6 +5,7 @@
 
 class IOGWorldStore;
 class FOGOptionalPackageHost;
+class FJsonObject;
 
 struct OFFLINEGAME_API FOGCharacterKitBoundaryReadiness
 {
@@ -22,8 +23,16 @@ struct OFFLINEGAME_API FOGCharacterAdvancementRequest
     FOGContentId DefinitionId;
     /** Exact owned input instances when content requires an explicit selection. */
     TMap<FName,FOGEntityId> Selections;
-    /** A finite installed synthesis grammar determines all executable meaning. */
+    /** Installed source rules determine all executable meaning. */
     TMap<FName,FOGContentId> SkillInputs;
+    /** Ordered variable input groups. A role cannot occur in both maps. The
+     * source defines admitted inputs and cardinality; no mechanics come from
+     * the request. Empty optional groups retain the explicit empty selection. */
+    TMap<FName,TArray<FOGContentId>> SkillInputSequences;
+    /** Shared strict reader for native commands, canonical experience and
+     * installed intelligence effects. It grants no input eligibility. */
+    bool ReadSkillInputs(const TSharedPtr<FJsonObject>& Payload,const TCHAR* ScalarField,
+        const TCHAR* SequenceField,FString& Error);
 };
 
 struct OFFLINEGAME_API FOGCharacterAdvancementQualification

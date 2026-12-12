@@ -19,6 +19,7 @@ class UOGRulerTurnCommand;
 class UOGGameCoreSubsystem;
 class FJsonObject;
 struct FOGPlayerTurnRule;
+struct FOGDomainConstructedPower;
 
 UENUM(BlueprintType)
 enum class EOGTurnBattleStatus : uint8
@@ -461,6 +462,9 @@ public:
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+    // Narrow read-only intelligence adapter; rejects external/native state
+    // before copying and never publishes a candidate over this live battle.
+    friend class FOGCombatCandidateEvaluation;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGWorldCheckpointCastAuthorityTest;
     friend struct FOGCombatSequenceBoundaryFixture;
@@ -561,6 +565,9 @@ private:
     bool SettleWorldDeliveryRoot(const FOGEntityId&,FString&);
     bool RetainWorldDeliveryRoot(const FWorldCast&,bool CompletedNormally,FString&);
     bool RecordWorldProjectile(EOGCombatLogEventType,const FOGWorldProjectileView&,FName Reason,FString&);
+    /** Called only by the native custodian's already-issued collision witness. */
+    bool TryDeflectWorldProjectile(const FOGEntityId&,const FString& PhysicalMaterial,bool HasCombatBody,
+        const FVector& Incoming,const FVector& Normal,int64 ObservationOrdinal,bool& Deflected,FString&);
     int64 GetNextWorldProjectileTime() const;
     TMap<FString,int64> WorldAbilityReadyAt;
     TOptional<FOGResolvedCombatAction> WorldExecutionProof;
@@ -597,6 +604,9 @@ private:
     TMap<FOGEntityId,TArray<FOGNativeEffectModifier>> DomainStatProjections;
     TMap<FOGEntityId,TArray<FOGNativeContextualRule>> DomainRuleProjections;
     TSet<FOGContentId> DomainConditionEffectIds;
+    /** Retains actual source revisions for the life of this derived native
+     * projection. Recovery rebuilds it from the canonical construction receipt. */
+    TArray<TSharedPtr<FOGDomainConstructedPower>> DomainConstructedPowerConsumers;
     FString DomainProjectionEvidenceJson;
     static bool IsNativeEffectExclusivelyOwned(const FOGNativeEffectDefinition& Definition,
         const FOGNativeEffectInstance& Effect,const FOGEntityId& Owner);

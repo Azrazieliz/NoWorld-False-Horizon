@@ -10,13 +10,19 @@ enum class EOGSkillSynthesisInput : uint8 { LearnedTechnique, InstalledPrimitive
 UENUM(BlueprintType)
 enum class EOGSkillSynthesisNativeKind : uint8 { Ability, Passive };
 
-/** One authored place in a finite synthesis grammar. The request names only an
- * earned technique or one of these admitted primitives, never executable data. */
+/** One source-constrained input group. The request names an ordered selection of
+ * earned techniques or admitted primitives, never executable data. Existing
+ * single-input definitions retain the exact one-input default. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSkillSynthesisSlot
 {
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName SlotId;
+    /** Source-owned compatibility limits, not a global learned-skill or power
+     * cap. A variable group requires an explicit ordered request selection. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumInputs=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumInputs=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowRepeatedInputs=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGSkillSynthesisInput Source=EOGSkillSynthesisInput::LearnedTechnique;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGSkillSynthesisNativeKind NativeKind=EOGSkillSynthesisNativeKind::Ability;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> AllowedLearnedSkills;
@@ -45,6 +51,8 @@ struct OFFLINEGAME_API FOGSkillSynthesisReactionBinding
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 TriggerIndex=INDEX_NONE;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ActionIndex=INDEX_NONE;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName AbilityInputSlot;
+    /** Zero-based occurrence in an explicitly ordered variable input group. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 AbilityInputOccurrence=0;
 };
 
 /** The envelope explicitly supplies the new action's costs, targeting, readiness,
@@ -66,6 +74,10 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName EnvelopeInputSlot;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSkillSynthesisSlot> Slots;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSkillSynthesisReactionBinding> ReactionBindings;
+    /** Optional actual whole-construction qualification. Its facts include
+     * source_outcome and synthesis (ordered resolved input groups and native
+     * structure). The request cannot manufacture these facts or coefficients. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString CompositionQualificationJson;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName NativeRole=TEXT("active");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ReplacesSkillId;
     /** Scope is explicitly authored for the derived ability. Empty permits a

@@ -85,7 +85,8 @@ private:
     bool BindRuntime(UOGGameCoreSubsystem& Owner,const FOGTurnBattle& Battle,FString& Error);
     bool AcquireSource(const FOGTurnBattle& Battle,const FOGEntityId& SourceUnit,const FOGWorldAbilitySpecification& Specification,
         int32 Step,TSharedPtr<FSource>& Out,FString& Error);
-    bool SpawnProjection(FFlight& Flight,const FOGIndependentProjectileCheckpoint* Saved,AActor* OriginalSource,FString& Error);
+    bool SpawnProjection(FFlight& Flight,const FOGResolvedCombatAction& Accepted,
+        const FOGIndependentProjectileCheckpoint* Saved,AActor* OriginalSource,FString& Error);
     bool CaptureFlight(const FFlight& Flight,const FOGWorldProjectileView& View,
         FOGIndependentProjectileCheckpoint& Out,FString& Error) const;
     bool ResolveSavedHit(FFlight& Flight,FString& Error);

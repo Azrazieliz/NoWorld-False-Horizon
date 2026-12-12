@@ -17,6 +17,7 @@ class USkinnedMeshComponent;
 class UOGSharedMotionControllerComponent;
 class UOGGameCoreSubsystem;
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOGSharedNativeMotionFinished,UOGSharedMotionControllerComponent*,FName,FName);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOGSharedNativeMotionStarted,UOGSharedMotionControllerComponent*,uint64);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOGSharedMotionSignal, FName, GameplayAction, FName, MotionId);
 
@@ -89,6 +90,8 @@ public:
     FOGSharedMotionSignal OnMotionFinished;
     /** Native owners receive the actual controller, including after natural completion. */
     FOGSharedNativeMotionFinished OnNativeMotionFinished;
+    /** Emitted only after actual compatible native source playback exists. */
+    FOGSharedNativeMotionStarted OnNativeMotionStarted;
 
     UPROPERTY(BlueprintReadOnly, Category="Motion|State")
     FName CurrentAction = NAME_None;
@@ -131,6 +134,8 @@ public:
     void CancelCombatAction(const FOGEntityId& BattleId,const FOGEntityId& ActionId);
     void CompleteCombatAction(const FOGEntityId& BattleId,const FOGEntityId& ActionId);
     bool IsLoopingAction() const { return bLooping; }
+    double GetSourcePlaybackSeconds() const { return bPlaying ? static_cast<double>(ElapsedSeconds) * PlaybackRate : 0.; }
+    float GetSourceDurationSeconds() const { return bPlaying ? SequenceSeconds : 0.f; }
     /** A visual HP-result cue. Its deduplication ID never enters canonical gameplay state. */
     bool EnqueueCombatCue(FName Cue,const FOGEntityId& BattleId,const FOGEntityId& ActionId,const FOGEntityId& SubjectId);
 
@@ -225,6 +230,12 @@ public:
             NaturalCombatCompletionGeneration.IsSet() &&
             NaturalCombatCompletionGeneration.GetValue()==PlaybackGeneration &&
             (!ExpectedSourceGeneration.IsSet() || ExpectedSourceGeneration.GetValue()==NaturalCombatSourceGeneration);
+    }
+    bool IsDispatchingNativeMotionCompletion(FName MotionId,uint64 ExpectedSourceGeneration) const
+    {
+        return !MotionId.IsNone() && MotionId==NaturalCombatCompletionMotion &&
+            NaturalCombatCompletionGeneration.IsSet() && NaturalCombatCompletionGeneration.GetValue()==PlaybackGeneration &&
+            ExpectedSourceGeneration==NaturalCombatSourceGeneration;
     }
     bool IsDispatchingNaturalCombatCompletion(const FOGEntityId& Receipt,FName MotionId) const
     {

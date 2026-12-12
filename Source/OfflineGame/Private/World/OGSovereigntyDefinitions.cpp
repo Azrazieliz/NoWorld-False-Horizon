@@ -99,6 +99,7 @@ bool UOGDomainProfileDefinition::ValidateDefinition_Implementation(FString& Erro
     for (const auto& Op:Operations)
     {
         HasPowers|=!Op.Powers.IsEmpty();
+        HasPowers|=Op.ConceptSynthesis.Id.IsValid();
         for (const auto& Concept:Op.Concepts) HasPowers|=!Concept.Abilities.IsEmpty();
         if (!Op.OperationId.IsValid() || Ids.Contains(Op.OperationId) || Op.ReserveCost<0 ||
             Op.LocalCooldownTicks<0 || (Op.bAutonomous && Op.LocalCooldownTicks<=0) ||
@@ -111,6 +112,10 @@ bool UOGDomainProfileDefinition::ValidateDefinition_Implementation(FString& Erro
             !Concepts(Op.Concepts,Error) || !JsonObject(Op.StateChangesJson,Error) || !JsonObject(Op.OverdrawStateJson,Error)) return false;
         if (!Op.AutonomousTargetEntityKind.IsNone() &&
             !FOGStrategicRuleExecution::ValidatePredicate(Op.AutonomousTargetEligibilityJson,Error)) return false;
+        if ((!Op.ConceptSynthesis.Id.IsEmpty() || !Op.ConceptSynthesis.System.IsNone()) && (Op.ConceptSynthesis.System!=TEXT("domain_concept_synthesis") ||
+            !Op.ConceptSynthesis.Id.IsValid() || Op.ConceptSynthesis.MinimumVersion<=0 ||
+            Op.Kind!=EOGDomainOperationKind::TransformConcept || Op.bAutonomous || !Op.Concepts.IsEmpty()))
+        { Error=TEXT("A constructed Concept requires its exact source constructor, explicit selected inputs and a dedicated TransformConcept operation."); return false; }
         if (Op.bAutonomous && Op.Kind==EOGDomainOperationKind::Reconstitute && Op.AutonomousTargetEntityKind.IsNone())
         { Error=TEXT("Autonomous reconstitution must select its actual exceptional Project."); return false; }
         for (const auto& Power:Op.Powers)
@@ -141,7 +146,8 @@ void UOGDomainProfileDefinition::CollectRequiredDefinitions(TArray<FOGDefinition
     Super::CollectRequiredDefinitions(Out);
     for (const auto& Concept:InnateConcepts) Out.Append(Concept.Abilities);
     for (const auto& Op:Operations)
-    { Out.Append(Op.Powers); for (const auto& Concept:Op.Concepts) Out.Append(Concept.Abilities); }
+    { Out.Append(Op.Powers); if (Op.ConceptSynthesis.Id.IsValid()) Out.Add(Op.ConceptSynthesis);
+        for (const auto& Concept:Op.Concepts) Out.Append(Concept.Abilities); }
 }
 
 bool UOGDomainFusionRuleDefinition::ValidateDefinition_Implementation(FString& Error) const

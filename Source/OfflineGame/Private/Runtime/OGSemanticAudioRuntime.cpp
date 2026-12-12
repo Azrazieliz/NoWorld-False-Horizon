@@ -183,9 +183,20 @@ float UOGSemanticAudioRuntime::GetEventGain(const FOGSemanticAudioEventDefinitio
 
 void UOGSemanticAudioRuntime::RegisterEventDefinition(FName EventName, const FOGSemanticAudioEventDefinition& Definition)
 {
-    if (EventName.IsNone()) return;
+    RegisterDefinition(EventName,Definition,{});
+}
+
+bool UOGSemanticAudioRuntime::RegisterDefinition(FName EventName,FOGSemanticAudioEventDefinition Clean,
+    TSharedPtr<FOGDefinitionConsumerLease> Source)
+{
+    if (EventName.IsNone() || bCancellingPresentation || bDiscardingSources || bEndingPresentation) return false;
+    const uint64 Registration=++DefinitionGeneration;
+    TSharedPtr<FOGDefinitionConsumerLease> RetainedSource;
+    EventSources.RemoveAndCopyValue(EventName,RetainedSource);
+    Definitions.Remove(EventName); LastPlayedAt.Remove(EventName);
     StopSemanticEvent(EventName);
-    FOGSemanticAudioEventDefinition Clean = Definition;
+    if (Registration!=DefinitionGeneration || bCancellingPresentation || bDiscardingSources || bEndingPresentation)
+        return false;
     Clean.Gain = SafeUnit(Clean.Gain);
     Clean.HapticGain = SafeUnit(Clean.HapticGain);
     Clean.CooldownSeconds = FMath::IsFinite(Clean.CooldownSeconds) ? FMath::Max(0.0f, Clean.CooldownSeconds) : 0.0f;
@@ -199,17 +210,16 @@ void UOGSemanticAudioRuntime::RegisterEventDefinition(FName EventName, const FOG
         return A.StartSeconds < B.StartSeconds;
     });
     Definitions.Add(EventName, MoveTemp(Clean));
-    EventSources.Remove(EventName);
-    LastPlayedAt.Remove(EventName);
+    if (Source) EventSources.Add(EventName,MoveTemp(Source));
+    return true;
 }
 
 bool UOGSemanticAudioRuntime::RegisterVerifiedEventDefinition(FName EventName,
     const FOGSemanticAudioEventDefinition& Definition,const TSharedPtr<FOGDefinitionConsumerLease>& Source,FString& Error)
 {
     if (EventName.IsNone() || !Source || !VerifyEventPaths(Definition,Source.Get(),nullptr,Error)) return false;
-    RegisterEventDefinition(EventName,Definition);
-    EventSources.Add(EventName,Source);
-    return true;
+    if (RegisterDefinition(EventName,Definition,Source)) return true;
+    Error=TEXT("The semantic audio source changed during registration."); return false;
 }
 
 bool UOGSemanticAudioRuntime::ValidateEventSource(FName EventName,const FOGSemanticAudioEventDefinition& Definition) const
@@ -222,6 +232,9 @@ bool UOGSemanticAudioRuntime::ValidateEventSource(FName EventName,const FOGSeman
 
 void UOGSemanticAudioRuntime::DiscardVerifiedEventSources()
 {
+    if (bDiscardingSources) return;
+    TGuardValue<bool> Discarding(bDiscardingSources,true);
+    ++DefinitionGeneration;
     TArray<FName> Names;
     EventSources.GetKeys(Names);
     for (FName Name:Names) UnregisterEventDefinition(Name);
@@ -229,10 +242,12 @@ void UOGSemanticAudioRuntime::DiscardVerifiedEventSources()
 
 void UOGSemanticAudioRuntime::UnregisterEventDefinition(FName EventName)
 {
-    StopSemanticEvent(EventName);
+    ++DefinitionGeneration;
+    TSharedPtr<FOGDefinitionConsumerLease> RetainedSource;
+    EventSources.RemoveAndCopyValue(EventName,RetainedSource);
     Definitions.Remove(EventName);
-    EventSources.Remove(EventName);
     LastPlayedAt.Remove(EventName);
+    StopSemanticEvent(EventName);
 }
 
 bool UOGSemanticAudioRuntime::HasAuthoredSound(FName EventName) const
@@ -274,6 +289,13 @@ FOGSemanticAudioOwnershipProjection UOGSemanticAudioRuntime::GetOwnershipProject
 
 bool UOGSemanticAudioRuntime::PlaySemanticEvent(FName EventName, FVector Location)
 {
+    return PlaySemanticEventWithEnvelope(EventName,Location,1.f);
+}
+
+bool UOGSemanticAudioRuntime::PlaySemanticEventWithEnvelope(FName EventName,FVector Location,float InitialEnvelopeGain)
+{
+    if (bCancellingPresentation || bDiscardingSources || bEndingPresentation ||
+        !FMath::IsFinite(InitialEnvelopeGain) || InitialEnvelopeGain<0.f || InitialEnvelopeGain>1.f) return false;
     const auto* Def = Definitions.Find(EventName);
     if (!Def || !IsLocalPresentation() || (Def->bWorldOnly && !bWorldActive) || Location.ContainsNaN()) return false;
     const double Now = GetWorld()->GetTimeSeconds();
@@ -297,16 +319,18 @@ bool UOGSemanticAudioRuntime::PlaySemanticEvent(FName EventName, FVector Locatio
         Pending.Name = EventName;
         Pending.Location = Location;
         Pending.Token = Token;
+        Pending.InitialEnvelopeGain = InitialEnvelopeGain;
         // Start stalled so the ownership record exists even for an immediate completion.
         Pending.Handle = UAssetManager::GetStreamableManager().RequestAsyncLoad(
             Paths, FStreamableDelegate::CreateUObject(this, &UOGSemanticAudioRuntime::FinishPendingEvent, Token),
             FStreamableManager::DefaultAsyncLoadPriority, false, true);
         if (!Pending.Handle) return false;
+        const auto Started=Pending.Handle;
         PendingEvents.Add(MoveTemp(Pending));
-        PendingEvents.Last().Handle->StartStalledHandle();
+        Started->StartStalledHandle();
         return true;
     }
-    return PlayResolvedEvent(EventName, *Def, Location);
+    return PlayResolvedEvent(EventName, *Def, Location, InitialEnvelopeGain);
 }
 
 void UOGSemanticAudioRuntime::FinishPendingEvent(uint64 Token)
@@ -316,17 +340,18 @@ void UOGSemanticAudioRuntime::FinishPendingEvent(uint64 Token)
     FPendingEvent Pending = MoveTemp(PendingEvents[Index]);
     PendingEvents.RemoveAt(Index);
     auto* Def = Definitions.Find(Pending.Name);
-    if (!Def || !IsLocalPresentation() || (Def->bWorldOnly && !bWorldActive)) return;
+    if (!Def || bCancellingPresentation || bDiscardingSources || bEndingPresentation ||
+        !IsLocalPresentation() || (Def->bWorldOnly && !bWorldActive)) return;
     if (!ValidateEventSource(Pending.Name,*Def)) return;
     // Hold resolved assets through reflected definition references after releasing the handle.
     if (!Def->Sound) Def->Sound = ResolveExactAudioAsset(Def->Sound.Get(),Def->SoftSound);
     if (!Def->Attenuation) Def->Attenuation = ResolveExactAudioAsset(Def->Attenuation.Get(),Def->SoftAttenuation);
     if (!Def->Haptic) Def->Haptic = ResolveExactAudioAsset(Def->Haptic.Get(),Def->SoftHaptic);
-    PlayResolvedEvent(Pending.Name, *Def, Pending.Location);
+    PlayResolvedEvent(Pending.Name, *Def, Pending.Location, Pending.InitialEnvelopeGain);
 }
 
 bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
-    const FOGSemanticAudioEventDefinition& Definition, const FVector& Location)
+    const FOGSemanticAudioEventDefinition& Definition, const FVector& Location,float InitialEnvelopeGain)
 {
     if (ActiveEvents.Num() >= MaxOwnedEvents || !GetWorld()) return false;
     USoundBase* Sound = ResolveExactAudioAsset(Definition.Sound.Get(),Definition.SoftSound);
@@ -337,6 +362,8 @@ bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
     Event.Definition = Definition;
     Event.StartedAt = GetWorld()->GetTimeSeconds();
     Event.Sequence = NextSequence++;
+    Event.EnvelopeFrom = Event.EnvelopeTo = InitialEnvelopeGain;
+    Event.EnvelopeStartedAt = Event.MixStartedAt = Event.StartedAt;
 
     // A spatial event must have authored attenuation to avoid an unbounded loud source.
     if (Sound && (!Definition.bSpatial || Attenuation))
@@ -360,7 +387,7 @@ bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
             TwoDimensional.bAttenuateWithLPF = false;
             Audio->SetAttenuationOverrides(TwoDimensional);
         }
-        Audio->SetVolumeMultiplier(GetEventGain(Definition));
+        Audio->SetVolumeMultiplier(GetInstanceGain(Event));
         Audio->RegisterComponentWithWorld(GetWorld());
         Audio->SetWorldLocation(Location);
         for (const auto& Pair : EnvironmentParameters) Audio->SetFloatParameter(Pair.Key, Pair.Value);
@@ -397,10 +424,13 @@ bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
     if (!Event.bSoundStarted && !Event.Feedback.IsValid() && !bCaption) return false;
     LastPlayedAt.Add(EventName, Event.StartedAt);
     const TWeakObjectPtr<UAudioComponent> PlayedAudio = Event.Audio;
+    const uint64 Sequence=Event.Sequence;
     ActiveEvents.Add(MoveTemp(Event));
     SetComponentTickEnabled(true);
     UpdateCaption();
-    OnSemanticEventPlayed.Broadcast(EventName, PlayedAudio.Get());
+    const auto StillActive=[&](const FActiveEvent& Instance){return Instance.Sequence==Sequence;};
+    if (ActiveEvents.ContainsByPredicate(StillActive))
+        OnSemanticEventPlayed.Broadcast(EventName, PlayedAudio.Get());
     return true;
 }
 
@@ -408,15 +438,17 @@ void UOGSemanticAudioRuntime::StopActiveEvent(FActiveEvent& Event)
 {
     if (UAudioComponent* Audio = Event.Audio.Get())
     {
-        Audio->Stop();
-        Audio->DestroyComponent();
+        const auto Instance=Event.Audio;
         OwnedAudio.Remove(Audio);
+        Audio->Stop();
+        if (auto* Remaining=Instance.Get()) Remaining->DestroyComponent();
     }
     if (UForceFeedbackComponent* Feedback = Event.Feedback.Get())
     {
-        Feedback->Stop();
-        Feedback->DestroyComponent();
+        const auto Instance=Event.Feedback;
         OwnedFeedback.Remove(Feedback);
+        Feedback->Stop();
+        if (auto* Remaining=Instance.Get()) Remaining->DestroyComponent();
     }
     Event.Audio.Reset();
     Event.Feedback.Reset();
@@ -424,20 +456,23 @@ void UOGSemanticAudioRuntime::StopActiveEvent(FActiveEvent& Event)
 
 void UOGSemanticAudioRuntime::StopSemanticEvent(FName EventName)
 {
-    // Remove before cancellation: callbacks cannot resurrect cancelled presentation.
+    // Detach ownership before native stops can invoke user callbacks.
+    TArray<FPendingEvent> Abandoned;
+    TArray<FActiveEvent> Retired;
     for (int32 I = PendingEvents.Num() - 1; I >= 0; --I)
     {
         if (PendingEvents[I].Name != EventName) continue;
-        auto Handle = PendingEvents[I].Handle;
+        Abandoned.Add(MoveTemp(PendingEvents[I]));
         PendingEvents.RemoveAt(I);
-        if (Handle) Handle->CancelHandle();
     }
     for (int32 I = ActiveEvents.Num() - 1; I >= 0; --I)
     {
         if (ActiveEvents[I].Name != EventName) continue;
-        StopActiveEvent(ActiveEvents[I]);
+        Retired.Add(MoveTemp(ActiveEvents[I]));
         ActiveEvents.RemoveAt(I);
     }
+    for (auto& Pending:Abandoned) if (Pending.Handle) Pending.Handle->CancelHandle();
+    for (auto& Event:Retired) StopActiveEvent(Event);
     UpdateCaption();
     SetComponentTickEnabled(!ActiveEvents.IsEmpty());
 }
@@ -450,10 +485,45 @@ float UOGSemanticAudioRuntime::GetEnvelopeGain(const FActiveEvent& Event) const
     return FMath::Lerp(Event.EnvelopeFrom, Event.EnvelopeTo, Alpha);
 }
 
+float UOGSemanticAudioRuntime::GetMixGain(const FActiveEvent& Event) const
+{
+    const double Now=GetWorld()?GetWorld()->GetTimeSeconds():Event.MixStartedAt;
+    const float Alpha=Event.MixSeconds>0.f?
+        static_cast<float>(FMath::Clamp((Now-Event.MixStartedAt)/Event.MixSeconds,0.0,1.0)):1.f;
+    return FMath::Lerp(Event.MixFrom,Event.MixTo,Alpha);
+}
+
+float UOGSemanticAudioRuntime::GetInstanceGain(const FActiveEvent& Event) const
+{
+    return GetEventGain(Event.Definition)*GetEnvelopeGain(Event)*GetMixGain(Event);
+}
+
+bool UOGSemanticAudioRuntime::IsCategoryPlaying(EOGSemanticAudioCategory Category) const
+{
+    for (const auto& Event:ActiveEvents)
+        if (Event.Definition.Category==Category)
+            if (const UAudioComponent* Component=Event.Audio.Get())
+            {
+                const EAudioComponentPlayState State=Component->GetPlayState();
+                if (State==EAudioComponentPlayState::Playing || State==EAudioComponentPlayState::FadingIn ||
+                    State==EAudioComponentPlayState::FadingOut) return true;
+            }
+    return false;
+}
+
 bool UOGSemanticAudioRuntime::IsSemanticEventActiveOrPending(FName EventName) const
 {
     return ActiveEvents.ContainsByPredicate([EventName](const FActiveEvent& E) { return E.Name == EventName; }) ||
         PendingEvents.ContainsByPredicate([EventName](const FPendingEvent& E) { return E.Name == EventName; });
+}
+
+bool UOGSemanticAudioRuntime::IsSemanticSoundActiveOrPending(FName EventName) const
+{
+    return ActiveEvents.ContainsByPredicate([EventName](const FActiveEvent& Event)
+    {
+        const auto* Component=Event.Audio.Get();
+        return Event.Name==EventName && Component && Component->GetPlayState()!=EAudioComponentPlayState::Stopped;
+    }) || PendingEvents.ContainsByPredicate([EventName](const FPendingEvent& Event){return Event.Name==EventName;});
 }
 
 bool UOGSemanticAudioRuntime::TransitionSemanticEvent(FName EventName, float TargetGain,
@@ -483,19 +553,42 @@ bool UOGSemanticAudioRuntime::TransitionSemanticEvent(FName EventName, float Tar
         Event.EnvelopeSeconds = Seconds;
         Event.bStopAtEnvelopeEnd = bStopWhenSilent && TargetGain == 0.f;
         if (UAudioComponent* Audio = Event.Audio.Get())
-            Audio->SetVolumeMultiplier(GetEventGain(Event.Definition) * GetEnvelopeGain(Event));
+            Audio->SetVolumeMultiplier(GetInstanceGain(Event));
     }
     if (bFound) SetComponentTickEnabled(true);
     return bFound;
 }
 
+bool UOGSemanticAudioRuntime::TransitionSemanticMix(FName EventName,float TargetGain,float Seconds)
+{
+    if (!GetWorld() || !FMath::IsFinite(TargetGain) || TargetGain<0.f || TargetGain>1.f ||
+        !FMath::IsFinite(Seconds) || Seconds<0.f) return false;
+    bool Found=false;
+    for (auto& Event:ActiveEvents)
+    {
+        if (Event.Name!=EventName) continue;
+        Found=true;
+        // Repeated context observations must not restart a still-running fade.
+        if (Event.MixTo==TargetGain) continue;
+        Event.MixFrom=GetMixGain(Event); Event.MixTo=TargetGain;
+        Event.MixStartedAt=GetWorld()->GetTimeSeconds(); Event.MixSeconds=Seconds;
+        if (UAudioComponent* Component=Event.Audio.Get()) Component->SetVolumeMultiplier(GetInstanceGain(Event));
+    }
+    if (Found) SetComponentTickEnabled(true);
+    return Found;
+}
+
 void UOGSemanticAudioRuntime::CancelOwnedPresentation()
 {
+    if (bCancellingPresentation) return;
+    TGuardValue<bool> CancelGuard(bCancellingPresentation,true);
+    ++DefinitionGeneration;
     TArray<FPendingEvent> Cancelled = MoveTemp(PendingEvents);
     PendingEvents.Reset();
-    for (auto& Pending : Cancelled) if (Pending.Handle) Pending.Handle->CancelHandle();
-    for (auto& Event : ActiveEvents) StopActiveEvent(Event);
+    TArray<FActiveEvent> Retired=MoveTemp(ActiveEvents);
     ActiveEvents.Reset();
+    for (auto& Pending : Cancelled) if (Pending.Handle) Pending.Handle->CancelHandle();
+    for (auto& Event : Retired) StopActiveEvent(Event);
     OwnedAudio.Reset();
     OwnedFeedback.Reset();
     LastPlayedAt.Reset();
@@ -525,7 +618,7 @@ void UOGSemanticAudioRuntime::UpdateActiveGains()
 {
     for (auto& Event : ActiveEvents)
     {
-        if (UAudioComponent* Audio = Event.Audio.Get()) Audio->SetVolumeMultiplier(GetEventGain(Event.Definition) * GetEnvelopeGain(Event));
+        if (UAudioComponent* Audio = Event.Audio.Get()) Audio->SetVolumeMultiplier(GetInstanceGain(Event));
         if (UForceFeedbackComponent* Feedback = Event.Feedback.Get())
         {
             if (!AppliedProfile.bHapticsEnabled || SafeUnit(AppliedProfile.HapticsIntensity) <= 0.0f)
@@ -584,17 +677,18 @@ void UOGSemanticAudioRuntime::TickComponent(float DeltaTime, ELevelTick TickType
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
     if (!IsLocalPresentation()) { CancelOwnedPresentation(); return; }
     const double Now = GetWorld()->GetTimeSeconds();
+    TArray<FActiveEvent> Retired;
     for (int32 I = ActiveEvents.Num() - 1; I >= 0; --I)
     {
         auto& Event = ActiveEvents[I];
         if (Event.bStopAtEnvelopeEnd && Now - Event.EnvelopeStartedAt >= Event.EnvelopeSeconds)
         {
-            StopActiveEvent(Event);
+            Retired.Add(MoveTemp(Event));
             ActiveEvents.RemoveAt(I);
             continue;
         }
         if (UAudioComponent* Audio = Event.Audio.Get())
-            Audio->SetVolumeMultiplier(GetEventGain(Event.Definition) * GetEnvelopeGain(Event));
+            Audio->SetVolumeMultiplier(GetInstanceGain(Event));
         bool bPendingCaption = false;
         if (Event.bSoundStarted || Event.Definition.bAllowCaptionWithoutSound)
             for (const auto& Cue : Event.Definition.Captions)
@@ -603,10 +697,11 @@ void UOGSemanticAudioRuntime::TickComponent(float DeltaTime, ELevelTick TickType
         const UForceFeedbackComponent* Feedback = Event.Feedback.Get();
         if ((!Audio || !Audio->IsPlaying()) && (!Feedback || !Feedback->IsActive()) && !bPendingCaption)
         {
-            StopActiveEvent(Event);
+            Retired.Add(MoveTemp(Event));
             ActiveEvents.RemoveAt(I);
         }
     }
+    for (auto& Event:Retired) StopActiveEvent(Event);
     UpdateCaption();
     SetComponentTickEnabled(!ActiveEvents.IsEmpty());
 }
@@ -633,6 +728,7 @@ void UOGSemanticAudioRuntime::HandlePresentationModeChanged(EOGPresentationMode 
 
 void UOGSemanticAudioRuntime::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    bEndingPresentation=true;
     if (UGameInstance* Instance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr)
         if (auto* Mode = Instance->GetSubsystem<UOGPresentationModeSubsystem>())
             Mode->OnPresentationModeChanged.RemoveDynamic(this, &UOGSemanticAudioRuntime::HandlePresentationModeChanged);

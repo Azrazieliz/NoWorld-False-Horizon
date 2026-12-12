@@ -817,6 +817,9 @@ static const FOGMigrationDefinition Migrations[] =
         [](FOGSQLiteWorldStore& Store, FString& Error) { return Store.ValidateLocationTerritoryCoverage0020(Error); }},
     {21, TEXT("exact_skill_state_observation"), Migration0021Sql, {},
         [](FOGSQLiteWorldStore& Store, FString& Error) { return Store.ValidateSkillStateObservation0021(Error); }},
+    {22, TEXT("knowledge_owner_continuation"),
+        TEXT("CREATE INDEX IF NOT EXISTS idx_knowledge_owner_page ON knowledge_facts(owner_entity_id,updated_world_tick DESC,fact_key,subject_entity_id); ")
+        TEXT("CREATE INDEX IF NOT EXISTS idx_knowledge_owner_subject ON knowledge_facts(owner_entity_id,subject_entity_id,fact_key); "), {}, {}},
 };
 
 FString RelatedEntitiesToJson(const TArray<FOGEntityId>& EntityIds)

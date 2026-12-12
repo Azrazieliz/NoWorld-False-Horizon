@@ -1,0 +1,133 @@
+#include "OGNativeDefinitionEvidence.h"
+#if WITH_EDITOR
+#include "Characters/OGCharacterAppearanceDefinition.h"
+#include "UI/OGGate12CharacterVisualCatalog.h"
+#include "Dom/JsonObject.h"
+
+namespace
+{
+using FRows=TArray<TSharedPtr<FJsonValue>>;
+void Add(FRows& Out,const TSharedPtr<FJsonObject>& Object) { Out.Add(MakeShared<FJsonValueObject>(Object)); }
+FRows Names(const TArray<FName>& Values)
+{ FRows Out; for (const auto Value:Values) Out.Add(MakeShared<FJsonValueString>(Value.ToString())); return Out; }
+TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
+{
+    auto Out=MakeShared<FJsonObject>();
+    if (const auto* Visual=Cast<UOGGate12CharacterVisualCatalog>(Asset))
+    {
+        FRows Rows;
+        for (const auto& Entry:Visual->Entries)
+        {
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("identity_id"),Entry.IdentityId.ToString());
+            Row->SetStringField(TEXT("version_id"),Entry.VersionId.ToString());
+            Row->SetStringField(TEXT("original_artwork_2d"),Entry.OriginalArtwork2D.ToSoftObjectPath().ToString());
+            Row->SetStringField(TEXT("approved_sfw_artwork_2d"),Entry.ApprovedSfwArtwork2D.ToSoftObjectPath().ToString());
+            Row->SetStringField(TEXT("genuine_character_preview_class"),Entry.GenuineCharacterPreviewClass.ToSoftObjectPath().ToString());
+            Row->SetStringField(TEXT("approved_world_playable_class"),Entry.ApprovedWorldPlayableClass.ToSoftObjectPath().ToString());
+            Row->SetStringField(TEXT("wardrobe_state_json_field"),Entry.WardrobeStateJsonField.ToString());
+            Row->SetArrayField(TEXT("approved_wardrobe_choices"),Names(Entry.ApprovedWardrobeChoices)); Add(Rows,Row);
+        }
+        Out->SetArrayField(TEXT("entries"),Rows);
+    }
+    if (const auto* Appearance=Cast<UOGCharacterAppearanceDefinition>(Asset))
+    {
+        Out->SetStringField(TEXT("identity_id"),Appearance->IdentityId.ToString());
+        Out->SetStringField(TEXT("version_id"),Appearance->VersionId.ToString());
+        Out->SetStringField(TEXT("wardrobe_state_json_field"),Appearance->WardrobeStateJsonField.ToString());
+        Out->SetStringField(TEXT("safe_default_wardrobe"),Appearance->SafeDefaultWardrobe.ToString());
+        Out->SetStringField(TEXT("shared_motion_library"),Appearance->SharedMotionLibrary.ToSoftObjectPath().ToString());
+        FRows Wardrobes;
+        for (const auto& Wardrobe:Appearance->Wardrobes)
+        {
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("wardrobe_id"),Wardrobe.WardrobeId.ToString());
+            Row->SetNumberField(TEXT("expected_part_count"),Wardrobe.ExpectedPartCount);
+            Row->SetBoolField(TEXT("mature_appearance"),Wardrobe.bMatureAppearance);
+            Row->SetStringField(TEXT("safe_privacy_fallback"),Wardrobe.SafePrivacyFallback.ToString());
+            Row->SetStringField(TEXT("rig_profile"),Wardrobe.RigProfile.ToString());
+            Row->SetStringField(TEXT("anatomy_profile"),Wardrobe.AnatomyProfile.ToString());
+            Row->SetStringField(TEXT("outfit_profile"),Wardrobe.OutfitProfile.ToString());
+            Row->SetArrayField(TEXT("capabilities"),Names(Wardrobe.Capabilities)); FRows Parts,Expressions;
+            for (const auto& Part:Wardrobe.Parts)
+            {
+                auto Item=MakeShared<FJsonObject>();
+                Item->SetStringField(TEXT("part_id"),Part.PartId.ToString());
+                Item->SetStringField(TEXT("mesh"),Part.Mesh.ToSoftObjectPath().ToString());
+                Item->SetStringField(TEXT("native_skeleton"),Part.NativeSkeleton.ToSoftObjectPath().ToString());
+                Item->SetArrayField(TEXT("bone_names"),Names(Part.BoneNames));
+                Item->SetArrayField(TEXT("morph_targets"),Names(Part.MorphTargets)); FRows Parents;
+                for (const auto Parent:Part.BoneParentIndices) Parents.Add(MakeShared<FJsonValueNumber>(Parent));
+                Item->SetArrayField(TEXT("bone_parent_indices"),Parents); Add(Parts,Item);
+            }
+            for (const auto& Expression:Wardrobe.Expressions)
+            {
+                auto Item=MakeShared<FJsonObject>(); Item->SetStringField(TEXT("semantic"),Expression.Semantic.ToString()); FRows Morphs;
+                for (const auto& Morph:Expression.Morphs)
+                {
+                    auto Mapping=MakeShared<FJsonObject>();
+                    Mapping->SetStringField(TEXT("part_id"),Morph.PartId.ToString());
+                    Mapping->SetStringField(TEXT("morph"),Morph.Morph.ToString());
+                    Mapping->SetNumberField(TEXT("scale"),Morph.Scale); Add(Morphs,Mapping);
+                }
+                Item->SetArrayField(TEXT("morphs"),Morphs); Add(Expressions,Item);
+            }
+            Row->SetArrayField(TEXT("parts"),Parts); Row->SetArrayField(TEXT("expressions"),Expressions); Add(Wardrobes,Row);
+        }
+        Out->SetArrayField(TEXT("wardrobes"),Wardrobes);
+    }
+    return Out;
+}
+}
+TSharedPtr<FJsonObject> OGExportProducedBundle(const UOGDefinitionBundle& Bundle,
+    const TMap<FString,TArray<FOGDefinitionReference>>& Required,
+    const TMap<FString,TArray<FOGDefinitionReference>>& Observed,const TArray<FString>& NativeReferences)
+{
+    auto Out=MakeShared<FJsonObject>(); auto Description=MakeShared<FJsonObject>(); FRows Bundles,Entries,Dependencies,Catalogs;
+    Description->SetStringField(TEXT("asset"),Bundle.GetPathName());
+    Description->SetStringField(TEXT("bundle_id"),Bundle.BundleId.ToString()); Description->SetNumberField(TEXT("version"),Bundle.Version);
+    for (const auto& Dependency:Bundle.Dependencies)
+    {
+        auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("bundle_id"),Dependency.BundleId.ToString());
+        Row->SetNumberField(TEXT("minimum_version"),Dependency.MinimumVersion); Add(Dependencies,Row);
+    }
+    FRows Native;
+    for (const auto& Path:NativeReferences) if (Path.StartsWith(TEXT("/Game/"))) Native.Add(MakeShared<FJsonValueString>(Path));
+    for (const auto& Entry:Bundle.Assets)
+    {
+        const auto* Asset=Entry.Asset.Get(); if (!Asset) return {};
+        auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("asset"),Asset->GetPathName()); Row->SetStringField(TEXT("class"),Asset->GetClass()->GetName());
+        Row->SetStringField(TEXT("system"),Entry.System.ToString().ToLower()); Row->SetStringField(TEXT("id"),Entry.Id.ToString());
+        Row->SetNumberField(TEXT("version"),Entry.Version); Row->SetObjectField(TEXT("fields"),Fields(Asset));
+        Row->SetArrayField(TEXT("native_references"),Native);
+        for (int32 Kind=0;Kind<2;++Kind)
+        {
+            const auto* References=(Kind?Observed:Required).Find(Entry.System.ToString().ToLower()+TEXT("|")+Entry.Id.ToString());
+            if (!References) return {};
+            TMap<FString,FOGDefinitionReference> Unique;
+            for (const auto& Reference:*References)
+            {
+                const FString Key=Reference.System.ToString().ToLower()+TEXT("|")+Reference.Id.ToString();
+                if (const auto* Existing=Unique.Find(Key); !Existing || Existing->MinimumVersion<Reference.MinimumVersion) Unique.Add(Key,Reference);
+            }
+            TArray<FString> Keys; Unique.GetKeys(Keys); Keys.Sort(); FRows Edges;
+            for (const auto& Key:Keys)
+            {
+                const auto& Reference=Unique.FindChecked(Key); auto Edge=MakeShared<FJsonObject>();
+                Edge->SetStringField(TEXT("system"),Reference.System.ToString().ToLower()); Edge->SetStringField(TEXT("id"),Reference.Id.ToString());
+                Edge->SetNumberField(TEXT("minimum_version"),Reference.MinimumVersion); Add(Edges,Edge);
+            }
+            Row->SetArrayField(Kind?TEXT("observed_dependencies"):TEXT("dependencies"),Edges);
+        }
+        Add(Entries,Row);
+    }
+    for (const auto& Catalog:Bundle.Catalogs)
+    {
+        auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("system"),Catalog.System.ToString());
+        Row->SetStringField(TEXT("json"),Catalog.Json); Add(Catalogs,Row);
+    }
+    Description->SetArrayField(TEXT("assets"),Entries); Description->SetArrayField(TEXT("dependencies"),Dependencies);
+    Description->SetArrayField(TEXT("catalogs"),Catalogs); Add(Bundles,Description); Out->SetArrayField(TEXT("bundles"),Bundles); return Out;
+}
+#endif

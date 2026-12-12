@@ -11,6 +11,7 @@ class FOGTurnBattle;
 class UOGRulerTurnCommand;
 struct FOGCombatUnitState;
 struct FOGWorldEvent;
+struct FOGDomainConstructedPower;
 
 /** An explicit executable adapter for a Core/Concept power, independent of character kits. */
 UCLASS(BlueprintType)
@@ -49,6 +50,7 @@ struct OFFLINEGAME_API FOGDomainCombatProjection
     TMap<FOGContentId,FOGEntityId> CommandCoreIds;
     TArray<FOGEntityId> SourceCoreIds;
     TArray<FOGContentId> SourcePowerIds;
+    TArray<TSharedPtr<FOGDomainConstructedPower>> ConstructedPowerConsumers;
     FString EvidenceJson;
 };
 

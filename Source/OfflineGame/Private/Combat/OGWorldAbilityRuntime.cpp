@@ -244,6 +244,8 @@ bool FOGTurnBattle::CanBeginWorldAbility(const FOGResolvedCombatAction& Root,FSt
     if (WorldDeliveryRoots.Contains(Root.ActionId))
     { Error=TEXT("This source action still owns its original independently flying delivery history."); return false; }
     const auto* Spec=Source?FindWorldAbility(*Source,Root.SkillId):nullptr;
+    TArray<FOGEntityId> GuidanceTargets;
+    if (Spec && !Spec->ReadGuidanceTargets(Root.TargetUnitIds,GuidanceTargets,Error)) return false;
     if (Source && Source->Presence==EOGCombatPresence::Reserve && Spec && Spec->bPartyAssist)
         return CanBeginWorldPartyAssist(Root,Error);
     if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World ||
@@ -263,6 +265,8 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     if (!Log.CanAppend())
     { Error=TEXT("Combat journal sequence exhausted before the World cast."); return false; }
     const auto* Spec=FindWorldAbility(*FindUnit(Root.SourceUnitId),Root.SkillId);
+    TArray<FOGEntityId> GuidanceTargets;
+    if (!Spec->ReadGuidanceTargets(Root.TargetUnitIds,GuidanceTargets,Error)) return false;
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (const auto* Owner=Candidate.FindUnit(Root.SourceUnitId); Owner && Owner->Presence==EOGCombatPresence::Reserve)
@@ -295,6 +299,12 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     Receipt->SetStringField(TEXT("seed_sequence_exact"),LexToString(SeedSequence));
     Receipt->SetStringField(TEXT("started_at_ms_exact"),LexToString(Cast.StartedAt));
     Receipt->SetStringField(TEXT("accepted_native_ability_key"),Cast.AcceptedAbilityKey);
+    if (!GuidanceTargets.IsEmpty())
+    {
+        TArray<TSharedPtr<FJsonValue>> TargetValues;
+        for (const auto& Target:GuidanceTargets) TargetValues.Add(MakeShared<FJsonValueString>(Target.ToString()));
+        Receipt->SetArrayField(TEXT("guided_target_ids"),TargetValues);
+    }
     if (!FJsonSerializer::Serialize(Receipt,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     { Error=TEXT("Cannot write the accepted World cast seed witness."); return false; }
     Candidate.Log.Append(MoveTemp(Event));

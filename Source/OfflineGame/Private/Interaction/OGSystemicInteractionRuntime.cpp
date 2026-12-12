@@ -11,6 +11,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
@@ -926,21 +927,38 @@ void FOGSystemicInteractionRuntime::UpdateSignificance(const FOGInteractionActio
     }
 }
 
-bool FOGSystemicInteractionRuntime::SetCamera(const FTransform& Transform, FString& Error)
+bool FOGSystemicInteractionRuntime::SetCamera(const FTransform& Transform,FString& Error,TOptional<float> FieldOfView)
 {
-    if (!bActive || !Entry.World.IsValid() || !Entry.ReturnController.IsValid() || Transform.ContainsNaN())
+    if (FieldOfView.IsSet() && (!FMath::IsFinite(FieldOfView.GetValue()) || FieldOfView.GetValue()<=0 || FieldOfView.GetValue()>=179))
+        return FailSystemicInteraction(Error,TEXT("Interaction camera requires a finite native lens."));
+    if (!bActive || !Entry.World.IsValid() || !Entry.ReturnController.IsValid() || !Transform.IsValid())
         return FailSystemicInteraction(Error, TEXT("Camera requires an active embodied interaction and finite transform."));
     auto* Controller=Entry.ReturnController.Get();
-    const AActor* ExpectedView=CameraActor.IsValid()?CameraActor.Get():ReturnViewTarget.Get();
-    if (Controller->GetPawn()!=ReturnControllerPawn.Get() || Controller->GetViewTarget()!=ExpectedView)
+    const auto OriginalSession=SessionId;
+    const TWeakObjectPtr<AActor> ExpectedView=CameraActor.IsValid()?CameraActor:ReturnViewTarget;
+    const auto StillOwnsView=[&]()
+    {
+        return bActive && SessionId==OriginalSession && Entry.ReturnController.Get()==Controller && IsValid(Controller) &&
+            Controller->GetPawn()==ReturnControllerPawn.Get() && Controller->GetViewTarget()==ExpectedView.Get();
+    };
+    if (!StillOwnsView())
         return FailSystemicInteraction(Error, TEXT("Another current World view owns the interaction camera."));
+    AActor* Camera=CameraActor.Get();
+    const bool bNewCamera=!IsValid(Camera);
     if (!CameraActor.IsValid())
     {
-        auto* Camera = Entry.World->SpawnActor<ACameraActor>(Transform.GetLocation(), Transform.Rotator());
+        Camera=Entry.World->SpawnActor<ACameraActor>(Transform.GetLocation(), Transform.Rotator());
         if (!Camera) return FailSystemicInteraction(Error, TEXT("Unable to create interaction camera."));
-        CameraActor = Camera;
     }
-    CameraActor->SetActorTransform(Transform);
+    if (!StillOwnsView() || !Camera->SetActorTransform(Transform) || !StillOwnsView())
+    {
+        if (bNewCamera && IsValid(Camera)) Camera->Destroy();
+        return FailSystemicInteraction(Error,TEXT("The World view changed before the interaction camera was placed."));
+    }
+    CameraActor=Camera;
+    if (FieldOfView.IsSet())
+        if (auto* Native=Cast<ACameraActor>(CameraActor.Get());Native && Native->GetCameraComponent())
+            Native->GetCameraComponent()->SetFieldOfView(FieldOfView.GetValue());
     Controller->SetViewTarget(CameraActor.Get());
     if (const auto* Node = FindNode(CurrentNode)) UpdateSignificance(*Node);
     return true;

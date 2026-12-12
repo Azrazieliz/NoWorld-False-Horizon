@@ -12,6 +12,9 @@ class ULevelStreamingDynamic;
 class UOGGameCoreSubsystem;
 class UOGWorldSimulationReceiver;
 
+UENUM(BlueprintType)
+enum class EOGPackagedWorldLoadState : uint8 { Inactive, Loading, MakingVisible, Ready, Releasing, Unavailable };
+
 /** Presentation residency for a canonical location, never World simulation
  * or travel authority. Holds the verified package closure until its level
  * has actually unloaded. The previous location remains persisted. */
@@ -35,6 +38,8 @@ public:
      * Location or explicitly contained within that Location. */
     bool OwnsReadyActor(const AActor* Actor, const FOGEntityId& ExpectedLocation) const;
     bool ReleaseRegion(FString& Error);
+    /** Reports observed native streaming phases; never estimates completed bytes. */
+    UFUNCTION(BlueprintPure,Category="World|Loading") EOGPackagedWorldLoadState GetLoadState() const;
 private:
     friend class UOGWorldSimulationReceiver;
     bool PrepareForBodyPresence(UOGWorldSimulationReceiver* Receiver,const FOGEntityId& Entity,
@@ -52,6 +57,9 @@ private:
     bool bReleasing=false;
     // A failed unload remains a pending release, not an available region.
     bool bRegionReleasePending=false;
+    FDelegateHandle ResidencyTicker;
+    bool PollResidency(float DeltaSeconds);
+    bool ReleaseRegionInternal(bool bCanonicalTeardown,FString& Error);
     // Placement evidence belongs to a specific local body and checkpoint,
     // not to the lifetime of the streamed level.
     TWeakObjectPtr<APawn> AppliedEntryPawn;

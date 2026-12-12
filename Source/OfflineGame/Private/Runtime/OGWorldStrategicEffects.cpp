@@ -5,6 +5,7 @@
 #include "Serialization/JsonWriter.h"
 #include "World/OGCivilizationLogisticsService.h"
 #include "World/OGDomainCoreService.h"
+#include "World/OGDomainConceptSynthesis.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGGatheringDispatch.h"
 #include "Misc/SecureHash.h"
@@ -14,9 +15,12 @@
 #include "World/OGTerritoryControlService.h"
 #include "World/OGTerritoryProjectDefinition.h"
 #include "World/OGWorldExplorationService.h"
+#include "World/OGWorldConstruction.h"
 #include "Objects/OGObjectActionService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGIndividualAutonomyService.h"
+#include "World/OGSovereigntyService.h"
+#include "Progression/OGCharacterSkillSelectionService.h"
 #include "Gacha/OGGachaService.h"
 
 namespace
@@ -204,6 +208,164 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         !ActualProducer(Event.EventType) || Event.WorldTick!=C.WorldTick)
     { if (Error.IsEmpty()) Error=TEXT("Strategic effect has no canonical authored phase receipt."); return false; }
     TSharedPtr<FJsonObject> P; if (!Parse(Effect.PayloadJson,P,Error)) return false;
+    if (Effect.Kind==TEXT("character_advancement"))
+    {
+        FOGCharacterAdvancementRequest Request; Request.ActorId=C.ActorId;
+        Request.SubjectId=Entity(P,TEXT("subject_id"),C); Request.RequestId=C.Bindings.FindRef(TEXT("effect"));
+        Request.SourceEventId=Entity(P,TEXT("source_event_id"),C); FString Definition;
+        if (!Request.SubjectId.IsValid() || !Request.SourceEventId.IsValid() || !Request.RequestId.IsValid() ||
+            !P->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid())
+        { Error=TEXT("Autonomous development requires its actual individual, source receipt, request and installed definition."); return false; }
+        Request.DefinitionId=FOGContentId(Definition);
+        const TSharedPtr<FJsonObject>* Inputs=nullptr;
+        if (P->HasField(TEXT("selections")))
+        {
+            if (!P->TryGetObjectField(TEXT("selections"),Inputs))
+            { Error=TEXT("Development input selections require named canonical instances."); return false; }
+            for (const auto& Pair:(*Inputs)->Values)
+            {
+                FString Value;
+                if (Pair.Key.IsEmpty() || !Pair.Value || !Pair.Value->TryGetString(Value))
+                { Error=TEXT("Development input selections require distinct source-owned role names."); return false; }
+                const FName Role(*Pair.Key); const auto Id=FOGStrategicRuleExecution::ResolveEntity(Value.StartsWith(TEXT("$"))?Value.Mid(1):Value,C);
+                if (Role.IsNone() || !Id.IsValid() || Request.Selections.Contains(Role))
+                { Error=TEXT("A development role has no unambiguous canonical input instance."); return false; }
+                Request.Selections.Add(Role,Id);
+            }
+        }
+        if (!Request.ReadSkillInputs(P,TEXT("skill_inputs"),TEXT("skill_input_sequences"),Error)) return false;
+        // The same service proves actual learned inputs, materials, source
+        // event, ownership/delegated development, costs and live kit boundary.
+        FOGCharacterAdvancementService Service(Store,Host,KitBoundary);
+        FOGCharacterAdvancementQualification Qualification;
+        if (!Service.Qualify(Request,C.WorldTick,Qualification,Error)) return false;
+        if (!Qualification.bQualified)
+        { Error=Qualification.Reason.IsEmpty()?TEXT("Actual development prerequisites have not been fulfilled."):Qualification.Reason; return false; }
+        const FOGWorldStrategicEffectExecutor Executor=[this](const auto& Batch,const auto& Context,const auto& Source,
+            bool& Applied,FString& Reason,FString& Failure)
+        { return ApplyEffects(Batch,Context,Source,Applied,Reason,Failure); };
+        bool Applied=false;
+        if (!Service.Execute(Request,C.WorldTick,Executor,Applied,Error)) return false;
+        if (!Applied)
+        { Error=TEXT("The proposed development did not produce a new or replayed canonical learning result."); return false; }
+        FOGWorldEvent Receipt;
+        if (!Store.TryReadWorldEvent(Request.RequestId,Found,Receipt,Error) || !Found ||
+            Receipt.EventType!=TEXT("character.advancement_applied") || Receipt.PrimaryEntity!=Request.SubjectId)
+        { if (Error.IsEmpty()) Error=TEXT("The development executor returned no matching actual learning receipt."); return false; }
+        Created.Add(Request.SubjectId); return true;
+    }
+    if (Effect.Kind==TEXT("character_skill_selection"))
+    {
+        FOGCharacterSkillSelectionRequest Request; Request.ActorId=C.ActorId;
+        Request.SubjectId=Entity(P,TEXT("subject_id"),C); Request.RequestId=C.Bindings.FindRef(TEXT("effect"));
+        const TSharedPtr<FJsonObject>* Selections=nullptr;
+        if (!Request.SubjectId.IsValid() || !Request.RequestId.IsValid())
+        { Error=TEXT("Learned technique selection needs an actual subject and source-authored selected states."); return false; }
+        if (P->HasField(TEXT("selections")))
+        {
+            if (!P->TryGetObjectField(TEXT("selections"),Selections))
+            { Error=TEXT("Learned selection maps actual skill IDs to explicit boolean states."); return false; }
+            for (const auto& Pair:(*Selections)->Values)
+            {
+                bool Selected=false;
+                if (!FOGContentId(Pair.Key).IsValid() || !Pair.Value || !Pair.Value->TryGetBool(Selected))
+                { Error=TEXT("Learned selection maps actual skill IDs to explicit boolean states."); return false; }
+                Request.Selections.Add(FOGContentId(Pair.Key),Selected);
+            }
+        }
+        for (const TCHAR* Field:{TEXT("selected_skill_ids"),TEXT("deselected_skill_ids")})
+        {
+            if (!P->HasField(Field)) continue;
+            const TArray<TSharedPtr<FJsonValue>>* Skills=nullptr;
+            if (!P->TryGetArrayField(Field,Skills))
+            { Error=TEXT("Ordered learned selection requires actual technique identities."); return false; }
+            const bool Selected=FCString::Strcmp(Field,TEXT("selected_skill_ids"))==0;
+            for (const auto& Value:*Skills)
+            {
+                FString Id;
+                if (!Value || !Value->TryGetString(Id) || !FOGContentId(Id).IsValid() || Request.Selections.Contains(FOGContentId(Id)))
+                { Error=TEXT("A technique cannot have duplicated or competing selection decisions."); return false; }
+                Request.Selections.Add(FOGContentId(Id),Selected);
+            }
+        }
+        bool Applied=false;
+        if (!FOGCharacterSkillSelectionService(Store,Host,KitBoundary).Execute(Request,C.WorldTick,Applied,Error)) return false;
+        if (!Applied) { Error=TEXT("The selected learned technique composition was not canonically applied."); return false; }
+        Created.Add(Request.SubjectId); return true;
+    }
+    if (Effect.Kind==TEXT("domain_crystallize") || Effect.Kind==TEXT("domain_operation") || Effect.Kind==TEXT("domain_fusion"))
+    {
+        FString Definition;
+        const auto Request=C.Bindings.FindRef(TEXT("effect"));
+        if (!Request.IsValid() || !P->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid())
+        { Error=TEXT("Domain execution requires an exact installed definition and stable canonical request."); return false; }
+        FOGDomainCoreService Service(Store);
+        if (Effect.Kind==TEXT("domain_crystallize"))
+        {
+            FOGEntityId Core;
+            if (!Service.Crystallize(C.ActorId,Entity(P,TEXT("territory_id"),C),FOGContentId(Definition),Request,C.WorldTick,Core,Error,Host)) return false;
+            if (!Core.IsValid()) { Error=TEXT("The Domain genesis executor returned no actual Core identity."); return false; }
+            Created.Add(Core); return true;
+        }
+        const auto Core=Entity(P,TEXT("core_id"),C),Target=Entity(P,TEXT("target_id"),C);
+        if (Effect.Kind==TEXT("domain_operation"))
+        {
+            if (P->HasField(TEXT("concept_inputs")))
+            {
+                FOGDomainConceptConstructionRequest Construction; Construction.ActorId=C.ActorId; Construction.CoreId=Core;
+                Construction.TargetId=Target; Construction.RequestId=Request; Construction.OperationId=FOGContentId(Definition);
+                FOGContentId Concept;
+                if (!Construction.ReadInputs(P,Error) || !FOGDomainConceptSynthesisService::Execute(Store,Host,Construction,C.WorldTick,Concept,Error)) return false;
+                if (!Concept.IsValid()) { Error=TEXT("The Domain constructor returned no actual owned Concept identity."); return false; }
+            }
+            else if (!Service.ExecuteOperation(C.ActorId,Core,FOGContentId(Definition),Target,Request,C.WorldTick,Error,Host)) return false;
+            Created.Add(Core); return true;
+        }
+        FOGDomainCoreFusionRecord Fusion;
+        if (!Service.ResolveFusion(C.ActorId,Core,Target,FOGContentId(Definition),Request,C.WorldTick,Fusion,Error,Host)) return false;
+        if (Fusion.ResultCoreId.IsValid()) Created.Add(Fusion.ResultCoreId);
+        if (Fusion.FusionId.IsValid()) Created.Add(Fusion.FusionId);
+        return true;
+    }
+    if (Effect.Kind==TEXT("sovereign_main_territory"))
+    {
+        const auto Territory=Entity(P,TEXT("territory_id"),C);
+        if (!FOGSovereigntyService(Store).SetMainTerritory(C.ActorId,Territory,C.Bindings.FindRef(TEXT("effect")),C.WorldTick,Error)) return false;
+        Created.Add(Territory); return true;
+    }
+    if (Effect.Kind==TEXT("sovereign_delegation"))
+    {
+        FOGSovereignDelegationRequest Request; Request.RequestId=C.Bindings.FindRef(TEXT("effect")); Request.SuperiorRulerId=C.ActorId;
+        Request.SubordinateRulerId=Entity(P,TEXT("subordinate_id"),C); Request.ConsentEventId=Entity(P,TEXT("consent_event_id"),C);
+        const TArray<TSharedPtr<FJsonValue>>* TerritoryIds=nullptr;
+        if (!Request.RequestId.IsValid() || (P->HasField(TEXT("territory_ids")) && !P->TryGetArrayField(TEXT("territory_ids"),TerritoryIds)))
+        { Error=TEXT("Sovereign delegation requires a stable request and an explicit canonical territory array."); return false; }
+        if (!Entities(P,TEXT("territory_ids"),C,Request.TerritoryIds,Error)) return false;
+        if (P->HasField(TEXT("revoke")) && !P->TryGetBoolField(TEXT("revoke"),Request.bRevoke))
+        { Error=TEXT("Delegation revocation must be an explicit authored boolean."); return false; }
+        const TArray<TSharedPtr<FJsonValue>>* Permissions=nullptr;
+        if (P->HasField(TEXT("permissions")))
+        {
+            if (!P->TryGetArrayField(TEXT("permissions"),Permissions))
+            { Error=TEXT("Delegation requires explicit installed operation permissions."); return false; }
+            for (const auto& Value:*Permissions)
+            {
+                FString Name;
+                if (!Value || !Value->TryGetString(Name) || FName(*Name).IsNone())
+                { Error=TEXT("A delegated operation permission is invalid."); return false; }
+                Request.Permissions.AddUnique(FName(*Name));
+            }
+        }
+        const TSharedPtr<FJsonObject>* Terms=nullptr;
+        if (P->HasField(TEXT("authority_terms")))
+        {
+            if (!P->TryGetObjectField(TEXT("authority_terms"),Terms))
+            { Error=TEXT("Delegated authority terms must be the installed source's structured terms."); return false; }
+            Request.AuthorityTermsJson=Json(*Terms);
+        }
+        if (!FOGSovereigntyService(Store).SetDelegation(Request,C.WorldTick,Error)) return false;
+        Created.Add(Request.SubordinateRulerId); return true;
+    }
     if (!ReceiptKind(Effect.Kind).IsNone())
     {
         TSharedPtr<FJsonObject> Receipt; if (!Parse(Event.PayloadJson,Receipt,Error)) return false;
@@ -230,6 +392,17 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
             }
         }
         return true;
+    }
+    if (Effect.Kind==TEXT("world_construction"))
+    {
+        FOGWorldConstructionRequest Request; Request.RequestId=C.Bindings.FindRef(TEXT("effect"));
+        Request.ParentLocationId=Entity(P,TEXT("parent_location_id"),C);
+        Request.RealityId=Entity(P,TEXT("reality_id"),C); Request.TimeDomainId=Entity(P,TEXT("time_domain_id"),C);
+        Request.CauseEventId=Cause; FString Definition;
+        if (!P->TryGetStringField(TEXT("definition_id"),Definition) || !Exact(P,TEXT("seed"),Request.Seed,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Geographic construction requires its exact installed source and stable seed."); return false; }
+        Request.DefinitionId=FOGContentId(Definition);
+        return FOGWorldConstructionService::Construct(Store,Host,Request,C,Created,Error);
     }
     if (Effect.Kind==TEXT("acquisition"))
     {

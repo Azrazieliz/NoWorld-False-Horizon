@@ -4,6 +4,13 @@
 #include "Blueprint/UserWidget.h"
 #include "OGGate12ExploredMapWidget.generated.h"
 
+/** Local viewport preference only; never geographic discovery or movement. */
+struct FOGExploredMapViewState
+{
+    FVector2D Offset=FVector2D::ZeroVector;
+    float Zoom=1.f;
+};
+
 /**
  * Live spatial projection of locations ACTUALLY traversed by the World Pawn.
  * No illustrative map pixels, synthetic discovered sites or terrain claims.
@@ -23,12 +30,16 @@ public:
 
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Ruler|Territory")
     void RecenterView();
+    FOGExploredMapViewState GetViewState() const { return {ViewOffset,Zoom}; }
+    void RestoreViewState(const FOGExploredMapViewState& State);
 
     UFUNCTION(BlueprintPure, Category="OfflineGame|Ruler|Territory")
     bool HasKnownTrail() const { return !KnownTrail.IsEmpty(); }
 
 protected:
     virtual void NativeOnInitialized() override;
+    virtual void NativeDestruct() override;
+    virtual void NativeOnMouseCaptureLost(const FCaptureLostEvent& Event) override;
     virtual int32 NativePaint(
         const FPaintArgs& Args, const FGeometry& AllottedGeometry,
         const FSlateRect& MyCullingRect,
@@ -51,6 +62,7 @@ protected:
         const FGeometry& Geometry, const FPointerEvent& Event) override;
 
 private:
+    void ZoomAt(float Factor,const FVector2D& ViewCenter,const FVector2D& From,const FVector2D& To);
     UPROPERTY(Transient)
     TArray<FVector2D> KnownTrail;
     FVector2D KnownPlayer = FVector2D::ZeroVector;
@@ -58,6 +70,8 @@ private:
     FVector2D ViewOffset = FVector2D::ZeroVector;
     FVector2D LastPointer = FVector2D::ZeroVector;
     float Zoom = 1.f;
-    bool bDragging = false;
+    int32 MouseUser = INDEX_NONE;
+    int32 MousePointer = INDEX_NONE;
+    int32 TouchUser = INDEX_NONE;
     TMap<int32, FVector2D> ActiveTouches;
 };

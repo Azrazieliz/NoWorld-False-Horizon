@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Persistence/OGWorldStore.h"
+#include "World/OGWorldBodyKinematics.h"
 
 class UOGWorldSimulationDefinition;
 class FOGOptionalPackageHost;
@@ -15,6 +16,8 @@ struct OFFLINEGAME_API FOGFoundationWorldBodyState
     FString EntityJson;
     int64 EntityRevision = 0;
     FOGWorldPresenceRecord Presence;
+    bool bHasKinematics=false;
+    FOGWorldBodyKinematics Kinematics;
     /** Controlled mode fences the existing local owner and exact active copy/version. */
     FOGEntityId LocalRulerId;
     bool bHasControlledManifestation = false;
@@ -57,7 +60,7 @@ public:
      * revalidates canonical presence, local ownership and version inside its root transaction. */
     bool CheckpointControlled(const UOGWorldSimulationDefinition& Definition,
         const FOGFoundationWorldBodyState& Expected, const FVector& ActualLocalPosition,
-        int64 Tick, bool& bChanged, FString& Error);
+        int64 Tick, bool& bChanged, FString& Error,const FOGWorldBodyKinematics* NativeMotion=nullptr);
 private:
     bool ReadCanonical(const UOGWorldSimulationDefinition&,const FOGEntityId&,int64,FOGFoundationWorldBodyState&,FString&) const;
     bool ReadMovementAuthority(const UOGWorldSimulationDefinition&,const FOGEntityId&,

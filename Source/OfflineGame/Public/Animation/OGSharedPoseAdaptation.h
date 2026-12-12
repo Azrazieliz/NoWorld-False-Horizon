@@ -1,0 +1,146 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "Content/OGSystemBindingComponent.h"
+#include "Animation/OGSharedReferenceMotion.h"
+#include "Engine/EngineTypes.h"
+#include "OGSharedPoseAdaptation.generated.h"
+
+class UOGSharedMotionControllerComponent;
+class USceneComponent;
+class USkeletalMeshComponent;
+class UOGGameCoreSubsystem;
+
+UENUM(BlueprintType)
+enum class EOGSharedPoseBlend : uint8 { Override, AdditiveToReference };
+UENUM(BlueprintType)
+enum class EOGSharedPoseTime : uint8 { SourceSeconds, SourcePhase };
+UENUM(BlueprintType)
+enum class EOGSharedPoseTarget : uint8 { GroundContact, TaggedComponent, PhysicalAnchor };
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGSharedPoseMask
+{
+    GENERATED_BODY()
+    /** Source-rig bone name, resolved through the character's existing aliases. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Bone;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bIncludeDescendants=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float Weight=1.f;
+};
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGSharedPoseLayer
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Key;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName SourceClip;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> PrimaryActions;
+    /** An explicit part tag avoids assuming every modular face/body rig is identical. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ComponentTag;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RequiredCapabilities;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGSharedPoseBlend Blend=EOGSharedPoseBlend::Override;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGSharedPoseTime Time=EOGSharedPoseTime::SourcePhase;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float SourceOffsetSeconds=0.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float Rate=1.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bLoop=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float Weight=1.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float BlendInSeconds=0.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float BlendOutSeconds=0.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseMask> Mask;
+};
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGSharedPoseChain
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Key;
+    /** Ordered contiguous chain from fixed root to effector, for any real anatomy. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> Bones;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ComponentTag;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> PrimaryActions;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RequiredCapabilities;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGSharedPoseTarget Target=EOGSharedPoseTarget::GroundContact;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetComponentTag;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetSocket;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector TraceDirection=FVector(0,0,-1);
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float TraceStartOffsetCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float TraceDistanceCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float TraceRadiusCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TEnumAsByte<ECollisionChannel> TraceChannel=ECC_Visibility;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bTraceComplex=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float ContactOffsetCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAlignTipToContactNormal=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector TipNormalAxis=FVector::UpVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumAdjustmentCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumIterations=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float ToleranceCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float Weight=1.f;
+};
+
+/** Additional authored presentation over faithful shared motion. This does not
+ * manufacture clips, contacts, action completion, displacement or capability. */
+UCLASS(BlueprintType)
+class OFFLINEGAME_API UOGSharedPoseAdaptationDefinition : public UOGReusableDefinition
+{
+    GENERATED_BODY()
+public:
+    UOGSharedPoseAdaptationDefinition() { System=TEXT("pose_adaptation"); }
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> CompatibleRigProfiles;
+    /** Explicit array order is the authored compositing order. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseLayer> Layers;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseChain> Chains;
+    virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+};
+
+/** Pure local-pose math shared by source playback and native animation adapters. */
+class OFFLINEGAME_API FOGSharedPoseMath
+{
+public:
+    static bool ComponentPose(const TArray<int32>& Parents,const TArray<FTransform>& Local,TArray<FTransform>& Out,FString& Error);
+    static bool Blend(const TArray<FTransform>& Reference,const TArray<FTransform>& Layer,const TArray<float>& Mask,
+        EOGSharedPoseBlend Mode,float Weight,TArray<FTransform>& InOut,FString& Error);
+    static bool SolveChain(const TArray<int32>& Parents,const TArray<int32>& Chain,const FVector& Target,
+        const TOptional<FVector>& ContactNormal,const FOGSharedPoseChain& Source,TArray<FTransform>& InOut,FString& Error);
+};
+
+UCLASS(ClassGroup=(OfflineGame))
+class OFFLINEGAME_API UOGSharedPoseAdaptationReceiver : public UOGDefinitionReceiverComponent
+{
+    GENERATED_BODY()
+public:
+    UOGSharedPoseAdaptationReceiver();
+    virtual bool PrepareDefinition_Implementation(UDataAsset*,const FOGDefinitionBindingContext&,FString&) override;
+    virtual bool IsWaitingForNativePrerequisites() const override { return bWaitingForNativeParts; }
+    virtual void ActivateDefinition_Implementation() override;
+    virtual void ReleaseDefinition_Implementation() override;
+    /** A real existing hand/object/environment attachment; never an invented point. */
+    UFUNCTION(BlueprintCallable,Category="Animation|Adaptation") bool BindPhysicalAnchor(FName Chain,USceneComponent* Anchor,FName Socket);
+    UFUNCTION(BlueprintCallable,Category="Animation|Adaptation") void ReleasePhysicalAnchor(FName Chain);
+    UPROPERTY(BlueprintReadOnly) FString Status;
+    static bool ApplyReferencePose(UOGSharedMotionControllerComponent& Motion,USkeletalMeshComponent& Part,
+        TArray<FTransform>& InOut,FString& Error);
+protected:
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+private:
+    UPROPERTY(Transient) TObjectPtr<UOGSharedPoseAdaptationDefinition> Prepared;
+    TWeakObjectPtr<UOGSharedMotionControllerComponent> Controller;
+    TWeakObjectPtr<UOGGameCoreSubsystem> Core;
+    FDelegateHandle ReleaseHandle;
+    TUniquePtr<FOGDefinitionConsumerLease> DefinitionSource;
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>> ClipSources;
+    TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>> Clips;
+    struct FPart
+    {
+        TWeakObjectPtr<USkeletalMeshComponent> Component;
+        FOGReferenceRigAdapter Rig;
+        TArray<TArray<FOGReferenceBoneConnection>> Mappings;
+        TArray<TArray<float>> Masks;
+        TArray<TArray<int32>> Chains;
+    };
+    TArray<FPart> Parts;
+    struct FAnchor { TWeakObjectPtr<USceneComponent> Component; FName Socket; };
+    TMap<FName,FAnchor> Anchors;
+    bool bActive=false;
+    bool bWaitingForNativeParts=false;
+    bool Apply(USkeletalMeshComponent& Part,TArray<FTransform>& InOut,FString& Error);
+    bool ResolveTarget(const FPart& Part,const FOGSharedPoseChain& Chain,const TArray<int32>& Bones,
+        const TArray<FTransform>& Pose,bool& Found,FVector& Target,TOptional<FVector>& Normal,FString& Error) const;
+};

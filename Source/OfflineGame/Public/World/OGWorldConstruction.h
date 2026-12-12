@@ -1,0 +1,117 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "Content/OGDefinitionLibrary.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "World/OGWorldStateRecords.h"
+#include "OGWorldConstruction.generated.h"
+
+class IOGWorldStore;
+class FOGOptionalPackageHost;
+class UStaticMesh;
+class UMaterialInterface;
+
+UENUM(BlueprintType)
+enum class EOGWorldPlacement : uint8 { AuthoredAnchors, UniformVolume };
+
+/** A reusable geographic constituent, not an individual World or settlement. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldConstructionArchetype
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Key;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName LocationKind;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> Tags;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RequiredParentTags;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ExcludedParentTags;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPhysicallyAccessible=true;
+    /** Climate, terrain, material, ecology and other declared operational properties. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString PropertiesJson=TEXT("{}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> OperationalDefinitions;
+    /** Optional authentic modular native representation. Empty is semantic geography only. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<UStaticMesh> Mesh;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<TSoftObjectPtr<UMaterialInterface>> Materials;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform MeshTransform;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CollisionProfile;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAffectsNavigation=false;
+};
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldConstructionChoice
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Archetype;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 Weight=0;
+};
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldConstructionLayer
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Key;
+    /** Empty attaches to the actual existing parent Location. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ParentLayer;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumCountPerParent=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumCountPerParent=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldPlacement Placement=EOGWorldPlacement::AuthoredAnchors;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FTransform> Anchors;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector BoundsMinimum=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector BoundsMaximum=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MinimumSeparationCentimeters=0;
+    /** Explicit work budget for rejection sampling. Exhaustion fails the plan;
+     * it never silently deletes requested geography or changes the seed. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 PlacementAttemptsPerNode=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldConstructionChoice> Choices;
+};
+
+UCLASS(BlueprintType)
+class OFFLINEGAME_API UOGWorldConstructionDefinition : public UOGReusableDefinition
+{
+    GENERATED_BODY()
+public:
+    UOGWorldConstructionDefinition() { System=SystemId(); }
+    static FName SystemId() { return TEXT("world_construction"); }
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> AllowedCauseEventTypes;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString EligibilityJson=TEXT("{\"constant\":false}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RootTags;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldConstructionArchetype> Archetypes;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldConstructionLayer> Layers;
+    virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+    virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
+};
+
+USTRUCT()
+struct OFFLINEGAME_API FOGConstructedWorldNode
+{
+    GENERATED_BODY()
+    UPROPERTY() FOGEntityId LocationId;
+    UPROPERTY() FOGEntityId ParentLocationId;
+    UPROPERTY() FName Layer;
+    UPROPERTY() FName Archetype;
+    UPROPERTY() FTransform RootLocalTransform;
+};
+struct OFFLINEGAME_API FOGWorldConstructionRequest
+{
+    FOGEntityId RequestId,ParentLocationId,RealityId,TimeDomainId,CauseEventId;
+    FOGContentId DefinitionId;
+    int64 Seed=0;
+};
+struct OFFLINEGAME_API FOGWorldConstructionSnapshot
+{
+    FOGWorldConstructionRequest Request;
+    FOGEntityId ReceiptId;
+    int64 CreatedWorldTick=0;
+    FString DefinitionProvenanceJson;
+    TArray<FOGConstructedWorldNode> Nodes;
+};
+
+/** Pure seeded planning and actual publication into the existing WorldStore.
+ * It creates neither artistic assets nor player knowledge/ownership. */
+class OFFLINEGAME_API FOGWorldConstructionService
+{
+public:
+    static bool Build(const UOGWorldConstructionDefinition& Definition,const FOGWorldConstructionRequest& Request,
+        TArray<FOGConstructedWorldNode>& Out,FString& Error);
+    static bool Construct(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGWorldConstructionRequest& Request,
+        const FOGStrategicRuleContext& Context,TArray<FOGEntityId>& Created,FString& Error);
+    static bool Read(IOGWorldStore& Store,const FOGEntityId& Request,int64 Tick,
+        bool& Found,FOGWorldConstructionSnapshot& Out,FString& Error);
+};

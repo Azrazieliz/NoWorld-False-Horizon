@@ -13,16 +13,15 @@ class UImage;
 class UTextBlock;
 class UBorder;
 class UOGGate12VacantThroneSceneWidget;
+class UOGNativePresentationBackdrop;
 class UOGGate12OpeningActionButton;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(
     FOGGate12NativeOpeningAction, FName, Action);
 
 /**
- * Source-native, data-driven opening controls. The frozen Gate10 direction 04
- * Vacant Throne requires separate authored scene/animation assets before the
- * opening can ever be visually accepted. Do NOT use the design-reference PNG
- * as clickable game UI or display fictional saved-world data.
+ * Native opening controls over independently installed presentation content.
+ * Optional scenery has no authority over World creation, saves, or player actions.
  */
 UCLASS()
 class OFFLINEGAME_API UOGGate12NativeOpeningWidget : public UUserWidget
@@ -62,6 +61,7 @@ private:
     FName Page = FName(TEXT("main"));
 
     UPROPERTY(Transient) TObjectPtr<UVerticalBox> Menu;
+    UPROPERTY(Transient) TObjectPtr<UOGNativePresentationBackdrop> PresentationBackdrop;
     UPROPERTY(Transient) TObjectPtr<UOGGate12OpeningActionButton> RecoveryIcon;
     UPROPERTY(Transient) TObjectPtr<UOGGate12OpeningActionButton> SettingsIcon;
     UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> MenuSlot;

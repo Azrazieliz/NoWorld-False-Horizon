@@ -7,6 +7,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/BlueprintPlatformLibrary.h"
 #include "OfflineGame.h"
+#include "Runtime/OGPlayerProfileSettings.h"
 
 void UOGPresentationModeSubsystem::Initialize(
     FSubsystemCollectionBase& Collection)
@@ -14,10 +15,17 @@ void UOGPresentationModeSubsystem::Initialize(
     Super::Initialize(Collection);
     CurrentMode = EOGPresentationMode::World;
     bWorldPresentationSuspended = false;
+    FOGPlayerProfileSettings Profile;
+    FString Error;
+    if (FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(), Profile, Error))
+        OrientationLock = Profile.OrientationLock;
+    ProfileHandle = FOGPlayerProfileSettingsService::OnSettingsChanged().AddUObject(this, &ThisClass::ApplyPlayerProfile);
 }
 
 void UOGPresentationModeSubsystem::Deinitialize()
 {
+    FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(ProfileHandle);
+    ProfileHandle.Reset();
     RestoreWorldPresentation();
     RegisteredWorldActors.Reset();
     PriorHiddenState.Reset();
@@ -207,13 +215,18 @@ void UOGPresentationModeSubsystem::RestoreWorldPresentation()
 void UOGPresentationModeSubsystem::ApplyOrientationForMode(
     EOGPresentationMode Mode)
 {
-    // FROZEN GATE12 MODE CONTRACT: Ruler is portrait-only, World is
-    // landscape-only. This is presentation state, not a mutable preference.
-    // Old saved OrientationLock values must NEVER override the game mode.
+    // Automatic follows the approved mode; a player's explicit accessibility
+    // lock controls screen orientation without changing canonical gameplay.
+    const bool bPortrait = OrientationLock == TEXT("portrait") ||
+        (OrientationLock != TEXT("landscape") && Mode == EOGPresentationMode::Ruler);
     UBlueprintPlatformLibrary::SetAllowedDeviceOrientation(
-        Mode == EOGPresentationMode::Ruler
-            ? EScreenOrientation::PortraitSensor
-            : EScreenOrientation::LandscapeSensor);
+        bPortrait ? EScreenOrientation::PortraitSensor : EScreenOrientation::LandscapeSensor);
+}
+
+void UOGPresentationModeSubsystem::ApplyPlayerProfile(const FOGPlayerProfileSettings& Profile)
+{
+    OrientationLock = Profile.OrientationLock;
+    ApplyOrientationForMode(CurrentMode);
 }
 
 void UOGPresentationModeSubsystem::SetMode(

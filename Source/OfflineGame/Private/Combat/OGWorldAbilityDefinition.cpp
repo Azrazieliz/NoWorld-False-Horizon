@@ -1,6 +1,46 @@
 #include "Combat/OGWorldAbilityDefinition.h"
 #include "Engine/StaticMesh.h"
 
+bool FOGWorldProjectileTrajectory::Validate(float Radius,FString& Error) const
+{
+    if (static_cast<uint8>(Shape)>static_cast<uint8>(EOGWorldProjectileShape::Capsule) ||
+        BoxHalfExtents.ContainsNaN() || !FMath::IsFinite(CapsuleHalfHeight) ||
+        (Shape==EOGWorldProjectileShape::Box && (BoxHalfExtents.X<=0 || BoxHalfExtents.Y<=0 || BoxHalfExtents.Z<=0)) ||
+        (Shape!=EOGWorldProjectileShape::Box && !BoxHalfExtents.IsZero()) ||
+        (Shape==EOGWorldProjectileShape::Capsule && (Radius<=0 || CapsuleHalfHeight<Radius)) ||
+        (Shape!=EOGWorldProjectileShape::Capsule && CapsuleHalfHeight!=0))
+    { Error=TEXT("Projectile collision requires exact finite dimensions for its authored native shape."); return false; }
+    if (Guidance==EOGWorldProjectileGuidance::Ballistic)
+    {
+        if (AcceptedTargetIndex==0 && TurnDegreesPerSecond==0 && !bPredictTargetVelocity && MaximumPredictionSeconds==0 &&
+            OnTargetUnavailable==EOGWorldProjectileTargetLoss::Unspecified) return true;
+        Error=TEXT("Ballistic delivery cannot silently carry unused target-steering terms."); return false;
+    }
+    if (Guidance!=EOGWorldProjectileGuidance::TrackAcceptedTarget || AcceptedTargetIndex<0 ||
+        !FMath::IsFinite(TurnDegreesPerSecond) || TurnDegreesPerSecond<=0 ||
+        !FMath::IsFinite(MaximumPredictionSeconds) ||
+        (bPredictTargetVelocity?MaximumPredictionSeconds<=0:MaximumPredictionSeconds!=0) ||
+        (OnTargetUnavailable!=EOGWorldProjectileTargetLoss::ContinueVelocity && OnTargetUnavailable!=EOGWorldProjectileTargetLoss::HoldPosition))
+    { Error=TEXT("Guided delivery requires an accepted target, authored turn rate, prediction horizon and target-loss behavior."); return false; }
+    return true;
+}
+
+bool FOGWorldAbilitySpecification::ReadGuidanceTargets(const TArray<FOGEntityId>& AcceptedTargets,
+    TArray<FOGEntityId>& Out,FString& Error) const
+{
+    Out.Reset();
+    for (const auto& Step:Steps)
+    {
+        const auto& Trajectory=Step.ProjectileTrajectory;
+        if (Trajectory.Guidance!=EOGWorldProjectileGuidance::TrackAcceptedTarget) continue;
+        if (!AcceptedTargets.IsValidIndex(Trajectory.AcceptedTargetIndex) ||
+            !AcceptedTargets[Trajectory.AcceptedTargetIndex].IsValid())
+        { Error=TEXT("The guided World delivery requires its original accepted target."); return false; }
+        Out.Add(AcceptedTargets[Trajectory.AcceptedTargetIndex]);
+    }
+    return true;
+}
+
 bool FOGWorldProjectileLifecycle::Validate(FString& Error) const
 {
     if (Lifetime==EOGWorldProjectileLifetime::CastBound)
@@ -64,6 +104,25 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
     for (const auto& Step:Steps)
     {
         if (!Step.ProjectileLifecycle.Validate(Error)) return false;
+        if (!Step.ProjectileTrajectory.Validate(Step.RadiusCentimeters,Error)) return false;
+        if (Step.MaximumSurfaceDeflections<0 ||
+            (Step.ProjectileSurfaceResponses.IsEmpty()?Step.MaximumSurfaceDeflections!=0:
+                (Step.MaximumSurfaceDeflections<1 || Step.Delivery!=EOGWorldAbilityDelivery::Projectile ||
+                 Step.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent)))
+        { Error=TEXT("Material response requires a retained independent delivery and its authored finite deflection count."); return false; }
+        TSet<FSoftObjectPath> SurfaceMaterials;
+        for (const auto& Response:Step.ProjectileSurfaceResponses)
+        {
+            if (!Response.Validate(Error)) return false;
+            const auto Path=Response.PhysicalMaterial.ToSoftObjectPath();
+            if (SurfaceMaterials.Contains(Path))
+            { Error=TEXT("One projectile material cannot select ambiguous surface responses."); return false; }
+            SurfaceMaterials.Add(Path);
+        }
+        if (Step.Delivery!=EOGWorldAbilityDelivery::Projectile &&
+            (Step.ProjectileTrajectory.Shape!=EOGWorldProjectileShape::Sphere ||
+             Step.ProjectileTrajectory.Guidance!=EOGWorldProjectileGuidance::Ballistic))
+        { Error=TEXT("Native projectile geometry and steering require a projectile delivery."); return false; }
         if (Step.ProjectileLifecycle.Lifetime==EOGWorldProjectileLifetime::Independent)
         {
             if (Step.Delivery!=EOGWorldAbilityDelivery::Projectile)
@@ -75,7 +134,8 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
             static_cast<uint8>(Step.Delivery)>static_cast<uint8>(EOGWorldAbilityDelivery::Projectile) ||
             !FMath::IsFinite(Step.RangeCentimeters) || Step.RangeCentimeters<0 ||
             !FMath::IsFinite(Step.RadiusCentimeters) || Step.RadiusCentimeters<0 ||
-            (Step.Delivery!=EOGWorldAbilityDelivery::Direct && Step.RadiusCentimeters<=0) ||
+            (Step.Delivery!=EOGWorldAbilityDelivery::Direct && Step.RadiusCentimeters<=0 &&
+                (Step.Delivery!=EOGWorldAbilityDelivery::Projectile || Step.ProjectileTrajectory.Shape!=EOGWorldProjectileShape::Box)) ||
             ((Step.Delivery==EOGWorldAbilityDelivery::Sphere || Step.Delivery==EOGWorldAbilityDelivery::Projectile) && Step.RangeCentimeters<=0) ||
             (Step.Delivery==EOGWorldAbilityDelivery::MeleeSweep && (Step.StartSocket.IsNone() || Step.EndSocket.IsNone())) ||
             (Step.Delivery==EOGWorldAbilityDelivery::Projectile && (!FMath::IsFinite(Step.ProjectileSpeed) || Step.ProjectileSpeed<=0 ||

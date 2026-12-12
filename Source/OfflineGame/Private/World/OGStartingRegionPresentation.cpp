@@ -2633,9 +2633,11 @@ void AOGWorldPrototypeCharacter::ToggleSprintPreference()
 
 void AOGWorldPrototypeCharacter::CycleOrientationOverride()
 {
-    // Legacy control intentionally disabled. The authoritative presentation
-    // subsystem locks World to landscape and Ruler to portrait.
-    // Preserve the saved profile rather than rewriting an unrelated setting.
+    FOGPlayerProfileSettings Profile;
+    if (!LoadMutablePlayerProfile(Profile)) return;
+    Profile.OrientationLock = Profile.OrientationLock == TEXT("portrait") ? FName(TEXT("landscape")) :
+        Profile.OrientationLock == TEXT("landscape") ? FName(TEXT("automatic")) : FName(TEXT("portrait"));
+    SaveMutablePlayerProfileAndApply(Profile);
 }
 
 void AOGWorldPrototypeCharacter::ToggleLeftHandedControls()
@@ -9496,13 +9498,10 @@ void AOGWorldPresentationHud::DrawHUD()
             if (IsSettingsRowVisible(Y))
                 DrawFoundationText(TEXT("Orientation"), MainText, Left,
                     ProjectSettingsY(Y) + 7.0f * Scale, nullptr, 0.54f * Scale, false);
-            // Fixed per-mode orientation. Do not offer a selector that can
-            // force portrait World or landscape Ruler.
-            if (IsSettingsRowVisible(Y))
-                DrawFoundationText(TEXT("AUTO BY MODE"), MainText,
-                    Left + RowWidth - ValueW,
-                    ProjectSettingsY(Y) + 7.0f * Scale, nullptr,
-                    0.48f * Scale, false);
+            const FName Orientation = Character->GetOrientationOverride();
+            DrawHitButton(Orientation == TEXT("portrait") ? TEXT("PORTRAIT") :
+                Orientation == TEXT("landscape") ? TEXT("LANDSCAPE") : TEXT("AUTOMATIC"),
+                TEXT("OG.Settings.Orientation"), Left + RowWidth - ValueW, Y, ValueW, ButtonH, .48f);
             Y += RowStep;
 
             DrawAdjustableRow(
@@ -11881,6 +11880,10 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     else if (BoxName == FName(TEXT("OG.Settings.Page.Content")))
     {
         Character->SetFoundationSettingsPage(3);
+    }
+    else if (BoxName == FName(TEXT("OG.Settings.Orientation")))
+    {
+        Character->CycleOrientationOverride();
     }
     else if (BoxName == FName(TEXT("OG.Settings.CameraH.Minus")))
     {

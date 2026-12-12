@@ -1,0 +1,32 @@
+#pragma once
+
+#include "Intelligence/OGIntelligenceContentDefinition.h"
+#include "Persistence/OGWorldStore.h"
+
+struct FOGStrategicRuleContext;
+
+/** Prospective semantic admission of published, source-proven definitions. The
+ * resulting receipts are causes for the normal intelligence planner; the same
+ * gameplay services still own introduction, costs, geography and acquisition. */
+class OFFLINEGAME_API FOGIntelligenceContentAdmissionService
+{
+public:
+    FOGIntelligenceContentAdmissionService(IOGWorldStore& InStore,FOGOptionalPackageHost* InHost)
+        :Store(InStore),Host(InHost) {}
+    /** Cursor is host work progress, not World time. Restart on registry changes.
+     * Replaying completed entries is idempotent and preserves their first cause. */
+    bool Reconcile(int64 Tick,int32 MaximumEntries,int32& Cursor,bool& bMore,FString& Error);
+    /** Returned meanings are explicitly availability data or individual beliefs.
+     * No ownership, instance, disclosure or historical fact is inferred. */
+    bool Project(const FOGEntityId& Perspective,bool bWorldAuthor,const TArray<FName>& Systems,
+        int64 Tick,int32 MaximumEntries,TArray<TSharedPtr<FJsonValue>>& Out,bool& bComplete,FString& Error,
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>* RetainedConsumers=nullptr) const;
+    /** Rechecks current admission, exact source revision and canonical
+     * prospective restrictions for a selected content operand. */
+    bool ResolveOperand(const FOGEntityId& Admission,const FString& ExpectedRevision,
+        bool bProspectiveIntroduction,const FOGStrategicRuleContext& Context,FOGContentId& Out,FString& Error) const;
+private:
+    IOGWorldStore& Store;
+    FOGOptionalPackageHost* Host=nullptr;
+};
+

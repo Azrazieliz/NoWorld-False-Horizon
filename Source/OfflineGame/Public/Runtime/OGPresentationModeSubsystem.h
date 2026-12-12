@@ -5,6 +5,7 @@
 #include "OGPresentationModeSubsystem.generated.h"
 
 class UActorComponent;
+struct FOGPlayerProfileSettings;
 
 UENUM(BlueprintType)
 enum class EOGPresentationMode : uint8
@@ -58,12 +59,15 @@ private:
     void SuspendActorPresentation(AActor* Actor);
     void RestoreActorPresentation(AActor* Actor);
     void ApplyOrientationForMode(EOGPresentationMode Mode);
+    void ApplyPlayerProfile(const FOGPlayerProfileSettings& Profile);
     void ApplyWorldInputSuppression(bool bSuppress);
 
     TWeakObjectPtr<class APlayerController> SuppressedController;
     bool bOwnsInputSuppression = false;
     EOGPresentationMode CurrentMode = EOGPresentationMode::World;
     bool bWorldPresentationSuspended = false;
+    FName OrientationLock = TEXT("automatic");
+    FDelegateHandle ProfileHandle;
 
     TSet<TWeakObjectPtr<AActor>> RegisteredWorldActors;
     TMap<TWeakObjectPtr<AActor>, bool> PriorHiddenState;

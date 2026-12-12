@@ -293,18 +293,56 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
         GetVisualPackageHost(),DisplaySource,SourceError);
     const auto* Banner=Available?Candidate:nullptr;
     const FLinearColor Main(.92f,.91f,.94f,1),GachaMuted(.59f,.59f,.65f,1),Gold(.72f,.62f,.44f,1);
-    auto Place=[this](UWidget* W,float X,float Y,float Width,float Height,int32 Z=0)
+    const FVector2D AvailableSize=GetCachedGeometry().GetLocalSize();
+    const bool Wide=AvailableSize.X>AvailableSize.Y;
+    // Portrait retains the approved composition. Landscape gives illustration
+    // and acquisition controls their own columns instead of stretching it.
+    TMap<FName,FVector4> WideLayout;
+    WideLayout.Add(TEXT("hero"),FVector4(.025,.15,.475,.73));
+    WideLayout.Add(TEXT("art"),FVector4(.045,.17,.435,.60));
+    WideLayout.Add(TEXT("title"),FVector4(.04,.04,.43,.08));
+    WideLayout.Add(TEXT("featured"),FVector4(.05,.79,.43,.07));
+    WideLayout.Add(TEXT("wallet"),FVector4(.54,.04,.41,.12));
+    WideLayout.Add(TEXT("banner"),FVector4(.54,.29,.41,.12));
+    WideLayout.Add(TEXT("pity"),FVector4(.54,.42,.41,.07));
+    WideLayout.Add(TEXT("pitybar"),FVector4(.55,.50,.40,.005));
+    WideLayout.Add(TEXT("pager"),FVector4(.68,.53,.13,.07));
+    WideLayout.Add(TEXT("cost-one"),FVector4(.53,.63,.21,.06));
+    WideLayout.Add(TEXT("cost-ten"),FVector4(.77,.63,.21,.06));
+    WideLayout.Add(TEXT("feedback"),FVector4(.53,.87,.44,.045));
+    WideLayout.Add(TEXT("gacha-rates"),FVector4(.54,.18,.19,.08));
+    WideLayout.Add(TEXT("gacha-history-toggle"),FVector4(.76,.18,.19,.08));
+    WideLayout.Add(TEXT("gacha-banner-previous"),FVector4(.54,.53,.13,.07));
+    WideLayout.Add(TEXT("gacha-banner-next"),FVector4(.82,.53,.13,.07));
+    WideLayout.Add(TEXT("gacha-draw-1"),FVector4(.53,.70,.21,.10));
+    WideLayout.Add(TEXT("gacha-draw-10"),FVector4(.77,.70,.21,.10));
+    WideLayout.Add(TEXT("details"),FVector4(.55,.81,.18,.055));
+    WideLayout.Add(TEXT("gacha-results"),FVector4(.77,.81,.19,.055));
+    WideLayout.Add(TEXT("modal"),FVector4(.08,.04,.84,.86));
+    WideLayout.Add(TEXT("gacha-overlay-close"),FVector4(.79,.055,.11,.08));
+    WideLayout.Add(TEXT("confirm"),FVector4(.51,.76,.38,.10));
+    WideLayout.Add(TEXT("review"),FVector4(.11,.76,.36,.10));
+    WideLayout.Add(TEXT("gacha-reveal-next"),FVector4(.12,.77,.35,.09));
+    WideLayout.Add(TEXT("gacha-reveal-all"),FVector4(.53,.77,.35,.09));
+    auto Place=[this,Wide,&WideLayout](UWidget* W,float X,float Y,float Width,float Height,int32 Z=0,FName Lane=NAME_None)
     {
         auto* Slot=Gate10PortraitGachaCanvas->AddChildToCanvas(W);
-        Slot->SetAnchors(FAnchors(X/864.f,Y/1536.f,(X+Width)/864.f,(Y+Height)/1536.f));
+        FVector4 Rect(X/864.f,Y/1536.f,Width/864.f,Height/1536.f);
+        if (Wide)
+        {
+            if (const auto* Layout=WideLayout.Find(Lane)) Rect=*Layout;
+            else if (Lane.ToString().StartsWith(TEXT("nav/")))
+                Rect=FVector4(.008+.198*FCString::Atoi(*Lane.ToString().Mid(4)),.92,.192,.075);
+        }
+        Slot->SetAnchors(FAnchors(Rect.X,Rect.Y,Rect.X+Rect.Z,Rect.Y+Rect.W));
         Slot->SetOffsets(FMargin(0)); Slot->SetZOrder(Z);
     };
-    auto Text=[this,&Place](const FString& Value,float X,float Y,float W,float H,int32 Size,FLinearColor Color,bool Display=false)
+    auto Text=[this,&Place](const FString& Value,float X,float Y,float W,float H,int32 Size,FLinearColor Color,bool Display=false,FName Lane=NAME_None)
     {
         auto* Label=WidgetTree->ConstructWidget<UTextBlock>();
         Label->SetText(FText::FromString(Value)); Label->SetFont(AcquisitionFont(Size,Display));
         Label->SetColorAndOpacity(Color);Label->SetAutoWrapText(true);Label->SetJustification(ETextJustify::Center);
-        Label->SetVisibility(ESlateVisibility::HitTestInvisible);Place(Label,X,Y,W,H);return Label;
+        Label->SetVisibility(ESlateVisibility::HitTestInvisible);Place(Label,X,Y,W,H,0,Lane);return Label;
     };
     auto Action=[this,&Place](const FString& Caption,const FString& Id,float X,float Y,float W,float H,bool Enabled,
         EOGNativeSurface Kind=EOGNativeSurface::Action,int32 Z=0)
@@ -318,7 +356,11 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
         Label->SetColorAndOpacity(FLinearColor(.92f,.91f,.94f,1));Label->SetJustification(ETextJustify::Center);Label->SetAutoWrapText(true);
         if (auto* Slot=Cast<UButtonSlot>(Button->AddChild(Label)))
         { Slot->SetHorizontalAlignment(HAlign_Fill);Slot->SetVerticalAlignment(VAlign_Center);Slot->SetPadding(FMargin(10,6)); }
-        Place(FOGNativeUiStyle::Surface(*WidgetTree,Button,Kind),X,Y,W,H,Z);return Button;
+        FName Lane(*Id);
+        if (Id.StartsWith(TEXT("gacha-confirm/"))) Lane=TEXT("confirm");
+        else if (Z==22 && (Id.StartsWith(TEXT("gacha-review-")) || Id.StartsWith(TEXT("gacha-ticket/")))) Lane=TEXT("review");
+        else if (Id==TEXT("gacha-rates") && Caption==TEXT("DETAILS")) Lane=TEXT("details");
+        Place(FOGNativeUiStyle::Surface(*WidgetTree,Button,Kind),X,Y,W,H,Z,Lane);return Button;
     };
     FOGPlayerProfileSettings Profile;FString ProfileError;
     if (!FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(),Profile,ProfileError))
@@ -351,22 +393,22 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
     };
     // Retain the approved portrait anchors, draw locations and five-destination navigation.
     auto* Stage=WidgetTree->ConstructWidget<USizeBox>();
-    Place(FOGNativeUiStyle::Surface(*WidgetTree,Stage,EOGNativeSurface::Hero),28,235,808,788);
+    Place(FOGNativeUiStyle::Surface(*WidgetTree,Stage,EOGNativeSurface::Hero),28,235,808,788,0,TEXT("hero"));
     const FOGGachaPoolEntry* Featured=Banner?Banner->Entries.FindByPredicate([](const auto& E){return E.bFeatured&&E.Weight>0;}):nullptr;
     if (!Featured&&Banner) Featured=Banner->Entries.FindByPredicate([](const auto& E){return E.Weight>0;});
     if (Featured)
-        if (auto* Art=Artwork(Featured->IdentityId,Featured->VersionId)) Place(Art,70,260,724,550);
-    Text(TEXT("ACQUISITION"),50,48,550,52,32,Main,true);
+        if (auto* Art=Artwork(Featured->IdentityId,Featured->VersionId)) Place(Art,70,260,724,550,0,TEXT("art"));
+    Text(TEXT("ACQUISITION"),50,48,550,52,32,Main,true,TEXT("title"));
     Text(Banner?FOGInstalledGachaBannerLibrary::DisplayName(*Banner,BannerWorldTick,GetVisualPackageHost()):TEXT("NO ACTIVE BANNER"),
-        90,812,684,112,35,Main,true);
-    if (Featured) Text(Name(Featured->IdentityId),100,754,664,48,21,Main);
-    GachaWalletLabel=Text(TEXT(""),45,115,600,88,18,GachaMuted);
+        90,812,684,112,35,Main,true,TEXT("banner"));
+    if (Featured) Text(Name(Featured->IdentityId),100,754,664,48,21,Main,false,TEXT("featured"));
+    GachaWalletLabel=Text(TEXT(""),45,115,600,88,18,GachaMuted,false,TEXT("wallet"));
     Action(TEXT("RATES"),TEXT("gacha-rates"),686,132,70,88,Available);
     Action(TEXT("HISTORY"),TEXT("gacha-history-toggle"),761,132,94,88,true);
-    GachaPityLabel=Text(TEXT(""),65,930,734,60,17,GachaMuted);
+    GachaPityLabel=Text(TEXT(""),65,930,734,60,17,GachaMuted,false,TEXT("pity"));
     GachaPityBar=WidgetTree->ConstructWidget<UProgressBar>();
     GachaPityBar->SetFillColorAndOpacity(Gold);GachaPityBar->SetVisibility(ESlateVisibility::HitTestInvisible);
-    Place(GachaPityBar,90,1000,684,4);
+    Place(GachaPityBar,90,1000,684,4,0,TEXT("pitybar"));
     TArray<FOGGachaBannerDefinition> Installed; FString Error;
     VisibleGachaBannerIds.Reset();
     GachaNextScheduleTick = -1;
@@ -381,18 +423,18 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
     }
     Action(TEXT("PREVIOUS"),TEXT("gacha-banner-previous"),68,1038,242,80,Installed.Num()>1);
     const int32 Index=Banner?Installed.IndexOfByPredicate([&](const auto& B){return B.BannerId==Banner->BannerId;}):INDEX_NONE;
-    Text(Index==INDEX_NONE?TEXT("NO BANNER"):FString::Printf(TEXT("%d / %d"),Index+1,Installed.Num()),332,1055,242,54,21,GachaMuted);
+    Text(Index==INDEX_NONE?TEXT("NO BANNER"):FString::Printf(TEXT("%d / %d"),Index+1,Installed.Num()),332,1055,242,54,21,GachaMuted,false,TEXT("pager"));
     Action(TEXT("NEXT"),TEXT("gacha-banner-next"),595,1038,243,80,Installed.Num()>1);
     for (int32 I=0;I<2;++I)
     {
         const float X=I==0?50.f:511.f;
         GachaDrawButtons.Add(Action(I==0?TEXT("DRAW x1"):TEXT("DRAW x10"),
             I==0?TEXT("gacha-draw-1"):TEXT("gacha-draw-10"),X,1170,309,100,false,EOGNativeSurface::PrimaryAction));
-        GachaCostLabels.Add(Text(TEXT(""),X-10,1119,329,49,17,GachaMuted));
+        GachaCostLabels.Add(Text(TEXT(""),X-10,1119,329,49,17,GachaMuted,false,I==0?TEXT("cost-one"):TEXT("cost-ten")));
     }
     Action(TEXT("DETAILS"),TEXT("gacha-rates"),151,1289,223,50,Available);
     if (!GachaSavedResults.IsEmpty()) Action(TEXT("LAST RESULTS"),TEXT("gacha-results"),488,1289,227,50,true);
-    if (!GachaFeedback.IsEmpty()) Text(GachaFeedback,45,1341,774,48,17,GachaMuted);
+    if (!GachaFeedback.IsEmpty()) Text(GachaFeedback,45,1341,774,48,17,GachaMuted,false,TEXT("feedback"));
     static const TCHAR* Destinations[]={TEXT("HOME"),TEXT("CHARACTERS"),TEXT("GACHA"),TEXT("TERRITORY"),TEXT("RECORDS")};
     for (int32 I=0;I<5;++I)
     {
@@ -413,8 +455,8 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
         auto* Scroll=WidgetTree->ConstructWidget<UScrollBox>();Scroll->SetScrollBarVisibility(ESlateVisibility::Collapsed);
         auto* Rows=WidgetTree->ConstructWidget<UVerticalBox>();Scroll->AddChild(Rows);
         auto* ModalPadding=WidgetTree->ConstructWidget<UBorder>();ModalPadding->SetBrushColor(FLinearColor::Transparent);
-        ModalPadding->SetPadding(FMargin(22,100,22,176));ModalPadding->AddChild(Scroll);
-        Place(FOGNativeUiStyle::Surface(*WidgetTree,ModalPadding,EOGNativeSurface::Panel),58,250,748,1010,21);
+        ModalPadding->SetPadding(Wide?FMargin(22,72,22,110):FMargin(22,100,22,176));ModalPadding->AddChild(Scroll);
+        Place(FOGNativeUiStyle::Surface(*WidgetTree,ModalPadding,EOGNativeSurface::Panel),58,250,748,1010,21,TEXT("modal"));
         Action(TEXT("CLOSE"),TEXT("gacha-overlay-close"),614,272,156,64,true,EOGNativeSurface::Action,22);
         if (Review)
         {

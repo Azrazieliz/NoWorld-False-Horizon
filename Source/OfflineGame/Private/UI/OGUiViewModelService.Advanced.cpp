@@ -806,10 +806,14 @@ bool FOGUiViewModelService::BuildCharacterHistory(
     }
 
     TSet<FOGEntityId> SeenWorldEvents;
+    TSet<FOGEntityId> OwnedManifestations;
 
     for (const FOGCharacterManifestationRecord& Manifestation :
          Manifestations)
     {
+        if (Manifestation.OwningRulerId != RulerId || Manifestation.IdentityId != IdentityId)
+            continue;
+        OwnedManifestations.Add(Manifestation.ManifestationId);
         FOGCharacterHistoryEntryViewModel Acquisition;
         Acquisition.WorldTick =
             Manifestation.AcquisitionWorldTick;
@@ -819,8 +823,24 @@ bool FOGUiViewModelService::BuildCharacterHistory(
             Manifestation.ManifestationId;
         Acquisition.ManifestationId =
             Manifestation.ManifestationId;
-        Acquisition.ContentId =
-            Manifestation.ActiveVersionId;
+        if (Manifestation.OriginPullEventId.IsValid())
+        {
+            bool Found=false;
+            FOGWorldEvent Origin;
+            if (!Store.TryReadWorldEvent(Manifestation.OriginPullEventId,Found,Origin,OutError)) return false;
+            TSharedPtr<FJsonObject> Payload;
+            FString OriginalIdentity,OriginalVersion;
+            if (Found && Origin.EventType==TEXT("gacha_pull") && Origin.PrimaryEntity==RulerId &&
+                Origin.WorldTick==Manifestation.AcquisitionWorldTick &&
+                Origin.RelatedEntities.Contains(Manifestation.ManifestationId) &&
+                FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Origin.PayloadJson),Payload) && Payload &&
+                Payload->TryGetStringField(TEXT("identity"),OriginalIdentity) && OriginalIdentity==IdentityId.ToString() &&
+                Payload->TryGetStringField(TEXT("version"),OriginalVersion))
+            {
+                const FOGContentId Version(OriginalVersion);
+                if (Version.IsValid()) Acquisition.ContentId=Version;
+            }
+        }
         OutViewModel.Entries.Add(
             MoveTemp(Acquisition));
 
@@ -901,7 +921,7 @@ bool FOGUiViewModelService::BuildCharacterHistory(
     }
 
     TArray<FOGCharacterConvergenceRecord> Convergences;
-    if (!Store.ListCharacterConvergencesByIdentity(
+    if (!OwnedManifestations.IsEmpty() && !Store.ListCharacterConvergencesByIdentity(
             IdentityId,
             Convergences,
             OutError))
@@ -912,6 +932,8 @@ bool FOGUiViewModelService::BuildCharacterHistory(
     for (const FOGCharacterConvergenceRecord& Convergence :
          Convergences)
     {
+        if (Convergence.IdentityId != IdentityId || !OwnedManifestations.Contains(Convergence.ResultManifestationId))
+            continue;
         FOGCharacterHistoryEntryViewModel Entry;
         Entry.WorldTick =
             Convergence.WorldTick;

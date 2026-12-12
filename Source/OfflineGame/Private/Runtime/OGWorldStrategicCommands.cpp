@@ -10,7 +10,10 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGCivilizationLogisticsService.h"
+#include "World/OGLogisticsManagement.h"
 #include "World/OGDomainCoreService.h"
+#include "World/OGDomainManagement.h"
+#include "World/OGDomainConstructionManagement.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGStrategicRuleExecution.h"
@@ -153,6 +156,9 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     { Error = TEXT("Strategic commands require the live canonical session, its Ruler and a stable request identity."); return false; }
     TSharedPtr<FJsonObject> Payload;
     if (!CommandObject(Command.PayloadJson, Payload, Error)) return false;
+    if (Command.Action==EOGWorldStrategicAction::CoreOperation &&
+        (Payload->HasField(TEXT("concept_inputs")) || Payload->HasField(TEXT("construction_review_witness"))) &&
+        !UOGDefinitionLibrary::ValidateUnambiguousJson(Command.PayloadJson,Error)) return false;
     const auto Intent = CommandIntent(Ruler, Command);
     const FString Fingerprint = FMD5::HashAnsiString(*CommandJson(Intent));
     const FOGEntityId ReceiptId = CommandStableId(TEXT("world_strategic_command:") + Ruler.ToString() + TEXT(":") + Command.RequestId.ToString());
@@ -217,19 +223,7 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
                 { Error=TEXT("Development selections must identify actual canonical input instances."); return false; }
                 Request.Selections.Add(FName(*Pair.Key),FOGEntityId(Id));
             }
-        if (Payload->HasField(TEXT("skill_inputs")))
-        {
-            if (!Payload->TryGetObjectField(TEXT("skill_inputs"),Inputs))
-            { Error=TEXT("Skill invention inputs must map authored slot names to exact technique or primitive IDs."); return false; }
-            for (const auto& Pair:(*Inputs)->Values)
-            {
-                FString Value;
-                if (Pair.Key.IsEmpty() || !Pair.Value || !Pair.Value->TryGetString(Value) || !FOGContentId(Value).IsValid() ||
-                    Request.SkillInputs.Contains(FName(*Pair.Key)))
-                { Error=TEXT("Skill invention accepts unique authored slots and valid content IDs only."); return false; }
-                Request.SkillInputs.Add(FName(*Pair.Key),FOGContentId(Value));
-            }
-        }
+        if (!Request.ReadSkillInputs(Payload,TEXT("skill_inputs"),TEXT("skill_input_sequences"),Error)) return false;
         const bool Ok=ExecuteGameplayAction([&](int64 Observed,const FOGWorldStrategicEffectExecutor& Effects,FString& Failure)
         {
             if (!RequireIndividual(Store,Ruler,Command.SubjectId,Observed,true,Failure)) return false;
@@ -251,6 +245,69 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         return Ok;
     }
     if (auto* Library = UOGDefinitionLibrary::Get()) Library->EnsureDiscovered();
+    // A native review is an optional staleness guard, never action authority.
+    // Core has already pumped the real clock. Recheck the exact selected
+    // source/costs here so that due work cannot change a reviewed command on
+    // the boundary between the interface and this transaction.
+    if (Payload->HasField(TEXT("management_review_witness")))
+    {
+        FString Expected,Actual;
+        if (!Payload->TryGetStringField(TEXT("management_review_witness"),Expected) || Expected.IsEmpty())
+        { Error=TEXT("The Domain management review is unavailable."); return false; }
+        if (Command.Action==EOGWorldStrategicAction::CoreOperation)
+        {
+            FOGDomainOperationReview Review;
+            if (!FOGDomainManagement::ReviewOperation(Store,Host,Ruler,Command.SubjectId,Command.DefinitionId,
+                Command.TargetId,Tick,Review,Error)) return false;
+            if (!Review.bMayRequest) { Error=TEXT("The reviewed Core action is no longer available."); return false; }
+            Actual=Review.Witness;
+        }
+        else if (Command.Action==EOGWorldStrategicAction::CrystallizeCore)
+        {
+            FOGDomainGenesisReview Review;
+            if (!FOGDomainManagement::ReviewGenesis(Store,Host,Ruler,Command.TerritoryId,Command.DefinitionId,
+                Tick,Review,Error)) return false;
+            if (!Review.bAvailable) { Error=TEXT("Core crystallization is no longer available."); return false; }
+            Actual=Review.Witness;
+        }
+        else { Error=TEXT("This command does not accept a Domain management review."); return false; }
+        if (Expected!=Actual) { Error=TEXT("The Domain changed after review. Review its current state before confirming."); return false; }
+    }
+    if (Payload->HasField(TEXT("construction_review_witness")))
+    {
+        FString Expected;
+        if (Command.Action!=EOGWorldStrategicAction::CoreOperation || !Payload->HasField(TEXT("concept_inputs")) ||
+            !Payload->TryGetStringField(TEXT("construction_review_witness"),Expected) || Expected.IsEmpty())
+        { Error=TEXT("The explicit Concept review is unavailable for this command."); return false; }
+        FOGDomainConceptConstructionRequest Request;
+        Request.ActorId=Ruler; Request.CoreId=Command.SubjectId; Request.TargetId=Command.TargetId;
+        Request.OperationId=Command.DefinitionId; Request.RequestId=Command.RequestId;
+        FOGDomainConstructionReview Review;
+        if (!Request.ReadInputs(Payload,Error) ||
+            !FOGDomainConstructionManagement::Review(Store,Host,Request,Tick,Review,Error)) return false;
+        if (!Review.bMayRequest || Review.Witness!=Expected)
+        { Error=TEXT("The selected Concepts, source or costs changed. Review the current construction before confirming."); return false; }
+    }
+    if (Payload->HasField(TEXT("logistics_review_witness")))
+    {
+        FString Expected;
+        if (Command.Action!=EOGWorldStrategicAction::StartShipment ||
+            !Payload->TryGetStringField(TEXT("logistics_review_witness"),Expected) || Expected.IsEmpty())
+        { Error=TEXT("The resource-shipment review is unavailable for this command."); return false; }
+        FOGShipmentRequest Request; Request.OwnerId=Ruler; Request.ProviderId=Command.SubjectId;
+        Request.DestinationOwnerId=Command.TargetId; Request.RouteIds=Command.Participants; Request.Cargo=Command.Resources;
+        if (!CommandId(Payload,TEXT("source_owner_id"),Request.SourceOwnerId,Error) ||
+            !CommandId(Payload,TEXT("moving_army_id"),Request.MovingArmyId,Error) ||
+            !CommandId(Payload,TEXT("reinforce_army_id"),Request.ReinforceArmyId,Error)) return false;
+        const TArray<TSharedPtr<FJsonValue>>* Physical=nullptr;
+        if (Payload->HasField(TEXT("physical_cargo")) &&
+            (!Payload->TryGetArrayField(TEXT("physical_cargo"),Physical) || !Physical || !Physical->IsEmpty()))
+        { Error=TEXT("A resource-only shipment review cannot authorize different physical cargo."); return false; }
+        FOGLogisticsDepartureReview Review;
+        if (!FOGLogisticsManagement::ReviewResourceShipment(Store,Host,Request,Tick,Review,Error)) return false;
+        if (!Review.bMayRequest || Review.Witness!=Expected)
+        { Error=TEXT("The route, cargo or departure charges changed. Review the shipment again."); return false; }
+    }
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed = false;
     RootRegistrations.Reset();
@@ -271,7 +328,16 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
             Tick, Out.EntityId, Error, Host)) return false;
         break;
     case EOGWorldStrategicAction::CoreOperation:
-        if (!Cores.ExecuteOperation(Ruler, Command.SubjectId, Command.DefinitionId, Command.TargetId,
+        if (Payload->HasField(TEXT("concept_inputs")))
+        {
+            FOGDomainConceptConstructionRequest Request;
+            Request.ActorId=Ruler; Request.CoreId=Command.SubjectId; Request.TargetId=Command.TargetId;
+            Request.OperationId=Command.DefinitionId; Request.RequestId=Command.RequestId;
+            FOGContentId ResultConcept;
+            if (!Request.ReadInputs(Payload,Error) ||
+                !FOGDomainConceptSynthesisService::Execute(Store,Host,Request,Tick,ResultConcept,Error)) return false;
+        }
+        else if (!Cores.ExecuteOperation(Ruler, Command.SubjectId, Command.DefinitionId, Command.TargetId,
             Command.RequestId, Tick, Error, Host)) return false;
         Out.EntityId = Command.SubjectId;
         break;

@@ -3,6 +3,8 @@
 #include "UI/OGReportPresentation.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "UI/OGNativeUiStyle.h"
+#include "UI/OGNativePresentationBackdrop.h"
+#include "UI/OGNativeCharacterInspectionWidget.h"
 #include "Misc/ScopeExit.h"
 
 #include "Gacha/OGSharedGachaBannerDefinition.h"
@@ -142,6 +144,7 @@ void UOGGate12RulerActionButton::InvokeAction()
 void UOGGate12NativeRulerWidget::NativeOnInitialized()
 {
     Super::NativeOnInitialized();
+    SetIsFocusable(true);
     BuildRoot();
 }
 
@@ -165,6 +168,9 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetDiplomacy);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGathering);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetTurnFormationEditor);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetContentPackages);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetTerritoryStrategy);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetNativeRecords);
         Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
         Core->OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleGatheringEvents);
         Core->OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleContentPackageReleaseEvents);
@@ -180,6 +186,7 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
 
 void UOGGate12NativeRulerWidget::NativeDestruct()
 {
+    SavePageScroll();
     ResetTurnFormationEditor();
     ResetGachaUi();
     ResetNarrativePage();
@@ -187,6 +194,9 @@ void UOGGate12NativeRulerWidget::NativeDestruct()
     ResetDiplomacy();
     ResetGathering();
     ResetCharacterDevelopment();
+    ResetContentPackages();
+    ResetTerritoryStrategy();
+    ResetNativeRecords();
     if (UOGGameCoreSubsystem* Core = GetGameInstance()
             ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr)
     {
@@ -202,7 +212,13 @@ void UOGGate12NativeRulerWidget::NativeTick(
     const FGeometry& MyGeometry, float InDeltaTime)
 {
     Super::NativeTick(MyGeometry, InDeltaTime);
+    if (bRestorePageScroll && PageScroll)
+    {
+        PageScroll->SetScrollOffset(PageScrollOffsets.FindRef(CurrentPageKey));
+        bRestorePageScroll = false;
+    }
     SynchronizeGachaUi();
+    RestoreNativeRecordFocus();
     if (bGatheringOpen && bGatheringRefresh && !bGatheringBusy)
     {
         bGatheringRefresh=false;
@@ -211,18 +227,33 @@ void UOGGate12NativeRulerWidget::NativeTick(
     const UGameInstance* GI = GetGameInstance();
     const UOGGate12RulerSessionSubsystem* Session =
         GI ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    if (ContentPackageRulerId.IsValid() && (!Session || !Session->IsBoundToStoredRuler() ||
+        Session->BoundRulerId!=ContentPackageRulerId)) ResetContentPackages();
     if (bContentPackagesRefresh && !bContentPackageCommandInFlight)
     {
         bContentPackagesRefresh=false;
         const bool bRefreshPackages=Session && Session->IsBoundToStoredRuler() &&
             Session->CurrentDestination==EOGRulerPrimaryDestination::Records && RecordsSection==4;
-        if (bRefreshPackages) BuildCurrentPage();
+        if (bRefreshPackages) { ClearContentPackageReview(); RefreshContentPackages(); }
     }
+    if (ContentPackageRows.IsValid() && Session && Session->IsBoundToStoredRuler() &&
+        Session->CurrentDestination==EOGRulerPrimaryDestination::Records && RecordsSection==4)
+    {
+        const float Width=ContentPackageRows->GetCachedGeometry().GetLocalSize().X;
+        if (Width>200.f && FMath::Abs(Width-LastContentLibraryWidth)>8.f) RebuildContentPackageRows();
+        RestoreContentPackageFocus();
+    }
+    const bool bTerritoryContextChanged=TerritoryStrategyRuler.IsValid() && (!Session || !Session->IsBoundToStoredRuler() ||
+        Session->BoundRulerId!=TerritoryStrategyRuler);
+    if (bTerritoryContextChanged) ResetTerritoryStrategy();
+    const bool bRecordsContextChanged=NativeRecordsRuler.IsValid() && (!Session || !Session->IsBoundToStoredRuler() ||
+        Session->BoundRulerId!=NativeRecordsRuler);
+    if (bRecordsContextChanged) ResetNativeRecords();
     const bool bInventoryContextChanged = SynchronizeInventoryContext(Session);
     const bool bNarrativeContextChanged = NarrativePageRulerId.IsValid() &&
         (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId != NarrativePageRulerId);
     if (bNarrativeContextChanged) ResetNarrativePage();
-    if (SynchronizeDevelopmentContext(Session) || bInventoryContextChanged || bNarrativeContextChanged)
+    if (SynchronizeDevelopmentContext(Session) || bInventoryContextChanged || bNarrativeContextChanged || bTerritoryContextChanged || bRecordsContextChanged)
         BuildCurrentPage();
     if (!bTurnFormationOpen&&RosterGrid&&Content&&Session&&Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&OpenIdentityIndex==INDEX_NONE)
     {
@@ -231,37 +262,28 @@ void UOGGate12NativeRulerWidget::NativeTick(
         { LastRosterLayoutWidth=Width;RebuildRosterGrid();if (auto* Style=UOGReactiveUiSubsystem::Find(this)) Style->TrackTree(this); }
     }
     const FVector2D ViewportSize = MyGeometry.GetLocalSize();
-    // Ruler has NO landscape presentation. During the device's asynchronous
-    // rotation from World, hide the whole Ruler surface until portrait fits.
-    // In portrait, use the user-approved Gacha canvas or native other pages.
-    const bool bPortrait = ViewportSize.Y > ViewportSize.X;
-    if (bPortrait && FullPageEmptyCharactersStage)
+    const bool bWide = ViewportSize.X > ViewportSize.Y;
+    if (HomeSceneBounds)
+        HomeSceneBounds->SetHeightOverride(FMath::Max(420.f,ViewportSize.Y-(bWide?150.f:190.f)));
+    if (FullPageEmptyCharactersStage)
+        FullPageEmptyCharactersStage->SetHeightOverride(FMath::Max(320.f,ViewportSize.Y-230.f));
+    if (bWide != bLastLayoutWide && ViewportSize.X > 0.f && ViewportSize.Y > 0.f)
     {
-        // No one-third-screen Character panel on tall phone displays.
-        // The safe-zone root has its own top title and bottom nav; this
-        // stage owns the entire remaining scrolling content height.
-        const float FullHeight=FMath::Max(1130.f,ViewportSize.Y-212.f);
-        if (FMath::Abs(FullHeight-LastCharactersViewportHeight)>5.f)
-        {
-            FullPageEmptyCharactersStage->SetHeightOverride(FullHeight);
-            LastCharactersViewportHeight=FullHeight;
-        }
+        bLastLayoutWide = bWide;
+        BuildCurrentPage();
     }
-    const bool bGachaVisible = bPortrait && Session &&
+    const bool bGachaVisible = Session && Session->IsBoundToStoredRuler() &&
         Session->CurrentDestination == EOGRulerPrimaryDestination::Gacha;
     bGachaChromeWasVisible = bGachaVisible;
     if (Gate10PortraitGachaCanvas)
-        Gate10PortraitGachaCanvas->SetVisibility(
-            bGachaVisible ? ESlateVisibility::Visible
-                          : ESlateVisibility::Collapsed);
-    if (Screen)
-        Screen->SetVisibility(
-            !bPortrait || bGachaVisible ? ESlateVisibility::Hidden
-                                        : ESlateVisibility::Visible);
+        Gate10PortraitGachaCanvas->SetVisibility(bGachaVisible ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    if (Screen) Screen->SetVisibility(bGachaVisible ? ESlateVisibility::Hidden : ESlateVisibility::Visible);
+
 }
 
 void UOGGate12NativeRulerWidget::ShowWorldTransitionError(const FString& Error)
 {
+    PlayerActionContext = TEXT("world");
     LastUiError = Error;
     BuildCurrentPage();
 }
@@ -362,6 +384,7 @@ void UOGGate12NativeRulerWidget::BuildRoot()
     // never expose Slate's bright platform-default scrollbar in the
     // approved dark Ruler presentation (observed as a white right rail).
     Scroll->SetScrollBarVisibility(ESlateVisibility::Collapsed);
+    PageScroll = Scroll;
     UVerticalBoxSlot* ScrollSlot = Screen->AddChildToVerticalBox(Scroll);
     ScrollSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
     ScrollSlot->SetPadding(FMargin(9.0f, 4.0f, 9.0f, 4.0f));
@@ -648,13 +671,20 @@ void UOGGate12NativeRulerWidget::BuildNav()
 
 void UOGGate12NativeRulerWidget::RefreshFromCanonical()
 {
+    CharacterSectionManifestation=FOGEntityId();
+    ComparedManifestation=FOGEntityId();
+    CharacterHistoryBefore=CharacterHistoryNext=FOGWorldEventCursor();
+    CharacterHistoryBack.Reset();
     // An explicit refresh may follow recovery of a world with the same IDs.
     // Require a fresh review rather than keeping a previous world's quote.
     ResetCharacterDevelopment();
     ClearGachaReview();
     ClearInventoryReview();
     ClearNarrativeReview();
+    ClearContentPackageReview();
     ClearTerritoryProjectReview();
+    ClearTerritoryStrategyReview();
+    ResetNativeRecordPage();
     if (!Screen) BuildRoot();
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
@@ -689,7 +719,22 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
 
     ReleaseTurnFormationArtwork();
     if (!Content) return;
+    SavePageScroll();
+    if (HomeScene) HomeScene->SetPresentationActive(false);
+    HomeScene = nullptr;
+    HomeSceneBounds = nullptr;
+    ManifestationLabelEditor = nullptr;
+    ManagementIdentity = FOGContentId();
+    ManagementManifestation = FOGEntityId();
+    CharacterSkillRows = nullptr;
+    CharacterSkillSummary = nullptr;
+    ContentPackageRows.Reset();
+    ContentPackageSummary.Reset();
+    NativeRecordRows.Reset();
+    NativeRecordSearchWidget.Reset();
     RosterGrid = nullptr;
+    SaveTerritoryMapView();
+    TerritoryHoldingRows.Reset();
     TerritoryMapWidget = nullptr;
     FullPageEmptyCharactersStage = nullptr;
     LastCharactersViewportHeight = 0.f;
@@ -699,6 +744,13 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    if (Session && OpenIdentityStableId.IsValid())
+    {
+        OpenIdentityIndex = Session->OwnedRoster.IndexOfByPredicate([&](const auto& I){return I.IdentityId==OpenIdentityStableId;});
+        if (OpenIdentityIndex==INDEX_NONE) OpenIdentityStableId=FOGContentId();
+    }
+    CurrentPageKey = NavigationKey();
+    bRestorePageScroll = true;
     SynchronizeDevelopmentContext(Session);
     SynchronizeInventoryContext(Session);
     if (!Session || !Session->IsBoundToStoredRuler() ||
@@ -707,19 +759,19 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
         ResetTerritoryProjectOrders();
         ResetDiplomacy();
         ResetGathering();
+        ClearTerritoryStrategyReview();
     }
     RefreshFrozenScene(Session ? Session->CurrentDestination
                               : EOGRulerPrimaryDestination::Home);
 
     if (!Session || !Session->IsBoundToStoredRuler())
     {
-        AddMessage(Content, TEXT("NO CANONICAL RULER SELECTED"), 25, Gate12RulerGold);
+        AddMessage(Content, TEXT("YOUR WORLD AWAITS"), 25, Gate12RulerGold);
         AddMessage(Content,
-            TEXT("A local player must exist in the current canonical world. "
-                 "Creating one does not grant characters, territory, currency or banners."),
+            TEXT("Continue your existing journey or create your Ruler to begin."),
             18, TextMuted);
-        AddAction(Content, TEXT("CONTINUE EXISTING RULER"), TEXT("restore-ruler"));
-        AddAction(Content, TEXT("CREATE LOCAL RULER"), TEXT("create-ruler"));
+        AddAction(Content, TEXT("CONTINUE YOUR JOURNEY"), TEXT("restore-ruler"));
+        AddAction(Content, TEXT("CREATE YOUR RULER"), TEXT("create-ruler"));
         BuildNav();
         return;
     }
@@ -754,7 +806,7 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     if (Session->CurrentDestination != EOGRulerPrimaryDestination::Home)
         Content->AddChildToVerticalBox(HeadingHeight)
             ->SetPadding(FMargin(4.f,0.f,4.f,8.f));
-    if (!LastUiError.IsEmpty()) AddMessage(Content, LastUiError, 16, TextMuted);
+    if (!LastUiError.IsEmpty()) AddMessage(Content, FOGNativeUiStyle::ActionFailure(PlayerActionContext,LastUiError).ToString(), 16, TextMuted);
     if (bInventoryOpen)
     {
         BuildInventory();
@@ -764,7 +816,6 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     switch (Session->CurrentDestination)
     {
     case EOGRulerPrimaryDestination::Home:
-        AddAction(Content, TEXT("INVENTORY & EQUIPMENT"), TEXT("inventory/open"));
         BuildHome();
         break;
     case EOGRulerPrimaryDestination::Characters:
@@ -799,11 +850,12 @@ void UOGGate12NativeRulerWidget::BuildHome()
     // A full-height grey placeholder and a second nav rail are prohibited.
     USizeBox* Bounds=WidgetTree->ConstructWidget<USizeBox>(
         USizeBox::StaticClass(),TEXT("Gate10HomeOneSceneNotThreeColumns"));
-    Bounds->SetMinDesiredWidth(390.f);
+    HomeSceneBounds = Bounds;
+    Bounds->SetMinDesiredWidth(240.f);
     // The 505-unit stage rendered only 216 physical pixels on the real
     // portrait fixture. Reserve the actual available tall viewport rather
     // than reproducing a short banner inside an otherwise empty Ruler page.
-    Bounds->SetHeightOverride(1250.f);
+    Bounds->SetHeightOverride(FMath::Max(420.f, GetCachedGeometry().GetLocalSize().Y-190.f));
     UCanvasPanel* Scene=WidgetTree->ConstructWidget<UCanvasPanel>(
         UCanvasPanel::StaticClass(),TEXT("Gate10HomeAnchoredPortraitScene"));
     Bounds->AddChild(Scene);
@@ -832,22 +884,11 @@ void UOGGate12NativeRulerWidget::BuildHome()
     HomeRails->SetVisibility(ESlateVisibility::HitTestInvisible);
     Position(HomeRails,.016f,.011f,.983f,.994f);
 
-    // The former Home wallpaper embedded three obsolete duplicate actions.
-    // Do NOT flatten, mask with opaque panels or present unclickable chrome.
-    // Use the ALREADY APPROVED Opening 04 throne architecture as a subtle
-    // full-width environment backdrop. Canonical content remains a separate
-    // native interactive layer; no character image or ownership is fabricated.
-    if (UTexture2D* HomeArt=LoadObject<UTexture2D>(nullptr,
-        TEXT("/Game/UI/Gate10/Opening/T_Gate10_VacantThroneBackdrop_V1."
-             "T_Gate10_VacantThroneBackdrop_V1")))
-    {
-        UImage* Environment=WidgetTree->ConstructWidget<UImage>(
-            UImage::StaticClass(),TEXT("Gate10HomeApprovedThroneEnvironment"));
-        Environment->SetBrushFromTexture(HomeArt,true);
-        Environment->SetVisibility(ESlateVisibility::HitTestInvisible);
-        Environment->SetOpacity(Session->OwnedRoster.IsEmpty() ? .56f : .26f);
-        Position(Environment,0.f,.08f,1.f,.90f);
-    }
+    HomeScene = WidgetTree->ConstructWidget<UOGNativePresentationBackdrop>(
+        UOGNativePresentationBackdrop::StaticClass(), TEXT("LivingLobbyPresentation"));
+    HomeScene->Configure(TEXT("lobby"));
+    // Scenery is installed independently from the currently selected character.
+    Position(HomeScene,0.f,0.f,1.f,1.f);
 
     auto TextAt=[this,&Position](const FString& String,
         const TCHAR* Key,float X,float Y,float X2,float Y2,
@@ -868,10 +909,25 @@ void UOGGate12NativeRulerWidget::BuildHome()
     // Ruler is the canonical account/world actor, NOT a Character
     // Manifestation. Never show opaque persistence IDs or promote empty
     // ownership records to the Home screen.
-    TextAt(TEXT("RULER MODE"),TEXT("Gate10HomeActualModeTitle"),
+    TextAt(TEXT("NoWorld"),TEXT("Gate10HomeActualModeTitle"),
         .075f,.045f,.92f,.13f,45,Silver);
-    TextAt(TEXT("WORLD OVERVIEW"),TEXT("Gate10HomeCanonicalOverview"),
-        .12f,.535f,.88f,.61f,27,Silver);
+    const auto* LobbyIdentity = Session->OwnedRoster.FindByPredicate([&](const auto& I)
+        { return I.Manifestations.ContainsByPredicate([&](const auto& M){return M.ManifestationId==Session->SelectedManifestationId;}); });
+    if (LobbyIdentity)
+    {
+        TMap<FString,bool> Preferences; FString PreferenceError;
+        FOGGate12CharacterPresentationPreferences::LoadAll(FOGPlayerProfileSettingsService::DefaultProfilePath(),Preferences,PreferenceError);
+        const bool ThreeDimensional=Preferences.FindRef(FOGGate12CharacterPresentationPreferences::MakeKey(
+            Session->BoundRulerId,LobbyIdentity->IdentityId,Session->SelectedManifestationId));
+        auto* Character=WidgetTree->ConstructWidget<UVerticalBox>();
+        AddCharacterVisual(Character,*LobbyIdentity,ThreeDimensional);
+        auto* CharacterFit=WidgetTree->ConstructWidget<UScaleBox>();
+        CharacterFit->SetStretch(EStretch::ScaleToFit);
+        CharacterFit->AddChild(Character);
+        Position(CharacterFit,.08f,.13f,.92f,.65f);
+        if (!LobbyIdentity->DisplayNameKey.IsEmpty())
+            TextAt(LobbyIdentity->DisplayNameKey,TEXT("LobbySelectedCharacter"),.12f,.60f,.88f,.66f,27,Silver);
+    }
 
     auto NativeAction=[this,&Position](const TCHAR* Caption,
         const TCHAR* Action,float Y)
@@ -923,7 +979,8 @@ void UOGGate12NativeRulerWidget::BuildHome()
     // five-way nav; duplicate destinations are removed, not merely hidden.
     const auto* Hud = GetOwningPlayer() ? Cast<AOGWorldPresentationHud>(GetOwningPlayer()->GetHUD()) : nullptr;
     const bool bCanResume = Hud && Hud->HasRetainedOwnedEncounter();
-    NativeAction(bCanResume ? TEXT("RESUME ENCOUNTER") : TEXT("ENTER WORLD"), TEXT("world"), .735f);
+    NativeAction(bCanResume ? TEXT("RESUME ENCOUNTER") : TEXT("ENTER WORLD"), TEXT("world"), .69f);
+    NativeAction(TEXT("INVENTORY & EQUIPMENT"),TEXT("inventory/open"),.80f);
 
     UBorder* Rule=WidgetTree->ConstructWidget<UBorder>(
         UBorder::StaticClass());
@@ -953,7 +1010,7 @@ void UOGGate12NativeRulerWidget::BuildRoster()
     // This is NOT a character Manifestation and is never counted as one.
     if (Session && Session->IsBoundToStoredRuler())
     {
-        AddMessage(Content, TEXT("RULER â€” ORIGINAL PLAYER"), 22, TextMain);
+        AddMessage(Content, TEXT("YOUR RULER"), 22, TextMain);
         AddAction(Content, TEXT("CONTROL THE RULER"), TEXT("select-ruler"));
         AddAction(Content, TEXT("TURN FORMATIONS"), TEXT("formation/open"));
         AddAction(Content, TEXT("INTERACTIONS"), TEXT("interaction/open"));
@@ -978,21 +1035,11 @@ void UOGGate12NativeRulerWidget::BuildRoster()
         UOverlaySlot* BlackFill=EmptyLayers->AddChildToOverlay(Black);
         BlackFill->SetHorizontalAlignment(HAlign_Fill);
         BlackFill->SetVerticalAlignment(VAlign_Fill);
-        // Preserve the approved atmospheric artwork: this is scenery, not
-        // an invented hero or a duplicate of a non-owned Manifestation.
-        if (UTexture2D* ApprovedBack=LoadObject<UTexture2D>(nullptr,
-            TEXT("/Game/UI/Gate10/Opening/T_Gate10_VacantThroneBackdrop_V1."
-                 "T_Gate10_VacantThroneBackdrop_V1")))
-        {
-            UImage* AtmosphericArtwork=WidgetTree->ConstructWidget<UImage>(
-                UImage::StaticClass(),TEXT("CharacterFullPortraitBackdrop"));
-            AtmosphericArtwork->SetBrushFromTexture(ApprovedBack,true);
-            AtmosphericArtwork->SetOpacity(.38f);
-            AtmosphericArtwork->SetVisibility(ESlateVisibility::HitTestInvisible);
-            UOverlaySlot* ArtFill=EmptyLayers->AddChildToOverlay(AtmosphericArtwork);
-            ArtFill->SetHorizontalAlignment(HAlign_Fill);
-            ArtFill->SetVerticalAlignment(VAlign_Fill);
-        }
+        auto* Atmosphere=WidgetTree->ConstructWidget<UOGNativePresentationBackdrop>();
+        Atmosphere->Configure(TEXT("roster"));
+        auto* AtmosphereSlot=EmptyLayers->AddChildToOverlay(Atmosphere);
+        AtmosphereSlot->SetHorizontalAlignment(HAlign_Fill);
+        AtmosphereSlot->SetVerticalAlignment(VAlign_Fill);
         UOGGate12GothicChromeWidget* Frame=
             WidgetTree->ConstructWidget<UOGGate12GothicChromeWidget>(
                 UOGGate12GothicChromeWidget::StaticClass());
@@ -1029,11 +1076,9 @@ void UOGGate12NativeRulerWidget::BuildRoster()
     Search->SetText(FText::FromString(RosterSearchQuery));
     Search->OnTextChanged.AddDynamic(
         this, &UOGGate12NativeRulerWidget::HandleRosterSearchChanged);
+    FOGNativeUiStyle::StyleSearch(*Search);
     Content->AddChildToVerticalBox(Search);
-    const TCHAR* SortModeName = RosterSortMode == 1 ? TEXT("LEVEL")
-        : RosterSortMode == 2 ? TEXT("OWNED COPIES") : TEXT("NAME");
-    AddAction(Content,
-        FString::Printf(TEXT("SORT: %s"), SortModeName), TEXT("roster/sort"));
+    BuildRosterControls();
 
     RosterGrid = WidgetTree->ConstructWidget<UUniformGridPanel>(
         UUniformGridPanel::StaticClass());
@@ -1179,7 +1224,7 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
             bMatches |= M.BuildLabel.Contains(RosterSearchQuery,
                 ESearchCase::IgnoreCase);
         }
-        if (bMatches) VisibleIndices.Add(Index);
+        if (bMatches && MatchesRosterFilters(Identity)) VisibleIndices.Add(Index);
     }
     auto LevelOf = [Session](int32 Index) -> int32
     {
@@ -1192,15 +1237,53 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
                 });
         return Selected ? Selected->Level : 0;
     };
-    VisibleIndices.Sort([this, Session, &LevelOf](int32 A, int32 B)
+    struct FSortKey { bool Known=false; int32 Order=0; FString Text; };
+    TMap<int32,FSortKey> SortKeys;
+    for (int32 Index:VisibleIndices)
+    {
+        const auto& Identity=Session->OwnedRoster[Index];
+        const auto* Selected=Identity.Manifestations.FindByPredicate([&](const auto& M){return M.ManifestationId==Identity.SelectedManifestationId;});
+        FSortKey Key;
+        if (Selected)
+        {
+            FOGNativeUiLabel Label;
+            if (RosterSortMode==1&&UOGNativeUiContentDefinition::FindLabel(TEXT("rank"),Selected->RankId,Label))
+                { Key.Known=true; Key.Order=Label.DisplayOrder; Key.Text=Label.Label.ToString(); }
+            else if (RosterSortMode==4&&UOGNativeUiContentDefinition::FindLabel(TEXT("world_fantasm"),Selected->WorldFantasmGradeId,Label))
+                { Key.Known=true; Key.Order=Label.DisplayOrder; Key.Text=Label.Label.ToString(); }
+            else if (RosterSortMode==2)
+            {
+                TArray<FString> Names;
+                for (const auto& Class:Selected->ClassIds)
+                    if (UOGNativeUiContentDefinition::FindLabel(TEXT("class"),Class,Label)) Names.Add(Label.Label.ToString());
+                Names.Sort(); Key.Known=!Names.IsEmpty(); Key.Text=FString::Join(Names,TEXT(" / "));
+            }
+            else if (RosterSortMode==3&&!Selected->CurrentRarity.IsNone())
+            {
+                static const TArray<FName> Order={TEXT("R"),TEXT("SR"),TEXT("SSR"),TEXT("UR"),TEXT("LR"),TEXT("MR")};
+                Key.Order=Order.IndexOfByKey(Selected->CurrentRarity); Key.Known=Key.Order!=INDEX_NONE;
+                Key.Text=Selected->CurrentRarity.ToString();
+            }
+        }
+        SortKeys.Add(Index,MoveTemp(Key));
+    }
+    VisibleIndices.Sort([this, Session, &LevelOf, &SortKeys](int32 A, int32 B)
     {
         const FOGRosterIdentityViewModel& Left = Session->OwnedRoster[A];
         const FOGRosterIdentityViewModel& Right = Session->OwnedRoster[B];
-        if (RosterSortMode == 1 && LevelOf(A) != LevelOf(B))
-            return LevelOf(A) > LevelOf(B);
-        if (RosterSortMode == 2 &&
+        if (Left.bFavorite!=Right.bFavorite) return Left.bFavorite;
+        if (RosterSortMode>=1&&RosterSortMode<=4)
+        {
+            const auto& L=SortKeys.FindChecked(A); const auto& R=SortKeys.FindChecked(B);
+            if (L.Known!=R.Known) return L.Known;
+            const int32 Order=L.Order==R.Order?L.Text.Compare(R.Text,ESearchCase::IgnoreCase):(L.Order<R.Order?-1:1);
+            if (Order!=0) return bRosterDescending?Order>0:Order<0;
+        }
+        if (RosterSortMode == 5 && LevelOf(A) != LevelOf(B))
+            return bRosterDescending ? LevelOf(A) < LevelOf(B) : LevelOf(A) > LevelOf(B);
+        if (RosterSortMode == 6 &&
             Left.ManifestationCount != Right.ManifestationCount)
-            return Left.ManifestationCount > Right.ManifestationCount;
+            return bRosterDescending ? Left.ManifestationCount < Right.ManifestationCount : Left.ManifestationCount > Right.ManifestationCount;
         const FString L = Left.DisplayNameKey.IsEmpty()
             ? Left.IdentityId.ToString() : Left.DisplayNameKey;
         const FString R = Right.DisplayNameKey.IsEmpty()
@@ -1209,15 +1292,23 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         return Compared == 0
             ? Left.IdentityId.ToString().Compare(
                 Right.IdentityId.ToString(), ESearchCase::CaseSensitive) < 0
-            : Compared < 0;
+            : (bRosterDescending ? Compared > 0 : Compared < 0);
     });
 
     // Exactly three TALL character portraits filling the full portrait
     // page. 144 Slate units previously used barely half its available
     // width; 262 x 3 plus gutters fits the 840-unit content viewport.
     const float AvailableWidth=Content?Content->GetCachedGeometry().GetLocalSize().X:0.f;
-    const float CardWidth=AvailableWidth>200.f?FMath::Max(60.f,(AvailableWidth-32.f)/3.f):262.f;
+    const int32 Columns = RosterColumns==2 ? 2 : 3;
+    const float CardWidth=AvailableWidth>200.f?FMath::Max(60.f,(AvailableWidth-(Columns+1)*10.f)/Columns):262.f;
     const float CardHeight = CardWidth / GetApprovedRosterCardRatio();
+    if (VisibleIndices.IsEmpty())
+    {
+        auto* Empty=WidgetTree->ConstructWidget<UTextBlock>();
+        Empty->SetText(NSLOCTEXT("NoWorld","RosterNoMatches","No characters match these filters."));
+        FOGNativeUiStyle::StyleText(*Empty,EOGNativeTextRole::Body);
+        RosterGrid->AddChildToUniformGrid(Empty,0,0);
+    }
     for (int32 Position = 0; Position < VisibleIndices.Num(); ++Position)
     {
         const int32 Index = VisibleIndices[Position];
@@ -1340,189 +1431,17 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
                                        : TEXT("ORIGINAL ART NOT INSTALLED"),
                 12, TextMuted);
         }
-        CardCaption(Identity.DisplayNameKey.IsEmpty()?Identity.IdentityId.ToString():Identity.DisplayNameKey,19,TextMain);
-        CardCaption(Selected?FString::Printf(TEXT("Lv. %d  /  %d copies"),Selected->Level,Identity.ManifestationCount):
-            FString::Printf(TEXT("%d copies"),Identity.ManifestationCount),15,TextMuted);
+        CardCaption(Identity.DisplayNameKey.IsEmpty()?TEXT("Unnamed character"):Identity.DisplayNameKey,19,TextMain);
+        CardCaption(Selected?FString::Printf(TEXT("Lv. %d  ·  %d Manifestations"),Selected->Level,Identity.ManifestationCount):
+            FString::Printf(TEXT("%d Manifestations"),Identity.ManifestationCount),15,TextMuted);
         Button->AddChild(CardBody);
         AngularFrameBase->AddChild(FOGNativeUiStyle::Surface(*WidgetTree,Button,EOGNativeSurface::Hero));
         Fixed->AddChild(AngularFrameBase);
-        RosterGrid->AddChildToUniformGrid(Fixed, Position / 3, Position % 3);
+        RosterGrid->AddChildToUniformGrid(Fixed, Position / Columns, Position % Columns);
     }
 }
 
 
-
-void UOGGate12NativeRulerWidget::BuildTerritory()
-{
-    UGameInstance* GI = GetGameInstance();
-    const UOGGate12RulerSessionSubsystem* Session = GI
-        ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!Session) return;
-
-    const FOGTerritoryViewModel& Territory = Session->TerritoryProjection;
-    AddMessage(Content,
-        FString::Printf(TEXT("%d canonical territory holdings"),
-            Territory.Territories.Num()), 19, TextMain);
-
-
-    // A real interactive known-trail viewport, not the fictional landscape
-    // from the Gate10 concept. Future accepted Gate02 map tiles can overlay
-    // this coordinate-true viewport without replacing its pan/zoom input.
-    AddMessage(Content, TEXT("KNOWN EXPLORATION"), 20, Gate12RulerGold);
-    TerritoryMapWidget = WidgetTree->ConstructWidget<UOGGate12ExploredMapWidget>(
-        UOGGate12ExploredMapWidget::StaticClass(), TEXT("ActualKnownTerritoryViewport"));
-    if (const UWorld* World = GetWorld())
-    {
-        const APlayerController* PC = World->GetFirstPlayerController();
-        const AOGWorldPrototypeCharacter* Pawn =
-            PC ? Cast<AOGWorldPrototypeCharacter>(PC->GetPawn()) : nullptr;
-        if (Pawn)
-        {
-            const FVector Position = Pawn->GetActorLocation();
-            TerritoryMapWidget->SetKnownWorldTrail(
-                Pawn->GetVisitedMapTrailForHud(),
-                FVector2D(Position.X,Position.Y));
-        }
-    }
-    UBorder* MapFrame = WidgetTree->ConstructWidget<UBorder>(
-        UBorder::StaticClass(), TEXT("TerritoryNativeMapFrame"));
-    MapFrame->SetBrushColor(FLinearColor(.008f,.007f,.014f,1.f));
-    MapFrame->SetPadding(FMargin(1.f));
-    UOverlay* MapLayers=WidgetTree->ConstructWidget<UOverlay>(
-        UOverlay::StaticClass(),TEXT("TerritoryRealMapAndOrnament"));
-    // A UserWidget containing only an unbounded Border can otherwise have
-    // zero desired size. Allocate real paint geometry for the graticule and
-    // accurate known exploration trail; never fake terrain/map discoveries.
-    USizeBox* MapPaintBounds=WidgetTree->ConstructWidget<USizeBox>(
-        USizeBox::StaticClass(),TEXT("TerritoryRealMapSlatePaintBounds"));
-    MapPaintBounds->SetMinDesiredWidth(380.f);
-    MapPaintBounds->SetMinDesiredHeight(710.f);
-    MapPaintBounds->AddChild(TerritoryMapWidget);
-    UOverlaySlot* MapFill=MapLayers->AddChildToOverlay(MapPaintBounds);
-    MapFill->SetHorizontalAlignment(HAlign_Fill);
-    MapFill->SetVerticalAlignment(VAlign_Fill);
-    UOGGate12GothicChromeWidget* MapEtch=
-        WidgetTree->ConstructWidget<UOGGate12GothicChromeWidget>(
-            UOGGate12GothicChromeWidget::StaticClass());
-    MapEtch->Configure(FLinearColor(.58f,.54f,.61f,1.f),INDEX_NONE,false);
-    MapEtch->SetVisibility(ESlateVisibility::HitTestInvisible);
-    UOverlaySlot* MapEtchFill=MapLayers->AddChildToOverlay(MapEtch);
-    MapEtchFill->SetHorizontalAlignment(HAlign_Fill);
-    MapEtchFill->SetVerticalAlignment(VAlign_Fill);
-    if (!TerritoryMapWidget->HasKnownTrail())
-    {
-        UTextBlock* Unexplored=WidgetTree->ConstructWidget<UTextBlock>(
-            UTextBlock::StaticClass(),TEXT("RealUnknownGeographyState"));
-        Unexplored->SetText(FText::FromString(TEXT("UNDISCOVERED WORLD")));
-        Unexplored->SetJustification(ETextJustify::Center);
-        Unexplored->SetColorAndOpacity(FSlateColor(
-            FLinearColor(.57f,.55f,.63f,.89f)));
-        Unexplored->SetFont(Gate10Type(29,true,true));
-        Unexplored->SetVisibility(ESlateVisibility::HitTestInvisible);
-        UOverlaySlot* Empty=MapLayers->AddChildToOverlay(Unexplored);
-        Empty->SetHorizontalAlignment(HAlign_Center);
-        Empty->SetVerticalAlignment(VAlign_Center);
-    }
-    MapFrame->AddChild(MapLayers);
-    USizeBox* MapHeight = WidgetTree->ConstructWidget<USizeBox>(
-        USizeBox::StaticClass(),TEXT("TerritoryMapViewportHeight"));
-    MapHeight->SetMinDesiredHeight(710.f);
-    MapHeight->AddChild(MapFrame);
-    Content->AddChildToVerticalBox(MapHeight)->SetPadding(FMargin(3.f,4.f,3.f,5.f));
-    UHorizontalBox* MapTools=WidgetTree->ConstructWidget<UHorizontalBox>(
-        UHorizontalBox::StaticClass(),TEXT("FrozenTerritoryMapTools"));
-    Content->AddChildToVerticalBox(MapTools);
-    for (const TPair<FString,FString>& Tool :
-        {TPair<FString,FString>(TEXT("+"),TEXT("map/zoom-in")),
-         TPair<FString,FString>(TEXT("-"),TEXT("map/zoom-out")),
-         TPair<FString,FString>(TEXT("CENTER"),TEXT("map/center"))})
-    {
-        UVerticalBox* ToolCell=WidgetTree->ConstructWidget<UVerticalBox>(
-            UVerticalBox::StaticClass());
-        MapTools->AddChildToHorizontalBox(ToolCell)
-            ->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-        AddAction(ToolCell,Tool.Key,Tool.Value);
-    }
-    if (!TerritoryMapWidget->HasKnownTrail())
-        AddMessage(Content,
-            TEXT("No mapped path has been discovered in this world yet."),
-            13, TextMuted);
-    else
-        AddMessage(Content,
-            TEXT("Known traversed path only. Drag to pan; pinch controls and scroll to zoom. Undiscovered geography remains hidden."),
-            12, TextMuted);
-    BuildDiplomacy(*Session);
-    if (Territory.Territories.IsEmpty())
-    {
-        ResetTerritoryProjectOrders();
-        AddMessage(Content,
-            TEXT("No territories are owned in this world."),
-            17, TextMuted);
-        return;
-    }
-
-    // Existing authoritative view-model overlays are navigation/filter state;
-    // no fictional coordinates, world map tiles or terrain are generated.
-    AddMessage(Content, TEXT("ANALYTICAL OVERLAY"), 16, Gate12RulerGold);
-    for (int32 Index = 0; Index < Territory.AnalyticalOverlays.Num(); ++Index)
-    {
-        const FName Overlay = Territory.AnalyticalOverlays[Index];
-        AddAction(Content,
-            FString::Printf(TEXT("%s%s"),
-                Index == SelectedTerritoryOverlayIndex ? TEXT("> ") : TEXT(""),
-                *Overlay.ToString()),
-            FString::Printf(TEXT("overlay/%d"), Index));
-    }
-
-    AddMessage(Content, TEXT("MY TERRITORIES"), 16, Gate12RulerGold);
-    const FOGTerritorySummaryViewModel* Chosen = nullptr;
-    for (int32 Index = 0; Index < Territory.Territories.Num(); ++Index)
-    {
-        const FOGTerritorySummaryViewModel& Entry = Territory.Territories[Index];
-        if (Entry.TerritoryId == SelectedTerritoryId ||
-            (!SelectedTerritoryId.IsValid() && Index == 0))
-            Chosen = &Entry;
-
-        AddAction(Content,
-            FString::Printf(TEXT("%s  %s  (%s)%s"),
-                Entry.bMainTerritory ? TEXT("MAIN") : TEXT("REGION"),
-                *Entry.TerritoryId.ToString(),
-                *Entry.ControlState.ToString(),
-                Entry.bContested ? TEXT(" [CONTESTED]") : TEXT("")),
-            FString::Printf(TEXT("territory/%d"), Index));
-    }
-
-    // The selected GUID may belong to a world that was replaced through
-    // recovery. Never show stale details; fall back to a real current row.
-    if (!Chosen && !Territory.Territories.IsEmpty())
-        Chosen = &Territory.Territories[0];
-
-    if (Chosen)
-    {
-        AddMessage(Content, TEXT("SELECTED HOLDING"), 18, Gate12RulerGold);
-        AddMessage(Content,
-            FString::Printf(TEXT("Territory ID: %s"), *Chosen->TerritoryId.ToString()),
-            15, TextMain);
-        AddMessage(Content,
-            FString::Printf(TEXT("Control: %s / Domain: %s"),
-                *Chosen->ControlState.ToString(), *Chosen->DomainState.ToString()),
-            15, TextMuted);
-        if (Chosen->RootLocationId.IsValid())
-            AddMessage(Content,
-                FString::Printf(TEXT("Root location: %s"),
-                    *Chosen->RootLocationId.ToString()), 15, TextMuted);
-        if (Chosen->bContested)
-            AddMessage(Content, TEXT("Control is contested."), 15, Gate12RulerGold);
-        SelectedTerritoryId = Chosen->TerritoryId;
-        BuildTerritoryProjectOrders(*Session, *Chosen);
-        BuildGathering(*Session,*Chosen);
-    }
-
-    AddMessage(Content,
-        TEXT("Interactive geographic imagery will appear only when a verified "
-             "Gate 02 location/terrain map is installed. No placeholder coordinates."),
-        14, TextMuted);
-}
 
 void UOGGate12NativeRulerWidget::BuildRecords()
 {
@@ -1538,7 +1457,7 @@ void UOGGate12NativeRulerWidget::BuildRecords()
     }
     if (RecordsSection==4) { BuildContentPackages(*Session); return; }
     AddAction(Content, TEXT("QUEST JOURNAL"), TEXT("narrative/open"));
-    if (RecordsSection<0) AddAction(Content,TEXT("CONTENT PACKAGES"),TEXT("records/packages"));
+    if (RecordsSection<0) AddAction(Content,TEXT("CONTENT LIBRARY"),TEXT("records/packages"));
 
     // Frozen Gate10 Records: a 2x2 native UMG section board with independent
     // real buttons and a canonical detail panel. The illustrated mockup
@@ -1547,10 +1466,10 @@ void UOGGate12NativeRulerWidget::BuildRecords()
         TEXT("REPORTS"), TEXT("CHRONICLE"), TEXT("CODEX"), TEXT("INTELLIGENCE")
     };
     static const TCHAR* IconMarks[4] = {
-        TEXT("âœ§"), TEXT("â™œ"), TEXT("â—‡"), TEXT("â—ˆ")
+        TEXT("✧"), TEXT("♜"), TEXT("◇"), TEXT("◈")
     };
     static const TCHAR* Subtitles[4] = {
-        TEXT("AUTHORITATIVE REPORTS"), TEXT("KNOWN HISTORY"),
+        TEXT("WORLD REPORTS"), TEXT("KNOWN HISTORY"),
         TEXT("DISCOVERED KNOWLEDGE"), TEXT("KNOWN INTELLIGENCE")
     };
     // The common approved Gate10 page chapter header is already painted
@@ -1623,13 +1542,12 @@ void UOGGate12NativeRulerWidget::BuildRecords()
             UTextBlock::StaticClass());
         FString RealSummary;
         if (Index==0)
-            RealSummary=FString::Printf(TEXT("%d VERIFIED"),
+            RealSummary=FString::Printf(TEXT("%d REPORTS"),
                 Session->RecordsProjection.ReportCount);
         else if (Index==1)
-            RealSummary=FString::Printf(TEXT("%d KNOWN"),
-                Session->ChronicleProjection.Num());
+            RealSummary=TEXT("EXPLORE YOUR HISTORY");
         else if (Index==2)
-            RealSummary=TEXT("NO VERIFIED CODEX PACKAGE");
+            RealSummary=TEXT("DISCOVERIES & KNOWLEDGE");
         else
             RealSummary=FString::Printf(TEXT("%d KNOWN"),
                 Session->IntelligenceProjection.Num());
@@ -1718,95 +1636,14 @@ void UOGGate12NativeRulerWidget::BuildRecords()
         USizeBox::StaticClass(), TEXT("RecordsGachaLanguageDetailedPanel"));
     // Long Reports/Chronicle/Intelligence histories are independent scrolling
     // pages, not clipped to the 380px footer of a four-card overview.
-    DetailHeight->SetMinDesiredHeight(980.f);
+    DetailHeight->SetMinDesiredHeight(280.f);
     DetailHeight->AddChild(DetailFrame);
     Content->AddChildToVerticalBox(DetailHeight)
         ->SetPadding(FMargin(7.f,13.f,7.f,10.f));
     AddMessage(Detail, Titles[FMath::Clamp(RecordsSection,0,3)], 20, TextMain);
 
-    FString Error;
-    if ((RecordsSection == 0 || RecordsSection == 1 || RecordsSection == 3) &&
-        !Session->RefreshRecordsDetail(Error))
-    {
-        AddMessage(Detail, Error.IsEmpty()
-            ? TEXT("Canonical Records unavailable.") : Error, 16, TextMuted);
-        return;
-    }
-    switch (RecordsSection)
-    {
-    case 0:
-    {
-        if (ExpandedReportOwner != Session->BoundRulerId)
-        {
-            ExpandedReportOwner = Session->BoundRulerId;
-            ExpandedReportId = FOGEntityId();
-        }
-        auto* Core = GI ? GI->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
-        auto* Store = Core ? Core->GetWorldStore() : nullptr;
-        if (!Core || !Store)
-        {
-            AddMessage(Detail, TEXT("World reports are unavailable."), 16, TextMuted);
-            break;
-        }
-        AddMessage(Detail,
-            FString::Printf(TEXT("%d verified reports / %d unacknowledged"),
-                Session->RecordsProjection.ReportCount,
-                Session->RecordsProjection.UnacknowledgedReportCount),
-            18, TextMain);
-        if (Session->ReportProjection.IsEmpty())
-        {
-            AddMessage(Detail, TEXT("No reports in this world."), 16, TextMuted);
-        }
-        for (const FOGReportRecord& Report : Session->ReportProjection)
-        {
-            FOGReportPresentation View;
-            const bool bExpanded = ExpandedReportId == Report.ReportId;
-            if (!FOGReportPresentation::Read(*Store, Session->BoundRulerId, Report, Core->GetCanonicalWorldTick(),
-                bExpanded, View, Error)) continue;
-
-            const FString Status = View.bUrgent ? TEXT("Urgent") : Report.bAcknowledged ? TEXT("Read") : TEXT("Unread");
-            AddMessage(Detail, View.Summary, 18, Report.bAcknowledged ? TextMuted : TextMain);
-            AddMessage(Detail, FString::Printf(TEXT("%s · World tick %lld"), *Status,
-                static_cast<long long>(Report.CreatedWorldTick)), 15, TextMuted);
-            if (View.DeadlineWorldTick >= 0)
-                AddMessage(Detail, FString::Printf(TEXT("Reclaim by World tick %lld"),
-                    static_cast<long long>(View.DeadlineWorldTick)), 16, TextMain);
-            if (bExpanded)
-            {
-                if (View.Analysis.IsEmpty()) AddMessage(Detail, TEXT("No further information is known."), 16, TextMuted);
-                for (const FString& Line : View.Analysis) AddMessage(Detail, Line, 16, TextMain);
-            }
-            const FString Key = Report.ReportId.ToString();
-            AddAction(Detail, bExpanded ? TEXT("CLOSE ANALYSIS") : TEXT("ANALYSIS"), TEXT("report/analysis/") + Key);
-            if (!Report.bAcknowledged) AddAction(Detail, TEXT("ACKNOWLEDGE REPORT"), TEXT("report/ack/") + Key);
-        }
-        break;
-    }
-    case 1:
-        if (Session->ChronicleProjection.IsEmpty())
-            AddMessage(Detail, TEXT("No known Chronicle entries."), 16, TextMuted);
-        for (const FOGChronicleEntryViewModel& Event : Session->ChronicleProjection)
-            AddMessage(Detail,
-                FString::Printf(TEXT("%s  /  world tick %lld"),
-                    *Event.EventType.ToString(), Event.WorldTick),
-                16, TextMain);
-        break;
-    case 2:
-        BuildNarrativeCodex(Detail);
-        break;
-    case 3:
-        if (Session->IntelligenceProjection.IsEmpty())
-            AddMessage(Detail, TEXT("No known Intelligence entries."), 16, TextMuted);
-        for (const FOGIntelligenceEntryViewModel& Entry : Session->IntelligenceProjection)
-        {
-            // Preserve the actual owner-scoped projection status. Do not
-            // reveal raw values or infer a source from authoritative world data.
-            const FString Belief = FOGReportPresentation::KnowledgeStateLabel(Entry.Knowledge.KnowledgeState);
-            AddMessage(Detail, FString::Printf(TEXT("%s / %s"), *Entry.FactKey.ToString(),
-                Belief.IsEmpty() ? TEXT("Unknown") : *Belief), 16, TextMain);
-        }
-        break;
-    }
+    if (RecordsSection==2) BuildNarrativeCodex(Detail);
+    else BuildNativeRecords(Detail,*Session);
 }
 
 void UOGGate12NativeRulerWidget::LoadSelectedPresentationPreference(
@@ -1964,12 +1801,18 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
     }
     UScaleBox* Fit = WidgetTree->ConstructWidget<UScaleBox>(UScaleBox::StaticClass());
     Fit->SetStretch(EStretch::ScaleToFit);
-    Fit->AddChild(Image);
+    if (bThreeDimensional && IsValid(PreviewStage))
+    {
+        auto* Inspection=WidgetTree->ConstructWidget<UOGNativeCharacterInspectionWidget>();
+        Inspection->BindPreview(PreviewStage,Image->GetBrush());
+        Fit->AddChild(Inspection);
+    }
+    else Fit->AddChild(Image);
     USizeBox* Height = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
     // Character visuals belong at near-full-page scale in their own
     // detail card, not a 380-unit rotating side panel.
-    Height->SetMinDesiredWidth(780.f);
-    Height->SetMinDesiredHeight(1040.f);
+    Height->SetMinDesiredWidth(240.f);
+    Height->SetMinDesiredHeight(FMath::Max(280.f,GetCachedGeometry().GetLocalSize().Y*.65f));
     Height->AddChild(Fit);
     Parent->AddChildToVerticalBox(Height);
 }
@@ -1987,10 +1830,9 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
     }
     const FOGRosterIdentityViewModel& Identity = Session->OwnedRoster[OpenIdentityIndex];
     AddAction(Content, TEXT("BACK TO ROSTER"), TEXT("back"));
-    AddAction(Content, TEXT("INTERACTIONS"), TEXT("interaction/open"));
     AddMessage(Content,
         Identity.DisplayNameKey.IsEmpty()
-            ? Identity.IdentityId.ToString() : Identity.DisplayNameKey,
+            ? TEXT("Unnamed character") : Identity.DisplayNameKey,
         24, TextMain);
     AddMessage(Content,
         FString::Printf(TEXT("%d separately owned Manifestations"),
@@ -2011,21 +1853,24 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
             ? TEXT("3D VIEW  /  SELECT 2D")
             : TEXT("2D VIEW  /  SELECT 3D"),
         TEXT("presentation/toggle"));
-    UVerticalBoxSlot* VisualPanel=Content->AddChildToVerticalBox(PortraitSurface);
-    VisualPanel->SetPadding(FMargin(4.f,6.f,4.f,12.f));
-    VisualPanel->SetHorizontalAlignment(HAlign_Fill);
-    for (int32 Index = 0; Index < Identity.Manifestations.Num(); ++Index)
+    auto* Details=WidgetTree->ConstructWidget<UVerticalBox>();
+    if (GetCachedGeometry().GetLocalSize().X>GetCachedGeometry().GetLocalSize().Y)
     {
-        const FOGRosterManifestationViewModel& Manifestation =
-            Identity.Manifestations[Index];
-        FString Label = FString::Printf(
-            TEXT("%s  /  level %d  /  %s%s"),
-            *Manifestation.BuildLabel,
-            Manifestation.Level,
-            *Manifestation.CurrentRarity.ToString(),
-            Manifestation.bLocked ? TEXT("  [LOCKED]") : TEXT(""));
-        AddAction(Content, Label, FString::Printf(TEXT("select/%d"), Index),
-            !Manifestation.bLocked);
+        auto* Columns=WidgetTree->ConstructWidget<UHorizontalBox>();
+        Content->AddChildToVerticalBox(Columns);
+        auto* VisualSlot=Columns->AddChildToHorizontalBox(PortraitSurface);
+        FSlateChildSize VisualSize(ESlateSizeRule::Fill); VisualSize.Value=.46f;
+        VisualSlot->SetSize(VisualSize); VisualSlot->SetPadding(FMargin(4,6,16,12));
+        auto* DetailSlot=Columns->AddChildToHorizontalBox(Details);
+        FSlateChildSize DetailSize(ESlateSizeRule::Fill); DetailSize.Value=.54f;
+        DetailSlot->SetSize(DetailSize); DetailSlot->SetPadding(FMargin(4,6,4,12));
+    }
+    else
+    {
+        auto* VisualPanel=Content->AddChildToVerticalBox(PortraitSurface);
+        VisualPanel->SetPadding(FMargin(4,6,4,12));
+        VisualPanel->SetHorizontalAlignment(HAlign_Fill);
+        Content->AddChildToVerticalBox(Details);
     }
     const FOGRosterManifestationViewModel* Selected =
         Identity.Manifestations.FindByPredicate(
@@ -2033,7 +1878,18 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
             {
                 return M.ManifestationId == Identity.SelectedManifestationId;
             });
-    BuildCharacterDevelopment(Identity, Selected);
+    if (Selected) BuildCharacterSections(Details,Identity,*Selected);
+    else
+    {
+        AddMessage(Details,TEXT("Select a Manifestation to view its abilities and development."),18,TextMuted);
+        for (int32 Index=0;Index<Identity.Manifestations.Num();++Index)
+        {
+            const auto& Copy=Identity.Manifestations[Index];
+            const FString Name=Copy.BuildLabel.IsEmpty()?FString::Printf(TEXT("Manifestation %d"),Index+1):Copy.BuildLabel;
+            AddAction(Details,Copy.bLocked?TEXT("UNLOCK ")+Name:TEXT("SELECT ")+Name,
+                Copy.bLocked?TEXT("character/lock/")+Copy.ManifestationId.ToString():FString::Printf(TEXT("select/%d"),Index));
+        }
+    }
     if (VisualCatalog && Selected)
     {
         const FOGGate12CharacterVisualEntry* Art =
@@ -2042,21 +1898,27 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
         if (Art && !Art->WardrobeStateJsonField.IsNone() &&
             !Art->ApprovedWardrobeChoices.IsEmpty())
         {
-            AddMessage(Content, TEXT("APPROVED WARDROBE"), 18, Gate12RulerGold);
+            AddMessage(VisualCardContents, TEXT("WARDROBE"), 18, Gate12RulerGold);
             for (int32 Index = 0; Index < Art->ApprovedWardrobeChoices.Num(); ++Index)
-                AddAction(Content, Art->ApprovedWardrobeChoices[Index].ToString(),
+                AddAction(VisualCardContents, UOGNativeUiContentDefinition::LabelOr(TEXT("appearance"),
+                    FOGContentId(Art->ApprovedWardrobeChoices[Index].ToString()),
+                    FText::FromString(Art->ApprovedWardrobeChoices[Index].ToString().Replace(TEXT("_"),TEXT(" ")))).ToString(),
                     FString::Printf(TEXT("wardrobe/%d"), Index),
                     !Selected->bLocked);
         }
     }
-    AddMessage(Content,
-        TEXT("Wardrobe choices write only the selected owned character's "
-             "canonical outfit. Privacy is a separate render-only setting."),
+    AddMessage(VisualCardContents,
+        TEXT("Choose an appearance for this Manifestation. Privacy presentation can be changed in Settings."),
         15, TextMuted);
 }
 
 void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
 {
+    SavePageScroll();
+    if (HandleRosterControl(Action) || HandleManifestationManagement(Action) || HandleCharacterSectionAction(Action)) return;
+    PlayerActionContext = Action==TEXT("world") ? FName(TEXT("world")) :
+        Action.StartsWith(TEXT("wardrobe/"))||Action.StartsWith(TEXT("presentation/")) ? FName(TEXT("appearance")) :
+        Action.StartsWith(TEXT("package/")) ? FName(TEXT("content")) : FName(TEXT("action"));
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
@@ -2069,6 +1931,18 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         return;
     }
 
+    if (Action.StartsWith(TEXT("record-view/")))
+    {
+        PlayerActionContext=TEXT("records");
+        HandleNativeRecordAction(Action,*Session);
+        return;
+    }
+    if (Action.StartsWith(TEXT("strategy/")))
+    {
+        PlayerActionContext=TEXT("strategy");
+        HandleTerritoryStrategyAction(Action,*Session);
+        return;
+    }
     if (Action.StartsWith(TEXT("package/")))
     {
         HandleContentPackageAction(Action,*Session);
@@ -2192,6 +2066,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         if (Session->SelectRulerForWorld(Error))
         {
             OpenIdentityIndex = INDEX_NONE;
+            OpenIdentityStableId = FOGContentId();
             bPrefer3DCharacterPresentation = false;
             ReleasePreviewStage();
         }
@@ -2207,6 +2082,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
             if (Action == TEXT("map/zoom-in")) TerritoryMapWidget->StepZoom(1.3f);
             else if (Action == TEXT("map/zoom-out")) TerritoryMapWidget->StepZoom(1.f/1.3f);
             else if (Action == TEXT("map/center")) TerritoryMapWidget->RecenterView();
+            SaveTerritoryMapView();
         }
         return;
     }
@@ -2271,11 +2147,13 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     else if (Action == TEXT("records/back"))
     {
         RecordsSection = -1;
+        ClearContentPackageReview();
         VisibleContentPackages.Reset(); ContentPackageFeedback.Reset();
     }
     else if (Action == TEXT("records/packages"))
     {
         RecordsSection=4;
+        ClearContentPackageReview();
         VisibleContentPackages.Reset(); ContentPackageFeedback.Reset();
     }
     else if (Action.StartsWith(TEXT("records/")))
@@ -2289,6 +2167,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         const int32 Index = FCString::Atoi(*Action.Mid(4));
         if (Index < 0 || Index >= 5) return;
         OpenIdentityIndex = INDEX_NONE;
+        OpenIdentityStableId = FOGContentId();
         RecordsSection = -1;
         bGachaRatesExpanded = false;
         bGachaHistoryExpanded = false;
@@ -2312,6 +2191,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         if (Session->OwnedRoster.IsValidIndex(Index))
         {
             OpenIdentityIndex = Index;
+            OpenIdentityStableId = Session->OwnedRoster[Index].IdentityId;
             LoadSelectedPresentationPreference(Session, Error);
         }
     }
@@ -2330,6 +2210,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     else if (Action == TEXT("back"))
     {
         OpenIdentityIndex = INDEX_NONE;
+        OpenIdentityStableId = FOGContentId();
     }
     else if (Action == TEXT("interaction/open"))
     {

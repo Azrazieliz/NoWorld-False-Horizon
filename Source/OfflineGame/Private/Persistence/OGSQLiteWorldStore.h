@@ -66,6 +66,9 @@ public:
     virtual bool TryReadKnowledgeFact(const FOGEntityId&, FName, const FOGEntityId&, bool&, FOGKnowledgeFactRecord&, FString&) const override;
     virtual bool ListKnowledgeFactsByOwner(
         const FOGEntityId&, TArray<FOGKnowledgeFactRecord>&, FString&) const override;
+    virtual bool ListKnowledgeFactsPage(const FOGEntityId&, int64, int32,
+        const FOGKnowledgeFactCursor&, TArray<FOGKnowledgeFactPageEntry>&,
+        FOGKnowledgeFactCursor&, FString&) const override;
 
     virtual bool UpsertTerritory(const FOGTerritoryRecord&, int64, FString&) override;
     virtual bool TryReadTerritory(const FOGEntityId&, bool&, FOGTerritoryRecord&, FString&) const override;

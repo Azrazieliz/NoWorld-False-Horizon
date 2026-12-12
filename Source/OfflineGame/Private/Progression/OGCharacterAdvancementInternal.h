@@ -82,7 +82,20 @@ inline TSharedPtr<FJsonObject> SerializeRequest(const FOGCharacterAdvancementReq
     auto SkillInputs=MakeShared<FJsonObject>(); Names.Reset(); R.SkillInputs.GenerateKeyArray(Names);
     Names.Sort([](FName A,FName B){return A.ToString()<B.ToString();});
     for (FName Name:Names) SkillInputs->SetStringField(Name.ToString(),R.SkillInputs.FindChecked(Name).ToString());
-    P->SetObjectField(TEXT("skill_inputs"),SkillInputs); return P;
+    P->SetObjectField(TEXT("skill_inputs"),SkillInputs);
+    if (!R.SkillInputSequences.IsEmpty())
+    {
+        auto Sequences=MakeShared<FJsonObject>(); Names.Reset(); R.SkillInputSequences.GenerateKeyArray(Names);
+        Names.Sort([](FName A,FName B){return A.ToString()<B.ToString();});
+        for (FName Name:Names)
+        {
+            TArray<TSharedPtr<FJsonValue>> Values;
+            for (const auto& Input:R.SkillInputSequences.FindChecked(Name)) Values.Add(MakeShared<FJsonValueString>(Input.ToString()));
+            Sequences->SetArrayField(Name.ToString(),Values);
+        }
+        P->SetObjectField(TEXT("skill_input_sequences"),Sequences);
+    }
+    return P;
 }
 inline bool CurrentIndividual(IOGWorldStore& Store,const FOGCharacterAdvancementRequest& R,int64 Tick,
     FName& Kind,FString& Error)

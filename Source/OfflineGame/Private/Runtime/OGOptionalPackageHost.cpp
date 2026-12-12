@@ -775,6 +775,47 @@ bool FOGOptionalPackageHost::Reload(const FOGContentId& Id, FGuid& OutLease, FSt
 }
 
 bool FOGOptionalPackageHost::IsMounted(const FOGContentId& Id) const { return Mounted.Contains(Id); }
+bool FOGOptionalPackageHost::DescribeDeactivationImpact(const FOGContentId& Id,TArray<FOGContentId>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive())
+    { Error=TEXT("Package impact inspection requires a stable read scope."); return false; }
+    TSet<FOGContentId> Affected;
+    if (!CollectAffectedPackages(Id,Affected,true,Error)) return false;
+    Out=Affected.Array();
+    Out.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    return true;
+}
+bool FOGOptionalPackageHost::DescribeMountedPackage(const FOGContentId& Id,FOGOptionalPackageResidency& Out) const
+{
+    Out=FOGOptionalPackageResidency();
+    if (!IsInGameThread() || bMutatingResidency) return false;
+    const auto* Native=Mounted.Find(Id);
+    if (!Native) return false;
+    // Native witnesses are callbacks. Retain the identity across the callback
+    // and reacquire the map entry before reading its current fields.
+    const FString Filename=Native->Container.Filename;
+    const FString Verification=Native->Container.VerificationIdentity;
+    const bool bEmbedded=Native->Container.Format==FName(TEXT("embedded"));
+    const bool bPhysicallyPresent=bEmbedded || (Callbacks.StillPhysicallyMounted &&
+        Callbacks.StillPhysicallyMounted(Id,Filename));
+    Native=Mounted.Find(Id);
+    if (!Native || bMutatingResidency || !Native->Container.Filename.Equals(Filename,ESearchCase::CaseSensitive) ||
+        !Native->Container.VerificationIdentity.Equals(Verification,ESearchCase::CaseSensitive)) return false;
+    Out.Record=Native->Record;
+    Out.bContentAdmitted=Native->bContentAdmitted;
+    Out.bPhysicalResidencyConfirmed=bPhysicallyPresent;
+    Out.ActiveLeaseCount=Native->LeaseCount;
+    Out.RequiredPackages=Native->Dependencies;
+    // Stat only the native host's retained, previously admitted filename. Never
+    // follow an imported package URI or claim this measurement verifies bytes.
+    if (Native->Container.Format==FName(TEXT("pak")) && !Native->Container.Filename.IsEmpty())
+    {
+        const int64 Size=IFileManager::Get().FileSize(*Native->Container.Filename);
+        if (Size>=0) Out.FileSizeBytes=Size;
+    }
+    return true;
+}
 
 bool FOGOptionalPackageHost::RequiresContainer(const FOGContentId& Id, bool& Required, FString& Error) const
 {

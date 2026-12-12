@@ -34,6 +34,8 @@
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Camera/OGNativeCameraDirector.h"
 
 namespace
 {
@@ -699,11 +701,29 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
     }
     else if (Id == TEXT("camera"))
     {
-        AActor* Ruler = FindBoundActor(BoundRulerId);
-        const FVector Center = Ruler ? Ruler->GetActorLocation() : GetOwner()->GetActorLocation();
-        CameraAngle += PI / 4;
-        const FVector Camera = Center + FVector(FMath::Cos(CameraAngle) * 450, FMath::Sin(CameraAngle) * 450, 180);
-        bResult = Runtime->SetCamera(FTransform((Center - Camera).Rotation(), Camera), Error);
+        auto* Controller=GetWorld()?GetWorld()->GetFirstPlayerController():nullptr;
+        TArray<AActor*> Subjects;
+        for (const auto& Participant:Runtime->GetParticipants())
+            if (Participant.Binding.Actor.IsValid() && (Participant.bActionRelevant || Participant.bCameraRelevant))
+                Subjects.AddUnique(Participant.Binding.Actor.Get());
+        if (Subjects.IsEmpty())
+            for (const auto& Participant:Runtime->GetParticipants())
+                if (Participant.Binding.Actor.IsValid()) Subjects.AddUnique(Participant.Binding.Actor.Get());
+        if (Controller && Controller->IsLocalController() && Controller->PlayerCameraManager && !Subjects.IsEmpty())
+        {
+            FMinimalViewInfo Base,Framed;
+            Controller->GetPlayerViewPoint(Base.Location,Base.Rotation);
+            Base.FOV=Controller->PlayerCameraManager->GetFOVAngle();
+            int32 Width=0,Height=0; Controller->GetViewportSize(Width,Height);
+            if (Height>0) Base.AspectRatio=static_cast<float>(Width)/Height;
+            FOGNativeCameraProfile Profile; Profile.bRelativeToFirstSubject=true;
+            FOGNativeCameraKey Key; CameraAngle+=PI/4;
+            Key.Orbit=FRotator(-12.f,FMath::RadiansToDegrees(CameraAngle),0.f);
+            Profile.Keys.Add(Key);
+            if (FOGNativeCameraFraming::Frame(*GetWorld(),Subjects,Base,Profile,0,Framed,Error))
+                bResult=Runtime->SetCamera(FTransform(Framed.Rotation,Framed.Location),Error,TOptional<float>(Framed.FOV));
+        }
+        else Error=TEXT("Interaction camera requires the current local view and actual participants.");
     }
     else if (Id == TEXT("restage")) bResult = Runtime->Restage(GetOwner()->GetActorLocation() + GetOwner()->GetActorRightVector() * 150, Error);
     else if (Id == TEXT("privacy")) { bPrivacy = !bPrivacy; Runtime->SetPrivacyPresentation(bPrivacy); bResult = true; }

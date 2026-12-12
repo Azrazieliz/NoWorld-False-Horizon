@@ -1,4 +1,5 @@
 #include "Animation/OGSharedMotionControllerComponent.h"
+#include "Animation/OGSharedPoseAdaptation.h"
 #include "Misc/SecureHash.h"
 
 #include "Animation/AnimSequence.h"
@@ -926,7 +927,9 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     if (bCanVaryPresentation)
         LastPresentationSourceByAction.Add(GameplayAction, PrimaryEntry->SourceClipId);
     SetComponentTickEnabled(true);
-    return true;
+    const uint64 StartedGeneration=PlaybackGeneration;
+    OnNativeMotionStarted.Broadcast(this,StartedGeneration);
+    return bPlaying && PlaybackGeneration==StartedGeneration;
 }
 
 
@@ -1072,6 +1075,7 @@ void UOGSharedMotionControllerComponent::EndPlay(
     ApplyMorphOverlays();
     RestoreMorphBaselines();
     OnNativeMotionFinished.Clear();
+    OnNativeMotionStarted.Clear();
     for (USkeletalMeshComponent* Part : RegisteredParts)
         if (Part) Part->RemoveTickPrerequisiteComponent(this);
     ReferenceRigs.Reset(); RegisteredParts.Reset();
@@ -1249,8 +1253,10 @@ bool UOGSharedMotionControllerComponent::StartReference(const FOGSharedMotionEnt
     bHasContact=Entry.ContactSeconds>=0; SourceContactSeconds=Entry.ContactSeconds;
     bNaturalCompletionContact=Entry.bNaturalCompletionContact && !Entry.bLoop && !bHasContact;
     ElapsedSeconds=0; LastContactCycle=-1; bSceneTimeLocked=false;
-    UpdateReferencePose(); SetComponentTickEnabled(true);
-    return true;
+    UpdateReferencePose(); if (!bPlaying) return false;
+    SetComponentTickEnabled(true); const uint64 StartedGeneration=PlaybackGeneration;
+    OnNativeMotionStarted.Broadcast(this,StartedGeneration);
+    return bPlaying && PlaybackGeneration==StartedGeneration;
 }
 void UOGSharedMotionControllerComponent::UpdateReferencePose()
 {
@@ -1267,6 +1273,11 @@ void UOGSharedMotionControllerComponent::UpdateReferencePose()
         TArray<FTransform> Pose;
         if (!ReferenceRigs[I].Evaluate(*ReferenceClip,ReferenceMappings[I],Time,Pose))
         { StopAction(); return; }
+        FString AdaptationError;
+        // Adaptation is an additional authored presentation layer. On an
+        // unavailable physical target/source, retain the original valid pose;
+        // never mint a contact or stop the canonical action to conceal it.
+        UOGSharedPoseAdaptationReceiver::ApplyReferencePose(*this,*Part,Pose,AdaptationError);
         Instance->SetSharedPose(Pose);
     }
 }
