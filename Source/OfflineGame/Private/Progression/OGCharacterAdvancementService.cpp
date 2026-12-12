@@ -50,6 +50,19 @@ bool SelectFactor(const TArray<FOGFactorInstanceRecord>& Factors,const FOGConten
     { Error=TEXT("The selected Factor does not belong to this individual or its authored substance."); return false; }
     return true;
 }
+bool SourceEntityAtPath(const TSharedPtr<FJsonObject>& Payload,const FString& Path,FOGEntityId& Out)
+{
+    TArray<FString> Parts; Path.ParseIntoArray(Parts,TEXT("."),false);
+    auto Object=Payload; Out={};
+    if (Parts.IsEmpty()) return false;
+    for (int32 I=0;I<Parts.Num()-1;++I)
+    {
+        const TSharedPtr<FJsonObject>* Child=nullptr;
+        if (!Object || !Object->TryGetObjectField(Parts[I],Child) || !Child || !*Child) return false;
+        Object=*Child;
+    }
+    return Object && Id(Object,*Parts.Last(),Out) && Out.IsValid();
+}
 bool MarkerAlreadyApplied(IOGWorldStore& Store,const UOGCharacterAdvancementDefinition& Rule,
     const FOGEntityId& Subject,const FOGEntityId& Root,bool& Applied,FOGEntityId& Marker,FString& Error)
 {
@@ -330,8 +343,31 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
             if (!DevelopmentObject(Op.StatePatchJson,Mandate,Error)) return false;
             RecordProvenance(Mandate,Rule->DefinitionId,Request.SourceEventId,Request.RequestId,Tick);
             Mandate->SetStringField(TEXT("qualification_receipt_id"),QualificationId.ToString());
-            if (!FOGClassRecognitionService(Store).AppointGrandSeat(Op.Id,Request.SubjectId,Tick,Write(Mandate),Error)) return false;
-            Outcome->SetStringField(TEXT("kind"),TEXT("grand_appointment"));
+            FOGClassRecognitionService Classes(Store);
+            if (!Op.GrandPreviousBearerPath.IsEmpty())
+            {
+                FOGEntityId Incumbent,ExpectedMandate,Vacancy,Appointment;
+                if (!SourceEntityAtPath(SourcePayload,Op.GrandPreviousBearerPath,Incumbent) ||
+                    !SourceEntityAtPath(SourcePayload,Op.GrandPreviousMandateReceiptPath,ExpectedMandate) ||
+                    Incumbent==Request.SubjectId || !Mentions(Source,Incumbent))
+                { Error=TEXT("The actual succession cause does not identify its competing incumbent and exact retained mandate."); return false; }
+                bool Outside=false;
+                if (!FOGCombatVitalityService(Store).IsOutsideCommittedEncounter(Incumbent,Outside,Error)) return false;
+                if (!Outside)
+                { Error=TEXT("The predecessor's committed combat projection must settle before independent Grand succession."); return false; }
+                if (!Classes.SettleQualifiedSuccession(Op.Id,Request.SubjectId,Incumbent,ExpectedMandate,Source.EventId,
+                    QualificationId,Op.GrandSuccessionReason,Tick,Write(Mandate),Vacancy,Appointment,Error)) return false;
+                Outcome->SetStringField(TEXT("kind"),TEXT("grand_succession"));
+                Outcome->SetStringField(TEXT("previous_bearer_id"),Incumbent.ToString());
+                Outcome->SetStringField(TEXT("previous_mandate_receipt_id"),ExpectedMandate.ToString());
+                Outcome->SetStringField(TEXT("vacancy_receipt_id"),Vacancy.ToString());
+                Outcome->SetStringField(TEXT("appointment_receipt_id"),Appointment.ToString());
+            }
+            else
+            {
+                if (!Classes.AppointGrandSeat(Op.Id,Request.SubjectId,Tick,Write(Mandate),Error)) return false;
+                Outcome->SetStringField(TEXT("kind"),TEXT("grand_appointment"));
+            }
         }
         else if (Op.Kind==EOGCharacterAdvancementOperation::GrandVacancy)
         {

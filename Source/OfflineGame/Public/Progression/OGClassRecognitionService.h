@@ -40,5 +40,13 @@ public:
         FString& OutError);
 
 private:
+    friend class FOGCharacterAdvancementService;
+    /** A paid, qualified advancement may transfer an occupied seat by
+     * vacating and appointing inside one transaction. A stale mandate cannot
+     * displace an intervening bearer or updated office. */
+    bool SettleQualifiedSuccession(const FOGContentId& ClassId,const FOGEntityId& Successor,
+        const FOGEntityId& Incumbent,const FOGEntityId& ExpectedMandate,const FOGEntityId& SourceEvent,
+        const FOGEntityId& Qualification,FName Reason,int64 Tick,const FString& MandateJson,
+        FOGEntityId& Vacancy,FOGEntityId& Appointment,FString& Error);
     IOGWorldStore& Store;
 };

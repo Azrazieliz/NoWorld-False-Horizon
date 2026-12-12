@@ -487,3 +487,67 @@ bool FOGClassRecognitionService::VacateGrandSeat(
     bCommitted = true;
     return true;
 }
+
+bool FOGClassRecognitionService::SettleQualifiedSuccession(const FOGContentId& ClassId,const FOGEntityId& Successor,
+    const FOGEntityId& Incumbent,const FOGEntityId& ExpectedMandate,const FOGEntityId& SourceEvent,
+    const FOGEntityId& Qualification,FName Reason,int64 Tick,const FString& MandateJson,
+    FOGEntityId& Vacancy,FOGEntityId& Appointment,FString& Error)
+{
+    Vacancy={}; Appointment={};
+    if (!Store.IsWriteTransactionActive() || !ClassId.IsValid() || !Successor.IsValid() || !Incumbent.IsValid() ||
+        Successor==Incumbent || !ExpectedMandate.IsValid() || !SourceEvent.IsValid() || !Qualification.IsValid() ||
+        Reason.IsNone() || Tick<0)
+    { Error=TEXT("Grand succession requires the actual qualified owner transaction and exact predecessor."); return false; }
+    bool Found=false;
+    FOGWorldEvent Cause,Proof;
+    const auto Mentions=[](const FOGWorldEvent& Event,const FOGEntityId& Entity)
+    { return Event.PrimaryEntity==Entity || Event.RelatedEntities.Contains(Entity); };
+    if (!Store.TryReadWorldEvent(SourceEvent,Found,Cause,Error) || !Found ||
+        !Mentions(Cause,Successor) || !Mentions(Cause,Incumbent) || Cause.WorldTick<0 || Cause.WorldTick>Tick ||
+        !Store.TryReadWorldEvent(Qualification,Found,Proof,Error) || !Found ||
+        Proof.EventType!=TEXT("character.advancement_qualified") || Proof.PrimaryEntity!=Successor ||
+        Proof.WorldTick!=Tick || !Proof.RelatedEntities.Contains(SourceEvent))
+    { if (Error.IsEmpty()) Error=TEXT("Grand succession lacks its retained qualification and causal participants."); return false; }
+    if (!Store.BeginTransaction(Error)) return false;
+    bool Committed=false;
+    ON_SCOPE_EXIT
+    {
+        if (!Committed) { FString RollbackError; Store.RollbackTransaction(RollbackError); }
+    };
+    FGrandChronology History;
+    FOGGrandClassSeatRecord Seat;
+    if (!CheckGrandChronology(Store,ClassId,Tick,Error,&History) ||
+        !Store.TryReadGrandClassSeat(ClassId,Found,Seat,Error) || !Found ||
+        !MatchesGrandSeatReceipt(History,Seat) || Seat.BearerEntityId!=Incumbent ||
+        History.Latest.EventId!=ExpectedMandate || Cause.WorldTick<History.Latest.WorldTick)
+    { if (Error.IsEmpty()) Error=TEXT("The cited predecessor is not the latest attested Grand office."); return false; }
+    TSharedPtr<FJsonObject> Mandate;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(MandateJson),Mandate) || !Mandate)
+    { Error=TEXT("The qualified Grand succession mandate is malformed."); return false; }
+    if (!VacateGrandSeat(ClassId,Tick,Reason,Error)) return false;
+    FGrandChronology Vacated;
+    if (!CheckGrandChronology(Store,ClassId,Tick,Error,&Vacated) ||
+        Vacated.Latest.EventType!=TEXT("class.grand_vacated") || Vacated.Latest.PrimaryEntity!=Incumbent ||
+        Vacated.Latest.WorldTick!=Tick || Vacated.LatestOrdinal!=History.LatestOrdinal+1)
+    { if (Error.IsEmpty()) Error=TEXT("Grand succession lost its exact vacancy receipt."); return false; }
+    Mandate->SetStringField(TEXT("grand_succession_source_event_id"),SourceEvent.ToString());
+    Mandate->SetStringField(TEXT("grand_succession_previous_bearer_id"),Incumbent.ToString());
+    Mandate->SetStringField(TEXT("grand_succession_previous_mandate_receipt_id"),ExpectedMandate.ToString());
+    Mandate->SetStringField(TEXT("grand_succession_vacancy_receipt_id"),Vacated.Latest.EventId.ToString());
+    FString Serialized;
+    if (!FJsonSerializer::Serialize(Mandate.ToSharedRef(),TJsonWriterFactory<>::Create(&Serialized)))
+    { Error=TEXT("Cannot retain the exact Grand succession proof."); return false; }
+    // Ordinary appointment still enforces the successor's actual Crown
+    // mastery. Failure rolls back the vacancy and every outer paid operation.
+    if (!AppointGrandSeat(ClassId,Successor,Tick,Serialized,Error)) return false;
+    FGrandChronology Appointed;
+    if (!CheckGrandChronology(Store,ClassId,Tick,Error,&Appointed) ||
+        Appointed.Latest.EventType!=TEXT("class.grand_appointed") || Appointed.Latest.PrimaryEntity!=Successor ||
+        Appointed.Latest.WorldTick!=Tick || Appointed.LatestOrdinal!=Vacated.LatestOrdinal+1 ||
+        !Store.TryReadGrandClassSeat(ClassId,Found,Seat,Error) || !Found ||
+        !MatchesGrandSeatReceipt(Appointed,Seat) || Seat.MandateStateJson!=Serialized)
+    { if (Error.IsEmpty()) Error=TEXT("Grand succession lost its attested new office."); return false; }
+    if (!Store.CommitTransaction(Error)) return false;
+    Committed=true; Vacancy=Vacated.Latest.EventId; Appointment=Appointed.Latest.EventId;
+    return true;
+}
