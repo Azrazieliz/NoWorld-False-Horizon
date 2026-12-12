@@ -72,10 +72,11 @@ void UOGNativeInteractionWidget::NativeConstruct()
     Column->AddChildToVerticalBox(Progress)->SetPadding(FMargin(0,0,0,6));
     QueueStatus=WidgetTree->ConstructWidget<UTextBlock>(); QueueStatus->SetAutoWrapText(true);
     FOGNativeUiStyle::StyleText(*QueueStatus,EOGNativeTextRole::Caption);
-    Column->AddChildToVerticalBox(QueueStatus)->SetPadding(FMargin(0,0,0,8));
     auto* Scroll = WidgetTree->ConstructWidget<UScrollBox>();
     Column->AddChildToVerticalBox(Scroll)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-    Actions = WidgetTree->ConstructWidget<UVerticalBox>(); Scroll->AddChild(Actions);
+    auto* ScrollContent=WidgetTree->ConstructWidget<UVerticalBox>(); Scroll->AddChild(ScrollContent);
+    ScrollContent->AddChildToVerticalBox(QueueStatus)->SetPadding(FMargin(0,0,0,8));
+    Actions = WidgetTree->ConstructWidget<UVerticalBox>(); ScrollContent->AddChildToVerticalBox(Actions);
     RowsSignature.Reset(); Refresh();
 }
 
@@ -187,12 +188,24 @@ void UOGNativeInteractionWidget::InterruptForCombat()
 void UOGNativeInteractionWidget::NativeTick(const FGeometry& Geometry, float DeltaSeconds)
 {
     Super::NativeTick(Geometry, DeltaSeconds);
-    // Use most of the portrait viewport and leave the staged scene visible in landscape.
+    // Only recompose on a change of actual safe-area proportions. The staged
+    // scene remains visible in landscape and long queues scroll with controls.
     if (WidgetTree && WidgetTree->RootWidget)
-        if (auto* Safe = Cast<USafeZone>(WidgetTree->RootWidget))
-            if (auto* Canvas = Cast<UCanvasPanel>(Safe->GetChildAt(0)))
+        if (auto* Safe = Cast<USafeZone>(WidgetTree->RootWidget);Safe&&Safe->GetChildrenCount()>0)
+            if (auto* Canvas = Cast<UCanvasPanel>(Safe->GetChildAt(0));Canvas&&Canvas->GetChildrenCount()>0)
                 if (auto* ActiveCanvasSlot = Cast<UCanvasPanelSlot>(Canvas->GetChildAt(0)->Slot))
-                { const auto Size = Geometry.GetLocalSize(); ActiveCanvasSlot->SetAnchors(FAnchors(.04f, .08f, Size.X < Size.Y ? .96f : .60f, .92f)); }
+                {
+                    const auto Size=Geometry.GetLocalSize();
+                    if (Size.X>0.f&&Size.Y>0.f)
+                    {
+                        const bool Wide=Size.X>=Size.Y*1.25f;
+                        const float Right=Wide?FMath::Clamp(520.f/static_cast<float>(Size.X),.40f,.68f):.96f;
+                        const FAnchors Target(.04f,.05f,Right,.95f);
+                        const FAnchors Current=ActiveCanvasSlot->GetAnchors();
+                        if (!Current.Minimum.Equals(Target.Minimum,.001f)||!Current.Maximum.Equals(Target.Maximum,.001f))
+                            ActiveCanvasSlot->SetAnchors(Target);
+                    }
+                }
     RefreshElapsed += DeltaSeconds;
     if (RefreshElapsed >= .15f) { RefreshElapsed = 0; Refresh(); }
 }

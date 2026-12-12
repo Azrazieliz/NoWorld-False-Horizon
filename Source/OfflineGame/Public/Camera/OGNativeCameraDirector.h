@@ -49,6 +49,9 @@ struct OFFLINEGAME_API FOGNativeCameraProfile
  * Does not move actors, select a body, expose unseen participants or mutate a view target. */
 struct OFFLINEGAME_API FOGNativeCameraFraming
 {
+    /** Fit the actual projected box corners; authored scale is applied by the caller. */
+    static bool FitBounds(const FBox& Bounds,const FVector& Focus,const FRotator& Rotation,
+        double HorizontalFov,double Aspect,double& Distance,double& OrthoWidth);
     static bool Frame(UWorld& World,const TArray<AActor*>& Subjects,const FMinimalViewInfo& Base,
         const FOGNativeCameraProfile& Profile,double SourceSeconds,FMinimalViewInfo& Out,FString& Error);
 };
