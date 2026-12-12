@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from asterion_android_closure import unpack, validate, verify_staged, verify_apk_closure
 
 ROOT = Path(__file__).resolve().parents[1]
 REL = "ThirdParty/AsterionFiles"
@@ -114,6 +115,8 @@ def read_receipt(root, platform):
     if any(data.get(k) != v for k, v in expected.items()):
         raise ValueError("Asterion receipt does not match the pinned source, platform and actual bytes")
     verify_binary_format(binary, platform)
+    if platform == "Android/arm64-v8a":
+        verify_staged(binary.parent, data)
     return expected["sha256"]
 
 
@@ -176,17 +179,7 @@ def build(root, source, platform, ndk_root):
     for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
         env.pop(key, None)
     if platform == "Android/arm64-v8a":
-        tools = android_tools(ndk_root)
-        # Match NoWorld's Android MinSDKVersion=26. Rust links through the
-        # actual LLVM driver; bundled C dependencies use the same target/API.
-        target_flag = "--target=aarch64-linux-android26"
-        env["CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"] = str(tools["clang"])
-        env["CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS"] = "-C link-arg=" + target_flag
-        env["CC_aarch64_linux_android"] = str(tools["clang"])
-        env["CXX_aarch64_linux_android"] = str(tools["clang++"])
-        env["AR_aarch64_linux_android"] = str(tools["llvm-ar"])
-        env["CFLAGS_aarch64_linux_android"] = target_flag
-        env["CXXFLAGS_aarch64_linux_android"] = target_flag
+        return build_android(root, source, ndk_root)
     scratch = root / "Saved/AsterionNativeBuild"
     scratch.mkdir(parents=True, exist_ok=True)
     target_dir = Path(tempfile.mkdtemp(prefix="build-", dir=scratch))
@@ -199,14 +192,8 @@ def build(root, source, platform, ndk_root):
     if not output.is_file():
         raise ValueError("Cargo did not produce the expected fresh native library")
     require_clean_pin(root)
-    if platform == "Android/arm64-v8a":
-        # Record the stripped release bytes that Android's native packaging
-        # consumes, not a pre-strip library that Gradle may subsequently change.
-        subprocess.run([str(tools["llvm-strip"]), "--strip-unneeded", str(output)],
-                       check=True, stdout=sys.stderr)
     verify_binary_format(output, platform)
-    evidence = (inspect_win64_abi(output) if platform == "Win64"
-                else inspect_android_exports(output, tools))
+    evidence = inspect_win64_abi(output)
     data = {"schema": SCHEMA, "source_revision": REVISION, "source_tree": TREE,
             "abi_version": ABI, "platform": platform, "sha256": file_digest(output),
             "cargo_target": target, "cargo_lock_sha256": file_digest(source / "native/Cargo.lock"),
@@ -235,6 +222,86 @@ def build(root, source, platform, ndk_root):
     return data
 
 
+def require_local_license():
+    if os.environ.get("ASTERION_QAIRT_LOCAL_LICENSE_ACK") != "1":
+        raise ValueError("WP09 Android requires the owner's explicit local QAIRT licensing acknowledgement; no SDK acquisition or licensing is performed")
+
+
+def admit_android(root, source, aar, ndk_root):
+    require_local_license()
+    tools = android_tools(ndk_root)
+    binary, receipt = binary_paths(root, "Android/arm64-v8a")
+    if binary.parent.exists() and any(binary.parent.iterdir()):
+        raise ValueError("Existing Android Asterion native files retained; use an isolated clean checkout")
+    scratch = root / "Saved/AsterionNativeBuild"
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="admit-", dir=scratch) as work:
+        stage = Path(work)
+        libraries = unpack(aar, stage)
+        closure = validate(stage, libraries, source, REVISION, TREE,
+                           tools["llvm-readelf"], EXPORTS)
+        require_clean_pin(root)
+        output = stage / binary.name
+        verify_binary_format(output, "Android/arm64-v8a")
+        evidence = inspect_android_exports(output, tools)
+        data = {"schema": SCHEMA, "source_revision": REVISION, "source_tree": TREE,
+                "abi_version": ABI, "platform": "Android/arm64-v8a",
+                "sha256": closure[binary.name], "android_closure": closure,
+                "android_aar_sha256": file_digest(aar),
+                "cargo_target": PLATFORMS["Android/arm64-v8a"][0],
+                "cargo_lock_sha256": file_digest(source / "native/Cargo.lock"),
+                "abi_evidence": evidence, "native_game_invocation_verified": False}
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        created = []
+        try:
+            for name in sorted(closure):
+                target = binary.parent / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as dest:
+                    created.append(target)
+                    with (stage / name).open("rb") as src:
+                        shutil.copyfileobj(src, dest, length=1 << 20)
+            verify_staged(binary.parent, data)
+            with receipt.open("x", encoding="utf-8") as dest:
+                created.append(receipt)
+                json.dump(data, dest, indent=2, sort_keys=True)
+                dest.write("\\n")
+        except Exception:
+            for target in reversed(created):
+                target.unlink()
+            raise
+    return data
+
+
+def build_android(root, source, ndk_root):
+    require_local_license()
+    android_tools(ndk_root)
+    sdk = os.environ.get("QNN_SDK_ROOT")
+    if not sdk or not (Path(sdk) / "include/QNN/QnnInterface.h").is_file():
+        raise ValueError("Set QNN_SDK_ROOT to the existing locally licensed exact QAIRT SDK. WP09 cannot be built as a standalone Cargo library.")
+    bash = shutil.which("bash")
+    if not bash:
+        raise ValueError("The pinned upstream Android SDK builder requires an installed Bash")
+    scratch = root / "Saved/AsterionNativeBuild"
+    scratch.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="android-sdk-", dir=scratch))
+    env = os.environ.copy()
+    for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"):
+        env.pop(key, None)
+    env.update({"ANDROID_NDK_HOME": str(Path(ndk_root).resolve()),
+                "ANDROID_NDK_HOST": "windows-x86_64" if os.name == "nt" else "linux-x86_64",
+                "ASTERION_ANDROID_HOST": "ndk", "ASTERION_ANDROID_API": "26",
+                "ASTERION_EXPECTED_SOURCE_REVISION": REVISION,
+                "ASTERION_COOPERATIVE_SHADERS": "1", "ASTERION_PHONE_QUALIFICATION_FIXTURES": "0",
+                "ASTERION_PYTHON": sys.executable,
+                "CARGO_TARGET_DIR": str(work / "cargo")})
+    # The upstream builder checks the local platform, shader compiler and
+    # official Vulkan headers; do not disable its cooperative variants.
+    subprocess.run([bash, str(source / "native/android/build.sh"), str(work), "arm64-v8a"],
+                   cwd=source, env=env, check=True, stdout=sys.stderr)
+    return admit_android(root, source, work / "asterion-runtime.aar", ndk_root)
+
+
 def verify_apk(apk, expected):
     target = "lib/arm64-v8a/libasterion_store.so"
     with zipfile.ZipFile(apk) as archive:
@@ -258,15 +325,20 @@ def main():
     parser.add_argument("--platform", required=True, choices=PLATFORMS)
     parser.add_argument("--materialize", action="store_true")
     parser.add_argument("--build", action="store_true", help="explicitly compile the pinned native SDK")
+    parser.add_argument("--android-aar", type=Path, help="admit an exact locally built/licensed WP09 AAR without rebuilding")
     parser.add_argument("--ndk-root", default=os.environ.get("NDKROOT"))
     parser.add_argument("--apk", type=Path, help="verify the actual packaged native library bytes")
     args = parser.parse_args()
     if args.apk and args.platform != "Android/arm64-v8a":
         parser.error("--apk requires Android/arm64-v8a")
+    if args.android_aar and (args.platform != "Android/arm64-v8a" or args.build):
+        parser.error("--android-aar requires Android/arm64-v8a and is exclusive with --build")
     try:
         source = require_clean_pin(ROOT, args.materialize)
         if args.build:
             build(ROOT, source, args.platform, args.ndk_root)
+        elif args.android_aar:
+            admit_android(ROOT, source, args.android_aar.resolve(), args.ndk_root)
         digest = read_receipt(ROOT, args.platform)
         evidence = "not_bundled"
         if digest:
@@ -281,10 +353,15 @@ def main():
                   "source_materialized": True, "platform": args.platform,
                   "binary_sha256": digest, "binary_evidence": evidence,
                   "native_game_invocation_verified": False}
-        if args.apk:
-            result["apk_evidence"] = verify_apk(args.apk, digest)
+        if args.platform == "Android/arm64-v8a":
+            binary, receipt = binary_paths(ROOT, args.platform)
+            closure = json.loads(receipt.read_text(encoding="utf-8-sig"))["android_closure"] if digest else None
+            result["android_closure"] = closure
+            if args.apk:
+                result["apk_evidence"] = verify_apk(args.apk, digest)
+                result["android_closure_evidence"] = verify_apk_closure(args.apk, closure)
         print(json.dumps(result, sort_keys=True))
-    except (OSError, ValueError, subprocess.CalledProcessError, AttributeError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, AttributeError, KeyError, TypeError, zipfile.BadZipFile) as error:
         print(f"Asterion dependency qualification failed: {error}", file=sys.stderr)
         return 1
     return 0
