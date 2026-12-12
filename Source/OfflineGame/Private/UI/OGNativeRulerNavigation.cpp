@@ -67,6 +67,8 @@ void UOGGate12NativeRulerWidget::NavigateBack()
     if (bTurnFormationOpen) { InvokeAction(TEXT("formation/close")); return; }
     if (PendingDevelopmentRequestId.IsValid())
     { SavePageScroll(); ClearDevelopmentReview(); BuildCurrentPage(); return; }
+    if (Session->CurrentDestination==EOGRulerPrimaryDestination::Characters && ExpandedDevelopmentOption.IsValid())
+    { ExpandedDevelopmentOption=FOGContentId(); BuildCurrentPage(); return; }
     if (Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&OpenIdentityIndex!=INDEX_NONE)
     { InvokeAction(TEXT("back")); return; }
     if (Session->CurrentDestination==EOGRulerPrimaryDestination::Records&&RecordsSection>=0)

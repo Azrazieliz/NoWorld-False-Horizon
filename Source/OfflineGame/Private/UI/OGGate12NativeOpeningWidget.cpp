@@ -397,7 +397,7 @@ void UOGGate12NativeOpeningWidget::NativeTick(
         {
             MenuWidthConstraint->SetWidthOverride(FMath::Max(120.f, FMath::Min(Size.X-24.f,ColumnWidth)));
             // Recovery and concluded-world actions must remain reachable at every size.
-            MenuWidthConstraint->SetMaxDesiredHeight(FMath::Max(80.f, Size.Y*(bPortrait?.43f:.71f)));
+            MenuWidthConstraint->SetMaxDesiredHeight(FMath::Max(80.f,static_cast<float>(Size.Y)*(bPortrait?.43f:.71f)));
         }
         MenuSlot->SetAnchors(bPortrait ? FAnchors(.5f,.96f) : FAnchors(.76f,.91f));
         MenuSlot->SetAlignment(FVector2D(.5f,1.f));

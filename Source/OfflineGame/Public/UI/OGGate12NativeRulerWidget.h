@@ -370,6 +370,12 @@ private:
     FOGContentId DevelopmentSessionIdentityId;
     FOGEntityId DevelopmentSessionManifestationId;
     FString DevelopmentFeedback;
+    FOGContentId ExpandedDevelopmentOption;
+    FString DevelopmentSearch;
+    int32 DevelopmentStatusFilter=0;
+    int32 DevelopmentPage=0;
+    UPROPERTY(Transient) TObjectPtr<UEditableTextBox> DevelopmentSearchEditor;
+    UFUNCTION() void CommitDevelopmentSearch(const FText& Search,ETextCommit::Type Method);
     FString DevelopmentRefreshWarning;
     bool bDevelopmentFeedbackError = false;
     bool bDevelopmentCommandInFlight = false;
