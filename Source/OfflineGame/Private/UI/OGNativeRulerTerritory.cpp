@@ -18,6 +18,7 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGNativeLogisticsWidget.h"
+#include "UI/OGNativeMilitaryWidget.h"
 #include "UI/OGNativeDomainConceptWidget.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "World/OGStartingRegionPresentation.h"
@@ -52,6 +53,8 @@ void UOGGate12NativeRulerWidget::ResetTerritoryStrategy()
 {
     if (NativeLogisticsPanel) NativeLogisticsPanel->ClearContext();
     NativeLogisticsPanel=nullptr;
+    if (NativeMilitaryPanel) NativeMilitaryPanel->ClearContext();
+    NativeMilitaryPanel=nullptr;
     if (NativeDomainConceptPanel) NativeDomainConceptPanel->ClearContext();
     NativeDomainConceptPanel=nullptr;
     ClearTerritoryStrategyReview(); TerritoryStrategyRuler=FOGEntityId();
@@ -265,6 +268,9 @@ void UOGGate12NativeRulerWidget::BuildTerritoryMilitary(const UOGGate12RulerSess
         }
     if (!Shown) AddMessage(Content,TEXT("Your factions are not involved in a recorded war."),17,StrategyMuted);
     if (!Error.IsEmpty()) AddMessage(Content,FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString(),16,StrategyWarning);
+    if (!NativeMilitaryPanel) NativeMilitaryPanel=WidgetTree->ConstructWidget<UOGNativeMilitaryWidget>();
+    NativeMilitaryPanel->BindContext(Session.BoundRulerId,Holding);
+    Content->AddChildToVerticalBox(NativeMilitaryPanel)->SetPadding(FMargin(0.f,12.f));
 }
 
 void UOGGate12NativeRulerWidget::BuildTerritoryLogistics(const UOGGate12RulerSessionSubsystem& Session,const FOGTerritorySummaryViewModel& Holding)

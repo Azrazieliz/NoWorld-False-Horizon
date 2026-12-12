@@ -192,16 +192,13 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
             for (const auto& Skill:Skills)
             {
                 if (!FindWorldAbility(Unit,Skill)) { Error=TEXT("Missing exact World staging for owned skill: ")+Skill.ToString(); return false; }
-                if (!OGCheckedCombatClock::IsNextActionReady(NativeOwnerActions.FindRef(Unit.UnitEntityId),
-                    NativeAbilityReadyActions.FindRef(WorldKey(Unit.UnitEntityId,Skill))))
-                { Error=TEXT("Finish active own-action cooldowns before changing combat mode."); return false; }
             }
         }
     }
-    else
-        for (const auto& Pair:WorldAbilityReadyAt) if (Pair.Value>State.WorldElapsedMilliseconds)
-        { Error=TEXT("Finish active World cooldowns before changing combat mode."); return false; }
     if (State.ExecutionMode==Mode) return true;
+    // Only the original accepted source can authorize conversion. Exact
+    // fractional progress survives every return to either native clock.
+    if (!ConvertNativeCooldownClocks(Mode,Error)) return false;
     LastNativeReactions.Reset();
     if (Mode==EOGCombatExecutionMode::Turn)
     {
@@ -291,6 +288,8 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     }
     Candidate.WorldCasts.Add(Root.ActionId,Cast);
     Candidate.WorldAbilityReadyAt.Add(WorldKey(Root.SourceUnitId,Root.SkillId),State.WorldElapsedMilliseconds+Spec->CooldownMilliseconds);
+    if (!Candidate.ArmNativeCooldownClock(Root,*Owner,*Ability,Cast.AcceptedVersion,
+        Candidate.NativeOwnerActions.FindRef(Root.SourceUnitId),Error)) return false;
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::ActionDeclared; Event.SourceUnitId=Root.SourceUnitId;
     Event.SkillId=Root.SkillId; Event.AcceptedSkillVersionId=Cast.AcceptedVersion;
     auto Receipt=MakeShared<FJsonObject>();

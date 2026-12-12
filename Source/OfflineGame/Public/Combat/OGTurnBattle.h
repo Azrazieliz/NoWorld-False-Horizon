@@ -579,6 +579,23 @@ private:
         const FVector& Incoming,const FVector& Normal,int64 ObservationOrdinal,bool& Deflected,FString&);
     int64 GetNextWorldProjectileTime() const;
     TMap<FString,int64> WorldAbilityReadyAt;
+    /** Exact remaining fraction belongs to the accepted source. Absolute
+     * deadlines still use the existing native clocks and readiness maps. */
+    struct FNativeCooldownClock
+    {
+        FOGEntityId SourceUnitId,OriginActionId;
+        FOGContentId SkillId,AcceptedVersion,WorldDefinitionId;
+        FString AcceptedAbilityKey;
+        EOGCombatExecutionMode Mode=EOGCombatExecutionMode::Turn;
+        int64 RemainingUnits=0,AnchorWorldMilliseconds=0,AnchorOwnerActions=0,LastSequence=-1;
+    };
+    TMap<FString,FNativeCooldownClock> NativeCooldownClocks;
+    bool ArmNativeCooldownClock(const FOGResolvedCombatAction&,const FOGCombatUnitState&,
+        const FOGNativeAbilityDefinition&,const FOGContentId& AcceptedVersion,int64 OwnerActionAnchor,FString&);
+    bool ReadNativeCooldownRemaining(const FNativeCooldownClock&,int64& Remaining,FString&) const;
+    bool ConvertNativeCooldownClocks(EOGCombatExecutionMode Destination,FString&);
+    bool ValidateNativeCooldownClock(const FString& Key,const FNativeCooldownClock&,FString&) const;
+    bool RecordNativeCooldownClock(FNativeCooldownClock&,EOGCombatLogEventType,int64 PreviousSequence,FString&);
     TOptional<FOGResolvedCombatAction> WorldExecutionProof;
     bool ValidateNativeResource(const FOGCombatUnitState& Unit,const FOGCombatResourceValue& Value,FString& Error) const;
     bool SpendNativeAbilityCosts(const FOGResolvedCombatAction&,FOGCombatUnitState&,FString&);

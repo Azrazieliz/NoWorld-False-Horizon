@@ -90,7 +90,7 @@ void UOGNativeInteractionWidget::Refresh()
 
     if (!Actions || !Status) return;
     if (!Host.IsValid()) { Status->SetText(FText::FromString(TEXT("World character unavailable."))); return; }
-    Status->SetText(FText::FromString(Host->GetStatus()));
+    Status->SetText(FOGNativeUiStyle::ActivityStatus(Host->GetPlayerStatus()));
     const auto Rows = Host->GetRows(); FString Signature;
     for (const auto& Row : Rows) Signature += Row.Id.ToString() + TEXT("|") + Row.Label + (Row.bEnabled ? TEXT("1;") : TEXT("0;"));
     if (Signature == RowsSignature) return;

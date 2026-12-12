@@ -154,7 +154,7 @@ bool UOGFoundationInteractionHost::EnsureRuntime()
     if (!Core.IsValid() || !Core->IsCoreReady() || !Core->GetWorldStore() ||
         Core->GetCanonicalWorldTick() < 0 || !Session ||
         !Session->IsBoundToStoredRuler() || !Session->BoundRulerId.IsValid())
-    { Status = TEXT("Canonical world, clock and persisted Ruler are not ready."); return false; }
+    { SetStatus(EOGPlayerActivityStatus::Loading, TEXT("Canonical world, clock and persisted Ruler are not ready.")); return false; }
     if (Runtime && (BoundStore != Core->GetWorldStore() || BoundRulerId != Session->BoundRulerId))
     { Cancel(TEXT("canonical_binding_changed")); Runtime.Reset(); SelectedParticipants.Reset(); }
     if (!Runtime)
@@ -167,12 +167,12 @@ bool UOGFoundationInteractionHost::EnsureRuntime()
     }
     // The release delegate clears the runtime before a Store can be destroyed.
     if (BoundStore != Core->GetWorldStore())
-    { Status = TEXT("Canonical runtime changed; reinitialize the interaction host."); return false; }
+    { SetStatus(EOGPlayerActivityStatus::Interrupted, TEXT("Canonical runtime changed; reinitialize the interaction host.")); return false; }
     if (!Runtime->IsActive())
     {
         FString HostError;
         if (!Runtime->SetOptionalPackageHost(Core->GetOptionalPackageHost(), HostError))
-        { Status = HostError; return false; }
+        { SetStatus(EOGPlayerActivityStatus::MissingContent, HostError); return false; }
     }
     LastTick = Core->GetCanonicalWorldTick();
     return true;
@@ -189,23 +189,43 @@ FString UOGFoundationInteractionHost::GetStatus() const
         Runtime->GetParticipants().Num(), Runtime->GetPacing(), LastTick);
 }
 
+void UOGFoundationInteractionHost::SetStatus(EOGPlayerActivityStatus State, const FString& Diagnostic)
+{
+    if (PlayerStatus != State || Status != Diagnostic)
+        UE_LOG(LogTemp, Verbose, TEXT("Interaction status [%d]: %s"), static_cast<int32>(State), *Diagnostic);
+    PlayerStatus = State;
+    Status = Diagnostic;
+}
+
+FOGPlayerActivityStatus UOGFoundationInteractionHost::GetPlayerStatus() const
+{
+    FOGPlayerActivityStatus Out;
+    Out.State = PlayerStatus;
+    Out.bPrivacyPresentation = bPrivacy;
+    Out.ParticipantCount = IsActive() ? Runtime->GetParticipants().Num() : SelectedParticipants.Num();
+    if (IsActive() && (PlayerStatus == EOGPlayerActivityStatus::Active || PlayerStatus == EOGPlayerActivityStatus::Ready))
+        Out.State = Runtime->GetPacing() == 0 ? EOGPlayerActivityStatus::Paused :
+            Runtime->IsAwaitingAction() ? EOGPlayerActivityStatus::Ready : EOGPlayerActivityStatus::Active;
+    return Out;
+}
+
 void UOGFoundationInteractionHost::HandleApplicationDeactivated()
-{ FString Error; if (!SuspendForRecovery(TEXT("application_deactivated"),Error)) Status=Error; }
+{ FString Error; if (!SuspendForRecovery(TEXT("application_deactivated"),Error)) SetStatus(EOGPlayerActivityStatus::SavePending, Error); }
 
 void UOGFoundationInteractionHost::HandleCanonicalRuntimeReleasing()
 {
     FString Error;
     if (!SuspendForRecovery(TEXT("canonical_world_releasing"),Error))
-    { Status=Error; UE_LOG(LogTemp,Error,TEXT("Interaction release refused: %s"),*Error); return; }
+    { SetStatus(EOGPlayerActivityStatus::SavePending, Error); UE_LOG(LogTemp,Error,TEXT("Interaction release refused: %s"),*Error); return; }
     Runtime.Reset(); BoundStore = nullptr; SelectedParticipants.Reset();
-    Status = TEXT("Canonical world released; interaction restored ordinary gameplay.");
+    SetStatus(EOGPlayerActivityStatus::Interrupted, TEXT("Canonical world released; interaction restored ordinary gameplay."));
 }
 
 void UOGFoundationInteractionHost::SetSelectedParticipants(const TArray<FOGInteractionParticipant>& Selection)
 {
-    if (IsActive()) { Status = TEXT("Exit the current interaction before changing participant bindings."); return; }
+    if (IsActive()) { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, TEXT("Exit the current interaction before changing participant bindings.")); return; }
     SelectedParticipants = Selection;
-    Status = FString::Printf(TEXT("%d selected participant bindings."), SelectedParticipants.Num());
+    SetStatus(EOGPlayerActivityStatus::Selecting, FString::Printf(TEXT("%d selected participant bindings."), SelectedParticipants.Num()));
 }
 
 AActor* UOGFoundationInteractionHost::FindBoundActor(const FOGEntityId& Entity) const
@@ -249,7 +269,7 @@ void UOGFoundationInteractionHost::BuildDiagnosticSelection(bool bAll)
         SelectionIndex = (SelectionIndex + 1) % Candidates.Num();
     }
     else SelectedParticipants.Reset();
-    Status = FString::Printf(TEXT("Selected %d"), SelectedParticipants.Num());
+    SetStatus(EOGPlayerActivityStatus::Selecting, FString::Printf(TEXT("Selected %d"), SelectedParticipants.Num()));
 }
 
 void UOGFoundationInteractionHost::RefreshProductionSelection()
@@ -350,8 +370,8 @@ void UOGFoundationInteractionHost::RefreshProductionSelection()
         }
     }
     if (!SelectedDefinition.IsValid() && !(HasExplicitFoundationFixtures() && Combat.IsValid() && Combat->IsActive()))
-        Status = SelectedGraphId.IsValid() ? TEXT("The selected interaction definition is unavailable.")
-            : TEXT("No original interaction definitions installed.");
+        SetStatus(EOGPlayerActivityStatus::MissingContent, SelectedGraphId.IsValid() ? TEXT("The selected interaction definition is unavailable.")
+            : TEXT("No original interaction definitions installed."));
 }
 
 bool UOGFoundationInteractionHost::BeginContext(FName Context,
@@ -361,13 +381,13 @@ bool UOGFoundationInteractionHost::BeginContext(FName Context,
     FOGInteractionParticipant Ruler; FString Error;
     if (!UOGInteractionParticipantComponent::ResolveActualRulerParticipant(
         GetWorld(), *BoundStore, BoundRulerId, Ruler, Error))
-    { Status = Error; return false; }
+    { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false; }
     FOGInteractionEntry Entry; Entry.Context = Context; Entry.ContextEventId = ContextEvent;
     Entry.World = GetWorld(); Entry.PreferredLocation = Ruler.Actor->GetActorLocation();
     if (APawn* Pawn = Cast<APawn>(GetOwner())) Entry.ReturnController = Cast<APlayerController>(Pawn->GetController());
     if (const auto* Player = Cast<AOGWorldPrototypeCharacter>(GetOwner())) Entry.bPrivacyPresentation = Player->GetSfwPresentation();
     bool bPresence = false; FOGWorldPresenceRecord Presence;
-    if (!BoundStore->TryReadWorldPresence(BoundRulerId, bPresence, Presence, Error)) { Status = Error; return false; }
+    if (!BoundStore->TryReadWorldPresence(BoundRulerId, bPresence, Presence, Error)) { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false; }
     if (bPresence) Entry.LocationId = Presence.LocationId;
     Entry.Participants.Add(Ruler);
     const auto& Others = Participants.IsEmpty() ? SelectedParticipants : Participants;
@@ -377,10 +397,10 @@ bool UOGFoundationInteractionHost::BeginContext(FName Context,
     if (auto* Definition = SelectedDefinition.Get())
     {
         DefinitionConsumer=AcquireInteractionDefinitionSource(Definition,Core->GetOptionalPackageHost(),Error);
-        if (!DefinitionConsumer) { Status = Error; return false; }
+        if (!DefinitionConsumer) { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false; }
         TArray<FOGInteractionParticipant> Bound;
         if (!Definition->BuildGraph(Graph, Error) || !Definition->BindRoles(Entry.Participants, Bound, Error))
-        { Status = Error; return false; }
+        { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false; }
         Entry.Participants = MoveTemp(Bound);
         // Source lore classification only. General mature/violence graphs do not consume this check.
         if (Definition->bContainsAdultSource)
@@ -388,12 +408,12 @@ bool UOGFoundationInteractionHost::BeginContext(FName Context,
             {
                 auto* Source = P.Actor->FindComponentByClass<UOGInteractionParticipantComponent>();
                 if (!Source || !Source->HasCanonicalAdultSource(Error))
-                { Status = Error.IsEmpty() ? TEXT("Original adult source metadata is unavailable for this participant.") : Error; return false; }
+                { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error.IsEmpty() ? TEXT("Original adult source metadata is unavailable for this participant.") : Error); return false; }
             }
     }
     else if (HasExplicitFoundationFixtures() && Combat.IsValid() && Combat->IsActive())
         Graph = FOGSystemicInteractionRuntime::MakeNeutralDiagnosticGraph();
-    else { Status = TEXT("Install the approved original action definition before starting interaction."); return false; }
+    else { SetStatus(EOGPlayerActivityStatus::MissingContent, TEXT("Install the approved original action definition before starting interaction.")); return false; }
     ActiveDefinitionConsumer = MoveTemp(DefinitionConsumer);
     if (!EnterAuthored(Entry, Graph))
     { if (!IsActive()) ActiveDefinitionConsumer.Reset(); return false; }
@@ -406,10 +426,10 @@ bool UOGFoundationInteractionHost::BeginIndividualAction(const FOGEntityId& Indi
     { Error=IsActive()?TEXT("Finish the active interaction before joining another individual action."):Status; return false; }
     FOGIndividualInteractionRequest Request;
     if (!FOGIndividualAutonomyService(*BoundStore).ReadInteractionRequest(Individual,BoundRulerId,
-        Core->GetCanonicalWorldTick(),Request,Error,Core->GetOptionalPackageHost())) { Status=Error; return false; }
+        Core->GetCanonicalWorldTick(),Request,Error,Core->GetOptionalPackageHost())) { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false; }
     auto* Library=UOGDefinitionLibrary::Get();
     auto* Definition=Library?Cast<UOGInteractionDefinition>(Library->Resolve(TEXT("interaction"),Request.GraphId)):nullptr;
-    if (!Definition) { Status=Error=TEXT("The individual's original native action graph is unavailable."); return false; }
+    if (!Definition) { Error=TEXT("The individual's original native action graph is unavailable."); SetStatus(EOGPlayerActivityStatus::MissingContent, Error); return false; }
     TArray<FOGInteractionParticipant> Participants;
     for (const auto& Role:Request.Roles)
     {
@@ -419,7 +439,7 @@ bool UOGFoundationInteractionHost::BeginIndividualAction(const FOGEntityId& Indi
         const auto* Binding=Actual?Actual->Actor->FindComponentByClass<UOGInteractionParticipantComponent>():nullptr;
         FOGInteractionParticipant Participant;
         if (!Binding || !Binding->BuildParticipant(Role.Key,Participant,Error) || Participant.Character.EntityId!=Role.Value)
-        { if (Error.IsEmpty()) Error=TEXT("A required contextual participant has no current unambiguous native body."); Status=Error; return false; }
+        { if (Error.IsEmpty()) Error=TEXT("A required contextual participant has no current unambiguous native body."); SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false; }
         Participant.bExplicitSourceRole=true; Participants.Add(MoveTemp(Participant));
     }
     const auto PreviousDefinition=SelectedDefinition; const auto PreviousGraph=SelectedGraphId;
@@ -465,20 +485,20 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
     if (!PendingResumeSession.IsValid() && Entry.Context==TEXT("post_combat") &&
         (!Entry.ContextEventId.IsValid() || Entry.ContextEventId!=GetAcceptedContextEvent(true)))
     {
-        Status=TEXT("Post-combat interaction requires the Ruler's canonical completed battle receipt.");
+        SetStatus(EOGPlayerActivityStatus::RequirementsChanged, TEXT("Post-combat interaction requires the Ruler's canonical completed battle receipt."));
         return false;
     }
     if (Entry.World.IsValid())
     {
         FOGInteractionParticipant RealRuler; FString Error;
         if (Entry.World.Get() != GetWorld() || !UOGInteractionParticipantComponent::ResolveActualRulerParticipant(
-            GetWorld(), *BoundStore, BoundRulerId, RealRuler, Error)) { Status = Error; return false; }
+            GetWorld(), *BoundStore, BoundRulerId, RealRuler, Error)) { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false; }
         for (const auto& Binding : Entry.Participants)
             if (Binding.Role == TEXT("player") && Binding.Actor != RealRuler.Actor)
-            { Status = TEXT("Player-side participant must be the actual canonical Ruler body."); return false; }
+            { SetStatus(EOGPlayerActivityStatus::ParticipantsUnavailable, TEXT("Player-side participant must be the actual canonical Ruler body.")); return false; }
         const bool bNeutralFixture=HasExplicitFoundationFixtures() && !SelectedDefinition.IsValid() &&
             Graph.GraphId==FOGContentId(TEXT("foundation:interaction.diagnostic"));
-        if (!bNeutralFixture && !ValidateUniqueAuthoredBodies(Entry,Error)) { Status=Error; return false; }
+        if (!bNeutralFixture && !ValidateUniqueAuthoredBodies(Entry,Error)) { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false; }
     }
     if (auto* Controller = Entry.ReturnController.Get())
         if (auto* Hud = Cast<AOGWorldPresentationHud>(Controller->GetHUD()))
@@ -510,7 +530,7 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
     APawn* RulerPawn = Cast<APawn>(FindBoundActor(BoundRulerId));
     TWeakObjectPtr<APawn> PreviousPawn = Controller ? Controller->GetPawn() : nullptr;
     if (Controller && (!RulerPawn || !Controller->IsLocalController()))
-    { RestoreGameplay(); Status = TEXT("The real Ruler pawn must be locally controllable."); return false; }
+    { RestoreGameplay(); SetStatus(EOGPlayerActivityStatus::ControlUnavailable, TEXT("The real Ruler pawn must be locally controllable.")); return false; }
     const bool bSwitch = Controller && PreviousPawn.Get() != RulerPawn;
     if (bSwitch)
     {
@@ -518,7 +538,7 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
             Hud->RememberEmbodiedOwnedCharacter(Cast<AOGWorldPrototypeCharacter>(PreviousPawn.Get()));
         Controller->Possess(RulerPawn);
         if (Controller->GetPawn() != RulerPawn)
-        { if (PreviousPawn.IsValid()) Controller->Possess(PreviousPawn.Get()); RestoreGameplay(); Status = TEXT("Ruler control could not be transferred; previous character retained."); return false; }
+        { if (PreviousPawn.IsValid()) Controller->Possess(PreviousPawn.Get()); RestoreGameplay(); SetStatus(EOGPlayerActivityStatus::ControlUnavailable, TEXT("Ruler control could not be transferred; previous character retained.")); return false; }
     }
     const bool Entered=PendingResumeSession.IsValid()?Runtime->Resume(PendingResumeSession,Entry,Graph,LastTick,Error):
         Runtime->Enter(Entry,Graph,LastTick,Error);
@@ -526,9 +546,9 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
     {
         // A committed entry can trigger combat before its source action starts.
         // A pending handoff keeps the exact coordinator/lease for retry.
-        if (Runtime->IsActive()) { Status=Error; return false; }
+        if (Runtime->IsActive()) { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false; }
         if (bSwitch && PreviousPawn.IsValid() && !Core->IsNativeCombatHandoffPending()) Controller->Possess(PreviousPawn.Get());
-        RestoreGameplay(); Status = Error; return false;
+        RestoreGameplay(); SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false;
     }
     if (Controller && GetWorld()->GetGameInstance())
         if (auto* Session = GetWorld()->GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>())
@@ -536,10 +556,10 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
             {
                 Cancel(TEXT("ruler_selection_failed"));
                 if (bSwitch && PreviousPawn.IsValid()) Controller->Possess(PreviousPawn.Get());
-                Status = Error; return false;
+                SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); return false;
             }
-    Status = FString::Printf(TEXT("%s: %d canonical participants. World time continues."),
-        *Entry.Context.ToString(), Entry.Participants.Num());
+    SetStatus(EOGPlayerActivityStatus::Active, FString::Printf(TEXT("%s: %d canonical participants. World time continues."),
+        *Entry.Context.ToString(), Entry.Participants.Num()));
     return true;
 }
 
@@ -591,7 +611,7 @@ TArray<FOGFoundationInteractionRow> UOGFoundationInteractionHost::GetRows() cons
                     Rows.Add({FName(*(TEXT("object_offers.")+P.Character.EntityId.ToString())),TEXT("Trade / ")+Name,true});
             }
         }
-        Rows.Add({TEXT("refresh"), TEXT("Refresh nearby character bindings"), bReady});
+        Rows.Add({TEXT("refresh"), TEXT("Find nearby characters"), bReady});
         Rows.Add({TEXT("clear_participants"), TEXT("Clear participant selection"), !SelectedParticipants.IsEmpty()});
         const bool bContent = bSelectedSourceReady ||
             (HasExplicitFoundationFixtures() && Combat.IsValid() && Combat->IsActive());
@@ -618,7 +638,7 @@ TArray<FOGFoundationInteractionRow> UOGFoundationInteractionHost::GetRows() cons
             if (const auto* Node = ActiveGraph.Nodes.FindByPredicate([Id](const auto& N) { return N.NodeId == Id; }))
                 Rows.Add({FName(*(TEXT("action.") + Id.ToString())),
                     FString(Runtime->IsAwaitingAction() && Queue.IsEmpty() ? TEXT("Play / ") : TEXT("Queue / ")) +
-                    (Node->DisplayName.IsEmpty() ? Id.ToString() : Node->DisplayName), true});
+                    (Node->DisplayName.IsEmpty() ? TEXT("Continue activity") : Node->DisplayName), true});
         Rows.Add({TEXT("clear_queue"), FString::Printf(TEXT("Clear sequence (%d queued)"), Queue.Num()), !Queue.IsEmpty()});
         Rows.Add({TEXT("pacing"), FString::Printf(TEXT("Pacing %.2fx: change"), Runtime->GetPacing()), true});
         Rows.Add({TEXT("camera"), TEXT("Orbit camera"), true});
@@ -634,13 +654,13 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
     if (!Initialize()) return false;
     const auto Rows = GetRows();
     const auto* Row = Rows.FindByPredicate([Id](const auto& Value) { return Value.Id == Id; });
-    if (!Row || !Row->bEnabled) { Status = TEXT("This control is unavailable in the current state."); return false; }
+    if (!Row || !Row->bEnabled) { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, TEXT("This control is unavailable in the current state.")); return false; }
     const FString Key = Id.ToString();
     if (Key.StartsWith(TEXT("individual_action.")))
     {
         const auto* Participant=AvailableParticipants.FindByPredicate([&](const auto& P)
             { return P.Actor.IsValid() && Key==TEXT("individual_action.")+P.Character.EntityId.ToString(); });
-        if (!Participant) { Status=TEXT("The requesting individual is no longer physically available."); return false; }
+        if (!Participant) { SetStatus(EOGPlayerActivityStatus::ParticipantsUnavailable, TEXT("The requesting individual is no longer physically available.")); return false; }
         FString Error; const auto Individual=Participant->Character.EntityId;
         return BeginIndividualAction(Individual,Error);
     }
@@ -648,16 +668,16 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
     {
         const auto* Participant=AvailableParticipants.FindByPredicate([&](const auto& P)
             { return P.Actor.IsValid() && Key==TEXT("object_offers.")+P.Character.EntityId.ToString(); });
-        if (!Participant) { Status=TEXT("This counterparty is no longer nearby."); return false; }
+        if (!Participant) { SetStatus(EOGPlayerActivityStatus::ParticipantsUnavailable, TEXT("This counterparty is no longer nearby.")); return false; }
         TArray<UUserWidget*> Widgets; UWidgetBlueprintLibrary::GetAllWidgetsOfClass(GetWorld(),Widgets,UOGGate12NativeRulerWidget::StaticClass(),false);
         UOGGate12NativeRulerWidget* Screen=nullptr;
         for (auto* Widget:Widgets)
             if (auto* Candidate=Cast<UOGGate12NativeRulerWidget>(Widget); Candidate && Candidate->GetWorld()==GetWorld())
-            { if (Screen) { Status=TEXT("Trade interface is unavailable."); return false; } Screen=Candidate; }
+            { if (Screen) { SetStatus(EOGPlayerActivityStatus::Unavailable, TEXT("Trade interface is unavailable.")); return false; } Screen=Candidate; }
         FString Error;
         auto* Receiver=Participant->Actor->FindComponentByClass<UOGObjectOfferDefinitionReceiver>();
         const bool Opened=Screen && Receiver && Screen->OpenWorldObjectActions(Participant->Character.EntityId,Receiver,Error);
-        Status=Opened?TEXT("Trade opened."):Error.IsEmpty()?TEXT("Trade interface is unavailable."):Error;
+        SetStatus(Opened?EOGPlayerActivityStatus::Completed:EOGPlayerActivityStatus::Unavailable, Opened?TEXT("Trade opened."):Error.IsEmpty()?TEXT("Trade interface is unavailable."):Error);
         return Opened;
     }
     if (Key.StartsWith(TEXT("definition.")))
@@ -670,7 +690,7 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
                 if (!Source || Key!=TEXT("definition.")+Definition->GraphId.ToString()) continue;
                 SelectedDefinition=Available;
                 SelectedGraphId=Definition->GraphId;
-                Status=Definition->Description.ToString();
+                SetStatus(EOGPlayerActivityStatus::Ready, Definition->Description.ToString());
                 return true;
             }
         return false;
@@ -681,10 +701,10 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
         if (!P) return false;
         const int32 Index = SelectedParticipants.IndexOfByPredicate([&](const auto& A) { return A.Character.EntityId == P->Character.EntityId; });
         if (Index == INDEX_NONE) SelectedParticipants.Add(*P); else SelectedParticipants.RemoveAt(Index);
-        Status = FString::Printf(TEXT("%d actual participants selected, plus the canonical Ruler."), SelectedParticipants.Num()); return true;
+        SetStatus(EOGPlayerActivityStatus::Selecting, FString::Printf(TEXT("%d actual participants selected, plus the canonical Ruler."), SelectedParticipants.Num())); return true;
     }
     if (Id == TEXT("refresh")) { RefreshProductionSelection(); return true; }
-    if (Id == TEXT("clear_participants")) { SelectedParticipants.Reset(); return true; }
+    if (Id == TEXT("clear_participants")) { SelectedParticipants.Reset(); SetStatus(EOGPlayerActivityStatus::Selecting, TEXT("Participant selection cleared.")); return true; }
     if (IsEntry(Id)) return BeginContext(Id, {}, (Id == TEXT("event") || Id == TEXT("post_combat")) ? GetAcceptedContextEvent(Id == TEXT("post_combat")) : FOGEntityId());
     if (Id == TEXT("select_next") || Id == TEXT("select_all")) { BuildDiagnosticSelection(Id == TEXT("select_all")); return true; }
     if (Id == TEXT("exit")) { Cancel(); return true; }
@@ -729,7 +749,7 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
     }
     else if (Id == TEXT("restage")) bResult = Runtime->Restage(GetOwner()->GetActorLocation() + GetOwner()->GetActorRightVector() * 150, Error);
     else if (Id == TEXT("privacy")) { bPrivacy = !bPrivacy; Runtime->SetPrivacyPresentation(bPrivacy); bResult = true; }
-    Status = bResult ? FString::Printf(TEXT("%s accepted."), *Row->Label) : Error; return bResult;
+    SetStatus(bResult?EOGPlayerActivityStatus::Active:EOGPlayerActivityStatus::RequirementsChanged, bResult ? FString::Printf(TEXT("%s accepted."), *Row->Label) : Error); return bResult;
 }
 
 void UOGFoundationInteractionHost::Cancel(FName Reason)
@@ -739,7 +759,7 @@ void UOGFoundationInteractionHost::Cancel(FName Reason)
         FString Error;
         const int64 Tick = Core.IsValid() && Core->GetCanonicalWorldTick() >= 0 ? Core->GetCanonicalWorldTick() : LastTick;
         const bool bSaved = Runtime->Exit(Reason, Tick, Error);
-        Status = bSaved ? TEXT("Returned to ordinary gameplay.") : Error;
+        SetStatus(bSaved?EOGPlayerActivityStatus::Completed:EOGPlayerActivityStatus::SavePending, bSaved ? TEXT("Returned to ordinary gameplay.") : Error);
         if (Runtime->IsActive()) return;
     }
     RestoreGameplay();
@@ -753,7 +773,7 @@ void UOGFoundationInteractionHost::TickComponent(float Delta, ELevelTick Tick,
     if (!EnsureRuntime()) { Cancel(TEXT("core_unavailable")); return; }
     if (const auto* Battle=Core->GetOwnedLuminousTurnBattle(); Core->IsNativeCombatHandoffPending() &&
         Battle && Runtime->HasCombatParticipants(Battle->GetState()))
-    { Status=TEXT("Interaction is waiting for its committed combat handoff to be saved."); return; }
+    { SetStatus(EOGPlayerActivityStatus::SavePending, TEXT("Interaction is waiting for its committed combat handoff to be saved.")); return; }
     if (const auto* Battle = Core->GetOwnedLuminousTurnBattle();
         Battle && Battle->GetState().Status==EOGTurnBattleStatus::Running && Runtime->HasCombatParticipants(Battle->GetState()))
     {
@@ -770,7 +790,8 @@ void UOGFoundationInteractionHost::TickComponent(float Delta, ELevelTick Tick,
     // Only action progress uses pacing. The independent Core ticker remains the
     // sole canonical time authority, including when selected pacing is zero.
     if (!Runtime->Advance(Delta, LastTick, Error))
-    { Cancel(TEXT("runtime_error")); Status = Error; }
+    { Cancel(TEXT("runtime_error")); SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); }
+    else if (!Runtime->IsActive()) SetStatus(EOGPlayerActivityStatus::Completed, TEXT("Interaction completed."));
     UpdateAnimationPacing();
 }
 
@@ -803,7 +824,7 @@ void UOGFoundationInteractionHost::ApplyCharacter(const FOGInteractionParticipan
     }
     if (AActor* Physical = FindBoundActor(State.Binding.Character.EntityId))
         if (auto* Participant = Physical->FindComponentByClass<UOGInteractionParticipantComponent>())
-        { FString Error; if (!Participant->RefreshFromCanonical(Error)) Status = Error; }
+        { FString Error; if (!Participant->RefreshFromCanonical(Error)) SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); }
     OnCharacterPresentation.Broadcast(State);
 }
 
@@ -1031,10 +1052,10 @@ void UOGFoundationInteractionHost::HandleBattleCommitted(const FOGTurnBattleStat
 {
     if (!IsActive() || State.Status!=EOGTurnBattleStatus::Running || !Runtime->HasCombatParticipants(State)) return;
     if (Core->IsNativeCombatHandoffPending())
-    { Status=TEXT("Interaction is waiting for its committed combat handoff to be saved."); return; }
+    { SetStatus(EOGPlayerActivityStatus::SavePending, TEXT("Interaction is waiting for its committed combat handoff to be saved.")); return; }
     FString Error;
     const bool Saved=Runtime->SuspendForCombat(State,Receipt,Core->GetCanonicalWorldTick(),Error);
-    Status=Saved?TEXT("Interaction suspended for its participant's combat encounter; its original action can be recovered."):Error;
+    SetStatus(Saved?EOGPlayerActivityStatus::Interrupted:EOGPlayerActivityStatus::SavePending, Saved?TEXT("Interaction suspended for its participant's combat encounter; its original action can be recovered."):Error);
 }
 
 void UOGFoundationInteractionHost::MarkOwnedPlayback(UOGSharedMotionControllerComponent* Motion)

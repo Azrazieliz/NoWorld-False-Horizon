@@ -27,7 +27,8 @@ namespace
 // v22 retains exact accepted native source identity for effects and each merged contribution.
 // v23 adds standalone clock isolation and authored aggregate detonation operations.
 // v24 retains the ordered independently launched deliveries of each source step.
-constexpr int32 CheckpointVersion=24;
+// v25 preserves authored rational cooldown progress and its exact source.
+constexpr int32 CheckpointVersion=25;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -86,6 +87,13 @@ public:
         F.Map(B.NativeAbilities); F.Map(B.NativeResourceSpecifications); F.Map(B.NativeEffectDefinitions);
         F.Map(B.WorldAbilities); F.Map(B.NativeOwnerActions); F.Map(B.NativeAbilityReadyActions);
         F.Map(B.NativeOwnerActionEpochs); F.Map(B.WorldAbilityReadyAt);
+        if (Version>=25) F.MapWith(B.NativeCooldownClocks,[&](auto& V)
+        {
+            F.Field(V.SourceUnitId); F.Field(V.OriginActionId); F.Field(V.SkillId); F.Field(V.AcceptedVersion);
+            F.Field(V.WorldDefinitionId); F.Field(V.AcceptedAbilityKey); F.Field(V.Mode); F.Field(V.RemainingUnits);
+            F.Field(V.AnchorWorldMilliseconds); F.Field(V.AnchorOwnerActions); F.Field(V.LastSequence);
+        });
+        else if (Archive.IsLoading()) B.NativeCooldownClocks.Reset();
         F.MapWith(B.NativeOwnerActivationCounts,[&](auto& V){F.Field(V.Epoch); F.Field(V.Count);});
         F.MapWith(B.NativePassiveRules,[&](auto& V)
         { F.Field(V.OwnerUnitId); F.Field(V.PassiveSkillId); F.Field(V.Rule); });
@@ -361,6 +369,13 @@ public:
     }
     static bool HasAdmittedCooldownOwner(const FOGTurnBattle& B,const FString& Key,int64 Deadline,bool bWorld)
     {
+        if (const auto* Clock=B.NativeCooldownClocks.Find(Key))
+        {
+            FString Error;
+            const auto* Actual=bWorld?B.WorldAbilityReadyAt.Find(Key):B.NativeAbilityReadyActions.Find(Key);
+            return (Clock->Mode==EOGCombatExecutionMode::World)==bWorld && Actual && *Actual==Deadline &&
+                B.ValidateNativeCooldownClock(Key,*Clock,Error);
+        }
         FString OwnerText,SkillText;
         FGuid Guid;
         if (!Key.Split(TEXT("|"),&OwnerText,&SkillText) || !FGuid::Parse(OwnerText,Guid) || !Guid.IsValid()) return false;
@@ -955,6 +970,8 @@ public:
             { Error=TEXT("Encounter checkpoint has a completed action without an admitted owner epoch."); return false; }
         for (const auto& Pair:B.NativeOwnerActionEpochs)
             if (!Units.Contains(Pair.Key) || Pair.Value<0) return Bad();
+        for (const auto& Pair:B.NativeCooldownClocks)
+            if (Version<25 || !B.ValidateNativeCooldownClock(Pair.Key,Pair.Value,Error)) return false;
         for (const auto& Pair:B.NativeAbilityReadyActions)
             if (Pair.Value<0 || (Version>=NativeCombatPhaseBoundaryVersion && !HasAdmittedCooldownOwner(B,Pair.Key,Pair.Value,false)))
             { Error=TEXT("Encounter checkpoint own-action cooldown has no admitted owner, skill or deadline."); return false; }
@@ -1360,7 +1377,7 @@ public:
         for (const auto& E:B.Log.Events)
         {
             if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence ||
-                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::FieldProjectileIntercepted)) return Bad();
+                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::CooldownClockConverted)) return Bad();
             if (E.Type==EOGCombatLogEventType::BattleEnded) ++BattleEndReceipts;
             if (E.Type==EOGCombatLogEventType::CanonicalOperationApplied)
             {

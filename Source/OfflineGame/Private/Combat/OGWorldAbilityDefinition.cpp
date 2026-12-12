@@ -65,6 +65,20 @@ bool FOGWorldAbilityStep::ResolveProjectileLaunch(int32 Index,const FVector& Ori
     return true;
 }
 
+bool FOGWorldAbilitySpecification::ReadCooldownClockUnits(int64& WorldUnits,int64& ActionUnits,FString& Error) const
+{
+    WorldUnits=0; ActionUnits=0;
+    if (!HasCooldownClockConversion() || CooldownClockBoundary!=EOGCooldownClockBoundary::NextNativeBoundary)
+    { Error=TEXT("Cooldown conversion needs an explicit source ratio and native-boundary contract."); return false; }
+    int64 A=CooldownWorldMillisecondsNumerator,B=CooldownOwnerActionsDenominator;
+    while (B!=0) { const int64 R=A%B; A=B; B=R; }
+    ActionUnits=CooldownWorldMillisecondsNumerator/A;
+    WorldUnits=CooldownOwnerActionsDenominator/A;
+    if (CooldownMilliseconds<=0 || CooldownMilliseconds>MAX_int64/WorldUnits)
+    { Error=TEXT("The authored cooldown's exact rational clock cannot be represented."); return false; }
+    return true;
+}
+
 bool FOGWorldProjectileTrajectory::Validate(float Radius,FString& Error) const
 {
     if (static_cast<uint8>(Shape)>static_cast<uint8>(EOGWorldProjectileShape::Capsule) ||
@@ -150,6 +164,12 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
         static_cast<uint8>(CostTiming)>static_cast<uint8>(EOGWorldAbilityCostTiming::FirstContact) ||
         DurationMilliseconds<1 || CooldownMilliseconds<0 || Steps.IsEmpty() || Steps.Num()>4096)
     { Error=TEXT("World execution requires exact sourced timing, cost commitment and impact steps."); return false; }
+    if (CooldownWorldMillisecondsNumerator!=0 || CooldownOwnerActionsDenominator!=0 ||
+        CooldownClockBoundary!=EOGCooldownClockBoundary::Unspecified)
+    {
+        int64 WorldUnits=0,ActionUnits=0;
+        if (!ReadCooldownClockUnits(WorldUnits,ActionUnits,Error)) return false;
+    }
     if (bPartyAssist && (!bHasPartyEntryTransform || !PartyEntryTransform.IsValid()))
     { Error=TEXT("A World QTE requires its actual authored relative body placement."); return false; }
     TSet<FOGContentId> RequiredVersions;
@@ -221,6 +241,14 @@ bool FOGWorldAbilitySpecification::ValidatePackets(const FOGNativeAbilityDefinit
 {
     if (!Validate(Error) || !Ability.Validate(Error) || SkillId!=Ability.SkillId)
     { if (Error.IsEmpty()) Error=TEXT("World timing does not match the actual shared ability."); return false; }
+    if (HasCooldownClockConversion())
+    {
+        int64 WorldUnits=0,ActionUnits=0;
+        if (!ReadCooldownClockUnits(WorldUnits,ActionUnits,Error)) return false;
+        if (Ability.CooldownOwnerActions<=0 || Ability.CooldownOwnerActions>MAX_int64/ActionUnits ||
+            static_cast<int64>(Ability.CooldownOwnerActions)*ActionUnits!=CooldownMilliseconds*WorldUnits)
+        { Error=TEXT("Authored Turn and World cooldowns must express the same exact source conversion duration."); return false; }
+    }
     if (bRefundCostsOnCancel && !Ability.SourceNonlethalHpCost.IsZero())
     { Error=TEXT("This World staging requests refunds without an authored nominal HP refund contract."); return false; }
     for (const auto& Step:Steps)

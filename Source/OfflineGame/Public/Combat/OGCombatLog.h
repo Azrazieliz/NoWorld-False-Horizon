@@ -33,7 +33,9 @@ enum class EOGCombatLogEventType : uint8
     ProjectileLaunched,
     ProjectileContact,
     ProjectileRetired,
-    FieldProjectileIntercepted
+    FieldProjectileIntercepted,
+    CooldownClockArmed,
+    CooldownClockConverted
 };
 
 USTRUCT(BlueprintType)

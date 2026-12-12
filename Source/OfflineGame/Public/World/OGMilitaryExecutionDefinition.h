@@ -4,6 +4,7 @@
 #include "Content/OGDefinitionLibrary.h"
 #include "World/OGDispatchFactionWarRecords.h"
 #include "World/OGTerritoryStateRecords.h"
+#include "World/OGStrategyExpansionRecords.h"
 #include "OGMilitaryExecutionDefinition.generated.h"
 
 /** Comparisons retain separate capability axes; no universal EffectivePower formula. */
@@ -196,4 +197,20 @@ struct OFFLINEGAME_API FOGMilitaryOperationRequest
     TArray<FOGEntityId> FacilityIds;
     /** Existing order when continuing autonomous strategy; invalid issues one atomically. */
     FOGEntityId OrderId;
+};
+
+/** Read-only review; no Operation, phase payment, reservation or predicted result. */
+struct OFFLINEGAME_API FOGMilitaryOperationReview
+{
+    TArray<FOGArmyRecord> Armies;
+    TArray<FOGArmyCapabilityRecord> Capabilities;
+    TArray<FOGProjectResourceCost> InitialCosts;
+    TMap<FOGContentId,int64> ResourceBalances;
+    bool bForcesAvailable=false;
+    int64 InitialDurationTicks=0;
+    bool bLocalDuration=false;
+    bool bAwaitsPhysicalOutcome=false;
+    bool bMayRequest=false;
+    FName BlockedReason;
+    FString Witness;
 };

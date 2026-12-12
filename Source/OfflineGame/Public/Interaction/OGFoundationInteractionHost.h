@@ -7,6 +7,7 @@
 #include "Interaction/OGSystemicInteractionRuntime.h"
 #include "Interaction/OGInteractionDefinition.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
+#include "Runtime/OGPlayerActivityStatus.h"
 #include "OGFoundationInteractionHost.generated.h"
 
 class UOGGameCoreSubsystem;
@@ -45,6 +46,7 @@ public:
     TSoftObjectPtr<UOGInteractionCatalog> Catalog;
     bool IsActive() const;
     FString GetStatus() const;
+    FOGPlayerActivityStatus GetPlayerStatus() const;
     TArray<FOGFoundationInteractionRow> GetRows() const;
     bool ActivateRow(FName Id);
     bool BeginContext(FName Context, const TArray<FOGInteractionParticipant>& Participants = {},
@@ -91,6 +93,7 @@ protected:
     virtual void TickComponent(float, ELevelTick, FActorComponentTickFunction*) override;
     virtual void EndPlay(const EEndPlayReason::Type) override;
 private:
+    void SetStatus(EOGPlayerActivityStatus State, const FString& Diagnostic);
     void HandleCanonicalRuntimeReleasing();
     void HandleApplicationDeactivated();
     void HandleBattleCommitted(const FOGTurnBattleState& State,const FOGEntityId& Receipt);
@@ -157,6 +160,7 @@ private:
     TArray<FExpressionRestore> ActionExpressionLayers;
     FOGInteractionActionGraph ActiveGraph;
     FString Status = TEXT("Choose participants and an entry context.");
+    EOGPlayerActivityStatus PlayerStatus = EOGPlayerActivityStatus::Selecting;
     int64 LastTick = -1;
     double CameraAngle = 0;
     int32 SelectionIndex = 0;

@@ -557,6 +557,131 @@ bool FOGFactionWarService::ConstituteArmy(const FOGEntityId& IssuerId,const FOGE
     Committed=true; OutArmyId=Army.ArmyId; return true;
 }
 
+bool FOGFactionWarService::ReviewMilitaryOperation(const FOGMilitaryOperationRequest& Request,int64 At,
+    FOGOptionalPackageHost* Host,FOGMilitaryOperationReview& Out,FString& Error)
+{
+    Out={}; Error.Reset(); FOGCanonicalReadStamp Stamp;
+    if (!IsInGameThread() || At<0 || !Store.IsOpen() || Store.IsWriteTransactionActive() ||
+        !Store.TryGetCanonicalReadStamp(Stamp) || !Request.IssuerId.IsValid() || Request.ArmyIds.IsEmpty())
+    { Error=TEXT("Military review requires the current canonical read boundary and actual command participants."); return false; }
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Definition=Library?Cast<UOGMilitaryOperationDefinition>(Library->Resolve(TEXT("world.military_operation"),Request.DefinitionId)):nullptr;
+    if (!Definition || !Definition->ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("The selected military operation source is unavailable."); return false; }
+    FOGMilitaryOperationReview Candidate; Candidate.bMayRequest=true;
+    const auto Block=[&](FName Reason){if(Candidate.bMayRequest) Candidate.BlockedReason=Reason; Candidate.bMayRequest=false;};
+    TArray<FOGArmyRecord> Opposing; FOGWarRecord War;
+    if (!ReadArmies(Store,Request.ArmyIds,Candidate.Armies,Error) || !ReadArmies(Store,Request.OpposingArmyIds,Opposing,Error) ||
+        !ReadWarSide(Store,Request.WarId,Candidate.Armies,Opposing,War,Error) || War.StartWorldTick>At) return false;
+    bool Found=false; FOGLocationRecord Location;
+    if (!Store.TryReadLocation(Request.LocationId,Found,Location,Error) || !Found || Location.CreatedWorldTick>At)
+    { if(Error.IsEmpty()) Error=TEXT("The operation needs an existing current location."); return false; }
+    FOGWarFrontRecord Front;
+    if (Request.FrontId.IsValid())
+    {
+        if (!Store.TryReadWarFront(Request.FrontId,Found,Front,Error) || !Found || Front.WarId!=Request.WarId ||
+            Front.LocationId!=Request.LocationId || Front.StartWorldTick>At || (Front.bHasEndWorldTick && Front.EndWorldTick<=At))
+        { if(Error.IsEmpty()) Error=TEXT("The selected front is no longer active at this operation's location."); return false; }
+    }
+    auto Witness=MakeShared<FJsonObject>(); Witness->SetStringField(TEXT("epoch"),LexToString(Stamp.DatabaseEpoch));
+    Put(Witness,TEXT("issuer"),Request.IssuerId); Put(Witness,TEXT("war"),Request.WarId);
+    Put(Witness,TEXT("front"),Request.FrontId); Put(Witness,TEXT("territory"),Request.TerritoryId);
+    Put(Witness,TEXT("location"),Request.LocationId); Put(Witness,TEXT("order"),Request.OrderId);
+    PutIds(Witness,TEXT("facilities"),Request.FacilityIds); Witness->SetStringField(TEXT("objective"),Request.ObjectiveId.ToString());
+    FString WarJson,FrontJson,LocationJson,PlanJson;
+    if (!FJsonObjectConverter::UStructToJsonObjectString(War,WarJson) ||
+        !FJsonObjectConverter::UStructToJsonObjectString(Front,FrontJson) ||
+        !FJsonObjectConverter::UStructToJsonObjectString(Location,LocationJson) ||
+        !FJsonObjectConverter::UStructToJsonObjectString(Definition->Plan,PlanJson))
+    { Error=TEXT("Military review cannot retain its actual state."); return false; }
+    Witness->SetStringField(TEXT("war_state"),WarJson); Witness->SetStringField(TEXT("front_state"),FrontJson);
+    Witness->SetStringField(TEXT("location_state"),LocationJson); Witness->SetStringField(TEXT("plan"),PlanJson);
+    TSharedPtr<FJsonObject> Source;
+    if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Definition,Host,Source,Error)) return false;
+    Witness->SetObjectField(TEXT("source"),Source);
+    TArray<TSharedPtr<FJsonValue>> ForceProof;
+    const auto CaptureForces=[&](const TArray<FOGArmyRecord>& Forces,bool Owned)
+    {
+        for (const auto& Army:Forces)
+        {
+            auto Row=MakeShared<FJsonObject>(); FString JsonArmy;
+            if (!FJsonObjectConverter::UStructToJsonObjectString(Army,JsonArmy)) return false;
+            Row->SetStringField(TEXT("army"),JsonArmy); Row->SetBoolField(TEXT("commanded"),Owned);
+            TArray<FOGArmyCapabilityRecord> Capabilities;
+            if (!Store.ListArmyCapabilities(Army.ArmyId,Capabilities,Error)) return false;
+            Capabilities.Sort([](const auto& A,const auto& B){return A.CapabilityId.ToString()<B.CapabilityId.ToString();});
+            TArray<TSharedPtr<FJsonValue>> Axes;
+            for (const auto& Capability:Capabilities)
+            {
+                FString JsonAxis; if (!FJsonObjectConverter::UStructToJsonObjectString(Capability,JsonAxis)) return false;
+                Axes.Add(MakeShared<FJsonValueString>(JsonAxis));
+                if (Owned) Candidate.Capabilities.Add(Capability);
+            }
+            Row->SetArrayField(TEXT("capabilities"),Axes);
+            if (Owned)
+            {
+                FOGFactionRecord Faction; bool Exists=false,Allowed=false;
+                if (!Store.TryReadFaction(Army.FactionId,Exists,Faction,Error) || !Exists) return false;
+                Allowed=Faction.LeaderRulerId==Request.IssuerId;
+                if (!Allowed && Faction.LeaderRulerId.IsValid() && Request.TerritoryId.IsValid() &&
+                    !FOGSovereigntyService(Store).HasDelegatedPermission(Faction.LeaderRulerId,Request.IssuerId,
+                        Request.TerritoryId,TEXT("military"),At,Allowed,Error)) return false;
+                Row->SetBoolField(TEXT("authority"),Allowed); Put(Row,TEXT("leader"),Faction.LeaderRulerId);
+                if (!Allowed) Block(TEXT("authority"));
+            }
+            ForceProof.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        return true;
+    };
+    if (!CaptureForces(Candidate.Armies,true) || !CaptureForces(Opposing,false)) return false;
+    Witness->SetArrayField(TEXT("forces"),ForceProof);
+    bool Available=false;
+    if (!ForcesAvailable(Store,{},Candidate.Armies,Available,Error)) return false;
+    Witness->SetBoolField(TEXT("available"),Available); Candidate.bForcesAvailable=Available;
+    if (Request.ObjectiveId.IsValid())
+    {
+        TArray<FOGWarObjectiveRecord> Objectives;
+        if (!Store.ListWarObjectives(Request.WarId,Objectives,Error)) return false;
+        const auto* Objective=Objectives.FindByPredicate([&](const auto& O){return O.ObjectiveId==Request.ObjectiveId &&
+            (!O.FrontId.IsValid() || O.FrontId==Request.FrontId);});
+        if (!Objective) { Error=TEXT("The selected objective is no longer part of this front."); return false; }
+        FString Proof; if (!FJsonObjectConverter::UStructToJsonObjectString(*Objective,Proof)) return false;
+        Witness->SetStringField(TEXT("objective_state"),Proof);
+    }
+    for (const auto& Id:Request.FacilityIds)
+    {
+        FName Kind; FString State; int64 Revision=0;
+        if (!Store.TryReadEntity(Id,Found,Kind,State,Revision,Error) || !Found) return false;
+        Witness->SetStringField(TEXT("facility:")+Id.ToString(),State);
+    }
+    const auto& Phase=Definition->Plan.Phases[0]; Candidate.InitialDurationTicks=Phase.DurationTicks;
+    Candidate.bLocalDuration=Phase.bLocalDuration; Candidate.bAwaitsPhysicalOutcome=Phase.bResolveOnPhysicalCombatReceipt;
+    TMap<FOGContentId,int64> Costs;
+    for (const auto& Cost:Phase.Costs)
+    {
+        auto& Amount=Costs.FindOrAdd(Cost.ResourceId);
+        if (Cost.Amount<0 || Amount>MAX_int64-Cost.Amount) { Error=TEXT("Military costs exceed exact representation."); return false; }
+        Amount+=Cost.Amount;
+    }
+    TArray<FOGContentId> Keys; Costs.GetKeys(Keys); Keys.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    TArray<TSharedPtr<FJsonValue>> CostProof;
+    for (const auto& Id:Keys)
+    {
+        FOGProjectResourceCost Cost; Cost.ResourceId=Id; Cost.Amount=Costs.FindChecked(Id); Candidate.InitialCosts.Add(Cost);
+        int64 Balance=0; if (!Store.TryReadResourceBalance(Request.IssuerId,Id,Found,Balance,Error,At)) return false;
+        Candidate.ResourceBalances.Add(Id,Balance);
+        auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("resource"),Id.ToString());
+        PutTick(Row,TEXT("amount"),Cost.Amount); PutTick(Row,TEXT("balance"),Balance); CostProof.Add(MakeShared<FJsonValueObject>(Row));
+        // Insufficient stock may lawfully admit an order waiting for its phase.
+        // Preserve that operation; the interface explains that payment is pending.
+    }
+    Witness->SetArrayField(TEXT("costs"),CostProof);
+    FOGCanonicalReadStamp After;
+    if (!Store.TryGetCanonicalReadStamp(After) || After!=Stamp)
+    { Error=TEXT("The military state changed during review."); return false; }
+    Candidate.Witness=Json(Witness); Out=MoveTemp(Candidate); return true;
+}
+
 bool FOGFactionWarService::StartMilitaryOperation(const FOGMilitaryOperationRequest& Request,int64 WorldTick,
     FOGEntityId& OutOperationId,int64& OutDueWorldTick,FString& Error)
 {

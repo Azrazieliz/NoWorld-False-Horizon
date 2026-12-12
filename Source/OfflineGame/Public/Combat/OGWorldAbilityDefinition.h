@@ -29,6 +29,8 @@ UENUM(BlueprintType)
 enum class EOGWorldProjectileGuidance : uint8 { Ballistic, TrackAcceptedTarget };
 UENUM(BlueprintType)
 enum class EOGWorldProjectileTargetLoss : uint8 { Unspecified, ContinueVelocity, HoldPosition };
+UENUM(BlueprintType)
+enum class EOGCooldownClockBoundary : uint8 { Unspecified, NextNativeBoundary };
 
 /** Native delivery geometry and steering are authored independently from the
  * packet. Steering never asserts that an impact occurred. */
@@ -146,6 +148,15 @@ struct OFFLINEGAME_API FOGWorldAbilitySpecification
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldAbilityCostTiming CostTiming=EOGWorldAbilityCostTiming::Unspecified;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 DurationMilliseconds=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 CooldownMilliseconds=0;
+    /** Optional exact source-authored milliseconds / owner actions. Both
+     * values zero keep the existing no-conversion boundary. The original
+     * complete cooldowns must agree with this ratio. Fractions are retained
+     * between transitions, and readiness occurs at the next native frontier. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 CooldownWorldMillisecondsNumerator=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 CooldownOwnerActionsDenominator=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCooldownClockBoundary CooldownClockBoundary=EOGCooldownClockBoundary::Unspecified;
+    bool HasCooldownClockConversion() const { return CooldownWorldMillisecondsNumerator>0 && CooldownOwnerActionsDenominator>0; }
+    bool ReadCooldownClockUnits(int64& UnitsPerWorldMillisecond,int64& UnitsPerOwnerAction,FString& Error) const;
     /** This exact authored skill may be invoked as a reserve-member QTE. Its native
      * readiness, resources, capabilities and targets remain the eligibility authority. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPartyAssist=false;

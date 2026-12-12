@@ -42,6 +42,7 @@ class UScrollBox;
 class UWrapBox;
 class UOGNativePresentationBackdrop;
 class UOGNativeLogisticsWidget;
+class UOGNativeMilitaryWidget;
 class UOGNativeDomainConceptWidget;
 class UOGNativeAcquisitionPlanWidget;
 class UEditableTextBox;
@@ -255,6 +256,7 @@ private:
     FDelegateHandle ContentLibraryHandle;
     FOGEntityId TerritoryStrategyRuler;
     UPROPERTY(Transient) TObjectPtr<UOGNativeLogisticsWidget> NativeLogisticsPanel;
+    UPROPERTY(Transient) TObjectPtr<UOGNativeMilitaryWidget> NativeMilitaryPanel;
     UPROPERTY(Transient) TObjectPtr<UOGNativeDomainConceptWidget> NativeDomainConceptPanel;
     int32 TerritorySection=0;
     bool bTerritoryDomainsOnly=false;

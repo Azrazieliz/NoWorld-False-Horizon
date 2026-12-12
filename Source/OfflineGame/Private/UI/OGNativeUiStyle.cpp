@@ -50,6 +50,40 @@ void FOGNativeUiStyle::StyleSearch(UEditableTextBox& Search)
     Style.SetPadding(FMargin(14.f,12.f));
     Search.SetStyle(Style);
 }
+FText FOGNativeUiStyle::ActivityStatus(const FOGPlayerActivityStatus& Status)
+{
+    switch (Status.State)
+    {
+    case EOGPlayerActivityStatus::Selecting:
+        return FText::Format(NSLOCTEXT("NoWorld","ActivitySelecting","Choose an activity and nearby companions. {0} selected."), FText::AsNumber(Status.ParticipantCount));
+    case EOGPlayerActivityStatus::Ready:
+        return NSLOCTEXT("NoWorld","ActivityReady","Choose your next action. The world continues around you.");
+    case EOGPlayerActivityStatus::Active:
+        return Status.bPrivacyPresentation ? NSLOCTEXT("NoWorld","ActivityPrivate","Your activity continues with privacy presentation enabled.") :
+            NSLOCTEXT("NoWorld","ActivityActive","Your activity is in progress. You can arrange the next action or leave.");
+    case EOGPlayerActivityStatus::Paused:
+        return NSLOCTEXT("NoWorld","ActivityPaused","The activity is paused. Change its pace to continue; the world is still moving.");
+    case EOGPlayerActivityStatus::Completed:
+        return NSLOCTEXT("NoWorld","ActivityCompleted","The activity has ended. You can continue your journey.");
+    case EOGPlayerActivityStatus::Loading:
+        return NSLOCTEXT("NoWorld","ActivityLoading","Your world is still opening. Return here when your character is ready.");
+    case EOGPlayerActivityStatus::MissingContent:
+        return NSLOCTEXT("NoWorld","ActivityMissingContent","This activity needs content that is not available. Restore it in your Content Library or choose another activity.");
+    case EOGPlayerActivityStatus::ParticipantsUnavailable:
+        return NSLOCTEXT("NoWorld","ActivityParticipantsUnavailable","A companion is no longer available here. Find nearby characters and choose the participants again.");
+    case EOGPlayerActivityStatus::RequirementsChanged:
+        return NSLOCTEXT("NoWorld","ActivityRequirementsChanged","The selected action could not proceed in the current circumstances. Check the activity and participants, then choose again.");
+    case EOGPlayerActivityStatus::ControlUnavailable:
+        return NSLOCTEXT("NoWorld","ActivityControlUnavailable","You cannot join this activity from your current character. Return to your own character and try again.");
+    case EOGPlayerActivityStatus::SavePending:
+        return NSLOCTEXT("NoWorld","ActivitySavePending","Your activity is waiting to be saved. Stay here while it recovers; it has not finished yet.");
+    case EOGPlayerActivityStatus::Interrupted:
+        return NSLOCTEXT("NoWorld","ActivityInterrupted","The activity was interrupted. You can resume it when its participants and surroundings are available.");
+    default:
+        return NSLOCTEXT("NoWorld","ActivityUnavailable","This activity is unavailable right now. Return to your journey and try again when circumstances change.");
+    }
+}
+
 FText FOGNativeUiStyle::ActionFailure(FName Context,const FString& Diagnostic)
 {
     if (Diagnostic.IsEmpty()) return FText::GetEmpty();

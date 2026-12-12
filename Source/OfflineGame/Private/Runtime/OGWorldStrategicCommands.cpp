@@ -52,6 +52,29 @@ bool CommandId(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field, FOGEnt
     if (Object->TryGetStringField(Field, Value) && FGuid::Parse(Value, Out.Value) && Out.IsValid()) return true;
     Error = FString::Printf(TEXT("Strategic command field %s requires a persistent identity."), Field); return false;
 }
+bool CommandMilitaryRequest(const FOGEntityId& Ruler,const FOGWorldStrategicCommand& Command,
+    const TSharedPtr<FJsonObject>& Payload,FOGMilitaryOperationRequest& Request,FString& Error)
+{
+    Request={}; Request.IssuerId=Ruler; Request.WarId=Command.SubjectId; Request.FrontId=Command.TargetId;
+    Request.TerritoryId=Command.TerritoryId; Request.LocationId=Command.LocationId; Request.DefinitionId=Command.DefinitionId;
+    Request.ArmyIds=Command.Participants; Request.OpposingArmyIds=Command.Opponents;
+    FString Objective;
+    if (Payload->TryGetStringField(TEXT("objective_id"),Objective)) Request.ObjectiveId=FOGContentId(Objective);
+    if (!CommandId(Payload,TEXT("order_id"),Request.OrderId,Error)) return false;
+    const TArray<TSharedPtr<FJsonValue>>* Facilities=nullptr;
+    if (Payload->HasField(TEXT("facility_ids")))
+    {
+        if (!Payload->TryGetArrayField(TEXT("facility_ids"),Facilities) || !Facilities) return false;
+        for (const auto& Value:*Facilities)
+        {
+            FString Text; FOGEntityId Id;
+            if (!Value || !Value->TryGetString(Text) || !FGuid::Parse(Text,Id.Value) || !Id.IsValid() || Request.FacilityIds.Contains(Id))
+            { Error=TEXT("Military facilities require distinct exact canonical identities."); return false; }
+            Request.FacilityIds.Add(Id);
+        }
+    }
+    return true;
+}
 void CommandIds(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field, const TArray<FOGEntityId>& Ids)
 {
     TArray<TSharedPtr<FJsonValue>> Rows;
@@ -288,6 +311,17 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         if (!Review.bMayRequest || Review.Witness!=Expected)
         { Error=TEXT("The selected Concepts, source or costs changed. Review the current construction before confirming."); return false; }
     }
+    if (Payload->HasField(TEXT("military_review_witness")))
+    {
+        FString Expected;
+        FOGMilitaryOperationRequest Request; FOGMilitaryOperationReview Review;
+        if (Command.Action!=EOGWorldStrategicAction::MilitaryOperation ||
+            !Payload->TryGetStringField(TEXT("military_review_witness"),Expected) || Expected.IsEmpty() ||
+            !CommandMilitaryRequest(Ruler,Command,Payload,Request,Error) ||
+            !FOGFactionWarService(Store).ReviewMilitaryOperation(Request,Tick,Host,Review,Error)) return false;
+        if (!Review.bMayRequest || Review.Witness!=Expected)
+        { Error=TEXT("The reviewed armies, front, operation source or costs changed. Review the current order before confirming."); return false; }
+    }
     if (Payload->HasField(TEXT("logistics_review_witness")))
     {
         FString Expected;
@@ -432,22 +466,9 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     case EOGWorldStrategicAction::MilitaryOperation:
     {
         FOGMilitaryOperationRequest Request;
-        Request.IssuerId = Ruler; Request.WarId = Command.SubjectId; Request.FrontId = Command.TargetId;
-        Request.TerritoryId = Command.TerritoryId; Request.LocationId = Command.LocationId; Request.DefinitionId = Command.DefinitionId;
-        Request.ArmyIds = Command.Participants; Request.OpposingArmyIds = Command.Opponents;
-        for (const auto& Army : Request.ArmyIds)
-            if (!RequireArmy(Store, Ruler, Army, Command.TerritoryId, Tick, Error)) return false;
-        FString Objective; if (Payload->TryGetStringField(TEXT("objective_id"), Objective)) Request.ObjectiveId = FOGContentId(Objective);
-        if (!CommandId(Payload, TEXT("order_id"), Request.OrderId, Error)) return false;
-        const TArray<TSharedPtr<FJsonValue>>* Facilities = nullptr;
-        if (Payload->TryGetArrayField(TEXT("facility_ids"), Facilities))
-            for (const auto& Value : *Facilities)
-            {
-                FString Text; FOGEntityId Id;
-                if (!Value->TryGetString(Text) || !FGuid::Parse(Text, Id.Value) || !Id.IsValid())
-                { Error = TEXT("Military facilities require exact canonical identities."); return false; }
-                Request.FacilityIds.AddUnique(Id);
-            }
+        if (!CommandMilitaryRequest(Ruler,Command,Payload,Request,Error)) return false;
+        for (const auto& Army:Request.ArmyIds)
+            if (!RequireArmy(Store,Ruler,Army,Command.TerritoryId,Tick,Error)) return false;
         if (!Military.StartMilitaryOperation(Request, Tick, Out.EntityId, Out.NextDueWorldTick, Error)) return false;
         break;
     }

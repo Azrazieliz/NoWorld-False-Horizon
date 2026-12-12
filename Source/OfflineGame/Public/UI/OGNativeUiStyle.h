@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "Fonts/SlateFontInfo.h"
 #include "UI/OGGate12GothicChromeWidget.h"
+#include "Runtime/OGPlayerActivityStatus.h"
 class UWidgetTree; class UWidget; class UOverlay; class UButton; class UTextBlock; class UEditableTextBox;
 enum class EOGNativeTextRole : uint8 { Display, Title, Heading, Body, Caption, Number };
 struct OFFLINEGAME_API FOGNativeLayoutMetrics
@@ -25,4 +26,5 @@ struct OFFLINEGAME_API FOGNativeUiStyle
     static void StyleSearch(UEditableTextBox& Search);
     /** The technical detail is retained in diagnostics; player messages are explicit action guidance. */
     static FText ActionFailure(FName Context, const FString& Diagnostic);
+    static FText ActivityStatus(const FOGPlayerActivityStatus& Status);
 };
