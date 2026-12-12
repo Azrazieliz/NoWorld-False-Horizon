@@ -160,6 +160,12 @@ bool FOGTurnBattle::ConvertNativeEffectClocks(EOGCombatExecutionMode Destination
             {
                 if (D->Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Encounter)
                 { Error=TEXT("This finite status has no original rule for carrying its remaining time between combat modes."); return false; }
+                // The global due queue omits temporarily frozen effects. A
+                // legacy encounter-long pulse at that frontier must not be
+                // discarded by clearing its World deadline during conversion.
+                if (State.ExecutionMode==EOGCombatExecutionMode::World &&
+                    I.NextWorldTickMilliseconds>=0 && I.NextWorldTickMilliseconds<=State.WorldElapsedMilliseconds)
+                { Error=TEXT("Settle the retained due World pulse before converting its clock."); return false; }
                 const int64 Interval=Destination==EOGCombatExecutionMode::World?D->WorldTickIntervalMilliseconds:0;
                 if (Interval>MAX_int64-State.WorldElapsedMilliseconds)
                 { Error=TEXT("World effect interval exhausted."); return false; }
