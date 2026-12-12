@@ -315,6 +315,31 @@ bool FOGClassRecognitionService::AppointGrandSeat(
     return true;
 }
 
+bool FOGClassRecognitionService::ReadGrandOfficeAt(const IOGWorldStore& Store,const FOGContentId& ClassId,
+    int64 Tick,bool& bFound,FOGGrandClassSeatRecord& Seat,FOGEntityId& Transition,int64& TransitionTick,FString& Error)
+{
+    bFound=false; Seat={}; Transition={}; TransitionTick=-1;
+    if (!Store.IsOpen() || !ClassId.IsValid() || Tick<0)
+    { Error=TEXT("Grand office requires an exact Class and observation tick."); return false; }
+    FGrandChronology History;
+    if (!CheckGrandChronology(Store,ClassId,Tick,Error,&History) ||
+        !Store.TryReadGrandClassSeat(ClassId,bFound,Seat,Error)) return false;
+    if (bFound)
+    {
+        if (Seat.ClassId!=ClassId || Seat.AppointedWorldTick<0 || Seat.AppointedWorldTick>Tick ||
+            !MatchesGrandSeatReceipt(History,Seat))
+        { Error=TEXT("The current Grand office differs from its latest canonical transition."); return false; }
+    }
+    else if (History.Latest.EventId.IsValid() && History.Latest.EventType!=TEXT("class.grand_vacated"))
+    { Error=TEXT("Grand office is absent despite its attested retained bearer."); return false; }
+    if (History.Latest.EventId.IsValid())
+    {
+        Transition=History.Latest.EventId;
+        TransitionTick=History.Latest.WorldTick;
+    }
+    return true;
+}
+
 bool FOGClassRecognitionService::ReadActiveMandateAt(const IOGWorldStore& Store,
     const FOGContentId& ClassId,const FOGEntityId& Bearer,int64 Tick,bool& bMatches,FString& Error)
 {

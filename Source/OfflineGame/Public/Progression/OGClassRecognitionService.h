@@ -33,6 +33,11 @@ public:
     static bool ReadActiveMandateAt(const IOGWorldStore& Store,const FOGContentId& ClassId,
         const FOGEntityId& Bearer,int64 Tick,bool& bMatches,FString& Error);
 
+    /** Read the exact current office revision, including an attested vacancy.
+     * An empty transition is possible only when the Class has no office history. */
+    static bool ReadGrandOfficeAt(const IOGWorldStore& Store,const FOGContentId& ClassId,int64 Tick,
+        bool& bFound,FOGGrandClassSeatRecord& Seat,FOGEntityId& Transition,int64& TransitionTick,FString& Error);
+
     bool VacateGrandSeat(
         const FOGContentId& ClassId,
         int64 WorldTick,

@@ -32,3 +32,7 @@ Source edits are published; this is not full gameplay closure. The execution env
 7. G — Revisit remaining replay, advanced progression, equipment evolution, environmental and strategic execution in cumulative specifications. Preserve other workstreams' new source, and run targeted native qualification where available.
 
 Do not declare the game, campaign or any category complete on the basis of these commits. Continue substantive implementation from the latest isolated branch head and verify the aggregate and open workstream ownership before changing shared code.
+
+### Additional checkpoint — competitive office revision
+
+Grand competition now checks the exact latest canonical office transition, including a vacancy, at opening and settlement. A restored identical mandate after an intervening transition no longer authorizes a stale result. Legacy openings without that receipt establish an unchanged office only where the latest transition strictly predates the opening or the Class has no office history; ambiguous older snapshots do not appoint a new bearer. This does not vacate an incumbent or impose a contest requirement. Native execution remains unqualified.
