@@ -155,6 +155,10 @@ bool UOGEcologyHarvestDefinition::ReadConstructedGroup(IOGWorldStore& Store,cons
         if (!Row || !Row->TryGetString(Source) || !FOGEcologySourceState::IsQualifiedSource(Source) ||
             !Source.StartsWith(TEXT("ecology:constructed/"),ESearchCase::CaseSensitive) || Unique.Contains(Source))
         { Error=TEXT("Generated ecology group contains an invalid or duplicate member."); return false; }
+        FOGEntityId Site, MemberConstruction;
+        if (!ReadExactSite(Store,Source,Tick,Site,Error,&MemberConstruction)) return false;
+        if (!Site.IsValid() || MemberConstruction!=Construction)
+        { Error=TEXT("Generated ecology group includes a member outside its admitted construction."); return false; }
         Unique.Add(Source); Out.Add(Source);
     }
     return true;
