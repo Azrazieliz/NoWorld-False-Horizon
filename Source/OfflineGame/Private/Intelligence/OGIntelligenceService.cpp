@@ -6,6 +6,7 @@
 #include "Intelligence/OGDispatchCandidateEvaluation.h"
 #include "Intelligence/OGIntelligenceLearnedTechniqueContext.h"
 #include "Intelligence/OGIntelligenceMemoryContext.h"
+#include "Intelligence/OGIntelligenceOutcomeFeedback.h"
 #include "Intelligence/OGIntelligenceDomainConceptContext.h"
 #include "World/OGDomainConceptSynthesis.h"
 #include "Progression/OGCharacterAdvancementService.h"
@@ -110,10 +111,13 @@ bool Participant(IOGWorldStore& Store,const FOGEntityId& Id,FName& Kind,FString&
     if (!Store.TryReadEntity(Id,Found,Kind,State,Revision,Error)) return false;
     if (!Found) { Error=TEXT("Intelligence cannot bind a nonexistent participant."); return false; } return true;
 }
-bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,FObject& Memory,FString& Error)
+bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,int64 Tick,
+    bool bWorldAuthor,const FOGWorldEvent& CurrentCause,FObject& Memory,FString& Error)
 {
     Memory=MakeShared<FJsonObject>(); auto Prior=Id(State,TEXT("previous_job_id"));
     TArray<TSharedPtr<FJsonValue>> History; TSet<FOGEntityId> Seen;
+    int32 RemainingEffects=256,RemainingNodes=256;
+    bool OutcomesComplete=true;
     while (Prior.IsValid() && History.Num()<Maximum)
     {
         if (Seen.Contains(Prior)) { Error=TEXT("The retained intelligence thread has a cyclic history."); return false; }
@@ -128,6 +132,34 @@ bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,FObjec
         { FString Value; if (PriorState->TryGetStringField(Key,Value)) Item->SetStringField(Key,Value); }
         for (const TCHAR* Key:{TEXT("applied_node_receipts"),TEXT("goal_satisfied"),TEXT("deterministic_fallback")})
             if (const auto* Value=PriorState->Values.Find(Key)) Item->SetField(Key,*Value);
+        const TArray<TSharedPtr<FJsonValue>>* Applied=nullptr;
+        if (PriorState->TryGetArrayField(TEXT("applied_node_receipts"),Applied))
+        {
+            const auto Perspective=Id(State,TEXT("perspective_id")),Thread=Id(State,TEXT("thread_id"));
+            const auto SettlementId=Id(PriorState,TEXT("settlement_receipt_id"));
+            bool Found=false; FOGWorldEvent Settlement; FObject Immutable;
+            if (!SettlementId.IsValid() || !Store.TryReadWorldEvent(SettlementId,Found,Settlement,Error) ||
+                !Found || Settlement.EventType!=TEXT("intelligence.plan_settled") || Settlement.PrimaryEntity!=Perspective ||
+                Settlement.WorldTick>Tick || !Settlement.RelatedEntities.Contains(Prior) ||
+                !Settlement.RelatedEntities.Contains(Thread) || !Parse(Settlement.PayloadJson,Immutable,Error) ||
+                Canonical(Immutable)!=Canonical(PriorState))
+            { if (Error.IsEmpty()) Error=TEXT("Prior intelligence settlement lost its exact immutable evidence."); return false; }
+            TArray<TSharedPtr<FJsonValue>> Results;
+            for (const auto& Value:*Applied)
+            {
+                if (RemainingNodes==0) { OutcomesComplete=false; break; }
+                --RemainingNodes;
+                FString Text; FGuid G; FObject Result;
+                if (!Value || !Value->TryGetString(Text) || !FGuid::Parse(Text,G) ||
+                    !FOGIntelligenceOutcomeFeedback::ProjectNode(Store,FOGEntityId(G),Prior,Thread,Perspective,
+                        Tick,bWorldAuthor,RemainingEffects,&CurrentCause,Result,Error)) return false;
+                if (Result->GetStringField(TEXT("accepted_tick"))!=LexToString(Settlement.WorldTick))
+                { Error=TEXT("Prior effect receipt is not contemporaneous with its atomic settlement."); return false; }
+                if (!Result->GetBoolField(TEXT("effect_coverage_complete"))) OutcomesComplete=false;
+                Results.Add(MakeShared<FJsonValueObject>(Result));
+            }
+            Item->SetArrayField(TEXT("actual_operation_receipts"),Results);
+        }
         const FObject* Proposal=nullptr;
         if (PriorState->TryGetObjectField(TEXT("accepted_proposal"),Proposal))
         {
@@ -140,6 +172,7 @@ bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,FObjec
         History.Add(MakeShared<FJsonValueObject>(Item)); Prior=Id(PriorState,TEXT("previous_job_id"));
     }
     Memory->SetArrayField(TEXT("prior_work"),History); Memory->SetBoolField(TEXT("complete"),!Prior.IsValid());
+    Memory->SetBoolField(TEXT("actual_outcomes_complete"),OutcomesComplete && !Prior.IsValid());
     if (Prior.IsValid()) Memory->SetStringField(TEXT("earlier_job_id"),Prior.ToString());
     return true;
 }
@@ -837,7 +870,8 @@ bool FOGIntelligenceService::Prepare(const FOGEntityId& Job,int64 Tick,int64 Pro
     if (!Context(*Definition,Out.PerspectiveId,Cause,Tick,Snapshot,Error,&Out.ContentConsumers)) return false;
     FObject Thread; if (!Read(Store,Out.ThreadId,TEXT("intelligence_thread"),Thread,Error)) return false;
     // Retained thread memory records actual previous plan receipts, not invented history.
-    FObject Memory; if (!ThreadMemory(Store,State,Definition->MaximumMemoryJobs,Memory,Error)) return false;
+    FObject Memory; if (!ThreadMemory(Store,State,Definition->MaximumMemoryJobs,Tick,
+        Definition->Perspective==EOGIntelligencePerspective::WorldAuthor,Cause,Memory,Error)) return false;
     Snapshot->SetObjectField(TEXT("thread_memory"),Memory);
     auto MemoryContext=RuleContext(Out.PerspectiveId,Cause,Tick,Snapshot); MemoryContext.PackageHost=Host;
     FOGIntelligenceContinuityService Continuity(Store); FObject Notes;
@@ -1569,7 +1603,8 @@ bool FOGIntelligenceService::RevalidatePrepared(const FOGIntelligencePreparedJob
     bool Found=false;
     if (!Store.TryReadWorldEvent(P.SourceEventId,Found,Cause,Error) || !Found || Cause.WorldTick>Tick) return false;
     FObject Memory;
-    if (!Context(D,P.PerspectiveId,Cause,Tick,Current,Error) || !ThreadMemory(Store,State,D.MaximumMemoryJobs,Memory,Error)) return false;
+    if (!Context(D,P.PerspectiveId,Cause,Tick,Current,Error) || !ThreadMemory(Store,State,D.MaximumMemoryJobs,Tick,
+        D.Perspective==EOGIntelligencePerspective::WorldAuthor,Cause,Memory,Error)) return false;
     Current->SetObjectField(TEXT("thread_memory"),Memory);
     auto MemoryContext=RuleContext(P.PerspectiveId,Cause,Tick,Current); MemoryContext.PackageHost=Host;
     FOGIntelligenceContinuityService Continuity(Store); FObject Notes;
@@ -1680,6 +1715,7 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         Payload->SetBoolField(TEXT("deterministic_fallback"),Deterministic);
         TArray<FOGWorldStrategicEventEffect> Effects;
         if (!ResolveEffects(Store,Node,Step,Content,ContentSequences,Effects,Payload,Error)) return false;
+        Payload->SetStringField(TEXT("effect_count_exact"),LexToString(Effects.Num()));
         FOGWorldEvent Event; Event.EventId=NodeReceipt; Event.EventType=TEXT("world.strategic_resolved");
         Event.PrimaryEntity=P.PerspectiveId; Event.RelatedEntities={P.JobId,P.ThreadId,P.SourceEventId}; Event.WorldTick=Tick;
         for (const auto& Binding:Node.Bindings) Event.RelatedEntities.AddUnique(Binding.Value);
@@ -1689,6 +1725,11 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         bool Succeeded=false; FString Failure;
         if (!Execute(Effects,Step,NodeReceipt,Succeeded,Failure,Error)) return false;
         if (!Succeeded) return Declined(Failure.IsEmpty()?TEXT("The canonical executor declined a proposed intelligence operation."):Failure);
+        // A successful callback is not sufficient proof. Require the exact
+        // canonical receipt from each committed effect before accepting the node.
+        int32 ReceiptBudget=Effects.Num(); FObject Actual;
+        if (!FOGIntelligenceOutcomeFeedback::ProjectNode(Store,NodeReceipt,P.JobId,P.ThreadId,P.PerspectiveId,
+            Tick,false,ReceiptBudget,nullptr,Actual,Error) || !Actual->GetBoolField(TEXT("effect_coverage_complete"))) return false;
         bool Valid=false;
         if (!FOGStrategicRuleExecution::Evaluate(Store,Node.Operator->PostconditionsJson,Step,Valid,Error)) return false;
         if (!Valid) return Declined(TEXT("The proposed operation did not satisfy its installed postconditions."));
