@@ -6,6 +6,10 @@
 namespace
 {
 bool Failure(FString& Error,const TCHAR* Message) { Error=Message; return false; }
+bool UsesAnchors(EOGWorldPlacement Placement)
+{ return Placement==EOGWorldPlacement::AuthoredAnchors || Placement==EOGWorldPlacement::ParentHeightFieldAnchors; }
+bool UsesParentSurface(EOGWorldPlacement Placement)
+{ return Placement==EOGWorldPlacement::ParentHeightFieldAnchors || Placement==EOGWorldPlacement::ParentHeightFieldVolume; }
 uint64 Draw(FOGDeterministicRng& Rng,uint64 Bound)
 {
     // Rejection removes modulo bias without a platform-dependent distribution.
@@ -180,10 +184,23 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
             Layer.PlacementAttemptsPerNode<=0 || Layer.Choices.IsEmpty() ||
             !FMath::IsFinite(Layer.MinimumSeparationCentimeters) || Layer.MinimumSeparationCentimeters<0 ||
             Layer.BoundsMinimum.ContainsNaN() || Layer.BoundsMaximum.ContainsNaN() ||
-            (Layer.Placement!=EOGWorldPlacement::AuthoredAnchors && Layer.Placement!=EOGWorldPlacement::UniformVolume))
+            (!UsesAnchors(Layer.Placement) && Layer.Placement!=EOGWorldPlacement::UniformVolume &&
+                Layer.Placement!=EOGWorldPlacement::ParentHeightFieldVolume))
             return Failure(Error,TEXT("Construction layers require distinct dependency keys, authored counts, placement and sampling work."));
         LayerKeys.Add(Layer.Key);
-        if (Layer.Placement==EOGWorldPlacement::AuthoredAnchors)
+        if (UsesParentSurface(Layer.Placement))
+        {
+            const auto* Parent=Layers.FindByPredicate([&](const auto& Candidate){return Candidate.Key==Layer.ParentLayer;});
+            if (Layer.ParentLayer.IsNone() || !Parent)
+                return Failure(Error,TEXT("Surface-relative placement requires a parent height-field layer in this construction."));
+            for (const auto& Choice:Parent->Choices)
+            {
+                const auto* Source=Archetypes.FindByPredicate([&](const auto& A){return A.Key==Choice.Archetype;});
+                if (!Source || Source->Surface.Topology!=EOGWorldSurfaceTopology::HeightField)
+                    return Failure(Error,TEXT("Surface-relative placement cannot sample a parent without original height-field topology."));
+            }
+        }
+        if (UsesAnchors(Layer.Placement))
         {
             if (Layer.Anchors.Num()<Layer.MaximumCountPerParent) return Failure(Error,TEXT("Authored placement does not contain enough distinct anchors."));
             for (const auto& Anchor:Layer.Anchors) if (!Anchor.IsValid() || Anchor.GetScale3D().GetMin()<=0)
@@ -241,6 +258,10 @@ bool FOGWorldConstructionService::CapturePlanInput(const UOGWorldConstructionDef
     {
         FOGWorldConstructionPlanningArchetype A;
         A.Key=Source.Key; A.Tags=Source.Tags; A.RequiredParentTags=Source.RequiredParentTags; A.ExcludedParentTags=Source.ExcludedParentTags;
+        // Height fields are only needed by the immutable placement worker
+        // when a source explicitly requests parent-surface placement.
+        if (Definition.Layers.ContainsByPredicate([&](const auto& Layer){return UsesParentSurface(Layer.Placement);}) &&
+            Source.Surface.Topology==EOGWorldSurfaceTopology::HeightField) A.Surface=Source.Surface;
         Out.Archetypes.Add(MoveTemp(A));
     }
     // Preserve the established pass/source order, including forward references.
@@ -290,6 +311,14 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
         const FOGEntityId ParentId=ParentIndex==INDEX_NONE?Input.Request.ParentLocationId:Progress.Nodes[ParentIndex].LocationId;
         const FTransform ParentTransform=ParentIndex==INDEX_NONE?FTransform::Identity:Progress.Nodes[ParentIndex].RootLocalTransform;
         const FString ParentKey=Layer.Key.ToString()+TEXT(":")+ParentId.ToString();
+        const FOGWorldConstructionPlanningArchetype* SurfaceParent=nullptr;
+        if (UsesParentSurface(Layer.Placement))
+        {
+            if (ParentIndex==INDEX_NONE) return Failure(Error,TEXT("Surface-relative placement lost its actual parent."));
+            SurfaceParent=Input.Archetypes.FindByPredicate([&](const auto& A){return A.Key==Progress.Nodes[ParentIndex].Archetype;});
+            if (!SurfaceParent || SurfaceParent->Surface.Topology!=EOGWorldSurfaceTopology::HeightField)
+                return Failure(Error,TEXT("Surface-relative placement lost its original parent topology."));
+        }
         if (Cache.Parent!=Progress.Parent)
         {
             Cache.Parent=Progress.Parent; Cache.Choices.Reset(); Cache.Total=0;
@@ -346,7 +375,7 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
             if (Cancellation && *Cancellation)
             { for (int32 Anchor:AttemptedAnchors) Cache.Available->Restore(Anchor); return true; }
             int32 Anchor=INDEX_NONE;
-            if (Layer.Placement==EOGWorldPlacement::AuthoredAnchors)
+            if (UsesAnchors(Layer.Placement))
             {
                 if (Cache.Available->Num()==0) break;
                 Anchor=Cache.Available->Take(static_cast<int32>(Draw(Rng,Cache.Available->Num())));
@@ -357,6 +386,17 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
             {
                 const float X=Rng.NextUnitFloat(),Y=Rng.NextUnitFloat(),Z=Rng.NextUnitFloat();
                 Local=FTransform(Layer.BoundsMinimum+(Layer.BoundsMaximum-Layer.BoundsMinimum)*FVector(X,Y,Z));
+            }
+            if (SurfaceParent)
+            {
+                FVector Position=Local.GetTranslation(); double Ground=0;
+                // The initial geography is constructed against its own source
+                // triangles; no live terrain mutation or imagined native hit.
+                if (!FOGWorldSurfaceBuilder::SampleHeightField(SurfaceParent->Surface,Input.Request.Seed,
+                    ParentTransform,FVector2D(Position.X,Position.Y),Ground)) continue;
+                Position.Z+=Ground;
+                if (Position.ContainsNaN()) continue;
+                Local.SetTranslation(Position);
             }
             Placed=!Cache.Spacing->Conflicts(Local.GetTranslation());
             if (Placed) { Cache.Spacing->Add(Local.GetTranslation()); AcceptedAnchor=Anchor; }

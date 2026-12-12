@@ -13,7 +13,14 @@ class UStaticMesh;
 class UMaterialInterface;
 
 UENUM(BlueprintType)
-enum class EOGWorldPlacement : uint8 { AuthoredAnchors, UniformVolume };
+enum class EOGWorldPlacement : uint8
+{
+    AuthoredAnchors, UniformVolume,
+    /** Anchor Z is an offset from the original parent height-field triangles. */
+    ParentHeightFieldAnchors,
+    /** Bounds XY are in parent coordinates; bounds Z are surface-relative offsets. */
+    ParentHeightFieldVolume
+};
 
 /** An explicit native environment domain in the existing parent Location's
  * coordinate frame. It is not a World-size limit or a generated spawn point. */
@@ -138,6 +145,8 @@ struct OFFLINEGAME_API FOGWorldConstructionPlanningArchetype
 {
     FName Key;
     TArray<FName> Tags,RequiredParentTags,ExcludedParentTags;
+    // Copied value-only height-field input, never a UObject or native scene.
+    FOGWorldSurfaceDefinition Surface;
 };
 struct OFFLINEGAME_API FOGWorldConstructionPlanInput
 {

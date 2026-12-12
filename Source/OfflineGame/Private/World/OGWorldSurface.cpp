@@ -150,6 +150,47 @@ bool FOGWorldSurfaceBuilder::ValidatePatch(const FOGWorldSurfacePatch& P,FString
     return true;
 }
 
+bool FOGWorldSurfaceBuilder::SampleHeightField(const FOGWorldSurfaceDefinition& D,int64 Seed,
+    const FTransform& Root,const FVector2D& XY,double& OutLocalZ)
+{
+    OutLocalZ=0;
+    if (D.Topology!=EOGWorldSurfaceTopology::HeightField || D.Columns<2 || D.Rows<2 || Seed<0 ||
+        !Root.IsValid() || Root.GetScale3D().GetMin()<=0 || !Finite(XY) || !Finite(D.CellSizeCentimeters) ||
+        D.CellSizeCentimeters.X<=0 || D.CellSizeCentimeters.Y<=0 ||
+        static_cast<int64>(D.Columns)*D.Rows>MAX_int32 ||
+        (!D.HeightSamples.IsEmpty() && D.HeightSamples.Num()!=static_cast<int64>(D.Columns)*D.Rows)) return false;
+    if (D.HeightSamples.IsEmpty() && !Root.GetUnitAxis(EAxis::Z).Equals(FVector::UpVector)) return false;
+    const double X=XY.X/D.CellSizeCentimeters.X,Y=XY.Y/D.CellSizeCentimeters.Y;
+    if (!FMath::IsFinite(X) || !FMath::IsFinite(Y) || X<0 || Y<0 || X>D.Columns-1 || Y>D.Rows-1) return false;
+    const int32 IX=FMath::Min(static_cast<int32>(std::floor(X)),D.Columns-2);
+    const int32 IY=FMath::Min(static_cast<int32>(std::floor(Y)),D.Rows-2);
+    const double U=X-IX,V=Y-IY;
+    const auto Vertex=[&](int32 CX,int32 CY,double& Z)
+    {
+        if (!D.HeightSamples.IsEmpty()) Z=D.HeightSamples[CY*D.Columns+CX];
+        else
+        {
+            const FVector Domain=Root.TransformPosition(FVector(CX*D.CellSizeCentimeters.X,CY*D.CellSizeCentimeters.Y,0));
+            if (Domain.ContainsNaN() || !Sample(D,Seed,Domain,Z)) return false;
+            Z=(Z-Domain.Z)/Root.GetScale3D().Z;
+        }
+        return FMath::IsFinite(Z);
+    };
+    double B=0,C=0;
+    if (!Vertex(IX+1,IY,B) || !Vertex(IX,IY+1,C)) return false;
+    if (U+V<=1.0)
+    {
+        double A=0; if (!Vertex(IX,IY,A)) return false;
+        OutLocalZ=(1.0-U-V)*A+U*B+V*C;
+    }
+    else
+    {
+        double D0=0; if (!Vertex(IX+1,IY+1,D0)) return false;
+        OutLocalZ=(1.0-V)*B+(1.0-U)*C+(U+V-1.0)*D0;
+    }
+    return FMath::IsFinite(OutLocalZ);
+}
+
 bool FOGWorldSurfaceBuilder::Build(const FOGWorldSurfaceDefinition& D,int64 Seed,const FTransform& Root,
     FOGWorldSurfaceGeometry& Out,FString& Error,const FThreadSafeBool* Cancellation)
 {
