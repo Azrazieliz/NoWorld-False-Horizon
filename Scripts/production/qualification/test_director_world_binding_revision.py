@@ -23,12 +23,17 @@ class DirectorWorldBindingRevisionTests(unittest.TestCase):
         self.assertLess(same_version.index("HasNativeReceipt(Root,Previous)"),
                         same_version.index("ReadRetainedRevisionCandidates"))
         self.assertIn("PriorFirstRelease.IsValid() && PriorFirstRelease!=FirstRelease", guard)
+        self.assertIn("for (const auto& Region:CandidateRegions) CandidateLocations.Add(Region.LocationId)", guard)
+        self.assertIn("for (const auto& Prior:PriorRegions)", guard)
+        self.assertIn("!CandidateLocations.Contains(Prior.LocationId)", guard)
+        self.assertIn("explicit state migration required", guard)
         for path,manifest,boundary in (
             (rollback,"Package.ManifestJson","ReadRetainedRevisionCandidates"),
             (install,"Expected.ManifestJson","HashFileSha256(SourcePak"),
         ):
             self.assertIn(f"Parse({manifest},Regions,Error,&FirstRelease)", path)
             self.assertLess(path.index("CheckForwardReleaseBinding("), path.index(boundary))
+            self.assertRegex(path, r"CheckForwardReleaseBinding\(Previous,(?:Package|Expected)\.Version,FirstRelease,Regions,Error\)")
 
 
 
