@@ -9,17 +9,58 @@ bool FOGTurnBattle::ValidateNativeWorldEffectTiming(const FOGNativeEffectDefinit
     { Error=TEXT("Missing original World duration/periodic interval for effect: ")+D.Effect.EffectId.ToString(); return false; }
     return true;
 }
+void FOGTurnBattle::CollectNativeWorldFrozenEffects(const FOGCombatUnitState& Holder,TSet<FOGContentId>& Out) const
+{
+    Out.Reset();
+    for (const auto& Active:Holder.NativeEffects)
+        if (const auto* Definition=NativeEffectDefinitions.Find(Active.EffectId))
+            for (const auto& Id:Definition->FreezeOtherWorldEffectIds) Out.Add(Id);
+}
+bool FOGTurnBattle::AdvanceNativeWorldEffectFrontier(int64 At,FString& Error)
+{
+    const int64 Before=State.WorldElapsedMilliseconds;
+    if (State.ExecutionMode!=EOGCombatExecutionMode::World || Before<0 || At<Before)
+    { Error=TEXT("Effect frontier requires monotonic World combat time."); return false; }
+    const int64 Elapsed=At-Before;
+    if (Elapsed==0) return true;
+    // The status set remains constant over this open time interval: every
+    // effect, cast or delivery event splits the shared due-event queue.
+    // Rebase absolute deadlines once per interval, never per freeze source.
+    for (auto& Holder:State.Units)
+    {
+        TSet<FOGContentId> Frozen; CollectNativeWorldFrozenEffects(Holder,Frozen);
+        for (auto& Instance:Holder.NativeEffects)
+        {
+            if (!Frozen.Contains(Instance.EffectId)) continue;
+            const auto Shift=[&](int64& Deadline)
+            {
+                if (Deadline==-1) return true;
+                int64 Shifted=0;
+                if (Deadline<Before || !OGCheckedCombatClock::TryAdd(Deadline,Elapsed,Shifted)) return false;
+                Deadline=Shifted; return true;
+            };
+            if (!Shift(Instance.ExpiresAtWorldMilliseconds) || !Shift(Instance.NextWorldTickMilliseconds))
+            { Error=TEXT("Frozen World effect deadline cannot be represented without losing its retained time."); return false; }
+        }
+    }
+    State.WorldElapsedMilliseconds=At; return true;
+}
 int64 FOGTurnBattle::GetNextNativeWorldEffectTime() const
 {
     // All valid gameplay milliseconds are nonnegative, including MAX_int64.
     int64 Next=-1;
     auto Consider=[&](int64 Due) { if (Due>=0 && (Next<0 || Due<Next)) Next=Due; };
-    for (const auto& Unit:State.Units) for (const auto& I:Unit.NativeEffects)
+    for (const auto& Unit:State.Units)
     {
-        Consider(I.ExpiresAtWorldMilliseconds);
-        if (I.NextWorldTickMilliseconds>=0 &&
-            (I.ExpiresAtWorldMilliseconds<0 || I.NextWorldTickMilliseconds<=I.ExpiresAtWorldMilliseconds))
-            Consider(I.NextWorldTickMilliseconds);
+        TSet<FOGContentId> Frozen; CollectNativeWorldFrozenEffects(Unit,Frozen);
+        for (const auto& I:Unit.NativeEffects)
+        {
+            if (Frozen.Contains(I.EffectId)) continue;
+            Consider(I.ExpiresAtWorldMilliseconds);
+            if (I.NextWorldTickMilliseconds>=0 &&
+                (I.ExpiresAtWorldMilliseconds<0 || I.NextWorldTickMilliseconds<=I.ExpiresAtWorldMilliseconds))
+                Consider(I.NextWorldTickMilliseconds);
+        }
     }
     for (const auto& Pair:NativeFields)
     {
@@ -37,15 +78,22 @@ bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
     // a dispel, refresh or death can invalidate another event at the same millisecond.
     FOGEntityId TargetId,InstanceId; bool Tick=false,FieldExpiry=false,FieldPulse=false; int64 Best=MAX_int64;
     FString BestKey;
-    for (const auto& Unit:State.Units) for (const auto& I:Unit.NativeEffects)
+    for (const auto& Unit:State.Units)
     {
-        const bool HasTick=I.NextWorldTickMilliseconds>=0 &&
-            (I.ExpiresAtWorldMilliseconds<0 || I.NextWorldTickMilliseconds<=I.ExpiresAtWorldMilliseconds);
-        const int64 Due=HasTick?I.NextWorldTickMilliseconds:I.ExpiresAtWorldMilliseconds;
-        if (Due<0 || Due>At) continue;
-        const FString Key=Unit.UnitEntityId.ToString()+TEXT("|")+I.InstanceId.ToString();
-        if (!InstanceId.IsValid() || Due<Best || (Due==Best && Key<BestKey))
-        { TargetId=Unit.UnitEntityId; InstanceId=I.InstanceId; Tick=HasTick; Best=Due; BestKey=Key; }
+        TSet<FOGContentId> Frozen; CollectNativeWorldFrozenEffects(Unit,Frozen);
+        for (const auto& I:Unit.NativeEffects)
+        {
+            // A same-frontier removal or reapplication can change eligibility.
+            // A due event is retained, not consumed, until its last freeze ends.
+            if (Frozen.Contains(I.EffectId)) continue;
+            const bool HasTick=I.NextWorldTickMilliseconds>=0 &&
+                (I.ExpiresAtWorldMilliseconds<0 || I.NextWorldTickMilliseconds<=I.ExpiresAtWorldMilliseconds);
+            const int64 Due=HasTick?I.NextWorldTickMilliseconds:I.ExpiresAtWorldMilliseconds;
+            if (Due<0 || Due>At) continue;
+            const FString Key=Unit.UnitEntityId.ToString()+TEXT("|")+I.InstanceId.ToString();
+            if (!InstanceId.IsValid() || Due<Best || (Due==Best && Key<BestKey))
+            { TargetId=Unit.UnitEntityId; InstanceId=I.InstanceId; Tick=HasTick; Best=Due; BestKey=Key; }
+        }
     }
     for (const auto& Pair:NativeFields)
     {

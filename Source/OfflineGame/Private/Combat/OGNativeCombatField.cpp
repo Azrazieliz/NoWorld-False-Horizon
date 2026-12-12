@@ -152,7 +152,8 @@ bool UOGNativeCombatFieldDefinition::ValidateResolvedReferences(const FOGDefinit
     for (const auto& Ref:Specification.StatEffects)
     {
         const auto* Effect=Cast<UOGNativeCombatEffect>(Resolve(Ref.System,Ref.Id));
-        if (!Effect || !Effect->ValidateDefinition(Error) || Effect->Specification.Mechanic!=EOGNativeEffectMechanic::StatModifier)
+        if (!Effect || !Effect->ValidateDefinition(Error) || Effect->Specification.Mechanic!=EOGNativeEffectMechanic::StatModifier ||
+            !Effect->Specification.FreezeOtherTurnEffectIds.IsEmpty() || !Effect->Specification.FreezeOtherWorldEffectIds.IsEmpty())
         { if (Error.IsEmpty()) Error=TEXT("Field stat sources require the existing shared stat modifier executor."); return false; }
     }
     for (const auto& Ref:Specification.RuleEffects)
@@ -160,7 +161,7 @@ bool UOGNativeCombatFieldDefinition::ValidateResolvedReferences(const FOGDefinit
         const auto* Effect=Cast<UOGNativeCombatEffect>(Resolve(Ref.System,Ref.Id));
         if (!Effect || !Effect->ValidateDefinition(Error) || !Effect->ValidateResolvedReferences(Resolve,Error) ||
             Effect->Specification.Mechanic!=EOGNativeEffectMechanic::RuleModifier ||
-            !Effect->Specification.FreezeOtherTurnEffectIds.IsEmpty())
+            !Effect->Specification.FreezeOtherTurnEffectIds.IsEmpty() || !Effect->Specification.FreezeOtherWorldEffectIds.IsEmpty())
         { if (Error.IsEmpty()) Error=TEXT("A contextual field rule requires exact Authority clauses without a second status lifetime."); return false; }
     }
     return true;

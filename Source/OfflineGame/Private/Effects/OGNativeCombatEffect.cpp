@@ -94,12 +94,15 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
         { Error=TEXT("Effect synergy families require distinct explicit IDs beyond its primary family."); return false; }
         SeenFamilies.Add(Family);
     }
-    TSet<FOGContentId> SeenFreezeTargets;
-    for (const auto& Id:FreezeOtherTurnEffectIds)
+    for (const auto* Scope:{&FreezeOtherTurnEffectIds,&FreezeOtherWorldEffectIds})
     {
-        if (!Id.IsValid() || Id==Effect.EffectId || SeenFreezeTargets.Contains(Id))
-        { Error=TEXT("Turn clock freezing requires distinct exact IDs of other effects."); return false; }
-        SeenFreezeTargets.Add(Id);
+        TSet<FOGContentId> SeenFreezeTargets;
+        for (const auto& Id:*Scope)
+        {
+            if (!Id.IsValid() || Id==Effect.EffectId || SeenFreezeTargets.Contains(Id))
+            { Error=TEXT("Effect clock freezing requires distinct exact IDs of other effects within each authored clock domain."); return false; }
+            SeenFreezeTargets.Add(Id);
+        }
     }
     TSet<EOGNativeEffectStat> Seen;
     for (const auto& M:Modifiers)
@@ -140,6 +143,7 @@ bool FOGNativeEffectDefinition::MatchesSynergyFamily(const FOGContentId& Family)
 void FOGNativeEffectDefinition::CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const
 {
     for (const auto& Id:FreezeOtherTurnEffectIds) Out.AddUnique(Id);
+    for (const auto& Id:FreezeOtherWorldEffectIds) Out.AddUnique(Id);
     for (const auto& Rule:Rules)
     { Rule.Condition.CollectEffectReferences(Out); Rule.RedirectRecipientCondition.CollectEffectReferences(Out); }
 }
@@ -169,7 +173,7 @@ bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) c
         WorldDurationMilliseconds==V.WorldDurationMilliseconds && WorldTickIntervalMilliseconds==V.WorldTickIntervalMilliseconds &&
         bPerSource==V.bPerSource && bBeneficial==V.bBeneficial && bDispellable==V.bDispellable &&
         bRemoveOnDefeat==V.bRemoveOnDefeat && bAdvanceInTurnReserve==V.bAdvanceInTurnReserve && bRefillBarrierOnRefresh==V.bRefillBarrierOnRefresh &&
-        FreezeOtherTurnEffectIds==V.FreezeOtherTurnEffectIds && Modifiers==V.Modifiers && Rules==V.Rules && FlatMagnitude==V.FlatMagnitude && AttackScalingBps==V.AttackScalingBps &&
+        FreezeOtherTurnEffectIds==V.FreezeOtherTurnEffectIds && FreezeOtherWorldEffectIds==V.FreezeOtherWorldEffectIds && Modifiers==V.Modifiers && Rules==V.Rules && FlatMagnitude==V.FlatMagnitude && AttackScalingBps==V.AttackScalingBps &&
         DefenseScalingBps==V.DefenseScalingBps && MaxHpScalingBps==V.MaxHpScalingBps &&
         ReactionMagnitude==V.ReactionMagnitude && ReactionScalingBps==V.ReactionScalingBps;
 }

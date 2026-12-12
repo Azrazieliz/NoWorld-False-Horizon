@@ -22,7 +22,8 @@ namespace
 // v7 admits distinct temporary HP/overheal layers without changing nominal vitality.
 // v8 records explicitly scoped specialized passive-action bindings.
 // v9 uses the same payload but requires live-authored effect clock invariants.
-constexpr int32 CheckpointVersion=19;
+// v20 adds separately authored World clock isolation to the tagged effect definition.
+constexpr int32 CheckpointVersion=20;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -364,13 +365,14 @@ public:
             for (const auto& Ref:D.StatEffects)
             {
                 const auto* Effect=B.NativeEffectDefinitions.Find(Ref.Id);
-                if (!Effect || Effect->Mechanic!=EOGNativeEffectMechanic::StatModifier)
+                if (!Effect || Effect->Mechanic!=EOGNativeEffectMechanic::StatModifier ||
+                    !Effect->FreezeOtherTurnEffectIds.IsEmpty() || !Effect->FreezeOtherWorldEffectIds.IsEmpty())
                     return Bad(TEXT("Recovered field lost its shared stat modifier definition."));
             }
             for (const auto& Ref:D.RuleEffects)
             {
                 const auto* Effect=B.NativeEffectDefinitions.Find(Ref.Id);
-                if (!Effect || Effect->Mechanic!=EOGNativeEffectMechanic::RuleModifier || !Effect->FreezeOtherTurnEffectIds.IsEmpty())
+                if (!Effect || Effect->Mechanic!=EOGNativeEffectMechanic::RuleModifier || !Effect->FreezeOtherTurnEffectIds.IsEmpty() || !Effect->FreezeOtherWorldEffectIds.IsEmpty())
                     return Bad(TEXT("Recovered field lost its contextual Authority clauses."));
             }
         }

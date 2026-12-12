@@ -41,7 +41,8 @@ bool UOGDomainCombatPowerDefinition::ValidateResolvedReferences(const FOGDefinit
     for (const auto& Ref:StatEffects)
     {
         const auto* Effect=Cast<UOGNativeCombatEffect>(Resolve(Ref.System,Ref.Id));
-        if (!Effect || !Effect->ValidateDefinition(Error) || Effect->Specification.Mechanic!=EOGNativeEffectMechanic::StatModifier)
+        if (!Effect || !Effect->ValidateDefinition(Error) || Effect->Specification.Mechanic!=EOGNativeEffectMechanic::StatModifier ||
+            !Effect->Specification.FreezeOtherTurnEffectIds.IsEmpty() || !Effect->Specification.FreezeOtherWorldEffectIds.IsEmpty())
         { if (Error.IsEmpty()) Error=TEXT("Domain ambient stat powers require the shared StatModifier executor; use a native command for a one-shot action."); return false; }
     }
     for (const auto& Ref:RulerCommands)
@@ -55,7 +56,7 @@ bool UOGDomainCombatPowerDefinition::ValidateResolvedReferences(const FOGDefinit
         const auto* Effect=Cast<UOGNativeCombatEffect>(Resolve(Ref.System,Ref.Id));
         if (!Effect || !Effect->ValidateDefinition(Error) || !Effect->ValidateResolvedReferences(Resolve,Error) ||
             Effect->Specification.Mechanic!=EOGNativeEffectMechanic::RuleModifier ||
-            !Effect->Specification.FreezeOtherTurnEffectIds.IsEmpty())
+            !Effect->Specification.FreezeOtherTurnEffectIds.IsEmpty() || !Effect->Specification.FreezeOtherWorldEffectIds.IsEmpty())
         { if (Error.IsEmpty()) Error=TEXT("Domain ambient rules require sourced native rule clauses without status-clock side effects."); return false; }
     }
     return true;

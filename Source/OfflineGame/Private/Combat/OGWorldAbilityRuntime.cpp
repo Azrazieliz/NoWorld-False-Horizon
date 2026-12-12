@@ -519,14 +519,14 @@ bool FOGTurnBattle::AdvanceWorldCombatClock(int64 Target,FString& Error)
         const bool bHasCast=ReadyCast.IsValid();
         // MAX_int64 is a valid authored deadline, not a missing-event marker.
         if (!bHasEffect && !bHasCast && NextProjectile<0)
-        { Candidate.State.WorldElapsedMilliseconds=Target; break; }
+        { if (!Candidate.AdvanceNativeWorldEffectFrontier(Target,Error)) return false; break; }
         const bool bEffectFirst=bHasEffect && (!bHasCast || NextEffect<=NextCast) &&
             (NextProjectile<0 || NextEffect<=NextProjectile);
         const bool bProjectileFirst=NextProjectile>=0 && !bEffectFirst && (!bHasCast || NextProjectile<=NextCast);
         const int64 Next=bEffectFirst?NextEffect:bProjectileFirst?NextProjectile:NextCast;
         if (Next>Target)
-        { Candidate.State.WorldElapsedMilliseconds=Target; break; }
-        Candidate.State.WorldElapsedMilliseconds=FMath::Max(Candidate.State.WorldElapsedMilliseconds,Next);
+        { if (!Candidate.AdvanceNativeWorldEffectFrontier(Target,Error)) return false; break; }
+        if (!Candidate.AdvanceNativeWorldEffectFrontier(FMath::Max(Candidate.State.WorldElapsedMilliseconds,Next),Error)) return false;
         if (bEffectFirst)
         { if (!Candidate.ProcessNativeWorldEffectClock(Next,Error)) return false; }
         else if (bProjectileFirst)

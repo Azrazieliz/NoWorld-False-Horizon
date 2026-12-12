@@ -606,6 +606,10 @@ private:
     bool ExecuteNativeEffectComposition(const FOGResolvedCombatAction& Action,const FOGNativeAbilityEffectOperation& Operation,
         int32 Index,const FOGEntityId& Target,FOGDeterministicRng& Rng,FString& Error);
     bool ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FString& Error);
+    void CollectNativeWorldFrozenEffects(const FOGCombatUnitState& Holder,TSet<FOGContentId>& Out) const;
+    /** Advance only the shared World frontier, retaining each frozen status's
+     * exact remaining lifetime and interval. Other encounter clocks keep running. */
+    bool AdvanceNativeWorldEffectFrontier(int64 At,FString& Error);
     int64 GetNextNativeWorldEffectTime() const;
     bool ProcessNativeWorldEffectClock(int64 Target,FString& Error);
     bool ValidateNativeWorldEffectTiming(const FOGNativeEffectDefinition& Definition,FString& Error) const;
