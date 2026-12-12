@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run an actual NoWorld Asterion geometry export into a native source plan.
+"""Run an actual NoWorld Asterion geometry or motion export into a native source plan.
 
 This production adapter consumes real signed operational files and their
 unchanged native host. It does not accept a fabricated invocation receipt,
@@ -69,8 +69,10 @@ def publish_new(path, value):
 
 def produce(configuration_path):
     configuration_path = Path(configuration_path).resolve(strict=True)
+    config_hash = sha(configuration_path)
     configuration = read(configuration_path)
-    if configuration.get("schema") != "noworld.operational-surface-production.v1":
+    motion = configuration.get("schema") == "noworld.operational-morph-production.v1"
+    if not motion and configuration.get("schema") != "noworld.operational-surface-production.v1":
         raise ValueError("Expected an actual operational-surface source production request")
     runtime = configuration["native_library"]
     if runtime.get("source_commit") != PIN:
@@ -81,7 +83,10 @@ def produce(configuration_path):
     if not trust or source_plan.get("schema") != "noworld.native-definitions/1":
         raise ValueError("Actual public trust and an existing authored native source plan are required")
     operation = configuration["operation"]
-    if operation not in {"noworld." + family + ".surface" for family in
+    if motion:
+        if operation not in ("noworld.motion_animation.motion", "noworld.independent_content.motion"):
+            raise ValueError("Only a NoWorld motion construction operation can supply native morph tracks")
+    elif operation not in {"noworld." + family + ".surface" for family in
                          ("world_construction", "world_ecology", "environment_art", "independent_content")}:
         raise ValueError("Only the actual NoWorld metric surface exports implement this adapter")
     pins = [configuration["source"], *configuration.get("dependencies", [])]
@@ -91,11 +96,23 @@ def produce(configuration_path):
         raise ValueError("Original native production requires distinct new output and receipt destinations")
     definitions = [definition for definition in source_plan["definitions"]
         if definition["definition_id"] == configuration["definition_id"]]
-    if len(definitions) != 1 or definitions[0]["native_class"] != "/Script/OfflineGame.OGWorldConstructionDefinition":
-        raise ValueError("The selected source must be exactly one actual native World construction definition")
-    archetypes = [row for row in definitions[0]["properties"]["Archetypes"] if row["Key"] == configuration["archetype"]]
-    if len(archetypes) != 1:
-        raise ValueError("The generated topology needs its exact existing reusable archetype")
+    if len(definitions) != 1:
+        raise ValueError("The selected source must identify one exact definition")
+    plan = deepcopy(source_plan)
+    selected = next(row for row in plan["definitions"] if row["definition_id"] == configuration["definition_id"])
+    if motion:
+        from native_morph_curves import route, compile_tracks
+        target = route(selected, configuration)
+        binding = {"motion_id": target["MotionId"], "source_clip_id": target["SourceClipId"],
+                   "native_sequence": target["NativeSequence"]}
+    else:
+        if selected["native_class"] != "/Script/OfflineGame.OGWorldConstructionDefinition":
+            raise ValueError("The selected source must be a native World construction definition")
+        archetypes = [row for row in selected["properties"]["Archetypes"] if row["Key"] == configuration["archetype"]]
+        if len(archetypes) != 1:
+            raise ValueError("The generated topology needs its exact existing reusable archetype")
+        target = archetypes[0]
+        binding = {"archetype": configuration["archetype"]}
     sys.path.insert(0, str(ROOT / "ThirdParty/AsterionFiles"))
     from asterion.native_host import NativeLibrary
     library = NativeLibrary(native_binary)
@@ -126,27 +143,29 @@ def produce(configuration_path):
         not isinstance(reply.get("receipt"), dict)):
         raise ValueError("No actual pure native invocation receipt was produced")
     result = reply.get("result", {})
-    if (result.get("schema") != "noworld.native-world-surface.v1" or result.get("geometry_constructed") is not True or
+    if motion:
+        compile_tracks(target, inputs, result)
+    elif (result.get("schema") != "noworld.native-world-surface.v1" or result.get("geometry_constructed") is not True or
         result.get("canonical_world_instantiated") is not False or not isinstance(result.get("Surface"), dict)):
         raise ValueError("The actual export did not produce the native surface contract")
     # Check source pins again before retaining the output. These are execution
     # provenance checks, not tests or unperformed artistic/physical acceptance.
     for row in [runtime, configuration["trusted_keys"], configuration["inputs"], configuration["native_source_plan"], *pins]:
         pinned(row)
-    plan = deepcopy(source_plan)
-    selected = next(row for row in plan["definitions"] if row["definition_id"] == configuration["definition_id"])
-    target = next(row for row in selected["properties"]["Archetypes"] if row["Key"] == configuration["archetype"])
-    target["Surface"] = result["Surface"]
-    selected["properties"]["OriginalSourceReference"] = "asterion:" + source["namespace"] + "@" + source["revision"] + "#" + operation
+    if sha(configuration_path) != config_hash:
+        raise ValueError("The original invocation configuration changed")
+    if not motion:
+        target["Surface"] = result["Surface"]
+        selected["properties"]["OriginalSourceReference"] = "asterion:" + source["namespace"] + "@" + source["revision"] + "#" + operation
     for path in [*originals, input_path, source_plan_path, configuration_path]:
         row = {"path": str(path), "sha256": sha(path)}
         if row not in plan["sources"]:
             plan["sources"].append(row)
-    receipt = {"schema": "noworld.operational-surface-receipt.v1", "source": source,
+    receipt = {"schema": "noworld.operational-morph-receipt.v1" if motion else "noworld.operational-surface-receipt.v1", "source": source,
         "dependencies": pins[1:], "native_library": runtime, "original_plan": configuration["native_source_plan"],
         "original_inputs": configuration["inputs"], "configuration_sha256": sha(configuration_path),
         "operation": operation, "invocation": reply, "capabilities": capabilities,
-        "definition_id": configuration["definition_id"], "archetype": configuration["archetype"],
+        "definition_id": configuration["definition_id"], **binding,
         "canonical_world_instantiated": False, "native_assets_compiled": False, "physical_qualification_performed": False}
     publish_new(receipt_path, receipt)
     plan["sources"].append({"path": str(receipt_path), "sha256": sha(receipt_path)})

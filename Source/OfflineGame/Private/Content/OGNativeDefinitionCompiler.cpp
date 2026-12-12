@@ -20,6 +20,8 @@
 #include "IPlatformCrypto.h"
 #include "PlatformCryptoTypes.h"
 #if WITH_EDITOR
+#include "Animation/OGSharedMotionLibrary.h"
+#include "Animation/AnimSequence.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetIdentifier.h"
@@ -418,6 +420,20 @@ bool UOGNativeDefinitionCompiler::CompileCollection(const FString& PlanPath,cons
     FOGDefinitionProductionBundle Current; Current.Bundle=Bundle; Current.PackageOwner=FOGContentId(PackageId); Current.AllowedPackageOwners=Owners; Collection.Add(Current);
     TMap<FString,FString> Provenance; TMap<FString,TArray<FOGDefinitionReference>> RequiredReferences,ObservedReferences;
     if (!Library->ValidateProductionBundles(Collection,Provenance,Error,&RequiredReferences,&ObservedReferences) || !Compiler.VerifyPins(Error)) return false;
+    // Morph timing is expressed on the same source clock as the cooked body.
+    // Validate the actual clip before saving any package in this collection.
+    for (const auto* Definition:Definitions)
+    if (const auto* Motion=Cast<UOGSharedMotionLibrary>(Definition))
+    for (const auto& Entry:Motion->Motions)
+    {
+        if (Entry.MorphTracks.IsEmpty()) continue;
+        const auto* Sequence=Entry.NativeSequence.LoadSynchronous();
+        if (!Sequence || !FMath::IsFinite(Sequence->GetPlayLength()) || Sequence->GetPlayLength()<=0.f)
+            return Fail(Error,TEXT("A native morph route requires a resolved source sequence with positive duration."));
+        for (const auto& Track:Entry.MorphTracks)
+            if (Track.Keys.IsEmpty() || Track.Keys.Last().TimeSeconds>Sequence->GetPlayLength()+KINDA_SMALL_NUMBER)
+                return Fail(Error,TEXT("A native morph track exceeds the exact source sequence duration."));
+    }
     auto Receipt=MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("schema"),TEXT("noworld.native-definitions-receipt/1"));
     Receipt->SetStringField(TEXT("plan_sha256"),Compiler.PlanHash); Receipt->SetStringField(TEXT("engine"),FEngineVersion::Current().ToString());
     Receipt->SetStringField(TEXT("package_id"),PackageId); Receipt->SetNumberField(TEXT("version"),Version); Receipt->SetStringField(TEXT("bundle_asset"),Bundle->GetPathName());

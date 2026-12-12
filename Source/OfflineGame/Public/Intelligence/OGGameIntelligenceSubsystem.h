@@ -58,7 +58,11 @@ private:
     TArray<TSharedPtr<FOGRunningIntelligenceJob>> Running;
     TArray<TSharedPtr<FOGRunningCanonicalIdentityLink>> RunningIdentities;
     TMap<FOGEntityId,uint64> AttemptEpoch;
-    TMap<FOGContentId,uint64> IdentityAttemptEpoch;
+    UPROPERTY(Config) int32 MaximumIdentityCandidatesPerPump=4;
+    TArray<FOGContentId> IdentityCandidates,DeferredIdentities;
+    uint64 IdentityPassEpoch=0;
+    int32 IdentityCursor=0;
+    bool bIdentityCatalogueDirty=true,bYieldToGameplay=false;
     FOGEntityId PendingScanAfter;
     TArray<FOGEntityId> PendingPage,ReadyRetryJobs;
     int32 PendingPageIndex=0;

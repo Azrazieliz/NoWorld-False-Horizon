@@ -64,7 +64,11 @@ class OFFLINEGAME_API FOGCanonicalIdentityLinkService
 public:
     FOGCanonicalIdentityLinkService(IOGWorldStore& InStore,FOGOptionalPackageHost* InHost):Store(InStore),Host(InHost) {}
     bool ListPending(TArray<FOGContentId>& Out,FString& Error) const;
-    bool Prepare(const FOGContentId& Definition,int64 ProcessMemoryBytes,FOGPreparedCanonicalIdentityLink& Out,FString& Error);
+    /** Cheap catalogue snapshot. Fingerprint and package work is done per candidate. */
+    void ListCandidates(TArray<FOGContentId>& Out) const;
+    /** Pass bPending to skip and release already admitted candidates. */
+    bool Prepare(const FOGContentId& Definition,int64 ProcessMemoryBytes,FOGPreparedCanonicalIdentityLink& Out,
+        FString& Error,bool* bPending=nullptr);
     bool Admit(const FOGPreparedCanonicalIdentityLink& Prepared,const FOGAsterionInvocationResult& Proof,int64 Tick,FString& Error);
     bool ResolveExternal(const FString& AuthorityNamespace,const FString& CanonicalCharacterId,
         bool& bFound,FOGCanonicalIdentityResolution& Out,FString& Error) const;

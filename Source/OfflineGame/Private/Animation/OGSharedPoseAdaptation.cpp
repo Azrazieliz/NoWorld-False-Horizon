@@ -4,12 +4,28 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SceneComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 
 namespace
 {
+bool SupportFrame(UPrimitiveComponent* Surface,FName Bone,int32 Item,FTransform& Out)
+{
+    if (!IsValid(Surface) || !Surface->IsRegistered()) return false;
+    if (const auto* Instances=Cast<UInstancedStaticMeshComponent>(Surface))
+    {
+        if (Item<0 || Item>=Instances->GetInstanceCount() || !Instances->GetInstanceTransform(Item,Out,true)) return false;
+    }
+    else if (!Bone.IsNone())
+    {
+        if (!Surface->DoesSocketExist(Bone)) return false;
+        Out=Surface->GetSocketTransform(Bone,RTS_World);
+    }
+    else Out=Surface->GetComponentTransform();
+    return Out.IsValid() && Out.GetScale3D().GetAbs().GetMin()>SMALL_NUMBER;
+}
 bool Applies(const TArray<FName>& Actions,const TArray<FName>& Required,const UOGSharedMotionControllerComponent& Motion)
 {
     if (!Actions.Contains(Motion.CurrentAction)) return false;
@@ -63,7 +79,7 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
         FPart Bound; Bound.Component=Part;
         if (!Bound.Rig.Bind(Part,Error)) return false;
         Bound.Mappings.SetNum(D->Layers.Num()); Bound.Masks.SetNum(D->Layers.Num()); Bound.Chains.SetNum(D->Chains.Num());
-        Bound.LimitBones.SetNum(D->Chains.Num());
+        Bound.LimitBones.SetNum(D->Chains.Num()); Bound.Plants.SetNum(D->Chains.Num());
         for (int32 I=0;I<D->Layers.Num();++I)
         {
             const auto& Layer=D->Layers[I];
@@ -138,7 +154,7 @@ bool UOGSharedPoseAdaptationReceiver::BindPhysicalAnchor(FName Key,USceneCompone
 }
 void UOGSharedPoseAdaptationReceiver::ReleasePhysicalAnchor(FName Key) { Anchors.Remove(Key); }
 bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGSharedPoseChain& Chain,
-    const TArray<int32>& Bones,const TArray<FTransform>& Pose,bool& Found,FVector& Target,
+    const TArray<int32>& Bones,const TArray<FTransform>& Pose,FPlant* Plant,bool& Found,FVector& Target,
     TOptional<FVector>& Normal,FString& Error) const
 {
     Found=false; Normal.Reset(); auto* Mesh=Part.Component.Get();
@@ -154,7 +170,19 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
     if (Chain.Target==EOGSharedPoseTarget::GroundContact)
     {
         const FVector Direction=MeshToWorld.TransformVector(Chain.TraceDirection).GetSafeNormal();
-        const FVector Start=Effector-Direction*Chain.TraceStartOffsetCentimeters;
+        // Re-trace at the old patch in its moving support frame. Never use
+        // a remembered point as a substitute for collision this frame.
+        FVector Probe=Effector;
+        FTransform Support;
+        bool Holding=Plant && SupportFrame(Plant->Support.Get(),Plant->Bone,Plant->Item,Support);
+        if (Holding)
+        {
+            const FVector Patch=Support.TransformPosition(Plant->SupportPoint);
+            Holding=Patch.IsFinite() && FVector::Dist(Patch,Effector)<=Chain.MaximumAdjustmentCentimeters;
+            if (Holding) Probe=Patch+Direction*FVector::DotProduct(Effector-Patch,Direction);
+        }
+        if (Plant && !Holding) Plant->Support.Reset();
+        const FVector Start=Probe-Direction*Chain.TraceStartOffsetCentimeters;
         const FVector End=Start+Direction*Chain.TraceDistanceCentimeters;
         FCollisionQueryParams Query(SCENE_QUERY_STAT(SharedPoseGround),Chain.bTraceComplex,GetOwner());
         TArray<AActor*> Attached; GetOwner()->GetAttachedActors(Attached,true,true); Query.AddIgnoredActors(Attached);
@@ -163,7 +191,16 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
             ?GetWorld()->SweepSingleByChannel(Hit,Start,End,FQuat::Identity,Chain.TraceChannel,FCollisionShape::MakeSphere(Chain.TraceRadiusCentimeters),Query)
             :GetWorld()->LineTraceSingleByChannel(Hit,Start,End,Chain.TraceChannel,Query);
         if (!HitGround || !Hit.bBlockingHit || Hit.bStartPenetrating || Hit.ImpactPoint.ContainsNaN() ||
-            Hit.ImpactNormal.ContainsNaN() || !Hit.ImpactNormal.IsNormalized()) return true;
+            Hit.ImpactNormal.ContainsNaN() || !Hit.ImpactNormal.IsNormalized())
+        { if (Plant) Plant->Support.Reset(); return true; }
+        if (Holding && (Hit.GetComponent()!=Plant->Support.Get() || Hit.BoneName!=Plant->Bone || Hit.Item!=Plant->Item ||
+            FVector::Dist(Hit.ImpactPoint,Support.TransformPosition(Plant->SupportPoint))>Chain.ToleranceCentimeters))
+        { Plant->Support.Reset(); return true; }
+        if (Plant && !Holding && SupportFrame(Hit.GetComponent(),Hit.BoneName,Hit.Item,Support))
+        {
+            Plant->Support=Hit.GetComponent(); Plant->Bone=Hit.BoneName; Plant->Item=Hit.Item;
+            Plant->SupportPoint=Support.InverseTransformPosition(Hit.ImpactPoint);
+        }
         WorldNormal=Hit.ImpactNormal; HasNormal=true;
         WorldTarget=Hit.ImpactPoint+WorldNormal*Chain.ContactOffsetCentimeters;
     }
@@ -215,7 +252,7 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
     if (!Core.IsValid() || !Core->IsCoreReady() || !Prepared->CompatibleRigProfiles.Contains(Motion->RigProfile))
     { Error=TEXT("The pose adaptation no longer owns its current canonical body context."); return false; }
     for (const auto& Source:ClipSources) if (!Source || !Source->ValidateResidency(Error)) return false;
-    const auto* Bound=Parts.FindByPredicate([&](const auto& P){return P.Component.Get()==&Part;});
+    auto* Bound=Parts.FindByPredicate([&](const auto& P){return P.Component.Get()==&Part;});
     if (!Bound || Bound->Rig.Mesh.Get()!=Part.GetSkeletalMeshAsset() || Bound->Rig.ReferencePose.Num()!=ProbePose.Num())
     { Error=TEXT("The physical form changed; its actual pose adaptation must be rebound."); return false; }
     FOGSharedPoseFrame Frame; Frame.Parents=Bound->Rig.Parents; Frame.Reference=Bound->Rig.ReferencePose;
@@ -243,20 +280,52 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
             !FOGSharedPoseMath::Blend(Bound->Rig.ReferencePose,Overlay.Pose,Overlay.Mask,Layer.Blend,Weight,Candidate,Error)) return false;
         Frame.Layers.Add(MoveTemp(Overlay));
     }
+    auto Plants=Bound->Plants;
+    const double Phase=PrimaryPhaseTime/Duration;
+    const double Cycle=Motion->IsLoopingAction()?FMath::FloorToDouble(PrimaryTime/Duration):0.;
     for (int32 I=0;I<Prepared->Chains.Num();++I)
     {
         const auto& Chain=Prepared->Chains[I];
-        if (Bound->Chains[I].IsEmpty() || !Applies(Chain.PrimaryActions,Chain.RequiredCapabilities,*Motion)) continue;
+        auto& State=Plants[I];
+        if (Bound->Chains[I].IsEmpty() || !Applies(Chain.PrimaryActions,Chain.RequiredCapabilities,*Motion))
+        { State={}; continue; }
+        const int32 Window=Chain.ContactWindows.IndexOfByPredicate([&](const auto& W){
+            return W.SourceClip==Motion->CurrentSourceClipId && Phase>=W.StartPhase && Phase<W.EndPhase;
+        });
+        FPlant* Plant=nullptr;
+        double Influence=1.;
+        if (Window!=INDEX_NONE)
+        {
+            const auto& W=Chain.ContactWindows[Window];
+            if (W.bPlantOnSupport)
+            {
+                if (State.Generation!=Motion->GetPlaybackGeneration() || State.Window!=Window ||
+                    State.Cycle!=Cycle || PrimaryTime<State.SampleSeconds) State={};
+                State.Generation=Motion->GetPlaybackGeneration(); State.Window=Window;
+                State.Cycle=Cycle; State.SampleSeconds=PrimaryTime; Plant=&State;
+            }
+            if (W.AttackPhase>0) Influence=FMath::Min(Influence,(Phase-W.StartPhase)/W.AttackPhase);
+            if (W.ReleasePhase>0) Influence=FMath::Min(Influence,(W.EndPhase-Phase)/W.ReleasePhase);
+            Influence=Influence*Influence*(3.-2.*Influence);
+        }
+        if (!Plant) State={};
         bool Found=false; FVector Target; TOptional<FVector> Normal;
-        if (!ResolveTarget(*Bound,Chain,Bound->Chains[I],Candidate,Found,Target,Normal,Error)) return false;
+        if ((Chain.ContactWindows.IsEmpty() || Window!=INDEX_NONE) &&
+            !ResolveTarget(*Bound,Chain,Bound->Chains[I],Candidate,Plant,Found,Target,Normal,Error)) return false;
+        if (Influence<=0) Found=false;
         if (Found || !Chain.JointLimits.IsEmpty())
         {
             FOGSharedPoseFrame::FChain Captured; Captured.Source=Chain; Captured.Bones=Bound->Chains[I];
             Captured.LimitBones=Bound->LimitBones[I]; Captured.bHasPhysicalTarget=Found;
-            if (Found) { Captured.Target=Target; Captured.Normal=Normal; }
+            if (Found)
+            {
+                Captured.Target=Target; Captured.Normal=Normal;
+                Captured.Source.Weight*=static_cast<float>(Influence);
+            }
             Frame.Chains.Add(MoveTemp(Captured));
         }
     }
+    Bound->Plants=MoveTemp(Plants);
     if (Frame.Layers.IsEmpty() && Frame.Chains.IsEmpty()) return true;
     Out=MoveTemp(Frame); return true;
 }

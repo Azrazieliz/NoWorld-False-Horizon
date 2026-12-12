@@ -119,6 +119,17 @@ bool UOGCanonicalIdentityLinkDefinition::ValidateResolvedReferences(const FOGDef
     return Identity->ValidateDefinition(Error);
 }
 
+void FOGCanonicalIdentityLinkService::ListCandidates(TArray<FOGContentId>& Out) const
+{
+    Out.Reset();
+    auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return;
+    TArray<UDataAsset*> Assets;
+    Library->List(UOGCanonicalIdentityLinkDefinition::DefinitionSystem(),UOGCanonicalIdentityLinkDefinition::StaticClass(),Assets);
+    Out.Reserve(Assets.Num());
+    for (UDataAsset* Asset:Assets) Out.Add(CastChecked<UOGCanonicalIdentityLinkDefinition>(Asset)->DefinitionId);
+    Out.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+}
+
 bool FOGCanonicalIdentityLinkService::ListPending(TArray<FOGContentId>& Out,FString& Error) const
 {
     Out.Reset(); auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return true;
@@ -135,8 +146,10 @@ bool FOGCanonicalIdentityLinkService::ListPending(TArray<FOGContentId>& Out,FStr
     Out.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();}); return true;
 }
 
-bool FOGCanonicalIdentityLinkService::Prepare(const FOGContentId& Id,int64 ProcessMemoryBytes,FOGPreparedCanonicalIdentityLink& Out,FString& Error)
+bool FOGCanonicalIdentityLinkService::Prepare(const FOGContentId& Id,int64 ProcessMemoryBytes,
+    FOGPreparedCanonicalIdentityLink& Out,FString& Error,bool* bPending)
 {
+    if (bPending) *bPending=false;
     Out={}; auto* Library=UOGDefinitionLibrary::Get();
     auto* Definition=Library?Cast<UOGCanonicalIdentityLinkDefinition>(Library->Resolve(UOGCanonicalIdentityLinkDefinition::DefinitionSystem(),Id)):nullptr;
     if (!Definition) { Error=TEXT("The explicit canonical identity mapping source is unavailable."); return false; }
@@ -151,6 +164,8 @@ bool FOGCanonicalIdentityLinkService::Prepare(const FOGContentId& Id,int64 Proce
     FObject Prior; bool HasPrior=false;
     if (!Read(Store,ExternalId(Definition->AuthoritySource.Namespace,Definition->CanonicalCharacterId),TEXT("canonical_identity_link"),Prior,HasPrior,Error)) return false;
     FString Previous;
+    if (bPending && HasPrior && Prior->TryGetStringField(TEXT("definition_fingerprint"),Previous) && Previous==Out.DefinitionFingerprint)
+    { Out={}; return true; }
     if (HasPrior && Prior->TryGetStringField(TEXT("authority_revision"),Previous) && Previous!=Definition->AuthoritySource.Revision)
     {
         if (Definition->PreviousAuthorityRevision!=Previous)
@@ -166,6 +181,7 @@ bool FOGCanonicalIdentityLinkService::Prepare(const FOGContentId& Id,int64 Proce
     if (!Bind(Definition->AuthoritySource,Invocation.Source)) return false;
     for (const auto& Source:Definition->DependenciesSources)
     { FOGAsterionPinnedSource Target; if (!Bind(Source,Target)) return false; Invocation.Dependencies.Add(Target); }
+    if (bPending) *bPending=true;
     return true;
 }
 

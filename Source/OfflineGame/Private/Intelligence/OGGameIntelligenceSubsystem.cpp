@@ -81,10 +81,10 @@ void UOGGameIntelligenceSubsystem::Observe(const TArray<FOGWorldEvent>& Events)
         { ++ContextEpoch; break; }
 }
 void UOGGameIntelligenceSubsystem::DefinitionsChanged(int64)
-{ ++ContextEpoch; bNeedsIngestion=true; bNeedsContentReconciliation=true; SemanticAdmissionCursor=0; }
+{ ++ContextEpoch; bIdentityCatalogueDirty=true; bNeedsIngestion=true; bNeedsContentReconciliation=true; SemanticAdmissionCursor=0; }
 void UOGGameIntelligenceSubsystem::ReleaseWorld()
 {
-    ++Generation; BoundStore=nullptr; AttemptEpoch.Reset(); IdentityAttemptEpoch.Reset(); bNeedsIngestion=true;
+    ++Generation; BoundStore=nullptr; AttemptEpoch.Reset(); IdentityCandidates.Reset(); DeferredIdentities.Reset(); IdentityCursor=0; bIdentityCatalogueDirty=true; bYieldToGameplay=false; bNeedsIngestion=true;
     bNeedsContentReconciliation=true; SemanticAdmissionCursor=0;
     PendingScanAfter={}; PendingPage.Reset(); ReadyRetryJobs.Reset(); PendingPageIndex=0;
     PendingScanEpoch=0; bPendingScanComplete=false;
@@ -101,13 +101,13 @@ void UOGGameIntelligenceSubsystem::Background()
     for (const auto& Job:RunningIdentities) Job->Cancellation->Cancel();
 }
 void UOGGameIntelligenceSubsystem::Foreground()
-{ bBackground=false; ++ContextEpoch; bNeedsIngestion=true; }
+{ bBackground=false; bIdentityCatalogueDirty=true; ++ContextEpoch; bNeedsIngestion=true; }
 void UOGGameIntelligenceSubsystem::SetWorkPaused(bool bPaused)
 {
     bWorkPaused=bPaused;
     if (bPaused) for (const auto& Job:Running) Job->Cancellation->Cancel();
     if (bPaused) for (const auto& Job:RunningIdentities) Job->Cancellation->Cancel();
-    else ++ContextEpoch;
+    else { bIdentityCatalogueDirty=true; ++ContextEpoch; }
 }
 
 void UOGGameIntelligenceSubsystem::DrainCompleted()
@@ -119,15 +119,21 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
         const auto Result=Job->Future.Get(); auto* C=Core.Get(); auto* Store=C?C->GetWorldStore():nullptr;
         if (C && C->IsCoreReady() && Store==BoundStore && Job->Generation==Generation && !bBackground && !bWorkPaused && !Result.bCancelled)
         {
+            bool Admitted=false;
             if (Result.bSucceeded)
             {
                 FOGCanonicalIdentityLinkService Identity(*Store,C->GetOptionalPackageHost()); FString Error;
                 auto* Runtime=C->GetWorldStrategicRuntime();
                 if (!Runtime || !Runtime->ExecuteGameplayAction([&](int64 Tick,const auto&,FString& E)
                     { return Identity.Admit(Job->Prepared,Result,Tick,E); },Error)) LastTechnicalStatus=Error;
-                else LastTechnicalStatus.Reset();
+                else
+                {
+                    Admitted=true; LastTechnicalStatus.Reset();
+                }
             }
             else LastTechnicalStatus=Result.Error;
+            if (!Admitted && Job->Prepared.Definition.IsValid())
+                DeferredIdentities.AddUnique(Job->Prepared.Definition->DefinitionId);
         }
         RunningIdentities.RemoveAt(I);
     }
@@ -182,7 +188,7 @@ void UOGGameIntelligenceSubsystem::Tick(float)
     auto* Store=C->GetWorldStore();
     if (Store->IsWriteTransactionActive()) return;
     if (BoundStore!=Store)
-    { BoundStore=Store; ++Generation; ++ContextEpoch; AttemptEpoch.Reset(); IdentityAttemptEpoch.Reset(); bNeedsIngestion=true;
+    { BoundStore=Store; ++Generation; ++ContextEpoch; AttemptEpoch.Reset(); IdentityCandidates.Reset(); DeferredIdentities.Reset(); IdentityCursor=0; bIdentityCatalogueDirty=true; bYieldToGameplay=false; bNeedsIngestion=true;
         bNeedsContentReconciliation=true; SemanticAdmissionCursor=0;
         PendingScanAfter={}; PendingPage.Reset(); ReadyRetryJobs.Reset(); PendingPageIndex=0;
         PendingScanEpoch=0; bPendingScanComplete=false; }
@@ -206,17 +212,42 @@ void UOGGameIntelligenceSubsystem::Tick(float)
         bNeedsIngestion|=More;
     }
     if (Running.Num()+RunningIdentities.Num()>=MaximumConcurrentJobs) return;
-    if (FOGAsterionNativeHost::IsBundled())
+    // A long identity import cannot continuously take the only worker slot.
+    // Never rehash the installed catalogue at frame frequency. Keep ids only
+    // and acquire the actual source revision and lease at admission.
+    const bool YieldIdentity=bYieldToGameplay;
+    bYieldToGameplay=false;
+    if (!YieldIdentity && FOGAsterionNativeHost::IsBundled() && MaximumIdentityCandidatesPerPump>0)
     {
-        FOGCanonicalIdentityLinkService Identity(*Store,C->GetOptionalPackageHost()); TArray<FOGContentId> PendingLinks;
-        if (!Identity.ListPending(PendingLinks,Error)) { LastTechnicalStatus=Error; return; }
-        for (const auto& Id:PendingLinks)
+        FOGCanonicalIdentityLinkService Identity(*Store,C->GetOptionalPackageHost());
+        if (bIdentityCatalogueDirty)
         {
-            if (Running.Num()+RunningIdentities.Num()>=MaximumConcurrentJobs) break;
-            if (IdentityAttemptEpoch.FindRef(Id)==ContextEpoch || RunningIdentities.ContainsByPredicate(
-                [&](const auto& Job){return Job->Prepared.Definition.IsValid() && Job->Prepared.Definition->DefinitionId==Id;})) continue;
-            IdentityAttemptEpoch.Add(Id,ContextEpoch); auto Job=MakeShared<FOGRunningCanonicalIdentityLink>();
-            if (!Identity.Prepare(Id,ProcessMemoryBytes,Job->Prepared,Error)) { LastTechnicalStatus=Error; continue; }
+            Identity.ListCandidates(IdentityCandidates);
+            IdentityCursor=0; bIdentityCatalogueDirty=false;
+            DeferredIdentities.Reset(); IdentityPassEpoch=ContextEpoch;
+        }
+        else if (IdentityCursor>=IdentityCandidates.Num() && IdentityPassEpoch!=ContextEpoch && !DeferredIdentities.IsEmpty())
+        {
+            IdentityCandidates=MoveTemp(DeferredIdentities);
+            IdentityCursor=0; IdentityPassEpoch=ContextEpoch;
+        }
+        int32 Examined=0;
+        while (IdentityCursor<IdentityCandidates.Num() && Examined++<MaximumIdentityCandidatesPerPump &&
+            Running.Num()+RunningIdentities.Num()<MaximumConcurrentJobs)
+        {
+            const auto Id=IdentityCandidates[IdentityCursor++];
+            if (RunningIdentities.ContainsByPredicate([&](const auto& Active)
+                { return Active->Prepared.Definition.IsValid() && Active->Prepared.Definition->DefinitionId==Id; }))
+            {
+                // A catalogue update may replace this revision while it runs.
+                --IdentityCursor;
+                break;
+            }
+            auto Job=MakeShared<FOGRunningCanonicalIdentityLink>(); bool Pending=false;
+            Error.Reset();
+            if (!Identity.Prepare(Id,ProcessMemoryBytes,Job->Prepared,Error,&Pending))
+            { LastTechnicalStatus=Error; DeferredIdentities.AddUnique(Id); continue; }
+            if (!Pending) continue;
             Job->Generation=Generation; auto Invocation=Job->Prepared.Invocation;
             const FString CanonicalId=Job->Prepared.Definition->CanonicalCharacterId; const auto Cancellation=Job->Cancellation;
             Job->Future=Async(EAsyncExecution::ThreadPool,[Invocation=MoveTemp(Invocation),CanonicalId,Cancellation]() mutable
@@ -228,6 +259,7 @@ void UOGGameIntelligenceSubsystem::Tick(float)
                 return FOGAsterionNativeHost::ReadCanonicalCharacter(Invocation,CanonicalId,Cancellation);
             });
             RunningIdentities.Add(Job);
+            bYieldToGameplay=true;
         }
     }
     if (Running.Num()+RunningIdentities.Num()>=MaximumConcurrentJobs) return;

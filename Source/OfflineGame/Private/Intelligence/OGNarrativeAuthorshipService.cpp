@@ -125,6 +125,105 @@ bool AdmitRule(IOGWorldStore& Store,const FOGIntelligenceAuthorshipRule& R,
     if (!Allowed) { Error=TEXT("The creative development no longer meets its actual source-owned circumstances."); return false; }
     return true;
 }
+// A route is an opportunity to compose discourse. Even the verified co-presence
+// of a witness does not mean a conversation took place or a claim was learned.
+bool WitnessRoute(IOGWorldStore& Store,const FOGEntityId& Claim,const FOGEntityId& Witness,
+    const FOGEntityId& Viewer,int64 Tick,FObject& Out,FString& Error)
+{
+    Out.Reset();
+    if (Witness==Viewer || !Witness.IsValid() || !Claim.IsValid() || !Viewer.IsValid()) return true;
+    FOGKnowledgeFactRecord Fact; bool Found=false,Visible=false;
+    if (!Store.TryReadKnowledgeFact(Witness,TEXT("narrative.assertion"),Claim,Found,Fact,Error)) return false;
+    if (!Found) return true;
+    if (!FOGNarrativeAuthorshipService::VerifyKnowledgeFact(Store,Fact,Tick,Visible,Error)) return false;
+    if (!Visible || Fact.OwnerEntityId!=Witness || Fact.SubjectEntityId!=Claim) return true;
+    FOGKnowledgeFactRecord Prior;
+    if (!Store.TryReadKnowledgeFact(Viewer,TEXT("narrative.assertion"),Claim,Found,Prior,Error)) return false;
+    if (Found)
+    {
+        if (!FOGNarrativeAuthorshipService::VerifyKnowledgeFact(Store,Prior,Tick,Visible,Error)) return false;
+        if (Visible) return true;
+    }
+    FOGWorldPresenceRecord A,B;
+    if (!Store.TryReadWorldPresence(Witness,Found,A,Error)) return false;
+    if (!Found || A.EntityId!=Witness || A.UpdatedWorldTick>Tick || !A.LocationId.IsValid()) return true;
+    if (!Store.TryReadWorldPresence(Viewer,Found,B,Error)) return false;
+    if (!Found || B.EntityId!=Viewer || B.UpdatedWorldTick>Tick || A.LocationId!=B.LocationId) return true;
+    Out=MakeShared<FJsonObject>();
+    Out->SetStringField(TEXT("viewer_id"),Viewer.ToString());
+    Out->SetStringField(TEXT("location_id"),A.LocationId.ToString());
+    Out->SetStringField(TEXT("witness_presence_tick"),LexToString(A.UpdatedWorldTick));
+    Out->SetStringField(TEXT("viewer_presence_tick"),LexToString(B.UpdatedWorldTick));
+    auto Proof=MakeShared<FJsonObject>();
+    Proof->SetStringField(TEXT("claim_ref"),Claim.ToString());
+    Proof->SetStringField(TEXT("fact_key"),Fact.FactKey.ToString());
+    Proof->SetStringField(TEXT("subject_id"),Claim.ToString());
+    Proof->SetStringField(TEXT("source_event_id"),Fact.SourceEventId.ToString());
+    Out->SetObjectField(TEXT("knowledge_witness"),Proof);
+    return true;
+}
+
+bool ProjectAlternatives(IOGWorldStore& Store,const UOGIntelligenceDefinition& D,
+    const FOGStrategicRuleContext& C,const FOGEntityId& Viewer,const FValues& Claims,
+    FValues& Mysteries,int32& Count,int64& Bytes,bool& Complete,FString& Error)
+{
+    if (D.Perspective!=EOGIntelligencePerspective::WorldAuthor || Mysteries.IsEmpty()) return true;
+    const FObject* Snapshot=nullptr; const FValues* Participants=nullptr;
+    if (!C.Facts || !C.Facts->TryGetObjectField(TEXT("perspective"),Snapshot) ||
+        !(*Snapshot)->TryGetArrayField(TEXT("participants"),Participants)) return false;
+    TSet<FOGEntityId> KnownClaims,Open,Considered;
+    for (const auto& Row:Claims) KnownClaims.Add(Id(Row->AsObject(),TEXT("id")));
+    TMap<FOGEntityId,TSet<FOGEntityId>> Previous;
+    for (const auto& Value:Mysteries)
+    {
+        const auto M=Value->AsObject(); const auto Claim=Id(M,TEXT("claim_ref"));
+        for (const auto& Path:M->GetArrayField(TEXT("paths")))
+        {
+            const auto P=Path->AsObject();
+            Previous.FindOrAdd(Claim).Add(Id(P,TEXT("subject_id")));
+            if (P->GetBoolField(TEXT("currently_available"))) Open.Add(Claim);
+        }
+    }
+    for (const auto& Value:Mysteries)
+    {
+        const auto M=Value->AsObject(); const auto Claim=Id(M,TEXT("claim_ref"));
+        if (!KnownClaims.Contains(Claim) || Open.Contains(Claim) || Considered.Contains(Claim)) continue;
+        const auto* R=Rule(D,M);
+        if (!R || !R->bAllowMysteries || M->GetStringField(TEXT("definition_id"))!=D.DefinitionId.ToString() ||
+            M->GetStringField(TEXT("source_revision"))!=D.AsterionSource.Revision) continue;
+        Considered.Add(Claim);
+        FValues Paths=M->GetArrayField(TEXT("paths"));
+        for (const auto& Row:*Participants)
+        {
+            if (Count>=D.MaximumAuthorshipRecords || Bytes>=D.MaximumAuthorshipBytes) { Complete=false; break; }
+            const auto Actor=Row->AsObject(); const auto Witness=Id(Actor,TEXT("id"));
+            if (Previous.FindOrAdd(Claim).Contains(Witness) ||
+                (!R->SubjectKinds.IsEmpty() && !R->SubjectKinds.Contains(FName(*Actor->GetStringField(TEXT("kind")))))) continue;
+            FObject Proof;
+            if (!WitnessRoute(Store,Claim,Witness,Viewer,C.WorldTick,Proof,Error)) return false;
+            if (!Proof) continue;
+            const auto Cause=Id(C.Facts,TEXT("source_event_id"));
+            if (!Cause.IsValid()) continue;
+            auto Path=MakeShared<FJsonObject>();
+            Path->SetStringField(TEXT("key"),TEXT("witness:")+Stable(M->GetStringField(TEXT("id"))+TEXT(":")+
+                Witness.ToString()+TEXT(":")+Viewer.ToString()+TEXT(":")+Cause.ToString()).ToString());
+            Path->SetStringField(TEXT("subject_id"),Witness.ToString());
+            Path->SetStringField(TEXT("rule_id"),R->RuleId.ToString());
+            Path->SetArrayField(TEXT("evidence_event_ids"),FValues{MakeShared<FJsonValueString>(Cause.ToString())});
+            auto PC=CandidateContext(C,Path,Witness,Viewer); bool Approved=false;
+            if (!FOGStrategicRuleExecution::Evaluate(Store,R->AdmissionJson,PC,Approved,Error)) return false;
+            if (!Approved) continue;
+            Path->SetObjectField(TEXT("witness_route"),Proof);
+            Path->SetBoolField(TEXT("candidate_only"),true);
+            Path->SetBoolField(TEXT("currently_available"),true);
+            const int64 Size=FTCHARToUTF8(*Encode(Path)).Length();
+            if (Size>D.MaximumAuthorshipBytes-Bytes) { Complete=false; continue; }
+            ++Count; Bytes+=Size; Paths.Add(MakeShared<FJsonValueObject>(Path));
+        }
+        M->SetArrayField(TEXT("paths"),Paths);
+    }
+    return true;
+}
 bool SourceSnapshot(UDataAsset* Source,FString& Out,FString& Error)
 {
     if (!Source || !FJsonObjectConverter::UStructToJsonObjectString(Source->GetClass(),Source,Out,0,0))
@@ -236,7 +335,22 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
                 for (const auto& Path:*Stored)
                 {
                     auto P=Copy(Path->AsObject()); bool Available=false;
-                    auto PC=CandidateContext(C,P,Id(P,TEXT("subject_id")),Perspective);
+                    const FObject* RetainedProof=nullptr;
+                    if (P->TryGetObjectField(TEXT("witness_route"),RetainedProof))
+                    {
+                        FObject Current;
+                        if (!WitnessRoute(Store,Id(Row,TEXT("claim_ref")),Id(P,TEXT("subject_id")),Perspective,C.WorldTick,Current,Error)) return false;
+                        if (!Current || Id(*RetainedProof,TEXT("viewer_id"))!=Perspective ||
+                            Id(Current,TEXT("location_id"))!=Id(*RetainedProof,TEXT("location_id")) ||
+                            !Equal(Current->TryGetField(TEXT("knowledge_witness")),(*RetainedProof)->TryGetField(TEXT("knowledge_witness"))))
+                        {
+                            P->SetBoolField(TEXT("currently_available"),false); P->RemoveField(TEXT("availability_json"));
+                            Paths.Add(MakeShared<FJsonValueObject>(P)); continue;
+                        }
+                    }
+                    auto Input=Copy(P);
+                    if (RetainedProof) { Input->RemoveField(TEXT("availability_json")); Input->RemoveField(TEXT("witness_route")); }
+                    auto PC=CandidateContext(C,Input,Id(P,TEXT("subject_id")),Perspective);
                     if (!FOGStrategicRuleExecution::Evaluate(Store,P->GetStringField(TEXT("availability_json")),PC,Available,Error)) return false;
                     P->SetBoolField(TEXT("currently_available"),Available); P->RemoveField(TEXT("availability_json"));
                     Paths.Add(MakeShared<FJsonValueObject>(P));
@@ -245,6 +359,7 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
             }
         }
     }
+    if (!ProjectAlternatives(Store,D,C,Perspective,Claims,Mysteries,Count,Bytes,Complete,Error)) return false;
     Out->SetArrayField(TEXT("claims"),Claims); Out->SetArrayField(TEXT("documents"),Documents); Out->SetArrayField(TEXT("mysteries"),Mysteries);
     Out->SetBoolField(TEXT("complete"),Complete); Out->SetBoolField(TEXT("absence_is_not_disproof"),true);
     Out->SetStringField(TEXT("projection"),TEXT("bounded_current_working_history")); return true;
@@ -424,7 +539,7 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
                 !Line->TryGetStringField(TEXT("key"),LineKey) || !Token(LineKey) || LineKeys.Contains(LineKey) ||
                 !Line->TryGetStringField(TEXT("text"),Text) || Text.IsEmpty()) return false;
             LineKeys.Add(LineKey); const auto Speaker=Id(Line,TEXT("speaker_id"));
-            if (Speaker.IsValid() && !Participants.Contains(Speaker.ToString())) return false;
+            if (Line->HasField(TEXT("speaker_id")) && (!Speaker.IsValid() || !Participants.Contains(Speaker.ToString()))) return false;
             if (PlayerOnly && Speaker.IsValid())
             { Error=TEXT("An external player perspective cannot place author-only knowledge in an individual's speech."); return false; }
             FValues References,Witnesses,Resolved;
@@ -482,6 +597,8 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
         KeysSeen.Add(Key); const auto* R=Rule(D,Item); FOGEntityId Claim; FObject Actual;
         if (!R || !R->bAllowMysteries || D.Perspective!=EOGIntelligencePerspective::WorldAuthor || !ResolveClaim(Ref,Claim,Actual) ||
             (Mode!=TEXT("objective") && Mode!=TEXT("ambiguous")) || (Mode==TEXT("ambiguous") && Actual->GetStringField(TEXT("status"))!=TEXT("ambiguous"))) return false;
+        if (Mode==TEXT("objective") && Actual->GetStringField(TEXT("status"))!=TEXT("foundation") &&
+            Actual->GetStringField(TEXT("status"))!=TEXT("constructed")) return false;
         FValues Paths,EvidenceRows,Accepted; if (!Evidence(Item,EvidenceRows) || !Array(Item,TEXT("paths"),Paths,Error,true)) return false;
         if (Paths.Num()>D.MaximumAuthorshipRecords) return false;
         TSet<FString> PathKeys;
@@ -491,11 +608,39 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
             if (!Keys(Path,{TEXT("key"),TEXT("rule_id"),TEXT("subject_id"),TEXT("evidence_event_ids"),TEXT("evidence_nodes")},Error) ||
                 !Path->TryGetStringField(TEXT("key"),PathKey) || !Token(PathKey) || PathKeys.Contains(PathKey)) return false;
             PathKeys.Add(PathKey); const auto* PathRule=Rule(D,Path); const auto Subject=Id(Path,TEXT("subject_id"));
-            if (!PathRule || !Participants.Contains(Subject.ToString())) return false;
+            if (!PathRule || !Participants.Contains(Subject.ToString()) ||
+                (!PathRule->SubjectKinds.IsEmpty() && !PathRule->SubjectKinds.Contains(Participants.FindRef(Subject.ToString())))) return false;
             auto PC=CandidateContext(C,Path,Subject,P.PerspectiveId);
             if (!AdmitRule(Store,*PathRule,PC,false,Error)) return false;
             FValues PathEvidence; if (!Evidence(Path,PathEvidence)) return false;
             auto Output=Copy(Path); Output->RemoveField(TEXT("evidence_nodes")); Output->SetArrayField(TEXT("evidence_event_ids"),PathEvidence);
+            // The producer may select a projected witness path using its ordinary
+            // key and operands. Recheck after mechanical execution, then freeze
+            // the actual disclosure and presence proof beside the path.
+            FGuid WitnessKey;
+            if (PathKey.StartsWith(TEXT("witness:"),ESearchCase::CaseSensitive) && FGuid::Parse(PathKey.Mid(8),WitnessKey))
+            {
+                if (!Memory) return false;
+                FObject Expected;
+                for (const auto& Source:(*Memory)->GetArrayField(TEXT("mysteries")))
+                {
+                    if (Id(Source->AsObject(),TEXT("claim_ref"))!=Claim) continue;
+                    for (const auto& Entry:Source->AsObject()->GetArrayField(TEXT("paths")))
+                    {
+                        const auto Offer=Entry->AsObject(); bool Candidate=false;
+                        if (!Offer->TryGetBoolField(TEXT("candidate_only"),Candidate) || !Candidate ||
+                            Offer->GetStringField(TEXT("key"))!=PathKey || Id(Offer,TEXT("subject_id"))!=Subject ||
+                            Offer->GetStringField(TEXT("rule_id"))!=PathRule->RuleId.ToString() ||
+                            !Equal(Offer->TryGetField(TEXT("evidence_event_ids")),Output->TryGetField(TEXT("evidence_event_ids")))) continue;
+                        Expected=Offer->GetObjectField(TEXT("witness_route"));
+                    }
+                }
+                FObject Current;
+                if (!Expected || !WitnessRoute(Store,Claim,Subject,P.PerspectiveId,C.WorldTick,Current,Error) ||
+                    !Current || !Equal(MakeShared<FJsonValueObject>(Expected),MakeShared<FJsonValueObject>(Current)))
+                { if (Error.IsEmpty()) Error=TEXT("The discovery opportunity changed during composition."); return false; }
+                Output->SetObjectField(TEXT("witness_route"),Current);
+            }
             Output->SetStringField(TEXT("availability_json"),PathRule->AdmissionJson); Accepted.Add(MakeShared<FJsonValueObject>(Output));
         }
         // No fabricated replacement is created when every route disappears.

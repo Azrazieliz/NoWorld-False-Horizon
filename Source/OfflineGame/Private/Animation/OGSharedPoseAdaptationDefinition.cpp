@@ -60,6 +60,20 @@ bool UOGSharedPoseAdaptationDefinition::ValidateDefinition_Implementation(FStrin
         { Error=TEXT("Unsupported physical pose target source."); return false; }
         if (Chain.bAlignTipToContactNormal && !Chain.TipNormalAxis.IsNormalized())
         { Error=TEXT("Contact orientation requires an explicit normalized effector axis."); return false; }
+        for (int32 I=0;I<Chain.ContactWindows.Num();++I)
+        {
+            const auto& W=Chain.ContactWindows[I];
+            if (W.SourceClip.IsNone() || !Unit(W.StartPhase) || !Unit(W.EndPhase) || W.EndPhase<=W.StartPhase ||
+                !Unit(W.AttackPhase) || !Unit(W.ReleasePhase) || W.AttackPhase+W.ReleasePhase>W.EndPhase-W.StartPhase ||
+                (W.bPlantOnSupport && Chain.Target!=EOGSharedPoseTarget::GroundContact))
+            { Error=TEXT("Pose contact windows need a source, ordered phases and valid support and fade semantics."); return false; }
+            for (int32 J=0;J<I;++J)
+            {
+                const auto& Earlier=Chain.ContactWindows[J];
+                if (Earlier.SourceClip==W.SourceClip && Earlier.StartPhase<W.EndPhase && W.StartPhase<Earlier.EndPhase)
+                { Error=TEXT("A physical chain cannot have overlapping windows on the same source."); return false; }
+            }
+        }
         TSet<FName> Limited;
         for (const auto& Limit:Chain.JointLimits)
         {

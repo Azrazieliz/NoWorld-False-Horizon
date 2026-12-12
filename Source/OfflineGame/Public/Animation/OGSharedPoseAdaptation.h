@@ -8,6 +8,7 @@
 
 class UOGSharedMotionControllerComponent;
 class USceneComponent;
+class UPrimitiveComponent;
 class USkeletalMeshComponent;
 class UOGGameCoreSubsystem;
 
@@ -60,6 +61,20 @@ struct OFFLINEGAME_API FOGSharedPoseJointLimit
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float MinimumTwistDegrees=-180.f;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumTwistDegrees=180.f;
 };
+/** Half-open interval on a particular authentic source. An explicitly
+ * windowed chain has no target on unlisted clips or during swing. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGSharedContactWindow
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName SourceClip;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float StartPhase=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float EndPhase=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float AttackPhase=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float ReleasePhase=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPlantOnSupport=false;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSharedPoseChain
 {
@@ -86,6 +101,7 @@ struct OFFLINEGAME_API FOGSharedPoseChain
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumIterations=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float ToleranceCentimeters=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float Weight=1.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedContactWindow> ContactWindows;
     /** Optional actual anatomical constraints. They constrain the local
      * rotation relative to the real rig rest pose, never an assumed humanoid. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseJointLimit> JointLimits;
@@ -179,6 +195,16 @@ private:
     TUniquePtr<FOGDefinitionConsumerLease> DefinitionSource;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ClipSources;
     TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>> Clips;
+    struct FPlant
+    {
+        TWeakObjectPtr<UPrimitiveComponent> Support;
+        FName Bone;
+        int32 Item=INDEX_NONE;
+        FVector SupportPoint=FVector::ZeroVector;
+        int32 Window=INDEX_NONE;
+        uint64 Generation=0;
+        double Cycle=0, SampleSeconds=0;
+    };
     struct FPart
     {
         TWeakObjectPtr<USkeletalMeshComponent> Component;
@@ -187,6 +213,7 @@ private:
         TArray<TArray<float>> Masks;
         TArray<TArray<int32>> Chains;
         TArray<TArray<int32>> LimitBones;
+        TArray<FPlant> Plants;
     };
     TArray<FPart> Parts;
     struct FAnchor { TWeakObjectPtr<USceneComponent> Component; FName Socket; };
@@ -197,5 +224,5 @@ private:
     bool Apply(USkeletalMeshComponent& Part,TArray<FTransform>& InOut,FString& Error);
     bool Capture(USkeletalMeshComponent& Part,const TArray<FTransform>& ProbePose,FOGSharedPoseFrame& Out,FString& Error);
     bool ResolveTarget(const FPart& Part,const FOGSharedPoseChain& Chain,const TArray<int32>& Bones,
-        const TArray<FTransform>& Pose,bool& Found,FVector& Target,TOptional<FVector>& Normal,FString& Error) const;
+        const TArray<FTransform>& Pose,FPlant* Plant,bool& Found,FVector& Target,TOptional<FVector>& Normal,FString& Error) const;
 };
