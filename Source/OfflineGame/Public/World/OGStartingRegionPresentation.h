@@ -755,6 +755,9 @@ public:
     void CycleDynamicRangeProfile();
     void CycleDamageNumberPresentation();
     void TriggerContextInteract();
+    void TriggerContextActorFromHud(AActor* PresentedActor);
+    void TriggerHarvestFromHud();
+    FString ReadContextFeedback() const;
     void TriggerPartySwitchFromHud(int32 SlotIndex);
     void TriggerQteFromHud(int32 SlotIndex);
     void TriggerSkillFromHud(int32 SkillSlot);
@@ -977,6 +980,9 @@ private:
     bool IsCameraDragTouch(const FVector& ScreenLocation) const;
     AActor* FindBestTarget(float MaxDistance = 3500.0f) const;
     AActor* FindBestInteractable(float MaxDistance = 450.0f) const;
+    bool CanUseContextActor(AActor* Candidate, float MaxDistance) const;
+    bool TryInteractWithActor(AActor* Candidate);
+    void SetContextFeedback(const TCHAR* Message);
     void UpdateHardLock(float DeltaSeconds);
     bool PrepareActionCancel(EOGActionCancelDestination Destination);
     bool CanContinueActionInTraversalMode(EOGTraversalMode Mode) const;
@@ -1109,11 +1115,15 @@ private:
     TWeakObjectPtr<AActor> CurrentCarrier;
 
     TWeakObjectPtr<AActor> HardLockedTarget;
+    TWeakObjectPtr<AActor> SelectedContextActor;
+    FString ContextFeedback;
+    double ContextFeedbackUntil = -1.0;
 
     bool bCameraTouchActive = false;
     ETouchIndex::Type CameraTouchIndex = ETouchIndex::Touch1;
     FVector2D LastCameraTouchPosition = FVector2D::ZeroVector;
     FVector2D CameraTouchStartPosition = FVector2D::ZeroVector;
+    bool bCameraTouchMovedBeyondTap = false;
     bool bCameraPinchActive = false;
     ETouchIndex::Type CameraPinchTouchIndex = ETouchIndex::Touch2;
     FVector2D CameraPinchPosition = FVector2D::ZeroVector;
@@ -1171,6 +1181,10 @@ public:
     virtual void NotifyHitBoxClick(FName BoxName) override;
     virtual void NotifyHitBoxRelease(FName BoxName) override;
     TSet<FName> PressedWorldControls;
+    // Last actually painted context, never a new proximity selection on click.
+    TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedContextPawn;
+    TWeakObjectPtr<AActor> PresentedContextActor;
+    bool bPresentedHarvest = false;
     bool AllowsWorldGameplayInput() const
     { return FoundationSurface == TEXT("world") && !bDiagnosticMenuOpen && !bInteractionMenuOpen; }
 

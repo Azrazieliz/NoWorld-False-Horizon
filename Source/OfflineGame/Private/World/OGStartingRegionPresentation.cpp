@@ -2449,8 +2449,10 @@ void AOGWorldPrototypeCharacter::RefreshFoundationInputState()
         FoundationInputController = PC;
         bOwnsFoundationInputSuppression = true;
         bCameraTouchActive = false;
+        bCameraTouchMovedBeyondTap = false;
         bCameraPinchActive = false;
         bCameraPinchUsed = false;
+        SelectedContextActor.Reset();
         LastCameraPinchDistance = 0.0f;
         bTraversalAscendHeld = bTraversalDescendHeld = false;
         bSprinting = false;
@@ -2995,7 +2997,7 @@ void AOGWorldPrototypeCharacter::CycleDamageNumberPresentation()
 
 void AOGWorldPrototypeCharacter::CreateFoundationTouchInterface()
 {
-#if PLATFORM_ANDROID
+#if PLATFORM_ANDROID || PLATFORM_IOS
     auto* PC=Cast<APlayerController>(Controller);
     if (!PC || !PC->IsLocalController()) return;
     int32 Width=0,Height=0;
@@ -3004,6 +3006,8 @@ void AOGWorldPrototypeCharacter::CreateFoundationTouchInterface()
 
     JumpReleased(); TraversalDownReleased(); SprintReleased();
     bCameraTouchActive=bCameraPinchActive=bCameraPinchUsed=false;
+    bCameraTouchMovedBeyondTap=false;
+    ConsumeMovementInputVector();
     LastCameraPinchDistance=0.f;
     auto* Next=NewObject<UTouchInterface>(this);
     if (!Next) return;
@@ -3127,6 +3131,7 @@ void AOGWorldPrototypeCharacter::TouchPressed(
             if (Hud->GetHitBoxAtCoordinates(FVector2D(Location.X, Location.Y), true)) return;
         }
     }
+    if (Location.ContainsNaN() || !IsFoundationWorldInputAllowed()) return;
     if (bCameraTouchActive)
     {
         if (!bCameraPinchActive && FingerIndex != CameraTouchIndex &&
@@ -3144,6 +3149,7 @@ void AOGWorldPrototypeCharacter::TouchPressed(
 
     if (!IsCameraDragTouch(Location)) return;
     bCameraPinchUsed = false;
+    bCameraTouchMovedBeyondTap = false;
     bCameraTouchActive = true;
     CameraTouchIndex = FingerIndex;
     LastCameraTouchPosition =
@@ -3157,7 +3163,7 @@ void AOGWorldPrototypeCharacter::TouchMoved(
     FVector Location)
 {
     if (!IsFoundationWorldInputAllowed() || !bCameraTouchActive ||
-        !Controller)
+        !Controller || Location.ContainsNaN())
     {
         return;
     }
@@ -3180,6 +3186,8 @@ void AOGWorldPrototypeCharacter::TouchMoved(
         return;
     }
     if (FingerIndex != CameraTouchIndex) return;
+    // A drag that returns to its starting point is still not a selection tap.
+    bCameraTouchMovedBeyondTap |= FVector2D::DistSquared(Current, CameraTouchStartPosition) > FMath::Square(22.0);
     const FVector2D Delta =
         Current - LastCameraTouchPosition;
     LastCameraTouchPosition = Current;
@@ -3232,48 +3240,60 @@ void AOGWorldPrototypeCharacter::TouchReleased(
     ETouchIndex::Type FingerIndex,
     FVector Location)
 {
+    if (!bCameraTouchActive) return;
     if (bCameraPinchActive && FingerIndex == CameraPinchTouchIndex)
     {
         bCameraPinchActive = false;
         bCameraPinchUsed = true;
+        LastCameraPinchDistance = 0.f;
         return;
     }
-    if (!bCameraTouchActive || FingerIndex != CameraTouchIndex) return;
-
-    const bool bWasPinching = bCameraPinchUsed || bCameraPinchActive;
-    bCameraPinchActive = false;
-    bCameraPinchUsed = false;
-    const FVector2D End(Location.X, Location.Y);
-    const float DragDistance =
-        FVector2D::Distance(
-            CameraTouchStartPosition,
-            End);
-
-    bCameraTouchActive = false;
-
-    // A short right-side tap is also the direct-touch target-selection
-    // contract required by World Mode. Dragging never changes the lock.
-    if (!bWasPinching && IsFoundationWorldInputAllowed() && DragDistance <= 22.0f)
+    if (FingerIndex != CameraTouchIndex) return;
+    if (bCameraPinchActive && IsFoundationWorldInputAllowed())
     {
-        if (APlayerController* PlayerController =
-                Cast<APlayerController>(Controller))
+        // Continue a one-finger camera drag with the remaining finger.
+        // Neither finger of a pinch may subsequently act as a scene tap.
+        CameraTouchIndex = CameraPinchTouchIndex;
+        CameraTouchStartPosition = LastCameraTouchPosition = CameraPinchPosition;
+        bCameraPinchActive = false;
+        bCameraPinchUsed = true;
+        bCameraTouchMovedBeyondTap = true;
+        LastCameraPinchDistance = 0.f;
+        return;
+    }
+
+    const bool bWasGesture = bCameraPinchUsed || bCameraPinchActive || bCameraTouchMovedBeyondTap;
+    bCameraTouchActive = bCameraPinchActive = bCameraPinchUsed = bCameraTouchMovedBeyondTap = false;
+    LastCameraPinchDistance = 0.f;
+    const FVector2D End(Location.X, Location.Y);
+    if (bWasGesture || Location.ContainsNaN() || !IsFoundationWorldInputAllowed() ||
+        FVector2D::DistSquared(CameraTouchStartPosition, End) > FMath::Square(22.0)) return;
+
+    auto* PC = Cast<APlayerController>(Controller);
+    if (!PC) return;
+    if (AHUD* Hud = PC->GetHUD())
+        if (Hud->GetHitBoxAtCoordinates(End, true)) return;
+
+    // Scene tap selects a real in-reach interaction; confirmation is the
+    // existing contextual control, not an automatic gameplay command.
+    SelectedContextActor.Reset();
+    FHitResult Hit;
+    if (!PC->GetHitResultAtScreenPosition(End, ECC_Visibility, true, Hit)) return;
+    AActor* Candidate = Hit.GetActor();
+    if (CanUseContextActor(Candidate, 450.f))
+    {
+        SelectedContextActor = Candidate;
+        return;
+    }
+    if (IsValid(Candidate) && Candidate != this &&
+        Candidate->GetClass()->ImplementsInterface(UOGWorldTargetable::StaticClass()) &&
+        IOGWorldTargetable::Execute_CanBeTargeted(Candidate, this))
+    {
+        const FVector Point = IOGWorldTargetable::Execute_GetTargetPoint(Candidate, this);
+        if (!Point.ContainsNaN() && FVector::DistSquared(Point, GetActorLocation()) <= FMath::Square(5000.0))
         {
-            FHitResult Hit;
-            if (PlayerController->GetHitResultAtScreenPosition(
-                    End,
-                    ECC_Visibility,
-                    true,
-                    Hit) &&
-                Hit.GetActor() &&
-                Hit.GetActor()->GetClass()->ImplementsInterface(
-                    UOGWorldTargetable::StaticClass()) &&
-                IOGWorldTargetable::Execute_CanBeTargeted(
-                    Hit.GetActor(),
-                    this))
-            {
-                HardLockedTarget = Hit.GetActor();
-                OnHardLockChanged(Hit.GetActor());
-            }
+            HardLockedTarget = Candidate;
+            OnHardLockChanged(Candidate);
         }
     }
 }
@@ -3343,9 +3363,22 @@ AActor* AOGWorldPrototypeCharacter::FindBestTarget(
     return Best;
 }
 
+bool AOGWorldPrototypeCharacter::CanUseContextActor(AActor* Candidate, float MaxDistance) const
+{
+    if (!IsValid(Candidate) || Candidate == this || Candidate->GetWorld() != GetWorld() ||
+        FVector::DistSquared(GetActorLocation(), Candidate->GetActorLocation()) > FMath::Square(static_cast<double>(MaxDistance))) return false;
+    auto* Self = const_cast<AOGWorldPrototypeCharacter*>(this);
+    const bool bEncounter = UOGNativeEncounterReceiver::FindWorldInteraction(Candidate, Self) != nullptr;
+    if (!bEncounter && !UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Candidate, Self) &&
+        (!Candidate->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass()) ||
+         !IOGWorldInteractable::Execute_CanInteract(Candidate, Self))) return false;
+    return IsInteractionLineClear(Candidate);
+}
+
 AActor* AOGWorldPrototypeCharacter::FindBestInteractable(
     float MaxDistance) const
 {
+    if (CanUseContextActor(SelectedContextActor.Get(), MaxDistance)) return SelectedContextActor.Get();
     UWorld* World = GetWorld();
     if (!World)
     {
@@ -3378,12 +3411,7 @@ AActor* AOGWorldPrototypeCharacter::FindBestInteractable(
                     ToTarget / Distance)
                 : 1.0f;
         if (Facing < 0.15f) continue;
-        const bool bEncounter = UOGNativeEncounterReceiver::FindWorldInteraction(Candidate, this) != nullptr;
-        if (!bEncounter && !UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Candidate, this) &&
-            (!Candidate->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass()) ||
-             !IOGWorldInteractable::Execute_CanInteract(Candidate, const_cast<AOGWorldPrototypeCharacter*>(this))))
-            continue;
-        if (!IsInteractionLineClear(Candidate)) continue;
+        if (!CanUseContextActor(Candidate, MaxDistance)) continue;
 
         const float Score =
             Distance * (1.15f - 0.35f * Facing);
@@ -3905,12 +3933,77 @@ void AOGWorldPrototypeCharacter::TriggerContextInteract()
 
 FString AOGWorldPrototypeCharacter::ReadHarvestPrompt() const
 {
-    return EcologyHarvest && !CurrentCarrier.IsValid() ? EcologyHarvest->ReadPrompt() : FString();
+    return EcologyHarvest && !CurrentCarrier.IsValid() && !CanUseContextActor(SelectedContextActor.Get(), 450.f)
+        ? EcologyHarvest->ReadPrompt() : FString();
 }
 
 FString AOGWorldPrototypeCharacter::ReadHarvestFeedback() const
 {
     return EcologyHarvest ? EcologyHarvest->ReadFeedback() : FString();
+}
+
+void AOGWorldPrototypeCharacter::SetContextFeedback(const TCHAR* Message)
+{
+    ContextFeedback = Message;
+    ContextFeedbackUntil = GetWorld() ? GetWorld()->GetTimeSeconds() + 3.0 : -1.0;
+}
+
+FString AOGWorldPrototypeCharacter::ReadContextFeedback() const
+{
+    return GetWorld() && GetWorld()->GetTimeSeconds() < ContextFeedbackUntil ? ContextFeedback : FString();
+}
+
+bool AOGWorldPrototypeCharacter::TryInteractWithActor(AActor* Candidate)
+{
+    if (!IsFoundationWorldInputAllowed()) return false;
+    if (CurrentCarrier.IsValid())
+    {
+        if (Candidate != CurrentCarrier.Get()) return false;
+        DismountCarrier();
+        return true;
+    }
+    if (!CanUseContextActor(Candidate, 450.f)) return false;
+    if (auto* Encounter = UOGNativeEncounterReceiver::FindWorldInteraction(Candidate, this))
+    {
+        FString Error;
+        if (!Encounter->StartFromWorldInteraction(*this, Error))
+        {
+            UE_LOG(LogOfflineGame, Warning, TEXT("World encounter unavailable: %s"), *Error);
+            return false;
+        }
+        return true;
+    }
+    if (auto* Offers = UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Candidate, this))
+    {
+        FString Error;
+        if (!Offers->OpenFromWorldInteraction(*this, Error))
+        {
+            UE_LOG(LogOfflineGame, Warning, TEXT("World offers unavailable: %s"), *Error);
+            return false;
+        }
+        return true;
+    }
+    if (!Candidate->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass())) return false;
+    IOGWorldInteractable::Execute_Interact(Candidate, this);
+    if (DiagnosticAnimations && (!InteractionHost || !InteractionHost->IsActive()))
+        DiagnosticAnimations->PresentTimedAction(TEXT("Interact"), .45f);
+    return true;
+}
+
+void AOGWorldPrototypeCharacter::TriggerContextActorFromHud(AActor* PresentedActor)
+{
+    if (!IsFoundationWorldInputAllowed()) return;
+    if (!TryInteractWithActor(PresentedActor))
+        SetContextFeedback(TEXT("This interaction is no longer available."));
+}
+
+void AOGWorldPrototypeCharacter::TriggerHarvestFromHud()
+{
+    if (!IsFoundationWorldInputAllowed()) return;
+    // Never fall through to a different actor or traversal when harvest is
+    // no longer available. The original component owns physical aim proof.
+    if (!CurrentCarrier.IsValid() && EcologyHarvest && EcologyHarvest->TryHarvestFromView()) return;
+    SetContextFeedback(TEXT("Collection is no longer available."));
 }
 
 void AOGWorldPrototypeCharacter::InteractPressed()
@@ -3921,31 +4014,15 @@ void AOGWorldPrototypeCharacter::InteractPressed()
         DismountCarrier();
         return;
     }
-
-    if (EcologyHarvest && EcologyHarvest->TryHarvestFromView()) return;
-    if (AActor* Interactable =
-            FindBestInteractable())
+    if (CanUseContextActor(SelectedContextActor.Get(), 450.f))
     {
-        if (auto* Encounter = UOGNativeEncounterReceiver::FindWorldInteraction(Interactable, this))
-        {
-            FString Error;
-            if (!Encounter->StartFromWorldInteraction(*this, Error))
-                UE_LOG(LogOfflineGame, Warning, TEXT("World encounter unavailable: %s"), *Error);
-            return;
-        }
-        if (auto* Offers = UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Interactable, this))
-        {
-            FString Error;
-            if (!Offers->OpenFromWorldInteraction(*this, Error))
-                UE_LOG(LogOfflineGame, Warning, TEXT("World offers unavailable: %s"), *Error);
-            return;
-        }
-        if (!Interactable->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass())) return;
-        IOGWorldInteractable::Execute_Interact(
-            Interactable,
-            this);
-        if (DiagnosticAnimations && (!InteractionHost || !InteractionHost->IsActive()))
-            DiagnosticAnimations->PresentTimedAction(TEXT("Interact"), .45f);
+        TriggerContextActorFromHud(SelectedContextActor.Get());
+        return;
+    }
+    if (EcologyHarvest && EcologyHarvest->TryHarvestFromView()) return;
+    if (AActor* Interactable = FindBestInteractable())
+    {
+        TriggerContextActorFromHud(Interactable);
         return;
     }
 
@@ -4399,6 +4476,7 @@ void AOGWorldPrototypeCharacter::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
 
     RefreshFoundationInputState();
+    if (SelectedContextActor.IsValid() && !CanUseContextActor(SelectedContextActor.Get(), 450.f)) SelectedContextActor.Reset();
     if (!IntegrationWorld && !bNativeWorldRuntimeInitialized)
         InitializeFoundationIntegration();
     UpdateDiagnosticAnimationState();
@@ -9024,6 +9102,9 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
 void AOGWorldPresentationHud::DrawHUD()
 {
     Super::DrawHUD();
+    PresentedContextPawn.Reset();
+    PresentedContextActor.Reset();
+    bPresentedHarvest = false;
     RefreshLifeContinuity();
 
     if (!Canvas)
@@ -10641,7 +10722,8 @@ void AOGWorldPresentationHud::DrawHUD()
         }
 
         const FString Harvest = Character->ReadHarvestPrompt();
-        const FString HarvestFeedback = Character->ReadHarvestFeedback();
+        const FString ContextFeedback = Character->ReadContextFeedback();
+        const FString HarvestFeedback = ContextFeedback.IsEmpty() ? Character->ReadHarvestFeedback() : ContextFeedback;
         if (!HarvestFeedback.IsEmpty())
             DrawGameText(HarvestFeedback, Canvas->ClipX * .32f, Canvas->ClipY * .67f, 18.f * Scale,
                 MainText, Canvas->ClipX * .5f);
@@ -10651,6 +10733,8 @@ void AOGWorldPresentationHud::DrawHUD()
             const FVector2D Size(250.f * Scale, 56.f * Scale);
             DrawGamePanel(Button, At.X, At.Y, Size.X, Size.Y);
             DrawGameText(Harvest, At.X + 12.f * Scale, At.Y + 12.f * Scale, 23.f * Scale, MainText, Size.X - 24.f * Scale);
+            PresentedContextPawn = Character;
+            bPresentedHarvest = true;
             AddFoundationHitBox(At, Size, TEXT("OG.World.Interact"), true, 118);
         }
         else if (AActor* Interactable = Character->GetContextInteractableForHud())
@@ -10693,6 +10777,8 @@ void AOGWorldPresentationHud::DrawHUD()
                 nullptr,
                 0.62f * Scale,
                 false);
+            PresentedContextPawn = Character;
+            PresentedContextActor = Interactable;
             AddFoundationHitBox(
                 FVector2D(PromptX, PromptY),
                 FVector2D(PromptW, PromptH),
@@ -11655,7 +11741,11 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.World.Interact")))
     {
-        Character->TriggerContextInteract();
+        if (FoundationSurface == TEXT("world") && PresentedContextPawn.Get() == Character)
+        {
+            if (bPresentedHarvest) Character->TriggerHarvestFromHud();
+            else Character->TriggerContextActorFromHud(PresentedContextActor.Get());
+        }
         return;
     }
 
