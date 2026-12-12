@@ -67,9 +67,11 @@ def publish_new(path, value):
         stream.flush()
 
 
-def produce(configuration_path):
+def derive(configuration_path, expected_hash, accumulated_plan=None):
     configuration_path = Path(configuration_path).resolve(strict=True)
     config_hash = sha(configuration_path)
+    if config_hash != expected_hash:
+        raise ValueError("The Asterion invocation differs from its pinned source")
     configuration = read(configuration_path)
     motion = configuration.get("schema") == "noworld.operational-morph-production.v1"
     if not motion and configuration.get("schema") != "noworld.operational-surface-production.v1":
@@ -91,9 +93,8 @@ def produce(configuration_path):
         raise ValueError("Only the actual NoWorld metric surface exports implement this adapter")
     pins = [configuration["source"], *configuration.get("dependencies", [])]
     originals = [pinned(source) for source in pins]
-    output_plan, receipt_path = Path(configuration["output_plan"]).resolve(), Path(configuration["receipt"]).resolve()
-    if output_plan == receipt_path or output_plan.exists() or receipt_path.exists():
-        raise ValueError("Original native production requires distinct new output and receipt destinations")
+    if accumulated_plan is not None:
+        source_plan = accumulated_plan
     definitions = [definition for definition in source_plan["definitions"]
         if definition["definition_id"] == configuration["definition_id"]]
     if len(definitions) != 1:
@@ -113,7 +114,9 @@ def produce(configuration_path):
             raise ValueError("The generated topology needs its exact existing reusable archetype")
         target = archetypes[0]
         binding = {"archetype": configuration["archetype"]}
-    sys.path.insert(0, str(ROOT / "ThirdParty/AsterionFiles"))
+    sdk = str(ROOT / "ThirdParty/AsterionFiles")
+    if sdk not in sys.path:
+        sys.path.insert(0, sdk)
     from asterion.native_host import NativeLibrary
     library = NativeLibrary(native_binary)
     with tempfile.TemporaryDirectory(prefix="noworld_native_surface_") as temporary:
@@ -167,6 +170,16 @@ def produce(configuration_path):
         "operation": operation, "invocation": reply, "capabilities": capabilities,
         "definition_id": configuration["definition_id"], **binding,
         "canonical_world_instantiated": False, "native_assets_compiled": False, "physical_qualification_performed": False}
+    return plan, receipt
+
+
+def produce(configuration_path):
+    stamp = sha(configuration_path)
+    configuration = read(configuration_path)
+    output_plan, receipt_path = Path(configuration["output_plan"]).resolve(), Path(configuration["receipt"]).resolve()
+    if output_plan == receipt_path or output_plan.exists() or receipt_path.exists():
+        raise ValueError("Original native production requires distinct new output and receipt destinations")
+    plan, receipt = derive(configuration_path, stamp)
     publish_new(receipt_path, receipt)
     plan["sources"].append({"path": str(receipt_path), "sha256": sha(receipt_path)})
     publish_new(output_plan, plan)

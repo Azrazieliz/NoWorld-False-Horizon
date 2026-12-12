@@ -240,7 +240,10 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
 bool UOGSharedPoseAdaptationReceiver::Apply(USkeletalMeshComponent& Part,TArray<FTransform>& InOut,FString& Error)
 {
     FOGSharedPoseFrame Frame;
-    return Capture(Part,InOut,Frame,Error) && FOGSharedPoseMath::ApplyFrame(Frame,InOut,Error);
+    auto* Bound=Parts.FindByPredicate([&](const auto& P){return P.Component.Get()==&Part;});
+    if (!Bound) { Error=TEXT("The reference body part has no bound adaptation."); return false; }
+    if (!Capture(Part,InOut,Frame,Error)) { Bound->Secondary={}; return false; }
+    return FOGSharedPoseMath::ApplyFrame(Frame,InOut,Error,&Bound->Secondary);
 }
 bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const TArray<FTransform>& ProbePose,
     FOGSharedPoseFrame& Out,FString& Error)
@@ -262,6 +265,10 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
     auto Candidate=ProbePose;
     const double PrimaryTime=Motion->GetSourcePlaybackSeconds(),Duration=Motion->GetSourceDurationSeconds();
     if (!FMath::IsFinite(PrimaryTime) || !FMath::IsFinite(Duration) || PrimaryTime<0 || Duration<=0) return false;
+    Frame.SampleSeconds=PrimaryTime;
+    Frame.Generation=Motion->GetPlaybackGeneration();
+    if (!GetWorld()) return false;
+    Frame.GravityZ=GetWorld()->GetGravityZ();
     const double PrimaryPhaseTime=Motion->IsLoopingAction()?FMath::Fmod(PrimaryTime,Duration):FMath::Min(PrimaryTime,Duration);
     for (int32 I=0;I<Prepared->Layers.Num();++I)
     {
@@ -310,10 +317,11 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
         }
         if (!Plant) State={};
         bool Found=false; FVector Target; TOptional<FVector> Normal;
-        if ((Chain.ContactWindows.IsEmpty() || Window!=INDEX_NONE) &&
+        const bool Secondary=Chain.Target==EOGSharedPoseTarget::SecondaryMotion;
+        if (!Secondary && (Chain.ContactWindows.IsEmpty() || Window!=INDEX_NONE) &&
             !ResolveTarget(*Bound,Chain,Bound->Chains[I],Candidate,Plant,Found,Target,Normal,Error)) return false;
         if (Influence<=0) Found=false;
-        if (Found || !Chain.JointLimits.IsEmpty())
+        if (Secondary || Found || !Chain.JointLimits.IsEmpty())
         {
             FOGSharedPoseFrame::FChain Captured; Captured.Source=Chain; Captured.Bones=Bound->Chains[I];
             Captured.LimitBones=Bound->LimitBones[I]; Captured.bHasPhysicalTarget=Found;

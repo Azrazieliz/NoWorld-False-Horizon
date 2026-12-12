@@ -56,6 +56,15 @@ bool UOGSharedPoseAdaptationDefinition::ValidateDefinition_Implementation(FStrin
         {
             if (Chain.TargetComponentTag.IsNone()) { Error=TEXT("Object pose adaptation requires an explicit actual component tag."); return false; }
         }
+        else if (Chain.Target==EOGSharedPoseTarget::SecondaryMotion)
+        {
+            if (!Nonnegative(Chain.SecondaryFrequencyHz) || Chain.SecondaryFrequencyHz<=0 ||
+                !FMath::IsFinite(Chain.SecondaryGravityScale) || !Nonnegative(Chain.SecondaryResetDistanceCentimeters) ||
+                Chain.SecondaryResetDistanceCentimeters<=0 || !Nonnegative(Chain.SecondaryResetIntervalSeconds) ||
+                Chain.SecondaryResetIntervalSeconds<=0 || Chain.bAlignTipToContactNormal || !Chain.ContactWindows.IsEmpty() ||
+                !Chain.TargetComponentTag.IsNone() || !Chain.TargetSocket.IsNone())
+            { Error=TEXT("Secondary chains require positive frequency, discontinuity bounds and genuine free tips."); return false; }
+        }
         else if (Chain.Target!=EOGSharedPoseTarget::PhysicalAnchor)
         { Error=TEXT("Unsupported physical pose target source."); return false; }
         if (Chain.bAlignTipToContactNormal && !Chain.TipNormalAxis.IsNormalized())

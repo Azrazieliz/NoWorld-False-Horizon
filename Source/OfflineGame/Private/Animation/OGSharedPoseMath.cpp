@@ -231,9 +231,57 @@ bool FOGSharedPoseMath::ConstrainRotation(const FQuat& Reference,const FOGShared
     InOut=(Reference*Swing*FQuat(Limit.TwistAxis,Bounded)).GetNormalized(); return !InOut.ContainsNaN();
 }
 
-bool FOGSharedPoseMath::ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTransform>& InOut,FString& Error)
+namespace
 {
-    if (!Frame.IsAvailable()) return true;
+bool SecondaryTip(const FOGSharedPoseFrame& Frame,const FOGSharedPoseChain& Source,const FVector& Effector,
+    const FOGSharedSecondaryState* Previous,FOGSharedSecondaryState& Next,FVector& Target,FString& Error)
+{
+    if (!Previous || !Effector.IsFinite() || !FMath::IsFinite(Frame.GravityZ) || !FMath::IsFinite(Frame.SampleSeconds))
+    { Error=TEXT("Secondary motion requires a finite native pose, acceleration, time and evaluator state."); return false; }
+    auto& Tip=Next.Tips.Add(Source.Key);
+    Tip.Position=Tip.Driver=Effector;
+    const auto* Old=Previous->Tips.Find(Source.Key);
+    const double Dt=Frame.SampleSeconds-Previous->SampleSeconds;
+    if (Old && Previous->Generation==Frame.Generation && Previous->Binding.Pin()==Frame.Cancellation &&
+        Dt>=0 && Dt<=Source.SecondaryResetIntervalSeconds &&
+        FVector::Dist(Effector,Old->Driver)<=Source.SecondaryResetDistanceCentimeters)
+    {
+        Tip.Position=Old->Position; Tip.Velocity=Old->Velocity;
+        if (Dt>0)
+        {
+            // Exact critically damped solution for a linearly moving driver.
+            // p'' + 2 w p' + w² (p - driver) = gravity, in world centimeters.
+            const double W=2.*UE_DOUBLE_PI*Source.SecondaryFrequencyHz;
+            const FVector Travel=(Effector-Old->Driver)/Dt;
+            const FVector Offset=FVector(0,0,Frame.GravityZ*Source.SecondaryGravityScale)/(W*W)-Travel*(2./W);
+            const FVector X=Old->Position-Old->Driver-Offset;
+            const FVector V=Old->Velocity-Travel;
+            const FVector B=V+X*W;
+            const double Decay=FMath::Exp(-W*Dt);
+            Tip.Position=Effector+Offset+(X+B*Dt)*Decay;
+            Tip.Velocity=Travel+(V-B*(W*Dt))*Decay;
+            const FVector Lag=Tip.Position-Effector;
+            if (Lag.Size()>Source.MaximumAdjustmentCentimeters)
+            {
+                const FVector Direction=Lag.GetSafeNormal();
+                Tip.Position=Effector+Direction*Source.MaximumAdjustmentCentimeters;
+                Tip.Velocity-=Direction*FMath::Max(0.,FVector::DotProduct(Tip.Velocity-Travel,Direction));
+            }
+        }
+    }
+    Target=Tip.Position;
+    if (!Target.IsFinite() || !Tip.Velocity.IsFinite())
+    { Error=TEXT("The secondary tip exceeded the native pose representation."); return false; }
+    return true;
+}
+}
+
+bool FOGSharedPoseMath::ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTransform>& InOut,FString& Error,
+    FOGSharedSecondaryState* State)
+{
+    if (!Frame.IsAvailable()) { if (State) *State={}; return true; }
+    FOGSharedSecondaryState Next;
+    Next.Generation=Frame.Generation; Next.SampleSeconds=Frame.SampleSeconds; Next.Binding=Frame.Cancellation;
     if (Frame.Parents.Num()!=InOut.Num() || Frame.Reference.Num()!=InOut.Num())
     { Error=TEXT("The adapted native pose no longer matches the captured source rig."); return false; }
     auto Candidate=InOut;
@@ -245,7 +293,8 @@ bool FOGSharedPoseMath::ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTrans
     for (const auto& Chain:Frame.Chains)
     {
         if (!Frame.IsAvailable()) return true;
-        if (!Chain.bHasPhysicalTarget)
+        const bool Secondary=Chain.Source.Target==EOGSharedPoseTarget::SecondaryMotion;
+        if (!Secondary && !Chain.bHasPhysicalTarget)
         {
             if (Chain.Source.Weight<=0) continue;
             if (Chain.LimitBones.Num()!=Chain.Source.JointLimits.Num())
@@ -265,11 +314,17 @@ bool FOGSharedPoseMath::ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTrans
             !Components.IsValidIndex(Chain.Bones.Last()) || !Frame.PartToWorld.IsValid() || Frame.PartToWorld.GetScale3D().GetMin()<=SMALL_NUMBER)
         { if (Error.IsEmpty()) Error=TEXT("The captured physical target no longer has its actual effector frame."); return false; }
         const FVector Effector=Frame.PartToWorld.TransformPosition(Components[Chain.Bones.Last()].GetTranslation());
-        const FVector Target=Frame.PartToWorld.TransformPosition(Chain.Target);
+        FVector Target=Frame.PartToWorld.TransformPosition(Chain.Target);
+        if (Secondary && !SecondaryTip(Frame,Chain.Source,Effector,State,Next,Target,Error)) return false;
         const FVector Adjustment=(Target-Effector).GetClampedToMaxSize(Chain.Source.MaximumAdjustmentCentimeters);
         const FVector Bounded=Frame.PartToWorld.InverseTransformPosition(Effector+Adjustment);
         auto LocalSource=Chain.Source; LocalSource.MaximumAdjustmentCentimeters=0;
         if (!SolveChain(Frame.Parents,Chain.Bones,Bounded,Chain.Normal,LocalSource,Candidate,Error,&Frame.Reference,&Chain.LimitBones)) return false;
     }
-    if (Frame.IsAvailable()) InOut=MoveTemp(Candidate); return true;
+    if (Frame.IsAvailable())
+    {
+        InOut=MoveTemp(Candidate);
+        if (State) *State=MoveTemp(Next);
+    }
+    return true;
 }

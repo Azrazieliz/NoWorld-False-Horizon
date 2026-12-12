@@ -42,6 +42,54 @@ def pin_into_project(pins, source, project):
     add_pin(pins, relative, source['sha256'])
 
 
+def operational_inputs(compilation, plan_file, stamp):
+    """Validate all original files even when only inspecting job order."""
+    jobs = []
+    surfaces = {}
+    seen = set()
+    for pin in array(compilation.get('operational_exports', []), 'signed operational exports'):
+        config_path = pinned_file(pin['path'], pin['sha256'])
+        config, actual = read(config_path)
+        require(actual == pin['sha256'] and actual not in seen,
+                'Changed or duplicate operational invocation')
+        seen.add(actual)
+        require(config['native_source_plan'] == {'path': str(plan_file), 'sha256': stamp} and
+                'output_plan' not in config and 'receipt' not in config,
+                'Inline exports pin the owning original plan and use collection-managed outputs')
+        for source in [config['native_library'], config['trusted_keys'], config['inputs'], config['source'],
+                       *config.get('dependencies', [])]:
+            pinned_file(source['path'], source['sha256'])
+        if config['schema'] == 'noworld.operational-surface-production.v1':
+            # A World definition has one OriginalSourceReference, even across archetypes.
+            origin = (config['source']['sha256'], config['source']['revision'], config['operation'])
+            owner, targets = surfaces.setdefault(config['definition_id'], (origin, set()))
+            require(owner == origin and config['archetype'] not in targets,
+                    'A surface cannot replace another export or change its owning definition source')
+            targets.add(config['archetype'])
+        else:
+            require(config['schema'] == 'noworld.operational-morph-production.v1',
+                    'Unsupported signed native export')
+        jobs.append((config_path, actual))
+    return jobs
+
+
+def derive_operational_sources(jobs, template, directory):
+    # Reinvoke the pure signed methods. Reuse an existing receipt only if this
+    # actual invocation agrees, including its scope, operation and result.
+    adapter = Path(__file__).resolve().parents[2] / 'asterion'
+    if str(adapter) not in sys.path:
+        sys.path.insert(0, str(adapter))
+    from produce_native_surface import derive
+    plan, evidence = template, []
+    for index, (config, stamp) in enumerate(jobs):
+        plan, receipt = derive(config, stamp, plan)
+        path = directory / ('operational_export_%04d.json' % index)
+        fingerprint = retain_json(receipt, path)
+        plan['sources'].append({'path': str(path), 'sha256': fingerprint})
+        evidence.append(path)
+    return plan, evidence
+
+
 def prepare_collection(recipe_path, resolved_path, execute=False):
     recipe_path = Path(recipe_path).resolve(strict=True)
     recipe, recipe_hash = read(recipe_path)
@@ -53,6 +101,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
     rows = array(recipe.get('packages'), 'packages')
     versions, dependencies, packages, plans, import_plans = {}, {}, {}, {}, {}
     roots = []
+    exports = {}
     retained = {}
     for item in rows:
         item = obj(item, 'package recipe')
@@ -98,6 +147,10 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
         require(timeout is None or (type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0),
                 'Native compilation timeout must be finite and positive')
         plans[pid] = (compilation, plan_file, plan, stamp, project)
+        if 'operational_exports' in compilation:
+            jobs = operational_inputs(compilation, plan_file, stamp)
+            require(jobs, 'Signed native export stage has no invocation')
+            exports[pid] = jobs
         if 'asset_import' in item:
             spec = obj(item['asset_import'], 'native asset import')
             import_file = pinned_file(spec['plan']['path'], spec['plan']['sha256'])
@@ -129,6 +182,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
     if not execute:
         return {'status': 'NATIVE_COLLECTION_PLAN_ONLY', 'dependency_order': order,
                 'compiled_packages': [pid for pid in order if pid in plans],
+                'operational_exports': {pid: len(exports[pid]) for pid in order if pid in exports},
                 'imported_packages': [pid for pid in order if pid in import_plans], 'native_execution': False}
 
     # The source recipe, release inputs and original evidence stay immutable.
@@ -165,9 +219,14 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             for source in evidence['source_package_inputs'] + evidence['source_native_sidecar_inputs']:
                 pin_into_project(source_inputs, source, project)
                 add_pin(source_pins, str(Path(source['path']).resolve()), source['sha256'])
-        key = input_key({'package': pid, 'version': item['version'], 'template_sha256': template_hash,
+        key_inputs = {'package': pid, 'version': item['version'], 'template_sha256': template_hash,
                          'project': str(project), 'inputs': source_inputs, 'dependencies': dependency_receipts,
-                         'compiler': compilation, 'editor': editor, 'asset_import': item.get('asset_import')})
+                         'compiler': compilation, 'editor': editor, 'asset_import': item.get('asset_import')}
+        if pid in exports:
+            adapter = Path(__file__).resolve().parents[2] / 'asterion'
+            key_inputs['operational_tools'] = {name: digest(adapter / name) for name in
+                                              ('produce_native_surface.py', 'native_morph_curves.py')}
+        key = input_key(key_inputs)
         directory = root / 'compiled_collections' / key
         require(directory.resolve().is_relative_to(root) and not directory.is_symlink() and
                 not directory.parent.is_symlink(), 'Native production output escaped its evidence root')
@@ -177,6 +236,14 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
         for spec in (manifest, module):
             pin_into_project(source_inputs, spec, project)
         import_evidence = []
+        if pid in exports:
+            source_plan, export_evidence = derive_operational_sources(exports[pid], source_plan, directory)
+            for original in source_plan['sources']:
+                path = pinned_file(original['path'], original['sha256'])
+                add_pin(source_pins, str(path), original['sha256'])
+            for name, fingerprint in key_inputs['operational_tools'].items():
+                add_pin(source_pins, str(pinned_file(adapter / name, fingerprint)), fingerprint)
+            import_evidence.extend(export_evidence)
         if pid in import_plans:
             spec, import_file, import_plan, import_stamp = import_plans[pid]
             import_receipt = directory / 'asset_import_receipt.json'
@@ -195,7 +262,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             add_pin(source_pins, str(import_receipt), digest(import_receipt))
             provenance = directory / 'asset_import_source.json'
             retain_json({'path': str(import_file), 'sha256': import_stamp, 'sources': import_plan['sources']}, provenance)
-            import_evidence = [import_receipt, import_receipt.with_suffix(import_receipt.suffix + '.command.json'), provenance]
+            import_evidence += [import_receipt, import_receipt.with_suffix(import_receipt.suffix + '.command.json'), provenance]
             item.pop('asset_import')
         source_plan['sources'] = [{'path': path, 'sha256': stamp} for path, stamp in sorted(source_pins.items())]
         compiled_plan = directory / 'resolved_native_plan.json'

@@ -20,7 +20,7 @@ public:
     virtual bool Evaluate(FPoseContext& Output) override
     {
         const bool Evaluated=FAnimSingleNodeInstanceProxy::Evaluate(Output);
-        if (!Evaluated || !Frame.IsAvailable()) return Evaluated;
+        if (!Evaluated || !Frame.IsAvailable()) { Secondary={}; return Evaluated; }
         auto Pose=Frame.Reference; TArray<bool> Present; Present.Init(false,Pose.Num());
         const FBoneContainer& Required=Output.Pose.GetBoneContainer();
         for (FCompactPoseBoneIndex Bone:Output.Pose.ForEachBoneIndex())
@@ -32,10 +32,11 @@ public:
         for (const auto& Chain:Frame.Chains) for (int32 Bone:Chain.Bones)
             if (!Present.IsValidIndex(Bone) || !Present[Bone])
             {
+                Secondary={};
                 Error=TEXT("The current native LOD omits an authored physical chain; the original sequence pose is retained.");
                 return true;
             }
-        if (!FOGSharedPoseMath::ApplyFrame(Frame,Pose,Error) || !Frame.IsAvailable()) return true;
+        if (!FOGSharedPoseMath::ApplyFrame(Frame,Pose,Error,&Secondary) || !Frame.IsAvailable()) return true;
         for (FCompactPoseBoneIndex Bone:Output.Pose.ForEachBoneIndex())
             Output.Pose[Bone]=Pose[Required.MakeMeshPoseIndex(Bone).GetInt()];
         // The base evaluator's curves and custom attributes are deliberately
@@ -46,6 +47,7 @@ public:
     FString Error;
 private:
     FOGSharedPoseFrame Frame;
+    FOGSharedSecondaryState Secondary;
 };
 }
 

@@ -17,7 +17,7 @@ enum class EOGSharedPoseBlend : uint8 { Override, AdditiveToReference };
 UENUM(BlueprintType)
 enum class EOGSharedPoseTime : uint8 { SourceSeconds, SourcePhase };
 UENUM(BlueprintType)
-enum class EOGSharedPoseTarget : uint8 { GroundContact, TaggedComponent, PhysicalAnchor };
+enum class EOGSharedPoseTarget : uint8 { GroundContact, TaggedComponent, PhysicalAnchor, SecondaryMotion };
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSharedPoseMask
@@ -102,6 +102,12 @@ struct OFFLINEGAME_API FOGSharedPoseChain
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float ToleranceCentimeters=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float Weight=1.f;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedContactWindow> ContactWindows;
+    /** Critically damped secondary tip, using real evaluated source pose
+     * and World acceleration. The displacement bound above also limits lag. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float SecondaryFrequencyHz=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float SecondaryGravityScale=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float SecondaryResetDistanceCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float SecondaryResetIntervalSeconds=0;
     /** Optional actual anatomical constraints. They constrain the local
      * rotation relative to the real rig rest pose, never an assumed humanoid. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseJointLimit> JointLimits;
@@ -129,10 +135,27 @@ struct OFFLINEGAME_API FOGSharedPoseFrame
     TArray<int32> Parents;
     TArray<FTransform> Reference;
     FTransform PartToWorld=FTransform::Identity;
+    double SampleSeconds=0;
+    double GravityZ=0;
+    uint64 Generation=0;
     TArray<FLayer> Layers;
     TArray<FChain> Chains;
     TSharedPtr<FThreadSafeBool,ESPMode::ThreadSafe> Cancellation;
     bool IsAvailable() const { return !Parents.IsEmpty() && Cancellation && !static_cast<bool>(*Cancellation); }
+};
+
+/** Evaluator-local visual state. Never shared between skeletal components,
+ * animation proxies, playback generations or definition leases. */
+struct OFFLINEGAME_API FOGSharedSecondaryState
+{
+    struct FTip
+    {
+        FVector Driver=FVector::ZeroVector, Position=FVector::ZeroVector, Velocity=FVector::ZeroVector;
+    };
+    TMap<FName,FTip> Tips;
+    double SampleSeconds=0;
+    uint64 Generation=0;
+    TWeakPtr<FThreadSafeBool,ESPMode::ThreadSafe> Binding;
 };
 
 /** Additional authored presentation over faithful shared motion. This does not
@@ -162,7 +185,8 @@ public:
         const TOptional<FVector>& ContactNormal,const FOGSharedPoseChain& Source,TArray<FTransform>& InOut,FString& Error,
         const TArray<FTransform>* Reference=nullptr,const TArray<int32>* LimitBones=nullptr);
     static bool ConstrainRotation(const FQuat& Reference,const FOGSharedPoseJointLimit& Limit,FQuat& InOut,FString& Error);
-    static bool ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTransform>& InOut,FString& Error);
+    static bool ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTransform>& InOut,FString& Error,
+        FOGSharedSecondaryState* State=nullptr);
 };
 
 UCLASS(ClassGroup=(OfflineGame))
@@ -214,6 +238,7 @@ private:
         TArray<TArray<int32>> Chains;
         TArray<TArray<int32>> LimitBones;
         TArray<FPlant> Plants;
+        FOGSharedSecondaryState Secondary;
     };
     TArray<FPart> Parts;
     struct FAnchor { TWeakObjectPtr<USceneComponent> Component; FName Socket; };
