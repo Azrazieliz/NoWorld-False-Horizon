@@ -76,6 +76,19 @@ def seal_payload(raw, key_hex, signature, openssl='openssl'):
                 signature_base64=base64.b64encode(signature).decode('ascii'))
 
 
+def verify_envelope(raw, approved_key, openssl='openssl'):
+    require(0 < len(raw) <= 16*1024*1024, 'invalid envelope size')
+    outer = decode_json(raw)
+    require(isinstance(outer,dict) and set(outer)=={'schema','public_key','payload_base64','signature_base64'} and
+            outer['schema']==ENVELOPE and outer['public_key']==approved_key,
+            'delivery key/schema not approved')
+    payload = base64.b64decode(outer['payload_base64'],validate=True)
+    signature = base64.b64decode(outer['signature_base64'],validate=True)
+    require(outer==seal_payload(payload,approved_key,signature,openssl),
+            'delivery envelope is not canonical')
+    return payload
+
+
 def write_new(path, data):
     with Path(path).open('xb') as f:
         f.write(data)

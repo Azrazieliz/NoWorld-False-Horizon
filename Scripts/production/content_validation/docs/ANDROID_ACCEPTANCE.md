@@ -4,6 +4,20 @@
 
 The release target is Samsung Galaxy S26 Ultra, Android; Windows is a development/test host only. Nothing here authorizes changing a device, live repository, remote build, production save or Asterion implementation. Native operations are proposed for a separate explicitly authorized session. Retire the former production Gate method; existing source test names remain historical names only.
 
+## Current qualification overlay — 2026-12-12
+
+The current editor runner defaults to the complete tracked literal editor inventory, not the historical selected list. Use a clean, committed, already compiled disposable project; the runner records source commit/tree and the exact precompiled module hash. The dry run prints the inventory. Actual execution still requires the separate explicit flags shown below. This runner does not itself compile Unreal. Historical selection remains available via `--selection historical` and cannot establish complete-inventory acceptance.
+
+The real-Pak scenario now defaults to authenticated version 3. Add `--delivery-dir D:/Evidence/signed_deliveries --approved-public-key <approved Ed25519 public-key hex>` to the staging example below. That folder must contain the externally signed `shared.json`, `character_v1.json`, `character_v2.json`, `territory_v1.json`, and `territory_v2.json` envelopes. Use `scripts/authenticated_delivery.py prepare` to prepare exact artifact-plan payloads and `seal` to verify externally supplied signatures. Do not generate or use a production signing key without owner authorization. The compiled delivery trust config is intentionally empty until an approved public key is provisioned. The explicit `--legacy-unsigned` option only produces an older diagnostic fixture; it cannot qualify authenticated delivery.
+
+After a separately authorized target run, retain the native UE automation index, complete signed scenario folder, exact captured standalone APK before and after the run, and the isolated native run folder containing eight SQLite snapshots and `signed-native-run.json`. On a development host with OpenSSL and Android build-tools apksigner, verify copies without device access:
+
+```powershell
+python -B scripts/verify_android_content_update_run.py --scenario D:/Evidence/native_scenario/scenario.json --run-dir D:/Evidence/captured_run --apk-before D:/Evidence/before.apk --apk-after D:/Evidence/after.apk --report D:/Evidence/automation/index.json --approved-public-key <approved-key-hex> --apksigner <path-to-apksigner> --output D:/Evidence/verified_run.json
+```
+
+This checks cryptographic delivery, actual APK digest/signing certificate/ARM64 library bytes, exact native report identity, snapshot digests, SQLite integrity/foreign keys, all logical nonpackage tables, and exact independent revision/rollback transitions. It verifies consistency of captured evidence; it does not independently attest capture provenance, establish actual game compilation or execution, prove meaningful owned-player save coverage, or replace physical acceptance. The native harness and verifier are not yet exercised with real Android artifacts.
+
 ## 1. Native source regression execution
 
 On an authorized disposable clone with the matching editor and already compiled native test module, run first in dry-run:
@@ -12,7 +26,7 @@ On an authorized disposable clone with the matching editor and already compiled 
 python -B scripts/native_tests.py --editor 'D:/Epic Games/UE_5.8/Engine/Binaries/Win64/UnrealEditor-Cmd.exe' --project D:/NoWorldTest/OfflineGame.uproject --output D:/NoWorldEvidence/native_tests
 ```
 
-Only after authorization add `--execute-local --disposable-project`. The runner invokes 44 exact existing source test names, separately, with report export and exit criteria. No report, skipped/not found or failed is not success. The current suite includes host trust/leases, dependency versions/order, mount/activation/unmount rollback, denied cached assets, real empty indexed-Pak receipt verification, storage move/failed persistence, definition publication, nonreentrant lifecycle and World mapping parse; catalog precision/rejection/source metadata; exact visual version, package graph, recovery and protected Manifestation tests; committed constitution, exact character admission/presentation, provider revalidation, numerical arithmetic, independent encounter formation and shared scene synchronization tests. The 29-command dry-run evidence is historical and does not establish execution of these expanded tests. Some native tests deliberately substitute physical-engine behavior with a seam; even a passing native test suite is not proof of real Android Pak mount/stream.
+Only after authorization add `--execute-local --disposable-project`. The historical runner used 44 exact existing source test names separately; the current default uses the complete current editor inventory with report export and exit criteria. No report, skipped/not found or failed is not success. The current suite includes host trust/leases, dependency versions/order, mount/activation/unmount rollback, denied cached assets, real empty indexed-Pak receipt verification, storage move/failed persistence, definition publication, nonreentrant lifecycle and World mapping parse; catalog precision/rejection/source metadata; exact visual version, package graph, recovery and protected Manifestation tests; committed constitution, exact character admission/presentation, provider revalidation, numerical arithmetic, independent encounter formation and shared scene synchronization tests. The 29-command dry-run evidence is historical and does not establish execution of these expanded tests. Some native tests deliberately substitute physical-engine behavior with a seam; even a passing native test suite is not proof of real Android Pak mount/stream.
 
 ## 2. Real-Pak integration regression
 
