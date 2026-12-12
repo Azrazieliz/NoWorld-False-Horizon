@@ -302,6 +302,9 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
         Frame.Layers.Add(MoveTemp(Overlay));
     }
     auto Plants=Bound->Plants;
+    FOGSharedSecondaryState CollisionNext;
+    CollisionNext.Generation=Frame.Generation; CollisionNext.SampleSeconds=Frame.SampleSeconds;
+    CollisionNext.Binding=Frame.Cancellation;
     const double Phase=PrimaryPhaseTime/Duration;
     const double Cycle=Motion->IsLoopingAction()?FMath::FloorToDouble(PrimaryTime/Duration):0.;
     for (int32 I=0;I<Prepared->Chains.Num();++I)
@@ -335,10 +338,61 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
         if (!Secondary && (Chain.ContactWindows.IsEmpty() || Window!=INDEX_NONE) &&
             !ResolveTarget(*Bound,Chain,Bound->Chains[I],Candidate,Plant,Found,Target,Normal,Error)) return false;
         if (Influence<=0) Found=false;
+        bool bCapturedSecondary=false;
+        if (Secondary)
+        {
+            if (Chain.SecondaryMaximumLOD!=INDEX_NONE && Part.GetPredictedLODLevel()>Chain.SecondaryMaximumLOD)
+            { State={}; continue; }
+            if (Chain.SecondaryCollisionRadiusCentimeters>0)
+            {
+                TArray<FTransform> Components;
+                if (!FOGSharedPoseMath::ComponentPose(Frame.Parents,Candidate,Components,Error)) return false;
+                const int32 TipBone=Bound->Chains[I].Last();
+                if (!Components.IsValidIndex(TipBone)) return false;
+                const FVector Driver=Frame.PartToWorld.TransformPosition(Components[TipBone].GetTranslation());
+                FVector Proposed;
+                if (!FOGSharedPoseMath::AdvanceSecondaryTip(Frame,Chain,Driver,Bound->CollisionSecondary,CollisionNext,Proposed,Error)) return false;
+                // The exact rendered bone is the starting position, not a guessed
+                // prior contact. All collision queries remain on the game thread.
+                const FVector Start=Part.GetBoneTransform(TipBone).GetTranslation();
+                if (!Start.IsFinite() || !Proposed.IsFinite()) return false;
+                FCollisionQueryParams Query(SCENE_QUERY_STAT(SharedSecondarySweep),Chain.bTraceComplex);
+                Query.AddIgnoredComponent(&Part);
+                if (!Chain.bSecondaryCollideWithOwner)
+                {
+                    Query.AddIgnoredActor(GetOwner());
+                    TArray<AActor*> Attached; GetOwner()->GetAttachedActors(Attached,true,true); Query.AddIgnoredActors(Attached);
+                }
+                FHitResult Hit;
+                const bool Blocked=GetWorld()->SweepSingleByChannel(Hit,Start,Proposed,FQuat::Identity,Chain.TraceChannel,
+                    FCollisionShape::MakeSphere(Chain.SecondaryCollisionRadiusCentimeters),Query);
+                if (Blocked && Hit.bBlockingHit)
+                {
+                    if (Hit.bStartPenetrating || !Hit.Location.IsFinite() || !Hit.Normal.IsNormalized())
+                    {
+                        // No fabricated depenetration or contact: discard this
+                        // secondary correction and restart from the source pose.
+                        CollisionNext.Tips.Remove(Chain.Key); continue;
+                    }
+                    Proposed=Hit.Location;
+                    auto& Tip=CollisionNext.Tips.FindChecked(Chain.Key);
+                    Tip.Position=Proposed;
+                    Tip.Velocity-=Hit.Normal*FMath::Min(0.,FVector::DotProduct(Tip.Velocity,Hit.Normal));
+                }
+                // A collision-constrained target outside the authored reach is
+                // not approximated by a different, unqueried point.
+                if (FVector::Dist(Driver,Proposed)>Chain.MaximumAdjustmentCentimeters)
+                { CollisionNext.Tips.Remove(Chain.Key); continue; }
+                Target=Frame.PartToWorld.InverseTransformPosition(Proposed);
+                Found=Target.IsFinite(); bCapturedSecondary=Found;
+                if (!Found) return false;
+            }
+        }
         if (Secondary || Found || !Chain.JointLimits.IsEmpty())
         {
             FOGSharedPoseFrame::FChain Captured; Captured.Source=Chain; Captured.Bones=Bound->Chains[I];
             Captured.LimitBones=Bound->LimitBones[I]; Captured.bHasPhysicalTarget=Found;
+            Captured.bCapturedSecondaryTarget=bCapturedSecondary;
             if (Found)
             {
                 Captured.Target=Target; Captured.Normal=Normal;
@@ -348,6 +402,7 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
         }
     }
     Bound->Plants=MoveTemp(Plants);
+    Bound->CollisionSecondary=MoveTemp(CollisionNext);
     if (Frame.Layers.IsEmpty() && Frame.Chains.IsEmpty()) return true;
     Out=MoveTemp(Frame); return true;
 }

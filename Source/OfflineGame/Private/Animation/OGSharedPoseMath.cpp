@@ -231,18 +231,16 @@ bool FOGSharedPoseMath::ConstrainRotation(const FQuat& Reference,const FOGShared
     InOut=(Reference*Swing*FQuat(Limit.TwistAxis,Bounded)).GetNormalized(); return !InOut.ContainsNaN();
 }
 
-namespace
+bool FOGSharedPoseMath::AdvanceSecondaryTip(const FOGSharedPoseFrame& Frame,const FOGSharedPoseChain& Source,const FVector& Effector,
+    const FOGSharedSecondaryState& Previous,FOGSharedSecondaryState& Next,FVector& Target,FString& Error)
 {
-bool SecondaryTip(const FOGSharedPoseFrame& Frame,const FOGSharedPoseChain& Source,const FVector& Effector,
-    const FOGSharedSecondaryState* Previous,FOGSharedSecondaryState& Next,FVector& Target,FString& Error)
-{
-    if (!Previous || !Effector.IsFinite() || !FMath::IsFinite(Frame.GravityZ) || !FMath::IsFinite(Frame.SampleSeconds))
+    if ( !Effector.IsFinite() || !FMath::IsFinite(Frame.GravityZ) || !FMath::IsFinite(Frame.SampleSeconds))
     { Error=TEXT("Secondary motion requires a finite native pose, acceleration, time and evaluator state."); return false; }
     auto& Tip=Next.Tips.Add(Source.Key);
     Tip.Position=Tip.Driver=Effector;
-    const auto* Old=Previous->Tips.Find(Source.Key);
-    const double Dt=Frame.SampleSeconds-Previous->SampleSeconds;
-    if (Old && Previous->Generation==Frame.Generation && Previous->Binding.Pin()==Frame.Cancellation &&
+    const auto* Old=Previous.Tips.Find(Source.Key);
+    const double Dt=Frame.SampleSeconds-Previous.SampleSeconds;
+    if (Old && Previous.Generation==Frame.Generation && Previous.Binding.Pin()==Frame.Cancellation &&
         Dt>=0 && Dt<=Source.SecondaryResetIntervalSeconds &&
         FVector::Dist(Effector,Old->Driver)<=Source.SecondaryResetDistanceCentimeters)
     {
@@ -273,7 +271,6 @@ bool SecondaryTip(const FOGSharedPoseFrame& Frame,const FOGSharedPoseChain& Sour
     if (!Target.IsFinite() || !Tip.Velocity.IsFinite())
     { Error=TEXT("The secondary tip exceeded the native pose representation."); return false; }
     return true;
-}
 }
 
 bool FOGSharedPoseMath::ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTransform>& InOut,FString& Error,
@@ -333,7 +330,8 @@ bool FOGSharedPoseMath::ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTrans
         }
         const FVector Effector=Frame.PartToWorld.TransformPosition(Components[Chain.Bones.Last()].GetTranslation());
         FVector Target=Frame.PartToWorld.TransformPosition(Chain.Target);
-        if (Secondary && !SecondaryTip(Frame,Chain.Source,Effector,State,Next,Target,Error)) return false;
+        if (Secondary && !Chain.bCapturedSecondaryTarget &&
+            (!State || !AdvanceSecondaryTip(Frame,Chain.Source,Effector,*State,Next,Target,Error))) return false;
         const FVector Adjustment=(Target-Effector).GetClampedToMaxSize(Chain.Source.MaximumAdjustmentCentimeters);
         const FVector Bounded=Frame.PartToWorld.InverseTransformPosition(Effector+Adjustment);
         auto LocalSource=Chain.Source; LocalSource.MaximumAdjustmentCentimeters=0;
