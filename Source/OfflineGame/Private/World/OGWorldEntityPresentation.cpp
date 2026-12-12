@@ -271,14 +271,12 @@ bool UOGWorldEntityPresentationComponent::ReadProjection(FString& State,FName& V
     {
         const auto* Rule=Cast<UOGEcologyHarvestDefinition>(Canonical);
         const auto* Source=Cast<AOGPackagedEcologySource>(GetOwner());
-        auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
-        const auto* Packages=Game?Game->GetSubsystem<UOGPackagedWorldSubsystem>():nullptr;
-        FOGEcologySourceState Ecology;
+        FOGEcologySourceState Ecology; FOGEntityId Bound;
         if (!Rule || !Source || Source->SourceMesh!=Mesh.Get() || Source->SourceIdentity!=EcologySourceIdentity ||
             Source->HarvestDefinitionId!=Rule->DefinitionId || !FOGEcologySourceState::IsQualifiedSource(EcologySourceIdentity.ToString()) ||
             SubjectId!=FOGEcologySourceState::SourceId(EcologySourceIdentity.ToString()) ||
-            Rule->SurveySites.FindRef(EcologySourceIdentity.ToString())!=LocationId ||
-            !Packages || !Packages->OwnsReadyActor(Source,LocationId) || !Ecology.Read(*Store,EcologySourceIdentity.ToString(),Error) ||
+            !Rule->ReadExactSite(*Store,EcologySourceIdentity.ToString(),Tick,Bound,Error) || Bound!=LocationId ||
+            !Source->HasAdmittedBinding(LocationId) || !Ecology.Read(*Store,EcologySourceIdentity.ToString(),Error) ||
             (Ecology.bReadFound && (Ecology.Location!=LocationId || Ecology.HarvestRule!=Rule->DefinitionId)))
             return Reject(Error,TEXT("Ecology appearance requires the actual admitted source actor and canonical population member."));
         if (!Ecology.RequirePopulationStateAt(Tick,Error)) return false;

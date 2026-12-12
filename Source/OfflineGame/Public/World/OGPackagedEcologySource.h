@@ -9,10 +9,12 @@
 class UStaticMeshComponent;
 class UOGEcologyHarvestDefinition;
 class UOGGameCoreSubsystem;
+class UOGWorldConstructionComponent;
 
 /** Reusable native source actor for an independently authored World package.
- * Its identity, mesh, location and harvest rule are authored, not generated
- * by the application. Presence is a projection of canonical ecology state. */
+ * An authored package actor or a source-native constructed constituent may
+ * supply the exact identity, mesh, Location and rule. Presence projects the
+ * same canonical ecological authority in both paths. */
 UCLASS(BlueprintType)
 class OFFLINEGAME_API AOGPackagedEcologySource : public AActor, public IOGEcologySourceProvider
 {
@@ -24,6 +26,9 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="NoWorld|Ecology") FOGContentId SourceIdentity;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="NoWorld|Ecology") FOGContentId HarvestDefinitionId;
 
+    const UOGWorldConstructionComponent* GetConstructionAuthority() const { return ConstructionAuthority.Get(); }
+    const FOGEntityId& GetConstructedLocation() const { return ConstructedLocation; }
+    bool HasAdmittedBinding(const FOGEntityId& Location) const;
     virtual bool ResolveEcologyHit(const FHitResult& Hit,FString& OutSource,FString& Error) const override;
     virtual FString GetEcologyRuleId() const override { return HarvestDefinitionId.ToString(); }
     virtual bool CommitEcologyHarvest(const FString& Source,const UOGEcologyHarvestDefinition& Rule,
@@ -33,8 +38,12 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
-    const UOGEcologyHarvestDefinition* ReadCanonicalBinding(FString& Error) const;
-    const UOGEcologyHarvestDefinition* ReadBinding(FString& Error) const;
+    friend class UOGWorldConstructionComponent;
+    UPROPERTY(Transient) TWeakObjectPtr<UOGWorldConstructionComponent> ConstructionAuthority;
+    FOGEntityId ConstructedLocation;
+    bool bConstructionAffectsNavigation=false;
+    const UOGEcologyHarvestDefinition* ReadCanonicalBinding(FString& Error,FOGEntityId* OutLocation=nullptr) const;
+    const UOGEcologyHarvestDefinition* ReadBinding(FString& Error,FOGEntityId* OutLocation=nullptr) const;
     TWeakObjectPtr<UOGGameCoreSubsystem> ObservedCore;
     TSharedPtr<FOGWorldStoreCommittedEvents> SourceFeed,LocationFeed;
     FDelegateHandle SourceHandle,LocationHandle,RuntimeHandle,DefinitionHandle;

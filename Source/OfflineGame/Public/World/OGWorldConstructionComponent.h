@@ -6,6 +6,7 @@
 #include "OGWorldConstructionComponent.generated.h"
 
 class UInstancedStaticMeshComponent;
+class AOGPackagedEcologySource;
 class UOGWorldSurfaceComponent;
 class UOGWorldSimulationLocationComponent;
 class UOGGameCoreSubsystem;
@@ -48,6 +49,8 @@ public:
     virtual bool QueryEnvironmentWaterState(const FVector& Position,FOGWorldWaterState& Out) const override;
     virtual bool IsGroundStreaming() const override;
     bool RequiresWorldEntryReadiness() const;
+    /** Exact source-native contact authority, not a generic spawned-Actor grant. */
+    bool OwnsRealizedEcologySource(const AOGPackagedEcologySource* Actor,const FOGEntityId& Location) const;
 protected:
     virtual void BeginPlay() override;
     virtual void TickComponent(float Delta,ELevelTick TickType,FActorComponentTickFunction* Tick) override;
@@ -58,6 +61,7 @@ private:
     UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> Meshes;
     UPROPERTY(Transient) TArray<TObjectPtr<UOGWorldSimulationLocationComponent>> Frames;
     UPROPERTY(Transient) TArray<TObjectPtr<UOGWorldSurfaceComponent>> Surfaces;
+    UPROPERTY(Transient) TMap<FOGEntityId,TObjectPtr<AOGPackagedEcologySource>> EcologyActors;
     TArray<TArray<FOGEntityId>> InstanceLocations;
     TArray<TArray<FTransform>> PreparedInstanceTransforms;
     TWeakObjectPtr<UOGWorldSimulationLocationComponent> ParentFrame;
@@ -67,10 +71,10 @@ private:
     FOGWorldConstructionSnapshot Snapshot;
     FDelegateHandle ReleaseHandle,EventHandle,DefinitionHandle;
     uint64 LoadGeneration=0;
-    enum class EPreparation : uint8 { None,Nodes,Frames,Meshes,Commit };
+    enum class EPreparation : uint8 { None,Nodes,Frames,Meshes,EcologyActors,Commit };
     EPreparation Preparation=EPreparation::None;
     TMap<FName,int32> MeshGroups;
-    int32 NextNode=0,NextFrame=0,NextMesh=0;
+    int32 NextNode=0,NextFrame=0,NextMesh=0,NextEcologyNode=0;
     bool bRefresh=false,bStarting=false,bClearing=false;
     void ObserveRuntime();
     void StopObservation();
@@ -81,6 +85,7 @@ private:
     void CompleteLoad(uint64 Generation);
     void AdvancePreparation();
     bool PrepareNode(const FOGConstructedWorldNode& Node,FString& Error);
+    bool PrepareEcologyActor(const FOGConstructedWorldNode& Node,FString& Error);
     bool ValidatePreparedComponents(FString& Error) const;
     void CommitPreparedConstruction(uint64 Generation);
     void HandleEvents(const TArray<FOGWorldEvent>& Events);

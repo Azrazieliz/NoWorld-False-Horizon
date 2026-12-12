@@ -149,8 +149,11 @@ bool WakeDependentRecoveries(IOGWorldStore& Store,const FOGWorldEvent& Receipt,
     if (!D->bRequiresLivingDonor) return true;
     TArray<FString> Sites;
     if (D->DonorSourceIds.Contains(Original)) Rule->SurveySites.GetKeys(Sites);
-    if (D->bUseConstructedGroupDonors && Construction.IsValid())
+    if (D->bUseConstructedGroupDonors && Construction.IsValid() && Receipt.EventType!=TEXT("ecology.source_established"))
     {
+        // A newly published group is established atomically; its vacant
+        // members have their own receipt and observe all initial donors.
+        // Subsequent recovery/migration still wakes actual existing waits.
         TArray<FString> Group;
         if (!Rule->ReadConstructedGroup(Store,Construction,At,Group,Error)) return false;
         for (const auto& Site:Group) Sites.AddUnique(Site);
