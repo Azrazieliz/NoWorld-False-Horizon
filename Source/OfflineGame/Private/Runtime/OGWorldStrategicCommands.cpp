@@ -13,6 +13,7 @@
 #include "World/OGLogisticsManagement.h"
 #include "World/OGDomainCoreService.h"
 #include "World/OGDomainManagement.h"
+#include "World/OGDomainConstructionManagement.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGStrategicRuleExecution.h"
@@ -155,6 +156,9 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     { Error = TEXT("Strategic commands require the live canonical session, its Ruler and a stable request identity."); return false; }
     TSharedPtr<FJsonObject> Payload;
     if (!CommandObject(Command.PayloadJson, Payload, Error)) return false;
+    if (Command.Action==EOGWorldStrategicAction::CoreOperation &&
+        (Payload->HasField(TEXT("concept_inputs")) || Payload->HasField(TEXT("construction_review_witness"))) &&
+        !UOGDefinitionLibrary::ValidateUnambiguousJson(Command.PayloadJson,Error)) return false;
     const auto Intent = CommandIntent(Ruler, Command);
     const FString Fingerprint = FMD5::HashAnsiString(*CommandJson(Intent));
     const FOGEntityId ReceiptId = CommandStableId(TEXT("world_strategic_command:") + Ruler.ToString() + TEXT(":") + Command.RequestId.ToString());
@@ -269,6 +273,21 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         else { Error=TEXT("This command does not accept a Domain management review."); return false; }
         if (Expected!=Actual) { Error=TEXT("The Domain changed after review. Review its current state before confirming."); return false; }
     }
+    if (Payload->HasField(TEXT("construction_review_witness")))
+    {
+        FString Expected;
+        if (Command.Action!=EOGWorldStrategicAction::CoreOperation || !Payload->HasField(TEXT("concept_inputs")) ||
+            !Payload->TryGetStringField(TEXT("construction_review_witness"),Expected) || Expected.IsEmpty())
+        { Error=TEXT("The explicit Concept review is unavailable for this command."); return false; }
+        FOGDomainConceptConstructionRequest Request;
+        Request.ActorId=Ruler; Request.CoreId=Command.SubjectId; Request.TargetId=Command.TargetId;
+        Request.OperationId=Command.DefinitionId; Request.RequestId=Command.RequestId;
+        FOGDomainConstructionReview Review;
+        if (!Request.ReadInputs(Payload,Error) ||
+            !FOGDomainConstructionManagement::Review(Store,Host,Request,Tick,Review,Error)) return false;
+        if (!Review.bMayRequest || Review.Witness!=Expected)
+        { Error=TEXT("The selected Concepts, source or costs changed. Review the current construction before confirming."); return false; }
+    }
     if (Payload->HasField(TEXT("logistics_review_witness")))
     {
         FString Expected;
@@ -309,7 +328,16 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
             Tick, Out.EntityId, Error, Host)) return false;
         break;
     case EOGWorldStrategicAction::CoreOperation:
-        if (!Cores.ExecuteOperation(Ruler, Command.SubjectId, Command.DefinitionId, Command.TargetId,
+        if (Payload->HasField(TEXT("concept_inputs")))
+        {
+            FOGDomainConceptConstructionRequest Request;
+            Request.ActorId=Ruler; Request.CoreId=Command.SubjectId; Request.TargetId=Command.TargetId;
+            Request.OperationId=Command.DefinitionId; Request.RequestId=Command.RequestId;
+            FOGContentId ResultConcept;
+            if (!Request.ReadInputs(Payload,Error) ||
+                !FOGDomainConceptSynthesisService::Execute(Store,Host,Request,Tick,ResultConcept,Error)) return false;
+        }
+        else if (!Cores.ExecuteOperation(Ruler, Command.SubjectId, Command.DefinitionId, Command.TargetId,
             Command.RequestId, Tick, Error, Host)) return false;
         Out.EntityId = Command.SubjectId;
         break;

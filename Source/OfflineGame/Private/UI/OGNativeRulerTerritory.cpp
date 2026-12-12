@@ -18,6 +18,7 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGNativeLogisticsWidget.h"
+#include "UI/OGNativeDomainConceptWidget.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "World/OGTerritoryControlService.h"
@@ -40,6 +41,8 @@ FString RouteState(FName State)
 
 void UOGGate12NativeRulerWidget::ClearTerritoryStrategyReview()
 {
+    if (NativeDomainConceptPanel) NativeDomainConceptPanel->CancelReview();
+    SelectedDomainConstruction={};
     PendingTerritoryAction=NAME_None; PendingTerritoryRequest=FOGEntityId();
     PendingDomainOperation=FOGDomainOperationReview(); PendingDomainGenesis=FOGDomainGenesisReview();
 }
@@ -49,6 +52,8 @@ void UOGGate12NativeRulerWidget::ResetTerritoryStrategy()
 {
     if (NativeLogisticsPanel) NativeLogisticsPanel->ClearContext();
     NativeLogisticsPanel=nullptr;
+    if (NativeDomainConceptPanel) NativeDomainConceptPanel->ClearContext();
+    NativeDomainConceptPanel=nullptr;
     ClearTerritoryStrategyReview(); TerritoryStrategyRuler=FOGEntityId();
     TerritorySection=0; bTerritoryDomainsOnly=false; TerritorySearch.Reset(); TerritoryFeedback.Reset();
     TerritoryNames.Reset(); TerritoryChoices.Reset(); VisibleDomainCores.Reset(); VisibleGenesisProfiles.Reset();

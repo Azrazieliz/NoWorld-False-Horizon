@@ -1,6 +1,7 @@
 #include "World/OGDomainConstructionDependencies.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Persistence/OGWorldStore.h"
+#include "World/OGDomainConceptSynthesis.h"
 #include "OGSovereigntyJson.h"
 
 namespace
@@ -71,7 +72,7 @@ struct FOrigin
 {
     FOGEntityId Receipt,Core;
     FOGContentId Concept,Power,Constructor;
-    FString RecipeHash,LineageWitness;
+    FString RecipeHash,NativeWitness,LineageWitness;
     int64 Tick=0;
     bool bValid=false;
 };
@@ -80,25 +81,55 @@ struct FReceipt
     FOGEntityId Id,Core;
     FOGContentId Concept,Power,Constructor;
     int64 Tick=0;
-    FString RecipeHash,Witness;
+    FString RecipeHash,NativeWitness,Witness;
     TArray<FOGDomainConstructionPackageSource> Sources;
     TArray<FOrigin> Origins;
     TArray<FString> CurrentHolders;
     bool bValid=false;
 };
-bool Marker(const FObject& State,FOrigin& Out,FOGContentId& Constructor)
+bool Marker(const FObject& State,FOrigin& Out)
 {
     const auto Saved=Object(State,TEXT("constructed_power")); FString Schema;
     if (!Saved || !Saved->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.owned_domain_power.v1") ||
         !ExactTick(Saved,TEXT("world_tick"),Out.Tick)) return false;
     Out.Receipt=Entity(Saved,TEXT("receipt_id")); Out.Core=Entity(Saved,TEXT("core_id"));
     Out.Concept=Content(Saved,TEXT("concept_id")); Out.Power=Content(Saved,TEXT("power_id"));
-    Constructor=Content(Saved,TEXT("constructor_id"));
-    Out.Constructor=Constructor;
-    return Out.Receipt.IsValid() && Out.Core.IsValid() && Out.Concept.IsValid() && Out.Power.IsValid() && Constructor.IsValid();
+    Out.Constructor=Content(Saved,TEXT("constructor_id"));
+    return Out.Receipt.IsValid() && Out.Core.IsValid() && Out.Concept.IsValid() && Out.Power.IsValid() && Out.Constructor.IsValid();
 }
-bool AddProvenance(const FObject& Proof,FName Role,FReceipt& Receipt,
-    const FOGContentId& ExpectedId=FOGContentId(),const FString& ExpectedSystem=FString())
+bool ReadDescriptorField(const FString& Descriptor,int32& Cursor,FString& Out)
+{
+    const int32 Delimiter=Descriptor.Find(TEXT(":"),ESearchCase::CaseSensitive,ESearchDir::FromStart,Cursor);
+    if (Delimiter<=Cursor) return false;
+    const FString LengthText=Descriptor.Mid(Cursor,Delimiter-Cursor); int32 Length=0;
+    if (!LexTryParseString(Length,*LengthText) || Length<0 || LengthText!=LexToString(Length) ||
+        Length>Descriptor.Len()-Delimiter-1) return false;
+    Out=Descriptor.Mid(Delimiter+1,Length); Cursor=Delimiter+1+Length; return true;
+}
+bool ReadDescriptorSource(const FString& Descriptor,FString& Key,FOGContentId& Owner)
+{
+    // CaptureDefinitionProvenance retains the length-prefixed published v1 descriptors.
+    int32 Cursor=0,Version=0,BundleVersion=0;
+    FString Schema,VersionText,Bundle,BundleVersionText,Package,Asset;
+    if (!ReadDescriptorField(Descriptor,Cursor,Schema) || Schema!=TEXT("noworld.definition_source.v1") ||
+        !ReadDescriptorField(Descriptor,Cursor,Key) ||
+        !ReadDescriptorField(Descriptor,Cursor,VersionText) || !LexTryParseString(Version,*VersionText) ||
+        Version<1 || VersionText!=LexToString(Version) ||
+        !ReadDescriptorField(Descriptor,Cursor,Bundle) || !FOGContentId(Bundle).IsValid() ||
+        !ReadDescriptorField(Descriptor,Cursor,BundleVersionText) || !LexTryParseString(BundleVersion,*BundleVersionText) ||
+        BundleVersion<1 || BundleVersionText!=LexToString(BundleVersion) ||
+        !ReadDescriptorField(Descriptor,Cursor,Package) || !ReadDescriptorField(Descriptor,Cursor,Asset) || Asset.IsEmpty()) return false;
+    FString System,Id;
+    if (!Key.Split(TEXT("|"),&System,&Id) || System.IsEmpty() || !FOGContentId(Id).IsValid()) return false;
+    while (Cursor<Descriptor.Len())
+    {
+        FString Field;
+        if (!ReadDescriptorField(Descriptor,Cursor,Field) || Field.IsEmpty()) return false;
+    }
+    Owner=FOGContentId(Package); return Package.IsEmpty() || Owner.IsValid();
+}
+bool AddProvenance(const FObject& Proof,FName Role,FReceipt& Receipt,const FString& ExpectedSystem,
+    const FOGContentId& ExpectedId=FOGContentId())
 {
     FOGDomainConstructionPackageSource Source; Source.ReceiptId=Receipt.Id; Source.Role=Role;
     const auto Packages=Object(Proof,TEXT("package_versions")); const TArray<TSharedPtr<FJsonValue>>* Names=nullptr;
@@ -106,21 +137,78 @@ bool AddProvenance(const FObject& Proof,FName Role,FReceipt& Receipt,
         Source.DefinitionSystem.IsEmpty() || !Proof->TryGetArrayField(TEXT("definition_sources"),Names)) return false;
     Source.DefinitionId=Content(Proof,TEXT("definition_id"));
     if (!Source.DefinitionId.IsValid() || (ExpectedId.IsValid() && ExpectedId!=Source.DefinitionId) ||
-        (!ExpectedSystem.IsEmpty() && ExpectedSystem!=Source.DefinitionSystem)) return false;
+        ExpectedSystem!=Source.DefinitionSystem) return false;
+    const FString RootKey=Source.DefinitionSystem.ToLower()+TEXT("|")+Source.DefinitionId.ToString();
+    TSet<FString> DefinitionKeys;
+    TSet<FOGContentId> DescriptorOwners;
+    bool Complete=true;
     for (const auto& Name:*Names)
     {
-        FString Text; if (!Name || !Name->TryGetString(Text) || Text.IsEmpty()) return false;
+        FString Text,Key; FOGContentId Owner;
+        if (!Name || !Name->TryGetString(Text) || !ReadDescriptorSource(Text,Key,Owner) || DefinitionKeys.Contains(Key))
+        { Complete=false; continue; }
+        DefinitionKeys.Add(Key);
+        if (Owner.IsValid()) DescriptorOwners.Add(Owner);
         Source.DefinitionSources.Add(Text);
     }
-    TArray<FString> Keys; Packages->Values.GetKeys(Keys); Keys.Sort(); bool Complete=true;
+    Complete&=DefinitionKeys.Contains(RootKey);
+    TArray<FString> Keys; Packages->Values.GetKeys(Keys); Keys.Sort();
     for (const auto& Key:Keys)
     {
-        const auto Entry=Object(Packages,*Key); double Version=0; FString ContentHash;
-        if (!FOGContentId(Key).IsValid() || !Entry || !Entry->TryGetNumberField(TEXT("version"),Version) ||
+        const FOGContentId Package(Key); const auto Entry=Object(Packages,*Key); double Version=0; FString ContentHash;
+        if (!Package.IsValid() || !Entry || !Entry->TryGetNumberField(TEXT("version"),Version) ||
             !FMath::IsFinite(Version) || Version<1 || Version>MAX_int32 || Version!=FMath::FloorToDouble(Version) ||
-            !Entry->TryGetStringField(TEXT("hash"),ContentHash)) { Complete=false; continue; }
-        auto Pin=Source; Pin.PackageId=FOGContentId(Key); Pin.Version=static_cast<int32>(Version);
+            !Entry->TryGetStringField(TEXT("hash"),ContentHash) || ContentHash.TrimStartAndEnd().IsEmpty())
+        { Complete=false; continue; }
+        DescriptorOwners.Remove(Package);
+        auto Pin=Source; Pin.PackageId=Package; Pin.Version=static_cast<int32>(Version);
         Pin.ContentHash=MoveTemp(ContentHash); Receipt.Sources.Add(MoveTemp(Pin));
+    }
+    return Complete && DescriptorOwners.IsEmpty();
+}
+FObject NativeSnapshot(const FObject& Parent)
+{
+    const auto Native=Object(Parent,TEXT("native")); FString Schema,Bytes;
+    if (!Native || !Native->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.exact_domain_power.v1") ||
+        !Native->TryGetStringField(TEXT("bytes"),Bytes) || Bytes.IsEmpty()) return nullptr;
+    return Native;
+}
+bool ReadInputPowers(const FObject& Row,const FObject& State,const FOGEntityId& SnapshotOrigin,
+    const FOGContentId& ConceptId,FReceipt& Receipt)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Powers=nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Abilities=nullptr;
+    if (!State || !Row->TryGetArrayField(TEXT("powers"),Powers) ||
+        (State->HasField(TEXT("abilities")) && !State->TryGetArrayField(TEXT("abilities"),Abilities))) return false;
+    const int32 InstalledCount=Abilities?Abilities->Num():0;
+    const bool bConstructed=State->HasField(TEXT("constructed_power"));
+    bool Complete=Powers->Num()==static_cast<int64>(InstalledCount)+static_cast<int32>(bConstructed);
+    const FString System=UOGDomainCombatPowerDefinition::SystemId().ToString();
+    for (int32 Index=0;Index<Powers->Num();++Index)
+    {
+        const auto& Power=(*Powers)[Index];
+        const auto Value=Power && Power->Type==EJson::Object?Power->AsObject():FObject();
+        if (!Value) { Complete=false; continue; }
+        const auto Native=NativeSnapshot(Value);
+        if (Index<InstalledCount)
+        {
+            const auto& Ability=(*Abilities)[Index];
+            const auto Ref=Ability && Ability->Type==EJson::Object?Ability->AsObject():FObject();
+            const auto Id=Content(Ref,TEXT("id")); FString RefSystem;
+            if (!Ref || !Id.IsValid() || !Ref->TryGetStringField(TEXT("system"),RefSystem) || RefSystem!=System)
+            { Complete=false; continue; }
+            Complete&=AddProvenance(Object(Value,TEXT("source")),TEXT("input"),Receipt,System,Id);
+            Complete&=Native.IsValid() && !Value->HasField(TEXT("receipt_id"));
+            continue;
+        }
+        FOrigin Origin;
+        if (!bConstructed || Index!=InstalledCount || Value->HasField(TEXT("source")) || !Native ||
+            !Marker(State,Origin) || Origin.Tick>Receipt.Tick || Origin.Core!=SnapshotOrigin || Origin.Concept!=ConceptId ||
+            Origin.Core!=Entity(Value,TEXT("origin_core_id")) || Origin.Receipt!=Entity(Value,TEXT("receipt_id")) ||
+            Origin.Concept!=Content(Value,TEXT("concept_id")) ||
+            !Value->TryGetStringField(TEXT("original_recipe_hash"),Origin.RecipeHash) || Origin.RecipeHash.IsEmpty())
+        { Complete=false; continue; }
+        Origin.NativeWitness=Hash(Canonical(Native)); Receipt.Origins.Add(MoveTemp(Origin));
     }
     return Complete;
 }
@@ -134,6 +222,10 @@ bool ReadReceipt(const FOGWorldEvent& Event,const FObject& Payload,FReceipt& Out
     auto Fingerprint=MakeShared<FJsonObject>(); Fingerprint->SetStringField(TEXT("event_id"),Out.Id.ToString());
     Fingerprint->SetStringField(TEXT("core"),Out.Core.ToString()); Fingerprint->SetStringField(TEXT("world_tick"),LexToString(Out.Tick));
     Fingerprint->SetStringField(TEXT("payload"),Hash(Event.PayloadJson));
+    TArray<FString> Related; for (const auto& Id:Event.RelatedEntities) Related.Add(Id.ToString()); Related.Sort();
+    TArray<TSharedPtr<FJsonValue>> RelatedValues;
+    for (const auto& Id:Related) RelatedValues.Add(MakeShared<FJsonValueString>(Id));
+    Fingerprint->SetArrayField(TEXT("related"),RelatedValues);
     Out.Witness=Hash(Canonical(Fingerprint));
     int64 SavedTick=0,ContextTick=0;
     if (!Proof || !Request || !PayloadRequest || !Context || !Profile || !PayloadProfile ||
@@ -145,47 +237,53 @@ bool ReadReceipt(const FOGWorldEvent& Event,const FObject& Payload,FReceipt& Out
         Entity(Context,TEXT("core_id"))!=Out.Core || !Entity(Request,TEXT("actor_id")).IsValid() ||
         Entity(Request,TEXT("actor_id"))!=Entity(Payload,TEXT("ruler_id")) ||
         Entity(Context,TEXT("actor_id"))!=Entity(Request,TEXT("actor_id")) ||
+        !Entity(Context,TEXT("location_id")).IsValid() || !Entity(Context,TEXT("territory_id")).IsValid() ||
+        !Object(Context,TEXT("facts")) || !Object(Context,TEXT("evidence")) ||
         !Event.RelatedEntities.Contains(Entity(Request,TEXT("actor_id"))) ||
         Entity(Request,TEXT("target_id"))!=Entity(Payload,TEXT("target_id")) ||
         Entity(Context,TEXT("target_id"))!=Entity(Request,TEXT("target_id")) ||
         !Content(Request,TEXT("operation_id")).IsValid() ||
         Content(Request,TEXT("operation_id"))!=Content(Payload,TEXT("operation_id")) ||
-        Canonical(Request)!=Canonical(PayloadRequest) || Canonical(Profile)!=Canonical(PayloadProfile)) return false;
+        !Canonical(Request).Equals(Canonical(PayloadRequest),ESearchCase::CaseSensitive) ||
+        !Canonical(Profile).Equals(Canonical(PayloadProfile),ESearchCase::CaseSensitive)) return false;
     Out.Concept=Content(Proof,TEXT("concept_id")); Out.Power=Content(Proof,TEXT("power_id"));
     Out.Constructor=Content(Proof,TEXT("constructor_id"));
     const auto ProfileId=Content(Proof,TEXT("profile_id"));
     if (!Out.Concept.IsValid() || !Out.Power.IsValid() || !Out.Constructor.IsValid() || !ProfileId.IsValid() ||
         Out.Concept!=Content(Payload,TEXT("result_concept_id")) ||
         !Proof->TryGetStringField(TEXT("recipe_hash"),Out.RecipeHash) || Out.RecipeHash.IsEmpty()) return false;
-    Out.bValid=true; bool Complete=true;
-    Complete&=AddProvenance(Profile,TEXT("profile"),Out,ProfileId,TEXT("domain_profile"));
-    Complete&=AddProvenance(Object(Proof,TEXT("constructor_provenance")),TEXT("constructor"),Out,Out.Constructor,TEXT("domain_concept_synthesis"));
-    Complete&=AddProvenance(Object(Object(Proof,TEXT("envelope")),TEXT("source")),TEXT("envelope"),Out);
+    const auto Native=NativeSnapshot(Proof);
+    Out.bValid=Native.IsValid();
+    if (Native) Out.NativeWitness=Hash(Canonical(Native));
+    const auto Envelope=Object(Proof,TEXT("envelope"));
+    bool Complete=Out.bValid && Object(Proof,TEXT("profile_definition")) && Object(Proof,TEXT("constructor_definition")) &&
+        Object(Proof,TEXT("result_concept")) && NativeSnapshot(Envelope);
+    Complete&=AddProvenance(Profile,TEXT("profile"),Out,UOGDomainProfileDefinition::SystemId().ToString(),ProfileId);
+    Complete&=AddProvenance(Object(Proof,TEXT("constructor_provenance")),TEXT("constructor"),Out,
+        UOGDomainConceptSynthesisDefinition::SystemId().ToString(),Out.Constructor);
+    Complete&=AddProvenance(Object(Envelope,TEXT("source")),TEXT("envelope"),Out,UOGDomainCombatPowerDefinition::SystemId().ToString());
     const TArray<TSharedPtr<FJsonValue>>* Inputs=nullptr;
-    if (!Proof->TryGetArrayField(TEXT("inputs"),Inputs)) return false;
+    FOGDomainConceptConstructionRequest Selection; FString InputError;
+    if (!Selection.ReadInputs(Request,InputError) || !Proof->TryGetArrayField(TEXT("inputs"),Inputs)) return false;
+    TSet<FOGContentId> ExpectedConcepts,SeenConcepts;
+    for (const auto& Group:Selection.ConceptInputs) for (const auto& Id:Group.Value)
+    {
+        Complete&=!ExpectedConcepts.Contains(Id);
+        ExpectedConcepts.Add(Id);
+    }
     for (const auto& Input:*Inputs)
     {
         const auto Row=Input && Input->Type==EJson::Object?Input->AsObject():FObject();
-        const TArray<TSharedPtr<FJsonValue>>* Powers=nullptr;
-        if (!Row || !Row->TryGetArrayField(TEXT("powers"),Powers)) { Complete=false; continue; }
-        for (const auto& Power:*Powers)
-        {
-            const auto Value=Power && Power->Type==EJson::Object?Power->AsObject():FObject();
-            if (!Value) { Complete=false; continue; }
-            if (Value->HasField(TEXT("source")))
-            {
-                Complete&=AddProvenance(Object(Value,TEXT("source")),TEXT("input"),Out); continue;
-            }
-            FOrigin Origin; FOGContentId Constructor;
-            if (!Marker(Object(Object(Row,TEXT("concept")),TEXT("state")),Origin,Constructor) || Origin.Tick>Out.Tick ||
-                Origin.Core!=Entity(Value,TEXT("origin_core_id")) || Origin.Receipt!=Entity(Value,TEXT("receipt_id")) ||
-                Origin.Concept!=Content(Value,TEXT("concept_id")) || !Object(Value,TEXT("native")) ||
-                !Value->TryGetStringField(TEXT("original_recipe_hash"),Origin.RecipeHash) || Origin.RecipeHash.IsEmpty())
-            { Complete=false; continue; }
-            Out.Origins.Add(MoveTemp(Origin));
-        }
+        const auto Concept=Object(Row,TEXT("concept")); const auto Id=Content(Concept,TEXT("concept_id"));
+        FString GroupName; int64 Occurrence=0;
+        const auto* Group=Row && Row->TryGetStringField(TEXT("group"),GroupName)?Selection.ConceptInputs.Find(FName(*GroupName)):nullptr;
+        if (!Group || !ExactTick(Row,TEXT("occurrence"),Occurrence) || Occurrence>=Group->Num() ||
+            Id!=(*Group)[static_cast<int32>(Occurrence)] || SeenConcepts.Contains(Id) || Entity(Concept,TEXT("core_id"))!=Out.Core)
+        { Complete=false; continue; }
+        SeenConcepts.Add(Id);
+        Complete&=ReadInputPowers(Row,Object(Concept,TEXT("state")),Entity(Concept,TEXT("origin_core_id")),Id,Out);
     }
-    return Complete;
+    return Complete && SeenConcepts.Num()==ExpectedConcepts.Num();
 }
 bool Inherited(IOGWorldStore& Store,const FOGEntityId& Current,const FOrigin& Origin,int64 Tick,
     bool& Found,FString& Witness,FString& Error)
@@ -271,7 +369,7 @@ bool FOGDomainConstructionDependencies::Read(IOGWorldStore& Store,int64 WorldTic
             Origin.bValid=Receipt.bValid && Actual && Actual->bValid && Actual->Core==Origin.Core &&
                 Actual->Concept==Origin.Concept && Actual->Power==Origin.Power && Actual->Tick==Origin.Tick &&
                 Actual->Constructor==Origin.Constructor && Actual->Tick<=Receipt.Tick &&
-                Actual->RecipeHash==Origin.RecipeHash && Origin.Receipt!=Receipt.Id;
+                Actual->RecipeHash==Origin.RecipeHash && Actual->NativeWitness==Origin.NativeWitness && Origin.Receipt!=Receipt.Id;
             if (Origin.bValid)
             {
                 bool bInherited=false;
@@ -312,7 +410,9 @@ bool FOGDomainConstructionDependencies::Read(IOGWorldStore& Store,int64 WorldTic
     {
         bool Found=false; FOGDomainCoreRecord Core;
         if (!Store.TryReadDomainCore(Id,Found,Core,Error)) return false;
-        if (!Found || Core.CreatedWorldTick>WorldTick) continue;
+        if (!Found || Core.CoreId!=Id || Core.CreatedWorldTick<0)
+        { Candidate.bComplete=false; Issues.Add(Id.ToString()); continue; }
+        if (Core.CreatedWorldTick>WorldTick) continue;
         TArray<FOGDomainCoreConceptRecord> Concepts;
         if (!Store.ListDomainCoreConcepts(Id,Concepts,Error)) return false;
         for (const auto& Concept:Concepts)
@@ -325,15 +425,16 @@ bool FOGDomainConstructionDependencies::Read(IOGWorldStore& Store,int64 WorldTic
             {
                 if (!ExactTick(State,TEXT("updated_world_tick"),Updated))
                 { Candidate.bComplete=false; Issues.Add(StateWitness); continue; }
-                if (Updated>WorldTick) continue;
+                if (Updated>WorldTick) { Candidate.bComplete=false; Issues.Add(StateWitness); continue; }
             }
-            FOrigin Origin; FOGContentId Constructor;
-            if (!Marker(State,Origin,Constructor)) { Candidate.bComplete=false; Issues.Add(StateWitness); continue; }
-            if (Origin.Tick>WorldTick) continue;
+            FOrigin Origin;
+            if (!Marker(State,Origin) || Origin.Tick>WorldTick || (State->HasField(TEXT("updated_world_tick")) && Updated<Origin.Tick))
+            { Candidate.bComplete=false; Issues.Add(StateWitness); continue; }
             auto* Receipt=Receipts.Find(Origin.Receipt);
             if (Concept.CoreId!=Id || !Receipt || !Receipt->bValid || Origin.Core!=Receipt->Core ||
+                Concept.OriginSourceCoreId!=Origin.Core ||
                 Origin.Concept!=Concept.ConceptId || Origin.Concept!=Receipt->Concept || Origin.Power!=Receipt->Power ||
-                Constructor!=Receipt->Constructor || Origin.Tick!=Receipt->Tick)
+                Origin.Constructor!=Receipt->Constructor || Origin.Tick!=Receipt->Tick)
             { Candidate.bComplete=false; Issues.Add(StateWitness); continue; }
             bool bInherited=false; FString Lineage;
             if (!Inherited(Store,Id,Origin,WorldTick,bInherited,Lineage,Error)) return false;

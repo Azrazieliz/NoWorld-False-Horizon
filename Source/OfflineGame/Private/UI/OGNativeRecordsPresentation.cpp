@@ -98,6 +98,14 @@ bool Matches(const FOGNativeRecordRow& Row,const FOGNativeRecordsQuery& Query)
         FOGNativeRecordsPresentation::CategoryTitle(Row.Category).Contains(Search,ESearchCase::IgnoreCase) ||
         FOGReportPresentation::KnowledgeStateLabel(Row.KnowledgeState).Contains(Search,ESearchCase::IgnoreCase);
 }
+FString KnowledgeRowKey(const FOGEntityId& Owner,const FOGKnowledgeFactCursor& Cursor)
+{
+    const FString Identity=Owner.ToString()+TEXT("|")+LexToString(Cursor.StorageFactKey.Len())+TEXT("|")+
+        Cursor.StorageFactKey+TEXT("|")+Cursor.SubjectEntityId.ToString();
+    const FTCHARToUTF8 Bytes(*Identity);
+    FMD5 Hash; Hash.Update(reinterpret_cast<const uint8*>(Bytes.Get()),Bytes.Length());
+    uint8 Digest[16]; Hash.Final(Digest); return BytesToHex(Digest,16).ToLower();
+}
 bool ReadKnownName(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Subject,int64 Tick,
     TMap<FOGEntityId,FString>& Names,FString& Error)
 {
@@ -211,7 +219,7 @@ bool FOGNativeRecordsPresentation::ReadIntelligencePage(IOGWorldStore& Store,con
         if (Knowledge.KnowledgeState==EOGUiKnowledgeState::Unknown) continue;
         if (!ReadKnownName(Store,Ruler,Fact.SubjectEntityId,Tick,Names,Error) ||
             !ReadKnownName(Store,Ruler,Knowledge.SourceEntityId,Tick,Names,Error)) return false;
-        FOGNativeRecordRow Row; Row.Key=FMD5::HashAnsiString(*(Ruler.ToString()+TEXT("|")+Fact.FactKey.ToString()+TEXT("|")+Fact.SubjectEntityId.ToString()));
+        FOGNativeRecordRow Row; Row.Key=KnowledgeRowKey(Ruler,Entry.Cursor);
         Row.SubjectId=Fact.SubjectEntityId; Row.SourceEventId=Knowledge.SourceEventId; Row.WorldTick=Fact.UpdatedWorldTick;
         Row.Category=CategoryFor(Fact.FactKey); Row.KnowledgeState=Knowledge.KnowledgeState;
         Row.ConfidenceBps=FMath::Clamp(Knowledge.ConfidenceBps,0,10000);
@@ -231,7 +239,7 @@ bool FOGNativeRecordsPresentation::ReadIntelligencePage(IOGWorldStore& Store,con
         LastShown=Entry.Cursor; Candidate.Add(MoveTemp(Row));
     }
     if (!Next.IsValid()) Next=BackendNext;
-    if (Before.IsValid() && Next.IsValid() && (Next==Before || Next.UpdatedWorldTick>Before.UpdatedWorldTick))
+    if (Next.IsValid() && !Next.Follows(Before))
     { Next={}; Error=TEXT("Knowledge continuation did not advance."); return false; }
     if (!Finish(Store,Stamp,Error)) { Next={}; return false; }
     Out=MoveTemp(Candidate); return true;

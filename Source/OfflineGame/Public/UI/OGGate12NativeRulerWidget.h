@@ -42,6 +42,7 @@ class UScrollBox;
 class UWrapBox;
 class UOGNativePresentationBackdrop;
 class UOGNativeLogisticsWidget;
+class UOGNativeDomainConceptWidget;
 class UEditableTextBox;
 class UOGGate12CharacterVisualCatalog;
 class AOGGate12CharacterPreviewStage;
@@ -252,6 +253,7 @@ private:
     FDelegateHandle ContentLibraryHandle;
     FOGEntityId TerritoryStrategyRuler;
     UPROPERTY(Transient) TObjectPtr<UOGNativeLogisticsWidget> NativeLogisticsPanel;
+    UPROPERTY(Transient) TObjectPtr<UOGNativeDomainConceptWidget> NativeDomainConceptPanel;
     int32 TerritorySection=0;
     bool bTerritoryDomainsOnly=false;
     bool bTerritoryCommandBusy=false;
@@ -264,6 +266,7 @@ private:
     TMap<FOGEntityId,FOGDomainCoreRecord> VisibleDomainCores;
     FOGEntityId SelectedDomainCore;
     FOGEntityId SelectedDomainTarget;
+    FOGContentId SelectedDomainConstruction;
     TMap<FString,FOGEntityId> DomainTargetOptions;
     TSet<FOGContentId> VisibleGenesisProfiles;
     FName PendingTerritoryAction;
@@ -495,6 +498,7 @@ private:
     void BuildTerritory();
     void ResetTerritoryStrategy();
     void ClearTerritoryStrategyReview();
+    void HandleDomainConstructionApplied();
     void SaveTerritoryMapView();
     void RebuildTerritoryHoldingRows();
     UFUNCTION() void HandleTerritorySearch(const FText& Search);

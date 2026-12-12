@@ -44,6 +44,7 @@ private:
     UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> Meshes;
     UPROPERTY(Transient) TArray<TObjectPtr<UOGWorldSimulationLocationComponent>> Frames;
     TArray<TArray<FOGEntityId>> InstanceLocations;
+    TArray<TArray<FTransform>> PreparedInstanceTransforms;
     TWeakObjectPtr<UOGWorldSimulationLocationComponent> ParentFrame;
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     TUniquePtr<FOGDefinitionConsumerLease> Source;
@@ -65,6 +66,7 @@ private:
     void CompleteLoad(uint64 Generation);
     void AdvancePreparation();
     bool PrepareNode(const FOGConstructedWorldNode& Node,FString& Error);
+    bool ValidatePreparedComponents(FString& Error) const;
     void CommitPreparedConstruction(uint64 Generation);
     void HandleEvents(const TArray<FOGWorldEvent>& Events);
     void HandleDefinitions(int64 Revision);

@@ -17,7 +17,7 @@ The selected holding supplies these native sections:
 | Section | Current connected source |
 | --- | --- |
 | Territory | Owned claim state, actual population where control remains, Main Territory designation and reviewed designation change |
-| Domain / Core | Owned manageable hearts, Domain state, durability, stored Reserve/debt, Conditions, Concepts, retained lineage, actual operations and eligible crystallization |
+| Domain / Core | Owned manageable hearts, Domain state, durability, stored Reserve/debt, Conditions, Concepts, retained lineage, actual operations, ordered Concept construction and eligible crystallization |
 | Projects | Existing owned Project order, phase, role assignment and reviewed issue interface |
 | Dispatch | Existing Gathering/Dispatch planning, party preview, orders and command interface |
 | Armies / War | Actual led-faction armies at the holding, normalized capabilities, involved wars and known fronts |
@@ -34,7 +34,9 @@ Inspection requires stable game-thread canonical reads, the current admitted Cor
 
 An operation review contains its exact actor/Core/target/operation identities, current fixed authored costs and balances, stored Reserve/debt, authored overdraw consequences and durability changes. Structural blockers include lifecycle, control, local recovery, awakening state, actor resources, target existence and exceptional reconstitution Project conditions. The review's request-availability flag is not an execution grant. Final authored eligibility, Reserve settlement and mechanical consequences remain in the existing Domain command transaction.
 
-The native panel shows only actual recorded Concepts and retained inherited history. It does not expose the authored eligibility JSON, future Concept results, hidden qualification predicates or internal source identifiers. Concept synthesis is not replaced with a fixed result picker.
+The native panel shows actual recorded Concepts and retained inherited history. Its dedicated Concept composer reads the selected operation's actual constructor and lets the player add, remove and reorder active owned Concepts in its source-defined groups. The groups' count limits, allowed inputs, contribution families, grade-source position and explicit input fate remain source-owned. No fixed catalogue of named combinations or grade/power formula is added.
+
+The composer verifies current effective-controller/sovereign Domain authority before disclosing its source choices. Qualified review comes from `FOGDomainConceptSynthesisService::Review`, paired with the existing operation cost projection by `FOGDomainConstructionManagement`. It shows actual admitted result mechanics and grade alongside actor resources, Reserve/debt and durability consequences. Hidden eligibility JSON, private qualification evidence and internal source identifiers are not displayed. Missing real names or descriptions remain explicitly unavailable. See `NATIVE_DOMAIN_CONCEPT_COMPOSER_20261212.md` for display addresses and lifecycle details.
 
 Optional targets are limited to the Ruler, selected owned holding/location, presently available roster Manifestations and completed owned local Projects. The recovery path selects a real completed local Project; it cannot conjure one or treat ordinary repair as lost-heart reconstitution. Targets are re-read by the review and the actual command.
 
@@ -49,12 +51,15 @@ All changes use `UOGGameCoreSubsystem::ExecuteWorldStrategicCommand` and the exi
 | Make Main Territory | `SetMainTerritory` |
 | Crystallize an eligible Core | `CrystallizeCore` |
 | Apply a current Core operation | `CoreOperation` |
+| Construct from ordered actual Concepts | `CoreOperation` with explicit `concept_inputs`, delegating to the existing constructor transaction |
 
 The interface captures a fresh request identity for a reviewed action. Confirming re-reads the current review, compares its private staleness witness and asks for a renewed review when the visible resources, identity, source or relevant state changed. The `management_review_witness` payload is checked again inside the strategic runtime after the Core subsystem's clock pump and before the Domain command's transaction. Existing callers without a management-review payload keep the established command contract and receipt replay behavior. The witness is a stale-review check, never authorization or gameplay authority.
 
+Explicit Concept inputs use a separate `construction_review_witness`, preserving the generic operation guard. The persistent request ID is bound to the reviewed ordered inputs, actual recipe and current cost/source state. The same canonical command rechecks this evidence after the clock pump and invokes the real paid construction service. The UI acknowledges the exact saved operation/proof join and retains an unresolved submitted command for recovery/replay with its original request identity. A failure to display an already saved result cannot silently cause another payment request.
+
 Actual command receipt success is reported separately from projection-refresh failure: a committed change remains saved even if the native panel subsequently needs a refresh. Command failures retain detailed diagnostics in logging and show player-facing guidance.
 
-Pending reviews clear on holding/Core/target/section changes, explicit refresh, destination departure, owner changes, canonical runtime release and widget destruction. Re-entrant native command submission is guarded. Page reconstruction retains only viewport preferences and current valid selections, not a bypass around command review.
+Pending reviews clear on holding/Core/target/section changes, explicit refresh, destination departure, owner changes, canonical runtime release and widget destruction. The Concept editor can retain its local ordered draft during an ordinary same-context page reconstruction; an unresolved submitted intent keeps its original identity until checked or replayed. A different owner/Core/target/operation or canonical release clears that editor context. Re-entrant submission and stale child-button generations are guarded. Callback continuations verify the current UI context and WorldStore before applying feedback or selections.
 
 ## Explicit remaining implementation boundaries
 

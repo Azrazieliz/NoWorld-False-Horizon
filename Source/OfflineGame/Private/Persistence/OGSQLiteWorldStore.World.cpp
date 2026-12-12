@@ -919,7 +919,7 @@ bool FOGSQLiteWorldStore::ListKnowledgeFactsPage(const FOGEntityId& Owner,int64 
 {
     Out.Reset(); Next={}; Error.Reset();
     if (!Database || !Owner.IsValid() || Tick<0 || Limit<=0 || Limit>1000 ||
-        (Before.IsValid() && (Before.UpdatedWorldTick<0 || FName(*Before.StorageFactKey).IsNone())))
+        (Before.IsValid() && Before.UpdatedWorldTick<0))
     { Error=TEXT("Knowledge continuation requires a current owner, exact chronology and a finite read batch."); return false; }
     FString Sql=TEXT("SELECT fact_key,subject_entity_id,updated_world_tick FROM knowledge_facts ")
         TEXT("WHERE owner_entity_id=? AND updated_world_tick<=? AND learned_world_tick<=? ");
@@ -931,9 +931,10 @@ bool FOGSQLiteWorldStore::ListKnowledgeFactsPage(const FOGEntityId& Owner,int64 
     { Error=LastError(TEXT("Prepare Knowledge continuation")); return false; }
     const auto Fail=[&](const FString& Reason)
     { Error=Reason; sqlite3_finalize(Statement); Out.Reset(); Next={}; return false; };
+    const int64 NewestAllowed=Before.IsValid()?FMath::Min(Tick,Before.UpdatedWorldTick):Tick;
     int32 Parameter=1;
     if (!BindWorldText(Statement,Parameter++,Owner.ToString()) ||
-        sqlite3_bind_int64(Statement,Parameter++,Tick)!=SQLITE_OK ||
+        sqlite3_bind_int64(Statement,Parameter++,NewestAllowed)!=SQLITE_OK ||
         sqlite3_bind_int64(Statement,Parameter++,Tick)!=SQLITE_OK)
         return Fail(LastError(TEXT("Bind Knowledge continuation owner")));
     if (Before.IsValid())
@@ -945,22 +946,28 @@ bool FOGSQLiteWorldStore::ListKnowledgeFactsPage(const FOGEntityId& Owner,int64 
             !BindWorldText(Statement,Parameter++,Before.SubjectEntityId.IsValid()?Before.SubjectEntityId.ToString():FString()))
             return Fail(LastError(TEXT("Bind exact Knowledge continuation key")));
     }
-    if (sqlite3_bind_int(Statement,Parameter,Limit)!=SQLITE_OK)
+    if (sqlite3_bind_int(Statement,Parameter,Limit+1)!=SQLITE_OK)
         return Fail(LastError(TEXT("Bind Knowledge read batch")));
     for (;;)
     {
         const int32 Step=sqlite3_step(Statement);
         if (Step==SQLITE_DONE) break;
         if (Step!=SQLITE_ROW) return Fail(LastError(TEXT("Read Knowledge continuation")));
+        if (Out.Num()==Limit) { Next=Out.Last().Cursor; break; }
         FOGKnowledgeFactPageEntry Entry;
         Entry.Cursor.StorageFactKey=WorldColumnText(Statement,0);
-        const FName Key(*Entry.Cursor.StorageFactKey);
         const FString Subject=WorldColumnText(Statement,1);
         Entry.Cursor.SubjectEntityId=ParseWorldEntityId(Subject);
-        if (Key.IsNone() || (!Subject.IsEmpty() && !Entry.Cursor.SubjectEntityId.IsValid()) ||
+        const FString CanonicalSubject=Entry.Cursor.SubjectEntityId.IsValid()?Entry.Cursor.SubjectEntityId.ToString():FString();
+        if (Entry.Cursor.StorageFactKey.IsEmpty() ||
+            !Subject.Equals(CanonicalSubject,ESearchCase::CaseSensitive) ||
             !OGSQLiteExactInteger::InRange(Statement,2,0,Tick))
             return Fail(TEXT("The stored Knowledge continuation has invalid identity or chronology."));
+        const FName Key(*Entry.Cursor.StorageFactKey);
+        if (Key.IsNone()) return Fail(TEXT("The stored Knowledge continuation has an invalid fact key."));
         Entry.Cursor.UpdatedWorldTick=sqlite3_column_int64(Statement,2);
+        const auto& Previous=Out.IsEmpty()?Before:Out.Last().Cursor;
+        if (!Entry.Cursor.Follows(Previous)) return Fail(TEXT("The stored Knowledge continuation did not advance."));
         // Check FName aliases even when another spelling lies in a different
         // page. Reuse the exact historical identity rule, never SQL NOCASE.
         FString ExactKey;
@@ -978,7 +985,6 @@ bool FOGSQLiteWorldStore::ListKnowledgeFactsPage(const FOGEntityId& Owner,int64 
         Out.Add(MoveTemp(Entry));
     }
     sqlite3_finalize(Statement);
-    if (Out.Num()==Limit) Next=Out.Last().Cursor;
     return true;
 }
 

@@ -4,12 +4,15 @@
 #include "Blueprint/WidgetTree.h"
 #include "Components/ComboBoxString.h"
 #include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Engine/GameInstance.h"
+#include "Persistence/OGWorldStore.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
 #include "UI/OGNativeUiStyle.h"
+#include "UI/OGNativeDomainConceptWidget.h"
 #include "World/OGProjectService.h"
 #include "World/OGTerritoryControlService.h"
 
@@ -183,6 +186,24 @@ void UOGGate12NativeRulerWidget::BuildDomainManagement(UOGGate12RulerSessionSubs
         if (Inspection.Operations.IsEmpty()) AddMessage(Content,TEXT("This Core has no available management actions."),17,DomainMuted);
         for (const auto& Operation:Inspection.Operations)
             AddAction(Content,OperationName(Operation),TEXT("strategy/operation/")+Operation.OperationId.ToString(),!bTerritoryCommandBusy);
+        if (SelectedDomainConstruction.IsValid())
+        {
+            const auto* Operation=Inspection.Operations.FindByPredicate([&](const auto& Value)
+                {return Value.OperationId==SelectedDomainConstruction && Value.ConceptSynthesis.Id.IsValid();});
+            if (!Operation) ClearTerritoryStrategyReview();
+            else
+            {
+                if (!NativeDomainConceptPanel)
+                {
+                    NativeDomainConceptPanel=WidgetTree->ConstructWidget<UOGNativeDomainConceptWidget>();
+                    NativeDomainConceptPanel->SetAppliedCallback(FSimpleDelegate::CreateUObject(
+                        this,&ThisClass::HandleDomainConstructionApplied));
+                }
+                NativeDomainConceptPanel->BindContext(Session.BoundRulerId,Holding.TerritoryId,SelectedDomainCore,SelectedDomainTarget,SelectedDomainConstruction);
+                Content->AddChildToVerticalBox(NativeDomainConceptPanel)->SetPadding(FMargin(0.f,16.f));
+                AddAction(Content,TEXT("CLOSE CONSTRUCTION"),TEXT("strategy/cancel"));
+            }
+        }
         if (!Error.IsEmpty()) FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error);
     }
     else
@@ -246,6 +267,33 @@ void UOGGate12NativeRulerWidget::BuildDomainManagement(UOGGate12RulerSessionSubs
         AddAction(Content,TEXT("CRYSTALLIZE CORE"),TEXT("strategy/confirm"),PendingDomainGenesis.bAvailable && !bTerritoryCommandBusy);
         AddAction(Content,TEXT("CANCEL"),TEXT("strategy/cancel"));
     }
+}
+
+void UOGGate12NativeRulerWidget::HandleDomainConstructionApplied()
+{
+    auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    auto* Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
+    FOGCanonicalReadStamp Before,After;
+    if (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=TerritoryStrategyRuler ||
+        Session->CurrentDestination!=EOGRulerPrimaryDestination::Territory || !SelectedDomainConstruction.IsValid() ||
+        !Store || !Store->TryGetCanonicalReadStamp(Before)) return;
+    const auto Ruler=Session->BoundRulerId,SelectedCore=SelectedDomainCore;
+    const auto Operation=SelectedDomainConstruction;
+    FString Error;
+    const bool Refreshed=Session->RefreshCanonicalProjections(Error);
+    if (!IsValid(this) || !IsValid(Session) || !IsValid(Core) || !Core->IsCoreReady() || Core->GetWorldStore()!=Store ||
+        !Store->TryGetCanonicalReadStamp(After) || Before.DatabaseEpoch!=After.DatabaseEpoch ||
+        !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Ruler || TerritoryStrategyRuler!=Ruler ||
+        Session->CurrentDestination!=EOGRulerPrimaryDestination::Territory || SelectedDomainCore!=SelectedCore ||
+        SelectedDomainConstruction!=Operation) return;
+    TerritoryFeedback=TEXT("The new Concept and its source history are saved. The listed costs and input changes were applied together.");
+    if (!Refreshed)
+    {
+        FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error);
+        TerritoryFeedback+=TEXT(" Refresh this view to recover the latest Domain details.");
+    }
+    BuildCurrentPage();
 }
 
 void UOGGate12NativeRulerWidget::HandleTerritoryStrategyAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session)
@@ -318,7 +366,11 @@ void UOGGate12NativeRulerWidget::HandleTerritoryStrategyAction(const FString& Ac
         if (!Id.IsValid() || !Selected || Selected->TerritoryId!=SelectedTerritoryId) return;
         if (FOGDomainManagement::ReviewOperation(*Store,Host,Session.BoundRulerId,SelectedDomainCore,Id,SelectedDomainTarget,
             Tick,PendingDomainOperation,Error))
-        { PendingTerritoryAction=TEXT("operation"); PendingTerritoryRequest=FOGEntityId::NewId(); }
+        {
+            if (PendingDomainOperation.BlockedReason==TEXT("concept_construction"))
+            { SelectedDomainConstruction=Id; PendingDomainOperation={}; }
+            else { PendingTerritoryAction=TEXT("operation"); PendingTerritoryRequest=FOGEntityId::NewId(); }
+        }
         else Failure(Error);
     }
     else if (Action.StartsWith(TEXT("strategy/genesis/")))

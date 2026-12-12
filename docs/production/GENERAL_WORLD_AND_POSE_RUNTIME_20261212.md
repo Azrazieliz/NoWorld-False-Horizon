@@ -27,16 +27,16 @@ Attach `UOGWorldConstructionComponent` to the actual streamed actor containing t
 3. Finds one real, unscaled parent coordinate frame.
 4. Asynchronously loads original source meshes and materials.
 5. Stages instanced native geometry and individual stable Location frames.
-6. Publishes those frames for native body placement only when the complete staged set is ready.
-7. Applies authored collision and navigation participation.
+6. Applies authored collision and navigation participation while deferring overlap updates.
+7. Revalidates the full registered frame and mesh set and the native instance mappings, publishes readiness and placement together, then updates overlaps.
 
 `ResolveHitLocation` maps a real blocking instance hit to its canonical Location. Semantic-only constructions report `SemanticOnly`; they do not claim collision or playable scenery. No arbitrary fallback meshes are generated. Consumers retain their package source until native objects are released. Source revision changes or later canonical geometric changes require the corresponding actual adapter and never regenerate original geography over persistent changes.
 
 Native preparation now advances across game frames under operation and elapsed-time scheduling budgets. The async asset callback hands off to the `Realizing` state; it does not allocate the complete construction. Native node/instance preparation, staged coordinate registration and hidden collision-disabled mesh registration retain their exact cursors, original source lease and canonical order. These are execution budgets rather than game limits: all committed nodes remain required. Core release, source invalidation, parent-frame loss or changed canonical geography cancels and releases the staged construction. Original enum values remain unchanged; `Realizing` is appended.
 
-No generated frame becomes available for body placement before the whole construction passes its final canonical/source review and native activation. There is deliberately no partial ready claim. The asset loading handle retains still-unconsumed native assets across preparation frames; exact loaded asset identities are checked against the authored soft paths, so redirects cannot supply a different mesh or material.
+Generated frames become available for body placement after the whole construction passes its final canonical/source review and native activation. Overlap listeners see the published placement frames and hit mappings. If a listener releases or replaces the construction, the old generation stops dispatching overlaps. The asset loading handle retains still-unconsumed native assets across preparation frames. Exact loaded asset identities are checked against the authored soft paths.
 
-The budgets do not preempt a single native engine operation. Final collision/navigation activation and the full canonical validation/parent-frame discovery remain indivisible; budgets are per component, not a global cross-World admission scheduler. Further large-construction work must include those costs and actual native profiling. No frame-time result is claimed here.
+The budgets do not preempt a single native engine operation. Final collision/navigation activation, full canonical and native validation, parent-frame discovery and overlap updates still run in one game frame. The budgets apply per component. Further large-construction work must include those costs and actual native profiling. No frame-time result is claimed here.
 
 Scope still requiring further implementation includes native Landscape generation, authored fracture/reconstruction, production terrain tiles, geometric connectors and navigation baking for every topology, fully incremental activation of extremely large individual constructions, and a semantic interpretation of every climate/ecology property. Current construction realizes modular installed geometry and canonical hierarchical geography. Separate authored effects remain responsible for actual ecology, civilization, resource, and population consequences.
 

@@ -62,9 +62,10 @@ bool SameObservedSources(const TArray<FOGNativeContentChangeWitness>& Left,const
         if (A.Id!=B.Id || A.bHasRecord!=B.bHasRecord || A.bHasNativeSnapshot!=B.bHasNativeSnapshot ||
             !SameRequirements(A.Requirements,B.Requirements)) return false;
         if (A.bHasRecord && !FOGNativeContentLibrary::SameRecord(A.Record,B.Record)) return false;
-        if (A.bHasNativeSnapshot && (!SameSource(A.Native.Record,B.Native.Record) ||
+        if (A.bHasNativeSnapshot && (!FOGNativeContentLibrary::SameRecord(A.Native.Record,B.Native.Record) ||
             A.Native.bContentAdmitted!=B.Native.bContentAdmitted ||
             A.Native.bPhysicalResidencyConfirmed!=B.Native.bPhysicalResidencyConfirmed ||
+            A.Native.ActiveLeaseCount!=B.Native.ActiveLeaseCount || A.Native.FileSizeBytes!=B.Native.FileSizeBytes ||
             !SameNativeRequirements(A.Native.RequiredPackages,B.Native.RequiredPackages))) return false;
     }
     return true;
@@ -220,6 +221,9 @@ bool FOGNativeContentLibrary::ReviewDisable(IOGWorldStore& Store,const FOGOption
     if (!FOGDomainConstructionDependencies::Read(Store,WorldTick,Impact,Candidate.DomainDependencies,Error)) return false;
     for (const auto& Key:Candidate.DomainDependencies.Packages)
     {
+        // A shared package should contribute the same current observation to both witnesses.
+        if (const auto* Affected=Candidate.Affected.FindByPredicate([&](const auto& Source){return Source.Id==Key;}))
+        { Candidate.RetainedDomainSources.Add(*Affected); continue; }
         FOGNativeContentChangeWitness Source;
         if (!ObserveSource(Store,Host,Key,Source,Error)) return false;
         Candidate.RetainedDomainSources.Add(MoveTemp(Source));
