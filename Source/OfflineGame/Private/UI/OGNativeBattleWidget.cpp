@@ -3,6 +3,7 @@
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGUiViewModelService.h"
 #include "UI/OGNativeUiContent.h"
+#include "UI/OGNativeCombatHistoryWidget.h"
 #include "Misc/ScopeExit.h"
 
 #include "World/OGStartingRegionPresentation.h"
@@ -84,7 +85,7 @@ int32 CycleTurnHpThreshold(int32 Current)
 const FLinearColor Gold(.82f,.73f,.57f,1);
 const FLinearColor Pale(.93f,.91f,.95f,1);
 }
-void UOGNativeBattleButton::Invoke() { if (Screen) Screen->Activate(Command,TargetIndex); }
+void UOGNativeBattleButton::Invoke() { if (Screen && GetIsEnabled()) Screen->ActivatePresented(*this); }
 bool UOGNativeBattleWidget::IsForCharacter(const AOGWorldPrototypeCharacter* InCharacter) const { return Character.Get()==InCharacter; }
 void UOGNativeBattleWidget::BindCharacter(AOGWorldPrototypeCharacter* InCharacter)
 {
@@ -157,7 +158,46 @@ void UOGNativeBattleWidget::NativeDestruct()
     Super::NativeDestruct();
 }
 
-void UOGNativeBattleWidget::AddButton(UPanelWidget* Parent,const FString& Label,const FString& Hint,
+TArray<FOGEntityId> UOGNativeBattleWidget::ReadSelection() const
+{
+    if (!Character.IsValid()) return {};
+    TArray<FOGEntityId> Selection=Character->GetSelectedCanonicalTurnTargets();
+    if (Selection.IsEmpty() && Character->HasTargetHudProjectionForHud())
+        Selection.Add(Character->GetTargetHudProjectionForHud().TargetEntityId);
+    return Selection;
+}
+
+void UOGNativeBattleWidget::StampButton(UOGNativeBattleButton& Button)
+{
+    Button.PresentedSignature=Signature;
+    Button.PresentedSource=RenderedSource;
+    Button.PresentedSelection=ReadSelection();
+    LiveButtons.Add(&Button);
+    const auto* Game=GetGameInstance();
+    const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!Battle) return;
+    const auto& State=Battle->GetState();
+    Button.PresentedBattle=State.BattleId;
+    Button.PresentedExecutionMode=static_cast<uint8>(State.ExecutionMode);
+    Button.PresentedStatus=static_cast<uint8>(State.Status);
+    if (State.ExecutionMode==EOGCombatExecutionMode::Turn)
+        Button.PresentedTurnSequence=Battle->GetLog().GetNextSequence();
+    if (Button.Command==TEXT("ruler_command_issue"))
+    {
+        if (State.RulerCommandSlots.IsValidIndex(Button.TargetIndex))
+            Button.PresentedRulerCommand=State.RulerCommandSlots[Button.TargetIndex];
+        Button.PresentedTarget=RulerCommandFocus;
+    }
+    else if (Button.Command.IsNone() || Button.Command==TEXT("ruler_command_target") ||
+        Button.Command==TEXT("formation_unit"))
+    {
+        if (State.Units.IsValidIndex(Button.TargetIndex))
+            Button.PresentedTarget=State.Units[Button.TargetIndex].UnitEntityId;
+    }
+}
+
+UOGNativeBattleButton* UOGNativeBattleWidget::AddButton(UPanelWidget* Parent,const FString& Label,const FString& Hint,
     FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width)
 {
     auto* Bounds=WidgetTree->ConstructWidget<USizeBox>();
@@ -165,6 +205,7 @@ void UOGNativeBattleWidget::AddButton(UPanelWidget* Parent,const FString& Label,
     Parent->AddChild(Bounds);
     auto* Button=WidgetTree->ConstructWidget<UOGNativeBattleButton>();
     Button->Screen=this; Button->Command=Command; Button->TargetIndex=TargetIndex;
+    StampButton(*Button);
     // Native touch, keyboard and gamepad share the same authoritative action.
     Button->SetIsEnabled(Enabled); Button->SetToolTipText(FText::FromString(Hint));
     Button->SetBackgroundColor(Selected?FLinearColor(.26f,.17f,.31f,1):FLinearColor(.07f,.045f,.105f,1));
@@ -176,6 +217,7 @@ void UOGNativeBattleWidget::AddButton(UPanelWidget* Parent,const FString& Label,
     Text->SetColorAndOpacity(Selected?Gold:Enabled?Pale:FLinearColor(.49f,.47f,.53f,1));
     if (auto* NativeButtonSlot=Cast<UButtonSlot>(Button->AddChild(Text)))
     { NativeButtonSlot->SetPadding(FMargin(12,10)); NativeButtonSlot->SetVerticalAlignment(VAlign_Center); }
+    return Button;
 }
 FString UOGNativeBattleWidget::CombatFailure(const FString& Diagnostic) const
 {
@@ -239,6 +281,7 @@ void UOGNativeBattleWidget::AddTargetCard(const FString& Name,const FString& Con
     Targets->AddChild(Bounds);
     auto* Button=WidgetTree->ConstructWidget<UOGNativeBattleButton>();
     Button->Screen=this; Button->Command=Action; Button->TargetIndex=Index; Button->SetIsEnabled(Enabled);
+    StampButton(*Button);
     Button->OnClicked.AddDynamic(Button,&UOGNativeBattleButton::Invoke); FOGNativeUiStyle::SkinButton(*Button);
     auto* Column=WidgetTree->ConstructWidget<UVerticalBox>();
     const auto Text=[&](const FString& Value,int32 Size,const FLinearColor& Color)
@@ -277,6 +320,7 @@ void UOGNativeBattleWidget::Refresh()
         Battle->GetState().Status==EOGTurnBattleStatus::NotStarted)
     { CloseTurnInspection(); SetVisibility(ESlateVisibility::Collapsed); return; }
     const auto& State=Battle->GetState();
+    RenderedSource=FOGEntityId();
     ApplyCombatLayout(State.ExecutionMode==EOGCombatExecutionMode::World && State.Status!=EOGTurnBattleStatus::Completed);
     if (RulerCommandBattle != State.BattleId || State.ExecutionMode != EOGCombatExecutionMode::Turn)
     {
@@ -301,9 +345,9 @@ void UOGNativeBattleWidget::Refresh()
         if (Outcome.BattleId!=State.BattleId || !Outcome.CompletionEventId.IsValid() || DismissedResultReceipt==Outcome.CompletionEventId)
         { SetVisibility(ESlateVisibility::Collapsed); return; }
         SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-        const FString ResultKey=TEXT("result|")+Outcome.CompletionEventId.ToString()+FString::Printf(TEXT("|%d|%d"),FMath::RoundToInt(ViewWidth),FMath::RoundToInt(ViewHeight));
+        const FString ResultKey=TEXT("result|")+Outcome.CompletionEventId.ToString()+FString::Printf(TEXT("|%d|%d"),FMath::RoundToInt(ViewWidth),FMath::RoundToInt(ViewHeight))+LastActionMessage;
         if (Signature==ResultKey) return;
-        Signature=ResultKey; Targets->ClearChildren(); Commands->ClearChildren();
+        Signature=ResultKey; LiveButtons.Reset(); Targets->ClearChildren(); Commands->ClearChildren();
         Heading->SetText(FText::FromString(!Outcome.bHasPlayerTeam?TEXT("ENCOUNTER COMPLETE"):Outcome.bVictory?TEXT("VICTORY"):TEXT("DEFEAT")));
         Resources->SetText(FText::GetEmpty());
         if (HealthBar) HealthBar->SetVisibility(ESlateVisibility::Collapsed);
@@ -311,10 +355,12 @@ void UOGNativeBattleWidget::Refresh()
         FString ResultFeedback = Outcome.RewardEventIds.IsEmpty() ? TEXT("Encounter complete.") : TEXT("Rewards saved.");
         if (Battle->GetLog().IsRecapPartial())
             ResultFeedback += TEXT(" Some totals from before recovery are unavailable.");
+        if (!LastActionMessage.IsEmpty()) ResultFeedback+=TEXT("\n")+LastActionMessage;
         Feedback->SetText(FText::FromString(ResultFeedback));
         const float Width=FMath::Max(200.f,ViewWidth*.90f-32.f); Commands->SetWrapSize(Width);
         AddButton(Commands,TEXT("CONTINUE"),TEXT("Return to the World."),TEXT("screen_results_close"),INDEX_NONE,true,false,Width);
         AddButton(Commands,TEXT("RULER"),TEXT("Open your Ruler screen."),TEXT("screen_ruler"),INDEX_NONE,true,false,Width);
+        AddButton(Commands,TEXT("COMBAT HISTORY"),TEXT("Review this encounter or an available replay."),TEXT("screen_results_history"),INDEX_NONE,true,false,Width);
         auto AddResultLine = [&](const FString& Line, const FLinearColor& Color)
         {
             auto* Bounds = WidgetTree->ConstructWidget<USizeBox>();
@@ -330,13 +376,15 @@ void UOGNativeBattleWidget::Refresh()
         };
         for (const FString& Line : Outcome.RewardLines)
             AddResultLine(Line, Gold);
-        if (State.ExecutionMode == EOGCombatExecutionMode::Turn)
+        // Contribution receipts exist in the shared log for both combat modes.
+        TSet<FOGEntityId> OwnedResultUnits;
         {
             for (const FOGCombatUnitState& Unit : State.Units)
             {
                 bool bOwned = false;
                 FString Error;
                 if (!Core->TryIsPlayerBattleParticipant(Unit.UnitEntityId, bOwned, Error) || !bOwned) continue;
+                OwnedResultUnits.Add(Unit.UnitEntityId);
                 FString Name = Unit.UnitEntityId == Session->BoundRulerId ? TEXT("Ruler") : TEXT("Manifestation");
                 const auto* Identity = Session->OwnedRoster.FindByPredicate(
                     [&](const auto& Row) { return Row.IdentityId == Unit.IdentityId; });
@@ -359,6 +407,37 @@ void UOGNativeBattleWidget::Refresh()
                     *FOGUiNumberFormatter::Format(Totals.PeriodicDamage, true, false),
                     *FOGUiNumberFormatter::Format(Totals.Healing, true, false)), Pale);
             }
+        }
+        // Only retained player-owned events. Never display raw payloads or
+        // infer opponent secrets, missing history or additional rewards.
+        TArray<FString> Recent;
+        const auto& Events=Battle->GetLog().GetEvents();
+        for (int32 I=Events.Num()-1; I>=0 && Recent.Num()<12; --I)
+        {
+            const auto& Event=Events[I];
+            if (!OwnedResultUnits.Contains(Event.SourceUnitId)) continue;
+            const TCHAR* Verb=nullptr;
+            switch (Event.Type)
+            {
+            case EOGCombatLogEventType::ActionResolved: Verb=Event.bInterrupt?TEXT("Interrupt resolved"):TEXT("Action resolved"); break;
+            case EOGCombatLogEventType::ProjectileContact: Verb=TEXT("Projectile contact"); break;
+            case EOGCombatLogEventType::FieldProjectileIntercepted: Verb=TEXT("Projectile intercepted"); break;
+            case EOGCombatLogEventType::EffectResisted: Verb=TEXT("Effect resisted"); break;
+            case EOGCombatLogEventType::FieldStarted: Verb=TEXT("Field created"); break;
+            default: continue;
+            }
+            const auto* Unit=State.Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Event.SourceUnitId;});
+            if (!Unit) continue;
+            FString Line=OwnedCombatantName(*Unit,*Session)+TEXT(" · ")+Verb;
+            FOGNativeUiLabel SkillLabel;
+            if (Event.SkillId.IsValid() && UOGNativeUiContentDefinition::FindLabel(TEXT("ability"),Event.SkillId,SkillLabel))
+                Line+=TEXT(" · ")+SkillLabel.Label.ToString();
+            Recent.Add(MoveTemp(Line));
+        }
+        if (!Recent.IsEmpty())
+        {
+            AddResultLine(TEXT("Recent retained combat events"),Gold);
+            for (int32 I=Recent.Num()-1; I>=0; --I) AddResultLine(Recent[I],Pale);
         }
         return;
     }
@@ -385,7 +464,8 @@ void UOGNativeBattleWidget::Refresh()
         AddRecoveryControls(); Signature.Reset(); return;
     }
     const auto* Source=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Controlled;});
-    if (!Source) { SetVisibility(ESlateVisibility::Collapsed); return; }
+    if (!Source || !IsValid(ActualSourceBody)) { SetVisibility(ESlateVisibility::Collapsed); return; }
+    RenderedSource=Controlled;
     SetVisibility(ESlateVisibility::SelfHitTestInvisible);
     const UOGTurnContactActionComponent* PendingContact =
         ActualSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
@@ -495,7 +575,7 @@ void UOGNativeBattleWidget::Refresh()
     if (Core->IsNativeEncounterAwaitingWorldRebind())
         Feedback->SetText(FText::FromString(CombatFailure(Core->NativeEncounterRecoveryStatus)));
     const float TargetOffset=Targets->GetScrollOffset(),ActionOffset=ActionScroll->GetScrollOffset();
-    Targets->ClearChildren(); Commands->ClearChildren();
+    LiveButtons.Reset(); Targets->ClearChildren(); Commands->ClearChildren();
     // One actor pass per refresh; expose only existing native battle bodies.
     TMap<FOGEntityId,AActor*> Bodies; TSet<FOGEntityId> AmbiguousBodies;
     for (TActorIterator<AActor> It(GetWorld());It;++It)
@@ -673,7 +753,10 @@ void UOGNativeBattleWidget::Refresh()
         const FString CommandName=Command.Label.IsEmpty()||Command.Label==Command.SkillId.ToString()?
             UOGNativeUiContentDefinition::LabelOr(TEXT("ability"),Command.SkillId,FText::FromString(TEXT("Ability"))).ToString():Command.Label;
         const FString Label=CommandName+(Own && !Enabled?TEXT("\n")+Reason:FString());
-        AddButton(Commands,Label,Enabled?Command.Hint:Reason,Command.Id,INDEX_NONE,Enabled,false,Width);
+        auto* Control=AddButton(Commands,Label,Enabled?Command.Hint:Reason,Command.Id,INDEX_NONE,Enabled,false,Width);
+        Control->PresentedSkill=Command.SkillId;
+        Control->PresentedBranch=Command.Branch;
+        Control->PresentedMode=Command.Mode;
     }
     // v0.36 AH.8: World/Turn hybrid phases are encounter-owned mechanics,
     // never an unrestricted player button. The boss phase controller/actual
@@ -1024,6 +1107,53 @@ void UOGNativeBattleWidget::EditTurnTactics(FName Command, int32 RuleIndex)
     SaveTurnTactics(Replacement);
 }
 
+void UOGNativeBattleWidget::ActivatePresented(const UOGNativeBattleButton& Button)
+{
+    if (!Character.IsValid() || !IsVisible() || Button.PresentedSignature!=Signature) return;
+    const auto* Game=GetGameInstance();
+    const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!Battle) return;
+    const auto& State=Battle->GetState();
+    const auto Reject=[&]()
+    {
+        LastActionMessage=TEXT("The encounter has changed. Choose the action again.");
+        Signature.Reset(); Refresh();
+    };
+    if (State.BattleId!=Button.PresentedBattle ||
+        static_cast<uint8>(State.ExecutionMode)!=Button.PresentedExecutionMode ||
+        static_cast<uint8>(State.Status)!=Button.PresentedStatus) { Reject(); return; }
+    const bool bTarget=Button.Command.IsNone() || Button.Command==TEXT("ruler_command_target") ||
+        Button.Command==TEXT("formation_unit");
+    if (bTarget && (!State.Units.IsValidIndex(Button.TargetIndex) ||
+        State.Units[Button.TargetIndex].UnitEntityId!=Button.PresentedTarget)) { Reject(); return; }
+    const bool bRulerIssue=Button.Command==TEXT("ruler_command_issue");
+    if (bRulerIssue && (!State.RulerCommandSlots.IsValidIndex(Button.TargetIndex) ||
+        State.RulerCommandSlots[Button.TargetIndex]!=Button.PresentedRulerCommand ||
+        RulerCommandFocus!=Button.PresentedTarget)) { Reject(); return; }
+    if (Button.PresentedSkill.IsValid() || bRulerIssue ||
+        (bTarget && Button.Command!=TEXT("formation_unit")))
+    {
+        FOGEntityId Source; AActor* Actual=nullptr; FString Error;
+        if (!Character->ReadPlayerBattleCommandSource(Source,Actual,Error) ||
+            Source!=Button.PresentedSource || !IsValid(Actual) ||
+            (State.ExecutionMode==EOGCombatExecutionMode::Turn &&
+             Battle->GetLog().GetNextSequence()!=Button.PresentedTurnSequence)) { Reject(); return; }
+        if (Button.PresentedSkill.IsValid())
+        {
+            FOGNativeBattleCommandSet Current;
+            if (ReadSelection()!=Button.PresentedSelection ||
+                !Character->ReadOwnedLuminousBattleCommands(Current,Error) ||
+                !Current.Commands.ContainsByPredicate([&](const auto& Row)
+                {
+                    return Row.Id==Button.Command && Row.SkillId==Button.PresentedSkill &&
+                        Row.Branch==Button.PresentedBranch && Row.Mode==Button.PresentedMode;
+                })) { Reject(); return; }
+        }
+    }
+    Activate(Button.Command,Button.TargetIndex);
+}
+
 void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
 {
     if (!Character.IsValid()) return;
@@ -1120,6 +1250,27 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
         Refresh();
         return;
     }
+    if (Command==TEXT("screen_results_history"))
+    {
+        auto* Player=Cast<APlayerController>(Character->GetController());
+        auto* Hud=Player?Cast<AOGWorldPresentationHud>(Player->GetHUD()):nullptr;
+        auto* Game=GetGameInstance();
+        auto* Session=Game?Game->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+        const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+        if (!Hud || !Session || !Battle || Battle->GetState().Status!=EOGTurnBattleStatus::Completed) return;
+        const auto BattleId=Battle->GetState().BattleId;
+        FString Error;
+        if (!Session->Navigate(EOGRulerPrimaryDestination::Records,Error) || !Hud->ShowNativeRulerSurface(Error))
+        {
+            LastActionMessage=CombatFailure(Error); Signature.Reset(); Refresh(); return;
+        }
+        if (auto* Panel=CreateWidget<UOGNativeCombatHistoryWidget>(Player,UOGNativeCombatHistoryWidget::StaticClass()))
+        {
+            Panel->AddToViewport(90); Panel->Open(BattleId);
+        }
+        return;
+    }
     if (Command==TEXT("screen_results_close"))
     {
         const auto* Game=Character->GetGameInstance(); const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -1182,5 +1333,14 @@ void UOGNativeBattleWidget::NativeTick(const FGeometry& Geometry,float DeltaSeco
     // actually changes between portrait and landscape.
     ApplyCombatLayout(bWorldCombatLayout);
     RefreshElapsed+=DeltaSeconds;
-    if (RefreshElapsed>=.2f) { RefreshElapsed=0; Refresh(); }
+    if (RefreshElapsed>=.2f)
+    {
+        // Do not destroy a native button underneath a player's held touch.
+        // On release ActivatePresented still validates the live battle,
+        // command, source, target and turn sequence before dispatch.
+        LiveButtons.RemoveAll([](const auto& Button){return !Button.IsValid();});
+        if (!LiveButtons.ContainsByPredicate([&](const auto& Button)
+            { return Button.IsValid() && Button->PresentedSignature==Signature && Button->IsPressed(); }))
+        { RefreshElapsed=0; Refresh(); }
+    }
 }
