@@ -14,7 +14,7 @@
 #include "World/OGOwnedEquipmentService.h"
 #include "Narrative/OGNarrativeService.h"
 #include "Types/SlateEnums.h"
-#include "Objects/OGObjectActionDefinition.h"
+#include "Objects/OGObjectActionService.h"
 #include "World/OGInventoryStorageService.h"
 #include "World/OGRulerDiplomacyService.h"
 #include "World/OGGatheringDispatch.h"
@@ -399,6 +399,11 @@ private:
     FOGEntityId PendingStorageRequestId;
     FOGObjectActionPreview PendingObjectReview;
     FOGEntityId PendingObjectRequestId;
+    FOGOwnedObjectWorkView PendingWorkReview;
+    FOGEntityId PendingWorkRequestId;
+    bool bPendingWorkCollect=false;
+    FOGWorldEventCursor WorkBefore,WorkNext;
+    TArray<FOGWorldEventCursor> WorkBack;
     FOGEntityId ObjectActionCounterpartyId;
     TWeakObjectPtr<UOGObjectOfferDefinitionReceiver> WorldObjectOfferReceiver;
     FGuid WorldObjectOfferLease;
@@ -490,6 +495,7 @@ private:
     void BuildStorage(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session,
         const FOGEntityId& SelectedItem);
     void BuildObjectActions(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session);
+    void BuildProduction(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session);
     void BuildEquipmentReview(UVerticalBox* Parent, const FOGOwnedEquipmentPreview& Review);
     void HandleInventoryAction(const FString& Action, UOGGate12RulerSessionSubsystem& Session);
     void ClearInventoryReview();
