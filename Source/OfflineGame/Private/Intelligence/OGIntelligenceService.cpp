@@ -1716,6 +1716,9 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         TArray<FOGWorldStrategicEventEffect> Effects;
         if (!ResolveEffects(Store,Node,Step,Content,ContentSequences,Effects,Payload,Error)) return false;
         Payload->SetStringField(TEXT("effect_count_exact"),LexToString(Effects.Num()));
+        TArray<TSharedPtr<FJsonValue>> EffectKinds;
+        for (const auto& Effect:Effects) EffectKinds.Add(MakeShared<FJsonValueString>(Effect.Kind.ToString()));
+        Payload->SetArrayField(TEXT("effect_kinds"),EffectKinds);
         FOGWorldEvent Event; Event.EventId=NodeReceipt; Event.EventType=TEXT("world.strategic_resolved");
         Event.PrimaryEntity=P.PerspectiveId; Event.RelatedEntities={P.JobId,P.ThreadId,P.SourceEventId}; Event.WorldTick=Tick;
         for (const auto& Binding:Node.Bindings) Event.RelatedEntities.AddUnique(Binding.Value);

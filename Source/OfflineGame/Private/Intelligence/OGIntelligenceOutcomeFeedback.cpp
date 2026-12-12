@@ -82,7 +82,18 @@ bool FOGIntelligenceOutcomeFeedback::ProjectNode(IOGWorldStore& Store,const FOGE
     }
     if (!Exact(Body,TEXT("effect_count_exact"),Count) || Count<0 || Count>MAX_int32)
         return Fail(Error,TEXT("Invalid canonical effect count."));
+    const TArray<TSharedPtr<FJsonValue>>* Kinds=nullptr;
+    if (!Body->TryGetArrayField(TEXT("effect_kinds"),Kinds) || Kinds->Num()!=Count)
+        return Fail(Error,TEXT("Canonical node receipt lacks its exact ordered effect kinds."));
     FObject CauseBody;
+    if (CurrentCause)
+    {
+        bool Found=false; FOGWorldEvent ActualCause;
+        if (!Store.TryReadWorldEvent(CurrentCause->EventId,Found,ActualCause,Error) || !Found ||
+            ActualCause.PrimaryEntity!=CurrentCause->PrimaryEntity || ActualCause.EventType!=CurrentCause->EventType ||
+            ActualCause.WorldTick!=CurrentCause->WorldTick || ActualCause.PayloadJson!=CurrentCause->PayloadJson)
+            return Fail(Error,TEXT("Current causal feedback does not match the canonical ledger."));
+    }
     const bool bAdmittedCause=CurrentCause && CurrentCause->WorldTick>=Parent.WorldTick &&
         CurrentCause->WorldTick<=Tick && (bWorldAuthor || CurrentCause->PrimaryEntity==Perspective);
     // For an individual, only their own visible event can be linked; no author payload is exported.
@@ -99,7 +110,8 @@ bool FOGIntelligenceOutcomeFeedback::ProjectNode(IOGWorldStore& Store,const FOGE
         if (!ReadReceipt(Store,Effect,Perspective,TEXT("world.strategic_effect_resolved"),Tick,Receipt,Details,Error) ||
             Receipt.WorldTick!=Parent.WorldTick || !Receipt.RelatedEntities.Contains(Node) ||
             Id(Details,TEXT("cause_event_id"))!=Node || !Exact(Details,TEXT("effect_index_exact"),ActualIndex) ||
-            ActualIndex!=Index || !Details->TryGetStringField(TEXT("effect_kind"),Kind) || Kind.IsEmpty())
+            ActualIndex!=Index || !Details->TryGetStringField(TEXT("effect_kind"),Kind) || Kind.IsEmpty() ||
+            !(*Kinds)[Index] || (*Kinds)[Index]->Type!=EJson::String || (*Kinds)[Index]->AsString()!=Kind)
             return Fail(Error,TEXT("Intelligence effect receipt has different canonical lineage."));
         const auto Request=Id(Details,TEXT("request_id"));
         if (!Request.IsValid()) return Fail(Error,TEXT("Intelligence effect receipt lacks its actual request identity."));

@@ -46,7 +46,13 @@ bool FOGIntelligenceOutcomeFeedbackTest::RunTest(const FString&)
         O->SetStringField(TEXT("job_id"),Job.ToString()); O->SetStringField(TEXT("thread_id"),Thread.ToString());
         O->SetStringField(TEXT("actor_id"),Owner.ToString()); O->SetStringField(TEXT("operator_id"),TEXT("test:construct"));
         O->SetBoolField(TEXT("effects_applied"),true);
-        if (Count>=0) O->SetStringField(TEXT("effect_count_exact"),LexToString(Count));
+        if (Count>=0)
+        {
+            O->SetStringField(TEXT("effect_count_exact"),LexToString(Count));
+            TArray<TSharedPtr<FJsonValue>> Kinds;
+            for (int32 I=0;I<Count;++I) Kinds.Add(MakeShared<FJsonValueString>(TEXT("world_construction")));
+            O->SetArrayField(TEXT("effect_kinds"),Kinds);
+        }
         FOGWorldEvent E; E.EventId=Node; E.EventType=TEXT("world.strategic_resolved");
         E.PrimaryEntity=Owner; E.RelatedEntities={Job,Thread}; E.WorldTick=2; E.PayloadJson=Json(O);
         return Store.AppendWorldEvent(E,Error);
@@ -81,7 +87,11 @@ bool FOGIntelligenceOutcomeFeedbackTest::RunTest(const FString&)
     TestFalse(TEXT("individual gets no hidden authored payload"),Row->HasField(TEXT("authored_payload")));
     TestFalse(TEXT("individual gets no undisclosed created identities"),Row->HasField(TEXT("created_entity_ids")));
     TestTrue(TEXT("explicit linked later event"),Row->HasField(TEXT("explicit_current_cause_link")));
-    Cause.PrimaryEntity=Foreign; Budget=8;
+    FOGWorldEvent Forged=Cause; Forged.PrimaryEntity=Foreign; Budget=8;
+    TestFalse(TEXT("fabricated source receipt rejected"),Project(Node,Owner,true,3,&Forged));
+    Cause.EventId=FOGEntityId::NewId(); Cause.PrimaryEntity=Foreign;
+    if (!Store.AppendWorldEvent(Cause,Error)) return false;
+    Budget=8;
     if (!Project(Node,Owner,false,3,&Cause)) return false;
     TestFalse(TEXT("foreign cause is not individual evidence"),View->GetArrayField(TEXT("effects"))[0]->AsObject()->HasField(TEXT("explicit_current_cause_link")));
     Budget=8;
