@@ -227,8 +227,9 @@ bool CheckOwnedProgression(IOGWorldStore& Store,const FOGEntityId& Entity,
     if (!Store.TryReadCharacterManifestation(Entity,bFound,Copy,Error)) return false;
     if (bFound)
     {
-        if (!Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick>Tick)
-        { Error=TEXT("Higher-order progression cannot modify a retired or not-yet-acquired Manifestation."); return false; }
+        if (Copy.ManifestationId!=Entity || !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)
+        { Error=TEXT("Higher-order progression requires the exact live, acquired Manifestation."); return false; }
+        if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,Tick,Error)) return false;
     }
     else if (bRequireManifestation)
     { Error=TEXT("World Fantasm requires an owned Manifestation."); return false; }

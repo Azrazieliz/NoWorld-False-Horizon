@@ -25,7 +25,7 @@ class OptedInHybridSkillDispatch(unittest.TestCase):
             "bool UOGGameCoreSubsystem::SetOwnedCombatExecutionMode", 1)[0]
         self.assertLess(run.index("PendingAuthoredPhaseRequest.Reset()"), run.index("SetOwnedCombatExecutionModeInternal"))
         self.assertIn("!StillAuthorized(Candidate)", world)
-        self.assertIn("LastNativeBattleReceipt==Request->Receipt", world)
+        self.assertIn("IsNativeBoundaryReceiptSuccessor(ActiveCombatRulerId,Request->Battle,Request->Receipt,LastNativeBattleReceipt,Error)", world)
 
     def test_receipt_distinguishes_opted_in_cause(self):
         journal = (SOURCE / "Private/Combat/OGCombatActionJournal.cpp").read_text()

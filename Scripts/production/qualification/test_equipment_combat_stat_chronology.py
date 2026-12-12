@@ -15,7 +15,11 @@ class EquipmentCombatStatChronologyTests(unittest.TestCase):
                         project.index("if (!Available)"))
         self.assertLess(project.index("if (!Available)"), project.index(".ProjectCombatUnit(Unit,Catalog,Error)"))
         self.assertIn("Copy.AcquisitionWorldTick>Tick", apply)
+        self.assertIn("Copy.ManifestationId!=Target.UnitEntityId", apply)
+        self.assertLess(apply.index("ValidateCurrentVersionAt(Store,Copy,Tick,Error)"), apply.index("ProjectEquipment(Store,Catalog,Copy,Before,Tick,Error)"))
+        self.assertIn("Runtime.DamageEquipment(Context,Item,Amount,Event,At,Failure)", cpp)
+        self.assertIn("Runtime.RestoreEquipment(Context,Item,Amount,Event,At,Failure)", cpp)
         self.assertLess(apply.index("ProjectEquipment(Store,Catalog,Copy,Before,Tick,Error)"),
-                        apply.index("Runtime.DamageEquipment"))
+                        apply.index("!MutateDurability(Target.UnitEntityId,Item.ItemId,Op.CanonicalMagnitudeBps,Restore,EventId,Tick,Error)"))
         self.assertGreater(apply.index("ProjectEquipment(Store,Catalog,Copy,Candidate,Tick,Error)"),
-                           apply.index("Runtime.DamageEquipment"))
+                           apply.index("!MutateDurability(Target.UnitEntityId,Item.ItemId,Op.CanonicalMagnitudeBps,Restore,EventId,Tick,Error)"))

@@ -16,7 +16,10 @@ class WorldProjectileVisibility(unittest.TestCase):
         self.assertIn("Projectile->LaunchOrigin,ContactPoint,", commit)
         self.assertIn("AcceptedStep.VisibilityChannel,Projectile", commit)
         self.assertLess(commit.index("bRequireLineOfSight"), commit.index("CommitContacts(Step,PhysicalContacts,Error)"))
-        self.assertIn("Query.AddIgnoredActor(AlsoIgnore)", cpp)
+        self.assertIn("FOGNativeCombatSpatialQuery::LineOfSight(*World,*Source,*Target,From,To,Channel,false,Visible,Error,AlsoIgnore)", cpp)
+        spatial = (SOURCE / "Private/Combat/OGNativeCombatSpatialQuery.cpp").read_text()
+        self.assertIn("if (AdditionalIgnored) Query.AddIgnoredActor(AdditionalIgnored)", spatial)
+        self.assertIn("World.LineTraceSingleByChannel(Hit,From,To,Channel,Query) || Hit.GetActor()==&Target", spatial)
 
 
 if __name__ == "__main__":

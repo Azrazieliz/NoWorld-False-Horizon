@@ -20,7 +20,8 @@ class WorldAcceptedStartReactions(unittest.TestCase):
         effect = (SOURCE / "OGTurnBattleNativeEffects.cpp").read_text()
         self.assertIn("QueueTriggerEvent(Trigger,Source,Target,Skill,Sequence)", effect)
         battle = (SOURCE / "OGTurnBattle.cpp").read_text()
-        self.assertIn("TriggerRuntime.QueueForEvent(Context,&Evaluate)", battle)
+        self.assertIn("TriggerRuntime.QueueForEvent(Context,&Evaluate,&Admitted)", battle)
+        self.assertIn("IsNativePassiveCurrentlyOwned(B.OwnerUnitId,Native->PassiveSkillId)", battle)
         self.assertIn("TriggerRuntime.DrainQueuedActions()", battle)
 
 
