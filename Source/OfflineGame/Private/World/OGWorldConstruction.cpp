@@ -66,6 +66,143 @@ bool ParseNode(const TSharedPtr<FJsonObject>& Data,FOGConstructedWorldNode& Out)
     return !Out.Layer.IsNone() && !Out.Archetype.IsNone() && Out.RootLocalTransform.IsValid() &&
         Out.RootLocalTransform.GetScale3D().GetMin()>0;
 }
+FOGEntityId WorkIdFor(const FOGEntityId& Request)
+{ return StableId(TEXT("world_construction_work"),Request.ToString()); }
+FOGEntityId AdmissionIdFor(const FOGEntityId& Request)
+{ return StableId(TEXT("world_construction_admission"),Request.ToString()); }
+FOGEntityId PageIdFor(const FOGEntityId& Work,int64 Page)
+{ return StableId(TEXT("world_construction_page"),Work.ToString()+TEXT(":")+LexToString(Page)); }
+
+TSharedPtr<FJsonObject> ContextEvidence(const FOGStrategicRuleContext& Context)
+{
+    auto Out=MakeShared<FJsonObject>();
+    const auto Put=[&](const TCHAR* Key,const FOGEntityId& Id){if (Id.IsValid()) Out->SetStringField(Key,Id.ToString());};
+    Put(TEXT("actor"),Context.ActorId); Put(TEXT("subject"),Context.SubjectId); Put(TEXT("target"),Context.TargetId);
+    Put(TEXT("location"),Context.LocationId); Put(TEXT("territory"),Context.TerritoryId);
+    PutInteger(Out,TEXT("world_tick"),Context.WorldTick);
+    auto Bindings=MakeShared<FJsonObject>(); TArray<FName> Keys; Context.Bindings.GetKeys(Keys);
+    Keys.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    for (const auto Key:Keys) if (Context.Bindings[Key].IsValid()) Bindings->SetStringField(Key.ToString(),Context.Bindings[Key].ToString());
+    Out->SetObjectField(TEXT("bindings"),Bindings);
+    if (Context.Facts) Out->SetObjectField(TEXT("facts"),Context.Facts);
+    if (Context.Evidence) Out->SetObjectField(TEXT("evidence"),Context.Evidence);
+    return Out;
+}
+bool ParseContext(const TSharedPtr<FJsonObject>& Data,FOGStrategicRuleContext& Out,FString& Error)
+{
+    Out={}; const TSharedPtr<FJsonObject>* Bindings=nullptr;
+    if (!Data || !Id(Data,TEXT("actor"),Out.ActorId) || !Id(Data,TEXT("subject"),Out.SubjectId,false) ||
+        !Id(Data,TEXT("target"),Out.TargetId,false) || !Id(Data,TEXT("location"),Out.LocationId,false) ||
+        !Id(Data,TEXT("territory"),Out.TerritoryId,false) || !Integer(Data,TEXT("world_tick"),Out.WorldTick) || Out.WorldTick<0 ||
+        !Data->TryGetObjectField(TEXT("bindings"),Bindings) || !Bindings || !*Bindings)
+    { Error=TEXT("Geographic work lost its original canonical actor, scope or bindings."); return false; }
+    for (const auto& Pair:(*Bindings)->Values)
+    {
+        FString Value; FGuid Identity;
+        if (!Pair.Value || !Pair.Value->TryGetString(Value) || !FGuid::Parse(Value,Identity) || !Identity.IsValid())
+        { Error=TEXT("Geographic work contains an invalid retained entity binding."); return false; }
+        Out.Bindings.Add(FName(*Pair.Key),FOGEntityId(Identity));
+    }
+    const TSharedPtr<FJsonObject>* Object=nullptr;
+    if (Data->TryGetObjectField(TEXT("facts"),Object) && Object) Out.Facts=*Object;
+    if (Data->TryGetObjectField(TEXT("evidence"),Object) && Object) Out.Evidence=*Object;
+    return true;
+}
+
+bool GeographyWitness(IOGWorldStore& Store,const FOGWorldConstructionRequest& Request,int64 Tick,
+    TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    Out=MakeShared<FJsonObject>(); bool Found=false;
+    FOGEntityId RealityId,TimeId;
+    if (!FOGRealityGraphService(Store).ResolveLocationRealityTime(Request.ParentLocationId,Tick,RealityId,TimeId,Error)) return false;
+    if (RealityId!=Request.RealityId || TimeId!=Request.TimeDomainId)
+    { Error=TEXT("Geographic work no longer belongs to its original Reality and local clock."); return false; }
+    TArray<TSharedPtr<FJsonValue>> Locations,Realities,Times;
+    TSet<FOGEntityId> Seen; auto Current=Request.ParentLocationId;
+    while (Current.IsValid())
+    {
+        FOGLocationRecord L;
+        if (Seen.Contains(Current) || !Store.TryReadLocation(Current,Found,L,Error) || !Found ||
+            L.CreatedWorldTick>Tick || L.LatestGeometryWorldTick>Tick)
+        { if (Error.IsEmpty()) Error=TEXT("Geographic planning requires an actual noncyclic parent geography."); return false; }
+        Seen.Add(Current); auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("id"),Current.ToString()); Row->SetStringField(TEXT("parent"),L.ParentLocationId.ToString());
+        Row->SetStringField(TEXT("kind"),L.Kind.ToString()); Row->SetStringField(TEXT("territory"),L.TerritoryId.ToString());
+        Row->SetBoolField(TEXT("accessible"),L.bPhysicallyAccessible);
+        PutInteger(Row,TEXT("created"),L.CreatedWorldTick); PutInteger(Row,TEXT("geometry"),L.LatestGeometryWorldTick);
+        Locations.Add(MakeShared<FJsonValueObject>(Row)); Current=L.ParentLocationId;
+    }
+    Seen.Reset(); Current=Request.RealityId;
+    while (Current.IsValid())
+    {
+        FOGRealityNodeRecord R;
+        if (Seen.Contains(Current) || !Store.TryReadRealityNode(Current,Found,R,Error) || !Found)
+        { if (Error.IsEmpty()) Error=TEXT("Geographic planning requires its actual noncyclic Reality lineage."); return false; }
+        Seen.Add(Current); auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("id"),Current.ToString()); Row->SetStringField(TEXT("parent"),R.ParentRealityId.ToString());
+        Row->SetStringField(TEXT("kind"),R.Kind.ToString()); Row->SetStringField(TEXT("rank"),R.WorldRankId.ToString());
+        Row->SetStringField(TEXT("time"),R.TimeDomainId.ToString()); Row->SetStringField(TEXT("law"),R.LawProfileId.ToString());
+        Row->SetStringField(TEXT("state"),R.StateJson); Realities.Add(MakeShared<FJsonValueObject>(Row)); Current=R.ParentRealityId;
+    }
+    Seen.Reset(); Current=Request.TimeDomainId;
+    while (Current.IsValid())
+    {
+        FOGTimeDomainRecord T;
+        if (Seen.Contains(Current) || !Store.TryReadTimeDomain(Current,Found,T,Error) || !Found || T.CreatedWorldTick>Tick)
+        { if (Error.IsEmpty()) Error=TEXT("Geographic planning requires its actual noncyclic local clock lineage."); return false; }
+        Seen.Add(Current); auto Row=MakeShared<FJsonObject>();
+        Row->SetStringField(TEXT("id"),Current.ToString()); Row->SetStringField(TEXT("parent"),T.ParentTimeDomainId.ToString());
+        Row->SetStringField(TEXT("calendar"),T.CalendarId.ToString()); Row->SetStringField(TEXT("state"),T.StateJson);
+        PutInteger(Row,TEXT("rate_numerator"),T.RateNumerator); PutInteger(Row,TEXT("rate_denominator"),T.RateDenominator);
+        PutInteger(Row,TEXT("parent_epoch"),T.ParentEpochTick); PutInteger(Row,TEXT("local_epoch"),T.LocalEpochTick);
+        PutInteger(Row,TEXT("created"),T.CreatedWorldTick); Times.Add(MakeShared<FJsonValueObject>(Row)); Current=T.ParentTimeDomainId;
+    }
+    Out->SetArrayField(TEXT("locations"),Locations); Out->SetArrayField(TEXT("realities"),Realities); Out->SetArrayField(TEXT("time_domains"),Times);
+    return true;
+}
+bool ReadAdmission(IOGWorldStore& Store,const FOGEntityId& WorkId,const TSharedPtr<FJsonObject>& State,
+    TSharedPtr<FJsonObject>& Admission,FOGWorldConstructionRequest& Request,FOGStrategicRuleContext& Context,FString& Error)
+{
+    const TSharedPtr<FJsonObject>* Saved=nullptr; const TSharedPtr<FJsonObject>* RequestData=nullptr; const TSharedPtr<FJsonObject>* ContextData=nullptr;
+    if (!State || !State->TryGetObjectField(TEXT("admission"),Saved) || !Saved || !*Saved ||
+        !(*Saved)->TryGetObjectField(TEXT("request"),RequestData) || !RequestData || !ParseRequest(*RequestData,Request,Error) ||
+        WorkIdFor(Request.RequestId)!=WorkId || !(*Saved)->TryGetObjectField(TEXT("context"),ContextData) || !ContextData ||
+        !ParseContext(*ContextData,Context,Error)) return false;
+    bool Found=false; FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(AdmissionIdFor(Request.RequestId),Found,Receipt,Error)) return false;
+    if (!Found || Receipt.EventType!=TEXT("world.construction_requested") || Receipt.PrimaryEntity!=Request.RequestId ||
+        Receipt.WorldTick!=Context.WorldTick || Receipt.PayloadJson!=Write(*Saved) ||
+        !Receipt.RelatedEntities.Contains(Request.CauseEventId) || !Receipt.RelatedEntities.Contains(WorkId))
+    { Error=TEXT("Geographic work no longer matches its immutable canonical admission."); return false; }
+    Admission=*Saved; return true;
+}
+bool ContextWitness(IOGWorldStore& Store,const FOGStrategicRuleContext& Context,TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    Out=MakeShared<FJsonObject>(); TArray<FOGEntityId> Identities;
+    for (const auto& Id:{Context.ActorId,Context.SubjectId,Context.TargetId,Context.LocationId,Context.TerritoryId})
+        if (Id.IsValid()) Identities.AddUnique(Id);
+    for (const auto& Pair:Context.Bindings) if (Pair.Value.IsValid()) Identities.AddUnique(Pair.Value);
+    Identities.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    for (const auto& Id:Identities)
+    {
+        bool Found=false; FName Kind; FString State; int64 Revision=0;
+        if (!Store.TryReadEntity(Id,Found,Kind,State,Revision,Error)) return false;
+        // Missing request/effect identities are deliberate unmaterialized
+        // operands, not a fabricated canonical entity.
+        if (!Found) continue;
+        auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("kind"),Kind.ToString());
+        PutInteger(Row,TEXT("revision"),Revision); Out->SetObjectField(Id.ToString(),Row);
+    }
+    return true;
+}
+TSharedPtr<FJsonObject> ProgressEvidence(const FOGWorldConstructionPlanProgress& Progress,int64 Checkpoint)
+{
+    auto Out=MakeShared<FJsonObject>(); PutInteger(Out,TEXT("layer"),Progress.Layer); PutInteger(Out,TEXT("parent"),Progress.Parent);
+    PutInteger(Out,TEXT("ordinal"),Progress.Ordinal); PutInteger(Out,TEXT("parent_start"),Progress.ParentStart);
+    PutInteger(Out,TEXT("node_count"),Progress.Nodes.Num()); PutInteger(Out,TEXT("checkpoint"),Checkpoint);
+    Out->SetBoolField(TEXT("complete"),Progress.bComplete); return Out;
+}
+
 }
 
 bool FOGWorldConstructionService::Read(IOGWorldStore& Store,const FOGEntityId& Request,int64 Tick,
@@ -148,40 +285,228 @@ bool FOGWorldConstructionService::Construct(IOGWorldStore& Store,FOGOptionalPack
     if (!Eligible) { Error=TEXT("The current World circumstances do not admit this construction."); return false; }
     TUniquePtr<FOGDefinitionConsumerLease> Lease; TSharedPtr<FJsonObject> Provenance;
     if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Definition,Host,Provenance,Error,&Lease)) return false;
-    TArray<FOGConstructedWorldNode> Nodes;
-    if (!Build(*Definition,Request,Nodes,Error)) return false;
-    FTransaction Transaction(Store,Error); if (!Transaction) return false;
-    const auto ReceiptId=StableId(TEXT("world_construction_receipt"),Request.RequestId.ToString());
-    auto Payload=MakeShared<FJsonObject>(); Payload->SetObjectField(TEXT("request"),Intent(Request));
-    Payload->SetObjectField(TEXT("definition_provenance"),Provenance);
-    Payload->SetStringField(TEXT("receipt_id"),ReceiptId.ToString()); PutInteger(Payload,TEXT("created_world_tick"),Context.WorldTick);
-    TArray<TSharedPtr<FJsonValue>> Rows;
-    for (const auto& Node:Nodes) Rows.Add(MakeShared<FJsonValueObject>(NodeEvidence(Node)));
-    Payload->SetArrayField(TEXT("nodes"),Rows);
-    if (!Emit(Store,ReceiptId,TEXT("world.construction_completed"),Request.RequestId,Context.WorldTick,Payload,
-        {Request.CauseEventId,Request.ParentLocationId},Error)) return false;
-    for (const auto& Node:Nodes)
+    TSharedPtr<FJsonObject> Witness,Authority;
+    if (!GeographyWitness(Store,Request,Context.WorldTick,Witness,Error) || !ContextWitness(Store,Context,Authority,Error)) return false;
+    const auto WorkId=WorkIdFor(Request.RequestId);
+    TSharedPtr<FJsonObject> Existing;
+    if (!Load(Store,WorkId,TEXT("world_construction_work"),Found,Existing,Error)) return false;
+    if (Found)
     {
-        const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
-        FOGLocationRecord Existing;
-        if (!Archetype || !Store.TryReadLocation(Node.LocationId,Found,Existing,Error)) return false;
-        if (Found) { Error=TEXT("Generated location identity collides with existing canonical geography."); return false; }
-        FOGLocationRecord Location; Location.LocationId=Node.LocationId; Location.ParentLocationId=Node.ParentLocationId;
-        Location.Kind=Archetype->LocationKind; Location.bPhysicallyAccessible=Archetype->bPhysicallyAccessible;
-        if (!Store.UpsertLocation(Location,Context.WorldTick,Error) ||
-            !FOGRealityGraphService(Store).BindLocationRealityTime(Node.LocationId,Request.RealityId,Request.TimeDomainId,
-                ReceiptId,Context.WorldTick,Error)) return false;
-        auto Site=MakeShared<FJsonObject>(); Site->SetStringField(TEXT("location_id"),Node.LocationId.ToString());
-        Site->SetStringField(TEXT("construction_id"),Request.RequestId.ToString()); Site->SetStringField(TEXT("archetype"),Node.Archetype.ToString());
-        Site->SetStringField(TEXT("receipt_id"),ReceiptId.ToString());
-        TSharedPtr<FJsonObject> Properties; if (!OGSovereigntyJson::Read(Archetype->PropertiesJson,Properties,Error)) return false;
-        Site->SetObjectField(TEXT("properties"),Properties);
-        TArray<TSharedPtr<FJsonValue>> Tags; for (const auto Tag:Archetype->Tags) Tags.Add(MakeShared<FJsonValueString>(Tag.ToString()));
-        Site->SetArrayField(TEXT("tags"),Tags);
-        if (!Save(Store,StableId(TEXT("constructed_site"),Node.LocationId.ToString()),TEXT("constructed_site"),Context.WorldTick,Site,Error)) return false;
+        TSharedPtr<FJsonObject> Admission; FOGWorldConstructionRequest Original; FOGStrategicRuleContext OriginalContext;
+        if (!ReadAdmission(Store,WorkId,Existing,Admission,Original,OriginalContext,Error)) return false;
+        if (Write(Intent(Original))!=Write(Intent(Request)) || OriginalContext.ActorId!=Context.ActorId)
+        { Error=TEXT("This geographic work identity already belongs to a different admitted request."); return false; }
+        Created.Add(WorkId); return true;
     }
-    if (!Save(Store,Request.RequestId,TEXT("world_construction"),Context.WorldTick,Payload,Error) || !Transaction.Commit())
-    { Created.Reset(); return false; }
-    for (const auto& Node:Nodes) Created.Add(Node.LocationId);
+    auto Admission=MakeShared<FJsonObject>(); Admission->SetObjectField(TEXT("request"),Intent(Request));
+    Admission->SetObjectField(TEXT("context"),ContextEvidence(Context)); Admission->SetObjectField(TEXT("definition_provenance"),Provenance);
+    Admission->SetObjectField(TEXT("geography_witness"),Witness); Admission->SetObjectField(TEXT("authority_witness"),Authority);
+    Admission->SetStringField(TEXT("cause_payload"),Cause.PayloadJson);
+    Admission->SetStringField(TEXT("cause_type"),Cause.EventType.ToString());
+    auto Work=MakeShared<FJsonObject>(); Work->SetObjectField(TEXT("admission"),Admission);
+    Work->SetObjectField(TEXT("progress"),ProgressEvidence({},0)); Work->SetStringField(TEXT("status"),TEXT("pending"));
+    FTransaction Transaction(Store,Error); if (!Transaction) return false;
+    if (!Save(Store,WorkId,TEXT("world_construction_work"),Context.WorldTick,Work,Error) ||
+        !Emit(Store,AdmissionIdFor(Request.RequestId),TEXT("world.construction_requested"),Request.RequestId,Context.WorldTick,
+            Admission,{Request.CauseEventId,Request.ParentLocationId,WorkId},Error) || !Transaction.Commit()) return false;
+    Created.Add(WorkId); return true;
+}
+
+bool FOGWorldConstructionService::PrepareWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    const FOGEntityId& WorkId,int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error)
+{
+    Out={}; Error.Reset(); bool Found=false; FName Kind; FString Text; int64 Revision=0;
+    if (!IsInGameThread() || Store.IsWriteTransactionActive() || Tick<0 ||
+        !Store.TryReadEntity(WorkId,Found,Kind,Text,Revision,Error) || !Found || Kind!=TEXT("world_construction_work")) return false;
+    TSharedPtr<FJsonObject> State,Admission; FOGWorldConstructionRequest Request; FOGStrategicRuleContext Context;
+    if (!OGSovereigntyJson::Read(Text,State,Error) || !ReadAdmission(Store,WorkId,State,Admission,Request,Context,Error)) return false;
+    FString Status;
+    if (!State->TryGetStringField(TEXT("status"),Status) || (Status!=TEXT("pending") && Status!=TEXT("planning") && Status!=TEXT("deferred")))
+    { Error=TEXT("This geographic work has no pending planning responsibility."); return false; }
+    auto* Library=UOGDefinitionLibrary::Get(); auto* Definition=Library?Cast<UOGWorldConstructionDefinition>(
+        Library->Resolve(UOGWorldConstructionDefinition::SystemId(),Request.DefinitionId)):nullptr;
+    TSharedPtr<FJsonObject> Provenance; const TSharedPtr<FJsonObject>* OriginalSource=nullptr;
+    if (!Definition || !Admission->TryGetObjectField(TEXT("definition_provenance"),OriginalSource) || !OriginalSource ||
+        !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Definition,Host,Provenance,Error,&Out.Consumer)) return false;
+    if (Write(Provenance)!=Write(*OriginalSource))
+    { Error=TEXT("Pending geography requires its original exact construction source revision."); return false; }
+    if (!CapturePlanInput(*Definition,Request,Out.Input,Error)) return false;
+    const TSharedPtr<FJsonObject>* Progress=nullptr;
+    int64 Layer=0,Parent=0,Ordinal=0,Start=0,Count=0,Checkpoint=0;
+    if (!State->TryGetObjectField(TEXT("progress"),Progress) || !Progress ||
+        !Integer(*Progress,TEXT("layer"),Layer) || !Integer(*Progress,TEXT("parent"),Parent) ||
+        !Integer(*Progress,TEXT("ordinal"),Ordinal) || !Integer(*Progress,TEXT("parent_start"),Start) ||
+        !Integer(*Progress,TEXT("node_count"),Count) || !Integer(*Progress,TEXT("checkpoint"),Checkpoint) ||
+        Layer<0 || Layer>Out.Input.Layers.Num() || Parent<0 || Parent>MAX_int32 || Ordinal<0 || Ordinal>MAX_int32 ||
+        Start<0 || Start>Count || Count<0 || Count>MAX_int32 || Checkpoint<0 ||
+        !(*Progress)->TryGetBoolField(TEXT("complete"),Out.Progress.bComplete) ||
+        (Out.Progress.bComplete && Layer!=Out.Input.Layers.Num()))
+    { Error=TEXT("Geographic work has an invalid durable planning cursor."); return false; }
+    Out.Progress.Layer=static_cast<int32>(Layer); Out.Progress.Parent=static_cast<int32>(Parent);
+    Out.Progress.Ordinal=static_cast<int32>(Ordinal); Out.Progress.ParentStart=static_cast<int32>(Start);
+    TSet<FOGEntityId> Seen; Seen.Add(Request.ParentLocationId);
+    for (int64 Page=1;Page<=Checkpoint;++Page)
+    {
+        TSharedPtr<FJsonObject> SavedPage; const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+        int64 Begin=0,Index=0; FOGEntityId PageWork;
+        if (!Load(Store,PageIdFor(WorkId,Page),TEXT("world_construction_page"),Found,SavedPage,Error) || !Found ||
+            !Id(SavedPage,TEXT("work_id"),PageWork) || PageWork!=WorkId || !Integer(SavedPage,TEXT("checkpoint"),Index) || Index!=Page ||
+            !Integer(SavedPage,TEXT("begin"),Begin) || Begin!=Out.Progress.Nodes.Num() ||
+            !SavedPage->TryGetArrayField(TEXT("nodes"),Rows) || !Rows)
+        { Error=TEXT("Geographic continuation lost an exact retained planning page."); return false; }
+        FOGWorldEvent PageReceipt; bool HasReceipt=false;
+        if (!Store.TryReadWorldEvent(StableId(TEXT("world_construction_checkpoint_receipt"),PageIdFor(WorkId,Page).ToString()),
+            HasReceipt,PageReceipt,Error) || !HasReceipt || PageReceipt.EventType!=TEXT("world.construction_planning_checkpoint") ||
+            PageReceipt.PrimaryEntity!=WorkId || PageReceipt.WorldTick>Tick || PageReceipt.PayloadJson!=Write(SavedPage))
+        { Error=TEXT("Geographic continuation differs from its immutable checkpoint receipt."); return false; }
+        if (Page==Checkpoint)
+        {
+            const TSharedPtr<FJsonObject>* PageProgress=nullptr;
+            if (!SavedPage->TryGetObjectField(TEXT("progress"),PageProgress) || !PageProgress || Write(*PageProgress)!=Write(*Progress))
+            { Error=TEXT("Geographic cursor differs from its latest immutable planning receipt."); return false; }
+        }
+        for (const auto& Value:*Rows)
+        {
+            const TSharedPtr<FJsonObject>* Row=nullptr; FOGConstructedWorldNode Node; int64 Anchor=INDEX_NONE;
+            const TArray<TSharedPtr<FJsonValue>>* Local=nullptr; double Coordinates[3];
+            if (!Value || !Value->TryGetObject(Row) || !Row || !ParseNode(*Row,Node) ||
+                !Integer(*Row,TEXT("source_anchor"),Anchor) || Anchor<INDEX_NONE || Anchor>MAX_int32 ||
+                !(*Row)->TryGetArrayField(TEXT("parent_local_position"),Local) || !Local || Local->Num()!=3 ||
+                !Seen.Contains(Node.ParentLocationId) || Seen.Contains(Node.LocationId))
+            { Error=TEXT("Geographic continuation contains an invalid exact placement."); return false; }
+            for (int32 I=0;I<3;++I)
+            {
+                FString V;
+                if (!(*Local)[I] || !(*Local)[I]->TryGetString(V) || !LexTryParseString(Coordinates[I],*V) ||
+                    !FMath::IsFinite(Coordinates[I]) || ExactCoordinate(Coordinates[I])!=V)
+                { Error=TEXT("Geographic continuation lost an exact parent-local coordinate."); return false; }
+            }
+            Seen.Add(Node.LocationId); Out.Progress.Nodes.Add(MoveTemp(Node)); Out.Progress.Anchors.Add(static_cast<int32>(Anchor));
+            Out.Progress.ParentLocalPositions.Add(FVector(Coordinates[0],Coordinates[1],Coordinates[2]));
+        }
+    }
+    if (Out.Progress.Nodes.Num()!=Count) { Error=TEXT("Geographic continuation differs from its retained node count."); return false; }
+    Out.WorkId=WorkId; Out.Revision=Revision; Out.Checkpoint=Checkpoint; Out.RetainedNodes=static_cast<int32>(Count);
+    Out.AdmissionJson=Write(Admission); return true;
+}
+
+bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    FOGWorldConstructionPreparedWork& Work,int64 Tick,const FString& PlanningFailure,bool& Published,FString& Error)
+{
+    Published=false; Error.Reset(); bool Found=false; FName Kind; FString Text; int64 Revision=0;
+    if (!IsInGameThread() || !Store.IsWriteTransactionActive() || Tick<0 || !Work.WorkId.IsValid() ||
+        !Store.TryReadEntity(Work.WorkId,Found,Kind,Text,Revision,Error) || !Found || Kind!=TEXT("world_construction_work") ||
+        Revision!=Work.Revision || Work.Checkpoint==MAX_int64)
+    { if (Error.IsEmpty()) Error=TEXT("Geographic continuation no longer owns its original work revision."); return false; }
+    TSharedPtr<FJsonObject> State,Admission; FOGWorldConstructionRequest Request; FOGStrategicRuleContext Context;
+    if (!OGSovereigntyJson::Read(Text,State,Error) || !ReadAdmission(Store,Work.WorkId,State,Admission,Request,Context,Error) ||
+        Write(Admission)!=Work.AdmissionJson || Write(Intent(Request))!=Write(Intent(Work.Input.Request))) return false;
+    const TSharedPtr<FJsonObject>* SavedProgress=nullptr; int64 SavedCheckpoint=0,SavedCount=0;
+    if (!State->TryGetObjectField(TEXT("progress"),SavedProgress) || !SavedProgress ||
+        !Integer(*SavedProgress,TEXT("checkpoint"),SavedCheckpoint) || SavedCheckpoint!=Work.Checkpoint ||
+        !Integer(*SavedProgress,TEXT("node_count"),SavedCount) || SavedCount!=Work.RetainedNodes ||
+        Work.Progress.Nodes.Num()<Work.RetainedNodes || Work.Progress.Nodes.Num()!=Work.Progress.Anchors.Num() ||
+        Work.Progress.Nodes.Num()!=Work.Progress.ParentLocalPositions.Num())
+    { Error=TEXT("Geographic continuation no longer extends its exact durable frontier."); return false; }
+    FTransaction Transaction(Store,Error); if (!Transaction) return false;
+    const int64 NextCheckpoint=Work.Checkpoint+1;
+    auto Page=MakeShared<FJsonObject>(); Page->SetStringField(TEXT("work_id"),Work.WorkId.ToString());
+    PutInteger(Page,TEXT("checkpoint"),NextCheckpoint); PutInteger(Page,TEXT("begin"),Work.RetainedNodes);
+    TArray<TSharedPtr<FJsonValue>> Rows;
+    for (int32 I=Work.RetainedNodes;I<Work.Progress.Nodes.Num();++I)
+    {
+        auto Row=NodeEvidence(Work.Progress.Nodes[I]); PutInteger(Row,TEXT("source_anchor"),Work.Progress.Anchors[I]);
+        const auto& P=Work.Progress.ParentLocalPositions[I]; TArray<TSharedPtr<FJsonValue>> Local;
+        for (double V:{P.X,P.Y,P.Z}) Local.Add(MakeShared<FJsonValueString>(ExactCoordinate(V)));
+        Row->SetArrayField(TEXT("parent_local_position"),Local); Rows.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    Page->SetArrayField(TEXT("nodes"),Rows);
+    Page->SetObjectField(TEXT("progress"),ProgressEvidence(Work.Progress,NextCheckpoint));
+    if (!PlanningFailure.IsEmpty()) Page->SetStringField(TEXT("technical_failure"),PlanningFailure);
+    bool PageExists=false; TSharedPtr<FJsonObject> ExistingPage;
+    if (!Load(Store,PageIdFor(Work.WorkId,NextCheckpoint),TEXT("world_construction_page"),PageExists,ExistingPage,Error)) return false;
+    if (PageExists) { Error=TEXT("A geographic planning page already belongs to another committed frontier."); return false; }
+    if (!Save(Store,PageIdFor(Work.WorkId,NextCheckpoint),TEXT("world_construction_page"),Tick,Page,Error)) return false;
+    FOGWorldEvent CheckpointReceipt;
+    CheckpointReceipt.EventId=StableId(TEXT("world_construction_checkpoint_receipt"),PageIdFor(Work.WorkId,NextCheckpoint).ToString());
+    CheckpointReceipt.EventType=TEXT("world.construction_planning_checkpoint"); CheckpointReceipt.PrimaryEntity=Work.WorkId;
+    CheckpointReceipt.WorldTick=Tick; CheckpointReceipt.RelatedEntities={Request.CauseEventId,Request.RequestId};
+    CheckpointReceipt.PayloadJson=Write(Page); CheckpointReceipt.bChronicleEligible=false;
+    if (!Store.AppendWorldEvent(CheckpointReceipt,Error)) return false;
+    State->SetObjectField(TEXT("progress"),ProgressEvidence(Work.Progress,NextCheckpoint));
+    State->SetStringField(TEXT("status"),PlanningFailure.IsEmpty()?TEXT("planning"):TEXT("failed"));
+    if (!PlanningFailure.IsEmpty()) State->SetStringField(TEXT("technical_failure"),PlanningFailure);
+    TSharedPtr<FJsonObject> Provenance; UOGWorldConstructionDefinition* Definition=nullptr;
+    FString Deferred;
+    if (PlanningFailure.IsEmpty() && Work.Progress.bComplete)
+    {
+        auto* Library=UOGDefinitionLibrary::Get(); Definition=Library?Cast<UOGWorldConstructionDefinition>(
+            Library->Resolve(UOGWorldConstructionDefinition::SystemId(),Request.DefinitionId)):nullptr;
+        const TSharedPtr<FJsonObject>* OriginalSource=nullptr; const TSharedPtr<FJsonObject>* OriginalWitness=nullptr;
+        const TSharedPtr<FJsonObject>* OriginalAuthority=nullptr;
+        TSharedPtr<FJsonObject> Witness,Authority; FOGWorldEvent Cause; FString CauseType,CausePayload;
+        if (!Definition || !Work.Consumer || !Work.Consumer->ValidateResidency(Deferred) ||
+            !Definition->ValidateDefinition(Deferred) ||
+            !Admission->TryGetObjectField(TEXT("definition_provenance"),OriginalSource) || !OriginalSource ||
+            !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Definition,Host,Provenance,Deferred) ||
+            Write(Provenance)!=Write(*OriginalSource) ||
+            !Admission->TryGetObjectField(TEXT("geography_witness"),OriginalWitness) || !OriginalWitness ||
+            !GeographyWitness(Store,Request,Tick,Witness,Deferred) || Write(Witness)!=Write(*OriginalWitness) ||
+            !Admission->TryGetObjectField(TEXT("authority_witness"),OriginalAuthority) || !OriginalAuthority ||
+            !ContextWitness(Store,Context,Authority,Deferred) || Write(Authority)!=Write(*OriginalAuthority) ||
+            !Admission->TryGetStringField(TEXT("cause_type"),CauseType) || !Admission->TryGetStringField(TEXT("cause_payload"),CausePayload) ||
+            !Store.TryReadWorldEvent(Request.CauseEventId,Found,Cause,Deferred) || !Found || Cause.WorldTick!=Context.WorldTick ||
+            Cause.EventType.ToString()!=CauseType || Cause.PayloadJson!=CausePayload ||
+            !Definition->AllowedCauseEventTypes.Contains(Cause.EventType))
+        { if (Deferred.IsEmpty()) Deferred=TEXT("The original construction source, geography, Reality, clock or causal context changed; publication is deferred without rerolling."); }
+        if (Deferred.IsEmpty())
+        {
+            Context.WorldTick=Tick; Context.LocationId=Request.ParentLocationId; Context.PackageHost=Host;
+            Context.Bindings.Add(TEXT("construction"),Request.RequestId); Context.Bindings.Add(TEXT("reality"),Request.RealityId);
+            Context.Bindings.Add(TEXT("time_domain"),Request.TimeDomainId); bool Eligible=false;
+            if (!FOGStrategicRuleExecution::Evaluate(Store,Definition->EligibilityJson,Context,Eligible,Deferred) || !Eligible)
+            { if (Deferred.IsEmpty()) Deferred=TEXT("The originally admitted construction is not currently authorized by its source eligibility."); }
+        }
+        if (!Deferred.IsEmpty()) { State->SetStringField(TEXT("status"),TEXT("deferred")); State->SetStringField(TEXT("technical_failure"),Deferred); }
+    }
+    if (PlanningFailure.IsEmpty() && Deferred.IsEmpty() && Work.Progress.bComplete)
+    {
+        const auto& Nodes=Work.Progress.Nodes;
+        const auto ReceiptId=StableId(TEXT("world_construction_receipt"),Request.RequestId.ToString());
+        auto Payload=MakeShared<FJsonObject>(); Payload->SetObjectField(TEXT("request"),Intent(Request));
+        Payload->SetObjectField(TEXT("definition_provenance"),Provenance);
+        Payload->SetStringField(TEXT("receipt_id"),ReceiptId.ToString()); PutInteger(Payload,TEXT("created_world_tick"),Context.WorldTick);
+        TArray<TSharedPtr<FJsonValue>> NodeRows;
+        for (const auto& Node:Nodes) NodeRows.Add(MakeShared<FJsonValueObject>(NodeEvidence(Node)));
+        Payload->SetArrayField(TEXT("nodes"),NodeRows);
+        if (!Emit(Store,ReceiptId,TEXT("world.construction_completed"),Request.RequestId,Context.WorldTick,Payload,
+            {Request.CauseEventId,Request.ParentLocationId,Work.WorkId},Error)) return false;
+        for (const auto& Node:Nodes)
+        {
+            const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
+            FOGLocationRecord Existing;
+            if (!Archetype || !Store.TryReadLocation(Node.LocationId,Found,Existing,Error)) return false;
+            if (Found) { Error=TEXT("Generated location identity collides with existing canonical geography."); return false; }
+            FOGLocationRecord Location; Location.LocationId=Node.LocationId; Location.ParentLocationId=Node.ParentLocationId;
+            Location.Kind=Archetype->LocationKind; Location.bPhysicallyAccessible=Archetype->bPhysicallyAccessible;
+            if (!Store.UpsertLocation(Location,Context.WorldTick,Error) ||
+                !FOGRealityGraphService(Store).BindLocationRealityTime(Node.LocationId,Request.RealityId,Request.TimeDomainId,
+                    ReceiptId,Context.WorldTick,Error)) return false;
+            auto Site=MakeShared<FJsonObject>(); Site->SetStringField(TEXT("location_id"),Node.LocationId.ToString());
+            Site->SetStringField(TEXT("construction_id"),Request.RequestId.ToString()); Site->SetStringField(TEXT("archetype"),Node.Archetype.ToString());
+            Site->SetStringField(TEXT("receipt_id"),ReceiptId.ToString());
+            TSharedPtr<FJsonObject> Properties; if (!OGSovereigntyJson::Read(Archetype->PropertiesJson,Properties,Error)) return false;
+            Site->SetObjectField(TEXT("properties"),Properties);
+            TArray<TSharedPtr<FJsonValue>> Tags; for (const auto Tag:Archetype->Tags) Tags.Add(MakeShared<FJsonValueString>(Tag.ToString()));
+            Site->SetArrayField(TEXT("tags"),Tags);
+            if (!Save(Store,StableId(TEXT("constructed_site"),Node.LocationId.ToString()),TEXT("constructed_site"),Context.WorldTick,Site,Error)) return false;
+        }
+        if (!Save(Store,Request.RequestId,TEXT("world_construction"),Tick,Payload,Error)) return false;
+        State->SetStringField(TEXT("status"),TEXT("completed")); State->RemoveField(TEXT("technical_failure"));
+        State->SetStringField(TEXT("receipt_id"),ReceiptId.ToString()); Published=true;
+    }
+    if (!Save(Store,Work.WorkId,TEXT("world_construction_work"),Tick,State,Error) || !Transaction.Commit())
+    { Published=false; return false; }
+    ++Work.Revision; Work.Checkpoint=NextCheckpoint; Work.RetainedNodes=Work.Progress.Nodes.Num();
     return true;
 }

@@ -226,6 +226,12 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ObservedEventTypes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString EligibilityJson=TEXT("{\"constant\":false}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString GoalSatisfiedJson=TEXT("{\"constant\":false}");
+    /** Optional exact formal goal over current native qualification evidence.
+     * The owned program compares alternatives without claiming literary or
+     * perceptual competence. Empty preserves ordinary semantic authorship.
+     * Constraints and ordered preferences are source-owned; the worker cannot
+     * change them, invent a metric, or treat a preview as a canonical outcome. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString FormalDecisionJson;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ContextFactKeys;
     /** Only explicitly declared own-state fields are projected, never arbitrary entity JSON. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> OwnStateFields;

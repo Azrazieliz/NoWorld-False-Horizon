@@ -35,6 +35,46 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
     { Error=TEXT("Intelligence requires a grounded responsibility, actual perspective, event subscription and work envelope."); return false; }
     if (!FOGStrategicRuleExecution::ValidatePredicate(EligibilityJson,Error) ||
         !FOGStrategicRuleExecution::ValidatePredicate(GoalSatisfiedJson,Error)) return false;
+    if (!FormalDecisionJson.IsEmpty())
+    {
+        TSharedPtr<FJsonObject> Policy; FString Schema,Kind;
+        const TArray<TSharedPtr<FJsonValue>> *Required=nullptr,*Preferences=nullptr,*OperatorsAllowed=nullptr;
+        bool Complete=false,AllowTies=false;
+        if (!Object(FormalDecisionJson,Error) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(FormalDecisionJson),Policy) ||
+            !Policy->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.formal-decision.v1") ||
+            !Policy->TryGetStringField(TEXT("inquiry_kind"),Kind) ||
+            !Policy->TryGetArrayField(TEXT("requirements"),Required) || Required->IsEmpty() ||
+            !Policy->TryGetArrayField(TEXT("preferences"),Preferences) ||
+            !Policy->TryGetArrayField(TEXT("operator_ids"),OperatorsAllowed) || OperatorsAllowed->IsEmpty() ||
+            !Policy->TryGetBoolField(TEXT("require_complete_frontier"),Complete) ||
+            !Policy->TryGetBoolField(TEXT("allow_equal_alternatives"),AllowTies) ||
+            (Kind==TEXT("development")?!bAllowDevelopmentInquiries:Kind==TEXT("domain")?!bAllowDomainInquiries:
+                Kind==TEXT("dispatch")?!bAllowDispatchInquiries:true))
+        { Error=TEXT("Formal decisions require an actual native inquiry, explicit goals, comparison policy and operator authority."); return false; }
+        const TSet<FString> Fields={TEXT("schema"),TEXT("inquiry_kind"),TEXT("requirements"),TEXT("preferences"),
+            TEXT("operator_ids"),TEXT("require_complete_frontier"),TEXT("allow_equal_alternatives")};
+        for (const auto& Pair:Policy->Values) if (!Fields.Contains(Pair.Key))
+        { Error=TEXT("Formal decision policy contains an unsupported field."); return false; }
+        TSet<FName> Selected;
+        for (const auto& Value:*OperatorsAllowed)
+        {
+            FString Name;
+            if (!Value || !Value->TryGetString(Name) || Name.IsEmpty() || Selected.Contains(FName(*Name)) ||
+                !Operators.ContainsByPredicate([&](const auto& Op){return Op.OperatorId==FName(*Name);}))
+            { Error=TEXT("Formal decisions must select distinct actual installed operators."); return false; }
+            Selected.Add(FName(*Name));
+        }
+        for (const auto* List:{Required,Preferences}) for (const auto& Value:*List)
+        {
+            if (!Value || Value->Type!=EJson::Object) { Error=TEXT("Formal criteria must be exact typed evidence comparisons."); return false; }
+            const auto Criterion=Value->AsObject(); FString Field,Comparison;
+            if (Criterion->Values.Num()!=3 || !Criterion->TryGetStringField(TEXT("field"),Field) || Field.IsEmpty() ||
+                !Criterion->TryGetStringField(TEXT("comparison"),Comparison) || !Criterion->HasField(TEXT("value")) ||
+                (Comparison!=TEXT("equals") && Comparison!=TEXT("contains")))
+            { Error=TEXT("Formal criteria compare actual evidence fields by exact equality or array membership."); return false; }
+        }
+    }
     TSet<FName> Events;
     for (FName Event:ObservedEventTypes)
     {

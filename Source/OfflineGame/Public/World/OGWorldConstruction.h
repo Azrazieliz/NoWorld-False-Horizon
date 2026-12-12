@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "HAL/ThreadSafeBool.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGWorldStateRecords.h"
@@ -131,13 +132,62 @@ struct OFFLINEGAME_API FOGWorldConstructionSnapshot
     TArray<FOGConstructedWorldNode> Nodes;
 };
 
+/** Immutable worker input contains only copied value data. Neither a source
+ * UObject, package host, Actor nor SQLite connection crosses into planning. */
+struct OFFLINEGAME_API FOGWorldConstructionPlanningArchetype
+{
+    FName Key;
+    TArray<FName> Tags,RequiredParentTags,ExcludedParentTags;
+};
+struct OFFLINEGAME_API FOGWorldConstructionPlanInput
+{
+    FOGWorldConstructionRequest Request;
+    TArray<FName> RootTags;
+    TArray<FOGWorldConstructionPlanningArchetype> Archetypes;
+    TArray<FOGWorldConstructionLayer> Layers;
+};
+struct FOGWorldConstructionPlannerCache;
+struct OFFLINEGAME_API FOGWorldConstructionPlanProgress
+{
+    TArray<FOGConstructedWorldNode> Nodes;
+    /** Exact source anchor selections are planning evidence, not gameplay IDs. */
+    TArray<int32> Anchors;
+    TArray<FVector> ParentLocalPositions;
+    int32 Layer=0,Parent=0,Ordinal=0,ParentStart=0;
+    bool bComplete=false;
+    /** Rebuilt from durable progress after recovery; never canonical authority. */
+    TSharedPtr<FOGWorldConstructionPlannerCache> Cache;
+};
+struct OFFLINEGAME_API FOGWorldConstructionPreparedWork
+{
+    FOGEntityId WorkId;
+    FOGWorldConstructionPlanInput Input;
+    FOGWorldConstructionPlanProgress Progress;
+    int64 Revision=0,Checkpoint=0;
+    int32 RetainedNodes=0;
+    FString AdmissionJson;
+    TUniquePtr<FOGDefinitionConsumerLease> Consumer;
+};
+
 /** Pure seeded planning and actual publication into the existing WorldStore.
  * It creates neither artistic assets nor player knowledge/ownership. */
 class OFFLINEGAME_API FOGWorldConstructionService
 {
 public:
+    static bool CapturePlanInput(const UOGWorldConstructionDefinition& Definition,
+        const FOGWorldConstructionRequest& Request,FOGWorldConstructionPlanInput& Out,FString& Error);
+    /** Budget is worker scheduling only. Every accepted node keeps the same
+     * deterministic substream and order regardless of slice or process restart. */
+    static bool BuildSlice(const FOGWorldConstructionPlanInput& Input,FOGWorldConstructionPlanProgress& Progress,
+        int32 MaximumNodes,FString& Error,const FThreadSafeBool* Cancellation=nullptr);
+    static bool PrepareWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& Work,
+        int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error);
+    static bool CheckpointWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,FOGWorldConstructionPreparedWork& Work,
+        int64 Tick,const FString& PlanningFailure,bool& Published,FString& Error);
     static bool Build(const UOGWorldConstructionDefinition& Definition,const FOGWorldConstructionRequest& Request,
         TArray<FOGConstructedWorldNode>& Out,FString& Error);
+    /** Admits durable work. Created contains committed locations on replay,
+     * otherwise the admitted work identity; it never claims pending geography. */
     static bool Construct(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGWorldConstructionRequest& Request,
         const FOGStrategicRuleContext& Context,TArray<FOGEntityId>& Created,FString& Error);
     static bool Read(IOGWorldStore& Store,const FOGEntityId& Request,int64 Tick,

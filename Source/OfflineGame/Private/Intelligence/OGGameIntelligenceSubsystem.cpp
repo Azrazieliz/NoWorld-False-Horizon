@@ -86,6 +86,8 @@ void UOGGameIntelligenceSubsystem::ReleaseWorld()
 {
     ++Generation; BoundStore=nullptr; AttemptEpoch.Reset(); IdentityAttemptEpoch.Reset(); bNeedsIngestion=true;
     bNeedsContentReconciliation=true; SemanticAdmissionCursor=0;
+    PendingScanAfter={}; PendingPage.Reset(); ReadyRetryJobs.Reset(); PendingPageIndex=0;
+    PendingScanEpoch=0; bPendingScanComplete=false;
     for (const auto& Job:Running) Job->Cancellation->Cancel();
     for (const auto& Job:RunningIdentities) Job->Cancellation->Cancel();
     // The existing package host refuses teardown until these real consumers
@@ -156,11 +158,15 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
                     FString DeferredError; bool Retry=false;
                     if (Runtime->ExecuteGameplayAction([&](int64 Tick,const auto&,FString& E)
                         { return Service.Defer(Job->Prepared,Result,Tick,Reason,Retry,E); },DeferredError) && Retry)
-                        AttemptEpoch.Remove(Job->Prepared.JobId);
+                    { AttemptEpoch.Remove(Job->Prepared.JobId); ReadyRetryJobs.AddUnique(Job->Prepared.JobId); }
                     LastTechnicalStatus=Reason;
                 }
                 else
-                { if (Inquiry && InquiryRetry) AttemptEpoch.Remove(Job->Prepared.JobId); LastTechnicalStatus.Reset(); }
+                {
+                    AttemptEpoch.Remove(Job->Prepared.JobId);
+                    if (Inquiry && InquiryRetry) ReadyRetryJobs.AddUnique(Job->Prepared.JobId);
+                    LastTechnicalStatus.Reset();
+                }
             }
         }
         Running.RemoveAt(I);
@@ -177,7 +183,9 @@ void UOGGameIntelligenceSubsystem::Tick(float)
     if (Store->IsWriteTransactionActive()) return;
     if (BoundStore!=Store)
     { BoundStore=Store; ++Generation; ++ContextEpoch; AttemptEpoch.Reset(); IdentityAttemptEpoch.Reset(); bNeedsIngestion=true;
-        bNeedsContentReconciliation=true; SemanticAdmissionCursor=0; }
+        bNeedsContentReconciliation=true; SemanticAdmissionCursor=0;
+        PendingScanAfter={}; PendingPage.Reset(); ReadyRetryJobs.Reset(); PendingPageIndex=0;
+        PendingScanEpoch=0; bPendingScanComplete=false; }
     FOGIntelligenceService Service(*Store,C->GetOptionalPackageHost());
     auto* Runtime=C->GetWorldStrategicRuntime(); FString Error;
     if (bNeedsContentReconciliation && MaximumSemanticAdmissionsPerPump>0)
@@ -223,11 +231,31 @@ void UOGGameIntelligenceSubsystem::Tick(float)
         }
     }
     if (Running.Num()+RunningIdentities.Num()>=MaximumConcurrentJobs) return;
-    TArray<FOGEntityId> Pending;
-    if (!Service.ListPending(Pending,Error)) { LastTechnicalStatus=Error; return; }
-    for (const auto& Id:Pending)
+    // Continue an exact keyset pass even when unrelated events arrive. Resetting
+    // at every event would starve later jobs. A completed pass sleeps until a
+    // new canonical epoch; inquiry feedback receives a direct bounded retry.
+    if (PendingPageIndex>=PendingPage.Num() && ReadyRetryJobs.IsEmpty())
+    {
+        if (bPendingScanComplete && PendingScanEpoch==ContextEpoch) return;
+        if (bPendingScanComplete || PendingScanEpoch==0)
+        {
+            PendingScanAfter={}; bPendingScanComplete=false; PendingScanEpoch=ContextEpoch;
+            AttemptEpoch.Reset();
+        }
+        if (MaximumPendingJobsExaminedPerPump<=0) return;
+        FOGEntityId Next;
+        if (!Service.ListPendingPage(PendingScanAfter,MaximumPendingJobsExaminedPerPump,PendingPage,Next,Error))
+        { LastTechnicalStatus=Error; return; }
+        PendingPageIndex=0; PendingScanAfter=Next; bPendingScanComplete=!Next.IsValid();
+    }
+    int32 Admitted=0;
+    while ((!ReadyRetryJobs.IsEmpty() || PendingPageIndex<PendingPage.Num()) && Admitted<MaximumPendingJobsExaminedPerPump)
     {
         if (Running.Num()+RunningIdentities.Num()>=MaximumConcurrentJobs) break;
+        FOGEntityId Id;
+        if (!ReadyRetryJobs.IsEmpty()) { Id=ReadyRetryJobs[0]; ReadyRetryJobs.RemoveAt(0); }
+        else Id=PendingPage[PendingPageIndex++];
+        ++Admitted;
         if (Running.ContainsByPredicate([&](const auto& J){return J->Prepared.JobId==Id;}) || AttemptEpoch.FindRef(Id)==ContextEpoch) continue;
         AttemptEpoch.Add(Id,ContextEpoch);
         auto Job=MakeShared<FOGRunningIntelligenceJob>();

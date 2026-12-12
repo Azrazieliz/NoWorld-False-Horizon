@@ -530,8 +530,13 @@ def creative_program(responsibility, operation="propose"):
             required_dimensions=const(["semantic_entailment", "perspective", "causality", "originality", "character_intent", "source_fidelity"]),
             canonical_write=const(False)))
         inquiry = call("nw.inquiry", ctx, const(KINDS[responsibility])) if responsibility in KINDS else record(available=const(False))
-        body = bind([("context", call("nw.context", inputs)), ("analysis", analysis), ("missing", missing), ("inquiry", inquiry)],
+        formal = call("nw.formal-choice", ctx, const(KINDS[responsibility]), var("inquiry")) if responsibility in KINDS else record(configured=const(False))
+        body = bind([("context", call("nw.context", inputs)), ("analysis", analysis), ("missing", missing), ("inquiry", inquiry), ("formal", formal)],
             branch(get(var("inquiry"), "/available"), get(var("inquiry"), "/request"),
+            branch(get(var("formal"), "/configured"),
+                branch(get(var("formal"), "/available"), get(var("formal"), "/proposal"), empty_result(ctx,
+                    const("The actual examined alternatives do not yet establish a decision under the installed formal goal, completeness and ambiguity policy."),
+                    const([]), var("formal"))),
             branch(compare("gt", length(var("missing")), const(0)), empty_result(ctx,
                 const("Actual acquired semantic production and criticism sources are not installed for this responsibility."), var("missing"), var("analysis")),
                 bind([("proposal", produced), ("evaluation", call("nw.evaluate-proposal", ctx, var("proposal"), var("analysis"))),
@@ -542,7 +547,7 @@ def creative_program(responsibility, operation="propose"):
                             compare("eq", at(get(var("criticism"), "/dimensions", {}), var("dimension")), const("supported")))),
                         var("proposal"), empty_result(ctx,
                             const("Original semantic development remains unresolved after actual independent criticism."), const([]),
-                            record(analysis=var("analysis"), proposal=var("proposal"), criticism=var("criticism"))))))))
+                            record(analysis=var("analysis"), proposal=var("proposal"), criticism=var("criticism")))))))))
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": f, "body": body}
 
 

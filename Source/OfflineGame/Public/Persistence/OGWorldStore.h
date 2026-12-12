@@ -124,6 +124,28 @@ public:
     virtual bool ListEntityIdsByKind(FName, TArray<FOGEntityId>& Out, FString& Error) const
     { Out.Reset(); Error=TEXT("This World store does not support entity-kind discovery."); return false; }
 
+    /** Stable ascending UUID keyset. A full page returns its last identity as
+     * Next; an empty/short page ends this pass. New identities preceding a
+     * cursor are observed on the next pass, never silently skipped forever. */
+    virtual bool ListEntityIdsByKindPage(FName Kind,const FOGEntityId& After,int32 Limit,
+        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+    {
+        Out.Reset(); Next={};
+        if (Kind.IsNone() || Limit<=0)
+        { Error=TEXT("Entity paging requires an exact kind and a positive work budget."); return false; }
+        TArray<FOGEntityId> All;
+        if (!ListEntityIdsByKind(Kind,All,Error)) return false;
+        All.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+        const FString Key=After.IsValid()?After.ToString():FString();
+        for (const auto& Id:All)
+        {
+            if (!Id.IsValid()) { Out.Reset(); Error=TEXT("Entity paging encountered an invalid retained identity."); return false; }
+            if (After.IsValid() && Id.ToString()<=Key) continue;
+            Out.Add(Id); if (Out.Num()==Limit) { Next=Id; break; }
+        }
+        return true;
+    }
+
     virtual bool UpsertCharacterManifestation(const FOGCharacterManifestationRecord&, int64, FString&) = 0;
     virtual bool TryReadCharacterManifestation(const FOGEntityId&, bool&, FOGCharacterManifestationRecord&, FString&) const = 0;
     virtual bool ValidateOwnedVersionIdentity(const FOGContentId& Version,const FOGContentId& Identity,FString& Error) const = 0;

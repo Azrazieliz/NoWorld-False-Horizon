@@ -999,7 +999,8 @@ bool FOGSQLiteWorldStore::OpenInternal(
         !ExecuteSql(TEXT("PRAGMA synchronous = NORMAL;"), OutError) ||
         !ExecuteSql(TEXT("PRAGMA temp_store = MEMORY;"), OutError) ||
         !EnsureMigrationTable(OutError) ||
-        !ApplyMigrations(OutError))
+        !ApplyMigrations(OutError) ||
+        !ExecuteSql(TEXT("CREATE INDEX IF NOT EXISTS idx_entities_kind_keyset ON entities(kind COLLATE NOCASE,id);"),OutError))
     {
         Close();
         return false;

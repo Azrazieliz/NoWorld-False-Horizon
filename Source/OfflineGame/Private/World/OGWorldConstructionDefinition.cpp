@@ -18,12 +18,6 @@ uint64 SeedFor(const FOGWorldConstructionRequest& Request,const FString& Key)
     const FString Digest=FMD5::HashAnsiString(*(Request.RequestId.ToString()+TEXT(":")+LexToString(Request.Seed)+TEXT(":")+Key));
     return FCString::Strtoui64(*Digest.Left(16),nullptr,16);
 }
-bool EligibleParent(const FOGWorldConstructionArchetype& Archetype,const TArray<FName>& Tags)
-{
-    for (const auto Tag:Archetype.RequiredParentTags) if (!Tags.Contains(Tag)) return false;
-    for (const auto Tag:Archetype.ExcludedParentTags) if (Tags.Contains(Tag)) return false;
-    return true;
-}
 
 /** An order-statistic view of the original sorted anchor indices. Removing a
  * rank is exactly the old Candidates.RemoveAt(rank), without copying the
@@ -224,84 +218,168 @@ void UOGWorldConstructionDefinition::CollectRequiredDefinitions(TArray<FOGDefini
     for (const auto& Archetype:Archetypes) Out.Append(Archetype.OperationalDefinitions);
 }
 
+struct FOGWorldConstructionPlannerCache
+{
+    TMap<FName,TArray<int32>> LayerNodes;
+    int32 Layer=INDEX_NONE,Parent=INDEX_NONE,Count=0;
+    TArray<int32> Parents;
+    TArray<int32> Choices;
+    uint64 Total=0;
+    TUniquePtr<FAnchorAvailability> Available;
+    TUniquePtr<FPlacementSpacing> Spacing;
+};
+
+bool FOGWorldConstructionService::CapturePlanInput(const UOGWorldConstructionDefinition& Definition,
+    const FOGWorldConstructionRequest& Request,FOGWorldConstructionPlanInput& Out,FString& Error)
+{
+    Out={};
+    if (!IsInGameThread() || !Request.RequestId.IsValid() || !Request.ParentLocationId.IsValid() || Request.Seed<0 ||
+        Request.DefinitionId!=Definition.DefinitionId || !Definition.ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("Seeded geography requires its exact source, construction identity and real parent."); return false; }
+    Out.Request=Request; Out.RootTags=Definition.RootTags;
+    for (const auto& Source:Definition.Archetypes)
+    {
+        FOGWorldConstructionPlanningArchetype A;
+        A.Key=Source.Key; A.Tags=Source.Tags; A.RequiredParentTags=Source.RequiredParentTags; A.ExcludedParentTags=Source.ExcludedParentTags;
+        Out.Archetypes.Add(MoveTemp(A));
+    }
+    // Preserve the established pass/source order, including forward references.
+    TSet<FName> Complete;
+    while (Complete.Num()<Definition.Layers.Num())
+    {
+        bool Advanced=false;
+        for (const auto& Layer:Definition.Layers)
+            if (!Complete.Contains(Layer.Key) && (Layer.ParentLayer.IsNone() || Complete.Contains(Layer.ParentLayer)))
+            { Out.Layers.Add(Layer); Complete.Add(Layer.Key); Advanced=true; }
+        if (!Advanced) { Error=TEXT("The geographic source has unresolved layer dependencies."); Out={}; return false; }
+    }
+    return true;
+}
+
+bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput& Input,
+    FOGWorldConstructionPlanProgress& Progress,int32 MaximumNodes,FString& Error,const FThreadSafeBool* Cancellation)
+{
+    Error.Reset();
+    if (MaximumNodes<=0 || !Input.Request.RequestId.IsValid() || Input.Layers.IsEmpty() ||
+        Progress.Nodes.Num()!=Progress.Anchors.Num() || Progress.Nodes.Num()!=Progress.ParentLocalPositions.Num() || Progress.Layer<0 || Progress.Layer>Input.Layers.Num() ||
+        Progress.Parent<0 || Progress.Ordinal<0 || Progress.ParentStart<0 || Progress.ParentStart>Progress.Nodes.Num())
+        return Failure(Error,TEXT("Geographic planning lost its immutable source, work budget or durable cursor."));
+    if (Progress.bComplete) return Progress.Layer==Input.Layers.Num();
+    if (!Progress.Cache)
+    {
+        Progress.Cache=MakeShared<FOGWorldConstructionPlannerCache>();
+        for (int32 I=0;I<Progress.Nodes.Num();++I) Progress.Cache->LayerNodes.FindOrAdd(Progress.Nodes[I].Layer).Add(I);
+    }
+    auto& Cache=*Progress.Cache;
+    int32 Produced=0;
+    while (Progress.Layer<Input.Layers.Num() && Produced<MaximumNodes)
+    {
+        if (Cancellation && *Cancellation) return true;
+        const auto& Layer=Input.Layers[Progress.Layer];
+        if (Cache.Layer!=Progress.Layer)
+        {
+            Cache.Layer=Progress.Layer; Cache.Parent=INDEX_NONE;
+            Cache.Parents=Layer.ParentLayer.IsNone()?TArray<int32>{INDEX_NONE}:Cache.LayerNodes.FindRef(Layer.ParentLayer);
+        }
+        if (Progress.Parent==Cache.Parents.Num())
+        { ++Progress.Layer; Progress.Parent=Progress.Ordinal=0; Progress.ParentStart=Progress.Nodes.Num(); continue; }
+        if (!Cache.Parents.IsValidIndex(Progress.Parent)) return Failure(Error,TEXT("Geographic planning lost its exact parent order."));
+        const int32 ParentIndex=Cache.Parents[Progress.Parent];
+        if (ParentIndex!=INDEX_NONE && !Progress.Nodes.IsValidIndex(ParentIndex))
+            return Failure(Error,TEXT("Geographic planning has an unavailable retained parent."));
+        const FOGEntityId ParentId=ParentIndex==INDEX_NONE?Input.Request.ParentLocationId:Progress.Nodes[ParentIndex].LocationId;
+        const FTransform ParentTransform=ParentIndex==INDEX_NONE?FTransform::Identity:Progress.Nodes[ParentIndex].RootLocalTransform;
+        const FString ParentKey=Layer.Key.ToString()+TEXT(":")+ParentId.ToString();
+        if (Cache.Parent!=Progress.Parent)
+        {
+            Cache.Parent=Progress.Parent; Cache.Choices.Reset(); Cache.Total=0;
+            const auto* ParentArchetype=ParentIndex==INDEX_NONE?nullptr:Input.Archetypes.FindByPredicate(
+                [&](const auto& A){return A.Key==Progress.Nodes[ParentIndex].Archetype;});
+            const auto& Tags=ParentArchetype?ParentArchetype->Tags:Input.RootTags;
+            for (int32 ChoiceIndex=0;ChoiceIndex<Layer.Choices.Num();++ChoiceIndex)
+            {
+                const auto& Choice=Layer.Choices[ChoiceIndex];
+                const auto* A=Input.Archetypes.FindByPredicate([&](const auto& Candidate){return Candidate.Key==Choice.Archetype;});
+                if (!A) return Failure(Error,TEXT("The copied geographic grammar lost a constituent."));
+                bool Eligible=true;
+                for (const auto Tag:A->RequiredParentTags) if (!Tags.Contains(Tag)) Eligible=false;
+                for (const auto Tag:A->ExcludedParentTags) if (Tags.Contains(Tag)) Eligible=false;
+                if (Eligible) { Cache.Choices.Add(ChoiceIndex); Cache.Total+=static_cast<uint64>(Choice.Weight); }
+            }
+            FOGDeterministicRng CountRng(SeedFor(Input.Request,ParentKey+TEXT(":count")));
+            Cache.Count=Layer.MinimumCountPerParent+static_cast<int32>(Draw(CountRng,
+                static_cast<uint64>(Layer.MaximumCountPerParent)-Layer.MinimumCountPerParent+1));
+            if (Cache.Count>0 && Cache.Choices.IsEmpty()) return Failure(Error,TEXT("No authored constituent is compatible with this geographic parent."));
+            if (Progress.Ordinal>Cache.Count || Progress.Nodes.Num()-Progress.ParentStart!=Progress.Ordinal)
+                return Failure(Error,TEXT("Geographic cursor no longer matches its retained parent placements."));
+            Cache.Available=MakeUnique<FAnchorAvailability>(Layer.Anchors.Num());
+            Cache.Spacing=MakeUnique<FPlacementSpacing>(static_cast<double>(Layer.MinimumSeparationCentimeters));
+            for (int32 I=Progress.ParentStart;I<Progress.Nodes.Num();++I)
+            {
+                if (Progress.Nodes[I].Layer!=Layer.Key || Progress.Nodes[I].ParentLocationId!=ParentId)
+                    return Failure(Error,TEXT("Retained geographic parent placements have changed identity."));
+                Cache.Spacing->Add(Progress.ParentLocalPositions[I]);
+            }
+            // Restore exact availability without searching for an anchor by
+            // floating transform equality. Duplicate authored anchors remain distinct.
+            TArray<int32> Used;
+            for (int32 I=Progress.ParentStart;I<Progress.Nodes.Num();++I)
+                if (Progress.Anchors[I]!=INDEX_NONE) Used.Add(Progress.Anchors[I]);
+            Used.Sort();
+            for (int32 I=Used.Num()-1;I>=0;--I)
+                if (!Layer.Anchors.IsValidIndex(Used[I]) || (I>0 && Used[I]==Used[I-1]) || Cache.Available->Take(Used[I])!=Used[I])
+                    return Failure(Error,TEXT("Retained geographic anchors no longer match their source order."));
+        }
+        if (Progress.Ordinal==Cache.Count)
+        { ++Progress.Parent; Progress.Ordinal=0; Progress.ParentStart=Progress.Nodes.Num(); continue; }
+        if (Progress.Nodes.Num()==MAX_int32)
+            return Failure(Error,TEXT("Geographic plan exceeds this native array representation; partition the construction into dependent regions."));
+        const FString Key=ParentKey+TEXT(":")+LexToString(Progress.Ordinal);
+        FOGDeterministicRng Rng(SeedFor(Input.Request,Key)); uint64 Selection=Draw(Rng,Cache.Total);
+        FName Archetype;
+        for (const int32 ChoiceIndex:Cache.Choices)
+        { const auto& Choice=Layer.Choices[ChoiceIndex]; if (Selection<static_cast<uint64>(Choice.Weight)) { Archetype=Choice.Archetype; break; } Selection-=static_cast<uint64>(Choice.Weight); }
+        FTransform Local; bool Placed=false; TArray<int32> AttemptedAnchors;
+        int32 AcceptedAnchor=INDEX_NONE;
+        for (int32 Attempt=0;Attempt<Layer.PlacementAttemptsPerNode && !Placed;++Attempt)
+        {
+            if (Cancellation && *Cancellation)
+            { for (int32 Anchor:AttemptedAnchors) Cache.Available->Restore(Anchor); return true; }
+            int32 Anchor=INDEX_NONE;
+            if (Layer.Placement==EOGWorldPlacement::AuthoredAnchors)
+            {
+                if (Cache.Available->Num()==0) break;
+                Anchor=Cache.Available->Take(static_cast<int32>(Draw(Rng,Cache.Available->Num())));
+                if (!Layer.Anchors.IsValidIndex(Anchor)) return Failure(Error,TEXT("The native ordered anchor representation is unavailable."));
+                AttemptedAnchors.Add(Anchor); Local=Layer.Anchors[Anchor];
+            }
+            else
+            {
+                const float X=Rng.NextUnitFloat(),Y=Rng.NextUnitFloat(),Z=Rng.NextUnitFloat();
+                Local=FTransform(Layer.BoundsMinimum+(Layer.BoundsMaximum-Layer.BoundsMinimum)*FVector(X,Y,Z));
+            }
+            Placed=!Cache.Spacing->Conflicts(Local.GetTranslation());
+            if (Placed) { Cache.Spacing->Add(Local.GetTranslation()); AcceptedAnchor=Anchor; }
+        }
+        for (int32 Anchor:AttemptedAnchors) if (Anchor!=AcceptedAnchor) Cache.Available->Restore(Anchor);
+        if (!Placed) return Failure(Error,TEXT("Authored geography cannot satisfy its spatial constraints within its sampling budget; no partial geography was published."));
+        FOGConstructedWorldNode Node;
+        Node.LocationId=OGSovereigntyJson::StableId(TEXT("constructed_location"),Input.Request.RequestId.ToString()+TEXT(":")+Key);
+        Node.ParentLocationId=ParentId; Node.Layer=Layer.Key; Node.Archetype=Archetype; Node.RootLocalTransform=Local*ParentTransform;
+        if (!Node.RootLocalTransform.IsValid() || Node.RootLocalTransform.GetScale3D().GetMin()<=0)
+            return Failure(Error,TEXT("Composed geographic transform cannot be represented natively."));
+        Cache.LayerNodes.FindOrAdd(Layer.Key).Add(Progress.Nodes.Add(MoveTemp(Node)));
+        Progress.Anchors.Add(AcceptedAnchor); Progress.ParentLocalPositions.Add(Local.GetTranslation()); ++Progress.Ordinal; ++Produced;
+    }
+    Progress.bComplete=Progress.Layer==Input.Layers.Num();
+    return true;
+}
+
 bool FOGWorldConstructionService::Build(const UOGWorldConstructionDefinition& Definition,
     const FOGWorldConstructionRequest& Request,TArray<FOGConstructedWorldNode>& Out,FString& Error)
 {
-    Out.Reset();
-    if (!Request.RequestId.IsValid() || !Request.ParentLocationId.IsValid() || Request.Seed<0 ||
-        Request.DefinitionId!=Definition.DefinitionId || !Definition.ValidateDefinition(Error))
-    { if (Error.IsEmpty()) Error=TEXT("Seeded geography requires its exact source, construction identity and real parent."); return false; }
-    TArray<FOGConstructedWorldNode> Nodes; TSet<FName> Completed;
-    TMap<FName,TArray<int32>> LayerNodes;
-    while (Completed.Num()<Definition.Layers.Num())
-    {
-        bool Progress=false;
-        for (const auto& Layer:Definition.Layers)
-        {
-            if (Completed.Contains(Layer.Key) || (!Layer.ParentLayer.IsNone() && !Completed.Contains(Layer.ParentLayer))) continue;
-            TArray<int32> Parents=Layer.ParentLayer.IsNone()?TArray<int32>{INDEX_NONE}:LayerNodes.FindRef(Layer.ParentLayer);
-            for (const int32 ParentIndex:Parents)
-            {
-                const FOGEntityId ParentId=ParentIndex==INDEX_NONE?Request.ParentLocationId:Nodes[ParentIndex].LocationId;
-                const FTransform ParentTransform=ParentIndex==INDEX_NONE?FTransform::Identity:Nodes[ParentIndex].RootLocalTransform;
-                const auto* ParentArchetype=ParentIndex==INDEX_NONE?nullptr:Definition.Archetypes.FindByPredicate(
-                    [&](const auto& A){return A.Key==Nodes[ParentIndex].Archetype;});
-                const TArray<FName>& ParentTags=ParentArchetype?ParentArchetype->Tags:Definition.RootTags;
-                TArray<const FOGWorldConstructionChoice*> Choices; uint64 Total=0;
-                for (const auto& Choice:Layer.Choices)
-                {
-                    const auto* Archetype=Definition.Archetypes.FindByPredicate([&](const auto& A){return A.Key==Choice.Archetype;});
-                    if (Archetype && EligibleParent(*Archetype,ParentTags)) { Choices.Add(&Choice); Total+=static_cast<uint64>(Choice.Weight); }
-                }
-                const FString ParentKey=Layer.Key.ToString()+TEXT(":")+ParentId.ToString();
-                FOGDeterministicRng CountRng(SeedFor(Request,ParentKey+TEXT(":count")));
-                const int32 Count=Layer.MinimumCountPerParent+static_cast<int32>(Draw(CountRng,
-                    static_cast<uint64>(Layer.MaximumCountPerParent)-Layer.MinimumCountPerParent+1));
-                if (Count>0 && Choices.IsEmpty()) return Failure(Error,TEXT("No authored constituent is compatible with this geographic parent."));
-                if (Count>MAX_int32-Nodes.Num()) return Failure(Error,TEXT("Geographic plan exceeds this native array representation; partition the construction into dependent regions."));
-                FAnchorAvailability Available(Layer.Anchors.Num());
-                FPlacementSpacing Spacing(static_cast<double>(Layer.MinimumSeparationCentimeters));
-                for (int32 Ordinal=0;Ordinal<Count;++Ordinal)
-                {
-                    const FString Key=ParentKey+TEXT(":")+LexToString(Ordinal);
-                    FOGDeterministicRng Rng(SeedFor(Request,Key)); uint64 Selection=Draw(Rng,Total);
-                    FName Archetype;
-                    for (const auto* Choice:Choices)
-                    { if (Selection<static_cast<uint64>(Choice->Weight)) { Archetype=Choice->Archetype; break; } Selection-=static_cast<uint64>(Choice->Weight); }
-                    FTransform Local; bool Placed=false; TArray<int32> AttemptedAnchors;
-                    int32 AcceptedAnchor=INDEX_NONE;
-                    for (int32 Attempt=0;Attempt<Layer.PlacementAttemptsPerNode && !Placed;++Attempt)
-                    {
-                        int32 Anchor=INDEX_NONE;
-                        if (Layer.Placement==EOGWorldPlacement::AuthoredAnchors)
-                        {
-                            if (Available.Num()==0) break;
-                            Anchor=Available.Take(static_cast<int32>(Draw(Rng,Available.Num())));
-                            if (!Layer.Anchors.IsValidIndex(Anchor)) return Failure(Error,TEXT("The native ordered anchor representation is unavailable."));
-                            AttemptedAnchors.Add(Anchor); Local=Layer.Anchors[Anchor];
-                        }
-                        else
-                        {
-                            const float X=Rng.NextUnitFloat(),Y=Rng.NextUnitFloat(),Z=Rng.NextUnitFloat();
-                            const FVector Unit(X,Y,Z);
-                            Local=FTransform(Layer.BoundsMinimum+(Layer.BoundsMaximum-Layer.BoundsMinimum)*Unit);
-                        }
-                        const FVector Position=Local.GetTranslation();
-                        Placed=!Spacing.Conflicts(Position);
-                        if (Placed) { Spacing.Add(Position); AcceptedAnchor=Anchor; }
-                    }
-                    for (int32 Anchor:AttemptedAnchors) if (Anchor!=AcceptedAnchor) Available.Restore(Anchor);
-                    if (!Placed) return Failure(Error,TEXT("Authored geography cannot satisfy its spatial constraints within its sampling budget; no partial geography was published."));
-                    FOGConstructedWorldNode Node; Node.LocationId=OGSovereigntyJson::StableId(TEXT("constructed_location"),Request.RequestId.ToString()+TEXT(":")+Key);
-                    Node.ParentLocationId=ParentId; Node.Layer=Layer.Key; Node.Archetype=Archetype; Node.RootLocalTransform=Local*ParentTransform;
-                    if (!Node.RootLocalTransform.IsValid() || Node.RootLocalTransform.GetScale3D().GetMin()<=0)
-                        return Failure(Error,TEXT("Composed geographic transform cannot be represented natively."));
-                    LayerNodes.FindOrAdd(Layer.Key).Add(Nodes.Add(MoveTemp(Node)));
-                }
-            }
-            Completed.Add(Layer.Key); Progress=true;
-        }
-        if (!Progress) return Failure(Error,TEXT("Geographic construction did not resolve its authored dependency graph."));
-    }
-    Out=MoveTemp(Nodes); return true;
+    Out.Reset(); FOGWorldConstructionPlanInput Input; FOGWorldConstructionPlanProgress Progress;
+    if (!CapturePlanInput(Definition,Request,Input,Error)) return false;
+    while (!Progress.bComplete) if (!BuildSlice(Input,Progress,MAX_int32,Error)) return false;
+    Out=MoveTemp(Progress.Nodes); return true;
 }

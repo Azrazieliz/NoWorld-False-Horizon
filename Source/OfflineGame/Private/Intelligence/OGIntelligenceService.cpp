@@ -222,6 +222,11 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     Out->SetStringField(TEXT("perspective_kind"),Kind.ToString());
     Out->SetStringField(TEXT("perspective"),D.Perspective==EOGIntelligencePerspective::Individual?TEXT("individual_beliefs"):TEXT("world_author"));
     Out->SetStringField(TEXT("objective"),D.Objective.ToString());
+    if (!D.FormalDecisionJson.IsEmpty())
+    {
+        FObject Policy; if (!Parse(D.FormalDecisionJson,Policy,Error)) return false;
+        Out->SetObjectField(TEXT("formal_decision"),Policy);
+    }
     auto OperativeRoles=MakeShared<FJsonObject>();
     for (const auto& Role:D.OperativeRoles)
     {
@@ -680,6 +685,19 @@ bool FOGIntelligenceService::ListPending(TArray<FOGEntityId>& Out,FString& Error
     return true;
 }
 
+bool FOGIntelligenceService::ListPendingPage(const FOGEntityId& After,int32 MaximumExamined,
+    TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+{
+    Out.Reset(); Next={}; TArray<FOGEntityId> Ids;
+    if (!Store.ListEntityIdsByKindPage(TEXT("intelligence_job"),After,MaximumExamined,Ids,Next,Error)) return false;
+    for (const auto& Job:Ids)
+    {
+        FObject State; if (!Read(Store,Job,TEXT("intelligence_job"),State,Error)) return false;
+        if (!Terminal(State)) Out.Add(Job);
+    }
+    return true;
+}
+
 bool FOGIntelligenceService::Prepare(const FOGEntityId& Job,int64 Tick,int64 ProcessMemoryBytes,
     FOGIntelligencePreparedJob& Out,FString& Error)
 {
@@ -819,7 +837,7 @@ bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObje
     TArray<FPlanNode>& OrderedPlan,FString& Error)
 {
     OrderedPlan.Reset();
-    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity"),TEXT("authorship")},Error)) return false;
+    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity"),TEXT("authorship"),TEXT("formal_evidence")},Error)) return false;
     FString Schema;
     if (!Proposal->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-proposal.v1"))
     { Error=TEXT("The intelligence result does not implement the installed NoWorld proposal contract."); return false; }
@@ -979,6 +997,149 @@ bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObje
     }
     return true;
 }
+bool SameValue(const TSharedPtr<FJsonValue>& A,const TSharedPtr<FJsonValue>& B)
+{
+    auto Left=MakeShared<FJsonObject>(); auto Right=MakeShared<FJsonObject>();
+    Left->SetField(TEXT("value"),A); Right->SetField(TEXT("value"),B); return Canonical(Left)==Canonical(Right);
+}
+bool FormalCriterion(const FObject& Evidence,const FObject& Criterion)
+{
+    const auto* Actual=Evidence->Values.Find(Criterion->GetStringField(TEXT("field")));
+    const auto* Expected=Criterion->Values.Find(TEXT("value"));
+    if (!Actual || !Expected || !*Actual || !*Expected) return false;
+    if (Criterion->GetStringField(TEXT("comparison"))==TEXT("equals")) return SameValue(*Actual,*Expected);
+    return (*Actual)->Type==EJson::Array && (*Actual)->AsArray().ContainsByPredicate(
+        [&](const auto& Value){return SameValue(Value,*Expected);});
+}
+int32 ComparePreferences(const TArray<bool>& Left,const TArray<bool>& Right)
+{
+    for (int32 I=0;I<Left.Num();++I) if (Left[I]!=Right[I]) return Left[I]?1:-1;
+    return 0;
+}
+// Independently re-evaluate the exact native inquiry facts, selected operands
+// and source-owned goal. A source may reason about a partial frontier; it may
+// not relabel an unqualified choice, omit a better examined alternative or
+// turn an inquiry result into a paid outcome.
+bool ValidateFormalDecision(const FOGIntelligencePreparedJob& P,const FObject& Proposal,
+    const FObject& Context,const TArray<FPlanNode>& Nodes,FString& Error)
+{
+    const FObject* Submitted=nullptr;
+    if (!Proposal->TryGetObjectField(TEXT("formal_evidence"),Submitted))
+    {
+        if (Proposal->HasField(TEXT("formal_evidence"))) { Error=TEXT("Formal evidence must be a typed object."); return false; }
+        return true;
+    }
+    FObject Policy;
+    if (P.Definition->FormalDecisionJson.IsEmpty() || !Parse(P.Definition->FormalDecisionJson,Policy,Error) || Nodes.Num()!=1 ||
+        Proposal->HasField(TEXT("authorship")) || Proposal->HasField(TEXT("continuity")))
+    { Error=TEXT("A formal decision requires one actual qualified operation and cannot claim semantic authorship."); return false; }
+    const auto& Proof=*Submitted; FString Schema,Kind,Selected;
+    bool Prediction=true,Literary=true,Complete=false;
+    const TArray<TSharedPtr<FJsonValue>> *Examined=nullptr,*Signature=nullptr;
+    if (!Keys(Proof,{TEXT("schema"),TEXT("inquiry_kind"),TEXT("selected_candidate_id"),TEXT("examined_candidate_ids"),
+            TEXT("preference_signature"),TEXT("complete_frontier_examined"),TEXT("native_outcome_prediction"),TEXT("literary_competence_claimed")},Error) ||
+        !Proof->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.formal-decision-evidence.v1") ||
+        !Proof->TryGetStringField(TEXT("inquiry_kind"),Kind) || Kind!=Policy->GetStringField(TEXT("inquiry_kind")) ||
+        !Proof->TryGetStringField(TEXT("selected_candidate_id"),Selected) || Selected!=Nodes[0].Id ||
+        !Proof->TryGetBoolField(TEXT("native_outcome_prediction"),Prediction) || Prediction ||
+        !Proof->TryGetBoolField(TEXT("literary_competence_claimed"),Literary) || Literary ||
+        !Proof->TryGetBoolField(TEXT("complete_frontier_examined"),Complete) ||
+        (Policy->GetBoolField(TEXT("require_complete_frontier")) && !Complete) ||
+        !Proof->TryGetArrayField(TEXT("examined_candidate_ids"),Examined) ||
+        !Proof->TryGetArrayField(TEXT("preference_signature"),Signature))
+    { Error=TEXT("The formal decision lost its actual inquiry, source goal, selection or uncertainty boundaries."); return false; }
+    TSet<FString> Declared;
+    for (const auto& Value:*Examined)
+    {
+        FString Name;
+        if (!Value || !Value->TryGetString(Name) || Declared.Contains(Name))
+        { Error=TEXT("The formal decision repeats or invents an examined alternative."); return false; }
+        Declared.Add(Name);
+    }
+    const auto& Chosen=Proposal->GetArrayField(TEXT("nodes"))[0]->AsObject();
+    const auto& Preferences=Policy->GetArrayField(TEXT("preferences"));
+    TMap<FString,TArray<bool>> Qualified; TSet<FString> Observed;
+    const TArray<TSharedPtr<FJsonValue>>* History=nullptr;
+    if (!Context->TryGetArrayField(TEXT("inquiry_evidence"),History))
+    { Error=TEXT("The formal decision has no retained native qualification history."); return false; }
+    for (const auto& Value:*History)
+    {
+        if (!Value || Value->Type!=EJson::Object) continue;
+        const auto Feedback=Value->AsObject(); FString Grounding,FeedbackSchema;
+        if (!Feedback->TryGetStringField(TEXT("grounding_stamp"),Grounding) || Grounding!=P.GroundingStamp ||
+            Id(Feedback,TEXT("job_id"))!=P.JobId || !Feedback->TryGetStringField(TEXT("schema"),FeedbackSchema) ||
+            FeedbackSchema!=TEXT("noworld.intelligence-")+Kind+TEXT("-feedback.v1")) continue;
+        const FObject *Evidence=nullptr,*Request=nullptr; const TArray<TSharedPtr<FJsonValue>> *Rows=nullptr,*Inputs=nullptr;
+        if (!Feedback->TryGetObjectField(Kind==TEXT("dispatch")?TEXT("command_admission_evidence"):TEXT("construction_evidence"),Evidence) ||
+            !(*Evidence)->TryGetArrayField(Kind==TEXT("dispatch")?TEXT("alternatives"):TEXT("candidates"),Rows) ||
+            !Feedback->TryGetObjectField(TEXT("request"),Request) || !(*Request)->TryGetArrayField(TEXT("candidates"),Inputs)) return false;
+        for (const auto& Row:*Rows)
+        {
+            const auto Actual=Row->AsObject(); const FString Name=Actual->GetStringField(Kind==TEXT("dispatch")?TEXT("candidate_id"):TEXT("id"));
+            const auto* Original=Inputs->FindByPredicate([&](const auto& Input){return Input->AsObject()->GetStringField(TEXT("id"))==Name;});
+            if (!Original) { Error=TEXT("Native qualification lost its original candidate."); return false; }
+            const auto Input=(*Original)->AsObject(); FObject Node;
+            if (Kind==TEXT("dispatch"))
+            {
+                const FObject* PlanNode=nullptr;
+                if (!Input->TryGetObjectField(TEXT("plan_node"),PlanNode)) continue;
+                Node=MakeShared<FJsonObject>(); Node->Values=(*PlanNode)->Values;
+            }
+            else { Node=MakeShared<FJsonObject>(); Node->Values=Input->Values; }
+            const FString Operation=Node->GetStringField(TEXT("operator"));
+            if (!Policy->GetArrayField(TEXT("operator_ids")).ContainsByPredicate([&](const auto& V){return V->AsString()==Operation;})) continue;
+            if (Node->GetStringField(TEXT("id"))!=Name || Observed.Contains(Name))
+            { Error=TEXT("Formal qualification has inconsistent or repeated candidate identity."); return false; }
+            Node->SetArrayField(TEXT("after"),{});
+            auto Independent=MakeShared<FJsonObject>(); Independent->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-proposal.v1"));
+            Independent->SetArrayField(TEXT("nodes"),{MakeShared<FJsonValueObject>(Node)});
+            TArray<FPlanNode> Parsed;
+            if (!Plan(Independent,*P.Definition,Context,Parsed,Error) || Parsed.Num()!=1) return false;
+            if (Kind==TEXT("dispatch"))
+            {
+                const auto* Op=Context->GetArrayField(TEXT("operators")).FindByPredicate(
+                    [&](const auto& V){return V->AsObject()->GetStringField(TEXT("id"))==Operation;});
+                const FObject *Wiring=nullptr,*Dispatch=nullptr;
+                if (!Op || !(*Op)->AsObject()->TryGetObjectField(TEXT("inquiry_bindings"),Wiring) ||
+                    !(*Wiring)->TryGetObjectField(TEXT("dispatch"),Dispatch)) return false;
+                const auto& Content=Parsed[0].ContentBindings.FindRef(FName(*(*Dispatch)->GetStringField(TEXT("content_slot"))));
+                const auto& Party=Parsed[0].PartyBindings.FindRef(FName(*(*Dispatch)->GetStringField(TEXT("party_slot"))));
+                const auto& Participants=Input->GetArrayField(TEXT("participant_ids"));
+                if (Content.Num()!=1 || Content[0]!=Id(Input,TEXT("content_admission_id")) ||
+                    Parsed[0].Bindings.FindRef(FName(*(*Dispatch)->GetStringField(TEXT("territory_slot"))))!=Id(Input,TEXT("territory_id")) ||
+                    Party.Num()!=Participants.Num()) return false;
+                for (int32 I=0;I<Party.Num();++I) if (Party[I].ToString()!=Participants[I]->AsString()) return false;
+            }
+            Observed.Add(Name);
+            if (Name==Selected && Canonical(Node)!=Canonical(Chosen))
+            { Error=TEXT("The selected formal operands differ from the actual qualified candidate."); return false; }
+            bool Available=false,CompleteAdmission=false;
+            Actual->TryGetBoolField(Kind==TEXT("dispatch")?TEXT("can_start_now"):TEXT("qualified_now"),Available);
+            if (Kind==TEXT("dispatch"))
+            { Actual->TryGetBoolField(TEXT("complete_launch_admission"),CompleteAdmission); Available=Available && CompleteAdmission; }
+            for (const auto& Criterion:Policy->GetArrayField(TEXT("requirements")))
+                Available=Available && FormalCriterion(Actual,Criterion->AsObject());
+            if (!Available) continue;
+            TArray<bool> Values; for (const auto& Criterion:Preferences) Values.Add(FormalCriterion(Actual,Criterion->AsObject()));
+            Qualified.Add(Name,MoveTemp(Values));
+        }
+    }
+    if (Observed.Num()!=Declared.Num()) { Error=TEXT("The formal decision omitted examined qualification evidence."); return false; }
+    for (const auto& Name:Observed) if (!Declared.Contains(Name)) return false;
+    const auto* SelectedValues=Qualified.Find(Selected);
+    if (!SelectedValues || Signature->Num()!=SelectedValues->Num())
+    { Error=TEXT("The selected operation does not satisfy its actual formal goal."); return false; }
+    for (int32 I=0;I<Signature->Num();++I)
+    { bool Bit=false; if (!(*Signature)[I]->TryGetBool(Bit) || Bit!=(*SelectedValues)[I]) return false; }
+    for (const auto& Pair:Qualified) if (Pair.Key!=Selected)
+    {
+        const int32 Order=ComparePreferences(Pair.Value,*SelectedValues);
+        if (Order>0 || (Order==0 && !Policy->GetBoolField(TEXT("allow_equal_alternatives"))))
+        { Error=TEXT("The selected operation is dominated or ambiguous under the installed formal preference order."); return false; }
+    }
+    return true;
+}
+
 FObject Fallback(const FOGIntelligencePreparedJob& P)
 {
     auto Result=MakeShared<FJsonObject>(); Result->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-proposal.v1"));
@@ -1278,7 +1439,7 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         return false;
     }
     TArray<FPlanNode> Nodes;
-    if (!Plan(Proposal,D,Current,Nodes,Error)) return false;
+    if (!Plan(Proposal,D,Current,Nodes,Error) || !ValidateFormalDecision(P,Proposal,Current,Nodes,Error)) return false;
     auto C=RuleContext(P.PerspectiveId,Cause,Tick,Current); C.PackageHost=Host;
     FOGIntelligenceContinuityService Continuity(Store);
     bool Eligible=false;
@@ -1500,7 +1661,7 @@ bool FOGIntelligenceService::EvaluateDispatchInquiry(const FOGIntelligencePrepar
     {
         if (!Row || Row->Type!=EJson::Object) { Error=TEXT("A Dispatch candidate must be a typed object."); return false; }
         const auto Object=Row->AsObject(); FString Name; const TArray<TSharedPtr<FJsonValue>>* People=nullptr;
-        if (!Keys(Object,{TEXT("id"),TEXT("content_admission_id"),TEXT("territory_id"),TEXT("participant_ids")},Error) ||
+        if (!Keys(Object,{TEXT("id"),TEXT("content_admission_id"),TEXT("territory_id"),TEXT("participant_ids"),TEXT("plan_node")},Error) ||
             !Object->TryGetStringField(TEXT("id"),Name) || !Token(Name) || !Object->TryGetArrayField(TEXT("participant_ids"),People) ||
             People->IsEmpty() || People->Num()>D.MaximumDispatchParticipantSelections-Selections)
         { if (Error.IsEmpty()) Error=TEXT("A Dispatch candidate has invalid identity or participant work scope."); return false; }

@@ -32,6 +32,10 @@ public:
     /** Bounded append-ledger catch-up; exact persisted cursor commits with new jobs. */
     bool Ingest(int64 Tick,int32 MaximumEvents,FString& Error,bool* bMore=nullptr);
     bool ListPending(TArray<FOGEntityId>& Out,FString& Error) const;
+    /** Keyset scan over retained jobs. Limit bounds inspected records, including
+     * completed history; Next advances even when no active rows are returned. */
+    bool ListPendingPage(const FOGEntityId& After,int32 MaximumExamined,
+        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const;
     bool Prepare(const FOGEntityId& Job,int64 Tick,int64 ProcessMemoryBytes,
         FOGIntelligencePreparedJob& Out,FString& Error);
     bool RecordPrepared(const FOGIntelligencePreparedJob& Prepared,int64 Tick,FString& Error);

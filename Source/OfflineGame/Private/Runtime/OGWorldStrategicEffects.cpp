@@ -100,7 +100,7 @@ bool ActualProducer(FName Type)
         TEXT("individual.revived"),TEXT("individual.recruited"),TEXT("individual.released"),TEXT("individual.heroified"),
         TEXT("individual.existentially_destroyed"),TEXT("individual.regressed"),TEXT("individual.reincarnated"),TEXT("individual.terminated"),
         TEXT("relationship.resolved"),TEXT("individual.action_resolved"),TEXT("world.exploration_resolved"),TEXT("object_action_applied"),
-        TEXT("character.advancement_applied")};
+        TEXT("character.advancement_applied"),TEXT("world.construction_completed")};
     return Types.Contains(Type);
 }
 }
@@ -176,6 +176,12 @@ bool FOGWorldStrategicRuntime::ApplyEffects(const TArray<FOGWorldStrategicEventE
         TArray<TSharedPtr<FJsonValue>> Entities;
         for (const auto& Entity:Created) Entities.Add(MakeShared<FJsonValueString>(Entity.ToString()));
         Payload->SetArrayField(TEXT("created_entity_ids"),Entities);
+        if (Effect.Kind==TEXT("world_construction") && !Created.IsEmpty())
+        {
+            bool WorkFound=false; FName WorkKind; FString WorkState; int64 WorkRevision=0;
+            if (!Store.TryReadEntity(Created[0],WorkFound,WorkKind,WorkState,WorkRevision,Error)) return false;
+            Payload->SetStringField(TEXT("execution_state"),WorkFound && WorkKind==TEXT("world_construction_work")?TEXT("planning"):TEXT("completed"));
+        }
         FOGWorldEvent Result; Result.EventId=EffectId; Result.EventType=TEXT("world.strategic_effect_resolved");
         Result.PrimaryEntity=C.ActorId; Result.WorldTick=C.WorldTick; Result.RelatedEntities.Add(Cause);
         if (C.ActorId.IsValid()) Result.RelatedEntities.AddUnique(C.ActorId);
@@ -188,6 +194,17 @@ bool FOGWorldStrategicRuntime::ApplyEffects(const TArray<FOGWorldStrategicEventE
         const FString Prefix=TEXT("effect_")+LexToString(Index);
         BatchContext.Bindings.Add(FName(*Prefix),EffectId);
         BatchContext.Bindings.Add(FName(*(Prefix+TEXT("_receipt"))),EffectId);
+        bool PendingGeography=false;
+        if (Effect.Kind==TEXT("world_construction") && !Created.IsEmpty())
+        {
+            bool WorkFound=false; FName WorkKind; FString WorkState; int64 WorkRevision=0;
+            if (!Store.TryReadEntity(Created[0],WorkFound,WorkKind,WorkState,WorkRevision,Error)) return false;
+            PendingGeography=WorkFound && WorkKind==TEXT("world_construction_work");
+            if (PendingGeography) BatchContext.Bindings.Add(FName(*(Prefix+TEXT("_work"))),Created[0]);
+        }
+        // A pending plan is not a Location. Source continuations consume the
+        // actual world.construction_completed receipt after atomic publication.
+        if (PendingGeography) continue;
         if (!Created.IsEmpty()) BatchContext.Bindings.Add(FName(*(Prefix+TEXT("_result"))),Created[0]);
         for (int32 ResultIndex=0;ResultIndex<Created.Num();++ResultIndex)
         {

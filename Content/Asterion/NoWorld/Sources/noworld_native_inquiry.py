@@ -11,7 +11,7 @@ from asterion.owned.resolver_native import (
     const, var, record, array, get, at, bind, call, compare, branch,
     map_, filter_, concat, merge, unique, function,
 )
-from asterion.owned.construction_native import fold, flat, and_, or_, all_
+from asterion.owned.construction_native import fold, flat, and_, or_, all_, range_
 from asterion.owned.production_native import integer, length
 
 
@@ -79,6 +79,7 @@ def inquiry_functions():
     ], map_(filter_(call("nw.operator-candidates", var("operation")), "node", compare("gt", length(
         at(get(var("node"), "/party_bindings"), get(var("wiring"), "/party_slot"))), const(0))), "node", record(
         id=get(var("node"), "/id"),
+        plan_node=call("nw.inquiry-node", var("node")),
         content_admission_id=at(get(var("node"), "/content_bindings"), get(var("wiring"), "/content_slot")),
         territory_id=at(get(var("node"), "/bindings"), get(var("wiring"), "/territory_slot")),
         participant_ids=at(get(var("node"), "/party_bindings"), get(var("wiring"), "/party_slot"))))))
@@ -115,4 +116,73 @@ def inquiry_functions():
             canonical_execution_performed=const(False), future_prediction=const(False),
             request=record(schema=get(var("contract"), "/schema"), job_id=get(context, "/job_id"),
                 context_stamp=get(context, "/context_stamp"), candidates=var("picked")))))))
+    # Exact constraint satisfaction over real current native qualification.
+    # The source owns its priorities; this introduces no numerical utility,
+    # price, damage weight, success probability or semantic competence claim.
+    f["nw.formal-criterion"] = function(["evidence", "criterion"], branch(
+        compare("in", get(var("criterion"), "/field"), keys(var("evidence"))),
+        branch(compare("eq", get(var("criterion"), "/comparison"), const("equals")),
+            compare("eq", at(var("evidence"), get(var("criterion"), "/field")), get(var("criterion"), "/value")),
+            compare("in", get(var("criterion"), "/value"), at(var("evidence"), get(var("criterion"), "/field")))), const(False)))
+    f["nw.formal-better"] = function(["left", "right"], get(fold(range_(length(var("left"))), "index",
+        record(decided=const(False), better=const(False)), branch(get(var("acc"), "/decided"), var("acc"),
+            branch(compare("eq", at(var("left"), var("index")), at(var("right"), var("index"))), var("acc"),
+                record(decided=const(True), better=at(var("left"), var("index")))))), "/better"))
+    outcome_id = branch(compare("eq", kind, const("dispatch")),
+        get(var("result"), "/candidate_id"), get(var("result"), "/id"))
+    original_inputs = filter_(get(var("feedback"), "/request/candidates", []), "input",
+        compare("eq", get(var("input"), "/id"), outcome_id))
+    original_node = merge(branch(compare("eq", kind, const("dispatch")),
+        get(var("input"), "/plan_node", {}), var("input")), record(after=const([])))
+    observation_rows = map_(original_inputs, "input", record(node=original_node,
+        evidence=var("result"), inquiry_index=get(var("feedback"), "/inquiry_index")))
+    result_rows = branch(compare("eq", kind, const("dispatch")),
+        get(var("feedback"), "/command_admission_evidence/alternatives", []),
+        get(var("feedback"), "/construction_evidence/candidates", []))
+    observed = flat(map_(call("nw.inquiry-history", context, kind), "feedback",
+        flat(map_(result_rows, "result", observation_rows))))
+    evidence = get(var("observation"), "/evidence")
+    alternatives = map_(filter_(var("observed"), "observation", compare("in",
+        get(var("observation"), "/node/operator", ""), get(var("policy"), "/operator_ids"))), "observation",
+        record(node=get(var("observation"), "/node"), observation=var("observation"),
+            qualified=branch(compare("eq", kind, const("dispatch")),
+                and_(get(evidence, "/can_start_now", False), get(evidence, "/complete_launch_admission", False)),
+                get(evidence, "/qualified_now", False)),
+            satisfies=all_(get(var("policy"), "/requirements"), "criterion",
+                call("nw.formal-criterion", evidence, var("criterion"))),
+            preferences=map_(get(var("policy"), "/preferences"), "criterion",
+                call("nw.formal-criterion", evidence, var("criterion")))))
+    best = filter_(var("qualified"), "candidate", compare("eq",
+        length(filter_(var("qualified"), "other", call("nw.formal-better",
+            get(var("other"), "/preferences"), get(var("candidate"), "/preferences")))), const(0)))
+    available = and_(compare("gt", length(var("best")), const(0)),
+        or_(get(var("policy"), "/allow_equal_alternatives"), compare("eq", length(var("best")), const(1))),
+        or_(not_(get(var("policy"), "/require_complete_frontier")),
+            get(var("inquiry"), "/complete_frontier_examined", False)))
+    proposal = bind([("selected", at(var("best"), const(0)))], record(
+        schema=const("noworld.intelligence-proposal.v1"), job_id=get(context, "/job_id"),
+        context_stamp=get(context, "/context_stamp"), nodes=array(get(var("selected"), "/node")),
+        reason=const("The current native qualification satisfies the source-owned formal goal and ordered preferences."),
+        uncertainties=branch(get(var("inquiry"), "/complete_frontier_examined", False), const([]),
+            const(["The examined alternatives are a partial search frontier; no global optimum or future outcome is claimed."])),
+        formal_evidence=record(schema=const("noworld.formal-decision-evidence.v1"), inquiry_kind=kind,
+            selected_candidate_id=get(var("selected"), "/node/id"),
+            examined_candidate_ids=map_(var("alternatives"), "alternative", get(var("alternative"), "/node/id")),
+            preference_signature=get(var("selected"), "/preferences"),
+            complete_frontier_examined=get(var("inquiry"), "/complete_frontier_examined", False),
+            native_outcome_prediction=const(False), literary_competence_claimed=const(False))))
+    decision = bind([
+        ("observed", observed), ("alternatives", alternatives),
+        ("qualified", filter_(var("alternatives"), "alternative",
+            and_(get(var("alternative"), "/qualified"), get(var("alternative"), "/satisfies")))),
+        ("best", best), ("available", available),
+    ], record(configured=const(True), available=var("available"), alternatives=var("alternatives"),
+        frontier_complete=get(var("inquiry"), "/frontier_complete", False),
+        complete_frontier_examined=get(var("inquiry"), "/complete_frontier_examined", False),
+        proposal=branch(var("available"), proposal, const({}))))
+    f["nw.formal-choice"] = function(["context", "kind", "inquiry"], bind([
+        ("policy", get(context, "/formal_decision", {})),
+    ], branch(and_(compare("eq", get(var("policy"), "/schema", ""), const("noworld.formal-decision.v1")),
+        compare("eq", get(var("policy"), "/inquiry_kind", ""), kind)), decision,
+        record(configured=const(False), available=const(False)))))
     return f

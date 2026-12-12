@@ -45,6 +45,7 @@ private:
     UPROPERTY(Config) int32 MaximumConcurrentJobs=1;
     UPROPERTY(Config) int32 MaximumReceiptEventsPerPump=32;
     UPROPERTY(Config) int32 MaximumSemanticAdmissionsPerPump=8;
+    UPROPERTY(Config) int32 MaximumPendingJobsExaminedPerPump=64;
     UPROPERTY(Config) int64 MaximumProcessMemoryBytes=536870912;
     void Observe(const TArray<FOGWorldEvent>& Events);
     void DefinitionsChanged(int64 Revision);
@@ -58,6 +59,11 @@ private:
     TArray<TSharedPtr<FOGRunningCanonicalIdentityLink>> RunningIdentities;
     TMap<FOGEntityId,uint64> AttemptEpoch;
     TMap<FOGContentId,uint64> IdentityAttemptEpoch;
+    FOGEntityId PendingScanAfter;
+    TArray<FOGEntityId> PendingPage,ReadyRetryJobs;
+    int32 PendingPageIndex=0;
+    uint64 PendingScanEpoch=0;
+    bool bPendingScanComplete=false;
     uint64 Generation=1,ContextEpoch=1;
     int64 ProcessMemoryBytes=0;
     int32 SemanticAdmissionCursor=0;

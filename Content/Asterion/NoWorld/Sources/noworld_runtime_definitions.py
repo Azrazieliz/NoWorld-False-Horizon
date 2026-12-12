@@ -76,6 +76,40 @@ def actual_operators(responsibility, entity_kind):
         values.append(operator("qualify_earned_advancement", "Execute an actually qualified source-owned advancement for this individual.", "character_advancement",
             {"definition_id": "$content.advancement", "subject_id": "$binding.subject", "source_event_id": "$binding.cause"},
             [participant("subject", entity_kind, True)], [content("advancement", "character_advancement")]))
+        select = operator("select_earned_techniques", "Integrate an ordered selection of this individual's actually earned techniques.",
+            "character_skill_selection", {"subject_id": "$binding.subject", "selected_skill_ids": "$techniques.learned"},
+            [participant("subject", entity_kind, True)], [])
+        select["TechniqueSlots"] = [{"Name": "learned", "NativeRoles": [], "AllowedSkills": [],
+            "MinimumSelections": 1, "MaximumSelections": 128, "bAllowRepeatedSelections": False}]
+        values.append(select)
+    if responsibility in ("domain_construction", "ruler_strategy"):
+        values.append(operator("crystallize_owned_domain", "Crystallize a Domain through the actual sovereign genesis law and paid native service.",
+            "domain_crystallize", {"territory_id": "$binding.territory", "definition_id": "$content.profile"},
+            [participant("territory", "territory")], [content("profile", "domain_profile")]))
+        core = {**participant("core", "domain_core"), "bAllowControlledCore": True}
+        target = {**participant("target", "domain_core"), "bAllowControlledCore": True}
+        values.append(operator("fuse_controlled_cores", "Resolve a source-owned directional Core fusion with actual costs and retained Concept lineage.",
+            "domain_fusion", {"core_id": "$binding.core", "target_id": "$binding.target", "definition_id": "$content.fusion"},
+            [core, target], [content("fusion", "domain_fusion_rule")]))
+    if responsibility == "ruler_strategy":
+        values.append(operator("designate_main_holding", "Designate a genuinely controlled holding through current sovereign authority.",
+            "sovereign_main_territory", {"territory_id": "$binding.territory"}, [participant("territory", "territory")], []))
+        values.append(operator("delegate_domain_authority", "Delegate Domain authority under the actual superior and subordinate relationship.",
+            "sovereign_delegation", {"subordinate_id": "$binding.subordinate", "territory_ids": ["$binding.territory"],
+                "permissions": ["domain"]}, [participant("subordinate", "ruler"), participant("territory", "territory")], []))
+    if responsibility in ("character_psychology", "independent_content"):
+        values.append(operator("begin_individual_intentions", "Begin an actual installed autonomous behavior profile for this individual.",
+            "individual_autonomy", {"individual_id": "$binding.individual", "definition_id": "$content.autonomy"},
+            [participant("individual", entity_kind, True)], [content("autonomy", "living_world.autonomy")]))
+    if responsibility in ("character_psychology", "literary_author", "cosmology_author"):
+        values.append(operator("observe_actual_cause", "Observe an actual causal receipt through installed epistemic authority.",
+            "knowledge_observe", {"observer_id": "$binding.observer", "source_event_id": "$binding.cause",
+                "definition_id": "$content.observation"}, [participant("observer", entity_kind, True)],
+            [content("observation", "knowledge_observation")]))
+    if responsibility == "ruler_strategy":
+        values.append(operator("undertake_known_exploration", "Begin a source-defined exploration or ecological action at a known actual location.",
+            "exploration_action", {"target_id": "$binding.location", "definition_id": "$content.action"},
+            [participant("location", "location", entity_kind == "location")], [content("action", "world.exploration_action")]))
     if responsibility in ("world_construction", "environment_art"):
         values.append(operator("construct_native_geography", "Construct native geography from an admitted source at an actual parent location.", "world_construction",
             {"definition_id": "$content.construction", "parent_location_id": "$binding.parent_location", "seed": "0"},
@@ -131,8 +165,10 @@ def definition_properties(methods, responsibility, entity_kind):
         properties.update(bIncludeOwnLearnedTechniques=True, bAllowDevelopmentInquiries=True)
     if responsibility in ("dispatch_composition", "ruler_strategy"):
         properties.update(bIncludeOwnedDispatchContext=True, bAllowDispatchInquiries=True)
+    if responsibility in ("domain_construction", "ruler_strategy"):
+        properties.update(bIncludeOwnedDomainConcepts=True)
     if responsibility == "domain_construction":
-        properties.update(bIncludeOwnedDomainConcepts=True, bAllowDomainInquiries=True)
+        properties.update(bAllowDomainInquiries=True)
     return properties
 
 
@@ -158,7 +194,7 @@ def compilation_plan(methods, materialized, configuration):
                 "Revision": result["revision"], "Sha256": result["sha256"]},
                 TrustedKeysJson=json.dumps(item["publication"]["trustedKeys"], separators=(",", ":")),
                 KnowledgeSources=configured.get("knowledge_sources", []), OperativeRoles=configured.get("operative_roles", []))
-            for name in ("PerspectiveEntities", "WorldContextScopes", "ContextFactKeys", "ContinuityRules", "Operators"):
+            for name in ("PerspectiveEntities", "WorldContextScopes", "ContextFactKeys", "ContinuityRules", "Operators", "FormalDecisionJson"):
                 if name in configured:
                     properties[name] = configured[name]
             definitions.append({"asset_name": "AI_" + responsibility + "_" + kind,
