@@ -8,6 +8,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGPlayerProfileSettings.h"
+#include "UI/OGAcquisitionReveal.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
@@ -34,13 +35,11 @@
 
 namespace
 {
-constexpr double GachaCueSeconds=.45;
-constexpr double GachaCardSeconds=.85;
 double RevealSeconds(const TArray<FOGGachaPullResult>& Results,int32 Revealed,bool Cue)
 {
     const int32 Index=Cue?Revealed:Revealed-1;
-    const bool Repeat=Results.IsValidIndex(Index)&&Results[Index].bDuplicateIdentity;
-    return Cue?(Repeat?.20:GachaCueSeconds):(Repeat?.40:GachaCardSeconds);
+    if (!Results.IsValidIndex(Index)) return Cue?.45:.85;
+    return Cue?OGAcquisitionReveal::CueSeconds(Results[Index]):OGAcquisitionReveal::CardSeconds(Results[Index]);
 }
 FString AcquisitionLabel(FName Kind,const FOGContentId& Id,const TCHAR* Fallback)
 {
