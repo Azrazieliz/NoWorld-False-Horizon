@@ -5,7 +5,7 @@
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGExceptionalGuardAndSteeringTest,
     "OfflineGame.Combat.Exceptional.GuardedNativeWitnessAndSteering",
-    EAutomationTestFlags::ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FOGExceptionalGuardAndSteeringTest::RunTest(const FString& Parameters)
 {
     FOGTurnBattle Battle;
