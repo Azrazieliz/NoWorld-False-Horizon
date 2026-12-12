@@ -82,6 +82,8 @@ bool FOGOptionalAssetRuntime::CheckDependencies(const FOGContentId& Id, TSet<FOG
 
 bool FOGOptionalAssetRuntime::IsAvailable(const FOGContentId& Id, FString& Reason) const
 {
+    Reason.Reset();
+    if (!IsInGameThread()) { Reason=TEXT("Optional asset availability requires the game thread."); return false; }
     TSet<FOGContentId> Visiting, Complete;
     // This is logical availability. ActivateAndLoad separately proves actual artifact residency.
     return CheckDependencies(Id, Visiting, Complete, true, Reason);
@@ -206,10 +208,11 @@ bool FOGOptionalAssetRuntime::ValidateResident(const FOGOptionalAssetReference& 
         // Ownership callbacks can synchronously release this loader's
         // reference. Copy the lease identity and recheck the actual cache.
         const FGuid Witness=Match->ContainerLease;
-        if (!ContainerHost->ValidateAssetAccess(Match->ContainerLease,Ref.AssetPath,Reason)) return false;
+        const TStrongObjectPtr<UObject> Retained(Asset);
+        if (!ContainerHost->ValidateAssetAccess(Witness,Ref.AssetPath,Reason)) return false;
         const auto* Current=ResidentAssets.Find(Ref.AssetPath);
         const auto* CurrentLeases=Leases.Find(Ref.AssetPath);
-        if (!Current || Current->Get()!=Asset || !IsValid(Asset) || !CurrentLeases ||
+        if (!Current || Current->Get()!=Retained.Get() || !IsValid(Retained.Get()) || !CurrentLeases ||
             !CurrentLeases->ContainsByPredicate([&](const FAssetLease& Lease)
                 { return Lease.PackageId==Ref.PackageId && Lease.ContainerLease==Witness; }))
         { Reason=TEXT("Cached optional presentation was released during ownership validation."); return false; }

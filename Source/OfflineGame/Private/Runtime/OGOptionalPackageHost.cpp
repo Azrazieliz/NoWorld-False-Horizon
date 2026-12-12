@@ -492,9 +492,10 @@ bool FOGOptionalPackageHost::ValidateAssetAccess(const FGuid& Lease,const FSoftO
     if (!Callbacks.ValidateAssetAccess)
     { Error=TEXT("No verified native ownership authority for this consumer."); return false; }
     TArray<FOGContentId> Closure;
-    if (!ReadLiveLeaseClosure(Lease,Closure,Error) ||
+    const FGuid Witness=Lease;
+    if (!ReadLiveLeaseClosure(Witness,Closure,Error) ||
         !Callbacks.ValidateAssetAccess(Closure,Path,Error)) return false;
-    if (Lease.IsValid() && !Leases.Contains(Lease))
+    if (Witness.IsValid() && !Leases.Contains(Witness))
     { Error=TEXT("Consumer package lease was released during ownership validation."); return false; }
     return true;
 }
@@ -508,9 +509,10 @@ bool FOGOptionalPackageHost::ValidateContentFileAccess(const FGuid& Lease,const 
     if (!Callbacks.ValidateContentFileAccess)
     { Error=TEXT("No verified native ownership authority for this consumer."); return false; }
     TArray<FOGContentId> Closure;
-    if (!ReadLiveLeaseClosure(Lease,Closure,Error) ||
+    const FGuid Witness=Lease;
+    if (!ReadLiveLeaseClosure(Witness,Closure,Error) ||
         !Callbacks.ValidateContentFileAccess(Closure,Path,bRequireOwned,Error)) return false;
-    if (Lease.IsValid() && !Leases.Contains(Lease))
+    if (Witness.IsValid() && !Leases.Contains(Witness))
     { Error=TEXT("Consumer package lease was released during ownership validation."); return false; }
     return true;
 }

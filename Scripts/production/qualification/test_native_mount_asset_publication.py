@@ -30,7 +30,7 @@ class NativeMountAssetPublicationTests(unittest.TestCase):
     def test_cached_asset_requires_same_lease_after_callback(self):
         src=(SOURCE/"OGOptionalAssetRuntime.cpp").read_text()
         body=src.split("::ValidateResident(",1)[1].split("::Release(",1)[0]
-        self.assertLess(body.index("const FGuid Witness=Match->ContainerLease"),body.index("ValidateAssetAccess(Match->ContainerLease"))
-        self.assertLess(body.index("ValidateAssetAccess(Match->ContainerLease"),body.index("CurrentLeases->ContainsByPredicate"))
+        self.assertLess(body.index("const FGuid Witness=Match->ContainerLease"),body.index("ValidateAssetAccess(Witness,Ref.AssetPath"))
+        self.assertLess(body.index("ValidateAssetAccess(Witness,Ref.AssetPath"),body.index("CurrentLeases->ContainsByPredicate"))
         self.assertIn("Lease.ContainerLease==Witness",body)
         self.assertIn("return IsAvailable(Ref.PackageId,Reason)",body)
