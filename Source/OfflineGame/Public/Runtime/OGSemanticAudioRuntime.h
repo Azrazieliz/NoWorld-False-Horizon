@@ -219,8 +219,8 @@ private:
     };
     bool RegisterDefinition(FName EventName,FOGSemanticAudioEventDefinition Definition,
         TSharedPtr<FOGDefinitionConsumerLease> Source);
-    bool PlayResolvedEvent(FName EventName, const FOGSemanticAudioEventDefinition& Definition,
-        const FVector& Location, float InitialEnvelopeGain);
+    bool PlayResolvedEvent(FName EventName,FOGSemanticAudioEventDefinition Definition,
+        const FVector& Location,float InitialEnvelopeGain,uint64 Generation);
     void FinishPendingEvent(uint64 Token);
     void ObserveNativeSourceTime(const UAudioComponent*,const class USoundWave*,float);
     double EventClock(const FActiveEvent&) const;
@@ -236,7 +236,8 @@ private:
     float GetDynamicFallbackGain(EOGSemanticAudioCategory Category) const;
     bool IsLocalPresentation() const;
 
-    bool ValidateEventSource(FName EventName,const FOGSemanticAudioEventDefinition& Definition) const;
+    bool IsStartCurrent(FName EventName,uint64 Generation,const FOGSemanticAudioEventDefinition& Definition) const;
+    bool ValidateEventSource(FName EventName,const FOGSemanticAudioEventDefinition& Definition,uint64 Generation) const;
     void DiscardVerifiedEventSources();
     TWeakObjectPtr<UOGGameCoreSubsystem> PackageCore;
     TMap<FName,TSharedPtr<FOGDefinitionConsumerLease>> EventSources;
@@ -255,6 +256,10 @@ private:
     FOGPlayerProfileSettings AppliedProfile;
     TArray<FActiveEvent> ActiveEvents;
     TArray<FPendingEvent> PendingEvents;
+    // Transient in-flight ownership only; stop/replacement can veto a start
+    // synchronously before it has an active or pending event record.
+    TSet<FName> StartingEvents;
+    TSet<FName> InterruptedStarts;
     TMap<FName, double> LastPlayedAt;
     TMap<FName, float> EnvironmentParameters;
     uint64 NextSequence = 1;

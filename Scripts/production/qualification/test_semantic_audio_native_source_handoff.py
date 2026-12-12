@@ -14,6 +14,22 @@ class SemanticAudioNativeSourceHandoff(unittest.TestCase):
         self.assertLess(finish.index("ValidateEventSource("),finish.index("ResolveExactAudioAsset("))
         self.assertLess(src.index("FSoftObjectPath(Loaded)==Soft.ToSoftObjectPath()"),src.index("::PlayResolvedEvent("))
 
+    def test_reentrant_authority_has_snapshot_and_start_fence(self):
+        src=(RUNTIME/"OGSemanticAudioRuntime.cpp").read_text()
+        verify=src.split("bool VerifyEventPaths(",1)[1].split("constexpr int32 MaxOwnedEvents",1)[0]
+        self.assertIn("TSharedPtr<FOGDefinitionConsumerLease> Lease",verify)
+        self.assertIn("bVerified && IsCurrent()",verify)
+        play=src.split("::PlaySemanticEventWithEnvelope(",1)[1].split("::FinishPendingEvent(",1)[0]
+        self.assertLess(play.index("const auto Def=*Found"),play.index("ValidateEventSource("))
+        self.assertLess(play.index("StartingEvents.Add(EventName)"),play.index("ValidateEventSource("))
+        self.assertLess(play.index("IsStartCurrent(EventName,Generation,Def)"),play.index("PendingEvents.Add("))
+        finish=src.split("::FinishPendingEvent(",1)[1].split("::PlayResolvedEvent(",1)[0]
+        self.assertLess(finish.index("ValidateEventSource("),finish.index("auto* Current=Definitions.Find"))
+        resolved=src.split("::PlayResolvedEvent(",1)[1].split("::StopSemanticEvent(",1)[0]
+        self.assertIn("ON_SCOPE_EXIT { if (!bPublished) StopActiveEvent(Event); }",resolved)
+        self.assertLess(resolved.index("ActiveEvents.Add(MoveTemp(Event))"),resolved.index("bPublished=true"))
+        self.assertIn("InterruptedStarts.Add(EventName)",src)
+
     def test_audio_retains_the_existing_source_until_its_consumers_are_dropped(self):
         src=(RUNTIME/"OGSemanticAudioRuntime.cpp").read_text()
         self.assertIn("EventSources.Add(EventName,MoveTemp(Source))",src)
