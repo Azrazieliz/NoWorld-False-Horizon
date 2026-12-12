@@ -366,6 +366,10 @@ public:
     bool HasIndependentWorldProjectiles() const { return !WorldProjectiles.IsEmpty(); }
     bool IsWorldProjectileDamagingStep(const FOGEntityId& Projectile) const;
     bool TryInterceptWorldProjectile(const FOGEntityId& Projectile,const FOGEntityId& Field,bool& Intercepted,FString&);
+    /** Read-only direction-rate from the current committed geometry and original
+     * delivery/field sources. Native custody independently authenticates the
+     * actual volumes before using the result; no contact is asserted. */
+    bool QueryWorldProjectileSteering(const FOGEntityId& Projectile,const FVector& Point,FVector& DirectionRate,FString& Error) const;
     FOGEntityId GetUnitWorldCast(const FOGEntityId& UnitId) const;
     int64 GetWorldAbilityReadyAt(const FOGEntityId& UnitId,const FOGContentId& Skill) const;
     void GetWorldCasts(TArray<FOGWorldAbilityCastView>& Out) const

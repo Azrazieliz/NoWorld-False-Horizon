@@ -7,6 +7,39 @@
 #include "Rendering/DrawElements.h"
 #include "Widgets/SWidget.h"
 
+bool FOGNativeChromeMotion::Advance(float Delta,bool bHover,bool bPress,bool bSelection,bool bReducedMotion)
+{
+    if (!FMath::IsFinite(Delta)||Delta<0.f) return false;
+    bool Changed=false;
+    const auto Move=[&](float& Value,bool Target,float Rate)
+    {
+        const float Goal=Target?1.f:0.f;
+        float Next=bReducedMotion?Goal:FMath::Lerp(Value,Goal,1.f-FMath::Exp(-Rate*FMath::Min(Delta,.1f)));
+        if (FMath::Abs(Next-Goal)<.003f) Next=Goal;
+        Changed|=Next!=Value; Value=Next;
+    };
+    Move(Hover,bHover,16.f); Move(Press,bPress,32.f); Move(Selection,bSelection,12.f);
+    return Changed;
+}
+void UOGGate12GothicChromeWidget::ReadControls(bool& Enabled,bool& Hover,bool& Pressed,bool& Focused) const
+{
+    if (auto* Parent=Cast<UPanelWidget>(GetParent()))
+        for (int32 I=0;I<Parent->GetChildrenCount();++I)
+            if (auto* Button=Cast<UButton>(Parent->GetChildAt(I)))
+            {
+                Enabled&=Button->GetIsEnabled(); Hover|=Button->IsHovered();
+                Focused|=Button->HasKeyboardFocus(); Pressed|=Button->IsPressed();
+            }
+    if (!Enabled) Hover=Pressed=Focused=false;
+}
+float UOGGate12GothicChromeWidget::ReadBreath() const
+{
+    const auto* Driver=UOGReactiveUiSubsystem::Find(this);
+    if (!Driver||Driver->IsMotionReduced()||Driver->IsHighContrast()||!bSelected) return 1.f;
+    // Quantise only decorative luminance, not input or animation time.
+    return FMath::RoundToFloat((.96f+.04f*FMath::Sin(Driver->GetEffectPhase()))*128.f)/128.f;
+}
+
 void UOGGate12GothicChromeWidget::NativeOnInitialized()
 {
     Super::NativeOnInitialized();
@@ -19,7 +52,25 @@ void UOGGate12GothicChromeWidget::NativeTick(const FGeometry& Geometry,float Del
 {
     Super::NativeTick(Geometry,Delta);
     // Paint-only changes preserve every real widget, hitbox, focus and scroll position.
-    if (auto Cached=GetCachedWidget();Cached.IsValid()) Cached->Invalidate(EInvalidateWidgetReason::Paint);
+    bool Enabled=true,Hover=false,Pressed=false,Focused=false;
+    ReadControls(Enabled,Hover,Pressed,Focused);
+    const auto* Driver=UOGReactiveUiSubsystem::Find(this);
+    const FOGReactiveUiPalette Palette=Driver?Driver->GetPalette():FOGReactiveUiPalette();
+    const auto Metal=Driver?Driver->AccentFor(Accent,.85f):Accent;
+    const bool Reduced=Driver&&Driver->IsMotionReduced(),Contrast=Driver&&Driver->IsHighContrast();
+    const float Breath=ReadBreath();
+    const bool Animated=Motion.Advance(Delta,Hover||Focused,Pressed,bSelected,Reduced);
+    const bool Changed=Animated||!bHasPaintState||Enabled!=bLastEnabled||Focused!=bLastFocused||
+        Contrast!=bLastContrast||Reduced!=bLastReduced||!Metal.Equals(LastMetal,.001f)||
+        !Palette.Rim.Equals(LastRim,.001f)||!Palette.Surface.Equals(LastSurface,.001f)||
+        !Palette.Muted.Equals(LastMuted,.001f)||!FMath::IsNearlyEqual(Palette.Glow,LastGlow,.001f)||Breath!=LastBreath;
+    if (Changed)
+    {
+        bHasPaintState=true; bLastEnabled=Enabled; bLastFocused=Focused; bLastContrast=Contrast; bLastReduced=Reduced;
+        LastMetal=Metal; LastRim=Palette.Rim; LastSurface=Palette.Surface; LastMuted=Palette.Muted;
+        LastGlow=Palette.Glow; LastBreath=Breath;
+        if (auto Cached=GetCachedWidget();Cached.IsValid()) Cached->Invalidate(EInvalidateWidgetReason::Paint);
+    }
 }
 void UOGGate12GothicChromeWidget::Configure(const FLinearColor& Color,int32 Index,bool Selected)
 {
@@ -36,22 +87,32 @@ int32 UOGGate12GothicChromeWidget::NativePaint(const FPaintArgs& Args,const FGeo
     const FVector2D Size=Geometry.GetLocalSize(); const float W=Size.X,H=Size.Y;
     if (W<16||H<16) return Base;
     const auto* Driver=UOGReactiveUiSubsystem::Find(this);
-    const FOGReactiveUiPalette Palette=Driver?Driver->GetPalette():FOGReactiveUiPalette();
+    FOGReactiveUiPalette Palette=Driver?Driver->GetPalette():FOGReactiveUiPalette();
     auto Metal=Driver?Driver->AccentFor(Accent,.85f):Accent;
-    bool Hover=false,Pressed=false,Active=bSelected;
-    if (auto* Parent=Cast<UPanelWidget>(GetParent()))
-        for (int32 I=0;I<Parent->GetChildrenCount();++I)
-            if (auto* Button=Cast<UButton>(Parent->GetChildAt(I)))
-            { Enabled&=Button->GetIsEnabled(); Hover|=Button->IsHovered()||Button->HasKeyboardFocus(); Pressed|=Button->IsPressed(); }
-    Active|=Hover; const float Opacity=Enabled?1.f:.38f;
+    const bool Contrast=Driver&&Driver->IsHighContrast();
+    if (Contrast)
+    {
+        Metal=FLinearColor::White; Palette.Surface=FLinearColor(.005f,.008f,.012f,1.f);
+        Palette.Rim=FLinearColor(.75f,.78f,.82f,1.f); Palette.Muted=FLinearColor(.86f,.88f,.90f,1.f);
+        Palette.Glow=0.f;
+    }
+    bool Hover=false,Pressed=false,Focused=false;
+    ReadControls(Enabled,Hover,Pressed,Focused);
+    const bool Snap=!bHasPaintState||(Driver&&Driver->IsMotionReduced());
+    const float Interaction=Snap?((Hover||Focused)?1.f:0.f):Motion.Hover;
+    const float Depression=Snap?(Pressed?1.f:0.f):Motion.Press;
+    const float Selected=Snap?(bSelected?1.f:0.f):Motion.Selection;
+    const float Active=FMath::Max(Interaction,Selected);
+    const float Opacity=Enabled?1.f:(Contrast?.65f:.38f);
     EOGNativeSurface Kind=Surface;
     if (Kind==EOGNativeSurface::Automatic)
         Kind=Sigil!=INDEX_NONE?EOGNativeSurface::Navigation:H<W*.42f?EOGNativeSurface::Action:EOGNativeSurface::Hero;
     const bool Primary=Kind==EOGNativeSurface::PrimaryAction;
     const bool Action=Primary||Kind==EOGNativeSurface::Action;
     const bool bNavigationSurface=Kind==EOGNativeSurface::Navigation;
-    const float Breath=Driver&&!Driver->IsMotionReduced()? .96f+.04f*FMath::Sin(Driver->GetEffectPhase()):1.f;
-    const auto SurfaceInk=FMath::Lerp(Palette.Surface,Metal,Pressed?.13f:Primary?.085f:Hover?.065f:.015f);
+    const float Breath=ReadBreath();
+    const auto SurfaceInk=FMath::Lerp(Palette.Surface,Metal,FMath::Lerp(Primary?.085f:.015f,
+        .13f,Depression)+(Primary?.0f:.035f)*Active*(1.f-Depression));
     auto Gradient=[&](FLinearColor Top,FLinearColor Bottom)
     {
         TArray<FSlateGradientStop> Stops;
@@ -73,13 +134,20 @@ int32 UOGGate12GothicChromeWidget::NativePaint(const FPaintArgs& Args,const FGeo
         TArray<FVector2D> Points; Points.Append(Vertices.GetData(),2);
         FSlateDrawElement::MakeLines(Elements,Base+3,Geometry.ToPaintGeometry(),Points,ESlateDrawEffect::None,Color,true,Width);
     };
-    auto Rim=FMath::Lerp(Palette.Rim,Metal,Active?.72f:Primary?.5f:.12f); Rim.A=Active?.85f:.48f;
-    auto Bright=Metal; Bright.A=(Active?.9f:Primary?.72f:.4f)*Breath;
+    auto Rim=FMath::Lerp(Palette.Rim,Metal,FMath::Lerp(Primary?.5f:.12f,.72f,Active));
+    Rim.A=Contrast?1.f:FMath::Lerp(.48f,.85f,Active);
+    auto Bright=Metal; Bright.A=(Contrast?1.f:FMath::Lerp(Primary?.72f:.4f,.9f,Active))*Breath;
     const float Cut=FMath::Min(9.f,H*.12f);
     if (bNavigationSurface)
     {
         Line(8,1,W-8,1,FLinearColor(Palette.Rim.R,Palette.Rim.G,Palette.Rim.B,.28f));
-        if (bSelected) { Line(W*.28f,2,W*.72f,2,Bright,2.f); Line(W*.38f,H-3,W*.62f,H-3,Bright,2.f); }
+        if (Selected>0.f||bSelected)
+        {
+            auto Marker=Bright; Marker.A*=FMath::Max(Selected,bSelected?.25f:0.f);
+            const float Reach=W*FMath::Lerp(.12f,.22f,Selected);
+            Line(W*.5f-Reach,2,W*.5f+Reach,2,Marker,2.f);
+            Line(W*.38f,H-3,W*.62f,H-3,Marker,2.f);
+        }
     }
     else
     {
@@ -115,15 +183,26 @@ int32 UOGGate12GothicChromeWidget::NativePaint(const FPaintArgs& Args,const FGeo
         auto Halo=Metal; Halo.A=.10f*Palette.Glow*Opacity;
         Line(12,H-3,W-12,H-3,Halo,6.f); Line(12,H-2,W-12,H-2,Bright,1.5f);
     }
-    if (Hover)
+    if (Focused||Interaction>.003f)
     {
-        auto Focus=Metal; Focus.A=.8f;
+        auto Focus=Metal; Focus.A=Focused?1.f:.8f*Interaction;
+        // A shape cue, not colour alone. Keyboard focus is visible immediately.
         Line(5,6,5,H-6,Focus,2.f); Line(W-5,6,W-5,H-6,Focus,2.f);
+        if (Focused)
+        {
+            Line(5,6,13,6,Focus,2.f); Line(W-13,6,W-5,6,Focus,2.f);
+            Line(5,H-6,13,H-6,Focus,2.f); Line(W-13,H-6,W-5,H-6,Focus,2.f);
+        }
+    }
+    if (!bNavigationSurface&&bSelected&&W>32.f&&H>24.f)
+    {
+        auto Mark=Bright; Mark.A*=FMath::Max(.25f,Selected);
+        Line(7,H-7,18,H-7,Mark,2.f); Line(7,H-7,7,H-18,Mark,2.f);
     }
     if (bNavigationSurface&&Sigil!=INDEX_NONE)
     {
         const float X=W*.5f,Y=H*.29f,R=FMath::Min(W*.12f,H*.15f);
-        auto Icon=Active?Metal:FMath::Lerp(Palette.Muted,Metal,.12f); Icon.A=Active?1.f:.7f;
+        auto Icon=FMath::Lerp(FMath::Lerp(Palette.Muted,Metal,.12f),Metal,Active); Icon.A=FMath::Lerp(.7f,1.f,Active);
         const auto S=[&](float A,float B,float C,float D,float Weight=1.35f)
         { Line(X+A*R,Y+B*R,X+C*R,Y+D*R,Icon,Weight); };
         const auto Ring=[&](float CX,float CY,float Radius,int32 Sides=20)

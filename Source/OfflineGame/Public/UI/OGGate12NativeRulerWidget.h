@@ -14,7 +14,7 @@
 #include "World/OGOwnedEquipmentService.h"
 #include "Narrative/OGNarrativeService.h"
 #include "Types/SlateEnums.h"
-#include "Objects/OGObjectActionDefinition.h"
+#include "Objects/OGObjectActionService.h"
 #include "World/OGInventoryStorageService.h"
 #include "World/OGRulerDiplomacyService.h"
 #include "World/OGGatheringDispatch.h"
@@ -251,6 +251,12 @@ private:
     FOGContentPackageRecord RetainedContentCurrent;
     TArray<FOGPlayerRetainedRevision> RetainedContentChoices;
     int32 PendingRetainedContentChoice=INDEX_NONE;
+    FGuid RetainedContentReviewToken;
+    FString ExternalContentSource;
+    FString ExternalContentStage;
+    bool bExternalContentReview=false;
+    void ClearExternalContentReview();
+    UFUNCTION() void HandleExternalContentSource(const FText& Source);
     FString ContentPackageSearch;
     FString ContentPackageFocusAction;
     FName ContentPackageGroup;
@@ -401,6 +407,11 @@ private:
     FOGEntityId PendingStorageRequestId;
     FOGObjectActionPreview PendingObjectReview;
     FOGEntityId PendingObjectRequestId;
+    FOGOwnedObjectWorkView PendingWorkReview;
+    FOGEntityId PendingWorkRequestId;
+    bool bPendingWorkCollect=false;
+    FOGWorldEventCursor WorkBefore,WorkNext;
+    TArray<FOGWorldEventCursor> WorkBack;
     FOGEntityId ObjectActionCounterpartyId;
     TWeakObjectPtr<UOGObjectOfferDefinitionReceiver> WorldObjectOfferReceiver;
     FGuid WorldObjectOfferLease;
@@ -423,6 +434,11 @@ private:
     FString NarrativeCodexSearch;
     FName NarrativeCodexCategory = NAME_None;
     TWeakObjectPtr<UVerticalBox> NarrativeCodexRows;
+    FOGEntityId CodexRulerId;
+    FOGContentId ExpandedCodexEntry;
+    TSet<FOGContentId> VisibleCodexEntries;
+    int32 CodexPage=0;
+    void HandleCodexAction(const FString& Action);
     FOGWorldEventCursor NarrativeMemoryBefore;
     FOGWorldEventCursor NarrativeMemoryNext;
     FOGContentId OpenNarrativeQuestId;
@@ -487,6 +503,7 @@ private:
     void BuildStorage(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session,
         const FOGEntityId& SelectedItem);
     void BuildObjectActions(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session);
+    void BuildProduction(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session);
     void BuildEquipmentReview(UVerticalBox* Parent, const FOGOwnedEquipmentPreview& Review);
     void HandleInventoryAction(const FString& Action, UOGGate12RulerSessionSubsystem& Session);
     void ClearInventoryReview();

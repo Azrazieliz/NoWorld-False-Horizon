@@ -1,5 +1,6 @@
 param(
-    [string]$EngineRoot = $env:UE_ROOT
+    [string]$EngineRoot = $env:UE_ROOT,
+    [switch]$RequireAsterionNative
 )
 
 Set-StrictMode -Version Latest
@@ -90,9 +91,13 @@ if ($python.Name -eq "py.exe") {
 
 $AsterionPreparation = Join-Path $Root "Scripts\prepare_asterion_native.py"
 $AsterionArgs = @($AsterionPreparation, "--platform", "Win64", "--materialize")
+if ($RequireAsterionNative) { $AsterionArgs += "--require-native" }
 if ($python.Name -eq "py.exe") { $AsterionArgs = @("-3") + $AsterionArgs }
 $AsterionBefore = Invoke-Checked -FilePath $python.Source -Arguments $AsterionArgs | ConvertFrom-Json
 Write-Host "Asterion Win64 dependency: $($AsterionBefore.binary_evidence)"
+if ($AsterionBefore.binary_evidence -eq "not_bundled") {
+    Write-Warning "Independent Editor qualification only: WP09 native runtime is not bundled."
+}
 
 $EngineRoot = Find-Unreal58 $EngineRoot
 $BuildBat = Join-Path $EngineRoot "Engine\Build\BatchFiles\Build.bat"
@@ -211,6 +216,8 @@ $GateRecord = [ordered]@{
     compile = "passed"
     automation = "passed"
     asterion_dependency = $AsterionAfter
+    asterion_native_abi_qualified = ($AsterionAfter.binary_evidence -eq "actual_win64_abi_version_and_exports")
+    rendered_gameplay_verified = $false
     automation_report = $ReportIndex
     automation_report_sha256 = (Get-FileHash -LiteralPath $ReportIndex -Algorithm SHA256).Hash.ToLowerInvariant()
 }

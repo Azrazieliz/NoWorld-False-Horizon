@@ -9,6 +9,7 @@ class UOGFoundationInteractionHost;
 class UOGNativeInteractionWidget;
 class UVerticalBox;
 class UTextBlock;
+class UProgressBar;
 
 UCLASS()
 class OFFLINEGAME_API UOGInteractionActionButton : public UButton
@@ -43,6 +44,12 @@ private:
     TWeakObjectPtr<UOGFoundationInteractionHost> Host;
     UPROPERTY(Transient) TObjectPtr<UVerticalBox> Actions;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> Status;
+    UPROPERTY(Transient) TObjectPtr<UTextBlock> CurrentActivity;
+    UPROPERTY(Transient) TObjectPtr<UProgressBar> Progress;
+    UPROPERTY(Transient) TObjectPtr<UTextBlock> QueueStatus;
+    TArray<TWeakObjectPtr<UOGInteractionActionButton>> LiveButtons;
+    FString PresentedWitness;
+    bool bActivating=false;
     FString RowsSignature;
     uint64 RowRevision=1;
     bool bClosing=false;

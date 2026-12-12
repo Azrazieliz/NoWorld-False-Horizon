@@ -160,7 +160,27 @@ bool EncodeEvidence(const FOGCombatCandidateEvaluationResult& Result,FString& Ou
         for (const auto& V:Outcome.ConditionalReactions)
         { FObject O; if (!StructObject(V,O)) return false; Reactions.Add(MakeShared<FJsonValueObject>(O)); }
         Row->SetArrayField(TEXT("resolved_intents"),Actions); Row->SetArrayField(TEXT("conditional_events"),Events);
-        Row->SetArrayField(TEXT("conditional_reactions"),Reactions); Rows.Add(MakeShared<FJsonValueObject>(Row));
+        Row->SetArrayField(TEXT("conditional_reactions"),Reactions);
+        if (!Outcome.ConsideredAlternatives.IsEmpty())
+        {
+            TArray<TSharedPtr<FJsonValue>> Selections;
+            for (const auto& Selection:Outcome.ConsideredAlternatives)
+            {
+                auto V=MakeShared<FJsonObject>();
+                V->SetNumberField(TEXT("step_index"),Selection.StepIndex);
+                V->SetNumberField(TEXT("alternative_index"),Selection.AlternativeIndex);
+                V->SetStringField(TEXT("source_unit_id"),Selection.Intent.SourceUnitId.ToString());
+                V->SetStringField(TEXT("skill_id"),Selection.Intent.SkillId.ToString());
+                TArray<TSharedPtr<FJsonValue>> Targets;
+                for (const auto& Target:Selection.Intent.TargetUnitIds) Targets.Add(MakeShared<FJsonValueString>(Target.ToString()));
+                V->SetArrayField(TEXT("target_unit_ids"),Targets);
+                V->SetBoolField(TEXT("legal_in_conditional_state"),Selection.bLegal);
+                V->SetStringField(TEXT("rejection_reason"),Selection.RejectionReason);
+                Selections.Add(MakeShared<FJsonValueObject>(V));
+            }
+            Row->SetArrayField(TEXT("considered_alternatives"),Selections);
+        }
+        Rows.Add(MakeShared<FJsonValueObject>(Row));
     }
     Root->SetArrayField(TEXT("scenarios"),Rows); Out=Encode(Root); return true;
 }
@@ -455,14 +475,39 @@ bool FOGCombatCandidateEvaluation::EvaluateKnown(IOGWorldStore& Store,const FOGT
     int64 Actions=0; TSet<FName> Names;
     for (const auto& Scenario:Scenarios)
     {
-        if (Scenario.Id.IsNone() || Names.Contains(Scenario.Id) || !Scenario.SampleId.IsValid() || Scenario.Actions.IsEmpty())
-        { Error=TEXT("Every conditional scenario requires a unique ID, independent sample identity and explicit action sequence."); return false; }
+        if (Scenario.Id.IsNone() || Names.Contains(Scenario.Id) || !Scenario.SampleId.IsValid() ||
+            Scenario.Actions.IsEmpty()==Scenario.Plan.IsEmpty())
+        { Error=TEXT("Every conditional scenario requires a unique ID, independent sample identity and one explicit action sequence or plan."); return false; }
         Names.Add(Scenario.Id);
-        if (!Add(Actions,Scenario.Actions.Num(),G.MaximumActions))
-            return Unavailable(EOGCombatCandidateAvailability::GrantExhausted,TEXT("The inquiry exceeds its explicit action grant."));
-        for (const auto& Intent:Scenario.Actions)
-            if (!Intent.SourceUnitId.IsValid() || !Intent.SkillId.IsValid() || Intent.TargetUnitIds.Num()>Battle.State.Units.Num())
-            { Error=TEXT("A candidate intent has no admitted source/skill identity or has an invalid target cardinality."); return false; }
+        const auto AdmitIntent=[&](const FOGCombatCandidateIntent& Intent)
+        {
+            TSet<FOGEntityId> Seen;
+            if (!Intent.SourceUnitId.IsValid() || !Intent.SkillId.IsValid() || Intent.TargetUnitIds.Num()>Battle.State.Units.Num()) return false;
+            for (const auto& Target:Intent.TargetUnitIds)
+            { if (!Target.IsValid() || Seen.Contains(Target)) return false; Seen.Add(Target); }
+            return true;
+        };
+        if (!Scenario.Plan.IsEmpty())
+        {
+            for (const auto& Step:Scenario.Plan)
+            {
+                if (Step.Alternatives.IsEmpty())
+                { Error=TEXT("Each tactical decision frontier needs explicit alternatives."); return false; }
+                if (!Add(Actions,Step.Alternatives.Num(),G.MaximumActions))
+                    return Unavailable(EOGCombatCandidateAvailability::GrantExhausted,TEXT("The inquiry exceeds its complete alternative-action grant."));
+                for (const auto& Intent:Step.Alternatives)
+                    if (!AdmitIntent(Intent))
+                    { Error=TEXT("A candidate alternative contains an invalid source, skill or target identity."); return false; }
+            }
+        }
+        else
+        {
+            if (!Add(Actions,Scenario.Actions.Num(),G.MaximumActions))
+                return Unavailable(EOGCombatCandidateAvailability::GrantExhausted,TEXT("The inquiry exceeds its explicit action grant."));
+            for (const auto& Intent:Scenario.Actions)
+                if (!AdmitIntent(Intent))
+                { Error=TEXT("A candidate intent has no admitted source/skill identity or has invalid targets."); return false; }
+        }
     }
     FOGCanonicalReadStamp Before,After; const bool HaveStamp=Store.TryGetCanonicalReadStamp(Before);
     bool Found=false;
@@ -506,7 +551,9 @@ bool FOGCombatCandidateEvaluation::EvaluateKnown(IOGWorldStore& Store,const FOGT
         { Error=TEXT("Conditional sample identity conflicts with the live encounter."); return false; }
         Branch.State.BattleId=Outcome.BranchId;
         const int32 FirstLog=Branch.Log.GetEvents().Num();
-        for (int32 Index=0;Index<Scenario.Actions.Num();++Index)
+        const bool Adaptive=!Scenario.Plan.IsEmpty();
+        const int32 Steps=Adaptive?Scenario.Plan.Num():Scenario.Actions.Num();
+        for (int32 Index=0;Index<Steps;++Index)
         {
             if (Cancelled(Cancellation)) return Unavailable(EOGCombatCandidateAvailability::Cancelled,TEXT("The inquiry was cancelled at a settled root boundary."));
             // Reserve structural expansion before invoking the existing executor.
@@ -546,19 +593,54 @@ bool FOGCombatCandidateEvaluation::EvaluateKnown(IOGWorldStore& Store,const FOGT
                 !Multiply(Primitive,Rules,G.MaximumExpansionUnits,Charge) ||
                 !Multiply(Charge,Queue,G.MaximumExpansionUnits,Charge) ||
                 !Multiply(Charge,RootExecutions,G.MaximumExpansionUnits,Charge) ||
+                // Every supplied alternative may need its own read-only
+                // preflight. Reserve conservative full execution work for
+                // each, even though only the first legal one can settle.
+                !Multiply(Charge,Adaptive?Scenario.Plan[Index].Alternatives.Num():1,G.MaximumExpansionUnits,Charge) ||
                 !Add(Out.ReservedExpansionUnits,Charge,G.MaximumExpansionUnits))
                 return Unavailable(EOGCombatCandidateAvailability::GrantExhausted,TEXT("Conditional packet, rule or trigger expansion exceeds the inquiry grant."));
 
-            const auto& Intent=Scenario.Actions[Index]; const auto* Source=Branch.FindUnit(Intent.SourceUnitId);
-            const auto* Ability=Source?Branch.FindNativeAbility(*Source,Intent.SkillId):nullptr;
-            if (!Source || !Ability || (!Source->SkillSet.ActiveSkills.Contains(Intent.SkillId) && !Source->SkillSet.IsUltimate(Intent.SkillId)))
-            { Outcome.StopReason=TEXT("The scenario selected a skill absent from the source's admitted ordinary commands."); break; }
-            FOGNativeBattleCommand Command; Command.SkillId=Intent.SkillId;
-            Command.bSelfTarget=Ability->Targets==EOGNativeAbilityTargets::Self;
-            FOGResolvedCombatAction Action,Expanded; Command.BuildAction(*Source,Intent.TargetUnitIds,Action);
-            Action.ActionId=Stable(TEXT("noworld:conditional-action:")+Outcome.BranchId.ToString()+TEXT(":")+LexToString(Index));
-            FString Why;
-            if (!Branch.ValidateResolvedAction(Action,Expanded,Why) || !Branch.ApplyResolvedAction(Expanded,Why,true))
+            const int32 Alternatives=Adaptive?Scenario.Plan[Index].Alternatives.Num():1;
+            FOGResolvedCombatAction Expanded; FString Why;
+            bool Legal=false;
+            for (int32 Alternative=0;Alternative<Alternatives;++Alternative)
+            {
+                if (Cancelled(Cancellation)) return Unavailable(EOGCombatCandidateAvailability::Cancelled,TEXT("The inquiry was cancelled during adaptive preflight."));
+                const auto& Intent=Adaptive?Scenario.Plan[Index].Alternatives[Alternative]:Scenario.Actions[Index];
+                const auto* Source=Branch.FindUnit(Intent.SourceUnitId);
+                const auto* Ability=Source?Branch.FindNativeAbility(*Source,Intent.SkillId):nullptr;
+                Why.Reset();
+                if (!Source || !Ability || (!Source->SkillSet.ActiveSkills.Contains(Intent.SkillId) && !Source->SkillSet.IsUltimate(Intent.SkillId)))
+                    Why=TEXT("The scenario selected a skill absent from the source's admitted ordinary commands.");
+                else
+                {
+                    FOGNativeBattleCommand Command; Command.SkillId=Intent.SkillId;
+                    Command.bSelfTarget=Ability->Targets==EOGNativeAbilityTargets::Self;
+                    FOGResolvedCombatAction Action; Command.BuildAction(*Source,Intent.TargetUnitIds,Action);
+                    Action.ActionId=Stable(TEXT("noworld:conditional-action:")+Outcome.BranchId.ToString()+TEXT(":")+LexToString(Index)+
+                        (Adaptive?TEXT(":alternative:")+LexToString(Alternative):FString()));
+                    bool AuthorityFailed=false;
+                    Legal=Branch.ValidateResolvedAction(Action,Expanded,Why,&AuthorityFailed);
+                    if (AuthorityFailed)
+                        return Unavailable(EOGCombatCandidateAvailability::UnsupportedModel,TEXT("A candidate preflight lost admitted mechanical authority; no alternative is inferred."));
+                }
+                if (Adaptive)
+                {
+                    auto& Selection=Outcome.ConsideredAlternatives.AddDefaulted_GetRef();
+                    Selection.StepIndex=Index; Selection.AlternativeIndex=Alternative; Selection.Intent=Intent;
+                    Selection.bLegal=Legal; Selection.RejectionReason=Why;
+                }
+                if (Legal) break;
+            }
+            if (!Legal)
+            {
+                Outcome.StopReason=Adaptive?TEXT("No explicit alternative is legal in this conditional state."):MoveTemp(Why);
+                break;
+            }
+            // A legal action is not a successful action until the real
+            // atomic resolver commits it in this detached branch. Do not
+            // replace a failed execution with a different assumed intent.
+            if (!Branch.ApplyResolvedAction(Expanded,Why,true))
             { Outcome.StopReason=MoveTemp(Why); break; }
             ++Outcome.ResolvedActions; Outcome.ResolvedIntents.Add(MoveTemp(Expanded));
             Outcome.ConditionalReactions.Append(Branch.GetLastNativeReactions());
@@ -568,7 +650,7 @@ bool FOGCombatCandidateEvaluation::EvaluateKnown(IOGWorldStore& Store,const FOGT
         }
         if (!Add(TotalEvents,Branch.Log.GetEvents().Num()-FirstLog,G.MaximumLogEvents))
             return Unavailable(EOGCombatCandidateAvailability::GrantExhausted,TEXT("Conditional evidence exceeds its event output grant."));
-        Outcome.bEntireSequenceResolved=Outcome.ResolvedActions==Scenario.Actions.Num();
+        Outcome.bEntireSequenceResolved=Outcome.ResolvedActions==Steps;
         Outcome.ConditionalState=Branch.State;
         for (int32 Index=FirstLog;Index<Branch.Log.GetEvents().Num();++Index)
             Outcome.ConditionalEvents.Add(Branch.Log.GetEvents()[Index]);

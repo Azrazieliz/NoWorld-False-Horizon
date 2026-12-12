@@ -60,6 +60,10 @@ public:
      * inclusion component. A successful no-match returns an empty identity. */
     bool TryResolveProjectileInterception(const AOGNativeWorldProjectile& Projectile,const FHitResult& Hit,
         FOGEntityId& FieldInstanceId,FString& Error) const;
+    /** Authenticate all active steering volumes against their committed geometry
+     * before deriving the current independent flight's direction-rate. */
+    bool ResolveProjectileSteering(const FOGTurnBattle& Battle,const FOGEntityId& Projectile,const FVector& Point,
+        FVector& DirectionRate,FString& Error) const;
     bool PrepareCommit(const FOGTurnBattle& Battle,FString& Error);
     void Commit(const FOGTurnBattle& Battle);
     void Rollback();

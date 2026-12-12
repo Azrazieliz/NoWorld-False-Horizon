@@ -468,6 +468,30 @@ bool UOGGameCoreSubsystem::RestorePlayerRetainedPackageRevision(const FOGContent
     return RestoreVerifiedOptionalPackageRevision(Selected->Expected,Uri,Error);
 }
 
+bool UOGGameCoreSubsystem::RepairPlayerRetainedPackageFile(const FOGContentId& Id,
+    const FOGPlayerRetainedRevision& Reviewed,const FString& SourcePak,FString& Error)
+{
+    TArray<FOGPlayerRetainedRevision> Visible;
+    if (!ListPlayerRetainedPackageRevisions(Id,Visible,Error)) return false;
+    const auto Matches=[&](const auto& R)
+    { return R.Version==Reviewed.Version && R.ContentHash==Reviewed.ContentHash; };
+    if (!Visible.ContainsByPredicate(Matches))
+    { Error=TEXT("The retained revision is no longer available."); return false; }
+    bool Found=false; FOGContentPackageRecord Current;
+    if (!WorldStore->TryReadContentPackageRecord(Id,Found,Current,Error) || !Found || Current.bActivated)
+    { if (Error.IsEmpty()) Error=TEXT("The current content selection changed."); return false; }
+    TArray<FOGRetainedOptionalPackageRevision> Native;
+    if (!InstalledPackageProvider->ListRetainedRevisions(Current,Native,Error)) return false;
+    const auto* Selected=Native.FindByPredicate([&](const auto& R)
+    { return R.Record.Version==Reviewed.Version && R.Record.ContentHash==Reviewed.ContentHash; });
+    if (!Selected || !FOGWorldRegionManifest::IsPlayerVisible(Selected->Record,*WorldStore,
+        OptionalPackageHost.Get(),GetCanonicalWorldTick()))
+    { Error=TEXT("This revision lacks a currently visible native installation receipt."); return false; }
+    // Never derive Expected from the selected file, its name, or the World database.
+    const auto Expected=Selected->Expected; FString Uri;
+    return InstallVerifiedOptionalPackage(Expected,SourcePak,Uri,Error);
+}
+
 bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error, bool bRetryFailedOnly)
 {
     Error.Reset();

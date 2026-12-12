@@ -13,6 +13,11 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "UI/OGGate12GothicChromeWidget.h"
 #include "UI/OGUiViewModelService.h"
+#include "UI/OGNativeRecordsPresentation.h"
+#include "UI/OGNativeUiStyle.h"
+#include "UI/OGReactiveUiSubsystem.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "UI/OGReportPresentation.h"
 
 namespace
 {
@@ -40,7 +45,7 @@ void UOGGate12NativeRulerWidget::ResetNarrativePage()
     bNarrativeCodexOpen = false;
     NarrativeCodexSearch.Reset();
     NarrativeCodexCategory = NAME_None;
-    NarrativeCodexRows.Reset();
+    NarrativeCodexRows.Reset(); CodexRulerId={}; ExpandedCodexEntry={}; VisibleCodexEntries.Reset(); CodexPage=0;
     NarrativeMemoryBefore = FOGWorldEventCursor();
     NarrativeMemoryNext = FOGWorldEventCursor();
     OpenNarrativeQuestId = FOGContentId();
@@ -239,9 +244,15 @@ void UOGGate12NativeRulerWidget::BuildNarrativeJournal()
 void UOGGate12NativeRulerWidget::BuildNarrativeCodex(UVerticalBox* Parent)
 {
     if (!Parent || !WidgetTree) return;
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!Session || !Session->IsBoundToStoredRuler()) return;
+    if (CodexRulerId!=Session->BoundRulerId)
+    { CodexRulerId=Session->BoundRulerId; CodexPage=0; ExpandedCodexEntry={}; VisibleCodexEntries.Reset();
+        NarrativeCodexSearch.Reset(); NarrativeCodexCategory=NAME_None; }
+    AddMessage(Parent,TEXT("Discovered knowledge belongs to your current Ruler. Unverified or unrevealed details remain unknown."),17,JournalMuted);
     UEditableTextBox* Search = WidgetTree->ConstructWidget<UEditableTextBox>();
     Search->SetHintText(FText::FromString(TEXT("Search discovered entries")));
-    Search->SetText(FText::FromString(NarrativeCodexSearch));
+    Search->SetText(FText::FromString(NarrativeCodexSearch)); FOGNativeUiStyle::StyleSearch(*Search);
     Search->OnTextChanged.AddDynamic(this,&ThisClass::HandleNarrativeCodexSearch);
     Parent->AddChildToVerticalBox(Search);
 
@@ -262,13 +273,13 @@ void UOGGate12NativeRulerWidget::BuildNarrativeCodex(UVerticalBox* Parent)
 
 void UOGGate12NativeRulerWidget::HandleNarrativeCodexSearch(const FText& Search)
 {
-    NarrativeCodexSearch = Search.ToString();
+    NarrativeCodexSearch = Search.ToString(); CodexPage=0; ExpandedCodexEntry={};
     RebuildNarrativeCodexRows();
 }
 
 void UOGGate12NativeRulerWidget::HandleNarrativeCodexCategory(FString Selected, ESelectInfo::Type)
 {
-    NarrativeCodexCategory = Selected == AllCodexCategories ? NAME_None : FName(*Selected.Replace(TEXT(" "),TEXT("_")));
+    NarrativeCodexCategory = Selected == AllCodexCategories ? NAME_None : FName(*Selected.Replace(TEXT(" "),TEXT("_"))); CodexPage=0; ExpandedCodexEntry={};
     RebuildNarrativeCodexRows();
 }
 
@@ -276,9 +287,14 @@ void UOGGate12NativeRulerWidget::RebuildNarrativeCodexRows()
 {
     UVerticalBox* Parent = NarrativeCodexRows.Get();
     if (!Parent) return;
-    Parent->ClearChildren();
+    Parent->ClearChildren(); VisibleCodexEntries.Reset();
     const UGameInstance* Game = GetGameInstance();
     const auto* Narrative = Game ? Game->GetSubsystem<UOGNarrativeSessionSubsystem>() : nullptr;
+    const auto* Session=Game?Game->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
+    if (!Store || !Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=CodexRulerId ||
+        Session->CurrentDestination!=EOGRulerPrimaryDestination::Records || (!bNarrativeCodexOpen && RecordsSection!=2)) return;
     TArray<FOGNarrativeCodexEntry> Entries;
     FString Error;
     if (!Narrative || !Narrative->ReadCodexDiscoveries(NarrativeCodexSearch,NarrativeCodexCategory,Entries,Error))
@@ -292,22 +308,57 @@ void UOGGate12NativeRulerWidget::RebuildNarrativeCodexRows()
         return;
     }
 
-    for (const FOGNarrativeCodexEntry& Discovery : Entries)
+    constexpr int32 PageSize=20;
+    const int32 Pages=FMath::Max(1,FMath::DivideAndRoundUp(Entries.Num(),PageSize));
+    CodexPage=FMath::Clamp(CodexPage,0,Pages-1);
+    const int32 First=CodexPage*PageSize,End=FMath::Min(Entries.Num(),First+PageSize);
+    AddMessage(Parent,FString::Printf(TEXT("Discoveries %d–%d of %d"),First+1,End,Entries.Num()),17,JournalMuted);
+    for (int32 I=First;I<End;++I)
     {
-        const TCHAR* Belief = TEXT("Unknown");
-        switch (Discovery.Entry.KnowledgeState)
+        const auto& Discovery=Entries[I]; VisibleCodexEntries.Add(Discovery.Entry.EntryId);
+        const bool Expanded=ExpandedCodexEntry==Discovery.Entry.EntryId;
+        auto* Card=WidgetTree->ConstructWidget<UVerticalBox>();
+        Parent->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,Card,EOGNativeSurface::Panel,Expanded))->SetPadding(FMargin(0,5));
+        AddMessage(Card,Discovery.Entry.DisplayNameKey,21,JournalSilver);
+        AddMessage(Card,FOGReportPresentation::KnowledgeStateLabel(Discovery.Entry.KnowledgeState)+TEXT(" · Confidence ")+
+            FText::AsPercent(Discovery.ConfidenceBps/10000.0).ToString(),16,JournalMuted);
+        AddAction(Card,Expanded?TEXT("CLOSE ENTRY"):TEXT("READ ENTRY"),TEXT("codex/detail/")+Discovery.Entry.EntryId.ToString());
+        if (!Expanded) continue;
+        AddMessage(Card,Discovery.Summary.IsEmpty()?FString(TEXT("Further details have not been established.")):Discovery.Summary,18,JournalSilver);
+        if (Discovery.SourceEventId.IsValid())
         {
-        case EOGUiKnowledgeState::Confirmed: Belief = TEXT("Confirmed"); break;
-        case EOGUiKnowledgeState::Estimated: Belief = TEXT("Estimated"); break;
-        case EOGUiKnowledgeState::Rumor: Belief = TEXT("Rumor"); break;
-        case EOGUiKnowledgeState::Contradicted: Belief = TEXT("Contradicted"); break;
-        case EOGUiKnowledgeState::Outdated: Belief = TEXT("Outdated"); break;
-        default: break;
+            FOGNativeRecordRow Source; bool Visible=false; FString SourceError;
+            if (FOGNativeRecordsPresentation::ReadEvent(*Store,CodexRulerId,Core->GetCanonicalWorldTick(),
+                Discovery.SourceEventId,Visible,Source,SourceError) && Visible)
+            {
+                AddMessage(Card,TEXT("DISCOVERY SOURCE"),17,JournalGold); AddMessage(Card,Source.Title,18);
+                if (!Source.Subject.IsEmpty()) AddMessage(Card,Source.Subject,16,JournalMuted);
+                if (!Source.Body.IsEmpty()) AddMessage(Card,Source.Body,17,JournalMuted);
+            }
+            else AddMessage(Card,TEXT("The original source is not available in your known Chronicle."),16,JournalMuted);
         }
-        AddMessage(Parent, Discovery.Entry.DisplayNameKey, 21, JournalSilver);
-        AddMessage(Parent, Belief, 16, JournalMuted);
-        if (!Discovery.Summary.IsEmpty()) AddMessage(Parent, Discovery.Summary, 18, JournalSilver);
     }
+    if (CodexPage>0) AddAction(Parent,TEXT("PREVIOUS DISCOVERIES"),TEXT("codex/previous"));
+    if (CodexPage+1<Pages) AddAction(Parent,TEXT("NEXT DISCOVERIES"),TEXT("codex/next"));
+    if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
+}
+
+void UOGGate12NativeRulerWidget::HandleCodexAction(const FString& Action)
+{
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=CodexRulerId ||
+        Session->CurrentDestination!=EOGRulerPrimaryDestination::Records ||
+        (!bNarrativeCodexOpen && RecordsSection!=2) || !NarrativeCodexRows.IsValid()) return;
+    if (Action==TEXT("codex/previous")) { CodexPage=FMath::Max(0,CodexPage-1); ExpandedCodexEntry={}; }
+    else if (Action==TEXT("codex/next")) { ++CodexPage; ExpandedCodexEntry={}; }
+    else if (Action.StartsWith(TEXT("codex/detail/")))
+    {
+        const FOGContentId Entry(Action.Mid(13));
+        if (!VisibleCodexEntries.Contains(Entry)) return;
+        ExpandedCodexEntry=ExpandedCodexEntry==Entry?FOGContentId():Entry;
+    }
+    else return;
+    RebuildNarrativeCodexRows();
 }
 
 void UOGGate12NativeRulerWidget::HandleNarrativeAction(const FString& Action)

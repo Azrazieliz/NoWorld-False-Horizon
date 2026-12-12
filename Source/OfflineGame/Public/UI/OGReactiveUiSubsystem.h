@@ -100,6 +100,7 @@ public:
     const FOGReactiveUiContext& GetContext() const { return Context; }
     float GetEffectPhase() const { return Phase; }
     bool IsMotionReduced() const { return bReducedMotion; }
+    bool IsHighContrast() const { return ReadabilityProfile==FName(TEXT("high_contrast")); }
     FLinearColor AccentFor(const FLinearColor& Original,float Strength=.65f) const;
     UFUNCTION(BlueprintCallable,Category="NoWorld|UI") void SetReducedMotion(bool Reduced);
     UFUNCTION(BlueprintCallable,Category="NoWorld|UI") void SelectInstalledTheme(FOGContentId ThemeId);

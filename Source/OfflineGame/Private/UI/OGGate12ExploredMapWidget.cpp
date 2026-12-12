@@ -1,4 +1,5 @@
 #include "UI/OGGate12ExploredMapWidget.h"
+#include "UI/OGNativeExplorationProjection.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
@@ -9,28 +10,6 @@
 #include "Styling/SlateBrush.h"
 #include "Brushes/SlateColorBrush.h"
 #include "Widgets/SWidget.h"
-
-namespace
-{
-bool ClipAxis(double Position,double Direction,double Limit,double& Enter,double& Exit)
-{
-    if (Direction==0) return Position>=0 && Position<=Limit;
-    const double AtStart=-Position/Direction,AtEnd=(Limit-Position)/Direction;
-    Enter=FMath::Max(Enter,FMath::Min(AtStart,AtEnd));
-    Exit=FMath::Min(Exit,FMath::Max(AtStart,AtEnd));
-    return Enter<=Exit;
-}
-bool ClipTrailSegment(const FVector2D& From,const FVector2D& To,const FVector2D& Size,FVector2D& Start,FVector2D& End)
-{
-    if (From.ContainsNaN() || To.ContainsNaN()) return false;
-    const FVector2D Delta=To-From;
-    if (Delta.ContainsNaN()) return false;
-    double Enter=0,Exit=1;
-    if (!ClipAxis(From.X,Delta.X,Size.X,Enter,Exit) || !ClipAxis(From.Y,Delta.Y,Size.Y,Enter,Exit)) return false;
-    Start=From+Delta*Enter; End=From+Delta*Exit;
-    return !Start.ContainsNaN() && !End.ContainsNaN() && !Start.Equals(End);
-}
-}
 
 void UOGGate12ExploredMapWidget::NativeOnInitialized()
 {
@@ -164,32 +143,19 @@ int32 UOGGate12ExploredMapWidget::NativePaint(
     }
     if (KnownTrail.IsEmpty() && !bHasKnownPlayer) return Base+1;
     const float WorldToPixel = FMath::Min(Size.X,Size.Y) * Zoom / 10000.f;
-    TArray<FVector2D> Points;
-    Points.Reserve(KnownTrail.Num());
-    const auto Flush=[&]
+    // The v1 journal stores measured positions, not segment continuity.
+    // Connecting two samples would falsely reveal a route across teleports,
+    // a possession change or a long interval. Paint actual points only.
+    static const FSlateColorBrush SampleBrush(FLinearColor(.73f,.69f,.81f,.90f));
+    for (const FVector2D& Location:KnownTrail)
     {
-        if (Points.Num()>=2)
-            FSlateDrawElement::MakeLines(DrawElements,Base+1,Geometry.ToPaintGeometry(),Points,
-                ESlateDrawEffect::None,FLinearColor(.73f,.69f,.81f,.90f),true,1.75f);
-        Points.Reset();
-    };
-    TOptional<FVector2D> Previous;
-    for (const FVector2D& Location : KnownTrail)
-    {
-        const FVector2D Screen(
-            Center.X + (Location.X - KnownPlayer.X) * WorldToPixel,
-            Center.Y - (Location.Y - KnownPlayer.Y) * WorldToPixel);
-        FVector2D Start,End;
-        if (Previous && ClipTrailSegment(Previous.GetValue(),Screen,Size,Start,End))
-        {
-            if (!Points.IsEmpty() && !Points.Last().Equals(Start)) Flush();
-            if (Points.IsEmpty()) Points.Add(Start);
-            Points.Add(End);
-        }
-        else Flush();
-        Previous=Screen;
+        if (Location.ContainsNaN()) continue;
+        const FVector2D Screen=Center+FOGNativeExplorationProjection::NorthUpDelta(Location-KnownPlayer)*WorldToPixel;
+        if (Screen.ContainsNaN()||Screen.X<2||Screen.Y<2||Screen.X>Size.X-2||Screen.Y>Size.Y-2) continue;
+        const FVector2D SampleSize(4,4);
+        FSlateDrawElement::MakeBox(DrawElements,Base+1,Geometry.ToPaintGeometry(FVector2f(SampleSize),
+            FSlateLayoutTransform(FVector2f(Screen-SampleSize*.5))),&SampleBrush,ESlateDrawEffect::None);
     }
-    Flush();
     // Only the actual current player position is used as a center marker.
     static const FSlateColorBrush CurrentMarker(
         FLinearColor(.87f,.78f,.54f,1.f));

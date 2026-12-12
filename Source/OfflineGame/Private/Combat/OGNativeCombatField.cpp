@@ -50,7 +50,11 @@ bool FOGNativeCombatFieldSpecification::Validate(FString& Error) const
         TurnPulseIntervalOwnerActions<0 || WorldPulseIntervalMilliseconds<0 ||
         static_cast<uint8>(Recipients)>static_cast<uint8>(EOGNativeFieldRecipients::Owner) ||
         static_cast<uint8>(ProjectileSources)>static_cast<uint8>(EOGNativeFieldRecipients::Owner) ||
-        (!bInterceptProjectiles && (bReturnByMaterialResponse || bClipInterceptionToComposition || ProjectileSources!=EOGNativeFieldRecipients::All || !ProjectileCondition.Nodes.IsEmpty())) ||
+        (!bInterceptProjectiles && (bReturnByMaterialResponse || bClipInterceptionToComposition)) ||
+        (!bInterceptProjectiles && !HasProjectileSteering() && (ProjectileSources!=EOGNativeFieldRecipients::All || !ProjectileCondition.Nodes.IsEmpty())) ||
+        !FMath::IsFinite(ProjectileSteeringDegreesPerSecond) || ProjectileSteeringDegreesPerSecond<0 ||
+        !ProjectileSteeringLocalDirection.IsFinite() ||
+        (HasProjectileSteering()?!ProjectileSteeringLocalDirection.IsNormalized():!ProjectileSteeringLocalDirection.IsZero()) ||
         ConflictGroup.IsNone() || (OverlapPolicy!=TEXT("exclusive") && OverlapPolicy!=TEXT("additive")) ||
         !Priority.SourceRuleId.IsValid() || (bLifecycleOnly?(!StatEffects.IsEmpty() || !RuleEffects.IsEmpty()):(StatEffects.IsEmpty() && RuleEffects.IsEmpty())))
     { Error=TEXT("A field requires its real authored actor/volume, explicit clocks, recipients, mechanics and overlap authority."); return false; }
@@ -204,4 +208,24 @@ bool UOGNativeCombatFieldDefinition::ValidateResolvedReferences(const FOGDefinit
         { if (Error.IsEmpty()) Error=TEXT("A contextual field rule requires exact Authority clauses without a second status lifetime."); return false; }
     }
     return true;
+}
+
+bool FOGNativeCombatFieldSpecification::ApplyProjectileSteering(const FVector& DirectionRate,double DeltaSeconds,FVector& Velocity,FString& Error)
+{
+    if (!DirectionRate.IsFinite() || !Velocity.IsFinite() || !FMath::IsFinite(DeltaSeconds) || DeltaSeconds<0)
+    { Error=TEXT("Field steering requires finite native motion and elapsed time."); return false; }
+    const double Rate=DirectionRate.Size(), Speed=Velocity.Size();
+    if (!FMath::IsFinite(Rate) || !FMath::IsFinite(Speed))
+    { Error=TEXT("Field steering exceeds representable native geometry."); return false; }
+    if (Rate==0 || Speed==0 || DeltaSeconds==0) return true;
+    const FVector Current=Velocity/Speed, Desired=DirectionRate/Rate;
+    const FQuat Rotation=FQuat::FindBetweenNormals(Current,Desired);
+    const double Angle=Rotation.GetAngle(), Allowed=FMath::DegreesToRadians(Rate)*DeltaSeconds;
+    if (!FMath::IsFinite(Angle) || !FMath::IsFinite(Allowed))
+    { Error=TEXT("Field steering exceeds representable native angular motion."); return false; }
+    if (Angle<=UE_DOUBLE_SMALL_NUMBER) return true;
+    const FVector Next=FQuat::Slerp(FQuat::Identity,Rotation,FMath::Min(Allowed/Angle,1.0)).RotateVector(Current).GetSafeNormal()*Speed;
+    if (!Next.IsFinite() || Next.IsNearlyZero() && !Velocity.IsNearlyZero())
+    { Error=TEXT("Field steering could not retain the incoming speed."); return false; }
+    Velocity=Next; return true;
 }

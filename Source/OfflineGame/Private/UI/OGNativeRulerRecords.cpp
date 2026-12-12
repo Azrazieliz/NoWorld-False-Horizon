@@ -29,7 +29,8 @@ bool TextMatches(const FOGNativeRecordRow& Row,const FOGNativeRecordsQuery& Quer
     if (!Query.Category.IsNone() && Query.Category!=Row.Category) return false;
     const FString Search=Query.Search.TrimStartAndEnd();
     return Search.IsEmpty() || Row.Title.Contains(Search,ESearchCase::IgnoreCase) ||
-        Row.Body.Contains(Search,ESearchCase::IgnoreCase) || Row.Source.Contains(Search,ESearchCase::IgnoreCase) ||
+        Row.Body.Contains(Search,ESearchCase::IgnoreCase) || Row.Subject.Contains(Search,ESearchCase::IgnoreCase) ||
+        Row.Source.Contains(Search,ESearchCase::IgnoreCase) ||
         FOGNativeRecordsPresentation::CategoryTitle(Row.Category).Contains(Search,ESearchCase::IgnoreCase);
 }
 }
@@ -187,12 +188,20 @@ void UOGGate12NativeRulerWidget::RebuildNativeRecordRows()
             const bool Read=Report.bAcknowledged && Report.AcknowledgedWorldTick<=Tick;
             if (!Read) ++UnreadCount;
             if (View.bUrgent && !Read) ++UrgentCount;
-            if ((NativeReportStatus==1 && Read) || (NativeReportStatus==2 && !View.bUrgent) || (NativeReportStatus==3 && !Read)) continue;
+            if ((NativeReportStatus==1 && Read) || (NativeReportStatus==2 && (!View.bUrgent || Read)) || (NativeReportStatus==3 && !Read)) continue;
             FOGNativeRecordRow Row; Row.Key=Report.ReportId.ToString(); Row.EventId=Report.ReportId;
             Row.SourceEventId=Report.SourceWorldEventId; Row.WorldTick=Report.CreatedWorldTick;
             Row.Category=FOGNativeRecordsPresentation::Classify(FName(*(Report.Category.ToString()+TEXT("."))));
             Row.Title=View.Summary; Row.Source=View.bUrgent?(Read?TEXT("Urgent · Read"):TEXT("Urgent · Unread")):(Read?TEXT("Read"):TEXT("Unread"));
             if (View.bUrgent) Row.Importance=TEXT("critical");
+            // Include only the report's authorized analysis when searching.
+            // Never search its private payload or an unrelated subject.
+            if (!Query.Search.TrimStartAndEnd().IsEmpty() && !TextMatches(Row,Query))
+            {
+                FOGReportPresentation Detail; FString DetailError;
+                if (FOGReportPresentation::Read(*Store,Session->BoundRulerId,Report,Tick,true,Detail,DetailError))
+                    Row.Body=FString::Join(Detail.Analysis,TEXT("\n"));
+            }
             if (!TextMatches(Row,Query)) continue;
             NativeRecordReports.Add(Report.ReportId,Report); NativeRecordEntries.Add(MoveTemp(Row));
         }

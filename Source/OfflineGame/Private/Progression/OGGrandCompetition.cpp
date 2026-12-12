@@ -108,7 +108,7 @@ bool SaveReceipt(IOGWorldStore& Store,const FOGEntityId& Battle,const FOGEntityI
     Payload->SetStringField(TEXT("player_summary"),Type==TEXT("class.grand_competition_opened")?TEXT("A Grand contest began between qualified claimants."):
         Status==TEXT("appointed")?TEXT("The contest concluded with the appointment of a new Grand bearer."):
         Status==TEXT("incumbent_retained")?TEXT("The incumbent prevailed and retained the Grand mandate."):
-        Status==TEXT("superseded")?TEXT("The Grand seat changed during the contest. This result made no new appointment."):
+        Status==TEXT("superseded")?TEXT("The opening Grand mandate is no longer established as current. This result made no new appointment."):
         TEXT("The Grand contest concluded without a qualified successor."));
     TArray<FOGEntityId> Related={Battle,Cause.EventId}; const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
     if (!State->TryGetArrayField(TEXT("contenders"),Rows) || !Rows) return false;
@@ -215,8 +215,10 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
     { if (Error.IsEmpty()) Error=TEXT("The exact competitive succession law is unavailable."); return false; }
     TSharedPtr<FJsonObject> Provenance;
     if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,Host,Provenance,Error)) return false;
-    bool HasSeat=false; FOGGrandClassSeatRecord Seat;
-    if (!Store.TryReadGrandClassSeat(Rule->ClassId,HasSeat,Seat,Error)) return false;
+    bool HasSeat=false; FOGGrandClassSeatRecord Seat; FOGEntityId SeatTransition; int64 SeatTransitionTick=-1;
+    if (!FOGClassRecognitionService::ReadGrandOfficeAt(Store,Rule->ClassId,Receipt.WorldTick,
+        HasSeat,Seat,SeatTransition,SeatTransitionTick,Error)) return false;
+    const FString OfficeRevision=SeatTransition.IsValid()?SeatTransition.ToString():FString();
     if (HasSeat)
     {
         bool Active=false;
@@ -234,6 +236,7 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
         Record->SetStringField(TEXT("rule_id"),RuleId.ToString()); Record->SetStringField(TEXT("class_id"),Rule->ClassId.ToString());
         Record->SetStringField(TEXT("opening_receipt"),Receipt.EventId.ToString()); Record->SetStringField(TEXT("seat_witness"),SeatWitness(HasSeat,Seat));
         Record->SetObjectField(TEXT("opening_seat_evidence"),SeatEvidence(HasSeat,Seat));
+        Record->SetStringField(TEXT("opening_seat_transition_receipt"),OfficeRevision);
         Record->SetStringField(TEXT("previous_bearer"),HasSeat?Seat.BearerEntityId.ToString():FString());
         Record->SetStringField(TEXT("winner"),FString()); Record->SetStringField(TEXT("completion_receipt"),FString());
         Record->SetStringField(TEXT("state"),TEXT("active")); Record->SetObjectField(TEXT("source"),Provenance);
@@ -284,10 +287,35 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
     { Error=TEXT("Competitive succession lacks its exact committed terminal roster or retained Class law."); return false; }
     Record->SetStringField(TEXT("completion_receipt"),Receipt.EventId.ToString());
     Record->SetStringField(TEXT("terminal_roster_proof"),Proof); Record->SetObjectField(TEXT("settlement_seat_evidence"),SeatEvidence(HasSeat,Seat));
+    Record->SetStringField(TEXT("settlement_seat_transition_receipt"),OfficeRevision);
+    FString OpeningRevision;
+    bool SameOfficeRevision=false;
+    if (Record->HasField(TEXT("opening_seat_transition_receipt")))
+    {
+        if (!Record->TryGetStringField(TEXT("opening_seat_transition_receipt"),OpeningRevision))
+        { Error=TEXT("The opening office revision has malformed receipt evidence."); return false; }
+        SameOfficeRevision=OpeningRevision==OfficeRevision;
+    }
+    else
+    {
+        // Legacy snapshots did not retain the exact office transition. They
+        // can establish an unchanged revision only if the most recent
+        // transition strictly precedes opening (or the Class has no history).
+        FOGEntityId OpeningId; FOGWorldEvent OpeningEvent; bool OpeningFound=false;
+        if (!Id(Record,TEXT("opening_receipt"),OpeningId) ||
+            !Store.TryReadWorldEvent(OpeningId,OpeningFound,OpeningEvent,Error) || !OpeningFound) return false;
+        SameOfficeRevision=!SeatTransition.IsValid() || SeatTransitionTick<OpeningEvent.WorldTick;
+        Record->SetBoolField(TEXT("legacy_opening_revision_proven"),SameOfficeRevision);
+    }
     Record->SetStringField(TEXT("state"),TEXT("no_qualified_winner"));
     TSet<int32> SurvivingTeams;
     for (const auto& Unit:State.Units) if (State.KeepsTeamInContention(Unit)) SurvivingTeams.Add(Unit.TeamIndex);
-    if (OriginalWitness!=SeatWitness(HasSeat,Seat)) Record->SetStringField(TEXT("state"),TEXT("superseded"));
+    if (OriginalWitness!=SeatWitness(HasSeat,Seat) || !SameOfficeRevision)
+    {
+        Record->SetStringField(TEXT("state"),TEXT("superseded"));
+        Record->SetStringField(TEXT("supersession_reason"),SameOfficeRevision?TEXT("office_state_changed"):
+            Record->HasField(TEXT("opening_seat_transition_receipt"))?TEXT("office_revision_changed"):TEXT("legacy_revision_not_proven"));
+    }
     else if (SurvivingTeams.Num()==1)
     {
         const int32 WinningTeam=*SurvivingTeams.CreateConstIterator();

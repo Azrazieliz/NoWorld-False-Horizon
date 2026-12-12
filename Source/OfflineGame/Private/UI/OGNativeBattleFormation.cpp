@@ -145,6 +145,7 @@ void UOGNativeBattleWidget::RenderFormationInspection(const FOGTurnBattle& Battl
         LexToString(FMath::RoundToInt(ViewWidth));
     if (Signature == Key) return;
     Signature = Key;
+    LiveButtons.Reset();
     Targets->ClearChildren();
     Commands->ClearChildren();
     SetVisibility(ESlateVisibility::SelfHitTestInvisible);
