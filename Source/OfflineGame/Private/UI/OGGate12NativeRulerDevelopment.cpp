@@ -11,6 +11,12 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "UI/OGGate12GothicChromeWidget.h"
 #include "UI/OGUiViewModelService.h"
+#include "UI/OGNativeUiContent.h"
+#include "UI/OGNativeUiStyle.h"
+#include "Components/EditableTextBox.h"
+#include "Components/WrapBox.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
 
 namespace
 {
@@ -20,10 +26,63 @@ const FLinearColor DevelopmentMuted(.55f, .58f, .61f, 1.f);
 const FLinearColor DevelopmentWarning(.88f, .57f, .43f, 1.f);
 const FLinearColor DevelopmentSuccess(.60f, .79f, .65f, 1.f);
 
+FString DevelopmentLabel(FName Kind,const FOGContentId& Id,const TCHAR* Fallback)
+{
+    return UOGNativeUiContentDefinition::LabelOr(Kind,Id,FText::FromString(Fallback)).ToString();
+}
 FString DevelopmentStateName(FName State)
 {
-    return State.IsNone() ? TEXT("Not recorded") : State.ToString();
+    if (State.IsNone()) return TEXT("Not recorded");
+    if (State==TEXT("N")||State==TEXT("R")||State==TEXT("SR")||State==TEXT("SSR")||
+        State==TEXT("UR")||State==TEXT("HR")||State==TEXT("LR")) return State.ToString();
+    if (State==TEXT("completed")||State==TEXT("complete")) return TEXT("Complete");
+    if (State==TEXT("active")) return TEXT("Active");
+    if (State==TEXT("unlocked")) return TEXT("Unlocked");
+    if (State==TEXT("entered")) return TEXT("Entered");
+    if (State==TEXT("learned")) return TEXT("Learned");
+    return DevelopmentLabel(TEXT("development_state"),FOGContentId(State.ToString()),TEXT("Recorded state"));
 }
+FString DevelopmentTitle(const FOGCharacterDevelopmentPreview& Option)
+{
+    return !Option.DisplayName.IsEmpty()&&Option.DisplayName!=Option.DevelopmentId.ToString()?Option.DisplayName:
+        DevelopmentLabel(TEXT("development"),Option.DevelopmentId,TEXT("Development option"));
+}
+FString RequirementText(const FString& Requirement,const TArray<FOGDevelopmentCostPreview>& Costs)
+{
+    const auto Mapped=[&](const TCHAR* Prefix,FName Kind,const TCHAR* Missing)
+    {
+        const FString Key=Requirement.Mid(FCString::Strlen(Prefix));
+        return FString(Prefix)+DevelopmentLabel(Kind,FOGContentId(Key),Missing);
+    };
+    if (Requirement.StartsWith(TEXT("Required item definition unavailable: ")))
+        return TEXT("Required item information is unavailable. Check the installed content.");
+    if (Requirement.StartsWith(TEXT("Requires attained Rank ")))
+        return Mapped(TEXT("Requires attained Rank "),TEXT("rank"),TEXT("not currently named"));
+    if (Requirement.StartsWith(TEXT("Requires development stage ")))
+        return Mapped(TEXT("Requires development stage "),TEXT("development_state"),TEXT("not currently named"));
+    if (Requirement.StartsWith(TEXT("Complete ")) && Requirement.Contains(TEXT(":")))
+        return Mapped(TEXT("Complete "),TEXT("development"),TEXT("an earlier development choice"));
+    if (Requirement.StartsWith(TEXT("Incompatible with completed choice ")))
+        return Mapped(TEXT("Incompatible with completed choice "),TEXT("development"),TEXT("already recorded"));
+    if (Requirement.StartsWith(TEXT("Requires route ")))
+    {
+        FString Node,State;
+        if (Requirement.Mid(15).Split(TEXT(" / "),&Node,&State))
+            return TEXT("Requires ")+DevelopmentLabel(TEXT("route_node"),FOGContentId(Node),TEXT("a development milestone"))+
+                TEXT(" · ")+DevelopmentStateName(FName(*State));
+    }
+    for (const auto& Cost:Costs)
+        if (Requirement.StartsWith(Cost.Cost.ResourceId.ToString()+TEXT(":")))
+            return DevelopmentLabel(TEXT("resource"),Cost.Cost.ResourceId,TEXT("Required resource"))+
+                Requirement.Mid(Cost.Cost.ResourceId.ToString().Len());
+    return Requirement;
+}
+FString DevelopmentFailure(const FString& Error)
+{
+    if (!Error.IsEmpty()) UE_LOG(LogTemp,Warning,TEXT("Development: %s"),*Error);
+    return TEXT("Development is unavailable right now. Check the selected character, requirements and installed content.");
+}
+constexpr int32 DevelopmentPageSize=12;
 
 FString DevelopmentReinforcementName(FName State, bool bComplete)
 {
@@ -52,6 +111,8 @@ void UOGGate12NativeRulerWidget::ResetCharacterDevelopment()
     DevelopmentSessionManifestationId = FOGEntityId();
     DevelopmentFeedback.Reset();
     DevelopmentRefreshWarning.Reset();
+    ExpandedDevelopmentOption=FOGContentId(); DevelopmentSearch.Reset();
+    DevelopmentStatusFilter=0; DevelopmentPage=0; DevelopmentSearchEditor=nullptr;
     bDevelopmentFeedbackError = false;
 }
 
@@ -99,28 +160,33 @@ bool UOGGate12NativeRulerWidget::SynchronizeDevelopmentContext(
 void UOGGate12NativeRulerWidget::AddDevelopmentPreview(
     UVerticalBox* Parent, const FOGCharacterDevelopmentPreview& Preview)
 {
-    AddMessage(Parent, Preview.DisplayName.IsEmpty()
-        ? Preview.DevelopmentId.ToString() : Preview.DisplayName, 21, DevelopmentGold);
+    AddMessage(Parent,DevelopmentTitle(Preview),21,DevelopmentGold);
     if (!Preview.Description.IsEmpty())
         AddMessage(Parent, Preview.Description, 16, DevelopmentText);
-    AddMessage(Parent, FString::Printf(TEXT("Level %d -> %d   /   Rarity %s -> %s"),
-        Preview.Current.Level, Preview.Result.Level,
-        *DevelopmentStateName(Preview.Current.CurrentRarity),
-        *DevelopmentStateName(Preview.Result.CurrentRarity)), 16, DevelopmentText);
-    AddMessage(Parent, FString::Printf(TEXT("Reinforcement: %s -> %s"),
-        *DevelopmentReinforcementName(Preview.CurrentReinforcementState,
-            Preview.bCurrentlyMaxReinforced),
-        *DevelopmentReinforcementName(Preview.ResultReinforcementState,
-            Preview.bResultMaxReinforced)), 16, DevelopmentText);
+    auto* Comparison=WidgetTree->ConstructWidget<UHorizontalBox>();
+    const auto AddState=[&](const TCHAR* Caption,int32 Level,FName Rarity,FName Reinforcement,bool bComplete,bool bResult)
+    {
+        auto* Column=WidgetTree->ConstructWidget<UVerticalBox>();
+        AddMessage(Column,Caption,15,DevelopmentMuted);
+        AddMessage(Column,FString::Printf(TEXT("Lv. %d  ·  %s"),Level,*DevelopmentStateName(Rarity)),24,bResult?DevelopmentSuccess:DevelopmentText);
+        AddMessage(Column,DevelopmentReinforcementName(Reinforcement,bComplete),16,DevelopmentText);
+        auto* Padding=WidgetTree->ConstructWidget<UBorder>();
+        Padding->SetBrushColor(FLinearColor::Transparent); Padding->SetPadding(FMargin(9)); Padding->AddChild(Column);
+        auto* Slot=Comparison->AddChildToHorizontalBox(FOGNativeUiStyle::Surface(*WidgetTree,Padding,EOGNativeSurface::Panel,bResult));
+        Slot->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); Slot->SetPadding(FMargin(0,3,5,3));
+    };
+    AddState(TEXT("CURRENT"),Preview.Current.Level,Preview.Current.CurrentRarity,Preview.CurrentReinforcementState,Preview.bCurrentlyMaxReinforced,false);
+    AddState(TEXT("AFTER DEVELOPMENT"),Preview.Result.Level,Preview.Result.CurrentRarity,Preview.ResultReinforcementState,Preview.bResultMaxReinforced,true);
+    Parent->AddChildToVerticalBox(Comparison)->SetPadding(FMargin(0,7));
 
     AddMessage(Parent, TEXT("RESOURCE COSTS"), 18, DevelopmentGold);
     if (Preview.Costs.IsEmpty())
-        AddMessage(Parent, TEXT("No resource cost is authored for this option."),
+        AddMessage(Parent, TEXT("No resource payment is required."),
             15, DevelopmentMuted);
     for (const FOGDevelopmentCostPreview& Cost : Preview.Costs)
     {
         const FString ResourceName = Cost.Cost.DisplayName.IsEmpty()
-            ? Cost.Cost.ResourceId.ToString() : Cost.Cost.DisplayName;
+            ? DevelopmentLabel(TEXT("resource"),Cost.Cost.ResourceId,TEXT("Required resource")) : Cost.Cost.DisplayName;
         const int64 Shortage = Cost.Cost.Amount > Cost.Balance
             ? Cost.Cost.Amount - FMath::Max<int64>(0, Cost.Balance) : 0;
         AddMessage(Parent, FString::Printf(TEXT("%s: cost %s  /  balance %s  /  short %s  /  remaining %s"),
@@ -139,9 +205,8 @@ void UOGGate12NativeRulerWidget::AddDevelopmentPreview(
             *Input.DisplayName, Input.Cost.InstanceCount, Input.AvailableInstances,
             FMath::Max(0, Input.AvailableInstances - Input.Cost.InstanceCount)), 16,
             Input.AvailableInstances < Input.Cost.InstanceCount ? DevelopmentWarning : DevelopmentText);
-        AddMessage(Parent, TEXT("Exact rank: ") +
-            (Input.Cost.RankId.IsEmpty() ? TEXT("Unranked") : Input.Cost.RankId.ToString()) +
-            TEXT(" / quality: ") + (Input.Cost.QualityId.IsEmpty() ? TEXT("Ungraded") : Input.Cost.QualityId.ToString()),
+        AddMessage(Parent,TEXT("Rank: ")+DevelopmentLabel(TEXT("item_rank"),Input.Cost.RankId,TEXT("Unranked or unavailable"))+
+            TEXT(" · Quality: ")+DevelopmentLabel(TEXT("item_quality"),Input.Cost.QualityId,TEXT("Ungraded or unavailable")),
             15, DevelopmentMuted);
     }
 
@@ -158,24 +223,20 @@ void UOGGate12NativeRulerWidget::AddDevelopmentPreview(
         {
             const FOGLargeNumber& Gain = Preview.StatGrants.FindChecked(StatName);
             const FString FormattedGain = FOGUiNumberFormatter::Format(Gain, true, false);
-            const FString Before = FOGUiNumberFormatter::Format(
-                Preview.CurrentEarnedStats.FindRef(StatName), true, false);
-            const FString After = FOGUiNumberFormatter::Format(
-                Preview.ResultEarnedStats.FindRef(StatName), true, false);
-            AddMessage(Parent, StatName.ToString() + TEXT(": ") + Before +
-                TEXT(" -> ") + After + TEXT("  (+") + FormattedGain + TEXT(")"),
+            AddMessage(Parent,DevelopmentLabel(TEXT("stat"),FOGContentId(StatName.ToString()),TEXT("Stat increase"))+
+                TEXT("  +")+FormattedGain,
                 16, DevelopmentSuccess);
         }
-        AddMessage(Parent, TEXT("These are increases from this choice, not total combat stats."),
+        AddMessage(Parent, TEXT("Gains from this development choice, not total combat attributes."),
             15, DevelopmentMuted);
     }
 
     for (const auto& Route : Preview.GrantedRoutes)
-        AddMessage(Parent, TEXT("Route ") + Route.RouteId.ToString() + TEXT(" / ") +
-            Route.NodeId.ToString() + TEXT(" -> ") + DevelopmentStateName(Route.State),
+        AddMessage(Parent,DevelopmentLabel(TEXT("route"),Route.RouteId,TEXT("Development route"))+TEXT(" · ")+
+            DevelopmentLabel(TEXT("route_node"),Route.NodeId,TEXT("Milestone"))+TEXT(" · ")+DevelopmentStateName(Route.State),
             16, DevelopmentSuccess);
     for (const auto& Form : Preview.GrantedForms)
-        AddMessage(Parent, TEXT("Unlock form: ") + Form.ToString(), 16, DevelopmentSuccess);
+        AddMessage(Parent, TEXT("Unlock form: ")+DevelopmentLabel(TEXT("form"),Form,TEXT("Form details unavailable")), 16, DevelopmentSuccess);
 
     AddMessage(Parent, TEXT("REQUIREMENTS"), 18, DevelopmentGold);
     if (Preview.bAlreadyCompleted)
@@ -187,7 +248,7 @@ void UOGGate12NativeRulerWidget::AddDevelopmentPreview(
         AddMessage(Parent, TEXT("This choice is currently unavailable."),
             16, DevelopmentWarning);
     for (const FString& Requirement : Preview.MissingRequirements)
-        AddMessage(Parent, TEXT("Required: ") + Requirement, 16, DevelopmentWarning);
+        AddMessage(Parent,RequirementText(Requirement,Preview.Costs),16,DevelopmentWarning);
 }
 
 void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
@@ -242,14 +303,12 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
             Manifestation->ManifestationId, Current, Reinforcement, bMaxReinforced, Error))
     {
         ClearDevelopmentReview();
-        AddMessage(Section, TEXT("Character development unavailable: ") + Error,
+        AddMessage(Section,DevelopmentFailure(Error),
             17, DevelopmentWarning);
         return;
     }
-    AddMessage(Section, Current.BuildLabel.IsEmpty()
-        ? TEXT("OWNED MANIFESTATION") : Current.BuildLabel, 19, DevelopmentText);
-    AddMessage(Section, TEXT("Copy: ") + Current.ManifestationId.ToString(),
-        15, DevelopmentMuted);
+    const int32 Individual=Identity.Manifestations.IndexOfByPredicate([&](const auto& Copy){return Copy.ManifestationId==Current.ManifestationId;});
+    AddMessage(Section,Current.BuildLabel.IsEmpty()?FString::Printf(TEXT("Manifestation %d"),Individual+1):Current.BuildLabel,19,DevelopmentText);
     AddMessage(Section, FString::Printf(TEXT("Current level %d   /   Rarity %s"),
         Current.Level, *DevelopmentStateName(Current.CurrentRarity)), 18, DevelopmentText);
     AddMessage(Section, TEXT("Current reinforcement: ") +
@@ -264,18 +323,18 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
         FOGEntityRankStateRecord Rank;
         bool bRankFound = false;
         if (!Store->TryReadEntityRankState(Copy,bRankFound,Rank,Error))
-            AddMessage(Section,Error,16,DevelopmentWarning);
+            AddMessage(Section,DevelopmentFailure(Error),16,DevelopmentWarning);
         else if (bRankFound)
         {
             AddMessage(Section,FString::Printf(TEXT("Attained Rank %s / level %d"),
-                *Rank.AttainedRankId.Value,Rank.AttainedLevel),17,DevelopmentText);
+                *DevelopmentLabel(TEXT("rank"),Rank.AttainedRankId,TEXT("Rank unavailable")),Rank.AttainedLevel),17,DevelopmentText);
             if (Rank.EffectiveRankId.IsValid())
                 AddMessage(Section,FString::Printf(TEXT("Effective Rank %s / level %d"),
-                    *Rank.EffectiveRankId.Value,Rank.EffectiveLevel),17,DevelopmentText);
+                    *DevelopmentLabel(TEXT("rank"),Rank.EffectiveRankId,TEXT("Rank unavailable")),Rank.EffectiveLevel),17,DevelopmentText);
             if (Rank.PeakRankId.IsValid() &&
                 (Rank.PeakRankId != Rank.AttainedRankId || Rank.PeakLevel != Rank.AttainedLevel))
                 AddMessage(Section,FString::Printf(TEXT("Peak Rank %s / level %d"),
-                    *Rank.PeakRankId.Value,Rank.PeakLevel),16,DevelopmentMuted);
+                    *DevelopmentLabel(TEXT("rank"),Rank.PeakRankId,TEXT("Rank unavailable")),Rank.PeakLevel),16,DevelopmentMuted);
         }
 
         FOGManifestationDetailViewModel Detail;
@@ -285,36 +344,36 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
             AddMessage(Section,FString::Printf(TEXT("Learned techniques: %d"),Detail.TotalLearnedSkillCount),
                 17,DevelopmentText);
             for (const FOGSkillViewModel& Skill : Detail.Skills)
-                AddMessage(Section,Skill.SkillId.Value + TEXT(" / ") + DevelopmentStateName(Skill.CurrentState),
+                AddMessage(Section,DevelopmentLabel(TEXT("ability"),Skill.SkillId,TEXT("Learned technique"))+TEXT(" · ")+DevelopmentStateName(Skill.CurrentState),
                     15,DevelopmentMuted);
             for (const FOGRouteNodeViewModel& Route : Detail.RouteNodes)
                 if (Route.bEntered || Route.bCompleted)
-                    AddMessage(Section,Route.NodeId.Value + TEXT(" / ") + DevelopmentStateName(Route.State),
+                    AddMessage(Section,DevelopmentLabel(TEXT("route_node"),Route.NodeId,TEXT("Milestone"))+TEXT(" · ")+DevelopmentStateName(Route.State),
                         16,DevelopmentText);
             for (const FOGFormViewModel& Form : Detail.Forms)
                 if (Form.State == TEXT("unlocked") || Form.State == TEXT("active"))
-                    AddMessage(Section,TEXT("Form: ") + Form.FormId.Value,16,DevelopmentText);
+                    AddMessage(Section,TEXT("Form: ")+DevelopmentLabel(TEXT("form"),Form.FormId,TEXT("Form details unavailable")),16,DevelopmentText);
 
             if (!Detail.Proficiencies.IsEmpty())
                 AddMessage(Section,TEXT("EQUIPMENT PROFICIENCY"),18,DevelopmentGold);
             for (const FOGEquipmentProficiencySummaryViewModel& Proficiency : Detail.Proficiencies)
             {
                 const FString Grade = Proficiency.GradeId.IsValid()
-                    ? Proficiency.GradeId.Value : TEXT("No grade recorded");
-                AddMessage(Section,Proficiency.ProficiencyId.Value + TEXT(" / ") + Grade,16,DevelopmentText);
+                    ? DevelopmentLabel(TEXT("proficiency_grade"),Proficiency.GradeId,TEXT("Grade unavailable")) : TEXT("No grade recorded");
+                AddMessage(Section,DevelopmentLabel(TEXT("proficiency"),Proficiency.ProficiencyId,TEXT("Proficiency"))+TEXT(" · ")+Grade,16,DevelopmentText);
             }
             for (const FOGEquipmentSlotViewModel& Equipment : Detail.Equipment)
                 if (Equipment.bAffinityKnown && Equipment.AffinityMilestoneId.IsValid())
-                    AddMessage(Section,TEXT("Affinity: ") + Equipment.DefinitionId.Value +
-                        TEXT(" / ") + Equipment.AffinityMilestoneId.Value,16,DevelopmentText);
+                    AddMessage(Section,TEXT("Affinity: ")+DevelopmentLabel(TEXT("object"),Equipment.DefinitionId,TEXT("Equipped item"))+
+                        TEXT(" · ")+DevelopmentLabel(TEXT("affinity"),Equipment.AffinityMilestoneId,TEXT("Recorded milestone")),16,DevelopmentText);
         }
         else
-            AddMessage(Section,Error,16,DevelopmentWarning);
+            AddMessage(Section,DevelopmentFailure(Error),16,DevelopmentWarning);
 
         FOGCharacterDevelopmentService Development(*Store);
         TMap<FName,FOGLargeNumber> EarnedStats;
         if (!Development.ReadEarnedStats(Copy,EarnedStats,Error))
-            AddMessage(Section,Error,16,DevelopmentWarning);
+            AddMessage(Section,DevelopmentFailure(Error),16,DevelopmentWarning);
         else if (!EarnedStats.IsEmpty())
         {
             AddMessage(Section,TEXT("EARNED DEVELOPMENT BONUSES"),18,DevelopmentGold);
@@ -322,20 +381,19 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
             EarnedStats.GetKeys(Names);
             Names.Sort(FNameLexicalLess());
             for (FName Name : Names)
-                AddMessage(Section,Name.ToString().Replace(TEXT("_"),TEXT(" ")) + TEXT("  +") +
+                AddMessage(Section,DevelopmentLabel(TEXT("stat"),FOGContentId(Name.ToString()),TEXT("Attribute bonus"))+TEXT("  +")+
                     FOGUiNumberFormatter::Format(EarnedStats.FindChecked(Name),true,false),16,DevelopmentText);
         }
 
         TArray<FOGDevelopmentHistoryEntry> History;
         if (!Development.ReadAppliedHistory(Session->BoundRulerId,Copy,8,History,Error))
-            AddMessage(Section,Error,16,DevelopmentWarning);
+            AddMessage(Section,DevelopmentFailure(Error),16,DevelopmentWarning);
         else if (!History.IsEmpty())
         {
             AddMessage(Section,TEXT("RECENT DEVELOPMENT"),18,DevelopmentGold);
             for (const FOGDevelopmentHistoryEntry& Entry : History)
             {
-                AddMessage(Section,Entry.DisplayName + TEXT(" / world tick ") +
-                    DevelopmentNumber(Entry.WorldTick),16,DevelopmentText);
+                AddMessage(Section,Entry.DisplayName.IsEmpty()?FString(TEXT("Development recorded")):Entry.DisplayName,16,DevelopmentText);
                 if (Entry.PreviousLevel != Entry.ResultLevel)
                     AddMessage(Section,FString::Printf(TEXT("Level %d to %d"),Entry.PreviousLevel,Entry.ResultLevel),
                         15,DevelopmentMuted);
@@ -354,7 +412,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
             Manifestation->ManifestationId, Options, Error))
     {
         ClearDevelopmentReview();
-        AddMessage(Section, TEXT("Development options unavailable: ") + Error,
+        AddMessage(Section,DevelopmentFailure(Error),
             17, DevelopmentWarning);
         return;
     }
@@ -362,7 +420,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
     {
         ClearDevelopmentReview();
         AddMessage(Section,
-            TEXT("No authored development options are installed for this character's exact version."),
+            TEXT("No development choices are available for this character's current form."),
             17, DevelopmentMuted);
         return;
     }
@@ -401,20 +459,67 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
         }
     }
 
-    AddMessage(Section, TEXT("AUTHORED CHOICES"), 21, DevelopmentGold);
-    for (const FOGCharacterDevelopmentPreview& Option : Options)
+    AddMessage(Section,TEXT("DEVELOPMENT CHOICES"),21,DevelopmentGold);
+    DevelopmentSearchEditor=WidgetTree->ConstructWidget<UEditableTextBox>();
+    FOGNativeUiStyle::StyleSearch(*DevelopmentSearchEditor);
+    DevelopmentSearchEditor->SetHintText(NSLOCTEXT("NoWorld","DevelopmentSearch","Find a development choice"));
+    DevelopmentSearchEditor->SetText(FText::FromString(DevelopmentSearch));
+    DevelopmentSearchEditor->OnTextCommitted.AddDynamic(this,&ThisClass::CommitDevelopmentSearch);
+    Section->AddChildToVerticalBox(DevelopmentSearchEditor);
+    auto* Filters=WidgetTree->ConstructWidget<UWrapBox>(); Section->AddChildToVerticalBox(Filters);
+    AddCompactAction(Filters,TEXT("Search"),TEXT("development/search"));
+    const TCHAR* Captions[]={TEXT("All"),TEXT("Available"),TEXT("Requirements unmet"),TEXT("Completed")};
+    for (int32 I=0;I<4;++I) AddCompactAction(Filters,Captions[I],FString::Printf(TEXT("development/filter/%d"),I),DevelopmentStatusFilter==I);
+    Options.Sort([](const auto& A,const auto& B)
     {
-        UBorder* Choice = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
-        Choice->SetBrushColor(FLinearColor(.019f, .019f, .025f, .98f));
-        Choice->SetPadding(FMargin(5.f, 8.f));
-        UVerticalBox* Details = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
-        Choice->AddChild(Details);
-        Section->AddChildToVerticalBox(Choice)->SetPadding(FMargin(2.f, 8.f));
-        AddDevelopmentPreview(Details, Option);
-        if (bExactSelection && Option.bCanApply && !Option.ConfirmationToken.IsEmpty())
-            AddAction(Details, TEXT("REVIEW DEVELOPMENT"),
-                TEXT("development/review/") + Option.DevelopmentId.ToString());
+        if (A.bCanApply!=B.bCanApply) return A.bCanApply;
+        if (A.bAlreadyCompleted!=B.bAlreadyCompleted) return !A.bAlreadyCompleted;
+        return DevelopmentTitle(A).Compare(DevelopmentTitle(B),ESearchCase::IgnoreCase)<0;
+    });
+    TArray<const FOGCharacterDevelopmentPreview*> Matching;
+    const FString Query=DevelopmentSearch.TrimStartAndEnd();
+    for (const auto& Option:Options)
+    {
+        if (DevelopmentStatusFilter==1 && !Option.bCanApply) continue;
+        if (DevelopmentStatusFilter==2 && (Option.bCanApply || Option.bAlreadyCompleted)) continue;
+        if (DevelopmentStatusFilter==3 && !Option.bAlreadyCompleted) continue;
+        if (!Query.IsEmpty() && !DevelopmentTitle(Option).Contains(Query,ESearchCase::IgnoreCase) &&
+            !Option.Description.Contains(Query,ESearchCase::IgnoreCase)) continue;
+        Matching.Add(&Option);
     }
+    const int32 Pages=FMath::Max(1,FMath::DivideAndRoundUp(Matching.Num(),DevelopmentPageSize));
+    DevelopmentPage=FMath::Clamp(DevelopmentPage,0,Pages-1);
+    if (Matching.IsEmpty()) AddMessage(Section,TEXT("No choices match these filters."),17,DevelopmentMuted);
+    for (int32 I=DevelopmentPage*DevelopmentPageSize;I<Matching.Num() && I<(DevelopmentPage+1)*DevelopmentPageSize;++I)
+    {
+        const auto& Option=*Matching[I]; const bool Expanded=ExpandedDevelopmentOption==Option.DevelopmentId;
+        auto* Details=WidgetTree->ConstructWidget<UVerticalBox>();
+        auto* Choice=WidgetTree->ConstructWidget<UBorder>();
+        Choice->SetBrushColor(FLinearColor::Transparent); Choice->SetPadding(FMargin(11,8)); Choice->AddChild(Details);
+        Section->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,Choice,EOGNativeSurface::Panel,Expanded))->SetPadding(FMargin(0,5));
+        AddMessage(Details,DevelopmentTitle(Option),21,DevelopmentGold);
+        AddMessage(Details,Option.bAlreadyCompleted?TEXT("Completed"):Option.bCanApply?TEXT("Available"):TEXT("Requirements unmet"),16,
+            Option.bCanApply?DevelopmentSuccess:DevelopmentMuted);
+        AddAction(Details,Expanded?TEXT("CLOSE DETAILS"):TEXT("VIEW REQUIREMENTS AND GAINS"),
+            TEXT("development/details/")+Option.DevelopmentId.ToString());
+        if (!Expanded) continue;
+        AddDevelopmentPreview(Details,Option);
+        if (bExactSelection && Option.bCanApply && !Option.ConfirmationToken.IsEmpty())
+            AddAction(Details,TEXT("REVIEW DEVELOPMENT"),TEXT("development/review/")+Option.DevelopmentId.ToString());
+    }
+    if (Pages>1)
+    {
+        auto* Paging=WidgetTree->ConstructWidget<UWrapBox>(); Section->AddChildToVerticalBox(Paging);
+        if (DevelopmentPage>0) AddCompactAction(Paging,TEXT("Previous"),TEXT("development/previous"));
+        if (DevelopmentPage+1<Pages) AddCompactAction(Paging,TEXT("Next"),TEXT("development/next"));
+        AddMessage(Section,FString::Printf(TEXT("Page %d of %d"),DevelopmentPage+1,Pages),16,DevelopmentMuted);
+    }
+}
+
+void UOGGate12NativeRulerWidget::CommitDevelopmentSearch(const FText& Search,ETextCommit::Type Method)
+{
+    if (Method==ETextCommit::OnEnter && DevelopmentSearchEditor && DevelopmentSearchEditor->GetText().EqualTo(Search))
+        InvokeAction(TEXT("development/search"));
 }
 
 void UOGGate12NativeRulerWidget::HandleDevelopmentAction(
@@ -440,9 +545,34 @@ void UOGGate12NativeRulerWidget::HandleDevelopmentAction(
         Session.CurrentDestination != EOGRulerPrimaryDestination::Characters ||
         !DevelopmentContextIdentityId.IsValid() ||
         !DevelopmentContextManifestationId.IsValid() ||
-        Session.SelectedIdentityId != DevelopmentContextIdentityId ||
-        Session.SelectedManifestationId != DevelopmentContextManifestationId)
+        ((Action==TEXT("development/confirm") || Action.StartsWith(TEXT("development/review/"))) &&
+            (Session.SelectedIdentityId != DevelopmentContextIdentityId ||
+             Session.SelectedManifestationId != DevelopmentContextManifestationId)))
         Error = TEXT("Character selection changed. Select this Manifestation and review again.");
+    else if (Action==TEXT("development/search") || Action.StartsWith(TEXT("development/filter/")) ||
+        Action==TEXT("development/next") || Action==TEXT("development/previous"))
+    {
+        ClearDevelopmentReview(); ExpandedDevelopmentOption=FOGContentId();
+        if (Action==TEXT("development/search") && DevelopmentSearchEditor)
+        { DevelopmentSearch=DevelopmentSearchEditor->GetText().ToString(); DevelopmentPage=0; }
+        else if (Action.StartsWith(TEXT("development/filter/")))
+        {
+            const FString IndexText=Action.Mid(FString(TEXT("development/filter/")).Len());
+            const int32 Index=FCString::Atoi(*IndexText);
+            if (IndexText==FString::FromInt(Index) && Index>=0 && Index<4)
+            { DevelopmentStatusFilter=Index; DevelopmentPage=0; }
+        }
+        else DevelopmentPage=FMath::Max(0,DevelopmentPage+(Action==TEXT("development/next")?1:-1));
+    }
+    else if (Action.StartsWith(TEXT("development/details/")))
+    {
+        ClearDevelopmentReview();
+        const FOGContentId ChoiceId(Action.Mid(FString(TEXT("development/details/")).Len()));
+        TArray<FOGCharacterDevelopmentPreview> Options;
+        if (Session.ReadOwnedDevelopmentOptions(DevelopmentContextIdentityId,DevelopmentContextManifestationId,Options,Error) &&
+            Options.ContainsByPredicate([&](const auto& Option){return Option.DevelopmentId==ChoiceId;}))
+            ExpandedDevelopmentOption=ExpandedDevelopmentOption==ChoiceId?FOGContentId():ChoiceId;
+    }
     else if (Action.StartsWith(TEXT("development/review/")))
     {
         ClearDevelopmentReview();
@@ -483,12 +613,12 @@ void UOGGate12NativeRulerWidget::HandleDevelopmentAction(
         {
             // A true command result is canonical success. Display refresh problems
             // remain separate, and must never offer to repeat the transaction.
-            DevelopmentRefreshWarning = Error;
+            DevelopmentRefreshWarning=Error.IsEmpty()?FString():DevelopmentFailure(Error);
             Error.Reset();
-            DevelopmentFeedback = Review.DisplayName + TEXT(" saved for this Manifestation.");
+            DevelopmentFeedback=DevelopmentTitle(Review)+TEXT(" saved for this Manifestation.");
             for (const auto& Cost : Review.Costs)
                 DevelopmentFeedback += TEXT(" Spent ") + DevelopmentNumber(Cost.Cost.Amount) + TEXT(" ") +
-                    (Cost.Cost.DisplayName.IsEmpty() ? Cost.Cost.ResourceId.ToString() : Cost.Cost.DisplayName) + TEXT(".");
+                    (Cost.Cost.DisplayName.IsEmpty()?DevelopmentLabel(TEXT("resource"),Cost.Cost.ResourceId,TEXT("resource")):Cost.Cost.DisplayName) + TEXT(".");
             for (const auto& Cost : Review.ItemCosts)
                 DevelopmentFeedback += FString::Printf(TEXT(" Consumed %d %s."), Cost.Cost.InstanceCount, *Cost.DisplayName);
             FOGCharacterManifestationRecord Current;
@@ -502,7 +632,7 @@ void UOGGate12NativeRulerWidget::HandleDevelopmentAction(
                     *DevelopmentStateName(Current.CurrentRarity),
                     *DevelopmentReinforcementName(Reinforcement, bComplete));
             else
-                DevelopmentRefreshWarning += TEXT(" Saved state display unavailable: ") + ReadError;
+                DevelopmentRefreshWarning+=TEXT(" Saved development is not yet reflected in this view. ")+DevelopmentFailure(ReadError);
         }
         ClearDevelopmentReview();
     }
@@ -512,7 +642,7 @@ void UOGGate12NativeRulerWidget::HandleDevelopmentAction(
     if (!Error.IsEmpty())
     {
         ClearDevelopmentReview();
-        DevelopmentFeedback = Error;
+        DevelopmentFeedback=DevelopmentFailure(Error);
         bDevelopmentFeedbackError = true;
     }
     BuildCurrentPage();

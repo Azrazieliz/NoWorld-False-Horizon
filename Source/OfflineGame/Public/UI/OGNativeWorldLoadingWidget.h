@@ -11,6 +11,7 @@ class UCanvasPanelSlot;
 class UTextBlock;
 class UBorder;
 class USizeBox;
+class UProgressBar;
 class UOGNativePresentationBackdrop;
 
 /** Observes real native streaming. Presentation dismissal never cancels travel,
@@ -20,7 +21,7 @@ class OFFLINEGAME_API UOGNativeWorldLoadingWidget : public UUserWidget
 {
     GENERATED_BODY()
 public:
-    void Observe(EOGPackagedWorldLoadState State);
+    void Observe(const FOGPackagedWorldLoadProgress& Progress);
     void ReleasePresentation();
 protected:
     virtual void NativeOnInitialized() override;
@@ -37,7 +38,11 @@ private:
     UPROPERTY(Transient) TObjectPtr<UTextBlock> Heading;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> Description;
     UPROPERTY(Transient) TObjectPtr<UWidget> BrowseAction;
-    EOGPackagedWorldLoadState Observed=EOGPackagedWorldLoadState::Inactive;
+    UPROPERTY(Transient) TObjectPtr<UTextBlock> Milestones;
+    UPROPERTY(Transient) TObjectPtr<UProgressBar> ProgressBar;
+    UPROPERTY(Transient) TObjectPtr<UTextBlock> BrowseCaption;
+    bool bHasObserved=false;
+    FOGPackagedWorldLoadProgress Observed;
     bool bCompact=false;
     FVector2D LastSize=FVector2D::ZeroVector;
 };
@@ -55,5 +60,4 @@ public:
     { RETURN_QUICK_DECLARE_CYCLE_STAT(UOGNativeWorldLoadingSubsystem,STATGROUP_Tickables); }
 private:
     UPROPERTY(Transient) TObjectPtr<UOGNativeWorldLoadingWidget> Screen;
-    EOGPackagedWorldLoadState Previous=EOGPackagedWorldLoadState::Inactive;
 };

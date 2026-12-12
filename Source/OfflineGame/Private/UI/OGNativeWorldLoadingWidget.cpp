@@ -10,6 +10,7 @@
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/SafeZone.h"
+#include "Components/ProgressBar.h"
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
@@ -47,10 +48,21 @@ void UOGNativeWorldLoadingWidget::NativeOnInitialized()
     FOGNativeUiStyle::StyleText(*Description,EOGNativeTextRole::Body);
     Description->SetAutoWrapText(true);
     Rows->AddChildToVerticalBox(Description)->SetPadding(FMargin(0,0,0,18));
+    Milestones=WidgetTree->ConstructWidget<UTextBlock>();
+    FOGNativeUiStyle::StyleText(*Milestones,EOGNativeTextRole::Caption);
+    Milestones->SetAutoWrapText(true);
+    Rows->AddChildToVerticalBox(Milestones)->SetPadding(FMargin(0,0,0,8));
+    ProgressBar=WidgetTree->ConstructWidget<UProgressBar>();
+    ProgressBar->SetFillColorAndOpacity(FLinearColor(.78f,.68f,.47f,1.f));
+    auto* ProgressBounds=WidgetTree->ConstructWidget<USizeBox>();
+    ProgressBounds->SetHeightOverride(7.f);
+    ProgressBounds->AddChild(ProgressBar);
+    Rows->AddChildToVerticalBox(ProgressBounds)->SetPadding(FMargin(0,0,0,14));
     auto* Button=WidgetTree->ConstructWidget<UButton>();
     FOGNativeUiStyle::SkinButton(*Button);
     Button->OnClicked.AddDynamic(this,&ThisClass::KeepBrowsing);
     auto* Caption=WidgetTree->ConstructWidget<UTextBlock>();
+    BrowseCaption=Caption;
     Caption->SetText(NSLOCTEXT("NoWorld","LoadingKeepBrowsing","Keep browsing"));
     FOGNativeUiStyle::StyleText(*Caption,EOGNativeTextRole::Body);
     if (auto* Slot=Cast<UButtonSlot>(Button->AddChild(Caption)))
@@ -64,15 +76,35 @@ void UOGNativeWorldLoadingWidget::NativeOnInitialized()
     if (auto* Style=UOGReactiveUiSubsystem::Find(this)) Style->TrackTree(this);
 }
 
-void UOGNativeWorldLoadingWidget::Observe(EOGPackagedWorldLoadState State)
+void UOGNativeWorldLoadingWidget::Observe(const FOGPackagedWorldLoadProgress& Progress)
 {
-    Observed=State;
-    if (!Heading || !Description) return;
+    if (bHasObserved && Observed==Progress) return;
+    Observed=Progress; bHasObserved=true;
+    if (!Heading || !Description || !Milestones || !ProgressBar) return;
+    const auto State=Progress.State;
+    const bool bPreparing=State==EOGPackagedWorldLoadState::Loading || State==EOGPackagedWorldLoadState::MakingVisible;
+    const int32 Completed=(Progress.bContentAdmitted?1:0)+(Progress.bLocationLoaded?1:0)+
+        (Progress.bSceneVisible?1:0)+(Progress.bEnvironmentMeasured && Progress.RequiredAreas==Progress.ReadyAreas?1:0);
+    // Four actual completed milestones, deliberately not a percentage of time or data.
+    ProgressBar->SetVisibility(bPreparing?ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
+    ProgressBar->SetPercent(static_cast<float>(Completed)/4.f);
+    FString Detail;
+    if (bPreparing)
+    {
+        Detail=FString::Printf(TEXT("%d of 4 preparation stages complete"),Completed);
+        if (Progress.bEnvironmentMeasured && Progress.RequiredAreas>0)
+            Detail+=FString::Printf(TEXT("  |  Environment: %d of %d ready"),Progress.ReadyAreas,Progress.RequiredAreas);
+    }
+    else if (State==EOGPackagedWorldLoadState::Unavailable) Detail=TEXT("Preparation stopped. Your saved world has not been replaced.");
+    else if (State==EOGPackagedWorldLoadState::Releasing) Detail=TEXT("Waiting for the previous location to close.");
+    Milestones->SetText(FText::FromString(Detail));
     switch (State)
     {
     case EOGPackagedWorldLoadState::Loading:
         Heading->SetText(NSLOCTEXT("NoWorld","LoadingWorld","Preparing the world"));
-        Description->SetText(NSLOCTEXT("NoWorld","LoadingWorldDetail","Loading your character's location. You can continue browsing while it prepares."));
+        Description->SetText(Progress.bSceneVisible ?
+            NSLOCTEXT("NoWorld","LoadingEnvironmentDetail","Preparing the environment before your character enters.") :
+            NSLOCTEXT("NoWorld","LoadingWorldDetail","Loading your character's location. You can continue browsing while it prepares."));
         break;
     case EOGPackagedWorldLoadState::MakingVisible:
         Heading->SetText(NSLOCTEXT("NoWorld","LoadingVisible","Opening the world"));
@@ -92,15 +124,18 @@ void UOGNativeWorldLoadingWidget::Observe(EOGPackagedWorldLoadState State)
 
 void UOGNativeWorldLoadingWidget::KeepBrowsing()
 {
-    bCompact=true;
-    if (Backdrop) Backdrop->SetPresentationActive(false);
+    bCompact=!bCompact;
+    if (Backdrop) Backdrop->SetPresentationActive(!bCompact);
     ApplyLayout(LastSize);
 }
 FReply UOGNativeWorldLoadingWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key)
 {
     if (Key.GetKey()==EKeys::Escape || Key.GetKey()==EKeys::Android_Back ||
         Key.GetKey()==EKeys::Gamepad_FaceButton_Right)
-    { KeepBrowsing(); return FReply::Handled(); }
+    {
+        if (bCompact) return FReply::Unhandled();
+        KeepBrowsing(); return FReply::Handled();
+    }
     return Super::NativeOnKeyDown(Geometry,Key);
 }
 void UOGNativeWorldLoadingWidget::ApplyLayout(FVector2D Size)
@@ -119,8 +154,10 @@ void UOGNativeWorldLoadingWidget::ApplyLayout(FVector2D Size)
     SetVisibility(ESlateVisibility::SelfHitTestInvisible);
     if (Backdrop) Backdrop->SetVisibility(bCompact?ESlateVisibility::Collapsed:ESlateVisibility::HitTestInvisible);
     Description->SetVisibility(bCompact?ESlateVisibility::Collapsed:ESlateVisibility::HitTestInvisible);
-    if (BrowseAction) BrowseAction->SetVisibility(bCompact?ESlateVisibility::Collapsed:ESlateVisibility::Visible);
-    Card->SetVisibility(bCompact?ESlateVisibility::HitTestInvisible:ESlateVisibility::Visible);
+    if (BrowseAction) BrowseAction->SetVisibility(ESlateVisibility::Visible);
+    if (BrowseCaption) BrowseCaption->SetText(bCompact?NSLOCTEXT("NoWorld","LoadingExpand","Show progress"):
+        NSLOCTEXT("NoWorld","LoadingKeepBrowsing","Keep browsing"));
+    Card->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 }
 void UOGNativeWorldLoadingWidget::NativeTick(const FGeometry& Geometry,float DeltaSeconds)
 {
@@ -147,7 +184,8 @@ void UOGNativeWorldLoadingSubsystem::Tick(float)
     UWorld* World=GetWorld();
     if (!World || !World->GetGameInstance()) return;
     const auto* Streaming=World->GetGameInstance()->GetSubsystem<UOGPackagedWorldSubsystem>();
-    const auto State=Streaming?Streaming->GetLoadState():EOGPackagedWorldLoadState::Inactive;
+    const auto Progress=Streaming?Streaming->ReadLoadProgress():FOGPackagedWorldLoadProgress();
+    const auto State=Progress.State;
     const bool Pending=State==EOGPackagedWorldLoadState::Loading || State==EOGPackagedWorldLoadState::MakingVisible ||
         State==EOGPackagedWorldLoadState::Releasing || State==EOGPackagedWorldLoadState::Unavailable;
     if (Pending && !Screen)
@@ -155,13 +193,12 @@ void UOGNativeWorldLoadingSubsystem::Tick(float)
         if (auto* Controller=World->GetFirstPlayerController();Controller && Controller->IsLocalController())
         {
             Screen=CreateWidget<UOGNativeWorldLoadingWidget>(Controller,UOGNativeWorldLoadingWidget::StaticClass());
-            if (Screen) { Screen->AddToPlayerScreen(90); Screen->Observe(State); }
+            if (Screen) { Screen->AddToPlayerScreen(90); Screen->Observe(Progress); }
         }
     }
     else if (!Pending && Screen)
     { Screen->ReleasePresentation(); Screen=nullptr; }
-    if (Screen && State!=Previous) Screen->Observe(State);
-    Previous=State;
+    if (Screen) Screen->Observe(Progress);
 }
 void UOGNativeWorldLoadingSubsystem::Deinitialize()
 {

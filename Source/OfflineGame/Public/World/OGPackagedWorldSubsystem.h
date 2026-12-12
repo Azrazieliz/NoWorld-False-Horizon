@@ -15,6 +15,25 @@ class UOGWorldSimulationReceiver;
 UENUM(BlueprintType)
 enum class EOGPackagedWorldLoadState : uint8 { Inactive, Loading, MakingVisible, Ready, Releasing, Unavailable };
 
+/** Read-only snapshot of observed milestones, not estimated byte progress. */
+struct OFFLINEGAME_API FOGPackagedWorldLoadProgress
+{
+    EOGPackagedWorldLoadState State=EOGPackagedWorldLoadState::Inactive;
+    bool bContentAdmitted=false;
+    bool bLocationLoaded=false;
+    bool bSceneVisible=false;
+    bool bEnvironmentMeasured=false;
+    int32 RequiredAreas=0;
+    int32 ReadyAreas=0;
+    bool operator==(const FOGPackagedWorldLoadProgress& Other) const
+    {
+        return State==Other.State && bContentAdmitted==Other.bContentAdmitted &&
+            bLocationLoaded==Other.bLocationLoaded && bSceneVisible==Other.bSceneVisible &&
+            bEnvironmentMeasured==Other.bEnvironmentMeasured && RequiredAreas==Other.RequiredAreas &&
+            ReadyAreas==Other.ReadyAreas;
+    }
+};
+
 /** Presentation residency for a canonical location, never World simulation
  * or travel authority. Holds the verified package closure until its level
  * has actually unloaded. The previous location remains persisted. */
@@ -43,7 +62,9 @@ public:
     bool ReleaseRegion(FString& Error);
     /** Reports observed native streaming phases; never estimates completed bytes. */
     UFUNCTION(BlueprintPure,Category="World|Loading") EOGPackagedWorldLoadState GetLoadState() const;
+    FOGPackagedWorldLoadProgress ReadLoadProgress() const;
 private:
+    bool ReadRequiredAreaReadiness(int32& Required,int32& Ready) const;
     friend class UOGWorldSimulationReceiver;
     bool PrepareForBodyPresence(UOGWorldSimulationReceiver* Receiver,const FOGEntityId& Entity,
         bool& bHandled,FString& Error);

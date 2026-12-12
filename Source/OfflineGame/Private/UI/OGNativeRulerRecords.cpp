@@ -4,6 +4,10 @@
 #include "Components/ComboBoxString.h"
 #include "Components/EditableTextBox.h"
 #include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
+#include "Components/Border.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Engine/GameInstance.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
@@ -173,6 +177,7 @@ void UOGGate12NativeRulerWidget::RebuildNativeRecordRows()
             if (A.Priority!=B.Priority) return A.Priority>B.Priority;
             return A.CreatedWorldTick!=B.CreatedWorldTick?A.CreatedWorldTick>B.CreatedWorldTick:A.ReportId.ToString()<B.ReportId.ToString();
         });
+        int32 UnreadCount=0,UrgentCount=0;
         for (const auto& Report:Reports)
         {
             if (Report.OwnerEntityId!=Session->BoundRulerId || Report.CreatedWorldTick>Tick) continue;
@@ -180,15 +185,19 @@ void UOGGate12NativeRulerWidget::RebuildNativeRecordRows()
             if (!FOGReportPresentation::Read(*Store,Session->BoundRulerId,Report,Tick,false,View,Problem))
             { FOGNativeUiStyle::ActionFailure(TEXT("records"),Problem); continue; }
             const bool Read=Report.bAcknowledged && Report.AcknowledgedWorldTick<=Tick;
+            if (!Read) ++UnreadCount;
+            if (View.bUrgent && !Read) ++UrgentCount;
             if ((NativeReportStatus==1 && Read) || (NativeReportStatus==2 && !View.bUrgent) || (NativeReportStatus==3 && !Read)) continue;
             FOGNativeRecordRow Row; Row.Key=Report.ReportId.ToString(); Row.EventId=Report.ReportId;
             Row.SourceEventId=Report.SourceWorldEventId; Row.WorldTick=Report.CreatedWorldTick;
             Row.Category=FOGNativeRecordsPresentation::Classify(FName(*(Report.Category.ToString()+TEXT("."))));
-            Row.Title=View.Summary; Row.Source=View.bUrgent?TEXT("Urgent"):Read?TEXT("Read"):TEXT("Unread");
+            Row.Title=View.Summary; Row.Source=View.bUrgent?(Read?TEXT("Urgent · Read"):TEXT("Urgent · Unread")):(Read?TEXT("Read"):TEXT("Unread"));
             if (View.bUrgent) Row.Importance=TEXT("critical");
             if (!TextMatches(Row,Query)) continue;
             NativeRecordReports.Add(Report.ReportId,Report); NativeRecordEntries.Add(MoveTemp(Row));
         }
+        AddMessage(Rows,FString::Printf(TEXT("%d unread  |  %d urgent and unread"),UnreadCount,UrgentCount),18,
+            UrgentCount>0?RecordWarning:RecordGold);
     }
     else if (RecordsSection==1)
     {
@@ -209,32 +218,49 @@ void UOGGate12NativeRulerWidget::RebuildNativeRecordRows()
     for (int32 I=0;I<Count;++I)
     {
         auto& Entry=NativeRecordEntries[I]; const bool Expanded=OpenNativeRecordKey==Entry.Key;
-        AddMessage(Rows,FOGNativeRecordsPresentation::CategoryTitle(Entry.Category),15,RecordMuted);
-        AddMessage(Rows,Entry.Title,21,Entry.Importance==TEXT("critical")?RecordWarning:RecordGold);
-        if (!Entry.Subject.IsEmpty()) AddMessage(Rows,Entry.Subject,17,RecordMuted);
+        if (RecordsSection==1 && (I==0 || Entry.WorldTick!=NativeRecordEntries[I-1].WorldTick))
+        {
+            // Different realities do not share an assumed calendar. Only actual saved
+            // chronological ordering is asserted, and co-occurring events share a group.
+            AddMessage(Rows,I==0&&!NativeRecordsBefore.EventId.IsValid()?TEXT("Most recent recorded moment"):
+                TEXT("Earlier recorded moment"),15,RecordMuted);
+        }
+        auto* Card=WidgetTree->ConstructWidget<UVerticalBox>();
+        auto* Frame=WidgetTree->ConstructWidget<UHorizontalBox>();
+        auto* Marker=WidgetTree->ConstructWidget<UBorder>();
+        Marker->SetBrushColor(Entry.Importance==TEXT("critical")?RecordWarning:RecordGold);
+        Frame->AddChildToHorizontalBox(Marker)->SetPadding(FMargin(0,5,8,5));
+        Marker->SetPadding(FMargin(2,0));
+        auto* Interior=Frame->AddChildToHorizontalBox(Card);
+        Interior->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+        Interior->SetPadding(FMargin(7,4,8,8));
+        Rows->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,Frame,EOGNativeSurface::Panel,Expanded))->SetPadding(FMargin(0,3,0,7));
+        AddMessage(Card,FOGNativeRecordsPresentation::CategoryTitle(Entry.Category),15,RecordMuted);
+        AddMessage(Card,Entry.Title,21,Entry.Importance==TEXT("critical")?RecordWarning:RecordGold);
+        if (!Entry.Subject.IsEmpty()) AddMessage(Card,Entry.Subject,17,RecordMuted);
         if (RecordsSection==3)
         {
-            AddMessage(Rows,FOGReportPresentation::KnowledgeStateLabel(Entry.KnowledgeState)+TEXT(" · Confidence ")+
+            AddMessage(Card,FOGReportPresentation::KnowledgeStateLabel(Entry.KnowledgeState)+TEXT(" · Confidence ")+
                 FText::AsNumber(Entry.ConfidenceBps/100.0).ToString()+TEXT("%"),17,RecordMuted);
-            if (!Entry.Body.IsEmpty()) AddMessage(Rows,Entry.Body,18);
-            if (Expanded) AddMessage(Rows,TEXT("Source · ")+Entry.Source,17,RecordMuted);
+            if (!Entry.Body.IsEmpty()) AddMessage(Card,Entry.Body,18);
+            if (Expanded) AddMessage(Card,TEXT("Source · ")+Entry.Source,17,RecordMuted);
         }
-        else if (RecordsSection==0) AddMessage(Rows,Entry.Source,17,RecordMuted);
-        else if (!Entry.Body.IsEmpty()) AddMessage(Rows,Entry.Body,18);
-        AddAction(Rows,Expanded?TEXT("CLOSE DETAILS"):TEXT("DETAILS"),TEXT("record-view/details/")+Entry.Key);
+        else if (RecordsSection==0) AddMessage(Card,Entry.Source,17,RecordMuted);
+        else if (!Entry.Body.IsEmpty()) AddMessage(Card,Entry.Body,18);
+        AddAction(Card,Expanded?TEXT("CLOSE DETAILS"):TEXT("DETAILS"),TEXT("record-view/details/")+Entry.Key);
         if (!Expanded) continue;
         if (RecordsSection==0)
         {
             const auto* Report=NativeRecordReports.Find(Entry.EventId); if (!Report) continue;
             FOGReportPresentation Detail;
             if (!FOGReportPresentation::Read(*Store,Session->BoundRulerId,*Report,Tick,true,Detail,Error))
-            { AddMessage(Rows,FOGNativeUiStyle::ActionFailure(TEXT("records"),Error).ToString(),17,RecordWarning); continue; }
-            for (const auto& Line:Detail.Analysis) AddMessage(Rows,Line,17);
-            if (Detail.Analysis.IsEmpty()) AddMessage(Rows,TEXT("No further information is known."),16,RecordMuted);
+            { AddMessage(Card,FOGNativeUiStyle::ActionFailure(TEXT("records"),Error).ToString(),17,RecordWarning); continue; }
+            for (const auto& Line:Detail.Analysis) AddMessage(Card,Line,17);
+            if (Detail.Analysis.IsEmpty()) AddMessage(Card,TEXT("No further information is known."),16,RecordMuted);
             if (Detail.DeadlineWorldTick>=Tick)
-                AddMessage(Rows,TEXT("A reclamation window remains open for this holding. Review its current control in Territory."),17,RecordWarning);
+                AddMessage(Card,TEXT("A reclamation window remains open for this holding. Review its current control in Territory."),17,RecordWarning);
             if (!Report->bAcknowledged || Report->AcknowledgedWorldTick>Tick)
-                AddAction(Rows,TEXT("MARK AS READ"),TEXT("record-view/ack/")+Entry.EventId.ToString(),!bNativeRecordCommandBusy);
+                AddAction(Card,TEXT("MARK AS READ"),TEXT("record-view/ack/")+Entry.EventId.ToString(),!bNativeRecordCommandBusy);
             if (Entry.SourceEventId.IsValid())
             {
                 bool Visible=false; FOGNativeRecordRow Source;
@@ -242,15 +268,15 @@ void UOGGate12NativeRulerWidget::RebuildNativeRecordRows()
                 { Entry.bHasAccessibleSource=true; Entry.SubjectId=Source.SubjectId; }
             }
         }
-        else if (RecordsSection==1 && Entry.Body.IsEmpty()) AddMessage(Rows,TEXT("No further public detail is recorded for this event."),16,RecordMuted);
+        else if (RecordsSection==1 && Entry.Body.IsEmpty()) AddMessage(Card,TEXT("No further public detail is recorded for this event."),16,RecordMuted);
         if (Entry.bHasAccessibleSource && Entry.SourceEventId.IsValid())
-            AddAction(Rows,TEXT("VIEW SOURCE EVENT"),TEXT("record-view/source/")+Entry.SourceEventId.ToString());
+            AddAction(Card,TEXT("VIEW SOURCE EVENT"),TEXT("record-view/source/")+Entry.SourceEventId.ToString());
         for (const auto& Identity:Session->OwnedRoster)
             if (Identity.Manifestations.ContainsByPredicate([&](const auto& M){return M.ManifestationId==Entry.SubjectId;}))
-            { AddAction(Rows,TEXT("OPEN CHARACTER"),TEXT("record-view/character/")+Entry.SubjectId.ToString()); break; }
+            { AddAction(Card,TEXT("OPEN CHARACTER"),TEXT("record-view/character/")+Entry.SubjectId.ToString()); break; }
         for (const auto& Holding:Session->TerritoryProjection.Territories)
             if (HasHolding(Holding.ControlState) && (Holding.TerritoryId==Entry.SubjectId || Holding.RootLocationId==Entry.SubjectId))
-            { AddAction(Rows,TEXT("OPEN TERRITORY"),TEXT("record-view/territory/")+Holding.TerritoryId.ToString()); break; }
+            { AddAction(Card,TEXT("OPEN TERRITORY"),TEXT("record-view/territory/")+Holding.TerritoryId.ToString()); break; }
     }
     if (RecordsSection==1)
     {
@@ -355,7 +381,8 @@ void UOGGate12NativeRulerWidget::HandleNativeRecordAction(const FString& Action,
                 {return Identity.Manifestations.ContainsByPredicate([&](const auto& M){return M.ManifestationId==Id;});});
             if (Index==INDEX_NONE) return;
             const auto Identity=Session.OwnedRoster[Index].IdentityId;
-            if (!Session.Navigate(EOGRulerPrimaryDestination::Characters,Error))
+            if (!Session.SelectOwnedManifestation(Identity,Id,Error) ||
+                !Session.Navigate(EOGRulerPrimaryDestination::Characters,Error))
             { NativeRecordsFeedback=FOGNativeUiStyle::ActionFailure(TEXT("records"),Error).ToString(); }
             else
             {

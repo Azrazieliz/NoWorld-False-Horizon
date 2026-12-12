@@ -49,6 +49,12 @@ protected:
     virtual void NativeTick(const FGeometry& Geometry,float DeltaSeconds) override;
 private:
     void Refresh();
+    void ApplyCombatLayout(bool WorldCombat);
+    FString OwnedCombatantName(const FOGCombatUnitState& Unit,const UOGGate12RulerSessionSubsystem& Session) const;
+    FString OwnedEffects(const FOGTurnBattle& Battle,const FOGCombatUnitState& Unit) const;
+    FString CombatFailure(const FString& Diagnostic) const;
+    void AddTargetCard(const FString& Name,const FString& Context,const FString& Vitality,
+        int32 Index,FName Action,bool Enabled,bool Selected,TOptional<float> KnownHealth);
     void ActivateFormationInspection(FName Command, int32 UnitIndex);
     void RenderFormationInspection(const FOGTurnBattle& Battle, const UOGGate12RulerSessionSubsystem& Session,
         const UOGGameCoreSubsystem& Core);
@@ -90,6 +96,9 @@ private:
     UPROPERTY(Transient) TObjectPtr<UScrollBox> ActionScroll;
     UPROPERTY(Transient) TObjectPtr<UWrapBox> Commands;
     UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> ActionPanelSlot;
+    UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> HeaderPanelSlot;
+    bool bWorldCombatLayout=false;
+    bool bAppliedWorldLayout=false;
     FOGEntityId DismissedResultReceipt;
     FString Signature;
     FString LastActionMessage;

@@ -1519,3 +1519,66 @@ bool FOGLocallyInstalledPackageProvider::RollbackStorageMove(const FOGOptionalPa
 {
     return Move.ReceiptFilename.IsEmpty() || WriteReceiptIfUnchanged(Move.ReceiptFilename,Move.TransitionJson,Move.OriginalJson,Error);
 }
+
+bool FOGLocallyInstalledPackageProvider::ListRetainedRevisions(const FOGContentPackageRecord& Current,
+    TArray<FOGRetainedOptionalPackageRevision>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!IsInGameThread() || !Current.PackageId.IsValid() || Current.bActivated)
+    { Error=TEXT("Retained revision browsing requires an inactive known package."); return false; }
+    const FString Receipts=FPaths::Combine(Root,TEXT("Receipts"));
+    TArray<FString> Names;
+    IFileManager::Get().FindFiles(Names,*FPaths::Combine(Receipts,TEXT("*.json")),true,false);
+    for (const auto& Name:Names)
+    {
+        const FString Filename=FPaths::Combine(Receipts,Name);
+        FString Raw,Failure,Id,Hash,Path,PreviousPath,Manifest;
+        TSharedPtr<FJsonObject> Candidate;
+        double Version=0.,Order=-1.;
+        if (!SafePath(Filename,Root,Failure) || !FFileHelper::LoadFileToString(Raw,*Filename) ||
+            !UOGDefinitionLibrary::ValidateUnambiguousJson(Raw,Failure) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw),Candidate) || !Candidate ||
+            !Candidate->TryGetStringField(TEXT("package_id"),Id) ||
+            !Id.Equals(Current.PackageId.ToString(),ESearchCase::CaseSensitive) ||
+            !Candidate->TryGetNumberField(TEXT("version"),Version) ||
+            !FMath::IsFinite(Version) || Version<1. || Version>double(MAX_int32) || Version!=static_cast<int32>(Version) ||
+            !Candidate->TryGetNumberField(TEXT("mount_order"),Order) ||
+            !FMath::IsFinite(Order) || Order<0. || Order>100. || Order!=static_cast<int32>(Order) ||
+            !Candidate->TryGetStringField(TEXT("sha256"),Hash) || !IsSha256(Hash) ||
+            !Candidate->TryGetStringField(TEXT("manifest"),Manifest) ||
+            !Candidate->TryGetStringField(TEXT("path"),Path)) continue;
+        Candidate->TryGetStringField(TEXT("move_previous_path"),PreviousPath);
+        FOGRetainedOptionalPackageRevision Revision;
+        Revision.Record=Current;
+        Revision.Record.Version=static_cast<int32>(Version);
+        Revision.Record.ContentHash=TEXT("sha256:")+Hash;
+        Revision.Record.ManifestJson=Manifest;
+        if (!FPaths::IsSamePath(Filename,ReceiptFile(Root,Revision.Record))) continue;
+        bool bAuthenticated=false;
+        for (const auto& CandidatePath:{Path,PreviousPath})
+        {
+            if (CandidatePath.IsEmpty()) continue;
+            auto Probe=Revision.Record;
+            Probe.InstallUri=CandidatePath;
+            TSharedPtr<FJsonObject> Authenticated; FString Stable;
+            if (!ReadReceipt(Root,Probe,Authenticated,Stable,Failure)) continue;
+            const bool bPresent=IFileManager::Get().FileSize(*Probe.InstallUri)>=0;
+            if (!bAuthenticated || bPresent)
+            {
+                Revision.Record=MoveTemp(Probe); Revision.bFilePresent=bPresent;
+                bAuthenticated=true;
+            }
+            if (bPresent) break;
+        }
+        if (!bAuthenticated) continue;
+        Revision.Expected.PackageId=Current.PackageId;
+        Revision.Expected.Version=Revision.Record.Version;
+        Revision.Expected.Sha256=Hash;
+        Revision.Expected.ManifestJson=Manifest;
+        Revision.Expected.MountOrder=static_cast<int32>(Order);
+        Out.Add(MoveTemp(Revision));
+    }
+    Out.Sort([](const auto& A,const auto& B)
+    { return A.Record.Version==B.Record.Version?A.Record.ContentHash<B.Record.ContentHash:A.Record.Version>B.Record.Version; });
+    return true;
+}

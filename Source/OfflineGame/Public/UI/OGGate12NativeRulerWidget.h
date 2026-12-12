@@ -7,6 +7,7 @@
 #include "UI/OGUiViewModels.h"
 #include "UI/OGNativeUiContent.h"
 #include "UI/OGNativeContentLibrary.h"
+#include "Runtime/OGPlayerRetainedContentRevision.h"
 #include "UI/OGGate12ExploredMapWidget.h"
 #include "World/OGDomainManagement.h"
 #include "UI/OGNativeRecordsPresentation.h"
@@ -244,6 +245,10 @@ private:
     FOGNativeContentLibrary ContentLibrary;
     FOGNativeContentDisableReview ContentDisableReview;
     FOGContentId ExpandedContentPackage;
+    FOGContentId RetainedContentTarget;
+    FOGContentPackageRecord RetainedContentCurrent;
+    TArray<FOGPlayerRetainedRevision> RetainedContentChoices;
+    int32 PendingRetainedContentChoice=INDEX_NONE;
     FString ContentPackageSearch;
     FString ContentPackageFocusAction;
     FName ContentPackageGroup;
@@ -271,6 +276,11 @@ private:
     bool bAtlasTrail=false;
     FOGEntityId AtlasSite,AtlasReality;
     int32 AtlasPage=0;
+    FString AtlasSearch;
+    UPROPERTY(Transient) TObjectPtr<UEditableTextBox> AtlasSearchEditor;
+    UFUNCTION() void CommitAtlasSearch(const FText& Search,ETextCommit::Type Method);
+    TArray<FOGEntityId> AtlasTrail;
+    int32 TerritoryHoldingPage=0;
     TSet<FOGEntityId> AtlasLinks,AtlasRealities;
     void BuildTerritoryAtlas(UOGGate12RulerSessionSubsystem& Session);
     TMap<FOGEntityId,FOGDomainCoreRecord> VisibleDomainCores;
@@ -360,6 +370,12 @@ private:
     FOGContentId DevelopmentSessionIdentityId;
     FOGEntityId DevelopmentSessionManifestationId;
     FString DevelopmentFeedback;
+    FOGContentId ExpandedDevelopmentOption;
+    FString DevelopmentSearch;
+    int32 DevelopmentStatusFilter=0;
+    int32 DevelopmentPage=0;
+    UPROPERTY(Transient) TObjectPtr<UEditableTextBox> DevelopmentSearchEditor;
+    UFUNCTION() void CommitDevelopmentSearch(const FText& Search,ETextCommit::Type Method);
     FString DevelopmentRefreshWarning;
     bool bDevelopmentFeedbackError = false;
     bool bDevelopmentCommandInFlight = false;
@@ -367,6 +383,14 @@ private:
     // Inventory utility page and review are transient presentation only.
     bool bInventoryOpen = false;
     bool bInventoryTargetPicker = false;
+    int32 InventorySection = 0;
+    int32 InventoryFilter = 0;
+    int32 InventoryPage = 0;
+    int32 InventoryActionFilter = 0;
+    FString InventorySearch;
+    TWeakObjectPtr<UVerticalBox> InventoryItemRows;
+    UFUNCTION() void HandleInventorySearchChanged(const FText& Text);
+    void RebuildInventoryItemRows();
     FOGEntityId InventorySelectedItemId;
     FOGEntityId InventoryContextRulerId;
     FOGContentId InventoryContextIdentityId;

@@ -1189,6 +1189,26 @@ bool FOGTrustedPackageDependenciesTest::RunTest(const FString&)
     TestTrue(TEXT("Read exact replacement record"),F.Read(Expected.PackageId,Root));
     TestTrue(TEXT("Resolve replacement receipt"),C.ResolveContainer(Root,Container,F.Error));
     TestTrue(TEXT("Verify replacement dependency graph"),C.VerifyArtifact(Root,Container,F.Error));
+    // Player offers are derived from the native receipt ledger, not the
+    // selected database revision or a forged imported package declaration.
+    TArray<FOGRetainedOptionalPackageRevision> Retained;
+    TestTrue(TEXT("List native retained revisions"),Provider.ListRetainedRevisions(Root,Retained,F.Error));
+    TestEqual(TEXT("Both installed revisions retained"),Retained.Num(),2);
+    if (Retained.Num()==2)
+    {
+        TestEqual(TEXT("Newest retained revision first"),Retained[0].Expected.Version,2);
+        TestEqual(TEXT("Earlier retained revision second"),Retained[1].Expected.Version,1);
+        TestTrue(TEXT("Both installed copies present"),Retained[0].bFilePresent && Retained[1].bFilePresent);
+        TestTrue(TEXT("Earlier native dependency declaration retained"),Retained[1].Expected.ManifestJson.Contains(TEXT("minimum_version")));
+    }
+    auto Imported=Root;
+    Imported.Version=99;
+    Imported.ManifestJson=TEXT("{}");
+    TestTrue(TEXT("Imported selection cannot mint a native offer"),Provider.ListRetainedRevisions(Imported,Retained,F.Error));
+    TestEqual(TEXT("Imported selection leaves only actual retained versions"),Retained.Num(),2);
+    TestFalse(TEXT("No invented imported revision"),Retained.ContainsByPredicate([](const auto& Offer){return Offer.Expected.Version==99;}));
+    Imported.bActivated=true;
+    TestFalse(TEXT("Active package cannot offer replacement revisions"),Provider.ListRetainedRevisions(Imported,Retained,F.Error));
     // Roll back to the original native revision without recopying its bytes.
     // Reconstruct its exact trusted installer decision (not imported metadata).
     FOGTrustedOptionalPackageInstall Rollback;
