@@ -1438,4 +1438,60 @@ bool FOGOptionalNativePublicationBoundaryTest::RunTest(const FString&)
     return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalForwardLocationCustodyTest,
+    "OfflineGame.Runtime.OptionalPackages.ForwardRevisionPreservesCanonicalLocations",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGOptionalForwardLocationCustodyTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    const FString Root=FPaths::Combine(F.Root,TEXT("native-location-authority"));
+    const FString Source=FPaths::Combine(F.Root,TEXT("native-location.pak"));
+    if (!WriteEmptyIndexedPak(Source)) return false;
+    FOGLocallyInstalledPackageProvider Provider(Root);
+    FOGTrustedOptionalPackageInstall Expected;
+    Expected.PackageId=FOGContentId(TEXT("diagnostic:optional.location_revision"));
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source,Expected.Sha256,F.Error)) return false;
+    FString Uri;
+    if (!Provider.InstallVerifiedPak(F.Store,Expected,Source,Uri,F.Error)) return false;
+    FOGContentPackageRecord Old;
+    if (!F.Read(Expected.PackageId,Old)) return false;
+    const FString Key=Old.PackageId.ToString()+TEXT("|")+FString::FromInt(Old.Version)+TEXT("|")+Old.ContentHash;
+    const FString ReceiptPath=FPaths::Combine(Root,TEXT("Receipts"),FMD5::HashAnsiString(*Key)+TEXT(".json"));
+    FString Original;
+    TSharedPtr<FJsonObject> Receipt;
+    if (!FFileHelper::LoadFileToString(Original,*ReceiptPath) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Original),Receipt) || !Receipt) return false;
+    // Simulate a historically authenticated mapping for the guard, not a
+    // real cooked map. The original bytes deliberately contain no map.
+    Old.ManifestJson=TEXT("{\"world_regions\":[{\"location_id\":\"62db5fe8-7124-4f90-b65c-c79fa84683ca\",\"level\":\"/Game/NoWorld/Packages/Independent/Region.Region\"}]}");
+    Receipt->SetStringField(TEXT("manifest"),Old.ManifestJson);
+    FString Bound;
+    if (!FJsonSerializer::Serialize(Receipt.ToSharedRef(),TJsonWriterFactory<>::Create(&Bound)) ||
+        !FFileHelper::SaveStringToFile(Bound,*ReceiptPath) ||
+        !F.Store.UpsertContentPackageRecord(Old,F.Error)) return false;
+    auto Next=Expected; Next.Version=2;
+    TestFalse(TEXT("Forward update cannot remove a receipted canonical location"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source,Uri,F.Error));
+    TestTrue(TEXT("Location guard runs before opening the candidate Pak"),
+        F.Error.Contains(TEXT("Existing canonical World location removed")));
+    TestTrue(TEXT("Rejected forward update publishes no URI"),Uri.IsEmpty());
+    TestFalse(TEXT("Retained selection uses the same canonical location guard"),
+        Provider.RestoreVerifiedRevision(F.Store,Next,Uri,F.Error));
+    TestTrue(TEXT("Retained selection reports the actual location conflict"),
+        F.Error.Contains(TEXT("Existing canonical World location removed")));
+    FOGContentPackageRecord Still;
+    TestTrue(TEXT("Rejected update leaves the original selected revision intact"),
+        F.Read(Old.PackageId,Still) && Still.Version==Old.Version &&
+        Still.ManifestJson==Old.ManifestJson && Still.ContentHash==Old.ContentHash);
+    // An imported row with the same mapping but without matching native
+    // custody must not be able to veto a valid independent install.
+    if (!FFileHelper::SaveStringToFile(Original,*ReceiptPath)) return false;
+    TestTrue(TEXT("Unauthenticated imported mapping cannot veto independent installation"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source,Uri,F.Error));
+    return true;
+}
+
+
 #endif

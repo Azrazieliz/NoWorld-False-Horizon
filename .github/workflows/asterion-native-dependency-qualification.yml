@@ -1,0 +1,93 @@
+name: Pinned Asterion native dependency qualification
+# Hosted development builds only. Do not schedule work on an owner's machine.
+on:
+  push:
+    branches: [work/noworld-production-continuation-20261212]
+    paths:
+      - '.github/workflows/asterion-native-dependency-qualification.yml'
+      - 'Scripts/prepare_asterion_native.py'
+      - '.gitmodules'
+      - 'ThirdParty/AsterionFiles'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Provision Android command-line tools on hosted runner
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;27.2.12479018'
+      - name: Prepare disposable hosted cross-compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="$ANDROID_HOME/ndk/27.2.12479018"
+          if [[ ! -f "$ndk/source.properties" ]]; then
+            sdkmanager --install "ndk;27.2.12479018"
+          fi
+          test -f "$ndk/source.properties"
+          rustup target add aarch64-linux-android
+          echo "NDKROOT=$ndk" >> "$GITHUB_ENV"
+          mkdir -p Saved/AsterionNativeEvidence
+          { rustc -vV; cargo --version; cat "$ndk/source.properties"; git rev-parse HEAD; git rev-parse 'HEAD^{tree}'; } > Saved/AsterionNativeEvidence/toolchain-android.txt
+      - name: Build exact pinned Android SDK and check real exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B Scripts/prepare_asterion_native.py --platform Android/arm64-v8a --materialize --build --ndk-root "$NDKROOT" | tee Saved/AsterionNativeEvidence/qualification-android.json
+          python -B -c "import json; d=json.load(open('Saved/AsterionNativeEvidence/qualification-android.json')); assert d['binary_sha256'] and d['binary_evidence']=='android_elf_exports_only_device_abi_not_invoked' and not d['native_game_invocation_verified']"
+      - name: Preserve exact Android SDK and receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: noworld-pinned-asterion-android-arm64
+          path: |
+            Binaries/ThirdParty/Asterion/Android/arm64-v8a/libasterion_store.so
+            Binaries/ThirdParty/Asterion/Android/arm64-v8a/libasterion_store.so.json
+            Saved/AsterionNativeEvidence/
+          if-no-files-found: error
+
+  win64-development-host:
+    # Not a Windows game target. This builds the dependency used by the
+    # authorized UE Editor and independent native authoring tools.
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare disposable hosted MSVC Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add x86_64-pc-windows-msvc
+          mkdir -p Saved/AsterionNativeEvidence
+          { rustc -vV; cargo --version; git rev-parse HEAD; git rev-parse 'HEAD^{tree}'; } > Saved/AsterionNativeEvidence/toolchain-win64.txt
+      - name: Build exact pinned Win64 SDK and invoke its ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B Scripts/prepare_asterion_native.py --platform Win64 --materialize --build | tee Saved/AsterionNativeEvidence/qualification-win64.json
+          python -B -c "import json; d=json.load(open('Saved/AsterionNativeEvidence/qualification-win64.json')); assert d['binary_sha256'] and d['binary_evidence']=='actual_win64_abi_version_and_exports' and not d['native_game_invocation_verified']"
+      - name: Preserve exact development SDK and receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: noworld-pinned-asterion-win64-development
+          path: |
+            Binaries/ThirdParty/Asterion/Win64/asterion_store.dll
+            Binaries/ThirdParty/Asterion/Win64/asterion_store.dll.json
+            Saved/AsterionNativeEvidence/
+          if-no-files-found: error

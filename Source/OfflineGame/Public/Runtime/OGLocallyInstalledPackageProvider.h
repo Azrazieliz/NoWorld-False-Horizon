@@ -2,6 +2,8 @@
 #include "CoreMinimal.h"
 #include "Runtime/OGOptionalPackageHost.h"
 
+struct FOGPackagedWorldRegion;
+
 /**
  * Native installer decision, supplied by authored content or an authenticated installation flow.
  * NEVER construct this decision from an imported world DB, bValidated, InstallUri or ContentHash.
@@ -81,7 +83,7 @@ private:
     TMap<FOGContentId, TSet<FString>> VerifiedPaths;
     bool Resolve(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&);
     bool CheckForwardReleaseBinding(const FOGContentPackageRecord& Previous,int32 CandidateVersion,
-        const FOGContentId& FirstRelease,FString& Error);
+        const FOGContentId& FirstRelease,const TArray<FOGPackagedWorldRegion>& CandidateRegions,FString& Error);
     bool Verify(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&);
     bool CanTakeOwnership(const FOGOptionalPackageContainer&, FString&) const;
     bool CanUnload(const FOGContentId&, FString&) const;

@@ -146,6 +146,31 @@ public void AndroidThunkJava_OGImportBackup(String destinationPath)
     OGStartBackupPicker(intent, OG_BACKUP_IMPORT_REQUEST, "pending_import");
 }
 
+// Measure the actual installed standalone base APK. Never hash an imported path.
+public String AndroidThunkJava_OGInstalledBaseApkSha256()
+{
+    try
+    {
+        String[] splits = getApplicationInfo().splitSourceDirs;
+        if (splits != null && splits.length != 0) return "";
+        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+        try (java.io.InputStream stream = new java.io.FileInputStream(getPackageCodePath()))
+        {
+            byte[] buffer = new byte[1024 * 1024];
+            int count;
+            while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count);
+        }
+        StringBuilder hex = new StringBuilder(64);
+        for (byte value : digest.digest())
+        {
+            hex.append(Character.forDigit((value & 0xff) >>> 4, 16));
+            hex.append(Character.forDigit(value & 15, 16));
+        }
+        return hex.toString();
+    }
+    catch (Exception failure) { return ""; }
+}
+
 public boolean AndroidThunkJava_OGHasPublishedImport(String destinationPath)
 {
     return destinationPath != null && !destinationPath.isEmpty() && OGPublishedImportPath.equals(destinationPath);

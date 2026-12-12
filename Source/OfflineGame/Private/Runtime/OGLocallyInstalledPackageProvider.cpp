@@ -1146,7 +1146,7 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
 }
 
 bool FOGLocallyInstalledPackageProvider::CheckForwardReleaseBinding(const FOGContentPackageRecord& Previous,
-    int32 CandidateVersion,const FOGContentId& FirstRelease,FString& Error)
+    int32 CandidateVersion,const FOGContentId& FirstRelease,const TArray<FOGPackagedWorldRegion>& CandidateRegions,FString& Error)
 {
     if (CandidateVersion<=Previous.Version) return true;
     // A selected newer revision is a forward update even when its bytes are
@@ -1160,6 +1160,13 @@ bool FOGLocallyInstalledPackageProvider::CheckForwardReleaseBinding(const FOGCon
         return false;
     if (PriorFirstRelease.IsValid() && PriorFirstRelease!=FirstRelease)
     { Error=TEXT("Existing Director first-release binding changed; explicit release-authority migration required."); return false; }
+    // Map paths may change, but a compatible forward revision cannot silently
+    // strand canonical locations and their saved bodies, routes or holdings.
+    TSet<FOGEntityId> CandidateLocations;
+    for (const auto& Region:CandidateRegions) CandidateLocations.Add(Region.LocationId);
+    for (const auto& Prior:PriorRegions)
+        if (!CandidateLocations.Contains(Prior.LocationId))
+        { Error=TEXT("Existing canonical World location removed; explicit state migration required."); return false; }
     return true;
 }
 
@@ -1206,7 +1213,7 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     FOGContentId FirstRelease;
     if (!FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error,&FirstRelease) ||
         !RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Error) ||
-        (Found && !CheckForwardReleaseBinding(Previous,Package.Version,FirstRelease,Error))) return false;
+        (Found && !CheckForwardReleaseBinding(Previous,Package.Version,FirstRelease,Regions,Error))) return false;
     TSharedPtr<FJsonObject> Stored;
     FString Raw;
     TArray<FString> Candidates;
@@ -1310,7 +1317,7 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     }
     if (HasMountedRetainedRevision(Root,Expected.PackageId))
     { Error=TEXT("Unmount every authenticated retained native revision of this package before replacement."); return false; }
-    if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Error)) return false;
+    if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Regions,Error)) return false;
     FString Hash;
     if (!HashFileSha256(SourcePak, Hash, Error)) return false;
     if (!Hash.Equals(Expected.Sha256, ESearchCase::IgnoreCase))

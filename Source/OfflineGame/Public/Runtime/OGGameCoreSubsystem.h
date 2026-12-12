@@ -323,6 +323,9 @@ public:
     // installation data, never from an imported world/package record.
     bool InstallVerifiedOptionalPackage(const FOGTrustedOptionalPackageInstall& Expected,
         const FString& SourcePak, FString& OutInstallUri, FString& OutError);
+    /** Untrusted delivery entry: signature, exact installed APK and cooked registry are required. */
+    bool InstallAuthenticatedOptionalPackage(const FString& Envelope,const FString& SourcePak,
+        FString& OutInstallUri,FString& OutError);
     /** Restore a retained native-authorized revision and its dependency declaration; no save replacement. */
     bool RestoreVerifiedOptionalPackageRevision(const FOGTrustedOptionalPackageInstall& Expected,
         FString& OutInstallUri,FString& OutError);

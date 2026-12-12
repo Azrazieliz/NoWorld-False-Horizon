@@ -240,6 +240,8 @@ private:
     TMap<FOGContentId,FOGContentPackageRecord> VisibleContentPackages;
     FOGEntityId ContentPackageRulerId;
     FString ContentPackageFeedback;
+    // Untrusted staged Android documents; never canonical installation authority.
+    FString ContentDeliveryStage;
     bool bContentPackageCommandInFlight=false;
     bool bContentPackagesRefresh=false;
     FOGNativeContentLibrary ContentLibrary;

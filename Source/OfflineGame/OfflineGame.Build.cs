@@ -50,6 +50,21 @@ public class OfflineGame : ModuleRules
             "UMG"
         });
 
+        // Delivery authority is built into the application, never read from a Pak or save.
+        string DeliveryTrust = Path.GetFullPath(Path.Combine(ModuleDirectory, "../../Config/OptionalContent/DeliveryTrust.ed25519"));
+        ExternalDependencies.Add(DeliveryTrust);
+        var DeliveryKeys = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+        foreach (string Raw in File.ReadAllLines(DeliveryTrust))
+        {
+            string Key = Raw.Trim();
+            if (Key.Length == 0 || Key.StartsWith("#", System.StringComparison.Ordinal)) continue;
+            if (!System.Text.RegularExpressions.Regex.IsMatch(Key, "^[0-9a-f]{64}$") || !DeliveryKeys.Add(Key))
+                throw new BuildException("Invalid or duplicate content-delivery public key.");
+        }
+        var OrderedDeliveryKeys = new System.Collections.Generic.List<string>(DeliveryKeys);
+        OrderedDeliveryKeys.Sort(System.StringComparer.Ordinal);
+        PrivateDefinitions.Add("OG_CONTENT_DELIVERY_TRUST_KEYS=\"" + string.Join(",", OrderedDeliveryKeys) + "\"");
+
         // Header is consumed directly from the exact pinned SDK. A gitlink alone
         // is not a materialized dependency, and an arbitrary ABI-compatible DLL
         // is not evidence that the required source was used.

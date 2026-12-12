@@ -17,6 +17,9 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
+#include "Runtime/OGAuthenticatedPackageDelivery.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
 #include "Persistence/OGWorldStore.h"
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGReactiveUiSubsystem.h"
@@ -59,6 +62,28 @@ FString MeasuredSize(const FOGNativeContentLibraryEntry& Entry)
         return TEXT("Size unavailable");
     return FormatContentBytes(Entry.Native.FileSizeBytes.GetValue());
 }
+#if PLATFORM_ANDROID
+FString DeliveryStageRoot()
+{
+    return FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("OfflineGame"),TEXT("DeliveryStaging")));
+}
+bool IsDeliveryStageId(const FString& Name)
+{
+    FGuid Parsed;
+    return FGuid::ParseExact(Name,EGuidFormats::Digits,Parsed) && Parsed.IsValid() &&
+        Name.Equals(Parsed.ToString(EGuidFormats::Digits),ESearchCase::CaseSensitive);
+}
+FString DeliveryStageDirectory(const FString& Name)
+{
+    return IsDeliveryStageId(Name)?FPaths::Combine(DeliveryStageRoot(),Name):FString();
+}
+bool DeliveryTransferPending()
+{
+    FString Detail;
+    const FName State=FOGAndroidBackupDocumentBridge::GetTransferState(Detail);
+    return State==FName(TEXT("pending_export")) || State==FName(TEXT("pending_import"));
+}
+#endif
 bool MatchesFilter(const FOGNativeContentLibraryEntry& Entry,int32 Filter)
 {
     return Filter==0 || (Filter==1 && (Entry.State==EOGNativeContentState::Enabled || Entry.State==EOGNativeContentState::Included)) ||
@@ -80,6 +105,7 @@ void UOGGate12NativeRulerWidget::ResetContentPackages()
     VisibleContentPackages.Reset(); ContentLibrary=FOGNativeContentLibrary();
     ClearContentPackageReview();
     ContentPackageRulerId=FOGEntityId(); ExpandedContentPackage=FOGContentId();
+    ContentDeliveryStage.Reset();
     ContentPackageFeedback.Reset(); ContentPackageSearch.Reset(); ContentPackageFocusAction.Reset(); ContentPackageGroup=NAME_None;
     ContentPackageStateFilter=0; ContentPackageVisibleLimit=24; LastContentLibraryWidth=0.f;
     if (auto* Rows=ContentPackageRows.Get()) Rows->ClearChildren();
@@ -265,6 +291,49 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
         if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
         return;
     }
+#if PLATFORM_ANDROID
+    if (FOGAuthenticatedPackageDelivery::HasConfiguredTrust())
+    {
+        IFileManager& Files=IFileManager::Get();
+        const FString Directory=DeliveryStageDirectory(ContentDeliveryStage);
+        AddMessage(Rows,TEXT("INSTALL OR REPAIR SIGNED CONTENT"),22,ContentGold);
+        if (!Directory.IsEmpty())
+        {
+            const bool bEnvelope=Files.FileSize(*FPaths::Combine(Directory,TEXT("delivery.json")))>0;
+            const bool bPak=Files.FileSize(*FPaths::Combine(Directory,TEXT("content.pak")))>0;
+            const bool bPending=DeliveryTransferPending();
+            AddMessage(Rows,bPending?TEXT("Finish the Android Files transfer, then check the staged files."):
+                bEnvelope && bPak?TEXT("Both documents are staged. Verify and install without activating the content."):
+                bEnvelope?TEXT("Signed delivery document staged. Choose its matching Pak."):
+                TEXT("Choose the signed delivery document supplied with the Pak."),17,ContentMuted);
+            if (!bEnvelope)
+                AddAction(Rows,TEXT("CHOOSE SIGNED DOCUMENT"),TEXT("package/delivery/document"),!bPending);
+            else if (!bPak)
+                AddAction(Rows,TEXT("CHOOSE CONTENT PAK"),TEXT("package/delivery/pak"),!bPending);
+            else
+                AddAction(Rows,TEXT("VERIFY AND INSTALL"),TEXT("package/delivery/confirm"),!bPending);
+            AddAction(Rows,TEXT("CHECK STAGED FILES"),TEXT("package/delivery/check"));
+            AddAction(Rows,TEXT("RETURN TO STAGED DELIVERIES"),TEXT("package/delivery/back"),!bPending);
+        }
+        else
+        {
+            AddAction(Rows,TEXT("NEW SIGNED DELIVERY"),TEXT("package/delivery/new"),!DeliveryTransferPending());
+            // Picker publication is atomic. A restarted process can resume
+            // complete staged documents, but only after explicit user selection.
+            TArray<FString> Directories;
+            Files.FindFiles(Directories,*FPaths::Combine(DeliveryStageRoot(),TEXT("*")),false,true);
+            Directories.Sort();
+            for (const FString& Name:Directories)
+            {
+                const FString Candidate=DeliveryStageDirectory(Name);
+                if (Candidate.IsEmpty() || Files.FileExists(*FPaths::Combine(Candidate,TEXT("installed.txt"))) ||
+                    !Files.FileExists(*FPaths::Combine(Candidate,TEXT("delivery.json")))) continue;
+                AddAction(Rows,TEXT("RESUME STAGED DELIVERY ")+Name.Left(8),TEXT("package/delivery/resume/")+Name,!DeliveryTransferPending());
+            }
+        }
+        AddMessage(Rows,TEXT("Only a delivery authorized for this exact application can be installed. Existing content must be disabled before replacement."),15,ContentMuted);
+    }
+#endif
     const FString Query=ContentPackageSearch.TrimStartAndEnd();
     int32 Matching=0,Shown=0,Enabled=0,Attention=0;
     int64 MeasuredBytes=0;
@@ -479,6 +548,79 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         return;
     }
     if (ContentDisableReview.IsSet() && !Action.StartsWith(TEXT("package/disable/"))) return;
+#if PLATFORM_ANDROID
+    if (Action.StartsWith(TEXT("package/delivery/")))
+    {
+        if (!Core || !Store || !Store->IsOpen() || !Host || !FOGAuthenticatedPackageDelivery::HasConfiguredTrust()) return;
+        const FString Verb=Action.Mid(17);
+        if (Verb==TEXT("check")) { ContentPackageFeedback.Reset(); RebuildContentPackageRows(); return; }
+        if (DeliveryTransferPending())
+        {
+            ContentPackageFeedback=TEXT("Finish the pending Android Files transfer first.");
+            RebuildContentPackageRows(); return;
+        }
+        IFileManager& Files=IFileManager::Get();
+        if (Verb==TEXT("back"))
+        { ContentDeliveryStage.Reset(); ContentPackageFeedback.Reset(); RebuildContentPackageRows(); return; }
+        if (Verb==TEXT("new"))
+        {
+            const FString Fresh=FGuid::NewGuid().ToString(EGuidFormats::Digits);
+            const FString Directory=DeliveryStageDirectory(Fresh);
+            if (Directory.IsEmpty() || Files.DirectoryExists(*Directory) || !Files.MakeDirectory(*Directory,true))
+                ContentPackageFeedback=TEXT("Cannot create a fresh delivery staging directory.");
+            else { ContentDeliveryStage=Fresh; ContentPackageFeedback.Reset(); }
+            RebuildContentPackageRows(); return;
+        }
+        if (Verb.StartsWith(TEXT("resume/")))
+        {
+            const FString Name=Verb.Mid(7),Directory=DeliveryStageDirectory(Name);
+            if (!Directory.IsEmpty() && Files.FileExists(*FPaths::Combine(Directory,TEXT("delivery.json"))) &&
+                !Files.FileExists(*FPaths::Combine(Directory,TEXT("installed.txt"))))
+            { ContentDeliveryStage=Name; ContentPackageFeedback.Reset(); }
+            RebuildContentPackageRows(); return;
+        }
+        const FString Directory=DeliveryStageDirectory(ContentDeliveryStage);
+        if (Directory.IsEmpty() || !Files.DirectoryExists(*Directory) ||
+            Files.FileExists(*FPaths::Combine(Directory,TEXT("installed.txt")))) return;
+        const FString EnvelopePath=FPaths::Combine(Directory,TEXT("delivery.json"));
+        const FString PakPath=FPaths::Combine(Directory,TEXT("content.pak"));
+        FString Error;
+        if (Verb==TEXT("document") || Verb==TEXT("pak"))
+        {
+            const FString Path=Verb==TEXT("document")?EnvelopePath:PakPath;
+            if (Files.FileExists(*Path) || (Verb==TEXT("pak") && !Files.FileExists(*EnvelopePath))) return;
+            const bool Started=FOGAndroidBackupDocumentBridge::LaunchImport(Path,Error);
+            ContentPackageFeedback=Started?TEXT("Choose the matching document in Android Files. Check staged files after the transfer."):
+                FOGNativeUiStyle::ActionFailure(TEXT("content"),Error).ToString();
+            RebuildContentPackageRows(); return;
+        }
+        if (Verb!=TEXT("confirm")) return;
+        const int64 EnvelopeSize=Files.FileSize(*EnvelopePath);
+        FString Envelope,Uri;
+        const bool bOk=EnvelopeSize>0 && EnvelopeSize<=FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters &&
+            Files.FileSize(*PakPath)>0 && FFileHelper::LoadFileToString(Envelope,*EnvelopePath) &&
+            Core->InstallAuthenticatedOptionalPackage(Envelope,PakPath,Uri,Error);
+        if (bOk)
+        {
+            // The native provider has committed a separately copied and
+            // verified installation. Only this app-created staging copy may
+            // be removed; original SAF documents and retained revisions stay.
+            const FString Marker=FPaths::Combine(Directory,TEXT("installed.txt"));
+            if (FFileHelper::SaveStringToFile(TEXT("Installed by native authenticated delivery."),*Marker))
+                Files.Delete(*PakPath,false,false,true);
+            ContentDeliveryStage.Reset();
+            ContentPackageFeedback=TEXT("Signed content installed. Enable it when you are ready.");
+            RefreshFromCanonical();
+        }
+        else
+        {
+            ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),
+                Error.IsEmpty()?TEXT("The staged delivery is incomplete or invalid."):Error).ToString();
+            RebuildContentPackageRows(); // Keep both documents for a safe retry.
+        }
+        return;
+    }
+#endif
     FString Verb,IdText;
     if (!Action.Mid(8).Split(TEXT("/"),&Verb,&IdText)) return;
     const FOGContentId Id(IdText);
