@@ -17,6 +17,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/ScopeLock.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -2147,7 +2148,8 @@ bool FOGIntelligenceService::MaterializeSources(FOGAsterionInvocation& Invocatio
             if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
             Source.Path=Destination; return true;
         }
-        if (!Files.MakeDirectory(*Directory,true)) { Error=TEXT("Cannot create the disposable exact-source cache."); return false; }
+        if (!Files.MakeDirectory(*Directory,true) && !Files.DirectoryExists(*Directory))
+        { Error=TEXT("Cannot create the disposable exact-source cache."); return false; }
         const FString Temporary=Destination+TEXT(".")+FGuid::NewGuid().ToString(EGuidFormats::Digits)+TEXT(".pending");
         bool Published=false;
         ON_SCOPE_EXIT { if (!Published) Files.Delete(*Temporary,false,true); };
@@ -2169,6 +2171,11 @@ bool FOGIntelligenceService::MaterializeSources(FOGAsterionInvocation& Invocatio
         { if (Error.IsEmpty()) Error=TEXT("Materialized Asterion bytes differ from their admitted source hash."); return false; }
         // Two jobs may materialize the same immutable pin. Verify any winner;
         // never overwrite bytes that a live SDK session may already retain.
+        if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
+        // Serialize publication within this host, including on platform file
+        // implementations whose existence check and rename are not atomic.
+        static FCriticalSection PublicationMutex;
+        FScopeLock PublishLock(&PublicationMutex);
         if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
         if (!Files.FileExists(*Destination) && Files.Move(*Destination,*Temporary,false,false,false,true))
         {

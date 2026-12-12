@@ -487,6 +487,7 @@ private:
 
     sqlite3* Database = nullptr;
     bool bReadOnlyImage=false;
+    bool bCanonicalWritableConnection=false;
     uint64 DatabaseReadEpoch=0;
     uint64 TransactionReadEpoch=0;
     FString DatabasePath;
