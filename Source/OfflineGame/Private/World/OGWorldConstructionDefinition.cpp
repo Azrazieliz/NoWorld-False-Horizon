@@ -1,4 +1,5 @@
 #include "World/OGWorldConstruction.h"
+#include "World/OGEcologyHarvest.h"
 #include "OGSovereigntyJson.h"
 #include "Random/OGDeterministicRng.h"
 #include <cmath>
@@ -161,6 +162,9 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
         if (!FOGWorldSurfaceBuilder::Validate(Archetype.Surface,Archetype.Materials.Num(),Error)) return false;
         if (bSurface && (!Archetype.Mesh.IsNull() || !Archetype.MeshTransform.Equals(FTransform::Identity)))
             return Failure(Error,TEXT("A geographic constituent must choose its actual source mesh or explicit native surface topology."));
+        if (!Archetype.EcologyDefinitionId.IsEmpty() && (!Archetype.EcologyDefinitionId.IsValid() ||
+            bSurface || Archetype.Mesh.IsNull() || Archetype.bWaterSurface))
+            return Failure(Error,TEXT("An ecological constituent requires its exact source mesh and population definition."));
         if (bSurface && Archetype.CollisionProfile.IsNone())
             return Failure(Error,TEXT("Native terrain requires its actual source collision profile."));
         if (!FMath::IsFinite(Archetype.WaterDepthCentimeters) ||
@@ -236,7 +240,23 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
 void UOGWorldConstructionDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
 {
     Super::CollectRequiredDefinitions(Out);
-    for (const auto& Archetype:Archetypes) Out.Append(Archetype.OperationalDefinitions);
+    for (const auto& Archetype:Archetypes)
+    {
+        Out.Append(Archetype.OperationalDefinitions);
+        if (Archetype.EcologyDefinitionId.IsValid())
+        { FOGDefinitionReference Ref; Ref.System=UOGEcologyHarvestDefinition::SystemId(); Ref.Id=Archetype.EcologyDefinitionId; Out.Add(Ref); }
+    }
+}
+bool UOGWorldConstructionDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
+{
+    if (!Super::ValidateResolvedReferences(Resolve,Error)) return false;
+    for (const auto& Archetype:Archetypes) if (Archetype.EcologyDefinitionId.IsValid())
+    {
+        const auto* Rule=Cast<UOGEcologyHarvestDefinition>(Resolve(UOGEcologyHarvestDefinition::SystemId(),Archetype.EcologyDefinitionId));
+        if (!Rule || !Rule->bAllowConstructedSites || Rule->SourceMesh.ToSoftObjectPath()!=Archetype.Mesh.ToSoftObjectPath())
+            return Failure(Error,TEXT("Generated ecology requires explicit source permission and the original contact mesh."));
+    }
+    return true;
 }
 
 struct FOGWorldConstructionPlannerCache

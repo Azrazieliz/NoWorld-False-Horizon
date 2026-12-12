@@ -33,6 +33,7 @@ struct FOGEcologySourceState
 private:
     friend class UOGEcologyHarvestComponent;
     friend class FOGWorldExplorationService;
+    friend class FOGWorldConstructionService;
     static bool WriteInitialPopulation(IOGWorldStore&,const FString& OriginalId,const FOGEntityId& Location,
         const FOGContentId& Rule,bool Occupied,const FOGEntityId& Cause,int64 Tick,
         FOGEcologySourceState& Out,bool& Created,FString& Error);

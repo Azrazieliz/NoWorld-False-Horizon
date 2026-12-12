@@ -263,7 +263,8 @@ bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& Original
         if (Error.IsEmpty()) Error = TEXT("Survey requires the installed original ecology definition.");
         return false;
     }
-    const FOGEntityId Site = Definition.SurveySites.FindRef(OriginalId);
+    FOGEntityId Site;
+    if (!Definition.ReadExactSite(Store,OriginalId,Tick,Site,Error)) return false;
     if (!Site.IsValid())
     { Error = TEXT("The observed source is not an exact site of the installed ecology definition."); return false; }
     return WriteObservedSurvey(Store, OriginalId, Site, Definition.DefinitionId, Ruler, Observer, Tick, Error);

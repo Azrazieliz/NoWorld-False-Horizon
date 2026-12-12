@@ -36,13 +36,26 @@ bool EcologyContext(IOGWorldStore& Store,const UOGEcologyHarvestDefinition& Rule
     { Error=TEXT("Ecological recovery needs its actual current habitat."); return false; }
     C.TerritoryId=Habitat.TerritoryId; C.Facts->SetBoolField(TEXT("habitat_accessible"),Habitat.bPhysicallyAccessible);
     DonorSource.Reset(); DonorRevision=-1; C.Facts->SetBoolField(TEXT("has_living_donor"),false);
-    for (const auto& Original:Recovery.DonorSourceIds)
+    TArray<FString> Candidates=Recovery.DonorSourceIds;
+    if (Recovery.bUseConstructedGroupDonors)
+    {
+        FOGEntityId Site,Construction;
+        if (!Rule.ReadExactSite(Store,Source.Payload->GetStringField(TEXT("original_source_id")),At,Site,Error,&Construction)) return false;
+        TArray<FString> Group;
+        if (!Rule.ReadConstructedGroup(Store,Construction,At,Group,Error)) return false;
+        for (const auto& Member:Group) Candidates.AddUnique(Member);
+    }
+    Candidates.Sort();
+    for (const auto& Original:Candidates)
     {
         if (!PreferredDonor.IsEmpty() && Original!=PreferredDonor) continue;
         FOGEcologySourceState Donor;
         if (!Donor.Read(Store,Original,Error) || !Donor.RequirePopulationStateAt(At,Error)) return false;
         if (!Donor.bReadFound || Donor.bRemoved || Donor.Id==Source.Id || Donor.HarvestRule!=Rule.DefinitionId ||
-            Rule.SurveySites.FindRef(Original)!=Donor.Location) continue;
+            !Donor.Location.IsValid()) continue;
+        FOGEntityId Bound;
+        if (!Rule.ReadExactSite(Store,Original,At,Bound,Error)) return false;
+        if (Bound!=Donor.Location) continue;
         FOGLocationRecord DonorHabitat; bool HasDonorHabitat=false;
         if (!Store.TryReadLocation(Donor.Location,HasDonorHabitat,DonorHabitat,Error)) return false;
         if (!HasDonorHabitat || DonorHabitat.CreatedWorldTick>At || DonorHabitat.LatestGeometryWorldTick>At) continue;
@@ -84,8 +97,10 @@ bool ReadRecovery(IOGWorldStore& Store,const FOGEntityId& Id,TSharedPtr<FJsonObj
     Rule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(UOGEcologyHarvestDefinition::SystemId(),Source.HarvestRule)):nullptr;
     Recovery=Library?Cast<UOGEcologyRecoveryDefinition>(Library->Resolve(UOGEcologyRecoveryDefinition::SystemId(),
         FOGContentId(State->GetStringField(TEXT("definition_id"))))):nullptr;
+    FOGEntityId Bound;
     if (!Rule || !Recovery || !Rule->ValidateDefinition(Error) || !Recovery->ValidateDefinition(Error) ||
-        Rule->NaturalRecoveryDefinitionId!=Recovery->DefinitionId || Rule->SurveySites.FindRef(State->GetStringField(TEXT("original_source_id")))!=Source.Location)
+        Rule->NaturalRecoveryDefinitionId!=Recovery->DefinitionId ||
+        !Rule->ReadExactSite(Store,State->GetStringField(TEXT("original_source_id")),Created,Bound,Error) || Bound!=Source.Location)
     { if (Error.IsEmpty()) Error=TEXT("Natural recovery requires its exact original population and installed ecological rule."); return false; }
     FString RuleHash,DefinitionHash;
     if (!RecoveryHash(*Rule,RuleHash,Error) || !RecoveryHash(*Recovery,DefinitionHash,Error)) return false;
@@ -124,13 +139,23 @@ bool WakeDependentRecoveries(IOGWorldStore& Store,const FOGWorldEvent& Receipt,
         (!Receipt.RelatedEntities.Contains(Donor.Id) && Receipt.PrimaryEntity!=Donor.Id)) return true;
     auto* Library=UOGDefinitionLibrary::Get();
     auto* Rule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(UOGEcologyHarvestDefinition::SystemId(),Donor.HarvestRule)):nullptr;
-    if (!Rule || !Rule->ValidateDefinition(Error) || Rule->SurveySites.FindRef(Original)!=Donor.Location)
+    FOGEntityId Bound,Construction;
+    if (!Rule || !Rule->ValidateDefinition(Error) ||
+        !Rule->ReadExactSite(Store,Original,At,Bound,Error,&Construction) || Bound!=Donor.Location)
     { if (Error.IsEmpty()) Error=TEXT("A living donor must retain its exact authored ecological binding."); return false; }
     if (!Rule->NaturalRecoveryDefinitionId.IsValid()) return true;
     auto* D=Cast<UOGEcologyRecoveryDefinition>(Library->Resolve(UOGEcologyRecoveryDefinition::SystemId(),Rule->NaturalRecoveryDefinitionId));
     if (!D || !D->ValidateDefinition(Error)) return false;
-    if (!D->bRequiresLivingDonor || !D->DonorSourceIds.Contains(Original)) return true;
-    TArray<FString> Sites; Rule->SurveySites.GetKeys(Sites); Sites.Sort();
+    if (!D->bRequiresLivingDonor) return true;
+    TArray<FString> Sites;
+    if (D->DonorSourceIds.Contains(Original)) Rule->SurveySites.GetKeys(Sites);
+    if (D->bUseConstructedGroupDonors && Construction.IsValid())
+    {
+        TArray<FString> Group;
+        if (!Rule->ReadConstructedGroup(Store,Construction,At,Group,Error)) return false;
+        for (const auto& Site:Group) Sites.AddUnique(Site);
+    }
+    Sites.Sort();
     for (const auto& Site:Sites)
     {
         if (Site==Original) continue;
@@ -176,7 +201,8 @@ bool UOGEcologyRecoveryDefinition::ValidateDefinition_Implementation(FString& Er
     if (System!=SystemId() || (Mechanism!=TEXT("regrowth") && Mechanism!=TEXT("reproduction") && Mechanism!=TEXT("migration")) ||
         RecoveryLocalTicks<=0 || RetryLocalTicks<0 ||
         ((Mechanism==TEXT("reproduction") || Mechanism==TEXT("migration")) && !bRequiresLivingDonor) ||
-        (bRequiresLivingDonor && DonorSourceIds.IsEmpty()))
+        (bRequiresLivingDonor && DonorSourceIds.IsEmpty() && !bUseConstructedGroupDonors) ||
+        (bUseConstructedGroupDonors && !bRequiresLivingDonor))
     { Error=TEXT("Natural recovery requires an authored viable mechanism, actual ecological time and surviving donors where applicable."); return false; }
     TSet<FString> Sources;
     for (const auto& Source:DonorSourceIds)
@@ -205,7 +231,8 @@ bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObj
     auto* Rule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(UOGEcologyHarvestDefinition::SystemId(),FOGContentId(Definition))):nullptr;
     if (!Rule || !Rule->ValidateDefinition(Error))
     { if (Error.IsEmpty()) Error=TEXT("The installed population rule is unavailable."); return false; }
-    const auto Location=Rule->SurveySites.FindRef(Original);
+    FOGEntityId Location;
+    if (!Rule->ReadExactSite(Store,Original,Context.WorldTick,Location,Error)) return false;
     bool Found=false; FOGLocationRecord Habitat;
     if (!Location.IsValid() || !Store.TryReadLocation(Location,Found,Habitat,Error) || !Found ||
         Habitat.CreatedWorldTick>Context.WorldTick || Habitat.LatestGeometryWorldTick>Context.WorldTick)
@@ -239,8 +266,10 @@ bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObj
             !FOGStrategicRuleExecution::ValidatePredicate(Requirements,Error)) return false;
         auto* PredatorRule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(
             UOGEcologyHarvestDefinition::SystemId(),FOGContentId(PredatorDefinition))):nullptr;
+        FOGEntityId PredatorLocation;
         if (!PredatorRule || !PredatorRule->ValidateDefinition(Error) ||
-            PredatorRule->SurveySites.FindRef(PredatorOriginal)!=Location)
+            !PredatorRule->ReadExactSite(Store,PredatorOriginal,Context.WorldTick,PredatorLocation,Error) ||
+            PredatorLocation!=Location)
         { if (Error.IsEmpty()) Error=TEXT("Predation requires an actual shared authored habitat."); return false; }
         FOGEcologySourceState Predator;
         if (!Source.Read(Store,Original,Error) || !Predator.Read(Store,PredatorOriginal,Error) ||
@@ -426,8 +455,11 @@ bool FOGWorldExplorationService::AdvanceEcologyRecovery(const FOGEntityId& Runti
                 if (!Rule->bAllowMigration || Donor.IsEmpty() || !Moving.Read(Store,Donor,Error) ||
                     !Moving.RequirePopulationStateAt(At,Error) || !Moving.bReadFound || Moving.bRemoved ||
                     Moving.Id==Source.Id || Moving.HarvestRule!=Rule->DefinitionId ||
-                    Rule->SurveySites.FindRef(Donor)!=Moving.Location || Moving.PopulationRevision!=DonorRevision)
+                    Moving.PopulationRevision!=DonorRevision)
                 { if (Error.IsEmpty()) Error=TEXT("Migration requires the same retained living population at its exact origin."); return false; }
+                FOGEntityId OriginSite;
+                if (!Rule->ReadExactSite(Store,Donor,At,OriginSite,Error) || OriginSite!=Moving.Location)
+                { if (Error.IsEmpty()) Error=TEXT("Migration lost the donor's admitted habitat."); return false; }
                 PutTick(Payload,TEXT("origin_population_revision_before"),Moving.PopulationRevision);
                 PutTick(Payload,TEXT("destination_population_revision_before"),Source.PopulationRevision);
                 if (!FOGEcologySourceState::TransferOccupancy(Store,Moving,Source,At,Error)) return false;

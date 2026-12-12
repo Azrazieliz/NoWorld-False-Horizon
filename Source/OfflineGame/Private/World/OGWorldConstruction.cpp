@@ -1,4 +1,6 @@
 #include "World/OGWorldConstruction.h"
+#include "World/OGEcologyHarvest.h"
+#include "World/OGEcologySourceState.h"
 #include "World/OGRealityGraphService.h"
 #include "OGSovereigntyJson.h"
 
@@ -487,6 +489,7 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
         Payload->SetArrayField(TEXT("nodes"),NodeRows);
         if (!Emit(Store,ReceiptId,TEXT("world.construction_completed"),Request.RequestId,Context.WorldTick,Payload,
             {Request.CauseEventId,Request.ParentLocationId,Work.WorkId},Error)) return false;
+        TMap<FOGContentId,TArray<FString>> EcologyGroups;
         for (const auto& Node:Nodes)
         {
             const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
@@ -505,7 +508,45 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
             Site->SetObjectField(TEXT("properties"),Properties);
             TArray<TSharedPtr<FJsonValue>> Tags; for (const auto Tag:Archetype->Tags) Tags.Add(MakeShared<FJsonValueString>(Tag.ToString()));
             Site->SetArrayField(TEXT("tags"),Tags);
+            if (Archetype->EcologyDefinitionId.IsValid())
+            {
+                const auto* Library=UOGDefinitionLibrary::Get();
+                const auto* Rule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(
+                    UOGEcologyHarvestDefinition::SystemId(),Archetype->EcologyDefinitionId)):nullptr;
+                if (!Rule || !Rule->bAllowConstructedSites || !Rule->ValidateDefinition(Error) ||
+                    Rule->SourceMesh.ToSoftObjectPath()!=Archetype->Mesh.ToSoftObjectPath())
+                { if (Error.IsEmpty()) Error=TEXT("The original constructed ecology source is unavailable."); return false; }
+                const FString Original=Rule->ConstructedSourceId(Node.LocationId);
+                Site->SetStringField(TEXT("ecology_definition_id"),Rule->DefinitionId.ToString());
+                Site->SetStringField(TEXT("ecology_source_id"),Original);
+                FOGEcologySourceState Population; bool Established=false;
+                if (!FOGEcologySourceState::WriteInitialPopulation(Store,Original,Node.LocationId,Rule->DefinitionId,
+                    Archetype->bInitialEcologyOccupied,ReceiptId,Tick,Population,Established,Error) || !Established)
+                { if (Error.IsEmpty()) Error=TEXT("Generated ecology would replace an existing population member."); return false; }
+                auto Ecology=MakeShared<FJsonObject>();
+                Ecology->SetStringField(TEXT("source_id"),Original);
+                Ecology->SetStringField(TEXT("source_entity_id"),Population.Id.ToString());
+                Ecology->SetStringField(TEXT("location_id"),Node.LocationId.ToString());
+                Ecology->SetStringField(TEXT("harvest_rule_id"),Rule->DefinitionId.ToString());
+                Ecology->SetStringField(TEXT("source_population_revision_after"),LexToString(Population.PopulationRevision));
+                Ecology->SetStringField(TEXT("cause_event_id"),ReceiptId.ToString());
+                Ecology->SetBoolField(TEXT("initial_occupied"),Archetype->bInitialEcologyOccupied);
+                if (!Emit(Store,StableId(TEXT("constructed_ecology_establishment"),Population.Id.ToString()),
+                    Archetype->bInitialEcologyOccupied?TEXT("ecology.source_established"):TEXT("ecology.source_vacancy_created"),
+                    Population.Id,Tick,Ecology,{Node.LocationId,Population.Id,ReceiptId,Request.RequestId},Error)) return false;
+                EcologyGroups.FindOrAdd(Rule->DefinitionId).Add(Original);
+            }
             if (!Save(Store,StableId(TEXT("constructed_site"),Node.LocationId.ToString()),TEXT("constructed_site"),Context.WorldTick,Site,Error)) return false;
+        }
+        for (auto& Pair:EcologyGroups)
+        {
+            auto Group=MakeShared<FJsonObject>(); Group->SetStringField(TEXT("construction_id"),Request.RequestId.ToString());
+            Group->SetStringField(TEXT("receipt_id"),ReceiptId.ToString()); Group->SetStringField(TEXT("definition_id"),Pair.Key.ToString());
+            Pair.Value.Sort(); TArray<TSharedPtr<FJsonValue>> Rows;
+            for (const auto& Original:Pair.Value) Rows.Add(MakeShared<FJsonValueString>(Original));
+            Group->SetArrayField(TEXT("source_ids"),Rows);
+            if (!Save(Store,StableId(TEXT("constructed_ecology_group"),Request.RequestId.ToString()+TEXT(":")+Pair.Key.ToString()),
+                TEXT("constructed_ecology_group"),Tick,Group,Error)) return false;
         }
         if (!Save(Store,Request.RequestId,TEXT("world_construction"),Tick,Payload,Error)) return false;
         State->SetStringField(TEXT("status"),TEXT("completed")); State->RemoveField(TEXT("technical_failure"));

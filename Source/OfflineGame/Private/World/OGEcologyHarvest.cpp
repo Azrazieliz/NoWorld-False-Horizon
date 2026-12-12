@@ -1,4 +1,5 @@
 #include "World/OGEcologyHarvest.h"
+#include "OGSovereigntyJson.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
 #include "World/OGSovereigntyService.h"
@@ -64,14 +65,14 @@ bool UOGEcologyHarvestDefinition::ValidateDefinition_Implementation(FString& Err
         return false;
     }
     for (const auto& Site : SurveySites)
-        if (Site.Key.IsEmpty() || !Site.Value.IsValid())
+        if (Site.Key.IsEmpty() || Site.Key.StartsWith(TEXT("ecology:constructed/"),ESearchCase::IgnoreCase) || !Site.Value.IsValid())
         {
             Error = TEXT("A survey requires an original source identity and a canonical location.");
             return false;
         }
     if ((!ReintroductionStock.IsEmpty() && (!ReintroductionStock.IsValid() || ReintroductionStockAmount <= 0)) ||
         (ReintroductionStock.IsEmpty() && ReintroductionStockAmount != 0) ||
-        (SurveySites.IsEmpty() && (bAllowMigration || bAllowReproduction || ReintroductionStock.IsValid())))
+        (SurveySites.IsEmpty() && !bAllowConstructedSites && (bAllowMigration || bAllowReproduction || ReintroductionStock.IsValid())))
     {
         Error = TEXT("Ecology restoration requires a binding to the original surveyed population and viable stock when used.");
         return false;
@@ -92,11 +93,83 @@ void UOGEcologyHarvestDefinition::CollectRequiredDefinitions(TArray<FOGDefinitio
     { FOGDefinitionReference Ref; Ref.System=UOGEcologyRecoveryDefinition::SystemId(); Ref.Id=NaturalRecoveryDefinitionId; Out.Add(Ref); }
 }
 
+FString UOGEcologyHarvestDefinition::ConstructedSourceId(const FOGEntityId& Location)
+{ return Location.IsValid()?TEXT("ecology:constructed/")+Location.ToString():FString(); }
+
+bool UOGEcologyHarvestDefinition::ReadExactSite(IOGWorldStore& Store,const FString& Original,int64 Tick,
+    FOGEntityId& Out,FString& Error,FOGEntityId* Construction) const
+{
+    Out={}; if (Construction) *Construction={};
+    if (Tick<0) { Error=TEXT("Ecological binding requires canonical time."); return false; }
+    Out=SurveySites.FindRef(Original);
+    if (Out.IsValid() || !bAllowConstructedSites || !Original.StartsWith(TEXT("ecology:constructed/"),ESearchCase::CaseSensitive)) return true;
+    FGuid Guid;
+    if (!FGuid::Parse(Original.RightChop(FCString::Strlen(TEXT("ecology:constructed/"))),Guid) ||
+        !Guid.IsValid() || Original!=ConstructedSourceId(FOGEntityId(Guid))) return true;
+    const FOGEntityId Location(Guid);
+    bool Found=false; FName Kind; FString Text; int64 Revision=0;
+    if (!Store.TryReadEntity(OGSovereigntyJson::StableId(TEXT("constructed_site"),Location.ToString()),Found,Kind,Text,Revision,Error)) return false;
+    if (!Found) return true;
+    TSharedPtr<FJsonObject> Site; FOGEntityId Bound,Build,ReceiptId; FString Rule,Source;
+    if (Kind!=TEXT("constructed_site") || !OGSovereigntyJson::Read(Text,Site,Error) ||
+        !OGSovereigntyJson::Id(Site,TEXT("location_id"),Bound) || Bound!=Location ||
+        !OGSovereigntyJson::Id(Site,TEXT("construction_id"),Build) ||
+        !OGSovereigntyJson::Id(Site,TEXT("receipt_id"),ReceiptId))
+    { Error=TEXT("Generated ecology lost its exact geographic publication."); return false; }
+    if (!Site->TryGetStringField(TEXT("ecology_definition_id"),Rule) || Rule!=DefinitionId.ToString()) return true;
+    if (!Site->TryGetStringField(TEXT("ecology_source_id"),Source) || Source!=Original)
+    { Error=TEXT("Generated ecology source is not the admitted constituent identity."); return false; }
+    FOGWorldEvent Receipt; FOGLocationRecord Place;
+    if (!Store.TryReadWorldEvent(ReceiptId,Found,Receipt,Error) || !Found ||
+        Receipt.EventType!=TEXT("world.construction_completed") || Receipt.PrimaryEntity!=Build ||
+        !Store.TryReadLocation(Location,Found,Place,Error) || !Found || Place.CreatedWorldTick!=Receipt.WorldTick)
+    { if (Error.IsEmpty()) Error=TEXT("Generated ecology requires its actual completed construction and Location."); return false; }
+    if (Receipt.WorldTick>Tick) return true;
+    Out=Location; if (Construction) *Construction=Build; return true;
+}
+bool UOGEcologyHarvestDefinition::ReadConstructedGroup(IOGWorldStore& Store,const FOGEntityId& Construction,
+    int64 Tick,TArray<FString>& Out,FString& Error) const
+{
+    Out.Reset();
+    if (!bAllowConstructedSites || !Construction.IsValid()) return true;
+    bool Found=false; FName Kind; FString Text; int64 Revision=0;
+    if (!Store.TryReadEntity(OGSovereigntyJson::StableId(TEXT("constructed_ecology_group"),
+        Construction.ToString()+TEXT(":")+DefinitionId.ToString()),Found,Kind,Text,Revision,Error)) return false;
+    if (!Found) return true;
+    TSharedPtr<FJsonObject> Group; FOGEntityId Build,ReceiptId; FString Rule;
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (Kind!=TEXT("constructed_ecology_group") || !OGSovereigntyJson::Read(Text,Group,Error) ||
+        !OGSovereigntyJson::Id(Group,TEXT("construction_id"),Build) || Build!=Construction ||
+        !OGSovereigntyJson::Id(Group,TEXT("receipt_id"),ReceiptId) ||
+        !Group->TryGetStringField(TEXT("definition_id"),Rule) || Rule!=DefinitionId.ToString() ||
+        !Group->TryGetArrayField(TEXT("source_ids"),Rows) || !Rows)
+    { Error=TEXT("Generated ecology group lost its exact construction membership."); return false; }
+    FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(ReceiptId,Found,Receipt,Error) || !Found ||
+        Receipt.PrimaryEntity!=Build || Receipt.EventType!=TEXT("world.construction_completed")) return false;
+    if (Receipt.WorldTick>Tick) return true;
+    TSet<FString> Unique;
+    for (const auto& Row:*Rows)
+    {
+        FString Source;
+        if (!Row || !Row->TryGetString(Source) || !FOGEcologySourceState::IsQualifiedSource(Source) ||
+            !Source.StartsWith(TEXT("ecology:constructed/"),ESearchCase::CaseSensitive) || Unique.Contains(Source))
+        { Error=TEXT("Generated ecology group contains an invalid or duplicate member."); return false; }
+        Unique.Add(Source); Out.Add(Source);
+    }
+    return true;
+}
+
 bool UOGEcologyHarvestDefinition::ReadSourceQualification(IOGWorldStore& Store,const FString& OriginalSource,
     const FOGEntityId& Ruler,const FOGEntityId& Unit,int64 Tick,bool Survey,FString& Unmet,FString& Error,FOGOptionalPackageHost* Host) const
 {
-    Unmet.Reset(); const auto Location=SurveySites.FindRef(OriginalSource);
-    if (!Location.IsValid()) return true; // Preserved unsurveyed legacy sources keep their existing physical contract.
+    Unmet.Reset(); FOGEntityId Location;
+    if (!ReadExactSite(Store,OriginalSource,Tick,Location,Error)) return false;
+    if (!Location.IsValid())
+    {
+        if (FOGEcologySourceState::IsQualifiedSource(OriginalSource)) Unmet=TEXT("This population has no exact admitted habitat.");
+        return true; // Preserved unsurveyed legacy sources keep their existing physical contract.
+    }
     FOGEcologySourceState Source;
     if (!Source.Read(Store,OriginalSource,Error) || !Source.RequirePopulationStateAt(Tick,Error)) return false;
     FOGStrategicRuleContext C; C.ActorId=Unit; C.SubjectId=Source.Id; C.TargetId=Source.Id; C.LocationId=Location; C.WorldTick=Tick; C.PackageHost=Host;
@@ -299,7 +372,7 @@ FString UOGEcologyHarvestComponent::ReadPrompt()
     FString Source, Error;
     const auto* Generator = Cast<IOGEcologySourceProvider>(Hit.GetActor());
     if (!Generator || !Generator->ResolveEcologyHit(Hit, Source, Error)) return Prompt;
-    bool bSurvey = Definition->SurveySites.Contains(Source);
+    bool bSurvey = Definition->SurveySites.Contains(Source) || Source.StartsWith(TEXT("ecology:constructed/"),ESearchCase::CaseSensitive);
     if (bSurvey)
     {
         FOGEntityId Owner, Unit;
@@ -341,7 +414,7 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
     FOGEntityId Ruler, Unit;
     FString Source;
     if (!Generator->ResolveEcologyHit(Hit, Source, Feedback)) return true;
-    if (Definition->SurveySites.Contains(Source))
+    if (Definition->SurveySites.Contains(Source) || Source.StartsWith(TEXT("ecology:constructed/"),ESearchCase::CaseSensitive))
     {
         auto* Core = ResolveWorldAuthority(Ruler, Unit, Feedback);
         if (!Core) return true;

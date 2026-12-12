@@ -53,6 +53,10 @@ struct OFFLINEGAME_API FOGWorldConstructionArchetype
     /** Climate, terrain, material, ecology and other declared operational properties. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString PropertiesJson=TEXT("{}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> OperationalDefinitions;
+    /** Actual population constituent; exact native mesh must match its
+     * installed harvest source. Initial occupancy is part of this grammar. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EcologyDefinitionId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bInitialEcologyOccupied=true;
     /** Optional authentic modular native representation. Empty is semantic geography only. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<UStaticMesh> Mesh;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<TSoftObjectPtr<UMaterialInterface>> Materials;
@@ -116,6 +120,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldConstructionLayer> Layers;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
 };
 
 USTRUCT()

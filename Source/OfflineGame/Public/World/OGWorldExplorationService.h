@@ -91,6 +91,9 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 RetryLocalTicks=0;
     /** Reproduction needs a real surviving source of the same installed population. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequiresLivingDonor=false;
+    /** Use actual population members of the same admitted construction
+     * group, in addition to expressly listed donor source identities. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bUseConstructedGroupDonors=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FString> DonorSourceIds;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString DonorRequirementsJson=TEXT("{\"constant\":false}");
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
