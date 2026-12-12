@@ -6,6 +6,8 @@
 #include "Misc/PackageName.h"
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "UI/OGNativeBattleWidget.h"
+#include "UI/OGNativeUiContentDefinition.h"
+#include "UI/OGNativeExplorationProjection.h"
 #include "UI/OGNativeVoiceLanguageWidget.h"
 #include "World/OGEcologyHarvest.h"
 #include "Misc/FileHelper.h"
@@ -3699,6 +3701,53 @@ int32 AOGWorldPrototypeCharacter::GetPartySlotCountForHud() const
     return PartyRuntime ? PartyRuntime->GetSlots().Num() : 0;
 }
 
+FOGEntityId AOGWorldPrototypeCharacter::GetPartySlotEntityForHud(int32 SlotIndex) const
+{
+    return PartyRuntime&&PartyRuntime->GetSlots().IsValidIndex(SlotIndex)?
+        PartyRuntime->GetSlots()[SlotIndex].Unit.UnitEntityId:FOGEntityId();
+}
+
+FString AOGWorldPrototypeCharacter::GetPartySlotNameForHud(int32 SlotIndex) const
+{
+    if (!PartyRuntime||!PartyRuntime->GetSlots().IsValidIndex(SlotIndex)) return TEXT("Unassigned");
+    const auto& Unit=PartyRuntime->GetSlots()[SlotIndex].Unit;
+    auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (Session&&Session->IsBoundToStoredRuler())
+    {
+        if (Unit.UnitEntityId==Session->BoundRulerId) return TEXT("Ruler");
+        for (const auto& Identity:Session->OwnedRoster)
+        {
+            if (Identity.IdentityId!=Unit.IdentityId) continue;
+            const int32 Copy=Identity.Manifestations.IndexOfByPredicate([&](const auto& M)
+                {return M.ManifestationId==Unit.UnitEntityId;});
+            if (Copy==INDEX_NONE) continue;
+            FString Name=UOGNativeUiContentDefinition::LabelOr(TEXT("identity"),Identity.IdentityId,FText::FromString(
+                Identity.DisplayNameKey.IsEmpty()||Identity.DisplayNameKey==Identity.IdentityId.ToString()?TEXT("Manifestation"):Identity.DisplayNameKey)).ToString();
+            const auto& Build=Identity.Manifestations[Copy].BuildLabel;
+            if (!Build.IsEmpty()) Name+=TEXT(" · ")+Build;
+            else if (Identity.Manifestations.Num()>1) Name+=FString::Printf(TEXT(" · %d"),Copy+1);
+            return Name;
+        }
+    }
+    return Unit.UnitEntityId.IsValid()?FString(TEXT("Companion")):FString(TEXT("Unassigned"));
+}
+
+bool AOGWorldPrototypeCharacter::ReadPartySlotVitalityForHud(int32 SlotIndex,float& OutFraction) const
+{
+    OutFraction=0.f;
+    if (!PartyRuntime||!PartyRuntime->GetSlots().IsValidIndex(SlotIndex)) return false;
+    const auto& Unit=PartyRuntime->GetSlots()[SlotIndex].Unit;
+    if (!Unit.UnitEntityId.IsValid()||Unit.Stats.MaxHp.GetSign()<=0) return false;
+    if (Unit.CurrentHp.GetSign()<=0) return true;
+    const int64 Difference=static_cast<int64>(Unit.CurrentHp.Exponent10)-Unit.Stats.MaxHp.Exponent10;
+    if (Difference < -12) return true;
+    if (Difference > 12) { OutFraction=1.f; return true; }
+    const double Ratio=static_cast<double>(Unit.CurrentHp.Significand)/Unit.Stats.MaxHp.Significand*
+        FMath::Pow(10.0,static_cast<double>(Difference));
+    if (!FMath::IsFinite(Ratio)) return false;
+    OutFraction=static_cast<float>(FMath::Clamp(Ratio,0.0,1.0)); return true;
+}
+
 int32 AOGWorldPrototypeCharacter::GetControlledPartySlotForHud() const
 {
     return PartyRuntime ? PartyRuntime->GetControlledSlot() : INDEX_NONE;
@@ -3710,8 +3759,7 @@ bool AOGWorldPrototypeCharacter::IsPartySlotAvailableForHud(int32 SlotIndex) con
     {
         return false;
     }
-    const FOGWorldPartySlot& Slot = PartyRuntime->GetSlots()[SlotIndex];
-    return Slot.bAvailable && !Slot.bDefeated;
+    return PartyRuntime->CanSwitchTo(SlotIndex);
 }
 
 bool AOGWorldPrototypeCharacter::IsPartySlotDefeatedForHud(int32 SlotIndex) const
@@ -9105,6 +9153,7 @@ void AOGWorldPresentationHud::DrawHUD()
     PresentedContextPawn.Reset();
     PresentedContextActor.Reset();
     bPresentedHarvest = false;
+    PresentedPartyPawn.Reset();
     RefreshLifeContinuity();
 
     if (!Canvas)
@@ -10004,66 +10053,43 @@ void AOGWorldPresentationHud::DrawHUD()
                 MiniCenterY+FMath::Sin(Angle)*Outer,
                 FLinearColor(.86f,.75f,.56f,.81f), 1.2f);
         }
-        DrawFoundationText(
-            Cardinal, MainText,
-            MiniCenterX-5.0f*Scale,
-            MiniY+8.0f*Scale,
-            nullptr, .6f*Scale, false);
+        // The labels and the actual movement samples use the same fixed
+        // North-up basis. Camera facing is represented by the central arrow.
+        DrawGameText(TEXT("N"),MiniCenterX-5.f*Scale,MiniY+8.f*Scale,10.f*Scale,MainText);
+        DrawGameText(TEXT("E"),MiniX+MiniSize-14.f*Scale,MiniCenterY-5.f*Scale,10.f*Scale,SubText);
+        DrawGameText(TEXT("S"),MiniCenterX-5.f*Scale,MiniY+MiniSize-15.f*Scale,10.f*Scale,SubText);
+        DrawGameText(TEXT("W"),MiniX+5.f*Scale,MiniCenterY-5.f*Scale,10.f*Scale,SubText);
 
         const FVector CharacterLocation =
             Character->GetActorLocation();
         const FVector2D CurrentMapPoint(
             CharacterLocation.X,
             CharacterLocation.Y);
-        constexpr float MiniWorldRadius = 6000.0f;
-        for (const FVector2D& Visited :
-             Character->GetVisitedMapTrailForHud())
+        const FVector2D Center(MiniCenterX,MiniCenterY);
+        const auto& Samples=Character->GetVisitedMapTrailForHud();
+        for (int32 I=0;I<Samples.Num();++I)
         {
-            const FVector2D Delta =
-                Visited - CurrentMapPoint;
-            if (FMath::Abs(Delta.X) > MiniWorldRadius ||
-                FMath::Abs(Delta.Y) > MiniWorldRadius)
-            {
-                continue;
-            }
-
-            const float X =
-                MiniCenterX +
-                (Delta.X / MiniWorldRadius) *
-                    (MiniSize * 0.44f);
-            const float Y =
-                MiniCenterY -
-                (Delta.Y / MiniWorldRadius) *
-                    (MiniSize * 0.44f);
-            // No unvisited or out-of-ring points are projected.
-            if (FVector2D(X-MiniCenterX,Y-MiniCenterY).SizeSquared() <
-                FMath::Square(MiniRadius-12.f*Scale))
-            {
-                DrawRect(
-                    FLinearColor(.67f,.68f,.78f,.83f),
-                    X-1.5f*Scale,Y-1.5f*Scale,
-                    3.f*Scale,3.f*Scale);
-            }
+            FVector2D Point;
+            if (!FOGNativeExplorationProjection::ProjectKnownSample(Samples[I],CurrentMapPoint,Center,
+                MiniRadius-16.f*Scale,WorldMinimapRadiusCm,Point)) continue;
+            const float Age=Samples.Num()>1?static_cast<float>(I)/static_cast<float>(Samples.Num()-1):1.f;
+            const float Size=FMath::Lerp(2.f,3.8f,Age)*Scale;
+            DrawRect(FLinearColor(.67f,.68f,.78f,FMath::Lerp(.30f,.93f,Age)),
+                Point.X-Size*.5f,Point.Y-Size*.5f,Size,Size);
         }
 
-        DrawRect(
-            MainText,
-            MiniCenterX - 3.0f * Scale,
-            MiniCenterY - 3.0f * Scale,
-            6.0f * Scale,
-            6.0f * Scale);
-
-        const float HeadingRadians =
-            FMath::DegreesToRadians(CompassYaw);
-        const FVector2D Heading(
-            FMath::Cos(HeadingRadians),
-            FMath::Sin(HeadingRadians));
-        DrawRect(
-            MainText,
-            MiniCenterX + Heading.X * 10.0f * Scale - 1.0f * Scale,
-            MiniCenterY - Heading.Y * 10.0f * Scale - 1.0f * Scale,
-            3.0f * Scale,
-            3.0f * Scale);
+        const FVector2D Forward=FOGNativeExplorationProjection::NorthUpHeading(CompassYaw);
+        const FVector2D Right(-Forward.Y,Forward.X);
+        const FVector2D Tip=Center+Forward*11.f*Scale;
+        const FVector2D Back=Center-Forward*5.f*Scale;
+        const FVector2D Left=Back-Right*5.f*Scale,RightPoint=Back+Right*5.f*Scale;
+        DrawLine(Tip.X,Tip.Y,Left.X,Left.Y,MainText,2.1f*Scale);
+        DrawLine(Tip.X,Tip.Y,RightPoint.X,RightPoint.Y,MainText,2.1f*Scale);
+        DrawLine(Left.X,Left.Y,RightPoint.X,RightPoint.Y,MainText,1.4f*Scale);
+        DrawGameText(FString::Printf(TEXT("%s · %d m"),Cardinal,WorldMinimapRadiusCm/100),
+            MiniX+8.f*Scale,MiniY+MiniSize+4.f*Scale,12.f*Scale,MainText,MiniSize-16.f*Scale);
+        AddFoundationHitBox(FVector2D(MiniX,MiniY),FVector2D(MiniSize,MiniSize),
+            TEXT("OG.World.MinimapRange"),true,101);
 
         // Controlled-character HP: compact and permanently readable without
         // turning World Mode into a dashboard.
@@ -10191,45 +10217,39 @@ void AOGWorldPresentationHud::DrawHUD()
                 Character->IsPartySlotAvailableForHud(SlotIndex);
             const bool bQteReady =
                 Character->IsPartySlotQteReadyForHud(SlotIndex);
-            const FString SlotLabel =
-                SlotIndex == 0
-                    ? FString(TEXT("Protagonist"))
-                    : FString::Printf(
-                        TEXT("Companion %d"),
-                        SlotIndex);
+            const auto SlotId=Character->GetPartySlotEntityForHud(SlotIndex);
+            const auto ControlledId=Character->GetPartySlotEntityForHud(Character->GetControlledPartySlotForHud());
+            const FString SlotLabel=Character->GetPartySlotNameForHud(SlotIndex);
 
-            DrawGamePanel(FLinearColor(.008f,.009f,.017f,.91f),
-                CardX,CardY,CardW,CardH);
+            DrawGamePanel(FLinearColor(.008f,.009f,.017f,.91f),CardX,CardY,CardW,CardH);
             const FLinearColor FineGold(.64f,.57f,.39f,.88f);
             DrawLine(CardX,CardY,CardX+CardW,CardY,FineGold,1.1f);
-            DrawLine(CardX,CardY+CardH,CardX+CardW,CardY+CardH,
-                FLinearColor(.31f,.30f,.34f,.88f),.9f);
-            // Explicitly blank until the precise Registry-authorized art
-            // exists; never use synthetic illustrated stand-ins as portraits.
-            const float PortraitW=CardH*.73f;
-            DrawRect(FLinearColor(.018f,.018f,.024f,.91f),
-                CardX+1.f*Scale,CardY+2.f*Scale,
-                PortraitW,CardH-4.f*Scale);
-            DrawLine(CardX+PortraitW,CardY,
-                CardX+PortraitW,CardY+CardH,FineGold,1.1f);
-            const float TextX=CardX+PortraitW+6.f*Scale;
-            DrawGameText(SlotLabel,TextX,CardY+CardH*.13f,
-                CardH*.29f,MainText,CardW-PortraitW-8.f*Scale);
-            DrawGameText(bAvailable
-                    ? (bQteReady ? TEXT("QTE READY") : TEXT("SWITCH"))
-                    : TEXT("UNAVAILABLE"),
-                TextX,CardY+CardH*.62f,CardH*.21f,
-                bQteReady ? FineGold : SubText,
-                CardW-PortraitW-8.f*Scale);
-
-            if (bAvailable)
+            DrawLine(CardX,CardY+CardH,CardX+CardW,CardY+CardH,FLinearColor(.31f,.30f,.34f,.88f),.9f);
+            // No invented portrait slot. Use the actual named independent
+            // Manifestation and its real party vitality until approved art exists.
+            const float TextX=CardX+8.f*Scale;
+            DrawGameText(SlotLabel,TextX,CardY+CardH*.09f,CardH*.30f,MainText,CardW-16.f*Scale);
+            const TCHAR* State=Character->IsPartySlotDefeatedForHud(SlotIndex)?TEXT("DEFEATED"):
+                bAvailable?(bQteReady?TEXT("QTE READY"):TEXT("SWITCH")):TEXT("UNAVAILABLE");
+            DrawGameText(State,TextX,CardY+CardH*.47f,CardH*.22f,bQteReady?FineGold:SubText,CardW-16.f*Scale);
+            float Vitality=0.f;
+            if (Character->ReadPartySlotVitalityForHud(SlotIndex,Vitality))
             {
+                const float BarW=CardW-16.f*Scale,BarH=FMath::Max(2.f,3.f*Scale);
+                const float BarY=CardY+CardH-BarH-5.f*Scale;
+                DrawRect(FLinearColor(.15f,.15f,.18f,.90f),TextX,BarY,BarW,BarH);
+                DrawRect(FLinearColor(.48f,.73f,.53f,.95f),TextX,BarY,BarW*Vitality,BarH);
+            }
+
+            if (bAvailable&&SlotId.IsValid()&&ControlledId.IsValid())
+            {
+                PresentedPartyPawn=Character;
                 AddFoundationHitBox(
                     FVector2D(CardX, CardY),
                     FVector2D(CardW, CardH),
                     FName(*FString::Printf(
-                        TEXT("OG.Party.Switch.%d"),
-                        SlotIndex)),
+                        TEXT("OG.Party.Switch.%d.%s.%s"),
+                        SlotIndex,*ControlledId.ToString(),*SlotId.ToString())),
                     true,
                     106);
 
@@ -10256,8 +10276,8 @@ void AOGWorldPresentationHud::DrawHUD()
                             CardY),
                         FVector2D(QteW, CardH),
                         FName(*FString::Printf(
-                            TEXT("OG.Party.QTE.%d"),
-                            SlotIndex)),
+                            TEXT("OG.Party.QTE.%d.%s.%s"),
+                            SlotIndex,*ControlledId.ToString(),*SlotId.ToString())),
                         true,
                         107);
                 }
@@ -11795,23 +11815,30 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         }
     }
 
-    for (int32 SlotIndex = 0; SlotIndex < 3; ++SlotIndex)
+    if (BoxName==TEXT("OG.World.MinimapRange"))
     {
-        if (BoxName == FName(*FString::Printf(
-                TEXT("OG.Party.Switch.%d"),
-                SlotIndex)))
+        if (FoundationSurface==TEXT("world")&&Character->IsFoundationWorldInputAllowed())
+            WorldMinimapRadiusCm=WorldMinimapRadiusCm==6000?12000:WorldMinimapRadiusCm==12000?3000:6000;
+        return;
+    }
+    // A held click cannot be retargeted to a different body or a newly
+    // assigned slot. The party runtime still owns admission and execution.
+    if (BoxName.ToString().StartsWith(TEXT("OG.Party.")))
+    {
+        if (FoundationSurface!=TEXT("world")||PresentedPartyPawn.Get()!=Character||!Character->IsFoundationWorldInputAllowed()) return;
+        const auto Controlled=Character->GetPartySlotEntityForHud(Character->GetControlledPartySlotForHud());
+        if (!Controlled.IsValid()) return;
+        for (int32 SlotIndex=0;SlotIndex<Character->GetPartySlotCountForHud();++SlotIndex)
         {
-            Character->TriggerPartySwitchFromHud(SlotIndex);
-            return;
+            const auto Slot=Character->GetPartySlotEntityForHud(SlotIndex);
+            if (!Slot.IsValid()||Slot==Controlled||!Character->IsPartySlotAvailableForHud(SlotIndex)) continue;
+            if (BoxName==FName(*FString::Printf(TEXT("OG.Party.Switch.%d.%s.%s"),SlotIndex,*Controlled.ToString(),*Slot.ToString())))
+            { Character->TriggerPartySwitchFromHud(SlotIndex); return; }
+            if (BoxName==FName(*FString::Printf(TEXT("OG.Party.QTE.%d.%s.%s"),SlotIndex,*Controlled.ToString(),*Slot.ToString()))&&
+                Character->IsPartySlotQteReadyForHud(SlotIndex))
+            { Character->TriggerQteFromHud(SlotIndex); return; }
         }
-
-        if (BoxName == FName(*FString::Printf(
-                TEXT("OG.Party.QTE.%d"),
-                SlotIndex)))
-        {
-            Character->TriggerQteFromHud(SlotIndex);
-            return;
-        }
+        return;
     }
 
     {

@@ -2,6 +2,7 @@
 #include "UI/OGReactiveUiSubsystem.h"
 #include "UI/OGGate12GothicChromeWidget.h"
 #include "Camera/OGNativeCameraDirector.h"
+#include "UI/OGNativeExplorationProjection.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/TextBlock.h"
 #include "Components/Image.h"
@@ -145,6 +146,22 @@ bool FOGNativeProjectedCameraBoundsTest::RunTest(const FString&)
     TestTrue(TEXT("Tall bounds are not approximated by a radius"),FMath::IsNearlyEqual(Tall,610.,.01)&&FMath::IsNearlyEqual(TallWidth,1200.,.01));
     TestFalse(TEXT("Invalid lens rejected"),FOGNativeCameraFraming::FitBounds(Bounds,FVector::ZeroVector,
         FRotator::ZeroRotator,0.,1.,Wide,WideOrtho));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeExplorationProjectionTest,
+    "OfflineGame.UI.Native.NorthUpKnownSampleProjection",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeExplorationProjectionTest::RunTest(const FString&)
+{
+    FVector2D Screen;
+    TestTrue(TEXT("Observed north sample fits"),
+        FOGNativeExplorationProjection::ProjectKnownSample({100,0},{0,0},{50,50},40,100,Screen));
+    TestTrue(TEXT("North maps above player"),Screen.Equals({50,10},.001));
+    TestTrue(TEXT("Heading zero uses the same north basis"),
+        FOGNativeExplorationProjection::NorthUpHeading(0).Equals({0,-1},.001));
+    TestTrue(TEXT("East maps right"),FOGNativeExplorationProjection::NorthUpHeading(90).Equals({1,0},.001));
+    TestFalse(TEXT("Diagonal sample outside circular bounds is hidden"),
+        FOGNativeExplorationProjection::ProjectKnownSample({80,80},{0,0},{50,50},40,100,Screen));
     return true;
 }
 #endif

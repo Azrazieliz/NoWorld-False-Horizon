@@ -804,6 +804,9 @@ public:
     void ToggleManualAimFromHud();
     void TriggerTraversalDownPulse();
     int32 GetPartySlotCountForHud() const;
+    FOGEntityId GetPartySlotEntityForHud(int32 SlotIndex) const;
+    FString GetPartySlotNameForHud(int32 SlotIndex) const;
+    bool ReadPartySlotVitalityForHud(int32 SlotIndex,float& OutFraction) const;
     int32 GetControlledPartySlotForHud() const;
     bool IsPartySlotAvailableForHud(int32 SlotIndex) const;
     bool IsPartySlotDefeatedForHud(int32 SlotIndex) const;
@@ -1185,6 +1188,8 @@ public:
     TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedContextPawn;
     TWeakObjectPtr<AActor> PresentedContextActor;
     bool bPresentedHarvest = false;
+    int32 WorldMinimapRadiusCm=6000; // View preference only; no discovery or teleport.
+    TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedPartyPawn;
     bool AllowsWorldGameplayInput() const
     { return FoundationSurface == TEXT("world") && !bDiagnosticMenuOpen && !bInteractionMenuOpen; }
 
