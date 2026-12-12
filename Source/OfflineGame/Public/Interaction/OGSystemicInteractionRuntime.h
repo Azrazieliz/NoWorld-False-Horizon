@@ -242,7 +242,7 @@ public:
     bool SetPacing(double Rate, FString&);
     bool Advance(double DeltaSeconds, int64 WorldTick, FString&);
     bool Restage(const FVector& PreferredLocation, FString&);
-    bool SetCamera(const FTransform& CameraTransform, FString&);
+    bool SetCamera(const FTransform& CameraTransform, FString&,TOptional<float> HorizontalFieldOfView={});
     void SetPrivacyPresentation(bool bPrivacy);
     void SetPresentationBridge(IOGSystemicInteractionPresentation* Bridge) { Presentation = Bridge; }
     bool Exit(FName Reason, int64 WorldTick, FString&);

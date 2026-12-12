@@ -1,0 +1,487 @@
+#include "UI/OGNativePresentationBackdrop.h"
+
+#include "Animation/AnimSequence.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/Image.h"
+#include "Components/PointLightComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/AssetManager.h"
+#include "Engine/GameInstance.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StreamableManager.h"
+#include "Engine/Texture2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Engine/World.h"
+#include "GameFramework/ForceFeedbackEffect.h"
+#include "Materials/MaterialInterface.h"
+#include "Rendering/DrawElements.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundBase.h"
+#include "Widgets/SWidget.h"
+
+namespace
+{
+bool FiniteTransform(const FTransform& Transform)
+{
+    return !Transform.ContainsNaN() && Transform.GetRotation().IsNormalized() &&
+        Transform.GetScale3D().GetAbsMin() > UE_SMALL_NUMBER;
+}
+void AddPath(TArray<FSoftObjectPath>& Paths, const FSoftObjectPath& Path)
+{
+    if (Path.IsValid()) Paths.AddUnique(Path);
+}
+bool FiniteColor(const FLinearColor& Color)
+{
+    return FMath::IsFinite(Color.R) && FMath::IsFinite(Color.G) &&
+        FMath::IsFinite(Color.B) && FMath::IsFinite(Color.A);
+}
+}
+
+UOGNativePresentationDefinition::UOGNativePresentationDefinition()
+{
+    System = TEXT("native_presentation");
+    Audio.Category = EOGSemanticAudioCategory::Music;
+    Audio.bWorldOnly = false;
+    Audio.bUiEvent = true;
+}
+
+bool UOGNativePresentationDefinition::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    if (System != TEXT("native_presentation") || Purpose.IsNone() ||
+        !FiniteTransform(Camera) || !FiniteColor(AtmosphericColor) ||
+        !FMath::IsFinite(HorizontalFieldOfView) || HorizontalFieldOfView <= 0.f || HorizontalFieldOfView >= 179.f ||
+        !FMath::IsFinite(ExposureCompensation) || !FMath::IsFinite(CameraOrbitDegrees) ||
+        !FMath::IsFinite(CameraOrbitPeriod) || CameraOrbitPeriod <= 0.f || CameraOrbitOrigin.ContainsNaN())
+    {
+        Error = TEXT("Presentation requires a purpose and finite authored camera, atmosphere, and motion parameters.");
+        return false;
+    }
+    for (const auto& Layer : Geometry)
+        if (Layer.Mesh.IsNull() || !FiniteTransform(Layer.Transform))
+        { Error = TEXT("A presentation geometry layer requires a real native mesh and valid transform."); return false; }
+    for (const auto& Layer : AnimatedGeometry)
+        if (Layer.Mesh.IsNull() || !FiniteTransform(Layer.Transform) || !FMath::IsFinite(Layer.PlaybackRate) || Layer.PlaybackRate <= 0.f)
+        { Error = TEXT("A presentation animated layer requires a real mesh and a positive finite playback rate."); return false; }
+    for (const auto& Light : Lights)
+        if (Light.Position.ContainsNaN() || !FiniteColor(Light.Color) ||
+            !FMath::IsFinite(Light.Intensity) || Light.Intensity < 0.f || !FMath::IsFinite(Light.Radius) || Light.Radius <= 0.f)
+        { Error = TEXT("Presentation light parameters must be finite and physically representable."); return false; }
+    if (Background.IsNull() && Geometry.IsEmpty() && AnimatedGeometry.IsEmpty())
+    { Error = TEXT("A native presentation definition must contain actual image or geometry content."); return false; }
+    return true;
+}
+
+void UOGNativePresentationDefinition::GatherNativeAssets(bool bPrivacy, TArray<FSoftObjectPath>& Out) const
+{
+    Out.Reset();
+    if (bPrivacy && !bSafeForPrivacyPresentation)
+    {
+        AddPath(Out, PrivacyBackground.ToSoftObjectPath());
+        return;
+    }
+    AddPath(Out, Background.ToSoftObjectPath());
+    for (const auto& Layer : Geometry)
+    {
+        AddPath(Out, Layer.Mesh.ToSoftObjectPath());
+        for (const auto& Material : Layer.Materials) AddPath(Out, Material.ToSoftObjectPath());
+    }
+    for (const auto& Layer : AnimatedGeometry)
+    {
+        AddPath(Out, Layer.Mesh.ToSoftObjectPath());
+        AddPath(Out, Layer.Animation.ToSoftObjectPath());
+        for (const auto& Material : Layer.Materials) AddPath(Out, Material.ToSoftObjectPath());
+    }
+    AddPath(Out, Audio.SoftSound.ToSoftObjectPath());
+    AddPath(Out, Audio.SoftAttenuation.ToSoftObjectPath());
+    AddPath(Out, Audio.SoftHaptic.ToSoftObjectPath());
+    if (Audio.Sound) AddPath(Out, FSoftObjectPath(Audio.Sound.Get()));
+    if (Audio.Attenuation) AddPath(Out, FSoftObjectPath(Audio.Attenuation.Get()));
+    if (Audio.Haptic) AddPath(Out, FSoftObjectPath(Audio.Haptic.Get()));
+}
+
+AOGNativePresentationStage::AOGNativePresentationStage()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    StageRoot = CreateDefaultSubobject<USceneComponent>(TEXT("PresentationRoot"));
+    SetRootComponent(StageRoot);
+    Capture = CreateDefaultSubobject<USceneCaptureComponent2D>(TEXT("PresentationCapture"));
+    Capture->SetupAttachment(StageRoot);
+    Capture->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+    Capture->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+    Capture->bCaptureEveryFrame = false;
+    Capture->bCaptureOnMovement = false;
+    Capture->ShowFlags.SetAtmosphere(false);
+    Capture->ShowFlags.SetFog(false);
+    Audio = CreateDefaultSubobject<UOGSemanticAudioRuntime>(TEXT("PresentationAudio"));
+    SetActorEnableCollision(false);
+}
+
+bool AOGNativePresentationStage::InitializeScene(const UOGNativePresentationDefinition& InDefinition,
+    const TSharedPtr<FOGDefinitionConsumerLease>& InSource, bool bInReducedMotion, FString& Error)
+{
+    if (Definition || !InSource || !InSource->ValidateResidency(Error) ||
+        !InDefinition.ValidateDefinition(Error)) return false;
+    TArray<FSoftObjectPath> Paths;
+    InDefinition.GatherNativeAssets(false, Paths);
+    for (const auto& Path : Paths)
+        if (!InSource->ValidateAsset(Path, Error) || !Path.ResolveObject())
+        { if (Error.IsEmpty()) Error = TEXT("A required native presentation asset was not loaded."); return false; }
+
+    // Validate every layer before allocating components: partial scenes never publish as Ready.
+    for (const auto& Layer : InDefinition.AnimatedGeometry)
+        if (Layer.Animation.IsValid() && (!Layer.Mesh.IsValid() ||
+            Layer.Mesh.Get()->GetSkeleton() != Layer.Animation.Get()->GetSkeleton()))
+        { Error = TEXT("Presentation animation requires an exact compatible native skeleton."); return false; }
+    Source = InSource;
+    Definition = const_cast<UOGNativePresentationDefinition*>(&InDefinition);
+    bReduced = bInReducedMotion;
+    Audio->ConfigureRoutes(nullptr, nullptr, nullptr, nullptr, false, false);
+    Target = NewObject<UTextureRenderTarget2D>(this);
+    Target->ClearColor = InDefinition.AtmosphericColor;
+    Target->InitAutoFormat(1024, 1024);
+    Capture->TextureTarget = Target;
+    Capture->FOVAngle = InDefinition.HorizontalFieldOfView;
+    Capture->SetRelativeTransform(InDefinition.Camera);
+    Capture->PostProcessSettings.bOverride_AutoExposureBias = true;
+    Capture->PostProcessSettings.AutoExposureBias = InDefinition.ExposureCompensation;
+
+    auto PrepareGeometry = [this](UPrimitiveComponent* Part, const FTransform& Transform)
+    {
+        AddInstanceComponent(Part);
+        Part->SetupAttachment(StageRoot);
+        Part->SetRelativeTransform(Transform);
+        Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Part->SetGenerateOverlapEvents(false);
+        Part->SetCanEverAffectNavigation(false);
+        Part->SetLightingChannels(false, false, true);
+        Part->RegisterComponent();
+        Capture->ShowOnlyComponent(Part);
+    };
+    for (const auto& Layer : InDefinition.Geometry)
+    {
+        auto* Part = NewObject<UStaticMeshComponent>(this);
+        Part->SetStaticMesh(Layer.Mesh.Get());
+        for (int32 I=0; I<Layer.Materials.Num(); ++I)
+            if (Layer.Materials[I].IsValid()) Part->SetMaterial(I, Layer.Materials[I].Get());
+        PrepareGeometry(Part, Layer.Transform);
+    }
+    for (const auto& Layer : InDefinition.AnimatedGeometry)
+    {
+        auto* Part = NewObject<USkeletalMeshComponent>(this);
+        Part->SetSkeletalMesh(Layer.Mesh.Get());
+        for (int32 I=0; I<Layer.Materials.Num(); ++I)
+            if (Layer.Materials[I].IsValid()) Part->SetMaterial(I, Layer.Materials[I].Get());
+        PrepareGeometry(Part, Layer.Transform);
+        if (Layer.Animation.IsValid())
+        {
+            Part->PlayAnimation(Layer.Animation.Get(), true);
+            Part->SetPlayRate(Layer.PlaybackRate);
+            Part->bPauseAnims = bReduced;
+        }
+        AnimatedParts.Add(Part);
+    }
+    for (const auto& Light : InDefinition.Lights)
+    {
+        auto* Part = NewObject<UPointLightComponent>(this);
+        AddInstanceComponent(Part);
+        Part->SetupAttachment(StageRoot);
+        Part->SetRelativeLocation(Light.Position);
+        Part->SetLightColor(Light.Color);
+        Part->SetIntensity(Light.Intensity);
+        Part->SetAttenuationRadius(Light.Radius);
+        Part->LightingChannels.bChannel0 = false;
+        Part->LightingChannels.bChannel2 = true;
+        Part->RegisterComponent();
+    }
+    if (InDefinition.Audio.Sound || !InDefinition.Audio.SoftSound.IsNull() || !InDefinition.Audio.Captions.IsEmpty())
+    {
+        auto Event = InDefinition.Audio;
+        Event.bWorldOnly = false;
+        Event.bUiEvent = true;
+        if (!Audio->RegisterVerifiedEventDefinition(TEXT("presentation.scene"), Event, Source, Error)) return false;
+        Audio->PlaySemanticEvent(TEXT("presentation.scene"));
+    }
+    SetPresentationActive(true, bReduced);
+    Capture->CaptureScene();
+    return true;
+}
+
+void AOGNativePresentationStage::SetPresentationActive(bool bInActive, bool bInReduced)
+{
+    bActive = bInActive;
+    bReduced = bInReduced;
+    SetActorTickEnabled(bActive && !bReduced);
+    for (auto* Part : AnimatedParts) if (Part) Part->bPauseAnims = !bActive || bReduced;
+    Capture->bCaptureEveryFrame = bActive && !bReduced;
+    if (!bActive) Audio->StopSemanticEvent(TEXT("presentation.scene"));
+    else if (!Audio->IsSemanticEventActiveOrPending(TEXT("presentation.scene")))
+        Audio->PlaySemanticEvent(TEXT("presentation.scene"));
+    if (bActive) Capture->CaptureScene();
+}
+
+void AOGNativePresentationStage::SetViewportAspect(float Aspect)
+{
+    if (!Target || !FMath::IsFinite(Aspect) || Aspect <= 0.f || FMath::IsNearlyEqual(Aspect, ViewportAspect, .01f)) return;
+    ViewportAspect = Aspect;
+    // A native render-resolution choice, not a content/body/World-scale restriction.
+    const int32 Width = Aspect >= 1.f ? 1024 : FMath::Max(1, FMath::RoundToInt(1024.f * Aspect));
+    const int32 Height = Aspect >= 1.f ? FMath::Max(1, FMath::RoundToInt(1024.f / Aspect)) : 1024;
+    Target->ResizeTarget(Width, Height);
+    if (bActive) Capture->CaptureScene();
+}
+
+void AOGNativePresentationStage::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (!Definition || !bActive || bReduced || !FMath::IsFinite(DeltaSeconds) || DeltaSeconds < 0.f) return;
+    PresentationSeconds += DeltaSeconds;
+    if (!FMath::IsNearlyZero(Definition->CameraOrbitDegrees))
+    {
+        const double Angle = FMath::Sin(PresentationSeconds * 2. * PI / Definition->CameraOrbitPeriod) * Definition->CameraOrbitDegrees;
+        const FQuat Rotation(FVector::UpVector, FMath::DegreesToRadians(Angle));
+        FTransform Camera = Definition->Camera;
+        Camera.SetLocation(Definition->CameraOrbitOrigin + Rotation.RotateVector(Camera.GetLocation() - Definition->CameraOrbitOrigin));
+        Camera.SetRotation(Rotation * Camera.GetRotation());
+        Capture->SetRelativeTransform(Camera);
+    }
+}
+
+void AOGNativePresentationStage::EndPlay(const EEndPlayReason::Type Reason)
+{
+    Audio->CancelOwnedPresentation();
+    Audio->UnregisterEventDefinition(TEXT("presentation.scene"));
+    Capture->TextureTarget = nullptr;
+    Capture->bCaptureEveryFrame = false;
+    for (auto* Part : AnimatedParts) if (Part) Part->Stop();
+    AnimatedParts.Reset();
+    TInlineComponentArray<UPrimitiveComponent*> Parts;
+    GetComponents(Parts);
+    for (auto* Part : Parts)
+    {
+        for (int32 I=0; I<Part->GetNumMaterials(); ++I) Part->SetMaterial(I, nullptr);
+        if (auto* Mesh = Cast<UStaticMeshComponent>(Part)) Mesh->SetStaticMesh(nullptr);
+        if (auto* Mesh = Cast<USkeletalMeshComponent>(Part))
+        { Mesh->SetAnimation(nullptr); Mesh->SetSkeletalMesh(nullptr); }
+        Part->DestroyComponent();
+    }
+    Definition = nullptr;
+    Target = nullptr;
+    Source.Reset();
+    Super::EndPlay(Reason);
+}
+
+void UOGNativePresentationBackdrop::Configure(FName InPurpose)
+{
+    if (Purpose != InPurpose) { Purpose = InPurpose; bRefreshPending = true; }
+}
+
+void UOGNativePresentationBackdrop::NativeOnInitialized()
+{
+    Super::NativeOnInitialized();
+    SetVisibility(ESlateVisibility::HitTestInvisible);
+    if (WidgetTree && !WidgetTree->RootWidget)
+    {
+        SceneImage = WidgetTree->ConstructWidget<UImage>();
+        SceneImage->SetVisibility(ESlateVisibility::HitTestInvisible);
+        SceneImage->SetOpacity(0.f);
+        WidgetTree->RootWidget = SceneImage;
+    }
+}
+
+void UOGNativePresentationBackdrop::NativeConstruct()
+{
+    Super::NativeConstruct();
+    FOGPlayerProfileSettings Profile;
+    FString Error;
+    if (!FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(), Profile, Error))
+        Profile.bSfwPresentation = true;
+    ApplyProfile(Profile);
+    ProfileHandle = FOGPlayerProfileSettingsService::OnSettingsChanged().AddUObject(this, &ThisClass::ApplyProfile);
+    if (auto* Library = UOGDefinitionLibrary::Get())
+        DefinitionsHandle = Library->OnDefinitionsChanged.AddUObject(this, &ThisClass::HandleDefinitionsChanged);
+    Core = GetGameInstance() ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    if (Core.IsValid()) RuntimeReleaseHandle = Core->OnCanonicalRuntimeReleasing.AddUObject(this, &ThisClass::HandleRuntimeRelease);
+    bRefreshPending = true;
+}
+
+void UOGNativePresentationBackdrop::NativeDestruct()
+{
+    if (auto* Library = UOGDefinitionLibrary::Get()) Library->OnDefinitionsChanged.Remove(DefinitionsHandle);
+    FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(ProfileHandle);
+    if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.Remove(RuntimeReleaseHandle);
+    DefinitionsHandle.Reset(); ProfileHandle.Reset(); RuntimeReleaseHandle.Reset();
+    ReleaseScene(); Core.Reset();
+    Super::NativeDestruct();
+}
+
+void UOGNativePresentationBackdrop::ReleaseScene()
+{
+    ++LoadGeneration;
+    if (PendingLoad) { PendingLoad->CancelHandle(); PendingLoad.Reset(); }
+    if (SceneImage) { SceneImage->SetBrush(FSlateBrush()); SceneImage->SetOpacity(0.f); }
+    if (Stage) { Stage->SetPresentationActive(false, true); Stage->Destroy(); Stage = nullptr; }
+    SelectedDefinition = nullptr;
+    Source.Reset();
+    LoadState = EOGNativePresentationLoadState::Neutral;
+}
+
+void UOGNativePresentationBackdrop::HandleRuntimeRelease() { ReleaseScene(); bRefreshPending = true; }
+void UOGNativePresentationBackdrop::HandleDefinitionsChanged(int64) { bRefreshPending = true; }
+
+void UOGNativePresentationBackdrop::ApplyProfile(const FOGPlayerProfileSettings& Profile)
+{
+    if (bPrivacy != Profile.bSfwPresentation)
+    {
+        // Privacy changes remove the old image immediately, before any asynchronous replacement.
+        ReleaseScene(); bRefreshPending = true;
+    }
+    bPrivacy = Profile.bSfwPresentation;
+    bReducedMotion = Profile.bReducedMotion;
+    if (bReducedMotion) Phase = 0.f;
+    if (Stage) Stage->SetPresentationActive(bActive, bReducedMotion);
+}
+
+void UOGNativePresentationBackdrop::RecordFailure(const FString& Detail)
+{
+    UE_LOG(LogTemp, Warning, TEXT("Native presentation [%s]: %s"), *Purpose.ToString(), *Detail);
+    ReleaseScene();
+    LoadState = EOGNativePresentationLoadState::Unavailable;
+}
+
+void UOGNativePresentationBackdrop::RefreshDefinition()
+{
+    bRefreshPending = false;
+    auto* Library = UOGDefinitionLibrary::Get();
+    if (!Library) return;
+    TArray<UDataAsset*> Definitions;
+    Library->List(TEXT("native_presentation"), UOGNativePresentationDefinition::StaticClass(), Definitions);
+    UOGNativePresentationDefinition* Best = nullptr;
+    bool bAmbiguous = false;
+    for (auto* Asset : Definitions)
+        if (auto* Candidate = Cast<UOGNativePresentationDefinition>(Asset); Candidate && Candidate->Purpose == Purpose)
+        {
+            if (!Best || Candidate->Priority > Best->Priority) { Best = Candidate; bAmbiguous = false; }
+            else if (Candidate->Priority == Best->Priority) bAmbiguous = true;
+        }
+    if (bAmbiguous) { RecordFailure(TEXT("Installed presentations have ambiguous selection priority.")); return; }
+    if (Best == SelectedDefinition && Source) return;
+    ReleaseScene();
+    if (!Best) return; // A useful neutral application never requires optional individual content.
+    FString Error;
+    if (!Best->ValidateDefinition(Error)) { RecordFailure(Error); return; }
+    auto Lease = Library->AcquireConsumer(TEXT("native_presentation"), Best->DefinitionId, Best,
+        Core.IsValid() ? Core->GetOptionalPackageHost() : nullptr, Error);
+    if (!Lease) { RecordFailure(Error); return; }
+    TArray<FSoftObjectPath> Paths;
+    Best->GatherNativeAssets(bPrivacy, Paths);
+    if (Paths.IsEmpty()) return; // No privacy replacement is authored; keep the neutral layer.
+    for (const auto& Path : Paths) if (!Lease->ValidateAsset(Path, Error)) { RecordFailure(Error); return; }
+    Source = TSharedPtr<FOGDefinitionConsumerLease>(Lease.Release());
+    SelectedDefinition = Best;
+    LoadState = EOGNativePresentationLoadState::Loading;
+    const uint64 Expected = LoadGeneration;
+    PendingLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(Paths,
+        FStreamableDelegate::CreateWeakLambda(this, [this, Expected]() { CompleteLoad(Expected); }));
+    if (!PendingLoad) RecordFailure(TEXT("Native asset request could not be created."));
+}
+
+void UOGNativePresentationBackdrop::CompleteLoad(uint64 Expected)
+{
+    if (Expected != LoadGeneration || !SelectedDefinition || !Source || !SceneImage) return;
+    FString Error;
+    if (!Source->ValidateResidency(Error)) { RecordFailure(Error); return; }
+    TArray<FSoftObjectPath> Paths;
+    SelectedDefinition->GatherNativeAssets(bPrivacy, Paths);
+    for (const auto& Path : Paths)
+        if (!Source->ValidateAsset(Path, Error) || !Path.ResolveObject())
+        { RecordFailure(Error.IsEmpty() ? TEXT("An authored presentation asset is unavailable.") : Error); return; }
+    if ((bPrivacy && !SelectedDefinition->bSafeForPrivacyPresentation) ||
+        (SelectedDefinition->Geometry.IsEmpty() && SelectedDefinition->AnimatedGeometry.IsEmpty()))
+    {
+        UTexture2D* Image = bPrivacy && !SelectedDefinition->bSafeForPrivacyPresentation
+            ? SelectedDefinition->PrivacyBackground.Get() : SelectedDefinition->Background.Get();
+        if (!Image) { RecordFailure(TEXT("Authored presentation image did not resolve.")); return; }
+        SceneImage->SetBrushFromTexture(Image, true);
+    }
+    else
+    {
+        FActorSpawnParameters Spawn;
+        Spawn.ObjectFlags |= RF_Transient;
+        Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        Stage = GetWorld()->SpawnActor<AOGNativePresentationStage>(AOGNativePresentationStage::StaticClass(),
+            FVector(0.,0.,-220000.), FRotator::ZeroRotator, Spawn);
+        if (!Stage || !Stage->InitializeScene(*SelectedDefinition, Source, bReducedMotion, Error))
+        { RecordFailure(Error.IsEmpty() ? TEXT("Native presentation stage allocation failed.") : Error); return; }
+        Stage->SetPresentationActive(bActive, bReducedMotion);
+        FSlateBrush Brush;
+        Brush.SetResourceObject(Stage->GetTexture());
+        Brush.ImageSize = FVector2D(1024.f,1024.f);
+        SceneImage->SetBrush(Brush);
+    }
+    SceneImage->SetOpacity(1.f);
+    LoadState = EOGNativePresentationLoadState::Ready;
+    // Keep the handle as a residency reference until components and brushes are released.
+}
+
+void UOGNativePresentationBackdrop::SetPresentationActive(bool bInActive)
+{
+    if (bActive == bInActive) return;
+    bActive = bInActive;
+    if (Stage) Stage->SetPresentationActive(bActive, bReducedMotion);
+}
+
+TOptional<float> UOGNativePresentationBackdrop::GetAssetLoadProgress() const
+{
+    if (LoadState == EOGNativePresentationLoadState::Loading && PendingLoad)
+        return FMath::Clamp(PendingLoad->GetProgress(), 0.f, 1.f);
+    if (LoadState == EOGNativePresentationLoadState::Ready) return 1.f;
+    return {};
+}
+
+void UOGNativePresentationBackdrop::NativeTick(const FGeometry& Geometry, float Delta)
+{
+    Super::NativeTick(Geometry, Delta);
+    if (bRefreshPending && bActive) RefreshDefinition();
+    FString Error;
+    if (Source && !Source->ValidateResidency(Error)) { RecordFailure(Error); return; }
+    if (Stage && Geometry.GetLocalSize().Y > UE_SMALL_NUMBER)
+        Stage->SetViewportAspect(Geometry.GetLocalSize().X / Geometry.GetLocalSize().Y);
+    if (bActive && !bReducedMotion && FMath::IsFinite(Delta) && Delta > 0.f)
+        Phase = FMath::Fmod(Phase + Delta * .10f, 2.f * PI);
+    if (auto Cached = GetCachedWidget(); Cached.IsValid()) Cached->Invalidate(EInvalidateWidgetReason::Paint);
+}
+
+int32 UOGNativePresentationBackdrop::NativePaint(const FPaintArgs& Args, const FGeometry& Geometry,
+    const FSlateRect& Clip, FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle& Style, bool Enabled) const
+{
+    const FVector2D Size = Geometry.GetLocalSize();
+    TArray<FSlateGradientStop> Stops;
+    Stops.Emplace(FVector2D(0,0), FLinearColor(.025f,.03f,.045f,1));
+    Stops.Emplace(FVector2D(0,Size.Y), FLinearColor(.004f,.006f,.012f,1));
+    FSlateDrawElement::MakeGradient(Elements, Layer, Geometry.ToPaintGeometry(), Stops, Orient_Vertical);
+    const int32 ChildLayer = Super::NativePaint(Args, Geometry, Clip, Elements, Layer+1, Style, Enabled);
+    // A reusable native dimensional motif, not invented scenery or a copied title image.
+    const bool bImage = LoadState == EOGNativePresentationLoadState::Ready;
+    const float Alpha = bImage ? .075f : .23f;
+    const FVector2D Center(Size.X*.5f, Size.Y*.40f);
+    const float Radius = FMath::Min(Size.X*.46f, Size.Y*.31f);
+    for (int32 Ring=0; Ring<3; ++Ring)
+    {
+        TArray<FVector2D> Points;
+        const float Tilt = (Ring-1)*.36f + FMath::Sin(Phase)*.025f;
+        for (int32 I=0; I<=96; ++I)
+        {
+            const float Angle = I*(2.f*PI/96.f);
+            const FVector2D Ellipse(FMath::Cos(Angle)*Radius, FMath::Sin(Angle)*Radius*(.32f+Ring*.12f));
+            Points.Add(Center+Ellipse.GetRotated(FMath::RadiansToDegrees(Tilt)));
+        }
+        FSlateDrawElement::MakeLines(Elements, ChildLayer+1, Geometry.ToPaintGeometry(), Points,
+            ESlateDrawEffect::None, FLinearColor(.54f,.56f,.64f,Alpha/(1.f+Ring*.35f)), true, .8f);
+    }
+    return ChildLayer+1;
+}

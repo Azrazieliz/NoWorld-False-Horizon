@@ -4,12 +4,14 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Tickable.h"
 #include "Core/OGEntityId.h"
+#include "Content/OGContentId.h"
 #include "OGGameIntelligenceSubsystem.generated.h"
 
 class UOGGameCoreSubsystem;
 class IOGWorldStore;
 struct FOGWorldEvent;
 struct FOGRunningIntelligenceJob;
+struct FOGRunningCanonicalIdentityLink;
 
 /** Local cooperative host over installed responsibilities and the existing
  * canonical game runtime. Worker threads receive immutable JSON and copied
@@ -45,7 +47,9 @@ private:
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     IOGWorldStore* BoundStore=nullptr;
     TArray<TSharedPtr<FOGRunningIntelligenceJob>> Running;
+    TArray<TSharedPtr<FOGRunningCanonicalIdentityLink>> RunningIdentities;
     TMap<FOGEntityId,uint64> AttemptEpoch;
+    TMap<FOGContentId,uint64> IdentityAttemptEpoch;
     uint64 Generation=1,ContextEpoch=1;
     int64 ProcessMemoryBytes=0;
     int32 SemanticAdmissionCursor=0;

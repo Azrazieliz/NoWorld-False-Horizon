@@ -192,9 +192,9 @@ void UOGGate12NativeRulerWidget::AddDevelopmentPreview(
 
 void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
     const FOGRosterIdentityViewModel& Identity,
-    const FOGRosterManifestationViewModel* Manifestation)
+    const FOGRosterManifestationViewModel* Manifestation,UVerticalBox* Parent)
 {
-    if (!Content || !WidgetTree) return;
+    if (!Parent || !WidgetTree) return;
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
@@ -218,7 +218,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
     UOverlaySlot* ChromeSlot = Layers->AddChildToOverlay(Chrome);
     ChromeSlot->SetHorizontalAlignment(HAlign_Fill);
     ChromeSlot->SetVerticalAlignment(VAlign_Fill);
-    Content->AddChildToVerticalBox(Layers)->SetPadding(FMargin(4.f, 10.f, 4.f, 14.f));
+    Parent->AddChildToVerticalBox(Layers)->SetPadding(FMargin(4.f, 10.f, 4.f, 14.f));
 
     AddMessage(Section, TEXT("CHARACTER DEVELOPMENT"), 24, DevelopmentGold);
     if (!DevelopmentFeedback.IsEmpty())

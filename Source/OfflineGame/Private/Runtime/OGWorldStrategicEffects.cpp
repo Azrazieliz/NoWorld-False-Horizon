@@ -14,6 +14,7 @@
 #include "World/OGTerritoryControlService.h"
 #include "World/OGTerritoryProjectDefinition.h"
 #include "World/OGWorldExplorationService.h"
+#include "World/OGWorldConstruction.h"
 #include "Objects/OGObjectActionService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGIndividualAutonomyService.h"
@@ -230,6 +231,17 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
             }
         }
         return true;
+    }
+    if (Effect.Kind==TEXT("world_construction"))
+    {
+        FOGWorldConstructionRequest Request; Request.RequestId=C.Bindings.FindRef(TEXT("effect"));
+        Request.ParentLocationId=Entity(P,TEXT("parent_location_id"),C);
+        Request.RealityId=Entity(P,TEXT("reality_id"),C); Request.TimeDomainId=Entity(P,TEXT("time_domain_id"),C);
+        Request.CauseEventId=Cause; FString Definition;
+        if (!P->TryGetStringField(TEXT("definition_id"),Definition) || !Exact(P,TEXT("seed"),Request.Seed,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Geographic construction requires its exact installed source and stable seed."); return false; }
+        Request.DefinitionId=FOGContentId(Definition);
+        return FOGWorldConstructionService::Construct(Store,Host,Request,C,Created,Error);
     }
     if (Effect.Kind==TEXT("acquisition"))
     {

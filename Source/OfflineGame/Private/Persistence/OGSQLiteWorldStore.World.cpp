@@ -1,5 +1,6 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSQLiteExactInteger.h"
+#include "World/OGWorldBodyKinematics.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/LexFromString.h"
@@ -341,6 +342,8 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
         return false;
     }
 
+    if (!BeginTransaction(OutError)) return false;
+    const auto Abort=[&]() { FString RollbackError; if (!RollbackTransaction(RollbackError)) OutError+=TEXT(" | ")+RollbackError; return false; };
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO world_presence("
@@ -379,7 +382,7 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
         OutError =
             LastError(
                 TEXT("Prepare world presence upsert"));
-        return false;
+        return Abort();
     }
 
     const bool bBound =
@@ -432,7 +435,12 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
         OutError = TEXT("World presence requires exact actor/location chronology and a live acquired Manifestation, and cannot overwrite newer or invalid history.");
 
     sqlite3_finalize(Statement);
-    return bPersisted;
+    // Every physical writer invalidates the prior measured orientation/motion,
+    // even for a same-tick return to identical coordinates. A native checkpoint
+    // may replace it later in this same transaction with its own real witness.
+    if (!bPersisted || !FOGWorldBodyKinematicsService::Invalidate(*this,Presence.EntityId,Presence.UpdatedWorldTick,OutError) ||
+        !CommitTransaction(OutError)) return Abort();
+    return true;
 }
 
 bool FOGSQLiteWorldStore::TryReadWorldPresence(

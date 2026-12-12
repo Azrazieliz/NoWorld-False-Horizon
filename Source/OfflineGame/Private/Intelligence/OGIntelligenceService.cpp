@@ -1,5 +1,6 @@
 #include "Intelligence/OGIntelligenceService.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
+#include "Intelligence/OGIntelligenceContinuityService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "World/OGStrategicOutcomeScope.h"
 #include "Dom/JsonObject.h"
@@ -99,15 +100,43 @@ bool Participant(IOGWorldStore& Store,const FOGEntityId& Id,FName& Kind,FString&
     if (!Store.TryReadEntity(Id,Found,Kind,State,Revision,Error)) return false;
     if (!Found) { Error=TEXT("Intelligence cannot bind a nonexistent participant."); return false; } return true;
 }
-bool ThreadMemory(IOGWorldStore& Store,const FObject& State,FObject& Memory,FString& Error)
+bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,FObject& Memory,FString& Error)
 {
-    Memory=MakeShared<FJsonObject>(); const auto Prior=Id(State,TEXT("previous_job_id"));
-    if (!Prior.IsValid()) return true;
-    FObject PriorState; if (!Read(Store,Prior,TEXT("intelligence_job"),PriorState,Error)) return false;
-    Memory->SetStringField(TEXT("job_id"),Prior.ToString());
-    for (const TCHAR* Key:{TEXT("status"),TEXT("settlement_receipt_id"),TEXT("failure_reason")})
-    { FString Value; if (PriorState->TryGetStringField(Key,Value)) Memory->SetStringField(Key,Value); }
+    Memory=MakeShared<FJsonObject>(); auto Prior=Id(State,TEXT("previous_job_id"));
+    TArray<TSharedPtr<FJsonValue>> History; TSet<FOGEntityId> Seen;
+    while (Prior.IsValid() && History.Num()<Maximum)
+    {
+        if (Seen.Contains(Prior)) { Error=TEXT("The retained intelligence thread has a cyclic history."); return false; }
+        Seen.Add(Prior); FObject PriorState;
+        if (!Read(Store,Prior,TEXT("intelligence_job"),PriorState,Error)) return false;
+        if (Id(PriorState,TEXT("thread_id"))!=Id(State,TEXT("thread_id")) ||
+            Id(PriorState,TEXT("perspective_id"))!=Id(State,TEXT("perspective_id")))
+        { Error=TEXT("The retained intelligence history crosses a perspective boundary."); return false; }
+        auto Item=MakeShared<FJsonObject>(); Item->SetStringField(TEXT("job_id"),Prior.ToString());
+        for (const TCHAR* Key:{TEXT("status"),TEXT("source_event_id"),TEXT("created_tick"),TEXT("settled_tick"),
+            TEXT("settlement_receipt_id"),TEXT("failure_reason")})
+        { FString Value; if (PriorState->TryGetStringField(Key,Value)) Item->SetStringField(Key,Value); }
+        for (const TCHAR* Key:{TEXT("applied_node_receipts"),TEXT("goal_satisfied"),TEXT("deterministic_fallback")})
+            if (const auto* Value=PriorState->Values.Find(Key)) Item->SetField(Key,*Value);
+        const FObject* Proposal=nullptr;
+        if (PriorState->TryGetObjectField(TEXT("accepted_proposal"),Proposal))
+        {
+            auto Interpretation=MakeShared<FJsonObject>();
+            for (const TCHAR* Key:{TEXT("reason"),TEXT("uncertainties"),TEXT("continuity")})
+                if (const auto* Value=(*Proposal)->Values.Find(Key)) Interpretation->SetField(Key,*Value);
+            Interpretation->SetBoolField(TEXT("canonical_truth"),false);
+            Item->SetObjectField(TEXT("prior_interpretation"),Interpretation);
+        }
+        History.Add(MakeShared<FJsonValueObject>(Item)); Prior=Id(PriorState,TEXT("previous_job_id"));
+    }
+    Memory->SetArrayField(TEXT("prior_work"),History); Memory->SetBoolField(TEXT("complete"),!Prior.IsValid());
+    if (Prior.IsValid()) Memory->SetStringField(TEXT("earlier_job_id"),Prior.ToString());
     return true;
+}
+void EvaluationFeedback(const FObject& State,const FObject& Context)
+{
+    const FObject* Feedback=nullptr;
+    if (State->TryGetObjectField(TEXT("last_evaluation"),Feedback)) Context->SetObjectField(TEXT("last_evaluation"),*Feedback);
 }
 bool SameClosure(const FObject& Provenance,const FOGDefinitionConsumerLease& Consumer,FString& Error)
 {
@@ -411,14 +440,23 @@ bool FOGIntelligenceService::Prepare(const FOGEntityId& Job,int64 Tick,int64 Pro
     if (!Context(*Definition,Out.PerspectiveId,Cause,Tick,Snapshot,Error,&Out.ContentConsumers)) return false;
     FObject Thread; if (!Read(Store,Out.ThreadId,TEXT("intelligence_thread"),Thread,Error)) return false;
     // Retained thread memory records actual previous plan receipts, not invented history.
-    FObject Memory; if (!ThreadMemory(Store,State,Memory,Error)) return false;
+    FObject Memory; if (!ThreadMemory(Store,State,Definition->MaximumMemoryJobs,Memory,Error)) return false;
     Snapshot->SetObjectField(TEXT("thread_memory"),Memory);
+    auto MemoryContext=RuleContext(Out.PerspectiveId,Cause,Tick,Snapshot); MemoryContext.PackageHost=Host;
+    FOGIntelligenceContinuityService Continuity(Store); FObject Notes;
+    if (!Continuity.Project(*Definition,Out.DefinitionFingerprint,Out.ThreadId,MemoryContext,Notes,Error)) return false;
+    Snapshot->SetObjectField(TEXT("continuity_memory"),Notes);
+    if (!Hash(Canonical(Snapshot),Out.GroundingStamp,Error)) return false;
+    EvaluationFeedback(State,Snapshot);
     if (!Hash(Canonical(Snapshot),Out.ContextStamp,Error)) return false;
     Snapshot->SetStringField(TEXT("context_stamp"),Out.ContextStamp); Snapshot->SetStringField(TEXT("job_id"),Job.ToString());
     Out.ContextJson=Canonical(Snapshot);
     auto& Invocation=Out.Invocation; Invocation.ProcessMemoryBytes=ProcessMemoryBytes;
     Invocation.InputsJson=Out.ContextJson; Invocation.Operation=Definition->ExportedOperation;
     Invocation.TrustedKeysJson=Definition->TrustedKeysJson; Invocation.Seed=Out.ContextStamp;
+    for (const auto& Query:Definition->KnowledgeQueries)
+    { FOGAsterionKnowledgeQuery Native; Native.Key=Query.Key.ToString(); Native.RequestJson=Query.RequestJson;
+        Native.MaximumPages=Query.MaximumPages; Invocation.KnowledgeQueries.Add(MoveTemp(Native)); }
     Invocation.Grant.Work=Definition->ExecutionWork; Invocation.Grant.ReadBytes=Definition->ExecutionReadBytes;
     Invocation.Grant.OutputBytes=Definition->ExecutionOutputBytes; Invocation.Grant.MemoryBytes=Definition->ExecutionMemoryBytes;
     Invocation.Grant.Depth=Definition->ExecutionDepth; Invocation.Grant.Branches=Definition->ExecutionBranches;
@@ -442,6 +480,9 @@ bool FOGIntelligenceService::RecordPrepared(const FOGIntelligencePreparedJob& P,
     if (!Store.IsWriteTransactionActive()) { Error=TEXT("Prepared intelligence work must be committed with canonical transaction ownership."); return false; }
     FObject State; if (!Read(Store,P.JobId,TEXT("intelligence_job"),State,Error) || Terminal(State)) return false;
     FString Previous; State->TryGetStringField(TEXT("context_stamp"),Previous);
+    FString PreviousGrounding; State->TryGetStringField(TEXT("grounding_stamp"),PreviousGrounding);
+    if (PreviousGrounding!=P.GroundingStamp) State->SetStringField(TEXT("replan_count"),TEXT("0"));
+    State->SetStringField(TEXT("grounding_stamp"),P.GroundingStamp);
     State->SetStringField(TEXT("context_stamp"),P.ContextStamp); State->SetStringField(TEXT("context_json"),P.ContextJson);
     State->SetStringField(TEXT("status"),TEXT("running")); State->RemoveField(TEXT("failure_reason"));
     State->SetStringField(TEXT("prepared_tick"),LexToString(Tick));
@@ -475,7 +516,7 @@ bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObje
     TArray<FPlanNode>& OrderedPlan,FString& Error)
 {
     OrderedPlan.Reset();
-    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties")},Error)) return false;
+    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity")},Error)) return false;
     FString Schema;
     if (!Proposal->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-proposal.v1"))
     { Error=TEXT("The intelligence result does not implement the installed NoWorld proposal contract."); return false; }
@@ -658,8 +699,12 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     bool Found=false; FOGWorldEvent Cause;
     if (!Store.TryReadWorldEvent(P.SourceEventId,Found,Cause,Error) || !Found || Cause.WorldTick>Tick) return false;
     FObject Current,Memory;
-    if (!Context(D,P.PerspectiveId,Cause,Tick,Current,Error) || !ThreadMemory(Store,State,Memory,Error)) return false;
-    Current->SetObjectField(TEXT("thread_memory"),Memory); FString Stamp;
+    if (!Context(D,P.PerspectiveId,Cause,Tick,Current,Error) || !ThreadMemory(Store,State,D.MaximumMemoryJobs,Memory,Error)) return false;
+    Current->SetObjectField(TEXT("thread_memory"),Memory);
+    auto MemoryContext=RuleContext(P.PerspectiveId,Cause,Tick,Current); MemoryContext.PackageHost=Host;
+    FOGIntelligenceContinuityService Continuity(Store); FObject Notes;
+    if (!Continuity.Project(D,P.DefinitionFingerprint,P.ThreadId,MemoryContext,Notes,Error)) return false;
+    Current->SetObjectField(TEXT("continuity_memory"),Notes); EvaluationFeedback(State,Current); FString Stamp;
     if (!Hash(Canonical(Current),Stamp,Error)) return false;
     if (Stamp!=P.ContextStamp) { Error=TEXT("Relevant canonical knowledge or circumstances changed; the proposal must be reconsidered."); return false; }
     FObject Proposal,NativeReply;
@@ -689,6 +734,7 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     bool Open=true;
     ON_SCOPE_EXIT { if (Open) { FString Ignored; Store.RollbackTransaction(Ignored); } };
     TArray<TSharedPtr<FJsonValue>> Applied;
+    TMap<FString,FOGEntityId> AppliedNodes;
     FOGIntelligenceContentAdmissionService Admission(Store,Host);
     for (const auto& Node:Nodes)
     {
@@ -741,7 +787,9 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         if (!FOGStrategicRuleExecution::Evaluate(Store,Node.Operator->PostconditionsJson,Step,Valid,Error)) return false;
         if (!Valid) { Error=TEXT("The proposed operation did not satisfy its installed postconditions."); return false; }
         Applied.Add(MakeShared<FJsonValueString>(NodeReceipt.ToString()));
+        AppliedNodes.Add(Node.Id,NodeReceipt);
     }
+    if (!Continuity.Apply(P,Proposal,C,AppliedNodes,Error)) return false;
     bool Goal=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,D.GoalSatisfiedJson,C,Goal,Error)) return false;
     State->SetStringField(TEXT("status"),Nodes.IsEmpty()?TEXT("no_action"):TEXT("applied"));
@@ -749,7 +797,8 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     State->SetBoolField(TEXT("deterministic_fallback"),Deterministic); State->SetBoolField(TEXT("goal_satisfied"),Goal);
     State->SetStringField(TEXT("settled_tick"),LexToString(Tick));
     if (!Deterministic)
-    { State->SetStringField(TEXT("native_invocation_json"),Result.ReplyJson); State->SetStringField(TEXT("native_capabilities_json"),Result.CapabilitiesJson); }
+    { State->SetStringField(TEXT("native_invocation_json"),Result.ReplyJson); State->SetStringField(TEXT("native_capabilities_json"),Result.CapabilitiesJson);
+        if (!Result.OperationalKnowledgeJson.IsEmpty()) State->SetStringField(TEXT("operational_knowledge_json"),Result.OperationalKnowledgeJson); }
     else State->SetStringField(TEXT("fallback_reason"),Result.Error);
     const auto Settlement=Stable(P.JobId.ToString()+TEXT(":settled")); State->SetStringField(TEXT("settlement_receipt_id"),Settlement.ToString());
     FObject Thread; if (!Read(Store,P.ThreadId,TEXT("intelligence_thread"),Thread,Error)) return false;
@@ -765,14 +814,36 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     Open=false; return true;
 }
 
-bool FOGIntelligenceService::Defer(const FOGEntityId& Job,int64 Tick,const FString& Reason,FString& Error)
+bool FOGIntelligenceService::Defer(const FOGIntelligencePreparedJob& P,const FOGAsterionInvocationResult& Result,
+    int64 Tick,const FString& Reason,bool& bRetry,FString& Error)
 {
+    bRetry=false;
     if (!Store.IsWriteTransactionActive()) { Error=TEXT("Intelligence deferral needs canonical transaction ownership."); return false; }
-    FObject State; if (!Read(Store,Job,TEXT("intelligence_job"),State,Error)) return false;
+    FObject State; if (!Read(Store,P.JobId,TEXT("intelligence_job"),State,Error)) return false;
     if (Terminal(State)) return true;
     State->SetStringField(TEXT("status"),TEXT("waiting")); State->SetStringField(TEXT("failure_reason"),Reason);
     State->SetStringField(TEXT("deferred_tick"),LexToString(Tick));
-    return Store.UpsertEntity(Job,TEXT("intelligence_job"),Tick,Json(State),Error);
+    if (Result.bSucceeded && P.Definition.IsValid())
+    {
+        FObject Reply; FString ParseError; const FObject* Proposal=nullptr;
+        if (Parse(Result.ReplyJson,Reply,ParseError) && Reply->TryGetObjectField(TEXT("result"),Proposal))
+        {
+            auto Feedback=MakeShared<FJsonObject>(); Feedback->SetStringField(TEXT("context_stamp"),P.ContextStamp);
+            Feedback->SetStringField(TEXT("grounding_stamp"),P.GroundingStamp); Feedback->SetStringField(TEXT("reason"),Reason);
+            Feedback->SetStringField(TEXT("world_tick"),LexToString(Tick)); Feedback->SetBoolField(TEXT("applied"),false);
+            Feedback->SetBoolField(TEXT("is_simulation"),false); Feedback->SetObjectField(TEXT("rejected_proposal"),*Proposal);
+            // This follows the owning runtime's complete rollback. It is actual
+            // rejection feedback, not a fictional mechanical outcome forecast.
+            int64 Replans=0; FString Text; State->TryGetStringField(TEXT("replan_count"),Text);
+            if (!Text.IsEmpty() && (!LexTryParseString(Replans,*Text) || Replans<0 || Replans==MAX_int64))
+            { Error=TEXT("Intelligence replan history is invalid."); return false; }
+            ++Replans; State->SetStringField(TEXT("replan_count"),LexToString(Replans));
+            Feedback->SetStringField(TEXT("replan_index"),LexToString(Replans));
+            State->SetObjectField(TEXT("last_evaluation"),Feedback);
+            bRetry=Replans<=P.Definition->MaximumReplansPerContext;
+        }
+    }
+    return Store.UpsertEntity(P.JobId,TEXT("intelligence_job"),Tick,Json(State),Error);
 }
 bool FOGIntelligenceService::Cancel(const FOGEntityId& Job,int64 Tick,const FString& Reason,FString& Error)
 {

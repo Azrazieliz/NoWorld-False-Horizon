@@ -11,6 +11,7 @@ struct OFFLINEGAME_API FOGIntelligencePreparedJob
     FOGEntityId SourceEventId;
     FOGEntityId ThreadId;
     FString ContextStamp;
+    FString GroundingStamp;
     FString ContextJson;
     FString DefinitionFingerprint;
     TStrongObjectPtr<UOGIntelligenceDefinition> Definition;
@@ -36,7 +37,8 @@ public:
     bool Settle(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
         int64 Tick,const FOGWorldStrategicEffectExecutor& Execute,FString& Error);
     bool Cancel(const FOGEntityId& Job,int64 Tick,const FString& Reason,FString& Error);
-    bool Defer(const FOGEntityId& Job,int64 Tick,const FString& Reason,FString& Error);
+    bool Defer(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
+        int64 Tick,const FString& Reason,bool& bRetry,FString& Error);
     /** Disposable source materialization for the SDK's real filesystem ABI.
      * Caller retains the admitted package consumer while the worker runs. */
     static bool MaterializeSources(FOGAsterionInvocation& Invocation,

@@ -57,6 +57,7 @@ public class OfflineGame : ModuleRules
         if (!File.Exists(AsterionHeader))
             throw new BuildException("Materialize the pinned ThirdParty/AsterionFiles submodule before compiling NoWorld.");
         PrivateIncludePaths.Add(Path.GetDirectoryName(AsterionHeader));
+        ExternalDependencies.Add(AsterionHeader);
         string AsterionPlatform = Target.Platform == UnrealTargetPlatform.Android ? "Android/arm64-v8a" : Target.Platform.ToString();
         string AsterionBinaryName = Target.Platform == UnrealTargetPlatform.Win64 ? "asterion_store.dll" : "libasterion_store.so";
         string AsterionBinary = Path.GetFullPath(Path.Combine(ModuleDirectory, "../../Binaries/ThirdParty/Asterion", AsterionPlatform, AsterionBinaryName));
@@ -66,6 +67,10 @@ public class OfflineGame : ModuleRules
             throw new BuildException("Asterion native binary and its exact source/build receipt must be supplied together.");
         if (HasAsterion)
         {
+            // An Android resource copy does not create a C++ link dependency.
+            // Make rule caching observe actual staged binary and receipt changes.
+            ExternalDependencies.Add(AsterionBinary);
+            ExternalDependencies.Add(AsterionReceipt);
             using (JsonDocument Receipt = JsonDocument.Parse(File.ReadAllText(AsterionReceipt)))
             {
                 JsonElement R = Receipt.RootElement;

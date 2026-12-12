@@ -15,6 +15,17 @@ struct OFFLINEGAME_API FOGIntelligenceSource
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString Sha256;
 };
 
+/** Exact supported SDK nativeQuery requests over retained operational sources.
+ * Scan continuations run in the same native lease; partial data stays labelled. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceKnowledgeQuery
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Key;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString RequestJson=TEXT("{}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumPages=1;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGIntelligenceParticipantSlot
 {
@@ -84,6 +95,21 @@ struct OFFLINEGAME_API FOGIntelligenceWorldScope
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumResults=128;
 };
 
+/** An authored epistemic rule over actual canonical facts. A generated note is
+ * an interpretation; these predicates alone classify its support, contradiction
+ * or resolution. No note becomes gameplay truth merely by being generated. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceContinuityRule
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RuleId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Kind;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FText Meaning;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString SupportedJson=TEXT("{\"constant\":false}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString ContradictedJson=TEXT("{\"constant\":false}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString ResolvedJson=TEXT("{\"constant\":false}");
+};
+
 /** Installed semantic responsibility. Different responsibilities may use different
  * Asterion packages. Registration grants neither ownership nor gameplay success. */
 UCLASS(BlueprintType)
@@ -108,9 +134,11 @@ public:
     /** Only these installed systems are projected into this responsibility. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ContextContentSystems;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceWorldScope> WorldContextScopes;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceContinuityRule> ContinuityRules;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceGameplayOperator> Operators;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGIntelligenceSource AsterionSource;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceSource> KnowledgeSources;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceKnowledgeQuery> KnowledgeQueries;
     /** Trust keys are independently admitted with this content definition. No private keys. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString TrustedKeysJson=TEXT("{}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ExportedOperation;
@@ -127,5 +155,10 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumPlanNodes=128;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumContextFacts=512;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumContextContent=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumMemoryJobs=64;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumContinuityEntries=128;
+    /** Native work allowance after actual rejected proposals. Does not limit
+     * character ability, story length or future reconsideration after change. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumReplansPerContext=8;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 };

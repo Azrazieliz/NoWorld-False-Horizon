@@ -30,7 +30,8 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
     if (Responsibility.IsNone() || Objective.IsEmpty() || PerspectiveEntityKind.IsNone() ||
-        ObservedEventTypes.IsEmpty() || MaximumPlanNodes<=0 || MaximumContextFacts<=0 || MaximumContextContent<=0)
+        ObservedEventTypes.IsEmpty() || MaximumPlanNodes<=0 || MaximumContextFacts<=0 || MaximumContextContent<=0 ||
+        MaximumMemoryJobs<=0 || MaximumContinuityEntries<=0 || MaximumReplansPerContext<0)
     { Error=TEXT("Intelligence requires a grounded responsibility, actual perspective, event subscription and work envelope."); return false; }
     if (!FOGStrategicRuleExecution::ValidatePredicate(EligibilityJson,Error) ||
         !FOGStrategicRuleExecution::ValidatePredicate(GoalSatisfiedJson,Error)) return false;
@@ -56,6 +57,16 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
             !FOGStrategicRuleExecution::ValidatePredicate(Scope.RequirementsJson,Error))
         { if (Error.IsEmpty()) Error=TEXT("A World context scope needs an actual entity kind, relevance predicate and bounded work grant."); return false; }
         Scopes.Add(Scope.ScopeId);
+    }
+    TSet<FName> Continuity;
+    for (const auto& Rule:ContinuityRules)
+    {
+        if (Rule.RuleId.IsNone() || Rule.Kind.IsNone() || Rule.Meaning.IsEmpty() || Continuity.Contains(Rule.RuleId) ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Rule.SupportedJson,Error) ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Rule.ContradictedJson,Error) ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Rule.ResolvedJson,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Continuity rules require distinct identities and actual canonical evidence predicates."); return false; }
+        Continuity.Add(Rule.RuleId);
     }
     TSet<FName> Names;
     for (const auto& Op:Operators)
@@ -103,6 +114,26 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
     }
     else if (DeterministicFallback.IsEmpty())
     { Error=TEXT("An intelligence responsibility needs an actual operator or an explicit limited fallback."); return false; }
+    TSet<FName> QueryKeys; int64 QueryPhases=1;
+    for (const auto& Query:KnowledgeQueries)
+    {
+        TSharedPtr<FJsonObject> Request; FString Operation,Namespace,Revision;
+        if (ExportedOperation.IsEmpty() || Query.Key.IsNone() || QueryKeys.Contains(Query.Key) || Query.MaximumPages<=0 ||
+            !Object(Query.RequestJson,Error) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Query.RequestJson),Request) ||
+            !Request->TryGetStringField(TEXT("operation"),Operation) ||
+            (Operation!=TEXT("get") && Operation!=TEXT("scan") && Operation!=TEXT("traverse")) ||
+            (Operation!=TEXT("scan") && Query.MaximumPages!=1))
+        { Error=TEXT("Operational knowledge requests must be distinct supported read-only SDK queries with bounded continuation."); return false; }
+        if (Request->TryGetStringField(TEXT("namespace"),Namespace) && Namespace!=AsterionSource.Namespace)
+        {
+            if (!Request->TryGetStringField(TEXT("revision"),Revision) || !KnowledgeSources.ContainsByPredicate(
+                [&](const auto& Source){return Source.Namespace==Namespace && Source.Revision==Revision;}))
+            { Error=TEXT("Operational knowledge queries require an exact retained root or dependency revision."); return false; }
+        }
+        QueryKeys.Add(Query.Key); QueryPhases+=Query.MaximumPages;
+    }
+    if (QueryPhases>ExecutionWork || QueryPhases>ExecutionReadBytes || QueryPhases>ExecutionOutputBytes || QueryPhases>ExecutionBranches)
+    { Error=TEXT("The intelligence execution grant cannot cover its admitted query phases."); return false; }
     FOGAsterionExecutionGrant Grant;
     Grant.Work=ExecutionWork; Grant.ReadBytes=ExecutionReadBytes; Grant.OutputBytes=ExecutionOutputBytes;
     Grant.MemoryBytes=ExecutionMemoryBytes; Grant.Depth=ExecutionDepth; Grant.Branches=ExecutionBranches;

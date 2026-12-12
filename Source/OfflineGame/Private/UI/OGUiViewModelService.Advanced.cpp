@@ -806,10 +806,14 @@ bool FOGUiViewModelService::BuildCharacterHistory(
     }
 
     TSet<FOGEntityId> SeenWorldEvents;
+    TSet<FOGEntityId> OwnedManifestations;
 
     for (const FOGCharacterManifestationRecord& Manifestation :
          Manifestations)
     {
+        if (Manifestation.OwningRulerId != RulerId || Manifestation.IdentityId != IdentityId)
+            continue;
+        OwnedManifestations.Add(Manifestation.ManifestationId);
         FOGCharacterHistoryEntryViewModel Acquisition;
         Acquisition.WorldTick =
             Manifestation.AcquisitionWorldTick;
@@ -901,7 +905,7 @@ bool FOGUiViewModelService::BuildCharacterHistory(
     }
 
     TArray<FOGCharacterConvergenceRecord> Convergences;
-    if (!Store.ListCharacterConvergencesByIdentity(
+    if (!OwnedManifestations.IsEmpty() && !Store.ListCharacterConvergencesByIdentity(
             IdentityId,
             Convergences,
             OutError))
@@ -912,6 +916,8 @@ bool FOGUiViewModelService::BuildCharacterHistory(
     for (const FOGCharacterConvergenceRecord& Convergence :
          Convergences)
     {
+        if (Convergence.IdentityId != IdentityId || !OwnedManifestations.Contains(Convergence.ResultManifestationId))
+            continue;
         FOGCharacterHistoryEntryViewModel Entry;
         Entry.WorldTick =
             Convergence.WorldTick;

@@ -26,6 +26,13 @@ struct OFFLINEGAME_API FOGAsterionPinnedSource
     FString Sha256;
 };
 
+struct OFFLINEGAME_API FOGAsterionKnowledgeQuery
+{
+    FString Key;
+    FString RequestJson;
+    int32 MaximumPages=1;
+};
+
 /** Built from an admitted definition and actual retained package files on the game thread. */
 struct OFFLINEGAME_API FOGAsterionInvocation
 {
@@ -35,6 +42,9 @@ struct OFFLINEGAME_API FOGAsterionInvocation
     FString Operation;
     FString InputsJson;
     FString Seed;
+    TArray<FOGAsterionKnowledgeQuery> KnowledgeQueries;
+    FString RequiredAncestorRevision;
+    int32 MaximumHistoryRevisions=4096;
     FOGAsterionExecutionGrant Grant;
     int64 ProcessMemoryBytes=0;
 };
@@ -45,6 +55,8 @@ struct OFFLINEGAME_API FOGAsterionInvocationResult
     bool bCancelled=false;
     FString ReplyJson;
     FString CapabilitiesJson;
+    FString OperationalKnowledgeJson;
+    FString SourceHistoryJson;
     FString Error;
 };
 
@@ -74,5 +86,9 @@ public:
     /** A query retains the same source, exact revision, host trust and resource grant. */
     static FOGAsterionInvocationResult Query(const FOGAsterionInvocation& Invocation,
         const FString& QueryJson,const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation);
+    /** Read one existing CH identity through upstream's admitted signed K07
+     * canonical index. NoWorld never parses allocation rules or allocates IDs. */
+    static FOGAsterionInvocationResult ReadCanonicalCharacter(const FOGAsterionInvocation& Invocation,
+        const FString& CanonicalId,const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation);
     static bool ReadProcessMemory(uint64& Maximum,uint64& Live,uint64& Peak);
 };

@@ -152,15 +152,72 @@ void FOGAsterionCancellation::Cancel()
 
 namespace
 {
+bool KnowledgeRequest(const FOGAsterionInvocation& Invocation,const FString& Text,const FOGAsterionExecutionGrant& Grant,
+    TSharedPtr<FJsonObject>& Request,FString& Namespace,FString& Revision,FString& Error)
+{
+    if (!Parse(Text,Request,Error)) return false;
+    const TSet<FString> Allowed={TEXT("operation"),TEXT("kind"),TEXT("id"),TEXT("pointer"),TEXT("filter"),
+        TEXT("limit"),TEXT("cursor"),TEXT("depth"),TEXT("role"),TEXT("namespace"),TEXT("revision")};
+    for (const auto& Pair:Request->Values) if (!Allowed.Contains(Pair.Key))
+    { Error=TEXT("The game host admits only the pinned SDK's indexed query fields."); return false; }
+    FString Operation;
+    if (!Request->TryGetStringField(TEXT("operation"),Operation) ||
+        (Operation!=TEXT("get") && Operation!=TEXT("scan") && Operation!=TEXT("traverse")))
+    { Error=TEXT("The game host admits only read-only indexed knowledge queries."); return false; }
+    Namespace=Invocation.Source.Namespace; Revision=Invocation.Source.Revision;
+    FString RequestedNamespace,RequestedRevision;
+    if (Request->TryGetStringField(TEXT("namespace"),RequestedNamespace) && RequestedNamespace!=Namespace)
+    {
+        if (!Request->TryGetStringField(TEXT("revision"),RequestedRevision))
+        { Error=TEXT("A foreign knowledge query requires its exact retained revision."); return false; }
+        const auto* Source=Invocation.Dependencies.FindByPredicate([&](const auto& S)
+            {return S.Namespace==RequestedNamespace && S.Revision==RequestedRevision;});
+        if (!Source) { Error=TEXT("A knowledge query cannot read an unretained namespace or revision."); return false; }
+        Namespace=Source->Namespace; Revision=Source->Revision;
+    }
+    else if (Request->TryGetStringField(TEXT("revision"),RequestedRevision) && RequestedRevision!=Revision)
+    { Error=TEXT("The query revision differs from the admitted operational source."); return false; }
+    Request->SetStringField(TEXT("method"),TEXT("nativeQuery"));
+    Request->SetStringField(TEXT("namespace"),Namespace); Request->SetStringField(TEXT("revision"),Revision);
+    Request->SetObjectField(TEXT("budget"),Grant.ToJson()); return true;
+}
+bool KnowledgeReply(const TSharedPtr<FJsonObject>& Reply,const FString& Namespace,const FString& Revision,FString& Error)
+{
+    FString ActualRevision,ActualNamespace; bool Complete=false;
+    if (!Reply->TryGetStringField(TEXT("revision"),ActualRevision) || ActualRevision!=Revision ||
+        (Reply->TryGetStringField(TEXT("namespace"),ActualNamespace) && ActualNamespace!=Namespace) ||
+        !Reply->TryGetBoolField(TEXT("complete"),Complete) || !Reply->HasTypedField<EJson::Array>(TEXT("records")))
+    { Error=TEXT("Operational knowledge did not return the exact pinned query revision and completeness contract."); return false; }
+    // The pinned SDK omits namespace on an early traversal-limit response.
+    // Its exact revision and the source-bound session still identify the read.
+    return true;
+}
 FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,const FString* Query,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation,
-    TAtomic<uint64>& LiveHandle)
+    TAtomic<uint64>& LiveHandle,bool bCanonicalCharacter=false)
 {
     FOGAsterionInvocationResult Result;
     if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
     auto& Native=Library();
     if (!Invocation.Grant.Validate(Result.Error) || !Native.Load(Invocation.ProcessMemoryBytes,Result.Error) ||
         !VerifySource(Invocation.Source,Result.Error)) return Result;
+    FOGAsterionExecutionGrant PhaseGrant=Invocation.Grant; int64 Phases=1;
+    if (!Invocation.RequiredAncestorRevision.IsEmpty())
+    {
+        if (!Digest(Invocation.RequiredAncestorRevision) || Invocation.MaximumHistoryRevisions<=0 || Invocation.MaximumHistoryRevisions>100000)
+        { Result.Error=TEXT("Native source continuity requires an exact ancestor and a supported bounded history grant."); return Result; }
+        ++Phases;
+    }
+    if (!Query) for (const auto& Knowledge:Invocation.KnowledgeQueries)
+    {
+        if (Knowledge.Key.IsEmpty() || Knowledge.MaximumPages<=0)
+        { Result.Error=TEXT("Operational knowledge requires named queries and positive work continuations."); return Result; }
+        Phases+=Knowledge.MaximumPages;
+    }
+    PhaseGrant.Work/=Phases; PhaseGrant.ReadBytes/=Phases; PhaseGrant.OutputBytes/=Phases; PhaseGrant.Branches/=Phases;
+    if (!PhaseGrant.Validate(Result.Error)) return Result;
+    if (Invocation.InputsJson.Len()>Invocation.Grant.MemoryBytes/(sizeof(TCHAR)*4))
+    { Result.Error=TEXT("The immutable game context exceeds its admitted native memory envelope."); return Result; }
     TSharedPtr<FJsonObject> Keys,Input;
     if (!Parse(Invocation.TrustedKeysJson,Keys,Result.Error) || !Parse(Invocation.InputsJson,Input,Result.Error)) return Result;
     auto Options=MakeShared<FJsonObject>(); Options->SetStringField(TEXT("path"),Invocation.Source.Path);
@@ -180,24 +237,27 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     }
     Options->SetArrayField(TEXT("dependencies"),Dependencies);
     const FTCHARToUTF8 OpenBytes(*Json(Options)); TSharedPtr<FJsonObject> Opened;
-    if (!Consume(Native.Open(reinterpret_cast<const uint8*>(OpenBytes.Get()),OpenBytes.Length()),Invocation.Grant.OutputBytes,Opened,Result.Error)) return Result;
+    // ast_open's successful handle envelope is host ABI ownership, not a
+    // mechanism's output. Decode it even when the authored operation grant is
+    // smaller, so every successful open can immediately acquire its close guard.
+    if (!Consume(Native.Open(reinterpret_cast<const uint8*>(OpenBytes.Get()),OpenBytes.Length()),4096,Opened,Result.Error)) return Result;
     double HandleNumber=0;
     if (!Opened->TryGetNumberField(TEXT("handle"),HandleNumber) || HandleNumber<1 || HandleNumber>ExactJsonMaximum || FMath::FloorToDouble(HandleNumber)!=HandleNumber)
     { Result.Error=TEXT("Asterion returned an invalid native session handle."); return Result; }
     const uint64 Handle=static_cast<uint64>(HandleNumber); LiveHandle.Store(Handle);
     ON_SCOPE_EXIT { LiveHandle.Store(0); Native.Close(Handle); };
     if (Cancellation->IsCancelled()) { Native.Cancel(Handle); Result.bCancelled=true; return Result; }
-    auto Call=[&](const TSharedPtr<FJsonObject>& Request,TSharedPtr<FJsonObject>& Reply)
+    auto Call=[&](const TSharedPtr<FJsonObject>& Request,TSharedPtr<FJsonObject>& Reply,int64 OutputLimit)
     {
         if (Cancellation->IsCancelled()) { Native.Cancel(Handle); Result.bCancelled=true; return false; }
         const FTCHARToUTF8 Bytes(*Json(Request));
-        const bool Ok=Consume(Native.Request(Handle,reinterpret_cast<const uint8*>(Bytes.Get()),Bytes.Length()),Invocation.Grant.OutputBytes,Reply,Result.Error);
+        const bool Ok=Consume(Native.Request(Handle,reinterpret_cast<const uint8*>(Bytes.Get()),Bytes.Length()),OutputLimit,Reply,Result.Error);
         if (Cancellation->IsCancelled()) { Result.bCancelled=true; return false; }
         return Ok;
     };
     auto Capability=MakeShared<FJsonObject>(); Capability->SetStringField(TEXT("method"),TEXT("capabilities"));
     TSharedPtr<FJsonObject> Report;
-    if (!Call(Capability,Report)) return Result;
+    if (!Call(Capability,Report,Invocation.Grant.OutputBytes)) return Result;
     FString Protocol,Namespace,Revision,Authority; bool Compute=false,Edit=true;
     if (!Report->TryGetStringField(TEXT("protocol"),Protocol) || Protocol!=TEXT("asterion.native/1") ||
         !Report->TryGetStringField(TEXT("namespace"),Namespace) || Namespace!=Invocation.Source.Namespace ||
@@ -207,14 +267,78 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
         !Report->TryGetBoolField(TEXT("edit"),Edit) || Edit)
     { Result.Error=TEXT("Asterion did not admit the exact trusted read-only computational source."); return Result; }
     Result.CapabilitiesJson=Json(Report);
+    if (!Invocation.RequiredAncestorRevision.IsEmpty())
+    {
+        auto HistoryRequest=MakeShared<FJsonObject>(); HistoryRequest->SetStringField(TEXT("method"),TEXT("history"));
+        HistoryRequest->SetNumberField(TEXT("limit"),Invocation.MaximumHistoryRevisions);
+        HistoryRequest->SetObjectField(TEXT("budget"),PhaseGrant.ToJson());
+        TSharedPtr<FJsonObject> History; const TArray<TSharedPtr<FJsonValue>>* Revisions=nullptr;
+        if (!Call(HistoryRequest,History,PhaseGrant.OutputBytes) || !History->TryGetArrayField(TEXT("revisions"),Revisions)) return Result;
+        bool Ancestor=false,Current=false;
+        for (const auto& Value:*Revisions)
+        {
+            FString Revision;
+            if (!Value || Value->Type!=EJson::Object || !Value->AsObject()->TryGetStringField(TEXT("revision"),Revision))
+            { Result.Error=TEXT("The native source history contains no exact revision identity."); return Result; }
+            Ancestor|=Revision==Invocation.RequiredAncestorRevision; Current|=Revision==Invocation.Source.Revision;
+        }
+        if (!Ancestor || !Current)
+        { Result.Error=TEXT("The admitted native history did not prove the retained predecessor within its actual work grant."); return Result; }
+        Result.SourceHistoryJson=Json(History);
+    }
+    if (!Query && !Invocation.KnowledgeQueries.IsEmpty())
+    {
+        auto Knowledge=MakeShared<FJsonObject>(); Knowledge->SetStringField(TEXT("schema"),TEXT("noworld.operational-knowledge.v1"));
+        TArray<TSharedPtr<FJsonValue>> Queries; TSet<FString> Keys;
+        for (const auto& Spec:Invocation.KnowledgeQueries)
+        {
+            if (Keys.Contains(Spec.Key)) { Result.Error=TEXT("Operational knowledge query identities must be distinct."); return Result; }
+            Keys.Add(Spec.Key); TSharedPtr<FJsonObject> Request; FString QueryNamespace,QueryRevision;
+            if (!KnowledgeRequest(Invocation,Spec.RequestJson,PhaseGrant,Request,QueryNamespace,QueryRevision,Result.Error)) return Result;
+            const FString Operation=Request->GetStringField(TEXT("operation"));
+            if (Operation!=TEXT("scan") && Spec.MaximumPages!=1)
+            { Result.Error=TEXT("Only indexed scans expose resumable source-bound query cursors."); return Result; }
+            auto Entry=MakeShared<FJsonObject>(); Entry->SetStringField(TEXT("key"),Spec.Key);
+            Entry->SetStringField(TEXT("namespace"),QueryNamespace); Entry->SetStringField(TEXT("revision"),QueryRevision);
+            Entry->SetStringField(TEXT("request_json"),Spec.RequestJson);
+            TArray<TSharedPtr<FJsonValue>> Pages; bool Complete=false;
+            for (int32 Page=0;Page<Spec.MaximumPages;++Page)
+            {
+                TSharedPtr<FJsonObject> Reply;
+                if (!Call(Request,Reply,PhaseGrant.OutputBytes) || !KnowledgeReply(Reply,QueryNamespace,QueryRevision,Result.Error)) return Result;
+                Pages.Add(MakeShared<FJsonValueObject>(Reply)); Reply->TryGetBoolField(TEXT("complete"),Complete);
+                if (Complete || Operation!=TEXT("scan")) break;
+                const TSharedPtr<FJsonObject>* Next=nullptr;
+                if (!Reply->TryGetObjectField(TEXT("next"),Next)) break;
+                Request->SetObjectField(TEXT("cursor"),*Next);
+            }
+            Entry->SetArrayField(TEXT("pages"),Pages); Entry->SetBoolField(TEXT("complete"),Complete);
+            Queries.Add(MakeShared<FJsonValueObject>(Entry));
+        }
+        Knowledge->SetArrayField(TEXT("queries"),Queries); Result.OperationalKnowledgeJson=Json(Knowledge);
+        Input->SetObjectField(TEXT("operational_knowledge"),Knowledge);
+        if (static_cast<int64>(Invocation.InputsJson.Len())+Result.OperationalKnowledgeJson.Len()>Invocation.Grant.MemoryBytes/(sizeof(TCHAR)*4))
+        { Result.Error=TEXT("The retrieved operational context exceeds its actual native memory grant."); return Result; }
+    }
     auto Request=MakeShared<FJsonObject>();
+    FString QueryNamespace,QueryRevision;
     if (Query)
     {
-        if (!Parse(*Query,Request,Result.Error)) return Result;
-        FString Operation; Request->TryGetStringField(TEXT("operation"),Operation);
-        if (Operation!=TEXT("get") && Operation!=TEXT("scan") && Operation!=TEXT("traverse"))
-        { Result.Error=TEXT("The game host admits only read-only indexed knowledge queries."); return Result; }
-        Request->SetStringField(TEXT("method"),TEXT("nativeQuery"));
+        if (bCanonicalCharacter)
+        {
+            FString Profile;
+            if (!Report->TryGetStringField(TEXT("profile"),Profile) || Profile!=TEXT("K07") || Query->IsEmpty() || Query->Len()>1024)
+            { Result.Error=TEXT("Shared character identity requires an existing identifier from its exact authorized K07 source."); return Result; }
+            // The upstream canonical index owns CH syntax, including its
+            // explicitly admitted historical exceptions. No host-side regex
+            // may rename or reject an authority's genuine legacy identifier.
+            Request->SetStringField(TEXT("method"),TEXT("nativeQuery"));
+            Request->SetStringField(TEXT("operation"),TEXT("canonicalCatalog")); Request->SetStringField(TEXT("mode"),TEXT("get"));
+            Request->SetStringField(TEXT("canonicalNamespace"),TEXT("CH")); Request->SetStringField(TEXT("canonicalId"),*Query);
+            Request->SetStringField(TEXT("namespace"),Invocation.Source.Namespace); Request->SetStringField(TEXT("revision"),Invocation.Source.Revision);
+            Request->SetObjectField(TEXT("budget"),PhaseGrant.ToJson());
+        }
+        else if (!KnowledgeRequest(Invocation,*Query,PhaseGrant,Request,QueryNamespace,QueryRevision,Result.Error)) return Result;
     }
     else
     {
@@ -222,11 +346,22 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
         Request->SetStringField(TEXT("method"),TEXT("nativeInvoke")); Request->SetStringField(TEXT("operation"),Invocation.Operation);
         Request->SetObjectField(TEXT("inputs"),Input);
         Request->SetStringField(TEXT("seed"),Invocation.Seed);
+        Request->SetStringField(TEXT("namespace"),Invocation.Source.Namespace); Request->SetStringField(TEXT("revision"),Invocation.Source.Revision);
+        Request->SetObjectField(TEXT("budget"),PhaseGrant.ToJson());
     }
-    Request->SetStringField(TEXT("namespace"),Invocation.Source.Namespace); Request->SetStringField(TEXT("revision"),Invocation.Source.Revision);
-    Request->SetObjectField(TEXT("budget"),Invocation.Grant.ToJson());
     TSharedPtr<FJsonObject> Reply;
-    if (!Call(Request,Reply)) return Result;
+    if (!Call(Request,Reply,PhaseGrant.OutputBytes)) return Result;
+    if (Query && !bCanonicalCharacter && !KnowledgeReply(Reply,QueryNamespace,QueryRevision,Result.Error)) return Result;
+    if (bCanonicalCharacter)
+    {
+        FString SourceNamespace,SourceRevision,CanonicalAuthority; bool Complete=false,OwnerWrite=true;
+        if (!Reply->TryGetStringField(TEXT("namespace"),SourceNamespace) || SourceNamespace!=Invocation.Source.Namespace ||
+            !Reply->TryGetStringField(TEXT("revision"),SourceRevision) || SourceRevision!=Invocation.Source.Revision ||
+            !Reply->TryGetStringField(TEXT("canonicalAuthority"),CanonicalAuthority) || CanonicalAuthority!=TEXT("pinned-signed-K07") ||
+            !Reply->TryGetBoolField(TEXT("complete"),Complete) || !Complete ||
+            !Reply->TryGetBoolField(TEXT("ownerWrite"),OwnerWrite) || OwnerWrite || !Reply->HasTypedField<EJson::Array>(TEXT("entries")))
+        { Result.Error=TEXT("The shared identity query returned no complete read-only signed K07 identity proof."); return Result; }
+    }
     if (!Query)
     {
         bool Pure=false,Acquisition=true;
@@ -246,9 +381,12 @@ FOGAsterionInvocationResult FOGAsterionNativeHost::Invoke(const FOGAsterionInvoc
 FOGAsterionInvocationResult FOGAsterionNativeHost::Query(const FOGAsterionInvocation& Invocation,const FString& QueryJson,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation)
 { return Execute(Invocation,&QueryJson,Cancellation,Cancellation->Handle); }
+FOGAsterionInvocationResult FOGAsterionNativeHost::ReadCanonicalCharacter(const FOGAsterionInvocation& Invocation,const FString& CanonicalId,
+    const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation)
+{ return Execute(Invocation,&CanonicalId,Cancellation,Cancellation->Handle,true); }
 bool FOGAsterionNativeHost::ReadProcessMemory(uint64& Maximum,uint64& Live,uint64& Peak)
 {
     Maximum=Live=Peak=0; auto& Native=Library(); FScopeLock Guard(&Native.Mutex);
-    uint64 Values[3]={}; if (!Native.bReady || Native.Memory(Values,3)!=0) return false;
+    uint64_t Values[3]={}; if (!Native.bReady || Native.Memory(Values,3)!=0) return false;
     Maximum=Values[0]; Live=Values[1]; Peak=Values[2]; return true;
 }

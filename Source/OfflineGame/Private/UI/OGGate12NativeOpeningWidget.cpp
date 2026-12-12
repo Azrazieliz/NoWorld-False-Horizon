@@ -1,5 +1,7 @@
 #include "UI/OGGate12NativeOpeningWidget.h"
 #include "UI/OGReactiveUiSubsystem.h"
+#include "UI/OGNativePresentationBackdrop.h"
+#include "UI/OGNativeUiStyle.h"
 #include "Misc/ScopeExit.h"
 
 #include "UI/OGGate12GothicChromeWidget.h"
@@ -65,87 +67,14 @@ void UOGGate12NativeOpeningWidget::BuildRoot()
     WidgetTree->RootWidget = Safe;
     Safe->AddChild(Canvas);
 
-    // The frozen concept PNG is NEVER drawn as an interactive UI. This
-    // authored native layer is intentionally incomplete until a genuine
-    // Gate02/Gate09 gothic scene and the approved character idle are bound.
-    UBorder* Backdrop = WidgetTree->ConstructWidget<UBorder>(
-        UBorder::StaticClass(), TEXT("OpeningSceneBackdrop"));
-    Backdrop->SetBrushColor(GothicVoid);
-    UCanvasPanelSlot* BackdropSlot = Canvas->AddChildToCanvas(Backdrop);
+    PresentationBackdrop = WidgetTree->ConstructWidget<UOGNativePresentationBackdrop>(
+        UOGNativePresentationBackdrop::StaticClass(), TEXT("OpeningPresentation"));
+    PresentationBackdrop->Configure(TEXT("title"));
+    auto* BackdropSlot = Canvas->AddChildToCanvas(PresentationBackdrop);
     BackdropSlot->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-    BackdropSlot->SetOffsets(FMargin(0.f,0.f,0.f,0.f));
+    BackdropSlot->SetOffsets(FMargin(0.f));
 
-    // Editable Gothic architectural art is a noninteractive backdrop,
-    // not a pasted UI screenshot. Slate-only animation remains above it.
-    // All actions are independent native UMG buttons.
-    const TCHAR* OriginalScenePath =
-        TEXT("/Game/UI/Gate10/Opening/T_Gate10_VacantThroneBackdrop_V1."
-             "T_Gate10_VacantThroneBackdrop_V1");
-    const UTexture2D* ThroneArt =
-        LoadObject<UTexture2D>(nullptr, OriginalScenePath);
-    if (ThroneArt)
-    {
-        UImage* BackdropArt=WidgetTree->ConstructWidget<UImage>(
-            UImage::StaticClass(),TEXT("Gate10VacantThroneApprovedArtBackdrop"));
-        BackdropArt->SetVisibility(ESlateVisibility::HitTestInvisible);
-        BackdropArt->SetBrushFromTexture(
-            const_cast<UTexture2D*>(ThroneArt),true);
-        UCanvasPanelSlot* ArtSlot=Canvas->AddChildToCanvas(BackdropArt);
-        ArtSlot->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-        ArtSlot->SetOffsets(FMargin(0.f));
-    }
-
-    // Keep real reduced-motion-aware ambient elements and the native
-    // animated 04 Vacant Throne vector tracery over the backdrop.
-    UCanvasPanel* Stage = WidgetTree->ConstructWidget<UCanvasPanel>(
-        UCanvasPanel::StaticClass(), TEXT("OpeningAnimatedSceneStage"));
-    Stage->SetVisibility(ESlateVisibility::HitTestInvisible);
-    StageSlot = Canvas->AddChildToCanvas(Stage);
-    StageSlot->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-    StageSlot->SetOffsets(FMargin(0.f));
-    // Gate10 opening-04 genuine vector stage replaces the previous flat
-    // gray UMG primitives, retains independent 2D graphics and all real
-    // opening controls. Never load illustrative ten-concept artwork.
-    NativeThroneScene = WidgetTree->ConstructWidget<UOGGate12VacantThroneSceneWidget>(
-        UOGGate12VacantThroneSceneWidget::StaticClass(),
-        TEXT("Gate10AnimatedVacantThroneVectorScene"));
-    NativeThroneScene->SetVisibility(ESlateVisibility::HitTestInvisible);
-    // Do not superimpose a second opaque throne on the imported source.
-    // Subtle moving tracery preserves live HSR-style UI motion.
-    NativeThroneScene->SetRenderOpacity(ThroneArt ? .16f : 1.f);
-    UCanvasPanelSlot* VectorLayer=Stage->AddChildToCanvas(NativeThroneScene);
-    VectorLayer->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-    VectorLayer->SetOffsets(FMargin(0.f));
-
-    // Native particles animate deterministically with reduced-motion support.
-    // They are ambient UI effects, NEVER six-tier rarity frame VFX.
-    for (int32 Index = 0; Index < 13; ++Index)
-    {
-        UBorder* Ember = WidgetTree->ConstructWidget<UBorder>(
-            UBorder::StaticClass());
-        Ember->SetVisibility(ESlateVisibility::HitTestInvisible);
-        Ember->SetBrushColor(FLinearColor(.64f,.61f,.73f,.30f));
-        UCanvasPanelSlot* EmberSlot = Stage->AddChildToCanvas(Ember);
-        EmberSlot->SetAnchors(FAnchors(.15f + .056f * Index,
-            .40f + .025f * (Index % 4)));
-        EmberSlot->SetAlignment(FVector2D(.5f,.5f));
-        EmberSlot->SetSize(FVector2D(Index % 3 == 0 ? 3.f : 2.f,
-                                     Index % 2 == 0 ? 8.f : 5.f));
-        EmberSlots.Add(EmberSlot);
-        Embers.Add(Ember);
-    }
-
-    // Accent is an independent material-ready layer, not text burned into art.
-    AtmosphericAccent = WidgetTree->ConstructWidget<UBorder>(
-        UBorder::StaticClass(), TEXT("ThroneAtmosphereGoldAccent"));
-    AtmosphericAccent->SetBrushColor(FLinearColor(.29f,.22f,.13f,.18f));
-    UCanvasPanelSlot* AccentSlot = Stage->AddChildToCanvas(AtmosphericAccent);
-    AccentSlot->SetAnchors(FAnchors(.48f,.08f,.52f,.63f));
-    AccentSlot->SetOffsets(FMargin(0.f,0.f,0.f,0.f));
-
-    // The frozen Gate10 04 composition separates the central title from the
-    // lower interactive controls. Keep actual game title editable UMG text;
-    // the approved reference screenshot is never baked into the UI layer.
+    // Presentation content streams independently; Continue and recovery remain usable.
     UTextBlock* NativeTitle = WidgetTree->ConstructWidget<UTextBlock>(
         UTextBlock::StaticClass(), TEXT("ActualGameTitle"));
     NativeTitle->SetText(FText::FromString(TEXT("NoWorld: False Horizon")));
@@ -372,7 +301,7 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
         UTextBlock* Notice = WidgetTree->ConstructWidget<UTextBlock>(
             UTextBlock::StaticClass(), TEXT("UnverifiedWorldSaveNotice"));
         Notice->SetText(FText::FromString(
-            TEXT("WORLD SAVE UNVERIFIED — RECOVERY REQUIRED")));
+            TEXT("Your saved world needs recovery before you can continue.")));
         Notice->SetAutoWrapText(true);
         Notice->SetColorAndOpacity(FSlateColor(Muted));
         Notice->SetJustification(ETextJustify::Center);
@@ -402,36 +331,20 @@ void UOGGate12NativeOpeningWidget::NativeTick(
     Super::NativeTick(MyGeometry, InDeltaTime);
     const FVector2D Size = MyGeometry.GetLocalSize();
     const bool bPortrait = Size.Y > Size.X;
-    // Opening belongs to the portrait-only Ruler presentation family.
-    // During rotation, keep native UI hidden AND non-interactive rather
-    // than reflowing into a prohibited landscape opening.
-    if (UWidget* OpeningContent =
-            GetWidgetFromName(TEXT("OpeningNativeCanvas")))
-        OpeningContent->SetVisibility(
-            bPortrait ? ESlateVisibility::Visible
-                      : ESlateVisibility::Hidden);
-    if (bPortrait && MenuSlot && Size.X > 0 && Size.Y > 0)
+    if (UWidget* OpeningContent = GetWidgetFromName(TEXT("OpeningNativeCanvas")))
+        OpeningContent->SetVisibility(ESlateVisibility::Visible);
+    if (MenuSlot && Size.X > 0 && Size.Y > 0)
     {
+        const float ColumnWidth = bPortrait ? Size.X*.90f : Size.X*.42f;
         if (MenuWidthConstraint)
-        {
-            const float Width = FMath::Min(Size.X - 24.f,Size.X * .90f);
-            MenuWidthConstraint->SetWidthOverride(FMath::Max(150.f,Width));
-        }
-        MenuSlot->SetAnchors(FAnchors(.5f,.92f));
+            MenuWidthConstraint->SetWidthOverride(FMath::Max(150.f, FMath::Min(Size.X-24.f,ColumnWidth)));
+        MenuSlot->SetAnchors(bPortrait ? FAnchors(.5f,.92f) : FAnchors(.76f,.86f));
         MenuSlot->SetAlignment(FVector2D(.5f,1.f));
         if (TitleSlot && TitleWidthConstraint)
         {
-            TitleWidthConstraint->SetWidthOverride(FMath::Max(
-                150.f,FMath::Min(Size.X - 24.f,Size.X * .92f)));
-            TitleSlot->SetAnchors(FAnchors(.5f,.68f));
+            TitleWidthConstraint->SetWidthOverride(FMath::Max(150.f, bPortrait ? Size.X*.92f : Size.X*.43f));
+            TitleSlot->SetAnchors(bPortrait ? FAnchors(.5f,.68f) : FAnchors(.27f,.50f));
         }
-    }
-    // One portrait opening stage; never render a landscape Ruler scene.
-    if (StageSlot && !bStageLayoutInitialized)
-    {
-        bStageLayoutInitialized = true;
-        StageSlot->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-        StageSlot->SetOffsets(FMargin(0.f));
     }
     const float Phase = bReducedMotion || !GetWorld()
         ? 0.f : static_cast<float>(GetWorld()->GetRealTimeSeconds());
