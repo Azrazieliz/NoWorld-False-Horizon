@@ -101,6 +101,16 @@ def actual_operators(responsibility, entity_kind):
         values.append(operator("begin_individual_intentions", "Begin an actual installed autonomous behavior profile for this individual.",
             "individual_autonomy", {"individual_id": "$binding.individual", "definition_id": "$content.autonomy"},
             [participant("individual", entity_kind, True)], [content("autonomy", "living_world.autonomy")]))
+    if responsibility == "character_psychology":
+        values.append(operator("integrate_accessible_memories", "Apply an installed semantic memory operation to this individual's exact accessible experiences.",
+            "memory_operation", {"owner_id": "$binding.actor", "definition_id": "$content.memory_rule",
+                "source_event_id": "$binding.cause", "memory_ids": "$party.memories"}, [],
+            [{**content("memory_rule", "semantic_memory_operation"), "bProspectiveIntroduction": False}],
+            [{"Name": "memories", "EntityKind": "semantic_memory", "KnowledgeFactKeys": [],
+              "bAllowOwnMemory": True, "MinimumSelections": 1, "MaximumSelections": 32}]))
+        values.append(operator("begin_knowledge_profile", "Start the installed epistemic development mechanism for this individual.",
+            "knowledge_profile", {"owner_id": "$binding.actor", "definition_id": "$content.profile"},
+            [], [content("profile", "knowledge_profile")]))
     if responsibility in ("character_psychology", "literary_author", "cosmology_author"):
         values.append(operator("observe_actual_cause", "Observe an actual causal receipt through installed epistemic authority.",
             "knowledge_observe", {"observer_id": "$binding.observer", "source_event_id": "$binding.cause",
@@ -161,6 +171,8 @@ def definition_properties(methods, responsibility, entity_kind):
         "ExecutionMemoryBytes": "268435456", "ExecutionDepth": 128, "ExecutionBranches": "1000000",
         "ExportedOperation": "noworld." + responsibility + ".propose",
     }
+    if responsibility == "character_psychology":
+        properties.update(bIncludeOwnSemanticMemories=True)
     if responsibility == "power_development":
         properties.update(bIncludeOwnLearnedTechniques=True, bAllowDevelopmentInquiries=True)
     if responsibility in ("dispatch_composition", "ruler_strategy"):

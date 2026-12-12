@@ -5,6 +5,7 @@
 #include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Intelligence/OGDispatchCandidateEvaluation.h"
 #include "Intelligence/OGIntelligenceLearnedTechniqueContext.h"
+#include "Intelligence/OGIntelligenceMemoryContext.h"
 #include "Intelligence/OGIntelligenceDomainConceptContext.h"
 #include "World/OGDomainConceptSynthesis.h"
 #include "Progression/OGCharacterAdvancementService.h"
@@ -315,6 +316,13 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     Fields.Sort([](FName A,FName B){return A.LexicalLess(B);});
     for (FName Field:Fields) if (const auto* Value=Entity->Values.Find(Field.ToString())) Own->SetField(Field.ToString(),*Value);
     Out->SetObjectField(TEXT("own_state"),Own);
+    FObject SemanticMemories;
+    if (D.bIncludeOwnSemanticMemories)
+    {
+        if (!FOGIntelligenceMemoryContext::Project(Store,Perspective,Tick,D.MaximumOwnSemanticMemories,
+            D.MaximumOwnSemanticMemoryBytes,SemanticMemories,Error)) return false;
+        Out->SetObjectField(TEXT("own_semantic_memories"),SemanticMemories);
+    }
     FOGWorldPresenceRecord Presence;
     if (!Store.TryReadWorldPresence(Perspective,Found,Presence,Error)) return false;
     if (Found)
@@ -502,6 +510,13 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
                 if (Self || KnownSlot || (Slot.bAllowOwnedManifestation && OwnedManifestations.Contains(Candidate)))
                     Eligible.Add(MakeShared<FJsonValueString>(Candidate.ToString()));
             }
+            if (Slot.bAllowOwnMemory)
+            {
+                if (!SemanticMemories) { Error=TEXT("A memory role lacks its actual private projection."); return false; }
+                Eligible.Reset();
+                for (const auto& Memory:SemanticMemories->GetArrayField(TEXT("entries")))
+                    Eligible.Add(MakeShared<FJsonValueString>(Memory->AsObject()->GetStringField(TEXT("memory_id"))));
+            }
             if (Slot.bAllowControlledCore)
             {
                 if (!Domains) { Error=TEXT("The controlled Core role lacks its actual Domain authority context."); return false; }
@@ -517,6 +532,7 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
                 S->SetNumberField(TEXT("minimum_selections"),Slot.MinimumSelections); S->SetNumberField(TEXT("maximum_selections"),Slot.MaximumSelections);
                 S->SetBoolField(TEXT("allow_repeated_selections"),false); S->SetBoolField(TEXT("owned_manifestations"),Slot.bAllowOwnedManifestation);
                 S->SetStringField(TEXT("binding_shape"),TEXT("ordered_distinct_participant_ids"));
+                S->SetBoolField(TEXT("own_semantic_memories"),Slot.bAllowOwnMemory);
             }
             OutSlots.Add(MakeShared<FJsonValueObject>(S)); return true;
         };
@@ -1283,6 +1299,16 @@ bool ResolveOperands(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const UOG
         TArray<TSharedPtr<FJsonValue>> Members;
         for (const auto& Selected:Node.PartyBindings.FindChecked(Slot.Name))
         {
+            if (Slot.bAllowOwnMemory)
+            {
+                const auto& Prior=Current->GetObjectField(TEXT("own_semantic_memories"))->GetArrayField(TEXT("entries"));
+                const auto* Before=Prior.FindByPredicate([&](const auto& V){return V->AsObject()->GetStringField(TEXT("memory_id"))==Selected.ToString();});
+                FObject Now;
+                if (!FOGIntelligenceMemoryContext::ReadEntry(Store,Perspective,Selected,Step.WorldTick,Now,Error)) return false;
+                if (!Before || !Now || Canonical((*Before)->AsObject())!=Canonical(Now))
+                { Error=TEXT("A selected memory changed, was forgotten or became inaccessible before the actual plan step."); return false; }
+                Members.Add(MakeShared<FJsonValueObject>(Now)); continue;
+            }
             bool Found=false; FName Kind; FString State; int64 Updated=0;
             if (!Store.TryReadEntity(Selected,Found,Kind,State,Updated,Error)) return false;
             if (!Found || Kind!=Slot.EntityKind || Updated>Step.WorldTick)

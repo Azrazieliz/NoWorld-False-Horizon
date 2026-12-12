@@ -89,6 +89,11 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
     { if (!Id.IsValid() || Perspectives.Contains(Id)) { Error=TEXT("Invalid intelligence perspective identity."); return false; } Perspectives.Add(Id); }
     if (Perspective!=EOGIntelligencePerspective::WorldAuthor && !WorldContextScopes.IsEmpty())
     { Error=TEXT("An individual intelligence cannot project hidden canonical World state."); return false; }
+    if (bIncludeOwnSemanticMemories && (Perspective!=EOGIntelligencePerspective::Individual ||
+        MaximumOwnSemanticMemories<=0 || MaximumOwnSemanticMemoryBytes<=0 ||
+        (PerspectiveEntityKind!=TEXT("ruler") && PerspectiveEntityKind!=TEXT("protagonist") &&
+         PerspectiveEntityKind!=TEXT("npc") && PerspectiveEntityKind!=TEXT("character_manifestation"))))
+    { Error=TEXT("Private semantic memory requires an actual individual and bounded own-memory scope."); return false; }
     if (bIncludeOwnLearnedTechniques && (MaximumOwnTechniquesExamined<=0 || MaximumOwnTechniqueEvidenceBytes<=0 ||
         (PerspectiveEntityKind!=TEXT("ruler") && PerspectiveEntityKind!=TEXT("protagonist") &&
             PerspectiveEntityKind!=TEXT("npc") && PerspectiveEntityKind!=TEXT("character_manifestation"))))
@@ -193,6 +198,8 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
         Names.Add(Op.OperatorId); TSet<FName> Slots;
         for (const auto& Slot:Op.Slots)
         {
+            if (Slot.bAllowOwnMemory || Slot.EntityKind==TEXT("semantic_memory"))
+            { Error=TEXT("Semantic memories require an ordered own-memory party operand."); return false; }
             if (Slot.bAllowOwnedManifestation && !bIncludeOwnedDispatchContext)
             { Error=TEXT("An owned Manifestation role requires the actual current owner command-context projection."); return false; }
             if (Slot.bAllowControlledCore && (!bIncludeOwnedDomainConcepts || Slot.EntityKind!=TEXT("domain_core")))
@@ -204,6 +211,10 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
         }
         for (const auto& Slot:Op.PartySlots)
         {
+            if (Slot.bAllowOwnMemory!=(Slot.EntityKind==TEXT("semantic_memory")) ||
+                (Slot.bAllowOwnMemory && (!bIncludeOwnSemanticMemories || Slot.bAllowOwnedManifestation ||
+                 Slot.bAllowPerspective || !Slot.KnowledgeFactKeys.IsEmpty())))
+            { Error=TEXT("A memory selection may only bind this individual's projected accessible semantic memories."); return false; }
             if (Slot.Name.IsNone() || Slot.EntityKind.IsNone() || Slots.Contains(Slot.Name) ||
                 Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause") || Slot.bAllowControlledCore ||
                 Slot.MinimumSelections<0 || Slot.MaximumSelections<=0 || Slot.MinimumSelections>Slot.MaximumSelections ||
