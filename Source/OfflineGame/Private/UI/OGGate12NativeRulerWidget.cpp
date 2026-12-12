@@ -169,6 +169,8 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGathering);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetTurnFormationEditor);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetContentPackages);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetTerritoryStrategy);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetNativeRecords);
         Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
         Core->OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleGatheringEvents);
         Core->OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleContentPackageReleaseEvents);
@@ -193,6 +195,8 @@ void UOGGate12NativeRulerWidget::NativeDestruct()
     ResetGathering();
     ResetCharacterDevelopment();
     ResetContentPackages();
+    ResetTerritoryStrategy();
+    ResetNativeRecords();
     if (UOGGameCoreSubsystem* Core = GetGameInstance()
             ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr)
     {
@@ -214,6 +218,7 @@ void UOGGate12NativeRulerWidget::NativeTick(
         bRestorePageScroll = false;
     }
     SynchronizeGachaUi();
+    RestoreNativeRecordFocus();
     if (bGatheringOpen && bGatheringRefresh && !bGatheringBusy)
     {
         bGatheringRefresh=false;
@@ -238,11 +243,17 @@ void UOGGate12NativeRulerWidget::NativeTick(
         if (Width>200.f && FMath::Abs(Width-LastContentLibraryWidth)>8.f) RebuildContentPackageRows();
         RestoreContentPackageFocus();
     }
+    const bool bTerritoryContextChanged=TerritoryStrategyRuler.IsValid() && (!Session || !Session->IsBoundToStoredRuler() ||
+        Session->BoundRulerId!=TerritoryStrategyRuler);
+    if (bTerritoryContextChanged) ResetTerritoryStrategy();
+    const bool bRecordsContextChanged=NativeRecordsRuler.IsValid() && (!Session || !Session->IsBoundToStoredRuler() ||
+        Session->BoundRulerId!=NativeRecordsRuler);
+    if (bRecordsContextChanged) ResetNativeRecords();
     const bool bInventoryContextChanged = SynchronizeInventoryContext(Session);
     const bool bNarrativeContextChanged = NarrativePageRulerId.IsValid() &&
         (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId != NarrativePageRulerId);
     if (bNarrativeContextChanged) ResetNarrativePage();
-    if (SynchronizeDevelopmentContext(Session) || bInventoryContextChanged || bNarrativeContextChanged)
+    if (SynchronizeDevelopmentContext(Session) || bInventoryContextChanged || bNarrativeContextChanged || bTerritoryContextChanged || bRecordsContextChanged)
         BuildCurrentPage();
     if (!bTurnFormationOpen&&RosterGrid&&Content&&Session&&Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&OpenIdentityIndex==INDEX_NONE)
     {
@@ -672,6 +683,8 @@ void UOGGate12NativeRulerWidget::RefreshFromCanonical()
     ClearNarrativeReview();
     ClearContentPackageReview();
     ClearTerritoryProjectReview();
+    ClearTerritoryStrategyReview();
+    ResetNativeRecordPage();
     if (!Screen) BuildRoot();
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
@@ -717,7 +730,11 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     CharacterSkillSummary = nullptr;
     ContentPackageRows.Reset();
     ContentPackageSummary.Reset();
+    NativeRecordRows.Reset();
+    NativeRecordSearchWidget.Reset();
     RosterGrid = nullptr;
+    SaveTerritoryMapView();
+    TerritoryHoldingRows.Reset();
     TerritoryMapWidget = nullptr;
     FullPageEmptyCharactersStage = nullptr;
     LastCharactersViewportHeight = 0.f;
@@ -742,6 +759,7 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
         ResetTerritoryProjectOrders();
         ResetDiplomacy();
         ResetGathering();
+        ClearTerritoryStrategyReview();
     }
     RefreshFrozenScene(Session ? Session->CurrentDestination
                               : EOGRulerPrimaryDestination::Home);
@@ -1425,178 +1443,6 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
 
 
 
-void UOGGate12NativeRulerWidget::BuildTerritory()
-{
-    UGameInstance* GI = GetGameInstance();
-    const UOGGate12RulerSessionSubsystem* Session = GI
-        ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!Session) return;
-
-    const FOGTerritoryViewModel& Territory = Session->TerritoryProjection;
-    AddMessage(Content,
-        FString::Printf(TEXT("%d territories"),
-            Territory.Territories.Num()), 19, TextMain);
-
-
-    // A real interactive known-trail viewport, not the fictional landscape
-    // from the Gate10 concept. Future accepted Gate02 map tiles can overlay
-    // this coordinate-true viewport without replacing its pan/zoom input.
-    AddMessage(Content, TEXT("KNOWN EXPLORATION"), 20, Gate12RulerGold);
-    TerritoryMapWidget = WidgetTree->ConstructWidget<UOGGate12ExploredMapWidget>(
-        UOGGate12ExploredMapWidget::StaticClass(), TEXT("ActualKnownTerritoryViewport"));
-    if (const UWorld* World = GetWorld())
-    {
-        const APlayerController* PC = World->GetFirstPlayerController();
-        const AOGWorldPrototypeCharacter* Pawn =
-            PC ? Cast<AOGWorldPrototypeCharacter>(PC->GetPawn()) : nullptr;
-        if (Pawn)
-        {
-            const FVector Position = Pawn->GetActorLocation();
-            TerritoryMapWidget->SetKnownWorldTrail(
-                Pawn->GetVisitedMapTrailForHud(),
-                FVector2D(Position.X,Position.Y));
-        }
-    }
-    UBorder* MapFrame = WidgetTree->ConstructWidget<UBorder>(
-        UBorder::StaticClass(), TEXT("TerritoryNativeMapFrame"));
-    MapFrame->SetBrushColor(FLinearColor(.008f,.007f,.014f,1.f));
-    MapFrame->SetPadding(FMargin(1.f));
-    UOverlay* MapLayers=WidgetTree->ConstructWidget<UOverlay>(
-        UOverlay::StaticClass(),TEXT("TerritoryRealMapAndOrnament"));
-    // A UserWidget containing only an unbounded Border can otherwise have
-    // zero desired size. Allocate real paint geometry for the graticule and
-    // accurate known exploration trail; never fake terrain/map discoveries.
-    USizeBox* MapPaintBounds=WidgetTree->ConstructWidget<USizeBox>(
-        USizeBox::StaticClass(),TEXT("TerritoryRealMapSlatePaintBounds"));
-    MapPaintBounds->SetMinDesiredWidth(380.f);
-    MapPaintBounds->SetMinDesiredHeight(710.f);
-    MapPaintBounds->AddChild(TerritoryMapWidget);
-    UOverlaySlot* MapFill=MapLayers->AddChildToOverlay(MapPaintBounds);
-    MapFill->SetHorizontalAlignment(HAlign_Fill);
-    MapFill->SetVerticalAlignment(VAlign_Fill);
-    UOGGate12GothicChromeWidget* MapEtch=
-        WidgetTree->ConstructWidget<UOGGate12GothicChromeWidget>(
-            UOGGate12GothicChromeWidget::StaticClass());
-    MapEtch->Configure(FLinearColor(.58f,.54f,.61f,1.f),INDEX_NONE,false);
-    MapEtch->SetVisibility(ESlateVisibility::HitTestInvisible);
-    UOverlaySlot* MapEtchFill=MapLayers->AddChildToOverlay(MapEtch);
-    MapEtchFill->SetHorizontalAlignment(HAlign_Fill);
-    MapEtchFill->SetVerticalAlignment(VAlign_Fill);
-    if (!TerritoryMapWidget->HasKnownTrail())
-    {
-        UTextBlock* Unexplored=WidgetTree->ConstructWidget<UTextBlock>(
-            UTextBlock::StaticClass(),TEXT("RealUnknownGeographyState"));
-        Unexplored->SetText(FText::FromString(TEXT("UNDISCOVERED WORLD")));
-        Unexplored->SetJustification(ETextJustify::Center);
-        Unexplored->SetColorAndOpacity(FSlateColor(
-            FLinearColor(.57f,.55f,.63f,.89f)));
-        Unexplored->SetFont(Gate10Type(29,true,true));
-        Unexplored->SetVisibility(ESlateVisibility::HitTestInvisible);
-        UOverlaySlot* Empty=MapLayers->AddChildToOverlay(Unexplored);
-        Empty->SetHorizontalAlignment(HAlign_Center);
-        Empty->SetVerticalAlignment(VAlign_Center);
-    }
-    MapFrame->AddChild(MapLayers);
-    USizeBox* MapHeight = WidgetTree->ConstructWidget<USizeBox>(
-        USizeBox::StaticClass(),TEXT("TerritoryMapViewportHeight"));
-    MapHeight->SetMinDesiredHeight(710.f);
-    MapHeight->AddChild(MapFrame);
-    Content->AddChildToVerticalBox(MapHeight)->SetPadding(FMargin(3.f,4.f,3.f,5.f));
-    UHorizontalBox* MapTools=WidgetTree->ConstructWidget<UHorizontalBox>(
-        UHorizontalBox::StaticClass(),TEXT("FrozenTerritoryMapTools"));
-    Content->AddChildToVerticalBox(MapTools);
-    for (const TPair<FString,FString>& Tool :
-        {TPair<FString,FString>(TEXT("+"),TEXT("map/zoom-in")),
-         TPair<FString,FString>(TEXT("-"),TEXT("map/zoom-out")),
-         TPair<FString,FString>(TEXT("CENTER"),TEXT("map/center"))})
-    {
-        UVerticalBox* ToolCell=WidgetTree->ConstructWidget<UVerticalBox>(
-            UVerticalBox::StaticClass());
-        MapTools->AddChildToHorizontalBox(ToolCell)
-            ->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-        AddAction(ToolCell,Tool.Key,Tool.Value);
-    }
-    if (!TerritoryMapWidget->HasKnownTrail())
-        AddMessage(Content,
-            TEXT("No mapped path has been discovered in this world yet."),
-            13, TextMuted);
-    else
-        AddMessage(Content,
-            TEXT("Known traversed path only. Drag to pan; pinch controls and scroll to zoom. Undiscovered geography remains hidden."),
-            12, TextMuted);
-    BuildDiplomacy(*Session);
-    if (Territory.Territories.IsEmpty())
-    {
-        ResetTerritoryProjectOrders();
-        AddMessage(Content,
-            TEXT("No territories are owned in this world."),
-            17, TextMuted);
-        return;
-    }
-
-    // Existing authoritative view-model overlays are navigation/filter state;
-    // no fictional coordinates, world map tiles or terrain are generated.
-    AddMessage(Content, TEXT("ANALYTICAL OVERLAY"), 16, Gate12RulerGold);
-    for (int32 Index = 0; Index < Territory.AnalyticalOverlays.Num(); ++Index)
-    {
-        const FName Overlay = Territory.AnalyticalOverlays[Index];
-        AddAction(Content,
-            FString::Printf(TEXT("%s%s"),
-                Index == SelectedTerritoryOverlayIndex ? TEXT("> ") : TEXT(""),
-                *Overlay.ToString()),
-            FString::Printf(TEXT("overlay/%d"), Index));
-    }
-
-    AddMessage(Content, TEXT("MY TERRITORIES"), 16, Gate12RulerGold);
-    const FOGTerritorySummaryViewModel* Chosen = nullptr;
-    for (int32 Index = 0; Index < Territory.Territories.Num(); ++Index)
-    {
-        const FOGTerritorySummaryViewModel& Entry = Territory.Territories[Index];
-        if (Entry.TerritoryId == SelectedTerritoryId ||
-            (!SelectedTerritoryId.IsValid() && Index == 0))
-            Chosen = &Entry;
-
-        AddAction(Content,
-            FString::Printf(TEXT("%s  %s  (%s)%s"),
-                Entry.bMainTerritory ? TEXT("MAIN") : TEXT("REGION"),
-                *Entry.TerritoryId.ToString(),
-                *Entry.ControlState.ToString(),
-                Entry.bContested ? TEXT(" [CONTESTED]") : TEXT("")),
-            FString::Printf(TEXT("territory/%d"), Index));
-    }
-
-    // The selected GUID may belong to a world that was replaced through
-    // recovery. Never show stale details; fall back to a real current row.
-    if (!Chosen && !Territory.Territories.IsEmpty())
-        Chosen = &Territory.Territories[0];
-
-    if (Chosen)
-    {
-        AddMessage(Content, TEXT("SELECTED HOLDING"), 18, Gate12RulerGold);
-        AddMessage(Content,
-            FString::Printf(TEXT("Territory ID: %s"), *Chosen->TerritoryId.ToString()),
-            15, TextMain);
-        AddMessage(Content,
-            FString::Printf(TEXT("Control: %s / Domain: %s"),
-                *Chosen->ControlState.ToString(), *Chosen->DomainState.ToString()),
-            15, TextMuted);
-        if (Chosen->RootLocationId.IsValid())
-            AddMessage(Content,
-                FString::Printf(TEXT("Root location: %s"),
-                    *Chosen->RootLocationId.ToString()), 15, TextMuted);
-        if (Chosen->bContested)
-            AddMessage(Content, TEXT("Control is contested."), 15, Gate12RulerGold);
-        SelectedTerritoryId = Chosen->TerritoryId;
-        BuildTerritoryProjectOrders(*Session, *Chosen);
-        BuildGathering(*Session,*Chosen);
-    }
-
-    AddMessage(Content,
-        TEXT("Interactive geographic imagery will appear only when a verified "
-             "Gate 02 location/terrain map is installed. No placeholder coordinates."),
-        14, TextMuted);
-}
-
 void UOGGate12NativeRulerWidget::BuildRecords()
 {
     UGameInstance* GI = GetGameInstance();
@@ -1620,10 +1466,10 @@ void UOGGate12NativeRulerWidget::BuildRecords()
         TEXT("REPORTS"), TEXT("CHRONICLE"), TEXT("CODEX"), TEXT("INTELLIGENCE")
     };
     static const TCHAR* IconMarks[4] = {
-        TEXT("âœ§"), TEXT("â™œ"), TEXT("â—‡"), TEXT("â—ˆ")
+        TEXT("✧"), TEXT("♜"), TEXT("◇"), TEXT("◈")
     };
     static const TCHAR* Subtitles[4] = {
-        TEXT("AUTHORITATIVE REPORTS"), TEXT("KNOWN HISTORY"),
+        TEXT("WORLD REPORTS"), TEXT("KNOWN HISTORY"),
         TEXT("DISCOVERED KNOWLEDGE"), TEXT("KNOWN INTELLIGENCE")
     };
     // The common approved Gate10 page chapter header is already painted
@@ -1696,11 +1542,10 @@ void UOGGate12NativeRulerWidget::BuildRecords()
             UTextBlock::StaticClass());
         FString RealSummary;
         if (Index==0)
-            RealSummary=FString::Printf(TEXT("%d VERIFIED"),
+            RealSummary=FString::Printf(TEXT("%d REPORTS"),
                 Session->RecordsProjection.ReportCount);
         else if (Index==1)
-            RealSummary=FString::Printf(TEXT("%d KNOWN"),
-                Session->ChronicleProjection.Num());
+            RealSummary=TEXT("EXPLORE YOUR HISTORY");
         else if (Index==2)
             RealSummary=TEXT("DISCOVERIES & KNOWLEDGE");
         else
@@ -1791,95 +1636,14 @@ void UOGGate12NativeRulerWidget::BuildRecords()
         USizeBox::StaticClass(), TEXT("RecordsGachaLanguageDetailedPanel"));
     // Long Reports/Chronicle/Intelligence histories are independent scrolling
     // pages, not clipped to the 380px footer of a four-card overview.
-    DetailHeight->SetMinDesiredHeight(980.f);
+    DetailHeight->SetMinDesiredHeight(280.f);
     DetailHeight->AddChild(DetailFrame);
     Content->AddChildToVerticalBox(DetailHeight)
         ->SetPadding(FMargin(7.f,13.f,7.f,10.f));
     AddMessage(Detail, Titles[FMath::Clamp(RecordsSection,0,3)], 20, TextMain);
 
-    FString Error;
-    if ((RecordsSection == 0 || RecordsSection == 1 || RecordsSection == 3) &&
-        !Session->RefreshRecordsDetail(Error))
-    {
-        AddMessage(Detail, Error.IsEmpty()
-            ? TEXT("Canonical Records unavailable.") : Error, 16, TextMuted);
-        return;
-    }
-    switch (RecordsSection)
-    {
-    case 0:
-    {
-        if (ExpandedReportOwner != Session->BoundRulerId)
-        {
-            ExpandedReportOwner = Session->BoundRulerId;
-            ExpandedReportId = FOGEntityId();
-        }
-        auto* Core = GI ? GI->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
-        auto* Store = Core ? Core->GetWorldStore() : nullptr;
-        if (!Core || !Store)
-        {
-            AddMessage(Detail, TEXT("World reports are unavailable."), 16, TextMuted);
-            break;
-        }
-        AddMessage(Detail,
-            FString::Printf(TEXT("%d verified reports / %d unacknowledged"),
-                Session->RecordsProjection.ReportCount,
-                Session->RecordsProjection.UnacknowledgedReportCount),
-            18, TextMain);
-        if (Session->ReportProjection.IsEmpty())
-        {
-            AddMessage(Detail, TEXT("No reports in this world."), 16, TextMuted);
-        }
-        for (const FOGReportRecord& Report : Session->ReportProjection)
-        {
-            FOGReportPresentation View;
-            const bool bExpanded = ExpandedReportId == Report.ReportId;
-            if (!FOGReportPresentation::Read(*Store, Session->BoundRulerId, Report, Core->GetCanonicalWorldTick(),
-                bExpanded, View, Error)) continue;
-
-            const FString Status = View.bUrgent ? TEXT("Urgent") : Report.bAcknowledged ? TEXT("Read") : TEXT("Unread");
-            AddMessage(Detail, View.Summary, 18, Report.bAcknowledged ? TextMuted : TextMain);
-            AddMessage(Detail, FString::Printf(TEXT("%s · World tick %lld"), *Status,
-                static_cast<long long>(Report.CreatedWorldTick)), 15, TextMuted);
-            if (View.DeadlineWorldTick >= 0)
-                AddMessage(Detail, FString::Printf(TEXT("Reclaim by World tick %lld"),
-                    static_cast<long long>(View.DeadlineWorldTick)), 16, TextMain);
-            if (bExpanded)
-            {
-                if (View.Analysis.IsEmpty()) AddMessage(Detail, TEXT("No further information is known."), 16, TextMuted);
-                for (const FString& Line : View.Analysis) AddMessage(Detail, Line, 16, TextMain);
-            }
-            const FString Key = Report.ReportId.ToString();
-            AddAction(Detail, bExpanded ? TEXT("CLOSE ANALYSIS") : TEXT("ANALYSIS"), TEXT("report/analysis/") + Key);
-            if (!Report.bAcknowledged) AddAction(Detail, TEXT("ACKNOWLEDGE REPORT"), TEXT("report/ack/") + Key);
-        }
-        break;
-    }
-    case 1:
-        if (Session->ChronicleProjection.IsEmpty())
-            AddMessage(Detail, TEXT("No known Chronicle entries."), 16, TextMuted);
-        for (const FOGChronicleEntryViewModel& Event : Session->ChronicleProjection)
-            AddMessage(Detail,
-                FString::Printf(TEXT("%s  /  world tick %lld"),
-                    *Event.EventType.ToString(), Event.WorldTick),
-                16, TextMain);
-        break;
-    case 2:
-        BuildNarrativeCodex(Detail);
-        break;
-    case 3:
-        if (Session->IntelligenceProjection.IsEmpty())
-            AddMessage(Detail, TEXT("No known Intelligence entries."), 16, TextMuted);
-        for (const FOGIntelligenceEntryViewModel& Entry : Session->IntelligenceProjection)
-        {
-            // Preserve the actual owner-scoped projection status. Do not
-            // reveal raw values or infer a source from authoritative world data.
-            const FString Belief = FOGReportPresentation::KnowledgeStateLabel(Entry.Knowledge.KnowledgeState);
-            AddMessage(Detail, FString::Printf(TEXT("%s / %s"), *Entry.FactKey.ToString(),
-                Belief.IsEmpty() ? TEXT("Unknown") : *Belief), 16, TextMain);
-        }
-        break;
-    }
+    if (RecordsSection==2) BuildNarrativeCodex(Detail);
+    else BuildNativeRecords(Detail,*Session);
 }
 
 void UOGGate12NativeRulerWidget::LoadSelectedPresentationPreference(
@@ -2167,6 +1931,18 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         return;
     }
 
+    if (Action.StartsWith(TEXT("record-view/")))
+    {
+        PlayerActionContext=TEXT("records");
+        HandleNativeRecordAction(Action,*Session);
+        return;
+    }
+    if (Action.StartsWith(TEXT("strategy/")))
+    {
+        PlayerActionContext=TEXT("strategy");
+        HandleTerritoryStrategyAction(Action,*Session);
+        return;
+    }
     if (Action.StartsWith(TEXT("package/")))
     {
         HandleContentPackageAction(Action,*Session);
@@ -2306,6 +2082,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
             if (Action == TEXT("map/zoom-in")) TerritoryMapWidget->StepZoom(1.3f);
             else if (Action == TEXT("map/zoom-out")) TerritoryMapWidget->StepZoom(1.f/1.3f);
             else if (Action == TEXT("map/center")) TerritoryMapWidget->RecenterView();
+            SaveTerritoryMapView();
         }
         return;
     }

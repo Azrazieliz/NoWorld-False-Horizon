@@ -10,7 +10,7 @@ class UOGGameCoreSubsystem;
 struct FStreamableHandle;
 
 UENUM(BlueprintType)
-enum class EOGWorldConstructionResidency : uint8 { Inactive, Waiting, Loading, SemanticOnly, Ready, Unavailable };
+enum class EOGWorldConstructionResidency : uint8 { Inactive, Waiting, Loading, SemanticOnly, Ready, Unavailable, Realizing };
 
 /** Realizes an already committed geographic construction beneath its actual
  * streamed parent frame. It never writes geography or substitutes source assets. */
@@ -24,6 +24,12 @@ public:
     UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly) EOGWorldConstructionResidency Residency=EOGWorldConstructionResidency::Inactive;
     /** Diagnostic detail; normal game presentation uses Residency. */
     UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly) FString Status;
+    /** Native scheduling budgets only. Every committed node is eventually
+     * prepared; neither value changes population, geometry or game time. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="World|Scheduling",meta=(ClampMin="1"))
+    int32 MaximumPreparationOperationsPerFrame=32;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="World|Scheduling",meta=(ClampMin="0.01"))
+    double MaximumPreparationMillisecondsPerFrame=2.0;
     UFUNCTION(BlueprintCallable,Category="OfflineGame|World") bool RealizeConstruction(const FOGEntityId& Request,FString& Error);
     UFUNCTION(BlueprintCallable,Category="OfflineGame|World") void ReleaseConstruction();
     /** Resolves a genuine native instance contact to its stable canonical Location. */
@@ -45,6 +51,10 @@ private:
     FOGWorldConstructionSnapshot Snapshot;
     FDelegateHandle ReleaseHandle,EventHandle,DefinitionHandle;
     uint64 LoadGeneration=0;
+    enum class EPreparation : uint8 { None,Nodes,Frames,Meshes,Commit };
+    EPreparation Preparation=EPreparation::None;
+    TMap<FName,int32> MeshGroups;
+    int32 NextNode=0,NextFrame=0,NextMesh=0;
     bool bRefresh=false,bStarting=false,bClearing=false;
     void ObserveRuntime();
     void StopObservation();
@@ -53,6 +63,9 @@ private:
     bool ReadCanonical(FString& Error);
     bool CheckNativePrerequisites(bool bAllowOwnFrames,FString& Error);
     void CompleteLoad(uint64 Generation);
+    void AdvancePreparation();
+    bool PrepareNode(const FOGConstructedWorldNode& Node,FString& Error);
+    void CommitPreparedConstruction(uint64 Generation);
     void HandleEvents(const TArray<FOGWorldEvent>& Events);
     void HandleDefinitions(int64 Revision);
     void HandleRuntimeRelease();

@@ -10,7 +10,9 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGCivilizationLogisticsService.h"
+#include "World/OGLogisticsManagement.h"
 #include "World/OGDomainCoreService.h"
+#include "World/OGDomainManagement.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGStrategicRuleExecution.h"
@@ -239,6 +241,54 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         return Ok;
     }
     if (auto* Library = UOGDefinitionLibrary::Get()) Library->EnsureDiscovered();
+    // A native review is an optional staleness guard, never action authority.
+    // Core has already pumped the real clock. Recheck the exact selected
+    // source/costs here so that due work cannot change a reviewed command on
+    // the boundary between the interface and this transaction.
+    if (Payload->HasField(TEXT("management_review_witness")))
+    {
+        FString Expected,Actual;
+        if (!Payload->TryGetStringField(TEXT("management_review_witness"),Expected) || Expected.IsEmpty())
+        { Error=TEXT("The Domain management review is unavailable."); return false; }
+        if (Command.Action==EOGWorldStrategicAction::CoreOperation)
+        {
+            FOGDomainOperationReview Review;
+            if (!FOGDomainManagement::ReviewOperation(Store,Host,Ruler,Command.SubjectId,Command.DefinitionId,
+                Command.TargetId,Tick,Review,Error)) return false;
+            if (!Review.bMayRequest) { Error=TEXT("The reviewed Core action is no longer available."); return false; }
+            Actual=Review.Witness;
+        }
+        else if (Command.Action==EOGWorldStrategicAction::CrystallizeCore)
+        {
+            FOGDomainGenesisReview Review;
+            if (!FOGDomainManagement::ReviewGenesis(Store,Host,Ruler,Command.TerritoryId,Command.DefinitionId,
+                Tick,Review,Error)) return false;
+            if (!Review.bAvailable) { Error=TEXT("Core crystallization is no longer available."); return false; }
+            Actual=Review.Witness;
+        }
+        else { Error=TEXT("This command does not accept a Domain management review."); return false; }
+        if (Expected!=Actual) { Error=TEXT("The Domain changed after review. Review its current state before confirming."); return false; }
+    }
+    if (Payload->HasField(TEXT("logistics_review_witness")))
+    {
+        FString Expected;
+        if (Command.Action!=EOGWorldStrategicAction::StartShipment ||
+            !Payload->TryGetStringField(TEXT("logistics_review_witness"),Expected) || Expected.IsEmpty())
+        { Error=TEXT("The resource-shipment review is unavailable for this command."); return false; }
+        FOGShipmentRequest Request; Request.OwnerId=Ruler; Request.ProviderId=Command.SubjectId;
+        Request.DestinationOwnerId=Command.TargetId; Request.RouteIds=Command.Participants; Request.Cargo=Command.Resources;
+        if (!CommandId(Payload,TEXT("source_owner_id"),Request.SourceOwnerId,Error) ||
+            !CommandId(Payload,TEXT("moving_army_id"),Request.MovingArmyId,Error) ||
+            !CommandId(Payload,TEXT("reinforce_army_id"),Request.ReinforceArmyId,Error)) return false;
+        const TArray<TSharedPtr<FJsonValue>>* Physical=nullptr;
+        if (Payload->HasField(TEXT("physical_cargo")) &&
+            (!Payload->TryGetArrayField(TEXT("physical_cargo"),Physical) || !Physical || !Physical->IsEmpty()))
+        { Error=TEXT("A resource-only shipment review cannot authorize different physical cargo."); return false; }
+        FOGLogisticsDepartureReview Review;
+        if (!FOGLogisticsManagement::ReviewResourceShipment(Store,Host,Request,Tick,Review,Error)) return false;
+        if (!Review.bMayRequest || Review.Witness!=Expected)
+        { Error=TEXT("The route, cargo or departure charges changed. Review the shipment again."); return false; }
+    }
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed = false;
     RootRegistrations.Reset();

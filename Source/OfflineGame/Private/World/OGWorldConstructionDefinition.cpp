@@ -1,6 +1,7 @@
 #include "World/OGWorldConstruction.h"
 #include "OGSovereigntyJson.h"
 #include "Random/OGDeterministicRng.h"
+#include <cmath>
 
 namespace
 {
@@ -23,6 +24,111 @@ bool EligibleParent(const FOGWorldConstructionArchetype& Archetype,const TArray<
     for (const auto Tag:Archetype.ExcludedParentTags) if (Tags.Contains(Tag)) return false;
     return true;
 }
+
+/** An order-statistic view of the original sorted anchor indices. Removing a
+ * rank is exactly the old Candidates.RemoveAt(rank), without copying the
+ * remaining anchor array for every node. Rejected trials are restored after
+ * the node; only its accepted anchor remains unavailable. */
+class FAnchorAvailability
+{
+public:
+    explicit FAnchorAvailability(int32 Count):Remaining(Count)
+    {
+        Tree.SetNumUninitialized(Count);
+        for (int32 Index=0;Index<Count;++Index)
+        {
+            const uint32 OneBased=static_cast<uint32>(Index)+1u;
+            Tree[Index]=static_cast<int32>(OneBased & (~OneBased+1u));
+        }
+        if (Count>0) { HighestStep=1; while (HighestStep<=Count/2) HighestStep*=2; }
+    }
+    int32 Num() const { return Remaining; }
+    int32 Take(int32 Rank)
+    {
+        if (Rank<0 || Rank>=Remaining) return INDEX_NONE;
+        int32 Index=-1,Prefix=Rank+1;
+        for (int32 Step=HighestStep;Step>0;Step/=2)
+        {
+            const int64 Next=static_cast<int64>(Index)+Step;
+            if (Next<Tree.Num() && Tree[static_cast<int32>(Next)]<Prefix)
+            { Index=static_cast<int32>(Next); Prefix-=Tree[Index]; }
+        }
+        const int32 Anchor=Index+1;
+        Add(Anchor,-1); return Anchor;
+    }
+    void Restore(int32 Anchor) { Add(Anchor,1); }
+private:
+    TArray<int32> Tree;
+    int32 Remaining=0,HighestStep=0;
+    void Add(int32 Anchor,int32 Delta)
+    {
+        Remaining+=Delta;
+        for (int32 Index=Anchor;Index<Tree.Num();)
+        {
+            Tree[Index]+=Delta;
+            const int64 Next=static_cast<int64>(Index)|(static_cast<int64>(Index)+1);
+            if (Next>=Tree.Num()) break;
+            Index=static_cast<int32>(Next);
+        }
+    }
+};
+
+struct FPlacementCell
+{
+    int64 X=0,Y=0,Z=0;
+    bool operator==(const FPlacementCell& Other) const
+    { return X==Other.X && Y==Other.Y && Z==Other.Z; }
+    friend uint32 GetTypeHash(const FPlacementCell& Cell)
+    { return HashCombine(HashCombine(::GetTypeHash(Cell.X),::GetTypeHash(Cell.Y)),::GetTypeHash(Cell.Z)); }
+};
+
+/** Conservative candidate indexing only. The final acceptance predicate is
+ * the unchanged exact FVector squared-distance comparison. Unrepresentable
+ * cells fall back to the original scan, never a different placement policy. */
+class FPlacementSpacing
+{
+public:
+    explicit FPlacementSpacing(double Distance):DistanceSquared(FMath::Square(Distance)),CellWidth(2.0*Distance) {}
+    bool Conflicts(const FVector& Position) const
+    {
+        if (DistanceSquared==0.0) return false;
+        const auto Near=[&](int32 Index){return FVector::DistSquared(Positions[Index],Position)<DistanceSquared;};
+        FPlacementCell Cell;
+        if (!TryCell(Position,Cell))
+            return Positions.ContainsByPredicate([&](const FVector& Previous){return FVector::DistSquared(Previous,Position)<DistanceSquared;});
+        for (int32 Index:Unindexed) if (Near(Index)) return true;
+        // A cell is twice the separation. An additional one-cell halo covers
+        // floating division at cell edges; it cannot change the final check.
+        for (int32 X=-2;X<=2;++X) for (int32 Y=-2;Y<=2;++Y) for (int32 Z=-2;Z<=2;++Z)
+            if (const auto* Candidates=Cells.Find({Cell.X+X,Cell.Y+Y,Cell.Z+Z}))
+                for (int32 Index:*Candidates) if (Near(Index)) return true;
+        return false;
+    }
+    void Add(const FVector& Position)
+    {
+        if (DistanceSquared==0.0) return;
+        const int32 Index=Positions.Add(Position); FPlacementCell Cell;
+        if (TryCell(Position,Cell)) Cells.FindOrAdd(Cell).Add(Index);
+        else Unindexed.Add(Index);
+    }
+private:
+    double DistanceSquared=0.0,CellWidth=0.0;
+    TArray<FVector> Positions;
+    TArray<int32> Unindexed;
+    TMap<FPlacementCell,TArray<int32>> Cells;
+    bool TryCell(const FVector& Position,FPlacementCell& Out) const
+    {
+        if (CellWidth<=0.0 || !FMath::IsFinite(CellWidth) || Position.ContainsNaN()) return false;
+        const double X=Position.X/CellWidth,Y=Position.Y/CellWidth,Z=Position.Z/CellWidth;
+        // Far below int64 and double's adjacent-integer boundary. Extreme
+        // source coordinates remain supported by the exact linear fallback.
+        constexpr double Limit=281474976710656.0; // 2^48, numerical indexing only.
+        if (!FMath::IsFinite(X) || !FMath::IsFinite(Y) || !FMath::IsFinite(Z) ||
+            FMath::Abs(X)>Limit || FMath::Abs(Y)>Limit || FMath::Abs(Z)>Limit) return false;
+        Out={static_cast<int64>(std::floor(X)),static_cast<int64>(std::floor(Y)),static_cast<int64>(std::floor(Z))};
+        return true;
+    }
+};
 }
 
 bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& Error) const
@@ -131,8 +237,8 @@ bool FOGWorldConstructionService::Build(const UOGWorldConstructionDefinition& De
                     static_cast<uint64>(Layer.MaximumCountPerParent)-Layer.MinimumCountPerParent+1));
                 if (Count>0 && Choices.IsEmpty()) return Failure(Error,TEXT("No authored constituent is compatible with this geographic parent."));
                 if (Count>MAX_int32-Nodes.Num()) return Failure(Error,TEXT("Geographic plan exceeds this native array representation; partition the construction into dependent regions."));
-                TArray<int32> Available; for (int32 I=0;I<Layer.Anchors.Num();++I) Available.Add(I);
-                TArray<FVector> Positions;
+                FAnchorAvailability Available(Layer.Anchors.Num());
+                FPlacementSpacing Spacing(static_cast<double>(Layer.MinimumSeparationCentimeters));
                 for (int32 Ordinal=0;Ordinal<Count;++Ordinal)
                 {
                     const FString Key=ParentKey+TEXT(":")+LexToString(Ordinal);
@@ -140,15 +246,17 @@ bool FOGWorldConstructionService::Build(const UOGWorldConstructionDefinition& De
                     FName Archetype;
                     for (const auto* Choice:Choices)
                     { if (Selection<static_cast<uint64>(Choice->Weight)) { Archetype=Choice->Archetype; break; } Selection-=static_cast<uint64>(Choice->Weight); }
-                    FTransform Local; bool Placed=false; TArray<int32> Candidates=Available;
+                    FTransform Local; bool Placed=false; TArray<int32> AttemptedAnchors;
+                    int32 AcceptedAnchor=INDEX_NONE;
                     for (int32 Attempt=0;Attempt<Layer.PlacementAttemptsPerNode && !Placed;++Attempt)
                     {
                         int32 Anchor=INDEX_NONE;
                         if (Layer.Placement==EOGWorldPlacement::AuthoredAnchors)
                         {
-                            if (Candidates.IsEmpty()) break;
-                            const int32 Candidate=static_cast<int32>(Draw(Rng,Candidates.Num())); Anchor=Candidates[Candidate];
-                            Candidates.RemoveAt(Candidate); Local=Layer.Anchors[Anchor];
+                            if (Available.Num()==0) break;
+                            Anchor=Available.Take(static_cast<int32>(Draw(Rng,Available.Num())));
+                            if (!Layer.Anchors.IsValidIndex(Anchor)) return Failure(Error,TEXT("The native ordered anchor representation is unavailable."));
+                            AttemptedAnchors.Add(Anchor); Local=Layer.Anchors[Anchor];
                         }
                         else
                         {
@@ -157,10 +265,10 @@ bool FOGWorldConstructionService::Build(const UOGWorldConstructionDefinition& De
                             Local=FTransform(Layer.BoundsMinimum+(Layer.BoundsMaximum-Layer.BoundsMinimum)*Unit);
                         }
                         const FVector Position=Local.GetTranslation();
-                        const double Distance2=FMath::Square(static_cast<double>(Layer.MinimumSeparationCentimeters));
-                        Placed=!Positions.ContainsByPredicate([&](const auto& Previous){return FVector::DistSquared(Previous,Position)<Distance2;});
-                        if (Placed) { Positions.Add(Position); if (Anchor!=INDEX_NONE) Available.RemoveSingle(Anchor); }
+                        Placed=!Spacing.Conflicts(Position);
+                        if (Placed) { Spacing.Add(Position); AcceptedAnchor=Anchor; }
                     }
+                    for (int32 Anchor:AttemptedAnchors) if (Anchor!=AcceptedAnchor) Available.Restore(Anchor);
                     if (!Placed) return Failure(Error,TEXT("Authored geography cannot satisfy its spatial constraints within its sampling budget; no partial geography was published."));
                     FOGConstructedWorldNode Node; Node.LocationId=OGSovereigntyJson::StableId(TEXT("constructed_location"),Request.RequestId.ToString()+TEXT(":")+Key);
                     Node.ParentLocationId=ParentId; Node.Layer=Layer.Key; Node.Archetype=Archetype; Node.RootLocalTransform=Local*ParentTransform;

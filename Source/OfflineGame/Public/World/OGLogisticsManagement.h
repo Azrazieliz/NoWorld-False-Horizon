@@ -1,0 +1,59 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "World/OGTransportDefinition.h"
+
+class IOGWorldStore;
+class FOGOptionalPackageHost;
+
+struct OFFLINEGAME_API FOGLogisticsResourceReview
+{
+    FOGContentId Id;
+    int64 Amount=0;
+    int64 Balance=0;
+    /** For departure charges paid from the same wallet as the cargo. */
+    int64 AvailableAfterCargo=0;
+};
+struct OFFLINEGAME_API FOGLogisticsLegReview
+{
+    FOGEntityId RouteId,OriginLocationId,DestinationLocationId;
+    FOGContentId MechanismId;
+    FName Status;
+    FOGLargeNumber Load,RouteCapacity,ProviderCapacity;
+    int64 AuthoredDuration=0;
+    bool bLocalDuration=false;
+    int32 KnownRiskBps=0;
+    bool bCurrentlyConnected=false;
+    TArray<FOGProjectResourceCost> DepartureCosts;
+};
+/** Review of commodity cargo for the native shipment composer. Physical item
+ * custody and army deployments retain their existing distinct command paths. */
+struct OFFLINEGAME_API FOGLogisticsDepartureReview
+{
+    FOGEntityId OwnerId,ProviderId,SourceOwnerId,DestinationOwnerId;
+    FOGEntityId OriginLocationId,DestinationLocationId;
+    TArray<FOGLogisticsResourceReview> Cargo,DepartureCosts;
+    TArray<FOGLogisticsLegReview> Legs;
+    bool bMayRequest=false;
+    FName BlockedReason;
+    FString Witness;
+};
+struct OFFLINEGAME_API FOGLogisticsShipmentView
+{
+    FOGEntityId ShipmentId,OwnerId,ProviderId,SourceOwnerId,DestinationOwnerId;
+    FOGEntityId OriginLocationId,DestinationLocationId,CurrentLocationId;
+    FName Status;
+    int64 CreatedWorldTick=0,UpdatedWorldTick=0;
+    TArray<FOGProjectResourceCost> Cargo;
+    TArray<FOGEntityId> RouteIds;
+};
+struct OFFLINEGAME_API FOGLogisticsManagement
+{
+    /** No escrow, reservations, source consumption or time advancement occurs.
+     * The new shipment's subject-dependent eligibility is settled on departure
+     * by the original StartShipment transaction, never by a fabricated subject. */
+    static bool ReviewResourceShipment(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+        const FOGShipmentRequest& Request,int64 Tick,FOGLogisticsDepartureReview& Out,FString& Error);
+    static bool ReadOwnedShipment(IOGWorldStore& Store,const FOGEntityId& Owner,
+        const FOGEntityId& Shipment,int64 Tick,FOGLogisticsShipmentView& Out,FString& Error);
+};

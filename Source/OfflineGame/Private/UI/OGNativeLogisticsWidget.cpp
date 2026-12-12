@@ -1,0 +1,447 @@
+#include "UI/OGNativeLogisticsWidget.h"
+
+#include "OGNativeTerritoryPresentation.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/Overlay.h"
+#include "Components/SizeBox.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
+#include "Engine/GameInstance.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGGate12RulerSessionSubsystem.h"
+#include "Runtime/OGWorldStrategicRuntime.h"
+#include "UI/OGNativeUiStyle.h"
+#include "UI/OGReactiveUiSubsystem.h"
+#include "World/OGProjectService.h"
+#include "World/OGRulerDiplomacyService.h"
+#include "World/OGSharedWorldStateService.h"
+#include "World/OGTerritoryControlService.h"
+
+using namespace OGNativeTerritoryPresentation;
+namespace
+{
+const FLinearColor CargoGold(.78f,.68f,.47f,1.f),CargoMuted(.63f,.65f,.70f,1.f),CargoWarning(.9f,.63f,.44f,1.f);
+void AddChoice(TMap<FString,FOGEntityId>& Options,const FOGEntityId& Id,const FString& Title)
+{
+    if (!Id.IsValid()) return;
+    for (const auto& Pair:Options) if (Pair.Value==Id) return;
+    FString Unique=Title; int32 Ordinal=2;
+    while (Options.Contains(Unique)) Unique=Title+FString::Printf(TEXT(" · %d"),Ordinal++);
+    Options.Add(Unique,Id);
+}
+bool ContainsChoice(const TMap<FString,FOGEntityId>& Options,const FOGEntityId& Id)
+{ for (const auto& Pair:Options) if (Pair.Value==Id) return true; return false; }
+FString ChoiceName(const TMap<FString,FOGEntityId>& Options,const FOGEntityId& Id)
+{ for (const auto& Pair:Options) if (Pair.Value==Id) return Pair.Key; return TEXT("Unavailable"); }
+bool Quantity(const FString& Text,int64& Out)
+{
+    const FString Value=Text.TrimStartAndEnd(); Out=0;
+    if (Value.IsEmpty()) return true;
+    for (const TCHAR Char:Value)
+    {
+        if (Char<TEXT('0') || Char>TEXT('9') || Out>(MAX_int64-(Char-TEXT('0')))/10) return false;
+        Out=Out*10+(Char-TEXT('0'));
+    }
+    return true;
+}
+FString ShipmentStatus(FName Status)
+{
+    if (Status==TEXT("active")) return TEXT("In transit");
+    if (Status==TEXT("delivered")) return TEXT("Delivered");
+    if (Status==TEXT("awaiting_route")) return TEXT("Waiting at a waypoint");
+    if (Status==TEXT("returned_to_waypoint")) return TEXT("Returned to a waypoint");
+    if (Status==TEXT("returned")) return TEXT("Returned");
+    if (Status==TEXT("interrupted")) return TEXT("Interrupted");
+    if (Status==TEXT("awaiting_outcome")) return TEXT("Awaiting the journey's outcome");
+    if (Status==TEXT("lost")) return TEXT("Lost");
+    if (Status==TEXT("captured")) return TEXT("Captured");
+    if (Status==TEXT("delayed")) return TEXT("Delayed");
+    return TEXT("Current status unavailable");
+}
+FString Blocked(FName Reason)
+{
+    if (Reason==TEXT("cargo")) return TEXT("The source does not hold the selected cargo amount.");
+    if (Reason==TEXT("departure_cost")) return TEXT("The Ruler's remaining resources do not cover the first departure charges.");
+    if (Reason==TEXT("capacity")) return TEXT("The first route or provider cannot carry this load alongside its current journeys.");
+    if (Reason==TEXT("stockpile")) return TEXT("The chosen route does not connect the selected stockpiles.");
+    if (Reason==TEXT("route")) return TEXT("The first route's physical connection is currently unavailable.");
+    return TEXT("This shipment cannot depart in its current state.");
+}
+}
+
+void UOGNativeLogisticsActionButton::Invoke() { if (Panel) Panel->Invoke(Action); }
+void UOGNativeLogisticsSelector::Changed(FString Selected,ESelectInfo::Type) { if (Panel) Panel->Select(Field,Selected); }
+void UOGNativeLogisticsQuantityBox::Changed(const FText& Value) { if (Panel) Panel->SetCargo(Resource,Value); }
+
+void UOGNativeLogisticsWidget::NativeOnInitialized()
+{
+    Super::NativeOnInitialized();
+    if (WidgetTree)
+    { Body=WidgetTree->ConstructWidget<UVerticalBox>(); WidgetTree->RootWidget=Body; Rebuild(); }
+}
+void UOGNativeLogisticsWidget::NativeConstruct()
+{
+    Super::NativeConstruct();
+    if (auto* Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr)
+    {
+        ObservedCore=Core; Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::ClearContext);
+    }
+}
+void UOGNativeLogisticsWidget::NativeDestruct()
+{
+    if (auto* Core=ObservedCore.Get()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    ObservedCore.Reset(); ClearReview(); Super::NativeDestruct();
+}
+void UOGNativeLogisticsWidget::NativeTick(const FGeometry& Geometry,float DeltaSeconds)
+{
+    Super::NativeTick(Geometry,DeltaSeconds);
+    auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (Owner.IsValid() && (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Owner)) ClearContext();
+    if (!FocusAction.IsEmpty() && WidgetTree)
+    {
+        const FString Requested=MoveTemp(FocusAction);
+        WidgetTree->ForEachWidget([&](UWidget* Widget)
+        { if (auto* Action=Cast<UOGNativeLogisticsActionButton>(Widget); Action && Action->Action==Requested && Action->GetIsEnabled()) Action->SetKeyboardFocus(); });
+    }
+}
+void UOGNativeLogisticsWidget::ClearReview()
+{ RequestId=FOGEntityId(); Reviewed=FOGLogisticsDepartureReview(); ReviewedRequest=FOGShipmentRequest(); if (ReviewBody) ReviewBody->ClearChildren(); }
+void UOGNativeLogisticsWidget::ClearContext()
+{
+    ClearReview(); Owner=HoldingId=RootLocation=Provider=SourceOwner=DestinationOwner=NextRoute=FOGEntityId();
+    Providers.Reset(); Sources.Reset(); Destinations.Reset(); NextRoutes.Reset(); Names.Reset(); Locations.Reset(); Routes.Reset();
+    Path.Reset(); CargoText.Reset(); CargoChoices.Reset(); HistoryBefore=HistoryNext=FOGWorldEventCursor(); HistoryBack.Reset();
+    Feedback.Reset(); FocusAction.Reset(); if (Body) Body->ClearChildren(); ReviewBody=nullptr;
+}
+void UOGNativeLogisticsWidget::BindContext(const FOGEntityId& Ruler,const FOGTerritorySummaryViewModel& Holding)
+{
+    if (Owner!=Ruler || HoldingId!=Holding.TerritoryId || RootLocation!=Holding.RootLocationId) ClearContext();
+    Owner=Ruler; HoldingId=Holding.TerritoryId; RootLocation=Holding.RootLocationId;
+    if (!Provider.IsValid()) Provider=Owner;
+    if (!SourceOwner.IsValid()) SourceOwner=HoldingId;
+    if (!DestinationOwner.IsValid()) DestinationOwner=Owner;
+    Rebuild();
+}
+bool UOGNativeLogisticsWidget::Resolve(UOGGameCoreSubsystem*& Core,UOGGate12RulerSessionSubsystem*& Session,IOGWorldStore*& Store,FString& Error) const
+{
+    auto* GI=GetGameInstance(); Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr; Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
+    if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive() || !Session || !Session->IsBoundToStoredRuler() ||
+        Session->BoundRulerId!=Owner || Session->CurrentDestination!=EOGRulerPrimaryDestination::Territory ||
+        !Session->TerritoryProjection.Territories.ContainsByPredicate([&](const auto& H)
+            {return H.TerritoryId==HoldingId && H.RootLocationId==RootLocation && RetainsHolding(H.ControlState);}))
+    { Error=TEXT("The current owned holding is unavailable for logistics."); return false; }
+    return true;
+}
+void UOGNativeLogisticsWidget::Text(UVerticalBox* Parent,const FString& Value,int32 Size,const FLinearColor& Color)
+{
+    if (!Parent || !WidgetTree || Value.IsEmpty()) return;
+    auto* Caption=WidgetTree->ConstructWidget<UTextBlock>(); Caption->SetText(FText::FromString(Value));
+    Caption->SetFont(FOGNativeUiStyle::Typography(Size>=22?EOGNativeTextRole::Heading:Size<18?EOGNativeTextRole::Caption:EOGNativeTextRole::Body));
+    Caption->SetColorAndOpacity(Color); Caption->SetAutoWrapText(true); Parent->AddChildToVerticalBox(Caption)->SetPadding(FMargin(0.f,6.f));
+}
+void UOGNativeLogisticsWidget::Button(UVerticalBox* Parent,const FString& Caption,const FString& Action,bool Enabled)
+{
+    auto* Control=WidgetTree->ConstructWidget<UOGNativeLogisticsActionButton>(); Control->Panel=this; Control->Action=Action;
+    Control->SetIsEnabled(Enabled && !bBusy); FOGNativeUiStyle::SkinButton(*Control); Control->OnClicked.AddDynamic(Control,&UOGNativeLogisticsActionButton::Invoke);
+    auto* Label=WidgetTree->ConstructWidget<UTextBlock>(); Label->SetText(FText::FromString(Caption)); Label->SetAutoWrapText(true);
+    Label->SetFont(FOGNativeUiStyle::Typography(EOGNativeTextRole::Body,true)); Label->SetJustification(ETextJustify::Center);
+    Control->AddChild(Label); auto* Bounds=WidgetTree->ConstructWidget<USizeBox>(); Bounds->SetMinDesiredHeight(54.f); Bounds->AddChild(Control);
+    Parent->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,Bounds,EOGNativeSurface::Action))->SetPadding(FMargin(0.f,5.f));
+}
+void UOGNativeLogisticsWidget::Selector(const FString& Caption,FName Field,const TMap<FString,FOGEntityId>& Options,const FOGEntityId& Selected)
+{
+    Text(Body,Caption,19,CargoGold); auto* Select=WidgetTree->ConstructWidget<UOGNativeLogisticsSelector>(); Select->Panel=this; Select->Field=Field;
+    TArray<FString> Labels; Options.GetKeys(Labels); Labels.Sort();
+    for (const auto& Name:Labels) Select->AddOption(Name);
+    Select->SetSelectedOption(ChoiceName(Options,Selected)); Select->SetIsEnabled(!Options.IsEmpty());
+    Select->OnSelectionChanged.AddDynamic(Select,&UOGNativeLogisticsSelector::Changed); Body->AddChildToVerticalBox(Select);
+}
+
+bool UOGNativeLogisticsWidget::ReadChoices(UOGGate12RulerSessionSubsystem& Session,IOGWorldStore& Store,int64 Tick,FString& Error)
+{
+    Providers.Reset(); Sources.Reset(); Destinations.Reset(); NextRoutes.Reset(); Names.Reset(); Locations.Reset(); Routes.Reset();
+    AddChoice(Providers,Owner,TEXT("Your Ruler")); AddChoice(Sources,Owner,TEXT("Your Ruler's inventory")); AddChoice(Destinations,Owner,TEXT("Your Ruler's inventory"));
+    Names.Add(Owner,TEXT("Your Ruler"));
+    TSet<FOGEntityId> ControlledHoldings;
+    for (const auto& Holding:Session.TerritoryProjection.Territories)
+    {
+        if (!RetainsHolding(Holding.ControlState)) continue;
+        const FString Name=KnownEntityTitle(Store,Holding.TerritoryId,Holding.bMainTerritory?TEXT("Main territory"):TEXT("Owned territory"));
+        Names.Add(Holding.TerritoryId,Name); Locations.Add(Holding.RootLocationId,Name);
+        if (Holding.ControlState!=TEXT("displaced"))
+        {
+            ControlledHoldings.Add(Holding.TerritoryId); AddChoice(Destinations,Holding.TerritoryId,Name+TEXT(" · Stockpile"));
+            if (Holding.TerritoryId==HoldingId) AddChoice(Sources,Holding.TerritoryId,Name+TEXT(" · Stockpile"));
+        }
+    }
+    for (const auto& Identity:Session.OwnedRoster)
+        for (const auto& M:Identity.Manifestations)
+        {
+            if (M.bLocked || M.AcquisitionWorldTick>Tick) continue;
+            FString Name=Label(TEXT("identity"),Identity.IdentityId,TEXT("Owned Manifestation"));
+            if (!M.BuildLabel.IsEmpty()) Name+=TEXT(" · ")+M.BuildLabel;
+            AddChoice(Providers,M.ManifestationId,Name); Names.Add(M.ManifestationId,Name);
+        }
+    TArray<FOGEntityId> Ids;
+    if (!Store.ListEntityIdsByKind(TEXT("domain_core"),Ids,Error)) return false;
+    for (const auto& Id:Ids)
+    {
+        bool Found=false; FOGDomainCoreRecord Core;
+        if (!Store.TryReadDomainCore(Id,Found,Core,Error)) return false;
+        if (!Found || Core.CreatedWorldTick>Tick || Core.ControllerRulerId!=Owner || !ControlledHoldings.Contains(Core.TerritoryId)) continue;
+        const FString Name=KnownEntityTitle(Store,Id,TEXT("Owned Core"))+TEXT(" · ")+Names.FindRef(Core.TerritoryId);
+        Names.Add(Id,Name); AddChoice(Destinations,Id,Name);
+        if (Core.TerritoryId==HoldingId) AddChoice(Sources,Id,Name);
+    }
+    TArray<FOGRulerDiplomacyFaction> Led,Known;
+    if (!FOGRulerDiplomacyService(Store).ReadFactions(Owner,Led,Known,Error,Tick) || !Store.ListEntityIdsByKind(TEXT("army"),Ids,Error)) return false;
+    for (const auto& Id:Ids)
+    {
+        bool Found=false; FOGArmyRecord Army;
+        if (!Store.TryReadArmy(Id,Found,Army,Error)) return false;
+        if (!Found || !Led.ContainsByPredicate([&](const auto& F){return F.Id==Army.FactionId;})) continue;
+        const FString Name=KnownEntityTitle(Store,Id,TEXT("Your army")); Names.Add(Id,Name); AddChoice(Providers,Id,Name);
+    }
+    TArray<FOGProjectRecord> Projects;
+    if (!FOGProjectService(Store).ListOwnedProjects(Owner,RootLocation,Projects,Error)) return false;
+    for (const auto& Project:Projects)
+        if (Project.ResolveWorldTick<=Tick && (Project.Status==EOGProjectStatus::Completed || Project.Status==EOGProjectStatus::Failed || Project.Status==EOGProjectStatus::Cancelled))
+            AddChoice(Sources,Project.ProjectId,TEXT("Project stockpile · ")+Label(TEXT("project"),Project.ProjectTypeId,TEXT("Local Project")));
+    TArray<FOGLogisticsRouteRecord> OwnedRoutes;
+    if (!Store.ListLogisticsRoutesByOwner(Owner,OwnedRoutes,Error)) return false;
+    const auto KnownLocation=[&](const FOGEntityId& Id)
+    {
+        if (Locations.Contains(Id)) return true;
+        bool Known=false; EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
+        if (!FOGSharedWorldStateService(Store).TryReadLocationKnowledge(Owner,Id,Known,Level,Error,Tick)) return false;
+        if (!Known || Level<EOGLocationKnowledgeLevel::Located) return false;
+        Locations.Add(Id,KnownEntityTitle(Store,Id,TEXT("Known location"))); return true;
+    };
+    for (const auto& Route:OwnedRoutes)
+        if (Route.OwnerEntityId==Owner && Route.LatestKnownWorldTick<=Tick && KnownLocation(Route.OriginLocationId) && KnownLocation(Route.DestinationLocationId))
+            Routes.Add(Route.RouteId,Route);
+    if (!Error.IsEmpty()) return false;
+    FOGEntityId Endpoint; TSet<FOGEntityId> Used;
+    for (const auto& Id:Path)
+    {
+        const auto* Route=Routes.Find(Id);
+        if (!Route || Used.Contains(Id) || (Endpoint.IsValid() && Endpoint!=Route->OriginLocationId))
+        { Path.Reset(); CargoText.Reset(); Endpoint=FOGEntityId(); Used.Reset(); ClearReview(); break; }
+        Used.Add(Id); Endpoint=Route->DestinationLocationId;
+    }
+    TArray<FOGEntityId> OrderedRoutes; Routes.GetKeys(OrderedRoutes); OrderedRoutes.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    for (const auto& Id:OrderedRoutes)
+    {
+        const auto& Route=Routes.FindChecked(Id); if (Path.Contains(Id)) continue;
+        bool OriginFits=Endpoint.IsValid()?Endpoint==Route.OriginLocationId:Route.OriginLocationId==RootLocation;
+        if (!Endpoint.IsValid() && !OriginFits &&
+            !FOGTerritoryControlService(Store).HasSecuredControlAtLocation(Route.OriginLocationId,Owner,HoldingId,Tick,OriginFits,Error)) return false;
+        if (!OriginFits) continue;
+        AddChoice(NextRoutes,Id,Locations.FindRef(Route.OriginLocationId)+TEXT(" → ")+Locations.FindRef(Route.DestinationLocationId)+
+            TEXT(" · ")+Label(TEXT("transport"),Route.TransportCapabilityId,TEXT("Owned route")));
+    }
+    if (!ContainsChoice(Providers,Provider)) { Provider=Owner; ClearReview(); }
+    if (!ContainsChoice(Sources,SourceOwner)) { SourceOwner=Owner; ClearReview(); }
+    if (!ContainsChoice(Destinations,DestinationOwner)) { DestinationOwner=Owner; ClearReview(); }
+    if (!ContainsChoice(NextRoutes,NextRoute))
+    { NextRoute=FOGEntityId(); TArray<FString> Labels; NextRoutes.GetKeys(Labels); Labels.Sort(); if (!Labels.IsEmpty()) NextRoute=NextRoutes.FindChecked(Labels[0]); }
+    return true;
+}
+
+void UOGNativeLogisticsWidget::Rebuild()
+{
+    if (!Body || !WidgetTree) return; Body->ClearChildren(); ReviewBody=nullptr; CargoChoices.Reset();
+    UOGGameCoreSubsystem* Core=nullptr; UOGGate12RulerSessionSubsystem* Session=nullptr; IOGWorldStore* Store=nullptr; FString Error;
+    if (!Owner.IsValid() || !Resolve(Core,Session,Store,Error)) return;
+    Text(Body,TEXT("PLAN A SHIPMENT"),24,CargoGold);
+    Text(Body,TEXT("Move resources through your actual transport network. Cargo stays in the journey's custody until its outcome is resolved."),17,CargoMuted);
+    if (!Feedback.IsEmpty()) Text(Body,Feedback,18,CargoGold);
+    if (!ReadChoices(*Session,*Store,Core->GetCanonicalWorldTick(),Error))
+    { Text(Body,FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString(),17,CargoWarning); ClearReview(); return; }
+    Selector(TEXT("Capability provider"),TEXT("provider"),Providers,Provider);
+    Selector(TEXT("Cargo source"),TEXT("source"),Sources,SourceOwner);
+    Selector(TEXT("Deliver to"),TEXT("destination"),Destinations,DestinationOwner);
+    Text(Body,TEXT("ROUTE"),22,CargoGold);
+    for (int32 I=0;I<Path.Num();++I)
+    {
+        const auto& Route=Routes.FindChecked(Path[I]);
+        Text(Body,FString::Printf(TEXT("%d · "),I+1)+Locations.FindRef(Route.OriginLocationId)+TEXT(" → ")+Locations.FindRef(Route.DestinationLocationId),18);
+    }
+    if (!NextRoutes.IsEmpty())
+    { Selector(Path.IsEmpty()?TEXT("Departure route"):TEXT("Next connected route"),TEXT("route"),NextRoutes,NextRoute); Button(Body,TEXT("ADD ROUTE LEG"),TEXT("add-route"),NextRoute.IsValid()); }
+    else Text(Body,Path.IsEmpty()?TEXT("No known owned route begins in this holding."):TEXT("No further known owned route continues from this endpoint."),17,CargoMuted);
+    if (!Path.IsEmpty()) Button(Body,TEXT("REMOVE LAST ROUTE LEG"),TEXT("remove-route"));
+    if (!Path.IsEmpty())
+    {
+        const auto& Route=Routes.FindChecked(Path[0]); auto* Library=UOGDefinitionLibrary::Get();
+        const auto* Definition=Library?Cast<UOGTransportDefinition>(Library->Resolve(TEXT("world.transport"),Route.TransportCapabilityId)):nullptr;
+        if (Definition)
+        {
+            Text(Body,TEXT("RESOURCE CARGO"),22,CargoGold);
+            for (const auto& Load:Definition->Plan.ResourceLoads)
+            {
+                bool Found=false; int64 Balance=0;
+                if (!Store->TryReadResourceBalance(SourceOwner,Load.ResourceId,Found,Balance,Error,Core->GetCanonicalWorldTick())) break;
+                CargoChoices.Add(Load.ResourceId);
+                Text(Body,Label(TEXT("resource"),Load.ResourceId,TEXT("Cargo resource"))+TEXT(" · ")+FText::AsNumber(Balance).ToString()+TEXT(" available at source"),18);
+                auto* Input=WidgetTree->ConstructWidget<UOGNativeLogisticsQuantityBox>(); Input->Panel=this; Input->Resource=Load.ResourceId;
+                Input->SetHintText(NSLOCTEXT("NoWorld","ShipmentAmount","Whole amount to send"));
+                Input->SetText(FText::FromString(CargoText.Contains(Load.ResourceId)?CargoText.FindChecked(Load.ResourceId):TEXT("0")));
+                FOGNativeUiStyle::StyleSearch(*Input); Input->OnTextChanged.AddDynamic(Input,&UOGNativeLogisticsQuantityBox::Changed); Body->AddChildToVerticalBox(Input);
+            }
+            if (CargoChoices.IsEmpty()) Text(Body,TEXT("This mechanism has no resource-cargo load rules."),17,CargoMuted);
+        }
+        else Text(Body,TEXT("Install the route's transport content to review its cargo and charges."),17,CargoWarning);
+    }
+    Button(Body,TEXT("REVIEW SHIPMENT"),TEXT("review"),!Path.IsEmpty() && !CargoChoices.IsEmpty());
+    Button(Body,TEXT("REFRESH LOGISTICS"),TEXT("refresh"));
+    ReviewBody=WidgetTree->ConstructWidget<UVerticalBox>(); Body->AddChildToVerticalBox(ReviewBody); RebuildReview();
+    BuildShipmentHistory(*Store,Core->GetCanonicalWorldTick());
+    if (!Error.IsEmpty()) FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error);
+    if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
+}
+
+bool UOGNativeLogisticsWidget::ReadRequest(FOGShipmentRequest& Out,FString& Error) const
+{
+    Out=FOGShipmentRequest(); Error.Reset();
+    if (!ContainsChoice(Providers,Provider) || !ContainsChoice(Sources,SourceOwner) || !ContainsChoice(Destinations,DestinationOwner) || Path.IsEmpty())
+    { Error=TEXT("Select actual source, destination, provider and route legs."); return false; }
+    Out.OwnerId=Owner; Out.ProviderId=Provider; Out.SourceOwnerId=SourceOwner; Out.DestinationOwnerId=DestinationOwner; Out.RouteIds=Path;
+    TArray<FOGContentId> Ids=CargoChoices.Array(); Ids.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    for (const auto& Id:Ids)
+    {
+        int64 Amount=0;
+        if (!Quantity(CargoText.FindRef(Id),Amount)) { Error=TEXT("Cargo quantities must be exact nonnegative whole resource amounts."); return false; }
+        if (Amount>0) { FOGProjectResourceCost Cargo; Cargo.ResourceId=Id; Cargo.Amount=Amount; Out.Cargo.Add(Cargo); }
+    }
+    if (Out.Cargo.IsEmpty()) { Error=TEXT("Enter a positive quantity of cargo before reviewing the shipment."); return false; }
+    return true;
+}
+void UOGNativeLogisticsWidget::Select(FName Field,const FString& Option)
+{
+    if (bBusy) return;
+    const auto& Options=Field==TEXT("provider")?Providers:Field==TEXT("source")?Sources:Field==TEXT("destination")?Destinations:NextRoutes;
+    const auto* Id=Options.Find(Option); if (!Id) return;
+    if (Field==TEXT("route")) { NextRoute=*Id; return; }
+    if (Field==TEXT("provider")) Provider=*Id;
+    else if (Field==TEXT("source")) SourceOwner=*Id;
+    else if (Field==TEXT("destination")) DestinationOwner=*Id;
+    else return;
+    ClearReview(); Feedback.Reset(); Rebuild();
+}
+void UOGNativeLogisticsWidget::SetCargo(const FOGContentId& Resource,const FText& Amount)
+{
+    if (bBusy || !CargoChoices.Contains(Resource)) return;
+    CargoText.Add(Resource,Amount.ToString()); ClearReview();
+}
+void UOGNativeLogisticsWidget::RebuildReview()
+{
+    if (!ReviewBody) return; ReviewBody->ClearChildren(); if (!RequestId.IsValid()) return;
+    Text(ReviewBody,TEXT("REVIEW DEPARTURE"),23,CargoGold);
+    Text(ReviewBody,ChoiceName(Sources,Reviewed.SourceOwnerId)+TEXT(" → ")+ChoiceName(Destinations,Reviewed.DestinationOwnerId),18);
+    Text(ReviewBody,TEXT("Provider · ")+ChoiceName(Providers,Reviewed.ProviderId),17,CargoMuted);
+    for (const auto& Cargo:Reviewed.Cargo)
+        Text(ReviewBody,Label(TEXT("resource"),Cargo.Id,TEXT("Cargo resource"))+TEXT(" · Send ")+FText::AsNumber(Cargo.Amount).ToString()+
+            TEXT(" · Source remaining ")+FText::AsNumber(Cargo.AvailableAfterCargo).ToString(),18);
+    Text(ReviewBody,TEXT("FIRST DEPARTURE CHARGES"),20,CargoGold);
+    if (Reviewed.DepartureCosts.IsEmpty()) Text(ReviewBody,TEXT("No resource charge is authored for the first departure."),17,CargoMuted);
+    for (const auto& Cost:Reviewed.DepartureCosts)
+        Text(ReviewBody,Label(TEXT("resource"),Cost.Id,TEXT("Departure resource"))+TEXT(" · ")+FText::AsNumber(Cost.Amount).ToString()+
+            TEXT(" charged · ")+FText::AsNumber(Cost.AvailableAfterCargo).ToString()+TEXT(" available after cargo"),17);
+    for (int32 I=0;I<Reviewed.Legs.Num();++I)
+    {
+        const auto& Leg=Reviewed.Legs[I]; Text(ReviewBody,FString::Printf(TEXT("Leg %d · "),I+1)+Label(TEXT("transport"),Leg.MechanismId,TEXT("Owned route")),20,CargoGold);
+        Text(ReviewBody,TEXT("Load · ")+FOGUiNumberFormatter::Format(Leg.Load,true,false)+TEXT(" · Route capacity · ")+
+            FOGUiNumberFormatter::Format(Leg.RouteCapacity,true,false)+TEXT(" · Provider capacity · ")+FOGUiNumberFormatter::Format(Leg.ProviderCapacity,true,false),17);
+        Text(ReviewBody,TEXT("Known route risk · ")+FText::AsNumber(Leg.KnownRiskBps/100.0).ToString()+TEXT("%"),16,CargoMuted);
+        if (I>0)
+        {
+            for (const auto& Cost:Leg.DepartureCosts) Text(ReviewBody,TEXT("Later departure charge · ")+Label(TEXT("resource"),Cost.ResourceId,TEXT("Resource"))+
+                TEXT(" · ")+FText::AsNumber(Cost.Amount).ToString(),17,CargoMuted);
+            if (!Leg.bCurrentlyConnected) Text(ReviewBody,TEXT("This later connection is currently unavailable."),17,CargoWarning);
+        }
+    }
+    Text(ReviewBody,TEXT("Departure is checked against the route's actual conditions when sent. Later legs charge their own costs and check capacity when reached; their current plan does not guarantee arrival."),17,CargoMuted);
+    if (!Reviewed.bMayRequest) Text(ReviewBody,Blocked(Reviewed.BlockedReason),18,CargoWarning);
+    Button(ReviewBody,TEXT("SEND SHIPMENT"),TEXT("confirm"),Reviewed.bMayRequest);
+    Button(ReviewBody,TEXT("CANCEL REVIEW"),TEXT("cancel"));
+}
+
+void UOGNativeLogisticsWidget::BuildShipmentHistory(IOGWorldStore& Store,int64 Tick)
+{
+    Text(Body,TEXT("YOUR SHIPMENTS"),23,CargoGold); FString Error; TArray<FOGWorldEvent> Events;
+    if (!Store.ListWorldEventsPage(Owner,TEXT("logistics.departed"),true,24,HistoryBefore,Events,HistoryNext,Error))
+    { Text(Body,FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString(),17,CargoWarning); return; }
+    int32 Shown=0; TSet<FOGEntityId> Seen;
+    for (const auto& Event:Events)
+    {
+        if (!Event.bChronicleEligible || Event.WorldTick>Tick || Event.WorldTick<0 || Seen.Contains(Event.PrimaryEntity)) continue;
+        FOGLogisticsShipmentView Shipment; FString Unavailable;
+        if (!FOGLogisticsManagement::ReadOwnedShipment(Store,Owner,Event.PrimaryEntity,Tick,Shipment,Unavailable)) continue;
+        Seen.Add(Shipment.ShipmentId);
+        Text(Body,Locations.FindRef(Shipment.OriginLocationId).IsEmpty()?TEXT("Owned shipment"):
+            Locations.FindRef(Shipment.OriginLocationId)+TEXT(" → ")+(Locations.Contains(Shipment.DestinationLocationId)?Locations.FindChecked(Shipment.DestinationLocationId):TEXT("Known destination")),20);
+        Text(Body,ShipmentStatus(Shipment.Status),18,CargoGold);
+        for (const auto& Cargo:Shipment.Cargo) Text(Body,Label(TEXT("resource"),Cargo.ResourceId,TEXT("Cargo resource"))+TEXT(" · ")+FText::AsNumber(Cargo.Amount).ToString(),16,CargoMuted);
+        ++Shown;
+    }
+    if (!Shown) Text(Body,HistoryNext.EventId.IsValid()?TEXT("No owned shipments in this part of the departure history."):TEXT("No owned shipments are recorded here."),17,CargoMuted);
+    if (!HistoryBack.IsEmpty()) Button(Body,TEXT("NEWER SHIPMENTS"),TEXT("history-newer"));
+    if (HistoryNext.EventId.IsValid()) Button(Body,TEXT("OLDER SHIPMENTS"),TEXT("history-older"));
+}
+
+void UOGNativeLogisticsWidget::Invoke(const FString& Action)
+{
+    if (bBusy) return;
+    UOGGameCoreSubsystem* Core=nullptr; UOGGate12RulerSessionSubsystem* Session=nullptr; IOGWorldStore* Store=nullptr; FString Error;
+    if (!Resolve(Core,Session,Store,Error)) { ClearContext(); return; }
+    Feedback.Reset(); FocusAction=Action;
+    if (Action==TEXT("add-route"))
+    { if (!ContainsChoice(NextRoutes,NextRoute)) return; Path.Add(NextRoute); ClearReview(); }
+    else if (Action==TEXT("remove-route"))
+    { if (Path.IsEmpty()) return; Path.RemoveAt(Path.Num()-1); if (Path.IsEmpty()) CargoText.Reset(); ClearReview(); }
+    else if (Action==TEXT("refresh")) ClearReview();
+    else if (Action==TEXT("cancel")) ClearReview();
+    else if (Action==TEXT("history-older"))
+    { if (!HistoryNext.EventId.IsValid()) return; HistoryBack.Add(HistoryBefore); HistoryBefore=HistoryNext; }
+    else if (Action==TEXT("history-newer"))
+    { if (HistoryBack.IsEmpty()) return; HistoryBefore=HistoryBack.Last(); HistoryBack.RemoveAt(HistoryBack.Num()-1); }
+    else if (Action==TEXT("review"))
+    {
+        ClearReview(); FOGShipmentRequest Request;
+        if (!ReadRequest(Request,Error)) Feedback=TEXT("Enter a valid whole cargo amount and choose the provider, stockpiles and connected routes.");
+        else if (!FOGLogisticsManagement::ReviewResourceShipment(*Store,Core->GetOptionalPackageHost(),Request,Core->GetCanonicalWorldTick(),Reviewed,Error))
+            Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();
+        else { ReviewedRequest=MoveTemp(Request); RequestId=FOGEntityId::NewId(); FocusAction=TEXT("confirm"); }
+    }
+    else if (Action==TEXT("confirm"))
+    {
+        if (!RequestId.IsValid() || !Reviewed.bMayRequest || Reviewed.OwnerId!=Owner) return;
+        FOGShipmentRequest Request; FOGLogisticsDepartureReview Current;
+        if (!ReadRequest(Request,Error) || !FOGLogisticsManagement::ReviewResourceShipment(*Store,Core->GetOptionalPackageHost(),Request,
+            Core->GetCanonicalWorldTick(),Current,Error))
+        { ClearReview(); Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString(); Rebuild(); return; }
+        if (!Current.bMayRequest || Current.Witness!=Reviewed.Witness)
+        { Reviewed=MoveTemp(Current); ReviewedRequest=MoveTemp(Request); RequestId=FOGEntityId::NewId(); Feedback=TEXT("The shipment or its departure resources changed. Review the current details again."); Rebuild(); return; }
+        FOGWorldStrategicCommand Command; Command.Action=EOGWorldStrategicAction::StartShipment; Command.RequestId=RequestId;
+        Command.SubjectId=Request.ProviderId; Command.TargetId=Request.DestinationOwnerId;
+        Command.Participants=Request.RouteIds; Command.Resources=Request.Cargo;
+        auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("source_owner_id"),Request.SourceOwnerId.ToString());
+        Payload->SetStringField(TEXT("logistics_review_witness"),Current.Witness);
+        Command.PayloadJson.Reset();
+        FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Command.PayloadJson));
+        ClearReview(); FOGWorldStrategicCommandResult Result; bool Applied=false;
+        { TGuardValue<bool> Busy(bBusy,true); Applied=Core->ExecuteWorldStrategicCommand(Command,Result,Error); }
+        if (!Applied) Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();
+        else
+        {
+            Feedback=TEXT("Shipment sent. Its cargo and first departure charges are saved."); CargoText.Reset();
+            HistoryBefore=HistoryNext=FOGWorldEventCursor(); HistoryBack.Reset();
+        }
+    }
+    else return;
+    Rebuild();
+}

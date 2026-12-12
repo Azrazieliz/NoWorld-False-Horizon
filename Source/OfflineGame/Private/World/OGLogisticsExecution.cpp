@@ -1,4 +1,6 @@
 #include "World/OGCivilizationLogisticsService.h"
+#include "World/OGLogisticsManagement.h"
+#include "Misc/SecureHash.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGPhysicalItemStack.h"
@@ -85,6 +87,35 @@ bool StockpileAt(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId
         if (!Store.TryReadLocation(Current,Found,Place,Error)) return false;
         if (!Found || Place.CreatedWorldTick>At) return true;
         Current=Place.ParentLocationId;
+    }
+    return true;
+}
+bool RequireSourceStockpile(IOGWorldStore& Store,const FOGEntityId& Owner,
+    const FOGEntityId& SourceOwner,int64 WorldTick,FString& Error)
+{
+    if (SourceOwner!=Owner)
+    {
+        bool Found=false; FOGDomainCoreRecord Core;
+        if (!Store.TryReadDomainCore(SourceOwner,Found,Core,Error)) return false;
+        bool Allowed=Found && Core.ControllerRulerId==Owner;
+        if (Found && !Allowed && !FOGSovereigntyService(Store).HasDelegatedPermission(Core.ControllerRulerId,
+            Owner,Core.TerritoryId,TEXT("resource_allocation"),WorldTick,Allowed,Error)) return false;
+        if (!Found)
+        {
+            TArray<FOGTerritoryClaimRecord> Claims;
+            if (!Store.ListTerritoryClaimsByTerritory(SourceOwner,Claims,Error)) return false;
+            for (const auto& Claim:Claims) if (Claim.RulerId==Owner && Claim.ControlState==TEXT("controlled") && Claim.UpdatedWorldTick<=WorldTick) Allowed=true;
+        }
+        if (!Allowed)
+        {
+            FOGProjectRecord Project;
+            if (!Store.TryReadProject(SourceOwner,Found,Project,Error)) return false;
+            Allowed=Found && Project.OwnerEntityId==Owner &&
+                (Project.Status==EOGProjectStatus::Completed || Project.Status==EOGProjectStatus::Failed || Project.Status==EOGProjectStatus::Cancelled);
+        }
+        if (!Allowed && !FOGSovereigntyService(Store).CanCommandManifestation(Owner,SourceOwner,
+            WorldTick,TEXT("resource_allocation"),Allowed,Error)) return false;
+        if (!Allowed) { Error=TEXT("Resource shipment lacks actual control or delegated allocation of its source holding."); return false; }
     }
     return true;
 }
@@ -231,7 +262,7 @@ FOGStrategicRuleContext TransportContext(const FOGLogisticsRouteRecord& Route,co
     Context.Facts->SetBoolField(TEXT("route_owned"),Route.OwnerEntityId==Owner);
     return Context;
 }
-bool RouteRequirements(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,const FOGTransportPlan& Plan,
+bool RouteGeometry(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,const FOGTransportPlan& Plan,
     FOGStrategicRuleContext& Context,bool& Allowed,FString& Error)
 {
     Allowed=false;
@@ -260,6 +291,13 @@ bool RouteRequirements(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route
         if (!Found || Junction.State!=TEXT("open") || Junction.FromRealityId!=Route.OriginRealityId || Junction.ToRealityId!=Route.DestinationRealityId) return true;
         Context.Bindings.Add(TEXT("junction"),JunctionId);
     }
+    Allowed=true; return true;
+}
+bool RouteRequirements(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,const FOGTransportPlan& Plan,
+    FOGStrategicRuleContext& Context,bool& Allowed,FString& Error)
+{
+    if (!RouteGeometry(Store,Route,Plan,Context,Allowed,Error)) return false;
+    if (!Allowed) return true;
     return Condition(Store,Plan.RequirementsJson,Context,Allowed,Error);
 }
 bool CargoLoad(IOGWorldStore& Store,const FOGTransportPlan& Plan,const TArray<FOGProjectResourceCost>& Cargo,
@@ -617,30 +655,7 @@ bool FOGCivilizationLogisticsService::StartShipment(const FOGShipmentRequest& Re
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString RollbackError; Store.RollbackTransaction(RollbackError); } };
     const FOGEntityId SourceOwner=Request.SourceOwnerId.IsValid() ? Request.SourceOwnerId : Request.OwnerId;
-    if (SourceOwner!=Request.OwnerId)
-    {
-        bool Found=false; FOGDomainCoreRecord Core;
-        if (!Store.TryReadDomainCore(SourceOwner,Found,Core,Error)) return false;
-        bool Allowed=Found && Core.ControllerRulerId==Request.OwnerId;
-        if (Found && !Allowed && !FOGSovereigntyService(Store).HasDelegatedPermission(Core.ControllerRulerId,
-            Request.OwnerId,Core.TerritoryId,TEXT("resource_allocation"),WorldTick,Allowed,Error)) return false;
-        if (!Found)
-        {
-            TArray<FOGTerritoryClaimRecord> Claims;
-            if (!Store.ListTerritoryClaimsByTerritory(SourceOwner,Claims,Error)) return false;
-            for (const auto& Claim:Claims) if (Claim.RulerId==Request.OwnerId && Claim.ControlState==TEXT("controlled") && Claim.UpdatedWorldTick<=WorldTick) Allowed=true;
-        }
-        if (!Allowed)
-        {
-            FOGProjectRecord Project;
-            if (!Store.TryReadProject(SourceOwner,Found,Project,Error)) return false;
-            Allowed=Found && Project.OwnerEntityId==Request.OwnerId &&
-                (Project.Status==EOGProjectStatus::Completed || Project.Status==EOGProjectStatus::Failed || Project.Status==EOGProjectStatus::Cancelled);
-        }
-        if (!Allowed && !FOGSovereigntyService(Store).CanCommandManifestation(Request.OwnerId,SourceOwner,
-            WorldTick,TEXT("resource_allocation"),Allowed,Error)) return false;
-        if (!Allowed) { Error=TEXT("Resource shipment lacks actual control or delegated allocation of its source holding."); return false; }
-    }
+    if (!RequireSourceStockpile(Store,Request.OwnerId,SourceOwner,WorldTick,Error)) return false;
     FOGEntityId FirstOrigin,LastDestination; TSet<FOGEntityId> Used;
     for (const auto& RouteId:Request.RouteIds)
     {
@@ -1158,4 +1173,167 @@ bool FOGCivilizationLogisticsService::FindTransportPath(const FOGEntityId& Owner
         OutRouteIds.Insert(Routes[*Index].RouteId,0); Current=Routes[*Index].OriginLocationId;
     }
     return true;
+}
+
+namespace
+{
+bool BeginLogisticsRead(IOGWorldStore& Store,int64 At,FOGCanonicalReadStamp& Stamp,FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || At<0 || !Store.IsOpen() || Store.IsWriteTransactionActive() || !Store.TryGetCanonicalReadStamp(Stamp))
+    { Error=TEXT("Logistics review requires stable current canonical state."); return false; }
+    return true;
+}
+bool FinishLogisticsRead(IOGWorldStore& Store,const FOGCanonicalReadStamp& Before,FString& Error)
+{
+    FOGCanonicalReadStamp After;
+    if (!Store.TryGetCanonicalReadStamp(After) || Before!=After)
+    { Error=TEXT("The World changed during logistics review."); return false; }
+    return true;
+}
+bool AggregateLogisticsResources(const TArray<FOGProjectResourceCost>& In,TArray<FOGProjectResourceCost>& Out,FString& Error)
+{
+    Out.Reset(); TMap<FOGContentId,int64> Totals;
+    for (const auto& Cost:In)
+    {
+        int64& Amount=Totals.FindOrAdd(Cost.ResourceId);
+        if (!Cost.ResourceId.IsValid() || Cost.Amount<0 || Amount>MAX_int64-Cost.Amount)
+        { Error=TEXT("Shipment resource amounts cannot be represented exactly."); return false; }
+        Amount+=Cost.Amount;
+    }
+    TArray<FOGContentId> Keys; Totals.GetKeys(Keys); Keys.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    for (const auto& Key:Keys)
+        if (Totals.FindChecked(Key)>0) { FOGProjectResourceCost Cost; Cost.ResourceId=Key; Cost.Amount=Totals.FindChecked(Key); Out.Add(Cost); }
+    return true;
+}
+}
+
+bool FOGLogisticsManagement::ReviewResourceShipment(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    const FOGShipmentRequest& Request,int64 At,FOGLogisticsDepartureReview& Out,FString& Error)
+{
+    Out=FOGLogisticsDepartureReview(); FOGCanonicalReadStamp Stamp;
+    if (!BeginLogisticsRead(Store,At,Stamp,Error)) return false;
+    if (!Request.OwnerId.IsValid() || !Request.ProviderId.IsValid() || !Request.DestinationOwnerId.IsValid() ||
+        Request.RouteIds.IsEmpty() || Request.Cargo.IsEmpty() || !Request.PhysicalCargo.IsEmpty() ||
+        Request.MovingArmyId.IsValid() || Request.ReinforceArmyId.IsValid())
+    { Error=TEXT("This review requires an actual resource shipment; physical custody and military deployment use their distinct paths."); return false; }
+    const FOGEntityId Source=Request.SourceOwnerId.IsValid()?Request.SourceOwnerId:Request.OwnerId;
+    if (!RequireSourceStockpile(Store,Request.OwnerId,Source,At,Error)) return false;
+    FOGLogisticsDepartureReview Candidate; Candidate.OwnerId=Request.OwnerId; Candidate.ProviderId=Request.ProviderId;
+    Candidate.SourceOwnerId=Source; Candidate.DestinationOwnerId=Request.DestinationOwnerId; Candidate.bMayRequest=true;
+    const auto Block=[&](FName Reason)
+    { if (Candidate.bMayRequest) Candidate.BlockedReason=Reason; Candidate.bMayRequest=false; };
+    auto Witness=MakeShared<FJsonObject>(); Put(Witness,TEXT("owner"),Request.OwnerId); Put(Witness,TEXT("provider"),Request.ProviderId);
+    Put(Witness,TEXT("source_owner"),Source); Put(Witness,TEXT("destination_owner"),Request.DestinationOwnerId);
+    Witness->SetStringField(TEXT("epoch"),LexToString(Stamp.DatabaseEpoch));
+    // Keep actual subject identities/revisions, not the advancing clock, in the
+    // stale-review witness. Native execution still owns all eligibility checks.
+    for (const auto& Id:{Request.ProviderId,Source,Request.DestinationOwnerId})
+    {
+        bool Found=false; FName Kind; FString State; int64 Revision=0;
+        if (!Store.TryReadEntity(Id,Found,Kind,State,Revision,Error)) return false;
+        if (!Found) { Error=TEXT("A shipment participant is no longer available."); return false; }
+        PutTick(Witness,*Id.ToString(),Revision);
+    }
+    TArray<FOGProjectResourceCost> Cargo;
+    if (!AggregateLogisticsResources(Request.Cargo,Cargo,Error) || Cargo.IsEmpty())
+    { if (Error.IsEmpty()) Error=TEXT("Choose a positive amount of actual cargo."); return false; }
+    TMap<FOGContentId,int64> CargoAmounts;
+    TArray<TSharedPtr<FJsonValue>> CargoEvidence,LegEvidence;
+    for (const auto& Item:Cargo)
+    {
+        FOGLogisticsResourceReview Row; Row.Id=Item.ResourceId; Row.Amount=Item.Amount; bool Found=false;
+        if (!Store.TryReadResourceBalance(Source,Row.Id,Found,Row.Balance,Error,At)) return false;
+        Row.AvailableAfterCargo=Row.Balance>=Row.Amount?Row.Balance-Row.Amount:0;
+        if (Row.Balance<Row.Amount) Block(TEXT("cargo"));
+        CargoAmounts.Add(Row.Id,Row.Amount); Candidate.Cargo.Add(Row);
+        auto Value=MakeShared<FJsonObject>(); Value->SetStringField(TEXT("resource"),Row.Id.ToString());
+        PutTick(Value,TEXT("amount"),Row.Amount); PutTick(Value,TEXT("balance"),Row.Balance);
+        CargoEvidence.Add(MakeShared<FJsonValueObject>(Value));
+    }
+    Witness->SetArrayField(TEXT("cargo"),CargoEvidence);
+    TSet<FOGEntityId> Seen; FOGEntityId Last;
+    auto EmptyPhysicalState=MakeShared<FJsonObject>();
+    for (int32 I=0;I<Request.RouteIds.Num();++I)
+    {
+        const auto RouteId=Request.RouteIds[I]; bool Found=false; FOGLogisticsRouteRecord Route;
+        if (!Store.TryReadLogisticsRoute(RouteId,Found,Route,Error)) return false;
+        if (!Found || Seen.Contains(RouteId) || (Last.IsValid() && Last!=Route.OriginLocationId))
+        { Error=TEXT("The shipment needs an existing continuous directed route sequence."); return false; }
+        Seen.Add(RouteId); Last=Route.DestinationLocationId;
+        if (I==0) Candidate.OriginLocationId=Route.OriginLocationId;
+        Candidate.DestinationLocationId=Route.DestinationLocationId;
+        UOGTransportDefinition* Definition=nullptr;
+        if (!ResolveTransport(Route,Definition,Error)) return false;
+        TSharedPtr<FJsonObject> Provenance;
+        if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Definition,Host,Provenance,Error)) return false;
+        FOGLogisticsLegReview Leg; Leg.RouteId=RouteId; Leg.OriginLocationId=Route.OriginLocationId;
+        Leg.DestinationLocationId=Route.DestinationLocationId; Leg.MechanismId=Route.TransportCapabilityId;
+        Leg.Status=Route.Status; Leg.RouteCapacity=Route.Capacity; Leg.AuthoredDuration=Definition->Plan.DurationTicks;
+        Leg.bLocalDuration=Definition->Plan.bLocalDuration; Leg.KnownRiskBps=Definition->Plan.KnownRiskBps;
+        if (!AggregateLogisticsResources(Definition->Plan.DepartureCosts,Leg.DepartureCosts,Error) ||
+            !CargoLoad(Store,Definition->Plan,Cargo,EmptyPhysicalState,0,Leg.Load,Error) ||
+            !ProviderCapacity(Store,Definition->Plan,Request.ProviderId,At,Leg.ProviderCapacity,Error)) return false;
+        auto Context=TransportContext(Route,Request.OwnerId,Request.ProviderId,{},At);
+        if (!RouteGeometry(Store,Route,Definition->Plan,Context,Leg.bCurrentlyConnected,Error)) return false;
+        auto LegSource=MakeShared<FJsonObject>(); Put(LegSource,TEXT("route"),RouteId); Put(LegSource,TEXT("origin"),Route.OriginLocationId);
+        Put(LegSource,TEXT("destination"),Route.DestinationLocationId); Put(LegSource,TEXT("route_owner"),Route.OwnerEntityId);
+        LegSource->SetObjectField(TEXT("definition"),Provenance); LegSource->SetStringField(TEXT("route_state"),Route.StateJson);
+        LegSource->SetStringField(TEXT("status"),Route.Status.ToString()); PutTick(LegSource,TEXT("route_revision_tick"),Route.LatestKnownWorldTick);
+        LegSource->SetStringField(TEXT("load"),Leg.Load.ToExactString()); LegSource->SetStringField(TEXT("route_capacity"),Leg.RouteCapacity.ToExactString());
+        LegSource->SetStringField(TEXT("provider_capacity"),Leg.ProviderCapacity.ToExactString()); LegSource->SetBoolField(TEXT("connected"),Leg.bCurrentlyConnected);
+        if (I==0)
+        {
+            if (!Leg.bCurrentlyConnected) Block(TEXT("route"));
+            bool Available=false;
+            if (!ReserveCapacity(Store,Route,Definition->Plan,Request.ProviderId,{},Leg.Load,At,Available,Error)) return false;
+            if (!Available) Block(TEXT("capacity")); LegSource->SetBoolField(TEXT("capacity_available"),Available);
+            TArray<TSharedPtr<FJsonValue>> Charges;
+            for (const auto& Cost:Leg.DepartureCosts)
+            {
+                FOGLogisticsResourceReview Row; Row.Id=Cost.ResourceId; Row.Amount=Cost.Amount;
+                if (!Store.TryReadResourceBalance(Request.OwnerId,Row.Id,Found,Row.Balance,Error,At)) return false;
+                const int64 CargoDebit=Source==Request.OwnerId?CargoAmounts.FindRef(Row.Id):0;
+                Row.AvailableAfterCargo=Row.Balance>=CargoDebit?Row.Balance-CargoDebit:0;
+                if (Row.AvailableAfterCargo<Row.Amount) Block(TEXT("departure_cost"));
+                Candidate.DepartureCosts.Add(Row); auto Value=MakeShared<FJsonObject>();
+                Value->SetStringField(TEXT("resource"),Row.Id.ToString()); PutTick(Value,TEXT("amount"),Row.Amount);
+                PutTick(Value,TEXT("balance"),Row.Balance); PutTick(Value,TEXT("after_cargo"),Row.AvailableAfterCargo);
+                Charges.Add(MakeShared<FJsonValueObject>(Value));
+            }
+            LegSource->SetArrayField(TEXT("departure_charges"),Charges);
+        }
+        LegEvidence.Add(MakeShared<FJsonValueObject>(LegSource)); Candidate.Legs.Add(MoveTemp(Leg));
+    }
+    bool SourcePresent=false,DestinationPresent=false;
+    if (!StockpileAt(Store,Candidate.SourceOwnerId,Candidate.OriginLocationId,At,SourcePresent,Error) ||
+        !StockpileAt(Store,Candidate.DestinationOwnerId,Candidate.DestinationLocationId,At,DestinationPresent,Error)) return false;
+    if (!SourcePresent || !DestinationPresent) Block(TEXT("stockpile"));
+    Witness->SetArrayField(TEXT("legs"),LegEvidence); Witness->SetBoolField(TEXT("source_present"),SourcePresent);
+    Witness->SetBoolField(TEXT("destination_present"),DestinationPresent); Witness->SetBoolField(TEXT("available"),Candidate.bMayRequest);
+    Witness->SetStringField(TEXT("blocked"),Candidate.BlockedReason.ToString());
+    if (!FinishLogisticsRead(Store,Stamp,Error)) return false;
+    Candidate.Witness=FMD5::HashAnsiString(*Json(Witness)); Out=MoveTemp(Candidate); return true;
+}
+
+bool FOGLogisticsManagement::ReadOwnedShipment(IOGWorldStore& Store,const FOGEntityId& Owner,
+    const FOGEntityId& Shipment,int64 At,FOGLogisticsShipmentView& Out,FString& Error)
+{
+    Out=FOGLogisticsShipmentView(); FOGCanonicalReadStamp Stamp;
+    if (!Owner.IsValid() || !Shipment.IsValid() || !BeginLogisticsRead(Store,At,Stamp,Error)) return false;
+    TSharedPtr<FJsonObject> State; int64 Created=0,Updated=0;
+    if (!Read(Store,Shipment,TEXT("logistics_shipment"),State,Created,Error) || !Tick(State,TEXT("updated_tick"),Updated,Error)) return false;
+    if (Id(State,TEXT("owner_id"))!=Owner || Created<0 || Created>At || Updated<Created || Updated>At)
+    { Error=TEXT("This shipment is outside the current Ruler's known management history."); return false; }
+    FOGLogisticsShipmentView Candidate; Candidate.ShipmentId=Shipment; Candidate.OwnerId=Owner;
+    Candidate.CreatedWorldTick=Created; Candidate.UpdatedWorldTick=Updated;
+    Candidate.ProviderId=Id(State,TEXT("provider_id")); Candidate.SourceOwnerId=Id(State,TEXT("source_owner_id"));
+    Candidate.DestinationOwnerId=Id(State,TEXT("destination_owner_id")); Candidate.OriginLocationId=Id(State,TEXT("origin_id"));
+    Candidate.DestinationLocationId=Id(State,TEXT("destination_id")); Candidate.CurrentLocationId=Id(State,TEXT("location_id"));
+    FString Status;
+    if (!State->TryGetStringField(TEXT("status"),Status) || !ReadCargo(State,Candidate.Cargo,Error) ||
+        !Ids(State,TEXT("route_ids"),Candidate.RouteIds,Error)) return false;
+    Candidate.Status=FName(*Status);
+    if (!FinishLogisticsRead(Store,Stamp,Error)) return false;
+    Out=MoveTemp(Candidate); return true;
 }

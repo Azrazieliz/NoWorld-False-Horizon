@@ -1,4 +1,5 @@
 #include "World/OGDomainCoreService.h"
+#include "World/OGDomainManagement.h"
 #include "World/OGRealityGraphService.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGTerritoryControlService.h"
@@ -796,4 +797,245 @@ bool FOGDomainCoreService::AdvanceAll(IOGWorldStore& Store,int64 WorldTick,FStri
         if (!FOGDomainCoreService(Store).AdvanceCore(CoreId,WorldTick,OutError,Host)) return false;
     }
     return true;
+}
+
+
+namespace
+{
+bool BeginDomainInspection(IOGWorldStore& Store,int64 Tick,FOGCanonicalReadStamp& Stamp,FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || Tick<0 || Store.IsWriteTransactionActive() || !Store.TryGetCanonicalReadStamp(Stamp))
+    { Error=TEXT("Domain inspection requires stable current canonical state."); return false; }
+    return true;
+}
+bool FinishDomainInspection(IOGWorldStore& Store,const FOGCanonicalReadStamp& Before,FString& Error)
+{
+    FOGCanonicalReadStamp After;
+    if (!Store.TryGetCanonicalReadStamp(After) || Before!=After)
+    { Error=TEXT("The Domain changed during inspection."); return false; }
+    return true;
+}
+FString DomainInspectionWitness(const TSharedPtr<FJsonObject>& Object)
+{ return FMD5::HashAnsiString(*Write(Object)); } // Staleness only; never execution authority.
+TSharedPtr<FJsonObject> DomainDecisionState(const TSharedPtr<FJsonObject>& Runtime)
+{
+    auto State=MakeShared<FJsonObject>(); State->Values=Runtime->Values;
+    // Accrual and autonomous inspection can advance these clocks without
+    // changing the reviewed operation, actual balance, or active Core state.
+    for (const TCHAR* Field:{TEXT("last_world_tick"),TEXT("last_local_tick"),TEXT("reserve_remainder"),
+        TEXT("heart_ruin_last_world_tick"),TEXT("provenance")}) State->RemoveField(Field);
+    const TSharedPtr<FJsonObject>* Operations=nullptr;
+    if (Runtime->TryGetObjectField(TEXT("operations"),Operations) && Operations && Operations->IsValid())
+    {
+        auto Execution=MakeShared<FJsonObject>();
+        for (const auto& Pair:(*Operations)->Values)
+        {
+            if (!Pair.Value || Pair.Value->Type!=EJson::Object)
+            { Execution->SetField(Pair.Key,Pair.Value); continue; }
+            auto Operation=MakeShared<FJsonObject>(); Operation->Values=Pair.Value->AsObject()->Values;
+            Operation->RemoveField(TEXT("last_evaluated_world_tick"));
+            Operation->RemoveField(TEXT("last_evaluated_local_tick"));
+            if (!Operation->Values.IsEmpty()) Execution->SetObjectField(Pair.Key,Operation);
+        }
+        if (Execution->Values.IsEmpty()) State->RemoveField(TEXT("operations"));
+        else State->SetObjectField(TEXT("operations"),Execution);
+    }
+    return State;
+}
+}
+
+bool FOGDomainManagement::Inspect(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    const FOGEntityId& Ruler,const FOGEntityId& CoreId,int64 Tick,FOGDomainCoreInspection& Out,FString& Error)
+{
+    Out=FOGDomainCoreInspection(); FOGCanonicalReadStamp Stamp;
+    if (!Ruler.IsValid() || !BeginDomainInspection(Store,Tick,Stamp,Error)) return false;
+    FOGDomainCoreInspection Candidate;
+    TSharedPtr<FJsonObject> Runtime; UOGDomainProfileDefinition* Profile=nullptr;
+    if (!ReadCore(Store,CoreId,Tick,Candidate.Core,Candidate.Territory,Runtime,Profile,Error)) return false;
+    bool Allowed=Candidate.Core.ControllerRulerId==Ruler;
+    if (!Allowed && !Controls(Store,Ruler,Candidate.Core,Tick,Allowed,Error)) return false;
+    // A broken heart has no controller. Its owning, secured Territory still
+    // needs its actual recovery information; an absent ruler loses no claim here.
+    if (!Allowed && Candidate.Core.Lifecycle==EOGDomainCoreLifecycle::Broken &&
+        !FOGTerritoryControlService(Store).HasSecuredControlAtLocation(Candidate.Territory.RootLocationId,Ruler,
+            Candidate.Territory.TerritoryId,Tick,Allowed,Error)) return false;
+    if (!Allowed) { Error=TEXT("This Core is outside the Ruler's known management authority."); return false; }
+    TSharedPtr<FJsonObject> Provenance;
+    if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Profile,Host,Provenance,Error)) return false;
+    Candidate.ProfileId=Profile->DefinitionId; Candidate.ReserveResourceId=Profile->ReserveResourceId;
+    if (!Integer(Runtime,TEXT("reserve_debt"),Candidate.ReserveDebt) || Candidate.ReserveDebt<0 ||
+        !Integer(Runtime,TEXT("last_world_tick"),Candidate.LastSettledWorldTick))
+    { Error=TEXT("The stored Domain Reserve state is unavailable."); return false; }
+    bool Found=false;
+    if (Candidate.ReserveResourceId.IsValid() && !Store.TryReadResourceBalance(CoreId,Candidate.ReserveResourceId,
+        Found,Candidate.StoredReserve,Error,Tick)) return false;
+    if (!Store.TryReadTerritoryDomainState(Candidate.Territory.TerritoryId,Candidate.bHasDomainState,Candidate.Domain,Error) ||
+        !Store.ListDomainCoreConcepts(CoreId,Candidate.Concepts,Error)) return false;
+    for (const TCHAR* Condition:{TEXT("sealed"),TEXT("suppressed"),TEXT("isolated"),TEXT("corrupted"),TEXT("unstable"),TEXT("exhausted")})
+        if (Flag(Runtime,Condition)) Candidate.Conditions.Add(FName(Condition));
+    Candidate.Operations=Profile->Operations;
+    auto Witness=MakeShared<FJsonObject>();
+    Witness->SetStringField(TEXT("ruler"),Ruler.ToString()); Witness->SetStringField(TEXT("core"),CoreId.ToString());
+    Witness->SetStringField(TEXT("controller"),Candidate.Core.ControllerRulerId.ToString());
+    Witness->SetStringField(TEXT("territory"),Candidate.Core.TerritoryId.ToString());
+    Witness->SetStringField(TEXT("root_location"),Candidate.Territory.RootLocationId.ToString());
+    Witness->SetStringField(TEXT("durability"),Candidate.Core.CurrentDurability.ToExactString());
+    Witness->SetStringField(TEXT("maximum"),Candidate.Core.MaxDurability.ToExactString());
+    Witness->SetNumberField(TEXT("lifecycle"),static_cast<int32>(Candidate.Core.Lifecycle));
+    Witness->SetObjectField(TEXT("source"),Provenance);
+    Witness->SetObjectField(TEXT("runtime"),DomainDecisionState(Runtime));
+    Witness->SetStringField(TEXT("domain_state"),Candidate.Domain.DomainState.ToString());
+    Witness->SetStringField(TEXT("domain_heart"),Candidate.Domain.ActiveCoreId.ToString());
+    Witness->SetStringField(TEXT("domain_detail"),Candidate.Domain.StateJson);
+    Witness->SetBoolField(TEXT("heart_lost"),Candidate.Domain.bHasHeartLostWorldTick);
+    if (Candidate.Domain.bHasHeartLostWorldTick) PutInteger(Witness,TEXT("heart_lost_tick"),Candidate.Domain.HeartLostWorldTick);
+    Witness->SetStringField(TEXT("epoch"),LexToString(Stamp.DatabaseEpoch));
+    PutInteger(Witness,TEXT("reserve"),Candidate.StoredReserve);
+    auto Concepts=MakeShared<FJsonObject>();
+    for (const auto& Concept:Candidate.Concepts)
+    {
+        auto Value=MakeShared<FJsonObject>(); Value->SetNumberField(TEXT("grade"),Concept.Grade);
+        Value->SetStringField(TEXT("state"),Concept.StateJson); Value->SetStringField(TEXT("source"),Concept.OriginSourceCoreId.ToString());
+        Value->SetStringField(TEXT("synthesis"),Concept.SynthesisRuleId.ToString());
+        Concepts->SetObjectField(Concept.ConceptId.ToString(),Value);
+    }
+    Witness->SetObjectField(TEXT("concepts"),Concepts);
+    if (!FinishDomainInspection(Store,Stamp,Error)) return false;
+    Candidate.SourceWitness=DomainInspectionWitness(Witness); Out=MoveTemp(Candidate); return true;
+}
+
+bool FOGDomainManagement::ReviewOperation(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    const FOGEntityId& Ruler,const FOGEntityId& CoreId,const FOGContentId& Operation,
+    const FOGEntityId& Target,int64 Tick,FOGDomainOperationReview& Out,FString& Error)
+{
+    Out=FOGDomainOperationReview(); FOGCanonicalReadStamp Stamp;
+    if (!BeginDomainInspection(Store,Tick,Stamp,Error)) return false;
+    FOGDomainCoreInspection Inspection;
+    if (!Inspect(Store,Host,Ruler,CoreId,Tick,Inspection,Error)) return false;
+    const auto* Op=Inspection.Operations.FindByPredicate([&](const auto& Rule){return Rule.OperationId==Operation;});
+    if (!Op) { Error=TEXT("This operation is not part of the current Core profile."); return false; }
+    FOGDomainOperationReview Candidate;
+    Candidate.ActorId=Ruler; Candidate.CoreId=CoreId; Candidate.TargetId=Target; Candidate.OperationId=Operation;
+    Candidate.Kind=Op->Kind; Candidate.ReserveResourceId=Inspection.ReserveResourceId;
+    Candidate.ReserveCost=Op->ReserveCost; Candidate.StoredReserve=Inspection.StoredReserve; Candidate.ReserveDebt=Inspection.ReserveDebt;
+    Candidate.bAllowsOverdraw=Op->bAllowOverdraw; Candidate.OverdrawDamage=Op->OverdrawDamage;
+    Candidate.DurabilityChange=Op->DurabilityChange; Candidate.NewMaximumDurability=Op->NewMaximumDurability;
+    Candidate.bMayRequest=true;
+    const auto Block=[&](FName Reason)
+    { if (Candidate.bMayRequest) Candidate.BlockedReason=Reason; Candidate.bMayRequest=false; };
+    if (Inspection.Core.Lifecycle==EOGDomainCoreLifecycle::Absorbed) Block(TEXT("absorbed"));
+    if (Inspection.Core.Lifecycle==EOGDomainCoreLifecycle::Broken && Op->Kind!=EOGDomainOperationKind::Reconstitute) Block(TEXT("broken"));
+    bool Allowed=false;
+    if (Op->Kind==EOGDomainOperationKind::Capture || Op->Kind==EOGDomainOperationKind::Reconstitute)
+    {
+        if (!FOGTerritoryControlService(Store).HasSecuredControlAtLocation(Inspection.Territory.RootLocationId,Ruler,
+            Inspection.Core.TerritoryId,Tick,Allowed,Error)) return false;
+    }
+    else if (!Controls(Store,Ruler,Inspection.Core,Tick,Allowed,Error)) return false;
+    if (!Allowed) Block(TEXT("authority"));
+    TSharedPtr<FJsonObject> Runtime; bool Found=false;
+    if (!Load(Store,CoreRuntimeId(CoreId),TEXT("domain_core_runtime"),Found,Runtime,Error) || !Found) return false;
+    TOptional<int64> Ready;
+    if (!OperationDeadline(Store,Inspection.Territory,Inspection.Core.CreatedWorldTick,Runtime,*Op,false,Ready,Error)) return false;
+    if (Ready.IsSet() && Ready.GetValue()>Tick) Block(TEXT("recovering"));
+    if (Op->Kind==EOGDomainOperationKind::Awaken &&
+        (Inspection.Core.Lifecycle!=EOGDomainCoreLifecycle::Dormant || Inspection.Core.CurrentDurability.GetSign()<=0)) Block(TEXT("awakening"));
+    TMap<FOGContentId,int64> Costs;
+    for (const auto& Cost:Op->ActorCosts)
+    {
+        if (!Cost.ResourceId.IsValid() || Cost.Amount<0 || Costs.FindRef(Cost.ResourceId)>MAX_int64-Cost.Amount)
+        { Error=TEXT("The authored Domain costs cannot be represented."); return false; }
+        Costs.FindOrAdd(Cost.ResourceId)+=Cost.Amount;
+    }
+    TArray<FOGContentId> Keys; Costs.GetKeys(Keys); Keys.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    auto Witness=MakeShared<FJsonObject>(); Witness->SetStringField(TEXT("source"),Inspection.SourceWitness);
+    Witness->SetStringField(TEXT("operation"),Operation.ToString()); Witness->SetStringField(TEXT("target"),Target.ToString());
+    Witness->SetNumberField(TEXT("kind"),static_cast<int32>(Candidate.Kind));
+    PutInteger(Witness,TEXT("reserve_cost"),Candidate.ReserveCost);
+    Witness->SetBoolField(TEXT("overdraw"),Candidate.bAllowsOverdraw);
+    Witness->SetStringField(TEXT("overdraw_damage"),Candidate.OverdrawDamage.ToExactString());
+    Witness->SetStringField(TEXT("durability_change"),Candidate.DurabilityChange.ToExactString());
+    Witness->SetStringField(TEXT("new_maximum"),Candidate.NewMaximumDurability.ToExactString());
+    auto Balances=MakeShared<FJsonObject>();
+    for (const auto& Id:Keys)
+    {
+        FOGDomainManagementResource Resource; Resource.Id=Id; Resource.Cost=Costs.FindChecked(Id);
+        if (!Store.TryReadResourceBalance(Ruler,Id,Found,Resource.Balance,Error,Tick)) return false;
+        if (Resource.Balance<Resource.Cost) Block(TEXT("resources"));
+        auto ResourceWitness=MakeShared<FJsonObject>();
+        PutInteger(ResourceWitness,TEXT("cost"),Resource.Cost); PutInteger(ResourceWitness,TEXT("balance"),Resource.Balance);
+        Balances->SetObjectField(Id.ToString(),ResourceWitness); Candidate.Resources.Add(Resource);
+    }
+    Witness->SetObjectField(TEXT("balances"),Balances);
+    if (Target.IsValid())
+    {
+        FName Kind; FString State; int64 Revision=0;
+        if (!Store.TryReadEntity(Target,Found,Kind,State,Revision,Error)) return false;
+        if (!Found || Revision>Tick) Block(TEXT("target"));
+        Witness->SetStringField(TEXT("target_state"),State); PutInteger(Witness,TEXT("target_revision"),Revision);
+    }
+    if (Op->Kind==EOGDomainOperationKind::Reconstitute)
+    {
+        FOGProjectRecord Project;
+        if (!Target.IsValid()) Block(TEXT("reconstitution"));
+        else if (!Store.TryReadProject(Target,Found,Project,Error)) return false;
+        else if (!Found || Project.Status!=EOGProjectStatus::Completed || Project.LocationId!=Inspection.Territory.RootLocationId ||
+            Project.ResolveWorldTick>Tick || Op->DurabilityChange.GetSign()<=0 || !Inspection.bHasDomainState ||
+            !Inspection.Domain.bHasHeartLostWorldTick || Inspection.Domain.ActiveCoreId.IsValid()) Block(TEXT("reconstitution"));
+    }
+    Witness->SetBoolField(TEXT("request_available"),Candidate.bMayRequest);
+    Witness->SetStringField(TEXT("blocked"),Candidate.BlockedReason.ToString());
+    if (!FinishDomainInspection(Store,Stamp,Error)) return false;
+    Candidate.Witness=DomainInspectionWitness(Witness); Out=MoveTemp(Candidate); return true;
+}
+
+bool FOGDomainManagement::ReviewGenesis(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    const FOGEntityId& Ruler,const FOGEntityId& TerritoryId,const FOGContentId& ProfileId,
+    int64 Tick,FOGDomainGenesisReview& Out,FString& Error)
+{
+    Out=FOGDomainGenesisReview(); FOGCanonicalReadStamp Stamp;
+    if (!Ruler.IsValid() || !BeginDomainInspection(Store,Tick,Stamp,Error)) return false;
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Profile=Library?Cast<UOGDomainProfileDefinition>(Library->Resolve(UOGDomainProfileDefinition::SystemId(),ProfileId)):nullptr;
+    if (!Profile || !Profile->ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("The Domain profile is not available."); return false; }
+    TSharedPtr<FJsonObject> Provenance;
+    if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Profile,Host,Provenance,Error)) return false;
+    FOGDomainGenesisReview Candidate; Candidate.ActorId=Ruler; Candidate.TerritoryId=TerritoryId;
+    Candidate.ProfileId=ProfileId; Candidate.InitialDurability=Profile->InitialMaximumDurability;
+    bool Found=false; FOGTerritoryRecord Territory;
+    if (!Store.TryReadTerritory(TerritoryId,Found,Territory,Error) || !Found)
+    { if (Error.IsEmpty()) Error=TEXT("Core crystallization needs an existing Territory."); return false; }
+    FOGTerritoryEffectiveControlResult Control;
+    if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(TerritoryId,Tick,Control,Error)) return false;
+    Candidate.bAvailable=Control.EffectiveRulerIds.Contains(Ruler);
+    FOGTerritoryDomainStateRecord Domain;
+    if (!Store.TryReadTerritoryDomainState(TerritoryId,Found,Domain,Error)) return false;
+    if (Found && (Domain.ActiveCoreId.IsValid() || Domain.bHasHeartLostWorldTick || Domain.DomainState==TEXT("ruined") || Domain.DomainState==TEXT("reconstituting")))
+        Candidate.bAvailable=false;
+    TArray<FOGEntityId> CoreIds;
+    if (!Store.ListEntityIdsByKind(TEXT("domain_core"),CoreIds,Error)) return false;
+    for (const auto& ExistingId:CoreIds)
+    {
+        FOGDomainCoreRecord Existing;
+        if (!Store.TryReadDomainCore(ExistingId,Found,Existing,Error)) return false;
+        if (Found && Existing.TerritoryId==TerritoryId && Existing.Lifecycle!=EOGDomainCoreLifecycle::Absorbed && Existing.CurrentDurability.GetSign()>0)
+        { Candidate.bAvailable=false; break; }
+    }
+    if (Candidate.bAvailable)
+    {
+        FOGStrategicRuleContext Context; Context.ActorId=Ruler; Context.SubjectId=TerritoryId; Context.TerritoryId=TerritoryId;
+        Context.LocationId=Territory.RootLocationId; Context.WorldTick=Tick; Context.PackageHost=Host;
+        if (!FOGSovereigntyService(Store).BuildFacts(Ruler,Tick,Context.Facts,Error) ||
+            !FOGStrategicRuleExecution::Evaluate(Store,Profile->GenesisEligibilityJson,Context,Candidate.bAvailable,Error)) return false;
+        if (Candidate.bAvailable) { int64 Local=0; if (!LocalTick(Store,Territory,Tick,Local,Error)) return false; }
+    }
+    auto Witness=MakeShared<FJsonObject>(); Witness->SetStringField(TEXT("ruler"),Ruler.ToString());
+    Witness->SetStringField(TEXT("territory"),TerritoryId.ToString()); Witness->SetStringField(TEXT("root"),Territory.RootLocationId.ToString());
+    Witness->SetObjectField(TEXT("source"),Provenance); Witness->SetBoolField(TEXT("available"),Candidate.bAvailable);
+    Witness->SetStringField(TEXT("initial_durability"),Candidate.InitialDurability.ToExactString());
+    Witness->SetStringField(TEXT("epoch"),LexToString(Stamp.DatabaseEpoch));
+    if (!FinishDomainInspection(Store,Stamp,Error)) return false;
+    Candidate.Witness=DomainInspectionWitness(Witness); Out=MoveTemp(Candidate); return true;
 }

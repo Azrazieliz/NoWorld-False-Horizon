@@ -127,11 +127,21 @@ public:
     /** True means playback started or optional soft content was queued, not audible. */
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Audio")
     bool PlaySemanticEvent(FName EventName, FVector Location = FVector::ZeroVector);
+    /** Start with the requested instance envelope before audio is submitted.
+     * The same value follows an asynchronous load; score crossfades never
+     * emit a full-volume frame while waiting for their playback callback. */
+    bool PlaySemanticEventWithEnvelope(FName EventName, FVector Location, float InitialEnvelopeGain);
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Audio")
     void StopSemanticEvent(FName EventName);
     /** Per-instance envelope; leaves authored/profile gain intact. Zero can retire the event. */
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Audio")
     bool TransitionSemanticEvent(FName EventName, float TargetGain, float Seconds, bool bStopWhenSilent);
+    /** Independent presentation mix envelope; does not restart a crossfade,
+     * alter the authored/profile gain, or stop a silent but retained layer. */
+    bool TransitionSemanticMix(FName EventName, float TargetGain, float Seconds);
+    /** Only actual playing sound instances count, never queued loads or text. */
+    bool IsCategoryPlaying(EOGSemanticAudioCategory Category) const;
+    bool IsSemanticSoundActiveOrPending(FName EventName) const;
     UFUNCTION(BlueprintPure, Category="OfflineGame|Audio")
     bool IsSemanticEventActiveOrPending(FName EventName) const;
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Audio")
@@ -170,6 +180,10 @@ private:
         double EnvelopeStartedAt = 0.0;
         float EnvelopeSeconds = 0.f;
         bool bStopAtEnvelopeEnd = false;
+        float MixFrom = 1.f;
+        float MixTo = 1.f;
+        double MixStartedAt = 0.0;
+        float MixSeconds = 0.f;
     };
     struct FPendingEvent
     {
@@ -177,11 +191,17 @@ private:
         FVector Location = FVector::ZeroVector;
         TSharedPtr<FStreamableHandle> Handle;
         uint64 Token = 0;
+        float InitialEnvelopeGain = 1.f;
     };
-    bool PlayResolvedEvent(FName EventName, const FOGSemanticAudioEventDefinition& Definition, const FVector& Location);
+    bool RegisterDefinition(FName EventName,FOGSemanticAudioEventDefinition Definition,
+        TSharedPtr<FOGDefinitionConsumerLease> Source);
+    bool PlayResolvedEvent(FName EventName, const FOGSemanticAudioEventDefinition& Definition,
+        const FVector& Location, float InitialEnvelopeGain);
     void FinishPendingEvent(uint64 Token);
     void StopActiveEvent(FActiveEvent& Event);
     float GetEnvelopeGain(const FActiveEvent& Event) const;
+    float GetMixGain(const FActiveEvent& Event) const;
+    float GetInstanceGain(const FActiveEvent& Event) const;
     void UpdateCaption();
     void ApplyDynamicRangeMix();
     void UpdateActiveGains();
@@ -212,6 +232,10 @@ private:
     TMap<FName, double> LastPlayedAt;
     TMap<FName, float> EnvironmentParameters;
     uint64 NextSequence = 1;
+    uint64 DefinitionGeneration = 0;
+    bool bCancellingPresentation = false;
+    bool bDiscardingSources = false;
+    bool bEndingPresentation = false;
     bool bWorldActive = true;
     bool bExternalRouteGain = true;
     bool bExternalMasterGain = true;

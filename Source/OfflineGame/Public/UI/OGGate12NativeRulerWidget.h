@@ -7,6 +7,9 @@
 #include "UI/OGUiViewModels.h"
 #include "UI/OGNativeUiContent.h"
 #include "UI/OGNativeContentLibrary.h"
+#include "UI/OGGate12ExploredMapWidget.h"
+#include "World/OGDomainManagement.h"
+#include "UI/OGNativeRecordsPresentation.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "Narrative/OGNarrativeService.h"
 #include "Types/SlateEnums.h"
@@ -38,6 +41,7 @@ class UUniformGridPanel;
 class UScrollBox;
 class UWrapBox;
 class UOGNativePresentationBackdrop;
+class UOGNativeLogisticsWidget;
 class UEditableTextBox;
 class UOGGate12CharacterVisualCatalog;
 class AOGGate12CharacterPreviewStage;
@@ -246,8 +250,44 @@ private:
     TWeakObjectPtr<UTextBlock> ContentPackageSummary;
     TWeakObjectPtr<UOGDefinitionLibrary> ContentObservedLibrary;
     FDelegateHandle ContentLibraryHandle;
+    FOGEntityId TerritoryStrategyRuler;
+    UPROPERTY(Transient) TObjectPtr<UOGNativeLogisticsWidget> NativeLogisticsPanel;
+    int32 TerritorySection=0;
+    bool bTerritoryDomainsOnly=false;
+    bool bTerritoryCommandBusy=false;
+    FString TerritorySearch;
+    FString TerritoryFeedback;
+    TMap<FOGEntityId,FText> TerritoryNames;
+    TMap<FOGEntityId,FOGTerritorySummaryViewModel> TerritoryChoices;
+    TWeakObjectPtr<UVerticalBox> TerritoryHoldingRows;
+    FOGExploredMapViewState TerritoryMapView;
+    TMap<FOGEntityId,FOGDomainCoreRecord> VisibleDomainCores;
+    FOGEntityId SelectedDomainCore;
+    FOGEntityId SelectedDomainTarget;
+    TMap<FString,FOGEntityId> DomainTargetOptions;
+    TSet<FOGContentId> VisibleGenesisProfiles;
+    FName PendingTerritoryAction;
+    FOGEntityId PendingTerritoryRequest;
+    FOGDomainOperationReview PendingDomainOperation;
+    FOGDomainGenesisReview PendingDomainGenesis;
     FOGEntityId ExpandedReportId;
     FOGEntityId ExpandedReportOwner;
+    FOGEntityId NativeRecordsRuler;
+    TMap<int32,FOGNativeRecordsQuery> NativeRecordsQueries;
+    TArray<FOGNativeRecordRow> NativeRecordEntries;
+    TMap<FOGEntityId,FOGReportRecord> NativeRecordReports;
+    TWeakObjectPtr<UVerticalBox> NativeRecordRows;
+    TWeakObjectPtr<UEditableTextBox> NativeRecordSearchWidget;
+    FOGWorldEventCursor NativeRecordsBefore,NativeRecordsNext;
+    TArray<FOGWorldEventCursor> NativeRecordsBack;
+    FString OpenNativeRecordKey;
+    FOGEntityId OpenNativeSourceEvent;
+    FString NativeRecordsFeedback;
+    FString NativeRecordFocusAction;
+    int32 NativeRecordsSection=-1;
+    int32 NativeRecordsVisibleLimit=24;
+    int32 NativeReportStatus=0;
+    bool bNativeRecordCommandBusy=false;
     FOGEntityId GachaContextRulerId;
     FOGContentId GachaContextBannerId;
     TArray<FOGContentId> VisibleGachaBannerIds;
@@ -432,6 +472,15 @@ private:
     void HandleContentPackageReleaseEvents(const TArray<FOGWorldEvent>& Events);
     void HandleContentPackageAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void BuildNarrativeJournal();
+    void BuildNativeRecords(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session);
+    void RebuildNativeRecordRows();
+    void ResetNativeRecords();
+    void ResetNativeRecordPage();
+    void RestoreNativeRecordFocus();
+    UFUNCTION() void HandleNativeRecordSearch(const FText& Search);
+    UFUNCTION() void HandleNativeRecordCategory(FString Selected,ESelectInfo::Type Selection);
+    UFUNCTION() void HandleNativeRecordState(FString Selected,ESelectInfo::Type Selection);
+    void HandleNativeRecordAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void BuildNarrativeCodex(UVerticalBox* Parent);
     void RebuildNarrativeCodexRows();
     UFUNCTION()
@@ -442,6 +491,16 @@ private:
     void ClearNarrativeReview();
     void ResetNarrativePage();
     void BuildTerritory();
+    void ResetTerritoryStrategy();
+    void ClearTerritoryStrategyReview();
+    void SaveTerritoryMapView();
+    void RebuildTerritoryHoldingRows();
+    UFUNCTION() void HandleTerritorySearch(const FText& Search);
+    UFUNCTION() void HandleDomainTarget(FString Selected,ESelectInfo::Type Selection);
+    void BuildDomainManagement(UOGGate12RulerSessionSubsystem& Session,const FOGTerritorySummaryViewModel& Holding);
+    void BuildTerritoryMilitary(const UOGGate12RulerSessionSubsystem& Session,const FOGTerritorySummaryViewModel& Holding);
+    void BuildTerritoryLogistics(const UOGGate12RulerSessionSubsystem& Session,const FOGTerritorySummaryViewModel& Holding);
+    void HandleTerritoryStrategyAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void BuildGathering(UOGGate12RulerSessionSubsystem& Session,const FOGTerritorySummaryViewModel& Holding);
     void HandleGatheringAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void ResetGathering();

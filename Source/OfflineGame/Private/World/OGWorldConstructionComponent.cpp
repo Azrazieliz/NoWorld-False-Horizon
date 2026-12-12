@@ -7,6 +7,7 @@
 #include "Engine/CollisionProfile.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/GameInstance.h"
+#include "HAL/PlatformTime.h"
 #include "Materials/MaterialInterface.h"
 #include "EngineUtils.h"
 #include "OGSovereigntyJson.h"
@@ -48,6 +49,8 @@ void UOGWorldConstructionComponent::ClearNative()
     if (bClearing) return;
     TGuardValue<bool> Guard(bClearing,true);
     ++LoadGeneration;
+    Preparation=EPreparation::None; MeshGroups.Reset(); NextNode=NextFrame=NextMesh=0;
+    PrimaryComponentTick.TickInterval=0.1f;
     if (Loading) { Loading->CancelHandle(); Loading.Reset(); }
     auto RetainedSource=MoveTemp(Source);
     const auto ReleasingFrames=MoveTemp(Frames); const auto ReleasingMeshes=MoveTemp(Meshes);
@@ -153,6 +156,9 @@ bool UOGWorldConstructionComponent::RealizeConstruction(const FOGEntityId& Reque
     if (!IsInGameThread()) { Error=TEXT("Geographic realization requires the active native World thread."); return false; }
     if (bStarting || bClearing) { Error=TEXT("Geographic realization is already being prepared or released."); return false; }
     if (!Request.IsValid()) { Error=TEXT("Native geography requires its actual committed construction identity."); return false; }
+    if (MaximumPreparationOperationsPerFrame<1 || !FMath::IsFinite(MaximumPreparationMillisecondsPerFrame) ||
+        MaximumPreparationMillisecondsPerFrame<=0.0)
+    { Error=TEXT("Native geographic preparation needs a finite positive scheduling budget."); return false; }
     TGuardValue<bool> Guard(bStarting,true); ClearNative(); ConstructionId=Request; ObserveRuntime(); bRefresh=false;
     if (!ReadCanonical(Error)) { Fail(Error); return false; }
     if (!CheckNativePrerequisites(false,Error))
@@ -185,59 +191,122 @@ void UOGWorldConstructionComponent::CompleteLoad(uint64 Generation)
     if (Generation!=LoadGeneration || !Definition || !Source) return;
     FString Error;
     if (!ReadCanonical(Error) || !CheckNativePrerequisites(false,Error)) { Fail(Error); return; }
-    const uint64 Expected=LoadGeneration; TMap<FName,int32> Groups;
-    for (const auto& Node:Snapshot.Nodes)
+    Preparation=EPreparation::Nodes; Residency=EOGWorldConstructionResidency::Realizing;
+    MeshGroups.Reset(); NextNode=NextFrame=NextMesh=0;
+    PrimaryComponentTick.TickInterval=0.f;
+    // The loading callback only hands off work. Allocating all geometry here
+    // would move an entire construction's native cost into one game frame.
+}
+bool UOGWorldConstructionComponent::PrepareNode(const FOGConstructedWorldNode& Node,FString& Error)
+{
+    const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
+    if (!Archetype) { Error=TEXT("The original geographic constituent is absent."); return false; }
+    if (!Archetype->Mesh.IsNull())
     {
-        const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
-        if (!Archetype) { Fail(TEXT("The original geographic constituent is absent.")); return; }
-        if (!Archetype->Mesh.IsNull())
+        int32 Group=INDEX_NONE;
+        if (const auto* Existing=MeshGroups.Find(Node.Archetype)) Group=*Existing;
+        else
         {
-            int32 Group=INDEX_NONE;
-            if (const auto* Existing=Groups.Find(Node.Archetype)) Group=*Existing;
-            else
+            if (!Source->ValidateAsset(Archetype->Mesh.ToSoftObjectPath(),Error) || !Archetype->Mesh.Get() ||
+                FSoftObjectPath(Archetype->Mesh.Get())!=Archetype->Mesh.ToSoftObjectPath())
+            { if (Error.IsEmpty()) Error=TEXT("The exact actual geographic mesh did not load."); return false; }
+            FCollisionResponseTemplate Collision;
+            const auto* Profiles=UCollisionProfile::Get();
+            if (!Profiles || !Profiles->GetProfileTemplate(Archetype->CollisionProfile,Collision))
+            { Error=TEXT("The geographic source's actual collision profile is unavailable."); return false; }
+            auto* Mesh=NewObject<UInstancedStaticMeshComponent>(GetOwner(),NAME_None,RF_Transient);
+            if (!Mesh) { Error=TEXT("Native geographic instance allocation failed."); return false; }
+            Group=Meshes.Add(Mesh); InstanceLocations.AddDefaulted(); MeshGroups.Add(Node.Archetype,Group);
+            Mesh->SetMobility(EComponentMobility::Movable); Mesh->SetupAttachment(ParentFrame.Get());
+            Mesh->SetRelativeTransform(FTransform::Identity); Mesh->SetVisibility(false); Mesh->SetHiddenInGame(true);
+            Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision); Mesh->SetCanEverAffectNavigation(false);
+            Mesh->SetStaticMesh(Archetype->Mesh.Get());
+            for (int32 I=0;I<Archetype->Materials.Num();++I)
             {
-                if (!Source->ValidateAsset(Archetype->Mesh.ToSoftObjectPath(),Error) || !Archetype->Mesh.Get())
-                { Fail(Error.IsEmpty()?TEXT("Actual geographic mesh did not load."):Error); return; }
-                FCollisionResponseTemplate Collision;
-                const auto* Profiles=UCollisionProfile::Get();
-                if (!Profiles || !Profiles->GetProfileTemplate(Archetype->CollisionProfile,Collision))
-                { Fail(TEXT("The geographic source's actual collision profile is unavailable.")); return; }
-                auto* Mesh=NewObject<UInstancedStaticMeshComponent>(GetOwner(),NAME_None,RF_Transient);
-                if (!Mesh) { Fail(TEXT("Native geographic instance allocation failed.")); return; }
-                Group=Meshes.Add(Mesh); InstanceLocations.AddDefaulted(); Groups.Add(Node.Archetype,Group);
-                Mesh->SetMobility(EComponentMobility::Movable); Mesh->SetupAttachment(ParentFrame.Get());
-                Mesh->SetRelativeTransform(FTransform::Identity); Mesh->SetVisibility(false); Mesh->SetHiddenInGame(true);
-                Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision); Mesh->SetCanEverAffectNavigation(false);
-                Mesh->SetStaticMesh(Archetype->Mesh.Get());
-                for (int32 I=0;I<Archetype->Materials.Num();++I)
-                {
-                    const auto& Material=Archetype->Materials[I];
-                    if (!Source->ValidateAsset(Material.ToSoftObjectPath(),Error) || !Material.Get())
-                    { Fail(Error.IsEmpty()?TEXT("Actual geographic material did not load."):Error); return; }
-                    Mesh->SetMaterial(I,Material.Get());
-                }
-                GetOwner()->AddInstanceComponent(Mesh);
+                const auto& Material=Archetype->Materials[I];
+                if (!Source->ValidateAsset(Material.ToSoftObjectPath(),Error) || !Material.Get() ||
+                    FSoftObjectPath(Material.Get())!=Material.ToSoftObjectPath())
+                { if (Error.IsEmpty()) Error=TEXT("The exact actual geographic material did not load."); return false; }
+                Mesh->SetMaterial(I,Material.Get());
             }
-            const int32 Instance=Meshes[Group]->AddInstance(Archetype->MeshTransform*Node.RootLocalTransform);
-            if (Instance!=InstanceLocations[Group].Num()) { Fail(TEXT("Native geographic instances lost their canonical identity mapping.")); return; }
-            InstanceLocations[Group].Add(Node.LocationId);
+            GetOwner()->AddInstanceComponent(Mesh);
         }
-        auto* Frame=NewObject<UOGWorldSimulationLocationComponent>(GetOwner(),NAME_None,RF_Transient);
-        if (!Frame) { Fail(TEXT("Native geographic coordinate allocation failed.")); return; }
-        Frames.Add(Frame); Frame->LocationId=Node.LocationId; Frame->SetMobility(EComponentMobility::Movable);
-        Frame->bConstructionStaged=true;
-        Frame->SetupAttachment(ParentFrame.Get());
-        // Location coordinates are always centimetres; artistic module scale
-        // belongs only to its mesh, never to a persisted body's coordinate frame.
-        Frame->SetRelativeTransform(FTransform(Node.RootLocalTransform.GetRotation(),Node.RootLocalTransform.GetTranslation(),FVector::OneVector));
-        GetOwner()->AddInstanceComponent(Frame);
+        const int32 Instance=Meshes[Group]->AddInstance(Archetype->MeshTransform*Node.RootLocalTransform);
+        if (Instance!=InstanceLocations[Group].Num())
+        { Error=TEXT("Native geographic instances lost their canonical identity mapping."); return false; }
+        InstanceLocations[Group].Add(Node.LocationId);
     }
-    // Register the complete staged set only after every source and native part
-    // is available. These are native consumers of already committed geography.
-    for (const auto& Frame:Frames) { Frame->RegisterComponent(); if (Expected!=LoadGeneration) return; }
-    for (const auto& Mesh:Meshes) { Mesh->RegisterComponent(); if (Expected!=LoadGeneration) return; }
+    auto* Frame=NewObject<UOGWorldSimulationLocationComponent>(GetOwner(),NAME_None,RF_Transient);
+    if (!Frame) { Error=TEXT("Native geographic coordinate allocation failed."); return false; }
+    Frames.Add(Frame); Frame->LocationId=Node.LocationId; Frame->SetMobility(EComponentMobility::Movable);
+    Frame->bConstructionStaged=true;
+    Frame->SetupAttachment(ParentFrame.Get());
+    // Location coordinates are always centimetres; artistic module scale
+    // belongs only to its mesh, never to a persisted body's coordinate frame.
+    Frame->SetRelativeTransform(FTransform(Node.RootLocalTransform.GetRotation(),Node.RootLocalTransform.GetTranslation(),FVector::OneVector));
+    GetOwner()->AddInstanceComponent(Frame);
+    return true;
+}
+void UOGWorldConstructionComponent::AdvancePreparation()
+{
+    if (Preparation==EPreparation::None || Residency!=EOGWorldConstructionResidency::Realizing) return;
+    FString Error;
+    if (!Source || !Source->ValidateResidency(Error) || !Definition || !ParentFrame.IsValid() ||
+        !ParentFrame->IsRegistered() || !ParentFrame->IsAvailableForWorldPlacement() || !GetOwner() ||
+        ParentFrame->GetOwner()!=GetOwner() || GetOwner()->IsActorBeingDestroyed() ||
+        !ParentFrame->GetComponentTransform().IsValid() || !ParentFrame->GetComponentScale().Equals(FVector::OneVector))
+    { Fail(Error.IsEmpty()?TEXT("The actual parent frame or source was released while preparing geography."):Error); return; }
+    if (MaximumPreparationOperationsPerFrame<1 || !FMath::IsFinite(MaximumPreparationMillisecondsPerFrame) ||
+        MaximumPreparationMillisecondsPerFrame<=0.0)
+    { Fail(TEXT("Native geographic preparation lost its valid scheduling budget.")); return; }
+    const uint64 Generation=LoadGeneration;
+    const double Started=FPlatformTime::Seconds(); int32 Operations=0;
+    while (Operations<MaximumPreparationOperationsPerFrame &&
+        (Operations==0 || (FPlatformTime::Seconds()-Started)*1000.0<MaximumPreparationMillisecondsPerFrame))
+    {
+        if (Preparation==EPreparation::Nodes)
+        {
+            if (NextNode==Snapshot.Nodes.Num()) { Preparation=EPreparation::Frames; continue; }
+            if (!Snapshot.Nodes.IsValidIndex(NextNode) || !PrepareNode(Snapshot.Nodes[NextNode],Error))
+            { Fail(Error.IsEmpty()?TEXT("Native geographic preparation lost its original node order."):Error); return; }
+            if (Generation!=LoadGeneration) return;
+            ++NextNode; ++Operations;
+        }
+        else if (Preparation==EPreparation::Frames)
+        {
+            if (NextFrame==Frames.Num()) { Preparation=EPreparation::Meshes; continue; }
+            auto* Frame=Frames[NextFrame].Get();
+            if (!IsValid(Frame)) { Fail(TEXT("A prepared geographic coordinate frame was removed.")); return; }
+            Frame->RegisterComponent();
+            if (Generation!=LoadGeneration) return;
+            if (!Frame->IsRegistered()) { Fail(TEXT("A prepared geographic coordinate frame did not register.")); return; }
+            ++NextFrame; ++Operations;
+        }
+        else if (Preparation==EPreparation::Meshes)
+        {
+            if (NextMesh==Meshes.Num()) { Preparation=EPreparation::Commit; continue; }
+            auto* Mesh=Meshes[NextMesh].Get();
+            if (!IsValid(Mesh)) { Fail(TEXT("A prepared geographic mesh was removed.")); return; }
+            Mesh->RegisterComponent();
+            if (Generation!=LoadGeneration) return;
+            if (!Mesh->IsRegistered()) { Fail(TEXT("A prepared geographic mesh did not register.")); return; }
+            ++NextMesh; ++Operations;
+        }
+        else if (Preparation==EPreparation::Commit)
+        {
+            // Native collision/navigation activation is still indivisible.
+            // Never expose partial terrain as a completed placement surface.
+            CommitPreparedConstruction(Generation); return;
+        }
+        else return;
+    }
+}
+void UOGWorldConstructionComponent::CommitPreparedConstruction(uint64 Expected)
+{
+    if (Expected!=LoadGeneration) return;
+    FString Error;
     if (!ReadCanonical(Error) || !CheckNativePrerequisites(true,Error)) { Fail(Error); return; }
-    for (const auto& Pair:Groups)
+    for (const auto& Pair:MeshGroups)
     {
         const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Pair.Key;});
         auto* Mesh=Meshes[Pair.Value].Get(); Mesh->SetCollisionProfileName(Archetype->CollisionProfile);
@@ -248,6 +317,8 @@ void UOGWorldConstructionComponent::CompleteLoad(uint64 Generation)
         if (Expected!=LoadGeneration) return;
     }
     for (const auto& Frame:Frames) Frame->bConstructionStaged=false;
+    Preparation=EPreparation::None;
+    PrimaryComponentTick.TickInterval=0.1f;
     Residency=Meshes.IsEmpty()?EOGWorldConstructionResidency::SemanticOnly:EOGWorldConstructionResidency::Ready; Status.Reset();
 }
 void UOGWorldConstructionComponent::TickComponent(float Delta,ELevelTick TickType,FActorComponentTickFunction* Tick)
@@ -256,13 +327,17 @@ void UOGWorldConstructionComponent::TickComponent(float Delta,ELevelTick TickTyp
     if (!ConstructionId.IsValid()) return;
     ObserveRuntime(); auto* Store=Core.IsValid()?Core->GetWorldStore():nullptr;
     if (!Core.IsValid() || !Core->IsCoreReady() || !Store || Store->IsWriteTransactionActive()) return;
-    if (!bRefresh) return;
-    bRefresh=false; FString Error;
-    if (Residency==EOGWorldConstructionResidency::Ready || Residency==EOGWorldConstructionResidency::SemanticOnly)
+    if (bRefresh)
     {
-        if (!ReadCanonical(Error) || !CheckNativePrerequisites(true,Error)) Fail(Error);
+        bRefresh=false; FString Error;
+        if (Residency==EOGWorldConstructionResidency::Ready || Residency==EOGWorldConstructionResidency::SemanticOnly ||
+            Residency==EOGWorldConstructionResidency::Realizing)
+        {
+            if (!ReadCanonical(Error) || !CheckNativePrerequisites(true,Error)) Fail(Error);
+        }
+        else if (Residency!=EOGWorldConstructionResidency::Loading) RealizeConstruction(ConstructionId,Error);
     }
-    else if (Residency!=EOGWorldConstructionResidency::Loading) RealizeConstruction(ConstructionId,Error);
+    AdvancePreparation();
 }
 bool UOGWorldConstructionComponent::ResolveHitLocation(const FHitResult& Hit,FOGEntityId& Location) const
 {
