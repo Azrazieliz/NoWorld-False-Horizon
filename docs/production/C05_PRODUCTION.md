@@ -15,3 +15,7 @@ definition_compilation.media_bindings pins a noworld.native-media-bindings/1 JSO
 - Optional captions specify source (path and sha256 of UTF-8 plain SubRip), speaker and closed_caption. Timed voice or subtitle rows require single-pass unit pitch. Overlapping subtitle cues require another presentation strategy.
 
 The worker derives native properties before compilation and retains the media mapping with import evidence. This supplies no recording, transcription or inferred alignment. No native qualification performed.
+
+## Dependency hydration
+
+The collection worker resolves same-project external bundle inputs and imported texture, material, mesh and skeleton dependencies from actual source bindings. Cross-package resolution requires declared package authority and propagates the earlier compiler's exact package and sidecar pins into the dependent import job. asset_import.order_by_dependencies can explicitly enable topological import ordering, including companion Skeleton outputs. Without this option original row order stays binding. The worker retains the resolved import plan separately and reports source dependencies and asset order during planning. Cross-project assets and pre-existing dependencies still need independently pinned source files.

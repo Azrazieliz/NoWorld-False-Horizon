@@ -200,16 +200,21 @@ bool UOGGameCoreSubsystem::ResolveNativeWorldProjectileContact(UOGNativeWorldPro
             }
             Cause.TargetUnitIds=Eligible;
             const int64 First=Candidate.GetLog().GetNextSequence();
-            if (!Candidate.ApplyWorldProjectileContact(Current.ProjectileId,Eligible,Failure)) return false;
+            if (!Candidate.SettleWorldBodyContact(Current.ProjectileId,Eligible,&Witness,Failure)) return false;
             for (const auto& Event:Candidate.GetLog().GetEvents())
             {
                 if (Event.Sequence<First || Event.Type!=EOGCombatLogEventType::ProjectileContact) continue;
                 TSharedPtr<FJsonObject> Payload; FString Id,Reason;
                 if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) && Payload &&
                     Payload->TryGetStringField(TEXT("projectile_id"),Id) && Id==Current.ProjectileId.ToString() &&
-                    Payload->TryGetStringField(TEXT("reason"),Reason) && Reason==TEXT("accepted_impact"))
+                    Payload->TryGetStringField(TEXT("reason"),Reason) && (Reason==TEXT("accepted_impact") || Reason==TEXT("accepted_body_pass")))
                     Evidence.bAcceptedBodyContact=!Eligible.IsEmpty();
             }
+            Evidence.PhysicalWitness->SetNumberField(TEXT("prior_body_passes"),Current.BodyPasses.Num());
+            FOGWorldProjectileView Continued;
+            const bool Retained=Candidate.ReadWorldProjectile(Current.ProjectileId,Continued);
+            Evidence.PhysicalWitness->SetBoolField(TEXT("continued_after_body"),Retained);
+            if (Retained) Evidence.PhysicalWitness->SetNumberField(TEXT("remaining_body_capacity"),Continued.RemainingBodyCapacity(CurrentStep));
             Evidence.PhysicalWitness->SetBoolField(TEXT("accepted_body_contact"),Evidence.bAcceptedBodyContact);
             return true;
         },Error,nullptr,&Evidence);

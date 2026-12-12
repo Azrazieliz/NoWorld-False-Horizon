@@ -29,7 +29,8 @@ namespace
 // v24 retains the ordered independently launched deliveries of each source step.
 // v25 preserves authored rational cooldown progress and its exact source.
 // v26 retains exact source-authored finite effect time and periodic phase.
-constexpr int32 CheckpointVersion=26;
+// v27 retains ordered material-gated body passages for independent deliveries.
+constexpr int32 CheckpointVersion=27;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -663,6 +664,30 @@ public:
                     View.LastSurfaceResponseIndex=static_cast<int32>(Index);
                 }
             }
+            if (Data->HasField(TEXT("body_passes")))
+            {
+                const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+                int64 LastOrder=-1;
+                if (Version<27 || !Data->TryGetArrayField(TEXT("body_passes"),Rows) || Rows->IsEmpty() ||
+                    Rows->Num()>B.State.Units.Num() || !Exact(Data,TEXT("body_observation_ordinal_exact"),LastOrder))
+                    return Bad(TEXT("Invalid retained body passage list."));
+                for (const auto& Value:*Rows)
+                {
+                    const TSharedPtr<FJsonObject>* Row=nullptr; double Index=-1;
+                    auto& Pass=View.BodyPasses.AddDefaulted_GetRef();
+                    if (!Value || !Value->TryGetObject(Row) || !Row || !Row->IsValid() ||
+                        !Entity(*Row,TEXT("unit_id"),Pass.UnitId) || !B.FindUnit(Pass.UnitId) ||
+                        !Exact(*Row,TEXT("ordinal"),Pass.Observation) || !Exact(*Row,TEXT("sequence"),Pass.Sequence) ||
+                        !(*Row)->TryGetNumberField(TEXT("rule"),Index) || !FMath::IsFinite(Index) ||
+                        Index<0 || Index>MAX_int32 || Index!=FMath::FloorToDouble(Index))
+                        return Bad(TEXT("Invalid retained body passage evidence."));
+                    Pass.RuleIndex=static_cast<int32>(Index);
+                }
+                if (LastOrder!=View.BodyPasses.Last().Observation)
+                    return Bad(TEXT("Body passage observation order is inconsistent."));
+            }
+            else if (Data->HasField(TEXT("body_observation_ordinal_exact")))
+                return Bad(TEXT("A body observation requires its actual recipients."));
             if (!View.ValidateSurfaceState(Terms,Event.Sequence+1,Error)) return false;
             if (Terms.Delivery!=EOGWorldAbilityDelivery::Projectile || Terms.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent ||
                 !OGCheckedCombatClock::TryAdd(View.LaunchedAtMilliseconds,Terms.ProjectileLifecycle.LifetimeMilliseconds,Expires) ||
@@ -675,8 +700,24 @@ public:
             const bool Deflection=Event.Type==EOGCombatLogEventType::ProjectileContact && Reason==TEXT("physical_surface_deflection");
             if (Previous && (!Previous->View.HasSameLaunch(View) || Previous->CastStarted!=CastStarted || Previous->Retired || Event.Sequence<=Previous->LastSequence || At<Previous->LastWorldTime))
                 return Bad(TEXT("Recovered projectile replays or contradicts an already consumed physical delivery."));
-            if (Deflection)
+            const bool Passed=Event.Type==EOGCombatLogEventType::ProjectileContact && Reason==TEXT("accepted_body_pass");
+            if (Passed)
             {
+                if (View.BodyPasses.IsEmpty() || View.BodyPasses.Last().Sequence!=Event.Sequence ||
+                    View.BodyPasses.Last().Observation<=LastDeflectionObservation)
+                    return Bad(TEXT("Recovered body passage is out of contact order."));
+                auto Prior=View; Prior.BodyPasses.Pop();
+                if (Previous && (Previous->Contacted || !Same(Prior,Previous->View)))
+                    return Bad(TEXT("Body passage rewrote an earlier flight."));
+                LastDeflectionObservation=View.BodyPasses.Last().Observation;
+            }
+            else if (Deflection)
+            {
+                if (Previous)
+                {
+                    auto Exactly=View; Exactly.BodyPasses=Previous->View.BodyPasses;
+                    if (!Same(Exactly,View)) return Bad(TEXT("Reflection changed body passage history."));
+                }
                 if (View.SurfaceDeflections<1 || View.LastSurfaceDeflectionSequence!=Event.Sequence ||
                     View.LastSurfaceObservationOrdinal<=LastDeflectionObservation ||
                     (Previous && (Previous->Contacted || Previous->View.SurfaceDeflections==MAX_int32 ||
@@ -696,7 +737,7 @@ public:
             }
             if (Event.Type==EOGCombatLogEventType::ProjectileLaunched)
             {
-                if (Previous->Launched || Previous->Contacted || View.SurfaceDeflections!=0 || View.LaunchSequence!=Event.Sequence || At!=View.LaunchedAtMilliseconds || Reason!=TEXT("physical_launch"))
+                if (Previous->Launched || Previous->Contacted || !View.BodyPasses.IsEmpty() || View.SurfaceDeflections!=0 || View.LaunchSequence!=Event.Sequence || At!=View.LaunchedAtMilliseconds || Reason!=TEXT("physical_launch"))
                     return Bad(TEXT("Recovered projectile has a duplicate or inconsistent original physical launch."));
                 int32 Declarations=0;
                 for (const auto& Declaration:B.Log.Events)
@@ -730,9 +771,9 @@ public:
                 if (Event.Type==EOGCombatLogEventType::ProjectileContact)
                 {
                     if (Previous->Contacted || At>=View.ExpiresAtMilliseconds ||
-                        (!Deflection && Reason!=TEXT("accepted_impact") && Reason!=TEXT("unpaid_impact") && Reason!=TEXT("physical_obstruction")))
+                        (!Deflection && !Passed && Reason!=TEXT("accepted_impact") && Reason!=TEXT("unpaid_impact") && Reason!=TEXT("physical_obstruction")))
                         return Bad(TEXT("Recovered projectile has repeated contact or an invalid actual impact outcome."));
-                    if (!Deflection) { Previous->Contacted=true; Previous->ContactReason=Reason; }
+                    if (!Deflection && !Passed) { Previous->Contacted=true; Previous->ContactReason=Reason; }
                 }
                 else
                 {
@@ -788,6 +829,11 @@ public:
                 return Bad(TEXT("Recovered live projectile does not own one unconsumed original launch."));
             const auto& Step=Cast->Specification.Steps[P.StepIndex]; const auto& Policy=Step.ProjectileLifecycle;
             if (!P.ValidateSurfaceState(Step,B.Log.NextSequence,Error)) return false;
+            if (Version<27 && !P.BodyPasses.IsEmpty()) return Bad(TEXT("Unsupported body passage history."));
+            for (const auto& Pass:P.BodyPasses)
+                if (!B.FindUnit(Pass.UnitId) || !Cast->bCostsPaid || !Cast->bHadContact ||
+                    !Cast->ContactTargets.Contains(Pass.UnitId) || !Cast->BeforeEffectTargets.Contains(Pass.UnitId))
+                    return Bad(TEXT("Live body passage lost its paid root or actual recipient."));
             const int64 Elapsed=P.LaunchedAtMilliseconds-Cast->StartedAt;
             if (Step.Delivery!=EOGWorldAbilityDelivery::Projectile || Policy.Lifetime!=EOGWorldProjectileLifetime::Independent ||
                 Elapsed<Step.OpensAtMilliseconds || Elapsed>Step.ClosesAtMilliseconds || Elapsed>Cast->Specification.DurationMilliseconds ||

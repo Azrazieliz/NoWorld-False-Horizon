@@ -195,6 +195,23 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
                 (Step.MaximumSurfaceDeflections<1 || Step.Delivery!=EOGWorldAbilityDelivery::Projectile ||
                  Step.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent)))
         { Error=TEXT("Material response requires a retained independent delivery and its authored finite deflection count."); return false; }
+        if (Step.BodyPassRules.IsEmpty()?Step.BodyPassCapacity!=0:
+            (Step.BodyPassCapacity<=0 || Step.Delivery!=EOGWorldAbilityDelivery::Projectile ||
+             Step.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent))
+        { Error=TEXT("Body passage requires an independent delivery with explicit material capacity."); return false; }
+        TSet<FSoftObjectPath> PassMaterials;
+        for (const auto& Rule:Step.BodyPassRules)
+        {
+            const auto Path=Rule.PhysicalMaterial.ToSoftObjectPath();
+            if (!Path.IsValid() || !Path.GetSubPathString().IsEmpty() || !Path.GetAssetPathString().StartsWith(TEXT("/Game/")) ||
+                PassMaterials.Contains(Path) || Rule.CapacityCost<=0 || Rule.CapacityCost>Step.BodyPassCapacity ||
+                !FMath::IsFinite(Rule.MinimumFacingCosine) || Rule.MinimumFacingCosine<0 || Rule.MinimumFacingCosine>1 ||
+                !FMath::IsFinite(Rule.SpeedRetention) || Rule.SpeedRetention<=0 || Rule.SpeedRetention>1 ||
+                Step.ProjectileSurfaceResponses.ContainsByPredicate([&](const auto& R)
+                { return !R.bEnvironmentOnly && R.PhysicalMaterial.ToSoftObjectPath()==Path; }))
+            { Error=TEXT("Body passage needs an unambiguous material, capacity, facing and speed rule."); return false; }
+            PassMaterials.Add(Path);
+        }
         TSet<FSoftObjectPath> SurfaceMaterials;
         for (const auto& Response:Step.ProjectileSurfaceResponses)
         {

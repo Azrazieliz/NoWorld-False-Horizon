@@ -68,6 +68,14 @@ bool ReadConsumedSurfaceOrder(const FOGTurnBattle& Battle,int64& LastOrder,FStri
         TSharedPtr<FJsonObject> Data;
         if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Data) || !Data)
             return ProjectileFailure(Error,TEXT("The retained native projectile journal is unreadable."));
+        if (Data->HasField(TEXT("body_observation_ordinal_exact")))
+        {
+            FString Saved; int64 BodyOrder=-1;
+            if (!Data->TryGetStringField(TEXT("body_observation_ordinal_exact"),Saved) ||
+                !LexTryParseString(BodyOrder,*Saved) || Saved!=LexToString(BodyOrder) || BodyOrder<0 || BodyOrder==MAX_int64)
+                return ProjectileFailure(Error,TEXT("Saved projectile body order is invalid."));
+            LastOrder=FMath::Max(LastOrder,BodyOrder);
+        }
         if (!Data->HasField(TEXT("surface_observation_ordinal_exact"))) continue;
         FString Text; int64 Ordinal=-1;
         if (!Data->TryGetStringField(TEXT("surface_observation_ordinal_exact"),Text) ||
@@ -190,6 +198,14 @@ bool UOGNativeWorldProjectileSubsystem::AcquireSource(const FOGTurnBattle& Battl
         }
         if (!Out->ValidateResidency(Error)) return false;
         Sources.Add(Id,Out);
+    }
+    for (const auto& Rule:Specification.Steps[Step].BodyPassRules)
+    {
+        const auto Path=Rule.PhysicalMaterial.ToSoftObjectPath();
+        if (!Out->ValidateAsset(Path,Error)) return false;
+        const auto* Material=Rule.PhysicalMaterial.LoadSynchronous();
+        if (!Material || Material->GetPathName()!=Path.ToString() || !Out->ValidateAsset(Path,Error))
+            return ProjectileFailure(Error,TEXT("Body passage requires its retained physical material."));
     }
     for (const auto& Response:Specification.Steps[Step].ProjectileSurfaceResponses)
     {
@@ -408,7 +424,26 @@ bool UOGNativeWorldProjectileSubsystem::CaptureFlight(const FFlight& Flight,cons
     Out.Projectile=View; Out.bHasPendingHit=Flight.bHasPendingHit; Out.PendingHit=Flight.HitWitness;
     Out.PendingRetirement=Flight.PendingRetirement;
     Out.ObservedWorldMilliseconds=Flight.ObservedWorldMilliseconds; Out.ObservationOrdinal=Flight.ObservationOrdinal;
-    if (View.SurfaceDeflections!=Flight.View.SurfaceDeflections)
+    if (View.BodyPasses.Num()!=Flight.View.BodyPasses.Num())
+    {
+        const auto& Hit=Flight.HitWitness;
+        if (Flight.bStagedLaunch || !Flight.bHasPendingHit || !Flight.PendingRetirement.IsNone() ||
+            View.BodyPasses.Num()!=Flight.View.BodyPasses.Num()+1 || !Hit.bBlockingHit || Hit.bStartPenetrating ||
+            !Hit.bHasIncomingVelocity || !Hit.bHasCharacterBody || !Hit.bFieldIdentityResolved || Hit.FieldInstanceId.IsValid() ||
+            !Flight.Source->Specification.Steps.IsValidIndex(View.StepIndex))
+            return ProjectileFailure(Error,TEXT("Body passage requires an issued, unconsumed native hit."));
+        const auto& Step=Flight.Source->Specification.Steps[View.StepIndex];
+        const auto& Pass=View.BodyPasses.Last();
+        auto Prior=View; Prior.BodyPasses.Pop();
+        if (!SameView(Prior,Flight.View) || Pass.UnitId!=Hit.UnitId || Pass.Observation!=Flight.ObservationOrdinal ||
+            !Step.BodyPassRules.IsValidIndex(Pass.RuleIndex) || View.RemainingBodyCapacity(Step)<0 ||
+            !Step.BodyPassRules[Pass.RuleIndex].Accepts(Hit.PhysicalMaterialPath,Hit.IncomingVelocity,Hit.ImpactNormal))
+            return ProjectileFailure(Error,TEXT("Body passage differs from its original material, recipient or history."));
+        Out.Velocity=Hit.IncomingVelocity*Step.BodyPassRules[Pass.RuleIndex].SpeedRetention;
+        Out.bHasPendingHit=false; Out.PendingHit=FOGNativeProjectileHitWitness();
+        Out.ObservedWorldMilliseconds=-1; Out.ObservationOrdinal=-1;
+    }
+    else if (View.SurfaceDeflections!=Flight.View.SurfaceDeflections)
     {
         if (Flight.bStagedLaunch || !View.HasSameLaunch(Flight.View) || !Flight.bHasPendingHit ||
             !Flight.PendingRetirement.IsNone() || Flight.View.SurfaceDeflections==MAX_int32 ||
@@ -474,6 +509,13 @@ bool UOGNativeWorldProjectileSubsystem::PrepareRecovery(UOGGameCoreSubsystem& Ow
             (Entry.ObservationOrdinal>=0 && Orders.Contains(Entry.ObservationOrdinal)))
         { if (Error.IsEmpty()) Error=TEXT("Independent recovery contains duplicated flight/contact evidence."); return false; }
         Seen.Add(Entry.Projectile.ProjectileId);
+        for (const auto& Pass:Entry.Projectile.BodyPasses)
+        {
+            if (ActiveSurfaceOrders.Contains(Pass.Observation))
+                return ProjectileFailure(Error,TEXT("Recovered body passage reuses a consumed observation."));
+            ActiveSurfaceOrders.Add(Pass.Observation);
+            LastConsumedSurfaceOrder=FMath::Max(LastConsumedSurfaceOrder,Pass.Observation);
+        }
         const int64 LastSurfaceOrder=Entry.Projectile.LastSurfaceObservationOrdinal;
         if (LastSurfaceOrder>=0)
         {
@@ -810,7 +852,7 @@ void UOGNativeWorldProjectileSubsystem::ReconcilePublished(const FOGTurnBattle& 
             if (!Flight->bStagedLaunch) Remove.Add(Id);
             continue;
         }
-        if (View.SurfaceDeflections!=Flight->View.SurfaceDeflections)
+        if (View.SurfaceDeflections!=Flight->View.SurfaceDeflections || View.BodyPasses.Num()!=Flight->View.BodyPasses.Num())
         {
             FOGIndependentProjectileCheckpoint Committed; FString Error;
             if (!CaptureFlight(*Flight,View,Committed,Error) || !ValidateCheckpoint(Battle,Committed,Error))

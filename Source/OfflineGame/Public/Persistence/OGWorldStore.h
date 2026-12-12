@@ -167,6 +167,28 @@ public:
     virtual bool TryReadKnowledgeFact(const FOGEntityId&, FName, const FOGEntityId&, bool&, FOGKnowledgeFactRecord&, FString&) const = 0;
     virtual bool ListKnowledgeFactsByOwner(
         const FOGEntityId&, TArray<FOGKnowledgeFactRecord>&, FString&) const = 0;
+    /** Same exact key+subject prefix as the planner. A cause witness may be
+     * outside that prefix, but does not confer access to the omitted payload. */
+    virtual bool ProjectOwnerKnowledge(const FOGEntityId& Owner,int64 Tick,const TArray<FName>& Keys,
+        const FOGEntityId& Cause,int32 Limit,TArray<FOGKnowledgeFactRecord>& Out,bool& More,bool& Witness,FString& Error) const
+    {
+        Out.Reset(); More=false; Witness=false;
+        if (!Owner.IsValid() || Tick<0 || Limit<=0)
+        { Error=TEXT("Knowledge projection requires a current owner, clock and work allowance."); return false; }
+        TArray<FOGKnowledgeFactRecord> All;
+        if (!ListKnowledgeFactsByOwner(Owner,All,Error)) return false;
+        All.Sort([](const auto& A,const auto& B)
+            { return A.FactKey.ToString()+A.SubjectEntityId.ToString()<B.FactKey.ToString()+B.SubjectEntityId.ToString(); });
+        for (auto& Fact:All)
+        {
+            if (Fact.OwnerEntityId!=Owner || Fact.UpdatedWorldTick>Tick || Fact.LearnedWorldTick>Tick) continue;
+            if (Cause.IsValid() && Fact.SourceEventId==Cause) Witness=true;
+            if (!Keys.Contains(Fact.FactKey)) continue;
+            if (Out.Num()==Limit) { More=true; continue; }
+            Out.Add(MoveTemp(Fact));
+        }
+        return true;
+    }
     /** Bounded current owner knowledge, ordered by exact update tick descending,
      * stored fact spelling and subject ascending. Empty matching pages must
      * retain continuation; this is not a historical snapshot or knowledge cap. */

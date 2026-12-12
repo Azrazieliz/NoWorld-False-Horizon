@@ -224,6 +224,108 @@ bool ProjectAlternatives(IOGWorldStore& Store,const UOGIntelligenceDefinition& D
     }
     return true;
 }
+// Plan over the already scoped projection only. Directed premise arcs retain
+// their original meaning. Shared receipts/participants are associations, never
+// an inference of causation. The result is recomputed at context revalidation.
+bool Composition(IOGWorldStore& Store,const FOGEntityId& Viewer,int64 Tick,const FValues& Claims,
+    const FValues& Documents,const FValues& Mysteries,int64 Limit,int64& Bytes,bool& Complete,FString& Error)
+{
+    TSet<FString> ById;
+    TMap<FString,TArray<FString>> DocumentsFor,QuestionsFor;
+    TMap<FString,FObject> LastStatement;
+    TMap<FString,FString> FirstEvidence;
+    TSet<FString> Live,Potential;
+    for (const auto& Value:Mysteries)
+    {
+        const auto M=Value->AsObject(); const auto Claim=M->GetStringField(TEXT("claim_ref"));
+        QuestionsFor.FindOrAdd(Claim).Add(M->GetStringField(TEXT("id")));
+        for (const auto& Path:M->GetArrayField(TEXT("paths")))
+        {
+            if (!Path->AsObject()->GetBoolField(TEXT("currently_available"))) continue;
+            bool Candidate=false; Path->AsObject()->TryGetBoolField(TEXT("candidate_only"),Candidate);
+            if (Candidate) Potential.Add(Claim); else Live.Add(Claim);
+        }
+    }
+    for (const auto& Value:Documents)
+    {
+        const auto Doc=Value->AsObject();
+        for (const auto& Line:Doc->GetArrayField(TEXT("lines")))
+            for (const auto& Ref:Line->AsObject()->GetArrayField(TEXT("claim_refs")))
+                DocumentsFor.FindOrAdd(Ref->AsString()).AddUnique(Doc->GetStringField(TEXT("id")));
+    }
+    // Annotate the same rows consumed by native authorship and its independent
+    // critic. Never retain speculative edges as canonical truth.
+    auto Attach=[&](const FObject& Row,const FObject& Plan)
+    {
+        const int64 Size=FTCHARToUTF8(*Encode(Plan)).Length()+32;
+        if (Size>Limit-Bytes) { Complete=false; return; }
+        Row->SetObjectField(TEXT("composition"),Plan); Bytes+=Size;
+    };
+    auto Refs=[](const TArray<FString>& Values)
+    {
+        FValues Result;
+        for (const auto& Ref:Values) Result.Add(MakeShared<FJsonValueString>(Ref));
+        return Result;
+    };
+    TArray<FObject> Chronology;
+    for (const auto& Value:Claims)
+    {
+        const auto Row=Value->AsObject();
+        ById.Add(Row->GetStringField(TEXT("id")));
+        Chronology.Add(Row);
+    }
+    Chronology.Sort([](const FObject& A,const FObject& B)
+    {
+        const auto Left=A->GetStringField(TEXT("created_tick")),Right=B->GetStringField(TEXT("created_tick"));
+        if (Left.Len()!=Right.Len()) return Left.Len()<Right.Len();
+        return Left==Right?A->GetStringField(TEXT("id"))<B->GetStringField(TEXT("id")):Left<Right;
+    });
+    for (const auto& Row:Chronology)
+    {
+        const auto Key=Row->GetStringField(TEXT("id"));
+        const auto Subject=Row->GetStringField(TEXT("subject_id"))+TEXT(":")+Row->GetStringField(TEXT("predicate"));
+        const auto Author=Row->GetStringField(TEXT("perspective_id"));
+        const auto Topic=Subject+TEXT(":")+Author;
+        auto Plan=MakeShared<FJsonObject>();
+        if (const auto* Earlier=LastStatement.Find(Topic))
+        {
+            Plan->SetStringField(TEXT("related_claim"),(*Earlier)->GetStringField(TEXT("id")));
+            const bool SameValue=Equal((*Earlier)->TryGetField(TEXT("value")),Row->TryGetField(TEXT("value")));
+            const bool SameEvidence=Equal((*Earlier)->TryGetField(TEXT("evidence_event_ids")),Row->TryGetField(TEXT("evidence_event_ids")));
+            Plan->SetStringField(TEXT("comparison"),SameValue?(SameEvidence?TEXT("repetition"):TEXT("corroborating_value")):
+                (SameEvidence?TEXT("competing_interpretation"):TEXT("different_value_and_evidence")));
+            Plan->SetBoolField(TEXT("same_tick"),(*Earlier)->GetStringField(TEXT("created_tick"))==Row->GetStringField(TEXT("created_tick")));
+        }
+        LastStatement.Add(Topic,Row);
+        TArray<FString> Shared,Unavailable;
+        for (const auto& Ref:Row->GetArrayField(TEXT("evidence_event_ids")))
+        {
+            if (const auto* Other=FirstEvidence.Find(Ref->AsString())) Shared.AddUnique(*Other);
+            else FirstEvidence.Add(Ref->AsString(),Key);
+        }
+        for (const auto& Ref:Row->GetArrayField(TEXT("premises")))
+            if (!ById.Contains(Ref->AsString())) Unavailable.AddUnique(Ref->AsString());
+        if (!Shared.IsEmpty()) Plan->SetArrayField(TEXT("shared_evidence_with"),Refs(Shared));
+        if (!Unavailable.IsEmpty()) Plan->SetArrayField(TEXT("unprojected_premises"),Refs(Unavailable));
+        if (const auto* Docs=DocumentsFor.Find(Key)) Plan->SetArrayField(TEXT("documents"),Refs(*Docs));
+        if (const auto* Questions=QuestionsFor.Find(Key))
+        {
+            Plan->SetArrayField(TEXT("mysteries"),Refs(*Questions));
+            FOGKnowledgeFactRecord Fact; bool Found=false,Visible=false;
+            const auto Claim=Id(Row,TEXT("id"));
+            if (!Store.TryReadKnowledgeFact(Viewer,TEXT("narrative.assertion"),Claim,Found,Fact,Error)) return false;
+            if (Found && Fact.OwnerEntityId==Viewer && Fact.SubjectEntityId==Claim &&
+                !FOGNarrativeAuthorshipService::VerifyKnowledgeFact(Store,Fact,Tick,Visible,Error)) return false;
+            if (Visible) Plan->SetStringField(TEXT("observation_receipt"),Fact.SourceEventId.ToString());
+            // Only disclosure to this particular perspective is resolved.
+            // Ambiguity and the continued existence of other paths are intact.
+            Plan->SetStringField(TEXT("viewer_discovery"),Visible?TEXT("resolved"):
+                Live.Contains(Key)?TEXT("active"):Potential.Contains(Key)?TEXT("candidate"):TEXT("dormant_in_projection"));
+        }
+        if (!Plan->Values.IsEmpty()) Attach(Row,Plan);
+    }
+    return true;
+}
 bool SourceSnapshot(UDataAsset* Source,FString& Out,FString& Error)
 {
     if (!Source || !FJsonObjectConverter::UStructToJsonObjectString(Source->GetClass(),Source,Out,0,0))
@@ -344,10 +446,14 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
                     Observations.Add(Id(Entry->AsObject(),TEXT("subject")),Id(Entry->AsObject(),TEXT("source_event")));
     }
     int32 Count=0; int64 Bytes=0; bool Complete=true;
-    for (FName Kind:{FName(TEXT("narrative_assertion")),FName(TEXT("narrative_document")),FName(TEXT("narrative_mystery"))})
+    TSet<FString> LinkedClaims;
+    const auto Cause=Id(C.Facts,TEXT("source_event_id"));
+    // Select live responsibilities first and then walk their premise closure,
+    // keeping remote, old evidence reachable when local history is dense.
+    for (FName Kind:{FName(TEXT("narrative_mystery")),FName(TEXT("narrative_document")),FName(TEXT("narrative_assertion"))})
     {
         TArray<FOGEntityId> Ids; if (!Store.ListEntityIdsByKind(Kind,Ids,Error)) return false;
-        struct FRetained { FOGEntityId Entity; FObject State; int64 Tick=0; bool Local=false; };
+        struct FRetained { FOGEntityId Entity; FObject State; int64 Tick=0; bool Local=false; int32 Distance=MAX_int32; };
         TArray<FRetained> Relevant;
         for (const auto& Entity:Ids)
         {
@@ -391,23 +497,65 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
             // useful even after years of immutable World history accumulate.
             Relevant.Add({Entity,State,Updated,Id(State,TEXT("thread_id"))==Thread ||
                 Id(State,TEXT("subject_id"))==Perspective || Id(State,TEXT("viewer_id"))==Perspective});
+            if ((Cause.IsValid() && Id(State,TEXT("source_event_id"))==Cause) || LinkedClaims.Contains(Entity.ToString()))
+                Relevant.Last().Distance=0;
+        }
+        if (Kind==TEXT("narrative_assertion") && D.Perspective==EOGIntelligencePerspective::WorldAuthor)
+        {
+            TMap<FString,int32> Index; TArray<int32> Queue;
+            for (int32 I=0;I<Relevant.Num();++I)
+            {
+                Index.Add(Relevant[I].Entity.ToString(),I);
+                if (Relevant[I].Distance==0) Queue.Add(I);
+            }
+            for (int32 Cursor=0;Cursor<Queue.Num();++Cursor)
+            {
+                const auto& R=Relevant[Queue[Cursor]];
+                for (const auto& Ref:R.State->GetArrayField(TEXT("premises")))
+                {
+                    const auto* Next=Index.Find(Ref->AsString());
+                    if (!Next || Relevant[*Next].Distance!=MAX_int32) continue;
+                    Relevant[*Next].Distance=R.Distance+1; Queue.Add(*Next);
+                }
+            }
         }
         Relevant.Sort([](const auto& A,const auto& B)
-        { return A.Local!=B.Local?A.Local:(A.Tick!=B.Tick?A.Tick>B.Tick:A.Entity.ToString()<B.Entity.ToString()); });
+        {
+            if (A.Distance!=B.Distance) return A.Distance<B.Distance;
+            return A.Local!=B.Local?A.Local:(A.Tick!=B.Tick?A.Tick>B.Tick:A.Entity.ToString()<B.Entity.ToString());
+        });
         int32 KindCount=0; int64 KindBytes=0;
-        const int32 KindLimit=FMath::Max(1,D.MaximumAuthorshipRecords/3);
-        const int64 KindByteLimit=FMath::Max<int64>(1,D.MaximumAuthorshipBytes/3);
+        const int32 RemainingKinds=Kind==TEXT("narrative_mystery")?3:Kind==TEXT("narrative_document")?2:1;
+        const int32 KindLimit=FMath::Max(1,(D.MaximumAuthorshipRecords-Count)/RemainingKinds);
+        const int64 KindByteLimit=FMath::Max<int64>(1,(D.MaximumAuthorshipBytes-Bytes)/RemainingKinds);
         for (const auto& Retained:Relevant)
         {
             const auto& Entity=Retained.Entity; const auto& State=Retained.State;
             const int64 Extent=FTCHARToUTF8(*Encode(State)).Length();
             if (KindCount>=KindLimit || Extent>KindByteLimit-KindBytes ||
                 Count>=D.MaximumAuthorshipRecords || Extent>D.MaximumAuthorshipBytes-Bytes) { Complete=false; continue; }
+            if (D.Perspective==EOGIntelligencePerspective::WorldAuthor)
+            {
+                const FName Expected=Kind==TEXT("narrative_document")?FName(TEXT("narrative.authored")):
+                    Kind==TEXT("narrative_mystery")?FName(TEXT("narrative.mystery_constructed")):FName(TEXT("narrative.assertion_established"));
+                FOGWorldEvent Actual; FObject Body;
+                if (!Event(Store,Id(State,TEXT("receipt_id")),C.WorldTick,Actual,Error) ||
+                    Actual.EventType!=Expected || Actual.WorldTick!=Retained.Tick || !Actual.RelatedEntities.Contains(Entity) ||
+                    Actual.PrimaryEntity!=Id(State,Kind==TEXT("narrative_document")?TEXT("viewer_id"):TEXT("perspective_id")) ||
+                    !Parse(Actual.PayloadJson,Body,Error) || !Equal(MakeShared<FJsonValueObject>(Body),MakeShared<FJsonValueObject>(State)))
+                { if (Error.IsEmpty()) Error=TEXT("Narrative history no longer matches its causal receipt."); return false; }
+            }
             ++KindCount; KindBytes+=Extent; ++Count; Bytes+=Extent; auto Row=Copy(State); Row->SetStringField(TEXT("id"),Entity.ToString());
             if (Kind==TEXT("narrative_assertion")) Claims.Add(MakeShared<FJsonValueObject>(Row));
-            else if (Kind==TEXT("narrative_document")) Documents.Add(MakeShared<FJsonValueObject>(Row));
+            else if (Kind==TEXT("narrative_document"))
+            {
+                Documents.Add(MakeShared<FJsonValueObject>(Row));
+                for (const auto& Line:Row->GetArrayField(TEXT("lines")))
+                    for (const auto& Ref:Line->AsObject()->GetArrayField(TEXT("claim_refs"))) LinkedClaims.Add(Ref->AsString());
+            }
             else
             {
+                LinkedClaims.Add(Row->GetStringField(TEXT("claim_ref")));
                 FValues Paths; const FValues* Stored=nullptr;
                 if (!Row->TryGetArrayField(TEXT("paths"),Stored)) return false;
                 for (const auto& Path:*Stored)
@@ -438,6 +586,8 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
         }
     }
     if (!ProjectAlternatives(Store,D,C,Perspective,Claims,Mysteries,Count,Bytes,Complete,Error)) return false;
+    if (D.Perspective==EOGIntelligencePerspective::WorldAuthor &&
+        !Composition(Store,Perspective,C.WorldTick,Claims,Documents,Mysteries,D.MaximumAuthorshipBytes,Bytes,Complete,Error)) return false;
     Out->SetArrayField(TEXT("claims"),Claims); Out->SetArrayField(TEXT("documents"),Documents); Out->SetArrayField(TEXT("mysteries"),Mysteries);
     Out->SetBoolField(TEXT("complete"),Complete); Out->SetBoolField(TEXT("absence_is_not_disproof"),true);
     Out->SetStringField(TEXT("projection"),TEXT("bounded_current_working_history")); return true;

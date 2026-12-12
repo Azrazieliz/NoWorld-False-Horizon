@@ -307,10 +307,12 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         Out->SetStringField(TEXT("movement_context"),Presence.MovementContext.ToString());
     }
     TArray<FOGKnowledgeFactRecord> Facts;
-    if (!Store.ListKnowledgeFactsByOwner(Perspective,Facts,Error)) return false;
-    Facts.Sort([](const auto& A,const auto& B)
-    { const FString AK=A.FactKey.ToString()+A.SubjectEntityId.ToString(),BK=B.FactKey.ToString()+B.SubjectEntityId.ToString(); return AK<BK; });
-    bool SourceKnown=Event.PrimaryEntity==Perspective || D.Perspective==EOGIntelligencePerspective::WorldAuthor;
+    const bool Direct=Event.PrimaryEntity==Perspective || D.Perspective==EOGIntelligencePerspective::WorldAuthor;
+    bool Truncated=false,Witness=false;
+    if (!Store.ProjectOwnerKnowledge(Perspective,Tick,D.ContextFactKeys,Direct?FOGEntityId():Event.EventId,
+        D.MaximumContextFacts,Facts,Truncated,Witness,Error)) return false;
+    if (!Direct && !Witness)
+    { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
     TArray<TSharedPtr<FJsonValue>> Known; TSet<FOGEntityId> Participants,OwnedManifestations; Participants.Add(Perspective);
     if (D.bIncludeOwnedDispatchContext)
     {
@@ -334,11 +336,9 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
             { FGuid Guid; if (FGuid::Parse(Value->AsString(),Guid) && Guid.IsValid()) Participants.Add(FOGEntityId(Guid)); }
         }
     }
-    bool Truncated=false;
     for (const auto& Fact:Facts)
     {
         if (Fact.UpdatedWorldTick>Tick || Fact.LearnedWorldTick>Tick || Fact.OwnerEntityId!=Perspective) continue;
-        if (Fact.SourceEventId==Event.EventId) SourceKnown=true;
         if (!D.ContextFactKeys.Contains(Fact.FactKey)) continue;
         if (Known.Num()>=D.MaximumContextFacts) { Truncated=true; continue; }
         auto F=MakeShared<FJsonObject>(); F->SetStringField(TEXT("key"),Fact.FactKey.ToString());
@@ -349,7 +349,6 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         if (Fact.bHasEvidenceWorldTick) F->SetStringField(TEXT("evidence_tick"),LexToString(Fact.EvidenceWorldTick));
         Known.Add(MakeShared<FJsonValueObject>(F)); if (Fact.SubjectEntityId.IsValid()) Participants.Add(Fact.SubjectEntityId);
     }
-    if (!SourceKnown) { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
     Out->SetArrayField(TEXT("knowledge"),Known); Out->SetBoolField(TEXT("context_complete"),!Truncated);
     auto Cause=MakeShared<FJsonObject>(); Cause->SetStringField(TEXT("event_id"),Event.EventId.ToString());
     Cause->SetStringField(TEXT("event_type"),Event.EventType.ToString()); Cause->SetStringField(TEXT("world_tick"),LexToString(Event.WorldTick));
@@ -370,8 +369,9 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         if (D.Perspective!=EOGIntelligencePerspective::WorldAuthor)
         { Error=TEXT("An individual cannot inspect an author's hidden World context."); return false; }
         TArray<FOGEntityId> Ids;
-        if (!Store.ListEntityIdsByKind(Scope.EntityKind,Ids,Error)) return false;
-        Ids.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+        FOGEntityId Next;
+        const int32 Window=Scope.MaximumExamined==MAX_int32?MAX_int32:Scope.MaximumExamined+1;
+        if (!Store.ListEntityIdsByKindPage(Scope.EntityKind,{},Window,Ids,Next,Error)) return false;
         int32 Examined=0,Included=0;
         for (const auto& Candidate:Ids)
         {

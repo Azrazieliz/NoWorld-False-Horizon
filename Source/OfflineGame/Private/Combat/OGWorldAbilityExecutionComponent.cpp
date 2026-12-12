@@ -200,6 +200,11 @@ void AOGNativeWorldProjectile::Tick(float Delta)
         if (!IndependentRuntime.IsValid()) { SetIndependentProjection(bIndependentPublished,true); return; }
         const auto Flight=IndependentRuntime->Flights.FindRef(IndependentProjectileId);
         if (!Flight || Flight->Actor.Get()!=this) { SetIndependentProjection(bIndependentPublished,true); return; }
+        // Resolve against current canonical bodies after streaming or replacement.
+        // Leave the sweep active for every other body, field and obstruction.
+        for (const auto& Pass:Flight->View.BodyPasses)
+            if (auto* Body=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),IndependentRuntime->BattleId,Pass.UnitId))
+                Collision->IgnoreActorWhenMoving(Body,true);
         SetIndependentProjection(Flight->bPublished,!IndependentRuntime->CanSimulate(*Flight));
         FOGIndependentProjectileCheckpoint Physical; FString Error;
         if (!CaptureIndependent(Physical,Error))

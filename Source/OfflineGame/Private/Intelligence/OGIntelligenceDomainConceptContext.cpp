@@ -110,8 +110,9 @@ bool FOGIntelligenceDomainConceptContext::Project(IOGWorldStore& Store,FOGOption
     if (!Found || Kind!=TEXT("ruler"))
     { Error=TEXT("Domain Concept operands require the actual sovereign perspective."); return false; }
     TArray<FOGEntityId> CoreIds;
-    if (!Store.ListEntityIdsByKind(TEXT("domain_core"),CoreIds,Error)) return false;
-    CoreIds.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    FOGEntityId Next;
+    const int32 Window=MaximumCoresExamined==MAX_int32?MAX_int32:MaximumCoresExamined+1;
+    if (!Store.ListEntityIdsByKindPage(TEXT("domain_core"),{},Window,CoreIds,Next,Error)) return false;
     bool Complete=true,Stop=false; int32 CoresExamined=0,ConceptsExamined=0;
     for (const auto& CoreId:CoreIds)
     {

@@ -70,6 +70,8 @@ public:
     virtual bool TryReadKnowledgeFact(const FOGEntityId&, FName, const FOGEntityId&, bool&, FOGKnowledgeFactRecord&, FString&) const override;
     virtual bool ListKnowledgeFactsByOwner(
         const FOGEntityId&, TArray<FOGKnowledgeFactRecord>&, FString&) const override;
+    virtual bool ProjectOwnerKnowledge(const FOGEntityId&,int64,const TArray<FName>&,const FOGEntityId&,int32,
+        TArray<FOGKnowledgeFactRecord>&,bool&,bool&,FString&) const override;
     virtual bool ListKnowledgeFactsPage(const FOGEntityId&, int64, int32,
         const FOGKnowledgeFactCursor&, TArray<FOGKnowledgeFactPageEntry>&,
         FOGKnowledgeFactCursor&, FString&) const override;

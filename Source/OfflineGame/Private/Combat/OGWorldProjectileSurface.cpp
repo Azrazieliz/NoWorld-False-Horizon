@@ -26,6 +26,25 @@ bool FOGWorldProjectileSurfaceResponse::Reflect(const FVector& Incoming,const FV
         return SurfaceFailure(Error,TEXT("The authored surface response has no representable outgoing physical trajectory."));
     return true;
 }
+bool FOGWorldBodyPassRule::Accepts(const FString& Material,const FVector& Velocity,const FVector& Normal) const
+{
+    if (Material.IsEmpty() || PhysicalMaterial.ToSoftObjectPath().ToString()!=Material ||
+        !Velocity.IsFinite() || Velocity.IsNearlyZero() || !Normal.IsFinite() || !Normal.IsNormalized()) return false;
+    const double Facing=-FVector::DotProduct(Velocity.GetSafeNormal(),Normal);
+    return Facing>0 && Facing>=MinimumFacingCosine && !(Velocity*SpeedRetention).IsNearlyZero();
+}
+int32 FOGWorldProjectileView::RemainingBodyCapacity(const FOGWorldAbilityStep& Step) const
+{
+    int32 Remaining=Step.BodyPassCapacity;
+    for (const auto& Pass:BodyPasses)
+    {
+        if (!Step.BodyPassRules.IsValidIndex(Pass.RuleIndex)) return -1;
+        const int32 Cost=Step.BodyPassRules[Pass.RuleIndex].CapacityCost;
+        if (Cost<=0 || Cost>Remaining) return -1;
+        Remaining-=Cost;
+    }
+    return Remaining;
+}
 bool FOGWorldProjectileView::HasSameLaunch(const FOGWorldProjectileView& Other) const
 {
     return ProjectileId==Other.ProjectileId && CastId==Other.CastId && SourceUnitId==Other.SourceUnitId &&
@@ -36,6 +55,18 @@ bool FOGWorldProjectileView::HasSameLaunch(const FOGWorldProjectileView& Other) 
 }
 bool FOGWorldProjectileView::ValidateSurfaceState(const FOGWorldAbilityStep& Step,int64 NextSequence,FString& Error) const
 {
+    if (RemainingBodyCapacity(Step)<0) return SurfaceFailure(Error,TEXT("Body passage exceeds its retained material capacity."));
+    TSet<FOGEntityId> Seen;
+    int64 Prior=LaunchSequence,Order=-1;
+    for (const auto& Pass:BodyPasses)
+    {
+        if (!Pass.UnitId.IsValid() || Seen.Contains(Pass.UnitId) || Pass.Sequence<=Prior || Pass.Sequence>=NextSequence ||
+            Pass.Observation<=Order || Pass.Observation==MAX_int64 || Pass.Sequence==LastSurfaceDeflectionSequence ||
+            Pass.Observation==LastSurfaceObservationOrdinal ||
+            ((Pass.Sequence<LastSurfaceDeflectionSequence)!=(Pass.Observation<LastSurfaceObservationOrdinal)))
+            return SurfaceFailure(Error,TEXT("Body passage repeats a recipient or conflicts with the original contact order."));
+        Seen.Add(Pass.UnitId); Prior=Pass.Sequence; Order=Pass.Observation;
+    }
     if (SurfaceDeflections==0)
     {
         if (LastSurfaceResponseIndex==INDEX_NONE && LastSurfaceDeflectionSequence==-1 && LastSurfaceObservationOrdinal==-1 &&

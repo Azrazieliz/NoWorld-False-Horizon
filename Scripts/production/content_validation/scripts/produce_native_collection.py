@@ -13,6 +13,7 @@ from pathlib import Path
 from compile_media_bindings import bind_media
 from compile_definitions import produce, pinned_file, read
 from import_native_assets import load_plan as load_import_plan, produce as import_assets
+from native_collection_dependencies import resolve, resolve_import
 from cook_package_collection import input_key, pinned_inputs, produce_collection
 from seal_artifact_plan import publish_new_json
 from validate import array, cid, digest, integer, obj, package_dependencies, require, safe_file, topo, validate_plan
@@ -184,8 +185,12 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
                     'Compiled-source dependencies must be declared produced package dependencies')
             require(all(plans[dep][4] == plans[pid][4] for dep in needed),
                     'Automatic compiled-source reuse requires one exact source project; hydrate other source workspaces explicitly')
+    required, providers, ordering = resolve(order, plans, import_plans, closure)
     if not execute:
         return {'status': 'NATIVE_COLLECTION_PLAN_ONLY', 'dependency_order': order,
+                'source_dependencies': required,
+                'asset_order': {pid: [import_plans[pid][2]['assets'][i]['relative_path'] for i in indices]
+                                for pid, indices in ordering.items()},
                 'compiled_packages': [pid for pid in order if pid in plans],
                 'media_bindings': {pid: len(media[pid]) for pid in order if pid in media},
                 'operational_exports': {pid: len(exports[pid]) for pid in order if pid in exports},
@@ -219,7 +224,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
         require(len(source_pins) == len(source_plan['sources']), 'Duplicate original native source input')
         add_pin(source_pins, str(template_file), template_hash)
         dependency_receipts = {}
-        for dependency in compilation.get('compile_dependencies', []):
+        for dependency in required[pid]:
             evidence_path, evidence = produced[dependency]
             dependency_receipts[dependency] = digest(evidence_path)
             for source in evidence['source_package_inputs'] + evidence['source_native_sidecar_inputs']:
@@ -235,6 +240,11 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
         if pid in media:
             media_tool = Path(__file__).resolve().with_name('compile_media_bindings.py')
             key_inputs['media_adapter'] = digest(media_tool)
+        resolve_assets = pid in import_plans and (providers[pid] or
+            ordering[pid] != list(range(len(import_plans[pid][2]['assets']))))
+        if resolve_assets:
+            resolver = Path(__file__).resolve().with_name('native_collection_dependencies.py')
+            key_inputs['asset_resolver'] = digest(resolver)
         key = input_key(key_inputs)
         directory = root / 'compiled_collections' / key
         require(directory.resolve().is_relative_to(root) and not directory.is_symlink() and
@@ -262,6 +272,14 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             import_evidence.append(media_receipt)
         if pid in import_plans:
             spec, import_file, import_plan, import_stamp = import_plans[pid]
+            require(digest(import_file) == import_stamp == spec['plan']['sha256'], 'Original import template changed')
+            if resolve_assets:
+                add_pin(source_pins, str(import_file), import_stamp)
+                add_pin(source_pins, str(resolver), key_inputs['asset_resolver'])
+                import_plan = resolve_import(import_plan, ordering[pid], providers[pid], produced)
+                import_file = directory / 'resolved_asset_import.json'
+                import_stamp = retain_json(import_plan, import_file)
+                import_evidence.append(import_file)
             import_receipt = directory / 'asset_import_receipt.json'
             imported = import_assets(editor['path'], editor['sha256'], project, source_inputs[project.name],
                                      manifest['path'], manifest['sha256'], module['path'], module['sha256'],

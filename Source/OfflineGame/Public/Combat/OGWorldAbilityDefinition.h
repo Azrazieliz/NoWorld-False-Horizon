@@ -86,6 +86,27 @@ struct OFFLINEGAME_API FOGWorldProjectileSurfaceResponse
     bool Reflect(const FVector& Incoming,const FVector& Normal,FVector& Out,FString& Error) const;
 };
 
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldBodyPassRule
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<class UPhysicalMaterial> PhysicalMaterial;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 CapacityCost=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MinimumFacingCosine=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double SpeedRetention=1;
+    bool Accepts(const FString& Material,const FVector& Velocity,const FVector& Normal) const;
+};
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldBodyPass
+{
+    GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly) FOGEntityId UnitId;
+    UPROPERTY(BlueprintReadOnly) int32 RuleIndex=INDEX_NONE;
+    UPROPERTY(BlueprintReadOnly) int64 Observation=-1;
+    UPROPERTY(BlueprintReadOnly) int64 Sequence=-1;
+};
+
 /** Ordered deliveries share the source step's timing/geometry and partition
  * its original packet repeats. They do not duplicate an action or its costs. */
 USTRUCT(BlueprintType)
@@ -123,6 +144,8 @@ struct OFFLINEGAME_API FOGWorldAbilityStep
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform ProjectileMeshTransform;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldProjectileLifecycle ProjectileLifecycle;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldProjectileTrajectory ProjectileTrajectory;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 BodyPassCapacity=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldBodyPassRule> BodyPassRules;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumSurfaceDeflections=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldProjectileSurfaceResponse> ProjectileSurfaceResponses;
     /** Empty preserves the original single-delivery contract and identity. */
@@ -221,6 +244,10 @@ struct OFFLINEGAME_API FOGWorldProjectileView
     UPROPERTY(BlueprintReadOnly) int64 LaunchSequence=-1;
     UPROPERTY(BlueprintReadOnly) FVector LaunchOrigin=FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) FVector LaunchDirection=FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly) TArray<FOGWorldBodyPass> BodyPasses;
+    bool HasPassed(const FOGEntityId& Unit) const
+    { return BodyPasses.ContainsByPredicate([&](const auto& Pass){return Pass.UnitId==Unit;}); }
+    int32 RemainingBodyCapacity(const FOGWorldAbilityStep& Step) const;
     UPROPERTY(BlueprintReadOnly) int32 SurfaceDeflections=0;
     UPROPERTY(BlueprintReadOnly) int32 LastSurfaceResponseIndex=INDEX_NONE;
     UPROPERTY(BlueprintReadOnly) int64 LastSurfaceDeflectionSequence=-1;

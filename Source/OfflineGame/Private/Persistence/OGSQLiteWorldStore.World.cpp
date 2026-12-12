@@ -913,6 +913,79 @@ bool FOGSQLiteWorldStore::ReadKnowledgeFactByStorageKey(const FOGEntityId& Owner
     return true;
 }
 
+bool FOGSQLiteWorldStore::ProjectOwnerKnowledge(const FOGEntityId& Owner,int64 Tick,const TArray<FName>& Keys,
+    const FOGEntityId& Cause,int32 Limit,TArray<FOGKnowledgeFactRecord>& Out,bool& More,bool& Witness,FString& Error) const
+{
+    Out.Reset(); More=false; Witness=false; Error.Reset();
+    if (!Database || !Owner.IsValid() || Tick<0 || Limit<=0)
+    { Error=TEXT("Knowledge projection requires a current owner, clock and work allowance."); return false; }
+    if (Keys.IsEmpty() && !Cause.IsValid()) return true;
+    // Read only identity/chronology until the exact projected prefix is known.
+    // Order by subject so FName spelling collisions are checked across the
+    // whole saved subject, including records beyond the worker's grant.
+    const char* Sql="SELECT fact_key,subject_entity_id,learned_world_tick,updated_world_tick,source_event_id,"
+        "confidence_bps,evidence_world_tick FROM knowledge_facts WHERE owner_entity_id=? "
+        "ORDER BY subject_entity_id COLLATE BINARY,fact_key COLLATE BINARY;";
+    sqlite3_stmt* Statement=nullptr;
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare owner Knowledge projection")); return false; }
+    const auto Fail=[&](const FString& Reason)
+    { sqlite3_finalize(Statement); Out.Reset(); Witness=false; More=false; Error=Reason; return false; };
+    if (!BindWorldText(Statement,1,Owner.ToString())) return Fail(LastError(TEXT("Bind owner Knowledge projection")));
+    struct FRow { FString Order,Spelling; FName Key; FOGEntityId Subject; int64 Updated; };
+    const auto Later=[](const FRow& A,const FRow& B){return B.Order<A.Order;};
+    TSet<FName> Allowed,Seen; for (const FName Key:Keys) Allowed.Add(Key);
+    FString PreviousSubject;
+    TArray<FRow> Rows;
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW) return Fail(LastError(TEXT("Read owner Knowledge projection")));
+        const FString Spelling=WorldColumnText(Statement,0),SubjectText=WorldColumnText(Statement,1);
+        const FOGEntityId Subject=ParseWorldEntityId(SubjectText);
+        const FName Key(*Spelling);
+        if (!PreviousSubject.Equals(SubjectText,ESearchCase::CaseSensitive))
+        { PreviousSubject=SubjectText; Seen.Reset(); }
+        if (Key.IsNone() || Seen.Contains(Key) || (!SubjectText.IsEmpty() &&
+            (!Subject.IsValid() || !SubjectText.Equals(Subject.ToString(),ESearchCase::CaseSensitive))))
+            return Fail(TEXT("Stored Knowledge facts contain invalid or ambiguous witness/subject identity."));
+        Seen.Add(Key);
+        const int64 Updated=sqlite3_column_int64(Statement,3);
+        if (!OGSQLiteExactInteger::InRange(Statement,3,0,MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement,2,0,Updated) ||
+            !OGSQLiteExactInteger::InRange(Statement,5,0,10000) ||
+            (sqlite3_column_type(Statement,6)!=SQLITE_NULL && !OGSQLiteExactInteger::InRange(Statement,6,0,Updated)))
+            return Fail(TEXT("Stored knowledge fact contains inexact confidence or chronology."));
+        if (Updated>Tick) continue;
+        if (Cause.IsValid() && !Witness && ParseWorldEntityId(WorldColumnText(Statement,4))==Cause) Witness=true;
+        if (!Allowed.Contains(Key)) continue;
+        FRow Row{Key.ToString()+Subject.ToString(),Spelling,Key,Subject,Updated};
+        if (Rows.Num()==Limit)
+        {
+            More=true;
+            if (!Later(Rows.HeapTop(),Row)) continue;
+            Rows.HeapPopDiscard(Later,EAllowShrinking::No);
+        }
+        Rows.HeapPush(MoveTemp(Row),Later);
+    }
+    sqlite3_finalize(Statement);
+    Rows.Sort([](const FRow& A,const FRow& B){return A.Order<B.Order;});
+    for (const auto& Row:Rows)
+    {
+        bool Found=false; FOGKnowledgeFactRecord Fact;
+        if (!ReadKnowledgeFactByStorageKey(Owner,Row.Key,Row.Subject,Row.Spelling,Found,Fact,Error) ||
+            !Found || Fact.UpdatedWorldTick!=Row.Updated)
+        {
+            Out.Reset(); Witness=false; More=false;
+            if (Error.IsEmpty()) Error=TEXT("An owner Knowledge projection changed during its read.");
+            return false;
+        }
+        Out.Add(MoveTemp(Fact));
+    }
+    return true;
+}
+
 bool FOGSQLiteWorldStore::ListKnowledgeFactsPage(const FOGEntityId& Owner,int64 Tick,int32 Limit,
     const FOGKnowledgeFactCursor& Before,TArray<FOGKnowledgeFactPageEntry>& Out,
     FOGKnowledgeFactCursor& Next,FString& Error) const

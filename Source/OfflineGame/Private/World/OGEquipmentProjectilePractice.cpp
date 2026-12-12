@@ -439,7 +439,14 @@ bool FOGEquipmentGameplayService::ReadProjectileContactUse(const FOGWorldEvent& 
     if (!Capture->HasField(TEXT("schema"))) return true;
     TArray<FOGDefinitionReference> Sources;
     if (bResolveSources && !CollectProjectileUseSources(Capture,Contact.WorldTick,Sources,Error)) return false;
-    Applicable=true; return true;
+    // The existing equipment contract grants at most one practice claim per
+    // delivery. Later contacts still retain their own damage and witnesses.
+    double Prior=0;
+    if (Native->HasField(TEXT("prior_body_passes")) &&
+        (!Native->TryGetNumberField(TEXT("prior_body_passes"),Prior) || !FMath::IsFinite(Prior) ||
+         Prior<0 || Prior>MAX_int32 || Prior!=FMath::FloorToDouble(Prior)))
+    { Error=TEXT("Invalid native body contact ordinal."); return false; }
+    Applicable=Prior==0; return true;
 }
 
 FOGEntityId FOGEquipmentGameplayService::ProjectilePracticeId(const FOGEntityId& Battle,const FOGEntityId& Projectile,
