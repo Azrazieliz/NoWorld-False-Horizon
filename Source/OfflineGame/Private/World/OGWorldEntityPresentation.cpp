@@ -239,8 +239,10 @@ bool UOGWorldEntityPresentationComponent::ReadProjection(FString& State,FName& V
         if (ExactMatches!=1) return Reject(Error,TEXT("Native settlement cannot substitute a different geographic source role."));
         FOGTerritoryRecord ActualTerritory;
         if (!Store->TryReadTerritory(Context.TerritoryId,Found,ActualTerritory,Error)) return false;
-        Facts->SetBoolField(TEXT("site_in_territory"),Found &&
-            (Location.TerritoryId==Context.TerritoryId || ActualTerritory.RootLocationId==LocationId));
+        bool Member=false;
+        if (Found && !FOGCivilizationLogisticsService::ReadSettlementMembership(*Store,LocationId,ActualTerritory,
+            Tick,Member,Error)) return false;
+        Facts->SetBoolField(TEXT("site_in_territory"),Member);
         Context.Bindings.Add(TEXT("settlement"),LocationId);
         if (Expected!=Generation || !Definition || !Consumer) return false;
         Facts->SetObjectField(TEXT("settlement"),ActualSettlement);

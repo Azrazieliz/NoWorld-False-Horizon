@@ -52,6 +52,8 @@ public:
     bool BeginCivilizationDevelopment(const FOGEntityId& Civilization,const FOGEntityId& Territory,
         const FOGContentId& Definition,int64 Tick,FString& Error,
         const TMap<FName,FOGEntityId>& SettlementRoles={});
+    static bool ReadSettlementMembership(IOGWorldStore&,const FOGEntityId&,const FOGTerritoryRecord&,
+        int64 Tick,bool& Member,FString& Error);
     static bool DecodeSettlementRoles(const TSharedPtr<FJsonObject>& Payload,const FOGStrategicRuleContext* Context,
         TMap<FName,FOGEntityId>& Out,FString& Error);
     bool AdvanceCivilizations(int64 WorldTick,FString& Error);

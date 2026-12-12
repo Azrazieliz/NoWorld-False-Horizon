@@ -64,13 +64,7 @@ bool ValidateSettlementRoles(const UOGCivilizationDevelopmentDefinition& Definit
 bool SettlementSite(IOGWorldStore& Store,const FOGEntityId& Id,const FOGTerritoryRecord& Territory,int64 Tick,
     bool& Member,FString& Error)
 {
-    Member=false; bool Found=false; FOGLocationRecord Location;
-    if (!Store.TryReadLocation(Id,Found,Location,Error)) return false;
-    if (!Found) return true;
-    if (Location.CreatedWorldTick>Tick || Location.LatestGeometryWorldTick>Tick)
-        return DevelopmentError(Error,TEXT("Settlement geography cannot be observed before its canonical revision."));
-    Member=Location.LocationId==Territory.RootLocationId || Location.TerritoryId==Territory.TerritoryId;
-    return true;
+    return FOGCivilizationLogisticsService::ReadSettlementMembership(Store,Id,Territory,Tick,Member,Error);
 }
 
 bool DevelopmentAmountsValid(const TArray<FOGProjectResourceCost>& Amounts)
@@ -780,4 +774,20 @@ bool FOGCivilizationLogisticsService::SetCivilizationManager(const FOGEntityId& 
         !PublishDevelopment(Store, State, Json.ToSharedRef(), Development.ToSharedRef(), Programs, Tick, Due, Error) ||
         !Store.CommitTransaction(Error)) return false;
     Committed = true; return true;
+}
+
+// Both development and native presentation use the same canonical membership.
+bool FOGCivilizationLogisticsService::ReadSettlementMembership(IOGWorldStore& Store,const FOGEntityId& Id,
+    const FOGTerritoryRecord& Territory,int64 Tick,bool& Member,FString& Error)
+{
+    Member=false; bool Found=false; FOGLocationRecord Location;
+    if (!Store.TryReadLocation(Id,Found,Location,Error)) return false;
+    if (!Found) return true;
+    if (Location.CreatedWorldTick>Tick || Location.LatestGeometryWorldTick>Tick)
+    { Error=TEXT("Settlement geography cannot be observed before its canonical revision."); return false; }
+    int32 Coverage=0;
+    if (!Store.ReadLocationTerritoryCoverage(Id,Territory.TerritoryId,Tick,Found,Coverage,Error)) return false;
+    Member=Found ? Coverage>0 :
+        (Location.LocationId==Territory.RootLocationId || Location.TerritoryId==Territory.TerritoryId);
+    return true;
 }
