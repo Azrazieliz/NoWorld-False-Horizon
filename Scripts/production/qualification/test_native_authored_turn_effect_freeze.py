@@ -17,8 +17,9 @@ class AuthoredTurnEffectFreeze(unittest.TestCase):
         self.assertIn("if (State.ExecutionMode==EOGCombatExecutionMode::World) return true;", clock)
         self.assertLess(clock.index("Freeze->FreezeOtherTurnEffectIds"), clock.index("Due.Sort"))
         self.assertLess(clock.index("!Frozen.Contains(I.EffectId)"), clock.index("Due.Sort"))
-        self.assertLess(clock.index("Due.Sort"), clock.index("ApplyDamageMutating"))
+        self.assertLess(clock.index("Due.Sort"), clock.index("ApplyNativeDamageWithRules"))
         self.assertLess(clock.index("Due.Sort"), clock.index("--I.RemainingActions"))
+        self.assertIn("D->Effect.RulePriority,Error,true,nullptr,true,Instance.EffectId", clock)
 
 
 if __name__ == "__main__":

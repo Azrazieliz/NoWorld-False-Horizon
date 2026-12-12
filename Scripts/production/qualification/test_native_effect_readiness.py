@@ -10,9 +10,11 @@ class NativeEffectReadiness(unittest.TestCase):
         def read(path):
             return (SOURCE / "Private" / path).read_text()
         gamecore = read("Runtime/OGGameCoreSubsystem.cpp")
-        self.assertIn("for (const auto& Condition:Ability.SourceEffectReadiness)", gamecore)
-        self.assertIn("Admit(Condition.EffectId)", gamecore)
+        self.assertIn("Ability.CollectMechanicalEffectReferences(Effects)", gamecore)
+        self.assertIn("return AdmitSharedNativeReferences(Battle,MoveTemp(Effects),MoveTemp(Fields),Error)", gamecore)
+        self.assertIn("!Battle.RegisterNativeEffect(EffectSources.FindChecked(Id)->Specification,Error)", gamecore)
         definition = read("Combat/OGNativeCombatAbility.cpp")
+        self.assertIn("for (const auto& Ready:SourceEffectReadiness) Out.AddUnique(Ready.EffectId)", definition)
         self.assertIn("SourceEffectReadiness==V.SourceEffectReadiness", definition)
         self.assertIn("ReadyEffects.Contains(Condition.EffectId)", definition)
         battle = read("Combat/OGTurnBattleNativeAbilities.cpp")

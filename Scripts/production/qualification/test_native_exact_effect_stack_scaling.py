@@ -18,7 +18,11 @@ class ExactEffectStackScaling(unittest.TestCase):
         self.assertIn("I.EffectId==Term.EffectStackTypeId", execution)
         self.assertIn("Count+=I.Stacks", execution)
         self.assertIn("Stat=FOGLargeNumber::FromInt64(Count)", execution)
-        self.assertIn("!Admit(Scale.EffectStackTypeId)", read("Runtime/OGGameCoreSubsystem.cpp"))
+        self.assertIn("if (Scale.IsEffectStackScale()) Out.AddUnique(Scale.EffectStackTypeId)", definition)
+        gamecore = read("Runtime/OGGameCoreSubsystem.cpp")
+        self.assertIn("Ability.CollectMechanicalEffectReferences(Effects)", gamecore)
+        self.assertIn("return AdmitSharedNativeReferences(Battle,MoveTemp(Effects),MoveTemp(Fields),Error)", gamecore)
+        self.assertIn("!Battle.RegisterNativeEffect(EffectSources.FindChecked(Id)->Specification,Error)", gamecore)
         self.assertIn("!B.NativeEffectDefinitions.Contains(Scale.EffectStackTypeId)", read("Combat/OGNativeCombatCheckpoint.cpp"))
 
     def test_exact_type_counts_distinct_instances_but_not_sibling_variants(self):
