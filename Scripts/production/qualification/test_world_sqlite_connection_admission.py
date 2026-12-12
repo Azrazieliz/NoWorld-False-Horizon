@@ -1,4 +1,5 @@
 """SQLite connection guards and actual isolated backup snapshot behavior."""
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -11,7 +12,7 @@ class WorldSqliteConnectionAdmission(unittest.TestCase):
     def test_backup_copies_the_pinned_read_snapshot_not_later_writes(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "source.db"
-            with sqlite3.connect(path) as writer:
+            with closing(sqlite3.connect(path)) as writer:
                 self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
                 writer.execute("CREATE TABLE entities(id INTEGER PRIMARY KEY)")
                 writer.execute("INSERT INTO entities VALUES(1)")
