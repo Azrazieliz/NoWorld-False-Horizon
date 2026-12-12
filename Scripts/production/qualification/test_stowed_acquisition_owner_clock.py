@@ -10,7 +10,9 @@ class StowedAcquisitionOwnerClock(unittest.TestCase):
         src = (ROOT / "Private/World/OGInventoryStorageService.cpp").read_text(encoding="utf-8")
         acquire = src.split("bool FOGInventoryStorageService::AcquireStowedItem(", 1)[1]
         acquire = acquire.split("bool FOGInventoryStorageService::Move(", 1)[0]
-        self.assertIn("Store.TryReadCharacterManifestation(Owner,Found,Recipient,Error)", acquire)
-        for proof in ("Recipient.ManifestationId!=Owner", "Recipient.OwningRulerId!=Ruler",
-                      "!Recipient.IsLiveLifecycle()", "Recipient.AcquisitionWorldTick>WorldTick"):
+        for proof in ("CanManageIndividual(Ruler,Owner,WorldTick,NAME_None,Commandable,Error)", "if (!Commandable)"):
             self.assertLess(acquire.index(proof), acquire.index("Store.ListInventoryContainersByOwner"))
+        authority = (ROOT / "Private/World/OGCharacterWorldLifeExecution.cpp").read_text()
+        manage = authority.split("::CanManageIndividual(", 1)[1].split("::ListContractIndividuals(", 1)[0]
+        for proof in ("Copy.ManifestationId!=EntityId", "!Copy.IsLiveLifecycle()", "Copy.AcquisitionWorldTick>WorldTick"):
+            self.assertLess(manage.index(proof), manage.index("RulerId==EntityId || View.ContractRulerId==RulerId"))

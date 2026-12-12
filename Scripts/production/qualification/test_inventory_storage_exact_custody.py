@@ -9,8 +9,12 @@ SOURCE = (Path(__file__).resolve().parents[3] /
 class InventoryStorageExactCustody(unittest.TestCase):
     def test_move_review_validates_selected_stock_and_exact_body_as_of(self):
         custody = SOURCE.split("bool ReadOwnedItem(", 1)[1].split("bool IsEquipped(", 1)[0]
-        self.assertIn("Owner.ManifestationId==Item.OwnerEntityId", custody)
-        self.assertIn("Owner.AcquisitionWorldTick<=AsOfWorldTick.GetValue()", custody)
+        self.assertIn("CanManageIndividual(Ruler,Item.OwnerEntityId,", custody)
+        self.assertIn("AsOfWorldTick.IsSet()?AsOfWorldTick.GetValue():MAX_int64,NAME_None,Commandable,Error", custody)
+        self.assertIn("if (Commandable) return true;", custody)
+        authority = (Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private/World/OGCharacterWorldLifeExecution.cpp").read_text()
+        self.assertIn("Copy.ManifestationId!=EntityId", authority)
+        self.assertIn("Copy.AcquisitionWorldTick>WorldTick", authority)
         review = SOURCE.split("bool FOGInventoryStorageService::ReviewPlacement(", 1)[1].split(
             "bool FOGInventoryStorageService::CheckHarvestItemOrigin(", 1)[0]
         self.assertLess(review.index("ReadAvailableAt(Item,AsOfWorldTick.GetValue()"),

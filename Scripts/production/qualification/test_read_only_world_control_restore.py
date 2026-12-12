@@ -28,7 +28,8 @@ class ReadOnlyWorldControlRestoreTests(unittest.TestCase):
         admission = boot.split("::ReadDeployableWorldManifestation(", 1)[1]
         self.assertLess(admission.index("ValidateCurrentVersionAt(Store,Copy,WorldTick,OutError)"),
                         admission.index("Out = MoveTemp(Copy)"))
-        for exact in ("Copy.OwningRulerId != RulerId", "Copy.IsLiveLifecycle()",
+        for exact in ("CanCommandManifestation(RulerId,ManifestationId,WorldTick,NAME_None,Commandable,OutError)",
+                      "Copy.ManifestationId != ManifestationId", "!Commandable", "Copy.IsLiveLifecycle()",
                       "Copy.ActiveVersionId.IsValid()", "Copy.AcquisitionWorldTick", "FOGGatheringDispatch::IsAssigned("):
             self.assertIn(exact, admission)
         self.assertNotIn("SaveWorldSelection(", fresh)

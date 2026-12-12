@@ -11,11 +11,13 @@ class InteractionKnowledgeEventClock(unittest.TestCase):
             encoding="utf-8"
         )
         commit = src.split("bool FOGSystemicInteractionRuntime::CommitEvent(", 1)[1]
-        effect = commit.split("for (auto Record : Consequences->Knowledge)", 1)[1]
-        effect = effect.split("for (auto Record : Consequences->Memories)", 1)[0]
+        effect = commit.split("for (auto Record:Consequences->Knowledge)", 1)[1]
+        effect = effect.split("for (const auto& Record : PreparedKnowledge)", 1)[0]
         self.assertIn("Store.TryReadKnowledgeFact(Record.OwnerEntityId,Record.FactKey,Record.SubjectEntityId", effect)
-        self.assertIn("Record.LearnedWorldTick = PreviouslyLearned ? Previous.LearnedWorldTick : Event.WorldTick;", effect)
-        self.assertIn("Record.EvidenceWorldTick = Event.WorldTick;", effect)
-        self.assertIn("Record.bHasEvidenceWorldTick = true;", effect)
-        self.assertIn("Record.SourceEventId = Event.EventId;", effect)
+        self.assertIn("Record.LearnedWorldTick=PreviouslyLearned?Previous.LearnedWorldTick:Event.WorldTick;", effect)
+        self.assertIn("Record.EvidenceWorldTick=Event.WorldTick;", effect)
+        self.assertIn("Record.bHasEvidenceWorldTick=true;", effect)
+        self.assertIn("Record.SourceEventId=Event.EventId;", effect)
+        self.assertIn("PreparedKnowledge.Add(Record);", effect)
+        self.assertLess(commit.index("PreparedKnowledge.Add(Record);"), commit.index("Store.AppendWorldEvent(Event, Error)"))
         self.assertLess(commit.index("Store.AppendWorldEvent(Event, Error)"), commit.index("Store.UpsertKnowledgeFact"))
