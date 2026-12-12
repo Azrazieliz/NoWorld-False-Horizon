@@ -13,6 +13,7 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Styling/CoreStyle.h"
 #include "UI/OGUiViewModelService.h"
+#include "UI/OGNativeUiContent.h"
 #include "World/OGStartingRegionPresentation.h"
 
 namespace
@@ -102,13 +103,13 @@ void UOGNativeBattleWidget::ActivateFormationInspection(FName Command, int32 Uni
         AActor* Actual = nullptr;
         if (!Body->ReadPlayerBattleCommandSource(Controlled, Actual, Error))
         {
-            LastActionMessage = MoveTemp(Error);
+            LastActionMessage = CombatFailure(Error);
             return;
         }
         const auto* Unit = FindUnit(State, Controlled);
         if (!Unit || !Core->SetNativeTurnInspection(this, true, Error))
         {
-            LastActionMessage = MoveTemp(Error);
+            LastActionMessage = CombatFailure(Error);
             return;
         }
         InspectedBattle = State.BattleId;
@@ -204,7 +205,7 @@ void UOGNativeBattleWidget::RenderFormationInspection(const FOGTurnBattle& Battl
     AddLine(FString::Printf(TEXT("HP %s / %s"),
         *FOGUiNumberFormatter::Format(Unit->CurrentHp, true, true),
         *FOGUiNumberFormatter::Format(Unit->Stats.MaxHp, true, true)));
-    const FString Status = Battle.DescribeNativeEffects(Unit->UnitEntityId);
+    const FString Status = OwnedEffects(Battle,*Unit);
     if (!Status.IsEmpty()) AddLine(Status);
     FOGNativeBattleCommandSet Kit;
     if (FOGNativeBattleCommands::BuildFor(*Unit, Kit, Error))
@@ -212,24 +213,27 @@ void UOGNativeBattleWidget::RenderFormationInspection(const FOGTurnBattle& Battl
             AddLine(Command.Hint.IsEmpty() ? Command.Label : Command.Label + TEXT("\n") + Command.Hint);
     else
     {
-        for (const auto& Skill : Unit->SkillSet.ActiveSkills) AddLine(TEXT("Skill · ") + Skill.ToString());
-        for (const auto& Skill : Unit->SkillSet.GetUltimateSkills()) AddLine(TEXT("Ultimate · ") + Skill.ToString());
+        for (const auto& Skill : Unit->SkillSet.ActiveSkills) AddLine(TEXT("Skill · ") + UOGNativeUiContentDefinition::LabelOr(TEXT("ability"),Skill,FText::FromString(TEXT("Details unavailable"))).ToString());
+        for (const auto& Skill : Unit->SkillSet.GetUltimateSkills()) AddLine(TEXT("Ultimate · ") + UOGNativeUiContentDefinition::LabelOr(TEXT("ability"),Skill,FText::FromString(TEXT("Details unavailable"))).ToString());
     }
     const auto* Library = UOGDefinitionLibrary::Get();
     for (const auto& Skill : Unit->SkillSet.PassiveSkills)
     {
-        AddLine(TEXT("Passive · ") + Skill.ToString());
         const auto* Passive = Library ? Cast<UOGNativeCombatPassive>(Library->Resolve(TEXT("passive"), Skill)) : nullptr;
+        AddLine(TEXT("Passive · ") + (Passive&&!Passive->DisplayName.IsEmpty()?Passive->DisplayName.ToString():
+            UOGNativeUiContentDefinition::LabelOr(TEXT("passive"),Skill,FText::FromString(TEXT("Details unavailable"))).ToString()));
         if (!Passive || !Passive->Specification.MatchesSource(*Unit)) continue;
         for (const auto& Reaction : Passive->Specification.Triggers)
         {
-            FString Line = Reaction.Trigger.EventType.ToString();
+            FString Line=UOGNativeUiContentDefinition::LabelOr(TEXT("trigger"),Reaction.Trigger.TriggerId,
+                FText::FromString(TEXT("Conditional reaction"))).ToString();
             if (Reaction.bRequiresTeamLeader) Line += TEXT(" · Leader effect");
             if (Reaction.bAllowReserveSource || Reaction.bRequiresTeamLeader) Line += TEXT(" · Can activate in reserve");
             for (const FOGContentId& Ability : Reaction.Trigger.ActionIds)
             {
                 const auto* Command = Kit.Commands.FindByPredicate([&](const auto& Row) { return Row.SkillId == Ability; });
-                Line += TEXT("\n") + (Command ? Command->Label : Ability.ToString());
+                Line += TEXT("\n") + (Command && Command->Label!=Ability.ToString()?Command->Label:
+                    UOGNativeUiContentDefinition::LabelOr(TEXT("ability"),Ability,FText::FromString(TEXT("Reaction details unavailable"))).ToString());
             }
             AddLine(Line);
         }

@@ -19,12 +19,23 @@ class PackagedEcologyActorScopeTests(unittest.TestCase):
 
     def test_hit_reward_and_residency_share_exact_admitted_site_binding(self):
         src = (ROOT / "OGPackagedEcologySource.cpp").read_text(encoding="utf-8")
+        canonical = src.split("::ReadCanonicalBinding(", 1)[1].split("::ReadBinding(", 1)[0]
         bind = src.split("::ReadBinding(", 1)[1].split("::ResolveEcologyHit(", 1)[0]
         self.assertIn("OwnsReadyActor(Actor,ExpectedLocation)", src)
-        self.assertIn("IsAdmittedSourceActor(this,Rule->SurveySites.FindRef(SourceIdentity.ToString()))", bind)
-        for method in ("ResolveEcologyHit", "CommitEcologyHarvest", "RefreshCanonicalPresence"):
+        self.assertIn("IsAdmittedSourceActor(this,Rule->SurveySites.FindRef(SourceIdentity.ToString()))", canonical)
+        self.assertIn("ReadCanonicalBinding(Error)", bind)
+        self.assertIn("Rule->SourceMesh.ToSoftObjectPath()!=FSoftObjectPath(SourceMesh->GetStaticMesh())", bind)
+        for method in ("ResolveEcologyHit", "CommitEcologyHarvest"):
             body = src.split(f"::{method}(", 1)[1].split("AOGPackagedEcologySource::", 1)[0]
             self.assertIn("ReadBinding(Error)", body)
+            self.assertLess(body.index("!IsInGameThread()"), body.index("GetWorld()"))
+        refresh = src.split("void AOGPackagedEcologySource::RefreshCanonicalPresence()", 1)[1]
+        self.assertIn("ReadCanonicalBinding(Error)", refresh)
+        self.assertIn("Available && ReadBinding(Error)", refresh)
+        self.assertIn("Projection->OwnsEcologySource(SourceIdentity,HarvestDefinitionId,Rule->SurveySites.FindRef(SourceIdentity.ToString()))", refresh)
+        self.assertIn("SetActorEnableCollision(Ready && (!Available || bContactReady))", refresh)
+        self.assertIn("SetActorEnableCollision(bContactReady)", refresh)
+        self.assertIn("Available && !bContactReady && !Projection", refresh)
 
 
 if __name__ == "__main__":

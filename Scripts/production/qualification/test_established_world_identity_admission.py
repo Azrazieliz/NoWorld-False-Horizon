@@ -11,9 +11,20 @@ class EstablishedWorldIdentityAdmission(unittest.TestCase):
     def test_existing_world_foundations_precede_migration_side_effects(self):
         src = (SOURCE / "Persistence/OGSQLiteWorldStore.cpp").read_text()
         method = src.split("::OpenInternal(", 1)[1].split("::TryGetCanonicalReadStamp(", 1)[0]
-        query = re.search(r'"(SELECT COUNT\(\*\) FROM sqlite_master[^"]+)"', method)
+        # The same exact foundation predicate now owns both established
+        # opening and recovery-source admission. Exercise its real SQL,
+        # and verify both callers execute it before their first side effect.
+        predicate = src.split("bool HasWorldFoundationTables(", 1)[1].split(
+            "bool SinglePragmaEquals(", 1)[0]
+        query = re.search(r'"(SELECT COUNT\(\*\) FROM sqlite_master[^"]+)"', predicate)
         self.assertIsNotNone(query)
-        self.assertLess(method.index(query.group(0)), method.index("PRAGMA journal_mode = WAL"))
+        self.assertIn("sqlite3_column_int(Identity,0)==2", predicate)
+        self.assertLess(method.index("!HasWorldFoundationTables(Database)"), method.index("PRAGMA journal_mode = WAL"))
+        self.assertLess(method.index("!HasWorldFoundationTables(Database)"), method.index("EnsureMigrationTable("))
+        restore_guard = src.split("bool AdmitRestoreSource(", 1)[1].split("FOGSQLiteWorldStore::~", 1)[0]
+        self.assertIn("!HasWorldFoundationTables(Connection)", restore_guard)
+        restore = src.split("::RestoreFrom(", 1)[1].split("::RunIntegrityCheck(", 1)[0]
+        self.assertLess(restore.index("AdmitRestoreSource(BackupDatabase"), restore.index("sqlite3_backup_init("))
         with sqlite3.connect(":memory:") as db:
             self.assertEqual(db.execute(query.group(1)).fetchone(), (0,))
             db.execute("CREATE TABLE entities(id TEXT PRIMARY KEY)")

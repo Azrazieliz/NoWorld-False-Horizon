@@ -19,6 +19,8 @@
 #include "Engine/Texture2D.h"
 #include "ImageUtils.h"
 #include "Components/SizeBox.h"
+#include "Components/ScrollBox.h"
+#include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
@@ -77,15 +79,40 @@ void UOGGate12NativeOpeningWidget::BuildRoot()
     // Presentation content streams independently; Continue and recovery remain usable.
     UTextBlock* NativeTitle = WidgetTree->ConstructWidget<UTextBlock>(
         UTextBlock::StaticClass(), TEXT("ActualGameTitle"));
-    NativeTitle->SetText(FText::FromString(TEXT("NoWorld: False Horizon")));
+    Wordmark=NativeTitle;
+    NativeTitle->SetText(NSLOCTEXT("NoWorld","TitleWordmark","NoWorld"));
     NativeTitle->SetJustification(ETextJustify::Center);
-    NativeTitle->SetAutoWrapText(true);
-    NativeTitle->SetColorAndOpacity(FSlateColor(OrnamentGold));
+    NativeTitle->SetAutoWrapText(false);
+    NativeTitle->SetColorAndOpacity(FSlateColor(OpeningTextColor));
     NativeTitle->SetFont(OpeningDisplay(45));
+    NativeTitle->SetShadowOffset(FVector2D(0.f,3.f));
+    NativeTitle->SetShadowColorAndOpacity(FLinearColor(0,0,0,.8f));
+    auto* TitleColumn=WidgetTree->ConstructWidget<UVerticalBox>();
+    TitleColumn->AddChildToVerticalBox(NativeTitle)->SetPadding(FMargin(0,0,0,4));
+    Subtitle=WidgetTree->ConstructWidget<UTextBlock>();
+    Subtitle->SetText(NSLOCTEXT("NoWorld","TitleSubtitle","FALSE HORIZON"));
+    Subtitle->SetJustification(ETextJustify::Center);
+    Subtitle->SetColorAndOpacity(FSlateColor(OrnamentGold));
+    auto SubtitleFont=OpeningDisplay(20); SubtitleFont.LetterSpacing=190;
+    Subtitle->SetFont(SubtitleFont);
+    TitleColumn->AddChildToVerticalBox(Subtitle);
+    SceneStatus=WidgetTree->ConstructWidget<UTextBlock>();
+    SceneStatus->SetText(NSLOCTEXT("NoWorld","TitleScenePreparing","Preparing title scene"));
+    FOGNativeUiStyle::StyleText(*SceneStatus,EOGNativeTextRole::Caption);
+    SceneStatus->SetJustification(ETextJustify::Center);
+    SceneStatus->SetVisibility(ESlateVisibility::Collapsed);
+    TitleColumn->AddChildToVerticalBox(SceneStatus)->SetPadding(FMargin(0,14,0,3));
+    SceneProgress=WidgetTree->ConstructWidget<UProgressBar>();
+    SceneProgress->SetFillColorAndOpacity(OrnamentGold);
+    SceneProgress->SetVisibility(ESlateVisibility::Collapsed);
+    auto* SceneProgressBounds=WidgetTree->ConstructWidget<USizeBox>();
+    SceneProgressBounds->SetHeightOverride(4.f);
+    SceneProgressBounds->AddChild(SceneProgress);
+    TitleColumn->AddChildToVerticalBox(SceneProgressBounds)->SetPadding(FMargin(36,0));
     TitleWidthConstraint = WidgetTree->ConstructWidget<USizeBox>(
         USizeBox::StaticClass(), TEXT("OpeningTitleWidthConstraint"));
     TitleWidthConstraint->SetWidthOverride(320.f);
-    TitleWidthConstraint->AddChild(NativeTitle);
+    TitleWidthConstraint->AddChild(TitleColumn);
     TitleSlot = Canvas->AddChildToCanvas(TitleWidthConstraint);
     TitleSlot->SetAutoSize(true);
     TitleSlot->SetAnchors(FAnchors(.5f,.78f));
@@ -97,7 +124,9 @@ void UOGGate12NativeOpeningWidget::BuildRoot()
     MenuFrame->SetPadding(FMargin(4.f,2.f,4.f,2.f));
     Menu = WidgetTree->ConstructWidget<UVerticalBox>(
         UVerticalBox::StaticClass(), TEXT("OpeningRealButtons"));
-    MenuFrame->AddChild(Menu);
+    MenuScroll=WidgetTree->ConstructWidget<UScrollBox>();
+    MenuScroll->AddChild(Menu);
+    MenuFrame->AddChild(MenuScroll);
     // Constrain actual Slate desired size before Canvas auto-layout. Long
     // recovery/clear-confirmation captions otherwise push real buttons past
     // portrait edges, or off the right side of the landscape safe area.
@@ -105,6 +134,7 @@ void UOGGate12NativeOpeningWidget::BuildRoot()
         USizeBox::StaticClass(), TEXT("OpeningViewportWidthConstraint"));
     MenuWidthConstraint->AddChild(MenuFrame);
     MenuWidthConstraint->SetWidthOverride(320.f);
+    MenuWidthConstraint->SetMaxDesiredHeight(360.f);
     MenuSlot = Canvas->AddChildToCanvas(MenuWidthConstraint);
     MenuSlot->SetAutoSize(true);
     MenuSlot->SetAlignment(FVector2D(.5f,1.0f));
@@ -223,14 +253,7 @@ void UOGGate12NativeOpeningWidget::AddAction(
         CaptionSlot->SetPadding(FMargin(12.f,4.f));
     }
     // The approved angular frame, not Slate's default grey button face.
-    FSlateBrush InvisibleButtonBrush;
-    InvisibleButtonBrush.DrawAs=ESlateBrushDrawType::NoDrawType;
-    FButtonStyle ButtonStyle=Button->GetStyle();
-    ButtonStyle.SetNormal(InvisibleButtonBrush);
-    ButtonStyle.SetHovered(InvisibleButtonBrush);
-    ButtonStyle.SetPressed(InvisibleButtonBrush);
-    ButtonStyle.SetDisabled(InvisibleButtonBrush);
-    Button->SetStyle(ButtonStyle);
+    FOGNativeUiStyle::SkinButton(*Button);
     UOverlay* Decorations = WidgetTree->ConstructWidget<UOverlay>(
         UOverlay::StaticClass());
     UBorder* OpaqueBlack = WidgetTree->ConstructWidget<UBorder>(
@@ -366,18 +389,43 @@ void UOGGate12NativeOpeningWidget::NativeTick(
     const bool bPortrait = Size.Y > Size.X;
     if (UWidget* OpeningContent = GetWidgetFromName(TEXT("OpeningNativeCanvas")))
         OpeningContent->SetVisibility(ESlateVisibility::Visible);
-    if (MenuSlot && Size.X > 0 && Size.Y > 0)
+    if (MenuSlot && Size.X > 0 && Size.Y > 0 && !Size.Equals(LastOpeningSize,1.f))
     {
+        LastOpeningSize=Size;
         const float ColumnWidth = bPortrait ? Size.X*.90f : Size.X*.42f;
         if (MenuWidthConstraint)
-            MenuWidthConstraint->SetWidthOverride(FMath::Max(150.f, FMath::Min(Size.X-24.f,ColumnWidth)));
-        MenuSlot->SetAnchors(bPortrait ? FAnchors(.5f,.92f) : FAnchors(.76f,.86f));
+        {
+            MenuWidthConstraint->SetWidthOverride(FMath::Max(120.f, FMath::Min(Size.X-24.f,ColumnWidth)));
+            // Recovery and concluded-world actions must remain reachable at every size.
+            MenuWidthConstraint->SetMaxDesiredHeight(FMath::Max(80.f,static_cast<float>(Size.Y)*(bPortrait?.43f:.71f)));
+        }
+        MenuSlot->SetAnchors(bPortrait ? FAnchors(.5f,.96f) : FAnchors(.76f,.91f));
         MenuSlot->SetAlignment(FVector2D(.5f,1.f));
         if (TitleSlot && TitleWidthConstraint)
         {
-            TitleWidthConstraint->SetWidthOverride(FMath::Max(150.f, bPortrait ? Size.X*.92f : Size.X*.43f));
-            TitleSlot->SetAnchors(bPortrait ? FAnchors(.5f,.68f) : FAnchors(.27f,.50f));
+            const float TitleWidth=FMath::Max(120.f,bPortrait?Size.X*.92f:Size.X*.43f);
+            TitleWidthConstraint->SetWidthOverride(TitleWidth);
+            TitleSlot->SetAnchors(bPortrait ? FAnchors(.5f,.41f) : FAnchors(.27f,.50f));
+            if (Wordmark) Wordmark->SetFont(OpeningDisplay(FMath::Clamp(FMath::RoundToInt(TitleWidth*.14f),24,76)));
+            if (Subtitle)
+            {
+                auto Font=OpeningDisplay(FMath::Clamp(FMath::RoundToInt(TitleWidth*.048f),12,25));
+                Font.LetterSpacing=160;
+                Subtitle->SetFont(Font);
+            }
         }
+    }
+    TitleRevealElapsed=FMath::Min(1.0f,TitleRevealElapsed+FMath::Max(0.f,InDeltaTime));
+    if (TitleWidthConstraint)
+        TitleWidthConstraint->SetRenderOpacity(bReducedMotion?1.f:FMath::InterpEaseOut(.35f,1.f,TitleRevealElapsed,2.f));
+    if (PresentationBackdrop && SceneStatus && SceneProgress)
+    {
+        // Optional audiovisual package loading is never a gate on saved-World entry.
+        const bool bLoading=PresentationBackdrop->GetLoadState()==EOGNativePresentationLoadState::Loading;
+        SceneStatus->SetVisibility(bLoading?ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
+        const auto Progress=PresentationBackdrop->GetAssetLoadProgress();
+        SceneProgress->SetVisibility(bLoading&&Progress.IsSet()?ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
+        if (bLoading&&Progress.IsSet()) SceneProgress->SetPercent(FMath::Clamp(Progress.GetValue(),0.f,1.f));
     }
     const float Phase = bReducedMotion || !GetWorld()
         ? 0.f : static_cast<float>(GetWorld()->GetRealTimeSeconds());

@@ -1189,6 +1189,26 @@ bool FOGTrustedPackageDependenciesTest::RunTest(const FString&)
     TestTrue(TEXT("Read exact replacement record"),F.Read(Expected.PackageId,Root));
     TestTrue(TEXT("Resolve replacement receipt"),C.ResolveContainer(Root,Container,F.Error));
     TestTrue(TEXT("Verify replacement dependency graph"),C.VerifyArtifact(Root,Container,F.Error));
+    // Player offers are derived from the native receipt ledger, not the
+    // selected database revision or a forged imported package declaration.
+    TArray<FOGRetainedOptionalPackageRevision> Retained;
+    TestTrue(TEXT("List native retained revisions"),Provider.ListRetainedRevisions(Root,Retained,F.Error));
+    TestEqual(TEXT("Both installed revisions retained"),Retained.Num(),2);
+    if (Retained.Num()==2)
+    {
+        TestEqual(TEXT("Newest retained revision first"),Retained[0].Expected.Version,2);
+        TestEqual(TEXT("Earlier retained revision second"),Retained[1].Expected.Version,1);
+        TestTrue(TEXT("Both installed copies present"),Retained[0].bFilePresent && Retained[1].bFilePresent);
+        TestTrue(TEXT("Earlier native dependency declaration retained"),Retained[1].Expected.ManifestJson.Contains(TEXT("minimum_version")));
+    }
+    auto Imported=Root;
+    Imported.Version=99;
+    Imported.ManifestJson=TEXT("{}");
+    TestTrue(TEXT("Imported selection cannot mint a native offer"),Provider.ListRetainedRevisions(Imported,Retained,F.Error));
+    TestEqual(TEXT("Imported selection leaves only actual retained versions"),Retained.Num(),2);
+    TestFalse(TEXT("No invented imported revision"),Retained.ContainsByPredicate([](const auto& Offer){return Offer.Expected.Version==99;}));
+    Imported.bActivated=true;
+    TestFalse(TEXT("Active package cannot offer replacement revisions"),Provider.ListRetainedRevisions(Imported,Retained,F.Error));
     // Roll back to the original native revision without recopying its bytes.
     // Reconstruct its exact trusted installer decision (not imported metadata).
     FOGTrustedOptionalPackageInstall Rollback;
@@ -1354,5 +1374,68 @@ bool FOGOptionalExplicitActivationCutoffTest::RunTest(const FString&)
     return Restored.UnmountAll(F.Error);
 }
 
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalNativePublicationBoundaryTest,
+    "OfflineGame.Runtime.OptionalPackages.NativeMountAndAssetPublicationBoundary",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGOptionalNativePublicationBoundaryTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    FOGContentPackageRecord Dep,Root;
+    if (!F.Add(TEXT("diagnostic:boundary.dep"),Dep) || !F.Add(TEXT("diagnostic:boundary.root"),Root)) return false;
+    FOGPackageDependencyRecord Edge;
+    Edge.PackageId=Root.PackageId; Edge.DependencyPackageId=Dep.PackageId;
+    if (!F.Store.UpsertPackageDependency(Edge,F.Error)) return false;
+    auto C=F.Callbacks();
+    TSet<FOGContentId> Published;
+    bool DropDependency=true,ReleaseDuringAccess=false;
+    FOGOptionalAssetRuntime* Loader=nullptr;
+    C.StillPhysicallyMounted=[&](const FOGContentId&,const FString& Path)
+    { return F.Mounted.Contains(Path); };
+    C.ConfirmsPhysicalMountAbsent=[&](const FOGContentId&,const FString& Path)
+    { return !F.Mounted.Contains(Path); };
+    C.AdmitContent=[&](const auto& Record,const auto&,const auto&,FString&)
+    {
+        Published.Add(Record.PackageId);
+        if (DropDependency && Record.PackageId==Root.PackageId) F.Mounted.Remove(Dep.InstallUri);
+        return true;
+    };
+    C.WithdrawContent=[&](const auto& Id,FString&) { Published.Remove(Id); return true; };
+    C.ValidateAssetAccess=[&](const auto&,const auto&,FString&)
+    {
+        if (ReleaseDuringAccess && Loader) Loader->ReleaseAll();
+        return true;
+    };
+    FOGOptionalPackageHost Host(F.Store,MoveTemp(C),F.Engine());
+    FGuid Lease;
+    TestFalse(TEXT("Late native dependency loss prevents canonical activation"),Host.Acquire(Root.PackageId,Lease,F.Error));
+    TestFalse(TEXT("No lease granted for incomplete native closure"),Lease.IsValid());
+    FOGContentPackageRecord Read;
+    TestTrue(TEXT("Root remains logically inactive"),F.Read(Root.PackageId,Read) && !Read.bActivated);
+    TestTrue(TEXT("Dependency remains logically inactive"),F.Read(Dep.PackageId,Read) && !Read.bActivated);
+    TestTrue(TEXT("Failed publication is withdrawn"),Published.IsEmpty());
+    TestFalse(TEXT("Failed fixture closure retains no leases"),Host.HasOutstandingLeases());
+    DropDependency=false;
+    FOGOptionalAssetRuntime Assets(F.Store,&Host);
+    Loader=&Assets;
+    TStrongObjectPtr<UObject> Existing(NewObject<USoundClass>(GetTransientPackage()));
+    FOGOptionalAssetReference Ref{Root.PackageId,FSoftObjectPath(Existing.Get())};
+    UObject* Asset=nullptr;
+    ReleaseDuringAccess=true;
+    TestFalse(TEXT("Release during in-flight access prevents native asset publication"),Assets.ActivateAndLoad(Ref,Asset,F.Error));
+    TestNull(TEXT("Cancelled asset acquisition publishes no pointer"),Asset);
+    TestFalse(TEXT("Cancelled acquisition releases its pending container lease"),Host.HasOutstandingLeases());
+    ReleaseDuringAccess=false;
+    if (!TestTrue(TEXT("Exact closure can be acquired on a clean retry"),Assets.ActivateAndLoad(Ref,Asset,F.Error))) return false;
+    TestTrue(TEXT("Exact live cached reference is valid"),Assets.ValidateResident(Ref,Asset,F.Error));
+    ReleaseDuringAccess=true;
+    TestFalse(TEXT("Release during cached ownership validation cannot return stale success"),Assets.ValidateResident(Ref,Asset,F.Error));
+    TestFalse(TEXT("Released cache has no remaining container lease"),Host.HasOutstandingLeases());
+    ReleaseDuringAccess=false;
+    TestTrue(TEXT("Isolated mounts can be retired safely"),Host.UnmountAll(F.Error));
+    return true;
+}
 
 #endif

@@ -17,6 +17,7 @@
 #include "Runtime/OGFoundationStrategicRuntime.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
 #include "Runtime/OGOptionalPackageHost.h"
+#include "Runtime/OGPlayerRetainedContentRevision.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "OGGameCoreSubsystem.generated.h"
@@ -325,6 +326,10 @@ public:
     /** Restore a retained native-authorized revision and its dependency declaration; no save replacement. */
     bool RestoreVerifiedOptionalPackageRevision(const FOGTrustedOptionalPackageInstall& Expected,
         FString& OutInstallUri,FString& OutError);
+    bool ListPlayerRetainedPackageRevisions(const FOGContentId& PackageId,
+        TArray<FOGPlayerRetainedRevision>& Out,FString& Error) const;
+    bool RestorePlayerRetainedPackageRevision(const FOGContentId& PackageId,
+        const FOGPlayerRetainedRevision& Reviewed,FString& Error);
     /** Explicit activation, independent of byte installation and owned history. */
     bool ActivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
     bool DeactivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);

@@ -189,7 +189,7 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
         const auto Job=RunningIdentities[I];
         if (!Job->Future.IsValid() || !Job->Future.IsReady()) continue;
         const auto Result=Job->Future.Get(); auto* C=Core.Get(); auto* Store=C?C->GetWorldStore():nullptr;
-        if (C && C->IsCoreReady() && Store==BoundStore && Job->Generation==Generation && !bBackground && !bWorkPaused && !Result.bCancelled)
+        if (C && C->IsCoreReady() && Store==BoundStore && Job->Generation==Generation && !bBackground && !bWorkPaused && !Result.bCancelled && !Job->Cancellation->IsCancelled())
         {
             bool Admitted=false;
             if (Result.bSucceeded)
@@ -221,7 +221,7 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
         {
             auto* Runtime=C->GetWorldStrategicRuntime(); FString Error;
             FOGIntelligenceService Service(*Store,C->GetOptionalPackageHost());
-            if (Runtime && !Result.bCancelled)
+            if (Runtime && !Result.bCancelled && !Job->Cancellation->IsCancelled())
             {
                 bool Inquiry=false,InquiryRetry=false; FString DeclinedFormalCandidate;
                 const bool Applied=Runtime->ExecuteGameplayAction([&](int64 Tick,const auto& Effects,FString& E)

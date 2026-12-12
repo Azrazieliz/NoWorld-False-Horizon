@@ -157,6 +157,7 @@ private:
     void RollbackMounts(const TArray<FOGContentId>& NewlyMounted, FString& InOutError);
     void RollbackContent(const TArray<FOGContentId>& NewlyAdmitted,FString& InOutError);
     bool BackendAvailable() const;
+    bool RequiresProductionMountEvidence() const;
     bool MountContainer(const FOGContentId&, const FOGOptionalPackageContainer&);
     bool UnmountContainer(const FString&);
 #if WITH_DEV_AUTOMATION_TESTS

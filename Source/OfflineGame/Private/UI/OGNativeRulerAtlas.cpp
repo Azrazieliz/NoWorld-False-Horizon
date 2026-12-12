@@ -2,6 +2,7 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/CanvasPanel.h"
+#include "Components/EditableTextBox.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
@@ -77,7 +78,8 @@ bool FChart::Read(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 Tick,
         // Only chart confirmed locations and the Ruler's own current roots.
         // A displaced claim alone cannot expose fresh geographic information.
         if (!Site.bLocated && !Site.Holdings.ContainsByPredicate([&](const auto& Territory)
-            { return Holdings.FindChecked(Territory).ControlState!=TEXT("displaced"); })) continue;
+            { return Holdings.FindChecked(Territory).ControlState!=TEXT("displaced"); }))
+        { Sites.Remove(Id); continue; }
         Site.Parent=Location.ParentLocationId;
         FOGEntityId Reality,Clock; FString BindingError;
         if (Graph.ResolveLocationRealityTime(Id,Tick,Reality,Clock,BindingError) && Reality.IsValid())
@@ -205,6 +207,13 @@ bool FChart::Read(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 Tick,
 }
 }
 
+void UOGGate12NativeRulerWidget::CommitAtlasSearch(const FText& Search,ETextCommit::Type Method)
+{
+    if (Method!=ETextCommit::OnEnter || !AtlasSearchEditor) return;
+    if (AtlasSearchEditor->GetText().ToString()!=Search.ToString()) return;
+    InvokeAction(TEXT("strategy/search"));
+}
+
 void UOGGate12NativeRulerWidget::BuildTerritoryAtlas(UOGGate12RulerSessionSubsystem& Session)
 {
     AtlasLinks.Reset(); AtlasRealities.Reset();
@@ -237,6 +246,7 @@ void UOGGate12NativeRulerWidget::BuildTerritoryAtlas(UOGGate12RulerSessionSubsys
     auto* Focus=Chart.Sites.Find(AtlasSite);
     if (!Focus) AtlasSite={};
     if (Focus) AtlasReality=Focus->Reality;
+    AtlasTrail.RemoveAll([&](const auto& Id){return !Chart.Sites.Contains(Id);});
     if (!Chart.Realities.Contains(AtlasReality)) AtlasReality={};
     auto* Worlds=WidgetTree->ConstructWidget<UWrapBox>(); Content->AddChildToVerticalBox(Worlds);
     AddCompactAction(Worlds,TEXT("All known places"),TEXT("strategy/all-realities"),!AtlasReality.IsValid() && !Focus);
@@ -247,11 +257,25 @@ void UOGGate12NativeRulerWidget::BuildTerritoryAtlas(UOGGate12RulerSessionSubsys
         AtlasRealities.Add(Id);
         AddCompactAction(Worlds,Chart.Realities.FindChecked(Id),TEXT("strategy/reality/")+Id.ToString(),AtlasReality==Id);
     }
+    AtlasSearchEditor=WidgetTree->ConstructWidget<UEditableTextBox>();
+    AtlasSearchEditor->SetHintText(NSLOCTEXT("NoWorld","ChartSearch","Find a known place or activity"));
+    AtlasSearchEditor->SetText(FText::FromString(AtlasSearch));
+    FOGNativeUiStyle::StyleSearch(*AtlasSearchEditor);
+    AtlasSearchEditor->OnTextCommitted.AddDynamic(this,&ThisClass::CommitAtlasSearch);
+    Content->AddChildToVerticalBox(AtlasSearchEditor)->SetPadding(FMargin(0,8));
+    auto* SearchActions=WidgetTree->ConstructWidget<UWrapBox>(); Content->AddChildToVerticalBox(SearchActions);
+    AddCompactAction(SearchActions,TEXT("Find"),TEXT("strategy/search"));
+    if (!AtlasSearch.IsEmpty()) AddCompactAction(SearchActions,TEXT("Clear search"),TEXT("strategy/clear-search"));
+    if (!AtlasTrail.IsEmpty()) AddCompactAction(SearchActions,TEXT("Previous place"),TEXT("strategy/back-place"));
+    const FString Query=AtlasSearch.TrimStartAndEnd();
     TArray<FOGEntityId> Visible;
     for (const auto& Id:Chart.Order)
     {
         const auto& Site=Chart.Sites.FindChecked(Id);
-        if (Focus?Focus->Links.Contains(Id):(!AtlasReality.IsValid() || Site.Reality==AtlasReality)) Visible.Add(Id);
+        if (Focus? !Focus->Links.Contains(Id):(AtlasReality.IsValid() && Site.Reality!=AtlasReality)) continue;
+        if (!Query.IsEmpty() && !Site.Name.Contains(Query,ESearchCase::IgnoreCase) &&
+            !Site.Facts.ContainsByPredicate([&](const auto& Fact){return Fact.Contains(Query,ESearchCase::IgnoreCase);})) continue;
+        Visible.Add(Id);
     }
     Visible.Sort([&](const auto& A,const auto& B)
     {
@@ -263,13 +287,19 @@ void UOGGate12NativeRulerWidget::BuildTerritoryAtlas(UOGGate12RulerSessionSubsys
     // These are logical edges. No local position in one Location is projected
     // into the coordinate space of a different level or Reality.
     AddMessage(Content,Focus?TEXT("Known connections · Tap the center to return"):TEXT("Known places · Schematic view"),16,Ink);
+    if (!Query.IsEmpty())
+        AddMessage(Content,FString::Printf(TEXT("%s matches"),*FText::AsNumber(Visible.Num()).ToString()),16,Ink);
+    if (Visible.IsEmpty() && !Query.IsEmpty())
+        AddMessage(Content,TEXT("No known places match. Clear the search or choose another chart layer."),16);
     auto* Canvas=WidgetTree->ConstructWidget<UCanvasPanel>();
     auto* Backdrop=WidgetTree->ConstructWidget<UOGGate12ExploredMapWidget>();
     auto* Surface=WidgetTree->ConstructWidget<UOverlay>();
     for (auto* Layout:{Surface->AddChildToOverlay(Backdrop),Surface->AddChildToOverlay(Canvas)})
     { Layout->SetHorizontalAlignment(HAlign_Fill); Layout->SetVerticalAlignment(VAlign_Fill); }
     auto* Frame=WidgetTree->ConstructWidget<USizeBox>();
-    Frame->SetHeightOverride(320.f); Frame->AddChild(Surface); Content->AddChildToVerticalBox(Frame);
+    const auto View=GetCachedGeometry().GetLocalSize();
+    Frame->SetHeightOverride(static_cast<float>(FMath::Clamp(View.Y*.45,320.0,480.0)));
+    Frame->AddChild(Surface); Content->AddChildToVerticalBox(Frame);
     const auto Node=[&](float X,float Y,const FString& Title,const FString& Subtitle,const FString& Action,bool Highlight)
     {
         auto* Button=WidgetTree->ConstructWidget<UOGGate12RulerActionButton>();

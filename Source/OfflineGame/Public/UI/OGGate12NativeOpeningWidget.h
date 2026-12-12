@@ -9,6 +9,8 @@ class UCanvasPanel;
 class UCanvasPanelSlot;
 class UVerticalBox;
 class USizeBox;
+class UScrollBox;
+class UProgressBar;
 class UImage;
 class UTextBlock;
 class UBorder;
@@ -64,6 +66,13 @@ private:
     bool bStageWasWide = false;
     FName Page = FName(TEXT("main"));
 
+    FVector2D LastOpeningSize=FVector2D::ZeroVector;
+    float TitleRevealElapsed=0.f;
+    UPROPERTY(Transient) TObjectPtr<UScrollBox> MenuScroll;
+    UPROPERTY(Transient) TObjectPtr<UTextBlock> Wordmark;
+    UPROPERTY(Transient) TObjectPtr<UTextBlock> Subtitle;
+    UPROPERTY(Transient) TObjectPtr<UTextBlock> SceneStatus;
+    UPROPERTY(Transient) TObjectPtr<UProgressBar> SceneProgress;
     UPROPERTY(Transient) TObjectPtr<UVerticalBox> Menu;
     UPROPERTY(Transient) TObjectPtr<UOGNativePresentationBackdrop> PresentationBackdrop;
     UPROPERTY(Transient) TObjectPtr<UOGGate12OpeningActionButton> RecoveryIcon;

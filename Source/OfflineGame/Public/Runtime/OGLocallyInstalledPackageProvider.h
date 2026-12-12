@@ -15,6 +15,14 @@ struct OFFLINEGAME_API FOGTrustedOptionalPackageInstall
     int32 MountOrder = 0;
 };
 
+/** Internal native offer, recovered solely from the local installation receipt ledger. */
+struct OFFLINEGAME_API FOGRetainedOptionalPackageRevision
+{
+    FOGContentPackageRecord Record;
+    FOGTrustedOptionalPackageInstall Expected;
+    bool bFilePresent=false;
+};
+
 /** Actual game package edge from the serialized Unreal cooked asset registry. */
 struct OFFLINEGAME_API FOGCookedNativeReference
 {
@@ -45,6 +53,8 @@ public:
     FOGOptionalPackageHostCallbacks MakeCallbacks(IOGWorldStore& Store);
     bool InstallVerifiedPak(IOGWorldStore& Store, const FOGTrustedOptionalPackageInstall& Expected,
         const FString& SourcePak, FString& OutInstallUri, FString& OutError);
+    bool ListRetainedRevisions(const FOGContentPackageRecord& Current,
+        TArray<FOGRetainedOptionalPackageRevision>& Out,FString& Error) const;
     /** Select a retained exact revision using native receipt/bytes, without copying or changing owned World history. */
     bool RestoreVerifiedRevision(IOGWorldStore& Store,const FOGTrustedOptionalPackageInstall& Expected,
         FString& OutInstallUri,FString& OutError);

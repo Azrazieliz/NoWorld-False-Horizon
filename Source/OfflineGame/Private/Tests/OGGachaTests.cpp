@@ -50,6 +50,38 @@ FOGGachaBannerDefinition MakeSingleFeaturedTopBanner()
 }
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGGachaOrdinaryRateProjectionTest,
+    "OfflineGame.Gacha.OrdinaryRateProjection",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGGachaOrdinaryRateProjectionTest::RunTest(const FString&)
+{
+    auto Banner=MakeSingleFeaturedTopBanner();
+    Banner.HardPity=10; Banner.SoftPityStart=3; Banner.SoftPityBonusPerPullBps=1000;
+    Banner.bFeaturedGuaranteeAfterMiss=true;
+    Banner.Entries[0].Weight=1;
+    auto Standard=Banner.Entries[0]; Standard.bFeatured=false; Standard.Weight=3;
+    Standard.IdentityId=FOGContentId(TEXT("test:character.beta")); Standard.VersionId=FOGContentId(TEXT("test:character.beta.base"));
+    Banner.Entries.Add(Standard);
+    auto Other=Standard; Other.Rarity=TEXT("R"); Other.Weight=16;
+    Other.IdentityId=FOGContentId(TEXT("test:character.gamma")); Other.VersionId=FOGContentId(TEXT("test:character.gamma.base"));
+    Banner.Entries.Add(Other);
+    FOGGachaStateRecord State; TArray<FOGGachaEntryChance> Rates; FString Error;
+    if (!TestTrue(TEXT("Base rates resolve"),FOGGachaService::CalculateOrdinaryRates(Banner,State,Rates,Error))) return false;
+    if (!TestEqual(TEXT("All outcomes represented"),Rates.Num(),3)) return false;
+    TestTrue(TEXT("Independent featured split ignores relative top-group weights"),FMath::IsNearlyEqual(Rates[0].Probability,0.1,1e-10));
+    TestTrue(TEXT("Standard top probability"),FMath::IsNearlyEqual(Rates[1].Probability,0.1,1e-10));
+    TestTrue(TEXT("Lower rarity probability"),FMath::IsNearlyEqual(Rates[2].Probability,0.8,1e-10));
+    State.PullsSinceTopRarity=3;
+    if (!TestTrue(TEXT("Soft pity resolves"),FOGGachaService::CalculateOrdinaryRates(Banner,State,Rates,Error))) return false;
+    TestTrue(TEXT("Soft pity adds percentage points"),FMath::IsNearlyEqual(Rates[0].Probability,0.15,1e-10));
+    State.PullsSinceTopRarity=9; State.bFeaturedGuarantee=true;
+    if (!TestTrue(TEXT("Hard pity and guarantee resolve"),FOGGachaService::CalculateOrdinaryRates(Banner,State,Rates,Error))) return false;
+    TestEqual(TEXT("Guaranteed featured"),Rates[0].Probability,1.0);
+    TestEqual(TEXT("No standard top"),Rates[1].Probability,0.0);
+    TestEqual(TEXT("No lower tier"),Rates[2].Probability,0.0);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FOGGachaPersistenceAndDuplicateTest,
     "OfflineGame.Gacha.PersistentPityCurrencyAndDuplicateAcquisition",

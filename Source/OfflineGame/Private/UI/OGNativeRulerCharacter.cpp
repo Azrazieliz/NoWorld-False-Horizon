@@ -527,7 +527,7 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
         { LastUiError=Error; BuildCurrentPage(); return true; }
         Session->Navigate(EOGRulerPrimaryDestination::Home,Error);
         if (!Error.IsEmpty()) LastUiError=Error;
-        else { bInventoryOpen=true; SynchronizeInventoryContext(Session); }
+        else { bInventoryOpen=true; SynchronizeInventoryContext(Session); InventorySection=1; }
     }
     BuildCurrentPage();
     return true;
