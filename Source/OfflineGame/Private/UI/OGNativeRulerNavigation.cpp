@@ -71,6 +71,10 @@ void UOGGate12NativeRulerWidget::NavigateBack()
     { InvokeAction(TEXT("back")); return; }
     if (Session->CurrentDestination==EOGRulerPrimaryDestination::Records&&RecordsSection>=0)
     {
+        if (RecordsSection==4 && RetainedContentTarget.IsValid() && PendingRetainedContentChoice!=INDEX_NONE)
+        { InvokeAction(TEXT("package/back-retained")); return; }
+        if (RecordsSection==4 && (ContentDisableReview.IsSet() || RetainedContentTarget.IsValid()))
+        { InvokeAction(TEXT("package/cancel")); return; }
         if (OpenNativeSourceEvent.IsValid()) { InvokeAction(TEXT("record-view/close-source")); return; }
         if (!OpenNativeRecordKey.IsEmpty()) { InvokeAction(TEXT("record-view/details/")+OpenNativeRecordKey); return; }
         InvokeAction(TEXT("records/back")); return;

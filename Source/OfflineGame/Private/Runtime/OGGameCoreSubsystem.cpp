@@ -408,6 +408,54 @@ bool UOGGameCoreSubsystem::RestoreVerifiedOptionalPackageRevision(const FOGTrust
     return true;
 }
 
+bool UOGGameCoreSubsystem::ListPlayerRetainedPackageRevisions(const FOGContentId& Id,
+    TArray<FOGPlayerRetainedRevision>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore ||
+        !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() || !OptionalPackageHost || !InstalledPackageProvider)
+    { Error=TEXT("Native retained content authority is unavailable."); return false; }
+    bool Found=false; FOGContentPackageRecord Current;
+    const int64 Tick=GetCanonicalWorldTick();
+    if (Tick<0 || !WorldStore->TryReadContentPackageRecord(Id,Found,Current,Error) || !Found || Current.bActivated ||
+        !FOGWorldRegionManifest::IsPlayerVisible(Current,*WorldStore,OptionalPackageHost.Get(),Tick))
+    { if (Error.IsEmpty()) Error=TEXT("Retained content requires an inactive discovered package."); return false; }
+    TArray<FOGRetainedOptionalPackageRevision> Revisions;
+    if (!InstalledPackageProvider->ListRetainedRevisions(Current,Revisions,Error)) return false;
+    for (const auto& Revision:Revisions)
+    {
+        if (!FOGWorldRegionManifest::IsPlayerVisible(Revision.Record,*WorldStore,OptionalPackageHost.Get(),Tick)) continue;
+        FOGPlayerRetainedRevision View;
+        View.Version=Revision.Record.Version; View.ContentHash=Revision.Record.ContentHash;
+        View.bFilePresent=Revision.bFilePresent;
+        Out.Add(MoveTemp(View));
+    }
+    return true;
+}
+
+bool UOGGameCoreSubsystem::RestorePlayerRetainedPackageRevision(const FOGContentId& Id,
+    const FOGPlayerRetainedRevision& Reviewed,FString& Error)
+{
+    TArray<FOGPlayerRetainedRevision> Visible;
+    if (!ListPlayerRetainedPackageRevisions(Id,Visible,Error)) return false;
+    if (!Reviewed.bFilePresent || !Visible.Contains(Reviewed))
+    { Error=TEXT("The retained copy changed since it was reviewed."); return false; }
+    bool Found=false; FOGContentPackageRecord Current;
+    if (!WorldStore->TryReadContentPackageRecord(Id,Found,Current,Error) || !Found || Current.bActivated)
+    { if (Error.IsEmpty()) Error=TEXT("The current content selection changed."); return false; }
+    TArray<FOGRetainedOptionalPackageRevision> Native;
+    if (!InstalledPackageProvider->ListRetainedRevisions(Current,Native,Error)) return false;
+    const auto* Selected=Native.FindByPredicate([&](const auto& Revision)
+    { return Revision.Record.Version==Reviewed.Version && Revision.Record.ContentHash==Reviewed.ContentHash && Revision.bFilePresent; });
+    if (!Selected || !FOGWorldRegionManifest::IsPlayerVisible(Selected->Record,*WorldStore,OptionalPackageHost.Get(),GetCanonicalWorldTick()))
+    { Error=TEXT("The retained copy is no longer available for selection."); return false; }
+    // Existing restoration rechecks the exact native receipt, hashes the bytes,
+    // validates cooked compatibility/dependencies, retires mounts, and commits
+    // through the canonical package manager. Listing is never authorization.
+    FString Uri;
+    return RestoreVerifiedOptionalPackageRevision(Selected->Expected,Uri,Error);
+}
+
 bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error, bool bRetryFailedOnly)
 {
     Error.Reset();

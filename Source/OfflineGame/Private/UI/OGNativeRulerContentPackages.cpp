@@ -63,7 +63,11 @@ bool MatchesFilter(const FOGNativeContentLibraryEntry& Entry,int32 Filter)
 }
 
 void UOGGate12NativeRulerWidget::ClearContentPackageReview()
-{ ContentDisableReview=FOGNativeContentDisableReview(); }
+{
+    ContentDisableReview=FOGNativeContentDisableReview();
+    RetainedContentTarget=FOGContentId(); RetainedContentCurrent=FOGContentPackageRecord();
+    RetainedContentChoices.Reset(); PendingRetainedContentChoice=INDEX_NONE;
+}
 
 void UOGGate12NativeRulerWidget::ResetContentPackages()
 {
@@ -149,6 +153,15 @@ void UOGGate12NativeRulerWidget::RefreshContentPackages()
     for (const auto& Entry:ContentLibrary.Entries) VisibleContentPackages.Add(Entry.Record.PackageId,Entry.Record);
     if (ExpandedContentPackage.IsValid() && !ContentLibrary.Find(ExpandedContentPackage)) ExpandedContentPackage=FOGContentId();
     if (ContentDisableReview.IsSet() && !ContentLibrary.Find(ContentDisableReview.Target)) ClearContentPackageReview();
+    if (RetainedContentTarget.IsValid())
+    {
+        const auto* Current=ContentLibrary.Find(RetainedContentTarget);
+        if (!Current || !FOGNativeContentLibrary::SameRecord(Current->Record,RetainedContentCurrent))
+        {
+            ClearContentPackageReview();
+            ContentPackageFeedback=TEXT("The selected content changed. Review it again before restoring a copy.");
+        }
+    }
     RebuildContentPackageRows();
 }
 
@@ -213,6 +226,40 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
             AddMessage(Rows,TEXT("Some of this content is currently in use. Leave the active World or close the activity using it before disabling it."),17,ContentWarning);
         AddAction(Rows,TEXT("CONFIRM DISABLE"),TEXT("package/disable/")+ContentDisableReview.Target.ToString());
         AddAction(Rows,TEXT("KEEP ENABLED"),TEXT("package/cancel"));
+        if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
+        return;
+    }
+    if (RetainedContentTarget.IsValid())
+    {
+        const auto* Entry=ContentLibrary.Find(RetainedContentTarget);
+        if (!Entry) { ClearContentPackageReview(); return; }
+        AddMessage(Rows,TEXT("RETAINED CONTENT · ")+Entry->Title.ToString(),24,ContentGold);
+        AddMessage(Rows,FString::Printf(TEXT("Currently selected version: %d"),RetainedContentCurrent.Version),17,ContentMuted);
+        if (RetainedContentChoices.IsValidIndex(PendingRetainedContentChoice))
+        {
+            const auto& Choice=RetainedContentChoices[PendingRetainedContentChoice];
+            AddMessage(Rows,FString::Printf(TEXT("Select retained version %d?"),Choice.Version),22,ContentGold);
+            AddMessage(Rows,TEXT("The saved copy will be checked before replacing the selected installation. Your owned characters and saved history remain intact. Enable the content separately when it is ready."),17);
+            AddAction(Rows,TEXT("VERIFY AND RESTORE"),TEXT("package/confirm-retained"),Choice.bFilePresent);
+            AddAction(Rows,TEXT("CHOOSE ANOTHER VERSION"),TEXT("package/back-retained"));
+        }
+        else
+        {
+            AddMessage(Rows,TEXT("Previously installed copies. Integrity and compatibility are checked when you restore one."),17,ContentMuted);
+            for (int32 I=0;I<RetainedContentChoices.Num();++I)
+            {
+                const auto& Choice=RetainedContentChoices[I];
+                FString Label=FString::Printf(TEXT("Version %d"),Choice.Version);
+                Label+=Choice.Version==RetainedContentCurrent.Version&&Choice.ContentHash==RetainedContentCurrent.ContentHash?
+                    TEXT(" · Repair current selection"):Choice.Version>RetainedContentCurrent.Version?TEXT(" · Newer retained copy"):TEXT(" · Earlier retained copy");
+                Label+=Choice.bFilePresent?TEXT(" · Copy found"):TEXT(" · File missing");
+                AddAction(Rows,Label,TEXT("package/choose-retained/")+FString::FromInt(I),Choice.bFilePresent);
+            }
+            if (RetainedContentChoices.IsEmpty()) AddMessage(Rows,TEXT("No retained copies are available on this device."),17,ContentMuted);
+        }
+        AddAction(Rows,TEXT("RETURN TO LIBRARY"),TEXT("package/cancel"));
+        if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
+        return;
     }
     const FString Query=ContentPackageSearch.TrimStartAndEnd();
     int32 Matching=0,Shown=0,Enabled=0,Attention=0;
@@ -311,6 +358,8 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
             AddAction(Body,TEXT("VIEW ")+Dependency->Title.ToString(),TEXT("package/inspect/")+Dependency->Record.PackageId.ToString());
         }
         if (bHiddenRequirement) AddMessage(Body,TEXT("Additional required content is not currently available to this World."),16,ContentMuted);
+        if (Entry.bExternal && !Entry.Record.bActivated)
+            AddAction(Body,TEXT("RESTORE A RETAINED VERSION"),TEXT("package/retained/")+Id);
         if (Entry.bExternal && !Entry.Record.bActivated && Entry.bRecordedInstalled)
         {
             AddAction(Body,Entry.Record.StorageClass==TEXT("managed_external")?TEXT("MOVE TO APP STORAGE"):TEXT("MOVE TO MANAGED STORAGE"),
@@ -359,7 +408,8 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         !Session.IsBoundToStoredRuler() || Session.BoundRulerId!=ContentPackageRulerId) return;
     if (Action==TEXT("package/cancel"))
     {
-        ContentPackageFocusAction=TEXT("package/review-disable/")+ContentDisableReview.Target.ToString();
+        ContentPackageFocusAction=RetainedContentTarget.IsValid()?TEXT("package/retained/")+RetainedContentTarget.ToString():
+            TEXT("package/review-disable/")+ContentDisableReview.Target.ToString();
         ClearContentPackageReview(); RebuildContentPackageRows(); return;
     }
     if (Action==TEXT("package/refresh")) { ClearContentPackageReview(); ContentPackageFeedback.Reset(); RefreshContentPackages(); return; }
@@ -373,6 +423,35 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     auto* Store=Core?Core->GetWorldStore():nullptr;
     auto* Host=Core?Core->GetOptionalPackageHost():nullptr;
+    if (RetainedContentTarget.IsValid())
+    {
+        if (Action==TEXT("package/back-retained"))
+        { PendingRetainedContentChoice=INDEX_NONE; RebuildContentPackageRows(); return; }
+        if (Action.StartsWith(TEXT("package/choose-retained/")))
+        {
+            const FString IndexText=Action.Mid(FString(TEXT("package/choose-retained/")).Len());
+            const int32 Index=FCString::Atoi(*IndexText);
+            if (IndexText==FString::FromInt(Index) && RetainedContentChoices.IsValidIndex(Index) && RetainedContentChoices[Index].bFilePresent)
+            { PendingRetainedContentChoice=Index; RebuildContentPackageRows(); }
+            return;
+        }
+        if (Action!=TEXT("package/confirm-retained")) return;
+        FString Failure; bool Found=false; FOGContentPackageRecord Current;
+        if (!Core || !Store || !RetainedContentChoices.IsValidIndex(PendingRetainedContentChoice) ||
+            !Store->TryReadContentPackageRecord(RetainedContentTarget,Found,Current,Failure) || !Found ||
+            !FOGNativeContentLibrary::SameRecord(Current,RetainedContentCurrent))
+        {
+            ClearContentPackageReview(); ContentPackageFeedback=TEXT("The selected content changed. Review it again."); RefreshContentPackages(); return;
+        }
+        const bool Restored=Core->RestorePlayerRetainedPackageRevision(RetainedContentTarget,
+            RetainedContentChoices[PendingRetainedContentChoice],Failure);
+        ClearContentPackageReview();
+        ContentPackageFeedback=Restored?TEXT("Retained version restored. Enable it when you are ready."):
+            FOGNativeUiStyle::ActionFailure(TEXT("content"),Failure).ToString();
+        if (Restored) RefreshFromCanonical(); else RefreshContentPackages();
+        return;
+    }
+    if (ContentDisableReview.IsSet() && !Action.StartsWith(TEXT("package/disable/"))) return;
     FString Verb,IdText;
     if (!Action.Mid(8).Split(TEXT("/"),&Verb,&IdText)) return;
     const FOGContentId Id(IdText);
@@ -403,6 +482,14 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         return;
     }
     if (!Host || Current.InstallUri.IsEmpty() || Current.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive)) return;
+    if (Verb==TEXT("retained") && !Current.bActivated)
+    {
+        ClearContentPackageReview();
+        if (!Core->ListPlayerRetainedPackageRevisions(Id,RetainedContentChoices,Error))
+            ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),Error).ToString();
+        else { RetainedContentTarget=Id; RetainedContentCurrent=Current; ContentPackageFeedback.Reset(); }
+        RebuildContentPackageRows(); return;
+    }
     if (Verb==TEXT("review-disable") && Current.bActivated)
     {
         if (!FOGNativeContentLibrary::ReviewDisable(*Store,*Host,Id,Core->GetCanonicalWorldTick(),ContentDisableReview,Error))

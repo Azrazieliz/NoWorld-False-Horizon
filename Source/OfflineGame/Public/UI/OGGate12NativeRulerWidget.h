@@ -7,6 +7,7 @@
 #include "UI/OGUiViewModels.h"
 #include "UI/OGNativeUiContent.h"
 #include "UI/OGNativeContentLibrary.h"
+#include "Runtime/OGPlayerRetainedContentRevision.h"
 #include "UI/OGGate12ExploredMapWidget.h"
 #include "World/OGDomainManagement.h"
 #include "UI/OGNativeRecordsPresentation.h"
@@ -244,6 +245,10 @@ private:
     FOGNativeContentLibrary ContentLibrary;
     FOGNativeContentDisableReview ContentDisableReview;
     FOGContentId ExpandedContentPackage;
+    FOGContentId RetainedContentTarget;
+    FOGContentPackageRecord RetainedContentCurrent;
+    TArray<FOGPlayerRetainedRevision> RetainedContentChoices;
+    int32 PendingRetainedContentChoice=INDEX_NONE;
     FString ContentPackageSearch;
     FString ContentPackageFocusAction;
     FName ContentPackageGroup;
