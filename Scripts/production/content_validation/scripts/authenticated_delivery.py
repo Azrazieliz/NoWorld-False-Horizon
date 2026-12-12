@@ -15,6 +15,7 @@ from pathlib import Path
 from validate import cid, sha, integer, decode_json, require, safe_file, validate_plan, Rejected
 
 SCHEMA = 'noworld.package-delivery.payload.v1'
+UPDATE_SCHEMA = 'noworld.package-delivery.payload.v2'
 ENVELOPE = 'noworld.package-delivery.v1'
 MAX_PAYLOAD = 8*1024*1024
 FIELDS = {'schema','package_id','version','pak_sha256','manifest_json','mount_order',
@@ -25,13 +26,22 @@ def validate_payload(raw):
     require(0 < len(raw) <= MAX_PAYLOAD and raw.isascii() and b'\0' not in raw,
             'payload must be bounded ASCII JSON')
     data = decode_json(raw)
-    require(isinstance(data, dict) and set(data) == FIELDS and data['schema'] == SCHEMA,
+    require(isinstance(data, dict) and data.get('schema') in (SCHEMA,UPDATE_SCHEMA),
+            'invalid delivery payload schema')
+    update = data['schema']==UPDATE_SCHEMA
+    require(set(data)==(FIELDS|{'previous_revision'} if update else FIELDS),
             'invalid delivery payload fields')
     require(cid(data['package_id']) and integer(data['version']) and integer(data['mount_order'], 0, 100),
             'invalid package identity/version/mount order')
     require(data['target_platform'] == 'Android_ASTC' and
             all(sha(data[k]) for k in ('pak_sha256','base_apk_sha256','base_registry_sha256')),
             'invalid Android artifact binding')
+    if update:
+        prior=data['previous_revision']
+        require(isinstance(prior,dict) and set(prior)=={'version','pak_sha256','manifest_sha256'} and
+                integer(prior['version']) and prior['version']<data['version'] and
+                sha(prior['pak_sha256']) and prior['pak_sha256']!=data['pak_sha256'] and
+                sha(prior['manifest_sha256']), 'invalid signed prior revision binding')
     require(isinstance(data['manifest_json'], str), 'manifest must be exact JSON text')
     manifest = decode_json(data['manifest_json'].encode('utf-8'))
     require(isinstance(manifest, dict) and isinstance(manifest.get('cooked_registry'), dict) and
@@ -40,22 +50,36 @@ def validate_payload(raw):
     return data
 
 
-def prepare_payload(plan_path, package_id):
-    _, plan = validate_plan(plan_path, 'artifact', return_plan=True)
+def payload_from_validated_plan(plan_path, plan, package_id, *, previous=None):
+    """Call only after artifact-plan validation (and independent comparison for updates)."""
     package = next((p for p in plan['packages'] if p['package_id'] == package_id), None)
     require(package is not None, 'package is absent from validated artifact plan')
     release = plan['release']
     manifest_bytes = safe_file(Path(plan_path).resolve().parent, package['manifest']).read_bytes()
     require(hashlib.sha256(manifest_bytes).hexdigest() == package['manifest_sha256'],
             'manifest changed after artifact validation')
-    payload = dict(schema=SCHEMA, package_id=package_id, version=package['version'],
-                   pak_sha256=package['sha256'], manifest_json=manifest_bytes.decode('utf-8'),
-                   mount_order=package['mount_order'], target_platform=release['target_platform'],
-                   base_apk_sha256=release['apk_sha256'],
+    payload = dict(schema=UPDATE_SCHEMA if previous else SCHEMA, package_id=package_id,
+                   version=package['version'],pak_sha256=package['sha256'],
+                   manifest_json=manifest_bytes.decode('utf-8'),mount_order=package['mount_order'],
+                   target_platform=release['target_platform'],base_apk_sha256=release['apk_sha256'],
                    base_registry_sha256=release['release_registry_sha256'])
+    if previous:
+        require(previous['package_id']==package_id,'reviewed prior package identity differs')
+        payload['previous_revision']=dict(version=previous['version'],pak_sha256=previous['sha256'],
+                                          manifest_sha256=previous['manifest_sha256'])
     raw = json.dumps(payload, ensure_ascii=True, separators=(',', ':'), sort_keys=True).encode('ascii')
     validate_payload(raw)
     return raw
+
+
+def prepare_payload(plan_path, package_id, baseline=None):
+    if baseline is None:
+        _,plan=validate_plan(plan_path,'artifact',return_plan=True)
+        return payload_from_validated_plan(plan_path,plan,package_id)
+    from compare_revisions import compare_plans
+    _,prior,plan=compare_plans(baseline,plan_path,package_id,'artifact',return_plans=True)
+    previous=next((p for p in prior['packages'] if p['package_id']==package_id),None)
+    return payload_from_validated_plan(plan_path,plan,package_id,previous=previous)
 
 
 def seal_payload(raw, key_hex, signature, openssl='openssl'):
@@ -101,6 +125,7 @@ def main():
     prepare.add_argument('plan', type=Path)
     prepare.add_argument('package_id')
     prepare.add_argument('payload', type=Path)
+    prepare.add_argument('--baseline',type=Path,help='Exact previous artifact plan for an independently reviewed update')
     seal = sub.add_parser('seal')
     seal.add_argument('payload', type=Path)
     seal.add_argument('approved_public_key_hex')
@@ -110,7 +135,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.operation == 'prepare':
-            write_new(args.payload, prepare_payload(args.plan, args.package_id))
+            write_new(args.payload, prepare_payload(args.plan, args.package_id,args.baseline))
             print('UNSIGNED_PAYLOAD_PREPARED_NOT_AUTHORIZATION')
         else:
             envelope = seal_payload(args.payload.read_bytes(), args.approved_public_key_hex,

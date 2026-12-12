@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-from authenticated_delivery import validate_payload, prepare_payload, seal_payload, verify_envelope, write_new, SCHEMA
+from authenticated_delivery import validate_payload, prepare_payload, seal_payload, verify_envelope, write_new, SCHEMA, UPDATE_SCHEMA
 from validate import Rejected
 
 KEY='d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
@@ -37,6 +37,16 @@ class DeliveryTests(unittest.TestCase):
                         dict(manifest_json='{}'),dict(extra=True)):
             with self.subTest(changes=changes), self.assertRaises((Rejected,ValueError)):
                 validate_payload(payload(**changes))
+
+    def test_update_requires_exact_monotonic_prior_revision(self):
+        prior=dict(version=1,pak_sha256='b'*64,manifest_sha256='c'*64)
+        self.assertEqual(validate_payload(payload(schema=UPDATE_SCHEMA,previous_revision=prior))['previous_revision'],prior)
+        for changes in (dict(version=2),dict(version=True),dict(pak_sha256=HASH),
+                        dict(manifest_sha256='A'*64),dict(extra=0)):
+            with self.subTest(changes=changes), self.assertRaises(Rejected):
+                validate_payload(payload(schema=UPDATE_SCHEMA,previous_revision=dict(prior,**changes)))
+        with self.assertRaises(Rejected): validate_payload(payload(schema=UPDATE_SCHEMA))
+        with self.assertRaises(Rejected): validate_payload(payload(previous_revision=prior))
 
     def test_duplicate_fields_and_invalid_transport(self):
         for raw in (payload().replace(b'"version":2',b'"version":2,"version":3'),b'{"x":1}\0',b'\xff'):

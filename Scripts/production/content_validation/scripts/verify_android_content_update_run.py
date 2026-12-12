@@ -15,7 +15,7 @@ import zipfile
 from contextlib import closing
 from pathlib import Path
 
-from authenticated_delivery import validate_payload, verify_envelope, write_new
+from authenticated_delivery import SCHEMA, UPDATE_SCHEMA, validate_payload, verify_envelope, write_new
 from save_check import PACKAGE_TABLES, compare, conn_ro, snapshot
 from validate import cid, decode_json, digest, integer, manifest, obj, package_dependencies, require, safe_file, sha
 
@@ -70,6 +70,13 @@ def verify_scenario(path, approved_key, openssl):
                         base_apk_sha256=scenario['base_apk_sha256'],
                         base_registry_sha256=scenario['base_registry_sha256'])
         require(all(payload[k]==v for k,v in expected.items()),'signed delivery differs from scenario: '+role)
+        if role in ('character_v2','territory_v2'):
+            prior=rows[role.replace('_v2','_v1')]
+            require(payload['schema']==UPDATE_SCHEMA and payload['previous_revision']==dict(
+                version=prior['version'],pak_sha256=prior['sha256'],manifest_sha256=prior['manifest_sha256']),
+                'signed update does not bind the exact scenario baseline: '+role)
+        else:
+            require(payload['schema']==SCHEMA,'initial scenario package is not an initial delivery: '+role)
         rows[role] = dict(row,manifest_json=manifest_text,dependencies=deps)
     for first,second in (('character_v1','character_v2'),('territory_v1','territory_v2')):
         a,b = rows[first],rows[second]

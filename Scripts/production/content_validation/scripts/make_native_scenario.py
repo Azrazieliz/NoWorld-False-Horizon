@@ -57,7 +57,7 @@ def main():
                 envelope=safe_file(a.delivery_dir,role+'.json')
                 raw=envelope.read_bytes()
                 signed=verify_envelope(raw,a.approved_public_key,a.openssl)
-                require(signed==prepare_payload(path,r['package_id']),'signed delivery differs from exact reviewed artifact plan: '+role)
+                require(signed==prepare_payload(path,r['package_id'],baseline=v1 if role in ('character_v2','territory_v2') else None),'signed delivery differs from exact reviewed artifact plan: '+role)
                 row['delivery']=folder+'/delivery.json'
                 row['delivery_sha256']=hashlib.sha256(raw).hexdigest()
                 staged.append((envelope,row['delivery'],row['delivery_sha256']))
