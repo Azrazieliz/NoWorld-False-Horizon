@@ -473,8 +473,30 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     Out->SetArrayField(TEXT("participants"),People);
     TArray<TSharedPtr<FJsonValue>> Content; bool ContentComplete=true;
     FOGIntelligenceContentAdmissionService Admission(Store,Host);
-    if (!Admission.Project(Perspective,D.Perspective==EOGIntelligencePerspective::WorldAuthor,D.ContextContentSystems,
-        Tick,D.MaximumContextContent,Content,ContentComplete,Error,ContentConsumers)) return false;
+    TArray<FName> ContentSystems=D.ContextContentSystems;
+    FOGEntityId ExactAdmission;
+    // The global semantic integration responsibility runs on the actual
+    // admission identity, not a fictional person or all installed characters.
+    // Grant precisely the source in its own canonical availability cause.
+    if (Kind==TEXT("intelligence_content_admission") && D.Perspective==EOGIntelligencePerspective::WorldAuthor &&
+        D.Responsibility==TEXT("independent_content") && Event.EventType==TEXT("content.semantic_available") &&
+        Event.PrimaryEntity==Perspective)
+    {
+        FObject Causal; FString System;
+        if (!Parse(Event.PayloadJson,Causal,Error) || !Causal->TryGetStringField(TEXT("definition_system"),System) || System.IsEmpty())
+        { if (Error.IsEmpty()) Error=TEXT("The semantic integration cause lacks its exact gameplay system."); return false; }
+        ExactAdmission=Perspective; ContentSystems.AddUnique(FName(*System));
+    }
+    if (!Admission.Project(Perspective,D.Perspective==EOGIntelligencePerspective::WorldAuthor,ContentSystems,
+        Tick,D.MaximumContextContent,Content,ContentComplete,Error,ContentConsumers,ExactAdmission)) return false;
+    if (ExactAdmission.IsValid())
+    {
+        // A withdrawal or revision makes the earlier opportunity stale; never
+        // silently substitute the new source into an old canonical cause.
+        Content.RemoveAll([&](const auto& Value)
+        { return Value->AsObject()->GetStringField(TEXT("availability_receipt_id"))!=Event.EventId.ToString(); });
+        Out->SetBoolField(TEXT("causal_content_available"),!Content.IsEmpty());
+    }
     Out->SetArrayField(TEXT("installed_content"),Content);
     Out->SetBoolField(TEXT("content_context_complete"),ContentComplete);
     FObject Learned;
@@ -732,7 +754,10 @@ bool FOGIntelligenceService::Ingest(int64 Tick,int32 MaximumEvents,FString& Erro
         for (UDataAsset* Asset:Assets)
         {
             auto* Definition=Cast<UOGIntelligenceDefinition>(Asset);
-            if (!Definition || !Definition->ObservedEventTypes.Contains(Event.EventType)) continue;
+            if (!Definition) continue;
+            const bool LegacySemanticSubscription=Event.EventType==TEXT("content.semantic_available") &&
+                Definition->ObservedEventTypes.Contains(TEXT("content.source_admitted"));
+            if (!Definition->ObservedEventTypes.Contains(Event.EventType) && !LegacySemanticSubscription) continue;
             if (!Definition->ValidateDefinition(Error)) return false;
             TArray<FOGEntityId> Perspectives=Definition->PerspectiveEntities;
             if (Perspectives.IsEmpty() && Event.PrimaryEntity.IsValid()) Perspectives.Add(Event.PrimaryEntity);

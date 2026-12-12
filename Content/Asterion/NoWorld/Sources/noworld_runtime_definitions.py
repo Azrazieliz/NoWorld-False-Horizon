@@ -32,8 +32,8 @@ SUBSCRIPTIONS = {
     "character_art": ["character.version_transition", "equipment.transferred", "character.advancement_applied"],
     "motion_animation": ["character.advancement_applied", "interaction.action_completed"],
     "sound_voice": ["narrative.authored"],
-    "interface_art": ["content.source_admitted"],
-    "independent_content": ["content.source_admitted", "gacha.acquisition_committed", "world.construction_completed"],
+    "interface_art": ["content.semantic_available"],
+    "independent_content": ["content.semantic_available", "gacha.acquisition_committed", "world.construction_completed"],
 }
 
 
@@ -116,7 +116,7 @@ def actual_operators(responsibility, entity_kind):
         values.append(operator("delegate_domain_authority", "Delegate Domain authority under the actual superior and subordinate relationship.",
             "sovereign_delegation", {"subordinate_id": "$binding.subordinate", "territory_ids": ["$binding.territory"],
                 "permissions": ["domain"]}, [participant("subordinate", "ruler"), participant("territory", "territory")], []))
-    if responsibility in ("character_psychology", "independent_content"):
+    if responsibility in ("character_psychology", "independent_content") and entity_kind in CHARACTERS:
         values.append(operator("begin_individual_intentions", "Begin an actual installed autonomous behavior profile for this individual.",
             "individual_autonomy", {"individual_id": "$binding.individual", "definition_id": "$content.autonomy"},
             [participant("individual", entity_kind, True)], [content("autonomy", "living_world.autonomy")]))
@@ -231,9 +231,19 @@ def compilation_plan(methods, materialized, configuration):
         sources.append({"path": str(source), "sha256": result["sha256"]})
         configured = configuration.get("responsibilities", {}).get(responsibility, {})
         default_kind = methods.RESPONSIBILITIES[responsibility][1]
-        kinds = configured.get("perspective_kinds", CHARACTERS if default_kind == "character" else [default_kind])
+        default_kinds = CHARACTERS if default_kind == "character" else [default_kind]
+        if responsibility == "independent_content":
+            default_kinds = [*default_kinds, "intelligence_content_admission"]
+        kinds = configured.get("perspective_kinds", default_kinds)
         for kind in kinds:
             properties = definition_properties(methods, responsibility, kind)
+            if responsibility == "independent_content" and kind == "intelligence_content_admission":
+                properties["ObservedEventTypes"] = ["content.semantic_available"]
+                # This source-specific author is not a character. It receives
+                # only the actual newly available source and current author
+                # context. It may decline or await a later causal opportunity.
+                properties["OwnStateFields"] = ["definition_system", "definition_id", "semantic_revision",
+                                                "availability_receipt_id", "available", "first_available_tick"]
             # Additional exact sources and actual acquired application export
             # roles are supplied by their real production receipts. An empty
             # list deliberately preserves the honest unavailable result.

@@ -80,6 +80,10 @@ class OperationalClosure(unittest.TestCase):
         props = module.definition_properties(methods, "ruler_strategy", "ruler")
         self.assertTrue(props["bIncludeOwnMilitaryContext"])
         self.assertIn("world.military_operation", props["ContextContentSystems"])
+        self.assertIn("content.semantic_available", module.SUBSCRIPTIONS["independent_content"])
+        self.assertNotIn("content.source_admitted", module.SUBSCRIPTIONS["independent_content"])
+        self.assertNotIn("begin_individual_intentions", {op["OperatorId"] for op in
+            module.actual_operators("independent_content", "intelligence_content_admission")})
         # An isolated fixture verifies that custom operators retain their
         # exact admission systems, and identical production/criticism exports
         # cannot certify themselves. No real credentials or packages used.
