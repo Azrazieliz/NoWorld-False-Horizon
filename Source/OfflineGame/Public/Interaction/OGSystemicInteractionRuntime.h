@@ -199,6 +199,15 @@ public:
 /** Content-neutral native runtime. All consequences use the existing world Store.
  * Host advances the canonical clock normally, even while Pacing is zero.
  * UWorld and actors are optional for logical Ruler/event execution. */
+struct OFFLINEGAME_API FOGInteractionRecoveryView
+{
+    FOGEntityId Session,Frontier;
+    FOGContentId GraphId;
+    FString SourceRevision,SourceContractHash;
+    int64 UpdatedTick=-1;
+    int32 ParticipantCount=0;
+};
+
 class OFFLINEGAME_API FOGSystemicInteractionRuntime
 {
 public:
@@ -232,6 +241,8 @@ public:
     bool ValidateCombatAvailability(const FOGInteractionEntry&,FString&) const;
     bool IsHandingOffToCombat() const;
     bool IsCombatTakeoverBody(const FOGEntityId&) const;
+    bool ReadRecoverablePresentation(const FOGEntityId&,int64,FOGInteractionRecoveryView&,FString&) const;
+    bool ReadActionProgress(double& Fraction) const;
     bool AbandonSavedSession(const FOGEntityId& SavedSession,int64 WorldTick,FString&);
     static bool ListRecoverableSessions(IOGWorldStore&,const FOGEntityId& Ruler,TArray<FOGEntityId>&,FString&);
     static bool CheckpointActiveSessions(IOGWorldStore&,int64 WorldTick,FString&);
