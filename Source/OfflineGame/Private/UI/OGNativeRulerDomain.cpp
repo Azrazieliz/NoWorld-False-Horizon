@@ -3,6 +3,7 @@
 #include "OGNativeTerritoryPresentation.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/ComboBoxString.h"
+#include "Components/EditableTextBox.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Content/OGDefinitionLibrary.h"

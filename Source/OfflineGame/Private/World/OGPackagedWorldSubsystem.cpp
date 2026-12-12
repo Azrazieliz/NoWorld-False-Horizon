@@ -51,15 +51,29 @@ bool UOGPackagedWorldSubsystem::PollResidency(float)
 }
 EOGPackagedWorldLoadState UOGPackagedWorldSubsystem::GetLoadState() const
 {
+    return ReadLoadProgress().State;
+}
+FOGPackagedWorldLoadProgress UOGPackagedWorldSubsystem::ReadLoadProgress() const
+{
+    FOGPackagedWorldLoadProgress Progress;
     if (IsValid(StreamingLevel) && StreamingLevel->GetLevelStreamingState()==ELevelStreamingState::FailedToLoad)
-        return EOGPackagedWorldLoadState::Unavailable;
-    if (bRegionReleasePending || bReleasing) return EOGPackagedWorldLoadState::Releasing;
-    if (!Lease.IsValid() && !IsValid(StreamingLevel)) return EOGPackagedWorldLoadState::Inactive;
-    if (!HasAdmittedRegion(GetWorld())) return EOGPackagedWorldLoadState::Unavailable;
-    if (!StreamingLevel->IsLevelLoaded()) return EOGPackagedWorldLoadState::Loading;
-    if (!StreamingLevel->IsLevelVisible()) return EOGPackagedWorldLoadState::MakingVisible;
-    if (!IsRegionReady(GetWorld())) return EOGPackagedWorldLoadState::Loading;
-    return EOGPackagedWorldLoadState::Ready;
+    { Progress.State=EOGPackagedWorldLoadState::Unavailable; return Progress; }
+    if (bRegionReleasePending || bReleasing)
+    { Progress.State=EOGPackagedWorldLoadState::Releasing; return Progress; }
+    if (!Lease.IsValid() && !IsValid(StreamingLevel)) return Progress;
+    Progress.bContentAdmitted=HasAdmittedRegion(GetWorld());
+    if (!Progress.bContentAdmitted)
+    { Progress.State=EOGPackagedWorldLoadState::Unavailable; return Progress; }
+    Progress.bLocationLoaded=StreamingLevel->IsLevelLoaded();
+    if (!Progress.bLocationLoaded)
+    { Progress.State=EOGPackagedWorldLoadState::Loading; return Progress; }
+    Progress.bSceneVisible=StreamingLevel->IsLevelVisible();
+    if (!Progress.bSceneVisible)
+    { Progress.State=EOGPackagedWorldLoadState::MakingVisible; return Progress; }
+    Progress.bEnvironmentMeasured=ReadRequiredAreaReadiness(Progress.RequiredAreas,Progress.ReadyAreas);
+    Progress.State=Progress.bEnvironmentMeasured && Progress.ReadyAreas==Progress.RequiredAreas ?
+        EOGPackagedWorldLoadState::Ready : EOGPackagedWorldLoadState::Loading;
+    return Progress;
 }
 bool UOGPackagedWorldSubsystem::HasAdmittedRegion(const UWorld* World) const
 {
@@ -93,6 +107,13 @@ bool UOGPackagedWorldSubsystem::IsRegionStreamVisible(const UWorld* World) const
 bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
 {
     if (!IsRegionStreamVisible(World)) return false;
+    int32 Required=0,Ready=0;
+    return ReadRequiredAreaReadiness(Required,Ready) && Required==Ready;
+}
+bool UOGPackagedWorldSubsystem::ReadRequiredAreaReadiness(int32& Required,int32& Ready) const
+{
+    Required=0; Ready=0;
+    if (!IsValid(StreamingLevel)) return false;
     const auto* Level=StreamingLevel->GetLoadedLevel();
     if (!Level) return false;
     for (const auto& ActorRef:Level->Actors)
@@ -101,8 +122,11 @@ bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
         if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) continue;
         TArray<UOGWorldConstructionComponent*> Constructions; Actor->GetComponents(Constructions);
         for (const auto* Construction:Constructions)
-            if (IsValid(Construction) && Construction->RequiresWorldEntryReadiness() &&
-                (!Construction->IsRegistered() || !Construction->IsWorldContentReadyForEntry())) return false;
+            if (IsValid(Construction) && Construction->RequiresWorldEntryReadiness())
+            {
+                ++Required;
+                if (Construction->IsRegistered() && Construction->IsWorldContentReadyForEntry()) ++Ready;
+            }
     }
     return true;
 }
