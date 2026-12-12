@@ -82,6 +82,12 @@ if ($python.Name -eq "py.exe") {
     Invoke-Checked -FilePath $python.Source -Arguments @($preflight)
 }
 
+$AsterionPreparation = Join-Path $Root "Scripts\prepare_asterion_native.py"
+$AsterionArgs = @($AsterionPreparation, "--platform", "Win64", "--materialize")
+if ($python.Name -eq "py.exe") { $AsterionArgs = @("-3") + $AsterionArgs }
+$AsterionBefore = Invoke-Checked -FilePath $python.Source -Arguments $AsterionArgs | ConvertFrom-Json
+Write-Host "Asterion Win64 dependency: $($AsterionBefore.binary_evidence)"
+
 $EngineRoot = Find-Unreal58 $EngineRoot
 $BuildBat = Join-Path $EngineRoot "Engine\Build\BatchFiles\Build.bat"
 $EditorCmd = Join-Path $EngineRoot "Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
@@ -155,16 +161,21 @@ if ($python.Name -eq "py.exe") {
 } else {
     Invoke-Checked -FilePath $python.Source -Arguments @($ReportVerifier, $ReportIndex)
 }
+$AsterionAfter = Invoke-Checked -FilePath $python.Source -Arguments $AsterionArgs | ConvertFrom-Json
+if ($AsterionBefore.binary_sha256 -ne $AsterionAfter.binary_sha256) {
+    throw "Asterion native dependency changed during Unreal qualification."
+}
 $GateRecord = [ordered]@{
     commit = $Head
     engine_root = $EngineRoot
     completed_utc = [DateTime]::UtcNow.ToString("o")
     compile = "passed"
     automation = "passed"
+    asterion_dependency = $AsterionAfter
     automation_report = $ReportIndex
     automation_report_sha256 = (Get-FileHash -LiteralPath $ReportIndex -Algorithm SHA256).Hash.ToLowerInvariant()
 }
-$GateRecord | ConvertTo-Json | Set-Content -Path $GateStamp -Encoding UTF8
+$GateRecord | ConvertTo-Json -Depth 5 | Set-Content -Path $GateStamp -Encoding UTF8
 
 Write-Host "Unreal compile + OfflineGame automation tests completed." -ForegroundColor Green
 Write-Host "Reports: $ReportDir"
