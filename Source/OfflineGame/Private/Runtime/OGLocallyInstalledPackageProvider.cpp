@@ -7,6 +7,7 @@
 #include "Runtime/OGPackageManagerService.h"
 #include "Persistence/OGWorldStore.h"
 #include "ContentStreaming.h"
+#include "Containers/StringConv.h"
 #include "AssetRegistry/AssetRegistryState.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Dom/JsonObject.h"
@@ -1271,6 +1272,40 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     return false;
 }
 
+namespace
+{
+bool CheckSignedDeliveryTransition(const FString& Root,bool bFound,const FOGContentPackageRecord& Previous,
+    const FOGTrustedOptionalPackageInstall& Expected,FString& Error)
+{
+    if (!Expected.bAuthenticatedDelivery) return true;
+    if (bFound && Previous.Version==Expected.Version &&
+        Previous.ContentHash.Equals(TEXT("sha256:")+Expected.Sha256,ESearchCase::CaseSensitive) &&
+        Previous.ManifestJson.Equals(Expected.ManifestJson,ESearchCase::CaseSensitive))
+        return true; // Exact repair/re-download of selected bytes, including missing-file recovery.
+    if (!bFound && Expected.PreviousVersion==0) return true;
+    if (!bFound || Expected.PreviousVersion<1 || Expected.Version<=Expected.PreviousVersion ||
+        Previous.Version!=Expected.PreviousVersion ||
+        !Previous.ContentHash.Equals(TEXT("sha256:")+Expected.PreviousSha256,ESearchCase::CaseSensitive) ||
+        !HasNativeReceipt(Root,Previous))
+    {
+        Error=TEXT("Signed delivery requires the exact authenticated prior revision; use retained revision selection or explicit recovery.");
+        return false;
+    }
+    const FTCHARToUTF8 Utf8(*Previous.ManifestJson);
+    auto Context=IPlatformCrypto::Get().CreateContext();
+    if (!Context)
+    { Error=TEXT("Cannot authenticate prior manifest SHA256."); return false; }
+    auto Hasher=Context->CreateSHA256Hasher();
+    uint8 Digest[32];
+    if (Hasher.Init()!=EPlatformCryptoResult::Success ||
+        Hasher.Update(MakeArrayView<const uint8>(reinterpret_cast<const uint8*>(Utf8.Get()),Utf8.Length()))!=EPlatformCryptoResult::Success ||
+        Hasher.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success ||
+        !BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).ToLower().Equals(Expected.PreviousManifestSha256,ESearchCase::CaseSensitive))
+    { Error=TEXT("Signed delivery prior manifest differs from the reviewed baseline."); return false; }
+    return true;
+}
+}
+
 bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store,
     const FOGTrustedOptionalPackageInstall& Expected, const FString& SourcePak, FString& Uri, FString& Error)
 {
@@ -1317,6 +1352,7 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     }
     if (HasMountedRetainedRevision(Root,Expected.PackageId))
     { Error=TEXT("Unmount every authenticated retained native revision of this package before replacement."); return false; }
+    if (!CheckSignedDeliveryTransition(Root,Found,Previous,Expected,Error)) return false;
     if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Regions,Error)) return false;
     FString Hash;
     if (!HashFileSha256(SourcePak, Hash, Error)) return false;

@@ -15,6 +15,13 @@ struct OFFLINEGAME_API FOGTrustedOptionalPackageInstall
     FString Sha256;
     FString ManifestJson = TEXT("{}");
     int32 MountOrder = 0;
+    /** Signed delivery can repair exact selected bytes, install an initial
+     * revision, or advance from the exact signed reviewed baseline.
+     * Retained local selection remains a separate native receipt operation. */
+    bool bAuthenticatedDelivery = false;
+    int32 PreviousVersion = 0;
+    FString PreviousSha256;
+    FString PreviousManifestSha256;
 };
 
 /** Internal native offer, recovered solely from the local installation receipt ledger. */

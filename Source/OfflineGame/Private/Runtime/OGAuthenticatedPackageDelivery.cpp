@@ -139,8 +139,11 @@ bool VerifyDeliveryEnvelope(const FString& Envelope,const TArray<FString>& Trust
     FString Id,Hash,ManifestJson,Target,BaseRegistry,ManifestBase;
     int32 Version=0,MountOrder=0;
     TArray<uint8> DigestBytes;
-    if (!ReadDeliveryObject(PayloadJson,Data,Error) || Data->Values.Num()!=9 ||
-        !StrictString(Data,TEXT("schema"),Schema) || !Schema.Equals(TEXT("noworld.package-delivery.payload.v1"),ESearchCase::CaseSensitive) ||
+    if (!ReadDeliveryObject(PayloadJson,Data,Error) ||
+        !StrictString(Data,TEXT("schema"),Schema) ||
+        !(Schema.Equals(TEXT("noworld.package-delivery.payload.v1"),ESearchCase::CaseSensitive) ||
+          Schema.Equals(TEXT("noworld.package-delivery.payload.v2"),ESearchCase::CaseSensitive)) ||
+        Data->Values.Num()!=(Schema.Equals(TEXT("noworld.package-delivery.payload.v2"),ESearchCase::CaseSensitive)?10:9) ||
         !StrictString(Data,TEXT("package_id"),Id) || !StrictInteger(Data,TEXT("version"),1,MAX_int32,Version) ||
         !StrictString(Data,TEXT("pak_sha256"),Hash) || !DecodeHex32(Hash,DigestBytes) ||
         !StrictString(Data,TEXT("manifest_json"),ManifestJson) ||
@@ -161,6 +164,20 @@ bool VerifyDeliveryEnvelope(const FString& Envelope,const TArray<FString>& Trust
         !StrictString(*Registry,TEXT("base_sha256"),ManifestBase) || !ManifestBase.Equals(BaseRegistry,ESearchCase::CaseSensitive))
     { Error=TEXT("Signed delivery does not bind the manifest to its baseline cooked registry."); return false; }
 
+    Decision.bAuthenticatedDelivery=true;
+    if (Schema.Equals(TEXT("noworld.package-delivery.payload.v2"),ESearchCase::CaseSensitive))
+    {
+        const TSharedPtr<FJsonObject>* Prior=nullptr;
+        if (!Data->TryGetObjectField(TEXT("previous_revision"),Prior) || !Prior || !Prior->IsValid() ||
+            (*Prior)->Values.Num()!=3 ||
+            !StrictInteger(*Prior,TEXT("version"),1,MAX_int32,Decision.PreviousVersion) ||
+            Decision.PreviousVersion>=Version ||
+            !StrictString(*Prior,TEXT("pak_sha256"),Decision.PreviousSha256) ||
+            !DecodeHex32(Decision.PreviousSha256,DigestBytes) || Decision.PreviousSha256.Equals(Hash,ESearchCase::CaseSensitive) ||
+            !StrictString(*Prior,TEXT("manifest_sha256"),Decision.PreviousManifestSha256) ||
+            !DecodeHex32(Decision.PreviousManifestSha256,DigestBytes))
+        { Error=TEXT("Invalid signed prior revision binding."); return false; }
+    }
     Decision.PackageId=PackageId;
     Decision.Version=Version;
     Decision.Sha256=Hash;
@@ -227,12 +244,26 @@ bool FOGAuthenticatedPackageDeliveryTest::RunTest(const FString& Parameters)
     FString Base,Error;
     TestTrue(TEXT("Known signer authenticates the exact decision"),VerifyDeliveryEnvelope(Envelope(),{Key},Decision,Base,Error));
     TestEqual(TEXT("Exact signed package revision"),Decision.Version,2);
+    TestTrue(TEXT("Externally authenticated decision retains origin"),Decision.bAuthenticatedDelivery);
+    TestEqual(TEXT("Initial delivery has no forward baseline"),Decision.PreviousVersion,0);
     TestEqual(TEXT("Exact signed APK digest"),Base,Hash);
     TestFalse(TEXT("Delivered key is not a trust anchor"),VerifyDeliveryEnvelope(Envelope(),{},Decision,Base,Error));
     Payload[0]^=1;
     TestFalse(TEXT("Changed payload is refused"),VerifyDeliveryEnvelope(Envelope(),{Key},Decision,Base,Error));
     Payload[0]^=1; Signature[0]^=1;
     TestFalse(TEXT("Changed signature is refused"),VerifyDeliveryEnvelope(Envelope(),{Key},Decision,Base,Error));
+
+    const FString PriorHash=FString::ChrN(64,TEXT('b'));
+    FString Update=PayloadText.Replace(TEXT("noworld.package-delivery.payload.v1"),TEXT("noworld.package-delivery.payload.v2"));
+    Update.LeftChopInline(1);
+    Update+=FString::Printf(TEXT(",\"previous_revision\":{\"version\":1,\"pak_sha256\":\"%s\",\"manifest_sha256\":\"%s\"}}"),*PriorHash,*Hash);
+    const FTCHARToUTF8 UpdateUtf8(*Update);
+    Payload.Reset(); Payload.Append(reinterpret_cast<const uint8*>(UpdateUtf8.Get()),UpdateUtf8.Length());
+    if (!TestTrue(TEXT("Sign diagnostic update"),Signer.Sign(MakeArrayView(Payload),MakeArrayView(Signature)))) return false;
+    TestTrue(TEXT("Signed update verifies"),VerifyDeliveryEnvelope(Envelope(),{Key},Decision,Base,Error));
+    TestEqual(TEXT("Exact reviewed prior version"),Decision.PreviousVersion,1);
+    TestEqual(TEXT("Exact reviewed prior Pak"),Decision.PreviousSha256,PriorHash);
+    TestEqual(TEXT("Exact reviewed prior manifest"),Decision.PreviousManifestSha256,Hash);
     return true;
 }
 #endif
