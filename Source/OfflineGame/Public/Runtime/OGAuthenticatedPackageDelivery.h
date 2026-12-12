@@ -9,5 +9,7 @@ class OFFLINEGAME_API FOGAuthenticatedPackageDelivery
 public:
     static constexpr int32 MaxEnvelopeCharacters=16*1024*1024;
     static bool HasConfiguredTrust();
+    /** Measure actual standalone installed APK bytes; never a supplied filename. */
+    static bool MeasureInstalledApplicationSha256(FString& Digest,FString& Error);
     static bool VerifyForInstalledApplication(const FString& Envelope,FOGTrustedOptionalPackageInstall& Out,FString& Error);
 };

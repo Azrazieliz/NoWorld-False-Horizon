@@ -175,6 +175,12 @@ bool FOGAuthenticatedPackageDelivery::HasConfiguredTrust()
     return !ConfiguredKeys().IsEmpty();
 }
 
+bool FOGAuthenticatedPackageDelivery::MeasureInstalledApplicationSha256(FString& Digest,FString& Error)
+{
+    Digest.Reset(); Error.Reset();
+    return InstalledApkSha256(Digest,Error);
+}
+
 bool FOGAuthenticatedPackageDelivery::VerifyForInstalledApplication(const FString& Envelope,
     FOGTrustedOptionalPackageInstall& Out,FString& Error)
 {
