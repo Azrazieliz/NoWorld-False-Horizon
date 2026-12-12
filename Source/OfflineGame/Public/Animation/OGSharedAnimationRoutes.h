@@ -96,6 +96,11 @@ protected:
 private:
     TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
     TSharedPtr<FOGSharedMotionMatcher> MotionMatcher;
+    /** Non-Character actors use their observed native root displacement, not
+     * an invented CharacterMovementComponent or assumed ground contact. */
+    FVector PreviousAutomaticLocation=FVector::ZeroVector;
+    double PreviousAutomaticTime=0;
+    bool bHasAutomaticObservation=false;
     TMap<FOGEntityId,FString> Receipts;
     friend struct FOGSharedAnimationRouteLifetimeTestAccess;
     struct FOwnedCombatRoute { int32 Route = INDEX_NONE; FOGEntityId Battle; };
