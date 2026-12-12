@@ -13,6 +13,12 @@ struct OFFLINEGAME_API FOGGachaPaymentPreview
 {
     FOGContentId ResourceId; int64 Balance=0,Spend=0; bool bTicket=false;
 };
+/** Ordinary next-draw outcome odds for the actual eligible pool. */
+struct OFFLINEGAME_API FOGGachaEntryChance
+{
+    FOGGachaPoolEntry Entry;
+    double Probability=0.0;
+};
 struct OFFLINEGAME_API FOGGachaBatchPreview
 {
     FOGEntityId RulerId; FOGContentId BannerId; int32 Count=0;
@@ -59,6 +65,11 @@ public:
     bool PreviewBatch(const FOGGachaBannerDefinition&,const FOGEntityId&,int64,int32,
         FOGGachaBatchPreview&,FString&,const FOGContentId& BatchTicketId=FOGContentId(),
         const FOGContentId& DesignatedVersionId=FOGContentId()) const;
+    /** Read-only presentation snapshot. No draw, spending, or change to the pity counter. */
+    bool PreviewOrdinaryRates(const FOGGachaBannerDefinition& Source,const FOGEntityId& Ruler,
+        int64 Tick,FOGGachaBannerDefinition& Eligible,TArray<FOGGachaEntryChance>& Rates,FString& Error) const;
+    static bool CalculateOrdinaryRates(const FOGGachaBannerDefinition& Eligible,
+        const FOGGachaStateRecord& State,TArray<FOGGachaEntryChance>& Rates,FString& Error);
     /** Validate the reviewed quote in the same root transaction as the acquisition. */
     bool PullBatchReviewed(const FOGGachaBannerDefinition&,const FOGEntityId&,int64,int64,int32,
         const FString&,TArray<FOGGachaPullResult>&,FString&,const FOGContentId& BatchTicketId=FOGContentId(),
