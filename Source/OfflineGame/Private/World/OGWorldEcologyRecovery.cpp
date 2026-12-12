@@ -124,8 +124,108 @@ bool UOGEcologyRecoveryDefinition::ValidateDefinition_Implementation(FString& Er
     return true;
 }
 
+bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObject>& Payload,
+    const FOGStrategicRuleContext& Context,const FOGEntityId& Cause,TArray<FOGEntityId>& Results,
+    FString& Error,FOGOptionalPackageHost* Host)
+{
+    FString Definition,Original,Operation;
+    if (!Store.IsWriteTransactionActive() || !Payload ||
+        !Payload->TryGetStringField(TEXT("definition_id"),Definition) ||
+        !Payload->TryGetStringField(TEXT("source_id"),Original) ||
+        !Payload->TryGetStringField(TEXT("operation"),Operation) ||
+        !FOGEcologySourceState::IsQualifiedSource(Original))
+    { Error=TEXT("Population effects require an installed exact source and its canonical phase."); return false; }
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Rule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(UOGEcologyHarvestDefinition::SystemId(),FOGContentId(Definition))):nullptr;
+    if (!Rule || !Rule->ValidateDefinition(Error))
+    { if (Error.IsEmpty()) Error=TEXT("The installed population rule is unavailable."); return false; }
+    const auto Location=Rule->SurveySites.FindRef(Original);
+    bool Found=false; FOGLocationRecord Habitat;
+    if (!Location.IsValid() || !Store.TryReadLocation(Location,Found,Habitat,Error) || !Found ||
+        Habitat.CreatedWorldTick>Context.WorldTick || Habitat.LatestGeometryWorldTick>Context.WorldTick)
+    { if (Error.IsEmpty()) Error=TEXT("Population effects require their exact existing habitat."); return false; }
+    TSharedPtr<FJsonObject> Provenance;
+    if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Rule,Host,Provenance,Error)) return false;
+    FOGEcologySourceState Source; FName Type;
+    auto EventPayload=MakeShared<FJsonObject>();
+    TArray<FOGEntityId> Related={Location,Cause};
+    if (Operation==TEXT("establish"))
+    {
+        bool Occupied=true,Created=false;
+        if (!Payload->TryGetBoolField(TEXT("initial_occupied"),Occupied) ||
+            !FOGEcologySourceState::WriteInitialPopulation(Store,Original,Location,Rule->DefinitionId,Occupied,
+                Cause,Context.WorldTick,Source,Created,Error)) return false;
+        Results.Add(Source.Id);
+        if (!Created) return true;
+        Type=Occupied?FName(TEXT("ecology.source_established")):FName(TEXT("ecology.source_vacancy_created"));
+        EventPayload->SetBoolField(TEXT("initial_occupied"),Occupied);
+    }
+    else if (Operation==TEXT("predation"))
+    {
+        // This is a coarse population interaction, not a forged native hit,
+        // reward or combat receipt. Both populations must actually share the
+        // admitted habitat. More elaborate hunting uses its own travel/action.
+        FString PredatorOriginal,PredatorDefinition,Requirements;
+        if (!Payload->TryGetStringField(TEXT("predator_source_id"),PredatorOriginal) ||
+            !Payload->TryGetStringField(TEXT("predator_definition_id"),PredatorDefinition) ||
+            !Payload->TryGetStringField(TEXT("requirements_json"),Requirements) ||
+            !FOGEcologySourceState::IsQualifiedSource(PredatorOriginal) ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Requirements,Error)) return false;
+        auto* PredatorRule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(
+            UOGEcologyHarvestDefinition::SystemId(),FOGContentId(PredatorDefinition))):nullptr;
+        if (!PredatorRule || !PredatorRule->ValidateDefinition(Error) ||
+            PredatorRule->SurveySites.FindRef(PredatorOriginal)!=Location)
+        { if (Error.IsEmpty()) Error=TEXT("Predation requires an actual shared authored habitat."); return false; }
+        FOGEcologySourceState Predator;
+        if (!Source.Read(Store,Original,Error) || !Predator.Read(Store,PredatorOriginal,Error) ||
+            !Source.RequirePopulationStateAt(Context.WorldTick,Error) ||
+            !Predator.RequirePopulationStateAt(Context.WorldTick,Error)) return false;
+        if (!Source.bReadFound || !Predator.bReadFound || Source.Id==Predator.Id ||
+            Source.HarvestRule!=Rule->DefinitionId || Predator.HarvestRule!=PredatorRule->DefinitionId ||
+            Source.Location!=Location || Predator.Location!=Location)
+        { Error=TEXT("Predation requires both established exact population members."); return false; }
+        // Ineligible outcomes are ordinary ecological decisions. No removal or
+        // receipt claiming a kill is manufactured if either member is absent.
+        if (Source.bRemoved || Predator.bRemoved) return true;
+        FOGStrategicRuleContext C=Context;
+        C.ActorId=Predator.Id; C.SubjectId=Predator.Id; C.TargetId=Source.Id;
+        C.LocationId=Location; C.TerritoryId=Habitat.TerritoryId; C.PackageHost=Host;
+        C.Bindings.Add(TEXT("predator"),Predator.Id); C.Bindings.Add(TEXT("prey"),Source.Id);
+        C.Facts=MakeShared<FJsonObject>(); C.Evidence=MakeShared<FJsonObject>();
+        C.Facts->SetObjectField(TEXT("predator_state"),Predator.Payload);
+        C.Facts->SetObjectField(TEXT("prey_state"),Source.Payload);
+        C.Facts->SetBoolField(TEXT("habitat_accessible"),Habitat.bPhysicallyAccessible);
+        bool Eligible=false;
+        if (!Condition(Store,Requirements,C,Eligible,Error)) return false;
+        if (!Eligible) return true;
+        TSharedPtr<FJsonObject> PredatorProvenance;
+        if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*PredatorRule,Host,PredatorProvenance,Error)) return false;
+        EventPayload->SetObjectField(TEXT("predator_provenance"),PredatorProvenance);
+        EventPayload->SetObjectField(TEXT("resolution_evidence"),C.Evidence);
+        EventPayload->SetStringField(TEXT("predator_source_id"),PredatorOriginal);
+        Put(EventPayload,TEXT("predator_entity_id"),Predator.Id);
+        PutTick(EventPayload,TEXT("predator_population_revision_exact"),Predator.PopulationRevision);
+        PutTick(EventPayload,TEXT("source_population_revision_before"),Source.PopulationRevision);
+        if (!Source.Write(Store,true,Context.WorldTick,Error)) return false;
+        Type=TEXT("ecology.source_predated"); Related.AddUnique(Predator.Id); Results.Add(Source.Id);
+    }
+    else { Error=TEXT("Unknown population effect operation."); return false; }
+    EventPayload->SetStringField(TEXT("source_id"),Original);
+    EventPayload->SetStringField(TEXT("harvest_rule_id"),Definition);
+    Put(EventPayload,TEXT("source_entity_id"),Source.Id); Put(EventPayload,TEXT("location_id"),Location);
+    Put(EventPayload,TEXT("cause_event_id"),Cause);
+    PutTick(EventPayload,TEXT("source_population_revision_after"),Source.PopulationRevision);
+    EventPayload->SetObjectField(TEXT("provenance"),Provenance);
+    Related.AddUnique(Source.Id);
+    FOGEntityId Receipt;
+    if (!Emit(Store,Type,Source.Id,Context.WorldTick,EventPayload,Related,Receipt,Error)) return false;
+    if (WatchesEcologyEventType(Type) && !ObserveEcologyReceipt(Receipt,Context.WorldTick,Error,Host)) return false;
+    return true;
+}
+
 bool FOGWorldExplorationService::WatchesEcologyEventType(FName Type)
-{ return Type==TEXT("ecology.source_harvested") || Type==TEXT("ecology.source_extracted") || Type==TEXT("ecology.source_migrated"); }
+{ return Type==TEXT("ecology.source_harvested") || Type==TEXT("ecology.source_extracted") || Type==TEXT("ecology.source_migrated") ||
+    Type==TEXT("ecology.source_vacancy_created") || Type==TEXT("ecology.source_predated"); }
 
 bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& ReceiptId,int64 At,FString& Error,FOGOptionalPackageHost* Host)
 {
@@ -149,6 +249,11 @@ bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& Receip
     if (!Rule->NaturalRecoveryDefinitionId.IsValid()) { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
     auto* D=Cast<UOGEcologyRecoveryDefinition>(Library->Resolve(UOGEcologyRecoveryDefinition::SystemId(),Rule->NaturalRecoveryDefinitionId));
     if (!D || !D->ValidateDefinition(Error)) { if (Error.IsEmpty()) Error=TEXT("This source's authored natural recovery is unavailable."); return false; }
+    // A vacant site, a migrated-away population or a consumed animal is
+    // not proof of viable regrowth material left by a nonlethal harvest.
+    if (D->Mechanism==TEXT("regrowth") &&
+        Receipt.EventType!=TEXT("ecology.source_harvested") && Receipt.EventType!=TEXT("ecology.source_extracted"))
+    { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
     const auto Runtime=RecoveryId(Source.Id); TSharedPtr<FJsonObject> Previous; FName Kind; FString Text; int64 Revision=0,Created=At,Sequence=0;
     if (!Store.TryReadEntity(Runtime,Found,Kind,Text,Revision,Error)) return false;
     if (Found)
@@ -254,12 +359,13 @@ bool FOGWorldExplorationService::AdvanceEcologyRecovery(const FOGEntityId& Runti
                     Rule->SurveySites.FindRef(Donor)!=Moving.Location || Moving.PopulationRevision!=DonorRevision)
                 { if (Error.IsEmpty()) Error=TEXT("Migration requires the same retained living population at its exact origin."); return false; }
                 PutTick(Payload,TEXT("origin_population_revision_before"),Moving.PopulationRevision);
-                if (!Moving.Write(Store,true,At,Error)) return false;
+                PutTick(Payload,TEXT("destination_population_revision_before"),Source.PopulationRevision);
+                if (!FOGEcologySourceState::TransferOccupancy(Store,Moving,Source,At,Error)) return false;
                 PutTick(Payload,TEXT("origin_population_revision_after"),Moving.PopulationRevision);
                 // Both occupancy transitions share this one transaction.
                 // No harvest, stock, owner reward or new person is produced.
             }
-            if (!Source.Write(Store,false,At,Error)) return false;
+            if (!Migration && !Source.Write(Store,false,At,Error)) return false;
             PutTick(Payload,TEXT("source_population_revision_after"),Source.PopulationRevision);
             TArray<FOGEntityId> Related={Source.Location,Runtime,Id(State,TEXT("cause_event_id"))};
             if (!Donor.IsEmpty()) Related.AddUnique(FOGEcologySourceState::SourceId(Donor));

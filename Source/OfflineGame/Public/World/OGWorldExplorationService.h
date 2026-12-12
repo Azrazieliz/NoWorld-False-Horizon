@@ -116,6 +116,9 @@ public:
     static bool WatchesEcologyEventType(FName Type);
 private:
     friend class UOGWorldExplorationPoint;
+    friend class FOGWorldStrategicRuntime;
+    bool ApplyPopulationEffect(const TSharedPtr<FJsonObject>& Payload,const FOGStrategicRuleContext& Context,
+        const FOGEntityId& Cause,TArray<FOGEntityId>& Results,FString& Error,FOGOptionalPackageHost* Host);
     friend class UOGWorldSimulationReceiver;
     bool FindNativeHandoff(const FOGEntityId& Actor,const FOGWorldPresenceRecord& Presence,
         FOGEntityId& OutOperation,FString& Error) const;

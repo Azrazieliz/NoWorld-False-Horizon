@@ -123,6 +123,39 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
         FOGEcologySourceState::WriteObservedSurvey(Store,ClosedSource,Location,Rule,Ruler,Ruler,4,Error));
     TestTrue(TEXT("Survey of actually accessible site is allowed at its established tick"),
         FOGEcologySourceState::WriteObservedSurvey(Store,ClosedSource,Location,Rule,Ruler,Ruler,5,Error));
+    // Initial population is independent of player knowledge, and migration
+    // preserves occupancy and both source identities even across rollback.
+    FOGWorldEvent Genesis; Genesis.EventId=FOGEntityId::NewId(); Genesis.EventType=TEXT("world.strategic_resolved");
+    Genesis.PrimaryEntity=Ruler; Genesis.WorldTick=6; Genesis.PayloadJson=TEXT("{}");
+    const FString OriginName=TEXT("ecology:test_world/origin"), DestinationName=TEXT("ecology:test_world/destination");
+    FOGEcologySourceState Origin,Destination; bool Created=false;
+    if (!TestTrue(TEXT("Establish canonical ecology without survey"),Store.BeginTransaction(Error) &&
+        Store.AppendWorldEvent(Genesis,Error) &&
+        FOGEcologySourceState::WriteInitialPopulation(Store,OriginName,Location,Rule,true,Genesis.EventId,6,Origin,Created,Error) &&
+        Created &&
+        FOGEcologySourceState::WriteInitialPopulation(Store,DestinationName,Location,Rule,false,Genesis.EventId,6,Destination,Created,Error) &&
+        Created && Store.CommitTransaction(Error))) return false;
+    TestTrue(TEXT("Establishment creates no player knowledge"),Origin.IsKnownTo(Store,Ruler,6,Known,Error) && !Known);
+    TestFalse(TEXT("New population does not exist before establishment"),Origin.RequirePopulationStateAt(5,Error));
+    if (!Store.BeginTransaction(Error)) return false;
+    const auto StaleDestination=Destination;
+    if (!Destination.Write(Store,false,7,Error)) return false;
+    auto StaleCopy=StaleDestination;
+    TestFalse(TEXT("Stale destination cannot consume origin"),FOGEcologySourceState::TransferOccupancy(Store,Origin,StaleCopy,7,Error));
+    TestTrue(TEXT("Failed second write restores origin"),Origin.Read(Store,OriginName,Error) && !Origin.bRemoved);
+    if (!Store.RollbackTransaction(Error) || !Destination.Read(Store,DestinationName,Error)) return false;
+    if (!TestTrue(TEXT("Migrate occupancy in canonical transaction"),Store.BeginTransaction(Error) &&
+        FOGEcologySourceState::TransferOccupancy(Store,Origin,Destination,7,Error) && Store.CommitTransaction(Error))) return false;
+    TestTrue(TEXT("Only occupancy moves; both site bindings persist"),Origin.Read(Store,OriginName,Error) &&
+        Destination.Read(Store,DestinationName,Error) && Origin.bRemoved && !Destination.bRemoved &&
+        Origin.Location==Location && Destination.Location==Location && Origin.HarvestRule==Rule && Destination.HarvestRule==Rule);
+    TestFalse(TEXT("No second migration from empty origin"),FOGEcologySourceState::TransferOccupancy(Store,Origin,Destination,8,Error));
+    if (!Store.BeginTransaction(Error)) return false;
+    Genesis.EventId=FOGEntityId::NewId(); Genesis.WorldTick=8;
+    if (!Store.AppendWorldEvent(Genesis,Error) ||
+        !FOGEcologySourceState::WriteInitialPopulation(Store,OriginName,Location,Rule,true,Genesis.EventId,8,Origin,Created,Error)) return false;
+    TestTrue(TEXT("Repeat establishment never resurrects depleted origin"),!Created && Origin.bRemoved);
+    if (!Store.CommitTransaction(Error)) return false;
     return true;
 }
 

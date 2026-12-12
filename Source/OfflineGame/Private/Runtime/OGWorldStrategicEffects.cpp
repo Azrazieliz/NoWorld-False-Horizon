@@ -422,6 +422,8 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         Request.DefinitionId=FOGContentId(Definition);
         return FOGWorldConstructionService::Construct(Store,Host,Request,C,Created,Error);
     }
+    if (Effect.Kind==TEXT("ecology_population"))
+        return FOGWorldExplorationService(Store).ApplyPopulationEffect(P,C,Cause,Created,Error,Host);
     if (Effect.Kind==TEXT("civilization_development"))
     {
         FString Definition; TMap<FName,FOGEntityId> Roles;

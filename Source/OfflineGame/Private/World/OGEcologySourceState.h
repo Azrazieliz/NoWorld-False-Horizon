@@ -25,9 +25,17 @@ struct FOGEcologySourceState
     bool Read(IOGWorldStore& Store, const FString& OriginalId, FString& Error);
     bool RequirePopulationStateAt(int64 Tick, FString& Error) const;
     bool Write(IOGWorldStore& Store, bool bRemove, int64 Tick, FString& Error);
+    /** Move between exact existing sites under the caller's transaction.
+     * Knowledge stays with the sites; no stock or new population is created. */
+    static bool TransferOccupancy(IOGWorldStore&,FOGEcologySourceState& Origin,FOGEcologySourceState& Destination,
+        int64 Tick,FString& Error);
     bool IsKnownTo(IOGWorldStore& Store, const FOGEntityId& Ruler, int64 AsOfWorldTick, bool& bKnown, FString& Error) const;
 private:
     friend class UOGEcologyHarvestComponent;
+    friend class FOGWorldExplorationService;
+    static bool WriteInitialPopulation(IOGWorldStore&,const FString& OriginalId,const FOGEntityId& Location,
+        const FOGContentId& Rule,bool Occupied,const FOGEntityId& Cause,int64 Tick,
+        FOGEcologySourceState& Out,bool& Created,FString& Error);
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGEcologySourceTransactionTest;
 #endif
