@@ -64,7 +64,25 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     if (LaunchingProjectile && !bEarnedKitsChanged && !PinEncounterDefinitions(Candidate,EarnedConsumers,Error)) return false;
     // Preparation records the exact no-change source observation. A held cast,
     // physical contact or missing authored late-resource term remains deferred.
-    if (SynchronizingKits && !bEarnedKitsChanged) return true;
+    // A live Rank change needs a durable native publication even if no
+    // ability changed. Recheck under the same canonical stamp as kit sources.
+    const auto RankChanged=[&]()
+    {
+        const auto& Original=OwnedLuminousTurnBattle->GetState().Units;
+        const auto& Proposed=Candidate.GetState().Units;
+        if (Original.Num()!=Proposed.Num()) return true;
+        for (int32 I=0;I<Original.Num();++I)
+            if (Original[I].UnitEntityId!=Proposed[I].UnitEntityId ||
+                !FOGResolvedRankProjection::StaticStruct()->CompareScriptStruct(
+                    &Original[I].RankProjection,&Proposed[I].RankProjection,0)) return true;
+        return false;
+    };
+    if (SynchronizingKits && !bEarnedKitsChanged)
+    {
+        if (!Candidate.ReconcileCommittedRank(*WorldStore,GetCanonicalWorldTick(),Error)) return false;
+        if (!RankChanged()) return true;
+        LastEarnedKitAttempt.Reset();
+    }
     FOGNativeBattlefieldTransaction NativeFields;
     if (!NativeFields.Begin(*this,Candidate,Error)) return false;
     if (!WorldStore->BeginTransaction(Error)) return false;
@@ -107,7 +125,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     }
     if (!NativeFields.Prepare(Candidate,Error)) return Fail();
     if ((Operation==TEXT("combat.world_clock_advanced") || ObservingFields) &&
-        !bEarnedKitsChanged &&
+        !bEarnedKitsChanged && !RankChanged() &&
         Candidate.GetLog().GetNextSequence()==OwnedLuminousTurnBattle->GetLog().GetNextSequence() &&
         Candidate.GetState().Status==Before.Status)
     {

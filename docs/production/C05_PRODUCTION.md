@@ -5,3 +5,13 @@ Scripts/production/asterion/produce_native_surface.py now also accepts noworld.o
 No SDK, signing, native import, cook or device run. These channels do not supply skeletal retargeting, inferred lip timing, rig qualification or semantic choreography.
 
 The collection worker now runs ordered signed exports in definition_compilation.operational_exports. Each element pins an invocation configuration by path and sha256. All configurations pin the same original native_source_plan and omit output_plan and receipt. The worker composes exports before native import and compilation and retains each real invocation under its package key. Repeated production checks the signed computation again against retained evidence. Plan-only mode checks input pins and reports counts without loading the host. A World definition keeps one source across multiple exported archetypes.
+
+## Media
+
+definition_compilation.media_bindings pins a noworld.native-media-bindings/1 JSON sheet with package_id, version and bindings. Every row specifies system, definition_id, selector, wave (the owning SoundWave import relative_path) and wave_sha256. Actual PCM sample rate and frame count govern timing. Selectors match explicit properties in the native template.
+
+- narrative_presentation selects CueId, SpokenLanguage, SpeakerIdentity and VoiceFamily. Supply transcript as the exact canonical line for SHA256 matching. Optional speech_shapes list morph and keys of frame and weight. The existing presenter uses these with native voice playback time.
+- score selects RuleId. presentation_sequence selects RuleId, CueId and channel (Audio or PrivacyAudio). native_presentation uses an empty selector. These resolve existing audio properties without replacing sound.
+- Optional captions specify source (path and sha256 of UTF-8 plain SubRip), speaker and closed_caption. Timed voice or subtitle rows require single-pass unit pitch. Overlapping subtitle cues require another presentation strategy.
+
+The worker derives native properties before compilation and retains the media mapping with import evidence. This supplies no recording, transcription or inferred alignment. No native qualification performed.

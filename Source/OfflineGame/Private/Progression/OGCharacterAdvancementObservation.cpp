@@ -19,6 +19,7 @@ struct FRetainedOpportunity
     int64 Attempt=0;
     FOGWorldEvent Source;
     TMap<FOGEntityId,TSharedPtr<FJsonObject>> Pending;
+    TMap<FOGEntityId,FOGEntityId> IncompatibleBattle;
 };
 FOGEntityId OpportunityId(const FOGEntityId& Source)
 { return StableId(TEXT("character_advancement_opportunity"),Source.ToString()); }
@@ -52,6 +53,13 @@ bool ReadOpportunity(IOGWorldStore& Store,const FOGEntityId& Source,int64 Tick,
         if (!Row || !Id(Row,TEXT("request_id"),RequestId) || Out.Pending.Contains(RequestId) ||
             !Row->TryGetObjectField(TEXT("request"),Request))
         { Error=TEXT("Retained character opportunity has an invalid or repeated original request."); return false; }
+        if (Row->HasField(TEXT("incompatible_battle_id")))
+        {
+            FOGEntityId Battle;
+            if (!Id(Row,TEXT("incompatible_battle_id"),Battle) || !Battle.IsValid())
+            { Error=TEXT("A deferred body change has lost the encounter it could not enter."); return false; }
+            Out.IncompatibleBattle.Add(RequestId,Battle);
+        }
         Out.Pending.Add(RequestId,*Request);
     }
     if ((Status==TEXT("pending"))!=!Out.Pending.IsEmpty())
@@ -76,6 +84,8 @@ bool SaveOpportunity(IOGWorldStore& Store,const FOGEntityId& Source,int64 Tick,
     for (const auto& RequestId:Requests)
     {
         auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("request_id"),RequestId.ToString());
+        if (const auto* Battle=Opportunity.IncompatibleBattle.Find(RequestId))
+            Row->SetStringField(TEXT("incompatible_battle_id"),Battle->ToString());
         Row->SetObjectField(TEXT("request"),Opportunity.Pending.FindChecked(RequestId)); Pending.Add(MakeShared<FJsonValueObject>(Row));
     }
     State->SetArrayField(TEXT("pending_requests"),Pending);
@@ -162,7 +172,8 @@ bool Plans(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& 
             {
                 FOGCharacterKitBoundaryReadiness Boundary;
                 if (!ReadAdvancementBoundary(Store,*Rule,Subject,Tick,KitBoundary,Boundary,Error)) return false;
-                Plan.bEncounterDeferred=!Boundary.bAvailable;
+                Plan.bEncounterDeferred=!Boundary.bAvailable || (Boundary.BattleId.IsValid() &&
+                    Opportunity.IncompatibleBattle.FindRef(Plan.Request.RequestId)==Boundary.BattleId);
                 Out.Add(MoveTemp(Plan));
             }
         }
@@ -344,7 +355,14 @@ bool FOGCharacterAdvancementService::ObserveCanonicalEvent(const FOGEntityId& So
         if (!ReadAdvancementBoundary(Store,*Plan.Rule,Plan.Request.SubjectId,Tick,KitBoundary,Boundary,Error)) return false;
         if (!Boundary.bAvailable)
         { Opportunity.Pending.Add(Plan.Request.RequestId,SerializeRequest(Plan.Request)); continue; }
-        if (!Execute(Plan.Request,Tick,Effects,Applied,Error)) return false;
+        FOGEntityId DeferredBattle;
+        if (!ExecuteScoped(Plan.Request,Tick,Effects,Applied,Error,&DeferredBattle)) return false;
+        if (DeferredBattle.IsValid())
+        {
+            Opportunity.Pending.Add(Plan.Request.RequestId,SerializeRequest(Plan.Request));
+            Opportunity.IncompatibleBattle.Add(Plan.Request.RequestId,DeferredBattle);
+            continue;
+        }
         if (Applied)
         {
             Opportunity.Pending.Remove(Plan.Request.RequestId);

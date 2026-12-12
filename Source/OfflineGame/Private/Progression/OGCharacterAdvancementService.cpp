@@ -23,6 +23,15 @@ bool SkillInput(IOGWorldStore& Store,const TArray<FOGEntitySkillRecord>& Skills,
     if (!Current) { Error=TEXT("Skill synthesis input is unavailable at the current chronology."); return false; }
     return true;
 }
+bool FactorCurrent(const FOGFactorInstanceRecord& Input,int64 Tick,FString& Error)
+{
+    TSharedPtr<FJsonObject> State; int64 Observed=Input.AcquiredWorldTick;
+    if (!DevelopmentObject(Input.StateJson,State,Error) ||
+        !Integer(State,TEXT("development_observed_world_tick_exact"),Observed,Input.AcquiredWorldTick)) return false;
+    if (Input.AcquiredWorldTick<0 || Observed<Input.AcquiredWorldTick || Observed>Tick)
+    { Error=TEXT("The constituent cannot be incorporated before its latest development."); return false; }
+    return true;
+}
 bool SelectFactor(const TArray<FOGFactorInstanceRecord>& Factors,const FOGContentId& FactorId,
     const FOGContentId& Substance,const FOGEntityId& Selected,bool& Found,FOGFactorInstanceRecord& Out,FString& Error)
 {
@@ -66,7 +75,14 @@ bool ReadReplay(IOGWorldStore& Store,const FOGCharacterAdvancementRequest& Reque
 bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementRequest& Request,int64 Tick,
     const FOGWorldStrategicEffectExecutor& Effects,bool& Applied,FString& Error)
 {
+    return ExecuteScoped(Request,Tick,Effects,Applied,Error,nullptr);
+}
+
+bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancementRequest& Request,int64 Tick,
+    const FOGWorldStrategicEffectExecutor& Effects,bool& Applied,FString& Error,FOGEntityId* DeferredBattle)
+{
     Applied=false; Error.Reset();
+    if (DeferredBattle) *DeferredBattle={};
     if (!Request.ActorId.IsValid() || !Request.SubjectId.IsValid() || !Request.RequestId.IsValid() || Tick<0)
     { Error=TEXT("Development requires actual actor, individual, action identity and canonical chronology."); return false; }
     bool Replayed=false;
@@ -90,6 +106,25 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
     FOGCharacterKitBoundaryReadiness Boundary;
     if (!ReadAdvancementBoundary(Store,*Rule,Request.SubjectId,Tick,KitBoundary,Boundary,Error)) return false;
     if (!Boundary.bAvailable) { Error=Boundary.Reason; return false; }
+    const bool Live=Boundary.BattleId.IsValid() && SupportsLiveDevelopment(*Rule);
+    const auto Defer=[&]()
+    {
+        if (!Transaction.Rollback()) return false;
+        if (!DeferredBattle)
+        { Error=TEXT("This change needs a different body, action or Rank boundary before it can take effect."); return false; }
+        *DeferredBattle=Boundary.BattleId;
+        return true;
+    };
+    FOGCommittedCharacterConstitution PhysicalBefore;
+    FOGFoundationCharacterContext Body; Body.EntityId=Request.SubjectId;
+    auto BeforeProof=MakeShared<FJsonObject>();
+    if (Live)
+    {
+        bool Compatible=false;
+        if (!Boundary.InspectDevelopment(*Rule,*BeforeProof,Compatible,Error)) return false;
+        if (!Compatible) return Defer();
+        if (!FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Body,Host,PhysicalBefore,Error,Tick)) return false;
+    }
     if (!Spend(Store,Request.ActorId,Rule->Costs,Tick,Error)) return false;
     TSharedPtr<FJsonObject> Evidence;
     if (!Read(Qualification.EvidenceJson,Evidence,Error)) return false;
@@ -203,6 +238,7 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
             if (!Op.InputSelection.IsNone() && !Selected.IsValid())
             { Error=TEXT("This Factor operation requires its exact authored input selection."); return false; }
             if (!SelectFactor(Factors,Op.Id,Op.SubstanceId,Selected,Found,Next,Error)) return false;
+            if (Found && !FactorCurrent(Next,Tick,Error)) return false;
             if (Op.bRequireExisting && !Found) { Error=TEXT("Factor development requires the actual existing constituent."); return false; }
             if (!Found)
             {
@@ -245,6 +281,7 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
             {
                 bool ParentFound=false; FOGFactorInstanceRecord Parent;
                 if (!SelectFactor(Factors,ParentId,{},Request.Selections.FindRef(FName(*ParentId.ToString())),ParentFound,Parent,Error)) return false;
+                if (ParentFound && !FactorCurrent(Parent,Tick,Error)) return false;
                 if (!ParentFound) { Error=TEXT("Factor fusion is missing an actual parent substance."); return false; }
                 auto Snapshot=MakeShared<FJsonObject>(); Snapshot->SetStringField(TEXT("parent_factor_instance_id"),Parent.FactorInstanceId.ToString());
                 Snapshot->SetNumberField(TEXT("purity_bps"),Parent.PurityBps); Snapshot->SetNumberField(TEXT("maturity_bps"),Parent.MaturityBps);
@@ -263,6 +300,8 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
         {
             bool Found=false; FOGEntityClassRecord Next;
             if (!Store.TryReadEntityClass(Request.SubjectId,Op.Id,Found,Next,Error)) return false;
+            if (Found && (Next.RecognizedWorldTick<0 || Next.UpdatedWorldTick<Next.RecognizedWorldTick || Next.UpdatedWorldTick>Tick))
+            { Error=TEXT("This class cannot develop before its actual mastery observation."); return false; }
             if ((Op.bRequireExisting && !Found) || (!Op.RequiredState.IsNone() && (!Found || Next.AttainedTier!=Op.RequiredState)))
             { Error=TEXT("Class development does not match its actual attained mastery."); return false; }
             TSharedPtr<FJsonObject> State;
@@ -351,6 +390,7 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
             TArray<FOGManifestationRouteNodeRecord> Nodes;
             if (!Store.ListManifestationRouteNodes(Request.SubjectId,Nodes,Error)) return false;
             const auto* Prior=Nodes.FindByPredicate([&](const auto& N){return N.RouteId==Op.Id && N.NodeId==Op.SecondaryId;});
+            if (Prior && !FOGCharacterProgressionService::ValidateCurrentRouteAt(*Prior,Tick,Error)) return false;
             if (!Op.RequiredState.IsNone() && (!Prior || Prior->State!=Op.RequiredState))
             { Error=TEXT("This route transition requires its actual source node state."); return false; }
             auto Next=Prior?*Prior:FOGManifestationRouteNodeRecord(); TSharedPtr<FJsonObject> State;
@@ -368,6 +408,7 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
             TArray<FOGManifestationFormRecord> Forms;
             if (!Store.ListManifestationForms(Request.SubjectId,Forms,Error)) return false;
             const auto* Prior=Forms.FindByPredicate([&](const auto& F){return F.FormId==Op.Id;});
+            if (Prior && !FOGCharacterProgressionService::ValidateCurrentFormAt(*Prior,Tick,Error)) return false;
             if (!Op.RequiredState.IsNone() && (!Prior || Prior->State!=Op.RequiredState))
             { Error=TEXT("This form development requires its actual source form state."); return false; }
             auto Next=Prior?*Prior:FOGManifestationFormRecord(); TSharedPtr<FJsonObject> State;
@@ -495,6 +536,43 @@ bool FOGCharacterAdvancementService::Execute(const FOGCharacterAdvancementReques
         }
         else { Error=TEXT("This authored developmental operation has no canonical production consumer."); return false; }
         Outcomes.Add(MakeShared<FJsonValueObject>(Outcome));
+    }
+    if (Live)
+    {
+        FOGCharacterKitBoundaryReadiness Final;
+        if (!ReadAdvancementBoundary(Store,*Rule,Request.SubjectId,Tick,KitBoundary,Final,Error)) return false;
+        if (!Final.bAvailable || Final.BattleId!=Boundary.BattleId || Final.CombatReceiptId!=Boundary.CombatReceiptId)
+        { Error=TEXT("The encounter changed while settling permanent development."); return false; }
+        FOGCommittedCharacterConstitution PhysicalAfter;
+        if (!FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Body,Host,PhysicalAfter,Error,Tick)) return false;
+        auto AfterProof=MakeShared<FJsonObject>(); bool Compatible=false;
+        if (!Final.InspectDevelopment(*Rule,*AfterProof,Compatible,Error)) return false;
+        // The current binding can immediately refresh capabilities. Replacing
+        // physical topology needs an actual new collision and rig publication.
+        if (!Compatible || PhysicalBefore.ProfileId!=PhysicalAfter.ProfileId ||
+            PhysicalBefore.DefinitionId!=PhysicalAfter.DefinitionId ||
+            PhysicalBefore.bHasConstitution!=PhysicalAfter.bHasConstitution ||
+            PhysicalBefore.Projection.BodyPlanId!=PhysicalAfter.Projection.BodyPlanId ||
+            PhysicalBefore.Projection.PresentParts!=PhysicalAfter.Projection.PresentParts) return Defer();
+        for (const TCHAR* Field:{TEXT("identity_id"),TEXT("version_id"),TEXT("life_id"),TEXT("vitality_receipt"),
+            TEXT("hp_exact"),TEXT("maximum_hp_exact")})
+            if (BeforeProof->GetStringField(Field)!=AfterProof->GetStringField(Field)) return Defer();
+        const auto Capture=[](const FOGCommittedCharacterConstitution& View,FJsonObject& Target)
+        {
+            Target.SetStringField(TEXT("profile_id"),View.ProfileId.ToString());
+            Target.SetStringField(TEXT("constitution_id"),View.DefinitionId.ToString());
+            Target.SetStringField(TEXT("body_plan_id"),View.Projection.BodyPlanId.ToString());
+            TArray<TSharedPtr<FJsonValue>> Parts,Capabilities;
+            for (const auto& Part:View.Projection.PresentParts) Parts.Add(MakeShared<FJsonValueString>(Part.ToString()));
+            for (const auto& Name:View.Projection.Capabilities) Capabilities.Add(MakeShared<FJsonValueString>(Name.ToString()));
+            Target.SetArrayField(TEXT("parts"),MoveTemp(Parts)); Target.SetArrayField(TEXT("capabilities"),MoveTemp(Capabilities));
+        };
+        Capture(PhysicalBefore,*BeforeProof); Capture(PhysicalAfter,*AfterProof);
+        auto Proof=MakeShared<FJsonObject>();
+        Proof->SetStringField(TEXT("battle_id"),Boundary.BattleId.ToString());
+        Proof->SetStringField(TEXT("combat_receipt_id"),Boundary.CombatReceiptId.ToString());
+        Proof->SetObjectField(TEXT("before"),BeforeProof); Proof->SetObjectField(TEXT("after"),AfterProof);
+        Result->SetObjectField(TEXT("live_development"),Proof);
     }
     Result->SetArrayField(TEXT("operations"),Outcomes);
     // The existing consequence executor requires the real producer receipt.

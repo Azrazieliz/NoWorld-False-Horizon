@@ -10,6 +10,7 @@ import math
 import sys
 from pathlib import Path
 
+from compile_media_bindings import bind_media
 from compile_definitions import produce, pinned_file, read
 from import_native_assets import load_plan as load_import_plan, produce as import_assets
 from cook_package_collection import input_key, pinned_inputs, produce_collection
@@ -102,6 +103,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
     versions, dependencies, packages, plans, import_plans = {}, {}, {}, {}, {}
     roots = []
     exports = {}
+    media = {}
     retained = {}
     for item in rows:
         item = obj(item, 'package recipe')
@@ -162,6 +164,9 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             require(import_timeout is None or (type(import_timeout) in (int, float) and
                     math.isfinite(import_timeout) and import_timeout > 0), 'Import timeout must be finite and positive')
             import_plans[pid] = (spec, import_file, import_plan, import_stamp)
+        if 'media_bindings' in compilation:
+            require(pid in import_plans, 'Media bindings require actual SoundWave imports')
+            media[pid] = bind_media(plan, import_plans[pid][2], compilation['media_bindings'])
     order = topo(versions, {pid: [(edge['package_id'], edge['minimum_version']) for edge in edges]
                            for pid, edges in dependencies.items()}, 'package')
     closure = {}
@@ -182,6 +187,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
     if not execute:
         return {'status': 'NATIVE_COLLECTION_PLAN_ONLY', 'dependency_order': order,
                 'compiled_packages': [pid for pid in order if pid in plans],
+                'media_bindings': {pid: len(media[pid]) for pid in order if pid in media},
                 'operational_exports': {pid: len(exports[pid]) for pid in order if pid in exports},
                 'imported_packages': [pid for pid in order if pid in import_plans], 'native_execution': False}
 
@@ -226,6 +232,9 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             adapter = Path(__file__).resolve().parents[2] / 'asterion'
             key_inputs['operational_tools'] = {name: digest(adapter / name) for name in
                                               ('produce_native_surface.py', 'native_morph_curves.py')}
+        if pid in media:
+            media_tool = Path(__file__).resolve().with_name('compile_media_bindings.py')
+            key_inputs['media_adapter'] = digest(media_tool)
         key = input_key(key_inputs)
         directory = root / 'compiled_collections' / key
         require(directory.resolve().is_relative_to(root) and not directory.is_symlink() and
@@ -244,6 +253,13 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             for name, fingerprint in key_inputs['operational_tools'].items():
                 add_pin(source_pins, str(pinned_file(adapter / name, fingerprint)), fingerprint)
             import_evidence.extend(export_evidence)
+        if pid in media:
+            media_receipt = directory / 'media_bindings.json'
+            media_stamp = retain_json({'schema': 'noworld.native-media-mapping/1',
+                                       'source': compilation['media_bindings'], 'bindings': media[pid]}, media_receipt)
+            add_pin(source_pins, str(media_receipt), media_stamp)
+            add_pin(source_pins, str(media_tool), key_inputs['media_adapter'])
+            import_evidence.append(media_receipt)
         if pid in import_plans:
             spec, import_file, import_plan, import_stamp = import_plans[pid]
             import_receipt = directory / 'asset_import_receipt.json'

@@ -11,6 +11,10 @@ struct OFFLINEGAME_API FOGCharacterKitBoundaryReadiness
 {
     bool bAvailable=false;
     FString Reason;
+    FOGEntityId BattleId,CombatReceiptId;
+    /** Only the encounter owner can project a staged transaction onto a
+     * detached copy of its accepted combat state. Never publish from here. */
+    TFunction<bool(const UOGCharacterAdvancementDefinition&,FJsonObject&,bool&,FString&)> InspectDevelopment;
 };
 /** Supplied only by the owning native encounter runtime. False reports an
  * authority/read failure; a successful read can retain a temporary wait reason. */
@@ -89,6 +93,8 @@ public:
     static bool ReadNativeSkillIntegration(const IOGWorldStore& Store,const FOGEntitySkillRecord& Skill,
         int64 Tick,FOGNativeLearnedSkillIntegration& Out,FString& Error);
 private:
+    bool ExecuteScoped(const FOGCharacterAdvancementRequest&,int64 Tick,
+        const FOGWorldStrategicEffectExecutor&,bool& Applied,FString& Error,FOGEntityId* DeferredBattle);
     bool QualifyResolved(const UOGCharacterAdvancementDefinition&,const FOGCharacterAdvancementRequest&,
         int64 Tick,FOGCharacterAdvancementQualification& Out,FString& Error) const;
     IOGWorldStore& Store;

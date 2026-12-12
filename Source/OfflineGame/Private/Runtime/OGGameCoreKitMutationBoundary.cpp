@@ -1,6 +1,12 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Combat/OGCombatVitalityService.h"
+#include "Combat/OGNativeEncounterDefinition.h"
+#include "Progression/OGCharacterDevelopmentService.h"
+#include "Content/OGDefinitionLibrary.h"
+#include "Misc/Base64.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -86,6 +92,75 @@ FOGCharacterKitMutationBoundary UOGGameCoreSubsystem::MakeCharacterKitMutationBo
             Core->ActiveCombatRulerId!=RulerId || Core->GetWorldStore()!=Store || Core->GetCanonicalWorldTick()!=Tick)
         { Error=TEXT("The encounter changed while establishing the skill mutation boundary."); return false; }
         Out.bAvailable=Settled;
+        Out.BattleId=BattleId; Out.CombatReceiptId=ReceiptId;
+        if (!Settled) return true;
+        TArray<FOGWorldProjectileView> Deliveries; Battle->GetWorldProjectiles(Deliveries);
+        if (Deliveries.ContainsByPredicate([&](const auto& P){return P.SourceUnitId==Subject;})) return true;
+        Out.InspectDevelopment=[Owner,Expected,Subject,Tick,BattleId,ReceiptId,RulerId]
+            (const UOGCharacterAdvancementDefinition& Rule,FJsonObject& Proof,bool& Compatible,FString& Failure)
+        {
+            Compatible=false;
+            auto* Runtime=Owner.Get();
+            auto* Database=Runtime?Runtime->GetWorldStore():nullptr;
+            const auto* Current=Runtime?Runtime->OwnedLuminousTurnBattle.Get():nullptr;
+            if (!IsInGameThread() || !Database || Database!=Expected || !Database->IsWriteTransactionActive() ||
+                !Current || Current->GetState().BattleId!=BattleId || Runtime->LastNativeBattleReceipt!=ReceiptId ||
+                Runtime->ActiveCombatRulerId!=RulerId || Runtime->GetCanonicalWorldTick()!=Tick ||
+                !Runtime->IsOwnedKitBoundarySettled(Subject,Failure))
+            { if (Failure.IsEmpty()) Failure=TEXT("The development projection lost its exact encounter boundary."); return false; }
+
+            // Reuse action/recovery projection, including current Domain powers,
+            // without touching the actual body, field graph, log or source leases.
+            FOGTurnBattle Projected=*Current;
+            if (!Runtime->ReconcileOwnedActionBaseline(Projected,Failure) ||
+                !Runtime->ValidateOwnedWorldParticipants(Projected.GetState(),RulerId,Failure)) return false;
+            const auto* Member=Projected.GetState().Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Subject;});
+            if (!Member || Member->EffectiveKitAuthorityJson.IsEmpty()) return true;
+            bool HasVitality=false; FOGStoredCombatVitality Vitality;
+            if (!FOGCombatVitalityService(*Database).Read(Subject,HasVitality,Vitality,Failure)) return false;
+            if (!HasVitality || Vitality.BattleId!=BattleId || Vitality.IdentityId!=Member->IdentityId ||
+                Vitality.VersionId!=Member->SkillSet.CurrentForm || Vitality.WorldTick>Tick ||
+                !(Vitality.MaximumHpAtCommit==Member->Stats.MaxHp) || !(Vitality.CurrentHp==Member->CurrentHp)) return true;
+            FOGCombatUnitState Developed=*Member;
+            if (!FOGCharacterDevelopmentService(*Database).ProjectCombatUnit(Developed,Failure,Tick)) return false;
+            if (!FOGCombatStats::StaticStruct()->CompareScriptStruct(&Developed.Stats,&Member->Stats,0)) return true;
+            using E=EOGCharacterAdvancementOperation;
+            const bool ChangesRank=Rule.Operations.ContainsByPredicate([](const auto& Op){
+                return Op.Kind==E::RankDevelopment || Op.Kind==E::RankBreakthrough ||
+                    Op.Kind==E::EffectiveRank || Op.Kind==E::RestoreEffectiveRank;});
+            if (ChangesRank)
+            {
+                auto* Library=UOGDefinitionLibrary::Get();
+                const auto* Plan=Library?Cast<UOGNativeEncounterDefinition>(Library->Resolve(
+                    TEXT("encounter"),Projected.GetState().EncounterDefinitionId)):nullptr;
+                if (!Plan || !Plan->RankRules.Id.IsValid() || Runtime->ActiveNativeRankRecovery.IsEmpty()) return true;
+                for (const auto& Op:Rule.Operations)
+                    if ((Op.Kind==E::RankDevelopment || Op.Kind==E::RankBreakthrough || Op.Kind==E::EffectiveRank) &&
+                        (Op.RankRules.Id!=Plan->RankRules.Id || Op.RankRules.System!=Plan->RankRules.System)) return true;
+                auto* Source=Cast<UOGEncounterRankDefinition>(Library->Resolve(Plan->RankRules.System,Plan->RankRules.Id));
+                TArray<uint8> Bytes;
+                if (!Source || !FBase64::Decode(Runtime->ActiveNativeRankRecovery,Bytes) || Bytes.IsEmpty())
+                { Failure=TEXT("Cannot recover the admitted Rank ordering for live development."); return false; }
+                FMemoryReader Reader(Bytes,true); FObjectAndNameAsStringProxyArchive Archive(Reader,false);
+                FOGEncounterRankRules Original; FOGEncounterRankRules::StaticStruct()->SerializeItem(Archive,&Original,nullptr);
+                if (Archive.IsError() || !Reader.AtEnd() || !Original.Validate(Failure) ||
+                    !FOGEncounterRankRules::StaticStruct()->CompareScriptStruct(&Original,&Source->Rules,0))
+                { Failure=TEXT("Live development requires the exact originally accepted Rank profile."); return false; }
+                if (Member->RankProjection.RankId.IsValid() && !Original.OrderedRanks.Contains(Member->RankProjection.RankId)) return true;
+                Proof.SetStringField(TEXT("rank_profile"),Plan->RankRules.Id.ToString());
+            }
+            Proof.SetStringField(TEXT("identity_id"),Member->IdentityId.ToString());
+            Proof.SetStringField(TEXT("version_id"),Member->SkillSet.CurrentForm.ToString());
+            Proof.SetStringField(TEXT("life_id"),Vitality.LifeId.ToString());
+            Proof.SetStringField(TEXT("vitality_receipt"),Vitality.ReceiptId.ToString());
+            Proof.SetStringField(TEXT("hp_exact"),Member->CurrentHp.ToExactString());
+            Proof.SetStringField(TEXT("maximum_hp_exact"),Member->Stats.MaxHp.ToExactString());
+            Proof.SetStringField(TEXT("rank_id"),Member->RankProjection.RankId.ToString());
+            Proof.SetNumberField(TEXT("level"),Member->RankProjection.Level);
+            Proof.SetBoolField(TEXT("effective_override"),Member->RankProjection.bUsingEffectiveOverride);
+            Compatible=true;
+            return true;
+        };
         return true;
     };
 }

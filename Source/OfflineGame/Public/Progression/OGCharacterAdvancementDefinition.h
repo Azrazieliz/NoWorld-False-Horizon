@@ -148,6 +148,9 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> AcceptedSourceEventTypes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAutomatic=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRepeatable=false;
+    /** Opt into permanent development at a settled live action boundary. The
+     * owning encounter still validates the resulting body and Rank policy. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowLiveDevelopment=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString EligibilityJson;
     /** Required for Transcendence: actual power/Existence floor, separately
      * evaluated from the personal proofs. No chosen grade supplies this proof. */

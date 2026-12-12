@@ -17,12 +17,40 @@ inline bool IsSkillOnlyAdvancement(const UOGCharacterAdvancementDefinition& Rule
         !Rule.Operations.ContainsByPredicate([](const auto& Op)
         {return Op.Kind!=EOGCharacterAdvancementOperation::Skill && Op.Kind!=EOGCharacterAdvancementOperation::SkillInvention;});
 }
+inline bool SupportsLiveDevelopment(const UOGCharacterAdvancementDefinition& Rule)
+{
+    if (!Rule.bAllowLiveDevelopment || !Rule.Effects.IsEmpty() || Rule.Operations.IsEmpty()) return false;
+    using E=EOGCharacterAdvancementOperation;
+    for (const auto& Op:Rule.Operations)
+        switch (Op.Kind)
+        {
+        case E::Factor: case E::Class: case E::RankDevelopment: case E::RankBreakthrough:
+        case E::EffectiveRank: case E::RestoreEffectiveRank: case E::Route: case E::Form:
+        case E::Constitution: break;
+        default: return false;
+        }
+    return true;
+}
 inline bool ReadAdvancementBoundary(IOGWorldStore& Store,const UOGCharacterAdvancementDefinition& Rule,
     const FOGEntityId& Subject,int64 Tick,const FOGCharacterKitMutationBoundary& Boundary,
     FOGCharacterKitBoundaryReadiness& Out,FString& Error)
 {
     Out={};
     if (IsSkillOnlyAdvancement(Rule) && Boundary) return Boundary(Subject,Tick,Out,Error);
+    if (SupportsLiveDevelopment(Rule) && Boundary)
+    {
+        if (!Boundary(Subject,Tick,Out,Error)) return false;
+        if (!Out.bAvailable) return true;
+        bool Outside=false;
+        if (!FOGCombatVitalityService(Store).IsOutsideCommittedEncounter(Subject,Outside,Error)) return false;
+        if (Outside && !Out.BattleId.IsValid()) return true;
+        if (Outside || !Out.BattleId.IsValid() || !Out.CombatReceiptId.IsValid() || !Out.InspectDevelopment)
+        {
+            Out.bAvailable=false;
+            Out.Reason=TEXT("Live development requires the exact reserved body and its encounter projection.");
+        }
+        return true;
+    }
     if (!FOGCombatVitalityService(Store).IsOutsideCommittedEncounter(Subject,Out.bAvailable,Error)) return false;
     if (!Out.bAvailable)
         Out.Reason=TEXT("This participant belongs to an unsettled canonical encounter; finish or recover it before an independent permanent mutation.");
