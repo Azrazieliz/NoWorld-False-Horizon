@@ -11,6 +11,7 @@
 #include "Progression/OGCharacterAdvancementService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "World/OGStrategicOutcomeScope.h"
+#include "World/OGSovereigntyService.h"
 #include "Dom/JsonObject.h"
 #include "IPlatformCrypto.h"
 #include "PlatformCryptoTypes.h"
@@ -339,7 +340,43 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         D.MaximumContextFacts,Facts,Truncated,Witness,Error)) return false;
     if (!Direct && !Witness)
     { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
-    TArray<TSharedPtr<FJsonValue>> Known; TSet<FOGEntityId> Participants,OwnedManifestations; Participants.Add(Perspective);
+    TArray<TSharedPtr<FJsonValue>> Known; TSet<FOGEntityId> Participants,OwnedManifestations,CommandedArmies; Participants.Add(Perspective);
+    if (D.bIncludeOwnMilitaryContext)
+    {
+        if (D.Perspective!=EOGIntelligencePerspective::Individual || Kind!=TEXT("ruler"))
+        { Error=TEXT("Only an individual Ruler can receive a commanded army projection."); return false; }
+        TArray<FOGEntityId> Ids; FOGEntityId Next;
+        const int32 Window=D.MaximumMilitaryArmiesExamined==MAX_int32?MAX_int32:D.MaximumMilitaryArmiesExamined+1;
+        if (!Store.ListEntityIdsByKindPage(TEXT("army"),{},Window,Ids,Next,Error)) return false;
+        int32 Examined=0; int64 Bytes=0; bool Complete=true;
+        TArray<TSharedPtr<FJsonValue>> Rows;
+        for (const auto& ArmyId:Ids)
+        {
+            if (Examined>=D.MaximumMilitaryArmiesExamined || Rows.Num()>=D.MaximumMilitaryArmies) { Complete=false; break; }
+            ++Examined; FOGArmyRecord Army; FOGFactionRecord Faction; bool Exists=false;
+            if (!Store.TryReadArmy(ArmyId,Exists,Army,Error)) return false;
+            if (!Exists) continue;
+            if (!Store.TryReadFaction(Army.FactionId,Exists,Faction,Error)) return false;
+            if (!Exists || Faction.LeaderRulerId!=Perspective) continue;
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("army_id"),Army.ArmyId.ToString());
+            Row->SetStringField(TEXT("faction_id"),Army.FactionId.ToString());
+            Row->SetStringField(TEXT("location_id"),Army.LocationId.ToString());
+            Row->SetStringField(TEXT("headcount_exact"),LexToString(Army.Headcount));
+            Row->SetStringField(TEXT("state"),Army.State.ToString());
+            TArray<TSharedPtr<FJsonValue>> Commanders;
+            for (const auto& Commander:Army.CommanderEntityIds) Commanders.Add(MakeShared<FJsonValueString>(Commander.ToString()));
+            Row->SetArrayField(TEXT("commander_ids"),Commanders);
+            const int64 Size=FTCHARToUTF8(*Json(Row)).Length();
+            if (Size>D.MaximumMilitaryEvidenceBytes-Bytes) { Complete=false; break; }
+            Bytes+=Size; Rows.Add(MakeShared<FJsonValueObject>(Row));
+            CommandedArmies.Add(ArmyId); Participants.Add(ArmyId);
+        }
+        if (Next.IsValid() && Examined>=D.MaximumMilitaryArmiesExamined) Complete=false;
+        auto Projection=MakeShared<FJsonObject>();
+        Projection->SetArrayField(TEXT("armies"),Rows); Projection->SetBoolField(TEXT("complete"),Complete);
+        Out->SetObjectField(TEXT("commanded_military"),Projection);
+    }
     if (D.bIncludeOwnedDispatchContext)
     {
         FObject Orders,Roster;
@@ -507,7 +544,8 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
                 bool KnownSlot=Slot.KnowledgeFactKeys.IsEmpty() && D.Perspective==EOGIntelligencePerspective::WorldAuthor;
                 for (const auto& F:Known) if (F->AsObject()->GetStringField(TEXT("subject"))==Candidate.ToString() &&
                     Slot.KnowledgeFactKeys.Contains(FName(*F->AsObject()->GetStringField(TEXT("key"))))) KnownSlot=true;
-                if (Self || KnownSlot || (Slot.bAllowOwnedManifestation && OwnedManifestations.Contains(Candidate)))
+                if (Slot.bAllowCommandedArmy ? CommandedArmies.Contains(Candidate) :
+                    (Self || KnownSlot || (Slot.bAllowOwnedManifestation && OwnedManifestations.Contains(Candidate))))
                     Eligible.Add(MakeShared<FJsonValueString>(Candidate.ToString()));
             }
             if (Slot.bAllowOwnMemory)
@@ -1412,7 +1450,30 @@ bool ResolveOperands(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const UOG
     }
     Step.Facts->SetObjectField(TEXT("concept_bindings"),ConceptEvidence); return true;
 }
-bool ResolveEffects(const FPlanNode& Node,const FOGStrategicRuleContext& C,
+// Verify current command authority in the same transaction as settlement.
+bool CommandAuthority(IOGWorldStore& Store,const FOGEntityId& Actor,const FOGEntityId& ArmyId,
+    const FOGEntityId& Territory,int64 Tick,FString& Error)
+{
+    bool Found=false; FOGArmyRecord Army; FOGFactionRecord Faction;
+    if (!ArmyId.IsValid() || !Store.TryReadArmy(ArmyId,Found,Army,Error) || !Found ||
+        !Store.TryReadFaction(Army.FactionId,Found,Faction,Error) || !Found)
+    { if (Error.IsEmpty()) Error=TEXT("The selected army has no actual current command authority."); return false; }
+    if (Faction.LeaderRulerId.IsValid() && Faction.LeaderRulerId==Actor) return true;
+    bool Allowed=false;
+    FOGEntityId Scope=Territory;
+    if (!Scope.IsValid() && Army.LocationId.IsValid())
+    {
+        FOGLocationRecord Location;
+        if (!Store.TryReadLocation(Army.LocationId,Found,Location,Error)) return false;
+        if (Found && Location.CreatedWorldTick<=Tick) Scope=Location.TerritoryId;
+    }
+    if (Faction.LeaderRulerId.IsValid() && Scope.IsValid() &&
+        !FOGSovereigntyService(Store).HasDelegatedPermission(Faction.LeaderRulerId,Actor,Scope,TEXT("military"),Tick,Allowed,Error))
+        return false;
+    if (!Allowed) Error=TEXT("The issuing individual lacks the current military command or delegated territory permission.");
+    return Allowed;
+}
+bool ResolveEffects(IOGWorldStore& Store,const FPlanNode& Node,const FOGStrategicRuleContext& C,
     const TMap<FName,FOGContentId>& Content,const TMap<FName,TArray<FOGContentId>>& ContentSequences,
     TArray<FOGWorldStrategicEventEffect>& Effects,FObject& Receipt,FString& Error)
 {
@@ -1422,7 +1483,31 @@ bool ResolveEffects(const FPlanNode& Node,const FOGStrategicRuleContext& C,
         FObject Original; TSharedPtr<FJsonValue> Resolved;
         if (!Parse(Source.PayloadJson,Original,Error) || !ResolveValue(MakeShared<FJsonValueObject>(Original),C.Bindings,Content,
             ContentSequences,Node.TechniqueBindings,Node.ConceptBindings,Node.PartyBindings,Resolved,Error)) return false;
-        FOGWorldStrategicEventEffect E=Source; E.PayloadJson=Json(Resolved->AsObject()); Effects.Add(E);
+        const auto Payload=Resolved->AsObject();
+        if (Source.Kind==TEXT("military_operation"))
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Armies=nullptr;
+            if (!Payload->TryGetArrayField(TEXT("army_ids"),Armies) || Armies->IsEmpty())
+            { Error=TEXT("An autonomous military order requires actual commanded forces."); return false; }
+            for (const auto& Value:*Armies)
+            {
+                FString Text; FGuid Guid;
+                if (!Value || !Value->TryGetString(Text) || !FGuid::Parse(Text,Guid) ||
+                    !CommandAuthority(Store,C.ActorId,FOGEntityId(Guid),Id(Payload,TEXT("territory_id")),C.WorldTick,Error))
+                { if (Error.IsEmpty()) Error=TEXT("An autonomous military order selected an invalid force."); return false; }
+            }
+        }
+        if (Source.Kind==TEXT("shipment"))
+        {
+            for (const TCHAR* Key:{TEXT("moving_army_id"),TEXT("reinforce_army_id")})
+            {
+                if (!Payload->HasField(Key)) continue;
+                const auto Army=Id(Payload,Key);
+                if (!Army.IsValid() || !CommandAuthority(Store,C.ActorId,Army,FOGEntityId(),C.WorldTick,Error))
+                { if (Error.IsEmpty()) Error=TEXT("An autonomous army shipment has no actual military authority."); return false; }
+            }
+        }
+        FOGWorldStrategicEventEffect E=Source; E.PayloadJson=Json(Payload); Effects.Add(E);
         FName Field=E.Kind==TEXT("individual_origin")?FName(TEXT("individual_origins")):E.Kind;
         if (Field==TEXT("individual_origins") || Field==TEXT("territorial_outcomes") || Field==TEXT("facility_outcomes") || Field==TEXT("geography_outcomes"))
         {
@@ -1569,7 +1654,7 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         Payload->SetStringField(TEXT("context_stamp"),P.ContextStamp); Payload->SetBoolField(TEXT("effects_applied"),true);
         Payload->SetBoolField(TEXT("deterministic_fallback"),Deterministic);
         TArray<FOGWorldStrategicEventEffect> Effects;
-        if (!ResolveEffects(Node,Step,Content,ContentSequences,Effects,Payload,Error)) return false;
+        if (!ResolveEffects(Store,Node,Step,Content,ContentSequences,Effects,Payload,Error)) return false;
         FOGWorldEvent Event; Event.EventId=NodeReceipt; Event.EventType=TEXT("world.strategic_resolved");
         Event.PrimaryEntity=P.PerspectiveId; Event.RelatedEntities={P.JobId,P.ThreadId,P.SourceEventId}; Event.WorldTick=Tick;
         for (const auto& Binding:Node.Bindings) Event.RelatedEntities.AddUnique(Binding.Value);

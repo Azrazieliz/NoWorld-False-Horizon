@@ -118,6 +118,11 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
             ModelKeys.Add(Key);
         }
     }
+    if (bIncludeOwnMilitaryContext && (Perspective!=EOGIntelligencePerspective::Individual ||
+        PerspectiveEntityKind!=TEXT("ruler") || MaximumMilitaryArmiesExamined<=0 ||
+        MaximumMilitaryArmies<=0 || MaximumMilitaryArmies>MaximumMilitaryArmiesExamined ||
+        MaximumMilitaryEvidenceBytes<=0))
+    { Error=TEXT("Commanded army context requires an individual Ruler and explicit bounded projection."); return false; }
     if ((bIncludeOwnedDispatchContext || bAllowDispatchInquiries) && PerspectiveEntityKind!=TEXT("ruler"))
     { Error=TEXT("Owned Dispatch reasoning requires the actual Ruler perspective."); return false; }
     if (bIncludeOwnedDispatchContext && (MaximumOwnedDispatchContext<=0 || MaximumOwnedDispatchParticipants<=0))
@@ -198,6 +203,10 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
         Names.Add(Op.OperatorId); TSet<FName> Slots;
         for (const auto& Slot:Op.Slots)
         {
+            if (Slot.bAllowCommandedArmy && (!bIncludeOwnMilitaryContext || Slot.EntityKind!=TEXT("army") ||
+                Slot.bAllowOwnedManifestation || Slot.bAllowControlledCore || Slot.bAllowOwnMemory ||
+                Slot.bAllowPerspective || !Slot.KnowledgeFactKeys.IsEmpty()))
+            { Error=TEXT("A commanded army role binds only the issuing Ruler's projected directly commanded armies."); return false; }
             if (Slot.bAllowOwnMemory || Slot.EntityKind==TEXT("semantic_memory"))
             { Error=TEXT("Semantic memories require an ordered own-memory party operand."); return false; }
             if (Slot.bAllowOwnedManifestation && !bIncludeOwnedDispatchContext)
@@ -211,6 +220,10 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
         }
         for (const auto& Slot:Op.PartySlots)
         {
+            if (Slot.bAllowCommandedArmy && (!bIncludeOwnMilitaryContext || Slot.EntityKind!=TEXT("army") ||
+                Slot.bAllowOwnedManifestation || Slot.bAllowControlledCore || Slot.bAllowOwnMemory ||
+                Slot.bAllowPerspective || !Slot.KnowledgeFactKeys.IsEmpty()))
+            { Error=TEXT("A commanded army role binds only the issuing Ruler's projected directly commanded armies."); return false; }
             if (Slot.bAllowOwnMemory!=(Slot.EntityKind==TEXT("semantic_memory")) ||
                 (Slot.bAllowOwnMemory && (!bIncludeOwnSemanticMemories || Slot.bAllowOwnedManifestation ||
                  Slot.bAllowPerspective || !Slot.KnowledgeFactKeys.IsEmpty())))

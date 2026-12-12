@@ -92,6 +92,25 @@ def actual_operators(responsibility, entity_kind):
             "domain_fusion", {"core_id": "$binding.core", "target_id": "$binding.target", "definition_id": "$content.fusion"},
             [core, target], [content("fusion", "domain_fusion_rule")]))
     if responsibility == "ruler_strategy":
+        commanded = {"Name": "forces", "EntityKind": "army", "KnowledgeFactKeys": [],
+                     "bAllowCommandedArmy": True, "MinimumSelections": 1, "MaximumSelections": 32}
+        values.append(operator("command_actual_military_operation",
+            "Issue a source-defined military order with exact current commanded forces and known opposing participants.",
+            "military_operation", {"definition_id": "$content.operation", "war_id": "$binding.war",
+                "front_id": "$binding.front", "territory_id": "$binding.territory", "location_id": "$binding.location",
+                "army_ids": "$party.forces", "opposing_army_ids": "$party.opposition", "facility_ids": "$party.facilities"},
+            [participant("war", "war"), participant("front", "war_front"), participant("territory", "territory"),
+             participant("location", "location")], [content("operation", "world.military_operation")],
+            [commanded, {**participant("opposition", "army"), "MinimumSelections": 0, "MaximumSelections": 32},
+             {**participant("facilities", "production_facility"), "MinimumSelections": 0, "MaximumSelections": 32}]))
+        values.append(operator("relocate_commanded_army",
+            "Move an actual commanded army through a continuous known route using the native transport service.",
+            "shipment", {"provider_id": "$binding.provider", "source_owner_id": "$binding.source",
+                "destination_owner_id": "$binding.destination", "moving_army_id": "$binding.army",
+                "route_ids": "$party.routes", "cargo": [], "physical_cargo": []},
+            [{"Name": "army", "EntityKind": "army", "KnowledgeFactKeys": [], "bAllowCommandedArmy": True},
+             participant("provider", "production_facility"), participant("source", "territory"), participant("destination", "territory")],
+            [], [{**participant("routes", "logistics_route"), "MinimumSelections": 1, "MaximumSelections": 32}]))
         values.append(operator("designate_main_holding", "Designate a genuinely controlled holding through current sovereign authority.",
             "sovereign_main_territory", {"territory_id": "$binding.territory"}, [participant("territory", "territory")], []))
         values.append(operator("delegate_domain_authority", "Delegate Domain authority under the actual superior and subordinate relationship.",
@@ -102,6 +121,18 @@ def actual_operators(responsibility, entity_kind):
             "individual_autonomy", {"individual_id": "$binding.individual", "definition_id": "$content.autonomy"},
             [participant("individual", entity_kind, True)], [content("autonomy", "living_world.autonomy")]))
     if responsibility == "character_psychology":
+        values.append(operator("apply_own_lifecycle_development",
+            "Apply an installed lifecycle transition to this individual only under the actual causal rule.",
+            "individual_rule", {"entity_id": "$binding.actor", "rule_id": "$content.rule"}, [],
+            [{**content("rule", "individual_lifecycle_rule"), "bProspectiveIntroduction": False}]))
+        for recipient_kind in CHARACTERS:
+            values.append(operator("communicate_identity_to_" + recipient_kind,
+                "Communicate an actually known identity through an installed epistemic communication channel.",
+                "knowledge_communicate", {"definition_id": "$content.channel", "fact_key": "identity",
+                    "sender_id": "$binding.actor", "recipient_id": "$binding.recipient", "subject_id": "$binding.subject"},
+                [participant("recipient", recipient_kind),
+                 {"Name": "subject", "EntityKind": entity_kind, "KnowledgeFactKeys": ["identity"]}],
+                [{**content("channel", "knowledge_communication"), "bProspectiveIntroduction": False}]))
         values.append(operator("integrate_accessible_memories", "Apply an installed semantic memory operation to this individual's exact accessible experiences.",
             "memory_operation", {"owner_id": "$binding.actor", "definition_id": "$content.memory_rule",
                 "source_event_id": "$binding.cause", "memory_ids": "$party.memories"}, [],
@@ -173,6 +204,10 @@ def definition_properties(methods, responsibility, entity_kind):
     }
     if responsibility == "character_psychology":
         properties.update(bIncludeOwnSemanticMemories=True)
+    if responsibility == "ruler_strategy":
+        properties.update(bIncludeOwnMilitaryContext=True)
+    if responsibility == "combat_tactics":
+        properties.update(CombatModelFactKeys=["combat.model"])
     if responsibility == "power_development":
         properties.update(bIncludeOwnLearnedTechniques=True, bAllowDevelopmentInquiries=True)
     if responsibility in ("dispatch_composition", "ruler_strategy"):
@@ -206,9 +241,20 @@ def compilation_plan(methods, materialized, configuration):
                 "Revision": result["revision"], "Sha256": result["sha256"]},
                 TrustedKeysJson=json.dumps(item["publication"]["trustedKeys"], separators=(",", ":")),
                 KnowledgeSources=configured.get("knowledge_sources", []), OperativeRoles=configured.get("operative_roles", []))
-            for name in ("PerspectiveEntities", "WorldContextScopes", "ContextFactKeys", "ContinuityRules", "Operators", "FormalDecisionJson"):
+            for name in ("PerspectiveEntities", "WorldContextScopes", "ContextFactKeys", "ContinuityRules", "Operators",
+                         "FormalDecisionJson", "ContextContentSystems", "CombatModelFactKeys"):
                 if name in configured:
                     properties[name] = configured[name]
+            # Configured source-owned operators must be visible to the same actual admission service.
+            systems = set(properties["ContextContentSystems"])
+            systems.update(slot["DefinitionSystem"] for op in properties["Operators"] for slot in op.get("ContentSlots", []))
+            properties["ContextContentSystems"] = sorted(systems)
+            producer, critic = methods.RESPONSIBILITIES[responsibility][2:4]
+            roles = {role["Role"]: role for role in properties["OperativeRoles"]}
+            if producer in roles and critic in roles:
+                fields = ("Namespace", "Revision", "Operation")
+                if all(roles[producer].get(field) == roles[critic].get(field) for field in fields):
+                    raise ValueError("Producer and critic must not be the same exact operative export: " + responsibility)
             definitions.append({"asset_name": "AI_" + responsibility + "_" + kind,
                 "native_class": "/Script/OfflineGame.OGIntelligenceDefinition", "system": "game.intelligence",
                 "definition_id": "noworld:intelligence." + responsibility + "." + kind, "version": 1, "properties": properties})
