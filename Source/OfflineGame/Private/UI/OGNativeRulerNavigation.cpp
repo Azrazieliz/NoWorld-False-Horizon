@@ -70,7 +70,11 @@ void UOGGate12NativeRulerWidget::NavigateBack()
     if (Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&OpenIdentityIndex!=INDEX_NONE)
     { InvokeAction(TEXT("back")); return; }
     if (Session->CurrentDestination==EOGRulerPrimaryDestination::Records&&RecordsSection>=0)
-    { InvokeAction(TEXT("records/back")); return; }
+    {
+        if (OpenNativeSourceEvent.IsValid()) { InvokeAction(TEXT("record-view/close-source")); return; }
+        if (!OpenNativeRecordKey.IsEmpty()) { InvokeAction(TEXT("record-view/details/")+OpenNativeRecordKey); return; }
+        InvokeAction(TEXT("records/back")); return;
+    }
     if (Session->CurrentDestination!=EOGRulerPrimaryDestination::Home) InvokeAction(TEXT("nav/0"));
 }
 
