@@ -8,7 +8,7 @@
 #include "OGNativeEffectTypes.generated.h"
 
 UENUM(BlueprintType)
-enum class EOGNativeEffectMechanic : uint8 { StatModifier, Barrier, PeriodicDamage, PeriodicHealing, OverflowHp, OverhealBarrier, RuleModifier };
+enum class EOGNativeEffectMechanic : uint8 { StatModifier, Barrier, PeriodicDamage, PeriodicHealing, OverflowHp, OverhealBarrier, RuleModifier, ClockIsolation };
 UENUM(BlueprintType)
 enum class EOGNativeEffectStacking : uint8 { Refresh, AddAndRefresh, Independent };
 UENUM(BlueprintType)
@@ -20,9 +20,13 @@ enum class EOGNativeEffectStat : uint8
     Hit, Dodge, BlockRate, BlockReduction, DefensePenetration, DamageDealt, DamageTaken, TrueDamageResistance
 };
 UENUM(BlueprintType)
-enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation, ResourceChange, ResourceConversion, ReplaceEffect, PropagateEffect, BeginField, EndField, TransferEffect, StealEffect };
+enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation, ResourceChange, ResourceConversion, ReplaceEffect, PropagateEffect, BeginField, EndField, TransferEffect, StealEffect, DetonateEffect };
 UENUM(BlueprintType)
 enum class EOGNativeEffectMagnitudeInheritance : uint8 { Unspecified, AuthoredDefinition, SourceSnapshot };
+UENUM(BlueprintType)
+enum class EOGNativeDetonationPulsePolicy : uint8 { Unspecified, ExplicitCount, RemainingScheduled };
+UENUM(BlueprintType)
+enum class EOGNativeDetonationCredit : uint8 { Unspecified, OriginalEffectSource, ActingSource };
 UENUM(BlueprintType)
 enum class EOGNativeEffectLifetimeInheritance : uint8 { Unspecified, AuthoredDefinition, SourceRemainingCapped };
 UENUM(BlueprintType)
@@ -225,6 +229,11 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
      * new application and credit to the actual acting source. This credit
      * change must be explicitly authored, never inferred from moving holders. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bReauthorTransferredEffect=false;
+    /** One aggregate periodic consequence, not replayed ticks. The author
+     * chooses the pulse quantity and which actual source owns its credit. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeDetonationPulsePolicy DetonationPulsePolicy=EOGNativeDetonationPulsePolicy::Unspecified;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 DetonationPulseCount=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeDetonationCredit DetonationCredit=EOGNativeDetonationCredit::Unspecified;
     bool IsMovedApplication() const
     { return Operation==EOGNativeEffectOperation::TransferEffect || Operation==EOGNativeEffectOperation::StealEffect; }
     bool IsComposedApplication() const

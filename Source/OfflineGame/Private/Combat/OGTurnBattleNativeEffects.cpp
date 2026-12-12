@@ -177,7 +177,7 @@ FString FOGTurnBattle::DescribeNativeEffects(const FOGEntityId& UnitId) const
 void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntityId& Source,
     const FOGEntityId& Target,const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason,
     const FOGEntityId* ApplicationAction,int32 OperationIndex,int32 RequestedStacks,int32 PriorStacks,
-    const FOGNativeEffectInstance* CompositionSource)
+    const FOGNativeEffectInstance* CompositionSource,const TSharedPtr<FJsonObject>& DetonationEvidence)
 {
     if (!TryAdvanceNativeAbilityRevision())
     {
@@ -229,6 +229,7 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
         Parent->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(CompositionSource->NextWorldTickMilliseconds));
         Json->SetObjectField(TEXT("composition_source"),Parent);
     }
+    if (DetonationEvidence) Json->SetObjectField(TEXT("detonation"),DetonationEvidence);
     if (const auto* D=NativeEffectDefinitions.Find(Instance.EffectId))
         Json->SetStringField(TEXT("layer_kind"),D->Mechanic==EOGNativeEffectMechanic::OverflowHp?TEXT("overflow_hp"):
             D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier?TEXT("overheal_barrier"):TEXT("ordinary_effect"));
@@ -318,7 +319,14 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     }
     else I.Stacks=FMath::Min(D.Effect.MaxStacks,Op.Stacks+
         ((!New && D.Stacking==EOGNativeEffectStacking::AddAndRefresh)?I.Stacks:0));
-    if (Inherited && Op.MagnitudeInheritance==EOGNativeEffectMagnitudeInheritance::SourceSnapshot)
+    if (D.Mechanic==EOGNativeEffectMechanic::ClockIsolation)
+    {
+        if (Inherited && Op.MagnitudeInheritance==EOGNativeEffectMagnitudeInheritance::SourceSnapshot &&
+            !Inherited->MagnitudePerStack.IsZero())
+        { Error=TEXT("Clock isolation cannot inherit an unrelated magnitude."); return false; }
+        I.MagnitudePerStack={};
+    }
+    else if (Inherited && Op.MagnitudeInheritance==EOGNativeEffectMagnitudeInheritance::SourceSnapshot)
         I.MagnitudePerStack=Inherited->MagnitudePerStack;
     else if (!ResolveNativeEffectMagnitude(D,Action,I.MagnitudePerStack,Error)) return false;
     if (Inherited && Op.LifetimeInheritance==EOGNativeEffectLifetimeInheritance::SourceRemainingCapped)
@@ -434,6 +442,10 @@ bool FOGTurnBattle::ExecuteNativeEffectOperation(const FOGResolvedCombatAction& 
             if (Op.IsComposedApplication())
             {
                 if (!ExecuteNativeEffectComposition(Action,Op,Index,TargetId,Rng,Error)) return false;
+            }
+            else if (Op.Operation==EOGNativeEffectOperation::DetonateEffect)
+            {
+                if (!ExecuteNativeEffectDetonation(Action,Op,Index,TargetId,Rng,Error)) return false;
             }
             else if (Op.Operation==EOGNativeEffectOperation::BeginField || Op.Operation==EOGNativeEffectOperation::EndField)
             {

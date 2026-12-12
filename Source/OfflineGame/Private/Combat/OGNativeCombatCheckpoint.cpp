@@ -25,7 +25,8 @@ namespace
 // v20 adds separately authored World clock isolation to the tagged effect definition.
 // v21 admits explicit whole-snapshot status transfer/theft and removal authority.
 // v22 retains exact accepted native source identity for effects and each merged contribution.
-constexpr int32 CheckpointVersion=22;
+// v23 adds standalone clock isolation and authored aggregate detonation operations.
+constexpr int32 CheckpointVersion=23;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -845,6 +846,7 @@ public:
                 const bool Layer=D->Mechanic==EOGNativeEffectMechanic::Barrier ||
                     D->Mechanic==EOGNativeEffectMechanic::OverflowHp || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier;
                 if (!Layer && !E.BarrierRemaining.IsZero()) return Bad();
+                if (D->Mechanic==EOGNativeEffectMechanic::ClockIsolation && !E.MagnitudePerStack.IsZero()) return Bad();
                 if (Layer)
                 {
                     FOGLargeNumber ExactCapacity;

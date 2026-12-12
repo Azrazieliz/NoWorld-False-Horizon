@@ -71,7 +71,7 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
     if (!Effect.FamilyId.IsValid() || Effect.PotencyTier<0 || Effect.MaxStacks>OGStackedEffectArithmetic::MaximumStacksPerDefinition ||
         Effect.EffectId.Value.StartsWith(TEXT("diagnostic:")) ||
         OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
-        static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::RuleModifier) ||
+        static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::ClockIsolation) ||
         static_cast<uint8>(Stacking)>static_cast<uint8>(EOGNativeEffectStacking::Independent) ||
         static_cast<uint8>(Clock)>static_cast<uint8>(EOGNativeEffectClock::TargetActions) ||
         WorldDurationMilliseconds<0 || WorldTickIntervalMilliseconds<0 ||
@@ -125,6 +125,14 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
         return true;
     }
     if (!Rules.IsEmpty()) { Error=TEXT("Only a rule-modifier effect may carry conflict responses."); return false; }
+    if (Mechanic==EOGNativeEffectMechanic::ClockIsolation)
+    {
+        if ((FreezeOtherTurnEffectIds.IsEmpty() && FreezeOtherWorldEffectIds.IsEmpty()) || !Modifiers.IsEmpty() ||
+            !FlatMagnitude.IsZero() || AttackScalingBps || DefenseScalingBps || MaxHpScalingBps || ReactionScalingBps ||
+            bRefillBarrierOnRefresh)
+        { Error=TEXT("A standalone clock-isolation effect needs an explicit freeze scope and no unrelated stat, barrier or periodic payload."); return false; }
+        return true;
+    }
     if (Mechanic==EOGNativeEffectMechanic::StatModifier)
     {
         if (Modifiers.IsEmpty() || !FlatMagnitude.IsZero() || AttackScalingBps || DefenseScalingBps || MaxHpScalingBps || ReactionScalingBps)
@@ -187,7 +195,21 @@ bool FOGNativeAbilityEffectOperation::CanRemoveEffect(const FOGNativeEffectDefin
 bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
 {
     if (!Condition.Validate(Error)) return false;
-    const bool bDispel=Operation==EOGNativeEffectOperation::DispelEffect || Operation==EOGNativeEffectOperation::DispelFamily;
+    const bool bDetonation=Operation==EOGNativeEffectOperation::DetonateEffect;
+    const bool bDispel=Operation==EOGNativeEffectOperation::DispelEffect || Operation==EOGNativeEffectOperation::DispelFamily || bDetonation;
+    if (bDetonation)
+    {
+        if (DetonationPulsePolicy==EOGNativeDetonationPulsePolicy::Unspecified ||
+            static_cast<uint8>(DetonationPulsePolicy)>static_cast<uint8>(EOGNativeDetonationPulsePolicy::RemainingScheduled) ||
+            DetonationCredit==EOGNativeDetonationCredit::Unspecified ||
+            static_cast<uint8>(DetonationCredit)>static_cast<uint8>(EOGNativeDetonationCredit::ActingSource) ||
+            (DetonationPulsePolicy==EOGNativeDetonationPulsePolicy::ExplicitCount?DetonationPulseCount<=0:DetonationPulseCount!=0) ||
+            Stacks!=1)
+        { Error=TEXT("Detonation requires an explicit positive pulse count or finite remaining schedule, one actual credit policy and no unrelated application stacks."); return false; }
+    }
+    else if (DetonationPulsePolicy!=EOGNativeDetonationPulsePolicy::Unspecified || DetonationPulseCount!=0 ||
+        DetonationCredit!=EOGNativeDetonationCredit::Unspecified)
+    { Error=TEXT("Only an authored detonation can supply its pulse and credit terms."); return false; }
     const bool bComposed=IsComposedApplication();
     const bool bMoved=IsMovedApplication();
     const bool bRemoves=bDispel || bMoved || Operation==EOGNativeEffectOperation::ReplaceEffect;
@@ -202,11 +224,11 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
     TSet<EOGNativeEffectMechanic> Mechanics;
     for (const auto Mechanic:AllowedDispelMechanics)
     {
-        if (static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::RuleModifier) || Mechanics.Contains(Mechanic))
+        if (static_cast<uint8>(Mechanic)>static_cast<uint8>(EOGNativeEffectMechanic::ClockIsolation) || Mechanics.Contains(Mechanic))
         { Error=TEXT("Cleanse mechanism constraints require distinct existing mechanics."); return false; }
         Mechanics.Add(Mechanic);
     }
-    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::StealEffect) ||
+    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::DetonateEffect) ||
         static_cast<uint8>(DispelSelection)>static_cast<uint8>(EOGNativeDispelSelection::Harmful) ||
         Stacks<1 || Stacks>10000 || ApplicationChanceBps<0 || ApplicationChanceBps>10000 ||
         MaximumRemovals<1 || ((bRemoves || Operation==EOGNativeEffectOperation::EndField) && !RemovalPriority.SourceRuleId.IsValid()))
@@ -277,7 +299,9 @@ bool FOGNativeAbilityEffectOperation::operator==(const FOGNativeAbilityEffectOpe
         ConversionNumerator==V.ConversionNumerator && ConversionDenominator==V.ConversionDenominator &&
         bDiscardResourceOverflow==V.bDiscardResourceOverflow && SourceEffectId==V.SourceEffectId &&
         MagnitudeInheritance==V.MagnitudeInheritance && LifetimeInheritance==V.LifetimeInheritance &&
-        bCopySourceStacks==V.bCopySourceStacks && bCopyRemainingLayerBalance==V.bCopyRemainingLayerBalance;
+        bCopySourceStacks==V.bCopySourceStacks && bCopyRemainingLayerBalance==V.bCopyRemainingLayerBalance &&
+        DetonationPulsePolicy==V.DetonationPulsePolicy && DetonationPulseCount==V.DetonationPulseCount &&
+        DetonationCredit==V.DetonationCredit;
 }
 bool FOGNativeEffectInstance::operator==(const FOGNativeEffectInstance& V) const
 {

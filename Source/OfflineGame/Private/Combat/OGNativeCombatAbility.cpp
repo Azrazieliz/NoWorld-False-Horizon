@@ -204,7 +204,7 @@ void FOGNativeAbilityDefinition::CollectMechanicalEffectReferences(TArray<FOGCon
     for (const auto& Effect:Effects)
     {
         Effect.Condition.CollectEffectReferences(Out);
-        if (Effect.IsEffectApplication()) Out.AddUnique(Effect.Id);
+        if (Effect.IsEffectApplication() || Effect.Operation==EOGNativeEffectOperation::DetonateEffect) Out.AddUnique(Effect.Id);
         if (Effect.IsComposedApplication()) Out.AddUnique(Effect.SourceEffectId);
     }
     for (const auto* Program:{&BeforeEffectProgram,&AfterEffectProgram})

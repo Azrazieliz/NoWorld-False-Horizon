@@ -17,6 +17,7 @@
 
 class UOGRulerTurnCommand;
 class UOGGameCoreSubsystem;
+class FJsonObject;
 struct FOGPlayerTurnRule;
 
 UENUM(BlueprintType)
@@ -605,6 +606,8 @@ private:
         const FOGNativeEffectInstance* Inherited=nullptr,const FOGEntityId& InheritedHolder={},bool* bApplied=nullptr);
     bool ExecuteNativeEffectComposition(const FOGResolvedCombatAction& Action,const FOGNativeAbilityEffectOperation& Operation,
         int32 Index,const FOGEntityId& Target,FOGDeterministicRng& Rng,FString& Error);
+    bool ExecuteNativeEffectDetonation(const FOGResolvedCombatAction& Action,const FOGNativeAbilityEffectOperation& Operation,
+        int32 Index,const FOGEntityId& Target,FOGDeterministicRng& Rng,FString& Error);
     bool ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FString& Error);
     void CollectNativeWorldFrozenEffects(const FOGCombatUnitState& Holder,TSet<FOGContentId>& Out) const;
     /** Advance only the shared World frontier, retaining each frozen status's
@@ -618,7 +621,8 @@ private:
     void RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntityId& Source,const FOGEntityId& Target,
         const FOGContentId& Skill,const FOGNativeEffectInstance& Instance,const TCHAR* Reason,
         const FOGEntityId* ApplicationAction=nullptr,int32 OperationIndex=INDEX_NONE,int32 RequestedStacks=0,int32 PriorStacks=0,
-        const FOGNativeEffectInstance* CompositionSource=nullptr);
+        const FOGNativeEffectInstance* CompositionSource=nullptr,
+        const TSharedPtr<FJsonObject>& DetonationEvidence={});
     bool AbsorbNativeBarriers(const FOGEntityId& Target,FOGLargeNumber& Amount,FOGLargeNumber& Absorbed,FString& Error);
     bool ConsumeNativeVitalityLayers(const FOGEntityId& Target,bool bOverflow,FOGLargeNumber& Amount,
         FOGLargeNumber& Consumed,FString& Error);
