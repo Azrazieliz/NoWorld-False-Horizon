@@ -3,6 +3,11 @@ name: Pinned Asterion native dependency qualification
 on:
   push:
     branches: [work/noworld-production-continuation-20261212]
+    paths:
+      - '.github/workflows/asterion-native-dependency-qualification.yml'
+      - 'Scripts/prepare_asterion_native.py'
+      - '.gitmodules'
+      - 'ThirdParty/AsterionFiles'
   workflow_dispatch:
 
 permissions:
@@ -19,6 +24,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Provision Android command-line tools on hosted runner
+        uses: android-actions/setup-android@v3
       - name: Prepare disposable hosted cross-compiler
         shell: bash
         run: |
