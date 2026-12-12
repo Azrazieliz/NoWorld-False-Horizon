@@ -533,6 +533,8 @@ bool FOGCharacterWorldStateService::ReadIndividual(const FOGEntityId& EntityId,i
         !Flag(Conditions,TEXT("captured")) && !Flag(Conditions,TEXT("missing"));
     FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(EntityId,Found,Copy,OutError)) return false;
+    if ((Found && Copy.ManifestationId!=EntityId) || (!Found && Out.EntityKind==TEXT("character_manifestation")))
+    { OutError=TEXT("Individual projection requires its exact retained Manifestation identity."); return false; }
     if (Found)
     {
         Out.ContractRulerId=Copy.OwningRulerId;
@@ -1426,7 +1428,7 @@ bool FOGCharacterWorldStateService::CanManageIndividual(const FOGEntityId& Ruler
     if (!ReadIndividual(EntityId,WorldTick,View,OutError)) return false;
     bool Found=false; FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(EntityId,Found,Copy,OutError)) return false;
-    if (Found && (!Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>WorldTick)) return true;
+    if (Found && (Copy.ManifestationId!=EntityId || !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>WorldTick)) return true;
     if (RulerId==EntityId || View.ContractRulerId==RulerId) { bOutAllowed=true; return true; }
     if (!View.ContractRulerId.IsValid()) return true;
     TArray<FOGEntityId> Owners;

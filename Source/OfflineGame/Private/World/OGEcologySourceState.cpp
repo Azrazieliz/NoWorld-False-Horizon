@@ -229,7 +229,8 @@ bool FOGEcologySourceState::WriteObservedSurvey(IOGWorldStore& Store, const FStr
     FString OwnerState;
     int64 OwnerRevision = 0;
     if (!Store.TryReadEntity(Ruler, bOwnerFound, OwnerKind, OwnerState, OwnerRevision, Error)) return Rollback();
-    if (!bOwnerFound || OwnerState.Contains(TEXT("\"diagnosticFixture\"")))
+    if (!bOwnerFound || (OwnerKind!=TEXT("ruler") && OwnerKind!=TEXT("npc") && OwnerKind!=TEXT("character_manifestation")) ||
+        OwnerState.Contains(TEXT("\"diagnosticFixture\"")))
     {
         Error = TEXT("Survey knowledge needs its actual canonical Ruler.");
         return Rollback();

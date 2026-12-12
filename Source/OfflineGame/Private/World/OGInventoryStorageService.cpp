@@ -29,7 +29,8 @@ bool ReadOwnedItem(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntity
 {
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
     if (!Ruler.IsValid() || !ItemId.IsValid() || !Store.TryReadEntity(Ruler,Found,Kind,Json,Revision,Error) ||
-        !Found || Json.Contains(TEXT("\"diagnosticFixture\"")) ||
+        !Found || (Kind!=TEXT("ruler") && Kind!=TEXT("npc") && Kind!=TEXT("character_manifestation")) ||
+        Json.Contains(TEXT("\"diagnosticFixture\"")) ||
         !Store.TryReadItemInstance(ItemId,Found,Item,Error) || !Found || !Item.OwnerEntityId.IsValid())
     { if (Error.IsEmpty()) Error=TEXT("Storage requires a stored Ruler and owned item."); return false; }
     if (Item.OwnerEntityId==Ruler) return true;
