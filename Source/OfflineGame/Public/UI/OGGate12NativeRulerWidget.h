@@ -421,6 +421,11 @@ private:
     FString NarrativeCodexSearch;
     FName NarrativeCodexCategory = NAME_None;
     TWeakObjectPtr<UVerticalBox> NarrativeCodexRows;
+    FOGEntityId CodexRulerId;
+    FOGContentId ExpandedCodexEntry;
+    TSet<FOGContentId> VisibleCodexEntries;
+    int32 CodexPage=0;
+    void HandleCodexAction(const FString& Action);
     FOGWorldEventCursor NarrativeMemoryBefore;
     FOGWorldEventCursor NarrativeMemoryNext;
     FOGContentId OpenNarrativeQuestId;
