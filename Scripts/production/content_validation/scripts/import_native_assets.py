@@ -9,11 +9,16 @@ import math
 import os
 import re
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 
 from compile_definitions import claim_output, digest, native_output_root, pinned_file, read, require
 from seal_artifact_plan import publish_new_json
+
+CONTRACT_PATH = Path(__file__).resolve().parents[1] / 'native' / 'native_asset_contract.py'
+sys.path.insert(0, str(CONTRACT_PATH.parent))
+from native_asset_contract import declared_outputs, validate_motion_settings
 
 
 def load_plan(path):
@@ -36,14 +41,19 @@ def load_plan(path):
         name = row.get('relative_path')
         require(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', name) and
                 name.casefold() not in names, 'Import outputs must be unique exact native package names')
-        names.add(name.casefold())
-        require(row.get('kind') in ('Texture2D', 'SoundWave', 'StaticMesh', 'MaterialInstanceConstant') and
+        require(row.get('kind') in ('Texture2D', 'SoundWave', 'StaticMesh', 'MaterialInstanceConstant',
+                                   'SkeletalMesh', 'AnimSequence') and
                 isinstance(row.get('settings'), dict), 'Unsupported actual native import kind or missing settings')
+        validate_motion_settings(row)
+        for output_name, _ in declared_outputs(row):
+            require(output_name.casefold() not in names, 'Import output collides with an explicit skeleton output')
+            names.add(output_name.casefold())
         source = Path(row['source']['path'])
         require(source in sources and row['source']['sha256'] == sources[source],
                 'Each import must reference a byte-pinned original source')
         formats = {'Texture2D': {'.png', '.tga', '.jpg', '.jpeg', '.bmp', '.exr'},
-                   'SoundWave': {'.wav'}, 'StaticMesh': {'.fbx'}, 'MaterialInstanceConstant': {'.json'}}
+                   'SoundWave': {'.wav'}, 'StaticMesh': {'.fbx'}, 'MaterialInstanceConstant': {'.json'},
+                   'SkeletalMesh': {'.fbx'}, 'AnimSequence': {'.fbx'}}
         require(source.suffix.lower() in formats[row['kind']], 'Source format requires another real adapter')
     return plan, stamp
 
@@ -57,15 +67,39 @@ def recover(plan, stamp, receipt, project):
     root = native_output_root(plan, project)
     expected = {}
     for row in plan['assets']:
-        package = plan['output_root'] + '/' + row['relative_path']
-        expected[package + '.' + package.rsplit('/', 1)[1]] = (root / (row['relative_path'] + '.uasset'), row)
+        for name, kind in declared_outputs(row):
+            package = plan['output_root'] + '/' + name
+            expected[package + '.' + package.rsplit('/', 1)[1]] = (root / (name + '.uasset'), row, kind)
     seen = set()
     for row in data['outputs']:
         require(row.get('asset') in expected and row['asset'] not in seen, 'Unknown or duplicate import output')
-        path, source_row = expected[row['asset']]
-        require(pinned_file(row['path'], row['sha256']) == path and row['kind'] == source_row['kind'] and
+        path, source_row, kind = expected[row['asset']]
+        require(pinned_file(row['path'], row['sha256']) == path and row['kind'] == kind and
                 row['source'] == source_row['source'] and row['settings'] == source_row['settings'] and
                 row['bytes'] == str(path.stat().st_size), 'Imported asset differs from its actual source mapping')
+        if kind in ('SkeletalMesh', 'AnimSequence'):
+            evidence = row.get('native_evidence')
+            settings = source_row['settings']
+            skeleton = settings['skeleton']
+            if kind == 'SkeletalMesh':
+                skeleton = skeleton.get('existing') or (plan['output_root'] + '/' + skeleton['create'] +
+                                                        '.' + skeleton['create'].rsplit('/', 1)[1])
+            require(isinstance(evidence, dict) and evidence.get('skeleton') == skeleton,
+                    'Native import receipt lost its actual skeleton binding')
+            if kind == 'SkeletalMesh':
+                require(sorted(name.casefold() for name in evidence.get('morph_targets', [])) ==
+                        sorted(name.casefold() for name in settings['expected_morph_targets']) and
+                        evidence.get('physics_asset') == settings['physics_asset'] and
+                        len(evidence.get('material_slots', [])) == len(settings['material_slots']),
+                        'Native skeletal evidence differs from source-bound outputs')
+            else:
+                duration = evidence.get('duration_seconds')
+                require(sorted(name.casefold() for name in evidence.get('bone_tracks', [])) ==
+                        sorted(name.casefold() for name in settings['expected_bone_tracks']) and
+                        type(duration) in (float, int) and math.isfinite(duration) and duration >= 0 and
+                        type(evidence.get('sampled_keys')) is int and evidence['sampled_keys'] > 0 and
+                        type(evidence.get('sampled_frames')) is int and evidence['sampled_frames'] >= 0,
+                        'Native motion evidence does not retain actual source samples')
         seen.add(row['asset'])
     require(seen == set(expected), 'The import collection is incomplete')
     files = set()
@@ -121,6 +155,7 @@ def produce(editor, editor_sha256, project, project_sha256, module_manifest, man
     command = [str(editor), str(project), '-run=pythonscript', '-script=' + str(runner),
                '-unattended', '-nop4', '-NullRHI', '-NoSound', '-nosplash', '-stdout', '-FullStdOutLogOutput']
     record = {'command': command, 'plan_sha256': stamp, 'runner_sha256': runner_hash,
+              'contract_sha256': digest(CONTRACT_PATH),
               'producer_sha256': digest(Path(__file__)), 'editor_sha256': editor_sha256,
               'project_sha256': project_sha256, 'module_manifest_sha256': manifest_sha256, 'module_sha256': module_sha256}
     command_path = receipt.with_suffix(receipt.suffix + '.command.json')
@@ -145,6 +180,7 @@ def produce(editor, editor_sha256, project, project_sha256, module_manifest, man
         require(result.returncode == 0 and receipt.is_file(), 'Native import did not complete; inspect ' + str(log_path))
         for path, expected in ((editor, editor_sha256), (project, project_sha256), (module, module_sha256),
                                (module_manifest, manifest_sha256), (plan_path, stamp), (runner, runner_hash),
+                               (CONTRACT_PATH, record['contract_sha256']),
                                (Path(__file__), record['producer_sha256'])):
             pinned_file(path, expected)
         return recover(plan, stamp, receipt, project)

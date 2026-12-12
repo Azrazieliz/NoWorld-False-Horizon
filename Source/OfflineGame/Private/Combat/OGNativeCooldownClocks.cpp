@@ -62,6 +62,7 @@ bool FOGTurnBattle::RecordNativeCooldownClock(FNativeCooldownClock& Clock,EOGCom
     Data->SetStringField(TEXT("mode"),Clock.Mode==EOGCombatExecutionMode::World?TEXT("world"):TEXT("turn"));
     FOGCombatLogEvent Event; Event.Type=Type; Event.SourceUnitId=Clock.SourceUnitId;
     Event.SkillId=Clock.SkillId; Event.AcceptedSkillVersionId=Clock.AcceptedVersion;
+    Event.PayloadJson.Reset();
     if (!FJsonSerializer::Serialize(Data,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     { Error=TEXT("Cannot record the actual cooldown clock transition."); return false; }
     Log.Append(MoveTemp(Event)); return true;

@@ -101,7 +101,10 @@ bool FOGTurnBattle::ExecuteNativeEffectComposition(const FOGResolvedCombatAction
                 !(Received->BarrierRemaining==Snapshot.BarrierRemaining) || Received->RemainingActions!=Snapshot.RemainingActions ||
                 Received->ExpiresAtWorldMilliseconds!=Snapshot.ExpiresAtWorldMilliseconds ||
                 Received->NextWorldTickMilliseconds!=Snapshot.NextWorldTickMilliseconds ||
-                Received->WorldTickIntervalMilliseconds!=Snapshot.WorldTickIntervalMilliseconds)
+                Received->WorldTickIntervalMilliseconds!=Snapshot.WorldTickIntervalMilliseconds ||
+                Received->bUsesExactClock!=Snapshot.bUsesExactClock ||
+                Received->ExactClockRemainingUnits!=Snapshot.ExactClockRemainingUnits ||
+                Received->ExactClockNextPulseUnits!=Snapshot.ExactClockNextPulseUnits)
             { Error=TEXT("Status movement could not retain the complete original snapshot; the action is rolled back."); return false; }
         }
         auto* MutableHolder=FindMutableUnit(HolderId);

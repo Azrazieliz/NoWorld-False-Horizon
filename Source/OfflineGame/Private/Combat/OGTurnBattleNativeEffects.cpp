@@ -206,6 +206,10 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
     Json->SetStringField(TEXT("remaining_actions_exact"),LexToString(Instance.RemainingActions));
     Json->SetStringField(TEXT("expires_world_ms_exact"),LexToString(Instance.ExpiresAtWorldMilliseconds));
     Json->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(Instance.NextWorldTickMilliseconds));
+    Json->SetBoolField(TEXT("uses_exact_clock"),Instance.bUsesExactClock);
+    Json->SetStringField(TEXT("clock_remaining_units_exact"),LexToString(Instance.ExactClockRemainingUnits));
+    Json->SetStringField(TEXT("clock_next_pulse_units_exact"),LexToString(Instance.ExactClockNextPulseUnits));
+    Json->SetStringField(TEXT("clock_conversion_sequence_exact"),LexToString(Instance.ExactClockConversionSequence));
     Json->SetStringField(TEXT("barrier_remaining"),Instance.BarrierRemaining.ToDebugString());
     Json->SetStringField(TEXT("layer_balance_exact"),Instance.BarrierRemaining.ToExactString());
     if (CompositionSource)
@@ -227,6 +231,9 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
         Parent->SetStringField(TEXT("remaining_actions_exact"),LexToString(CompositionSource->RemainingActions));
         Parent->SetStringField(TEXT("expires_world_ms_exact"),LexToString(CompositionSource->ExpiresAtWorldMilliseconds));
         Parent->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(CompositionSource->NextWorldTickMilliseconds));
+        Parent->SetBoolField(TEXT("uses_exact_clock"),CompositionSource->bUsesExactClock);
+        Parent->SetStringField(TEXT("clock_remaining_units_exact"),LexToString(CompositionSource->ExactClockRemainingUnits));
+        Parent->SetStringField(TEXT("clock_next_pulse_units_exact"),LexToString(CompositionSource->ExactClockNextPulseUnits));
         Json->SetObjectField(TEXT("composition_source"),Parent);
     }
     if (DetonationEvidence) Json->SetObjectField(TEXT("detonation"),DetonationEvidence);
@@ -356,6 +363,7 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
             I.NextWorldTickMilliseconds=Inherited->NextWorldTickMilliseconds;
         }
     }
+    if (!InitializeNativeEffectClock(I,D,Op,Inherited,Error)) return false;
     if (!I.MagnitudePerStack.HasValidExactEncoding() || I.MagnitudePerStack.GetSign()<0)
     { Error=TEXT("Resolved native effect magnitude is invalid."); return false; }
     if (D.Mechanic==EOGNativeEffectMechanic::Barrier)
@@ -681,7 +689,9 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
         if (!D) { Error=TEXT("An active effect lost its admitted definition."); return false; }
         // Q.3 freezes a reserve's effects even when a different, active unit owns their clock.
         if (Target->Presence==EOGCombatPresence::Reserve && !D->bAdvanceInTurnReserve) continue;
-        if (Target->IsAlive() && Target->Presence!=EOGCombatPresence::Removed &&
+        bool Pulse=true;
+        if (Stored->bUsesExactClock && !AdvanceNativeEffectTurnClock(*Stored,*D,Pulse,Error)) return false;
+        if (Pulse && Target->IsAlive() && Target->Presence!=EOGCombatPresence::Removed &&
             (D->Mechanic==EOGNativeEffectMechanic::PeriodicDamage || D->Mechanic==EOGNativeEffectMechanic::PeriodicHealing))
         {
             FOGLargeNumber Amount; if (!Times(Instance.MagnitudePerStack,Instance.Stacks,Amount,Error)) return false;
@@ -705,7 +715,7 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
         const int32 At=Target?Target->NativeEffects.IndexOfByPredicate([&](const auto& I){return I.InstanceId==Entry.Instance;}):INDEX_NONE;
         if (At==INDEX_NONE) continue;
         auto& I=Target->NativeEffects[At];
-        if (I.RemainingActions>0 && --I.RemainingActions==0)
+        if (I.bUsesExactClock?I.ExactClockRemainingUnits==0:(I.RemainingActions>0 && --I.RemainingActions==0))
         {
             const auto Expired=I; Target->NativeEffects.RemoveAt(At);
             RecordNativeEffect(EOGCombatLogEventType::EffectRemoved,Expired.SourceUnitId,Entry.Target,Expired.SourceSkillId,Expired,TEXT("expired"));

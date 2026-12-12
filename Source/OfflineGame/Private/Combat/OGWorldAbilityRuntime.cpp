@@ -175,13 +175,6 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
         if (NextWorldEffect>=0 && NextWorldEffect<=State.WorldElapsedMilliseconds)
         { Error=TEXT("Resolve already-due World effect events before changing combat mode."); return false; }
     }
-    if (Mode!=State.ExecutionMode)
-        for (const auto& Unit:State.Units) for (const auto& I:Unit.NativeEffects)
-        {
-            const auto* D=NativeEffectDefinitions.Find(I.EffectId);
-            if (!D || D->Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Encounter)
-            { Error=TEXT("Complete finite status lifetimes before changing combat clocks."); return false; }
-        }
     if (Mode==EOGCombatExecutionMode::World)
     {
         for (const auto& Pair:NativeEffectDefinitions) if (!ValidateNativeWorldEffectTiming(Pair.Value,Error)) return false;
@@ -198,7 +191,7 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
     if (State.ExecutionMode==Mode) return true;
     // Only the original accepted source can authorize conversion. Exact
     // fractional progress survives every return to either native clock.
-    if (!ConvertNativeCooldownClocks(Mode,Error)) return false;
+    if (!ConvertNativeCooldownClocks(Mode,Error) || !ConvertNativeEffectClocks(Mode,Error)) return false;
     LastNativeReactions.Reset();
     if (Mode==EOGCombatExecutionMode::Turn)
     {
@@ -216,15 +209,6 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
     }
     if (Mode==EOGCombatExecutionMode::Turn && (!BindWorldTransitionTurnSlots(Error) || !ValidateInitialState(Error,true)))
     { State.ExecutionMode=Previous; return false; }
-    for (auto& Unit:State.Units) for (auto& I:Unit.NativeEffects)
-    {
-        const auto& D=NativeEffectDefinitions.FindChecked(I.EffectId);
-        const int64 Interval=Mode==EOGCombatExecutionMode::World?D.WorldTickIntervalMilliseconds:0;
-        if (Interval>MAX_int64-State.WorldElapsedMilliseconds)
-        { State.ExecutionMode=Previous; Error=TEXT("World effect interval exhausted."); return false; }
-        I.WorldTickIntervalMilliseconds=Interval;
-        I.NextWorldTickMilliseconds=Interval>0?State.WorldElapsedMilliseconds+Interval:-1;
-    }
     if (!TryAdvanceNativeAbilityRevision()) { Error=TEXT("Native ability revision exhausted."); return false; }
     if (Mode==EOGCombatExecutionMode::Turn)
     {

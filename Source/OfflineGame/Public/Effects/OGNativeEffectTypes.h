@@ -14,6 +14,8 @@ enum class EOGNativeEffectStacking : uint8 { Refresh, AddAndRefresh, Independent
 UENUM(BlueprintType)
 enum class EOGNativeEffectClock : uint8 { SourceActions, TargetActions };
 UENUM(BlueprintType)
+enum class EOGNativeEffectClockBoundary : uint8 { Unspecified, NextNativeBoundary };
+UENUM(BlueprintType)
 enum class EOGNativeEffectStat : uint8
 {
     Attack, Defense, Speed, CritRate, CritDamage, CritRateResistance, CritDamageResistance,
@@ -121,6 +123,14 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 WorldDurationMilliseconds=0;
     /** Required for periodic World packets; never inferred from turn count or frame rate. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 WorldTickIntervalMilliseconds=0;
+    /** Optional original rule for carrying a live clock between modes. The
+     * exact ratio is World milliseconds / owner actions. Both zero leaves
+     * finite cross-mode conversion unavailable. No global turn duration is
+     * inferred. Fractions survive switches; events settle at the explicitly
+     * authored next native boundary. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ClockWorldMillisecondsNumerator=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ClockOwnerActionsDenominator=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeEffectClockBoundary ClockConversionBoundary=EOGNativeEffectClockBoundary::Unspecified;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPerSource=true;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bBeneficial=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bDispellable=true;
@@ -148,6 +158,8 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ReactionScalingBps=0;
     /** Periodic damage is an explicitly authored HP-loss packet, rank-scaled, then barriers. */
     bool Validate(FString& Error) const;
+    bool HasClockConversion() const { return ClockWorldMillisecondsNumerator>0 && ClockOwnerActionsDenominator>0; }
+    bool ReadClockUnits(int64& UnitsPerWorldMillisecond,int64& UnitsPerOwnerAction,FString& Error) const;
     bool operator==(const FOGNativeEffectDefinition& V) const;
     bool MatchesSynergyFamily(const FOGContentId& Family) const;
     void CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const;
@@ -292,6 +304,13 @@ struct OFFLINEGAME_API FOGNativeEffectInstance
     UPROPERTY(BlueprintReadOnly) int64 ExpiresAtWorldMilliseconds=-1;
     UPROPERTY(BlueprintReadOnly) int64 NextWorldTickMilliseconds=-1;
     UPROPERTY(BlueprintReadOnly) int64 WorldTickIntervalMilliseconds=0;
+    /** Exact source-defined clock units, maintained by the same native
+     * frontiers as the displayed projections above. -1 denotes no lifetime
+     * or no periodic mechanic. These values never round during conversion. */
+    UPROPERTY(BlueprintReadOnly) bool bUsesExactClock=false;
+    UPROPERTY(BlueprintReadOnly) int64 ExactClockRemainingUnits=-1;
+    UPROPERTY(BlueprintReadOnly) int64 ExactClockNextPulseUnits=-1;
+    UPROPERTY() int64 ExactClockConversionSequence=-1;
     UPROPERTY(BlueprintReadOnly) FOGLargeNumber MagnitudePerStack;
     /** Exact encounter-local layer balance. OverflowHp represents extra HP,
      * OverhealBarrier represents protection, and Barrier retains its original

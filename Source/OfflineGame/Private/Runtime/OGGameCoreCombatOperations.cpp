@@ -32,10 +32,26 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
     if (!WorldStore || !WorldStore->IsWriteTransactionActive() || FirstSequence<0 ||
         FirstSequence>Candidate.GetLog().GetNextSequence())
     { Error=TEXT("Cannot attach combat evidence outside the owning action transaction."); return false; }
-    TSet<FOGEntityId> Seen,SeenTerminals; TArray<TSharedPtr<FJsonValue>> Receipts,Applications,Terminals,ClockTransitions;
+    TSet<FOGEntityId> Seen,SeenTerminals; TArray<TSharedPtr<FJsonValue>> Receipts,Applications,Terminals,ClockTransitions,EffectClockTransitions;
     for (const auto& Log:Candidate.GetLog().GetEvents())
     {
         if (Log.Sequence<FirstSequence) continue;
+        if (Log.Type==EOGCombatLogEventType::EffectClockConverted)
+        {
+            TSharedPtr<FJsonObject> Clock; FString Schema;
+            if (!Log.SourceUnitId.IsValid() || !Log.TargetUnitId.IsValid() || !Log.SkillId.IsValid() ||
+                !Log.AcceptedSkillVersionId.IsValid() ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Log.PayloadJson),Clock) || !Clock ||
+                !Clock->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.native_effect_clock.v1"))
+            { Error=TEXT("Accepted effect clock transition has no actual original ownership witness."); return false; }
+            Clock->SetStringField(TEXT("sequence_exact"),LexToString(Log.Sequence));
+            Clock->SetStringField(TEXT("source_id"),Log.SourceUnitId.ToString());
+            Clock->SetStringField(TEXT("holder_id"),Log.TargetUnitId.ToString());
+            Clock->SetStringField(TEXT("skill_id"),Log.SkillId.ToString());
+            Clock->SetStringField(TEXT("accepted_version_id"),Log.AcceptedSkillVersionId.ToString());
+            EffectClockTransitions.Add(MakeShared<FJsonValueObject>(Clock));
+            continue;
+        }
         if (Log.Type==EOGCombatLogEventType::CooldownClockArmed || Log.Type==EOGCombatLogEventType::CooldownClockConverted)
         {
             TSharedPtr<FJsonObject> Clock; FString Schema;
@@ -152,6 +168,7 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
     if (!Applications.IsEmpty()) Payload->SetArrayField(TEXT("native_effect_applications"),MoveTemp(Applications));
     if (!Terminals.IsEmpty()) Payload->SetArrayField(TEXT("world_cast_terminals"),MoveTemp(Terminals));
     if (!ClockTransitions.IsEmpty()) Payload->SetArrayField(TEXT("native_cooldown_clock_transitions"),MoveTemp(ClockTransitions));
+    if (!EffectClockTransitions.IsEmpty()) Payload->SetArrayField(TEXT("native_effect_clock_transitions"),MoveTemp(EffectClockTransitions));
     FString Json;
     if (!FJsonSerializer::Serialize(Payload.ToSharedRef(),TJsonWriterFactory<>::Create(&Json)))
     { Error=TEXT("Cannot encode canonical combat evidence."); return false; }

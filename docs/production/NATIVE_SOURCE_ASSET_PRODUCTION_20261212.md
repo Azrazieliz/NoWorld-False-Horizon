@@ -1,4 +1,4 @@
-# Native source asset production — Campaign 04
+# Native source asset production — Campaigns 04 and 05
 
 ## Connected production path
 
@@ -70,3 +70,81 @@ The Editor command, runner hash and exact host inputs are retained separately. A
 No individual character, World, plot, recording, texture or mesh was manually produced. Production still requires real source assets, the authentic Editor installation with its import factories, the existing compatible OfflineGame binary and the established cooker prerequisites. Learned creative production and acquired Asterion competence remain separate responsibilities.
 
 Primary API references: [AssetImportTask](https://dev.epicgames.com/documentation/unreal-engine/API/Editor/UnrealEd/UAssetImportTask?application_version=5.8), [EditorAssetLibrary](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/EditorAssetLibrary), [StaticMesh](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/StaticMesh), [SoundFactory](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/SoundFactory).
+
+## Campaign 05: original skeletal and animation source conversion
+
+The same collection pipeline now imports actual `SkeletalMesh` and `AnimSequence`
+FBX sources. This materializes supplied geometry, skin weights, skeletons, morph
+targets and animation samples. It does not invent anatomy or motion, retarget an
+incompatible rig, or establish creative competence. The existing generic native
+definition compiler can bind these assets to embodiment and shared motion.
+
+Both kinds require `translation_cm`, `rotation_degrees`, positive `uniform_scale`,
+explicit `convert_scene`, `convert_scene_unit`, `force_front_x_axis`, and
+`coordinate_system_policy` (`KEEP_XYZ_AXES`, `MATCH_UP_AXIS` or
+`MATCH_UP_FORWARD_AXES`). `native/native_asset_contract.py` is shared by the
+planner and Editor worker; its hash is retained alongside the producer/worker
+hashes. The planner validates complete settings before starting the Editor.
+
+### SkeletalMesh settings
+
+Additional fields: `skeleton`, `physics_asset`, `normal_import_method`,
+`normal_generation_method`, `import_mesh_lods`, `preserve_smoothing_groups`,
+`import_meshes_in_bone_hierarchy`, `import_morph_targets`,
+`expected_morph_targets`, `material_slots`, `use_t0_as_ref_pose` and
+`keep_sections_separate`. Switches are real booleans; normal settings name actual
+Unreal enum members. Material slots name pinned or earlier-produced
+MaterialInterface assets in FBX order. `physics_asset` is null or an exact pinned
+or earlier-produced PhysicsAsset; automatic physics construction is disabled.
+
+`skeleton` has exactly one of two forms:
+
+- `{"existing":"/Game/Path/Rig.Rig"}` uses that exact pinned or earlier-produced
+  Skeleton. It may not be modified or extended implicitly.
+- `{"create":"Characters/Body_Skeleton"}` declares the real companion output
+  when the row's `relative_path` is `Characters/Body`. The name must be the actual
+  adjacent FBX output, `<relative_path>_Skeleton`. No empty Skeleton is synthesized.
+
+The importer reads geometry, skinning and weights together. It verifies the
+actual skeleton/physics binding, material-slot count and exact morph names, then
+saves an explicitly new original Skeleton before its dependent mesh. The
+companion participates in declared-output collision checks, hashes, sidecar
+inventory and recovery. Later animation rows may consume its exact object path.
+
+### AnimSequence settings
+
+Additional fields: `skeleton`, `animation_length`, `frame_range`, `sample_rate`,
+`preserve_local_transform`, `import_custom_attribute`, `remove_redundant_keys`,
+`import_bone_tracks`, `expected_bone_tracks`, `enable_root_motion`,
+`force_root_lock`, `root_motion_root_lock`, `use_normalized_root_motion_scale`,
+`loop`, positive `rate_scale`, `snap_to_closest_frame_boundary` and
+`import_meshes_in_bone_hierarchy`.
+
+`skeleton` identifies an actual Skeleton. Range policy is
+`FBXALIT_EXPORTED_TIME`, `FBXALIT_ANIMATED_KEY` or `FBXALIT_SET_RANGE`;
+`frame_range` has two ordered nonnegative source frame integers, or `[0,0]` when
+unused. `sample_rate` is a nonnegative integer: zero selects native source-rate
+calculation; positive values explicitly request resampling. The implicit 30 FPS
+override is disabled. Root locking uses `REF_POSE`, `ANIM_FIRST_FRAME` or `ZERO`.
+
+Actual skeleton identity, exact bone-track names, finite duration, sampled-frame
+and sampled-key counts enter the receipt. Root-motion/loop/rate choices are
+retained. These measure imported data; they do not certify motion quality.
+General curve metadata is not added to an existing Skeleton. Any attempt to dirty
+a pre-existing native dependency fails before saving the new asset. Additional
+undeclared meshes, clips, materials, Skeletons or physics packages fail the exact
+output inventory. Partial work remains available for diagnosis.
+
+One animation row expects one real clip; multiple takes require separately
+exported source clips. Source-revision replacement, arbitrary retargeting,
+physics synthesis and AnimationBlueprint/Control Rig generation remain distinct
+production capabilities. No Editor invocation, FBX import or device motion
+qualification was run in this implementation turn.
+
+Primary Unreal 5.8 contracts:
+[FbxSkeletalMeshImportData](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/FbxSkeletalMeshImportData),
+[FbxAnimSequenceImportData](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/FbxAnimSequenceImportData),
+[SkeletalMesh](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/SkeletalMesh),
+[AnimSequence](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/AnimSequence),
+[CoordinateSystemPolicy](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/CoordinateSystemPolicy),
+[EditorLoadingAndSavingUtils](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/EditorLoadingAndSavingUtils).

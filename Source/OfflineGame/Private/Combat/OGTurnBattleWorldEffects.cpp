@@ -31,6 +31,14 @@ bool FOGTurnBattle::AdvanceNativeWorldEffectFrontier(int64 At,FString& Error)
         TSet<FOGContentId> Frozen; CollectNativeWorldFrozenEffects(Holder,Frozen);
         for (auto& Instance:Holder.NativeEffects)
         {
+            if (Instance.bUsesExactClock)
+            {
+                const auto* Definition=NativeEffectDefinitions.Find(Instance.EffectId);
+                if (!Definition || !AdvanceNativeEffectWorldClock(Instance,*Definition,
+                    Frozen.Contains(Instance.EffectId)?0:Elapsed,At,Error))
+                { if (Error.IsEmpty()) Error=TEXT("The World effect lost its original exact clock definition."); return false; }
+                continue;
+            }
             if (!Frozen.Contains(Instance.EffectId)) continue;
             const auto Shift=[&](int64& Deadline)
             {
@@ -142,12 +150,18 @@ bool FOGTurnBattle::ProcessNativeWorldEffectClock(int64 At,FString& Error)
         // Commit this due tick even when the next one is beyond expiry or
         // beyond the current clock representation. Keep the effect itself;
         // never saturate a successor into a duplicate at the clock endpoint.
-        int64 Next=0;
-        if (!OGCheckedCombatClock::TryAdd(Instance.NextWorldTickMilliseconds,Interval,Next) ||
-            (Instance.ExpiresAtWorldMilliseconds>=0 && Next>Instance.ExpiresAtWorldMilliseconds))
-            Stored->NextWorldTickMilliseconds=-1;
+        if (Stored->bUsesExactClock)
+        {
+            if (!ConsumeNativeEffectWorldPulse(*Stored,*D,Error)) return false;
+        }
         else
-            Stored->NextWorldTickMilliseconds=Next;
+        {
+            int64 Next=0;
+            if (!OGCheckedCombatClock::TryAdd(Instance.NextWorldTickMilliseconds,Interval,Next) ||
+                (Instance.ExpiresAtWorldMilliseconds>=0 && Next>Instance.ExpiresAtWorldMilliseconds))
+                Stored->NextWorldTickMilliseconds=-1;
+            else Stored->NextWorldTickMilliseconds=Next;
+        }
         if (Target->IsAlive() && Target->Presence!=EOGCombatPresence::Removed)
         {
             FOGLargeNumber Amount;

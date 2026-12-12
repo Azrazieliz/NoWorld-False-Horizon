@@ -3,10 +3,12 @@
 #include "GameFramework/Actor.h"
 #include "Content/OGContentId.h"
 #include "World/OGEcologySourceProvider.h"
+#include "Persistence/OGWorldStore.h"
 #include "OGPackagedEcologySource.generated.h"
 
 class UStaticMeshComponent;
 class UOGEcologyHarvestDefinition;
+class UOGGameCoreSubsystem;
 
 /** Reusable native source actor for an independently authored World package.
  * Its identity, mesh, location and harvest rule are authored, not generated
@@ -28,8 +30,19 @@ public:
         const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,const FOGEcologyPhysicalContactAuthority&, FString& Error) override;
     virtual void BeginPlay() override;
     virtual void Tick(float DeltaSeconds) override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+    const UOGEcologyHarvestDefinition* ReadCanonicalBinding(FString& Error) const;
     const UOGEcologyHarvestDefinition* ReadBinding(FString& Error) const;
+    TWeakObjectPtr<UOGGameCoreSubsystem> ObservedCore;
+    TSharedPtr<FOGWorldStoreCommittedEvents> SourceFeed,LocationFeed;
+    FDelegateHandle SourceHandle,LocationHandle,RuntimeHandle,DefinitionHandle;
+    FOGEntityId ObservedLocation;
+    bool bPresenceDirty=true,bProjectionWasReady=false;
+    void ObserveRuntime();
+    void Invalidate(const TArray<FOGWorldEvent>& Events);
+    void DefinitionsChanged(int64 Revision);
+    void ReleaseRuntime();
     void RefreshCanonicalPresence();
 };

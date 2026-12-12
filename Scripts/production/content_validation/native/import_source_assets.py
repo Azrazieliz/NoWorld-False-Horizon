@@ -4,9 +4,13 @@ import json
 import math
 import os
 import re
+import sys
 import uuid
 from pathlib import Path
 import unreal
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from native_asset_contract import declared_outputs, validate_motion_settings
 
 
 def require(condition, message):
@@ -58,12 +62,14 @@ def native_source(path, expected_class, project, sources, produced):
     require(isinstance(path, str) and re.fullmatch(r'/Game/[A-Za-z0-9_/]+\.[A-Za-z0-9_]+', path),
             'A native dependency requires an exact existing source-owned object')
     package, name = path.split('.')
-    require(package.rsplit('/', 1)[1] == name, 'Material must identify the actual top-level native asset')
+    require(package.rsplit('/', 1)[1] == name, 'Dependency must identify the actual top-level native asset')
     source = project.parent / 'Content' / (package.removeprefix('/Game/') + '.uasset')
     expected = sources.get(str(source), produced.get(str(source)))
     require(expected and digest(source) == expected, 'Native dependency is not pinned or produced earlier by this exact job')
     loaded = unreal.EditorAssetLibrary.load_asset(path)
     require(isinstance(loaded, expected_class), 'Actual native dependency has another type or is unavailable: ' + path)
+    require(package not in {item.get_path_name() for item in unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages()},
+            'Native dependency has uncommitted in-memory changes: ' + path)
     return loaded
 
 
@@ -120,9 +126,19 @@ def import_one(row, scope, project, sources, produced):
             digest(source) == row['source']['sha256'], 'Actual import source changed')
     settings = row['settings']
     kind = row['kind']
+    validate_motion_settings(row)
+    declared = {scope + '/' + name + '.' + name.rsplit('/', 1)[1]: output_kind
+                for name, output_kind in declared_outputs(row)}
+    for path in declared:
+        require(not unreal.EditorAssetLibrary.does_asset_exist(path), 'Declared import output already exists: ' + path)
+    dirty_before = {package.get_path_name() for package in unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages()}
     options = None
     materials = []
     asset = None
+    skeleton = None
+    physics = None
+    companions = []
+    evidence = {}
     if kind == 'Texture2D':
         require(source.suffix.lower() in ('.png', '.tga', '.jpg', '.jpeg', '.bmp', '.exr'), 'Unsupported texture source format')
         exact_fields(settings, ('srgb', 'compression_settings', 'lod_group', 'mip_gen_settings'))
@@ -170,6 +186,58 @@ def import_one(row, scope, project, sources, produced):
         data.set_editor_property('import_uniform_scale', settings['uniform_scale'])
         data.set_editor_property('normal_import_method', enum(unreal.FBXNormalImportMethod, settings['normal_import_method']))
         asset_class = unreal.StaticMesh
+    elif kind in ('SkeletalMesh', 'AnimSequence'):
+        require(source.suffix.lower() == '.fbx', 'Actual skeletal and motion import requires original FBX source')
+        factory = unreal.FbxFactory()
+        options = unreal.FbxImportUI()
+        is_mesh = kind == 'SkeletalMesh'
+        for key, value in (('automated_import_should_detect_type', False), ('import_mesh', is_mesh),
+                           ('import_as_skeletal', True), ('import_animations', not is_mesh),
+                           ('import_materials', False), ('import_textures', False), ('create_physics_asset', False)):
+            options.set_editor_property(key, value)
+        options.set_editor_property('mesh_type_to_import',
+            unreal.FBXImportType.FBXIT_SKELETAL_MESH if is_mesh else unreal.FBXImportType.FBXIT_ANIMATION)
+        if is_mesh:
+            reference = settings['skeleton'].get('existing')
+            skeleton = native_source(reference, unreal.Skeleton, project, sources, produced) if reference else None
+            physics = native_source(settings['physics_asset'], unreal.PhysicsAsset, project, sources, produced) \
+                if settings['physics_asset'] is not None else None
+            options.set_editor_property('physics_asset', physics)
+            options.set_editor_property('override_full_name', True)
+            materials = [native_source(path, unreal.MaterialInterface, project, sources, produced)
+                         for path in settings['material_slots']]
+            data = options.get_editor_property('skeletal_mesh_import_data')
+            for key in ('import_mesh_lods', 'preserve_smoothing_groups', 'import_meshes_in_bone_hierarchy',
+                        'import_morph_targets', 'use_t0_as_ref_pose', 'keep_sections_separate'):
+                data.set_editor_property(key, settings[key])
+            data.set_editor_property('update_skeleton_reference_pose', False)
+            data.set_editor_property('import_content_type', unreal.FBXImportContentType.FBXICT_ALL)
+            data.set_editor_property('reorder_material_to_fbx_order', True)
+            data.set_editor_property('normal_import_method', enum(unreal.FBXNormalImportMethod, settings['normal_import_method']))
+            data.set_editor_property('normal_generation_method', enum(unreal.FBXNormalGenerationMethod, settings['normal_generation_method']))
+            asset_class = unreal.SkeletalMesh
+        else:
+            skeleton = native_source(settings['skeleton'], unreal.Skeleton, project, sources, produced)
+            options.set_editor_property('override_animation_name', leaf)
+            data = options.get_editor_property('anim_sequence_import_data')
+            for key in ('preserve_local_transform', 'import_custom_attribute', 'remove_redundant_keys',
+                        'import_bone_tracks', 'snap_to_closest_frame_boundary', 'import_meshes_in_bone_hierarchy'):
+                data.set_editor_property(key, settings[key])
+            data.set_editor_property('animation_length', enum(unreal.FBXAnimationLengthImportType, settings['animation_length']))
+            data.set_editor_property('frame_import_range', unreal.Int32Interval(min=settings['frame_range'][0], max=settings['frame_range'][1]))
+            data.set_editor_property('use_default_sample_rate', False)
+            data.set_editor_property('custom_sample_rate', settings['sample_rate'])
+            data.set_editor_property('add_curve_metadata_to_skeleton', False)
+            data.set_editor_property('do_not_import_curve_with_zero', False)
+            asset_class = unreal.AnimSequence
+        options.set_editor_property('skeleton', skeleton)
+        for key in ('convert_scene', 'convert_scene_unit', 'force_front_x_axis'):
+            data.set_editor_property(key, settings[key])
+        data.set_editor_property('coordinate_system_policy', enum(unreal.CoordinateSystemPolicy, settings['coordinate_system_policy']))
+        data.set_editor_property('import_translation', unreal.Vector(*vector(settings['translation_cm'])))
+        pitch, yaw, roll = vector(settings['rotation_degrees'])
+        data.set_editor_property('import_rotation', unreal.Rotator(pitch=pitch, yaw=yaw, roll=roll))
+        data.set_editor_property('import_uniform_scale', settings['uniform_scale'])
     elif kind == 'MaterialInstanceConstant':
         require(source.suffix.lower() == '.json', 'Material instance source must be its actual JSON construction')
         exact_fields(settings, ())
@@ -187,9 +255,21 @@ def import_one(row, scope, project, sources, produced):
             task.set_editor_property('options', options)
         unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
         objects = list(task.get_objects())
-        require(len(objects) == 1 and set(task.get_editor_property('imported_object_paths')) == {expected},
-                'Importer did not produce the exact single requested asset; preserve partial output for diagnosis')
-        asset = objects[0]
+        # A skeletal FBX can create its explicitly declared companion Skeleton.
+        # Some factories report only the primary object; the full asset registry
+        # and final package inventory below must still equal the declared outputs.
+        reported = {unreal.EditorAssetLibrary.get_path_name_for_loaded_asset(obj) for obj in objects}
+        reported.update(task.get_editor_property('imported_object_paths'))
+        require(expected in reported and reported <= set(declared),
+                'Importer produced another object; preserve partial output for diagnosis')
+        asset = unreal.EditorAssetLibrary.load_asset(expected)
+        for path, output_kind in declared.items():
+            if path == expected:
+                continue
+            companion = unreal.EditorAssetLibrary.load_asset(path)
+            require(output_kind == 'Skeleton' and isinstance(companion, unreal.Skeleton),
+                    'FBX importer did not create its declared original skeleton')
+            companions.append((companion, path, output_kind))
     require(isinstance(asset, asset_class) and unreal.EditorAssetLibrary.get_path_name_for_loaded_asset(asset) == expected,
             'Native producer returned another object path or class')
     if kind == 'Texture2D':
@@ -205,12 +285,63 @@ def import_one(row, scope, project, sources, produced):
                 'Actual mesh material slots differ from the explicit source mapping')
         for index, value in enumerate(materials):
             asset.set_material(index, value)
+    elif kind == 'SkeletalMesh':
+        actual_skeleton = asset.get_editor_property('skeleton')
+        if companions:
+            skeleton = companions[0][0]
+        require(actual_skeleton == skeleton and isinstance(skeleton, unreal.Skeleton),
+                'Imported mesh is bound to another skeleton')
+        require(asset.get_editor_property('physics_asset') == physics, 'Importer substituted an undeclared physics asset')
+        slots = list(asset.get_editor_property('materials'))
+        require(len(slots) == len(materials), 'Imported skeletal material slots differ from the explicit source mapping')
+        for slot, material in zip(slots, materials):
+            slot.set_editor_property('material_interface', material)
+        asset.set_editor_property('materials', slots)
+        morphs = list(asset.get_all_morph_target_names())
+        require({name.casefold() for name in morphs} ==
+                {name.casefold() for name in settings['expected_morph_targets']},
+                'Imported morph targets differ from the actual authored source inventory')
+        evidence = {'skeleton': skeleton.get_path_name(), 'morph_targets': morphs,
+                    'material_slots': [str(slot.get_editor_property('material_slot_name')) for slot in slots],
+                    'physics_asset': physics.get_path_name() if physics else None}
+    elif kind == 'AnimSequence':
+        require(asset.get_editor_property('skeleton') == skeleton, 'Imported motion is bound to another skeleton')
+        tracks = [str(name) for name in asset.get_editor_property('animation_track_names')]
+        require({name.casefold() for name in tracks} ==
+                {name.casefold() for name in settings['expected_bone_tracks']},
+                'Actual imported bone tracks differ from the declared source motion')
+        for key in ('enable_root_motion', 'force_root_lock', 'use_normalized_root_motion_scale', 'loop', 'rate_scale'):
+            asset.set_editor_property(key, settings[key])
+        asset.set_editor_property('root_motion_root_lock', enum(unreal.RootMotionRootLock, settings['root_motion_root_lock']))
+        duration = asset.get_editor_property('sequence_length')
+        frames = asset.get_editor_property('number_of_sampled_frames')
+        keys = asset.get_editor_property('number_of_sampled_keys')
+        require(math.isfinite(duration) and duration >= 0 and frames >= 0 and keys > 0,
+                'Imported animation has no actual finite sampled source data')
+        evidence = {'skeleton': skeleton.get_path_name(), 'bone_tracks': tracks,
+                    'duration_seconds': duration, 'sampled_frames': frames, 'sampled_keys': keys}
+    dirty_after = {package.get_path_name() for package in unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages()}
+    require((dirty_after - dirty_before) <= {path.split('.')[0] for path in declared},
+            'Import attempted to change a pre-existing native dependency; preserve the failed workspace')
+    # Save the real newly imported Skeleton before its dependent mesh. Existing
+    # rigs and physics assets are never saved or silently extended by this job.
+    companion_outputs = []
+    for companion, path, output_kind in companions:
+        unreal.EditorAssetLibrary.set_metadata_tag(companion, 'NoWorld.SourceSHA256', row['source']['sha256'])
+        require(unreal.EditorAssetLibrary.save_loaded_asset(companion, only_if_is_dirty=False), 'Imported skeleton could not be saved')
+        filename = project.parent / 'Content' / (path.split('.')[0].removeprefix('/Game/') + '.uasset')
+        require(filename.is_file() and not filename.is_symlink(), 'Actual imported skeleton source is unavailable')
+        companion_outputs.append(dict(file_pin(filename), asset=path, kind=output_kind,
+                                      source=row['source'], settings=settings))
     unreal.EditorAssetLibrary.set_metadata_tag(asset, 'NoWorld.SourceSHA256', row['source']['sha256'])
     require(unreal.EditorAssetLibrary.save_loaded_asset(asset, only_if_is_dirty=False), 'Native imported asset could not be saved')
     require(digest(source) == row['source']['sha256'], 'Source changed during native import')
     output = project.parent / 'Content' / (package.removeprefix('/Game/') + '.uasset')
     require(output.is_file() and not output.is_symlink(), 'Actual imported native source package is unavailable')
-    return dict(file_pin(output), asset=expected, kind=kind, source=row['source'], settings=settings)
+    result = dict(file_pin(output), asset=expected, kind=kind, source=row['source'], settings=settings)
+    if evidence:
+        result['native_evidence'] = evidence
+    return [result] + companion_outputs
 
 
 def main():
@@ -236,13 +367,13 @@ def main():
     require(root.resolve() == root and (not root.exists() or not any(root.rglob('*'))) and
             not unreal.EditorAssetLibrary.list_assets(scope, recursive=True, include_folder=False),
             'Actual import subtree is already occupied')
-    names = [row['relative_path'].casefold() for row in plan['assets']]
+    names = [name.casefold() for row in plan['assets'] for name, _ in declared_outputs(row)]
     require(names and len(set(names)) == len(names), 'Import outputs must be unique')
     outputs, produced = [], {}
     for row in plan['assets']:
-        output = import_one(row, scope, project, sources, produced)
-        outputs.append(output)
-        produced[output['path']] = output['sha256']
+        for output in import_one(row, scope, project, sources, produced):
+            outputs.append(output)
+            produced[output['path']] = output['sha256']
     expected_assets = {row['asset'] for row in outputs}
     require(set(unreal.EditorAssetLibrary.list_assets(scope, recursive=True, include_folder=False)) == expected_assets,
             'Native import introduced undeclared objects')

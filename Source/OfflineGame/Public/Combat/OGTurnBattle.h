@@ -645,6 +645,18 @@ private:
     bool ExecuteNativeEffectDetonation(const FOGResolvedCombatAction& Action,const FOGNativeAbilityEffectOperation& Operation,
         int32 Index,const FOGEntityId& Target,FOGDeterministicRng& Rng,FString& Error);
     bool ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FString& Error);
+    bool InitializeNativeEffectClock(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,
+        const FOGNativeAbilityEffectOperation& Operation,const FOGNativeEffectInstance* Inherited,FString& Error);
+    bool ProjectNativeEffectClock(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,
+        EOGCombatExecutionMode Mode,int64 WorldFrontier,FString& Error) const;
+    bool ValidateNativeEffectClock(const FOGCombatUnitState& Holder,const FOGNativeEffectInstance& Instance,
+        const FOGNativeEffectDefinition& Definition,FString& Error) const;
+    bool ConvertNativeEffectClocks(EOGCombatExecutionMode Destination,FString& Error);
+    bool AdvanceNativeEffectTurnClock(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,
+        bool& bPulse,FString& Error) const;
+    bool AdvanceNativeEffectWorldClock(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,
+        int64 Elapsed,int64 WorldFrontier,FString& Error) const;
+    bool ConsumeNativeEffectWorldPulse(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,FString& Error) const;
     void CollectNativeWorldFrozenEffects(const FOGCombatUnitState& Holder,TSet<FOGContentId>& Out) const;
     /** Advance only the shared World frontier, retaining each frozen status's
      * exact remaining lifetime and interval. Other encounter clocks keep running. */

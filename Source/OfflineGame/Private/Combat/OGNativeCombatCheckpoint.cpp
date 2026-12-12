@@ -28,7 +28,8 @@ namespace
 // v23 adds standalone clock isolation and authored aggregate detonation operations.
 // v24 retains the ordered independently launched deliveries of each source step.
 // v25 preserves authored rational cooldown progress and its exact source.
-constexpr int32 CheckpointVersion=25;
+// v26 retains exact source-authored finite effect time and periodic phase.
+constexpr int32 CheckpointVersion=26;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -211,6 +212,9 @@ public:
         if (E.ClockUnitId!=ExpectedOwner || !B.FindUnit(E.SourceUnitId) ||
             !OGCheckedCombatClock::IsNextActionReady(B.NativeOwnerActions.FindRef(ExpectedOwner),E.AppliedAtOwnerAction))
             return false;
+        if (D.HasClockConversion() || E.bUsesExactClock)
+        { FString Error; return B.ValidateNativeEffectClock(Target,E,D,Error); }
+        if (E.ExactClockRemainingUnits!=-1 || E.ExactClockNextPulseUnits!=-1 || E.ExactClockConversionSequence!=-1) return false;
         const auto Kind=D.Effect.Lifetime.Kind;
         const bool bTurnLifetime=Kind==EOGEffectLifetimeKind::Turns;
         if (B.State.ExecutionMode==EOGCombatExecutionMode::Turn)
@@ -1377,7 +1381,7 @@ public:
         for (const auto& E:B.Log.Events)
         {
             if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence ||
-                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::CooldownClockConverted)) return Bad();
+                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::EffectClockConverted)) return Bad();
             if (E.Type==EOGCombatLogEventType::BattleEnded) ++BattleEndReceipts;
             if (E.Type==EOGCombatLogEventType::CanonicalOperationApplied)
             {

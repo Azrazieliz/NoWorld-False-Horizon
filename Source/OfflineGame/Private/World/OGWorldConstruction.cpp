@@ -305,10 +305,16 @@ bool FOGWorldConstructionService::Construct(IOGWorldStore& Store,FOGOptionalPack
     Admission->SetStringField(TEXT("cause_type"),Cause.EventType.ToString());
     auto Work=MakeShared<FJsonObject>(); Work->SetObjectField(TEXT("admission"),Admission);
     Work->SetObjectField(TEXT("progress"),ProgressEvidence({},0)); Work->SetStringField(TEXT("status"),TEXT("pending"));
+    FOGWorldEvent AdmissionReceipt; AdmissionReceipt.EventId=AdmissionIdFor(Request.RequestId);
+    AdmissionReceipt.EventType=TEXT("world.construction_requested"); AdmissionReceipt.PrimaryEntity=Request.RequestId;
+    AdmissionReceipt.WorldTick=Context.WorldTick; AdmissionReceipt.PayloadJson=Write(Admission);
+    AdmissionReceipt.RelatedEntities={Request.CauseEventId,Request.ParentLocationId,WorkId};
+    // Planning evidence contains technical source/context witnesses, not a
+    // player-facing accomplishment. Only actual completed geography is public.
+    AdmissionReceipt.bChronicleEligible=false;
     FTransaction Transaction(Store,Error); if (!Transaction) return false;
     if (!Save(Store,WorkId,TEXT("world_construction_work"),Context.WorldTick,Work,Error) ||
-        !Emit(Store,AdmissionIdFor(Request.RequestId),TEXT("world.construction_requested"),Request.RequestId,Context.WorldTick,
-            Admission,{Request.CauseEventId,Request.ParentLocationId,WorkId},Error) || !Transaction.Commit()) return false;
+        !Store.AppendWorldEvent(AdmissionReceipt,Error) || !Transaction.Commit()) return false;
     Created.Add(WorkId); return true;
 }
 
