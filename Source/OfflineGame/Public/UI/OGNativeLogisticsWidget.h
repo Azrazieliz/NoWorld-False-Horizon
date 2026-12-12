@@ -89,6 +89,13 @@ private:
     FOGLogisticsDepartureReview Reviewed;
     FOGShipmentRequest ReviewedRequest;
     FOGWorldEventCursor HistoryBefore,HistoryNext;
+    FOGLogisticsShipmentView RerouteShipment;
+    TArray<FOGEntityId> ReroutePath;
+    FOGEntityId RerouteRequest;
+    void ClearReroute();
+    bool ReadOnwardPath(IOGWorldStore& Store,const FOGEntityId& ShipmentId,int64 Tick,
+        FOGLogisticsShipmentView& Out,TArray<FOGEntityId>& OutPath,FString& Error) const;
+    void BuildRerouteReview(IOGWorldStore& Store,int64 Tick);
     TArray<FOGWorldEventCursor> HistoryBack;
     FString Feedback,FocusAction;
     bool bBusy=false;
