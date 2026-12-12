@@ -241,13 +241,17 @@ struct OFFLINEGAME_API FOGNativeEffectStackContribution
     GENERATED_BODY()
     UPROPERTY() FOGEntityId SourceUnitId;
     UPROPERTY() FOGContentId SourceSkillId;
+    /** Exact accepted native source, independent of the contributor's current form. */
+    UPROPERTY() FOGContentId SourceVersionId;
+    UPROPERTY() FString SourceAbilityKey;
     UPROPERTY() FOGEntityId ActionId;
     UPROPERTY() int32 OperationIndex=INDEX_NONE;
     UPROPERTY() int32 Stacks=0;
     UPROPERTY() int64 ApplicationSequence=-1;
     bool operator==(const FOGNativeEffectStackContribution& Other) const
     {
-        return SourceUnitId==Other.SourceUnitId && SourceSkillId==Other.SourceSkillId && ActionId==Other.ActionId &&
+        return SourceUnitId==Other.SourceUnitId && SourceSkillId==Other.SourceSkillId &&
+            SourceVersionId==Other.SourceVersionId && SourceAbilityKey==Other.SourceAbilityKey && ActionId==Other.ActionId &&
             OperationIndex==Other.OperationIndex && Stacks==Other.Stacks && ApplicationSequence==Other.ApplicationSequence;
     }
 };
@@ -261,6 +265,10 @@ struct OFFLINEGAME_API FOGNativeEffectInstance
     UPROPERTY(BlueprintReadOnly) FOGContentId EffectId;
     UPROPERTY(BlueprintReadOnly) FOGEntityId SourceUnitId;
     UPROPERTY(BlueprintReadOnly) FOGContentId SourceSkillId;
+    /** The actual admitted ability that last applied this instance. Legacy
+     * checkpoints may lack both values; never reconstruct them from today's form. */
+    UPROPERTY(BlueprintReadOnly) FOGContentId SourceVersionId;
+    UPROPERTY(BlueprintReadOnly) FString SourceAbilityKey;
     UPROPERTY(BlueprintReadOnly) FOGEntityId CompositionParentInstanceId;
     UPROPERTY(BlueprintReadOnly) FOGEntityId CompositionParentHolderId;
     UPROPERTY(BlueprintReadOnly) FOGContentId CompositionParentEffectId;

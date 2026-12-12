@@ -192,6 +192,11 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
     if (ApplicationAction)
     {
         Json->SetStringField(TEXT("application_action_id"),ApplicationAction->ToString());
+        if (!Instance.SourceAbilityKey.IsEmpty())
+        {
+            Json->SetStringField(TEXT("source_ability_key"),Instance.SourceAbilityKey);
+            Json->SetStringField(TEXT("source_version_id"),Instance.SourceVersionId.ToString());
+        }
         Json->SetNumberField(TEXT("operation_index"),OperationIndex);
         Json->SetNumberField(TEXT("requested_stacks"),RequestedStacks);
         Json->SetNumberField(TEXT("prior_stacks"),PriorStacks);
@@ -211,6 +216,11 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
         Parent->SetStringField(TEXT("effect_id"),CompositionSource->EffectId.ToString());
         Parent->SetStringField(TEXT("original_source_id"),CompositionSource->SourceUnitId.ToString());
         Parent->SetStringField(TEXT("original_skill_id"),CompositionSource->SourceSkillId.ToString());
+        if (!CompositionSource->SourceAbilityKey.IsEmpty())
+        {
+            Parent->SetStringField(TEXT("original_ability_key"),CompositionSource->SourceAbilityKey);
+            Parent->SetStringField(TEXT("original_version_id"),CompositionSource->SourceVersionId.ToString());
+        }
         Parent->SetNumberField(TEXT("stacks"),CompositionSource->Stacks);
         Parent->SetStringField(TEXT("magnitude_per_stack_exact"),CompositionSource->MagnitudePerStack.ToExactString());
         Parent->SetStringField(TEXT("remaining_layer_exact"),CompositionSource->BarrierRemaining.ToExactString());
@@ -223,6 +233,7 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
         Json->SetStringField(TEXT("layer_kind"),D->Mechanic==EOGNativeEffectMechanic::OverflowHp?TEXT("overflow_hp"):
             D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier?TEXT("overheal_barrier"):TEXT("ordinary_effect"));
     FOGCombatLogEvent Event; Event.Type=Type; Event.SourceUnitId=Source; Event.TargetUnitId=Target; Event.SkillId=Skill;
+    if (ApplicationAction) Event.AcceptedSkillVersionId=Instance.SourceVersionId;
     Event.PayloadJson.Reset();
     FJsonSerializer::Serialize(Json,TJsonWriterFactory<>::Create(&Event.PayloadJson));
     const int64 Sequence=Log.GetNextSequence();
@@ -267,8 +278,18 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     I.ClockUnitId=D.Clock==EOGNativeEffectClock::SourceActions?Action.SourceUnitId:TargetId;
     I.AppliedAtOwnerAction=NativeOwnerActions.FindRef(I.ClockUnitId);
     const auto* DeliverySource=FindUnit(Action.SourceUnitId);
-    const bool FinishedDelivery=DeliverySource && HasNativeProjectileProof(*DeliverySource,Action.SkillId) &&
-        NativeProjectileProof.GetValue().CastId==Action.ActionId && WorldDeliveryRoots.Contains(Action.ActionId);
+    const auto* AppliedAbility=DeliverySource?FindNativeAbility(*DeliverySource,Action.SkillId):nullptr;
+    if (!DeliverySource || !AppliedAbility || !AppliedAbility->Effects.IsValidIndex(OperationIndex) ||
+        !AppliedAbility->Effects[OperationIndex].IsEffectApplication() || AppliedAbility->Effects[OperationIndex].Id!=D.Effect.EffectId)
+    { Error=TEXT("Effect application lost its exact admitted native ability/operation."); return false; }
+    const bool AcceptedDelivery=HasNativeProjectileProof(*DeliverySource,Action.SkillId) &&
+        NativeProjectileProof.GetValue().CastId==Action.ActionId;
+    I.SourceVersionId=AcceptedDelivery?NativeProjectileProof.GetValue().AcceptedVersion:DeliverySource->SkillSet.CurrentForm;
+    I.SourceAbilityKey=NativeAbilityStorageKey(*AppliedAbility);
+    if (!I.SourceVersionId.IsValid() || NativeAbilities.Find(I.SourceAbilityKey)!=AppliedAbility ||
+        !AppliedAbility->MatchesSource(DeliverySource->IdentityId,I.SourceVersionId))
+    { Error=TEXT("Effect application has no matching accepted Version and definition key."); return false; }
+    const bool FinishedDelivery=AcceptedDelivery && WorldDeliveryRoots.Contains(Action.ActionId);
     if (Action.InterruptPriority==0 && I.ClockUnitId==Action.SourceUnitId && !FinishedDelivery)
     {
         if (I.AppliedAtOwnerAction==MAX_int64) { Error=TEXT("Effect application clock exhausted."); return false; }
@@ -380,6 +401,7 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         {
             FOGNativeEffectStackContribution Contribution;
             Contribution.SourceUnitId=Action.SourceUnitId; Contribution.SourceSkillId=Action.SkillId;
+            Contribution.SourceVersionId=I.SourceVersionId; Contribution.SourceAbilityKey=I.SourceAbilityKey;
             Contribution.ActionId=Action.ActionId; Contribution.OperationIndex=OperationIndex;
             Contribution.Stacks=Added; Contribution.ApplicationSequence=Log.GetNextSequence();
             I.StackContributions.Add(MoveTemp(Contribution));

@@ -284,7 +284,8 @@ bool FOGNativeEffectInstance::operator==(const FOGNativeEffectInstance& V) const
     return InstanceId==V.InstanceId && EffectId==V.EffectId && SourceUnitId==V.SourceUnitId &&
         CompositionParentInstanceId==V.CompositionParentInstanceId && CompositionParentHolderId==V.CompositionParentHolderId &&
         CompositionParentEffectId==V.CompositionParentEffectId &&
-        SourceSkillId==V.SourceSkillId && ClockUnitId==V.ClockUnitId && Stacks==V.Stacks &&
+        SourceSkillId==V.SourceSkillId && SourceVersionId==V.SourceVersionId && SourceAbilityKey==V.SourceAbilityKey &&
+        ClockUnitId==V.ClockUnitId && Stacks==V.Stacks &&
         StackContributions==V.StackContributions && LegacyUnattributedStacks==V.LegacyUnattributedStacks &&
         RemainingActions==V.RemainingActions && AppliedAtOwnerAction==V.AppliedAtOwnerAction &&
         ExpiresAtWorldMilliseconds==V.ExpiresAtWorldMilliseconds && NextWorldTickMilliseconds==V.NextWorldTickMilliseconds &&

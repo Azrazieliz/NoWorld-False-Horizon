@@ -97,8 +97,8 @@ bool FOGTurnBattle::ExecuteNativeEffectComposition(const FOGResolvedCombatAction
                     Effect.CompositionParentHolderId==HolderId && Effect.SourceUnitId==Action.SourceUnitId &&
                     Effect.SourceSkillId==Action.SkillId && Effect.EffectId==Snapshot.EffectId;
             }):nullptr;
-            if (!Received || Received->Stacks!=Snapshot.Stacks || Received->MagnitudePerStack!=Snapshot.MagnitudePerStack ||
-                Received->BarrierRemaining!=Snapshot.BarrierRemaining || Received->RemainingActions!=Snapshot.RemainingActions ||
+            if (!Received || Received->Stacks!=Snapshot.Stacks || !(Received->MagnitudePerStack==Snapshot.MagnitudePerStack) ||
+                !(Received->BarrierRemaining==Snapshot.BarrierRemaining) || Received->RemainingActions!=Snapshot.RemainingActions ||
                 Received->ExpiresAtWorldMilliseconds!=Snapshot.ExpiresAtWorldMilliseconds ||
                 Received->NextWorldTickMilliseconds!=Snapshot.NextWorldTickMilliseconds ||
                 Received->WorldTickIntervalMilliseconds!=Snapshot.WorldTickIntervalMilliseconds)

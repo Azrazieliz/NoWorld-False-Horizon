@@ -24,7 +24,8 @@ namespace
 // v9 uses the same payload but requires live-authored effect clock invariants.
 // v20 adds separately authored World clock isolation to the tagged effect definition.
 // v21 admits explicit whole-snapshot status transfer/theft and removal authority.
-constexpr int32 CheckpointVersion=21;
+// v22 retains exact accepted native source identity for effects and each merged contribution.
+constexpr int32 CheckpointVersion=22;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -227,13 +228,34 @@ public:
         const FOGCombatLogEvent* Entry;
         FOGContentId EffectId;
     };
+    static const FOGNativeAbilityDefinition* ResolveEffectAbility(const FOGTurnBattle& B,
+        const FOGEntityId& Source,const FOGContentId& Skill,const FOGContentId& Version,const FString& Key)
+    {
+        const auto* Owner=B.FindUnit(Source);
+        if (!Owner || !Skill.IsValid()) return nullptr;
+        // A pre-v22 image had no retained exact key. Keep the existing
+        // legacy verification; do not write an inferred historical key.
+        if (Key.IsEmpty() && Version.IsEmpty()) return B.FindNativeAbility(*Owner,Skill);
+        if (Key.IsEmpty() || !Version.IsValid()) return nullptr;
+        const auto* Definition=B.NativeAbilities.Find(Key);
+        return Definition && Definition->SkillId==Skill && B.NativeAbilityStorageKey(*Definition)==Key &&
+            Definition->MatchesSource(Owner->IdentityId,Version)?Definition:nullptr;
+    }
+    static bool MatchesEffectApplicationSource(const FOGCombatLogEvent& Entry,const TSharedPtr<FJsonObject>& Payload,
+        const FOGContentId& Version,const FString& Key)
+    {
+        if (Key.IsEmpty() && Version.IsEmpty()) return true; // legacy record
+        FString SavedKey,SavedVersion;
+        return Payload && Entry.AcceptedSkillVersionId==Version &&
+            Payload->TryGetStringField(TEXT("source_ability_key"),SavedKey) && SavedKey==Key &&
+            Payload->TryGetStringField(TEXT("source_version_id"),SavedVersion) && SavedVersion==Version.ToString();
+    }
     static bool HasExactEffectCause(const FOGTurnBattle& B,const FOGCombatUnitState& Target,
         const FOGNativeEffectInstance& E,const TMap<FOGEntityId,FEffectApplicationWitness>& LatestApplications,
         bool bHistoryTrimmed)
     {
-        const auto* Owner=B.FindUnit(E.SourceUnitId);
-        const auto* Ability=Owner && E.SourceSkillId.IsValid()?B.FindNativeAbility(*Owner,E.SourceSkillId):nullptr;
-        if (!Ability || !Ability->Effects.ContainsByPredicate([&](const auto& Op)
+        const auto* Ability=ResolveEffectAbility(B,E.SourceUnitId,E.SourceSkillId,E.SourceVersionId,E.SourceAbilityKey);
+        const auto MatchesOperation=[&](const FOGNativeAbilityEffectOperation& Op)
             {
                 return Op.IsEffectApplication() && Op.Id==E.EffectId &&
                     (E.CompositionParentInstanceId.IsValid()?
@@ -247,7 +269,8 @@ public:
                                     (Op.Operation==EOGNativeEffectOperation::ReplaceEffect || E.SourceUnitId!=Target.UnitEntityId)))):
                         (!Op.IsComposedApplication() && !E.CompositionParentHolderId.IsValid() && E.CompositionParentEffectId.IsEmpty())) &&
                     (!Op.bToSource || E.SourceUnitId==Target.UnitEntityId);
-            })) return false;
+            };
+        if (!Ability || !Ability->Effects.ContainsByPredicate(MatchesOperation)) return false;
 
         // A refresh retains the native instance ID. Use the latest available
         // actual application; don't reinterpret the merged contribution rule.
@@ -256,12 +279,21 @@ public:
         const auto* Entry=Witness->Entry;
         if (Witness->EffectId!=E.EffectId || Entry->SourceUnitId!=E.SourceUnitId || Entry->SkillId!=E.SourceSkillId ||
             Entry->TargetUnitId!=Target.UnitEntityId) return false;
-        if (!E.CompositionParentInstanceId.IsValid()) return true;
         TSharedPtr<FJsonObject> Application;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Entry->PayloadJson),Application) || !Application ||
+            !MatchesEffectApplicationSource(*Entry,Application,E.SourceVersionId,E.SourceAbilityKey)) return false;
+        if (!E.SourceAbilityKey.IsEmpty())
+        {
+            double Index=0;
+            if (!Application->TryGetNumberField(TEXT("operation_index"),Index) || !FMath::IsFinite(Index) ||
+                Index<0 || Index>MAX_int32 || FMath::FloorToDouble(Index)!=Index ||
+                !Ability->Effects.IsValidIndex(static_cast<int32>(Index)) ||
+                !MatchesOperation(Ability->Effects[static_cast<int32>(Index)])) return false;
+        }
+        if (!E.CompositionParentInstanceId.IsValid()) return true;
         const TSharedPtr<FJsonObject>* Parent=nullptr;
         FString ParentInstance,ParentHolder,ParentEffect;
-        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Entry->PayloadJson),Application) || !Application ||
-            !Application->TryGetObjectField(TEXT("composition_source"),Parent) || !Parent || !Parent->IsValid() ||
+        if (!Application->TryGetObjectField(TEXT("composition_source"),Parent) || !Parent || !Parent->IsValid() ||
             !(*Parent)->TryGetStringField(TEXT("instance_id"),ParentInstance) ||
             !(*Parent)->TryGetStringField(TEXT("holder_id"),ParentHolder) ||
             !(*Parent)->TryGetStringField(TEXT("effect_id"),ParentEffect)) return false;
@@ -290,8 +322,8 @@ public:
         int64 LastSequence=-1;
         for (const auto& Contribution:E.StackContributions)
         {
-            const auto* Source=B.FindUnit(Contribution.SourceUnitId);
-            const auto* Ability=Source?B.FindNativeAbility(*Source,Contribution.SourceSkillId):nullptr;
+            const auto* Ability=ResolveEffectAbility(B,Contribution.SourceUnitId,Contribution.SourceSkillId,
+                Contribution.SourceVersionId,Contribution.SourceAbilityKey);
             if (!Ability || !Ability->Effects.IsValidIndex(Contribution.OperationIndex) ||
                 !Ability->Effects[Contribution.OperationIndex].IsEffectApplication() ||
                 Ability->Effects[Contribution.OperationIndex].Id!=E.EffectId ||
@@ -307,6 +339,7 @@ public:
                 if (!Entry || Entry->SourceUnitId!=Contribution.SourceUnitId || Entry->SkillId!=Contribution.SourceSkillId ||
                     Entry->TargetUnitId!=Target.UnitEntityId ||
                     !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Entry->PayloadJson),Receipt) || !Receipt ||
+                    !MatchesEffectApplicationSource(*Entry,Receipt,Contribution.SourceVersionId,Contribution.SourceAbilityKey) ||
                     !Receipt->TryGetStringField(TEXT("instance_id"),InstanceText) || InstanceText!=E.InstanceId.ToString() ||
                     !Receipt->TryGetStringField(TEXT("application_action_id"),ActionText) || ActionText!=Contribution.ActionId.ToString() ||
                     !Receipt->TryGetNumberField(TEXT("operation_index"),Index) || Index!=Contribution.OperationIndex ||
