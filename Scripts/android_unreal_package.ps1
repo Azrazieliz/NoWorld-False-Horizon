@@ -16,6 +16,8 @@ $SourceCommit = (& git -C $Root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $SourceCommit -notmatch '^[0-9a-fA-F]{40}$') {
     throw "Native Android package requires a recorded GitHub source commit."
 }
+$SourceTree = (& git -C $Root rev-parse "HEAD^{tree}").Trim()
+if ($LASTEXITCODE -ne 0 -or $SourceTree -notmatch '^[0-9a-fA-F]{40}$') { throw "Cannot identify the Android packaging source tree." }
 $TrackedChanges = @(& git -C $Root status --porcelain --untracked-files=no)
 if ($LASTEXITCODE -ne 0 -or $TrackedChanges.Count -ne 0) {
     throw "Package from an isolated committed source checkout; do not identify modified tracked inputs as HEAD."
@@ -104,8 +106,12 @@ function Find-Unreal58 {
 
     foreach ($candidate in $candidates | Select-Object -Unique) {
         $runUat = Join-Path $candidate "Engine\Build\BatchFiles\RunUAT.bat"
-        if (Test-Path $runUat) {
-            return (Resolve-Path $candidate).Path
+        $versionFile = Join-Path $candidate "Engine\Build\Build.version"
+        if ((Test-Path $runUat) -and (Test-Path $versionFile)) {
+            $version = Get-Content -LiteralPath $versionFile -Raw | ConvertFrom-Json
+            if ($version.MajorVersion -eq 5 -and $version.MinorVersion -eq 8) {
+                return (Resolve-Path $candidate).Path
+            }
         }
     }
 
@@ -182,7 +188,7 @@ if ($InstallOnDevice -and -not $ExpectedSignerSha256) {
 }
 
 $AsterionPreparation = Join-Path $Root "Scripts\prepare_asterion_native.py"
-$AsterionArgs = @($AsterionPreparation, "--platform", "Android/arm64-v8a", "--materialize")
+$AsterionArgs = @($AsterionPreparation, "--platform", "Android/arm64-v8a", "--materialize", "--require-native")
 if ($python.Name -eq "py.exe") { $AsterionArgs = @("-3") + $AsterionArgs }
 $AsterionBefore = Invoke-Checked -FilePath $python.Source -Arguments $AsterionArgs | ConvertFrom-Json
 Write-Host "Asterion Android dependency: $($AsterionBefore.binary_evidence)"
@@ -231,6 +237,8 @@ if ($AsterionBefore.binary_sha256 -ne $AsterionAfter.binary_sha256) {
 }
 $AfterCommit = (& git -C $Root rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $AfterCommit -ne $SourceCommit) { throw "Source commit changed during Android packaging." }
+$AfterTree = (& git -C $Root rev-parse "HEAD^{tree}").Trim()
+if ($LASTEXITCODE -ne 0 -or $AfterTree -ne $SourceTree) { throw "Source tree changed during Android packaging." }
 $TrackedChanges = @(& git -C $Root status --porcelain --untracked-files=no)
 if ($LASTEXITCODE -ne 0 -or $TrackedChanges.Count -ne 0) { throw "Tracked source changed during Android packaging." }
 # Verify actual Android application signature and package identity.
@@ -266,6 +274,7 @@ $ReceiptPath = Join-Path $ArchiveDirectory "noworld_android_build_receipt.json"
 $Receipt = [ordered]@{
     schema = "noworld.android.build_receipt.v1"
     source_commit = $SourceCommit
+    source_tree = $SourceTree
     build_started_utc = $BuildStartUtc.ToString("o")
     apk_path = $Artifact.FullName
     apk_sha256 = (Get-FileHash -LiteralPath $Artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()

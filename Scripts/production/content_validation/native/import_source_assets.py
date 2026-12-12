@@ -27,7 +27,7 @@ def digest(path):
     return result.hexdigest()
 
 
-def read(path):
+def read(path, expected_sha256=None):
     def fields(items):
         result = {}
         for key, value in items:
@@ -36,7 +36,10 @@ def read(path):
         return result
     def nonfinite(value):
         raise ValueError('Nonfinite import input: ' + value)
-    return json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=fields, parse_constant=nonfinite)
+    raw = path.read_bytes()
+    if expected_sha256 is not None:
+        require(hashlib.sha256(raw).hexdigest() == expected_sha256, 'Import plan differs from the authorized launch bytes')
+    return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=fields, parse_constant=nonfinite)
 
 
 def file_pin(path):
@@ -351,8 +354,9 @@ def main():
     project = Path(os.environ['NOWORLD_ASSET_IMPORT_PROJECT']).resolve(strict=True)
     require(not receipt.exists() and not receipt.is_symlink(), 'Cannot replace an import receipt')
     require(unreal.SystemLibrary.get_engine_version().startswith('5.8.'), 'The NoWorld 5.8 native producer is required')
-    plan = read(plan_path)
-    stamp = digest(plan_path)
+    stamp = os.environ['NOWORLD_ASSET_IMPORT_PLAN_SHA256']
+    require(re.fullmatch('[0-9a-f]{64}', stamp), 'Missing authorized import plan digest')
+    plan = read(plan_path, stamp)
     require(plan.get('schema') == 'noworld.native-asset-import/1' and
             re.fullmatch(r'/Game/NoWorld/Packages/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)+', plan['output_root']),
             'Invalid actual native import plan')
@@ -365,6 +369,7 @@ def main():
         sources[row['path']] = row['sha256']
     scope = plan['output_root']
     with claim_authorized_worker(project, scope, os.environ.get('NOWORLD_NATIVE_WORKER_TOKEN')):
+        require(digest(plan_path) == stamp, 'Import plan changed before worker ownership')
         require(not receipt.exists() and not receipt.is_symlink() and receipt.parent.resolve() == receipt.parent,
                 'Cannot replace or redirect an import receipt')
         root = project.parent / 'Content' / scope.removeprefix('/Game/')

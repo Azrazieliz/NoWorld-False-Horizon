@@ -175,7 +175,8 @@ def produce(editor, editor_sha256, project, project_sha256, module_manifest, man
                 require(read(command_path)[0] == record, 'Unfinished import came from different source or tools')
             log_path = receipt.with_suffix(receipt.suffix + '.editor.' + uuid.uuid4().hex + '.log')
             environment = dict(os.environ, NOWORLD_ASSET_IMPORT_PLAN=str(plan_path),
-                               NOWORLD_ASSET_IMPORT_RECEIPT=str(receipt), NOWORLD_ASSET_IMPORT_PROJECT=str(project))
+                               NOWORLD_ASSET_IMPORT_RECEIPT=str(receipt), NOWORLD_ASSET_IMPORT_PROJECT=str(project),
+                               NOWORLD_ASSET_IMPORT_PLAN_SHA256=stamp)
             environment['NOWORLD_NATIVE_WORKER_TOKEN'] = authorize_worker(authorization)
         with log_path.open('xb') as log:
             result = subprocess.run(command, cwd=project.parent, env=environment,

@@ -18,7 +18,8 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from asterion_android_closure import unpack, validate, verify_staged, verify_apk_closure
+from asterion_android_closure import (LIBS, OPTIONAL_LIBS, unpack, validate, verify_staged,
+                                      verify_apk_closure, verify_map, valid_hash, unique_object)
 
 ROOT = Path(__file__).resolve().parents[1]
 REL = "ThirdParty/AsterionFiles"
@@ -109,9 +110,11 @@ def read_receipt(root, platform):
         raise ValueError("Asterion binary and its build receipt must be supplied together")
     if not binary.exists():
         return None
-    data = json.loads(receipt.read_text(encoding="utf-8-sig"))
+    data = json.loads(receipt.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object)
     expected = {"schema": SCHEMA, "source_revision": REVISION, "source_tree": TREE,
-                "abi_version": ABI, "platform": platform, "sha256": file_digest(binary)}
+                "abi_version": ABI, "platform": platform, "sha256": file_digest(binary),
+                "cargo_target": PLATFORMS[platform][0],
+                "cargo_lock_sha256": file_digest(root / REL / "native/Cargo.lock")}
     if any(data.get(k) != v for k, v in expected.items()):
         raise ValueError("Asterion receipt does not match the pinned source, platform and actual bytes")
     verify_binary_format(binary, platform)
@@ -320,10 +323,33 @@ def verify_apk(apk, expected):
     return "exact_embedded_bytes_verified"
 
 
+def require_native_evidence(result):
+    """Distinguish a bundled/inspected SDK from source-only or unbundled diagnostics."""
+    if not valid_hash(result.get("binary_sha256")):
+        raise ValueError("An admitted compiled Asterion native dependency is required")
+    if result["platform"] == "Win64":
+        if result.get("binary_evidence") != "actual_win64_abi_version_and_exports":
+            raise ValueError("Win64 native dependency requires actual ABI invocation and exports")
+        return
+    if result["platform"] != "Android/arm64-v8a":
+        raise ValueError("Unsupported native qualification platform")
+    if result.get("binary_evidence") != "android_elf_exports_only_device_abi_not_invoked":
+        raise ValueError("Android native dependency requires actual NDK ELF export inspection")
+    closure = verify_map(result.get("android_closure"))
+    if closure["libasterion_store.so"] != result["binary_sha256"]:
+        raise ValueError("Android closure store digest differs from the native dependency")
+    if "apk_evidence" in result or "android_closure_evidence" in result:
+        if (result.get("apk_evidence") != "exact_embedded_bytes_verified" or
+                result.get("android_closure_evidence") != "exact_android_native_closure_verified"):
+            raise ValueError("Android package requires the exact complete embedded WP09 closure")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", required=True, choices=PLATFORMS)
     parser.add_argument("--materialize", action="store_true")
+    parser.add_argument("--require-native", action="store_true",
+                        help="fail unless actual platform-native dependency evidence is present")
     parser.add_argument("--build", action="store_true", help="explicitly compile the pinned native SDK")
     parser.add_argument("--android-aar", type=Path, help="admit an exact locally built/licensed WP09 AAR without rebuilding")
     parser.add_argument("--ndk-root", default=os.environ.get("NDKROOT"))
@@ -355,11 +381,21 @@ def main():
                   "native_game_invocation_verified": False}
         if args.platform == "Android/arm64-v8a":
             binary, receipt = binary_paths(ROOT, args.platform)
-            closure = json.loads(receipt.read_text(encoding="utf-8-sig"))["android_closure"] if digest else None
+            closure = json.loads(receipt.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object)["android_closure"] if digest else None
+            if args.require_native and digest:
+                # Revalidate the actual staged upstream receipt, ELF dependency graph,
+                # accelerator exports and DSP provenance; hashes alone are insufficient.
+                tools = android_tools(args.ndk_root)
+                actual = validate(binary.parent, set(closure) & (LIBS | OPTIONAL_LIBS),
+                                  source, REVISION, TREE, tools["llvm-readelf"], EXPORTS)
+                if actual != closure:
+                    raise ValueError("Android native closure changed since admission")
             result["android_closure"] = closure
             if args.apk:
                 result["apk_evidence"] = verify_apk(args.apk, digest)
                 result["android_closure_evidence"] = verify_apk_closure(args.apk, closure)
+        if args.require_native:
+            require_native_evidence(result)
         print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError, subprocess.CalledProcessError, AttributeError, KeyError, TypeError, zipfile.BadZipFile) as error:
         print(f"Asterion dependency qualification failed: {error}", file=sys.stderr)
