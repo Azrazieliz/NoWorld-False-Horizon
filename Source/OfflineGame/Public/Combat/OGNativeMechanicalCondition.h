@@ -101,11 +101,13 @@ struct OFFLINEGAME_API FOGNativeMechanicalCondition
 };
 
 UENUM(BlueprintType)
-enum class EOGNativeCompositionKind : uint8 { Operation, Sequence, FirstEligible, Concurrent };
+enum class EOGNativeCompositionKind : uint8 { Operation, Sequence, FirstEligible, Concurrent, ConcurrentRecipients };
 
 /** Composes existing effect operations. A concurrent block fixes its child
  * eligibility from one entry state, then settles writes in authored order in
- * the same atomic action. It never schedules unsafe parallel state writes. */
+ * the same atomic action. ConcurrentRecipients is a phase root: it fixes
+ * eligibility for every recipient in the current physical execution scope
+ * before any recipient writes. It never schedules unsafe parallel state writes. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNativeCompositionNode
 {

@@ -434,6 +434,11 @@ void UOGGate12NativeRulerWidget::BuildCharacterComparison(UVerticalBox* Parent,
         AddMessage(Panel,ContentCaption(TEXT("rank"),Value->RankId,TEXT("Rank not recorded")),17,CharacterQuiet);
         AddMessage(Panel,ContentCaption(TEXT("world_fantasm"),Value->WorldFantasmGradeId,TEXT("No recorded World Fantasm")),17,CharacterQuiet);
         AddMessage(Panel,FString::Printf(TEXT("%d learned techniques  ·  %d equipped items"),Value->TotalLearnedSkillCount,Value->Equipment.Num()),17,CharacterQuiet);
+        const auto* Copy=Identity.Manifestations.FindByPredicate([&](const auto& Row){return Row.ManifestationId==Value->ManifestationId;});
+        if (Copy) AddMessage(Panel,ContentCaption(TEXT("version"),Copy->ActiveVersionId,TEXT("Current form")),16,CharacterQuiet);
+        AddMessage(Panel,TEXT("CLASSES"),16,CharacterAccent);
+        if (Value->ClassIds.IsEmpty()) AddMessage(Panel,TEXT("None recognized"),16,CharacterQuiet);
+        for (const auto& Class:Value->ClassIds) AddMessage(Panel,ContentCaption(TEXT("class"),Class,TEXT("Recognized class")),16,CharacterInk);
         FOGCombatStats Stats;
         if (Session->ReadOwnedManifestationStats(Identity.IdentityId,Value->ManifestationId,Stats,Error))
         {
@@ -441,9 +446,64 @@ void UOGGate12NativeRulerWidget::BuildCharacterComparison(UVerticalBox* Parent,
             AddMessage(Panel,TEXT("Attack  ")+FOGUiNumberFormatter::Format(Stats.Attack,true,false),18,CharacterInk);
             AddMessage(Panel,TEXT("Defense  ")+FOGUiNumberFormatter::Format(Stats.Defense,true,false),18,CharacterInk);
             AddMessage(Panel,FString::Printf(TEXT("Speed  %d"),Stats.Speed),18,CharacterInk);
+            AddMessage(Panel,FString::Printf(TEXT("Critical %.2f%%"),Stats.CritRateBps/100.f),16,CharacterQuiet);
+            AddMessage(Panel,FString::Printf(TEXT("Critical bonus %.2f%%"),Stats.CritDamageBonusBps/100.f),16,CharacterQuiet);
+            AddMessage(Panel,FString::Printf(TEXT("Hit %.2f%% · Dodge %.2f%%"),Stats.HitBps/100.f,Stats.DodgeBps/100.f),16,CharacterQuiet);
+            AddMessage(Panel,FString::Printf(TEXT("Block %.2f%%"),Stats.BlockRateBps/100.f),16,CharacterQuiet);
         }
         else AddMessage(Panel,TEXT("Statistics unavailable"),17,CharacterQuiet);
     }
+    // Real equipped instances and learned states; same definition does not
+    // imply that the two independent Manifestations share the same item.
+    TArray<FOGContentId> Slots;
+    for (const auto* Value:Values) for (const auto& Item:Value->Equipment) Slots.AddUnique(Item.SlotId);
+    if (!Slots.IsEmpty()) AddMessage(Parent,TEXT("EQUIPMENT BY SLOT"),20,CharacterAccent);
+    for (const auto& SlotId:Slots)
+    {
+        AddMessage(Parent,ContentCaption(TEXT("equipment_slot"),SlotId,TEXT("Equipment slot")),18,CharacterAccent);
+        auto* Row=WidgetTree->ConstructWidget<UHorizontalBox>(); Parent->AddChildToVerticalBox(Row);
+        for (const auto* Value:Values)
+        {
+            auto* Side=WidgetTree->ConstructWidget<UVerticalBox>();
+            auto* Slot=Row->AddChildToHorizontalBox(Side); Slot->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); Slot->SetPadding(FMargin(8,4));
+            const auto* Item=Value->Equipment.FindByPredicate([&](const auto& E){return E.SlotId==SlotId;});
+            if (!Item) { AddMessage(Side,TEXT("Not equipped"),16,CharacterQuiet); continue; }
+            FString Name=ContentCaption(TEXT("item"),Item->DefinitionId,TEXT("Equipped item"));
+            if (const auto* Library=UOGDefinitionLibrary::Get())
+                if (const auto* Object=Cast<UOGObjectDefinition>(Library->Resolve(TEXT("object"),Item->DefinitionId)))
+                    if (!Object->DisplayName.IsEmpty()) Name=Object->DisplayName.ToString();
+            AddMessage(Side,Name,17,CharacterInk);
+            if (Item->ItemRankId.IsValid()) AddMessage(Side,ContentCaption(TEXT("item_rank"),Item->ItemRankId,TEXT("Rank recorded")),15,CharacterQuiet);
+            if (Item->QualityId.IsValid()) AddMessage(Side,ContentCaption(TEXT("item_quality"),Item->QualityId,TEXT("Quality recorded")),15,CharacterQuiet);
+            if (Item->bAffinityKnown && Item->AffinityMilestoneId.IsValid())
+                AddMessage(Side,ContentCaption(TEXT("affinity"),Item->AffinityMilestoneId,TEXT("Affinity recorded")),15,CharacterQuiet);
+        }
+    }
+    TArray<FOGEntitySkillRecord> LeftSkills,RightSkills;
+    if (Store->ListEntitySkills(Selected.ManifestationId,LeftSkills,Error) &&
+        Store->ListEntitySkills(ComparedManifestation,RightSkills,Error))
+    {
+        AddMessage(Parent,TEXT("TECHNIQUE DIFFERENCES"),20,CharacterAccent);
+        TMap<FOGContentId,FName> Left,Right;
+        for (const auto& Skill:LeftSkills) Left.Add(Skill.SkillId,Skill.CurrentState);
+        for (const auto& Skill:RightSkills) Right.Add(Skill.SkillId,Skill.CurrentState);
+        TArray<FOGContentId> Ids;
+        Left.GetKeys(Ids); for (const auto& Entry:Right) Ids.AddUnique(Entry.Key);
+        Ids.Sort([](const auto& A,const auto& B){return TechniqueCaption(A).Compare(TechniqueCaption(B),ESearchCase::IgnoreCase)<0;});
+        int32 Differences=0;
+        for (const auto& Id:Ids)
+        {
+            const auto* A=Left.Find(Id); const auto* B=Right.Find(Id);
+            if (A && B && *A==*B) continue;
+            if (++Differences>24) continue; // bounded presentation, not a learned-skill limit
+            AddMessage(Parent,TechniqueCaption(Id),17,CharacterInk);
+            AddMessage(Parent,(A?TechniqueState(*A):FString(TEXT("Not learned")))+TEXT("     /     ")+
+                (B?TechniqueState(*B):FString(TEXT("Not learned"))),16,CharacterQuiet);
+        }
+        if (!Differences) AddMessage(Parent,TEXT("No difference in recorded technique states."),16,CharacterQuiet);
+        else if (Differences>24) AddMessage(Parent,FString::Printf(TEXT("Showing 24 of %d differences. Full learned techniques remain in each skill screen."),Differences),16,CharacterQuiet);
+    }
+    else AddMessage(Parent,TEXT("Technique comparison is currently unavailable."),16,CharacterQuiet);
     AddAction(Parent,TEXT("CLOSE COMPARISON"),TEXT("character/compare-clear"));
 }
 

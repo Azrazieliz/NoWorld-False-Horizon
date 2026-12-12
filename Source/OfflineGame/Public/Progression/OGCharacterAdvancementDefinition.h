@@ -119,6 +119,13 @@ struct OFFLINEGAME_API FOGCharacterAdvancementOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultCompletenessBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultExpressionBps=-1;
 
+    /** Optional authored Grand succession. Both paths address the immutable
+     * source event, not free command selections. Empty retains the ordinary
+     * appointment (vacant seat or revision of the same bearer). */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString GrandPreviousBearerPath;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString GrandPreviousMandateReceiptPath;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName GrandSuccessionReason;
+
     /** Rank IDs are looked up in this same installed ordering used by combat. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference RankRules;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultLevel=0;

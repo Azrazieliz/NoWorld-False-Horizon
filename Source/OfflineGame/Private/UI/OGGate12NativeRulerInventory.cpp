@@ -72,6 +72,7 @@ void UOGGate12NativeRulerWidget::ClearInventoryReview()
     PendingStorageRequestId=FOGEntityId();
     PendingObjectReview=FOGObjectActionPreview();
     PendingObjectRequestId=FOGEntityId();
+    PendingWorkReview={}; PendingWorkRequestId={}; bPendingWorkCollect=false;
     PendingEquipmentReview = FOGOwnedEquipmentPreview();
     PendingEquipmentRequestId = FOGEntityId();
 }
@@ -82,7 +83,7 @@ void UOGGate12NativeRulerWidget::ResetInventoryUi()
     ClearObjectActionCounterparty();
     bInventoryTargetPicker = false;
     InventorySection=InventoryFilter=InventoryPage=InventoryActionFilter=0;
-    InventorySearch.Reset(); InventoryItemRows.Reset();
+    InventorySearch.Reset(); InventoryItemRows.Reset(); WorkBefore={}; WorkNext={}; WorkBack.Reset();
     InventorySelectedItemId = FOGEntityId();
     InventoryContextRulerId = FOGEntityId();
     InventoryContextIdentityId = FOGContentId();
@@ -110,7 +111,7 @@ bool UOGGate12NativeRulerWidget::SynchronizeInventoryContext(
     InventoryContextRulerId = Session->BoundRulerId;
     InventoryContextIdentityId = Session->SelectedIdentityId;
     InventoryContextManifestationId = Session->SelectedManifestationId;
-    InventoryPage=0;
+    InventoryPage=0; WorkBefore={}; WorkNext={}; WorkBack.Reset();
     InventorySelectedItemId = FOGEntityId();
     ClearInventoryReview();
     InventoryFeedback.Reset();
@@ -303,6 +304,8 @@ void UOGGate12NativeRulerWidget::BuildInventory()
     AddCompactAction(Sections,TEXT("Belongings"),TEXT("inventory/section/0"),InventorySection==0);
     AddCompactAction(Sections,TEXT("Equipment"),TEXT("inventory/section/1"),InventorySection==1);
     AddCompactAction(Sections,ObjectActionCounterpartyId.IsValid()?TEXT("Offers"):TEXT("Craft & services"),TEXT("inventory/section/2"),InventorySection==2);
+    AddCompactAction(Sections,TEXT("Production"),TEXT("inventory/section/3"),InventorySection==3);
+    if (InventorySection==3) { BuildProduction(Body,*Session); return; }
     if (InventorySection==2)
     {
         if (Selected) AddMessage(Body,TEXT("Selected item: ")+InventoryItemLabel(Snapshot,*Selected),17,InventoryText);
@@ -411,13 +414,14 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
     const bool EquipmentConfirm = Action.StartsWith(TEXT("inventory/confirm/"));
     const bool ObjectConfirm = Action.StartsWith(TEXT("inventory/object/confirm/"));
     const bool StorageConfirm = Action.StartsWith(TEXT("inventory/storage/confirm/"));
+    const bool WorkConfirm = Action.StartsWith(TEXT("inventory/work/confirm/"));
     if (Action == TEXT("inventory/confirm") || Action == TEXT("inventory/object/confirm") ||
         Action == TEXT("inventory/storage/confirm")) return;
-    if (EquipmentConfirm || ObjectConfirm || StorageConfirm)
+    if (EquipmentConfirm || ObjectConfirm || StorageConfirm || WorkConfirm)
     {
-        const auto& Request = StorageConfirm ? PendingStorageRequestId :
+        const auto& Request = WorkConfirm ? PendingWorkRequestId : StorageConfirm ? PendingStorageRequestId :
             EquipmentConfirm ? PendingEquipmentRequestId : PendingObjectRequestId;
-        const FString Prefix = StorageConfirm ? TEXT("inventory/storage/confirm/") :
+        const FString Prefix = WorkConfirm ? TEXT("inventory/work/confirm/") : StorageConfirm ? TEXT("inventory/storage/confirm/") :
             EquipmentConfirm ? TEXT("inventory/confirm/") : TEXT("inventory/object/confirm/");
         if (!Request.IsValid() || Action != Prefix + Request.ToString()) return;
         if (SynchronizeInventoryContext(&Session)) { BuildCurrentPage(); return; }
@@ -441,7 +445,7 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
     {
         const bool bSection=Action.StartsWith(TEXT("inventory/section/"));
         int32 Index=INDEX_NONE;
-        if (LexTryParseString(Index,*Action.Mid(bSection?18:17)) && Index>=0 && Index<(bSection?3:4))
+        if (LexTryParseString(Index,*Action.Mid(bSection?18:17)) && Index>=0 && Index<4)
         {
             ClearInventoryReview();
             if (bSection) InventorySection=Index;
@@ -496,6 +500,50 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
     else if (Action == TEXT("inventory/cancel")) ClearInventoryReview();
     else if (Action == TEXT("inventory/object/leave"))
     { ClearInventoryReview(); ClearObjectActionCounterparty(); }
+    else if (Action.StartsWith(TEXT("inventory/work/")))
+    {
+        if (InventorySection!=3 || Session.CurrentDestination!=EOGRulerPrimaryDestination::Home) return;
+        auto* GI=GetGameInstance(); auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
+        if (!Store) Error=TEXT("The World is unavailable.");
+        else if (Action==TEXT("inventory/work/next") || Action==TEXT("inventory/work/previous"))
+        {
+            ClearInventoryReview();
+            if (Action.EndsWith(TEXT("/next")) && WorkNext.EventId.IsValid()) { WorkBack.Add(WorkBefore); WorkBefore=WorkNext; }
+            else if (Action.EndsWith(TEXT("/previous")) && !WorkBack.IsEmpty()) WorkBefore=WorkBack.Pop();
+        }
+        else if (WorkConfirm)
+        {
+            const auto Review=PendingWorkReview; const auto Request=PendingWorkRequestId; const bool Collect=bPendingWorkCollect;
+            const auto Owner=Session.BoundRulerId; ClearInventoryReview();
+            FOGOwnedObjectWorkView Current;
+            if (!FOGObjectActionService(*Store).ReadOwnedWork(Review.ProjectId,Owner,Core->GetCanonicalWorldTick(),Current,Error) ||
+                Current.Witness!=Review.Witness || !(Collect?Current.bMayCollect:Current.bMayCancel))
+                Error=TEXT("This order or its property changed. Review it again.");
+            else
+            {
+                FOGWorldStrategicCommand Command; Command.RequestId=Request; Command.SubjectId=Review.ProjectId;
+                Command.Action=Collect?EOGWorldStrategicAction::CollectObjectWorkEscrow:EOGWorldStrategicAction::CancelObjectWork;
+                FOGWorldStrategicCommandResult Result;
+                const bool Applied=Core->ExecuteWorldStrategicCommand(Command,Result,Error);
+                if (!IsValid(Core) || !Core->IsCoreReady() || Core->GetWorldStore()!=Store || !IsValid(&Session) ||
+                    Session.BoundRulerId!=Owner || Session.CurrentDestination!=EOGRulerPrimaryDestination::Home || !bInventoryOpen) return;
+                if (Applied) { Error.Reset(); InventoryFeedback=Collect?TEXT("Collection recorded. Review remaining property below."):TEXT("Cancellation recorded."); }
+                else if (Error.IsEmpty()) Error=TEXT("The work action was not accepted.");
+            }
+        }
+        else
+        {
+            const FString CancelPrefix=TEXT("inventory/work/cancel/"), CollectPrefix=TEXT("inventory/work/collect/");
+            const bool Collect=Action.StartsWith(CollectPrefix); FGuid Project;
+            ClearInventoryReview();
+            if (!(Collect || Action.StartsWith(CancelPrefix)) || !FGuid::Parse(Action.Mid(Collect?CollectPrefix.Len():CancelPrefix.Len()),Project) ||
+                !FOGObjectActionService(*Store).ReadOwnedWork(FOGEntityId(Project),Session.BoundRulerId,Core->GetCanonicalWorldTick(),PendingWorkReview,Error) ||
+                !(Collect?PendingWorkReview.bMayCollect:PendingWorkReview.bMayCancel))
+                Error=TEXT("This order no longer supports that action.");
+            else { PendingWorkRequestId=FOGEntityId::NewId(); bPendingWorkCollect=Collect; }
+        }
+    }
     else if (StorageConfirm)
     {
         const auto Review=PendingStorageReview;
@@ -538,7 +586,7 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
             InventoryRefreshWarning=Error.IsEmpty()?FString():InventoryProblem(Error,TEXT("Your action was saved. Some views need refreshing."));
             Error.Reset();
             // The canonical executor may start a lasting Project rather than produce output immediately.
-            InventoryFeedback=Review.DisplayName.ToString()+TEXT(" — accepted. Check your belongings or Projects for the result.");
+            InventoryFeedback=Review.DisplayName.ToString()+TEXT(" — accepted. Check your belongings or Production for the result.");
         }
     }
     else if (Action.StartsWith(TEXT("inventory/object/review/")))
@@ -666,6 +714,69 @@ bool UOGGate12NativeRulerWidget::OpenWorldObjectActions(const FOGEntityId& Count
     BuildCurrentPage();
     return true;
 }
+void UOGGate12NativeRulerWidget::BuildProduction(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session)
+{
+    auto* GI=GetGameInstance(); auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
+    if (!Store || !Session.IsBoundToStoredRuler()) return;
+    FOGObjectActionService Service(*Store); FString Error;
+    const auto Tick=Core->GetCanonicalWorldTick();
+    auto Render=[&](const FOGOwnedObjectWorkView& V)
+    {
+        auto* Card=WidgetTree->ConstructWidget<UVerticalBox>();
+        Parent->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,Card,EOGNativeSurface::Panel))->SetPadding(FMargin(0,6));
+        AddMessage(Card,V.DisplayName,21,InventorySilver);
+        const TCHAR* Status=V.Status==EOGProjectStatus::Completed?TEXT("Completed"):
+            V.Status==EOGProjectStatus::Failed?TEXT("Failed"):V.Status==EOGProjectStatus::Cancelled?TEXT("Cancelled"):
+            V.Phase==TEXT("working")?TEXT("In progress"):V.Phase==TEXT("interrupted")?TEXT("Interrupted"):TEXT("Awaiting work");
+        AddMessage(Card,FString(Status)+FString::Printf(TEXT(" · %.1f%%"),V.ProgressBps/100.0),17,InventoryText);
+        if (!V.bDefinitionAvailable) AddMessage(Card,TEXT("Install the required content version before managing this order."),16,InventoryWarning);
+        else if (V.bCommission) AddMessage(Card,TEXT("Commissioned service"),16,InventoryMuted);
+        else AddMessage(Card,InventoryCopyLabel(&Session,V.AssigneeId),16,InventoryMuted);
+        if (V.HeldItemStacks>0) AddMessage(Card,FString::Printf(TEXT("%d item stacks retained for you"),V.HeldItemStacks),16,InventoryMuted);
+        if (V.FinishedItemStacks>0) AddMessage(Card,FString::Printf(TEXT("%d item stacks awaiting collection"),V.FinishedItemStacks),16,InventorySuccess);
+        for (const auto& Resource:V.HeldResources)
+            AddMessage(Card,InventoryLabel(TEXT("resource"),Resource.Key,TEXT("Resource"))+TEXT(" retained · ")+FText::AsNumber(Resource.Value).ToString(),16,InventoryMuted);
+        if (!V.bPresent && (V.HeldItemStacks>0 || V.FinishedItemStacks>0))
+            AddMessage(Card,TEXT("Physical collection requires an available representative at the worksite."),16,InventoryWarning);
+        return Card;
+    };
+    AddMessage(Parent,TEXT("PRODUCTION & COMMISSIONS"),22,InventorySilver);
+    if (PendingWorkRequestId.IsValid())
+    {
+        FOGOwnedObjectWorkView Fresh;
+        if (Service.ReadOwnedWork(PendingWorkReview.ProjectId,Session.BoundRulerId,Tick,Fresh,Error) &&
+            Fresh.Witness==PendingWorkReview.Witness && (bPendingWorkCollect?Fresh.bMayCollect:Fresh.bMayCancel))
+        {
+            auto* Card=Render(Fresh);
+            if (bPendingWorkCollect)
+                AddMessage(Card,TEXT("Collect only property still retained by this order. Already spent or transferred materials are not returned."),17,InventoryMuted);
+            else
+                AddMessage(Card,Fresh.Cancellation==EOGObjectEscrowDisposition::Forfeit?
+                    TEXT("Cancelling forfeits the retained materials covered by this order."):
+                    Fresh.Cancellation==EOGObjectEscrowDisposition::Return?TEXT("The cancellation terms return remaining property where collection is possible."):
+                    TEXT("Remaining property stays with the order until collection is possible."),17,InventoryWarning);
+            AddAction(Card,bPendingWorkCollect?TEXT("CONFIRM COLLECTION"):TEXT("CONFIRM CANCELLATION"),
+                TEXT("inventory/work/confirm/")+PendingWorkRequestId.ToString());
+            AddAction(Card,TEXT("BACK TO PRODUCTION"),TEXT("inventory/cancel")); return;
+        }
+        ClearInventoryReview(); AddMessage(Parent,TEXT("Order details changed. Review the current order again."),17,InventoryWarning);
+    }
+    TArray<FOGOwnedObjectWorkView> Rows; int32 Unavailable=0;
+    if (!Service.ListOwnedWorkPage(Session.BoundRulerId,Tick,WorkBefore,Rows,WorkNext,Unavailable,Error))
+    { AddMessage(Parent,InventoryProblem(Error,TEXT("Production history is unavailable. Try opening it again.")),17,InventoryWarning); return; }
+    if (Rows.IsEmpty()) AddMessage(Parent,TEXT("No production orders on this page."),17,InventoryMuted);
+    if (Unavailable>0) AddMessage(Parent,FString::Printf(TEXT("%d orders could not be opened."),Unavailable),16,InventoryWarning);
+    for (const auto& V:Rows)
+    {
+        auto* Card=Render(V);
+        if (V.bMayCancel) AddAction(Card,TEXT("REVIEW CANCELLATION"),TEXT("inventory/work/cancel/")+V.ProjectId.ToString());
+        if (V.bMayCollect) AddAction(Card,TEXT("REVIEW COLLECTION"),TEXT("inventory/work/collect/")+V.ProjectId.ToString());
+    }
+    if (!WorkBack.IsEmpty()) AddAction(Parent,TEXT("NEWER ORDERS"),TEXT("inventory/work/previous"));
+    if (WorkNext.EventId.IsValid()) AddAction(Parent,TEXT("OLDER ORDERS"),TEXT("inventory/work/next"));
+}
+
 void UOGGate12NativeRulerWidget::BuildStorage(UVerticalBox* Parent,
     UOGGate12RulerSessionSubsystem& Session,const FOGEntityId& SelectedItem)
 {

@@ -1622,34 +1622,61 @@ bool FOGIntelligenceService::EvaluateCombatInquiry(const FOGIntelligencePrepared
     if (!Request->TryGetArrayField(TEXT("scenarios"),Rows) || Rows->IsEmpty() || Rows->Num()>D.MaximumCombatScenarios)
     { Error=TEXT("The requested combat scenarios exceed the responsibility's admitted work grant."); return false; }
     TArray<FOGCombatCandidateScenario> Scenarios; int64 ActionCount=0;
+    const auto ReadIntent=[&](const TSharedPtr<FJsonValue>& Action,FOGCombatCandidateIntent& Intent)
+    {
+        if (!Action || Action->Type!=EJson::Object) { Error=TEXT("A combat intent must be an object."); return false; }
+        const auto IntentObject=Action->AsObject(); FString Skill; const TArray<TSharedPtr<FJsonValue>>* Targets=nullptr;
+        if (!Keys(IntentObject,{TEXT("source_unit_id"),TEXT("skill_id"),TEXT("target_unit_ids")},Error) ||
+            !IntentObject->TryGetStringField(TEXT("skill_id"),Skill) || !IntentObject->TryGetArrayField(TEXT("target_unit_ids"),Targets))
+        { if (Error.IsEmpty()) Error=TEXT("A combat intent may select only an admitted source, skill and targets."); return false; }
+        Intent.SourceUnitId=Id(IntentObject,TEXT("source_unit_id")); Intent.SkillId=FOGContentId(Skill);
+        if (!Intent.SourceUnitId.IsValid() || !Intent.SkillId.IsValid())
+        { Error=TEXT("A combat intent requires valid source and skill identities."); return false; }
+        TSet<FOGEntityId> Unique;
+        for (const auto& Target:*Targets)
+        {
+            FString Text; FGuid Guid;
+            if (!Target || !Target->TryGetString(Text) || !FGuid::Parse(Text,Guid) || !Guid.IsValid() || Unique.Contains(FOGEntityId(Guid)))
+            { Error=TEXT("A combat intent contains an invalid or duplicate participant identity."); return false; }
+            Unique.Add(FOGEntityId(Guid)); Intent.TargetUnitIds.Add(FOGEntityId(Guid));
+        }
+        return true;
+    };
     for (const auto& Row:*Rows)
     {
         if (!Row || Row->Type!=EJson::Object) { Error=TEXT("A combat scenario must be a typed intent object."); return false; }
         const auto Object=Row->AsObject(); const TArray<TSharedPtr<FJsonValue>>* Actions=nullptr; FString Name;
-        if (!Keys(Object,{TEXT("id"),TEXT("sample_id"),TEXT("actions")},Error) ||
-            !Object->TryGetStringField(TEXT("id"),Name) || !Token(Name) || !Object->TryGetArrayField(TEXT("actions"),Actions) || Actions->IsEmpty())
-        { if (Error.IsEmpty()) Error=TEXT("A combat scenario requires a stable ID and explicit action assumptions."); return false; }
-        if (Actions->Num()>D.MaximumCombatActions-ActionCount)
-        { Error=TEXT("The combat inquiry exceeds its complete action grant."); return false; }
-        ActionCount+=Actions->Num(); FOGCombatCandidateScenario Scenario; Scenario.Id=FName(*Name);
+        if (!Keys(Object,{TEXT("id"),TEXT("sample_id"),TEXT("actions"),TEXT("plan")},Error) ||
+            !Object->TryGetStringField(TEXT("id"),Name) || !Token(Name) ||
+            Object->HasField(TEXT("actions"))==Object->HasField(TEXT("plan")))
+        { if (Error.IsEmpty()) Error=TEXT("A combat scenario requires a stable ID and exactly one explicit action list or adaptive plan."); return false; }
+        const bool Adaptive=Object->HasField(TEXT("plan"));
+        if (!Object->TryGetArrayField(Adaptive?TEXT("plan"):TEXT("actions"),Actions) || !Actions || Actions->IsEmpty() ||
+            Actions->Num()>D.MaximumCombatActions-ActionCount)
+        { Error=TEXT("The combat inquiry exceeds its complete action grant or has no decisions."); return false; }
+        FOGCombatCandidateScenario Scenario; Scenario.Id=FName(*Name);
         Scenario.SampleId=Id(Object,TEXT("sample_id"));
         for (const auto& Action:*Actions)
         {
-            if (!Action || Action->Type!=EJson::Object) { Error=TEXT("A combat intent must be an object."); return false; }
-            const auto IntentObject=Action->AsObject(); FString Skill; const TArray<TSharedPtr<FJsonValue>>* Targets=nullptr;
-            if (!Keys(IntentObject,{TEXT("source_unit_id"),TEXT("skill_id"),TEXT("target_unit_ids")},Error) ||
-                !IntentObject->TryGetStringField(TEXT("skill_id"),Skill) || !IntentObject->TryGetArrayField(TEXT("target_unit_ids"),Targets))
-            { if (Error.IsEmpty()) Error=TEXT("A combat intent may select only an admitted source, skill and targets."); return false; }
-            FOGCombatCandidateIntent Intent; Intent.SourceUnitId=Id(IntentObject,TEXT("source_unit_id")); Intent.SkillId=FOGContentId(Skill);
-            TSet<FOGEntityId> Unique;
-            for (const auto& Target:*Targets)
+            if (!Adaptive)
             {
-                FString Text; FGuid Guid;
-                if (!Target || !Target->TryGetString(Text) || !FGuid::Parse(Text,Guid) || !Guid.IsValid() || Unique.Contains(FOGEntityId(Guid)))
-                { Error=TEXT("A combat intent contains an invalid or duplicate participant identity."); return false; }
-                Unique.Add(FOGEntityId(Guid)); Intent.TargetUnitIds.Add(FOGEntityId(Guid));
+                FOGCombatCandidateIntent Intent;
+                if (++ActionCount>D.MaximumCombatActions || !ReadIntent(Action,Intent)) return false;
+                Scenario.Actions.Add(MoveTemp(Intent)); continue;
             }
-            Scenario.Actions.Add(MoveTemp(Intent));
+            const TArray<TSharedPtr<FJsonValue>>* Alternatives=nullptr;
+            const auto Step=Action && Action->Type==EJson::Object?Action->AsObject():nullptr;
+            if (!Step || !Keys(Step,{TEXT("alternatives")},Error) || !Step->TryGetArrayField(TEXT("alternatives"),Alternatives) ||
+                !Alternatives || Alternatives->IsEmpty() || Alternatives->Num()>D.MaximumCombatActions-ActionCount)
+            { if (Error.IsEmpty()) Error=TEXT("An adaptive decision requires explicit alternatives within the complete action grant."); return false; }
+            ActionCount+=Alternatives->Num();
+            auto& PlanStep=Scenario.Plan.AddDefaulted_GetRef();
+            for (const auto& Choice:*Alternatives)
+            {
+                FOGCombatCandidateIntent Intent;
+                if (!ReadIntent(Choice,Intent)) return false;
+                PlanStep.Alternatives.Add(MoveTemp(Intent));
+            }
         }
         Scenarios.Add(MoveTemp(Scenario));
     }

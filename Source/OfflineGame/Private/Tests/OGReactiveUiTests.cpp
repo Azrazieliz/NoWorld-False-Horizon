@@ -1,5 +1,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "UI/OGReactiveUiSubsystem.h"
+#include "UI/OGGate12GothicChromeWidget.h"
+#include "Camera/OGNativeCameraDirector.h"
+#include "UI/OGNativeExplorationProjection.h"
 #include "Blueprint/UserWidget.h"
 #include "Components/TextBlock.h"
 #include "Components/Image.h"
@@ -105,6 +108,60 @@ bool FOGReactiveUiPreservesWidgetsAndSemanticColours::RunTest(const FString&)
     TestTrue(TEXT("Release preserves a later gameplay-owned colour"),
         Title->GetColorAndOpacity().GetSpecifiedColor().Equals(Warning));
     World->DestroyWorld(false);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeChromeMotionTest,
+    "OfflineGame.UI.Native.ChromeMotionAndReducedMotion",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeChromeMotionTest::RunTest(const FString&)
+{
+    FOGNativeChromeMotion Motion;
+    TestFalse(TEXT("Idle does not invalidate chrome"),Motion.Advance(.016f,false,false,false,false));
+    TestTrue(TEXT("Real press and selection transition"),Motion.Advance(.016f,true,true,true,false));
+    TestTrue(TEXT("Press responds faster than hover"),Motion.Press>Motion.Hover&&Motion.Hover>0.f&&Motion.Press<1.f);
+    for (int32 I=0;I<120;++I) Motion.Advance(.016f,false,false,true,false);
+    TestTrue(TEXT("Transition settles without perpetual repaint"),Motion.Hover==0.f&&Motion.Press==0.f&&Motion.Selection==1.f);
+    TestFalse(TEXT("Settled selected state"),Motion.Advance(.016f,false,false,true,false));
+    TestTrue(TEXT("Reduced motion snaps instead of animating"),Motion.Advance(.016f,true,false,false,true));
+    TestTrue(TEXT("Exact reduced motion state"),Motion.Hover==1.f&&Motion.Press==0.f&&Motion.Selection==0.f);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeProjectedCameraBoundsTest,
+    "OfflineGame.UI.Native.ProjectedCameraBounds",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeProjectedCameraBoundsTest::RunTest(const FString&)
+{
+    const FBox Bounds(FVector(-30,-200,-90),FVector(30,200,90));
+    double Wide=0,WideOrtho=0,Narrow=0,NarrowOrtho=0;
+    TestTrue(TEXT("Wide composition fits all projected corners"),
+        FOGNativeCameraFraming::FitBounds(Bounds,FVector::ZeroVector,FRotator::ZeroRotator,90.,2.,Wide,WideOrtho));
+    TestTrue(TEXT("Narrow composition uses its actual aspect"),
+        FOGNativeCameraFraming::FitBounds(Bounds,FVector::ZeroVector,FRotator::ZeroRotator,90.,.5,Narrow,NarrowOrtho));
+    TestTrue(TEXT("Horizontal field of view retained, real group bounds determine distance"),FMath::IsNearlyEqual(Wide,230.,.01)&&FMath::IsNearlyEqual(Narrow,230.,.01));
+    TestTrue(TEXT("Orthographic width fits the projected group"),FMath::IsNearlyEqual(WideOrtho,400.,.01)&&FMath::IsNearlyEqual(NarrowOrtho,400.,.01));
+    double Tall=0,TallWidth=0;
+    TestTrue(TEXT("Vertical limit determines wide framing"),
+        FOGNativeCameraFraming::FitBounds(FBox(FVector(-10,-20,-300),FVector(10,20,300)),FVector::ZeroVector,
+            FRotator::ZeroRotator,90.,2.,Tall,TallWidth));
+    TestTrue(TEXT("Tall bounds are not approximated by a radius"),FMath::IsNearlyEqual(Tall,610.,.01)&&FMath::IsNearlyEqual(TallWidth,1200.,.01));
+    TestFalse(TEXT("Invalid lens rejected"),FOGNativeCameraFraming::FitBounds(Bounds,FVector::ZeroVector,
+        FRotator::ZeroRotator,0.,1.,Wide,WideOrtho));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeExplorationProjectionTest,
+    "OfflineGame.UI.Native.NorthUpKnownSampleProjection",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FOGNativeExplorationProjectionTest::RunTest(const FString&)
+{
+    FVector2D Screen;
+    TestTrue(TEXT("Observed north sample fits"),
+        FOGNativeExplorationProjection::ProjectKnownSample({100,0},{0,0},{50,50},40,100,Screen));
+    TestTrue(TEXT("North maps above player"),Screen.Equals({50,10},.001));
+    TestTrue(TEXT("Heading zero uses the same north basis"),
+        FOGNativeExplorationProjection::NorthUpHeading(0).Equals({0,-1},.001));
+    TestTrue(TEXT("East maps right"),FOGNativeExplorationProjection::NorthUpHeading(90).Equals({1,0},.001));
+    TestFalse(TEXT("Diagonal sample outside circular bounds is hidden"),
+        FOGNativeExplorationProjection::ProjectKnownSample({80,80},{0,0},{50,50},40,100,Screen));
     return true;
 }
 #endif

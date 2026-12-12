@@ -7,6 +7,20 @@ class UOGObjectOfferDefinition;
 struct FOGObjectOfferSpecification;
 class FOGCanonicalClockRuntime;
 
+/** Read-only projection of an issued production order; never grants ownership or advances work. */
+struct OFFLINEGAME_API FOGOwnedObjectWorkView
+{
+    FOGEntityId ProjectId, IssuanceId, LocationId, AssigneeId;
+    FString DisplayName, Witness;
+    EOGProjectStatus Status=EOGProjectStatus::Active;
+    FName Phase;
+    int32 ProgressBps=0, HeldItemStacks=0, FinishedItemStacks=0;
+    bool bDefinitionAvailable=false, bCommission=false, bPresent=false;
+    bool bMayCancel=false, bMayCollect=false;
+    EOGObjectEscrowDisposition Cancellation=EOGObjectEscrowDisposition::Retain;
+    TMap<FOGContentId,int64> HeldResources;
+};
+
 /** One canonical transaction for use, crafting, repair and stocked exchanges.
  * No UI-provided prices/grants and no alternate item database or wallet. */
 class OFFLINEGAME_API FOGObjectActionService
@@ -34,6 +48,10 @@ public:
     bool DescribeWorkConsequences(const FOGEntityId& Project,int64 WorldTick,
         TSharedPtr<FJsonObject>& Out,FString& Error) const;
     bool RefreshWorkDeadline(const FOGEntityId& Project,int64 WorldTick,FString& Error);
+    bool ReadOwnedWork(const FOGEntityId& Project,const FOGEntityId& Ruler,int64 Tick,
+        FOGOwnedObjectWorkView& Out,FString& Error);
+    bool ListOwnedWorkPage(const FOGEntityId& Ruler,int64 Tick,const FOGWorldEventCursor& Before,
+        TArray<FOGOwnedObjectWorkView>& Out,FOGWorldEventCursor& Next,int32& Unavailable,FString& Error);
     bool CancelWork(const FOGEntityId& Project,const FOGEntityId& Ruler,const FOGEntityId& Request,
         int64 WorldTick,FString& Error);
     bool InterruptWork(const FOGEntityId& Project,const FOGEntityId& Cause,int64 WorldTick,

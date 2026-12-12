@@ -540,7 +540,7 @@ void UOGReactiveUiSubsystem::Tick(float Delta)
     if (!bReducedMotion) Target.Glow+=ActionPulse*.16f;
     Target.Glow *= UiEffectsIntensity;
     Target.MotionRate *= UiEffectsIntensity;
-    const float Alpha=Target.TransitionSeconds<=SMALL_NUMBER?1.f:1.f-FMath::Exp(-Delta*6.f/Target.TransitionSeconds);
+    const float Alpha=bReducedMotion||Target.TransitionSeconds<=SMALL_NUMBER?1.f:1.f-FMath::Exp(-Delta*6.f/Target.TransitionSeconds);
     auto Next=Blend(Current,Target,Alpha);
     if (!bReducedMotion) Phase=FMath::Fmod(Phase+Delta*Current.MotionRate*2.f*PI,2.f*PI);
     PropertyRefreshSeconds+=Delta;

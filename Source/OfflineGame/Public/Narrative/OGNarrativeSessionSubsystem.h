@@ -32,6 +32,8 @@ struct OFFLINEGAME_API FOGNarrativeCodexEntry
 {
     FOGCodexEntryViewModel Entry;
     FString Summary;
+    FOGEntityId SourceEventId;
+    int32 ConfidenceBps=0;
 };
 
 /** Native journal/conversation command boundary. Stores only transient selection/review.

@@ -23,6 +23,7 @@
 #include "UI/OGReactiveUiSubsystem.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "World/OGTerritoryControlService.h"
+#include "World/OGSovereigntyService.h"
 #include "World/OGSharedWorldStateService.h"
 
 using namespace OGNativeTerritoryPresentation;
@@ -158,6 +159,17 @@ void UOGGate12NativeRulerWidget::BuildTerritory()
     }
 
     AddMessage(Content,TEXT("YOUR TERRITORY"),28,StrategyGold);
+    bool bSovereigntyKnown=false; FOGRulerSovereigntyStateRecord Sovereignty;
+    if (FOGSovereigntyService(*Store).ReadKnownSovereignty(Session->BoundRulerId,Session->BoundRulerId,
+        Core->GetCanonicalWorldTick(),bSovereigntyKnown,Sovereignty,Error) && bSovereigntyKnown)
+    {
+        const auto Title=[](FName Value)->FString
+        { if (Value==TEXT("overlord")) return TEXT("Overlord"); if (Value==TEXT("ruler")) return TEXT("Ruler"); return TEXT("No current sovereign title"); };
+        AddMessage(Content,Title(Sovereignty.CurrentTitle),21,StrategyGold);
+        if (Sovereignty.HistoricalPeakTitle!=Sovereignty.CurrentTitle && Sovereignty.HistoricalPeakTitle!=TEXT("none"))
+            AddMessage(Content,TEXT("Historic title · ")+Title(Sovereignty.HistoricalPeakTitle),16,StrategyMuted);
+    }
+    Error.Reset();
     auto* Modes=WidgetTree->ConstructWidget<UWrapBox>(); Content->AddChildToVerticalBox(Modes);
     AddCompactAction(Modes,TEXT("ATLAS"),TEXT("strategy/atlas"),!bAtlasTrail);
     AddCompactAction(Modes,TEXT("LOCAL TRAIL"),TEXT("strategy/trail"),bAtlasTrail);
@@ -232,6 +244,22 @@ void UOGGate12NativeRulerWidget::BuildTerritory()
     if (TerritorySection==6) { BuildDiplomacy(*Session); return; }
 
     AddMessage(Content,ControlLabel(Holding->ControlState)+(Holding->bContested?TEXT(" · Contested"):TEXT("")),20);
+    TArray<FOGTerritoryClaimRecord> Claims;
+    if (Store->ListTerritoryClaimsByRuler(Session->BoundRulerId,Claims,Error))
+    {
+        const int64 Tick=Core->GetCanonicalWorldTick();
+        for (const auto& Claim:Claims)
+        {
+            if (Claim.TerritoryId!=Holding->TerritoryId || Claim.ClaimStartWorldTick>Tick || Claim.UpdatedWorldTick>Tick
+                || !RetainsHolding(Claim.ControlState)) continue;
+            AddMessage(Content,ControlLabel(Claim.ControlState)+TEXT(" · Control strength ")+
+                FText::AsPercent(FMath::Clamp(Claim.ControlStrengthBps,0,10000)/10000.0).ToString(),17,StrategyMuted);
+            if (Claim.ControlState==TEXT("displaced") && Claim.bHasReclaimDeadline)
+                AddMessage(Content,Claim.ReclaimDeadlineWorldTick>Tick
+                    ?TEXT("Reclamation window remains open."):TEXT("Reclamation deadline reached; refresh current control."),16,StrategyWarning);
+        }
+    }
+    Error.Reset();
     if (Holding->ControlState==TEXT("displaced"))
         AddMessage(Content,TEXT("Your claim remains during its reclamation window. Regaining control depends on the actual situation in this holding."),17,StrategyWarning);
     if (Holding->ControlState!=TEXT("displaced")) AddMessage(Content,DomainLabel(Holding->DomainState),18,StrategyMuted);

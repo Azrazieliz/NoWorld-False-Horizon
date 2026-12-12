@@ -33,6 +33,11 @@ public:
     static bool ReadActiveMandateAt(const IOGWorldStore& Store,const FOGContentId& ClassId,
         const FOGEntityId& Bearer,int64 Tick,bool& bMatches,FString& Error);
 
+    /** Read the exact current office revision, including an attested vacancy.
+     * An empty transition is possible only when the Class has no office history. */
+    static bool ReadGrandOfficeAt(const IOGWorldStore& Store,const FOGContentId& ClassId,int64 Tick,
+        bool& bFound,FOGGrandClassSeatRecord& Seat,FOGEntityId& Transition,int64& TransitionTick,FString& Error);
+
     bool VacateGrandSeat(
         const FOGContentId& ClassId,
         int64 WorldTick,
@@ -40,5 +45,13 @@ public:
         FString& OutError);
 
 private:
+    friend class FOGCharacterAdvancementService;
+    /** A paid, qualified advancement may transfer an occupied seat by
+     * vacating and appointing inside one transaction. A stale mandate cannot
+     * displace an intervening bearer or updated office. */
+    bool SettleQualifiedSuccession(const FOGContentId& ClassId,const FOGEntityId& Successor,
+        const FOGEntityId& Incumbent,const FOGEntityId& ExpectedMandate,const FOGEntityId& SourceEvent,
+        const FOGEntityId& Qualification,FName Reason,int64 Tick,const FString& MandateJson,
+        FOGEntityId& Vacancy,FOGEntityId& Appointment,FString& Error);
     IOGWorldStore& Store;
 };

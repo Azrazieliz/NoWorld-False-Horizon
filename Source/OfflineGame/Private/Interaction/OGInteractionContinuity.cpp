@@ -147,6 +147,35 @@ bool FOGSystemicInteractionRuntime::ListRecoverableSessions(IOGWorldStore& Store
     }
     Out.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();}); return true;
 }
+bool FOGSystemicInteractionRuntime::ReadActionProgress(double& Fraction) const
+{
+    Fraction=0;
+    const auto* Node=bActive && !CurrentNode.IsNone()?FindNode(CurrentNode):nullptr;
+    if (!Node || !FMath::IsFinite(Node->DurationSeconds) || Node->DurationSeconds<=0 ||
+        !FMath::IsFinite(Elapsed)) return false;
+    Fraction=FMath::Clamp(Elapsed/Node->DurationSeconds,0.0,1.0); return true;
+}
+
+bool FOGSystemicInteractionRuntime::ReadRecoverablePresentation(const FOGEntityId& Id,int64 Tick,
+    FOGInteractionRecoveryView& Out,FString& Error) const
+{
+    Out={}; TSharedPtr<FJsonObject> Record;
+    if (!ReadSavedSession(Id,Tick,Record,Error)) return false;
+    FString Phase,GraphId; const TArray<TSharedPtr<FJsonValue>>* Roles=nullptr;
+    FOGInteractionRecoveryView V; V.Session=Id;
+    if (!Record->TryGetStringField(TEXT("phase"),Phase) || (Phase!=TEXT("active") && Phase!=TEXT("suspended")) ||
+        !Record->TryGetStringField(TEXT("graph_id"),GraphId) ||
+        !Record->TryGetStringField(TEXT("source_revision"),V.SourceRevision) ||
+        !Record->TryGetStringField(TEXT("source_contract_hash"),V.SourceContractHash) ||
+        !ExactId(*Record,TEXT("frontier_event_id"),V.Frontier) ||
+        !ExactInteger(*Record,TEXT("updated_tick_exact"),V.UpdatedTick) ||
+        !Record->TryGetArrayField(TEXT("participants"),Roles) || !Roles)
+    { Error=TEXT("This saved activity has no verified recovery state."); return false; }
+    V.GraphId=FOGContentId(GraphId); V.ParticipantCount=Roles->Num();
+    if (!V.GraphId.IsValid() || V.ParticipantCount<=0) return false;
+    Out=MoveTemp(V); return true;
+}
+
 bool FOGSystemicInteractionRuntime::ReadSavedSession(const FOGEntityId& Id,int64 Tick,
     TSharedPtr<FJsonObject>& Out,FString& Error) const
 {

@@ -1018,4 +1018,49 @@ bool FOGInteractionPrivacySourceRoleTest::RunTest(const FString&)
     return Runtime.Exit(TEXT("test_finished"),6,F.Error);
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeInteractionRecoveryProjectionTest,
+    "OfflineGame.Foundation.Interaction.NativeRecoveryProjectionReadsCanonicalFrontier",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNativeInteractionRecoveryProjectionTest::RunTest(const FString&)
+{
+    FInteractionFixture F;
+    if (!TestTrue(TEXT("Open canonical fixture"),F.Open(2))) return false;
+    const auto Graph=F.GraphWithConsequences();
+    FOGEntityId Session;
+    {
+        FOGSystemicInteractionRuntime Active(F.Store,F.Ruler);
+        if (!TestTrue(TEXT("Enter actual authored graph"),Active.Enter(F.Entry,Graph,5,F.Error))) return false;
+        Session=Active.GetSessionId();
+        TestTrue(TEXT("Advance only a partial action"),Active.Advance(.4,6,F.Error));
+        double Progress=-1;
+        TestTrue(TEXT("Read native action projection"),Active.ReadActionProgress(Progress));
+        TestTrue(TEXT("Actual partial progress"),FMath::IsNearlyEqual(Progress,.4,.001));
+        TestTrue(TEXT("Pause actual activity"),Active.SetPacing(0,F.Error));
+        TestTrue(TEXT("Canonical time may advance while paused"),Active.Advance(10,7,F.Error));
+        TestTrue(TEXT("Pause preserves projected phase"),Active.ReadActionProgress(Progress)&&FMath::IsNearlyEqual(Progress,.4,.001));
+        TestTrue(TEXT("Return to ordinary pacing before suspension"),Active.SetPacing(1,F.Error));
+        if (!TestTrue(TEXT("Durable suspension"),Active.Suspend(TEXT("player_suspend"),7,F.Error))) return false;
+        TestFalse(TEXT("Suspended runtime has no live action presentation"),Active.ReadActionProgress(Progress));
+    }
+    FOGSystemicInteractionRuntime Recovery(F.Store,F.Ruler);
+    FOGInteractionRecoveryView Preview;
+    FOGCanonicalReadStamp Before,After;
+    TestTrue(TEXT("Read stamp before projection"),F.Store.TryGetCanonicalReadStamp(Before));
+    if (!TestTrue(TEXT("Read retained session from its exact receipt"),Recovery.ReadRecoverablePresentation(Session,7,Preview,F.Error))) return false;
+    TestTrue(TEXT("Actual graph, participant count and frontier"),Preview.Session==Session&&Preview.Frontier.IsValid()&&
+        Preview.GraphId==Graph.GraphId&&Preview.ParticipantCount==2&&Preview.UpdatedTick==7);
+    TestTrue(TEXT("Read stamp after projection"),F.Store.TryGetCanonicalReadStamp(After));
+    TestTrue(TEXT("Projection has no canonical side effects"),Before==After);
+    FOGSystemicInteractionRuntime OtherRuler(F.Store,FOGEntityId::NewId());
+    FOGInteractionRecoveryView Forbidden;
+    TestFalse(TEXT("Other ruler cannot read session"),OtherRuler.ReadRecoverablePresentation(Session,7,Forbidden,F.Error));
+    TestFalse(TEXT("Future frontier is not available"),Recovery.ReadRecoverablePresentation(Session,6,Forbidden,F.Error));
+    if (!TestTrue(TEXT("Resume same session"),Recovery.Resume(Session,F.Entry,Graph,7,F.Error))) return false;
+    double Progress=-1;
+    TestTrue(TEXT("Resume retains phase"),Recovery.ReadActionProgress(Progress)&&FMath::IsNearlyEqual(Progress,.4,.001));
+    TestTrue(TEXT("Safe ordinary exit"),Recovery.Exit(TEXT("player_exit"),7,F.Error));
+    TestFalse(TEXT("Closed session not recoverable"),Recovery.ReadRecoverablePresentation(Session,7,Forbidden,F.Error));
+    return true;
+}
+
 #endif

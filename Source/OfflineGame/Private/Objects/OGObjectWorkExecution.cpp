@@ -581,6 +581,110 @@ bool FOGObjectActionService::RefreshWorkDeadline(const FOGEntityId& ProjectId,in
     return Store.UpsertProject(P,P.StartWorldTick,Error);
 }
 
+bool FOGObjectActionService::ReadOwnedWork(const FOGEntityId& ProjectId,const FOGEntityId& Ruler,
+    int64 Tick,FOGOwnedObjectWorkView& Out,FString& Error)
+{
+    Out={}; FOGCanonicalReadStamp Before,After;
+    if (!Ruler.IsValid() || !Store.TryGetCanonicalReadStamp(Before)) return false;
+    FOGProjectRecord P; TSharedPtr<FJsonObject> Root,W;
+    if (!Read(Store,ProjectId,Tick,P,Root,W,Error) || P.OwnerEntityId!=Ruler) return false;
+    int64 Updated=0;
+    if (!Exact(W,TEXT("updated_world_tick_exact"),Updated,Error) || Updated>Tick) return false;
+    FOGOwnedObjectWorkView V;
+    V.ProjectId=ProjectId; V.IssuanceId=Id(W,TEXT("start_receipt_id")); V.LocationId=P.LocationId;
+    V.AssigneeId=Id(W,TEXT("assignee_id")); V.Status=P.Status;
+    V.Phase=FName(*W->GetStringField(TEXT("phase_state")));
+    V.ProgressBps=FMath::Clamp(P.ProgressBps,0,10000);
+    FString DefinitionError;
+    const auto* D=Definition(FOGContentId(W->GetStringField(TEXT("action_id"))),DefinitionError);
+    V.bDefinitionAvailable=D && D->Work.DurationTicks>0 && D->Fingerprint()==W->GetStringField(TEXT("definition_fingerprint"));
+    V.DisplayName=V.bDefinitionAvailable?D->DisplayName.ToString():TEXT("Production order");
+    if (V.DisplayName.IsEmpty()) V.DisplayName=TEXT("Production order");
+    if (V.bDefinitionAvailable)
+    {
+        V.bCommission=D->bCounterpartyPerformsWork; V.Cancellation=D->Work.CancelledEscrow;
+        if (!Terminal(P))
+        {
+            int64 Remaining=0;
+            if (Progress(Store,*D,P,W,Tick,Remaining,DefinitionError))
+                V.ProgressBps=FOGProjectService::ObservedPendingProgress(0,D->Work.DurationTicks,
+                    D->Work.DurationTicks-FMath::Clamp(Remaining,int64(0),D->Work.DurationTicks),V.ProgressBps);
+        }
+    }
+    const auto OwnedEscrow=Escrow(W,EOGObjectActionParty::Ruler);
+    const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Wallets=nullptr;
+    if (!W->TryGetArrayField(TEXT("escrow_items"),Items) || !Items ||
+        !W->TryGetArrayField(TEXT("escrow_wallets"),Wallets) || !Wallets) return false;
+    FString Custody; TSet<FOGEntityId> SeenItems; TSet<FOGContentId> SeenResources;
+    for (const auto& Value:*Items)
+    {
+        const auto Row=Value->AsObject(); if (!Row) return false;
+        if (Id(Row,TEXT("owner_id"))!=Ruler) continue;
+        const auto ItemId=Id(Row,TEXT("item_id"));
+        if (!OwnedEscrow.IsValid() || Id(Row,TEXT("escrow_id"))!=OwnedEscrow || !ItemId.IsValid()) return false;
+        if (SeenItems.Contains(ItemId)) continue;
+        SeenItems.Add(ItemId); bool Found=false; FOGItemInstanceRecord Item;
+        if (!Store.TryReadItemInstance(ItemId,Found,Item,Error)) return false;
+        // A consumed/forfeited stack no longer held in escrow must not hide
+        // the issued work order or imply that consumed inputs are collectible.
+        if (Found&&Item.OwnerEntityId==OwnedEscrow) { ++V.HeldItemStacks; Custody+=ItemId.ToString()+TEXT(";"); }
+    }
+    for (const auto& Value:*Wallets)
+    {
+        const auto Row=Value->AsObject(); if (!Row) return false;
+        if (Id(Row,TEXT("owner_id"))!=Ruler) continue;
+        const FOGContentId Resource(Row->GetStringField(TEXT("resource_id")));
+        if (!OwnedEscrow.IsValid() || Id(Row,TEXT("escrow_id"))!=OwnedEscrow || !Resource.IsValid()) return false;
+        if (SeenResources.Contains(Resource)) continue;
+        SeenResources.Add(Resource); bool Found=false; int64 Amount=0;
+        if (!Store.TryReadResourceBalance(OwnedEscrow,Resource,Found,Amount,Error,Tick) || Amount<0) return false;
+        if (Amount>0) V.HeldResources.Add(Resource,Amount);
+        Custody+=Resource.ToString()+TEXT("=")+LexToString(Amount)+TEXT(";");
+    }
+    TArray<FOGItemInstanceRecord> Finished;
+    if (!Store.ListItemInstancesByOwner(ProjectId,Finished,Error) ||
+        !PropertyRecipientPresent(Store,Ruler,P.LocationId,Tick,V.bPresent,Error)) return false;
+    TArray<FString> FinishedIds;
+    for (const auto& Item:Finished)
+        if (Item.OwnerEntityId==ProjectId) { ++V.FinishedItemStacks; FinishedIds.Add(Item.ItemId.ToString()); }
+    FinishedIds.Sort(); Custody+=FString::Join(FinishedIds,TEXT(";"));
+    V.bMayCancel=V.bDefinitionAvailable && !Terminal(P);
+    V.bMayCollect=V.bDefinitionAvailable && Terminal(P) &&
+        (V.bPresent || V.FinishedItemStacks==0) &&
+        (!V.HeldResources.IsEmpty() || (V.bPresent && (V.FinishedItemStacks>0 || V.HeldItemStacks>0)));
+    if (!Store.TryGetCanonicalReadStamp(After) || Before!=After)
+    { Error=TEXT("Production changed during review."); return false; }
+    // A view witness fences the actual order, custody, presence and store epoch, not elapsed animation.
+    V.Witness=FMD5::HashAnsiString(*(LexToString(Before.DatabaseEpoch)+TEXT("|")+LexToString(int32(P.Status))+
+        TEXT("|")+P.PayloadJson+TEXT("|")+Custody+TEXT("|")+(V.bPresent?TEXT("present"):TEXT("absent"))));
+    Out=MoveTemp(V); return true;
+}
+
+bool FOGObjectActionService::ListOwnedWorkPage(const FOGEntityId& Ruler,int64 Tick,const FOGWorldEventCursor& Before,
+    TArray<FOGOwnedObjectWorkView>& Out,FOGWorldEventCursor& Next,int32& Unavailable,FString& Error)
+{
+    Out.Reset(); Next={}; Unavailable=0; FOGCanonicalReadStamp Stamp,After;
+    if (!Store.TryGetCanonicalReadStamp(Stamp)) return false;
+    TArray<FOGWorldEvent> Events;
+    if (!Store.ListWorldEventsPage(Ruler,StartedType,true,20,Before,Events,Next,Error)) return false;
+    TSet<FOGEntityId> Seen;
+    for (const auto& Event:Events)
+    {
+        if (Event.PrimaryEntity!=Ruler || Event.WorldTick>Tick || Event.WorldTick<0) continue;
+        TSharedPtr<FJsonObject> Receipt; FString Detail;
+        if (!Parse(Event.PayloadJson,Receipt,Detail)) { ++Unavailable; continue; }
+        const auto Project=Id(Receipt,TEXT("project_id"));
+        if (Seen.Contains(Project)) continue;
+        FOGOwnedObjectWorkView V;
+        if (!ReadOwnedWork(Project,Ruler,Tick,V,Detail) || V.IssuanceId!=Event.EventId) { ++Unavailable; continue; }
+        Seen.Add(Project); Out.Add(MoveTemp(V));
+    }
+    if (!Store.TryGetCanonicalReadStamp(After) || Stamp!=After)
+    { Out.Reset(); Next={}; Error=TEXT("Production history changed during review."); return false; }
+    return true;
+}
+
 bool FOGObjectActionService::CancelWork(const FOGEntityId& ProjectId,const FOGEntityId& Ruler,
     const FOGEntityId& Request,int64 Tick,FString& Error)
 {

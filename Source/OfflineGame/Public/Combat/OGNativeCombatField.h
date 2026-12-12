@@ -89,6 +89,15 @@ struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bReturnByMaterialResponse=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldRecipients ProjectileSources=EOGNativeFieldRecipients::All;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition ProjectileCondition;
+    /** Optional steering of independent physical flights inside the actual
+     * inclusion/exclusion volume. Direction is in the accepted field actor's
+     * local frame. Zero rate disables steering. Eligible additive fields sum
+     * their direction-rate vectors; exclusive groups use the same authored
+     * priority as body membership. This changes neither speed nor ownership. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector ProjectileSteeringLocalDirection=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double ProjectileSteeringDegreesPerSecond=0;
+    bool HasProjectileSteering() const { return ProjectileSteeringDegreesPerSecond>0; }
+    static bool ApplyProjectileSteering(const FVector& DirectionRate,double DeltaSeconds,FVector& Velocity,FString& Error);
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> StatEffects;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RuleEffects;
     /** Explicitly permits a field whose mechanics are its authored native

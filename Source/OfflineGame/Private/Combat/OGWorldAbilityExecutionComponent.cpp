@@ -4,6 +4,7 @@
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGNativeCombatSpatialQuery.h"
 #include "Combat/OGNativeWorldProjectileSubsystem.h"
+#include "Combat/OGNativeBattlefieldSubsystem.h"
 #include "Combat/OGTurnBattle.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
@@ -209,8 +210,29 @@ void AOGNativeWorldProjectile::Tick(float Delta)
         FOGIndependentProjectileCheckpoint Physical; FString Error;
         if (!CaptureIndependent(Physical,Error))
         { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
-        if (!bIndependentPaused && !UpdateGuidance(Delta,Error))
-        { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
+        if (!bIndependentPaused)
+        {
+            const auto* Battle=IndependentRuntime->Core.IsValid()?IndependentRuntime->Core->GetOwnedLuminousTurnBattle():nullptr;
+            FVector Steering=FVector::ZeroVector;
+            if (!Battle)
+            { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=TEXT("Independent flight lost its canonical encounter."); return; }
+            // Avoid touching the field projection for legacy/nonsteering battles.
+            TArray<FOGNativeFieldInstance> Fields; Battle->GetNativeFields(Fields);
+            const bool HasSteering=Fields.ContainsByPredicate([&](const auto& Field)
+            { const auto* Spec=Battle->FindNativeFieldDefinition(Field.DefinitionId); return Spec && Spec->HasProjectileSteering(); });
+            if (HasSteering)
+            {
+                auto* NativeFields=GetWorld()->GetSubsystem<UOGNativeBattlefieldSubsystem>();
+                if (!NativeFields || !NativeFields->ResolveProjectileSteering(*Battle,IndependentProjectileId,GetActorLocation(),Steering,Error))
+                { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error.IsEmpty()?TEXT("The actual steering field is unavailable."):Error; return; }
+            }
+            if (!UpdateGuidance(Delta,Error) ||
+                (!bGuidanceHolding && !FOGNativeCombatFieldSpecification::ApplyProjectileSteering(Steering,Delta,Movement->Velocity,Error)))
+            { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
+            // Existing custody captures this exact trajectory, including a save
+            // between steering and collision. A field cannot manufacture a hit.
+            IndependentVelocity=Movement->Velocity;
+        }
         if (!bIndependentPaused &&
             FVector::DistSquared(LaunchOrigin,GetActorLocation())>FMath::Square(MaximumTravelCentimeters))
             IndependentRuntime->HandleRangeExhausted(*this);

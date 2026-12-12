@@ -87,6 +87,9 @@ private:
     FString Feedback;
     FDelegateHandle BackgroundHandle;
     double NextAdvance=0;
+    bool bRevealEach=true,bReviewCancel=false,bReducedMotion=false;
+    bool bManualDraw=false;
+    FString ResultCaption(const FOGGachaPullResult& Result) const;
     bool bBusy=false,bRunning=false,bRefresh=false,bSubmitted=false,bSourceChanged=false;
     bool Resolve(FString& Error) const;
     void Release();
