@@ -65,9 +65,13 @@ struct OFFLINEGAME_API FOGWorldConstructionArchetype
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldSurfaceDefinition Surface;
     /** An actual native surface bounds this water body's footprint and height.
      * Its explicit depth is physical World centimeters below that surface.
-     * This declares neither flow nor resources, damage or ecological outcomes. */
+     * This declares neither resources, damage nor ecological outcomes. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bWaterSurface=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) double WaterDepthCentimeters=0.0;
+    /** Source-local physical current and response; use the Location rotation,
+     * not the decorative mesh scale. Zero response preserves still-water behavior. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector WaterCurrentLocalCentimetersPerSecond=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double WaterCurrentResponsePerSecond=0.0;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldConstructionChoice

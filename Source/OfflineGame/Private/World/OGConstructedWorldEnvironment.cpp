@@ -112,7 +112,15 @@ bool UOGWorldConstructionComponent::TraceEnvironmentGround(const FVector& Positi
 
 bool UOGWorldConstructionComponent::QueryEnvironmentWater(const FVector& Position,float& OutSurfaceZ) const
 {
-    OutSurfaceZ=0.0f;
+    FOGWorldWaterState State;
+    const bool Found=QueryEnvironmentWaterState(Position,State);
+    OutSurfaceZ=Found?State.SurfaceZ:0.0f;
+    return Found;
+}
+
+bool UOGWorldConstructionComponent::QueryEnvironmentWaterState(const FVector& Position,FOGWorldWaterState& Out) const
+{
+    Out={};
     if (!CoversWorldPosition(Position) || !HasPublishedEnvironment()) return false;
     const auto& Domain=Definition->Environment;
     const FBox Bounds=FBox(Domain.BoundsMinimum,Domain.BoundsMaximum).TransformBy(ParentFrame->GetComponentTransform());
@@ -131,7 +139,18 @@ bool UOGWorldConstructionComponent::QueryEnvironmentWater(const FVector& Positio
         // Distinct overlapping water bodies require their actual resolution
         // authority. Array order cannot choose a physical medium for the body.
         if (bFound && WaterLocation!=Location) { bAmbiguous=true; return; }
-        WaterLocation=Location; OutSurfaceZ=static_cast<float>(Hit.ImpactPoint.Z); bFound=true;
+        // A hit on an actual instance resolves to the retained native
+        // Location frame. Current is a physical vector, not mesh-scale art.
+        const int32 Index=Snapshot.Nodes.IndexOfByPredicate([&](const auto& Node){return Node.LocationId==Location;});
+        const auto* Frame=Frames.IsValidIndex(Index)?Frames[Index].Get():nullptr;
+        if (!IsValid(Frame) || !Frame->IsRegistered() || !Frame->IsAvailableForWorldPlacement()) return;
+        const FVector Flow=Frame->GetComponentTransform().TransformVectorNoScale(Archetype.WaterCurrentLocalCentimetersPerSecond);
+        if (Flow.ContainsNaN()) return;
+        WaterLocation=Location; Out.SurfaceZ=static_cast<float>(Hit.ImpactPoint.Z);
+        Out.DepthCentimeters=Archetype.WaterDepthCentimeters;
+        Out.CurrentWorldCentimetersPerSecond=Flow;
+        Out.CurrentResponsePerSecond=Archetype.WaterCurrentResponsePerSecond;
+        bFound=true;
     };
     for (const auto& Pair:MeshGroups)
     {
@@ -156,6 +175,6 @@ bool UOGWorldConstructionComponent::QueryEnvironmentWater(const FVector& Positio
         FHitResult Hit;
         if (Surface->TracePublishedSurface(Start,End,Hit)) Accept(Hit,*Archetype);
     }
-    if (!bFound || bAmbiguous) { OutSurfaceZ=0.0f; return false; }
+    if (!bFound || bAmbiguous) { Out={}; return false; }
     return true;
 }

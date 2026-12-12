@@ -164,8 +164,12 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
         if (bSurface && Archetype.CollisionProfile.IsNone())
             return Failure(Error,TEXT("Native terrain requires its actual source collision profile."));
         if (!FMath::IsFinite(Archetype.WaterDepthCentimeters) ||
+            Archetype.WaterCurrentLocalCentimetersPerSecond.ContainsNaN() ||
+            !FMath::IsFinite(Archetype.WaterCurrentResponsePerSecond) || Archetype.WaterCurrentResponsePerSecond<0.0 ||
             (Archetype.bWaterSurface && (!Environment.bEnabled || (!bSurface && Archetype.Mesh.IsNull()) || Archetype.WaterDepthCentimeters<=0.0)) ||
-            (!Archetype.bWaterSurface && Archetype.WaterDepthCentimeters!=0.0))
+            (!Archetype.bWaterSurface && (Archetype.WaterDepthCentimeters!=0.0 ||
+                Archetype.WaterCurrentResponsePerSecond!=0.0 ||
+                !Archetype.WaterCurrentLocalCentimetersPerSecond.IsZero())))
             return Failure(Error,TEXT("Water traversal requires an enabled environment, an actual source-native surface and its explicit positive physical depth."));
         if (Archetype.Mesh.IsNull() && !bSurface && (!Archetype.Materials.IsEmpty() || !Archetype.CollisionProfile.IsNone() || Archetype.bAffectsNavigation))
             return Failure(Error,TEXT("Semantic-only geography cannot claim native materials, collision or navigation."));

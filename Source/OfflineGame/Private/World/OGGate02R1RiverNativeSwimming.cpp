@@ -28,8 +28,20 @@ void AOGWorldPrototypeCharacter::UpdateNativeEnvironmentWaterTraversal()
     // A replacement surface is published atomically. Do not interpret its
     // temporary query withdrawal as evidence that the water physically vanished.
     if(Environment->IsGroundStreaming()) return;
-    float WorldSurfaceZ=0.f;
-    const bool bRiverAtPlayer=Environment->QueryEnvironmentWater(GetActorLocation(),WorldSurfaceZ);
+    FOGWorldWaterState Water;
+    const bool bRiverAtPlayer=Environment->QueryEnvironmentWaterState(GetActorLocation(),Water);
+    const float WorldSurfaceZ=Water.SurfaceZ;
+    const auto ApplyCurrent=[&]()
+    {
+        // Do not move a body owned by a different native action or suspended
+        // interaction. The ordinary movement component integrates the force,
+        // sweeps collision, and supplies the canonical presence checkpoint.
+        if (!bRiverAtPlayer || CurrentCarrier.IsValid() || !IsFoundationWorldInputAllowed() ||
+            Movement->MovementMode!=MOVE_Swimming || GetActorLocation().Z>WorldSurfaceZ) return;
+        FVector Force;
+        if (Water.TryCurrentForce(Movement->Velocity,Movement->Mass,Force) && !Force.IsZero())
+            Movement->AddForce(Force);
+    };
     const bool bSubmerged=bRiverAtPlayer &&
         WorldSurfaceZ > GetActorLocation().Z + 15.f;
     if(bEnvironmentWaterSwimActive)
@@ -47,6 +59,7 @@ void AOGWorldPrototypeCharacter::UpdateNativeEnvironmentWaterTraversal()
             bEnvironmentWaterSwimActive=false;
             Movement->SetMovementMode(MOVE_Falling);
         }
+        else ApplyCurrent();
         return;
     }
     if(!bSubmerged || !IsFoundationWorldInputAllowed() ||
@@ -61,4 +74,5 @@ void AOGWorldPrototypeCharacter::UpdateNativeEnvironmentWaterTraversal()
     // windows; no independent movement controller is instantiated.
     Movement->SetMovementMode(MOVE_Swimming);
     bEnvironmentWaterSwimActive=Movement->MovementMode==MOVE_Swimming;
+    if (bEnvironmentWaterSwimActive) ApplyCurrent();
 }

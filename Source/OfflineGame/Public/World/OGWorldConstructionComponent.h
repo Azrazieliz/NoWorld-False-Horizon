@@ -45,6 +45,7 @@ public:
     virtual bool ResolveRecoveryPosition(FVector& Out) const override;
     virtual bool TraceEnvironmentGround(const FVector& Position,FHitResult& OutHit) const override;
     virtual bool QueryEnvironmentWater(const FVector& Position,float& OutSurfaceZ) const override;
+    virtual bool QueryEnvironmentWaterState(const FVector& Position,FOGWorldWaterState& Out) const override;
     virtual bool IsGroundStreaming() const override;
     bool RequiresWorldEntryReadiness() const;
 protected:
