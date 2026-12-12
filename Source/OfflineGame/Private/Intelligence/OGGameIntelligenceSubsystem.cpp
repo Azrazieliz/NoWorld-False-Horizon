@@ -223,21 +223,21 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
             FOGIntelligenceService Service(*Store,C->GetOptionalPackageHost());
             if (Runtime && !Result.bCancelled)
             {
-                bool Inquiry=false,InquiryRetry=false;
+                bool Inquiry=false,InquiryRetry=false; FString DeclinedFormalCandidate;
                 const bool Applied=Runtime->ExecuteGameplayAction([&](int64 Tick,const auto& Effects,FString& E)
                 {
                     if (!Service.EvaluateCombatInquiry(Job->Prepared,Result,C->GetOwnedNativeEncounter(),Tick,Inquiry,InquiryRetry,E)) return false;
                     if (!Inquiry && !Service.EvaluateDispatchInquiry(Job->Prepared,Result,Tick,Inquiry,InquiryRetry,E)) return false;
                     if (!Inquiry && !Service.EvaluateDevelopmentInquiry(Job->Prepared,Result,Tick,Inquiry,InquiryRetry,E)) return false;
                     if (!Inquiry && !Service.EvaluateDomainInquiry(Job->Prepared,Result,Tick,Inquiry,InquiryRetry,E)) return false;
-                    return Inquiry || Service.Settle(Job->Prepared,Result,Tick,Effects,E);
+                    return Inquiry || Service.Settle(Job->Prepared,Result,Tick,Effects,E,&DeclinedFormalCandidate);
                 },Error);
                 if (!Applied)
                 {
                     const FString Reason=Error.IsEmpty()?TEXT("Intelligence work is waiting for its actual execution prerequisites."):Error;
                     FString DeferredError; bool Retry=false;
                     const bool Deferred=Runtime->ExecuteGameplayAction([&](int64 Tick,const auto&,FString& E)
-                        { return Service.Defer(Job->Prepared,Result,Tick,Reason,Retry,E); },DeferredError);
+                        { return Service.Defer(Job->Prepared,Result,Tick,Reason,Retry,E,DeclinedFormalCandidate); },DeferredError);
                     Resume=(Deferred && Retry) || Job->PreparedEpoch!=ContextEpoch;
                     LastTechnicalStatus=Deferred?Reason:DeferredError;
                 }

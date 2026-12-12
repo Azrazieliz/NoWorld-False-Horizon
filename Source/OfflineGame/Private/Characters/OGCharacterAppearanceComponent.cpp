@@ -440,6 +440,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     if (!CandidateController) return AppearanceError(Error, TEXT("Could not allocate candidate shared motion controller."));
     CandidateController->SharedLibrary = Definition->SharedMotionLibrary;
     CandidateController->SharedSourceBoneAliases=Rendered->SourceBoneAliases;
+    CandidateController->SharedSourceMorphAliases=Rendered->SourceMorphAliases;
     CandidateController->SharedSourceSegmentLengths=Rendered->SourceSegmentLengths;
     CandidateController->SetNativeAssetAuthority(CandidateLease.Get());
     // The canonical character identity is attached to the reusable controller
@@ -561,6 +562,8 @@ bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
         const auto* Native=ActiveMotionController->SharedSourceBoneAliases.Find(Pair.Key);
         if (!Native || *Native!=Pair.Value) return false;
     }
+    for (const auto& Pair:ActiveWardrobeContract.SourceMorphAliases)
+        if (ActiveMotionController->ResolveSourceMorph(Pair.Key)!=Pair.Value) return false;
     for (const auto& Pair:ActiveWardrobeContract.SourceSegmentLengths)
     {
         const auto* Length=ActiveMotionController->SharedSourceSegmentLengths.Find(Pair.Key);
@@ -612,7 +615,7 @@ bool UOGCharacterAppearanceComponent::SetSemanticExpression(FName Semantic, floa
             !ActiveParts[Index]->GetSkeletalMeshAsset() || !ActiveParts[Index]->GetSkeletalMeshAsset()->FindMorphTarget(Morph.Morph))
             return AppearanceError(Error, TEXT("An exact rendered part/morph binding disappeared; expression was not changed."));
     }
-    SemanticWeights.Add(Semantic, Weight);
+    if (Weight>0) SemanticWeights.Add(Semantic, Weight); else SemanticWeights.Remove(Semantic);
     ApplyExpressionWeights();
     SetComponentTickEnabled(true);
     return true;
@@ -620,10 +623,13 @@ bool UOGCharacterAppearanceComponent::SetSemanticExpression(FName Semantic, floa
 
 void UOGCharacterAppearanceComponent::ApplyExpressionWeights()
 {
+    bExpressionRefreshPending=true;
+    if (!ActiveMotionController || ActiveMotionController->GetNativeParts()!=ActiveParts) return;
+    TArray<TMap<FName,float>> Weights; Weights.SetNum(ActiveParts.Num());
     for (int32 Index = 0; Index < ActiveParts.Num(); ++Index)
     {
         if (!IsValid(ActiveParts[Index].Get()) || !ActiveWardrobeContract.Parts.IsValidIndex(Index)) continue;
-        TMap<FName, float> Mapped;
+        auto& Mapped=Weights[Index];
         for (const FOGCharacterSemanticExpression& Expression : ActiveWardrobeContract.Expressions)
         {
             const float* Weight = SemanticWeights.Find(Expression.Semantic);
@@ -632,9 +638,9 @@ void UOGCharacterAppearanceComponent::ApplyExpressionWeights()
                 if (Morph.PartId == ActiveWardrobeContract.Parts[Index].PartId)
                     Mapped.FindOrAdd(Morph.Morph) += *Weight * Morph.Scale;
         }
-        // Never ClearMorphTargets or broadcast same-named morphs to unrelated parts.
-        for (const auto& Pair : Mapped) ActiveParts[Index]->SetMorphTarget(Pair.Key, FMath::Clamp(Pair.Value, -1.f, 1.f));
     }
+    // Merge once with action and dialogue curves before native saturation.
+    bExpressionRefreshPending=!ActiveMotionController->ReplacePartMorphLayer(TEXT("appearance.semantic"),MoveTemp(Weights));
 }
 
 bool UOGCharacterAppearanceComponent::PlaySemanticAction(FName Action, FName Context,
@@ -673,8 +679,9 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
             if (bOwnedBound) RefreshCanonicalAppearance(Error);
         }
     }
-    // Expression overlays retain their per-frame ordering after the shared motion controller.
-    if (!SemanticWeights.IsEmpty()) ApplyExpressionWeights();
+    // The controller now owns the composed layers. Rebuild only after
+    // an interrupted binding instead of rewriting every channel each frame.
+    if (bExpressionRefreshPending) ApplyExpressionWeights();
 }
 
 void UOGCharacterAppearanceComponent::ReleaseOwnedManifestation()
@@ -706,7 +713,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
     ActiveDefinition = nullptr;
     ActiveWardrobeContract = FOGCharacterAppearanceWardrobe();
     ActiveDefinitionLease.Reset();
-    SemanticWeights.Reset();
+    SemanticWeights.Reset(); bExpressionRefreshPending=false;
     RequestedWardrobe = RenderedWardrobe = NAME_None;
     bSfwPresentation = true;
     bOwnedBound = bPreviewInitialized = false;

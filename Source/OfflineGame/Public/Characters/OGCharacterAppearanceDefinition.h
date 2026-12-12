@@ -116,6 +116,9 @@ struct OFFLINEGAME_API FOGCharacterAppearanceWardrobe
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Motion")
     TMap<FName,FName> SourceBoneAliases;
 
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Motion")
+    TMap<FName,FName> SourceMorphAliases;
+
     /** Opt-in proportional local translation. Values are original measured
      * parent-to-joint rest lengths in source rig centimeters, keyed by source
      * bone. Unlisted tracks retain their decoded local displacement. */

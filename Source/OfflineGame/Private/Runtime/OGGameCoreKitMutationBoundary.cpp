@@ -2,6 +2,9 @@
 #include "Combat/OGCombatActionJournal.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGNativeEncounterDefinition.h"
+#include "Combat/OGCanonicalCombatActorBindingComponent.h"
+#include "Characters/OGCharacterConstitution.h"
+#include "GameFramework/Actor.h"
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Misc/Base64.h"
@@ -96,6 +99,17 @@ FOGCharacterKitMutationBoundary UOGGameCoreSubsystem::MakeCharacterKitMutationBo
         if (!Settled) return true;
         TArray<FOGWorldProjectileView> Deliveries; Battle->GetWorldProjectiles(Deliveries);
         if (Deliveries.ContainsByPredicate([&](const auto& P){return P.SourceUnitId==Subject;})) return true;
+        Out.SupportsParts=[Owner,BattleId,Subject](const auto& Before,const auto& After)
+        {
+            const auto* Runtime=Owner.Get();
+            auto* Body=Runtime && Runtime->GetWorld()?UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+                Runtime->GetWorld(),BattleId,Subject):nullptr;
+            if (!Body) return false;
+            TArray<UOGCharacterConstitutionReceiver*> Bindings;
+            Body->GetComponents(Bindings);
+            return Bindings.Num()==1 && IsValid(Bindings[0]) && Bindings[0]->BoundContext.EntityId==Subject &&
+                Bindings[0]->CanPublishPartTransition(Before,After);
+        };
         Out.InspectDevelopment=[Owner,Expected,Subject,Tick,BattleId,ReceiptId,RulerId]
             (const UOGCharacterAdvancementDefinition& Rule,FJsonObject& Proof,bool& Compatible,FString& Failure)
         {

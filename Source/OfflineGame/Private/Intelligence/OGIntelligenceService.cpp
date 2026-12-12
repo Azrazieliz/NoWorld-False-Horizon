@@ -140,16 +140,33 @@ bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,FObjec
     if (Prior.IsValid()) Memory->SetStringField(TEXT("earlier_job_id"),Prior.ToString());
     return true;
 }
-void EvaluationFeedback(const FObject& State,const FObject& Context)
+void EvaluationFeedback(const FObject& State,const FObject& Context,const FString& Grounding)
 {
-    const FObject* Feedback=nullptr;
-    if (State->TryGetObjectField(TEXT("last_evaluation"),Feedback)) Context->SetObjectField(TEXT("last_evaluation"),*Feedback);
-    if (State->TryGetObjectField(TEXT("last_combat_inquiry"),Feedback)) Context->SetObjectField(TEXT("last_combat_inquiry"),*Feedback);
-    if (State->TryGetObjectField(TEXT("last_dispatch_inquiry"),Feedback)) Context->SetObjectField(TEXT("last_dispatch_inquiry"),*Feedback);
-    if (State->TryGetObjectField(TEXT("last_development_inquiry"),Feedback)) Context->SetObjectField(TEXT("last_development_inquiry"),*Feedback);
-    if (State->TryGetObjectField(TEXT("last_domain_inquiry"),Feedback)) Context->SetObjectField(TEXT("last_domain_inquiry"),*Feedback);
+    // Private qualification and failed attempts belong to the exact grounded
+    // snapshot. A new viewpoint or changed World must not inherit exclusions.
+    FString Previous;
+    if (!State->TryGetStringField(TEXT("grounding_stamp"),Previous) || Previous!=Grounding) return;
+    for (const TCHAR* Name:{TEXT("last_evaluation"),TEXT("last_combat_inquiry"),TEXT("last_dispatch_inquiry"),
+        TEXT("last_development_inquiry"),TEXT("last_domain_inquiry")})
+    {
+        const FObject* Feedback=nullptr; FString Stamp;
+        if (State->TryGetObjectField(Name,Feedback) && (*Feedback)->TryGetStringField(TEXT("grounding_stamp"),Stamp) &&
+            Stamp==Grounding) Context->SetObjectField(Name,*Feedback);
+    }
     const TArray<TSharedPtr<FJsonValue>>* History=nullptr;
-    if (State->TryGetArrayField(TEXT("inquiry_evidence"),History)) Context->SetArrayField(TEXT("inquiry_evidence"),*History);
+    if (State->TryGetArrayField(TEXT("inquiry_evidence"),History))
+    {
+        TArray<TSharedPtr<FJsonValue>> Current;
+        for (const auto& Entry:*History)
+        {
+            const FObject* Feedback=nullptr; FString Stamp;
+            if (Entry && Entry->TryGetObject(Feedback) && (*Feedback)->TryGetStringField(TEXT("grounding_stamp"),Stamp) &&
+                Stamp==Grounding) Current.Add(Entry);
+        }
+        if (!Current.IsEmpty()) Context->SetArrayField(TEXT("inquiry_evidence"),Current);
+    }
+    if (State->TryGetArrayField(TEXT("declined_formal_candidates"),History))
+        Context->SetArrayField(TEXT("declined_formal_candidates"),*History);
 }
 bool RecordInquiryFeedback(IOGWorldStore& Store,const FOGIntelligencePreparedJob& P,
     const FOGAsterionInvocationResult& Result,const FObject& State,const TCHAR* Kind,int64 Count,
@@ -753,7 +770,7 @@ bool FOGIntelligenceService::Prepare(const FOGEntityId& Job,int64 Tick,int64 Pro
         Snapshot->SetObjectField(TEXT("authorship_memory"),Narrative);
     }
     if (!Hash(Canonical(Snapshot),Out.GroundingStamp,Error)) return false;
-    EvaluationFeedback(State,Snapshot);
+    EvaluationFeedback(State,Snapshot,Out.GroundingStamp);
     if (!Hash(Canonical(Snapshot),Out.ContextStamp,Error)) return false;
     Snapshot->SetStringField(TEXT("context_stamp"),Out.ContextStamp); Snapshot->SetStringField(TEXT("job_id"),Job.ToString());
     Snapshot->SetStringField(TEXT("grounding_stamp"),Out.GroundingStamp);
@@ -789,7 +806,14 @@ bool FOGIntelligenceService::RecordPrepared(const FOGIntelligencePreparedJob& P,
     FString Previous; State->TryGetStringField(TEXT("context_stamp"),Previous);
     FString PreviousGrounding; State->TryGetStringField(TEXT("grounding_stamp"),PreviousGrounding);
     if (PreviousGrounding!=P.GroundingStamp)
-    { State->SetStringField(TEXT("replan_count"),TEXT("0")); State->SetStringField(TEXT("combat_inquiry_count"),TEXT("0"));
+    {
+        // The inquiry receipts remain in canonical history. Discard only the
+        // live projection so an A -> B -> A transition cannot revive spent
+        // inquiry indices, failed alternatives or a stale worker response.
+        for (const TCHAR* Key:{TEXT("declined_formal_candidates"),TEXT("last_evaluation"),TEXT("inquiry_evidence"),
+            TEXT("last_combat_inquiry"),TEXT("last_dispatch_inquiry"),TEXT("last_development_inquiry"),TEXT("last_domain_inquiry")})
+            State->RemoveField(Key);
+        State->SetStringField(TEXT("replan_count"),TEXT("0")); State->SetStringField(TEXT("combat_inquiry_count"),TEXT("0"));
         State->SetStringField(TEXT("dispatch_inquiry_count"),TEXT("0")); State->SetStringField(TEXT("development_inquiry_count"),TEXT("0"));
         State->SetStringField(TEXT("domain_inquiry_count"),TEXT("0")); }
     State->SetStringField(TEXT("grounding_stamp"),P.GroundingStamp);
@@ -1138,6 +1162,9 @@ bool ValidateFormalDecision(const FOGIntelligencePreparedJob& P,const FObject& P
             { Actual->TryGetBoolField(TEXT("complete_launch_admission"),CompleteAdmission); Available=Available && CompleteAdmission; }
             for (const auto& Criterion:Policy->GetArrayField(TEXT("requirements")))
                 Available=Available && FormalCriterion(Actual,Criterion->AsObject());
+            const TArray<TSharedPtr<FJsonValue>>* Declined=nullptr;
+            if (Context->TryGetArrayField(TEXT("declined_formal_candidates"),Declined) &&
+                Declined->ContainsByPredicate([&](const auto& Entry){return Entry->AsString()==Name;})) Available=false;
             if (!Available) continue;
             TArray<bool> Values; for (const auto& Criterion:Preferences) Values.Add(FormalCriterion(Actual,Criterion->AsObject()));
             Qualified.Add(Name,MoveTemp(Values));
@@ -1417,15 +1444,20 @@ bool FOGIntelligenceService::RevalidatePrepared(const FOGIntelligencePreparedJob
         if (!FOGNarrativeAuthorshipService(Store,Host).Project(D,P.PerspectiveId,P.ThreadId,MemoryContext,Narrative,Error)) return false;
         Current->SetObjectField(TEXT("authorship_memory"),Narrative);
     }
-    EvaluationFeedback(State,Current); FString Stamp;
+    FString Grounding;
+    if (!Hash(Canonical(Current),Grounding,Error)) return false;
+    if (Grounding!=P.GroundingStamp)
+    { Error=TEXT("The qualification evidence no longer describes the current perspective."); return false; }
+    EvaluationFeedback(State,Current,Grounding); FString Stamp;
     if (!Hash(Canonical(Current),Stamp,Error)) return false;
     if (Stamp!=P.ContextStamp) { Error=TEXT("Relevant canonical knowledge or circumstances changed; the proposal must be reconsidered."); return false; }
     return true;
 }
 
 bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FOGAsterionInvocationResult& Result,
-    int64 Tick,const FOGWorldStrategicEffectExecutor& Execute,FString& Error)
+    int64 Tick,const FOGWorldStrategicEffectExecutor& Execute,FString& Error,FString* DeclinedFormalCandidate)
 {
+    if (DeclinedFormalCandidate) DeclinedFormalCandidate->Reset();
     if (!Execute || Result.bCancelled)
     { Error=TEXT("Intelligence settlement requires an uncancelled result and the canonical effect executor."); return false; }
     FObject State,Current; FOGWorldEvent Cause;
@@ -1485,7 +1517,14 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         if (!ResolveOperands(Store,Host,D,P.PerspectiveId,Node,Current,Step,Content,ContentSequences,ContentEvidence,TechniqueEvidence,Error)) return false;
         bool Allowed=false;
         if (!FOGStrategicRuleExecution::Evaluate(Store,Node.Operator->RequirementsJson,Step,Allowed,Error)) return false;
-        if (!Allowed) { Error=TEXT("An intelligence plan step no longer satisfies its actual gameplay prerequisites."); return false; }
+        // Only a validated formal choice explicitly declined by the canonical
+        // executor or its rules may be excluded. Technical errors never do so.
+        const auto Declined=[&](const FString& Reason)
+        {
+            if (DeclinedFormalCandidate && Proposal->HasField(TEXT("formal_evidence"))) *DeclinedFormalCandidate=Node.Id;
+            Error=Reason; return false;
+        };
+        if (!Allowed) return Declined(TEXT("An intelligence plan step no longer satisfies its actual gameplay prerequisites."));
         const auto NodeReceipt=Stable(P.JobId.ToString()+TEXT(":plan:")+P.ContextStamp+TEXT(":node:")+Node.Id);
         auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-plan-node.v1"));
         Payload->SetStringField(TEXT("intelligence_definition_id"),D.DefinitionId.ToString());
@@ -1512,10 +1551,10 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         if (!Store.AppendWorldEvent(Event,Error)) return false;
         bool Succeeded=false; FString Failure;
         if (!Execute(Effects,Step,NodeReceipt,Succeeded,Failure,Error)) return false;
-        if (!Succeeded) { Error=Failure.IsEmpty()?TEXT("The canonical executor declined a proposed intelligence operation."):Failure; return false; }
+        if (!Succeeded) return Declined(Failure.IsEmpty()?TEXT("The canonical executor declined a proposed intelligence operation."):Failure);
         bool Valid=false;
         if (!FOGStrategicRuleExecution::Evaluate(Store,Node.Operator->PostconditionsJson,Step,Valid,Error)) return false;
-        if (!Valid) { Error=TEXT("The proposed operation did not satisfy its installed postconditions."); return false; }
+        if (!Valid) return Declined(TEXT("The proposed operation did not satisfy its installed postconditions."));
         Applied.Add(MakeShared<FJsonValueString>(NodeReceipt.ToString()));
         AppliedNodes.Add(Node.Id,NodeReceipt);
     }
@@ -2014,12 +2053,16 @@ bool FOGIntelligenceService::EvaluateDomainInquiry(const FOGIntelligencePrepared
 }
 
 bool FOGIntelligenceService::Defer(const FOGIntelligencePreparedJob& P,const FOGAsterionInvocationResult& Result,
-    int64 Tick,const FString& Reason,bool& bRetry,FString& Error)
+    int64 Tick,const FString& Reason,bool& bRetry,FString& Error,const FString& DeclinedFormalCandidate)
 {
     bRetry=false;
     if (!Store.IsWriteTransactionActive()) { Error=TEXT("Intelligence deferral needs canonical transaction ownership."); return false; }
     FObject State; if (!Read(Store,P.JobId,TEXT("intelligence_job"),State,Error)) return false;
     if (Terminal(State)) return true;
+    FString PreparedStamp,Grounding;
+    if (!State->TryGetStringField(TEXT("context_stamp"),PreparedStamp) || PreparedStamp!=P.ContextStamp ||
+        !State->TryGetStringField(TEXT("grounding_stamp"),Grounding) || Grounding!=P.GroundingStamp)
+    { Error=TEXT("A superseded intelligence request cannot modify current reconsideration history."); return false; }
     State->SetStringField(TEXT("status"),TEXT("waiting")); State->SetStringField(TEXT("failure_reason"),Reason);
     State->SetStringField(TEXT("deferred_tick"),LexToString(Tick));
     if (Result.bSucceeded && P.Definition.IsValid())
@@ -2037,6 +2080,20 @@ bool FOGIntelligenceService::Defer(const FOGIntelligencePreparedJob& P,const FOG
                 State->SetObjectField(TEXT("unavailable_competence"),*Proposal);
                 State->SetStringField(TEXT("unavailable_native_receipt_json"),Result.ReplyJson);
                 return Store.UpsertEntity(P.JobId,TEXT("intelligence_job"),Tick,Json(State),Error);
+            }
+            if (!DeclinedFormalCandidate.IsEmpty())
+            {
+                const FObject* Proof=nullptr; FString Selected;
+                if (!(*Proposal)->TryGetObjectField(TEXT("formal_evidence"),Proof) ||
+                    !(*Proof)->TryGetStringField(TEXT("selected_candidate_id"),Selected) || Selected!=DeclinedFormalCandidate ||
+                    Id(*Proposal,TEXT("job_id"))!=P.JobId || !(*Proposal)->TryGetStringField(TEXT("context_stamp"),Stamp) || Stamp!=P.ContextStamp)
+                { Error=TEXT("A declined formal candidate lost its exact request."); return false; }
+                TArray<TSharedPtr<FJsonValue>> Declined;
+                const TArray<TSharedPtr<FJsonValue>>* Prior=nullptr;
+                if (State->TryGetArrayField(TEXT("declined_formal_candidates"),Prior)) Declined=*Prior;
+                if (!Declined.ContainsByPredicate([&](const auto& Item){return Item->AsString()==Selected;}))
+                    Declined.Add(MakeShared<FJsonValueString>(Selected));
+                State->SetArrayField(TEXT("declined_formal_candidates"),Declined);
             }
             auto Feedback=MakeShared<FJsonObject>(); Feedback->SetStringField(TEXT("context_stamp"),P.ContextStamp);
             Feedback->SetStringField(TEXT("grounding_stamp"),P.GroundingStamp); Feedback->SetStringField(TEXT("reason"),Reason);

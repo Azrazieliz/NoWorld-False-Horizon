@@ -4,6 +4,7 @@
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedAnimationRoutes.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "Characters/OGCharacterConstitution.h"
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
@@ -226,6 +227,16 @@ bool UOGCanonicalCombatActorBindingComponent::IsCurrentPhysicalBodyFor(
 {
     const auto* Owner=GetOwner();
     if (!IsBoundTo(BattleId,UnitId) || !IsValid(Owner) || Owner->IsActorBeingDestroyed()) return false;
+    // Entity-event delivery can be one frame behind a committed body change.
+    // Reconcile dedicated part primitives before any new physical witness.
+    // An owning transaction retains the materialized pre-action geometry.
+    if (auto* Parts=Owner->FindComponentByClass<UOGCharacterConstitutionReceiver>(); Parts && Parts->HasNativeParts())
+    {
+        const auto* Source=BoundCore.IsValid()?BoundCore->GetWorldStore():nullptr;
+        if (!Source || Parts->BoundContext.EntityId!=UnitId || !Parts->IsConstitutionActive()) return false;
+        FOGCharacterConstitutionProjection Projection; FString Reason;
+        if (!Source->IsWriteTransactionActive() && !Parts->ReadProjection(Projection,Reason)) return false;
+    }
     const auto* OwnedBody=Cast<IOGGate12OwnedWorldCharacterBinding>(Owner);
     if (!OwnedBody) return true; // Established generic native/NPC embodiment.
     const auto* Core=BoundCore.Get();

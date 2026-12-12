@@ -26,6 +26,23 @@ def references(row):
         yield settings['skeleton']
 
 
+def rig_references(plan):
+    for definition in plan['definitions']:
+        properties = definition['properties']
+        if definition['native_class'] == '/Script/OfflineGame.OGCharacterAppearanceDefinition':
+            for wardrobe in properties['Wardrobes']:
+                for part in wardrobe['Parts']:
+                    yield part['Mesh']
+                    if part.get('NativeSkeleton'):
+                        yield part['NativeSkeleton']
+            for row in definition.get('measure_appearance', {}).get('source_segments', []):
+                yield row['skeleton']
+        if definition['native_class'] == '/Script/OfflineGame.OGSharedMotionLibrary':
+            for motion in properties['Motions']:
+                if motion.get('NativeSequence'):
+                    yield motion['NativeSequence']
+
+
 def object_name(root, relative):
     return root + '/' + relative + '.' + relative.rsplit('/', 1)[-1]
 
@@ -53,6 +70,15 @@ def resolve(order, plans, imports, closure):
             require(provider in closure[pid] and bundle['asset'] == object_name(other['output_root'], other['bundle_name'])
                     and bundle['version'] == other['version'], 'Compiled external bundle differs from its declared dependency')
             needed.add(provider)
+        for path in rig_references(plan):
+            require(isinstance(path, str), 'A rig requires a native source path')
+            owner = owners.get((project, path.casefold()))
+            if owner:
+                provider, _, exact = owner
+                require(path == exact and (provider == pid or provider in closure[pid]),
+                        'Rig binding references an undeclared package or differently cased path')
+                if provider != pid:
+                    needed.add(provider)
         upstream = set()
         if pid in imports:
             spec, _, source, _ = imports[pid]

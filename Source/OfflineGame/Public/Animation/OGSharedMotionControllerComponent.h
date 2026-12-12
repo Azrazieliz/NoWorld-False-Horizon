@@ -207,6 +207,10 @@ public:
     FName ResolveSourceMorph(FName SourceMorph) const;
     bool HasSourceMorph(FName SourceMorph) const;
     bool SetSourceMorphLayer(FName Layer,FName SourceMorph,float Weight);
+    /** Atomically replace one compositing layer over the ordered native parts.
+     * Each map is scoped to its exact part, even for equal morph names. */
+    bool ReplacePartMorphLayer(FName Layer,TArray<TMap<FName,float>>&& Weights);
+    void ReleasePartMorphLayer(FName Layer);
 
     UFUNCTION(BlueprintCallable, Category="Motion|Layers")
     void ClearMorphLayer(FName Layer);
@@ -367,6 +371,7 @@ private:
         float Weight = 0.f;
     };
     TArray<FMorphOverlay> MorphOverlays;
+    TMap<FName,TArray<TMap<FName,float>>> PartMorphLayers;
     TSet<FName> AppliedMorphs;
     struct FMorphBaseline
     {

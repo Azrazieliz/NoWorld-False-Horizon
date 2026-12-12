@@ -15,10 +15,10 @@ TRUE = '{"constant":true}'
 FALSE = '{"constant":false}'
 CHARACTERS = ["protagonist", "ruler", "npc", "character_manifestation"]
 SUBSCRIPTIONS = {
-    "literary_author": ["world.strategic_resolved", "narrative.quest_opportunity_observed", "knowledge.communication_received", "individual.action_resolved", "narrative.claim_disclosed"],
+    "literary_author": ["world.strategic_resolved", "narrative.quest_opportunity_observed", "knowledge.communication_received", "individual.action_resolved", "narrative.claim_disclosed", "narrative.authored_choice_selected"],
     "cosmology_author": ["knowledge.belief_resolved", "world.exploration_resolved", "narrative.assertion_established"],
     "opening_author": ["ruler.created", "individual.regressed", "individual.reincarnated"],
-    "character_psychology": ["knowledge.belief_resolved", "memory.operation_resolved", "individual.action_resolved", "knowledge.communication_received", "narrative.claim_disclosed"],
+    "character_psychology": ["knowledge.belief_resolved", "memory.operation_resolved", "individual.action_resolved", "knowledge.communication_received", "narrative.claim_disclosed", "narrative.authored_choice_selected"],
     "ruler_strategy": ["world.strategic_resolved", "dispatch.authored_resolved", "project.phase_resolved", "knowledge.belief_resolved"],
     "faction_strategy": ["world.strategic_resolved", "war.front_opened", "dispatch.authored_resolved"],
     "grand_succession": ["class.grand_competition_resolved", "class.grand_vacated", "class.grand_mandate_updated", "encounter.completed"],
@@ -199,7 +199,7 @@ def compilation_plan(methods, materialized, configuration):
                     properties[name] = configured[name]
             definitions.append({"asset_name": "AI_" + responsibility + "_" + kind,
                 "native_class": "/Script/OfflineGame.OGIntelligenceDefinition", "system": "game.intelligence",
-                "definition_id": "noworld.intelligence." + responsibility + "." + kind, "version": 1, "properties": properties})
+                "definition_id": "noworld:intelligence." + responsibility + "." + kind, "version": 1, "properties": properties})
     return {"schema": "noworld.native-definitions/1", "output_root": configuration["output_root"],
         "package_id": configuration["package_id"], "bundle_id": configuration["bundle_id"],
         "bundle_name": configuration["bundle_name"], "version": configuration["version"],

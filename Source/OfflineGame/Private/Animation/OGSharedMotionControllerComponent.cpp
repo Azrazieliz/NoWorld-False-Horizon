@@ -120,6 +120,7 @@ bool UOGSharedMotionControllerComponent::RegisterNativeParts(
     }
     StopAction();
     RestoreMorphBaselines();
+    PartMorphLayers.Reset();
     for (USkeletalMeshComponent* Previous : RegisteredParts)
         if (Previous) Previous->RemoveTickPrerequisiteComponent(this);
     RegisteredParts = MoveTemp(Verified);
@@ -673,7 +674,36 @@ void UOGSharedMotionControllerComponent::ClearMorphLayer(FName Layer)
     MorphOverlays.RemoveAll([Layer](const FMorphOverlay& M)
         { return M.Layer == Layer; });
     ApplyMorphOverlays();
-    if (!bPlaying && MorphOverlays.IsEmpty()) SetComponentTickEnabled(false);
+    if (!bPlaying && MorphOverlays.IsEmpty() && PartMorphLayers.IsEmpty()) SetComponentTickEnabled(false);
+}
+
+bool UOGSharedMotionControllerComponent::ReplacePartMorphLayer(FName Layer,TArray<TMap<FName,float>>&& Weights)
+{
+    if (!IsInGameThread() || Layer.IsNone() || Weights.Num()!=RegisteredParts.Num()) return false;
+    bool HasChannels=false;
+    for (int32 I=0;I<Weights.Num();++I)
+    {
+        auto* Part=RegisteredParts[I].Get();
+        if (!IsValid(Part) || !Part->GetSkeletalMeshAsset() || !ReferenceRigs.IsValidIndex(I) ||
+            ReferenceRigs[I].Mesh.Get()!=Part->GetSkeletalMeshAsset()) return false;
+        for (const auto& Pair:Weights[I])
+        {
+            if (Pair.Key.IsNone() || !FMath::IsFinite(Pair.Value) || !Part->GetSkeletalMeshAsset()->FindMorphTarget(Pair.Key))
+                return false;
+            HasChannels=true;
+        }
+    }
+    if (!HasChannels) { ReleasePartMorphLayer(Layer); return true; }
+    PartMorphLayers.Add(Layer,MoveTemp(Weights));
+    SetComponentTickEnabled(true);
+    ApplyMorphOverlays();
+    return true;
+}
+void UOGSharedMotionControllerComponent::ReleasePartMorphLayer(FName Layer)
+{
+    if (!PartMorphLayers.Remove(Layer)) return;
+    ApplyMorphOverlays();
+    if (!bPlaying && MorphOverlays.IsEmpty() && PartMorphLayers.IsEmpty()) SetComponentTickEnabled(false);
 }
 
 void UOGSharedMotionControllerComponent::ApplyMorphOverlays()
@@ -708,6 +738,21 @@ void UOGSharedMotionControllerComponent::ApplyMorphOverlays()
         }
         Combined.FindOrAdd(ResolveSourceMorph(Track.Morph)) += Weight;
     }
+    TArray<TMap<FName,float>> Scoped;
+    if (!PartMorphLayers.IsEmpty())
+    {
+        Scoped.SetNum(RegisteredParts.Num());
+        TArray<FName> Order; PartMorphLayers.GetKeys(Order);
+        Order.Sort(FNameLexicalLess());
+        for (FName Layer:Order)
+        {
+            const auto& Parts=PartMorphLayers.FindChecked(Layer);
+            for (int32 I=0;I<Parts.Num();++I)
+                if (RegisteredParts.IsValidIndex(I) && RegisteredParts[I] && ReferenceRigs.IsValidIndex(I) &&
+                    ReferenceRigs[I].Mesh.Get()==RegisteredParts[I]->GetSkeletalMeshAsset())
+                    for (const auto& Pair:Parts[I]) Scoped[I].FindOrAdd(Pair.Key)+=Pair.Value;
+        }
+    }
     // Save each actual part's prior value only while this controller owns that channel.
     // Removing an expression restores its real wardrobe/face value, rather than zero.
     for (int32 I=MorphBaselines.Num()-1;I>=0;--I)
@@ -715,13 +760,18 @@ void UOGSharedMotionControllerComponent::ApplyMorphOverlays()
         auto& Saved=MorphBaselines[I]; auto* Part=Saved.Part.Get();
         if (!Part || Part->GetSkeletalMeshAsset()!=Saved.Mesh.Get())
         { MorphBaselines.RemoveAtSwap(I); continue; }
-        if (!Combined.Contains(Saved.Morph))
+        const int32 Index=Scoped.IsEmpty()?INDEX_NONE:RegisteredParts.IndexOfByKey(Part);
+        if (!Combined.Contains(Saved.Morph) && (!Scoped.IsValidIndex(Index) || !Scoped[Index].Contains(Saved.Morph)))
         { Part->SetMorphTarget(Saved.Morph,Saved.Weight); MorphBaselines.RemoveAtSwap(I); }
     }
-    for (USkeletalMeshComponent* Part : RegisteredParts)
+    for (int32 I=0;I<RegisteredParts.Num();++I)
     {
+        auto* Part=RegisteredParts[I].Get();
         if (!Part || !Part->GetSkeletalMeshAsset()) continue;
-        for (const auto& Pair : Combined)
+        if (Scoped.IsValidIndex(I))
+            for (const auto& Pair:Combined) Scoped[I].FindOrAdd(Pair.Key)+=Pair.Value;
+        const auto& Channels=Scoped.IsValidIndex(I)?Scoped[I]:Combined;
+        for (const auto& Pair : Channels)
             if (Part->GetSkeletalMeshAsset()->FindMorphTarget(Pair.Key))
             {
                 if (!MorphBaselines.ContainsByPredicate([&](const auto& V)
@@ -958,7 +1008,7 @@ void UOGSharedMotionControllerComponent::StopAction()
     ++PlaybackGeneration;
     RestoreReferencePose();
     RestoreCookedPose();
-    SetComponentTickEnabled(!MorphOverlays.IsEmpty());
+    SetComponentTickEnabled(!MorphOverlays.IsEmpty() || !PartMorphLayers.IsEmpty());
     PlayingParts.Reset();
     PlayingDriverParts.Reset();
     PlayingSequences.Reset();
@@ -1085,7 +1135,7 @@ void UOGSharedMotionControllerComponent::EndPlay(
     const EEndPlayReason::Type EndPlayReason)
 {
     StopAction();
-    MorphOverlays.Reset();
+    MorphOverlays.Reset(); PartMorphLayers.Reset();
     ApplyMorphOverlays();
     RestoreMorphBaselines();
     OnNativeMotionFinished.Clear();

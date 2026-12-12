@@ -129,6 +129,7 @@ private:
     float CanonicalRefreshElapsedSeconds = 0.f;
     TArray<FBodyVisibility> ReplacedBodyVisibility;
     TMap<FName, float> SemanticWeights;
+    bool bExpressionRefreshPending=false;
 
     UOGCharacterAppearanceDefinition* FindDefinition(
         const FOGContentId& Identity, const FOGContentId& Version, FString& Error) const;

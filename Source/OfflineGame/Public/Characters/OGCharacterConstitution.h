@@ -7,6 +7,7 @@
 #include "OGCharacterConstitution.generated.h"
 
 class UOGTraversalCapabilityComponent;
+class UPrimitiveComponent;
 
 /** Authored physical predicates use existing canonical state; a class or Factor
  * never implies a universal ability by its name. */
@@ -54,6 +55,12 @@ struct OFFLINEGAME_API FOGConstitutionPart
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId MaterialId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Morphology;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bInitiallyPresent=true;
+    /** Optional exact tags on dedicated, already rigged child primitives.
+     * Each tag identifies one component. The receiver can suppress and
+     * restore its authored visibility and query collision as a unit. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> NativePartTags;
+    /** An occupied slot cannot outlive one of its declared supports. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> SupportedEquipmentSlots;
     /** An absent parent makes all dependent parts unavailable. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ProvidedCapabilities;
 };
@@ -81,6 +88,7 @@ struct OFFLINEGAME_API FOGCharacterConstitutionProjection
 {
     FOGContentId BodyPlanId;
     TArray<FOGContentId> PresentParts;
+    TSet<FOGContentId> UnavailableEquipmentSlots;
     TArray<FName> Capabilities;
     TMap<FOGContentId,FOGContentId> PartCauses;
     TMap<FName,FOGContentId> CapabilityCauses;
@@ -132,6 +140,7 @@ private:
     friend class UOGGameCoreSubsystem;
     friend class FOGStrategicRuleExecution;
     friend class FOGCharacterAdvancementService;
+    friend class FOGEquipmentGameplayService;
     friend class FOGFoundationWorldSimulationRuntime;
     friend class FOGSystemicInteractionRuntime;
 #if WITH_DEV_AUTOMATION_TESTS
@@ -160,6 +169,9 @@ public:
     virtual void ActivateDefinition_Implementation() override;
     virtual void ReleaseDefinition_Implementation() override;
     bool IsConstitutionActive() const;
+    bool HasNativeParts() const { return !NativeParts.IsEmpty(); }
+    bool CanPublishPartTransition(const FOGCommittedCharacterConstitution& Before,
+        const FOGCommittedCharacterConstitution& After) const;
     bool ReadProjection(FOGCharacterConstitutionProjection& Out,FString& Error);
     bool HasProjectedCapability(FName Capability);
     TArray<FName> ReadCapabilities();
@@ -175,5 +187,17 @@ private:
     int64 CachedWorldTick=-1;
     FOGCharacterConstitutionProjection Cached;
     bool bHasCache=false,bActive=false,bTraversalExpected=false;
+    struct FBoundPart
+    {
+        FOGContentId Id;
+        FName Tag;
+        TWeakObjectPtr<UPrimitiveComponent> Component;
+        ECollisionEnabled::Type Collision=ECollisionEnabled::NoCollision;
+        bool bVisible=false;
+    };
+    TArray<FBoundPart> NativeParts;
+    bool bPartsInstalled=false;
+    bool PrepareParts(const UOGCharacterConstitutionDefinition& Definition,FString& Error);
+    bool PublishParts(const FOGCharacterConstitutionProjection& Projection,FString& Error);
     bool RefreshProjection(FString& Error);
 };

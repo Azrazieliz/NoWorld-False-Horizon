@@ -8,7 +8,7 @@
   "sources": [
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/literary_author/construction.source.json",
-      "construction_source_sha256": "2c2f4ff72f844fed8b16ee822aa438a2c23e12a1602d7301519b65e7c29614fa",
+      "construction_source_sha256": "d27395692ff57164b5b8ea0934261f1f14d17a4a659651fcc5e3c1265a989140",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/literary_author/knowledge.native.json",
@@ -102,7 +102,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/cosmology_author/construction.source.json",
-      "construction_source_sha256": "01ccc797f4aa18bb357fa79508eba27738ad37b0f165cedf0adbfba75f26d4bb",
+      "construction_source_sha256": "7a5fa7fc4d8435a56b21545e41046dcd2e0976cb05896a899838eebebb791971",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/cosmology_author/knowledge.native.json",
@@ -196,7 +196,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/opening_author/construction.source.json",
-      "construction_source_sha256": "bb7d70abb9fe3e376d651cb102b6819eab560f5928fde9e6b52f67db191f5420",
+      "construction_source_sha256": "a7da33497ecbf3ca8c25b706d4aefbd4b514228f24a745c91c35e3f8762cf098",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/opening_author/knowledge.native.json",
@@ -290,7 +290,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/character_psychology/construction.source.json",
-      "construction_source_sha256": "79087a2c976f5c11fe6c6475356bd605a13b0dea30021eb7402a524117af5106",
+      "construction_source_sha256": "9e74a05e1068a0c24b99badc3db8c8c36f53b70d89ac8119b2bb23f701a98bf5",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/character_psychology/knowledge.native.json",
@@ -384,7 +384,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/ruler_strategy/construction.source.json",
-      "construction_source_sha256": "21e231205f5a961ff97dabd84cf0c1c62ae9edcbe19bec68db744ce4a06f7bbc",
+      "construction_source_sha256": "7da4fc65d52f92729897cfc4d369f620042382d5095d8ec5de958c2f55c25991",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/ruler_strategy/knowledge.native.json",
@@ -428,7 +428,7 @@
         },
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/ruler_strategy/propose.native.json",
-          "ir_sha256": "f0969c1c780fcf50e15c17addbe38d6c2cb056352a9a040a424a86da3ac358e4",
+          "ir_sha256": "cadd46fa660079ef332517499924111dc22bfa86db512119b458725d36b94977",
           "mechanism": "aab4e61b-af2f-4e3c-9d95-0990dcfa7af8:a07316b4-7dff-423c-9a26-a0fb1a567bbf",
           "operation": "noworld.ruler_strategy.propose",
           "program": "aab4e61b-af2f-4e3c-9d95-0990dcfa7af8:bc3dff5c-d6d0-40be-8b47-451d21a64e03",
@@ -488,7 +488,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/faction_strategy/construction.source.json",
-      "construction_source_sha256": "61e7797c165b571e3af2684dd9fbcce8892302eebc2cdb04e6bc0ea183fd21d3",
+      "construction_source_sha256": "15debfa28b5128f1d0c350d5532d904cce9238649634483b9c551d4a51badb5e",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/faction_strategy/knowledge.native.json",
@@ -582,7 +582,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/grand_succession/construction.source.json",
-      "construction_source_sha256": "ce3d3c4abef89b12340a426149ce18ae30169737d5ff602c81b9e70657fab50e",
+      "construction_source_sha256": "4a1a453f24a1cd9e733e02edf6f832df97859f7e03249f4100b2ab1d51dbf262",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/grand_succession/knowledge.native.json",
@@ -676,7 +676,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/dispatch_composition/construction.source.json",
-      "construction_source_sha256": "a70645cabb6353188ef31c0482bcbf4d2241f07e02ee455712f881719a710eed",
+      "construction_source_sha256": "743add318de8b9e443c779a9eb8863ec8a73e78940b74fb1ff67ce2d6a3c4ff2",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/dispatch_composition/knowledge.native.json",
@@ -720,7 +720,7 @@
         },
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/dispatch_composition/propose.native.json",
-          "ir_sha256": "ef7702847df12ec0048fb07fb84714b41d99344c425802f825bc2150dd9b5bc2",
+          "ir_sha256": "d435672190738e22d6f4668c17af09550d10d3688f3e40ef40913a2af818989a",
           "mechanism": "26cac7f7-c59f-4dae-b8c3-90f9467439c4:ad52526e-97a7-4b6e-8bb5-c69e9ed5871f",
           "operation": "noworld.dispatch_composition.propose",
           "program": "26cac7f7-c59f-4dae-b8c3-90f9467439c4:c0fc17db-ba94-418a-9c48-586803dc1e3b",
@@ -780,7 +780,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/combat_tactics/construction.source.json",
-      "construction_source_sha256": "d9398ef299b811255b4d224f33dc99aa73d4619153052d0c904667390274ef40",
+      "construction_source_sha256": "9ece59e2b328b523b60ce477b119fa13ee5e2fddfba0c10701703cd9556f811d",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/combat_tactics/knowledge.native.json",
@@ -874,7 +874,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/power_development/construction.source.json",
-      "construction_source_sha256": "c79eada4bf5fdddc87c00f34371f5ab0112b961ba105da820fb2adc82b3eec21",
+      "construction_source_sha256": "282180423858bd0520ba6b0912d77d6e7278df11bad5806d770a0e35d63f8c45",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/power_development/knowledge.native.json",
@@ -918,7 +918,7 @@
         },
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/power_development/propose.native.json",
-          "ir_sha256": "f6cd4cb04627821d846bc3c30037f0688c447e93e6639c702e2a211509cea9be",
+          "ir_sha256": "d2aed3406b3183d3e6dc1123038366dc1a21fde9526a092ad43b6c63a21ff266",
           "mechanism": "8bb93456-51f4-4d8b-9ffb-b6de6b84527c:975f8983-7398-42ef-8244-a5ca2ba1acac",
           "operation": "noworld.power_development.propose",
           "program": "8bb93456-51f4-4d8b-9ffb-b6de6b84527c:7eb16a08-d2d2-4e8c-984a-6df4a0aef54f",
@@ -978,7 +978,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/domain_construction/construction.source.json",
-      "construction_source_sha256": "97277cc6897b8bdbfe03beb1e4c26264010baddb63f0587b03ba40dc441bde29",
+      "construction_source_sha256": "abc90dc59b24789ce3d2be4b5fb9707ef09c9f0e13d9a969d13ba1f28b71591e",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/domain_construction/knowledge.native.json",
@@ -1022,7 +1022,7 @@
         },
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/domain_construction/propose.native.json",
-          "ir_sha256": "f92e775dc1a29d3e6eb65663f71fe3798ec469b45aef9d602e5eac64d98de46f",
+          "ir_sha256": "f047c40e7fb241486f2a56b701db59e987a4a1e8c56c5ca3ed56de93bc273906",
           "mechanism": "756cc6df-62c8-400b-b952-53c6fd87662c:99d7f6fe-9ed7-4bce-ad2a-dc9f07eb8251",
           "operation": "noworld.domain_construction.propose",
           "program": "756cc6df-62c8-400b-b952-53c6fd87662c:2386be15-c469-4413-b5a9-6c036ec9789a",
@@ -1082,7 +1082,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/world_construction/construction.source.json",
-      "construction_source_sha256": "7fce8eaf2788c3c6ee16a6cab7478168de59c2fb358b1aa7b27a2a58e75cf89c",
+      "construction_source_sha256": "5d80559cbf94ca9c7eb005f56b47b8b195f3bd4645bd0590b838524c4be45b98",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/world_construction/knowledge.native.json",
@@ -1186,7 +1186,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/world_ecology/construction.source.json",
-      "construction_source_sha256": "e4a85b433c7d1b7c0324854f93878f25f4d35bd05bb532f17dafdd7a13a45dc5",
+      "construction_source_sha256": "be0d7a710859fa728123c397633f8672ef7e823cab3a238380f86e84eadaabd8",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/world_ecology/knowledge.native.json",
@@ -1290,7 +1290,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/environment_art/construction.source.json",
-      "construction_source_sha256": "cd75a2000e08f65f4e97456e3ebf530dec62b3db436504398a1ebaa2e88797e0",
+      "construction_source_sha256": "fec7ec327d887a4908fcbed89237f9ee105d419d1893aea564fb35dc64f11a0e",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/environment_art/knowledge.native.json",
@@ -1394,7 +1394,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/character_art/construction.source.json",
-      "construction_source_sha256": "b914408f1025faf579638bdc3b7b090dc86ff9bbdeb007333ca359b4ef7f7e54",
+      "construction_source_sha256": "fda3834e159c8a1207f4dbd7d89c98ce5f31aa31f3cbc06efd3fd78fde5c31a7",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/character_art/knowledge.native.json",
@@ -1488,7 +1488,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/motion_animation/construction.source.json",
-      "construction_source_sha256": "0f07335da2e4dbdc4fa917735dc18daf9e68668af8be5361a85f521c074b8385",
+      "construction_source_sha256": "6c7d2a34423f3b8a19c941a80a00e736af992d9ba2df2dbc56785453f177cf6b",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/motion_animation/knowledge.native.json",
@@ -1592,7 +1592,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/sound_voice/construction.source.json",
-      "construction_source_sha256": "ef034cb69953d5871ac06a1c96f6b572ea6d330e7c06211eb73c236c2ec49432",
+      "construction_source_sha256": "569dcd8aa225beff8b3def886c796288c16c7612f143f4cfbde2160aee719801",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/sound_voice/knowledge.native.json",
@@ -1686,7 +1686,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/interface_art/construction.source.json",
-      "construction_source_sha256": "98edb01147630aec7caf4bab339432cac2b305749b2b7ea420476f630e76d9ad",
+      "construction_source_sha256": "ad5832ddf70b1d27204370d4ca58ef2f888bd3e583ff209d75540c760fee16fa",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/interface_art/knowledge.native.json",
@@ -1780,7 +1780,7 @@
     },
     {
       "construction_source": "Content/Asterion/NoWorld/OperationalSources/independent_content/construction.source.json",
-      "construction_source_sha256": "01c9833b397fca531df83579e0f49f9ce90c8470907ec1085a18b8d1a97958de",
+      "construction_source_sha256": "6d3deae93bcd08a861493de600aecb76ff26d9d40f4cb5056a19bc9a53585c32",
       "exports": [
         {
           "ir": "Content/Asterion/NoWorld/OperationalSources/independent_content/knowledge.native.json",

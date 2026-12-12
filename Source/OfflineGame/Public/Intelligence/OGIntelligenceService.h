@@ -49,7 +49,7 @@ public:
     bool RecordPrepared(const FOGIntelligencePreparedJob& Prepared,int64 Tick,FString& Error);
     /** Accept only an exact source-bound, acyclic composition of installed operators. */
     bool Settle(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
-        int64 Tick,const FOGWorldStrategicEffectExecutor& Execute,FString& Error);
+        int64 Tick,const FOGWorldStrategicEffectExecutor& Execute,FString& Error,FString* DeclinedFormalCandidate=nullptr);
     /** Optional source-bound native inquiry protocol. Only private conditional
      * evidence is persisted; the next invocation receives it for reconsideration.
      * A non-inquiry response is left to ordinary canonical plan settlement. */
@@ -63,7 +63,7 @@ public:
         int64 Tick,bool& bHandled,bool& bRetry,FString& Error);
     bool Cancel(const FOGEntityId& Job,int64 Tick,const FString& Reason,FString& Error);
     bool Defer(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
-        int64 Tick,const FString& Reason,bool& bRetry,FString& Error);
+        int64 Tick,const FString& Reason,bool& bRetry,FString& Error,const FString& DeclinedFormalCandidate=FString());
     /** Disposable source materialization for the SDK's real filesystem ABI.
      * Caller retains the admitted package consumer while the worker runs. */
     static bool MaterializeSources(FOGAsterionInvocation& Invocation,

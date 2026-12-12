@@ -118,6 +118,14 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                 Morphs.Add(Morph);
             }
         }
+        TSet<FName> MappedMorphs;
+        for (const auto& Pair:Row.SourceMorphAliases)
+        {
+            if (Pair.Key.IsNone() || Pair.Value.IsNone() || MappedMorphs.Contains(Pair.Value) ||
+                !Row.Parts.ContainsByPredicate([&](const auto& Part){return Part.MorphTargets.Contains(Pair.Value);}))
+                return FailAppearanceContract(OutError,TEXT("Source facial channels require distinct actual native morphs."));
+            MappedMorphs.Add(Pair.Value);
+        }
         TSet<FName> Semantics;
         for (const FOGCharacterSemanticExpression& Expression : Row.Expressions)
         {

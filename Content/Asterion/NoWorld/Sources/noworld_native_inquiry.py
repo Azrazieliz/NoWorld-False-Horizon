@@ -174,7 +174,9 @@ def inquiry_functions():
     decision = bind([
         ("observed", observed), ("alternatives", alternatives),
         ("qualified", filter_(var("alternatives"), "alternative",
-            and_(get(var("alternative"), "/qualified"), get(var("alternative"), "/satisfies")))),
+            and_(get(var("alternative"), "/qualified"), get(var("alternative"), "/satisfies"),
+                not_(compare("in", get(var("alternative"), "/node/id"),
+                    get(context, "/declined_formal_candidates", [])))))),
         ("best", best), ("available", available),
     ], record(configured=const(True), available=var("available"), alternatives=var("alternatives"),
         frontier_complete=get(var("inquiry"), "/frontier_complete", False),

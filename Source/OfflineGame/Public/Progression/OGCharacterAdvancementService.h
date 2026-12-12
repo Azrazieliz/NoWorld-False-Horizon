@@ -6,12 +6,14 @@
 class IOGWorldStore;
 class FOGOptionalPackageHost;
 class FJsonObject;
+struct FOGCommittedCharacterConstitution;
 
 struct OFFLINEGAME_API FOGCharacterKitBoundaryReadiness
 {
     bool bAvailable=false;
     FString Reason;
     FOGEntityId BattleId,CombatReceiptId;
+    TFunction<bool(const FOGCommittedCharacterConstitution&,const FOGCommittedCharacterConstitution&)> SupportsParts;
     /** Only the encounter owner can project a staged transaction onto a
      * detached copy of its accepted combat state. Never publish from here. */
     TFunction<bool(const UOGCharacterAdvancementDefinition&,FJsonObject&,bool&,FString&)> InspectDevelopment;

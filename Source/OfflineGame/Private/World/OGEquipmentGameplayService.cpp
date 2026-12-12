@@ -1,4 +1,5 @@
 #include "World/OGEquipmentGameplayService.h"
+#include "Characters/OGCharacterConstitution.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGPhysicalItemStack.h"
 #include "World/OGItemDurabilityState.h"
@@ -80,6 +81,35 @@ bool FOGEquipmentGameplayService::CanAttach(const FOGEntityId& Wearer,const FOGI
 {
     Allowed=true; TArray<const UOGEquipmentBehaviorDefinition*> Authored;
     if (!Definitions(Authored,Error)) return false;
+    // Resolve only the wearer's own selected binding. A different body's
+    // slot names cannot change attachment or upgrade eligibility.
+    if (auto* Library=UOGDefinitionLibrary::Get())
+    {
+        bool Found=false; FName Kind; FString Json; int64 Revision=0;
+        if (!Store.TryReadEntity(Wearer,Found,Kind,Json,Revision,Error)) return false;
+        FOGContentId Profile;
+        if (Found && !UOGSystemBindingComponent::ResolveCanonicalProfile(Store,Wearer,Json,Profile,Error)) return false;
+        if (Profile.IsValid())
+        {
+            TArray<FOGSystemBindingEntry> Bindings;
+            if (!UOGSystemBindingComponent::ResolveCanonicalBindings(Store,Wearer,Json,Bindings,Error)) return false;
+            for (const auto& Entry:Bindings)
+            {
+                if (Entry.Definition.System!=TEXT("constitution")) continue;
+                const auto* Definition=Cast<UOGCharacterConstitutionDefinition>(
+                    Library->Resolve(Entry.Definition.System,Entry.Definition.Id));
+                if (!Definition) { Error=TEXT("The wearer's authored physical slot source is unavailable."); return false; }
+                if (!Definition->Parts.ContainsByPredicate([&](const auto& Part)
+                    {return Part.SupportedEquipmentSlots.Contains(Slot);})) continue;
+                if (!Tick.IsSet()) { Error=TEXT("An anatomical slot needs its actual observation time."); return false; }
+                FOGFoundationCharacterContext Context; Context.EntityId=Wearer;
+                FOGCommittedCharacterConstitution Body;
+                if (!FOGCharacterConstitutionQuery::ResolveScoped(Store,Context,Host,Body,Error,Store.IsWriteTransactionActive(),Tick))
+                    return false;
+                if (Body.Projection.UnavailableEquipmentSlots.Contains(Slot)) { Allowed=false; return true; }
+            }
+        }
+    }
     FOGEquipmentDevelopmentProjection Developed;
     if (!Development(Store,Item,Tick,Developed,Error,Host)) return false;
     for (const auto* Definition:Authored)

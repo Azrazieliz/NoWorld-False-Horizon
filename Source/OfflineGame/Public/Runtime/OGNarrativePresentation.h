@@ -13,6 +13,8 @@
 class UOGGameCoreSubsystem;
 class UOGNativeDiscourseWidget;
 class USkeletalMeshComponent;
+class UOGSharedMotionControllerComponent;
+class USkeletalMesh;
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSpeechShapeKey
@@ -149,8 +151,10 @@ private:
     struct FFaceValue
     {
         TWeakObjectPtr<USkeletalMeshComponent> Mesh;
+        TWeakObjectPtr<USkeletalMesh> Asset;
         FName Morph;
         float Original=0,Last=0;
     };
     TArray<FFaceValue> FaceValues;
+    TWeakObjectPtr<UOGSharedMotionControllerComponent> FaceController;
 };

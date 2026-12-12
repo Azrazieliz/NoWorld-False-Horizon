@@ -585,13 +585,26 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
         if (!FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Body,Host,PhysicalAfter,Error,Tick)) return false;
         auto AfterProof=MakeShared<FJsonObject>(); bool Compatible=false;
         if (!Final.InspectDevelopment(*Rule,*AfterProof,Compatible,Error)) return false;
-        // The current binding can immediately refresh capabilities. Replacing
-        // physical topology needs an actual new collision and rig publication.
+        // Never substitute a visual-only change for the actual bound body.
+        // The current receiver must support every changed physical part.
         if (!Compatible || PhysicalBefore.ProfileId!=PhysicalAfter.ProfileId ||
             PhysicalBefore.DefinitionId!=PhysicalAfter.DefinitionId ||
             PhysicalBefore.bHasConstitution!=PhysicalAfter.bHasConstitution ||
             PhysicalBefore.Projection.BodyPlanId!=PhysicalAfter.Projection.BodyPlanId ||
-            PhysicalBefore.Projection.PresentParts!=PhysicalAfter.Projection.PresentParts) return Defer();
+            (PhysicalBefore.Projection.PresentParts!=PhysicalAfter.Projection.PresentParts &&
+                (!Final.SupportsParts || !Final.SupportsParts(PhysicalBefore,PhysicalAfter)))) return Defer();
+        TArray<FOGEquipmentBindingRecord> Worn;
+        if (!Store.ListEquipmentBindings(Request.SubjectId,Worn,Error)) return false;
+        TArray<TSharedPtr<FJsonValue>> Slots;
+        for (const auto& Binding:Worn)
+        {
+            if (PhysicalAfter.Projection.UnavailableEquipmentSlots.Contains(Binding.SlotId)) return Defer();
+            auto Retained=MakeShared<FJsonObject>();
+            Retained->SetStringField(TEXT("slot_id"),Binding.SlotId.ToString());
+            Retained->SetStringField(TEXT("item_id"),Binding.ItemId.ToString());
+            Slots.Add(MakeShared<FJsonValueObject>(Retained));
+        }
+        AfterProof->SetArrayField(TEXT("retained_slots"),MoveTemp(Slots));
         for (const TCHAR* Field:{TEXT("identity_id"),TEXT("version_id"),TEXT("life_id"),TEXT("vitality_receipt"),
             TEXT("hp_exact"),TEXT("maximum_hp_exact")})
             if (BeforeProof->GetStringField(Field)!=AfterProof->GetStringField(Field)) return Defer();

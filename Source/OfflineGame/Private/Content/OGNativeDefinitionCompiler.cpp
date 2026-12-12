@@ -22,6 +22,10 @@
 #if WITH_EDITOR
 #include "Animation/OGSharedMotionLibrary.h"
 #include "Animation/AnimSequence.h"
+#include "Animation/Skeleton.h"
+#include "Animation/MorphTarget.h"
+#include "Engine/SkeletalMesh.h"
+#include "Characters/OGCharacterAppearanceDefinition.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetIdentifier.h"
@@ -322,6 +326,98 @@ struct FCompiler
         Packages.Emplace(Package); Assets.Emplace(Asset); NewAssets.Add(ObjectPath); return Asset;
     }
 };
+
+// Production-only measurements. Identity, profiles, wardrobe privacy, semantic
+// roles, offsets and expression bindings remain the authored definition's job.
+bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJsonObject>& Request,FString& Error)
+{
+    auto* Appearance=Cast<UOGCharacterAppearanceDefinition>(&Asset);
+    if (!Appearance || !Request || !Fields(Request,{TEXT("source_segments")},Error))
+        return Fail(Error,TEXT("Rig measurement requires a native appearance definition and exact options."));
+    for (auto& Wardrobe:Appearance->Wardrobes)
+    {
+        if (Wardrobe.ExpectedPartCount!=0 && Wardrobe.ExpectedPartCount!=Wardrobe.Parts.Num())
+            return Fail(Error,TEXT("Measured wardrobe differs from the original part count."));
+        Wardrobe.ExpectedPartCount=Wardrobe.Parts.Num();
+        for (auto& Part:Wardrobe.Parts)
+        {
+            const FString MeshPath=Part.Mesh.ToSoftObjectPath().ToString();
+            if (MeshPath.IsEmpty() || !Compiler.Reference(MeshPath,Error)) return false;
+            auto* Mesh=Part.Mesh.LoadSynchronous();
+            if (!Mesh || Mesh->GetPathName()!=MeshPath || Mesh->GetOutermost()->IsDirty() || !Mesh->GetSkeleton())
+                return Fail(Error,TEXT("A measured part requires its actual clean skeletal mesh and Skeleton."));
+            auto* Skeleton=Mesh->GetSkeleton();
+            if (!Compiler.Reference(Skeleton->GetPathName(),Error) || Skeleton->GetOutermost()->IsDirty() ||
+                (!Part.NativeSkeleton.IsNull() && Part.NativeSkeleton.ToSoftObjectPath().ToString()!=Skeleton->GetPathName()))
+                return Fail(Error,TEXT("Measured Skeleton differs from its pinned source."));
+            Part.NativeSkeleton=Skeleton;
+            const auto& Rig=Mesh->GetRefSkeleton();
+            const auto& Basis=Skeleton->GetReferenceSkeleton();
+            const int32 Count=Rig.GetNum();
+            if (Count<1 || Count!=Basis.GetNum() || Count!=Basis.GetRefBonePose().Num() || Count!=Rig.GetRefBonePose().Num() ||
+                (!Part.ReferenceLocalTransforms.IsEmpty() && Part.ReferenceLocalTransforms.Num()!=Count))
+                return Fail(Error,TEXT("Native mesh and Skeleton must retain the same complete rest pose."));
+            TArray<FName> Names,Morphs;
+            TArray<int32> Parents;
+            for (int32 Index=0;Index<Count;++Index)
+            {
+                const auto& Rest=Rig.GetRefBonePose()[Index];
+                if (Rig.GetBoneName(Index)!=Basis.GetBoneName(Index) || Rig.GetParentIndex(Index)!=Basis.GetParentIndex(Index) ||
+                    !Rest.Equals(Basis.GetRefBonePose()[Index],0.0001f) ||
+                    (!Part.ReferenceLocalTransforms.IsEmpty() && !Rest.Equals(Part.ReferenceLocalTransforms[Index],0.0001f)))
+                    return Fail(Error,TEXT("Measured rig and rest transforms disagree with the source contract."));
+                Names.Add(Rig.GetBoneName(Index)); Parents.Add(Rig.GetParentIndex(Index));
+            }
+            for (const UMorphTarget* Morph:Mesh->GetMorphTargets())
+            {
+                if (!Morph || !Mesh->FindMorphTarget(Morph->GetFName()))
+                    return Fail(Error,TEXT("A measured morph is missing from its native part."));
+                Morphs.Add(Morph->GetFName());
+            }
+            if ((!Part.BoneNames.IsEmpty() && Part.BoneNames!=Names) ||
+                (!Part.BoneParentIndices.IsEmpty() && Part.BoneParentIndices!=Parents) ||
+                (!Part.MorphTargets.IsEmpty() && Part.MorphTargets!=Morphs))
+                return Fail(Error,TEXT("Measured bones or morphs conflict with supplied inventories."));
+            Part.BoneNames=MoveTemp(Names); Part.BoneParentIndices=MoveTemp(Parents);
+            Part.MorphTargets=MoveTemp(Morphs); Part.ReferenceLocalTransforms=Rig.GetRefBonePose();
+        }
+    }
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!Request->HasField(TEXT("source_segments"))) return true;
+    if (!Request->TryGetArrayField(TEXT("source_segments"),Rows) || !Rows)
+        return Fail(Error,TEXT("Source segment measurements require explicit source rigs and joints."));
+    for (const auto& Value:*Rows)
+    {
+        TSharedPtr<FJsonObject> Row;
+        FString WardrobeName,Path;
+        const TArray<TSharedPtr<FJsonValue>>* Joints=nullptr;
+        if (!ReadObject(Value,Row,Error) || !Fields(Row,{TEXT("wardrobe"),TEXT("skeleton"),TEXT("joints")},Error) ||
+            !Row->TryGetStringField(TEXT("wardrobe"),WardrobeName) || !Row->TryGetStringField(TEXT("skeleton"),Path) ||
+            !Row->TryGetArrayField(TEXT("joints"),Joints) || !Joints || Joints->IsEmpty() || Path.IsEmpty() ||
+            !Compiler.Reference(Path,Error)) return Fail(Error,TEXT("A proportional source needs a pinned Skeleton and exact joint list."));
+        auto* Wardrobe=Appearance->Wardrobes.FindByPredicate([&](const auto& Item){return Item.WardrobeId.ToString()==WardrobeName;});
+        const auto* Source=Cast<USkeleton>(FSoftObjectPath(Path).TryLoad());
+        if (!Wardrobe || !Source || Source->GetPathName()!=Path || Source->GetOutermost()->IsDirty())
+            return Fail(Error,TEXT("Missing exact wardrobe or original clean source Skeleton."));
+        const auto& Rig=Source->GetReferenceSkeleton();
+        for (const auto& Joint:*Joints)
+        {
+            FString Name;
+            if (!Joint || !Joint->TryGetString(Name) || Name.IsEmpty())
+                return Fail(Error,TEXT("An explicit source joint name is required."));
+            const FName Key(*Name);
+            const int32 Index=Rig.FindBoneIndex(Key);
+            if (!Wardrobe->SourceBoneAliases.Contains(Key) || Wardrobe->SourceSegmentLengths.Contains(Key) ||
+                Index==INDEX_NONE || Rig.GetParentIndex(Index)==INDEX_NONE || !Rig.GetRefBonePose().IsValidIndex(Index))
+                return Fail(Error,TEXT("A source segment needs a unique mapped joint with an actual parent."));
+            const double Length=Rig.GetRefBonePose()[Index].GetTranslation().Size();
+            if (!FMath::IsFinite(Length) || Length<=SMALL_NUMBER)
+                return Fail(Error,TEXT("The measured source joint has no valid rest length."));
+            Wardrobe->SourceSegmentLengths.Add(Key,Length);
+        }
+    }
+    return true;
+}
 }
 #endif
 
@@ -386,7 +482,7 @@ bool UOGNativeDefinitionCompiler::CompileCollection(const FString& PlanPath,cons
     for (const auto& Value:*Rows)
     {
         TSharedPtr<FJsonObject> Row; const TSharedPtr<FJsonObject>* Values=nullptr; FString Name,ClassPath,System,Id; int32 AssetVersion=0;
-        if (!ReadObject(Value,Row,Error) || !Fields(Row,{TEXT("asset_name"),TEXT("native_class"),TEXT("system"),TEXT("definition_id"),TEXT("version"),TEXT("properties"),TEXT("dependencies")},Error) ||
+        if (!ReadObject(Value,Row,Error) || !Fields(Row,{TEXT("asset_name"),TEXT("native_class"),TEXT("system"),TEXT("definition_id"),TEXT("version"),TEXT("properties"),TEXT("dependencies"),TEXT("measure_appearance")},Error) ||
             !Row->TryGetStringField(TEXT("asset_name"),Name) || Name.IsEmpty() || Name.Contains(TEXT("/")) || Name.Contains(TEXT(".")) ||
             !Row->TryGetStringField(TEXT("native_class"),ClassPath) || !ClassPath.StartsWith(TEXT("/Script/OfflineGame.")) ||
             !Row->TryGetStringField(TEXT("system"),System) || System.IsEmpty() || !Row->TryGetStringField(TEXT("definition_id"),Id) || !FOGContentId(Id).IsValid() ||
@@ -408,7 +504,18 @@ bool UOGNativeDefinitionCompiler::CompileCollection(const FString& PlanPath,cons
         }
         Bundle->Assets.Add(Entry);
     }
-    for (int32 I=0;I<Definitions.Num();++I) if (!Compiler.Import(*Definitions[I],Properties[I],Error)) return false;
+    for (int32 I=0;I<Definitions.Num();++I)
+    {
+        if (!Compiler.Import(*Definitions[I],Properties[I],Error)) return false;
+        const auto Row=(*Rows)[I]->AsObject();
+        if (Row->HasField(TEXT("measure_appearance")))
+        {
+            const TSharedPtr<FJsonObject>* Request=nullptr;
+            if (!Row->TryGetObjectField(TEXT("measure_appearance"),Request) || !Request)
+                return Fail(Error,TEXT("Expected explicit native appearance measurement options."));
+            if (!MeasureAppearance(Compiler,*Definitions[I],*Request,Error)) return false;
+        }
+    }
     if (Plan->TryGetArrayField(TEXT("catalogs"),Catalogs)) for (const auto& Value:*Catalogs)
     {
         TSharedPtr<FJsonObject> Row; FString System,Json;
