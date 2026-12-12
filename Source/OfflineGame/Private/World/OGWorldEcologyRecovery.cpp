@@ -45,7 +45,6 @@ bool EcologyContext(IOGWorldStore& Store,const UOGEcologyHarvestDefinition& Rule
         if (!Rule.ReadConstructedGroup(Store,Construction,At,Group,Error)) return false;
         for (const auto& Member:Group) Candidates.AddUnique(Member);
     }
-    Candidates.Sort();
     for (const auto& Original:Candidates)
     {
         if (!PreferredDonor.IsEmpty() && Original!=PreferredDonor) continue;

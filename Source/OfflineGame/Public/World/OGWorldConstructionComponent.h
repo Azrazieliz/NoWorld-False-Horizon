@@ -74,6 +74,7 @@ private:
     enum class EPreparation : uint8 { None,Nodes,Frames,Meshes,EcologyActors,Commit };
     EPreparation Preparation=EPreparation::None;
     TMap<FName,int32> MeshGroups;
+    TMap<FOGEntityId,int32> NativeNodeIndices;
     int32 NextNode=0,NextFrame=0,NextMesh=0,NextEcologyNode=0;
     bool bRefresh=false,bStarting=false,bClearing=false;
     void ObserveRuntime();

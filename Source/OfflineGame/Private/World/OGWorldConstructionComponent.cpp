@@ -53,7 +53,7 @@ void UOGWorldConstructionComponent::ClearNative()
     if (bClearing) return;
     TGuardValue<bool> Guard(bClearing,true);
     ++LoadGeneration;
-    Preparation=EPreparation::None; MeshGroups.Reset(); NextNode=NextFrame=NextMesh=NextEcologyNode=0;
+    Preparation=EPreparation::None; MeshGroups.Reset(); NativeNodeIndices.Reset(); NextNode=NextFrame=NextMesh=NextEcologyNode=0;
     PrimaryComponentTick.TickInterval=0.1f;
     if (Loading) { Loading->CancelHandle(); Loading.Reset(); }
     auto RetainedSource=MoveTemp(Source);
@@ -277,7 +277,8 @@ bool UOGWorldConstructionComponent::PrepareNode(const FOGConstructedWorldNode& N
     }
     auto* Frame=NewObject<UOGWorldSimulationLocationComponent>(Owner,NAME_None,RF_Transient);
     if (!Frame) { Error=TEXT("Native geographic coordinate allocation failed."); return false; }
-    Frames.Add(Frame); Frame->LocationId=Location; Frame->SetMobility(EComponentMobility::Movable);
+    if (NativeNodeIndices.Contains(Location)) { Frame->DestroyComponent(); Error=TEXT("Duplicate native geographic identity."); return false; }
+    NativeNodeIndices.Add(Location,Frames.Add(Frame)); Frame->LocationId=Location; Frame->SetMobility(EComponentMobility::Movable);
     Frame->bConstructionStaged=true;
     Frame->SetupAttachment(ParentFrame.Get());
     // Location coordinates are always centimetres; artistic module scale
@@ -363,10 +364,13 @@ bool UOGWorldConstructionComponent::OwnsRealizedEcologySource(const AOGPackagedE
             UOGEcologyHarvestDefinition::ConstructedSourceId(Location)) return false;
     const auto* Entry=EcologyActors.Find(Location); FString Error;
     if (!Entry || Entry->Get()!=Actor || !Source->ValidateResidency(Error)) return false;
-    const int32 Index=Snapshot.Nodes.IndexOfByPredicate([&](const auto& N){return N.LocationId==Location;});
+    const auto* NodeIndex=NativeNodeIndices.Find(Location);
+    if (!NodeIndex) return false;
+    const int32 Index=*NodeIndex;
     if (!Snapshot.Nodes.IsValidIndex(Index) || !Frames.IsValidIndex(Index) || !IsValid(Frames[Index].Get()) ||
         !Frames[Index]->IsAvailableForWorldPlacement()) return false;
     const auto& Node=Snapshot.Nodes[Index];
+    if (Node.LocationId!=Location || Frames[Index]->LocationId!=Location) return false;
     const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
     return Archetype && Archetype->EcologyDefinitionId.IsValid() &&
         Actor->HarvestDefinitionId==Archetype->EcologyDefinitionId &&
@@ -468,6 +472,8 @@ bool UOGWorldConstructionComponent::ValidatePreparedComponents(FString& Error) c
     for (int32 Index=0;Index<Snapshot.Nodes.Num();++Index)
     {
         const auto& Node=Snapshot.Nodes[Index]; const auto* Frame=Frames[Index].Get();
+        const auto* NodeIndex=NativeNodeIndices.Find(Node.LocationId);
+        if (!NodeIndex || *NodeIndex!=Index) return false;
         const FTransform Local(Node.RootLocalTransform.GetRotation(),Node.RootLocalTransform.GetTranslation(),FVector::OneVector);
         if (!IsValid(Frame) || !Frame->IsRegistered() || !Frame->bConstructionStaged || Frame->GetAttachParent()!=Root ||
             Frame->GetOwner()!=GetOwner() || Frame->LocationId!=Node.LocationId || !Frame->GetRelativeTransform().Equals(Local)) return false;
@@ -494,7 +500,7 @@ bool UOGWorldConstructionComponent::ValidatePreparedComponents(FString& Error) c
             !Meshes[*Group]->GetInstanceTransform(Instance,NativeTransform) ||
             !NativeTransform.Equals(PreparedInstanceTransforms[*Group][Instance])) return false;
     }
-    if (EcologyCount!=EcologyActors.Num()) return false;
+    if (EcologyCount!=EcologyActors.Num() || NativeNodeIndices.Num()!=Snapshot.Nodes.Num()) return false;
     for (int32 Group=0;Group<Meshes.Num();++Group)
         if (InstanceCursors[Group]==0 || InstanceCursors[Group]!=InstanceLocations[Group].Num()) return false;
     Error.Reset(); return true;

@@ -104,6 +104,9 @@ AOGPackagedEcologySource::AOGPackagedEcologySource()
     PrimaryActorTick.TickInterval=.25f;
 }
 
+const UOGWorldConstructionComponent* AOGPackagedEcologySource::GetConstructionAuthority() const
+{ return ConstructionAuthority.Get(); }
+
 bool AOGPackagedEcologySource::HasAdmittedBinding(const FOGEntityId& Location) const
 { return IsInGameThread() && Location.IsValid() && IsAdmittedSourceActor(this,Location); }
 

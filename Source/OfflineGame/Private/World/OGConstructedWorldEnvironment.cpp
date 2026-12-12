@@ -141,7 +141,10 @@ bool UOGWorldConstructionComponent::QueryEnvironmentWaterState(const FVector& Po
         if (bFound && WaterLocation!=Location) { bAmbiguous=true; return; }
         // A hit on an actual instance resolves to the retained native
         // Location frame. Current is a physical vector, not mesh-scale art.
-        const int32 Index=Snapshot.Nodes.IndexOfByPredicate([&](const auto& Node){return Node.LocationId==Location;});
+        const auto* NodeIndex=NativeNodeIndices.Find(Location);
+        if (!NodeIndex) return;
+        const int32 Index=*NodeIndex;
+        if (!Snapshot.Nodes.IsValidIndex(Index) || Snapshot.Nodes[Index].LocationId!=Location) return;
         const auto* Frame=Frames.IsValidIndex(Index)?Frames[Index].Get():nullptr;
         if (!IsValid(Frame) || !Frame->IsRegistered() || !Frame->IsAvailableForWorldPlacement()) return;
         const FVector Flow=Frame->GetComponentTransform().TransformVectorNoScale(Archetype.WaterCurrentLocalCentimetersPerSecond);

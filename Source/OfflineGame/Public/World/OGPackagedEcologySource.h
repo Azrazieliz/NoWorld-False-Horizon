@@ -26,7 +26,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="NoWorld|Ecology") FOGContentId SourceIdentity;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="NoWorld|Ecology") FOGContentId HarvestDefinitionId;
 
-    const UOGWorldConstructionComponent* GetConstructionAuthority() const { return ConstructionAuthority.Get(); }
+    const UOGWorldConstructionComponent* GetConstructionAuthority() const;
     const FOGEntityId& GetConstructedLocation() const { return ConstructedLocation; }
     bool HasAdmittedBinding(const FOGEntityId& Location) const;
     virtual bool ResolveEcologyHit(const FHitResult& Hit,FString& OutSource,FString& Error) const override;
