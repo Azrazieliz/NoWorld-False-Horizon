@@ -84,7 +84,7 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
         {
             const auto& Layer=D->Layers[I];
             if (!Layer.ComponentTag.IsNone() && !Part->ComponentHasTag(Layer.ComponentTag)) continue;
-            if (!Bound.Rig.Map(*CandidateClips[I],Motion->SharedSourceBoneAliases,Bound.Mappings[I],Error,Owner->GetOptionalPackageHost())) return false;
+            if (!Bound.Rig.Map(*CandidateClips[I],Motion->SharedSourceBoneAliases,Bound.Mappings[I],Error,Owner->GetOptionalPackageHost(),&Motion->SharedSourceSegmentLengths)) return false;
             auto& Mask=Bound.Masks[I]; Mask.Init(0.f,Bound.Rig.Parents.Num());
             for (const auto& Term:Layer.Mask)
             {

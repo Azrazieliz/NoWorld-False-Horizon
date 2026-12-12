@@ -73,6 +73,11 @@ private:
     TArray<FOGEntityId> Path;
     TMap<FOGContentId,FString> CargoText;
     TSet<FOGContentId> CargoChoices;
+    FOGEntityId NewDestination,RouteRequest;
+    TMap<FString,FOGEntityId> Endpoints;
+    TMap<FString,FOGLogisticsRouteReview> RouteOptions;
+    bool bCreateRoute=false;
+    void BuildRouteChoices(UOGGameCoreSubsystem& Core,IOGWorldStore& Store);
     FOGLogisticsDepartureReview Reviewed;
     FOGShipmentRequest ReviewedRequest;
     FOGWorldEventCursor HistoryBefore,HistoryNext;

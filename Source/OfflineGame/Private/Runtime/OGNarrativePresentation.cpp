@@ -58,6 +58,39 @@ bool SameId(const TSharedPtr<FJsonObject>& Object,const TCHAR* Key,const FOGEnti
 { FString Text; return Object->TryGetStringField(Key,Text)&&Text==Id.ToString(); }
 bool HasSound(const FOGSemanticAudioEventDefinition& Voice)
 { return Voice.Sound || !Voice.SoftSound.IsNull(); }
+// Exact language and transcript are preconditions. A more constrained
+// compatible recording supersedes a generic one. Independent identity-only
+// and family-only matches remain ambiguous unless a joint match exists.
+struct FDiscourseSelection
+{
+    UOGNarrativePresentationDefinition* Source=nullptr;
+    int32 Index=INDEX_NONE;
+    int32 Constraints=-1;
+    bool Ambiguous=false;
+    void Offer(UOGNarrativePresentationDefinition* Definition,int32 I)
+    {
+        const auto& Cue=Definition->Cues[I];
+        const int32 Specificity=int32(Cue.SpeakerIdentity.IsValid())+int32(!Cue.VoiceFamily.IsNone());
+        if (Specificity<Constraints) return;
+        if (Specificity==Constraints) { Ambiguous=true; return; }
+        Source=Definition; Index=I; Constraints=Specificity; Ambiguous=false;
+    }
+    bool Valid() const { return Source && !Ambiguous && Source->Cues.IsValidIndex(Index); }
+};
+bool ViewerAnchor(APlayerController* Controller,const FOGEntityId& Ruler,FOGEntityId& Actor)
+{
+    auto* Pawn=Controller?Controller->GetPawn():nullptr;
+    auto* Session=Pawn && Pawn->GetGameInstance()?Pawn->GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Ruler ||
+        !Pawn->IsLocallyControlled() || Pawn->IsHidden() || Pawn->IsActorBeingDestroyed()) return false;
+    const auto* Presentation=Pawn->FindComponentByClass<UOGCanonicalCharacterPresentation>();
+    if (!Presentation || !Presentation->HasProjection()) return false;
+    const auto& Projection=Presentation->GetProjection();
+    const auto Expected=Session->SelectedManifestationId.IsValid()?Session->SelectedManifestationId:Ruler;
+    if (!Projection.bHasPresence || Projection.Context.EntityId!=Expected || Projection.Context.OwnerEntityId!=Ruler ||
+        Projection.Presence.EntityId!=Expected || !Projection.Presence.LocationId.IsValid()) return false;
+    Actor=Expected; return true;
+}
 float ShapeAt(const TArray<FOGSpeechShapeKey>& Keys,double Time)
 {
     if (Time<=Keys[0].SourceSeconds) return Keys[0].Weight;
@@ -133,7 +166,11 @@ void UOGNativeNarrativePresenter::Initialize(FSubsystemCollectionBase& Collectio
         Profile=P;
         // A language change cannot continue the previous waveform with another
         // language's facial timing or silently count the interrupted line done.
-        if (Changed) StopMedia();
+        if (Changed)
+        {
+            StopMedia(); DialogueWitness.Reset();
+            bRefreshLineMedia=Active.Lines.IsValidIndex(LineIndex);
+        }
         if (Audio.IsValid()) Audio->ApplyProfile(P);
     });
     BackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(this,&ThisClass::Background);
@@ -275,7 +312,7 @@ bool UOGNativeNarrativePresenter::OpenDocument(const FOGEntityId& Document,FStri
 void UOGNativeNarrativePresenter::ShowLine()
 {
     CancelAuthoredChoiceReview();
-    StopMedia(); bPaused=false;
+    StopMedia(); bPaused=false; bRefreshLineMedia=false;
     if (!Active.Lines.IsValidIndex(LineIndex) || !Widget) return;
     const auto& Line=Active.Lines[LineIndex];
     // Hidden canonical names are not substitute presentation labels.
@@ -343,17 +380,18 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
     auto* Definition=Cast<UOGNarrativePresentationDefinition>(Library->Resolve(UOGNarrativePresentationDefinition::SystemId(),Id));
     FString Error; if (!Definition || !Definition->ValidateDefinition(Error)) return false;
     const FString Hash=TextHash(Text);
-    const FOGNarrativeMediaCue* Selected=nullptr; int32 Index=INDEX_NONE;
+    FDiscourseSelection Selection;
     for (int32 I=0;I<Definition->Cues.Num();++I)
     {
         const auto& Cue=Definition->Cues[I];
         const bool Key=Dialogue.IsValid()?(Cue.DialogueId==Dialogue&&Cue.NodeId==Node):Cue.CueId==CueName;
         const FName Language=Profile.VoiceLanguage.IsNone()?FName(TEXT("ja")):Profile.VoiceLanguage;
         if (!Key || Cue.SpokenLanguage!=Language || Cue.TranscriptSha256!=Hash || !MatchesSpeaker(Cue,Speaker)) continue;
-        if (Selected) return false;
-        Selected=&Cue; Index=I;
+        Selection.Offer(Definition,I);
     }
-    if (!Selected) return false;
+    if (!Selection.Valid()) return false;
+    const int32 Index=Selection.Index;
+    const auto* Selected=&Definition->Cues[Index];
     auto Lease=Library->AcquireConsumer(Definition->System,Definition->DefinitionId,Definition,Core->GetOptionalPackageHost(),Error);
     if (!Lease) return false;
     StopMedia();
@@ -382,14 +420,24 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
     const bool SpatialAllowed=!Voice.bSpatial || (SpeakerBody.IsValid() && PC->LineOfSightTo(SpeakerBody.Get()));
     if (HasSound(Voice) && SpatialAllowed && Audio->RegisterVerifiedEventDefinition(AudioEvent,Voice,MediaSource,Error))
         Audio->PlaySemanticEvent(AudioEvent,SpeakerBody.IsValid()?SpeakerBody->GetActorLocation():FVector::ZeroVector);
-    if (Selected->bCameraEnabled && SpeakerBody.IsValid() && PC->LineOfSightTo(SpeakerBody.Get()))
+    if (Selected->bCameraEnabled)
     {
-        if (auto* Director=GetWorld()->GetSubsystem<UOGNativeCameraDirector>())
+        TArray<AActor*> Subjects;
+        if (SpeakerBody.IsValid() && PC->LineOfSightTo(SpeakerBody.Get()))
         {
-            TArray<AActor*> Subjects={SpeakerBody.Get()};
+            Subjects.Add(SpeakerBody.Get());
             if (PC->GetPawn() && PC->GetPawn()!=SpeakerBody.Get()) Subjects.Add(PC->GetPawn());
-            Director->Request(this,PC,Subjects,Selected->Camera,MediaSource,CameraHandle,Error);
         }
+        else if (!Speaker.IsValid() && HasDocument() && Active.Kind==TEXT("opening") &&
+            ViewerAnchor(PC,BoundRuler,OpeningAnchor))
+        {
+            // A wordless camera subject does not make the viewer a speaker.
+            // No remote or absent participant is ever substituted.
+            Subjects.Add(PC->GetPawn());
+        }
+        if (!Subjects.IsEmpty())
+            if (auto* Director=GetWorld()->GetSubsystem<UOGNativeCameraDirector>())
+                Director->Request(this,PC,Subjects,Selected->Camera,MediaSource,CameraHandle,Error);
     }
     if (SpeakerBody.IsValid())
     {
@@ -427,7 +475,7 @@ void UOGNativeNarrativePresenter::StopMedia()
     CameraHandle.Invalidate(); RestoreFace();
     if (Audio.IsValid() && !AudioEvent.IsNone()) { Audio->StopSemanticEvent(AudioEvent); Audio->UnregisterEventDefinition(AudioEvent); }
     AudioEvent=NAME_None; MediaDefinition=nullptr; MediaSource.Reset(); MediaCueIndex=INDEX_NONE;
-    SpeakerBody.Reset(); ViewerPawn.Reset(); ViewerTarget.Reset(); MediaSpeaker={}; CameraElapsed=0; bSawPlayingVoice=false;
+    SpeakerBody.Reset(); ViewerPawn.Reset(); ViewerTarget.Reset(); MediaSpeaker={}; OpeningAnchor={}; CameraElapsed=0; bSawPlayingVoice=false;
 }
 void UOGNativeNarrativePresenter::PresentDialogue(const FOGNarrativeContext& Context,const FOGContentId& Dialogue,
     const FOGNarrativeConversationView& View,AActor* Speaker,AActor* Observer)
@@ -441,12 +489,17 @@ void UOGNativeNarrativePresenter::PresentDialogue(const FOGNarrativeContext& Con
     if (!Core.IsValid() || Core->GetWorldStore()!=BoundStore || Context.RulerId!=BoundRuler) return;
     auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return;
     TArray<UDataAsset*> Sources; Library->List(UOGNarrativePresentationDefinition::SystemId(),UOGNarrativePresentationDefinition::StaticClass(),Sources);
-    UOGNarrativePresentationDefinition* Candidate=nullptr;
+    FDiscourseSelection Candidate;
+    const FString Transcript=TextHash(View.Text);
+    const FName Language=Profile.VoiceLanguage.IsNone()?FName(TEXT("ja")):Profile.VoiceLanguage;
     for (auto* Asset:Sources) if (auto* D=Cast<UOGNarrativePresentationDefinition>(Asset))
-        for (const auto& Cue:D->Cues)
-            if (Cue.DialogueId==Dialogue && Cue.NodeId==View.State.NodeId && Cue.TranscriptSha256==TextHash(View.Text) && MatchesSpeaker(Cue,Context.SubjectId))
-            { if (Candidate) return; Candidate=D; }
-    if (Candidate) StartMedia(Candidate->DefinitionId,NAME_None,View.Text,Context.SubjectId,Dialogue,View.State.NodeId);
+        for (int32 I=0;I<D->Cues.Num();++I)
+        {
+            const auto& Cue=D->Cues[I];
+            if (Cue.SpokenLanguage==Language && Cue.DialogueId==Dialogue && Cue.NodeId==View.State.NodeId &&
+                Cue.TranscriptSha256==Transcript && MatchesSpeaker(Cue,Context.SubjectId)) Candidate.Offer(D,I);
+        }
+    if (Candidate.Valid()) StartMedia(Candidate.Source->DefinitionId,NAME_None,View.Text,Context.SubjectId,Dialogue,View.State.NodeId);
 }
 void UOGNativeNarrativePresenter::CloseDialogue()
 { DialogueWitness.Reset(); if (!HasDocument()) StopMedia(); }
@@ -482,6 +535,13 @@ void UOGNativeNarrativePresenter::Tick(float Delta)
         if (Active.LocationId.IsValid()) Retained&=Presentation && Presentation->HasProjection() &&
             Presentation->GetProjection().bHasPresence && Presentation->GetProjection().Presence.LocationId==Active.LocationId;
         if (!Retained) SuspendDocument();
+        else if (bRefreshLineMedia && !bPaused && Active.Lines.IsValidIndex(LineIndex))
+        {
+            bRefreshLineMedia=false;
+            const auto& Line=Active.Lines[LineIndex];
+            const auto Source=Line.PresentationId.IsValid()?Line.PresentationId:Active.PresentationDefinitionId;
+            if (Source.IsValid()) StartMedia(Source,FName(*Line.LineId),Line.Text,Line.SpeakerId);
+        }
     }
     if (!HasDocument() && DialogueWitness.IsEmpty() && !Pending.IsEmpty() && Mode && Mode->GetMode()==EOGPresentationMode::World)
     {
@@ -494,7 +554,9 @@ void UOGNativeNarrativePresenter::Tick(float Delta)
     }
     if (!MediaDefinition) return;
     auto* PC=GetWorld()->GetFirstPlayerController(); FString Error;
-    if (!PC || PC->GetPawn()!=ViewerPawn.Get() || PC->GetViewTarget()!=ViewerTarget.Get() ||
+    FOGEntityId CurrentAnchor;
+    if (!PC || (OpeningAnchor.IsValid() && (!ViewerAnchor(PC,BoundRuler,CurrentAnchor) || CurrentAnchor!=OpeningAnchor)) ||
+        PC->GetPawn()!=ViewerPawn.Get() || PC->GetViewTarget()!=ViewerTarget.Get() ||
         !MediaSource || !MediaSource->ValidateResidency(Error) ||
         SpeakerBody.IsStale() || (SpeakerBody.IsValid() && (SpeakerBody->IsHidden() ||
             !SpeakerBody->FindComponentByClass<UOGCanonicalCharacterPresentation>() ||

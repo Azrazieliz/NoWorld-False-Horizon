@@ -107,9 +107,10 @@ void UOGNativeLogisticsWidget::NativeTick(const FGeometry& Geometry,float DeltaS
     }
 }
 void UOGNativeLogisticsWidget::ClearReview()
-{ RequestId=FOGEntityId(); Reviewed=FOGLogisticsDepartureReview(); ReviewedRequest=FOGShipmentRequest(); if (ReviewBody) ReviewBody->ClearChildren(); }
+{ RouteOptions.Reset(); RouteRequest={}; RequestId=FOGEntityId(); Reviewed=FOGLogisticsDepartureReview(); ReviewedRequest=FOGShipmentRequest(); if (ReviewBody) ReviewBody->ClearChildren(); }
 void UOGNativeLogisticsWidget::ClearContext()
 {
+    bCreateRoute=false; Endpoints.Reset(); NewDestination={};
     ClearReview(); Owner=HoldingId=RootLocation=Provider=SourceOwner=DestinationOwner=NextRoute=FOGEntityId();
     Providers.Reset(); Sources.Reset(); Destinations.Reset(); NextRoutes.Reset(); Names.Reset(); Locations.Reset(); Routes.Reset();
     Path.Reset(); CargoText.Reset(); CargoChoices.Reset(); HistoryBefore=HistoryNext=FOGWorldEventCursor(); HistoryBack.Reset();
@@ -266,6 +267,13 @@ void UOGNativeLogisticsWidget::Rebuild()
     if (!ReadChoices(*Session,*Store,Core->GetCanonicalWorldTick(),Error))
     { Text(Body,FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString(),17,CargoWarning); ClearReview(); return; }
     Selector(TEXT("Capability provider"),TEXT("provider"),Providers,Provider);
+    Button(Body,bCreateRoute?TEXT("CLOSE ROUTE PLANNER"):TEXT("CREATE A ROUTE"),TEXT("planner"));
+    if (bCreateRoute)
+    {
+        BuildRouteChoices(*Core,*Store);
+        if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
+        return;
+    }
     Selector(TEXT("Cargo source"),TEXT("source"),Sources,SourceOwner);
     Selector(TEXT("Deliver to"),TEXT("destination"),Destinations,DestinationOwner);
     Text(Body,TEXT("ROUTE"),22,CargoGold);
@@ -327,6 +335,11 @@ bool UOGNativeLogisticsWidget::ReadRequest(FOGShipmentRequest& Out,FString& Erro
 void UOGNativeLogisticsWidget::Select(FName Field,const FString& Option)
 {
     if (bBusy) return;
+    if (Field==TEXT("endpoint"))
+    {
+        const auto* Destination=Endpoints.Find(Option); if (!Destination || !bCreateRoute) return;
+        NewDestination=*Destination; ClearReview(); Feedback.Reset(); Rebuild(); return;
+    }
     const auto& Options=Field==TEXT("provider")?Providers:Field==TEXT("source")?Sources:Field==TEXT("destination")?Destinations:NextRoutes;
     const auto* Id=Options.Find(Option); if (!Id) return;
     if (Field==TEXT("route")) { NextRoute=*Id; return; }
@@ -360,6 +373,8 @@ void UOGNativeLogisticsWidget::RebuildReview()
         const auto& Leg=Reviewed.Legs[I]; Text(ReviewBody,FString::Printf(TEXT("Leg %d · "),I+1)+Label(TEXT("transport"),Leg.MechanismId,TEXT("Owned route")),20,CargoGold);
         Text(ReviewBody,TEXT("Load · ")+FOGUiNumberFormatter::Format(Leg.Load,true,false)+TEXT(" · Route capacity · ")+
             FOGUiNumberFormatter::Format(Leg.RouteCapacity,true,false)+TEXT(" · Provider capacity · ")+FOGUiNumberFormatter::Format(Leg.ProviderCapacity,true,false),17);
+        Text(ReviewBody,FText::AsNumber(Leg.AuthoredDuration).ToString()+
+            (Leg.bLocalDuration?TEXT(" local ticks"):TEXT(" World ticks")),16,CargoMuted);
         Text(ReviewBody,TEXT("Known route risk · ")+FText::AsNumber(Leg.KnownRiskBps/100.0).ToString()+TEXT("%"),16,CargoMuted);
         if (I>0)
         {
@@ -403,6 +418,37 @@ void UOGNativeLogisticsWidget::Invoke(const FString& Action)
     UOGGameCoreSubsystem* Core=nullptr; UOGGate12RulerSessionSubsystem* Session=nullptr; IOGWorldStore* Store=nullptr; FString Error;
     if (!Resolve(Core,Session,Store,Error)) { ClearContext(); return; }
     Feedback.Reset(); FocusAction=Action;
+    if (Action==TEXT("planner"))
+    { bCreateRoute=!bCreateRoute; NewDestination={}; ClearReview(); Rebuild(); return; }
+    if (bCreateRoute)
+    {
+        const auto* Option=RouteOptions.Find(Action);
+        if (!Option || !RouteRequest.IsValid() || Option->ProviderId!=Provider ||
+            Option->Route.DestinationLocationId!=NewDestination || Option->Route.OwnerEntityId!=Owner) return;
+        FOGWorldStrategicCommand Command; Command.Action=EOGWorldStrategicAction::SaveTransportRoute;
+        Command.SubjectId=Provider; Command.RequestId=RouteRequest;
+        Command.LocationId=Option->Route.OriginLocationId; Command.TargetId=NewDestination;
+        Command.DefinitionId=Option->Route.TransportCapabilityId;
+        auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("new_route_witness"),Option->Witness);
+        Command.PayloadJson.Reset(); FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Command.PayloadJson));
+        const auto BoundOwner=Owner,BoundHolding=HoldingId;
+        ClearReview();
+        if (!ReadChoices(*Session,*Store,Core->GetCanonicalWorldTick(),Error) ||
+            Command.SubjectId!=Provider || Command.LocationId!=(Path.IsEmpty()?RootLocation:Routes.FindChecked(Path.Last()).DestinationLocationId))
+        { Feedback=TEXT("The route choices have changed. Check the connection again."); Rebuild(); return; }
+        FOGWorldStrategicCommandResult Result; bool Applied=false;
+        { TGuardValue<bool> Busy(bBusy,true); Applied=Core->ExecuteWorldStrategicCommand(Command,Result,Error); }
+        if (!IsValid(Core) || !Core->IsCoreReady() || Core->GetWorldStore()!=Store || Owner!=BoundOwner || HoldingId!=BoundHolding ||
+            !IsValid(Session) || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=BoundOwner ||
+            Session->CurrentDestination!=EOGRulerPrimaryDestination::Territory) return;
+        if (!Applied) Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();
+        else
+        {
+            Feedback=TEXT("Route created. Add it as the next leg to use it."); NextRoute=Result.EntityId;
+            bCreateRoute=false; NewDestination={};
+        }
+        Rebuild(); return;
+    }
     if (Action==TEXT("review") || Action==TEXT("confirm"))
     {
         const auto ReviewedId=RequestId;
@@ -460,4 +506,52 @@ void UOGNativeLogisticsWidget::Invoke(const FString& Action)
     }
     else return;
     Rebuild();
+}
+
+void UOGNativeLogisticsWidget::BuildRouteChoices(UOGGameCoreSubsystem& Core,IOGWorldStore& Store)
+{
+    Endpoints.Reset(); RouteOptions.Reset(); RouteRequest=FOGEntityId::NewId();
+    const auto Tick=Core.GetCanonicalWorldTick();
+    const auto Origin=Path.IsEmpty()?RootLocation:Routes.FindChecked(Path.Last()).DestinationLocationId;
+    Text(Body,TEXT("FROM · ")+Locations.FindRef(Origin),20,CargoGold);
+    FString Error; FOGSharedWorldStateService Knowledge(Store);
+    TArray<FOGKnowledgeFactRecord> Facts;
+    if (!Store.ListKnowledgeFactsByOwner(Owner,Facts,Error))
+    { Text(Body,FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString(),17,CargoWarning); return; }
+    for (const auto& Fact:Facts)
+    {
+        if (Fact.FactKey!=Knowledge.LocationKnowledgeFactKey() || Fact.OwnerEntityId!=Owner || Fact.SubjectEntityId==Origin) continue;
+        bool Known=false; EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
+        if (!Knowledge.TryReadLocationKnowledge(Owner,Fact.SubjectEntityId,Known,Level,Error,Tick) ||
+            !Known || Level<EOGLocationKnowledgeLevel::Located) continue;
+        if (!Locations.Contains(Fact.SubjectEntityId))
+            Locations.Add(Fact.SubjectEntityId,KnownEntityTitle(Store,Fact.SubjectEntityId,TEXT("Known place")));
+    }
+    TArray<FOGEntityId> Places; Locations.GetKeys(Places);
+    Places.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    for (const auto& Id:Places) if (Id!=Origin) AddChoice(Endpoints,Id,Locations.FindChecked(Id));
+    if (Endpoints.IsEmpty()) { Text(Body,TEXT("Locate a second place to plan a connection."),17,CargoMuted); return; }
+    Selector(TEXT("Connect to"),TEXT("endpoint"),Endpoints,NewDestination);
+    if (!ContainsChoice(Endpoints,NewDestination)) return;
+    Text(Body,TEXT("Creating a route does not send cargo. Charges apply when a shipment departs."),17,CargoMuted);
+    TArray<UDataAsset*> Assets;
+    if (auto* Library=UOGDefinitionLibrary::Get()) Library->List(TEXT("world.transport"),UOGTransportDefinition::StaticClass(),Assets);
+    for (const auto* Asset:Assets)
+    {
+        const auto* Definition=Cast<UOGTransportDefinition>(Asset);
+        FOGLogisticsRouteReview Review;
+        if (!Definition || !FOGLogisticsManagement::ReviewNewRoute(Store,Core.GetOptionalPackageHost(),Owner,Provider,
+            RouteRequest,Origin,NewDestination,Definition->DefinitionId,Tick,Review,Error)) continue;
+        Text(Body,Label(TEXT("transport"),Definition->DefinitionId,TEXT("Transport"))+TEXT(" · Capacity ")+
+            FOGUiNumberFormatter::Format(Review.Route.Capacity,true,false),20,CargoGold);
+        Text(Body,FText::AsNumber(Review.Duration).ToString()+(Review.bLocalDuration?TEXT(" local ticks"):TEXT(" World ticks"))+
+            TEXT(" · Known risk ")+FText::AsPercent(Review.Route.RiskBps/10000.0).ToString(),17);
+        for (const auto& Cost:Review.Costs)
+            Text(Body,Label(TEXT("resource"),Cost.ResourceId,TEXT("Resource"))+TEXT(" × ")+
+                FText::AsNumber(Cost.Amount).ToString()+TEXT(" per departure"),17);
+        const FString Key=TEXT("create-route/")+Review.Witness;
+        RouteOptions.Add(Key,MoveTemp(Review));
+        Button(Body,TEXT("ESTABLISH CONNECTION"),Key);
+    }
+    if (RouteOptions.IsEmpty()) Text(Body,TEXT("No available transport can establish this connection. Try another provider or destination."),17,CargoMuted);
 }

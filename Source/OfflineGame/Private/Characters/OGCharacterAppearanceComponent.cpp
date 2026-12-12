@@ -425,6 +425,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         Candidate->SetHiddenInGame(true, false);
         Candidate->SetupAttachment(Parent);
         Candidate->SetRelativeTransform(Rendered->Parts[Index].ComponentTransform);
+        for (FName Tag:Rendered->Parts[Index].MotionTags) Candidate->ComponentTags.AddUnique(Tag);
         Candidate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Candidate->SetGenerateOverlapEvents(false);
         Candidate->SetCanEverAffectNavigation(false);
@@ -438,6 +439,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     CandidateController = NewObject<UOGSharedMotionControllerComponent>(Owner, NAME_None, RF_Transient);
     if (!CandidateController) return AppearanceError(Error, TEXT("Could not allocate candidate shared motion controller."));
     CandidateController->SharedLibrary = Definition->SharedMotionLibrary;
+    CandidateController->SharedSourceBoneAliases=Rendered->SourceBoneAliases;
+    CandidateController->SharedSourceSegmentLengths=Rendered->SourceSegmentLengths;
     CandidateController->SetNativeAssetAuthority(CandidateLease.Get());
     // The canonical character identity is attached to the reusable controller
     // BEFORE any Version/wardrobe-specific skeletal parts are installed.
@@ -553,6 +556,16 @@ bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
         !ActiveMotionController->IsRegistered() || ActiveWardrobeContract.ExpectedPartCount <= 0 ||
         ActiveParts.Num() != ActiveWardrobeContract.ExpectedPartCount ||
         ActiveParts.Num() != ActiveWardrobeContract.Parts.Num()) return false;
+    for (const auto& Pair:ActiveWardrobeContract.SourceBoneAliases)
+    {
+        const auto* Native=ActiveMotionController->SharedSourceBoneAliases.Find(Pair.Key);
+        if (!Native || *Native!=Pair.Value) return false;
+    }
+    for (const auto& Pair:ActiveWardrobeContract.SourceSegmentLengths)
+    {
+        const auto* Length=ActiveMotionController->SharedSourceSegmentLengths.Find(Pair.Key);
+        if (!Length || *Length!=Pair.Value) return false;
+    }
     for (int32 Index = 0; Index < ActiveParts.Num(); ++Index)
     {
         const USkeletalMeshComponent* Component = ActiveParts[Index].Get();
@@ -562,6 +575,7 @@ bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
             !Mesh->GetSkeleton() || Mesh->GetSkeleton()->GetPathName() != Part.NativeSkeleton.ToSoftObjectPath().ToString() ||
             !MatchesRig(Mesh->GetRefSkeleton(), Part) || !MatchesRig(Mesh->GetSkeleton()->GetReferenceSkeleton(), Part) ||
             Mesh->GetMorphTargets().Num() != Part.MorphTargets.Num()) return false;
+        for (FName Tag:Part.MotionTags) if (!Component->ComponentHasTag(Tag)) return false;
         for (FName Morph : Part.MorphTargets)
             if (!Mesh->FindMorphTarget(Morph)) return false;
     }

@@ -190,6 +190,8 @@ inline UOGCharacterAdvancementDefinition* Definition(const FOGContentId& Id,FStr
 struct FResolvedFactorSource
 {
     FOGFactorInstanceRecord Factor;
+    int32 DonorCompletenessCostBps=0;
+    FOGEntityId DispositionReceipt;
     FName RelationKind;
     TSharedPtr<FJsonObject> Evidence;
 };

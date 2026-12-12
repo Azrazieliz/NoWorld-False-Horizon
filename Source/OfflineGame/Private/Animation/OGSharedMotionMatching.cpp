@@ -15,7 +15,8 @@ struct FIndexJob
     TSharedPtr<FThreadSafeBool,ESPMode::ThreadSafe> Cancellation=MakeShared<FThreadSafeBool,ESPMode::ThreadSafe>(false);
     TFuture<FIndexResult> Future;
 };
-bool SameAliases(const TMap<FName,FName>& A,const TMap<FName,FName>& B)
+template<typename ValueType>
+bool SameAliases(const TMap<FName,ValueType>& A,const TMap<FName,ValueType>& B)
 {
     if (A.Num()!=B.Num()) return false;
     for (const auto& Pair:A) { const auto* Value=B.Find(Pair.Key); if (!Value || *Value!=Pair.Value) return false; }
@@ -34,6 +35,7 @@ struct FOGSharedMotionMatcher::FState
     FName Action,Context,RigProfile,Anatomy,Outfit;
     TArray<FName> Capabilities,Candidates;
     TMap<FName,FName> Aliases;
+    TMap<FName,double> SourceLengths;
     FOGSharedMotionSearchRig Rig;
     TArray<FOGSharedMotionSearchSource> Sources;
     TArray<FOGSharedMotionEntry> Entries;
@@ -66,6 +68,7 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
     if (State && (State->Controller.Get()!=&Motion || !State->Definition.IsValid() || State->Definition->DefinitionId!=DefinitionId ||
         State->Action!=Action || State->Context!=Context || State->RigProfile!=Motion.RigProfile || State->Anatomy!=Motion.AnatomyProfile ||
         State->Outfit!=Motion.OutfitProfile || State->Capabilities!=Motion.Capabilities || !SameAliases(State->Aliases,Motion.SharedSourceBoneAliases) ||
+        !SameAliases(State->SourceLengths,Motion.SharedSourceSegmentLengths) ||
         State->SourceRevision!=Revision || State->DefinitionRevision!=Definitions || !State->Part.IsValid() ||
         State->Part->GetSkeletalMeshAsset()!=State->Mesh.Get() || !State->Part->GetComponentScale().Equals(State->Scale) ||
         !Motion.RegisteredParts.IsValidIndex(State->PartIndex) || Motion.RegisteredParts[State->PartIndex].Get()!=State->Part.Get())) State.Reset();
@@ -107,6 +110,7 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         Candidate->Controller=&Motion; Candidate->Mesh=Actual.Mesh; Candidate->Action=Action; Candidate->Context=Context;
         Candidate->RigProfile=Motion.RigProfile; Candidate->Anatomy=Motion.AnatomyProfile; Candidate->Outfit=Motion.OutfitProfile;
         Candidate->Capabilities=Motion.Capabilities; Candidate->Aliases=Motion.SharedSourceBoneAliases;
+        Candidate->SourceLengths=Motion.SharedSourceSegmentLengths;
         Candidate->SourceRevision=Revision; Candidate->DefinitionRevision=Definitions;
         for (const auto& Entry:FOGSharedReferenceLibrary::Find(Action,Context,Motion.RigProfile,Motion.AnatomyProfile,Motion.Capabilities,1,NAME_None,Host))
             if (!Entry.bUsesRootMotion && !Entry.bContainsMatureContent && Entry.AuthoredSceneId.IsNone() &&

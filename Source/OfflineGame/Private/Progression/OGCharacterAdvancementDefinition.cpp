@@ -146,6 +146,9 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
             for (const auto& Source:Op.SourceFactors)
             {
                 const FString Path=Source.OwnerPath+TEXT("|")+Source.InstancePath;
+                if (Source.DonorCompletenessCostBps<0 || Source.DonorCompletenessCostBps>10000 ||
+                    (Source.DonorCompletenessCostBps>0 && (!Op.bPlayerDirected || bAutomatic)))
+                { Error=TEXT("Donor loss requires an exact basis-point amount and a directed development operation."); return false; }
                 if (!PayloadPath(Source.OwnerPath) || !PayloadPath(Source.InstancePath) || SourcePaths.Contains(Path) ||
                     !Source.FactorId.IsValid() || (!Source.SubstanceId.IsEmpty() && !Source.SubstanceId.IsValid()) ||
                     Source.RelationKind.IsNone() || !Quality(Source.MinimumPurityBps) || !Quality(Source.MinimumMaturityBps) ||

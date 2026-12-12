@@ -41,6 +41,7 @@ struct OFFLINEGAME_API FOGReferenceBoneConnection
     FQuat RotationBasis = FQuat::Identity;
     FQuat TranslationBasis = FQuat::Identity;
     bool bScaleAxesMatch = true;
+    double TranslationScale = 1.;
 };
 
 /** One adapter per actual character part/rig. Clips never contain character indices. */
@@ -54,7 +55,8 @@ struct OFFLINEGAME_API FOGReferenceRigAdapter
     mutable TSharedPtr<const FOGReferenceCalibrationBasis, ESPMode::ThreadSafe> Calibration;
     bool Bind(USkeletalMeshComponent* Part, FString& Error);
     bool Map(const FOGReferenceMotionClip& Clip, const TMap<FName, FName>& Aliases,
-        TArray<FOGReferenceBoneConnection>& OutConnections,FString& Error,FOGOptionalPackageHost* Host=nullptr) const;
+        TArray<FOGReferenceBoneConnection>& OutConnections,FString& Error,FOGOptionalPackageHost* Host=nullptr,
+        const TMap<FName,double>* SourceLengths=nullptr) const;
     bool Evaluate(const FOGReferenceMotionClip& Clip, const TArray<FOGReferenceBoneConnection>& Connections,
         double Seconds, TArray<FTransform>& OutPose) const;
     /** Value-only counterpart for native feature construction workers. The

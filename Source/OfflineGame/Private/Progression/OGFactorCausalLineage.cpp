@@ -83,6 +83,26 @@ bool FOGFactorService::ReadCausalLineage(const FOGEntityId& Instance,int64 Tick,
         if (!Found || Source.WorldTick>Entry.IntegrationWorldTick || !Mentions(Source,Child.OwnerEntityId) ||
             (Parent.OwnerEntityId!=Child.OwnerEntityId && !Mentions(Source,Parent.OwnerEntityId)))
         { Error=TEXT("The Factor source is not an actual accepted activity involving its receiving individual and donor."); return false; }
+        if ((*Snapshot)->HasField(TEXT("disposition_receipt_id")))
+        {
+            FOGEntityId DebitId,Recipient,Operation,Approval; FOGWorldEvent Debit;
+            TSharedPtr<FJsonObject> DebitProof; const TSharedPtr<FJsonObject>* Witness=nullptr;
+            int32 Previous=0,Cost=0,Remaining=0;
+            if (!Id(*Snapshot,TEXT("disposition_receipt_id"),DebitId) ||
+                DebitId!=StableId(TEXT("factor_donor_disposition"),Entry.SourceEventId.ToString()+TEXT(":")+Entry.ParentFactorInstanceId.ToString()) ||
+                !Store.TryReadWorldEvent(DebitId,Found,Debit,Error) || !Found ||
+                Debit.EventType!=TEXT("factor.contribution_spent") || Debit.PrimaryEntity!=Parent.OwnerEntityId ||
+                Debit.WorldTick!=Entry.IntegrationWorldTick || !Debit.RelatedEntities.Contains(Entry.ParentFactorInstanceId) ||
+                !Debit.RelatedEntities.Contains(Instance) || !Read(Debit.PayloadJson,DebitProof,Error) ||
+                !Id(DebitProof,TEXT("recipient_instance_id"),Recipient) || Recipient!=Instance ||
+                !Id(DebitProof,TEXT("source_event_id"),Operation) || Operation!=Entry.ReceiptId ||
+                !Id(DebitProof,TEXT("qualification_receipt_id"),Approval) || Approval!=Entry.QualificationReceiptId ||
+                !DebitProof->TryGetObjectField(TEXT("source_snapshot"),Witness) || Write(*Witness)!=Write(*Snapshot) ||
+                !(*Witness)->TryGetNumberField(TEXT("completeness_bps"),Previous) || Previous<=0 || Previous>10000 ||
+                !(*Witness)->TryGetNumberField(TEXT("donor_cost_bps"),Cost) || Cost<=0 || Cost>Previous ||
+                !(*Witness)->TryGetNumberField(TEXT("remaining_completeness_bps"),Remaining) || Remaining!=Previous-Cost)
+            { Error=TEXT("The donor's retained loss does not match the receiving Factor's exact contribution."); return false; }
+        }
         if (Entry.bAncestral)
             Out.RemoveAll([&](const auto& Previous)
                 {return Previous.bAncestral && !Previous.bHasCommittedObservation && Previous.ParentFactorInstanceId==Entry.ParentFactorInstanceId;});

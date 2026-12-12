@@ -41,6 +41,9 @@ struct OFFLINEGAME_API FOGAdvancementFactorSource
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumPurityBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumMaturityBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumCompletenessBps=-1;
+    /** Optional exact loss from the retained donor. Zero preserves copy-only
+     * inheritance. The receiving qualities are independently authored. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 DonorCompletenessCostBps=0;
     /** Uses canonical source facts and factor_source_owner / factor_source_instance bindings. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString EligibilityJson;
 };

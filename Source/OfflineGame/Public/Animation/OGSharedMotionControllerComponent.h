@@ -151,6 +151,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Motion|Character")
     TMap<FName, FName> SharedSourceBoneAliases;
 
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Motion|Character")
+    TMap<FName,double> SharedSourceSegmentLengths;
+
     /** Pure preflight for synchronized scene start. No actor or animation state changes. */
     UFUNCTION(BlueprintCallable, Category="Motion|Shared")
     bool CanPlayAction(FName GameplayAction, FName Context,

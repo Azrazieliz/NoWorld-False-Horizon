@@ -126,6 +126,8 @@ private:
     bool bApplyingAuthoredChoice=false;
     int32 PendingCursor=0;
     FOGEntityId MediaSpeaker;
+    FOGEntityId OpeningAnchor;
+    bool bRefreshLineMedia=false;
     FString DialogueWitness;
     UPROPERTY(Transient) TObjectPtr<UOGNativeDiscourseWidget> Widget;
     UPROPERTY(Transient) TObjectPtr<UOGSemanticAudioRuntime> CreatedAudio;

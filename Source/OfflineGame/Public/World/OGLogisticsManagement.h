@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "World/OGTransportDefinition.h"
+#include "World/OGStrategyExpansionRecords.h"
 
 class IOGWorldStore;
 class FOGOptionalPackageHost;
@@ -47,8 +48,20 @@ struct OFFLINEGAME_API FOGLogisticsShipmentView
     TArray<FOGProjectResourceCost> Cargo;
     TArray<FOGEntityId> RouteIds;
 };
+struct OFFLINEGAME_API FOGLogisticsRouteReview
+{
+    FOGLogisticsRouteRecord Route;
+    FOGEntityId ProviderId;
+    int64 Duration=0;
+    bool bLocalDuration=false;
+    TArray<FOGProjectResourceCost> Costs;
+    FString Witness;
+};
 struct OFFLINEGAME_API FOGLogisticsManagement
 {
+    static bool ReviewNewRoute(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& Owner,
+        const FOGEntityId& Provider,const FOGEntityId& RequestId,const FOGEntityId& Origin,const FOGEntityId& Destination,
+        const FOGContentId& Mechanism,int64 Tick,FOGLogisticsRouteReview& Out,FString& Error);
     /** No escrow, reservations, source consumption or time advancement occurs.
      * The new shipment's subject-dependent eligibility is settled on departure
      * by the original StartShipment transaction, never by a fabricated subject. */

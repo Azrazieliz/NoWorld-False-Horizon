@@ -469,7 +469,8 @@ bool FOGReferenceRigAdapter::Bind(USkeletalMeshComponent* Part, FString& Error)
     return true;
 }
 bool FOGReferenceRigAdapter::Map(const FOGReferenceMotionClip& Clip,const TMap<FName,FName>& Aliases,
-    TArray<FOGReferenceBoneConnection>& Out,FString& Error,FOGOptionalPackageHost* Host) const
+    TArray<FOGReferenceBoneConnection>& Out,FString& Error,FOGOptionalPackageHost* Host,
+    const TMap<FName,double>* SourceLengths) const
 {
     Out.Reset();
     if (!Mesh.IsValid()) return Fail(Error,TEXT("Character rig adapter expired."));
@@ -493,6 +494,16 @@ bool FOGReferenceRigAdapter::Map(const FOGReferenceMotionClip& Clip,const TMap<F
         const FQuat TargetParentRotation=TargetParent==INDEX_NONE?FQuat::Identity:
             ComponentRotations[TargetParent];
         Connection.TranslationBasis=(TargetParentRotation.Inverse()*SourceParentRotation).GetNormalized();
+        if (const double* Length=SourceLengths?SourceLengths->Find(Track.Bone):nullptr)
+        {
+            if (!Explicit || SourceParent==INDEX_NONE || TargetParent==INDEX_NONE || !ReferencePose.IsValidIndex(*Target) ||
+                !FMath::IsFinite(*Length) || *Length<=SMALL_NUMBER)
+            { Out.Reset(); return Fail(Error,TEXT("Proportional transfer requires explicit measured non-root joints.")); }
+            const double TargetLength=ReferencePose[*Target].GetTranslation().Size();
+            Connection.TranslationScale=TargetLength/(*Length);
+            if (TargetLength<=SMALL_NUMBER || !FMath::IsFinite(Connection.TranslationScale) || Connection.TranslationScale<=0)
+            { Out.Reset(); return Fail(Error,TEXT("A target segment cannot represent the measured source translation.")); }
+        }
         Connection.bScaleAxesMatch=ScaleAxesMatch(Connection.RotationBasis);
         if (!Connection.bScaleAxesMatch)
             for (const FVector& Scale:Track.Scales) if (!UniformScale(Scale))
@@ -519,7 +530,9 @@ bool FOGReferenceRigAdapter::EvaluateMapped(const FOGReferenceMotionClip& Clip,
         const FTransform Delta=Clip.Sample(I,Seconds);
         const FQuat Rotation=Connection.RotationBasis*Delta.GetRotation()*Connection.RotationBasis.Inverse();
         Pose.SetRotation((Pose.GetRotation()*Rotation).GetNormalized());
-        Pose.AddToTranslation(Connection.TranslationBasis.RotateVector(Delta.GetTranslation()));
+        if (!FMath::IsFinite(Connection.TranslationScale) || Connection.TranslationScale<=0) return false;
+        Pose.AddToTranslation(Connection.TranslationBasis.RotateVector(Delta.GetTranslation())*Connection.TranslationScale);
+        if (!Pose.GetTranslation().IsFinite()) return false;
         const FVector SourceScale=Delta.GetScale3D();
         if (UniformScale(SourceScale)) Pose.SetScale3D(Pose.GetScale3D()*SourceScale);
         else

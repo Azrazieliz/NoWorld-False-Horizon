@@ -750,6 +750,10 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
                 if (Row->AsObject()->GetStringField(TEXT("definition_system"))==TEXT("narrative_presentation") &&
                     Row->AsObject()->GetStringField(TEXT("definition_id"))==Source) Admission=Row->AsObject();
             if (!Admission) { Error=TEXT("Narrative media must select a retained admitted presentation source."); return false; }
+            FOGContentId Admitted;
+            if (!FOGIntelligenceContentAdmissionService(Store,Host).ResolveOperand(
+                Id(Admission,TEXT("admission_id")),Admission->GetStringField(TEXT("semantic_revision")),
+                true,DC,Admitted,Error) || Admitted!=FOGContentId(Source)) return false;
             auto* Library=UOGDefinitionLibrary::Get(); auto* Definition=Library?Library->Resolve(TEXT("narrative_presentation"),FOGContentId(Source)):nullptr;
             if (!Definition) return false; auto Consumer=Library->AcquireConsumer(TEXT("narrative_presentation"),FOGContentId(Source),Definition,Host,Error);
             if (!Consumer) return false;

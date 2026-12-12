@@ -322,6 +322,17 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         if (!Review.bMayRequest || Review.Witness!=Expected)
         { Error=TEXT("The reviewed armies, front, operation source or costs changed. Review the current order before confirming."); return false; }
     }
+    FOGLogisticsRouteReview ReviewedRoute;
+    if (Payload->HasField(TEXT("new_route_witness")))
+    {
+        FString Expected;
+        if (Command.Action!=EOGWorldStrategicAction::SaveTransportRoute ||
+            !Payload->TryGetStringField(TEXT("new_route_witness"),Expected) || Expected.IsEmpty() ||
+            !FOGLogisticsManagement::ReviewNewRoute(Store,Host,Ruler,Command.SubjectId,Command.RequestId,
+                Command.LocationId,Command.TargetId,Command.DefinitionId,Tick,ReviewedRoute,Error) ||
+            ReviewedRoute.Witness!=Expected)
+        { if (Error.IsEmpty()) Error=TEXT("The route or its provider has changed. Review the connection again."); return false; }
+    }
     if (Payload->HasField(TEXT("logistics_review_witness")))
     {
         FString Expected;
@@ -475,11 +486,14 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     case EOGWorldStrategicAction::SaveTransportRoute:
     {
         FOGLogisticsRouteRecord Route;
-        if (!FJsonObjectConverter::JsonObjectToUStruct(Payload.ToSharedRef(), &Route, 0, 0))
+        if (!ReviewedRoute.Witness.IsEmpty()) Route=ReviewedRoute.Route;
+        else if (!FJsonObjectConverter::JsonObjectToUStruct(Payload.ToSharedRef(), &Route, 0, 0))
         { Error = TEXT("Transport route intent does not match the canonical route contract."); return false; }
         if (!Route.RouteId.IsValid()) Route.RouteId = CommandStableId(TEXT("world_strategic_route:") + Ruler.ToString() + Command.RequestId.ToString());
         FOGLogisticsRouteRecord Prior;
         if (!Store.TryReadLogisticsRoute(Route.RouteId, Found, Prior, Error)) return false;
+        if (Found && !ReviewedRoute.Witness.IsEmpty())
+        { Error=TEXT("The reviewed new route is already in use."); return false; }
         if (Found && Prior.OwnerEntityId != Ruler)
         { Error = TEXT("A transport command cannot replace another owner's route."); return false; }
         Route.OwnerEntityId = Ruler; Route.LatestKnownWorldTick = Tick;

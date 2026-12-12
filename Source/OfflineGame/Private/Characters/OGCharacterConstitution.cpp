@@ -118,14 +118,23 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
             bool bExpressionIndeterminate=false;
             for (const auto& F:P.Factors)
             {
-                if (F.FactorId!=C.Id || F.PurityBps<C.MinimumPurityBps ||
-                    F.MaturityBps<C.MinimumMaturityBps || F.CompletenessBps<C.MinimumCompletenessBps) continue;
+                if (F.FactorId!=C.Id) continue;
                 if (AsOfWorldTick.IsSet())
                 {
                     const int64 Tick=AsOfWorldTick.GetValue();
                     if (F.AcquiredWorldTick<0)
                         return Fail(Error,TEXT("Canonical Factor has an invalid acquisition clock."));
                     if (F.AcquiredWorldTick>Tick) continue;
+                    if (C.MinimumPurityBps>0 || C.MinimumMaturityBps>0 || C.MinimumCompletenessBps>0)
+                    {
+                        TSharedPtr<FJsonObject> State; FString Clock; int64 Observed=0;
+                        if (!F.StateJson.IsEmpty() && (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(F.StateJson),State) || !State))
+                            return Fail(Error,TEXT("Factor development lacks a readable observation."));
+                        if (State && State->HasField(TEXT("development_observed_world_tick_exact")) &&
+                            (!State->TryGetStringField(TEXT("development_observed_world_tick_exact"),Clock) ||
+                                !LexTryParseString(Observed,*Clock) || LexToString(Observed)!=Clock || Observed<F.AcquiredWorldTick || Observed>Tick))
+                        { bExpressionIndeterminate=true; continue; }
+                    }
                     // Emphasis is mutable, unlike possession. A zero minimum
                     // deliberately leaves other owned Factors causally active.
                     if (C.MinimumExpressionBps>0)
@@ -139,10 +148,12 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
                         { bExpressionIndeterminate=true; continue; }
                     }
                 }
+                if (F.PurityBps<C.MinimumPurityBps || F.MaturityBps<C.MinimumMaturityBps ||
+                    F.CompletenessBps<C.MinimumCompletenessBps) continue;
                 Match |= F.ExpressionWeightBps>=C.MinimumExpressionBps;
             }
             if (!Match && bExpressionIndeterminate)
-                return Fail(Error,TEXT("Current Factor emphasis cannot establish earlier physical capability."));
+                return Fail(Error,TEXT("Current Factor quality or emphasis cannot establish earlier physical capability."));
         }
         break;
     case EOGConstitutionConditionKind::Class:

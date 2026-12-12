@@ -109,6 +109,13 @@ bool UOGSharedMotionControllerComponent::RegisterNativeParts(
     {
         FOGReferenceRigAdapter Adapter; FString Error;
         if (!Adapter.Bind(Part, Error)) return false;
+        for (const auto& Pair:SharedSourceSegmentLengths)
+        {
+            const FName* Alias=SharedSourceBoneAliases.Find(Pair.Key);
+            const int32* Index=Alias?Adapter.Bones.Find(*Alias):nullptr;
+            if (!Index || Adapter.Parents[*Index]==INDEX_NONE || !FMath::IsFinite(Pair.Value) || Pair.Value<=SMALL_NUMBER ||
+                Adapter.ReferencePose[*Index].GetTranslation().Size()<=SMALL_NUMBER) return false;
+        }
         Adapters.Add(MoveTemp(Adapter));
     }
     StopAction();
@@ -1096,7 +1103,7 @@ bool UOGSharedMotionControllerComponent::PrepareReference(const FOGReferenceMoti
         if (!Part || ReferenceRigs[I].Mesh.Get()!=Part->GetSkeletalMeshAsset())
         { Out.Reset(); Error=TEXT("Character rig changed; refresh its shared-library connection."); return false; }
         TArray<FOGReferenceBoneConnection> Indices;
-        if (!ReferenceRigs[I].Map(Clip,SharedSourceBoneAliases,Indices,Error,GetMotionHost())) { Out.Reset(); return false; }
+        if (!ReferenceRigs[I].Map(Clip,SharedSourceBoneAliases,Indices,Error,GetMotionHost(),&SharedSourceSegmentLengths)) { Out.Reset(); return false; }
         Out.Add(MoveTemp(Indices));
     }
     return true;

@@ -46,7 +46,7 @@ bool ResolveFactorSources(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
         // A later donor refinement cannot retroactively improve the source of an
         // earlier absorption. Canonical immediate receipt observation supplies
         // this snapshot while the actual original constituent remains retained.
-        if (Observed>Source.WorldTick)
+        if (Observed<Factor.AcquiredWorldTick || Observed>Source.WorldTick)
             return Missing(TEXT("The current donor state is newer than the actual acquisition activity; its original source observation is required."));
         FString Substance; State->TryGetStringField(TEXT("substance_id"),Substance);
         if ((Requirement.SubstanceId.IsValid() && FOGContentId(Substance)!=Requirement.SubstanceId) ||
@@ -54,6 +54,22 @@ bool ResolveFactorSources(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
             (Requirement.MinimumMaturityBps>=0 && Factor.MaturityBps<Requirement.MinimumMaturityBps) ||
             (Requirement.MinimumCompletenessBps>=0 && Factor.CompletenessBps<Requirement.MinimumCompletenessBps))
             return Missing(TEXT("The actual source substance or quality does not meet the authored incorporation requirements."));
+        if (Requirement.DonorCompletenessCostBps>0)
+        {
+            if (Owner!=Request.SubjectId)
+            {
+                bool Outside=false;
+                if (!FOGCombatVitalityService(Store).IsOutsideCommittedEncounter(Owner,Outside,Error)) return false;
+                if (!Outside) return Missing(TEXT("The donor is committed to another encounter."));
+            }
+            if (Factor.CompletenessBps<Requirement.DonorCompletenessCostBps)
+                return Missing(TEXT("This constituent cannot supply the required completeness."));
+            Resolved.DonorCompletenessCostBps=Requirement.DonorCompletenessCostBps;
+            Resolved.DispositionReceipt=StableId(TEXT("factor_donor_disposition"),Source.EventId.ToString()+TEXT(":")+Instance.ToString());
+            FOGWorldEvent Spent;
+            if (!Store.TryReadWorldEvent(Resolved.DispositionReceipt,Found,Spent,Error)) return false;
+            if (Found) return Missing(TEXT("This constituent was already spent from that source activity."));
+        }
         auto C=Context(Request,Source.WorldTick,Payload,Host);
         C.Bindings.Add(TEXT("factor_source_owner"),Owner); C.Bindings.Add(TEXT("factor_source_instance"),Instance);
         bool Eligible=false;
@@ -69,6 +85,12 @@ bool ResolveFactorSources(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
         PutInteger(Proof,TEXT("observed_world_tick"),Observed);
         Proof->SetNumberField(TEXT("purity_bps"),Factor.PurityBps); Proof->SetNumberField(TEXT("maturity_bps"),Factor.MaturityBps);
         Proof->SetNumberField(TEXT("completeness_bps"),Factor.CompletenessBps); Proof->SetObjectField(TEXT("source_conditions"),C.Evidence);
+        if (Resolved.DispositionReceipt.IsValid())
+        {
+            Proof->SetStringField(TEXT("disposition_receipt_id"),Resolved.DispositionReceipt.ToString());
+            Proof->SetNumberField(TEXT("donor_cost_bps"),Resolved.DonorCompletenessCostBps);
+            Proof->SetNumberField(TEXT("remaining_completeness_bps"),Factor.CompletenessBps-Resolved.DonorCompletenessCostBps);
+        }
         TArray<FOGFactorLineageRecord> Parents;
         if (!Store.ListFactorLineageForChild(Instance,Parents,Error)) return false;
         TArray<TSharedPtr<FJsonValue>> Ancestry;

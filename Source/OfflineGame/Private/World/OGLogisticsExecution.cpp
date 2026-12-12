@@ -1,5 +1,7 @@
 #include "World/OGCivilizationLogisticsService.h"
 #include "World/OGLogisticsManagement.h"
+#include "World/OGTerritoryControlService.h"
+#include "World/OGSharedWorldStateService.h"
 #include "Misc/SecureHash.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGSovereigntyService.h"
@@ -1346,4 +1348,59 @@ bool FOGLogisticsManagement::ReadOwnedShipment(IOGWorldStore& Store,const FOGEnt
     Candidate.Status=FName(*Status);
     if (!FinishLogisticsRead(Store,Stamp,Error)) return false;
     Out=MoveTemp(Candidate); return true;
+}
+
+bool FOGLogisticsManagement::ReviewNewRoute(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& Owner,
+    const FOGEntityId& Provider,const FOGEntityId& RequestId,const FOGEntityId& Origin,const FOGEntityId& Destination,
+    const FOGContentId& Mechanism,int64 At,FOGLogisticsRouteReview& Out,FString& Error)
+{
+    Out={}; FOGCanonicalReadStamp Stamp;
+    if (!BeginLogisticsRead(Store,At,Stamp,Error)) return false;
+    if (!RequestId.IsValid() || !Owner.IsValid() || !Provider.IsValid() || !Origin.IsValid() ||
+        !Destination.IsValid() || Origin==Destination || !Mechanism.IsValid()) return false;
+    for (const auto& Endpoint:{Origin,Destination})
+    {
+        bool Secured=false;
+        if (!FOGTerritoryControlService(Store).HasSecuredControlAtLocation(Endpoint,Owner,{},At,Secured,Error)) return false;
+        if (Secured) continue;
+        bool Known=false; EOGLocationKnowledgeLevel Level=EOGLocationKnowledgeLevel::Unknown;
+        if (!FOGSharedWorldStateService(Store).TryReadLocationKnowledge(Owner,Endpoint,Known,Level,Error,At) ||
+            !Known || Level<EOGLocationKnowledgeLevel::Located) return false;
+    }
+    FOGLogisticsRouteReview Candidate; Candidate.ProviderId=Provider;
+    auto& Route=Candidate.Route;
+    const auto Key=TEXT("world_strategic_route:")+Owner.ToString()+RequestId.ToString();
+    if (!FGuid::ParseExact(FMD5::HashAnsiString(*Key),EGuidFormats::Digits,Route.RouteId.Value)) return false;
+    bool Found=false; FOGLogisticsRouteRecord Existing;
+    if (!Store.TryReadLogisticsRoute(Route.RouteId,Found,Existing,Error) || Found) return false;
+    Route.OwnerEntityId=Owner; Route.OriginLocationId=Origin; Route.DestinationLocationId=Destination;
+    Route.TransportCapabilityId=Mechanism; Route.LatestKnownWorldTick=At;
+    FOGRealityGraphService Reality(Store); FOGEntityId OriginTime,DestinationTime;
+    UOGTransportDefinition* Definition=nullptr;
+    if (!ResolveTransport(Route,Definition,Error) ||
+        !Reality.ResolveLocationRealityTime(Origin,At,Route.OriginRealityId,OriginTime,Error) ||
+        !Reality.ResolveLocationRealityTime(Destination,At,Route.DestinationRealityId,DestinationTime,Error) ||
+        !ProviderCapacity(Store,Definition->Plan,Provider,At,Route.Capacity,Error) || Route.Capacity.GetSign()<=0) return false;
+    Route.RiskBps=Definition->Plan.KnownRiskBps; Candidate.Duration=Definition->Plan.DurationTicks;
+    Candidate.bLocalDuration=Definition->Plan.bLocalDuration;
+    // Do not infer hidden Junctions from Reality connectivity.
+    if (Definition->Plan.bRequiresOpenJunction && Route.OriginRealityId!=Route.DestinationRealityId) return false;
+    bool Allowed=false;
+    auto Context=TransportContext(Route,Owner,Provider,Route.RouteId,At);
+    TSharedPtr<FJsonObject> Source;
+    if (!RouteRequirements(Store,Route,Definition->Plan,Context,Allowed,Error) || !Allowed ||
+        !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Definition,Host,Source,Error) ||
+        !AggregateLogisticsResources(Definition->Plan.DepartureCosts,Candidate.Costs,Error)) return false;
+    auto Proof=MakeShared<FJsonObject>(); Proof->SetObjectField(TEXT("source"),Source);
+    Proof->SetStringField(TEXT("epoch"),LexToString(Stamp.DatabaseEpoch));
+    Put(Proof,TEXT("route"),Route.RouteId); Put(Proof,TEXT("owner"),Owner); Put(Proof,TEXT("provider"),Provider);
+    Put(Proof,TEXT("origin"),Origin); Put(Proof,TEXT("destination"),Destination);
+    Put(Proof,TEXT("from"),Route.OriginRealityId); Put(Proof,TEXT("to"),Route.DestinationRealityId);
+    Put(Proof,TEXT("origin_time"),OriginTime); Put(Proof,TEXT("destination_time"),DestinationTime);
+    Proof->SetStringField(TEXT("mechanism"),Mechanism.ToString());
+    Proof->SetStringField(TEXT("capacity"),Route.Capacity.ToExactString());
+    FString Terms;
+    if (!FJsonObjectConverter::UStructToJsonObjectString(Definition->Plan,Terms) || !FinishLogisticsRead(Store,Stamp,Error)) return false;
+    Proof->SetStringField(TEXT("terms"),Terms);
+    Candidate.Witness=FMD5::HashAnsiString(*Json(Proof)); Out=MoveTemp(Candidate); return true;
 }
