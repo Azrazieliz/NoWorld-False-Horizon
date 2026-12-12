@@ -73,8 +73,10 @@ struct OFFLINEGAME_API FOGWorldExplorationRequest
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGContentId DefinitionId;
 };
 
-/** Real natural recovery of an exact depleted ecology member; purposeful
- * migration, reintroduction and construction retain the existing Project path. */
+/** Source-authored natural regrowth, reproduction or abstract migration into
+ * an exact vacant ecological site. Directed reintroduction/construction retain
+ * the existing Project path. Migration transfers occupancy rather than copying
+ * a population; authored donor/habitat predicates establish its viability. */
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGEcologyRecoveryDefinition : public UOGReusableDefinition
 {

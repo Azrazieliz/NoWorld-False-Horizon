@@ -598,7 +598,10 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             {
                 Settlement = Settlements.FindRef(Place);
                 if (!Settlement) return DevelopmentError(Error, TEXT("Development decision has no canonical settlement."));
-                if (!CurrentSettlementSites.Contains(Place)) continue;
+                bool Member=false;
+                if (!SettlementSite(Store,Place,Territory,Tick,Member,Error)) return false;
+                Settlement->SetBoolField(TEXT("site_in_territory"),Member);
+                if (!CurrentSettlementSites.Contains(Place) || !Member) continue;
                 Facts->SetObjectField(TEXT("settlement"), Settlement);
                 Context.LocationId = Place;
                 Context.Bindings.Add(TEXT("settlement"),Place);

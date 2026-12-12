@@ -1,6 +1,7 @@
 #include "World/OGWorldEntityPresentation.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGCivilizationDevelopmentDefinition.h"
+#include "World/OGCivilizationLogisticsService.h"
 #include "World/OGOperationalFacilityDefinition.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
@@ -193,7 +194,6 @@ bool UOGWorldEntityPresentationComponent::ReadProjection(FString& State,FName& V
         FOGCivilizationStateRecord Civilization; TSharedPtr<FJsonObject> Root,Development;
         if (!Store->TryReadCivilizationState(SubjectId,Found,Civilization,Error)) return false;
         if (!Found || !DevelopmentSource || DevelopmentSource->GenreProfileId!=Civilization.GenreProfileId ||
-            !DevelopmentSource->Settlements.ContainsByPredicate([&](const auto& Entry){return Entry.LocationId==LocationId;}) ||
             !OGSovereigntyJson::Read(Civilization.StateJson,Root,Error) || !ReadChild(Root,TEXT("development"),Development))
             return Reject(Error,TEXT("Native settlement requires its existing civilization allocation and exact source program."));
         const TArray<TSharedPtr<FJsonValue>>* Programs=nullptr;
@@ -223,6 +223,25 @@ bool UOGWorldEntityPresentationComponent::ReadProjection(FString& State,FName& V
             OGSovereigntyJson::Write(Original)!=OGSovereigntyJson::Write(Provenance) ||
             !OGSovereigntyJson::Id(ActualProgram,TEXT("territory_id"),Context.TerritoryId))
             return Reject(Error,TEXT("Settlement appearance cannot substitute another population history or source revision."));
+        TMap<FName,FOGEntityId> Roles;
+        if (!FOGCivilizationLogisticsService::DecodeSettlementRoles(ActualProgram,nullptr,Roles,Error)) return false;
+        int32 ExactMatches=0; FString RetainedRole;
+        ActualSettlement->TryGetStringField(TEXT("location_role"),RetainedRole);
+        for (const auto& Spec:DevelopmentSource->Settlements)
+        {
+            if (Spec.LocationRole.IsNone())
+            {
+                if (Spec.LocationId==LocationId && RetainedRole.IsEmpty()) ++ExactMatches;
+            }
+            else if (Roles.FindRef(Spec.LocationRole)==LocationId && RetainedRole==Spec.LocationRole.ToString())
+                ++ExactMatches;
+        }
+        if (ExactMatches!=1) return Reject(Error,TEXT("Native settlement cannot substitute a different geographic source role."));
+        FOGTerritoryRecord ActualTerritory;
+        if (!Store->TryReadTerritory(Context.TerritoryId,Found,ActualTerritory,Error)) return false;
+        Facts->SetBoolField(TEXT("site_in_territory"),Found &&
+            (Location.TerritoryId==Context.TerritoryId || ActualTerritory.RootLocationId==LocationId));
+        Context.Bindings.Add(TEXT("settlement"),LocationId);
         if (Expected!=Generation || !Definition || !Consumer) return false;
         Facts->SetObjectField(TEXT("settlement"),ActualSettlement);
         Facts->SetObjectField(TEXT("program"),ActualProgram);
