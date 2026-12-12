@@ -1,0 +1,3 @@
+[submodule "ThirdParty/AsterionFiles"]
+	path = ThirdParty/AsterionFiles
+	url = https://github.com/Azrazieliz/.asterion.git
