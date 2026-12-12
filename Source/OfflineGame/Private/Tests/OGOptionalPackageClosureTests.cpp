@@ -148,11 +148,11 @@ struct FOptionalFixture
     }
 };
 
-bool WriteEmptyIndexedPak(const FString& Filename)
+bool WriteEmptyIndexedPak(const FString& Filename,const FString& MountOverride=FString())
 {
     // Real unencrypted version-8 pak index/footer, with zero files. No UnrealPak process required.
     FBufferArchive Index;
-    FString MountPoint = FPaths::ProjectContentDir();
+    FString MountPoint = MountOverride.IsEmpty()?FPaths::ProjectContentDir():MountOverride;
     int32 EntryCount = 0;
     Index << MountPoint; Index << EntryCount;
     FPakInfo Info;
@@ -1493,5 +1493,75 @@ bool FOGOptionalForwardLocationCustodyTest::RunTest(const FString&)
     return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSignedNativeRevisionTransitionTest,
+    "OfflineGame.Runtime.OptionalPackages.SignedPriorRevisionAndReopenedReceipt",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGSignedNativeRevisionTransitionTest::RunTest(const FString&)
+{
+    // Signature parsing is exercised separately with real Ed25519. This
+    // diagnostic supplies its verified-decision shape to the actual receipt
+    // and canonical transaction path using two isolated real Pak indexes.
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    const FString Root=FPaths::Combine(F.Root,TEXT("signed-transition"));
+    const FString Source1=FPaths::Combine(F.Root,TEXT("signed-v1.pak"));
+    const FString Source2=FPaths::Combine(F.Root,TEXT("signed-v2.pak"));
+    if (!WriteEmptyIndexedPak(Source1) ||
+        !WriteEmptyIndexedPak(Source2,FPaths::ProjectContentDir()/TEXT("NoWorld/Packages/"))) return false;
+    FOGLocallyInstalledPackageProvider Provider(Root);
+    FOGTrustedOptionalPackageInstall First;
+    First.PackageId=FOGContentId(TEXT("diagnostic:optional.signed_transition"));
+    First.bAuthenticatedDelivery=true;
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source1,First.Sha256,F.Error)) return false;
+    FString Uri1,Uri2;
+    if (!TestTrue(TEXT("Initial signed decision installs absent package"),
+        Provider.InstallVerifiedPak(F.Store,First,Source1,Uri1,F.Error))) return false;
+    auto Next=First; Next.Version=2;
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source2,Next.Sha256,F.Error) ||
+        !TestNotEqual(TEXT("Distinct indexed Pak revisions"),Next.Sha256,First.Sha256)) return false;
+    TestFalse(TEXT("Initial signature cannot authorize an arbitrary forward replacement"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source2,Uri2,F.Error));
+    TestTrue(TEXT("Mismatched transition fails before publication"),Uri2.IsEmpty());
+    Next.PreviousVersion=First.Version;
+    Next.PreviousSha256=FString::ChrN(64,TEXT('f'));
+    Next.PreviousManifestSha256=TEXT("44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a");
+    TestFalse(TEXT("Different prior Pak digest cannot authorize update"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source2,Uri2,F.Error));
+    Next.PreviousSha256=First.Sha256;
+    const FString CorrectManifest=Next.PreviousManifestSha256;
+    Next.PreviousManifestSha256=FString::ChrN(64,TEXT('a'));
+    TestFalse(TEXT("Different prior manifest digest cannot authorize update"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source2,Uri2,F.Error));
+    TestTrue(TEXT("Rejection identifies exact manifest mismatch"),F.Error.Contains(TEXT("prior manifest")));
+    FOGContentPackageRecord Selected;
+    TestTrue(TEXT("Refusal leaves original selection intact"),F.Read(First.PackageId,Selected) &&
+        Selected.Version==First.Version && Selected.ContentHash==TEXT("sha256:")+First.Sha256);
+    Next.PreviousManifestSha256=CorrectManifest;
+    if (!TestTrue(TEXT("Exact prior receipt and manifest permit independently signed update"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source2,Uri2,F.Error))) return false;
+    TestTrue(TEXT("Previous payload remains retained"),IFileManager::Get().FileExists(*Uri1));
+    TestTrue(TEXT("New revision has separate exact bytes"),IFileManager::Get().FileExists(*Uri2) &&
+        !FPaths::IsSamePath(Uri1,Uri2));
+
+    F.Store.Close();
+    if (!F.Store.Open(F.DatabasePath,F.Error)) return false;
+    FOGLocallyInstalledPackageProvider Reopened(Root);
+    TestTrue(TEXT("Restart reopens exact selected revision"),F.Read(Next.PackageId,Selected) &&
+        Selected.Version==Next.Version && Selected.ContentHash==TEXT("sha256:")+Next.Sha256);
+    FString Repair;
+    TestFalse(TEXT("Wrong source bytes cannot repair selected revision"),
+        Reopened.InstallVerifiedPak(F.Store,Next,Source1,Repair,F.Error));
+    TestTrue(TEXT("Exact signed repair after reopen reuses native custody"),
+        Reopened.InstallVerifiedPak(F.Store,Next,Source2,Repair,F.Error) && FPaths::IsSamePath(Repair,Uri2));
+    TestFalse(TEXT("Old initial delivery cannot act as implicit rollback"),
+        Reopened.InstallVerifiedPak(F.Store,First,Source1,Repair,F.Error));
+    TestTrue(TEXT("Explicit retained selection can roll back exact previous native receipt"),
+        Reopened.RestoreVerifiedRevision(F.Store,First,Repair,F.Error) && FPaths::IsSamePath(Repair,Uri1));
+    TestTrue(TEXT("Canonical row retains same package ID and original exact revision"),
+        F.Read(First.PackageId,Selected) && Selected.Version==First.Version &&
+        Selected.ContentHash==TEXT("sha256:")+First.Sha256);
+    return true;
+}
 
 #endif
