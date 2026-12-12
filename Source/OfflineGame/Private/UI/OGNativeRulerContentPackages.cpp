@@ -41,10 +41,8 @@ FText FilterLabel(int32 Index)
     if (Index==3) return FOGNativeContentLibrary::StateLabel(EOGNativeContentState::NeedsAttention);
     return NSLOCTEXT("NoWorld","AllContentStates","All content");
 }
-FString MeasuredSize(const FOGNativeContentLibraryEntry& Entry)
+FString FormatContentBytes(int64 Bytes)
 {
-    if (!Entry.bNativeSnapshotMatches || !Entry.Native.FileSizeBytes.IsSet()) return TEXT("Size unavailable");
-    const int64 Bytes=Entry.Native.FileSizeBytes.GetValue();
     FNumberFormattingOptions Format;
     Format.SetMaximumFractionalDigits(1);
     if (Bytes>=1024ll*1024ll*1024ll)
@@ -54,6 +52,12 @@ FString MeasuredSize(const FOGNativeContentLibraryEntry& Entry)
         return FText::Format(NSLOCTEXT("NoWorld","ContentSizeMiB","{0} MiB"),
             FText::AsNumber(static_cast<double>(Bytes)/(1024.0*1024.0),&Format)).ToString();
     return FText::Format(NSLOCTEXT("NoWorld","ContentSizeBytes","{0} bytes"),FText::AsNumber(Bytes)).ToString();
+}
+FString MeasuredSize(const FOGNativeContentLibraryEntry& Entry)
+{
+    if (!Entry.bNativeSnapshotMatches || !Entry.Native.FileSizeBytes.IsSet() || Entry.Native.FileSizeBytes.GetValue()<0)
+        return TEXT("Size unavailable");
+    return FormatContentBytes(Entry.Native.FileSizeBytes.GetValue());
 }
 bool MatchesFilter(const FOGNativeContentLibraryEntry& Entry,int32 Filter)
 {
@@ -263,6 +267,9 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
     }
     const FString Query=ContentPackageSearch.TrimStartAndEnd();
     int32 Matching=0,Shown=0,Enabled=0,Attention=0;
+    int64 MeasuredBytes=0;
+    bool bSizeOverflow=false;
+    TSet<FString> MeasuredPaths;
     FName LastGroup;
     UHorizontalBox* Pair=nullptr;
     int32 PairCount=0;
@@ -278,6 +285,17 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
     {
         if (Entry.State==EOGNativeContentState::Enabled || Entry.State==EOGNativeContentState::Included) ++Enabled;
         if (Entry.State==EOGNativeContentState::NeedsAttention) ++Attention;
+        // Count actual measured selected files only. Do not extrapolate to
+        // unmounted collections, retained revisions, or free device space.
+        if (Entry.bExternal && Entry.bNativeSnapshotMatches && Entry.Native.FileSizeBytes.IsSet() &&
+            !Entry.Record.InstallUri.IsEmpty() && Entry.Native.FileSizeBytes.GetValue()>=0 &&
+            !MeasuredPaths.Contains(Entry.Record.InstallUri))
+        {
+            MeasuredPaths.Add(Entry.Record.InstallUri);
+            const int64 Bytes=Entry.Native.FileSizeBytes.GetValue();
+            if (Bytes>MAX_int64-MeasuredBytes) bSizeOverflow=true;
+            else MeasuredBytes+=Bytes;
+        }
         if ((!ContentPackageGroup.IsNone() && Entry.Group!=ContentPackageGroup) || !MatchesFilter(Entry,ContentPackageStateFilter)) continue;
         const FString SearchText=Entry.Title.ToString()+TEXT(" ")+Entry.Description.ToString()+TEXT(" ")+FOGNativeContentLibrary::GroupLabel(Entry.Group).ToString();
         if (!Query.IsEmpty() && !SearchText.Contains(Query,ESearchCase::IgnoreCase)) continue;
@@ -370,9 +388,18 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
         }
     }
     FinishPair();
-    if (auto* Summary=ContentPackageSummary.Get()) Summary->SetText(FText::Format(
-        NSLOCTEXT("NoWorld","ContentLibrarySummary","{0} content collections · {1} enabled · {2} need attention"),
-        FText::AsNumber(ContentLibrary.Entries.Num()),FText::AsNumber(Enabled),FText::AsNumber(Attention)));
+    if (auto* Summary=ContentPackageSummary.Get())
+    {
+        FString Caption=FText::Format(
+            NSLOCTEXT("NoWorld","ContentLibrarySummary","{0} content collections · {1} enabled · {2} need attention"),
+            FText::AsNumber(ContentLibrary.Entries.Num()),FText::AsNumber(Enabled),FText::AsNumber(Attention)).ToString();
+        if (!MeasuredPaths.IsEmpty() && !bSizeOverflow)
+            Caption+=TEXT("\n")+FText::Format(NSLOCTEXT("NoWorld","MeasuredContentStorage","Measured selected files: {0} across {1} files"),
+                FText::FromString(FormatContentBytes(MeasuredBytes)),FText::AsNumber(MeasuredPaths.Num())).ToString();
+        Caption+=TEXT("\n")+NSLOCTEXT("NoWorld","ContentStorageScope","Unmeasured content and retained copies are not included in this storage figure.").ToString();
+        Summary->SetText(FText::FromString(Caption));
+        Summary->SetAutoWrapText(true);
+    }
     if (Matching==0) AddMessage(Rows,ContentLibrary.Entries.IsEmpty()?TEXT("No content is available in this library yet."):
         TEXT("No content matches these filters."),18,ContentMuted);
     else if (Matching>Shown) AddAction(Rows,TEXT("SHOW MORE CONTENT"),TEXT("package/more"));

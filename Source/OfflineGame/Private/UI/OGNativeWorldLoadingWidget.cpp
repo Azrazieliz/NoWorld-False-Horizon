@@ -132,7 +132,10 @@ FReply UOGNativeWorldLoadingWidget::NativeOnKeyDown(const FGeometry& Geometry,co
 {
     if (Key.GetKey()==EKeys::Escape || Key.GetKey()==EKeys::Android_Back ||
         Key.GetKey()==EKeys::Gamepad_FaceButton_Right)
-    { if (!bCompact) KeepBrowsing(); return FReply::Handled(); }
+    {
+        if (bCompact) return FReply::Unhandled();
+        KeepBrowsing(); return FReply::Handled();
+    }
     return Super::NativeOnKeyDown(Geometry,Key);
 }
 void UOGNativeWorldLoadingWidget::ApplyLayout(FVector2D Size)

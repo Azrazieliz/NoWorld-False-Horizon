@@ -545,8 +545,9 @@ void UOGGate12NativeRulerWidget::HandleDevelopmentAction(
         Session.CurrentDestination != EOGRulerPrimaryDestination::Characters ||
         !DevelopmentContextIdentityId.IsValid() ||
         !DevelopmentContextManifestationId.IsValid() ||
-        Session.SelectedIdentityId != DevelopmentContextIdentityId ||
-        Session.SelectedManifestationId != DevelopmentContextManifestationId)
+        ((Action==TEXT("development/confirm") || Action.StartsWith(TEXT("development/review/"))) &&
+            (Session.SelectedIdentityId != DevelopmentContextIdentityId ||
+             Session.SelectedManifestationId != DevelopmentContextManifestationId)))
         Error = TEXT("Character selection changed. Select this Manifestation and review again.");
     else if (Action==TEXT("development/search") || Action.StartsWith(TEXT("development/filter/")) ||
         Action==TEXT("development/next") || Action==TEXT("development/previous"))

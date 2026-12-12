@@ -191,7 +191,7 @@ void UOGGate12NativeRulerWidget::RebuildNativeRecordRows()
             FOGNativeRecordRow Row; Row.Key=Report.ReportId.ToString(); Row.EventId=Report.ReportId;
             Row.SourceEventId=Report.SourceWorldEventId; Row.WorldTick=Report.CreatedWorldTick;
             Row.Category=FOGNativeRecordsPresentation::Classify(FName(*(Report.Category.ToString()+TEXT("."))));
-            Row.Title=View.Summary; Row.Source=View.bUrgent?TEXT("Urgent"):Read?TEXT("Read"):TEXT("Unread");
+            Row.Title=View.Summary; Row.Source=View.bUrgent?(Read?TEXT("Urgent · Read"):TEXT("Urgent · Unread")):(Read?TEXT("Read"):TEXT("Unread"));
             if (View.bUrgent) Row.Importance=TEXT("critical");
             if (!TextMatches(Row,Query)) continue;
             NativeRecordReports.Add(Report.ReportId,Report); NativeRecordEntries.Add(MoveTemp(Row));
