@@ -8,7 +8,7 @@
  */
 struct OFFLINEGAME_API FOGPlayerProfileSettings
 {
-    int32 Version = 4;
+    int32 Version = 5;
 
     bool bSfwPresentation = false;
     FName OrientationLock = FName(TEXT("automatic"));
@@ -19,6 +19,8 @@ struct OFFLINEGAME_API FOGPlayerProfileSettings
     /** Legacy v1/v2 aggregate effects volume; retained for forward migration. */
     float EffectsVolume = 1.0f;
     float VoiceVolume = 1.0f;
+    /** Presentation preference only. An absent recording remains unvoiced. */
+    FName VoiceLanguage = FName(TEXT("ja"));
     float SfxVolume = 1.0f;
     float AmbienceVolume = 1.0f;
     FName DynamicRangeProfile = FName(TEXT("full"));

@@ -2,6 +2,7 @@
 #include "World/OGWorldSimulationReceiver.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "ProceduralMeshComponent.h"
+#include "CollisionQueryParams.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/CollisionProfile.h"
@@ -268,6 +269,25 @@ bool UOGWorldSurfaceComponent::ResolveHit(const FHitResult& Hit,FOGEntityId& Loc
     Location=Node.LocationId;
     if (CurrentFaces[Index].IsValidIndex(Hit.FaceIndex)) SourceFace=CurrentFaces[Index][Hit.FaceIndex];
     return true;
+}
+bool UOGWorldSurfaceComponent::TracePublishedSurface(const FVector& Start,const FVector& End,FHitResult& OutHit) const
+{
+    OutHit=FHitResult(); FString Error;
+    if (!IsInGameThread() || !IsPublished() || Start.ContainsNaN() || End.ContainsNaN() ||
+        !Source || !Source->ValidateResidency(Error) || !LocationFrame.IsValid() ||
+        !LocationFrame->IsAvailableForWorldPlacement()) return false;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(OGConstructedSurface),true);
+    Params.bReturnFaceIndex=true;
+    bool bFound=false;
+    for (const auto& Part:CurrentMeshes)
+    {
+        auto* Mesh=Part.Get(); FHitResult Hit; FOGEntityId Location; int32 SourceFace=INDEX_NONE;
+        if (!IsValid(Mesh) || !Mesh->IsRegistered() || !Mesh->K2_IsQueryCollisionEnabled() ||
+            !Mesh->LineTraceComponent(Hit,Start,End,Params) || !FMath::IsFinite(Hit.Time) ||
+            Hit.ImpactPoint.ContainsNaN() || !ResolveHit(Hit,Location,SourceFace)) continue;
+        if (!bFound || Hit.Time<OutHit.Time) { OutHit=Hit; bFound=true; }
+    }
+    return bFound;
 }
 void UOGWorldSurfaceComponent::EndPlay(const EEndPlayReason::Type Reason) { Release(); Super::EndPlay(Reason); }
 void UOGWorldSurfaceComponent::OnComponentDestroyed(bool bDestroyingHierarchy) { Release(); Super::OnComponentDestroyed(bDestroyingHierarchy); }

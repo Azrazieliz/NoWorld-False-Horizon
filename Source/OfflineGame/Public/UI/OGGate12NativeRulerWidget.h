@@ -183,10 +183,11 @@ private:
     void BuildCharacterComparison(UVerticalBox* Parent,const FOGRosterIdentityViewModel& Identity,const FOGRosterManifestationViewModel& Selected);
     bool HandleCharacterSectionAction(const FString& Action);
     UFUNCTION() void HandleCharacterSkillSearch(const FText& Search);
-    int32 CharacterSection=0; // overview, skills, equipment, progression, forms, Manifestations, history
+    int32 CharacterSection=0; // overview, skills, equipment, progression, forms, Manifestations, history, Classes
     FString CharacterSkillQuery;
     FName CharacterSkillState;
     int32 CharacterSkillVisibleCount=24; // visible rows, never a learned-skill limit
+    int32 CharacterContestVisibleCount=12; // presentation page, never a contest-history limit
     FOGEntityId CharacterSectionManifestation,ComparedManifestation;
     FOGWorldEventCursor CharacterHistoryBefore,CharacterHistoryNext;
     TArray<FOGWorldEventCursor> CharacterHistoryBack;

@@ -44,7 +44,7 @@ FName CategoryFor(FName Key)
     FString Name=Key.ToString().ToLower(); Name.RemoveFromStart(TEXT("noworld."));
     Name.ReplaceInline(TEXT("_"),TEXT("."));
     const auto Has=[&](const TCHAR* Prefix){return Name.StartsWith(Prefix);};
-    if (Has(TEXT("territory.")) || Has(TEXT("domain.")) || Has(TEXT("domain_core.")) || Has(TEXT("sovereignty.")) || Has(TEXT("grand."))) return TEXT("sovereignty");
+    if (Has(TEXT("territory.")) || Has(TEXT("domain.")) || Has(TEXT("domain_core.")) || Has(TEXT("sovereignty.")) || Has(TEXT("grand.")) || Has(TEXT("class.grand."))) return TEXT("sovereignty");
     if (Has(TEXT("project.")) || Has(TEXT("facility.")) || Has(TEXT("civilization.")) || Has(TEXT("settlement."))) return TEXT("projects");
     if (Has(TEXT("dispatch.")) || Has(TEXT("gathering.")) || Has(TEXT("ecology."))) return TEXT("dispatch");
     if (Has(TEXT("army.")) || Has(TEXT("war.")) || Has(TEXT("military.")) || Has(TEXT("battle.")) || Has(TEXT("combat."))) return TEXT("conflict");
@@ -52,7 +52,7 @@ FName CategoryFor(FName Key)
     if (Has(TEXT("narrative.")) || Has(TEXT("quest.")) || Has(TEXT("dialogue.")) || Has(TEXT("memory."))) return TEXT("story");
     if (Has(TEXT("gacha.")) || Has(TEXT("acquisition."))) return TEXT("acquisition");
     if (Has(TEXT("inventory.")) || Has(TEXT("item.")) || Has(TEXT("equipment.")) || Has(TEXT("object."))) return TEXT("possessions");
-    if (Has(TEXT("character.")) || Has(TEXT("manifestation.")) || Has(TEXT("skill.")) || Has(TEXT("advancement.")) || Has(TEXT("world.fantasm."))) return TEXT("characters");
+    if (Has(TEXT("character.")) || Has(TEXT("manifestation.")) || Has(TEXT("individual.")) || Has(TEXT("class.")) || Has(TEXT("skill.")) || Has(TEXT("advancement.")) || Has(TEXT("world.fantasm."))) return TEXT("characters");
     if (Has(TEXT("faction.")) || Has(TEXT("diplomacy.")) || Has(TEXT("treaty.")) || Has(TEXT("relationship."))) return TEXT("relations");
     if (Has(TEXT("location.")) || Has(TEXT("world.")) || Has(TEXT("exploration.")) || Has(TEXT("reality."))) return TEXT("journey");
     return TEXT("other");
@@ -80,6 +80,11 @@ FString EventTitle(FName Type,FName Category)
     else if (Type==TEXT("domain_core.fused")) Fallback=TEXT("Cores were fused");
     else if (Type==TEXT("dispatch.gathering_started") || Type==TEXT("dispatch.authored_started")) Fallback=TEXT("A Dispatch set out");
     else if (Type==TEXT("dispatch.gathering_resolved") || Type==TEXT("dispatch.authored_resolved")) Fallback=TEXT("A Dispatch was resolved");
+    else if (Type==TEXT("class.grand_competition_opened")) Fallback=TEXT("A Grand contest began");
+    else if (Type==TEXT("class.grand_competition_resolved")) Fallback=TEXT("A Grand contest concluded");
+    else if (Type==TEXT("class.grand_appointed")) Fallback=TEXT("A Grand bearer was appointed");
+    else if (Type==TEXT("class.grand_vacated")) Fallback=TEXT("A Grand seat became vacant");
+    else if (Type==TEXT("class.grand_mandate_updated")) Fallback=TEXT("A Grand mandate changed");
     else Fallback=FOGNativeRecordsPresentation::CategoryTitle(Category)+TEXT(" · Recorded event");
     return PublishedLabel(TEXT("event_type"),Type,TEXT("event"),Fallback);
 }

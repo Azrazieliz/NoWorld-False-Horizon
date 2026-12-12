@@ -57,6 +57,10 @@ struct OFFLINEGAME_API FOGReferenceRigAdapter
         TArray<FOGReferenceBoneConnection>& OutConnections,FString& Error,FOGOptionalPackageHost* Host=nullptr) const;
     bool Evaluate(const FOGReferenceMotionClip& Clip, const TArray<FOGReferenceBoneConnection>& Connections,
         double Seconds, TArray<FTransform>& OutPose) const;
+    /** Value-only counterpart for native feature construction workers. The
+     * caller already owns the exact mapped source and native reference pose. */
+    static bool EvaluateMapped(const FOGReferenceMotionClip& Clip,const TArray<FOGReferenceBoneConnection>& Connections,
+        const TArray<FTransform>& Reference,double Seconds,TArray<FTransform>& OutPose);
 };
 
 /** Offline shared source registry, lazy bounded cache and semantic routing.
@@ -70,6 +74,7 @@ public:
     static bool ValidateManifestJson(const FString& Json,FString& Error,bool RequireInstalledPackets=false);
     /** Installer hook after original source packets or their mounted catalog become available. */
     static void RefreshInstalledSources(FOGOptionalPackageHost* Host=nullptr);
+    static uint64 GetSourceRevision(FOGOptionalPackageHost* Host=nullptr);
     static TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Load(FName Id, FString& Error,
         FOGOptionalPackageHost* Host=nullptr,TUniquePtr<FOGDefinitionConsumerLease>* OutLease=nullptr);
     static TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Decode(

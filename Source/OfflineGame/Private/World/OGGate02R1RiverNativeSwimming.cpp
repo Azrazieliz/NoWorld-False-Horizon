@@ -14,7 +14,7 @@ void AOGWorldPrototypeCharacter::UpdateNativeEnvironmentWaterTraversal()
        !TraversalCapabilities || !bNativeWorldRuntimeInitialized)
         return;
     const auto* Environment=Cast<IOGWorldEnvironmentProvider>(
-        FOGWorldEntryReadiness::FindEnvironment(World,GetActorLocation()));
+        FOGWorldEntryReadiness::FindEnvironmentProvider(World,GetActorLocation()));
     if(!Environment)
     {
         if(bEnvironmentWaterSwimActive)
@@ -25,13 +25,16 @@ void AOGWorldPrototypeCharacter::UpdateNativeEnvironmentWaterTraversal()
         }
         return;
     }
+    // A replacement surface is published atomically. Do not interpret its
+    // temporary query withdrawal as evidence that the water physically vanished.
+    if(Environment->IsGroundStreaming()) return;
     float WorldSurfaceZ=0.f;
     const bool bRiverAtPlayer=Environment->QueryEnvironmentWater(GetActorLocation(),WorldSurfaceZ);
     const bool bSubmerged=bRiverAtPlayer &&
         WorldSurfaceZ > GetActorLocation().Z + 15.f;
     if(bEnvironmentWaterSwimActive)
     {
-        // Only undo swimming mode that this exact source river installed.
+        // Only undo swimming mode that this admitted native environment installed.
         // Other engine water bodies and traversal providers remain untouched.
         if(Movement->MovementMode!=MOVE_Swimming)
         {
@@ -53,7 +56,7 @@ void AOGWorldPrototypeCharacter::UpdateNativeEnvironmentWaterTraversal()
         Movement->MovementMode!=MOVE_Falling) ||
        TraversalCapabilities->GetTraversalMode()!=EOGTraversalMode::Ground)
         return;
-    // Character crossed a real deep RiverVale surface. The existing
+    // Character crossed a real admitted water surface. The existing
     // OnMovementModeChanged handler owns traversal capability and cancel
     // windows; no independent movement controller is instantiated.
     Movement->SetMovementMode(MOVE_Swimming);

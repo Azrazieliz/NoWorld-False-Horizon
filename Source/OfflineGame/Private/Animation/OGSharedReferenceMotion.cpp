@@ -36,6 +36,7 @@ struct FReferenceRegistry
     TWeakObjectPtr<UOGDefinitionLibrary> DefinitionOwner;
     const FOGOptionalPackageHost* SourceHost=nullptr; // Cache discriminator only; never dereferenced.
     uint64 Clock = 0;
+    uint64 SourceRevision = 0;
     TMap<FName, FString> Paths;
     TMap<FName, FOGContentId> ClipOwners;
     TArray<FOGSharedMotionEntry> Routes;
@@ -102,6 +103,12 @@ struct FReferenceRegistry
                 !FMath::IsFinite(Priority) || Priority < MIN_int32 || Priority > MAX_int32 || FMath::FloorToDouble(Priority)!=Priority)
                 return Fail(Error,TEXT("Original source route has a missing clip/action/context or invalid source timing."));
             E.RequiredParticipants = static_cast<int32>(Count); E.PlayRate = static_cast<float>(Rate);
+            double TravelSpeed=0;
+            if (O->HasField(TEXT("movement_speed_cm_per_second")) &&
+                (!O->TryGetNumberField(TEXT("movement_speed_cm_per_second"),TravelSpeed) ||
+                 !FMath::IsFinite(TravelSpeed) || TravelSpeed<0 || TravelSpeed>MAX_flt))
+                return Fail(Error,TEXT("Declared source travel speed must retain its actual finite nonnegative measurement."));
+            E.MovementSpeedCmPerSecond=static_cast<float>(TravelSpeed);
             E.Priority = static_cast<int32>(Priority);
             if ((E.RequiredParticipants>1 && (E.AuthoredSceneId.IsNone() || E.SceneRole.IsNone())) ||
                 (E.RequiredParticipants==1 && !E.SceneRole.IsNone()))
@@ -200,6 +207,7 @@ struct FReferenceRegistry
         }
         if (!EmbeddedFile(Host,BaseFile,Error))
         {
+            if (bAttempted || bLoaded) ++SourceRevision;
             bAttempted=false; bLoaded=false;
             Paths.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset(); Calibration.Reset();
             return;
@@ -208,6 +216,7 @@ struct FReferenceRegistry
         if (Definitions) Definitions->EnsureDiscovered();
         const int64 Revision=Definitions?Definitions->GetRevision():-1;
         if (bAttempted && DefinitionOwner.Get()==Definitions && DefinitionRevision==Revision) return;
+        ++SourceRevision;
         bAttempted=true; DefinitionOwner=Definitions; DefinitionRevision=Revision;
         // Never keep a withdrawn declaration or a decoded same-path older revision.
         // Playing clips retain their own shared pointer and live closure.
@@ -495,8 +504,13 @@ bool FOGReferenceRigAdapter::Map(const FOGReferenceMotionClip& Clip,const TMap<F
 bool FOGReferenceRigAdapter::Evaluate(const FOGReferenceMotionClip& Clip,
     const TArray<FOGReferenceBoneConnection>& Connections,double Seconds,TArray<FTransform>& Out) const
 {
-    if (!Mesh.IsValid() || Connections.Num()!=Clip.Tracks.Num()) return false;
-    Out=ReferencePose;
+    return Mesh.IsValid() && EvaluateMapped(Clip,Connections,ReferencePose,Seconds,Out);
+}
+bool FOGReferenceRigAdapter::EvaluateMapped(const FOGReferenceMotionClip& Clip,
+    const TArray<FOGReferenceBoneConnection>& Connections,const TArray<FTransform>& Reference,double Seconds,TArray<FTransform>& Out)
+{
+    if (Reference.IsEmpty() || Connections.Num()!=Clip.Tracks.Num() || !FMath::IsFinite(Seconds)) return false;
+    Out=Reference;
     for (int32 I=0; I<Connections.Num(); ++I)
     {
         const auto& Connection=Connections[I];
@@ -532,6 +546,10 @@ bool FOGSharedReferenceLibrary::ValidateManifestJson(const FString& Json,FString
 void FOGSharedReferenceLibrary::RefreshInstalledSources(FOGOptionalPackageHost* Host)
 {
     check(IsInGameThread()); auto& R=Registry(); R.bAttempted=false; R.Ensure(Host);
+}
+uint64 FOGSharedReferenceLibrary::GetSourceRevision(FOGOptionalPackageHost* Host)
+{
+    check(IsInGameThread()); auto& R=Registry(); R.Ensure(Host); return R.SourceRevision;
 }
 TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> FOGSharedReferenceLibrary::Load(FName Id, FString& Error,
     FOGOptionalPackageHost* Host,TUniquePtr<FOGDefinitionConsumerLease>* OutLease)

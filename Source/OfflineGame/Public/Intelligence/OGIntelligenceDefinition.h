@@ -56,6 +56,10 @@ struct OFFLINEGAME_API FOGIntelligenceParticipantSlot
     /** Exact current Domain Authority, using the same sovereign permission
      * direction as the Core executor; never a foreign Concept lookup. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowControlledCore=false;
+    /** Used by PartySlots only. These are source-owned ordered role bounds;
+     * canonical mission rules still decide actual eligibility and party size. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumSelections=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumSelections=1;
 };
 
 /** A definition operand drawn from exact semantic admissions. The intelligence
@@ -117,6 +121,9 @@ struct OFFLINEGAME_API FOGIntelligenceGameplayOperator
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OperatorId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FText Meaning;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceParticipantSlot> Slots;
+    /** Exact distinct ordered participants, substituted with $party.<name>.
+     * Party selection never permits foreign roster inspection or a fallback. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceParticipantSlot> PartySlots;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceContentSlot> ContentSlots;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceTechniqueSlot> TechniqueSlots;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceConceptSlot> ConceptSlots;
@@ -184,6 +191,15 @@ struct OFFLINEGAME_API FOGIntelligenceAuthorshipRule
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowMetaphysicalAmbiguity=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowMysteries=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowPlayerOnlyPerspective=false;
+    /** A real, undiscarded presentation of a diegetic line may teach its exact
+     * referenced claims. Authoring the line or dismissing it never teaches. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bTeachPresentedClaims=false;
+    /** Current observation scope: actor/target=viewer, subject=claim subject,
+     * location=disclosed location; facts carry the original line and document. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString PresentedKnowledgeJson=TEXT("{\"constant\":false}");
+    /** Existing ordinary player commands this original discourse may offer.
+     * The installed narrative catalog owns all costs, conditions and effects. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> PlayerChoiceCommands;
     /** A canonical JSON object {"value":...}; empty means no foundation grant.
      * The candidate must match it exactly and can never revise it afterward. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString FoundationValueJson;

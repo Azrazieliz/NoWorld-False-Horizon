@@ -1,5 +1,6 @@
 #include "Animation/OGSharedAnimationRoutes.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
+#include "Animation/OGSharedMotionMatching.h"
 #include "Interaction/OGInteractionParticipantComponent.h"
 #include "Combat/OGWorldActionRuntime.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
@@ -59,12 +60,14 @@ bool UOGSharedAnimationRoutes::ValidateDefinition_Implementation(FString& Error)
         Keys.Add(Key);
         if (R.Kind==EOGSharedAnimationKind::Body)
         {
-            if (R.Action.IsNone() || R.Context.IsNone() || !R.MorphTracks.IsEmpty())
+            if (R.Action.IsNone() || R.Context.IsNone() || !R.MorphTracks.IsEmpty() ||
+                (!R.MotionMatchingDefinitionId.ToString().IsEmpty() && !R.MotionMatchingDefinitionId.IsValid()))
             { Error=TEXT("Body routes require the shared source semantic and context."); return false; }
         }
         else
         {
-            if (R.DurationSeconds<=0 || R.MorphTracks.IsEmpty() || R.ContactSeconds>R.DurationSeconds)
+            if (R.DurationSeconds<=0 || R.MorphTracks.IsEmpty() || R.ContactSeconds>R.DurationSeconds ||
+                !R.MotionMatchingDefinitionId.ToString().IsEmpty())
             { Error=TEXT("Expression routes require original curves and duration."); return false; }
             TSet<FString> Tracks;
             for (const auto& T:R.MorphTracks)
@@ -93,6 +96,25 @@ bool UOGSharedAnimationRoutes::ValidateDefinition_Implementation(FString& Error)
             (R.MaximumSpeed>=0 && R.MaximumSpeed<R.MinimumSpeed))
         { Error=TEXT("Automatic animation rules require a body route and valid native movement conditions."); return false; }
         Ids.Add(R.RuleId);
+    }
+    return true;
+}
+void UOGSharedAnimationRoutes::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
+{
+    Super::CollectRequiredDefinitions(Out); TSet<FOGContentId> Seen;
+    for (const auto& Route:Routes) if (Route.MotionMatchingDefinitionId.IsValid() && !Seen.Contains(Route.MotionMatchingDefinitionId))
+    {
+        FOGDefinitionReference Reference; Reference.System=TEXT("motion_matching"); Reference.Id=Route.MotionMatchingDefinitionId;
+        Out.Add(Reference); Seen.Add(Reference.Id);
+    }
+}
+bool UOGSharedAnimationRoutes::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
+{
+    for (const auto& Route:Routes) if (Route.MotionMatchingDefinitionId.IsValid())
+    {
+        const auto* Definition=Cast<UOGSharedMotionMatchingDefinition>(Resolve(TEXT("motion_matching"),Route.MotionMatchingDefinitionId));
+        if (!Definition || !Definition->ValidateDefinition(Error))
+        { if (Error.IsEmpty()) Error=TEXT("The automatic body route requires its actual native motion-matching source."); return false; }
     }
     return true;
 }
@@ -125,6 +147,7 @@ bool UOGSharedAnimationReceiver::ResolveMotion(FString& Error)
         if (Motion.IsValid()) { Motion->OnAuthoredContact.RemoveAll(this); Motion->OnMotionFinished.RemoveAll(this); Motion->RemoveTickPrerequisiteComponent(this); }
         CancelOwnedCombatRoutes();
         StopOwnedBody();
+        MotionMatcher.Reset();
         Motion=Actual; Actual->OnAuthoredContact.AddUniqueDynamic(this,&ThisClass::HandleContact);
         Actual->OnMotionFinished.AddUniqueDynamic(this,&ThisClass::HandleFinished); Actual->AddTickPrerequisiteComponent(this);
     }
@@ -269,6 +292,7 @@ void UOGSharedAnimationReceiver::CancelOwnedCombatRoutes()
 void UOGSharedAnimationReceiver::ReleaseDefinition_Implementation()
 {
     ++LifecycleGeneration; SetComponentTickEnabled(false); SetActive(false);
+    MotionMatcher.Reset();
     if (EntityFeed) EntityFeed->Remove(EntityFeedHandle);
     EntityFeed.Reset(); EntityFeedHandle.Reset(); PendingSystemEvents.Reset();
     for (const auto& E:Expressions) ClearExpression(E);
@@ -334,7 +358,8 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
         if (!PlaySystemEvent(Pending.System,Pending.Event,Pending.Request,Error)) Status=Error;
         if (!IsActive() || LifecycleGeneration!=Lifecycle || Cast<UOGSharedAnimationRoutes>(BoundDefinition)!=D) return;
     }
-    if (IsGameplayBodyBusy() || (BodyIsOwned() && !bAutomaticBody)) return;
+    if (IsGameplayBodyBusy() || (BodyIsOwned() && !bAutomaticBody))
+    { if (MotionMatcher) MotionMatcher->ResetObservation(); return; }
     const auto* Character=Cast<ACharacter>(GetOwner()); if (!Character) return;
     auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
     const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -343,7 +368,7 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
     {
         const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==BoundContext.EntityId;});
         if (Battle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn || (Unit && !Unit->CanAct()))
-        { if (bAutomaticBody) StopOwnedBody(); return; }
+        { if (bAutomaticBody) StopOwnedBody(); if (MotionMatcher) MotionMatcher->ResetObservation(); return; }
     }
     FOGSharedMotionEnvironment E; E.Speed=Character->GetVelocity().Size2D(); E.VerticalSpeed=Character->GetVelocity().Z;
     E.Capabilities=Motion->Capabilities;
@@ -365,11 +390,27 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
     }
     int32 Route=INDEX_NONE;
     if (!D->SelectAutomatic(E,Route,Error)) { Status=Error; return; }
-    if (Route==INDEX_NONE) { if (bAutomaticBody) StopOwnedBody(); return; }
+    if (Route==INDEX_NONE) { if (bAutomaticBody) StopOwnedBody(); MotionMatcher.Reset(); return; }
     const auto& R=D->Routes[Route];
+    FString MatchingStatus;
+    if (R.MotionMatchingDefinitionId.IsValid())
+    {
+        if (!MotionMatcher) MotionMatcher=MakeShared<FOGSharedMotionMatcher>();
+        // A start callback may release/rebind this receiver. Keep this active
+        // consumer alive until it returns, then recheck the native lifecycle.
+        const auto Matching=MotionMatcher; const auto RequestedMotion=Motion; bool Started=false; uint64 StartedGeneration=0;
+        Matching->Update(*Motion,R.MotionMatchingDefinitionId,R.Action,R.Context,
+            BodyIsOwned() && bAutomaticBody && BodyRoute==Route,Started,StartedGeneration,MatchingStatus);
+        if (!IsActive() || LifecycleGeneration!=Lifecycle || Cast<UOGSharedAnimationRoutes>(BoundDefinition)!=D || Motion!=RequestedMotion)
+        { if (Started && RequestedMotion.IsValid()) RequestedMotion->StopOwnedPresentationAction(StartedGeneration); return; }
+        Status=MatchingStatus;
+        if (Started)
+        { BodyRoute=Route; BodyRequest=FOGEntityId(); BodyGeneration=StartedGeneration; bAutomaticBody=true; return; }
+    }
+    else MotionMatcher.Reset();
     if (BodyIsOwned() && BodyRoute==Route) return;
     if (Motion->CanPlayAction(R.Action,R.Context,false,1,NAME_None) && Motion->PlayAction(R.Action,R.Context,false,1,NAME_None))
-    { BodyRoute=Route; BodyRequest=FOGEntityId(); BodyGeneration=Motion->GetPlaybackGeneration(); bAutomaticBody=true; Status.Reset(); }
+    { BodyRoute=Route; BodyRequest=FOGEntityId(); BodyGeneration=Motion->GetPlaybackGeneration(); bAutomaticBody=true; Status=MatchingStatus; }
     else Status=TEXT("Automatic source motion is not available for the connected rig.");
 }
 

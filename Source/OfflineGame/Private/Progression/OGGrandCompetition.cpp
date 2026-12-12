@@ -25,6 +25,17 @@ FString SeatWitness(bool Found,const FOGGrandClassSeatRecord& Seat)
     return Seat.BearerEntityId.ToString()+TEXT("|")+LexToString(Seat.AppointedWorldTick)+TEXT("|")+
         Seat.SeatState.ToString()+TEXT("|")+Seat.MandateStateJson;
 }
+TSharedPtr<FJsonObject> SeatEvidence(bool Found,const FOGGrandClassSeatRecord& Seat)
+{
+    auto Proof=MakeShared<FJsonObject>(); Proof->SetBoolField(TEXT("occupied"),Found);
+    if (Found)
+    {
+        Proof->SetStringField(TEXT("class_id"),Seat.ClassId.ToString()); Proof->SetStringField(TEXT("bearer_id"),Seat.BearerEntityId.ToString());
+        PutInteger(Proof,TEXT("appointed_world_tick"),Seat.AppointedWorldTick);
+        Proof->SetStringField(TEXT("seat_state"),Seat.SeatState.ToString()); Proof->SetStringField(TEXT("mandate_json"),Seat.MandateStateJson);
+    }
+    return Proof;
+}
 bool Decode(const TSharedPtr<FJsonObject>& O,FOGGrandCompetitionView& V,FString& Error)
 {
     V={}; FString Text; const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
@@ -44,16 +55,36 @@ bool Decode(const TSharedPtr<FJsonObject>& O,FOGGrandCompetitionView& V,FString&
         { Error=TEXT("The competition has an invalid retained contender."); return false; }
         Seen.Add(Candidate); V.Contenders.Add(Candidate);
     }
-    return V.Contenders.Num()>=2;
+    const bool Completed=V.State==TEXT("appointed") || V.State==TEXT("incumbent_retained") ||
+        V.State==TEXT("no_qualified_winner") || V.State==TEXT("superseded");
+    if (V.Contenders.Num()<2 || (!Completed && V.State!=TEXT("active")) || Completed!=V.CompletionReceipt.IsValid() ||
+        ((V.State==TEXT("appointed") || V.State==TEXT("incumbent_retained"))!=V.Winner.IsValid()) ||
+        (V.Winner.IsValid() && !V.Contenders.Contains(V.Winner)))
+    { Error=TEXT("The competition result does not match its retained qualified contenders and completion."); return false; }
+    return true;
 }
 bool Eligible(IOGWorldStore& Store,const UOGGrandCompetitionDefinition& Rule,const FOGEntityId& Candidate,
-    const FOGEntityId& Ruler,const FOGWorldEvent& Cause,FOGOptionalPackageHost* Host,bool& Out,FString& Error)
+    const FOGEntityId& Ruler,const FOGWorldEvent& Cause,FOGOptionalPackageHost* Host,bool& Out,TSharedPtr<FJsonObject>& Proof,FString& Error)
 {
-    Out=false; bool Found=false; FOGEntityClassRecord Class;
+    Out=false; Proof=MakeShared<FJsonObject>(); Proof->SetStringField(TEXT("contender_id"),Candidate.ToString());
+    Proof->SetBoolField(TEXT("qualified"),false);
+    Proof->SetStringField(TEXT("source_event_id"),Cause.EventId.ToString()); PutInteger(Proof,TEXT("world_tick"),Cause.WorldTick);
+    bool Found=false; FOGEntityClassRecord Class;
     if (!Store.TryReadEntityClass(Candidate,Rule.ClassId,Found,Class,Error)) return false;
+    Proof->SetBoolField(TEXT("class_recognition_found"),Found);
+    if (Found)
+    {
+        auto Mastery=MakeShared<FJsonObject>(); Mastery->SetStringField(TEXT("class_id"),Class.ClassId.ToString());
+        Mastery->SetStringField(TEXT("owner_id"),Class.OwnerEntityId.ToString()); Mastery->SetStringField(TEXT("tier"),Class.AttainedTier.ToString());
+        Mastery->SetStringField(TEXT("expression"),Class.CurrentExpressionState.ToString());
+        PutInteger(Mastery,TEXT("recognized_world_tick"),Class.RecognizedWorldTick); PutInteger(Mastery,TEXT("updated_world_tick"),Class.UpdatedWorldTick);
+        Mastery->SetStringField(TEXT("state_json"),Class.StateJson); Proof->SetObjectField(TEXT("class_recognition"),Mastery);
+    }
     if (!Found || Class.AttainedTier!=TEXT("crown") || Class.RecognizedWorldTick>Cause.WorldTick || Class.UpdatedWorldTick>Cause.WorldTick) return true;
     FOGWorldIndividualView Life;
     if (!FOGCharacterWorldStateService(Store).ReadIndividual(Candidate,Cause.WorldTick,Life,Error)) return false;
+    Proof->SetStringField(TEXT("life_state"),Life.LifeState.ToString()); Proof->SetStringField(TEXT("individual_state_json"),Life.StateJson);
+    Proof->SetStringField(TEXT("lifecycle_json"),Life.LifecycleJson);
     if (Life.LifeState!=TEXT("alive")) return true;
     FOGStrategicRuleContext Context;
     Context.ActorId=Ruler; Context.SubjectId=Candidate; Context.WorldTick=Cause.WorldTick; Context.PackageHost=Host;
@@ -63,7 +94,8 @@ bool Eligible(IOGWorldStore& Store,const UOGGrandCompetitionDefinition& Rule,con
     if (!OGSovereigntyJson::Read(Cause.PayloadJson,Source,Error)) return false;
     Context.Facts->SetObjectField(TEXT("source_outcome"),Source);
     Context.Bindings.Add(TEXT("source_primary"),Cause.PrimaryEntity);
-    return FOGStrategicRuleExecution::Evaluate(Store,Rule.EligibilityJson,Context,Out,Error);
+    if (!FOGStrategicRuleExecution::Evaluate(Store,Rule.EligibilityJson,Context,Out,Error)) return false;
+    Proof->SetObjectField(TEXT("class_law_inputs"),Context.Evidence); Proof->SetBoolField(TEXT("qualified"),Out); return true;
 }
 bool SaveReceipt(IOGWorldStore& Store,const FOGEntityId& Battle,const FOGEntityId& Ruler,
     const FOGWorldEvent& Cause,const TSharedPtr<FJsonObject>& State,const FName Type,FString& Error)
@@ -72,16 +104,53 @@ bool SaveReceipt(IOGWorldStore& Store,const FOGEntityId& Battle,const FOGEntityI
     State->SetStringField(TEXT("state_receipt"),Receipt.ToString()); PutInteger(State,TEXT("updated_tick"),Cause.WorldTick);
     auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("battle_id"),Battle.ToString());
     Payload->SetStringField(TEXT("source_event_id"),Cause.EventId.ToString()); Payload->SetStringField(TEXT("state_json"),Write(State));
+    FString Status; State->TryGetStringField(TEXT("state"),Status);
+    Payload->SetStringField(TEXT("player_summary"),Type==TEXT("class.grand_competition_opened")?TEXT("A Grand contest began between qualified claimants."):
+        Status==TEXT("appointed")?TEXT("The contest concluded with the appointment of a new Grand bearer."):
+        Status==TEXT("incumbent_retained")?TEXT("The incumbent prevailed and retained the Grand mandate."):
+        Status==TEXT("superseded")?TEXT("The Grand seat changed during the contest. This result made no new appointment."):
+        TEXT("The Grand contest concluded without a qualified successor."));
+    TArray<FOGEntityId> Related={Battle,Cause.EventId}; const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!State->TryGetArrayField(TEXT("contenders"),Rows) || !Rows) return false;
+    for (const auto& Value:*Rows)
+    {
+        const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>(); FOGEntityId Contender;
+        if (!Row || !Id(Row,TEXT("entity_id"),Contender)) return false; Related.AddUnique(Contender);
+    }
     return Save(Store,Key(Battle),CompetitionKind,Cause.WorldTick,State,Error) &&
-        Emit(Store,Receipt,Type,Ruler,Cause.WorldTick,Payload,{Battle,Cause.EventId},Error);
+        Emit(Store,Receipt,Type,Ruler,Cause.WorldTick,Payload,Related,Error);
 }
 bool VerifyState(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& State,FString& Error)
 {
-    FOGEntityId Receipt; bool Found=false; FOGWorldEvent Event; TSharedPtr<FJsonObject> Payload; FString Original;
-    if (!Id(State,TEXT("state_receipt"),Receipt) || !Store.TryReadWorldEvent(Receipt,Found,Event,Error)) return false;
+    FOGEntityId Receipt,Battle,Ruler,Opening,Source,PayloadBattle; bool Found=false;
+    FOGWorldEvent Event,Cause,Beginning; TSharedPtr<FJsonObject> Payload; FString Original;
+    if (!Id(State,TEXT("state_receipt"),Receipt) || !Id(State,TEXT("battle_id"),Battle) || !Id(State,TEXT("ruler_id"),Ruler) ||
+        !Id(State,TEXT("opening_receipt"),Opening) || !Store.TryReadWorldEvent(Receipt,Found,Event,Error)) return false;
     if (!Found || (Event.EventType!=TEXT("class.grand_competition_opened") && Event.EventType!=TEXT("class.grand_competition_resolved")) ||
-        !OGSovereigntyJson::Read(Event.PayloadJson,Payload,Error) || !Payload->TryGetStringField(TEXT("state_json"),Original) || Original!=Write(State))
+        Event.PrimaryEntity!=Ruler || !Event.RelatedEntities.Contains(Battle) || !OGSovereigntyJson::Read(Event.PayloadJson,Payload,Error) ||
+        !Id(Payload,TEXT("battle_id"),PayloadBattle) || PayloadBattle!=Battle || !Id(Payload,TEXT("source_event_id"),Source) ||
+        !Payload->TryGetStringField(TEXT("state_json"),Original) || Original!=Write(State))
     { Error=TEXT("The competition state has no exact committed transition receipt."); return false; }
+    if (!Store.TryReadWorldEvent(Opening,Found,Beginning,Error)) return false;
+    if (!Found || Beginning.EventType!=TEXT("combat.encounter_started") || Beginning.PrimaryEntity!=Ruler ||
+        Opening!=FOGCombatActionJournal::EncounterOpeningReceiptId(Battle) || Beginning.WorldTick>Event.WorldTick)
+    { Error=TEXT("The competition lost its actual opening encounter witness."); return false; }
+    if (!Store.TryReadWorldEvent(Source,Found,Cause,Error)) return false;
+    if (!Found || Cause.PrimaryEntity!=Ruler || Cause.WorldTick!=Event.WorldTick || !Cause.RelatedEntities.Contains(Battle))
+    { Error=TEXT("The competition has no authentic native cause at its recorded transition."); return false; }
+    if (Event.EventType==TEXT("class.grand_competition_opened"))
+    { if (Source!=Opening) { Error=TEXT("The competition opening differs from the native encounter opening."); return false; } }
+    else
+    {
+        FOGEntityId Completion; FString Expected,Actual;
+        if (!Id(State,TEXT("completion_receipt"),Completion) || Completion!=Source ||
+            !OGSovereigntyJson::Read(Cause.PayloadJson,Payload,Error) ||
+            !Payload->TryGetStringField(TEXT("terminal_reward_roster_proof"),Actual)) return false;
+        // Earlier competition records retain their immutable native source;
+        // new ones additionally preserve the exact terminal roster witness.
+        if (State->TryGetStringField(TEXT("terminal_roster_proof"),Expected) && Expected!=Actual)
+        { Error=TEXT("The competition outcome differs from the authentic terminal combat roster."); return false; }
+    }
     return true;
 }
 }
@@ -102,7 +171,9 @@ bool FOGGrandCompetitionService::Read(const FOGEntityId& Battle,bool& Found,FOGG
 {
     Found=false; Out={}; TSharedPtr<FJsonObject> State;
     if (!Load(Store,Key(Battle),CompetitionKind,Found,State,Error)) return false;
-    return !Found || (VerifyState(Store,State,Error) && Decode(State,Out,Error));
+    if (!Found) return true;
+    if (!VerifyState(Store,State,Error) || !Decode(State,Out,Error)) return false;
+    if (Out.BattleId!=Battle) { Error=TEXT("The requested competition has a different retained battle identity."); return false; } return true;
 }
 bool FOGGrandCompetitionService::List(const FOGEntityId& Participant,TArray<FOGGrandCompetitionView>& Out,FString& Error) const
 {
@@ -115,7 +186,8 @@ bool FOGGrandCompetitionService::List(const FOGEntityId& Participant,TArray<FOGG
             !Decode(State,View,Error) || !OGSovereigntyJson::Id(State,TEXT("ruler_id"),Owner)) return false;
         if (Owner==Participant || View.Contenders.Contains(Participant)) Out.Add(View);
     }
-    Out.Sort([](const auto& A,const auto& B){return A.UpdatedWorldTick>B.UpdatedWorldTick;}); return true;
+    Out.Sort([](const auto& A,const auto& B){return A.UpdatedWorldTick!=B.UpdatedWorldTick?A.UpdatedWorldTick>B.UpdatedWorldTick:
+        A.BattleId.ToString()<B.BattleId.ToString();}); return true;
 }
 
 bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Battle,const FOGEntityId& Ruler,
@@ -161,6 +233,7 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
         Record->SetStringField(TEXT("battle_id"),State.BattleId.ToString()); Record->SetStringField(TEXT("ruler_id"),Ruler.ToString());
         Record->SetStringField(TEXT("rule_id"),RuleId.ToString()); Record->SetStringField(TEXT("class_id"),Rule->ClassId.ToString());
         Record->SetStringField(TEXT("opening_receipt"),Receipt.EventId.ToString()); Record->SetStringField(TEXT("seat_witness"),SeatWitness(HasSeat,Seat));
+        Record->SetObjectField(TEXT("opening_seat_evidence"),SeatEvidence(HasSeat,Seat));
         Record->SetStringField(TEXT("previous_bearer"),HasSeat?Seat.BearerEntityId.ToString():FString());
         Record->SetStringField(TEXT("winner"),FString()); Record->SetStringField(TEXT("completion_receipt"),FString());
         Record->SetStringField(TEXT("state"),TEXT("active")); Record->SetObjectField(TEXT("source"),Provenance);
@@ -173,7 +246,7 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
         {
             const auto* Team=State.Teams.FindByPredicate([&](const auto& T){return T.TeamIndex==TeamIndex;});
             const auto* Unit=Team?State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Team->LeaderUnitId && U.TeamIndex==TeamIndex;}):nullptr;
-            bool Qualified=false;
+            bool Qualified=false; TSharedPtr<FJsonObject> Qualification;
             if (!Unit || !Unit->UnitEntityId.IsValid() || Contenders.Contains(Unit->UnitEntityId))
             { Error=TEXT("Every competing team requires its own living canonical contender as leader."); return false; }
             bool WasAlive=false;
@@ -186,10 +259,11 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
                     WasAlive=BeforeHp>FOGLargeNumber();
             }
             if (!WasAlive) { Error=TEXT("A Grand contender was not alive at the committed native opening."); return false; }
-            if (!Eligible(Store,*Rule,Unit->UnitEntityId,Ruler,Receipt,Host,Qualified,Error)) return false;
+            if (!Eligible(Store,*Rule,Unit->UnitEntityId,Ruler,Receipt,Host,Qualified,Qualification,Error)) return false;
             if (!Qualified) { Error=TEXT("A contender does not meet the Class's actual Crown and succession requirements."); return false; }
             Contenders.Add(Unit->UnitEntityId); auto Row=MakeShared<FJsonObject>();
             Row->SetStringField(TEXT("entity_id"),Unit->UnitEntityId.ToString()); Row->SetNumberField(TEXT("team_index"),TeamIndex);
+            Row->SetObjectField(TEXT("qualification"),Qualification);
             Rows.Add(MakeShared<FJsonValueObject>(Row));
         }
         if (HasSeat && Rule->bRequireIncumbentContender && !Contenders.Contains(Seat.BearerEntityId))
@@ -209,6 +283,7 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
         Eligibility!=Rule->EligibilityJson || !Record->TryGetStringField(TEXT("mandate_json"),Mandate) || Mandate!=Rule->MandateStateJson)
     { Error=TEXT("Competitive succession lacks its exact committed terminal roster or retained Class law."); return false; }
     Record->SetStringField(TEXT("completion_receipt"),Receipt.EventId.ToString());
+    Record->SetStringField(TEXT("terminal_roster_proof"),Proof); Record->SetObjectField(TEXT("settlement_seat_evidence"),SeatEvidence(HasSeat,Seat));
     Record->SetStringField(TEXT("state"),TEXT("no_qualified_winner"));
     TSet<int32> SurvivingTeams;
     for (const auto& Unit:State.Units) if (State.KeepsTeamInContention(Unit)) SurvivingTeams.Add(Unit.TeamIndex);
@@ -225,7 +300,9 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
             if (Team!=WinningTeam) continue;
             const auto* Unit=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Winner && U.TeamIndex==WinningTeam;});
             if (!Unit || !State.KeepsTeamInContention(*Unit)) break;
-            bool Qualified=false; if (!Eligible(Store,*Rule,Winner,Ruler,Receipt,Host,Qualified,Error)) return false;
+            bool Qualified=false; TSharedPtr<FJsonObject> Qualification;
+            if (!Eligible(Store,*Rule,Winner,Ruler,Receipt,Host,Qualified,Qualification,Error)) return false;
+            Record->SetObjectField(TEXT("winning_claim_qualification"),Qualification);
             if (!Qualified) break;
             auto Appointment=MakeShared<FJsonObject>();
             if (!OGSovereigntyJson::Read(Mandate,Appointment,Error)) return false;

@@ -37,13 +37,13 @@ def load_plan(path):
         require(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', name) and
                 name.casefold() not in names, 'Import outputs must be unique exact native package names')
         names.add(name.casefold())
-        require(row.get('kind') in ('Texture2D', 'SoundWave', 'StaticMesh') and
+        require(row.get('kind') in ('Texture2D', 'SoundWave', 'StaticMesh', 'MaterialInstanceConstant') and
                 isinstance(row.get('settings'), dict), 'Unsupported actual native import kind or missing settings')
         source = Path(row['source']['path'])
         require(source in sources and row['source']['sha256'] == sources[source],
                 'Each import must reference a byte-pinned original source')
         formats = {'Texture2D': {'.png', '.tga', '.jpg', '.jpeg', '.bmp', '.exr'},
-                   'SoundWave': {'.wav'}, 'StaticMesh': {'.fbx'}}
+                   'SoundWave': {'.wav'}, 'StaticMesh': {'.fbx'}, 'MaterialInstanceConstant': {'.json'}}
         require(source.suffix.lower() in formats[row['kind']], 'Source format requires another real adapter')
     return plan, stamp
 

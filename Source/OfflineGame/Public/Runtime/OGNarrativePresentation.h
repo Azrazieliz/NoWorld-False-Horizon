@@ -70,9 +70,9 @@ public:
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 };
 
-/** Presents accepted discourse and optional adaptive in-engine media. It never
- * chooses a protagonist action, invents physical placement, creates a quest,
- * grants knowledge, or treats skipped presentation as a canonical outcome. */
+/** Presents accepted discourse and optional adaptive in-engine media. Explicit
+ * choices delegate to the existing canonical session/command service. Reading
+ * and skipping never select an action or invent physical placement/outcomes. */
 UCLASS()
 class OFFLINEGAME_API UOGNativeNarrativePresenter : public UGameInstanceSubsystem,public FTickableGameObject
 {
@@ -88,6 +88,9 @@ public:
     void NextLine();
     void DismissDocument();
     void PausePresentation(bool bPause);
+    void ReviewAuthoredChoice(const FString& ChoiceId);
+    void ConfirmAuthoredChoice();
+    void CancelAuthoredChoiceReview();
     bool HasDocument() const { return Active.DocumentId.IsValid(); }
     /** Called after the real narrative service has admitted this conversation.
      * Repeated view refreshes do not restart the same line. */
@@ -118,6 +121,9 @@ private:
     TArray<FOGEntityId> Pending;
     TSet<FOGEntityId> Observed;
     int32 LineIndex=0;
+    FString PendingChoiceId,PendingChoiceToken;
+    FOGEntityId PendingChoiceRequest;
+    bool bApplyingAuthoredChoice=false;
     int32 PendingCursor=0;
     FOGEntityId MediaSpeaker;
     FString DialogueWitness;

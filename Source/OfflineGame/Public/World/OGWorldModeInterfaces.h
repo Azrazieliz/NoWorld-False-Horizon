@@ -108,5 +108,8 @@ struct OFFLINEGAME_API FOGWorldEntryReadiness
     static bool HasReadySource(UWorld* World);
     static bool AllowsDevelopmentFixtures();
     static bool CanEnter(UWorld* World);
+    /** Environment authority may reside on an actor or a registered native
+     * construction component; consumers must retain that exact interface owner. */
+    static UObject* FindEnvironmentProvider(UWorld* World,const FVector& Position,bool bAllowRecoveryFallback=false);
     static AActor* FindEnvironment(UWorld* World,const FVector& Position,bool bAllowRecoveryFallback=false);
 };

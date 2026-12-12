@@ -160,6 +160,9 @@ bool FOGPlayerProfileSettingsService::Load(
                     1.0)),
             0.0f,
             1.0f);
+    OutSettings.VoiceLanguage = FName(*JsonOrDefault(Root,TEXT("voice_language"),TEXT("ja")));
+    if (OutSettings.VoiceLanguage.IsNone()) OutSettings.VoiceLanguage=TEXT("ja");
+    OutSettings.Version=FMath::Max(OutSettings.Version,5);
     OutSettings.SfxVolume =
         FMath::Clamp(
             static_cast<float>(
@@ -420,7 +423,7 @@ bool FOGPlayerProfileSettingsService::Save(
         MakeShared<FJsonObject>();
     Root->SetNumberField(
         TEXT("version"),
-        Settings.Version);
+        FMath::Max(Settings.Version,5));
     Root->SetBoolField(
         TEXT("sfw_presentation"),
         Settings.bSfwPresentation);
@@ -455,6 +458,7 @@ bool FOGPlayerProfileSettingsService::Save(
     Root->SetNumberField(
         TEXT("voice_volume"),
         FMath::Clamp(Settings.VoiceVolume, 0.0f, 1.0f));
+    Root->SetStringField(TEXT("voice_language"),Settings.VoiceLanguage.IsNone()?TEXT("ja"):Settings.VoiceLanguage.ToString());
     Root->SetNumberField(
         TEXT("sfx_volume"),
         FMath::Clamp(Settings.SfxVolume, 0.0f, 1.0f));

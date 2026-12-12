@@ -1,4 +1,5 @@
 #include "Narrative/OGNarrativeKnowledge.h"
+#include "Intelligence/OGNarrativeAuthorshipService.h"
 
 #include "Engine/GameInstance.h"
 #include "Narrative/OGNarrativeFingerprint.h"
@@ -144,6 +145,8 @@ bool FOGNarrativeService::VerifyNarrativeKnowledgeFact(IOGWorldStore& Store,cons
         Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick<Fact.LearnedWorldTick || Fact.UpdatedWorldTick>Tick ||
         !Fact.LanguageContextId.IsEmpty()) return true;
     const FString Key=Fact.FactKey.ToString();
+    if (Key==TEXT("narrative.assertion"))
+        return FOGNarrativeAuthorshipService::VerifyKnowledgeFact(Store,Fact,Tick,Visible,Error);
     if (Key.StartsWith(DiscoveryKeyPrefix))
     {
         FOGNarrativeDiscovery Discovery;

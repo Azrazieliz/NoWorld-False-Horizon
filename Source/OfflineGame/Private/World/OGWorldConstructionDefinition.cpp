@@ -138,6 +138,18 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
         Archetypes.IsEmpty() || Layers.IsEmpty() || !FOGStrategicRuleExecution::ValidatePredicate(EligibilityJson,Error))
     { if (Error.IsEmpty()) Error=TEXT("World construction requires its sourced grammar, explicit causal admission and executable eligibility."); return false; }
     for (const auto Kind:AllowedCauseEventTypes) if (Kind.IsNone()) return Failure(Error,TEXT("Construction cause types must be explicit canonical event types."));
+    if (Environment.bEnabled)
+    {
+        if (Environment.BoundsMinimum.ContainsNaN() || Environment.BoundsMaximum.ContainsNaN() ||
+            Environment.BoundsMinimum.X>=Environment.BoundsMaximum.X ||
+            Environment.BoundsMinimum.Y>=Environment.BoundsMaximum.Y ||
+            Environment.BoundsMinimum.Z>=Environment.BoundsMaximum.Z ||
+            !FMath::IsFinite(Environment.GroundTraceAboveCentimeters) || Environment.GroundTraceAboveCentimeters<=0.0 ||
+            !FMath::IsFinite(Environment.GroundTraceBelowCentimeters) || Environment.GroundTraceBelowCentimeters<=0.0)
+            return Failure(Error,TEXT("Native environment coverage requires explicit finite parent-local bounds and positive physical ground query distances."));
+    }
+    else if (Environment.bProvidesWorldEntry)
+        return Failure(Error,TEXT("World entry cannot be supplied by a disabled geographic environment."));
     TSet<FName> ArchetypeKeys,LayerKeys;
     for (const auto& Archetype:Archetypes)
     {
@@ -153,6 +165,10 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
             return Failure(Error,TEXT("A geographic constituent must choose its actual source mesh or explicit native surface topology."));
         if (bSurface && Archetype.CollisionProfile.IsNone())
             return Failure(Error,TEXT("Native terrain requires its actual source collision profile."));
+        if (!FMath::IsFinite(Archetype.WaterDepthCentimeters) ||
+            (Archetype.bWaterSurface && (!Environment.bEnabled || (!bSurface && Archetype.Mesh.IsNull()) || Archetype.WaterDepthCentimeters<=0.0)) ||
+            (!Archetype.bWaterSurface && Archetype.WaterDepthCentimeters!=0.0))
+            return Failure(Error,TEXT("Water traversal requires an enabled environment, an actual source-native surface and its explicit positive physical depth."));
         if (Archetype.Mesh.IsNull() && !bSurface && (!Archetype.Materials.IsEmpty() || !Archetype.CollisionProfile.IsNone() || Archetype.bAffectsNavigation))
             return Failure(Error,TEXT("Semantic-only geography cannot claim native materials, collision or navigation."));
         if (!Archetype.Mesh.IsNull() && (!Archetype.Mesh.ToSoftObjectPath().GetAssetPathString().StartsWith(TEXT("/Game/")) ||

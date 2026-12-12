@@ -1001,6 +1001,7 @@ void UOGSharedMotionControllerComponent::TickComponent(
         ? SceneAnchorElapsed + FMath::Max(0.f, GetWorld()->GetTimeSeconds() - SceneWorldStartTime) * ExternalPacing
         : ElapsedSeconds + DeltaSeconds * ExternalPacing;
     const float SourceTime = ElapsedSeconds * PlaybackRate;
+    if (!ReferenceTransitionPoses.IsEmpty()) ReferenceTransitionElapsed+=DeltaSeconds*ExternalPacing;
     if (ReferenceClip) UpdateReferencePose();
     if (!bPlaying) return;
     ApplyAuthoredRootMotion(Before, SourceTime);
@@ -1268,6 +1269,13 @@ void UOGSharedMotionControllerComponent::UpdateReferencePose()
         TArray<FTransform> Pose;
         if (!ReferenceRigs[I].Evaluate(*ReferenceClip,ReferenceMappings[I],Time,Pose))
         { StopAction(); return; }
+        if (ReferenceTransitionDuration>0 && ReferenceTransitionElapsed<ReferenceTransitionDuration &&
+            ReferenceTransitionPoses.IsValidIndex(I) && ReferenceTransitionPoses[I].Num()==Pose.Num())
+        {
+            const float Alpha=static_cast<float>(FMath::Clamp(ReferenceTransitionElapsed/ReferenceTransitionDuration,0.0,1.0));
+            for (int32 Bone=0;Bone<Pose.Num();++Bone)
+            { FTransform Blended; Blended.Blend(ReferenceTransitionPoses[I][Bone],Pose[Bone],Alpha); Blended.NormalizeRotation(); Pose[Bone]=Blended; }
+        }
         FString AdaptationError;
         // Adaptation is an additional authored presentation layer. On an
         // unavailable physical target/source, retain the original valid pose;
@@ -1275,6 +1283,7 @@ void UOGSharedMotionControllerComponent::UpdateReferencePose()
         UOGSharedPoseAdaptationReceiver::ApplyReferencePose(*this,*Part,Pose,AdaptationError);
         Instance->SetSharedPose(Pose);
     }
+    if (ReferenceTransitionElapsed>=ReferenceTransitionDuration) ReferenceTransitionPoses.Reset();
 }
 void UOGSharedMotionControllerComponent::RestoreReferencePose()
 {
@@ -1308,6 +1317,51 @@ void UOGSharedMotionControllerComponent::RestoreReferencePose()
         Part->SetLeaderPoseComponent(Saved.Leader.Get());
     }
     ReferenceRestores.Reset(); ReferenceMappings.Reset(); ReferenceClip.Reset();
+    ReferenceTransitionPoses.Reset(); ReferenceTransitionElapsed=ReferenceTransitionDuration=0;
+}
+
+bool UOGSharedMotionControllerComponent::PlayMatchedReference(FName Action,FName Context,FName Source,
+    double SourceSeconds,double TransitionSeconds)
+{
+    if (Action.IsNone() || Context.IsNone() || Source.IsNone() || !FMath::IsFinite(SourceSeconds) || SourceSeconds<0 ||
+        !FMath::IsFinite(TransitionSeconds) || TransitionSeconds<0 || IsSceneTimeLocked() || ActiveCombatReceipt.IsValid()) return false;
+    FOGSharedMotionEntry Entry; TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe> Clip;
+    TArray<TArray<FOGReferenceBoneConnection>> Mapping; TArray<TUniquePtr<FOGDefinitionConsumerLease>> Leases; FString Error;
+    if (!FindReference(Action,Context,1,NAME_None,Entry,Clip,Mapping,Error,Source,NAME_None,&Leases) || !Clip ||
+        Entry.bUsesRootMotion || Entry.bContainsMatureContent || !Entry.AuthoredSceneId.IsNone() || Entry.ContactSeconds>=0 ||
+        !Entry.ContactNotify.IsNone() || Entry.bNaturalCompletionContact || SourceSeconds>=Clip->Duration) return false;
+    const double Resume=SourceSeconds/Entry.PlayRate;
+    if (!FMath::IsFinite(Resume) || Resume>MAX_flt) return false;
+    TArray<TArray<FTransform>> Previous;
+    if (TransitionSeconds>0)
+    {
+        for (const auto& Part:RegisteredParts)
+        {
+            if (!Part) return false;
+            TArray<FTransform> Pose; if (!ReadActualNativePose(Part,Pose)) return false;
+            for (const auto& Bone:Pose) if (!Bone.IsValid() || Bone.GetScale3D().GetMin()<=SMALL_NUMBER) return false;
+            Previous.Add(MoveTemp(Pose));
+        }
+    }
+    if (!StartReference(Entry,MoveTemp(Clip),MoveTemp(Mapping),MoveTemp(Leases))) return false;
+    const uint64 MatchedGeneration=PlaybackGeneration;
+    if (!RestorePlaybackPhase(static_cast<float>(Resume)) || PlaybackGeneration!=MatchedGeneration) return false;
+    ReferenceTransitionPoses=MoveTemp(Previous); ReferenceTransitionDuration=TransitionSeconds; ReferenceTransitionElapsed=0;
+    UpdateReferencePose(); return bPlaying && PlaybackGeneration==MatchedGeneration;
+}
+bool UOGSharedMotionControllerComponent::ReadActualNativePose(USkeletalMeshComponent* Part,TArray<FTransform>& Out)
+{
+    Out.Reset(); if (!IsValid(Part) || !Part->IsRegistered() || !Part->GetSkeletalMeshAsset()) return false;
+    TSet<USkeletalMeshComponent*> Seen; auto* Driver=Part;
+    while (Driver->LeaderPoseComponent.IsValid())
+    {
+        if (Seen.Contains(Driver)) return false; Seen.Add(Driver);
+        auto* Leader=Cast<USkeletalMeshComponent>(Driver->LeaderPoseComponent.Get());
+        if (!IsValid(Leader) || !Leader->IsRegistered() || !HaveIdenticalReferencePose(Part,Leader)) return false;
+        Driver=Leader;
+    }
+    Out=Driver->GetBoneSpaceTransforms();
+    return Out.Num()==Part->GetSkeletalMeshAsset()->GetRefSkeleton().GetNum();
 }
 
 bool UOGSharedMotionControllerComponent::EnqueueCombatAction(FName Action,

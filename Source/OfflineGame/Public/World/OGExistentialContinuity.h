@@ -5,7 +5,7 @@
 #include "OGExistentialContinuity.generated.h"
 
 UENUM(BlueprintType)
-enum class EOGContinuityMechanismSource : uint8 { Subject, OwnedItems, RelatedWorldEntities };
+enum class EOGContinuityMechanismSource : uint8 { Subject, OwnedItems, RelatedWorldEntities, EquippedItems };
 
 UENUM(BlueprintType)
 enum class EOGContinuityOutcome : uint8 { RestoreOriginal, Regression, Reincarnation, OngoingRecovery };
@@ -24,7 +24,9 @@ struct OFFLINEGAME_API FOGContinuityMechanism
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RelatedEntityKinds;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString SubjectReferencePath;
     /** Uses subject/actor and mechanism bindings; fact.mechanism contains the
-     * actual item/entity state, with no command-supplied capability assertions. */
+     * actual item/entity state, with no command-supplied capability assertions.
+     * For a qualifying restoration, the same exact mechanism is bound to the
+     * lifecycle effects. Owned and equipped items are separate relationships. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString EligibilityJson;
 };
 
@@ -65,6 +67,7 @@ struct FOGContinuityWitness
     EOGContinuityOutcome Outcome=EOGContinuityOutcome::RestoreOriginal;
     FOGEntityId MechanismId;
     TSharedPtr<class FJsonObject> Evidence;
+    TSharedPtr<class FJsonObject> CanonicalState;
 };
 class IOGWorldStore;
 class FOGOptionalPackageHost;

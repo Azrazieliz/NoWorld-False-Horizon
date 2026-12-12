@@ -32,6 +32,35 @@ Each mesh material slot must name an actual existing MaterialInterface object wi
 
 Importing a WAV does not prove a spoken transcript, identity, phoneme alignment, language or voice performance. Those remain independently sourced inputs to the native presentation definitions. Importing mesh geometry does not establish a character rig, anatomical knowledge, physically valid morphology or animation competence. Existing real character, Koikatsu/Blender and shared-motion adapters remain available; this adapter does not pretend to replace them.
 
+## Actual material construction and ordered dependencies
+
+The same native producer also admits MaterialInstanceConstant construction. Its
+raw source is a byte-pinned JSON file with schema
+noworld.material-instance/1, an exact existing parent MaterialInterface object
+path, and scalars, vectors and textures maps. The import row's settings object is
+empty because the actual construction source owns these parameters. Vectors are
+four linear components; scalar/vector values must fit native finite floats.
+
+The producer queries the actual parent's parameter names, rejects unknown or
+case-duplicate names, and requires each native scalar/vector/texture assignment
+to succeed. It creates a real MaterialInstanceConstant, updates it through the
+native material API and saves the real package. This covers global parameter
+overrides; static-switch/layer topology and new master shader graphs still need
+their own real production adapter.
+
+Asset rows execute in explicit source order. A material can consume an actual
+texture saved by an earlier row; a mesh can bind an actual material saved by an
+earlier row. The dependency must match that exact job's just-recorded package
+hash or an original pinned native source. Arbitrary pre-existing, unpinned
+objects do not become inputs because they happen to resolve in the Editor.
+Forward references and cycles require a properly ordered source plan.
+
+This closes the texture → material instance → mesh conversion link without
+inventing a master shader, texture or mesh. It does not evaluate artistic quality,
+infer physically meaningful values, or replace a missing creative intelligence.
+The [MaterialEditingLibrary API](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/MaterialEditingLibrary)
+is the actual native parameter producer.
+
 ## Recovery and evidence
 
 The worker claims the same owning-package lock as native definition compilation, rejects existing unreceipted output, never replaces an existing native object, and publishes a new immutable completion receipt only after every requested asset has been saved. The receipt contains exact source-to-object mappings, settings, package hashes, byte lengths and actual sidecars. The complete isolated subtree must match that receipt during recovery. Source files are rechecked after import; input provenance is retained in the resolved native plan.

@@ -30,7 +30,7 @@ class OFFLINEGAME_API UOGNativeCombatHistoryWidget : public UUserWidget
 {
     GENERATED_BODY()
 public:
-    void Open();
+    void Open(const FOGEntityId& FocusBattle=FOGEntityId());
     void Close();
     void Invoke(const FString& Action,uint64 Generation);
 protected:
@@ -44,10 +44,12 @@ private:
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     const IOGWorldStore* BoundStore=nullptr;
     uint64 DatabaseEpoch=0,ViewGeneration=0;
-    FOGEntityId Owner,SelectedHistory,SelectedSource;
+    FOGEntityId Owner,SelectedHistory,SelectedSource,FocusedHistory;
+    uint8 BoundDestination=0;
     FOGContentId SelectedSkill;
     TArray<FOGEntityId> SelectedTargets;
     TArray<FOGCombatHistoryView> Histories;
+    TArray<FOGHistoricalExerciseView> SavedExercises;
     FOGCanonicalRematchPreview RematchReview;
     TMap<FString,FOGEntityId> EntityActions;
     TMap<FString,FOGContentId> SkillActions;

@@ -15,10 +15,10 @@ TRUE = '{"constant":true}'
 FALSE = '{"constant":false}'
 CHARACTERS = ["protagonist", "ruler", "npc", "character_manifestation"]
 SUBSCRIPTIONS = {
-    "literary_author": ["world.strategic_resolved", "narrative.quest_opportunity_observed", "knowledge.communication_received", "individual.action_resolved"],
+    "literary_author": ["world.strategic_resolved", "narrative.quest_opportunity_observed", "knowledge.communication_received", "individual.action_resolved", "narrative.claim_disclosed"],
     "cosmology_author": ["knowledge.belief_resolved", "world.exploration_resolved", "narrative.assertion_established"],
     "opening_author": ["ruler.created", "individual.regressed", "individual.reincarnated"],
-    "character_psychology": ["knowledge.belief_resolved", "memory.operation_resolved", "individual.action_resolved", "knowledge.communication_received"],
+    "character_psychology": ["knowledge.belief_resolved", "memory.operation_resolved", "individual.action_resolved", "knowledge.communication_received", "narrative.claim_disclosed"],
     "ruler_strategy": ["world.strategic_resolved", "dispatch.authored_resolved", "project.phase_resolved", "knowledge.belief_resolved"],
     "faction_strategy": ["world.strategic_resolved", "war.front_opened", "dispatch.authored_resolved"],
     "grand_succession": ["class.grand_competition_resolved", "class.grand_vacated", "class.grand_mandate_updated", "encounter.completed"],
@@ -47,8 +47,8 @@ def content(name, system):
             "bProspectiveIntroduction": True}
 
 
-def operator(identifier, meaning, kind, payload, people, source):
-    return {"OperatorId": identifier, "Meaning": meaning, "Slots": people, "ContentSlots": source,
+def operator(identifier, meaning, kind, payload, people, source, parties=None):
+    return {"OperatorId": identifier, "Meaning": meaning, "Slots": people, "PartySlots": parties or [], "ContentSlots": source,
             "TechniqueSlots": [], "ConceptSlots": [], "RequirementsJson": TRUE, "PostconditionsJson": TRUE,
             "Effects": [{"Kind": kind, "PayloadJson": json.dumps(payload, separators=(",", ":"))}], "bRepeatable": True}
 
@@ -64,8 +64,10 @@ def actual_operators(responsibility, entity_kind):
     values = []
     if responsibility in ("ruler_strategy", "dispatch_composition"):
         values.append(operator("issue_owned_dispatch", "Compose an eligible owned dispatch at a known territory.", "dispatch",
-            {"definition_id": "$content.mission", "territory_id": "$binding.territory"},
-            [participant("territory", "territory")], [content("mission", "gathering_dispatch")]))
+            {"definition_id": "$content.mission", "territory_id": "$binding.territory", "participants": "$party.party"},
+            [participant("territory", "territory")], [content("mission", "gathering_dispatch")],
+            [{"Name": "party", "EntityKind": "character_manifestation", "KnowledgeFactKeys": [],
+              "bAllowOwnedManifestation": True, "MinimumSelections": 1, "MaximumSelections": 128}]))
     if responsibility in ("ruler_strategy", "faction_strategy", "world_ecology"):
         values.append(operator("start_territory_project", "Start a source-owned project with its actual territory authority and costs.", "project",
             {"definition_id": "$content.project", "territory_id": "$binding.territory"},
@@ -85,7 +87,7 @@ def actual_operators(responsibility, entity_kind):
     return values
 
 
-def authorship_rules(perspective):
+def authorship_rules(perspective, responsibility):
     world = perspective == "WorldAuthor"
     predicate = ["cosmology.cause", "cosmology.history", "cosmology.beyond", "narrative.origin", "narrative.place",
                  "narrative.event_reason", "character.interpretation", "character.intention"]
@@ -94,7 +96,14 @@ def authorship_rules(perspective):
              "DocumentKinds": ["opening", "dialogue", "narration", "chronicle"],
              "bAllowConstructedTruth": world, "bAllowHypotheses": True, "bAllowMetaphysicalAmbiguity": world,
              "bAllowMysteries": world, "bAllowPlayerOnlyPerspective": world, "FoundationValueJson": "",
-             "AdmissionJson": TRUE, "DisclosureJson": TRUE}]
+             "AdmissionJson": TRUE, "DisclosureJson": TRUE,
+             # Explicit source authority. The native receipt consumer still
+             # rejects external-player perspective, skips and dismissals. A
+             # disclosed hypothesis remains uncertain in the character mind.
+             "bTeachPresentedClaims": True, "PresentedKnowledgeJson": TRUE,
+             "PlayerChoiceCommands": ["start_dialogue", "choose_dialogue", "accept_quest", "complete_quest",
+                "resolve_quest_outcome", "abandon_quest"] if responsibility in
+                ("literary_author", "opening_author", "character_psychology") else []}]
 
 
 def definition_properties(methods, responsibility, entity_kind):
@@ -111,7 +120,7 @@ def definition_properties(methods, responsibility, entity_kind):
         "ContextFactKeys": ["identity", "location", "relationship", "narrative.assertion", "combat.model", "intention", "capability", "territory.control"],
         "OwnStateFields": ["name", "identity", "origin", "life_state", "relationships", "goals", "personality", "rank", "class", "current_form"],
         "ContextContentSystems": sorted(systems), "Operators": operators, "DeterministicFallback": [],
-        "AuthorshipScope": "noworld.continuous_world", "AuthorshipRules": authorship_rules(perspective),
+        "AuthorshipScope": "noworld.continuous_world", "AuthorshipRules": authorship_rules(perspective, responsibility),
         "MaximumAuthorshipRecords": 256, "MaximumAuthorshipBytes": 2097152,
         "MaximumPlanNodes": 128, "MaximumMemoryJobs": 64, "MaximumContextFacts": 512, "MaximumContextContent": 256,
         "ExecutionWork": "64000000", "ExecutionReadBytes": "268435456", "ExecutionOutputBytes": "16777216",
@@ -149,7 +158,7 @@ def compilation_plan(methods, materialized, configuration):
                 "Revision": result["revision"], "Sha256": result["sha256"]},
                 TrustedKeysJson=json.dumps(item["publication"]["trustedKeys"], separators=(",", ":")),
                 KnowledgeSources=configured.get("knowledge_sources", []), OperativeRoles=configured.get("operative_roles", []))
-            for name in ("PerspectiveEntities", "WorldContextScopes", "ContextFactKeys", "ContinuityRules"):
+            for name in ("PerspectiveEntities", "WorldContextScopes", "ContextFactKeys", "ContinuityRules", "Operators"):
                 if name in configured:
                     properties[name] = configured[name]
             definitions.append({"asset_name": "AI_" + responsibility + "_" + kind,

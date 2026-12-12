@@ -9,6 +9,7 @@
 class UOGSharedMotionControllerComponent;
 struct FOGResolvedCombatAction;
 class FOGTurnBattle;
+class FOGSharedMotionMatcher;
 UENUM(BlueprintType)
 enum class EOGSharedAnimationKind : uint8 { Body, Expression };
 UENUM(BlueprintType)
@@ -31,6 +32,9 @@ struct OFFLINEGAME_API FOGSharedSystemAnimationRoute
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGSharedAnimationKind Kind=EOGSharedAnimationKind::Body;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Action;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Context;
+    /** Optional real source-pose/trajectory search for this automatic body
+     * route. Explicit gameplay events retain their original action path. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId MotionMatchingDefinitionId;
     /** Expression-only source curves can coexist with movement, combat and a synchronized body pose. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedMorphTrack> MorphTracks;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float DurationSeconds=0;
@@ -61,6 +65,8 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedSystemAnimationRoute> Routes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedAutomaticAnimationRule> AutomaticRules;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+    virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
     const FOGSharedSystemAnimationRoute* FindRoute(FName SourceSystem,FName Event) const;
     bool SelectAutomatic(const FOGSharedMotionEnvironment& Environment,int32& RouteIndex,FString& Error) const;
 };
@@ -89,6 +95,7 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 private:
     TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
+    TSharedPtr<FOGSharedMotionMatcher> MotionMatcher;
     TMap<FOGEntityId,FString> Receipts;
     friend struct FOGSharedAnimationRouteLifetimeTestAccess;
     struct FOwnedCombatRoute { int32 Route = INDEX_NONE; FOGEntityId Battle; };

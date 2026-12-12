@@ -31,6 +31,9 @@ public:
      * the Ruler's separate presence or placing a body outside its Location frame. */
     bool PrepareForControlledBody(UOGWorldSimulationReceiver* Receiver,bool& bHandled,FString& Error);
     bool HasAdmittedRegion(const UWorld* World) const;
+    /** Actual admitted level visibility, before required procedural surfaces
+     * finish. Environment providers use this to expose their streaming state. */
+    bool IsRegionStreamVisible(const UWorld* World) const;
     bool IsRegionReady(const UWorld* World) const;
     /** Generic providers must not independently authorize our managed level, even during retirement. */
     bool TracksStreamedLevel(const ULevel* Level) const;

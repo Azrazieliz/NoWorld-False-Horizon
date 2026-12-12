@@ -59,6 +59,7 @@ protected:
     virtual void OnUnregister() override;
 private:
     friend class UOGWorldConstructionComponent;
+    friend class UOGWorldSurfaceComponent;
     bool bConstructionStaged = false;
 };
 

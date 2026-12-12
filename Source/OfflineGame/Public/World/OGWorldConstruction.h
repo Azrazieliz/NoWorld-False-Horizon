@@ -14,6 +14,23 @@ class UMaterialInterface;
 UENUM(BlueprintType)
 enum class EOGWorldPlacement : uint8 { AuthoredAnchors, UniformVolume };
 
+/** An explicit native environment domain in the existing parent Location's
+ * coordinate frame. It is not a World-size limit or a generated spawn point. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldConstructionEnvironment
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bEnabled=false;
+    /** A local construction does not admit World entry unless its source
+     * expressly makes the complete published construction an entry provider. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bProvidesWorldEntry=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector BoundsMinimum=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector BoundsMaximum=FVector::ZeroVector;
+    /** Physical query distances in World centimeters, independent of artwork scale. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double GroundTraceAboveCentimeters=0.0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double GroundTraceBelowCentimeters=0.0;
+};
+
 /** A reusable geographic constituent, not an individual World or settlement. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldConstructionArchetype
@@ -38,6 +55,11 @@ struct OFFLINEGAME_API FOGWorldConstructionArchetype
      * topology shares the same canonical Location, materials and collision.
      * A modular mesh and procedural surface are distinct authored choices. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldSurfaceDefinition Surface;
+    /** An actual native surface bounds this water body's footprint and height.
+     * Its explicit depth is physical World centimeters below that surface.
+     * This declares neither flow nor resources, damage or ecological outcomes. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bWaterSurface=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double WaterDepthCentimeters=0.0;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldConstructionChoice
@@ -77,6 +99,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> AllowedCauseEventTypes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString EligibilityJson=TEXT("{\"constant\":false}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RootTags;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldConstructionEnvironment Environment;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldConstructionArchetype> Archetypes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldConstructionLayer> Layers;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;

@@ -42,13 +42,15 @@ void UOGNativeCombatHistoryWidget::NativeDestruct()
     if (Core.IsValid()) { Core->OnCanonicalRuntimeReleasing.RemoveAll(this); Core->CloseHistoricalCombatReplay(); }
     Super::NativeDestruct();
 }
-void UOGNativeCombatHistoryWidget::Open()
+void UOGNativeCombatHistoryWidget::Open(const FOGEntityId& FocusBattle)
 {
     Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     BoundStore=Core.IsValid()?Core->GetWorldStore():nullptr; FOGCanonicalReadStamp Stamp;
     if (!BoundStore || !Session || !Session->IsBoundToStoredRuler() || !BoundStore->TryGetCanonicalReadStamp(Stamp)) { Release(); return; }
-    Owner=Session->BoundRulerId; DatabaseEpoch=Stamp.DatabaseEpoch; ReadHistory(); Rebuild(); SetKeyboardFocus();
+    Owner=Session->BoundRulerId; DatabaseEpoch=Stamp.DatabaseEpoch;
+    BoundDestination=static_cast<uint8>(Session->CurrentDestination); FocusedHistory=FocusBattle;
+    ReadHistory(); Rebuild(); SetKeyboardFocus();
 }
 bool UOGNativeCombatHistoryWidget::Resolve(FString& Error) const
 {
@@ -56,7 +58,8 @@ bool UOGNativeCombatHistoryWidget::Resolve(FString& Error) const
     FOGCanonicalReadStamp Stamp;
     if (!Core.IsValid() || !Core->IsCoreReady() || !BoundStore || Core->GetWorldStore()!=BoundStore ||
         !BoundStore->TryGetCanonicalReadStamp(Stamp) || Stamp.DatabaseEpoch!=DatabaseEpoch || !Session ||
-        !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Owner || Session->CurrentDestination!=EOGRulerPrimaryDestination::Records)
+        !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Owner || static_cast<uint8>(Session->CurrentDestination)!=BoundDestination ||
+        (Session->CurrentDestination!=EOGRulerPrimaryDestination::Records && Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters))
     { Error=TEXT("Return to the records of your current World to open combat history."); return false; }
     return true;
 }
@@ -80,6 +83,8 @@ void UOGNativeCombatHistoryWidget::ReadHistory()
 {
     FString Error;
     if (!Resolve(Error) || !Core->ReadCombatHistory(Histories,Error)) Feedback=FOGNativeUiStyle::ActionFailure(TEXT("combat history"),Error).ToString();
+    else if (!Core->ReadSavedHistoricalExercises(SavedExercises,Error))
+        Feedback=FOGNativeUiStyle::ActionFailure(TEXT("saved exercises"),Error).ToString();
 }
 void UOGNativeCombatHistoryWidget::Text(const FString& Value,bool Heading)
 {
@@ -119,17 +124,17 @@ void UOGNativeCombatHistoryWidget::Rebuild()
 {
     if (!Body) return;
     ++ViewGeneration; Body->ClearChildren(); EntityActions.Reset(); SkillActions.Reset();
-    Text(TEXT("COMBAT HISTORY"),true); Text(TEXT("Revisit a completed battle with its historical team or with those same individuals as they are now. These exercises do not change the World or grant canonical rewards."));
+    Text(TEXT("COMBAT HISTORY"),true); Text(TEXT("Revisit a completed battle with its historical team or with those same individuals as they are now. Historical exercises have no effect on your World, possessions or development."));
     Button(TEXT("CLOSE"),TEXT("close")); if (!Feedback.IsEmpty()) Text(Feedback);
     if (bCommittedRematch)
     {
-        Text(TEXT("REAL ENCOUNTER SAVED"),true); Text(TEXT("The canonical rematch has begun. Return to the World to continue it."));
+        Text(TEXT("REAL ENCOUNTER SAVED"),true); Text(TEXT("The rematch has begun. Return to the World to continue it."));
         Button(TEXT("ENTER WORLD"),TEXT("enter-rematch-world")); return;
     }
     if (RematchReview.HistoricalBattleId.IsValid())
     {
-        Text(TEXT("CANONICAL REMATCH"),true); if (!RematchReview.DisplayName.IsEmpty()) Text(RematchReview.DisplayName.ToString());
-        Text(TEXT("This is a real World encounter with the actual current participants. Injury, defeat, death, expenditure and legitimate rewards have canonical consequences."));
+        Text(TEXT("REAL REMATCH"),true); if (!RematchReview.DisplayName.IsEmpty()) Text(RematchReview.DisplayName.ToString());
+        Text(TEXT("This is a real World encounter with the actual current participants. Injury, defeat, death, expenditure and earned rewards persist in your World."));
         for (const auto& Cost:RematchReview.Costs)
         {
             FOGNativeUiLabel Label; const FString Name=UOGNativeUiContentDefinition::FindLabel(TEXT("resource"),Cost.ResourceId,Label)?Label.Label.ToString():TEXT("Entry resource");
@@ -142,28 +147,54 @@ void UOGNativeCombatHistoryWidget::Rebuild()
     if (const auto* Replay=Core.IsValid()?Core->GetHistoricalCombatReplay():nullptr; Replay && Replay->GetBattle())
     { BuildExercise(*Replay); return; }
     Button(TEXT("REFRESH HISTORY"),TEXT("refresh"));
-    if (Histories.IsEmpty()) Text(TEXT("No retained native combat history is available yet. Completed encounters will appear here as you play."));
-    for (int32 I=0;I<FMath::Min(HistoryLimit,Histories.Num());++I)
+    if (FocusedHistory.IsValid()) Button(TEXT("ALL COMBAT HISTORY"),TEXT("all-history"));
+    int32 SavedShown=0;
+    for (int32 Index=0;Index<SavedExercises.Num() && SavedShown<HistoryLimit;++Index)
+    {
+        const auto& Saved=SavedExercises[Index];
+        if (FocusedHistory.IsValid() && FocusedHistory!=Saved.HistoricalBattleId) continue;
+        const auto* Original=Histories.FindByPredicate([&](const auto& Row){return Row.BattleId==Saved.HistoricalBattleId;});
+        if (!Original) continue; // A backup from before this battle cannot lend it fabricated history.
+        if (!SavedShown++) Text(TEXT("SAVED EXERCISES"),true);
+        FOGNativeUiLabel Label;
+        Text(UOGNativeUiContentDefinition::FindLabel(TEXT("encounter"),Saved.EncounterId,Label)?Label.Label.ToString():TEXT("Recorded encounter"),true);
+        Text(Saved.Mode==EOGHistoricalTeamMode::Historical?TEXT("Historical team"):TEXT("Evolved team at the start of this exercise"));
+        Text(FString::Printf(TEXT("%lld resolved action(s) · %s"),Saved.ActionCount,Saved.bCompleted?TEXT("Concluded"):TEXT("In progress")));
+        const FString Resume=TEXT("resume/")+LexToString(Index),Remove=TEXT("remove-save/")+LexToString(Index);
+        EntityActions.Add(Resume,Saved.SessionId); EntityActions.Add(Remove,Saved.SessionId);
+        Button(Saved.bCompleted?TEXT("REVIEW EXERCISE OUTCOME"):TEXT("CONTINUE EXERCISE"),Resume,Original->bReplayAvailable);
+        Button(TEXT("REMOVE SAVED EXERCISE"),Remove);
+    }
+    if (SavedShown) Text(TEXT("Saved exercises retain their own progress and team state. Removing an exercise leaves the original battle's history intact."));
+    if (Histories.IsEmpty()) Text(TEXT("No combat history is available yet. Completed encounters will appear here as you play."));
+    int32 Shown=0;
+    for (int32 I=0;I<Histories.Num();++I)
     {
         const auto& History=Histories[I]; FOGNativeUiLabel Label;
+        if (FocusedHistory.IsValid() && FocusedHistory!=History.BattleId) continue;
+        if (!FocusedHistory.IsValid() && Shown>=HistoryLimit) break;
+        ++Shown;
         const FString Name=UOGNativeUiContentDefinition::FindLabel(TEXT("encounter"),History.EncounterId,Label)?Label.Label.ToString():TEXT("Recorded encounter");
-        Text(Name,true); Text(FString::Printf(TEXT("World time %lld · %d original team member(s) · %s"),History.StartedWorldTick,History.OriginalTeam.Num(),History.bCompleted?TEXT("Concluded"):TEXT("In progress")));
+        Text(Name,true); Text(FString::Printf(TEXT("%d original team member(s) · %s"),History.OriginalTeam.Num(),History.bCompleted?TEXT("Concluded"):TEXT("In progress")));
         Text(History.Availability.ToString());
         const FString Historic=TEXT("historical/")+LexToString(I),Evolved=TEXT("evolved/")+LexToString(I);
         const FString Rematch=TEXT("rematch/")+LexToString(I); EntityActions.Add(Rematch,History.BattleId);
         EntityActions.Add(Historic,History.BattleId); EntityActions.Add(Evolved,History.BattleId);
         Button(TEXT("PLAY HISTORICAL TEAM"),Historic,History.bReplayAvailable);
         Button(TEXT("PLAY CURRENT EVOLVED TEAM"),Evolved,History.bReplayAvailable);
-        Button(TEXT("REVIEW CANONICAL REMATCH"),Rematch,History.bCompleted);
+        Button(TEXT("REVIEW REAL REMATCH"),Rematch,History.bCompleted);
     }
-    if (HistoryLimit<Histories.Num()) Button(TEXT("OLDER ENCOUNTERS"),TEXT("more"));
-    Text(TEXT("Canonical rematches take place through their legitimate World encounter. Current participants, costs, danger and rewards remain real."));
+    if (!Shown && FocusedHistory.IsValid()) Text(TEXT("The selected contest's history is not available in this World."));
+    if ((!FocusedHistory.IsValid() && HistoryLimit<Histories.Num()) || HistoryLimit<SavedExercises.Num())
+        Button(TEXT("OLDER ENCOUNTERS & EXERCISES"),TEXT("more"));
+    Text(TEXT("Real rematches are available when the encounter's conditions permit another meeting. Current participants, costs, danger and rewards remain real."));
 }
 void UOGNativeCombatHistoryWidget::BuildExercise(const FOGHistoricalCombatReplay& Replay)
 {
     const auto& Battle=*Replay.GetBattle(); const auto& State=Battle.GetState();
-    Text(Replay.GetMode()==EOGHistoricalTeamMode::Historical?TEXT("HISTORICAL TEAM"):TEXT("CURRENT EVOLVED TEAM"),true);
-    Text(TEXT("Noncanonical exercise · your choices may produce another outcome.")); Button(TEXT("RETURN TO COMBAT HISTORY"),TEXT("history"));
+    Text(Replay.GetMode()==EOGHistoricalTeamMode::Historical?TEXT("HISTORICAL TEAM"):TEXT("EVOLVED TEAM AT EXERCISE START"),true);
+    Text(TEXT("Historical exercise · your choices may produce another outcome. Progress is saved after every resolved action."));
+    Button(TEXT("PAUSE & RETURN TO COMBAT HISTORY"),TEXT("history"));
     if (State.Status==EOGTurnBattleStatus::Completed)
     {
         TSet<int32> Living,PlayerTeams;
@@ -201,9 +232,21 @@ void UOGNativeCombatHistoryWidget::BuildExercise(const FOGHistoricalCombatReplay
     Text(TEXT("Commands · ")+UnitName(*Source,Replay),true);
     for (const auto& Meter:Source->BattleResources)
         Text(Meter.DisplayName.ToString()+FString::Printf(TEXT(" · %lld / %lld"),Meter.Value,Meter.Maximum));
-    const FString Effects=Battle.DescribeNativeEffects(Source->UnitEntityId); if (!Effects.IsEmpty()) Text(Effects);
+    for (const auto& Effect:Source->NativeEffects)
+    {
+        const auto* Definition=Battle.FindNativeEffectDefinition(Effect.EffectId); FOGNativeUiLabel Label;
+        const FString Name=Definition && !Definition->DisplayName.IsEmpty()?Definition->DisplayName.ToString():
+            UOGNativeUiContentDefinition::FindLabel(TEXT("effect"),Effect.EffectId,Label)?Label.Label.ToString():TEXT("Active effect");
+        FString Line=Name+FString::Printf(TEXT(" · %d stack(s)"),Effect.Stacks);
+        if (Effect.RemainingActions>=0) Line+=FString::Printf(TEXT(" · %lld action(s) remaining"),Effect.RemainingActions);
+        if (Definition && (Definition->Mechanic==EOGNativeEffectMechanic::Barrier || Definition->Mechanic==EOGNativeEffectMechanic::OverhealBarrier))
+            Line+=TEXT(" · Barrier ")+FOGUiNumberFormatter::Format(Effect.BarrierRemaining,true,true);
+        else if (Definition && Definition->Mechanic==EOGNativeEffectMechanic::OverflowHp)
+            Line+=TEXT(" · Extra HP ")+FOGUiNumberFormatter::Format(Effect.BarrierRemaining,true,true);
+        Text(Line);
+    }
     TArray<FOGNativeBattleCommand> Commands; FString Error;
-    if (!Replay.ListCommands(SelectedSource,Commands,Error)) { Text(Error); return; }
+    if (!Replay.ListCommands(SelectedSource,Commands,Error)) { Text(FOGNativeUiStyle::ActionFailure(TEXT("historical commands"),Error).ToString()); return; }
     for (int32 I=0;I<Commands.Num();++I)
     {
         const auto& Command=Commands[I]; FOGNativeUiLabel Label;
@@ -212,7 +255,9 @@ void UOGNativeCombatHistoryWidget::BuildExercise(const FOGHistoricalCombatReplay
         Button((SelectedSkill==Command.SkillId?TEXT("SELECTED · "):TEXT("SELECT · "))+Name,Action);
     }
     FOGResolvedCombatAction Action; const bool Ready=SelectedAction(Replay,Action,Error);
-    if (!Ready) Text(Error); else Text(FString::Printf(TEXT("Ready · %d resolved recipient(s)."),Action.TargetUnitIds.Num()));
+    if (!Ready) Text(!SelectedSkill.IsValid()?TEXT("Choose an ability and its targets."):
+        TEXT("This ability is unavailable with the current targets, timing or resources."));
+    else Text(FString::Printf(TEXT("Ready · %d target(s)."),Action.TargetUnitIds.Num()));
     Button(TEXT("EXECUTE SELECTED ACTION"),TEXT("execute"),Ready); Button(TEXT("CLEAR TARGETS"),TEXT("clear-targets"));
 }
 void UOGNativeCombatHistoryWidget::Invoke(const FString& Action,uint64 Generation)
@@ -222,32 +267,35 @@ void UOGNativeCombatHistoryWidget::Invoke(const FString& Action,uint64 Generatio
     FString Error; if (!Resolve(Error)) { Release(); return; }
     TGuardValue<bool> Guard(bBusy,true); Feedback.Reset();
     if (Action==TEXT("refresh")) ReadHistory();
+    else if (Action==TEXT("all-history")) FocusedHistory={};
     else if (Action==TEXT("cancel-rematch")) RematchReview={};
     else if (Action==TEXT("confirm-rematch"))
     {
-        if (!Core->StartCanonicalRematch(RematchReview.HistoricalBattleId,RematchReview.ConfirmationToken,Error)) Feedback=Error;
+        if (!Core->StartCanonicalRematch(RematchReview.HistoricalBattleId,RematchReview.ConfirmationToken,Error))
+            Feedback=FOGNativeUiStyle::ActionFailure(TEXT("real rematch"),Error).ToString();
         else
         {
             bCommittedRematch=true; RematchReview={};
             auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
             if (Session && Session->EnterWorld(Error)) { Close(); return; }
-            Feedback=TEXT("The real rematch is saved. World presentation is waiting: ")+Error;
+            FOGNativeUiStyle::ActionFailure(TEXT("world"),Error);
+            Feedback=TEXT("The real rematch is saved. Return to the World when the current character and location are ready.");
         }
     }
     else if (Action==TEXT("enter-rematch-world"))
     {
         auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
         if (Session && Session->EnterWorld(Error)) { Close(); return; }
-        Feedback=Error;
+        Feedback=FOGNativeUiStyle::ActionFailure(TEXT("world"),Error).ToString();
     }
     else if (Action==TEXT("more") && HistoryLimit<=MAX_int32-20) HistoryLimit+=20;
     else if (Action==TEXT("history")) { Core->CloseHistoricalCombatReplay(); SelectedSource={}; SelectedSkill={}; SelectedTargets.Reset(); ReadHistory(); }
     else if (Action==TEXT("clear-targets")) SelectedTargets.Reset();
     else if (Action==TEXT("opponent"))
-    { if (!Core->AdvanceHistoricalReplayOpponent(Error)) Feedback=Error; SelectedSource={}; SelectedSkill={}; SelectedTargets.Reset(); }
+    { if (!Core->AdvanceHistoricalReplayOpponent(Error)) Feedback=FOGNativeUiStyle::ActionFailure(TEXT("opponent action"),Error).ToString(); SelectedSource={}; SelectedSkill={}; SelectedTargets.Reset(); }
     else if (Action==TEXT("execute"))
     {
-        if (!Core->SubmitHistoricalReplayCommand(SelectedSource,SelectedSkill,SelectedTargets,Error)) Feedback=Error;
+        if (!Core->SubmitHistoricalReplayCommand(SelectedSource,SelectedSkill,SelectedTargets,Error)) Feedback=FOGNativeUiStyle::ActionFailure(TEXT("historical action"),Error).ToString();
         else { Feedback=TEXT("The selected action resolved in this exercise."); SelectedSource={}; SelectedSkill={}; SelectedTargets.Reset(); }
     }
     else if (const auto* Skill=SkillActions.Find(Action)) SelectedSkill=*Skill;
@@ -256,13 +304,23 @@ void UOGNativeCombatHistoryWidget::Invoke(const FString& Action,uint64 Generatio
         if (Action.StartsWith(TEXT("source/"))) { SelectedSource=*Entity; SelectedSkill={}; SelectedTargets.Reset(); }
         else if (Action.StartsWith(TEXT("target/")))
         { if (SelectedTargets.Contains(*Entity)) SelectedTargets.Remove(*Entity); else SelectedTargets.Add(*Entity); }
+        else if (Action.StartsWith(TEXT("resume/")))
+        {
+            if (!Core->ResumeHistoricalExercise(*Entity,Error)) Feedback=FOGNativeUiStyle::ActionFailure(TEXT("saved exercise"),Error).ToString();
+            else { SelectedSource={}; SelectedSkill={}; SelectedTargets.Reset(); }
+        }
+        else if (Action.StartsWith(TEXT("remove-save/")))
+        {
+            if (!Core->RemoveSavedHistoricalExercise(*Entity,Error)) Feedback=FOGNativeUiStyle::ActionFailure(TEXT("saved exercise"),Error).ToString();
+            else { Feedback=TEXT("The saved exercise was removed. Its original World history is preserved."); ReadHistory(); }
+        }
         else if (Action.StartsWith(TEXT("rematch/")))
-        { if (!Core->PreviewCanonicalRematch(*Entity,RematchReview,Error)) { RematchReview={}; Feedback=Error; } }
+        { if (!Core->PreviewCanonicalRematch(*Entity,RematchReview,Error)) { RematchReview={}; Feedback=FOGNativeUiStyle::ActionFailure(TEXT("real rematch"),Error).ToString(); } }
         else
         {
             SelectedHistory=*Entity;
             if (!Core->OpenHistoricalCombatReplay(*Entity,Action.StartsWith(TEXT("evolved/"))?EOGHistoricalTeamMode::CurrentEvolved:EOGHistoricalTeamMode::Historical,Error))
-                Feedback=Error;
+                Feedback=FOGNativeUiStyle::ActionFailure(TEXT("historical replay"),Error).ToString();
             else { SelectedSource={}; SelectedSkill={}; SelectedTargets.Reset(); }
         }
     }

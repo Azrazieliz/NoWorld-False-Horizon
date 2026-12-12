@@ -6,13 +6,15 @@ NoWorld is the full offline Unreal game for **Android**, with Samsung Galaxy S26
 
 ## Canon and continuation
 
+The current aggregate implementation continues on work/noworld-complete-runtime-20261212 and draft PR #92. Read the [complete final owner clarifications](docs/production/FINAL_OWNER_DESIGN_CLARIFICATIONS_20261212.md), [41-section final Pro campaign](docs/production/PRO_CAMPAIGN_04_FINAL_COMPLETE_IMPLEMENTATION_20261212.md), and [Campaign 04 implementation handoff](docs/production/PRO_CAMPAIGN_04_IMPLEMENTATION_HANDOFF_20261212.md). The complete 62-section and 36-section assignments remain cumulative. The design questionnaire is concluded; current owner decisions supersede conflicting historical requirements and campaign-specific restrictions.
+
 1. Read the [current architectural reconciliation](docs/production/ARCHITECTURAL_RECONCILIATION_20261209.md), including the exact recorded changes, open dependencies and closure conditions.
 2. **7★:** [whole-game authority](docs/production/NOWORLD_7STAR_AUTHORITY.md), all ten original v0.40 source segments, [v0.41 amendment](docs/MATURE_CONTENT_V041_PRODUCTION_FREEZE.md), dedicated system/freeze/migration/tuning contracts, and subsequent explicit owner decisions. Latest owner decisions resolve contradictions. Historical 36 milestones and 111 tasks are evidence, not the complete requirement set.
 3. **6★:** [historical advancement](docs/production/ADVANCEMENT_PROGRESS.json), [historical acceptance evidence](docs/production/ACCEPTANCE_LEDGER.json), and the current reconciliation record. Never convert an old label, source change, fixture or test into gameplay acceptance.
 4. **5★:** [reusable production adapters](docs/production/CONTENT_BINDING_5STAR.md), existing authored sources and shared motion library. Asterion is the primary creation pipeline; preserve appropriate Unreal, Blender and Koikatsu adapters.
 5. [Repository/source map](docs/production/REPO_EXECUTION_MAP.md), [continuation instructions](AGENTS.md), [evidence discipline](docs/production/COMPLETION_RULES.md).
 
-Development continues on `work/noworld-architecture-reconciliation-20261209`. Resolve its actual HEAD before each source change. The preceding integration is `integration/noworld-continuation-20261201` at `9874b19a9ce759f7f4d8e25c0b9e4129391ac4e5`. Do not reset to an older checkpoint, merge the reconciliation without explicit authorization, or delete historical work. Prior Gate branches, issues, task IDs and source paths are provenance, not development organizations.
+The aggregate branch targets work/noworld-architecture-reconciliation-20261209; resolve the actual aggregate HEAD before each source change. The preceding integration is integration/noworld-continuation-20261201 at 9874b19a9ce759f7f4d8e25c0b9e4129391ac4e5. Do not reset to an older checkpoint, merge the draft without explicit authorization, or delete historical work. Prior Gate branches, issues, task IDs and source paths are provenance, not development organizations.
 
 ## Architectural ownership
 

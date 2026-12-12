@@ -1,6 +1,7 @@
 #include "World/OGPackagedWorldSubsystem.h"
 #include "World/OGWorldRegionManifest.h"
 #include "World/OGWorldSimulationReceiver.h"
+#include "World/OGWorldConstructionComponent.h"
 #include "World/OGPersistentBodyHandoff.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -8,6 +9,7 @@
 #include "Runtime/OGOptionalPackageHost.h"
 #include "Persistence/OGWorldStore.h"
 #include "Engine/LevelStreamingDynamic.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
 #include "GameFramework/PlayerController.h"
@@ -56,6 +58,7 @@ EOGPackagedWorldLoadState UOGPackagedWorldSubsystem::GetLoadState() const
     if (!HasAdmittedRegion(GetWorld())) return EOGPackagedWorldLoadState::Unavailable;
     if (!StreamingLevel->IsLevelLoaded()) return EOGPackagedWorldLoadState::Loading;
     if (!StreamingLevel->IsLevelVisible()) return EOGPackagedWorldLoadState::MakingVisible;
+    if (!IsRegionReady(GetWorld())) return EOGPackagedWorldLoadState::Loading;
     return EOGPackagedWorldLoadState::Ready;
 }
 bool UOGPackagedWorldSubsystem::HasAdmittedRegion(const UWorld* World) const
@@ -83,9 +86,25 @@ bool UOGPackagedWorldSubsystem::HasAdmittedRegion(const UWorld* World) const
                Core->GetCanonicalWorldTick(),Error) &&
            Host->ValidateAssetAccess(Lease,LevelPath,Error);
 }
-bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
+bool UOGPackagedWorldSubsystem::IsRegionStreamVisible(const UWorld* World) const
 {
     return HasAdmittedRegion(World) && StreamingLevel->IsLevelLoaded() && StreamingLevel->IsLevelVisible();
+}
+bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
+{
+    if (!IsRegionStreamVisible(World)) return false;
+    const auto* Level=StreamingLevel->GetLoadedLevel();
+    if (!Level) return false;
+    for (const auto& ActorRef:Level->Actors)
+    {
+        auto* Actor=ActorRef.Get();
+        if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) continue;
+        TArray<UOGWorldConstructionComponent*> Constructions; Actor->GetComponents(Constructions);
+        for (const auto* Construction:Constructions)
+            if (IsValid(Construction) && Construction->RequiresWorldEntryReadiness() &&
+                (!Construction->IsRegistered() || !Construction->IsWorldContentReadyForEntry())) return false;
+    }
+    return true;
 }
 bool UOGPackagedWorldSubsystem::TracksStreamedLevel(const ULevel* Level) const
 {

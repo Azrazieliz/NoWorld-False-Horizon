@@ -1,5 +1,7 @@
 #include "Runtime/OGNarrativePresentation.h"
 #include "UI/OGNativeDiscourseWidget.h"
+#include "Narrative/OGNarrativeSessionSubsystem.h"
+#include "UI/OGNativeUiStyle.h"
 #include "Runtime/OGCanonicalCharacterPresentation.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
@@ -71,15 +73,17 @@ bool UOGNarrativePresentationDefinition::ValidateDefinition_Implementation(FStri
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
     if (System!=SystemId() || OriginalSourceReference.TrimStartAndEnd().IsEmpty() || Cues.IsEmpty())
     { Error=TEXT("Narrative presentation needs an original source and native cues."); return false; }
-    TSet<FName> Names; TSet<FString> Selectors;
+    TSet<FString> Names,Selectors;
     for (const auto& Cue:Cues)
     {
-        if (Cue.CueId.IsNone() || Names.Contains(Cue.CueId) || Cue.SpokenLanguage.IsNone() ||
+        const FString Variant=Cue.CueId.ToString()+TEXT("|")+Cue.SpokenLanguage.ToString()+TEXT("|")+
+            Cue.SpeakerIdentity.ToString()+TEXT("|")+Cue.VoiceFamily.ToString();
+        if (Cue.CueId.IsNone() || Names.Contains(Variant) || Cue.SpokenLanguage.IsNone() ||
             Cue.DialogueId.IsValid()!=Cue.NodeId.IsValid() || !IsHash(Cue.TranscriptSha256) ||
             !FMath::IsFinite(Cue.CameraSeconds) || Cue.CameraSeconds<0 ||
             (Cue.bAutoAdvanceAfterVoice && !HasSound(Cue.Voice)))
         { Error=TEXT("Speech cues require unique names, exact text, language and supported timing."); return false; }
-        Names.Add(Cue.CueId);
+        Names.Add(Variant);
         if (Cue.DialogueId.IsValid())
         {
             const FString Key=Cue.DialogueId.ToString()+TEXT("|")+Cue.NodeId.ToString()+TEXT("|")+
@@ -124,7 +128,14 @@ void UOGNativeNarrativePresenter::Initialize(FSubsystemCollectionBase& Collectio
     }
     FString Error; FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(),Profile,Error);
     ProfileHandle=FOGPlayerProfileSettingsService::OnSettingsChanged().AddWeakLambda(this,[this](const FOGPlayerProfileSettings& P)
-    { Profile=P; if (Audio.IsValid()) Audio->ApplyProfile(P); });
+    {
+        const bool Changed=Profile.VoiceLanguage!=P.VoiceLanguage;
+        Profile=P;
+        // A language change cannot continue the previous waveform with another
+        // language's facial timing or silently count the interrupted line done.
+        if (Changed) StopMedia();
+        if (Audio.IsValid()) Audio->ApplyProfile(P);
+    });
     BackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(this,&ThisClass::Background);
     ForegroundHandle=FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddUObject(this,&ThisClass::Foreground);
     bInitialized=true;
@@ -156,6 +167,7 @@ void UOGNativeNarrativePresenter::Observe(const TArray<FOGWorldEvent>& Events)
 }
 void UOGNativeNarrativePresenter::ReleaseWorld()
 {
+    CancelAuthoredChoiceReview();
     StopMedia();
     if (Widget) Widget->RemoveFromParent(); Widget=nullptr;
     if (CreatedAudio)
@@ -166,6 +178,7 @@ void UOGNativeNarrativePresenter::ReleaseWorld()
 }
 void UOGNativeNarrativePresenter::SuspendDocument(bool Requeue)
 {
+    CancelAuthoredChoiceReview();
     if (Requeue && Active.DocumentId.IsValid()) Pending.AddUnique(Active.DocumentId);
     StopMedia(); if (Widget) Widget->RemoveFromParent(); Active={}; DocumentSources.Reset(); bPaused=false;
 }
@@ -207,6 +220,11 @@ bool UOGNativeNarrativePresenter::SaveProgress(int32 Next,bool Dismissed,FString
     Data->SetStringField(TEXT("viewer_id"),BoundRuler.ToString());
     Data->SetStringField(TEXT("source_receipt"),Active.ReceiptId.ToString());
     Data->SetStringField(TEXT("next_line"),FString::FromInt(Next));
+    if (!Dismissed && Next==LineIndex+1 && Fresh.Lines.IsValidIndex(LineIndex))
+    {
+        Data->SetStringField(TEXT("previous_line"),FString::FromInt(LineIndex));
+        Data->SetStringField(TEXT("presented_line_id"),Fresh.Lines[LineIndex].LineId);
+    }
     Data->SetBoolField(TEXT("finished"),Dismissed||Next==Active.Lines.Num());
     Data->SetBoolField(TEXT("dismissed"),Dismissed); Data->SetBoolField(TEXT("grants_character_knowledge"),false);
     FOGWorldEvent Event; Event.EventId=FOGEntityId::NewId(); Event.EventType=TEXT("narrative.presentation.advanced");
@@ -214,6 +232,8 @@ bool UOGNativeNarrativePresenter::SaveProgress(int32 Next,bool Dismissed,FString
     Event.PayloadJson=Encode(Data);
     if (!BoundStore->UpsertEntity(ProgressId(Active.DocumentId,BoundRuler),TEXT("narrative_presentation_progress"),Tick,
         Event.PayloadJson,Error) || !BoundStore->AppendWorldEvent(Event,Error)) return Fail();
+    if (!FOGNarrativeAuthorshipService(*BoundStore,Core->GetOptionalPackageHost()).ObservePresentation(Event,Tick,Error))
+        return Fail();
     if (!BoundStore->CommitTransaction(Error)) return Fail();
     return true;
 }
@@ -254,16 +274,20 @@ bool UOGNativeNarrativePresenter::OpenDocument(const FOGEntityId& Document,FStri
 }
 void UOGNativeNarrativePresenter::ShowLine()
 {
+    CancelAuthoredChoiceReview();
     StopMedia(); bPaused=false;
     if (!Active.Lines.IsValidIndex(LineIndex) || !Widget) return;
     const auto& Line=Active.Lines[LineIndex];
     // Hidden canonical names are not substitute presentation labels.
     Widget->Present(this,Active.Title,FString(),Line.Text,LineIndex+1==Active.Lines.Num());
+    Widget->PresentChoices(Line);
     const auto Source=Line.PresentationId.IsValid()?Line.PresentationId:Active.PresentationDefinitionId;
     if (Source.IsValid()) StartMedia(Source,FName(*Line.LineId),Line.Text,Line.SpeakerId);
 }
 void UOGNativeNarrativePresenter::NextLine()
 {
+    if (bApplyingAuthoredChoice) return;
+    CancelAuthoredChoiceReview();
     if (!Active.DocumentId.IsValid()) return;
     FString Error;
     if (!SaveProgress(LineIndex+1,false,Error)) { UE_LOG(LogTemp,Warning,TEXT("Discourse continuation: %s"),*Error); SuspendDocument(false); return; }
@@ -273,6 +297,8 @@ void UOGNativeNarrativePresenter::NextLine()
 }
 void UOGNativeNarrativePresenter::DismissDocument()
 {
+    if (bApplyingAuthoredChoice) return;
+    CancelAuthoredChoiceReview();
     if (!Active.DocumentId.IsValid()) return;
     FString Error;
     if (!SaveProgress(LineIndex,true,Error)) { UE_LOG(LogTemp,Warning,TEXT("Discourse dismissal: %s"),*Error); SuspendDocument(false); return; }
@@ -322,7 +348,8 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
     {
         const auto& Cue=Definition->Cues[I];
         const bool Key=Dialogue.IsValid()?(Cue.DialogueId==Dialogue&&Cue.NodeId==Node):Cue.CueId==CueName;
-        if (!Key || Cue.TranscriptSha256!=Hash || !MatchesSpeaker(Cue,Speaker)) continue;
+        const FName Language=Profile.VoiceLanguage.IsNone()?FName(TEXT("ja")):Profile.VoiceLanguage;
+        if (!Key || Cue.SpokenLanguage!=Language || Cue.TranscriptSha256!=Hash || !MatchesSpeaker(Cue,Speaker)) continue;
         if (Selected) return false;
         Selected=&Cue; Index=I;
     }
@@ -487,5 +514,69 @@ void UOGNativeNarrativePresenter::Tick(float Delta)
         if (Time>Cue.CameraSeconds) { Camera->Release(CameraHandle,this); CameraHandle.Invalidate(); }
         else Camera->UpdateSourceTime(CameraHandle,this,Time);
     }
-    if (HasDocument() && Cue.bAutoAdvanceAfterVoice && bSawPlayingVoice && !HasTransport) NextLine();
+    const bool HasUnselectedChoices=Active.Lines.IsValidIndex(LineIndex) &&
+        !Active.Lines[LineIndex].Choices.IsEmpty() && Active.Lines[LineIndex].SelectedChoiceId.IsEmpty();
+    if (HasDocument() && !HasUnselectedChoices && Cue.bAutoAdvanceAfterVoice && bSawPlayingVoice && !HasTransport) NextLine();
+}
+
+void UOGNativeNarrativePresenter::CancelAuthoredChoiceReview()
+{
+    PendingChoiceId.Reset(); PendingChoiceToken.Reset(); PendingChoiceRequest={};
+    if (auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGNarrativeSessionSubsystem>():nullptr)
+        Session->ClearAuthoredChoiceReview();
+    if (Widget && Active.Lines.IsValidIndex(LineIndex)) Widget->PresentChoices(Active.Lines[LineIndex]);
+}
+void UOGNativeNarrativePresenter::ReviewAuthoredChoice(const FString& ChoiceId)
+{
+    if (bApplyingAuthoredChoice || bBackground || !Widget || !Active.Lines.IsValidIndex(LineIndex)) return;
+    CancelAuthoredChoiceReview();
+    const auto& Line=Active.Lines[LineIndex];
+    if (!Line.SelectedChoiceId.IsEmpty()) return;
+    const auto* Choice=Line.Choices.FindByPredicate([&](const auto& Value){return Value.ChoiceId==ChoiceId;});
+    auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGNarrativeSessionSubsystem>():nullptr;
+    if (!Choice || !Session) return;
+    FOGAuthoredNarrativeChoiceReview Review; FString Error;
+    if (!Session->ReviewAuthoredChoice(Active.DocumentId,Line.LineId,ChoiceId,Review,Error))
+    {
+        UE_LOG(LogTemp,Warning,TEXT("Authored choice review: %s"),*Error);
+        Widget->PresentChoices(Line,FOGNativeUiStyle::ActionFailure(TEXT("narrative"),Error).ToString()); return;
+    }
+    if (Review.bAlreadySelected)
+    {
+        Active.Lines[LineIndex].SelectedChoiceId=Review.SelectedChoiceId;
+        Active.Lines[LineIndex].ChoiceSelectionReceipt=Review.SelectionReceipt;
+        Widget->PresentChoices(Active.Lines[LineIndex]); return;
+    }
+    const bool CanConfirm=Review.Preview.bCanApply&&!Review.ChoiceToken.IsEmpty();
+    if (CanConfirm)
+    { PendingChoiceId=ChoiceId; PendingChoiceToken=Review.ChoiceToken; PendingChoiceRequest=FOGEntityId::NewId(); }
+    Widget->PresentChoiceReview(Choice->Text,Review.Preview,CanConfirm);
+}
+void UOGNativeNarrativePresenter::ConfirmAuthoredChoice()
+{
+    if (bApplyingAuthoredChoice || bBackground || !Widget || !Core.IsValid() ||
+        PendingChoiceToken.IsEmpty() || !PendingChoiceRequest.IsValid() || !Active.Lines.IsValidIndex(LineIndex)) return;
+    auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGNarrativeSessionSubsystem>():nullptr;
+    if (!Session) return;
+    const FOGEntityId Document=Active.DocumentId,Receipt=Active.ReceiptId,Request=PendingChoiceRequest;
+    const FString LineId=Active.Lines[LineIndex].LineId,ChoiceId=PendingChoiceId,Token=PendingChoiceToken;
+    TGuardValue<bool> Applying(bApplyingAuthoredChoice,true);
+    FString Error;
+    const bool Success=Session->ConfirmAuthoredChoice(Document,LineId,ChoiceId,Token,Request,Error);
+    CancelAuthoredChoiceReview();
+    if (Document!=Active.DocumentId || Receipt!=Active.ReceiptId || !Widget ||
+        !Active.Lines.IsValidIndex(LineIndex) || Active.Lines[LineIndex].LineId!=LineId) return;
+    if (!Success)
+    {
+        UE_LOG(LogTemp,Warning,TEXT("Authored choice execution: %s"),*Error);
+        Widget->PresentChoices(Active.Lines[LineIndex],FOGNativeUiStyle::ActionFailure(TEXT("narrative"),Error).ToString());
+        return;
+    }
+    auto* Store=Core->GetWorldStore(); FOGAuthoredNarrativePresentation Fresh;
+    if (!Store || Store!=BoundStore ||
+        !FOGNarrativeAuthorshipService(*Store,Core->GetOptionalPackageHost()).ReadPresentation(
+            Document,BoundRuler,Core->GetCanonicalWorldTick(),Fresh,Error) ||
+        Fresh.ReceiptId!=Receipt || !Fresh.Lines.IsValidIndex(LineIndex) || Fresh.Lines[LineIndex].LineId!=LineId)
+    { SuspendDocument(); return; }
+    Active=MoveTemp(Fresh); Widget->PresentChoices(Active.Lines[LineIndex]);
 }

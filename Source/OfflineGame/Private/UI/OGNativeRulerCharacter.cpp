@@ -6,6 +6,10 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGNativeCombatAbility.h"
+#include "Progression/OGClassRecognitionService.h"
+#include "Progression/OGGrandCompetition.h"
+#include "World/OGExistentialContinuity.h"
+#include "UI/OGNativeCombatHistoryWidget.h"
 #include "Objects/OGObjectActionDefinition.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
@@ -77,6 +81,15 @@ FString HistoryCaption(FName Type)
     if (Type==TEXT("character.form_changed")) return TEXT("Form changed");
     if (Type==TEXT("character_injured")) return TEXT("Injury recorded");
     if (Type==TEXT("character_healed")) return TEXT("Recovery recorded");
+    if (Type==TEXT("class.recognized")) return TEXT("Class mastery recognized");
+    if (Type==TEXT("class.grand_appointed")) return TEXT("Grand mandate attained");
+    if (Type==TEXT("class.grand_vacated")) return TEXT("Grand mandate relinquished");
+    if (Type==TEXT("class.grand_mandate_updated")) return TEXT("Grand mandate changed");
+    if (Type==TEXT("class.grand_competition_opened")) return TEXT("Grand contest begun");
+    if (Type==TEXT("class.grand_competition_resolved")) return TEXT("Grand contest concluded");
+    if (Type==TEXT("individual.died")) return TEXT("Physical death recorded");
+    if (Type==TEXT("individual.revived")) return TEXT("Restoration recorded");
+    if (Type==TEXT("individual.regressed") || Type==TEXT("individual.reincarnated")) return TEXT("New incarnation begun");
     return TEXT("Character event recorded");
 }
 FString ManifestationCaption(const FOGRosterIdentityViewModel& Identity,const FOGEntityId& Id)
@@ -101,6 +114,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         CharacterHistoryBefore=CharacterHistoryNext=FOGWorldEventCursor();
         CharacterHistoryBack.Reset();
         CharacterSkillVisibleCount=24;
+        CharacterContestVisibleCount=12;
         CharacterSkillQuery.Reset(); CharacterSkillState=NAME_None;
         ComparedManifestation=FOGEntityId();
     }
@@ -116,6 +130,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
     static const TCHAR* More[]={TEXT("Forms"),TEXT("Manifestations"),TEXT("History")};
     for (int32 I=0;I<3;++I)
         AddCompactAction(Utilities,More[I],FString::Printf(TEXT("character/section/%d"),I+4),CharacterSection==I+4);
+    AddCompactAction(Utilities,TEXT("Classes & Grand"),TEXT("character/section/7"),CharacterSection==7);
     AddCompactAction(Utilities,TEXT("Interactions"),TEXT("interaction/open"));
     FOGManifestationDetailViewModel Detail;
     FString Error;
@@ -129,7 +144,19 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         AddMessage(Parent,FString::Printf(TEXT("Level %d  ·  %s"),Detail.Level,*Detail.CurrentRarity.ToString()),20,CharacterInk);
         if (Detail.RankId.IsValid()) AddMessage(Parent,TEXT("Rank  ·  ")+ContentCaption(TEXT("rank"),Detail.RankId,TEXT("Recorded rank")),19,CharacterInk);
         for (const auto& Class:Detail.ClassIds) AddMessage(Parent,ContentCaption(TEXT("class"),Class,TEXT("Recognized class")),18,CharacterQuiet);
-        AddMessage(Parent,Detail.WorldModeAnchorTerritoryId.IsValid()?TEXT("Anchored in a territory"):TEXT("Available for deployment"),17,CharacterQuiet);
+        FOGExistentialContinuityView Continuity;
+        if (FOGExistentialContinuityService(*Store).Read(Selected.ManifestationId,Core->GetCanonicalWorldTick(),Continuity,Error,Core->GetOptionalPackageHost()))
+        {
+            if (Continuity.Status==TEXT("alive"))
+                AddMessage(Parent,Detail.WorldModeAnchorTerritoryId.IsValid()?TEXT("Anchored in a territory"):TEXT("Available for deployment"),17,CharacterQuiet);
+            else
+            {
+                AddMessage(Parent,Continuity.LifeState==TEXT("dead")?TEXT("PHYSICAL DEATH"):
+                    Continuity.Status==TEXT("terminal")?TEXT("CONCLUDED LIFE"):TEXT("LIFE & RECOVERY"),21,CharacterAccent);
+                AddMessage(Parent,Continuity.Description.ToString(),17,CharacterQuiet);
+            }
+        }
+        else AddMessage(Parent,FOGNativeUiStyle::ActionFailure(TEXT("individual recovery"),Error).ToString(),17,CharacterQuiet);
         AddMessage(Parent,TEXT("STATISTICS"),22,CharacterAccent);
         FOGCombatStats Stats;
         if (Session->ReadOwnedManifestationStats(Identity.IdentityId,Selected.ManifestationId,Stats,Error))
@@ -222,6 +249,79 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         }
         BuildCharacterComparison(Parent,Identity,Selected);
         BuildManifestationManagement(Identity,Selected,Parent);
+    }
+    else if (CharacterSection==7)
+    {
+        const int64 Tick=Core->GetCanonicalWorldTick();
+        AddMessage(Parent,TEXT("CLASSES & GRAND MANDATES"),22,CharacterAccent);
+        AddMessage(Parent,TEXT("An attained Crown and an appointed Grand mandate are distinct. A change of Grand bearer does not erase earned Crown mastery."),17,CharacterQuiet);
+        TArray<FOGEntityClassRecord> Classes;
+        if (!Store->ListEntityClasses(Selected.ManifestationId,Classes,Error))
+        { AddMessage(Parent,FOGNativeUiStyle::ActionFailure(TEXT("class mastery"),Error).ToString(),17,CharacterQuiet); return; }
+        Classes.Sort([](const auto& A,const auto& B){return A.ClassId.ToString()<B.ClassId.ToString();});
+        for (const auto& Class:Classes)
+        {
+            if (Class.OwnerEntityId!=Selected.ManifestationId || Class.RecognizedWorldTick>Tick || Class.UpdatedWorldTick>Tick) continue;
+            AddMessage(Parent,ContentCaption(TEXT("class"),Class.ClassId,TEXT("Recognized Class")),21,CharacterAccent);
+            AddMessage(Parent,Class.AttainedTier==TEXT("crown")?TEXT("Crown mastery attained"):
+                Class.AttainedTier==TEXT("normal")?TEXT("Class mastery recognized"):
+                ContentCaption(TEXT("class_tier"),FOGContentId(Class.AttainedTier.ToString()),TEXT("Recorded mastery")),18,CharacterInk);
+            const FName Expression=Class.CurrentExpressionState;
+            const FString ExpressionText=Expression==TEXT("expressible")?TEXT("Class powers may be expressed"):
+                Expression==TEXT("suppressed")?TEXT("Class expression is suppressed"):
+                Expression==TEXT("sealed")?TEXT("Class expression is sealed"):
+                Expression==TEXT("dormant")?TEXT("Class expression is dormant"):
+                ContentCaption(TEXT("class_expression"),FOGContentId(Expression.ToString()),TEXT("Class expression recorded"));
+            AddMessage(Parent,ExpressionText,17,CharacterQuiet);
+            bool Active=false;
+            if (!FOGClassRecognitionService::ReadActiveMandateAt(*Store,Class.ClassId,Selected.ManifestationId,Tick,Active,Error))
+                AddMessage(Parent,FOGNativeUiStyle::ActionFailure(TEXT("Grand mandate"),Error).ToString(),17,CharacterQuiet);
+            else AddMessage(Parent,Active?TEXT("GRAND BEARER · Current mandate"):TEXT("No active Grand mandate held by this Manifestation"),18,Active?CharacterAccent:CharacterQuiet);
+        }
+        if (Classes.IsEmpty()) AddMessage(Parent,TEXT("No Class mastery is recorded for this Manifestation yet."),17,CharacterQuiet);
+        AddMessage(Parent,TEXT("GRAND COMPETITIONS"),22,CharacterAccent);
+        TArray<FOGGrandCompetitionView> Contests;
+        if (!FOGGrandCompetitionService(*Store).List(Selected.ManifestationId,Contests,Error))
+        { AddMessage(Parent,FOGNativeUiStyle::ActionFailure(TEXT("Grand competitions"),Error).ToString(),17,CharacterQuiet); return; }
+        Contests.RemoveAll([&](const auto& Contest){return Contest.UpdatedWorldTick>Tick || !Contest.Contenders.Contains(Selected.ManifestationId);});
+        const auto* CurrentBattle=Core->GetOwnedNativeEncounter();
+        TArray<FOGCombatHistoryView> History;
+        if (!Core->ReadCombatHistory(History,Error)) { FOGNativeUiStyle::ActionFailure(TEXT("combat history"),Error); History.Reset(); }
+        // A newly acquired individual does not disclose another Ruler's
+        // private battle history merely by becoming selectable here.
+        Contests.RemoveAll([&](const auto& Contest)
+        {
+            return Contest.UpdatedWorldTick<Selected.AcquisitionWorldTick ||
+                (!History.ContainsByPredicate([&](const auto& Row){return Row.BattleId==Contest.BattleId;}) &&
+                 (!CurrentBattle || CurrentBattle->GetState().BattleId!=Contest.BattleId || Core->GetOwnedBattleRulerId()!=Session->BoundRulerId));
+        });
+        const auto ClaimantName=[&](const FOGEntityId& Claimant)
+        {
+            for (const auto& Known:Session->OwnedRoster)
+                if (Known.Manifestations.ContainsByPredicate([&](const auto& Copy){return Copy.ManifestationId==Claimant;}))
+                    return ContentCaption(TEXT("identity"),Known.IdentityId,TEXT("Owned individual"))+TEXT(" · ")+ManifestationCaption(Known,Claimant);
+            return FString(TEXT("Competing claimant"));
+        };
+        for (int32 Index=0;Index<FMath::Min(CharacterContestVisibleCount,Contests.Num());++Index)
+        {
+            const auto& Contest=Contests[Index];
+            AddMessage(Parent,ContentCaption(TEXT("class"),Contest.ClassId,TEXT("Recorded Class")),20,CharacterAccent);
+            const FString Status=Contest.State==TEXT("active")?TEXT("Awaiting the contest's conclusion"):
+                Contest.State==TEXT("incumbent_retained")?TEXT("The incumbent prevailed and retained the mandate"):
+                Contest.State==TEXT("appointed")?TEXT("A Grand bearer was appointed through this contest"):
+                Contest.State==TEXT("superseded")?TEXT("The seat changed during the contest; this result made no new appointment"):
+                TEXT("The contest concluded without a qualified successor");
+            AddMessage(Parent,Status,18,CharacterInk);
+            if (Contest.Winner.IsValid()) AddMessage(Parent,TEXT("Victorious claimant · ")+ClaimantName(Contest.Winner),17,CharacterQuiet);
+            for (const auto& Claimant:Contest.Contenders) AddMessage(Parent,ClaimantName(Claimant),16,CharacterQuiet);
+            if (CurrentBattle && CurrentBattle->GetState().BattleId==Contest.BattleId &&
+                CurrentBattle->GetState().Status==EOGTurnBattleStatus::Running && Core->GetOwnedBattleRulerId()==Session->BoundRulerId)
+                AddAction(Parent,TEXT("RETURN TO THE CONTEST"),TEXT("character/contest-world/")+Contest.BattleId.ToString());
+            if (History.ContainsByPredicate([&](const auto& Row){return Row.BattleId==Contest.BattleId;}))
+                AddAction(Parent,TEXT("OPEN CONTEST HISTORY"),TEXT("character/contest-history/")+Contest.BattleId.ToString());
+        }
+        if (Contests.IsEmpty()) AddMessage(Parent,TEXT("This Manifestation has no recorded Grand contests."),17,CharacterQuiet);
+        if (CharacterContestVisibleCount<Contests.Num()) AddAction(Parent,TEXT("EARLIER CONTESTS"),TEXT("character/class-contests-more"));
     }
     else if (CharacterSection==6)
     {
@@ -356,7 +456,35 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
     const auto& Identity=Session->OwnedRoster[OpenIdentityIndex];
     SavePageScroll();
     if (Action.StartsWith(TEXT("character/section/")))
-    { CharacterSection=FMath::Clamp(FCString::Atoi(*Action.Mid(18)),0,6); }
+    { CharacterSection=FMath::Clamp(FCString::Atoi(*Action.Mid(18)),0,7); }
+    else if (Action==TEXT("character/class-contests-more"))
+    { CharacterContestVisibleCount=static_cast<int32>(FMath::Min<int64>(MAX_int32,static_cast<int64>(CharacterContestVisibleCount)+12)); }
+    else if (Action.StartsWith(TEXT("character/contest-world/")) || Action.StartsWith(TEXT("character/contest-history/")))
+    {
+        const bool World=Action.StartsWith(TEXT("character/contest-world/")); int32 Slash=INDEX_NONE; FGuid Guid;
+        Action.FindLastChar(TEXT('/'),Slash);
+        if (Slash==INDEX_NONE || !FGuid::Parse(Action.Mid(Slash+1),Guid) || !Guid.IsValid() ||
+            !Identity.Manifestations.ContainsByPredicate([&](const auto& Copy){return Copy.ManifestationId==CharacterSectionManifestation;})) return true;
+        auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>(); auto* Store=Core?Core->GetWorldStore():nullptr;
+        bool Found=false; FOGGrandCompetitionView Contest; FString Error; const FOGEntityId BattleId(Guid);
+        if (!Store || !FOGGrandCompetitionService(*Store).Read(BattleId,Found,Contest,Error) || !Found ||
+            !Contest.Contenders.Contains(CharacterSectionManifestation)) return true;
+        if (World)
+        {
+            const auto* Battle=Core->GetOwnedNativeEncounter();
+            if (!Battle || Battle->GetState().BattleId!=BattleId || Battle->GetState().Status!=EOGTurnBattleStatus::Running ||
+                Core->GetOwnedBattleRulerId()!=Session->BoundRulerId) return true;
+            if (!Session->EnterWorld(Error)) LastUiError=Error;
+        }
+        else
+        {
+            TArray<FOGCombatHistoryView> History;
+            if (!Core->ReadCombatHistory(History,Error) || !History.ContainsByPredicate([&](const auto& Row){return Row.BattleId==BattleId;})) return true;
+            if (auto* Panel=CreateWidget<UOGNativeCombatHistoryWidget>(GetOwningPlayer(),UOGNativeCombatHistoryWidget::StaticClass()))
+            { Panel->AddToViewport(90); Panel->Open(BattleId); }
+            return true;
+        }
+    }
     else if (Action==TEXT("character/skills-more"))
     { CharacterSkillVisibleCount=static_cast<int32>(FMath::Min<int64>(MAX_int32,static_cast<int64>(CharacterSkillVisibleCount)+24)); BuildCharacterSkillRows(); return true; }
     else if (Action==TEXT("character/skill-state"))

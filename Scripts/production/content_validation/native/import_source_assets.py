@@ -54,19 +54,61 @@ def enum(enum_type, name):
     return getattr(enum_type, name)
 
 
-def material(path, project, sources):
+def native_source(path, expected_class, project, sources, produced):
     require(isinstance(path, str) and re.fullmatch(r'/Game/[A-Za-z0-9_/]+\.[A-Za-z0-9_]+', path),
-            'Static mesh material slots require exact existing source-owned material objects')
+            'A native dependency requires an exact existing source-owned object')
     package, name = path.split('.')
     require(package.rsplit('/', 1)[1] == name, 'Material must identify the actual top-level native asset')
     source = project.parent / 'Content' / (package.removeprefix('/Game/') + '.uasset')
-    require(str(source) in sources and digest(source) == sources[str(source)], 'Material input is not byte-pinned')
+    expected = sources.get(str(source), produced.get(str(source)))
+    require(expected and digest(source) == expected, 'Native dependency is not pinned or produced earlier by this exact job')
     loaded = unreal.EditorAssetLibrary.load_asset(path)
-    require(isinstance(loaded, unreal.MaterialInterface), 'Actual material asset is unavailable: ' + path)
+    require(isinstance(loaded, expected_class), 'Actual native dependency has another type or is unavailable: ' + path)
     return loaded
 
 
-def import_one(row, scope, project, sources):
+def material_instance(source, destination, leaf, project, sources, produced):
+    description = read(source)
+    exact_fields(description, ('schema', 'parent', 'scalars', 'vectors', 'textures'))
+    require(description['schema'] == 'noworld.material-instance/1', 'Actual material instance source is required')
+    parent = native_source(description['parent'], unreal.MaterialInterface, project, sources, produced)
+    factory = unreal.MaterialInstanceConstantFactoryNew()
+    factory.set_editor_property('initial_parent', parent)
+    instance = unreal.AssetToolsHelpers.get_asset_tools().create_asset(
+        leaf, destination, unreal.MaterialInstanceConstant, factory)
+    require(isinstance(instance, unreal.MaterialInstanceConstant), 'Native material instance creation failed')
+    editor = unreal.MaterialEditingLibrary
+    available = {'scalars': editor.get_scalar_parameter_names(parent),
+                 'vectors': editor.get_vector_parameter_names(parent),
+                 'textures': editor.get_texture_parameter_names(parent)}
+    for kind in ('scalars', 'vectors', 'textures'):
+        values = description[kind]
+        require(isinstance(values, dict), 'Material parameters must identify actual named values')
+        names = {str(name).casefold(): str(name) for name in available[kind]}
+        seen = set()
+        for requested, value in values.items():
+            folded = requested.casefold()
+            require(folded not in seen and folded in names, 'Material parameter is duplicate or absent from the actual parent')
+            seen.add(folded)
+            parameter = names[folded]
+            if kind == 'scalars':
+                require(type(value) in (int, float) and math.isfinite(value) and abs(value) <= 3.402823466e38,
+                        'Material scalar must fit the actual native finite float representation')
+                success = editor.set_material_instance_scalar_parameter_value(instance, parameter, value)
+            elif kind == 'vectors':
+                require(isinstance(value, list) and len(value) == 4 and
+                        all(type(n) in (int, float) and math.isfinite(n) and abs(n) <= 3.402823466e38 for n in value),
+                        'Material vector must contain four finite native float components in linear space')
+                success = editor.set_material_instance_vector_parameter_value(instance, parameter, unreal.LinearColor(*value))
+            else:
+                texture = native_source(value, unreal.Texture, project, sources, produced)
+                success = editor.set_material_instance_texture_parameter_value(instance, parameter, texture)
+            require(success, 'Native material rejected an actual source parameter: ' + parameter)
+    editor.update_material_instance(instance)
+    return instance
+
+
+def import_one(row, scope, project, sources, produced):
     name = row['relative_path']
     require(re.fullmatch(r'[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', name), 'Invalid native output name')
     package = scope + '/' + name
@@ -80,6 +122,7 @@ def import_one(row, scope, project, sources):
     kind = row['kind']
     options = None
     materials = []
+    asset = None
     if kind == 'Texture2D':
         require(source.suffix.lower() in ('.png', '.tga', '.jpg', '.jpeg', '.bmp', '.exr'), 'Unsupported texture source format')
         exact_fields(settings, ('srgb', 'compression_settings', 'lod_group', 'mip_gen_settings'))
@@ -107,7 +150,7 @@ def import_one(row, scope, project, sources):
                     'transform_vertex_to_absolute', 'one_convex_hull_per_ucx'):
             require(type(settings[key]) is bool, 'Mesh import options must be explicit booleans')
         require(isinstance(settings['material_slots'], list), 'Each actual mesh material slot must be explicitly bound')
-        materials = [material(path, project, sources) for path in settings['material_slots']]
+        materials = [native_source(path, unreal.MaterialInterface, project, sources, produced) for path in settings['material_slots']]
         factory = unreal.FbxFactory()
         options = unreal.FbxImportUI()
         for key, value in (('automated_import_should_detect_type', False), ('import_mesh', True),
@@ -127,22 +170,28 @@ def import_one(row, scope, project, sources):
         data.set_editor_property('import_uniform_scale', settings['uniform_scale'])
         data.set_editor_property('normal_import_method', enum(unreal.FBXNormalImportMethod, settings['normal_import_method']))
         asset_class = unreal.StaticMesh
+    elif kind == 'MaterialInstanceConstant':
+        require(source.suffix.lower() == '.json', 'Material instance source must be its actual JSON construction')
+        exact_fields(settings, ())
+        asset_class = unreal.MaterialInstanceConstant
+        asset = material_instance(source, destination, leaf, project, sources, produced)
     else:
         raise ValueError('Unsupported native asset kind; a real source adapter is required')
-    task = unreal.AssetImportTask()
-    for key, value in (('filename', str(source)), ('destination_path', destination), ('destination_name', leaf),
-                       ('automated', True), ('async_', False), ('replace_existing', False),
-                       ('replace_existing_settings', False), ('save', False), ('factory', factory)):
-        task.set_editor_property(key, value)
-    if options is not None:
-        task.set_editor_property('options', options)
-    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
-    objects = list(task.get_objects())
-    require(len(objects) == 1 and isinstance(objects[0], asset_class) and
-            unreal.EditorAssetLibrary.get_path_name_for_loaded_asset(objects[0]) == expected and
-            set(task.get_editor_property('imported_object_paths')) == {expected},
-            'Importer did not produce the exact single requested asset; preserve partial output for diagnosis')
-    asset = objects[0]
+    if asset is None:
+        task = unreal.AssetImportTask()
+        for key, value in (('filename', str(source)), ('destination_path', destination), ('destination_name', leaf),
+                           ('automated', True), ('async_', False), ('replace_existing', False),
+                           ('replace_existing_settings', False), ('save', False), ('factory', factory)):
+            task.set_editor_property(key, value)
+        if options is not None:
+            task.set_editor_property('options', options)
+        unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+        objects = list(task.get_objects())
+        require(len(objects) == 1 and set(task.get_editor_property('imported_object_paths')) == {expected},
+                'Importer did not produce the exact single requested asset; preserve partial output for diagnosis')
+        asset = objects[0]
+    require(isinstance(asset, asset_class) and unreal.EditorAssetLibrary.get_path_name_for_loaded_asset(asset) == expected,
+            'Native producer returned another object path or class')
     if kind == 'Texture2D':
         asset.set_editor_property('srgb', settings['srgb'])
         asset.set_editor_property('compression_settings', enum(unreal.TextureCompressionSettings, settings['compression_settings']))
@@ -151,7 +200,7 @@ def import_one(row, scope, project, sources):
     elif kind == 'SoundWave':
         for key in ('looping', 'volume', 'pitch'):
             asset.set_editor_property(key, settings[key])
-    else:
+    elif kind == 'StaticMesh':
         require(len(asset.get_editor_property('static_materials')) == len(materials),
                 'Actual mesh material slots differ from the explicit source mapping')
         for index, value in enumerate(materials):
@@ -189,7 +238,11 @@ def main():
             'Actual import subtree is already occupied')
     names = [row['relative_path'].casefold() for row in plan['assets']]
     require(names and len(set(names)) == len(names), 'Import outputs must be unique')
-    outputs = [import_one(row, scope, project, sources) for row in plan['assets']]
+    outputs, produced = [], {}
+    for row in plan['assets']:
+        output = import_one(row, scope, project, sources, produced)
+        outputs.append(output)
+        produced[output['path']] = output['sha256']
     expected_assets = {row['asset'] for row in outputs}
     require(set(unreal.EditorAssetLibrary.list_assets(scope, recursive=True, include_folder=False)) == expected_assets,
             'Native import introduced undeclared objects')

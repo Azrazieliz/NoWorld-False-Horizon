@@ -177,11 +177,16 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
         Row->SetArrayField(TEXT("document_kinds"),Names(R.DocumentKinds)); Row->SetBoolField(TEXT("constructed_truth"),R.bAllowConstructedTruth);
         Row->SetBoolField(TEXT("hypotheses"),R.bAllowHypotheses); Row->SetBoolField(TEXT("ambiguity"),R.bAllowMetaphysicalAmbiguity);
         Row->SetBoolField(TEXT("mysteries"),R.bAllowMysteries); Row->SetBoolField(TEXT("player_only_perspective"),R.bAllowPlayerOnlyPerspective);
+        Row->SetBoolField(TEXT("teaches_presented_claims"),R.bTeachPresentedClaims);
+        Row->SetArrayField(TEXT("player_choice_commands"),Names(R.PlayerChoiceCommands));
         if (!R.FoundationValueJson.IsEmpty() && D.Perspective==EOGIntelligencePerspective::WorldAuthor)
         { FObject Foundation; if (!Parse(R.FoundationValueJson,Foundation,Error)) return false; Row->SetObjectField(TEXT("foundation"),Foundation); }
         Rules.Add(MakeShared<FJsonValueObject>(Row));
     }
     Out->SetArrayField(TEXT("rules"),Rules);
+    FObject Choices;
+    if (!ProjectCommandOptions(D,Perspective,C,Choices,Error)) return false;
+    Out->SetObjectField(TEXT("command_options"),Choices);
     int32 Count=0; int64 Bytes=0; bool Complete=true;
     for (FName Kind:{FName(TEXT("narrative_assertion")),FName(TEXT("narrative_document")),FName(TEXT("narrative_mystery"))})
     {
@@ -415,7 +420,7 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
         for (const auto& Row:Lines)
         {
             if (!Row || Row->Type!=EJson::Object) return false; const auto Line=Row->AsObject(); FString LineKey,Text,MediaId;
-            if (!Keys(Line,{TEXT("key"),TEXT("speaker_id"),TEXT("text"),TEXT("claim_refs"),TEXT("knowledge_witnesses"),TEXT("presentation_id")},Error) ||
+            if (!Keys(Line,{TEXT("key"),TEXT("speaker_id"),TEXT("text"),TEXT("claim_refs"),TEXT("knowledge_witnesses"),TEXT("presentation_id"),TEXT("choices")},Error) ||
                 !Line->TryGetStringField(TEXT("key"),LineKey) || !Token(LineKey) || LineKeys.Contains(LineKey) ||
                 !Line->TryGetStringField(TEXT("text"),Text) || Text.IsEmpty()) return false;
             LineKeys.Add(LineKey); const auto Speaker=Id(Line,TEXT("speaker_id"));
@@ -455,11 +460,15 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
                 Resolved.Add(MakeShared<FJsonValueString>(Claim.ToString()));
             }
             Line->TryGetStringField(TEXT("presentation_id"),MediaId); if (!MediaSource(MediaId)) return false;
-            auto Output=Copy(Line); Output->SetArrayField(TEXT("claim_refs"),Resolved); Accepted.Add(MakeShared<FJsonValueObject>(Output));
+            auto Output=Copy(Line); Output->SetArrayField(TEXT("claim_refs"),Resolved);
+            if (!AdmitLineChoices(*R,PlayerOnly,P.PerspectiveId,Viewer,Location,Memory?*Memory:FObject(),Line,Output,Error)) return false;
+            Accepted.Add(MakeShared<FJsonValueObject>(Output));
         }
         const auto Entity=DocumentId(P,Key),Receipt=Stable(Entity.ToString()+TEXT(":authored"));
         auto State=Copy(Item); State->RemoveField(TEXT("evidence_nodes")); State->SetArrayField(TEXT("evidence_event_ids"),EvidenceRows);
         State->SetArrayField(TEXT("lines"),Accepted); State->SetArrayField(TEXT("presentation_sources"),Media);
+        State->SetBoolField(TEXT("teaches_presented_claims"),R->bTeachPresentedClaims);
+        State->SetStringField(TEXT("presented_knowledge_json"),R->PresentedKnowledgeJson);
         State->SetStringField(TEXT("schema"),TEXT("noworld.narrative-document.v1")); Provenance(State,Receipt);
         if (!Publish(Entity,TEXT("narrative_document"),TEXT("narrative.authored"),Viewer,State)) return false;
     }
@@ -528,7 +537,16 @@ bool FOGNarrativeAuthorshipService::ReadPresentation(const FOGEntityId& Document
     {
         const auto Line=Value->AsObject(); FOGAuthoredNarrativeLine View;
         View.LineId=Line->GetStringField(TEXT("key")); View.SpeakerId=Id(Line,TEXT("speaker_id")); View.Text=Line->GetStringField(TEXT("text"));
-        FString Media; Line->TryGetStringField(TEXT("presentation_id"),Media); View.PresentationId=FOGContentId(Media); Out.Lines.Add(MoveTemp(View));
+        FString Media; Line->TryGetStringField(TEXT("presentation_id"),Media); View.PresentationId=FOGContentId(Media);
+        const FValues* Choices=nullptr;
+        if (Line->TryGetArrayField(TEXT("choices"),Choices))
+            for (const auto& ValueChoice:*Choices)
+            {
+                const auto Choice=ValueChoice->AsObject(); FOGAuthoredNarrativeChoice Item;
+                Item.ChoiceId=Choice->GetStringField(TEXT("key")); Item.Text=Choice->GetStringField(TEXT("text")); View.Choices.Add(MoveTemp(Item));
+            }
+        if (!View.Choices.IsEmpty() && !ReadChoiceSelection(Document,Viewer,View.LineId,Tick,View.SelectedChoiceId,View.ChoiceSelectionReceipt,Error)) return false;
+        Out.Lines.Add(MoveTemp(View));
     }
     return true;
 }

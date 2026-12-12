@@ -860,8 +860,12 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
     Request->SetStringField(TEXT("actor_id"),Context.ActorId.ToString()); Request->SetObjectField(TEXT("definition_provenance"),Provenance);
     Request->SetObjectField(TEXT("biography_fact"),Biography); Request->SetStringField(TEXT("summary"),Rule->ReportSummary.ToString());
     Request->SetArrayField(TEXT("consumed_resources"),SelectedCosts); Request->SetObjectField(TEXT("world_state_inputs"),Context.Evidence);
+    TArray<FOGEntityId> Related={SourceEventId,Context.ActorId,Before.LocationId,Before.ContractRulerId,Causal.Root};
+    const auto Mechanism=Context.Bindings.FindRef(TEXT("mechanism"));
+    if (Mechanism.IsValid())
+    { Request->SetStringField(TEXT("continuity_mechanism_id"),Mechanism.ToString()); Related.AddUnique(Mechanism); }
     if (!ReceiptEffects(Rule->Effects,Context,Request,OutError) ||
-        !Emit(Store,RequestId,LifeEvent(Rule->Transition),EntityId,WorldTick,Request,{SourceEventId,Context.ActorId,Before.LocationId,Before.ContractRulerId,Causal.Root},OutError)) return false;
+        !Emit(Store,RequestId,LifeEvent(Rule->Transition),EntityId,WorldTick,Request,Related,OutError)) return false;
     bool EffectsApplied=false; FString FailureReason;
     if (!ExecuteEffects(Rule->Effects,Execute,Context,RequestId,EffectsApplied,FailureReason,OutError)) return false;
     if (!EffectsApplied) return Blocked(Store,Transaction,TEXT("individual.rule_blocked"),EntityId,SourceEventId,RuleId,RequestId,

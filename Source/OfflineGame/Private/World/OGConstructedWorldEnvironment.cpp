@@ -1,0 +1,161 @@
+#include "World/OGWorldConstructionComponent.h"
+#include "World/OGWorldSimulationReceiver.h"
+#include "World/OGWorldSurfaceComponent.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "PhysicsEngine/BodyInstance.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "CollisionQueryParams.h"
+
+bool UOGWorldConstructionComponent::HasAdmittedWorldContent() const
+{
+    if (!IsInGameThread() || !IsRegistered() || bClearing || !GetOwner() || GetOwner()->IsActorBeingDestroyed() ||
+        !Definition || !Definition->Environment.bEnabled || !ConstructionId.IsValid() ||
+        Snapshot.Request.RequestId!=ConstructionId || !Snapshot.ReceiptId.IsValid() ||
+        !ParentFrame.IsValid() || ParentFrame->GetOwner()!=GetOwner() ||
+        !ParentFrame->IsAvailableForWorldPlacement() || !ParentFrame->GetComponentTransform().IsValid() ||
+        !ParentFrame->GetComponentScale().Equals(FVector::OneVector)) return false;
+    auto* GI=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    auto* Current=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    auto* Store=Current?Current->GetWorldStore():nullptr; FString Error;
+    return Current && Current==Core.Get() && Current->IsCoreReady() && Store && Store->IsOpen() &&
+        !Store->IsWriteTransactionActive() && Source && Source->ValidateResidency(Error);
+}
+
+bool UOGWorldConstructionComponent::HasPublishedEnvironment() const
+{
+    if (!HasAdmittedWorldContent() || bRefresh || Residency!=EOGWorldConstructionResidency::Ready ||
+        Preparation!=EPreparation::None || Frames.Num()!=Snapshot.Nodes.Num() ||
+        (Meshes.IsEmpty() && Surfaces.IsEmpty())) return false;
+    for (const auto& Frame:Frames)
+        if (!IsValid(Frame.Get()) || !Frame->IsAvailableForWorldPlacement()) return false;
+    for (const auto& Mesh:Meshes)
+        if (!IsValid(Mesh.Get()) || !Mesh->IsRegistered()) return false;
+    for (const auto& Surface:Surfaces)
+        if (!IsValid(Surface.Get()) || !Surface->IsRegistered() || !Surface->IsPublished()) return false;
+    return true;
+}
+
+bool UOGWorldConstructionComponent::IsWorldContentReadyForEntry() const
+{
+    return HasPublishedEnvironment() && Definition->Environment.bProvidesWorldEntry;
+}
+
+bool UOGWorldConstructionComponent::RequiresWorldEntryReadiness() const
+{
+    // The composition flag covers the interval before the source has loaded;
+    // an admitted source may also explicitly claim entry responsibility.
+    return bRequiredForWorldEntry || (Definition && Definition->Environment.bProvidesWorldEntry);
+}
+
+bool UOGWorldConstructionComponent::CoversWorldPosition(const FVector& Position) const
+{
+    if (Position.ContainsNaN() || !HasAdmittedWorldContent()) return false;
+    const FVector Local=ParentFrame->GetComponentTransform().InverseTransformPosition(Position);
+    if (Local.ContainsNaN()) return false;
+    const auto& Domain=Definition->Environment;
+    return Local.X>=Domain.BoundsMinimum.X && Local.X<=Domain.BoundsMaximum.X &&
+        Local.Y>=Domain.BoundsMinimum.Y && Local.Y<=Domain.BoundsMaximum.Y &&
+        Local.Z>=Domain.BoundsMinimum.Z && Local.Z<=Domain.BoundsMaximum.Z;
+}
+
+bool UOGWorldConstructionComponent::ResolveRecoveryPosition(FVector& Out) const
+{
+    // A geographic construction is not authority to invent a safe spawn,
+    // checkpoint or recovery. The existing actual last-safe-body path remains.
+    Out=FVector::ZeroVector; return false;
+}
+
+bool UOGWorldConstructionComponent::IsGroundStreaming() const
+{
+    return HasAdmittedWorldContent() && (bRefresh || Residency==EOGWorldConstructionResidency::Loading ||
+        Residency==EOGWorldConstructionResidency::Realizing ||
+        Surfaces.ContainsByPredicate([](const auto& Surface)
+        { return IsValid(Surface.Get()) && !Surface->IsUnavailable() && !Surface->IsPublished(); }));
+}
+
+bool UOGWorldConstructionComponent::TraceEnvironmentGround(const FVector& Position,FHitResult& OutHit) const
+{
+    OutHit=FHitResult();
+    if (!CoversWorldPosition(Position) || !HasPublishedEnvironment()) return false;
+    const auto& Domain=Definition->Environment;
+    const FVector Start=Position+FVector(0,0,Domain.GroundTraceAboveCentimeters);
+    const FVector End=Position-FVector(0,0,Domain.GroundTraceBelowCentimeters);
+    if (Start.ContainsNaN() || End.ContainsNaN()) return false;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(OGConstructedGround),true);
+    Params.bReturnFaceIndex=true; bool bFound=false;
+    const auto Accept=[&](const FHitResult& Hit)
+    {
+        FOGEntityId Location;
+        if (!FMath::IsFinite(Hit.Time) || Hit.ImpactPoint.ContainsNaN() || !ResolveHitLocation(Hit,Location)) return;
+        if (!bFound || Hit.Time<OutHit.Time) { OutHit=Hit; bFound=true; }
+    };
+    for (const auto& Pair:MeshGroups)
+    {
+        const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Pair.Key;});
+        auto* Mesh=Meshes.IsValidIndex(Pair.Value)?Meshes[Pair.Value].Get():nullptr;
+        if (!Archetype || Archetype->bWaterSurface || !IsValid(Mesh) || !Mesh->IsRegistered() ||
+            !Mesh->K2_IsQueryCollisionEnabled()) continue;
+        FHitResult Hit;
+        if (Mesh->LineTraceComponent(Hit,Start,End,Params)) Accept(Hit);
+    }
+    for (const auto& Surface:Surfaces)
+    {
+        const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Surface->GetArchetypeKey();});
+        if (!Archetype || Archetype->bWaterSurface) continue;
+        FHitResult Hit;
+        if (Surface->TracePublishedSurface(Start,End,Hit)) Accept(Hit);
+    }
+    return bFound;
+}
+
+bool UOGWorldConstructionComponent::QueryEnvironmentWater(const FVector& Position,float& OutSurfaceZ) const
+{
+    OutSurfaceZ=0.0f;
+    if (!CoversWorldPosition(Position) || !HasPublishedEnvironment()) return false;
+    const auto& Domain=Definition->Environment;
+    const FBox Bounds=FBox(Domain.BoundsMinimum,Domain.BoundsMaximum).TransformBy(ParentFrame->GetComponentTransform());
+    // Query the actual source-native footprint, including holes and persisted
+    // face removal. Bounds only limit the trace; they never become water geometry.
+    const FVector Start(Position.X,Position.Y,Bounds.Max.Z+Domain.GroundTraceAboveCentimeters);
+    const FVector End(Position.X,Position.Y,Bounds.Min.Z-Domain.GroundTraceBelowCentimeters);
+    if (Start.ContainsNaN() || End.ContainsNaN()) return false;
+    FOGEntityId WaterLocation; bool bFound=false,bAmbiguous=false;
+    const auto Accept=[&](const FHitResult& Hit,const FOGWorldConstructionArchetype& Archetype)
+    {
+        FOGEntityId Location;
+        if (!FMath::IsFinite(Hit.Time) || Hit.ImpactPoint.ContainsNaN() || Hit.ImpactNormal.ContainsNaN() ||
+            Hit.ImpactNormal.Z<=0.0 || FMath::Abs(Hit.ImpactPoint.Z)>MAX_flt ||
+            Position.Z<Hit.ImpactPoint.Z-Archetype.WaterDepthCentimeters || !ResolveHitLocation(Hit,Location)) return;
+        // Distinct overlapping water bodies require their actual resolution
+        // authority. Array order cannot choose a physical medium for the body.
+        if (bFound && WaterLocation!=Location) { bAmbiguous=true; return; }
+        WaterLocation=Location; OutSurfaceZ=static_cast<float>(Hit.ImpactPoint.Z); bFound=true;
+    };
+    for (const auto& Pair:MeshGroups)
+    {
+        const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Pair.Key;});
+        auto* Mesh=Meshes.IsValidIndex(Pair.Value)?Meshes[Pair.Value].Get():nullptr;
+        if (!Archetype || !Archetype->bWaterSurface || !IsValid(Mesh) || !Mesh->IsRegistered() ||
+            !Mesh->K2_IsQueryCollisionEnabled()) continue;
+        // The entire instanced component's nearest hit would hide a second
+        // overlapping canonical water body of the same source archetype.
+        // Ask each actual retained physics body and keep its native Item ID.
+        for (int32 Instance=0;Instance<Mesh->GetInstanceCount();++Instance)
+        {
+            const auto* Body=Mesh->GetBodyInstance(NAME_None,false,Instance); FHitResult Hit;
+            if (Body && Body->IsValidBodyInstance() && Body->LineTrace(Hit,Start,End,true,false) &&
+                Hit.GetComponent()==Mesh && Hit.Item==Instance) Accept(Hit,*Archetype);
+        }
+    }
+    for (const auto& Surface:Surfaces)
+    {
+        const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Surface->GetArchetypeKey();});
+        if (!Archetype || !Archetype->bWaterSurface) continue;
+        FHitResult Hit;
+        if (Surface->TracePublishedSurface(Start,End,Hit)) Accept(Hit,*Archetype);
+    }
+    if (!bFound || bAmbiguous) { OutSurfaceZ=0.0f; return false; }
+    return true;
+}

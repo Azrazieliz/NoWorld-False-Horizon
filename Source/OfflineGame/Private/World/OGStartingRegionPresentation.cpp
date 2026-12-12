@@ -6,6 +6,7 @@
 #include "Misc/PackageName.h"
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "UI/OGNativeBattleWidget.h"
+#include "UI/OGNativeVoiceLanguageWidget.h"
 #include "World/OGEcologyHarvest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -5229,7 +5230,7 @@ void AOGWorldPrototypeCharacter::RecoverToLastSafeGround(const TCHAR* Reason)
     if (!bHasLastSafeGroundedLocation)
     {
         const auto* Environment=Cast<IOGWorldEnvironmentProvider>(
-            FOGWorldEntryReadiness::FindEnvironment(GetWorld(),GetActorLocation(),true));
+            FOGWorldEntryReadiness::FindEnvironmentProvider(GetWorld(),GetActorLocation(),true));
         FVector RecoveryPosition;
         if (Environment && Environment->ResolveRecoveryPosition(RecoveryPosition))
         {
@@ -5285,7 +5286,7 @@ void AOGWorldPrototypeCharacter::TrySnapToGeneratedGround()
 
     const FVector Current = GetActorLocation();
     const auto* Environment=Cast<IOGWorldEnvironmentProvider>(
-        FOGWorldEntryReadiness::FindEnvironment(World,Current));
+        FOGWorldEntryReadiness::FindEnvironmentProvider(World,Current));
     const bool bStreamingGround=Environment && Environment->IsGroundStreaming();
     FHitResult Hit;
     FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(OGWorldGroundSnap),false,this);
@@ -9742,6 +9743,9 @@ void AOGWorldPresentationHud::DrawHUD()
         }
         else if (Page == 2)
         {
+            DrawHitButton(TEXT("Voice language"),FName(TEXT("OG.Settings.VoiceLanguage")),
+                Left,Y,RowWidth,ButtonH,0.52f);
+            Y += RowStep;
             DrawAdjustableRow(
                 TEXT("Master volume"),
                 Character->GetMasterVolume(),
@@ -12059,6 +12063,14 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     else if (BoxName == FName(TEXT("OG.Settings.MusicVolume.Plus")))
     {
         Character->AdjustMusicVolume(0.05f);
+    }
+    else if (BoxName == FName(TEXT("OG.Settings.VoiceLanguage")))
+    {
+        if (auto* Player=GetOwningPlayerController())
+        {
+            auto* Panel=CreateWidget<UOGNativeVoiceLanguageWidget>(Player);
+            if (Panel) { Panel->AddToViewport(230); Panel->Open(); }
+        }
     }
     else if (BoxName == FName(TEXT("OG.Settings.VoiceVolume.Minus")))
     {

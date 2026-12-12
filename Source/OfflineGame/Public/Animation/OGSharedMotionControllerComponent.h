@@ -258,6 +258,7 @@ private:
     friend struct FOGSharedSceneLifecycleTestAccess;
     friend struct FOGSharedAnimationRouteLifetimeTestAccess;
     friend class UOGSharedAnimationReceiver;
+    friend class FOGSharedMotionMatcher;
     friend class AOGContentPlayableCharacter;
     friend class AOGLuminousV3PlayableCharacter;
     void StopOwnedPresentationAction(uint64 ExpectedGeneration);
@@ -382,6 +383,10 @@ private:
     TArray<TArray<FOGReferenceBoneConnection>> ReferenceMappings;
     TArray<FReferencePartRestore> ReferenceRestores;
     TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> ReferenceClip;
+    TArray<TArray<FTransform>> ReferenceTransitionPoses;
+    double ReferenceTransitionElapsed=0,ReferenceTransitionDuration=0;
+    bool PlayMatchedReference(FName Action,FName Context,FName Source,double SourceSeconds,double TransitionSeconds);
+    static bool ReadActualNativePose(USkeletalMeshComponent* Part,TArray<FTransform>& Out);
     bool PrepareReference(const FOGReferenceMotionClip&, TArray<TArray<FOGReferenceBoneConnection>>&, FString&) const;
     bool FindReference(FName Action, FName Context, int32 Count, FName Role,
         FOGSharedMotionEntry&, TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe>&,

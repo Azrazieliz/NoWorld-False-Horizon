@@ -113,7 +113,9 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
     {
         if (Rule.RuleId.IsNone() || Rule.Meaning.IsEmpty() || Authorship.Contains(Rule.RuleId) ||
             !FOGStrategicRuleExecution::ValidatePredicate(Rule.AdmissionJson,Error) ||
-            !FOGStrategicRuleExecution::ValidatePredicate(Rule.DisclosureJson,Error))
+            !FOGStrategicRuleExecution::ValidatePredicate(Rule.DisclosureJson,Error) ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Rule.PresentedKnowledgeJson,Error) ||
+            (Rule.bTeachPresentedClaims && Rule.DocumentKinds.IsEmpty()))
         { if (Error.IsEmpty()) Error=TEXT("Narrative authority requires distinct installed laws and disclosure predicates."); return false; }
         if (Perspective!=EOGIntelligencePerspective::WorldAuthor &&
             (Rule.bAllowConstructedTruth || !Rule.FoundationValueJson.IsEmpty() || Rule.bAllowMetaphysicalAmbiguity))
@@ -131,6 +133,15 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
             { Error=TEXT("Narrative document kind has no admitted native presentation consumer."); return false; }
         if (Rule.ClaimPredicates.Contains(NAME_None) || Rule.SubjectKinds.Contains(NAME_None))
         { Error=TEXT("Narrative claim predicates and actual subject kinds must be explicit."); return false; }
+        TSet<FName> ChoiceCommands;
+        for (const FName Command:Rule.PlayerChoiceCommands)
+        {
+            if (Rule.DocumentKinds.IsEmpty() || ChoiceCommands.Contains(Command) ||
+                (Command!=TEXT("start_dialogue") && Command!=TEXT("choose_dialogue") && Command!=TEXT("accept_quest") &&
+                 Command!=TEXT("complete_quest") && Command!=TEXT("resolve_quest_outcome") && Command!=TEXT("abandon_quest")))
+            { Error=TEXT("Authored player choices require distinct existing narrative commands with source-owned mechanics."); return false; }
+            ChoiceCommands.Add(Command);
+        }
         Authorship.Add(Rule.RuleId);
     }
     for (const auto& Op:Operators)
@@ -149,6 +160,15 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
             if (Slot.Name.IsNone() || Slot.EntityKind.IsNone() || Slots.Contains(Slot.Name) ||
                 Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause"))
             { Error=TEXT("Intelligence participant slots must have distinct typed names outside reserved actor/cause bindings."); return false; }
+            Slots.Add(Slot.Name);
+        }
+        for (const auto& Slot:Op.PartySlots)
+        {
+            if (Slot.Name.IsNone() || Slot.EntityKind.IsNone() || Slots.Contains(Slot.Name) ||
+                Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause") || Slot.bAllowControlledCore ||
+                Slot.MinimumSelections<0 || Slot.MaximumSelections<=0 || Slot.MinimumSelections>Slot.MaximumSelections ||
+                (Slot.bAllowOwnedManifestation && (!bIncludeOwnedDispatchContext || Slot.EntityKind!=TEXT("character_manifestation"))))
+            { Error=TEXT("Party operands require distinct typed roles, current participant authority and explicit ordered selection bounds."); return false; }
             Slots.Add(Slot.Name);
         }
         for (const auto& Slot:Op.ConceptSlots)
@@ -203,7 +223,7 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
     for (FName Op:DeterministicFallback)
     {
         const auto* Found=Operators.FindByPredicate([&](const auto& O){return O.OperatorId==Op;});
-        if (!Found || !Found->Slots.IsEmpty() || !Found->ContentSlots.IsEmpty() || !Found->TechniqueSlots.IsEmpty() || !Found->ConceptSlots.IsEmpty())
+        if (!Found || !Found->Slots.IsEmpty() || !Found->PartySlots.IsEmpty() || !Found->ContentSlots.IsEmpty() || !Found->TechniqueSlots.IsEmpty() || !Found->ConceptSlots.IsEmpty())
         { Error=TEXT("A deterministic fallback may use only installed operators with unambiguous fixed participants."); return false; }
     }
     if (!ExportedOperation.IsEmpty())

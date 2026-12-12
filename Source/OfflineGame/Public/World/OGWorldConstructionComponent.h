@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "World/OGWorldConstruction.h"
+#include "World/OGWorldModeInterfaces.h"
 #include "OGWorldConstructionComponent.generated.h"
 
 class UInstancedStaticMeshComponent;
@@ -16,12 +17,15 @@ enum class EOGWorldConstructionResidency : uint8 { Inactive, Waiting, Loading, S
 /** Realizes an already committed geographic construction beneath its actual
  * streamed parent frame. It never writes geography or substitutes source assets. */
 UCLASS(ClassGroup=(OfflineGame),meta=(BlueprintSpawnableComponent))
-class OFFLINEGAME_API UOGWorldConstructionComponent : public UActorComponent
+class OFFLINEGAME_API UOGWorldConstructionComponent : public UActorComponent, public IOGWorldEnvironmentProvider, public IOGWorldEntryProvider
 {
     GENERATED_BODY()
 public:
     UOGWorldConstructionComponent();
     UPROPERTY(EditInstanceOnly,BlueprintReadOnly) FOGEntityId ConstructionId;
+    /** Native level composition declares this before source loading begins.
+     * The retained source must also expressly provide environment entry. */
+    UPROPERTY(EditInstanceOnly,BlueprintReadOnly,Category="World|Entry") bool bRequiredForWorldEntry=false;
     UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly) EOGWorldConstructionResidency Residency=EOGWorldConstructionResidency::Inactive;
     /** Diagnostic detail; normal game presentation uses Residency. */
     UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly) FString Status;
@@ -35,6 +39,14 @@ public:
     UFUNCTION(BlueprintCallable,Category="OfflineGame|World") void ReleaseConstruction();
     /** Resolves a genuine native instance contact to its stable canonical Location. */
     UFUNCTION(BlueprintPure,Category="OfflineGame|World") bool ResolveHitLocation(const FHitResult& Hit,FOGEntityId& Location) const;
+    virtual bool HasAdmittedWorldContent() const override;
+    virtual bool IsWorldContentReadyForEntry() const override;
+    virtual bool CoversWorldPosition(const FVector& Position) const override;
+    virtual bool ResolveRecoveryPosition(FVector& Out) const override;
+    virtual bool TraceEnvironmentGround(const FVector& Position,FHitResult& OutHit) const override;
+    virtual bool QueryEnvironmentWater(const FVector& Position,float& OutSurfaceZ) const override;
+    virtual bool IsGroundStreaming() const override;
+    bool RequiresWorldEntryReadiness() const;
 protected:
     virtual void BeginPlay() override;
     virtual void TickComponent(float Delta,ELevelTick TickType,FActorComponentTickFunction* Tick) override;
@@ -73,4 +85,5 @@ private:
     void HandleEvents(const TArray<FOGWorldEvent>& Events);
     void HandleDefinitions(int64 Revision);
     void HandleRuntimeRelease();
+    bool HasPublishedEnvironment() const;
 };

@@ -30,6 +30,10 @@ public:
     bool Publish(FString& Error,bool bPublishLocation=true);
     bool NotifyPublished(FString& Error);
     bool ResolveHit(const FHitResult& Hit,FOGEntityId& Location,int32& SourceFace) const;
+    /** Queries only current published native collision, retaining its real
+     * component/face identity for canonical contact resolution. */
+    bool TracePublishedSurface(const FVector& Start,const FVector& End,FHitResult& OutHit) const;
+    FName GetArchetypeKey() const { return Node.Archetype; }
     void Release();
     int32 MaximumSectionsPerFrame=1;
     double MaximumPreparationMillisecondsPerFrame=2.0;

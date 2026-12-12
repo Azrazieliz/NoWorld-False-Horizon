@@ -34,6 +34,7 @@ LAWS = {
         "author": "private global causality; disclosure is a distinct source-owned action",
         "player_only": "does not teach the protagonist or another character",
         "speaker": "speech about concealed truth needs actual knowledge witnesses",
+        "diegetic_discovery": "only an actual source-authorized presented line teaches its observing individual; skipped/player-only passages never teach",
     },
     "literary_authorship": {
         "require": ["original_literal_language", "causal_continuity", "character_specific_intent",
@@ -41,6 +42,7 @@ LAWS = {
         "forbid": ["stock_plot_selection", "template_prose", "guaranteed_reveal", "owner_approval_queue",
                    "author_secrets_in_player_interface", "automatic_protagonist_amnesia"],
         "unresolved": "The World may retain unanswered questions and genuinely ambiguous metaphysics.",
+        "player_agency": "original choice language may bind an exact currently offered canonical command; continue, skip and dismiss never choose its consequences",
     },
     "cosmology": {
         "foundation": "source-owned fixed foundations are immutable",
@@ -53,7 +55,8 @@ LAWS = {
         "death": "actual canonical death and continuation rules; descriptive text cannot reverse death",
         "regression": "only the source-owned Regression executor changes the run and its preserved state",
         "replay": "replay observes retained history; it does not mint a second canonical outcome",
-        "opening": "creative discourse does not create mechanical history, erase memory or grant knowledge",
+        "opening": "authoring discourse does not create mechanical history, erase memory or grant knowledge",
+        "mechanism": "a continuation binds the actual qualifying subject, owned/equipped item or related World source; the same selected mechanism must execute its effects",
     },
     "sovereignty": {
         "grand": "one authoritative seat per Class, settled from actual qualified competition outcomes",
@@ -100,40 +103,40 @@ RESPONSIBILITIES = {
     "ruler_strategy": ("Individual", "ruler", "strategic_reasoner", "strategic_critic",
         ["sovereignty", "perspective", "canonical_causality", "power"],
         ["dispatch.completed", "territory.control_changed", "project.completed", "knowledge.belief_resolved"],
-        ["dispatch_mission", "world_project", "grand_competition"]),
+        ["gathering_dispatch", "territory_project", "grand_competition"]),
     "faction_strategy": ("WorldAuthor", "faction", "strategic_reasoner", "strategic_critic",
         ["sovereignty", "canonical_causality", "continuity"],
         ["territory.control_changed", "world_strategic.phase_completed", "dispatch.completed"],
-        ["world_project", "world_director_event"]),
+        ["territory_project", "world_director_event"]),
     "grand_succession": ("WorldAuthor", "ruler", "strategic_reasoner", "strategic_critic",
         ["sovereignty", "canonical_causality", "power"],
         ["grand.succession_settled", "grand.competition_resolved", "encounter.completed"],
         ["grand_competition", "encounter"]),
     "dispatch_composition": ("Individual", "ruler", "command_reasoner", "strategic_critic",
         ["perspective", "power", "canonical_causality"],
-        ["dispatch.completed", "dispatch.failed", "knowledge.belief_resolved"], ["dispatch_mission"]),
+        ["dispatch.completed", "dispatch.failed", "knowledge.belief_resolved"], ["gathering_dispatch"]),
     "combat_tactics": ("Individual", "character", "tactical_reasoner", "tactical_critic",
         ["perspective", "power", "canonical_causality"],
         ["encounter.round_completed", "combat.action_resolved"], ["skill", "equipment"]),
     "power_development": ("Individual", "character", "construction_reasoner", "construction_critic",
         ["power", "canonical_causality", "perspective"],
         ["skill.learned", "progression.advanced", "proficiency.changed"],
-        ["skill", "skill_synthesis", "class", "factor"]),
+        ["character_advancement", "skill", "skill_synthesis", "class", "factor"]),
     "domain_construction": ("Individual", "ruler", "construction_reasoner", "construction_critic",
         ["power", "sovereignty", "canonical_causality"],
         ["domain.operation_applied", "domain.concept_acquired", "core.created"], ["domain_profile", "domain_concept"]),
     "world_construction": ("WorldAuthor", "location", "world_architect", "world_critic",
         ["production", "canonical_causality", "cosmology"],
         ["world.construction_requested", "world.structure_created", "world_strategic.phase_completed"],
-        ["world_construction", "world_surface", "world_population"]),
+        ["world_construction", "world_surface_alteration", "world_population"]),
     "world_ecology": ("WorldAuthor", "location", "ecology_reasoner", "world_critic",
         ["canonical_causality", "production", "continuity"],
         ["ecology.observed", "world_strategic.phase_completed", "territory.control_changed"],
-        ["world_population", "living_world", "world_project"]),
+        ["world_population", "living_world", "territory_project"]),
     "environment_art": ("WorldAuthor", "location", "environment_producer", "visual_critic",
         ["production", "cosmology", "canonical_causality"],
         ["world.structure_created", "world.surface_created", "content.production_requested"],
-        ["world_surface", "world_construction"]),
+        ["world_surface_alteration", "world_construction"]),
     "character_art": ("WorldAuthor", "character", "character_producer", "visual_critic",
         ["production", "perspective", "canonical_causality"],
         ["character.created", "character.form_changed", "content.production_requested"],
@@ -152,6 +155,12 @@ RESPONSIBILITIES = {
         ["content.production_requested", "content.source_admitted"],
         ["character_appearance", "equipment", "world_construction", "narrative_presentation"]),
 }
+
+# The original operational source and actual native definition emitter share
+# the real observed event vocabulary rather than retaining hypothetical hooks.
+from noworld_runtime_definitions import SUBSCRIPTIONS
+RESPONSIBILITIES = {name: value[:5] + (SUBSCRIPTIONS[name],) + value[6:]
+                    for name, value in RESPONSIBILITIES.items()}
 
 LIMITS = {"frontier": 256, "sequence_length": 16, "graph_nodes": 512,
           "text_bytes": 262144, "world_cells": 4096, "inquiry_candidates": 8}
@@ -201,7 +210,8 @@ def common_functions():
     envelopes, not numerical limits on fictional power or population.
     """
     from noworld_native_construction import proof_functions
-    f = proof_functions()
+    from noworld_native_inquiry import inquiry_functions
+    f = {**proof_functions(), **inquiry_functions()}
     f["nw.context"] = function(["context"], require(and_(
         compare("eq", get(var("context"), "/schema"), const("noworld.intelligence-context.v1")),
         compare("in", get(var("context"), "/perspective"), const(["world_author", "individual_beliefs"]))), var("context"),
@@ -250,24 +260,90 @@ def common_functions():
             compare("eq", get(var("slot"), "/minimum_selections", 1), const(1)),
             compare("eq", get(var("slot"), "/maximum_selections", 1), const(1))),
             get(var("slot"), "/candidates"), call("nw.sequences", var("slot"))))))
-    f["nw.operator-candidates"] = function(["operation"], bind([
-        ("people", call("nw.product", map_(get(var("operation"), "/slots"), "slot", record(
-            name=get(var("slot"), "/name"), choices=get(var("slot"), "/candidates"))))),
-        ("content", call("nw.product", call("nw.operand-slots", get(var("operation"), "/content_slots"), const(True)))),
-        ("techniques", call("nw.product", call("nw.operand-slots", get(var("operation"), "/technique_slots"), const(False)))),
-        ("combinations", call("nw.product", array(record(name=const("bindings"), choices=var("people")),
-            record(name=const("content_bindings"), choices=var("content")),
-            record(name=const("technique_bindings"), choices=var("techniques"))))),
-    ], bounded(flat(map_(var("combinations"), "selection", bind([
-        ("concepts", call("nw.product", call("nw.operand-slots", map_(get(var("operation"), "/concept_slots"), "slot", merge(var("slot"),
+    # Bounded search never shortens a selected party or pretends to exhaust a
+    # larger space. Every value is a complete candidate; omitted alternatives
+    # remain explicitly outside this invocation's examined frontier.
+    f["nw.frontier-append"] = function(["state", "values", "complete"], bind([
+        ("combined", concat(get(var("state"), "/values"), var("values"))),
+    ], record(values=call("nw.prefix", var("combined"), const(LIMITS["frontier"])),
+        complete=and_(get(var("state"), "/complete"), var("complete"),
+            compare("le", length(var("combined")), const(LIMITS["frontier"]))))))
+    f["nw.sequence-frontier"] = function(["slot"], bind([
+        ("candidates", get(var("slot"), "/candidates")),
+        ("minimum", get(var("slot"), "/minimum_selections", 1)),
+        ("authored_maximum", get(var("slot"), "/maximum_selections", 1)),
+        ("maximum", branch(get(var("slot"), "/allow_repeated_selections", False), var("authored_maximum"),
+            branch(compare("lt", var("authored_maximum"), length(var("candidates"))), var("authored_maximum"), length(var("candidates"))))),
+        ("state", fold(range_(var("maximum")), "depth", record(frontier=const([[]]),
+            values=branch(compare("eq", var("minimum"), const(0)), const([[]]), const([])), complete=const(True)), bind([
+            ("prior", var("acc")),
+        ], branch(compare("ge", length(get(var("prior"), "/values")), const(LIMITS["frontier"])),
+            merge(var("prior"), record(complete=const(False))), bind([
+                ("expanded", fold(get(var("prior"), "/frontier"), "path", record(values=const([]), complete=const(True)),
+                    call("nw.frontier-append", var("acc"), map_(filter_(var("candidates"), "candidate",
+                        or_(get(var("slot"), "/allow_repeated_selections", False), not_(compare("in", var("candidate"), var("path"))))),
+                        "candidate", concat(var("path"), array(var("candidate")))), const(True)))),
+                ("next", branch(compare("ge", integer("add", var("depth"), const(1)), var("minimum")),
+                    call("nw.frontier-append", var("prior"), get(var("expanded"), "/values"), get(var("expanded"), "/complete")),
+                    record(values=get(var("prior"), "/values"), complete=and_(get(var("prior"), "/complete"), get(var("expanded"), "/complete"))))),
+            ], merge(var("next"), record(frontier=get(var("expanded"), "/values")))))))),
+    ], record(values=get(var("state"), "/values"), complete=get(var("state"), "/complete"))))
+    f["nw.operand-frontiers"] = function(["slots", "scalar"], map_(var("slots"), "slot", bind([
+        ("choices", branch(and_(var("scalar"), compare("eq", get(var("slot"), "/minimum_selections", 1), const(1)),
+            compare("eq", get(var("slot"), "/maximum_selections", 1), const(1))),
+            record(values=get(var("slot"), "/candidates"), complete=const(True)), call("nw.sequence-frontier", var("slot")))),
+    ], record(name=get(var("slot"), "/name"), choices=get(var("choices"), "/values"), complete=get(var("choices"), "/complete")))))
+    f["nw.product-frontier"] = function(["slots"], fold(var("slots"), "slot", record(values=const([{}]), complete=const(True)), bind([
+        ("prior", var("acc")),
+    ], fold(get(var("prior"), "/values"), "binding", record(values=const([]),
+        complete=and_(get(var("prior"), "/complete"), get(var("slot"), "/complete", True))),
+        call("nw.frontier-append", var("acc"), map_(get(var("slot"), "/choices"), "choice",
+            merge(var("binding"), one(get(var("slot"), "/name"), var("choice")))), const(True))))))
+    f["nw.operator-frontier"] = function(["operation"], bind([
+        ("roles", map_(const([["bindings", "slots", True], ["party_bindings", "party_slots", False],
+            ["content_bindings", "content_slots", True], ["technique_bindings", "technique_slots", False]]), "role", bind([
+                ("frontier", call("nw.product-frontier", call("nw.operand-frontiers",
+                    at(var("operation"), at(var("role"), const(1))), at(var("role"), const(2))))),
+            ], record(name=at(var("role"), const(0)), choices=get(var("frontier"), "/values"), complete=get(var("frontier"), "/complete"))))),
+        ("combinations", call("nw.product-frontier", var("roles"))),
+    ], fold(get(var("combinations"), "/values"), "selection", record(values=const([]), complete=get(var("combinations"), "/complete")), bind([
+        ("prior", var("acc")),
+        ("concepts", call("nw.product-frontier", call("nw.operand-frontiers", map_(get(var("operation"), "/concept_slots"), "slot", merge(var("slot"),
             record(candidates=at(get(var("slot"), "/candidates_by_core"),
                 at(get(var("selection"), "/bindings"), get(var("slot"), "/core_slot")))))), const(False)))),
-    ], map_(var("concepts"), "concepts", bind([
-        ("body", merge(var("selection"), record(operator=get(var("operation"), "/id"), concept_bindings=var("concepts")))),
-    ], merge(var("body"), record(id=digest("noworld-composed-native-candidate", var("body")), after=const([])))))))),
-        const(LIMITS["frontier"]), "noworld-complete-operator-frontier-exceeds-grant")))
-    f["nw.candidates"] = function(["context"], bounded(flat(map_(get(var("context"), "/operators"), "operation",
-        call("nw.operator-candidates", var("operation")))), const(LIMITS["frontier"]), "noworld-complete-native-action-frontier-exceeds-grant"))
+        ("nodes", map_(get(var("concepts"), "/values"), "concepts", bind([
+            ("body", merge(var("selection"), record(operator=get(var("operation"), "/id"), concept_bindings=var("concepts")))),
+        ], merge(var("body"), record(id=digest("noworld-composed-native-candidate", var("body")), after=const([]))))))
+    ], call("nw.frontier-append", var("prior"), var("nodes"), get(var("concepts"), "/complete"))))))
+    f["nw.operator-candidates"] = function(["operation"], get(call("nw.operator-frontier", var("operation")), "/values"))
+    f["nw.action-frontier"] = function(["context"], fold(get(var("context"), "/operators"), "operation",
+        record(values=const([]), complete=const(True)), bind([
+            ("prior", var("acc")), ("frontier", call("nw.operator-frontier", var("operation"))),
+        ], call("nw.frontier-append", var("prior"), get(var("frontier"), "/values"), get(var("frontier"), "/complete")))))
+    f["nw.candidates"] = function(["context"], get(call("nw.action-frontier", var("context")), "/values"))
+    f["nw.bindings-admitted"] = function(["slots", "bindings", "scalar", "core_bindings"], and_(
+        compare("eq", length(keys(var("bindings"))), length(var("slots"))),
+        all_(var("slots"), "slot", bind([
+            ("selected", at(var("bindings"), get(var("slot"), "/name"))),
+            ("choices", branch(compare("in", const("candidates_by_core"), keys(var("slot"))),
+                at(get(var("slot"), "/candidates_by_core"), at(var("core_bindings"), get(var("slot"), "/core_slot"))),
+                get(var("slot"), "/candidates", []))),
+        ], branch(and_(var("scalar"), compare("eq", get(var("slot"), "/minimum_selections", 1), const(1)),
+            compare("eq", get(var("slot"), "/maximum_selections", 1), const(1))), compare("in", var("selected"), var("choices")),
+            and_(compare("ge", length(var("selected")), get(var("slot"), "/minimum_selections", 1)),
+                compare("le", length(var("selected")), get(var("slot"), "/maximum_selections", 1)),
+                or_(get(var("slot"), "/allow_repeated_selections", False), compare("eq", length(var("selected")), length(unique(var("selected"))))),
+                all_(var("selected"), "member", compare("in", var("member"), var("choices")))))))))
+    f["nw.node-admitted"] = function(["context", "node"], compare("gt", length(filter_(
+        get(var("context"), "/operators"), "operation", and_(
+            compare("eq", get(var("operation"), "/id"), get(var("node"), "/operator")),
+            all_(const([["slots", "bindings", True], ["party_slots", "party_bindings", False],
+                ["content_slots", "content_bindings", True], ["technique_slots", "technique_bindings", False],
+                ["concept_slots", "concept_bindings", False]]), "role", call("nw.bindings-admitted",
+                    at(var("operation"), at(var("role"), const(0))),
+                    at(merge(const({"bindings": {}, "party_bindings": {}, "content_bindings": {}, "technique_bindings": {}, "concept_bindings": {}}),
+                        var("node")), at(var("role"), const(1))),
+                    at(var("role"), const(2)), get(var("node"), "/bindings")))))), const(0)))
     f["nw.graph-order"] = function(["nodes"], bind([
         ("nodes", bounded(var("nodes"), const(LIMITS["graph_nodes"]), "noworld-bounded-causal-graph")),
         ("ids", map_(var("nodes"), "node", get(var("node"), "/id"))),
@@ -300,11 +376,14 @@ def common_functions():
         available_paths=filter_(get(var("mystery"), "/paths"), "path", get(var("path"), "/currently_available")),
         closed_paths=filter_(get(var("mystery"), "/paths"), "path", not_(get(var("path"), "/currently_available"))),
         replacement_required=const(False), inevitable_revelation=const(False))))
-    f["nw.analysis"] = function(["context"], record(
+    f["nw.analysis"] = function(["context"], bind([
+        ("action_frontier", call("nw.action-frontier", var("context"))),
+    ], record(
         schema=const("noworld.operational-analysis.v1"),
         perspective=get(var("context"), "/perspective"), perspective_id=get(var("context"), "/perspective_id"),
         evidence=call("nw.evidence", var("context")),
-        possible_actions=call("nw.candidates", var("context")),
+        possible_actions=get(var("action_frontier"), "/values"),
+        action_frontier_complete=get(var("action_frontier"), "/complete"),
         belief_conflicts=call("nw.known-conflicts", get(var("context"), "/knowledge")),
         unresolved_interpretations=filter_(get(var("context"), "/continuity_memory/notes", []), "note",
             not_(get(var("note"), "/current_assessment/resolved", False))),
@@ -313,20 +392,21 @@ def common_functions():
         ambiguity=filter_(get(var("context"), "/authorship_memory/claims", []), "claim", compare("eq", get(var("claim"), "/status"), const("ambiguous"))),
         discovery=call("nw.discovery", var("context")),
         operational_inference=call("nw.operational-reason", var("context")),
-        qualification=get(var("context"), "/evaluation_feedback", {}),
+        qualification=call("nw.current-inquiries", var("context")),
+        actual_player_commands=get(var("context"), "/authorship_memory/command_options", {"complete": True, "options": []}),
+        last_execution_evaluation=get(var("context"), "/last_evaluation", {}),
         canonical_execution_performed=const(False),
         current_scope_complete=and_(get(var("context"), "/context_complete"), get(var("context"), "/world_context_complete", True)),
         retained_history_complete=and_(get(var("context"), "/authorship_memory/complete", True), get(var("context"), "/continuity_memory/complete", True)),
-        absence_is_not_disproof=const(True)))
+        absence_is_not_disproof=const(True))))
     return f
 
 
 def evaluation_functions():
     ctx, proposal, claim, rule = var("context"), var("proposal"), var("claim"), var("rule")
-    actual_candidate = and_(*[
-        compare("eq", get(var("candidate"), "/" + name), get(var("node"), "/" + name, {}))
-        for name in ("operator", "bindings", "content_bindings", "technique_bindings", "concept_bindings")])
-    has_native = compare("gt", length(filter_(get(var("analysis"), "/possible_actions"), "candidate", actual_candidate)), const(0))
+    # Membership is checked against the actual open source role contract. A
+    # bounded search frontier never becomes an artificial game-action menu.
+    has_native = call("nw.node-admitted", ctx, var("node"))
     status_allowed = branch(compare("eq", get(claim, "/status"), const("foundation")),
         and_(compare("in", const("foundation"), keys(rule)), compare("eq", get(claim, "/value"), get(rule, "/foundation/value", None))),
         branch(compare("eq", get(claim, "/status"), const("constructed")), get(rule, "/constructed_truth"),
@@ -341,6 +421,15 @@ def evaluation_functions():
     literal = all_(get(proposal, "/authorship/documents", []), "document", and_(
         compare("gt", length(get(var("document"), "/lines")), const(0)),
         all_(get(var("document"), "/lines"), "line", and_(compare("gt", text_size, const(0)), compare("le", text_size, const(LIMITS["text_bytes"]))))))
+    choices = all_(get(proposal, "/authorship/documents", []), "document", all_(get(var("document"), "/lines"), "line",
+        all_(get(var("line"), "/choices", []), "choice", and_(not_(get(var("document"), "/player_only", False)),
+            compare("gt", length(filter_(get(ctx, "/authorship_memory/command_options/options", []), "command", and_(
+                compare("eq", get(var("command"), "/command_id"), get(var("choice"), "/command_id")),
+                compare("eq", get(var("command"), "/ruler_id"), get(var("document"), "/viewer_id")),
+                compare("eq", get(var("command"), "/location_id"), get(var("document"), "/location_id", "")),
+                compare("gt", length(filter_(get(ctx, "/authorship_memory/rules", []), "rule", and_(
+                    compare("eq", get(var("rule"), "/id"), get(var("document"), "/rule_id")),
+                    compare("in", get(var("command"), "/command_kind"), get(var("rule"), "/player_choice_commands", []))))), const(0))))), const(0))))))
     body = bind([
         ("job", require(and_(compare("eq", get(proposal, "/schema"), const("noworld.intelligence-proposal.v1")),
             compare("eq", get(proposal, "/job_id"), get(ctx, "/job_id")),
@@ -352,6 +441,7 @@ def evaluation_functions():
         ("truth", require(compare("eq", length(var("conflicts")), const(0)), const(True), "noworld-no-retcon-of-established-truth")),
         ("authority", require(authority, const(True), "noworld-explicit-authorship-rule-and-truth-status")),
         ("literal", require(literal, const(True), "noworld-original-literal-document-required")),
+        ("choices", require(choices, const(True), "noworld-original-choice-must-bind-actual-authorized-command")),
     ], record(structurally_admissible=const(True), canonical_execution_performed=const(False),
         semantic_acceptance=const("requires-independent-acquired-critic"), ordered_nodes=var("nodes"), truth_conflicts=var("conflicts")))
     return {"nw.evaluate-proposal": function(["context", "proposal", "analysis"], body)}
@@ -369,6 +459,8 @@ def proposal_schema(context):
             "status": {"enum": ["foundation", "constructed", "hypothesis", "ambiguous"]}, "premises": ids, **evidence}}
     line = {"type": "object", "additionalProperties": False, "required": ["key", "text"], "properties": {
         "key": token, "speaker_id": token, "text": text, "claim_refs": ids, "presentation_id": token,
+        "choices": {"type": "array", "maxItems": LIMITS["graph_nodes"], "items": {"type": "object", "additionalProperties": False,
+            "required": ["key", "text", "command_id"], "properties": {"key": token, "text": text, "command_id": token}}},
         "knowledge_witnesses": {"type": "array", "maxItems": LIMITS["graph_nodes"], "items": {"type": "object", "additionalProperties": False,
             "required": ["claim_ref", "fact_key", "subject_id", "source_event_id"], "properties": {
                 "claim_ref": token, "fact_key": token, "subject_id": token, "source_event_id": token}}}}}
@@ -381,7 +473,7 @@ def proposal_schema(context):
             "paths": {"type": "array", "maxItems": LIMITS["graph_nodes"], "items": {"type": "object", "additionalProperties": False,
                 "required": ["key", "rule_id", "subject_id"], "properties": {"key": token, "rule_id": token, "subject_id": token, **evidence}}}, **evidence}}
     node = {"type": "object", "additionalProperties": False, "required": ["id", "operator", "bindings", "after"], "properties": {
-        "id": token, "operator": token, "bindings": bindings, "content_bindings": bindings, "technique_bindings": bindings,
+        "id": token, "operator": token, "bindings": bindings, "party_bindings": bindings, "content_bindings": bindings, "technique_bindings": bindings,
         "concept_bindings": bindings, "after": ids}}
     return schema_object({
         "schema": record(const=const("noworld.intelligence-proposal.v1")),
@@ -396,6 +488,7 @@ def proposal_schema(context):
 
 
 def creative_program(responsibility, operation="propose"):
+    from noworld_native_inquiry import KINDS
     perspective, kind, producer, critic, obligations, events, systems = RESPONSIBILITIES[responsibility]
     f = {**common_functions(), **evaluation_functions()}
     ctx = var("context")
@@ -409,9 +502,13 @@ def creative_program(responsibility, operation="propose"):
     elif operation == "analyze":
         body = bind([("context", call("nw.context", inputs))], analysis)
     elif operation == "construct":
-        body = bind([("context", call("nw.context", inputs))], record(
-            schema=const("noworld.composed-frontier.v1"), candidates=call("nw.candidates", ctx),
-            canonical_execution_performed=const(False), complete_within_scope=const(True)))
+        body = bind([("context", call("nw.context", inputs)), ("frontier", call("nw.action-frontier", ctx))], record(
+            schema=const("noworld.composed-frontier.v1"), candidates=get(var("frontier"), "/values"),
+            canonical_execution_performed=const(False), complete_within_scope=get(var("frontier"), "/complete")))
+    elif operation == "inquire":
+        body = bind([("context", call("nw.context", inputs)), ("inquiry", call("nw.inquiry", ctx, const(KINDS[responsibility])))],
+            branch(get(var("inquiry"), "/available"), get(var("inquiry"), "/request"), empty_result(ctx,
+                const("No further currently authorized native qualification fits this retained inquiry grant."), const([]), var("inquiry"))))
     elif operation == "evaluate":
         body = bind([("context", call("nw.context", get(inputs, "/context"))), ("analysis", analysis)],
             call("nw.evaluate-proposal", ctx, get(inputs, "/proposal"), var("analysis")))
@@ -432,7 +529,9 @@ def creative_program(responsibility, operation="propose"):
             structural_evaluation=var("evaluation"),
             required_dimensions=const(["semantic_entailment", "perspective", "causality", "originality", "character_intent", "source_fidelity"]),
             canonical_write=const(False)))
-        body = bind([("context", call("nw.context", inputs)), ("analysis", analysis), ("missing", missing)],
+        inquiry = call("nw.inquiry", ctx, const(KINDS[responsibility])) if responsibility in KINDS else record(available=const(False))
+        body = bind([("context", call("nw.context", inputs)), ("analysis", analysis), ("missing", missing), ("inquiry", inquiry)],
+            branch(get(var("inquiry"), "/available"), get(var("inquiry"), "/request"),
             branch(compare("gt", length(var("missing")), const(0)), empty_result(ctx,
                 const("Actual acquired semantic production and criticism sources are not installed for this responsibility."), var("missing"), var("analysis")),
                 bind([("proposal", produced), ("evaluation", call("nw.evaluate-proposal", ctx, var("proposal"), var("analysis"))),
@@ -443,14 +542,17 @@ def creative_program(responsibility, operation="propose"):
                             compare("eq", at(get(var("criticism"), "/dimensions", {}), var("dimension")), const("supported")))),
                         var("proposal"), empty_result(ctx,
                             const("Original semantic development remains unresolved after actual independent criticism."), const([]),
-                            record(analysis=var("analysis"), proposal=var("proposal"), criticism=var("criticism")))))))
+                            record(analysis=var("analysis"), proposal=var("proposal"), criticism=var("criticism"))))))))
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": f, "body": body}
 
 
 def exported_programs(responsibility):
     from noworld_native_construction import domain_program, operations_for
+    from noworld_native_inquiry import KINDS
     result = {"noworld." + responsibility + "." + operation: creative_program(responsibility, operation)
               for operation in ("knowledge", "analyze", "construct", "evaluate", "propose")}
     result.update({"noworld." + responsibility + "." + operation: domain_program(operation)
                    for operation in operations_for(responsibility)})
+    if responsibility in KINDS:
+        result["noworld." + responsibility + ".inquire"] = creative_program(responsibility, "inquire")
     return result

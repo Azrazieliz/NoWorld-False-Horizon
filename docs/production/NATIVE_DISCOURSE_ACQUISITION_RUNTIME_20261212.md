@@ -74,7 +74,47 @@ envelopes freeze with the paused event, and interrupted one-shot haptics are not
 replayed. Morph values are restored only while the presenter still owns their
 last applied value.
 
+## Recorded voice-language selection and discovery continuation
+
+The local profile now retains a voice-language preference, defaults to Japanese,
+and migrates older profiles by supplying that presentation default. Settings →
+Audio → Voice language opens a native scrollable chooser. Its additional choices
+come from actual installed narrative presentation cues; the saved preference and
+Japanese remain visible even when their recordings are not installed. Culture
+names use Unreal's actual culture metadata. This does not change canonical text,
+character understanding or narrative authority.
+
+Logical cue names can have distinct language/speaker variants. Runtime selection
+requires the preferred language, exact canonical text selector and actual speaker
+binding. It does not choose another language merely because that recording exists.
+Changing language stops the old waveform and its speech shapes; it does not mark
+the current line completed. Subsequent lines use the new preference. The text
+remains readable when its recording is unavailable. Actual translation fidelity,
+voice performance and timing still require their genuine authored source evidence.
+
+Actual line advancement now carries the preceding line index and exact displayed
+line ID into the existing canonical transaction. Source-authorized diegetic claims
+may produce their own separate character-discovery receipts through the authorship
+service. Dismissal, skipping and player-only material do not teach the character.
+The presentation cursor itself remains distinct from those knowledge receipts.
+
 ## Remaining evidence and dependencies
+
+Original authored choice labels now have a separate native review/confirmation
+path. The source-owned command identity, exact catalog/source and current costs
+remain authoritative. The session resolves the real controlled canonical body
+and, when required, the actual nearby narrative subject without opening another
+menu. It resolves that context again inside the gameplay action after clock
+advance. No authored label supplies arbitrary effects, costs or participants.
+
+The native discourse panel shows the original choice label and actual resource
+preview, and only its explicit confirmation invokes the existing canonical
+narrative command. One authenticated choice per line survives reopening.
+Continue/close never select a consequential action; automatic voiced progression
+waits on an unselected choice. The original source and current situation are
+rechecked, so a stale choice may require another review or become unavailable.
+All this is implementation source, not a claim that the missing literary
+competence has produced or executed an original episode.
 
 These are real native consumers and source contracts. They do not prove literary
 quality, populated narrative production, voice generation, animation quality,

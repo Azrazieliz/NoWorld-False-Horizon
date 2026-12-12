@@ -25,6 +25,23 @@ struct OFFLINEGAME_API FOGCombatHistoryView
     UPROPERTY(BlueprintReadOnly) TArray<FOGEntityId> OriginalTeam;
 };
 
+/** Local, noncanonical exercise progress. It cannot authorize World rewards
+ * or stand in for the original encounter's immutable outcome. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGHistoricalExerciseView
+{
+    GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly) FOGEntityId SessionId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId RulerId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId HistoricalBattleId;
+    UPROPERTY(BlueprintReadOnly) FOGContentId EncounterId;
+    UPROPERTY(BlueprintReadOnly) EOGHistoricalTeamMode Mode=EOGHistoricalTeamMode::Historical;
+    UPROPERTY(BlueprintReadOnly) int64 ActionCount=0;
+    UPROPERTY(BlueprintReadOnly) int64 PreparedWorldTick=0;
+    UPROPERTY(BlueprintReadOnly) FDateTime SavedAtUtc;
+    UPROPERTY(BlueprintReadOnly) bool bCompleted=false;
+};
+
 class IOGWorldStore;
 class FOGOptionalPackageHost;
 struct FOGWorldEvent;
@@ -52,17 +69,23 @@ private:
     IOGWorldStore& Store;
 };
 
-/** A disposable native battle, completely detached from canonical writes and
- * presentation actors. Actions still use the real shared combat resolver. */
+/** A native exercise, completely detached from canonical writes and
+ * presentation actors. Saved exercises use their own local checkpoint files. */
 class OFFLINEGAME_API FOGHistoricalCombatReplay
 {
 public:
+    FOGHistoricalCombatReplay()=default;
+    FOGHistoricalCombatReplay(const FOGHistoricalCombatReplay& Other);
     bool Open(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& HistoricalBattle,
         EOGHistoricalTeamMode Mode,int64 CurrentTick,FOGOptionalPackageHost* Host,FString& Error);
     void Close();
     const FOGTurnBattle* GetBattle() const { return Battle.Get(); }
     const FOGCombatHistoryView& GetHistory() const { return History; }
     EOGHistoricalTeamMode GetMode() const { return TeamMode; }
+    FOGEntityId GetSessionId() const { return SessionId; }
+    bool ExportCheckpoint(FString& Out,FString& Error) const;
+    bool RestoreCheckpoint(IOGWorldStore& Store,const FOGEntityId& Ruler,const FString& Input,int64 CurrentTick,FString& Error);
+    static bool DescribeCheckpoint(const FString& Input,FOGHistoricalExerciseView& Out,FString& Error);
     bool ListCommands(const FOGEntityId& Source,TArray<FOGNativeBattleCommand>& Out,FString& Error) const;
     bool Submit(const FOGEntityId& Source,const FOGContentId& Skill,const TArray<FOGEntityId>& Targets,FString& Error);
     /** One legal native action for the currently acting side. Never grants a
@@ -71,11 +94,13 @@ public:
 private:
     bool RestoreModel(const FString& Model,FOGTurnBattle& Out,FString& Error) const;
     bool EvolveTeam(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& Archive,int64 Tick,
-        FOGOptionalPackageHost* Host,FOGTurnBattle& InOut,FString& Error) const;
+        FOGOptionalPackageHost* Host,FOGTurnBattle& InOut,FString& FrozenModel,FString& Error) const;
     bool Apply(const FOGEntityId& Source,const FOGContentId& Skill,const TArray<FOGEntityId>& Targets,FString& Error);
     TUniquePtr<FOGTurnBattle> Battle;
     FOGCombatHistoryView History;
     EOGHistoricalTeamMode TeamMode=EOGHistoricalTeamMode::Historical;
     FOGEntityId SessionId;
     int64 ActionCursor=0;
+    int64 PreparedWorldTick=0;
+    FString FrozenModelJson,HistoricalArchiveHash;
 };

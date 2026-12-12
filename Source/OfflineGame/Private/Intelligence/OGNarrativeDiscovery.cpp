@@ -1,0 +1,190 @@
+#include "Intelligence/OGNarrativeAuthorshipService.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "Dom/JsonObject.h"
+#include "Misc/SecureHash.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+
+namespace
+{
+using FObject=TSharedPtr<FJsonObject>;
+using FValues=TArray<TSharedPtr<FJsonValue>>;
+FString Encode(const FObject& O)
+{ FString Text; FJsonSerializer::Serialize(O.ToSharedRef(),TJsonWriterFactory<>::Create(&Text)); return Text; }
+bool Parse(const FString& Text,FObject& O,FString& Error)
+{
+    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Text,Error) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),O) || !O)
+    { if (Error.IsEmpty()) Error=TEXT("Narrative observation lost its retained typed evidence."); return false; }
+    return true;
+}
+FOGEntityId Id(const FObject& O,const TCHAR* Key)
+{ FString Text; FGuid Guid; return O && O->TryGetStringField(Key,Text) && FGuid::Parse(Text,Guid)?FOGEntityId(Guid):FOGEntityId(); }
+FOGEntityId Stable(const FString& Text)
+{ FGuid Guid; FGuid::ParseExact(FMD5::HashAnsiString(*Text),EGuidFormats::Digits,Guid); return FOGEntityId(Guid); }
+bool Read(IOGWorldStore& Store,const FOGEntityId& Entity,FName Kind,int64 Tick,FObject& Out,FString& Raw,FString& Error)
+{
+    bool Found=false; FName Actual; int64 Updated=0;
+    if (!Store.TryReadEntity(Entity,Found,Actual,Raw,Updated,Error)) return false;
+    if (!Found || Actual!=Kind || Updated>Tick)
+    { Error=TEXT("An actually observed narrative source is unavailable at this tick."); return false; }
+    return Parse(Raw,Out,Error);
+}
+bool Receipt(IOGWorldStore& Store,const FOGEntityId& Id,FName Type,int64 Tick,FOGWorldEvent& Out,FString& Error)
+{
+    bool Found=false;
+    if (!Store.TryReadWorldEvent(Id,Found,Out,Error)) return false;
+    if (!Found || Out.EventType!=Type || Out.WorldTick>Tick)
+    { Error=TEXT("A diegetic discovery has no matching actual canonical receipt."); return false; }
+    return true;
+}
+bool Authored(IOGWorldStore& Store,const FOGEntityId& Entity,FName Kind,FName Type,int64 Tick,FObject& State,FOGWorldEvent& Source,FString& Error)
+{
+    FString Raw;
+    if (!Read(Store,Entity,Kind,Tick,State,Raw,Error) || !Receipt(Store,Id(State,TEXT("receipt_id")),Type,Tick,Source,Error)) return false;
+    if (!Source.RelatedEntities.Contains(Entity) || Source.PayloadJson!=Raw)
+    { Error=TEXT("The disclosed narrative state differs from its actual authorship receipt."); return false; }
+    return true;
+}
+bool Advance(const FObject& Progress,const FObject& Document,FObject& Line,FString& Error)
+{
+    FString BeforeText,AfterText,LineKey; int32 Before=0,After=0; const FValues* Lines=nullptr;
+    if (!Progress->TryGetStringField(TEXT("previous_line"),BeforeText) || !LexTryParseString(Before,*BeforeText) || Before<0 || Before==MAX_int32 || BeforeText!=LexToString(Before) ||
+        !Progress->TryGetStringField(TEXT("next_line"),AfterText) || !LexTryParseString(After,*AfterText) || After!=Before+1 || AfterText!=LexToString(After) ||
+        !Progress->TryGetStringField(TEXT("presented_line_id"),LineKey) || LineKey.IsEmpty() ||
+        !Document->TryGetArrayField(TEXT("lines"),Lines) || !Lines->IsValidIndex(Before) || !(*Lines)[Before] || (*Lines)[Before]->Type!=EJson::Object)
+    { Error=TEXT("Knowledge discovery requires one actually presented line, never a skipped interval."); return false; }
+    Line=(*Lines)[Before]->AsObject(); FString Key;
+    if (!Line->TryGetStringField(TEXT("key"),Key) || Key!=LineKey)
+    { Error=TEXT("The presented line differs from its retained narrative source."); return false; }
+    return true;
+}
+FObject Meaning(const FObject& Claim,const FOGEntityId& ClaimId)
+{
+    auto Value=MakeShared<FJsonObject>(); Value->SetStringField(TEXT("schema"),TEXT("noworld.disclosed-narrative-claim.v1"));
+    Value->SetStringField(TEXT("claim_id"),ClaimId.ToString()); Value->SetStringField(TEXT("subject_id"),Id(Claim,TEXT("subject_id")).ToString());
+    Value->SetStringField(TEXT("predicate"),Claim->GetStringField(TEXT("predicate"))); Value->SetField(TEXT("value"),Claim->TryGetField(TEXT("value")));
+    Value->SetStringField(TEXT("epistemic_status"),Claim->GetStringField(TEXT("status"))); return Value;
+}
+bool Teaches(const FObject& Document)
+{
+    bool PlayerOnly=false,Enabled=false;
+    Document->TryGetBoolField(TEXT("player_only"),PlayerOnly); Document->TryGetBoolField(TEXT("teaches_presented_claims"),Enabled);
+    return Enabled && !PlayerOnly;
+}
+}
+
+bool FOGNarrativeAuthorshipService::ObservePresentation(const FOGWorldEvent& Presented,int64 Tick,FString& Error)
+{
+    if (Presented.EventType!=TEXT("narrative.presentation.advanced")) return true;
+    if (!Store.IsWriteTransactionActive() || Presented.WorldTick!=Tick)
+    { Error=TEXT("Diegetic discovery requires the actual presentation transaction and observation tick."); return false; }
+    FOGWorldEvent Retained;
+    if (!Receipt(Store,Presented.EventId,Presented.EventType,Tick,Retained,Error) || Retained.PrimaryEntity!=Presented.PrimaryEntity ||
+        Retained.PayloadJson!=Presented.PayloadJson || Retained.WorldTick!=Tick) return false;
+    FObject Progress; if (!Parse(Presented.PayloadJson,Progress,Error)) return false;
+    bool Dismissed=false; FString LineKey;
+    if (!Progress->TryGetBoolField(TEXT("dismissed"),Dismissed) || Dismissed ||
+        !Progress->TryGetStringField(TEXT("presented_line_id"),LineKey) || LineKey.IsEmpty()) return true;
+    const auto DocumentId=Id(Progress,TEXT("document_id")),Viewer=Id(Progress,TEXT("viewer_id"));
+    if (!DocumentId.IsValid() || Viewer!=Presented.PrimaryEntity || !Presented.RelatedEntities.Contains(DocumentId)) return false;
+    FObject Document; FOGWorldEvent DocumentReceipt;
+    if (!Authored(Store,DocumentId,TEXT("narrative_document"),TEXT("narrative.authored"),Tick,Document,DocumentReceipt,Error) ||
+        DocumentReceipt.PrimaryEntity!=Viewer || Id(Document,TEXT("viewer_id"))!=Viewer || DocumentReceipt.EventId!=Id(Progress,TEXT("source_receipt"))) return false;
+    if (!Teaches(Document)) return true;
+    FObject Line; if (!Advance(Progress,Document,Line,Error)) return false;
+    const FValues* References=nullptr;
+    if (!Line->TryGetArrayField(TEXT("claim_refs"),References)) return false;
+    FString Predicate; if (!Document->TryGetStringField(TEXT("presented_knowledge_json"),Predicate)) return false;
+    for (const auto& Ref:*References)
+    {
+        FString Text; FGuid Guid;
+        if (!Ref || !Ref->TryGetString(Text) || !FGuid::Parse(Text,Guid) || !Guid.IsValid()) return false;
+        const FOGEntityId ClaimId(Guid); FObject Claim; FOGWorldEvent ClaimReceipt;
+        if (!Authored(Store,ClaimId,TEXT("narrative_assertion"),TEXT("narrative.assertion_established"),Tick,Claim,ClaimReceipt,Error) ||
+            Claim->GetStringField(TEXT("scope"))!=Document->GetStringField(TEXT("scope"))) return false;
+        FOGStrategicRuleContext Observation; Observation.ActorId=Observation.TargetId=Viewer; Observation.SubjectId=Id(Claim,TEXT("subject_id"));
+        Observation.LocationId=Id(Document,TEXT("location_id")); Observation.WorldTick=Tick; Observation.PackageHost=Host;
+        Observation.Bindings.Add(TEXT("actor"),Viewer); Observation.Bindings.Add(TEXT("target"),Viewer);
+        Observation.Bindings.Add(TEXT("subject"),Observation.SubjectId); Observation.Bindings.Add(TEXT("cause"),Presented.EventId);
+        Observation.Facts=MakeShared<FJsonObject>(); Observation.Facts->SetObjectField(TEXT("narrative_candidate"),Document);
+        Observation.Facts->SetObjectField(TEXT("presented_line"),Line); Observation.Facts->SetObjectField(TEXT("presented_claim"),Claim);
+        Observation.Evidence=MakeShared<FJsonObject>(); bool Allowed=false;
+        if (!FOGStrategicRuleExecution::Evaluate(Store,Predicate,Observation,Allowed,Error)) return false;
+        if (!Allowed) continue;
+        const auto LearnedId=Stable(Presented.EventId.ToString()+TEXT(":disclosed:")+ClaimId.ToString());
+        bool Found=false; FOGWorldEvent OldReceipt;
+        if (!Store.TryReadWorldEvent(LearnedId,Found,OldReceipt,Error)) return false;
+        if (Found)
+        {
+            if (OldReceipt.EventType!=TEXT("narrative.claim_disclosed") || OldReceipt.PrimaryEntity!=Viewer ||
+                OldReceipt.WorldTick!=Tick || !OldReceipt.RelatedEntities.Contains(ClaimId)) return false;
+            continue; // An observation replay cannot overwrite a later belief.
+        }
+        FOGKnowledgeFactRecord Fact,Previous; bool HasPrevious=false;
+        if (!Store.TryReadKnowledgeFact(Viewer,TEXT("narrative.assertion"),ClaimId,HasPrevious,Previous,Error)) return false;
+        if (HasPrevious && Previous.UpdatedWorldTick>Tick) return false;
+        const FString Status=Claim->GetStringField(TEXT("status")); const bool Confirmed=Status==TEXT("foundation") || Status==TEXT("constructed");
+        Fact.OwnerEntityId=Viewer; Fact.SubjectEntityId=ClaimId; Fact.FactKey=TEXT("narrative.assertion");
+        Fact.ValueJson=Encode(Meaning(Claim,ClaimId)); Fact.BeliefState=Confirmed?FName(TEXT("confirmed")):FName(TEXT("rumor"));
+        Fact.ConfidenceBps=Confirmed?10000:0; Fact.SourceEventId=LearnedId; Fact.SourceEntityId=DocumentId;
+        Fact.LearnedWorldTick=HasPrevious?Previous.LearnedWorldTick:Tick; Fact.UpdatedWorldTick=Tick;
+        Fact.bHasEvidenceWorldTick=true; Fact.EvidenceWorldTick=Tick;
+        auto Body=MakeShared<FJsonObject>(); Body->SetStringField(TEXT("schema"),TEXT("noworld.narrative-knowledge-receipt.v1"));
+        Body->SetStringField(TEXT("viewer_id"),Viewer.ToString()); Body->SetStringField(TEXT("claim_id"),ClaimId.ToString());
+        Body->SetStringField(TEXT("document_id"),DocumentId.ToString()); Body->SetStringField(TEXT("line_id"),LineKey);
+        Body->SetStringField(TEXT("presentation_receipt_id"),Presented.EventId.ToString());
+        Body->SetStringField(TEXT("authorship_receipt_id"),DocumentReceipt.EventId.ToString()); Body->SetStringField(TEXT("claim_receipt_id"),ClaimReceipt.EventId.ToString());
+        Body->SetStringField(TEXT("value_json"),Fact.ValueJson); Body->SetStringField(TEXT("belief_state"),Fact.BeliefState.ToString()); Body->SetNumberField(TEXT("confidence_bps"),Fact.ConfidenceBps);
+        Body->SetStringField(TEXT("learned_tick"),LexToString(Fact.LearnedWorldTick)); Body->SetStringField(TEXT("updated_tick"),LexToString(Tick));
+        Body->SetStringField(TEXT("definition_id"),Document->GetStringField(TEXT("definition_id")));
+        Body->SetStringField(TEXT("definition_fingerprint"),Document->GetStringField(TEXT("definition_fingerprint")));
+        Body->SetStringField(TEXT("source_revision"),Document->GetStringField(TEXT("source_revision"))); Body->SetObjectField(TEXT("observation_evidence"),Observation.Evidence);
+        FOGWorldEvent Learned; Learned.EventId=LearnedId; Learned.EventType=TEXT("narrative.claim_disclosed"); Learned.PrimaryEntity=Viewer;
+        Learned.RelatedEntities={DocumentId,ClaimId,Presented.EventId,DocumentReceipt.EventId,ClaimReceipt.EventId};
+        Learned.WorldTick=Tick; Learned.bChronicleEligible=false; Learned.PayloadJson=Encode(Body);
+        if (!Store.UpsertKnowledgeFact(Fact,Error) || !Store.AppendWorldEvent(Learned,Error)) return false;
+    }
+    return true;
+}
+
+bool FOGNarrativeAuthorshipService::VerifyKnowledgeFact(IOGWorldStore& Store,const FOGKnowledgeFactRecord& Fact,int64 Tick,bool& Visible,FString& Error)
+{
+    Visible=false;
+    if (Fact.FactKey!=TEXT("narrative.assertion") || !Fact.OwnerEntityId.IsValid() || !Fact.SubjectEntityId.IsValid() ||
+        Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick<Fact.LearnedWorldTick || Fact.UpdatedWorldTick>Tick ||
+        !Fact.bHasEvidenceWorldTick || Fact.EvidenceWorldTick!=Fact.UpdatedWorldTick || !Fact.LanguageContextId.IsEmpty()) return true;
+    bool Found=false; FOGWorldEvent Learned;
+    if (!Store.TryReadWorldEvent(Fact.SourceEventId,Found,Learned,Error)) return false;
+    if (!Found || Learned.EventType!=TEXT("narrative.claim_disclosed") || Learned.PrimaryEntity!=Fact.OwnerEntityId ||
+        Learned.WorldTick!=Fact.UpdatedWorldTick || !Learned.RelatedEntities.Contains(Fact.SubjectEntityId) || !Learned.RelatedEntities.Contains(Fact.SourceEntityId)) return true;
+    FObject Body; if (!Parse(Learned.PayloadJson,Body,Error)) return false;
+    FString Value,Belief,FirstTick,LastTick; double Confidence=0;
+    if (Id(Body,TEXT("viewer_id"))!=Fact.OwnerEntityId || Id(Body,TEXT("claim_id"))!=Fact.SubjectEntityId || Id(Body,TEXT("document_id"))!=Fact.SourceEntityId ||
+        !Body->TryGetStringField(TEXT("value_json"),Value) || Value!=Fact.ValueJson || !Body->TryGetStringField(TEXT("belief_state"),Belief) || FName(*Belief)!=Fact.BeliefState ||
+        !Body->TryGetNumberField(TEXT("confidence_bps"),Confidence) || Confidence!=Fact.ConfidenceBps ||
+        !Body->TryGetStringField(TEXT("learned_tick"),FirstTick) || FirstTick!=LexToString(Fact.LearnedWorldTick) ||
+        !Body->TryGetStringField(TEXT("updated_tick"),LastTick) || LastTick!=LexToString(Fact.UpdatedWorldTick)) return true;
+    FObject Document,Claim,Progress,Line; FOGWorldEvent Authorship,Truth,Presented;
+    if (!Authored(Store,Fact.SourceEntityId,TEXT("narrative_document"),TEXT("narrative.authored"),Tick,Document,Authorship,Error) ||
+        !Authored(Store,Fact.SubjectEntityId,TEXT("narrative_assertion"),TEXT("narrative.assertion_established"),Tick,Claim,Truth,Error) ||
+        !Receipt(Store,Id(Body,TEXT("presentation_receipt_id")),TEXT("narrative.presentation.advanced"),Tick,Presented,Error)) return false;
+    if (!Teaches(Document) || Authorship.PrimaryEntity!=Fact.OwnerEntityId || Id(Document,TEXT("viewer_id"))!=Fact.OwnerEntityId ||
+        Authorship.EventId!=Id(Body,TEXT("authorship_receipt_id")) || Truth.EventId!=Id(Body,TEXT("claim_receipt_id")) ||
+        Presented.PrimaryEntity!=Fact.OwnerEntityId || Presented.WorldTick!=Fact.UpdatedWorldTick ||
+        !Presented.RelatedEntities.Contains(Fact.SourceEntityId) || !Presented.RelatedEntities.Contains(Authorship.EventId) ||
+        Claim->GetStringField(TEXT("scope"))!=Document->GetStringField(TEXT("scope")) ||
+        Body->GetStringField(TEXT("definition_id"))!=Document->GetStringField(TEXT("definition_id")) ||
+        Body->GetStringField(TEXT("definition_fingerprint"))!=Document->GetStringField(TEXT("definition_fingerprint")) ||
+        Body->GetStringField(TEXT("source_revision"))!=Document->GetStringField(TEXT("source_revision"))) return true;
+    if (!Parse(Presented.PayloadJson,Progress,Error)) return false;
+    bool Dismissed=true;
+    if (!Progress->TryGetBoolField(TEXT("dismissed"),Dismissed) || Dismissed || Id(Progress,TEXT("document_id"))!=Fact.SourceEntityId ||
+        Id(Progress,TEXT("viewer_id"))!=Fact.OwnerEntityId || Id(Progress,TEXT("source_receipt"))!=Authorship.EventId || !Advance(Progress,Document,Line,Error)) return true;
+    const FValues* Refs=nullptr; bool Referenced=false;
+    if (!Line->TryGetArrayField(TEXT("claim_refs"),Refs)) return false;
+    for (const auto& Ref:*Refs) if (Ref->AsString()==Fact.SubjectEntityId.ToString()) Referenced=true;
+    const FString Status=Claim->GetStringField(TEXT("status")); const bool Confirmed=Status==TEXT("foundation") || Status==TEXT("constructed");
+    Visible=Referenced && Line->GetStringField(TEXT("key"))==Body->GetStringField(TEXT("line_id")) && Encode(Meaning(Claim,Fact.SubjectEntityId))==Fact.ValueJson &&
+        Fact.BeliefState==(Confirmed?FName(TEXT("confirmed")):FName(TEXT("rumor"))) && Fact.ConfidenceBps==(Confirmed?10000:0);
+    return true;
+}

@@ -82,12 +82,15 @@ def load_methods():
 
 def source_ids(responsibilities):
     from noworld_native_construction import operations_for
+    from noworld_native_inquiry import KINDS
     path = SOURCE_ROOT / "identities.json"
     value = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"schema": "noworld.operational-source-identities.v1", "sources": {}}
     for responsibility in responsibilities:
         source = value["sources"].setdefault(responsibility, {"namespace": str(uuid.uuid4()), "objects": {}, "mechanisms": {}})
         entries = ["knowledge", "analyze", "construct", "evaluate", "propose"] + operations_for(responsibility)
-        for kind, names in {"objects": ["profile", "purpose", "controls", "taxonomy", "laboratory", "source", "construction_source"] + entries,
+        if responsibility in KINDS:
+            entries.append("inquire")
+        for kind, names in {"objects": ["profile", "purpose", "controls", "taxonomy", "laboratory", "source", "construction_source", "inquiry_source", "runtime_definition_source"] + entries,
                             "mechanisms": entries}.items():
             for name in names:
                 source[kind].setdefault(name, source["namespace"] + ":" + str(uuid.uuid4()))
@@ -130,6 +133,8 @@ def emit_source(methods, responsibility, identities):
 
     source = resource("source", SOURCE_ROOT / "noworld_operational.py", "text/x-python")
     construction_source = resource("construction_source", SOURCE_ROOT / "noworld_native_construction.py", "text/x-python")
+    inquiry_source = resource("inquiry_source", SOURCE_ROOT / "noworld_native_inquiry.py", "text/x-python")
+    runtime_definition_source = resource("runtime_definition_source", SOURCE_ROOT / "noworld_runtime_definitions.py", "text/x-python")
     for operation, program in methods.exported_programs(responsibility).items():
         program = lower_reachable(program)
         name = operation.rsplit(".", 1)[1]
@@ -151,7 +156,8 @@ def emit_source(methods, responsibility, identities):
         operations[operation] = mechanism
         exports[operation] = {"object": mechanism, "contract": signature, "policy": {},
             "closureRoots": [{"table": "mechanisms", "id": mechanism}, {"table": "objects", "id": source},
-                             {"table": "objects", "id": construction_source}]}
+                             {"table": "objects", "id": construction_source}, {"table": "objects", "id": inquiry_source},
+                             {"table": "objects", "id": runtime_definition_source}]}
         inventory.append({"operation": operation, "program": program_id, "mechanism": mechanism,
             "ir": ir_path.relative_to(ROOT).as_posix(), "ir_sha256": sha(ir_path),
             "wasm": body_path.relative_to(ROOT).as_posix(), "wasm_sha256": sha(body_path), "wasm_bytes": len(body)})
@@ -160,6 +166,8 @@ def emit_source(methods, responsibility, identities):
                "Construct actual operand frontier": "noworld." + responsibility + ".construct",
                "Evaluate original proposal": "noworld." + responsibility + ".evaluate",
                "Author original development": "noworld." + responsibility + ".propose"}
+    if "noworld." + responsibility + ".inquire" in operations:
+        actions["Construct actual qualification inquiry"] = "noworld." + responsibility + ".inquire"
     perspective, kind, producer, critic, obligations, events, systems = methods.RESPONSIBILITIES[responsibility]
     purpose = object_("purpose", "methodology:purpose", {"title": "NoWorld " + responsibility.replace("_", " "),
         "authority": methods.AUTHORITY, "responsibility": responsibility, "laws": {name: methods.LAWS[name] for name in obligations},
@@ -170,12 +178,13 @@ def emit_source(methods, responsibility, identities):
         "creativeAuthority": "autonomous source-owned development; no owner approval queue", "actions": {"Analyze": actions["Analyze actual context"]}})
     taxonomy = object_("taxonomy", "methodology:taxonomy", {"responsibility": responsibility,
         "epistemicStates": ["foundation", "constructed", "hypothesis", "ambiguous"],
-        "nativeOperandFamilies": ["participant", "installed_content", "earned_technique", "owned_core_concept"],
+        "nativeOperandFamilies": ["participant", "ordered_distinct_party", "installed_content", "earned_technique", "owned_core_concept"],
         "literaryForms": ["opening", "dialogue", "narration", "chronicle"],
         "actualCanonicalSystems": systems, "actions": {"Inspect": actions["Inspect operational law"]}})
     laboratory = object_("laboratory", "methodology:laboratory", {"input": "noworld.intelligence-context.v1",
         "output": ["noworld.intelligence-proposal.v1", "noworld.intelligence-unavailable.v1"],
         "execution": "unchanged Asterion native.program via actual Wasm Core closure", "source": source, "constructionSource": construction_source,
+        "inquirySource": inquiry_source, "runtimeDefinitionSource": runtime_definition_source,
         "actions": actions, "canonicalWrite": False, "empiricalReleaseVerified": False})
     content = {"methodology.purpose": purpose, "methodology.rules": list(identities["mechanisms"].values()),
         "methodology.controls": controls, "methodology.taxonomy": taxonomy, "methodology.laboratory": laboratory}

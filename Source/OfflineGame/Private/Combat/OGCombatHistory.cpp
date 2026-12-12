@@ -76,6 +76,23 @@ bool DecodeView(const TSharedPtr<FJsonObject>& Archive,FOGCombatHistoryView& Vie
     }
     return true;
 }
+bool DecodeExercise(const FString& Input,TSharedPtr<FJsonObject>& Payload,FOGHistoricalExerciseView& View,FString& Error)
+{
+    View={}; TSharedPtr<FJsonObject> Envelope; FString Schema,Data,Digest,Mode,Encounter,Saved;
+    if (!OGSovereigntyJson::Read(Input,Envelope,Error) || !Envelope->TryGetStringField(TEXT("schema"),Schema) ||
+        Schema!=TEXT("noworld.historical-exercise-file.v1") || !Envelope->TryGetStringField(TEXT("payload_json"),Data) ||
+        !Envelope->TryGetStringField(TEXT("payload_hash"),Digest) || Digest!=Hash(Data) || !OGSovereigntyJson::Read(Data,Payload,Error) ||
+        !Id(Payload,TEXT("session_id"),View.SessionId) || !Id(Payload,TEXT("ruler_id"),View.RulerId) ||
+        !Id(Payload,TEXT("history_battle_id"),View.HistoricalBattleId) || !Integer(Payload,TEXT("actions"),View.ActionCount) ||
+        !Integer(Payload,TEXT("prepared_world_tick"),View.PreparedWorldTick) || View.ActionCount<0 || View.PreparedWorldTick<0 ||
+        !Payload->TryGetStringField(TEXT("mode"),Mode) || (Mode!=TEXT("historical") && Mode!=TEXT("current_evolved")) ||
+        !Payload->TryGetStringField(TEXT("encounter_id"),Encounter) || !FOGContentId(Encounter).IsValid() ||
+        !Payload->TryGetBoolField(TEXT("completed"),View.bCompleted) || !Payload->TryGetStringField(TEXT("saved_at_utc"),Saved) ||
+        !FDateTime::ParseIso8601(*Saved,View.SavedAtUtc))
+    { if (Error.IsEmpty()) Error=TEXT("The local exercise checkpoint is incomplete or damaged."); return false; }
+    View.Mode=Mode==TEXT("historical")?EOGHistoricalTeamMode::Historical:EOGHistoricalTeamMode::CurrentEvolved;
+    View.EncounterId=FOGContentId(Encounter); return true;
+}
 }
 
 bool FOGCombatHistoryService::RecordOpening(const FOGTurnBattle& Battle,const FOGTurnBattleState& Initial,
@@ -182,7 +199,13 @@ bool FOGCombatHistoryService::LoadArchive(const FOGEntityId& Battle,const FOGEnt
         { Error=TEXT("Historical completion has lost its real terminal outcome witness."); return false; }
         View.bCompleted=true;
     }
-    View.bReplayAvailable&=View.bCompleted; return true;
+    View.bReplayAvailable&=View.bCompleted;
+    // The archived diagnostic remains immutable evidence. The player-facing
+    // projection communicates availability without exposing native model data.
+    View.Availability=FText::FromString(!View.bCompleted?TEXT("Finish this encounter before opening a replay."):
+        View.bReplayAvailable?TEXT("This battle is available as a historical exercise."):
+        TEXT("A faithful replay of this battle is currently unavailable. Its real history remains preserved."));
+    return true;
 }
 bool FOGCombatHistoryService::Read(const FOGEntityId& Battle,const FOGEntityId& Ruler,FOGCombatHistoryView& Out,FString& Error) const
 { TSharedPtr<FJsonObject> Archive; return LoadArchive(Battle,Ruler,Archive,Out,Error); }
@@ -234,7 +257,7 @@ bool FOGHistoricalCombatReplay::RestoreModel(const FString& Model,FOGTurnBattle&
 }
 
 bool FOGHistoricalCombatReplay::EvolveTeam(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& Archive,int64 Tick,
-    FOGOptionalPackageHost* Host,FOGTurnBattle& InOut,FString& Error) const
+    FOGOptionalPackageHost* Host,FOGTurnBattle& InOut,FString& FrozenModel,FString& Error) const
 {
     FString InitialText,RankText; FOGTurnBattleState Initial;
     if (!Archive->TryGetStringField(TEXT("initial_state_base64"),InitialText) || !DecodeStruct(InitialText,Initial,Error) ||
@@ -415,11 +438,18 @@ bool FOGHistoricalCombatReplay::EvolveTeam(IOGWorldStore& Store,const TSharedPtr
         Availability!=EOGCombatCandidateAvailability::Available) return false;
     // The newly projected team is frozen again. No current-World resolver or
     // installed UObject is reachable from the resulting exercise.
-    return RestoreModel(Model,InOut,Error);
+    if (!RestoreModel(Model,InOut,Error)) return false;
+    FrozenModel=MoveTemp(Model); return true;
 }
 
+FOGHistoricalCombatReplay::FOGHistoricalCombatReplay(const FOGHistoricalCombatReplay& Other)
+    :Battle(Other.Battle?MakeUnique<FOGTurnBattle>(*Other.Battle):nullptr),History(Other.History),TeamMode(Other.TeamMode),
+     SessionId(Other.SessionId),ActionCursor(Other.ActionCursor),PreparedWorldTick(Other.PreparedWorldTick),
+     FrozenModelJson(Other.FrozenModelJson),HistoricalArchiveHash(Other.HistoricalArchiveHash) {}
+
 void FOGHistoricalCombatReplay::Close()
-{ Battle.Reset(); History={}; SessionId={}; ActionCursor=0; TeamMode=EOGHistoricalTeamMode::Historical; }
+{ Battle.Reset(); History={}; SessionId={}; ActionCursor=0; PreparedWorldTick=0;
+  FrozenModelJson.Reset(); HistoricalArchiveHash.Reset(); TeamMode=EOGHistoricalTeamMode::Historical; }
 
 bool FOGHistoricalCombatReplay::Open(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& HistoricalBattle,
     EOGHistoricalTeamMode Mode,int64 CurrentTick,FOGOptionalPackageHost* Host,FString& Error)
@@ -440,12 +470,75 @@ bool FOGHistoricalCombatReplay::Open(IOGWorldStore& Store,const FOGEntityId& Rul
     // The evolving team remains exactly the historical participants. No caller
     // can exchange a new roster member into an old canonical clear.
     const auto Previous=History; History=Selected;
-    if (Mode==EOGHistoricalTeamMode::CurrentEvolved && !EvolveTeam(Store,Archive,CurrentTick,Host,*Candidate,Error))
+    if (Mode==EOGHistoricalTeamMode::CurrentEvolved && !EvolveTeam(Store,Archive,CurrentTick,Host,*Candidate,Model,Error))
     { History=Previous; return false; }
     if (!Store.TryGetCanonicalReadStamp(After) || Before!=After || (Library && Library->GetRevision()!=SourceRevision))
     { History=Previous; Error=TEXT("The World changed during replay preparation; no detached session was published."); return false; }
     SessionId=FOGEntityId::NewId(); Candidate->State.BattleId=SessionId;
-    Battle=MoveTemp(Candidate); TeamMode=Mode; ActionCursor=0; return true;
+    Battle=MoveTemp(Candidate); TeamMode=Mode; ActionCursor=0; PreparedWorldTick=CurrentTick;
+    FrozenModelJson=MoveTemp(Model); HistoricalArchiveHash=Hash(Write(Archive)); return true;
+}
+
+bool FOGHistoricalCombatReplay::ExportCheckpoint(FString& Out,FString& Error) const
+{
+    Out.Reset();
+    if (!IsInGameThread() || !Battle || !SessionId.IsValid() || HistoricalArchiveHash.IsEmpty() ||
+        Battle->GetState().BattleId!=SessionId || !History.bCompleted || !History.CompletionReceipt.IsValid())
+    { Error=TEXT("There is no settled detached historical exercise to save."); return false; }
+    TSharedPtr<FJsonObject> Model; TArray<uint8> Bytes;
+    if (!OGSovereigntyJson::Read(FrozenModelJson,Model,Error) || !Battle->ExportNativeCheckpoint(Bytes,Error)) return false;
+    Model->SetStringField(TEXT("checkpoint_base64"),FBase64::Encode(Bytes));
+    auto Data=MakeShared<FJsonObject>(); Data->SetStringField(TEXT("session_id"),SessionId.ToString());
+    Data->SetStringField(TEXT("ruler_id"),History.RulerId.ToString()); Data->SetStringField(TEXT("history_battle_id"),History.BattleId.ToString());
+    Data->SetStringField(TEXT("encounter_id"),History.EncounterId.ToString()); Data->SetStringField(TEXT("opening_receipt"),History.OpeningReceipt.ToString());
+    Data->SetStringField(TEXT("completion_receipt"),History.CompletionReceipt.ToString()); Data->SetStringField(TEXT("archive_hash"),HistoricalArchiveHash);
+    Data->SetStringField(TEXT("mode"),TeamMode==EOGHistoricalTeamMode::Historical?TEXT("historical"):TEXT("current_evolved"));
+    PutInteger(Data,TEXT("actions"),ActionCursor); PutInteger(Data,TEXT("prepared_world_tick"),PreparedWorldTick);
+    Data->SetBoolField(TEXT("completed"),Battle->GetState().Status==EOGTurnBattleStatus::Completed);
+    Data->SetStringField(TEXT("saved_at_utc"),FDateTime::UtcNow().ToIso8601()); Data->SetStringField(TEXT("model_json"),Write(Model));
+    const FString Payload=Write(Data); auto Envelope=MakeShared<FJsonObject>();
+    Envelope->SetStringField(TEXT("schema"),TEXT("noworld.historical-exercise-file.v1"));
+    Envelope->SetStringField(TEXT("payload_json"),Payload); Envelope->SetStringField(TEXT("payload_hash"),Hash(Payload));
+    Out=Write(Envelope); return !Out.IsEmpty();
+}
+bool FOGHistoricalCombatReplay::DescribeCheckpoint(const FString& Input,FOGHistoricalExerciseView& Out,FString& Error)
+{ TSharedPtr<FJsonObject> Payload; return DecodeExercise(Input,Payload,Out,Error); }
+bool FOGHistoricalCombatReplay::RestoreCheckpoint(IOGWorldStore& Store,const FOGEntityId& Ruler,const FString& Input,int64 CurrentTick,FString& Error)
+{
+    if (!IsInGameThread() || Store.IsWriteTransactionActive() || CurrentTick<0)
+    { Error=TEXT("Historical exercise recovery requires a settled read-only World."); return false; }
+    FOGCanonicalReadStamp Before,After;
+    if (!Store.TryGetCanonicalReadStamp(Before)) return false;
+    TSharedPtr<FJsonObject> Data,Archive; FOGHistoricalExerciseView Saved; FOGCombatHistoryView Original;
+    if (!DecodeExercise(Input,Data,Saved,Error) || Saved.RulerId!=Ruler ||
+        !FOGCombatHistoryService(Store).LoadArchive(Saved.HistoricalBattleId,Ruler,Archive,Original,Error)) return false;
+    FOGEntityId Opening,Completion; FString RetainedHash,Model,InitialText; FOGTurnBattleState Initial;
+    if (!Original.bCompleted || !Original.bReplayAvailable || Original.EncounterId!=Saved.EncounterId ||
+        Saved.PreparedWorldTick>CurrentTick || Original.EndedWorldTick>CurrentTick ||
+        !Id(Data,TEXT("opening_receipt"),Opening) || Opening!=Original.OpeningReceipt ||
+        !Id(Data,TEXT("completion_receipt"),Completion) || Completion!=Original.CompletionReceipt ||
+        !Data->TryGetStringField(TEXT("archive_hash"),RetainedHash) || RetainedHash!=Hash(Write(Archive)) ||
+        !Data->TryGetStringField(TEXT("model_json"),Model) || !Archive->TryGetStringField(TEXT("initial_state_base64"),InitialText) ||
+        !DecodeStruct(InitialText,Initial,Error))
+    { if (Error.IsEmpty()) Error=TEXT("The exercise no longer matches its authentic retained battle history."); return false; }
+    auto Candidate=MakeUnique<FOGTurnBattle>(); if (!RestoreModel(Model,*Candidate,Error)) return false;
+    const auto& State=Candidate->GetState();
+    if (State.BattleId!=Saved.SessionId || State.EncounterDefinitionId!=Original.EncounterId ||
+        State.ExecutionMode!=EOGCombatExecutionMode::Turn || State.Units.Num()!=Initial.Units.Num() ||
+        (State.Status!=EOGTurnBattleStatus::Running && State.Status!=EOGTurnBattleStatus::Completed) ||
+        (State.Status==EOGTurnBattleStatus::Completed)!=Saved.bCompleted)
+    { Error=TEXT("The saved exercise is not the detached encounter that was selected."); return false; }
+    for (const auto& Old:Initial.Units)
+    {
+        const auto* Unit=State.Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Old.UnitEntityId;});
+        if (!Unit || Unit->IdentityId!=Old.IdentityId || Unit->TeamIndex!=Old.TeamIndex)
+        { Error=TEXT("A saved exercise cannot substitute different historical participants or sides."); return false; }
+    }
+    if (!Store.TryGetCanonicalReadStamp(After) || Before!=After)
+    { Error=TEXT("The World changed during historical exercise recovery."); return false; }
+    Battle=MoveTemp(Candidate); History=MoveTemp(Original); SessionId=Saved.SessionId; TeamMode=Saved.Mode;
+    ActionCursor=Saved.ActionCount; PreparedWorldTick=Saved.PreparedWorldTick;
+    FrozenModelJson=MoveTemp(Model); HistoricalArchiveHash=MoveTemp(RetainedHash); return true;
 }
 
 bool FOGHistoricalCombatReplay::ListCommands(const FOGEntityId& SourceId,TArray<FOGNativeBattleCommand>& Out,FString& Error) const

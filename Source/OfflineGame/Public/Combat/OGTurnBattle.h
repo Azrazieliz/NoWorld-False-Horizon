@@ -401,6 +401,8 @@ public:
     const FOGNativeAbilityDefinition* ReadNativeAbilityDefinition(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
     { return FindNativeAbility(Source,Skill); }
     bool HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId& Id,bool Family=false) const;
+    const FOGNativeEffectDefinition* FindNativeEffectDefinition(const FOGContentId& Id) const
+    { return NativeEffectDefinitions.Find(Id); }
     FString DescribeNativeEffects(const FOGEntityId& UnitId) const;
     int64 GetNativeAbilityRevision() const { return NativeAbilityRevision; }
 

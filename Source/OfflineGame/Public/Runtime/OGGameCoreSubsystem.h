@@ -228,6 +228,9 @@ public:
         FOGIdentityExclusivityContext IdentityContext,FString& Error,FName RecoveryProvider=NAME_None);
     bool ReadCombatHistory(TArray<FOGCombatHistoryView>& Out,FString& Error) const;
     bool OpenHistoricalCombatReplay(const FOGEntityId& Battle,EOGHistoricalTeamMode Mode,FString& Error);
+    bool ReadSavedHistoricalExercises(TArray<FOGHistoricalExerciseView>& Out,FString& Error) const;
+    bool ResumeHistoricalExercise(const FOGEntityId& Session,FString& Error);
+    bool RemoveSavedHistoricalExercise(const FOGEntityId& Session,FString& Error);
     void CloseHistoricalCombatReplay();
     const FOGHistoricalCombatReplay* GetHistoricalCombatReplay() const { return HistoricalCombatReplay.Get(); }
     bool SubmitHistoricalReplayCommand(const FOGEntityId& Source,const FOGContentId& Skill,

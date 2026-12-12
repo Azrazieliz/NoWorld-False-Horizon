@@ -17,7 +17,7 @@ construction, evaluation and proposal exports.
 unification, proof joins and fixed-point reasoning; original causal proof
 construction; contradiction/intent checks and difference-constraint scheduling;
 continuous metric heightfield construction; and source-frame Hermite motion
-curves. The nineteen sources now contain **158 actual native exports and Wasm
+curves. The nineteen sources now contain **162 actual native exports and Wasm
 bodies**. Ordinary analysis executes the NoWorld inference rules directly,
 including actual earned-technique/controlled-Core/owned-party authority,
 immutable cosmology, fallible discovery, player-only perspective, competitive
@@ -33,13 +33,33 @@ protected assertions, reasons unavailable to an actor and inconsistent temporal
 windows. These are formal structural capabilities, distinct from literary
 quality and natural-language semantic entailment.
 
-The executable methods compute bounded complete operand products and variable
+The executable methods compute bounded operand products and variable ordered
 selections, causal graph order and ancestry, conflicting beliefs, immutable
 truth conflicts, unresolved interpretations and currently available mystery
 paths. Source-owned laws distinguish canonical truth, compatible new truth,
 individual interpretation and genuine metaphysical ambiguity. Proposals bind
 actual game participants, installed content admissions, learned techniques and
 owned Core Concepts. They cannot confer mechanical authority through prose.
+
+`Sources/noworld_native_inquiry.py` composes actual development, Domain and
+Dispatch qualification inquiries directly. Four responsibilities expose an
+additional `.inquire` export, and their ordinary `.propose` methods run these
+inquiries before requiring a learned semantic role. They select current native
+source mechanisms and admitted operands, preserve all exact current-context
+inquiry receipts, consume the existing candidate/input/work grants, and avoid
+repeating already examined alternatives. Changed World circumstances invalidate
+the old qualification scope. Inquiry output remains present qualification or
+conditional evidence; it never becomes a purchased technique, won mission or
+predicted canonical future.
+
+Party operands preserve every selected member in order through `party_bindings`
+and the source-owned `$party.<role>` effect operand. The native executor checks
+the same current owned manifestations before dispatch, and the mission service
+then checks its actual costs, recovery, commitments and party rules. No default
+party replaces a failed selection. Search may examine a bounded partial frontier,
+which carries an explicit completeness flag; it never shortens a party to fit a
+search budget. Proposal admission checks the open native role contract directly,
+so the examined frontier does not impose a closed menu on competent reasoning.
 
 Original literary language and semantic criticism require actual acquired
 competences. The source invokes separately retained native producer and critic
@@ -118,6 +138,32 @@ claim. Its public `ReadPresentation` returns disclosed value-only content for
 the native presentation service. A player-only narrative does not teach a
 character. The `narrative` strategic predicate reads established truth from the
 same canonical store and receipt, so admitted claims can influence real gameplay.
+
+Source authorship rules explicitly opt in to diegetic learning through
+`bTeachPresentedClaims` and `PresentedKnowledgeJson`; existing definitions keep
+their default refusal. An actual one-line `narrative.presentation.advanced`
+receipt can then create separate `narrative.claim_disclosed` evidence inside the
+same canonical transaction. The native consumer rechecks the exact authored
+document, source authority, observing individual, line and referenced claim.
+It excludes skipped intervals, dismissals and the external player perspective.
+Each fact retains its claim identity, original subject and predicate, epistemic
+status and all three source receipts. Hypotheses and ambiguity stay uncertain;
+they do not become established truth merely because they were read. Subsequent
+speech and individual reasoning use the ordinary verified knowledge projection.
+
+Original authored lines can also offer player choices. The file receives opaque
+options projected from actual currently available narrative commands, their
+known meaning and genuine resource previews. A generated option supplies its
+original label and an admitted command identity; it cannot supply effects,
+costs, target substitutions or a replacement quest/dialogue source. Exact
+catalog definition/fragment fingerprints and package ownership remain attached
+to the accepted line. `ReadChoiceContext` supplies internal physical resolution;
+`ReviewChoice` rechecks the actual controlled participants and returns the
+ordinary current command preview; `ApplyChoice` runs only explicit selection
+through the existing `FOGNarrativeService::Apply` inside the canonical gameplay
+clock transaction. A separate `narrative.authored_choice_selected` receipt ties
+the original passage to the real command receipt and prevents another choice
+on the same line after resume. Continue, skip and dismiss apply no choice.
 
 Opening authorship subscribes to the actual `ruler.created` receipt. The source
 does not impose a biography, amnesia, embodiment or missing past. Current source

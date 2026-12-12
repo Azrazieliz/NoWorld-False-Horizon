@@ -35,7 +35,7 @@ bool UOGExistentialContinuityDefinition::ValidateDefinition_Implementation(FStri
     for (const auto& Mechanism:Mechanisms)
     {
         if (!Mechanism.RouteId.IsValid() || Seen.Contains(Mechanism.RouteId) ||
-            static_cast<uint8>(Mechanism.Source)>static_cast<uint8>(EOGContinuityMechanismSource::RelatedWorldEntities) ||
+            static_cast<uint8>(Mechanism.Source)>static_cast<uint8>(EOGContinuityMechanismSource::EquippedItems) ||
             static_cast<uint8>(Mechanism.Outcome)>static_cast<uint8>(EOGContinuityOutcome::OngoingRecovery) ||
             !FOGStrategicRuleExecution::ValidatePredicate(Mechanism.EligibilityJson,Error))
         { if (Error.IsEmpty()) Error=TEXT("Continuity mechanisms require distinct sourced routes and real state predicates."); return false; }
@@ -44,6 +44,9 @@ bool UOGExistentialContinuityDefinition::ValidateDefinition_Implementation(FStri
         {
             if (Mechanism.RelatedEntityKinds.IsEmpty() || Mechanism.SubjectReferencePath.TrimStartAndEnd().IsEmpty())
             { Error=TEXT("Related recovery mechanisms must declare their real entity kind and subject relation."); return false; }
+            TArray<FString> Parts; Mechanism.SubjectReferencePath.ParseIntoArray(Parts,TEXT("."),false);
+            if (Parts.IsEmpty() || Parts.ContainsByPredicate([](const auto& Part){return Part.IsEmpty() || Part!=Part.TrimStartAndEnd();}))
+            { Error=TEXT("A recovery subject relation requires an unambiguous canonical object path."); return false; }
             TSet<FName> Kinds;
             for (const auto Kind:Mechanism.RelatedEntityKinds)
             { if (Kind.IsNone() || Kinds.Contains(Kind)) { Error=TEXT("Recovery mechanism entity kinds must be distinct."); return false; } Kinds.Add(Kind); }
@@ -59,13 +62,28 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
     for (const auto& Mechanism:Law.Mechanisms)
     {
         TArray<TPair<FOGEntityId,TSharedPtr<FJsonObject>>> Candidates;
-        if (Mechanism.Source==EOGContinuityMechanismSource::OwnedItems)
+        if (Mechanism.Source==EOGContinuityMechanismSource::OwnedItems || Mechanism.Source==EOGContinuityMechanismSource::EquippedItems)
         {
-            TArray<FOGItemInstanceRecord> Items;
-            if (!Store.ListItemInstancesByOwner(Context.SubjectId,Items,Error)) return false;
+            TArray<FOGItemInstanceRecord> Items; TMap<FOGEntityId,FOGEquipmentBindingRecord> Equipment;
+            if (Mechanism.Source==EOGContinuityMechanismSource::OwnedItems)
+            { if (!Store.ListItemInstancesByOwner(Context.SubjectId,Items,Error)) return false; }
+            else
+            {
+                TArray<FOGEquipmentBindingRecord> Bindings;
+                if (!Store.ListEquipmentBindings(Context.SubjectId,Bindings,Error)) return false;
+                for (const auto& Binding:Bindings)
+                {
+                    if (Binding.WearerEntityId!=Context.SubjectId || Equipment.Contains(Binding.ItemId)) continue;
+                    bool Found=false; FOGItemInstanceRecord Item;
+                    if (!Store.TryReadItemInstance(Binding.ItemId,Found,Item,Error)) return false;
+                    if (!Found) { Error=TEXT("An equipped recovery mechanism is missing its canonical item instance."); return false; }
+                    Equipment.Add(Binding.ItemId,Binding); Items.Add(MoveTemp(Item));
+                }
+            }
             for (const auto& Item:Items)
             {
-                if (Item.OwnerEntityId!=Context.SubjectId || Item.CreatedWorldTick>Context.WorldTick) continue;
+                if ((Mechanism.Source==EOGContinuityMechanismSource::OwnedItems && Item.OwnerEntityId!=Context.SubjectId) ||
+                    Item.CreatedWorldTick>Context.WorldTick) continue;
                 auto State=MakeShared<FJsonObject>(); TSharedPtr<FJsonObject> Durability,Evolution,History;
                 if (!OGSovereigntyJson::Read(Item.DurabilityStateJson,Durability,Error) || !OGSovereigntyJson::Read(Item.EvolutionStateJson,Evolution,Error) ||
                     !OGSovereigntyJson::Read(Item.HistoryStateJson,History,Error)) return false;
@@ -73,6 +91,14 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
                 State->SetStringField(TEXT("item_id"),Item.ItemId.ToString()); State->SetStringField(TEXT("owner_id"),Item.OwnerEntityId.ToString());
                 State->SetStringField(TEXT("definition_id"),Item.DefinitionId.ToString()); State->SetStringField(TEXT("rank_id"),Item.CurrentRankId.ToString());
                 State->SetStringField(TEXT("quality_id"),Item.QualityId.ToString());
+                if (const auto* Binding=Equipment.Find(Item.ItemId))
+                {
+                    TSharedPtr<FJsonObject> BindingState;
+                    if (!OGSovereigntyJson::Read(Binding->StateJson,BindingState,Error)) return false;
+                    auto Actual=MakeShared<FJsonObject>(); Actual->SetStringField(TEXT("wearer_id"),Binding->WearerEntityId.ToString());
+                    Actual->SetStringField(TEXT("item_id"),Binding->ItemId.ToString()); Actual->SetStringField(TEXT("slot_id"),Binding->SlotId.ToString());
+                    Actual->SetObjectField(TEXT("state"),BindingState); State->SetObjectField(TEXT("equipment"),Actual);
+                }
                 Candidates.Emplace(Item.ItemId,State);
             }
         }
@@ -95,10 +121,17 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
                     const auto Relation=At(State,Mechanism.SubjectReferencePath); FString Subject;
                     if (!Relation || !Relation->TryGetString(Subject) || Subject!=Context.SubjectId.ToString()) continue;
                 }
-                State->SetStringField(TEXT("entity_id"),Candidate.ToString()); State->SetStringField(TEXT("entity_kind"),Kind.ToString());
+                // Preserve genuine relation fields such as an operation's
+                // entity_id (its patient) or a contract's subordinate. The
+                // containing record identity has a separate trusted name.
+                State->SetStringField(TEXT("canonical_entity_id"),Candidate.ToString());
+                State->SetStringField(TEXT("canonical_entity_kind"),Kind.ToString());
                 Candidates.Emplace(Candidate,State);
             }
         }
+        // The rule selects its route; canonical identity only makes selection
+        // reproducible among multiple equally eligible sources of that route.
+        Candidates.Sort([](const auto& A,const auto& B){return A.Key.ToString()<B.Key.ToString();});
         for (const auto& Candidate:Candidates)
         {
             auto Check=Context; Check.Bindings.Add(TEXT("mechanism"),Candidate.Key); Check.Evidence=MakeShared<FJsonObject>();
@@ -110,7 +143,8 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
             Row->SetStringField(TEXT("mechanism_id"),Candidate.Key.ToString()); Row->SetBoolField(TEXT("available"),Available);
             Row->SetObjectField(TEXT("canonical_inputs"),Check.Evidence); EvidenceRows.Add(MakeShared<FJsonValueObject>(Row));
             if (Available) { FOGContinuityWitness Witness; Witness.RouteId=Mechanism.RouteId; Witness.Outcome=Mechanism.Outcome;
-                Witness.MechanismId=Candidate.Key; Witness.Evidence=Check.Evidence; Routes.Add(MoveTemp(Witness)); }
+                Witness.MechanismId=Candidate.Key; Witness.Evidence=Check.Evidence;
+                Witness.CanonicalState=Candidate.Value; Routes.Add(MoveTemp(Witness)); }
         }
     }
     auto Check=Context; Check.Evidence=MakeShared<FJsonObject>(); bool PositiveTerminal=false;
@@ -153,8 +187,20 @@ bool FOGExistentialContinuityService::Qualify(const UOGIndividualLifecycleRuleDe
     {
         const auto Outcome=Rule.Transition==EOGIndividualLifeTransition::Regress?EOGContinuityOutcome::Regression:
             (Rule.Transition==EOGIndividualLifeTransition::Reincarnate?EOGContinuityOutcome::Reincarnation:EOGContinuityOutcome::RestoreOriginal);
-        Eligible=Routes.ContainsByPredicate([&](const auto& Route){return Route.Outcome==Outcome &&
+        const auto* Selected=Routes.FindByPredicate([&](const auto& Route){return Route.Outcome==Outcome &&
             (Rule.ContinuityRouteId.IsEmpty() || Route.RouteId==Rule.ContinuityRouteId);});
+        Eligible=Selected!=nullptr;
+        if (Selected)
+        {
+            Context.Bindings.Add(TEXT("mechanism"),Selected->MechanismId);
+            if (!Context.Facts) Context.Facts=MakeShared<FJsonObject>();
+            Context.Facts->SetObjectField(TEXT("mechanism"),Selected->CanonicalState);
+            auto Selection=MakeShared<FJsonObject>(); Selection->SetStringField(TEXT("route_id"),Selected->RouteId.ToString());
+            Selection->SetStringField(TEXT("mechanism_id"),Selected->MechanismId.ToString());
+            Selection->SetObjectField(TEXT("canonical_state"),Selected->CanonicalState);
+            Selection->SetObjectField(TEXT("qualification_inputs"),Selected->Evidence);
+            Proof->SetObjectField(TEXT("selected_mechanism"),Selection);
+        }
     }
     Proof->SetStringField(TEXT("law_id"),LawId.ToString()); Proof->SetObjectField(TEXT("definition_provenance"),Source);
     if (Context.Evidence) Context.Evidence->SetObjectField(TEXT("existential_continuity"),Proof);
@@ -197,6 +243,11 @@ bool FOGExistentialContinuityService::Read(const FOGEntityId& Subject,int64 Tick
     TArray<FOGContinuityWitness> Routes; bool Terminal=false; TSharedPtr<FJsonObject> Proof;
     if (!Evaluate(*Law,Context,Routes,Terminal,Proof,Error)) return false;
     if (!Routes.IsEmpty())
-    { Out.Status=TEXT("recovery_possible"); Out.Description=FText::FromString(TEXT("A legitimate continuation remains. Recovery and the surrounding World can continue.")); }
+    {
+        const bool Ongoing=Routes.ContainsByPredicate([](const auto& Route){return Route.Outcome==EOGContinuityOutcome::OngoingRecovery;});
+        Out.Status=Ongoing?TEXT("recovery_underway"):TEXT("recovery_possible");
+        Out.Description=FText::FromString(Ongoing?TEXT("A recovery is underway. The surrounding World continues while its outcome remains unresolved."):
+            TEXT("A legitimate continuation remains. Recovery and the surrounding World can continue."));
+    }
     return true;
 }
