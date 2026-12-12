@@ -1,5 +1,7 @@
 using UnrealBuildTool;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 public class OfflineGame : ModuleRules
 {
@@ -46,6 +48,46 @@ public class OfflineGame : ModuleRules
             "SlateCore",
             "UMG"
         });
+
+        // Header is consumed directly from the exact pinned SDK. A gitlink alone
+        // is not a materialized dependency, and an arbitrary ABI-compatible DLL
+        // is not evidence that the required source was used.
+        string AsterionSource = Path.GetFullPath(Path.Combine(ModuleDirectory, "../../ThirdParty/AsterionFiles"));
+        string AsterionHeader = Path.Combine(AsterionSource, "native/include/asterion.h");
+        if (!File.Exists(AsterionHeader))
+            throw new BuildException("Materialize the pinned ThirdParty/AsterionFiles submodule before compiling NoWorld.");
+        PrivateIncludePaths.Add(Path.GetDirectoryName(AsterionHeader));
+        string AsterionPlatform = Target.Platform == UnrealTargetPlatform.Android ? "Android/arm64-v8a" : Target.Platform.ToString();
+        string AsterionBinaryName = Target.Platform == UnrealTargetPlatform.Win64 ? "asterion_store.dll" : "libasterion_store.so";
+        string AsterionBinary = Path.GetFullPath(Path.Combine(ModuleDirectory, "../../Binaries/ThirdParty/Asterion", AsterionPlatform, AsterionBinaryName));
+        string AsterionReceipt = AsterionBinary + ".json";
+        bool HasAsterion = File.Exists(AsterionBinary) && File.Exists(AsterionReceipt);
+        if (File.Exists(AsterionBinary) != File.Exists(AsterionReceipt))
+            throw new BuildException("Asterion native binary and its exact source/build receipt must be supplied together.");
+        if (HasAsterion)
+        {
+            using (JsonDocument Receipt = JsonDocument.Parse(File.ReadAllText(AsterionReceipt)))
+            {
+                JsonElement R = Receipt.RootElement;
+                string ActualHash;
+                using (SHA256 Hash = SHA256.Create())
+                using (FileStream Binary = File.OpenRead(AsterionBinary))
+                    ActualHash = System.BitConverter.ToString(Hash.ComputeHash(Binary)).Replace("-", "").ToLowerInvariant();
+                if (R.GetProperty("schema").GetString() != "noworld.asterion-native-build.v1" ||
+                    R.GetProperty("source_revision").GetString() != "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe" ||
+                    R.GetProperty("source_tree").GetString() != "90f6bac78deae1861d5e96d285b9cf596e1a073e" ||
+                    R.GetProperty("abi_version").GetInt32() != 1 ||
+                    R.GetProperty("platform").GetString() != AsterionPlatform ||
+                    R.GetProperty("sha256").GetString() != ActualHash)
+                    throw new BuildException("Asterion native build receipt does not identify the pinned WP09 source, ABI, platform and actual bytes.");
+                PrivateDefinitions.Add("OG_ASTERION_BINARY_SHA256=\"" + ActualHash + "\"");
+            }
+            if (Target.Platform == UnrealTargetPlatform.Android)
+                AdditionalPropertiesForReceipt.Add("AndroidPlugin", Path.Combine(ModuleDirectory, "OfflineGame_Asterion_APL.xml"));
+            else
+                RuntimeDependencies.Add("$(TargetOutputDir)/" + AsterionBinaryName, AsterionBinary, StagedFileType.NonUFS);
+        }
+        PrivateDefinitions.Add("OG_ASTERION_BUNDLED=" + (HasAsterion ? "1" : "0"));
 
         RuntimeDependencies.Add(
             "$(ProjectDir)/Content/Data/FoundationClockPolicy.json",

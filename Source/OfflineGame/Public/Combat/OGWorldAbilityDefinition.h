@@ -23,6 +23,32 @@ UENUM(BlueprintType)
 enum class EOGWorldProjectileModeExit : uint8 { Unspecified, Retire, PauseUntilWorld };
 UENUM(BlueprintType)
 enum class EOGWorldDeliverySettlement : uint8 { Unspecified, SourceActionEnd, AfterLastDelivery };
+UENUM(BlueprintType)
+enum class EOGWorldProjectileShape : uint8 { Sphere, Box, Capsule };
+UENUM(BlueprintType)
+enum class EOGWorldProjectileGuidance : uint8 { Ballistic, TrackAcceptedTarget };
+UENUM(BlueprintType)
+enum class EOGWorldProjectileTargetLoss : uint8 { Unspecified, ContinueVelocity, HoldPosition };
+
+/** Native delivery geometry and steering are authored independently from the
+ * packet. Steering never asserts that an impact occurred. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldProjectileTrajectory
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldProjectileShape Shape=EOGWorldProjectileShape::Sphere;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector BoxHalfExtents=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float CapsuleHalfHeight=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldProjectileGuidance Guidance=EOGWorldProjectileGuidance::Ballistic;
+    /** Index in the original accepted action's target list, never a new target search. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 AcceptedTargetIndex=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float TurnDegreesPerSecond=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPredictTargetVelocity=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumPredictionSeconds=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireCurrentLineOfSight=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldProjectileTargetLoss OnTargetUnavailable=EOGWorldProjectileTargetLoss::Unspecified;
+    bool Validate(float Radius,FString& Error) const;
+};
 
 /** An independently launched packet delivery still belongs to its original
  * accepted ability. A blocking collision consumes that one authored step. */
@@ -67,11 +93,13 @@ struct OFFLINEGAME_API FOGWorldAbilityStep
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<class UStaticMesh> ProjectileMesh;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform ProjectileMeshTransform;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldProjectileLifecycle ProjectileLifecycle;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldProjectileTrajectory ProjectileTrajectory;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldAbilitySpecification
 {
     GENERATED_BODY()
+    bool ReadGuidanceTargets(const TArray<FOGEntityId>& AcceptedTargets,TArray<FOGEntityId>& Out,FString& Error) const;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId SkillId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId IdentityId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId VersionId;

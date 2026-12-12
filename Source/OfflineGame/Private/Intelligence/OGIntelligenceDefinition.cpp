@@ -1,0 +1,110 @@
+#include "Intelligence/OGIntelligenceDefinition.h"
+#include "Intelligence/OGAsterionNativeHost.h"
+#include "Dom/JsonObject.h"
+#include "Misc/Paths.h"
+#include "Serialization/JsonSerializer.h"
+
+namespace
+{
+bool Hex(const FString& Text)
+{
+    if (Text.Len()!=64) return false;
+    for (TCHAR C:Text) if (!((C>='0'&&C<='9')||(C>='a'&&C<='f'))) return false;
+    return true;
+}
+bool Source(const FOGIntelligenceSource& S)
+{
+    FString Path=S.ContentRelativePath; Path.ReplaceInline(TEXT("\\"),TEXT("/"));
+    return !Path.IsEmpty() && FPaths::IsRelative(Path) && !Path.Contains(TEXT(":")) &&
+        !Path.StartsWith(TEXT("/")) && !Path.Contains(TEXT("..")) &&
+        !S.Namespace.IsEmpty() && Hex(S.Revision) && Hex(S.Sha256);
+}
+bool Object(const FString& Text,FString& Error)
+{
+    TSharedPtr<FJsonObject> O;
+    return UOGDefinitionLibrary::ValidateUnambiguousJson(Text,Error) &&
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),O) && O.IsValid();
+}
+}
+bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    if (Responsibility.IsNone() || Objective.IsEmpty() || PerspectiveEntityKind.IsNone() ||
+        ObservedEventTypes.IsEmpty() || MaximumPlanNodes<=0 || MaximumContextFacts<=0 || MaximumContextContent<=0)
+    { Error=TEXT("Intelligence requires a grounded responsibility, actual perspective, event subscription and work envelope."); return false; }
+    if (!FOGStrategicRuleExecution::ValidatePredicate(EligibilityJson,Error) ||
+        !FOGStrategicRuleExecution::ValidatePredicate(GoalSatisfiedJson,Error)) return false;
+    TSet<FName> Events;
+    for (FName Event:ObservedEventTypes)
+    {
+        const FString Name=Event.ToString();
+        if (Event.IsNone() || Events.Contains(Event) || Name.StartsWith(TEXT("intelligence.")) ||
+            Name==TEXT("world_strategic.timer_issued") || Name==TEXT("living_world.observation_completed"))
+        { Error=TEXT("Intelligence subscriptions cannot recursively consume their own bookkeeping."); return false; }
+        Events.Add(Event);
+    }
+    TSet<FOGEntityId> Perspectives;
+    for (const auto& Id:PerspectiveEntities)
+    { if (!Id.IsValid() || Perspectives.Contains(Id)) { Error=TEXT("Invalid intelligence perspective identity."); return false; } Perspectives.Add(Id); }
+    if (Perspective!=EOGIntelligencePerspective::WorldAuthor && !WorldContextScopes.IsEmpty())
+    { Error=TEXT("An individual intelligence cannot project hidden canonical World state."); return false; }
+    TSet<FName> Scopes;
+    for (const auto& Scope:WorldContextScopes)
+    {
+        if (Scope.ScopeId.IsNone() || Scopes.Contains(Scope.ScopeId) || Scope.EntityKind.IsNone() ||
+            Scope.MaximumExamined<=0 || Scope.MaximumResults<=0 || Scope.MaximumResults>Scope.MaximumExamined ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Scope.RequirementsJson,Error))
+        { if (Error.IsEmpty()) Error=TEXT("A World context scope needs an actual entity kind, relevance predicate and bounded work grant."); return false; }
+        Scopes.Add(Scope.ScopeId);
+    }
+    TSet<FName> Names;
+    for (const auto& Op:Operators)
+    {
+        if (Op.OperatorId.IsNone() || Names.Contains(Op.OperatorId) || Op.Meaning.IsEmpty() || Op.Effects.IsEmpty() ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Op.RequirementsJson,Error) ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Op.PostconditionsJson,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Intelligence gameplay operators need distinct IDs, meaning and canonical pre/postconditions."); return false; }
+        Names.Add(Op.OperatorId); TSet<FName> Slots;
+        for (const auto& Slot:Op.Slots)
+        {
+            if (Slot.Name.IsNone() || Slot.EntityKind.IsNone() || Slots.Contains(Slot.Name) ||
+                Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause"))
+            { Error=TEXT("Intelligence participant slots must have distinct typed names outside reserved actor/cause bindings."); return false; }
+            Slots.Add(Slot.Name);
+        }
+        for (const auto& Slot:Op.ContentSlots)
+        {
+            if (Slot.Name.IsNone() || Slot.DefinitionSystem.IsNone() || Slots.Contains(Slot.Name) ||
+                Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause") || !ContextContentSystems.Contains(Slot.DefinitionSystem))
+            { Error=TEXT("Intelligence content roles require distinct names and an explicitly projected installed definition system."); return false; }
+            Slots.Add(Slot.Name);
+        }
+        for (const auto& Effect:Op.Effects)
+            if (Effect.Kind.IsNone() || !Object(Effect.PayloadJson,Error))
+            { if (Error.IsEmpty()) Error=TEXT("Intelligence operator effect is malformed."); return false; }
+    }
+    for (FName Op:DeterministicFallback)
+    {
+        const auto* Found=Operators.FindByPredicate([&](const auto& O){return O.OperatorId==Op;});
+        if (!Found || !Found->Slots.IsEmpty() || !Found->ContentSlots.IsEmpty())
+        { Error=TEXT("A deterministic fallback may use only installed operators with unambiguous fixed participants."); return false; }
+    }
+    if (!ExportedOperation.IsEmpty())
+    {
+        if (!Source(AsterionSource) || !Object(TrustedKeysJson,Error))
+        { Error=TEXT("Asterion intelligence requires exact owned source bytes, namespace, revision and trusted public keys."); return false; }
+        TSet<FString> Pins; Pins.Add(AsterionSource.Namespace+TEXT("@")+AsterionSource.Revision);
+        for (const auto& S:KnowledgeSources)
+        {
+            const FString Pin=S.Namespace+TEXT("@")+S.Revision;
+            if (!Source(S) || Pins.Contains(Pin)) { Error=TEXT("Asterion knowledge dependency is invalid or duplicated."); return false; }
+            Pins.Add(Pin);
+        }
+    }
+    else if (DeterministicFallback.IsEmpty())
+    { Error=TEXT("An intelligence responsibility needs an actual operator or an explicit limited fallback."); return false; }
+    FOGAsterionExecutionGrant Grant;
+    Grant.Work=ExecutionWork; Grant.ReadBytes=ExecutionReadBytes; Grant.OutputBytes=ExecutionOutputBytes;
+    Grant.MemoryBytes=ExecutionMemoryBytes; Grant.Depth=ExecutionDepth; Grant.Branches=ExecutionBranches;
+    return Grant.Validate(Error);
+}

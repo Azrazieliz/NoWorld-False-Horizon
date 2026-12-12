@@ -175,7 +175,7 @@ bool UOGNativeWorldProjectileSubsystem::AcquireSource(const FOGTurnBattle& Battl
     Out->Meshes.Add(Step,TStrongObjectPtr<UStaticMesh>(Mesh)); return true;
 }
 
-bool UOGNativeWorldProjectileSubsystem::SpawnProjection(FFlight& Flight,
+bool UOGNativeWorldProjectileSubsystem::SpawnProjection(FFlight& Flight,const FOGResolvedCombatAction& Accepted,
     const FOGIndependentProjectileCheckpoint* Saved,AActor* OriginalSource,FString& Error)
 {
     if (!GetWorld() || !Flight.Source || !Flight.Source->ValidateResidency(Error) ||
@@ -193,7 +193,7 @@ bool UOGNativeWorldProjectileSubsystem::SpawnProjection(FFlight& Flight,
     if (!IsValid(Actor)) return ProjectileFailure(Error,TEXT("The actual native independent projectile could not be staged."));
     Flight.Actor=Actor;
     if (!Actor->InitializeIndependent(*this,Flight.View,Flight.Source->Specification.Steps[Flight.View.StepIndex],
-        Mesh->Get(),OriginalSource,Error) || (Saved && !Actor->RestoreIndependent(*Saved,Error)))
+        Accepted,Mesh->Get(),OriginalSource,Error) || (Saved && !Actor->RestoreIndependent(*Saved,Error)))
     { DestroyProjection(Flight); return false; }
     Actor->FinishSpawning(Transform); Actor->SetIndependentProjection(false,true);
     return true;
@@ -229,7 +229,7 @@ bool UOGNativeWorldProjectileSubsystem::Launch(UOGWorldAbilityExecutionComponent
     Flight->View.LaunchOrigin=Origin; Flight->View.LaunchDirection=Direction;
     if (!AcquireSource(*Battle,Root.SourceUnitId,Specification,Step,Flight->Source,Error)) return false;
     Flights.Add(Id,Flight);
-    if (!SpawnProjection(*Flight,nullptr,Source.GetOwner(),Error)) { Flights.Remove(Id); return false; }
+    if (!SpawnProjection(*Flight,Root,nullptr,Source.GetOwner(),Error)) { Flights.Remove(Id); return false; }
     const bool Accepted=Owner->LaunchNativeWorldProjectile(*this,*Flight->Actor.Get(),Error);
     if (!Accepted)
     {
@@ -278,9 +278,16 @@ bool UOGNativeWorldProjectileSubsystem::ValidateCheckpoint(const FOGTurnBattle& 
         !Specification.Steps.IsValidIndex(View.StepIndex) || !FiniteTransform(Saved.Transform) || Saved.Velocity.ContainsNaN())
     { if (Error.IsEmpty()) Error=TEXT("Saved flight does not own its exact accepted projectile and finite actual geometry."); return false; }
     const auto& Step=Specification.Steps[View.StepIndex];
+    const auto& Trajectory=Step.ProjectileTrajectory;
+    const FOGEntityId Target=Trajectory.Guidance==EOGWorldProjectileGuidance::TrackAcceptedTarget &&
+        Root.TargetUnitIds.IsValidIndex(Trajectory.AcceptedTargetIndex)?Root.TargetUnitIds[Trajectory.AcceptedTargetIndex]:FOGEntityId();
     if (Step.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent ||
         !Saved.bHasCollisionWitness || Saved.CollisionProfile!=Step.ProjectileCollisionProfile ||
         Saved.CollisionRadius!=Step.RadiusCentimeters || !Saved.Transform.GetScale3D().Equals(FVector::OneVector) ||
+        Saved.CollisionShape!=Trajectory.Shape || Saved.CollisionBoxHalfExtents!=Trajectory.BoxHalfExtents ||
+        Saved.CollisionCapsuleHalfHeight!=Trajectory.CapsuleHalfHeight || Saved.GuidanceTargetId!=Target ||
+        (Trajectory.Guidance==EOGWorldProjectileGuidance::TrackAcceptedTarget && !Target.IsValid()) ||
+        (Saved.bGuidanceHolding && Trajectory.OnTargetUnavailable!=EOGWorldProjectileTargetLoss::HoldPosition) ||
         Saved.CollisionObjectType>=ECC_OverlapAll_Deprecated ||
         Saved.CollisionResponses.Num()!=static_cast<int32>(ECC_OverlapAll_Deprecated) ||
         (Saved.CollisionEnabled!=static_cast<uint8>(ECollisionEnabled::QueryOnly) &&
@@ -399,7 +406,7 @@ bool UOGNativeWorldProjectileSubsystem::PrepareRecovery(UOGGameCoreSubsystem& Ow
         if (!AcquireSource(Battle,Entry.Projectile.SourceUnitId,Specification,Entry.Projectile.StepIndex,Flight->Source,Error)) return false;
         Flights.Add(Entry.Projectile.ProjectileId,Flight);
         auto* OriginalSource=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,Entry.Projectile.SourceUnitId);
-        if (!SpawnProjection(*Flight,&Entry,OriginalSource,Error)) return false;
+        if (!SpawnProjection(*Flight,Root,&Entry,OriginalSource,Error)) return false;
         if (Flight->bHasPendingHit && !ResolveSavedHit(*Flight,Error)) return false;
     }
     return true;
@@ -698,7 +705,10 @@ void UOGNativeWorldProjectileSubsystem::Tick(float)
         {
             if (!Flight->SavedGeometry.IsSet()) { Status=TEXT("An accepted independent flight awaits its actual saved native geometry."); continue; }
             auto Saved=Flight->SavedGeometry.GetValue(); Saved.Projectile=View;
-            if (!ValidateCheckpoint(*Battle,Saved,Error) || !SpawnProjection(*Flight,&Saved,
+            FOGResolvedCombatAction Root; FOGWorldAbilitySpecification Specification;
+            if (!ValidateCheckpoint(*Battle,Saved,Error) ||
+                !Battle->ReadWorldProjectileRecovery(View.ProjectileId,Root,Specification,Error) ||
+                !SpawnProjection(*Flight,Root,&Saved,
                 UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,View.SourceUnitId),Error))
             { Status=Error; continue; }
             if (Flight->bHasPendingHit && !ResolveSavedHit(*Flight,Error)) { Status=Error; continue; }

@@ -1070,6 +1070,8 @@ public:
                 if (Error.IsEmpty()) Error=TEXT("Encounter checkpoint cast differs from its admitted World staging and packet authority.");
                 return false;
             }
+            TArray<FOGEntityId> GuidanceTargets;
+            if (!Staging->ReadGuidanceTargets(C.Root.TargetUnitIds,GuidanceTargets,Error)) return false;
             if (Version>=NativeCombatPhaseBoundaryVersion)
                 for (const auto& Used:C.Activations)
                 {
@@ -1099,6 +1101,19 @@ public:
                     { Error=TEXT("Held World cast differs from its accepted native ability definition."); return false; }
                     if (E.AcceptedSkillVersionId!=C.AcceptedVersion)
                     { Error=TEXT("Held World cast differs from its accepted source Version."); return false; }
+                    if (!GuidanceTargets.IsEmpty() || Payload->HasField(TEXT("guided_target_ids")))
+                    {
+                        const TArray<TSharedPtr<FJsonValue>>* OriginalTargets=nullptr;
+                        if (!Payload->TryGetArrayField(TEXT("guided_target_ids"),OriginalTargets) ||
+                            !OriginalTargets || OriginalTargets->Num()!=GuidanceTargets.Num())
+                            return Bad(TEXT("Recovered World guidance differs from the accepted target receipt."));
+                        for (int32 TargetIndex=0;TargetIndex<GuidanceTargets.Num();++TargetIndex)
+                        {
+                            const auto& Original=(*OriginalTargets)[TargetIndex]; FString Target;
+                            if (!Original || !Original->TryGetString(Target) || Target!=GuidanceTargets[TargetIndex].ToString())
+                                return Bad(TEXT("Recovered World guidance differs from the accepted target receipt."));
+                        }
+                    }
                     if (Payload->HasField(TEXT("started_at_ms_exact")))
                     {
                         FString Started; int64 Value=-1;

@@ -1,0 +1,131 @@
+#pragma once
+
+#include "Content/OGDefinitionLibrary.h"
+#include "World/OGWorldStrategicEventDefinition.h"
+#include "OGIntelligenceDefinition.generated.h"
+
+/** Ordinary independently installed content; the native ABI remains in the APK. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceSource
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ContentRelativePath;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString Namespace;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString Revision;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString Sha256;
+};
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceParticipantSlot
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Name;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName EntityKind;
+    /** Participant must be present in these actual facts of the perspective. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> KnowledgeFactKeys;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowPerspective=false;
+};
+
+/** A definition operand drawn from exact semantic admissions. The intelligence
+ * selects an admitted source identity, never an arbitrary content ID or rule. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceContentSlot
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Name;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName DefinitionSystem;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RequiredSemanticTags;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bFromCausalAdmissionOnly=false;
+    /** New introduction requires the source's prospective restrictions again.
+     * Existing acquisition/use remains governed by its actual gameplay service. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bProspectiveIntroduction=true;
+};
+
+/** A trusted reusable operator, not a pre-enumerated story/skill combination.
+ * A proposal composes these in a dependency DAG. Payload strings exactly equal
+ * to $binding.<slot> are replaced only by admitted canonical participant IDs.
+ * All numeric/gameplay operands remain the installed author's authority. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceGameplayOperator
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OperatorId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FText Meaning;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceParticipantSlot> Slots;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceContentSlot> ContentSlots;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString RequirementsJson=TEXT("{\"constant\":false}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString PostconditionsJson=TEXT("{\"constant\":true}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldStrategicEventEffect> Effects;
+    /** Repeated composition must be explicitly permitted by this operator. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRepeatable=false;
+};
+
+UENUM(BlueprintType)
+enum class EOGIntelligencePerspective : uint8
+{
+    /** An individual's beliefs, uncertainty and evidence; never global truth. */
+    Individual,
+    /** World authorship may inspect its retained causes; it still cannot grant knowledge. */
+    WorldAuthor
+};
+
+/** Canonical truth projection available only to World authorship. Individuals
+ * remain restricted to their actual knowledge. Fields and relevance predicates
+ * are installed data; a selector neither creates entities nor makes them known. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceWorldScope
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ScopeId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName EntityKind;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> Fields;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString RequirementsJson=TEXT("{\"constant\":false}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumExamined=2048;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumResults=128;
+};
+
+/** Installed semantic responsibility. Different responsibilities may use different
+ * Asterion packages. Registration grants neither ownership nor gameplay success. */
+UCLASS(BlueprintType)
+class OFFLINEGAME_API UOGIntelligenceDefinition : public UOGReusableDefinition
+{
+    GENERATED_BODY()
+public:
+    UOGIntelligenceDefinition() { System=DefinitionSystem(); }
+    static FName DefinitionSystem() { return TEXT("game.intelligence"); }
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Responsibility;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FText Objective;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGIntelligencePerspective Perspective=EOGIntelligencePerspective::Individual;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName PerspectiveEntityKind;
+    /** Empty means the source primary entity, after exact entity-kind validation. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEntityId> PerspectiveEntities;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ObservedEventTypes;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString EligibilityJson=TEXT("{\"constant\":false}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString GoalSatisfiedJson=TEXT("{\"constant\":false}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ContextFactKeys;
+    /** Only explicitly declared own-state fields are projected, never arbitrary entity JSON. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> OwnStateFields;
+    /** Only these installed systems are projected into this responsibility. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ContextContentSystems;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceWorldScope> WorldContextScopes;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceGameplayOperator> Operators;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGIntelligenceSource AsterionSource;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceSource> KnowledgeSources;
+    /** Trust keys are independently admitted with this content definition. No private keys. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString TrustedKeysJson=TEXT("{}");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ExportedOperation;
+    /** Limited fallback executes an explicitly authored sequence, not advanced invention. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> DeterministicFallback;
+    /** Resource budgets are host work limits, not limits on a character's power. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ExecutionWork=1000000;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ExecutionReadBytes=67108864;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ExecutionOutputBytes=16777216;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ExecutionMemoryBytes=268435456;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ExecutionDepth=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ExecutionBranches=100000;
+    /** Engineering work envelope for one plan, with continuation across later receipts. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumPlanNodes=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumContextFacts=512;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumContextContent=128;
+    virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+};

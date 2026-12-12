@@ -10,6 +10,8 @@
 #include "Components/SceneComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/SphereComponent.h"
+#include "Components/BoxComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
@@ -65,12 +67,20 @@ bool VisibleBetween(UWorld* World,AActor* Source,AActor* Target,const FVector& F
 AOGNativeWorldProjectile::AOGNativeWorldProjectile()
 {
     PrimaryActorTick.bCanEverTick=true;
-    Collision=CreateDefaultSubobject<USphereComponent>(TEXT("SourceCollision")); RootComponent=Collision;
+    SphereCollision=CreateDefaultSubobject<USphereComponent>(TEXT("SourceCollision"));
+    BoxCollision=CreateDefaultSubobject<UBoxComponent>(TEXT("SourceBoxCollision"));
+    CapsuleCollision=CreateDefaultSubobject<UCapsuleComponent>(TEXT("SourceCapsuleCollision"));
+    Collision=SphereCollision; RootComponent=Collision;
+    BoxCollision->SetupAttachment(Collision); CapsuleCollision->SetupAttachment(Collision);
+    BoxCollision->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    CapsuleCollision->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Visual=CreateDefaultSubobject<UStaticMeshComponent>(TEXT("SourceVisual")); Visual->SetupAttachment(Collision);
     Visual->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Movement=CreateDefaultSubobject<UProjectileMovementComponent>(TEXT("SourceMovement")); Movement->SetUpdatedComponent(Collision);
     Movement->bRotationFollowsVelocity=true; Movement->bShouldBounce=false;
     Collision->OnComponentHit.AddDynamic(this,&ThisClass::OnPhysicalHit);
+    BoxCollision->OnComponentHit.AddDynamic(this,&ThisClass::OnPhysicalHit);
+    CapsuleCollision->OnComponentHit.AddDynamic(this,&ThisClass::OnPhysicalHit);
 }
 bool AOGNativeWorldProjectile::InitializeAcceptedStep(UOGWorldAbilityExecutionComponent* InSource,
     const FOGEntityId& Cast,int32 Step,const FOGWorldAbilityStep& Spec,const FVector& Direction,FString& Error)
@@ -80,13 +90,15 @@ bool AOGNativeWorldProjectile::InitializeAcceptedStep(UOGWorldAbilityExecutionCo
         Direction.ContainsNaN() || Direction.IsNearlyZero() ||
         !FMath::IsFinite(Spec.ProjectileSpeed) || Spec.ProjectileSpeed<=0.f ||
         !FMath::IsFinite(Spec.RangeCentimeters) || Spec.RangeCentimeters<=0.f ||
-        !FMath::IsFinite(Spec.RadiusCentimeters) || Spec.RadiusCentimeters<=0.f ||
+        !FMath::IsFinite(Spec.RadiusCentimeters) || Spec.RadiusCentimeters<0.f ||
+        (Spec.RadiusCentimeters==0.f && Spec.ProjectileTrajectory.Shape!=EOGWorldProjectileShape::Box) ||
         !FMath::IsFinite(Spec.ProjectileGravityScale) ||
         Spec.ClosesAtMilliseconds<=Spec.OpensAtMilliseconds)
     { Error=TEXT("Projectile requires its accepted cast, original installed visual, valid geometry and authored timing."); return false; }
     Source=InSource; CastId=Cast; StepIndex=Step;
     LaunchOrigin=GetActorLocation(); MaximumTravelCentimeters=Spec.RangeCentimeters;
-    Collision->SetSphereRadius(Spec.RadiusCentimeters); Collision->SetCollisionProfileName(Spec.ProjectileCollisionProfile);
+    if (!ConfigureTrajectory(Spec,InSource->Root,InSource->BattleId,Error)) return false;
+    Collision->SetCollisionProfileName(Spec.ProjectileCollisionProfile);
     Collision->SetNotifyRigidBodyCollision(true); Collision->IgnoreActorWhenMoving(InSource->GetOwner(),true);
     Visual->SetStaticMesh(Mesh); Visual->SetRelativeTransform(Spec.ProjectileMeshTransform);
     Movement->InitialSpeed=Spec.ProjectileSpeed; Movement->MaxSpeed=Spec.ProjectileSpeed;
@@ -113,13 +125,14 @@ bool AOGNativeWorldProjectile::CaptureCheckpoint(FOGNativeProjectileCheckpoint& 
     if (!Source.IsValid() || !CastId.IsValid() || StepIndex<0 || !Movement || IsActorBeingDestroyed()) return false;
     Out.StepIndex=StepIndex; Out.Transform=GetActorTransform(); Out.Velocity=Movement->Velocity;
     Out.LaunchOrigin=LaunchOrigin;
+    Out.GuidanceTargetId=GuidanceTargetId; Out.bGuidanceHolding=bGuidanceHolding;
     Out.RemainingLifeSeconds=bRecoveryPaused?RecoveryRemainingLife:GetLifeSpan();
     // Checkpoints must never persist an already expired or nonphysical missile.
     return FMath::IsFinite(Out.RemainingLifeSeconds) && Out.RemainingLifeSeconds>0.f &&
         !Out.Velocity.ContainsNaN() && !Out.LaunchOrigin.ContainsNaN() &&
         !Out.Transform.ContainsNaN() && FMath::IsFinite(Movement->MaxSpeed) &&
         Movement->MaxSpeed>0.f &&
-        Out.Velocity.SizeSquared()<=FMath::Square(Movement->MaxSpeed*1.01f);
+        Out.Velocity.SizeSquared()<=FMath::Square(Movement->MaxSpeed*1.01f) && HasOriginalCollisionGeometry();
 }
 bool AOGNativeWorldProjectile::RestoreCheckpoint(const FOGNativeProjectileCheckpoint& State,FString& Error)
 {
@@ -131,6 +144,9 @@ bool AOGNativeWorldProjectile::RestoreCheckpoint(const FOGNativeProjectileCheckp
         !FMath::IsFinite(State.RemainingLifeSeconds) ||
         State.RemainingLifeSeconds<=0.f ||
         !Movement || !FMath::IsFinite(Movement->MaxSpeed) || Movement->MaxSpeed<=0.f ||
+        !State.Transform.GetScale3D().Equals(FVector::OneVector) || !HasOriginalCollisionGeometry() ||
+        State.GuidanceTargetId!=GuidanceTargetId ||
+        (State.bGuidanceHolding && Trajectory.OnTargetUnavailable!=EOGWorldProjectileTargetLoss::HoldPosition) ||
         State.Velocity.SizeSquared()>FMath::Square(Movement->MaxSpeed*1.01f) ||
         !FMath::IsFinite(MaximumTravelCentimeters) || MaximumTravelCentimeters<=0.f ||
         FVector::DistSquared(State.LaunchOrigin,State.Transform.GetLocation())>
@@ -138,12 +154,14 @@ bool AOGNativeWorldProjectile::RestoreCheckpoint(const FOGNativeProjectileCheckp
     { Error=TEXT("Saved projectile has no matching live cast, valid geometry, range or remaining lifetime."); return false; }
     SetActorTransform(State.Transform,false,nullptr,ETeleportType::TeleportPhysics);
     LaunchOrigin=State.LaunchOrigin; Movement->Velocity=State.Velocity;
+    bGuidanceHolding=State.bGuidanceHolding;
     bRecoveryPaused=Source.IsValid() && Source->IsRecoveryPaused(); RecoveryRemainingLife=State.RemainingLifeSeconds;
-    Movement->SetComponentTickEnabled(!bRecoveryPaused); SetLifeSpan(bRecoveryPaused?0:RecoveryRemainingLife);
+    Movement->SetComponentTickEnabled(!bRecoveryPaused && !bGuidanceHolding); SetLifeSpan(bRecoveryPaused?0:RecoveryRemainingLife);
     return true;
 }
-void AOGNativeWorldProjectile::OnPhysicalHit(UPrimitiveComponent*,AActor* Other,UPrimitiveComponent*,FVector,const FHitResult& Hit)
+void AOGNativeWorldProjectile::OnPhysicalHit(UPrimitiveComponent* HitComponent,AActor* Other,UPrimitiveComponent*,FVector,const FHitResult& Hit)
 {
+    if (HitComponent!=Collision.Get() || !Hit.bBlockingHit) return;
     if (bIndependent)
     {
         if (bIndependentPublished && !bIndependentPaused && IndependentRuntime.IsValid() && (!Other || Other!=GetOwner()))
@@ -186,6 +204,8 @@ void AOGNativeWorldProjectile::Tick(float Delta)
         FOGIndependentProjectileCheckpoint Physical; FString Error;
         if (!CaptureIndependent(Physical,Error))
         { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
+        if (!bIndependentPaused && !UpdateGuidance(Delta,Error))
+        { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
         if (!bIndependentPaused &&
             FVector::DistSquared(LaunchOrigin,GetActorLocation())>FMath::Square(MaximumTravelCentimeters))
             IndependentRuntime->HandleRangeExhausted(*this);
@@ -203,6 +223,9 @@ void AOGNativeWorldProjectile::Tick(float Delta)
         SetLifeSpan(bRecoveryPaused?0.f:RecoveryRemainingLife);
     }
     if (bRecoveryPaused) return;
+    FString GuidanceError;
+    if (!UpdateGuidance(Delta,GuidanceError))
+    { Movement->SetComponentTickEnabled(false); if (Source.IsValid()) Source->Status=GuidanceError; return; }
     if (FMath::IsFinite(Delta) && Delta>0.f)
         RecoveryRemainingLife=FMath::Max(0.f,RecoveryRemainingLife-Delta);
     if (!FMath::IsFinite(RecoveryRemainingLife) || RecoveryRemainingLife<=0.f ||
@@ -217,7 +240,7 @@ void AOGNativeWorldProjectile::EndPlay(const EEndPlayReason::Type Reason)
 }
 
 bool AOGNativeWorldProjectile::InitializeIndependent(UOGNativeWorldProjectileSubsystem& Runtime,
-    const FOGWorldProjectileView& Projectile,const FOGWorldAbilityStep& Spec,UStaticMesh* Mesh,
+    const FOGWorldProjectileView& Projectile,const FOGWorldAbilityStep& Spec,const FOGResolvedCombatAction& Accepted,UStaticMesh* Mesh,
     AActor* OriginalSource,FString& Error)
 {
     if (!Projectile.ProjectileId.IsValid() || !Projectile.CastId.IsValid() || Projectile.StepIndex<0 || !Mesh ||
@@ -226,7 +249,8 @@ bool AOGNativeWorldProjectile::InitializeIndependent(UOGNativeWorldProjectileSub
         !Spec.ProjectileLifecycle.Validate(Error) || Projectile.LaunchOrigin.ContainsNaN() ||
         Projectile.LaunchDirection.ContainsNaN() || !Projectile.LaunchDirection.IsNormalized() ||
         !FMath::IsFinite(Spec.ProjectileSpeed) || Spec.ProjectileSpeed<=0.f ||
-        !FMath::IsFinite(Spec.RadiusCentimeters) || Spec.RadiusCentimeters<=0.f ||
+        !FMath::IsFinite(Spec.RadiusCentimeters) || Spec.RadiusCentimeters<0.f ||
+        (Spec.RadiusCentimeters==0.f && Spec.ProjectileTrajectory.Shape!=EOGWorldProjectileShape::Box) ||
         !FMath::IsFinite(Spec.RangeCentimeters) || Spec.RangeCentimeters<=0.f ||
         !FMath::IsFinite(Spec.ProjectileGravityScale))
     { if (Error.IsEmpty()) Error=TEXT("Independent native projectile requires its exact authored physical source and accepted trajectory."); return false; }
@@ -238,7 +262,10 @@ bool AOGNativeWorldProjectile::InitializeIndependent(UOGNativeWorldProjectileSub
     CastId=Projectile.CastId; StepIndex=Projectile.StepIndex; LaunchOrigin=Projectile.LaunchOrigin;
     MaximumTravelCentimeters=Spec.RangeCentimeters; Source.Reset();
     SetLifeSpan(0); SetActorHiddenInGame(true); SetActorEnableCollision(false);
-    Collision->SetSphereRadius(Spec.RadiusCentimeters); Collision->SetCollisionProfileName(Spec.ProjectileCollisionProfile);
+    if (Accepted.ActionId!=Projectile.CastId || Accepted.SourceUnitId!=Projectile.SourceUnitId ||
+        Accepted.SkillId!=Projectile.SkillId || !ConfigureTrajectory(Spec,Accepted,Runtime.BattleId,Error))
+    { if (Error.IsEmpty()) Error=TEXT("The guided delivery has no retained accepted source action."); return false; }
+    Collision->SetCollisionProfileName(Spec.ProjectileCollisionProfile);
     Collision->SetNotifyRigidBodyCollision(true);
     IndependentCollisionProfile=Collision->GetCollisionProfileName();
     IndependentCollisionRadius=Spec.RadiusCentimeters;
@@ -270,7 +297,7 @@ void AOGNativeWorldProjectile::SetIndependentProjection(bool Published,bool Paus
     }
     bIndependentPublished=Published; bIndependentPaused=Paused;
     SetActorHiddenInGame(!Published); SetActorEnableCollision(Published && !Paused);
-    Movement->SetComponentTickEnabled(Published && !Paused);
+    Movement->SetComponentTickEnabled(Published && !Paused && !bGuidanceHolding);
     SetLifeSpan(0); // Only the canonical World clock owns independent expiry.
 }
 bool AOGNativeWorldProjectile::CaptureIndependent(FOGIndependentProjectileCheckpoint& Out,FString& Error) const
@@ -282,8 +309,8 @@ bool AOGNativeWorldProjectile::CaptureIndependent(FOGIndependentProjectileCheckp
         Out.Velocity.ContainsNaN() || !FMath::IsFinite(Movement->MaxSpeed) || Movement->MaxSpeed<=0 ||
         Out.Velocity.SizeSquared()>FMath::Square(Movement->MaxSpeed*1.01f))
     { Error=TEXT("The independent projectile has nonfinite or unauthored physical motion."); return false; }
-    if (!Collision || GetRootComponent()!=Collision || !Out.Transform.GetScale3D().Equals(FVector::OneVector) ||
-        Collision->GetUnscaledSphereRadius()!=IndependentCollisionRadius || Movement->MaxSpeed!=IndependentSpeed ||
+    if (!HasOriginalCollisionGeometry() || !Out.Transform.GetScale3D().Equals(FVector::OneVector) ||
+        Movement->MaxSpeed!=IndependentSpeed ||
         Movement->ProjectileGravityScale!=IndependentGravityScale || !Visual || !IndependentMesh.IsValid() ||
         Visual->GetStaticMesh()!=IndependentMesh.Get() || !Visual->GetRelativeTransform().Equals(IndependentVisualTransform) ||
         Collision->GetCollisionProfileName()!=IndependentCollisionProfile ||
@@ -294,7 +321,10 @@ bool AOGNativeWorldProjectile::CaptureIndependent(FOGIndependentProjectileCheckp
         if (Collision->GetCollisionResponseToChannel(static_cast<ECollisionChannel>(Channel))!=IndependentCollisionResponses[Channel])
         { Error=TEXT("The independent flight's authored native collision responses changed."); return false; }
     Out.bHasCollisionWitness=true; Out.CollisionProfile=IndependentCollisionProfile;
-    Out.CollisionRadius=Collision->GetUnscaledSphereRadius(); Out.CollisionEnabled=IndependentCollisionEnabled;
+    Out.CollisionRadius=IndependentCollisionRadius; Out.CollisionEnabled=IndependentCollisionEnabled;
+    Out.CollisionShape=Trajectory.Shape; Out.CollisionBoxHalfExtents=Trajectory.BoxHalfExtents;
+    Out.CollisionCapsuleHalfHeight=Trajectory.CapsuleHalfHeight;
+    Out.GuidanceTargetId=GuidanceTargetId; Out.bGuidanceHolding=bGuidanceHolding;
     Out.CollisionObjectType=IndependentCollisionObjectType; Out.CollisionResponses=IndependentCollisionResponses;
     return true;
 }
@@ -306,11 +336,15 @@ bool AOGNativeWorldProjectile::RestoreIndependent(const FOGIndependentProjectile
         Saved.Velocity.SizeSquared()>FMath::Square(Movement->MaxSpeed*1.01f) || !Saved.bHasCollisionWitness ||
         Saved.CollisionProfile!=IndependentCollisionProfile || Saved.CollisionEnabled!=IndependentCollisionEnabled ||
         Saved.CollisionObjectType!=IndependentCollisionObjectType || Saved.CollisionResponses!=IndependentCollisionResponses ||
-        !Collision || Saved.CollisionRadius!=Collision->GetUnscaledSphereRadius())
+        !HasOriginalCollisionGeometry() || Saved.CollisionRadius!=IndependentCollisionRadius ||
+        Saved.CollisionShape!=Trajectory.Shape || Saved.CollisionBoxHalfExtents!=Trajectory.BoxHalfExtents ||
+        Saved.CollisionCapsuleHalfHeight!=Trajectory.CapsuleHalfHeight || Saved.GuidanceTargetId!=GuidanceTargetId ||
+        (Saved.bGuidanceHolding && Trajectory.OnTargetUnavailable!=EOGWorldProjectileTargetLoss::HoldPosition))
     { Error=TEXT("Independent projectile recovery does not match its exact issued physical state."); return false; }
     SetIndependentProjection(false,true);
     SetActorTransform(Saved.Transform,false,nullptr,ETeleportType::TeleportPhysics);
     LaunchOrigin=Saved.Projectile.LaunchOrigin; IndependentVelocity=Saved.Velocity; Movement->Velocity=Saved.Velocity;
+    bGuidanceHolding=Saved.bGuidanceHolding;
     return true;
 }
 UOGWorldAbilityExecutionComponent::UOGWorldAbilityExecutionComponent()
@@ -736,6 +770,7 @@ bool UOGWorldAbilityExecutionComponent::CanRecoverAcceptedCast(const FOGWorldCas
             Spec.Steps[Projectile.StepIndex].Delivery!=EOGWorldAbilityDelivery::Projectile ||
             !Saved.SpawnedSteps.Contains(Projectile.StepIndex) || PhysicalSteps.Contains(Projectile.StepIndex) ||
             Projectile.Transform.ContainsNaN() || !Projectile.Transform.GetRotation().IsNormalized() ||
+            !Projectile.Transform.GetScale3D().Equals(FVector::OneVector) ||
             Projectile.Velocity.ContainsNaN() || Projectile.LaunchOrigin.ContainsNaN() ||
             !FMath::IsFinite(Projectile.RemainingLifeSeconds) || Projectile.RemainingLifeSeconds<=0 ||
             !FMath::IsFinite(Spec.Steps[Projectile.StepIndex].RangeCentimeters) ||
@@ -746,6 +781,13 @@ bool UOGWorldAbilityExecutionComponent::CanRecoverAcceptedCast(const FOGWorldCas
             Spec.Steps[Projectile.StepIndex].ProjectileSpeed<=0.f ||
             Projectile.Velocity.SizeSquared()>FMath::Square(Spec.Steps[Projectile.StepIndex].ProjectileSpeed*1.01f))
         { Error=TEXT("Recovered projectile has an inconsistent original cast/step, launch range or physical state."); return false; }
+        const auto& Trajectory=Spec.Steps[Projectile.StepIndex].ProjectileTrajectory;
+        const bool bGuided=Trajectory.Guidance==EOGWorldProjectileGuidance::TrackAcceptedTarget;
+        const auto Target=bGuided && Request.TargetUnitIds.IsValidIndex(Trajectory.AcceptedTargetIndex)
+            ? Request.TargetUnitIds[Trajectory.AcceptedTargetIndex] : FOGEntityId();
+        if ((bGuided && !Target.IsValid()) || Projectile.GuidanceTargetId!=Target ||
+            (Projectile.bGuidanceHolding && Trajectory.OnTargetUnavailable!=EOGWorldProjectileTargetLoss::HoldPosition))
+        { Error=TEXT("Recovered flight does not retain its original accepted guidance target and behavior."); return false; }
         PhysicalSteps.Add(Projectile.StepIndex);
     }
     for (int32 Index:Saved.SpawnedSteps)
@@ -1031,8 +1073,10 @@ void UOGWorldAbilityExecutionComponent::TickComponent(float Delta,ELevelTick Tic
                 continue;
             }
             FVector Direction=GetOwner()->GetActorForwardVector();
-            if (!Root.TargetUnitIds.IsEmpty())
-                if (auto* Target=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,Root.TargetUnitIds[0]))
+            const int32 TargetIndex=Step.ProjectileTrajectory.Guidance==EOGWorldProjectileGuidance::TrackAcceptedTarget?
+                Step.ProjectileTrajectory.AcceptedTargetIndex:0;
+            if (Root.TargetUnitIds.IsValidIndex(TargetIndex))
+                if (auto* Target=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,Root.TargetUnitIds[TargetIndex]))
                     Direction=(Target->GetActorLocation()-LaunchPosition).GetSafeNormal();
             if (Step.ProjectileLifecycle.Lifetime==EOGWorldProjectileLifetime::Independent)
             {
