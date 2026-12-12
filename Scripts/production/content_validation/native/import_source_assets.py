@@ -11,6 +11,7 @@ import unreal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from native_asset_contract import declared_outputs, validate_motion_settings
+from native_production_lock import claim_authorized_worker
 
 
 def require(condition, message):
@@ -363,49 +364,52 @@ def main():
                 'Original native source provenance is not exact')
         sources[row['path']] = row['sha256']
     scope = plan['output_root']
-    root = project.parent / 'Content' / scope.removeprefix('/Game/')
-    require(root.resolve() == root and (not root.exists() or not any(root.rglob('*'))) and
-            not unreal.EditorAssetLibrary.list_assets(scope, recursive=True, include_folder=False),
-            'Actual import subtree is already occupied')
-    names = [name.casefold() for row in plan['assets'] for name, _ in declared_outputs(row)]
-    require(names and len(set(names)) == len(names), 'Import outputs must be unique')
-    outputs, produced = [], {}
-    for row in plan['assets']:
-        for output in import_one(row, scope, project, sources, produced):
-            outputs.append(output)
-            produced[output['path']] = output['sha256']
-    expected_assets = {row['asset'] for row in outputs}
-    require(set(unreal.EditorAssetLibrary.list_assets(scope, recursive=True, include_folder=False)) == expected_assets,
-            'Native import introduced undeclared objects')
-    packages = {Path(row['path']) for row in outputs}
-    sidecars = []
-    for path in sorted(root.rglob('*')):
-        require(not path.is_symlink(), 'Native import output cannot be a symlink')
-        if not path.is_file() or path in packages:
-            continue
-        stem = path.with_suffix('')
-        if path.name.endswith('.m.ubulk'):
-            stem = stem.with_suffix('')
-        require(path.suffix in ('.uexp', '.ubulk', '.uptnl') and stem.with_suffix('.uasset') in packages,
-                'Native importer wrote an undeclared package or sidecar')
-        sidecars.append(file_pin(path))
-    require(digest(plan_path) == stamp and all(digest(Path(path)) == pin for path, pin in sources.items()),
-            'Pinned import inputs changed during materialization')
-    data = {'schema': 'noworld.native-asset-import-receipt/1', 'plan_sha256': stamp,
-            'package_id': plan['package_id'], 'version': plan['version'], 'project': str(project),
-            'sources': plan['sources'], 'outputs': outputs,
-            'source_package_inputs': [file_pin(path) for path in sorted(packages)],
-            'source_native_sidecar_inputs': sidecars, 'cooked': False, 'installed': False}
-    temporary = receipt.with_suffix(receipt.suffix + '.' + uuid.uuid4().hex + '.tmp')
-    try:
-        with temporary.open('xb') as stream:
-            stream.write((json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf-8'))
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.link(temporary, receipt)
-    finally:
-        temporary.unlink(missing_ok=True)
-    unreal.log('NOWORLD_NATIVE_ASSET_IMPORT_PRODUCED=' + str(receipt))
+    with claim_authorized_worker(project, scope, os.environ.get('NOWORLD_NATIVE_WORKER_TOKEN')):
+        require(not receipt.exists() and not receipt.is_symlink() and receipt.parent.resolve() == receipt.parent,
+                'Cannot replace or redirect an import receipt')
+        root = project.parent / 'Content' / scope.removeprefix('/Game/')
+        require(root.resolve() == root and (not root.exists() or not any(root.rglob('*'))) and
+                not unreal.EditorAssetLibrary.list_assets(scope, recursive=True, include_folder=False),
+                'Actual import subtree is already occupied')
+        names = [name.casefold() for row in plan['assets'] for name, _ in declared_outputs(row)]
+        require(names and len(set(names)) == len(names), 'Import outputs must be unique')
+        outputs, produced = [], {}
+        for row in plan['assets']:
+            for output in import_one(row, scope, project, sources, produced):
+                outputs.append(output)
+                produced[output['path']] = output['sha256']
+        expected_assets = {row['asset'] for row in outputs}
+        require(set(unreal.EditorAssetLibrary.list_assets(scope, recursive=True, include_folder=False)) == expected_assets,
+                'Native import introduced undeclared objects')
+        packages = {Path(row['path']) for row in outputs}
+        sidecars = []
+        for path in sorted(root.rglob('*')):
+            require(not path.is_symlink(), 'Native import output cannot be a symlink')
+            if not path.is_file() or path in packages:
+                continue
+            stem = path.with_suffix('')
+            if path.name.endswith('.m.ubulk'):
+                stem = stem.with_suffix('')
+            require(path.suffix in ('.uexp', '.ubulk', '.uptnl') and stem.with_suffix('.uasset') in packages,
+                    'Native importer wrote an undeclared package or sidecar')
+            sidecars.append(file_pin(path))
+        require(digest(plan_path) == stamp and all(digest(Path(path)) == pin for path, pin in sources.items()),
+                'Pinned import inputs changed during materialization')
+        data = {'schema': 'noworld.native-asset-import-receipt/1', 'plan_sha256': stamp,
+                'package_id': plan['package_id'], 'version': plan['version'], 'project': str(project),
+                'sources': plan['sources'], 'outputs': outputs,
+                'source_package_inputs': [file_pin(path) for path in sorted(packages)],
+                'source_native_sidecar_inputs': sidecars, 'cooked': False, 'installed': False}
+        temporary = receipt.with_suffix(receipt.suffix + '.' + uuid.uuid4().hex + '.tmp')
+        try:
+            with temporary.open('xb') as stream:
+                stream.write((json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf-8'))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.link(temporary, receipt)
+        finally:
+            temporary.unlink(missing_ok=True)
+        unreal.log('NOWORLD_NATIVE_ASSET_IMPORT_PRODUCED=' + str(receipt))
 
 
 main()
