@@ -151,9 +151,10 @@ bool FOGWorldSurfaceBuilder::ValidatePatch(const FOGWorldSurfacePatch& P,FString
 }
 
 bool FOGWorldSurfaceBuilder::SampleHeightField(const FOGWorldSurfaceDefinition& D,int64 Seed,
-    const FTransform& Root,const FVector2D& XY,double& OutLocalZ)
+    const FTransform& Root,const FVector2D& XY,double& OutLocalZ,double* OutRootSlopeDegrees)
 {
     OutLocalZ=0;
+    if (OutRootSlopeDegrees) *OutRootSlopeDegrees=0;
     if (D.Topology!=EOGWorldSurfaceTopology::HeightField || D.Columns<2 || D.Rows<2 || Seed<0 ||
         !Root.IsValid() || Root.GetScale3D().GetMin()<=0 || !Finite(XY) || !Finite(D.CellSizeCentimeters) ||
         D.CellSizeCentimeters.X<=0 || D.CellSizeCentimeters.Y<=0 ||
@@ -178,17 +179,32 @@ bool FOGWorldSurfaceBuilder::SampleHeightField(const FOGWorldSurfaceDefinition& 
     };
     double B=0,C=0;
     if (!Vertex(IX+1,IY,B) || !Vertex(IX,IY+1,C)) return false;
+    double DX=0,DY=0;
     if (U+V<=1.0)
     {
         double A=0; if (!Vertex(IX,IY,A)) return false;
         OutLocalZ=(1.0-U-V)*A+U*B+V*C;
+        DX=B-A; DY=C-A;
     }
     else
     {
         double D0=0; if (!Vertex(IX+1,IY+1,D0)) return false;
         OutLocalZ=(1.0-V)*B+(1.0-U)*C+(U+V-1.0)*D0;
+        DX=D0-C; DY=D0-B;
     }
-    return FMath::IsFinite(OutLocalZ);
+    if (!FMath::IsFinite(OutLocalZ)) return false;
+    if (OutRootSlopeDegrees)
+    {
+        // The native triangle's transformed tangents include nonuniform
+        // source scale and tilt. Do not infer the normal from smooth noise.
+        const FVector XEdge=Root.TransformVector(FVector(D.CellSizeCentimeters.X,0,DX));
+        const FVector YEdge=Root.TransformVector(FVector(0,D.CellSizeCentimeters.Y,DY));
+        const FVector Normal=FVector::CrossProduct(XEdge,YEdge).GetSafeNormal();
+        if (Normal.ContainsNaN() || Normal.IsNearlyZero()) return false;
+        *OutRootSlopeDegrees=FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(Normal.Z,-1.0,1.0)));
+        if (!FMath::IsFinite(*OutRootSlopeDegrees)) return false;
+    }
+    return true;
 }
 
 bool FOGWorldSurfaceBuilder::Build(const FOGWorldSurfaceDefinition& D,int64 Seed,const FTransform& Root,

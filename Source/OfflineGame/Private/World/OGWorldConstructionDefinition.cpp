@@ -196,6 +196,13 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
                 Layer.Placement!=EOGWorldPlacement::ParentHeightFieldVolume))
             return Failure(Error,TEXT("Construction layers require distinct dependency keys, authored counts, placement and sampling work."));
         LayerKeys.Add(Layer.Key);
+        if (Layer.bRequireParentSurfaceSuitability && (!UsesParentSurface(Layer.Placement) ||
+            !FMath::IsFinite(Layer.MinimumParentSurfaceElevationCentimeters) || !FMath::IsFinite(Layer.MaximumParentSurfaceElevationCentimeters) ||
+            Layer.MinimumParentSurfaceElevationCentimeters>Layer.MaximumParentSurfaceElevationCentimeters ||
+            !FMath::IsFinite(Layer.MinimumParentSurfaceSlopeDegrees) || !FMath::IsFinite(Layer.MaximumParentSurfaceSlopeDegrees) ||
+            Layer.MinimumParentSurfaceSlopeDegrees<0.0 || Layer.MaximumParentSurfaceSlopeDegrees>180.0 ||
+            Layer.MinimumParentSurfaceSlopeDegrees>Layer.MaximumParentSurfaceSlopeDegrees))
+            return Failure(Error,TEXT("Surface suitability requires source-relative placement and finite ordered terrain measurements."));
         if (UsesParentSurface(Layer.Placement))
         {
             const auto* Parent=Layers.FindByPredicate([&](const auto& Candidate){return Candidate.Key==Layer.ParentLayer;});
@@ -416,8 +423,17 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
                 FVector Position=Local.GetTranslation(); double Ground=0;
                 // The initial geography is constructed against its own source
                 // triangles; no live terrain mutation or imagined native hit.
+                double Slope=0;
                 if (!FOGWorldSurfaceBuilder::SampleHeightField(SurfaceParent->Surface,Input.Request.Seed,
-                    ParentTransform,FVector2D(Position.X,Position.Y),Ground)) continue;
+                    ParentTransform,FVector2D(Position.X,Position.Y),Ground,
+                    Layer.bRequireParentSurfaceSuitability?&Slope:nullptr)) continue;
+                if (Layer.bRequireParentSurfaceSuitability)
+                {
+                    const double Elevation=ParentTransform.TransformPosition(FVector(Position.X,Position.Y,Ground)).Z;
+                    if (!FMath::IsFinite(Elevation) ||
+                        Elevation<Layer.MinimumParentSurfaceElevationCentimeters || Elevation>Layer.MaximumParentSurfaceElevationCentimeters ||
+                        Slope<Layer.MinimumParentSurfaceSlopeDegrees || Slope>Layer.MaximumParentSurfaceSlopeDegrees) continue;
+                }
                 Position.Z+=Ground;
                 if (Position.ContainsNaN()) continue;
                 Local.SetTranslation(Position);

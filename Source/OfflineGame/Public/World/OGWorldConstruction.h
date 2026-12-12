@@ -97,6 +97,14 @@ struct OFFLINEGAME_API FOGWorldConstructionLayer
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FTransform> Anchors;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector BoundsMinimum=FVector::ZeroVector;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector BoundsMaximum=FVector::ZeroVector;
+    /** Optional geographic suitability on the parent source's actual face.
+     * Elevation and slope are measured in the construction root frame before
+     * the child offset. No Foundation biome bands or settlement policy. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireParentSurfaceSuitability=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MinimumParentSurfaceElevationCentimeters=0.0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MaximumParentSurfaceElevationCentimeters=0.0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MinimumParentSurfaceSlopeDegrees=0.0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MaximumParentSurfaceSlopeDegrees=180.0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float MinimumSeparationCentimeters=0;
     /** Explicit work budget for rejection sampling. Exhaustion fails the plan;
      * it never silently deletes requested geography or changes the seed. */
