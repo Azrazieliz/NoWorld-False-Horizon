@@ -348,7 +348,8 @@ public:
     bool ValidateWorldWithdrawalState(FString& Error) const;
 
     bool ReadWorldCast(const FOGEntityId& CastId,FOGWorldAbilityCastView& Out) const;
-    static FOGEntityId WorldProjectileId(const FOGEntityId& Cast,int32 Step);
+    static FOGEntityId WorldProjectileId(const FOGEntityId& Cast,int32 Step,int32 Delivery=0);
+    int32 GetWorldProjectileLaunchCount(const FOGEntityId& Cast,int32 Step) const;
     bool ReadWorldProjectile(const FOGEntityId&,FOGWorldProjectileView&) const;
     void GetWorldProjectiles(TArray<FOGWorldProjectileView>& Out) const;
     void GetNativeKitAdmissionSnapshots(const FOGEntityId& Unit,TArray<FOGNativeKitAdmissionSnapshot>& Out) const
@@ -356,7 +357,7 @@ public:
     bool ReadWorldProjectileRecovery(const FOGEntityId&,FOGResolvedCombatAction&,
         FOGWorldAbilitySpecification&,FString& Error) const;
     FOGContentId FindWorldAbilityDefinitionId(const FOGWorldAbilitySpecification&) const;
-    bool LaunchWorldProjectile(const FOGEntityId& Cast,int32 Step,const FVector& Origin,const FVector& Direction,FString&);
+    bool LaunchWorldProjectile(const FOGEntityId& Cast,int32 Step,const FVector& Origin,const FVector& Direction,FString&,int32 Delivery=0);
     bool ApplyWorldProjectileContact(const FOGEntityId&,const TArray<FOGEntityId>& Contacts,FString&);
     bool RetireWorldProjectile(const FOGEntityId&,FName Reason,FString&);
     bool FilterWorldProjectileContacts(const FOGEntityId&,const TArray<FOGEntityId>&,
@@ -539,6 +540,7 @@ private:
         uint64 Seed=0;
         TSet<int32> CompletedSteps;
         TSet<int32> DispatchedProjectileSteps;
+        TMap<int32,int32> ProjectileLaunchCounts;
         TMap<FString,int32> Activations;
         bool bCostsPaid=false;
         bool bHadContact=false;

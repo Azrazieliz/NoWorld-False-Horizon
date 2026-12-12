@@ -131,7 +131,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
         const auto& P=ProjectileEvidence->Projectile;
         const auto* Source=Before.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==P.SourceUnitId;});
         TSharedPtr<FJsonObject> Payload;
-        if (!Cause || !Source || P.ProjectileId!=FOGTurnBattle::WorldProjectileId(Cause->ActionId,StepIndex) ||
+        if (!Cause || !Source || P.ProjectileId!=FOGTurnBattle::WorldProjectileId(Cause->ActionId,StepIndex,P.DeliveryIndex) ||
             P.CastId!=Cause->ActionId || P.SourceUnitId!=Cause->SourceUnitId || P.SkillId!=Cause->SkillId ||
             P.StepIndex!=StepIndex || !P.AcceptedVersion.IsValid() || P.AcceptedAbilityKey.IsEmpty() ||
             !ProjectileEvidence->PhysicalWitness ||
@@ -142,6 +142,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
         Payload->SetStringField(TEXT("accepted_native_ability_key"),P.AcceptedAbilityKey);
         Payload->SetStringField(TEXT("resolution_json"),Cause->ResolutionJson);
         Payload->SetStringField(TEXT("projectile_id"),P.ProjectileId.ToString());
+        Payload->SetNumberField(TEXT("delivery_index"),P.DeliveryIndex);
         Payload->SetStringField(TEXT("cast_id"),P.CastId.ToString());
         Payload->SetStringField(TEXT("launch_sequence_exact"),LexToString(P.LaunchSequence));
         Payload->SetObjectField(TEXT("native_projectile"),ProjectileEvidence->PhysicalWitness);

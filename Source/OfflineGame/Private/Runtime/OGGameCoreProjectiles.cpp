@@ -30,6 +30,7 @@ TSharedPtr<FJsonObject> ProjectileWitness(const FOGWorldProjectileView& View,con
     Out->SetStringField(TEXT("accepted_version_id"),View.AcceptedVersion.ToString());
     Out->SetStringField(TEXT("accepted_native_ability_key"),View.AcceptedAbilityKey);
     Out->SetNumberField(TEXT("step_index"),View.StepIndex);
+    Out->SetNumberField(TEXT("delivery_index"),View.DeliveryIndex);
     Out->SetStringField(TEXT("launch_sequence_exact"),LexToString(View.LaunchSequence));
     Out->SetStringField(TEXT("launched_at_ms_exact"),LexToString(View.LaunchedAtMilliseconds));
     Out->SetStringField(TEXT("expires_at_ms_exact"),LexToString(View.ExpiresAtMilliseconds));
@@ -83,19 +84,19 @@ bool UOGGameCoreSubsystem::LaunchNativeWorldProjectile(UOGNativeWorldProjectileS
         Owner.Core.Get()!=this || !IsValid(&Actor) || Actor.GetWorld()!=GetWorld())
     { Error=TEXT("Native projectile launch requires its owning live physical World and staged source actor."); return false; }
     if (!AdvanceOwnedWorldCombatTime(Error) || !RequireNativeCombatHandoffReady(Error)) return false;
-    FOGResolvedCombatAction Cause; int32 Step=INDEX_NONE; FVector Origin,Direction;
-    if (!Owner.ReadLaunchWitness(Actor,*OwnedLuminousTurnBattle,Cause,Step,Origin,Direction,Error)) return false;
+    FOGResolvedCombatAction Cause; int32 Step=INDEX_NONE,Delivery=INDEX_NONE; FVector Origin,Direction;
+    if (!Owner.ReadLaunchWitness(Actor,*OwnedLuminousTurnBattle,Cause,Step,Delivery,Origin,Direction,Error)) return false;
     TGuardValue<bool> Submission(bSubmittingNativeAction,true);
     FNativeProjectileCommitEvidence Evidence;
     return ExecuteWorldCombatMutation(TEXT("combat.world_projectile_launched"),&Cause,Step,false,
         [&](FOGTurnBattle& Candidate,FString& Failure)
         {
-            FOGResolvedCombatAction Current; int32 CurrentStep=INDEX_NONE; FVector CurrentOrigin,CurrentDirection;
-            if (!Owner.ReadLaunchWitness(Actor,Candidate,Current,CurrentStep,CurrentOrigin,CurrentDirection,Failure) ||
-                Current.ActionId!=Cause.ActionId || Current.SourceUnitId!=Cause.SourceUnitId || Current.SkillId!=Cause.SkillId || CurrentStep!=Step)
+            FOGResolvedCombatAction Current; int32 CurrentStep=INDEX_NONE,CurrentDelivery=INDEX_NONE; FVector CurrentOrigin,CurrentDirection;
+            if (!Owner.ReadLaunchWitness(Actor,Candidate,Current,CurrentStep,CurrentDelivery,CurrentOrigin,CurrentDirection,Failure) ||
+                Current.ActionId!=Cause.ActionId || Current.SourceUnitId!=Cause.SourceUnitId || Current.SkillId!=Cause.SkillId || CurrentStep!=Step || CurrentDelivery!=Delivery)
             { if (Failure.IsEmpty()) Failure=TEXT("Field observation changed the staged projectile's original source action."); return false; }
-            if (!Candidate.LaunchWorldProjectile(Cause.ActionId,Step,CurrentOrigin,CurrentDirection,Failure) ||
-                !Candidate.ReadWorldProjectile(FOGTurnBattle::WorldProjectileId(Cause.ActionId,Step),Evidence.Projectile)) return false;
+            if (!Candidate.LaunchWorldProjectile(Cause.ActionId,Step,CurrentOrigin,CurrentDirection,Failure,Delivery) ||
+                !Candidate.ReadWorldProjectile(FOGTurnBattle::WorldProjectileId(Cause.ActionId,Step,Delivery),Evidence.Projectile)) return false;
             if (!FOGEquipmentGameplayService(*WorldStore,GetOptionalPackageHost()).CaptureProjectileUse(
                 Candidate.GetState(),Evidence.Projectile,GetCanonicalWorldTick(),Evidence.EquipmentUse,Failure)) return false;
             Evidence.PhysicalWitness=ProjectileWitness(Evidence.Projectile,Actor);

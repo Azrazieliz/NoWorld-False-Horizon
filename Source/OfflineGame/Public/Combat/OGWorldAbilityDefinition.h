@@ -84,6 +84,17 @@ struct OFFLINEGAME_API FOGWorldProjectileSurfaceResponse
     bool Reflect(const FVector& Incoming,const FVector& Normal,FVector& Out,FString& Error) const;
 };
 
+/** Ordered deliveries share the source step's timing/geometry and partition
+ * its original packet repeats. They do not duplicate an action or its costs. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldProjectileDelivery
+{
+    GENERATED_BODY()
+    /** Relative to the actual aimed launch frame; distances remain native cm. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform LaunchTransform;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityPacketSlice> Packets;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldAbilityStep
 {
@@ -112,6 +123,15 @@ struct OFFLINEGAME_API FOGWorldAbilityStep
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldProjectileTrajectory ProjectileTrajectory;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumSurfaceDeflections=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldProjectileSurfaceResponse> ProjectileSurfaceResponses;
+    /** Empty preserves the original single-delivery contract and identity. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldProjectileDelivery> ProjectileDeliveries;
+    int32 GetProjectileDeliveryCount() const { return ProjectileDeliveries.IsEmpty()?1:ProjectileDeliveries.Num(); }
+    bool IsProjectileDeliveryIndex(int32 Index) const { return Index>=0 && Index<GetProjectileDeliveryCount(); }
+    const TArray<FOGNativeAbilityPacketSlice>& GetProjectilePackets(int32 Index) const
+    { return ProjectileDeliveries.IsEmpty()?Packets:ProjectileDeliveries[Index].Packets; }
+    bool ValidateProjectileDeliveries(FString& Error) const;
+    bool ResolveProjectileLaunch(int32 Index,const FVector& Origin,const FVector& Direction,
+        FVector& OutOrigin,FVector& OutDirection,FString& Error) const;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldAbilitySpecification
@@ -184,6 +204,7 @@ struct OFFLINEGAME_API FOGWorldProjectileView
     UPROPERTY(BlueprintReadOnly) FOGContentId AcceptedVersion;
     UPROPERTY(BlueprintReadOnly) FString AcceptedAbilityKey;
     UPROPERTY(BlueprintReadOnly) int32 StepIndex=INDEX_NONE;
+    UPROPERTY(BlueprintReadOnly) int32 DeliveryIndex=0;
     UPROPERTY(BlueprintReadOnly) int64 LaunchedAtMilliseconds=0;
     UPROPERTY(BlueprintReadOnly) int64 ExpiresAtMilliseconds=0;
     UPROPERTY(BlueprintReadOnly) int64 LaunchSequence=-1;

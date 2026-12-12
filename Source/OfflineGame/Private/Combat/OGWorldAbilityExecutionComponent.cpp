@@ -244,6 +244,7 @@ bool AOGNativeWorldProjectile::InitializeIndependent(UOGNativeWorldProjectileSub
     AActor* OriginalSource,FString& Error)
 {
     if (!Projectile.ProjectileId.IsValid() || !Projectile.CastId.IsValid() || Projectile.StepIndex<0 || !Mesh ||
+        !Spec.IsProjectileDeliveryIndex(Projectile.DeliveryIndex) ||
         Spec.Delivery!=EOGWorldAbilityDelivery::Projectile ||
         Spec.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent ||
         !Spec.ProjectileLifecycle.Validate(Error) || Projectile.LaunchOrigin.ContainsNaN() ||

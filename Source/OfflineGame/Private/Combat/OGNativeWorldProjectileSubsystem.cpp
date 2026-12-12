@@ -241,29 +241,57 @@ bool UOGNativeWorldProjectileSubsystem::Launch(UOGWorldAbilityExecutionComponent
 {
     auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
     auto* Owner=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    const auto* Battle=Owner?Owner->GetOwnedNativeEncounter():nullptr;
+    FOGResolvedCombatAction Root; FOGWorldAbilitySpecification Specification; TSet<int32> Settled; int64 Started=0;
+    if (!Battle || !Battle->ReadWorldCastRecovery(Cast,Root,Specification,Settled,Started) || !Specification.Steps.IsValidIndex(Step))
+        return ProjectileFailure(Error,TEXT("Ordered physical launch requires its actual accepted source step."));
+    const auto Encounter=Battle->GetState().BattleId;
+    const int32 Count=Specification.Steps[Step].GetProjectileDeliveryCount();
+    for (int32 Delivery=Battle->GetWorldProjectileLaunchCount(Cast,Step);Delivery<Count;++Delivery)
+    {
+        if (!LaunchDelivery(Source,Cast,Step,Delivery,Origin,Direction,Error)) return false;
+        // Each delivery is separately committed and recoverable. A receipt
+        // callback may retire the source or switch runtime before the next.
+        Battle=Owner->GetOwnedNativeEncounter();
+        if (!Battle || Battle->GetState().BattleId!=Encounter ||
+            !Battle->ReadWorldCastRecovery(Cast,Root,Specification,Settled,Started))
+            return ProjectileFailure(Error,TEXT("The source action ended before all authored deliveries could be launched."));
+    }
+    return true;
+}
+
+bool UOGNativeWorldProjectileSubsystem::LaunchDelivery(UOGWorldAbilityExecutionComponent& Source,const FOGEntityId& Cast,
+    int32 Step,int32 Delivery,const FVector& Origin,const FVector& Direction,FString& Error)
+{
+    auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    auto* Owner=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     const auto* Battle=Owner?Owner->GetOwnedLuminousTurnBattle():nullptr;
     if (!Owner || !Battle || !BindRuntime(*Owner,*Battle,Error) || bPreparingRecovery ||
         Owner->IsNativeEncounterAwaitingWorldRebind() || Owner->IsNativeCombatHandoffPending() ||
         Origin.ContainsNaN() || Direction.ContainsNaN() || !Direction.IsNormalized())
     { if (Error.IsEmpty()) Error=TEXT("Independent projectile launch waits for its exact active World source."); return false; }
-    const auto Id=FOGTurnBattle::WorldProjectileId(Cast,Step);
+    const auto Id=FOGTurnBattle::WorldProjectileId(Cast,Step,Delivery);
     FOGWorldProjectileView Existing;
     if (Battle->ReadWorldProjectile(Id,Existing))
     {
         const auto Flight=Flights.FindRef(Id);
-        return Flight && Flight->Actor.IsValid() && Existing.CastId==Cast && Existing.StepIndex==Step;
+        return Flight && Flight->Actor.IsValid() && Existing.CastId==Cast && Existing.StepIndex==Step && Existing.DeliveryIndex==Delivery;
     }
     if (Flights.Contains(Id)) return ProjectileFailure(Error,TEXT("The same independent source step already has pending native staging."));
     FOGResolvedCombatAction Root; FOGWorldAbilitySpecification Specification; TSet<int32> Settled; int64 Started=0;
     if (!Battle->ReadWorldCastRecovery(Cast,Root,Specification,Settled,Started) || Settled.Contains(Step) ||
         !Specification.Steps.IsValidIndex(Step) ||
         Specification.Steps[Step].ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent ||
+        Delivery!=Battle->GetWorldProjectileLaunchCount(Cast,Step) ||
+        !Specification.Steps[Step].IsProjectileDeliveryIndex(Delivery) ||
         !Source.OwnsAcceptedImpact(BattleId,Root,Step))
         return ProjectileFailure(Error,TEXT("Only the actual accepted unspent source step may stage this flight."));
     auto Flight=MakeShared<FFlight>(); Flight->Issuer=&Source; Flight->bStagedLaunch=true;
     Flight->View.ProjectileId=Id; Flight->View.CastId=Cast; Flight->View.SourceUnitId=Root.SourceUnitId;
-    Flight->View.SkillId=Root.SkillId; Flight->View.StepIndex=Step;
-    Flight->View.LaunchOrigin=Origin; Flight->View.LaunchDirection=Direction;
+    Flight->View.SkillId=Root.SkillId; Flight->View.StepIndex=Step; Flight->View.DeliveryIndex=Delivery;
+    Flight->StagedBaseOrigin=Origin; Flight->StagedBaseDirection=Direction;
+    if (!Specification.Steps[Step].ResolveProjectileLaunch(Delivery,Origin,Direction,
+        Flight->View.LaunchOrigin,Flight->View.LaunchDirection,Error)) return false;
     if (!AcquireSource(*Battle,Root.SourceUnitId,Specification,Step,Flight->Source,Error)) return false;
     Flights.Add(Id,Flight);
     if (!SpawnProjection(*Flight,Root,nullptr,Source.GetOwner(),Error)) { Flights.Remove(Id); return false; }
@@ -286,7 +314,7 @@ bool UOGNativeWorldProjectileSubsystem::Launch(UOGWorldAbilityExecutionComponent
 }
 
 bool UOGNativeWorldProjectileSubsystem::ReadLaunchWitness(const AOGNativeWorldProjectile& Actor,const FOGTurnBattle& Battle,
-    FOGResolvedCombatAction& Root,int32& Step,FVector& Origin,FVector& Direction,FString& Error) const
+    FOGResolvedCombatAction& Root,int32& Step,int32& Delivery,FVector& Origin,FVector& Direction,FString& Error) const
 {
     const auto Flight=Flights.FindRef(Actor.IndependentProjectileId);
     FOGWorldAbilitySpecification Specification; TSet<int32> Completed; int64 Started=0;
@@ -300,10 +328,14 @@ bool UOGNativeWorldProjectileSubsystem::ReadLaunchWitness(const AOGNativeWorldPr
     { if (Error.IsEmpty()) Error=TEXT("The projectile launch is not owned by its exact staged native source."); return false; }
     FVector ActualOrigin;
     if (!Flight->Issuer->ResolveProjectileLaunchOrigin(Specification.Steps[Flight->View.StepIndex],ActualOrigin,Error)) return false;
-    if (!ActualOrigin.Equals(Flight->View.LaunchOrigin) || !Actor.GetActorLocation().Equals(Flight->View.LaunchOrigin) ||
+    FVector ExpectedOrigin,ExpectedDirection;
+    if (!Specification.Steps[Flight->View.StepIndex].ResolveProjectileLaunch(Flight->View.DeliveryIndex,
+        ActualOrigin,Flight->StagedBaseDirection,ExpectedOrigin,ExpectedDirection,Error)) return false;
+    if (!ActualOrigin.Equals(Flight->StagedBaseOrigin) || !ExpectedOrigin.Equals(Flight->View.LaunchOrigin) ||
+        !ExpectedDirection.Equals(Flight->View.LaunchDirection) || !Actor.GetActorLocation().Equals(Flight->View.LaunchOrigin) ||
         !Flight->View.LaunchDirection.IsNormalized())
         return ProjectileFailure(Error,TEXT("The actual projectile source moved before its staged launch was accepted."));
-    Step=Flight->View.StepIndex; Origin=Flight->View.LaunchOrigin; Direction=Flight->View.LaunchDirection; return true;
+    Step=Flight->View.StepIndex; Delivery=Flight->View.DeliveryIndex; Origin=Flight->View.LaunchOrigin; Direction=Flight->View.LaunchDirection; return true;
 }
 
 bool UOGNativeWorldProjectileSubsystem::ValidateCheckpoint(const FOGTurnBattle& Battle,

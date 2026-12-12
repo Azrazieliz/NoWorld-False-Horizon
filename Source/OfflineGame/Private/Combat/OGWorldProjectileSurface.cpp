@@ -30,7 +30,7 @@ bool FOGWorldProjectileView::HasSameLaunch(const FOGWorldProjectileView& Other) 
 {
     return ProjectileId==Other.ProjectileId && CastId==Other.CastId && SourceUnitId==Other.SourceUnitId &&
         SkillId==Other.SkillId && AcceptedVersion==Other.AcceptedVersion && AcceptedAbilityKey==Other.AcceptedAbilityKey &&
-        StepIndex==Other.StepIndex && LaunchedAtMilliseconds==Other.LaunchedAtMilliseconds &&
+        StepIndex==Other.StepIndex && DeliveryIndex==Other.DeliveryIndex && LaunchedAtMilliseconds==Other.LaunchedAtMilliseconds &&
         ExpiresAtMilliseconds==Other.ExpiresAtMilliseconds && LaunchSequence==Other.LaunchSequence &&
         LaunchOrigin==Other.LaunchOrigin && LaunchDirection==Other.LaunchDirection;
 }

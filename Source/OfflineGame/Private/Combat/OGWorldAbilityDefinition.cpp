@@ -1,6 +1,70 @@
 #include "Combat/OGWorldAbilityDefinition.h"
 #include "Engine/StaticMesh.h"
 
+bool FOGWorldAbilityStep::ValidateProjectileDeliveries(FString& Error) const
+{
+    if (ProjectileDeliveries.IsEmpty()) return true;
+    if (Delivery!=EOGWorldAbilityDelivery::Projectile || ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent)
+    { Error=TEXT("Ordered physical deliveries require the source's retained independent projectile lifecycle."); return false; }
+    struct FInterval { int32 Packet,First,End; };
+    TArray<FInterval> Expected,Actual;
+    const auto Append=[&](const TArray<FOGNativeAbilityPacketSlice>& Slices,TArray<FInterval>& Out)
+    {
+        for (const auto& Slice:Slices)
+        {
+            if (Slice.PacketIndex<0 || Slice.FirstRepeat<0 || Slice.RepeatCount<1 || Slice.FirstRepeat>MAX_int32-Slice.RepeatCount)
+                return false;
+            Out.Add({Slice.PacketIndex,Slice.FirstRepeat,Slice.FirstRepeat+Slice.RepeatCount});
+        }
+        return true;
+    };
+    if (!Append(Packets,Expected)) { Error=TEXT("Projectile source step has an invalid packet interval."); return false; }
+    for (const auto& Item:ProjectileDeliveries)
+    {
+        if (!Item.LaunchTransform.IsValid() || !Item.LaunchTransform.GetScale3D().Equals(FVector::OneVector) ||
+            !Append(Item.Packets,Actual))
+        { Error=TEXT("Each physical delivery requires a finite rigid launch transform and exact original packet intervals."); return false; }
+    }
+    const auto Normalize=[](TArray<FInterval>& Values)
+    {
+        Values.Sort([](const auto& A,const auto& B){return A.Packet==B.Packet?A.First<B.First:A.Packet<B.Packet;});
+        TArray<FInterval> Joined;
+        for (const auto& Value:Values)
+        {
+            if (!Joined.IsEmpty() && Joined.Last().Packet==Value.Packet)
+            {
+                if (Joined.Last().End>Value.First) return false;
+                if (Joined.Last().End==Value.First) { Joined.Last().End=Value.End; continue; }
+            }
+            Joined.Add(Value);
+        }
+        Values=MoveTemp(Joined); return true;
+    };
+    if (!Normalize(Expected) || !Normalize(Actual) || Expected.Num()!=Actual.Num())
+    { Error=TEXT("Physical deliveries must partition their source step without duplicated or omitted packet repeats."); return false; }
+    for (int32 Index=0;Index<Expected.Num();++Index)
+        if (Expected[Index].Packet!=Actual[Index].Packet || Expected[Index].First!=Actual[Index].First || Expected[Index].End!=Actual[Index].End)
+        { Error=TEXT("Physical delivery packets differ from the original accepted step's exact repeat coverage."); return false; }
+    return true;
+}
+bool FOGWorldAbilityStep::ResolveProjectileLaunch(int32 Index,const FVector& Origin,const FVector& Direction,
+    FVector& OutOrigin,FVector& OutDirection,FString& Error) const
+{
+    OutOrigin=FVector::ZeroVector; OutDirection=FVector::ZeroVector;
+    if (!IsProjectileDeliveryIndex(Index) || !Origin.IsFinite() || !Direction.IsFinite() || !Direction.IsNormalized())
+    { Error=TEXT("Physical delivery launch needs its exact authored ordinal and finite actual aim frame."); return false; }
+    if (ProjectileDeliveries.IsEmpty()) { OutOrigin=Origin; OutDirection=Direction; return true; }
+    const auto& Relative=ProjectileDeliveries[Index].LaunchTransform;
+    if (!Relative.IsValid() || !Relative.GetScale3D().Equals(FVector::OneVector))
+    { Error=TEXT("Physical delivery source no longer has a finite rigid launch transform."); return false; }
+    const FQuat Basis=Direction.ToOrientationQuat();
+    OutOrigin=Origin+Basis.RotateVector(Relative.GetTranslation());
+    OutDirection=Basis.RotateVector(Relative.GetRotation().RotateVector(FVector::ForwardVector));
+    if (!OutOrigin.IsFinite() || !OutDirection.IsFinite() || !OutDirection.IsNormalized())
+    { Error=TEXT("The authored physical delivery launch cannot be represented in native space."); return false; }
+    return true;
+}
+
 bool FOGWorldProjectileTrajectory::Validate(float Radius,FString& Error) const
 {
     if (static_cast<uint8>(Shape)>static_cast<uint8>(EOGWorldProjectileShape::Capsule) ||
@@ -103,6 +167,7 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
     bool Independent=false;
     for (const auto& Step:Steps)
     {
+        if (!Step.ValidateProjectileDeliveries(Error)) return false;
         if (!Step.ProjectileLifecycle.Validate(Error)) return false;
         if (!Step.ProjectileTrajectory.Validate(Step.RadiusCentimeters,Error)) return false;
         if (Step.MaximumSurfaceDeflections<0 ||

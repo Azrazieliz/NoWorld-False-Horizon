@@ -26,7 +26,8 @@ namespace
 // v21 admits explicit whole-snapshot status transfer/theft and removal authority.
 // v22 retains exact accepted native source identity for effects and each merged contribution.
 // v23 adds standalone clock isolation and authored aggregate detonation operations.
-constexpr int32 CheckpointVersion=23;
+// v24 retains the ordered independently launched deliveries of each source step.
+constexpr int32 CheckpointVersion=24;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -98,6 +99,12 @@ public:
             if (Version>=NativeWorldCastAbilityKeyVersion) F.Field(V.AcceptedAbilityKey);
             if (Version>=NativeProjectileVersion) F.Set(V.DispatchedProjectileSteps);
             else if (Archive.IsLoading()) V.DispatchedProjectileSteps.Reset();
+            if (Version>=24) F.Map(V.ProjectileLaunchCounts);
+            else if (Archive.IsLoading())
+            {
+                V.ProjectileLaunchCounts.Reset();
+                for (const int32 Step:V.DispatchedProjectileSteps) V.ProjectileLaunchCounts.Add(Step,1);
+            }
         };
         F.MapWith(B.WorldCasts,Cast);
         F.Map(B.LastEffectiveHpDamage);
@@ -596,7 +603,15 @@ public:
                 View.LaunchSequence<0 || View.LaunchSequence>Event.Sequence || Event.Sequence>=B.Log.NextSequence)
                 return Bad(TEXT("Recovered projectile history has malformed physical launch or original source evidence."));
             View.StepIndex=static_cast<int32>(Step);
-            if (View.ProjectileId!=FOGTurnBattle::WorldProjectileId(View.CastId,View.StepIndex))
+            if (Data->HasField(TEXT("delivery_index")))
+            {
+                double Delivery=-1;
+                if (!Data->TryGetNumberField(TEXT("delivery_index"),Delivery) || !FMath::IsFinite(Delivery) ||
+                    Delivery<0 || Delivery>MAX_int32 || Delivery!=FMath::FloorToDouble(Delivery))
+                    return Bad(TEXT("Recovered projectile has an invalid source delivery ordinal."));
+                View.DeliveryIndex=static_cast<int32>(Delivery);
+            }
+            if (View.ProjectileId!=FOGTurnBattle::WorldProjectileId(View.CastId,View.StepIndex,View.DeliveryIndex))
                 return Bad(TEXT("Recovered projectile identity differs from its exact source action and delivery step."));
             auto AcceptedOwner=*B.FindUnit(View.SourceUnitId); AcceptedOwner.SkillSet.CurrentForm=View.AcceptedVersion;
             const auto* Spec=B.FindWorldAbility(AcceptedOwner,View.SkillId);
@@ -606,6 +621,8 @@ public:
             if (!Spec || !Ability || !Spec->Steps.IsValidIndex(View.StepIndex) || !Spec->ValidatePackets(*Ability,Error))
                 return Bad(TEXT("Recovered projectile history lost its admitted source staging and packet definition."));
             const auto& Terms=Spec->Steps[View.StepIndex];
+            if (!Terms.IsProjectileDeliveryIndex(View.DeliveryIndex) || (Version<24 && !Terms.ProjectileDeliveries.IsEmpty()))
+                return Bad(TEXT("Recovered projectile ordinal differs from its original source delivery contract."));
             if (Data->HasField(TEXT("surface_deflections")))
             {
                 double Count=-1,Index=-1;
@@ -740,10 +757,12 @@ public:
         {
             const auto& P=Pair.Value; const auto* Cast=B.FindWorldDeliveryCast(P.CastId); int64 Expires=-1;
             if (B.State.Status!=EOGTurnBattleStatus::Running || Pair.Key!=P.ProjectileId ||
-                Pair.Key!=FOGTurnBattle::WorldProjectileId(P.CastId,P.StepIndex) || !Cast || !Cast->Specification.Steps.IsValidIndex(P.StepIndex) ||
+                Pair.Key!=FOGTurnBattle::WorldProjectileId(P.CastId,P.StepIndex,P.DeliveryIndex) || !Cast || !Cast->Specification.Steps.IsValidIndex(P.StepIndex) ||
                 P.SourceUnitId!=Cast->Root.SourceUnitId || P.SkillId!=Cast->Root.SkillId || P.AcceptedVersion!=Cast->AcceptedVersion ||
                 P.AcceptedAbilityKey!=Cast->AcceptedAbilityKey || P.AcceptedAbilityKey.IsEmpty() || !P.AcceptedVersion.IsValid() ||
                 !Cast->DispatchedProjectileSteps.Contains(P.StepIndex) || Cast->CompletedSteps.Contains(P.StepIndex) ||
+                P.DeliveryIndex<0 || P.DeliveryIndex>=Cast->ProjectileLaunchCounts.FindRef(P.StepIndex) ||
+                !Cast->Specification.Steps[P.StepIndex].IsProjectileDeliveryIndex(P.DeliveryIndex) ||
                 P.LaunchedAtMilliseconds<Cast->StartedAt || P.LaunchedAtMilliseconds>B.State.WorldElapsedMilliseconds ||
                 P.ExpiresAtMilliseconds<=B.State.WorldElapsedMilliseconds || P.LaunchSequence<0 || P.LaunchSequence>=B.Log.NextSequence ||
                 !P.LaunchOrigin.IsFinite() || !P.LaunchDirection.IsFinite() || !P.LaunchDirection.IsNormalized())
@@ -772,13 +791,27 @@ public:
         {
             for (const int32 Step:Cast.DispatchedProjectileSteps)
             {
-                const auto Id=FOGTurnBattle::WorldProjectileId(Cast.Root.ActionId,Step);
-                const bool Completed=Cast.CompletedSteps.Contains(Step);
-                if (Completed==B.WorldProjectiles.Contains(Id))
-                    return Bad(TEXT("Recovered projectile step is either replayable or missing its unresolved flight."));
-                const auto* History=Histories.Find(Id);
-                if (Completed && (History?!History->Retired:!Trimmed))
-                    return Bad(TEXT("Recovered completed projectile step lacks its actual retirement history."));
+                const int32 Count=Cast.ProjectileLaunchCounts.FindRef(Step);
+                bool HasFlight=false;
+                int64 PreviousLaunch=-1;
+                for (int32 Delivery=0;Delivery<Count;++Delivery)
+                {
+                    const auto Id=FOGTurnBattle::WorldProjectileId(Cast.Root.ActionId,Step,Delivery);
+                    const bool Live=B.WorldProjectiles.Contains(Id); HasFlight|=Live;
+                    const auto* History=Histories.Find(Id);
+                    if (!Live && (History?!History->Retired:!Trimmed))
+                        return Bad(TEXT("Recovered consumed delivery lacks its actual independent retirement history."));
+                    if (History)
+                    {
+                        if (History->View.LaunchSequence<=PreviousLaunch)
+                            return Bad(TEXT("Recovered deliveries differ from their source-authored launch ordering."));
+                        PreviousLaunch=History->View.LaunchSequence;
+                    }
+                }
+                const bool FullyLaunched=Count==Cast.Specification.Steps[Step].GetProjectileDeliveryCount();
+                const bool CanStillLaunch=B.WorldCasts.Contains(Cast.Root.ActionId) && !FullyLaunched;
+                if (Cast.CompletedSteps.Contains(Step)!=(!HasFlight && !CanStillLaunch))
+                    return Bad(TEXT("Recovered delivery step contradicts its remaining original launches or flights."));
             }
             return true;
         };
@@ -1257,6 +1290,12 @@ public:
                     (Version>=ExactWorldCastContactVersion &&
                      C.Specification.Steps[Step].OpensAtMilliseconds>S.WorldElapsedMilliseconds-C.StartedAt))
                 { Error=TEXT("Encounter checkpoint cast completed a step before its accepted opening."); return false; }
+            if (C.ProjectileLaunchCounts.Num()!=C.DispatchedProjectileSteps.Num())
+            { Error=TEXT("Recovered delivery counts differ from the actual dispatched source steps."); return false; }
+            for (const auto& Count:C.ProjectileLaunchCounts)
+                if (!C.DispatchedProjectileSteps.Contains(Count.Key) || Count.Value<1 ||
+                    !C.Specification.Steps.IsValidIndex(Count.Key) || Count.Value>C.Specification.Steps[Count.Key].GetProjectileDeliveryCount())
+                { Error=TEXT("Recovered delivery launch count exceeds or contradicts the actual source contract."); return false; }
             for (const int32 Step:C.DispatchedProjectileSteps)
                 if (!C.Specification.Steps.IsValidIndex(Step) ||
                     C.Specification.Steps[Step].Delivery!=EOGWorldAbilityDelivery::Projectile ||
@@ -1493,6 +1532,7 @@ bool FOGTurnBattle::ReadWorldCastRecovery(const FOGEntityId& Cast,FOGResolvedCom
 {
     const auto* Found=WorldCasts.Find(Cast); if (!Found) return false;
     Root=Found->Root; Specification=Found->Specification; Completed=Found->CompletedSteps; Started=Found->StartedAt;
-    for (const int32 Step:Found->DispatchedProjectileSteps) Completed.Add(Step);
+    for (const int32 Step:Found->DispatchedProjectileSteps)
+        if (Found->ProjectileLaunchCounts.FindRef(Step)==Found->Specification.Steps[Step].GetProjectileDeliveryCount()) Completed.Add(Step);
     return true;
 }
