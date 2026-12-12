@@ -14,6 +14,7 @@
 #include "Sound/SoundWave.h"
 #include "Runtime/OGCanonicalCharacterPresentation.h"
 #include "Runtime/OGOptionalPackageHost.h"
+#include "Runtime/OGNativePresentationSequence.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Sound/SoundAttenuation.h"
 #include "Persistence/OGSQLiteWorldStore.h"
@@ -595,6 +596,64 @@ bool FOGSemanticAudioReentrantAuthorityTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("A subsequent independent start succeeds"),F.Audio->PlaySemanticEvent(Event));
     F.Audio->UnregisterEventDefinition(Event);
     F.Audio->OnSemanticEventPlayed.RemoveAll(this);
+    F.Audio->OnSemanticEventPlayed.Clear();
+    return true;
+}
+
+// Lifecycle-only access: actual UWorld, component, verified embedded source
+// and semantic audio runtime. No substitute animation assets are asserted.
+struct FOGNativePresentationSequenceLifecycleTestAccess
+{
+    static void Prepare(UOGNativePresentationSequenceReceiver& Receiver,
+        UOGNativePresentationSequenceDefinition* Definition,UOGSemanticAudioRuntime* Audio,
+        const TSharedPtr<FOGDefinitionConsumerLease>& Source)
+    {
+        Receiver.Prepared=Definition; Receiver.Source=Source; Receiver.Audio=Audio;
+        Receiver.ActiveRule=0; Receiver.ActiveGeneration=1; Receiver.SequenceEpoch=1;
+        Receiver.SetActive(true);
+    }
+    static bool Play(UOGNativePresentationSequenceReceiver& Receiver,const FOGNativePresentationAudioCue& Cue)
+    { return Receiver.PlayCue(Cue); }
+    static int32 Owned(const UOGNativePresentationSequenceReceiver& Receiver)
+    { return Receiver.OwnedAudio.Num(); }
+};
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativePresentationSequenceInterruptedCue,
+    "OfflineGame.Foundation.NativePresentationSequence.InterruptedCueOwnership",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOGNativePresentationSequenceInterruptedCue::RunTest(const FString& Parameters)
+{
+    FSemanticAudioFixture F;
+    if (!TestNotNull(TEXT("Isolated runtime"),F.Audio)) return false;
+    auto* Receiver=NewObject<UOGNativePresentationSequenceReceiver>(F.Owner);
+    F.Owner->AddInstanceComponent(Receiver); Receiver->RegisterComponentWithWorld(F.World);
+    auto* Definition=NewObject<UOGNativePresentationSequenceDefinition>(Receiver);
+    Definition->Rules.AddDefaulted();
+    FOGNativePresentationAudioCue Cue;
+    Cue.CueId=TEXT("fixture.cue"); Cue.Audio=CaptionEvent(TEXT("Authored cue"));
+    FString Error;
+    auto Base=FOGDefinitionConsumerLease::ForBase(nullptr,
+        FSoftObjectPath(TEXT("/Game/Diagnostics/PresentationFixture.PresentationFixture")),Error);
+    if (!TestTrue(TEXT("Embedded source authority"),Base.IsValid())) return false;
+    TSharedPtr<FOGDefinitionConsumerLease> Source=MakeShareable(Base.Release());
+    FOGNativePresentationSequenceLifecycleTestAccess::Prepare(*Receiver,Definition,F.Audio,Source);
+
+    FName Started;
+    F.Audio->OnSemanticEventPlayed.AddLambda([&](FName Name,UAudioComponent*)
+    {
+        Started=Name;
+        // Actual native broadcast interrupts the receiving sequence before
+        // PlayCue has returned and adopted the started event.
+        Receiver->ReleaseDefinition_Implementation();
+    });
+    TestFalse(TEXT("Interrupted cue is not adopted by a retired receiver"),
+        FOGNativePresentationSequenceLifecycleTestAccess::Play(*Receiver,Cue));
+    TestFalse(TEXT("Actual playback callback occurred"),Started.IsNone());
+    TestEqual(TEXT("No owned sequence audio survived release"),
+        FOGNativePresentationSequenceLifecycleTestAccess::Owned(*Receiver),0);
+    TestFalse(TEXT("Original runtime definition was removed"),F.Audio->GetPlaybackProjection(Started).bRegistered);
+    TestFalse(TEXT("Original runtime event was stopped"),F.Audio->IsSemanticEventActiveOrPending(Started));
     F.Audio->OnSemanticEventPlayed.Clear();
     return true;
 }

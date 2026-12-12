@@ -80,6 +80,8 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type) override;
     virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 private:
+    friend struct FOGNativePresentationSequenceLifecycleTestAccess;
+    bool IsSequenceCurrent(uint64 Epoch) const;
     void FindMotion();
     void HandleMotionStarted(UOGSharedMotionControllerComponent*,uint64 Generation);
     void HandleMotionFinished(UOGSharedMotionControllerComponent*,FName Action,FName Source);
@@ -123,6 +125,7 @@ private:
     TArray<FOwnedAudio> OwnedAudio;
     TMap<FName,int64> CueCycles;
     uint64 ObservedGeneration=0,ActiveGeneration=0,NextAudioId=1;
+    uint64 SequenceEpoch=0;
     int32 ActiveRule=INDEX_NONE;
     double PreviousSourceSeconds=0;
     double SourceDuration=0;
