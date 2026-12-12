@@ -13,7 +13,14 @@ class UStaticMesh;
 class UMaterialInterface;
 
 UENUM(BlueprintType)
-enum class EOGWorldPlacement : uint8 { AuthoredAnchors, UniformVolume };
+enum class EOGWorldPlacement : uint8
+{
+    AuthoredAnchors, UniformVolume,
+    /** Anchor Z is an offset from the original parent height-field triangles. */
+    ParentHeightFieldAnchors,
+    /** Bounds XY are in parent coordinates; bounds Z are surface-relative offsets. */
+    ParentHeightFieldVolume
+};
 
 /** An explicit native environment domain in the existing parent Location's
  * coordinate frame. It is not a World-size limit or a generated spawn point. */
@@ -46,6 +53,10 @@ struct OFFLINEGAME_API FOGWorldConstructionArchetype
     /** Climate, terrain, material, ecology and other declared operational properties. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString PropertiesJson=TEXT("{}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> OperationalDefinitions;
+    /** Actual population constituent; exact native mesh must match its
+     * installed harvest source. Initial occupancy is part of this grammar. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EcologyDefinitionId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bInitialEcologyOccupied=true;
     /** Optional authentic modular native representation. Empty is semantic geography only. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<UStaticMesh> Mesh;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<TSoftObjectPtr<UMaterialInterface>> Materials;
@@ -58,9 +69,13 @@ struct OFFLINEGAME_API FOGWorldConstructionArchetype
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldSurfaceDefinition Surface;
     /** An actual native surface bounds this water body's footprint and height.
      * Its explicit depth is physical World centimeters below that surface.
-     * This declares neither flow nor resources, damage or ecological outcomes. */
+     * This declares neither resources, damage nor ecological outcomes. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bWaterSurface=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) double WaterDepthCentimeters=0.0;
+    /** Source-local physical current and response; use the Location rotation,
+     * not the decorative mesh scale. Zero response preserves still-water behavior. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector WaterCurrentLocalCentimetersPerSecond=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double WaterCurrentResponsePerSecond=0.0;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldConstructionChoice
@@ -82,6 +97,14 @@ struct OFFLINEGAME_API FOGWorldConstructionLayer
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FTransform> Anchors;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector BoundsMinimum=FVector::ZeroVector;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector BoundsMaximum=FVector::ZeroVector;
+    /** Optional geographic suitability on the parent source's actual face.
+     * Elevation and slope are measured in the construction root frame before
+     * the child offset. No Foundation biome bands or settlement policy. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireParentSurfaceSuitability=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MinimumParentSurfaceElevationCentimeters=0.0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MaximumParentSurfaceElevationCentimeters=0.0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MinimumParentSurfaceSlopeDegrees=0.0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MaximumParentSurfaceSlopeDegrees=180.0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float MinimumSeparationCentimeters=0;
     /** Explicit work budget for rejection sampling. Exhaustion fails the plan;
      * it never silently deletes requested geography or changes the seed. */
@@ -105,6 +128,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldConstructionLayer> Layers;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
 };
 
 USTRUCT()
@@ -138,6 +162,8 @@ struct OFFLINEGAME_API FOGWorldConstructionPlanningArchetype
 {
     FName Key;
     TArray<FName> Tags,RequiredParentTags,ExcludedParentTags;
+    // Copied value-only height-field input, never a UObject or native scene.
+    FOGWorldSurfaceDefinition Surface;
 };
 struct OFFLINEGAME_API FOGWorldConstructionPlanInput
 {

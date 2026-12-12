@@ -73,8 +73,10 @@ struct OFFLINEGAME_API FOGWorldExplorationRequest
     UPROPERTY(EditAnywhere,BlueprintReadWrite) FOGContentId DefinitionId;
 };
 
-/** Real natural recovery of an exact depleted ecology member; purposeful
- * migration, reintroduction and construction retain the existing Project path. */
+/** Source-authored natural regrowth, reproduction or abstract migration into
+ * an exact vacant ecological site. Directed reintroduction/construction retain
+ * the existing Project path. Migration transfers occupancy rather than copying
+ * a population; authored donor/habitat predicates establish its viability. */
 UCLASS(BlueprintType)
 class OFFLINEGAME_API UOGEcologyRecoveryDefinition : public UOGReusableDefinition
 {
@@ -89,6 +91,9 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 RetryLocalTicks=0;
     /** Reproduction needs a real surviving source of the same installed population. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequiresLivingDonor=false;
+    /** Use actual population members of the same admitted construction
+     * group, in addition to expressly listed donor source identities. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bUseConstructedGroupDonors=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FString> DonorSourceIds;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString DonorRequirementsJson=TEXT("{\"constant\":false}");
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
@@ -114,6 +119,9 @@ public:
     static bool WatchesEcologyEventType(FName Type);
 private:
     friend class UOGWorldExplorationPoint;
+    friend class FOGWorldStrategicRuntime;
+    bool ApplyPopulationEffect(const TSharedPtr<FJsonObject>& Payload,const FOGStrategicRuleContext& Context,
+        const FOGEntityId& Cause,TArray<FOGEntityId>& Results,FString& Error,FOGOptionalPackageHost* Host);
     friend class UOGWorldSimulationReceiver;
     bool FindNativeHandoff(const FOGEntityId& Actor,const FOGWorldPresenceRecord& Presence,
         FOGEntityId& OutOperation,FString& Error) const;

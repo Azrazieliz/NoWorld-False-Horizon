@@ -363,10 +363,14 @@ bool ReserveCapacity(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,c
     Available=false;
     FOGLargeNumber UsedRoute,UsedProvider,PhysicalCapacity;
     if (!ProviderCapacity(Store,Plan,Provider,At,PhysicalCapacity,Error)) return false;
-    TArray<FOGEntityId> Shipments;
-    if (!Store.ListEntityIdsByKind(TEXT("logistics_shipment"),Shipments,Error)) return false;
-    for (const auto& Id:Shipments)
+    FOGEntityId After;
+    for (;;)
     {
+        TArray<FOGEntityId> Shipments; FOGEntityId Next;
+        // A storage work page is not a carrying or gameplay capacity limit.
+        if (!Store.ListEntityIdsByKindPage(TEXT("logistics_shipment"),After,128,Shipments,Next,Error)) return false;
+        for (const auto& Id:Shipments)
+        {
         if (Id==Shipment) continue;
         TSharedPtr<FJsonObject> State; int64 Created=0;
         if (!Read(Store,Id,TEXT("logistics_shipment"),State,Created,Error)) return false;
@@ -390,6 +394,10 @@ bool ReserveCapacity(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,c
             if (!FOGLargeNumber::TryAccumulate(UsedProvider,Reserved,Total)) { Error=TEXT("Provider reservations exceed exact capacity representation."); return false; }
             UsedProvider=MoveTemp(Total);
         }
+        }
+        if (!Next.IsValid()) break;
+        if (Next==After || Shipments.IsEmpty()) { Error=TEXT("Shipment capacity paging did not progress."); return false; }
+        After=Next;
     }
     FOGLargeNumber Required;
     if (!FOGLargeNumber::TryAccumulate(UsedRoute,Load,Required)) { Error=TEXT("Transport capacity cannot be accumulated exactly."); return false; }
@@ -415,10 +423,12 @@ bool EnterLeg(IOGWorldStore& Store,const FOGEntityId& Shipment,const TSharedPtr<
     Context.Bindings.Add(TEXT("destination_owner"),Id(State,TEXT("destination_owner_id")));
     bool Allowed=false;
     if (!RouteRequirements(Store,Route,Definition->Plan,Context,Allowed,Error)) return false;
-    const auto Wait=[&](const FString& Reason)
+    const auto Wait=[&](const FString& Reason,FName WaitCause=NAME_None)
     {
         if (!bAllowWait) { Error=Reason; return false; }
         State->SetStringField(TEXT("status"),TEXT("awaiting_route")); State->SetStringField(TEXT("waiting_reason"),Reason);
+        State->SetStringField(TEXT("waiting_cause"),WaitCause.ToString());
+        State->SetStringField(TEXT("capacity_pool_id"),Definition->Plan.CapacityPoolId.ToString());
         State->SetNumberField(TEXT("leg_index"),Leg); Put(State,TEXT("current_route_id"),Route.RouteId);
         Put(State,TEXT("location_id"),Route.OriginLocationId); Put(State,TEXT("leg_destination_id"),Route.DestinationLocationId);
         State->SetStringField(TEXT("reserved_load"),TEXT("0")); Due=INDEX_NONE;
@@ -443,7 +453,7 @@ bool EnterLeg(IOGWorldStore& Store,const FOGEntityId& Shipment,const TSharedPtr<
     bool CapacityAvailable=false;
     if (!CargoLoad(Store,Definition->Plan,Cargo,State,Headcount,Load,Error) ||
         !ReserveCapacity(Store,Route,Definition->Plan,Id(State,TEXT("provider_id")),Shipment,Load,At,CapacityAvailable,Error)) return false;
-    if (!CapacityAvailable) return Wait(TEXT("Route carrying capacity is committed to other journeys."));
+    if (!CapacityAvailable) return Wait(TEXT("Route carrying capacity is committed to other journeys."),TEXT("capacity"));
     TMap<FOGContentId,int64> Costs;
     for (const auto& Cost:Definition->Plan.DepartureCosts)
     {
@@ -471,6 +481,7 @@ bool EnterLeg(IOGWorldStore& Store,const FOGEntityId& Shipment,const TSharedPtr<
     State->SetStringField(TEXT("reserved_load"),Load.ToExactString());
     State->SetStringField(TEXT("capacity_pool_id"),Definition->Plan.CapacityPoolId.ToString());
     State->SetStringField(TEXT("status"),TEXT("active")); State->RemoveField(TEXT("waiting_reason"));
+    State->RemoveField(TEXT("waiting_cause"));
     State->SetStringField(TEXT("timer_kind"),TEXT("leg"));
     State->SetNumberField(TEXT("requested_loss_bps"),Definition->Plan.RequestedIrreversibleLossBps);
     State->SetNumberField(TEXT("maximum_loss_bps"),Definition->Plan.MaximumOfflineNewLossBps);
@@ -478,6 +489,60 @@ bool EnterLeg(IOGWorldStore& Store,const FOGEntityId& Shipment,const TSharedPtr<
     State->SetBoolField(TEXT("causally_locked"),false);
     return true;
 }
+// A release is observed inside the same canonical transaction as the
+// journey's resolution. It only schedules another existing wait; EnterLeg
+// must re-evaluate all actual provider, geometry, stock and reservation facts.
+bool WakeCapacityWaiters(IOGWorldStore& Store,const FOGEntityId& ReleasingShipment,
+    const FOGEntityId& RouteId,const FOGEntityId& Provider,const FString& Pool,
+    bool RouteReleased,bool ProviderReleased,const FOGEntityId& Receipt,int64 At,FString& Error)
+{
+    if (!RouteReleased && !ProviderReleased) return true;
+    FOGEntityId After;
+    for (;;)
+    {
+        TArray<FOGEntityId> Shipments; FOGEntityId Next;
+        if (!Store.ListEntityIdsByKindPage(TEXT("logistics_shipment"),After,128,Shipments,Next,Error)) return false;
+        for (const auto& Shipment:Shipments)
+        {
+            if (Shipment==ReleasingShipment) continue;
+            TSharedPtr<FJsonObject> State; int64 Created=0;
+            if (!Read(Store,Shipment,TEXT("logistics_shipment"),State,Created,Error)) return false;
+            if (State->GetStringField(TEXT("status"))!=TEXT("awaiting_route")) continue;
+            FString Cause,Reason;
+            State->TryGetStringField(TEXT("waiting_cause"),Cause);
+            State->TryGetStringField(TEXT("waiting_reason"),Reason);
+            if (Cause!=TEXT("capacity") && !(Cause.IsEmpty() &&
+                Reason==TEXT("Route carrying capacity is committed to other journeys."))) continue;
+            const auto WaitingRouteId=Id(State,TEXT("current_route_id"));
+            const bool SameRoute=RouteReleased && WaitingRouteId==RouteId;
+            const bool SameProvider=ProviderReleased && Id(State,TEXT("provider_id"))==Provider;
+            if (!SameRoute && !SameProvider) continue;
+            bool Found=false; FOGLogisticsRouteRecord Route;
+            if (!Store.TryReadLogisticsRoute(WaitingRouteId,Found,Route,Error)) return false;
+            if (!Found || Route.OriginLocationId!=Id(State,TEXT("location_id"))) continue;
+            UOGTransportDefinition* Definition=nullptr; FString Unavailable;
+            if (!ResolveTransport(Route,Definition,Unavailable)) continue;
+            if (!Definition->Plan.bWakeOnCapacityRelease ||
+                (!SameRoute && Definition->Plan.CapacityPoolId.ToString()!=Pool)) continue;
+            int64 Updated=0,Due=-1,Sequence=0;
+            if (!Tick(State,TEXT("updated_tick"),Updated,Error) ||
+                !Tick(State,TEXT("next_due_tick"),Due,Error) || !Tick(State,TEXT("sequence"),Sequence,Error)) return false;
+            if (Updated>At || (Due>=0 && Due<=At) || Id(State,TEXT("capacity_wake_receipt_id"))==Receipt) continue;
+            if (Sequence==MAX_int64) { Error=TEXT("Transport capacity notification cannot represent another phase."); return false; }
+            State->SetStringField(TEXT("timer_kind"),TEXT("wait"));
+            PutTick(State,TEXT("wait_start_tick"),At); PutTick(State,TEXT("wait_duration_ticks"),0);
+            State->SetBoolField(TEXT("wait_local_duration"),false);
+            PutTick(State,TEXT("next_due_tick"),At); PutTick(State,TEXT("sequence"),Sequence+1);
+            Put(State,TEXT("capacity_wake_receipt_id"),Receipt);
+            if (!Write(Store,Shipment,TEXT("logistics_shipment"),State,Created,At,Error)) return false;
+        }
+        if (!Next.IsValid()) break;
+        if (Next==After || Shipments.IsEmpty()) { Error=TEXT("Shipment dependency paging did not progress."); return false; }
+        After=Next;
+    }
+    return true;
+}
+
 bool TransferArmy(IOGWorldStore& Store,const FOGEntityId& MovingArmy,const FOGEntityId& Destination,
     const FOGEntityId& Reinforce,int64 At,FString& Error)
 {
@@ -870,7 +935,9 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     if (Status==TEXT("awaiting_route"))
     {
         const int32 Leg=static_cast<int32>(State->GetNumberField(TEXT("leg_index")));
+        if (Sequence==MAX_int64) { Error=TEXT("Transport historical sequence is exhausted."); return false; }
         if (!EnterLeg(Store,ShipmentId,State,Leg,WorldTick,OutNextDueWorldTick,Error,true)) return false;
+        PutTick(State,TEXT("sequence"),Sequence+1);
         auto Payload=MakeShared<FJsonObject>(); Put(Payload,TEXT("shipment_id"),ShipmentId);
         Payload->SetStringField(TEXT("outcome"),State->GetStringField(TEXT("status"))==TEXT("active") ? TEXT("resumed") : TEXT("awaiting_route"));
         FOGTransportPlan CurrentPlan;
@@ -909,6 +976,12 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     const FOGTransportOutcomeRule* Selected=nullptr;
     if (!SelectTransportOutcome(Store,State,Plan,Route,ShipmentId,WorldTick,bOffline,Context,Accessible,Selected,Error)) return false;
     const auto MovingArmy=Id(State,TEXT("moving_army_id"));
+    const auto PreviousProvider=Id(State,TEXT("provider_id"));
+    const FString PreviousPool=State->GetStringField(TEXT("capacity_pool_id"));
+    FOGLargeNumber PreviousReservation;
+    if (!FOGLargeNumber::TryParseExactString(State->GetStringField(TEXT("reserved_load")),PreviousReservation) ||
+        PreviousReservation.GetSign()<0)
+    { Error=TEXT("Transport cannot release an unproved reservation."); return false; }
     if (!Selected)
     {
         State->SetStringField(TEXT("status"),TEXT("awaiting_outcome"));
@@ -1072,7 +1145,21 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     Event.PrimaryEntity=ShipmentId; Event.WorldTick=WorldTick; Event.bChronicleEligible=true;
     Event.RelatedEntities=MoveTemp(Related); Event.PayloadJson=OutOutcomeJson;
     if (!Store.AppendWorldEvent(Event,Error) ||
-        !Write(Store,ShipmentId,TEXT("logistics_shipment"),State,Created,WorldTick,Error) || !Store.CommitTransaction(Error)) return false;
+        !Write(Store,ShipmentId,TEXT("logistics_shipment"),State,Created,WorldTick,Error)) return false;
+    if (PreviousReservation.GetSign()>0)
+    {
+        const auto CurrentStatus=State->GetStringField(TEXT("status"));
+        const bool Holds=CurrentStatus==TEXT("active") || CurrentStatus==TEXT("interrupted") || CurrentStatus==TEXT("awaiting_outcome");
+        FOGLargeNumber CurrentReservation;
+        if (Holds && (!FOGLargeNumber::TryParseExactString(State->GetStringField(TEXT("reserved_load")),CurrentReservation) ||
+            CurrentReservation.GetSign()<0)) return false;
+        const bool Smaller=FOGLargeNumber::Compare(CurrentReservation,PreviousReservation)<0;
+        const bool RouteReleased=!Holds || Id(State,TEXT("current_route_id"))!=Route.RouteId || Smaller;
+        const bool PoolReleased=!Holds || State->GetStringField(TEXT("capacity_pool_id"))!=PreviousPool || Smaller;
+        if (!WakeCapacityWaiters(Store,ShipmentId,Route.RouteId,PreviousProvider,PreviousPool,RouteReleased,PoolReleased,
+            ResolutionReceipt,WorldTick,Error)) return false;
+    }
+    if (!Store.CommitTransaction(Error)) return false;
     Committed=true; return true;
 }
 
@@ -1139,6 +1226,12 @@ bool FOGCivilizationLogisticsService::FindTransportPath(const FOGEntityId& Owner
     if (Origin==Destination) return true;
     TArray<FOGLogisticsRouteRecord> Routes;
     if (!Store.ListLogisticsRoutesByOwner(Owner,Routes,Error)) return false;
+    // Stable adjacency lists avoid visiting every unrelated route at every
+    // settlement in a network. Keep the existing actual capability tests.
+    Routes.Sort([](const FOGLogisticsRouteRecord& A,const FOGLogisticsRouteRecord& B)
+    { return A.RouteId.ToString()<B.RouteId.ToString(); });
+    TMap<FOGEntityId,TArray<int32>> Outgoing;
+    for (int32 Index=0;Index<Routes.Num();++Index) Outgoing.FindOrAdd(Routes[Index].OriginLocationId).Add(Index);
     TMap<FOGEntityId,int64> Arrival; TMap<FOGEntityId,int32> Previous; TSet<FOGEntityId> Settled;
     Arrival.Add(Origin,WorldTick);
     for (;;)
@@ -1151,10 +1244,12 @@ bool FOGCivilizationLogisticsService::FindTransportPath(const FOGEntityId& Owner
         if (!Current.IsValid()) { Error=TEXT("No currently viable transport network connects the requested locations."); return false; }
         if (Current==Destination) break;
         Settled.Add(Current);
-        for (int32 Index=0;Index<Routes.Num();++Index)
+        const auto* Edges=Outgoing.Find(Current);
+        if (!Edges) continue;
+        for (const int32 Index:*Edges)
         {
             const auto& Route=Routes[Index];
-            if (Route.OriginLocationId!=Current || Settled.Contains(Route.DestinationLocationId)) continue;
+            if (Settled.Contains(Route.DestinationLocationId)) continue;
             UOGTransportDefinition* Definition=nullptr; FString Unavailable;
             if (!ResolveTransport(Route,Definition,Unavailable)) continue;
             auto Context=TransportContext(Route,Owner,Provider,{},WorldTick); bool Allowed=false;

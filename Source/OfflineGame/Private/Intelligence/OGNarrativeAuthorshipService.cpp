@@ -110,6 +110,53 @@ bool Event(IOGWorldStore& Store,const FOGEntityId& Receipt,int64 Tick,FOGWorldEv
     { if (Error.IsEmpty()) Error=TEXT("An original narrative assertion needs its actual retained causal evidence."); return false; }
     return true;
 }
+// Admit only the exact receipt and underlying causal witnesses of an immutable
+// record that was already present in the bounded author projection. The
+// derived composition annotations and proposed routes are never evidence.
+bool RetainedAuthorshipEvidence(IOGWorldStore& Store,const FObject& Memory,FName Scope,
+    int64 Tick,TSet<FString>& Evidence,FString& Error)
+{
+    struct FCollection { const TCHAR* Field; FName Kind; FName Type; const TCHAR* Principal; };
+    const FCollection Collections[]={
+        {TEXT("claims"),TEXT("narrative_assertion"),TEXT("narrative.assertion_established"),TEXT("perspective_id")},
+        {TEXT("documents"),TEXT("narrative_document"),TEXT("narrative.authored"),TEXT("viewer_id")},
+        {TEXT("mysteries"),TEXT("narrative_mystery"),TEXT("narrative.mystery_constructed"),TEXT("perspective_id")}};
+    for (const auto& Collection:Collections)
+    {
+        FValues Rows;
+        if (!Array(Memory,Collection.Field,Rows,Error,true)) return false;
+        for (const auto& Value:Rows)
+        {
+            if (!Value || Value->Type!=EJson::Object) return false;
+            const auto Projected=Value->AsObject();
+            const auto Entity=Id(Projected,TEXT("id"));
+            FObject State; bool Found=false; int64 Updated=0;
+            if (!Entity.IsValid() || !Read(Store,Entity,Collection.Kind,State,Found,Error,&Updated) || !Found || Updated>Tick ||
+                State->GetStringField(TEXT("scope"))!=Scope.ToString() ||
+                Id(State,TEXT("receipt_id"))!=Id(Projected,TEXT("receipt_id")) ||
+                !Equal(State->TryGetField(TEXT("evidence_event_ids")),Projected->TryGetField(TEXT("evidence_event_ids"))))
+            { if (Error.IsEmpty()) Error=TEXT("A projected narrative witness no longer has its original source."); return false; }
+            const auto Receipt=Id(State,TEXT("receipt_id"));
+            FOGWorldEvent Actual; FObject Body;
+            if (!Event(Store,Receipt,Tick,Actual,Error) || Actual.EventType!=Collection.Type ||
+                Actual.WorldTick!=Updated || Actual.PrimaryEntity!=Id(State,Collection.Principal) ||
+                !Actual.RelatedEntities.Contains(Entity) || !Parse(Actual.PayloadJson,Body,Error) ||
+                !Equal(MakeShared<FJsonValueObject>(Body),MakeShared<FJsonValueObject>(State)))
+            { if (Error.IsEmpty()) Error=TEXT("An earlier narrative record lost its canonical authorship receipt."); return false; }
+            Evidence.Add(Receipt.ToString());
+            FValues Causal;
+            if (!Array(State,TEXT("evidence_event_ids"),Causal,Error,true)) return false;
+            for (const auto& Ref:Causal)
+            {
+                FString Text; FGuid Guid; FOGWorldEvent Witness;
+                if (!Ref || !Ref->TryGetString(Text) || !FGuid::Parse(Text,Guid) ||
+                    !Event(Store,FOGEntityId(Guid),Updated,Witness,Error)) return false;
+                Evidence.Add(Text);
+            }
+        }
+    }
+    return true;
+}
 FOGStrategicRuleContext CandidateContext(const FOGStrategicRuleContext& Base,const FObject& Item,
     const FOGEntityId& Subject,const FOGEntityId& Audience)
 {
@@ -234,7 +281,10 @@ bool Composition(IOGWorldStore& Store,const FOGEntityId& Viewer,int64 Tick,const
     TSet<FString> ById;
     TMap<FString,TArray<FString>> DocumentsFor,QuestionsFor;
     TMap<FString,FObject> LastStatement;
+    TMap<FString,TArray<FObject>> StatementsBySubject;
     TMap<FString,FString> FirstEvidence;
+    TMap<FString,FString> RecordForReceipt;
+    TMap<FString,TArray<FString>> Dependents;
     TSet<FString> Live,Potential;
     for (const auto& Value:Mysteries)
     {
@@ -272,9 +322,31 @@ bool Composition(IOGWorldStore& Store,const FOGEntityId& Viewer,int64 Tick,const
     for (const auto& Value:Claims)
     {
         const auto Row=Value->AsObject();
-        ById.Add(Row->GetStringField(TEXT("id")));
+        const auto Key=Row->GetStringField(TEXT("id"));
+        ById.Add(Key);
+        RecordForReceipt.Add(Row->GetStringField(TEXT("receipt_id")),Key);
+        for (const auto& Premise:Row->GetArrayField(TEXT("premises")))
+            Dependents.FindOrAdd(Premise->AsString()).AddUnique(Key);
         Chronology.Add(Row);
     }
+    for (const auto& Value:Documents)
+    {
+        const auto Doc=Value->AsObject();
+        RecordForReceipt.Add(Doc->GetStringField(TEXT("receipt_id")),Doc->GetStringField(TEXT("id")));
+    }
+    for (const auto& Value:Mysteries)
+    {
+        const auto Mystery=Value->AsObject();
+        RecordForReceipt.Add(Mystery->GetStringField(TEXT("receipt_id")),Mystery->GetStringField(TEXT("id")));
+    }
+    auto CitedRecords=[&](const FObject& Row)
+    {
+        TArray<FString> References;
+        for (const auto& Ref:Row->GetArrayField(TEXT("evidence_event_ids")))
+            if (const auto* Earlier=RecordForReceipt.Find(Ref->AsString()))
+                if (*Earlier!=Row->GetStringField(TEXT("id"))) References.AddUnique(*Earlier);
+        return References;
+    };
     Chronology.Sort([](const FObject& A,const FObject& B)
     {
         const auto Left=A->GetStringField(TEXT("created_tick")),Right=B->GetStringField(TEXT("created_tick"));
@@ -298,6 +370,31 @@ bool Composition(IOGWorldStore& Store,const FOGEntityId& Viewer,int64 Tick,const
             Plan->SetBoolField(TEXT("same_tick"),(*Earlier)->GetStringField(TEXT("created_tick"))==Row->GetStringField(TEXT("created_tick")));
         }
         LastStatement.Add(Topic,Row);
+        // Keep the latest statement of each distinct perspective. Compare
+        // literal values and shared receipts only, never infer which mind is
+        // right or imply that a private interpretation has been disclosed.
+        auto& Statements=StatementsBySubject.FindOrAdd(Subject);
+        FValues Perspectives;
+        for (const auto& Previous:Statements)
+        {
+            if (Previous->GetStringField(TEXT("perspective_id"))==Author) continue;
+            auto Contrast=MakeShared<FJsonObject>();
+            Contrast->SetStringField(TEXT("claim_id"),Previous->GetStringField(TEXT("id")));
+            Contrast->SetStringField(TEXT("perspective_id"),Previous->GetStringField(TEXT("perspective_id")));
+            Contrast->SetBoolField(TEXT("literal_values_equal"),Equal(Previous->TryGetField(TEXT("value")),Row->TryGetField(TEXT("value"))));
+            TArray<FString> SharedReceipts;
+            for (const auto& Ref:Previous->GetArrayField(TEXT("evidence_event_ids")))
+                if (Row->GetArrayField(TEXT("evidence_event_ids")).ContainsByPredicate([&](const auto& E){return E->AsString()==Ref->AsString();}))
+                    SharedReceipts.AddUnique(Ref->AsString());
+            Contrast->SetArrayField(TEXT("shared_receipts"),Refs(SharedReceipts));
+            Perspectives.Add(MakeShared<FJsonValueObject>(Contrast));
+        }
+        if (!Perspectives.IsEmpty()) Plan->SetArrayField(TEXT("cross_perspective_comparisons"),Perspectives);
+        Statements.RemoveAll([&](const auto& Earlier){return Earlier->GetStringField(TEXT("perspective_id"))==Author;});
+        Statements.Add(Row);
+        if (const auto* Later=Dependents.Find(Key)) Plan->SetArrayField(TEXT("direct_dependent_claims"),Refs(*Later));
+        const auto Cited=CitedRecords(Row);
+        if (!Cited.IsEmpty()) Plan->SetArrayField(TEXT("explicitly_cited_records"),Refs(Cited));
         TArray<FString> Shared,Unavailable;
         for (const auto& Ref:Row->GetArrayField(TEXT("evidence_event_ids")))
         {
@@ -324,6 +421,18 @@ bool Composition(IOGWorldStore& Store,const FOGEntityId& Viewer,int64 Tick,const
                 Live.Contains(Key)?TEXT("active"):Potential.Contains(Key)?TEXT("candidate"):TEXT("dormant_in_projection"));
         }
         if (!Plan->Values.IsEmpty()) Attach(Row,Plan);
+    }
+    // A later original passage may refer to a distant earlier passage via
+    // its actual authorship receipt, independently of shared subject matter.
+    // These are direct citation edges, not a judgment of literary quality.
+    for (const auto& Value:Documents)
+    {
+        const auto Doc=Value->AsObject();
+        const auto Cited=CitedRecords(Doc);
+        if (Cited.IsEmpty()) continue;
+        auto Plan=MakeShared<FJsonObject>();
+        Plan->SetArrayField(TEXT("explicitly_cited_records"),Refs(Cited));
+        Attach(Doc,Plan);
     }
     return true;
 }
@@ -541,7 +650,7 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
         }
         else { Complete=false; Decision.Reset(); }
     }
-    TSet<FString> LinkedClaims;
+    TSet<FString> LinkedClaims,LinkedReceipts;
     const auto Cause=Id(C.Facts,TEXT("source_event_id"));
     // Select live responsibilities first and then walk their premise closure,
     // keeping remote, old evidence reachable when local history is dense.
@@ -592,7 +701,11 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
             // useful even after years of immutable World history accumulate.
             Relevant.Add({Entity,State,Updated,Id(State,TEXT("thread_id"))==Thread ||
                 Id(State,TEXT("subject_id"))==Perspective || Id(State,TEXT("viewer_id"))==Perspective});
-            if ((Cause.IsValid() && Id(State,TEXT("source_event_id"))==Cause) || LinkedClaims.Contains(Entity.ToString()) ||
+            const FValues* Causal=nullptr;
+            const bool CitesCause=Cause.IsValid() && State->TryGetArrayField(TEXT("evidence_event_ids"),Causal) &&
+                Causal->ContainsByPredicate([&](const auto& E){return E->AsString()==Cause.ToString();});
+            if ((Cause.IsValid() && Id(State,TEXT("source_event_id"))==Cause) || CitesCause ||
+                LinkedClaims.Contains(Entity.ToString()) || LinkedReceipts.Contains(State->GetStringField(TEXT("receipt_id"))) ||
                 (Decision && Id(Decision,TEXT("document_id"))==Entity))
                 Relevant.Last().Distance=0;
         }
@@ -642,6 +755,8 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
                 { if (Error.IsEmpty()) Error=TEXT("Narrative history no longer matches its causal receipt."); return false; }
             }
             ++KindCount; KindBytes+=Extent; ++Count; Bytes+=Extent; auto Row=Copy(State); Row->SetStringField(TEXT("id"),Entity.ToString());
+            if (D.Perspective==EOGIntelligencePerspective::WorldAuthor)
+                for (const auto& Ref:State->GetArrayField(TEXT("evidence_event_ids"))) LinkedReceipts.Add(Ref->AsString());
             if (Kind==TEXT("narrative_assertion")) Claims.Add(MakeShared<FJsonValueObject>(Row));
             else if (Kind==TEXT("narrative_document"))
             {
@@ -717,6 +832,10 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
     if ((*Perspective)->TryGetObjectField(TEXT("authorship_memory"),Memory))
     {
         for (const auto& Row:(*Memory)->GetArrayField(TEXT("claims"))) VisibleClaims.Add(Row->AsObject()->GetStringField(TEXT("id")));
+        // Cross-thread authorship can use exact historical evidence, but an
+        // individual never gains the hidden underlying receipts by this path.
+        if (D.Perspective==EOGIntelligencePerspective::WorldAuthor &&
+            !RetainedAuthorshipEvidence(Store,*Memory,D.AuthorshipScope,C.WorldTick,EvidenceIds,Error)) return false;
         const FObject* Decision=nullptr;
         if (D.Perspective==EOGIntelligencePerspective::WorldAuthor && (*Memory)->TryGetObjectField(TEXT("player_decision"),Decision) &&
             Id(*Decision,TEXT("selection_receipt"))==P.SourceEventId)

@@ -1,5 +1,6 @@
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "World/OGStrategicRuleExecution.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "Dom/JsonObject.h"
 #include "IPlatformCrypto.h"
 #include "PlatformCryptoTypes.h"
@@ -64,6 +65,43 @@ bool Active(const FObject& State)
 bool ExactTick(const FObject& State,const TCHAR* Field,int64& Out)
 {
     FString Text; return State->TryGetStringField(Field,Text) && LexTryParseString(Out,*Text) && Out>=0 && LexToString(Out)==Text;
+}
+// The durable availability receipt and immutable revision must agree exactly
+// with the current admission. A mutable JSON row cannot become discovery proof.
+bool VerifiedAdmission(IOGWorldStore& Store,const FOGEntityId& Admission,const FObject& State,
+    int64 Tick,FString& Error)
+{
+    FString ReceiptText,Revision; FGuid Guid; int64 Changed=0,First=0,Sequence=0;
+    if (!State->TryGetStringField(TEXT("availability_receipt_id"),ReceiptText) ||
+        !FGuid::Parse(ReceiptText,Guid) || !Guid.IsValid() ||
+        !State->TryGetStringField(TEXT("semantic_revision"),Revision) || Revision.IsEmpty() ||
+        !ExactTick(State,TEXT("changed_tick"),Changed) || Changed>Tick ||
+        !ExactTick(State,TEXT("first_available_tick"),First) || First>Changed ||
+        !ExactTick(State,TEXT("sequence"),Sequence) || Sequence<=0 ||
+        FOGEntityId(Guid)!=Stable(Admission.ToString()+TEXT(":availability:")+LexToString(Sequence)))
+    { Error=TEXT("Semantic admission lost its exact availability lineage."); return false; }
+    bool Found=false; FOGWorldEvent Event;
+    if (!Store.TryReadWorldEvent(FOGEntityId(Guid),Found,Event,Error)) return false;
+    FObject Actual; auto Expected=MakeShared<FJsonObject>();
+    for (const auto& Pair:State->Values) if (Pair.Key!=TEXT("source")) Expected->SetField(Pair.Key,Pair.Value);
+    Expected->SetBoolField(TEXT("installation_is_acquisition"),false);
+    Expected->SetBoolField(TEXT("installation_is_world_presence"),false);
+    if (!Found || Event.PrimaryEntity!=Admission || Event.WorldTick!=Changed ||
+        Event.EventType!=TEXT("content.semantic_available") ||
+        !Decode(Event.PayloadJson,Actual,Error) || Canonical(Actual)!=Canonical(Expected))
+    { if (Error.IsEmpty()) Error=TEXT("Semantic availability must retain its actual canonical receipt."); return false; }
+    const FObject* Snapshot=nullptr;
+    if (!State->TryGetObjectField(TEXT("source"),Snapshot))
+    { Error=TEXT("Semantic admission lacks the actual source revision."); return false; }
+    FString ActualRevision;
+    if (!Digest(*Snapshot,ActualRevision,Error) || ActualRevision!=Revision)
+    { if (Error.IsEmpty()) Error=TEXT("Semantic admission revision is inconsistent."); return false; }
+    FName Kind; FString Historical; int64 HistoricalTick=0;
+    if (!Store.TryReadEntity(Stable(Admission.ToString()+TEXT(":revision:")+Revision),Found,Kind,Historical,HistoricalTick,Error)) return false;
+    if (!Found || Kind!=TEXT("intelligence_content_revision") || HistoricalTick>Changed ||
+        Historical!=Canonical(*Snapshot))
+    { Error=TEXT("Semantic admission lost its immutable source revision."); return false; }
+    return true;
 }
 bool Source(IOGWorldStore& Store,FOGOptionalPackageHost* Host,UOGIntelligenceContentDefinition& Descriptor,
     FObject& Out,FString& Revision,FString& Error,TUniquePtr<FOGDefinitionConsumerLease>* Lease=nullptr)
@@ -169,7 +207,8 @@ bool FOGIntelligenceContentAdmissionService::Reconcile(int64 Tick,int32 MaximumE
 
 bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspective,bool bWorldAuthor,
     const TArray<FName>& Systems,int64 Tick,int32 MaximumEntries,TArray<TSharedPtr<FJsonValue>>& Out,
-    bool& bComplete,FString& Error,TArray<TUniquePtr<FOGDefinitionConsumerLease>>* RetainedConsumers) const
+    bool& bComplete,FString& Error,TArray<TUniquePtr<FOGDefinitionConsumerLease>>* RetainedConsumers,
+    const FOGEntityId& OnlyAdmission) const
 {
     Out.Reset(); bComplete=true; if (RetainedConsumers) RetainedConsumers->Reset();
     if (Systems.IsEmpty()) return true;
@@ -178,7 +217,8 @@ bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspect
     TArray<FOGKnowledgeFactRecord> Facts;
     if (!bWorldAuthor && !Store.ListKnowledgeFactsByOwner(Perspective,Facts,Error)) return false;
     TArray<FOGEntityId> Ids;
-    if (!Store.ListEntityIdsByKind(TEXT("intelligence_content_admission"),Ids,Error)) return false;
+    if (OnlyAdmission.IsValid()) Ids.Add(OnlyAdmission);
+    else if (!Store.ListEntityIdsByKind(TEXT("intelligence_content_admission"),Ids,Error)) return false;
     Ids.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
     for (const auto& Id:Ids)
     {
@@ -190,6 +230,7 @@ bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspect
         if (!State->TryGetStringField(TEXT("definition_id"),DefinitionId) || !State->TryGetStringField(TEXT("descriptor_id"),DescriptorId) ||
             !State->TryGetStringField(TEXT("semantic_revision"),Revision))
         { Error=TEXT("Semantic admission lost its exact source identity."); return false; }
+        if (!VerifiedAdmission(Store,Id,State,Tick,Error)) return false;
         auto* Descriptor=Cast<UOGIntelligenceContentDefinition>(Library->Resolve(UOGIntelligenceContentDefinition::DefinitionSystem(),FOGContentId(DescriptorId)));
         if (!Descriptor) { bComplete=false; continue; }
         TArray<TSharedPtr<FJsonValue>> Evidence;
@@ -203,6 +244,9 @@ bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspect
                 if (!Decode(Fact.ValueJson,Value,Ignored) || !Value->TryGetStringField(TEXT("definition_system"),KnownSystem) ||
                     !Value->TryGetStringField(TEXT("definition_id"),KnownId) || !Value->TryGetStringField(TEXT("semantic_revision"),KnownRevision) ||
                     KnownSystem!=System || KnownId!=DefinitionId || KnownRevision!=Revision) continue;
+                bool Proved=false;
+                if (!FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,Tick,Proved,Error)) return false;
+                if (!Proved) continue;
                 auto E=MakeShared<FJsonObject>(); E->SetStringField(TEXT("fact_key"),Fact.FactKey.ToString());
                 E->SetStringField(TEXT("belief"),Fact.BeliefState.ToString()); E->SetNumberField(TEXT("confidence_bps"),Fact.ConfidenceBps);
                 E->SetStringField(TEXT("source_event_id"),Fact.SourceEventId.ToString()); E->SetStringField(TEXT("source_entity_id"),Fact.SourceEntityId.ToString());
@@ -241,6 +285,7 @@ bool FOGIntelligenceContentAdmissionService::ResolveOperand(const FOGEntityId& A
         !State->TryGetStringField(TEXT("semantic_revision"),Revision) || Revision!=ExpectedRevision ||
         !State->TryGetStringField(TEXT("descriptor_id"),DescriptorId))
     { Error=TEXT("A selected content operand is no longer admitted at its exact semantic revision."); return false; }
+    if (!VerifiedAdmission(Store,Admission,State,Context.WorldTick,Error)) return false;
     auto* Library=UOGDefinitionLibrary::Get();
     auto* Descriptor=Library?Cast<UOGIntelligenceContentDefinition>(Library->Resolve(UOGIntelligenceContentDefinition::DefinitionSystem(),FOGContentId(DescriptorId))):nullptr;
     FObject Snapshot; FString Actual;

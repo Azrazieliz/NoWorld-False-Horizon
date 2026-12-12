@@ -20,7 +20,8 @@ public:
      * No ownership, instance, disclosure or historical fact is inferred. */
     bool Project(const FOGEntityId& Perspective,bool bWorldAuthor,const TArray<FName>& Systems,
         int64 Tick,int32 MaximumEntries,TArray<TSharedPtr<FJsonValue>>& Out,bool& bComplete,FString& Error,
-        TArray<TUniquePtr<FOGDefinitionConsumerLease>>* RetainedConsumers=nullptr) const;
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>* RetainedConsumers=nullptr,
+        const FOGEntityId& OnlyAdmission=FOGEntityId()) const;
     /** Rechecks current admission, exact source revision and canonical
      * prospective restrictions for a selected content operand. */
     bool ResolveOperand(const FOGEntityId& Admission,const FString& ExpectedRevision,

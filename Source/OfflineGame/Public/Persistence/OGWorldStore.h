@@ -200,6 +200,11 @@ public:
     virtual bool UpsertTerritory(const FOGTerritoryRecord&, int64, FString&) = 0;
     virtual bool TryReadTerritory(const FOGEntityId&, bool&, FOGTerritoryRecord&, FString&) const = 0;
     virtual bool UpsertLocationTerritory(const FOGLocationTerritoryRecord&, FString&, TOptional<int64> = {}) = 0;
+    /** Geographic coverage, not sovereignty. A retained explicit zero is a
+     * known absence, rather than a reason to fall back to a legacy root. */
+    virtual bool ReadLocationTerritoryCoverage(const FOGEntityId&,const FOGEntityId&,int64,
+        bool& bFound,int32& Coverage,FString& Error) const
+    { bFound=false; Coverage=0; Error=TEXT("This World store cannot prove geographic coverage."); return false; }
     virtual bool UpsertTerritoryClaim(const FOGTerritoryClaimRecord&, int64, FString&) = 0;
     virtual bool TryReadTerritoryClaim(const FOGEntityId&, bool&, FOGTerritoryClaimRecord&, FString&) const = 0;
     virtual bool ListTerritoryClaimsByTerritory(

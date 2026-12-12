@@ -56,6 +56,10 @@ struct OFFLINEGAME_API FOGIntelligenceParticipantSlot
     /** Exact current Domain Authority, using the same sovereign permission
      * direction as the Core executor; never a foreign Concept lookup. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowControlledCore=false;
+    /** A PartySlot may select this individual's own accessible semantic memories, not World entities. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowOwnMemory=false;
+    /** Exact directly commanded armies, projected from the canonical faction authority. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowCommandedArmy=false;
     /** Used by PartySlots only. These are source-owned ordered role bounds;
      * canonical mission rules still decide actual eligibility and party size. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumSelections=1;
@@ -281,6 +285,15 @@ public:
     /** Engineering work envelope for one plan, with continuation across later receipts. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumPlanNodes=128;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumContextFacts=512;
+    /** Explicit private semantic memory scope. Sealed, destroyed, revised and future memories are never projected. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bIncludeOwnSemanticMemories=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumOwnSemanticMemories=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumOwnSemanticMemoryBytes=1048576;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bIncludeOwnMilitaryContext=false;
+    /** Work/evidence grants, not an army or civilization size limit. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumMilitaryArmiesExamined=1024;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumMilitaryArmies=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumMilitaryEvidenceBytes=1048576;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumContextContent=128;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumMemoryJobs=64;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumContinuityEntries=128;

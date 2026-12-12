@@ -13,13 +13,18 @@ struct OFFLINEGAME_API FOGCivilizationNeedDefinition
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName NeedId;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString SatisfiedWhen;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> ConsumesWhenSatisfied;
+    /** Zero keeps a fixed aggregate cost; positive means one authored cost
+     * per this many inhabitants (rounding up). No universal consumption rate. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 CostPopulationUnit=0;
 };
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSettlementDevelopmentDefinition
 {
     GENERATED_BODY()
+    /** Fixed historical Location, or an explicit source role bound on admission. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId LocationId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName LocationRole;
     /** Initial allocation from the existing Territory population, never spawned people. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 InitialPopulation = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName InitialState = FName(TEXT("inhabited"));
@@ -46,11 +51,17 @@ struct OFFLINEGAME_API FOGCivilizationDevelopmentDecision
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString EligibleWhen;
     /** Omit for a Territory-wide undertaking. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId SettlementLocationId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName SettlementRole;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 CooldownWorldTicks = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bOnce = false;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Consumes;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Produces;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 PopulationChange = 0;
+    /** Aggregate relocation within this program, never spawning or deleting
+     * named individuals. Eligibility establishes its source-specific means. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 PopulationTransfer=0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId DestinationSettlementLocationId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName DestinationSettlementRole;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName ResultSettlementState;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId ResultSpecialization;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGCivilizationDimensionChange> Dimensions;

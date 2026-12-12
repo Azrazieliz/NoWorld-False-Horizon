@@ -20,7 +20,7 @@ class PackagedActorCanonicalPresenceTests(unittest.TestCase):
         self.assertIn("while (Cursor.IsValid() && !Seen.Contains(Cursor))", owns)
         ecology = (PRIVATE / "World/OGPackagedEcologySource.cpp").read_text()
         self.assertIn("Packages->OwnsReadyActor(Actor,ExpectedLocation)", ecology)
-        self.assertIn("ReadBinding(Error)!=&Rule", ecology)
+        self.assertIn("ReadBinding(Error,&Location)!=&Rule", ecology)
 
 
 if __name__ == "__main__":

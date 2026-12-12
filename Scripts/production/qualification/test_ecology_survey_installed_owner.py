@@ -15,7 +15,7 @@ class EcologySurveyInstalledOwnerTests(unittest.TestCase):
         writer = (SRC / "OGEcologySourceState.cpp").read_text().split("bool FOGEcologySourceState::Survey(", 1)[1]
         target = writer.index("WriteObservedSurvey(Store")
         for marker in ("Library->Resolve(", "Definition.ValidateDefinition(Error)",
-                       "Definition.SurveySites.FindRef(OriginalId)"):
+                       "Definition.ReadExactSite(Store,OriginalId,Tick,"):
             self.assertLess(writer.index(marker), target)
         self.assertIn("Definition.DefinitionId, Ruler, Observer, Tick, Error", writer)
 

@@ -32,8 +32,8 @@ SUBSCRIPTIONS = {
     "character_art": ["character.version_transition", "equipment.transferred", "character.advancement_applied"],
     "motion_animation": ["character.advancement_applied", "interaction.action_completed"],
     "sound_voice": ["narrative.authored"],
-    "interface_art": ["content.source_admitted"],
-    "independent_content": ["content.source_admitted", "gacha.acquisition_committed", "world.construction_completed"],
+    "interface_art": ["content.semantic_available"],
+    "independent_content": ["content.semantic_available", "gacha.acquisition_committed", "world.construction_completed"],
 }
 
 
@@ -92,15 +92,56 @@ def actual_operators(responsibility, entity_kind):
             "domain_fusion", {"core_id": "$binding.core", "target_id": "$binding.target", "definition_id": "$content.fusion"},
             [core, target], [content("fusion", "domain_fusion_rule")]))
     if responsibility == "ruler_strategy":
+        commanded = {"Name": "forces", "EntityKind": "army", "KnowledgeFactKeys": [],
+                     "bAllowCommandedArmy": True, "MinimumSelections": 1, "MaximumSelections": 32}
+        values.append(operator("command_actual_military_operation",
+            "Issue a source-defined military order with exact current commanded forces and known opposing participants.",
+            "military_operation", {"definition_id": "$content.operation", "war_id": "$binding.war",
+                "front_id": "$binding.front", "territory_id": "$binding.territory", "location_id": "$binding.location",
+                "army_ids": "$party.forces", "opposing_army_ids": "$party.opposition", "facility_ids": "$party.facilities"},
+            [participant("war", "war"), participant("front", "war_front"), participant("territory", "territory"),
+             participant("location", "location")], [content("operation", "world.military_operation")],
+            [commanded, {**participant("opposition", "army"), "MinimumSelections": 0, "MaximumSelections": 32},
+             {**participant("facilities", "production_facility"), "MinimumSelections": 0, "MaximumSelections": 32}]))
+        values.append(operator("relocate_commanded_army",
+            "Move an actual commanded army through a continuous known route using the native transport service.",
+            "shipment", {"provider_id": "$binding.provider", "source_owner_id": "$binding.source",
+                "destination_owner_id": "$binding.destination", "moving_army_id": "$binding.army",
+                "route_ids": "$party.routes", "cargo": [], "physical_cargo": []},
+            [{"Name": "army", "EntityKind": "army", "KnowledgeFactKeys": [], "bAllowCommandedArmy": True},
+             participant("provider", "production_facility"), participant("source", "territory"), participant("destination", "territory")],
+            [], [{**participant("routes", "logistics_route"), "MinimumSelections": 1, "MaximumSelections": 32}]))
         values.append(operator("designate_main_holding", "Designate a genuinely controlled holding through current sovereign authority.",
             "sovereign_main_territory", {"territory_id": "$binding.territory"}, [participant("territory", "territory")], []))
         values.append(operator("delegate_domain_authority", "Delegate Domain authority under the actual superior and subordinate relationship.",
             "sovereign_delegation", {"subordinate_id": "$binding.subordinate", "territory_ids": ["$binding.territory"],
                 "permissions": ["domain"]}, [participant("subordinate", "ruler"), participant("territory", "territory")], []))
-    if responsibility in ("character_psychology", "independent_content"):
+    if responsibility in ("character_psychology", "independent_content") and entity_kind in CHARACTERS:
         values.append(operator("begin_individual_intentions", "Begin an actual installed autonomous behavior profile for this individual.",
             "individual_autonomy", {"individual_id": "$binding.individual", "definition_id": "$content.autonomy"},
             [participant("individual", entity_kind, True)], [content("autonomy", "living_world.autonomy")]))
+    if responsibility == "character_psychology":
+        values.append(operator("apply_own_lifecycle_development",
+            "Apply an installed lifecycle transition to this individual only under the actual causal rule.",
+            "individual_rule", {"entity_id": "$binding.actor", "rule_id": "$content.rule"}, [],
+            [{**content("rule", "individual_lifecycle_rule"), "bProspectiveIntroduction": False}]))
+        for recipient_kind in CHARACTERS:
+            values.append(operator("communicate_identity_to_" + recipient_kind,
+                "Communicate an actually known identity through an installed epistemic communication channel.",
+                "knowledge_communicate", {"definition_id": "$content.channel", "fact_key": "identity",
+                    "sender_id": "$binding.actor", "recipient_id": "$binding.recipient", "subject_id": "$binding.subject"},
+                [participant("recipient", recipient_kind),
+                 {"Name": "subject", "EntityKind": entity_kind, "KnowledgeFactKeys": ["identity"]}],
+                [{**content("channel", "knowledge_communication"), "bProspectiveIntroduction": False}]))
+        values.append(operator("integrate_accessible_memories", "Apply an installed semantic memory operation to this individual's exact accessible experiences.",
+            "memory_operation", {"owner_id": "$binding.actor", "definition_id": "$content.memory_rule",
+                "source_event_id": "$binding.cause", "memory_ids": "$party.memories"}, [],
+            [{**content("memory_rule", "semantic_memory_operation"), "bProspectiveIntroduction": False}],
+            [{"Name": "memories", "EntityKind": "semantic_memory", "KnowledgeFactKeys": [],
+              "bAllowOwnMemory": True, "MinimumSelections": 1, "MaximumSelections": 32}]))
+        values.append(operator("begin_knowledge_profile", "Start the installed epistemic development mechanism for this individual.",
+            "knowledge_profile", {"owner_id": "$binding.actor", "definition_id": "$content.profile"},
+            [], [content("profile", "knowledge_profile")]))
     if responsibility in ("character_psychology", "literary_author", "cosmology_author"):
         values.append(operator("observe_actual_cause", "Observe an actual causal receipt through installed epistemic authority.",
             "knowledge_observe", {"observer_id": "$binding.observer", "source_event_id": "$binding.cause",
@@ -161,6 +202,12 @@ def definition_properties(methods, responsibility, entity_kind):
         "ExecutionMemoryBytes": "268435456", "ExecutionDepth": 128, "ExecutionBranches": "1000000",
         "ExportedOperation": "noworld." + responsibility + ".propose",
     }
+    if responsibility == "character_psychology":
+        properties.update(bIncludeOwnSemanticMemories=True)
+    if responsibility == "ruler_strategy":
+        properties.update(bIncludeOwnMilitaryContext=True)
+    if responsibility == "combat_tactics":
+        properties.update(CombatModelFactKeys=["combat.model"])
     if responsibility == "power_development":
         properties.update(bIncludeOwnLearnedTechniques=True, bAllowDevelopmentInquiries=True)
     if responsibility in ("dispatch_composition", "ruler_strategy"):
@@ -184,9 +231,19 @@ def compilation_plan(methods, materialized, configuration):
         sources.append({"path": str(source), "sha256": result["sha256"]})
         configured = configuration.get("responsibilities", {}).get(responsibility, {})
         default_kind = methods.RESPONSIBILITIES[responsibility][1]
-        kinds = configured.get("perspective_kinds", CHARACTERS if default_kind == "character" else [default_kind])
+        default_kinds = CHARACTERS if default_kind == "character" else [default_kind]
+        if responsibility == "independent_content":
+            default_kinds = [*default_kinds, "intelligence_content_admission"]
+        kinds = configured.get("perspective_kinds", default_kinds)
         for kind in kinds:
             properties = definition_properties(methods, responsibility, kind)
+            if responsibility == "independent_content" and kind == "intelligence_content_admission":
+                properties["ObservedEventTypes"] = ["content.semantic_available"]
+                # This source-specific author is not a character. It receives
+                # only the actual newly available source and current author
+                # context. It may decline or await a later causal opportunity.
+                properties["OwnStateFields"] = ["definition_system", "definition_id", "semantic_revision",
+                                                "availability_receipt_id", "available", "first_available_tick"]
             # Additional exact sources and actual acquired application export
             # roles are supplied by their real production receipts. An empty
             # list deliberately preserves the honest unavailable result.
@@ -194,9 +251,20 @@ def compilation_plan(methods, materialized, configuration):
                 "Revision": result["revision"], "Sha256": result["sha256"]},
                 TrustedKeysJson=json.dumps(item["publication"]["trustedKeys"], separators=(",", ":")),
                 KnowledgeSources=configured.get("knowledge_sources", []), OperativeRoles=configured.get("operative_roles", []))
-            for name in ("PerspectiveEntities", "WorldContextScopes", "ContextFactKeys", "ContinuityRules", "Operators", "FormalDecisionJson"):
+            for name in ("PerspectiveEntities", "WorldContextScopes", "ContextFactKeys", "ContinuityRules", "Operators",
+                         "FormalDecisionJson", "ContextContentSystems", "CombatModelFactKeys"):
                 if name in configured:
                     properties[name] = configured[name]
+            # Configured source-owned operators must be visible to the same actual admission service.
+            systems = set(properties["ContextContentSystems"])
+            systems.update(slot["DefinitionSystem"] for op in properties["Operators"] for slot in op.get("ContentSlots", []))
+            properties["ContextContentSystems"] = sorted(systems)
+            producer, critic = methods.RESPONSIBILITIES[responsibility][2:4]
+            roles = {role["Role"]: role for role in properties["OperativeRoles"]}
+            if producer in roles and critic in roles:
+                fields = ("Namespace", "Revision", "Operation")
+                if all(roles[producer].get(field) == roles[critic].get(field) for field in fields):
+                    raise ValueError("Producer and critic must not be the same exact operative export: " + responsibility)
             definitions.append({"asset_name": "AI_" + responsibility + "_" + kind,
                 "native_class": "/Script/OfflineGame.OGIntelligenceDefinition", "system": "game.intelligence",
                 "definition_id": "noworld:intelligence." + responsibility + "." + kind, "version": 1, "properties": properties})
