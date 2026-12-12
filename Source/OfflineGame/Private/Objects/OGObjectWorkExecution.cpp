@@ -625,8 +625,10 @@ bool FOGObjectActionService::ReadOwnedWork(const FOGEntityId& ProjectId,const FO
         if (!OwnedEscrow.IsValid() || Id(Row,TEXT("escrow_id"))!=OwnedEscrow || !ItemId.IsValid()) return false;
         if (SeenItems.Contains(ItemId)) continue;
         SeenItems.Add(ItemId); bool Found=false; FOGItemInstanceRecord Item;
-        if (!Store.TryReadItemInstance(ItemId,Found,Item,Error) || !Found) return false;
-        if (Item.OwnerEntityId==OwnedEscrow) { ++V.HeldItemStacks; Custody+=ItemId.ToString()+TEXT(";"); }
+        if (!Store.TryReadItemInstance(ItemId,Found,Item,Error)) return false;
+        // A consumed/forfeited stack no longer held in escrow must not hide
+        // the issued work order or imply that consumed inputs are collectible.
+        if (Found&&Item.OwnerEntityId==OwnedEscrow) { ++V.HeldItemStacks; Custody+=ItemId.ToString()+TEXT(";"); }
     }
     for (const auto& Value:*Wallets)
     {

@@ -6,7 +6,7 @@
 #include "Misc/PackageName.h"
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "UI/OGNativeBattleWidget.h"
-#include "UI/OGNativeUiContentDefinition.h"
+#include "UI/OGNativeUiContent.h"
 #include "UI/OGNativeExplorationProjection.h"
 #include "UI/OGNativeVoiceLanguageWidget.h"
 #include "World/OGEcologyHarvest.h"
