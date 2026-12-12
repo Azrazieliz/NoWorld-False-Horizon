@@ -367,6 +367,14 @@ private:
     // Inventory utility page and review are transient presentation only.
     bool bInventoryOpen = false;
     bool bInventoryTargetPicker = false;
+    int32 InventorySection = 0;
+    int32 InventoryFilter = 0;
+    int32 InventoryPage = 0;
+    int32 InventoryActionFilter = 0;
+    FString InventorySearch;
+    TWeakObjectPtr<UVerticalBox> InventoryItemRows;
+    UFUNCTION() void HandleInventorySearchChanged(const FText& Text);
+    void RebuildInventoryItemRows();
     FOGEntityId InventorySelectedItemId;
     FOGEntityId InventoryContextRulerId;
     FOGContentId InventoryContextIdentityId;
