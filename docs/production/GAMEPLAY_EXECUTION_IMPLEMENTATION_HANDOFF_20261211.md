@@ -222,3 +222,32 @@ Native World packages, original bodies/rigs, animation and authenticated contact
 7. Perform actual cooked-content, Android performance, package, install, device and owner-acceptance work only under the applicable authorization and with the real inputs. Distinguish source, compile, package delivery, device execution and owner acceptance in every report.
 
 Further principal engine implementation remains implementation work; it must not be renamed as a test, qualification task or missing art asset. Continue from the concrete residuals above without reopening the approved game design.
+
+## Subsequent reusable effect implementation — 2026-12-12
+
+Continuation starts at the preceding handoff commit `f1a0c67c76504fa11ab565c991b3aa413f9d8e74`. The current branch was recovered and all writes used exact non-forced expected-head updates. The systems-only and no-tests/no-build boundaries remain in force. No Luminous-specific or individual content source was modified.
+
+Four additional source checkpoints were published:
+
+| Commit | Exact source tree | Implemented behavior |
+| --- | --- | --- |
+| `701f4c0a87467aa3dac816924b01f46902bf6933` | `150090a5755ec1a041eb8fa35e90b2a8cee7433a` | Authored World status clock isolation, deadline rebasing and retained timers |
+| `66cd402064f230c2dfe43b39acb3db991594061e` | `dd6819a479b2929c9538354b22039eea9281100b` | Whole-snapshot reauthored transfer/theft and explicit higher-Authority removal |
+| `3daf2d6253c80644ef5c54c07a38ed29db886e2c` | `ca154c322b0490a237f1df872219fa6a8050f595` | Historical accepted ability and Version witness for statuses and merged stack contributions |
+| `2d974f6d2a33a0f54579d1cd58d456fd118eacb5` | `c5b3d98361569178cd1c49e1b70d60743e1d25ab` | Standalone clock isolation and authored aggregate periodic detonation |
+
+The GitHub comparison to the preceding handoff reports **13 source files changed, 486 insertions and 79 deletions** across these four source checkpoints. The four accompanying authoring contracts and this continuation entry are separate documentation. This is Git source evidence only, not native execution or an exhaustive independent review.
+
+The original v0.40 M and Q.9 effect architecture authorizes these mechanisms. World freeze reuses the actual due-event scheduler and preserves elapsed time only for the selected statuses' lifetime/periodic deadlines. Overlapping freeze scopes shift each status once. Other World clocks remain unaffected. ClockIsolation provides this mechanic without requiring an invented stat or barrier payload. Higher-Authority removal explicitly requires a greater positive authored Authority than the unremovable status, not a specificity/Rank/lexical tiebreaker. Ordinary dispel priority is unchanged.
+
+Transfer/theft use the existing composition application transaction. They require explicit reassignment of ongoing credit to the acting source and transfer the complete captured stack/magnitude/lifetime/pulse/layer state. If the destination cannot admit the full snapshot without an implicit merge or refresh, the donor remains; an actual failed mutation rolls back. The original source/holder and application lineage remain in the receipt. Detonation explicitly selects a positive authored pulse count or the actual finite remaining schedule, and original or acting credit. It consumes the selected status and settles one aggregate periodic damage/healing packet through the actual shared rules. It does not replay ticks or grant synthetic tick reactions.
+
+New effect instances and each new merged contribution retain the exact accepted ability storage key and Version. The checkpoint validator resolves historical admitted definitions, matches the actual operation and retained receipt, and does not infer a past Version from the present character. A pre-v22 image without the original key continues to use its previous verification and may still require unavailable original evidence. Checkpoint version is now **23**; the earlier version 19 mentioned in this handoff is historical.
+
+Authoring contracts:
+- [World clock isolation](NATIVE_EFFECT_WORLD_FREEZE_CONTENT.md).
+- [Transfer and exceptional removal](NATIVE_EFFECT_TRANSFER_CONTENT.md).
+- [Exact effect source history](NATIVE_EFFECT_SOURCE_HISTORY.md).
+- [Standalone clock isolation and detonation](NATIVE_EFFECT_DETONATION_CONTENT.md).
+
+Further open effect mechanisms include original-credit-preserving transfer, authored reflection, other bespoke detonation scaling or per-tick settlement, and explicit cross-domain conversion of finite status lifetimes. Those are not replaced with the reauthored/aggregate mechanisms above. The previous principal residual table remains applicable except where these exact additions cover a supported case. No independent full-project reconciliation, mathematical integration, compile, test, build, UI, native qualification or device acceptance was performed in this continuation. The protected concurrent local checkout was not available in the current execution; no uncommitted local changes were overwritten or purportedly integrated. The latest canonical GitHub branch is the durable continuation authority.
