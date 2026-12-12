@@ -6,6 +6,13 @@
 
 class FOGTurnBattle;
 
+/** Scheduling hints only. Prepare always reloads actual canonical source and perspective. */
+struct FOGIntelligenceJobHint
+{
+    FOGEntityId Perspective,Thread;
+};
+enum class EOGIntelligenceWait : uint8 { Context, Source, Terminal };
+
 struct OFFLINEGAME_API FOGIntelligencePreparedJob
 {
     FOGEntityId JobId;
@@ -35,9 +42,10 @@ public:
     /** Keyset scan over retained jobs. Limit bounds inspected records, including
      * completed history; Next advances even when no active rows are returned. */
     bool ListPendingPage(const FOGEntityId& After,int32 MaximumExamined,
-        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const;
+        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error,
+        TMap<FOGEntityId,FOGIntelligenceJobHint>* Hints=nullptr) const;
     bool Prepare(const FOGEntityId& Job,int64 Tick,int64 ProcessMemoryBytes,
-        FOGIntelligencePreparedJob& Out,FString& Error);
+        FOGIntelligencePreparedJob& Out,FString& Error,EOGIntelligenceWait* Wait=nullptr);
     bool RecordPrepared(const FOGIntelligencePreparedJob& Prepared,int64 Tick,FString& Error);
     /** Accept only an exact source-bound, acyclic composition of installed operators. */
     bool Settle(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,

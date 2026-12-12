@@ -267,6 +267,12 @@ private:
     TMap<FOGEntityId,FOGTerritorySummaryViewModel> TerritoryChoices;
     TWeakObjectPtr<UVerticalBox> TerritoryHoldingRows;
     FOGExploredMapViewState TerritoryMapView;
+    // Atlas navigation is scoped to the current Ruler. Never a source of discovery.
+    bool bAtlasTrail=false;
+    FOGEntityId AtlasSite,AtlasReality;
+    int32 AtlasPage=0;
+    TSet<FOGEntityId> AtlasLinks,AtlasRealities;
+    void BuildTerritoryAtlas(UOGGate12RulerSessionSubsystem& Session);
     TMap<FOGEntityId,FOGDomainCoreRecord> VisibleDomainCores;
     FOGEntityId SelectedDomainCore;
     FOGEntityId SelectedDomainTarget;

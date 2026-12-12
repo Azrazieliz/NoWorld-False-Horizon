@@ -313,11 +313,32 @@ void UOGGate12NativeRulerWidget::HandleTerritoryStrategyAction(const FString& Ac
     };
     if (Action==TEXT("strategy/domain-list"))
     { bTerritoryDomainsOnly=!bTerritoryDomainsOnly; RebuildTerritoryHoldingRows(); return; }
+    if (Action==TEXT("strategy/atlas") || Action==TEXT("strategy/trail"))
+    { bAtlasTrail=Action==TEXT("strategy/trail"); BuildCurrentPage(); return; }
+    if (Action==TEXT("strategy/previous") || Action==TEXT("strategy/next"))
+    { AtlasPage=FMath::Max(0,AtlasPage+(Action==TEXT("strategy/next")?1:-1)); BuildCurrentPage(); return; }
+    if (Action==TEXT("strategy/sites") || Action==TEXT("strategy/all-realities"))
+    {
+        AtlasSite={}; AtlasPage=0;
+        if (Action==TEXT("strategy/all-realities")) AtlasReality={};
+        BuildCurrentPage(); return;
+    }
+    const FString SitePrefix=TEXT("strategy/site/"),RealityPrefix=TEXT("strategy/reality/");
+    if (Action.StartsWith(SitePrefix) || Action.StartsWith(RealityPrefix))
+    {
+        const bool bSite=Action.StartsWith(SitePrefix);
+        FOGEntityId Id;
+        if (!ParseEntity(Action.Mid(bSite?SitePrefix.Len():RealityPrefix.Len()),Id) ||
+            !(bSite?AtlasLinks:AtlasRealities).Contains(Id)) return;
+        if (bSite) AtlasSite=Id;
+        else { AtlasReality=Id; AtlasSite={}; }
+        AtlasPage=0; BuildCurrentPage(); return;
+    }
     if (Action==TEXT("strategy/main-view"))
     {
         for (const auto& Holding:Session.TerritoryProjection.Territories)
             if (Holding.bMainTerritory && RetainsHolding(Holding.ControlState))
-            { SelectedTerritoryId=Holding.TerritoryId; ResetSelection(); TerritorySection=0; break; }
+            { SelectedTerritoryId=Holding.TerritoryId; AtlasSite=Holding.RootLocationId; AtlasPage=0; ResetSelection(); TerritorySection=0; break; }
     }
     else if (Action.StartsWith(TEXT("strategy/holding/")))
     {
@@ -325,7 +346,7 @@ void UOGGate12NativeRulerWidget::HandleTerritoryStrategyAction(const FString& Ac
         if (!ParseEntity(Action.Mid(17),Id) || !TerritoryChoices.Contains(Id) ||
             !Session.TerritoryProjection.Territories.ContainsByPredicate([&](const auto& Holding)
                 {return Holding.TerritoryId==Id && RetainsHolding(Holding.ControlState);})) return;
-        SelectedTerritoryId=Id; ResetSelection();
+        SelectedTerritoryId=Id; AtlasSite=TerritoryChoices.FindChecked(Id).RootLocationId; AtlasPage=0; ResetSelection();
     }
     else if (Action.StartsWith(TEXT("strategy/section/")))
     {

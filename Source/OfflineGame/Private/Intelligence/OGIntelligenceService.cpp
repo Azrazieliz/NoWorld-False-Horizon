@@ -686,29 +686,48 @@ bool FOGIntelligenceService::ListPending(TArray<FOGEntityId>& Out,FString& Error
 }
 
 bool FOGIntelligenceService::ListPendingPage(const FOGEntityId& After,int32 MaximumExamined,
-    TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+    TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error,TMap<FOGEntityId,FOGIntelligenceJobHint>* Hints) const
 {
+    if (Hints) Hints->Reset();
     Out.Reset(); Next={}; TArray<FOGEntityId> Ids;
     if (!Store.ListEntityIdsByKindPage(TEXT("intelligence_job"),After,MaximumExamined,Ids,Next,Error)) return false;
     for (const auto& Job:Ids)
     {
         FObject State; if (!Read(Store,Job,TEXT("intelligence_job"),State,Error)) return false;
-        if (!Terminal(State)) Out.Add(Job);
+        if (Terminal(State)) continue;
+        Out.Add(Job);
+        if (Hints) Hints->Add(Job,FOGIntelligenceJobHint{Id(State,TEXT("perspective_id")),Id(State,TEXT("thread_id"))});
     }
     return true;
 }
 
 bool FOGIntelligenceService::Prepare(const FOGEntityId& Job,int64 Tick,int64 ProcessMemoryBytes,
-    FOGIntelligencePreparedJob& Out,FString& Error)
+    FOGIntelligencePreparedJob& Out,FString& Error,EOGIntelligenceWait* Wait)
 {
+    if (Wait) *Wait=EOGIntelligenceWait::Context;
     Out={}; FObject State;
-    if (!Read(Store,Job,TEXT("intelligence_job"),State,Error) || Terminal(State)) return false;
+    if (!Read(Store,Job,TEXT("intelligence_job"),State,Error)) return false;
+    if (Terminal(State)) { if (Wait) *Wait=EOGIntelligenceWait::Terminal; return false; }
     auto* Library=UOGDefinitionLibrary::Get(); FString DefinitionId,Expected;
     if (!State->TryGetStringField(TEXT("definition_id"),DefinitionId) || !State->TryGetStringField(TEXT("definition_fingerprint"),Expected)) return false;
     auto* Definition=Library?Cast<UOGIntelligenceDefinition>(Library->Resolve(UOGIntelligenceDefinition::DefinitionSystem(),FOGContentId(DefinitionId))):nullptr;
     FString Source,Actual;
     if (!Definition || !Definition->ValidateDefinition(Error) || !DefinitionSource(*Definition,Source,Actual,Error) || Actual!=Expected)
-    { if (Error.IsEmpty()) Error=TEXT("The intelligence job is waiting for its exact historical definition revision."); return false; }
+    {
+        if (Wait) *Wait=EOGIntelligenceWait::Source;
+        if (Error.IsEmpty()) Error=TEXT("The intelligence job is waiting for its exact historical definition revision.");
+        return false;
+    }
+    // This path cannot invoke or settle. Keep its original pending record and
+    // wait for actual new source availability instead of repeatedly rebuilding
+    // private snapshots and launching workers that can only report absence.
+    if (Wait && Definition->DeterministicFallback.IsEmpty() &&
+        (Definition->ExportedOperation.IsEmpty() || !FOGAsterionNativeHost::IsBundled()))
+    {
+        *Wait=EOGIntelligenceWait::Source;
+        Error=TEXT("This responsibility is waiting for an operational intelligence package.");
+        return false;
+    }
     Out.Consumer=Library->AcquireConsumer(UOGIntelligenceDefinition::DefinitionSystem(),Definition->DefinitionId,Definition,Host,Error);
     if (!Out.Consumer) return false;
     const FObject* Historical=nullptr;

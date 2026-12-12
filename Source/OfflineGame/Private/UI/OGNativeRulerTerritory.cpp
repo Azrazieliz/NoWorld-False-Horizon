@@ -61,6 +61,8 @@ void UOGGate12NativeRulerWidget::ResetTerritoryStrategy()
     TerritorySection=0; bTerritoryDomainsOnly=false; TerritorySearch.Reset(); TerritoryFeedback.Reset();
     TerritoryNames.Reset(); TerritoryChoices.Reset(); VisibleDomainCores.Reset(); VisibleGenesisProfiles.Reset();
     DomainTargetOptions.Reset(); SelectedDomainCore=SelectedDomainTarget=FOGEntityId();
+    AtlasLinks.Reset(); AtlasRealities.Reset(); AtlasSite={}; AtlasReality={};
+    AtlasPage=SelectedTerritoryOverlayIndex=0; bAtlasTrail=false;
     TerritoryMapView=FOGExploredMapViewState(); SelectedTerritoryId=FOGEntityId();
     if (auto* Rows=TerritoryHoldingRows.Get()) Rows->ClearChildren();
     TerritoryHoldingRows.Reset();
@@ -139,31 +141,38 @@ void UOGGate12NativeRulerWidget::BuildTerritory()
     }
 
     AddMessage(Content,TEXT("YOUR TERRITORY"),28,StrategyGold);
-    AddMessage(Content,TEXT("Your explored route"),17,StrategyMuted);
-    TerritoryMapWidget=WidgetTree->ConstructWidget<UOGGate12ExploredMapWidget>();
-    if (const auto* Player=GetWorld()?GetWorld()->GetFirstPlayerController():nullptr)
-        if (const auto* Pawn=Player->GetPawn())
-        {
-            const FVector Position=Pawn->GetActorLocation(); TArray<FVector2D> Trail;
-            if (const auto* Visited=Cast<AOGWorldPrototypeCharacter>(Pawn)) Trail=Visited->GetVisitedMapTrailForHud();
-            if (Position.IsFinite()) TerritoryMapWidget->SetKnownWorldTrail(Trail,FVector2D(Position.X,Position.Y));
-        }
-    TerritoryMapWidget->RestoreViewState(TerritoryMapView);
-    const FVector2D View=GetCachedGeometry().GetLocalSize();
-    const float Height=static_cast<float>(FMath::Clamp(View.Y>0?View.Y*.44:450.0,280.0,540.0));
-    auto* MapBounds=WidgetTree->ConstructWidget<USizeBox>();
-    MapBounds->SetHeightOverride(Height); MapBounds->SetMinDesiredWidth(200.f); MapBounds->AddChild(TerritoryMapWidget);
-    Content->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,MapBounds,EOGNativeSurface::Panel))
-        ->SetPadding(FMargin(0.f,8.f));
-    auto* Tools=WidgetTree->ConstructWidget<UHorizontalBox>(); Content->AddChildToVerticalBox(Tools);
-    for (const auto& Tool:{TPair<FString,FString>(TEXT("+"),TEXT("map/zoom-in")),
-        TPair<FString,FString>(TEXT("−"),TEXT("map/zoom-out")),TPair<FString,FString>(TEXT("CENTER ON YOU"),TEXT("map/center"))})
+    auto* Modes=WidgetTree->ConstructWidget<UWrapBox>(); Content->AddChildToVerticalBox(Modes);
+    AddCompactAction(Modes,TEXT("ATLAS"),TEXT("strategy/atlas"),!bAtlasTrail);
+    AddCompactAction(Modes,TEXT("LOCAL TRAIL"),TEXT("strategy/trail"),bAtlasTrail);
+    if (!bAtlasTrail) BuildTerritoryAtlas(*Session);
+    else
     {
-        auto* Cell=WidgetTree->ConstructWidget<UVerticalBox>();
-        Tools->AddChildToHorizontalBox(Cell)->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); AddAction(Cell,Tool.Key,Tool.Value);
+        AddMessage(Content,TEXT("Your explored route"),17,StrategyMuted);
+        TerritoryMapWidget=WidgetTree->ConstructWidget<UOGGate12ExploredMapWidget>();
+        if (const auto* Player=GetWorld()?GetWorld()->GetFirstPlayerController():nullptr)
+            if (const auto* Pawn=Player->GetPawn())
+            {
+                const FVector Position=Pawn->GetActorLocation(); TArray<FVector2D> Trail;
+                if (const auto* Visited=Cast<AOGWorldPrototypeCharacter>(Pawn)) Trail=Visited->GetVisitedMapTrailForHud();
+                if (Position.IsFinite()) TerritoryMapWidget->SetKnownWorldTrail(Trail,FVector2D(Position.X,Position.Y));
+            }
+        TerritoryMapWidget->RestoreViewState(TerritoryMapView);
+        const FVector2D View=GetCachedGeometry().GetLocalSize();
+        const float Height=static_cast<float>(FMath::Clamp(View.Y>0?View.Y*.44:450.0,280.0,540.0));
+        auto* MapBounds=WidgetTree->ConstructWidget<USizeBox>();
+        MapBounds->SetHeightOverride(Height); MapBounds->SetMinDesiredWidth(200.f); MapBounds->AddChild(TerritoryMapWidget);
+        Content->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,MapBounds,EOGNativeSurface::Panel))
+            ->SetPadding(FMargin(0.f,8.f));
+        auto* Tools=WidgetTree->ConstructWidget<UHorizontalBox>(); Content->AddChildToVerticalBox(Tools);
+        for (const auto& Tool:{TPair<FString,FString>(TEXT("+"),TEXT("map/zoom-in")),
+            TPair<FString,FString>(TEXT("−"),TEXT("map/zoom-out")),TPair<FString,FString>(TEXT("CENTER ON YOU"),TEXT("map/center"))})
+        {
+            auto* Cell=WidgetTree->ConstructWidget<UVerticalBox>();
+            Tools->AddChildToHorizontalBox(Cell)->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); AddAction(Cell,Tool.Key,Tool.Value);
+        }
+        AddMessage(Content,TerritoryMapWidget->HasKnownTrail()?TEXT("Drag to pan. Pinch or scroll to zoom."):
+            TEXT("Explore this World to reveal your route."),15,StrategyMuted);
     }
-    AddMessage(Content,TerritoryMapWidget->HasKnownTrail()?TEXT("Drag to pan. Pinch or scroll to zoom."):
-        TEXT("Explore this World to reveal your route."),15,StrategyMuted);
     bool bHasMainTerritory=false;
     for (const auto& Pair:TerritoryChoices) if (Pair.Value.bMainTerritory) { bHasMainTerritory=true; break; }
     AddAction(Content,TEXT("MAIN TERRITORY"),TEXT("strategy/main-view"),bHasMainTerritory);

@@ -21,6 +21,8 @@ class OFFLINEGAME_API UOGGate12ExploredMapWidget : public UUserWidget
 {
     GENERATED_BODY()
 public:
+    /** Normalized layout points for the schematic view, never World positions. */
+    void SetAtlasConnections(const TArray<FVector2D>& Anchors,const FLinearColor& Ink);
     void SetKnownWorldTrail(
         const TArray<FVector2D>& WorldPoints,
         const FVector2D& ActualPlayerPosition);
@@ -65,6 +67,8 @@ private:
     void ZoomAt(float Factor,const FVector2D& ViewCenter,const FVector2D& From,const FVector2D& To);
     UPROPERTY(Transient)
     TArray<FVector2D> KnownTrail;
+    TArray<FVector2D> AtlasAnchors;
+    TOptional<FLinearColor> AtlasInk;
     FVector2D KnownPlayer = FVector2D::ZeroVector;
     bool bHasKnownPlayer = false;
     FVector2D ViewOffset = FVector2D::ZeroVector;

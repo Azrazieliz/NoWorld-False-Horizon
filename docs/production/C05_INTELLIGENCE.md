@@ -1,3 +1,5 @@
 # Campaign 05 intelligence continuation
 
 The GameInstance host now snapshots installed K07 mapping IDs on catalogue or session changes. It limits per-pump fingerprint, provenance and source preparation work, retries deferred candidates on new context, and yields admission to ordinary gameplay between identity launches. Prepare retains the admitted source lease through signed proof and canonical publication. The snapshot still enumerates definition IDs once. No new packages, credentials, builds or device qualification.
+
+The work scheduler rebuilds pending IDs once per World through the existing keyset pages, then consumes committed requests and terminal receipts, including inserts behind the cursor. Active encounter perspectives, feedback, ordinary work, changed circumstances and restored sources rotate fairly. Missing definitions or absent providers without fallback sleep until a source or lifecycle wake. Same-thread workers serialize projection against actual predecessor memory. Cancellation, pause and World changes preserve the Store as authority. Startup still reads retained history once and context-dependent waits may wake on unrelated World receipts.

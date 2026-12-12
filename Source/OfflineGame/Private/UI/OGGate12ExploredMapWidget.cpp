@@ -59,6 +59,13 @@ void UOGGate12ExploredMapWidget::NativeOnMouseCaptureLost(const FCaptureLostEven
     Super::NativeOnMouseCaptureLost(Event);
 }
 
+void UOGGate12ExploredMapWidget::SetAtlasConnections(const TArray<FVector2D>& Anchors,const FLinearColor& Ink)
+{
+    AtlasAnchors=Anchors; AtlasInk=Ink;
+    SetVisibility(ESlateVisibility::HitTestInvisible);
+    InvalidateLayoutAndVolatility();
+}
+
 void UOGGate12ExploredMapWidget::SetKnownWorldTrail(
     const TArray<FVector2D>& WorldPoints,
     const FVector2D& ActualPlayerPosition)
@@ -109,6 +116,32 @@ int32 UOGGate12ExploredMapWidget::NativePaint(
         Args, Geometry, CullingRect, DrawElements, LayerId, Style, bParentEnabled);
     const FVector2D Size = Geometry.GetLocalSize();
     if (Size.ContainsNaN() || Size.X < 32.f || Size.Y < 32.f) return Base;
+    if (AtlasInk.IsSet())
+    {
+        const auto Ink=AtlasInk.GetValue();
+        const FVector2D Hub=Size*.5;
+        for (int32 Ring=1;Ring<=3;++Ring)
+        {
+            TArray<FVector2D> Arc;
+            for (int32 I=0;I<=96;++I)
+            {
+                const double Angle=2.0*PI*I/96.0;
+                Arc.Add(Hub+FVector2D(FMath::Cos(Angle),FMath::Sin(Angle))*Size*(.15*Ring));
+            }
+            FSlateDrawElement::MakeLines(DrawElements,Base+1,Geometry.ToPaintGeometry(),Arc,
+                ESlateDrawEffect::None,FLinearColor(Ink.R,Ink.G,Ink.B,.17f),true,1.f);
+        }
+        for (const auto& Anchor:AtlasAnchors)
+        {
+            const FVector2D End=Anchor*Size, Knot=Hub+(End-Hub)*.5;
+            FSlateDrawElement::MakeLines(DrawElements,Base+2,Geometry.ToPaintGeometry(),{Hub,End},
+                ESlateDrawEffect::None,FLinearColor(Ink.R,Ink.G,Ink.B,.7f),true,1.6f);
+            FSlateDrawElement::MakeLines(DrawElements,Base+3,Geometry.ToPaintGeometry(),
+                {Knot+FVector2D(0,-5),Knot+FVector2D(5,0),Knot+FVector2D(0,5),Knot+FVector2D(-5,0),Knot+FVector2D(0,-5)},
+                ESlateDrawEffect::None,Ink,true,1.4f);
+        }
+        return Base+3;
+    }
     const FVector2D Center = Size * .5f + ViewOffset;
     // Geographic content is unknown until actually discovered. Render only
     // a nonsemantic projected coordinate grid, not fabricated continents,

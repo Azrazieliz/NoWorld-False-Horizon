@@ -378,12 +378,25 @@ private:
         uint8 Mode = 0;
         float Rate = 1, Position = 0;
         bool bLoop = false, bWasPlaying = false;
+        // Only motion-matched playback retains the two local samples needed
+        // for an interrupted transition, before applying IK or pose layers.
+        TArray<FTransform> EarlierSample, LatestSample;
+        double EarlierSeconds=-1, LatestSeconds=-1;
     };
     TArray<FOGReferenceRigAdapter> ReferenceRigs;
     TArray<TArray<FOGReferenceBoneConnection>> ReferenceMappings;
     TArray<FReferencePartRestore> ReferenceRestores;
     TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> ReferenceClip;
-    TArray<TArray<FTransform>> ReferenceTransitionPoses;
+    struct FMatchedStart
+    {
+        float Resume=0;
+        double Duration=0;
+        TArray<TArray<FTransform>> Outgoing, Earlier;
+        TArray<double> Intervals;
+    };
+    bool bMatchedReference=false;
+    TArray<TArray<FTransform>> ReferenceTransitionPoses,ReferenceEarlierPoses;
+    TArray<double> ReferenceIntervals;
     double ReferenceTransitionElapsed=0,ReferenceTransitionDuration=0;
     bool PlayMatchedReference(FName Action,FName Context,FName Source,double SourceSeconds,double TransitionSeconds);
     static bool ReadActualNativePose(USkeletalMeshComponent* Part,TArray<FTransform>& Out);
@@ -397,7 +410,7 @@ private:
     bool StartReference(const FOGSharedMotionEntry&,
         TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe>,
         TArray<TArray<FOGReferenceBoneConnection>>&&,
-        TArray<TUniquePtr<FOGDefinitionConsumerLease>>&& Leases);
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>&& Leases,FMatchedStart* Match=nullptr);
     void UpdateReferencePose();
     void RestoreReferencePose();
 
