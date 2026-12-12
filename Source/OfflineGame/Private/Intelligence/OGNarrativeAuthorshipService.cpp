@@ -238,6 +238,52 @@ bool VerifyDocument(IOGWorldStore& Store,const FOGEntityId& Document,const FObje
     FObject Payload;
     return Parse(Receipt.PayloadJson,Payload,Error) && Equal(MakeShared<FJsonValueObject>(Payload),MakeShared<FJsonValueObject>(State));
 }
+// A document addressed to an individual is not a memory. Reconstruct only
+// the observations for which that individual still owns an exact receipt.
+// In particular an undisclosed line, its choices and the author's evidence
+// must never enter a psychology invocation.
+bool IndividualDiscourse(IOGWorldStore& Store,const FOGEntityId& Document,const FOGEntityId& Viewer,
+    int64 Tick,const TMap<FOGEntityId,FOGEntityId>& Observations,FObject& State,FString& Error)
+{
+    if (!VerifyDocument(Store,Document,State,Tick,Error)) return false;
+    FValues Observed;
+    for (const auto& Value:State->GetArrayField(TEXT("lines")))
+    {
+        const auto Line=Value->AsObject();
+        const auto& References=Line->GetArrayField(TEXT("claim_refs"));
+        if (References.IsEmpty()) continue;
+        FValues Granted;
+        for (const auto& Ref:References)
+        {
+            FGuid Guid;
+            if (!FGuid::Parse(Ref->AsString(),Guid)) return false;
+            const FOGEntityId Claim(Guid);
+            if (!Observations.Contains(Claim)) continue;
+            FOGKnowledgeFactRecord Fact; bool Found=false,Visible=false;
+            if (!Store.TryReadKnowledgeFact(Viewer,TEXT("narrative.assertion"),Claim,Found,Fact,Error)) return false;
+            if (!Found || Observations.FindRef(Claim)!=Fact.SourceEventId || Fact.SourceEntityId!=Document || Fact.OwnerEntityId!=Viewer || Fact.SubjectEntityId!=Claim) continue;
+            if (!FOGNarrativeAuthorshipService::VerifyKnowledgeFact(Store,Fact,Tick,Visible,Error)) return false;
+            if (!Visible) continue;
+            FOGWorldEvent Receipt; FObject Body;
+            if (!Event(Store,Fact.SourceEventId,Tick,Receipt,Error) || !Parse(Receipt.PayloadJson,Body,Error)) return false;
+            if (Body->GetStringField(TEXT("line_id"))==Line->GetStringField(TEXT("key"))) Granted.Add(Ref);
+        }
+        if (Granted.Num()!=References.Num()) continue;
+        auto Seen=MakeShared<FJsonObject>();
+        for (const TCHAR* Key:{TEXT("key"),TEXT("text"),TEXT("speaker_id")})
+            if (Line->HasField(Key)) Seen->SetField(Key,Line->TryGetField(Key));
+        Seen->SetArrayField(TEXT("claim_refs"),Granted);
+        Observed.Add(MakeShared<FJsonValueObject>(Seen));
+    }
+    if (Observed.IsEmpty()) { State.Reset(); return true; }
+    auto Memory=MakeShared<FJsonObject>();
+    for (const TCHAR* Key:{TEXT("kind"),TEXT("viewer_id"),TEXT("location_id"),TEXT("player_only")})
+        if (State->HasField(Key)) Memory->SetField(Key,State->TryGetField(Key));
+    Memory->SetArrayField(TEXT("lines"),Observed);
+    Memory->SetBoolField(TEXT("observations_only"),true);
+    State=Memory;
+    return true;
+}
 }
 
 bool FOGNarrativeAuthorshipService::ReadTruth(IOGWorldStore& Store,FName Scope,const FOGEntityId& Subject,
@@ -286,6 +332,17 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
     FObject Choices;
     if (!ProjectCommandOptions(D,Perspective,C,Choices,Error)) return false;
     Out->SetObjectField(TEXT("command_options"),Choices);
+    TMap<FOGEntityId,FOGEntityId> Observations;
+    const FObject* Snapshot=nullptr;
+    if (D.Perspective!=EOGIntelligencePerspective::WorldAuthor && D.ContextFactKeys.Contains(TEXT("narrative.assertion")) &&
+        C.Facts && C.Facts->TryGetObjectField(TEXT("perspective"),Snapshot))
+    {
+        const FValues* Knowledge=nullptr;
+        if ((*Snapshot)->TryGetArrayField(TEXT("knowledge"),Knowledge))
+            for (const auto& Entry:*Knowledge)
+                if (Entry->AsObject()->GetStringField(TEXT("key"))==TEXT("narrative.assertion"))
+                    Observations.Add(Id(Entry->AsObject(),TEXT("subject")),Id(Entry->AsObject(),TEXT("source_event")));
+    }
     int32 Count=0; int64 Bytes=0; bool Complete=true;
     for (FName Kind:{FName(TEXT("narrative_assertion")),FName(TEXT("narrative_document")),FName(TEXT("narrative_mystery"))})
     {
@@ -303,9 +360,30 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
                 // viewed only by the player is not the protagonist's knowledge.
                 bool PlayerOnly=false; State->TryGetBoolField(TEXT("player_only"),PlayerOnly);
                 if (Kind==TEXT("narrative_assertion"))
-                { if (State->GetStringField(TEXT("status"))!=TEXT("hypothesis") || Id(State,TEXT("perspective_id"))!=Perspective) continue; }
+                {
+                    if (State->GetStringField(TEXT("status"))!=TEXT("hypothesis") ||
+                        Id(State,TEXT("perspective_id"))!=Perspective || Id(State,TEXT("thread_id"))!=Thread)
+                    {
+                        if (!Observations.Contains(Entity)) continue;
+                        FOGKnowledgeFactRecord Fact; bool HasFact=false,Visible=false;
+                        if (!Store.TryReadKnowledgeFact(Perspective,TEXT("narrative.assertion"),Entity,HasFact,Fact,Error)) return false;
+                        if (!HasFact || Observations.FindRef(Entity)!=Fact.SourceEventId || Fact.OwnerEntityId!=Perspective || Fact.SubjectEntityId!=Entity) continue;
+                        if (!VerifyKnowledgeFact(Store,Fact,C.WorldTick,Visible,Error)) return false;
+                        if (!Visible) continue;
+                        auto Learned=MakeShared<FJsonObject>();
+                        for (const TCHAR* Key:{TEXT("subject_id"),TEXT("predicate"),TEXT("value"),TEXT("status")})
+                            Learned->SetField(Key,State->TryGetField(Key));
+                        Learned->SetStringField(TEXT("receipt_id"),Fact.SourceEventId.ToString());
+                        Learned->SetBoolField(TEXT("observations_only"),true);
+                        State=Learned; Updated=Fact.UpdatedWorldTick;
+                    }
+                }
                 else if (Kind==TEXT("narrative_document"))
-                { if (PlayerOnly || Id(State,TEXT("viewer_id"))!=Perspective) continue; }
+                {
+                    if (PlayerOnly || Id(State,TEXT("viewer_id"))!=Perspective || Observations.IsEmpty()) continue;
+                    if (!IndividualDiscourse(Store,Entity,Perspective,C.WorldTick,Observations,State,Error)) return false;
+                    if (!State) continue;
+                }
                 else continue;
             }
             // This is a working projection, never deletion or a total-history
