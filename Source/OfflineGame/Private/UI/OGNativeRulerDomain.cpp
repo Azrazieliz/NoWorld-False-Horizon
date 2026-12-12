@@ -312,14 +312,27 @@ void UOGGate12NativeRulerWidget::HandleTerritoryStrategyAction(const FString& Ac
         ResetTerritoryProjectOrders(); ResetGathering();
     };
     if (Action==TEXT("strategy/domain-list"))
-    { bTerritoryDomainsOnly=!bTerritoryDomainsOnly; RebuildTerritoryHoldingRows(); return; }
+    { bTerritoryDomainsOnly=!bTerritoryDomainsOnly; TerritoryHoldingPage=0; RebuildTerritoryHoldingRows(); return; }
+    if (Action==TEXT("strategy/holdings-previous") || Action==TEXT("strategy/holdings-next"))
+    { TerritoryHoldingPage=FMath::Max(0,TerritoryHoldingPage+(Action==TEXT("strategy/holdings-next")?1:-1)); RebuildTerritoryHoldingRows(); return; }
+    if (Action==TEXT("strategy/search") || Action==TEXT("strategy/clear-search"))
+    {
+        if (bAtlasTrail || !AtlasSearchEditor) return;
+        AtlasSearch=Action==TEXT("strategy/search")?AtlasSearchEditor->GetText().ToString().TrimStartAndEnd():FString();
+        AtlasPage=0; BuildCurrentPage(); return;
+    }
+    if (Action==TEXT("strategy/back-place") && !AtlasTrail.IsEmpty())
+    {
+        AtlasSite=AtlasTrail.Last(); AtlasTrail.RemoveAt(AtlasTrail.Num()-1);
+        AtlasSearch.Reset(); AtlasPage=0; BuildCurrentPage(); return;
+    }
     if (Action==TEXT("strategy/atlas") || Action==TEXT("strategy/trail"))
     { bAtlasTrail=Action==TEXT("strategy/trail"); BuildCurrentPage(); return; }
     if (Action==TEXT("strategy/previous") || Action==TEXT("strategy/next"))
     { AtlasPage=FMath::Max(0,AtlasPage+(Action==TEXT("strategy/next")?1:-1)); BuildCurrentPage(); return; }
     if (Action==TEXT("strategy/sites") || Action==TEXT("strategy/all-realities"))
     {
-        AtlasSite={}; AtlasPage=0;
+        AtlasSite={}; AtlasPage=0; AtlasSearch.Reset(); AtlasTrail.Reset();
         if (Action==TEXT("strategy/all-realities")) AtlasReality={};
         BuildCurrentPage(); return;
     }
@@ -330,9 +343,13 @@ void UOGGate12NativeRulerWidget::HandleTerritoryStrategyAction(const FString& Ac
         FOGEntityId Id;
         if (!ParseEntity(Action.Mid(bSite?SitePrefix.Len():RealityPrefix.Len()),Id) ||
             !(bSite?AtlasLinks:AtlasRealities).Contains(Id)) return;
-        if (bSite) AtlasSite=Id;
-        else { AtlasReality=Id; AtlasSite={}; }
-        AtlasPage=0; BuildCurrentPage(); return;
+        if (bSite)
+        {
+            if (AtlasSite.IsValid() && AtlasSite!=Id) AtlasTrail.Add(AtlasSite);
+            AtlasSite=Id;
+        }
+        else { AtlasReality=Id; AtlasSite={}; AtlasTrail.Reset(); }
+        AtlasSearch.Reset(); AtlasPage=0; BuildCurrentPage(); return;
     }
     if (Action==TEXT("strategy/main-view"))
     {

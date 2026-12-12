@@ -17,6 +17,7 @@ class OFFLINEGAME_API UOGInteractionActionButton : public UButton
 public:
     UPROPERTY(Transient) TObjectPtr<UOGNativeInteractionWidget> Screen;
     FName Action;
+    uint64 RowRevision=0;
     UFUNCTION() void Invoke();
 };
 
@@ -29,11 +30,12 @@ class OFFLINEGAME_API UOGNativeInteractionWidget : public UUserWidget
     GENERATED_BODY()
 public:
     void BindHost(UOGFoundationInteractionHost* InHost);
-    void Activate(FName Action);
+    void Activate(FName Action,uint64 Revision=0);
     void InterruptForCombat();
     FOGNativeInteractionClosed OnClosed;
 protected:
     virtual void NativeConstruct() override;
+    virtual FReply NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Event) override;
     virtual void NativeTick(const FGeometry& Geometry, float DeltaSeconds) override;
 private:
     void Refresh();
@@ -42,5 +44,7 @@ private:
     UPROPERTY(Transient) TObjectPtr<UVerticalBox> Actions;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> Status;
     FString RowsSignature;
+    uint64 RowRevision=1;
+    bool bClosing=false;
     float RefreshElapsed = 0;
 };

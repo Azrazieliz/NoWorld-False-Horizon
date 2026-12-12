@@ -18,6 +18,7 @@
 #include "Components/VerticalBoxSlot.h"
 #include "Interaction/OGFoundationInteractionHost.h"
 #include "Misc/Paths.h"
+#include "InputCoreTypes.h"
 
 namespace
 {
@@ -29,12 +30,13 @@ FSlateFontInfo InteractionFont(int32 Size, bool Heading = false)
 }
 }
 
-void UOGInteractionActionButton::Invoke() { if (Screen) Screen->Activate(Action); }
+void UOGInteractionActionButton::Invoke() { if (Screen) Screen->Activate(Action,RowRevision); }
 
 void UOGNativeInteractionWidget::BindHost(UOGFoundationInteractionHost* InHost)
 {
     if (Host.Get() == InHost) return;
-    Host = InHost; RowsSignature.Reset();
+    Host = InHost; RowsSignature.Reset(); ++RowRevision; bClosing=false;
+    if (Actions) Actions->ClearChildren();
     if (Host.IsValid()) Host->Initialize();
     Refresh();
 }
@@ -43,7 +45,7 @@ void UOGNativeInteractionWidget::NativeConstruct()
 {
     ON_SCOPE_EXIT { if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
-    Super::NativeConstruct();
+    Super::NativeConstruct(); SetIsFocusable(true); bClosing=false;
     if (!WidgetTree || WidgetTree->RootWidget) return;
     auto* Safe = WidgetTree->ConstructWidget<USafeZone>();
     WidgetTree->RootWidget = Safe;
@@ -72,7 +74,7 @@ void UOGNativeInteractionWidget::AddButton(FName Action, const FString& Label, b
     auto* Bounds = WidgetTree->ConstructWidget<USizeBox>(); Bounds->SetMinDesiredHeight(56);
     Actions->AddChildToVerticalBox(Bounds)->SetPadding(FMargin(0, 0, 0, 9));
     auto* Button = WidgetTree->ConstructWidget<UOGInteractionActionButton>();
-    Button->Screen = this; Button->Action = Action; Button->SetIsEnabled(Enabled);
+    Button->Screen = this; Button->Action = Action; Button->RowRevision=RowRevision; Button->SetIsEnabled(Enabled);
     Button->SetBackgroundColor(FLinearColor(.075f, .047f, .10f, 1));
     Button->OnClicked.AddDynamic(Button, &UOGInteractionActionButton::Invoke);
     FOGNativeUiStyle::SkinButton(*Button); Bounds->AddChild(FOGNativeUiStyle::Surface(*WidgetTree,Button,EOGNativeSurface::Action));
@@ -89,26 +91,47 @@ void UOGNativeInteractionWidget::Refresh()
     ON_SCOPE_EXIT { if (RowsSignature!=ThemeSignatureBefore) if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
     if (!Actions || !Status) return;
-    if (!Host.IsValid()) { Status->SetText(FText::FromString(TEXT("World character unavailable."))); return; }
+    if (bClosing) return;
+    if (!Host.IsValid())
+    {
+        Status->SetText(FText::FromString(TEXT("This interaction is no longer available. Return to your journey.")));
+        if (RowsSignature!=TEXT("unavailable"))
+        { RowsSignature=TEXT("unavailable"); ++RowRevision; Actions->ClearChildren(); AddButton(TEXT("screen_close"),TEXT("Return to World"),true); }
+        return;
+    }
     Status->SetText(FOGNativeUiStyle::ActivityStatus(Host->GetPlayerStatus()));
-    const auto Rows = Host->GetRows(); FString Signature;
+    const auto Rows = Host->GetRows(); FString Signature=TEXT("rows:");
     for (const auto& Row : Rows) Signature += Row.Id.ToString() + TEXT("|") + Row.Label + (Row.bEnabled ? TEXT("1;") : TEXT("0;"));
     if (Signature == RowsSignature) return;
-    RowsSignature = Signature; Actions->ClearChildren();
+    RowsSignature = Signature; ++RowRevision; Actions->ClearChildren();
     for (const auto& Row : Rows) AddButton(Row.Id, Row.Label, Row.bEnabled);
     AddButton(TEXT("screen_close"), TEXT("Close controls"), true);
 }
 
-void UOGNativeInteractionWidget::Activate(FName Action)
+void UOGNativeInteractionWidget::Activate(FName Action,uint64 Revision)
 {
+    if (bClosing || (Revision!=0 && Revision!=RowRevision)) return;
     if (Action == TEXT("screen_close"))
     {
+        bClosing=true; ++RowRevision;
         if (Host.IsValid()) Host->Cancel();
         OnClosed.Broadcast(); return;
     }
-    if (Host.IsValid() && Host->ActivateRow(Action) && Action.ToString().StartsWith(TEXT("object_offers.")))
-    { OnClosed.Broadcast(); return; }
+    if (!Host.IsValid()) { Refresh(); return; }
+    const auto Rows=Host->GetRows();
+    if (!Rows.ContainsByPredicate([&](const auto& Row){return Row.Id==Action && Row.bEnabled;}))
+    { Refresh(); return; }
+    if (Host->ActivateRow(Action) && Action.ToString().StartsWith(TEXT("object_offers.")))
+    { bClosing=true; ++RowRevision; OnClosed.Broadcast(); return; }
     Refresh();
+}
+
+FReply UOGNativeInteractionWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Event)
+{
+    if (Event.GetKey()==EKeys::Escape || Event.GetKey()==EKeys::Android_Back ||
+        Event.GetKey()==EKeys::Gamepad_FaceButton_Right)
+    { Activate(TEXT("screen_close")); return FReply::Handled(); }
+    return Super::NativeOnKeyDown(Geometry,Event);
 }
 
 void UOGNativeInteractionWidget::InterruptForCombat()

@@ -22,7 +22,7 @@ FString UOGGate12NativeRulerWidget::NavigationKey() const
     const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     if (!Session) return TEXT("unbound");
     FString Key=Session->BoundRulerId.ToString()+TEXT("/")+LexToString(static_cast<int32>(Session->CurrentDestination));
-    if (bInventoryOpen) Key+=TEXT("/inventory/")+InventorySelectedItemId.ToString();
+    if (bInventoryOpen) Key+=TEXT("/inventory/")+LexToString(InventorySection)+TEXT("/")+InventorySelectedItemId.ToString();
     else if (bTurnFormationOpen) Key+=TEXT("/formation");
     else if (Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&Session->OwnedRoster.IsValidIndex(OpenIdentityIndex))
         Key+=TEXT("/identity/")+Session->OwnedRoster[OpenIdentityIndex].IdentityId.ToString()+
@@ -53,7 +53,17 @@ void UOGGate12NativeRulerWidget::NavigateBack()
     if (!Session) return;
     if (PendingGachaRequestId.IsValid()||bGachaRatesExpanded||bGachaHistoryExpanded||bGachaResultsExpanded)
     { InvokeAction(TEXT("gacha-overlay-close")); return; }
-    if (bInventoryOpen) { InvokeAction(TEXT("inventory/close")); return; }
+    if (bInventoryOpen)
+    {
+        if (PendingStorageRequestId.IsValid() || PendingObjectRequestId.IsValid() || PendingEquipmentRequestId.IsValid())
+        { ClearInventoryReview(); BuildCurrentPage(); return; }
+        if (bInventoryTargetPicker) { bInventoryTargetPicker=false; BuildCurrentPage(); return; }
+        if (InventorySection!=0 && !ObjectActionCounterpartyId.IsValid())
+        { InvokeAction(TEXT("inventory/section/0")); return; }
+        InvokeAction(TEXT("inventory/close")); return;
+    }
+    if (Session->CurrentDestination==EOGRulerPrimaryDestination::Territory && !AtlasTrail.IsEmpty())
+    { InvokeAction(TEXT("strategy/back-place")); return; }
     if (bTurnFormationOpen) { InvokeAction(TEXT("formation/close")); return; }
     if (PendingDevelopmentRequestId.IsValid())
     { SavePageScroll(); ClearDevelopmentReview(); BuildCurrentPage(); return; }

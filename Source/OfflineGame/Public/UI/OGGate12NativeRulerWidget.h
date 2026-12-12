@@ -271,6 +271,11 @@ private:
     bool bAtlasTrail=false;
     FOGEntityId AtlasSite,AtlasReality;
     int32 AtlasPage=0;
+    FString AtlasSearch;
+    UPROPERTY(Transient) TObjectPtr<UEditableTextBox> AtlasSearchEditor;
+    UFUNCTION() void CommitAtlasSearch(const FText& Search,ETextCommit::Type Method);
+    TArray<FOGEntityId> AtlasTrail;
+    int32 TerritoryHoldingPage=0;
     TSet<FOGEntityId> AtlasLinks,AtlasRealities;
     void BuildTerritoryAtlas(UOGGate12RulerSessionSubsystem& Session);
     TMap<FOGEntityId,FOGDomainCoreRecord> VisibleDomainCores;

@@ -62,13 +62,14 @@ void UOGGate12NativeRulerWidget::ResetTerritoryStrategy()
     TerritoryNames.Reset(); TerritoryChoices.Reset(); VisibleDomainCores.Reset(); VisibleGenesisProfiles.Reset();
     DomainTargetOptions.Reset(); SelectedDomainCore=SelectedDomainTarget=FOGEntityId();
     AtlasLinks.Reset(); AtlasRealities.Reset(); AtlasSite={}; AtlasReality={};
-    AtlasPage=SelectedTerritoryOverlayIndex=0; bAtlasTrail=false;
+    AtlasPage=SelectedTerritoryOverlayIndex=TerritoryHoldingPage=0; bAtlasTrail=false;
+    AtlasSearch.Reset(); AtlasSearchEditor=nullptr; AtlasTrail.Reset();
     TerritoryMapView=FOGExploredMapViewState(); SelectedTerritoryId=FOGEntityId();
     if (auto* Rows=TerritoryHoldingRows.Get()) Rows->ClearChildren();
     TerritoryHoldingRows.Reset();
 }
 void UOGGate12NativeRulerWidget::HandleTerritorySearch(const FText& Search)
-{ TerritorySearch=Search.ToString(); RebuildTerritoryHoldingRows(); }
+{ TerritorySearch=Search.ToString(); TerritoryHoldingPage=0; RebuildTerritoryHoldingRows(); }
 
 void UOGGate12NativeRulerWidget::RebuildTerritoryHoldingRows()
 {
@@ -82,7 +83,7 @@ void UOGGate12NativeRulerWidget::RebuildTerritoryHoldingRows()
         const int32 Order=TerritoryNames.FindRef(A).CompareTo(TerritoryNames.FindRef(B));
         return Order!=0?Order<0:A.ToString()<B.ToString();
     });
-    const FString Search=TerritorySearch.TrimStartAndEnd(); int32 Shown=0;
+    const FString Search=TerritorySearch.TrimStartAndEnd(); TArray<FOGEntityId> Matching;
     for (const auto& Id:Ids)
     {
         const auto& Holding=TerritoryChoices.FindChecked(Id);
@@ -91,12 +92,28 @@ void UOGGate12NativeRulerWidget::RebuildTerritoryHoldingRows()
         if (bTerritoryDomainsOnly && Holding.DomainState==TEXT("none") && !bHasCore) continue;
         const FString Name=TerritoryNames.FindRef(Id).ToString();
         if (!Search.IsEmpty() && !Name.Contains(Search,ESearchCase::IgnoreCase)) continue;
+        Matching.Add(Id);
+    }
+    constexpr int32 PageSize=12;
+    const int32 Pages=FMath::Max(1,FMath::DivideAndRoundUp(Matching.Num(),PageSize));
+    TerritoryHoldingPage=FMath::Clamp(TerritoryHoldingPage,0,Pages-1);
+    for (int32 I=TerritoryHoldingPage*PageSize; I<Matching.Num() && I<(TerritoryHoldingPage+1)*PageSize; ++I)
+    {
+        const auto& Id=Matching[I]; const auto& Holding=TerritoryChoices.FindChecked(Id);
+        const FString Name=TerritoryNames.FindRef(Id).ToString();
         AddAction(Rows,(Id==SelectedTerritoryId?TEXT("SELECTED · "):TEXT(""))+Name+
             (Holding.bMainTerritory?TEXT(" · Main territory"):TEXT(""))+TEXT("\n")+ControlLabel(Holding.ControlState)+
             (Holding.bContested?TEXT(" · Contested"):TEXT("")),TEXT("strategy/holding/")+Id.ToString());
-        ++Shown;
     }
-    if (!Shown) AddMessage(Rows,TerritoryChoices.IsEmpty()?TEXT("You do not currently hold Territory."):
+    if (Pages>1)
+    {
+        auto* Paging=WidgetTree->ConstructWidget<UWrapBox>(); Rows->AddChildToVerticalBox(Paging);
+        if (TerritoryHoldingPage>0) AddCompactAction(Paging,TEXT("Previous holdings"),TEXT("strategy/holdings-previous"));
+        if (TerritoryHoldingPage+1<Pages) AddCompactAction(Paging,TEXT("Next holdings"),TEXT("strategy/holdings-next"));
+        AddMessage(Rows,FString::Printf(TEXT("Holdings %d–%d of %d"),TerritoryHoldingPage*PageSize+1,
+            FMath::Min(Matching.Num(),(TerritoryHoldingPage+1)*PageSize),Matching.Num()),15,StrategyMuted);
+    }
+    if (Matching.IsEmpty()) AddMessage(Rows,TerritoryChoices.IsEmpty()?TEXT("You do not currently hold Territory."):
         TEXT("No holdings match this view."),17,StrategyMuted);
     if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
 }
