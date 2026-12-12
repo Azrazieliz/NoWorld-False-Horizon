@@ -8,7 +8,8 @@ KIT_SCRIPTS=Path(__file__).resolve().parents[1]/'content_validation'/'scripts'
 sys.path.insert(0,str(KIT_SCRIPTS))
 from native_tests import NAMES as CONTENT_NAMES
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
-from unreal_module_preflight import editor_inventory, load_tracked_sources, strict_json
+from unreal_module_preflight import (editor_inventory, load_tracked_sources, strict_json,
+                                     unresolved_editor_inventory)
 
 NAMES = [*CONTENT_NAMES, "OfflineGame.Intelligence.NativeHost.InputAdmission",
          "OfflineGame.Intelligence.NativeHost.SourceCache",
@@ -30,6 +31,9 @@ def verify(report, required=NAMES, inventory=None):
     required=set(required)
     if inventory is not None:
         required.update(entry['name'] for entry in inventory['simple'])
+        unresolved = unresolved_editor_inventory(inventory)
+        if unresolved:
+            raise ValueError(f'Unresolved native automation registrations: {unresolved}')
     missing=sorted(required-set(observed))
     if missing:
         raise ValueError(f'Missing required native tests: {missing}')
