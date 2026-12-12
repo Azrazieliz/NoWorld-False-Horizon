@@ -35,6 +35,7 @@
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Runtime/OGAuthenticatedPackageDelivery.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "World/OGWorldRegionManifest.h"
 #include "Combat/OGNativeCombatMechanism.h"
@@ -392,6 +393,17 @@ bool UOGGameCoreSubsystem::InstallVerifiedOptionalPackage(
     DefinitionPackageRestoreFailures.Remove(Expected.PackageId);
     bReleasedDefinitionPublicationPending=true;
     return true;
+}
+
+bool UOGGameCoreSubsystem::InstallAuthenticatedOptionalPackage(const FString& Envelope,const FString& SourcePak,
+    FString& OutInstallUri,FString& OutError)
+{
+    OutInstallUri.Reset(); OutError.Reset();
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime)
+    { OutError=TEXT("Content delivery requires a ready application."); return false; }
+    FOGTrustedOptionalPackageInstall Expected;
+    if (!FOGAuthenticatedPackageDelivery::VerifyForInstalledApplication(Envelope,Expected,OutError)) return false;
+    return InstallVerifiedOptionalPackage(Expected,SourcePak,OutInstallUri,OutError);
 }
 
 bool UOGGameCoreSubsystem::RestoreVerifiedOptionalPackageRevision(const FOGTrustedOptionalPackageInstall& Expected,
