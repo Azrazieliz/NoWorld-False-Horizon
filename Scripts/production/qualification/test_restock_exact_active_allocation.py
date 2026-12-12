@@ -10,7 +10,7 @@ class RestockExactActiveAllocation(unittest.TestCase):
         src = (ROOT / "Objects/OGMerchantRestock.cpp").read_text(encoding="utf-8")
         check = src.index("ReadActiveAuthoredAllocation(Merchant,Offer,Tick,ActiveAllocation,Error)")
         self.assertLess(check, src.index("ReadDeliveryTick(Store,StateId"))
-        self.assertLess(check, src.index("FOGPhysicalItemStack::Take(Store,Item,Merchant"))
+        self.assertLess(check, src.index("FOGCivilizationLogisticsService(Store).StartShipment("))
         self.assertIn("if (!ActiveAllocation) continue;", src)
 
     def test_current_allocation_checks_profile_identity_and_proven_physical_offer_state(self):

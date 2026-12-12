@@ -180,12 +180,14 @@ bool FOGCharacterEffectiveKit::Resolve(IOGWorldStore& Store,const FOGEntityId& E
     const FOGContentId& Version,int64 Tick,FOGOptionalPackageHost* Host,FOGCharacterEffectiveKitProjection& Out,FString& Error)
 {
     Out={};
-    if (!Entity.IsValid() || Tick<0 || !UOGCharacterGameplayDefinition::ResolveInstalledKit(Identity,Version,Out.Skills,Error)) return false;
+    if (!Entity.IsValid() || Tick<0) { Error=TEXT("Effective kit requires an exact body and canonical observation tick."); return false; }
     FOGFoundationCharacterPhysicalProjection Physical; FOGFoundationCharacterContext Context; Context.EntityId=Entity;
     if (!FOGFoundationCharacterRuntime(Store,Host).ProjectPhysicalState(Context,Physical,Error)) return false;
-    if (Physical.bHasManifestation && (Physical.Manifestation.IdentityId!=Identity || Physical.Manifestation.ActiveVersionId!=Version ||
-        !Physical.Manifestation.IsLiveLifecycle() || Physical.Manifestation.AcquisitionWorldTick>Tick))
+    if (Physical.bHasManifestation && (Physical.Manifestation.ManifestationId!=Entity || Physical.Manifestation.IdentityId!=Identity || Physical.Manifestation.ActiveVersionId!=Version ||
+        !Physical.Manifestation.IsLiveLifecycle() || Physical.Manifestation.AcquisitionWorldTick<0 || Physical.Manifestation.AcquisitionWorldTick>Tick))
     { Error=TEXT("Effective kit requires the character's actual current independent Manifestation."); return false; }
+    if (Physical.bHasManifestation && !FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Physical.Manifestation,Tick,Error)) return false;
+    if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Identity,Version,Out.Skills,Error)) return false;
     Physical.Skills.Sort([](const auto& A,const auto& B){return A.SkillId.ToString()<B.SkillId.ToString();});
     TArray<FPending> Pending;
     auto Authority=MakeShared<FJsonObject>(); Authority->SetStringField(TEXT("schema"),TEXT("noworld.effective_kit.v1"));

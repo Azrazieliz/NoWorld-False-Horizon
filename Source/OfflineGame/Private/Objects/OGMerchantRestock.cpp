@@ -40,7 +40,8 @@ bool ReadAnchoredAt(IOGWorldStore& Store,const FOGEntityId& Actor,const FOGEntit
     FOGWorldPresenceRecord Presence; bool Found=false;
     if (!Store.TryReadWorldPresence(Actor,Found,Presence,Error)) return false;
     // Current presence cannot prove an actor was at this endpoint before it was recorded.
-    At=Found && Presence.LocationId==Location && Presence.UpdatedWorldTick <= DeliveryTick;
+    At=Found && Presence.EntityId==Actor && Presence.LocationId==Location &&
+        Presence.UpdatedWorldTick>=0 && Presence.UpdatedWorldTick <= DeliveryTick;
     return true;
 }
 

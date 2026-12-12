@@ -56,9 +56,12 @@ class LocationClaimUnprovenHistoryTests(unittest.TestCase):
         cpp = (SRC / "World/OGTerritoryControlService.cpp").read_text()
         secured, anchor = cpp.split("bool FOGTerritoryControlService::HasSecuredControlAtLocation(", 1)[1].split(
             "bool FOGTerritoryControlService::FindUniqueEffectiveTerritoryAtLocation(", 1)
-        self.assertLess(secured.index("if (Claim.RulerId != RulerId) return true;"),
+        self.assertIn("if (Claim.RulerId != RulerId)", secured)
+        self.assertLess(secured.index("!JointSovereignties.Contains(Joint)) return true;"),
                         secured.index("Store.HasUnprovenLocationClaimState("))
         self.assertLess(secured.index("if (bUnproven)"), secured.index("bOutSecured = bHasOwnedClaim;"))
+        self.assertLess(anchor.index("HasSecuredControlAtLocation("), anchor.index("Store.HasUnprovenLocationClaimState("))
+        self.assertLess(anchor.index("if (bUnproven) return true;"), anchor.index("OutTerritoryId = Effective->TerritoryId;"))
         self.assertLess(anchor.index("Store.HasUnprovenLocationClaimState("),
                         anchor.index("OutTerritoryId = Effective->TerritoryId;"))
 

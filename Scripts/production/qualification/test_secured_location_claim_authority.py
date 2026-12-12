@@ -35,7 +35,9 @@ class SecuredLocationClaimsTests(unittest.TestCase):
             "\nbool FOGTerritoryControlService::", 1)[0]
         self.assertIn("ListActiveClaimsForLocation(LocationId, Claims, OutError, WorldTick)", body)
         self.assertIn("!IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim, WorldTick)", body)
-        self.assertLess(body.index("if (Claim.RulerId != RulerId) return true;"),
+        self.assertIn("if (Claim.RulerId != RulerId)", body)
+        self.assertIn("JointSovereignties.Add(Joint)", body)
+        self.assertLess(body.index("!JointSovereignties.Contains(Joint)) return true;"),
                         body.index("Claim.TerritoryId == RequiredTerritoryId"))
         self.assertIn("bOutSecured = bHasOwnedClaim;", body)
 
