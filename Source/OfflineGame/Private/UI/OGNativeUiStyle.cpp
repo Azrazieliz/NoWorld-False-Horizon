@@ -94,6 +94,10 @@ FText FOGNativeUiStyle::ActionFailure(FName Context,const FString& Diagnostic)
         "Your world could not be opened. Open Recovery to choose an available backup or restore missing content.");
     if (Context==TEXT("content")) return NSLOCTEXT("NoWorld","ContentUnavailable",
         "This content could not be changed. Check its requirements and whether it is currently in use, then try again.");
+    if (Context==TEXT("combat")) return NSLOCTEXT("NoWorld","CombatUnavailable",
+        "This action is unavailable right now. Check the target, available abilities and current encounter.");
+    if (Context==TEXT("acquisition")) return NSLOCTEXT("NoWorld","AcquisitionUnavailable",
+        "Acquisition could not proceed. Check the banner, tickets, currency and access, then review the draw again.");
     if (Context==TEXT("appearance")) return NSLOCTEXT("NoWorld","AppearanceUnavailable",
         "This appearance is unavailable for the selected character. Choose a compatible installed appearance.");
     return NSLOCTEXT("NoWorld","ActionUnavailable",
