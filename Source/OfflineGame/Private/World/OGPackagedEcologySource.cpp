@@ -99,6 +99,8 @@ AOGPackagedEcologySource::AOGPackagedEcologySource()
 
 const UOGEcologyHarvestDefinition* AOGPackagedEcologySource::ReadCanonicalBinding(FString& Error) const
 {
+    if (!IsInGameThread())
+    { Error=TEXT("Ecology binding requires the native game thread."); return nullptr; }
     auto* Library=UOGDefinitionLibrary::Get();
     const auto* Rule=Library ? Cast<UOGEcologyHarvestDefinition>(Library->Resolve(
         UOGEcologyHarvestDefinition::SystemId(),HarvestDefinitionId)) : nullptr;
@@ -114,7 +116,7 @@ const UOGEcologyHarvestDefinition* AOGPackagedEcologySource::ReadCanonicalBindin
 const UOGEcologyHarvestDefinition* AOGPackagedEcologySource::ReadBinding(FString& Error) const
 {
     const auto* Rule=ReadCanonicalBinding(Error);
-    if (!Rule || !SourceMesh || !SourceMesh->IsRegistered() || !SourceMesh->GetStaticMesh() ||
+    if (!Rule || !IsValid(SourceMesh.Get()) || !SourceMesh->IsRegistered() || !SourceMesh->GetStaticMesh() ||
         Rule->SourceMesh.ToSoftObjectPath()!=FSoftObjectPath(SourceMesh->GetStaticMesh()))
     {
         if (Error.IsEmpty()) Error=TEXT("The physical source lacks its actual original harvest-contact mesh.");
@@ -126,8 +128,10 @@ const UOGEcologyHarvestDefinition* AOGPackagedEcologySource::ReadBinding(FString
 bool AOGPackagedEcologySource::ResolveEcologyHit(const FHitResult& Hit,FString& OutSource,FString& Error) const
 {
     OutSource.Reset(); Error.Reset();
+    if (!IsInGameThread())
+    { Error=TEXT("Ecology contact requires the native game thread."); return false; }
     UWorld* World=GetWorld();
-    if (!IsInGameThread() || !World || !World->IsGameWorld() ||
+    if (!World || !World->IsGameWorld() ||
         Hit.GetActor()!=this || Hit.GetComponent()!=SourceMesh ||
         !Hit.bBlockingHit || !Hit.ImpactPoint.IsFinite() || !GetActorEnableCollision() || !SourceMesh ||
         !SourceMesh->Bounds.GetBox().ExpandBy(25.).IsInsideOrOn(Hit.ImpactPoint))
@@ -155,11 +159,13 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,const FOGEcologyPhysicalContactAuthority&, FString& Error)
 {
     Error.Reset();
+    if (!IsInGameThread())
+    { Error=TEXT("Ecology harvest requires the native game thread."); return false; }
     auto* World=GetWorld();
     auto* Core=GetEcologyCore(World);
     auto* Game=World ? World->GetGameInstance() : nullptr;
     const auto* Session=Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!IsInGameThread() || !World || !World->IsGameWorld() ||
+    if (!World || !World->IsGameWorld() ||
         !Core || !Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Ruler ||
         !Unit.IsValid() || !Request.IsValid() || Source!=SourceIdentity.ToString() || ReadBinding(Error)!=&Rule)
     { if (Error.IsEmpty()) Error=TEXT("The selected source or local World authority changed."); return false; }
@@ -324,6 +330,7 @@ void AOGPackagedEcologySource::RefreshCanonicalPresence()
             (!State.Location.IsValid() || (State.Location==Location && State.HarvestRule==Rule->DefinitionId));
         Available=CanonicalReady && !State.bRemoved;
     }
+    const bool bContactReady=Available && ReadBinding(Error);
     const auto* Projection=FindComponentByClass<UOGWorldEntityPresentationComponent>();
     if (Projection)
     {
@@ -333,14 +340,15 @@ void AOGPackagedEcologySource::RefreshCanonicalPresence()
         // Source-authored depleted remnants may still have real collision;
         // the harvest provider separately requires its original mesh and an
         // available canonical population member on every actual contact.
-        SetActorEnableCollision(Ready && (!Available || ReadBinding(Error)));
+        SetActorEnableCollision(Ready && (!Available || bContactReady));
     }
     else
     {
-        Available=Available && ReadBinding(Error);
-        SetActorHiddenInGame(!Available); SetActorEnableCollision(Available);
+        SetActorHiddenInGame(!bContactReady); SetActorEnableCollision(bContactReady);
     }
     // Native package readiness has no canonical receipt; keep retrying while
     // admission is unavailable. Resident sources refresh only on actual events.
-    bPresenceDirty=!CanonicalReady;
+    // A non-projected original mesh can register after the canonical
+    // location is ready; retry that missing native contact, not the reward.
+    bPresenceDirty=!CanonicalReady || (Available && !bContactReady && !Projection);
 }

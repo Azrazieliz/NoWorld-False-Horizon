@@ -15,9 +15,10 @@ class ResidentLeaseAccess(unittest.TestCase):
         for signature in ("ValidateAssetAccess", "ValidateContentFileAccess"):
             with self.subTest(signature=signature):
                 use = source.split(f"::{signature}(", 1)[1].split("\nbool ", 1)[0]
-                self.assertLess(use.index("ReadLiveLeaseClosure(Lease,Closure,Error)"),
+                self.assertIn("const FGuid Witness=Lease",use)
+                self.assertLess(use.index("ReadLiveLeaseClosure(Witness,Closure,Error)"),
                                 use.index(f"Callbacks.{signature}(Closure"))
-                self.assertIn("Leases.Contains(Lease)", use)
+                self.assertIn("Leases.Contains(Witness)", use)
         description = source.split("::DescribeLease(", 1)[1].split("::Release(", 1)[0]
         self.assertIn("ReadLiveLeaseClosure(Lease,Closure,Error)", description)
 

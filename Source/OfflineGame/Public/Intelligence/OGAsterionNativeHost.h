@@ -70,6 +70,7 @@ private:
     friend class FOGAsterionNativeHost;
     FThreadSafeBool bCancelled=false;
     TAtomic<uint64> Handle{0};
+    TAtomic<bool> bExecuting{false};
 };
 
 /** Uses the exact upstream C ABI. Never implements a second Asterion runtime.

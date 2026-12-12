@@ -82,6 +82,8 @@ bool FOGOptionalAssetRuntime::CheckDependencies(const FOGContentId& Id, TSet<FOG
 
 bool FOGOptionalAssetRuntime::IsAvailable(const FOGContentId& Id, FString& Reason) const
 {
+    Reason.Reset();
+    if (!IsInGameThread()) { Reason=TEXT("Optional asset availability requires the game thread."); return false; }
     TSet<FOGContentId> Visiting, Complete;
     // This is logical availability. ActivateAndLoad separately proves actual artifact residency.
     return CheckDependencies(Id, Visiting, Complete, true, Reason);
@@ -94,6 +96,7 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
     if (!IsInGameThread()) { Reason = TEXT("Optional asset loading requires the game thread."); return false; }
     if (bAcquiringAsset) { Reason=TEXT("Optional asset acquisition cannot reenter an active acquisition."); return false; }
     TGuardValue<bool> Acquiring(bAcquiringAsset,true);
+    TGuardValue<bool> Aborted(bAbortAcquisition,false);
     if (!Ref.AssetPath.IsValid()) { Reason = TEXT("Optional asset path absent."); return false; }
     TSet<FOGContentId> Visiting, Complete;
     if (!CheckDependencies(Ref.PackageId, Visiting, Complete, false, Reason)) return false;
@@ -147,23 +150,43 @@ bool FOGOptionalAssetRuntime::ActivateAndLoad(const FOGOptionalAssetReference& R
         ReleaseContainerOrRetain(ContainerLease);
         return false;
     }
-    if (auto* Existing = ResidentAssets.Find(Ref.AssetPath)) Asset = Existing->Get();
-    else
+    // Resolve into a local strong reference. Loading a UObject can execute
+    // native callbacks; do not publish an in-flight or withdrawn asset.
+    if (bAbortAcquisition)
+    { ReleaseContainerOrRetain(ContainerLease); Reason=TEXT("Optional asset acquisition was released."); return false; }
+    UObject* Candidate=nullptr;
+    if (const auto* Existing=ResidentAssets.Find(Ref.AssetPath)) Candidate=Existing->Get();
+    else Candidate=Ref.AssetPath.TryLoad();
+    if (!IsValid(Candidate) || FSoftObjectPath(Candidate)!=Ref.AssetPath)
     {
-        Asset = Ref.AssetPath.TryLoad();
-        if (!Asset || FSoftObjectPath(Asset)!=Ref.AssetPath)
-        {
-            Asset=nullptr;
-            ReleaseContainerOrRetain(ContainerLease);
-            Reason = TEXT("Optional asset is not locally resolvable at its exact authored path; retain logical presentation.");
-            return false;
-        }
-        ResidentAssets.Add(Ref.AssetPath, TStrongObjectPtr<UObject>(Asset));
+        ReleaseContainerOrRetain(ContainerLease);
+        Reason=TEXT("Optional asset is not locally resolvable at its exact authored path; retain logical presentation.");
+        return false;
+    }
+    TStrongObjectPtr<UObject> Retained(Candidate);
+    const bool bStillAdmitted=ContainerHost?
+        ContainerHost->ValidateAssetAccess(ContainerLease,Ref.AssetPath,Reason):
+        IsAvailable(Ref.PackageId,Reason);
+    if (!bStillAdmitted || bAbortAcquisition || !IsValid(Retained.Get()) ||
+        FSoftObjectPath(Retained.Get())!=Ref.AssetPath)
+    {
+        Retained.Reset();
+        ReleaseContainerOrRetain(ContainerLease);
+        if (Reason.IsEmpty()) Reason=TEXT("Optional native asset lost admission during loading.");
+        return false;
+    }
+    if (!ResidentAssets.Contains(Ref.AssetPath)) ResidentAssets.Add(Ref.AssetPath,MoveTemp(Retained));
+    else if (ResidentAssets.FindChecked(Ref.AssetPath).Get()!=Candidate)
+    {
+        Retained.Reset();
+        ReleaseContainerOrRetain(ContainerLease);
+        Reason=TEXT("The resident native object changed during acquisition."); return false;
     }
     FAssetLease Lease;
     Lease.PackageId = Ref.PackageId;
     Lease.ContainerLease = ContainerLease;
     Leases.FindOrAdd(Ref.AssetPath).Add(Lease);
+    Asset=Candidate;
     return true;
 }
 
@@ -182,13 +205,24 @@ bool FOGOptionalAssetRuntime::ValidateResident(const FOGOptionalAssetReference& 
     {
         if (!Match->ContainerLease.IsValid())
         { Reason=TEXT("Cached optional presentation lost its verified container lease."); return false; }
-        return ContainerHost->ValidateAssetAccess(Match->ContainerLease,Ref.AssetPath,Reason);
+        // Ownership callbacks can synchronously release this loader's
+        // reference. Copy the lease identity and recheck the actual cache.
+        const FGuid Witness=Match->ContainerLease;
+        const TStrongObjectPtr<UObject> Retained(Asset);
+        if (!ContainerHost->ValidateAssetAccess(Witness,Ref.AssetPath,Reason)) return false;
+        const auto* Current=ResidentAssets.Find(Ref.AssetPath);
+        const auto* CurrentLeases=Leases.Find(Ref.AssetPath);
+        if (!Current || Current->Get()!=Retained.Get() || !IsValid(Retained.Get()) || !CurrentLeases ||
+            !CurrentLeases->ContainsByPredicate([&](const FAssetLease& Lease)
+                { return Lease.PackageId==Ref.PackageId && Lease.ContainerLease==Witness; }))
+        { Reason=TEXT("Cached optional presentation was released during ownership validation."); return false; }
+        return true;
     }
     // A standalone loader can only create embedded leases; enforce that
     // invariant also on reuse instead of treating optional paths as base.
     if (Match->ContainerLease.IsValid() || UOGDefinitionLibrary::IsOptionalBundlePath(Ref.AssetPath.GetLongPackageName()))
     { Reason=TEXT("Cached optional presentation requires native ownership authority."); return false; }
-    return true;
+    return IsAvailable(Ref.PackageId,Reason);
 }
 
 void FOGOptionalAssetRuntime::Release(const FOGOptionalAssetReference& Ref)
@@ -209,6 +243,9 @@ void FOGOptionalAssetRuntime::Release(const FOGOptionalAssetReference& Ref)
 void FOGOptionalAssetRuntime::ReleaseAll()
 {
     if (!IsInGameThread()) { UE_LOG(LogTemp,Error,TEXT("Optional asset shutdown requires the game thread.")); return; }
+    // A synchronous loading/ownership callback may request a full release.
+    // The pending acquisition must release its own not-yet-published lease.
+    if (bAcquiringAsset) bAbortAcquisition=true;
     FString RetryError; FlushPendingReleases(RetryError);
     ResidentAssets.Reset();
     for (const auto& Path : Leases)

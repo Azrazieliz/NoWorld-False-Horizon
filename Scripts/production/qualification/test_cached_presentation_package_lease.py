@@ -12,7 +12,9 @@ class CachedPresentationPackageLease(unittest.TestCase):
         self.assertIn("Resident->Get()!=Asset", body)
         self.assertIn("Lease.PackageId==Ref.PackageId", body)
         self.assertIn("Match->ContainerLease.IsValid()", body)
-        self.assertIn("ValidateAssetAccess(Match->ContainerLease,Ref.AssetPath,Reason)", body)
+        self.assertIn("const FGuid Witness=Match->ContainerLease", body)
+        self.assertIn("ValidateAssetAccess(Witness,Ref.AssetPath,Reason)", body)
+        self.assertIn("Lease.ContainerLease==Witness", body)
 
     def test_live_character_and_interaction_cache_hits_recheck_lease(self):
         for file, guard, return_path in (

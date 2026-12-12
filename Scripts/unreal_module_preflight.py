@@ -42,7 +42,7 @@ def without_comments(source):
     )
 
 
-def registrations(source):
+def registration_details(source):
     tokens = tokenize(source)
     for i, t in enumerate(tokens):
         if t.value not in MACROS:
@@ -63,7 +63,62 @@ def registrations(source):
             name = json.loads(strings[0])
         except ValueError:
             continue
-        yield name, t.line
+        flags = "".join(a.value for a in args[name_index+1]) if len(args)>name_index+1 else ""
+        yield {"name": name, "line": t.line, "macro": t.value, "flags": flags}
+
+
+def registrations(source):
+    for entry in registration_details(source):
+        yield entry["name"], entry["line"]
+
+
+def editor_inventory(sources):
+    """Literal test admission for the existing unattended Editor/NullRHI gate.
+
+    Unknown contexts and dynamic test cases remain explicit. This is not
+    the engine's own test registration or evidence of execution.
+    """
+    required, complex_tests, other = [], [], []
+    recognized = {
+        'EditorContext', 'ClientContext', 'ServerContext', 'CommandletContext',
+        'ProgramContext', 'ApplicationContextMask', 'EngineFilter',
+        'SmokeFilter', 'ProductFilter', 'PerfFilter', 'StressFilter',
+        'NegativeFilter', 'NonNullRHI', 'RequiresNonNullRHI',
+        'RequiresUser', 'Disabled'
+    }
+    for path, source in sorted(sources.items()):
+        if not path.endswith('.cpp'):
+            continue
+        for entry in registration_details(source):
+            name = entry['name']
+            entry['path'] = path
+            flags = entry['flags'].replace('EAutomationTestFlags::', '').replace(
+                'EAutomationTestFlags_', '').replace('(', '').replace(')', '')
+            parts = set(flags.split('|'))
+            if not (name == 'OfflineGame' or name.startswith('OfflineGame.')):
+                entry['reason'] = 'outside_OfflineGame_suite'
+            elif not parts or not parts <= recognized:
+                entry['reason'] = 'unresolved_literal_flags'
+            elif parts & {'Disabled', 'NonNullRHI', 'RequiresNonNullRHI', 'RequiresUser'}:
+                entry['reason'] = 'requires_distinct_execution_context_or_disabled'
+            elif not parts & {'EditorContext', 'ApplicationContextMask'}:
+                entry['reason'] = 'non_editor_context'
+            elif 'COMPLEX' in entry['macro']:
+                complex_tests.append(entry)
+                continue
+            else:
+                required.append(entry)
+                continue
+            other.append(entry)
+    return {'simple': required, 'complex': complex_tests, 'other': other}
+
+
+def load_tracked_sources(root):
+    tracked = set(subprocess.check_output(
+        ['git', '-C', str(root), 'ls-files', '-z']).decode('utf-8').split('\0'))
+    return {p[len(MODULE):]: (root / p).read_text(encoding='utf-8-sig')
+            for p in sorted(tracked)
+            if p.startswith(MODULE) and p.endswith(('.h', '.hpp', '.inl', '.cpp'))}
 
 
 def required_names(source):
@@ -134,9 +189,7 @@ def scan(sources, required):
 def main():
     tracked = set(subprocess.check_output(
         ['git', '-C', str(ROOT), 'ls-files', '-z']).decode('utf-8').split('\0'))
-    sources = {p[len(MODULE):]: (ROOT / p).read_text(encoding='utf-8-sig')
-               for p in sorted(tracked)
-               if p.startswith(MODULE) and p.endswith(('.h', '.hpp', '.inl', '.cpp'))}
+    sources = load_tracked_sources(ROOT)
     if not sources:
         raise ValueError('no tracked project C++ sources')
     selection = required_names((ROOT / 'Scripts/production/content_validation/scripts/native_tests.py')
@@ -159,8 +212,13 @@ def main():
         ET.parse(ROOT / (MODULE + 'OfflineGame_APL.xml'))
     except (ET.ParseError, OSError) as exc:
         errors.append(f'Android plugin XML: {exc}')
+    inventory = editor_inventory(sources)
     print(f'{len(sources)} project source files, {len(observed)} literal test registrations; '
           f'{len(selection)} selected native test names checked (NOT executed).')
+    print(f"Native report inventory: {len(inventory['simple'])} editor simple, "
+          f"{len(inventory['complex'])} editor complex, {len(inventory['other'])} other/unresolved (NOT executed).")
+    for entry in inventory['other']:
+        print('Separate native context:', entry['name'], entry['reason'], entry['flags'])
     for error in errors:
         print('ERROR:', error)
     return int(bool(errors))

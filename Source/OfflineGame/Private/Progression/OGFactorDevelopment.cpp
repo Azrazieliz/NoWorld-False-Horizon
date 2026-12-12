@@ -99,3 +99,68 @@ bool FOGFactorService::ApplyQualifiedDevelopment(const FOGFactorInstanceRecord& 
         Factor.OwnerEntityId,Tick,Payload,{Qualification,Factor.FactorInstanceId},Error)) return false;
     return Mutation.Commit();
 }
+
+// Called only by the advancement resolver after the recipient's canonical
+// operation is recorded. Keep the donor mutation and its receipt inseparable.
+bool FOGFactorService::CommitQualifiedContribution(const FOGCharacterAdvancementRequest& Request,
+    const OGAdvancement::FResolvedFactorSource& Donor,const FOGEntityId& QualificationId,
+    const FOGEntityId& OperationReceipt,const FOGEntityId& Recipient,int64 Tick,FString& Error)
+{
+    if (!Store.IsWriteTransactionActive() || Tick<0 || !QualificationId.IsValid() ||
+        !OperationReceipt.IsValid() || !Recipient.IsValid() || !Donor.DispositionReceipt.IsValid() ||
+        Donor.Factor.FactorInstanceId==Recipient || !Donor.Evidence)
+    { Error=TEXT("A donor debit requires its exact qualified recipient transaction."); return false; }
+    bool Found=false;
+    FOGWorldEvent Proof,Operation,Existing;
+    if (!Store.TryReadWorldEvent(QualificationId,Found,Proof,Error)) return false;
+    if (!Found || Proof.EventType!=TEXT("character.advancement_qualified") ||
+        Proof.PrimaryEntity!=Request.SubjectId || Proof.WorldTick!=Tick ||
+        !Proof.RelatedEntities.Contains(Request.SourceEventId))
+    { Error=TEXT("The donor debit lost its original canonical qualification."); return false; }
+    if (!Store.TryReadWorldEvent(OperationReceipt,Found,Operation,Error)) return false;
+    if (!Found || (Operation.EventType!=TEXT("factor.developed") && Operation.EventType!=TEXT("factor.incorporated")) ||
+        Operation.PrimaryEntity!=Request.SubjectId || Operation.WorldTick!=Tick ||
+        !Operation.RelatedEntities.Contains(QualificationId) || !Operation.RelatedEntities.Contains(Recipient))
+    { Error=TEXT("The donor debit has no matching recipient operation."); return false; }
+    if (!Store.TryReadWorldEvent(Donor.DispositionReceipt,Found,Existing,Error)) return false;
+    if (Found)
+    { Error=TEXT("This constituent contribution has already been spent."); return false; }
+    TSharedPtr<FJsonObject> ProofPayload;
+    const TSharedPtr<FJsonObject>* Evidence=nullptr;
+    if (!Read(Proof.PayloadJson,ProofPayload,Error) ||
+        !ProofPayload->TryGetObjectField(TEXT("qualification"),Evidence) || !Evidence || !*Evidence)
+    { if (Error.IsEmpty()) Error=TEXT("The committed qualification has no donor evidence."); return false; }
+    FTransaction Mutation(Store,Error); if (!Mutation) return false;
+    // This cost is an explicit consequence on a different physical
+    // constituent. Retain acquisition and ancestry even at zero.
+    const TArray<TSharedPtr<FJsonValue>>* Approved=nullptr;
+    if (!(*Evidence)->TryGetArrayField(TEXT("factor_sources"),Approved) ||
+        !Approved->ContainsByPredicate([&](const auto& Value)
+            {return Value && Value->Type==EJson::Object && Write(Value->AsObject())==Write(Donor.Evidence);}))
+    { Error=TEXT("The donor disposition no longer matches its qualified source snapshot."); return false; }
+    bool Present=false; FOGFactorInstanceRecord Remaining;
+    if (!Store.TryReadFactorInstance(Donor.Factor.FactorInstanceId,Present,Remaining,Error)) return false;
+    if (!Present || !FOGFactorInstanceRecord::StaticStruct()->CompareScriptStruct(&Donor.Factor,&Remaining,0) ||
+        Remaining.CompletenessBps<Donor.DonorCompletenessCostBps || Donor.DonorCompletenessCostBps<=0)
+    { Error=TEXT("The qualified donor contribution changed before settlement."); return false; }
+    FOGCharacterAdvancementRequest DonorRequest=Request; DonorRequest.SubjectId=Remaining.OwnerEntityId;
+    FName DonorKind;
+    if (!CurrentIndividual(Store,DonorRequest,Tick,DonorKind,Error) ||
+        (Remaining.OwnerEntityId!=Request.SubjectId &&
+            !FOGCombatVitalityService(Store).RequireOutsideCommittedEncounter(Remaining.OwnerEntityId,Error))) return false;
+    Remaining.CompletenessBps-=Donor.DonorCompletenessCostBps;
+    TSharedPtr<FJsonObject> DonorState;
+    if (!DevelopmentObject(Remaining.StateJson,DonorState,Error)) return false;
+    PutInteger(DonorState,TEXT("development_observed_world_tick_exact"),Tick);
+    DonorState->SetStringField(TEXT("development_receipt_id"),Donor.DispositionReceipt.ToString());
+    Remaining.StateJson=Write(DonorState);
+    if (!Store.UpsertFactorInstance(Remaining,Tick,Error)) return false;
+    auto Debit=MakeShared<FJsonObject>();
+    Debit->SetStringField(TEXT("source_event_id"),OperationReceipt.ToString());
+    Debit->SetStringField(TEXT("recipient_instance_id"),Recipient.ToString());
+    Debit->SetStringField(TEXT("qualification_receipt_id"),QualificationId.ToString());
+    Debit->SetObjectField(TEXT("source_snapshot"),Donor.Evidence);
+    if (!Emit(Store,Donor.DispositionReceipt,TEXT("factor.contribution_spent"),Remaining.OwnerEntityId,Tick,Debit,
+        {OperationReceipt,QualificationId,Request.SourceEventId,Remaining.FactorInstanceId,Recipient,Request.SubjectId},Error)) return false;
+    return Mutation.Commit();
+}

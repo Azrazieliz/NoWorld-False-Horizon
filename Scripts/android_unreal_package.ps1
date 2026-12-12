@@ -181,6 +181,12 @@ if ($InstallOnDevice -and -not $ExpectedSignerSha256) {
     throw "Installation requires the existing Android signing certificate fingerprint for continuity."
 }
 
+$AsterionPreparation = Join-Path $Root "Scripts\prepare_asterion_native.py"
+$AsterionArgs = @($AsterionPreparation, "--platform", "Android/arm64-v8a", "--materialize")
+if ($python.Name -eq "py.exe") { $AsterionArgs = @("-3") + $AsterionArgs }
+$AsterionBefore = Invoke-Checked -FilePath $python.Source -Arguments $AsterionArgs | ConvertFrom-Json
+Write-Host "Asterion Android dependency: $($AsterionBefore.binary_evidence)"
+
 Write-Host "=== Android SDK verification ===" -ForegroundColor Cyan
 Invoke-Checked -FilePath $RunUAT -Arguments @(
     "Turnkey",
@@ -214,6 +220,15 @@ $Artifact = Get-ChildItem -LiteralPath $ArchiveDirectory -Recurse -Filter "*.apk
 if (-not $Artifact) {
     throw "RunUAT exited but produced no NEW nontrivial Android APK for this exact build; older APKs are rejected."
 }
+$AsterionVerifyArgs = @($AsterionArgs | Where-Object { $_ -ne "--materialize" })
+$AsterionAfter = Invoke-Checked -FilePath $python.Source -Arguments ($AsterionVerifyArgs + @("--apk", $Artifact.FullName)) | ConvertFrom-Json
+if ($AsterionBefore.binary_sha256 -ne $AsterionAfter.binary_sha256) {
+    throw "Asterion native dependency changed during Android packaging."
+}
+$AfterCommit = (& git -C $Root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $AfterCommit -ne $SourceCommit) { throw "Source commit changed during Android packaging." }
+$TrackedChanges = @(& git -C $Root status --porcelain --untracked-files=no)
+if ($LASTEXITCODE -ne 0 -or $TrackedChanges.Count -ne 0) { throw "Tracked source changed during Android packaging." }
 # Verify actual Android application signature and package identity.
 $SdkRoot = if ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { $PreferredSdkRoot }
 $BuildTools = Get-ChildItem -LiteralPath (Join-Path $SdkRoot "build-tools") -Directory |
@@ -252,6 +267,7 @@ $Receipt = [ordered]@{
     apk_sha256 = (Get-FileHash -LiteralPath $Artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     apk_size_bytes = [long]$Artifact.Length
     native_build = "RunUAT BuildCookRun"
+    asterion_dependency = $AsterionAfter
     application_carrier = $Carrier.package
     application_carrier_sha256 = $Carrier.sha256
     win64_technical_evidence = $Win64Evidence
@@ -263,7 +279,7 @@ $Receipt = [ordered]@{
     device_execution_verified = $false
     owner_phone_accepted = $false
 }
-$Receipt | ConvertTo-Json | Set-Content -LiteralPath $ReceiptPath -Encoding UTF8
+$Receipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ReceiptPath -Encoding UTF8
 Write-Host "Signed Android package generated and verified; delivery and gameplay acceptance are separate." -ForegroundColor Green
 Write-Host "Build receipt: $ReceiptPath"
 Write-Host "APK: $($Artifact.FullName)" -ForegroundColor Green
@@ -279,7 +295,7 @@ if ($InstallOnDevice) {
     $DeviceSerial = ($Connected[0] -split '\s+')[0]
     Invoke-Checked -FilePath $Adb -Arguments @("-s", $DeviceSerial, "install", "-r", $Artifact.FullName)
     $Receipt["installed_on_authorized_device"] = $true
-    $Receipt | ConvertTo-Json | Set-Content -LiteralPath $ReceiptPath -Encoding UTF8
+    $Receipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ReceiptPath -Encoding UTF8
     Write-Host "Native APK installed on the connected Android device; execution is not yet verified." -ForegroundColor Green
     Write-Host "Owner gameplay acceptance remains outstanding." -ForegroundColor Yellow
 }

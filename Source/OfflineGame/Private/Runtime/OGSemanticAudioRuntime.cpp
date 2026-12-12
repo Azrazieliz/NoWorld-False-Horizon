@@ -13,6 +13,8 @@
 #include "Kismet/GameplayStatics.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
+#include "Misc/ScopeExit.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundWave.h"
@@ -24,26 +26,43 @@ namespace
     template<typename T>
     T* ResolveExactAudioAsset(T* Hard,const TSoftObjectPtr<T>& Soft)
     {
-        if (Hard) return Hard;
+        if (Hard) return IsValid(Hard)?Hard:nullptr;
         auto* Loaded=Soft.Get();
-        return Loaded && FSoftObjectPath(Loaded)==Soft.ToSoftObjectPath()?Loaded:nullptr;
+        return IsValid(Loaded) && FSoftObjectPath(Loaded)==Soft.ToSoftObjectPath()?Loaded:nullptr;
     }
 
-    bool VerifyEventPaths(const FOGSemanticAudioEventDefinition& Definition,const FOGDefinitionConsumerLease* Lease,
-        FOGOptionalPackageHost* Host,FString& Error)
+    // A definition snapshot is not a GC root. Keep its hard references alive
+    // while host callbacks may unregister the original reflected definition.
+    struct FAudioDefinitionReferences
     {
+        TStrongObjectPtr<USoundBase> Sound;
+        TStrongObjectPtr<USoundAttenuation> Attenuation;
+        TStrongObjectPtr<UForceFeedbackEffect> Haptic;
+        explicit FAudioDefinitionReferences(const FOGSemanticAudioEventDefinition& Definition)
+            : Sound(Definition.Sound.Get()), Attenuation(Definition.Attenuation.Get()), Haptic(Definition.Haptic.Get()) {}
+    };
+
+    bool VerifyEventPaths(const FOGSemanticAudioEventDefinition& Definition,
+        TSharedPtr<FOGDefinitionConsumerLease> Lease,FOGOptionalPackageHost* Host,
+        TFunctionRef<bool()> IsCurrent,FString& Error)
+    {
+        const FAudioDefinitionReferences References(Definition);
         const auto Verify=[&](const UObject* Loaded,const FSoftObjectPath& Path)
         {
+            if (!IsCurrent()) return false;
+            if (Loaded && !IsValid(Loaded)) return false;
             // An already-created local transient sound has no installed file
             // to borrow. Ordinary package paths always need explicit proof.
             if (Loaded && Loaded->GetOutermost()==GetTransientPackage()) return true;
             if (Path.IsNull()) return true;
-            if (Lease) return Lease->ValidateAsset(Path,Error);
-            return FOGDefinitionConsumerLease::ForBase(Host,Path,Error).IsValid();
+            const bool bVerified=Lease?Lease->ValidateAsset(Path,Error):
+                FOGDefinitionConsumerLease::ForBase(Host,Path,Error).IsValid();
+            // The verification callback may release the definition or its host.
+            return bVerified && IsCurrent();
         };
-        return Verify(Definition.Sound.Get(),Definition.Sound?FSoftObjectPath(Definition.Sound.Get()):Definition.SoftSound.ToSoftObjectPath()) &&
-            Verify(Definition.Attenuation.Get(),Definition.Attenuation?FSoftObjectPath(Definition.Attenuation.Get()):Definition.SoftAttenuation.ToSoftObjectPath()) &&
-            Verify(Definition.Haptic.Get(),Definition.Haptic?FSoftObjectPath(Definition.Haptic.Get()):Definition.SoftHaptic.ToSoftObjectPath());
+        return Verify(References.Sound.Get(),Definition.Sound?FSoftObjectPath(Definition.Sound.Get()):Definition.SoftSound.ToSoftObjectPath()) &&
+            Verify(References.Attenuation.Get(),Definition.Attenuation?FSoftObjectPath(Definition.Attenuation.Get()):Definition.SoftAttenuation.ToSoftObjectPath()) &&
+            Verify(References.Haptic.Get(),Definition.Haptic?FSoftObjectPath(Definition.Haptic.Get()):Definition.SoftHaptic.ToSoftObjectPath());
     }
 
     constexpr int32 MaxOwnedEvents = 32;
@@ -69,7 +88,8 @@ UOGSemanticAudioRuntime::UOGSemanticAudioRuntime()
 
 bool UOGSemanticAudioRuntime::IsLocalPresentation() const
 {
-    if (!GetWorld() || GetWorld()->GetNetMode() == NM_DedicatedServer) return false;
+    if (!IsInGameThread() || !IsValid(this) || !IsValid(GetOwner()) ||
+        GetOwner()->IsActorBeingDestroyed() || !GetWorld() || GetWorld()->GetNetMode() == NM_DedicatedServer) return false;
     const APawn* Pawn = Cast<APawn>(GetOwner());
     return !Pawn || Pawn->IsLocallyControlled();
 }
@@ -190,7 +210,8 @@ void UOGSemanticAudioRuntime::RegisterEventDefinition(FName EventName, const FOG
 bool UOGSemanticAudioRuntime::RegisterDefinition(FName EventName,FOGSemanticAudioEventDefinition Clean,
     TSharedPtr<FOGDefinitionConsumerLease> Source)
 {
-    if (EventName.IsNone() || bCancellingPresentation || bDiscardingSources || bEndingPresentation) return false;
+    if (!IsInGameThread() || EventName.IsNone() || bCancellingPresentation || bDiscardingSources || bEndingPresentation) return false;
+    const FAudioDefinitionReferences References(Clean);
     const uint64 Registration=++DefinitionGeneration;
     TSharedPtr<FOGDefinitionConsumerLease> RetainedSource;
     EventSources.RemoveAndCopyValue(EventName,RetainedSource);
@@ -218,17 +239,45 @@ bool UOGSemanticAudioRuntime::RegisterDefinition(FName EventName,FOGSemanticAudi
 bool UOGSemanticAudioRuntime::RegisterVerifiedEventDefinition(FName EventName,
     const FOGSemanticAudioEventDefinition& Definition,const TSharedPtr<FOGDefinitionConsumerLease>& Source,FString& Error)
 {
-    if (EventName.IsNone() || !Source || !VerifyEventPaths(Definition,Source.Get(),nullptr,Error)) return false;
-    if (RegisterDefinition(EventName,Definition,Source)) return true;
-    Error=TEXT("The semantic audio source changed during registration."); return false;
+    if (!IsInGameThread() || EventName.IsNone() || !Source || bEndingPresentation ||
+        bCancellingPresentation || bDiscardingSources) return false;
+    const auto Snapshot=Definition;
+    const FAudioDefinitionReferences References(Snapshot);
+    const auto RetainedSource=Source;
+    const uint64 Registration=DefinitionGeneration;
+    const auto IsCurrent=[&]()
+    {
+        return Registration==DefinitionGeneration && IsValid(this) &&
+            !bEndingPresentation && !bCancellingPresentation && !bDiscardingSources;
+    };
+    if (VerifyEventPaths(Snapshot,RetainedSource,nullptr,IsCurrent,Error) && IsCurrent() &&
+        RegisterDefinition(EventName,Snapshot,RetainedSource)) return true;
+    if (Error.IsEmpty()) Error=TEXT("The semantic audio source changed during registration.");
+    return false;
 }
 
-bool UOGSemanticAudioRuntime::ValidateEventSource(FName EventName,const FOGSemanticAudioEventDefinition& Definition) const
+bool UOGSemanticAudioRuntime::IsStartCurrent(FName EventName,uint64 Generation,
+    const FOGSemanticAudioEventDefinition& Definition) const
+{
+    return Generation==DefinitionGeneration && StartingEvents.Contains(EventName) &&
+        !InterruptedStarts.Contains(EventName) && Definitions.Contains(EventName) &&
+        !bCancellingPresentation && !bDiscardingSources && !bEndingPresentation &&
+        IsLocalPresentation() && (!Definition.bWorldOnly || bWorldActive);
+}
+
+bool UOGSemanticAudioRuntime::ValidateEventSource(FName EventName,
+    const FOGSemanticAudioEventDefinition& Definition,uint64 Generation) const
 {
     FString Error;
-    const auto* Source=EventSources.Find(EventName);
+    const auto RetainedSource=EventSources.FindRef(EventName);
+    const auto RetainedCore=PackageCore;
     auto* Host=PackageCore.IsValid()?PackageCore->GetOptionalPackageHost():nullptr;
-    return VerifyEventPaths(Definition,Source?Source->Get():nullptr,Host,Error);
+    const auto IsCurrent=[&]()
+    {
+        return IsStartCurrent(EventName,Generation,Definition) && RetainedCore==PackageCore &&
+            (!RetainedCore.IsValid()?Host==nullptr:RetainedCore->GetOptionalPackageHost()==Host);
+    };
+    return VerifyEventPaths(Definition,RetainedSource,Host,IsCurrent,Error) && IsCurrent();
 }
 
 void UOGSemanticAudioRuntime::DiscardVerifiedEventSources()
@@ -295,23 +344,34 @@ bool UOGSemanticAudioRuntime::PlaySemanticEvent(FName EventName, FVector Locatio
 
 bool UOGSemanticAudioRuntime::PlaySemanticEventWithEnvelope(FName EventName,FVector Location,float InitialEnvelopeGain)
 {
-    if (bCancellingPresentation || bDiscardingSources || bEndingPresentation ||
+    if (!IsInGameThread() || bCancellingPresentation || bDiscardingSources || bEndingPresentation ||
         !FMath::IsFinite(InitialEnvelopeGain) || InitialEnvelopeGain<0.f || InitialEnvelopeGain>1.f) return false;
-    const auto* Def = Definitions.Find(EventName);
-    if (!Def || !IsLocalPresentation() || (Def->bWorldOnly && !bWorldActive) || Location.ContainsNaN()) return false;
+    const auto* Found = Definitions.Find(EventName);
+    if (!Found || !IsLocalPresentation() || (Found->bWorldOnly && !bWorldActive) ||
+        Location.ContainsNaN() || StartingEvents.Contains(EventName)) return false;
+    const auto Def=*Found;
+    const FAudioDefinitionReferences References(Def);
+    const auto RetainedSource=EventSources.FindRef(EventName);
     const double Now = GetWorld()->GetTimeSeconds();
     if (const double* Last = LastPlayedAt.Find(EventName))
-        if (Now - *Last < Def->CooldownSeconds) return false;
+        if (Now - *Last < Def.CooldownSeconds) return false;
     if (PendingEvents.ContainsByPredicate([EventName](const FPendingEvent& P) { return P.Name == EventName; }))
         return false;
 
-    if (!ValidateEventSource(EventName,*Def)) return false;
+    const uint64 Generation=DefinitionGeneration;
+    StartingEvents.Add(EventName);
+    bool bOwnStart=true;
+    ON_SCOPE_EXIT
+    {
+        if (bOwnStart) { StartingEvents.Remove(EventName); InterruptedStarts.Remove(EventName); }
+    };
+    if (!ValidateEventSource(EventName,Def,Generation)) return false;
 
     TArray<FSoftObjectPath> Paths;
-    if (!Def->Sound && !Def->SoftSound.IsNull() && !Def->SoftSound.IsValid()) Paths.AddUnique(Def->SoftSound.ToSoftObjectPath());
-    if (!Def->Attenuation && !Def->SoftAttenuation.IsNull() && !Def->SoftAttenuation.IsValid()) Paths.AddUnique(Def->SoftAttenuation.ToSoftObjectPath());
-    if (AppliedProfile.bHapticsEnabled && !Def->Haptic && !Def->SoftHaptic.IsNull() && !Def->SoftHaptic.IsValid())
-        Paths.AddUnique(Def->SoftHaptic.ToSoftObjectPath());
+    if (!Def.Sound && !Def.SoftSound.IsNull() && !Def.SoftSound.IsValid()) Paths.AddUnique(Def.SoftSound.ToSoftObjectPath());
+    if (!Def.Attenuation && !Def.SoftAttenuation.IsNull() && !Def.SoftAttenuation.IsValid()) Paths.AddUnique(Def.SoftAttenuation.ToSoftObjectPath());
+    if (AppliedProfile.bHapticsEnabled && !Def.Haptic && !Def.SoftHaptic.IsNull() && !Def.SoftHaptic.IsValid())
+        Paths.AddUnique(Def.SoftHaptic.ToSoftObjectPath());
     if (!Paths.IsEmpty())
     {
         if (PendingEvents.Num() >= MaxOwnedEvents) return false;
@@ -326,39 +386,58 @@ bool UOGSemanticAudioRuntime::PlaySemanticEventWithEnvelope(FName EventName,FVec
             Paths, FStreamableDelegate::CreateUObject(this, &UOGSemanticAudioRuntime::FinishPendingEvent, Token),
             FStreamableManager::DefaultAsyncLoadPriority, false, true);
         if (!Pending.Handle) return false;
+        if (!IsStartCurrent(EventName,Generation,Def) || PendingEvents.Num()>=MaxOwnedEvents)
+        { Pending.Handle->CancelHandle(); return false; }
         const auto Started=Pending.Handle;
         PendingEvents.Add(MoveTemp(Pending));
+        // Completion can be synchronous. Transfer ownership before invoking it.
+        StartingEvents.Remove(EventName);
+        InterruptedStarts.Remove(EventName);
+        bOwnStart=false;
         Started->StartStalledHandle();
         return true;
     }
-    return PlayResolvedEvent(EventName, *Def, Location, InitialEnvelopeGain);
+    return PlayResolvedEvent(EventName,Def,Location,InitialEnvelopeGain,Generation);
 }
 
 void UOGSemanticAudioRuntime::FinishPendingEvent(uint64 Token)
 {
+    if (!IsInGameThread()) return;
     const int32 Index = PendingEvents.IndexOfByPredicate([Token](const FPendingEvent& P) { return P.Token == Token; });
     if (Index == INDEX_NONE) return;
     if (PendingEvents[Index].bPaused) { PendingEvents[Index].bReady=true; return; }
     FPendingEvent Pending = MoveTemp(PendingEvents[Index]);
     PendingEvents.RemoveAt(Index);
-    auto* Def = Definitions.Find(Pending.Name);
-    if (!Def || bCancellingPresentation || bDiscardingSources || bEndingPresentation ||
-        !IsLocalPresentation() || (Def->bWorldOnly && !bWorldActive)) return;
-    if (!ValidateEventSource(Pending.Name,*Def)) return;
+    const auto* Found = Definitions.Find(Pending.Name);
+    if (!Found || bCancellingPresentation || bDiscardingSources || bEndingPresentation ||
+        !IsLocalPresentation() || (Found->bWorldOnly && !bWorldActive) ||
+        StartingEvents.Contains(Pending.Name)) return;
+    const auto Def=*Found;
+    const FAudioDefinitionReferences References(Def);
+    const auto RetainedSource=EventSources.FindRef(Pending.Name);
+    const uint64 Generation=DefinitionGeneration;
+    StartingEvents.Add(Pending.Name);
+    ON_SCOPE_EXIT { StartingEvents.Remove(Pending.Name); InterruptedStarts.Remove(Pending.Name); };
+    if (!ValidateEventSource(Pending.Name,Def,Generation)) return;
+    // Reacquire the map entry only after the callback boundary. The generation
+    // check above ensures it is still the exact definition that was verified.
+    auto* Current=Definitions.Find(Pending.Name);
+    if (!Current) return;
     // Hold resolved assets through reflected definition references after releasing the handle.
-    if (!Def->Sound) Def->Sound = ResolveExactAudioAsset(Def->Sound.Get(),Def->SoftSound);
-    if (!Def->Attenuation) Def->Attenuation = ResolveExactAudioAsset(Def->Attenuation.Get(),Def->SoftAttenuation);
-    if (!Def->Haptic) Def->Haptic = ResolveExactAudioAsset(Def->Haptic.Get(),Def->SoftHaptic);
-    PlayResolvedEvent(Pending.Name, *Def, Pending.Location, Pending.InitialEnvelopeGain);
+    if (!Current->Sound) Current->Sound = ResolveExactAudioAsset(Def.Sound.Get(),Def.SoftSound);
+    if (!Current->Attenuation) Current->Attenuation = ResolveExactAudioAsset(Def.Attenuation.Get(),Def.SoftAttenuation);
+    if (!Current->Haptic) Current->Haptic = ResolveExactAudioAsset(Def.Haptic.Get(),Def.SoftHaptic);
+    PlayResolvedEvent(Pending.Name,*Current,Pending.Location,Pending.InitialEnvelopeGain,Generation);
 }
 
 bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
-    const FOGSemanticAudioEventDefinition& Definition, const FVector& Location,float InitialEnvelopeGain)
+    FOGSemanticAudioEventDefinition Definition,const FVector& Location,float InitialEnvelopeGain,uint64 Generation)
 {
-    if (ActiveEvents.Num() >= MaxOwnedEvents || !GetWorld()) return false;
-    USoundBase* Sound = ResolveExactAudioAsset(Definition.Sound.Get(),Definition.SoftSound);
-    USoundAttenuation* Attenuation = ResolveExactAudioAsset(Definition.Attenuation.Get(),Definition.SoftAttenuation);
-    UForceFeedbackEffect* Haptic = ResolveExactAudioAsset(Definition.Haptic.Get(),Definition.SoftHaptic);
+    if (ActiveEvents.Num() >= MaxOwnedEvents || !IsStartCurrent(EventName,Generation,Definition)) return false;
+    const auto RetainedSource=EventSources.FindRef(EventName);
+    const TStrongObjectPtr<USoundBase> Sound(ResolveExactAudioAsset(Definition.Sound.Get(),Definition.SoftSound));
+    const TStrongObjectPtr<USoundAttenuation> Attenuation(ResolveExactAudioAsset(Definition.Attenuation.Get(),Definition.SoftAttenuation));
+    const TStrongObjectPtr<UForceFeedbackEffect> Haptic(ResolveExactAudioAsset(Definition.Haptic.Get(),Definition.SoftHaptic));
     FActiveEvent Event;
     Event.Name = EventName;
     Event.Definition = Definition;
@@ -366,11 +445,18 @@ bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
     Event.Sequence = NextSequence++;
     Event.EnvelopeFrom = Event.EnvelopeTo = InitialEnvelopeGain;
     Event.EnvelopeStartedAt = Event.MixStartedAt = Event.StartedAt;
+    bool bPublished=false;
+    // Staged native objects are not published until every callback has returned.
+    // The local source reference outlives this cleanup on interrupted starts.
+    ON_SCOPE_EXIT { if (!bPublished) StopActiveEvent(Event); };
 
     // A spatial event must have authored attenuation to avoid an unbounded loud source.
-    if (Sound && (!Definition.bSpatial || Attenuation))
+    if (Sound.IsValid() && (!Definition.bSpatial || Attenuation.IsValid()))
     {
-        UAudioComponent* Audio = NewObject<UAudioComponent>(GetOwner() ? GetOwner() : static_cast<UObject*>(this));
+        TStrongObjectPtr<UAudioComponent> NativeAudio(NewObject<UAudioComponent>(GetOwner()));
+        auto* Audio=NativeAudio.Get();
+        if (!IsValid(Audio)) return false;
+        Event.Audio=Audio;
         Audio->bAutoActivate = false;
         Audio->bAutoDestroy = false;
         Audio->bStopWhenOwnerDestroyed = true;
@@ -379,9 +465,9 @@ bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
         Audio->bSuppressSubtitles = !Definition.Captions.IsEmpty();
         // Verified UE 5.8 API: set the per-component override before registration/play.
         Audio->SoundClassOverride = GetRoute(Definition.Category);
-        Audio->SetSound(Sound);
+        Audio->SetSound(Sound.Get());
         Audio->OnAudioPlaybackPercentNative.AddUObject(this,&ThisClass::ObserveNativeSourceTime);
-        if (Definition.bSpatial) Audio->SetAttenuationSettings(Attenuation);
+        if (Definition.bSpatial) Audio->SetAttenuationSettings(Attenuation.Get());
         else
         {
             FSoundAttenuationSettings TwoDimensional;
@@ -392,11 +478,18 @@ bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
         }
         Audio->SetVolumeMultiplier(GetInstanceGain(Event));
         Audio->RegisterComponentWithWorld(GetWorld());
+        if (!IsStartCurrent(EventName,Generation,Definition) || !IsValid(Audio)) return false;
         Audio->SetWorldLocation(Location);
-        for (const auto& Pair : EnvironmentParameters) Audio->SetFloatParameter(Pair.Key, Pair.Value);
+        const auto Parameters=EnvironmentParameters;
+        for (const auto& Pair : Parameters)
+        {
+            if (!IsStartCurrent(EventName,Generation,Definition) || !IsValid(Audio)) return false;
+            Audio->SetFloatParameter(Pair.Key, Pair.Value);
+        }
+        if (!IsStartCurrent(EventName,Generation,Definition) || !IsValid(Audio)) return false;
         OwnedAudio.Add(Audio);
-        Event.Audio = Audio;
         Audio->Play();
+        if (!IsStartCurrent(EventName,Generation,Definition) || !IsValid(Audio)) return false;
         Event.bSoundStarted = Audio->IsPlaying();
         if (!Event.bSoundStarted)
         {
@@ -406,29 +499,35 @@ bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
         }
     }
 
+    if (!IsStartCurrent(EventName,Generation,Definition)) return false;
     const APawn* Pawn = Cast<APawn>(GetOwner());
-    if (Haptic && Pawn && Pawn->IsLocallyControlled() && AppliedProfile.bHapticsEnabled
+    if (Haptic.IsValid() && Pawn && Pawn->IsLocallyControlled() && AppliedProfile.bHapticsEnabled
         && SafeUnit(AppliedProfile.HapticsIntensity) > 0.0f && Definition.HapticGain > 0.0f)
     {
-        UForceFeedbackComponent* Feedback = NewObject<UForceFeedbackComponent>(GetOwner());
+        TStrongObjectPtr<UForceFeedbackComponent> NativeFeedback(NewObject<UForceFeedbackComponent>(GetOwner()));
+        auto* Feedback=NativeFeedback.Get();
+        if (!IsValid(Feedback)) return false;
+        Event.Feedback=Feedback;
         Feedback->bAutoActivate = false;
         Feedback->bAutoDestroy = false;
         Feedback->bStopWhenOwnerDestroyed = true;
-        Feedback->SetForceFeedbackEffect(Haptic);
+        Feedback->SetForceFeedbackEffect(Haptic.Get());
         Feedback->SetIntensityMultiplier(SafeUnit(AppliedProfile.HapticsIntensity) * Definition.HapticGain);
         if (GetOwner()->GetRootComponent()) Feedback->SetupAttachment(GetOwner()->GetRootComponent());
         Feedback->RegisterComponentWithWorld(GetWorld());
+        if (!IsStartCurrent(EventName,Generation,Definition) || !IsValid(Feedback)) return false;
         OwnedFeedback.Add(Feedback);
-        Event.Feedback = Feedback;
         Feedback->Play();
     }
 
     const bool bCaption = !Definition.Captions.IsEmpty() && (Event.bSoundStarted || Definition.bAllowCaptionWithoutSound);
-    if (!Event.bSoundStarted && !Event.Feedback.IsValid() && !bCaption) return false;
+    if ((!Event.bSoundStarted && !Event.Feedback.IsValid() && !bCaption) ||
+        !IsStartCurrent(EventName,Generation,Definition) || ActiveEvents.Num()>=MaxOwnedEvents) return false;
     LastPlayedAt.Add(EventName, Event.StartedAt);
     const TWeakObjectPtr<UAudioComponent> PlayedAudio = Event.Audio;
     const uint64 Sequence=Event.Sequence;
     ActiveEvents.Add(MoveTemp(Event));
+    bPublished=true;
     SetComponentTickEnabled(true);
     UpdateCaption();
     const auto StillActive=[&](const FActiveEvent& Instance){return Instance.Sequence==Sequence;};
@@ -526,6 +625,8 @@ bool UOGSemanticAudioRuntime::ReadSemanticTransport(FName Name,FOGSemanticAudioT
 
 void UOGSemanticAudioRuntime::StopSemanticEvent(FName EventName)
 {
+    if (!IsInGameThread()) return;
+    if (StartingEvents.Contains(EventName)) InterruptedStarts.Add(EventName);
     // Detach ownership before native stops can invoke user callbacks.
     TArray<FPendingEvent> Abandoned;
     TArray<FActiveEvent> Retired;

@@ -4,6 +4,9 @@
 #include "Persistence/OGWorldStore.h"
 #include "Progression/OGProgressionRecords.h"
 
+struct FOGCharacterAdvancementRequest;
+namespace OGAdvancement { struct FResolvedFactorSource; }
+
 /** Read-only causal projection. An ancestral constituent predates formation;
  * later incorporation contributes at its own exact receipt-backed chronology. */
 struct OFFLINEGAME_API FOGFactorCausalContribution
@@ -60,5 +63,10 @@ private:
     bool ApplyQualifiedDevelopment(const FOGFactorInstanceRecord& Factor,
         const TArray<FOGFactorLineageRecord>& Parents,const FOGEntityId& Qualification,
         const FOGEntityId& ReceiptId,int64 WorldTick,FString& Error);
+    // Spend only the exact qualified donor contribution inside its recipient operation.
+    // The raw persistence writer stays private to this service.
+    bool CommitQualifiedContribution(const FOGCharacterAdvancementRequest& Request,
+        const OGAdvancement::FResolvedFactorSource& Donor,const FOGEntityId& QualificationId,
+        const FOGEntityId& OperationReceipt,const FOGEntityId& Recipient,int64 Tick,FString& Error);
     IOGWorldStore& Store;
 };

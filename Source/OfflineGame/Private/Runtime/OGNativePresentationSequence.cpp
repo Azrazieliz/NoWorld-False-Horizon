@@ -15,6 +15,8 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "UObject/StrongObjectPtr.h"
+#include "Misc/ScopeExit.h"
 
 namespace
 {
@@ -159,19 +161,24 @@ void UOGNativePresentationSequenceReceiver::ActivateDefinition_Implementation()
 }
 void UOGNativePresentationSequenceReceiver::FindMotion()
 {
-    if (!IsActive() || !GetOwner()) return;
-    if (Motion.IsValid() && Motion->GetOwner()==GetOwner()) return;
+    if (!IsActive() || !IsValid(GetOwner()) || bReleasing) return;
+    // A surviving controller on the same actor need not own the current body.
+    // Reconcile against the exact registered multipart/native binding.
     TArray<USkeletalMeshComponent*> Parts; UOGSharedMotionControllerComponent* Actual=nullptr; FString Error;
     if (!UOGInteractionParticipantComponent::DiscoverNativeBinding(GetOwner(),Parts,Actual,Error)) Actual=nullptr;
-    if (Motion.Get()==Actual) return;
+    if (Motion.Get()==Actual && (Actual || !MotionStartHandle.IsValid())) return;
+    const TWeakObjectPtr<UOGSharedMotionControllerComponent> Candidate=Actual;
     EndSequence(true,true);
+    if (!IsActive() || !Prepared || !Source || bReleasing) return;
     if (Motion.IsValid())
     {
         Motion->OnNativeMotionStarted.Remove(MotionStartHandle); Motion->OnNativeMotionFinished.Remove(MotionFinishHandle);
         RemoveTickPrerequisiteComponent(Motion.Get());
     }
-    Motion=Actual; MotionStartHandle.Reset(); MotionFinishHandle.Reset();
-    if (!Actual) return;
+    Motion.Reset(); MotionStartHandle.Reset(); MotionFinishHandle.Reset();
+    Actual=Candidate.Get();
+    if (!Actual || !Actual->IsRegistered() || Actual->GetOwner()!=GetOwner()) return;
+    Motion=Actual;
     AddTickPrerequisiteComponent(Actual);
     MotionStartHandle=Actual->OnNativeMotionStarted.AddUObject(this,&ThisClass::HandleMotionStarted);
     MotionFinishHandle=Actual->OnNativeMotionFinished.AddUObject(this,&ThisClass::HandleMotionFinished);
@@ -197,22 +204,39 @@ bool UOGNativePresentationSequenceReceiver::ResolveLocalViewer(const FOGNativePr
 void UOGNativePresentationSequenceReceiver::HandleMotionStarted(UOGSharedMotionControllerComponent* Actual,uint64 Generation)
 {
     if (Actual!=Motion.Get() || !IsActive() || bReleasing || bEnding) return;
+    // A start broadcast may precede the next receiver tick after body replacement.
+    TArray<USkeletalMeshComponent*> Parts; UOGSharedMotionControllerComponent* Current=nullptr; FString Error;
+    if (!UOGInteractionParticipantComponent::DiscoverNativeBinding(GetOwner(),Parts,Current,Error) || Current!=Actual)
+    { FindMotion(); return; }
     ObservedGeneration=Generation;
     EndSequence(true);
     BeginSequence(Generation,false);
 }
+bool UOGNativePresentationSequenceReceiver::IsSequenceCurrent(uint64 Epoch) const
+{
+    return SequenceEpoch==Epoch && IsActive() && !bReleasing && !bEnding &&
+        IsValid(Prepared.Get()) && Prepared->Rules.IsValidIndex(ActiveRule) && Source.IsValid();
+}
+
 void UOGNativePresentationSequenceReceiver::BeginSequence(uint64 Generation,bool LateJoin)
 {
-    if (bEnding || !Prepared || !Motion.IsValid() || !Motion->IsPlayingAction() ||
+    if (!IsActive() || bEnding || bReleasing || !Prepared || !Motion.IsValid() || !Motion->IsPlayingAction() ||
         Motion->GetPlaybackGeneration()!=Generation || !Source) return;
-    const auto* Rule=Prepared->Select(Motion->CurrentAction,Motion->CurrentSourceClipId);
+    const uint64 Epoch=++SequenceEpoch;
+    const TStrongObjectPtr<UOGNativePresentationSequenceDefinition> Definition(Prepared.Get());
+    const auto RetainedSource=Source;
+    const auto ControllerMotion=Motion;
+    const auto* Rule=Definition->Select(Motion->CurrentAction,Motion->CurrentSourceClipId);
     FString Error;
-    if (!Rule || !Source->ValidateResidency(Error)) return;
+    if (!Rule || !RetainedSource->ValidateResidency(Error) || SequenceEpoch!=Epoch ||
+        Prepared.Get()!=Definition.Get() || Source!=RetainedSource || Motion!=ControllerMotion ||
+        !IsActive() || bEnding || bReleasing || !Motion.IsValid() ||
+        !Motion->IsPlayingAction() || Motion->GetPlaybackGeneration()!=Generation) return;
     APlayerController* Controller=nullptr;
     if (!ResolveLocalViewer(*Rule,Controller)) return;
     const double Duration=Motion->GetSourceDurationSeconds();
     if (!FMath::IsFinite(Duration) || Duration<=0) return;
-    if ((Rule->bCameraEnabled && Rule->Camera.Keys.Last().SourceSeconds>Duration) ||
+    if ((Rule->bCameraEnabled && (Rule->Camera.Keys.IsEmpty() || Rule->Camera.Keys.Last().SourceSeconds>Duration)) ||
         Rule->AudioCues.ContainsByPredicate([&](const auto& Cue){return Cue.SourceSeconds>Duration;}))
     { Status=TEXT("Presentation keys extend beyond the actual shared source animation."); return; }
     ActiveRule=Prepared->Rules.IndexOfByPredicate([&](const auto& Candidate){return &Candidate==Rule;});
@@ -223,23 +247,42 @@ void UOGNativePresentationSequenceReceiver::BeginSequence(uint64 Generation,bool
     bPaused=false; bCameraPresented=false;
     CinematicKey=TEXT("native_sequence|")+Prepared->DefinitionId.ToString()+TEXT("|")+Rule->RuleId.ToString()+TEXT("|")+Motion->CurrentSourceClipId.ToString();
     if (Rule->bCameraEnabled && Camera.IsValid() && CameraAllowed(*Rule))
-        Camera->Request(this,Controller,{GetOwner()},Rule->Camera,Source,CameraHandle,Error);
-    if (!Rule->AudioCues.IsEmpty()) EnsureAudio(*Controller);
+    {
+        const auto Director=Camera;
+        FGuid Candidate;
+        const bool bRequested=Director->Request(this,Controller,{GetOwner()},Rule->Camera,RetainedSource,Candidate,Error);
+        if (!IsSequenceCurrent(Epoch))
+        {
+            if (Director.IsValid() && Candidate.IsValid()) Director->Release(Candidate,this,true);
+            return;
+        }
+        if (bRequested) CameraHandle=Candidate;
+    }
+    if (!Rule->AudioCues.IsEmpty() && Viewer.IsValid()) EnsureAudio(*Viewer.Get());
+    if (!IsSequenceCurrent(Epoch)) return;
     Status.Reset(); AdvanceSequence(true,LateJoin);
 }
 bool UOGNativePresentationSequenceReceiver::EnsureAudio(APlayerController& Controller)
 {
+    const uint64 Epoch=SequenceEpoch;
     AActor* Owner=Controller.GetPawn()?static_cast<AActor*>(Controller.GetPawn()):static_cast<AActor*>(&Controller);
-    if (Audio.IsValid() && Audio->GetOwner()==Owner) return true;
-    RetireAudio(true,true,true); Audio.Reset();
+    if (!IsSequenceCurrent(Epoch) || !IsValid(Owner)) return false;
+    if (Audio.IsValid() && Audio->GetOwner()==Owner && Audio->IsRegistered()) return true;
+    const TWeakObjectPtr<AActor> AudioOwner=Owner;
+    RetireAudio(true,true,true);
+    if (!IsSequenceCurrent(Epoch) || !AudioOwner.IsValid()) return false;
+    Audio.Reset();
     if (CreatedAudio)
     {
         if (auto* OldOwner=CreatedAudio->GetOwner()) OldOwner->RemoveInstanceComponent(CreatedAudio);
-        CreatedAudio->DestroyComponent(); CreatedAudio=nullptr;
+        auto* Retired=CreatedAudio.Get(); CreatedAudio=nullptr;
+        Retired->DestroyComponent();
     }
+    if (!IsSequenceCurrent(Epoch) || !AudioOwner.IsValid()) return false;
+    Owner=AudioOwner.Get();
     TInlineComponentArray<UOGSemanticAudioRuntime*> Existing; Owner->GetComponents(Existing);
     for (auto* Runtime:Existing)
-        if (IsValid(Runtime) && !Runtime->ComponentTags.Contains(TEXT("OG.Sequence.PrivateAudio")))
+        if (IsValid(Runtime) && Runtime->IsRegistered() && !Runtime->ComponentTags.Contains(TEXT("OG.Sequence.PrivateAudio")))
         { Audio=Runtime; break; }
     if (!Audio.IsValid())
     {
@@ -248,40 +291,73 @@ bool UOGNativePresentationSequenceReceiver::EnsureAudio(APlayerController& Contr
         CreatedAudio->ComponentTags.Add(TEXT("OG.PresentationPersistent"));
         CreatedAudio->ComponentTags.Add(TEXT("OG.Sequence.PrivateAudio"));
         CreatedAudio->ConfigureRoutes(nullptr,nullptr,nullptr,nullptr,false,false);
-        Owner->AddInstanceComponent(CreatedAudio); CreatedAudio->RegisterComponent(); Audio=CreatedAudio;
+        const TWeakObjectPtr<UOGSemanticAudioRuntime> Candidate=CreatedAudio.Get();
+        Owner->AddInstanceComponent(CreatedAudio); CreatedAudio->RegisterComponent();
+        if (!IsSequenceCurrent(Epoch) || !Candidate.IsValid() || CreatedAudio.Get()!=Candidate.Get())
+        {
+            if (auto* Remaining=Candidate.Get())
+            {
+                if (CreatedAudio.Get()==Remaining) CreatedAudio=nullptr;
+                if (auto* Parent=Remaining->GetOwner()) Parent->RemoveInstanceComponent(Remaining);
+                Remaining->DestroyComponent();
+            }
+            return false;
+        }
+        Audio=Candidate;
     }
     return Audio.IsValid();
 }
 bool UOGNativePresentationSequenceReceiver::PlayCue(const FOGNativePresentationAudioCue& Cue)
 {
-    if (!Audio.IsValid() || !Source || !GetOwner()) return false;
-    const auto& Definition=bPrivacy&&Cue.bPrivacySensitive?Cue.PrivacyAudio:Cue.Audio;
+    const uint64 Epoch=SequenceEpoch;
+    if (!IsSequenceCurrent(Epoch) || !Audio.IsValid() || !IsValid(GetOwner())) return false;
+    const auto Runtime=Audio;
+    const auto RetainedSource=Source;
+    const TStrongObjectPtr<UOGNativePresentationSequenceDefinition> DefinitionOwner(Prepared.Get());
+    const auto Snapshot=Cue;
+    const auto& Definition=bPrivacy&&Snapshot.bPrivacySensitive?Snapshot.PrivacyAudio:Snapshot.Audio;
     // Preload is independent of the action. Missing media at a source cue is
     // omitted, never presented late as a synchronized contact or voice line.
     if (!HasMedia(Definition) || !ReadyMedia(Definition)) return false;
     const FName Event(*FString::Printf(TEXT("native.sequence.%u.%llu"),GetUniqueID(),static_cast<unsigned long long>(NextAudioId++)));
     FString Error; auto AudioDefinition=Definition;
     AudioDefinition.bWorldOnly=true; AudioDefinition.bUiEvent=false;
-    if (!Audio->RegisterVerifiedEventDefinition(Event,AudioDefinition,Source,Error))
-    { Status=Error; return false; }
-    if (!Audio->PlaySemanticEvent(Event,GetOwner()->GetActorLocation()))
-    { Audio->UnregisterEventDefinition(Event); return false; }
-    FOwnedAudio Owned; Owned.Event=Event; Owned.Runtime=Audio; Owned.Generation=ActiveGeneration;
+    const auto Current=[&]()
+    {
+        return IsSequenceCurrent(Epoch) && Audio==Runtime && Runtime.IsValid() &&
+            Prepared.Get()==DefinitionOwner.Get() && Source==RetainedSource && IsValid(GetOwner());
+    };
+    if (!Runtime->RegisterVerifiedEventDefinition(Event,AudioDefinition,RetainedSource,Error))
+    { if (Current()) Status=Error; return false; }
+    bool bPublished=false;
+    ON_SCOPE_EXIT
+    {
+        if (!bPublished)
+            if (auto* Remaining=Runtime.Get()) Remaining->UnregisterEventDefinition(Event);
+    };
+    if (!Current() || !Runtime->PlaySemanticEvent(Event,GetOwner()->GetActorLocation()) ||
+        !Current() || !Runtime->IsSemanticEventActiveOrPending(Event)) return false;
+    FOwnedAudio Owned; Owned.Event=Event; Owned.Runtime=Runtime; Owned.Generation=ActiveGeneration;
     Owned.Viewer=Viewer; Owned.ViewPawn=ViewerPawn; Owned.ViewTarget=ViewerTarget;
-    Owned.bMayFinish=Cue.bFinishAfterNaturalMotionEnd; Owned.FadeOutSeconds=Cue.FadeOutSeconds;
+    Owned.bMayFinish=Snapshot.bFinishAfterNaturalMotionEnd; Owned.FadeOutSeconds=Snapshot.FadeOutSeconds;
     OwnedAudio.Add(MoveTemp(Owned));
+    bPublished=true;
     return true;
 }
 void UOGNativePresentationSequenceReceiver::AdvanceSequence(bool Initial,bool LateJoin,TOptional<double> CompletedSourceTime)
 {
-    if (!Prepared || !Prepared->Rules.IsValidIndex(ActiveRule) || !Motion.IsValid()) return;
-    const auto& Rule=Prepared->Rules[ActiveRule];
+    const uint64 Epoch=SequenceEpoch;
+    if (!IsSequenceCurrent(Epoch) || !Motion.IsValid()) return;
+    const TStrongObjectPtr<UOGNativePresentationSequenceDefinition> Definition(Prepared.Get());
+    const auto RetainedSource=Source;
+    const auto Rule=Definition->Rules[ActiveRule];
     if (!Viewer.IsValid() || Viewer->GetPawn()!=ViewerPawn.Get() || Viewer->GetViewTarget()!=ViewerTarget.Get() ||
         !HasObservedVisibility(*Viewer.Get(),GetOwner())) { EndSequence(true,true); return; }
     const double Time=CompletedSourceTime.IsSet()?CompletedSourceTime.GetValue():Motion->GetSourcePlaybackSeconds();
     if (!FMath::IsFinite(Time) || Time<0.f) { EndSequence(true,true); return; }
     const bool Paused=!CompletedSourceTime.IsSet() && Motion->GetExternalPacing()<=0;
     if (Paused && !bPaused) RetireAudio(false,true,true);
+    if (!IsSequenceCurrent(Epoch) || !Motion.IsValid() || SourceDuration<=0) return;
     bPaused=Paused;
     const bool Looping=!CompletedSourceTime.IsSet() && Motion->IsLoopingAction();
     const double Cycles=Looping?FMath::FloorToDouble(Time/SourceDuration):0.;
@@ -291,10 +367,15 @@ void UOGNativePresentationSequenceReceiver::AdvanceSequence(bool Initial,bool La
     {
         bCameraPresented|=Camera->WasPresented(CameraHandle,this);
         if (!CameraAllowed(Rule) || (Rule.bCinematic && CinematicPolicy==TEXT("shortened") && Time>=Rule.ShortenedCameraSeconds))
-        { Camera->Release(CameraHandle,this); CameraHandle.Invalidate(); }
+        { const FGuid Retired=CameraHandle; CameraHandle.Invalidate(); Camera->Release(Retired,this); }
         else if (!Camera->UpdateSourceTime(CameraHandle,this,Phase))
-        { Camera->Release(CameraHandle,this,true); CameraHandle.Invalidate(); }
+        {
+            if (!IsSequenceCurrent(Epoch)) return;
+            const FGuid Retired=CameraHandle; CameraHandle.Invalidate();
+            if (Camera.IsValid()) Camera->Release(Retired,this,true);
+        }
     }
+    if (!IsSequenceCurrent(Epoch)) return;
     if (!Paused)
         for (const auto& Cue:Rule.AudioCues)
         {
@@ -309,6 +390,7 @@ void UOGNativePresentationSequenceReceiver::AdvanceSequence(bool Initial,bool La
             const bool Crossed=Initial?(!LateJoin || Cue.bPlayOnLateJoin):Due>=PreviousSourceSeconds;
             CueCycles.Add(Cue.CueId,CueCycle);
             if (Crossed) PlayCue(Cue);
+            if (!IsSequenceCurrent(Epoch)) return;
         }
     PreviousSourceSeconds=Time;
 }
@@ -319,43 +401,56 @@ void UOGNativePresentationSequenceReceiver::HandleMotionFinished(UOGSharedMotion
         !Actual->IsDispatchingNativeMotionCompletion(MotionId,ActiveGeneration)) return;
     // This callback is emitted by actual natural source completion. StopAction
     // already clears the controller clock, so use the captured source endpoint.
-    const uint64 Expected=ActiveGeneration;
+    const uint64 Expected=ActiveGeneration, Epoch=SequenceEpoch;
     AdvanceSequence(false,false,TOptional<double>(SourceDuration));
-    if (ActiveGeneration==Expected) EndSequence(false);
+    if (IsSequenceCurrent(Epoch) && ActiveGeneration==Expected) EndSequence(false);
 }
 void UOGNativePresentationSequenceReceiver::RetireAudio(bool All,bool Interrupted,bool Immediately)
 {
-    for (int32 I=OwnedAudio.Num()-1;I>=0;--I)
+    const auto Snapshot=OwnedAudio;
+    const uint64 Generation=ActiveGeneration;
+    for (int32 I=Snapshot.Num()-1;I>=0;--I)
     {
-        auto& Owned=OwnedAudio[I];
-        if (!All && Owned.Generation!=ActiveGeneration) continue;
+        const auto& Owned=Snapshot[I];
+        if (!All && Owned.Generation!=Generation) continue;
         if (!All && !Interrupted && Owned.bMayFinish) continue;
-        auto* Runtime=Owned.Runtime.Get();
-        if (!Runtime) { OwnedAudio.RemoveAt(I); continue; }
-        if (!Immediately && !Owned.bRetiring && Owned.FadeOutSeconds>0 &&
-            Runtime->TransitionSemanticEvent(Owned.Event,0,Owned.FadeOutSeconds,true))
-        { Owned.bRetiring=true; continue; }
-        if (Owned.bRetiring && !Immediately) continue;
-        Runtime->StopSemanticEvent(Owned.Event); Runtime->UnregisterEventDefinition(Owned.Event); OwnedAudio.RemoveAt(I);
+        const auto Matches=[&](const FOwnedAudio& Candidate){return Candidate.Event==Owned.Event;};
+        auto* Current=OwnedAudio.FindByPredicate(Matches);
+        if (!Current) continue;
+        const auto Runtime=Current->Runtime;
+        if (Runtime.IsValid() && !Immediately && !Current->bRetiring && Current->FadeOutSeconds>0)
+        {
+            // Mark before calling native audio; a callback may remove the record.
+            const float Fade=Current->FadeOutSeconds;
+            Current->bRetiring=true;
+            if (Runtime->TransitionSemanticEvent(Owned.Event,0,Fade,true)) continue;
+        }
+        else if (Runtime.IsValid() && Current->bRetiring && !Immediately) continue;
+        // Unregister already stops the owned event. Detach first, and never
+        // dereference an array element after the callback boundary.
+        if (OwnedAudio.RemoveAll(Matches)>0)
+            if (auto* Remaining=Runtime.Get()) Remaining->UnregisterEventDefinition(Owned.Event);
     }
 }
 void UOGNativePresentationSequenceReceiver::CollectFinishedAudio()
 {
-    for (int32 I=OwnedAudio.Num()-1;I>=0;--I)
+    const auto Snapshot=OwnedAudio;
+    for (int32 I=Snapshot.Num()-1;I>=0;--I)
     {
-        const auto& Owned=OwnedAudio[I]; auto* Runtime=Owned.Runtime.Get(); const auto* Player=Owned.Viewer.Get();
+        const auto& Owned=Snapshot[I]; const auto Runtime=Owned.Runtime; const auto* Player=Owned.Viewer.Get();
         const bool Current=Player && Player->GetPawn()==Owned.ViewPawn.Get() && Player->GetViewTarget()==Owned.ViewTarget.Get() &&
             HasObservedVisibility(*Player,GetOwner());
-        if (!Runtime || !Current || !Runtime->IsSemanticEventActiveOrPending(Owned.Event))
+        if (!Runtime.IsValid() || !Current || !Runtime->IsSemanticEventActiveOrPending(Owned.Event))
         {
-            if (Runtime) Runtime->UnregisterEventDefinition(Owned.Event);
-            OwnedAudio.RemoveAt(I);
+            if (OwnedAudio.RemoveAll([&](const FOwnedAudio& Candidate){return Candidate.Event==Owned.Event;})>0)
+                if (auto* Remaining=Runtime.Get()) Remaining->UnregisterEventDefinition(Owned.Event);
         }
     }
 }
 void UOGNativePresentationSequenceReceiver::EndSequence(bool Interrupted,bool Immediately)
 {
     if (bEnding) return;
+    ++SequenceEpoch;
     TGuardValue<bool> Guard(bEnding,true);
     if (Camera.IsValid() && CameraHandle.IsValid())
     {
@@ -382,7 +477,7 @@ void UOGNativePresentationSequenceReceiver::ApplyProfile(const FOGPlayerProfileS
     const TArray<TSharedPtr<FJsonValue>>* Seen=nullptr;
     if (Root->TryGetArrayField(TEXT("viewed_ultimate_cinematics"),Seen))
         for (const auto& Value:*Seen) { FString Key; if (Value && Value->TryGetString(Key)) ViewedCinematics.Add(Key); }
-    if (ChangedPrivacy) RetireAudio(true,true,true);
+    if (ChangedPrivacy) { ++SequenceEpoch; RetireAudio(true,true,true); }
     if (!bEnding && Prepared && Prepared->Rules.IsValidIndex(ActiveRule) && !CameraAllowed(Prepared->Rules[ActiveRule]) && Camera.IsValid())
     { Camera->Release(CameraHandle,this,true); CameraHandle.Invalidate(); }
 }
@@ -423,9 +518,15 @@ void UOGNativePresentationSequenceReceiver::TickComponent(float Delta,ELevelTick
     Super::TickComponent(Delta,Tick,Function);
     if (!IsActive() || !Prepared || bReleasing) return;
     FString Error;
-    if (!Source || !Source->ValidateResidency(Error)) { Status=Error; ReleaseDefinition(); return; }
+    const auto RetainedSource=Source;
+    if (!RetainedSource || !RetainedSource->ValidateResidency(Error))
+    {
+        if (IsActive() && Source==RetainedSource) { Status=Error; ReleaseDefinition(); }
+        return;
+    }
+    if (!IsActive() || Source!=RetainedSource || !Prepared || bReleasing) return;
     CollectFinishedAudio(); FindMotion();
-    if (!Motion.IsValid()) return;
+    if (!IsActive() || !Prepared || bReleasing || !Motion.IsValid()) return;
     if (PresentationMode.IsValid() && PresentationMode->GetMode()!=EOGPresentationMode::World) return;
     if (ActiveRule!=INDEX_NONE && (!Viewer.IsValid() || Viewer->GetPawn()!=ViewerPawn.Get() || Viewer->GetViewTarget()!=ViewerTarget.Get()))
     { EndSequence(true,true); return; }
@@ -443,6 +544,7 @@ void UOGNativePresentationSequenceReceiver::TickComponent(float Delta,ELevelTick
 void UOGNativePresentationSequenceReceiver::ReleaseDefinition_Implementation()
 {
     if (bReleasing) return;
+    ++SequenceEpoch;
     TGuardValue<bool> Guard(bReleasing,true);
     SetComponentTickEnabled(false); SetActive(false);
     EndSequence(true,true); RetireAudio(true,true,true);
