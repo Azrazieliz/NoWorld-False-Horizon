@@ -177,11 +177,24 @@ bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) c
         DefenseScalingBps==V.DefenseScalingBps && MaxHpScalingBps==V.MaxHpScalingBps &&
         ReactionMagnitude==V.ReactionMagnitude && ReactionScalingBps==V.ReactionScalingBps;
 }
+bool FOGNativeAbilityEffectOperation::CanRemoveEffect(const FOGNativeEffectDefinition& D) const
+{
+    if (!RemovalPriority.SourceRuleId.IsValid()) return false;
+    if (!D.bDispellable)
+        return bOverrideUndispellable && RemovalPriority.Authority>0 && RemovalPriority.Authority>D.Effect.RulePriority.Authority;
+    return FOGRulePriority::Compare(RemovalPriority,D.Effect.RulePriority)>=0;
+}
 bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
 {
     if (!Condition.Validate(Error)) return false;
     const bool bDispel=Operation==EOGNativeEffectOperation::DispelEffect || Operation==EOGNativeEffectOperation::DispelFamily;
     const bool bComposed=IsComposedApplication();
+    const bool bMoved=IsMovedApplication();
+    const bool bRemoves=bDispel || bMoved || Operation==EOGNativeEffectOperation::ReplaceEffect;
+    if (bOverrideUndispellable && (!bRemoves || RemovalPriority.Authority<=0))
+    { Error=TEXT("Overriding normal status unremovability requires an explicitly sourced higher-Authority removal operation."); return false; }
+    if (bMoved!=bReauthorTransferredEffect)
+    { Error=TEXT("Transfer/theft requires explicit reapplication credit to the acting source; no credit change is inferred."); return false; }
     const bool bHasDispelScope=MinimumDispelPotencyTier!=-1 || MaximumDispelPotencyTier!=-1 || !AllowedDispelMechanics.IsEmpty();
     if ((!bDispel && !bComposed && bHasDispelScope) || MinimumDispelPotencyTier< -1 || MaximumDispelPotencyTier< -1 ||
         (MinimumDispelPotencyTier>=0 && MaximumDispelPotencyTier>=0 && MaximumDispelPotencyTier<MinimumDispelPotencyTier))
@@ -193,10 +206,10 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
         { Error=TEXT("Cleanse mechanism constraints require distinct existing mechanics."); return false; }
         Mechanics.Add(Mechanic);
     }
-    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::EndField) ||
+    if (!Id.IsValid() || static_cast<uint8>(Operation)>static_cast<uint8>(EOGNativeEffectOperation::StealEffect) ||
         static_cast<uint8>(DispelSelection)>static_cast<uint8>(EOGNativeDispelSelection::Harmful) ||
         Stacks<1 || Stacks>10000 || ApplicationChanceBps<0 || ApplicationChanceBps>10000 ||
-        MaximumRemovals<1 || ((bDispel || Operation==EOGNativeEffectOperation::ReplaceEffect || Operation==EOGNativeEffectOperation::EndField) && !RemovalPriority.SourceRuleId.IsValid()))
+        MaximumRemovals<1 || ((bRemoves || Operation==EOGNativeEffectOperation::EndField) && !RemovalPriority.SourceRuleId.IsValid()))
     { Error=TEXT("Effect operations require a real ID, explicit stack/chance/removal bounds and sourced removal priority."); return false; }
     if (bUseControlRankChannel && (!IsEffectApplication() || bToSource))
     { Error=TEXT("Only authored control effects applied to a target may select the control Rank channel."); return false; }
@@ -211,10 +224,14 @@ bool FOGNativeAbilityEffectOperation::Validate(FString& Error) const
             static_cast<uint8>(LifetimeInheritance)>static_cast<uint8>(EOGNativeEffectLifetimeInheritance::SourceRemainingCapped) ||
             (Operation==EOGNativeEffectOperation::PropagateEffect && bToSource))
         { Error=TEXT("Effect composition requires an exact source status and explicit magnitude/lifetime policies."); return false; }
+        if (bMoved && (Id!=SourceEffectId || bToSource || !bCopySourceStacks ||
+            MagnitudeInheritance!=EOGNativeEffectMagnitudeInheritance::SourceSnapshot ||
+            LifetimeInheritance!=EOGNativeEffectLifetimeInheritance::SourceRemainingCapped))
+        { Error=TEXT("Status movement requires the same exact definition, selected other participant and complete remaining snapshot."); return false; }
     }
     else if (!SourceEffectId.IsEmpty() || MagnitudeInheritance!=EOGNativeEffectMagnitudeInheritance::Unspecified ||
         LifetimeInheritance!=EOGNativeEffectLifetimeInheritance::Unspecified || bCopySourceStacks || bCopyRemainingLayerBalance)
-    { Error=TEXT("Only actual replacement or propagation may inherit a source instance."); return false; }
+    { Error=TEXT("Only actual composed applications may inherit a source instance."); return false; }
     const bool Resource=Operation==EOGNativeEffectOperation::ResourceChange || Operation==EOGNativeEffectOperation::ResourceConversion;
     if (Resource)
     {
@@ -252,6 +269,7 @@ bool FOGNativeAbilityEffectOperation::operator==(const FOGNativeAbilityEffectOpe
         RankChannelBypassSourceReference==V.RankChannelBypassSourceReference && bOnlyOwnSource==V.bOnlyOwnSource && DispelSelection==V.DispelSelection &&
         MinimumDispelPotencyTier==V.MinimumDispelPotencyTier && MaximumDispelPotencyTier==V.MaximumDispelPotencyTier &&
         AllowedDispelMechanics==V.AllowedDispelMechanics && SamePriority(RemovalPriority,V.RemovalPriority) &&
+        bOverrideUndispellable==V.bOverrideUndispellable && bReauthorTransferredEffect==V.bReauthorTransferredEffect &&
         CanonicalOperationVersion==V.CanonicalOperationVersion && CanonicalState==V.CanonicalState &&
         CanonicalMagnitudeBps==V.CanonicalMagnitudeBps && CanonicalEquipmentSlot==V.CanonicalEquipmentSlot &&
         bAllowEmptyEquipmentSlot==V.bAllowEmptyEquipmentSlot && ResourceAmount==V.ResourceAmount &&

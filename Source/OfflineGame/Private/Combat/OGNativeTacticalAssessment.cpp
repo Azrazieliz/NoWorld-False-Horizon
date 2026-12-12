@@ -284,15 +284,14 @@ bool FOGTurnBattle::AssessNativeTacticalDefinition(const FOGResolvedCombatAction
                 for (const auto& Instance:Target->NativeEffects)
                 {
                     const auto* D=NativeEffectDefinitions.Find(Instance.EffectId);
-                    if (!D || D->bBeneficial==Ally || !D->bDispellable ||
+                    if (!D || D->bBeneficial==Ally || !Op.CanRemoveEffect(*D) ||
                         (Op.Operation==EOGNativeEffectOperation::DispelEffect?Instance.EffectId!=Op.Id:D->Effect.FamilyId!=Op.Id) ||
                         (Op.bOnlyOwnSource && !IsNativeEffectExclusivelyOwned(*D,Instance,Source->UnitEntityId)) ||
                         (Op.DispelSelection==EOGNativeDispelSelection::Beneficial && !D->bBeneficial) ||
                         (Op.DispelSelection==EOGNativeDispelSelection::Harmful && D->bBeneficial) ||
                         (Op.MinimumDispelPotencyTier>=0 && D->Effect.PotencyTier<Op.MinimumDispelPotencyTier) ||
                         (Op.MaximumDispelPotencyTier>=0 && D->Effect.PotencyTier>Op.MaximumDispelPotencyTier) ||
-                        (!Op.AllowedDispelMechanics.IsEmpty() && !Op.AllowedDispelMechanics.Contains(D->Mechanic)) ||
-                        FOGRulePriority::Compare(Op.RemovalPriority,D->Effect.RulePriority)<0) continue;
+                        (!Op.AllowedDispelMechanics.IsEmpty() && !Op.AllowedDispelMechanics.Contains(D->Mechanic))) continue;
                     if (++Removed>=Op.MaximumRemovals) break;
                 }
                 Out.UsefulStatusChanges+=Removed; if (Removed) Useful.Add(Id);

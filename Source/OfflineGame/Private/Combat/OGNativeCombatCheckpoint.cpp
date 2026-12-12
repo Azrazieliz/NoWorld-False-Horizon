@@ -23,7 +23,8 @@ namespace
 // v8 records explicitly scoped specialized passive-action bindings.
 // v9 uses the same payload but requires live-authored effect clock invariants.
 // v20 adds separately authored World clock isolation to the tagged effect definition.
-constexpr int32 CheckpointVersion=20;
+// v21 admits explicit whole-snapshot status transfer/theft and removal authority.
+constexpr int32 CheckpointVersion=21;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -238,9 +239,12 @@ public:
                     (E.CompositionParentInstanceId.IsValid()?
                         (Op.IsComposedApplication() && Op.SourceEffectId==E.CompositionParentEffectId &&
                             E.CompositionParentInstanceId!=E.InstanceId &&
-                            E.CompositionParentHolderId==(Op.Operation==EOGNativeEffectOperation::ReplaceEffect?
-                                Target.UnitEntityId:E.SourceUnitId) &&
-                            (Op.Operation!=EOGNativeEffectOperation::PropagateEffect || E.SourceUnitId!=Target.UnitEntityId)):
+                            (Op.Operation==EOGNativeEffectOperation::StealEffect?
+                                (E.SourceUnitId==Target.UnitEntityId && E.CompositionParentHolderId!=Target.UnitEntityId &&
+                                    B.FindUnit(E.CompositionParentHolderId)!=nullptr):
+                                (E.CompositionParentHolderId==(Op.Operation==EOGNativeEffectOperation::ReplaceEffect?
+                                    Target.UnitEntityId:E.SourceUnitId) &&
+                                    (Op.Operation==EOGNativeEffectOperation::ReplaceEffect || E.SourceUnitId!=Target.UnitEntityId)))):
                         (!Op.IsComposedApplication() && !E.CompositionParentHolderId.IsValid() && E.CompositionParentEffectId.IsEmpty())) &&
                     (!Op.bToSource || E.SourceUnitId==Target.UnitEntityId);
             })) return false;
@@ -250,8 +254,19 @@ public:
         const auto* Witness=LatestApplications.Find(E.InstanceId);
         if (!Witness) return bHistoryTrimmed;
         const auto* Entry=Witness->Entry;
-        return Witness->EffectId==E.EffectId && Entry->SourceUnitId==E.SourceUnitId && Entry->SkillId==E.SourceSkillId &&
-            Entry->TargetUnitId==Target.UnitEntityId;
+        if (Witness->EffectId!=E.EffectId || Entry->SourceUnitId!=E.SourceUnitId || Entry->SkillId!=E.SourceSkillId ||
+            Entry->TargetUnitId!=Target.UnitEntityId) return false;
+        if (!E.CompositionParentInstanceId.IsValid()) return true;
+        TSharedPtr<FJsonObject> Application;
+        const TSharedPtr<FJsonObject>* Parent=nullptr;
+        FString ParentInstance,ParentHolder,ParentEffect;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Entry->PayloadJson),Application) || !Application ||
+            !Application->TryGetObjectField(TEXT("composition_source"),Parent) || !Parent || !Parent->IsValid() ||
+            !(*Parent)->TryGetStringField(TEXT("instance_id"),ParentInstance) ||
+            !(*Parent)->TryGetStringField(TEXT("holder_id"),ParentHolder) ||
+            !(*Parent)->TryGetStringField(TEXT("effect_id"),ParentEffect)) return false;
+        return ParentInstance==E.CompositionParentInstanceId.ToString() &&
+            ParentHolder==E.CompositionParentHolderId.ToString() && ParentEffect==E.CompositionParentEffectId.ToString();
     }
 
     static void MigrateLegacyCrossSourceStackOwnership(FOGTurnBattle& B,int32 Version)

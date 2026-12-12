@@ -20,7 +20,7 @@ enum class EOGNativeEffectStat : uint8
     Hit, Dodge, BlockRate, BlockReduction, DefensePenetration, DamageDealt, DamageTaken, TrueDamageResistance
 };
 UENUM(BlueprintType)
-enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation, ResourceChange, ResourceConversion, ReplaceEffect, PropagateEffect, BeginField, EndField };
+enum class EOGNativeEffectOperation : uint8 { Apply, DispelEffect, DispelFamily, CanonicalOperation, ResourceChange, ResourceConversion, ReplaceEffect, PropagateEffect, BeginField, EndField, TransferEffect, StealEffect };
 UENUM(BlueprintType)
 enum class EOGNativeEffectMagnitudeInheritance : uint8 { Unspecified, AuthoredDefinition, SourceSnapshot };
 UENUM(BlueprintType)
@@ -190,6 +190,10 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
     /** Empty admits any existing mechanic; otherwise require an explicitly listed executable kind. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<EOGNativeEffectMechanic> AllowedDispelMechanics;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGRulePriority RemovalPriority;
+    /** Explicit higher-Authority permission to remove a normally unremovable
+     * status. Equal Authority, specificity, Rank or lexical tie cannot grant it. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bOverrideUndispellable=false;
+    bool CanRemoveEffect(const FOGNativeEffectDefinition& Definition) const;
     /** Versioned typed native operation. Never supplied by a resolved command. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 CanonicalOperationVersion=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CanonicalState;
@@ -217,8 +221,14 @@ struct OFFLINEGAME_API FOGNativeAbilityEffectOperation
     /** Carries an actual remaining vitality layer, bounded by the destination's
      * authored capacity; it cannot turn spent layer balance into fresh healing. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCopyRemainingLayerBalance=false;
+    /** Transfer/steal move the full existing status snapshot but establish a
+     * new application and credit to the actual acting source. This credit
+     * change must be explicitly authored, never inferred from moving holders. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bReauthorTransferredEffect=false;
+    bool IsMovedApplication() const
+    { return Operation==EOGNativeEffectOperation::TransferEffect || Operation==EOGNativeEffectOperation::StealEffect; }
     bool IsComposedApplication() const
-    { return Operation==EOGNativeEffectOperation::ReplaceEffect || Operation==EOGNativeEffectOperation::PropagateEffect; }
+    { return Operation==EOGNativeEffectOperation::ReplaceEffect || Operation==EOGNativeEffectOperation::PropagateEffect || IsMovedApplication(); }
     bool IsEffectApplication() const { return Operation==EOGNativeEffectOperation::Apply || IsComposedApplication(); }
     bool Validate(FString& Error) const;
     bool operator==(const FOGNativeAbilityEffectOperation& V) const;

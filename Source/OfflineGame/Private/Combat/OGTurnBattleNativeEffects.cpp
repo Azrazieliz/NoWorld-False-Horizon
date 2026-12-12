@@ -216,6 +216,7 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
         Parent->SetStringField(TEXT("remaining_layer_exact"),CompositionSource->BarrierRemaining.ToExactString());
         Parent->SetStringField(TEXT("remaining_actions_exact"),LexToString(CompositionSource->RemainingActions));
         Parent->SetStringField(TEXT("expires_world_ms_exact"),LexToString(CompositionSource->ExpiresAtWorldMilliseconds));
+        Parent->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(CompositionSource->NextWorldTickMilliseconds));
         Json->SetObjectField(TEXT("composition_source"),Parent);
     }
     if (const auto* D=NativeEffectDefinitions.Find(Instance.EffectId))
@@ -280,12 +281,15 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     const bool bFiniteWorld=World && D.Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Encounter;
     const bool bHasWorldTick=World && D.WorldTickIntervalMilliseconds>0 &&
         (!bFiniteWorld || D.WorldTickIntervalMilliseconds<=Duration);
-    if ((bFiniteWorld && Duration>MAX_int64-State.WorldElapsedMilliseconds) ||
-        (bHasWorldTick && D.WorldTickIntervalMilliseconds>MAX_int64-State.WorldElapsedMilliseconds))
+    const bool bMovingSnapshot=Inherited && Op.IsMovedApplication();
+    if (!bMovingSnapshot && ((bFiniteWorld && Duration>MAX_int64-State.WorldElapsedMilliseconds) ||
+        (bHasWorldTick && D.WorldTickIntervalMilliseconds>MAX_int64-State.WorldElapsedMilliseconds)))
     { Error=TEXT("World effect clock exhausted."); return false; }
-    I.ExpiresAtWorldMilliseconds=bFiniteWorld?State.WorldElapsedMilliseconds+Duration:-1;
+    I.ExpiresAtWorldMilliseconds=bMovingSnapshot?Inherited->ExpiresAtWorldMilliseconds:
+        (bFiniteWorld?State.WorldElapsedMilliseconds+Duration:-1);
     I.WorldTickIntervalMilliseconds=World?D.WorldTickIntervalMilliseconds:0;
-    I.NextWorldTickMilliseconds=bHasWorldTick?State.WorldElapsedMilliseconds+I.WorldTickIntervalMilliseconds:-1;
+    I.NextWorldTickMilliseconds=bMovingSnapshot?Inherited->NextWorldTickMilliseconds:
+        (bHasWorldTick?State.WorldElapsedMilliseconds+I.WorldTickIntervalMilliseconds:-1);
     if (D.Stacking==EOGNativeEffectStacking::Independent)
     {
         int32 Occupied=0; for (const auto& Other:Target->NativeEffects) if (Same(Other)) Occupied+=Other.Stacks;
@@ -315,6 +319,12 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         {
             if (Inherited->RemainingActions<=0) { Error=TEXT("The source effect has no remaining owner-action lifetime."); return false; }
             I.RemainingActions=FMath::Min(I.RemainingActions,Inherited->RemainingActions);
+        }
+        if (World && Op.IsMovedApplication())
+        {
+            // Moving the exact definition also preserves the original
+            // periodic phase; do not generate a fresh full tick interval.
+            I.NextWorldTickMilliseconds=Inherited->NextWorldTickMilliseconds;
         }
     }
     if (!I.MagnitudePerStack.HasValidExactEncoding() || I.MagnitudePerStack.GetSign()<0)
@@ -461,14 +471,13 @@ bool FOGTurnBattle::ExecuteNativeEffectOperation(const FOGResolvedCombatAction& 
                 for (const auto& I:Target->NativeEffects)
                 {
                     const auto* D=NativeEffectDefinitions.Find(I.EffectId);
-                    if (!D || !D->bDispellable ||
+                    if (!D || !Op.CanRemoveEffect(*D) ||
                         (Op.Operation==EOGNativeEffectOperation::DispelEffect?I.EffectId!=Op.Id:D->Effect.FamilyId!=Op.Id) ||
                         (Op.DispelSelection==EOGNativeDispelSelection::Beneficial && !D->bBeneficial) ||
                         (Op.DispelSelection==EOGNativeDispelSelection::Harmful && D->bBeneficial) ||
                         (Op.MinimumDispelPotencyTier>=0 && D->Effect.PotencyTier<Op.MinimumDispelPotencyTier) ||
                         (Op.MaximumDispelPotencyTier>=0 && D->Effect.PotencyTier>Op.MaximumDispelPotencyTier) ||
-                        (!Op.AllowedDispelMechanics.IsEmpty() && !Op.AllowedDispelMechanics.Contains(D->Mechanic)) ||
-                        FOGRulePriority::Compare(Op.RemovalPriority,D->Effect.RulePriority)<0) continue;
+                        (!Op.AllowedDispelMechanics.IsEmpty() && !Op.AllowedDispelMechanics.Contains(D->Mechanic))) continue;
                     // An exclusive claim cannot borrow someone's stacks
                     // or guess the source of a legacy aggregate.
                     if (Op.bOnlyOwnSource && !IsNativeEffectExclusivelyOwned(*D,I,Action.SourceUnitId)) continue;
