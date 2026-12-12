@@ -1,8 +1,8 @@
-name: Pinned Asterion native dependency qualification
+name: Isolated WP09 repair candidate SDK qualification
 # Hosted development builds only. Do not schedule work on an owner's machine.
 on:
   push:
-    branches: [work/noworld-production-continuation-20261212]
+    branches: [work/noworld-wp09-repair-candidate-20261212]
     paths:
       - '.github/workflows/asterion-native-dependency-qualification.yml'
       - 'Scripts/prepare_asterion_native.py'
@@ -50,7 +50,7 @@ jobs:
       - name: Preserve exact Android SDK and receipt
         uses: actions/upload-artifact@v4
         with:
-          name: noworld-pinned-asterion-android-arm64
+          name: noworld-repair-candidate-asterion-android-arm64
           path: |
             Binaries/ThirdParty/Asterion/Android/arm64-v8a/libasterion_store.so
             Binaries/ThirdParty/Asterion/Android/arm64-v8a/libasterion_store.so.json
@@ -85,7 +85,7 @@ jobs:
       - name: Preserve exact development SDK and receipt
         uses: actions/upload-artifact@v4
         with:
-          name: noworld-pinned-asterion-win64-development
+          name: noworld-repair-candidate-asterion-win64-development
           path: |
             Binaries/ThirdParty/Asterion/Win64/asterion_store.dll
             Binaries/ThirdParty/Asterion/Win64/asterion_store.dll.json

@@ -95,8 +95,8 @@ public class OfflineGame : ModuleRules
                 using (FileStream Binary = File.OpenRead(AsterionBinary))
                     ActualHash = System.BitConverter.ToString(Hash.ComputeHash(Binary)).Replace("-", "").ToLowerInvariant();
                 if (R.GetProperty("schema").GetString() != "noworld.asterion-native-build.v1" ||
-                    R.GetProperty("source_revision").GetString() != "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe" ||
-                    R.GetProperty("source_tree").GetString() != "90f6bac78deae1861d5e96d285b9cf596e1a073e" ||
+                    R.GetProperty("source_revision").GetString() != "1b1bc80aaef70f090361bf777487633ce5cd329c" ||
+                    R.GetProperty("source_tree").GetString() != "957ac73d06690d3ccc4216603e45945fb3dd8559" ||
                     R.GetProperty("abi_version").GetInt32() != 1 ||
                     R.GetProperty("platform").GetString() != AsterionPlatform ||
                     R.GetProperty("sha256").GetString() != ActualHash)

@@ -21,8 +21,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 REL = "ThirdParty/AsterionFiles"
-REVISION = "0fdb60ae13975f1c1f4b2d9d5e711a82123082fe"
-TREE = "90f6bac78deae1861d5e96d285b9cf596e1a073e"
+REVISION = "1b1bc80aaef70f090361bf777487633ce5cd329c"
+TREE = "957ac73d06690d3ccc4216603e45945fb3dd8559"
 ABI = 1
 SCHEMA = "noworld.asterion-native-build.v1"
 PLATFORMS = {
