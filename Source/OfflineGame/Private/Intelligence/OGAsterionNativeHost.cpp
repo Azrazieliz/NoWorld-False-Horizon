@@ -50,6 +50,8 @@ struct FNativeLibrary
     FString Failure;
     bool Load(int64 MemoryBytes,FString& Error)
     {
+        // Invalid caller input must not consume the one process-wide initialization attempt.
+        if (MemoryBytes<=0) { Error=TEXT("Asterion requires a positive process memory grant."); return false; }
         FScopeLock Guard(&Mutex);
         if (bReady)
         {
@@ -88,7 +90,7 @@ struct FNativeLibrary
 #undef OG_AST_BIND
             if (!Version || !Configure || !Memory || !Open || !Request || !Cancel || !Close || !Free || Version()!=1)
                 Failure=TEXT("The bundled Asterion runtime does not expose the pinned WP09 ABI.");
-            else if (MemoryBytes<=0 || Configure(static_cast<uint64>(MemoryBytes))!=0)
+            else if (Configure(static_cast<uint64>(MemoryBytes))!=0)
                 Failure=TEXT("Asterion process memory admission failed before initialization.");
             else { ProcessGrant=static_cast<uint64>(MemoryBytes); bReady=true; }
         }
@@ -194,12 +196,18 @@ bool KnowledgeReply(const TSharedPtr<FJsonObject>& Reply,const FString& Namespac
 }
 FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,const FString* Query,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation,
-    TAtomic<uint64>& LiveHandle,bool bCanonicalCharacter=false)
+    TAtomic<uint64>& LiveHandle,TAtomic<bool>& Executing,bool bCanonicalCharacter=false)
 {
     FOGAsterionInvocationResult Result;
     if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
-    auto& Native=Library();
-    if (!Invocation.Grant.Validate(Result.Error) || !Native.Load(Invocation.ProcessMemoryBytes,Result.Error) ||
+    // A token owns one live native session. A second worker may not overwrite
+    // the first worker's handle or release its cancellation ownership.
+    if (Executing.Exchange(true))
+    { Result.Error=TEXT("Asterion cancellation ownership is already in use."); return Result; }
+    ON_SCOPE_EXIT { Executing.Store(false); };
+    if (Invocation.ProcessMemoryBytes<=0)
+    { Result.Error=TEXT("Asterion requires a positive process memory grant."); return Result; }
+    if (!Invocation.Grant.Validate(Result.Error) ||
         !VerifySource(Invocation.Source,Result.Error)) return Result;
     FOGAsterionExecutionGrant PhaseGrant=Invocation.Grant; int64 Phases=1;
     if (!Invocation.RequiredAncestorRevision.IsEmpty())
@@ -237,6 +245,12 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     }
     Options->SetArrayField(TEXT("dependencies"),Dependencies);
     const FTCHARToUTF8 OpenBytes(*Json(Options)); TSharedPtr<FJsonObject> Opened;
+    // The pinned ABI admits exactly one trusted process configuration. Validate
+    // the source, dependencies, grants and JSON before attempting to configure it.
+    if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
+    auto& Native=Library();
+    if (!Native.Load(Invocation.ProcessMemoryBytes,Result.Error)) return Result;
+    if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
     // ast_open's successful handle envelope is host ABI ownership, not a
     // mechanism's output. Decode it even when the authored operation grant is
     // smaller, so every successful open can immediately acquire its close guard.
@@ -258,10 +272,11 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     auto Capability=MakeShared<FJsonObject>(); Capability->SetStringField(TEXT("method"),TEXT("capabilities"));
     TSharedPtr<FJsonObject> Report;
     if (!Call(Capability,Report,Invocation.Grant.OutputBytes)) return Result;
-    FString Protocol,Namespace,Revision,Authority; bool Compute=false,Edit=true;
+    FString Protocol,Namespace,Revision,Authority,BaselineHash; bool Compute=false,Edit=true;
     if (!Report->TryGetStringField(TEXT("protocol"),Protocol) || Protocol!=TEXT("asterion.native/1") ||
         !Report->TryGetStringField(TEXT("namespace"),Namespace) || Namespace!=Invocation.Source.Namespace ||
         !Report->TryGetStringField(TEXT("revision"),Revision) || Revision!=Invocation.Source.Revision ||
+        !Report->TryGetStringField(TEXT("preservedBaselineSha256"),BaselineHash) || BaselineHash!=Invocation.Source.Sha256 ||
         !Report->TryGetStringField(TEXT("authority"),Authority) || Authority!=TEXT("Authorized") ||
         !Report->TryGetBoolField(TEXT("compute"),Compute) || !Compute ||
         !Report->TryGetBoolField(TEXT("edit"),Edit) || Edit)
@@ -273,7 +288,9 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
         HistoryRequest->SetNumberField(TEXT("limit"),Invocation.MaximumHistoryRevisions);
         HistoryRequest->SetObjectField(TEXT("budget"),PhaseGrant.ToJson());
         TSharedPtr<FJsonObject> History; const TArray<TSharedPtr<FJsonValue>>* Revisions=nullptr;
-        if (!Call(HistoryRequest,History,PhaseGrant.OutputBytes) || !History->TryGetArrayField(TEXT("revisions"),Revisions)) return Result;
+        if (!Call(HistoryRequest,History,PhaseGrant.OutputBytes)) return Result;
+        if (!History->TryGetArrayField(TEXT("revisions"),Revisions) || !Revisions)
+        { Result.Error=TEXT("Native history returned no revision array."); return Result; }
         bool Ancestor=false,Current=false;
         for (const auto& Value:*Revisions)
         {
@@ -372,18 +389,19 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
             !Reply->HasTypedField<EJson::Object>(TEXT("receipt")) || !Reply->HasTypedField<EJson::Object>(TEXT("result")))
         { Result.Error=TEXT("Asterion returned no exact pure invocation receipt and structured proposal."); return Result; }
     }
+    if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
     Result.ReplyJson=Json(Reply); Result.bSucceeded=true; return Result;
 }
 }
 FOGAsterionInvocationResult FOGAsterionNativeHost::Invoke(const FOGAsterionInvocation& Invocation,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation)
-{ return Execute(Invocation,nullptr,Cancellation,Cancellation->Handle); }
+{ return Execute(Invocation,nullptr,Cancellation,Cancellation->Handle,Cancellation->bExecuting); }
 FOGAsterionInvocationResult FOGAsterionNativeHost::Query(const FOGAsterionInvocation& Invocation,const FString& QueryJson,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation)
-{ return Execute(Invocation,&QueryJson,Cancellation,Cancellation->Handle); }
+{ return Execute(Invocation,&QueryJson,Cancellation,Cancellation->Handle,Cancellation->bExecuting); }
 FOGAsterionInvocationResult FOGAsterionNativeHost::ReadCanonicalCharacter(const FOGAsterionInvocation& Invocation,const FString& CanonicalId,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation)
-{ return Execute(Invocation,&CanonicalId,Cancellation,Cancellation->Handle,true); }
+{ return Execute(Invocation,&CanonicalId,Cancellation,Cancellation->Handle,Cancellation->bExecuting,true); }
 bool FOGAsterionNativeHost::ReadProcessMemory(uint64& Maximum,uint64& Live,uint64& Peak)
 {
     Maximum=Live=Peak=0; auto& Native=Library(); FScopeLock Guard(&Native.Mutex);

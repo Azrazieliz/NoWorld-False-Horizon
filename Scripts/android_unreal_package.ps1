@@ -220,7 +220,8 @@ $Artifact = Get-ChildItem -LiteralPath $ArchiveDirectory -Recurse -Filter "*.apk
 if (-not $Artifact) {
     throw "RunUAT exited but produced no NEW nontrivial Android APK for this exact build; older APKs are rejected."
 }
-$AsterionAfter = Invoke-Checked -FilePath $python.Source -Arguments ($AsterionArgs + @("--apk", $Artifact.FullName)) | ConvertFrom-Json
+$AsterionVerifyArgs = @($AsterionArgs | Where-Object { $_ -ne "--materialize" })
+$AsterionAfter = Invoke-Checked -FilePath $python.Source -Arguments ($AsterionVerifyArgs + @("--apk", $Artifact.FullName)) | ConvertFrom-Json
 if ($AsterionBefore.binary_sha256 -ne $AsterionAfter.binary_sha256) {
     throw "Asterion native dependency changed during Android packaging."
 }

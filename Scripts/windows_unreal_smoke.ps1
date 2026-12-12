@@ -161,7 +161,8 @@ if ($python.Name -eq "py.exe") {
 } else {
     Invoke-Checked -FilePath $python.Source -Arguments @($ReportVerifier, $ReportIndex)
 }
-$AsterionAfter = Invoke-Checked -FilePath $python.Source -Arguments $AsterionArgs | ConvertFrom-Json
+$AsterionVerifyArgs = @($AsterionArgs | Where-Object { $_ -ne "--materialize" })
+$AsterionAfter = Invoke-Checked -FilePath $python.Source -Arguments $AsterionVerifyArgs | ConvertFrom-Json
 if ($AsterionBefore.binary_sha256 -ne $AsterionAfter.binary_sha256) {
     throw "Asterion native dependency changed during Unreal qualification."
 }

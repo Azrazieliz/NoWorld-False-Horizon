@@ -2130,13 +2130,23 @@ bool FOGIntelligenceService::MaterializeSources(FOGAsterionInvocation& Invocatio
     auto Copy=[&](FOGAsterionPinnedSource& Source)
     {
         if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
+        // Cache directory identity is an exact lowercase digest, never an
+        // arbitrary source-supplied path component.
+        if (Source.Sha256.Len()!=64)
+        { Error=TEXT("Asterion source cache requires an exact SHA-256."); return false; }
+        for (const TCHAR C:Source.Sha256)
+            if (!((C>='0'&&C<='9')||(C>='a'&&C<='f')))
+            { Error=TEXT("Asterion source cache requires an exact SHA-256."); return false; }
         // The source is already under an actual retained package-file lease.
         // Rust needs a physical immutable file; mounted pak paths are not OS paths.
         const FString Directory=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("IntelligenceSources"),Source.Sha256);
         const FString Destination=FPaths::ConvertRelativePathToFull(FPaths::Combine(Directory,TEXT("source.asterion")));
         auto& Files=IFileManager::Get(); FString Hash,Ignored;
         if (Files.FileExists(*Destination) && FOGLocallyInstalledPackageProvider::HashFileSha256(Destination,Hash,Ignored) && Hash==Source.Sha256)
-        { Source.Path=Destination; return true; }
+        {
+            if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
+            Source.Path=Destination; return true;
+        }
         if (!Files.MakeDirectory(*Directory,true)) { Error=TEXT("Cannot create the disposable exact-source cache."); return false; }
         const FString Temporary=Destination+TEXT(".")+FGuid::NewGuid().ToString(EGuidFormats::Digits)+TEXT(".pending");
         bool Published=false;
@@ -2159,15 +2169,23 @@ bool FOGIntelligenceService::MaterializeSources(FOGAsterionInvocation& Invocatio
         { if (Error.IsEmpty()) Error=TEXT("Materialized Asterion bytes differ from their admitted source hash."); return false; }
         // Two jobs may materialize the same immutable pin. Verify any winner;
         // never overwrite bytes that a live SDK session may already retain.
-        if (Files.FileExists(*Destination))
+        if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
+        if (!Files.FileExists(*Destination) && Files.Move(*Destination,*Temporary,false,false,false,true))
         {
-            if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Destination,Hash,Error) || Hash!=Source.Sha256)
-            { Error=TEXT("An existing intelligence cache entry conflicts with its content identity."); return false; }
-            Files.Delete(*Temporary,false,true);
+            Published=true;
         }
-        else if (!Files.Move(*Destination,*Temporary,false,false,false,true))
-        { Error=TEXT("The exact Asterion source cache could not be published."); return false; }
-        Published=true; Source.Path=Destination; return true;
+        else
+        {
+            // Another worker can win between the existence check and the
+            // non-replacing rename. Reuse its exact bytes rather than failing
+            // an otherwise valid durable job or replacing a live source.
+            if (!Files.FileExists(*Destination) ||
+                !FOGLocallyInstalledPackageProvider::HashFileSha256(Destination,Hash,Error) || Hash!=Source.Sha256)
+            { Error=TEXT("The exact Asterion source cache could not be published without conflicting with existing bytes."); return false; }
+            // Scope exit removes this worker's temporary file on every return.
+        }
+        if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
+        Source.Path=Destination; return true;
     };
     if (!Copy(Invocation.Source)) return false;
     for (auto& Dependency:Invocation.Dependencies) if (!Copy(Dependency)) return false;

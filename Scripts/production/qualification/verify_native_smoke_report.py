@@ -5,7 +5,10 @@ from pathlib import Path
 
 KIT_SCRIPTS=Path(__file__).resolve().parents[1]/'content_validation'/'scripts'
 sys.path.insert(0,str(KIT_SCRIPTS))
-from native_tests import NAMES
+from native_tests import NAMES as CONTENT_NAMES
+
+NAMES = [*CONTENT_NAMES, "OfflineGame.Intelligence.NativeHost.InputAdmission",
+         "OfflineGame.Intelligence.NativeHost.SourceCache"]
 
 def verify(report, required=NAMES):
     data=json.loads(Path(report).read_text(encoding='utf-8-sig'))

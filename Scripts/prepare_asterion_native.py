@@ -144,7 +144,7 @@ def android_tools(ndk_root):
     tools = ndk / "toolchains/llvm/prebuilt" / host / "bin"
     suffix = ".exe" if os.name == "nt" else ""
     result = {name: tools / (name + suffix) for name in
-              ("clang", "clang++", "llvm-ar", "llvm-readelf")}
+              ("clang", "clang++", "llvm-ar", "llvm-readelf", "llvm-strip")}
     if not all(path.is_file() for path in result.values()):
         raise ValueError("Existing NDK is missing its native LLVM tools")
     return result
@@ -199,6 +199,11 @@ def build(root, source, platform, ndk_root):
     if not output.is_file():
         raise ValueError("Cargo did not produce the expected fresh native library")
     require_clean_pin(root)
+    if platform == "Android/arm64-v8a":
+        # Record the stripped release bytes that Android's native packaging
+        # consumes, not a pre-strip library that Gradle may subsequently change.
+        subprocess.run([str(tools["llvm-strip"]), "--strip-unneeded", str(output)],
+                       check=True, stdout=sys.stderr)
     verify_binary_format(output, platform)
     evidence = (inspect_win64_abi(output) if platform == "Win64"
                 else inspect_android_exports(output, tools))
