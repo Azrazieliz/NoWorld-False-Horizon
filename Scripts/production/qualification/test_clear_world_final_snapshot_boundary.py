@@ -17,9 +17,17 @@ class ClearWorldFinalSnapshotBoundary(unittest.TestCase):
         self.assertIn("return false;", clear[snapshot:clear.index("WorldStore->Close()")])
         self.assertLess(snapshot, clear.index("FOGRecoveryCatalogService::ClearWorld("))
 
-    def test_existing_interaction_release_can_write_terminal_authority(self):
+    def test_existing_interaction_release_retains_recoverable_authority(self):
         src = (SOURCE / "Interaction/OGFoundationInteractionHost.cpp").read_text()
         release = src.split("::HandleCanonicalRuntimeReleasing()", 1)[1].split("::SetSelectedParticipants", 1)[0]
         cancel = src.split("::Cancel(FName Reason)", 1)[1].split("::TickComponent(", 1)[0]
-        self.assertIn('Cancel(TEXT("canonical_world_releasing"))', release)
+        self.assertIn('SuspendForRecovery(TEXT("canonical_world_releasing"),Error)', release)
+        self.assertLess(release.index("if (!SuspendForRecovery("), release.index("Runtime.Reset()"))
+        core = (SOURCE / "Runtime/OGGameCoreSubsystem.cpp").read_text().split("::ReleaseCanonicalRuntime(", 1)[1]
+        self.assertLess(core.index("SuspendActiveSessions("), core.index("OnCanonicalRuntimeReleasing.Broadcast()"))
+        self.assertIn("return false;", core[core.index("SuspendActiveSessions("):core.index("bReleasingCanonicalRuntime = true")])
+        continuity = (SOURCE / "Interaction/OGInteractionContinuity.cpp").read_text()
+        suspend = continuity.split("::Suspend(FName",1)[1].split("::InterruptCurrentAction(",1)[0]
+        self.assertLess(suspend.index('if (!CommitEvent(TEXT("interaction.suspended")'),suspend.index("RestoreGameplay("))
+        self.assertIn("return false;",suspend[suspend.index('if (!CommitEvent(TEXT("interaction.suspended")'):suspend.index("RestoreGameplay(")])
         self.assertIn("Runtime->Exit(Reason, Tick, Error)", cancel)

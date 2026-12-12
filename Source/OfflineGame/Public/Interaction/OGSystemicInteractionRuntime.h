@@ -235,6 +235,8 @@ public:
     bool AbandonSavedSession(const FOGEntityId& SavedSession,int64 WorldTick,FString&);
     static bool ListRecoverableSessions(IOGWorldStore&,const FOGEntityId& Ruler,TArray<FOGEntityId>&,FString&);
     static bool CheckpointActiveSessions(IOGWorldStore&,int64 WorldTick,FString&);
+    /** Refuse canonical teardown while a live session cannot retain its exact suspension. */
+    static bool SuspendActiveSessions(IOGWorldStore&,int64 WorldTick,FString&);
     const FOGEntityId& GetSessionId() const { return SessionId; }
     int64 GetActionOccurrence() const { return ActionOccurrence; }
     bool SelectAction(FName NodeId, FString&);

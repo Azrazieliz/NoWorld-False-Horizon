@@ -29,8 +29,10 @@ class ProjectAssigneeConvergenceDeadlineTests(unittest.TestCase):
         self.assertIn("UnknownRoles.Add(Assignment.RoleId)", roles)
         self.assertLess(roles.index("if (!FilledRoles.Contains(Role))"), roles.index("if (UnknownRoles.Contains(Role))"))
         self.assertLess(roles.index("if (UnknownRoles.Contains(Role))"),
-                        roles.index('Unmet = TEXT("Requires a current Manifestation assignment'))
+                        roles.index('Unmet = TEXT("Requires a current available character assignment'))
         self.assertIn("Phase.ResolveWorldTick, LiveAtDeadline", roles)
+        self.assertIn("ReadIndividual(Assignment.AssigneeEntityId,Phase.ResolveWorldTick,Individual,Error)", roles)
+        self.assertIn("if (Unmet.IsEmpty() && bUnprovedRole)", roles)
 
 
 if __name__ == "__main__":

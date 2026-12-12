@@ -592,6 +592,16 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
             return false;
         }
     }
+    if (WorldStore && WorldStore->IsOpen())
+    {
+        FString SuspensionError;
+        if (!FOGSystemicInteractionRuntime::SuspendActiveSessions(*WorldStore,GetCanonicalWorldTick(),SuspensionError))
+        {
+            if (OutError) *OutError=SuspensionError;
+            UE_LOG(LogOfflineGame,Error,TEXT("Canonical release retained until interaction suspension succeeds: %s"),*SuspensionError);
+            return false;
+        }
+    }
     bReleasingCanonicalRuntime = true;
     bCoreReady = false;
     // A pending handoff already owns a durable combat recovery record. Do not

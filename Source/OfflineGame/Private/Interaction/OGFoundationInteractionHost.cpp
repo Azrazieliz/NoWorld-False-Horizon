@@ -194,7 +194,9 @@ void UOGFoundationInteractionHost::HandleApplicationDeactivated()
 
 void UOGFoundationInteractionHost::HandleCanonicalRuntimeReleasing()
 {
-    FString Error; SuspendForRecovery(TEXT("canonical_world_releasing"),Error);
+    FString Error;
+    if (!SuspendForRecovery(TEXT("canonical_world_releasing"),Error))
+    { Status=Error; UE_LOG(LogTemp,Error,TEXT("Interaction release refused: %s"),*Error); return; }
     Runtime.Reset(); BoundStore = nullptr; SelectedParticipants.Reset();
     Status = TEXT("Canonical world released; interaction restored ordinary gameplay.");
 }

@@ -20,11 +20,13 @@ class ProjectLiveTimerMintOwnerTests(unittest.TestCase):
         cpp = (SRC / "Private/World/OGTerritoryProjectDefinition.cpp").read_text()
         issuer = cpp.split("bool UOGTerritoryProjectDefinition::Issue(", 1)[1]
         issue = issuer.index("Runtime.ExecuteInternal(")
-        for marker in ("!Clock", "&Clock->Store != &Store", "Clock->GetCanonicalWorldTick() != WorldTick",
+        for marker in ("!Clock", "&Clock->Store != &Store", "Clock->GetGameplayObservationTick() != WorldTick",
                        "Store.IsWriteTransactionActive()"):
             self.assertLess(issuer.index(marker), issue)
         self.assertEqual(issuer.count("Runtime.ScheduleDueActionInternal("), 2)
         self.assertIn("Clock->CommitTransactionWithDueActions(", issuer)
+        self.assertIn("Clock->CommitNestedTransactionWithDueActions(", issuer)
+        self.assertIn("bNestedExecution && !Clock->IsResolvingGameplayAction()", issuer)
         self.assertNotIn("Clock && !PhaseSchedules", issuer)
 
 

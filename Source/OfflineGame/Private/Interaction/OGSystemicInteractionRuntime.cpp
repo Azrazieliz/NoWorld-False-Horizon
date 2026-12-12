@@ -261,7 +261,15 @@ FOGSystemicInteractionRuntime::FOGSystemicInteractionRuntime(IOGWorldStore& InSt
     : Store(InStore), RulerId(InRuler), Characters(InStore), OptionalAssets(InStore, OptionalPackageHost), BoundPackageHost(OptionalPackageHost) {}
 FOGSystemicInteractionRuntime::~FOGSystemicInteractionRuntime()
 {
-    if (bActive) { FString Ignored; Suspend(FName(TEXT("runtime_teardown")), LastWorldTick, Ignored); }
+    if (bActive)
+    {
+        FString Ignored;
+        if (!Suspend(FName(TEXT("runtime_teardown")),LastWorldTick,Ignored) && bActive)
+        {
+            UE_LOG(LogTemp,Error,TEXT("Interaction teardown could not retain suspension: %s"),*Ignored);
+            RestoreGameplay(LastWorldTick,Ignored);
+        }
+    }
     ReleaseLiveSession();
 }
 

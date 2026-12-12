@@ -90,6 +90,22 @@ bool FOGSystemicInteractionRuntime::CheckpointActiveSessions(IOGWorldStore& Stor
         if (Pair.Value && Pair.Value->IsActive() && !Pair.Value->Checkpoint(Tick,Error)) return false;
     return true;
 }
+bool FOGSystemicInteractionRuntime::SuspendActiveSessions(IOGWorldStore& Store,int64 Tick,FString& Error)
+{
+    if (!IsInGameThread()) { Error=TEXT("Native interaction suspension runs on the game thread."); return false; }
+    const auto* Sessions=LiveSessions.Find(&Store); if (!Sessions) return true;
+    TArray<FOGEntityId> Ids; Sessions->GetKeys(Ids);
+    Ids.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    for (const auto& Id:Ids)
+    {
+        const auto* Current=LiveSessions.Find(&Store);
+        auto* Runtime=Current?Current->FindRef(Id):nullptr;
+        if (Runtime && Runtime->IsActive() && !Runtime->Suspend(FName(TEXT("canonical_world_releasing")),Tick,Error)) return false;
+    }
+    if (LiveSessions.Contains(&Store))
+    { Error=TEXT("Canonical release waits for every live interaction coordinator to retire."); return false; }
+    return true;
+}
 bool FOGSystemicInteractionRuntime::HandoffActiveSessionsForCombat(IOGWorldStore& Store,
     const FOGTurnBattleState& State,const FOGEntityId& Receipt,int64 Tick,FString& Error,bool* ReleasedAny,
     TArray<FOGEntityId>* ReleasedBodyIds)
@@ -326,10 +342,11 @@ bool FOGSystemicInteractionRuntime::Suspend(FName Reason,int64 Tick,FString& Err
     bool HandedOff=false;
     if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
     if (HandedOff) return true;
-    const bool Saved=Tick>=LastWorldTick && CommitEvent(TEXT("interaction.suspended"),Reason,Tick,nullptr,Error);
+    if (Tick<LastWorldTick) { Error=TEXT("Interaction suspension cannot move its canonical clock backward."); return false; }
+    if (!CommitEvent(TEXT("interaction.suspended"),Reason,Tick,nullptr,Error)) return false;
     FString Warning; RestoreGameplay(Tick,Warning);
     if (!Warning.IsEmpty()) Error+=(Error.IsEmpty()?FString():TEXT(" "))+Warning;
-    return Saved && Warning.IsEmpty();
+    return Warning.IsEmpty();
 }
 bool FOGSystemicInteractionRuntime::InterruptCurrentAction(FName Reason,int64 Tick,FString& Error)
 {
