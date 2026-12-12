@@ -92,7 +92,7 @@ struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
     /** Recipient-local overlap: additive requires agreement by every source;
      * exclusive uses this explicit priority. Ties need authored resolution. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ConflictGroup;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OverlapPolicy=TEXT("exclusive");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OverlapPolicy=FName(TEXT("exclusive"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGRulePriority Priority;
     bool Validate(FString& Error) const;
     void GetGeometryVolumes(TArray<FOGNativeFieldVolumeSpecification>& Out) const;

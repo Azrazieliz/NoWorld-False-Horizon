@@ -66,7 +66,7 @@ private:
     bool bOwnsInputSuppression = false;
     EOGPresentationMode CurrentMode = EOGPresentationMode::World;
     bool bWorldPresentationSuspended = false;
-    FName OrientationLock = TEXT("automatic");
+    FName OrientationLock = FName(TEXT("automatic"));
     FDelegateHandle ProfileHandle;
 
     TSet<TWeakObjectPtr<AActor>> RegisteredWorldActors;

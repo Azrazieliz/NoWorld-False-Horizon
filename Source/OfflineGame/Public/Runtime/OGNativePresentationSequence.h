@@ -127,7 +127,7 @@ private:
     double PreviousSourceSeconds=0;
     double SourceDuration=0;
     bool bPaused=false,bCameraPresented=false,bReleasing=false,bEnding=false,bPrivacy=false;
-    FName CinematicPolicy=TEXT("first_time");
+    FName CinematicPolicy=FName(TEXT("first_time"));
     TSet<FString> ViewedCinematics;
     FString CinematicKey;
 };

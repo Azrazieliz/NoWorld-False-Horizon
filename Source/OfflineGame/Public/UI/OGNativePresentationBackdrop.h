@@ -57,7 +57,7 @@ class OFFLINEGAME_API UOGNativePresentationDefinition : public UOGReusableDefini
     GENERATED_BODY()
 public:
     UOGNativePresentationDefinition();
-    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName Purpose = TEXT("title");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName Purpose = FName(TEXT("title"));
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 Priority = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TSoftObjectPtr<UTexture2D> Background;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TSoftObjectPtr<UTexture2D> PrivacyBackground;
@@ -135,7 +135,7 @@ private:
     void HandleDefinitionsChanged(int64 Revision);
     void ApplyProfile(const FOGPlayerProfileSettings& Profile);
     void RecordFailure(const FString& Detail);
-    FName Purpose = TEXT("title");
+    FName Purpose = FName(TEXT("title"));
     EOGNativePresentationLoadState LoadState = EOGNativePresentationLoadState::Neutral;
     UPROPERTY(Transient) TObjectPtr<UImage> SceneImage;
     UPROPERTY(Transient) TObjectPtr<UOGNativePresentationDefinition> SelectedDefinition;

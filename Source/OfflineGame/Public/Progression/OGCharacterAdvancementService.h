@@ -51,7 +51,7 @@ struct OFFLINEGAME_API FOGNativeLearnedSkillIntegration
     TArray<FOGDefinitionReference> Resources;
     FOGContentId ReplacesSkillId;
     FOGContentId SourceDefinitionId;
-    FName SourceDefinitionSystem=TEXT("character_advancement");
+    FName SourceDefinitionSystem=FName(TEXT("character_advancement"));
     FOGEntityId SourceReceiptId;
 };
 

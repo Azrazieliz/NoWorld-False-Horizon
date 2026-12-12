@@ -78,7 +78,7 @@ public:
      * source_outcome and synthesis (ordered resolved input groups and native
      * structure). The request cannot manufacture these facts or coefficients. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString CompositionQualificationJson;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName NativeRole=TEXT("active");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName NativeRole=FName(TEXT("active"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ReplacesSkillId;
     /** Scope is explicitly authored for the derived ability. Empty permits a
      * continuing individual to retain the technique through Version evolution;

@@ -34,8 +34,8 @@ struct OFFLINEGAME_API FOGIndividualActionChoice
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ActionId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 Priority=0;
     /** self / binding / known / nearby. Nearby still requires actual authored perception. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetSelection=TEXT("self");
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetBinding=TEXT("target");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetSelection=FName(TEXT("self"));
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetBinding=FName(TEXT("target"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetEntityKind;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> KnowledgeFactKeys;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString PerceptionRequirementsJson=TEXT("{\"constant\":false}");
@@ -44,7 +44,7 @@ struct OFFLINEGAME_API FOGIndividualActionChoice
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString CompletionRequirementsJson=TEXT("{\"constant\":false}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString AbortRequirementsJson=TEXT("{\"constant\":false}");
     /** Explicit authority for actions performed on another canonical entity's behalf. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName EffectAuthorityBinding=TEXT("actor");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName EffectAuthorityBinding=FName(TEXT("actor"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString AuthorityRequirementsJson=TEXT("{\"constant\":false}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequiresUnassignedActor=true;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bReservesActor=true;

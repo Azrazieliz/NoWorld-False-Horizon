@@ -21,7 +21,7 @@ struct OFFLINEGAME_API FOGNativeContentLibraryEntry
     FOGContentPackageRecord Record;
     FText Title;
     FText Description;
-    FName Group=TEXT("other");
+    FName Group=FName(TEXT("other"));
     int32 DisplayOrder=0;
     EOGNativeContentState State=EOGNativeContentState::NeedsAttention;
     bool bExternal=false;

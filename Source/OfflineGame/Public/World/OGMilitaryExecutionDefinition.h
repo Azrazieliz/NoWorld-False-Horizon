@@ -13,12 +13,12 @@ struct OFFLINEGAME_API FOGMilitaryCapabilityComparison
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CapabilityId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId OpposingCapabilityId;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Comparison = TEXT("gte");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Comparison = FName(TEXT("gte"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 OwnMultiplier = 1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 OpposingMultiplier = 1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber Minimum;
     /** Sum is appropriate for additive capabilities; max for strongest-user/counter axes. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Aggregation = TEXT("sum");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Aggregation = FName(TEXT("sum"));
 };
 
 USTRUCT(BlueprintType)
@@ -28,7 +28,7 @@ struct OFFLINEGAME_API FOGMilitaryNamedContribution
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CapabilityId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RequirementsJson;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber Magnitude;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Aggregation = TEXT("sum");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Aggregation = FName(TEXT("sum"));
 };
 
 USTRUCT(BlueprintType)
@@ -134,7 +134,7 @@ struct OFFLINEGAME_API FOGMilitaryCommandDecision
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RequirementsJson;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGMilitaryCapabilityComparison> Comparisons;
     /** execute / refuse / delay. Execution still requires actual authority and available forces. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Response = TEXT("execute");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Response = FName(TEXT("execute"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ReconsiderationTicks = 0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bLocalDuration = false;
 };
@@ -170,7 +170,7 @@ struct OFFLINEGAME_API FOGArmyConstitutionCapability
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber FixedMagnitude;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber PerUnitMagnitude;
     /** How compatible detachments combine this axis; independent of casualty handling. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ReinforcementAggregation = TEXT("sum");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ReinforcementAggregation = FName(TEXT("sum"));
 };
 
 UCLASS(BlueprintType)

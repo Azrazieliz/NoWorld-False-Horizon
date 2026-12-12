@@ -82,7 +82,7 @@ struct OFFLINEGAME_API FOGDomainConceptChange
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ConceptId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 Grade=0;
     /** active / suppressed / corrupted / lost; a lost Concept retains provenance. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName State=TEXT("active");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName State=FName(TEXT("active"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString PropertiesJson=TEXT("{}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> Abilities;
 };
@@ -165,7 +165,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGProjectResourceCost> Costs;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDomainConceptChange> ResultConcepts;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString InstabilityStateJson=TEXT("{}");
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OutcomeKind=TEXT("synthesized");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OutcomeKind=FName(TEXT("synthesized"));
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
 };

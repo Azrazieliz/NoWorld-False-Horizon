@@ -33,7 +33,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RulerCommands;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ConflictGroup;
     /** exclusive uses higher-order priority; additive requires every overlapping source to authorize it. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OverlapPolicy=TEXT("exclusive");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OverlapPolicy=FName(TEXT("exclusive"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGRulePriority Priority;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;

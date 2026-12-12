@@ -12,7 +12,7 @@ struct OFFLINEGAME_API FOGWorldExplorationOutcome
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OutcomeId;
     /** completed / failed / interrupted / repeat / wait. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName State=TEXT("completed");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName State=FName(TEXT("completed"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RequirementsJson=TEXT("{\"constant\":false}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bMoveToDestination=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bDiscoverLocation=false;
@@ -35,7 +35,7 @@ class OFFLINEGAME_API UOGWorldExplorationDefinition : public UOGReusableDefiniti
 public:
     UOGWorldExplorationDefinition() { System=SystemId(); }
     static FName SystemId() { return TEXT("world.exploration_action"); }
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ActionKind=TEXT("interact");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ActionKind=FName(TEXT("interact"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Mechanism;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEntityId OriginLocationId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGEntityId DestinationLocationId;

@@ -22,7 +22,7 @@ struct OFFLINEGAME_API FOGSettlementDevelopmentDefinition
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId LocationId;
     /** Initial allocation from the existing Territory population, never spawned people. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 InitialPopulation = 0;
-    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName InitialState = TEXT("inhabited");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName InitialState = FName(TEXT("inhabited"));
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId InitialSpecialization;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGCivilizationNeedDefinition> Needs;
 };

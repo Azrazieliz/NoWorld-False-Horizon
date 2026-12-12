@@ -90,7 +90,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> PromotionDefinitions;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId HeroicIdentityId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId HeroicPatternId;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName HeroicAccessState=TEXT("locked");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName HeroicAccessState=FName(TEXT("locked"));
     /** Recovery cannot mint health: any recorded native HP must be restored by
      * the existing authored effect operation before availability is resumed. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldStrategicEventEffect> Effects;

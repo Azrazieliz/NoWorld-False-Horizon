@@ -25,8 +25,8 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGBeliefConflict Conflict=EOGBeliefConflict::MarkDisputed;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumEvidenceConfidenceBps=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 DisputedConfidenceBps=0;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName DisputedBeliefState=TEXT("disputed");
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OutdatedBeliefState=TEXT("outdated");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName DisputedBeliefState=FName(TEXT("disputed"));
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OutdatedBeliefState=FName(TEXT("outdated"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPreferCurrentEvidence=true;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 };

@@ -87,7 +87,7 @@ struct OFFLINEGAME_API FOGObjectWorkOutcome
     /** Empty selects the issued recipe. Another action must be an instantaneous authored operation. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ResolutionActionId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bExecuteAction=true;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Status=TEXT("completed");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Status=FName(TEXT("completed"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGObjectEscrowDisposition UnusedEscrow=EOGObjectEscrowDisposition::Retain;
 };
 

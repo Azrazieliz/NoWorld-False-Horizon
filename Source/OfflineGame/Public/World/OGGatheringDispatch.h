@@ -36,8 +36,8 @@ USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGDispatchResourceTransfer
 {
     GENERATED_BODY()
-    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName SourceBinding = TEXT("origin");
-    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName DestinationBinding = TEXT("actor");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName SourceBinding = FName(TEXT("origin"));
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName DestinationBinding = FName(TEXT("actor"));
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGContentId ResourceId;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 Amount = 0;
 };

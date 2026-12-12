@@ -63,7 +63,7 @@ struct OFFLINEGAME_API FOGAdvancementEventRequirement
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName EventType;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 MinimumDistinctEvents=1;
     /** Subject or actor; every witness must actually mention that canonical entity. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Subject=TEXT("subject");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Subject=FName(TEXT("subject"));
     /** Facts are the retained event payload, never a caller's asserted achievement. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString PredicateJson=TEXT("{\"constant\":true}");
 };
@@ -110,7 +110,7 @@ struct OFFLINEGAME_API FOGCharacterAdvancementOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName InputSelection;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> ParentFactors;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGAdvancementFactorSource> SourceFactors;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName LineageRelation=TEXT("synthesis");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName LineageRelation=FName(TEXT("synthesis"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultPurityBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultMaturityBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultCompletenessBps=-1;

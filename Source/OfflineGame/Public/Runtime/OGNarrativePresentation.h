@@ -43,7 +43,7 @@ struct OFFLINEGAME_API FOGNarrativeMediaCue
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId NodeId;
     /** Exact UTF-8 SHA256 prevents a recording speaking a different revision. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString TranscriptSha256;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName SpokenLanguage=TEXT("ja");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName SpokenLanguage=FName(TEXT("ja"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId SpeakerIdentity;
     /** Optional canonical voice_family of the actual individual. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName VoiceFamily;

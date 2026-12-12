@@ -31,7 +31,7 @@ protected:
 private:
     UPROPERTY(Transient) TObjectPtr<UVerticalBox> Body;
     TArray<FName> Languages;
-    FName Selected=TEXT("ja");
+    FName Selected=FName(TEXT("ja"));
     FString Feedback;
     uint64 Generation=0;
     void Rebuild();
