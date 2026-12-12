@@ -7,6 +7,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
 #include "Components/Overlay.h"
+#include "Components/ProgressBar.h"
 #include "Components/ButtonSlot.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
@@ -34,8 +35,8 @@ void UOGInteractionActionButton::Invoke() { if (Screen) Screen->Activate(Action,
 
 void UOGNativeInteractionWidget::BindHost(UOGFoundationInteractionHost* InHost)
 {
-    if (Host.Get() == InHost) return;
-    Host = InHost; RowsSignature.Reset(); ++RowRevision; bClosing=false;
+    if (Host.Get() == InHost) { bClosing=false; RowsSignature.Reset(); Refresh(); return; }
+    Host = InHost; RowsSignature.Reset(); PresentedWitness.Reset(); LiveButtons.Reset(); ++RowRevision; bClosing=false;
     if (Actions) Actions->ClearChildren();
     if (Host.IsValid()) Host->Initialize();
     Refresh();
@@ -46,7 +47,8 @@ void UOGNativeInteractionWidget::NativeConstruct()
     ON_SCOPE_EXIT { if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
     Super::NativeConstruct(); SetIsFocusable(true); bClosing=false;
-    if (!WidgetTree || WidgetTree->RootWidget) return;
+    if (!WidgetTree) return;
+    if (WidgetTree->RootWidget) { RowsSignature.Reset(); Refresh(); return; }
     auto* Safe = WidgetTree->ConstructWidget<USafeZone>();
     WidgetTree->RootWidget = Safe;
     auto* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>(); Safe->AddChild(Canvas);
@@ -63,9 +65,18 @@ void UOGNativeInteractionWidget::NativeConstruct()
     Status = WidgetTree->ConstructWidget<UTextBlock>(); Status->SetAutoWrapText(true);
     Status->SetFont(InteractionFont(18)); Status->SetColorAndOpacity(FSlateColor(FLinearColor(.76f, .75f, .82f, 1)));
     Column->AddChildToVerticalBox(Status)->SetPadding(FMargin(0, 0, 0, 14));
+    CurrentActivity=WidgetTree->ConstructWidget<UTextBlock>(); CurrentActivity->SetAutoWrapText(true);
+    FOGNativeUiStyle::StyleText(*CurrentActivity,EOGNativeTextRole::Heading);
+    Column->AddChildToVerticalBox(CurrentActivity)->SetPadding(FMargin(0,0,0,4));
+    Progress=WidgetTree->ConstructWidget<UProgressBar>(); Progress->SetFillColorAndOpacity(FLinearColor(.78f,.66f,.44f,1));
+    Column->AddChildToVerticalBox(Progress)->SetPadding(FMargin(0,0,0,6));
+    QueueStatus=WidgetTree->ConstructWidget<UTextBlock>(); QueueStatus->SetAutoWrapText(true);
+    FOGNativeUiStyle::StyleText(*QueueStatus,EOGNativeTextRole::Caption);
     auto* Scroll = WidgetTree->ConstructWidget<UScrollBox>();
     Column->AddChildToVerticalBox(Scroll)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-    Actions = WidgetTree->ConstructWidget<UVerticalBox>(); Scroll->AddChild(Actions);
+    auto* ScrollContent=WidgetTree->ConstructWidget<UVerticalBox>(); Scroll->AddChild(ScrollContent);
+    ScrollContent->AddChildToVerticalBox(QueueStatus)->SetPadding(FMargin(0,0,0,8));
+    Actions = WidgetTree->ConstructWidget<UVerticalBox>(); ScrollContent->AddChildToVerticalBox(Actions);
     RowsSignature.Reset(); Refresh();
 }
 
@@ -74,7 +85,7 @@ void UOGNativeInteractionWidget::AddButton(FName Action, const FString& Label, b
     auto* Bounds = WidgetTree->ConstructWidget<USizeBox>(); Bounds->SetMinDesiredHeight(56);
     Actions->AddChildToVerticalBox(Bounds)->SetPadding(FMargin(0, 0, 0, 9));
     auto* Button = WidgetTree->ConstructWidget<UOGInteractionActionButton>();
-    Button->Screen = this; Button->Action = Action; Button->RowRevision=RowRevision; Button->SetIsEnabled(Enabled);
+    Button->Screen = this; Button->Action = Action; Button->RowRevision=RowRevision; Button->SetIsEnabled(Enabled); LiveButtons.Add(Button);
     Button->SetBackgroundColor(FLinearColor(.075f, .047f, .10f, 1));
     Button->OnClicked.AddDynamic(Button, &UOGInteractionActionButton::Invoke);
     FOGNativeUiStyle::SkinButton(*Button); Bounds->AddChild(FOGNativeUiStyle::Surface(*WidgetTree,Button,EOGNativeSurface::Action));
@@ -95,33 +106,66 @@ void UOGNativeInteractionWidget::Refresh()
     if (!Host.IsValid())
     {
         Status->SetText(FText::FromString(TEXT("This interaction is no longer available. Return to your journey.")));
+        if (CurrentActivity) CurrentActivity->SetVisibility(ESlateVisibility::Collapsed);
+        if (QueueStatus) QueueStatus->SetVisibility(ESlateVisibility::Collapsed);
+        if (Progress) Progress->SetVisibility(ESlateVisibility::Collapsed);
         if (RowsSignature!=TEXT("unavailable"))
-        { RowsSignature=TEXT("unavailable"); ++RowRevision; Actions->ClearChildren(); AddButton(TEXT("screen_close"),TEXT("Return to World"),true); }
+        { RowsSignature=TEXT("unavailable"); PresentedWitness.Reset(); ++RowRevision; Actions->ClearChildren(); LiveButtons.Reset(); AddButton(TEXT("screen_close"),TEXT("Return to World"),true); }
         return;
     }
     Status->SetText(FOGNativeUiStyle::ActivityStatus(Host->GetPlayerStatus()));
-    const auto Rows = Host->GetRows(); FString Signature=TEXT("rows:");
+    const auto View=Host->ReadPlayerView();
+    if (CurrentActivity)
+    {
+        CurrentActivity->SetVisibility(View.bActive?ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
+        CurrentActivity->SetText(FText::FromString(View.ActiveLabel));
+    }
+    if (Progress)
+    {
+        Progress->SetVisibility(View.bHasProgress?ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
+        Progress->SetPercent(static_cast<float>(View.Progress));
+    }
+    if (QueueStatus)
+    {
+        QueueStatus->SetVisibility(View.bActive?ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
+        FString Caption=FString::Join(View.Participants,TEXT("  |  "));
+        if (!View.Queue.IsEmpty()) Caption+=TEXT("\nNext: ")+FString::Join(View.Queue,TEXT(" → "));
+        QueueStatus->SetText(FText::FromString(Caption));
+    }
+    const FString Witness=Host->ReadControlWitness();
+    const auto Rows = Host->GetRows(); FString Signature=Witness+TEXT("|rows:");
     for (const auto& Row : Rows) Signature += Row.Id.ToString() + TEXT("|") + Row.Label + (Row.bEnabled ? TEXT("1;") : TEXT("0;"));
     if (Signature == RowsSignature) return;
-    RowsSignature = Signature; ++RowRevision; Actions->ClearChildren();
-    for (const auto& Row : Rows) AddButton(Row.Id, Row.Label, Row.bEnabled);
-    AddButton(TEXT("screen_close"), TEXT("Close controls"), true);
+    // Keep the touch target under a held finger; activation revalidates the
+    // exact session, occurrence, sequence and control after release.
+    for (const auto& Button:LiveButtons) if (Button.IsValid() && Button->IsPressed()) return;
+    RowsSignature = Signature; PresentedWitness=Witness; ++RowRevision; Actions->ClearChildren(); LiveButtons.Reset();
+    for (const auto& Row : Rows) AddButton(Row.Id, Row.Label, Row.bEnabled && !Witness.IsEmpty());
+    if (!View.bActive) AddButton(TEXT("screen_close"), TEXT("Return to World"), true);
 }
 
 void UOGNativeInteractionWidget::Activate(FName Action,uint64 Revision)
 {
-    if (bClosing || (Revision!=0 && Revision!=RowRevision)) return;
+    if (bClosing || bActivating || (Revision!=0 && Revision!=RowRevision)) return;
+    TGuardValue<bool> Guard(bActivating,true);
     if (Action == TEXT("screen_close"))
     {
-        bClosing=true; ++RowRevision;
-        if (Host.IsValid()) Host->Cancel();
-        OnClosed.Broadcast(); return;
+        // Back suspends a running activity; ending it is an explicit action.
+        if (Host.IsValid() && Host->IsActive())
+        {
+            FString Error;
+            if (!Host->SuspendForRecovery(TEXT("player_back"),Error)) { Refresh(); return; }
+        }
+        bClosing=true; ++RowRevision; OnClosed.Broadcast(); return;
     }
     if (!Host.IsValid()) { Refresh(); return; }
     const auto Rows=Host->GetRows();
     if (!Rows.ContainsByPredicate([&](const auto& Row){return Row.Id==Action && Row.bEnabled;}))
     { Refresh(); return; }
-    if (Host->ActivateRow(Action) && Action.ToString().StartsWith(TEXT("object_offers.")))
+    if (PresentedWitness.IsEmpty() || PresentedWitness!=Host->ReadControlWitness()) { Refresh(); return; }
+    const bool Accepted=Host->ActivateRow(Action,PresentedWitness);
+    if (Accepted && (Action.ToString().StartsWith(TEXT("object_offers.")) ||
+        ((Action==TEXT("suspend") || Action==TEXT("exit")) && !Host->IsActive())))
     { bClosing=true; ++RowRevision; OnClosed.Broadcast(); return; }
     Refresh();
 }
@@ -136,18 +180,32 @@ FReply UOGNativeInteractionWidget::NativeOnKeyDown(const FGeometry& Geometry,con
 
 void UOGNativeInteractionWidget::InterruptForCombat()
 {
-    if (Host.IsValid() && Host->IsActive()) Host->Cancel(TEXT("combat_started"));
+    // The host/core owns the committed combat handoff and durable suspension.
+    // The view must never replace it with an ordinary cancellation.
+    bClosing=true; ++RowRevision; PresentedWitness.Reset();
 }
 
 void UOGNativeInteractionWidget::NativeTick(const FGeometry& Geometry, float DeltaSeconds)
 {
     Super::NativeTick(Geometry, DeltaSeconds);
-    // Use most of the portrait viewport and leave the staged scene visible in landscape.
+    // Only recompose on a change of actual safe-area proportions. The staged
+    // scene remains visible in landscape and long queues scroll with controls.
     if (WidgetTree && WidgetTree->RootWidget)
-        if (auto* Safe = Cast<USafeZone>(WidgetTree->RootWidget))
-            if (auto* Canvas = Cast<UCanvasPanel>(Safe->GetChildAt(0)))
+        if (auto* Safe = Cast<USafeZone>(WidgetTree->RootWidget);Safe&&Safe->GetChildrenCount()>0)
+            if (auto* Canvas = Cast<UCanvasPanel>(Safe->GetChildAt(0));Canvas&&Canvas->GetChildrenCount()>0)
                 if (auto* ActiveCanvasSlot = Cast<UCanvasPanelSlot>(Canvas->GetChildAt(0)->Slot))
-                { const auto Size = Geometry.GetLocalSize(); ActiveCanvasSlot->SetAnchors(FAnchors(.04f, .08f, Size.X < Size.Y ? .96f : .60f, .92f)); }
+                {
+                    const auto Size=Geometry.GetLocalSize();
+                    if (Size.X>0.f&&Size.Y>0.f)
+                    {
+                        const bool Wide=Size.X>=Size.Y*1.25f;
+                        const float Right=Wide?FMath::Clamp(520.f/static_cast<float>(Size.X),.40f,.68f):.96f;
+                        const FAnchors Target(.04f,.05f,Right,.95f);
+                        const FAnchors Current=ActiveCanvasSlot->GetAnchors();
+                        if (!Current.Minimum.Equals(Target.Minimum,.001f)||!Current.Maximum.Equals(Target.Maximum,.001f))
+                            ActiveCanvasSlot->SetAnchors(Target);
+                    }
+                }
     RefreshElapsed += DeltaSeconds;
     if (RefreshElapsed >= .15f) { RefreshElapsed = 0; Refresh(); }
 }

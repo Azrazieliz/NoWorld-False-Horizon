@@ -14,6 +14,7 @@
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "World/OGProjectService.h"
+#include "World/OGCivilizationLogisticsService.h"
 #include "World/OGPhysicalItemStack.h"
 #include "World/OGRulerDiplomacyService.h"
 #include "World/OGSharedWorldStateService.h"
@@ -116,7 +117,7 @@ void UOGNativeLogisticsWidget::ClearReview()
 { RouteOptions.Reset(); RouteRequest={}; RequestId=FOGEntityId(); Reviewed=FOGLogisticsDepartureReview(); ReviewedRequest=FOGShipmentRequest(); if (ReviewBody) ReviewBody->ClearChildren(); }
 void UOGNativeLogisticsWidget::ClearContext()
 {
-    bCreateRoute=false; Endpoints.Reset(); NewDestination={};
+    bCreateRoute=false; Endpoints.Reset(); NewDestination={}; ClearReroute();
     ClearReview(); Owner=HoldingId=RootLocation=Provider=SourceOwner=DestinationOwner=NextRoute=FOGEntityId();
     OwnedArmies.Reset(); Providers.Reset(); Sources.Reset(); Destinations.Reset(); NextRoutes.Reset(); Names.Reset(); Locations.Reset(); Routes.Reset();
     Path.Reset(); ResetLoad(); CargoChoices.Reset(); HistoryBefore=HistoryNext=FOGWorldEventCursor(); HistoryBack.Reset();
@@ -320,6 +321,7 @@ void UOGNativeLogisticsWidget::Rebuild()
     Button(Body,TEXT("REFRESH LOGISTICS"),TEXT("refresh"));
     ReviewBody=WidgetTree->ConstructWidget<UVerticalBox>(); Body->AddChildToVerticalBox(ReviewBody); RebuildReview();
     BuildShipmentHistory(*Store,Core->GetCanonicalWorldTick());
+    BuildRerouteReview(*Store,Core->GetCanonicalWorldTick());
     if (!Error.IsEmpty()) FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error);
     if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
 }
@@ -443,11 +445,73 @@ void UOGNativeLogisticsWidget::BuildShipmentHistory(IOGWorldStore& Store,int64 T
             Locations.FindRef(Shipment.OriginLocationId)+TEXT(" → ")+(Locations.Contains(Shipment.DestinationLocationId)?Locations.FindChecked(Shipment.DestinationLocationId):TEXT("Known destination")),20);
         Text(Body,ShipmentStatus(Shipment.Status),18,CargoGold);
         for (const auto& Cargo:Shipment.Cargo) Text(Body,Label(TEXT("resource"),Cargo.ResourceId,TEXT("Cargo resource"))+TEXT(" · ")+FText::AsNumber(Cargo.Amount).ToString(),16,CargoMuted);
+        if (Shipment.CurrentLocationId.IsValid() && Shipment.CurrentLocationId!=Shipment.DestinationLocationId)
+            Text(Body,TEXT("Last known waypoint · ")+(Locations.Contains(Shipment.CurrentLocationId)
+                ?Locations.FindChecked(Shipment.CurrentLocationId):FString(TEXT("Unidentified location"))),16,CargoMuted);
+        if ((Shipment.Status==TEXT("awaiting_route") || Shipment.Status==TEXT("returned_to_waypoint"))
+            && Shipment.CurrentLocationId.IsValid() && Shipment.DestinationLocationId.IsValid())
+            Button(Body,TEXT("REVIEW ONWARD ROUTE"),TEXT("reroute/")+Shipment.ShipmentId.ToString());
         ++Shown;
     }
     if (!Shown) Text(Body,HistoryNext.EventId.IsValid()?TEXT("No owned shipments in this part of the departure history."):TEXT("No owned shipments are recorded here."),17,CargoMuted);
     if (!HistoryBack.IsEmpty()) Button(Body,TEXT("NEWER SHIPMENTS"),TEXT("history-newer"));
     if (HistoryNext.EventId.IsValid()) Button(Body,TEXT("OLDER SHIPMENTS"),TEXT("history-older"));
+}
+
+void UOGNativeLogisticsWidget::ClearReroute()
+{ RerouteShipment={}; ReroutePath.Reset(); RerouteRequest={}; }
+
+bool UOGNativeLogisticsWidget::ReadOnwardPath(IOGWorldStore& Store,const FOGEntityId& ShipmentId,int64 Tick,
+    FOGLogisticsShipmentView& Out,TArray<FOGEntityId>& OutPath,FString& Error) const
+{
+    Out={}; OutPath.Reset();
+    if (!FOGLogisticsManagement::ReadOwnedShipment(Store,Owner,ShipmentId,Tick,Out,Error)) return false;
+    if ((Out.Status!=TEXT("awaiting_route") && Out.Status!=TEXT("returned_to_waypoint"))
+        || !Out.CurrentLocationId.IsValid() || !Out.DestinationOwnerId.IsValid() || !Out.ProviderId.IsValid()
+        || !Out.DestinationLocationId.IsValid() || Out.CurrentLocationId==Out.DestinationLocationId)
+    { Error=TEXT("This shipment is not waiting at an onward waypoint."); return false; }
+    if (!FOGCivilizationLogisticsService(Store).FindTransportPath(Owner,Out.ProviderId,
+        Out.CurrentLocationId,Out.DestinationLocationId,Tick,OutPath,Error) || OutPath.IsEmpty()) return false;
+    FOGEntityId Previous=Out.CurrentLocationId; TSet<FOGEntityId> Seen;
+    for (const auto& Id:OutPath)
+    {
+        bool Found=false; FOGLogisticsRouteRecord Route;
+        if (!Store.TryReadLogisticsRoute(Id,Found,Route,Error) || !Found ||
+            Route.OwnerEntityId!=Owner || Route.LatestKnownWorldTick>Tick ||
+            Route.OriginLocationId!=Previous || Seen.Contains(Id))
+        { Error=TEXT("The available onward route has changed."); return false; }
+        Seen.Add(Id); Previous=Route.DestinationLocationId;
+    }
+    return Previous==Out.DestinationLocationId;
+}
+
+void UOGNativeLogisticsWidget::BuildRerouteReview(IOGWorldStore& Store,int64 Tick)
+{
+    if (!RerouteRequest.IsValid()) return;
+    Text(Body,TEXT("ONWARD ROUTE REVIEW"),22,CargoGold);
+    const auto Name=[&](const FOGEntityId& Id)
+    {
+        if (const auto* Known=Locations.Find(Id)) return *Known;
+        return FString(TEXT("Unidentified location"));
+    };
+    Text(Body,Name(RerouteShipment.CurrentLocationId)+TEXT(" → ")+Name(RerouteShipment.DestinationLocationId),18);
+    bool Valid=true;
+    for (int32 I=0;I<ReroutePath.Num();++I)
+    {
+        bool Found=false; FOGLogisticsRouteRecord Route; FString Error;
+        if (!Store.TryReadLogisticsRoute(ReroutePath[I],Found,Route,Error) || !Found ||
+            Route.OwnerEntityId!=Owner || Route.LatestKnownWorldTick>Tick) { Valid=false; break; }
+        Text(Body,FString::Printf(TEXT("%d · "),I+1)+Name(Route.OriginLocationId)+TEXT(" → ")+Name(Route.DestinationLocationId),17,CargoMuted);
+        Text(Body,Label(TEXT("transport"),Route.TransportCapabilityId,TEXT("Transport capability")),16,CargoMuted);
+        const auto* Library=UOGDefinitionLibrary::Get();
+        const auto* Definition=Library?Cast<UOGTransportDefinition>(Library->Resolve(TEXT("world.transport"),Route.TransportCapabilityId)):nullptr;
+        if (!Definition) { Valid=false; break; }
+        for (const auto& Charge:Definition->Plan.DepartureCosts)
+            Text(Body,TEXT("Departure charge · ")+Label(TEXT("resource"),Charge.ResourceId,TEXT("Resource"))+TEXT(" · ")+FText::AsNumber(Charge.Amount).ToString(),16,CargoMuted);
+    }
+    Text(Body,TEXT("The existing cargo remains in this shipment. Departure depends on current capacity, authority and charges; later legs depend on actual outcomes."),16,CargoMuted);
+    Button(Body,TEXT("CONFIRM ONWARD ROUTE"),TEXT("reroute-confirm/")+RerouteRequest.ToString(),Valid);
+    Button(Body,TEXT("CANCEL ROUTE REVIEW"),TEXT("reroute-cancel"));
 }
 
 void UOGNativeLogisticsWidget::Invoke(const FString& Action)
@@ -456,6 +520,41 @@ void UOGNativeLogisticsWidget::Invoke(const FString& Action)
     UOGGameCoreSubsystem* Core=nullptr; UOGGate12RulerSessionSubsystem* Session=nullptr; IOGWorldStore* Store=nullptr; FString Error;
     if (!Resolve(Core,Session,Store,Error)) { ClearContext(); return; }
     Feedback.Reset(); FocusAction=Action;
+    if (Action==TEXT("reroute-cancel")) { ClearReroute(); Rebuild(); return; }
+    if (Action.StartsWith(TEXT("reroute/")))
+    {
+        FGuid Guid;
+        if (!FGuid::Parse(Action.Mid(8),Guid)) return;
+        ClearReroute(); ClearReview();
+        if (ReadOnwardPath(*Store,FOGEntityId(Guid),Core->GetCanonicalWorldTick(),RerouteShipment,ReroutePath,Error))
+            RerouteRequest=FOGEntityId::NewId();
+        else { ClearReroute(); Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString(); }
+        Rebuild(); return;
+    }
+    if (Action.StartsWith(TEXT("reroute-confirm/")))
+    {
+        if (!RerouteRequest.IsValid() || Action!=TEXT("reroute-confirm/")+RerouteRequest.ToString()) return;
+        FOGLogisticsShipmentView Current; TArray<FOGEntityId> CurrentPath;
+        if (!ReadOnwardPath(*Store,RerouteShipment.ShipmentId,Core->GetCanonicalWorldTick(),Current,CurrentPath,Error)
+            || Current.UpdatedWorldTick!=RerouteShipment.UpdatedWorldTick || Current.Status!=RerouteShipment.Status
+            || Current.CurrentLocationId!=RerouteShipment.CurrentLocationId || Current.DestinationOwnerId!=RerouteShipment.DestinationOwnerId
+            || Current.DestinationLocationId!=RerouteShipment.DestinationLocationId || Current.ProviderId!=RerouteShipment.ProviderId
+            || CurrentPath!=ReroutePath)
+        { ClearReroute(); Feedback=TEXT("The shipment or onward route changed. Review it again."); Rebuild(); return; }
+        FOGWorldStrategicCommand Command; Command.Action=EOGWorldStrategicAction::RerouteShipment;
+        Command.RequestId=RerouteRequest; Command.SubjectId=Current.ShipmentId; Command.TargetId=Current.DestinationOwnerId;
+        Command.Participants=CurrentPath; Command.TerritoryId=HoldingId;
+        const auto BoundOwner=Owner,BoundHolding=HoldingId;
+        ClearReroute(); FOGWorldStrategicCommandResult Result; bool Applied=false;
+        { TGuardValue<bool> Busy(bBusy,true); Applied=Core->ExecuteWorldStrategicCommand(Command,Result,Error); }
+        if (!IsValid(Core) || !Core->IsCoreReady() || Core->GetWorldStore()!=Store || Owner!=BoundOwner || HoldingId!=BoundHolding ||
+            !IsValid(Session) || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=BoundOwner ||
+            Session->CurrentDestination!=EOGRulerPrimaryDestination::Territory) return;
+        Feedback=Applied?FString(TEXT("Onward route accepted. Follow the actual shipment here."))
+            :FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();
+        Rebuild(); return;
+    }
+    if (RerouteRequest.IsValid()) ClearReroute();
     if (Action==TEXT("clear-army") || Action==TEXT("clear-recipient") || Action==TEXT("reset-load"))
     {
         if (Action==TEXT("reset-load")) ResetLoad();

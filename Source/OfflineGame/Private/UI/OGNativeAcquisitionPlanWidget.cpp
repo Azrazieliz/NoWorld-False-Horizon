@@ -1,6 +1,8 @@
 #include "UI/OGNativeAcquisitionPlanWidget.h"
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGNativeUiContent.h"
+#include "UI/OGAcquisitionReveal.h"
+#include "Runtime/OGPlayerProfileSettings.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
 #include "Components/CanvasPanel.h"
@@ -83,6 +85,10 @@ void UOGNativeAcquisitionPlanWidget::Open(const FOGEntityId& Ruler,const FOGGach
     if (!BoundStore || !BoundStore->TryGetCanonicalReadStamp(Stamp)) { Release(); return; }
     BoundDatabaseEpoch=Stamp.DatabaseEpoch;
     Draft={}; Draft.RulerId=Owner; Draft.BannerId=Banner.BannerId;
+    FOGPlayerProfileSettings Profile; FString ProfileError;
+    bReducedMotion=FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(),Profile,ProfileError)
+        && Profile.bReducedMotion;
+    bRevealEach=true; bReviewCancel=false; bManualDraw=false; NextAdvance=0;
     Inputs.Reset(); Inputs.Add(TEXT("quantity"),TEXT("10")); Inputs.Add(TEXT("matches"),TEXT("1"));
     Inputs.Add(TEXT("budget:")+Banner.CurrencyId.ToString(),TEXT("0"));
     for (const auto& Id:Banner.CompatibleTicketIds) Inputs.Add(TEXT("budget:")+Id.ToString(),TEXT("0"));
@@ -212,6 +218,18 @@ void UOGNativeAcquisitionPlanWidget::Rebuild()
             Body->AddChildToVerticalBox(Label)->SetPadding(FMargin(0,8)); return Label;
         };
         ProgressText=Line(); SpendingText=Line(); ResultsText=Line(); RefreshProgress();
+        if (!RecentResults.IsEmpty())
+        {
+            auto* Card=WidgetTree->ConstructWidget<UVerticalBox>();
+            auto* Caption=WidgetTree->ConstructWidget<UTextBlock>();
+            Caption->SetText(FText::FromString(ResultCaption(RecentResults[0])));
+            FOGNativeUiStyle::StyleText(*Caption,EOGNativeTextRole::Heading);
+            Caption->SetJustification(ETextJustify::Center);
+            Card->AddChildToVerticalBox(Caption)->SetPadding(FMargin(12,18));
+            Body->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,Card,EOGNativeSurface::Hero))->SetPadding(FMargin(0,12));
+            if (!bRunning && !bReviewCancel && RecentResults[0].ManifestationId.IsValid())
+                Button(TEXT("OPEN LATEST OWNED COPY"),TEXT("open-copy"));
+        }
         const auto& R=Active.Request;
         if (HasTarget(R))
         {
@@ -222,10 +240,25 @@ void UOGNativeAcquisitionPlanWidget::Rebuild()
             if (R.bRequireFeatured) Target+=TEXT(" · featured");
             Text(Target);
         }
-        if (bRunning) Button(TEXT("PAUSE DRAWING"),TEXT("pause"));
-        else if (Active.CanAdvance() || Active.Status==TEXT("unavailable")) Button(TEXT("CONTINUE SAVED PLAN"),TEXT("resume"));
-        if (Active.CanAdvance() || Active.Status==TEXT("unavailable") || Active.Status==TEXT("budget_reached"))
-            Button(TEXT("CANCEL REMAINING DRAWS"),TEXT("cancel"));
+        if (bReviewCancel)
+        {
+            Text(TEXT("Cancel the remaining draws? All committed acquisitions and payments remain in your World."));
+            Button(TEXT("CONFIRM CANCELLATION"),TEXT("confirm-cancel"));
+            Button(TEXT("KEEP SAVED PLAN"),TEXT("keep"));
+        }
+        else
+        {
+            if (bRunning) Button(TEXT("PAUSE DRAWING"),TEXT("pause"));
+            else if (Active.CanAdvance() || Active.Status==TEXT("unavailable"))
+            {
+                Button(TEXT("CONTINUE SAVED PLAN"),TEXT("resume"));
+                Button(TEXT("DRAW ONE AND PAUSE"),TEXT("single"));
+            }
+            if (Active.CanAdvance() || Active.Status==TEXT("unavailable"))
+                Button(bRevealEach?TEXT("RESULT PACE: REVEAL EACH"):TEXT("RESULT PACE: QUICK"),TEXT("pace"));
+            if (Active.CanAdvance() || Active.Status==TEXT("unavailable") || Active.Status==TEXT("budget_reached"))
+                Button(TEXT("CANCEL REMAINING DRAWS"),TEXT("cancel"));
+        }
         Button(TEXT("RETURN TO PLANS"),TEXT("plans")); return;
     }
     if (bSubmitted)
@@ -317,6 +350,16 @@ void UOGNativeAcquisitionPlanWidget::Rebuild()
     Input(TEXT("Number of new matching results before stopping"),TEXT("matches"));
     Button(TEXT("REVIEW PLAN"),TEXT("review"));
 }
+FString UOGNativeAcquisitionPlanWidget::ResultCaption(const FOGGachaPullResult& Result) const
+{
+    FString Caption=IdentityName(Result.IdentityId)+TEXT(" · ")+Result.Rarity.ToString();
+    if (Result.VersionId.IsValid())
+        Caption+=TEXT("\n")+UOGNativeUiContentDefinition::LabelOr(TEXT("version"),Result.VersionId,
+            FText::FromString(TEXT("Form name unavailable"))).ToString();
+    Caption+=Result.bDuplicateIdentity?TEXT("\nIndependent copy"):TEXT("\nNew identity");
+    if (Result.bFeatured) Caption+=TEXT(" · Featured");
+    return Caption;
+}
 void UOGNativeAcquisitionPlanWidget::RefreshProgress()
 {
     if (!Active.Request.RequestId.IsValid()) return;
@@ -330,8 +373,7 @@ void UOGNativeAcquisitionPlanWidget::RefreshProgress()
     }
     if (SpendingText) SpendingText->SetText(FText::FromString(Spent));
     FString Results=RecentResults.IsEmpty()?TEXT("Saved acquisitions remain in your Characters and acquisition history."):TEXT("Recent results in this session\n");
-    for (const auto& Result:RecentResults) Results+=IdentityName(Result.IdentityId)+TEXT(" · ")+Result.Rarity.ToString()+
-        (Result.bFeatured?TEXT(" · featured"):TEXT(""))+TEXT("\n");
+    for (const auto& Result:RecentResults) Results+=ResultCaption(Result)+TEXT("\n\n");
     if (ResultsText) ResultsText->SetText(FText::FromString(Results));
 }
 void UOGNativeAcquisitionPlanWidget::Edit(const FString& Field,const FString& Value,uint64 Generation)
@@ -395,28 +437,41 @@ void UOGNativeAcquisitionPlanWidget::Invoke(const FString& Action,uint64 Generat
             if (!Active.Request.RequestId.IsValid()) { bSubmitted=false; Review={}; Draft.RequestId={}; }
         }
     }
-    else if (Action==TEXT("pause")) { bRunning=false; Feedback=TEXT("Drawing paused. All completed draws are saved."); }
-    else if (Action==TEXT("resume") && Active.Request.RequestId.IsValid())
+    else if (Action==TEXT("pause")) { bRunning=false; bManualDraw=false; Feedback=TEXT("Drawing paused. All completed draws are saved."); }
+    else if (Action==TEXT("pace") && !bReviewCancel) { bRevealEach=!bRevealEach; }
+    else if ((Action==TEXT("resume") || Action==TEXT("single")) && Active.Request.RequestId.IsValid() && !bRunning && !bReviewCancel)
     {
         TGuardValue<bool> Guard(bBusy,true); FOGAcquisitionPlanView Continued;
         if (Core->ChangeAcquisitionPlanState(Active.Request.RequestId,false,Continued,Error))
-        { Active=Continued; bRunning=Active.CanAdvance(); Feedback.Reset(); }
-        else { bRunning=false; Feedback=FOGNativeUiStyle::ActionFailure(TEXT("acquisition"),Error).ToString(); ReadSaved(); }
+        { Active=Continued; bRunning=Active.CanAdvance(); bManualDraw=Action==TEXT("single"); Feedback.Reset(); }
+        else { bRunning=false; bManualDraw=false; Feedback=FOGNativeUiStyle::ActionFailure(TEXT("acquisition"),Error).ToString(); ReadSaved(); }
+    }
+    else if (Action==TEXT("open-copy") && !bRunning && !bReviewCancel && !RecentResults.IsEmpty())
+    {
+        const FOGGachaPullResult Copy=RecentResults[0];
+        auto* Session=GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>();
+        if (Session && Session->SelectOwnedManifestation(Copy.IdentityId,Copy.ManifestationId,Error)
+            && Session->Navigate(EOGRulerPrimaryDestination::Characters,Error)) { Close(); return; }
+        Feedback=FOGNativeUiStyle::ActionFailure(TEXT("character selection"),Error).ToString();
     }
     else if (Action==TEXT("cancel") && Active.Request.RequestId.IsValid())
+    { bRunning=false; bManualDraw=false; bReviewCancel=true; }
+    else if (Action==TEXT("keep") && bReviewCancel) { bReviewCancel=false; }
+    else if (Action==TEXT("confirm-cancel") && bReviewCancel && Active.Request.RequestId.IsValid())
     {
+        bReviewCancel=false;
         TGuardValue<bool> Guard(bBusy,true); bRunning=false; FOGAcquisitionPlanView Cancelled;
         if (Core->ChangeAcquisitionPlanState(Active.Request.RequestId,true,Cancelled,Error))
         { Active=Cancelled; Feedback=TEXT("Remaining draws cancelled. Completed acquisitions are retained."); }
         else { Feedback=FOGNativeUiStyle::ActionFailure(TEXT("acquisition"),Error).ToString(); ReadSaved(); }
     }
     else if (Action==TEXT("plans"))
-    { bRunning=false; Active={}; RecentResults.Reset(); Feedback.Reset(); ClearReview(); ReadSaved(); }
+    { bRunning=false; bManualDraw=false; bReviewCancel=false; Active={}; RecentResults.Reset(); Feedback.Reset(); ClearReview(); ReadSaved(); }
     else if (Action.StartsWith(TEXT("saved:")))
     {
         int64 Index=0;
         if (!ExactInteger(Action.Mid(6),0,Index) || Index>MAX_int32 || !Saved.IsValidIndex(static_cast<int32>(Index))) return;
-        Active=Saved[static_cast<int32>(Index)]; RecentResults.Reset(); bRunning=false; Feedback.Reset(); ClearReview();
+        Active=Saved[static_cast<int32>(Index)]; RecentResults.Reset(); bRunning=false; bManualDraw=false; bReviewCancel=false; Feedback.Reset(); ClearReview();
     }
     else return;
     bRefresh=true;
@@ -440,7 +495,12 @@ void UOGNativeAcquisitionPlanWidget::Advance()
     Active=MoveTemp(Next);
     for (const auto& Result:Results) RecentResults.Insert(Result,0);
     if (RecentResults.Num()>24) RecentResults.SetNum(24); // visible history window only
-    NextAdvance=FPlatformTime::Seconds();
-    if (!Active.CanAdvance()) { bRunning=false; Feedback=TEXT("Plan stopped: ")+PlanStatus(Active,false)+TEXT("."); bRefresh=true; }
-    else RefreshProgress();
+    // The result is already committed. Choreography only controls when another
+    // authorized draw may be requested; it never redraws or hides a debit.
+    NextAdvance=FPlatformTime::Seconds()+(bRevealEach && !Results.IsEmpty()
+        ?OGAcquisitionReveal::ResultInterval(Results.Last(),bReducedMotion):.10);
+    if (!Active.CanAdvance()) { bRunning=false; Feedback=TEXT("Plan stopped: ")+PlanStatus(Active,false)+TEXT("."); }
+    else if (bManualDraw) { bRunning=false; Feedback=TEXT("One draw saved. Continue when ready."); }
+    bManualDraw=false;
+    bRefresh=true;
 }

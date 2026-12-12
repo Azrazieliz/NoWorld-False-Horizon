@@ -28,12 +28,33 @@ struct OFFLINEGAME_API FOGCombatCandidateIntent
     TArray<FOGEntityId> TargetUnitIds;
 };
 
+/** One decision frontier: try the supplied intents in order against the
+ * actual conditional state. An illegal command is not executed. The first
+ * legal command settles through the ordinary native executor, without
+ * retrying another alternative after a real execution failure. */
+struct OFFLINEGAME_API FOGCombatCandidatePlanStep
+{
+    TArray<FOGCombatCandidateIntent> Alternatives;
+};
+
 struct OFFLINEGAME_API FOGCombatCandidateScenario
 {
     FName Id;
     /** Independent sample identity. Never the live encounter/action RNG seed. */
     FOGEntityId SampleId;
     TArray<FOGCombatCandidateIntent> Actions;
+    /** Optional adaptive plan, mutually exclusive with the legacy action list.
+     * Every alternative is an explicit assumption, including opponent choices. */
+    TArray<FOGCombatCandidatePlanStep> Plan;
+};
+
+struct OFFLINEGAME_API FOGCombatCandidateSelection
+{
+    int32 StepIndex=INDEX_NONE;
+    int32 AlternativeIndex=INDEX_NONE;
+    FOGCombatCandidateIntent Intent;
+    bool bLegal=false;
+    FString RejectionReason;
 };
 
 enum class EOGCombatCandidateAvailability : uint8
@@ -58,6 +79,9 @@ struct OFFLINEGAME_API FOGCombatCandidateOutcome
     TArray<FOGResolvedCombatAction> ResolvedIntents;
     TArray<FOGCombatLogEvent> ConditionalEvents;
     TArray<FOGNativeReactionRecord> ConditionalReactions;
+    /** No claim of future opponent decisions: these are actual conditional
+     * command preflights under the independently sampled branch state. */
+    TArray<FOGCombatCandidateSelection> ConsideredAlternatives;
 };
 
 struct OFFLINEGAME_API FOGCombatCandidateEvaluationResult

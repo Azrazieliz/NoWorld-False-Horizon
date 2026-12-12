@@ -27,6 +27,12 @@ inline bool SupportsLiveDevelopment(const UOGCharacterAdvancementDefinition& Rul
         case E::Factor: case E::Class: case E::RankDevelopment: case E::RankBreakthrough:
         case E::EffectiveRank: case E::RestoreEffectiveRank: case E::Route: case E::Form:
         case E::Constitution: break;
+        case E::Recovery:
+            // Permanent injury-state recovery may use the same live body proof.
+            // Nominal HP and resurrection remain the encounter owner's authority.
+            if (!Op.HealthRestoration.IsZero() || Op.HealthRestorationBps!=0 ||
+                Op.bPermitResurrection || Op.InjurySeverityBps<0) return false;
+            break;
         default: return false;
         }
     return true;

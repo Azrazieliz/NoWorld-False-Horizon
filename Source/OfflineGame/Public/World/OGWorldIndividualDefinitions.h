@@ -80,6 +80,9 @@ public:
      * destruction, Regression, reincarnation and termination require this law. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference ContinuityLaw;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ContinuityRouteId;
+    /** Optional exact mechanism selected by the real causal event. Its entity
+     * must be an actual participant and satisfy the retained route. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ContinuityMechanismBinding;
     /** A source_primary / subject / payload.<entity-id-field> binding. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ActorBinding=TEXT("source_primary");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ConditionChangesJson=TEXT("{}");

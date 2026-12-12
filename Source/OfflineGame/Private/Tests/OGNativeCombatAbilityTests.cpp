@@ -914,4 +914,62 @@ bool FOGNativeSingleTermExactHealTest::RunTest(const FString&)
         Battle.GetState().Units[0].CurrentHp==Source.Stats.MaxHp);
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativeRecipientConcurrencyTest,
+    "OfflineGame.Combat.Exceptional.CrossRecipientEntryStateAndRollback",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGNativeRecipientConcurrencyTest::RunTest(const FString&)
+{
+    auto Source=NativeTestUnit(0,TEXT("test:concurrent.source"));
+    Source.SkillSet.ActiveSkills={FOGContentId(TEXT("test:concurrent.skill"))};
+    const auto First=NativeTestUnit(1,TEXT("test:concurrent.first"));
+    const auto Second=NativeTestUnit(1,TEXT("test:concurrent.second"));
+    auto Definition=NativeStrike(Source,EOGNativeAbilityTargets::AllEnemies);
+    Definition.Packets.Reset();
+    FOGCombatResourceSpecification Resource;
+    Resource.ResourceId=FOGContentId(TEXT("test:concurrent.meter"));
+    Resource.DisplayName=FText::FromString(TEXT("Test meter"));
+    Resource.Maximum=10; Resource.OpeningValue=3;
+    FOGNativeAbilityEffectOperation Op; Op.Operation=EOGNativeEffectOperation::ResourceConversion;
+    Op.Id=Resource.ResourceId; Op.ResourceAmount=1;
+    Op.DestinationResourceId=Resource.ResourceId; Op.bResourceDestinationIsSource=true;
+    Op.bBeforePackets=true;
+    FOGNativeConditionNode Predicate; Predicate.Kind=EOGNativeConditionKind::Resource;
+    Predicate.Subject=EOGNativeConditionSubject::Source; Predicate.ContentId=Resource.ResourceId;
+    Predicate.Comparison=EOGNativeConditionComparison::Equal; Predicate.IntegerAmount=3;
+    Op.Condition.Nodes={Predicate};
+    Definition.Effects={Op};
+    FOGNativeCompositionNode Leaf; Leaf.OperationIndex=0;
+    FOGNativeCompositionNode Block; Block.Kind=EOGNativeCompositionKind::ConcurrentRecipients; Block.Children={0};
+    Definition.BeforeEffectProgram={Leaf,Block};
+    auto Run=[&](EOGNativeCompositionKind Kind,int64 Maximum,bool ShouldApply,int64 ExpectedSource,int64 ExpectedSecond)
+    {
+        FString Error; FOGTurnBattle Battle;
+        if (!Battle.Initialize(NativeInitial(Source,{First,Second}),Error)) { AddError(Error); return false; }
+        Battle.RequireNativeActionExecutors(true); Resource.Maximum=Maximum;
+        for (const auto& Id:TArray<FOGEntityId>{Source.UnitEntityId,First.UnitEntityId,Second.UnitEntityId})
+            if (!Battle.ConfigureNativeResource(Id,Resource,Error)) { AddError(Error); return false; }
+        auto Authored=Definition; Authored.BeforeEffectProgram.Last().Kind=Kind;
+        if (!Battle.RegisterNativeAbility(Authored,Error)) { AddError(Error); return false; }
+        TArray<uint8> Bytes;
+        if (!Battle.ExportNativeCheckpoint(Bytes,Error)) { AddError(Error); return false; }
+        FOGTurnBattle Restored;
+        if (!Restored.RestoreNativeCheckpoint(Bytes,{},Error)) { AddError(Error); return false; }
+        const auto Before=Restored.GetLog().GetNextSequence();
+        const bool Applied=Restored.ApplyResolvedAction(NativeAction(Source,First.UnitEntityId),Error);
+        TestEqual(TEXT("All admitted consequences settle or roll back"),Applied,ShouldApply);
+        const auto Read=[&](const FOGEntityId& Id)
+        { return Restored.GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;})->BattleResources[0].Value; };
+        TestEqual(TEXT("Source gains the exact settled conversion"),Read(Source.UnitEntityId),ExpectedSource);
+        // Authored roster order is irrelevant to the concurrent total. For
+        // ordinary per-recipient concurrency just one of the two converts.
+        TestEqual(TEXT("All target debits reflect the proper entry state"),Read(First.UnitEntityId)+Read(Second.UnitEntityId),ExpectedSecond);
+        if (!ShouldApply)
+            TestEqual(TEXT("Failed phase has no committed log"),Restored.GetLog().GetNextSequence(),Before);
+        return true;
+    };
+    return Run(EOGNativeCompositionKind::Concurrent,10,true,4,5) &&
+        Run(EOGNativeCompositionKind::ConcurrentRecipients,10,true,5,4) &&
+        Run(EOGNativeCompositionKind::ConcurrentRecipients,4,false,3,6);
+}
 #endif

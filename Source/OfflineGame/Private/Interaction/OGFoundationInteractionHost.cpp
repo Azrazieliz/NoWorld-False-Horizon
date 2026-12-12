@@ -156,7 +156,7 @@ bool UOGFoundationInteractionHost::EnsureRuntime()
         !Session->IsBoundToStoredRuler() || !Session->BoundRulerId.IsValid())
     { SetStatus(EOGPlayerActivityStatus::Loading, TEXT("Canonical world, clock and persisted Ruler are not ready.")); return false; }
     if (Runtime && (BoundStore != Core->GetWorldStore() || BoundRulerId != Session->BoundRulerId))
-    { Cancel(TEXT("canonical_binding_changed")); Runtime.Reset(); SelectedParticipants.Reset(); }
+    { Cancel(TEXT("canonical_binding_changed")); Runtime.Reset(); SelectedParticipants.Reset(); ClearRecoverySelection(); }
     if (!Runtime)
     {
         BoundRulerId = Session->BoundRulerId;
@@ -563,12 +563,137 @@ bool UOGFoundationInteractionHost::EnterAuthored(const FOGInteractionEntry& Entr
     return true;
 }
 
+FString UOGFoundationInteractionHost::ReadControlWitness() const
+{
+    FOGCanonicalReadStamp Stamp;
+    if (!Core.IsValid() || !Core->IsCoreReady() || Core->GetWorldStore()!=BoundStore ||
+        !BoundStore || !BoundStore->TryGetCanonicalReadStamp(Stamp)) return FString();
+    FString W=LexToString(Stamp.DatabaseEpoch)+TEXT("|")+BoundRulerId.ToString();
+    if (IsActive())
+    {
+        W+=TEXT("|")+Runtime->GetSessionId().ToString()+TEXT("|")+LexToString(Runtime->GetActionOccurrence())+
+            TEXT("|")+Runtime->GetCurrentNode().ToString()+TEXT("|")+LexToString(Runtime->GetPacing())+
+            (bPrivacy?TEXT("|masked"):TEXT("|visible"));
+        for (const auto& Node:Runtime->GetQueuedActions()) W+=TEXT("|q:")+Node.ToString();
+        for (const auto& Node:Runtime->GetAvailableActions()) W+=TEXT("|a:")+Node.ToString();
+    }
+    else
+    {
+        W+=TEXT("|")+SelectedGraphId.ToString();
+        if (const auto* D=SelectedDefinition.Get()) W+=TEXT("|")+LexToString(D->GetUniqueID());
+        for (const auto& P:SelectedParticipants)
+            W+=TEXT("|s:")+P.Character.EntityId.ToString()+TEXT(":")+
+                LexToString(P.Actor.IsValid()?P.Actor->GetUniqueID():0);
+        if (bRecoveryOpen)
+        {
+            W+=TEXT("|recovery:")+LexToString(RecoveryPage)+TEXT("|")+PendingAbandonReview.Frontier.ToString();
+            for (const auto& V:RecoveryViews) W+=TEXT("|")+V.Session.ToString()+TEXT(":")+V.Frontier.ToString();
+        }
+    }
+    return W;
+}
+
+FOGInteractionPlayerView UOGFoundationInteractionHost::ReadPlayerView() const
+{
+    FOGInteractionPlayerView V; V.bActive=IsActive();
+    if (!V.bActive) return V;
+    const auto Name=[&](FName Id)
+    {
+        const auto* N=ActiveGraph.Nodes.FindByPredicate([&](const auto& Row){return Row.NodeId==Id;});
+        return N && !N->DisplayName.IsEmpty()?N->DisplayName:FString(TEXT("Activity"));
+    };
+    V.ActiveLabel=Runtime->IsAwaitingAction()?TEXT("Choose the next action"):Name(Runtime->GetCurrentNode());
+    V.bHasProgress=Runtime->ReadActionProgress(V.Progress);
+    for (const auto& Id:Runtime->GetQueuedActions()) V.Queue.Add(Name(Id));
+    for (const auto& P:Runtime->GetParticipants())
+    {
+        FString Label;
+        const auto* Actor=P.Binding.Actor.Get();
+        const auto* Source=Actor?Actor->FindComponentByClass<UOGInteractionParticipantComponent>():nullptr;
+        if (Source && !Source->DisplayName.IsEmpty()) Label=Source->DisplayName.ToString();
+        if (Label.IsEmpty()) Label=FString::Printf(TEXT("Participant %d"),V.Participants.Num()+1);
+        Label+=Actor?TEXT(" · present"):TEXT(" · represented");
+        // Only display one's own actual equipment condition; never enumerate
+        // private physical records or source graphs belonging to other actors.
+        if (P.Character.Context.EntityId==BoundRulerId || P.Character.Context.OwnerEntityId==BoundRulerId)
+        {
+            int32 Broken=0; for (const auto& Item:P.Character.Equipment) if (Item.bBroken) ++Broken;
+            if (Broken>0) Label+=FString::Printf(TEXT(" · %d damaged equipment pieces"),Broken);
+        }
+        V.Participants.Add(MoveTemp(Label));
+    }
+    return V;
+}
+
+void UOGFoundationInteractionHost::ClearRecoverySelection()
+{ bRecoveryOpen=false; RecoveryPage=0; RecoveryViews.Reset(); PendingAbandonReview={}; }
+
+bool UOGFoundationInteractionHost::RefreshRecoveryPage(int32 Page,FString& Error)
+{
+    if (!Runtime || IsActive() || !BoundStore || !Core.IsValid()) return false;
+    TArray<FOGEntityId> Ids;
+    if (!FOGSystemicInteractionRuntime::ListRecoverableSessions(*BoundStore,BoundRulerId,Ids,Error)) return false;
+    const auto Tick=Core->GetCanonicalWorldTick(); TArray<FOGInteractionRecoveryView> Next;
+    // Keep an exact saved session per row. Browse only validated canonical frontiers.
+    for (const auto& Id:Ids)
+    {
+        FOGInteractionRecoveryView V; FString Failure;
+        if (Runtime->ReadRecoverablePresentation(Id,Tick,V,Failure)) Next.Add(MoveTemp(V));
+    }
+    Next.Sort([](const auto& A,const auto& B)
+    { return A.UpdatedTick==B.UpdatedTick?A.Session.ToString()<B.Session.ToString():A.UpdatedTick>B.UpdatedTick; });
+    RecoveryViews=MoveTemp(Next); PendingAbandonReview={};
+    RecoveryPage=FMath::Clamp(Page,0,FMath::Max(0,(RecoveryViews.Num()-1)/12)); bRecoveryOpen=true;
+    return true;
+}
+
+FString UOGFoundationInteractionHost::RecoveryLabel(const FOGInteractionRecoveryView& View,int32 Index) const
+{
+    FString Title=FString::Printf(TEXT("Saved activity %d"),Index+1);
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Definition=Library?Cast<UOGInteractionDefinition>(Library->Resolve(TEXT("interaction"),View.GraphId)):nullptr;
+    if (Definition && Core.IsValid())
+    {
+        FString Error; auto Source=AcquireInteractionDefinitionSource(Definition,Core->GetOptionalPackageHost(),Error);
+        FOGInteractionActionGraph Graph;
+        if (Source && Definition->BuildGraph(Graph,Error) && Graph.SourceRevision==View.SourceRevision &&
+            Graph.SourceContractHash==View.SourceContractHash && !Definition->DisplayName.IsEmpty())
+            Title=Definition->DisplayName.ToString();
+    }
+    return Title+FString::Printf(TEXT(" · %d participants"),View.ParticipantCount);
+}
+
 TArray<FOGFoundationInteractionRow> UOGFoundationInteractionHost::GetRows() const
 {
     TArray<FOGFoundationInteractionRow> Rows;
     if (!IsActive())
     {
         const bool bReady = Core.IsValid() && Core->IsCoreReady() && BoundRulerId.IsValid();
+        if (bRecoveryOpen)
+        {
+            if (PendingAbandonReview.Session.IsValid())
+            {
+                const int32 Index=RecoveryViews.IndexOfByPredicate([&](const auto& V){return V.Session==PendingAbandonReview.Session;});
+                Rows.Add({FName(*(TEXT("abandon.")+PendingAbandonReview.Session.ToString()+TEXT(".")+PendingAbandonReview.Frontier.ToString())),
+                    TEXT("End saved activity without completing its interrupted action"),bReady && Index!=INDEX_NONE});
+                Rows.Add({TEXT("recovery_cancel"),TEXT("Keep saved activity"),true});
+                return Rows;
+            }
+            const int32 First=RecoveryPage*12,Last=FMath::Min(First+12,RecoveryViews.Num());
+            for (int32 I=First;I<Last;++I)
+            {
+                const auto& V=RecoveryViews[I]; const FString Key=V.Session.ToString()+TEXT(".")+V.Frontier.ToString();
+                const FString Label=RecoveryLabel(V,I);
+                Rows.Add({FName(*(TEXT("resume.")+Key)),TEXT("Resume / ")+Label,bReady});
+                Rows.Add({FName(*(TEXT("review_abandon.")+Key)),TEXT("Review ending / ")+Label,bReady});
+            }
+            if (RecoveryViews.IsEmpty()) Rows.Add({TEXT("recovery_empty"),TEXT("No recoverable activities"),false});
+            if (RecoveryPage>0) Rows.Add({TEXT("recovery_previous"),TEXT("Newer saved activities"),true});
+            if (Last<RecoveryViews.Num()) Rows.Add({TEXT("recovery_next"),TEXT("Older saved activities"),true});
+            Rows.Add({TEXT("recovery_refresh"),TEXT("Refresh saved activities"),bReady});
+            Rows.Add({TEXT("recovery_back"),TEXT("Back to activities"),true}); return Rows;
+        }
+        Rows.Add({TEXT("recovery_refresh"),TEXT("Saved activities"),bReady});
         bool bSelectedSourceReady=false;
         if (bReady)
             for (const auto& Available : AvailableDefinitions)
@@ -640,22 +765,63 @@ TArray<FOGFoundationInteractionRow> UOGFoundationInteractionHost::GetRows() cons
                     FString(Runtime->IsAwaitingAction() && Queue.IsEmpty() ? TEXT("Play / ") : TEXT("Queue / ")) +
                     (Node->DisplayName.IsEmpty() ? TEXT("Continue activity") : Node->DisplayName), true});
         Rows.Add({TEXT("clear_queue"), FString::Printf(TEXT("Clear sequence (%d queued)"), Queue.Num()), !Queue.IsEmpty()});
-        Rows.Add({TEXT("pacing"), FString::Printf(TEXT("Pacing %.2fx: change"), Runtime->GetPacing()), true});
+        Rows.Add({TEXT("queue_remove_last"),TEXT("Remove last queued action"),!Queue.IsEmpty()});
+        Rows.Add({TEXT("pace_pause"),TEXT("Pause action"),Runtime->GetPacing()!=0});
+        Rows.Add({TEXT("pace_half"),TEXT("Play at half speed"),Runtime->GetPacing()!=0.5});
+        Rows.Add({TEXT("pace_normal"),TEXT("Play at normal speed"),Runtime->GetPacing()!=1.0});
+        Rows.Add({TEXT("pace_double"),TEXT("Play at double speed"),Runtime->GetPacing()!=2.0});
         Rows.Add({TEXT("camera"), TEXT("Orbit camera"), true});
         Rows.Add({TEXT("restage"), TEXT("Adapt staging to nearby space"), true});
         Rows.Add({TEXT("privacy"), bPrivacy ? TEXT("Presentation: masked") : TEXT("Presentation: visible"), true});
-        Rows.Add({TEXT("exit"), TEXT("Return to ordinary gameplay"), true});
+        Rows.Add({TEXT("suspend"),TEXT("Save activity and return to World"),true});
+        Rows.Add({TEXT("exit"), TEXT("End activity and return to World"), true});
     }
     return Rows;
 }
 
-bool UOGFoundationInteractionHost::ActivateRow(FName Id)
+bool UOGFoundationInteractionHost::ActivateRow(FName Id,const FString& ReviewedWitness)
 {
     if (!Initialize()) return false;
+    if (!ReviewedWitness.IsEmpty() && ReviewedWitness!=ReadControlWitness())
+    { SetStatus(EOGPlayerActivityStatus::RequirementsChanged,TEXT("The displayed activity changed.")); return false; }
     const auto Rows = GetRows();
     const auto* Row = Rows.FindByPredicate([Id](const auto& Value) { return Value.Id == Id; });
     if (!Row || !Row->bEnabled) { SetStatus(EOGPlayerActivityStatus::RequirementsChanged, TEXT("This control is unavailable in the current state.")); return false; }
     const FString Key = Id.ToString();
+    if (!IsActive() && (Id==TEXT("recovery_refresh") || Id==TEXT("recovery_previous") || Id==TEXT("recovery_next")))
+    {
+        FString Error;
+        const int32 Page=Id==TEXT("recovery_previous")?RecoveryPage-1:Id==TEXT("recovery_next")?RecoveryPage+1:RecoveryPage;
+        const bool Ok=RefreshRecoveryPage(Page,Error);
+        SetStatus(Ok?EOGPlayerActivityStatus::Selecting:EOGPlayerActivityStatus::Unavailable,Error); return Ok;
+    }
+    if (Id==TEXT("recovery_back")) { ClearRecoverySelection(); return true; }
+    if (Id==TEXT("recovery_cancel")) { PendingAbandonReview={}; return true; }
+    if (bRecoveryOpen && !IsActive() &&
+        (Key.StartsWith(TEXT("resume.")) || Key.StartsWith(TEXT("review_abandon.")) || Key.StartsWith(TEXT("abandon."))))
+    {
+        const auto* Selected=RecoveryViews.FindByPredicate([&](const auto& V)
+        {
+            const FString Token=V.Session.ToString()+TEXT(".")+V.Frontier.ToString();
+            return Key==TEXT("resume.")+Token || Key==TEXT("review_abandon.")+Token || Key==TEXT("abandon.")+Token;
+        });
+        FOGInteractionRecoveryView V; FString Error;
+        if (!Selected || !Runtime->ReadRecoverablePresentation(Selected->Session,Core->GetCanonicalWorldTick(),V,Error) ||
+            V.Frontier!=Selected->Frontier)
+        { RefreshRecoveryPage(RecoveryPage,Error); SetStatus(EOGPlayerActivityStatus::RequirementsChanged,TEXT("Saved activity changed.")); return false; }
+        if (Key.StartsWith(TEXT("review_abandon."))) { PendingAbandonReview=V; return true; }
+        if (Key.StartsWith(TEXT("abandon.")) &&
+            (PendingAbandonReview.Session!=V.Session || PendingAbandonReview.Frontier!=V.Frontier)) return false;
+        const bool Resume=Key.StartsWith(TEXT("resume."));
+        const bool Ok=Resume?ResumeSession(V.Session,Error):AbandonSession(V.Session,Error);
+        if (Ok && Resume) ClearRecoverySelection();
+        else
+        {
+            FString RefreshError; RefreshRecoveryPage(RecoveryPage,RefreshError);
+            if (!Ok) SetStatus(EOGPlayerActivityStatus::RequirementsChanged,Error);
+        }
+        return Ok;
+    }
     if (Key.StartsWith(TEXT("individual_action.")))
     {
         const auto* Participant=AvailableParticipants.FindByPredicate([&](const auto& P)
@@ -707,7 +873,8 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
     if (Id == TEXT("clear_participants")) { SelectedParticipants.Reset(); SetStatus(EOGPlayerActivityStatus::Selecting, TEXT("Participant selection cleared.")); return true; }
     if (IsEntry(Id)) return BeginContext(Id, {}, (Id == TEXT("event") || Id == TEXT("post_combat")) ? GetAcceptedContextEvent(Id == TEXT("post_combat")) : FOGEntityId());
     if (Id == TEXT("select_next") || Id == TEXT("select_all")) { BuildDiagnosticSelection(Id == TEXT("select_all")); return true; }
-    if (Id == TEXT("exit")) { Cancel(); return true; }
+    if (Id == TEXT("exit")) { Cancel(); return !IsActive(); }
+    if (Id == TEXT("suspend")) { FString Failure; return SuspendForRecovery(TEXT("player_suspended"),Failure); }
     FString Error; bool bResult = false;
     if (Key.StartsWith(TEXT("action.")))
     {
@@ -716,10 +883,15 @@ bool UOGFoundationInteractionHost::ActivateRow(FName Id)
         else { auto Queue = Runtime->GetQueuedActions(); Queue.Add(Node); bResult = Runtime->SetSequence(Queue, Error); }
     }
     else if (Id == TEXT("clear_queue")) bResult = Runtime->SetSequence({}, Error);
-    else if (Id == TEXT("pacing"))
+    else if (Id==TEXT("queue_remove_last"))
     {
-        const double Rate = Runtime->GetPacing();
-        bResult = Runtime->SetPacing(Rate == 0 ? 0.5 : Rate < 1 ? 1.0 : Rate < 2 ? 2.0 : 0.0, Error); UpdateAnimationPacing();
+        auto Queue=Runtime->GetQueuedActions();
+        if (!Queue.IsEmpty()) { Queue.Pop(); bResult=Runtime->SetSequence(Queue,Error); }
+    }
+    else if (Id==TEXT("pace_pause") || Id==TEXT("pace_half") || Id==TEXT("pace_normal") || Id==TEXT("pace_double"))
+    {
+        const double Rate=Id==TEXT("pace_pause")?0.0:Id==TEXT("pace_half")?0.5:Id==TEXT("pace_normal")?1.0:2.0;
+        bResult=Runtime->SetPacing(Rate,Error); UpdateAnimationPacing();
     }
     else if (Id == TEXT("camera"))
     {

@@ -26,6 +26,14 @@ struct OFFLINEGAME_API FOGFoundationInteractionRow
     bool bEnabled = true;
 };
 
+struct OFFLINEGAME_API FOGInteractionPlayerView
+{
+    FString ActiveLabel;
+    TArray<FString> Queue, Participants;
+    bool bActive=false,bHasProgress=false;
+    double Progress=0;
+};
+
 DECLARE_MULTICAST_DELEGATE_OneParam(FOGInteractionCharacterPresentation, const FOGInteractionParticipantState&);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOGInteractionConstraintPresentation, const FOGInteractionConstraint&, const TArray<FOGInteractionParticipantState>&);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOGInteractionReactionPresentation, const FOGEntityId&, UObject*, UObject*);
@@ -48,7 +56,9 @@ public:
     FString GetStatus() const;
     FOGPlayerActivityStatus GetPlayerStatus() const;
     TArray<FOGFoundationInteractionRow> GetRows() const;
-    bool ActivateRow(FName Id);
+    bool ActivateRow(FName Id,const FString& ReviewedWitness=FString());
+    FString ReadControlWitness() const;
+    FOGInteractionPlayerView ReadPlayerView() const;
     bool BeginContext(FName Context, const TArray<FOGInteractionParticipant>& Participants = {},
         const FOGEntityId& ContextEventId = FOGEntityId());
     /** Admit the individual's actual pending action through the existing native graph. */
@@ -139,6 +149,13 @@ private:
     TWeakObjectPtr<UOGInteractionDefinition> SelectedDefinition;
     FOGContentId SelectedGraphId;
     FOGEntityId PendingResumeSession;
+    bool bRecoveryOpen=false;
+    int32 RecoveryPage=0;
+    TArray<FOGInteractionRecoveryView> RecoveryViews;
+    FOGInteractionRecoveryView PendingAbandonReview;
+    void ClearRecoverySelection();
+    bool RefreshRecoveryPage(int32 Page,FString& Error);
+    FString RecoveryLabel(const FOGInteractionRecoveryView& View,int32 Index) const;
     TUniquePtr<FOGDefinitionConsumerLease> ActiveDefinitionConsumer;
     TMap<FOGEntityId, TWeakObjectPtr<AActor>> BoundActors;
     TMap<FOGEntityId, FMeshRestore> MeshRestores;

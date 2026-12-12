@@ -29,6 +29,13 @@ public:
     UPROPERTY(Transient) TObjectPtr<UOGNativeBattleWidget> Screen;
     FName Command;
     int32 TargetIndex = INDEX_NONE;
+    FString PresentedSignature;
+    FOGEntityId PresentedBattle, PresentedSource, PresentedTarget;
+    FOGContentId PresentedSkill, PresentedRulerCommand;
+    FName PresentedBranch, PresentedMode;
+    TArray<FOGEntityId> PresentedSelection;
+    uint8 PresentedExecutionMode = 0, PresentedStatus = 0;
+    int64 PresentedTurnSequence = -1;
     UFUNCTION() void Invoke();
 };
 
@@ -41,7 +48,7 @@ public:
     void BindCharacter(AOGWorldPrototypeCharacter* InCharacter);
     void RefreshBattle() { Signature.Reset(); Refresh(); }
     bool IsForCharacter(const AOGWorldPrototypeCharacter* InCharacter) const;
-    void Activate(FName Command,int32 TargetIndex);
+    void ActivatePresented(const UOGNativeBattleButton& Button);
     void CloseTurnInspection();
 protected:
     virtual void NativeConstruct() override;
@@ -82,7 +89,12 @@ private:
     UFUNCTION() void CommitTurnPolicyName(const FText& Name, ETextCommit::Type CommitMethod);
     void SaveTurnTactics(const FOGPlayerTurnTactics& Replacement);
     FOGContentId DisplayedTacticsForm;
-    void AddButton(class UPanelWidget* Parent,const FString& Label,const FString& Hint,
+    void Activate(FName Command,int32 TargetIndex);
+    void StampButton(UOGNativeBattleButton& Button);
+    TArray<FOGEntityId> ReadSelection() const;
+    TArray<TWeakObjectPtr<UOGNativeBattleButton>> LiveButtons;
+    FOGEntityId RenderedSource;
+    UOGNativeBattleButton* AddButton(class UPanelWidget* Parent,const FString& Label,const FString& Hint,
         FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width);
     TWeakObjectPtr<AOGWorldPrototypeCharacter> Character;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> Heading;

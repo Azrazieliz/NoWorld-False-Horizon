@@ -12,6 +12,16 @@ enum class EOGContinuityOutcome : uint8 { RestoreOriginal, Regression, Reincarna
 
 /** A metaphysical route evaluates actual retained properties or actual related
  * agents/artifacts/operations. It does not create those prerequisites. */
+/** A companion route supplies a real independent prerequisite to this route.
+ * The alias is available to the existing predicate and consequence executors. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGContinuityCompanionRequirement
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RouteId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Binding;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGContinuityMechanism
 {
@@ -28,6 +38,10 @@ struct OFFLINEGAME_API FOGContinuityMechanism
      * For a qualifying restoration, the same exact mechanism is bound to the
      * lifecycle effects. Owned and equipped items are separate relationships. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString EligibilityJson;
+    /** A prerequisite can be available without constituting a surviving
+     * continuation in its own right. Companion routes form a finite DAG. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPrerequisiteOnly=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContinuityCompanionRequirement> Companions;
 };
 
 UCLASS(BlueprintType)
@@ -68,6 +82,8 @@ struct FOGContinuityWitness
     FOGEntityId MechanismId;
     TSharedPtr<class FJsonObject> Evidence;
     TSharedPtr<class FJsonObject> CanonicalState;
+    TMap<FName,FOGEntityId> CompanionBindings;
+    TSharedPtr<class FJsonObject> CompanionEvidence;
 };
 class IOGWorldStore;
 class FOGOptionalPackageHost;

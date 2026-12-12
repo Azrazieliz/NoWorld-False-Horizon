@@ -105,6 +105,19 @@ bool UOGIndividualLifecycleRuleDefinition::ValidateDefinition_Implementation(FSt
         (Exceptional && !ContinuityLaw.Id.IsValid()) || (!ContinuityLaw.Id.IsEmpty() &&
         (!ContinuityLaw.Id.IsValid() || ContinuityLaw.System!=UOGExistentialContinuityDefinition::SystemId() || ContinuityLaw.MinimumVersion<1)))
     { Error=TEXT("Exceptional life transitions require their installed existential continuity law."); return false; }
+    if (!ContinuityMechanismBinding.IsEmpty())
+    {
+        const bool Recovery=Transition==EOGIndividualLifeTransition::Resurrect || Transition==EOGIndividualLifeTransition::Regress ||
+            Transition==EOGIndividualLifeTransition::Reincarnate;
+        if (!Recovery || !ContinuityRouteId.IsValid() || !Binding(ContinuityMechanismBinding))
+        { Error=TEXT("A directed continuation requires an actual recovery route and causal entity binding."); return false; }
+        if (ContinuityMechanismBinding.StartsWith(TEXT("payload.")))
+        {
+            TArray<FString> Parts; ContinuityMechanismBinding.Mid(8).ParseIntoArray(Parts,TEXT("."),false);
+            if (Parts.IsEmpty() || Parts.ContainsByPredicate([](const auto& Part){return Part.IsEmpty() || Part!=Part.TrimStartAndEnd();}))
+            { Error=TEXT("The directed continuation mechanism needs an exact payload path."); return false; }
+        }
+    }
     if ((Transition==EOGIndividualLifeTransition::Regress || Transition==EOGIndividualLifeTransition::Reincarnate) &&
         (!ContinuityRouteId.IsValid() || Effects.IsEmpty()))
     { Error=TEXT("A new incarnation requires its exact surviving route and executable inheritance/reconstitution effects."); return false; }

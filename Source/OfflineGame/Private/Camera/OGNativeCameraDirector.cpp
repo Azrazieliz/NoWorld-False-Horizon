@@ -77,6 +77,30 @@ FOGNativeCameraKey FOGNativeCameraProfile::Sample(double Time) const
     return Keys.Last();
 }
 
+bool FOGNativeCameraFraming::FitBounds(const FBox& Bounds,const FVector& Focus,const FRotator& Rotation,
+    double HorizontalFov,double Aspect,double& Distance,double& OrthoWidth)
+{
+    Distance=OrthoWidth=0.0;
+    if (!Bounds.IsValid||Focus.ContainsNaN()||Rotation.ContainsNaN()||Bounds.Min.ContainsNaN()||Bounds.Max.ContainsNaN()||
+        !FMath::IsFinite(HorizontalFov)||HorizontalFov<=0.0||HorizontalFov>=179.0||
+        !FMath::IsFinite(Aspect)||Aspect<=UE_SMALL_NUMBER) return false;
+    const double TanH=FMath::Tan(FMath::DegreesToRadians(HorizontalFov*.5));
+    const double TanV=TanH/Aspect;
+    if (!FMath::IsFinite(TanH)||!FMath::IsFinite(TanV)||TanH<=UE_SMALL_NUMBER||TanV<=UE_SMALL_NUMBER) return false;
+    const FRotationMatrix Axes(Rotation);
+    const FVector Forward=Axes.GetUnitAxis(EAxis::X),Right=Axes.GetUnitAxis(EAxis::Y),Up=Axes.GetUnitAxis(EAxis::Z);
+    for (int32 I=0;I<8;++I)
+    {
+        const FVector Relative=FVector(I&1?Bounds.Max.X:Bounds.Min.X,I&2?Bounds.Max.Y:Bounds.Min.Y,
+            I&4?Bounds.Max.Z:Bounds.Min.Z)-Focus;
+        const double Depth=FVector::DotProduct(Relative,Forward);
+        const double X=FMath::Abs(FVector::DotProduct(Relative,Right)),Y=FMath::Abs(FVector::DotProduct(Relative,Up));
+        Distance=FMath::Max(Distance,FMath::Max(1.0,FMath::Max(X/TanH,Y/TanV))-Depth);
+        OrthoWidth=FMath::Max(OrthoWidth,2.0*FMath::Max(X,Y*Aspect));
+    }
+    return FMath::IsFinite(Distance)&&Distance>UE_SMALL_NUMBER&&FMath::IsFinite(OrthoWidth)&&OrthoWidth>UE_SMALL_NUMBER;
+}
+
 bool FOGNativeCameraFraming::Frame(UWorld& World,const TArray<AActor*>& Subjects,const FMinimalViewInfo& Base,
     const FOGNativeCameraProfile& Profile,double SourceSeconds,FMinimalViewInfo& Out,FString& Error)
 {
@@ -117,10 +141,11 @@ bool FOGNativeCameraFraming::Frame(UWorld& World,const TArray<AActor*>& Subjects
     const double Aspect=FMath::IsFinite(Base.AspectRatio)&&Base.AspectRatio>UE_SMALL_NUMBER?Base.AspectRatio:1.f;
     const double Fov=Key.HorizontalFieldOfView>0.f?Key.HorizontalFieldOfView:Base.FOV;
     if (!FMath::IsFinite(Fov) || Fov<=0.f || Fov>=179.f) return false;
-    const double Horizontal=FMath::DegreesToRadians(Fov*.5);
-    const double Vertical=FMath::Atan(FMath::Tan(Horizontal)/Aspect);
+    FRotator FramingRotation=Direction.Rotation(); FramingRotation.Roll=Basis.Roll+Key.Orbit.Roll;
+    double FitDistance=0.0,FitWidth=0.0;
+    if (!FitBounds(Bounds,Focus,FramingRotation,Fov,Aspect,FitDistance,FitWidth)) return false;
     const double Distance=Base.ProjectionMode==ECameraProjectionMode::Orthographic?
-        Radius*2.0:FMath::Max(Radius,Radius/FMath::Sin(FMath::Min(Horizontal,Vertical)))*Key.DistanceScale;
+        FMath::Max(Radius*2.0,FitDistance):FitDistance*Key.DistanceScale;
     FVector Desired=Focus-Direction*Distance;
     if (!Focus.IsFinite() || !Desired.IsFinite() || Direction.IsNearlyZero())
     { Error=TEXT("The authored camera cannot frame the current World geometry."); return false; }
@@ -142,7 +167,7 @@ bool FOGNativeCameraFraming::Frame(UWorld& World,const TArray<AActor*>& Subjects
     Out.FOV=static_cast<float>(Fov);
     if (Base.ProjectionMode==ECameraProjectionMode::Orthographic)
     {
-        const double Width=Radius*2.0*Key.DistanceScale*FMath::Max(1.0,Aspect);
+        const double Width=FitWidth*Key.DistanceScale;
         if (!FMath::IsFinite(Width) || Width>MAX_flt) return false;
         Out.OrthoWidth=static_cast<float>(Width);
     }
@@ -320,7 +345,13 @@ void UOGNativeCameraDirector::Apply(APlayerController* Controller,float DeltaSec
     TArray<AActor*> Subjects;
     for (const auto& Subject:Best->Subjects) Subjects.Add(Subject.Get());
     FMinimalViewInfo Target; FString Error;
-    if (!GetWorld() || !FOGNativeCameraFraming::Frame(*GetWorld(),Subjects,POV,Best->Profile,Best->SourceSeconds,Target,Error)) return;
+    FMinimalViewInfo FramingBase=POV;
+    if (!FramingBase.bConstrainAspectRatio)
+    {
+        int32 Width=0,Height=0; Controller->GetViewportSize(Width,Height);
+        if (Width>0&&Height>0) FramingBase.AspectRatio=static_cast<float>(Width)/static_cast<float>(Height);
+    }
+    if (!GetWorld() || !FOGNativeCameraFraming::Frame(*GetWorld(),Subjects,FramingBase,Best->Profile,Best->SourceSeconds,Target,Error)) return;
     if (!View.bHasOutput || View.Request!=Best->Handle || View.bReturning)
     {
         View.BlendFrom=View.bHasOutput?View.LastOutput:POV;

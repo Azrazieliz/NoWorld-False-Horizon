@@ -23,6 +23,51 @@ bool RequiresRoute(EOGIndividualLifeTransition Transition)
     return Transition==EOGIndividualLifeTransition::Resurrect || Transition==EOGIndividualLifeTransition::Regress ||
         Transition==EOGIndividualLifeTransition::Reincarnate;
 }
+// Stable topological ordering preserves the declaration order of independent
+// alternatives and rejects an ungrounded circular prerequisite.
+bool MechanismOrder(const TArray<FOGContinuityMechanism>& Mechanisms,TArray<int32>& Out,FString& Error)
+{
+    Out.Reset();
+    TSet<FOGContentId> Known,Resolved;
+    for (const auto& Mechanism:Mechanisms)
+    {
+        if (!Mechanism.RouteId.IsValid() || Known.Contains(Mechanism.RouteId))
+        { Error=TEXT("Continuity requires distinct authored route identities."); return false; }
+        Known.Add(Mechanism.RouteId);
+    }
+    for (const auto& Mechanism:Mechanisms)
+    {
+        TSet<FOGContentId> Routes; TSet<FName> Bindings;
+        for (const auto& Companion:Mechanism.Companions)
+        {
+            const FString Alias=Companion.Binding.ToString();
+            if (!Known.Contains(Companion.RouteId) || Companion.RouteId==Mechanism.RouteId ||
+                Routes.Contains(Companion.RouteId) || Bindings.Contains(Companion.Binding) ||
+                !Alias.StartsWith(TEXT("continuity_"),ESearchCase::CaseSensitive) || Alias.Len()<=11 ||
+                Alias!=Alias.TrimStartAndEnd())
+            { Error=TEXT("Continuity companions require distinct existing routes and unambiguous continuity_ bindings."); return false; }
+            Routes.Add(Companion.RouteId); Bindings.Add(Companion.Binding);
+        }
+    }
+    while (Out.Num()<Mechanisms.Num())
+    {
+        const int32 Previous=Out.Num();
+        for (int32 I=0;I<Mechanisms.Num();++I)
+        {
+            const auto& Mechanism=Mechanisms[I];
+            if (Resolved.Contains(Mechanism.RouteId) ||
+                Mechanism.Companions.ContainsByPredicate([&](const auto& Companion){return !Resolved.Contains(Companion.RouteId);})) continue;
+            Resolved.Add(Mechanism.RouteId); Out.Add(I);
+        }
+        if (Previous==Out.Num()) { Error=TEXT("Continuity prerequisites contain a causal cycle."); return false; }
+    }
+    return true;
+}
+bool MergeBinding(TMap<FName,FOGEntityId>& Bindings,FName Name,const FOGEntityId& Id)
+{
+    if (const auto* Previous=Bindings.Find(Name)) return *Previous==Id;
+    Bindings.Add(Name,Id); return true;
+}
 }
 
 bool UOGExistentialContinuityDefinition::ValidateDefinition_Implementation(FString& Error) const
@@ -52,15 +97,39 @@ bool UOGExistentialContinuityDefinition::ValidateDefinition_Implementation(FStri
             { if (Kind.IsNone() || Kinds.Contains(Kind)) { Error=TEXT("Recovery mechanism entity kinds must be distinct."); return false; } Kinds.Add(Kind); }
         }
     }
-    return true;
+    TArray<int32> Order;
+    return MechanismOrder(Mechanisms,Order,Error);
 }
 
 bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDefinition& Law,const FOGStrategicRuleContext& Context,
     TArray<FOGContinuityWitness>& Routes,bool& Terminal,TSharedPtr<FJsonObject>& Proof,FString& Error) const
 {
     Routes.Reset(); Terminal=false; Proof=MakeShared<FJsonObject>(); TArray<TSharedPtr<FJsonValue>> EvidenceRows;
-    for (const auto& Mechanism:Law.Mechanisms)
+    TArray<int32> Order;
+    if (!MechanismOrder(Law.Mechanisms,Order,Error)) return false;
+    TMap<FOGContentId,TArray<FOGContinuityWitness>> AvailableByRoute;
+    for (int32 Index:Order)
     {
+        const auto& Mechanism=Law.Mechanisms[Index];
+        TArray<const TArray<FOGContinuityWitness>*> CompanionChoices;
+        TArray<TSharedPtr<FJsonValue>> Missing;
+        for (const auto& Requirement:Mechanism.Companions)
+        {
+            const auto* Options=AvailableByRoute.Find(Requirement.RouteId);
+            if (!Options || Options->IsEmpty()) Missing.Add(MakeShared<FJsonValueString>(Requirement.RouteId.ToString()));
+            else CompanionChoices.Add(Options);
+        }
+        if (!Missing.IsEmpty())
+        {
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("route_id"),Mechanism.RouteId.ToString());
+            Row->SetBoolField(TEXT("available"),false);
+            Row->SetArrayField(TEXT("unavailable_companion_routes"),Missing);
+            EvidenceRows.Add(MakeShared<FJsonValueObject>(Row));
+            AvailableByRoute.Add(Mechanism.RouteId,TArray<FOGContinuityWitness>());
+            continue;
+        }
+        TArray<FOGContinuityWitness> Available;
         TArray<TPair<FOGEntityId,TSharedPtr<FJsonObject>>> Candidates;
         if (Mechanism.Source==EOGContinuityMechanismSource::OwnedItems || Mechanism.Source==EOGContinuityMechanismSource::EquippedItems)
         {
@@ -134,18 +203,68 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
         Candidates.Sort([](const auto& A,const auto& B){return A.Key.ToString()<B.Key.ToString();});
         for (const auto& Candidate:Candidates)
         {
-            auto Check=Context; Check.Bindings.Add(TEXT("mechanism"),Candidate.Key); Check.Evidence=MakeShared<FJsonObject>();
-            Check.Facts=MakeShared<FJsonObject>(); if (Context.Facts) Check.Facts->Values=Context.Facts->Values;
-            Check.Facts->SetObjectField(TEXT("mechanism"),Candidate.Value);
-            bool Available=false;
-            if (!FOGStrategicRuleExecution::Evaluate(Store,Mechanism.EligibilityJson,Check,Available,Error)) return false;
-            auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("route_id"),Mechanism.RouteId.ToString());
-            Row->SetStringField(TEXT("mechanism_id"),Candidate.Key.ToString()); Row->SetBoolField(TEXT("available"),Available);
-            Row->SetObjectField(TEXT("canonical_inputs"),Check.Evidence); EvidenceRows.Add(MakeShared<FJsonValueObject>(Row));
-            if (Available) { FOGContinuityWitness Witness; Witness.RouteId=Mechanism.RouteId; Witness.Outcome=Mechanism.Outcome;
-                Witness.MechanismId=Candidate.Key; Witness.Evidence=Check.Evidence;
-                Witness.CanonicalState=Candidate.Value; Routes.Add(MoveTemp(Witness)); }
+            // Every combination consists solely of real individually qualified
+            // witnesses. A downstream predicate can discriminate the exact
+            // combination; selecting the first source prematurely would hide
+            // viable recovery and could incorrectly establish terminal death.
+            TArray<int32> Positions; Positions.Init(0,CompanionChoices.Num());
+            bool More=true;
+            while (More)
+            {
+                auto Check=Context; Check.Bindings.Add(TEXT("mechanism"),Candidate.Key);
+                Check.Evidence=MakeShared<FJsonObject>();
+                Check.Facts=MakeShared<FJsonObject>(); if (Context.Facts) Check.Facts->Values=Context.Facts->Values;
+                Check.Facts->SetObjectField(TEXT("mechanism"),Candidate.Value);
+                auto Companions=MakeShared<FJsonObject>();
+                TMap<FName,FOGEntityId> Bindings;
+                bool Compatible=true;
+                for (int32 I=0;I<CompanionChoices.Num();++I)
+                {
+                    const auto& Requirement=Mechanism.Companions[I];
+                    const auto& Companion=(*CompanionChoices[I])[Positions[I]];
+                    Compatible&=MergeBinding(Bindings,Requirement.Binding,Companion.MechanismId);
+                    for (const auto& Pair:Companion.CompanionBindings)
+                        Compatible&=MergeBinding(Bindings,Pair.Key,Pair.Value);
+                    auto Detail=MakeShared<FJsonObject>();
+                    Detail->SetStringField(TEXT("route_id"),Companion.RouteId.ToString());
+                    Detail->SetStringField(TEXT("mechanism_id"),Companion.MechanismId.ToString());
+                    Detail->SetObjectField(TEXT("canonical_state"),Companion.CanonicalState);
+                    Detail->SetObjectField(TEXT("qualification_inputs"),Companion.Evidence);
+                    if (Companion.CompanionEvidence) Detail->SetObjectField(TEXT("companions"),Companion.CompanionEvidence);
+                    Companions->SetObjectField(Requirement.Binding.ToString(),Detail);
+                }
+                for (const auto& Pair:Bindings)
+                    Compatible&=MergeBinding(Check.Bindings,Pair.Key,Pair.Value);
+                if (!CompanionChoices.IsEmpty())
+                {
+                    Check.Facts->SetObjectField(TEXT("continuity_companions"),Companions);
+                    Check.Evidence->SetObjectField(TEXT("continuity_companions"),Companions);
+                }
+                bool Qualified=false;
+                if (Compatible && !FOGStrategicRuleExecution::Evaluate(Store,Mechanism.EligibilityJson,Check,Qualified,Error)) return false;
+                auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("route_id"),Mechanism.RouteId.ToString());
+                Row->SetStringField(TEXT("mechanism_id"),Candidate.Key.ToString()); Row->SetBoolField(TEXT("available"),Qualified);
+                if (Mechanism.bPrerequisiteOnly) Row->SetBoolField(TEXT("prerequisite_only"),true);
+                if (!Compatible) Row->SetBoolField(TEXT("incompatible_companion_bindings"),true);
+                Row->SetObjectField(TEXT("canonical_inputs"),Check.Evidence); EvidenceRows.Add(MakeShared<FJsonValueObject>(Row));
+                if (Qualified)
+                {
+                    FOGContinuityWitness Witness; Witness.RouteId=Mechanism.RouteId; Witness.Outcome=Mechanism.Outcome;
+                    Witness.MechanismId=Candidate.Key; Witness.Evidence=Check.Evidence; Witness.CanonicalState=Candidate.Value;
+                    Witness.CompanionBindings=MoveTemp(Bindings);
+                    if (!CompanionChoices.IsEmpty()) Witness.CompanionEvidence=Companions;
+                    Available.Add(MoveTemp(Witness));
+                }
+                More=false;
+                for (int32 I=Positions.Num()-1;I>=0;--I)
+                {
+                    if (++Positions[I]<CompanionChoices[I]->Num()) { More=true; break; }
+                    Positions[I]=0;
+                }
+            }
         }
+        if (!Mechanism.bPrerequisiteOnly) Routes.Append(Available);
+        AvailableByRoute.Add(Mechanism.RouteId,MoveTemp(Available));
     }
     auto Check=Context; Check.Evidence=MakeShared<FJsonObject>(); bool PositiveTerminal=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,Law.TerminalEvidenceJson,Check,PositiveTerminal,Error)) return false;
@@ -170,7 +289,8 @@ bool FOGExistentialContinuityService::Qualify(const UOGIndividualLifecycleRuleDe
     if (LawId.IsEmpty() && Life->TryGetStringField(TEXT("continuity_law_id"),RetainedLaw)) LawId=FOGContentId(RetainedLaw);
     if (LawId.IsEmpty())
     {
-        if (Before.LifeState==TEXT("existentially_destroyed") || Exceptional)
+        if (Before.LifeState==TEXT("existentially_destroyed") || Exceptional || Rule.ContinuityRouteId.IsValid() ||
+            !Rule.ContinuityMechanismBinding.IsEmpty())
         { Error=TEXT("Exceptional continuation requires the individual's actual retained metaphysical law."); return false; }
         return true; // Existing independently qualified physical resurrection rules retain their authority.
     }
@@ -187,8 +307,12 @@ bool FOGExistentialContinuityService::Qualify(const UOGIndividualLifecycleRuleDe
     {
         const auto Outcome=Rule.Transition==EOGIndividualLifeTransition::Regress?EOGContinuityOutcome::Regression:
             (Rule.Transition==EOGIndividualLifeTransition::Reincarnate?EOGContinuityOutcome::Reincarnation:EOGContinuityOutcome::RestoreOriginal);
+        const auto* Requested=Context.Bindings.Find(TEXT("requested_continuity_mechanism"));
+        if (!Rule.ContinuityMechanismBinding.IsEmpty() && (!Requested || !Requested->IsValid()))
+        { Error=TEXT("The directed continuation lost its original causal mechanism binding."); return false; }
         const auto* Selected=Routes.FindByPredicate([&](const auto& Route){return Route.Outcome==Outcome &&
-            (Rule.ContinuityRouteId.IsEmpty() || Route.RouteId==Rule.ContinuityRouteId);});
+            (Rule.ContinuityRouteId.IsEmpty() || Route.RouteId==Rule.ContinuityRouteId) &&
+            (!Requested || Route.MechanismId==*Requested);});
         Eligible=Selected!=nullptr;
         if (Selected)
         {
@@ -199,6 +323,14 @@ bool FOGExistentialContinuityService::Qualify(const UOGIndividualLifecycleRuleDe
             Selection->SetStringField(TEXT("mechanism_id"),Selected->MechanismId.ToString());
             Selection->SetObjectField(TEXT("canonical_state"),Selected->CanonicalState);
             Selection->SetObjectField(TEXT("qualification_inputs"),Selected->Evidence);
+            for (const auto& Pair:Selected->CompanionBindings)
+                if (!MergeBinding(Context.Bindings,Pair.Key,Pair.Value))
+                { Error=TEXT("The selected recovery route conflicts with an existing canonical binding."); return false; }
+            if (Selected->CompanionEvidence)
+            {
+                Context.Facts->SetObjectField(TEXT("continuity_companions"),Selected->CompanionEvidence);
+                Selection->SetObjectField(TEXT("companions"),Selected->CompanionEvidence);
+            }
             Proof->SetObjectField(TEXT("selected_mechanism"),Selection);
         }
     }

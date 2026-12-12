@@ -1975,6 +1975,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         HandleGachaAction(Action,*Session); return;
     }
     ResetGachaUi();
+    if (Action.StartsWith(TEXT("codex/"))) { HandleCodexAction(Action); return; }
     if (Action.StartsWith(TEXT("narrative/")))
     {
         ClearDevelopmentReview();

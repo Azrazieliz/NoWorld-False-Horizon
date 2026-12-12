@@ -490,6 +490,46 @@ bool UOGNativeBattlefieldSubsystem::TryResolveProjectileInterception(const AOGNa
     }
     return true;
 }
+bool UOGNativeBattlefieldSubsystem::ResolveProjectileSteering(const FOGTurnBattle& Battle,const FOGEntityId& Projectile,
+    const FVector& Point,FVector& DirectionRate,FString& Error) const
+{
+    DirectionRate=FVector::ZeroVector;
+    if (!IsInGameThread() || bStaging || bProjecting || bReadOnlyPreview || !Core.IsValid() ||
+        Core->GetOwnedLuminousTurnBattle()!=&Battle || Battle.GetState().BattleId!=BattleId ||
+        !BoundStore || Core->GetWorldStore()!=BoundStore || BoundStore->IsWriteTransactionActive())
+        return FailField(Error,TEXT("Projectile steering requires the settled original battlefield."));
+    TArray<FOGNativeFieldInstance> Fields; Battle.GetNativeFields(Fields);
+    for (const auto& Field:Fields)
+    {
+        const auto* Spec=Battle.FindNativeFieldDefinition(Field.DefinitionId);
+        if (!Spec) return FailField(Error,TEXT("An active field lost its accepted definition."));
+        if (!Spec->HasProjectileSteering()) continue;
+        const auto Projection=Active.FindRef(Field.InstanceId);
+        if (!Projection || !Projection->Actor.IsValid() || Projection->Actor->IsActorBeingDestroyed() ||
+            !Projection->Presentation.IsValid() || !Projection->Source || !(Projection->Source->Specification==*Spec) ||
+            !Projection->Source->Lease || !Projection->Source->Lease->ValidateResidency(Error) ||
+            !FOGNativeFieldInstance::StaticStruct()->CompareScriptStruct(&Projection->Field,&Field,0) ||
+            !Field.bHasAnchorTransform || !Projection->Actor->GetActorTransform().Equals(Field.AnchorTransform))
+            return FailField(Error,TEXT("Projectile steering waits for its committed native field source and placement."));
+        auto Current=Field; FTransform ActualTransform;
+        if (!ResolveTransform(Battle.GetState(),*Spec,Current,ActualTransform,Error) ||
+            !ActualTransform.Equals(Field.AnchorTransform))
+            return FailField(Error,TEXT("Projectile steering waits for the current anchor observation."));
+        TArray<FOGNativeFieldVolumeSpecification> Volumes; Spec->GetGeometryVolumes(Volumes);
+        if (Projection->Geometry.Num()!=Volumes.Num() || Field.GeometryWitnesses.Num()!=Volumes.Num())
+            return FailField(Error,TEXT("Projectile steering requires every committed inclusion and exclusion."));
+        for (int32 I=0;I<Volumes.Num();++I)
+        {
+            const auto* Geometry=Projection->Geometry[I].Get();
+            FCollisionShape Shape; FOGNativeFieldVolumeWitness Actual;
+            if (!Geometry || FindVolume(*Projection->Actor.Get(),Volumes[I].ComponentName,Error)!=Geometry ||
+                !ReadShape(*Geometry,Shape,Error) || !ReadVolumeQuery(*Geometry,Shape,Geometry->GetComponentTransform(),Actual,Error) ||
+                !Field.GeometryWitnesses[I].MatchesQueryShape(Actual))
+                return FailField(Error,TEXT("Projectile steering waits for changed field geometry to be committed."));
+        }
+    }
+    return Battle.QueryWorldProjectileSteering(Projectile,Point,DirectionRate,Error);
+}
 bool UOGNativeBattlefieldSubsystem::PrepareCommit(const FOGTurnBattle& Battle,FString& Error)
 {
     if (!bStaging || bReadOnlyPreview || Battle.GetState().BattleId!=BattleId) return FailField(Error,TEXT("Native field preparation lost its publishable action boundary."));
