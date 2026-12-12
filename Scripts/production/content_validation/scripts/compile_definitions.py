@@ -11,10 +11,14 @@ import math
 import os
 import re
 import subprocess
+import sys
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
 from seal_artifact_plan import publish_new_json
+
+LOCK_PATH = Path(__file__).resolve().parents[1] / 'native' / 'native_production_lock.py'
+sys.path.insert(0, str(LOCK_PATH.parent))
+from native_production_lock import claim_output, claim_idle_worker, authorize_worker
 
 
 def require(condition, message):
@@ -52,25 +56,6 @@ def pinned_file(path, expected):
     path = Path(path).resolve(strict=True)
     require(path.is_file() and digest(path) == expected, 'Pinned file changed: ' + str(path))
     return path
-
-
-@contextmanager
-def claim_output(project, native_root):
-    # Different receipt names can still address the same Unreal object paths.
-    # The OS releases this lock if the worker exits before publishing a receipt.
-    directory = project.parent / 'Saved' / 'NativeDefinitionProduction'
-    directory.mkdir(parents=True, exist_ok=True)
-    # Parent and child roots claim the same owning package directory.
-    owner_root = '/'.join(native_root.split('/')[:5])
-    key = hashlib.sha256(owner_root.casefold().encode('utf-8')).hexdigest()
-    with (directory / (key + '.lock')).open('a+b') as handle:
-        if os.name == 'nt':
-            import msvcrt
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
 
 
 def native_output_root(plan, project):
@@ -167,49 +152,57 @@ def produce(editor, editor_sha256, project, project_sha256, module_manifest, man
             'Invalid native definition source plan')
     for source in plan['sources']:
         pinned_file(source['path'], source['sha256'])
-    receipt = Path(receipt).resolve()
+    receipt = Path(receipt).absolute()
+    require(not receipt.is_symlink() and receipt.parent.resolve() == receipt.parent,
+            'The immutable definition receipt cannot use a symlink alias')
     runner = Path(__file__).resolve().parents[1] / 'native' / 'compile_definition_collection.py'
     runner_hash = digest(runner)
     environment = dict(os.environ, NOWORLD_DEFINITION_PLAN=str(plan_path),
-                       NOWORLD_DEFINITION_RECEIPT=str(receipt))
+                       NOWORLD_DEFINITION_RECEIPT=str(receipt), NOWORLD_DEFINITION_PROJECT=str(project),
+                       NOWORLD_DEFINITION_PLAN_SHA256=plan_hash)
     command = [str(editor), str(project), '-run=pythonscript', '-script=' + str(runner),
                '-unattended', '-nop4', '-NullRHI', '-NoSound', '-nosplash', '-stdout', '-FullStdOutLogOutput']
     log_path = receipt.with_suffix(receipt.suffix + '.editor.log')
     command_path = receipt.with_suffix(receipt.suffix + '.command.json')
     command_record = {'command': command, 'plan_sha256': plan_hash, 'runner_sha256': runner_hash,
+                      'worker_lock_sha256': digest(LOCK_PATH),
                       'editor_sha256': editor_sha256, 'project_sha256': project_sha256,
                       'module_manifest_sha256': manifest_sha256, 'module_sha256': module_sha256}
     outputs = [row['asset_name'] for row in plan['definitions']] + [plan['bundle_name']]
     require(all(isinstance(name, str) and name and not any(delimiter in name for delimiter in '/\\.')
                 for name in outputs), 'Native definition output names must identify exact package files')
     with claim_output(project, plan['output_root']):
-        output_root = native_output_root(plan, project)
-        if receipt.exists():
-            recorded, _ = read(command_path)
-            require(recorded == command_record, 'The completed collection came from another worker, project or compiler input')
-            return recover(plan, plan_hash, receipt, project)
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        require(not any((output_root / (name + '.uasset')).exists() for name in outputs),
-                'Unreceipted native output already exists. Use a clean isolated source workspace for this collection.')
-        try:
-            publish_new_json(command_record, command_path)
-        except FileExistsError:
-            recorded, _ = read(command_path)
-            require(recorded == command_record, 'An unfinished attempt came from another worker, project or compiler input')
-        if log_path.exists():
-            log_path = receipt.with_suffix(receipt.suffix + '.editor.' + uuid.uuid4().hex + '.log')
+        with claim_idle_worker(project, plan['output_root']) as authorization:
+            output_root = native_output_root(plan, project)
+            if receipt.exists():
+                recorded, _ = read(command_path)
+                require(recorded == command_record, 'The completed collection came from another worker, project or compiler input')
+                return recover(plan, plan_hash, receipt, project)
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            require(not any((output_root / (name + '.uasset')).exists() for name in outputs),
+                    'Unreceipted native output already exists. Use a clean isolated source workspace for this collection.')
+            try:
+                publish_new_json(command_record, command_path)
+            except FileExistsError:
+                recorded, _ = read(command_path)
+                require(recorded == command_record, 'An unfinished attempt came from another worker, project or compiler input')
+            if log_path.exists():
+                log_path = receipt.with_suffix(receipt.suffix + '.editor.' + uuid.uuid4().hex + '.log')
+            environment['NOWORLD_NATIVE_WORKER_TOKEN'] = authorize_worker(authorization)
         with log_path.open('xb') as log:
             result = subprocess.run(command, cwd=project.parent, env=environment,
                                     stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=False)
-        require(result.returncode == 0, 'Unreal definition production failed; inspect ' + str(log_path))
-        require(receipt.is_file(), 'Editor exited without a completed native collection receipt')
-        pinned_file(editor, editor_sha256)
-        pinned_file(project, project_sha256)
-        pinned_file(module_manifest, manifest_sha256)
-        pinned_file(module, module_sha256)
-        require(digest(runner) == runner_hash and digest(plan_path) == plan_hash,
-                'The production program or source plan changed during execution')
-        return recover(plan, plan_hash, receipt, project)
+        with claim_idle_worker(project, plan['output_root']):
+            require(result.returncode == 0, 'Unreal definition production failed; inspect ' + str(log_path))
+            require(receipt.is_file(), 'Editor exited without a completed native collection receipt')
+            pinned_file(editor, editor_sha256)
+            pinned_file(project, project_sha256)
+            pinned_file(module_manifest, manifest_sha256)
+            pinned_file(module, module_sha256)
+            require(digest(runner) == runner_hash and digest(plan_path) == plan_hash and
+                    digest(LOCK_PATH) == command_record['worker_lock_sha256'],
+                    'The production program or source plan changed during execution')
+            return recover(plan, plan_hash, receipt, project)
 
 
 def main():

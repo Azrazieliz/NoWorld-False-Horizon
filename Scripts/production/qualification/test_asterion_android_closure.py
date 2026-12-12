@@ -16,7 +16,7 @@ from asterion_android_closure import (
     ASSETS, LIBS, JNI, BUILD_RECEIPT, DSP_MANIFEST, unpack,
     verify_map, verify_staged, verify_apk_closure, validate,
 )
-from prepare_asterion_native import require_local_license
+from prepare_asterion_native import require_local_license, require_native_evidence
 
 class AndroidClosureTests(unittest.TestCase):
     def setUp(self):
@@ -109,6 +109,52 @@ class AndroidClosureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inventory"):
             verify_apk_closure(self.apk(), None)
         self.assertEqual(verify_apk_closure(self.apk(omit=set(self.payload)), None), "not_bundled")
+
+    def native_result(self):
+        # Synthetic decision input only, not a native artifact or execution receipt.
+        return {"platform": "Android/arm64-v8a",
+                "binary_sha256": self.closure["libasterion_store.so"],
+                "binary_evidence": "android_elf_exports_only_device_abi_not_invoked",
+                "android_closure": dict(self.closure)}
+
+    def test_strict_native_gate_rejects_unbundled(self):
+        result = self.native_result()
+        result.update(binary_sha256=None, binary_evidence="not_bundled", android_closure=None)
+        with self.assertRaisesRegex(ValueError, "compiled Asterion"):
+            require_native_evidence(result)
+
+    def test_strict_native_gate_requires_actual_exports(self):
+        result = self.native_result()
+        result["binary_evidence"] = "architecture_and_receipt_verified_abi_not_invoked"
+        with self.assertRaisesRegex(ValueError, "ELF export inspection"):
+            require_native_evidence(result)
+
+    def test_strict_native_gate_requires_complete_matching_closure(self):
+        result = self.native_result()
+        require_native_evidence(result)
+        result["android_closure"].pop("libasterion_accel.so")
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            require_native_evidence(result)
+        result = self.native_result()
+        result["binary_sha256"] = "a" * 64
+        with self.assertRaisesRegex(ValueError, "store digest"):
+            require_native_evidence(result)
+
+    def test_strict_native_gate_requires_both_apk_checks(self):
+        result = self.native_result()
+        result.update(apk_evidence="exact_embedded_bytes_verified",
+                      android_closure_evidence="not_bundled")
+        with self.assertRaisesRegex(ValueError, "complete embedded"):
+            require_native_evidence(result)
+        result["android_closure_evidence"] = "exact_android_native_closure_verified"
+        require_native_evidence(result)
+
+    def test_strict_win64_gate_requires_real_abi_evidence(self):
+        result = {"platform": "Win64", "binary_sha256": "a" * 64, "binary_evidence": "not_bundled"}
+        with self.assertRaisesRegex(ValueError, "ABI invocation"):
+            require_native_evidence(result)
+        result["binary_evidence"] = "actual_win64_abi_version_and_exports"
+        require_native_evidence(result)
 
     def test_unlicensed_build_cannot_proceed(self):
         with patch.dict(os.environ, {"ASTERION_QAIRT_LOCAL_LICENSE_ACK": "0"}):

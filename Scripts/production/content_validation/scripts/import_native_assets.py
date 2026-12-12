@@ -13,7 +13,8 @@ import sys
 import uuid
 from pathlib import Path
 
-from compile_definitions import claim_output, digest, native_output_root, pinned_file, read, require
+from compile_definitions import (LOCK_PATH, claim_output, claim_idle_worker, authorize_worker,
+                                 digest, native_output_root, pinned_file, read, require)
 from seal_artifact_plan import publish_new_json
 
 CONTRACT_PATH = Path(__file__).resolve().parents[1] / 'native' / 'native_asset_contract.py'
@@ -155,35 +156,40 @@ def produce(editor, editor_sha256, project, project_sha256, module_manifest, man
     command = [str(editor), str(project), '-run=pythonscript', '-script=' + str(runner),
                '-unattended', '-nop4', '-NullRHI', '-NoSound', '-nosplash', '-stdout', '-FullStdOutLogOutput']
     record = {'command': command, 'plan_sha256': stamp, 'runner_sha256': runner_hash,
-              'contract_sha256': digest(CONTRACT_PATH),
+              'contract_sha256': digest(CONTRACT_PATH), 'worker_lock_sha256': digest(LOCK_PATH),
               'producer_sha256': digest(Path(__file__)), 'editor_sha256': editor_sha256,
               'project_sha256': project_sha256, 'module_manifest_sha256': manifest_sha256, 'module_sha256': module_sha256}
     command_path = receipt.with_suffix(receipt.suffix + '.command.json')
     with claim_output(project, plan['output_root']):
-        root = native_output_root(plan, project)
-        if receipt.exists():
-            require(read(command_path)[0] == record, 'Completed import used different source or production tools')
-            return recover(plan, stamp, receipt, project)
-        require(not root.exists() or not any(root.rglob('*')),
-                'Unreceipted import output exists. Preserve it and use a clean isolated source workspace.')
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            publish_new_json(record, command_path)
-        except FileExistsError:
-            require(read(command_path)[0] == record, 'Unfinished import came from different source or tools')
-        log_path = receipt.with_suffix(receipt.suffix + '.editor.' + uuid.uuid4().hex + '.log')
-        environment = dict(os.environ, NOWORLD_ASSET_IMPORT_PLAN=str(plan_path),
-                           NOWORLD_ASSET_IMPORT_RECEIPT=str(receipt), NOWORLD_ASSET_IMPORT_PROJECT=str(project))
+        with claim_idle_worker(project, plan['output_root']) as authorization:
+            root = native_output_root(plan, project)
+            if receipt.exists():
+                require(read(command_path)[0] == record, 'Completed import used different source or production tools')
+                return recover(plan, stamp, receipt, project)
+            require(not root.exists() or not any(root.rglob('*')),
+                    'Unreceipted import output exists. Preserve it and use a clean isolated source workspace.')
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                publish_new_json(record, command_path)
+            except FileExistsError:
+                require(read(command_path)[0] == record, 'Unfinished import came from different source or tools')
+            log_path = receipt.with_suffix(receipt.suffix + '.editor.' + uuid.uuid4().hex + '.log')
+            environment = dict(os.environ, NOWORLD_ASSET_IMPORT_PLAN=str(plan_path),
+                               NOWORLD_ASSET_IMPORT_RECEIPT=str(receipt), NOWORLD_ASSET_IMPORT_PROJECT=str(project),
+                               NOWORLD_ASSET_IMPORT_PLAN_SHA256=stamp)
+            environment['NOWORLD_NATIVE_WORKER_TOKEN'] = authorize_worker(authorization)
         with log_path.open('xb') as log:
             result = subprocess.run(command, cwd=project.parent, env=environment,
                                     stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=False)
-        require(result.returncode == 0 and receipt.is_file(), 'Native import did not complete; inspect ' + str(log_path))
-        for path, expected in ((editor, editor_sha256), (project, project_sha256), (module, module_sha256),
-                               (module_manifest, manifest_sha256), (plan_path, stamp), (runner, runner_hash),
-                               (CONTRACT_PATH, record['contract_sha256']),
-                               (Path(__file__), record['producer_sha256'])):
-            pinned_file(path, expected)
-        return recover(plan, stamp, receipt, project)
+        with claim_idle_worker(project, plan['output_root']):
+            require(result.returncode == 0 and receipt.is_file(), 'Native import did not complete; inspect ' + str(log_path))
+            for path, expected in ((editor, editor_sha256), (project, project_sha256), (module, module_sha256),
+                                   (module_manifest, manifest_sha256), (plan_path, stamp), (runner, runner_hash),
+                                   (CONTRACT_PATH, record['contract_sha256']),
+                                   (LOCK_PATH, record['worker_lock_sha256']),
+                                   (Path(__file__), record['producer_sha256'])):
+                pinned_file(path, expected)
+            return recover(plan, stamp, receipt, project)
 
 
 def main():
