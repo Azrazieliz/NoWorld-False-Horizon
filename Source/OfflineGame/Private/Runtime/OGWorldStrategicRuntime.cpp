@@ -325,9 +325,18 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
     };
     auto Scan=[&](FName Kind,const TCHAR* ObjectField,const TCHAR* DueField)
     {
-        TArray<FOGEntityId> Ids; if (!Store.ListEntityIdsByKind(Kind,Ids,Error)) return false;
-        for (const auto& Subject:Ids)
+        // A synchronization boundary still finishes its whole discovery
+        // pass before the clock can advance. Keyset paging bounds transient
+        // identity residency without imposing a gameplay population cap.
+        const int32 PageSize=Clock.GetPolicy().MaxDueActionsPerPump;
+        if (PageSize<=0) { Error=TEXT("Canonical lifecycle discovery requires a positive page budget."); return false; }
+        FOGEntityId After;
+        for (;;)
         {
+            TArray<FOGEntityId> Ids; FOGEntityId Next;
+            if (!Store.ListEntityIdsByKindPage(Kind,After,PageSize,Ids,Next,Error)) return false;
+            for (const auto& Subject:Ids)
+            {
             if (Kind==TEXT("military_operation") && !FOGFactionWarService(Store).RefreshMilitaryDeadline(Subject,Tick,Error)) return false;
             if (Kind==TEXT("logistics_shipment") && !FOGCivilizationLogisticsService(Store).RefreshShipmentDeadline(Subject,Tick,Error)) return false;
             if (Kind==TEXT("individual_autonomy") && !FOGIndividualAutonomyService(Store).RefreshDeadline(Subject,Tick,Error)) return false;
@@ -346,6 +355,11 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
             if (Kind==TEXT("dispatch"))
             { bool Found=false; FOGDispatchRecord Dispatch; if (!Store.TryReadDispatch(Subject,Found,Dispatch,Error)) return false; if (!Found) continue; Owner=Dispatch.OwnerEntityId; }
             if (!Enqueue(Kind,Subject,Owner,Due,State)) return false;
+            }
+            if (!Next.IsValid()) break;
+            if (Next==After || Ids.IsEmpty())
+            { Error=TEXT("Canonical lifecycle identity paging did not progress."); return false; }
+            After=Next;
         }
         return true;
     };

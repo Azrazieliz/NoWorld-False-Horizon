@@ -102,6 +102,72 @@ bool ScheduleRecovery(IOGWorldStore& Store,const FOGEntityId& Location,const TSh
     PutTick(State,TEXT("timer_start_tick"),Start); PutTick(State,TEXT("timer_duration_ticks"),Duration); PutTick(State,TEXT("next_due_tick"),Due);
     return true;
 }
+
+// Reconsider only existing, vacant recovery sites belonging to the exact
+// installed rule of a newly living donor. This is a dependency notification,
+// not a population transition or an acceleration of any growing interval.
+bool WakeDependentRecoveries(IOGWorldStore& Store,const FOGWorldEvent& Receipt,
+    const TSharedPtr<FJsonObject>& Payload,int64 At,FString& Error,FOGOptionalPackageHost* Host)
+{
+    const bool Migration=Receipt.EventType==TEXT("ecology.source_migrated");
+    if (!Migration && Receipt.EventType!=TEXT("ecology.source_established") &&
+        Receipt.EventType!=TEXT("ecology.source_recovered")) return true;
+    const TCHAR* SourceKey=Migration?TEXT("destination_source_id"):TEXT("source_id");
+    const TCHAR* RevisionKey=Migration?TEXT("destination_population_revision_after"):TEXT("source_population_revision_after");
+    FString Original; int64 Revision=-1;
+    if (!Payload->TryGetStringField(SourceKey,Original) || !Tick(Payload,RevisionKey,Revision,Error)) return false;
+    FOGEcologySourceState Donor;
+    if (!Donor.Read(Store,Original,Error) || !Donor.RequirePopulationStateAt(At,Error)) return false;
+    // Historical receipts may be observed after a subsequent mutation.
+    if (!Donor.bReadFound || Donor.bRemoved || Donor.PopulationRevision!=Revision ||
+        !Donor.LastPopulationMutationTick.IsSet() || Donor.LastPopulationMutationTick.GetValue()!=Receipt.WorldTick ||
+        (!Receipt.RelatedEntities.Contains(Donor.Id) && Receipt.PrimaryEntity!=Donor.Id)) return true;
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Rule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(UOGEcologyHarvestDefinition::SystemId(),Donor.HarvestRule)):nullptr;
+    if (!Rule || !Rule->ValidateDefinition(Error) || Rule->SurveySites.FindRef(Original)!=Donor.Location)
+    { if (Error.IsEmpty()) Error=TEXT("A living donor must retain its exact authored ecological binding."); return false; }
+    if (!Rule->NaturalRecoveryDefinitionId.IsValid()) return true;
+    auto* D=Cast<UOGEcologyRecoveryDefinition>(Library->Resolve(UOGEcologyRecoveryDefinition::SystemId(),Rule->NaturalRecoveryDefinitionId));
+    if (!D || !D->ValidateDefinition(Error)) return false;
+    if (!D->bRequiresLivingDonor || !D->DonorSourceIds.Contains(Original)) return true;
+    TArray<FString> Sites; Rule->SurveySites.GetKeys(Sites); Sites.Sort();
+    for (const auto& Site:Sites)
+    {
+        if (Site==Original) continue;
+        const auto Runtime=RecoveryId(FOGEcologySourceState::SourceId(Site));
+        bool Found=false; FName Kind; FString Text; int64 StoreRevision=0;
+        if (!Store.TryReadEntity(Runtime,Found,Kind,Text,StoreRevision,Error)) return false;
+        if (!Found) continue;
+        TSharedPtr<FJsonObject> State;
+        if (Kind!=TEXT("ecology_recovery") || !Parse(Text,State,Error)) return false;
+        if (State->GetStringField(TEXT("status"))!=TEXT("waiting_habitat")) continue;
+        int64 Start=0,Due=-1,Updated=0,Sequence=0,Created=0,Epoch=0;
+        if (!Tick(State,TEXT("timer_start_tick"),Start,Error) || !Tick(State,TEXT("next_due_tick"),Due,Error) ||
+            !Tick(State,TEXT("updated_tick"),Updated,Error) || !Tick(State,TEXT("sequence"),Sequence,Error) ||
+            !Tick(State,TEXT("created_tick"),Created,Error) || !Tick(State,TEXT("source_population_revision_exact"),Epoch,Error)) return false;
+        if (Receipt.WorldTick<Start || At<Updated || (Due>=0 && Due<=At) ||
+            Id(State,TEXT("dependency_wake_receipt_id"))==Receipt.EventId) continue;
+        FOGEcologySourceState Target; UOGEcologyHarvestDefinition* TargetRule=nullptr;
+        UOGEcologyRecoveryDefinition* TargetDefinition=nullptr;
+        if (!ReadRecovery(Store,Runtime,State,Created,Target,TargetRule,TargetDefinition,Error,Host) ||
+            !Target.RequirePopulationStateAt(At,Error)) return false;
+        if (!Target.bRemoved || Target.PopulationRevision!=Epoch || TargetRule!=Rule || TargetDefinition!=D) continue;
+        FOGStrategicRuleContext C; FString Selected; int64 SelectedRevision=-1; bool Eligible=false;
+        if (!EcologyContext(Store,*Rule,*D,Target,Id(State,TEXT("cause_event_id")),Id(State,TEXT("owner_id")),
+            At,C,Selected,SelectedRevision,Error,Host,Original) ||
+            !EligibleRecovery(Store,*Rule,*D,C,false,Eligible,Error)) return false;
+        if (!Eligible) continue;
+        if (Sequence==MAX_int64) { Error=TEXT("Ecological dependency wake cannot represent another phase."); return false; }
+        // Zero duration here means immediate reconsideration of a WAITING
+        // record, never completion. AdvanceEcologyRecovery must start the
+        // full authored local-time interval before any population change.
+        PutTick(State,TEXT("timer_start_tick"),At); PutTick(State,TEXT("timer_duration_ticks"),0);
+        PutTick(State,TEXT("next_due_tick"),At); PutTick(State,TEXT("sequence"),Sequence+1);
+        Put(State,TEXT("dependency_wake_receipt_id"),Receipt.EventId);
+        if (!Write(Store,Runtime,TEXT("ecology_recovery"),State,Created,At,Error)) return false;
+    }
+    return true;
+}
 }
 
 bool UOGEcologyRecoveryDefinition::ValidateDefinition_Implementation(FString& Error) const
@@ -225,7 +291,8 @@ bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObj
 
 bool FOGWorldExplorationService::WatchesEcologyEventType(FName Type)
 { return Type==TEXT("ecology.source_harvested") || Type==TEXT("ecology.source_extracted") || Type==TEXT("ecology.source_migrated") ||
-    Type==TEXT("ecology.source_vacancy_created") || Type==TEXT("ecology.source_predated"); }
+    Type==TEXT("ecology.source_vacancy_created") || Type==TEXT("ecology.source_predated") ||
+    Type==TEXT("ecology.source_established") || Type==TEXT("ecology.source_recovered"); }
 
 bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& ReceiptId,int64 At,FString& Error,FOGOptionalPackageHost* Host)
 {
@@ -238,6 +305,9 @@ bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& Receip
     if (!Parse(Receipt.PayloadJson,P,Error) || !P->TryGetStringField(TEXT("source_id"),Original)) return false;
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
+    if (!WakeDependentRecoveries(Store,Receipt,P,At,Error,Host)) return false;
+    if (Receipt.EventType==TEXT("ecology.source_established") || Receipt.EventType==TEXT("ecology.source_recovered"))
+    { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
     FOGEcologySourceState Source;
     if (!Source.Read(Store,Original,Error) || !Source.RequirePopulationStateAt(At,Error)) return false;
     if (!Source.bReadFound || !Source.bRemoved || !Source.HarvestRule.IsValid() || !Source.Location.IsValid() ||
@@ -397,7 +467,11 @@ bool FOGWorldExplorationService::RefreshEcologyDeadline(const FOGEntityId& Runti
 {
     TSharedPtr<FJsonObject> State; int64 Created=0,Due=-1,Start=0,Duration=0,Sequence=0;
     if (!Read(Store,Runtime,TEXT("ecology_recovery"),State,Created,Error) || !Tick(State,TEXT("next_due_tick"),Due,Error)) return false;
-    if (Due<0) return true;
+    // A positive retained local timer may have had no projection while
+    // its domain was suspended. Recompute it when the clock is observed,
+    // instead of abandoning every unfinished timer with due=-1.
+    const auto Status=State->GetStringField(TEXT("status"));
+    if (Status!=TEXT("growing") && Status!=TEXT("waiting_habitat")) return true;
     if (!Tick(State,TEXT("timer_start_tick"),Start,Error) || !Tick(State,TEXT("timer_duration_ticks"),Duration,Error) ||
         !Tick(State,TEXT("sequence"),Sequence,Error)) return false;
     if (At<Start || Duration<=0) return true;
