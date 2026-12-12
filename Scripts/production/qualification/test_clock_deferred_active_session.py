@@ -29,9 +29,11 @@ class DeferredActiveSessionTests(unittest.TestCase):
             body("PumpOnline"),
         )
         drain = body("DrainDueActions")
-        self.assertIn("Processed++ >= Policy.MaxDueActionsPerPump", drain)
+        self.assertIn("while (Processed<Policy.MaxDueActionsPerPump)", drain)
+        self.assertLess(drain.index("while (Processed<Policy.MaxDueActionsPerPump)"), drain.index("++Processed;"))
+        self.assertLess(drain.index("++Processed;"), drain.index("Store.BeginTransaction(", drain.index("++Processed;")))
         self.assertIn("!Action.bDeferredUntilActive || bCanResolveDeferred", drain)
-        self.assertIn("Entry.Action.bDeferredUntilActive ? State.CurrentWorldTick", drain)
+        self.assertIn("FMath::Max(Entry.Action.bDeferredUntilActive?State.CurrentWorldTick:Entry.Schedule.ScheduledStartWorldTick,Activation.WorldTick)", drain)
 
 
 if __name__ == "__main__":

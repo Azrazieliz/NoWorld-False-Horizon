@@ -20,7 +20,9 @@ class ClockDueAuthorityTests(unittest.TestCase):
     def test_each_due_action_rereads_before_governing_or_running(self):
         src = SOURCE.read_text(encoding="utf-8")
         drain = src.split("::DrainDueActions(", 1)[1].split("::SetLocalTurnBattle(", 1)[0]
-        body = drain.split("for (auto& Entry : Ready)", 1)[1]
+        self.assertIn("while (Processed<Policy.MaxDueActionsPerPump)", drain)
+        self.assertLess(drain.index("Ready.StableSort("), drain.index("auto Entry=Ready[0];"))
+        body = drain.split("auto Entry=Ready[0];", 1)[1]
         self.assertLess(body.index("Store.BeginTransaction("), body.index("Store.TryReadWorldDirectorSchedule("))
         self.assertLess(body.index("!SameDueSchedule(Current,Entry.Schedule)"),
                         body.index("Director.EvaluateOfflineCatchupGovernor("))

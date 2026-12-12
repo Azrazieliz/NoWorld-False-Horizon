@@ -12,15 +12,27 @@ class NativeCleanseGradeScope(unittest.TestCase):
         self.assertIn("AllowedDispelMechanics==V.AllowedDispelMechanics", definition)
         self.assertIn("MinimumDispelPotencyTier==V.MinimumDispelPotencyTier", definition)
         self.assertIn("MaximumDispelPotencyTier==V.MaximumDispelPotencyTier", definition)
-        self.assertIn("!bDispel && bHasDispelScope", definition)
+        self.assertIn("!bDispel && !bComposed && bHasDispelScope", definition)
+        self.assertIn("const bool bComposed=IsComposedApplication();", definition)
+        self.assertIn("FOGRulePriority::Compare(RemovalPriority,D.Effect.RulePriority)>=0", definition)
         runtime = (SOURCE / "Private/Combat/OGTurnBattleNativeEffects.cpp").read_text()
         selection = runtime.split("TArray<FOGEntityId> Eligible;", 1)[1]
         roll = selection.index("FOGCombatMath::RollBasisPoints")
         for gate in ("D->Effect.PotencyTier<Op.MinimumDispelPotencyTier",
                      "D->Effect.PotencyTier>Op.MaximumDispelPotencyTier",
                      "!Op.AllowedDispelMechanics.Contains(D->Mechanic)",
-                     "FOGRulePriority::Compare(Op.RemovalPriority,D->Effect.RulePriority)<0"):
+                     "!Op.CanRemoveEffect(*D)"):
             self.assertLess(selection.index(gate), roll)
+        # Composition and detonation have independent executors; grade/mechanic
+        # restrictions must still be evaluated before their application roll.
+        for path, target in (("OGTurnBattleEffectComposition.cpp", "Original"),
+                             ("OGTurnBattleEffectDetonation.cpp", "D")):
+            executor = (SOURCE / "Private/Combat" / path).read_text()
+            for gate in (f"Op.MinimumDispelPotencyTier>=0 && {target}->Effect.PotencyTier<Op.MinimumDispelPotencyTier",
+                         f"Op.MaximumDispelPotencyTier>=0 && {target}->Effect.PotencyTier>Op.MaximumDispelPotencyTier",
+                         f"!Op.AllowedDispelMechanics.Contains({target}->Mechanic)",
+                         f"!Op.CanRemoveEffect(*{target})"):
+                self.assertLess(executor.index(gate), executor.index("FOGCombatMath::RollBasisPoints"))
 
     def test_reference_unrestricted_and_inclusive_authored_selection(self):
         def permits(tier, mechanic, low=-1, high=-1, allowed=()):
