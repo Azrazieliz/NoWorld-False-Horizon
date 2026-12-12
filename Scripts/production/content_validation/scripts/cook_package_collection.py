@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from cooked_inventory import collect_inventory, package_root
 from cooked_registry_contract import REGISTRY_SUFFIX, registry_logical_path
@@ -50,7 +50,7 @@ def native_tool(spec):
     path = Path(spec['path']).resolve(strict=True)
     require(path.is_file() and sha(spec['sha256']) and digest(path) == spec['sha256'],
             'native tool differs from its verified bytes: ' + str(path))
-    return path
+    return path, spec['sha256']
 
 
 def output_files(root, package):
@@ -63,8 +63,20 @@ def cook_inputs(job):
             read_json(project).get('EngineAssociation') == '5.8', 'matching NoWorld 5.8 cook project required')
     workspace = project.parent
     native_pins = pinned_inputs(workspace, job['cook_inputs'])
-    require(project.name in native_pins and any(path.startswith('Binaries/') and path.endswith('.modules')
-            for path in native_pins), 'pin the project file and its precompiled Editor module manifest')
+    require(project.name in native_pins, 'pin the exact project file')
+    editor_modules = []
+    for path, digest_value in native_pins.items():
+        candidate = PurePosixPath(path)
+        if not path.startswith('Binaries/') or candidate.name != 'UnrealEditor.modules':
+            continue
+        modules = read_pinned_json(safe_file(workspace, path), digest_value, 'Editor module manifest changed')
+        module = modules.get('Modules', {}).get('OfflineGame')
+        require(modules.get('BuildId') and isinstance(module, str) and
+                (candidate.parent / module).as_posix() in native_pins and
+                re.fullmatch(r'[A-Za-z0-9._-]+\.(?:dll|so)', module),
+                'pin the compiled OfflineGame module selected by its Editor manifest')
+        editor_modules.append(module)
+    require(len(editor_modules) == 1, 'pin one exact precompiled UnrealEditor.modules for this worker')
     content = (workspace / 'Content').resolve(strict=True)
     require(content.parent == workspace, 'cook workspaces must own their Content directory')
     roots = array(job.get('roots'), 'cook roots')
@@ -188,12 +200,60 @@ def run_cook(editor, job, attempt):
     return content, registries[0]
 
 
+def cooked_input_rows(content, files):
+    observed = []
+    for logical in files:
+        path = safe_file(content, logical.removeprefix('/Game/'))
+        observed.append({'file': logical, 'size': path.stat().st_size, 'sha256': digest(path)})
+    return observed
+
+
+def cooked_stage(root, store, key, job, package, release, editor):
+    for attempt in sorted(store.glob('attempt-*')):
+        marker = attempt / 'cook_completed.json'
+        if not marker.is_file():
+            continue
+        evidence = read_json(safe_file(root, marker.relative_to(root).as_posix()))
+        if evidence['key'] != key:
+            continue
+        registry_path = safe_file(root, evidence['registry'])
+        content = attempt / 'cook' / TARGET / 'OfflineGame' / 'Content'
+        files = collect_inventory(content, job['roots'])
+        require(registry_path.is_relative_to(content) and cooked_input_rows(content, files) == evidence['files'],
+                'completed cook bytes changed before Pak production')
+        return content, registry_path, files, evidence['files']
+
+    attempt = Path(tempfile.mkdtemp(prefix='attempt-', dir=store))
+    require(digest(editor[0]) == editor[1], 'pinned Unreal Editor binary changed before cook')
+    content, registry = run_cook(editor[0], job, attempt)
+    require(digest(editor[0]) == editor[1], 'pinned Unreal Editor binary changed during cook')
+    pinned_inputs(job['project'].parent, job['source_inputs'])
+    pinned_inputs(root, job['inputs'])
+    registry_path = content / job['roots'][0].removeprefix('/Game/') / ('Cook' + REGISTRY_SUFFIX)
+    registry_logical_path(registry_path.relative_to(content).as_posix())
+    require(registry_path.parent.is_dir(), 'cook did not emit the registry-owning package root')
+    with registry.open('rb') as source, registry_path.open('xb') as target:
+        shutil.copyfileobj(source, target)
+    require(digest(registry_path) == digest(registry), 'cooked registry changed while retaining evidence')
+    files = collect_inventory(content, job['roots'])
+    graph_path = package['asset_graph']
+    graph = obj(read_pinned_json(safe_file(root, graph_path), job['inputs'][graph_path],
+                                 'native asset graph changed during production'), 'reviewed asset graph')
+    main_files = inventory(files)
+    require(len(graph) == len(main_files) and {name.casefold() for name in graph} == set(main_files),
+            'reviewed asset graph differs from actual cooked package inventory')
+    observations = cooked_input_rows(content, files)
+    publish_new_json({'key': key, 'registry': registry_path.relative_to(root).as_posix(), 'files': observations},
+                     attempt / 'cook_completed.json')
+    return content, registry_path, files, observations
+
+
 def produce_package(root, release, base, package, job, dependencies, tools):
     editor, unrealpak = tools
     baseline = {field: release[field] for field in (*RELEASE_DIGESTS, 'source_commit', 'source_tree')}
     key = input_key({'worker': 1, 'package': package, 'roots': job['roots'], 'maps': job['maps'],
                      'release': baseline, 'source_inputs': job['source_inputs'], 'evidence': job['inputs'],
-                     'dependencies': dependencies, 'tools': [digest(editor), digest(unrealpak)]})
+                     'dependencies': dependencies, 'tools': [editor[1], unrealpak[1]]})
     store = root / 'produced_packages' / input_key(package['package_id']) / str(package['version'])
     require(store.resolve().is_relative_to(root) and all(not path.is_symlink() for path in
             (store, store.parent, store.parent.parent)), 'package output store cannot escape evidence root')
@@ -202,29 +262,18 @@ def produce_package(root, release, base, package, job, dependencies, tools):
     if marker.is_file():
         return recover_package(root, marker, key)
 
-    attempt = Path(tempfile.mkdtemp(prefix='attempt-', dir=store))
-    content, registry = run_cook(editor, job, attempt)
-    pinned_inputs(job['project'].parent, job['source_inputs'])
-    pinned_inputs(root, job['inputs'])
-    registry_path = content / job['roots'][0].removeprefix('/Game/') / ('Cook' + REGISTRY_SUFFIX)
+    content, registry_path, files, observations = cooked_stage(root, store, key, job, package, release, editor)
+    attempt = Path(tempfile.mkdtemp(prefix='pak-', dir=store))
     relative_registry = registry_path.relative_to(content).as_posix()
-    registry_logical_path(relative_registry)
-    require(registry_path.parent.is_dir(), 'cook did not emit the registry-owning package root')
-    with registry.open('rb') as source, registry_path.open('xb') as target:
-        shutil.copyfileobj(source, target)
     registry_hash = digest(registry_path)
-    require(registry_hash == digest(registry), 'cooked registry changed while retaining evidence')
     draft = dict(job['draft'], cooked_registry={'path': relative_registry, 'sha256': registry_hash,
                                                 'base_sha256': release['release_registry_sha256']})
-    files = collect_inventory(content, job['roots'])
-    graph_path = package['asset_graph']
-    graph = read_pinned_json(safe_file(root, graph_path), job['inputs'][graph_path],
-                             'native asset graph changed during production')
-    require(len(graph) == len(inventory(files)) and {name.casefold() for name in graph} == set(inventory(files)),
-            'reviewed asset graph differs from actual cooked package inventory')
     publish_new_json(draft, attempt / 'manifest.json')
     publish_new_json(files, attempt / 'inventory.json')
-    audited = build_pak(content, files, base, attempt / 'pak', unrealpak)
+    require(digest(unrealpak[0]) == unrealpak[1], 'pinned UnrealPak binary changed before packaging')
+    audited = build_pak(content, files, base, attempt / 'pak', unrealpak[0])
+    require(digest(unrealpak[0]) == unrealpak[1] and audited['input_files'] == observations,
+            'UnrealPak or completed cook inputs changed during packaging')
     outputs = {'manifest': attempt / 'manifest.json', 'inventory': attempt / 'inventory.json',
                'cooked_registry_file': registry_path, 'artifact': attempt / 'pak/content.pak',
                'cooked_input_receipt': attempt / 'pak/cooked_input_receipt.json',
@@ -273,8 +322,12 @@ def main(argv=None):
         for pid in order:
             template, job = jobs[pid]
             declared = dependencies[pid]
-            exact = {edge['package_id']: packages[edge['package_id']]['sha256'] for edge in declared}
-            check_dependency_pins({pid: declared}, versions, exact)
+            exact = {}
+            for edge in declared:
+                dep = packages[edge['package_id']]
+                exact[dep['package_id']] = {'version': dep['version'], 'sha256': dep['sha256'],
+                                             'manifest_sha256': digest(safe_file(root, dep['manifest']))}
+            check_dependency_pins({pid: declared}, versions, {dep: row['sha256'] for dep, row in exact.items()})
             packages[pid] = produce_package(root, release, base, template, job, exact, tools) if job else template
         pinned_inputs(root, data['release_inputs'])
         artifact_plan = seal_plan({'kit_schema': 1, 'release': release, 'packages': list(packages.values())}, root)

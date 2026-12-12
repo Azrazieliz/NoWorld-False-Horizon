@@ -823,8 +823,24 @@ bool FOGUiViewModelService::BuildCharacterHistory(
             Manifestation.ManifestationId;
         Acquisition.ManifestationId =
             Manifestation.ManifestationId;
-        Acquisition.ContentId =
-            Manifestation.ActiveVersionId;
+        if (Manifestation.OriginPullEventId.IsValid())
+        {
+            bool Found=false;
+            FOGWorldEvent Origin;
+            if (!Store.TryReadWorldEvent(Manifestation.OriginPullEventId,Found,Origin,OutError)) return false;
+            TSharedPtr<FJsonObject> Payload;
+            FString OriginalIdentity,OriginalVersion;
+            if (Found && Origin.EventType==TEXT("gacha_pull") && Origin.PrimaryEntity==RulerId &&
+                Origin.WorldTick==Manifestation.AcquisitionWorldTick &&
+                Origin.RelatedEntities.Contains(Manifestation.ManifestationId) &&
+                FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Origin.PayloadJson),Payload) && Payload &&
+                Payload->TryGetStringField(TEXT("identity"),OriginalIdentity) && OriginalIdentity==IdentityId.ToString() &&
+                Payload->TryGetStringField(TEXT("version"),OriginalVersion))
+            {
+                const FOGContentId Version(OriginalVersion);
+                if (Version.IsValid()) Acquisition.ContentId=Version;
+            }
+        }
         OutViewModel.Entries.Add(
             MoveTemp(Acquisition));
 

@@ -206,7 +206,10 @@ public:
     /** Rebind notification is presentation-only and releases no gameplay event/reward. */
     bool CompleteNativeWorldRecovery(FString& Error);
     UPROPERTY(BlueprintReadOnly,Category="OfflineGame|Combat|Recovery") FString NativeEncounterRecoveryStatus;
-    const FOGTurnBattle* GetOwnedLuminousTurnBattle() const { return OwnedLuminousTurnBattle.Get(); }
+    /** The one admitted native encounter, independent of character or content. */
+    const FOGTurnBattle* GetOwnedNativeEncounter() const { return OwnedLuminousTurnBattle.Get(); }
+    /** Historical API retained for existing receiver compatibility. */
+    const FOGTurnBattle* GetOwnedLuminousTurnBattle() const { return GetOwnedNativeEncounter(); }
     /** Generic definition-based entry; resolved participants retain their existing canonical identities. */
     bool StartOwnedNativeEncounter(const UOGNativeEncounterDefinition& Definition,
         const TArray<FOGResolvedEncounterParticipant>& Participants,const FOGEntityId& Ruler,

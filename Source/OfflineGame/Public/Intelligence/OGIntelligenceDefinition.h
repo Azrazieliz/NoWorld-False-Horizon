@@ -35,6 +35,9 @@ struct OFFLINEGAME_API FOGIntelligenceParticipantSlot
     /** Participant must be present in these actual facts of the perspective. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> KnowledgeFactKeys;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowPerspective=false;
+    /** Explicit command-ownership scope, available only when this Ruler's
+     * actual current roster is projected. It does not disclose foreign skills. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowOwnedManifestation=false;
 };
 
 /** A definition operand drawn from exact semantic admissions. The intelligence
@@ -160,5 +163,26 @@ public:
     /** Native work allowance after actual rejected proposals. Does not limit
      * character ability, story length or future reconsideration after change. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumReplansPerContext=8;
+    /** Optional exact knowledge facts authorizing conditional declarative Turn
+     * inquiries. Empty disables this protocol. Every key must also be a normal
+     * ContextFactKey; enabling it never observes an opponent automatically. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> CombatModelFactKeys;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumCombatInquiriesPerContext=4;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumCombatScenarios=16;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumCombatActions=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumCombatModelBytes=16777216;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 MaximumCombatExpansionUnits=1000000;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumCombatOutcomeBytes=16777216;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumCombatLogEvents=32768;
+    /** Owner-scoped command/receipt access. These profiles must belong to an
+     * actual Ruler; no foreign or hidden roster is projected. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bIncludeOwnedDispatchContext=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumOwnedDispatchContext=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumOwnedDispatchParticipants=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowDispatchInquiries=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDispatchInquiriesPerContext=4;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDispatchCandidates=32;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDispatchParticipantSelections=256;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDispatchEvidenceBytes=1048576;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 };

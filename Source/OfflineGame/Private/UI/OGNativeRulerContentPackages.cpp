@@ -1,87 +1,341 @@
 #include "UI/OGGate12NativeRulerWidget.h"
+
+#include "Blueprint/WidgetTree.h"
+#include "Components/Border.h"
+#include "Components/ComboBoxString.h"
+#include "Components/EditableTextBox.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/Overlay.h"
+#include "Components/SizeBox.h"
+#include "Components/ScrollBox.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "World/OGWorldRegionManifest.h"
 #include "Events/OGWorldEvent.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
 #include "Persistence/OGWorldStore.h"
+#include "UI/OGNativeUiStyle.h"
+#include "UI/OGReactiveUiSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Misc/Paths.h"
 
 namespace
 {
-bool IsExternalPackage(const FOGContentPackageRecord& Record)
+const FLinearColor ContentMuted(.62f,.64f,.69f,1.f);
+const FLinearColor ContentGold(.79f,.69f,.49f,1.f);
+const FLinearColor ContentWarning(.91f,.65f,.43f,1.f);
+const FName ContentGroups[]={NAME_None,TEXT("worlds"),TEXT("characters"),TEXT("audio"),TEXT("presentation"),TEXT("systems"),TEXT("other")};
+FText CategoryLabel(FName Group)
 {
-    return !Record.InstallUri.IsEmpty() && !Record.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive);
+    return Group.IsNone()?NSLOCTEXT("NoWorld","AllContentCategories","All categories"):
+        FOGNativeContentLibrary::GroupLabel(Group);
+}
+FText FilterLabel(int32 Index)
+{
+    if (Index==1) return NSLOCTEXT("NoWorld","EnabledContentFilter","Enabled and included");
+    if (Index==2) return FOGNativeContentLibrary::StateLabel(EOGNativeContentState::Disabled);
+    if (Index==3) return FOGNativeContentLibrary::StateLabel(EOGNativeContentState::NeedsAttention);
+    return NSLOCTEXT("NoWorld","AllContentStates","All content");
+}
+FString MeasuredSize(const FOGNativeContentLibraryEntry& Entry)
+{
+    if (!Entry.bNativeSnapshotMatches || !Entry.Native.FileSizeBytes.IsSet()) return TEXT("Size unavailable");
+    const int64 Bytes=Entry.Native.FileSizeBytes.GetValue();
+    FNumberFormattingOptions Format;
+    Format.SetMaximumFractionalDigits(1);
+    if (Bytes>=1024ll*1024ll*1024ll)
+        return FText::Format(NSLOCTEXT("NoWorld","ContentSizeGiB","{0} GiB"),
+            FText::AsNumber(static_cast<double>(Bytes)/(1024.0*1024.0*1024.0),&Format)).ToString();
+    if (Bytes>=1024ll*1024ll)
+        return FText::Format(NSLOCTEXT("NoWorld","ContentSizeMiB","{0} MiB"),
+            FText::AsNumber(static_cast<double>(Bytes)/(1024.0*1024.0),&Format)).ToString();
+    return FText::Format(NSLOCTEXT("NoWorld","ContentSizeBytes","{0} bytes"),FText::AsNumber(Bytes)).ToString();
+}
+bool MatchesFilter(const FOGNativeContentLibraryEntry& Entry,int32 Filter)
+{
+    return Filter==0 || (Filter==1 && (Entry.State==EOGNativeContentState::Enabled || Entry.State==EOGNativeContentState::Included)) ||
+        (Filter==2 && Entry.State==EOGNativeContentState::Disabled) || (Filter==3 && Entry.State==EOGNativeContentState::NeedsAttention);
+}
 }
 
-bool MatchesDisplayedPackage(const FOGContentPackageRecord& A,const FOGContentPackageRecord& B)
+void UOGGate12NativeRulerWidget::ClearContentPackageReview()
+{ ContentDisableReview=FOGNativeContentDisableReview(); }
+
+void UOGGate12NativeRulerWidget::ResetContentPackages()
 {
-    return A.PackageId==B.PackageId && A.Version==B.Version && A.ContentHash==B.ContentHash &&
-        A.ManifestJson==B.ManifestJson && A.InstallUri==B.InstallUri &&
-        A.StorageClass==B.StorageClass && A.DownloadState==B.DownloadState && A.SealedState==B.SealedState &&
-        A.bInstalled==B.bInstalled && A.bValidated==B.bValidated && A.bActivated==B.bActivated;
-}
+    if (auto* Library=ContentObservedLibrary.Get()) Library->OnDefinitionsChanged.Remove(ContentLibraryHandle);
+    ContentObservedLibrary.Reset(); ContentLibraryHandle.Reset();
+    VisibleContentPackages.Reset(); ContentLibrary=FOGNativeContentLibrary();
+    ClearContentPackageReview();
+    ContentPackageRulerId=FOGEntityId(); ExpandedContentPackage=FOGContentId();
+    ContentPackageFeedback.Reset(); ContentPackageSearch.Reset(); ContentPackageFocusAction.Reset(); ContentPackageGroup=NAME_None;
+    ContentPackageStateFilter=0; ContentPackageVisibleLimit=24; LastContentLibraryWidth=0.f;
+    if (auto* Rows=ContentPackageRows.Get()) Rows->ClearChildren();
+    if (auto* Summary=ContentPackageSummary.Get()) Summary->SetText(FText::GetEmpty());
+    ContentPackageRows.Reset(); ContentPackageSummary.Reset(); bContentPackagesRefresh=false;
 }
 
 void UOGGate12NativeRulerWidget::BuildContentPackages(UOGGate12RulerSessionSubsystem& Session)
 {
-    VisibleContentPackages.Reset();
+    if (!Content || !WidgetTree) return;
     if (ContentPackageRulerId!=Session.BoundRulerId)
-    { ContentPackageRulerId=Session.BoundRulerId; ContentPackageFeedback.Reset(); }
+    { ResetContentPackages(); ContentPackageRulerId=Session.BoundRulerId; }
+    if (auto* Library=UOGDefinitionLibrary::Get(); Library && ContentObservedLibrary.Get()!=Library)
+    {
+        if (auto* Previous=ContentObservedLibrary.Get()) Previous->OnDefinitionsChanged.Remove(ContentLibraryHandle);
+        ContentObservedLibrary=Library;
+        ContentLibraryHandle=Library->OnDefinitionsChanged.AddWeakLambda(this,[this](int64){bContentPackagesRefresh=true;});
+    }
     AddAction(Content,TEXT("BACK TO RECORDS"),TEXT("records/back"));
-    AddMessage(Content,TEXT("CONTENT PACKAGES"),22);
-    if (!ContentPackageFeedback.IsEmpty()) AddMessage(Content,ContentPackageFeedback,16);
+    AddMessage(Content,TEXT("CONTENT LIBRARY"),28,ContentGold);
+    AddMessage(Content,TEXT("Manage the Worlds, characters and media available to your journey."),17,ContentMuted);
+    auto* Search=WidgetTree->ConstructWidget<UEditableTextBox>();
+    Search->SetHintText(NSLOCTEXT("NoWorld","SearchContentLibrary","Search content"));
+    Search->SetText(FText::FromString(ContentPackageSearch));
+    FOGNativeUiStyle::StyleSearch(*Search);
+    Search->OnTextChanged.AddDynamic(this,&ThisClass::HandleContentPackageSearch);
+    Content->AddChildToVerticalBox(Search)->SetPadding(FMargin(0.f,12.f,0.f,8.f));
+    auto* Filters=WidgetTree->ConstructWidget<UHorizontalBox>();
+    auto* Categories=WidgetTree->ConstructWidget<UComboBoxString>();
+    for (FName Group:ContentGroups) Categories->AddOption(CategoryLabel(Group).ToString());
+    Categories->SetSelectedOption(CategoryLabel(ContentPackageGroup).ToString());
+    Categories->OnSelectionChanged.AddDynamic(this,&ThisClass::HandleContentPackageCategory);
+    auto* States=WidgetTree->ConstructWidget<UComboBoxString>();
+    for (int32 I=0;I<4;++I) States->AddOption(FilterLabel(I).ToString());
+    States->SetSelectedOption(FilterLabel(ContentPackageStateFilter).ToString());
+    States->OnSelectionChanged.AddDynamic(this,&ThisClass::HandleContentPackageState);
+    for (auto* Control:{Categories,States})
+    {
+        auto* Bounds=WidgetTree->ConstructWidget<USizeBox>();
+        Bounds->SetMinDesiredHeight(48.f); Bounds->AddChild(Control);
+        auto* Slot=Filters->AddChildToHorizontalBox(Bounds);
+        Slot->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); Slot->SetPadding(FMargin(0.f,0.f,8.f,0.f));
+    }
+    Content->AddChildToVerticalBox(Filters);
+    auto* Summary=WidgetTree->ConstructWidget<UTextBlock>();
+    FOGNativeUiStyle::StyleText(*Summary,EOGNativeTextRole::Caption);
+    Content->AddChildToVerticalBox(Summary)->SetPadding(FMargin(0.f,12.f));
+    ContentPackageSummary=Summary;
+    AddAction(Content,TEXT("REFRESH LIBRARY"),TEXT("package/refresh"));
+    auto* Rows=WidgetTree->ConstructWidget<UVerticalBox>();
+    Content->AddChildToVerticalBox(Rows); ContentPackageRows=Rows;
+    RefreshContentPackages();
+}
+
+void UOGGate12NativeRulerWidget::RefreshContentPackages()
+{
     UGameInstance* GI=GetGameInstance();
+    auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     auto* Store=Core?Core->GetWorldStore():nullptr;
-    if (!Session.IsBoundToStoredRuler() || !Store || !Store->IsOpen())
-    { AddMessage(Content,TEXT("Canonical content management unavailable."),16); return; }
-    AddMessage(Content,TEXT("Installed records are not proof that local bytes are available. Actions re-check native installation receipts. Deactivation preserves owned history."),15);
-    TArray<FOGContentPackageRecord> Records;
-    FString Error;
-    if (!Store->ListContentPackageRecords(Records,Error))
-    { AddMessage(Content,Error,16); return; }
-    Records.Sort([](const auto& A,const auto& B){return A.PackageId.ToString()<B.PackageId.ToString();});
-    for (const auto& Record:Records)
+    VisibleContentPackages.Reset(); ContentLibrary=FOGNativeContentLibrary();
+    if (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=ContentPackageRulerId ||
+        !Store || !Store->IsOpen())
     {
-        if (!Record.PackageId.IsValid() || !FOGWorldRegionManifest::IsPlayerVisible(Record,*Store,Core->GetOptionalPackageHost(),
-                Core->GetCanonicalWorldTick())) continue;
-        VisibleContentPackages.Add(Record.PackageId,Record);
-        const FString Id=Record.PackageId.ToString();
-        const bool bExternal=IsExternalPackage(Record);
-        const bool bRecordedReady=Record.bInstalled && Record.bValidated &&
-            Record.DownloadState==FName(TEXT("installed"));
-        const FString Status=Record.bActivated?TEXT("Activation requested"):
-            (bRecordedReady?TEXT("Recorded installed, inactive"):TEXT("Unavailable"));
-        AddMessage(Content,FString::Printf(TEXT("%s | v%d"),*Id,Record.Version),20);
-        AddMessage(Content,FString::Printf(TEXT("%s | %s"),*Status,
-            bExternal?*Record.StorageClass.ToString():TEXT("Embedded / base content")),15);
-        const FString* RestoreError=Core->GetDefinitionPackageRestoreFailures().Find(Record.PackageId);
-        if (RestoreError) AddMessage(Content,*RestoreError,15);
-        if (!bExternal) continue;
-        if (Record.bActivated)
-            AddAction(Content,TEXT("DEACTIVATE PACKAGE"),TEXT("package/deactivate/")+Id);
-        else if (bRecordedReady)
+        ClearContentPackageReview(); ContentPackageFeedback=TEXT("The content library is unavailable while your World is being opened.");
+        RebuildContentPackageRows(); return;
+    }
+    FString Error;
+    if (!FOGNativeContentLibrary::Read(*Store,Core->GetOptionalPackageHost(),Core->GetDefinitionPackageRestoreFailures(),
+        Core->GetCanonicalWorldTick(),ContentLibrary,Error))
+    {
+        ClearContentPackageReview(); ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),Error).ToString();
+        RebuildContentPackageRows(); return;
+    }
+    for (const auto& Entry:ContentLibrary.Entries) VisibleContentPackages.Add(Entry.Record.PackageId,Entry.Record);
+    if (ExpandedContentPackage.IsValid() && !ContentLibrary.Find(ExpandedContentPackage)) ExpandedContentPackage=FOGContentId();
+    if (ContentDisableReview.IsSet() && !ContentLibrary.Find(ContentDisableReview.Target)) ClearContentPackageReview();
+    RebuildContentPackageRows();
+}
+
+void UOGGate12NativeRulerWidget::HandleContentPackageSearch(const FText& Search)
+{
+    ContentPackageSearch=Search.ToString(); ContentPackageVisibleLimit=24;
+    RebuildContentPackageRows(); // Keep the native text editor and its keyboard/focus alive.
+}
+void UOGGate12NativeRulerWidget::HandleContentPackageCategory(FString Selected,ESelectInfo::Type)
+{
+    for (FName Group:ContentGroups) if (Selected==CategoryLabel(Group).ToString()) { ContentPackageGroup=Group; break; }
+    ContentPackageVisibleLimit=24; RebuildContentPackageRows();
+}
+void UOGGate12NativeRulerWidget::HandleContentPackageState(FString Selected,ESelectInfo::Type)
+{
+    for (int32 I=0;I<4;++I) if (Selected==FilterLabel(I).ToString()) { ContentPackageStateFilter=I; break; }
+    ContentPackageVisibleLimit=24; RebuildContentPackageRows();
+}
+
+void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
+{
+    auto* Rows=ContentPackageRows.Get();
+    if (!Rows || !WidgetTree) return;
+    if (ContentPackageFocusAction.IsEmpty())
+        WidgetTree->ForEachWidget([this](UWidget* Widget)
         {
-            AddAction(Content,TEXT("VERIFY & ACTIVATE"),TEXT("package/activate/")+Id);
-            AddAction(Content,Record.StorageClass==FName(TEXT("managed_external"))?
-                TEXT("MOVE TO LOCAL STORAGE"):TEXT("MOVE TO MANAGED STORAGE"),TEXT("package/move/")+Id);
+            if (const auto* Button=Cast<UOGGate12RulerActionButton>(Widget); Button &&
+                Button->ActionId.StartsWith(TEXT("package/")) && Button->HasKeyboardFocus())
+                ContentPackageFocusAction=Button->ActionId;
+        });
+    Rows->ClearChildren();
+    const float Width=Rows->GetCachedGeometry().GetLocalSize().X;
+    LastContentLibraryWidth=Width;
+    const bool bTwoColumns=Width>=900.f;
+    if (!ContentPackageFeedback.IsEmpty()) AddMessage(Rows,ContentPackageFeedback,17,ContentGold);
+    if (ContentDisableReview.IsSet())
+    {
+        const auto* Target=ContentLibrary.Find(ContentDisableReview.Target);
+        AddMessage(Rows,Target?TEXT("Disable ")+Target->Title.ToString()+TEXT("?"):TEXT("Disable content?"),24,ContentGold);
+        AddMessage(Rows,TEXT("Content that depends on this will also be disabled. Your owned characters, progress and saved history are retained."),17);
+        for (const auto& Source:ContentDisableReview.Affected)
+        {
+            if (!(Source.bHasRecord && Source.Record.bActivated) && !(Source.bHasNativeSnapshot && Source.Native.bContentAdmitted)) continue;
+            // No names, identifiers, counts, or metadata for undiscovered content.
+            if (const auto* Visible=ContentLibrary.Find(Source.Id)) AddMessage(Rows,Visible->Title.ToString(),17,ContentMuted);
+        }
+        if (ContentDisableReview.HasLiveConsumers())
+            AddMessage(Rows,TEXT("Some of this content is currently in use. Leave the active World or close the activity using it before disabling it."),17,ContentWarning);
+        AddAction(Rows,TEXT("CONFIRM DISABLE"),TEXT("package/disable/")+ContentDisableReview.Target.ToString());
+        AddAction(Rows,TEXT("KEEP ENABLED"),TEXT("package/cancel"));
+    }
+    const FString Query=ContentPackageSearch.TrimStartAndEnd();
+    int32 Matching=0,Shown=0,Enabled=0,Attention=0;
+    FName LastGroup;
+    UHorizontalBox* Pair=nullptr;
+    int32 PairCount=0;
+    const auto FinishPair=[&]()
+    {
+        if (bTwoColumns && Pair && PairCount==1)
+        {
+            auto* Empty=WidgetTree->ConstructWidget<USizeBox>();
+            Pair->AddChildToHorizontalBox(Empty)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+        }
+    };
+    for (const auto& Entry:ContentLibrary.Entries)
+    {
+        if (Entry.State==EOGNativeContentState::Enabled || Entry.State==EOGNativeContentState::Included) ++Enabled;
+        if (Entry.State==EOGNativeContentState::NeedsAttention) ++Attention;
+        if ((!ContentPackageGroup.IsNone() && Entry.Group!=ContentPackageGroup) || !MatchesFilter(Entry,ContentPackageStateFilter)) continue;
+        const FString SearchText=Entry.Title.ToString()+TEXT(" ")+Entry.Description.ToString()+TEXT(" ")+FOGNativeContentLibrary::GroupLabel(Entry.Group).ToString();
+        if (!Query.IsEmpty() && !SearchText.Contains(Query,ESearchCase::IgnoreCase)) continue;
+        ++Matching;
+        if (Shown>=ContentPackageVisibleLimit && ExpandedContentPackage!=Entry.Record.PackageId) continue;
+        ++Shown;
+        if (LastGroup!=Entry.Group)
+        {
+            FinishPair();
+            LastGroup=Entry.Group; Pair=nullptr; PairCount=0;
+            AddMessage(Rows,FOGNativeContentLibrary::GroupLabel(Entry.Group).ToString().ToUpper(),21,ContentGold);
+        }
+        auto* Body=WidgetTree->ConstructWidget<UVerticalBox>();
+        auto* Padding=WidgetTree->ConstructWidget<UBorder>();
+        Padding->SetBrushColor(FLinearColor::Transparent); Padding->SetPadding(FMargin(16.f)); Padding->AddChild(Body);
+        auto* Card=FOGNativeUiStyle::Surface(*WidgetTree,Padding,EOGNativeSurface::Panel,
+            ExpandedContentPackage==Entry.Record.PackageId);
+        if (bTwoColumns)
+        {
+            if (!Pair || PairCount==2)
+            { Pair=WidgetTree->ConstructWidget<UHorizontalBox>(); Rows->AddChildToVerticalBox(Pair); PairCount=0; }
+            auto* Slot=Pair->AddChildToHorizontalBox(Card);
+            Slot->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); Slot->SetPadding(FMargin(0.f,6.f,8.f,6.f));
+            ++PairCount;
+        }
+        else Rows->AddChildToVerticalBox(Card)->SetPadding(FMargin(0.f,6.f));
+        AddMessage(Body,Entry.Title.ToString(),23);
+        FString State=FOGNativeContentLibrary::StateLabel(Entry.State).ToString();
+        if (Entry.bExternal && Entry.State==EOGNativeContentState::Enabled)
+            State+=Entry.bNativeReady?TEXT(" · Available now"):TEXT(" · Loads when needed");
+        AddMessage(Body,State,16,Entry.State==EOGNativeContentState::NeedsAttention?ContentWarning:ContentGold);
+        AddMessage(Body,FString::Printf(TEXT("Version %d · %s"),Entry.Record.Version,*MeasuredSize(Entry)),15,ContentMuted);
+        AddMessage(Body,FOGNativeContentLibrary::StorageLabel(Entry).ToString(),15,ContentMuted);
+        if (Entry.State==EOGNativeContentState::NeedsAttention)
+        {
+            const TCHAR* Guidance=Entry.bHasNativeSnapshot && !Entry.bNativeSnapshotMatches?
+                TEXT("Another revision is still loaded. Close the activity using it before changing this content."):
+                !Entry.bRecordedInstalled?TEXT("Restore the installed files to use this content again. Your saved history remains available."):
+                TEXT("This content could not be made available. Try enabling it again, or restore its installed files.");
+            AddMessage(Body,Guidance,16,ContentWarning);
+        }
+        const FString Id=Entry.Record.PackageId.ToString();
+        if (Entry.bExternal)
+        {
+            if (Entry.Record.bActivated)
+            {
+                if (Entry.State==EOGNativeContentState::NeedsAttention) AddAction(Body,TEXT("TRY ENABLING AGAIN"),TEXT("package/activate/")+Id);
+                AddAction(Body,TEXT("DISABLE CONTENT"),TEXT("package/review-disable/")+Id);
+            }
+            else if (Entry.bRecordedInstalled) AddAction(Body,TEXT("ENABLE CONTENT"),TEXT("package/activate/")+Id);
+        }
+        const bool bExpanded=ExpandedContentPackage==Entry.Record.PackageId;
+        AddAction(Body,bExpanded?TEXT("CLOSE DETAILS"):TEXT("DETAILS AND REQUIREMENTS"),TEXT("package/details/")+Id);
+        if (!bExpanded) continue;
+        if (!Entry.Description.IsEmpty()) AddMessage(Body,Entry.Description.ToString(),17);
+        AddMessage(Body,TEXT("Updates have not been checked."),15,ContentMuted);
+        if (Entry.bExternal && !Entry.bNativeReady)
+            AddMessage(Body,TEXT("Local files and compatibility are checked when this content is loaded."),15,ContentMuted);
+        AddMessage(Body,TEXT("REQUIRED CONTENT"),18,ContentGold);
+        bool bHiddenRequirement=false;
+        if (Entry.Requirements.IsEmpty()) AddMessage(Body,TEXT("No additional content is required."),16,ContentMuted);
+        for (const auto& Required:Entry.Requirements)
+        {
+            const auto* Dependency=ContentLibrary.Find(Required.DependencyPackageId);
+            if (!Dependency) { bHiddenRequirement=true; continue; }
+            const auto* Pin=Entry.ExactRequirements.Find(Required.DependencyPackageId);
+            const bool bExactVersion=Pin && Pin->ExactVersion>0;
+            const FString VersionLabel=bExactVersion?FString::Printf(TEXT("Version %d"),Pin->ExactVersion):
+                FString::Printf(TEXT("Version %d or newer"),Required.MinimumVersion);
+            AddMessage(Body,Dependency->Title.ToString()+TEXT(" · ")+VersionLabel,16);
+            const bool bVersionReady=bExactVersion?Dependency->Record.Version==Pin->ExactVersion:
+                Dependency->Record.Version>=Required.MinimumVersion;
+            const bool bPayloadReady=!Pin || Pin->ExactContentHash.IsEmpty() ||
+                Dependency->Record.ContentHash.Equals(Pin->ExactContentHash,ESearchCase::IgnoreCase);
+            AddMessage(Body,bVersionReady && bPayloadReady?FOGNativeContentLibrary::StateLabel(Dependency->State).ToString():
+                (bExactVersion || !bPayloadReady?TEXT("This content requires a specific revision."):TEXT("A newer version is required.")),
+                15,bVersionReady && bPayloadReady?ContentMuted:ContentWarning);
+            AddAction(Body,TEXT("VIEW ")+Dependency->Title.ToString(),TEXT("package/inspect/")+Dependency->Record.PackageId.ToString());
+        }
+        if (bHiddenRequirement) AddMessage(Body,TEXT("Additional required content is not currently available to this World."),16,ContentMuted);
+        if (Entry.bExternal && !Entry.Record.bActivated && Entry.bRecordedInstalled)
+        {
+            AddAction(Body,Entry.Record.StorageClass==TEXT("managed_external")?TEXT("MOVE TO APP STORAGE"):TEXT("MOVE TO MANAGED STORAGE"),
+                TEXT("package/move/")+Id);
 #if PLATFORM_ANDROID
-            AddAction(Content,TEXT("EXPORT VERIFIED ARTIFACT"),TEXT("package/archive/")+Id);
+            AddAction(Body,TEXT("EXPORT CONTENT ARCHIVE"),TEXT("package/archive/")+Id);
 #endif
         }
     }
-    if (VisibleContentPackages.IsEmpty()) AddMessage(Content,TEXT("No content packages available."),16);
+    FinishPair();
+    if (auto* Summary=ContentPackageSummary.Get()) Summary->SetText(FText::Format(
+        NSLOCTEXT("NoWorld","ContentLibrarySummary","{0} content collections · {1} enabled · {2} need attention"),
+        FText::AsNumber(ContentLibrary.Entries.Num()),FText::AsNumber(Enabled),FText::AsNumber(Attention)));
+    if (Matching==0) AddMessage(Rows,ContentLibrary.Entries.IsEmpty()?TEXT("No content is available in this library yet."):
+        TEXT("No content matches these filters."),18,ContentMuted);
+    else if (Matching>Shown) AddAction(Rows,TEXT("SHOW MORE CONTENT"),TEXT("package/more"));
+    if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
+}
+
+void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
+{
+    if (ContentPackageFocusAction.IsEmpty() || !WidgetTree) return;
+    const FString Requested=MoveTemp(ContentPackageFocusAction);
+    WidgetTree->ForEachWidget([&](UWidget* Widget)
+    {
+        if (auto* Button=Cast<UOGGate12RulerActionButton>(Widget); Button && Button->ActionId==Requested)
+        {
+            if (auto* Player=GetOwningPlayer()) Button->SetUserFocus(Player);
+            else Button->SetKeyboardFocus();
+        }
+    });
 }
 
 void UOGGate12NativeRulerWidget::HandleContentPackageReleaseEvents(const TArray<FOGWorldEvent>& Events)
 {
-    // An event invalidates the displayed projection only; it is not itself
-    // package authority. Rebuilding rechecks each exact canonical release.
+    // Events invalidate the projection. Discovery is re-read from its own
+    // exact release authority, never inferred from an event label.
     if (Events.ContainsByPredicate([](const FOGWorldEvent& Event)
-        { return Event.EventType==TEXT("world_director.activated"); }))
-        bContentPackagesRefresh=true;
+        { return Event.EventType==TEXT("world_director.activated"); })) bContentPackagesRefresh=true;
 }
 
 void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session)
@@ -89,10 +343,22 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     if (bContentPackageCommandInFlight || RecordsSection!=4 ||
         Session.CurrentDestination!=EOGRulerPrimaryDestination::Records ||
         !Session.IsBoundToStoredRuler() || Session.BoundRulerId!=ContentPackageRulerId) return;
+    if (Action==TEXT("package/cancel"))
+    {
+        ContentPackageFocusAction=TEXT("package/review-disable/")+ContentDisableReview.Target.ToString();
+        ClearContentPackageReview(); RebuildContentPackageRows(); return;
+    }
+    if (Action==TEXT("package/refresh")) { ClearContentPackageReview(); ContentPackageFeedback.Reset(); RefreshContentPackages(); return; }
+    if (Action==TEXT("package/more"))
+    {
+        ContentPackageVisibleLimit=FMath::Min<int64>(MAX_int32,static_cast<int64>(ContentPackageVisibleLimit)+24);
+        RebuildContentPackageRows(); return;
+    }
     TGuardValue<bool> InFlight(bContentPackageCommandInFlight,true);
     UGameInstance* GI=GetGameInstance();
     auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     auto* Store=Core?Core->GetWorldStore():nullptr;
+    auto* Host=Core?Core->GetOptionalPackageHost():nullptr;
     FString Verb,IdText;
     if (!Action.Mid(8).Split(TEXT("/"),&Verb,&IdText)) return;
     const FOGContentId Id(IdText);
@@ -102,39 +368,77 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     FString Error;
     if (!Store || !Store->IsOpen() || !Displayed ||
         !Store->TryReadContentPackageRecord(Id,bFound,Current,Error) || !bFound ||
-        !MatchesDisplayedPackage(*Displayed,Current) || !IsExternalPackage(Current) ||
-        !FOGWorldRegionManifest::IsPlayerVisible(Current,*Store,Core->GetOptionalPackageHost(),
-            Core->GetCanonicalWorldTick()))
+        !FOGNativeContentLibrary::SameRecord(*Displayed,Current) ||
+        !FOGWorldRegionManifest::IsPlayerVisible(Current,*Store,Host,Core->GetCanonicalWorldTick()))
     {
-        ContentPackageFeedback=Error.IsEmpty()?TEXT("Package review changed. Review the refreshed record before acting."):Error;
-        BuildCurrentPage(); return;
+        ClearContentPackageReview();
+        ContentPackageFeedback=Error.IsEmpty()?TEXT("This content changed. Review the refreshed details before continuing."):
+            FOGNativeUiStyle::ActionFailure(TEXT("content"),Error).ToString();
+        RefreshContentPackages(); return;
+    }
+    if (Verb==TEXT("details") || Verb==TEXT("inspect"))
+    {
+        ClearContentPackageReview();
+        ExpandedContentPackage=Verb==TEXT("details") && ExpandedContentPackage==Id?FOGContentId():Id;
+        if (Verb==TEXT("inspect"))
+        {
+            ContentPackageSearch.Reset(); ContentPackageGroup=NAME_None; ContentPackageStateFilter=0;
+            BuildCurrentPage();
+        }
+        else RebuildContentPackageRows();
+        return;
+    }
+    if (!Host || Current.InstallUri.IsEmpty() || Current.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive)) return;
+    if (Verb==TEXT("review-disable") && Current.bActivated)
+    {
+        if (!FOGNativeContentLibrary::ReviewDisable(*Store,*Host,Id,ContentDisableReview,Error))
+            ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),Error).ToString();
+        else { ContentPackageFeedback.Reset(); ContentPackageFocusAction=TEXT("package/disable/")+IdText; }
+        RefreshContentPackages();
+        if (PageScroll && ContentDisableReview.IsSet())
+            PageScroll->ScrollWidgetIntoView(ContentPackageRows.Get(),false,EDescendantScrollDestination::TopOrLeft);
+        return;
     }
     bool bOk=false;
-    if (Verb==TEXT("activate") && !Current.bActivated)
+    if (Verb==TEXT("activate"))
         bOk=Core->ActivateInstalledDefinitionPackage(Id,Error);
-    else if (Verb==TEXT("deactivate") && Current.bActivated)
+    else if (Verb==TEXT("disable") && Current.bActivated && ContentDisableReview.Target==Id)
+    {
+        FOGNativeContentDisableReview Actual;
+        if (!FOGNativeContentLibrary::ReviewDisable(*Store,*Host,Id,Actual,Error))
+        { ClearContentPackageReview(); ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),Error).ToString(); RefreshContentPackages(); return; }
+        if (!ContentDisableReview.Matches(Actual))
+        {
+            ContentDisableReview=MoveTemp(Actual);
+            ContentPackageFeedback=TEXT("Content or its requirements changed. Review the updated effects before confirming.");
+            RefreshContentPackages(); return;
+        }
         bOk=Core->DeactivateInstalledDefinitionPackage(Id,Error);
+    }
     else if (Verb==TEXT("move") && !Current.bActivated)
     {
-        const bool bExternal=Current.StorageClass!=FName(TEXT("managed_external"));
-        const FString Root=FPaths::Combine(bExternal?FPaths::ProjectPersistentDownloadDir():FPaths::ProjectSavedDir(),
+        const bool bManaged=Current.StorageClass!=FName(TEXT("managed_external"));
+        const FString Root=FPaths::Combine(bManaged?FPaths::ProjectPersistentDownloadDir():FPaths::ProjectSavedDir(),
             TEXT("OfflineGame"),TEXT("Packages"));
         FString NewUri;
-        bOk=Core->MoveInstalledPackageStorage(Id,Root,
-            FName(bExternal?TEXT("managed_external"):TEXT("local_hot")),NewUri,Error);
+        bOk=Core->MoveInstalledPackageStorage(Id,Root,FName(bManaged?TEXT("managed_external"):TEXT("local_hot")),NewUri,Error);
     }
 #if PLATFORM_ANDROID
     else if (Verb==TEXT("archive") && !Current.bActivated)
     {
         FString Path;
+        const auto* Entry=ContentLibrary.Find(Id);
+        FString Name=Entry?FPaths::MakeValidFileName(Entry->Title.ToString()):FString();
+        if (Name.IsEmpty()) Name=TEXT("NoWorld Content");
         bOk=Core->ResolveInstalledPackageFile(Id,Path,Error) &&
-            FOGAndroidBackupDocumentBridge::LaunchExport(Path,
-                FPaths::MakeValidFileName(IdText)+TEXT(".pak"),Error,Current.ContentHash);
+            FOGAndroidBackupDocumentBridge::LaunchExport(Path,Name+TEXT(".pak"),Error,Current.ContentHash);
     }
 #endif
-    else Error=TEXT("Package action no longer available.");
-    ContentPackageFeedback=bOk?(Verb==TEXT("archive")?
-        TEXT("Choose an archive destination in Android Files."):TEXT("Package operation completed.")):
-        (Error.IsEmpty()?TEXT("Package operation was refused."):Error);
-    if (bOk) RefreshFromCanonical(); else BuildCurrentPage();
+    else Error=TEXT("Content action is no longer available.");
+    ClearContentPackageReview();
+    ContentPackageFeedback=bOk?(Verb==TEXT("archive")?TEXT("Choose where to save this content in Android Files."):
+        Verb==TEXT("disable")?TEXT("Content disabled. Your characters and saved history are retained."):
+        Verb==TEXT("move")?TEXT("Content moved to the selected storage."):TEXT("Content enabled.")):
+        FOGNativeUiStyle::ActionFailure(TEXT("content"),Error.IsEmpty()?TEXT("Native content operation refused."):Error).ToString();
+    if (bOk) RefreshFromCanonical(); else RefreshContentPackages();
 }

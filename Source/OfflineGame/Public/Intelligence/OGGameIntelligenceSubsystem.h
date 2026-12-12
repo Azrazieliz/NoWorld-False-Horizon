@@ -12,6 +12,9 @@ class IOGWorldStore;
 struct FOGWorldEvent;
 struct FOGRunningIntelligenceJob;
 struct FOGRunningCanonicalIdentityLink;
+struct FOGCombatCandidateScenario;
+struct FOGCombatCandidateGrant;
+struct FOGCombatCandidateEvaluationResult;
 
 /** Local cooperative host over installed responsibilities and the existing
  * canonical game runtime. Worker threads receive immutable JSON and copied
@@ -31,6 +34,11 @@ public:
     void SetWorkPaused(bool bPaused);
     /** Canonical explicit cancellation; no completed gameplay is undone. */
     bool CancelJob(const FOGEntityId& Job,FString& Error);
+    /** Read-only entry point for installed native planners. Uses the active
+     * canonical encounter and the perspective's actual complete model belief. */
+    bool EvaluateCombatCandidates(const FOGEntityId& Perspective,FName ModelFactKey,
+        const TArray<FOGCombatCandidateScenario>& Scenarios,const FOGCombatCandidateGrant& Grant,
+        FOGCombatCandidateEvaluationResult& Out,FString& Error) const;
     /** For isolated diagnostics; never normal player-facing status text. */
     const FString& GetTechnicalStatus() const { return LastTechnicalStatus; }
 private:

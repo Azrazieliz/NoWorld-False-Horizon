@@ -1,0 +1,457 @@
+#include "Content/OGNativeDefinitionCompiler.h"
+#include "Content/OGDefinitionLibrary.h"
+#include "Core/OGEntityId.h"
+#include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "JsonObjectConverter.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Misc/PackageName.h"
+#include "Misc/EngineVersion.h"
+#include "HAL/FileManager.h"
+#include "UObject/UnrealType.h"
+#include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
+#include "IPlatformCrypto.h"
+#include "PlatformCryptoTypes.h"
+#if WITH_EDITOR
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "UObject/SavePackage.h"
+#endif
+
+#if WITH_EDITOR
+namespace
+{
+bool Fail(FString& Error,const FString& Detail) { Error=Detail; return false; }
+FString FullPath(const FString& Path)
+{
+    FString Full=FPaths::ConvertRelativePathToFull(Path); FPaths::NormalizeFilename(Full);
+    return FPaths::CollapseRelativeDirectories(Full)?Full:FString();
+}
+bool Sha(const FString& Text)
+{ if (Text.Len()!=64) return false; for (const auto C:Text) if (!FChar::IsHexDigit(C) || FChar::IsUpper(C)) return false; return true; }
+bool ExactVersion(const TSharedPtr<FJsonObject>& Object,const TCHAR* Key,int32& Version)
+{
+    double Value=0;
+    if (!Object->TryGetNumberField(Key,Value) || !FMath::IsFinite(Value) || Value<1 || Value>MAX_int32 || Value!=FMath::FloorToDouble(Value)) return false;
+    Version=static_cast<int32>(Value); return true;
+}
+bool ReadObject(const TSharedPtr<FJsonValue>& Value,TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    if (!Value || Value->Type!=EJson::Object) return Fail(Error,TEXT("Production rows must be explicit JSON objects."));
+    Out=Value->AsObject(); return Out.IsValid();
+}
+bool Fields(const TSharedPtr<FJsonObject>& Object,const TSet<FString>& Allowed,FString& Error)
+{
+    for (const auto& Pair:Object->Values)
+    {
+        const auto* Field=Allowed.Find(Pair.Key);
+        if (!Field || !Field->Equals(Pair.Key,ESearchCase::CaseSensitive))
+            return Fail(Error,TEXT("Unsupported native-production field: ")+Pair.Key);
+    }
+    return true;
+}
+bool ReadPlan(const FString& Path,FString& Text,FString& Hash,TSharedPtr<FJsonObject>& Out,FString& Error)
+{
+    TArray<uint8> Bytes;
+    if (!FFileHelper::LoadFileToArray(Bytes,*Path) || Bytes.IsEmpty()) return Fail(Error,TEXT("Cannot read the complete native production plan."));
+    auto Crypto=IPlatformCrypto::Get().CreateContext(); if (!Crypto) return Fail(Error,TEXT("Native production SHA256 is unavailable."));
+    auto Hasher=Crypto->CreateSHA256Hasher(); uint8 Digest[32];
+    if (Hasher.Init()!=EPlatformCryptoResult::Success || Hasher.Update(MakeArrayView<const uint8>(Bytes.GetData(),Bytes.Num()))!=EPlatformCryptoResult::Success ||
+        Hasher.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success)
+        return Fail(Error,TEXT("Cannot retain the actual production-plan byte identity."));
+    Hash=BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).ToLower();
+    FFileHelper::BufferToString(Text,Bytes.GetData(),Bytes.Num());
+    return UOGDefinitionLibrary::ValidateUnambiguousJson(Text,Error) &&
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),Out) && Out.IsValid();
+}
+struct FCompiler
+{
+    FString PlanHash;
+    TMap<FString,FString> Pins;
+    TSet<FString> NewAssets,NativeReferences;
+    TArray<TStrongObjectPtr<UDataAsset>> Assets;
+    TArray<TStrongObjectPtr<UDataAsset>> ExternalSources;
+    TArray<TStrongObjectPtr<UPackage>> Packages;
+
+    bool Pin(const TSharedPtr<FJsonObject>& Row,FString& Error)
+    {
+        FString Path,Hash;
+        if (!Fields(Row,{TEXT("path"),TEXT("sha256")},Error) || !Row->TryGetStringField(TEXT("path"),Path) || Path.IsEmpty() || FPaths::IsRelative(Path) ||
+            !Row->TryGetStringField(TEXT("sha256"),Hash) || !Sha(Hash))
+            return Fail(Error,TEXT("Every native-production input requires its absolute file path and exact lowercase SHA256."));
+        const FString Full=FullPath(Path); FString Actual;
+        if (Full.IsEmpty() || Pins.Contains(Full) || !FOGLocallyInstalledPackageProvider::HashFileSha256(Full,Actual,Error) || Actual!=Hash)
+        { if (Error.IsEmpty()) Error=TEXT("Native-production input is duplicate, unavailable or changed from its source pin."); return false; }
+        Pins.Add(Full,Hash); return true;
+    }
+    bool VerifyPins(FString& Error) const
+    {
+        for (const auto& Pair:Pins)
+        {
+            FString Hash; if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Pair.Key,Hash,Error) || Hash!=Pair.Value)
+                return Fail(Error,TEXT("A source input changed during native definition production: ")+Pair.Key);
+        }
+        return true;
+    }
+    bool Reference(const FString& Path,FString& Error)
+    {
+        if (Path.IsEmpty()) return true;
+        const FSoftObjectPath AssetPath(Path);
+        if (!AssetPath.IsValid() || !AssetPath.GetSubPathString().IsEmpty() ||
+            (!Path.StartsWith(TEXT("/Game/")) && !Path.StartsWith(TEXT("/Script/"))))
+            return Fail(Error,TEXT("Native references must name exact installed assets or existing compiled native types: ")+Path);
+        NativeReferences.Add(Path);
+        if (Path.StartsWith(TEXT("/Script/")) || NewAssets.Contains(Path)) return true;
+        FString Filename;
+        if (!FPackageName::DoesPackageExist(AssetPath.GetLongPackageName(),&Filename,false))
+            return Fail(Error,TEXT("Native definition references an absent source asset: ")+Path);
+        const FString Full=FullPath(Filename); const auto* Expected=Pins.Find(Full); FString Actual;
+        if (!Expected || !FOGLocallyInstalledPackageProvider::HashFileSha256(Full,Actual,Error) || *Expected!=Actual)
+            return Fail(Error,TEXT("A native asset reference has no matching immutable input pin: ")+Path);
+        return true;
+    }
+    bool Shape(FProperty* Property,const TSharedPtr<FJsonValue>& Value,FString& Error,bool MapKey=false)
+    {
+        if (!Property || !Value || Property->HasAnyPropertyFlags(CPF_Transient|CPF_Deprecated|CPF_InstancedReference))
+            return Fail(Error,TEXT("A production property is transient, deprecated, instanced or unavailable."));
+        if (auto* Object=CastField<FObjectPropertyBase>(Property))
+        {
+            if (Value->Type==EJson::Null) return true;
+            FString Path;
+            if (!Value->TryGetString(Path) || !Reference(Path,Error))
+            { if (Error.IsEmpty()) Error=TEXT("Inline UObject construction is not a native definition source contract."); return false; }
+            return true;
+        }
+        if (CastField<FInterfaceProperty>(Property) || CastField<FDelegateProperty>(Property) || CastField<FMulticastDelegateProperty>(Property))
+            return Fail(Error,TEXT("Native definitions cannot import executable delegate or interface state."));
+        if (auto* Array=CastField<FArrayProperty>(Property))
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+            if (!Value->TryGetArray(Items)) return Fail(Error,TEXT("An authored native array must be a JSON array."));
+            for (const auto& Item:*Items) if (!Shape(Array->Inner,Item,Error)) return false;
+            return true;
+        }
+        if (auto* Set=CastField<FSetProperty>(Property))
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+            if (!Value->TryGetArray(Items)) return Fail(Error,TEXT("An authored native set must be a JSON array."));
+            for (const auto& Item:*Items) if (!Shape(Set->ElementProp,Item,Error)) return false;
+            return true;
+        }
+        if (auto* Map=CastField<FMapProperty>(Property))
+        {
+            TSharedPtr<FJsonObject> Object; if (!ReadObject(Value,Object,Error)) return false;
+            for (const auto& Pair:Object->Values)
+                if (!Shape(Map->KeyProp,MakeShared<FJsonValueString>(Pair.Key),Error,true) || !Shape(Map->ValueProp,Pair.Value,Error)) return false;
+            return true;
+        }
+        if (auto* Struct=CastField<FStructProperty>(Property))
+        {
+            // Text export is supported for engine value types such as Guid.
+            // Object-bearing structures must use their explicit property object.
+            if (Value->Type==EJson::String)
+            {
+                if (Struct->Struct==FOGContentId::StaticStruct() || Struct->Struct==FOGEntityId::StaticStruct()) return true;
+                const TSet<FName> ScalarTypes={TEXT("Guid"),TEXT("Vector"),TEXT("Vector2D"),TEXT("Vector4"),TEXT("Quat"),
+                    TEXT("Rotator"),TEXT("Transform"),TEXT("LinearColor"),TEXT("Color"),TEXT("IntPoint"),TEXT("IntVector")};
+                return (Struct->Struct->GetOutermost()->GetName()==TEXT("/Script/CoreUObject") && ScalarTypes.Contains(Struct->Struct->GetFName())) ||
+                    Fail(Error,TEXT("Source structures require explicit properties; text import is limited to known native value types."));
+            }
+            TSharedPtr<FJsonObject> Object; return ReadObject(Value,Object,Error) && Properties(Struct->Struct,Object,false,Error);
+        }
+        UEnum* Enum=nullptr;
+        if (auto* Enumeration=CastField<FEnumProperty>(Property)) Enum=Enumeration->GetEnum();
+        else if (auto* Byte=CastField<FByteProperty>(Property)) Enum=Byte->Enum;
+        if (Enum)
+        {
+            FString Name;
+            if (!Value->TryGetString(Name))
+                return Fail(Error,TEXT("Native enums require an existing exact enumerator name: ")+Property->GetName());
+            const int64 Raw=Enum->GetValueByNameString(Name);
+            if (!Enum->IsValidEnumValue(Raw) ||
+                (!Name.Equals(Enum->GetNameStringByValue(Raw),ESearchCase::CaseSensitive) &&
+                 (MapKey || !Name.Equals(Enum->GetNameByValue(Raw).ToString(),ESearchCase::CaseSensitive))))
+                return Fail(Error,TEXT("Native enums require an existing exact enumerator name: ")+Property->GetName());
+            return true;
+        }
+        if (auto* Numeric=CastField<FNumericProperty>(Property))
+        {
+            // JSON numbers have double precision. Exact 64-bit integers are
+            // imported separately from canonical decimal strings below.
+            if (CastField<FInt64Property>(Property) || CastField<FUInt64Property>(Property))
+                return Value->Type==EJson::String || Fail(Error,TEXT("64-bit native integers require exact decimal strings."));
+            double Number=0;
+            FString KeyText;
+            const bool Parsed=MapKey && Value->TryGetString(KeyText)?LexTryParseString(Number,*KeyText):
+                (Value->Type==EJson::Number && Value->TryGetNumber(Number));
+            if (!Parsed || !FMath::IsFinite(Number))
+                return Fail(Error,TEXT("Native numeric properties require finite JSON numbers: ")+Property->GetName());
+            if (Numeric->IsInteger())
+            {
+                double Minimum=MIN_int32,Maximum=MAX_int32;
+                if (CastField<FByteProperty>(Property)) { Minimum=0; Maximum=MAX_uint8; }
+                else if (CastField<FInt8Property>(Property)) { Minimum=MIN_int8; Maximum=MAX_int8; }
+                else if (CastField<FInt16Property>(Property)) { Minimum=MIN_int16; Maximum=MAX_int16; }
+                else if (CastField<FUInt16Property>(Property)) { Minimum=0; Maximum=MAX_uint16; }
+                else if (CastField<FUInt32Property>(Property)) { Minimum=0; Maximum=MAX_uint32; }
+                if (Number<Minimum || Number>Maximum || Number!=FMath::FloorToDouble(Number))
+                    return Fail(Error,TEXT("A native integer is fractional or outside its exact storage range."));
+                if (MapKey && KeyText!=LexToString(static_cast<int64>(Number)))
+                    return Fail(Error,TEXT("Integer map keys require canonical decimal names without aliases."));
+            }
+            else if (CastField<FFloatProperty>(Property) && FMath::Abs(Number)>MAX_flt)
+                return Fail(Error,TEXT("A native float would overflow its actual storage range."));
+            else if (MapKey)
+            {
+                const double Projected=CastField<FFloatProperty>(Property)?static_cast<float>(Number):Number;
+                if (!KeyText.Equals(LexToString(Projected==0.?0.:Projected),ESearchCase::CaseSensitive))
+                    return Fail(Error,TEXT("Floating-point map keys require their unique native representation."));
+            }
+            return true;
+        }
+        if (CastField<FBoolProperty>(Property) && Value->Type!=EJson::Boolean)
+            return Fail(Error,TEXT("Native boolean properties require JSON booleans."));
+        return true;
+    }
+    bool Properties(const UStruct* Type,const TSharedPtr<FJsonObject>& Values,bool Top,FString& Error)
+    {
+        for (const auto& Pair:Values->Values)
+        {
+            auto* Property=FindFProperty<FProperty>(Type,FName(*Pair.Key));
+            if (!Property || !Property->GetName().Equals(Pair.Key,ESearchCase::CaseSensitive) ||
+                (Top && !Property->HasAnyPropertyFlags(CPF_Edit)) ||
+                !Shape(Property,Pair.Value,Error))
+            { if (Error.IsEmpty()) Error=TEXT("Unknown, differently cased or non-authorable native property: ")+Pair.Key; return false; }
+        }
+        return true;
+    }
+    bool Import(UDataAsset& Asset,const TSharedPtr<FJsonObject>& Values,FString& Error)
+    {
+        if (!Properties(Asset.GetClass(),Values,true,Error)) return false;
+        FString ImportError;
+        FJsonObjectConverter::CustomImportCallback Callback=FJsonObjectConverter::CustomImportCallback::CreateLambda(
+            [&](const TSharedPtr<FJsonValue>& Json,FProperty* Property,void* Value)
+            {
+                if (auto* Struct=CastField<FStructProperty>(Property);Struct && Json->Type==EJson::String)
+                {
+                    const FString Text=Json->AsString();
+                    if (Struct->Struct==FOGContentId::StaticStruct())
+                    {
+                        const FOGContentId Id(Text);
+                        if (!Text.IsEmpty() && !Id.IsValid()) ImportError=TEXT("Invalid stable native content identity.");
+                        else *static_cast<FOGContentId*>(Value)=Id;
+                        return true;
+                    }
+                    if (Struct->Struct==FOGEntityId::StaticStruct())
+                    {
+                        FGuid Id;
+                        if (!Text.IsEmpty() && (!FGuid::ParseExact(Text,EGuidFormats::DigitsWithHyphensLower,Id) || !Id.IsValid()))
+                            ImportError=TEXT("Invalid explicit native entity identity.");
+                        else *static_cast<FOGEntityId*>(Value)=FOGEntityId(Id);
+                        return true;
+                    }
+                }
+                if (auto* Number=CastField<FNumericProperty>(Property);Number && (CastField<FInt64Property>(Property) || CastField<FUInt64Property>(Property)))
+                {
+                    FString Text;
+                    if (!Json->TryGetString(Text)) { ImportError=TEXT("64-bit native integers require exact decimal strings: ")+Property->GetName(); return true; }
+                    if (CastField<FUInt64Property>(Property))
+                    {
+                        uint64 Parsed=0;
+                        if (!LexTryParseString(Parsed,*Text) || Text!=LexToString(Parsed)) ImportError=TEXT("Invalid exact unsigned native integer.");
+                        else Number->SetIntPropertyValue(Value,Parsed);
+                    }
+                    else
+                    {
+                        int64 Parsed=0;
+                        if (!LexTryParseString(Parsed,*Text) || Text!=LexToString(Parsed)) ImportError=TEXT("Invalid exact signed native integer.");
+                        else Number->SetIntPropertyValue(Value,static_cast<uint64>(Parsed));
+                    }
+                    return true;
+                }
+                auto* Object=CastField<FObjectPropertyBase>(Property); if (!Object) return false;
+                FString Path; if (Json->Type!=EJson::Null && !Json->TryGetString(Path))
+                { ImportError=TEXT("Native object source is not an explicit asset path."); return true; }
+                UObject* Resolved=Path.IsEmpty()?nullptr:FSoftObjectPath(Path).TryLoad();
+                if (!Path.IsEmpty() && (!Resolved || !Resolved->GetPathName().Equals(Path,ESearchCase::CaseSensitive) ||
+                    !Resolved->IsA(Object->PropertyClass) ||
+                    (!NewAssets.Contains(Path) && Resolved->GetOutermost()->IsDirty())))
+                { ImportError=TEXT("Native reference has the wrong type, unresolved bytes or unsaved editor state: ")+Path; return true; }
+                if (auto* Class=CastField<FClassProperty>(Property))
+                {
+                    auto* Selected=Cast<UClass>(Resolved);
+                    if (Selected && !Selected->IsChildOf(Class->MetaClass))
+                    { ImportError=TEXT("Native class source does not satisfy its required base class."); return true; }
+                }
+                if (auto* Class=CastField<FSoftClassProperty>(Property))
+                {
+                    auto* Selected=Cast<UClass>(Resolved);
+                    if (Selected && !Selected->IsChildOf(Class->MetaClass))
+                    { ImportError=TEXT("Native soft-class source does not satisfy its required base class."); return true; }
+                }
+                if (auto* Soft=CastField<FSoftObjectProperty>(Property)) Soft->SetPropertyValue(Value,FSoftObjectPtr(FSoftObjectPath(Path)));
+                else Object->SetObjectPropertyValue(Value,Resolved);
+                return true;
+            });
+        FText Reason;
+        if (!FJsonObjectConverter::JsonObjectToUStruct(Values.ToSharedRef(),Asset.GetClass(),&Asset,0,CPF_Transient|CPF_Deprecated,false,&Reason,&Callback) || !ImportError.IsEmpty())
+            return Fail(Error,!ImportError.IsEmpty()?ImportError:Reason.ToString());
+        return true;
+    }
+    UDataAsset* Allocate(UClass* Class,const FString& PackagePath,FString& Error)
+    {
+        const FString Name=FPackageName::GetShortName(PackagePath),ObjectPath=PackagePath+TEXT(".")+Name;
+        if (!Class || !Class->IsChildOf(UDataAsset::StaticClass()) || Class->HasAnyClassFlags(CLASS_Abstract|CLASS_Deprecated) ||
+            !FPackageName::IsValidLongPackageName(PackagePath) || FindObject<UObject>(nullptr,*ObjectPath) ||
+            FindObject<UPackage>(nullptr,*PackagePath) || FPackageName::DoesPackageExist(PackagePath))
+        { Fail(Error,TEXT("Native production never replaces an existing source/output asset or constructs an unsupported class: ")+PackagePath); return nullptr; }
+        UPackage* Package=CreatePackage(*PackagePath);
+        auto* Asset=Package?NewObject<UDataAsset>(Package,Class,FName(*Name),RF_Public|RF_Standalone):nullptr;
+        if (!Asset) { Fail(Error,TEXT("Could not allocate the native output definition.")); return nullptr; }
+        Packages.Emplace(Package); Assets.Emplace(Asset); NewAssets.Add(ObjectPath); return Asset;
+    }
+};
+}
+#endif
+
+bool UOGNativeDefinitionCompiler::CompileCollection(const FString& PlanPath,const FString& ReceiptPath,FString& Error)
+{
+#if WITH_EDITOR
+    Error.Reset();
+    if (!IsInGameThread() || !IsRunningCommandlet() || FPaths::IsRelative(PlanPath) || FPaths::IsRelative(ReceiptPath) ||
+        IFileManager::Get().FileExists(*ReceiptPath))
+        return Fail(Error,TEXT("Definition production requires a fresh explicit editor worker, absolute paths and an unused receipt path."));
+    auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return Fail(Error,TEXT("The native definition-library contract is unavailable."));
+    FString Text,Schema,Root,PackageId,BundleId,BundleName; TSharedPtr<FJsonObject> Plan; FCompiler Compiler;
+    if (!ReadPlan(PlanPath,Text,Compiler.PlanHash,Plan,Error)) return false;
+    if (!Fields(Plan,{TEXT("schema"),TEXT("output_root"),TEXT("package_id"),TEXT("bundle_id"),TEXT("bundle_name"),
+        TEXT("version"),TEXT("sources"),TEXT("definitions"),TEXT("external_bundles"),TEXT("catalogs")},Error)) return false;
+    int32 Version=0;
+    if (!Plan->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.native-definitions/1") ||
+        !Plan->TryGetStringField(TEXT("output_root"),Root) || !Root.StartsWith(TEXT("/Game/NoWorld/Packages/")) ||
+        Root.EndsWith(TEXT("/")) || !FPackageName::IsValidLongPackageName(Root) ||
+        !Plan->TryGetStringField(TEXT("package_id"),PackageId) || !FOGContentId(PackageId).IsValid() ||
+        !Plan->TryGetStringField(TEXT("bundle_id"),BundleId) || !FOGContentId(BundleId).IsValid() ||
+        !Plan->TryGetStringField(TEXT("bundle_name"),BundleName) || BundleName.IsEmpty() || BundleName.Contains(TEXT("/")) || BundleName.Contains(TEXT(".")) ||
+        !ExactVersion(Plan,TEXT("version"),Version))
+        return Fail(Error,TEXT("Definition production needs its exact schema, isolated optional-package output root and stable package/bundle revision."));
+    const TArray<TSharedPtr<FJsonValue>> *Sources=nullptr,*Rows=nullptr,*External=nullptr,*Catalogs=nullptr;
+    if (!Plan->TryGetArrayField(TEXT("sources"),Sources) || Sources->IsEmpty() || !Plan->TryGetArrayField(TEXT("definitions"),Rows))
+        return Fail(Error,TEXT("Native production requires immutable original/native inputs and an explicit definition list."));
+    for (const auto& Value:*Sources) { TSharedPtr<FJsonObject> Row; if (!ReadObject(Value,Row,Error) || !Compiler.Pin(Row,Error)) return false; }
+    TArray<FOGDefinitionProductionBundle> Collection; TArray<FOGDefinitionBundleDependency> Dependencies; TArray<FOGContentId> Owners;
+    if (Plan->TryGetArrayField(TEXT("external_bundles"),External)) for (const auto& Value:*External)
+    {
+        TSharedPtr<FJsonObject> Row; FString Path,Owner; int32 ExpectedVersion=0;
+        if (!ReadObject(Value,Row,Error) || !Fields(Row,{TEXT("asset"),TEXT("package_id"),TEXT("version"),TEXT("dependencies")},Error) ||
+            !Row->TryGetStringField(TEXT("asset"),Path) || !Row->TryGetStringField(TEXT("package_id"),Owner) ||
+            (!Owner.IsEmpty() && !FOGContentId(Owner).IsValid()) || !ExactVersion(Row,TEXT("version"),ExpectedVersion) || !Compiler.Reference(Path,Error)) return false;
+        auto* Bundle=Cast<UOGDefinitionBundle>(FSoftObjectPath(Path).TryLoad());
+        if (!Bundle || !Bundle->GetPathName().Equals(Path,ESearchCase::CaseSensitive) ||
+            Bundle->Version!=ExpectedVersion || Bundle->GetOutermost()->IsDirty())
+            return Fail(Error,TEXT("An external native bundle has no matching clean source revision."));
+        Compiler.ExternalSources.Emplace(Bundle);
+        for (const auto& Entry:Bundle->Assets)
+        {
+            const FString DefinitionPath=Entry.Asset.ToSoftObjectPath().ToString();
+            if (DefinitionPath.IsEmpty() || !Compiler.Reference(DefinitionPath,Error)) return false;
+            auto* Definition=Entry.Asset.LoadSynchronous();
+            if (!Definition || !Definition->GetPathName().Equals(DefinitionPath,ESearchCase::CaseSensitive) ||
+                Definition->GetOutermost()->IsDirty())
+                return Fail(Error,TEXT("An external bundle member has no clean, pinned native source asset."));
+            Compiler.ExternalSources.Emplace(Definition);
+        }
+        FOGDefinitionProductionBundle Source; Source.Bundle=Bundle; Source.PackageOwner=FOGContentId(Owner);
+        const TArray<TSharedPtr<FJsonValue>>* Allowed=nullptr;
+        if (Row->TryGetArrayField(TEXT("dependencies"),Allowed)) for (const auto& Item:*Allowed)
+        { FString Id; if (!Item || !Item->TryGetString(Id) || !FOGContentId(Id).IsValid()) return Fail(Error,TEXT("External production dependencies require exact package IDs.")); Source.AllowedPackageOwners.AddUnique(FOGContentId(Id)); }
+        Collection.Add(MoveTemp(Source)); if (!Owner.IsEmpty()) Owners.AddUnique(FOGContentId(Owner));
+        FOGDefinitionBundleDependency Dependency; Dependency.BundleId=Bundle->BundleId; Dependency.MinimumVersion=ExpectedVersion; Dependencies.Add(Dependency);
+    }
+    auto* Bundle=Cast<UOGDefinitionBundle>(Compiler.Allocate(UOGDefinitionBundle::StaticClass(),Root/BundleName,Error));
+    if (!Bundle) return false;
+    Bundle->BundleId=FOGContentId(BundleId); Bundle->Version=Version; Bundle->Dependencies=Dependencies;
+    TArray<TSharedPtr<FJsonObject>> Properties; TArray<UDataAsset*> Definitions;
+    for (const auto& Value:*Rows)
+    {
+        TSharedPtr<FJsonObject> Row; const TSharedPtr<FJsonObject>* Values=nullptr; FString Name,ClassPath,System,Id; int32 AssetVersion=0;
+        if (!ReadObject(Value,Row,Error) || !Fields(Row,{TEXT("asset_name"),TEXT("native_class"),TEXT("system"),TEXT("definition_id"),TEXT("version"),TEXT("properties"),TEXT("dependencies")},Error) ||
+            !Row->TryGetStringField(TEXT("asset_name"),Name) || Name.IsEmpty() || Name.Contains(TEXT("/")) || Name.Contains(TEXT(".")) ||
+            !Row->TryGetStringField(TEXT("native_class"),ClassPath) || !ClassPath.StartsWith(TEXT("/Script/OfflineGame.")) ||
+            !Row->TryGetStringField(TEXT("system"),System) || System.IsEmpty() || !Row->TryGetStringField(TEXT("definition_id"),Id) || !FOGContentId(Id).IsValid() ||
+            !ExactVersion(Row,TEXT("version"),AssetVersion) || !Row->TryGetObjectField(TEXT("properties"),Values))
+            return Fail(Error,TEXT("A native definition requires its existing compiled class, stable key, version and explicit authored properties."));
+        auto* Class=FindObject<UClass>(nullptr,*ClassPath); auto* Asset=Compiler.Allocate(Class,Root/Name,Error); if (!Asset) return false;
+        if (auto* Reusable=Cast<UOGReusableDefinition>(Asset)) { Reusable->System=FName(*System); Reusable->DefinitionId=FOGContentId(Id); }
+        Definitions.Add(Asset); Properties.Add(*Values);
+        FOGDefinitionAssetEntry Entry; Entry.System=FName(*System); Entry.Id=FOGContentId(Id); Entry.Version=AssetVersion; Entry.Asset=Asset;
+        const TArray<TSharedPtr<FJsonValue>>* Required=nullptr;
+        if (Row->TryGetArrayField(TEXT("dependencies"),Required)) for (const auto& ValueRef:*Required)
+        {
+            TSharedPtr<FJsonObject> Ref; FString RefSystem,RefId; int32 Minimum=0;
+            if (!ReadObject(ValueRef,Ref,Error) || !Fields(Ref,{TEXT("system"),TEXT("definition_id"),TEXT("minimum_version")},Error) ||
+                !Ref->TryGetStringField(TEXT("system"),RefSystem) || RefSystem.IsEmpty() || !Ref->TryGetStringField(TEXT("definition_id"),RefId) ||
+                !FOGContentId(RefId).IsValid() || !ExactVersion(Ref,TEXT("minimum_version"),Minimum)) return false;
+            FOGDefinitionReference Dependency; Dependency.System=FName(*RefSystem); Dependency.Id=FOGContentId(RefId); Dependency.MinimumVersion=Minimum;
+            Entry.Dependencies.Add(Dependency);
+        }
+        Bundle->Assets.Add(Entry);
+    }
+    for (int32 I=0;I<Definitions.Num();++I) if (!Compiler.Import(*Definitions[I],Properties[I],Error)) return false;
+    if (Plan->TryGetArrayField(TEXT("catalogs"),Catalogs)) for (const auto& Value:*Catalogs)
+    {
+        TSharedPtr<FJsonObject> Row; FString System,Json;
+        if (!ReadObject(Value,Row,Error) || !Fields(Row,{TEXT("system"),TEXT("json")},Error) || !Row->TryGetStringField(TEXT("system"),System) || System.IsEmpty() ||
+            !Row->TryGetStringField(TEXT("json"),Json) || !UOGDefinitionLibrary::ValidateUnambiguousJson(Json,Error)) return false;
+        FOGDefinitionCatalogFragment Fragment; Fragment.System=FName(*System); Fragment.Json=Json; Bundle->Catalogs.Add(Fragment);
+    }
+    if (Bundle->Assets.IsEmpty() && Bundle->Catalogs.IsEmpty()) return Fail(Error,TEXT("An empty native production collection has no executable consumer."));
+    FOGDefinitionProductionBundle Current; Current.Bundle=Bundle; Current.PackageOwner=FOGContentId(PackageId); Current.AllowedPackageOwners=Owners; Collection.Add(Current);
+    TMap<FString,FString> Provenance;
+    if (!Library->ValidateProductionBundles(Collection,Provenance,Error) || !Compiler.VerifyPins(Error)) return false;
+    auto Receipt=MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("schema"),TEXT("noworld.native-definitions-receipt/1"));
+    Receipt->SetStringField(TEXT("plan_sha256"),Compiler.PlanHash); Receipt->SetStringField(TEXT("engine"),FEngineVersion::Current().ToString());
+    Receipt->SetStringField(TEXT("package_id"),PackageId); Receipt->SetNumberField(TEXT("version"),Version); Receipt->SetStringField(TEXT("bundle_asset"),Bundle->GetPathName());
+    Receipt->SetArrayField(TEXT("sources"),*Sources); TArray<TSharedPtr<FJsonValue>> Outputs;
+    // Definitions precede their root bundle. No output overwrites a previous
+    // revision; incomplete attempts remain unreceipted and are never cook inputs.
+    TArray<UDataAsset*> Saving=Definitions; Saving.Add(Bundle);
+    for (auto* Asset:Saving)
+    {
+        const FString Filename=FPackageName::LongPackageNameToFilename(Asset->GetOutermost()->GetName(),FPackageName::GetAssetPackageExtension());
+        if (IFileManager::Get().FileExists(*Filename)) return Fail(Error,TEXT("A native output path appeared during production; replacement is refused."));
+        IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename),true);
+        FSavePackageArgs Arguments; Arguments.TopLevelFlags=RF_Public|RF_Standalone; Arguments.SaveFlags=SAVE_None;
+        if (!UPackage::SavePackage(Asset->GetOutermost(),Asset,*Filename,Arguments)) return Fail(Error,TEXT("Native definition package could not be saved: ")+Filename);
+        FString Hash; if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Filename,Hash,Error)) return false;
+        FAssetRegistryModule::AssetCreated(Asset); auto Output=MakeShared<FJsonObject>();
+        Output->SetStringField(TEXT("asset"),Asset->GetPathName()); Output->SetStringField(TEXT("path"),FullPath(Filename));
+        Output->SetStringField(TEXT("sha256"),Hash); Output->SetStringField(TEXT("bytes"),LexToString(IFileManager::Get().FileSize(*Filename)));
+        Outputs.Add(MakeShared<FJsonValueObject>(Output));
+    }
+    if (!Compiler.VerifyPins(Error)) return false;
+    FString FinalPlanHash;
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(PlanPath,FinalPlanHash,Error) || FinalPlanHash!=Compiler.PlanHash)
+        return Fail(Error,TEXT("The original native production plan changed before publication."));
+    Receipt->SetArrayField(TEXT("outputs"),Outputs); auto DefinitionSources=MakeShared<FJsonObject>();
+    for (const auto& Pair:Provenance) DefinitionSources->SetStringField(Pair.Key,Pair.Value);
+    Receipt->SetObjectField(TEXT("definition_sources"),DefinitionSources);
+    TArray<FString> Native=Compiler.NativeReferences.Array(); Native.Sort(); TArray<TSharedPtr<FJsonValue>> NativeRows;
+    for (const auto& Path:Native) NativeRows.Add(MakeShared<FJsonValueString>(Path)); Receipt->SetArrayField(TEXT("native_references"),NativeRows);
+    FString Json; FJsonSerializer::Serialize(Receipt.ToSharedRef(),TJsonWriterFactory<>::Create(&Json));
+    IFileManager::Get().MakeDirectory(*FPaths::GetPath(ReceiptPath),true);
+    const FString TemporaryReceipt=ReceiptPath+TEXT(".pending.")+FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    TUniquePtr<FArchive> Writer(IFileManager::Get().CreateFileWriter(*TemporaryReceipt,FILEWRITE_NoReplaceExisting));
+    if (!Writer) return Fail(Error,TEXT("Cannot exclusively publish the completed native-production receipt."));
+    FTCHARToUTF8 Utf8(*Json); Writer->Serialize(const_cast<ANSICHAR*>(Utf8.Get()),Utf8.Length()); Writer->Flush();
+    const bool Flushed=!Writer->IsError(); const bool Closed=Writer->Close(); Writer.Reset();
+    if (!Flushed || !Closed || !IFileManager::Get().Move(*ReceiptPath,*TemporaryReceipt,false,false,false,true))
+        return Fail(Error,TEXT("Native output was produced but its complete receipt could not be published."));
+    return true;
+#else
+    Error=TEXT("Native definition compilation is an editor production responsibility, not an installed-game operation."); return false;
+#endif
+}

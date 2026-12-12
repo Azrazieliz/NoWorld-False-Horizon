@@ -1,6 +1,8 @@
 #include "Intelligence/OGIntelligenceService.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "Intelligence/OGIntelligenceContinuityService.h"
+#include "Intelligence/OGCombatCandidateEvaluation.h"
+#include "Intelligence/OGDispatchCandidateEvaluation.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "World/OGStrategicOutcomeScope.h"
 #include "Dom/JsonObject.h"
@@ -137,6 +139,31 @@ void EvaluationFeedback(const FObject& State,const FObject& Context)
 {
     const FObject* Feedback=nullptr;
     if (State->TryGetObjectField(TEXT("last_evaluation"),Feedback)) Context->SetObjectField(TEXT("last_evaluation"),*Feedback);
+    if (State->TryGetObjectField(TEXT("last_combat_inquiry"),Feedback)) Context->SetObjectField(TEXT("last_combat_inquiry"),*Feedback);
+    if (State->TryGetObjectField(TEXT("last_dispatch_inquiry"),Feedback)) Context->SetObjectField(TEXT("last_dispatch_inquiry"),*Feedback);
+}
+bool RecordInquiryFeedback(IOGWorldStore& Store,const FOGIntelligencePreparedJob& P,
+    const FOGAsterionInvocationResult& Result,const FObject& State,const TCHAR* Kind,int64 Count,
+    int64 Tick,const FObject& Request,const FObject& Feedback,const TArray<FOGEntityId>& Participants,FString& Error)
+{
+    const FString Name(Kind);
+    Feedback->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-")+Name+TEXT("-feedback.v1"));
+    Feedback->SetStringField(TEXT("job_id"),P.JobId.ToString()); Feedback->SetStringField(TEXT("context_stamp"),P.ContextStamp);
+    Feedback->SetStringField(TEXT("grounding_stamp"),P.GroundingStamp); Feedback->SetStringField(TEXT("world_tick_exact"),LexToString(Tick));
+    Feedback->SetStringField(TEXT("inquiry_index_exact"),LexToString(Count)); Feedback->SetObjectField(TEXT("request"),Request);
+    Feedback->SetBoolField(TEXT("gameplay_applied"),false); Feedback->SetBoolField(TEXT("future_prediction"),false);
+    Feedback->SetStringField(TEXT("native_capabilities_json"),Result.CapabilitiesJson);
+    Feedback->SetStringField(TEXT("native_invocation_json"),Result.ReplyJson);
+    Feedback->SetStringField(TEXT("source_revision"),P.Invocation.Source.Revision);
+    State->SetObjectField(TEXT("last_")+Name+TEXT("_inquiry"),Feedback);
+    State->SetStringField(Name+TEXT("_inquiry_count"),LexToString(Count)); State->SetStringField(TEXT("status"),TEXT("waiting"));
+    State->RemoveField(TEXT("failure_reason"));
+    FOGWorldEvent Receipt; Receipt.EventId=Stable(P.JobId.ToString()+TEXT(":")+Name+TEXT("-inquiry:")+P.ContextStamp);
+    Receipt.EventType=FName(*(TEXT("intelligence.")+Name+TEXT("_inquired"))); Receipt.PrimaryEntity=P.PerspectiveId;
+    Receipt.RelatedEntities={P.JobId,P.ThreadId,P.SourceEventId};
+    for (const auto& Participant:Participants) Receipt.RelatedEntities.AddUnique(Participant);
+    Receipt.WorldTick=Tick; Receipt.PayloadJson=Json(Feedback); Receipt.bChronicleEligible=false;
+    return Store.UpsertEntity(P.JobId,TEXT("intelligence_job"),Tick,Json(State),Error) && Store.AppendWorldEvent(Receipt,Error);
 }
 bool SameClosure(const FObject& Provenance,const FOGDefinitionConsumerLease& Consumer,FString& Error)
 {
@@ -174,6 +201,34 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     Out->SetStringField(TEXT("perspective_kind"),Kind.ToString());
     Out->SetStringField(TEXT("perspective"),D.Perspective==EOGIntelligencePerspective::Individual?TEXT("individual_beliefs"):TEXT("world_author"));
     Out->SetStringField(TEXT("objective"),D.Objective.ToString());
+    if (D.bAllowDispatchInquiries)
+    {
+        auto Inquiry=MakeShared<FJsonObject>(); Inquiry->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-dispatch-inquiry.v1"));
+        Inquiry->SetStringField(TEXT("kind"),TEXT("current_owned_command_admission"));
+        Inquiry->SetBoolField(TEXT("mission_outcome_prediction"),false);
+        Inquiry->SetNumberField(TEXT("maximum_inquiries_per_context"),D.MaximumDispatchInquiriesPerContext);
+        Inquiry->SetNumberField(TEXT("maximum_candidates"),D.MaximumDispatchCandidates);
+        Inquiry->SetNumberField(TEXT("maximum_participant_selections"),D.MaximumDispatchParticipantSelections);
+        Inquiry->SetNumberField(TEXT("maximum_evidence_bytes"),D.MaximumDispatchEvidenceBytes);
+        Out->SetObjectField(TEXT("dispatch_inquiry_contract"),Inquiry);
+    }
+    if (!D.CombatModelFactKeys.IsEmpty())
+    {
+        auto Inquiry=MakeShared<FJsonObject>(); Inquiry->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-combat-inquiry.v1"));
+        Inquiry->SetStringField(TEXT("model_requirement"),TEXT("exact_current_complete_canonical_perspective_belief"));
+        Inquiry->SetStringField(TEXT("outcome_kind"),TEXT("conditional_declarative_turn_execution"));
+        Inquiry->SetBoolField(TEXT("world_or_native_authority_forecast"),false);
+        TArray<TSharedPtr<FJsonValue>> Keys; for (const FName Key:D.CombatModelFactKeys) Keys.Add(MakeShared<FJsonValueString>(Key.ToString()));
+        Inquiry->SetArrayField(TEXT("model_fact_keys"),Keys);
+        Inquiry->SetNumberField(TEXT("maximum_inquiries_per_context"),D.MaximumCombatInquiriesPerContext);
+        Inquiry->SetNumberField(TEXT("maximum_scenarios"),D.MaximumCombatScenarios);
+        Inquiry->SetNumberField(TEXT("maximum_actions"),D.MaximumCombatActions);
+        Inquiry->SetNumberField(TEXT("maximum_model_bytes"),D.MaximumCombatModelBytes);
+        Inquiry->SetStringField(TEXT("maximum_expansion_units_exact"),LexToString(D.MaximumCombatExpansionUnits));
+        Inquiry->SetNumberField(TEXT("maximum_outcome_bytes"),D.MaximumCombatOutcomeBytes);
+        Inquiry->SetNumberField(TEXT("maximum_log_events"),D.MaximumCombatLogEvents);
+        Out->SetObjectField(TEXT("combat_inquiry_contract"),Inquiry);
+    }
     auto Own=MakeShared<FJsonObject>(); TArray<FName> Fields=D.OwnStateFields;
     Fields.Sort([](FName A,FName B){return A.LexicalLess(B);});
     for (FName Field:Fields) if (const auto* Value=Entity->Values.Find(Field.ToString())) Own->SetField(Field.ToString(),*Value);
@@ -192,7 +247,29 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     Facts.Sort([](const auto& A,const auto& B)
     { const FString AK=A.FactKey.ToString()+A.SubjectEntityId.ToString(),BK=B.FactKey.ToString()+B.SubjectEntityId.ToString(); return AK<BK; });
     bool SourceKnown=Event.PrimaryEntity==Perspective || D.Perspective==EOGIntelligencePerspective::WorldAuthor;
-    TArray<TSharedPtr<FJsonValue>> Known; TSet<FOGEntityId> Participants; Participants.Add(Perspective);
+    TArray<TSharedPtr<FJsonValue>> Known; TSet<FOGEntityId> Participants,OwnedManifestations; Participants.Add(Perspective);
+    if (D.bIncludeOwnedDispatchContext)
+    {
+        FObject Orders,Roster;
+        if (!FOGDispatchCandidateEvaluation::ProjectOwnedOrders(Store,Perspective,Tick,D.MaximumOwnedDispatchContext,Orders,Error) ||
+            !FOGDispatchCandidateEvaluation::ProjectOwnedParticipants(Store,Perspective,Tick,D.MaximumOwnedDispatchParticipants,Roster,Error)) return false;
+        Out->SetObjectField(TEXT("owned_dispatches"),Orders);
+        Out->SetObjectField(TEXT("owned_dispatch_roster"),Roster);
+        for (const auto& Row:Roster->GetArrayField(TEXT("manifestations")))
+        {
+            const auto Copy=Id(Row->AsObject(),TEXT("manifestation_id"));
+            if (Copy.IsValid()) { OwnedManifestations.Add(Copy); Participants.Add(Copy); }
+        }
+        // The issuing Ruler already owns these actual commands. This explicit
+        // scope adds their participants/targets, never somebody else's roster.
+        for (const auto& Row:Orders->GetArrayField(TEXT("orders")))
+        {
+            const auto Order=Row->AsObject(); const auto OrderId=Id(Order,TEXT("dispatch_id")),Target=Id(Order,TEXT("target_id"));
+            if (OrderId.IsValid()) Participants.Add(OrderId); if (Target.IsValid()) Participants.Add(Target);
+            for (const auto& Value:Order->GetArrayField(TEXT("participant_ids")))
+            { FGuid Guid; if (FGuid::Parse(Value->AsString(),Guid) && Guid.IsValid()) Participants.Add(FOGEntityId(Guid)); }
+        }
+    }
     bool Truncated=false;
     for (const auto& Fact:Facts)
     {
@@ -291,7 +368,8 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
                 bool KnownSlot=Slot.KnowledgeFactKeys.IsEmpty() && D.Perspective==EOGIntelligencePerspective::WorldAuthor;
                 for (const auto& F:Known) if (F->AsObject()->GetStringField(TEXT("subject"))==Candidate.ToString() &&
                     Slot.KnowledgeFactKeys.Contains(FName(*F->AsObject()->GetStringField(TEXT("key"))))) KnownSlot=true;
-                if (Self || KnownSlot) Eligible.Add(MakeShared<FJsonValueString>(Candidate.ToString()));
+                if (Self || KnownSlot || (Slot.bAllowOwnedManifestation && OwnedManifestations.Contains(Candidate)))
+                    Eligible.Add(MakeShared<FJsonValueString>(Candidate.ToString()));
             }
             S->SetArrayField(TEXT("candidates"),Eligible); Slots.Add(MakeShared<FJsonValueObject>(S));
         }
@@ -481,7 +559,9 @@ bool FOGIntelligenceService::RecordPrepared(const FOGIntelligencePreparedJob& P,
     FObject State; if (!Read(Store,P.JobId,TEXT("intelligence_job"),State,Error) || Terminal(State)) return false;
     FString Previous; State->TryGetStringField(TEXT("context_stamp"),Previous);
     FString PreviousGrounding; State->TryGetStringField(TEXT("grounding_stamp"),PreviousGrounding);
-    if (PreviousGrounding!=P.GroundingStamp) State->SetStringField(TEXT("replan_count"),TEXT("0"));
+    if (PreviousGrounding!=P.GroundingStamp)
+    { State->SetStringField(TEXT("replan_count"),TEXT("0")); State->SetStringField(TEXT("combat_inquiry_count"),TEXT("0"));
+        State->SetStringField(TEXT("dispatch_inquiry_count"),TEXT("0")); }
     State->SetStringField(TEXT("grounding_stamp"),P.GroundingStamp);
     State->SetStringField(TEXT("context_stamp"),P.ContextStamp); State->SetStringField(TEXT("context_json"),P.ContextJson);
     State->SetStringField(TEXT("status"),TEXT("running")); State->RemoveField(TEXT("failure_reason"));
@@ -681,14 +761,14 @@ bool ResolveEffects(const FPlanNode& Node,const FOGStrategicRuleContext& C,
 }
 }
 
-bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FOGAsterionInvocationResult& Result,
-    int64 Tick,const FOGWorldStrategicEffectExecutor& Execute,FString& Error)
+bool FOGIntelligenceService::RevalidatePrepared(const FOGIntelligencePreparedJob& P,int64 Tick,
+    FObject& State,FObject& Current,FOGWorldEvent& Cause,FString& Error) const
 {
-    if (!Store.IsWriteTransactionActive() || !Execute || !P.Definition.IsValid() || !P.Consumer ||
-        !P.Consumer->ValidateResidency(Error) || Result.bCancelled)
+    if (!Store.IsWriteTransactionActive() || !P.Definition.IsValid() || !P.Consumer ||
+        !P.Consumer->ValidateResidency(Error))
     { if (Error.IsEmpty()) Error=TEXT("Intelligence settlement requires its live source and canonical gameplay transaction."); return false; }
     for (const auto& Consumer:P.ContentConsumers) if (!Consumer || !Consumer->ValidateResidency(Error)) return false;
-    FObject State; if (!Read(Store,P.JobId,TEXT("intelligence_job"),State,Error)) return false;
+    if (!Read(Store,P.JobId,TEXT("intelligence_job"),State,Error)) return false;
     if (Terminal(State)) return true;
     FString StoredStamp;
     if (!State->TryGetStringField(TEXT("context_stamp"),StoredStamp) || StoredStamp!=P.ContextStamp)
@@ -696,9 +776,9 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     auto& D=*P.Definition; FString Source,Fingerprint;
     if (!DefinitionSource(D,Source,Fingerprint,Error) || Fingerprint!=P.DefinitionFingerprint)
     { if (Error.IsEmpty()) Error=TEXT("Intelligence source changed during execution."); return false; }
-    bool Found=false; FOGWorldEvent Cause;
+    bool Found=false;
     if (!Store.TryReadWorldEvent(P.SourceEventId,Found,Cause,Error) || !Found || Cause.WorldTick>Tick) return false;
-    FObject Current,Memory;
+    FObject Memory;
     if (!Context(D,P.PerspectiveId,Cause,Tick,Current,Error) || !ThreadMemory(Store,State,D.MaximumMemoryJobs,Memory,Error)) return false;
     Current->SetObjectField(TEXT("thread_memory"),Memory);
     auto MemoryContext=RuleContext(P.PerspectiveId,Cause,Tick,Current); MemoryContext.PackageHost=Host;
@@ -707,6 +787,18 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     Current->SetObjectField(TEXT("continuity_memory"),Notes); EvaluationFeedback(State,Current); FString Stamp;
     if (!Hash(Canonical(Current),Stamp,Error)) return false;
     if (Stamp!=P.ContextStamp) { Error=TEXT("Relevant canonical knowledge or circumstances changed; the proposal must be reconsidered."); return false; }
+    return true;
+}
+
+bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FOGAsterionInvocationResult& Result,
+    int64 Tick,const FOGWorldStrategicEffectExecutor& Execute,FString& Error)
+{
+    if (!Execute || Result.bCancelled)
+    { Error=TEXT("Intelligence settlement requires an uncancelled result and the canonical effect executor."); return false; }
+    FObject State,Current; FOGWorldEvent Cause;
+    if (!RevalidatePrepared(P,Tick,State,Current,Cause,Error)) return false;
+    if (Terminal(State)) return true;
+    auto& D=*P.Definition; FString Stamp;
     FObject Proposal,NativeReply;
     const bool Deterministic=!Result.bSucceeded;
     if (Deterministic)
@@ -725,6 +817,7 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     TArray<FPlanNode> Nodes;
     if (!Plan(Proposal,D,Current,Nodes,Error)) return false;
     auto C=RuleContext(P.PerspectiveId,Cause,Tick,Current); C.PackageHost=Host;
+    FOGIntelligenceContinuityService Continuity(Store);
     bool Eligible=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,D.EligibilityJson,C,Eligible,Error)) return false;
     if (!Eligible) { Error=TEXT("The canonical circumstances no longer admit this responsibility."); return false; }
@@ -812,6 +905,172 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         !Store.UpsertEntity(P.ThreadId,TEXT("intelligence_thread"),Tick,Json(Thread),Error) || !Store.AppendWorldEvent(Receipt,Error) ||
         !Store.CommitTransaction(Error)) return false;
     Open=false; return true;
+}
+
+bool FOGIntelligenceService::EvaluateCombatInquiry(const FOGIntelligencePreparedJob& P,const FOGAsterionInvocationResult& Result,
+    const FOGTurnBattle* Battle,int64 Tick,bool& bHandled,bool& bRetry,FString& Error)
+{
+    bHandled=false; bRetry=false;
+    if (!Result.bSucceeded || Result.bCancelled) return true;
+    FObject Reply; const FObject* Output=nullptr; FString Schema;
+    if (!Parse(Result.ReplyJson,Reply,Error) || !Reply->TryGetObjectField(TEXT("result"),Output)) return false;
+    if (!(*Output)->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-combat-inquiry.v1")) return true;
+    bHandled=true; const auto Request=*Output;
+    FObject State,Current; FOGWorldEvent Cause;
+    if (!RevalidatePrepared(P,Tick,State,Current,Cause,Error)) return false;
+    if (Terminal(State)) return true;
+    const auto& D=*P.Definition; FString Stamp,FactText;
+    if (!Keys(Request,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("battle_id"),TEXT("model_fact_key"),TEXT("scenarios")},Error) ||
+        Id(Request,TEXT("job_id"))!=P.JobId || !Request->TryGetStringField(TEXT("context_stamp"),Stamp) || Stamp!=P.ContextStamp ||
+        !Request->TryGetStringField(TEXT("model_fact_key"),FactText) || !D.CombatModelFactKeys.Contains(FName(*FactText)))
+    { if (Error.IsEmpty()) Error=TEXT("The combat inquiry is not bound to its exact admitted perspective, model key and context."); return false; }
+    const auto BattleId=Id(Request,TEXT("battle_id"));
+    if (!BattleId.IsValid()) { Error=TEXT("A combat inquiry must name the actual encounter."); return false; }
+    const TArray<TSharedPtr<FJsonValue>>* Knowledge=nullptr;
+    if (!Current->TryGetArrayField(TEXT("knowledge"),Knowledge) || !Knowledge->ContainsByPredicate([&](const auto& Value)
+        {
+            if (!Value || Value->Type!=EJson::Object) return false;
+            const auto Fact=Value->AsObject(); FString Key,Subject;
+            return Fact->TryGetStringField(TEXT("key"),Key) && Key==FactText &&
+                Fact->TryGetStringField(TEXT("subject"),Subject) && Subject==BattleId.ToString();
+        }))
+    { Error=TEXT("The requested model fact was not present in the perspective's actual retained context."); return false; }
+    int64 Count=0; FString CountText; State->TryGetStringField(TEXT("combat_inquiry_count"),CountText);
+    if (!CountText.IsEmpty() && (!LexTryParseString(Count,*CountText) || Count<0))
+    { Error=TEXT("The combat inquiry work history is invalid."); return false; }
+    if (Count>=D.MaximumCombatInquiriesPerContext)
+    { Error=TEXT("The responsibility exhausted its combat inquiry grant for these unchanged circumstances."); return false; }
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!Request->TryGetArrayField(TEXT("scenarios"),Rows) || Rows->IsEmpty() || Rows->Num()>D.MaximumCombatScenarios)
+    { Error=TEXT("The requested combat scenarios exceed the responsibility's admitted work grant."); return false; }
+    TArray<FOGCombatCandidateScenario> Scenarios; int64 ActionCount=0;
+    for (const auto& Row:*Rows)
+    {
+        if (!Row || Row->Type!=EJson::Object) { Error=TEXT("A combat scenario must be a typed intent object."); return false; }
+        const auto Object=Row->AsObject(); const TArray<TSharedPtr<FJsonValue>>* Actions=nullptr; FString Name;
+        if (!Keys(Object,{TEXT("id"),TEXT("sample_id"),TEXT("actions")},Error) ||
+            !Object->TryGetStringField(TEXT("id"),Name) || !Token(Name) || !Object->TryGetArrayField(TEXT("actions"),Actions) || Actions->IsEmpty())
+        { if (Error.IsEmpty()) Error=TEXT("A combat scenario requires a stable ID and explicit action assumptions."); return false; }
+        if (Actions->Num()>D.MaximumCombatActions-ActionCount)
+        { Error=TEXT("The combat inquiry exceeds its complete action grant."); return false; }
+        ActionCount+=Actions->Num(); FOGCombatCandidateScenario Scenario; Scenario.Id=FName(*Name);
+        Scenario.SampleId=Id(Object,TEXT("sample_id"));
+        for (const auto& Action:*Actions)
+        {
+            if (!Action || Action->Type!=EJson::Object) { Error=TEXT("A combat intent must be an object."); return false; }
+            const auto IntentObject=Action->AsObject(); FString Skill; const TArray<TSharedPtr<FJsonValue>>* Targets=nullptr;
+            if (!Keys(IntentObject,{TEXT("source_unit_id"),TEXT("skill_id"),TEXT("target_unit_ids")},Error) ||
+                !IntentObject->TryGetStringField(TEXT("skill_id"),Skill) || !IntentObject->TryGetArrayField(TEXT("target_unit_ids"),Targets))
+            { if (Error.IsEmpty()) Error=TEXT("A combat intent may select only an admitted source, skill and targets."); return false; }
+            FOGCombatCandidateIntent Intent; Intent.SourceUnitId=Id(IntentObject,TEXT("source_unit_id")); Intent.SkillId=FOGContentId(Skill);
+            TSet<FOGEntityId> Unique;
+            for (const auto& Target:*Targets)
+            {
+                FString Text; FGuid Guid;
+                if (!Target || !Target->TryGetString(Text) || !FGuid::Parse(Text,Guid) || !Guid.IsValid() || Unique.Contains(FOGEntityId(Guid)))
+                { Error=TEXT("A combat intent contains an invalid or duplicate participant identity."); return false; }
+                Unique.Add(FOGEntityId(Guid)); Intent.TargetUnitIds.Add(FOGEntityId(Guid));
+            }
+            Scenario.Actions.Add(MoveTemp(Intent));
+        }
+        Scenarios.Add(MoveTemp(Scenario));
+    }
+    FOGCombatCandidateEvaluationResult Evaluation;
+    if (Battle && Battle->GetState().BattleId==BattleId)
+    {
+        FOGCombatCandidateGrant Grant; Grant.MaximumScenarios=D.MaximumCombatScenarios; Grant.MaximumActions=D.MaximumCombatActions;
+        Grant.MaximumModelBytes=D.MaximumCombatModelBytes; Grant.MaximumExpansionUnits=D.MaximumCombatExpansionUnits;
+        Grant.MaximumOutcomeBytes=D.MaximumCombatOutcomeBytes; Grant.MaximumLogEvents=D.MaximumCombatLogEvents;
+        if (!FOGCombatCandidateEvaluation::EvaluateKnown(Store,*Battle,P.PerspectiveId,FName(*FactText),Tick,Scenarios,Grant,Evaluation,Error)) return false;
+    }
+    else
+    {
+        Evaluation.Availability=EOGCombatCandidateAvailability::IncompleteKnowledge;
+        Evaluation.Detail=TEXT("The requested complete active combat model is unavailable.");
+    }
+    FString Availability;
+    switch (Evaluation.Availability)
+    {
+    case EOGCombatCandidateAvailability::Available: Availability=TEXT("conditional_results"); break;
+    case EOGCombatCandidateAvailability::IncompleteKnowledge: Availability=TEXT("incomplete_knowledge_no_estimate"); break;
+    case EOGCombatCandidateAvailability::UnsupportedModel: Availability=TEXT("unsupported_model_no_estimate"); break;
+    case EOGCombatCandidateAvailability::GrantExhausted: Availability=TEXT("inquiry_grant_exhausted_no_estimate"); break;
+    case EOGCombatCandidateAvailability::Cancelled: Availability=TEXT("cancelled_no_estimate"); break;
+    }
+    ++Count;
+    auto Feedback=MakeShared<FJsonObject>(); Feedback->SetStringField(TEXT("availability"),Availability);
+    Feedback->SetStringField(TEXT("detail"),Evaluation.Detail); Feedback->SetBoolField(TEXT("canonical_truth"),false);
+    Feedback->SetBoolField(TEXT("is_conditional_simulation"),true);
+    if (!Evaluation.EvidenceJson.IsEmpty())
+    {
+        FObject Evidence;
+        if (!Parse(Evaluation.EvidenceJson,Evidence,Error)) return false;
+        Feedback->SetObjectField(TEXT("conditional_evidence"),Evidence);
+    }
+    if (!RecordInquiryFeedback(Store,P,Result,State,TEXT("combat"),Count,Tick,Request,Feedback,{BattleId},Error)) return false;
+    // The final permitted inquiry still gets one real follow-up invocation to
+    // consume its evidence. A subsequent inquiry is refused before simulation.
+    bRetry=true; return true;
+}
+
+bool FOGIntelligenceService::EvaluateDispatchInquiry(const FOGIntelligencePreparedJob& P,const FOGAsterionInvocationResult& Result,
+    int64 Tick,bool& bHandled,bool& bRetry,FString& Error)
+{
+    bHandled=false; bRetry=false;
+    if (!Result.bSucceeded || Result.bCancelled) return true;
+    FObject Reply; const FObject* Output=nullptr; FString Schema;
+    if (!Parse(Result.ReplyJson,Reply,Error) || !Reply->TryGetObjectField(TEXT("result"),Output)) return false;
+    if (!(*Output)->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-dispatch-inquiry.v1")) return true;
+    bHandled=true; const auto Request=*Output;
+    FObject State,Current; FOGWorldEvent Cause;
+    if (!RevalidatePrepared(P,Tick,State,Current,Cause,Error)) return false;
+    if (Terminal(State)) return true;
+    const auto& D=*P.Definition; FString Stamp;
+    if (!D.bAllowDispatchInquiries || !Keys(Request,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("candidates")},Error) ||
+        Id(Request,TEXT("job_id"))!=P.JobId || !Request->TryGetStringField(TEXT("context_stamp"),Stamp) || Stamp!=P.ContextStamp)
+    { if (Error.IsEmpty()) Error=TEXT("The Dispatch inquiry lacks its installed authority or exact request/context binding."); return false; }
+    int64 Count=0; FString CountText; State->TryGetStringField(TEXT("dispatch_inquiry_count"),CountText);
+    if (!CountText.IsEmpty() && (!LexTryParseString(Count,*CountText) || Count<0))
+    { Error=TEXT("The Dispatch inquiry work history is invalid."); return false; }
+    if (Count>=D.MaximumDispatchInquiriesPerContext)
+    { Error=TEXT("The responsibility exhausted its Dispatch inquiry grant for these unchanged circumstances."); return false; }
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!Request->TryGetArrayField(TEXT("candidates"),Rows) || Rows->IsEmpty() || Rows->Num()>D.MaximumDispatchCandidates)
+    { Error=TEXT("The Dispatch inquiry exceeds its complete candidate grant."); return false; }
+    TArray<FOGDispatchCandidate> Candidates; TArray<FOGEntityId> Related; int64 Selections=0;
+    for (const auto& Row:*Rows)
+    {
+        if (!Row || Row->Type!=EJson::Object) { Error=TEXT("A Dispatch candidate must be a typed object."); return false; }
+        const auto Object=Row->AsObject(); FString Name; const TArray<TSharedPtr<FJsonValue>>* People=nullptr;
+        if (!Keys(Object,{TEXT("id"),TEXT("content_admission_id"),TEXT("territory_id"),TEXT("participant_ids")},Error) ||
+            !Object->TryGetStringField(TEXT("id"),Name) || !Token(Name) || !Object->TryGetArrayField(TEXT("participant_ids"),People) ||
+            People->IsEmpty() || People->Num()>D.MaximumDispatchParticipantSelections-Selections)
+        { if (Error.IsEmpty()) Error=TEXT("A Dispatch candidate has invalid identity or participant work scope."); return false; }
+        Selections+=People->Num(); FOGDispatchCandidate Candidate; Candidate.Id=FName(*Name);
+        Candidate.ContentAdmissionId=Id(Object,TEXT("content_admission_id")); Candidate.TerritoryId=Id(Object,TEXT("territory_id"));
+        if (!Candidate.ContentAdmissionId.IsValid() || !Candidate.TerritoryId.IsValid())
+        { Error=TEXT("A Dispatch candidate must select an actual semantic admission and Territory."); return false; }
+        Related.AddUnique(Candidate.TerritoryId);
+        for (const auto& Person:*People)
+        {
+            FString Text; FGuid Guid;
+            if (!Person || !Person->TryGetString(Text) || !FGuid::Parse(Text,Guid) || !Guid.IsValid())
+            { Error=TEXT("A Dispatch participant must be an actual independent entity identity."); return false; }
+            Candidate.Participants.Add(FOGEntityId(Guid)); Related.AddUnique(FOGEntityId(Guid));
+        }
+        Candidates.Add(MoveTemp(Candidate));
+    }
+    auto Context=RuleContext(P.PerspectiveId,Cause,Tick,Current); Context.PackageHost=Host;
+    FOGDispatchInquiryGrant Grant; Grant.MaximumCandidates=D.MaximumDispatchCandidates;
+    Grant.MaximumParticipantSelections=D.MaximumDispatchParticipantSelections; Grant.MaximumEvidenceBytes=D.MaximumDispatchEvidenceBytes;
+    FObject Evidence;
+    if (!FOGDispatchCandidateEvaluation::Evaluate(Store,Host,Context,Current,Candidates,Grant,Evidence,Error)) return false;
+    ++Count;
+    auto Feedback=MakeShared<FJsonObject>(); Feedback->SetStringField(TEXT("availability"),TEXT("current_launch_admission"));
+    Feedback->SetStringField(TEXT("detail"),TEXT("Actual source-bound owner command previews; no future mission outcome or completion is predicted."));
+    Feedback->SetBoolField(TEXT("is_conditional_simulation"),false); Feedback->SetObjectField(TEXT("command_admission_evidence"),Evidence);
+    if (!RecordInquiryFeedback(Store,P,Result,State,TEXT("dispatch"),Count,Tick,Request,Feedback,Related,Error)) return false;
+    bRetry=true; return true;
 }
 
 bool FOGIntelligenceService::Defer(const FOGIntelligencePreparedJob& P,const FOGAsterionInvocationResult& Result,

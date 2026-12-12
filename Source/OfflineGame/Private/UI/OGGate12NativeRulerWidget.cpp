@@ -168,6 +168,7 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetDiplomacy);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGathering);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetTurnFormationEditor);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetContentPackages);
         Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
         Core->OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleGatheringEvents);
         Core->OnCanonicalWorldEventsCommitted.AddUObject(this,&UOGGate12NativeRulerWidget::HandleContentPackageReleaseEvents);
@@ -191,6 +192,7 @@ void UOGGate12NativeRulerWidget::NativeDestruct()
     ResetDiplomacy();
     ResetGathering();
     ResetCharacterDevelopment();
+    ResetContentPackages();
     if (UOGGameCoreSubsystem* Core = GetGameInstance()
             ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr)
     {
@@ -220,12 +222,21 @@ void UOGGate12NativeRulerWidget::NativeTick(
     const UGameInstance* GI = GetGameInstance();
     const UOGGate12RulerSessionSubsystem* Session =
         GI ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    if (ContentPackageRulerId.IsValid() && (!Session || !Session->IsBoundToStoredRuler() ||
+        Session->BoundRulerId!=ContentPackageRulerId)) ResetContentPackages();
     if (bContentPackagesRefresh && !bContentPackageCommandInFlight)
     {
         bContentPackagesRefresh=false;
         const bool bRefreshPackages=Session && Session->IsBoundToStoredRuler() &&
             Session->CurrentDestination==EOGRulerPrimaryDestination::Records && RecordsSection==4;
-        if (bRefreshPackages) BuildCurrentPage();
+        if (bRefreshPackages) { ClearContentPackageReview(); RefreshContentPackages(); }
+    }
+    if (ContentPackageRows.IsValid() && Session && Session->IsBoundToStoredRuler() &&
+        Session->CurrentDestination==EOGRulerPrimaryDestination::Records && RecordsSection==4)
+    {
+        const float Width=ContentPackageRows->GetCachedGeometry().GetLocalSize().X;
+        if (Width>200.f && FMath::Abs(Width-LastContentLibraryWidth)>8.f) RebuildContentPackageRows();
+        RestoreContentPackageFocus();
     }
     const bool bInventoryContextChanged = SynchronizeInventoryContext(Session);
     const bool bNarrativeContextChanged = NarrativePageRulerId.IsValid() &&
@@ -659,6 +670,7 @@ void UOGGate12NativeRulerWidget::RefreshFromCanonical()
     ClearGachaReview();
     ClearInventoryReview();
     ClearNarrativeReview();
+    ClearContentPackageReview();
     ClearTerritoryProjectReview();
     if (!Screen) BuildRoot();
     UGameInstance* GI = GetGameInstance();
@@ -703,6 +715,8 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     ManagementManifestation = FOGEntityId();
     CharacterSkillRows = nullptr;
     CharacterSkillSummary = nullptr;
+    ContentPackageRows.Reset();
+    ContentPackageSummary.Reset();
     RosterGrid = nullptr;
     TerritoryMapWidget = nullptr;
     FullPageEmptyCharactersStage = nullptr;
@@ -1597,7 +1611,7 @@ void UOGGate12NativeRulerWidget::BuildRecords()
     }
     if (RecordsSection==4) { BuildContentPackages(*Session); return; }
     AddAction(Content, TEXT("QUEST JOURNAL"), TEXT("narrative/open"));
-    if (RecordsSection<0) AddAction(Content,TEXT("CONTENT PACKAGES"),TEXT("records/packages"));
+    if (RecordsSection<0) AddAction(Content,TEXT("CONTENT LIBRARY"),TEXT("records/packages"));
 
     // Frozen Gate10 Records: a 2x2 native UMG section board with independent
     // real buttons and a canonical detail panel. The illustrated mockup
@@ -2356,11 +2370,13 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     else if (Action == TEXT("records/back"))
     {
         RecordsSection = -1;
+        ClearContentPackageReview();
         VisibleContentPackages.Reset(); ContentPackageFeedback.Reset();
     }
     else if (Action == TEXT("records/packages"))
     {
         RecordsSection=4;
+        ClearContentPackageReview();
         VisibleContentPackages.Reset(); ContentPackageFeedback.Reset();
     }
     else if (Action.StartsWith(TEXT("records/")))

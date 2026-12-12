@@ -2,6 +2,8 @@
 
 # Reproducible content-only cooking and Pak production
 
+**Definition compilation continuation, 2026-12-12:** the general native serializer now exists in `UOGNativeDefinitionCompiler` with `scripts/compile_definitions.py` as its explicit production driver. See `docs/production/NATIVE_DEFINITION_COMPILATION_20261212.md` at the repository root. This supersedes older statements below that all native definition properties must be entered manually. It does not replace original art conversion, the actual cooked registry, exact release evidence or native qualification. The new production programs have not been executed in this source-only invocation.
+
 **Unexecuted native procedure.** No editor, matching UE binaries, hydrated native assets, base-release registry or Android APK was available in the local environment used to assemble this kit. Use a disposable authorized host copy, not the live repository or phone. Commands below are Windows PowerShell examples. They deliberately do not invoke UBT, compilation, BuildCookRun, deployment or device tools. Unreal flags and local environment must be confirmed on the actual 5.8 installation. A successful cook or Pak index check does not prove runtime compatibility.
 
 ## A. Freeze the application baseline once

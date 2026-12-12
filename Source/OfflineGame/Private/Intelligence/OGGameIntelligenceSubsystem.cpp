@@ -2,6 +2,7 @@
 #include "Intelligence/OGIntelligenceService.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "Intelligence/OGCanonicalIdentityLink.h"
+#include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
 #include "Content/OGDefinitionLibrary.h"
@@ -140,8 +141,13 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
             FOGIntelligenceService Service(*Store,C->GetOptionalPackageHost());
             if (Runtime && !Result.bCancelled)
             {
+                bool Inquiry=false,InquiryRetry=false;
                 const bool Applied=Runtime->ExecuteGameplayAction([&](int64 Tick,const auto& Effects,FString& E)
-                { return Service.Settle(Job->Prepared,Result,Tick,Effects,E); },Error);
+                {
+                    if (!Service.EvaluateCombatInquiry(Job->Prepared,Result,C->GetOwnedNativeEncounter(),Tick,Inquiry,InquiryRetry,E)) return false;
+                    if (!Inquiry && !Service.EvaluateDispatchInquiry(Job->Prepared,Result,Tick,Inquiry,InquiryRetry,E)) return false;
+                    return Inquiry || Service.Settle(Job->Prepared,Result,Tick,Effects,E);
+                },Error);
                 if (!Applied)
                 {
                     const FString Reason=Error.IsEmpty()?TEXT("Intelligence work is waiting for its actual execution prerequisites."):Error;
@@ -151,7 +157,8 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
                         AttemptEpoch.Remove(Job->Prepared.JobId);
                     LastTechnicalStatus=Reason;
                 }
-                else LastTechnicalStatus.Reset();
+                else
+                { if (Inquiry && InquiryRetry) AttemptEpoch.Remove(Job->Prepared.JobId); LastTechnicalStatus.Reset(); }
             }
         }
         Running.RemoveAt(I);
@@ -254,4 +261,18 @@ bool UOGGameIntelligenceSubsystem::CancelJob(const FOGEntityId& Id,FString& Erro
         { return Service.Cancel(Id,Tick,TEXT("Cancelled by the active host."),E); },Error)) return false;
     for (const auto& Job:Running) if (Job->Prepared.JobId==Id) Job->Cancellation->Cancel();
     return true;
+}
+
+bool UOGGameIntelligenceSubsystem::EvaluateCombatCandidates(const FOGEntityId& Perspective,FName ModelFactKey,
+    const TArray<FOGCombatCandidateScenario>& Scenarios,const FOGCombatCandidateGrant& Grant,
+    FOGCombatCandidateEvaluationResult& Out,FString& Error) const
+{
+    Out={}; auto* C=Core.Get();
+    if (!C || !C->IsCoreReady() || !C->GetWorldStore())
+    { Error=TEXT("The current canonical World is unavailable for this read-only inquiry."); return false; }
+    const auto* Battle=C->GetOwnedNativeEncounter();
+    if (!Battle)
+    { Out.Availability=EOGCombatCandidateAvailability::IncompleteKnowledge; Out.Detail=TEXT("No complete active encounter model is available."); return true; }
+    return FOGCombatCandidateEvaluation::EvaluateKnown(*C->GetWorldStore(),*Battle,Perspective,ModelFactKey,
+        C->GetCanonicalWorldTick(),Scenarios,Grant,Out,Error);
 }

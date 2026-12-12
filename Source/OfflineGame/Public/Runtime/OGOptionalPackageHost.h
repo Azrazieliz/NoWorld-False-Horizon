@@ -7,6 +7,18 @@
 class IOGWorldStore;
 class IPakFile;
 
+/** Read-only observation of an already mounted native snapshot. This is not
+ * installation or activation authority and never re-verifies or loads content. */
+struct OFFLINEGAME_API FOGOptionalPackageResidency
+{
+    FOGContentPackageRecord Record;
+    bool bContentAdmitted=false;
+    bool bPhysicalResidencyConfirmed=false;
+    int32 ActiveLeaseCount=0;
+    TMap<FOGContentId,int32> RequiredPackages;
+    TOptional<int64> FileSizeBytes;
+};
+
 /** Authored host resolution. Package JSON is never itself a mount instruction. */
 struct OFFLINEGAME_API FOGOptionalPackageContainer
 {
@@ -113,6 +125,10 @@ public:
     bool UnmountAll(FString& OutError);
     bool Reload(const FOGContentId& PackageId, FGuid& OutLease, FString& OutError, int64 WorldTick=-1);
     bool IsMounted(const FOGContentId& PackageId) const;
+    bool DescribeMountedPackage(const FOGContentId& PackageId,FOGOptionalPackageResidency& Out) const;
+    /** Read the same logical and retained dependency closure used by deactivation.
+     * Discovery and name disclosure remain the caller's separate responsibility. */
+    bool DescribeDeactivationImpact(const FOGContentId& PackageId,TArray<FOGContentId>& Out,FString& Error) const;
     bool HasOutstandingLeases() const { return !Leases.IsEmpty(); }
     bool HasMountedContainers() const { return !Mounted.IsEmpty(); }
 private:

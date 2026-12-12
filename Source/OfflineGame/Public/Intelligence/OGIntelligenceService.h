@@ -4,6 +4,8 @@
 #include "Intelligence/OGAsterionNativeHost.h"
 #include "Persistence/OGWorldStore.h"
 
+class FOGTurnBattle;
+
 struct OFFLINEGAME_API FOGIntelligencePreparedJob
 {
     FOGEntityId JobId;
@@ -36,6 +38,13 @@ public:
     /** Accept only an exact source-bound, acyclic composition of installed operators. */
     bool Settle(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
         int64 Tick,const FOGWorldStrategicEffectExecutor& Execute,FString& Error);
+    /** Optional source-bound native inquiry protocol. Only private conditional
+     * evidence is persisted; the next invocation receives it for reconsideration.
+     * A non-inquiry response is left to ordinary canonical plan settlement. */
+    bool EvaluateCombatInquiry(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
+        const FOGTurnBattle* Battle,int64 Tick,bool& bHandled,bool& bRetry,FString& Error);
+    bool EvaluateDispatchInquiry(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
+        int64 Tick,bool& bHandled,bool& bRetry,FString& Error);
     bool Cancel(const FOGEntityId& Job,int64 Tick,const FString& Reason,FString& Error);
     bool Defer(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
         int64 Tick,const FString& Reason,bool& bRetry,FString& Error);
@@ -44,6 +53,9 @@ public:
     static bool MaterializeSources(FOGAsterionInvocation& Invocation,
         const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation,FString& Error);
 private:
+    bool RevalidatePrepared(const FOGIntelligencePreparedJob& Prepared,int64 Tick,
+        TSharedPtr<FJsonObject>& JobState,TSharedPtr<FJsonObject>& CurrentContext,
+        FOGWorldEvent& Cause,FString& Error) const;
     bool Observe(UOGIntelligenceDefinition& Definition,const FOGWorldEvent& Event,
         const FOGEntityId& Perspective,int64 Tick,FString& Error);
     bool Context(UOGIntelligenceDefinition& Definition,const FOGEntityId& Perspective,

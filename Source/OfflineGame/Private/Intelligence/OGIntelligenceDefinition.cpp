@@ -49,6 +49,28 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
     { if (!Id.IsValid() || Perspectives.Contains(Id)) { Error=TEXT("Invalid intelligence perspective identity."); return false; } Perspectives.Add(Id); }
     if (Perspective!=EOGIntelligencePerspective::WorldAuthor && !WorldContextScopes.IsEmpty())
     { Error=TEXT("An individual intelligence cannot project hidden canonical World state."); return false; }
+    if (!CombatModelFactKeys.IsEmpty())
+    {
+        if (ExportedOperation.IsEmpty() || MaximumCombatInquiriesPerContext<=0 || MaximumCombatScenarios<=0 ||
+            MaximumCombatActions<=0 || MaximumCombatModelBytes<=0 || MaximumCombatExpansionUnits<=0 ||
+            MaximumCombatOutcomeBytes<=0 || MaximumCombatLogEvents<=0)
+        { Error=TEXT("Combat inquiries require an actual operational export and positive explicit CPU/evidence grants."); return false; }
+        TSet<FName> ModelKeys;
+        for (const FName Key:CombatModelFactKeys)
+        {
+            if (Key.IsNone() || ModelKeys.Contains(Key) || !ContextFactKeys.Contains(Key))
+            { Error=TEXT("Combat inquiry models must be distinct actual knowledge keys already exposed to the responsibility."); return false; }
+            ModelKeys.Add(Key);
+        }
+    }
+    if ((bIncludeOwnedDispatchContext || bAllowDispatchInquiries) && PerspectiveEntityKind!=TEXT("ruler"))
+    { Error=TEXT("Owned Dispatch reasoning requires the actual Ruler perspective."); return false; }
+    if (bIncludeOwnedDispatchContext && (MaximumOwnedDispatchContext<=0 || MaximumOwnedDispatchParticipants<=0))
+    { Error=TEXT("Owned Dispatch context requires a positive record projection grant."); return false; }
+    if (bAllowDispatchInquiries && (ExportedOperation.IsEmpty() || !ContextContentSystems.Contains(TEXT("gathering_dispatch")) ||
+        MaximumDispatchInquiriesPerContext<=0 || MaximumDispatchCandidates<=0 || MaximumDispatchParticipantSelections<=0 ||
+        MaximumDispatchEvidenceBytes<=0))
+    { Error=TEXT("Dispatch inquiry requires an actual export, projected semantic mission sources and explicit work/evidence grants."); return false; }
     TSet<FName> Scopes;
     for (const auto& Scope:WorldContextScopes)
     {
@@ -78,6 +100,8 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
         Names.Add(Op.OperatorId); TSet<FName> Slots;
         for (const auto& Slot:Op.Slots)
         {
+            if (Slot.bAllowOwnedManifestation && !bIncludeOwnedDispatchContext)
+            { Error=TEXT("An owned Manifestation role requires the actual current owner command-context projection."); return false; }
             if (Slot.Name.IsNone() || Slot.EntityKind.IsNone() || Slots.Contains(Slot.Name) ||
                 Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause"))
             { Error=TEXT("Intelligence participant slots must have distinct typed names outside reserved actor/cause bindings."); return false; }

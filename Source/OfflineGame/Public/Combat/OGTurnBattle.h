@@ -461,6 +461,9 @@ public:
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+    // Narrow read-only intelligence adapter; rejects external/native state
+    // before copying and never publishes a candidate over this live battle.
+    friend class FOGCombatCandidateEvaluation;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGWorldCheckpointCastAuthorityTest;
     friend struct FOGCombatSequenceBoundaryFixture;

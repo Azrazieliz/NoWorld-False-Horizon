@@ -6,6 +6,7 @@
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "UI/OGUiViewModels.h"
 #include "UI/OGNativeUiContent.h"
+#include "UI/OGNativeContentLibrary.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "Narrative/OGNarrativeService.h"
 #include "Types/SlateEnums.h"
@@ -232,6 +233,19 @@ private:
     FString ContentPackageFeedback;
     bool bContentPackageCommandInFlight=false;
     bool bContentPackagesRefresh=false;
+    FOGNativeContentLibrary ContentLibrary;
+    FOGNativeContentDisableReview ContentDisableReview;
+    FOGContentId ExpandedContentPackage;
+    FString ContentPackageSearch;
+    FString ContentPackageFocusAction;
+    FName ContentPackageGroup;
+    int32 ContentPackageStateFilter=0;
+    int32 ContentPackageVisibleLimit=24;
+    float LastContentLibraryWidth=0.f;
+    TWeakObjectPtr<UVerticalBox> ContentPackageRows;
+    TWeakObjectPtr<UTextBlock> ContentPackageSummary;
+    TWeakObjectPtr<UOGDefinitionLibrary> ContentObservedLibrary;
+    FDelegateHandle ContentLibraryHandle;
     FOGEntityId ExpandedReportId;
     FOGEntityId ExpandedReportOwner;
     FOGEntityId GachaContextRulerId;
@@ -407,6 +421,14 @@ private:
     void LoadSelectedPresentationPreference(const UOGGate12RulerSessionSubsystem* Session, FString& OutError);
     void BuildRecords();
     void BuildContentPackages(UOGGate12RulerSessionSubsystem& Session);
+    void RefreshContentPackages();
+    void RebuildContentPackageRows();
+    void RestoreContentPackageFocus();
+    void ResetContentPackages();
+    void ClearContentPackageReview();
+    UFUNCTION() void HandleContentPackageSearch(const FText& Search);
+    UFUNCTION() void HandleContentPackageCategory(FString Selected,ESelectInfo::Type Selection);
+    UFUNCTION() void HandleContentPackageState(FString Selected,ESelectInfo::Type Selection);
     void HandleContentPackageReleaseEvents(const TArray<FOGWorldEvent>& Events);
     void HandleContentPackageAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void BuildNarrativeJournal();
