@@ -1226,6 +1226,14 @@ private:
 
     UFUNCTION()
     void OnGate12NativeOpeningAction(FName Action);
+    bool HandleLifeOpeningAction(FName Action);
+    void RefreshLifeContinuity();
+    double LastLifeContinuityPoll=-1;
+    bool bTerminalLife=false,bTerminalTransitionBusy=false;
+    FOGEntityId CurrentTerminalReceipt,ObservedTerminalReceipt;
+    FText LocalContinuityDescription;
+    FString LifeTransitionFeedback;
+    UPROPERTY(Transient) TObjectPtr<class UOGNativeWorldHistoryWidget> NativeWorldHistoryWidget;
 
     UPROPERTY(EditDefaultsOnly, Category="OfflineGame|Opening|UMG")
     bool bGate12NativeOpeningUMGEnabled = true;

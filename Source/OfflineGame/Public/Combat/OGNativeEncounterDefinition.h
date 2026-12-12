@@ -94,6 +94,10 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId WorldRulerDefeatContinuationEffect;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldDisengagementRule> WorldDisengagementRules;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference RankRules;
+    /** Optional genuine Class succession contest, resolved by this encounter's
+     * committed combat outcome. Ordinary encounters do not create an office contest. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference GrandCompetition;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference CanonicalRematch;
     /** Optional strategic commands granted by this encounter. Slot order is persistent. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RulerCommands;
     /** Canonical NPC fields; an installed AI policy supplies its own exact field contract when present. */

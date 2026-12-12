@@ -1,0 +1,227 @@
+"""Actual source-to-UAsset worker, run only in an explicitly launched existing Editor."""
+import hashlib
+import json
+import math
+import os
+import re
+import uuid
+from pathlib import Path
+import unreal
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            result.update(block)
+    return result.hexdigest()
+
+
+def read(path):
+    def fields(items):
+        result = {}
+        for key, value in items:
+            require(key not in result, 'Duplicate import plan field: ' + key)
+            result[key] = value
+        return result
+    def nonfinite(value):
+        raise ValueError('Nonfinite import input: ' + value)
+    return json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=fields, parse_constant=nonfinite)
+
+
+def file_pin(path):
+    return {'path': str(path), 'sha256': digest(path), 'bytes': str(path.stat().st_size)}
+
+
+def exact_fields(settings, expected):
+    require(set(settings) == set(expected), 'Import settings must explicitly provide exactly: ' + ', '.join(expected))
+
+
+def vector(value):
+    require(isinstance(value, list) and len(value) == 3 and
+            all(type(n) in (int, float) and math.isfinite(n) for n in value), 'Expected three finite source transform values')
+    return value
+
+
+def enum(enum_type, name):
+    require(isinstance(name, str) and re.fullmatch('[A-Z][A-Z0-9_]*', name) and hasattr(enum_type, name),
+            'Unsupported exact native enum name: ' + str(name))
+    return getattr(enum_type, name)
+
+
+def material(path, project, sources):
+    require(isinstance(path, str) and re.fullmatch(r'/Game/[A-Za-z0-9_/]+\.[A-Za-z0-9_]+', path),
+            'Static mesh material slots require exact existing source-owned material objects')
+    package, name = path.split('.')
+    require(package.rsplit('/', 1)[1] == name, 'Material must identify the actual top-level native asset')
+    source = project.parent / 'Content' / (package.removeprefix('/Game/') + '.uasset')
+    require(str(source) in sources and digest(source) == sources[str(source)], 'Material input is not byte-pinned')
+    loaded = unreal.EditorAssetLibrary.load_asset(path)
+    require(isinstance(loaded, unreal.MaterialInterface), 'Actual material asset is unavailable: ' + path)
+    return loaded
+
+
+def import_one(row, scope, project, sources):
+    name = row['relative_path']
+    require(re.fullmatch(r'[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', name), 'Invalid native output name')
+    package = scope + '/' + name
+    destination, leaf = package.rsplit('/', 1)
+    expected = package + '.' + leaf
+    require(not unreal.EditorAssetLibrary.does_asset_exist(expected), 'Native import cannot overwrite: ' + expected)
+    source = Path(row['source']['path'])
+    require(str(source) in sources and row['source']['sha256'] == sources[str(source)] and
+            digest(source) == row['source']['sha256'], 'Actual import source changed')
+    settings = row['settings']
+    kind = row['kind']
+    options = None
+    materials = []
+    if kind == 'Texture2D':
+        require(source.suffix.lower() in ('.png', '.tga', '.jpg', '.jpeg', '.bmp', '.exr'), 'Unsupported texture source format')
+        exact_fields(settings, ('srgb', 'compression_settings', 'lod_group', 'mip_gen_settings'))
+        require(type(settings['srgb']) is bool, 'Texture color space must be explicit')
+        factory = unreal.TextureFactory()
+        asset_class = unreal.Texture2D
+    elif kind == 'SoundWave':
+        require(source.suffix.lower() == '.wav', 'Only actual WAV source is admitted by this adapter')
+        exact_fields(settings, ('looping', 'volume', 'pitch'))
+        require(type(settings['looping']) is bool and type(settings['volume']) in (int, float) and
+                type(settings['pitch']) in (int, float) and math.isfinite(settings['volume']) and
+                math.isfinite(settings['pitch']) and settings['volume'] >= 0 and settings['pitch'] > 0,
+                'Explicit finite sound playback settings are required')
+        factory = unreal.SoundFactory()
+        factory.set_editor_property('auto_create_cue', False)
+        asset_class = unreal.SoundWave
+    elif kind == 'StaticMesh':
+        require(source.suffix.lower() == '.fbx', 'Only actual FBX source is admitted by this mesh adapter')
+        exact_fields(settings, ('translation_cm', 'rotation_degrees', 'uniform_scale', 'combine_meshes',
+                                'generate_lightmap_uvs', 'import_mesh_lods', 'normal_import_method',
+                                'transform_vertex_to_absolute', 'one_convex_hull_per_ucx', 'material_slots'))
+        require(type(settings['uniform_scale']) in (int, float) and math.isfinite(settings['uniform_scale']) and
+                settings['uniform_scale'] > 0, 'Actual source scale must be finite and positive')
+        for key in ('combine_meshes', 'generate_lightmap_uvs', 'import_mesh_lods',
+                    'transform_vertex_to_absolute', 'one_convex_hull_per_ucx'):
+            require(type(settings[key]) is bool, 'Mesh import options must be explicit booleans')
+        require(isinstance(settings['material_slots'], list), 'Each actual mesh material slot must be explicitly bound')
+        materials = [material(path, project, sources) for path in settings['material_slots']]
+        factory = unreal.FbxFactory()
+        options = unreal.FbxImportUI()
+        for key, value in (('automated_import_should_detect_type', False), ('import_mesh', True),
+                           ('import_as_skeletal', False), ('import_animations', False),
+                           ('import_materials', False), ('import_textures', False)):
+            options.set_editor_property(key, value)
+        options.set_editor_property('mesh_type_to_import', unreal.FBXImportType.FBXIT_STATIC_MESH)
+        data = options.get_editor_property('static_mesh_import_data')
+        for key in ('combine_meshes', 'generate_lightmap_uvs', 'import_mesh_lods',
+                    'transform_vertex_to_absolute', 'one_convex_hull_per_ucx'):
+            data.set_editor_property(key, settings[key])
+        data.set_editor_property('auto_generate_collision', False)
+        data.set_editor_property('build_nanite', False)
+        data.set_editor_property('import_translation', unreal.Vector(*vector(settings['translation_cm'])))
+        pitch, yaw, roll = vector(settings['rotation_degrees'])
+        data.set_editor_property('import_rotation', unreal.Rotator(pitch=pitch, yaw=yaw, roll=roll))
+        data.set_editor_property('import_uniform_scale', settings['uniform_scale'])
+        data.set_editor_property('normal_import_method', enum(unreal.FBXNormalImportMethod, settings['normal_import_method']))
+        asset_class = unreal.StaticMesh
+    else:
+        raise ValueError('Unsupported native asset kind; a real source adapter is required')
+    task = unreal.AssetImportTask()
+    for key, value in (('filename', str(source)), ('destination_path', destination), ('destination_name', leaf),
+                       ('automated', True), ('async_', False), ('replace_existing', False),
+                       ('replace_existing_settings', False), ('save', False), ('factory', factory)):
+        task.set_editor_property(key, value)
+    if options is not None:
+        task.set_editor_property('options', options)
+    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+    objects = list(task.get_objects())
+    require(len(objects) == 1 and isinstance(objects[0], asset_class) and
+            unreal.EditorAssetLibrary.get_path_name_for_loaded_asset(objects[0]) == expected and
+            set(task.get_editor_property('imported_object_paths')) == {expected},
+            'Importer did not produce the exact single requested asset; preserve partial output for diagnosis')
+    asset = objects[0]
+    if kind == 'Texture2D':
+        asset.set_editor_property('srgb', settings['srgb'])
+        asset.set_editor_property('compression_settings', enum(unreal.TextureCompressionSettings, settings['compression_settings']))
+        asset.set_editor_property('lod_group', enum(unreal.TextureGroup, settings['lod_group']))
+        asset.set_editor_property('mip_gen_settings', enum(unreal.TextureMipGenSettings, settings['mip_gen_settings']))
+    elif kind == 'SoundWave':
+        for key in ('looping', 'volume', 'pitch'):
+            asset.set_editor_property(key, settings[key])
+    else:
+        require(len(asset.get_editor_property('static_materials')) == len(materials),
+                'Actual mesh material slots differ from the explicit source mapping')
+        for index, value in enumerate(materials):
+            asset.set_material(index, value)
+    unreal.EditorAssetLibrary.set_metadata_tag(asset, 'NoWorld.SourceSHA256', row['source']['sha256'])
+    require(unreal.EditorAssetLibrary.save_loaded_asset(asset, only_if_is_dirty=False), 'Native imported asset could not be saved')
+    require(digest(source) == row['source']['sha256'], 'Source changed during native import')
+    output = project.parent / 'Content' / (package.removeprefix('/Game/') + '.uasset')
+    require(output.is_file() and not output.is_symlink(), 'Actual imported native source package is unavailable')
+    return dict(file_pin(output), asset=expected, kind=kind, source=row['source'], settings=settings)
+
+
+def main():
+    plan_path = Path(os.environ['NOWORLD_ASSET_IMPORT_PLAN']).resolve(strict=True)
+    receipt = Path(os.environ['NOWORLD_ASSET_IMPORT_RECEIPT']).absolute()
+    project = Path(os.environ['NOWORLD_ASSET_IMPORT_PROJECT']).resolve(strict=True)
+    require(not receipt.exists() and not receipt.is_symlink(), 'Cannot replace an import receipt')
+    require(unreal.SystemLibrary.get_engine_version().startswith('5.8.'), 'The NoWorld 5.8 native producer is required')
+    plan = read(plan_path)
+    stamp = digest(plan_path)
+    require(plan.get('schema') == 'noworld.native-asset-import/1' and
+            re.fullmatch(r'/Game/NoWorld/Packages/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)+', plan['output_root']),
+            'Invalid actual native import plan')
+    sources = {}
+    for row in plan['sources']:
+        path = Path(row['path'])
+        require(path.is_absolute() and path.resolve(strict=True) == path and row['path'] not in sources and
+                re.fullmatch('[0-9a-f]{64}', row['sha256']) and digest(path) == row['sha256'],
+                'Original native source provenance is not exact')
+        sources[row['path']] = row['sha256']
+    scope = plan['output_root']
+    root = project.parent / 'Content' / scope.removeprefix('/Game/')
+    require(root.resolve() == root and (not root.exists() or not any(root.rglob('*'))) and
+            not unreal.EditorAssetLibrary.list_assets(scope, recursive=True, include_folder=False),
+            'Actual import subtree is already occupied')
+    names = [row['relative_path'].casefold() for row in plan['assets']]
+    require(names and len(set(names)) == len(names), 'Import outputs must be unique')
+    outputs = [import_one(row, scope, project, sources) for row in plan['assets']]
+    expected_assets = {row['asset'] for row in outputs}
+    require(set(unreal.EditorAssetLibrary.list_assets(scope, recursive=True, include_folder=False)) == expected_assets,
+            'Native import introduced undeclared objects')
+    packages = {Path(row['path']) for row in outputs}
+    sidecars = []
+    for path in sorted(root.rglob('*')):
+        require(not path.is_symlink(), 'Native import output cannot be a symlink')
+        if not path.is_file() or path in packages:
+            continue
+        stem = path.with_suffix('')
+        if path.name.endswith('.m.ubulk'):
+            stem = stem.with_suffix('')
+        require(path.suffix in ('.uexp', '.ubulk', '.uptnl') and stem.with_suffix('.uasset') in packages,
+                'Native importer wrote an undeclared package or sidecar')
+        sidecars.append(file_pin(path))
+    require(digest(plan_path) == stamp and all(digest(Path(path)) == pin for path, pin in sources.items()),
+            'Pinned import inputs changed during materialization')
+    data = {'schema': 'noworld.native-asset-import-receipt/1', 'plan_sha256': stamp,
+            'package_id': plan['package_id'], 'version': plan['version'], 'project': str(project),
+            'sources': plan['sources'], 'outputs': outputs,
+            'source_package_inputs': [file_pin(path) for path in sorted(packages)],
+            'source_native_sidecar_inputs': sidecars, 'cooked': False, 'installed': False}
+    temporary = receipt.with_suffix(receipt.suffix + '.' + uuid.uuid4().hex + '.tmp')
+    try:
+        with temporary.open('xb') as stream:
+            stream.write((json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf-8'))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, receipt)
+    finally:
+        temporary.unlink(missing_ok=True)
+    unreal.log('NOWORLD_NATIVE_ASSET_IMPORT_PRODUCED=' + str(receipt))
+
+
+main()

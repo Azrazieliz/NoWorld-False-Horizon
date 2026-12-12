@@ -60,6 +60,17 @@ bool UOGSharedPoseAdaptationDefinition::ValidateDefinition_Implementation(FStrin
         { Error=TEXT("Unsupported physical pose target source."); return false; }
         if (Chain.bAlignTipToContactNormal && !Chain.TipNormalAxis.IsNormalized())
         { Error=TEXT("Contact orientation requires an explicit normalized effector axis."); return false; }
+        TSet<FName> Limited;
+        for (const auto& Limit:Chain.JointLimits)
+        {
+            if (Limit.Bone.IsNone() || Limited.Contains(Limit.Bone) || !Chain.Bones.Contains(Limit.Bone) ||
+                Limit.TwistAxis.ContainsNaN() || !Limit.TwistAxis.IsNormalized() ||
+                !FMath::IsFinite(Limit.MaximumSwingDegrees) || Limit.MaximumSwingDegrees<0 || Limit.MaximumSwingDegrees>180 ||
+                !FMath::IsFinite(Limit.MinimumTwistDegrees) || !FMath::IsFinite(Limit.MaximumTwistDegrees) ||
+                Limit.MinimumTwistDegrees<-180 || Limit.MaximumTwistDegrees>180 || Limit.MinimumTwistDegrees>Limit.MaximumTwistDegrees)
+            { Error=TEXT("Joint limits require actual chain bones, a normalized reference axis and ordered authored angular ranges."); return false; }
+            Limited.Add(Limit.Bone);
+        }
     }
     return true;
 }

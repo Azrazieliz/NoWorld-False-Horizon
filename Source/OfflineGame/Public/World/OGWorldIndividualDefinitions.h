@@ -58,7 +58,8 @@ public:
 UENUM(BlueprintType)
 enum class EOGIndividualLifeTransition : uint8
 {
-    History, Promote, Incapacitate, Capture, Missing, Recover, Die, Resurrect, Recruit, Release, Heroify
+    History, Promote, Incapacitate, Capture, Missing, Recover, Die, Resurrect, Recruit, Release, Heroify,
+    ExistentialDestroy, Regress, Reincarnate, Terminate
 };
 
 /** Causal individual history and availability; no rank/skill progression engine
@@ -75,6 +76,10 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> SubjectKinds;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString EligibilityJson;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGIndividualLifeTransition Transition=EOGIndividualLifeTransition::History;
+    /** Sourced individual metaphysics, retained through death. Exceptional
+     * destruction, Regression, reincarnation and termination require this law. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference ContinuityLaw;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ContinuityRouteId;
     /** A source_primary / subject / payload.<entity-id-field> binding. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ActorBinding=TEXT("source_primary");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ConditionChangesJson=TEXT("{}");

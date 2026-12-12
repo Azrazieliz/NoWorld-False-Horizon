@@ -80,6 +80,9 @@ struct OFFLINEGAME_API FOGTurnBattleState
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FOGEntityId BattleId;
     UPROPERTY(BlueprintReadOnly) FOGContentId EncounterDefinitionId;
+    /** Real authored role assignments survive history/recovery. Empty on older
+     * encounters; no rematch invents a lost assignment from a display label. */
+    UPROPERTY() TMap<FOGEntityId,FName> ParticipantRoles;
 
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCombatExecutionMode ExecutionMode=EOGCombatExecutionMode::Turn;
     /** Local gameplay milliseconds; menu/offline calendar time cannot silently advance an active cast. */
@@ -465,6 +468,8 @@ private:
     // Narrow read-only intelligence adapter; rejects external/native state
     // before copying and never publishes a candidate over this live battle.
     friend class FOGCombatCandidateEvaluation;
+    // Historical exercises own a detached native battle and no World writer.
+    friend class FOGHistoricalCombatReplay;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGWorldCheckpointCastAuthorityTest;
     friend struct FOGCombatSequenceBoundaryFixture;

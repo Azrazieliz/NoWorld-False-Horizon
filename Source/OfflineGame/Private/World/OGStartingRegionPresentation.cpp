@@ -6579,6 +6579,7 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeRulerUMG(bool bShouldShow)
 
 void AOGWorldPresentationHud::OnGate12NativeOpeningAction(FName Action)
 {
+    if (HandleLifeOpeningAction(Action)) { LastNativeOpeningRefreshAtSeconds=-1000.0; return; }
     // Keep ONE authoritative action implementation: native Slate controls
     // dispatch to the existing canonical Canvas/World handler, including
     // the two-phase recovery-first world reset.
@@ -6652,6 +6653,7 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeOpeningUMG(
     Gate12NativeOpeningWidget->RefreshOpening(
         bActualRuler, bHasWorld, !RecoveryFiles.IsEmpty(),
         !Imports.IsEmpty(), Profile.bReducedMotion, OpeningPage);
+    Gate12NativeOpeningWidget->RefreshContinuity(LocalContinuityDescription,bTerminalLife,LifeTransitionFeedback);
     if (!Gate12NativeOpeningWidget->IsInViewport())
         Gate12NativeOpeningWidget->AddToViewport(50);
 }
@@ -9021,6 +9023,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
 void AOGWorldPresentationHud::DrawHUD()
 {
     Super::DrawHUD();
+    RefreshLifeContinuity();
 
     if (!Canvas)
     {

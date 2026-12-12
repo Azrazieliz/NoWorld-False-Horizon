@@ -1,6 +1,7 @@
 #include "Intelligence/OGIntelligenceService.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "Intelligence/OGIntelligenceContinuityService.h"
+#include "Intelligence/OGNarrativeAuthorshipService.h"
 #include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Intelligence/OGDispatchCandidateEvaluation.h"
 #include "Intelligence/OGIntelligenceLearnedTechniqueContext.h"
@@ -207,6 +208,20 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     Out->SetStringField(TEXT("perspective_kind"),Kind.ToString());
     Out->SetStringField(TEXT("perspective"),D.Perspective==EOGIntelligencePerspective::Individual?TEXT("individual_beliefs"):TEXT("world_author"));
     Out->SetStringField(TEXT("objective"),D.Objective.ToString());
+    auto OperativeRoles=MakeShared<FJsonObject>();
+    for (const auto& Role:D.OperativeRoles)
+    {
+        auto R=MakeShared<FJsonObject>(); R->SetStringField(TEXT("namespace"),Role.Namespace);
+        R->SetStringField(TEXT("revision"),Role.Revision); R->SetStringField(TEXT("operation"),Role.Operation);
+        R->SetStringField(TEXT("interface"),Role.Interface);
+        OperativeRoles->SetObjectField(Role.Role.ToString(),R);
+    }
+    Out->SetObjectField(TEXT("operative_roles"),OperativeRoles);
+    auto WorkEnvelope=MakeShared<FJsonObject>();
+    WorkEnvelope->SetNumberField(TEXT("maximum_plan_nodes"),D.MaximumPlanNodes);
+    WorkEnvelope->SetNumberField(TEXT("maximum_authorship_records"),D.MaximumAuthorshipRecords);
+    WorkEnvelope->SetNumberField(TEXT("maximum_authorship_bytes"),D.MaximumAuthorshipBytes);
+    Out->SetObjectField(TEXT("work_envelope"),WorkEnvelope);
     if (D.bAllowDomainInquiries)
     {
         auto Inquiry=MakeShared<FJsonObject>(); Inquiry->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-domain-inquiry.v1"));
@@ -622,6 +637,12 @@ bool FOGIntelligenceService::Prepare(const FOGEntityId& Job,int64 Tick,int64 Pro
     FOGIntelligenceContinuityService Continuity(Store); FObject Notes;
     if (!Continuity.Project(*Definition,Out.DefinitionFingerprint,Out.ThreadId,MemoryContext,Notes,Error)) return false;
     Snapshot->SetObjectField(TEXT("continuity_memory"),Notes);
+    if (!Definition->AuthorshipRules.IsEmpty())
+    {
+        FObject Narrative;
+        if (!FOGNarrativeAuthorshipService(Store,Host).Project(*Definition,Out.PerspectiveId,Out.ThreadId,MemoryContext,Narrative,Error)) return false;
+        Snapshot->SetObjectField(TEXT("authorship_memory"),Narrative);
+    }
     if (!Hash(Canonical(Snapshot),Out.GroundingStamp,Error)) return false;
     EvaluationFeedback(State,Snapshot);
     if (!Hash(Canonical(Snapshot),Out.ContextStamp,Error)) return false;
@@ -724,7 +745,7 @@ bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObje
     TArray<FPlanNode>& OrderedPlan,FString& Error)
 {
     OrderedPlan.Reset();
-    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity")},Error)) return false;
+    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity"),TEXT("authorship")},Error)) return false;
     FString Schema;
     if (!Proposal->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-proposal.v1"))
     { Error=TEXT("The intelligence result does not implement the installed NoWorld proposal contract."); return false; }
@@ -1074,7 +1095,14 @@ bool FOGIntelligenceService::RevalidatePrepared(const FOGIntelligencePreparedJob
     auto MemoryContext=RuleContext(P.PerspectiveId,Cause,Tick,Current); MemoryContext.PackageHost=Host;
     FOGIntelligenceContinuityService Continuity(Store); FObject Notes;
     if (!Continuity.Project(D,P.DefinitionFingerprint,P.ThreadId,MemoryContext,Notes,Error)) return false;
-    Current->SetObjectField(TEXT("continuity_memory"),Notes); EvaluationFeedback(State,Current); FString Stamp;
+    Current->SetObjectField(TEXT("continuity_memory"),Notes);
+    if (!D.AuthorshipRules.IsEmpty())
+    {
+        FObject Narrative;
+        if (!FOGNarrativeAuthorshipService(Store,Host).Project(D,P.PerspectiveId,P.ThreadId,MemoryContext,Narrative,Error)) return false;
+        Current->SetObjectField(TEXT("authorship_memory"),Narrative);
+    }
+    EvaluationFeedback(State,Current); FString Stamp;
     if (!Hash(Canonical(Current),Stamp,Error)) return false;
     if (Stamp!=P.ContextStamp) { Error=TEXT("Relevant canonical knowledge or circumstances changed; the proposal must be reconsidered."); return false; }
     return true;
@@ -1104,6 +1132,16 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     }
     if (Id(Proposal,TEXT("job_id"))!=P.JobId || !Proposal->TryGetStringField(TEXT("context_stamp"),Stamp) || Stamp!=P.ContextStamp)
     { Error=TEXT("Intelligence output is not bound to the exact canonical request."); return false; }
+    FString OutputSchema;
+    if (Proposal->TryGetStringField(TEXT("schema"),OutputSchema) && OutputSchema==TEXT("noworld.intelligence-unavailable.v1"))
+    {
+        FString Reason;
+        if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("reason"),TEXT("missing_roles"),TEXT("retained_analysis")},Error) ||
+            !Proposal->TryGetStringField(TEXT("reason"),Reason) || Reason.IsEmpty() ||
+            !Proposal->HasTypedField<EJson::Array>(TEXT("missing_roles"))) return false;
+        Error=FString::Printf(TEXT("The retained operational intelligence is waiting for its actual competence or evidence: %s"),*Reason);
+        return false;
+    }
     TArray<FPlanNode> Nodes;
     if (!Plan(Proposal,D,Current,Nodes,Error)) return false;
     auto C=RuleContext(P.PerspectiveId,Cause,Tick,Current); C.PackageHost=Host;
@@ -1165,9 +1203,10 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         AppliedNodes.Add(Node.Id,NodeReceipt);
     }
     if (!Continuity.Apply(P,Proposal,C,AppliedNodes,Error)) return false;
+    if (!FOGNarrativeAuthorshipService(Store,Host).Apply(P,Proposal,C,AppliedNodes,Error)) return false;
     bool Goal=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,D.GoalSatisfiedJson,C,Goal,Error)) return false;
-    State->SetStringField(TEXT("status"),Nodes.IsEmpty()?TEXT("no_action"):TEXT("applied"));
+    State->SetStringField(TEXT("status"),Nodes.IsEmpty() && !Proposal->HasField(TEXT("authorship"))?TEXT("no_action"):TEXT("applied"));
     State->SetObjectField(TEXT("accepted_proposal"),Proposal); State->SetArrayField(TEXT("applied_node_receipts"),Applied);
     State->SetBoolField(TEXT("deterministic_fallback"),Deterministic); State->SetBoolField(TEXT("goal_satisfied"),Goal);
     State->SetStringField(TEXT("settled_tick"),LexToString(Tick));
@@ -1671,6 +1710,17 @@ bool FOGIntelligenceService::Defer(const FOGIntelligencePreparedJob& P,const FOG
         FObject Reply; FString ParseError; const FObject* Proposal=nullptr;
         if (Parse(Result.ReplyJson,Reply,ParseError) && Reply->TryGetObjectField(TEXT("result"),Proposal))
         {
+            FString Schema,Stamp;
+            if ((*Proposal)->TryGetStringField(TEXT("schema"),Schema) && Schema==TEXT("noworld.intelligence-unavailable.v1") &&
+                Id(*Proposal,TEXT("job_id"))==P.JobId && (*Proposal)->TryGetStringField(TEXT("context_stamp"),Stamp) && Stamp==P.ContextStamp)
+            {
+                // A missing learned competence is not a rejected creative plan.
+                // Keep its actual analysis for later resumption, without spending
+                // repeated replans or marking fictional execution as successful.
+                State->SetObjectField(TEXT("unavailable_competence"),*Proposal);
+                State->SetStringField(TEXT("unavailable_native_receipt_json"),Result.ReplyJson);
+                return Store.UpsertEntity(P.JobId,TEXT("intelligence_job"),Tick,Json(State),Error);
+            }
             auto Feedback=MakeShared<FJsonObject>(); Feedback->SetStringField(TEXT("context_stamp"),P.ContextStamp);
             Feedback->SetStringField(TEXT("grounding_stamp"),P.GroundingStamp); Feedback->SetStringField(TEXT("reason"),Reason);
             Feedback->SetStringField(TEXT("world_tick"),LexToString(Tick)); Feedback->SetBoolField(TEXT("applied"),false);

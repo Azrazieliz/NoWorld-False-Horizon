@@ -919,9 +919,13 @@ bool FOGSQLiteWorldStore::OpenExisting(const FString& AbsoluteDatabasePath, FStr
 {
     return OpenInternal(AbsoluteDatabasePath, false, OutError);
 }
+bool FOGSQLiteWorldStore::OpenReadOnlyExisting(const FString& AbsoluteDatabasePath,FString& OutError)
+{
+    return OpenInternal(AbsoluteDatabasePath,false,OutError,true);
+}
 
 bool FOGSQLiteWorldStore::OpenInternal(
-    const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError)
+    const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError,bool ReadOnly)
 {
     Close();
     OutError.Reset();
@@ -945,7 +949,7 @@ bool FOGSQLiteWorldStore::OpenInternal(
     const int32 OpenResult = sqlite3_open_v2(
         PathUtf8.Get(),
         &Database,
-        SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | (bAllowCreate ? SQLITE_OPEN_CREATE : 0),
+        (ReadOnly?SQLITE_OPEN_READONLY:SQLITE_OPEN_READWRITE) | SQLITE_OPEN_FULLMUTEX | (bAllowCreate && !ReadOnly ? SQLITE_OPEN_CREATE : 0),
         nullptr);
 
     if (OpenResult != SQLITE_OK || Database == nullptr)
@@ -955,7 +959,7 @@ bool FOGSQLiteWorldStore::OpenInternal(
         return false;
     }
 
-    DatabasePath = AbsoluteDatabasePath;
+    DatabasePath = AbsoluteDatabasePath; bReadOnlyImage=ReadOnly;
     sqlite3_extended_result_codes(Database, 1);
     sqlite3_busy_timeout(Database, 5000);
 
@@ -980,6 +984,16 @@ bool FOGSQLiteWorldStore::OpenInternal(
         }
     }
 
+    if (ReadOnly)
+    {
+        if (GetSchemaVersion(OutError)!=LatestSchemaVersion() ||
+            !ExecuteSql(TEXT("PRAGMA query_only = ON;"),OutError))
+        {
+            if (OutError.IsEmpty()) OutError=TEXT("This history requires a compatible application version.");
+            Close(); return false;
+        }
+        return true;
+    }
     if (!ExecuteSql(TEXT("PRAGMA foreign_keys = ON;"), OutError) ||
         !ExecuteSql(TEXT("PRAGMA journal_mode = WAL;"), OutError) ||
         !ExecuteSql(TEXT("PRAGMA synchronous = NORMAL;"), OutError) ||
@@ -1058,6 +1072,7 @@ void FOGSQLiteWorldStore::Close()
     PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
     if (Database == nullptr)
     {
+        bReadOnlyImage=false;
         DatabasePath.Reset();
         bTransactionActive = false;
         TransactionDepth = 0;
@@ -1077,7 +1092,7 @@ void FOGSQLiteWorldStore::Close()
     }
 
     char* ErrorMessage = nullptr;
-    sqlite3_exec(Database, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, &ErrorMessage);
+    if (!bReadOnlyImage) sqlite3_exec(Database, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, &ErrorMessage);
     if (ErrorMessage)
     {
         sqlite3_free(ErrorMessage);
@@ -1085,6 +1100,7 @@ void FOGSQLiteWorldStore::Close()
 
     sqlite3_close_v2(Database);
     Database = nullptr;
+    bReadOnlyImage=false;
     DatabasePath.Reset();
     TransactionDepth = 0;
 }

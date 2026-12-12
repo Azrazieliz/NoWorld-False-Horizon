@@ -1,0 +1,446 @@
+#include "UI/OGNativeAcquisitionPlanWidget.h"
+#include "UI/OGNativeUiStyle.h"
+#include "UI/OGNativeUiContent.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/Border.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/Overlay.h"
+#include "Components/SafeZone.h"
+#include "Components/ScrollBox.h"
+#include "Components/SizeBox.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
+#include "Engine/GameInstance.h"
+#include "InputCoreTypes.h"
+#include "Misc/CoreDelegates.h"
+#include "Misc/LexFromString.h"
+#include "Persistence/OGWorldStore.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGGate12RulerSessionSubsystem.h"
+
+namespace
+{
+bool ExactInteger(const FString& Text,int64 Minimum,int64& Out)
+{
+    if (Text.IsEmpty()) return false;
+    for (TCHAR C:Text) if (C<TEXT('0') || C>TEXT('9')) return false;
+    return LexTryParseString(Out,*Text) && Out>=Minimum && LexToString(Out)==Text;
+}
+FString PlanStatus(const FOGAcquisitionPlanView& Plan,bool Running)
+{
+    if (Plan.Status==TEXT("active")) return Running?TEXT("Drawing"):TEXT("Ready to continue");
+    if (Plan.Status==TEXT("quantity_reached")) return TEXT("Quantity reached");
+    if (Plan.Status==TEXT("target_reached")) return TEXT("Target reached");
+    if (Plan.Status==TEXT("budget_reached")) return TEXT("Spending limit reached");
+    if (Plan.Status==TEXT("unavailable")) return TEXT("Paused: acquisition unavailable");
+    if (Plan.Status==TEXT("cancelled")) return TEXT("Cancelled");
+    return TEXT("Saved plan");
+}
+bool HasTarget(const FOGAcquisitionPlanRequest& Request)
+{ return Request.TargetIdentityId.IsValid() || Request.TargetVersionId.IsValid() ||
+    !Request.MinimumRarity.IsNone() || Request.bRequireFeatured; }
+}
+
+void UOGAcquisitionPlanButton::Invoke() { if (Panel) Panel->Invoke(Action,Generation); }
+void UOGAcquisitionPlanInput::Changed(const FText& Text) { if (Panel) Panel->Edit(Field,Text.ToString(),Generation); }
+void UOGAcquisitionPlanSelector::Changed(FString Value,ESelectInfo::Type) { if (Panel) Panel->Select(Field,Value,Generation); }
+
+void UOGNativeAcquisitionPlanWidget::NativeOnInitialized()
+{
+    Super::NativeOnInitialized(); SetIsFocusable(true);
+    auto* Safe=WidgetTree->ConstructWidget<USafeZone>(); WidgetTree->RootWidget=Safe;
+    auto* Canvas=WidgetTree->ConstructWidget<UCanvasPanel>(); Safe->AddChild(Canvas);
+    auto* Scrim=WidgetTree->ConstructWidget<UBorder>(); Scrim->SetBrushColor(FLinearColor(.008f,.009f,.018f,.96f));
+    auto* S=Canvas->AddChildToCanvas(Scrim); S->SetAnchors(FAnchors(0,0,1,1)); S->SetOffsets(FMargin(0));
+    auto* Scroll=WidgetTree->ConstructWidget<UScrollBox>();
+    Body=WidgetTree->ConstructWidget<UVerticalBox>(); Scroll->AddChild(Body);
+    auto* Pad=WidgetTree->ConstructWidget<UBorder>(); Pad->SetBrushColor(FLinearColor::Transparent);
+    Pad->SetPadding(FMargin(20)); Pad->AddChild(Scroll);
+    auto* Frame=FOGNativeUiStyle::Surface(*WidgetTree,Pad,EOGNativeSurface::Panel);
+    S=Canvas->AddChildToCanvas(Frame); S->SetAnchors(FAnchors(.04f,.035f,.96f,.965f)); S->SetOffsets(FMargin(0));
+}
+void UOGNativeAcquisitionPlanWidget::NativeConstruct()
+{
+    Super::NativeConstruct();
+    Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::Release);
+    BackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(this,&ThisClass::Background);
+}
+void UOGNativeAcquisitionPlanWidget::NativeDestruct()
+{
+    bRunning=false; ++ViewSerial;
+    if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(BackgroundHandle); BackgroundHandle.Reset();
+    Super::NativeDestruct();
+}
+void UOGNativeAcquisitionPlanWidget::Open(const FOGEntityId& Ruler,const FOGGachaBannerDefinition& Source)
+{
+    Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    Owner=Ruler; Banner=Source; bSourceChanged=false; BoundStore=Core.IsValid()?Core->GetWorldStore():nullptr;
+    FOGCanonicalReadStamp Stamp;
+    if (!BoundStore || !BoundStore->TryGetCanonicalReadStamp(Stamp)) { Release(); return; }
+    BoundDatabaseEpoch=Stamp.DatabaseEpoch;
+    Draft={}; Draft.RulerId=Owner; Draft.BannerId=Banner.BannerId;
+    Inputs.Reset(); Inputs.Add(TEXT("quantity"),TEXT("10")); Inputs.Add(TEXT("matches"),TEXT("1"));
+    Inputs.Add(TEXT("budget:")+Banner.CurrencyId.ToString(),TEXT("0"));
+    for (const auto& Id:Banner.CompatibleTicketIds) Inputs.Add(TEXT("budget:")+Id.ToString(),TEXT("0"));
+    if (auto* Library=UOGDefinitionLibrary::Get()) LibraryRevision=Library->GetRevision();
+    ReadSaved(); Rebuild(); SetKeyboardFocus();
+}
+bool UOGNativeAcquisitionPlanWidget::Resolve(FString& Error) const
+{
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    FOGCanonicalReadStamp Stamp;
+    if (!Core.IsValid() || !Core->IsCoreReady() || Core->GetWorldStore()!=BoundStore || !BoundStore ||
+        !BoundStore->TryGetCanonicalReadStamp(Stamp) || Stamp.DatabaseEpoch!=BoundDatabaseEpoch ||
+        !Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Owner ||
+        Session->CurrentDestination!=EOGRulerPrimaryDestination::Gacha)
+    { Error=TEXT("Return to acquisition in your current World to continue this saved plan."); return false; }
+    return true;
+}
+void UOGNativeAcquisitionPlanWidget::Release()
+{
+    bRunning=false; ++ViewSerial; BoundStore=nullptr; BoundDatabaseEpoch=0; Owner={};
+    Review={}; Active={}; Saved.Reset(); RecentResults.Reset(); bSubmitted=false; RemoveFromParent();
+}
+void UOGNativeAcquisitionPlanWidget::Close() { bRunning=false; RemoveFromParent(); }
+void UOGNativeAcquisitionPlanWidget::Background()
+{ bRunning=false; Feedback=TEXT("Drawing paused. Continue when you return."); bRefresh=true; }
+void UOGNativeAcquisitionPlanWidget::ClearReview()
+{ if (!bSubmitted) { Review={}; Draft.RequestId={}; Draft.Seed=0; } }
+void UOGNativeAcquisitionPlanWidget::NativeTick(const FGeometry& Geometry,float Delta)
+{
+    Super::NativeTick(Geometry,Delta); FString Error;
+    if (!Resolve(Error)) { Release(); return; }
+    if (auto* Library=UOGDefinitionLibrary::Get(); Library && LibraryRevision!=Library->GetRevision())
+    {
+        LibraryRevision=Library->GetRevision(); bRunning=false; bSourceChanged=true; ClearReview();
+        Feedback=TEXT("Available content changed. Reopen this banner before creating a new plan; existing plans retain their original terms.");
+        bRefresh=true;
+    }
+    if (bRefresh && !bBusy) { bRefresh=false; Rebuild(); }
+    if (bRunning && !bBusy && IsInViewport() && GetVisibility()==ESlateVisibility::Visible &&
+        FPlatformTime::Seconds()>=NextAdvance) Advance();
+}
+FReply UOGNativeAcquisitionPlanWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key)
+{
+    if (Key.GetKey()==EKeys::Escape || Key.GetKey()==EKeys::Android_Back || Key.GetKey()==EKeys::Gamepad_FaceButton_Right)
+    { Close(); return FReply::Handled(); }
+    return Super::NativeOnKeyDown(Geometry,Key);
+}
+void UOGNativeAcquisitionPlanWidget::ReadSaved()
+{
+    FString Error; TArray<FOGAcquisitionPlanView> Read;
+    if (!Resolve(Error) || !Core->ReadAcquisitionPlans(Read,Error))
+    { Feedback=FOGNativeUiStyle::ActionFailure(TEXT("acquisition"),Error).ToString(); return; }
+    Saved.Reset(); for (const auto& Plan:Read) if (Plan.Request.BannerId==Banner.BannerId) Saved.Add(Plan);
+    Saved.Sort([](const auto& A,const auto& B)
+    { return A.UpdatedWorldTick!=B.UpdatedWorldTick?A.UpdatedWorldTick>B.UpdatedWorldTick:
+        A.Request.RequestId.ToString()<B.Request.RequestId.ToString(); });
+    const FOGEntityId Wanted=Active.Request.RequestId.IsValid()?Active.Request.RequestId:Draft.RequestId;
+    if (const auto* Found=Saved.FindByPredicate([&](const auto& Plan){return Plan.Request.RequestId==Wanted;}))
+    { Active=*Found; bSubmitted=false; Review={}; }
+}
+FString UOGNativeAcquisitionPlanWidget::IdentityName(const FOGContentId& Id) const
+{
+    if (!Id.IsValid()) return TEXT("Any Identity");
+    FOGNativeUiLabel Label;
+    if (UOGNativeUiContentDefinition::FindLabel(TEXT("identity"),Id,Label)) return Label.Label.ToString();
+    if (UOGNativeUiContentDefinition::FindLabel(TEXT("character"),Id,Label)) return Label.Label.ToString();
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    const auto* Identity=Session?Session->OwnedRoster.FindByPredicate([&](const auto& Row){return Row.IdentityId==Id;}):nullptr;
+    return Identity && !Identity->DisplayNameKey.IsEmpty()?Identity->DisplayNameKey:TEXT("Name unavailable");
+}
+FString UOGNativeAcquisitionPlanWidget::ResourceName(const FOGContentId& Id) const
+{
+    return UOGNativeUiContentDefinition::LabelOr(TEXT("resource"),Id,FText::FromString(
+        Id==Banner.CurrencyId?TEXT("Banner currency"):TEXT("Compatible single-pull ticket"))).ToString();
+}
+void UOGNativeAcquisitionPlanWidget::Text(const FString& Value,ETextJustify::Type Align,bool Heading)
+{
+    if (!Body || Value.IsEmpty()) return;
+    auto* Label=WidgetTree->ConstructWidget<UTextBlock>(); Label->SetText(FText::FromString(Value));
+    FOGNativeUiStyle::StyleText(*Label,Heading?EOGNativeTextRole::Heading:EOGNativeTextRole::Body);
+    Label->SetJustification(Align); Body->AddChildToVerticalBox(Label)->SetPadding(FMargin(0,7));
+}
+void UOGNativeAcquisitionPlanWidget::Button(const FString& Caption,const FString& Action,bool Enabled)
+{
+    auto* B=WidgetTree->ConstructWidget<UOGAcquisitionPlanButton>(); B->Panel=this; B->Action=Action; B->Generation=ViewSerial;
+    FOGNativeUiStyle::SkinButton(*B); B->SetIsEnabled(Enabled && !bBusy);
+    auto* Label=WidgetTree->ConstructWidget<UTextBlock>(); Label->SetText(FText::FromString(Caption));
+    FOGNativeUiStyle::StyleText(*Label,EOGNativeTextRole::Body,true); Label->SetJustification(ETextJustify::Center);
+    auto* Size=WidgetTree->ConstructWidget<USizeBox>(); Size->SetMinDesiredHeight(48); Size->AddChild(Label); B->AddChild(Size);
+    B->OnClicked.AddDynamic(B,&UOGAcquisitionPlanButton::Invoke);
+    Body->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,B,EOGNativeSurface::Action))->SetPadding(FMargin(0,4));
+}
+void UOGNativeAcquisitionPlanWidget::Input(const FString& Label,const FString& Field)
+{
+    Text(Label); auto* Edit=WidgetTree->ConstructWidget<UOGAcquisitionPlanInput>();
+    FOGNativeUiStyle::StyleSearch(*Edit); Edit->SetText(FText::FromString(Inputs.FindRef(Field)));
+    Edit->Panel=this; Edit->Field=Field; Edit->Generation=ViewSerial;
+    Edit->OnTextChanged.AddDynamic(Edit,&UOGAcquisitionPlanInput::Changed);
+    auto* Size=WidgetTree->ConstructWidget<USizeBox>(); Size->SetMinDesiredHeight(48); Size->AddChild(Edit);
+    Body->AddChildToVerticalBox(Size)->SetPadding(FMargin(0,4));
+}
+void UOGNativeAcquisitionPlanWidget::Selector(FName Field,const FString& Label,const TArray<FString>& Options,const FString& Selected)
+{
+    Text(Label); auto* Select=WidgetTree->ConstructWidget<UOGAcquisitionPlanSelector>();
+    for (const auto& Option:Options) Select->AddOption(Option);
+    Select->SetSelectedOption(Selected); Select->Panel=this; Select->Field=Field; Select->Generation=ViewSerial;
+    Select->OnSelectionChanged.AddDynamic(Select,&UOGAcquisitionPlanSelector::Changed);
+    auto* Size=WidgetTree->ConstructWidget<USizeBox>(); Size->SetMinDesiredHeight(48); Size->AddChild(Select);
+    Body->AddChildToVerticalBox(Size)->SetPadding(FMargin(0,4));
+}
+
+void UOGNativeAcquisitionPlanWidget::Rebuild()
+{
+    if (!Body) return;
+    ++ViewSerial; Body->ClearChildren(); ProgressText=SpendingText=ResultsText=nullptr;
+    Choices.Reset(); Rarities.Reset();
+    Text(TEXT("ACQUISITION PLAN"),ETextJustify::Center,true);
+    Text(TEXT("Choose a quantity, exact spending limits and an optional stopping target. Each result is saved before the next draw. Closing this screen pauses drawing."));
+    if (!Feedback.IsEmpty()) Text(Feedback);
+    Button(TEXT("CLOSE"),TEXT("close"));
+    if (Active.Request.RequestId.IsValid())
+    {
+        const auto Line=[&]()
+        {
+            auto* Label=WidgetTree->ConstructWidget<UTextBlock>();
+            FOGNativeUiStyle::StyleText(*Label,EOGNativeTextRole::Body);
+            Body->AddChildToVerticalBox(Label)->SetPadding(FMargin(0,8)); return Label;
+        };
+        ProgressText=Line(); SpendingText=Line(); ResultsText=Line(); RefreshProgress();
+        const auto& R=Active.Request;
+        if (HasTarget(R))
+        {
+            FString Target=TEXT("Stop after ")+LexToString(R.MatchingResults)+TEXT(" matching new result(s)");
+            if (R.TargetIdentityId.IsValid()) Target+=TEXT(" · ")+IdentityName(R.TargetIdentityId);
+            if (R.TargetVersionId.IsValid()) Target+=TEXT(" · selected form");
+            if (!R.MinimumRarity.IsNone()) Target+=TEXT(" · ")+R.MinimumRarity.ToString()+TEXT(" or higher");
+            if (R.bRequireFeatured) Target+=TEXT(" · featured");
+            Text(Target);
+        }
+        if (bRunning) Button(TEXT("PAUSE DRAWING"),TEXT("pause"));
+        else if (Active.CanAdvance() || Active.Status==TEXT("unavailable")) Button(TEXT("CONTINUE SAVED PLAN"),TEXT("resume"));
+        if (Active.CanAdvance() || Active.Status==TEXT("unavailable") || Active.Status==TEXT("budget_reached"))
+            Button(TEXT("CANCEL REMAINING DRAWS"),TEXT("cancel"));
+        Button(TEXT("RETURN TO PLANS"),TEXT("plans")); return;
+    }
+    if (bSubmitted)
+    {
+        Text(TEXT("This submitted plan keeps its original limits. Recover its saved state before starting another plan."));
+        Button(TEXT("RECOVER SUBMITTED PLAN"),TEXT("confirm")); return;
+    }
+    if (Review.Request.RequestId.IsValid())
+    {
+        Text(TEXT("REVIEW"),ETextJustify::Left,true);
+        Text(FString::Printf(TEXT("At most %lld draw(s). Current balances and these limits can fund up to %lld draw(s)."),
+            Review.Request.MaximumPulls,Review.AffordablePulls));
+        for (const auto& Budget:Review.Request.Budgets)
+        {
+            const auto* Available=Review.Available.FindByPredicate([&](const auto& Row){return Row.ResourceId==Budget.ResourceId;});
+            Text(ResourceName(Budget.ResourceId)+FString::Printf(TEXT(" · spend no more than %lld · currently owned %lld"),
+                Budget.MaximumSpend,Available?Available->MaximumSpend:0));
+        }
+        if (Review.NextPaymentResource.IsValid()) Text(TEXT("First draw: ")+LexToString(Review.NextPaymentAmount)+TEXT(" ")+ResourceName(Review.NextPaymentResource));
+        if (HasTarget(Draft))
+        {
+            FString Target=TEXT("Stop immediately after ")+LexToString(Draft.MatchingResults)+TEXT(" new matching result(s)");
+            if (Draft.TargetIdentityId.IsValid()) Target+=TEXT(" · ")+IdentityName(Draft.TargetIdentityId);
+            if (Draft.TargetVersionId.IsValid()) Target+=TEXT(" · selected form");
+            if (!Draft.MinimumRarity.IsNone()) Target+=TEXT(" · ")+Draft.MinimumRarity.ToString()+TEXT(" or higher");
+            if (Draft.bRequireFeatured) Target+=TEXT(" · featured");
+            Text(Target+TEXT(". All selected conditions must match the same result."));
+        }
+        Text(TEXT("Compatible single-pull tickets are used in this banner's normal priority, within each limit. Existing probabilities, pity and ten-pull floors still apply. Multi-pull, guaranteed and selector tickets use their separate controls."));
+        for (const auto& Missing:Review.MissingRequirements) Text(Missing);
+        Button(TEXT("CONFIRM AND BEGIN"),TEXT("confirm"),Review.bCanStart);
+        Button(TEXT("EDIT LIMITS"),TEXT("edit")); return;
+    }
+    if (!Saved.IsEmpty())
+    {
+        Text(TEXT("SAVED PLANS"),ETextJustify::Left,true);
+        for (int32 I=0;I<Saved.Num();++I)
+        {
+            const auto& Plan=Saved[I];
+            Button(FString::Printf(TEXT("%s · %lld / %lld draws · %lld target matches"),
+                *PlanStatus(Plan,false),Plan.CompletedPulls,Plan.Request.MaximumPulls,Plan.MatchedResults),TEXT("saved:")+LexToString(I));
+        }
+    }
+    Text(TEXT("NEW PLAN"),ETextJustify::Left,true);
+    Input(TEXT("Maximum number of draws"),TEXT("quantity"));
+    TArray<FOGContentId> Resources=Banner.CompatibleTicketIds; Resources.AddUnique(Banner.CurrencyId);
+    for (const auto& Resource:Resources)
+    {
+        int64 Balance=0; bool Found=false; FString Error;
+        if (!BoundStore->TryReadResourceBalance(Owner,Resource,Found,Balance,Error,Core->GetCanonicalWorldTick()))
+        { Text(TEXT("Current balance is unavailable. Reopen this screen before reviewing.")); continue; }
+        Input(ResourceName(Resource)+FString::Printf(TEXT(" · %lld owned · maximum to spend"),Found?Balance:0),TEXT("budget:")+Resource.ToString());
+    }
+    Text(TEXT("Optional target"),ETextJustify::Left,true);
+    Text(TEXT("Leave all target conditions empty to stop at the quantity or spending limit. Selected conditions must all match the same draw."));
+    TArray<FString> IdentityOptions={TEXT("Any Identity")}; Choices.FindOrAdd(TEXT("identity")).Add(IdentityOptions[0],{});
+    FString SelectedIdentity=IdentityOptions[0]; TSet<FOGContentId> Seen;
+    for (const auto& Entry:Banner.Entries)
+    {
+        if (Entry.Weight<=0 || Seen.Contains(Entry.IdentityId)) continue;
+        Seen.Add(Entry.IdentityId);
+        const FString Caption=IdentityName(Entry.IdentityId)+FString::Printf(TEXT(" · option %d"),IdentityOptions.Num());
+        IdentityOptions.Add(Caption); Choices.FindOrAdd(TEXT("identity")).Add(Caption,Entry.IdentityId);
+        if (Entry.IdentityId==Draft.TargetIdentityId) SelectedIdentity=Caption;
+    }
+    Selector(TEXT("identity"),TEXT("Identity"),IdentityOptions,SelectedIdentity);
+    TArray<FString> VersionOptions={TEXT("Any form")}; Choices.FindOrAdd(TEXT("version")).Add(VersionOptions[0],{});
+    FString SelectedVersion=VersionOptions[0]; Seen.Reset();
+    for (const auto& Entry:Banner.Entries)
+    {
+        if (Entry.Weight<=0 || Seen.Contains(Entry.VersionId) || (Draft.TargetIdentityId.IsValid() && Entry.IdentityId!=Draft.TargetIdentityId)) continue;
+        Seen.Add(Entry.VersionId);
+        FString Name=UOGNativeUiContentDefinition::LabelOr(TEXT("version"),Entry.VersionId,FText::FromString(TEXT("Form name unavailable"))).ToString();
+        const FString Caption=IdentityName(Entry.IdentityId)+TEXT(" · ")+Name+TEXT(" · ")+Entry.Rarity.ToString()+
+            FString::Printf(TEXT(" · option %d"),VersionOptions.Num());
+        VersionOptions.Add(Caption); Choices.FindOrAdd(TEXT("version")).Add(Caption,Entry.VersionId);
+        if (Entry.VersionId==Draft.TargetVersionId) SelectedVersion=Caption;
+    }
+    Selector(TEXT("version"),TEXT("Form"),VersionOptions,SelectedVersion);
+    TArray<FString> RarityOptions={TEXT("Any rarity")}; Rarities.Add(RarityOptions[0],NAME_None);
+    FString SelectedRarity=RarityOptions[0];
+    for (const FName Rarity:{FName(TEXT("R")),FName(TEXT("SR")),FName(TEXT("SSR")),FName(TEXT("UR")),FName(TEXT("LR")),FName(TEXT("MR"))})
+    {
+        const FString Label=Rarity.ToString()+TEXT(" or higher"); RarityOptions.Add(Label); Rarities.Add(Label,Rarity);
+        if (Draft.MinimumRarity==Rarity) SelectedRarity=Label;
+    }
+    Selector(TEXT("rarity"),TEXT("Minimum rarity"),RarityOptions,SelectedRarity);
+    Button(Draft.bRequireFeatured?TEXT("FEATURED RESULT REQUIRED: YES"):TEXT("FEATURED RESULT REQUIRED: NO"),TEXT("featured"));
+    Input(TEXT("Number of new matching results before stopping"),TEXT("matches"));
+    Button(TEXT("REVIEW PLAN"),TEXT("review"));
+}
+void UOGNativeAcquisitionPlanWidget::RefreshProgress()
+{
+    if (!Active.Request.RequestId.IsValid()) return;
+    if (ProgressText) ProgressText->SetText(FText::FromString(FString::Printf(TEXT("%s\n%lld / %lld draws saved · %lld matching results"),
+        *PlanStatus(Active,bRunning),Active.CompletedPulls,Active.Request.MaximumPulls,Active.MatchedResults)));
+    FString Spent;
+    for (const auto& Budget:Active.Request.Budgets)
+    {
+        const auto* Use=Active.Spent.FindByPredicate([&](const auto& Row){return Row.ResourceId==Budget.ResourceId;});
+        Spent+=ResourceName(Budget.ResourceId)+FString::Printf(TEXT(": %lld / %lld spent\n"),Use?Use->MaximumSpend:0,Budget.MaximumSpend);
+    }
+    if (SpendingText) SpendingText->SetText(FText::FromString(Spent));
+    FString Results=RecentResults.IsEmpty()?TEXT("Saved acquisitions remain in your Characters and acquisition history."):TEXT("Recent results in this session\n");
+    for (const auto& Result:RecentResults) Results+=IdentityName(Result.IdentityId)+TEXT(" · ")+Result.Rarity.ToString()+
+        (Result.bFeatured?TEXT(" · featured"):TEXT(""))+TEXT("\n");
+    if (ResultsText) ResultsText->SetText(FText::FromString(Results));
+}
+void UOGNativeAcquisitionPlanWidget::Edit(const FString& Field,const FString& Value,uint64 Generation)
+{
+    if (bBusy || bSubmitted || Generation!=ViewSerial || !Inputs.Contains(Field)) return;
+    Inputs[Field]=Value; ClearReview();
+}
+void UOGNativeAcquisitionPlanWidget::Select(FName Field,const FString& Value,uint64 Generation)
+{
+    if (bBusy || bSubmitted || Generation!=ViewSerial) return;
+    if (Field==TEXT("rarity"))
+    { const auto* Rarity=Rarities.Find(Value); if (!Rarity) return; Draft.MinimumRarity=*Rarity; }
+    else
+    {
+        const auto* Options=Choices.Find(Field); const auto* Choice=Options?Options->Find(Value):nullptr; if (!Choice) return;
+        if (Field==TEXT("identity")) { Draft.TargetIdentityId=*Choice; Draft.TargetVersionId={}; }
+        else if (Field==TEXT("version")) Draft.TargetVersionId=*Choice;
+        else return;
+    }
+    ClearReview(); bRefresh=true;
+}
+void UOGNativeAcquisitionPlanWidget::ReviewDraft()
+{
+    FString Error; Feedback.Reset(); ClearReview();
+    if (!Resolve(Error)) { Feedback=Error; return; }
+    if (bSourceChanged) { Feedback=TEXT("Reopen the current banner before reviewing a new plan."); return; }
+    if (!ExactInteger(Inputs.FindRef(TEXT("quantity")),1,Draft.MaximumPulls) ||
+        !ExactInteger(Inputs.FindRef(TEXT("matches")),1,Draft.MatchingResults))
+    { Feedback=TEXT("Enter positive whole numbers for draw quantity and matching results."); return; }
+    Draft.Budgets.Reset();
+    TArray<FOGContentId> Resources=Banner.CompatibleTicketIds; Resources.AddUnique(Banner.CurrencyId);
+    for (const auto& Resource:Resources)
+    {
+        FOGAcquisitionBudget Budget; Budget.ResourceId=Resource;
+        if (!ExactInteger(Inputs.FindRef(TEXT("budget:")+Resource.ToString()),0,Budget.MaximumSpend))
+        { Feedback=TEXT("Enter a whole number of zero or more for every spending limit."); return; }
+        Draft.Budgets.Add(Budget);
+    }
+    Draft.RequestId=FOGEntityId::NewId(); const FGuid Seed=FGuid::NewGuid();
+    Draft.Seed=static_cast<int64>((static_cast<uint64>(Seed.A)<<32)|Seed.B);
+    if (!Core->PreviewAcquisitionPlan(Draft,Review,Error))
+    { Feedback=FOGNativeUiStyle::ActionFailure(TEXT("acquisition"),Error).ToString(); ClearReview(); }
+}
+void UOGNativeAcquisitionPlanWidget::Invoke(const FString& Action,uint64 Generation)
+{
+    if (bBusy || Generation!=ViewSerial) return;
+    if (Action==TEXT("close")) { Close(); return; }
+    FString Error; if (!Resolve(Error)) { Release(); return; }
+    if (Action==TEXT("review")) ReviewDraft();
+    else if (Action==TEXT("edit") && !bSubmitted) ClearReview();
+    else if (Action==TEXT("featured") && !bSubmitted) { Draft.bRequireFeatured=!Draft.bRequireFeatured; ClearReview(); }
+    else if (Action==TEXT("confirm") && Review.Request.RequestId.IsValid() && Review.bCanStart)
+    {
+        TGuardValue<bool> Guard(bBusy,true); bSubmitted=true;
+        if (Core->StartAcquisitionPlan(Review.Request,Review.ConfirmationToken,Active,Error))
+        { bSubmitted=false; Review={}; bRunning=Active.CanAdvance(); Feedback=TEXT("Plan saved. Drawing begins within the confirmed limits."); }
+        else
+        {
+            Active={}; Feedback=TEXT("The plan could not be started. Review its current conditions before continuing.");
+            FOGNativeUiStyle::ActionFailure(TEXT("acquisition"),Error); ReadSaved();
+            if (!Active.Request.RequestId.IsValid()) { bSubmitted=false; Review={}; Draft.RequestId={}; }
+        }
+    }
+    else if (Action==TEXT("pause")) { bRunning=false; Feedback=TEXT("Drawing paused. All completed draws are saved."); }
+    else if (Action==TEXT("resume") && Active.Request.RequestId.IsValid())
+    {
+        TGuardValue<bool> Guard(bBusy,true); FOGAcquisitionPlanView Continued;
+        if (Core->ChangeAcquisitionPlanState(Active.Request.RequestId,false,Continued,Error))
+        { Active=Continued; bRunning=Active.CanAdvance(); Feedback.Reset(); }
+        else { bRunning=false; Feedback=FOGNativeUiStyle::ActionFailure(TEXT("acquisition"),Error).ToString(); ReadSaved(); }
+    }
+    else if (Action==TEXT("cancel") && Active.Request.RequestId.IsValid())
+    {
+        TGuardValue<bool> Guard(bBusy,true); bRunning=false; FOGAcquisitionPlanView Cancelled;
+        if (Core->ChangeAcquisitionPlanState(Active.Request.RequestId,true,Cancelled,Error))
+        { Active=Cancelled; Feedback=TEXT("Remaining draws cancelled. Completed acquisitions are retained."); }
+        else { Feedback=FOGNativeUiStyle::ActionFailure(TEXT("acquisition"),Error).ToString(); ReadSaved(); }
+    }
+    else if (Action==TEXT("plans"))
+    { bRunning=false; Active={}; RecentResults.Reset(); Feedback.Reset(); ClearReview(); ReadSaved(); }
+    else if (Action.StartsWith(TEXT("saved:")))
+    {
+        int64 Index=0;
+        if (!ExactInteger(Action.Mid(6),0,Index) || Index>MAX_int32 || !Saved.IsValidIndex(static_cast<int32>(Index))) return;
+        Active=Saved[static_cast<int32>(Index)]; RecentResults.Reset(); bRunning=false; Feedback.Reset(); ClearReview();
+    }
+    else return;
+    bRefresh=true;
+}
+void UOGNativeAcquisitionPlanWidget::Advance()
+{
+    if (!Active.CanAdvance()) { bRunning=false; bRefresh=true; return; }
+    FOGAcquisitionPlanView Next; TArray<FOGGachaPullResult> Results; FString Error;
+    const FOGEntityId PlanId=Active.Request.RequestId; const int64 Expected=Active.CompletedPulls;
+    bool Success=false;
+    {
+        TGuardValue<bool> Guard(bBusy,true);
+        Success=Resolve(Error) && Core->AdvanceAcquisitionPlan(PlanId,Expected,Next,Results,Error);
+    }
+    if (!Owner.IsValid() || !BoundStore || Active.Request.RequestId!=PlanId) return;
+    if (!Success)
+    {
+        bRunning=false; ReadSaved(); Feedback=TEXT("Drawing paused. Review the saved progress before continuing.");
+        FOGNativeUiStyle::ActionFailure(TEXT("acquisition"),Error); bRefresh=true; return;
+    }
+    Active=MoveTemp(Next);
+    for (const auto& Result:Results) RecentResults.Insert(Result,0);
+    if (RecentResults.Num()>24) RecentResults.SetNum(24); // visible history window only
+    NextAdvance=FPlatformTime::Seconds();
+    if (!Active.CanAdvance()) { bRunning=false; Feedback=TEXT("Plan stopped: ")+PlanStatus(Active,false)+TEXT("."); bRefresh=true; }
+    else RefreshProgress();
+}

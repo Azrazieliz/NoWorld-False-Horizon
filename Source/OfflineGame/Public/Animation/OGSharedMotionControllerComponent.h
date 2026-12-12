@@ -13,6 +13,7 @@ class USkeletalMeshComponent;
 class UAnimSequence;
 class UAnimationAsset;
 class UOGSharedReferenceAnimInstance;
+class UOGSharedCookedMotionAnimInstance;
 class USkinnedMeshComponent;
 class UOGSharedMotionControllerComponent;
 class UOGGameCoreSubsystem;
@@ -288,6 +289,30 @@ private:
     TArray<TObjectPtr<UAnimSequence>> PlayingSequences;
 
     TArray<float> PlayingSequenceLengths;
+    struct FCookedPartRestore
+    {
+        TWeakObjectPtr<USkeletalMeshComponent> Part;
+        TWeakObjectPtr<USkeletalMesh> Mesh;
+        TWeakObjectPtr<UOGSharedCookedMotionAnimInstance> Instance;
+        TWeakObjectPtr<USkinnedMeshComponent> Leader;
+        TStrongObjectPtr<UClass> PreviousClass;
+        TStrongObjectPtr<UAnimationAsset> PreviousAsset;
+        uint64 Generation=0;
+        uint8 Mode=0;
+        float Rate=1,Position=0;
+        bool bLoop=false,bWasPlaying=false;
+    };
+    struct FCookedFollowerRestore
+    {
+        TWeakObjectPtr<USkeletalMeshComponent> Part;
+        TWeakObjectPtr<USkeletalMesh> Mesh;
+        TWeakObjectPtr<USkinnedMeshComponent> Previous,Assigned;
+    };
+    TArray<FCookedPartRestore> CookedRestores;
+    TArray<FCookedFollowerRestore> CookedFollowers;
+    bool StartCookedPart(USkeletalMeshComponent* Part,UAnimSequence* Sequence,float Rate);
+    void AttachCookedFollower(USkeletalMeshComponent* Part,USkeletalMeshComponent* Leader);
+    void RestoreCookedPose();
 
     struct FQueuedCombatMotion { FName Action; FOGEntityId Receipt; };
     TArray<FQueuedCombatMotion> CombatQueue;

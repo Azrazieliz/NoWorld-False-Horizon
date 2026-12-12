@@ -1,0 +1,43 @@
+# Native source asset production — Campaign 04
+
+## Connected production path
+
+The existing independent native collection producer now accepts an optional `asset_import` stage on a package that already has `definition_compilation`. It uses the same pinned Unreal 5.8 Editor, existing compiled OfflineGame module, isolated source project, owning package revision, dependency order and final collection cooker. It does not create another runtime, asset registry, package installer or content authority.
+
+The new source adapter imports actual byte-pinned Texture2D image files, SoundWave WAV files and StaticMesh FBX files into a declared child directory of the collection's existing `/Game/NoWorld/Packages/...` root. The imported objects are saved as actual native source packages. Their exact files and native sidecars enter the existing native definition plan's source set and the existing cook input set. Native definitions reference those exact object paths, and the original compiler captures the real asset graph for the complete owning root before the existing independent cooker runs.
+
+This program is production source implementation. No Editor, import, native compile, build, cook, installation or physical qualification was executed for this checkpoint.
+
+## Inputs and operations
+
+`Scripts/production/content_validation/scripts/import_native_assets.py` launches the actual pinned existing Editor with `native/import_source_assets.py`. It requires the exact project, compiled module and Editor manifest hashes. It does not build a missing module. The Editor worker uses the actual Unreal `AssetImportTask`, TextureFactory, SoundFactory and FbxFactory APIs. It requires the returned object and class to match the requested destination exactly; an Interchange configuration that renames the result is an explicit production failure, not silently accepted output.
+
+The collection recipe's optional `asset_import` object contains `plan` with absolute `path` and lowercase `sha256`, and an optional positive `timeout_seconds`. The source plan contains:
+
+- `schema`: `noworld.native-asset-import/1`.
+- The exact owning `package_id` and positive integer `version`.
+- `output_root`: an isolated child of the owning native definition root.
+- `sources`: unique absolute file paths and their actual SHA256 values. These include the raw source files and existing material source packages.
+- `assets`: each requested `kind`, unique `relative_path`, source `{path, sha256}`, and explicit `settings`.
+
+Supported settings are specific to actual conversions:
+
+| Kind | Actual input | Required settings |
+| --- | --- | --- |
+| Texture2D | PNG, TGA, JPEG, BMP or EXR | `srgb`, `compression_settings`, `lod_group`, `mip_gen_settings`; enum values are actual Unreal enum member names |
+| SoundWave | WAV | `looping`, finite nonnegative `volume`, finite positive `pitch`; no synthetic SoundCue is created |
+| StaticMesh | FBX | `translation_cm` `[x,y,z]`, `rotation_degrees` `[pitch,yaw,roll]`, `uniform_scale`, `combine_meshes`, `generate_lightmap_uvs`, `import_mesh_lods`, `normal_import_method`, `transform_vertex_to_absolute`, `one_convex_hull_per_ucx`, ordered `material_slots` |
+
+Each mesh material slot must name an actual existing MaterialInterface object with a pinned source package. The resulting mesh's actual slot count must match. Material/texture auto-import, automatic collision generation and Nanite enablement are disabled in this adapter. Existing source collision can be imported by the FBX factory. This provides no invented collision model or material interpretation. One FBX job must produce exactly one declared mesh; a multi-object source requires an explicit combination choice or separate source jobs.
+
+Importing a WAV does not prove a spoken transcript, identity, phoneme alignment, language or voice performance. Those remain independently sourced inputs to the native presentation definitions. Importing mesh geometry does not establish a character rig, anatomical knowledge, physically valid morphology or animation competence. Existing real character, Koikatsu/Blender and shared-motion adapters remain available; this adapter does not pretend to replace them.
+
+## Recovery and evidence
+
+The worker claims the same owning-package lock as native definition compilation, rejects existing unreceipted output, never replaces an existing native object, and publishes a new immutable completion receipt only after every requested asset has been saved. The receipt contains exact source-to-object mappings, settings, package hashes, byte lengths and actual sidecars. The complete isolated subtree must match that receipt during recovery. Source files are rechecked after import; input provenance is retained in the resolved native plan.
+
+The Editor command, runner hash and exact host inputs are retained separately. A completed retry uses matching actual outputs; an interrupted import with partial files requires a clean isolated source workspace. The producer preserves the partial files for diagnosis instead of deleting evidence or treating them as completion. Collection production carries the import receipt and provenance into its existing immutable evidence inputs.
+
+No individual character, World, plot, recording, texture or mesh was manually produced. Production still requires real source assets, the authentic Editor installation with its import factories, the existing compatible OfflineGame binary and the established cooker prerequisites. Learned creative production and acquired Asterion competence remain separate responsibilities.
+
+Primary API references: [AssetImportTask](https://dev.epicgames.com/documentation/unreal-engine/API/Editor/UnrealEd/UAssetImportTask?application_version=5.8), [EditorAssetLibrary](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/EditorAssetLibrary), [StaticMesh](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/StaticMesh), [SoundFactory](https://dev.epicgames.com/documentation/en-us/unreal-engine/python-api/class/SoundFactory).

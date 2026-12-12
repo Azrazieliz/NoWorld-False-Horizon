@@ -90,6 +90,19 @@ struct OFFLINEGAME_API FOGSemanticAudioOwnershipProjection
     const USoundMix* ActiveMix = nullptr;
 };
 
+/** Presentation transport of a particular retained instance. Native source time
+ * is reported only when a real SoundWave playback callback has supplied it. */
+struct OFFLINEGAME_API FOGSemanticAudioTransport
+{
+    bool bPending=false;
+    bool bPaused=false;
+    bool bPlaying=false;
+    bool bHasNativeSourceTime=false;
+    double PresentationSeconds=0;
+    double NativeSourceSeconds=0;
+    uint64 Instance=0;
+};
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOGSemanticCaptionChanged, const FOGSemanticCaptionProjection&, Caption);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOGSemanticEventPlayedNative, FName, UAudioComponent*);
 
@@ -142,6 +155,10 @@ public:
     /** Only actual playing sound instances count, never queued loads or text. */
     bool IsCategoryPlaying(EOGSemanticAudioCategory Category) const;
     bool IsSemanticSoundActiveOrPending(FName EventName) const;
+    /** Pauses only this named presentation, including its captions/envelopes.
+     * Does not pause canonical time, the World, or another owner's sounds. */
+    bool PauseSemanticEvent(FName EventName,bool bPaused);
+    bool ReadSemanticTransport(FName EventName,FOGSemanticAudioTransport& Out) const;
     UFUNCTION(BlueprintPure, Category="OfflineGame|Audio")
     bool IsSemanticEventActiveOrPending(FName EventName) const;
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Audio")
@@ -175,6 +192,11 @@ private:
         double StartedAt = 0.0;
         uint64 Sequence = 0;
         bool bSoundStarted = false;
+        bool bPaused = false;
+        double PausedAt = 0;
+        double PausedSeconds = 0;
+        bool bHasNativeSourceTime = false;
+        double NativeSourceSeconds = 0;
         float EnvelopeFrom = 1.f;
         float EnvelopeTo = 1.f;
         double EnvelopeStartedAt = 0.0;
@@ -192,12 +214,16 @@ private:
         TSharedPtr<FStreamableHandle> Handle;
         uint64 Token = 0;
         float InitialEnvelopeGain = 1.f;
+        bool bPaused = false;
+        bool bReady = false;
     };
     bool RegisterDefinition(FName EventName,FOGSemanticAudioEventDefinition Definition,
         TSharedPtr<FOGDefinitionConsumerLease> Source);
     bool PlayResolvedEvent(FName EventName, const FOGSemanticAudioEventDefinition& Definition,
         const FVector& Location, float InitialEnvelopeGain);
     void FinishPendingEvent(uint64 Token);
+    void ObserveNativeSourceTime(const UAudioComponent*,const class USoundWave*,float);
+    double EventClock(const FActiveEvent&) const;
     void StopActiveEvent(FActiveEvent& Event);
     float GetEnvelopeGain(const FActiveEvent& Event) const;
     float GetMixGain(const FActiveEvent& Event) const;

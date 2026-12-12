@@ -1,4 +1,5 @@
 #include "UI/OGGate12NativeRulerWidget.h"
+#include "UI/OGNativeAcquisitionPlanWidget.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/ButtonSlot.h"
@@ -47,6 +48,7 @@ FReply UOGGate12NativeRulerWidget::NativeOnKeyDown(const FGeometry& Geometry,con
 
 void UOGGate12NativeRulerWidget::NavigateBack()
 {
+    if (AcquisitionPlanPanel && AcquisitionPlanPanel->IsInViewport()) { AcquisitionPlanPanel->Close(); return; }
     auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     if (!Session) return;
     if (PendingGachaRequestId.IsValid()||bGachaRatesExpanded||bGachaHistoryExpanded||bGachaResultsExpanded)

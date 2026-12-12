@@ -3,6 +3,7 @@
 #include "Combat/OGNativeWorldProjectileSubsystem.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatActionJournal.h"
+#include "Progression/OGGrandCompetition.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -625,6 +626,8 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
         Committed.WorldTick,OpeningDefinition,Error)) return false;
     if (OpeningDefinition.IsValid() && OpeningDefinition!=BattleState.EncounterDefinitionId)
     { Error=TEXT("Encounter recovery definition differs from its canonical opening."); return false; }
+    if (!FOGGrandCompetitionService(*WorldStore).ObserveCommittedBattle(Candidate,Ruler,Committed,Opening,OptionalPackageHost.Get(),Error)) return false;
+    if (!FOGCombatHistoryService(*WorldStore).RecordCompletion(Candidate,Ruler,Committed,Error)) return false;
     auto Record=MakeShared<FJsonObject>();
     Record->SetStringField(TEXT("schema"),TEXT("noworld.native_encounter_recovery.v1"));
     Record->SetStringField(TEXT("opening_receipt_id"),OpeningReceiptId.ToString());

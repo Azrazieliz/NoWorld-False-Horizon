@@ -15,6 +15,7 @@
 #include "UObject/Package.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
+#include "Sound/SoundWave.h"
 #include "Sound/SoundClass.h"
 #include "Sound/SoundMix.h"
 
@@ -337,6 +338,7 @@ void UOGSemanticAudioRuntime::FinishPendingEvent(uint64 Token)
 {
     const int32 Index = PendingEvents.IndexOfByPredicate([Token](const FPendingEvent& P) { return P.Token == Token; });
     if (Index == INDEX_NONE) return;
+    if (PendingEvents[Index].bPaused) { PendingEvents[Index].bReady=true; return; }
     FPendingEvent Pending = MoveTemp(PendingEvents[Index]);
     PendingEvents.RemoveAt(Index);
     auto* Def = Definitions.Find(Pending.Name);
@@ -378,6 +380,7 @@ bool UOGSemanticAudioRuntime::PlayResolvedEvent(FName EventName,
         // Verified UE 5.8 API: set the per-component override before registration/play.
         Audio->SoundClassOverride = GetRoute(Definition.Category);
         Audio->SetSound(Sound);
+        Audio->OnAudioPlaybackPercentNative.AddUObject(this,&ThisClass::ObserveNativeSourceTime);
         if (Definition.bSpatial) Audio->SetAttenuationSettings(Attenuation);
         else
         {
@@ -440,6 +443,7 @@ void UOGSemanticAudioRuntime::StopActiveEvent(FActiveEvent& Event)
     {
         const auto Instance=Event.Audio;
         OwnedAudio.Remove(Audio);
+        Audio->OnAudioPlaybackPercentNative.RemoveAll(this);
         Audio->Stop();
         if (auto* Remaining=Instance.Get()) Remaining->DestroyComponent();
     }
@@ -452,6 +456,72 @@ void UOGSemanticAudioRuntime::StopActiveEvent(FActiveEvent& Event)
     }
     Event.Audio.Reset();
     Event.Feedback.Reset();
+}
+
+double UOGSemanticAudioRuntime::EventClock(const FActiveEvent& Event) const
+{
+    const double Now=Event.bPaused?Event.PausedAt:(GetWorld()?GetWorld()->GetTimeSeconds():Event.StartedAt);
+    return FMath::Max(Event.StartedAt,Now-Event.PausedSeconds);
+}
+
+void UOGSemanticAudioRuntime::ObserveNativeSourceTime(const UAudioComponent* Component,
+    const USoundWave* Wave,float Percent)
+{
+    if (!IsInGameThread() || !Component || !Wave || !FMath::IsFinite(Percent) || Percent<0 || Percent>1) return;
+    for (auto& Event:ActiveEvents)
+    {
+        // A SoundCue can mix multiple waveforms; one child's percent is not the
+        // cue's transport. Only the exact directly playing waveform is usable.
+        if (Event.Audio.Get()!=Component || Event.bPaused || Component->Sound!=Wave) continue;
+        const double Duration=Wave->GetDuration();
+        if (!FMath::IsFinite(Duration) || Duration<=0) return;
+        Event.NativeSourceSeconds=Duration*Percent;
+        Event.bHasNativeSourceTime=true;
+        return;
+    }
+}
+
+bool UOGSemanticAudioRuntime::PauseSemanticEvent(FName Name,bool Paused)
+{
+    bool Found=false;
+    TArray<uint64> Ready;
+    for (auto& Pending:PendingEvents) if (Pending.Name==Name)
+    {
+        Found=true; Pending.bPaused=Paused;
+        if (!Paused && Pending.bReady) Ready.Add(Pending.Token);
+    }
+    const double Now=GetWorld()?GetWorld()->GetTimeSeconds():0;
+    for (auto& Event:ActiveEvents) if (Event.Name==Name)
+    {
+        Found=true;
+        if (Event.bPaused==Paused) continue;
+        if (Paused) Event.PausedAt=Now;
+        else Event.PausedSeconds+=FMath::Max(0.,Now-Event.PausedAt);
+        Event.bPaused=Paused;
+        if (auto* Audio=Event.Audio.Get()) Audio->SetPaused(Paused);
+        // A one-shot haptic has no source-faithful seek. Stop it on interruption;
+        // resuming sound must not replay an old contact vibration.
+        if (Paused) if (auto* Feedback=Event.Feedback.Get()) Feedback->Stop();
+    }
+    for (const uint64 Token:Ready) FinishPendingEvent(Token);
+    UpdateCaption();
+    return Found;
+}
+
+bool UOGSemanticAudioRuntime::ReadSemanticTransport(FName Name,FOGSemanticAudioTransport& Out) const
+{
+    Out={};
+    for (const auto& Pending:PendingEvents) if (Pending.Name==Name)
+    { Out.bPending=true; Out.bPaused=Pending.bPaused; Out.Instance=Pending.Token; return true; }
+    const FActiveEvent* Latest=nullptr;
+    for (const auto& Event:ActiveEvents) if (Event.Name==Name && (!Latest || Event.Sequence>Latest->Sequence)) Latest=&Event;
+    if (!Latest) return false;
+    Out.Instance=Latest->Sequence; Out.bPaused=Latest->bPaused;
+    Out.PresentationSeconds=EventClock(*Latest)-Latest->StartedAt;
+    Out.bHasNativeSourceTime=Latest->bHasNativeSourceTime;
+    Out.NativeSourceSeconds=Latest->NativeSourceSeconds;
+    if (const auto* Audio=Latest->Audio.Get()) Out.bPlaying=Audio->IsPlaying()&&!Out.bPaused;
+    return true;
 }
 
 void UOGSemanticAudioRuntime::StopSemanticEvent(FName EventName)
@@ -479,7 +549,7 @@ void UOGSemanticAudioRuntime::StopSemanticEvent(FName EventName)
 
 float UOGSemanticAudioRuntime::GetEnvelopeGain(const FActiveEvent& Event) const
 {
-    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : Event.EnvelopeStartedAt;
+    const double Now = EventClock(Event);
     const float Alpha = Event.EnvelopeSeconds > 0.f
         ? static_cast<float>(FMath::Clamp((Now - Event.EnvelopeStartedAt) / Event.EnvelopeSeconds, 0.0, 1.0)) : 1.f;
     return FMath::Lerp(Event.EnvelopeFrom, Event.EnvelopeTo, Alpha);
@@ -487,7 +557,7 @@ float UOGSemanticAudioRuntime::GetEnvelopeGain(const FActiveEvent& Event) const
 
 float UOGSemanticAudioRuntime::GetMixGain(const FActiveEvent& Event) const
 {
-    const double Now=GetWorld()?GetWorld()->GetTimeSeconds():Event.MixStartedAt;
+    const double Now=EventClock(Event);
     const float Alpha=Event.MixSeconds>0.f?
         static_cast<float>(FMath::Clamp((Now-Event.MixStartedAt)/Event.MixSeconds,0.0,1.0)):1.f;
     return FMath::Lerp(Event.MixFrom,Event.MixTo,Alpha);
@@ -549,7 +619,7 @@ bool UOGSemanticAudioRuntime::TransitionSemanticEvent(FName EventName, float Tar
         bFound = true;
         Event.EnvelopeFrom = GetEnvelopeGain(Event);
         Event.EnvelopeTo = TargetGain;
-        Event.EnvelopeStartedAt = GetWorld()->GetTimeSeconds();
+        Event.EnvelopeStartedAt = EventClock(Event);
         Event.EnvelopeSeconds = Seconds;
         Event.bStopAtEnvelopeEnd = bStopWhenSilent && TargetGain == 0.f;
         if (UAudioComponent* Audio = Event.Audio.Get())
@@ -571,7 +641,7 @@ bool UOGSemanticAudioRuntime::TransitionSemanticMix(FName EventName,float Target
         // Repeated context observations must not restart a still-running fade.
         if (Event.MixTo==TargetGain) continue;
         Event.MixFrom=GetMixGain(Event); Event.MixTo=TargetGain;
-        Event.MixStartedAt=GetWorld()->GetTimeSeconds(); Event.MixSeconds=Seconds;
+        Event.MixStartedAt=EventClock(Event); Event.MixSeconds=Seconds;
         if (UAudioComponent* Component=Event.Audio.Get()) Component->SetVolumeMultiplier(GetInstanceGain(Event));
     }
     if (Found) SetComponentTickEnabled(true);
@@ -640,13 +710,12 @@ void UOGSemanticAudioRuntime::UpdateCaption()
     Next.Readability = AppliedProfile.UiReadabilityProfile;
     int32 BestPriority = MIN_int32;
     uint64 BestSequence = 0;
-    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
     if (AppliedProfile.bSubtitlesEnabled)
     {
         for (const auto& Event : ActiveEvents)
         {
             if (!Event.bSoundStarted && !Event.Definition.bAllowCaptionWithoutSound) continue;
-            const double Age = Now - Event.StartedAt;
+            const double Age = EventClock(Event) - Event.StartedAt;
             for (const auto& Cue : Event.Definition.Captions)
             {
                 if (Age < Cue.StartSeconds || Age >= Cue.StartSeconds + Cue.DurationSeconds) continue;
@@ -676,12 +745,12 @@ void UOGSemanticAudioRuntime::TickComponent(float DeltaTime, ELevelTick TickType
 {
     Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
     if (!IsLocalPresentation()) { CancelOwnedPresentation(); return; }
-    const double Now = GetWorld()->GetTimeSeconds();
     TArray<FActiveEvent> Retired;
     for (int32 I = ActiveEvents.Num() - 1; I >= 0; --I)
     {
         auto& Event = ActiveEvents[I];
-        if (Event.bStopAtEnvelopeEnd && Now - Event.EnvelopeStartedAt >= Event.EnvelopeSeconds)
+        if (Event.bPaused) continue;
+        if (Event.bStopAtEnvelopeEnd && EventClock(Event) - Event.EnvelopeStartedAt >= Event.EnvelopeSeconds)
         {
             Retired.Add(MoveTemp(Event));
             ActiveEvents.RemoveAt(I);
@@ -692,7 +761,7 @@ void UOGSemanticAudioRuntime::TickComponent(float DeltaTime, ELevelTick TickType
         bool bPendingCaption = false;
         if (Event.bSoundStarted || Event.Definition.bAllowCaptionWithoutSound)
             for (const auto& Cue : Event.Definition.Captions)
-                if (Now - Event.StartedAt < Cue.StartSeconds + Cue.DurationSeconds) { bPendingCaption = true; break; }
+                if (EventClock(Event) - Event.StartedAt < Cue.StartSeconds + Cue.DurationSeconds) { bPendingCaption = true; break; }
         const UAudioComponent* Audio = Event.Audio.Get();
         const UForceFeedbackComponent* Feedback = Event.Feedback.Get();
         if ((!Audio || !Audio->IsPlaying()) && (!Feedback || !Feedback->IsActive()) && !bPendingCaption)

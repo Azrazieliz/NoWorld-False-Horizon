@@ -10,6 +10,8 @@
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "UI/OGReportPresentation.h"
+#include "UI/OGNativeCombatHistoryWidget.h"
+#include "UI/OGNativeWorldHistoryWidget.h"
 
 namespace
 {
@@ -123,6 +125,8 @@ void UOGGate12NativeRulerWidget::BuildNativeRecords(UVerticalBox* Parent,UOGGate
         State->OnSelectionChanged.AddDynamic(this,&ThisClass::HandleNativeRecordState); Parent->AddChildToVerticalBox(State);
     }
     AddAction(Parent,TEXT("REFRESH RECORDS"),TEXT("record-view/refresh"));
+    AddAction(Parent,TEXT("COMBAT HISTORY & REPLAY"),TEXT("record-view/combat-history"));
+    AddAction(Parent,TEXT("CONCLUDED WORLDS"),TEXT("record-view/concluded-worlds"));
     auto* Rows=WidgetTree->ConstructWidget<UVerticalBox>(); Parent->AddChildToVerticalBox(Rows); NativeRecordRows=Rows;
     RebuildNativeRecordRows();
 }
@@ -272,6 +276,18 @@ void UOGGate12NativeRulerWidget::HandleNativeRecordAction(const FString& Action,
         Session.CurrentDestination!=EOGRulerPrimaryDestination::Records || !IsRecordsDetail(RecordsSection)) return;
     const auto BoundRuler=Session.BoundRulerId;
     NativeRecordsFeedback.Reset(); NativeRecordFocusAction=Action;
+    if (Action==TEXT("record-view/combat-history"))
+    {
+        if (auto* Panel=CreateWidget<UOGNativeCombatHistoryWidget>(GetOwningPlayer(),UOGNativeCombatHistoryWidget::StaticClass()))
+        { Panel->AddToViewport(90); Panel->Open(); }
+        return;
+    }
+    if (Action==TEXT("record-view/concluded-worlds"))
+    {
+        if (auto* Panel=CreateWidget<UOGNativeWorldHistoryWidget>(GetOwningPlayer(),UOGNativeWorldHistoryWidget::StaticClass()))
+        { Panel->AddToViewport(90); Panel->Open(); }
+        return;
+    }
     if (Action==TEXT("record-view/refresh") || Action==TEXT("record-view/latest")) ResetNativeRecordPage();
     else if (Action==TEXT("record-view/older") && RecordsSection==1 && NativeRecordsNext.EventId.IsValid())
     { NativeRecordsBack.Add(NativeRecordsBefore); NativeRecordsBefore=NativeRecordsNext; OpenNativeRecordKey.Reset(); OpenNativeSourceEvent=FOGEntityId(); }

@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from compile_definitions import produce, pinned_file, read
+from import_native_assets import load_plan as load_import_plan, produce as import_assets
 from cook_package_collection import input_key, pinned_inputs, produce_collection
 from seal_artifact_plan import publish_new_json
 from validate import array, cid, digest, integer, obj, package_dependencies, require, safe_file, topo, validate_plan
@@ -50,7 +51,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             'Resolved recipe must have its own path beside the original source recipe')
     require(recipe.get('kit_schema') == 1, 'The existing NoWorld collection recipe is required')
     rows = array(recipe.get('packages'), 'packages')
-    versions, dependencies, packages, plans = {}, {}, {}, {}
+    versions, dependencies, packages, plans, import_plans = {}, {}, {}, {}, {}
     roots = []
     retained = {}
     for item in rows:
@@ -75,6 +76,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             dependencies[pid] = package_dependencies(item.get('dependencies', []), pid)
         compilation = item.get('definition_compilation')
         if compilation is None:
+            require('asset_import' not in item, 'Native asset import must feed its owning native definition collection')
             continue
         require('retained_plan' not in item, 'A retained package cannot also request native source compilation')
         compilation = obj(compilation, 'definition compilation')
@@ -96,6 +98,17 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
         require(timeout is None or (type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0),
                 'Native compilation timeout must be finite and positive')
         plans[pid] = (compilation, plan_file, plan, stamp, project)
+        if 'asset_import' in item:
+            spec = obj(item['asset_import'], 'native asset import')
+            import_file = pinned_file(spec['plan']['path'], spec['plan']['sha256'])
+            import_plan, import_stamp = load_import_plan(import_file)
+            require(import_plan['package_id'] == pid and import_plan['version'] == item['version'] and
+                    import_plan['output_root'].startswith(scope + '/'),
+                    'Imported native assets must occupy an isolated subtree of their exact owning collection')
+            import_timeout = spec.get('timeout_seconds')
+            require(import_timeout is None or (type(import_timeout) in (int, float) and
+                    math.isfinite(import_timeout) and import_timeout > 0), 'Import timeout must be finite and positive')
+            import_plans[pid] = (spec, import_file, import_plan, import_stamp)
     order = topo(versions, {pid: [(edge['package_id'], edge['minimum_version']) for edge in edges]
                            for pid, edges in dependencies.items()}, 'package')
     closure = {}
@@ -115,7 +128,8 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
                     'Automatic compiled-source reuse requires one exact source project; hydrate other source workspaces explicitly')
     if not execute:
         return {'status': 'NATIVE_COLLECTION_PLAN_ONLY', 'dependency_order': order,
-                'compiled_packages': [pid for pid in order if pid in plans], 'native_execution': False}
+                'compiled_packages': [pid for pid in order if pid in plans],
+                'imported_packages': [pid for pid in order if pid in import_plans], 'native_execution': False}
 
     # The source recipe, release inputs and original evidence stay immutable.
     pinned_inputs(root, recipe['release_inputs'])
@@ -151,21 +165,42 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             for source in evidence['source_package_inputs'] + evidence['source_native_sidecar_inputs']:
                 pin_into_project(source_inputs, source, project)
                 add_pin(source_pins, str(Path(source['path']).resolve()), source['sha256'])
-        source_plan['sources'] = [{'path': path, 'sha256': stamp} for path, stamp in sorted(source_pins.items())]
         key = input_key({'package': pid, 'version': item['version'], 'template_sha256': template_hash,
                          'project': str(project), 'inputs': source_inputs, 'dependencies': dependency_receipts,
-                         'compiler': compilation, 'editor': editor})
+                         'compiler': compilation, 'editor': editor, 'asset_import': item.get('asset_import')})
         directory = root / 'compiled_collections' / key
         require(directory.resolve().is_relative_to(root) and not directory.is_symlink() and
                 not directory.parent.is_symlink(), 'Native production output escaped its evidence root')
         directory.mkdir(parents=True, exist_ok=True)
-        compiled_plan = directory / 'resolved_native_plan.json'
-        retain_json(source_plan, compiled_plan)
-        receipt = directory / 'native_receipt.json'
         manifest = compilation['module_manifest']
         module = compilation['module']
         for spec in (manifest, module):
             pin_into_project(source_inputs, spec, project)
+        import_evidence = []
+        if pid in import_plans:
+            spec, import_file, import_plan, import_stamp = import_plans[pid]
+            import_receipt = directory / 'asset_import_receipt.json'
+            imported = import_assets(editor['path'], editor['sha256'], project, source_inputs[project.name],
+                                     manifest['path'], manifest['sha256'], module['path'], module['sha256'],
+                                     import_file, import_receipt, spec.get('timeout_seconds'))
+            for source in imported['source_package_inputs'] + imported['source_native_sidecar_inputs']:
+                pin_into_project(source_inputs, source, project)
+                add_pin(source_pins, source['path'], source['sha256'])
+            for source in import_plan['sources']:
+                add_pin(source_pins, source['path'], source['sha256'])
+                path = Path(source['path'])
+                if path.is_relative_to(project.parent) and path.suffix in ('.uasset', '.umap', '.uexp', '.ubulk', '.uptnl'):
+                    pin_into_project(source_inputs, source, project)
+            add_pin(source_pins, str(import_file), import_stamp)
+            add_pin(source_pins, str(import_receipt), digest(import_receipt))
+            provenance = directory / 'asset_import_source.json'
+            retain_json({'path': str(import_file), 'sha256': import_stamp, 'sources': import_plan['sources']}, provenance)
+            import_evidence = [import_receipt, import_receipt.with_suffix(import_receipt.suffix + '.command.json'), provenance]
+            item.pop('asset_import')
+        source_plan['sources'] = [{'path': path, 'sha256': stamp} for path, stamp in sorted(source_pins.items())]
+        compiled_plan = directory / 'resolved_native_plan.json'
+        retain_json(source_plan, compiled_plan)
+        receipt = directory / 'native_receipt.json'
         data = produce(editor['path'], editor['sha256'], project, source_inputs[project.name],
                        manifest['path'], manifest['sha256'], module['path'], module['sha256'],
                        compiled_plan, receipt, compilation.get('timeout_seconds'))
@@ -188,7 +223,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
         for field, path in (('definitions', descriptors), ('asset_graph', graph)):
             item[field] = path.relative_to(root).as_posix()
             add_pin(evidence_inputs, item[field], digest(path))
-        for path in (receipt, compiled_plan, imports, editor_only):
+        for path in (receipt, compiled_plan, imports, editor_only, *import_evidence):
             add_pin(evidence_inputs, path.relative_to(root).as_posix(), digest(path))
         item['cook']['cook_inputs'] = source_inputs
         item['evidence_inputs'] = evidence_inputs

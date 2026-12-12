@@ -1,4 +1,5 @@
 #include "UI/OGGate12NativeRulerWidget.h"
+#include "UI/OGNativeAcquisitionPlanWidget.h"
 #include "UI/OGGate12CharacterVisualCatalog.h"
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGReactiveUiSubsystem.h"
@@ -126,6 +127,7 @@ void UOGGate12NativeRulerWidget::ReleaseGachaArtwork()
 
 void UOGGate12NativeRulerWidget::ResetGachaUi()
 {
+    if (AcquisitionPlanPanel) { AcquisitionPlanPanel->Close(); AcquisitionPlanPanel=nullptr; }
     ReleaseGachaArtwork();
     if (GachaEventFeed) GachaEventFeed->Remove(GachaEventHandle);
     GachaEventFeed.Reset();GachaEventHandle.Reset();
@@ -316,8 +318,9 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
     WideLayout.Add(TEXT("gacha-banner-next"),FVector4(.82,.53,.13,.07));
     WideLayout.Add(TEXT("gacha-draw-1"),FVector4(.53,.70,.21,.10));
     WideLayout.Add(TEXT("gacha-draw-10"),FVector4(.77,.70,.21,.10));
-    WideLayout.Add(TEXT("details"),FVector4(.55,.81,.18,.055));
-    WideLayout.Add(TEXT("gacha-results"),FVector4(.77,.81,.19,.055));
+    WideLayout.Add(TEXT("details"),FVector4(.54,.81,.12,.055));
+    WideLayout.Add(TEXT("gacha-plan"),FVector4(.68,.81,.13,.055));
+    WideLayout.Add(TEXT("gacha-results"),FVector4(.83,.81,.13,.055));
     WideLayout.Add(TEXT("modal"),FVector4(.08,.04,.84,.86));
     WideLayout.Add(TEXT("gacha-overlay-close"),FVector4(.79,.055,.11,.08));
     WideLayout.Add(TEXT("confirm"),FVector4(.51,.76,.38,.10));
@@ -432,8 +435,9 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
             I==0?TEXT("gacha-draw-1"):TEXT("gacha-draw-10"),X,1170,309,100,false,EOGNativeSurface::PrimaryAction));
         GachaCostLabels.Add(Text(TEXT(""),X-10,1119,329,49,17,GachaMuted,false,I==0?TEXT("cost-one"):TEXT("cost-ten")));
     }
-    Action(TEXT("DETAILS"),TEXT("gacha-rates"),151,1289,223,50,Available);
-    if (!GachaSavedResults.IsEmpty()) Action(TEXT("LAST RESULTS"),TEXT("gacha-results"),488,1289,227,50,true);
+    Action(TEXT("DETAILS"),TEXT("gacha-rates"),60,1289,220,50,Available);
+    Action(TEXT("DRAW PLAN"),TEXT("gacha-plan"),310,1289,244,50,Available);
+    if (!GachaSavedResults.IsEmpty()) Action(TEXT("LAST RESULTS"),TEXT("gacha-results"),584,1289,220,50,true);
     if (!GachaFeedback.IsEmpty()) Text(GachaFeedback,45,1341,774,48,17,GachaMuted,false,TEXT("feedback"));
     static const TCHAR* Destinations[]={TEXT("HOME"),TEXT("CHARACTERS"),TEXT("GACHA"),TEXT("TERRITORY"),TEXT("RECORDS")};
     for (int32 I=0;I<5;++I)
@@ -623,6 +627,19 @@ void UOGGate12NativeRulerWidget::HandleGachaAction(const FString& Action,UOGGate
     if (bGachaCommandInFlight||Session.CurrentDestination!=EOGRulerPrimaryDestination::Gacha||!Session.IsBoundToStoredRuler()) return;
     auto* Hud=AcquisitionHud(*this);FString Error;
     if (!Hud) {GachaFeedback=TEXT("Acquisition is unavailable.");BuildCurrentPage();return;}
+    if (Action==TEXT("gacha-plan"))
+    {
+        if (!Hud->HasActiveGachaPresentation()) return;
+        ClearGachaReview(); bGachaRatesExpanded=bGachaHistoryExpanded=bGachaResultsExpanded=false;
+        if (AcquisitionPlanPanel) AcquisitionPlanPanel->Close();
+        AcquisitionPlanPanel=CreateWidget<UOGNativeAcquisitionPlanWidget>(GetOwningPlayer(),UOGNativeAcquisitionPlanWidget::StaticClass());
+        if (AcquisitionPlanPanel)
+        {
+            AcquisitionPlanPanel->AddToViewport(85);
+            AcquisitionPlanPanel->Open(Session.BoundRulerId,Hud->GetActiveGachaBanner());
+        }
+        return;
+    }
     if (Action==TEXT("gacha-banner-next")||Action==TEXT("gacha-banner-previous"))
     {
         ClearGachaReview();bGachaRatesExpanded=bGachaHistoryExpanded=bGachaResultsExpanded=false;

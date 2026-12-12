@@ -105,6 +105,34 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
         Continuity.Add(Rule.RuleId);
     }
     TSet<FName> Names;
+    if (!AuthorshipRules.IsEmpty() && (AuthorshipScope.IsNone() || ExportedOperation.IsEmpty() ||
+        MaximumAuthorshipRecords<=0 || MaximumAuthorshipBytes<=0))
+    { Error=TEXT("Narrative authorship requires an operational source, shared causal scope and explicit work grants."); return false; }
+    TSet<FName> Authorship;
+    for (const auto& Rule:AuthorshipRules)
+    {
+        if (Rule.RuleId.IsNone() || Rule.Meaning.IsEmpty() || Authorship.Contains(Rule.RuleId) ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Rule.AdmissionJson,Error) ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Rule.DisclosureJson,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Narrative authority requires distinct installed laws and disclosure predicates."); return false; }
+        if (Perspective!=EOGIntelligencePerspective::WorldAuthor &&
+            (Rule.bAllowConstructedTruth || !Rule.FoundationValueJson.IsEmpty() || Rule.bAllowMetaphysicalAmbiguity))
+        { Error=TEXT("Individual belief cannot establish concealed cosmological truth."); return false; }
+        if (!Rule.FoundationValueJson.IsEmpty())
+        {
+            TSharedPtr<FJsonObject> Foundation;
+            if (!Object(Rule.FoundationValueJson,Error) ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Rule.FoundationValueJson),Foundation) ||
+                !Foundation || Foundation->Values.Num()!=1 || !Foundation->HasField(TEXT("value")))
+            { Error=TEXT("A foundational assertion requires one exact source-owned value."); return false; }
+        }
+        for (const FName Kind:Rule.DocumentKinds)
+            if (Kind!=TEXT("opening") && Kind!=TEXT("dialogue") && Kind!=TEXT("narration") && Kind!=TEXT("chronicle"))
+            { Error=TEXT("Narrative document kind has no admitted native presentation consumer."); return false; }
+        if (Rule.ClaimPredicates.Contains(NAME_None) || Rule.SubjectKinds.Contains(NAME_None))
+        { Error=TEXT("Narrative claim predicates and actual subject kinds must be explicit."); return false; }
+        Authorship.Add(Rule.RuleId);
+    }
     for (const auto& Op:Operators)
     {
         if (Op.OperatorId.IsNone() || Names.Contains(Op.OperatorId) || Op.Meaning.IsEmpty() || Op.Effects.IsEmpty() ||
@@ -189,8 +217,16 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
             if (!Source(S) || Pins.Contains(Pin)) { Error=TEXT("Asterion knowledge dependency is invalid or duplicated."); return false; }
             Pins.Add(Pin);
         }
+        TSet<FName> Roles;
+        for (const auto& Role:OperativeRoles)
+        {
+            if (Role.Role.IsNone() || Roles.Contains(Role.Role) || Role.Operation.IsEmpty() || Role.Interface.IsEmpty() ||
+                !KnowledgeSources.ContainsByPredicate([&](const auto& S){return S.Namespace==Role.Namespace && S.Revision==Role.Revision;}))
+            { Error=TEXT("An operative competence requires a distinct role and an exact retained external source/export contract."); return false; }
+            Roles.Add(Role.Role);
+        }
     }
-    else if (DeterministicFallback.IsEmpty())
+    else if (DeterministicFallback.IsEmpty() || !OperativeRoles.IsEmpty())
     { Error=TEXT("An intelligence responsibility needs an actual operator or an explicit limited fallback."); return false; }
     TSet<FName> QueryKeys; int64 QueryPhases=1;
     for (const auto& Query:KnowledgeQueries)

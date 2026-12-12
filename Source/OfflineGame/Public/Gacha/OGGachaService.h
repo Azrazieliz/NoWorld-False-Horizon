@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Gacha/OGGachaDefinitions.h"
+#include "Gacha/OGAcquisitionPlan.h"
 #include "Persistence/OGWorldStore.h"
 
 class FOGOptionalPackageHost;
@@ -68,6 +69,20 @@ public:
     bool ExecuteAuthored(const FOGContentId& RuleId,const FOGEntityId& Ruler,const FOGEntityId& SourceEvent,
         const FOGEntityId& Request,int64 Tick,bool& bApplied,TArray<FOGGachaPullResult>& Out,FString& Error);
 
+    /** Flexible, resumable acquisition. A frame advances at most one draw;
+     * operational scheduling does not cap the authorized total quantity. */
+    bool PreviewPlan(const FOGAcquisitionPlanRequest&,int64 Tick,FOGAcquisitionPlanPreview&,FString&) const;
+    bool StartPlan(const FOGAcquisitionPlanRequest&,int64 Tick,const FString& ConfirmationToken,
+        FOGAcquisitionPlanView&,FString&);
+    bool ReadPlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,FOGAcquisitionPlanView&,FString&) const;
+    bool ListPlans(const FOGEntityId& Ruler,TArray<FOGAcquisitionPlanView>&,FString&) const;
+    /** ExpectedCompleted is the durable cursor. Retrying an already committed
+     * cursor returns its original result, without spending or advancing again. */
+    bool AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,int64 ExpectedCompleted,
+        FOGAcquisitionPlanView&,TArray<FOGGachaPullResult>&,FString&);
+    bool CancelPlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,FOGAcquisitionPlanView&,FString&);
+    bool ResumePlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,FOGAcquisitionPlanView&,FString&);
+
     static bool ValidateBanner(
         const FOGGachaBannerDefinition& Banner,
         FString& OutError);
@@ -92,7 +107,7 @@ private:
         FString& OutError, bool bOwnTransaction,
         FName FinalPullReplacementRarity=NAME_None,const FOGContentId& BatchTicketId=FOGContentId(),
         const FOGEntityId& PaymentBatchId=FOGEntityId(),bool bFirstPrepaidPull=false,bool bPreserveBannerPity=false,
-        const FOGGachaPoolEntry* Designation=nullptr);
+        const FOGGachaPoolEntry* Designation=nullptr,const FOGContentId& PreferredPaymentResource=FOGContentId());
     IOGWorldStore& Store;
     FOGOptionalPackageHost* PackageHost=nullptr;
 };

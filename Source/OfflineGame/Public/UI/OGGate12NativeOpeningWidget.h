@@ -35,6 +35,7 @@ public:
     void RefreshOpening(bool bExistingOwnedRuler, bool bHasWorldSave,
                         bool bRecoverable, bool bImportAvailable,
                         bool bReducedMotion, FName CurrentPage);
+    void RefreshContinuity(const FText& Description,bool Terminal,const FString& Feedback);
 
     UFUNCTION()
     void DispatchNativeAction(FName Action);
@@ -56,6 +57,9 @@ private:
     bool bHasRecovery = false;
     bool bHasImport = false;
     bool bReducedMotion = false;
+    bool bTerminalLife=false;
+    FText ContinuityDescription;
+    FString ContinuityFeedback;
     bool bStageLayoutInitialized = false;
     bool bStageWasWide = false;
     FName Page = FName(TEXT("main"));

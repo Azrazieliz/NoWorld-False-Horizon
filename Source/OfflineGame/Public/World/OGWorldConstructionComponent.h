@@ -5,6 +5,7 @@
 #include "OGWorldConstructionComponent.generated.h"
 
 class UInstancedStaticMeshComponent;
+class UOGWorldSurfaceComponent;
 class UOGWorldSimulationLocationComponent;
 class UOGGameCoreSubsystem;
 struct FStreamableHandle;
@@ -43,6 +44,7 @@ private:
     UPROPERTY(Transient) TObjectPtr<UOGWorldConstructionDefinition> Definition;
     UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> Meshes;
     UPROPERTY(Transient) TArray<TObjectPtr<UOGWorldSimulationLocationComponent>> Frames;
+    UPROPERTY(Transient) TArray<TObjectPtr<UOGWorldSurfaceComponent>> Surfaces;
     TArray<TArray<FOGEntityId>> InstanceLocations;
     TArray<TArray<FTransform>> PreparedInstanceTransforms;
     TWeakObjectPtr<UOGWorldSimulationLocationComponent> ParentFrame;

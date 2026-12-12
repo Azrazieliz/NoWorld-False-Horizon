@@ -98,6 +98,7 @@ bool ActualProducer(FName Type)
     static const TSet<FName> Types={TEXT("world.strategic_resolved"),TEXT("noworld.narrative.command_applied"),
         TEXT("individual.generated"),TEXT("individual.promoted"),TEXT("individual.state_changed"),TEXT("individual.died"),
         TEXT("individual.revived"),TEXT("individual.recruited"),TEXT("individual.released"),TEXT("individual.heroified"),
+        TEXT("individual.existentially_destroyed"),TEXT("individual.regressed"),TEXT("individual.reincarnated"),TEXT("individual.terminated"),
         TEXT("relationship.resolved"),TEXT("individual.action_resolved"),TEXT("world.exploration_resolved"),TEXT("object_action_applied"),
         TEXT("character.advancement_applied")};
     return Types.Contains(Type);
@@ -403,6 +404,18 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         { if (Error.IsEmpty()) Error=TEXT("Geographic construction requires its exact installed source and stable seed."); return false; }
         Request.DefinitionId=FOGContentId(Definition);
         return FOGWorldConstructionService::Construct(Store,Host,Request,C,Created,Error);
+    }
+    if (Effect.Kind==TEXT("world_surface_alteration"))
+    {
+        FOGWorldSurfaceAlterationRequest Request; Request.RequestId=C.Bindings.FindRef(TEXT("effect"));
+        Request.ConstructionId=Entity(P,TEXT("construction_id"),C);
+        Request.LocationId=Entity(P,TEXT("location_id"),C); Request.CauseEventId=Cause;
+        FString Definition;
+        if (!P->TryGetStringField(TEXT("definition_id"),Definition) || !(Request.DefinitionId=FOGContentId(Definition)).IsValid())
+        { Error=TEXT("Terrain alteration requires its exact installed source definition."); return false; }
+        FOGEntityId Receipt;
+        if (!FOGWorldSurfaceService::Alter(Store,Host,Request,C,Receipt,Error)) return false;
+        Created.Add(Request.LocationId); Created.Add(Request.RequestId); return true;
     }
     if (Effect.Kind==TEXT("acquisition"))
     {

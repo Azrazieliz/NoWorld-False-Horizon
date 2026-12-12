@@ -43,6 +43,7 @@ class UWrapBox;
 class UOGNativePresentationBackdrop;
 class UOGNativeLogisticsWidget;
 class UOGNativeDomainConceptWidget;
+class UOGNativeAcquisitionPlanWidget;
 class UEditableTextBox;
 class UOGGate12CharacterVisualCatalog;
 class AOGGate12CharacterPreviewStage;
@@ -402,6 +403,7 @@ private:
     void BuildHome();
     void BuildGacha();
     void BuildGachaPortrait();
+    UPROPERTY(Transient) TObjectPtr<UOGNativeAcquisitionPlanWidget> AcquisitionPlanPanel;
     void HandleGachaAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void ResetGachaUi();
     void ReleaseGachaArtwork();

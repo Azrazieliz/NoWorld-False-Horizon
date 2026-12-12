@@ -3,6 +3,7 @@
 #include "Content/OGDefinitionLibrary.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGWorldStateRecords.h"
+#include "World/OGWorldSurface.h"
 #include "OGWorldConstruction.generated.h"
 
 class IOGWorldStore;
@@ -33,6 +34,10 @@ struct OFFLINEGAME_API FOGWorldConstructionArchetype
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform MeshTransform;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CollisionProfile;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAffectsNavigation=false;
+    /** Optional native terrain or arbitrary indexed surface. Its source
+     * topology shares the same canonical Location, materials and collision.
+     * A modular mesh and procedural surface are distinct authored choices. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldSurfaceDefinition Surface;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldConstructionChoice

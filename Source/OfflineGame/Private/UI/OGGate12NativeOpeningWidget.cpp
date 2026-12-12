@@ -265,12 +265,44 @@ void UOGGate12NativeOpeningWidget::AddAction(
     AddedButtonSlot->SetPadding(FMargin(3.f,4.f,3.f,4.f));
 }
 
+void UOGGate12NativeOpeningWidget::RefreshContinuity(const FText& Description,bool Terminal,const FString& Feedback)
+{
+    if (bTerminalLife==Terminal && ContinuityDescription.EqualTo(Description) && ContinuityFeedback==Feedback) return;
+    bTerminalLife=Terminal; ContinuityDescription=Description; ContinuityFeedback=Feedback; RebuildMenu();
+}
+
 void UOGGate12NativeOpeningWidget::RebuildMenu()
 {
     ON_SCOPE_EXIT { if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
     if (!Menu || !WidgetTree) return;
     Menu->ClearChildren();
+
+    const auto Notice=[&](const FString& Value)
+    {
+        if (Value.IsEmpty()) return;
+        auto* Text=WidgetTree->ConstructWidget<UTextBlock>(); Text->SetText(FText::FromString(Value));
+        Text->SetAutoWrapText(true); Text->SetJustification(ETextJustify::Center);
+        Text->SetFont(OpeningDisplay(22)); Text->SetColorAndOpacity(FSlateColor(OpeningTextColor));
+        Menu->AddChildToVerticalBox(Text)->SetPadding(FMargin(8,9));
+    };
+    Notice(ContinuityFeedback);
+    if (Page==TEXT("confirm_terminal"))
+    {
+        Notice(TEXT("Preserve this concluded World and begin another? Its Chronicle and recovery copies will remain available. The new World begins a separate life."));
+        AddAction(TEXT("RETURN"),TEXT("OG.Opening.TerminalCancel"),true);
+        AddAction(TEXT("PRESERVE AND BEGIN"),TEXT("OG.Opening.TerminalConfirm"),bTerminalLife,true);
+        return;
+    }
+    if (bTerminalLife)
+    {
+        Notice(ContinuityDescription.ToString());
+        AddAction(TEXT("OPEN RECORDS"),TEXT("OG.Opening.TerminalRecords"),true);
+        AddAction(TEXT("BEGIN A NEW WORLD"),TEXT("OG.Opening.TerminalNew"),true,true);
+        AddAction(TEXT("CONCLUDED WORLDS"),TEXT("OG.Opening.Histories"),true);
+        return;
+    }
+    if (!ContinuityDescription.IsEmpty()) Notice(ContinuityDescription.ToString());
 
     if (Page == TEXT("confirm_clear"))
     {
@@ -318,6 +350,7 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
         // Unverified on-disk world: fail closed until Recovery, never replace.
         AddAction(TEXT("ENTER"),TEXT("OG.Opening.Ruler"),
                   !bWorldFilePresent || bHasSave,true);
+    AddAction(TEXT("CONCLUDED WORLDS"),TEXT("OG.Opening.Histories"),true);
 }
 
 void UOGGate12NativeOpeningWidget::DispatchNativeAction(FName Action)

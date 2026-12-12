@@ -1,5 +1,6 @@
 #include "World/OGWorldConstructionComponent.h"
 #include "World/OGWorldSimulationReceiver.h"
+#include "World/OGWorldSurfaceComponent.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/AssetManager.h"
@@ -54,6 +55,7 @@ void UOGWorldConstructionComponent::ClearNative()
     if (Loading) { Loading->CancelHandle(); Loading.Reset(); }
     auto RetainedSource=MoveTemp(Source);
     const auto ReleasingFrames=MoveTemp(Frames); const auto ReleasingMeshes=MoveTemp(Meshes);
+    const auto ReleasingSurfaces=MoveTemp(Surfaces);
     InstanceLocations.Reset(); PreparedInstanceTransforms.Reset(); ParentFrame.Reset(); Definition=nullptr; Snapshot={};
     // Frames unregister before collision disappears so controlled bodies can
     // persist their last real pose while the location coordinate frame exists.
@@ -64,6 +66,7 @@ void UOGWorldConstructionComponent::ClearNative()
         Part->DestroyComponent();
     };
     for (const auto& Frame:ReleasingFrames) DestroyPart(Frame.Get());
+    for (const auto& Surface:ReleasingSurfaces) DestroyPart(Surface.Get());
     for (const auto& Mesh:ReleasingMeshes) DestroyPart(Mesh.Get());
 }
 void UOGWorldConstructionComponent::ReleaseConstruction()
@@ -123,9 +126,13 @@ bool UOGWorldConstructionComponent::ReadCanonical(FString& Error)
     {
         FOGLocationRecord Location; const auto* Archetype=D->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
         if (!Archetype || !Store->TryReadLocation(Node.LocationId,Found,Location,Error)) return false;
+        FOGWorldSurfaceState Surface;
+        if (Archetype->Surface.Topology!=EOGWorldSurfaceTopology::None &&
+            !FOGWorldSurfaceService::Read(*Store,ConstructionId,Node.LocationId,Current->GetCanonicalWorldTick(),Surface,Error)) return false;
+        const int64 GeometryTick=Surface.Revision?Surface.UpdatedWorldTick:Actual.CreatedWorldTick;
         if (!Found || Location.ParentLocationId!=Node.ParentLocationId || Location.Kind!=Archetype->LocationKind ||
             Location.bPhysicallyAccessible!=Archetype->bPhysicallyAccessible || Location.CreatedWorldTick!=Actual.CreatedWorldTick ||
-            Location.LatestGeometryWorldTick!=Actual.CreatedWorldTick)
+            Location.LatestGeometryWorldTick!=GeometryTick)
         { Error=TEXT("Canonical geography changed after construction and requires its actual authored geometry adapter."); return false; }
     }
     Definition=D; Snapshot=MoveTemp(Actual); Source=MoveTemp(Retained); return true;
@@ -174,8 +181,8 @@ bool UOGWorldConstructionComponent::RealizeConstruction(const FOGEntityId& Reque
     for (const auto& Node:Snapshot.Nodes)
     {
         const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
-        if (!Archetype || Archetype->Mesh.IsNull()) continue;
-        Assets.AddUnique(Archetype->Mesh.ToSoftObjectPath());
+        if (!Archetype) continue;
+        if (!Archetype->Mesh.IsNull()) Assets.AddUnique(Archetype->Mesh.ToSoftObjectPath());
         for (const auto& Material:Archetype->Materials) Assets.AddUnique(Material.ToSoftObjectPath());
     }
     for (const auto& Asset:Assets) if (!Source->ValidateAsset(Asset,Error)) { Fail(Error); return false; }
@@ -270,6 +277,17 @@ bool UOGWorldConstructionComponent::PrepareNode(const FOGConstructedWorldNode& N
     Frame->SetRelativeTransform(FTransform(Transform.GetRotation(),Transform.GetTranslation(),FVector::OneVector));
     if (Generation!=LoadGeneration) return false;
     Owner->AddInstanceComponent(Frame);
+    if (Generation!=LoadGeneration) return false;
+    if (Archetype->Surface.Topology!=EOGWorldSurfaceTopology::None)
+    {
+        auto* Surface=NewObject<UOGWorldSurfaceComponent>(Owner,NAME_None,RF_Transient);
+        if (!Surface) { Error=TEXT("Native terrain adapter allocation failed."); return false; }
+        Surfaces.Add(Surface); Owner->AddInstanceComponent(Surface);
+        Surface->MaximumPreparationMillisecondsPerFrame=MaximumPreparationMillisecondsPerFrame;
+        Surface->RegisterComponent();
+        if (Generation!=LoadGeneration) return false;
+        if (!Surface->Prepare(Snapshot,Node,ParentFrame.Get(),Frame,Error)) return false;
+    }
     return Generation==LoadGeneration;
 }
 void UOGWorldConstructionComponent::AdvancePreparation()
@@ -291,6 +309,15 @@ void UOGWorldConstructionComponent::AdvancePreparation()
     {
         if (Preparation==EPreparation::Nodes)
         {
+            // Admit one outstanding terrain build per construction. This
+            // bounds worker input residency without limiting the World graph.
+            if (!Surfaces.IsEmpty())
+            {
+                const auto& Surface=Surfaces.Last();
+                if (!IsValid(Surface.Get()) || Surface->IsUnavailable())
+                { Fail(IsValid(Surface.Get())?Surface->GetFailure():TEXT("A staged native surface was released.")); return; }
+                if (!Surface->IsPrepared()) return;
+            }
             if (NextNode==Snapshot.Nodes.Num()) { Preparation=EPreparation::Frames; continue; }
             if (!Snapshot.Nodes.IsValidIndex(NextNode)) { Fail(TEXT("Native geographic preparation lost its original node order.")); return; }
             const bool Prepared=PrepareNode(Snapshot.Nodes[NextNode],Error);
@@ -372,6 +399,13 @@ void UOGWorldConstructionComponent::CommitPreparedConstruction(uint64 Expected)
     const bool bRead=ReadCanonical(Error);
     if (Expected!=LoadGeneration) return;
     if (!bRead || !CheckNativePrerequisites(true,Error) || !ValidatePreparedComponents(Error)) { Fail(Error); return; }
+    for (const auto& Surface:Surfaces)
+    {
+        if (!IsValid(Surface.Get()) || !Surface->IsPrepared())
+        { Fail(IsValid(Surface.Get())?Surface->GetFailure():TEXT("A prepared native surface was released.")); return; }
+        if (!Surface->Publish(Error,false)) { if (Expected==LoadGeneration) Fail(Error); return; }
+        if (Expected!=LoadGeneration) return;
+    }
     for (const auto& Pair:MeshGroups)
     {
         const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Pair.Key;});
@@ -403,7 +437,12 @@ void UOGWorldConstructionComponent::CommitPreparedConstruction(uint64 Expected)
     PreparedInstanceTransforms.Reset();
     Preparation=EPreparation::None;
     PrimaryComponentTick.TickInterval=0.1f;
-    Residency=Meshes.IsEmpty()?EOGWorldConstructionResidency::SemanticOnly:EOGWorldConstructionResidency::Ready; Status.Reset();
+    Residency=Meshes.IsEmpty() && Surfaces.IsEmpty()?EOGWorldConstructionResidency::SemanticOnly:EOGWorldConstructionResidency::Ready; Status.Reset();
+    for (const auto& Surface:Surfaces)
+    {
+        if (!Surface->NotifyPublished(Error)) { if (Expected==LoadGeneration) Fail(Error); return; }
+        if (Expected!=LoadGeneration) return;
+    }
     for (int32 Group=0;Group<Meshes.Num();++Group)
     {
         auto* Mesh=Meshes[Group].Get();
@@ -430,15 +469,27 @@ void UOGWorldConstructionComponent::TickComponent(float Delta,ELevelTick TickTyp
             const bool bRead=ReadCanonical(Error);
             if (Generation!=LoadGeneration) return;
             if (!bRead || !CheckNativePrerequisites(true,Error)) Fail(Error);
+            else for (const auto& Surface:Surfaces)
+            {
+                if (!IsValid(Surface.Get()) || !Surface->Refresh(Error))
+                { if (Generation==LoadGeneration) Fail(Error); break; }
+                if (Generation!=LoadGeneration) return;
+            }
         }
         else if (Residency!=EOGWorldConstructionResidency::Loading) RealizeConstruction(ConstructionId,Error);
     }
     AdvancePreparation();
+    for (const auto& Surface:Surfaces)
+        if (!IsValid(Surface.Get()) || Surface->IsUnavailable())
+        { const FString Error=IsValid(Surface.Get())?Surface->GetFailure():TEXT("A native constructed surface was released."); Fail(Error); return; }
 }
 bool UOGWorldConstructionComponent::ResolveHitLocation(const FHitResult& Hit,FOGEntityId& Location) const
 {
-    Location={}; if (Residency!=EOGWorldConstructionResidency::Ready || !Hit.bBlockingHit || Hit.Item<0) return false;
+    Location={}; if (Residency!=EOGWorldConstructionResidency::Ready || !Hit.bBlockingHit) return false;
     if (!IsValid(Hit.GetComponent()) || !Hit.GetComponent()->IsRegistered() || Hit.GetActor()!=GetOwner()) return false;
+    for (const auto& Surface:Surfaces)
+    { int32 Face=INDEX_NONE; if (IsValid(Surface.Get()) && Surface->ResolveHit(Hit,Location,Face)) return true; }
+    if (Hit.Item<0) return false;
     const int32 Group=Meshes.IndexOfByPredicate([&](const auto& Mesh){return Mesh.Get()==Hit.GetComponent();});
     if (Group==INDEX_NONE || !InstanceLocations.IsValidIndex(Group) || !InstanceLocations[Group].IsValidIndex(Hit.Item)) return false;
     Location=InstanceLocations[Group][Hit.Item]; return true;

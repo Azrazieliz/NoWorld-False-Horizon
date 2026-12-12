@@ -4,6 +4,71 @@ namespace
 {
 bool ValidTransform(const FTransform& Transform)
 { return Transform.IsValid() && Transform.GetScale3D().GetMin()>SMALL_NUMBER; }
+bool LimitedChain(const TArray<int32>& Parents,const TArray<int32>& Chain,const FVector& Target,
+    const TOptional<FVector>& ContactNormal,const FOGSharedPoseChain& Source,const TArray<FTransform>* Reference,
+    const TArray<int32>* LimitBones,TArray<FTransform>& InOut,FString& Error)
+{
+    if (!Reference || Reference->Num()!=InOut.Num() || !LimitBones || LimitBones->Num()!=Source.JointLimits.Num())
+    { Error=TEXT("Anatomical constraints require the actual rest pose and exact source-to-native joint correspondence."); return false; }
+    TMap<int32,int32> Limits;
+    for (int32 I=0;I<LimitBones->Num();++I)
+    {
+        const int32 Bone=(*LimitBones)[I];
+        if (!Chain.Contains(Bone) || Limits.Contains(Bone) || !Reference->IsValidIndex(Bone) || !ValidTransform((*Reference)[Bone]))
+        { Error=TEXT("A source joint limit does not belong to this actual physical chain."); return false; }
+        Limits.Add(Bone,I);
+    }
+    auto Candidate=InOut;
+    const auto Constrain=[&](int32 Bone,FQuat& Rotation)
+    {
+        const int32* Index=Limits.Find(Bone);
+        return !Index || FOGSharedPoseMath::ConstrainRotation((*Reference)[Bone].GetRotation(),Source.JointLimits[*Index],Rotation,Error);
+    };
+    for (int32 Bone:*LimitBones)
+    {
+        FQuat Rotation=Candidate[Bone].GetRotation(); if (!Constrain(Bone,Rotation)) return false;
+        Candidate[Bone].SetRotation(Rotation);
+    }
+    TArray<FTransform> Components;
+    if (!FOGSharedPoseMath::ComponentPose(Parents,Candidate,Components,Error)) return false;
+    // Constrained CCD changes rotations only. Actual segment translations and
+    // scales remain intact; limited joints cannot be bypassed by stretching.
+    for (int32 Iteration=0;Iteration<Source.MaximumIterations;++Iteration)
+    {
+        if (FVector::DistSquared(Components[Chain.Last()].GetTranslation(),Target)<=FMath::Square(static_cast<double>(Source.ToleranceCentimeters))) break;
+        for (int32 I=Chain.Num()-2;I>=0;--I)
+        {
+            const int32 Bone=Chain[I],Parent=Parents[Bone];
+            const FVector Pivot=Components[Bone].GetTranslation();
+            const FVector Before=(Components[Chain.Last()].GetTranslation()-Pivot).GetSafeNormal();
+            const FVector After=(Target-Pivot).GetSafeNormal();
+            if (Before.IsNearlyZero() || After.IsNearlyZero()) continue;
+            const FQuat WorldRotation=FQuat::FindBetweenNormals(Before,After)*Components[Bone].GetRotation();
+            FQuat Local=Parent==INDEX_NONE?WorldRotation:Components[Parent].GetRotation().Inverse()*WorldRotation;
+            Local.Normalize(); if (!Constrain(Bone,Local)) return false;
+            Candidate[Bone].SetRotation(Local);
+            if (!FOGSharedPoseMath::ComponentPose(Parents,Candidate,Components,Error)) return false;
+        }
+    }
+    if (Source.bAlignTipToContactNormal && ContactNormal.IsSet())
+    {
+        const int32 Bone=Chain.Last(),Parent=Parents[Bone];
+        const FQuat Current=Components[Bone].GetRotation();
+        const FQuat Rotation=FQuat::FindBetweenNormals(Current.RotateVector(Source.TipNormalAxis).GetSafeNormal(),ContactNormal.GetValue())*Current;
+        FQuat Local=Parent==INDEX_NONE?Rotation:Components[Parent].GetRotation().Inverse()*Rotation;
+        Local.Normalize(); if (!Constrain(Bone,Local)) return false;
+        Candidate[Bone].SetRotation(Local);
+    }
+    for (int32 Bone:Chain)
+    {
+        FQuat Rotation=FQuat::Slerp(InOut[Bone].GetRotation(),Candidate[Bone].GetRotation(),Source.Weight).GetNormalized();
+        // The authored range remains a hard physical boundary after weighting.
+        if (!Constrain(Bone,Rotation)) return false;
+        Candidate[Bone].SetRotation(Rotation);
+        if (!ValidTransform(Candidate[Bone])) { Error=TEXT("The constrained joint cannot be represented in the native rig."); return false; }
+    }
+    InOut=MoveTemp(Candidate); return true;
+}
 }
 bool FOGSharedPoseMath::ComponentPose(const TArray<int32>& Parents,const TArray<FTransform>& Local,
     TArray<FTransform>& Out,FString& Error)
@@ -51,12 +116,14 @@ bool FOGSharedPoseMath::Blend(const TArray<FTransform>& Reference,const TArray<F
     }
     InOut=MoveTemp(Candidate); return true;
 }
-bool FOGSharedPoseMath::SolveChain(const TArray<int32>& Parents,const TArray<int32>& Chain,const FVector& Target,
-    const TOptional<FVector>& ContactNormal,const FOGSharedPoseChain& Source,TArray<FTransform>& InOut,FString& Error)
+bool FOGSharedPoseMath::SolveChain(const TArray<int32>& Parents,const TArray<int32>& Chain,const FVector& InTarget,
+    const TOptional<FVector>& ContactNormal,const FOGSharedPoseChain& Source,TArray<FTransform>& InOut,FString& Error,
+    const TArray<FTransform>* Reference,const TArray<int32>* LimitBones)
 {
-    if (Chain.Num()<2 || Target.ContainsNaN() || Source.MaximumIterations<=0 ||
+    if (Chain.Num()<2 || InTarget.ContainsNaN() || Source.MaximumIterations<=0 ||
         !FMath::IsFinite(Source.ToleranceCentimeters) || Source.ToleranceCentimeters<=0 ||
         !FMath::IsFinite(Source.Weight) || Source.Weight<0 || Source.Weight>1 ||
+        !FMath::IsFinite(Source.MaximumAdjustmentCentimeters) || Source.MaximumAdjustmentCentimeters<0 ||
         (Source.bAlignTipToContactNormal && (Source.TipNormalAxis.ContainsNaN() || !Source.TipNormalAxis.IsNormalized())) ||
         (ContactNormal.IsSet() && (ContactNormal.GetValue().ContainsNaN() || !ContactNormal.GetValue().IsNormalized())))
     { Error=TEXT("Pose adaptation requires its authored finite solver terms and real physical target."); return false; }
@@ -78,6 +145,9 @@ bool FOGSharedPoseMath::SolveChain(const TArray<int32>& Parents,const TArray<int
         }
     }
     if (Source.Weight<=0) return true;
+    const FVector Target=Source.MaximumAdjustmentCentimeters>0
+        ?Positions.Last()+(InTarget-Positions.Last()).GetClampedToMaxSize(Source.MaximumAdjustmentCentimeters):InTarget;
+    if (!Source.JointLimits.IsEmpty()) return LimitedChain(Parents,Chain,Target,ContactNormal,Source,Reference,LimitBones,InOut,Error);
     const FVector Root=Positions[0]; const double Distance=FVector::Distance(Root,Target);
     if (!FMath::IsFinite(Distance)) { Error=TEXT("The authored effector target is outside the native spatial representation."); return false; }
     if (Distance>=Total)
@@ -134,4 +204,72 @@ bool FOGSharedPoseMath::SolveChain(const TArray<int32>& Parents,const TArray<int
     // The final effector can remain short of the target at an authored work
     // budget or physical reach limit. This is presentation, never a contact receipt.
     InOut=MoveTemp(Candidate); return true;
+}
+
+bool FOGSharedPoseMath::ConstrainRotation(const FQuat& Reference,const FOGSharedPoseJointLimit& Limit,FQuat& InOut,FString& Error)
+{
+    if (Reference.ContainsNaN() || !Reference.IsNormalized() || InOut.ContainsNaN() || !InOut.IsNormalized() ||
+        Limit.TwistAxis.ContainsNaN() || !Limit.TwistAxis.IsNormalized() ||
+        !FMath::IsFinite(Limit.MaximumSwingDegrees) || Limit.MaximumSwingDegrees<0 || Limit.MaximumSwingDegrees>180 ||
+        !FMath::IsFinite(Limit.MinimumTwistDegrees) || !FMath::IsFinite(Limit.MaximumTwistDegrees) ||
+        Limit.MinimumTwistDegrees<-180 || Limit.MaximumTwistDegrees>180 || Limit.MinimumTwistDegrees>Limit.MaximumTwistDegrees)
+    { Error=TEXT("Joint projection needs a finite actual reference orientation, axis and authored angular interval."); return false; }
+    FQuat Delta=(Reference.Inverse()*InOut).GetNormalized();
+    if (Delta.W<0) Delta=FQuat(-Delta.X,-Delta.Y,-Delta.Z,-Delta.W);
+    const double Projection=FVector::DotProduct(FVector(Delta.X,Delta.Y,Delta.Z),Limit.TwistAxis);
+    FQuat Twist(Limit.TwistAxis.X*Projection,Limit.TwistAxis.Y*Projection,Limit.TwistAxis.Z*Projection,Delta.W);
+    if (Twist.SizeSquared()<=SMALL_NUMBER) Twist=FQuat::Identity; else Twist.Normalize();
+    FQuat Swing=(Delta*Twist.Inverse()).GetNormalized();
+    if (Swing.W<0) Swing=FQuat(-Swing.X,-Swing.Y,-Swing.Z,-Swing.W);
+    const double SwingAngle=2.0*FMath::Atan2(FVector(Swing.X,Swing.Y,Swing.Z).Size(),Swing.W);
+    const double SwingLimit=FMath::DegreesToRadians(static_cast<double>(Limit.MaximumSwingDegrees));
+    if (SwingAngle>SwingLimit && SwingAngle>0) Swing=FQuat::Slerp(FQuat::Identity,Swing,SwingLimit/SwingAngle).GetNormalized();
+    const double TwistAngle=FMath::UnwindRadians(2.0*FMath::Atan2(
+        FVector::DotProduct(FVector(Twist.X,Twist.Y,Twist.Z),Limit.TwistAxis),Twist.W));
+    const double Bounded=FMath::Clamp(TwistAngle,FMath::DegreesToRadians(static_cast<double>(Limit.MinimumTwistDegrees)),
+        FMath::DegreesToRadians(static_cast<double>(Limit.MaximumTwistDegrees)));
+    InOut=(Reference*Swing*FQuat(Limit.TwistAxis,Bounded)).GetNormalized(); return !InOut.ContainsNaN();
+}
+
+bool FOGSharedPoseMath::ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTransform>& InOut,FString& Error)
+{
+    if (!Frame.IsAvailable()) return true;
+    if (Frame.Parents.Num()!=InOut.Num() || Frame.Reference.Num()!=InOut.Num())
+    { Error=TEXT("The adapted native pose no longer matches the captured source rig."); return false; }
+    auto Candidate=InOut;
+    for (const auto& Layer:Frame.Layers)
+    {
+        if (!Frame.IsAvailable()) return true;
+        if (!Blend(Frame.Reference,Layer.Pose,Layer.Mask,Layer.Blend,Layer.Weight,Candidate,Error)) return false;
+    }
+    for (const auto& Chain:Frame.Chains)
+    {
+        if (!Frame.IsAvailable()) return true;
+        if (!Chain.bHasPhysicalTarget)
+        {
+            if (Chain.Source.Weight<=0) continue;
+            if (Chain.LimitBones.Num()!=Chain.Source.JointLimits.Num())
+            { Error=TEXT("The anatomical projection lost its exact source joint correspondence."); return false; }
+            for (int32 I=0;I<Chain.LimitBones.Num();++I)
+            {
+                const int32 Bone=Chain.LimitBones[I];
+                if (!Candidate.IsValidIndex(Bone)) { Error=TEXT("An authored joint is absent from the actual pose."); return false; }
+                FQuat Rotation=Candidate[Bone].GetRotation();
+                if (!ConstrainRotation(Frame.Reference[Bone].GetRotation(),Chain.Source.JointLimits[I],Rotation,Error)) return false;
+                Candidate[Bone].SetRotation(Rotation);
+            }
+            continue;
+        }
+        TArray<FTransform> Components;
+        if (Chain.Bones.IsEmpty() || !ComponentPose(Frame.Parents,Candidate,Components,Error) ||
+            !Components.IsValidIndex(Chain.Bones.Last()) || !Frame.PartToWorld.IsValid() || Frame.PartToWorld.GetScale3D().GetMin()<=SMALL_NUMBER)
+        { if (Error.IsEmpty()) Error=TEXT("The captured physical target no longer has its actual effector frame."); return false; }
+        const FVector Effector=Frame.PartToWorld.TransformPosition(Components[Chain.Bones.Last()].GetTranslation());
+        const FVector Target=Frame.PartToWorld.TransformPosition(Chain.Target);
+        const FVector Adjustment=(Target-Effector).GetClampedToMaxSize(Chain.Source.MaximumAdjustmentCentimeters);
+        const FVector Bounded=Frame.PartToWorld.InverseTransformPosition(Effector+Adjustment);
+        auto LocalSource=Chain.Source; LocalSource.MaximumAdjustmentCentimeters=0;
+        if (!SolveChain(Frame.Parents,Chain.Bones,Bounded,Chain.Normal,LocalSource,Candidate,Error,&Frame.Reference,&Chain.LimitBones)) return false;
+    }
+    if (Frame.IsAvailable()) InOut=MoveTemp(Candidate); return true;
 }

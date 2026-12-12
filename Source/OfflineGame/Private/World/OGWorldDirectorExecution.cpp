@@ -220,11 +220,11 @@ void UOGWorldStrategicEventDefinition::CollectRequiredDefinitions(TArray<FOGDefi
 {
     Super::CollectRequiredDefinitions(Out); Out.Append(Participants);
     for (const auto& Phase:Phases) for (const auto& Effect:Phase.Effects)
-        if (Effect.Kind==TEXT("world_construction"))
+        if (Effect.Kind==TEXT("world_construction") || Effect.Kind==TEXT("world_surface_alteration"))
         {
             TSharedPtr<FJsonObject> Payload; FString Error,Definition;
             if (Read(Effect.PayloadJson,Payload,Error) && Payload->TryGetStringField(TEXT("definition_id"),Definition))
-            { FOGDefinitionReference Ref; Ref.System=TEXT("world_construction"); Ref.Id=FOGContentId(Definition); Out.Add(Ref); }
+            { FOGDefinitionReference Ref; Ref.System=Effect.Kind; Ref.Id=FOGContentId(Definition); Out.Add(Ref); }
         }
 }
 bool UOGWorldStrategicEventDefinition::ValidateDefinition_Implementation(FString& Error) const
@@ -250,7 +250,7 @@ bool UOGWorldStrategicEventDefinition::ValidateDefinition_Implementation(FString
         for (const auto& Effect:Phase.Effects)
         {
             const TSet<FName> Allowed={TEXT("resource_transfer"),TEXT("territorial_outcomes"),TEXT("facility_outcomes"),TEXT("geography_outcomes"),TEXT("core_outcome"),TEXT("project"),TEXT("project_interrupt"),TEXT("military_operation"),TEXT("shipment"),TEXT("dispatch"),TEXT("faction_relation"),TEXT("knowledge"),TEXT("world_state"),
-                TEXT("individual_origin"),TEXT("individual_origins"),TEXT("individual_rule"),TEXT("relationship_rule"),TEXT("individual_autonomy"),TEXT("knowledge_observe"),TEXT("knowledge_profile"),TEXT("knowledge_communicate"),TEXT("memory_operation"),TEXT("exploration_action"),TEXT("world_construction"),TEXT("object_action"),TEXT("object_work"),TEXT("acquisition")};
+                TEXT("individual_origin"),TEXT("individual_origins"),TEXT("individual_rule"),TEXT("relationship_rule"),TEXT("individual_autonomy"),TEXT("knowledge_observe"),TEXT("knowledge_profile"),TEXT("knowledge_communicate"),TEXT("memory_operation"),TEXT("exploration_action"),TEXT("world_construction"),TEXT("world_surface_alteration"),TEXT("object_action"),TEXT("object_work"),TEXT("acquisition")};
             TSharedPtr<FJsonObject> Payload;
             if (!Allowed.Contains(Effect.Kind) || !Read(Effect.PayloadJson,Payload,Error))
             { if (Error.IsEmpty()) Error=TEXT("World event effect has no canonical gameplay executor."); return false; }
@@ -263,6 +263,14 @@ bool UOGWorldStrategicEventDefinition::ValidateDefinition_Implementation(FString
                     !Payload->TryGetStringField(TEXT("time_domain_id"),Time) || Time.IsEmpty() ||
                     !Payload->TryGetStringField(TEXT("seed"),SeedText) || !LexTryParseString(Seed,*SeedText) || Seed<0 || SeedText!=LexToString(Seed))
                 { Error=TEXT("World construction needs its exact source, canonical parent/Reality/time bindings and nonnegative exact seed."); return false; }
+            }
+            if (Effect.Kind==TEXT("world_surface_alteration"))
+            {
+                FString Definition,Construction,Location;
+                if (!Payload->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid() ||
+                    !Payload->TryGetStringField(TEXT("construction_id"),Construction) || Construction.IsEmpty() ||
+                    !Payload->TryGetStringField(TEXT("location_id"),Location) || Location.IsEmpty())
+                { Error=TEXT("Terrain alteration requires a real construction, Location and sourced geometric operation."); return false; }
             }
             if (Effect.Kind==TEXT("territorial_outcomes") || Effect.Kind==TEXT("facility_outcomes"))
             {

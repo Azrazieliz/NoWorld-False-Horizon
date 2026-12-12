@@ -614,6 +614,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     OnCanonicalRuntimeReleasing.Broadcast();
     // Combat callbacks borrow live canonical Registry/WorldStore authority.
     OwnedLuminousTurnBattle.Reset();
+    HistoricalCombatReplay.Reset();
     ActiveEncounterDefinitionConsumers.Reset();
     LastEarnedKitAttempt.Reset();
     TurnInspectionOwner.Reset();
@@ -1212,6 +1213,12 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
     FString& OutError,
     bool* OutPriorWorldRetired)
 {
+    return ClearCanonicalWorldInternal(bDeleteBackups,OutError,OutPriorWorldRetired,FOGEntityId(),nullptr);
+}
+
+bool UOGGameCoreSubsystem::ClearCanonicalWorldInternal(bool bDeleteBackups,FString& OutError,
+    bool* OutPriorWorldRetired,const FOGEntityId& TerminalReceipt,FString* OutArchive)
+{
     OutError.Reset();
     if (OutPriorWorldRetired) *OutPriorWorldRetired = false;
 
@@ -1238,6 +1245,7 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
         return false;
     }
 
+    const int64 RetainedTick=GetCanonicalWorldTick();
     // Teardown can itself settle the current encounter or record an
     // interaction's canonical exit. Preserve the final settled SQLite
     // image, not the live projection from before those callbacks.
@@ -1259,6 +1267,13 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
             TEXT("World checkpoint failed before clear: %s"),
             *CheckpointError);
         return false;
+    }
+
+    if (TerminalReceipt.IsValid())
+    {
+        FString Archive;
+        if (bDeleteBackups || !PreserveTerminalHistory(TerminalReceipt,RetainedTick,Archive,OutError)) return false;
+        if (OutArchive) *OutArchive=MoveTemp(Archive);
     }
 
     FString SafetySnapshot;
@@ -1906,6 +1921,9 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     if (!WorldStore->TryGetActiveTransactionReadStamp(OpeningStamp) || OpeningStamp.TransactionDepth!=1 ||
         OpeningStamp.DatabaseEpoch!=AdmissionStamp.DatabaseEpoch || OpeningStamp.LocalChanges!=AdmissionStamp.LocalChanges)
     { OutError=TEXT("The opening transaction does not match the admitted state."); return RollbackOpening(); }
+    if (PendingCanonicalRematchHistory.IsValid() && !FOGCanonicalRematchService(*WorldStore).Admit(
+        PendingCanonicalRematchHistory,PendingCanonicalRematchConfirmation,RulerId,DevelopedState,
+        GetCanonicalWorldTick(),OutError,GetOptionalPackageHost())) return RollbackOpening();
     TSharedPtr<FJsonObject> SetupReferences;
     const FGuid OpeningSetupGeneration=PlayerTurnSetupGeneration;
     const int64 OpeningDefinitionRevision=Definitions?Definitions->GetRevision():-1;
@@ -1984,11 +2002,16 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         // unsupported context neither blocks a new battle nor grants auto-play.
     }
     FOGNativeBattleOutcome OpeningOutcome;
+    FString HistoryPackages,HistorySources;
+    if (!EncodeEncounterDefinitionClosure(CandidateConsumers,HistoryPackages,OutError) ||
+        !EncodeEncounterDefinitionSources(CandidateConsumers,HistorySources,OutError)) return RollbackOpening();
     if (!AttachCanonicalCombatEvidence(*Candidate,0,OpeningEvent,OutError) ||
         !WorldStore->AppendWorldEvent(OpeningEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(DevelopedState,Candidate->GetState(),RulerId,OpeningEvent,OutError) ||
         (Candidate->GetState().Status==EOGTurnBattleStatus::Completed &&
          !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(Candidate->GetState(),RulerId,OpeningEvent,OpeningOutcome,OutError)) ||
+        !FOGCombatHistoryService(*WorldStore).RecordOpening(*Candidate,DevelopedState,NativePassives,PendingNativeRankRecovery,
+            HistoryPackages,HistorySources,RulerId,OpeningEvent,GetOptionalPackageHost(),OutError) ||
         !PersistNativeEncounter(*Candidate,RulerId,OpeningEvent,nullptr,true,OutError,&CandidateConsumers)) return RollbackOpening();
     FOGCanonicalReadStamp OpeningFinal;
     const bool bCaptureOpeningSetup=SetupReferences.IsValid() && WorldStore->TryGetActiveTransactionReadStamp(OpeningFinal);

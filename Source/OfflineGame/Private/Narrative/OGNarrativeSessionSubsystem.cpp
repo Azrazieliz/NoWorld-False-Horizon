@@ -14,6 +14,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
 #include "Runtime/OGCanonicalCharacterPresentation.h"
+#include "Runtime/OGNarrativePresentation.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "World/OGWorldSimulationReceiver.h"
 
@@ -72,6 +73,8 @@ void UOGNarrativeSessionSubsystem::ClearReview()
 }
 void UOGNarrativeSessionSubsystem::CloseSubject()
 {
+    if (auto* Presenter=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGNativeNarrativePresenter>():nullptr)
+        Presenter->CloseDialogue();
     ClearReview();
     SubjectActor.Reset();
     SubjectInteractor.Reset();
@@ -334,8 +337,14 @@ bool UOGNarrativeSessionSubsystem::ReadConversation(const FOGContentId& Dialogue
     IOGWorldStore* Store = nullptr;
     FOGNarrativeCatalog Catalog;
     FOGNarrativeContext Context;
-    return ResolveRuntime(Core, Store, Catalog, Context, true, Error) && Context.SubjectId.IsValid() &&
+    const bool Read=ResolveRuntime(Core, Store, Catalog, Context, true, Error) && Context.SubjectId.IsValid() &&
         FOGNarrativeService(*Store).GetConversation(Catalog, Context, DialogueId, Core->GetCanonicalWorldTick(), Out, Error);
+    if (auto* Presenter=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGNativeNarrativePresenter>():nullptr)
+    {
+        if (Read) Presenter->PresentDialogue(Context,DialogueId,Out,SubjectActor.Get(),SubjectInteractor.Get());
+        else Presenter->CloseDialogue();
+    }
+    return Read;
 }
 
 bool UOGNarrativeSessionSubsystem::PrepareQuestCommand(IOGWorldStore& Store,

@@ -15,6 +15,21 @@ struct OFFLINEGAME_API FOGIntelligenceSource
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString Sha256;
 };
 
+/** A separately acquired native competence. Its exact source must also appear
+ * in KnowledgeSources. Empty roles remain explicitly unavailable; assigning a
+ * role does not manufacture its learned parameters or change its native ABI. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceOperativeRole
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Role;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString Namespace;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString Revision;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString Operation;
+    /** The producing file's authored application contract, not a new SDK type. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString Interface;
+};
+
 /** Exact supported SDK nativeQuery requests over retained operational sources.
  * Scan continuations run in the same native lease; partial data stays labelled. */
 USTRUCT(BlueprintType)
@@ -151,6 +166,32 @@ struct OFFLINEGAME_API FOGIntelligenceContinuityRule
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString ResolvedJson=TEXT("{\"constant\":false}");
 };
 
+/** An installed source law for original narrative admission. Generated text
+ * cannot choose its authority or its own disclosure predicate. A foundation's
+ * value is fixed by the installed source; a constructed truth cannot replace it.
+ * These fields describe authority, not a plot template or an owner review queue. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceAuthorshipRule
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RuleId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FText Meaning;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ClaimPredicates;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> SubjectKinds;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> DocumentKinds;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowConstructedTruth=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowHypotheses=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowMetaphysicalAmbiguity=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowMysteries=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowPlayerOnlyPerspective=false;
+    /** A canonical JSON object {"value":...}; empty means no foundation grant.
+     * The candidate must match it exactly and can never revise it afterward. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString FoundationValueJson;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString AdmissionJson=TEXT("{\"constant\":false}");
+    /** Evaluated with target=actual audience and source-owned candidate facts. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString DisclosureJson=TEXT("{\"constant\":false}");
+};
+
 /** Installed semantic responsibility. Different responsibilities may use different
  * Asterion packages. Registration grants neither ownership nor gameplay success. */
 UCLASS(BlueprintType)
@@ -192,9 +233,16 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ContextContentSystems;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceWorldScope> WorldContextScopes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceContinuityRule> ContinuityRules;
+    /** Shared scope joins author responsibilities into one continuous history.
+     * Individuals still receive only their own explicitly disclosed records. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName AuthorshipScope;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceAuthorshipRule> AuthorshipRules;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumAuthorshipRecords=256;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumAuthorshipBytes=2097152;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceGameplayOperator> Operators;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGIntelligenceSource AsterionSource;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceSource> KnowledgeSources;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceOperativeRole> OperativeRoles;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceKnowledgeQuery> KnowledgeQueries;
     /** Trust keys are independently admitted with this content definition. No private keys. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString TrustedKeysJson=TEXT("{}");

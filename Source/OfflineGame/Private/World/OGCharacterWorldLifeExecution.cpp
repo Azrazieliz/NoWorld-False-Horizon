@@ -1,4 +1,5 @@
 #include "World/OGCharacterWorldStateService.h"
+#include "World/OGExistentialContinuity.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGRealityGraphService.h"
 #include "World/OGSharedWorldStateService.h"
@@ -55,6 +56,8 @@ bool RootCause(IOGWorldStore& Store,const FOGWorldEvent& Source,const TSharedPtr
         }
         const bool Derived=Cursor.EventType==TEXT("individual.generated") || Cursor.EventType==TEXT("individual.promoted") || Cursor.EventType==TEXT("individual.state_changed") ||
             Cursor.EventType==TEXT("individual.died") || Cursor.EventType==TEXT("individual.revived") ||
+            Cursor.EventType==TEXT("individual.existentially_destroyed") || Cursor.EventType==TEXT("individual.regressed") ||
+            Cursor.EventType==TEXT("individual.reincarnated") || Cursor.EventType==TEXT("individual.terminated") ||
             Cursor.EventType==TEXT("individual.recruited") || Cursor.EventType==TEXT("individual.released") ||
             Cursor.EventType==TEXT("individual.heroified") || Cursor.EventType==TEXT("relationship.resolved") ||
             Cursor.EventType==TEXT("individual.rule_blocked") || Cursor.EventType==TEXT("relationship.blocked");
@@ -149,6 +152,10 @@ FName LifeEvent(EOGIndividualLifeTransition Kind)
     case EOGIndividualLifeTransition::Recruit: return TEXT("individual.recruited");
     case EOGIndividualLifeTransition::Release: return TEXT("individual.released");
     case EOGIndividualLifeTransition::Heroify: return TEXT("individual.heroified");
+    case EOGIndividualLifeTransition::ExistentialDestroy: return TEXT("individual.existentially_destroyed");
+    case EOGIndividualLifeTransition::Regress: return TEXT("individual.regressed");
+    case EOGIndividualLifeTransition::Reincarnate: return TEXT("individual.reincarnated");
+    case EOGIndividualLifeTransition::Terminate: return TEXT("individual.terminated");
     default: return TEXT("individual.state_changed");
     }
 }
@@ -198,10 +205,17 @@ void AppendBiography(const TSharedPtr<FJsonObject>& Life,const FOGEntityId& Rece
 }
 bool TransitionApplies(const FOGWorldIndividualView& Before,const UOGIndividualLifecycleRuleDefinition& Rule)
 {
+    const bool NewIncarnation=Rule.Transition==EOGIndividualLifeTransition::Regress || Rule.Transition==EOGIndividualLifeTransition::Reincarnate;
+    if (Before.LifeState==TEXT("terminal")) return Rule.Transition==EOGIndividualLifeTransition::History;
+    if (Rule.Transition==EOGIndividualLifeTransition::Terminate) return Before.LifeState==TEXT("existentially_destroyed");
+    if (Rule.Transition==EOGIndividualLifeTransition::ExistentialDestroy) return Before.LifeState!=TEXT("existentially_destroyed");
+    if (NewIncarnation) return true; // Its surviving route and real effects qualify below.
+    if (Before.LifeState==TEXT("existentially_destroyed") && Rule.Transition!=EOGIndividualLifeTransition::Resurrect &&
+        Rule.Transition!=EOGIndividualLifeTransition::History) return false;
     if (Rule.Transition==EOGIndividualLifeTransition::Die && Before.LifeState==TEXT("dead")) return false;
     if (Before.LifeState==TEXT("dead") && Rule.Transition!=EOGIndividualLifeTransition::Resurrect &&
         Rule.Transition!=EOGIndividualLifeTransition::Heroify && Rule.Transition!=EOGIndividualLifeTransition::History) return false;
-    if (Rule.Transition==EOGIndividualLifeTransition::Resurrect && Before.LifeState!=TEXT("dead")) return false;
+    if (Rule.Transition==EOGIndividualLifeTransition::Resurrect && Before.LifeState!=TEXT("dead") && Before.LifeState!=TEXT("existentially_destroyed")) return false;
     if (Rule.Transition==EOGIndividualLifeTransition::Heroify &&
         (Before.LifeState!=TEXT("dead") || !Before.DeathEventId.IsValid())) return false;
     if ((Rule.Transition==EOGIndividualLifeTransition::Recruit || Rule.Transition==EOGIndividualLifeTransition::Release) &&
@@ -325,7 +339,10 @@ bool ProjectedLife(IOGWorldStore& Store,const UOGIndividualLifecycleRuleDefiniti
     Payload->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
     Payload->SetStringField(TEXT("actor_id"),Context.ActorId.ToString()); Payload->SetStringField(TEXT("before_life_state"),Before.LifeState.ToString());
     const FString After=Rule.Transition==EOGIndividualLifeTransition::Die?TEXT("dead"):
-        Rule.Transition==EOGIndividualLifeTransition::Resurrect?TEXT("alive"):Before.LifeState.ToString();
+        Rule.Transition==EOGIndividualLifeTransition::ExistentialDestroy?TEXT("existentially_destroyed"):
+        Rule.Transition==EOGIndividualLifeTransition::Terminate?TEXT("terminal"):
+        (Rule.Transition==EOGIndividualLifeTransition::Resurrect || Rule.Transition==EOGIndividualLifeTransition::Regress ||
+        Rule.Transition==EOGIndividualLifeTransition::Reincarnate)?TEXT("alive"):Before.LifeState.ToString();
     Payload->SetStringField(TEXT("after_life_state"),After); Payload->SetStringField(TEXT("summary"),Rule.ReportSummary.ToString());
     if (Rule.Transition==EOGIndividualLifeTransition::Recruit || Rule.Transition==EOGIndividualLifeTransition::Release)
         Payload->SetStringField(TEXT("contract_ruler_id"),Context.ActorId.ToString());
@@ -414,11 +431,14 @@ bool LifeContext(IOGWorldStore& Store,const UOGIndividualLifecycleRuleDefinition
     }
     if (!FOGCharacterWorldStateService(Store).BuildIndividualFacts(Subject,Tick,Context.Facts,Error)) return false;
     Context.Facts->SetObjectField(TEXT("source_outcome"),Payload);
-    return FOGStrategicRuleExecution::Evaluate(Store,Rule.EligibilityJson,Context,Eligible,Error);
+    if (!FOGStrategicRuleExecution::Evaluate(Store,Rule.EligibilityJson,Context,Eligible,Error)) return false;
+    if (!Eligible) return true;
+    return FOGExistentialContinuityService(Store).Qualify(Rule,View,Context,Eligible,Error);
 }
 bool AvailabilityLoss(const FOGWorldIndividualView& View,const UOGIndividualLifecycleRuleDefinition& Rule)
 {
-    if (Rule.Transition==EOGIndividualLifeTransition::Die || Rule.Transition==EOGIndividualLifeTransition::Release) return true;
+    if (Rule.Transition==EOGIndividualLifeTransition::Die || Rule.Transition==EOGIndividualLifeTransition::Release ||
+        Rule.Transition==EOGIndividualLifeTransition::ExistentialDestroy || Rule.Transition==EOGIndividualLifeTransition::Terminate) return true;
     if (View.bAvailable && (Rule.Transition==EOGIndividualLifeTransition::Capture || Rule.Transition==EOGIndividualLifeTransition::Missing ||
         Rule.Transition==EOGIndividualLifeTransition::Incapacitate)) return true;
     TSharedPtr<FJsonObject> Changes; FString Ignored;
@@ -695,6 +715,8 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
         TSharedPtr<FJsonObject> Prior; FString Rule,Source;
         const bool LifeReceipt=Existing.EventType==TEXT("individual.promoted") || Existing.EventType==TEXT("individual.state_changed") ||
             Existing.EventType==TEXT("individual.died") || Existing.EventType==TEXT("individual.revived") ||
+            Existing.EventType==TEXT("individual.existentially_destroyed") || Existing.EventType==TEXT("individual.regressed") ||
+            Existing.EventType==TEXT("individual.reincarnated") || Existing.EventType==TEXT("individual.terminated") ||
             Existing.EventType==TEXT("individual.recruited") || Existing.EventType==TEXT("individual.released") || Existing.EventType==TEXT("individual.heroified");
         if (!LifeReceipt || Existing.PrimaryEntity!=EntityId || Existing.WorldTick>WorldTick || !Read(Existing.PayloadJson,Prior,OutError) ||
             !Prior->TryGetStringField(TEXT("rule_id"),Rule) || Rule!=RuleId.ToString() ||
@@ -736,6 +758,27 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
     if (!Read(Before.StateJson,Entity,OutError) || !Read(Before.LifecycleJson,Life,OutError)) return false;
     auto Conditions=Child(Life,TEXT("conditions"));
     TSharedPtr<FJsonObject> PendingContract; FOGEntityId PendingHeroicRecord;
+    const bool NewIncarnation=Rule->Transition==EOGIndividualLifeTransition::Regress || Rule->Transition==EOGIndividualLifeTransition::Reincarnate;
+    FOGEntityId PreviousIncarnation,NextIncarnation;
+    if (!Id(Life,TEXT("incarnation_id"),PreviousIncarnation,false)) return false;
+    if (!PreviousIncarnation.IsValid()) PreviousIncarnation=EntityId;
+    if (NewIncarnation)
+    {
+        NextIncarnation=StableId(TEXT("individual_incarnation"),RequestId.ToString());
+        Request->SetStringField(TEXT("incarnation_before"),PreviousIncarnation.ToString());
+        Request->SetStringField(TEXT("incarnation_after"),NextIncarnation.ToString());
+        Request->SetStringField(TEXT("continuity_route_id"),Rule->ContinuityRouteId.ToString());
+        auto Archive=MakeShared<FJsonObject>(); Archive->SetStringField(TEXT("entity_id"),EntityId.ToString());
+        Archive->SetStringField(TEXT("incarnation_id"),PreviousIncarnation.ToString()); Archive->SetStringField(TEXT("next_incarnation_id"),NextIncarnation.ToString());
+        Archive->SetStringField(TEXT("transition_receipt_id"),RequestId.ToString()); Archive->SetStringField(TEXT("source_event_id"),SourceEventId.ToString());
+        Archive->SetStringField(TEXT("entity_state_json"),Before.StateJson); Archive->SetStringField(TEXT("lifecycle_json"),Before.LifecycleJson);
+        PutInteger(Archive,TEXT("ended_world_tick"),WorldTick); Archive->SetObjectField(TEXT("qualified_inheritance"),Context.Evidence);
+        const auto ArchiveId=StableId(TEXT("individual_incarnation_history"),EntityId.ToString()+TEXT(":")+PreviousIncarnation.ToString());
+        TSharedPtr<FJsonObject> ExistingArchive;
+        if (!Load(Store,ArchiveId,TEXT("individual_incarnation_history"),Found,ExistingArchive,OutError)) return false;
+        if (Found) { OutError=TEXT("The previous incarnation already has an immutable continuation history."); return false; }
+        if (!Save(Store,ArchiveId,TEXT("individual_incarnation_history"),WorldTick,Archive,OutError)) return false;
+    }
     switch (Rule->Transition)
     {
     case EOGIndividualLifeTransition::Promote:
@@ -750,6 +793,17 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
         Life->SetStringField(TEXT("life_state"),TEXT("dead")); Life->SetStringField(TEXT("death_event_id"),RequestId.ToString());
         PutInteger(Life,TEXT("died_world_tick"),WorldTick); Entity->SetStringField(TEXT("life_state"),TEXT("dead"));
         break;
+    case EOGIndividualLifeTransition::ExistentialDestroy:
+        Life->SetStringField(TEXT("life_state"),TEXT("existentially_destroyed"));
+        Life->SetStringField(TEXT("destruction_event_id"),RequestId.ToString()); PutInteger(Life,TEXT("destroyed_world_tick"),WorldTick);
+        Entity->SetStringField(TEXT("life_state"),TEXT("existentially_destroyed")); break;
+    case EOGIndividualLifeTransition::Terminate:
+        Life->SetStringField(TEXT("life_state"),TEXT("terminal")); Life->SetStringField(TEXT("terminal_event_id"),RequestId.ToString());
+        PutInteger(Life,TEXT("terminated_world_tick"),WorldTick); Entity->SetStringField(TEXT("life_state"),TEXT("terminal")); break;
+    case EOGIndividualLifeTransition::Regress:
+    case EOGIndividualLifeTransition::Reincarnate:
+        Life->SetStringField(TEXT("life_state"),TEXT("alive")); Life->SetStringField(TEXT("incarnation_id"),NextIncarnation.ToString());
+        Entity->SetStringField(TEXT("life_state"),TEXT("alive")); PutInteger(Life,TEXT("incarnated_world_tick"),WorldTick); break;
     case EOGIndividualLifeTransition::Resurrect:
     case EOGIndividualLifeTransition::Recover:
     {
@@ -836,12 +890,21 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
         RecordState->SetStringField(TEXT("source_world_individual_id"),EntityId.ToString()); Record.StateJson=Write(RecordState);
         if (!Store.UpsertHeroicRecord(Record,Record.CreatedWorldTick,OutError)) return false;
     }
-    if (Rule->Transition==EOGIndividualLifeTransition::Recover || Rule->Transition==EOGIndividualLifeTransition::Resurrect)
+    if (Rule->Transition==EOGIndividualLifeTransition::Recover || Rule->Transition==EOGIndividualLifeTransition::Resurrect || NewIncarnation)
     {
         FOGStoredCombatVitality Vitality; bool HasVitality=false;
         if (!FOGCombatVitalityService(Store).Read(EntityId,HasVitality,Vitality,OutError)) return false;
         if (HasVitality && (Vitality.WorldTick>WorldTick || Vitality.CurrentHp.GetSign()<=0))
         { OutError=TEXT("Availability recovery requires actual authored restoration of the retained native vitality."); return false; }
+    }
+    if (Rule->Transition==EOGIndividualLifeTransition::Terminate)
+    {
+        FOGWorldIndividualView Current; auto Recheck=Context; bool StillTerminal=false;
+        Recheck.Evidence=MakeShared<FJsonObject>();
+        if (!ReadIndividual(EntityId,WorldTick,Current,OutError) || !BuildIndividualFacts(EntityId,WorldTick,Recheck.Facts,OutError)) return false;
+        Recheck.Facts->SetObjectField(TEXT("source_outcome"),SourceJson);
+        if (!FOGExistentialContinuityService(Store).Qualify(*Rule,Current,Recheck,StillTerminal,OutError)) return false;
+        if (!StillTerminal) { OutError=TEXT("A legitimate continuation remains after the proposed terminal consequences."); return false; }
     }
     // Shared effects may have changed this same individual's retained state.
     // Publish only this transition's own changes onto that actual new state.
@@ -861,6 +924,23 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
     }
     if (Rule->Transition==EOGIndividualLifeTransition::Resurrect)
     { CurrentLife->SetStringField(TEXT("life_state"),TEXT("alive")); PutInteger(CurrentLife,TEXT("revived_world_tick"),WorldTick); }
+    if (Rule->Transition==EOGIndividualLifeTransition::ExistentialDestroy)
+    {
+        CurrentLife->SetStringField(TEXT("life_state"),TEXT("existentially_destroyed"));
+        CurrentLife->SetStringField(TEXT("destruction_event_id"),RequestId.ToString()); PutInteger(CurrentLife,TEXT("destroyed_world_tick"),WorldTick);
+    }
+    if (Rule->Transition==EOGIndividualLifeTransition::Terminate)
+    {
+        CurrentLife->SetStringField(TEXT("life_state"),TEXT("terminal")); CurrentLife->SetStringField(TEXT("terminal_event_id"),RequestId.ToString());
+        PutInteger(CurrentLife,TEXT("terminated_world_tick"),WorldTick);
+    }
+    if (NewIncarnation)
+    {
+        CurrentLife->SetStringField(TEXT("life_state"),TEXT("alive")); CurrentLife->SetStringField(TEXT("incarnation_id"),NextIncarnation.ToString());
+        CurrentLife->SetStringField(TEXT("previous_incarnation_id"),PreviousIncarnation.ToString());
+        CurrentLife->SetStringField(TEXT("incarnation_transition_receipt"),RequestId.ToString()); PutInteger(CurrentLife,TEXT("incarnated_world_tick"),WorldTick);
+    }
+    if (Rule->ContinuityLaw.Id.IsValid()) CurrentLife->SetStringField(TEXT("continuity_law_id"),Rule->ContinuityLaw.Id.ToString());
     if (Rule->Transition==EOGIndividualLifeTransition::Promote)
     { CurrentLife->SetStringField(TEXT("simulation_tier_id"),Rule->SimulationTierId.ToString()); CurrentLife->SetBoolField(TEXT("named_individual"),true); }
     if (PendingHeroicRecord.IsValid()) CurrentLife->SetStringField(TEXT("heroic_record_id"),PendingHeroicRecord.ToString());
@@ -904,6 +984,10 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
     {
     case EOGIndividualLifeTransition::Die: Urgent=true; if (Summary.IsEmpty()) Summary=TEXT("An individual under your Authority has died."); break;
     case EOGIndividualLifeTransition::Resurrect: Urgent=true; if (Summary.IsEmpty()) Summary=TEXT("An individual's original World life has been restored through its resolved recovery mechanism."); break;
+    case EOGIndividualLifeTransition::ExistentialDestroy: Urgent=true; if (Summary.IsEmpty()) Summary=TEXT("An individual is unavailable after an exceptional destructive consequence. Legitimate continuations are being evaluated."); break;
+    case EOGIndividualLifeTransition::Regress: Urgent=true; if (Summary.IsEmpty()) Summary=TEXT("An individual continues through Regression. Earlier history and its consequences remain."); break;
+    case EOGIndividualLifeTransition::Reincarnate: Urgent=true; if (Summary.IsEmpty()) Summary=TEXT("An individual continues in a new incarnation through a resolved recovery mechanism."); break;
+    case EOGIndividualLifeTransition::Terminate: Urgent=true; if (Summary.IsEmpty()) Summary=TEXT("An individual's history has reached its terminal conclusion without a remaining continuation."); break;
     case EOGIndividualLifeTransition::Recover: Urgent=true; if (Summary.IsEmpty()) Summary=TEXT("An individual's authored recovery has resolved."); break;
     case EOGIndividualLifeTransition::Capture: Urgent=true; if (Summary.IsEmpty()) Summary=TEXT("An individual under your Authority has been captured."); break;
     case EOGIndividualLifeTransition::Missing: Urgent=true; if (Summary.IsEmpty()) Summary=TEXT("An individual under your Authority is missing."); break;

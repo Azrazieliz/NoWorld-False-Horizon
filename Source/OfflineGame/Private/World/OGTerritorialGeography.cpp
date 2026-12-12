@@ -23,6 +23,8 @@ bool GeographyProducer(FName Type)
         Type==TEXT("noworld.narrative.command_applied") || Type==TEXT("individual.action_resolved") ||
         Type==TEXT("individual.promoted") || Type==TEXT("individual.state_changed") || Type==TEXT("individual.died") ||
         Type==TEXT("individual.revived") || Type==TEXT("individual.recruited") || Type==TEXT("individual.released") ||
+        Type==TEXT("individual.existentially_destroyed") || Type==TEXT("individual.regressed") ||
+        Type==TEXT("individual.reincarnated") || Type==TEXT("individual.terminated") ||
         Type==TEXT("individual.heroified") || Type==TEXT("relationship.resolved");
 }
 }

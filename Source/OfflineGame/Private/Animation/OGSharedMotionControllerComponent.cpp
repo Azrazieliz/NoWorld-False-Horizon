@@ -12,11 +12,17 @@
 #include "Animation/AnimationAsset.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Animation/OGSharedReferenceAnimInstance.h"
+#include "Animation/OGSharedCookedMotionAnimInstance.h"
 #include "Engine/GameInstance.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 
 namespace
 {
+UOGSharedCookedMotionAnimInstance* CookedNode(const UOGSharedMotionControllerComponent& Motion,USkeletalMeshComponent* Part)
+{
+    auto* Node=Part?Cast<UOGSharedCookedMotionAnimInstance>(Part->GetAnimInstance()):nullptr;
+    return Node && Node->OwnsSharedMotion(&Motion,Motion.GetPlaybackGeneration())?Node:nullptr;
+}
 // Original melee/sword clips frequently have no authored Unity contact notify.
 // Their only valid no-timestamp alternative is measured physical collision
 // from the actual animated source hand/weapon on the actual World target.
@@ -457,20 +463,13 @@ bool UOGSharedMotionControllerComponent::ResolveNativeRigAction(
     for (USkeletalMeshComponent* Part : RegisteredParts)
     {
         if (!Part || !Part->GetSkeletalMeshAsset()) return false;
-        if (bUseIdenticalTopologyLeaderPose)
-        {
-            if (RigDrivers.IsEmpty())
-                RigDrivers.Add(Part);
-            else if (!HaveIdenticalReferencePose(RigDrivers[0],Part))
-                return false;
-            RigDriverForPart.Add(0);
-            continue;
-        }
-        if (bGroupPartsByReferencePose)
+        if (bUseIdenticalTopologyLeaderPose && !RigDrivers.IsEmpty() && !HaveIdenticalReferencePose(RigDrivers[0],Part)) return false;
+        if (bUseIdenticalTopologyLeaderPose || bGroupPartsByReferencePose)
         {
             int32 ExistingDriver = INDEX_NONE;
             for (int32 I = 0; I < RigDrivers.Num(); ++I)
-                if (HaveIdenticalReferencePose(RigDrivers[I], Part))
+                if (HaveIdenticalReferencePose(RigDrivers[I],Part) &&
+                    UOGSharedPoseAdaptationReceiver::CanShareNativePose(*this,*RigDrivers[I],*Part))
                 { ExistingDriver = I; break; }
             if (ExistingDriver != INDEX_NONE)
             {
@@ -598,14 +597,13 @@ bool UOGSharedMotionControllerComponent::RestorePlaybackPhase(float ElapsedGamep
     LastContactCycle=bHasContact && SourceTime>=SourceContactSeconds
         ? (bLooping?FMath::FloorToInt((SourceTime-SourceContactSeconds)/SequenceSeconds):0):-1;
     const float Phase=bLooping?FMath::Fmod(SourceTime,SequenceSeconds)/SequenceSeconds:FMath::Clamp(SourceTime/SequenceSeconds,0.f,1.f);
-    if (CurrentLeader) CurrentLeader->SetPosition(Phase*SequenceSeconds,false);
+    if (CurrentLeader) { if (auto* Node=CookedNode(*this,CurrentLeader)) Node->SetPosition(Phase*SequenceSeconds,false); }
     else for (int32 I=0;I<PlayingDriverParts.Num();++I)
         if (PlayingDriverParts[I] && PlayingSequenceLengths.IsValidIndex(I))
             // One phase value is shared by all actual rig drivers, not
             // indexed by the full wardrobe mesh list. Followers inherit
             // the driver through SetLeaderPoseComponent.
-            PlayingDriverParts[I]->SetPosition(
-                Phase*PlayingSequenceLengths[I],false);
+            if (auto* Node=CookedNode(*this,PlayingDriverParts[I])) Node->SetPosition(Phase*PlayingSequenceLengths[I],false);
     if (ReferenceClip) UpdateReferencePose();
     ApplyMorphOverlays(); return true;
 }
@@ -623,13 +621,13 @@ bool UOGSharedMotionControllerComponent::SetExternalPacing(float Rate)
         SceneWorldStartTime = Now;
     }
     ExternalPacing = Rate;
-    for (int32 I = 0; I < PlayingParts.Num(); ++I)
-        if (PlayingParts[I])
+    for (int32 I = 0; I < PlayingDriverParts.Num(); ++I)
+        if (auto* Node=CookedNode(*this,PlayingDriverParts[I]))
         {
             const float LengthScale = CurrentLeader ? 1.f :
                 (PlayingSequenceLengths.IsValidIndex(I) && SequenceSeconds > 0.f
                     ? PlayingSequenceLengths[I] / SequenceSeconds : 1.f);
-            PlayingParts[I]->SetPlayRate(PlaybackRate * ExternalPacing * LengthScale);
+            Node->SetPlayRate(PlaybackRate * ExternalPacing * LengthScale);
         }
     return true;
 }
@@ -830,7 +828,8 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
         return false;
     }
 
-    if (bUseIdenticalTopologyLeaderPose)
+    const bool UseSingleLeader=bUseIdenticalTopologyLeaderPose && RigDrivers.Num()==1;
+    if (UseSingleLeader)
     {
         Leader=RigDrivers[0];
         if (!Leader->GetSkeletalMeshAsset() ||
@@ -842,13 +841,14 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
 
     // All checks finish before interrupting an existing action.
     StopAction();
+    const uint64 NativeGeneration=PlaybackGeneration;
     ActiveMotionLeases=MoveTemp(CandidateLeases);
     ObserveMotionLifetime();
     const FOGSharedMotionEntry* PrimaryEntry = &Entries[0];
     CurrentSequence = Sequences[0];
     CurrentLeader = Leader;
     PlayingParts = RegisteredParts;
-    if (bUseIdenticalTopologyLeaderPose)
+    if (UseSingleLeader)
         PlayingDriverParts.Add(Leader);
     else
         for (USkeletalMeshComponent* Driver : RigDrivers)
@@ -886,16 +886,17 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     CurrentMotionId = PrimaryEntry->MotionId;
     CurrentSourceClipId = PrimaryEntry->SourceClipId;
 
-    if (bUseIdenticalTopologyLeaderPose)
+    if (UseSingleLeader)
     {
-        Leader->SetLeaderPoseComponent(nullptr);
-        Leader->SetAnimationMode(EAnimationMode::AnimationSingleNode);
-        Leader->PlayAnimation(Sequences[0], bLooping);
-        Leader->SetPlayRate(PlaybackRate);
+        if (!StartCookedPart(Leader,Sequences[0],PlaybackRate))
+        { if (NativeGeneration==PlaybackGeneration) StopAction(); return false; }
         PlayingSequences.Add(Sequences[0]);
         PlayingSequenceLengths.Add(SequenceSeconds);
         for (USkeletalMeshComponent* Part : PlayingParts)
-            if (Part != Leader) Part->SetLeaderPoseComponent(Leader);
+        {
+            if (Part != Leader) AttachCookedFollower(Part,Leader);
+            if (NativeGeneration!=PlaybackGeneration) return false;
+        }
     }
     else
     {
@@ -905,20 +906,19 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
         {
             USkeletalMeshComponent* Part = PlayingDriverParts[I];
             const float Length = FMath::Max(Sequences[I]->GetPlayLength(), 0.001f);
-            Part->SetLeaderPoseComponent(nullptr);
-            Part->SetAnimationMode(EAnimationMode::AnimationSingleNode);
-            Part->PlayAnimation(Sequences[I], bLooping);
-            Part->SetPlayRate(PlaybackRate * Length / SequenceSeconds);
+            if (!StartCookedPart(Part,Sequences[I],PlaybackRate*Length/SequenceSeconds))
+            { if (NativeGeneration==PlaybackGeneration) StopAction(); return false; }
             PlayingSequences.Add(Sequences[I]);
             PlayingSequenceLengths.Add(Length);
         }
-        if (bGroupPartsByReferencePose)
+        if (bGroupPartsByReferencePose || bUseIdenticalTopologyLeaderPose)
         {
             for (int32 I = 0; I < PlayingParts.Num(); ++I)
             {
                 USkeletalMeshComponent* Part = PlayingParts[I];
                 USkeletalMeshComponent* Driver = PlayingDriverParts[RigDriverForPart[I]];
-                if (Part != Driver) Part->SetLeaderPoseComponent(Driver);
+                if (Part != Driver) AttachCookedFollower(Part,Driver);
+                if (NativeGeneration!=PlaybackGeneration) return false;
             }
         }
     }
@@ -939,19 +939,8 @@ void UOGSharedMotionControllerComponent::StopAction()
     bPlayingQueuedCombat=false; ActiveCombatReceipt=FOGEntityId();
     ++PlaybackGeneration;
     RestoreReferencePose();
+    RestoreCookedPose();
     SetComponentTickEnabled(!MorphOverlays.IsEmpty());
-    for (USkeletalMeshComponent* Part : PlayingParts)
-    {
-        if (Part) Part->SetLeaderPoseComponent(nullptr);
-    }
-    for (USkeletalMeshComponent* Part : PlayingParts)
-    {
-        if (!Part) continue;
-        Part->Stop();
-        if (auto* Node=Part->GetSingleNodeInstance())
-            if (PlayingSequences.Contains(Cast<UAnimSequence>(Node->GetCurrentAsset())))
-                Part->SetAnimation(nullptr); // Release only assets assigned by this action.
-    }
     PlayingParts.Reset();
     PlayingDriverParts.Reset();
     PlayingSequences.Reset();
@@ -999,6 +988,13 @@ void UOGSharedMotionControllerComponent::TickComponent(
             StopAction();
             return;
         }
+    for (const auto& Saved:CookedRestores)
+    {
+        auto* Part=Saved.Part.Get();
+        if (!Part || Part->GetSkeletalMeshAsset()!=Saved.Mesh.Get() || Part->GetAnimInstance()!=Saved.Instance.Get() ||
+            !CookedNode(*this,Part))
+        { StopAction(); return; }
+    }
     const uint64 Generation = PlaybackGeneration;
     const float Before = ElapsedSeconds * PlaybackRate;
     ElapsedSeconds = bSceneTimeLocked && GetWorld()
@@ -1018,9 +1014,8 @@ void UOGSharedMotionControllerComponent::TickComponent(
             : FMath::Clamp(SourceTime / SequenceSeconds, 0.f, 1.f);
         for (int32 I = 0; I < PlayingDriverParts.Num(); ++I)
             if (PlayingDriverParts[I] && PlayingSequenceLengths.IsValidIndex(I))
-                PlayingDriverParts[I]->SetPosition(
-                    FMath::Min(Normalized * PlayingSequenceLengths[I],
-                        PlayingSequenceLengths[I] - 0.0001f), false);
+                if (auto* Node=CookedNode(*this,PlayingDriverParts[I])) Node->SetPosition(
+                    FMath::Min(Normalized*PlayingSequenceLengths[I],PlayingSequenceLengths[I]-0.0001f),false);
     }
     // Crossing authored source contact must survive a low-FPS frame that
     // jumps straight past the event (or even across a full loop boundary).
@@ -1211,8 +1206,8 @@ bool UOGSharedMotionControllerComponent::PlaySharedSourceMotion(FName Id,bool Lo
             // Forced looping is presentation-only: never turn completion into
             // a fabricated authoritative combat contact.
             if (Loop) bNaturalCompletionContact=false;
-            for (const auto& Part:PlayingParts)
-                if (Part) if (auto* Node=Part->GetSingleNodeInstance()) Node->SetLooping(Loop);
+            for (const auto& Part:PlayingDriverParts)
+                if (auto* Node=CookedNode(*this,Part)) Node->SetLooping(Loop);
             return true;
         }
     }

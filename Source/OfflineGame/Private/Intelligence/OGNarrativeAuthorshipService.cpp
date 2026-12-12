@@ -1,0 +1,549 @@
+#include "Intelligence/OGNarrativeAuthorshipService.h"
+#include "Intelligence/OGIntelligenceService.h"
+#include "Intelligence/OGIntelligenceContentAdmissionService.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "Narrative/OGNarrativeService.h"
+#include "Dom/JsonObject.h"
+#include "JsonObjectConverter.h"
+#include "Misc/SecureHash.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+
+namespace
+{
+using FObject=TSharedPtr<FJsonObject>;
+using FValues=TArray<TSharedPtr<FJsonValue>>;
+FString Encode(const FObject& O)
+{ FString Text; FJsonSerializer::Serialize(O.ToSharedRef(),TJsonWriterFactory<>::Create(&Text)); return Text; }
+bool Parse(const FString& Text,FObject& O,FString& Error)
+{
+    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Text,Error) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),O) || !O)
+    { if (Error.IsEmpty()) Error=TEXT("Narrative authority lost its typed retained value."); return false; }
+    return true;
+}
+FOGEntityId Stable(const FString& Text)
+{ FGuid G; FGuid::ParseExact(FMD5::HashAnsiString(*Text),EGuidFormats::Digits,G); return FOGEntityId(G); }
+FOGEntityId Id(const FObject& O,const TCHAR* Key)
+{ FString Text; FGuid G; return O && O->TryGetStringField(Key,Text) && FGuid::Parse(Text,G)?FOGEntityId(G):FOGEntityId(); }
+bool Token(const FString& Text)
+{
+    if (Text.IsEmpty() || Text.Len()>256) return false;
+    for (TCHAR C:Text) if (!FChar::IsAlnum(C) && C!='_' && C!='-' && C!='.' && C!=':') return false;
+    return true;
+}
+bool Keys(const FObject& O,const TSet<FString>& Allowed,FString& Error)
+{
+    if (!O) return false;
+    for (const auto& Pair:O->Values) if (!Allowed.Contains(Pair.Key))
+    { Error=TEXT("An original narrative record contains an unsupported field."); return false; }
+    return true;
+}
+FObject Copy(const FObject& O)
+{ auto R=MakeShared<FJsonObject>(); if (O) R->Values=O->Values; return R; }
+bool Equal(const TSharedPtr<FJsonValue>& A,const TSharedPtr<FJsonValue>& B)
+{
+    if (!A || !B || A->Type!=B->Type) return false;
+    if (A->Type==EJson::Object)
+    {
+        const auto Left=A->AsObject(),Right=B->AsObject();
+        if (Left->Values.Num()!=Right->Values.Num()) return false;
+        for (const auto& Pair:Left->Values)
+        { const auto* Value=Right->Values.Find(Pair.Key); if (!Value || !Equal(Pair.Value,*Value)) return false; }
+        return true;
+    }
+    if (A->Type==EJson::Array)
+    {
+        const auto& Left=A->AsArray(); const auto& Right=B->AsArray();
+        if (Left.Num()!=Right.Num()) return false;
+        for (int32 I=0;I<Left.Num();++I) if (!Equal(Left[I],Right[I])) return false;
+        return true;
+    }
+    if (A->Type==EJson::String) return A->AsString()==B->AsString();
+    if (A->Type==EJson::Number) return A->AsNumber()==B->AsNumber();
+    if (A->Type==EJson::Boolean) return A->AsBool()==B->AsBool();
+    return A->Type==EJson::Null;
+}
+bool Read(IOGWorldStore& Store,const FOGEntityId& Entity,FName Wanted,FObject& Out,
+    bool& Found,FString& Error,int64* Updated=nullptr)
+{
+    FName Kind; FString Text; int64 Tick=0;
+    if (!Store.TryReadEntity(Entity,Found,Kind,Text,Tick,Error)) return false;
+    if (Updated) *Updated=Tick;
+    if (!Found) { Out=MakeShared<FJsonObject>(); return true; }
+    if (Kind!=Wanted) { Error=TEXT("An original narrative identity conflicts with another canonical entity."); return false; }
+    return Parse(Text,Out,Error);
+}
+bool Immutable(IOGWorldStore& Store,const FOGEntityId& Entity,FName Kind,int64 Tick,
+    const FObject& State,FString& Error)
+{
+    bool Found=false; FObject Old;
+    if (!Read(Store,Entity,Kind,Old,Found,Error)) return false;
+    if (Found)
+    {
+        if (!Equal(MakeShared<FJsonValueObject>(Old),MakeShared<FJsonValueObject>(State)))
+        { Error=TEXT("Established narrative history cannot be rewritten by a later creative result."); return false; }
+        return true;
+    }
+    return Store.UpsertEntity(Entity,Kind,Tick,Encode(State),Error);
+}
+FOGEntityId TruthId(FName Scope,const FOGEntityId& Subject,FName Predicate)
+{ return Stable(TEXT("noworld:narrative:truth:")+Scope.ToString()+TEXT(":")+Subject.ToString()+TEXT(":")+Predicate.ToString()); }
+FOGEntityId ClaimId(const FOGIntelligencePreparedJob& P,const FString& Key)
+{ return Stable(TEXT("noworld:narrative:claim:")+P.ThreadId.ToString()+TEXT(":")+Key); }
+FOGEntityId DocumentId(const FOGIntelligencePreparedJob& P,const FString& Key)
+{ return Stable(TEXT("noworld:narrative:document:")+P.ThreadId.ToString()+TEXT(":")+Key); }
+const FOGIntelligenceAuthorshipRule* Rule(const UOGIntelligenceDefinition& D,const FObject& Item)
+{ FString Name; Item->TryGetStringField(TEXT("rule_id"),Name); return D.AuthorshipRules.FindByPredicate([&](const auto& R){return R.RuleId==FName(*Name);}); }
+bool Array(const FObject& O,const TCHAR* Key,FValues& Out,FString& Error,bool Required=false)
+{
+    const FValues* Values=nullptr; Out.Reset();
+    if (!O->HasField(Key)) { if (!Required) return true; Error=TEXT("An original narrative collection is absent."); return false; }
+    if (!O->TryGetArrayField(Key,Values)) { Error=TEXT("An original narrative collection must be an array."); return false; }
+    Out=*Values; return true;
+}
+bool Event(IOGWorldStore& Store,const FOGEntityId& Receipt,int64 Tick,FOGWorldEvent& Out,FString& Error)
+{
+    bool Found=false;
+    if (!Receipt.IsValid() || !Store.TryReadWorldEvent(Receipt,Found,Out,Error) || !Found || Out.WorldTick>Tick)
+    { if (Error.IsEmpty()) Error=TEXT("An original narrative assertion needs its actual retained causal evidence."); return false; }
+    return true;
+}
+FOGStrategicRuleContext CandidateContext(const FOGStrategicRuleContext& Base,const FObject& Item,
+    const FOGEntityId& Subject,const FOGEntityId& Audience)
+{
+    auto C=Base; C.SubjectId=Subject; C.TargetId=Audience;
+    C.Bindings.Add(TEXT("subject"),Subject); C.Bindings.Add(TEXT("target"),Audience);
+    C.Facts=Copy(Base.Facts); C.Facts->SetObjectField(TEXT("narrative_candidate"),Item);
+    C.Evidence=MakeShared<FJsonObject>(); return C;
+}
+bool AdmitRule(IOGWorldStore& Store,const FOGIntelligenceAuthorshipRule& R,
+    const FOGStrategicRuleContext& C,bool Disclosure,FString& Error)
+{
+    bool Allowed=false;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,Disclosure?R.DisclosureJson:R.AdmissionJson,C,Allowed,Error)) return false;
+    if (!Allowed) { Error=TEXT("The creative development no longer meets its actual source-owned circumstances."); return false; }
+    return true;
+}
+bool SourceSnapshot(UDataAsset* Source,FString& Out,FString& Error)
+{
+    if (!Source || !FJsonObjectConverter::UStructToJsonObjectString(Source->GetClass(),Source,Out,0,0))
+    { Error=TEXT("Original narrative media requires an actual retained definition."); return false; }
+    return true;
+}
+bool VerifyDocument(IOGWorldStore& Store,const FOGEntityId& Document,const FObject& State,int64 Tick,FString& Error)
+{
+    FOGWorldEvent Receipt;
+    if (!Event(Store,Id(State,TEXT("receipt_id")),Tick,Receipt,Error) || Receipt.EventType!=TEXT("narrative.authored") ||
+        Receipt.PrimaryEntity!=Id(State,TEXT("viewer_id")) || !Receipt.RelatedEntities.Contains(Document)) return false;
+    FObject Payload;
+    return Parse(Receipt.PayloadJson,Payload,Error) && Equal(MakeShared<FJsonValueObject>(Payload),MakeShared<FJsonValueObject>(State));
+}
+}
+
+bool FOGNarrativeAuthorshipService::ReadTruth(IOGWorldStore& Store,FName Scope,const FOGEntityId& Subject,
+    FName Predicate,int64 Tick,TSharedPtr<FJsonValue>& Out,FOGEntityId& Receipt,FString& Error)
+{
+    Out.Reset(); Receipt={}; bool Found=false; FObject Index; int64 Updated=0;
+    if (Scope.IsNone() || !Subject.IsValid() || Predicate.IsNone())
+    { Error=TEXT("Narrative truth requires its declared causal scope, subject and predicate."); return false; }
+    if (!Read(Store,TruthId(Scope,Subject,Predicate),TEXT("narrative_truth"),Index,Found,Error,&Updated)) return false;
+    if (!Found || Updated>Tick) return true;
+    FObject Claim;
+    if (!Read(Store,Id(Index,TEXT("claim_id")),TEXT("narrative_assertion"),Claim,Found,Error) || !Found) return false;
+    const FString Status=Claim->GetStringField(TEXT("status"));
+    if ((Status!=TEXT("foundation") && Status!=TEXT("constructed")) ||
+        Claim->GetStringField(TEXT("scope"))!=Scope.ToString() || Id(Claim,TEXT("subject_id"))!=Subject ||
+        Claim->GetStringField(TEXT("predicate"))!=Predicate.ToString())
+    { Error=TEXT("A retained semantic truth lost its original authority."); return false; }
+    Receipt=Id(Claim,TEXT("receipt_id")); FOGWorldEvent Evidence;
+    if (!Event(Store,Receipt,Tick,Evidence,Error) || Evidence.EventType!=TEXT("narrative.assertion_established")) return false;
+    FObject Body;
+    if (!Parse(Evidence.PayloadJson,Body,Error) || !Equal(MakeShared<FJsonValueObject>(Body),MakeShared<FJsonValueObject>(Claim))) return false;
+    Out=Claim->TryGetField(TEXT("value")); return Out.IsValid();
+}
+
+bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,const FOGEntityId& Perspective,
+    const FOGEntityId& Thread,const FOGStrategicRuleContext& C,FObject& Out,FString& Error) const
+{
+    Out=MakeShared<FJsonObject>(); Out->SetStringField(TEXT("schema"),TEXT("noworld.authorship-context.v1"));
+    Out->SetStringField(TEXT("scope"),D.AuthorshipScope.ToString());
+    FValues Rules,Claims,Documents,Mysteries;
+    for (const auto& R:D.AuthorshipRules)
+    {
+        auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("id"),R.RuleId.ToString()); Row->SetStringField(TEXT("meaning"),R.Meaning.ToString());
+        auto Names=[](const TArray<FName>& Values){FValues Result; for (FName Name:Values) Result.Add(MakeShared<FJsonValueString>(Name.ToString())); return Result;};
+        Row->SetArrayField(TEXT("claim_predicates"),Names(R.ClaimPredicates)); Row->SetArrayField(TEXT("subject_kinds"),Names(R.SubjectKinds));
+        Row->SetArrayField(TEXT("document_kinds"),Names(R.DocumentKinds)); Row->SetBoolField(TEXT("constructed_truth"),R.bAllowConstructedTruth);
+        Row->SetBoolField(TEXT("hypotheses"),R.bAllowHypotheses); Row->SetBoolField(TEXT("ambiguity"),R.bAllowMetaphysicalAmbiguity);
+        Row->SetBoolField(TEXT("mysteries"),R.bAllowMysteries); Row->SetBoolField(TEXT("player_only_perspective"),R.bAllowPlayerOnlyPerspective);
+        if (!R.FoundationValueJson.IsEmpty() && D.Perspective==EOGIntelligencePerspective::WorldAuthor)
+        { FObject Foundation; if (!Parse(R.FoundationValueJson,Foundation,Error)) return false; Row->SetObjectField(TEXT("foundation"),Foundation); }
+        Rules.Add(MakeShared<FJsonValueObject>(Row));
+    }
+    Out->SetArrayField(TEXT("rules"),Rules);
+    int32 Count=0; int64 Bytes=0; bool Complete=true;
+    for (FName Kind:{FName(TEXT("narrative_assertion")),FName(TEXT("narrative_document")),FName(TEXT("narrative_mystery"))})
+    {
+        TArray<FOGEntityId> Ids; if (!Store.ListEntityIdsByKind(Kind,Ids,Error)) return false;
+        struct FRetained { FOGEntityId Entity; FObject State; int64 Tick=0; bool Local=false; };
+        TArray<FRetained> Relevant;
+        for (const auto& Entity:Ids)
+        {
+            FObject State; bool Found=false; int64 Updated=0;
+            if (!Read(Store,Entity,Kind,State,Found,Error,&Updated)) return false;
+            if (!Found || Updated>C.WorldTick || State->GetStringField(TEXT("scope"))!=D.AuthorshipScope.ToString()) continue;
+            if (D.Perspective!=EOGIntelligencePerspective::WorldAuthor)
+            {
+                // Private individual interpretations remain private. A display
+                // viewed only by the player is not the protagonist's knowledge.
+                bool PlayerOnly=false; State->TryGetBoolField(TEXT("player_only"),PlayerOnly);
+                if (Kind==TEXT("narrative_assertion"))
+                { if (State->GetStringField(TEXT("status"))!=TEXT("hypothesis") || Id(State,TEXT("perspective_id"))!=Perspective) continue; }
+                else if (Kind==TEXT("narrative_document"))
+                { if (PlayerOnly || Id(State,TEXT("viewer_id"))!=Perspective) continue; }
+                else continue;
+            }
+            // This is a working projection, never deletion or a total-history
+            // cap. Keep the current responsibility and newest consequences
+            // useful even after years of immutable World history accumulate.
+            Relevant.Add({Entity,State,Updated,Id(State,TEXT("thread_id"))==Thread ||
+                Id(State,TEXT("subject_id"))==Perspective || Id(State,TEXT("viewer_id"))==Perspective});
+        }
+        Relevant.Sort([](const auto& A,const auto& B)
+        { return A.Local!=B.Local?A.Local:(A.Tick!=B.Tick?A.Tick>B.Tick:A.Entity.ToString()<B.Entity.ToString()); });
+        int32 KindCount=0; int64 KindBytes=0;
+        const int32 KindLimit=FMath::Max(1,D.MaximumAuthorshipRecords/3);
+        const int64 KindByteLimit=FMath::Max<int64>(1,D.MaximumAuthorshipBytes/3);
+        for (const auto& Retained:Relevant)
+        {
+            const auto& Entity=Retained.Entity; const auto& State=Retained.State;
+            const int64 Extent=FTCHARToUTF8(*Encode(State)).Length();
+            if (KindCount>=KindLimit || Extent>KindByteLimit-KindBytes ||
+                Count>=D.MaximumAuthorshipRecords || Extent>D.MaximumAuthorshipBytes-Bytes) { Complete=false; continue; }
+            ++KindCount; KindBytes+=Extent; ++Count; Bytes+=Extent; auto Row=Copy(State); Row->SetStringField(TEXT("id"),Entity.ToString());
+            if (Kind==TEXT("narrative_assertion")) Claims.Add(MakeShared<FJsonValueObject>(Row));
+            else if (Kind==TEXT("narrative_document")) Documents.Add(MakeShared<FJsonValueObject>(Row));
+            else
+            {
+                FValues Paths; const FValues* Stored=nullptr;
+                if (!Row->TryGetArrayField(TEXT("paths"),Stored)) return false;
+                for (const auto& Path:*Stored)
+                {
+                    auto P=Copy(Path->AsObject()); bool Available=false;
+                    auto PC=CandidateContext(C,P,Id(P,TEXT("subject_id")),Perspective);
+                    if (!FOGStrategicRuleExecution::Evaluate(Store,P->GetStringField(TEXT("availability_json")),PC,Available,Error)) return false;
+                    P->SetBoolField(TEXT("currently_available"),Available); P->RemoveField(TEXT("availability_json"));
+                    Paths.Add(MakeShared<FJsonValueObject>(P));
+                }
+                Row->SetArrayField(TEXT("paths"),Paths); Mysteries.Add(MakeShared<FJsonValueObject>(Row));
+            }
+        }
+    }
+    Out->SetArrayField(TEXT("claims"),Claims); Out->SetArrayField(TEXT("documents"),Documents); Out->SetArrayField(TEXT("mysteries"),Mysteries);
+    Out->SetBoolField(TEXT("complete"),Complete); Out->SetBoolField(TEXT("absence_is_not_disproof"),true);
+    Out->SetStringField(TEXT("projection"),TEXT("bounded_current_working_history")); return true;
+}
+
+bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,const FObject& Proposal,
+    const FOGStrategicRuleContext& C,const TMap<FString,FOGEntityId>& AppliedNodes,FString& Error)
+{
+    const FObject* Authorship=nullptr;
+    if (!Proposal->HasField(TEXT("authorship"))) return true;
+    if (!Store.IsWriteTransactionActive() || !P.Definition.IsValid() || P.Definition->AuthorshipRules.IsEmpty() ||
+        !Proposal->TryGetObjectField(TEXT("authorship"),Authorship))
+    { Error=TEXT("Original narrative requires its installed authority and actual canonical transaction."); return false; }
+    const auto& D=*P.Definition; FString Schema;
+    if (!Keys(*Authorship,{TEXT("schema"),TEXT("claims"),TEXT("documents"),TEXT("mysteries")},Error) ||
+        !(*Authorship)->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-authorship.v1") ||
+        FTCHARToUTF8(*Encode(*Authorship)).Length()>D.MaximumAuthorshipBytes) return false;
+    FValues Claims,Documents,Mysteries;
+    if (!Array(*Authorship,TEXT("claims"),Claims,Error) || !Array(*Authorship,TEXT("documents"),Documents,Error) ||
+        !Array(*Authorship,TEXT("mysteries"),Mysteries,Error) || Claims.Num()+Documents.Num()+Mysteries.Num()>D.MaximumAuthorshipRecords) return false;
+    const FObject* Perspective=nullptr;
+    if (!C.Facts || !C.Facts->TryGetObjectField(TEXT("perspective"),Perspective)) return false;
+    TMap<FString,FName> Participants; TSet<FString> EvidenceIds,VisibleClaims;
+    for (const auto& Row:(*Perspective)->GetArrayField(TEXT("participants")))
+        Participants.Add(Row->AsObject()->GetStringField(TEXT("id")),FName(*Row->AsObject()->GetStringField(TEXT("kind"))));
+    EvidenceIds.Add(P.SourceEventId.ToString());
+    for (const auto& Row:(*Perspective)->GetArrayField(TEXT("knowledge"))) EvidenceIds.Add(Row->AsObject()->GetStringField(TEXT("source_event")));
+    for (const auto& Pair:AppliedNodes) EvidenceIds.Add(Pair.Value.ToString());
+    const FObject* Memory=nullptr;
+    if ((*Perspective)->TryGetObjectField(TEXT("authorship_memory"),Memory))
+        for (const auto& Row:(*Memory)->GetArrayField(TEXT("claims"))) VisibleClaims.Add(Row->AsObject()->GetStringField(TEXT("id")));
+    const FObject* History=nullptr;
+    if ((*Perspective)->TryGetObjectField(TEXT("thread_memory"),History))
+        for (const auto& Row:(*History)->GetArrayField(TEXT("prior_work")))
+        {
+            const auto Work=Row->AsObject(); FString Value;
+            if (Work->TryGetStringField(TEXT("source_event_id"),Value)) EvidenceIds.Add(Value);
+            if (Work->TryGetStringField(TEXT("settlement_receipt_id"),Value)) EvidenceIds.Add(Value);
+            const FValues* Receipts=nullptr;
+            if (Work->TryGetArrayField(TEXT("applied_node_receipts"),Receipts)) for (const auto& Receipt:*Receipts) EvidenceIds.Add(Receipt->AsString());
+        }
+    auto Evidence=[&](const FObject& Item,FValues& Out)
+    {
+        FValues Explicit,Nodes; TSet<FString> Seen;
+        if (!Array(Item,TEXT("evidence_event_ids"),Explicit,Error) || !Array(Item,TEXT("evidence_nodes"),Nodes,Error)) return false;
+        for (const auto& Node:Nodes)
+        {
+            FString Key; if (!Node->TryGetString(Key)) return false; const auto* Actual=AppliedNodes.Find(Key);
+            if (!Actual) { Error=TEXT("Creative evidence cannot cite a proposed action that never executed."); return false; }
+            Explicit.Add(MakeShared<FJsonValueString>(Actual->ToString()));
+        }
+        for (const auto& Value:Explicit)
+        {
+            FString Text; FGuid G; FOGWorldEvent Actual;
+            if (!Value->TryGetString(Text) || !EvidenceIds.Contains(Text) || !FGuid::Parse(Text,G) || !Event(Store,FOGEntityId(G),C.WorldTick,Actual,Error)) return false;
+            if (!Seen.Contains(Text)) { Seen.Add(Text); Out.Add(MakeShared<FJsonValueString>(Text)); }
+        }
+        if (Out.IsEmpty()) { Error=TEXT("Original narrative must retain a real cause, evidence or executed consequence."); return false; }
+        return true;
+    };
+    auto Provenance=[&](const FObject& State,const FOGEntityId& Receipt)
+    {
+        State->SetStringField(TEXT("scope"),D.AuthorshipScope.ToString()); State->SetStringField(TEXT("thread_id"),P.ThreadId.ToString());
+        State->SetStringField(TEXT("perspective_id"),P.PerspectiveId.ToString()); State->SetStringField(TEXT("source_job_id"),P.JobId.ToString());
+        State->SetStringField(TEXT("source_event_id"),P.SourceEventId.ToString()); State->SetStringField(TEXT("definition_id"),D.DefinitionId.ToString());
+        State->SetStringField(TEXT("definition_fingerprint"),P.DefinitionFingerprint); State->SetStringField(TEXT("source_revision"),D.AsterionSource.Revision);
+        State->SetStringField(TEXT("context_stamp"),P.ContextStamp); State->SetStringField(TEXT("created_tick"),LexToString(C.WorldTick));
+        State->SetStringField(TEXT("receipt_id"),Receipt.ToString());
+    };
+    auto Publish=[&](const FOGEntityId& Entity,FName Kind,FName EventType,const FOGEntityId& Principal,const FObject& State)
+    {
+        FOGWorldEvent E; E.EventId=Id(State,TEXT("receipt_id")); E.EventType=EventType; E.PrimaryEntity=Principal;
+        E.RelatedEntities={Entity,P.JobId,P.ThreadId,P.SourceEventId}; E.WorldTick=C.WorldTick; E.bChronicleEligible=false; E.PayloadJson=Encode(State);
+        return Immutable(Store,Entity,Kind,C.WorldTick,State,Error) && Store.AppendWorldEvent(E,Error);
+    };
+    TMap<FString,FOGEntityId> NewClaims; TSet<FString> KeysSeen;
+    for (const auto& Value:Claims)
+    {
+        if (!Value || Value->Type!=EJson::Object) return false; const auto Item=Value->AsObject(); FString Key,Predicate,Status;
+        if (!Keys(Item,{TEXT("key"),TEXT("rule_id"),TEXT("subject_id"),TEXT("predicate"),TEXT("value"),TEXT("status"),
+            TEXT("premises"),TEXT("evidence_event_ids"),TEXT("evidence_nodes")},Error) ||
+            !Item->TryGetStringField(TEXT("key"),Key) || !Token(Key) || KeysSeen.Contains(Key) ||
+            !Item->TryGetStringField(TEXT("predicate"),Predicate) || !Item->TryGetStringField(TEXT("status"),Status) || !Item->HasField(TEXT("value"))) return false;
+        KeysSeen.Add(Key); const auto* R=Rule(D,Item); const auto Subject=Id(Item,TEXT("subject_id")); const auto* Kind=Participants.Find(Subject.ToString());
+        if (!R || !Kind || !R->ClaimPredicates.Contains(FName(*Predicate)) || (!R->SubjectKinds.IsEmpty() && !R->SubjectKinds.Contains(*Kind))) return false;
+        const bool Foundation=Status==TEXT("foundation"),Constructed=Status==TEXT("constructed"),Hypothesis=Status==TEXT("hypothesis"),Ambiguous=Status==TEXT("ambiguous");
+        if ((!Foundation && !Constructed && !Hypothesis && !Ambiguous) || (Constructed && !R->bAllowConstructedTruth) ||
+            (Hypothesis && !R->bAllowHypotheses) || (Ambiguous && !R->bAllowMetaphysicalAmbiguity) ||
+            (!Hypothesis && D.Perspective!=EOGIntelligencePerspective::WorldAuthor)) return false;
+        if (Foundation)
+        {
+            FObject Fixed; if (R->FoundationValueJson.IsEmpty() || !Parse(R->FoundationValueJson,Fixed,Error) ||
+                !Equal(Fixed->TryGetField(TEXT("value")),Item->TryGetField(TEXT("value"))))
+            { Error=TEXT("Established concealed foundations remain the exact installed source's authority."); return false; }
+        }
+        auto CC=CandidateContext(C,Item,Subject,P.PerspectiveId);
+        if (!AdmitRule(Store,*R,CC,false,Error)) return false;
+        FValues EvidenceRows,Premises; if (!Evidence(Item,EvidenceRows) || !Array(Item,TEXT("premises"),Premises,Error)) return false;
+        FValues ResolvedPremises;
+        for (const auto& Premise:Premises)
+        {
+            FString Ref; FGuid G; if (!Premise->TryGetString(Ref)) return false;
+            const auto* Local=NewClaims.Find(Ref); const auto Input=Local?*Local:(FGuid::Parse(Ref,G)?FOGEntityId(G):FOGEntityId());
+            if (!Input.IsValid() || (!Local && !VisibleClaims.Contains(Ref))) return false;
+            FObject Actual; bool Found=false;
+            if (!Read(Store,Input,TEXT("narrative_assertion"),Actual,Found,Error) || !Found) return false;
+            const auto Type=Actual->GetStringField(TEXT("status"));
+            if ((Foundation || Constructed) && Type!=TEXT("foundation") && Type!=TEXT("constructed"))
+            { Error=TEXT("Belief or genuine ambiguity cannot be promoted into an established truth premise."); return false; }
+            ResolvedPremises.Add(MakeShared<FJsonValueString>(Input.ToString()));
+        }
+        const auto Entity=ClaimId(P,Key),Receipt=Stable(Entity.ToString()+TEXT(":established"));
+        auto State=Copy(Item); State->RemoveField(TEXT("evidence_nodes")); State->SetArrayField(TEXT("evidence_event_ids"),EvidenceRows);
+        State->SetArrayField(TEXT("premises"),ResolvedPremises); State->SetStringField(TEXT("schema"),TEXT("noworld.narrative-assertion.v1")); Provenance(State,Receipt);
+        if (Foundation || Constructed)
+        {
+            const auto Index=TruthId(D.AuthorshipScope,Subject,FName(*Predicate)); FObject Existing; bool Found=false;
+            if (!Read(Store,Index,TEXT("narrative_truth"),Existing,Found,Error)) return false;
+            if (Found && Id(Existing,TEXT("claim_id"))!=Entity)
+            { Error=TEXT("A creative proposal cannot replace an established fact or conceal a conflicting foundation."); return false; }
+            auto ValueIndex=MakeShared<FJsonObject>(); ValueIndex->SetStringField(TEXT("claim_id"),Entity.ToString());
+            ValueIndex->SetStringField(TEXT("scope"),D.AuthorshipScope.ToString()); ValueIndex->SetStringField(TEXT("subject_id"),Subject.ToString());
+            ValueIndex->SetStringField(TEXT("predicate"),Predicate);
+            if (!Immutable(Store,Index,TEXT("narrative_truth"),C.WorldTick,ValueIndex,Error)) return false;
+        }
+        if (!Publish(Entity,TEXT("narrative_assertion"),TEXT("narrative.assertion_established"),P.PerspectiveId,State)) return false;
+        NewClaims.Add(Key,Entity); VisibleClaims.Add(Entity.ToString());
+    }
+    auto ResolveClaim=[&](const FString& Ref,FOGEntityId& Out,FObject& State)
+    {
+        FGuid G; const auto* Local=NewClaims.Find(Ref); Out=Local?*Local:(FGuid::Parse(Ref,G)?FOGEntityId(G):FOGEntityId());
+        bool Found=false;
+        return Out.IsValid() && (Local || VisibleClaims.Contains(Ref)) && Read(Store,Out,TEXT("narrative_assertion"),State,Found,Error) && Found;
+    };
+    KeysSeen.Reset();
+    for (const auto& Value:Documents)
+    {
+        if (!Value || Value->Type!=EJson::Object) return false; const auto Item=Value->AsObject(); FString Key,Kind,Title,Presentation;
+        bool PlayerOnly=false;
+        if (!Keys(Item,{TEXT("key"),TEXT("rule_id"),TEXT("kind"),TEXT("title"),TEXT("viewer_id"),TEXT("location_id"),TEXT("player_only"),
+            TEXT("presentation_definition_id"),TEXT("lines"),TEXT("evidence_event_ids"),TEXT("evidence_nodes")},Error) ||
+            !Item->TryGetStringField(TEXT("key"),Key) || !Token(Key) || KeysSeen.Contains(Key) || !Item->TryGetStringField(TEXT("kind"),Kind) ||
+            !Item->TryGetStringField(TEXT("title"),Title) || Title.IsEmpty() || !Item->TryGetBoolField(TEXT("player_only"),PlayerOnly)) return false;
+        KeysSeen.Add(Key); const auto* R=Rule(D,Item); const auto Viewer=Id(Item,TEXT("viewer_id")),Location=Id(Item,TEXT("location_id"));
+        if (!R || !Participants.Contains(Viewer.ToString()) || !R->DocumentKinds.Contains(FName(*Kind)) ||
+            (PlayerOnly && (!R->bAllowPlayerOnlyPerspective || D.Perspective!=EOGIntelligencePerspective::WorldAuthor)) ||
+            (Location.IsValid() && Participants.FindRef(Location.ToString())!=TEXT("location"))) return false;
+        auto DC=CandidateContext(C,Item,P.PerspectiveId,Viewer); if (Location.IsValid()) DC.LocationId=Location;
+        if (!AdmitRule(Store,*R,DC,false,Error) || !AdmitRule(Store,*R,DC,true,Error)) return false;
+        FValues EvidenceRows,Lines; if (!Evidence(Item,EvidenceRows) || !Array(Item,TEXT("lines"),Lines,Error,true) || Lines.IsEmpty()) return false;
+        if (Lines.Num()>D.MaximumAuthorshipRecords) return false;
+        FValues Accepted,Media; TSet<FString> LineKeys,MediaIds;
+        auto MediaSource=[&](const FString& Source)
+        {
+            if (Source.IsEmpty() || MediaIds.Contains(Source)) return true;
+            // A generated asset path is never a native dependency. The selected
+            // source must already be a real semantic admission in this context.
+            FObject Admission;
+            for (const auto& Row:(*Perspective)->GetArrayField(TEXT("installed_content")))
+                if (Row->AsObject()->GetStringField(TEXT("definition_system"))==TEXT("narrative_presentation") &&
+                    Row->AsObject()->GetStringField(TEXT("definition_id"))==Source) Admission=Row->AsObject();
+            if (!Admission) { Error=TEXT("Narrative media must select a retained admitted presentation source."); return false; }
+            auto* Library=UOGDefinitionLibrary::Get(); auto* Definition=Library?Library->Resolve(TEXT("narrative_presentation"),FOGContentId(Source)):nullptr;
+            if (!Definition) return false; auto Consumer=Library->AcquireConsumer(TEXT("narrative_presentation"),FOGContentId(Source),Definition,Host,Error);
+            if (!Consumer) return false;
+            FString Snapshot; if (!SourceSnapshot(Definition,Snapshot,Error)) return false;
+            auto Binding=MakeShared<FJsonObject>(); Binding->SetStringField(TEXT("system"),TEXT("narrative_presentation")); Binding->SetStringField(TEXT("id"),Source);
+            Binding->SetStringField(TEXT("snapshot_json"),Snapshot); Binding->SetStringField(TEXT("admission_id"),Admission->GetStringField(TEXT("admission_id")));
+            Binding->SetStringField(TEXT("semantic_revision"),Admission->GetStringField(TEXT("semantic_revision")));
+            Media.Add(MakeShared<FJsonValueObject>(Binding)); MediaIds.Add(Source); return true;
+        };
+        Item->TryGetStringField(TEXT("presentation_definition_id"),Presentation); if (!MediaSource(Presentation)) return false;
+        for (const auto& Row:Lines)
+        {
+            if (!Row || Row->Type!=EJson::Object) return false; const auto Line=Row->AsObject(); FString LineKey,Text,MediaId;
+            if (!Keys(Line,{TEXT("key"),TEXT("speaker_id"),TEXT("text"),TEXT("claim_refs"),TEXT("knowledge_witnesses"),TEXT("presentation_id")},Error) ||
+                !Line->TryGetStringField(TEXT("key"),LineKey) || !Token(LineKey) || LineKeys.Contains(LineKey) ||
+                !Line->TryGetStringField(TEXT("text"),Text) || Text.IsEmpty()) return false;
+            LineKeys.Add(LineKey); const auto Speaker=Id(Line,TEXT("speaker_id"));
+            if (Speaker.IsValid() && !Participants.Contains(Speaker.ToString())) return false;
+            if (PlayerOnly && Speaker.IsValid())
+            { Error=TEXT("An external player perspective cannot place author-only knowledge in an individual's speech."); return false; }
+            FValues References,Witnesses,Resolved;
+            if (!Array(Line,TEXT("claim_refs"),References,Error) || !Array(Line,TEXT("knowledge_witnesses"),Witnesses,Error)) return false;
+            TArray<FOGKnowledgeFactRecord> SpeakerFacts;
+            if (Speaker.IsValid() && !Store.ListKnowledgeFactsByOwner(Speaker,SpeakerFacts,Error)) return false;
+            for (const auto& Ref:References)
+            {
+                FString Name; FOGEntityId Claim; FObject Actual;
+                if (!Ref->TryGetString(Name) || !ResolveClaim(Name,Claim,Actual)) return false;
+                if (Speaker.IsValid())
+                {
+                    bool Known=false;
+                    for (const auto& Witness:Witnesses)
+                    {
+                        if (!Witness || Witness->Type!=EJson::Object) return false; const auto W=Witness->AsObject();
+                        FString ClaimRef,FactKey; if (!W->TryGetStringField(TEXT("claim_ref"),ClaimRef) || ClaimRef!=Name) continue;
+                        if (!Keys(W,{TEXT("claim_ref"),TEXT("fact_key"),TEXT("subject_id"),TEXT("source_event_id")},Error) || !W->TryGetStringField(TEXT("fact_key"),FactKey)) return false;
+                        for (const auto& Fact:SpeakerFacts)
+                        {
+                            if (Fact.FactKey.ToString()!=FactKey || Fact.SubjectEntityId!=Id(W,TEXT("subject_id")) || Fact.SourceEventId!=Id(W,TEXT("source_event_id"))) continue;
+                            bool Visible=false; if (!FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,C.WorldTick,Visible,Error)) return false;
+                            if (!Visible && !FOGNarrativeService::VerifyNarrativeKnowledgeFact(Store,Fact,C.WorldTick,Visible,Error)) return false;
+                            FObject Assertion;
+                            if (Visible && Parse(Fact.ValueJson,Assertion,Error) && Id(Assertion,TEXT("claim_id"))==Claim &&
+                                Equal(Assertion->TryGetField(TEXT("value")),Actual->TryGetField(TEXT("value")))) Known=true;
+                        }
+                    }
+                    if (!Known) { Error=TEXT("A speaking individual must have actual knowledge evidence for a claimed concealed truth."); return false; }
+                }
+                else if (!PlayerOnly && D.Perspective==EOGIntelligencePerspective::Individual &&
+                    Id(Actual,TEXT("perspective_id"))!=P.PerspectiveId) return false;
+                Resolved.Add(MakeShared<FJsonValueString>(Claim.ToString()));
+            }
+            Line->TryGetStringField(TEXT("presentation_id"),MediaId); if (!MediaSource(MediaId)) return false;
+            auto Output=Copy(Line); Output->SetArrayField(TEXT("claim_refs"),Resolved); Accepted.Add(MakeShared<FJsonValueObject>(Output));
+        }
+        const auto Entity=DocumentId(P,Key),Receipt=Stable(Entity.ToString()+TEXT(":authored"));
+        auto State=Copy(Item); State->RemoveField(TEXT("evidence_nodes")); State->SetArrayField(TEXT("evidence_event_ids"),EvidenceRows);
+        State->SetArrayField(TEXT("lines"),Accepted); State->SetArrayField(TEXT("presentation_sources"),Media);
+        State->SetStringField(TEXT("schema"),TEXT("noworld.narrative-document.v1")); Provenance(State,Receipt);
+        if (!Publish(Entity,TEXT("narrative_document"),TEXT("narrative.authored"),Viewer,State)) return false;
+    }
+    KeysSeen.Reset();
+    for (const auto& Value:Mysteries)
+    {
+        if (!Value || Value->Type!=EJson::Object) return false; const auto Item=Value->AsObject(); FString Key,Ref,Mode;
+        if (!Keys(Item,{TEXT("key"),TEXT("rule_id"),TEXT("claim_ref"),TEXT("mode"),TEXT("paths"),TEXT("evidence_event_ids"),TEXT("evidence_nodes")},Error) ||
+            !Item->TryGetStringField(TEXT("key"),Key) || !Token(Key) || KeysSeen.Contains(Key) || !Item->TryGetStringField(TEXT("claim_ref"),Ref) ||
+            !Item->TryGetStringField(TEXT("mode"),Mode)) return false;
+        KeysSeen.Add(Key); const auto* R=Rule(D,Item); FOGEntityId Claim; FObject Actual;
+        if (!R || !R->bAllowMysteries || D.Perspective!=EOGIntelligencePerspective::WorldAuthor || !ResolveClaim(Ref,Claim,Actual) ||
+            (Mode!=TEXT("objective") && Mode!=TEXT("ambiguous")) || (Mode==TEXT("ambiguous") && Actual->GetStringField(TEXT("status"))!=TEXT("ambiguous"))) return false;
+        FValues Paths,EvidenceRows,Accepted; if (!Evidence(Item,EvidenceRows) || !Array(Item,TEXT("paths"),Paths,Error,true)) return false;
+        if (Paths.Num()>D.MaximumAuthorshipRecords) return false;
+        TSet<FString> PathKeys;
+        for (const auto& ValuePath:Paths)
+        {
+            if (!ValuePath || ValuePath->Type!=EJson::Object) return false; const auto Path=ValuePath->AsObject(); FString PathKey;
+            if (!Keys(Path,{TEXT("key"),TEXT("rule_id"),TEXT("subject_id"),TEXT("evidence_event_ids"),TEXT("evidence_nodes")},Error) ||
+                !Path->TryGetStringField(TEXT("key"),PathKey) || !Token(PathKey) || PathKeys.Contains(PathKey)) return false;
+            PathKeys.Add(PathKey); const auto* PathRule=Rule(D,Path); const auto Subject=Id(Path,TEXT("subject_id"));
+            if (!PathRule || !Participants.Contains(Subject.ToString())) return false;
+            auto PC=CandidateContext(C,Path,Subject,P.PerspectiveId);
+            if (!AdmitRule(Store,*PathRule,PC,false,Error)) return false;
+            FValues PathEvidence; if (!Evidence(Path,PathEvidence)) return false;
+            auto Output=Copy(Path); Output->RemoveField(TEXT("evidence_nodes")); Output->SetArrayField(TEXT("evidence_event_ids"),PathEvidence);
+            Output->SetStringField(TEXT("availability_json"),PathRule->AdmissionJson); Accepted.Add(MakeShared<FJsonValueObject>(Output));
+        }
+        // No fabricated replacement is created when every route disappears.
+        // A later original development can add another evidence-linked mystery
+        // record for the same claim without rewriting missed opportunities.
+        const auto Entity=Stable(TEXT("noworld:narrative:mystery:")+P.ThreadId.ToString()+TEXT(":")+Key),Receipt=Stable(Entity.ToString()+TEXT(":recorded"));
+        auto State=Copy(Item); State->RemoveField(TEXT("evidence_nodes")); State->SetStringField(TEXT("claim_ref"),Claim.ToString());
+        State->SetArrayField(TEXT("evidence_event_ids"),EvidenceRows); State->SetArrayField(TEXT("paths"),Accepted);
+        State->SetStringField(TEXT("schema"),TEXT("noworld.narrative-mystery.v1")); Provenance(State,Receipt);
+        if (!Publish(Entity,TEXT("narrative_mystery"),TEXT("narrative.mystery_constructed"),P.PerspectiveId,State)) return false;
+    }
+    return true;
+}
+
+bool FOGNarrativeAuthorshipService::ReadPresentation(const FOGEntityId& Document,const FOGEntityId& Viewer,
+    int64 Tick,FOGAuthoredNarrativePresentation& Out,FString& Error) const
+{
+    Out={}; FObject State; bool Found=false; int64 Updated=0;
+    if (!Viewer.IsValid() || !Read(Store,Document,TEXT("narrative_document"),State,Found,Error,&Updated)) return false;
+    if (!Found || Updated>Tick || Id(State,TEXT("viewer_id"))!=Viewer)
+    { Error=TEXT("This narrative has not been disclosed to the selected audience."); return false; }
+    if (!VerifyDocument(Store,Document,State,Tick,Error)) return false;
+    Out.DocumentId=Document; Out.ViewerId=Viewer; Out.ReceiptId=Id(State,TEXT("receipt_id")); Out.LocationId=Id(State,TEXT("location_id"));
+    Out.Kind=FName(*State->GetStringField(TEXT("kind"))); Out.Title=State->GetStringField(TEXT("title"));
+    State->TryGetBoolField(TEXT("player_only"),Out.bPlayerOnlyPerspective);
+    FString Presentation; State->TryGetStringField(TEXT("presentation_definition_id"),Presentation); Out.PresentationDefinitionId=FOGContentId(Presentation);
+    auto* Library=UOGDefinitionLibrary::Get();
+    for (const auto& Value:State->GetArrayField(TEXT("presentation_sources")))
+    {
+        const auto Source=Value->AsObject(); FOGDefinitionReference Ref; Ref.System=FName(*Source->GetStringField(TEXT("system")));
+        Ref.Id=FOGContentId(Source->GetStringField(TEXT("id"))); auto* Asset=Library?Library->Resolve(Ref.System,Ref.Id):nullptr;
+        FString Snapshot; FObject Current,Original;
+        if (!SourceSnapshot(Asset,Snapshot,Error) || !Parse(Snapshot,Current,Error) ||
+            !Parse(Source->GetStringField(TEXT("snapshot_json")),Original,Error) || !Equal(MakeShared<FJsonValueObject>(Current),MakeShared<FJsonValueObject>(Original)))
+        { Error=TEXT("This passage is waiting for its retained presentation source."); return false; }
+        Out.SourceReferences.Add(Ref);
+    }
+    for (const auto& Value:State->GetArrayField(TEXT("lines")))
+    {
+        const auto Line=Value->AsObject(); FOGAuthoredNarrativeLine View;
+        View.LineId=Line->GetStringField(TEXT("key")); View.SpeakerId=Id(Line,TEXT("speaker_id")); View.Text=Line->GetStringField(TEXT("text"));
+        FString Media; Line->TryGetStringField(TEXT("presentation_id"),Media); View.PresentationId=FOGContentId(Media); Out.Lines.Add(MoveTemp(View));
+    }
+    return true;
+}
+
+bool FOGNarrativeAuthorshipService::ListPresentations(const FOGEntityId& Viewer,int64 Tick,TArray<FOGEntityId>& Out,FString& Error) const
+{
+    Out.Reset(); TArray<FOGEntityId> Ids; if (!Viewer.IsValid() || !Store.ListEntityIdsByKind(TEXT("narrative_document"),Ids,Error)) return false;
+    struct FRow { FOGEntityId Id; int64 Tick; }; TArray<FRow> Rows;
+    for (const auto& Entity:Ids)
+    {
+        bool Found=false; FObject State; int64 Updated=0;
+        if (!Read(Store,Entity,TEXT("narrative_document"),State,Found,Error,&Updated)) return false;
+        if (Found && Updated<=Tick && Id(State,TEXT("viewer_id"))==Viewer)
+        { if (!VerifyDocument(Store,Entity,State,Tick,Error)) return false; Rows.Add({Entity,Updated}); }
+    }
+    Rows.Sort([](const auto& A,const auto& B){return A.Tick==B.Tick?A.Id.ToString()<B.Id.ToString():A.Tick<B.Tick;});
+    for (const auto& Row:Rows) Out.Add(Row.Id); return true;
+}

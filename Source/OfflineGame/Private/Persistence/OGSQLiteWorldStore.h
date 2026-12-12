@@ -15,6 +15,9 @@ public:
     virtual bool Open(const FString&, FString&) override;
     /** Open an established SQLite image without admitting a new World. */
     virtual bool OpenExisting(const FString& AbsoluteDatabasePath, FString& OutError) override;
+    /** Frozen history projection: no creation, migration, journal-mode change,
+     * canonical clock or writable SQLite handle. */
+    bool OpenReadOnlyExisting(const FString& AbsoluteDatabasePath,FString& OutError);
     virtual void Close() override;
     virtual bool IsOpen() const override { return Database != nullptr; }
 
@@ -443,7 +446,7 @@ private:
         FOGWorldEvent& OutEvent, FString& OutError) const;
     bool TryReadDataVersion(int64& OutVersion) const;
     bool OwnsOpenedWorldFile(FString& OutError) const;
-    bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError);
+    bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError,bool ReadOnly=false);
     // 0: imported unknown origin, 1: automatically derived root, 2: independent authored association.
     bool ReadLocationTerritoryCoverageOrigin(const FOGLocationTerritoryRecord&, bool&, int32&, TOptional<int64>&, FString&) const;
     bool WriteLocationTerritoryCoverage(const FOGLocationTerritoryRecord&, TOptional<int64>, int32, FString&);
@@ -480,6 +483,7 @@ private:
     FString LastError(const TCHAR*) const;
 
     sqlite3* Database = nullptr;
+    bool bReadOnlyImage=false;
     uint64 DatabaseReadEpoch=0;
     uint64 TransactionReadEpoch=0;
     FString DatabasePath;

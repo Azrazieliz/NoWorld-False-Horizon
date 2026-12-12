@@ -401,7 +401,8 @@ bool FOGGachaService::PullInternal(
     FString& OutError,
     bool bOwnTransaction,
     FName FinalPullReplacementRarity,const FOGContentId& BatchTicketId,const FOGEntityId& PaymentBatchId,
-    bool bFirstPrepaidPull,bool bPreserveBannerPity,const FOGGachaPoolEntry* Designation)
+    bool bFirstPrepaidPull,bool bPreserveBannerPity,const FOGGachaPoolEntry* Designation,
+    const FOGContentId& PreferredPaymentResource)
 {
     OutResult = FOGGachaPullResult();
     OutError.Reset();
@@ -489,6 +490,10 @@ bool FOGGachaService::PullInternal(
     bool bPaymentKnown = false;
     int64 PaymentBalance = 0;
 
+    if (!PreferredPaymentResource.IsEmpty() && (!PreferredPaymentResource.IsValid() || bPrepaid ||
+        (PreferredPaymentResource!=Banner.CurrencyId && !Banner.CompatibleTicketIds.Contains(PreferredPaymentResource))))
+        return Fail(TEXT("The acquisition plan selected a resource incompatible with this ordinary draw."));
+
     // Ordinary compatible tickets are additional access instruments, not a
     // second required grind. Consume one automatically before pull currency.
     if (!bPrepaid)
@@ -496,6 +501,7 @@ bool FOGGachaService::PullInternal(
         for (const FOGContentId& TicketId :
              Banner.CompatibleTicketIds)
         {
+            if (PreferredPaymentResource.IsValid() && PreferredPaymentResource!=TicketId) continue;
             bool bTicketKnown = false;
             int64 TicketBalance = 0;
             if (!Store.TryReadResourceBalance(
@@ -523,6 +529,9 @@ bool FOGGachaService::PullInternal(
             }
         }
     }
+
+    if (PreferredPaymentResource.IsValid() && PreferredPaymentResource!=Banner.CurrencyId && !bUsedTicket)
+        return Fail(TEXT("The selected acquisition ticket is no longer available."));
 
     if (!bUsedTicket &&
         Banner.PullCost > 0)

@@ -3,6 +3,7 @@
 #include "Content/OGSystemBindingComponent.h"
 #include "Animation/OGSharedReferenceMotion.h"
 #include "Engine/EngineTypes.h"
+#include "HAL/ThreadSafeBool.h"
 #include "OGSharedPoseAdaptation.generated.h"
 
 class UOGSharedMotionControllerComponent;
@@ -47,6 +48,19 @@ struct OFFLINEGAME_API FOGSharedPoseLayer
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseMask> Mask;
 };
 USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGSharedPoseJointLimit
+{
+    GENERATED_BODY()
+    /** Source-rig identity, resolved once through the actual body's aliases. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Bone;
+    /** Axis in the bone's actual reference-pose frame. A zero swing cone with
+     * a finite twist interval describes a hinge without assuming human joints. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector TwistAxis=FVector::ForwardVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumSwingDegrees=180.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MinimumTwistDegrees=-180.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumTwistDegrees=180.f;
+};
+USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSharedPoseChain
 {
     GENERATED_BODY()
@@ -72,6 +86,37 @@ struct OFFLINEGAME_API FOGSharedPoseChain
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumIterations=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float ToleranceCentimeters=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float Weight=1.f;
+    /** Optional actual anatomical constraints. They constrain the local
+     * rotation relative to the real rig rest pose, never an assumed humanoid. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseJointLimit> JointLimits;
+};
+
+/** Value-only frame crossing the native animation worker boundary. Sources,
+ * real collision queries and anchors are resolved on the game thread. */
+struct OFFLINEGAME_API FOGSharedPoseFrame
+{
+    struct FLayer
+    {
+        TArray<FTransform> Pose;
+        TArray<float> Mask;
+        EOGSharedPoseBlend Blend=EOGSharedPoseBlend::Override;
+        float Weight=0;
+    };
+    struct FChain
+    {
+        FOGSharedPoseChain Source;
+        TArray<int32> Bones,LimitBones;
+        FVector Target=FVector::ZeroVector;
+        TOptional<FVector> Normal;
+        bool bHasPhysicalTarget=false;
+    };
+    TArray<int32> Parents;
+    TArray<FTransform> Reference;
+    FTransform PartToWorld=FTransform::Identity;
+    TArray<FLayer> Layers;
+    TArray<FChain> Chains;
+    TSharedPtr<FThreadSafeBool,ESPMode::ThreadSafe> Cancellation;
+    bool IsAvailable() const { return !Parents.IsEmpty() && Cancellation && !static_cast<bool>(*Cancellation); }
 };
 
 /** Additional authored presentation over faithful shared motion. This does not
@@ -98,7 +143,10 @@ public:
     static bool Blend(const TArray<FTransform>& Reference,const TArray<FTransform>& Layer,const TArray<float>& Mask,
         EOGSharedPoseBlend Mode,float Weight,TArray<FTransform>& InOut,FString& Error);
     static bool SolveChain(const TArray<int32>& Parents,const TArray<int32>& Chain,const FVector& Target,
-        const TOptional<FVector>& ContactNormal,const FOGSharedPoseChain& Source,TArray<FTransform>& InOut,FString& Error);
+        const TOptional<FVector>& ContactNormal,const FOGSharedPoseChain& Source,TArray<FTransform>& InOut,FString& Error,
+        const TArray<FTransform>* Reference=nullptr,const TArray<int32>* LimitBones=nullptr);
+    static bool ConstrainRotation(const FQuat& Reference,const FOGSharedPoseJointLimit& Limit,FQuat& InOut,FString& Error);
+    static bool ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTransform>& InOut,FString& Error);
 };
 
 UCLASS(ClassGroup=(OfflineGame))
@@ -117,6 +165,10 @@ public:
     UPROPERTY(BlueprintReadOnly) FString Status;
     static bool ApplyReferencePose(UOGSharedMotionControllerComponent& Motion,USkeletalMeshComponent& Part,
         TArray<FTransform>& InOut,FString& Error);
+    static bool CaptureNativeFrame(UOGSharedMotionControllerComponent& Motion,USkeletalMeshComponent& Part,
+        const TArray<FTransform>& ProbePose,FOGSharedPoseFrame& Out,FString& Error);
+    static bool CanShareNativePose(const UOGSharedMotionControllerComponent& Motion,
+        const USkeletalMeshComponent& A,const USkeletalMeshComponent& B);
 protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 private:
@@ -134,13 +186,16 @@ private:
         TArray<TArray<FOGReferenceBoneConnection>> Mappings;
         TArray<TArray<float>> Masks;
         TArray<TArray<int32>> Chains;
+        TArray<TArray<int32>> LimitBones;
     };
     TArray<FPart> Parts;
     struct FAnchor { TWeakObjectPtr<USceneComponent> Component; FName Socket; };
     TMap<FName,FAnchor> Anchors;
     bool bActive=false;
     bool bWaitingForNativeParts=false;
+    TSharedPtr<FThreadSafeBool,ESPMode::ThreadSafe> FrameCancellation;
     bool Apply(USkeletalMeshComponent& Part,TArray<FTransform>& InOut,FString& Error);
+    bool Capture(USkeletalMeshComponent& Part,const TArray<FTransform>& ProbePose,FOGSharedPoseFrame& Out,FString& Error);
     bool ResolveTarget(const FPart& Part,const FOGSharedPoseChain& Chain,const TArray<int32>& Bones,
         const TArray<FTransform>& Pose,bool& Found,FVector& Target,TOptional<FVector>& Normal,FString& Error) const;
 };

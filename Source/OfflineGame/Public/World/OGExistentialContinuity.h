@@ -1,0 +1,87 @@
+#pragma once
+
+#include "Content/OGDefinitionLibrary.h"
+#include "Core/OGEntityId.h"
+#include "OGExistentialContinuity.generated.h"
+
+UENUM(BlueprintType)
+enum class EOGContinuityMechanismSource : uint8 { Subject, OwnedItems, RelatedWorldEntities };
+
+UENUM(BlueprintType)
+enum class EOGContinuityOutcome : uint8 { RestoreOriginal, Regression, Reincarnation, OngoingRecovery };
+
+/** A metaphysical route evaluates actual retained properties or actual related
+ * agents/artifacts/operations. It does not create those prerequisites. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGContinuityMechanism
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RouteId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGContinuityOutcome Outcome=EOGContinuityOutcome::RestoreOriginal;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGContinuityMechanismSource Source=EOGContinuityMechanismSource::Subject;
+    /** RelatedWorldEntities only: every candidate is read from the canonical
+     * entity table and must name the actual subject at SubjectReferencePath. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> RelatedEntityKinds;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString SubjectReferencePath;
+    /** Uses subject/actor and mechanism bindings; fact.mechanism contains the
+     * actual item/entity state, with no command-supplied capability assertions. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString EligibilityJson;
+};
+
+UCLASS(BlueprintType)
+class OFFLINEGAME_API UOGExistentialContinuityDefinition : public UOGReusableDefinition
+{
+    GENERATED_BODY()
+public:
+    UOGExistentialContinuityDefinition() { System=SystemId(); }
+    static FName SystemId() { return TEXT("existential_continuity"); }
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContinuityMechanism> Mechanisms;
+    /** Positive evidence of complete destruction under this particular law.
+     * Absence of an installed recovery route never supplies terminal proof. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString TerminalEvidenceJson=TEXT("{\"constant\":false}");
+    virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+};
+
+/** Safe player projection. Internal metaphysical evidence and hidden route
+ * identities are deliberately kept out of this native view. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGExistentialContinuityView
+{
+    GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly) FOGEntityId IndividualId;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId IncarnationId;
+    UPROPERTY(BlueprintReadOnly) FName LifeState;
+    UPROPERTY(BlueprintReadOnly) FName Status;
+    UPROPERTY(BlueprintReadOnly) bool bWorldMayContinue=true;
+    UPROPERTY(BlueprintReadOnly) bool bMayInitiateNewWorld=false;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId TerminalReceipt;
+    UPROPERTY(BlueprintReadOnly) FText Description;
+};
+
+struct FOGContinuityWitness
+{
+    FOGContentId RouteId;
+    EOGContinuityOutcome Outcome=EOGContinuityOutcome::RestoreOriginal;
+    FOGEntityId MechanismId;
+    TSharedPtr<class FJsonObject> Evidence;
+};
+class IOGWorldStore;
+class FOGOptionalPackageHost;
+class UOGIndividualLifecycleRuleDefinition;
+struct FOGWorldIndividualView;
+struct FOGStrategicRuleContext;
+
+class OFFLINEGAME_API FOGExistentialContinuityService
+{
+public:
+    explicit FOGExistentialContinuityService(IOGWorldStore& InStore):Store(InStore) {}
+    bool Read(const FOGEntityId& Subject,int64 Tick,FOGExistentialContinuityView& Out,FString& Error,FOGOptionalPackageHost* Host=nullptr) const;
+    /** Called by the existing lifecycle qualification and consequence engine. */
+    bool Qualify(const UOGIndividualLifecycleRuleDefinition& Rule,const FOGWorldIndividualView& Before,
+        FOGStrategicRuleContext& Context,bool& Eligible,FString& Error) const;
+private:
+    bool Evaluate(const UOGExistentialContinuityDefinition& Law,const FOGStrategicRuleContext& Context,
+        TArray<FOGContinuityWitness>& Routes,bool& Terminal,TSharedPtr<class FJsonObject>& Proof,FString& Error) const;
+    IOGWorldStore& Store;
+};

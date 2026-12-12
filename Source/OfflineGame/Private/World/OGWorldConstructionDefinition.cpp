@@ -147,7 +147,13 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
             !OGSovereigntyJson::Read(Archetype.PropertiesJson,Properties,Error) || !Archetype.MeshTransform.IsValid())
             return Failure(Error,TEXT("Geographic constituents require distinct identities, finite native transforms and unambiguous properties."));
         ArchetypeKeys.Add(Archetype.Key);
-        if (Archetype.Mesh.IsNull() && (!Archetype.Materials.IsEmpty() || !Archetype.CollisionProfile.IsNone() || Archetype.bAffectsNavigation))
+        const bool bSurface=Archetype.Surface.Topology!=EOGWorldSurfaceTopology::None;
+        if (!FOGWorldSurfaceBuilder::Validate(Archetype.Surface,Archetype.Materials.Num(),Error)) return false;
+        if (bSurface && (!Archetype.Mesh.IsNull() || !Archetype.MeshTransform.Equals(FTransform::Identity)))
+            return Failure(Error,TEXT("A geographic constituent must choose its actual source mesh or explicit native surface topology."));
+        if (bSurface && Archetype.CollisionProfile.IsNone())
+            return Failure(Error,TEXT("Native terrain requires its actual source collision profile."));
+        if (Archetype.Mesh.IsNull() && !bSurface && (!Archetype.Materials.IsEmpty() || !Archetype.CollisionProfile.IsNone() || Archetype.bAffectsNavigation))
             return Failure(Error,TEXT("Semantic-only geography cannot claim native materials, collision or navigation."));
         if (!Archetype.Mesh.IsNull() && (!Archetype.Mesh.ToSoftObjectPath().GetAssetPathString().StartsWith(TEXT("/Game/")) ||
             Archetype.CollisionProfile.IsNone())) return Failure(Error,TEXT("Physical geography requires an actual source mesh and explicit collision profile."));
