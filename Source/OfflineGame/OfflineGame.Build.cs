@@ -101,6 +101,44 @@ public class OfflineGame : ModuleRules
                     R.GetProperty("platform").GetString() != AsterionPlatform ||
                     R.GetProperty("sha256").GetString() != ActualHash)
                     throw new BuildException("Asterion native build receipt does not identify the pinned WP09 source, ABI, platform and actual bytes.");
+                if (Target.Platform == UnrealTargetPlatform.Android)
+                {
+                    if (!R.TryGetProperty("android_closure", out JsonElement Closure) || Closure.ValueKind != JsonValueKind.Object)
+                        throw new BuildException("WP09 Android requires the complete locally licensed native and DSP closure, not a standalone store library.");
+                    string ClosureRoot = Path.GetDirectoryName(AsterionBinary);
+                    var Required = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
+                    {
+                        "libasterion_store.so", "libasterion_accel.so", "libQnnHtp.so", "libQnnHtpPrepare.so",
+                        "libQnnSystem.so", "libQnnHtpV81Stub.so", "libQnnHtpV81CalculatorStub.so",
+                        "assets/asterion/native-build-receipt.json", "assets/asterion/qairt/v81/manifest.json",
+                        "assets/asterion/qairt/v81/libQnnHtpV81Skel.so", "assets/asterion/qairt/v81/libQnnHtpV81.so",
+                        "assets/asterion/qairt/v81/libQnnSystem.so"
+                    };
+                    var Allowed = new System.Collections.Generic.HashSet<string>(Required, System.StringComparer.Ordinal);
+                    Allowed.Add("libc++_shared.so");
+                    var Seen = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+                    foreach (JsonProperty Entry in Closure.EnumerateObject())
+                    {
+                        if (!Allowed.Contains(Entry.Name) || !Seen.Add(Entry.Name))
+                            throw new BuildException("Unexpected or duplicate Android WP09 closure member.");
+                        string Member = Path.Combine(ClosureRoot, Entry.Name);
+                        if (!File.Exists(Member))
+                            throw new BuildException("Missing Android WP09 closure member: " + Entry.Name);
+                        string MemberHash;
+                        using (SHA256 Hash = SHA256.Create())
+                        using (FileStream Input = File.OpenRead(Member))
+                            MemberHash = System.BitConverter.ToString(Hash.ComputeHash(Input)).Replace("-", "").ToLowerInvariant();
+                        if (Entry.Value.GetString() != MemberHash)
+                            throw new BuildException("Changed Android WP09 closure member: " + Entry.Name);
+                        ExternalDependencies.Add(Member);
+                    }
+                    if (!Required.IsSubsetOf(Seen))
+                        throw new BuildException("Incomplete Android WP09 native or DSP closure.");
+                    string JavaHost = Path.Combine(AsterionSource, "native/android/src/org/asterion/runtime/NativeAcceleration.java");
+                    if (!File.Exists(JavaHost))
+                        throw new BuildException("Missing pinned WP09 Java acceleration initialization.");
+                    ExternalDependencies.Add(JavaHost);
+                }
                 PrivateDefinitions.Add("OG_ASTERION_BINARY_SHA256=\"" + ActualHash + "\"");
             }
             if (Target.Platform == UnrealTargetPlatform.Android)

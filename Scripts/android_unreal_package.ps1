@@ -222,6 +222,10 @@ if (-not $Artifact) {
 }
 $AsterionVerifyArgs = @($AsterionArgs | Where-Object { $_ -ne "--materialize" })
 $AsterionAfter = Invoke-Checked -FilePath $python.Source -Arguments ($AsterionVerifyArgs + @("--apk", $Artifact.FullName)) | ConvertFrom-Json
+# Compare the entire native/DSP closure before packaging and after exact APK inspection.
+if (($AsterionBefore.android_closure | ConvertTo-Json -Compress) -ne ($AsterionAfter.android_closure | ConvertTo-Json -Compress)) {
+    throw "Asterion Android runtime closure changed during packaging."
+}
 if ($AsterionBefore.binary_sha256 -ne $AsterionAfter.binary_sha256) {
     throw "Asterion native dependency changed during Android packaging."
 }

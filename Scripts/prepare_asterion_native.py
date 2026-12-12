@@ -265,7 +265,7 @@ def admit_android(root, source, aar, ndk_root):
             with receipt.open("x", encoding="utf-8") as dest:
                 created.append(receipt)
                 json.dump(data, dest, indent=2, sort_keys=True)
-                dest.write("\\n")
+                dest.write("\n")
         except Exception:
             for target in reversed(created):
                 target.unlink()

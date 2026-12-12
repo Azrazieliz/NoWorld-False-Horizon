@@ -10,6 +10,10 @@
 #include "Serialization/JsonWriter.h"
 #include "Containers/StringConv.h"
 #include "asterion.h"
+#if PLATFORM_ANDROID
+#include "Android/AndroidApplication.h"
+#include "Android/AndroidJNI.h"
+#endif
 
 #ifndef OG_ASTERION_BUNDLED
 #define OG_ASTERION_BUNDLED 0
@@ -92,7 +96,24 @@ struct FNativeLibrary
                 Failure=TEXT("The bundled Asterion runtime does not expose the pinned WP09 ABI.");
             else if (Configure(static_cast<uint64>(MemoryBytes))!=0)
                 Failure=TEXT("Asterion process memory admission failed before initialization.");
-            else { ProcessGrant=static_cast<uint64>(MemoryBytes); bReady=true; }
+            else
+            {
+#if PLATFORM_ANDROID
+                // The pinned host verifies and materializes DSP assets inside
+                // app-private storage. No content source selects native paths.
+                JNIEnv* Env=FAndroidApplication::GetJavaEnv();
+                jmethodID Initialize=Env ? FJavaWrapper::FindMethod(Env,
+                    FJavaWrapper::GameActivityClassID, "AndroidThunkJava_OGInitializeAsterionAcceleration", "()Z", false) : nullptr;
+                if (!Initialize || !FJavaWrapper::GameActivityThis ||
+                    Env->CallBooleanMethod(FJavaWrapper::GameActivityThis,Initialize)!=JNI_TRUE)
+                {
+                    if (Env && Env->ExceptionCheck()) Env->ExceptionClear();
+                    Failure=TEXT("The admitted WP09 Android acceleration runtime could not initialize.");
+                }
+                else
+#endif
+                { ProcessGrant=static_cast<uint64>(MemoryBytes); bReady=true; }
+            }
         }
 #else
         Failure=TEXT("This application build has no qualified Asterion native binary; installed deterministic gameplay remains available.");
