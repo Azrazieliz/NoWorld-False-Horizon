@@ -19,3 +19,7 @@ The worker derives native properties before compilation and retains the media ma
 ## Dependency hydration
 
 The collection worker resolves same-project external bundle inputs and imported texture, material, mesh and skeleton dependencies from actual source bindings. Cross-package resolution requires declared package authority and propagates the earlier compiler's exact package and sidecar pins into the dependent import job. asset_import.order_by_dependencies can explicitly enable topological import ordering, including companion Skeleton outputs. Without this option original row order stays binding. The worker retains the resolved import plan separately and reports source dependencies and asset order during planning. Cross-project assets and pre-existing dependencies still need independently pinned source files.
+
+## Package review
+
+The native disable review now compares saved encounter and combat history closures plus original proof from construction, surface changes, individual activity, operations, shipments, intelligence work, identity links and semantic revisions. Review and confirmation read the same paged canonical sources. Companion package changes invalidate stale reviews. Missing proof remains advisory, active leases retain authority and private identities remain undisclosed. This synchronous read still scales with retained record count. Additional event-only sources, archive rollback, simultaneous installed revisions and device lifecycle qualification remain outstanding.

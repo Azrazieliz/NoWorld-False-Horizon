@@ -313,6 +313,24 @@ bool FOGSharedPoseMath::ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTrans
         if (Chain.Bones.IsEmpty() || !ComponentPose(Frame.Parents,Candidate,Components,Error) ||
             !Components.IsValidIndex(Chain.Bones.Last()) || !Frame.PartToWorld.IsValid() || Frame.PartToWorld.GetScale3D().GetMin()<=SMALL_NUMBER)
         { if (Error.IsEmpty()) Error=TEXT("The captured physical target no longer has its actual effector frame."); return false; }
+        if (Chain.Source.bAimOnly)
+        {
+            const int32 Joint=Chain.Bones.Last();
+            if (Chain.Bones.Num()!=1 || Chain.LimitBones.Num()!=1 || Chain.LimitBones[0]!=Joint ||
+                Chain.Source.JointLimits.Num()!=1 || !Chain.Source.LocalAimAxis.IsNormalized() || Chain.Target.ContainsNaN())
+            { Error=TEXT("The gaze joint no longer matches its constrained native source."); return false; }
+            const FVector Direction=(Chain.Target-Components[Joint].GetTranslation()).GetSafeNormal();
+            if (Direction.IsNearlyZero()) continue;
+            const FQuat ComponentRotation=Components[Joint].GetRotation();
+            const FVector Axis=ComponentRotation.RotateVector(Chain.Source.LocalAimAxis);
+            const FQuat Aim=FQuat::FindBetweenNormals(Axis,Direction)*ComponentRotation;
+            const int32 Parent=Frame.Parents[Joint];
+            const FQuat Local=Parent==INDEX_NONE?Aim:Components[Parent].GetRotation().Inverse()*Aim;
+            FQuat Result=FQuat::Slerp(Candidate[Joint].GetRotation(),Local.GetNormalized(),Chain.Source.Weight).GetNormalized();
+            if (!ConstrainRotation(Frame.Reference[Joint].GetRotation(),Chain.Source.JointLimits[0],Result,Error)) return false;
+            Candidate[Joint].SetRotation(Result);
+            continue;
+        }
         const FVector Effector=Frame.PartToWorld.TransformPosition(Components[Chain.Bones.Last()].GetTranslation());
         FVector Target=Frame.PartToWorld.TransformPosition(Chain.Target);
         if (Secondary && !SecondaryTip(Frame,Chain.Source,Effector,State,Next,Target,Error)) return false;

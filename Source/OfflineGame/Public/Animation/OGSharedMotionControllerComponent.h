@@ -249,6 +249,8 @@ public:
 
     UFUNCTION(BlueprintPure, Category="Motion|Shared")
     int32 GetNativePartCount() const { return RegisteredParts.Num(); }
+    /** The exact other participant while both original scene tracks are live. */
+    UOGSharedMotionControllerComponent* ResolveSceneRole(FName Role) const;
     const TArray<TObjectPtr<USkeletalMeshComponent>>& GetNativeParts() const { return RegisteredParts; }
 
 protected:
@@ -262,6 +264,13 @@ private:
     friend struct FOGSharedAnimationRouteLifetimeTestAccess;
     friend class UOGSharedAnimationReceiver;
     friend class FOGSharedMotionMatcher;
+    friend class UOGSharedMotionSceneComponent;
+    struct FPartner
+    {
+        TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
+        uint64 Generation=0;
+    };
+    TMap<FName,FPartner> ScenePartners;
     friend class AOGContentPlayableCharacter;
     friend class AOGLuminousV3PlayableCharacter;
     void StopOwnedPresentationAction(uint64 ExpectedGeneration);

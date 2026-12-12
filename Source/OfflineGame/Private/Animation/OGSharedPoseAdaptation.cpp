@@ -212,6 +212,20 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
             const auto* Binding=Anchors.Find(Chain.Key); if (!Binding) return true;
             Anchor=Binding->Component.Get(); Socket=Binding->Socket;
         }
+        else if (Chain.Target==EOGSharedPoseTarget::SceneParticipant)
+        {
+            auto* Motion=Controller.Get();
+            auto* Partner=Motion?Motion->ResolveSceneRole(Chain.TargetSceneRole):nullptr;
+            if (!Partner) return true;
+            if (const auto* Alias=Partner->SharedSourceBoneAliases.Find(Socket)) Socket=*Alias;
+            for (const auto& Ref:Partner->GetNativeParts())
+            {
+                auto* Candidate=Ref.Get();
+                if (!IsValid(Candidate) || !Candidate->IsRegistered() || !Candidate->ComponentHasTag(Chain.TargetComponentTag)) continue;
+                if (Anchor) { Error=TEXT("Scene contact requires a unique native part on the selected role."); return false; }
+                Anchor=Candidate;
+            }
+        }
         else
         {
             TArray<AActor*> Actors; Actors.Add(GetOwner()); TArray<AActor*> Attached;

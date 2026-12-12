@@ -228,6 +228,16 @@ bool FOGNativeContentLibrary::ReviewDisable(IOGWorldStore& Store,const FOGOption
         if (!ObserveSource(Store,Host,Key,Source,Error)) return false;
         Candidate.RetainedDomainSources.Add(MoveTemp(Source));
     }
+    if (!Candidate.GameplayDependencies.Read(Store,Impact,Error)) return false;
+    for (const auto& Key:Candidate.GameplayDependencies.Packages)
+    {
+        const auto MatchesKey=[&](const auto& Source){return Source.Id==Key;};
+        if (Candidate.Affected.ContainsByPredicate(MatchesKey) ||
+            Candidate.RetainedDomainSources.ContainsByPredicate(MatchesKey)) continue;
+        FOGNativeContentChangeWitness Source;
+        if (!ObserveSource(Store,Host,Key,Source,Error)) return false;
+        Candidate.RetainedGameplaySources.Add(MoveTemp(Source));
+    }
     if (!Store.TryGetCanonicalReadStamp(After) || Before!=After)
     { Error=TEXT("Content dependencies changed while the disabling review was being read."); return false; }
     Candidate.Affected.Sort([](const auto& A,const auto& B){return A.Id.ToString()<B.Id.ToString();});
@@ -239,6 +249,9 @@ bool FOGNativeContentDisableReview::Matches(const FOGNativeContentDisableReview&
 {
     return Target==Other.Target && SameObservedSources(Affected,Other.Affected) &&
         SameObservedSources(RetainedDomainSources,Other.RetainedDomainSources) &&
+        SameObservedSources(RetainedGameplaySources,Other.RetainedGameplaySources) &&
+        GameplayDependencies.SourceWitness==Other.GameplayDependencies.SourceWitness &&
+        GameplayDependencies.bComplete==Other.GameplayDependencies.bComplete &&
         DomainDependencies.bComplete==Other.DomainDependencies.bComplete &&
         DomainDependencies.bHasRetainedReceipts==Other.DomainDependencies.bHasRetainedReceipts &&
         DomainDependencies.bHasCurrentMarkers==Other.DomainDependencies.bHasCurrentMarkers &&

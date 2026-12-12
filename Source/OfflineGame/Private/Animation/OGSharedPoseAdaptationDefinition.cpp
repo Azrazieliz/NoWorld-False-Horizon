@@ -37,13 +37,19 @@ bool UOGSharedPoseAdaptationDefinition::ValidateDefinition_Implementation(FStrin
     }
     for (const auto& Chain:Chains)
     {
-        if (Chain.Key.IsNone() || Keys.Contains(Chain.Key) || !Names(Chain.Bones,false) || Chain.Bones.Num()<2 ||
+        if (Chain.Key.IsNone() || Keys.Contains(Chain.Key) || !Names(Chain.Bones,false) || (Chain.bAimOnly?Chain.Bones.Num()!=1:Chain.Bones.Num()<2) ||
             !Names(Chain.PrimaryActions,false) || !Names(Chain.RequiredCapabilities,true) ||
-            !FMath::IsFinite(Chain.MaximumAdjustmentCentimeters) || Chain.MaximumAdjustmentCentimeters<=0 ||
-            Chain.MaximumIterations<=0 || !FMath::IsFinite(Chain.ToleranceCentimeters) || Chain.ToleranceCentimeters<=0 ||
+            !FMath::IsFinite(Chain.MaximumAdjustmentCentimeters) || !FMath::IsFinite(Chain.ToleranceCentimeters) ||
+            (!Chain.bAimOnly && (Chain.MaximumAdjustmentCentimeters<=0 || Chain.MaximumIterations<=0 || Chain.ToleranceCentimeters<=0)) ||
             !Unit(Chain.Weight) || Chain.TraceDirection.ContainsNaN() || Chain.TipNormalAxis.ContainsNaN())
         { Error=TEXT("Physical pose chains require explicit anatomy, applicability, reach adjustment and bounded solver work."); return false; }
         Keys.Add(Chain.Key);
+        if (Chain.bAimOnly && (Chain.Target==EOGSharedPoseTarget::GroundContact || Chain.Target==EOGSharedPoseTarget::SecondaryMotion ||
+            Chain.bAlignTipToContactNormal || Chain.LocalAimAxis.ContainsNaN() || !Chain.LocalAimAxis.IsNormalized() ||
+            Chain.JointLimits.Num()!=1))
+        { Error=TEXT("Gaze requires one constrained joint, a native local axis and a physical target."); return false; }
+        if (Chain.Target!=EOGSharedPoseTarget::SceneParticipant && !Chain.TargetSceneRole.IsNone())
+        { Error=TEXT("Only coordinated targets may name a scene role."); return false; }
         if (Chain.Target==EOGSharedPoseTarget::GroundContact)
         {
             if (!Chain.TraceDirection.IsNormalized() || !Nonnegative(Chain.TraceStartOffsetCentimeters) ||
@@ -55,6 +61,11 @@ bool UOGSharedPoseAdaptationDefinition::ValidateDefinition_Implementation(FStrin
         else if (Chain.Target==EOGSharedPoseTarget::TaggedComponent)
         {
             if (Chain.TargetComponentTag.IsNone()) { Error=TEXT("Object pose adaptation requires an explicit actual component tag."); return false; }
+        }
+        else if (Chain.Target==EOGSharedPoseTarget::SceneParticipant)
+        {
+            if (Chain.TargetSceneRole.IsNone() || Chain.TargetComponentTag.IsNone() || Chain.TargetSocket.IsNone())
+            { Error=TEXT("Coordinated pose requires an exact role, tagged native part and socket."); return false; }
         }
         else if (Chain.Target==EOGSharedPoseTarget::SecondaryMotion)
         {

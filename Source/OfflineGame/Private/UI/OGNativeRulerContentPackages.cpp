@@ -199,6 +199,16 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
             AddMessage(Rows,TEXT("Saved Domain constructions retain sources in this content. Their origins remain saved; restoring those powers requires the exact recorded sources to be available."),17,ContentWarning);
         if (!ContentDisableReview.DomainDependencies.bComplete)
             AddMessage(Rows,TEXT("Some saved Domain source details could not be checked. Their saved history is retained."),17,ContentWarning);
+        const auto& Saved=ContentDisableReview.GameplayDependencies;
+        if (Saved.bEncounter)
+            AddMessage(Rows,TEXT("Resuming a saved encounter may require restoring this exact content version."),17,ContentWarning);
+        if (Saved.bHistorical)
+            AddMessage(Rows,TEXT("Past encounters keep their original content references. Their records will remain available."),17,ContentMuted);
+        // Keep private identities, geography and undiscovered activities out of the review.
+        if (Saved.bWorld || Saved.bActivity || Saved.bIdentity)
+            AddMessage(Rows,TEXT("Some saved activity uses this content. You may need to restore the recorded version to continue."),17,ContentWarning);
+        if (!Saved.bComplete)
+            AddMessage(Rows,TEXT("Some older content requirements could not be verified. Your progress will be kept."),17,ContentWarning);
         if (ContentDisableReview.HasLiveConsumers())
             AddMessage(Rows,TEXT("Some of this content is currently in use. Leave the active World or close the activity using it before disabling it."),17,ContentWarning);
         AddAction(Rows,TEXT("CONFIRM DISABLE"),TEXT("package/disable/")+ContentDisableReview.Target.ToString());

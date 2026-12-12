@@ -44,3 +44,18 @@ public:
         const TArray<FOGContentId>& AffectedPackages,
         FOGDomainConstructionDependencySnapshot& Out,FString& Error);
 };
+
+/** Private, read-only package impact from persisted gameplay sources. Active
+ * host leases and canonical recovery checks remain the actual authorities. */
+struct OFFLINEGAME_API FOGRetainedGameplayDependencies
+{
+    TArray<FOGContentId> Packages;
+    FString SourceWitness;
+    bool bComplete=true;
+    bool bEncounter=false;
+    bool bHistorical=false;
+    bool bWorld=false;
+    bool bActivity=false;
+    bool bIdentity=false;
+    bool Read(IOGWorldStore& Store,const TArray<FOGContentId>& Affected,FString& Error);
+};

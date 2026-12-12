@@ -17,7 +17,7 @@ enum class EOGSharedPoseBlend : uint8 { Override, AdditiveToReference };
 UENUM(BlueprintType)
 enum class EOGSharedPoseTime : uint8 { SourceSeconds, SourcePhase };
 UENUM(BlueprintType)
-enum class EOGSharedPoseTarget : uint8 { GroundContact, TaggedComponent, PhysicalAnchor, SecondaryMotion };
+enum class EOGSharedPoseTarget : uint8 { GroundContact, TaggedComponent, PhysicalAnchor, SecondaryMotion, SceneParticipant };
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSharedPoseMask
@@ -88,6 +88,11 @@ struct OFFLINEGAME_API FOGSharedPoseChain
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGSharedPoseTarget Target=EOGSharedPoseTarget::GroundContact;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetComponentTag;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetSocket;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetSceneRole;
+    /** Aim a single actual joint at an observed target, without modifying
+     * translation. Independent constrained chains can drive head and eyes. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAimOnly=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector LocalAimAxis=FVector::ForwardVector;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector TraceDirection=FVector(0,0,-1);
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float TraceStartOffsetCentimeters=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float TraceDistanceCentimeters=0;

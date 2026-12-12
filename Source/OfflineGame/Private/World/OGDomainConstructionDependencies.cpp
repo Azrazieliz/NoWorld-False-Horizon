@@ -497,3 +497,120 @@ bool FOGDomainConstructionDependencies::Read(IOGWorldStore& Store,int64 WorldTic
     { Error=TEXT("Saved Domain dependencies changed during inspection."); return false; }
     Out=MoveTemp(Candidate); return true;
 }
+
+namespace
+{
+// Exact counterpart to EncodeEncounterDefinitionClosure. Installation paths
+// never participate in the historical identity of a relocated package.
+bool ReadEncounterPackages(const FString& Text,TArray<FOGContentId>& Packages)
+{
+    int32 Cursor=0;
+    FString Schema,Previous;
+    if (!ReadDescriptorField(Text,Cursor,Schema) || Schema!=TEXT("noworld.encounter_definition_closure.v1")) return false;
+    while (Cursor<Text.Len())
+    {
+        FString Id,Version,HashText,Manifest;
+        int32 Number=0;
+        if (!ReadDescriptorField(Text,Cursor,Id) || !FOGContentId(Id).IsValid() ||
+            (!Previous.IsEmpty() && Previous.Compare(Id,ESearchCase::CaseSensitive)>=0) ||
+            !ReadDescriptorField(Text,Cursor,Version) || !LexTryParseString(Number,*Version) ||
+            Number<1 || LexToString(Number)!=Version || !ReadDescriptorField(Text,Cursor,HashText) ||
+            HashText.IsEmpty() || !ReadDescriptorField(Text,Cursor,Manifest)) return false;
+        Packages.Emplace(Id);
+        Previous=Id;
+    }
+    return true;
+}
+}
+
+bool FOGRetainedGameplayDependencies::Read(IOGWorldStore& Store,const TArray<FOGContentId>& Affected,FString& Error)
+{
+    FOGCanonicalReadStamp Before,After;
+    if (!IsInGameThread() || Store.IsWriteTransactionActive() || !Store.TryGetCanonicalReadStamp(Before))
+    { Error=TEXT("Retained gameplay sources need a stable read scope."); return false; }
+    FOGRetainedGameplayDependencies Result;
+    TSet<FOGContentId> Relevant,Closure;
+    for (const auto& Package:Affected) Relevant.Add(Package);
+    TArray<FString> Witnesses;
+    // Inspect only the publisher's documented source field. Arbitrary nested
+    // context, player text or speculative recommendations are not evidence.
+    const FName Kinds[]={TEXT("native_encounter_recovery"),TEXT("combat_history"),
+        TEXT("world_construction_work"),TEXT("world_construction"),TEXT("world_surface_alteration"),
+        TEXT("individual_autonomy"),TEXT("military_operation"),TEXT("logistics_shipment"),
+        TEXT("intelligence_job"),TEXT("canonical_identity_link"),TEXT("intelligence_content_revision")};
+    for (const FName Kind:Kinds)
+    {
+        FOGEntityId Cursor;
+        do
+        {
+            FOGEntityId Next; TArray<FOGEntityId> Page;
+            if (!Store.ListEntityIdsByKindPage(Kind,Cursor,128,Page,Next,Error)) return false;
+            for (const auto& Id:Page)
+            {
+                bool Found=false; FName Actual; FString Json; int64 Revision=0;
+                if (!Store.TryReadEntity(Id,Found,Actual,Json,Revision,Error)) return false;
+                if (!Found || Actual!=Kind)
+                { Error=TEXT("Retained source changed during inspection."); return false; }
+                FObject State; bool Valid=Parse(Json,State) && State.IsValid();
+                TArray<FOGContentId> Packages;
+                FString Proof,Status;
+                const bool Recovery=Kind==TEXT("native_encounter_recovery");
+                const bool History=Kind==TEXT("combat_history");
+                if (Valid && (Recovery || History))
+                {
+                    FString Schema;
+                    Valid=State->TryGetStringField(TEXT("schema"),Schema) &&
+                        Schema==(Recovery?TEXT("noworld.native_encounter_recovery.v1"):TEXT("noworld.combat_history.v1"));
+                    if (Valid && Recovery)
+                    {
+                        Valid=State->TryGetStringField(TEXT("state"),Status);
+                        if (Status==TEXT("completed")) continue;
+                        Valid=Valid && Status==TEXT("available");
+                    }
+                    FString Encoded,Sources;
+                    Valid=Valid && State->TryGetStringField(Recovery?TEXT("definition_package_closure"):TEXT("definition_packages"),Encoded) &&
+                        ReadEncounterPackages(Encoded,Packages) &&
+                        State->TryGetStringField(Recovery?TEXT("definition_source_closure"):TEXT("definition_sources"),Sources);
+                    Proof=Hash(Encoded)+Hash(Sources);
+                }
+                else if (Valid)
+                {
+                    const auto Parent=Kind==TEXT("world_construction_work")?Object(State,TEXT("admission")):State;
+                    const auto Source=Object(Parent,Kind==TEXT("individual_autonomy")?TEXT("provenance"):TEXT("definition_provenance"));
+                    // A planned shipment has no committed transport source before its first departure.
+                    if (!Source && Kind==TEXT("logistics_shipment") && !State->HasField(TEXT("plan_json"))) continue;
+                    FString System; FReceipt Receipt; Receipt.Id=Id;
+                    Valid=Source && Source->TryGetStringField(TEXT("definition_system"),System) &&
+                        AddProvenance(Source,Kind,Receipt,System);
+                    for (const auto& Pin:Receipt.Sources) Packages.Add(Pin.PackageId);
+                    if (Source) Proof=Hash(Canonical(Source));
+                }
+                const FString Prefix=Kind.ToString()+TEXT("|")+Id.ToString()+TEXT("|");
+                if (!Valid)
+                {
+                    Result.bComplete=false;
+                    Witnesses.Add(Prefix+TEXT("unresolved|")+Hash(Json));
+                }
+                if (!Packages.ContainsByPredicate([&](const auto& Package){return Relevant.Contains(Package);})) continue;
+                for (const auto& Package:Packages) Closure.Add(Package);
+                Witnesses.Add(Prefix+Proof);
+                if (Recovery) Result.bEncounter=true;
+                else if (History) Result.bHistorical=true;
+                else if (Kind==TEXT("canonical_identity_link")) Result.bIdentity=true;
+                else if (Kind==TEXT("world_construction") || Kind==TEXT("world_construction_work") ||
+                    Kind==TEXT("world_surface_alteration")) Result.bWorld=true;
+                else Result.bActivity=true;
+            }
+            if (Next.IsValid() && (Page.IsEmpty() || Next==Cursor))
+            { Error=TEXT("Retained gameplay source cursor stalled."); return false; }
+            Cursor=Next;
+        } while (Cursor.IsValid());
+    }
+    Witnesses.Sort();
+    Result.SourceWitness=Hash(FString::Join(Witnesses,TEXT("\n")));
+    Result.Packages=Closure.Array();
+    Result.Packages.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    if (!Store.TryGetCanonicalReadStamp(After) || Before!=After)
+    { Error=TEXT("Saved gameplay sources changed during inspection."); return false; }
+    *this=MoveTemp(Result); return true;
+}

@@ -54,6 +54,8 @@ struct OFFLINEGAME_API FOGNativeContentDisableReview
     TArray<FOGNativeContentChangeWitness> Affected;
     /** Retained recovery evidence is advisory and never expands Affected. */
     FOGDomainConstructionDependencySnapshot DomainDependencies;
+    FOGRetainedGameplayDependencies GameplayDependencies;
+    TArray<FOGNativeContentChangeWitness> RetainedGameplaySources;
     /** Current identities of every exact retained source in that recovery closure. */
     TArray<FOGNativeContentChangeWitness> RetainedDomainSources;
     bool IsSet() const { return Target.IsValid(); }

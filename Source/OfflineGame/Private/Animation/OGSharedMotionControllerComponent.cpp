@@ -940,8 +940,19 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
 }
 
 
+UOGSharedMotionControllerComponent* UOGSharedMotionControllerComponent::ResolveSceneRole(FName Role) const
+{
+    const auto* Partner=ScenePartners.Find(Role);
+    auto* Other=Partner?Partner->Motion.Get():nullptr;
+    if (!bPlaying || !bSceneTimeLocked || !Other || Other==this || !Other->IsPlayingAction() ||
+        !Other->IsSceneTimeLocked() || Other->GetWorld()!=GetWorld() || Other->CurrentAction!=CurrentAction ||
+        Other->GetPlaybackGeneration()!=Partner->Generation) return nullptr;
+    return Other;
+}
+
 void UOGSharedMotionControllerComponent::StopAction()
 {
+    ScenePartners.Reset();
     if (!bPreserveCombatQueue) { CombatQueue.Reset(); CombatReceipts.Reset(); CombatScope=FOGEntityId(); }
     bPlayingQueuedCombat=false; ActiveCombatReceipt=FOGEntityId();
     ++PlaybackGeneration;
