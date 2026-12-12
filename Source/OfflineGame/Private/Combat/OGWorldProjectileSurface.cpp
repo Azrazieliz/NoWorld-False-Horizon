@@ -91,6 +91,20 @@ bool FOGTurnBattle::TryDeflectWorldProjectile(const FOGEntityId& Id,const FStrin
 {
     Deflected=false;
     if (!CanBeginRootCombatMutation(Error)) return false;
+    FOGTurnBattle Candidate=*this;
+    Candidate.LastNativeReactions.Reset();
+    TGuardValue<bool> Mutation(Candidate.bCombatMutationCandidate,true);
+    bool Changed=false;
+    if (!Candidate.DeflectInCandidate(Id,Material,HasBody,Incoming,Normal,ObservationOrdinal,Changed,Error)) return false;
+    if (!Changed) return true;
+    if (!CommitCombatCandidate(MoveTemp(Candidate),Error)) return false;
+    Deflected=true; return true;
+}
+bool FOGTurnBattle::DeflectInCandidate(const FOGEntityId& Id,const FString& Material,bool HasBody,
+    const FVector& Incoming,const FVector& Normal,int64 ObservationOrdinal,bool& Deflected,FString& Error)
+{
+    Deflected=false;
+    auto& Candidate=*this;
     const auto* Flight=WorldProjectiles.Find(Id);
     const auto* Cast=Flight?FindWorldDeliveryCast(Flight->CastId):nullptr;
     if (!Flight || !Cast || !Cast->Specification.Steps.IsValidIndex(Flight->StepIndex) ||
@@ -112,8 +126,6 @@ bool FOGTurnBattle::TryDeflectWorldProjectile(const FOGEntityId& Id,const FStrin
     // A tangential hit or unusably small outgoing velocity still has the
     // original ordinary contact path and cannot retain a stalled flight.
     if (!Response.Reflect(Incoming,Normal,Outgoing,GeometryError)) return true;
-    FOGTurnBattle Candidate=*this; TGuardValue<bool> Mutation(Candidate.bCombatMutationCandidate,true);
-    Candidate.LastNativeReactions.Reset();
     if (!Candidate.Log.CanAppend() || Candidate.Log.GetNextSequence()==MAX_int64)
         return SurfaceFailure(Error,TEXT("Surface response exhausted the original delivery journal."));
     auto& Updated=Candidate.WorldProjectiles.FindChecked(Id);
@@ -123,7 +135,6 @@ bool FOGTurnBattle::TryDeflectWorldProjectile(const FOGEntityId& Id,const FStrin
     Updated.LastSurfaceIncomingVelocity=Incoming; Updated.LastSurfaceNormal=Normal; Updated.LastSurfaceVelocity=Outgoing;
     Updated.bGuidanceSuppressed|=Response.bSuppressFurtherGuidance;
     if (!Updated.ValidateSurfaceState(Step,Candidate.Log.GetNextSequence()+1,Error) ||
-        !Candidate.RecordWorldProjectile(EOGCombatLogEventType::ProjectileContact,Updated,TEXT("physical_surface_deflection"),Error) ||
-        !CommitCombatCandidate(MoveTemp(Candidate),Error)) return false;
+        !Candidate.RecordWorldProjectile(EOGCombatLogEventType::ProjectileContact,Updated,TEXT("physical_surface_deflection"),Error)) return false;
     Deflected=true; return true;
 }

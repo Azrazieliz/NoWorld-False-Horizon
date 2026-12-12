@@ -50,7 +50,7 @@ bool FOGNativeCombatFieldSpecification::Validate(FString& Error) const
         TurnPulseIntervalOwnerActions<0 || WorldPulseIntervalMilliseconds<0 ||
         static_cast<uint8>(Recipients)>static_cast<uint8>(EOGNativeFieldRecipients::Owner) ||
         static_cast<uint8>(ProjectileSources)>static_cast<uint8>(EOGNativeFieldRecipients::Owner) ||
-        (!bInterceptProjectiles && (ProjectileSources!=EOGNativeFieldRecipients::All || !ProjectileCondition.Nodes.IsEmpty())) ||
+        (!bInterceptProjectiles && (bReturnByMaterialResponse || bClipInterceptionToComposition || ProjectileSources!=EOGNativeFieldRecipients::All || !ProjectileCondition.Nodes.IsEmpty())) ||
         ConflictGroup.IsNone() || (OverlapPolicy!=TEXT("exclusive") && OverlapPolicy!=TEXT("additive")) ||
         !Priority.SourceRuleId.IsValid() || (bLifecycleOnly?(!StatEffects.IsEmpty() || !RuleEffects.IsEmpty()):(StatEffects.IsEmpty() && RuleEffects.IsEmpty())))
     { Error=TEXT("A field requires its real authored actor/volume, explicit clocks, recipients, mechanics and overlap authority."); return false; }
@@ -75,6 +75,45 @@ bool FOGNativeCombatFieldSpecification::Validate(FString& Error) const
         Seen.Add(Ref.Id);
     }
     return true;
+}
+
+bool FOGNativeFieldInstance::ContainsPoint(const FOGNativeCombatFieldSpecification& Spec,const FVector& Point,
+    bool& Inside,FString& Error,FName ContactComponent) const
+{
+    Inside=false;
+    if (!Point.IsFinite() || Spec.FieldId!=DefinitionId || GeometryWitnesses.IsEmpty() || !ValidateGeometryWitnesses(Spec,Error))
+    { if (Error.IsEmpty()) Error=TEXT("Point queries require the retained field geometry."); return false; }
+    TArray<FOGNativeFieldVolumeSpecification> Volumes; Spec.GetGeometryVolumes(Volumes);
+    const bool All=Spec.GeometryComposition==EOGNativeFieldVolumeComposition::All;
+    bool Included=All,Excluded=false,Matched=ContactComponent.IsNone();
+    for (int32 Index=0;Index<Volumes.Num();++Index)
+    {
+        const auto& Shape=GeometryWitnesses[Index];
+        // Extents are already scaled by the native collision component.
+        const FVector Local=Shape.Transform.InverseTransformPositionNoScale(Point);
+        if (!Local.IsFinite()) { Error=TEXT("Field-local position is not finite."); return false; }
+        const auto& D=Shape.Dimensions;
+        bool Hit=false;
+        if (!ContactComponent.IsNone() && Shape.ComponentName==ContactComponent && !Volumes[Index].bExclude)
+        {
+            // The real blocking sweep witnesses its own boundary even when
+            // conversion from a physics contact to World coordinates rounds.
+            Hit=true; Matched=true;
+        }
+        else if (Shape.Shape==EOGNativeFieldShape::Box)
+            Hit=FMath::Abs(Local.X)<=D.X && FMath::Abs(Local.Y)<=D.Y && FMath::Abs(Local.Z)<=D.Z;
+        else
+        {
+            FVector Offset=Local;
+            if (Shape.Shape==EOGNativeFieldShape::Capsule)
+                Offset.Z-=FMath::Clamp(Local.Z,D.X-D.Y,D.Y-D.X);
+            Hit=Offset.SizeSquared()<=FMath::Square(D.X);
+        }
+        if (Volumes[Index].bExclude) Excluded|=Hit;
+        else Included=All?(Included && Hit):(Included || Hit);
+    }
+    if (!Matched) { Error=TEXT("The physical contact lost its included field shape."); return false; }
+    Inside=Included && !Excluded; return true;
 }
 
 bool FOGNativeFieldInstance::ValidateGeometryWitnesses(const FOGNativeCombatFieldSpecification& Specification,FString& Error) const

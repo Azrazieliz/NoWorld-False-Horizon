@@ -408,3 +408,60 @@ bool FOGNarrativeAuthorshipService::ApplyChoice(const FOGEntityId& DocumentId,co
     Receipt.bChronicleEligible=false;
     return Store.UpsertEntity(Id,TEXT("narrative_choice_selection"),Tick,Receipt.PayloadJson,Error) && Store.AppendWorldEvent(Receipt,Error);
 }
+bool FOGNarrativeAuthorshipService::ProjectDecision(const UOGIntelligenceDefinition& D,const FOGEntityId& Perspective,
+    const FOGStrategicRuleContext& C,FObject& Out,FString& Error) const
+{
+    Out.Reset();
+    FString Type;
+    if (!C.Facts || !C.Facts->TryGetStringField(TEXT("source_event_type"),Type) ||
+        Type!=TEXT("narrative.authored_choice_selected")) return true;
+    const auto Cause=Id(C.Facts,TEXT("source_event_id"));
+    FOGWorldEvent Selection,Source,Consequence;
+    bool Found=false;
+    if (!Store.TryReadWorldEvent(Cause,Found,Selection,Error) || !Found ||
+        Selection.EventType!=TEXT("narrative.authored_choice_selected") || Selection.WorldTick>C.WorldTick) return false;
+    const auto Viewer=Selection.PrimaryEntity;
+    const bool Author=D.Perspective==EOGIntelligencePerspective::WorldAuthor;
+    if (!Author && Perspective!=Viewer) return true;
+    FObject Body,Passage,Actual,Result;
+    if (!Parse(Selection.PayloadJson,Body,Error)) return false;
+    const auto DocumentId=Id(Body,TEXT("document_id"));
+    if (!Document(Store,DocumentId,Viewer,C.WorldTick,Passage,Source,Error)) return false;
+    if (Passage->GetStringField(TEXT("scope"))!=D.AuthorshipScope.ToString()) return true;
+    FString Line,Selected;
+    FOGEntityId Verified;
+    if (!Body->TryGetStringField(TEXT("line_id"),Line) ||
+        !ReadChoiceSelection(DocumentId,Viewer,Line,C.WorldTick,Selected,Verified,Error) || Verified!=Cause ||
+        !Choice(Passage,Line,Selected,Actual,Error)) return false;
+    const auto Request=Id(Body,TEXT("command_request_id"));
+    if (!Store.TryReadWorldEvent(Request,Found,Consequence,Error) || !Found ||
+        !Parse(Consequence.PayloadJson,Result,Error)) return false;
+    bool Applied=false;
+    if (!Result->TryGetBoolField(TEXT("effects_applied"),Applied) || !Applied) return false;
+    Out=MakeShared<FJsonObject>();
+    Out->SetStringField(TEXT("selection_receipt"),Cause.ToString());
+    Out->SetStringField(TEXT("world_tick"),LexToString(Selection.WorldTick));
+    Out->SetStringField(TEXT("viewer_id"),Viewer.ToString());
+    Out->SetStringField(TEXT("document_id"),DocumentId.ToString());
+    Out->SetStringField(TEXT("line_id"),Line);
+    Out->SetStringField(TEXT("choice_id"),Selected);
+    Out->SetStringField(TEXT("choice_text"),Actual->GetStringField(TEXT("text")));
+    if (Author)
+    {
+        Out->SetStringField(TEXT("command_receipt"),Request.ToString());
+        Out->SetStringField(TEXT("authorship_receipt"),Source.EventId.ToString());
+        Out->SetStringField(TEXT("command_kind"),Actual->GetObjectField(TEXT("command"))->GetStringField(TEXT("command_kind")));
+        // Read actual outcomes, not the command's prospective review. Never
+        // send another participant's observations or private branches into
+        // an individual's psychology invocation.
+        auto Outcomes=MakeShared<FJsonObject>();
+        for (const TCHAR* Key:{TEXT("execution_context"),TEXT("resources"),TEXT("branch_changes"),
+            TEXT("dialogue_result_node_id"),TEXT("dialogue_result_terminal"),TEXT("dialogue_interrupted"),
+            TEXT("quest_outcome_id"),TEXT("quest_outcome_state"),TEXT("completed_quest_subject_id"),
+            TEXT("witnessed_facts"),TEXT("language_teaching"),TEXT("individual_origins"),
+            TEXT("territorial_outcomes"),TEXT("facility_outcomes"),TEXT("geography_outcomes")})
+            if (Result->HasField(Key)) Outcomes->SetField(Key,Result->TryGetField(Key));
+        Out->SetObjectField(TEXT("committed_outcomes"),Outcomes);
+    }
+    return true;
+}

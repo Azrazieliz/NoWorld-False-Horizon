@@ -575,7 +575,9 @@ private:
     bool RetainWorldDeliveryRoot(const FWorldCast&,bool CompletedNormally,FString&);
     bool RecordWorldProjectile(EOGCombatLogEventType,const FOGWorldProjectileView&,FName Reason,FString&);
     /** Called only by the native custodian's already-issued collision witness. */
+    bool SettleFieldInterception(const FOGEntityId&,const FOGEntityId&,const struct FOGNativeProjectileHitWitness*,bool&,bool&,FString&);
     bool SettleWorldBodyContact(const FOGEntityId&,const TArray<FOGEntityId>&,const struct FOGNativeProjectileHitWitness*,FString&);
+    bool DeflectInCandidate(const FOGEntityId&,const FString&,bool,const FVector&,const FVector&,int64,bool&,FString&);
     bool TryDeflectWorldProjectile(const FOGEntityId&,const FString& PhysicalMaterial,bool HasCombatBody,
         const FVector& Incoming,const FVector& Normal,int64 ObservationOrdinal,bool& Deflected,FString&);
     int64 GetNextWorldProjectileTime() const;

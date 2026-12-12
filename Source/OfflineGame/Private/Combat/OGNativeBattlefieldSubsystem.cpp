@@ -122,6 +122,12 @@ bool ReadVolumeQuery(const UShapeComponent& Geometry,const FCollisionShape& Shap
 }
 }
 
+bool UOGNativeBattlefieldPresentationComponent::QueryAcceptedPoint(
+    const FOGNativeCombatFieldSpecification& Specification,FVector Position,bool& Inside) const
+{
+    FString Error;
+    return AcceptedField.ContainsPoint(Specification,Position,Inside,Error);
+}
 bool UOGNativeBattlefieldPresentationComponent::ValidateActualPresentation(
     const FOGDefinitionConsumerLease& Source,FString& Error) const
 {
@@ -460,6 +466,24 @@ bool UOGNativeBattlefieldSubsystem::TryResolveProjectileInterception(const AOGNa
             { return Witness.ComponentName==Volumes[I].ComponentName; });
             if (!Retained || !Retained->MatchesQueryShape(Actual))
                 return FailField(Error,TEXT("Projectile contact waits for independent observation of the field's changed physical geometry."));
+            if (Spec.bClipInterceptionToComposition)
+            {
+                for (int32 J=0;J<Volumes.Num();++J)
+                {
+                    if (J==I) continue;
+                    const auto* Other=Projection->Geometry[J].Get();
+                    FCollisionShape OtherShape; FOGNativeFieldVolumeWitness Query;
+                    if (!Other || FindVolume(*Projection->Actor.Get(),Volumes[J].ComponentName,Error)!=Other ||
+                        !ReadShape(*Other,OtherShape,Error) ||
+                        !ReadVolumeQuery(*Other,OtherShape,Other->GetComponentTransform(),Query,Error) ||
+                        !Projection->Field.GeometryWitnesses.IsValidIndex(J) ||
+                        !Projection->Field.GeometryWitnesses[J].MatchesQueryShape(Query))
+                        return FailField(Error,TEXT("Compound contact waits for its committed inclusion and exclusion geometry."));
+                }
+                bool Inside=false;
+                if (!Projection->Field.ContainsPoint(Spec,Hit.ImpactPoint,Inside,Error,Volumes[I].ComponentName)) return false;
+                if (!Inside) FieldInstanceId={};
+            }
             return true;
         }
         return true;

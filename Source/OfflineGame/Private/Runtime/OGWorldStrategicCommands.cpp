@@ -52,6 +52,31 @@ bool CommandId(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field, FOGEnt
     if (Object->TryGetStringField(Field, Value) && FGuid::Parse(Value, Out.Value) && Out.IsValid()) return true;
     Error = FString::Printf(TEXT("Strategic command field %s requires a persistent identity."), Field); return false;
 }
+bool CommandShipment(const FOGEntityId& Ruler,const FOGWorldStrategicCommand& Command,
+    const TSharedPtr<FJsonObject>& Payload,FOGShipmentRequest& Request,FString& Error)
+{
+    Request={};
+    Request.OwnerId = Ruler; Request.ProviderId = Command.SubjectId; Request.DestinationOwnerId = Command.TargetId;
+    Request.RouteIds = Command.Participants; Request.Cargo = Command.Resources;
+    if (!CommandId(Payload, TEXT("moving_army_id"), Request.MovingArmyId, Error) ||
+        !CommandId(Payload, TEXT("reinforce_army_id"), Request.ReinforceArmyId, Error) ||
+        !CommandId(Payload, TEXT("source_owner_id"), Request.SourceOwnerId, Error)) return false;
+    const TArray<TSharedPtr<FJsonValue>>* Cargo=nullptr;
+    if (Payload->HasField(TEXT("physical_cargo")) && (!Payload->TryGetArrayField(TEXT("physical_cargo"),Cargo) || !Cargo))
+    { Error=TEXT("Physical cargo must be a list of selected goods."); return false; }
+    if (Cargo)
+        for (const auto& Value:*Cargo)
+        {
+            if (!Value || Value->Type!=EJson::Object) { Error=TEXT("Shipment physical cargo must name exact existing item units."); return false; }
+            const auto Row=Value->AsObject(); FOGShipmentPhysicalCargo Item; FString Units; int64 Count=0;
+            if (!CommandId(Row,TEXT("item_id"),Item.ItemId,Error) || !Item.ItemId.IsValid() ||
+                !Row->TryGetStringField(TEXT("units_exact"),Units) || !LexTryParseString(Count,*Units) ||
+                Units!=LexToString(Count) || Count<=0 || Count>MAX_int32)
+            { if (Error.IsEmpty()) Error=TEXT("Shipment cargo units require an exact positive physical item count."); return false; }
+            Item.Units=static_cast<int32>(Count); Request.PhysicalCargo.Add(Item);
+        }
+    return true;
+}
 bool CommandMilitaryRequest(const FOGEntityId& Ruler,const FOGWorldStrategicCommand& Command,
     const TSharedPtr<FJsonObject>& Payload,FOGMilitaryOperationRequest& Request,FString& Error)
 {
@@ -338,18 +363,10 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         FString Expected;
         if (Command.Action!=EOGWorldStrategicAction::StartShipment ||
             !Payload->TryGetStringField(TEXT("logistics_review_witness"),Expected) || Expected.IsEmpty())
-        { Error=TEXT("The resource-shipment review is unavailable for this command."); return false; }
-        FOGShipmentRequest Request; Request.OwnerId=Ruler; Request.ProviderId=Command.SubjectId;
-        Request.DestinationOwnerId=Command.TargetId; Request.RouteIds=Command.Participants; Request.Cargo=Command.Resources;
-        if (!CommandId(Payload,TEXT("source_owner_id"),Request.SourceOwnerId,Error) ||
-            !CommandId(Payload,TEXT("moving_army_id"),Request.MovingArmyId,Error) ||
-            !CommandId(Payload,TEXT("reinforce_army_id"),Request.ReinforceArmyId,Error)) return false;
-        const TArray<TSharedPtr<FJsonValue>>* Physical=nullptr;
-        if (Payload->HasField(TEXT("physical_cargo")) &&
-            (!Payload->TryGetArrayField(TEXT("physical_cargo"),Physical) || !Physical || !Physical->IsEmpty()))
-        { Error=TEXT("A resource-only shipment review cannot authorize different physical cargo."); return false; }
-        FOGLogisticsDepartureReview Review;
-        if (!FOGLogisticsManagement::ReviewResourceShipment(Store,Host,Request,Tick,Review,Error)) return false;
+        { Error=TEXT("The shipment review is unavailable for this command."); return false; }
+        FOGShipmentRequest Request; FOGLogisticsDepartureReview Review;
+        if (!CommandShipment(Ruler,Command,Payload,Request,Error) ||
+            !FOGLogisticsManagement::ReviewShipment(Store,Host,Request,Tick,Review,Error)) return false;
         if (!Review.bMayRequest || Review.Witness!=Expected)
         { Error=TEXT("The route, cargo or departure charges changed. Review the shipment again."); return false; }
     }
@@ -504,23 +521,7 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     case EOGWorldStrategicAction::StartShipment:
     {
         FOGShipmentRequest Request;
-        Request.OwnerId = Ruler; Request.ProviderId = Command.SubjectId; Request.DestinationOwnerId = Command.TargetId;
-        Request.RouteIds = Command.Participants; Request.Cargo = Command.Resources;
-        if (!CommandId(Payload, TEXT("moving_army_id"), Request.MovingArmyId, Error) ||
-            !CommandId(Payload, TEXT("reinforce_army_id"), Request.ReinforceArmyId, Error) ||
-            !CommandId(Payload, TEXT("source_owner_id"), Request.SourceOwnerId, Error)) return false;
-        const TArray<TSharedPtr<FJsonValue>>* Cargo=nullptr;
-        if (Payload->TryGetArrayField(TEXT("physical_cargo"),Cargo))
-            for (const auto& Value:*Cargo)
-            {
-                if (!Value || Value->Type!=EJson::Object) { Error=TEXT("Shipment physical cargo must name exact existing item units."); return false; }
-                const auto Row=Value->AsObject(); FOGShipmentPhysicalCargo Item; FString Units; int64 Count=0;
-                if (!CommandId(Row,TEXT("item_id"),Item.ItemId,Error) || !Item.ItemId.IsValid() ||
-                    !Row->TryGetStringField(TEXT("units_exact"),Units) || !LexTryParseString(Count,*Units) ||
-                    Units!=LexToString(Count) || Count<=0 || Count>MAX_int32)
-                { if (Error.IsEmpty()) Error=TEXT("Shipment cargo units require an exact positive physical item count."); return false; }
-                Item.Units=static_cast<int32>(Count); Request.PhysicalCargo.Add(Item);
-            }
+        if (!CommandShipment(Ruler,Command,Payload,Request,Error)) return false;
         if (Request.MovingArmyId.IsValid() && !RequireArmy(Store, Ruler, Request.MovingArmyId, Command.TerritoryId, Tick, Error)) return false;
         if (Request.ReinforceArmyId.IsValid() && !RequireArmy(Store, Ruler, Request.ReinforceArmyId, Command.TerritoryId, Tick, Error)) return false;
         if (!Civilization.StartShipment(Request, Tick, Out.EntityId, Out.NextDueWorldTick, Error)) return false;

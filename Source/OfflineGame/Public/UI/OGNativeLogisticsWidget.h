@@ -42,10 +42,11 @@ class OFFLINEGAME_API UOGNativeLogisticsQuantityBox : public UEditableTextBox
 public:
     UPROPERTY(Transient) TObjectPtr<UOGNativeLogisticsWidget> Panel;
     FOGContentId Resource;
+    FOGEntityId ItemId;
     UFUNCTION() void Changed(const FText& Text);
 };
 
-/** Reusable native resource-shipment composer. Local inputs never own stock,
+/** Reusable native shipment composer. Local inputs never own stock,
  * custody, capacity reservations, time or command eligibility. */
 UCLASS()
 class OFFLINEGAME_API UOGNativeLogisticsWidget : public UUserWidget
@@ -55,6 +56,7 @@ public:
     void BindContext(const FOGEntityId& Ruler,const FOGTerritorySummaryViewModel& Holding);
     void ClearContext();
     void Select(FName Field,const FString& Option);
+    void SetUnits(const FOGEntityId& Item,const FText& Amount);
     void SetCargo(const FOGContentId& Resource,const FText& Amount);
     void Invoke(const FString& Action);
 protected:
@@ -73,6 +75,12 @@ private:
     TArray<FOGEntityId> Path;
     TMap<FOGContentId,FString> CargoText;
     TSet<FOGContentId> CargoChoices;
+    TMap<FOGEntityId,FString> ItemText,ItemChoices;
+    TMap<FOGEntityId,FOGArmyRecord> OwnedArmies;
+    TMap<FString,FOGEntityId> Deployments,Recipients;
+    FOGEntityId MovingArmy,ReinforceArmy;
+    void BuildPhysicalCargo(IOGWorldStore& Store,const FOGTransportPlan& Plan,int64 Tick);
+    void ResetLoad();
     FOGEntityId NewDestination,RouteRequest;
     TMap<FString,FOGEntityId> Endpoints;
     TMap<FString,FOGLogisticsRouteReview> RouteOptions;

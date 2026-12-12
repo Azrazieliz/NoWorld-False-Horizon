@@ -602,9 +602,37 @@ public:
             }
             Value=FVector(Axes[0],Axes[1],Axes[2]); return true;
         };
+        // A returned interception references exactly one preceding material
+        // response on this launch. It cannot authorize a later retirement.
+        TMap<FOGEntityId,int64> PendingReturns;
         int64 LastDeflectionObservation=-1;
         for (const auto& Event:B.Log.Events)
         {
+            if (Event.Type==EOGCombatLogEventType::FieldProjectileIntercepted)
+            {
+                TSharedPtr<FJsonObject> Witness; bool Returned=false;
+                if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Witness) || !Witness ||
+                    (Witness->HasField(TEXT("returned_by_material")) &&
+                    !Witness->TryGetBoolField(TEXT("returned_by_material"),Returned)))
+                    return Bad(TEXT("Invalid retained interception evidence."));
+                if (Returned)
+                {
+                    FString Definition; FOGEntityId Flight,Owner; int64 Order=-1;
+                    if (!Witness->TryGetStringField(TEXT("field_id"),Definition) ||
+                        !Entity(Witness,TEXT("projectile_id"),Flight) || !Entity(Witness,TEXT("field_owner_id"),Owner) ||
+                        Owner!=Event.SourceUnitId || !Exact(Witness,TEXT("observation_ordinal_exact"),Order) || Order<0)
+                        return Bad(TEXT("Field return lost its original identity and observation."));
+                    const auto* Rule=B.FindNativeFieldDefinition(FOGContentId(Definition));
+                    const auto* Issued=PendingReturns.Find(Flight);
+                    const auto* History=Histories.Find(Flight);
+                    if (Version<27 || !Rule || !Rule->bReturnByMaterialResponse ||
+                        (Issued?(*Issued!=Order || !History || History->View.LastSurfaceDeflectionSequence!=Event.Sequence-1 ||
+                            History->View.SourceUnitId!=Event.TargetUnitId):(!Trimmed || Event.Sequence!=First)))
+                        return Bad(TEXT("Field return has no corresponding source-authorized deflection."));
+                    PendingReturns.Remove(Flight);
+                }
+                continue;
+            }
             if (Event.Type!=EOGCombatLogEventType::ProjectileLaunched && Event.Type!=EOGCombatLogEventType::ProjectileContact &&
                 Event.Type!=EOGCombatLogEventType::ProjectileRetired) continue;
             TSharedPtr<FJsonObject> Data; FOGWorldProjectileView View; FString Reason; double Step=-1; int64 At=-1,CastStarted=-1;
@@ -727,6 +755,7 @@ public:
                             Terms.ProjectileSurfaceResponses[View.LastSurfaceResponseIndex].bSuppressFurtherGuidance))))
                     return Bad(TEXT("Recovered projectile repeats a surface contact or changes its authored guidance continuation."));
                 LastDeflectionObservation=View.LastSurfaceObservationOrdinal;
+                PendingReturns.Add(View.ProjectileId,LastDeflectionObservation);
             }
             else if ((Previous && !Same(Previous->View,View)) || View.LastSurfaceDeflectionSequence>=Event.Sequence)
                 return Bad(TEXT("A projectile lifecycle event cannot invent a new physical surface response."));
@@ -802,7 +831,11 @@ public:
                                 !Exact(Hit,TEXT("projectile_launch_sequence_exact"),Sequence) || Sequence!=View.LaunchSequence ||
                                 Intercept.Sequence<=View.LaunchSequence)
                                 return Bad(TEXT("Recovered projectile interception differs from its exact original physical delivery."));
-                            ++Witnesses;
+                            bool Returned=false;
+                            if (Hit->HasField(TEXT("returned_by_material")) &&
+                                !Hit->TryGetBoolField(TEXT("returned_by_material"),Returned))
+                                return Bad(TEXT("Invalid field return disposition."));
+                            if (!Returned) ++Witnesses;
                         }
                         if (Witnesses>1 || (Witnesses==0 && (!Trimmed || View.LaunchSequence>=First)))
                             return Bad(TEXT("Recovered intercepted projectile has no exact retained native field interception witness."));

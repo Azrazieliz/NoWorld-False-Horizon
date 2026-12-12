@@ -161,10 +161,11 @@ bool UOGGameCoreSubsystem::ResolveNativeWorldProjectileContact(UOGNativeWorldPro
             Evidence.Projectile=Current; Evidence.PhysicalWitness=ProjectileWitness(Current,Actor);
             Evidence.PhysicalWitness->SetStringField(TEXT("operation"),TEXT("contact"));
             if (!AttachHit(Witness,Evidence.PhysicalWitness,Failure)) return false;
-            bool Intercepted=false;
+            bool Intercepted=false,Returned=false;
             if (Witness.FieldInstanceId.IsValid() &&
-                !Candidate.TryInterceptWorldProjectile(Current.ProjectileId,Witness.FieldInstanceId,Intercepted,Failure)) return false;
+                !Candidate.SettleFieldInterception(Current.ProjectileId,Witness.FieldInstanceId,&Witness,Intercepted,Returned,Failure)) return false;
             Evidence.PhysicalWitness->SetBoolField(TEXT("field_intercepted"),Intercepted);
+            Evidence.PhysicalWitness->SetBoolField(TEXT("field_returned"),Returned);
             if (Intercepted) return true;
 
             bool Deflected=false;

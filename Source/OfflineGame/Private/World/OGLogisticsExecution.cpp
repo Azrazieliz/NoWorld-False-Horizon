@@ -1213,12 +1213,20 @@ bool AggregateLogisticsResources(const TArray<FOGProjectResourceCost>& In,TArray
 bool FOGLogisticsManagement::ReviewResourceShipment(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
     const FOGShipmentRequest& Request,int64 At,FOGLogisticsDepartureReview& Out,FString& Error)
 {
+    if (!Request.PhysicalCargo.IsEmpty() || Request.MovingArmyId.IsValid() || Request.ReinforceArmyId.IsValid())
+    { Out={}; Error=TEXT("This review is for resource-only cargo."); return false; }
+    return ReviewShipment(Store,Host,Request,At,Out,Error);
+}
+
+bool FOGLogisticsManagement::ReviewShipment(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    const FOGShipmentRequest& Request,int64 At,FOGLogisticsDepartureReview& Out,FString& Error)
+{
     Out=FOGLogisticsDepartureReview(); FOGCanonicalReadStamp Stamp;
     if (!BeginLogisticsRead(Store,At,Stamp,Error)) return false;
     if (!Request.OwnerId.IsValid() || !Request.ProviderId.IsValid() || !Request.DestinationOwnerId.IsValid() ||
-        Request.RouteIds.IsEmpty() || Request.Cargo.IsEmpty() || !Request.PhysicalCargo.IsEmpty() ||
-        Request.MovingArmyId.IsValid() || Request.ReinforceArmyId.IsValid())
-    { Error=TEXT("This review requires an actual resource shipment; physical custody and military deployment use their distinct paths."); return false; }
+        Request.RouteIds.IsEmpty() || (Request.ReinforceArmyId.IsValid() &&
+            (!Request.MovingArmyId.IsValid() || Request.ReinforceArmyId==Request.MovingArmyId)))
+    { Error=TEXT("A shipment requires distinct, valid participants and a route."); return false; }
     const FOGEntityId Source=Request.SourceOwnerId.IsValid()?Request.SourceOwnerId:Request.OwnerId;
     if (!RequireSourceStockpile(Store,Request.OwnerId,Source,At,Error)) return false;
     FOGLogisticsDepartureReview Candidate; Candidate.OwnerId=Request.OwnerId; Candidate.ProviderId=Request.ProviderId;
@@ -1238,7 +1246,8 @@ bool FOGLogisticsManagement::ReviewResourceShipment(IOGWorldStore& Store,FOGOpti
         Witness->SetStringField(Id.ToString(),Kind.ToString());
     }
     TArray<FOGProjectResourceCost> Cargo;
-    if (!AggregateLogisticsResources(Request.Cargo,Cargo,Error) || Cargo.IsEmpty())
+    if (!AggregateLogisticsResources(Request.Cargo,Cargo,Error) ||
+        (Cargo.IsEmpty() && Request.PhysicalCargo.IsEmpty() && !Request.MovingArmyId.IsValid()))
     { if (Error.IsEmpty()) Error=TEXT("Choose a positive amount of actual cargo."); return false; }
     TMap<FOGContentId,int64> CargoAmounts;
     TArray<TSharedPtr<FJsonValue>> CargoEvidence,LegEvidence;
@@ -1256,6 +1265,54 @@ bool FOGLogisticsManagement::ReviewResourceShipment(IOGWorldStore& Store,FOGOpti
     Witness->SetArrayField(TEXT("cargo"),CargoEvidence);
     TSet<FOGEntityId> Seen; FOGEntityId Last;
     auto EmptyPhysicalState=MakeShared<FJsonObject>();
+    TArray<TSharedPtr<FJsonValue>> Items;
+    TSet<FOGEntityId> Selected;
+    for (const auto& Entry:Request.PhysicalCargo)
+    {
+        bool Found=false,Available=false; FString Reason; FOGItemInstanceRecord Item;
+        FOGEquipmentBindingRecord Worn; FOGContainerContentRecord Placement;
+        if (!Entry.ItemId.IsValid() || Entry.Units<=0 || Selected.Contains(Entry.ItemId) ||
+            !Store.TryReadItemInstance(Entry.ItemId,Found,Item,Error) || !Found || Item.OwnerEntityId!=Source ||
+            !FOGPhysicalItemStack::ReadAvailableAt(Item,At,Available,Error) || !Available ||
+            !FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,Available,Reason,Error) || !Available ||
+            !Store.TryReadEquipmentBindingByItem(Item.ItemId,Found,Worn,Error) || Found ||
+            !FOGPhysicalItemStack::Read(Store,Item,Placement,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Selected physical cargo is unavailable."); return false; }
+        Selected.Add(Entry.ItemId);
+        if (Placement.Amount<Entry.Units) Block(TEXT("cargo"));
+        Candidate.Items.Add(FOGLogisticsItemReview{Entry.ItemId,Item.DefinitionId,Placement.Amount,Entry.Units});
+        auto Value=MakeShared<FJsonObject>(); Put(Value,TEXT("item"),Entry.ItemId); Put(Value,TEXT("container"),Placement.ContainerId);
+        PutTick(Value,TEXT("units"),Entry.Units); PutTick(Value,TEXT("available"),Placement.Amount);
+        FString Instance;
+        if (!FJsonObjectConverter::UStructToJsonObjectString(Item,Instance)) return false;
+        Value->SetStringField(TEXT("instance"),Instance); Items.Add(MakeShared<FJsonValueObject>(Value));
+    }
+    Witness->SetArrayField(TEXT("physical_cargo"),Items);
+    FOGArmyRecord Army,Recipient;
+    if (Request.MovingArmyId.IsValid())
+    {
+        bool Found=false;
+        if (!Store.TryReadArmy(Request.MovingArmyId,Found,Army,Error) || !Found) return false;
+        Candidate.Headcount=Army.Headcount; Candidate.MovingArmyId=Army.ArmyId;
+        if (Army.Headcount<=0 || Army.State==TEXT("destroyed") || Army.State==TEXT("in_transit") ||
+            Army.State==TEXT("deployed") || Army.State==TEXT("captured")) Block(TEXT("army"));
+        if (Request.ReinforceArmyId.IsValid())
+        {
+            if (!Store.TryReadArmy(Request.ReinforceArmyId,Found,Recipient,Error) || !Found) return false;
+            Candidate.ReinforceArmyId=Recipient.ArmyId;
+            if (Recipient.FactionId!=Army.FactionId || Recipient.Headcount<=0 || (Army.Headcount>0 && Recipient.Headcount>MAX_int64-Army.Headcount) ||
+                Recipient.State==TEXT("destroyed") || Recipient.State==TEXT("captured") || Recipient.State==TEXT("in_transit")) Block(TEXT("army"));
+        }
+        for (const auto* Unit:{&Army,&Recipient})
+        {
+            if (!Unit->ArmyId.IsValid()) continue;
+            auto Evidence=MakeShared<FJsonObject>(); Put(Evidence,TEXT("army"),Unit->ArmyId);
+            Put(Evidence,TEXT("faction"),Unit->FactionId); Put(Evidence,TEXT("location"),Unit->LocationId);
+            PutIds(Evidence,TEXT("commanders"),Unit->CommanderEntityIds); PutTick(Evidence,TEXT("headcount"),Unit->Headcount);
+            Evidence->SetStringField(TEXT("state"),Unit->State.ToString());
+            Witness->SetObjectField(Unit==&Army?TEXT("moving"):TEXT("reinforcement"),Evidence);
+        }
+    }
     for (int32 I=0;I<Request.RouteIds.Num();++I)
     {
         const auto RouteId=Request.RouteIds[I]; bool Found=false; FOGLogisticsRouteRecord Route;
@@ -1274,8 +1331,19 @@ bool FOGLogisticsManagement::ReviewResourceShipment(IOGWorldStore& Store,FOGOpti
         Leg.Status=Route.Status; Leg.RouteCapacity=Route.Capacity; Leg.AuthoredDuration=Definition->Plan.DurationTicks;
         Leg.bLocalDuration=Definition->Plan.bLocalDuration; Leg.KnownRiskBps=Definition->Plan.KnownRiskBps;
         if (!AggregateLogisticsResources(Definition->Plan.DepartureCosts,Leg.DepartureCosts,Error) ||
-            !CargoLoad(Store,Definition->Plan,Cargo,EmptyPhysicalState,0,Leg.Load,Error) ||
+            !CargoLoad(Store,Definition->Plan,Cargo,EmptyPhysicalState,Candidate.Headcount,Leg.Load,Error) ||
             !ProviderCapacity(Store,Definition->Plan,Request.ProviderId,At,Leg.ProviderCapacity,Error)) return false;
+        // Preview exact units without creating escrow identities. Actual transport
+        // splits to one retained identity per unit in the departure transaction.
+        for (const auto& Item:Candidate.Items)
+        {
+            const auto* Rule=Definition->Plan.ObjectLoads.FindByPredicate([&](const auto& Row){return Row.ObjectId==Item.DefinitionId;});
+            FOGLargeNumber Mass,Total;
+            if (!Rule || !FOGLargeNumber::TryMultiplyByInt64Exact(Rule->LoadPerUnit,Item.Units,Mass) ||
+                !FOGLargeNumber::TryAccumulate(Leg.Load,Mass,Total))
+            { Error=TEXT("This leg cannot carry the selected physical cargo."); return false; }
+            Leg.Load=MoveTemp(Total);
+        }
         auto Context=TransportContext(Route,Request.OwnerId,Request.ProviderId,{},At);
         if (!RouteGeometry(Store,Route,Definition->Plan,Context,Leg.bCurrentlyConnected,Error)) return false;
         auto LegSource=MakeShared<FJsonObject>(); Put(LegSource,TEXT("route"),RouteId); Put(LegSource,TEXT("origin"),Route.OriginLocationId);
@@ -1320,6 +1388,11 @@ bool FOGLogisticsManagement::ReviewResourceShipment(IOGWorldStore& Store,FOGOpti
     bool SourcePresent=false,DestinationPresent=false;
     if (!StockpileAt(Store,Candidate.SourceOwnerId,Candidate.OriginLocationId,At,SourcePresent,Error) ||
         !StockpileAt(Store,Candidate.DestinationOwnerId,Candidate.DestinationLocationId,At,DestinationPresent,Error)) return false;
+    if (!Candidate.Items.IsEmpty() &&
+        (!PhysicalStockAt(Store,Source,Candidate.OriginLocationId,At,SourcePresent,Error) ||
+         !PhysicalStockAt(Store,Candidate.DestinationOwnerId,Candidate.DestinationLocationId,At,DestinationPresent,Error))) return false;
+    if ((Candidate.MovingArmyId.IsValid() && Army.LocationId!=Candidate.OriginLocationId) ||
+        (Candidate.ReinforceArmyId.IsValid() && Recipient.LocationId!=Candidate.DestinationLocationId)) Block(TEXT("army"));
     if (!SourcePresent || !DestinationPresent) Block(TEXT("stockpile"));
     Witness->SetArrayField(TEXT("legs"),LegEvidence); Witness->SetBoolField(TEXT("source_present"),SourcePresent);
     Witness->SetBoolField(TEXT("destination_present"),DestinationPresent); Witness->SetBoolField(TEXT("available"),Candidate.bMayRequest);

@@ -34,6 +34,9 @@ public:
     UFUNCTION(BlueprintImplementableEvent,Category="Combat|Field")
     void PresentField(const FOGNativeCombatFieldSpecification& Specification,
         const FOGNativeFieldInstance& Field,const TArray<FOGNativeFieldInstance>& Fields);
+    /** Same volume composition used by mechanical point interception. */
+    UFUNCTION(BlueprintPure,Category="Combat|Field")
+    bool QueryAcceptedPoint(const FOGNativeCombatFieldSpecification& Specification,FVector Position,bool& Inside) const;
     bool ValidateActualPresentation(const FOGDefinitionConsumerLease& Source,FString& Error) const;
 };
 

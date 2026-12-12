@@ -82,6 +82,11 @@ struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
      * A nonmatching collision retains its authored physical disposition; this
      * mechanical predicate does not silently make solid geometry permeable. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bInterceptProjectiles=false;
+    /** Test the actual impact point against every authored inclusion and exclusion. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bClipInterceptionToComposition=false;
+    /** Return the flight only if its own retained material rule permits it.
+     * Otherwise consume the interception normally. Credit stays at launch. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bReturnByMaterialResponse=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldRecipients ProjectileSources=EOGNativeFieldRecipients::All;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition ProjectileCondition;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> StatEffects;
@@ -146,5 +151,7 @@ struct OFFLINEGAME_API FOGNativeFieldInstance
      * rebound during recovery; compound definitions always require all rows. */
     UPROPERTY(BlueprintReadOnly) TArray<FOGNativeFieldVolumeWitness> GeometryWitnesses;
     bool ValidateGeometryWitnesses(const FOGNativeCombatFieldSpecification& Specification,FString& Error) const;
+    bool ContainsPoint(const FOGNativeCombatFieldSpecification& Specification,const FVector& Point,
+        bool& Inside,FString& Error,FName ContactComponent=NAME_None) const;
     bool MatchesGeometryWitnesses(const FOGNativeFieldInstance& Other) const;
 };

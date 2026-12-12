@@ -530,6 +530,17 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
                     Observations.Add(Id(Entry->AsObject(),TEXT("subject")),Id(Entry->AsObject(),TEXT("source_event")));
     }
     int32 Count=0; int64 Bytes=0; bool Complete=true;
+    FObject Decision;
+    if (!ProjectDecision(D,Perspective,C,Decision,Error)) return false;
+    if (Decision)
+    {
+        const int64 Extent=FTCHARToUTF8(*Encode(Decision)).Length();
+        if (Extent<=D.MaximumAuthorshipBytes)
+        {
+            Out->SetObjectField(TEXT("player_decision"),Decision); ++Count; Bytes+=Extent;
+        }
+        else { Complete=false; Decision.Reset(); }
+    }
     TSet<FString> LinkedClaims;
     const auto Cause=Id(C.Facts,TEXT("source_event_id"));
     // Select live responsibilities first and then walk their premise closure,
@@ -581,7 +592,8 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
             // useful even after years of immutable World history accumulate.
             Relevant.Add({Entity,State,Updated,Id(State,TEXT("thread_id"))==Thread ||
                 Id(State,TEXT("subject_id"))==Perspective || Id(State,TEXT("viewer_id"))==Perspective});
-            if ((Cause.IsValid() && Id(State,TEXT("source_event_id"))==Cause) || LinkedClaims.Contains(Entity.ToString()))
+            if ((Cause.IsValid() && Id(State,TEXT("source_event_id"))==Cause) || LinkedClaims.Contains(Entity.ToString()) ||
+                (Decision && Id(Decision,TEXT("document_id"))==Entity))
                 Relevant.Last().Distance=0;
         }
         if (Kind==TEXT("narrative_assertion") && D.Perspective==EOGIntelligencePerspective::WorldAuthor)
@@ -703,7 +715,16 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
     for (const auto& Pair:AppliedNodes) EvidenceIds.Add(Pair.Value.ToString());
     const FObject* Memory=nullptr;
     if ((*Perspective)->TryGetObjectField(TEXT("authorship_memory"),Memory))
+    {
         for (const auto& Row:(*Memory)->GetArrayField(TEXT("claims"))) VisibleClaims.Add(Row->AsObject()->GetStringField(TEXT("id")));
+        const FObject* Decision=nullptr;
+        if (D.Perspective==EOGIntelligencePerspective::WorldAuthor && (*Memory)->TryGetObjectField(TEXT("player_decision"),Decision) &&
+            Id(*Decision,TEXT("selection_receipt"))==P.SourceEventId)
+        {
+            EvidenceIds.Add(Id(*Decision,TEXT("command_receipt")).ToString());
+            EvidenceIds.Add(Id(*Decision,TEXT("authorship_receipt")).ToString());
+        }
+    }
     const FObject* History=nullptr;
     if ((*Perspective)->TryGetObjectField(TEXT("thread_memory"),History))
         for (const auto& Row:(*History)->GetArrayField(TEXT("prior_work")))

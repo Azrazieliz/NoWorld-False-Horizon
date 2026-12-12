@@ -122,6 +122,8 @@ public:
         FName Predicate,int64 Tick,TSharedPtr<FJsonValue>& Out,FOGEntityId& Receipt,FString& Error);
 
 private:
+    bool ProjectDecision(const UOGIntelligenceDefinition& Definition,const FOGEntityId& Perspective,
+        const FOGStrategicRuleContext& Context,TSharedPtr<FJsonObject>& Out,FString& Error) const;
     bool ProjectCommandOptions(const UOGIntelligenceDefinition& Definition,const FOGEntityId& Perspective,
         const FOGStrategicRuleContext& Context,TSharedPtr<FJsonObject>& Out,FString& Error) const;
     bool AdmitLineChoices(const FOGIntelligenceAuthorshipRule& Rule,bool PlayerOnly,
