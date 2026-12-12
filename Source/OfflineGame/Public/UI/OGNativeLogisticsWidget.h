@@ -8,6 +8,7 @@
 #include "Events/OGWorldEvent.h"
 #include "UI/OGUiViewModels.h"
 #include "World/OGLogisticsManagement.h"
+#include "World/OGStrategyExpansionRecords.h"
 #include "OGNativeLogisticsWidget.generated.h"
 
 class UVerticalBox;

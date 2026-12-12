@@ -10,6 +10,7 @@
 #include "Runtime/OGPackageReportManagementRecords.h"
 #include "World/OGDispatchFactionWarRecords.h"
 #include "World/OGItemKnowledgeCharacterRecords.h"
+#include "Persistence/OGKnowledgeFactPage.h"
 #include "World/OGRealityTimeRecords.h"
 #include "World/OGStrategyExpansionRecords.h"
 #include "World/OGTerritoryStateRecords.h"
@@ -144,6 +145,13 @@ public:
     virtual bool TryReadKnowledgeFact(const FOGEntityId&, FName, const FOGEntityId&, bool&, FOGKnowledgeFactRecord&, FString&) const = 0;
     virtual bool ListKnowledgeFactsByOwner(
         const FOGEntityId&, TArray<FOGKnowledgeFactRecord>&, FString&) const = 0;
+    /** Bounded current owner knowledge, ordered by exact update tick descending,
+     * stored fact spelling and subject ascending. Empty matching pages must
+     * retain continuation; this is not a historical snapshot or knowledge cap. */
+    virtual bool ListKnowledgeFactsPage(const FOGEntityId&, int64, int32,
+        const FOGKnowledgeFactCursor&, TArray<FOGKnowledgeFactPageEntry>& Out,
+        FOGKnowledgeFactCursor& Next, FString& Error) const
+    { Out.Reset(); Next={}; Error=TEXT("This World store does not provide paged Knowledge reads."); return false; }
 
     virtual bool UpsertTerritory(const FOGTerritoryRecord&, int64, FString&) = 0;
     virtual bool TryReadTerritory(const FOGEntityId&, bool&, FOGTerritoryRecord&, FString&) const = 0;

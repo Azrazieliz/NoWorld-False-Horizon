@@ -38,6 +38,9 @@ struct OFFLINEGAME_API FOGIntelligenceParticipantSlot
     /** Explicit command-ownership scope, available only when this Ruler's
      * actual current roster is projected. It does not disclose foreign skills. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowOwnedManifestation=false;
+    /** Exact current Domain Authority, using the same sovereign permission
+     * direction as the Core executor; never a foreign Concept lookup. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowControlledCore=false;
 };
 
 /** A definition operand drawn from exact semantic admissions. The intelligence
@@ -53,6 +56,39 @@ struct OFFLINEGAME_API FOGIntelligenceContentSlot
     /** New introduction requires the source's prospective restrictions again.
      * Existing acquisition/use remains governed by its actual gameplay service. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bProspectiveIntroduction=true;
+    /** A variable role selects an ordered array of exact admission IDs. The
+     * existing one-to-one role keeps its string representation. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumSelections=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumSelections=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowRepeatedSelections=false;
+};
+
+/** An operand from this perspective's own earned techniques, including exact
+ * retained inventions. It is not a fabricated installed content admission. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceTechniqueSlot
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Name;
+    /** Empty accepts any currently available learned native role. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> NativeRoles;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> AllowedSkills;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumSelections=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumSelections=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowRepeatedSelections=false;
+};
+
+/** Ordered existing Concepts of one bound, currently controlled Core. The
+ * identities name owned instances, not installed global definition operands. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGIntelligenceConceptSlot
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Name;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CoreSlot;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> AllowedConcepts;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumSelections=1;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumSelections=1;
 };
 
 /** A trusted reusable operator, not a pre-enumerated story/skill combination.
@@ -67,6 +103,8 @@ struct OFFLINEGAME_API FOGIntelligenceGameplayOperator
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FText Meaning;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceParticipantSlot> Slots;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceContentSlot> ContentSlots;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceTechniqueSlot> TechniqueSlots;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceConceptSlot> ConceptSlots;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString RequirementsJson=TEXT("{\"constant\":false}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString PostconditionsJson=TEXT("{\"constant\":true}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldStrategicEventEffect> Effects;
@@ -134,6 +172,22 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ContextFactKeys;
     /** Only explicitly declared own-state fields are projected, never arbitrary entity JSON. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> OwnStateFields;
+    /** Current own learned integrations, not another individual's private kit.
+     * Work limits bound inspected records and exact native evidence bytes. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bIncludeOwnLearnedTechniques=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumOwnTechniquesExamined=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumOwnTechniqueEvidenceBytes=1048576;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bIncludeOwnedDomainConcepts=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDomainCoresExamined=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDomainConcepts=512;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDomainContextBytes=2097152;
+    /** Actual current native construction qualification without paying,
+     * acquiring a Concept or pretending to forecast Domain combat outcomes. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowDomainInquiries=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDomainInquiriesPerContext=4;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDomainCandidates=8;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDomainSelectedInputs=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDomainEvidenceBytes=2097152;
     /** Only these installed systems are projected into this responsibility. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ContextContentSystems;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGIntelligenceWorldScope> WorldContextScopes;
@@ -184,5 +238,12 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDispatchCandidates=32;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDispatchParticipantSelections=256;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDispatchEvidenceBytes=1048576;
+    /** Read-only current qualification of independently selected construction
+     * candidates. This does not execute advancement or assume a live kit boundary. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowDevelopmentInquiries=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDevelopmentInquiriesPerContext=4;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDevelopmentCandidates=8;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDevelopmentSelectedInputs=128;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumDevelopmentEvidenceBytes=2097152;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 };

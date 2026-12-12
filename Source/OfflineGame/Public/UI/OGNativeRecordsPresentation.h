@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Events/OGWorldEvent.h"
+#include "Persistence/OGKnowledgeFactPage.h"
 #include "UI/OGUiViewModels.h"
 
 class IOGWorldStore;
@@ -38,8 +39,9 @@ struct OFFLINEGAME_API FOGNativeRecordsPresentation
     static bool ReadChroniclePage(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 Tick,
         const FOGWorldEventCursor& Before,const FOGNativeRecordsQuery& Query,
         TArray<FOGNativeRecordRow>& Out,FOGWorldEventCursor& Next,FString& Error);
-    static bool ReadIntelligence(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 Tick,
-        const FOGNativeRecordsQuery& Query,TArray<FOGNativeRecordRow>& Out,FString& Error);
+    static bool ReadIntelligencePage(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 Tick,
+        const FOGKnowledgeFactCursor& Before,const FOGNativeRecordsQuery& Query,
+        TArray<FOGNativeRecordRow>& Out,FOGKnowledgeFactCursor& Next,FString& Error);
     /** This rechecks current owner, history visibility and causal time. A
      * knowledge source ID by itself never grants access to the source truth. */
     static bool ReadEvent(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 Tick,

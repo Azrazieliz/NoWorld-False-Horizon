@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Runtime/OGOptionalPackageHost.h"
+#include "World/OGDomainConstructionDependencies.h"
 
 class IOGWorldStore;
 
@@ -51,6 +52,10 @@ struct OFFLINEGAME_API FOGNativeContentDisableReview
 {
     FOGContentId Target;
     TArray<FOGNativeContentChangeWitness> Affected;
+    /** Retained recovery evidence is advisory and never expands Affected. */
+    FOGDomainConstructionDependencySnapshot DomainDependencies;
+    /** Current identities of every exact retained source in that recovery closure. */
+    TArray<FOGNativeContentChangeWitness> RetainedDomainSources;
     bool IsSet() const { return Target.IsValid(); }
     bool Matches(const FOGNativeContentDisableReview& Other) const;
     bool HasLiveConsumers() const;
@@ -69,7 +74,7 @@ struct OFFLINEGAME_API FOGNativeContentLibrary
         const TMap<FOGContentId,FString>& RestoreFailures,int64 WorldTick,
         FOGNativeContentLibrary& Out,FString& Error);
     static bool ReviewDisable(IOGWorldStore& Store,const FOGOptionalPackageHost& Host,
-        const FOGContentId& Id,FOGNativeContentDisableReview& Out,FString& Error);
+        const FOGContentId& Id,int64 WorldTick,FOGNativeContentDisableReview& Out,FString& Error);
     static bool SameRecord(const FOGContentPackageRecord& A,const FOGContentPackageRecord& B);
     static FText GroupLabel(FName Group);
     static FText StateLabel(EOGNativeContentState State);

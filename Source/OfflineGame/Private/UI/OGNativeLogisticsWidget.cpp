@@ -173,6 +173,9 @@ bool UOGNativeLogisticsWidget::ReadChoices(UOGGate12RulerSessionSubsystem& Sessi
         Names.Add(Holding.TerritoryId,Name); Locations.Add(Holding.RootLocationId,Name);
         if (Holding.ControlState!=TEXT("displaced"))
         {
+            FOGTerritoryEffectiveControlResult Current;
+            if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(Holding.TerritoryId,Tick,Current,Error)) return false;
+            if (!Current.EffectiveRulerIds.Contains(Owner)) continue;
             ControlledHoldings.Add(Holding.TerritoryId); AddChoice(Destinations,Holding.TerritoryId,Name+TEXT(" · Stockpile"));
             if (Holding.TerritoryId==HoldingId) AddChoice(Sources,Holding.TerritoryId,Name+TEXT(" · Stockpile"));
         }
@@ -202,7 +205,8 @@ bool UOGNativeLogisticsWidget::ReadChoices(UOGGate12RulerSessionSubsystem& Sessi
     {
         bool Found=false; FOGArmyRecord Army;
         if (!Store.TryReadArmy(Id,Found,Army,Error)) return false;
-        if (!Found || !Led.ContainsByPredicate([&](const auto& F){return F.Id==Army.FactionId;})) continue;
+        if (!Found || Army.Headcount<=0 || Army.State==TEXT("destroyed") || Army.State==TEXT("captured") ||
+            !Led.ContainsByPredicate([&](const auto& F){return F.Id==Army.FactionId;})) continue;
         const FString Name=KnownEntityTitle(Store,Id,TEXT("Your army")); Names.Add(Id,Name); AddChoice(Providers,Id,Name);
     }
     TArray<FOGProjectRecord> Projects;
@@ -399,6 +403,14 @@ void UOGNativeLogisticsWidget::Invoke(const FString& Action)
     UOGGameCoreSubsystem* Core=nullptr; UOGGate12RulerSessionSubsystem* Session=nullptr; IOGWorldStore* Store=nullptr; FString Error;
     if (!Resolve(Core,Session,Store,Error)) { ClearContext(); return; }
     Feedback.Reset(); FocusAction=Action;
+    if (Action==TEXT("review") || Action==TEXT("confirm"))
+    {
+        const auto ReviewedId=RequestId;
+        if (!ReadChoices(*Session,*Store,Core->GetCanonicalWorldTick(),Error))
+        { ClearReview(); Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString(); Rebuild(); return; }
+        if (Action==TEXT("confirm") && ReviewedId!=RequestId)
+        { Feedback=TEXT("The shipment choices changed. Review the current route and stockpiles again."); Rebuild(); return; }
+    }
     if (Action==TEXT("add-route"))
     { if (!ContainsChoice(NextRoutes,NextRoute)) return; Path.Add(NextRoute); ClearReview(); }
     else if (Action==TEXT("remove-route"))
@@ -433,8 +445,12 @@ void UOGNativeLogisticsWidget::Invoke(const FString& Action)
         Payload->SetStringField(TEXT("logistics_review_witness"),Current.Witness);
         Command.PayloadJson.Reset();
         FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Command.PayloadJson));
+        const auto BoundOwner=Owner,BoundHolding=HoldingId;
         ClearReview(); FOGWorldStrategicCommandResult Result; bool Applied=false;
         { TGuardValue<bool> Busy(bBusy,true); Applied=Core->ExecuteWorldStrategicCommand(Command,Result,Error); }
+        if (!IsValid(Core) || !Core->IsCoreReady() || Core->GetWorldStore()!=Store || Owner!=BoundOwner || HoldingId!=BoundHolding ||
+            !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=BoundOwner ||
+            Session->CurrentDestination!=EOGRulerPrimaryDestination::Territory) return;
         if (!Applied) Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();
         else
         {

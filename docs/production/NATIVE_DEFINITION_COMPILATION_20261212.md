@@ -63,6 +63,12 @@ The bridge retains the original recipe and authored plan hashes, writes a separa
 
 Native source reuse across separate editor projects must be explicitly hydrated and pinned in each project; the bridge does not silently copy arbitrary source trees. Retained Paks alone are not editable native source assets. Original Asterion provenance and signed delivery authority are still required. New source schemas, asset synthesis/conversion, missing native mechanics, shader coverage, and device-specific format qualification do not become supported merely because a definition can be serialized. A successfully produced collection is not automatically signed, installed, activated or accepted on a device.
 
+## Reusable definition families
+
+New compiled `UOGReusableDefinition` types use the same path without a second class registry. The exact `/Script/OfflineGame.*` class must already exist in the pinned native module, its reflected properties must import, and its own definition/resolved-reference validators and dependency collector must pass. Generic native descriptors retain those actual references and versions. This does not allow content to introduce new C++ behavior into an older APK.
+
+The Domain constructor uses native class `/Script/OfflineGame.OGDomainConceptSynthesisDefinition` with system `domain_concept_synthesis`. Its source-owned envelope, variable input groups, qualification and work grants are ordinary validated native properties. Future constructor content still needs real original source and actual declared envelope/dependency assets; this campaign includes no individual Concept recipe or production fixture. The owning Core operation declares the constructor through its actual required definition reference, so normal collection closure covers it.
+
 ## Source API references
 
 The reflection bridge follows Epic's Unreal 5.8 [`FJsonObjectConverter`](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/JsonUtilities/FJsonObjectConverter) and [`FPackageName`](https://dev.epicgames.com/documentation/en-us/unreal-engine/API/Runtime/CoreUObject/FPackageName) APIs. Their use here remains source implementation pending the separately authorized compilation and native-production execution.

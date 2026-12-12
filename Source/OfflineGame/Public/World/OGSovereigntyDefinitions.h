@@ -103,6 +103,9 @@ struct OFFLINEGAME_API FOGDomainOperationRule
     /** Zero leaves the current maximum unchanged. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber NewMaximumDurability;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDomainConceptChange> Concepts;
+    /** Optional actual constructor for a TransformConcept intent. Inputs are
+     * independently selected and qualified; ordinary operations remain fixed. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference ConceptSynthesis;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString StateChangesJson=TEXT("{}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> Powers;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 LocalCooldownTicks=0;
@@ -180,6 +183,9 @@ struct OFFLINEGAME_API FOGDomainPowerProjection
 {
     FOGEntityId CoreId, TerritoryId, ControllerRulerId;
     TArray<FOGDefinitionReference> Powers;
+    /** Owned earned constructions require the retained-receipt native adapter;
+     * these IDs are not advertised as installed reusable definitions. */
+    TArray<FOGContentId> ConstructedPowerConcepts;
     bool bContested=false;
     FString ConditionsJson=TEXT("{}");
 };

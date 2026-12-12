@@ -13,9 +13,9 @@ namespace
 using FObject=TSharedPtr<FJsonObject>;
 bool Ruler(IOGWorldStore& Store,const FOGEntityId& Id,int64 Tick,FString& Error)
 {
-    bool Found=false; FName Kind; FString State; int64 Updated=0;
-    if (!Store.TryReadEntity(Id,Found,Kind,State,Updated,Error)) return false;
-    if (!Found || Kind!=TEXT("ruler") || Updated>Tick)
+    bool Found=false; FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(Id,Found,Kind,State,Revision,Error)) return false;
+    if (!Found || Kind!=TEXT("ruler") || Tick<0)
     { Error=TEXT("Owned Dispatch inquiry requires the actual current canonical Ruler."); return false; }
     return true;
 }

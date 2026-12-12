@@ -98,27 +98,26 @@ bool Matches(const FOGNativeRecordRow& Row,const FOGNativeRecordsQuery& Query)
         FOGNativeRecordsPresentation::CategoryTitle(Row.Category).Contains(Search,ESearchCase::IgnoreCase) ||
         FOGReportPresentation::KnowledgeStateLabel(Row.KnowledgeState).Contains(Search,ESearchCase::IgnoreCase);
 }
-bool ReadKnownNames(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 Tick,
-    TMap<FOGEntityId,FString>& Out,TArray<FOGKnowledgeFactRecord>* VisibleFacts,FString& Error)
+bool ReadKnownName(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Subject,int64 Tick,
+    TMap<FOGEntityId,FString>& Names,FString& Error)
 {
-    Out.Reset(); Out.Add(Ruler,TEXT("Your Ruler")); if (VisibleFacts) VisibleFacts->Reset();
-    TArray<FOGKnowledgeFactRecord> Facts;
-    if (!Store.ListKnowledgeFactsByOwner(Ruler,Facts,Error)) return false;
-    for (const auto& Fact:Facts)
+    if (!Subject.IsValid() || Names.Contains(Subject)) return true;
+    if (Subject==Ruler) { Names.Add(Subject,TEXT("Your Ruler")); return true; }
+    FString Name; int64 Newest=-1; FString SelectedKey;
+    for (const TCHAR* Spelling:{TEXT("name"),TEXT("display_name"),TEXT("identity.name"),TEXT("entity.name"),TEXT("location.name")})
     {
-        if (Fact.OwnerEntityId!=Ruler || Fact.UpdatedWorldTick>Tick || Fact.LearnedWorldTick>Tick) continue;
-        bool Visible=false;
+        bool Found=false,Visible=false; FOGKnowledgeFactRecord Fact;
+        if (!Store.TryReadKnowledgeFact(Ruler,FName(Spelling),Subject,Found,Fact,Error)) return false;
+        if (!Found || Fact.OwnerEntityId!=Ruler || Fact.SubjectEntityId!=Subject || Fact.FactKey!=FName(Spelling) ||
+            Fact.BeliefState!=TEXT("confirmed") || Fact.UpdatedWorldTick>Tick || Fact.LearnedWorldTick>Tick) continue;
         if (!FOGUiViewModelService::VerifyProjectedKnowledgeFact(Store,Fact,Tick,Visible,Error)) return false;
         if (!Visible) continue;
-        if (VisibleFacts) VisibleFacts->Add(Fact);
-        if (Fact.SubjectEntityId==Ruler || Fact.BeliefState!=TEXT("confirmed")) continue;
-        if (Fact.FactKey==TEXT("name") || Fact.FactKey==TEXT("display_name") || Fact.FactKey==TEXT("identity.name") ||
-            Fact.FactKey==TEXT("entity.name") || Fact.FactKey==TEXT("location.name"))
-        {
-            const FString Name=FactText(Fact.ValueJson);
-            if (!Name.IsEmpty()) Out.Add(Fact.SubjectEntityId,Name);
-        }
+        const FString Candidate=FactText(Fact.ValueJson);
+        if (!Candidate.IsEmpty() && (Fact.UpdatedWorldTick>Newest ||
+            (Fact.UpdatedWorldTick==Newest && FString(Spelling)<SelectedKey)))
+        { Name=Candidate; Newest=Fact.UpdatedWorldTick; SelectedKey=Spelling; }
     }
+    Names.Add(Subject,MoveTemp(Name));
     return true;
 }
 FOGNativeRecordRow ProjectEvent(const FOGWorldEvent& Event,const FOGEntityId& Ruler,
@@ -168,7 +167,7 @@ bool FOGNativeRecordsPresentation::ReadChroniclePage(IOGWorldStore& Store,const 
 {
     Out.Reset(); Next=FOGWorldEventCursor(); FOGCanonicalReadStamp Stamp;
     if (!Begin(Store,Ruler,Tick,Stamp,Error)) return false;
-    TMap<FOGEntityId,FString> Names; if (!ReadKnownNames(Store,Ruler,Tick,Names,nullptr,Error)) return false;
+    TMap<FOGEntityId,FString> Names;
     // This is a per-interaction work budget, never a history horizon. Empty
     // filtered batches retain continuation so older matching history is reachable.
     constexpr int32 ReadBatch=128,VisibleBatch=24;
@@ -178,6 +177,7 @@ bool FOGNativeRecordsPresentation::ReadChroniclePage(IOGWorldStore& Store,const 
     for (const auto& Event:Events)
     {
         if (!EventVisible(Event,Ruler,Tick)) continue;
+        if (!ReadKnownName(Store,Ruler,Event.PrimaryEntity,Tick,Names,Error)) return false;
         auto Row=ProjectEvent(Event,Ruler,Names); if (!Matches(Row,Query)) continue;
         if (Candidate.Num()==VisibleBatch) { Next=LastShown; break; }
         LastShown={Event.WorldTick,Event.EventId}; Candidate.Add(MoveTemp(Row));
@@ -190,17 +190,27 @@ bool FOGNativeRecordsPresentation::ReadChroniclePage(IOGWorldStore& Store,const 
     Out=MoveTemp(Candidate); return true;
 }
 
-bool FOGNativeRecordsPresentation::ReadIntelligence(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 Tick,
-    const FOGNativeRecordsQuery& Query,TArray<FOGNativeRecordRow>& Out,FString& Error)
+bool FOGNativeRecordsPresentation::ReadIntelligencePage(IOGWorldStore& Store,const FOGEntityId& Ruler,int64 Tick,
+    const FOGKnowledgeFactCursor& Before,const FOGNativeRecordsQuery& Query,
+    TArray<FOGNativeRecordRow>& Out,FOGKnowledgeFactCursor& Next,FString& Error)
 {
-    Out.Reset(); FOGCanonicalReadStamp Stamp; if (!Begin(Store,Ruler,Tick,Stamp,Error)) return false;
-    TMap<FOGEntityId,FString> Names; TArray<FOGKnowledgeFactRecord> Facts;
-    if (!ReadKnownNames(Store,Ruler,Tick,Names,&Facts,Error)) return false;
+    Out.Reset(); Next={}; FOGCanonicalReadStamp Stamp; if (!Begin(Store,Ruler,Tick,Stamp,Error)) return false;
+    constexpr int32 ReadBatch=128,VisibleBatch=24;
+    TMap<FOGEntityId,FString> Names; TArray<FOGKnowledgeFactPageEntry> Facts;
+    FOGKnowledgeFactCursor BackendNext,LastShown;
+    if (!Store.ListKnowledgeFactsPage(Ruler,Tick,ReadBatch,Before,Facts,BackendNext,Error)) return false;
     TArray<FOGNativeRecordRow> Candidate;
-    for (const auto& Fact:Facts)
+    for (const auto& Entry:Facts)
     {
+        const auto& Fact=Entry.Fact;
+        if (Fact.OwnerEntityId!=Ruler || Fact.UpdatedWorldTick>Tick || Fact.LearnedWorldTick>Tick) continue;
+        bool Visible=false;
+        if (!FOGUiViewModelService::VerifyProjectedKnowledgeFact(Store,Fact,Tick,Visible,Error)) return false;
+        if (!Visible) continue;
         const auto Knowledge=FOGUiViewModelService::ProjectKnowledgeFact(&Fact,Fact.BeliefState==TEXT("outdated"));
         if (Knowledge.KnowledgeState==EOGUiKnowledgeState::Unknown) continue;
+        if (!ReadKnownName(Store,Ruler,Fact.SubjectEntityId,Tick,Names,Error) ||
+            !ReadKnownName(Store,Ruler,Knowledge.SourceEntityId,Tick,Names,Error)) return false;
         FOGNativeRecordRow Row; Row.Key=FMD5::HashAnsiString(*(Ruler.ToString()+TEXT("|")+Fact.FactKey.ToString()+TEXT("|")+Fact.SubjectEntityId.ToString()));
         Row.SubjectId=Fact.SubjectEntityId; Row.SourceEventId=Knowledge.SourceEventId; Row.WorldTick=Fact.UpdatedWorldTick;
         Row.Category=CategoryFor(Fact.FactKey); Row.KnowledgeState=Knowledge.KnowledgeState;
@@ -216,11 +226,14 @@ bool FOGNativeRecordsPresentation::ReadIntelligence(IOGWorldStore& Store,const F
             if (Row.Source.IsEmpty() && Row.bHasAccessibleSource) Row.Source=EventTitle(Source.EventType,CategoryFor(Source.EventType));
         }
         if (Row.Source.IsEmpty()) Row.Source=TEXT("Source identity not known");
-        if (Matches(Row,Query)) Candidate.Add(MoveTemp(Row));
+        if (!Matches(Row,Query)) continue;
+        if (Candidate.Num()==VisibleBatch) { Next=LastShown; break; }
+        LastShown=Entry.Cursor; Candidate.Add(MoveTemp(Row));
     }
-    Candidate.Sort([](const auto& A,const auto& B)
-    { return A.WorldTick!=B.WorldTick?A.WorldTick>B.WorldTick:A.Key<B.Key; });
-    if (!Finish(Store,Stamp,Error)) return false;
+    if (!Next.IsValid()) Next=BackendNext;
+    if (Before.IsValid() && Next.IsValid() && (Next==Before || Next.UpdatedWorldTick>Before.UpdatedWorldTick))
+    { Next={}; Error=TEXT("Knowledge continuation did not advance."); return false; }
+    if (!Finish(Store,Stamp,Error)) { Next={}; return false; }
     Out=MoveTemp(Candidate); return true;
 }
 
@@ -232,7 +245,7 @@ bool FOGNativeRecordsPresentation::ReadEvent(IOGWorldStore& Store,const FOGEntit
     bool Found=false; FOGWorldEvent Event;
     if (!Store.TryReadWorldEvent(EventId,Found,Event,Error)) return false;
     if (!Found || !EventVisible(Event,Ruler,Tick)) return Finish(Store,Stamp,Error);
-    TMap<FOGEntityId,FString> Names; if (!ReadKnownNames(Store,Ruler,Tick,Names,nullptr,Error)) return false;
+    TMap<FOGEntityId,FString> Names; if (!ReadKnownName(Store,Ruler,Event.PrimaryEntity,Tick,Names,Error)) return false;
     auto Candidate=ProjectEvent(Event,Ruler,Names);
     if (!Finish(Store,Stamp,Error)) return false;
     Out=MoveTemp(Candidate); Visible=true; return true;

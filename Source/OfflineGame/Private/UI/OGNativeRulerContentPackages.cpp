@@ -195,6 +195,10 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
             // No names, identifiers, counts, or metadata for undiscovered content.
             if (const auto* Visible=ContentLibrary.Find(Source.Id)) AddMessage(Rows,Visible->Title.ToString(),17,ContentMuted);
         }
+        if (ContentDisableReview.DomainDependencies.bHasRetainedReceipts)
+            AddMessage(Rows,TEXT("Saved Domain constructions retain sources in this content. Their origins remain saved; restoring those powers requires the exact recorded sources to be available."),17,ContentWarning);
+        if (!ContentDisableReview.DomainDependencies.bComplete)
+            AddMessage(Rows,TEXT("Some saved Domain source details could not be checked. Their saved history is retained."),17,ContentWarning);
         if (ContentDisableReview.HasLiveConsumers())
             AddMessage(Rows,TEXT("Some of this content is currently in use. Leave the active World or close the activity using it before disabling it."),17,ContentWarning);
         AddAction(Rows,TEXT("CONFIRM DISABLE"),TEXT("package/disable/")+ContentDisableReview.Target.ToString());
@@ -391,7 +395,7 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     if (!Host || Current.InstallUri.IsEmpty() || Current.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive)) return;
     if (Verb==TEXT("review-disable") && Current.bActivated)
     {
-        if (!FOGNativeContentLibrary::ReviewDisable(*Store,*Host,Id,ContentDisableReview,Error))
+        if (!FOGNativeContentLibrary::ReviewDisable(*Store,*Host,Id,Core->GetCanonicalWorldTick(),ContentDisableReview,Error))
             ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),Error).ToString();
         else { ContentPackageFeedback.Reset(); ContentPackageFocusAction=TEXT("package/disable/")+IdText; }
         RefreshContentPackages();
@@ -405,12 +409,12 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     else if (Verb==TEXT("disable") && Current.bActivated && ContentDisableReview.Target==Id)
     {
         FOGNativeContentDisableReview Actual;
-        if (!FOGNativeContentLibrary::ReviewDisable(*Store,*Host,Id,Actual,Error))
+        if (!FOGNativeContentLibrary::ReviewDisable(*Store,*Host,Id,Core->GetCanonicalWorldTick(),Actual,Error))
         { ClearContentPackageReview(); ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),Error).ToString(); RefreshContentPackages(); return; }
         if (!ContentDisableReview.Matches(Actual))
         {
             ContentDisableReview=MoveTemp(Actual);
-            ContentPackageFeedback=TEXT("Content or its requirements changed. Review the updated effects before confirming.");
+            ContentPackageFeedback=TEXT("Content or its current or saved sources changed. Review the updated effects before confirming.");
             RefreshContentPackages(); return;
         }
         bOk=Core->DeactivateInstalledDefinitionPackage(Id,Error);

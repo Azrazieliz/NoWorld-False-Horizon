@@ -31,6 +31,7 @@ bool TextMatches(const FOGNativeRecordRow& Row,const FOGNativeRecordsQuery& Quer
 void UOGGate12NativeRulerWidget::ResetNativeRecordPage()
 {
     NativeRecordsBefore=NativeRecordsNext=FOGWorldEventCursor(); NativeRecordsBack.Reset();
+    NativeKnowledgeBefore=NativeKnowledgeNext=FOGKnowledgeFactCursor(); NativeKnowledgeBack.Reset();
     NativeRecordEntries.Reset(); NativeRecordReports.Reset(); NativeRecordsVisibleLimit=24;
     OpenNativeRecordKey.Reset(); OpenNativeSourceEvent=FOGEntityId(); NativeRecordsFeedback.Reset();
 }
@@ -191,11 +192,14 @@ void UOGGate12NativeRulerWidget::RebuildNativeRecordRows()
             NativeRecordEntries,NativeRecordsNext,Error))
         { AddMessage(Rows,FOGNativeUiStyle::ActionFailure(TEXT("records"),Error).ToString(),17,RecordWarning); return; }
     }
-    else if (!FOGNativeRecordsPresentation::ReadIntelligence(*Store,Session->BoundRulerId,Tick,Query,NativeRecordEntries,Error))
+    else if (!FOGNativeRecordsPresentation::ReadIntelligencePage(*Store,Session->BoundRulerId,Tick,NativeKnowledgeBefore,Query,
+        NativeRecordEntries,NativeKnowledgeNext,Error))
     { AddMessage(Rows,FOGNativeUiStyle::ActionFailure(TEXT("records"),Error).ToString(),17,RecordWarning); return; }
 
     if (NativeRecordEntries.IsEmpty()) AddMessage(Rows,RecordsSection==1 && NativeRecordsNext.EventId.IsValid()?
         TEXT("No matching events in this part of your history. Continue to search older events."):
+        RecordsSection==3 && NativeKnowledgeNext.IsValid()?
+        TEXT("No matching knowledge in this part of your records. Continue to search older knowledge."):
         Query.Search.IsEmpty() && Query.Category.IsNone()?TEXT("No records are available in this view."):TEXT("No records match these filters."),17,RecordMuted);
     const int32 Count=FMath::Min(NativeRecordsVisibleLimit,NativeRecordEntries.Num());
     for (int32 I=0;I<Count;++I)
@@ -251,6 +255,13 @@ void UOGGate12NativeRulerWidget::RebuildNativeRecordRows()
             TEXT("OLDER HISTORY"),TEXT("record-view/older"));
         if (NativeRecordsBefore.EventId.IsValid()) AddAction(Rows,TEXT("MOST RECENT HISTORY"),TEXT("record-view/latest"));
     }
+    else if (RecordsSection==3)
+    {
+        if (!NativeKnowledgeBack.IsEmpty()) AddAction(Rows,TEXT("NEWER KNOWLEDGE"),TEXT("record-view/newer"));
+        if (NativeKnowledgeNext.IsValid()) AddAction(Rows,NativeRecordEntries.IsEmpty()?TEXT("CONTINUE SEARCHING OLDER KNOWLEDGE"):
+            TEXT("OLDER KNOWLEDGE"),TEXT("record-view/older"));
+        if (NativeKnowledgeBefore.IsValid()) AddAction(Rows,TEXT("MOST RECENT KNOWLEDGE"),TEXT("record-view/latest"));
+    }
     else if (Count<NativeRecordEntries.Num()) AddAction(Rows,TEXT("SHOW MORE RECORDS"),TEXT("record-view/more"));
     if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
 }
@@ -259,6 +270,7 @@ void UOGGate12NativeRulerWidget::HandleNativeRecordAction(const FString& Action,
 {
     if (bNativeRecordCommandBusy || !Session.IsBoundToStoredRuler() || NativeRecordsRuler!=Session.BoundRulerId ||
         Session.CurrentDestination!=EOGRulerPrimaryDestination::Records || !IsRecordsDetail(RecordsSection)) return;
+    const auto BoundRuler=Session.BoundRulerId;
     NativeRecordsFeedback.Reset(); NativeRecordFocusAction=Action;
     if (Action==TEXT("record-view/refresh") || Action==TEXT("record-view/latest")) ResetNativeRecordPage();
     else if (Action==TEXT("record-view/older") && RecordsSection==1 && NativeRecordsNext.EventId.IsValid())
@@ -266,6 +278,16 @@ void UOGGate12NativeRulerWidget::HandleNativeRecordAction(const FString& Action,
     else if (Action==TEXT("record-view/newer") && RecordsSection==1 && !NativeRecordsBack.IsEmpty())
     {
         NativeRecordsBefore=NativeRecordsBack.Last(); NativeRecordsBack.RemoveAt(NativeRecordsBack.Num()-1);
+        OpenNativeRecordKey.Reset(); OpenNativeSourceEvent=FOGEntityId();
+    }
+    else if (Action==TEXT("record-view/older") && RecordsSection==3 && NativeKnowledgeNext.IsValid())
+    {
+        NativeKnowledgeBack.Add(NativeKnowledgeBefore); NativeKnowledgeBefore=NativeKnowledgeNext;
+        OpenNativeRecordKey.Reset(); OpenNativeSourceEvent=FOGEntityId();
+    }
+    else if (Action==TEXT("record-view/newer") && RecordsSection==3 && !NativeKnowledgeBack.IsEmpty())
+    {
+        NativeKnowledgeBefore=NativeKnowledgeBack.Last(); NativeKnowledgeBack.RemoveAt(NativeKnowledgeBack.Num()-1);
         OpenNativeRecordKey.Reset(); OpenNativeSourceEvent=FOGEntityId();
     }
     else if (Action==TEXT("record-view/more") && NativeRecordsVisibleLimit<=MAX_int32-24) NativeRecordsVisibleLimit+=24;
@@ -289,19 +311,23 @@ void UOGGate12NativeRulerWidget::HandleNativeRecordAction(const FString& Action,
         else if (Action.StartsWith(TEXT("record-view/ack/")) && RecordsSection==0)
         {
             if (!NativeRecordReports.Contains(Id)) return;
+            auto* OriginalCore=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+            const auto* OriginalStore=OriginalCore?OriginalCore->GetWorldStore():nullptr;
             bool Applied=false;
             { TGuardValue<bool> Busy(bNativeRecordCommandBusy,true); Applied=Session.AcknowledgeOwnedReport(Id,Error); }
-            if (!Applied && Session.IsBoundToStoredRuler() && Session.BoundRulerId==NativeRecordsRuler)
+            if (!IsValid(OriginalCore) || OriginalCore->GetWorldStore()!=OriginalStore ||
+                !Session.IsBoundToStoredRuler() || Session.BoundRulerId!=BoundRuler || NativeRecordsRuler!=BoundRuler ||
+                Session.CurrentDestination!=EOGRulerPrimaryDestination::Records || RecordsSection!=0) return;
+            if (!Applied)
             {
                 // The existing session may report a projection-refresh error
                 // after the acknowledgement committed. Read its saved state
                 // before telling the player that the action failed.
-                auto* Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
-                auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
                 bool Found=false; FOGReportRecord Saved; FString VerifyError;
-                Applied=Store && Store->TryReadReport(Id,Found,Saved,VerifyError) && Found &&
-                    Saved.OwnerEntityId==NativeRecordsRuler && Saved.bAcknowledged && Saved.CreatedWorldTick>=0 &&
-                    Saved.AcknowledgedWorldTick>=Saved.CreatedWorldTick && Saved.AcknowledgedWorldTick<=Core->GetCanonicalWorldTick();
+                Applied=OriginalStore && OriginalCore->IsCoreReady() &&
+                    OriginalStore->TryReadReport(Id,Found,Saved,VerifyError) && Found &&
+                    Saved.OwnerEntityId==BoundRuler && Saved.bAcknowledged && Saved.CreatedWorldTick>=0 &&
+                    Saved.AcknowledgedWorldTick>=Saved.CreatedWorldTick && Saved.AcknowledgedWorldTick<=OriginalCore->GetCanonicalWorldTick();
                 if (Applied && !Error.IsEmpty()) FOGNativeUiStyle::ActionFailure(TEXT("records"),Error);
             }
             NativeRecordsFeedback=Applied?TEXT("Report marked as read."):FOGNativeUiStyle::ActionFailure(TEXT("records"),Error).ToString();
@@ -317,6 +343,8 @@ void UOGGate12NativeRulerWidget::HandleNativeRecordAction(const FString& Action,
             { NativeRecordsFeedback=FOGNativeUiStyle::ActionFailure(TEXT("records"),Error).ToString(); }
             else
             {
+                if (!Session.IsBoundToStoredRuler() || Session.BoundRulerId!=BoundRuler ||
+                    Session.CurrentDestination!=EOGRulerPrimaryDestination::Characters) return;
                 OpenIdentityStableId=Identity; OpenIdentityIndex=Session.OwnedRoster.IndexOfByPredicate([&](const auto& Value){return Value.IdentityId==Identity;});
                 bTurnFormationOpen=false; bInventoryOpen=false; LoadSelectedPresentationPreference(&Session,Error);
                 NativeRecordFocusAction.Reset(); BuildCurrentPage(); return;
@@ -332,6 +360,8 @@ void UOGGate12NativeRulerWidget::HandleNativeRecordAction(const FString& Action,
             { NativeRecordsFeedback=FOGNativeUiStyle::ActionFailure(TEXT("records"),Error).ToString(); }
             else
             {
+                if (!Session.IsBoundToStoredRuler() || Session.BoundRulerId!=BoundRuler ||
+                    Session.CurrentDestination!=EOGRulerPrimaryDestination::Territory) return;
                 if (TerritoryStrategyRuler!=Session.BoundRulerId) ResetTerritoryStrategy();
                 TerritoryStrategyRuler=Session.BoundRulerId; SelectedTerritoryId=Id; TerritorySection=0;
                 ClearTerritoryStrategyReview(); SelectedDomainCore=SelectedDomainTarget=FOGEntityId();

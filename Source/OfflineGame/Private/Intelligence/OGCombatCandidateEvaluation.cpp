@@ -203,7 +203,7 @@ bool FOGCombatCandidateEvaluation::PrepareModel(const FOGTurnBattle& B,const FOG
     if (!B.MechanismStates.IsEmpty() || !B.WorldCasts.IsEmpty() || !B.WorldDeliveryRoots.IsEmpty() ||
         !B.WorldProjectiles.IsEmpty() || !B.NativeFields.IsEmpty() || !B.FieldStatProjections.IsEmpty() ||
         !B.FieldRuleProjections.IsEmpty() || !B.DomainStatProjections.IsEmpty() || !B.DomainRuleProjections.IsEmpty() ||
-        !B.DomainConditionEffectIds.IsEmpty() || !B.DomainProjectionEvidenceJson.IsEmpty())
+        !B.DomainConditionEffectIds.IsEmpty() || !B.DomainConstructedPowerConsumers.IsEmpty() || !B.DomainProjectionEvidenceJson.IsEmpty())
         return Unavailable(TEXT("The encounter contains specialized, World, field or canonical Domain state outside this detached model."));
     if (B.State.Units.IsEmpty()) return Unavailable(TEXT("The encounter has no complete admitted participants."));
     Out.BaseExpansion=B.State.Units.Num();

@@ -5,6 +5,7 @@
 #include "Serialization/JsonWriter.h"
 #include "World/OGCivilizationLogisticsService.h"
 #include "World/OGDomainCoreService.h"
+#include "World/OGDomainConceptSynthesis.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGGatheringDispatch.h"
 #include "Misc/SecureHash.h"
@@ -258,14 +259,34 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         FOGCharacterSkillSelectionRequest Request; Request.ActorId=C.ActorId;
         Request.SubjectId=Entity(P,TEXT("subject_id"),C); Request.RequestId=C.Bindings.FindRef(TEXT("effect"));
         const TSharedPtr<FJsonObject>* Selections=nullptr;
-        if (!Request.SubjectId.IsValid() || !Request.RequestId.IsValid() || !P->TryGetObjectField(TEXT("selections"),Selections))
+        if (!Request.SubjectId.IsValid() || !Request.RequestId.IsValid())
         { Error=TEXT("Learned technique selection needs an actual subject and source-authored selected states."); return false; }
-        for (const auto& Pair:(*Selections)->Values)
+        if (P->HasField(TEXT("selections")))
         {
-            bool Selected=false;
-            if (!FOGContentId(Pair.Key).IsValid() || !Pair.Value || !Pair.Value->TryGetBool(Selected))
+            if (!P->TryGetObjectField(TEXT("selections"),Selections))
             { Error=TEXT("Learned selection maps actual skill IDs to explicit boolean states."); return false; }
-            Request.Selections.Add(FOGContentId(Pair.Key),Selected);
+            for (const auto& Pair:(*Selections)->Values)
+            {
+                bool Selected=false;
+                if (!FOGContentId(Pair.Key).IsValid() || !Pair.Value || !Pair.Value->TryGetBool(Selected))
+                { Error=TEXT("Learned selection maps actual skill IDs to explicit boolean states."); return false; }
+                Request.Selections.Add(FOGContentId(Pair.Key),Selected);
+            }
+        }
+        for (const TCHAR* Field:{TEXT("selected_skill_ids"),TEXT("deselected_skill_ids")})
+        {
+            if (!P->HasField(Field)) continue;
+            const TArray<TSharedPtr<FJsonValue>>* Skills=nullptr;
+            if (!P->TryGetArrayField(Field,Skills))
+            { Error=TEXT("Ordered learned selection requires actual technique identities."); return false; }
+            const bool Selected=FCString::Strcmp(Field,TEXT("selected_skill_ids"))==0;
+            for (const auto& Value:*Skills)
+            {
+                FString Id;
+                if (!Value || !Value->TryGetString(Id) || !FOGContentId(Id).IsValid() || Request.Selections.Contains(FOGContentId(Id)))
+                { Error=TEXT("A technique cannot have duplicated or competing selection decisions."); return false; }
+                Request.Selections.Add(FOGContentId(Id),Selected);
+            }
         }
         bool Applied=false;
         if (!FOGCharacterSkillSelectionService(Store,Host,KitBoundary).Execute(Request,C.WorldTick,Applied,Error)) return false;
@@ -289,7 +310,15 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         const auto Core=Entity(P,TEXT("core_id"),C),Target=Entity(P,TEXT("target_id"),C);
         if (Effect.Kind==TEXT("domain_operation"))
         {
-            if (!Service.ExecuteOperation(C.ActorId,Core,FOGContentId(Definition),Target,Request,C.WorldTick,Error,Host)) return false;
+            if (P->HasField(TEXT("concept_inputs")))
+            {
+                FOGDomainConceptConstructionRequest Construction; Construction.ActorId=C.ActorId; Construction.CoreId=Core;
+                Construction.TargetId=Target; Construction.RequestId=Request; Construction.OperationId=FOGContentId(Definition);
+                FOGContentId Concept;
+                if (!Construction.ReadInputs(P,Error) || !FOGDomainConceptSynthesisService::Execute(Store,Host,Construction,C.WorldTick,Concept,Error)) return false;
+                if (!Concept.IsValid()) { Error=TEXT("The Domain constructor returned no actual owned Concept identity."); return false; }
+            }
+            else if (!Service.ExecuteOperation(C.ActorId,Core,FOGContentId(Definition),Target,Request,C.WorldTick,Error,Host)) return false;
             Created.Add(Core); return true;
         }
         FOGDomainCoreFusionRecord Fusion;

@@ -19,6 +19,7 @@ class UOGRulerTurnCommand;
 class UOGGameCoreSubsystem;
 class FJsonObject;
 struct FOGPlayerTurnRule;
+struct FOGDomainConstructedPower;
 
 UENUM(BlueprintType)
 enum class EOGTurnBattleStatus : uint8
@@ -603,6 +604,9 @@ private:
     TMap<FOGEntityId,TArray<FOGNativeEffectModifier>> DomainStatProjections;
     TMap<FOGEntityId,TArray<FOGNativeContextualRule>> DomainRuleProjections;
     TSet<FOGContentId> DomainConditionEffectIds;
+    /** Retains actual source revisions for the life of this derived native
+     * projection. Recovery rebuilds it from the canonical construction receipt. */
+    TArray<TSharedPtr<FOGDomainConstructedPower>> DomainConstructedPowerConsumers;
     FString DomainProjectionEvidenceJson;
     static bool IsNativeEffectExclusivelyOwned(const FOGNativeEffectDefinition& Definition,
         const FOGNativeEffectInstance& Effect,const FOGEntityId& Owner);

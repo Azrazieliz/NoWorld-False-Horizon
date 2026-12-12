@@ -49,6 +49,16 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
     { if (!Id.IsValid() || Perspectives.Contains(Id)) { Error=TEXT("Invalid intelligence perspective identity."); return false; } Perspectives.Add(Id); }
     if (Perspective!=EOGIntelligencePerspective::WorldAuthor && !WorldContextScopes.IsEmpty())
     { Error=TEXT("An individual intelligence cannot project hidden canonical World state."); return false; }
+    if (bIncludeOwnLearnedTechniques && (MaximumOwnTechniquesExamined<=0 || MaximumOwnTechniqueEvidenceBytes<=0 ||
+        (PerspectiveEntityKind!=TEXT("ruler") && PerspectiveEntityKind!=TEXT("protagonist") &&
+            PerspectiveEntityKind!=TEXT("npc") && PerspectiveEntityKind!=TEXT("character_manifestation"))))
+    { Error=TEXT("Learned technique operands require the actual character perspective and explicit projection grants."); return false; }
+    if (bIncludeOwnedDomainConcepts && (PerspectiveEntityKind!=TEXT("ruler") || MaximumDomainCoresExamined<=0 ||
+        MaximumDomainConcepts<=0 || MaximumDomainContextBytes<=0))
+    { Error=TEXT("Core Concept operands require the actual Ruler's canonical Domain authority and explicit projection grants."); return false; }
+    if (bAllowDomainInquiries && (!bIncludeOwnedDomainConcepts || ExportedOperation.IsEmpty() || MaximumDomainInquiriesPerContext<=0 ||
+        MaximumDomainCandidates<=0 || MaximumDomainSelectedInputs<=0 || MaximumDomainEvidenceBytes<=0))
+    { Error=TEXT("Domain construction inquiry requires an operational export, actual controlled Concept context and explicit work/evidence grants."); return false; }
     if (!CombatModelFactKeys.IsEmpty())
     {
         if (ExportedOperation.IsEmpty() || MaximumCombatInquiriesPerContext<=0 || MaximumCombatScenarios<=0 ||
@@ -71,6 +81,10 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
         MaximumDispatchInquiriesPerContext<=0 || MaximumDispatchCandidates<=0 || MaximumDispatchParticipantSelections<=0 ||
         MaximumDispatchEvidenceBytes<=0))
     { Error=TEXT("Dispatch inquiry requires an actual export, projected semantic mission sources and explicit work/evidence grants."); return false; }
+    if (bAllowDevelopmentInquiries && (ExportedOperation.IsEmpty() || !bIncludeOwnLearnedTechniques ||
+        !ContextContentSystems.Contains(TEXT("character_advancement")) || MaximumDevelopmentInquiriesPerContext<=0 ||
+        MaximumDevelopmentCandidates<=0 || MaximumDevelopmentSelectedInputs<=0 || MaximumDevelopmentEvidenceBytes<=0))
+    { Error=TEXT("Construction inquiry requires actual own-technique knowledge, admitted development sources, an operational export and explicit work/evidence grants."); return false; }
     TSet<FName> Scopes;
     for (const auto& Scope:WorldContextScopes)
     {
@@ -102,16 +116,56 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
         {
             if (Slot.bAllowOwnedManifestation && !bIncludeOwnedDispatchContext)
             { Error=TEXT("An owned Manifestation role requires the actual current owner command-context projection."); return false; }
+            if (Slot.bAllowControlledCore && (!bIncludeOwnedDomainConcepts || Slot.EntityKind!=TEXT("domain_core")))
+            { Error=TEXT("A controlled Core role requires the exact current Domain authority projection."); return false; }
             if (Slot.Name.IsNone() || Slot.EntityKind.IsNone() || Slots.Contains(Slot.Name) ||
                 Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause"))
             { Error=TEXT("Intelligence participant slots must have distinct typed names outside reserved actor/cause bindings."); return false; }
             Slots.Add(Slot.Name);
         }
+        for (const auto& Slot:Op.ConceptSlots)
+        {
+            const auto* Core=Op.Slots.FindByPredicate([&](const auto& Value){return Value.Name==Slot.CoreSlot;});
+            if (!bIncludeOwnedDomainConcepts || Slot.Name.IsNone() || Slots.Contains(Slot.Name) ||
+                Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause") || !Core || !Core->bAllowControlledCore ||
+                Slot.MinimumSelections<0 || Slot.MaximumSelections<=0 || Slot.MinimumSelections>Slot.MaximumSelections)
+            { Error=TEXT("Concept operands require distinct roles, an actual controlled Core binding and source-owned input bounds."); return false; }
+            TSet<FOGContentId> Concepts;
+            for (const auto& Id:Slot.AllowedConcepts)
+            {
+                if (!Id.IsValid() || Concepts.Contains(Id))
+                { Error=TEXT("An admitted Concept role requires distinct actual identities."); return false; }
+                Concepts.Add(Id);
+            }
+            Slots.Add(Slot.Name);
+        }
         for (const auto& Slot:Op.ContentSlots)
         {
             if (Slot.Name.IsNone() || Slot.DefinitionSystem.IsNone() || Slots.Contains(Slot.Name) ||
-                Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause") || !ContextContentSystems.Contains(Slot.DefinitionSystem))
+                Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause") || !ContextContentSystems.Contains(Slot.DefinitionSystem) ||
+                Slot.MinimumSelections<0 || Slot.MaximumSelections<=0 || Slot.MinimumSelections>Slot.MaximumSelections)
             { Error=TEXT("Intelligence content roles require distinct names and an explicitly projected installed definition system."); return false; }
+            Slots.Add(Slot.Name);
+        }
+        for (const auto& Slot:Op.TechniqueSlots)
+        {
+            if (!bIncludeOwnLearnedTechniques || Slot.Name.IsNone() || Slots.Contains(Slot.Name) ||
+                Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause") || Slot.MinimumSelections<0 ||
+                Slot.MaximumSelections<=0 || Slot.MinimumSelections>Slot.MaximumSelections)
+            { Error=TEXT("Technique roles require explicit own learned context, distinct names and source-owned selection bounds."); return false; }
+            TSet<FName> Roles; TSet<FOGContentId> Skills;
+            for (FName Role:Slot.NativeRoles)
+            {
+                if ((Role!=TEXT("active") && Role!=TEXT("ultimate") && Role!=TEXT("passive")) || Roles.Contains(Role))
+                { Error=TEXT("A learned technique selector requires distinct actual native roles."); return false; }
+                Roles.Add(Role);
+            }
+            for (const auto& Skill:Slot.AllowedSkills)
+            {
+                if (!Skill.IsValid() || Skills.Contains(Skill))
+                { Error=TEXT("A learned technique selector requires distinct source skill identities."); return false; }
+                Skills.Add(Skill);
+            }
             Slots.Add(Slot.Name);
         }
         for (const auto& Effect:Op.Effects)
@@ -121,7 +175,7 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
     for (FName Op:DeterministicFallback)
     {
         const auto* Found=Operators.FindByPredicate([&](const auto& O){return O.OperatorId==Op;});
-        if (!Found || !Found->Slots.IsEmpty() || !Found->ContentSlots.IsEmpty())
+        if (!Found || !Found->Slots.IsEmpty() || !Found->ContentSlots.IsEmpty() || !Found->TechniqueSlots.IsEmpty() || !Found->ConceptSlots.IsEmpty())
         { Error=TEXT("A deterministic fallback may use only installed operators with unambiguous fixed participants."); return false; }
     }
     if (!ExportedOperation.IsEmpty())

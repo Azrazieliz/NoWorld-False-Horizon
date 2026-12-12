@@ -45,6 +45,30 @@ bool SameNativeRequirements(const TMap<FOGContentId,int32>& A,const TMap<FOGCont
     }
     return true;
 }
+bool ObserveSource(IOGWorldStore& Store,const FOGOptionalPackageHost& Host,
+    const FOGContentId& Id,FOGNativeContentChangeWitness& Out,FString& Error)
+{
+    Out.Id=Id;
+    if (!Store.TryReadContentPackageRecord(Id,Out.bHasRecord,Out.Record,Error)) return false;
+    if (Out.bHasRecord && !Store.ListPackageDependencies(Id,Out.Requirements,Error)) return false;
+    SortRequirements(Out.Requirements); Out.bHasNativeSnapshot=Host.DescribeMountedPackage(Id,Out.Native); return true;
+}
+bool SameObservedSources(const TArray<FOGNativeContentChangeWitness>& Left,const TArray<FOGNativeContentChangeWitness>& Right)
+{
+    if (Left.Num()!=Right.Num()) return false;
+    for (int32 I=0;I<Left.Num();++I)
+    {
+        const auto& A=Left[I]; const auto& B=Right[I];
+        if (A.Id!=B.Id || A.bHasRecord!=B.bHasRecord || A.bHasNativeSnapshot!=B.bHasNativeSnapshot ||
+            !SameRequirements(A.Requirements,B.Requirements)) return false;
+        if (A.bHasRecord && !FOGNativeContentLibrary::SameRecord(A.Record,B.Record)) return false;
+        if (A.bHasNativeSnapshot && (!SameSource(A.Native.Record,B.Native.Record) ||
+            A.Native.bContentAdmitted!=B.Native.bContentAdmitted ||
+            A.Native.bPhysicalResidencyConfirmed!=B.Native.bPhysicalResidencyConfirmed ||
+            !SameNativeRequirements(A.Native.RequiredPackages,B.Native.RequiredPackages))) return false;
+    }
+    return true;
+}
 bool RecognizedGroup(FName Value)
 {
     return Value==TEXT("worlds") || Value==TEXT("characters") || Value==TEXT("audio") ||
@@ -177,11 +201,11 @@ bool FOGNativeContentLibrary::Read(IOGWorldStore& Store,const FOGOptionalPackage
 }
 
 bool FOGNativeContentLibrary::ReviewDisable(IOGWorldStore& Store,const FOGOptionalPackageHost& Host,
-    const FOGContentId& Id,FOGNativeContentDisableReview& Out,FString& Error)
+    const FOGContentId& Id,int64 WorldTick,FOGNativeContentDisableReview& Out,FString& Error)
 {
     Out=FOGNativeContentDisableReview(); Error.Reset();
     FOGCanonicalReadStamp Before,After;
-    if (!IsInGameThread() || Store.IsWriteTransactionActive() || !Store.TryGetCanonicalReadStamp(Before))
+    if (!IsInGameThread() || WorldTick<0 || Store.IsWriteTransactionActive() || !Store.TryGetCanonicalReadStamp(Before))
     { Error=TEXT("Content changes require a stable read scope."); return false; }
     TArray<FOGContentId> Impact;
     if (!Host.DescribeDeactivationImpact(Id,Impact,Error)) return false;
@@ -190,34 +214,31 @@ bool FOGNativeContentLibrary::ReviewDisable(IOGWorldStore& Store,const FOGOption
     for (const auto& Key:Impact)
     {
         FOGNativeContentChangeWitness Source;
-        Source.Id=Key;
-        if (!Store.TryReadContentPackageRecord(Key,Source.bHasRecord,Source.Record,Error)) return false;
-        if (Source.bHasRecord && !Store.ListPackageDependencies(Key,Source.Requirements,Error)) return false;
-        SortRequirements(Source.Requirements);
-        Source.bHasNativeSnapshot=Host.DescribeMountedPackage(Key,Source.Native);
+        if (!ObserveSource(Store,Host,Key,Source,Error)) return false;
         Candidate.Affected.Add(MoveTemp(Source));
+    }
+    if (!FOGDomainConstructionDependencies::Read(Store,WorldTick,Impact,Candidate.DomainDependencies,Error)) return false;
+    for (const auto& Key:Candidate.DomainDependencies.Packages)
+    {
+        FOGNativeContentChangeWitness Source;
+        if (!ObserveSource(Store,Host,Key,Source,Error)) return false;
+        Candidate.RetainedDomainSources.Add(MoveTemp(Source));
     }
     if (!Store.TryGetCanonicalReadStamp(After) || Before!=After)
     { Error=TEXT("Content dependencies changed while the disabling review was being read."); return false; }
     Candidate.Affected.Sort([](const auto& A,const auto& B){return A.Id.ToString()<B.Id.ToString();});
+    Candidate.RetainedDomainSources.Sort([](const auto& A,const auto& B){return A.Id.ToString()<B.Id.ToString();});
     Out=MoveTemp(Candidate); return true;
 }
 
 bool FOGNativeContentDisableReview::Matches(const FOGNativeContentDisableReview& Other) const
 {
-    if (Target!=Other.Target || Affected.Num()!=Other.Affected.Num()) return false;
-    for (int32 I=0;I<Affected.Num();++I)
-    {
-        const auto& A=Affected[I]; const auto& B=Other.Affected[I];
-        if (A.Id!=B.Id || A.bHasRecord!=B.bHasRecord || A.bHasNativeSnapshot!=B.bHasNativeSnapshot ||
-            !SameRequirements(A.Requirements,B.Requirements)) return false;
-        if (A.bHasRecord && !FOGNativeContentLibrary::SameRecord(A.Record,B.Record)) return false;
-        if (A.bHasNativeSnapshot && (!SameSource(A.Native.Record,B.Native.Record) ||
-            A.Native.bContentAdmitted!=B.Native.bContentAdmitted ||
-            A.Native.bPhysicalResidencyConfirmed!=B.Native.bPhysicalResidencyConfirmed ||
-            !SameNativeRequirements(A.Native.RequiredPackages,B.Native.RequiredPackages))) return false;
-    }
-    return true;
+    return Target==Other.Target && SameObservedSources(Affected,Other.Affected) &&
+        SameObservedSources(RetainedDomainSources,Other.RetainedDomainSources) &&
+        DomainDependencies.bComplete==Other.DomainDependencies.bComplete &&
+        DomainDependencies.bHasRetainedReceipts==Other.DomainDependencies.bHasRetainedReceipts &&
+        DomainDependencies.bHasCurrentMarkers==Other.DomainDependencies.bHasCurrentMarkers &&
+        DomainDependencies.SourceWitness==Other.DomainDependencies.SourceWitness;
 }
 bool FOGNativeContentDisableReview::HasLiveConsumers() const
 { return Affected.ContainsByPredicate([](const auto& Source){return Source.bHasNativeSnapshot && Source.Native.ActiveLeaseCount>0;}); }

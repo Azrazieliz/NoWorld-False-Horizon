@@ -280,6 +280,8 @@ private:
     TWeakObjectPtr<UEditableTextBox> NativeRecordSearchWidget;
     FOGWorldEventCursor NativeRecordsBefore,NativeRecordsNext;
     TArray<FOGWorldEventCursor> NativeRecordsBack;
+    FOGKnowledgeFactCursor NativeKnowledgeBefore,NativeKnowledgeNext;
+    TArray<FOGKnowledgeFactCursor> NativeKnowledgeBack;
     FString OpenNativeRecordKey;
     FOGEntityId OpenNativeSourceEvent;
     FString NativeRecordsFeedback;

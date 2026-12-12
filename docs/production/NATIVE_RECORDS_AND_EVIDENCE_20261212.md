@@ -15,6 +15,8 @@ The four-part Records hub remains. Codex and the existing quest/dialogue journal
 | `Public/UI/OGGate12NativeRulerWidget.h` and corresponding implementation | Records state, native callbacks, lifecycle cleanup and destination routing |
 | `Private/Narrative/OGNarrativeChronicle.h` and implementation | One shared saved-memory receipt summary used by both the existing journal and general Chronicle |
 | `UI/OGReportPresentation` | Shared safe knowledge text, existing report evidence/deadline logic and published report-category fallback labels |
+| `Persistence/OGKnowledgeFactPage`, `IOGWorldStore::ListKnowledgeFactsPage` and SQLite implementation | Exact stored key continuation for current owner knowledge, with original fact decoding and historical alias checks |
+| `Database/Migrations/0022_knowledge_owner_continuation.sql` | Read indexes for owner/update ordering and owner/subject name lookup; no fact or receipt rewrite |
 
 ## Chronicle continuation
 
@@ -34,7 +36,11 @@ The interface reads the belief's own permitted textual summary. It never substit
 
 A source-event ID alone does not grant visibility. The source must exist in the Ruler's accessible Chronicle, precede the fact's update, and satisfy current time/ownership checks before the source button is offered. Opening the source re-reads those conditions.
 
-The native list filters by meaningful gameplay family, belief state and the actual player-facing title/body/subject/source. Rows appear incrementally without a fixed total display cap. The existing storage API currently returns all of one owner's KnowledgeFacts; this slice does not introduce database-level paging for Intelligence.
+The native list filters by meaningful gameplay family, belief state and the actual player-facing title/body/subject/source. `ListKnowledgeFactsPage` reads up to 128 current owned rows from SQLite for each interaction and the view emits up to 24 matches. The keyset order is update tick descending, exact stored fact spelling ascending, then stored subject identity ascending. The cursor preserves that spelling separately from `FName`, whose display spelling is not an authoritative SQL key. Empty filtered batches retain continuation, so searching can reach older matching knowledge without a fixed history cap.
+
+Each selected row is decoded through the original exact fact reader while the ordering SELECT retains its SQLite read snapshot. The existing `FName` identity resolver rejects ambiguous historical aliases, including an alias that lies on another page. Native evidence verification and per-page canonical read stamps remain mandatory. Only name facts for subjects and sources in the current page are looked up, using the same evidence checks; the latest confirmed usable name wins with an explicit lexical tie-break. Chronicle and single-source-event projection use this targeted lookup too.
+
+Migration 0022 adds the owner/update and owner/subject read indexes without changing knowledge or receipts. Store adapters without this paging implementation return an explicit unavailable result rather than silently materializing all facts. Page continuation reads current knowledge, not a long-lived historical snapshot: a belief updated ahead of an existing cursor appears again when the player refreshes the newest page. Query filters, owner/section changes and refresh reset continuation. SQL row batches do not impose a knowledge limit, and they are not a measured wall-time guarantee: evidence resolution and aliases for an individual subject can still require additional work. Reports retain their existing owner-list API.
 
 ## Reports and real actions
 

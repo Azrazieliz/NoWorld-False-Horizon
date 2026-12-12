@@ -3,6 +3,10 @@
 #include "Intelligence/OGIntelligenceContinuityService.h"
 #include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Intelligence/OGDispatchCandidateEvaluation.h"
+#include "Intelligence/OGIntelligenceLearnedTechniqueContext.h"
+#include "Intelligence/OGIntelligenceDomainConceptContext.h"
+#include "World/OGDomainConceptSynthesis.h"
+#include "Progression/OGCharacterAdvancementService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "World/OGStrategicOutcomeScope.h"
 #include "Dom/JsonObject.h"
@@ -141,6 +145,8 @@ void EvaluationFeedback(const FObject& State,const FObject& Context)
     if (State->TryGetObjectField(TEXT("last_evaluation"),Feedback)) Context->SetObjectField(TEXT("last_evaluation"),*Feedback);
     if (State->TryGetObjectField(TEXT("last_combat_inquiry"),Feedback)) Context->SetObjectField(TEXT("last_combat_inquiry"),*Feedback);
     if (State->TryGetObjectField(TEXT("last_dispatch_inquiry"),Feedback)) Context->SetObjectField(TEXT("last_dispatch_inquiry"),*Feedback);
+    if (State->TryGetObjectField(TEXT("last_development_inquiry"),Feedback)) Context->SetObjectField(TEXT("last_development_inquiry"),*Feedback);
+    if (State->TryGetObjectField(TEXT("last_domain_inquiry"),Feedback)) Context->SetObjectField(TEXT("last_domain_inquiry"),*Feedback);
 }
 bool RecordInquiryFeedback(IOGWorldStore& Store,const FOGIntelligencePreparedJob& P,
     const FOGAsterionInvocationResult& Result,const FObject& State,const TCHAR* Kind,int64 Count,
@@ -201,6 +207,30 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     Out->SetStringField(TEXT("perspective_kind"),Kind.ToString());
     Out->SetStringField(TEXT("perspective"),D.Perspective==EOGIntelligencePerspective::Individual?TEXT("individual_beliefs"):TEXT("world_author"));
     Out->SetStringField(TEXT("objective"),D.Objective.ToString());
+    if (D.bAllowDomainInquiries)
+    {
+        auto Inquiry=MakeShared<FJsonObject>(); Inquiry->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-domain-inquiry.v1"));
+        Inquiry->SetStringField(TEXT("kind"),TEXT("current_owned_concept_native_construction_qualification"));
+        Inquiry->SetStringField(TEXT("candidate_shape"),TEXT("independent_operator_bindings_without_after"));
+        Inquiry->SetBoolField(TEXT("acquisition_granted"),false); Inquiry->SetBoolField(TEXT("combat_outcome_prediction"),false);
+        Inquiry->SetNumberField(TEXT("maximum_inquiries_per_context"),D.MaximumDomainInquiriesPerContext);
+        Inquiry->SetNumberField(TEXT("maximum_candidates"),D.MaximumDomainCandidates);
+        Inquiry->SetNumberField(TEXT("maximum_selected_inputs"),D.MaximumDomainSelectedInputs);
+        Inquiry->SetNumberField(TEXT("maximum_evidence_bytes"),D.MaximumDomainEvidenceBytes);
+        Out->SetObjectField(TEXT("domain_inquiry_contract"),Inquiry);
+    }
+    if (D.bAllowDevelopmentInquiries)
+    {
+        auto Inquiry=MakeShared<FJsonObject>(); Inquiry->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-development-inquiry.v1"));
+        Inquiry->SetStringField(TEXT("kind"),TEXT("current_own_native_construction_qualification"));
+        Inquiry->SetStringField(TEXT("candidate_shape"),TEXT("independent_operator_bindings_without_after"));
+        Inquiry->SetBoolField(TEXT("acquisition_granted"),false); Inquiry->SetBoolField(TEXT("execution_boundary_evaluated"),false);
+        Inquiry->SetNumberField(TEXT("maximum_inquiries_per_context"),D.MaximumDevelopmentInquiriesPerContext);
+        Inquiry->SetNumberField(TEXT("maximum_candidates"),D.MaximumDevelopmentCandidates);
+        Inquiry->SetNumberField(TEXT("maximum_selected_inputs"),D.MaximumDevelopmentSelectedInputs);
+        Inquiry->SetNumberField(TEXT("maximum_evidence_bytes"),D.MaximumDevelopmentEvidenceBytes);
+        Out->SetObjectField(TEXT("development_inquiry_contract"),Inquiry);
+    }
     if (D.bAllowDispatchInquiries)
     {
         auto Inquiry=MakeShared<FJsonObject>(); Inquiry->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-dispatch-inquiry.v1"));
@@ -318,13 +348,13 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
             bool Relevant=false;
             if (!FOGStrategicRuleExecution::Evaluate(Store,Scope.RequirementsJson,C,Relevant,Error)) return false;
             if (!Relevant) continue;
-            bool Exists=false; FName Type; FString Text; int64 Updated=0;
-            if (!Store.TryReadEntity(Candidate,Exists,Type,Text,Updated,Error)) return false;
-            if (!Exists || Type!=Scope.EntityKind || Updated>Tick) continue;
+            bool Exists=false; FName Type; FString Text; int64 EntityRevision=0;
+            if (!Store.TryReadEntity(Candidate,Exists,Type,Text,EntityRevision,Error)) return false;
+            if (!Exists || Type!=Scope.EntityKind) continue;
             FObject Actual; if (!Parse(Text,Actual,Error)) return false;
             auto Item=MakeShared<FJsonObject>(); Item->SetStringField(TEXT("scope"),Scope.ScopeId.ToString());
             Item->SetStringField(TEXT("entity_id"),Candidate.ToString()); Item->SetStringField(TEXT("entity_kind"),Type.ToString());
-            Item->SetStringField(TEXT("updated_tick"),LexToString(Updated));
+            Item->SetStringField(TEXT("entity_revision"),LexToString(EntityRevision));
             auto Projection=MakeShared<FJsonObject>();
             for (FName Field:Scope.Fields) if (const auto* Value=Actual->Values.Find(Field.ToString())) Projection->SetField(Field.ToString(),*Value);
             Item->SetObjectField(TEXT("state"),Projection); WorldContext.Add(MakeShared<FJsonValueObject>(Item));
@@ -350,6 +380,20 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         Tick,D.MaximumContextContent,Content,ContentComplete,Error,ContentConsumers)) return false;
     Out->SetArrayField(TEXT("installed_content"),Content);
     Out->SetBoolField(TEXT("content_context_complete"),ContentComplete);
+    FObject Learned;
+    if (D.bIncludeOwnLearnedTechniques)
+    {
+        if (!FOGIntelligenceLearnedTechniqueContext::Project(Store,Host,Perspective,Tick,D.MaximumOwnTechniquesExamined,
+            D.MaximumOwnTechniqueEvidenceBytes,Learned,Error)) return false;
+        Out->SetObjectField(TEXT("own_learned_techniques"),Learned);
+    }
+    FObject Domains;
+    if (D.bIncludeOwnedDomainConcepts)
+    {
+        if (!FOGIntelligenceDomainConceptContext::Project(Store,Host,Perspective,Tick,D.MaximumDomainCoresExamined,
+            D.MaximumDomainConcepts,D.MaximumDomainContextBytes,Domains,Error)) return false;
+        Out->SetObjectField(TEXT("owned_domain_concepts"),Domains);
+    }
     TArray<TSharedPtr<FJsonValue>> Operations;
     for (const auto& Op:D.Operators)
     {
@@ -371,6 +415,15 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
                 if (Self || KnownSlot || (Slot.bAllowOwnedManifestation && OwnedManifestations.Contains(Candidate)))
                     Eligible.Add(MakeShared<FJsonValueString>(Candidate.ToString()));
             }
+            if (Slot.bAllowControlledCore)
+            {
+                if (!Domains) { Error=TEXT("The controlled Core role lacks its actual Domain authority context."); return false; }
+                for (const auto& Core:Domains->GetArrayField(TEXT("cores")))
+                {
+                    const FString CoreId=Core->AsObject()->GetStringField(TEXT("core_id"));
+                    if (!Eligible.ContainsByPredicate([&](const auto& Value){return Value->AsString()==CoreId;})) Eligible.Add(MakeShared<FJsonValueString>(CoreId));
+                }
+            }
             S->SetArrayField(TEXT("candidates"),Eligible); Slots.Add(MakeShared<FJsonValueObject>(S));
         }
         O->SetArrayField(TEXT("slots"),Slots);
@@ -380,6 +433,10 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
             auto S=MakeShared<FJsonObject>(); S->SetStringField(TEXT("name"),Slot.Name.ToString());
             S->SetStringField(TEXT("definition_system"),Slot.DefinitionSystem.ToString());
             S->SetBoolField(TEXT("prospective_introduction"),Slot.bProspectiveIntroduction);
+            S->SetNumberField(TEXT("minimum_selections"),Slot.MinimumSelections);
+            S->SetNumberField(TEXT("maximum_selections"),Slot.MaximumSelections);
+            S->SetBoolField(TEXT("allow_repeated_selections"),Slot.bAllowRepeatedSelections);
+            S->SetStringField(TEXT("binding_shape"),Slot.MinimumSelections==1 && Slot.MaximumSelections==1?TEXT("admission_id"):TEXT("ordered_admission_ids"));
             TArray<TSharedPtr<FJsonValue>> Candidates;
             for (const auto& Value:Content)
             {
@@ -393,7 +450,48 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
             }
             S->SetArrayField(TEXT("candidates"),Candidates); ContentSlots.Add(MakeShared<FJsonValueObject>(S));
         }
-        O->SetArrayField(TEXT("content_slots"),ContentSlots); Operations.Add(MakeShared<FJsonValueObject>(O));
+        O->SetArrayField(TEXT("content_slots"),ContentSlots);
+        TArray<TSharedPtr<FJsonValue>> TechniqueSlots;
+        for (const auto& Slot:Op.TechniqueSlots)
+        {
+            if (!Learned) { Error=TEXT("The technique role has no current self-owned learned projection."); return false; }
+            auto S=MakeShared<FJsonObject>(); S->SetStringField(TEXT("name"),Slot.Name.ToString());
+            S->SetStringField(TEXT("owner_id"),Perspective.ToString()); S->SetStringField(TEXT("binding_shape"),TEXT("ordered_learned_skill_ids"));
+            S->SetNumberField(TEXT("minimum_selections"),Slot.MinimumSelections); S->SetNumberField(TEXT("maximum_selections"),Slot.MaximumSelections);
+            S->SetBoolField(TEXT("allow_repeated_selections"),Slot.bAllowRepeatedSelections);
+            TArray<TSharedPtr<FJsonValue>> Candidates;
+            for (const auto& Value:Learned->GetArrayField(TEXT("entries")))
+            {
+                const auto Item=Value->AsObject(); const FOGContentId Skill(Item->GetStringField(TEXT("skill_id")));
+                const FName Role(*Item->GetStringField(TEXT("role")));
+                if ((!Slot.NativeRoles.IsEmpty() && !Slot.NativeRoles.Contains(Role)) ||
+                    (!Slot.AllowedSkills.IsEmpty() && !Slot.AllowedSkills.Contains(Skill))) continue;
+                Candidates.Add(MakeShared<FJsonValueString>(Skill.ToString()));
+            }
+            S->SetArrayField(TEXT("candidates"),Candidates); TechniqueSlots.Add(MakeShared<FJsonValueObject>(S));
+        }
+        O->SetArrayField(TEXT("technique_slots"),TechniqueSlots);
+        TArray<TSharedPtr<FJsonValue>> ConceptSlots;
+        for (const auto& Slot:Op.ConceptSlots)
+        {
+            if (!Domains) { Error=TEXT("The Concept role lacks its actual current controlled Core projection."); return false; }
+            auto S=MakeShared<FJsonObject>(); S->SetStringField(TEXT("name"),Slot.Name.ToString());
+            S->SetStringField(TEXT("core_slot"),Slot.CoreSlot.ToString()); S->SetStringField(TEXT("binding_shape"),TEXT("ordered_owned_concept_ids"));
+            S->SetNumberField(TEXT("minimum_selections"),Slot.MinimumSelections); S->SetNumberField(TEXT("maximum_selections"),Slot.MaximumSelections);
+            auto Candidates=MakeShared<FJsonObject>();
+            for (const auto& Value:Domains->GetArrayField(TEXT("cores")))
+            {
+                const auto Core=Value->AsObject(); TArray<TSharedPtr<FJsonValue>> Concepts;
+                for (const auto& Part:Core->GetArrayField(TEXT("concepts")))
+                {
+                    const FOGContentId Id(Part->AsObject()->GetStringField(TEXT("concept_id")));
+                    if (Slot.AllowedConcepts.IsEmpty() || Slot.AllowedConcepts.Contains(Id)) Concepts.Add(MakeShared<FJsonValueString>(Id.ToString()));
+                }
+                Candidates->SetArrayField(Core->GetStringField(TEXT("core_id")),Concepts);
+            }
+            S->SetObjectField(TEXT("candidates_by_core"),Candidates); ConceptSlots.Add(MakeShared<FJsonValueObject>(S));
+        }
+        O->SetArrayField(TEXT("concept_slots"),ConceptSlots); Operations.Add(MakeShared<FJsonValueObject>(O));
     }
     Out->SetArrayField(TEXT("operators"),Operations); return true;
 }
@@ -561,7 +659,8 @@ bool FOGIntelligenceService::RecordPrepared(const FOGIntelligencePreparedJob& P,
     FString PreviousGrounding; State->TryGetStringField(TEXT("grounding_stamp"),PreviousGrounding);
     if (PreviousGrounding!=P.GroundingStamp)
     { State->SetStringField(TEXT("replan_count"),TEXT("0")); State->SetStringField(TEXT("combat_inquiry_count"),TEXT("0"));
-        State->SetStringField(TEXT("dispatch_inquiry_count"),TEXT("0")); }
+        State->SetStringField(TEXT("dispatch_inquiry_count"),TEXT("0")); State->SetStringField(TEXT("development_inquiry_count"),TEXT("0"));
+        State->SetStringField(TEXT("domain_inquiry_count"),TEXT("0")); }
     State->SetStringField(TEXT("grounding_stamp"),P.GroundingStamp);
     State->SetStringField(TEXT("context_stamp"),P.ContextStamp); State->SetStringField(TEXT("context_json"),P.ContextJson);
     State->SetStringField(TEXT("status"),TEXT("running")); State->RemoveField(TEXT("failure_reason"));
@@ -583,13 +682,42 @@ struct FPlanNode
     FString Id;
     const FOGIntelligenceGameplayOperator* Operator=nullptr;
     TMap<FName,FOGEntityId> Bindings;
-    TMap<FName,FOGEntityId> ContentBindings;
+    TMap<FName,TArray<FOGEntityId>> ContentBindings;
+    TMap<FName,TArray<FOGContentId>> TechniqueBindings;
+    TMap<FName,TArray<FOGContentId>> ConceptBindings;
     TArray<FString> After;
 };
 bool Token(const FString& Text)
 {
     if (Text.IsEmpty() || Text.Len()>128) return false;
     for (TCHAR C:Text) if (!FChar::IsAlnum(C) && C!='_' && C!='-' && C!='.') return false;
+    return true;
+}
+bool OperandSelection(const FObject& Object,FName Name,int32 Minimum,int32 Maximum,bool Repeated,bool Array,
+    TArray<FString>& Out,FString& Error)
+{
+    Out.Reset(); const auto* Value=Object?Object->Values.Find(Name.ToString()):nullptr;
+    if (!Value || !*Value) { Error=TEXT("The proposal omitted a declared source operand role."); return false; }
+    if (Array)
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Values=nullptr;
+        if (!(*Value)->TryGetArray(Values) || Values->Num()<Minimum || Values->Num()>Maximum)
+        { Error=TEXT("An ordered source selection is outside its installed role cardinality."); return false; }
+        for (const auto& Entry:*Values)
+        {
+            FString Id;
+            if (!Entry || !Entry->TryGetString(Id) || (!Repeated && Out.Contains(Id)))
+            { Error=TEXT("An ordered source selection requires exact identities and explicit permission for repetition."); return false; }
+            Out.Add(Id);
+        }
+    }
+    else
+    {
+        FString Id;
+        if (!(*Value)->TryGetString(Id) || Minimum!=1 || Maximum!=1)
+        { Error=TEXT("A scalar source operand must select exactly one actual identity."); return false; }
+        Out.Add(Id);
+    }
     return true;
 }
 bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObject& Context,
@@ -609,7 +737,7 @@ bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObje
     {
         if (!Value || Value->Type!=EJson::Object) return false;
         const auto Row=Value->AsObject(); FPlanNode Node; FString Op;
-        if (!Keys(Row,{TEXT("id"),TEXT("operator"),TEXT("bindings"),TEXT("content_bindings"),TEXT("after")},Error) ||
+        if (!Keys(Row,{TEXT("id"),TEXT("operator"),TEXT("bindings"),TEXT("content_bindings"),TEXT("technique_bindings"),TEXT("concept_bindings"),TEXT("after")},Error) ||
             !Row->TryGetStringField(TEXT("id"),Node.Id) || !Token(Node.Id) || Nodes.Contains(Node.Id) ||
             !Row->TryGetStringField(TEXT("operator"),Op))
         { if (Error.IsEmpty()) Error=TEXT("The proposed plan has an invalid or repeated node identity."); return false; }
@@ -635,19 +763,73 @@ bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObje
         }
         const FObject* ContentBindings=nullptr;
         const bool HasContentBindings=Row->TryGetObjectField(TEXT("content_bindings"),ContentBindings);
-        if ((!HasContentBindings && !Node.Operator->ContentSlots.IsEmpty()) ||
+        if ((Row->HasField(TEXT("content_bindings")) && !HasContentBindings) ||
+            (!HasContentBindings && !Node.Operator->ContentSlots.IsEmpty()) ||
             (HasContentBindings && (*ContentBindings)->Values.Num()!=Node.Operator->ContentSlots.Num()))
         { Error=TEXT("The proposed operation must select exactly its declared installed content roles."); return false; }
         for (const auto& Slot:Node.Operator->ContentSlots)
         {
-            FString Selected;
-            if (!(*ContentBindings)->TryGetStringField(Slot.Name.ToString(),Selected)) return false;
+            TArray<FString> Selected;
+            if (!OperandSelection(*ContentBindings,Slot.Name,Slot.MinimumSelections,Slot.MaximumSelections,Slot.bAllowRepeatedSelections,
+                Slot.MinimumSelections!=1 || Slot.MaximumSelections!=1,Selected,Error)) return false;
             const auto& Slots=(*Operation)->AsObject()->GetArrayField(TEXT("content_slots"));
             const auto* Allowed=Slots.FindByPredicate([&](const auto& S){return S->AsObject()->GetStringField(TEXT("name"))==Slot.Name.ToString();});
-            if (!Allowed || !(*Allowed)->AsObject()->GetArrayField(TEXT("candidates")).ContainsByPredicate([&](const auto& C){return C->AsString()==Selected;}))
-            { Error=TEXT("The proposal selected content outside its actual semantic admission and perspective."); return false; }
-            FGuid Guid; if (!FGuid::Parse(Selected,Guid) || !Guid.IsValid()) return false;
-            Node.ContentBindings.Add(Slot.Name,FOGEntityId(Guid));
+            if (!Allowed) return false;
+            TArray<FOGEntityId> Ids;
+            for (const auto& Selection:Selected)
+            {
+                if (!(*Allowed)->AsObject()->GetArrayField(TEXT("candidates")).ContainsByPredicate([&](const auto& C){return C->AsString()==Selection;}))
+                { Error=TEXT("The proposal selected content outside its actual semantic admission and perspective."); return false; }
+                FGuid Guid; if (!FGuid::Parse(Selection,Guid) || !Guid.IsValid()) return false;
+                Ids.Add(FOGEntityId(Guid));
+            }
+            Node.ContentBindings.Add(Slot.Name,MoveTemp(Ids));
+        }
+        const FObject* TechniqueBindings=nullptr;
+        const bool HasTechniques=Row->TryGetObjectField(TEXT("technique_bindings"),TechniqueBindings);
+        if ((Row->HasField(TEXT("technique_bindings")) && !HasTechniques) ||
+            (!HasTechniques && !Node.Operator->TechniqueSlots.IsEmpty()) ||
+            (HasTechniques && (*TechniqueBindings)->Values.Num()!=Node.Operator->TechniqueSlots.Num()))
+        { Error=TEXT("The proposed operation must bind exactly its source-declared learned technique roles."); return false; }
+        for (const auto& Slot:Node.Operator->TechniqueSlots)
+        {
+            TArray<FString> Selected;
+            if (!OperandSelection(*TechniqueBindings,Slot.Name,Slot.MinimumSelections,Slot.MaximumSelections,
+                Slot.bAllowRepeatedSelections,true,Selected,Error)) return false;
+            const auto& Slots=(*Operation)->AsObject()->GetArrayField(TEXT("technique_slots"));
+            const auto* Allowed=Slots.FindByPredicate([&](const auto& S){return S->AsObject()->GetStringField(TEXT("name"))==Slot.Name.ToString();});
+            if (!Allowed) return false;
+            TArray<FOGContentId> Ids;
+            for (const auto& Selection:Selected)
+            {
+                if (!FOGContentId(Selection).IsValid() || !(*Allowed)->AsObject()->GetArrayField(TEXT("candidates")).ContainsByPredicate(
+                    [&](const auto& C){return C->AsString()==Selection;}))
+                { Error=TEXT("A proposed learned input is outside this perspective's actual earned technique authority."); return false; }
+                Ids.Add(FOGContentId(Selection));
+            }
+            Node.TechniqueBindings.Add(Slot.Name,MoveTemp(Ids));
+        }
+        const FObject* ConceptBindings=nullptr; const bool HasConcepts=Row->TryGetObjectField(TEXT("concept_bindings"),ConceptBindings);
+        if ((Row->HasField(TEXT("concept_bindings")) && !HasConcepts) || (!HasConcepts && !Node.Operator->ConceptSlots.IsEmpty()) ||
+            (HasConcepts && (*ConceptBindings)->Values.Num()!=Node.Operator->ConceptSlots.Num()))
+        { Error=TEXT("The proposed operation must bind exactly its source-declared owned Concept roles."); return false; }
+        for (const auto& Slot:Node.Operator->ConceptSlots)
+        {
+            const auto* Core=Node.Bindings.Find(Slot.CoreSlot); TArray<FString> Selected;
+            if (!Core || !OperandSelection(*ConceptBindings,Slot.Name,Slot.MinimumSelections,Slot.MaximumSelections,false,true,Selected,Error)) return false;
+            const auto& Slots=(*Operation)->AsObject()->GetArrayField(TEXT("concept_slots"));
+            const auto* Allowed=Slots.FindByPredicate([&](const auto& S){return S->AsObject()->GetStringField(TEXT("name"))==Slot.Name.ToString();});
+            const TArray<TSharedPtr<FJsonValue>>* Candidates=nullptr;
+            if (!Allowed || !(*Allowed)->AsObject()->GetObjectField(TEXT("candidates_by_core"))->TryGetArrayField(Core->ToString(),Candidates))
+            { Error=TEXT("The selected Core is outside this perspective's current Concept authority."); return false; }
+            TArray<FOGContentId> Ids;
+            for (const auto& Selection:Selected)
+            {
+                if (!FOGContentId(Selection).IsValid() || !Candidates->ContainsByPredicate([&](const auto& Value){return Value->AsString()==Selection;}))
+                { Error=TEXT("The selected Concept is outside the actual bound Core and source role."); return false; }
+                Ids.Add(FOGContentId(Selection));
+            }
+            Node.ConceptBindings.Add(Slot.Name,MoveTemp(Ids));
         }
         const TArray<TSharedPtr<FJsonValue>>* Predecessors=nullptr;
         if (!Row->TryGetArrayField(TEXT("after"),Predecessors)) return false;
@@ -692,6 +874,8 @@ FObject Fallback(const FOGIntelligencePreparedJob& P)
         Node->SetStringField(TEXT("operator"),P.Definition->DeterministicFallback[I].ToString());
         Node->SetObjectField(TEXT("bindings"),MakeShared<FJsonObject>());
         Node->SetObjectField(TEXT("content_bindings"),MakeShared<FJsonObject>());
+        Node->SetObjectField(TEXT("technique_bindings"),MakeShared<FJsonObject>());
+        Node->SetObjectField(TEXT("concept_bindings"),MakeShared<FJsonObject>());
         TArray<TSharedPtr<FJsonValue>> After;
         if (I>0) After.Add(MakeShared<FJsonValueString>(TEXT("fallback_")+LexToString(I-1)));
         Node->SetArrayField(TEXT("after"),After); Nodes.Add(MakeShared<FJsonValueObject>(Node));
@@ -699,6 +883,8 @@ FObject Fallback(const FOGIntelligencePreparedJob& P)
     Result->SetArrayField(TEXT("nodes"),Nodes); return Result;
 }
 bool ResolveValue(const TSharedPtr<FJsonValue>& Value,const TMap<FName,FOGEntityId>& Bindings,const TMap<FName,FOGContentId>& Content,
+    const TMap<FName,TArray<FOGContentId>>& ContentSequences,const TMap<FName,TArray<FOGContentId>>& Techniques,
+    const TMap<FName,TArray<FOGContentId>>& Concepts,
     TSharedPtr<FJsonValue>& Out,FString& Error)
 {
     if (!Value) return false;
@@ -717,31 +903,135 @@ bool ResolveValue(const TSharedPtr<FJsonValue>& Value,const TMap<FName,FOGEntity
             if (!Bound || !Bound->IsValid()) { Error=TEXT("An installed operation has an unresolved content binding."); return false; }
             Out=MakeShared<FJsonValueString>(Bound->ToString()); return true;
         }
+        if (Text.StartsWith(TEXT("$contents.")) || Text.StartsWith(TEXT("$techniques.")) || Text.StartsWith(TEXT("$concepts.")))
+        {
+            const bool Learned=Text.StartsWith(TEXT("$techniques.")),OwnedConcept=Text.StartsWith(TEXT("$concepts."));
+            const auto* Bound=(OwnedConcept?Concepts:Learned?Techniques:ContentSequences).Find(FName(*Text.RightChop(OwnedConcept?10:Learned?12:10)));
+            if (!Bound) { Error=TEXT("An installed operation has an unresolved ordered source operand."); return false; }
+            TArray<TSharedPtr<FJsonValue>> Values;
+            for (const auto& Id:*Bound) Values.Add(MakeShared<FJsonValueString>(Id.ToString()));
+            Out=MakeShared<FJsonValueArray>(Values); return true;
+        }
+        if (Text.StartsWith(TEXT("$technique.")) || Text.StartsWith(TEXT("$concept.")))
+        {
+            const bool Concept=Text.StartsWith(TEXT("$concept."));
+            const auto* Bound=(Concept?Concepts:Techniques).Find(FName(*Text.RightChop(Concept?9:11)));
+            if (!Bound || Bound->Num()!=1) { Error=TEXT("A scalar owned operand requires exactly one admitted actual source instance."); return false; }
+            Out=MakeShared<FJsonValueString>((*Bound)[0].ToString()); return true;
+        }
     }
     if (Value->Type==EJson::Object)
     {
         auto O=MakeShared<FJsonObject>();
         for (const auto& Pair:Value->AsObject()->Values)
-        { TSharedPtr<FJsonValue> V; if (!ResolveValue(Pair.Value,Bindings,Content,V,Error)) return false; O->SetField(Pair.Key,V); }
+        { TSharedPtr<FJsonValue> V; if (!ResolveValue(Pair.Value,Bindings,Content,ContentSequences,Techniques,Concepts,V,Error)) return false; O->SetField(Pair.Key,V); }
         Out=MakeShared<FJsonValueObject>(O); return true;
     }
     if (Value->Type==EJson::Array)
     {
         TArray<TSharedPtr<FJsonValue>> Rows;
         for (const auto& Row:Value->AsArray())
-        { TSharedPtr<FJsonValue> V; if (!ResolveValue(Row,Bindings,Content,V,Error)) return false; Rows.Add(V); }
+        { TSharedPtr<FJsonValue> V; if (!ResolveValue(Row,Bindings,Content,ContentSequences,Techniques,Concepts,V,Error)) return false; Rows.Add(V); }
         Out=MakeShared<FJsonValueArray>(Rows); return true;
     }
     Out=Value; return true;
 }
+bool ResolveOperands(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const UOGIntelligenceDefinition& D,
+    const FOGEntityId& Perspective,const FPlanNode& Node,const FObject& Current,FOGStrategicRuleContext& Step,
+    TMap<FName,FOGContentId>& Content,TMap<FName,TArray<FOGContentId>>& ContentSequences,
+    FObject& ContentEvidence,FObject& TechniqueEvidence,FString& Error)
+{
+    Content.Reset(); ContentSequences.Reset();
+    ContentEvidence=MakeShared<FJsonObject>(); TechniqueEvidence=MakeShared<FJsonObject>();
+    FOGIntelligenceContentAdmissionService Admission(Store,Host);
+    for (const auto& Slot:Node.Operator->ContentSlots)
+    {
+        TArray<FOGContentId> Ids; TArray<TSharedPtr<FJsonValue>> Evidence;
+        for (const auto& Selected:Node.ContentBindings.FindChecked(Slot.Name))
+        {
+            const auto* Entry=Current->GetArrayField(TEXT("installed_content")).FindByPredicate(
+                [&](const auto& Value){return Value->AsObject()->GetStringField(TEXT("admission_id"))==Selected.ToString();});
+            if (!Entry) { Error=TEXT("The selected content admission is absent from the retained canonical context."); return false; }
+            const auto Source=(*Entry)->AsObject(); FOGContentId Id;
+            if (!Admission.ResolveOperand(Selected,Source->GetStringField(TEXT("semantic_revision")),Slot.bProspectiveIntroduction,Step,Id,Error)) return false;
+            Ids.Add(Id); Evidence.Add(MakeShared<FJsonValueObject>(Source));
+        }
+        if (Ids.Num()==1) Content.Add(Slot.Name,Ids[0]);
+        if (Slot.MinimumSelections==1 && Slot.MaximumSelections==1) ContentEvidence->SetObjectField(Slot.Name.ToString(),Evidence[0]->AsObject());
+        else ContentEvidence->SetArrayField(Slot.Name.ToString(),Evidence);
+        ContentSequences.Add(Slot.Name,MoveTemp(Ids));
+    }
+    Step.Facts->SetObjectField(TEXT("content_bindings"),ContentEvidence);
+    if (!Node.Operator->TechniqueSlots.IsEmpty())
+    {
+        FObject Actual;
+        if (!FOGIntelligenceLearnedTechniqueContext::Project(Store,Host,Perspective,Step.WorldTick,D.MaximumOwnTechniquesExamined,
+            D.MaximumOwnTechniqueEvidenceBytes,Actual,Error)) return false;
+        const auto& Previous=Current->GetObjectField(TEXT("own_learned_techniques"))->GetArrayField(TEXT("entries"));
+        const auto& Now=Actual->GetArrayField(TEXT("entries"));
+        for (const auto& Slot:Node.Operator->TechniqueSlots)
+        {
+            TArray<TSharedPtr<FJsonValue>> Evidence;
+            for (const auto& Skill:Node.TechniqueBindings.FindChecked(Slot.Name))
+            {
+                const auto Matches=[&](const auto& Value){return Value->AsObject()->GetStringField(TEXT("skill_id"))==Skill.ToString();};
+                const auto* Before=Previous.FindByPredicate(Matches); const auto* After=Now.FindByPredicate(Matches);
+                if (!Before || !After || Canonical((*Before)->AsObject())!=Canonical((*After)->AsObject()))
+                { Error=TEXT("A selected learned input changed or became unavailable before this actual plan step."); return false; }
+                Evidence.Add(*After);
+            }
+            TechniqueEvidence->SetArrayField(Slot.Name.ToString(),Evidence);
+        }
+    }
+    Step.Facts->SetObjectField(TEXT("technique_bindings"),TechniqueEvidence);
+    auto ConceptEvidence=MakeShared<FJsonObject>();
+    if (!Node.Operator->ConceptSlots.IsEmpty() || Node.Operator->Slots.ContainsByPredicate([](const auto& Slot){return Slot.bAllowControlledCore;}))
+    {
+        FObject Actual;
+        if (!FOGIntelligenceDomainConceptContext::Project(Store,Host,Perspective,Step.WorldTick,D.MaximumDomainCoresExamined,
+            D.MaximumDomainConcepts,D.MaximumDomainContextBytes,Actual,Error)) return false;
+        const auto& Previous=Current->GetObjectField(TEXT("owned_domain_concepts"))->GetArrayField(TEXT("cores"));
+        const auto& Now=Actual->GetArrayField(TEXT("cores")); TMap<FName,FObject> SelectedCores;
+        for (const auto& Slot:Node.Operator->Slots)
+        {
+            if (!Slot.bAllowControlledCore) continue;
+            const auto Core=Node.Bindings.FindRef(Slot.Name);
+            const auto Matches=[&](const auto& Value){return Id(Value->AsObject(),TEXT("core_id"))==Core;};
+            const auto* Before=Previous.FindByPredicate(Matches); const auto* After=Now.FindByPredicate(Matches);
+            if (!Before || !After || Canonical((*Before)->AsObject())!=Canonical((*After)->AsObject()))
+            { Error=TEXT("The selected Core, actual Concept state or sovereign authority changed before this plan step."); return false; }
+            SelectedCores.Add(Slot.Name,(*After)->AsObject());
+        }
+        for (const auto& Slot:Node.Operator->ConceptSlots)
+        {
+            const auto* Core=SelectedCores.Find(Slot.CoreSlot);
+            if (!Core) { Error=TEXT("The selected Concept role has no current exact Core binding."); return false; }
+            auto Evidence=MakeShared<FJsonObject>(); Evidence->SetStringField(TEXT("core_id"),(*Core)->GetStringField(TEXT("core_id")));
+            Evidence->SetStringField(TEXT("source_witness"),(*Core)->GetStringField(TEXT("source_witness")));
+            Evidence->SetObjectField(TEXT("definition_provenance"),(*Core)->GetObjectField(TEXT("definition_provenance")));
+            TArray<TSharedPtr<FJsonValue>> Inputs;
+            for (const auto& Concept:Node.ConceptBindings.FindChecked(Slot.Name))
+            {
+                const auto* Found=(*Core)->GetArrayField(TEXT("concepts")).FindByPredicate(
+                    [&](const auto& Value){return Value->AsObject()->GetStringField(TEXT("concept_id"))==Concept.ToString();});
+                if (!Found) { Error=TEXT("A selected actual Concept became unavailable before the plan step."); return false; }
+                Inputs.Add(*Found);
+            }
+            Evidence->SetArrayField(TEXT("inputs"),Inputs); ConceptEvidence->SetObjectField(Slot.Name.ToString(),Evidence);
+        }
+    }
+    Step.Facts->SetObjectField(TEXT("concept_bindings"),ConceptEvidence); return true;
+}
 bool ResolveEffects(const FPlanNode& Node,const FOGStrategicRuleContext& C,
-    const TMap<FName,FOGContentId>& Content,TArray<FOGWorldStrategicEventEffect>& Effects,FObject& Receipt,FString& Error)
+    const TMap<FName,FOGContentId>& Content,const TMap<FName,TArray<FOGContentId>>& ContentSequences,
+    TArray<FOGWorldStrategicEventEffect>& Effects,FObject& Receipt,FString& Error)
 {
     Effects.Reset();
     for (const auto& Source:Node.Operator->Effects)
     {
         FObject Original; TSharedPtr<FJsonValue> Resolved;
-        if (!Parse(Source.PayloadJson,Original,Error) || !ResolveValue(MakeShared<FJsonValueObject>(Original),C.Bindings,Content,Resolved,Error)) return false;
+        if (!Parse(Source.PayloadJson,Original,Error) || !ResolveValue(MakeShared<FJsonValueObject>(Original),C.Bindings,Content,
+            ContentSequences,Node.TechniqueBindings,Node.ConceptBindings,Resolved,Error)) return false;
         FOGWorldStrategicEventEffect E=Source; E.PayloadJson=Json(Resolved->AsObject()); Effects.Add(E);
         FName Field=E.Kind==TEXT("individual_origin")?FName(TEXT("individual_origins")):E.Kind;
         if (Field==TEXT("individual_origins") || Field==TEXT("territorial_outcomes") || Field==TEXT("facility_outcomes") || Field==TEXT("geography_outcomes"))
@@ -828,7 +1118,6 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     ON_SCOPE_EXIT { if (Open) { FString Ignored; Store.RollbackTransaction(Ignored); } };
     TArray<TSharedPtr<FJsonValue>> Applied;
     TMap<FString,FOGEntityId> AppliedNodes;
-    FOGIntelligenceContentAdmissionService Admission(Store,Host);
     for (const auto& Node:Nodes)
     {
         FOGStrategicRuleContext Step=C;
@@ -838,18 +1127,9 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         if (const auto* Location=Step.Bindings.Find(TEXT("location"))) Step.LocationId=*Location;
         if (const auto* Territory=Step.Bindings.Find(TEXT("territory"))) Step.TerritoryId=*Territory;
         Step.Evidence=MakeShared<FJsonObject>(); Step.Facts=MakeShared<FJsonObject>(); Step.Facts->Values=C.Facts->Values;
-        TMap<FName,FOGContentId> Content; auto ContentEvidence=MakeShared<FJsonObject>();
-        for (const auto& Slot:Node.Operator->ContentSlots)
-        {
-            const auto Selected=Node.ContentBindings.FindRef(Slot.Name);
-            const auto* Entry=Current->GetArrayField(TEXT("installed_content")).FindByPredicate(
-                [&](const auto& Value){return Value->AsObject()->GetStringField(TEXT("admission_id"))==Selected.ToString();});
-            if (!Entry) { Error=TEXT("The selected content admission is absent from the retained canonical context."); return false; }
-            const auto Source=(*Entry)->AsObject(); FOGContentId Id;
-            if (!Admission.ResolveOperand(Selected,Source->GetStringField(TEXT("semantic_revision")),Slot.bProspectiveIntroduction,Step,Id,Error)) return false;
-            Content.Add(Slot.Name,Id); ContentEvidence->SetObjectField(Slot.Name.ToString(),Source);
-        }
-        Step.Facts->SetObjectField(TEXT("content_bindings"),ContentEvidence);
+        TMap<FName,FOGContentId> Content; TMap<FName,TArray<FOGContentId>> ContentSequences;
+        FObject ContentEvidence,TechniqueEvidence;
+        if (!ResolveOperands(Store,Host,D,P.PerspectiveId,Node,Current,Step,Content,ContentSequences,ContentEvidence,TechniqueEvidence,Error)) return false;
         bool Allowed=false;
         if (!FOGStrategicRuleExecution::Evaluate(Store,Node.Operator->RequirementsJson,Step,Allowed,Error)) return false;
         if (!Allowed) { Error=TEXT("An intelligence plan step no longer satisfies its actual gameplay prerequisites."); return false; }
@@ -864,10 +1144,12 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         Payload->SetObjectField(TEXT("definition_provenance"),State->GetObjectField(TEXT("definition_provenance")));
         Payload->SetObjectField(TEXT("world_state_inputs"),Step.Evidence);
         Payload->SetObjectField(TEXT("content_operands"),ContentEvidence);
+        Payload->SetObjectField(TEXT("technique_operands"),TechniqueEvidence);
+        Payload->SetObjectField(TEXT("concept_operands"),Step.Facts->GetObjectField(TEXT("concept_bindings")));
         Payload->SetStringField(TEXT("context_stamp"),P.ContextStamp); Payload->SetBoolField(TEXT("effects_applied"),true);
         Payload->SetBoolField(TEXT("deterministic_fallback"),Deterministic);
         TArray<FOGWorldStrategicEventEffect> Effects;
-        if (!ResolveEffects(Node,Step,Content,Effects,Payload,Error)) return false;
+        if (!ResolveEffects(Node,Step,Content,ContentSequences,Effects,Payload,Error)) return false;
         FOGWorldEvent Event; Event.EventId=NodeReceipt; Event.EventType=TEXT("world.strategic_resolved");
         Event.PrimaryEntity=P.PerspectiveId; Event.RelatedEntities={P.JobId,P.ThreadId,P.SourceEventId}; Event.WorldTick=Tick;
         for (const auto& Binding:Node.Bindings) Event.RelatedEntities.AddUnique(Binding.Value);
@@ -1070,6 +1352,308 @@ bool FOGIntelligenceService::EvaluateDispatchInquiry(const FOGIntelligencePrepar
     Feedback->SetStringField(TEXT("detail"),TEXT("Actual source-bound owner command previews; no future mission outcome or completion is predicted."));
     Feedback->SetBoolField(TEXT("is_conditional_simulation"),false); Feedback->SetObjectField(TEXT("command_admission_evidence"),Evidence);
     if (!RecordInquiryFeedback(Store,P,Result,State,TEXT("dispatch"),Count,Tick,Request,Feedback,Related,Error)) return false;
+    bRetry=true; return true;
+}
+
+bool FOGIntelligenceService::EvaluateDevelopmentInquiry(const FOGIntelligencePreparedJob& P,const FOGAsterionInvocationResult& Result,
+    int64 Tick,bool& bHandled,bool& bRetry,FString& Error)
+{
+    bHandled=false; bRetry=false;
+    if (!Result.bSucceeded || Result.bCancelled) return true;
+    FObject Reply; const FObject* Output=nullptr; FString Schema;
+    if (!Parse(Result.ReplyJson,Reply,Error) || !Reply->TryGetObjectField(TEXT("result"),Output)) return false;
+    if (!(*Output)->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-development-inquiry.v1")) return true;
+    bHandled=true; const auto Request=*Output;
+    FObject State,Current; FOGWorldEvent Cause;
+    if (!RevalidatePrepared(P,Tick,State,Current,Cause,Error)) return false;
+    if (Terminal(State)) return true;
+    const auto& D=*P.Definition; FString Stamp;
+    if (!D.bAllowDevelopmentInquiries || !Keys(Request,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("candidates")},Error) ||
+        Id(Request,TEXT("job_id"))!=P.JobId || !Request->TryGetStringField(TEXT("context_stamp"),Stamp) || Stamp!=P.ContextStamp)
+    { if (Error.IsEmpty()) Error=TEXT("The construction inquiry lacks its installed authority or exact request/context binding."); return false; }
+    int64 Count=0; FString CountText; State->TryGetStringField(TEXT("development_inquiry_count"),CountText);
+    if (!CountText.IsEmpty() && (!LexTryParseString(Count,*CountText) || Count<0))
+    { Error=TEXT("The construction inquiry work history is invalid."); return false; }
+    if (Count>=D.MaximumDevelopmentInquiriesPerContext)
+    { Error=TEXT("The responsibility exhausted its construction inquiry grant for these unchanged circumstances."); return false; }
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!Request->TryGetArrayField(TEXT("candidates"),Rows) || Rows->IsEmpty() || Rows->Num()>D.MaximumDevelopmentCandidates)
+    { Error=TEXT("The construction inquiry exceeds its complete candidate grant."); return false; }
+    auto Base=RuleContext(P.PerspectiveId,Cause,Tick,Current); Base.PackageHost=Host;
+    bool Eligible=false;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,D.EligibilityJson,Base,Eligible,Error)) return false;
+    if (!Eligible) { Error=TEXT("The current circumstances no longer admit this responsibility's construction inquiry."); return false; }
+    auto Evidence=MakeShared<FJsonObject>(); Evidence->SetStringField(TEXT("schema"),TEXT("noworld.development-candidate-evidence.v1"));
+    Evidence->SetStringField(TEXT("kind"),TEXT("current_own_native_construction_qualification"));
+    Evidence->SetBoolField(TEXT("acquisition_granted"),false); Evidence->SetBoolField(TEXT("commit_admission_complete"),false);
+    Evidence->SetBoolField(TEXT("execution_boundary_evaluated"),false); Evidence->SetBoolField(TEXT("root_consumption_evaluated"),false);
+    Evidence->SetBoolField(TEXT("post_learning_effects_evaluated"),false); Evidence->SetBoolField(TEXT("future_prediction"),false);
+    TArray<TSharedPtr<FJsonValue>> Outcomes; TArray<FOGEntityId> Sources; TSet<FString> CandidateIds; int64 SelectedInputs=0;
+    FOGIntelligenceContentAdmissionService Admission(Store,Host);
+    for (const auto& Value:*Rows)
+    {
+        if (!Value || Value->Type!=EJson::Object) { Error=TEXT("A construction candidate must be a typed operator selection."); return false; }
+        const auto Candidate=Value->AsObject(); FString Name;
+        if (!Keys(Candidate,{TEXT("id"),TEXT("operator"),TEXT("bindings"),TEXT("content_bindings"),TEXT("technique_bindings"),TEXT("concept_bindings")},Error) ||
+            !Candidate->TryGetStringField(TEXT("id"),Name) || !Token(Name) || CandidateIds.Contains(Name))
+        { if (Error.IsEmpty()) Error=TEXT("Construction alternatives require distinct exact candidate identities."); return false; }
+        CandidateIds.Add(Name);
+        // Each candidate is an independent alternative against the same actual
+        // state. Reusing an operator here does not authorize repeated execution.
+        auto NodeObject=MakeShared<FJsonObject>(); NodeObject->Values=Candidate->Values;
+        NodeObject->SetArrayField(TEXT("after"),{});
+        auto Proposal=MakeShared<FJsonObject>(); Proposal->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-proposal.v1"));
+        Proposal->SetArrayField(TEXT("nodes"),{MakeShared<FJsonValueObject>(NodeObject)});
+        TArray<FPlanNode> Nodes;
+        if (!Plan(Proposal,D,Current,Nodes,Error) || Nodes.Num()!=1) return false;
+        const auto& Node=Nodes[0];
+        if (Node.Operator->Effects.Num()!=1 || Node.Operator->Effects[0].Kind!=TEXT("character_advancement"))
+        { Error=TEXT("Construction inquiry supports a single canonical development effect, without executing other consequences."); return false; }
+        auto Step=Base; Step.Evidence=MakeShared<FJsonObject>(); Step.Facts=MakeShared<FJsonObject>(); Step.Facts->Values=Base.Facts->Values;
+        for (const auto& Binding:Node.Bindings) Step.Bindings.Add(Binding.Key,Binding.Value);
+        if (const auto* Subject=Step.Bindings.Find(TEXT("subject"))) Step.SubjectId=*Subject;
+        if (const auto* Target=Step.Bindings.Find(TEXT("target"))) Step.TargetId=*Target;
+        if (const auto* Location=Step.Bindings.Find(TEXT("location"))) Step.LocationId=*Location;
+        if (const auto* Territory=Step.Bindings.Find(TEXT("territory"))) Step.TerritoryId=*Territory;
+        TMap<FName,FOGContentId> Content; TMap<FName,TArray<FOGContentId>> ContentSequences;
+        FObject ContentEvidence,TechniqueEvidence;
+        if (!ResolveOperands(Store,Host,D,P.PerspectiveId,Node,Current,Step,Content,ContentSequences,ContentEvidence,TechniqueEvidence,Error)) return false;
+        auto Receipt=MakeShared<FJsonObject>(); TArray<FOGWorldStrategicEventEffect> Effects;
+        if (!ResolveEffects(Node,Step,Content,ContentSequences,Effects,Receipt,Error)) return false;
+        FObject Payload;
+        if (!Parse(Effects[0].PayloadJson,Payload,Error)) return false;
+        const auto Entity=[&](const TCHAR* Field)
+        {
+            FString Text; if (!Payload->TryGetStringField(Field,Text)) return FOGEntityId();
+            return FOGStrategicRuleExecution::ResolveEntity(Text.StartsWith(TEXT("$"))?Text.Mid(1):Text,Step);
+        };
+        FOGCharacterAdvancementRequest Development; Development.ActorId=P.PerspectiveId; Development.SubjectId=Entity(TEXT("subject_id"));
+        Development.SourceEventId=Entity(TEXT("source_event_id"));
+        Development.RequestId=Stable(P.JobId.ToString()+TEXT(":construction-inquiry:")+P.ContextStamp+TEXT(":")+Node.Id);
+        FString DefinitionId;
+        if (Development.SubjectId!=P.PerspectiveId || !Development.SourceEventId.IsValid() ||
+            !Payload->TryGetStringField(TEXT("definition_id"),DefinitionId) || !FOGContentId(DefinitionId).IsValid())
+        { Error=TEXT("A construction inquiry may qualify only its actual perspective and a real source event/definition."); return false; }
+        Development.DefinitionId=FOGContentId(DefinitionId);
+        bool SourceKnown=Development.SourceEventId==P.SourceEventId;
+        for (const auto& Fact:Current->GetArrayField(TEXT("knowledge")))
+            if (Id(Fact->AsObject(),TEXT("source_event"))==Development.SourceEventId) SourceKnown=true;
+        for (const auto& Technique:Current->GetObjectField(TEXT("own_learned_techniques"))->GetArrayField(TEXT("entries")))
+            if (Id(Technique->AsObject(),TEXT("learning_receipt_id"))==Development.SourceEventId) SourceKnown=true;
+        if (!SourceKnown) { Error=TEXT("A construction inquiry cannot inspect an unobserved developmental cause."); return false; }
+        const FObject* Selections=nullptr;
+        if (Payload->HasField(TEXT("selections")))
+        {
+            if (!Payload->TryGetObjectField(TEXT("selections"),Selections))
+            { Error=TEXT("Construction selections require named canonical input instances."); return false; }
+            for (const auto& Pair:(*Selections)->Values)
+            {
+                FString Text; const FName Role(*Pair.Key);
+                if (Role.IsNone() || Development.Selections.Contains(Role) || !Pair.Value || !Pair.Value->TryGetString(Text))
+                { Error=TEXT("The actual construction has an invalid canonical selection role."); return false; }
+                const auto Selected=FOGStrategicRuleExecution::ResolveEntity(Text.StartsWith(TEXT("$"))?Text.Mid(1):Text,Step);
+                if (!Selected.IsValid()) { Error=TEXT("A construction input instance is unavailable."); return false; }
+                Development.Selections.Add(Role,Selected);
+            }
+        }
+        if (!Development.ReadSkillInputs(Payload,TEXT("skill_inputs"),TEXT("skill_input_sequences"),Error)) return false;
+        int64 Inputs=static_cast<int64>(Development.SkillInputs.Num())+Development.Selections.Num();
+        for (const auto& Pair:Development.SkillInputSequences) Inputs+=Pair.Value.Num();
+        if (Inputs>D.MaximumDevelopmentSelectedInputs-SelectedInputs)
+        { Error=TEXT("The construction inquiry exceeds its complete selected-input work grant."); return false; }
+        SelectedInputs+=Inputs;
+        const auto* AdmissionEntry=Current->GetArrayField(TEXT("installed_content")).FindByPredicate([&](const auto& Entry)
+        {
+            const auto Item=Entry->AsObject();
+            return Item->GetStringField(TEXT("definition_system"))==TEXT("character_advancement") &&
+                Item->GetStringField(TEXT("definition_id"))==DefinitionId;
+        });
+        if (!AdmissionEntry) { Error=TEXT("The proposed developmental rule is outside its actual semantic discovery/admission."); return false; }
+        const auto Admitted=(*AdmissionEntry)->AsObject(); FOGContentId RuleId;
+        if (!Admission.ResolveOperand(Id(Admitted,TEXT("admission_id")),Admitted->GetStringField(TEXT("semantic_revision")),false,Step,RuleId,Error) ||
+            RuleId!=Development.DefinitionId) return false;
+        auto* Library=UOGDefinitionLibrary::Get(); const auto* Rule=Library?Cast<UOGCharacterAdvancementDefinition>(
+            Library->Resolve(UOGCharacterAdvancementDefinition::SystemId(),RuleId)):nullptr;
+        if (!Rule || Rule->Operations.IsEmpty() || Rule->Operations.ContainsByPredicate(
+            [](const auto& Operation){return Operation.Kind!=EOGCharacterAdvancementOperation::SkillInvention;}))
+        { Error=TEXT("This inquiry admits actual native skill/passive construction, not speculative Class, Factor or physical development."); return false; }
+        auto Outcome=MakeShared<FJsonObject>(); Outcome->SetStringField(TEXT("id"),Name);
+        Outcome->SetStringField(TEXT("operator"),Node.Operator->OperatorId.ToString()); Outcome->SetStringField(TEXT("definition_id"),DefinitionId);
+        Outcome->SetStringField(TEXT("source_event_id"),Development.SourceEventId.ToString()); Sources.AddUnique(Development.SourceEventId);
+        bool Allowed=false;
+        if (!FOGStrategicRuleExecution::Evaluate(Store,Node.Operator->RequirementsJson,Step,Allowed,Error)) return false;
+        FOGCharacterAdvancementQualification Qualification;
+        if (Allowed && !FOGCharacterAdvancementService(Store,Host).Qualify(Development,Tick,Qualification,Error)) return false;
+        Outcome->SetBoolField(TEXT("qualified_now"),Allowed && Qualification.bQualified);
+        Outcome->SetStringField(TEXT("availability"),Allowed && Qualification.bQualified?TEXT("supported_current_construction"):TEXT("current_prerequisites_not_established"));
+        // Unknown personal/World prerequisites do not become disclosed facts
+        // because a compiler queried them. Return actual constructed mechanics
+        // only after the real own-character qualification succeeds.
+        if (Allowed && Qualification.bQualified)
+        {
+            FObject Actual; const TArray<TSharedPtr<FJsonValue>>* Inventions=nullptr;
+            if (!Parse(Qualification.EvidenceJson,Actual,Error) ||
+                !Actual->TryGetArrayField(TEXT("skill_inventions"),Inventions) || Inventions->Num()!=Rule->Operations.Num())
+            { if (Error.IsEmpty()) Error=TEXT("The completed qualification did not retain every actual compiler output."); return false; }
+            TArray<TSharedPtr<FJsonValue>> Constructions;
+            for (const auto& Invention:*Inventions)
+            {
+                if (!Invention || Invention->Type!=EJson::Object) return false;
+                const auto Item=Invention->AsObject(); const FObject* Compilation=nullptr;
+                FObject Projection;
+                if (!Item->TryGetObjectField(TEXT("compilation"),Compilation) ||
+                    !FOGIntelligenceLearnedTechniqueContext::ProjectConstruction(*Compilation,D.MaximumDevelopmentEvidenceBytes,Projection,Error)) return false;
+                Projection->SetStringField(TEXT("operation_id"),Item->GetStringField(TEXT("operation_id")));
+                Projection->SetStringField(TEXT("grammar_id"),Item->GetStringField(TEXT("grammar_id")));
+                Projection->SetStringField(TEXT("prospective_skill_id"),Item->GetStringField(TEXT("output_skill_id")));
+                Constructions.Add(MakeShared<FJsonValueObject>(Projection));
+            }
+            Outcome->SetArrayField(TEXT("constructions"),Constructions);
+        }
+        Outcomes.Add(MakeShared<FJsonValueObject>(Outcome)); Evidence->SetArrayField(TEXT("candidates"),Outcomes);
+        FTCHARToUTF8 Bytes(*Json(Evidence));
+        if (Bytes.Length()>D.MaximumDevelopmentEvidenceBytes)
+        { Error=TEXT("The construction inquiry exceeds its complete evidence grant."); return false; }
+    }
+    auto Feedback=MakeShared<FJsonObject>(); Feedback->SetStringField(TEXT("availability"),TEXT("current_qualification_evidence"));
+    Feedback->SetBoolField(TEXT("is_conditional_simulation"),false); Feedback->SetObjectField(TEXT("construction_evidence"),Evidence);
+    if (!RecordInquiryFeedback(Store,P,Result,State,TEXT("development"),Count+1,Tick,Request,Feedback,Sources,Error)) return false;
+    bRetry=true; return true;
+}
+
+bool FOGIntelligenceService::EvaluateDomainInquiry(const FOGIntelligencePreparedJob& P,const FOGAsterionInvocationResult& Result,
+    int64 Tick,bool& bHandled,bool& bRetry,FString& Error)
+{
+    bHandled=false; bRetry=false;
+    if (!Result.bSucceeded || Result.bCancelled) return true;
+    FObject Reply; const FObject* Output=nullptr; FString Schema;
+    if (!Parse(Result.ReplyJson,Reply,Error) || !Reply->TryGetObjectField(TEXT("result"),Output)) return false;
+    if (!(*Output)->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-domain-inquiry.v1")) return true;
+    bHandled=true; const auto Request=*Output;
+    FObject State,Current; FOGWorldEvent Cause;
+    if (!RevalidatePrepared(P,Tick,State,Current,Cause,Error)) return false;
+    if (Terminal(State)) return true;
+    const auto& D=*P.Definition; FString Stamp;
+    if (!D.bAllowDomainInquiries || !Keys(Request,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("candidates")},Error) ||
+        Id(Request,TEXT("job_id"))!=P.JobId || !Request->TryGetStringField(TEXT("context_stamp"),Stamp) || Stamp!=P.ContextStamp)
+    { if (Error.IsEmpty()) Error=TEXT("The Domain inquiry lacks its installed authority or exact request/context binding."); return false; }
+    int64 Count=0; FString CountText; State->TryGetStringField(TEXT("domain_inquiry_count"),CountText);
+    if (!CountText.IsEmpty() && (!LexTryParseString(Count,*CountText) || Count<0 || CountText!=LexToString(Count)))
+    { Error=TEXT("The Domain construction inquiry history is invalid."); return false; }
+    if (Count>=D.MaximumDomainInquiriesPerContext)
+    { Error=TEXT("The responsibility exhausted its Domain inquiry grant for these unchanged circumstances."); return false; }
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    if (!Request->TryGetArrayField(TEXT("candidates"),Rows) || Rows->IsEmpty() || Rows->Num()>D.MaximumDomainCandidates)
+    { Error=TEXT("The Domain inquiry exceeds its complete candidate grant."); return false; }
+    auto Base=RuleContext(P.PerspectiveId,Cause,Tick,Current); Base.PackageHost=Host;
+    bool Eligible=false;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,D.EligibilityJson,Base,Eligible,Error)) return false;
+    if (!Eligible) { Error=TEXT("The current circumstances no longer admit this Domain construction responsibility."); return false; }
+    auto Evidence=MakeShared<FJsonObject>(); Evidence->SetStringField(TEXT("schema"),TEXT("noworld.domain-candidate-evidence.v1"));
+    Evidence->SetStringField(TEXT("kind"),TEXT("current_owned_concept_native_construction_qualification"));
+    Evidence->SetBoolField(TEXT("acquisition_granted"),false); Evidence->SetBoolField(TEXT("commit_admission_complete"),false);
+    Evidence->SetBoolField(TEXT("post_operation_availability_evaluated"),false); Evidence->SetBoolField(TEXT("combat_outcome_prediction"),false);
+    TArray<TSharedPtr<FJsonValue>> Outcomes; TArray<FOGEntityId> Cores; TSet<FString> CandidateIds; int64 SelectedInputs=0;
+    for (const auto& Value:*Rows)
+    {
+        if (!Value || Value->Type!=EJson::Object) { Error=TEXT("A Domain candidate must be a typed installed operator selection."); return false; }
+        const auto Candidate=Value->AsObject(); FString Name;
+        if (!Keys(Candidate,{TEXT("id"),TEXT("operator"),TEXT("bindings"),TEXT("content_bindings"),TEXT("technique_bindings"),TEXT("concept_bindings")},Error) ||
+            !Candidate->TryGetStringField(TEXT("id"),Name) || !Token(Name) || CandidateIds.Contains(Name))
+        { if (Error.IsEmpty()) Error=TEXT("Domain alternatives require distinct exact candidate identities."); return false; }
+        CandidateIds.Add(Name);
+        auto NodeObject=MakeShared<FJsonObject>(); NodeObject->Values=Candidate->Values; NodeObject->SetArrayField(TEXT("after"),{});
+        auto Proposal=MakeShared<FJsonObject>(); Proposal->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-proposal.v1"));
+        Proposal->SetArrayField(TEXT("nodes"),{MakeShared<FJsonValueObject>(NodeObject)}); TArray<FPlanNode> Nodes;
+        if (!Plan(Proposal,D,Current,Nodes,Error) || Nodes.Num()!=1) return false;
+        const auto& Node=Nodes[0];
+        if (Node.Operator->Effects.Num()!=1 || Node.Operator->Effects[0].Kind!=TEXT("domain_operation") || Node.Operator->ConceptSlots.IsEmpty())
+        { Error=TEXT("Domain inquiry supports one actual Core construction operation with explicit owned Concept roles."); return false; }
+        auto Step=Base; Step.Evidence=MakeShared<FJsonObject>(); Step.Facts=MakeShared<FJsonObject>(); Step.Facts->Values=Base.Facts->Values;
+        for (const auto& Binding:Node.Bindings) Step.Bindings.Add(Binding.Key,Binding.Value);
+        if (const auto* Subject=Step.Bindings.Find(TEXT("subject"))) Step.SubjectId=*Subject;
+        if (const auto* Target=Step.Bindings.Find(TEXT("target"))) Step.TargetId=*Target;
+        if (const auto* Location=Step.Bindings.Find(TEXT("location"))) Step.LocationId=*Location;
+        if (const auto* Territory=Step.Bindings.Find(TEXT("territory"))) Step.TerritoryId=*Territory;
+        TMap<FName,FOGContentId> Content; TMap<FName,TArray<FOGContentId>> ContentSequences;
+        FObject ContentEvidence,TechniqueEvidence;
+        if (!ResolveOperands(Store,Host,D,P.PerspectiveId,Node,Current,Step,Content,ContentSequences,ContentEvidence,TechniqueEvidence,Error)) return false;
+        auto Receipt=MakeShared<FJsonObject>(); TArray<FOGWorldStrategicEventEffect> Effects;
+        if (!ResolveEffects(Node,Step,Content,ContentSequences,Effects,Receipt,Error)) return false;
+        FObject Payload; if (!Parse(Effects[0].PayloadJson,Payload,Error)) return false;
+        const auto Entity=[&](const TCHAR* Field)
+        {
+            FString Text; if (!Payload->TryGetStringField(Field,Text)) return FOGEntityId();
+            return FOGStrategicRuleExecution::ResolveEntity(Text.StartsWith(TEXT("$"))?Text.Mid(1):Text,Step);
+        };
+        FOGDomainConceptConstructionRequest Construction; Construction.ActorId=P.PerspectiveId;
+        Construction.CoreId=Entity(TEXT("core_id")); Construction.TargetId=Entity(TEXT("target_id"));
+        Construction.RequestId=Stable(P.JobId.ToString()+TEXT(":domain-inquiry:")+P.ContextStamp+TEXT(":")+Node.Id);
+        FString Operation;
+        if (!Construction.CoreId.IsValid() || !Payload->TryGetStringField(TEXT("definition_id"),Operation) || !FOGContentId(Operation).IsValid() ||
+            !Construction.ReadInputs(Payload,Error))
+        { if (Error.IsEmpty()) Error=TEXT("The Domain inquiry requires its actual source operation and explicit Core Concept inputs."); return false; }
+        Construction.OperationId=FOGContentId(Operation);
+        const auto& CoreRows=Current->GetObjectField(TEXT("owned_domain_concepts"))->GetArrayField(TEXT("cores"));
+        const auto* CoreRow=CoreRows.FindByPredicate([&](const auto& Core){return Id(Core->AsObject(),TEXT("core_id"))==Construction.CoreId;});
+        if (!CoreRow) { Error=TEXT("The construction inquiry cannot inspect a Core outside current sovereign authority."); return false; }
+        int64 Inputs=0;
+        for (const auto& Pair:Construction.ConceptInputs) for (const auto& Concept:Pair.Value)
+        {
+            ++Inputs; bool Selected=false;
+            for (const auto& Slot:Node.Operator->ConceptSlots)
+                if (Node.Bindings.FindRef(Slot.CoreSlot)==Construction.CoreId && Node.ConceptBindings.FindChecked(Slot.Name).Contains(Concept)) Selected=true;
+            if (!Selected) { Error=TEXT("The candidate construction attempted an input outside its exact selected Core Concept roles."); return false; }
+        }
+        if (Inputs>D.MaximumDomainSelectedInputs-SelectedInputs)
+        { Error=TEXT("The Domain inquiry exceeds its complete selected-input work grant."); return false; }
+        SelectedInputs+=Inputs;
+        bool Allowed=false;
+        if (!FOGStrategicRuleExecution::Evaluate(Store,Node.Operator->RequirementsJson,Step,Allowed,Error)) return false;
+        FOGDomainConceptConstruction Qualification;
+        if (Allowed && !FOGDomainConceptSynthesisService::Review(Store,Host,Construction,Tick,Qualification,Error)) return false;
+        auto Outcome=MakeShared<FJsonObject>(); Outcome->SetStringField(TEXT("id"),Name);
+        Outcome->SetStringField(TEXT("operator"),Node.Operator->OperatorId.ToString()); Outcome->SetStringField(TEXT("core_id"),Construction.CoreId.ToString());
+        Outcome->SetStringField(TEXT("operation_id"),Operation); Outcome->SetBoolField(TEXT("qualified_now"),Allowed && Qualification.bQualified);
+        Outcome->SetStringField(TEXT("availability"),Allowed && Qualification.bQualified?TEXT("supported_current_construction"):TEXT("current_qualification_not_established"));
+        if (Allowed && Qualification.bQualified)
+        {
+            // Return the real executable construction only after actual owned
+            // qualification. Hidden predicates and their internal observations
+            // do not become discovered knowledge through this inquiry channel.
+            Outcome->SetStringField(TEXT("prospective_concept_id"),Qualification.ResultConcept.ConceptId.ToString());
+            Outcome->SetNumberField(TEXT("grade"),Qualification.ResultConcept.Grade);
+            Outcome->SetStringField(TEXT("constructor_id"),Qualification.Proof->GetStringField(TEXT("constructor_id")));
+            Outcome->SetStringField(TEXT("recipe_hash"),Qualification.Proof->GetStringField(TEXT("recipe_hash")));
+            const auto& Native=Qualification.Proof->GetObjectField(TEXT("construction_facts"))->GetObjectField(TEXT("native"));
+            auto Mechanics=MakeShared<FJsonObject>();
+            for (const auto& Pair:Native->Values)
+                for (const TCHAR* Field:{TEXT("PowerId"),TEXT("StatEffects"),TEXT("RuleEffects"),TEXT("GrantedCapabilities"),
+                    TEXT("RulerCommands"),TEXT("ConflictGroup"),TEXT("OverlapPolicy"),TEXT("Priority")})
+                    if (Pair.Key.Equals(Field,ESearchCase::IgnoreCase)) { Mechanics->SetField(Pair.Key,Pair.Value); break; }
+            Outcome->SetObjectField(TEXT("native_mechanics"),Mechanics);
+            auto* Library=UOGDefinitionLibrary::Get(); const auto* Profile=Library?Cast<UOGDomainProfileDefinition>(Library->Resolve(
+                UOGDomainProfileDefinition::SystemId(),FOGContentId((*CoreRow)->AsObject()->GetStringField(TEXT("profile_id"))))):nullptr;
+            const auto* Source=Profile?Profile->Operations.FindByPredicate([&](const auto& Op){return Op.OperationId==Construction.OperationId;}):nullptr;
+            if (!Source) { Error=TEXT("The qualified construction lost its actual paid operation source."); return false; }
+            Outcome->SetStringField(TEXT("reserve_cost_exact"),LexToString(Source->ReserveCost));
+            Outcome->SetBoolField(TEXT("allows_overdraw"),Source->bAllowOverdraw); Outcome->SetStringField(TEXT("overdraw_damage"),Source->OverdrawDamage.ToExactString());
+            TArray<TSharedPtr<FJsonValue>> Costs;
+            for (const auto& Cost:Source->ActorCosts)
+            {
+                auto Item=MakeShared<FJsonObject>(); Item->SetStringField(TEXT("resource_id"),Cost.ResourceId.ToString());
+                Item->SetStringField(TEXT("amount_exact"),LexToString(Cost.Amount)); Costs.Add(MakeShared<FJsonValueObject>(Item));
+            }
+            Outcome->SetArrayField(TEXT("actor_costs"),Costs);
+        }
+        Cores.AddUnique(Construction.CoreId); Outcomes.Add(MakeShared<FJsonValueObject>(Outcome)); Evidence->SetArrayField(TEXT("candidates"),Outcomes);
+        const FTCHARToUTF8 Bytes(*Json(Evidence));
+        if (Bytes.Length()>D.MaximumDomainEvidenceBytes)
+        { Error=TEXT("The Domain inquiry exceeds its complete evidence grant."); return false; }
+    }
+    auto Feedback=MakeShared<FJsonObject>(); Feedback->SetStringField(TEXT("availability"),TEXT("current_qualification_evidence"));
+    Feedback->SetBoolField(TEXT("is_conditional_simulation"),false); Feedback->SetObjectField(TEXT("construction_evidence"),Evidence);
+    if (!RecordInquiryFeedback(Store,P,Result,State,TEXT("domain"),Count+1,Tick,Request,Feedback,Cores,Error)) return false;
     bRetry=true; return true;
 }
 

@@ -146,6 +146,8 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
                 {
                     if (!Service.EvaluateCombatInquiry(Job->Prepared,Result,C->GetOwnedNativeEncounter(),Tick,Inquiry,InquiryRetry,E)) return false;
                     if (!Inquiry && !Service.EvaluateDispatchInquiry(Job->Prepared,Result,Tick,Inquiry,InquiryRetry,E)) return false;
+                    if (!Inquiry && !Service.EvaluateDevelopmentInquiry(Job->Prepared,Result,Tick,Inquiry,InquiryRetry,E)) return false;
+                    if (!Inquiry && !Service.EvaluateDomainInquiry(Job->Prepared,Result,Tick,Inquiry,InquiryRetry,E)) return false;
                     return Inquiry || Service.Settle(Job->Prepared,Result,Tick,Effects,E);
                 },Error);
                 if (!Applied)

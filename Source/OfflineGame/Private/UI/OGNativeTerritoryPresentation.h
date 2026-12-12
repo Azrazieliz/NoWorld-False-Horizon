@@ -86,7 +86,7 @@ inline FString BlockedLabel(FName Reason)
     if (Reason==TEXT("resources")) return TEXT("You do not currently have the required resources.");
     if (Reason==TEXT("reconstitution")) return TEXT("Select the completed local recovery Project required for this lost heart.");
     if (Reason==TEXT("target")) return TEXT("The selected target is no longer available.");
-    if (Reason==TEXT("concept_construction")) return TEXT("This action needs an explicit Concept construction with its actual inputs.");
+    if (Reason==TEXT("concept_construction")) return TEXT("This operation requires an explicit selection of its source Concepts.");
     return TEXT("This action is currently unavailable.");
 }
 }

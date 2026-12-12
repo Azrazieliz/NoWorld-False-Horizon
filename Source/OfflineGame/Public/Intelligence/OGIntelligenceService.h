@@ -45,6 +45,10 @@ public:
         const FOGTurnBattle* Battle,int64 Tick,bool& bHandled,bool& bRetry,FString& Error);
     bool EvaluateDispatchInquiry(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
         int64 Tick,bool& bHandled,bool& bRetry,FString& Error);
+    bool EvaluateDevelopmentInquiry(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
+        int64 Tick,bool& bHandled,bool& bRetry,FString& Error);
+    bool EvaluateDomainInquiry(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
+        int64 Tick,bool& bHandled,bool& bRetry,FString& Error);
     bool Cancel(const FOGEntityId& Job,int64 Tick,const FString& Reason,FString& Error);
     bool Defer(const FOGIntelligencePreparedJob& Prepared,const FOGAsterionInvocationResult& Result,
         int64 Tick,const FString& Reason,bool& bRetry,FString& Error);

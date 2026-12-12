@@ -1226,14 +1226,14 @@ bool FOGLogisticsManagement::ReviewResourceShipment(IOGWorldStore& Store,FOGOpti
     auto Witness=MakeShared<FJsonObject>(); Put(Witness,TEXT("owner"),Request.OwnerId); Put(Witness,TEXT("provider"),Request.ProviderId);
     Put(Witness,TEXT("source_owner"),Source); Put(Witness,TEXT("destination_owner"),Request.DestinationOwnerId);
     Witness->SetStringField(TEXT("epoch"),LexToString(Stamp.DatabaseEpoch));
-    // Keep actual subject identities/revisions, not the advancing clock, in the
-    // stale-review witness. Native execution still owns all eligibility checks.
+    // Measure the reviewed entities, balances, capacity and route facts.
+    // Generic revisions also change for unrelated updates to these entities.
     for (const auto& Id:{Request.ProviderId,Source,Request.DestinationOwnerId})
     {
         bool Found=false; FName Kind; FString State; int64 Revision=0;
         if (!Store.TryReadEntity(Id,Found,Kind,State,Revision,Error)) return false;
         if (!Found) { Error=TEXT("A shipment participant is no longer available."); return false; }
-        PutTick(Witness,*Id.ToString(),Revision);
+        Witness->SetStringField(Id.ToString(),Kind.ToString());
     }
     TArray<FOGProjectResourceCost> Cargo;
     if (!AggregateLogisticsResources(Request.Cargo,Cargo,Error) || Cargo.IsEmpty())
@@ -1278,8 +1278,18 @@ bool FOGLogisticsManagement::ReviewResourceShipment(IOGWorldStore& Store,FOGOpti
         if (!RouteGeometry(Store,Route,Definition->Plan,Context,Leg.bCurrentlyConnected,Error)) return false;
         auto LegSource=MakeShared<FJsonObject>(); Put(LegSource,TEXT("route"),RouteId); Put(LegSource,TEXT("origin"),Route.OriginLocationId);
         Put(LegSource,TEXT("destination"),Route.DestinationLocationId); Put(LegSource,TEXT("route_owner"),Route.OwnerEntityId);
+        Put(LegSource,TEXT("origin_reality"),Route.OriginRealityId); Put(LegSource,TEXT("destination_reality"),Route.DestinationRealityId);
         LegSource->SetObjectField(TEXT("definition"),Provenance); LegSource->SetStringField(TEXT("route_state"),Route.StateJson);
-        LegSource->SetStringField(TEXT("status"),Route.Status.ToString()); PutTick(LegSource,TEXT("route_revision_tick"),Route.LatestKnownWorldTick);
+        LegSource->SetStringField(TEXT("status"),Route.Status.ToString());
+        PutTick(LegSource,TEXT("duration"),Leg.AuthoredDuration); LegSource->SetBoolField(TEXT("local_duration"),Leg.bLocalDuration);
+        LegSource->SetNumberField(TEXT("risk_bps"),Leg.KnownRiskBps);
+        TArray<TSharedPtr<FJsonValue>> AuthoredCharges;
+        for (const auto& Cost:Leg.DepartureCosts)
+        {
+            auto Charge=MakeShared<FJsonObject>(); Charge->SetStringField(TEXT("resource"),Cost.ResourceId.ToString());
+            PutTick(Charge,TEXT("amount"),Cost.Amount); AuthoredCharges.Add(MakeShared<FJsonValueObject>(Charge));
+        }
+        LegSource->SetArrayField(TEXT("charge_terms"),AuthoredCharges);
         LegSource->SetStringField(TEXT("load"),Leg.Load.ToExactString()); LegSource->SetStringField(TEXT("route_capacity"),Leg.RouteCapacity.ToExactString());
         LegSource->SetStringField(TEXT("provider_capacity"),Leg.ProviderCapacity.ToExactString()); LegSource->SetBoolField(TEXT("connected"),Leg.bCurrentlyConnected);
         if (I==0)

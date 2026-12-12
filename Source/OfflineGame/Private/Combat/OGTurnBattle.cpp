@@ -88,6 +88,7 @@ bool FOGTurnBattle::Initialize(
     DomainStatProjections.Reset();
     DomainRuleProjections.Reset();
     DomainConditionEffectIds.Reset();
+    DomainConstructedPowerConsumers.Reset();
     NativeRuleBudgets.Reset(); NativeDamageRuleContext.Reset(); NativeDamageRecipientPath.Reset();
     DomainProjectionEvidenceJson.Reset();
     State.WorldElapsedMilliseconds=0;
