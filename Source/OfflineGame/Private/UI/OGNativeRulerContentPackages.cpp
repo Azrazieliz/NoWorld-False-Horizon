@@ -22,6 +22,7 @@
 #include "UI/OGReactiveUiSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Misc/Paths.h"
+#include "HAL/FileManager.h"
 
 namespace
 {
@@ -66,8 +67,26 @@ bool MatchesFilter(const FOGNativeContentLibraryEntry& Entry,int32 Filter)
 }
 }
 
+void UOGGate12NativeRulerWidget::ClearExternalContentReview()
+{
+    // Do not race an Android document provider still writing its uniquely staged file.
+    if (!ExternalContentStage.IsEmpty())
+    {
+        FString Detail;
+        if (FOGAndroidBackupDocumentBridge::GetTransferState(Detail)!=TEXT("pending_import"))
+            IFileManager::Get().Delete(*ExternalContentStage,false,true,true);
+    }
+    ExternalContentStage.Reset(); ExternalContentSource.Reset(); bExternalContentReview=false;
+}
+
+void UOGGate12NativeRulerWidget::HandleExternalContentSource(const FText& Source)
+{
+    if (bExternalContentReview && RetainedContentTarget.IsValid()) ExternalContentSource=Source.ToString();
+}
+
 void UOGGate12NativeRulerWidget::ClearContentPackageReview()
 {
+    ClearExternalContentReview(); RetainedContentReviewToken.Invalidate();
     ContentDisableReview=FOGNativeContentDisableReview();
     RetainedContentTarget=FOGContentId(); RetainedContentCurrent=FOGContentPackageRecord();
     RetainedContentChoices.Reset(); PendingRetainedContentChoice=INDEX_NONE;
@@ -244,8 +263,33 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
             const auto& Choice=RetainedContentChoices[PendingRetainedContentChoice];
             AddMessage(Rows,FString::Printf(TEXT("Select retained version %d?"),Choice.Version),22,ContentGold);
             AddMessage(Rows,TEXT("The saved copy will be checked before replacing the selected installation. Your owned characters and saved history remain intact. Enable the content separately when it is ready."),17);
-            AddAction(Rows,TEXT("VERIFY AND RESTORE"),TEXT("package/confirm-retained"),Choice.bFilePresent);
-            AddAction(Rows,TEXT("CHOOSE ANOTHER VERSION"),TEXT("package/back-retained"));
+            if (bExternalContentReview)
+            {
+                AddMessage(Rows,TEXT("Choose an archive containing this exact previously installed revision. It must match the original authenticated content. A different file cannot replace it."),17,ContentMuted);
+#if PLATFORM_ANDROID
+                AddAction(Rows,ExternalContentStage.IsEmpty()?TEXT("CHOOSE FILE"):TEXT("CHOOSE ANOTHER FILE"),TEXT("package/pick-external/")+RetainedContentReviewToken.ToString());
+                if (!ExternalContentStage.IsEmpty())
+                {
+                    AddMessage(Rows,FOGAndroidBackupDocumentBridge::HasCompletedImport(ExternalContentStage)?
+                        TEXT("File received. Verify and install it."):TEXT("Complete the file selection in Android Files, then verify the received file."),16,ContentMuted);
+                    AddAction(Rows,TEXT("VERIFY RECEIVED FILE"),TEXT("package/confirm-external/")+RetainedContentReviewToken.ToString());
+                }
+#else
+                auto* Path=WidgetTree->ConstructWidget<UEditableTextBox>();
+                Path->SetHintText(FText::FromString(TEXT("Absolute path to the content archive (.pak)")));
+                Path->SetText(FText::FromString(ExternalContentSource)); FOGNativeUiStyle::StyleSearch(*Path);
+                Path->OnTextChanged.AddDynamic(this,&ThisClass::HandleExternalContentSource);
+                Rows->AddChildToVerticalBox(Path)->SetPadding(FMargin(0,8));
+                AddAction(Rows,TEXT("VERIFY AND INSTALL FILE"),TEXT("package/confirm-external/")+RetainedContentReviewToken.ToString());
+#endif
+                AddAction(Rows,TEXT("BACK TO VERSION"),TEXT("package/back-external"));
+            }
+            else
+            {
+                AddAction(Rows,TEXT("VERIFY AND RESTORE"),TEXT("package/confirm-retained/")+RetainedContentReviewToken.ToString(),Choice.bFilePresent);
+                AddAction(Rows,TEXT("REPAIR FROM ARCHIVE"),TEXT("package/external-review/")+RetainedContentReviewToken.ToString());
+                AddAction(Rows,TEXT("CHOOSE ANOTHER VERSION"),TEXT("package/back-retained"));
+            }
         }
         else
         {
@@ -257,7 +301,7 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
                 Label+=Choice.Version==RetainedContentCurrent.Version&&Choice.ContentHash==RetainedContentCurrent.ContentHash?
                     TEXT(" · Repair current selection"):Choice.Version>RetainedContentCurrent.Version?TEXT(" · Newer retained copy"):TEXT(" · Earlier retained copy");
                 Label+=Choice.bFilePresent?TEXT(" · Copy found"):TEXT(" · File missing");
-                AddAction(Rows,Label,TEXT("package/choose-retained/")+FString::FromInt(I),Choice.bFilePresent);
+                AddAction(Rows,Label,TEXT("package/choose-retained/")+FString::FromInt(I));
             }
             if (RetainedContentChoices.IsEmpty()) AddMessage(Rows,TEXT("No retained copies are available on this device."),17,ContentMuted);
         }
@@ -453,16 +497,45 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     if (RetainedContentTarget.IsValid())
     {
         if (Action==TEXT("package/back-retained"))
-        { PendingRetainedContentChoice=INDEX_NONE; RebuildContentPackageRows(); return; }
+        { ClearExternalContentReview(); RetainedContentReviewToken.Invalidate(); PendingRetainedContentChoice=INDEX_NONE; RebuildContentPackageRows(); return; }
+        if (Action==TEXT("package/back-external"))
+        { ClearExternalContentReview(); RetainedContentReviewToken=FGuid::NewGuid(); RebuildContentPackageRows(); return; }
         if (Action.StartsWith(TEXT("package/choose-retained/")))
         {
             const FString IndexText=Action.Mid(FString(TEXT("package/choose-retained/")).Len());
             const int32 Index=FCString::Atoi(*IndexText);
-            if (IndexText==FString::FromInt(Index) && RetainedContentChoices.IsValidIndex(Index) && RetainedContentChoices[Index].bFilePresent)
-            { PendingRetainedContentChoice=Index; RebuildContentPackageRows(); }
+            if (IndexText==FString::FromInt(Index) && RetainedContentChoices.IsValidIndex(Index))
+            { ClearExternalContentReview(); PendingRetainedContentChoice=Index; RetainedContentReviewToken=FGuid::NewGuid(); RebuildContentPackageRows(); }
             return;
         }
-        if (Action!=TEXT("package/confirm-retained")) return;
+        if (!RetainedContentReviewToken.IsValid() || !RetainedContentChoices.IsValidIndex(PendingRetainedContentChoice)) return;
+        const FString Token=RetainedContentReviewToken.ToString();
+        if (Action==TEXT("package/external-review/")+Token)
+        { ClearExternalContentReview(); bExternalContentReview=true; RetainedContentReviewToken=FGuid::NewGuid(); RebuildContentPackageRows(); return; }
+#if PLATFORM_ANDROID
+        if (bExternalContentReview && Action==TEXT("package/pick-external/")+Token)
+        {
+            FString Detail;
+            const auto State=FOGAndroidBackupDocumentBridge::GetTransferState(Detail);
+            if (State==TEXT("pending_import") || State==TEXT("pending_export"))
+            { ContentPackageFeedback=TEXT("Finish the current file transfer first."); RebuildContentPackageRows(); return; }
+            const FString Root=FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("OfflineGame/PackageIntake")));
+            auto& Files=IFileManager::Get();
+            // The directory is exclusively temporary package intake, never installed content or saves.
+            TArray<FString> Old; Files.FindFiles(Old,*FPaths::Combine(Root,TEXT("intake-*.pak")),true,false);
+            for (const auto& Name:Old) Files.Delete(*FPaths::Combine(Root,Name),false,true,true);
+            ExternalContentStage=FPaths::Combine(Root,TEXT("intake-")+FGuid::NewGuid().ToString()+TEXT(".pak"));
+            if (!Files.MakeDirectory(*Root,true) || !FOGAndroidBackupDocumentBridge::LaunchImport(ExternalContentStage,Detail))
+            {
+                ExternalContentStage.Reset();
+                ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),Detail).ToString();
+            }
+            else ContentPackageFeedback=TEXT("Choose the exact archive in Android Files.");
+            RebuildContentPackageRows(); return;
+        }
+#endif
+        const bool bExternal=bExternalContentReview && Action==TEXT("package/confirm-external/")+Token;
+        if (!bExternal && (bExternalContentReview || Action!=TEXT("package/confirm-retained/")+Token)) return;
         FString Failure; bool Found=false; FOGContentPackageRecord Current;
         if (!Core || !Store || !RetainedContentChoices.IsValidIndex(PendingRetainedContentChoice) ||
             !Store->TryReadContentPackageRecord(RetainedContentTarget,Found,Current,Failure) || !Found ||
@@ -470,9 +543,30 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         {
             ClearContentPackageReview(); ContentPackageFeedback=TEXT("The selected content changed. Review it again."); RefreshContentPackages(); return;
         }
-        const bool Restored=Core->RestorePlayerRetainedPackageRevision(RetainedContentTarget,
-            RetainedContentChoices[PendingRetainedContentChoice],Failure);
-        ClearContentPackageReview();
+        FString Source;
+        if (bExternal)
+        {
+#if PLATFORM_ANDROID
+            if (ExternalContentStage.IsEmpty() || !FOGAndroidBackupDocumentBridge::HasCompletedImport(ExternalContentStage))
+            {
+                ContentPackageFeedback=TEXT("No completed file selection yet. Choose the exact archive and try again.");
+                RebuildContentPackageRows(); return;
+            }
+            Source=ExternalContentStage;
+#else
+            Source=ExternalContentSource.TrimStartAndEnd();
+#endif
+            if (Source.IsEmpty() || FPaths::IsRelative(Source) || !FPaths::GetExtension(Source).Equals(TEXT("pak"),ESearchCase::IgnoreCase))
+            { ContentPackageFeedback=TEXT("Choose an absolute .pak archive path."); RebuildContentPackageRows(); return; }
+        }
+        const auto Choice=RetainedContentChoices[PendingRetainedContentChoice];
+        const auto Target=RetainedContentTarget;
+        const bool Restored=bExternal?Core->RepairPlayerRetainedPackageFile(Target,Choice,Source,Failure):
+            Core->RestorePlayerRetainedPackageRevision(Target,Choice,Failure);
+        if (!IsValid(Core) || Core->GetWorldStore()!=Store || !IsValid(&Session) || Session.BoundRulerId!=ContentPackageRulerId ||
+            Session.CurrentDestination!=EOGRulerPrimaryDestination::Records || RecordsSection!=4) return;
+        if (Restored || !bExternal) ClearContentPackageReview();
+        else RetainedContentReviewToken=FGuid::NewGuid(); // Same review may be retried, never replay a queued confirm.
         ContentPackageFeedback=Restored?TEXT("Retained version restored. Enable it when you are ready."):
             FOGNativeUiStyle::ActionFailure(TEXT("content"),Failure).ToString();
         if (Restored) RefreshFromCanonical(); else RefreshContentPackages();

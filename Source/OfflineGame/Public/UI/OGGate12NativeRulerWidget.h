@@ -249,6 +249,12 @@ private:
     FOGContentPackageRecord RetainedContentCurrent;
     TArray<FOGPlayerRetainedRevision> RetainedContentChoices;
     int32 PendingRetainedContentChoice=INDEX_NONE;
+    FGuid RetainedContentReviewToken;
+    FString ExternalContentSource;
+    FString ExternalContentStage;
+    bool bExternalContentReview=false;
+    void ClearExternalContentReview();
+    UFUNCTION() void HandleExternalContentSource(const FText& Source);
     FString ContentPackageSearch;
     FString ContentPackageFocusAction;
     FName ContentPackageGroup;

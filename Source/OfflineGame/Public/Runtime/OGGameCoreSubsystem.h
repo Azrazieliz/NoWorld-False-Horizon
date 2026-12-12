@@ -330,6 +330,10 @@ public:
         TArray<FOGPlayerRetainedRevision>& Out,FString& Error) const;
     bool RestorePlayerRetainedPackageRevision(const FOGContentId& PackageId,
         const FOGPlayerRetainedRevision& Reviewed,FString& Error);
+    /** Repair an exact, inactive, already authenticated revision from a user-selected file.
+     * The file supplies bytes, never the trusted expected identity or manifest. */
+    bool RepairPlayerRetainedPackageFile(const FOGContentId& PackageId,
+        const FOGPlayerRetainedRevision& Reviewed,const FString& SourcePak,FString& Error);
     /** Explicit activation, independent of byte installation and owned history. */
     bool ActivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
     bool DeactivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
