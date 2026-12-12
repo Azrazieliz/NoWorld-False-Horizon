@@ -113,7 +113,7 @@ bool VerifyDeliveryEnvelope(const FString& Envelope,const TArray<FString>& Trust
     FString Schema,Key,Payload64,Signature64;
     if (Envelope.IsEmpty() || Envelope.Len()>FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters ||
         !ReadDeliveryObject(Envelope,Outer,Error) || Outer->Values.Num()!=4 ||
-        !StrictString(Outer,TEXT("schema"),Schema) || Schema!=TEXT("noworld.package-delivery.v1") ||
+        !StrictString(Outer,TEXT("schema"),Schema) || !Schema.Equals(TEXT("noworld.package-delivery.v1"),ESearchCase::CaseSensitive) ||
         !StrictString(Outer,TEXT("public_key"),Key) || !StrictString(Outer,TEXT("payload_base64"),Payload64) ||
         !StrictString(Outer,TEXT("signature_base64"),Signature64))
     { Error=TEXT("Invalid content delivery envelope."); return false; }
@@ -140,12 +140,12 @@ bool VerifyDeliveryEnvelope(const FString& Envelope,const TArray<FString>& Trust
     int32 Version=0,MountOrder=0;
     TArray<uint8> DigestBytes;
     if (!ReadDeliveryObject(PayloadJson,Data,Error) || Data->Values.Num()!=9 ||
-        !StrictString(Data,TEXT("schema"),Schema) || Schema!=TEXT("noworld.package-delivery.payload.v1") ||
+        !StrictString(Data,TEXT("schema"),Schema) || !Schema.Equals(TEXT("noworld.package-delivery.payload.v1"),ESearchCase::CaseSensitive) ||
         !StrictString(Data,TEXT("package_id"),Id) || !StrictInteger(Data,TEXT("version"),1,MAX_int32,Version) ||
         !StrictString(Data,TEXT("pak_sha256"),Hash) || !DecodeHex32(Hash,DigestBytes) ||
         !StrictString(Data,TEXT("manifest_json"),ManifestJson) ||
         !StrictInteger(Data,TEXT("mount_order"),0,100,MountOrder) ||
-        !StrictString(Data,TEXT("target_platform"),Target) || Target!=TEXT("Android_ASTC") ||
+        !StrictString(Data,TEXT("target_platform"),Target) || !Target.Equals(TEXT("Android_ASTC"),ESearchCase::CaseSensitive) ||
         !StrictString(Data,TEXT("base_apk_sha256"),BaseApk) || !DecodeHex32(BaseApk,DigestBytes) ||
         !StrictString(Data,TEXT("base_registry_sha256"),BaseRegistry) || !DecodeHex32(BaseRegistry,DigestBytes))
     { Error=TEXT("Invalid signed content delivery payload."); return false; }
@@ -158,7 +158,7 @@ bool VerifyDeliveryEnvelope(const FString& Envelope,const TArray<FString>& Trust
     { Error=TEXT("Invalid signed package identity or manifest."); return false; }
     const TSharedPtr<FJsonObject>* Registry=nullptr;
     if (!Manifest->TryGetObjectField(TEXT("cooked_registry"),Registry) || !Registry || !Registry->IsValid() ||
-        !StrictString(*Registry,TEXT("base_sha256"),ManifestBase) || ManifestBase!=BaseRegistry)
+        !StrictString(*Registry,TEXT("base_sha256"),ManifestBase) || !ManifestBase.Equals(BaseRegistry,ESearchCase::CaseSensitive))
     { Error=TEXT("Signed delivery does not bind the manifest to its baseline cooked registry."); return false; }
 
     Decision.PackageId=PackageId;
@@ -195,8 +195,8 @@ bool FOGAuthenticatedPackageDelivery::VerifyForInstalledApplication(const FStrin
 // The RFC 8032 diagnostic seed/key is public test material, never a compiled
 // production trust anchor. Exercise real platform crypto with signed payloads.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGAuthenticatedPackageDeliveryTest,
-    "NoWorld.Content.AuthenticatedDelivery.SignatureAndPayload",
-    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+    "OfflineGame.Runtime.OptionalPackages.AuthenticatedDeliverySignatureAndPayload",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FOGAuthenticatedPackageDeliveryTest::RunTest(const FString& Parameters)
 {
     const FString Key=TEXT("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");

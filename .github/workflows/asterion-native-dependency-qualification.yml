@@ -26,6 +26,8 @@ jobs:
           python-version: "3.12"
       - name: Provision Android command-line tools on hosted runner
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;27.2.12479018'
       - name: Prepare disposable hosted cross-compiler
         shell: bash
         run: |
