@@ -8,6 +8,7 @@
 class UOGCivilizationDevelopmentDefinition;
 class FOGCanonicalClockRuntime;
 class FJsonObject;
+struct FOGStrategicRuleContext;
 
 using FOGLogisticsCapabilityValidator =
     TFunction<bool(
@@ -49,7 +50,10 @@ public:
         FString& OutError);
 
     bool BeginCivilizationDevelopment(const FOGEntityId& Civilization,const FOGEntityId& Territory,
-        const FOGContentId& Definition,int64 Tick,FString& Error);
+        const FOGContentId& Definition,int64 Tick,FString& Error,
+        const TMap<FName,FOGEntityId>& SettlementRoles={});
+    static bool DecodeSettlementRoles(const TSharedPtr<FJsonObject>& Payload,const FOGStrategicRuleContext* Context,
+        TMap<FName,FOGEntityId>& Out,FString& Error);
     bool AdvanceCivilizations(int64 WorldTick,FString& Error);
     bool AdvanceCivilization(const FOGEntityId& Civilization,int64 WorldTick,int64& OutNextDue,
         FString& Error,FOGCanonicalClockRuntime* Clock=nullptr);

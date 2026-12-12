@@ -528,10 +528,15 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         break;
     }
     case EOGWorldStrategicAction::BeginCivilizationDevelopment:
-        if (!RequireTerritory(Store, Ruler, Command.TerritoryId, Tick, Error) ||
-            !Civilization.BeginCivilizationDevelopment(Command.SubjectId, Command.TerritoryId, Command.DefinitionId, Tick, Error)) return false;
+    {
+        TMap<FName,FOGEntityId> Roles;
+        if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Command.PayloadJson,Error) ||
+            !FOGCivilizationLogisticsService::DecodeSettlementRoles(Payload,nullptr,Roles,Error) ||
+            !RequireTerritory(Store, Ruler, Command.TerritoryId, Tick, Error) ||
+            !Civilization.BeginCivilizationDevelopment(Command.SubjectId,Command.TerritoryId,Command.DefinitionId,Tick,Error,Roles)) return false;
         Out.EntityId = Command.SubjectId;
         break;
+    }
     case EOGWorldStrategicAction::SetCivilizationManager:
         if (!Civilization.SetCivilizationManager(Command.SubjectId, Command.TerritoryId, Ruler, Command.TargetId,
             Command.RequestId, Tick, Error)) return false;

@@ -19,7 +19,9 @@ USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSettlementDevelopmentDefinition
 {
     GENERATED_BODY()
+    /** Fixed historical Location, or an explicit source role bound on admission. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId LocationId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName LocationRole;
     /** Initial allocation from the existing Territory population, never spawned people. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 InitialPopulation = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName InitialState = FName(TEXT("inhabited"));
@@ -46,6 +48,7 @@ struct OFFLINEGAME_API FOGCivilizationDevelopmentDecision
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString EligibleWhen;
     /** Omit for a Territory-wide undertaking. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGEntityId SettlementLocationId;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName SettlementRole;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) int64 CooldownWorldTicks = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bOnce = false;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Consumes;

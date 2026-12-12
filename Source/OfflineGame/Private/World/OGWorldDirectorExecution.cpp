@@ -220,7 +220,8 @@ void UOGWorldStrategicEventDefinition::CollectRequiredDefinitions(TArray<FOGDefi
 {
     Super::CollectRequiredDefinitions(Out); Out.Append(Participants);
     for (const auto& Phase:Phases) for (const auto& Effect:Phase.Effects)
-        if (Effect.Kind==TEXT("world_construction") || Effect.Kind==TEXT("world_surface_alteration"))
+        if (Effect.Kind==TEXT("world_construction") || Effect.Kind==TEXT("world_surface_alteration") ||
+            Effect.Kind==TEXT("civilization_development"))
         {
             TSharedPtr<FJsonObject> Payload; FString Error,Definition;
             if (Read(Effect.PayloadJson,Payload,Error) && Payload->TryGetStringField(TEXT("definition_id"),Definition))
@@ -250,7 +251,7 @@ bool UOGWorldStrategicEventDefinition::ValidateDefinition_Implementation(FString
         for (const auto& Effect:Phase.Effects)
         {
             const TSet<FName> Allowed={TEXT("resource_transfer"),TEXT("territorial_outcomes"),TEXT("facility_outcomes"),TEXT("geography_outcomes"),TEXT("core_outcome"),TEXT("project"),TEXT("project_interrupt"),TEXT("military_operation"),TEXT("shipment"),TEXT("dispatch"),TEXT("faction_relation"),TEXT("knowledge"),TEXT("world_state"),
-                TEXT("individual_origin"),TEXT("individual_origins"),TEXT("individual_rule"),TEXT("relationship_rule"),TEXT("individual_autonomy"),TEXT("knowledge_observe"),TEXT("knowledge_profile"),TEXT("knowledge_communicate"),TEXT("memory_operation"),TEXT("exploration_action"),TEXT("world_construction"),TEXT("world_surface_alteration"),TEXT("object_action"),TEXT("object_work"),TEXT("acquisition")};
+                TEXT("individual_origin"),TEXT("individual_origins"),TEXT("individual_rule"),TEXT("relationship_rule"),TEXT("individual_autonomy"),TEXT("knowledge_observe"),TEXT("knowledge_profile"),TEXT("knowledge_communicate"),TEXT("memory_operation"),TEXT("exploration_action"),TEXT("world_construction"),TEXT("world_surface_alteration"),TEXT("civilization_development"),TEXT("object_action"),TEXT("object_work"),TEXT("acquisition")};
             TSharedPtr<FJsonObject> Payload;
             if (!Allowed.Contains(Effect.Kind) || !Read(Effect.PayloadJson,Payload,Error))
             { if (Error.IsEmpty()) Error=TEXT("World event effect has no canonical gameplay executor."); return false; }
@@ -263,6 +264,27 @@ bool UOGWorldStrategicEventDefinition::ValidateDefinition_Implementation(FString
                     !Payload->TryGetStringField(TEXT("time_domain_id"),Time) || Time.IsEmpty() ||
                     !Payload->TryGetStringField(TEXT("seed"),SeedText) || !LexTryParseString(Seed,*SeedText) || Seed<0 || SeedText!=LexToString(Seed))
                 { Error=TEXT("World construction needs its exact source, canonical parent/Reality/time bindings and nonnegative exact seed."); return false; }
+            }
+            if (Effect.Kind==TEXT("civilization_development"))
+            {
+                FString Definition,Civilization,Territory;
+                if (!Payload->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid() ||
+                    !Payload->TryGetStringField(TEXT("civilization_id"),Civilization) || Civilization.IsEmpty() ||
+                    !Payload->TryGetStringField(TEXT("territory_id"),Territory) || Territory.IsEmpty())
+                { Error=TEXT("Civilization formation requires its canonical source and entity bindings."); return false; }
+                if (Payload->HasField(TEXT("settlement_roles")))
+                {
+                    const TSharedPtr<FJsonObject>* Roles=nullptr;
+                    if (!Payload->TryGetObjectField(TEXT("settlement_roles"),Roles) || !Roles || !*Roles) return false;
+                    TSet<FName> Seen;
+                    for (const auto& Pair:(*Roles)->Values)
+                    {
+                        const FName Role(*Pair.Key); FString Operand;
+                        if (Role.IsNone() || Seen.Contains(Role) || !Pair.Value || !Pair.Value->TryGetString(Operand) || Operand.IsEmpty())
+                        { Error=TEXT("Settlement role operands must be distinct named canonical references."); return false; }
+                        Seen.Add(Role);
+                    }
+                }
             }
             if (Effect.Kind==TEXT("world_surface_alteration"))
             {

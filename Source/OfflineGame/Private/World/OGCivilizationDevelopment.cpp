@@ -38,6 +38,41 @@ bool DevelopmentId(const FJsonObject& Object, const TCHAR* Field, FOGEntityId& I
     return Object.TryGetStringField(Field, Text) && FGuid::Parse(Text, Id.Value) && Id.IsValid();
 }
 
+FOGEntityId SettlementLocation(const FOGSettlementDevelopmentDefinition& Spec,const TMap<FName,FOGEntityId>& Roles)
+{ return Spec.LocationRole.IsNone()?Spec.LocationId:Roles.FindRef(Spec.LocationRole); }
+
+FOGEntityId DecisionLocation(const FOGCivilizationDevelopmentDecision& Decision,const TMap<FName,FOGEntityId>& Roles)
+{ return Decision.SettlementRole.IsNone()?Decision.SettlementLocationId:Roles.FindRef(Decision.SettlementRole); }
+
+bool ValidateSettlementRoles(const UOGCivilizationDevelopmentDefinition& Definition,const TMap<FName,FOGEntityId>& Roles,FString& Error)
+{
+    TSet<FName> Expected; TSet<FOGEntityId> Locations;
+    for (const auto& Spec:Definition.Settlements)
+    {
+        if (!Spec.LocationRole.IsNone()) Expected.Add(Spec.LocationRole);
+        const auto Location=SettlementLocation(Spec,Roles);
+        if (!Location.IsValid() || Locations.Contains(Location))
+            return DevelopmentError(Error,TEXT("Settlement roles require distinct actual canonical Locations."));
+        Locations.Add(Location);
+    }
+    if (Expected.Num()!=Roles.Num()) return DevelopmentError(Error,TEXT("Settlement role bindings do not match the installed program."));
+    for (const auto& Pair:Roles) if (!Expected.Contains(Pair.Key))
+        return DevelopmentError(Error,TEXT("Settlement program received an unknown source role."));
+    return true;
+}
+
+bool SettlementSite(IOGWorldStore& Store,const FOGEntityId& Id,const FOGTerritoryRecord& Territory,int64 Tick,
+    bool& Member,FString& Error)
+{
+    Member=false; bool Found=false; FOGLocationRecord Location;
+    if (!Store.TryReadLocation(Id,Found,Location,Error)) return false;
+    if (!Found) return true;
+    if (Location.CreatedWorldTick>Tick || Location.LatestGeometryWorldTick>Tick)
+        return DevelopmentError(Error,TEXT("Settlement geography cannot be observed before its canonical revision."));
+    Member=Location.LocationId==Territory.RootLocationId || Location.TerritoryId==Territory.TerritoryId;
+    return true;
+}
+
 bool DevelopmentAmountsValid(const TArray<FOGProjectResourceCost>& Amounts)
 {
     TSet<FOGContentId> Ids;
@@ -160,9 +195,22 @@ bool PublishDevelopment(IOGWorldStore& Store, FOGCivilizationStateRecord& State,
         Context.Bindings.Add(TEXT("sovereign"), Context.ActorId);
         Context.Bindings.Add(TEXT("civilization"), State.CivilizationEntityId);
         TSet<FOGEntityId> Scopes;
+        TMap<FName,FOGEntityId> Roles;
+        if (!FOGCivilizationLogisticsService::DecodeSettlementRoles(Program,nullptr,Roles,Error) ||
+            !ValidateSettlementRoles(*Definition,Roles,Error)) return false;
         bool PopulationLoss = false;
         for (const auto& Decision : Definition->Decisions)
         {
+            const auto Place=DecisionLocation(Decision,Roles);
+            Context.Bindings.Remove(TEXT("settlement"));
+            Context.LocationId=Place.IsValid()?Place:Territory.RootLocationId;
+            if (Place.IsValid())
+            {
+                bool Member=false;
+                if (!SettlementSite(Store,Place,Territory,Tick,Member,Error)) return false;
+                if (!Member) continue;
+                Context.Bindings.Add(TEXT("settlement"),Place);
+            }
             PopulationLoss |= Decision.PopulationChange < 0;
             TArray<TSharedPtr<FJsonValue>> Outcomes;
             if (!FOGStrategicOutcomeScope::ResolveArray(Decision.TerritorialOutcomesJson, Context, Outcomes, Error) ||
@@ -216,13 +264,16 @@ bool UOGCivilizationDevelopmentDefinition::ValidateDefinition_Implementation(FSt
         EvaluationIntervalWorldTicks <= 0 || RequestedIrreversibleLossBps < 0 || RequestedIrreversibleLossBps > 10000 ||
         MaximumOfflineLossBps < 0 || MaximumOfflineLossBps > 10000)
         return DevelopmentError(Error, TEXT("Development requires its authored identity, genre and positive evaluation interval."));
-    TSet<FOGEntityId> Locations;
+    TSet<FOGEntityId> Locations; TSet<FName> Roles;
     for (const auto& Settlement : Settlements)
     {
-        if (!Settlement.LocationId.IsValid() || Locations.Contains(Settlement.LocationId) ||
+        if (Settlement.LocationId.IsValid()==!Settlement.LocationRole.IsNone() ||
+            (Settlement.LocationId.IsValid() && Locations.Contains(Settlement.LocationId)) ||
+            (!Settlement.LocationRole.IsNone() && Roles.Contains(Settlement.LocationRole)) ||
             Settlement.InitialPopulation < 0 || Settlement.InitialState.IsNone())
-            return DevelopmentError(Error, TEXT("Settlement development has invalid or duplicate original locations."));
-        Locations.Add(Settlement.LocationId);
+            return DevelopmentError(Error, TEXT("Settlement development requires one distinct fixed Location or source role."));
+        if (Settlement.LocationId.IsValid()) Locations.Add(Settlement.LocationId);
+        else Roles.Add(Settlement.LocationRole);
         TSet<FName> Needs;
         for (const auto& Need : Settlement.Needs)
         {
@@ -242,8 +293,9 @@ bool UOGCivilizationDevelopmentDefinition::ValidateDefinition_Implementation(FSt
         if (!Decision.DecisionId.IsValid() || DecisionsSeen.Contains(Decision.DecisionId) ||
             Decision.CooldownWorldTicks < 0 || !DevelopmentAmountsValid(Decision.Consumes) ||
             !DevelopmentAmountsValid(Decision.Produces) ||
-            (Decision.SettlementLocationId.IsValid() && !Locations.Contains(Decision.SettlementLocationId)) ||
-            (!Decision.SettlementLocationId.IsValid() && (Decision.PopulationChange != 0 ||
+            (Decision.SettlementLocationId.IsValid() && (!Locations.Contains(Decision.SettlementLocationId) || !Decision.SettlementRole.IsNone())) ||
+            (!Decision.SettlementRole.IsNone() && !Roles.Contains(Decision.SettlementRole)) ||
+            (!Decision.SettlementLocationId.IsValid() && Decision.SettlementRole.IsNone() && (Decision.PopulationChange != 0 ||
                 !Decision.ResultSettlementState.IsNone() || Decision.ResultSpecialization.IsValid())))
             return DevelopmentError(Error, TEXT("Development decision has invalid costs, settlement or timing."));
         if (!FOGStrategicRuleExecution::ValidatePredicate(Decision.EligibleWhen, Error)) return false;
@@ -282,14 +334,39 @@ void UOGCivilizationDevelopmentDefinition::CollectRequiredDefinitions(TArray<FOG
         }
 }
 
+bool FOGCivilizationLogisticsService::DecodeSettlementRoles(const TSharedPtr<FJsonObject>& Payload,
+    const FOGStrategicRuleContext* Context,TMap<FName,FOGEntityId>& Out,FString& Error)
+{
+    Out.Reset();
+    if (!Payload) return DevelopmentError(Error,TEXT("Settlement role operands require a canonical object."));
+    if (!Payload->HasField(TEXT("settlement_roles"))) return true;
+    const TSharedPtr<FJsonObject>* Object=nullptr;
+    if (!Payload->TryGetObjectField(TEXT("settlement_roles"),Object) || !Object || !*Object)
+        return DevelopmentError(Error,TEXT("Settlement roles must be an object of source role to Location."));
+    TSet<FOGEntityId> Locations;
+    for (const auto& Pair:(*Object)->Values)
+    {
+        const FName Role(*Pair.Key); FString Operand; FOGEntityId Location;
+        if (Role.IsNone() || Out.Contains(Role) || !Pair.Value || !Pair.Value->TryGetString(Operand) || Operand.IsEmpty())
+            return DevelopmentError(Error,TEXT("Settlement role identities and operands must be unambiguous."));
+        if (Context) Location=FOGStrategicRuleExecution::ResolveEntity(Operand.StartsWith(TEXT("$"))?Operand.Mid(1):Operand,*Context);
+        else if (!FGuid::Parse(Operand,Location.Value)) Location={};
+        if (!Location.IsValid() || Locations.Contains(Location))
+            return DevelopmentError(Error,TEXT("Settlement role must resolve to one distinct canonical Location."));
+        Locations.Add(Location); Out.Add(Role,Location);
+    }
+    return true;
+}
+
 bool FOGCivilizationLogisticsService::BeginCivilizationDevelopment(const FOGEntityId& Civilization,
-    const FOGEntityId& TerritoryId, const FOGContentId& DefinitionId, int64 Tick, FString& Error)
+    const FOGEntityId& TerritoryId, const FOGContentId& DefinitionId, int64 Tick, FString& Error,
+    const TMap<FName,FOGEntityId>& SettlementRoles)
 {
     const auto* Definition = DevelopmentDefinition(DefinitionId.ToString());
     if (!Civilization.IsValid() || !TerritoryId.IsValid() || Tick < 0 || !Definition ||
         !Definition->ValidateDefinition(Error) || Definition->EvaluationIntervalWorldTicks > MAX_int64 - Tick)
         return DevelopmentError(Error, TEXT("Civilization development requires an installed authored program and canonical time."));
-    if (!Store.BeginTransaction(Error)) return false;
+    if (!ValidateSettlementRoles(*Definition,SettlementRoles,Error) || !Store.BeginTransaction(Error)) return false;
     bool Committed = false;
     ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
     bool Found = false; FName Kind; FString EntityState; int64 Revision = 0;
@@ -321,6 +398,11 @@ bool FOGCivilizationLogisticsService::BeginCivilizationDevelopment(const FOGEnti
             FString ExistingDefinition;
             if (!Program->TryGetStringField(TEXT("definition_id"), ExistingDefinition) || ExistingDefinition != DefinitionId.ToString())
                 return DevelopmentError(Error, TEXT("A territorial program already exists; preserve its history."));
+            TMap<FName,FOGEntityId> PriorRoles;
+            if (!DecodeSettlementRoles(Program,nullptr,PriorRoles,Error) || PriorRoles.Num()!=SettlementRoles.Num())
+                return DevelopmentError(Error,TEXT("The existing development program retains different settlement roles."));
+            for (const auto& Pair:SettlementRoles) if (PriorRoles.FindRef(Pair.Key)!=Pair.Value)
+                return DevelopmentError(Error,TEXT("A development retry cannot relocate an existing settlement."));
             if (!Store.CommitTransaction(Error)) return false;
             Committed = true; return true;
         }
@@ -329,14 +411,15 @@ bool FOGCivilizationLogisticsService::BeginCivilizationDevelopment(const FOGEnti
     TArray<TSharedPtr<FJsonValue>> Settlements;
     for (const auto& Spec : Definition->Settlements)
     {
-        FOGLocationRecord Location;
-        if (!Store.TryReadLocation(Spec.LocationId, Found, Location, Error) || !Found)
-            return DevelopmentError(Error, TEXT("A settlement must occupy an existing physical location."));
+        const auto Location=SettlementLocation(Spec,SettlementRoles); bool Member=false;
+        if (!SettlementSite(Store,Location,Territory,Tick,Member,Error)) return false;
+        if (!Member) return DevelopmentError(Error,TEXT("A settlement must occupy actual geography of its Territory."));
         if (Spec.InitialPopulation > MAX_int64 - Allocated)
             return DevelopmentError(Error, TEXT("Settlement population allocation overflows."));
         Allocated += Spec.InitialPopulation;
         auto Settlement = MakeShared<FJsonObject>();
-        Settlement->SetStringField(TEXT("location_id"), Spec.LocationId.ToString());
+        Settlement->SetStringField(TEXT("location_id"), Location.ToString());
+        if (!Spec.LocationRole.IsNone()) Settlement->SetStringField(TEXT("location_role"),Spec.LocationRole.ToString());
         Settlement->SetStringField(TEXT("population_exact"), LexToString(Spec.InitialPopulation));
         Settlement->SetStringField(TEXT("state"), Spec.InitialState.ToString());
         Settlement->SetStringField(TEXT("specialization_id"), Spec.InitialSpecialization.ToString());
@@ -358,6 +441,12 @@ bool FOGCivilizationLogisticsService::BeginCivilizationDevelopment(const FOGEnti
     Program->SetStringField(TEXT("started_world_tick_exact"), LexToString(Tick));
     Program->SetStringField(TEXT("updated_world_tick_exact"), LexToString(Tick));
     Program->SetStringField(TEXT("next_due_world_tick_exact"), LexToString(Tick + Definition->EvaluationIntervalWorldTicks));
+    if (!SettlementRoles.IsEmpty())
+    {
+        auto RetainedRoles=MakeShared<FJsonObject>();
+        for (const auto& Pair:SettlementRoles) RetainedRoles->SetStringField(Pair.Key.ToString(),Pair.Value.ToString());
+        Program->SetObjectField(TEXT("settlement_roles"),RetainedRoles);
+    }
     Program->SetArrayField(TEXT("settlements"), MoveTemp(Settlements));
     Program->SetObjectField(TEXT("decision_history"), MakeShared<FJsonObject>());
     Programs.Add(MakeShared<FJsonValueObject>(Program));
@@ -403,6 +492,8 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
         bool Found = false; FOGTerritoryRecord Territory;
         if (!Store.TryReadTerritory(TerritoryId, Found, Territory, Error) || !Found)
             return DevelopmentError(Error, TEXT("The development Territory no longer exists."));
+        TMap<FName,FOGEntityId> Roles;
+        if (!DecodeSettlementRoles(Program,nullptr,Roles,Error) || !ValidateSettlementRoles(*Definition,Roles,Error)) return false;
         const TArray<TSharedPtr<FJsonValue>>* SettlementRows = nullptr;
         const TSharedPtr<FJsonObject>* HistoryObject = nullptr;
         if (!Program->TryGetArrayField(TEXT("settlements"), SettlementRows) || !SettlementRows ||
@@ -442,14 +533,24 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
         DevelopmentId(*Program, TEXT("manager_ruler_id"), Manager);
         Context.Bindings.Add(TEXT("manager"), Manager);
         Context.Bindings.Add(TEXT("sovereign"), Context.ActorId);
+        TSet<FOGEntityId> CurrentSettlementSites;
         for (const auto& Spec : Definition->Settlements)
         {
-            auto* Settlement = Settlements.Find(Spec.LocationId);
+            const auto Place=SettlementLocation(Spec,Roles);
+            auto* Settlement = Settlements.Find(Place);
             int64 Population = 0;
             if (!Settlement || !DevelopmentTick(**Settlement, TEXT("population_exact"), Population))
                 return DevelopmentError(Error, TEXT("Installed settlement program disagrees with saved population allocation."));
+            bool Member=false;
+            if (!SettlementSite(Store,Place,Territory,Tick,Member,Error)) return false;
+            (*Settlement)->SetBoolField(TEXT("site_in_territory"),Member);
+            // Retain lost sites and their population history without spending
+            // from the previous Territory on their behalf.
+            if (!Member) continue;
+            CurrentSettlementSites.Add(Place);
             auto Needs = MakeShared<FJsonObject>();
-            Context.LocationId = Spec.LocationId;
+            Context.LocationId = Place;
+            Context.Bindings.Add(TEXT("settlement"),Place);
             Facts->SetObjectField(TEXT("settlement"), *Settlement);
             for (const auto& Need : Spec.Needs)
             {
@@ -491,12 +592,16 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                 if (Decision->bOnce || Last > Tick || Tick - Last < Decision->CooldownWorldTicks) continue;
             }
             TSharedPtr<FJsonObject> Settlement;
-            if (Decision->SettlementLocationId.IsValid())
+            const auto Place=DecisionLocation(*Decision,Roles);
+            Context.Bindings.Remove(TEXT("settlement"));
+            if (Place.IsValid())
             {
-                Settlement = Settlements.FindRef(Decision->SettlementLocationId);
+                Settlement = Settlements.FindRef(Place);
                 if (!Settlement) return DevelopmentError(Error, TEXT("Development decision has no canonical settlement."));
+                if (!CurrentSettlementSites.Contains(Place)) continue;
                 Facts->SetObjectField(TEXT("settlement"), Settlement);
-                Context.LocationId = Decision->SettlementLocationId;
+                Context.LocationId = Place;
+                Context.Bindings.Add(TEXT("settlement"),Place);
             }
             else { Facts->RemoveField(TEXT("settlement")); Context.LocationId = Territory.RootLocationId; }
             bool Eligible = false;
@@ -566,7 +671,7 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             Event.EventId = FOGEntityId::NewId(); Event.EventType = TEXT("world.strategic_resolved");
             Event.WorldTick = Tick; Event.PrimaryEntity = Civilization;
             Event.RelatedEntities = {TerritoryId, Territory.RulerId}; Event.bChronicleEligible = true;
-            if (Settlement) Event.RelatedEntities.AddUnique(Decision->SettlementLocationId);
+            if (Settlement) Event.RelatedEntities.AddUnique(Place);
             if (IssuedProject.IsValid()) Event.RelatedEntities.AddUnique(IssuedProject);
             auto Payload = MakeShared<FJsonObject>();
             Payload->SetStringField(TEXT("system"), TEXT("civilization_development"));
@@ -574,6 +679,7 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             Payload->SetStringField(TEXT("decision_id"), Decision->DecisionId.ToString());
             Payload->SetStringField(TEXT("source_reference"), Definition->OriginalSourceReference);
             Payload->SetStringField(TEXT("population_change_exact"), LexToString(Decision->PopulationChange));
+            if (Settlement) Payload->SetStringField(TEXT("settlement_location_id"),Place.ToString());
             Payload->SetStringField(TEXT("project_id"), IssuedProject.ToString());
             Payload->SetStringField(TEXT("world_tick_exact"), LexToString(Tick));
             TArray<TSharedPtr<FJsonValue>> Territorial;

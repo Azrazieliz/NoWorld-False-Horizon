@@ -422,6 +422,20 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         Request.DefinitionId=FOGContentId(Definition);
         return FOGWorldConstructionService::Construct(Store,Host,Request,C,Created,Error);
     }
+    if (Effect.Kind==TEXT("civilization_development"))
+    {
+        FString Definition; TMap<FName,FOGEntityId> Roles;
+        const auto Civilization=Entity(P,TEXT("civilization_id"),C),Territory=Entity(P,TEXT("territory_id"),C);
+        if (!P->TryGetStringField(TEXT("definition_id"),Definition) || !FOGContentId(Definition).IsValid() ||
+            !Civilization.IsValid() || !Territory.IsValid() ||
+            !FOGCivilizationLogisticsService::DecodeSettlementRoles(P,&C,Roles,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Civilization formation needs actual civilization, Territory, program and settlement roles."); return false; }
+        // An admitted source event may establish a society without a player
+        // standing order. Enrollment grants no resources or sovereignty.
+        if (!FOGCivilizationLogisticsService(Store).BeginCivilizationDevelopment(Civilization,Territory,
+            FOGContentId(Definition),C.WorldTick,Error,Roles)) return false;
+        Created.Add(Civilization); return true;
+    }
     if (Effect.Kind==TEXT("world_surface_alteration"))
     {
         FOGWorldSurfaceAlterationRequest Request; Request.RequestId=C.Bindings.FindRef(TEXT("effect"));
