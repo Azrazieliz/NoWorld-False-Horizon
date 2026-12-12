@@ -458,10 +458,18 @@ void UOGNativeBattleWidget::Refresh()
     if (!Body->ReadPlayerBattleCommandSource(Controlled,ActualSourceBody,ControlError))
     {
         SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+        const FString RecoveryKey=TEXT("recovery|")+State.BattleId.ToString()+TEXT("|")+ControlError+
+            FString::Printf(TEXT("|%d|%d|%d"),static_cast<int32>(State.ExecutionMode),
+                FMath::RoundToInt(ViewWidth),FMath::RoundToInt(ViewHeight))+
+            (Core->IsPlayerTurnAutoEnabled()?TEXT("|auto"):TEXT("|manual"));
+        if (Signature==RecoveryKey) return;
+        Signature=RecoveryKey; LiveButtons.Reset();
         Heading->SetText(FText::FromString(TEXT("ENCOUNTER")));
         Feedback->SetText(FText::FromString(CombatFailure(ControlError)));
         Resources->SetText(FText::GetEmpty()); Targets->ClearChildren(); Commands->ClearChildren();
-        AddRecoveryControls(); Signature.Reset(); return;
+        if (HealthBar) HealthBar->SetVisibility(ESlateVisibility::Collapsed);
+        if (UltimateBar) UltimateBar->SetVisibility(ESlateVisibility::Collapsed);
+        AddRecoveryControls(); return;
     }
     const auto* Source=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Controlled;});
     if (!Source || !IsValid(ActualSourceBody)) { SetVisibility(ESlateVisibility::Collapsed); return; }
@@ -504,7 +512,7 @@ void UOGNativeBattleWidget::Refresh()
     Signature=Key;
     FOGNativeBattleCommandSet Set; FString Error;
     if (!Body->ReadOwnedLuminousBattleCommands(Set,Error))
-    { Heading->SetText(FText::FromString(TEXT("ENCOUNTER"))); Feedback->SetText(FText::FromString(CombatFailure(Error))); Resources->SetText(FText::GetEmpty()); Targets->ClearChildren(); Commands->ClearChildren(); AddRecoveryControls(); return; }
+    { Heading->SetText(FText::FromString(TEXT("ENCOUNTER"))); Feedback->SetText(FText::FromString(CombatFailure(Error))); Resources->SetText(FText::GetEmpty()); LiveButtons.Reset(); Targets->ClearChildren(); Commands->ClearChildren(); AddRecoveryControls(); return; }
     if (WorldMode) bEditingTactics=false;
     if (TimelineFrame)
     {
