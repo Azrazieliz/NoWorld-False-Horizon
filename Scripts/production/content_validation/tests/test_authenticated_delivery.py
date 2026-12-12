@@ -9,11 +9,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
-from authenticated_delivery import validate_payload, prepare_payload, seal_payload, write_new, SCHEMA
+from authenticated_delivery import validate_payload, prepare_payload, seal_payload, verify_envelope, write_new, SCHEMA
 from validate import Rejected
 
 KEY='d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
@@ -58,6 +57,9 @@ class DeliveryTests(unittest.TestCase):
         envelope=seal_payload(payload(),KEY,SIGNATURE,executable)
         self.assertEqual(base64.b64decode(envelope['payload_base64']),payload())
         self.assertEqual(base64.b64decode(envelope['signature_base64']),SIGNATURE)
+        wire=json.dumps(envelope).encode('ascii')
+        self.assertEqual(verify_envelope(wire,KEY,executable),payload())
+        with self.assertRaises(Rejected): verify_envelope(wire,'b'*64,executable)
         for raw,key,signature in ((payload(version=3),KEY,SIGNATURE),(payload(),'b'*64,SIGNATURE),
                                   (payload(),KEY,bytes([SIGNATURE[0]^1])+SIGNATURE[1:])):
             with self.assertRaises(Rejected):
