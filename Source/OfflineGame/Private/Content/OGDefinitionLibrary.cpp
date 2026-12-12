@@ -461,9 +461,13 @@ bool UOGDefinitionLibrary::Publish(const TArray<FInstalledBundle>& Input,FString
     OnDefinitionsChanged.Broadcast(Revision); return true;
 }
 bool UOGDefinitionLibrary::ValidateProductionBundles(const TArray<FOGDefinitionProductionBundle>& Sources,
-    TMap<FString,FString>& DefinitionSources,FString& Error) const
+    TMap<FString,FString>& DefinitionSources,FString& Error,
+    TMap<FString,TArray<FOGDefinitionReference>>* RequiredReferences,
+    TMap<FString,TArray<FOGDefinitionReference>>* ObservedReferences) const
 {
     DefinitionSources.Reset();
+    if (RequiredReferences) RequiredReferences->Reset();
+    if (ObservedReferences) ObservedReferences->Reset();
     if (!IsInGameThread() || bPublishing || Sources.IsEmpty())
         return Fail(Error,TEXT("Native production validation requires an explicit nonreentrant source collection."));
     TArray<FInstalledBundle> Candidates;
@@ -484,7 +488,16 @@ bool UOGDefinitionLibrary::ValidateProductionBundles(const TArray<FOGDefinitionP
     }
     TMap<FString,FResolvedEntry> EntriesCandidate; TMap<FName,TArray<FString>> CatalogsCandidate; TArray<UDataAsset*> AssetsCandidate;
     if (!BuildCandidate(Candidates,EntriesCandidate,CatalogsCandidate,AssetsCandidate,Error)) return false;
-    for (const auto& Entry:EntriesCandidate) DefinitionSources.Add(Entry.Key,Entry.Value.SourceDescriptor);
+    for (const auto& Entry:EntriesCandidate)
+    {
+        DefinitionSources.Add(Entry.Key,Entry.Value.SourceDescriptor);
+        const auto Observed=ObservedFieldReferences(Entry.Value.Entry,Entry.Value.Asset);
+        TArray<FOGDefinitionReference> Construction,Observations;
+        for (const auto& Reference:Entry.Value.References)
+            (Observed.Contains(Key(Reference.System,Reference.Id))?Observations:Construction).Add(Reference);
+        if (RequiredReferences) RequiredReferences->Add(Entry.Key,MoveTemp(Construction));
+        if (ObservedReferences) ObservedReferences->Add(Entry.Key,MoveTemp(Observations));
+    }
     return true;
 }
 bool UOGDefinitionLibrary::InstallBundle(UOGDefinitionBundle* Bundle,FString& Error)

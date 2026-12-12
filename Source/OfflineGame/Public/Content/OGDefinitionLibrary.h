@@ -148,7 +148,9 @@ public:
     /** Same class, dependency, cycle and resolved-mechanics contracts used at
      * runtime admission, without changing the published library or WorldStore. */
     bool ValidateProductionBundles(const TArray<FOGDefinitionProductionBundle>& Sources,
-        TMap<FString,FString>& DefinitionSources,FString& Error) const;
+        TMap<FString,FString>& DefinitionSources,FString& Error,
+        TMap<FString,TArray<FOGDefinitionReference>>* RequiredReferences=nullptr,
+        TMap<FString,TArray<FOGDefinitionReference>>* ObservedReferences=nullptr) const;
     UFUNCTION(BlueprintCallable,Category="Definitions") UDataAsset* Resolve(FName System,const FOGContentId& Id);
     void List(FName System,UClass* RequiredClass,TArray<UDataAsset*>& Out);
     /** Resolve ownership from the published entry, not caller package metadata. */

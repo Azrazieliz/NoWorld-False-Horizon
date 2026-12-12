@@ -299,6 +299,39 @@ def recover_package(root, marker, key):
     return package
 
 
+def produce_collection(recipe, output, execute=False):
+    """One reusable collection path for precompiled or newly compiled sources."""
+    recipe = Path(recipe).resolve(strict=True)
+    output = Path(output).parent.resolve(strict=True) / Path(output).name
+    root = recipe.parent
+    require(output.parent == root and output != recipe and not output.is_symlink(),
+            'collection must have its own path beside the source recipe')
+    data, release, base, jobs, versions, dependencies, order = collect_plan(recipe)
+    tools = tuple(native_tool(data['tools'][field]) for field in ('editor', 'unrealpak')) if any(
+        job for _, job in jobs.values()) else ()
+    if not execute:
+        return {'status': 'PRODUCTION_PLAN_ONLY', 'dependency_order': order, 'native_execution': False}
+    packages = {}
+    for pid in order:
+        template, job = jobs[pid]
+        declared = dependencies[pid]
+        exact = {}
+        for edge in declared:
+            dep = packages[edge['package_id']]
+            exact[dep['package_id']] = {'version': dep['version'], 'sha256': dep['sha256'],
+                                         'manifest_sha256': digest(safe_file(root, dep['manifest']))}
+        check_dependency_pins({pid: declared}, versions, {dep: row['sha256'] for dep, row in exact.items()})
+        packages[pid] = produce_package(root, release, base, template, job, exact, tools) if job else template
+    pinned_inputs(root, data['release_inputs'])
+    artifact_plan = seal_plan({'kit_schema': 1, 'release': release, 'packages': list(packages.values())}, root)
+    try:
+        return publish_validated_plan(artifact_plan, output)
+    except FileExistsError:
+        require(not output.is_symlink() and read_json(output) == artifact_plan,
+                'completed collection belongs to different production inputs')
+        return dict(validate_plan(output, 'artifact'), reused_completed_collection=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('recipe', type=Path)
@@ -306,32 +339,7 @@ def main(argv=None):
     parser.add_argument('--execute-local', action='store_true', help='invoke the pinned Unreal cook and Pak tools')
     args = parser.parse_args(argv)
     try:
-        recipe = args.recipe.resolve(strict=True)
-        output = args.collection.parent.resolve(strict=True) / args.collection.name
-        root = recipe.parent
-        require(output.parent == root and not output.exists() and not output.is_symlink(),
-                'collection must be a new file beside its recipe')
-        data, release, base, jobs, versions, dependencies, order = collect_plan(recipe)
-        tools = tuple(native_tool(data['tools'][field]) for field in ('editor', 'unrealpak')) if any(
-            job for _, job in jobs.values()) else ()
-        if not args.execute_local:
-            print(json.dumps({'status': 'PRODUCTION_PLAN_ONLY', 'dependency_order': order,
-                              'native_execution': False}, indent=2))
-            return 0
-        packages = {}
-        for pid in order:
-            template, job = jobs[pid]
-            declared = dependencies[pid]
-            exact = {}
-            for edge in declared:
-                dep = packages[edge['package_id']]
-                exact[dep['package_id']] = {'version': dep['version'], 'sha256': dep['sha256'],
-                                             'manifest_sha256': digest(safe_file(root, dep['manifest']))}
-            check_dependency_pins({pid: declared}, versions, {dep: row['sha256'] for dep, row in exact.items()})
-            packages[pid] = produce_package(root, release, base, template, job, exact, tools) if job else template
-        pinned_inputs(root, data['release_inputs'])
-        artifact_plan = seal_plan({'kit_schema': 1, 'release': release, 'packages': list(packages.values())}, root)
-        print(json.dumps(publish_validated_plan(artifact_plan, output), indent=2))
+        print(json.dumps(produce_collection(args.recipe, args.collection, args.execute_local), indent=2))
         return 0
     except (OSError, ValueError, TypeError, KeyError) as error:
         print(json.dumps({'status': 'PRODUCTION_REFUSED', 'error': str(error)}), file=sys.stderr)

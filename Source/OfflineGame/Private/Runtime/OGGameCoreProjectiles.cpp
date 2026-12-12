@@ -60,6 +60,10 @@ bool AttachHit(const FOGNativeProjectileHitWitness& Witness,TSharedPtr<FJsonObje
     Proof->SetStringField(TEXT("observation_ordinal_exact"),LexToString(Witness.ObservationOrdinal));
     Proof->SetArrayField(TEXT("hit_point"),Coordinates(Witness.ImpactPoint));
     Proof->SetArrayField(TEXT("hit_normal"),Coordinates(Witness.ImpactNormal));
+    Proof->SetStringField(TEXT("hit_physical_material"),Witness.PhysicalMaterialPath);
+    Proof->SetBoolField(TEXT("has_incoming_velocity"),Witness.bHasIncomingVelocity);
+    Proof->SetBoolField(TEXT("hit_character_body"),Witness.bHasCharacterBody);
+    Proof->SetArrayField(TEXT("incoming_velocity"),Coordinates(Witness.IncomingVelocity));
     Proof->SetBoolField(TEXT("blocking_hit"),Witness.bBlockingHit);
     Proof->SetBoolField(TEXT("line_of_sight_evaluated"),Witness.bLineOfSightEvaluated);
     Proof->SetBoolField(TEXT("line_of_sight_clear"),Witness.bLineOfSightClear);
@@ -161,6 +165,14 @@ bool UOGGameCoreSubsystem::ResolveNativeWorldProjectileContact(UOGNativeWorldPro
                 !Candidate.TryInterceptWorldProjectile(Current.ProjectileId,Witness.FieldInstanceId,Intercepted,Failure)) return false;
             Evidence.PhysicalWitness->SetBoolField(TEXT("field_intercepted"),Intercepted);
             if (Intercepted) return true;
+
+            bool Deflected=false;
+            if (Witness.bHasIncomingVelocity && !Witness.bStartPenetrating && !Witness.FieldInstanceId.IsValid() &&
+                !Candidate.TryDeflectWorldProjectile(Current.ProjectileId,Witness.PhysicalMaterialPath,
+                    Witness.UnitId.IsValid() || Witness.bHasCharacterBody,
+                    Witness.IncomingVelocity,Witness.ImpactNormal,Witness.ObservationOrdinal,Deflected,Failure)) return false;
+            Evidence.PhysicalWitness->SetBoolField(TEXT("surface_deflected"),Deflected);
+            if (Deflected) return true;
 
             TArray<FOGEntityId> Physical,Eligible;
             if (Witness.UnitId.IsValid()) Physical.Add(Witness.UnitId);

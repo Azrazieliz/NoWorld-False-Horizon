@@ -267,6 +267,7 @@ bool AOGNativeWorldProjectile::InitializeIndependent(UOGNativeWorldProjectileSub
     { if (Error.IsEmpty()) Error=TEXT("The guided delivery has no retained accepted source action."); return false; }
     Collision->SetCollisionProfileName(Spec.ProjectileCollisionProfile);
     Collision->SetNotifyRigidBodyCollision(true);
+    Collision->bReturnMaterialOnMove=true;
     IndependentCollisionProfile=Collision->GetCollisionProfileName();
     IndependentCollisionRadius=Spec.RadiusCentimeters;
     IndependentCollisionEnabled=static_cast<uint8>(Profile.CollisionEnabled);
@@ -279,9 +280,11 @@ bool AOGNativeWorldProjectile::InitializeIndependent(UOGNativeWorldProjectileSub
     IndependentSpeed=Spec.ProjectileSpeed; IndependentGravityScale=Spec.ProjectileGravityScale;
     Movement->InitialSpeed=Spec.ProjectileSpeed; Movement->MaxSpeed=Spec.ProjectileSpeed;
     Movement->ProjectileGravityScale=Spec.ProjectileGravityScale;
+    // The blocking callback must observe velocity before the engine stops
+    // non-bouncing movement at the end of the incoming sweep.
+    Movement->bSimulationUseScopedMovement=false;
     IndependentVelocity=Projectile.LaunchDirection*Spec.ProjectileSpeed;
     Movement->Velocity=IndependentVelocity; Movement->SetComponentTickEnabled(false);
-    Movement->AddTickPrerequisiteActor(this);
     bIndependentPublished=false; bIndependentPaused=true;
     return true;
 }
@@ -345,6 +348,7 @@ bool AOGNativeWorldProjectile::RestoreIndependent(const FOGIndependentProjectile
     SetActorTransform(Saved.Transform,false,nullptr,ETeleportType::TeleportPhysics);
     LaunchOrigin=Saved.Projectile.LaunchOrigin; IndependentVelocity=Saved.Velocity; Movement->Velocity=Saved.Velocity;
     bGuidanceHolding=Saved.bGuidanceHolding;
+    bGuidanceSuppressed=Saved.Projectile.bGuidanceSuppressed;
     return true;
 }
 UOGWorldAbilityExecutionComponent::UOGWorldAbilityExecutionComponent()

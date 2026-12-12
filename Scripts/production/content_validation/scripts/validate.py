@@ -258,6 +258,8 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
     require(not any(x.startswith(PREFIX.casefold()) for x in base),'base inventory contains optional namespace')
     versions={}; p_edges={}; declarations={}; by_id={}; b_versions={}; b_edges={}; b_owner={}; d_versions={}; d_edges={}; d_owner={}; locations={}; identities={}; ownership={k:'base' for k in base}; files_by_id={}; native_refs={}; mappings_by_id={}
     definition_outputs={}
+    d_observations={}
+    base_bundles={}
     for item in array(plan.get('packages'),'packages'):
         p=obj(item,'package'); pid=p.get('package_id'); ver=p.get('version'); require(cid(pid) and integer(ver),'invalid package ID/version');require(pid not in versions,'multiple simultaneous revisions of one package')
         require(integer(p.get('mount_order'),0,100),'invalid mount order');versions[pid]=ver;by_id[pid]=p
@@ -310,18 +312,35 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
             descriptor_paths.append(asset)
         require(set(bundles)==set(no_dupes(descriptor_paths,'bundle descriptor asset')),'bundle descriptor coverage mismatch')
         refs=native_refs[pid]=set()
-        for b in bundle_rows:
+        definitions_to_validate=[(row,pid) for row in bundle_rows]
+        for b in array(descriptors.get('base_bundles',[]),'base bundle descriptors'):
+            b=obj(b,'base bundle descriptor'); bid=b.get('bundle_id')
+            require(cid(bid) and object_package(b['asset']).casefold() in base,
+                    'external base bundle is absent from the pinned release inventory')
+            if bid in base_bundles:
+                require(base_bundles[bid]==b,'conflicting projections of a base release bundle')
+            else:
+                base_bundles[bid]=b
+                definitions_to_validate.append((b,'base'))
+        for b,owner in definitions_to_validate:
             bid=b.get('bundle_id');require(cid(bid) and integer(b.get('version')) and bid not in b_versions,'invalid/colliding bundle ID')
-            b_versions[bid]=b['version'];b_owner[bid]=pid;b_edges[bid]=edge_list(b.get('dependencies',[]),'bundle_id',lambda r:r.get('bundle_id') if cid(r.get('bundle_id')) else None,'bundle')
+            b_versions[bid]=b['version'];b_owner[bid]=owner;b_edges[bid]=edge_list(b.get('dependencies',[]),'bundle_id',lambda r:r.get('bundle_id') if cid(r.get('bundle_id')) else None,'bundle')
+            bundle_refs=native_refs.setdefault(owner,set())
             for d in array(b.get('assets'),'definition assets'):
                 key=content_key(d);require(key and integer(d.get('version')) and key not in d_versions,'duplicate/invalid definition key')
-                d_versions[key]=d['version'];d_owner[key]=pid;d_edges[key]=edge_list(d.get('dependencies',[]),'definition',content_key,'definition')
+                d_versions[key]=d['version'];d_owner[key]=owner;d_edges[key]=edge_list(d.get('dependencies',[]),'definition',content_key,'definition')
+                # Runtime field observations require exact source ownership and
+                # availability but are not construction-order dependencies.
+                d_observations[key]=edge_list(d.get('observed_dependencies',[]),'definition',content_key,'observed definition')
                 asset=d['asset']
-                refs.add(asset);fields=obj(d.get('fields',{}),'definition fields')
+                bundle_refs.add(asset);fields=obj(d.get('fields',{}),'definition fields')
                 # A published native UObject may have legitimate distinct
                 # definition aliases. Bind the output to the authored exact
                 # asset reference and one of its actual Definition IDs.
-                definition_outputs.setdefault(object_package(asset).casefold(),set()).add((asset,key[1]))
+                package_key=object_package(asset).casefold()
+                require(owner!='base' or package_key in base,'external base definition is absent from the pinned release inventory')
+                if owner!='base':
+                    definition_outputs.setdefault(package_key,set()).add((asset,key[1]))
                 if key[0]=='character_visual':
                     require(d.get('class')=='OGGate12CharacterVisualCatalog','wrong visual catalog class')
                     entries=array(fields.get('entries'),'visual entries');require(len(entries)==1,'visual definition must have exactly one entry'); e=entries[0]
@@ -329,12 +348,12 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
                     require(identities.setdefault(key[1],e['identity_id'])==e['identity_id'],'cross-definition exact Identity mismatch')
                     for field in ('original_artwork_2d','approved_sfw_artwork_2d','genuine_character_preview_class','approved_world_playable_class'):
                         if e.get(field):
-                            object_package(e[field],cls=field.endswith('class'));refs.add(e[field])
+                            object_package(e[field],cls=field.endswith('class'));bundle_refs.add(e[field])
                 if key[0]=='appearance':
-                    require(d.get('class')=='OGCharacterAppearanceDefinition','wrong appearance class');a=check_appearance(fields);require(a['version_id']==key[1],'appearance version mismatch');refs.add(a['shared_motion_library']);require(identities.setdefault(key[1],a['identity_id'])==a['identity_id'],'cross-definition exact Identity mismatch')
+                    require(d.get('class')=='OGCharacterAppearanceDefinition','wrong appearance class');a=check_appearance(fields);require(a['version_id']==key[1],'appearance version mismatch');bundle_refs.add(a['shared_motion_library']);require(identities.setdefault(key[1],a['identity_id'])==a['identity_id'],'cross-definition exact Identity mismatch')
                     for w in a['wardrobes']:
-                        for part in w['parts']:refs.update((part['mesh'],part['native_skeleton']))
-                for r in array(d.get('native_references',[]),'direct native references'):refs.add(r)
+                        for part in w['parts']:bundle_refs.update((part['mesh'],part['native_skeleton']))
+                for r in array(d.get('native_references',[]),'direct native references'):bundle_refs.add(r)
             # Catalog fragments must actually be registered engine systems; do not infer support offline.
             for c in array(b.get('catalogs',[]),'catalog fragments'):
                 require(isinstance(c.get('system'),str) and isinstance(c.get('json'),str),'invalid catalog fragment');obj(json.loads(c['json'],object_pairs_hook=unique_pairs),'catalog JSON')
@@ -350,18 +369,21 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
         mappings_by_id[pid]=validate_asterion(provenance,root,release,mode)
     require(versions,'empty package set')
     order=topo(versions,p_edges,'package');topo(b_versions,b_edges,'bundle');topo(d_versions,d_edges,'definition')
+    for edges in d_observations.values():
+        for target,minimum in edges:
+            require(target in d_versions and d_versions[target]>=minimum,'missing or outdated observed definition')
     check_dependency_pins(declarations,versions,{pid:row['sha256'] for pid,row in by_id.items()})
-    closure={}
+    closure={'base':{'base'}}
     for pid in order:
         closure[pid]={pid,'base'}
         for dep,_ in p_edges[pid]:closure[pid]|=closure[dep]
-    for nodes,edges,owners in [(b_versions,b_edges,b_owner),(d_versions,d_edges,d_owner)]:
+    for nodes,edges,owners in [(b_versions,b_edges,b_owner),(d_versions,d_edges,d_owner),(d_versions,d_observations,d_owner)]:
         for n in nodes:
             for dep,_ in edges[n]:require(owners[dep] in closure[owners[n]],'definition/bundle dependency owner outside package closure')
     for pid,refs in native_refs.items():
         for ref in refs:
             owner=ownership.get(object_package(ref).casefold());require(owner in closure[pid],f'unresolved or undeclared asset owner for {pid}: {ref}')
-        for mapping in mappings_by_id[pid]:
+        for mapping in mappings_by_id.get(pid,[]):
             key=object_package(mapping['native_asset'],True).casefold();require(ownership.get(key)==pid,'provenance output not owned by package')
             published=definition_outputs.get(key)
             if published:

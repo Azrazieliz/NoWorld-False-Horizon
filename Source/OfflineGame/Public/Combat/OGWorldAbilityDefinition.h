@@ -51,7 +51,8 @@ struct OFFLINEGAME_API FOGWorldProjectileTrajectory
 };
 
 /** An independently launched packet delivery still belongs to its original
- * accepted ability. A blocking collision consumes that one authored step. */
+ * accepted ability. A terminal collision consumes that one authored step;
+ * explicit material deflections retain the same unconsumed delivery. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldProjectileLifecycle
 {
@@ -66,6 +67,21 @@ struct OFFLINEGAME_API FOGWorldProjectileLifecycle
      * must explicitly retire this encounter's delivery at that boundary. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRetireAtEncounterEnd=false;
     bool Validate(FString& Error) const;
+};
+
+/** An actual native material can deflect an independently retained delivery.
+ * This changes its physical velocity, never its original ownership or damage. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldProjectileSurfaceResponse
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<class UPhysicalMaterial> PhysicalMaterial;
+    /** Authored fraction of the incoming speed; no energy is invented. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float SpeedRetention=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bEnvironmentOnly=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSuppressFurtherGuidance=false;
+    bool Validate(FString& Error) const;
+    bool Reflect(const FVector& Incoming,const FVector& Normal,FVector& Out,FString& Error) const;
 };
 
 USTRUCT(BlueprintType)
@@ -94,6 +110,8 @@ struct OFFLINEGAME_API FOGWorldAbilityStep
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform ProjectileMeshTransform;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldProjectileLifecycle ProjectileLifecycle;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldProjectileTrajectory ProjectileTrajectory;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumSurfaceDeflections=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldProjectileSurfaceResponse> ProjectileSurfaceResponses;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldAbilitySpecification
@@ -171,4 +189,14 @@ struct OFFLINEGAME_API FOGWorldProjectileView
     UPROPERTY(BlueprintReadOnly) int64 LaunchSequence=-1;
     UPROPERTY(BlueprintReadOnly) FVector LaunchOrigin=FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) FVector LaunchDirection=FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly) int32 SurfaceDeflections=0;
+    UPROPERTY(BlueprintReadOnly) int32 LastSurfaceResponseIndex=INDEX_NONE;
+    UPROPERTY(BlueprintReadOnly) int64 LastSurfaceDeflectionSequence=-1;
+    UPROPERTY(BlueprintReadOnly) int64 LastSurfaceObservationOrdinal=-1;
+    UPROPERTY(BlueprintReadOnly) FVector LastSurfaceIncomingVelocity=FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly) FVector LastSurfaceNormal=FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly) FVector LastSurfaceVelocity=FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly) bool bGuidanceSuppressed=false;
+    bool ValidateSurfaceState(const FOGWorldAbilityStep& Step,int64 NextSequence,FString& Error) const;
+    bool HasSameLaunch(const FOGWorldProjectileView& Other) const;
 };

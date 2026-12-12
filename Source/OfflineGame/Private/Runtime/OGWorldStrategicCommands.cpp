@@ -217,19 +217,7 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
                 { Error=TEXT("Development selections must identify actual canonical input instances."); return false; }
                 Request.Selections.Add(FName(*Pair.Key),FOGEntityId(Id));
             }
-        if (Payload->HasField(TEXT("skill_inputs")))
-        {
-            if (!Payload->TryGetObjectField(TEXT("skill_inputs"),Inputs))
-            { Error=TEXT("Skill invention inputs must map authored slot names to exact technique or primitive IDs."); return false; }
-            for (const auto& Pair:(*Inputs)->Values)
-            {
-                FString Value;
-                if (Pair.Key.IsEmpty() || !Pair.Value || !Pair.Value->TryGetString(Value) || !FOGContentId(Value).IsValid() ||
-                    Request.SkillInputs.Contains(FName(*Pair.Key)))
-                { Error=TEXT("Skill invention accepts unique authored slots and valid content IDs only."); return false; }
-                Request.SkillInputs.Add(FName(*Pair.Key),FOGContentId(Value));
-            }
-        }
+        if (!Request.ReadSkillInputs(Payload,TEXT("skill_inputs"),TEXT("skill_input_sequences"),Error)) return false;
         const bool Ok=ExecuteGameplayAction([&](int64 Observed,const FOGWorldStrategicEffectExecutor& Effects,FString& Failure)
         {
             if (!RequireIndividual(Store,Ruler,Command.SubjectId,Observed,true,Failure)) return false;

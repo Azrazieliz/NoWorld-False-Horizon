@@ -232,19 +232,7 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
                 Request.Selections.Add(Role,Id);
             }
         }
-        if (P->HasField(TEXT("skill_inputs")))
-        {
-            if (!P->TryGetObjectField(TEXT("skill_inputs"),Inputs))
-            { Error=TEXT("Invention inputs must identify actual techniques or admitted native primitives."); return false; }
-            for (const auto& Pair:(*Inputs)->Values)
-            {
-                FString Value; const FName Role(*Pair.Key);
-                if (Role.IsNone() || !Pair.Value || !Pair.Value->TryGetString(Value) || !FOGContentId(Value).IsValid() ||
-                    Request.SkillInputs.Contains(Role))
-                { Error=TEXT("Invention input roles must be distinct and retain actual source skill identities."); return false; }
-                Request.SkillInputs.Add(Role,FOGContentId(Value));
-            }
-        }
+        if (!Request.ReadSkillInputs(P,TEXT("skill_inputs"),TEXT("skill_input_sequences"),Error)) return false;
         // The same service proves actual learned inputs, materials, source
         // event, ownership/delegated development, costs and live kit boundary.
         FOGCharacterAdvancementService Service(Store,Host,KitBoundary);

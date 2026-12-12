@@ -25,6 +25,7 @@ public class OfflineGame : ModuleRules
             "Core",
             "CoreUObject",
             "Engine",
+            "PhysicsCore",
             "GameplayTags",
             "ProceduralMeshComponent"
         });

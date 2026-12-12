@@ -1,0 +1,98 @@
+#include "Combat/OGWorldAbilityDefinition.h"
+#include "Combat/OGTurnBattle.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
+
+namespace
+{
+bool SurfaceFailure(FString& Error,const TCHAR* Message) { Error=Message; return false; }
+}
+bool FOGWorldProjectileSurfaceResponse::Validate(FString& Error) const
+{
+    const auto Path=PhysicalMaterial.ToSoftObjectPath();
+    if (PhysicalMaterial.IsNull() || !Path.IsValid() || !Path.GetSubPathString().IsEmpty() ||
+        !Path.GetAssetPathString().StartsWith(TEXT("/Game/")) || !FMath::IsFinite(SpeedRetention) ||
+        SpeedRetention<=0 || SpeedRetention>1)
+        return SurfaceFailure(Error,TEXT("Surface reflection requires an exact native material and authored finite speed retention in (0,1]."));
+    return true;
+}
+bool FOGWorldProjectileSurfaceResponse::Reflect(const FVector& Incoming,const FVector& Normal,FVector& Out,FString& Error) const
+{
+    Out=FVector::ZeroVector;
+    if (!Validate(Error) || !Incoming.IsFinite() || Incoming.IsNearlyZero() || !Normal.IsFinite() ||
+        !Normal.IsNormalized() || FVector::DotProduct(Incoming,Normal)>=0)
+    { if (Error.IsEmpty()) Error=TEXT("Surface reflection needs a real incoming trajectory and facing native collision normal."); return false; }
+    Out=(Incoming-2.0*FVector::DotProduct(Incoming,Normal)*Normal)*SpeedRetention;
+    if (!Out.IsFinite() || Out.IsNearlyZero() || FVector::DotProduct(Out,Normal)<=0)
+        return SurfaceFailure(Error,TEXT("The authored surface response has no representable outgoing physical trajectory."));
+    return true;
+}
+bool FOGWorldProjectileView::HasSameLaunch(const FOGWorldProjectileView& Other) const
+{
+    return ProjectileId==Other.ProjectileId && CastId==Other.CastId && SourceUnitId==Other.SourceUnitId &&
+        SkillId==Other.SkillId && AcceptedVersion==Other.AcceptedVersion && AcceptedAbilityKey==Other.AcceptedAbilityKey &&
+        StepIndex==Other.StepIndex && LaunchedAtMilliseconds==Other.LaunchedAtMilliseconds &&
+        ExpiresAtMilliseconds==Other.ExpiresAtMilliseconds && LaunchSequence==Other.LaunchSequence &&
+        LaunchOrigin==Other.LaunchOrigin && LaunchDirection==Other.LaunchDirection;
+}
+bool FOGWorldProjectileView::ValidateSurfaceState(const FOGWorldAbilityStep& Step,int64 NextSequence,FString& Error) const
+{
+    if (SurfaceDeflections==0)
+    {
+        if (LastSurfaceResponseIndex==INDEX_NONE && LastSurfaceDeflectionSequence==-1 && LastSurfaceObservationOrdinal==-1 &&
+            LastSurfaceIncomingVelocity.IsZero() && LastSurfaceNormal.IsZero() && LastSurfaceVelocity.IsZero() && !bGuidanceSuppressed) return true;
+        return SurfaceFailure(Error,TEXT("An undeflected delivery cannot assert later native surface state."));
+    }
+    if (SurfaceDeflections<0 || SurfaceDeflections>Step.MaximumSurfaceDeflections ||
+        !Step.ProjectileSurfaceResponses.IsValidIndex(LastSurfaceResponseIndex) || LastSurfaceDeflectionSequence<=LaunchSequence ||
+        LastSurfaceDeflectionSequence>=NextSequence || LastSurfaceObservationOrdinal<0 || LastSurfaceObservationOrdinal==MAX_int64 ||
+        LastSurfaceIncomingVelocity.SizeSquared()>FMath::Square(static_cast<double>(Step.ProjectileSpeed)*1.01))
+        return SurfaceFailure(Error,TEXT("Retained surface state is outside its original delivery source or causal history."));
+    const auto& Response=Step.ProjectileSurfaceResponses[LastSurfaceResponseIndex]; FVector Expected;
+    if (!Response.Reflect(LastSurfaceIncomingVelocity,LastSurfaceNormal,Expected,Error) || Expected!=LastSurfaceVelocity ||
+        (Response.bSuppressFurtherGuidance && !bGuidanceSuppressed) ||
+        (bGuidanceSuppressed && !Step.ProjectileSurfaceResponses.ContainsByPredicate([](const auto& Item){return Item.bSuppressFurtherGuidance;})))
+        return SurfaceFailure(Error,TEXT("Retained deflection differs from its actual source-authored material response."));
+    return true;
+}
+
+bool FOGTurnBattle::TryDeflectWorldProjectile(const FOGEntityId& Id,const FString& Material,bool HasBody,
+    const FVector& Incoming,const FVector& Normal,int64 ObservationOrdinal,bool& Deflected,FString& Error)
+{
+    Deflected=false;
+    if (!CanBeginRootCombatMutation(Error)) return false;
+    const auto* Flight=WorldProjectiles.Find(Id);
+    const auto* Cast=Flight?FindWorldDeliveryCast(Flight->CastId):nullptr;
+    if (!Flight || !Cast || !Cast->Specification.Steps.IsValidIndex(Flight->StepIndex) ||
+        State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World ||
+        State.WorldElapsedMilliseconds>=Flight->ExpiresAtMilliseconds || ObservationOrdinal<0)
+        return SurfaceFailure(Error,TEXT("Material response has no exact live independent delivery frontier."));
+    const auto& Step=Cast->Specification.Steps[Flight->StepIndex];
+    if (Step.ProjectileSurfaceResponses.IsEmpty() || Flight->SurfaceDeflections>=Step.MaximumSurfaceDeflections) return true;
+    const int32 Index=Step.ProjectileSurfaceResponses.IndexOfByPredicate([&](const auto& Response)
+    { return Response.PhysicalMaterial.ToSoftObjectPath().ToString()==Material && (!Response.bEnvironmentOnly || !HasBody); });
+    if (Index==INDEX_NONE) return true;
+    bool Allowed=false; if (!QueryWorldProjectileSource(*Flight,Allowed,Error)) return false;
+    if (!Allowed) return true;
+    if (ObservationOrdinal<=Flight->LastSurfaceObservationOrdinal || ObservationOrdinal==MAX_int64)
+        return SurfaceFailure(Error,TEXT("A native collision cannot be reused as a second surface response."));
+    const auto& Response=Step.ProjectileSurfaceResponses[Index];
+    if (!Response.Validate(Error)) return false;
+    FVector Outgoing; FString GeometryError;
+    // A tangential hit or unusably small outgoing velocity still has the
+    // original ordinary contact path and cannot retain a stalled flight.
+    if (!Response.Reflect(Incoming,Normal,Outgoing,GeometryError)) return true;
+    FOGTurnBattle Candidate=*this; TGuardValue<bool> Mutation(Candidate.bCombatMutationCandidate,true);
+    Candidate.LastNativeReactions.Reset();
+    if (!Candidate.Log.CanAppend() || Candidate.Log.GetNextSequence()==MAX_int64)
+        return SurfaceFailure(Error,TEXT("Surface response exhausted the original delivery journal."));
+    auto& Updated=Candidate.WorldProjectiles.FindChecked(Id);
+    ++Updated.SurfaceDeflections; Updated.LastSurfaceResponseIndex=Index;
+    Updated.LastSurfaceObservationOrdinal=ObservationOrdinal;
+    Updated.LastSurfaceDeflectionSequence=Candidate.Log.GetNextSequence();
+    Updated.LastSurfaceIncomingVelocity=Incoming; Updated.LastSurfaceNormal=Normal; Updated.LastSurfaceVelocity=Outgoing;
+    Updated.bGuidanceSuppressed|=Response.bSuppressFurtherGuidance;
+    if (!Updated.ValidateSurfaceState(Step,Candidate.Log.GetNextSequence()+1,Error) ||
+        !Candidate.RecordWorldProjectile(EOGCombatLogEventType::ProjectileContact,Updated,TEXT("physical_surface_deflection"),Error) ||
+        !CommitCombatCandidate(MoveTemp(Candidate),Error)) return false;
+    Deflected=true; return true;
+}

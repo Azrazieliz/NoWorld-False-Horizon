@@ -59,12 +59,12 @@ bool FOGDispatchCandidateEvaluation::Evaluate(IOGWorldStore& Store,FOGOptionalPa
         FString Id;
         if (Value && Value->Type==EJson::Object && Value->AsObject()->TryGetStringField(TEXT("id"),Id)) Known.Add(Id);
     }
-    Out=MakeShared<FJsonObject>(); Out->SetStringField(TEXT("schema"),TEXT("noworld.dispatch-candidate-evidence.v1"));
-    Out->SetStringField(TEXT("owner_id"),C.ActorId.ToString()); Out->SetStringField(TEXT("world_tick_exact"),LexToString(C.WorldTick));
-    Out->SetStringField(TEXT("kind"),TEXT("current_owned_command_admission"));
-    Out->SetBoolField(TEXT("mission_outcome_simulated"),false); Out->SetBoolField(TEXT("success_probability_estimated"),false);
-    Out->SetBoolField(TEXT("mission_started"),false); Out->SetBoolField(TEXT("future_objectives_evaluated"),false);
-    Out->SetStringField(TEXT("execution_authority"),TEXT("existing_dispatch_preview_then_fresh_canonical_start"));
+    auto Evidence=MakeShared<FJsonObject>(); Evidence->SetStringField(TEXT("schema"),TEXT("noworld.dispatch-candidate-evidence.v1"));
+    Evidence->SetStringField(TEXT("owner_id"),C.ActorId.ToString()); Evidence->SetStringField(TEXT("world_tick_exact"),LexToString(C.WorldTick));
+    Evidence->SetStringField(TEXT("kind"),TEXT("current_owned_command_admission"));
+    Evidence->SetBoolField(TEXT("mission_outcome_simulated"),false); Evidence->SetBoolField(TEXT("success_probability_estimated"),false);
+    Evidence->SetBoolField(TEXT("mission_started"),false); Evidence->SetBoolField(TEXT("future_objectives_evaluated"),false);
+    Evidence->SetStringField(TEXT("execution_authority"),TEXT("existing_dispatch_preview_then_fresh_canonical_start"));
     TSet<FName> Names; int64 Selections=0; TArray<TSharedPtr<FJsonValue>> Rows;
     FOGIntelligenceContentAdmissionService Admissions(Store,Host); FOGGatheringDispatch Dispatch(Store);
     for (const auto& Candidate:Candidates)
@@ -89,7 +89,8 @@ bool FOGDispatchCandidateEvaluation::Evaluate(IOGWorldStore& Store,FOGOptionalPa
         });
         if (!Value) { Error=TEXT("The alternative has no discovered source-bound Dispatch definition in its retained context."); return false; }
         const auto Entry=(*Value)->AsObject(); FString Revision;
-        if (!Entry->TryGetStringField(TEXT("semantic_revision"),Revision)) return false;
+        if (!Entry->TryGetStringField(TEXT("semantic_revision"),Revision) || Revision.IsEmpty())
+        { Error=TEXT("The candidate's retained Dispatch source has no exact semantic revision."); return false; }
         FOGContentId DefinitionId;
         if (!Admissions.ResolveOperand(Candidate.ContentAdmissionId,Revision,false,C,DefinitionId,Error)) return false;
         const auto* Definition=FOGGatheringDispatch::FindDefinition(DefinitionId);
@@ -120,7 +121,8 @@ bool FOGDispatchCandidateEvaluation::Evaluate(IOGWorldStore& Store,FOGOptionalPa
             {
                 bool Found=false; FOGCharacterManifestationRecord Copy;
                 if (!Store.TryReadCharacterManifestation(Participant,Found,Copy,Error)) return false;
-                if (!Found || Copy.OwningRulerId!=C.ActorId) { PartyOwned=false; break; }
+                if (!Found || Copy.OwningRulerId!=C.ActorId || Copy.AcquisitionWorldTick>C.WorldTick)
+                { PartyOwned=false; break; }
             }
             if (!PartyOwned)
             {
@@ -143,9 +145,10 @@ bool FOGDispatchCandidateEvaluation::Evaluate(IOGWorldStore& Store,FOGOptionalPa
                     Row->SetStringField(TEXT("duration_world_ticks_exact"),LexToString(Quote.Duration));
                     Row->SetStringField(TEXT("participant_recovery_world_ticks_exact"),LexToString(Definition->ParticipantRecoveryWorldTicks));
                     Row->SetStringField(TEXT("resource_id"),Quote.ResourceId.ToString()); Row->SetStringField(TEXT("required_amount_exact"),LexToString(Quote.Amount));
-                    // Early quote rejection may occur before stock was read.
-                    // Its default zero is not evidence that a holding is empty.
-                    if (Quote.bCanStart) Row->SetStringField(TEXT("available_owned_stock_exact"),LexToString(Quote.Available));
+                    // A completed quote can witness actual stock or the separate yield of a surveyed ecology source.
+                    if (Quote.bCanStart && Quote.Amount>0)
+                        Row->SetStringField(Definition->EcologySourceId.IsEmpty()?TEXT("available_owned_stock_exact"):
+                            TEXT("available_surveyed_collection_exact"),LexToString(Quote.Available));
                     Row->SetBoolField(TEXT("all_launch_prerequisites_examined"),Quote.bCanStart);
                     Row->SetNumberField(TEXT("authored_risk_bps"),Quote.Risk); Row->SetNumberField(TEXT("authorized_risk_tolerance_bps"),Quote.RiskTolerance);
                     Row->SetNumberField(TEXT("minimum_party_size"),Quote.MinimumPartySize); Row->SetNumberField(TEXT("maximum_party_size"),Quote.MaximumPartySize);
@@ -163,10 +166,11 @@ bool FOGDispatchCandidateEvaluation::Evaluate(IOGWorldStore& Store,FOGOptionalPa
                 }
             }
         }
-        Rows.Add(MakeShared<FJsonValueObject>(Row)); Out->SetArrayField(TEXT("alternatives"),Rows);
-        if (!WithinBytes(Out,Grant.MaximumEvidenceBytes))
-        { Out.Reset(); Error=TEXT("Dispatch inquiry evidence exceeds its exact serialized byte grant."); return false; }
+        Rows.Add(MakeShared<FJsonValueObject>(Row)); Evidence->SetArrayField(TEXT("alternatives"),Rows);
+        if (!WithinBytes(Evidence,Grant.MaximumEvidenceBytes))
+        { Error=TEXT("Dispatch inquiry evidence exceeds its exact serialized byte grant."); return false; }
     }
+    Out=MoveTemp(Evidence);
     return true;
 }
 

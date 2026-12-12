@@ -81,6 +81,10 @@ struct OFFLINEGAME_API FOGNativeProjectileHitWitness
     UPROPERTY() int32 Item=INDEX_NONE;
     UPROPERTY() FName BoneName;
     UPROPERTY() FName MyBoneName;
+    UPROPERTY() bool bHasIncomingVelocity=false;
+    UPROPERTY() FVector IncomingVelocity=FVector::ZeroVector;
+    UPROPERTY() FString PhysicalMaterialPath;
+    UPROPERTY() bool bHasCharacterBody=false;
 };
 /** Independent flight geometry belongs to the accepted delivery, not to the
  * owner's current cast. Deadlines remain in the one canonical World clock. */
@@ -193,6 +197,7 @@ private:
     TWeakObjectPtr<UOGCanonicalCombatActorBindingComponent> GuidanceBinding;
     ECollisionChannel GuidanceVisibilityChannel=ECC_Visibility;
     bool bGuidanceHolding=false;
+    bool bGuidanceSuppressed=false;
     bool ConfigureTrajectory(const FOGWorldAbilityStep& Spec,const FOGResolvedCombatAction& Accepted,
         const FOGEntityId& Battle,FString& Error);
     bool HasOriginalCollisionGeometry() const;

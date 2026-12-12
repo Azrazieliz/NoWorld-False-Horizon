@@ -105,6 +105,20 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
     {
         if (!Step.ProjectileLifecycle.Validate(Error)) return false;
         if (!Step.ProjectileTrajectory.Validate(Step.RadiusCentimeters,Error)) return false;
+        if (Step.MaximumSurfaceDeflections<0 ||
+            (Step.ProjectileSurfaceResponses.IsEmpty()?Step.MaximumSurfaceDeflections!=0:
+                (Step.MaximumSurfaceDeflections<1 || Step.Delivery!=EOGWorldAbilityDelivery::Projectile ||
+                 Step.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent)))
+        { Error=TEXT("Material response requires a retained independent delivery and its authored finite deflection count."); return false; }
+        TSet<FSoftObjectPath> SurfaceMaterials;
+        for (const auto& Response:Step.ProjectileSurfaceResponses)
+        {
+            if (!Response.Validate(Error)) return false;
+            const auto Path=Response.PhysicalMaterial.ToSoftObjectPath();
+            if (SurfaceMaterials.Contains(Path))
+            { Error=TEXT("One projectile material cannot select ambiguous surface responses."); return false; }
+            SurfaceMaterials.Add(Path);
+        }
         if (Step.Delivery!=EOGWorldAbilityDelivery::Projectile &&
             (Step.ProjectileTrajectory.Shape!=EOGWorldProjectileShape::Sphere ||
              Step.ProjectileTrajectory.Guidance!=EOGWorldProjectileGuidance::Ballistic))

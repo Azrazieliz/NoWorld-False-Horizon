@@ -11,8 +11,10 @@ import math
 import os
 import re
 import subprocess
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from seal_artifact_plan import publish_new_json
 
 
 def require(condition, message):
@@ -58,7 +60,9 @@ def claim_output(project, native_root):
     # The OS releases this lock if the worker exits before publishing a receipt.
     directory = project.parent / 'Saved' / 'NativeDefinitionProduction'
     directory.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha256(native_root.casefold().encode('utf-8')).hexdigest()
+    # Parent and child roots claim the same owning package directory.
+    owner_root = '/'.join(native_root.split('/')[:5])
+    key = hashlib.sha256(owner_root.casefold().encode('utf-8')).hexdigest()
     with (directory / (key + '.lock')).open('a+b') as handle:
         if os.name == 'nt':
             import msvcrt
@@ -69,6 +73,12 @@ def claim_output(project, native_root):
         yield
 
 
+def native_output_root(plan, project):
+    root = project.parent / 'Content' / plan['output_root'].removeprefix('/Game/')
+    require(root.resolve() == root, 'The native output root cannot be a symlink alias')
+    return root
+
+
 def recover(plan, plan_hash, receipt, project):
     data, _ = read(receipt)
     require(data.get('schema') == 'noworld.native-definitions-receipt/1' and
@@ -76,22 +86,62 @@ def recover(plan, plan_hash, receipt, project):
             data.get('package_id') == plan['package_id'] and data.get('version') == plan['version'] and
             data.get('sources') == plan['sources'], 'Receipt does not identify this exact source plan')
     require(isinstance(data.get('outputs'), list) and data['outputs'], 'No actual produced native assets')
-    root = (project.parent / 'Content' / plan['output_root'].removeprefix('/Game/')).resolve()
+    root = native_output_root(plan, project)
     names = [row['asset_name'] for row in plan['definitions']] + [plan['bundle_name']]
     expected = {plan['output_root'] + '/' + name + '.' + name: root / (name + '.uasset') for name in names}
     require(len(expected) == len(names), 'The native plan contains duplicate output names')
     seen = set()
+    output_hashes = {}
     for row in data['outputs']:
         path = pinned_file(row['path'], row['sha256'])
         object_path = row['asset']
         require(expected.get(object_path) == path and object_path not in seen and
                 row['bytes'] == str(path.stat().st_size), 'Output is outside its isolated native root or changed')
         seen.add(object_path)
+        output_hashes[path] = row['sha256']
     require(seen == set(expected) and
             data['bundle_asset'] == plan['output_root'] + '/' + plan['bundle_name'] + '.' + plan['bundle_name'],
             'Native collection is incomplete or has a different root bundle')
     for source in plan['sources']:
         pinned_file(source['path'], source['sha256'])
+    packages = data.get('source_package_inputs')
+    require(isinstance(packages, list) and packages, 'Native receipt lacks its actual owning source packages')
+    package_files = {}
+    for source in packages:
+        path = pinned_file(source['path'], source['sha256'])
+        require(path.is_relative_to(root) and path not in package_files and path.suffix in ('.uasset', '.umap'),
+                'Native source graph includes an unowned or duplicate source package')
+        package_files[path] = source['sha256']
+    sidecar_files = set()
+    require(isinstance(data.get('source_native_sidecar_inputs'), list), 'Missing exact native sidecar source evidence')
+    for source in data['source_native_sidecar_inputs']:
+        path = pinned_file(source['path'], source['sha256'])
+        stem = path.with_suffix('')
+        if path.name.endswith('.m.ubulk'):
+            stem = stem.with_suffix('')
+        require(path.suffix in ('.uexp', '.ubulk', '.uptnl') and path not in sidecar_files and
+                (stem.with_suffix('.uasset') in package_files or stem.with_suffix('.umap') in package_files),
+                'Native source graph includes an unowned or duplicate source sidecar')
+        sidecar_files.add(path)
+    disk_packages, disk_sidecars = set(), set()
+    for path in root.rglob('*'):
+        require(not path.is_symlink(), 'Recovered native assets cannot use symlink aliases: ' + str(path))
+        if not path.is_file():
+            continue
+        if path.suffix.lower() in ('.uasset', '.umap'):
+            disk_packages.add(path)
+        if path.suffix.lower() in ('.uexp', '.ubulk', '.uptnl'):
+            disk_sidecars.add(path)
+    require(disk_packages == set(package_files) and disk_sidecars == sidecar_files and
+            all(package_files.get(path) == stamp for path, stamp in output_hashes.items()),
+            'The owning source root and actual compilation outputs differ from the retained native package evidence')
+    graph = data.get('source_asset_graph')
+    expected_packages = {plan['output_root'] + '/' + path.relative_to(root).with_suffix('').as_posix()
+                         for path in package_files}
+    graphs = (graph, data.get('source_imports_outside_game'), data.get('source_editor_only_imports'))
+    require(len(expected_packages) == len(package_files) and
+            all(isinstance(edges, dict) and set(edges) == expected_packages for edges in graphs) and
+            isinstance(data.get('definition_descriptors'), dict), 'Native source evidence coverage differs from actual packages')
     return data
 
 
@@ -129,16 +179,25 @@ def produce(editor, editor_sha256, project, project_sha256, module_manifest, man
     command_record = {'command': command, 'plan_sha256': plan_hash, 'runner_sha256': runner_hash,
                       'editor_sha256': editor_sha256, 'project_sha256': project_sha256,
                       'module_manifest_sha256': manifest_sha256, 'module_sha256': module_sha256}
+    outputs = [row['asset_name'] for row in plan['definitions']] + [plan['bundle_name']]
+    require(all(isinstance(name, str) and name and not any(delimiter in name for delimiter in '/\\.')
+                for name in outputs), 'Native definition output names must identify exact package files')
     with claim_output(project, plan['output_root']):
+        output_root = native_output_root(plan, project)
         if receipt.exists():
             recorded, _ = read(command_path)
             require(recorded == command_record, 'The completed collection came from another worker, project or compiler input')
             return recover(plan, plan_hash, receipt, project)
         receipt.parent.mkdir(parents=True, exist_ok=True)
-        with command_path.open('x', encoding='utf-8') as output:
-            json.dump(command_record, output, ensure_ascii=False, indent=2, allow_nan=False)
-            output.flush()
-            os.fsync(output.fileno())
+        require(not any((output_root / (name + '.uasset')).exists() for name in outputs),
+                'Unreceipted native output already exists. Use a clean isolated source workspace for this collection.')
+        try:
+            publish_new_json(command_record, command_path)
+        except FileExistsError:
+            recorded, _ = read(command_path)
+            require(recorded == command_record, 'An unfinished attempt came from another worker, project or compiler input')
+        if log_path.exists():
+            log_path = receipt.with_suffix(receipt.suffix + '.editor.' + uuid.uuid4().hex + '.log')
         with log_path.open('xb') as log:
             result = subprocess.run(command, cwd=project.parent, env=environment,
                                     stdout=log, stderr=subprocess.STDOUT, timeout=timeout, check=False)

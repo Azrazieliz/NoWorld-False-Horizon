@@ -6,12 +6,17 @@
 #include "Characters/OGCharacterEffectiveKit.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/Pawn.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/LexFromString.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Serialization/JsonSerializer.h"
 #include "World/OGStartingRegionPresentation.h"
 
 namespace
@@ -30,13 +35,16 @@ bool ValidateHit(const FOGNativeProjectileHitWitness& Hit,FString& Error)
 {
     if (!Hit.bBlockingHit || Hit.ComponentName.IsNone() || Hit.ComponentPath.IsEmpty() || Hit.ComponentClassPath.IsEmpty() ||
         (Hit.bHasActor && (Hit.ActorPath.IsEmpty() || Hit.ActorClassPath.IsEmpty() || !FiniteTransform(Hit.BodyTransform))) ||
-        (!Hit.bHasActor && (!Hit.ActorPath.IsEmpty() || !Hit.ActorClassPath.IsEmpty() || Hit.UnitId.IsValid() || Hit.FieldInstanceId.IsValid())) ||
+        (!Hit.bHasActor && (!Hit.ActorPath.IsEmpty() || !Hit.ActorClassPath.IsEmpty() || Hit.UnitId.IsValid() || Hit.FieldInstanceId.IsValid() || Hit.bHasCharacterBody)) ||
         Hit.ObservedWorldMilliseconds<0 || Hit.ObservationOrdinal<0 ||
         Hit.Location.ContainsNaN() || Hit.ImpactPoint.ContainsNaN() || Hit.Normal.ContainsNaN() ||
         Hit.ImpactNormal.ContainsNaN() || Hit.TraceStart.ContainsNaN() || Hit.TraceEnd.ContainsNaN() ||
         !FiniteTransform(Hit.ComponentTransform) ||
         !FMath::IsFinite(Hit.Time) || Hit.Time<0 || Hit.Time>1 || !FMath::IsFinite(Hit.Distance) || Hit.Distance<0 ||
         !FMath::IsFinite(Hit.PenetrationDepth) || Hit.PenetrationDepth<0 ||
+        (Hit.bHasIncomingVelocity?!Hit.IncomingVelocity.IsFinite():
+            (!Hit.IncomingVelocity.IsZero() || !Hit.PhysicalMaterialPath.IsEmpty())) ||
+        (!Hit.PhysicalMaterialPath.IsEmpty() && !FSoftObjectPath(Hit.PhysicalMaterialPath).IsValid()) ||
         (!Hit.bLineOfSightEvaluated && Hit.bLineOfSightClear))
         return ProjectileFailure(Error,TEXT("Pending projectile contact is not the retained finite actual native hit."));
     return true;
@@ -50,6 +58,24 @@ FHitResult RebuildHit(const FOGNativeProjectileHitWitness& Saved,AActor* Actor,U
     Hit.Time=Saved.Time; Hit.Distance=Saved.Distance; Hit.PenetrationDepth=Saved.PenetrationDepth;
     Hit.FaceIndex=Saved.FaceIndex; Hit.Item=Saved.Item; Hit.BoneName=Saved.BoneName; Hit.MyBoneName=Saved.MyBoneName;
     return Hit;
+}
+bool ReadConsumedSurfaceOrder(const FOGTurnBattle& Battle,int64& LastOrder,FString& Error)
+{
+    LastOrder=-1;
+    for (const auto& Event:Battle.GetLog().GetEvents())
+    {
+        if (Event.Type!=EOGCombatLogEventType::ProjectileContact && Event.Type!=EOGCombatLogEventType::ProjectileRetired) continue;
+        TSharedPtr<FJsonObject> Data;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Data) || !Data)
+            return ProjectileFailure(Error,TEXT("The retained native projectile journal is unreadable."));
+        if (!Data->HasField(TEXT("surface_observation_ordinal_exact"))) continue;
+        FString Text; int64 Ordinal=-1;
+        if (!Data->TryGetStringField(TEXT("surface_observation_ordinal_exact"),Text) ||
+            !LexTryParseString(Ordinal,*Text) || Text!=LexToString(Ordinal) || Ordinal<0 || Ordinal==MAX_int64)
+            return ProjectileFailure(Error,TEXT("The retained native surface order is invalid or exhausted."));
+        LastOrder=FMath::Max(LastOrder,Ordinal);
+    }
+    return true;
 }
 }
 
@@ -68,7 +94,10 @@ bool UOGNativeWorldProjectileSubsystem::BindRuntime(UOGGameCoreSubsystem& Owner,
     if (Core.Get()!=&Owner || BoundStore!=Owner.GetWorldStore() ||
         (BattleId.IsValid() && BattleId!=Battle.GetState().BattleId))
     {
+        int64 LastOrder=-1;
+        if (!ReadConsumedSurfaceOrder(Battle,LastOrder,Error)) return false;
         ReleaseRuntime(); Core=&Owner; BoundStore=Owner.GetWorldStore();
+        NextObservationOrdinal=LastOrder+1;
         Owner.OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::ReleaseRuntime);
         Owner.OnNativeBattleStateCommitted.AddUObject(this,&ThisClass::HandleCommittedState);
     }
@@ -161,6 +190,14 @@ bool UOGNativeWorldProjectileSubsystem::AcquireSource(const FOGTurnBattle& Battl
         }
         if (!Out->ValidateResidency(Error)) return false;
         Sources.Add(Id,Out);
+    }
+    for (const auto& Response:Specification.Steps[Step].ProjectileSurfaceResponses)
+    {
+        const auto Path=Response.PhysicalMaterial.ToSoftObjectPath();
+        if (!Out->ValidateAsset(Path,Error)) return false;
+        const auto* Material=Response.PhysicalMaterial.LoadSynchronous();
+        if (!Material || Material->GetPathName()!=Path.ToString() || !Out->ValidateAsset(Path,Error))
+            return ProjectileFailure(Error,TEXT("The independent flight waits for its exact source-authored physical material."));
     }
     if (const auto* Mesh=Out->Meshes.Find(Step); Mesh && Mesh->IsValid()) return true;
     const auto& Native=Specification.Steps[Step]; const auto Path=Native.ProjectileMesh.ToSoftObjectPath();
@@ -278,6 +315,7 @@ bool UOGNativeWorldProjectileSubsystem::ValidateCheckpoint(const FOGTurnBattle& 
         !Specification.Steps.IsValidIndex(View.StepIndex) || !FiniteTransform(Saved.Transform) || Saved.Velocity.ContainsNaN())
     { if (Error.IsEmpty()) Error=TEXT("Saved flight does not own its exact accepted projectile and finite actual geometry."); return false; }
     const auto& Step=Specification.Steps[View.StepIndex];
+    if (!View.ValidateSurfaceState(Step,Battle.GetLog().GetNextSequence(),Error)) return false;
     const auto& Trajectory=Step.ProjectileTrajectory;
     const FOGEntityId Target=Trajectory.Guidance==EOGWorldProjectileGuidance::TrackAcceptedTarget &&
         Root.TargetUnitIds.IsValidIndex(Trajectory.AcceptedTargetIndex)?Root.TargetUnitIds[Trajectory.AcceptedTargetIndex]:FOGEntityId();
@@ -288,6 +326,7 @@ bool UOGNativeWorldProjectileSubsystem::ValidateCheckpoint(const FOGTurnBattle& 
         Saved.CollisionCapsuleHalfHeight!=Trajectory.CapsuleHalfHeight || Saved.GuidanceTargetId!=Target ||
         (Trajectory.Guidance==EOGWorldProjectileGuidance::TrackAcceptedTarget && !Target.IsValid()) ||
         (Saved.bGuidanceHolding && Trajectory.OnTargetUnavailable!=EOGWorldProjectileTargetLoss::HoldPosition) ||
+        (View.bGuidanceSuppressed && Saved.bGuidanceHolding) ||
         Saved.CollisionObjectType>=ECC_OverlapAll_Deprecated ||
         Saved.CollisionResponses.Num()!=static_cast<int32>(ECC_OverlapAll_Deprecated) ||
         (Saved.CollisionEnabled!=static_cast<uint8>(ECollisionEnabled::QueryOnly) &&
@@ -337,6 +376,36 @@ bool UOGNativeWorldProjectileSubsystem::CaptureFlight(const FFlight& Flight,cons
     Out.Projectile=View; Out.bHasPendingHit=Flight.bHasPendingHit; Out.PendingHit=Flight.HitWitness;
     Out.PendingRetirement=Flight.PendingRetirement;
     Out.ObservedWorldMilliseconds=Flight.ObservedWorldMilliseconds; Out.ObservationOrdinal=Flight.ObservationOrdinal;
+    if (View.SurfaceDeflections!=Flight.View.SurfaceDeflections)
+    {
+        if (Flight.bStagedLaunch || !View.HasSameLaunch(Flight.View) || !Flight.bHasPendingHit ||
+            !Flight.PendingRetirement.IsNone() || Flight.View.SurfaceDeflections==MAX_int32 ||
+            View.SurfaceDeflections!=Flight.View.SurfaceDeflections+1 ||
+            View.LastSurfaceObservationOrdinal!=Flight.ObservationOrdinal || Flight.HitWitness.bStartPenetrating ||
+            !Flight.HitWitness.bHasIncomingVelocity ||
+            View.LastSurfaceIncomingVelocity!=Flight.HitWitness.IncomingVelocity ||
+            View.LastSurfaceNormal!=Flight.HitWitness.ImpactNormal ||
+            !Flight.Source->Specification.Steps.IsValidIndex(View.StepIndex))
+            return ProjectileFailure(Error,TEXT("Surface-response checkpoint has no matching issued real contact."));
+        const auto& Step=Flight.Source->Specification.Steps[View.StepIndex];
+        if (!Step.ProjectileSurfaceResponses.IsValidIndex(View.LastSurfaceResponseIndex))
+            return ProjectileFailure(Error,TEXT("Surface-response checkpoint lost its accepted material definition."));
+        const auto& Response=Step.ProjectileSurfaceResponses[View.LastSurfaceResponseIndex]; FVector Reflected;
+        if (Response.PhysicalMaterial.ToSoftObjectPath().ToString()!=Flight.HitWitness.PhysicalMaterialPath ||
+            (Response.bEnvironmentOnly && (Flight.HitWitness.UnitId.IsValid() || Flight.HitWitness.bHasCharacterBody)) ||
+            !Response.Reflect(Flight.HitWitness.IncomingVelocity,Flight.HitWitness.ImpactNormal,Reflected,Error) ||
+            Reflected!=View.LastSurfaceVelocity ||
+            View.bGuidanceSuppressed!=(Flight.View.bGuidanceSuppressed || Response.bSuppressFurtherGuidance))
+            return ProjectileFailure(Error,TEXT("Surface-response checkpoint contradicts its native material and source rule."));
+        // Stage only values in the canonical candidate checkpoint. The actual
+        // actor stays frozen at its real collision until commit publication.
+        Out.Velocity=Reflected;
+        if (View.bGuidanceSuppressed) Out.bGuidanceHolding=false;
+        Out.bHasPendingHit=false; Out.PendingHit=FOGNativeProjectileHitWitness();
+        Out.PendingRetirement=NAME_None; Out.ObservedWorldMilliseconds=-1; Out.ObservationOrdinal=-1;
+    }
+    else if (!Flight.bStagedLaunch && !SameView(View,Flight.View))
+        return ProjectileFailure(Error,TEXT("A retained flight cannot change its issued source or consumed surface history."));
     return true;
 }
 bool UOGNativeWorldProjectileSubsystem::CaptureCheckpoint(const FOGTurnBattle& Candidate,
@@ -364,19 +433,37 @@ bool UOGNativeWorldProjectileSubsystem::PrepareRecovery(UOGGameCoreSubsystem& Ow
         return ProjectileFailure(Error,TEXT("Independent projectile recovery cannot rewind a normally running native flight."));
     TArray<FOGWorldProjectileView> Accepted; Battle.GetWorldProjectiles(Accepted);
     if (Accepted.Num()!=Saved.Num()) return ProjectileFailure(Error,TEXT("Independent recovery must provide every accepted flight exactly once."));
-    TSet<FOGEntityId> Seen; TSet<int64> Orders;
+    int64 LastConsumedSurfaceOrder=-1;
+    if (!ReadConsumedSurfaceOrder(Battle,LastConsumedSurfaceOrder,Error)) return false;
+    TSet<FOGEntityId> Seen; TSet<int64> Orders; TSet<int64> ActiveSurfaceOrders;
     for (const auto& Entry:Saved)
     {
         if (Seen.Contains(Entry.Projectile.ProjectileId) || !ValidateCheckpoint(Battle,Entry,Error) ||
             (Entry.ObservationOrdinal>=0 && Orders.Contains(Entry.ObservationOrdinal)))
         { if (Error.IsEmpty()) Error=TEXT("Independent recovery contains duplicated flight/contact evidence."); return false; }
         Seen.Add(Entry.Projectile.ProjectileId);
+        const int64 LastSurfaceOrder=Entry.Projectile.LastSurfaceObservationOrdinal;
+        if (LastSurfaceOrder>=0)
+        {
+            if (ActiveSurfaceOrders.Contains(LastSurfaceOrder))
+                return ProjectileFailure(Error,TEXT("Recovered flights share an already settled native surface observation."));
+            ActiveSurfaceOrders.Add(LastSurfaceOrder);
+            LastConsumedSurfaceOrder=FMath::Max(LastConsumedSurfaceOrder,LastSurfaceOrder);
+        }
         if (Entry.ObservationOrdinal>=0)
         {
             if (Entry.ObservationOrdinal==MAX_int64) return ProjectileFailure(Error,TEXT("The retained native contact order is exhausted."));
-            Orders.Add(Entry.ObservationOrdinal); NextObservationOrdinal=FMath::Max(NextObservationOrdinal,Entry.ObservationOrdinal+1);
+            Orders.Add(Entry.ObservationOrdinal);
         }
     }
+    int64 RecoveredNextOrder=LastConsumedSurfaceOrder+1;
+    for (const int64 Ordinal:Orders)
+    {
+        if (Ordinal<=LastConsumedSurfaceOrder)
+            return ProjectileFailure(Error,TEXT("Recovered pending contact precedes an already settled native surface observation."));
+        RecoveredNextOrder=FMath::Max(RecoveredNextOrder,Ordinal+1);
+    }
+    NextObservationOrdinal=FMath::Max(NextObservationOrdinal,RecoveredNextOrder);
     bPreparingRecovery=true;
     for (const auto& Entry:Saved)
     {
@@ -501,20 +588,30 @@ void UOGNativeWorldProjectileSubsystem::HandlePhysicalHit(AOGNativeWorldProjecti
     const auto Flight=Flights.FindRef(Actor.IndependentProjectileId);
     const auto* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
     FOGWorldProjectileView Accepted;
-    if (!Flight || Flight->Actor.Get()!=&Actor || !Flight->bPublished || Flight->bHasPendingHit ||
+    if (!Flight || Flight->Actor.Get()!=&Actor || !Flight->bPublished || Flight->bHasPendingHit || Flight->bHandlingContact ||
         !Flight->PendingRetirement.IsNone() || !Battle || Battle->GetState().BattleId!=BattleId ||
         !Battle->ReadWorldProjectile(Flight->View.ProjectileId,Accepted) || !SameView(Accepted,Flight->View) ||
         !Hit.bBlockingHit || !IsValid(Hit.GetComponent()) || Hit.GetComponent()->GetWorld()!=GetWorld() ||
         (Hit.GetActor() && (!IsValid(Hit.GetActor()) || Hit.GetComponent()->GetOwner()!=Hit.GetActor() ||
             Hit.GetActor()->GetWorld()!=GetWorld()))) return;
-    Actor.SetIndependentProjection(Flight->bPublished,true);
+    TGuardValue<bool> Handling(Flight->bHandlingContact,true);
+    const int64 ObservedAt=Battle->GetState().WorldElapsedMilliseconds;
+    FOGIndependentProjectileCheckpoint Physical; FString Error;
+    if (!Actor.CaptureIndependent(Physical,Error))
+    { Status=Error; Actor.SetIndependentProjection(Flight->bPublished,true); return; }
     if (NextObservationOrdinal==MAX_int64)
-    { Status=TEXT("Native projectile observation order is exhausted."); return; }
+    { Status=TEXT("Native projectile observation order is exhausted."); Actor.SetIndependentProjection(Flight->bPublished,true); return; }
     Flight->bHasPendingHit=true; Flight->PendingHit=Hit;
-    Flight->ObservedWorldMilliseconds=Battle->GetState().WorldElapsedMilliseconds;
+    Flight->ObservedWorldMilliseconds=ObservedAt;
     Flight->ObservationOrdinal=NextObservationOrdinal++;
     auto& Witness=Flight->HitWitness;
+    Witness=FOGNativeProjectileHitWitness();
+    Witness.bHasIncomingVelocity=true; Witness.IncomingVelocity=Physical.Velocity;
+    if (const auto* Material=Hit.PhysMaterial.Get()) Witness.PhysicalMaterialPath=Material->GetPathName();
     Witness.bHasActor=IsValid(Hit.GetActor());
+    Witness.bHasCharacterBody=Witness.bHasActor && (Hit.GetActor()->IsA<APawn>() ||
+        Hit.GetActor()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>() ||
+        Hit.GetActor()->FindComponentByClass<UOGWorldAbilityExecutionComponent>());
     if (Witness.bHasActor)
     { Witness.ActorPath=Hit.GetActor()->GetPathName(); Witness.ActorClassPath=Hit.GetActor()->GetClass()->GetPathName(); }
     Witness.ComponentName=Hit.GetComponent()->GetFName();
@@ -530,7 +627,10 @@ void UOGNativeWorldProjectileSubsystem::HandlePhysicalHit(AOGNativeWorldProjecti
     if (Witness.bHasActor) Witness.BodyTransform=Hit.GetActor()->GetActorTransform();
     Witness.ComponentTransform=Hit.GetComponent()->GetComponentTransform();
     if (const auto* Target=Cast<AOGWorldPrototypeCharacter>(Hit.GetActor())) Witness.bTargetDodgeInvulnerable=Target->IsDodgeInvulnerable();
-    FString Error;
+    Actor.SetIndependentProjection(Flight->bPublished,true);
+    if (!Core.IsValid() || Core->GetOwnedNativeEncounter()!=Battle || Flights.FindRef(Accepted.ProjectileId)!=Flight ||
+        Flight->Actor.Get()!=&Actor || Actor.IsActorBeingDestroyed() ||
+        Battle->GetState().WorldElapsedMilliseconds!=ObservedAt) return;
     if (!ValidateHit(Witness,Error)) { Status=Error; return; }
     const auto& Step=Flight->Source->Specification.Steps[Flight->View.StepIndex];
     if (Step.bRequireLineOfSight && Witness.UnitId.IsValid() && Witness.bHasActor)
@@ -550,7 +650,6 @@ void UOGNativeWorldProjectileSubsystem::HandlePhysicalHit(AOGNativeWorldProjecti
     if (!CompletePhysicalWitness(*Flight,Error)) Status=Error;
     if (FVector::DistSquared(Flight->View.LaunchOrigin,Witness.ImpactPoint)>FMath::Square(Step.RangeCentimeters))
         Flight->PendingRetirement=TEXT("physical_range_exhausted");
-    TGuardValue<bool> Handling(Flight->bHandlingContact,true);
     const bool Committed=Flight->PendingRetirement.IsNone()?
         Core->ResolveNativeWorldProjectileContact(*this,Actor,Error):
         Core->RetireNativeWorldProjectile(*this,Actor,Flight->PendingRetirement,Error);
@@ -633,7 +732,7 @@ bool UOGNativeWorldProjectileSubsystem::CanSimulate(const FFlight& Flight) const
 {
     const auto* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr; FOGWorldProjectileView View;
     FString Error;
-    return Flight.bPublished && !bPreparingRecovery && !Flight.bHasPendingHit && Flight.PendingRetirement.IsNone() &&
+    return Flight.bPublished && !bPreparingRecovery && !Flight.bHandlingContact && !Flight.bHasPendingHit && Flight.PendingRetirement.IsNone() &&
         Core.IsValid() && Core->IsCoreReady() && !Core->IsNativeEncounterAwaitingWorldRebind() &&
         !Core->IsNativeCombatHandoffPending() && !HasPendingPhysicalSettlement() &&
         !Core->bSubmittingNativeAction && !Core->bReleasingCanonicalRuntime &&
@@ -666,19 +765,45 @@ void UOGNativeWorldProjectileSubsystem::HandleCommittedState(const FOGTurnBattle
 void UOGNativeWorldProjectileSubsystem::ReconcilePublished(const FOGTurnBattle& Battle)
 {
     if (!Core.IsValid() || Core->IsNativeCombatHandoffPending() || Battle.GetState().BattleId!=BattleId) return;
-    TArray<FOGEntityId> Remove;
-    for (const auto& Pair:Flights)
+    TArray<FOGEntityId> Remove,Issued; Flights.GetKeys(Issued);
+    auto* Owner=Core.Get(); auto* Store=BoundStore; const auto Encounter=BattleId;
+    for (const auto& Id:Issued)
     {
-        const auto Flight=Pair.Value; FOGWorldProjectileView View;
-        if (!Battle.ReadWorldProjectile(Pair.Key,View))
+        const auto Flight=Flights.FindRef(Id); if (!Flight) continue;
+        FOGWorldProjectileView View;
+        if (!Battle.ReadWorldProjectile(Id,View))
         {
             // A different canonical observation can occur while an actual
             // new launch is being staged. Keep that still-unaccepted actor.
-            if (!Flight->bStagedLaunch) Remove.Add(Pair.Key);
+            if (!Flight->bStagedLaunch) Remove.Add(Id);
             continue;
         }
+        if (View.SurfaceDeflections!=Flight->View.SurfaceDeflections)
+        {
+            FOGIndependentProjectileCheckpoint Committed; FString Error;
+            if (!CaptureFlight(*Flight,View,Committed,Error) || !ValidateCheckpoint(Battle,Committed,Error))
+            { Status=Error; continue; }
+            if (auto* Actor=Flight->Actor.Get(); Actor && !Actor->IsActorBeingDestroyed())
+            {
+                if (!Actor->bIndependentPaused)
+                { Status=TEXT("Surface continuation must publish to the same frozen native projectile."); continue; }
+                // The live actor is already at the captured impact transform.
+                // Keep movement detached until the incoming hit callback has
+                // unwound, then reattach through its ordinary projection tick.
+                Actor->IndependentVelocity=Committed.Velocity;
+                Actor->bGuidanceHolding=Committed.bGuidanceHolding;
+                Actor->bGuidanceSuppressed=View.bGuidanceSuppressed;
+            }
+            Flight->SavedGeometry=Committed; Flight->bHasPendingHit=false;
+            Flight->HitWitness=FOGNativeProjectileHitWitness(); Flight->PendingHit=FHitResult();
+            Flight->PendingRetirement=NAME_None; Flight->ObservedWorldMilliseconds=-1; Flight->ObservationOrdinal=-1;
+            Flight->bPendingWitnessCheckpointed=false;
+        }
         Flight->View=View; Flight->bStagedLaunch=false; Flight->bPreparedRecovery=false; Flight->bPublished=true;
-        if (Flight->Actor.IsValid()) Flight->Actor->SetIndependentProjection(true,!CanSimulate(*Flight));
+        if (auto* Actor=Flight->Actor.Get(); Actor && !Actor->IsActorBeingDestroyed())
+            Actor->SetIndependentProjection(true,!CanSimulate(*Flight));
+        if (Core.Get()!=Owner || BoundStore!=Store || BattleId!=Encounter ||
+            !Core.IsValid() || Core->GetOwnedNativeEncounter()!=&Battle) return;
     }
     for (const auto& Id:Remove)
     {

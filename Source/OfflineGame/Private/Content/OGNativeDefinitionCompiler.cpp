@@ -1,4 +1,5 @@
 #include "Content/OGNativeDefinitionCompiler.h"
+#include "OGNativeDefinitionEvidence.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Core/OGEntityId.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
@@ -10,6 +11,8 @@
 #include "Misc/Paths.h"
 #include "Misc/PackageName.h"
 #include "Misc/EngineVersion.h"
+#include "Misc/AssetRegistryInterface.h"
+#include "Modules/ModuleManager.h"
 #include "HAL/FileManager.h"
 #include "UObject/UnrealType.h"
 #include "UObject/Package.h"
@@ -18,6 +21,9 @@
 #include "PlatformCryptoTypes.h"
 #if WITH_EDITOR
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "AssetRegistry/AssetIdentifier.h"
+#include "AssetRegistry/AssetData.h"
 #include "UObject/SavePackage.h"
 #endif
 
@@ -410,12 +416,12 @@ bool UOGNativeDefinitionCompiler::CompileCollection(const FString& PlanPath,cons
     }
     if (Bundle->Assets.IsEmpty() && Bundle->Catalogs.IsEmpty()) return Fail(Error,TEXT("An empty native production collection has no executable consumer."));
     FOGDefinitionProductionBundle Current; Current.Bundle=Bundle; Current.PackageOwner=FOGContentId(PackageId); Current.AllowedPackageOwners=Owners; Collection.Add(Current);
-    TMap<FString,FString> Provenance;
-    if (!Library->ValidateProductionBundles(Collection,Provenance,Error) || !Compiler.VerifyPins(Error)) return false;
+    TMap<FString,FString> Provenance; TMap<FString,TArray<FOGDefinitionReference>> RequiredReferences,ObservedReferences;
+    if (!Library->ValidateProductionBundles(Collection,Provenance,Error,&RequiredReferences,&ObservedReferences) || !Compiler.VerifyPins(Error)) return false;
     auto Receipt=MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("schema"),TEXT("noworld.native-definitions-receipt/1"));
     Receipt->SetStringField(TEXT("plan_sha256"),Compiler.PlanHash); Receipt->SetStringField(TEXT("engine"),FEngineVersion::Current().ToString());
     Receipt->SetStringField(TEXT("package_id"),PackageId); Receipt->SetNumberField(TEXT("version"),Version); Receipt->SetStringField(TEXT("bundle_asset"),Bundle->GetPathName());
-    Receipt->SetArrayField(TEXT("sources"),*Sources); TArray<TSharedPtr<FJsonValue>> Outputs;
+    Receipt->SetArrayField(TEXT("sources"),*Sources); TArray<TSharedPtr<FJsonValue>> Outputs; TMap<FString,FString> ProducedPins;
     // Definitions precede their root bundle. No output overwrites a previous
     // revision; incomplete attempts remain unreceipted and are never cook inputs.
     TArray<UDataAsset*> Saving=Definitions; Saving.Add(Bundle);
@@ -431,6 +437,7 @@ bool UOGNativeDefinitionCompiler::CompileCollection(const FString& PlanPath,cons
         Output->SetStringField(TEXT("asset"),Asset->GetPathName()); Output->SetStringField(TEXT("path"),FullPath(Filename));
         Output->SetStringField(TEXT("sha256"),Hash); Output->SetStringField(TEXT("bytes"),LexToString(IFileManager::Get().FileSize(*Filename)));
         Outputs.Add(MakeShared<FJsonValueObject>(Output));
+        ProducedPins.Add(FullPath(Filename),Hash);
     }
     if (!Compiler.VerifyPins(Error)) return false;
     FString FinalPlanHash;
@@ -441,6 +448,98 @@ bool UOGNativeDefinitionCompiler::CompileCollection(const FString& PlanPath,cons
     Receipt->SetObjectField(TEXT("definition_sources"),DefinitionSources);
     TArray<FString> Native=Compiler.NativeReferences.Array(); Native.Sort(); TArray<TSharedPtr<FJsonValue>> NativeRows;
     for (const auto& Path:Native) NativeRows.Add(MakeShared<FJsonValueString>(Path)); Receipt->SetArrayField(TEXT("native_references"),NativeRows);
+    const auto Descriptor=OGExportProducedBundle(*Bundle,RequiredReferences,ObservedReferences,Native);
+    if (!Descriptor) return Fail(Error,TEXT("The native collection could not export its exact produced definition descriptors."));
+    TArray<TSharedPtr<FJsonValue>> BaseDescriptorRows;
+    for (const auto& External:Collection)
+    {
+        if (External.PackageOwner.IsValid()) continue;
+        const auto BaseDescriptor=OGExportProducedBundle(*External.Bundle,RequiredReferences,ObservedReferences,{});
+        if (!BaseDescriptor) return Fail(Error,TEXT("A validated base bundle has no exact native definition descriptor."));
+        BaseDescriptorRows.Append(BaseDescriptor->GetArrayField(TEXT("bundles")));
+    }
+    Descriptor->SetArrayField(TEXT("base_bundles"),BaseDescriptorRows);
+    Receipt->SetObjectField(TEXT("definition_descriptors"),Descriptor);
+    // Export actual saved native packages through the real source registry.
+    // The later Android cooked registry remains independently mandatory.
+    TArray<FString> NativeFiles; const FString NativeRoot=FPackageName::LongPackageNameToFilename(Root);
+    IFileManager::Get().FindFilesRecursive(NativeFiles,*NativeRoot,TEXT("*.uasset"),true,false,true);
+    IFileManager::Get().FindFilesRecursive(NativeFiles,*NativeRoot,TEXT("*.umap"),true,false,false);
+    NativeFiles.Sort(); TMap<FString,FString> SourcePackagePins;
+    for (auto& Filename:NativeFiles)
+    {
+        Filename=FullPath(Filename); FString Hash;
+        const FString* Expected=ProducedPins.Find(Filename); if (!Expected) Expected=Compiler.Pins.Find(Filename);
+        if (!Expected || !FOGLocallyInstalledPackageProvider::HashFileSha256(Filename,Hash,Error) || Hash!=*Expected)
+            return Fail(Error,TEXT("An owning native source root contains an unpinned or changed package: ")+Filename);
+        SourcePackagePins.Add(Filename,Hash);
+    }
+    TArray<FString> SidecarFiles;
+    const TCHAR* SidecarPatterns[]={TEXT("*.uexp"),TEXT("*.ubulk"),TEXT("*.uptnl")};
+    for (const TCHAR* Pattern:SidecarPatterns)
+        IFileManager::Get().FindFilesRecursive(SidecarFiles,*NativeRoot,Pattern,true,false,false);
+    SidecarFiles.Sort(); TArray<TSharedPtr<FJsonValue>> SourceSidecars;
+    for (const auto& File:SidecarFiles)
+    {
+        const FString Filename=FullPath(File); FString Stem=FPaths::GetBaseFilename(Filename,false);
+        if (Filename.EndsWith(TEXT(".m.ubulk"),ESearchCase::CaseSensitive)) Stem.LeftChopInline(2);
+        const FString* Expected=Compiler.Pins.Find(Filename); FString Actual;
+        if ((!SourcePackagePins.Contains(Stem+TEXT(".uasset")) && !SourcePackagePins.Contains(Stem+TEXT(".umap"))) ||
+            !Expected || !FOGLocallyInstalledPackageProvider::HashFileSha256(Filename,Actual,Error) || Actual!=*Expected)
+            return Fail(Error,TEXT("A native sidecar has no pinned owning package source: ")+Filename);
+        auto Input=MakeShared<FJsonObject>(); Input->SetStringField(TEXT("path"),Filename); Input->SetStringField(TEXT("sha256"),Actual);
+        SourceSidecars.Add(MakeShared<FJsonValueObject>(Input));
+    }
+    auto& Registry=FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+    Registry.ScanFilesSynchronous(NativeFiles,true);
+    auto Graph=MakeShared<FJsonObject>(); auto ExternalImports=MakeShared<FJsonObject>();
+    auto EditorOnlyImports=MakeShared<FJsonObject>(); TArray<TSharedPtr<FJsonValue>> SourcePackages;
+    TSet<FName> PackageNames;
+    for (const auto& Filename:NativeFiles)
+    {
+        FString Package;
+        if (!FPackageName::TryConvertFilenameToLongPackageName(Filename,Package) || !Package.StartsWith(Root+TEXT("/")))
+            return Fail(Error,TEXT("A native source package escaped its actual owning root."));
+        const FName PackageName(*Package);
+        if (PackageNames.Contains(PackageName)) return Fail(Error,TEXT("Multiple source files share one native logical package: ")+Package);
+        PackageNames.Add(PackageName);
+        TArray<FAssetData> Assets; TArray<FAssetDependency> References;
+        if (!Registry.GetAssetsByPackageName(PackageName,Assets,true,false) || Assets.IsEmpty() ||
+            !Registry.GetDependencies(FAssetIdentifier(PackageName),References,
+                UE::AssetRegistry::EDependencyCategory::Package,UE::AssetRegistry::FDependencyQuery()))
+            return Fail(Error,TEXT("The actual saved native package has no source registry dependency evidence: ")+Package);
+        TArray<FString> Internal,Outside,EditorOnly;
+        for (const auto& Reference:References)
+        {
+            const auto Dependency=Reference.AssetId.PackageName;
+            if (!Reference.AssetId.IsPackage() || Dependency.IsNone())
+                return Fail(Error,TEXT("The native package registry returned an unresolved package edge."));
+            const FString Path=Dependency.ToString();
+            if (Path==Package) continue;
+            if (!(static_cast<uint8>(Reference.Properties) & static_cast<uint8>(UE::AssetRegistry::EDependencyProperty::Game)))
+            { EditorOnly.AddUnique(Path); continue; }
+            (Path.StartsWith(TEXT("/Game/"))?Internal:Outside).AddUnique(Path);
+        }
+        Internal.Sort(); Outside.Sort(); EditorOnly.Sort(); TArray<TSharedPtr<FJsonValue>> Edges,Imports,BuildImports;
+        for (const auto& Path:Internal) Edges.Add(MakeShared<FJsonValueString>(Path));
+        for (const auto& Path:Outside) Imports.Add(MakeShared<FJsonValueString>(Path));
+        for (const auto& Path:EditorOnly) BuildImports.Add(MakeShared<FJsonValueString>(Path));
+        Graph->SetArrayField(Package,Edges); ExternalImports->SetArrayField(Package,Imports);
+        EditorOnlyImports->SetArrayField(Package,BuildImports);
+        FString Actual;
+        if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Filename,Actual,Error) || Actual!=SourcePackagePins.FindChecked(Filename))
+            return Fail(Error,TEXT("Native source package changed while its registry evidence was exported."));
+        auto Input=MakeShared<FJsonObject>(); Input->SetStringField(TEXT("path"),Filename); Input->SetStringField(TEXT("sha256"),Actual);
+        SourcePackages.Add(MakeShared<FJsonValueObject>(Input));
+    }
+    Receipt->SetObjectField(TEXT("source_asset_graph"),Graph);
+    Receipt->SetObjectField(TEXT("source_imports_outside_game"),ExternalImports);
+    Receipt->SetObjectField(TEXT("source_editor_only_imports"),EditorOnlyImports);
+    Receipt->SetArrayField(TEXT("source_package_inputs"),SourcePackages);
+    Receipt->SetArrayField(TEXT("source_native_sidecar_inputs"),SourceSidecars);
+    if (!Compiler.VerifyPins(Error) || !FOGLocallyInstalledPackageProvider::HashFileSha256(PlanPath,FinalPlanHash,Error) ||
+        FinalPlanHash!=Compiler.PlanHash)
+        return Fail(Error,TEXT("Original source inputs changed before the completed native evidence could be published."));
     FString Json; FJsonSerializer::Serialize(Receipt.ToSharedRef(),TJsonWriterFactory<>::Create(&Json));
     IFileManager::Get().MakeDirectory(*FPaths::GetPath(ReceiptPath),true);
     const FString TemporaryReceipt=ReceiptPath+TEXT(".pending.")+FGuid::NewGuid().ToString(EGuidFormats::Digits);

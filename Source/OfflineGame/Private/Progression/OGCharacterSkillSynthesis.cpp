@@ -15,6 +15,7 @@ namespace
 struct FCompiledInput
 {
     FName Slot;
+    int32 SlotIndex=INDEX_NONE,Occurrence=0;
     EOGSkillSynthesisNativeKind Kind=EOGSkillSynthesisNativeKind::Ability;
     FOGContentId SelectedId;
     FOGNativeAbilityDefinition Ability;
@@ -23,6 +24,86 @@ struct FCompiledInput
     TArray<FOGDefinitionReference> Sources,Resources;
     TSharedPtr<FJsonObject> Proof;
 };
+struct FSelectedInput
+{
+    int32 SlotIndex=INDEX_NONE,Occurrence=0;
+    FOGContentId Id;
+    TSharedPtr<FJsonObject> Historical;
+};
+bool Variable(const FOGSkillSynthesisSlot& Slot)
+{ return Slot.MinimumInputs!=1 || Slot.MaximumInputs!=1; }
+bool SelectInputs(const UOGSkillSynthesisDefinition& Rule,const FOGCharacterAdvancementRequest& Request,
+    const TArray<TSharedPtr<FJsonValue>>* Retained,TArray<FSelectedInput>& Out,bool& Complete,FString& Reason,FString& Error)
+{
+    Out.Reset(); Complete=false; int32 Cursor=0;
+    for (int32 SlotIndex=0;SlotIndex<Rule.Slots.Num();++SlotIndex)
+    {
+        const auto& Slot=Rule.Slots[SlotIndex]; TArray<FSelectedInput> Selected;
+        if (Retained)
+        {
+            // Old single-input receipts are already in source slot order.
+            // Variable inputs retain that order plus contiguous occurrences;
+            // no caller can reorder or append historical proof on recovery.
+            while (Retained->IsValidIndex(Cursor))
+            {
+                const auto& Value=(*Retained)[Cursor];
+                auto Row=Value && Value->Type==EJson::Object?Value->AsObject():nullptr; FString Name,Id;
+                if (!Row || !Row->TryGetStringField(TEXT("slot"),Name))
+                { Error=TEXT("The retained construction has a malformed source input."); return false; }
+                if (FName(*Name)!=Slot.SlotId) break;
+                const int32 Occurrence=Selected.Num(); FString Exact;
+                if (Occurrence>=Slot.MaximumInputs ||
+                    (Variable(Slot) && (!Row->TryGetStringField(TEXT("occurrence_exact"),Exact) || Exact!=LexToString(Occurrence))) ||
+                    (!Variable(Slot) && Row->HasField(TEXT("occurrence_exact"))) ||
+                    !Row->TryGetStringField(TEXT("selected_id"),Id) || !FOGContentId(Id).IsValid())
+                { Error=TEXT("An original construction lost its exact source occurrence or identity."); return false; }
+                Selected.Add({SlotIndex,Occurrence,FOGContentId(Id),Row}); ++Cursor;
+            }
+        }
+        else
+        {
+            const auto* Sequence=Request.SkillInputSequences.Find(Slot.SlotId);
+            const auto* Scalar=Request.SkillInputs.Find(Slot.SlotId);
+            if (Sequence && Scalar)
+            { Error=TEXT("A synthesis role cannot bind both one input and an ordered input sequence."); return false; }
+            if (Sequence && (Sequence->Num()<Slot.MinimumInputs || Sequence->Num()>Slot.MaximumInputs))
+            { Reason=TEXT("The explicit technique sequence is outside its source-admitted input cardinality."); return true; }
+            if (Sequence)
+                for (const auto& Id:*Sequence) Selected.Add({SlotIndex,Selected.Num(),Id,nullptr});
+            else if (Scalar) Selected.Add({SlotIndex,0,*Scalar,nullptr});
+            else if (!Variable(Slot))
+            {
+                FOGContentId Id;
+                if (Slot.Source==EOGSkillSynthesisInput::InstalledPrimitive && Slot.PrimitiveChoices.Num()==1) Id=Slot.PrimitiveChoices[0].Id;
+                if (Slot.Source==EOGSkillSynthesisInput::LearnedTechnique && Slot.AllowedLearnedSkills.Num()==1) Id=Slot.AllowedLearnedSkills[0];
+                if (Id.IsValid()) Selected.Add({SlotIndex,0,Id,nullptr});
+            }
+        }
+        if (Selected.Num()<Slot.MinimumInputs || Selected.Num()>Slot.MaximumInputs)
+        {
+            const FString Message=FString::Printf(TEXT("Input group %s requires its source-admitted number of actual techniques."),*Slot.SlotId.ToString());
+            if (Retained) { Error=Message; return false; }
+            Reason=Message; return true;
+        }
+        TSet<FOGContentId> Seen;
+        for (const auto& Input:Selected)
+        {
+            if (!Input.Id.IsValid() || (!Slot.bAllowRepeatedInputs && Seen.Contains(Input.Id)))
+            {
+                const FString Message=TEXT("A construction needs valid actual inputs and explicit source permission for repeated techniques.");
+                if (Retained) { Error=Message; return false; }
+                Reason=Message; return true;
+            }
+            Seen.Add(Input.Id);
+        }
+        if (Selected.Num()>MAX_int32-Out.Num())
+        { Error=TEXT("The requested construction exceeds the native input representation."); return false; }
+        Out.Append(MoveTemp(Selected));
+    }
+    if (Retained && Cursor!=Retained->Num())
+    { Error=TEXT("An original construction retains extra or reordered input proof outside its source rules."); return false; }
+    Complete=true; return true;
+}
 bool ReadRetainedInternal(IOGWorldStore&,const FOGEntityId&,const FOGContentId&,const FOGEntityId&,int64,
     FOGOptionalPackageHost*,FOGSynthesizedSkillProjection&,TSet<FString>&,FString&);
 bool ReadRecordInternal(IOGWorldStore&,const FOGEntitySkillRecord&,int64,FOGOptionalPackageHost*,
@@ -199,40 +280,21 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
     { Error=TEXT("The original ability has no retained constituent proof."); return false; }
     TArray<FOGEntitySkillRecord> Learned;
     if (!Retained && !Store.ListEntitySkills(Request.SubjectId,Learned,Error)) return false;
-    TArray<FCompiledInput> Inputs; TArray<TSharedPtr<FJsonValue>> InputProofs,RecipeInputs;
-    for (const auto& Slot:Rule.Slots)
+    TArray<FSelectedInput> Selected; bool Complete=false;
+    if (!SelectInputs(Rule,Request,RetainedInputs,Selected,Complete,Reason,Error)) return false;
+    if (!Complete) return true;
+    TArray<FCompiledInput> Inputs; TArray<TSharedPtr<FJsonValue>> InputProofs,RecipeInputs,CompositionInputs;
+    for (const auto& Selection:Selected)
     {
-        FCompiledInput Input; Input.Slot=Slot.SlotId; Input.Kind=Slot.NativeKind;
-        TSharedPtr<FJsonObject> Historical;
-        if (RetainedInputs)
-            for (const auto& Value:*RetainedInputs)
-            {
-                auto Candidate=Value && Value->Type==EJson::Object?Value->AsObject():nullptr; FString Name;
-                if (Candidate && Candidate->TryGetStringField(TEXT("slot"),Name) && FName(*Name)==Slot.SlotId)
-                {
-                    if (Historical) { Error=TEXT("Retained synthesis repeats an input slot."); return false; }
-                    Historical=Candidate;
-                }
-            }
-        if (Retained && !Historical) { Error=TEXT("The retained synthesis is missing an authored input slot."); return false; }
-        if (Historical)
-        {
-            FString Id;
-            if (!Historical->TryGetStringField(TEXT("selected_id"),Id) || !FOGContentId(Id).IsValid()) return false;
-            Input.SelectedId=FOGContentId(Id);
-        }
-        else
-        {
-            Input.SelectedId=Request.SkillInputs.FindRef(Slot.SlotId);
-            if (!Input.SelectedId.IsValid() && Slot.Source==EOGSkillSynthesisInput::InstalledPrimitive && Slot.PrimitiveChoices.Num()==1)
-                Input.SelectedId=Slot.PrimitiveChoices[0].Id;
-            if (!Input.SelectedId.IsValid() && Slot.Source==EOGSkillSynthesisInput::LearnedTechnique && Slot.AllowedLearnedSkills.Num()==1)
-                Input.SelectedId=Slot.AllowedLearnedSkills[0];
-        }
-        if (!Input.SelectedId.IsValid()) return Missing(TEXT("Original invention needs an actual input choice for every authored synthesis slot."));
+        const auto& Slot=Rule.Slots[Selection.SlotIndex]; const auto Historical=Selection.Historical;
+        FCompiledInput Input; Input.Slot=Slot.SlotId; Input.SlotIndex=Selection.SlotIndex; Input.Occurrence=Selection.Occurrence;
+        Input.Kind=Slot.NativeKind; Input.SelectedId=Selection.Id;
         Input.Proof=MakeShared<FJsonObject>(); Input.Proof->SetStringField(TEXT("slot"),Slot.SlotId.ToString());
         Input.Proof->SetStringField(TEXT("selected_id"),Input.SelectedId.ToString());
+        if (Variable(Slot)) Input.Proof->SetStringField(TEXT("occurrence_exact"),LexToString(Input.Occurrence));
         auto InputFacts=MakeShared<FJsonObject>(); InputFacts->SetStringField(TEXT("skill_id"),Input.SelectedId.ToString());
+        InputFacts->SetStringField(TEXT("slot"),Slot.SlotId.ToString());
+        InputFacts->SetStringField(TEXT("occurrence_exact"),LexToString(Input.Occurrence));
         if (Slot.Source==EOGSkillSynthesisInput::InstalledPrimitive)
         {
             const auto* Choice=Slot.PrimitiveChoices.FindByPredicate([&](const auto& Ref){return Ref.Id==Input.SelectedId;});
@@ -332,6 +394,8 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
         }
         auto Recipe=MakeShared<FJsonObject>(); Recipe->SetStringField(TEXT("slot"),Slot.SlotId.ToString());
         Recipe->SetStringField(TEXT("selected_id"),Input.SelectedId.ToString()); Recipe->SetObjectField(TEXT("native_source"),Native);
+        if (Variable(Slot)) Recipe->SetStringField(TEXT("occurrence_exact"),LexToString(Input.Occurrence));
+        CompositionInputs.Add(MakeShared<FJsonValueObject>(InputFacts));
         RecipeInputs.Add(MakeShared<FJsonValueObject>(Recipe)); InputProofs.Add(MakeShared<FJsonValueObject>(Input.Proof)); Inputs.Add(MoveTemp(Input));
     }
     Out.Grammar=Reference(UOGSkillSynthesisDefinition::SystemId(),Rule.DefinitionId); Out.Role=Rule.NativeRole;
@@ -371,9 +435,10 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
         }
         else Out.Ability=Envelope->Ability;
     }
-    for (int32 Index=0;Index<Rule.Slots.Num();++Index)
+    bool Composed=false;
+    for (const auto& Input:Inputs)
     {
-        const auto& Slot=Rule.Slots[Index]; const auto& Input=Inputs[Index];
+        const auto& Slot=Rule.Slots[Input.SlotIndex];
         for (const auto& SourceRef:Input.Sources) AddReference(Out.Sources,SourceRef);
         for (const auto& Resource:Input.Resources) AddReference(Out.Resources,Resource);
         if (PassiveOutput)
@@ -387,32 +452,36 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
                     return Missing(TEXT("The actual passive does not contain the exact trigger required by this synthesis."));
                 if (!Input.Passive.Triggers[Trigger].SpecializedActionIds.IsEmpty() && !CompatibleSpecializedScope(Input.Passive))
                     return Missing(TEXT("A copied compiled reaction must retain its original native source scope."));
-                Out.Passive.Triggers.Add(Input.Passive.Triggers[Trigger]);
+                Out.Passive.Triggers.Add(Input.Passive.Triggers[Trigger]); Composed=true;
             }
             continue;
         }
         for (int32 Packet:Slot.PacketIndices)
         {
             if (!Input.Ability.Packets.IsValidIndex(Packet)) return Missing(TEXT("The actual technique does not contain the authored primitive packet required by this synthesis."));
-            Out.Ability.Packets.Add(Input.Ability.Packets[Packet]);
+            Out.Ability.Packets.Add(Input.Ability.Packets[Packet]); Composed=true;
         }
-        if (Slot.bIncludeEffects) GraftEffects(Out.Ability,Input.Ability);
+        if (Slot.bIncludeEffects)
+        { Composed|=!Input.Ability.Effects.IsEmpty(); GraftEffects(Out.Ability,Input.Ability); }
     }
     TArray<TSharedPtr<FJsonValue>> ReactionProofs,BindingProofs;
     if (PassiveOutput)
     {
         for (const auto& Binding:Rule.ReactionBindings)
         {
-            const auto* Input=Inputs.FindByPredicate([&](const auto& Value){return Value.Slot==Binding.AbilityInputSlot;});
+            const auto* Input=Inputs.FindByPredicate([&](const auto& Value)
+            {return Value.Slot==Binding.AbilityInputSlot && Value.Occurrence==Binding.AbilityInputOccurrence;});
             if (!Input || Input->Kind!=EOGSkillSynthesisNativeKind::Ability || !Out.Passive.Triggers.IsValidIndex(Binding.TriggerIndex) ||
                 !Out.Passive.Triggers[Binding.TriggerIndex].Trigger.ActionIds.IsValidIndex(Binding.ActionIndex))
                 return Missing(TEXT("The actual composed passive has no authored reaction position for this ability input."));
             auto& Trigger=Out.Passive.Triggers[Binding.TriggerIndex];
             if (Trigger.SpecializedActionIds.Contains(Trigger.Trigger.ActionIds[Binding.ActionIndex]))
                 return Missing(TEXT("Shared synthesis cannot replace an exact compiled mechanism's reaction action."));
+            Composed|=Trigger.Trigger.ActionIds[Binding.ActionIndex]!=Input->Ability.SkillId;
             Trigger.Trigger.ActionIds[Binding.ActionIndex]=Input->Ability.SkillId;
             auto Bound=MakeShared<FJsonObject>(); Bound->SetNumberField(TEXT("trigger_index"),Binding.TriggerIndex);
             Bound->SetNumberField(TEXT("action_index"),Binding.ActionIndex); Bound->SetStringField(TEXT("input_slot"),Binding.AbilityInputSlot.ToString());
+            if (Variable(Rule.Slots[Input->SlotIndex])) Bound->SetStringField(TEXT("input_occurrence_exact"),LexToString(Input->Occurrence));
             BindingProofs.Add(MakeShared<FJsonValueObject>(Bound));
         }
         TArray<FOGContentId> ActionIds;
@@ -444,6 +513,48 @@ bool Compile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGCharacte
             const auto* Resource=Library?Cast<UOGCombatResourceDefinition>(Library->Resolve(Ref.System,Ref.Id)):nullptr;
             if (Ref.System!=TEXT("combat_resource") || !Resource || !Resource->ValidateDefinition(Error))
             { if (Error.IsEmpty()) Error=TEXT("A composed passive requires its exact installed reaction/condition resource definition."); return false; }
+        }
+    }
+    // Historical learning remains governed by its retained original proof.
+    // New proposals must actually contribute mechanics, including when every
+    // variable group is optional; a renamed envelope is not a new construction.
+    if (!Composed && !Retained) return Missing(TEXT("The chosen construction contributes no actual native mechanics beyond its envelope."));
+    if (!Rule.CompositionQualificationJson.IsEmpty())
+    {
+        if (Retained)
+        {
+            const TSharedPtr<FJsonObject>* Evidence=nullptr;
+            if (!Retained->TryGetObjectField(TEXT("composition_qualification"),Evidence))
+            { Error=TEXT("The original construction lost its whole-composition qualification evidence."); return false; }
+            Proof->SetObjectField(TEXT("composition_qualification"),*Evidence);
+        }
+        else
+        {
+            auto Facts=MakeShared<FJsonObject>(),Composition=MakeShared<FJsonObject>(),Groups=MakeShared<FJsonObject>();
+            Composition->SetArrayField(TEXT("inputs"),CompositionInputs);
+            for (const auto& Slot:Rule.Slots)
+            {
+                auto Group=MakeShared<FJsonObject>(); TArray<TSharedPtr<FJsonValue>> Values;
+                for (const auto& Value:CompositionInputs)
+                    if (Value->AsObject()->GetStringField(TEXT("slot"))==Slot.SlotId.ToString()) Values.Add(Value);
+                Group->SetArrayField(TEXT("inputs"),Values); Group->SetStringField(TEXT("count_exact"),LexToString(Values.Num()));
+                Groups->SetObjectField(Slot.SlotId.ToString(),Group);
+            }
+            Composition->SetObjectField(TEXT("groups"),Groups);
+            Composition->SetStringField(TEXT("input_count_exact"),LexToString(Inputs.Num()));
+            Composition->SetStringField(TEXT("native_role"),Out.Role.ToString());
+            Composition->SetStringField(TEXT("packet_count_exact"),LexToString(Out.Ability.Packets.Num()));
+            Composition->SetStringField(TEXT("effect_count_exact"),LexToString(Out.Ability.Effects.Num()));
+            Composition->SetStringField(TEXT("trigger_count_exact"),LexToString(Out.Passive.Triggers.Num()));
+            auto Native=PassiveOutput?StructJson(FOGNativePassiveSpecification::StaticStruct(),&Out.Passive,Error):
+                StructJson(FOGNativeAbilityDefinition::StaticStruct(),&Out.Ability,Error);
+            if (!Native) return false;
+            Composition->SetObjectField(TEXT("native_structure"),Native);
+            Facts->SetObjectField(TEXT("source_outcome"),SourceFacts); Facts->SetObjectField(TEXT("synthesis"),Composition);
+            auto C=Context(Request,Tick,Facts,Host); bool Eligible=false;
+            if (!FOGStrategicRuleExecution::Evaluate(Store,Rule.CompositionQualificationJson,C,Eligible,Error)) return false;
+            if (!Eligible) return Missing(TEXT("The actual inputs and resulting native structure do not satisfy the source's whole-construction requirements."));
+            Proof->SetObjectField(TEXT("composition_qualification"),C.Evidence);
         }
     }
     auto Recipe=MakeShared<FJsonObject>(); Recipe->SetStringField(TEXT("owner_id"),Request.SubjectId.ToString());

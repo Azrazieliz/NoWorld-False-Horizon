@@ -76,10 +76,10 @@ bool AOGNativeWorldProjectile::ConfigureTrajectory(const FOGWorldAbilityStep& Sp
     if (Trajectory.Shape==EOGWorldProjectileShape::Capsule)
         CapsuleCollision->SetCapsuleSize(Spec.RadiusCentimeters,Trajectory.CapsuleHalfHeight);
     IndependentCollisionRadius=Spec.RadiusCentimeters;
-    if (GuidanceTargetId.IsValid())
+    if (bIndependent || GuidanceTargetId.IsValid())
     {
         // Unreal's movement component can normally require its own tick before
-        // the owner. Guidance needs the inverse, with only one dependency.
+        // the owner. Guidance and independent custody update before movement.
         Movement->bTickBeforeOwner=false;
         RemoveTickPrerequisiteComponent(Movement.Get());
         Movement->AddTickPrerequisiteActor(this);
@@ -106,6 +106,7 @@ bool AOGNativeWorldProjectile::HasOriginalCollisionGeometry() const
 
 bool AOGNativeWorldProjectile::UpdateGuidance(float DeltaSeconds,FString& Error)
 {
+    if (bGuidanceSuppressed) { bGuidanceHolding=false; return true; }
     if (Trajectory.Guidance==EOGWorldProjectileGuidance::Ballistic) return true;
     if (!Movement || !GetWorld() || !GuidanceTargetId.IsValid() || !GuidanceBattleId.IsValid() ||
         !FMath::IsFinite(DeltaSeconds) || DeltaSeconds<0 || Movement->Velocity.ContainsNaN())

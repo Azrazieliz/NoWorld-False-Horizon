@@ -136,14 +136,7 @@ bool Plans(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& 
                     { Error=TEXT("Canonical developmental input selection is malformed."); return false; }
                     Plan.Request.Selections.Add(FName(*Pair.Key),Selected);
                 }
-            const TSharedPtr<FJsonObject>* SkillInputs=nullptr;
-            if (Source->TryGetObjectField(TEXT("advancement_skill_inputs"),SkillInputs))
-                for (const auto& Pair:(*SkillInputs)->Values)
-                {
-                    if (FName(*Pair.Key).IsNone() || !Pair.Value || Pair.Value->Type!=EJson::String || !FOGContentId(Pair.Value->AsString()).IsValid())
-                    { Error=TEXT("Canonical skill invention input selection is malformed."); return false; }
-                    Plan.Request.SkillInputs.Add(FName(*Pair.Key),FOGContentId(Pair.Value->AsString()));
-                }
+            if (!Plan.Request.ReadSkillInputs(Source,TEXT("advancement_skill_inputs"),TEXT("advancement_skill_input_sequences"),Error)) return false;
             if (Opportunity.bExists && Write(Opportunity.Pending.FindChecked(Plan.Request.RequestId))!=Write(SerializeRequest(Plan.Request)))
             { Error=TEXT("A deferred advancement cannot substitute another original source or request selection."); return false; }
             const auto Marker=StableId(TEXT("character_advancement_application"),Rule->DefinitionId.ToString()+TEXT(":")+

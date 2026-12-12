@@ -117,6 +117,22 @@ bool FOGTurnBattle::RecordWorldProjectile(EOGCombatLogEventType Type,const FOGWo
     { return TArray<TSharedPtr<FJsonValue>>{MakeShared<FJsonValueNumber>(V.X),MakeShared<FJsonValueNumber>(V.Y),MakeShared<FJsonValueNumber>(V.Z)}; };
     Data->SetArrayField(TEXT("launch_origin"),Vector(Projectile.LaunchOrigin));
     Data->SetArrayField(TEXT("launch_direction"),Vector(Projectile.LaunchDirection));
+    Data->SetNumberField(TEXT("surface_deflections"),Projectile.SurfaceDeflections);
+    if (Projectile.SurfaceDeflections>0)
+    {
+        const auto ExactVector=[](const FVector& V)
+        { return TArray<TSharedPtr<FJsonValue>>{
+            MakeShared<FJsonValueString>(FString::Printf(TEXT("%.17g"),static_cast<double>(V.X))),
+            MakeShared<FJsonValueString>(FString::Printf(TEXT("%.17g"),static_cast<double>(V.Y))),
+            MakeShared<FJsonValueString>(FString::Printf(TEXT("%.17g"),static_cast<double>(V.Z)))}; };
+        Data->SetNumberField(TEXT("surface_response_index"),Projectile.LastSurfaceResponseIndex);
+        Data->SetStringField(TEXT("surface_sequence_exact"),LexToString(Projectile.LastSurfaceDeflectionSequence));
+        Data->SetStringField(TEXT("surface_observation_ordinal_exact"),LexToString(Projectile.LastSurfaceObservationOrdinal));
+        Data->SetArrayField(TEXT("surface_incoming_exact"),ExactVector(Projectile.LastSurfaceIncomingVelocity));
+        Data->SetArrayField(TEXT("surface_normal_exact"),ExactVector(Projectile.LastSurfaceNormal));
+        Data->SetArrayField(TEXT("surface_velocity_exact"),ExactVector(Projectile.LastSurfaceVelocity));
+        Data->SetBoolField(TEXT("guidance_suppressed"),Projectile.bGuidanceSuppressed);
+    }
     FOGCombatLogEvent Event; Event.Type=Type; Event.SourceUnitId=Projectile.SourceUnitId; Event.SkillId=Projectile.SkillId;
     Event.AcceptedSkillVersionId=Projectile.AcceptedVersion;
     if (!FJsonSerializer::Serialize(Data,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
