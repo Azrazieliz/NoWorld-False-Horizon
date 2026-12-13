@@ -116,6 +116,59 @@ bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalC
             const auto* History=NativeCompletedSkills.Find(Holder.UnitEntityId);
             Value=History && History->Contains(Node.ContentId); break;
         }
+        case EOGNativeConditionKind::PriorCombatConsequence:
+        {
+            const auto& C=Node.Consequence;
+            EOGCombatLogEventType EventType=EOGCombatLogEventType::DamageApplied;
+            switch (C.Kind)
+            {
+            case EOGNativeConsequenceKind::Damage: EventType=EOGCombatLogEventType::DamageApplied; break;
+            case EOGNativeConsequenceKind::Healing: EventType=EOGCombatLogEventType::HealingApplied; break;
+            case EOGNativeConsequenceKind::Defeat: EventType=EOGCombatLogEventType::UnitDefeated; break;
+            case EOGNativeConsequenceKind::EffectApplication: EventType=EOGCombatLogEventType::EffectApplied; break;
+            case EOGNativeConsequenceKind::CanonicalOperation: EventType=EOGCombatLogEventType::CanonicalOperationApplied; break;
+            default: Error=TEXT("Unsupported actual consequence."); return false;
+            }
+            const auto& Events=Log.GetEvents();
+            const int64 Next=Log.GetNextSequence();
+            int64 First=C.LookbackEvents>0 && C.LookbackEvents<Next?Next-C.LookbackEvents:0;
+            if (C.bAfterSourceLastResolution)
+                for (int32 I=Events.Num()-1;I>=0;--I)
+                    if (Events[I].Type==EOGCombatLogEventType::ActionResolved && !Events[I].bInterrupt &&
+                        Events[I].SourceUnitId==Source.UnitEntityId)
+                    { First=FMath::Max(First,Events[I].Sequence+1); break; }
+            int64 Count=0;
+            bool Unknown=First<(Events.IsEmpty()?Next:Events[0].Sequence);
+            for (const auto& Event:Events)
+            {
+                if (Event.Sequence<First || Event.Type!=EventType || Event.SkillId!=Node.ContentId ||
+                    Event.TargetUnitId!=Holder.UnitEntityId || (C.bRequireCanonicalReceipt && !Event.CanonicalReceiptId.IsValid())) continue;
+                const auto* Origin=FindUnit(Event.SourceUnitId);
+                if (!Origin) { Unknown=true; continue; }
+                const bool Self=Origin->UnitEntityId==Source.UnitEntityId;
+                const bool Ally=Origin->TeamIndex==Source.TeamIndex;
+                if (C.Source==EOGNativeConsequenceSource::AnyParticipant ||
+                    (C.Source==EOGNativeConsequenceSource::Self && Self) ||
+                    (C.Source==EOGNativeConsequenceSource::OtherAlly && Ally && !Self) ||
+                    (C.Source==EOGNativeConsequenceSource::Opponent && !Ally)) ++Count;
+            }
+            const int32 CountOrder=Count<Node.IntegerAmount?-1:Count>Node.IntegerAmount?1:0;
+            Value=Compare(CountOrder,Node.Comparison);
+            if (Unknown)
+            {
+                // A retained positive lower bound can prove a monotonic
+                // predicate. Missing history cannot prove absence or an exact count.
+                const bool AtLeastProven=(Node.Comparison==EOGNativeConditionComparison::AtLeast && CountOrder>=0) ||
+                    (Node.Comparison==EOGNativeConditionComparison::Greater && CountOrder>0);
+                const bool UpperDisproven=(Node.Comparison==EOGNativeConditionComparison::Less && CountOrder>=0) ||
+                    (Node.Comparison==EOGNativeConditionComparison::AtMost && CountOrder>0) ||
+                    (Node.Comparison==EOGNativeConditionComparison::Equal && CountOrder>0);
+                const bool DifferentProven=Node.Comparison==EOGNativeConditionComparison::NotEqual && CountOrder>0;
+                if (!AtLeastProven && !UpperDisproven && !DifferentProven)
+                { Error=TEXT("The required prior consequence scope is not completely retained."); return false; }
+            }
+            break;
+        }
         case EOGNativeConditionKind::TurnMode: Value=State.ExecutionMode==EOGCombatExecutionMode::Turn; break;
         case EOGNativeConditionKind::WorldMode: Value=State.ExecutionMode==EOGCombatExecutionMode::World; break;
         case EOGNativeConditionKind::CanonicalRequirement:
