@@ -28,10 +28,10 @@ inline bool SupportsLiveDevelopment(const UOGCharacterAdvancementDefinition& Rul
         case E::EffectiveRank: case E::RestoreEffectiveRank: case E::Route: case E::Form:
         case E::Constitution: break;
         case E::Recovery:
-            // Permanent injury-state recovery may use the same live body proof.
-            // Nominal HP and resurrection remain the encounter owner's authority.
-            if (!Op.HealthRestoration.IsZero() || Op.HealthRestorationBps!=0 ||
-                Op.bPermitResurrection || Op.InjurySeverityBps<0) return false;
+            // A positive same-life recovery can be admitted only by the actual
+            // owning encounter boundary. Resurrection still requires a different
+            // physical/lifecycle transition contract.
+            if (Op.bPermitResurrection) return false;
             break;
         default: return false;
         }

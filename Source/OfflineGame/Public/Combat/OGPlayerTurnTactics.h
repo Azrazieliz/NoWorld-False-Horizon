@@ -5,6 +5,24 @@
 #include "Combat/OGNativeMechanicalCondition.h"
 
 struct FOGNativeBattleCommand;
+struct FOGNativeBattleCommandSet;
+struct FOGResolvedCombatAction;
+struct FOGCombatUnitState;
+class FOGTurnBattle;
+class IOGWorldStore;
+
+/** Private native selection provenance; a conditional sample is never an action receipt. */
+struct OFFLINEGAME_API FOGAdaptiveTurnDecisionWitness
+{
+    FGuid Policy;
+    FOGEntityId Battle,Participant,Action,PriorReceipt,ObservationReceipt,Sample;
+    FName ModelFactKey,Scenario;
+    FString ModelFingerprint;
+    int64 Sequence=-1,AbilityRevision=-1;
+    int32 Alternative=INDEX_NONE;
+    bool Matches(const FOGTurnBattle& Live,const FOGEntityId& Receipt,const FOGResolvedCombatAction& Requested) const;
+    bool Annotate(class FJsonObject& Payload) const;
+};
 
 enum class EOGPlayerTurnPreset : uint8
 {
@@ -89,10 +107,12 @@ struct OFFLINEGAME_API FOGPlayerTurnPolicy
     /** Empty for global use. Otherwise these are the real owned participants, including reserves. */
     TArray<FOGEntityId> Team;
     TArray<FOGPlayerTurnRule> Rules;
+    /** Optional explicit owner-authored adaptive scenarios. No scenarios are generated from hidden battle state. */
+    FString AdaptivePlanJson;
 
     bool operator==(const FOGPlayerTurnPolicy& Other) const
     {
-        return Id == Other.Id && Label == Other.Label && Team == Other.Team && Rules == Other.Rules;
+        return Id == Other.Id && Label == Other.Label && Team == Other.Team && Rules == Other.Rules && AdaptivePlanJson==Other.AdaptivePlanJson;
     }
 };
 
@@ -104,6 +124,13 @@ struct OFFLINEGAME_API FOGPlayerTurnTactics
 
     void CollectRules(const TArray<FOGEntityId>& Team, const TArray<FOGNativeBattleCommand>& Commands,
         TArray<FOGPlayerTurnRule>& Out) const;
+
+    static bool ValidateAdaptivePlan(const FString& Json,FString& Error);
+    /** Read-only, subjectively authorized candidate inquiry followed by a fresh native command preflight.
+     * Only the first live intent can be returned. Later participants remain scenario assumptions. */
+    bool SelectKnownAdaptiveAction(IOGWorldStore& Store,const FOGTurnBattle& Battle,const FOGCombatUnitState& Source,
+        const TArray<FOGEntityId>& Team,const FOGNativeBattleCommandSet& Commands,int64 Tick,const FOGEntityId& PriorReceipt,
+        FOGResolvedCombatAction& Out,FOGAdaptiveTurnDecisionWitness& Witness,FString& Error) const;
 
     /** Exact relevant policy references in the same team/global order as Auto. */
     TSharedRef<class FJsonObject> EncodeApplicableRules(const TArray<FOGEntityId>& Team) const;

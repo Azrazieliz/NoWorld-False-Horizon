@@ -12,7 +12,7 @@ bool FOGTurnBattle::QueryWorldProjectileSteering(const FOGEntityId& ProjectileId
     bool Allowed=false;
     if (!QueryWorldProjectileSource(Projectile,Allowed,Error)) return false;
     if (!Allowed) return true;
-    const auto* Source=FindUnit(Projectile.SourceUnitId);
+    const auto* Source=FindUnit(Projectile.GetControllingOwner());
     if (!Source) { Error=TEXT("The original projectile source is missing."); return false; }
     TArray<FOGNativeFieldInstance> Fields; GetNativeFields(Fields);
     struct FContribution

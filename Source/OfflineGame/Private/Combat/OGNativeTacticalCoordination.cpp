@@ -71,6 +71,9 @@ bool FOGTurnBattle::EvaluateNativeTacticalRuleConditions(const FOGPlayerTurnRule
         for (const auto& Pair:WorldProjectiles)
         {
             const auto& Projectile=Pair.Value;
+            // A reflected packet no longer commits its controller to the
+            // original action's locked target. Never invent a tactical promise.
+            if (!Projectile.OwnershipTransfers.IsEmpty()) continue;
             const auto* Cast=FindWorldDeliveryCast(Projectile.CastId);
             const auto* Ally=FindUnit(Projectile.SourceUnitId);
             if (!Cast || !Ally || Ally->UnitEntityId==Source.UnitEntityId || Ally->TeamIndex!=Source.TeamIndex ||

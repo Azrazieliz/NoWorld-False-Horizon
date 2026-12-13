@@ -2,9 +2,11 @@
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeBattlefieldSubsystem.h"
 #include "Combat/OGNativeCombatSpatialQuery.h"
+#include "Combat/OGWorldSolidTraversal.h"
 #include "Combat/OGTurnBattle.h"
 #include "Characters/OGCharacterEffectiveKit.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/ShapeComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
@@ -45,7 +47,12 @@ bool ValidateHit(const FOGNativeProjectileHitWitness& Hit,FString& Error)
         (Hit.bHasIncomingVelocity?!Hit.IncomingVelocity.IsFinite():
             (!Hit.IncomingVelocity.IsZero() || !Hit.PhysicalMaterialPath.IsEmpty())) ||
         (!Hit.PhysicalMaterialPath.IsEmpty() && !FSoftObjectPath(Hit.PhysicalMaterialPath).IsValid()) ||
-        (!Hit.bLineOfSightEvaluated && Hit.bLineOfSightClear))
+        (!Hit.bLineOfSightEvaluated && Hit.bLineOfSightClear) ||
+        (Hit.bHasSolidTraversal && (!Hit.SolidTraversal.Validate() ||
+            Hit.SolidTraversal.ComponentPath!=Hit.ComponentPath || Hit.SolidTraversal.ComponentClassPath!=Hit.ComponentClassPath ||
+            !Hit.SolidTraversal.ComponentTransform.Equals(Hit.ComponentTransform,0.0) ||
+            Hit.SolidTraversal.Entry!=Hit.ImpactPoint || Hit.SolidTraversal.CenterEntry!=Hit.Location ||
+            Hit.SolidTraversal.MaterialPath!=Hit.PhysicalMaterialPath || Hit.SolidTraversal.Direction!=Hit.IncomingVelocity.GetSafeNormal())))
         return ProjectileFailure(Error,TEXT("Pending projectile contact is not the retained finite actual native hit."));
     return true;
 }
@@ -64,10 +71,19 @@ bool ReadConsumedSurfaceOrder(const FOGTurnBattle& Battle,int64& LastOrder,FStri
     LastOrder=-1;
     for (const auto& Event:Battle.GetLog().GetEvents())
     {
-        if (Event.Type!=EOGCombatLogEventType::ProjectileContact && Event.Type!=EOGCombatLogEventType::ProjectileRetired) continue;
+        if (Event.Type!=EOGCombatLogEventType::ProjectileContact && Event.Type!=EOGCombatLogEventType::ProjectileRetired &&
+            Event.Type!=EOGCombatLogEventType::FieldProjectileIntercepted) continue;
         TSharedPtr<FJsonObject> Data;
         if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Data) || !Data)
             return ProjectileFailure(Error,TEXT("The retained native projectile journal is unreadable."));
+        if (Event.Type==EOGCombatLogEventType::FieldProjectileIntercepted && Data->HasField(TEXT("observation_ordinal_exact")))
+        {
+            FString Saved; int64 Order=-1;
+            if (!Data->TryGetStringField(TEXT("observation_ordinal_exact"),Saved) || !LexTryParseString(Order,*Saved) ||
+                Saved!=LexToString(Order) || Order<0 || Order==MAX_int64)
+                return ProjectileFailure(Error,TEXT("Saved field contact order is invalid."));
+            LastOrder=FMath::Max(LastOrder,Order);
+        }
         if (Data->HasField(TEXT("body_observation_ordinal_exact")))
         {
             FString Saved; int64 BodyOrder=-1;
@@ -75,6 +91,14 @@ bool ReadConsumedSurfaceOrder(const FOGTurnBattle& Battle,int64& LastOrder,FStri
                 !LexTryParseString(BodyOrder,*Saved) || Saved!=LexToString(BodyOrder) || BodyOrder<0 || BodyOrder==MAX_int64)
                 return ProjectileFailure(Error,TEXT("Saved projectile body order is invalid."));
             LastOrder=FMath::Max(LastOrder,BodyOrder);
+        }
+        if (Data->HasField(TEXT("contact_observation_ordinal_exact")))
+        {
+            FString Saved; int64 Order=-1;
+            if (!Data->TryGetStringField(TEXT("contact_observation_ordinal_exact"),Saved) ||
+                !LexTryParseString(Order,*Saved) || Saved!=LexToString(Order) || Order<0 || Order==MAX_int64)
+                return ProjectileFailure(Error,TEXT("Saved projectile contact order is invalid."));
+            LastOrder=FMath::Max(LastOrder,Order);
         }
         if (!Data->HasField(TEXT("surface_observation_ordinal_exact"))) continue;
         FString Text; int64 Ordinal=-1;
@@ -238,7 +262,7 @@ bool UOGNativeWorldProjectileSubsystem::SpawnProjection(FFlight& Flight,const FO
     // Only the fixed native receiver is created. It is inert until the exact
     // canonical launch/recovery is published; no authored actor BeginPlay runs.
     const FTransform Transform=Saved?Saved->Transform:FTransform(Flight.View.LaunchDirection.Rotation(),Flight.View.LaunchOrigin);
-    FActorSpawnParameters Parameters; Parameters.Owner=OriginalSource;
+    FActorSpawnParameters Parameters; Parameters.Owner=Flight.View.OwnershipTransfers.IsEmpty()?OriginalSource:nullptr;
     Parameters.OverrideLevel=GetWorld()->PersistentLevel;
     Parameters.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     Parameters.bDeferConstruction=true;
@@ -394,6 +418,17 @@ bool UOGNativeWorldProjectileSubsystem::ValidateCheckpoint(const FOGTurnBattle& 
     if (!FMath::IsFinite(Distance) || !FMath::IsFinite(BoundaryDistance) ||
         (Saved.PendingRetirement.IsNone() && BoundaryDistance>FMath::Square(Step.RangeCentimeters)))
         return ProjectileFailure(Error,TEXT("Saved independent flight is outside its original launch range without an actual retirement witness."));
+    TSet<int64> TransitOrders;
+    for (const int64 Ordinal:Saved.ActiveSolidTransits)
+    {
+        const auto* Pass=View.BodyPasses.FindByPredicate([&](const auto& Item){return Item.Observation==Ordinal;});
+        if (TransitOrders.Contains(Ordinal) || !Pass || !Pass->bHasSolidTraversal ||
+            !Pass->SolidTraversal.ContainsCenter(Saved.Transform.GetLocation()) ||
+            Pass->SolidTraversal.ProjectileRadius!=Step.RadiusCentimeters ||
+            Trajectory.Shape!=EOGWorldProjectileShape::Sphere)
+            return ProjectileFailure(Error,TEXT("Saved solid transit does not own its exact accepted passage and physical interval."));
+        TransitOrders.Add(Ordinal);
+    }
     if (Saved.bHasPendingHit)
     {
         if (!ValidateHit(Saved.PendingHit,Error) ||
@@ -429,17 +464,25 @@ bool UOGNativeWorldProjectileSubsystem::CaptureFlight(const FFlight& Flight,cons
         const auto& Hit=Flight.HitWitness;
         if (Flight.bStagedLaunch || !Flight.bHasPendingHit || !Flight.PendingRetirement.IsNone() ||
             View.BodyPasses.Num()!=Flight.View.BodyPasses.Num()+1 || !Hit.bBlockingHit || Hit.bStartPenetrating ||
-            !Hit.bHasIncomingVelocity || !Hit.bHasCharacterBody || !Hit.bFieldIdentityResolved || Hit.FieldInstanceId.IsValid() ||
+            !Hit.bHasIncomingVelocity || !Hit.bHasSolidTraversal || !Hit.bFieldIdentityResolved || Hit.FieldInstanceId.IsValid() ||
             !Flight.Source->Specification.Steps.IsValidIndex(View.StepIndex))
             return ProjectileFailure(Error,TEXT("Body passage requires an issued, unconsumed native hit."));
         const auto& Step=Flight.Source->Specification.Steps[View.StepIndex];
         const auto& Pass=View.BodyPasses.Last();
         auto Prior=View; Prior.BodyPasses.Pop();
+        int32 Paid=0;
         if (!SameView(Prior,Flight.View) || Pass.UnitId!=Hit.UnitId || Pass.Observation!=Flight.ObservationOrdinal ||
+            !Pass.bHasSolidTraversal ||
+            !FOGWorldSolidTraversal::StaticStruct()->CompareScriptStruct(&Pass.SolidTraversal,&Hit.SolidTraversal,0) ||
+            !Pass.SolidTraversal.ContainsCenter(Out.Transform.GetLocation()) ||
+            !OGWorldSolidTraversal::Resolve(GetWorld(),Pass.SolidTraversal) ||
+            OGWorldSolidTraversal::Resolve(GetWorld(),Pass.SolidTraversal)->GetPathName()!=Hit.ComponentPath ||
             !Step.BodyPassRules.IsValidIndex(Pass.RuleIndex) || View.RemainingBodyCapacity(Step)<0 ||
-            !Step.BodyPassRules[Pass.RuleIndex].Accepts(Hit.PhysicalMaterialPath,Hit.IncomingVelocity,Hit.ImpactNormal))
+            !Step.BodyPassRules[Pass.RuleIndex].Accepts(Hit.PhysicalMaterialPath,Hit.IncomingVelocity,Hit.ImpactNormal) ||
+            !Step.BodyPassRules[Pass.RuleIndex].TraversalCost(Pass.SolidTraversal,Paid) || Paid!=Pass.PaidCapacity)
             return ProjectileFailure(Error,TEXT("Body passage differs from its original material, recipient or history."));
         Out.Velocity=Hit.IncomingVelocity*Step.BodyPassRules[Pass.RuleIndex].SpeedRetention;
+        Out.ActiveSolidTransits.Add(Pass.Observation);
         Out.bHasPendingHit=false; Out.PendingHit=FOGNativeProjectileHitWitness();
         Out.ObservedWorldMilliseconds=-1; Out.ObservationOrdinal=-1;
     }
@@ -464,8 +507,22 @@ bool UOGNativeWorldProjectileSubsystem::CaptureFlight(const FFlight& Flight,cons
             Reflected!=View.LastSurfaceVelocity ||
             View.bGuidanceSuppressed!=(Flight.View.bGuidanceSuppressed || Response.bSuppressFurtherGuidance))
             return ProjectileFailure(Error,TEXT("Surface-response checkpoint contradicts its native material and source rule."));
+        auto Prior=View;
+        if (Prior.OwnershipTransfers.Num()==Flight.View.OwnershipTransfers.Num()+1)
+        {
+            const auto Transfer=Prior.OwnershipTransfers.Pop();
+            if (!Response.bAllowOwnershipTransfer || Transfer.FieldInstance!=Flight.HitWitness.FieldInstanceId ||
+                Transfer.PriorOwner!=Flight.View.GetControllingOwner() || Transfer.Observation!=Flight.ObservationOrdinal ||
+                Transfer.Sequence!=View.LastSurfaceDeflectionSequence)
+                return ProjectileFailure(Error,TEXT("Transferred control lacks the exact issued field collision."));
+        }
+        auto OldHistory=Prior; OldHistory.OwnershipTransfers=Flight.View.OwnershipTransfers;
+        if (!SameView(Prior,OldHistory))
+            return ProjectileFailure(Error,TEXT("Surface response rewrites earlier ownership history."));
         // Stage only values in the canonical candidate checkpoint. The actual
         // actor stays frozen at its real collision until commit publication.
+        if (!Out.ActiveSolidTransits.IsEmpty())
+            return ProjectileFailure(Error,TEXT("A redirected in-material path requires a new exact traversal witness; the original straight interval cannot be reused."));
         Out.Velocity=Reflected;
         if (View.bGuidanceSuppressed) Out.bGuidanceHolding=false;
         Out.bHasPendingHit=false; Out.PendingHit=FOGNativeProjectileHitWitness();
@@ -707,12 +764,24 @@ void UOGNativeWorldProjectileSubsystem::HandlePhysicalHit(AOGNativeWorldProjecti
         Battle->GetState().WorldElapsedMilliseconds!=ObservedAt) return;
     if (!ValidateHit(Witness,Error)) { Status=Error; return; }
     const auto& Step=Flight->Source->Specification.Steps[Flight->View.StepIndex];
+    if (!Step.BodyPassRules.IsEmpty() && Step.ProjectileTrajectory.Shape==EOGWorldProjectileShape::Sphere &&
+        Step.ProjectileTrajectory.Guidance==EOGWorldProjectileGuidance::Ballistic && Step.ProjectileGravityScale==0)
+    {
+        FOGWorldSolidTraversal Geometry;
+        if (OGWorldSolidTraversal::Witness(Hit,Witness.IncomingVelocity,Step.RadiusCentimeters,Geometry) &&
+            Geometry.ContainsCenter(Actor.GetActorLocation()) &&
+            OGWorldSolidTraversal::Resolve(GetWorld(),Geometry)==Hit.GetComponent())
+        {
+            Witness.bHasSolidTraversal=true; Witness.SolidTraversal=MoveTemp(Geometry);
+        }
+    }
     if (Step.bRequireLineOfSight && Witness.UnitId.IsValid() && Witness.bHasActor)
     {
         auto* OriginalSource=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,Flight->View.SourceUnitId);
         bool Clear=false;
-        if (FOGNativeCombatSpatialQuery::LineOfSight(*GetWorld(),Actor,*Hit.GetActor(),Flight->View.LaunchOrigin,
-            Witness.ImpactPoint,Step.VisibilityChannel,false,Clear,Error,OriginalSource))
+        const bool Transferred=!Flight->View.OwnershipTransfers.IsEmpty();
+        if (FOGNativeCombatSpatialQuery::LineOfSight(*GetWorld(),Actor,*Hit.GetActor(),Transferred?Witness.TraceStart:Flight->View.LaunchOrigin,
+            Witness.ImpactPoint,Step.VisibilityChannel,false,Clear,Error,Transferred?nullptr:OriginalSource))
         { Witness.bLineOfSightEvaluated=true; Witness.bLineOfSightClear=Clear; }
         else Status=Error;
         // Only this real OnHit callback can witness the surrounding scene.
@@ -867,6 +936,13 @@ void UOGNativeWorldProjectileSubsystem::ReconcilePublished(const FOGTurnBattle& 
                 Actor->IndependentVelocity=Committed.Velocity;
                 Actor->bGuidanceHolding=Committed.bGuidanceHolding;
                 Actor->bGuidanceSuppressed=View.bGuidanceSuppressed;
+                Actor->ActiveSolidTransits=Committed.ActiveSolidTransits;
+                if (View.OwnershipTransfers.Num()>Flight->View.OwnershipTransfers.Num())
+                {
+                    if (auto* LaunchActor=Actor->GetOwner()) Actor->Collision->IgnoreActorWhenMoving(LaunchActor,false);
+                    // The native actor owner is a launch collision exclusion, not canonical attribution.
+                    Actor->SetOwner(nullptr);
+                }
             }
             Flight->SavedGeometry=Committed; Flight->bHasPendingHit=false;
             Flight->HitWitness=FOGNativeProjectileHitWitness(); Flight->PendingHit=FHitResult();

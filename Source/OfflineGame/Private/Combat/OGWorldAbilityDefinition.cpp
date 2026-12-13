@@ -207,8 +207,10 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
                 PassMaterials.Contains(Path) || Rule.CapacityCost<=0 || Rule.CapacityCost>Step.BodyPassCapacity ||
                 !FMath::IsFinite(Rule.MinimumFacingCosine) || Rule.MinimumFacingCosine<0 || Rule.MinimumFacingCosine>1 ||
                 !FMath::IsFinite(Rule.SpeedRetention) || Rule.SpeedRetention<=0 || Rule.SpeedRetention>1 ||
+                !FMath::IsFinite(Rule.MaximumThicknessCentimeters) || Rule.MaximumThicknessCentimeters<0 ||
+                !FMath::IsFinite(Rule.CapacityCostPerCentimeter) || Rule.CapacityCostPerCentimeter<0 ||
                 Step.ProjectileSurfaceResponses.ContainsByPredicate([&](const auto& R)
-                { return !R.bEnvironmentOnly && R.PhysicalMaterial.ToSoftObjectPath()==Path; }))
+                { return (Rule.bAllowEnvironment || !R.bEnvironmentOnly) && R.PhysicalMaterial.ToSoftObjectPath()==Path; }))
             { Error=TEXT("Body passage needs an unambiguous material, capacity, facing and speed rule."); return false; }
             PassMaterials.Add(Path);
         }

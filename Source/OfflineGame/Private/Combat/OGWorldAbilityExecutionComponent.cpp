@@ -4,6 +4,7 @@
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGNativeCombatSpatialQuery.h"
 #include "Combat/OGNativeWorldProjectileSubsystem.h"
+#include "Combat/OGWorldSolidTraversal.h"
 #include "Combat/OGNativeBattlefieldSubsystem.h"
 #include "Combat/OGTurnBattle.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
@@ -201,11 +202,6 @@ void AOGNativeWorldProjectile::Tick(float Delta)
         if (!IndependentRuntime.IsValid()) { SetIndependentProjection(bIndependentPublished,true); return; }
         const auto Flight=IndependentRuntime->Flights.FindRef(IndependentProjectileId);
         if (!Flight || Flight->Actor.Get()!=this) { SetIndependentProjection(bIndependentPublished,true); return; }
-        // Resolve against current canonical bodies after streaming or replacement.
-        // Leave the sweep active for every other body, field and obstruction.
-        for (const auto& Pass:Flight->View.BodyPasses)
-            if (auto* Body=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),IndependentRuntime->BattleId,Pass.UnitId))
-                Collision->IgnoreActorWhenMoving(Body,true);
         SetIndependentProjection(Flight->bPublished,!IndependentRuntime->CanSimulate(*Flight));
         FOGIndependentProjectileCheckpoint Physical; FString Error;
         if (!CaptureIndependent(Physical,Error))
@@ -226,12 +222,18 @@ void AOGNativeWorldProjectile::Tick(float Delta)
                 if (!NativeFields || !NativeFields->ResolveProjectileSteering(*Battle,IndependentProjectileId,GetActorLocation(),Steering,Error))
                 { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error.IsEmpty()?TEXT("The actual steering field is unavailable."):Error; return; }
             }
+            const FVector PriorVelocity=Movement->Velocity;
             if (!UpdateGuidance(Delta,Error) ||
                 (!bGuidanceHolding && !FOGNativeCombatFieldSpecification::ApplyProjectileSteering(Steering,Delta,Movement->Velocity,Error)))
-            { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
+            { Movement->Velocity=PriorVelocity; SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
+            if (!ActiveSolidTransits.IsEmpty() && !Movement->Velocity.GetSafeNormal().Equals(PriorVelocity.GetSafeNormal(),UE_DOUBLE_SMALL_NUMBER))
+            { Movement->Velocity=PriorVelocity; SetIndependentProjection(Flight->bPublished,true);
+              IndependentRuntime->Status=TEXT("Redirected in-material travel requires a newly accepted physical interval."); return; }
             // Existing custody captures this exact trajectory, including a save
             // between steering and collision. A field cannot manufacture a hit.
             IndependentVelocity=Movement->Velocity;
+            if (!ActiveSolidTransits.IsEmpty() && !AdvanceSolidTransit(Delta,Flight->View,Error))
+            { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
         }
         if (!bIndependentPaused &&
             FVector::DistSquared(LaunchOrigin,GetActorLocation())>FMath::Square(MaximumTravelCentimeters))
@@ -302,7 +304,7 @@ bool AOGNativeWorldProjectile::InitializeIndependent(UOGNativeWorldProjectileSub
     IndependentCollisionObjectType=Collision->GetCollisionObjectType(); IndependentCollisionResponses.Reset();
     for (int32 Channel=0;Channel<static_cast<int32>(ECC_OverlapAll_Deprecated);++Channel)
         IndependentCollisionResponses.Add(Collision->GetCollisionResponseToChannel(static_cast<ECollisionChannel>(Channel)));
-    if (OriginalSource) Collision->IgnoreActorWhenMoving(OriginalSource,true);
+    if (OriginalSource && Projectile.OwnershipTransfers.IsEmpty()) Collision->IgnoreActorWhenMoving(OriginalSource,true);
     Visual->SetStaticMesh(Mesh); Visual->SetRelativeTransform(Spec.ProjectileMeshTransform);
     IndependentMesh=Mesh; IndependentVisualTransform=Spec.ProjectileMeshTransform;
     IndependentSpeed=Spec.ProjectileSpeed; IndependentGravityScale=Spec.ProjectileGravityScale;
@@ -328,7 +330,8 @@ void AOGNativeWorldProjectile::SetIndependentProjection(bool Published,bool Paus
     }
     bIndependentPublished=Published; bIndependentPaused=Paused;
     SetActorHiddenInGame(!Published); SetActorEnableCollision(Published && !Paused);
-    Movement->SetComponentTickEnabled(Published && !Paused && !bGuidanceHolding);
+    Movement->SetComponentTickEnabled(Published && !Paused && !bGuidanceHolding && ActiveSolidTransits.IsEmpty());
+    if (Paused) ClearSolidIgnores();
     SetLifeSpan(0); // Only the canonical World clock owns independent expiry.
 }
 bool AOGNativeWorldProjectile::CaptureIndependent(FOGIndependentProjectileCheckpoint& Out,FString& Error) const
@@ -357,6 +360,7 @@ bool AOGNativeWorldProjectile::CaptureIndependent(FOGIndependentProjectileCheckp
     Out.CollisionCapsuleHalfHeight=Trajectory.CapsuleHalfHeight;
     Out.GuidanceTargetId=GuidanceTargetId; Out.bGuidanceHolding=bGuidanceHolding;
     Out.CollisionObjectType=IndependentCollisionObjectType; Out.CollisionResponses=IndependentCollisionResponses;
+    Out.ActiveSolidTransits=ActiveSolidTransits;
     return true;
 }
 bool AOGNativeWorldProjectile::RestoreIndependent(const FOGIndependentProjectileCheckpoint& Saved,FString& Error)
@@ -372,7 +376,17 @@ bool AOGNativeWorldProjectile::RestoreIndependent(const FOGIndependentProjectile
         Saved.CollisionCapsuleHalfHeight!=Trajectory.CapsuleHalfHeight || Saved.GuidanceTargetId!=GuidanceTargetId ||
         (Saved.bGuidanceHolding && Trajectory.OnTargetUnavailable!=EOGWorldProjectileTargetLoss::HoldPosition))
     { Error=TEXT("Independent projectile recovery does not match its exact issued physical state."); return false; }
+    // Recovery may restore the captured position, but it may not invent
+    // a new component, changed geometry or an uncommitted transit.
+    for (const auto Order:Saved.ActiveSolidTransits)
+    {
+        const auto* Pass=Saved.Projectile.BodyPasses.FindByPredicate([&](const auto& P){return P.Observation==Order;});
+        if (!Pass || !Pass->bHasSolidTraversal || !Pass->SolidTraversal.ContainsCenter(Saved.Transform.GetLocation()) ||
+            !OGWorldSolidTraversal::Resolve(GetWorld(),Pass->SolidTraversal))
+        { Error=TEXT("Recovered solid transit awaits its exact original collision geometry."); return false; }
+    }
     SetIndependentProjection(false,true);
+    ActiveSolidTransits=Saved.ActiveSolidTransits;
     SetActorTransform(Saved.Transform,false,nullptr,ETeleportType::TeleportPhysics);
     LaunchOrigin=Saved.Projectile.LaunchOrigin; IndependentVelocity=Saved.Velocity; Movement->Velocity=Saved.Velocity;
     bGuidanceHolding=Saved.bGuidanceHolding;

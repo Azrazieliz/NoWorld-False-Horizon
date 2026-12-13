@@ -109,6 +109,12 @@ struct OFFLINEGAME_API FOGNativeAbilityDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeEffectReadiness> SourceEffectReadiness;
     /** Optional exact skill this Unit must have successfully completed earlier in this encounter. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RequiredEarlierResolvedOwnSkill;
+    /** Optional source-defined acceptance gates over the real current source
+     * and intended recipients. Source gate evaluates self; recipient gate
+     * evaluates each actually authorized target, not a future contact. Neither
+     * gate replaces the separately authored packet/contact conditions. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition SourceAcceptanceCondition;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition RecipientAcceptanceCondition;
     /** Explicit no-cost contract, or exact authored costs paid by this source unit. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bNoResourceCost=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityResourceAmount> ResourceCosts;

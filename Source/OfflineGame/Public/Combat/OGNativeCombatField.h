@@ -85,8 +85,9 @@ struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
     /** Test the actual impact point against every authored inclusion and exclusion. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bClipInterceptionToComposition=false;
     /** Return the flight only if its own retained material rule permits it.
-     * Otherwise consume the interception normally. Credit stays at launch. */
+     * Otherwise consume the interception normally. Credit stays at launch unless both sources authorize transfer. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bReturnByMaterialResponse=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bTransferReturnedProjectileOwnership=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldRecipients ProjectileSources=EOGNativeFieldRecipients::All;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition ProjectileCondition;
     /** Optional steering of independent physical flights inside the actual

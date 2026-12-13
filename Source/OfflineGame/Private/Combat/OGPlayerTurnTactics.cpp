@@ -143,6 +143,12 @@ bool DecodeLibrary(const TSharedPtr<FJsonObject>& Root, FOGPlayerTurnTactics& Ou
             !DecodeRules(**Object, TEXT("rules"), false, Policy.Rules))
             return false;
 
+        if ((*Object)->HasField(TEXT("adaptive_plan_json")))
+        {
+            FString Error;
+            if (!(*Object)->TryGetStringField(TEXT("adaptive_plan_json"),Policy.AdaptivePlanJson) ||
+                !FOGPlayerTurnTactics::ValidateAdaptivePlan(Policy.AdaptivePlanJson,Error)) return false;
+        }
         PolicyIds.Add(Policy.Id);
         TSet<FOGEntityId> Members;
         for (const auto& Member : *Team)
@@ -234,6 +240,7 @@ TSharedRef<FJsonObject> FOGPlayerTurnTactics::EncodeApplicableRules(const TArray
         Row->SetStringField(TEXT("policy_id"),Policy.Id.ToString(EGuidFormats::DigitsWithHyphensLower));
         Row->SetBoolField(TEXT("team_specific"),!Policy.Team.IsEmpty());
         Row->SetArrayField(TEXT("rules"),EncodeRules(Policy.Rules));
+        if (!Policy.AdaptivePlanJson.IsEmpty()) Row->SetStringField(TEXT("adaptive_plan_json"),Policy.AdaptivePlanJson);
         Ordered.Add(MakeShared<FJsonValueObject>(Row));
     });
     Result->SetArrayField(TEXT("applicable_policies"),MoveTemp(Ordered));
@@ -277,6 +284,7 @@ bool FOGPlayerTurnTactics::Save(const FOGPlayerTurnTactics& Displayed,
             Team.Add(MakeShared<FJsonValueString>(Member.ToString()));
         Object->SetArrayField(TEXT("team"), MoveTemp(Team));
         Object->SetArrayField(TEXT("rules"), EncodeRules(Policy.Rules));
+        if (!Policy.AdaptivePlanJson.IsEmpty()) Object->SetStringField(TEXT("adaptive_plan_json"),Policy.AdaptivePlanJson);
         Policies.Add(MakeShared<FJsonValueObject>(Object));
     }
     Library->SetArrayField(TEXT("policies"), MoveTemp(Policies));

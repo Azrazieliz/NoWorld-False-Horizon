@@ -85,6 +85,8 @@ struct OFFLINEGAME_API FOGNativeProjectileHitWitness
     UPROPERTY() FVector IncomingVelocity=FVector::ZeroVector;
     UPROPERTY() FString PhysicalMaterialPath;
     UPROPERTY() bool bHasCharacterBody=false;
+    UPROPERTY() bool bHasSolidTraversal=false;
+    UPROPERTY() FOGWorldSolidTraversal SolidTraversal;
 };
 /** Independent flight geometry belongs to the accepted delivery, not to the
  * owner's current cast. Deadlines remain in the one canonical World clock. */
@@ -108,6 +110,8 @@ struct OFFLINEGAME_API FOGIndependentProjectileCheckpoint
     UPROPERTY() TEnumAsByte<ECollisionChannel> CollisionObjectType=ECC_WorldDynamic;
     UPROPERTY() TArray<TEnumAsByte<ECollisionResponse>> CollisionResponses;
     UPROPERTY() FOGNativeProjectileHitWitness PendingHit;
+    /** Only these committed passage ordinals may currently suppress a single primitive. */
+    UPROPERTY() TArray<int64> ActiveSolidTransits;
     UPROPERTY() FName PendingRetirement;
     UPROPERTY() int64 ObservedWorldMilliseconds=-1;
     UPROPERTY() int64 ObservationOrdinal=-1;
@@ -198,6 +202,10 @@ private:
     ECollisionChannel GuidanceVisibilityChannel=ECC_Visibility;
     bool bGuidanceHolding=false;
     bool bGuidanceSuppressed=false;
+    TArray<int64> ActiveSolidTransits;
+    TArray<TWeakObjectPtr<UPrimitiveComponent>> IgnoredSolidComponents;
+    bool AdvanceSolidTransit(float Delta,const FOGWorldProjectileView& View,FString& Error);
+    void ClearSolidIgnores();
     bool ConfigureTrajectory(const FOGWorldAbilityStep& Spec,const FOGResolvedCombatAction& Accepted,
         const FOGEntityId& Battle,FString& Error);
     bool HasOriginalCollisionGeometry() const;

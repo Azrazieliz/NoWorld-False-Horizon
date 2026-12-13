@@ -238,16 +238,36 @@ bool FOGCombatCandidateEvaluation::PrepareModel(const FOGTurnBattle& B,const FOG
         Identities.Add(Unit.IdentityId);
         if (!Add(Out.BaseExpansion,Unit.NativeEffects.Num()+static_cast<int64>(Unit.BattleResources.Num()),G.MaximumExpansionUnits)) return Exhausted();
     }
+    // History predicates have work proportional to the retained event span.
+    // Charge a conservative bound on that actual scan to the inquiry, without
+    // introducing a limitation into canonical gameplay or native mechanics.
+    const auto ChargeCondition=[&](const FOGNativeMechanicalCondition& Condition,int64 Repeats,int64& Total)
+    {
+        int64 Work=Condition.Nodes.Num();
+        for (const auto& Node:Condition.Nodes)
+            if (Node.Kind==EOGNativeConditionKind::PriorCombatConsequence)
+            {
+                int64 Scan=B.Log.GetEvents().Num();
+                if (!Add(Scan,G.MaximumLogEvents,G.MaximumExpansionUnits) ||
+                    (Node.Consequence.bAfterSourceLastResolution && !Multiply(Scan,2,G.MaximumExpansionUnits,Scan)) ||
+                    !Add(Work,Scan,G.MaximumExpansionUnits)) return false;
+            }
+        return Multiply(Work,Repeats,G.MaximumExpansionUnits,Work) && Add(Total,Work,G.MaximumExpansionUnits);
+    };
     for (const auto& Pair:B.NativeAbilities)
     {
         const auto& A=Pair.Value;
         if (!A.RequiredSourceCapabilities.IsEmpty()) return Unavailable(TEXT("A skill depends on live canonical source capabilities."));
         int64 Packets=0,Direct=0,Composed=0,Conditions=0;
+        if (!LocalCondition(A.SourceAcceptanceCondition) || !LocalCondition(A.RecipientAcceptanceCondition))
+            return Unavailable(TEXT("A skill acceptance condition requires live canonical or native spatial evidence."));
+        if (!ChargeCondition(A.SourceAcceptanceCondition,1,Conditions) || !ChargeCondition(A.RecipientAcceptanceCondition,1,Conditions)) return Exhausted();
         for (const auto& P:A.Packets)
         {
             if (!LocalCondition(P.Condition)) return Unavailable(TEXT("A skill condition depends on canonical or native spatial evidence."));
             if (!Add(Packets,P.Repeats,G.MaximumExpansionUnits) ||
-                !Add(Conditions,P.Condition.Nodes.Num()+static_cast<int64>(P.Scaling.Num()),G.MaximumExpansionUnits)) return Exhausted();
+                !ChargeCondition(P.Condition,P.Repeats,Conditions) ||
+                !Add(Conditions,static_cast<int64>(P.Scaling.Num()),G.MaximumExpansionUnits)) return Exhausted();
         }
         for (const auto& Op:A.Effects)
         {
@@ -256,13 +276,14 @@ bool FOGCombatCandidateEvaluation::PrepareModel(const FOGTurnBattle& B,const FOG
                 return Unavailable(TEXT("An effect operation requires canonical or native field authority."));
             if (Op.Operation==EOGNativeEffectOperation::Apply) ++Direct;
             if (Op.IsComposedApplication()) ++Composed;
-            if (!Add(Conditions,Op.Condition.Nodes.Num(),G.MaximumExpansionUnits)) return Exhausted();
+            if (!ChargeCondition(Op.Condition,1,Conditions)) return Exhausted();
         }
         for (const auto* Program:{&A.BeforeEffectProgram,&A.AfterEffectProgram})
             for (const auto& Node:*Program)
             {
                 if (!LocalCondition(Node.Condition)) return Unavailable(TEXT("A composed operation depends on nonlocal evidence."));
-                if (!Add(Conditions,1+static_cast<int64>(Node.Condition.Nodes.Num())+Node.Children.Num(),G.MaximumExpansionUnits)) return Exhausted();
+                if (!ChargeCondition(Node.Condition,1,Conditions) ||
+                    !Add(Conditions,1+static_cast<int64>(Node.Children.Num()),G.MaximumExpansionUnits)) return Exhausted();
             }
         if (!Add(Out.BaseExpansion,Packets,G.MaximumExpansionUnits) ||
             !Add(Out.BaseExpansion,A.Effects.Num(),G.MaximumExpansionUnits) ||
@@ -280,7 +301,7 @@ bool FOGCombatCandidateEvaluation::PrepareModel(const FOGTurnBattle& B,const FOG
         {
             if (!LocalCondition(Rule.Condition) || !LocalCondition(Rule.RedirectRecipientCondition))
                 return Unavailable(TEXT("An active effect rule depends on nonlocal evidence."));
-            if (!Add(Nodes,Rule.Condition.Nodes.Num()+static_cast<int64>(Rule.RedirectRecipientCondition.Nodes.Num()),G.MaximumExpansionUnits)) return Exhausted();
+            if (!ChargeCondition(Rule.Condition,1,Nodes) || !ChargeCondition(Rule.RedirectRecipientCondition,1,Nodes)) return Exhausted();
         }
         if (!Add(Out.BaseExpansion,Nodes,G.MaximumExpansionUnits)) return Exhausted();
         Out.MaximumRuleNodes=FMath::Max(Out.MaximumRuleNodes,Nodes);

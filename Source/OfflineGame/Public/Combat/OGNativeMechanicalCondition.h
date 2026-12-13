@@ -10,8 +10,38 @@ enum class EOGNativeConditionKind : uint8
 {
     All, Any, Not, Alive, Active, SameUnit, SameTeam, NominalHp, NominalHpRatio,
     Resource, ExactEffectStacks, Capability, CompletedSkill, TurnMode, WorldMode, CanonicalRequirement,
-    SpatialDistance, SpatialLineOfSight, FieldMembership
+    SpatialDistance, SpatialLineOfSight, FieldMembership, PriorCombatConsequence
 };
+/** Consequences are actual executor journal entries, not intent declarations.
+ * In an isolated candidate inquiry they remain conditional branch evidence. */
+UENUM(BlueprintType)
+enum class EOGNativeConsequenceKind : uint8
+{ Unspecified, Damage, Healing, Defeat, EffectApplication, CanonicalOperation };
+UENUM(BlueprintType)
+enum class EOGNativeConsequenceSource : uint8
+{ Self, OtherAlly, Opponent, AnyParticipant };
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGNativeConsequenceCondition
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeConsequenceKind Kind=EOGNativeConsequenceKind::Unspecified;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeConsequenceSource Source=EOGNativeConsequenceSource::Self;
+    /** Zero considers the entire battle. Positive values are exact journal sequence windows. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 LookbackEvents=0;
+    /** Count only outcomes after the deciding source's last ordinary completed action. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAfterSourceLastResolution=false;
+    /** For an authored operation that requires an actual external WorldStore receipt. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireCanonicalReceipt=false;
+    bool IsEmpty() const
+    { return Kind==EOGNativeConsequenceKind::Unspecified && Source==EOGNativeConsequenceSource::Self &&
+        LookbackEvents==0 && !bAfterSourceLastResolution && !bRequireCanonicalReceipt; }
+    bool Validate(FString& Error) const;
+    bool operator==(const FOGNativeConsequenceCondition& Other) const
+    { return Kind==Other.Kind && Source==Other.Source && LookbackEvents==Other.LookbackEvents &&
+        bAfterSourceLastResolution==Other.bAfterSourceLastResolution && bRequireCanonicalReceipt==Other.bRequireCanonicalReceipt; }
+};
+
 UENUM(BlueprintType)
 enum class EOGNativeConditionSubject : uint8 { Source, Target };
 UENUM(BlueprintType)
@@ -82,6 +112,9 @@ struct OFFLINEGAME_API FOGNativeConditionNode
      * current canonical recipient/overlap result without recomputing it. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldMembership FieldMembership=EOGNativeFieldMembership::Unspecified;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldOwnerScope FieldOwner=EOGNativeFieldOwnerScope::Any;
+    /** PriorCombatConsequence: ContentId is the exact skill, Subject is the recipient,
+     * IntegerAmount and Comparison operate on the count of actual outcome events. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeConsequenceCondition Consequence;
     bool operator==(const FOGNativeConditionNode& Other) const;
 };
 

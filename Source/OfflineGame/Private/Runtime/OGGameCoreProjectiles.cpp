@@ -26,6 +26,8 @@ TSharedPtr<FJsonObject> ProjectileWitness(const FOGWorldProjectileView& View,con
     Out->SetStringField(TEXT("projectile_id"),View.ProjectileId.ToString());
     Out->SetStringField(TEXT("cast_id"),View.CastId.ToString());
     Out->SetStringField(TEXT("source_unit_id"),View.SourceUnitId.ToString());
+    Out->SetStringField(TEXT("controlling_owner_id"),View.GetControllingOwner().ToString());
+    Out->SetStringField(TEXT("contribution_owner_id"),View.GetControllingOwner().ToString());
     Out->SetStringField(TEXT("skill_id"),View.SkillId.ToString());
     Out->SetStringField(TEXT("accepted_version_id"),View.AcceptedVersion.ToString());
     Out->SetStringField(TEXT("accepted_native_ability_key"),View.AcceptedAbilityKey);
@@ -166,7 +168,13 @@ bool UOGGameCoreSubsystem::ResolveNativeWorldProjectileContact(UOGNativeWorldPro
                 !Candidate.SettleFieldInterception(Current.ProjectileId,Witness.FieldInstanceId,&Witness,Intercepted,Returned,Failure)) return false;
             Evidence.PhysicalWitness->SetBoolField(TEXT("field_intercepted"),Intercepted);
             Evidence.PhysicalWitness->SetBoolField(TEXT("field_returned"),Returned);
-            if (Intercepted) return true;
+            if (Intercepted)
+            {
+                FOGWorldProjectileView Continued;
+                if (Candidate.ReadWorldProjectile(Current.ProjectileId,Continued))
+                    Evidence.PhysicalWitness->SetStringField(TEXT("next_controlling_owner_id"),Continued.GetControllingOwner().ToString());
+                return true;
+            }
 
             bool Deflected=false;
             if (Witness.bHasIncomingVelocity && !Witness.bStartPenetrating && !Witness.FieldInstanceId.IsValid() &&
@@ -186,7 +194,7 @@ bool UOGGameCoreSubsystem::ResolveNativeWorldProjectileContact(UOGNativeWorldPro
                 if (!Witness.bLineOfSightClear) Eligible.Reset();
             }
             const auto& State=Candidate.GetState();
-            const auto* Source=State.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==Current.SourceUnitId;});
+            const auto* Source=State.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==Current.GetControllingOwner();});
             if (Source && Candidate.IsWorldProjectileDamagingStep(Current.ProjectileId) && Witness.bTargetDodgeInvulnerable)
             {
                 Eligible.RemoveAll([&](const auto& Id)
