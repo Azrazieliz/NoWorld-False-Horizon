@@ -567,7 +567,8 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
         {
             if ((!Op.HealthRestoration.IsZero() || Op.HealthRestorationBps>0) &&
                 !FOGCombatVitalityService(Store).CommitQualifiedRecovery(Request.SubjectId,Op.HealthRestoration,
-                    Op.HealthRestorationBps,Op.bPermitResurrection,QualificationId,OperationReceipt,Tick,Error)) return false;
+                    Op.HealthRestorationBps,Op.bPermitResurrection,QualificationId,OperationReceipt,Tick,Error,
+                    Live?Boundary.BattleId:FOGEntityId(),Live?Boundary.CombatReceiptId:FOGEntityId())) return false;
             if (Op.InjurySeverityBps>=0)
             {
                 FOGFoundationCharacterContext Context; Context.EntityId=Request.SubjectId;
@@ -612,9 +613,16 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
             Slots.Add(MakeShared<FJsonValueObject>(Retained));
         }
         AfterProof->SetArrayField(TEXT("retained_slots"),MoveTemp(Slots));
-        for (const TCHAR* Field:{TEXT("identity_id"),TEXT("version_id"),TEXT("life_id"),TEXT("vitality_receipt"),
-            TEXT("hp_exact"),TEXT("maximum_hp_exact")})
+        for (const TCHAR* Field:{TEXT("identity_id"),TEXT("version_id"),TEXT("life_id"),TEXT("maximum_hp_exact")})
             if (BeforeProof->GetStringField(Field)!=AfterProof->GetStringField(Field)) return Defer();
+        const bool AuthoredRecovery=Rule->Operations.ContainsByPredicate([](const auto& Op){return
+            Op.Kind==EOGCharacterAdvancementOperation::Recovery && (!Op.HealthRestoration.IsZero() || Op.HealthRestorationBps>0);});
+        FOGLargeNumber HpBefore,HpAfter;
+        if (!FOGLargeNumber::TryParseExactString(BeforeProof->GetStringField(TEXT("hp_exact")),HpBefore) ||
+            !FOGLargeNumber::TryParseExactString(AfterProof->GetStringField(TEXT("hp_exact")),HpAfter)) return false;
+        if (!AuthoredRecovery && (HpBefore!=HpAfter ||
+            BeforeProof->GetStringField(TEXT("vitality_receipt"))!=AfterProof->GetStringField(TEXT("vitality_receipt")))) return Defer();
+        if (AuthoredRecovery && (HpBefore.GetSign()<=0 || FOGLargeNumber::Compare(HpAfter,HpBefore)<0)) return Defer();
         const auto Capture=[](const FOGCommittedCharacterConstitution& View,FJsonObject& Target)
         {
             Target.SetStringField(TEXT("profile_id"),View.ProfileId.ToString());

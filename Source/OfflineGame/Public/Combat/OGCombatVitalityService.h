@@ -64,7 +64,7 @@ private:
     friend class FOGCharacterAdvancementService;
     bool CommitQualifiedRecovery(const FOGEntityId& Entity,const FOGLargeNumber& Amount,int32 MaximumHealthBps,
         bool bPermitResurrection,const FOGEntityId& Qualification,const FOGEntityId& ReceiptId,
-        int64 Tick,FString& Error);
+        int64 Tick,FString& Error,const FOGEntityId& LiveBattle={},const FOGEntityId& LiveCombatReceipt={});
     bool ResolveOwnedMaximum(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
         FOGContentId& Identity,FOGContentId& Version,FOGLargeNumber& Maximum,FString& Error,int64 WorldTick) const;
     IOGWorldStore& Store;
