@@ -140,6 +140,8 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
         Row->SetStringField(TEXT("projectile_id"),Projectile.ProjectileId.ToString());
         Row->SetStringField(TEXT("cast_id"),Projectile.CastId.ToString());
         Row->SetStringField(TEXT("source_unit_id"),Projectile.SourceUnitId.ToString());
+        Row->SetStringField(TEXT("controlling_owner_id"),Projectile.GetControllingOwner().ToString());
+        Row->SetStringField(TEXT("launch_payer_id"),Projectile.SourceUnitId.ToString());
         Row->SetStringField(TEXT("skill_id"),Projectile.SkillId.ToString());
         Row->SetStringField(TEXT("accepted_version_id"),Projectile.AcceptedVersion.ToString());
         Row->SetStringField(TEXT("accepted_native_ability_key"),Projectile.AcceptedAbilityKey);

@@ -210,7 +210,7 @@ bool FOGWorldAbilitySpecification::Validate(FString& Error) const
                 !FMath::IsFinite(Rule.MaximumThicknessCentimeters) || Rule.MaximumThicknessCentimeters<0 ||
                 !FMath::IsFinite(Rule.CapacityCostPerCentimeter) || Rule.CapacityCostPerCentimeter<0 ||
                 Step.ProjectileSurfaceResponses.ContainsByPredicate([&](const auto& R)
-                { return !R.bEnvironmentOnly && R.PhysicalMaterial.ToSoftObjectPath()==Path; }))
+                { return (Rule.bAllowEnvironment || !R.bEnvironmentOnly) && R.PhysicalMaterial.ToSoftObjectPath()==Path; }))
             { Error=TEXT("Body passage needs an unambiguous material, capacity, facing and speed rule."); return false; }
             PassMaterials.Add(Path);
         }

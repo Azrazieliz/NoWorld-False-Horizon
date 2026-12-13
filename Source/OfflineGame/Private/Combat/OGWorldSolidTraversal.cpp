@@ -133,43 +133,61 @@ bool AOGNativeWorldProjectile::AdvanceSolidTransit(float Delta,const FOGWorldPro
     if (ActiveSolidTransits.IsEmpty()) return true;
     if (!FMath::IsFinite(Delta) || Delta<0 || !Movement || !Collision)
     { Error=TEXT("Solid transit requires a valid native movement step."); return false; }
-    ClearSolidIgnores();
-    const FVector Start=GetActorLocation();
     const FVector Velocity=Movement->Velocity;
-    double Travel=Velocity.Size()*Delta;
-    if (!FMath::IsFinite(Travel) || Velocity.IsNearlyZero()) { Error=TEXT("Solid transit lost its accepted velocity."); return false; }
-    TArray<int64> Cleared;
-    for (const int64 Order:ActiveSolidTransits)
-    {
-        const auto* Pass=View.BodyPasses.FindByPredicate([&](const auto& P){return P.Observation==Order;});
-        const auto* G=Pass && Pass->bHasSolidTraversal?&Pass->SolidTraversal:nullptr;
-        auto* Part=G?OGWorldSolidTraversal::Resolve(GetWorld(),*G):nullptr;
-        if (!Part || !G->ContainsCenter(Start) || !Velocity.GetSafeNormal().Equals(G->Direction,UE_KINDA_SMALL_NUMBER) ||
-            Part->GetCollisionResponseToChannel(Collision->GetCollisionObjectType())!=ECR_Block ||
-            Collision->GetCollisionResponseToChannel(Part->GetCollisionObjectType())!=ECR_Block)
-        { ClearSolidIgnores(); Error=TEXT("Solid transit requires its original exact physical primitive, direction and collision responses."); return false; }
-        const double Left=FVector::DotProduct(G->CenterExit-Start,G->Direction);
-        if (Left<=0) { Cleared.Add(Order); continue; }
-        Collision->IgnoreComponentWhenMoving(Part,true);
-        IgnoredSolidComponents.AddUnique(Part);
-        Travel=FMath::Min(Travel,Left);
-    }
-    for (int64 Order:Cleared) ActiveSolidTransits.Remove(Order);
-    if (ActiveSolidTransits.IsEmpty()) { ClearSolidIgnores(); return true; }
-    if (Travel<=0) return true;
-    // Keep every other collision live. The nearest actual exit ends this
-    // substep; remaining movement resumes only after that ignore is released.
     const FVector Direction=Velocity.GetSafeNormal();
-    FHitResult Hit;
-    AddActorWorldOffset(Direction*Travel,true,&Hit,ETeleportType::None);
-    if (Hit.bBlockingHit || IsActorBeingDestroyed()) return true;
-    const FVector End=GetActorLocation();
-    if (!End.Equals(Start+Direction*Travel,GeometryTolerance))
-    { Error=TEXT("Solid transit did not perform its actual swept movement."); return false; }
-    for (const auto& Pass:View.BodyPasses)
-        if (Pass.bHasSolidTraversal && ActiveSolidTransits.Contains(Pass.Observation) &&
-            FVector::DotProduct(Pass.SolidTraversal.CenterExit-End,Pass.SolidTraversal.Direction)<=UE_DOUBLE_SMALL_NUMBER)
-            ActiveSolidTransits.Remove(Pass.Observation);
-    ClearSolidIgnores();
+    double RemainingTravel=Velocity.Size()*Delta;
+    if (!FMath::IsFinite(RemainingTravel) || Velocity.IsNearlyZero())
+    { Error=TEXT("Solid transit lost its accepted velocity."); return false; }
+    // A substep either consumes real movement or releases at least one
+    // exact primitive. Never skip the remainder of an unobstructed frame.
+    while (RemainingTravel>0)
+    {
+        ClearSolidIgnores();
+        const FVector Start=GetActorLocation();
+        double Travel=RemainingTravel;
+        TArray<int64> Cleared;
+        TArray<int64> Ending;
+        for (const int64 Order:ActiveSolidTransits)
+        {
+            const auto* Pass=View.BodyPasses.FindByPredicate([&](const auto& P){return P.Observation==Order;});
+            const auto* G=Pass && Pass->bHasSolidTraversal?&Pass->SolidTraversal:nullptr;
+            auto* Part=G?OGWorldSolidTraversal::Resolve(GetWorld(),*G):nullptr;
+            if (!Part || !G->ContainsCenter(Start) || !Direction.Equals(G->Direction,UE_KINDA_SMALL_NUMBER) ||
+                Part->GetCollisionResponseToChannel(Collision->GetCollisionObjectType())!=ECR_Block ||
+                Collision->GetCollisionResponseToChannel(Part->GetCollisionObjectType())!=ECR_Block)
+            { ClearSolidIgnores(); Error=TEXT("Solid transit requires its original exact physical primitive, direction and collision responses."); return false; }
+            const double Left=FVector::DotProduct(G->CenterExit-Start,G->Direction);
+            if (Left<=0) { Cleared.Add(Order); continue; }
+            Collision->IgnoreComponentWhenMoving(Part,true);
+            IgnoredSolidComponents.AddUnique(Part);
+            if (Left<Travel) { Travel=Left; Ending.Reset(); }
+            if (Left==Travel) Ending.Add(Order);
+        }
+        for (int64 Order:Cleared) ActiveSolidTransits.Remove(Order);
+        if (Travel<=0 || !FMath::IsFinite(Travel))
+        { ClearSolidIgnores(); Error=TEXT("Solid transit has no finite forward substep."); return false; }
+        FHitResult Hit;
+        AddActorWorldOffset(Direction*Travel,true,&Hit,ETeleportType::None);
+        // A synchronous blocking hit may already have published a new
+        // canonical flight view. Do not retain references across it.
+        ClearSolidIgnores();
+        if (Hit.bBlockingHit || IsActorBeingDestroyed() || bIndependentPaused) return true;
+        const FVector End=GetActorLocation();
+        if (!End.Equals(Start+Direction*Travel,GeometryTolerance) || End==Start)
+        { Error=TEXT("Solid transit did not perform its actual swept movement."); return false; }
+        for (const auto& Pass:View.BodyPasses)
+            if (Pass.bHasSolidTraversal && ActiveSolidTransits.Contains(Pass.Observation) &&
+                FVector::DotProduct(Pass.SolidTraversal.CenterExit-End,Pass.SolidTraversal.Direction)<=UE_DOUBLE_SMALL_NUMBER)
+                ActiveSolidTransits.Remove(Pass.Observation);
+        // Exact endpoint equality can be rounded by native transforms. Do
+        // not release a still-occupied primitive or retry without progress.
+        for (const int64 Order:Ending)
+            if (ActiveSolidTransits.Contains(Order))
+            { Error=TEXT("Native solid exit has not reached its accepted clearance boundary."); return false; }
+        const double Next=RemainingTravel-Travel;
+        if (Next>=RemainingTravel)
+        { Error=TEXT("Solid transit travel cannot be represented at its actual magnitude."); return false; }
+        RemainingTravel=Next;
+    }
     return true;
 }
