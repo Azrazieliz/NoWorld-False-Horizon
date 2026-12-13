@@ -42,9 +42,10 @@ struct FOGSharedMotionMatcher::FState
     TSharedPtr<FIndexJob,ESPMode::ThreadSafe> Job;
     TUniquePtr<FOGSharedMotionSearchIndex> Index;
     int32 NextCandidate=0,PartIndex=INDEX_NONE;
-    uint64 SourceRevision=0;
+    uint64 SourceRevision=0,NativeRigRevision=0;
     int64 DefinitionRevision=-1;
-    FVector Scale=FVector::OneVector,PreviousVelocity=FVector::ZeroVector;
+    FVector Scale=FVector::OneVector,PreviousVelocity=FVector::ZeroVector,PreviousActorLocation=FVector::ZeroVector;
+    bool bHasVelocityObservation=false;
     TArray<FTransform> PreviousPose;
     double ObservedAt=0,SearchedAt=-MAX_dbl,SwitchedAt=-MAX_dbl;
     FString Failure;
@@ -54,7 +55,7 @@ struct FOGSharedMotionMatcher::FState
 FOGSharedMotionMatcher::FOGSharedMotionMatcher()=default;
 FOGSharedMotionMatcher::~FOGSharedMotionMatcher()=default;
 void FOGSharedMotionMatcher::ResetObservation()
-{ if (State) { State->PreviousPose.Reset(); State->ObservedAt=0; } }
+{ if (State) { State->PreviousPose.Reset(); State->ObservedAt=0; State->bHasVelocityObservation=false; } }
 
 bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,const FOGContentId& DefinitionId,
     FName Action,FName Context,bool OwnsCurrent,bool& Started,uint64& StartedGeneration,FString& Status)
@@ -69,7 +70,7 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         State->Action!=Action || State->Context!=Context || State->RigProfile!=Motion.RigProfile || State->Anatomy!=Motion.AnatomyProfile ||
         State->Outfit!=Motion.OutfitProfile || State->Capabilities!=Motion.Capabilities || !SameAliases(State->Aliases,Motion.SharedSourceBoneAliases) ||
         !SameAliases(State->SourceLengths,Motion.SharedSourceSegmentLengths) ||
-        State->SourceRevision!=Revision || State->DefinitionRevision!=Definitions || !State->Part.IsValid() ||
+        State->NativeRigRevision!=Motion.GetNativeRigRevision() || State->SourceRevision!=Revision || State->DefinitionRevision!=Definitions || !State->Part.IsValid() ||
         State->Part->GetSkeletalMeshAsset()!=State->Mesh.Get() || !State->Part->GetComponentScale().Equals(State->Scale) ||
         !Motion.RegisteredParts.IsValidIndex(State->PartIndex) || Motion.RegisteredParts[State->PartIndex].Get()!=State->Part.Get())) State.Reset();
     if (!State)
@@ -92,7 +93,7 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         const auto& Actual=Motion.ReferenceRigs[Candidate->PartIndex];
         if (Actual.Mesh.Get()!=Candidate->Part->GetSkeletalMeshAsset())
         { Status=TEXT("The source motion feature rig must be rebound to the current native body."); return false; }
-        const auto BoneName=[&](FName Source){const auto* Alias=Motion.SharedSourceBoneAliases.Find(Source); return Alias?*Alias:Source;};
+        const auto BoneName=[&](FName Source){return Motion.ResolvePartSourceBone(Candidate->Part.Get(),Source);};
         const int32* Root=Actual.Bones.Find(BoneName(Definition->Program.RootBone));
         if (!Root) { Status=TEXT("The actual source root bone is absent from the current rig."); return false; }
         Candidate->Rig.Root=*Root; Candidate->Rig.Reference=Actual.ReferencePose; Candidate->Rig.Parents=Actual.Parents;
@@ -111,7 +112,7 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         Candidate->RigProfile=Motion.RigProfile; Candidate->Anatomy=Motion.AnatomyProfile; Candidate->Outfit=Motion.OutfitProfile;
         Candidate->Capabilities=Motion.Capabilities; Candidate->Aliases=Motion.SharedSourceBoneAliases;
         Candidate->SourceLengths=Motion.SharedSourceSegmentLengths;
-        Candidate->SourceRevision=Revision; Candidate->DefinitionRevision=Definitions;
+        Candidate->SourceRevision=Revision; Candidate->DefinitionRevision=Definitions; Candidate->NativeRigRevision=Motion.GetNativeRigRevision();
         for (const auto& Entry:FOGSharedReferenceLibrary::Find(Action,Context,Motion.RigProfile,Motion.AnatomyProfile,Motion.Capabilities,1,NAME_None,Host))
             if (!Entry.bUsesRootMotion && !Entry.bContainsMatureContent && Entry.AuthoredSceneId.IsNone() &&
                 Entry.ContactSeconds<0 && Entry.ContactNotify.IsNone() && !Entry.bNaturalCompletionContact)
@@ -133,7 +134,8 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         TArray<TArray<FOGReferenceBoneConnection>> Mappings; TArray<TUniquePtr<FOGDefinitionConsumerLease>> Leases;
         FString Error;
         if (Motion.FindReference(Action,Context,1,NAME_None,Entry,Clip,Mappings,Error,S.Candidates[S.NextCandidate],NAME_None,&Leases) &&
-            Clip && Clip->Duration>0 && Clip->Rate>0 && Mappings.IsValidIndex(S.PartIndex) && !Entry.bUsesRootMotion &&
+            Clip && Clip->Duration>0 && Clip->Rate>0 && Mappings.IsValidIndex(S.PartIndex) &&
+            Mappings[S.PartIndex].ContainsByPredicate([](const auto& C){return !C.bExcluded;}) && !Entry.bUsesRootMotion &&
             !Entry.bContainsMatureContent && Entry.AuthoredSceneId.IsNone() && Entry.ContactSeconds<0 && Entry.ContactNotify.IsNone() && !Entry.bNaturalCompletionContact)
         {
             FOGSharedMotionSearchSource Source; Source.Clip=MoveTemp(Clip); Source.Mapping=MoveTemp(Mappings[S.PartIndex]);
@@ -162,19 +164,34 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         S.Index=MakeUnique<FOGSharedMotionSearchIndex>(MoveTemp(Result.Index));
     }
     auto* Part=S.Part.Get(); const double Now=Motion.GetWorld()->GetTimeSeconds();
-    const auto* Character=Cast<ACharacter>(Motion.GetOwner());
-    if (!Part || !Character || !FMath::IsFinite(Now)) { Status=TEXT("Motion matching needs actual native body and movement observations."); return false; }
-    TArray<FTransform> Current; const FVector Velocity=Character->GetVelocity();
-    if (!Motion.ReadActualNativePose(Part,Current) || Current.Num()!=S.Rig.Reference.Num() || Velocity.ContainsNaN())
+    const auto* Actor=Motion.GetOwner();
+    if (!Part || !IsValid(Actor) || !Actor->GetRootComponent() || !Actor->GetRootComponent()->IsRegistered() || !FMath::IsFinite(Now))
+    { Status=TEXT("Motion matching needs actual native body and movement observations."); ResetObservation(); return false; }
+    const FVector Location=Actor->GetActorLocation();
+    const auto* Character=Cast<ACharacter>(Actor);
+    const bool HasNativeVelocity=Character && Character->GetCharacterMovement();
+    TArray<FTransform> Current;
+    if (!Motion.ReadActualNativePose(Part,Current) || Current.Num()!=S.Rig.Reference.Num() || !Location.IsFinite())
     { Status=TEXT("The actual body pose is not available for motion matching."); ResetObservation(); return false; }
     if (S.PreviousPose.IsEmpty() || Now<=S.ObservedAt)
-    { S.PreviousPose=MoveTemp(Current); S.PreviousVelocity=Velocity; S.ObservedAt=Now; return true; }
+    {
+        S.PreviousPose=MoveTemp(Current); S.PreviousActorLocation=Location; S.ObservedAt=Now;
+        S.PreviousVelocity=HasNativeVelocity?Character->GetVelocity():FVector::ZeroVector;
+        S.bHasVelocityObservation=HasNativeVelocity && S.PreviousVelocity.IsFinite(); return true;
+    }
     const double Delta=Now-S.ObservedAt; auto QueryRig=S.Rig; QueryRig.PhysicalFrame=Part->GetComponentTransform();
+    const FVector Velocity=HasNativeVelocity?Character->GetVelocity():(Location-S.PreviousActorLocation)/Delta;
+    if (!Velocity.IsFinite()) { ResetObservation(); return false; }
+    if (!S.bHasVelocityObservation)
+    {
+        S.PreviousPose=MoveTemp(Current); S.PreviousVelocity=Velocity; S.PreviousActorLocation=Location;
+        S.ObservedAt=Now; S.bHasVelocityObservation=true; return true;
+    }
     const FVector Acceleration=(Velocity-S.PreviousVelocity)/Delta;
     TArray<double> Query;
     const bool Observed=FOGSharedMotionSearch::NativeFeatures(Program,QueryRig,Current,S.PreviousPose,Delta,Velocity,Acceleration,
-        Character->GetActorForwardVector(),Query,Status);
-    S.PreviousPose=MoveTemp(Current); S.PreviousVelocity=Velocity; S.ObservedAt=Now;
+        Actor->GetActorForwardVector(),Query,Status);
+    S.PreviousPose=MoveTemp(Current); S.PreviousVelocity=Velocity; S.PreviousActorLocation=Location; S.ObservedAt=Now;
     if (!Observed) return false;
     if (OwnsCurrent && Now-S.SearchedAt<Program.SearchIntervalSeconds) return true;
     S.SearchedAt=Now;

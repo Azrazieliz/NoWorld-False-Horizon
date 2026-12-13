@@ -7,6 +7,7 @@
 #include "OGSharedPoseAdaptation.generated.h"
 
 class UOGSharedMotionControllerComponent;
+class UOGCharacterAppearanceComponent;
 class USceneComponent;
 class UPrimitiveComponent;
 class USkeletalMeshComponent;
@@ -113,6 +114,12 @@ struct OFFLINEGAME_API FOGSharedPoseChain
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float SecondaryGravityScale=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float SecondaryResetDistanceCentimeters=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float SecondaryResetIntervalSeconds=0;
+    /** Opt-in native sphere sweep for the secondary tip. Radius is authored
+     * in world centimeters. Zero preserves the original free-chain behavior. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float SecondaryCollisionRadiusCentimeters=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSecondaryCollideWithOwner=false;
+    /** Highest native skeletal LOD at which this chain is evaluated; -1 is unrestricted. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 SecondaryMaximumLOD=INDEX_NONE;
     /** Optional actual anatomical constraints. They constrain the local
      * rotation relative to the real rig rest pose, never an assumed humanoid. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSharedPoseJointLimit> JointLimits;
@@ -136,6 +143,8 @@ struct OFFLINEGAME_API FOGSharedPoseFrame
         FVector Target=FVector::ZeroVector;
         TOptional<FVector> Normal;
         bool bHasPhysicalTarget=false;
+        /** Game-thread integrated and swept secondary target; never integrate twice. */
+        bool bCapturedSecondaryTarget=false;
     };
     TArray<int32> Parents;
     TArray<FTransform> Reference;
@@ -190,6 +199,8 @@ public:
         const TOptional<FVector>& ContactNormal,const FOGSharedPoseChain& Source,TArray<FTransform>& InOut,FString& Error,
         const TArray<FTransform>* Reference=nullptr,const TArray<int32>* LimitBones=nullptr);
     static bool ConstrainRotation(const FQuat& Reference,const FOGSharedPoseJointLimit& Limit,FQuat& InOut,FString& Error);
+    static bool AdvanceSecondaryTip(const FOGSharedPoseFrame& Frame,const FOGSharedPoseChain& Source,
+        const FVector& Effector,const FOGSharedSecondaryState& Previous,FOGSharedSecondaryState& Next,FVector& Target,FString& Error);
     static bool ApplyFrame(const FOGSharedPoseFrame& Frame,TArray<FTransform>& InOut,FString& Error,
         FOGSharedSecondaryState* State=nullptr);
 };
@@ -244,8 +255,20 @@ private:
         TArray<TArray<int32>> LimitBones;
         TArray<FPlant> Plants;
         FOGSharedSecondaryState Secondary;
+        /** Separate game-thread history for collision-constrained secondary chains. */
+        FOGSharedSecondaryState CollisionSecondary;
     };
+    friend class UOGCharacterAppearanceComponent;
     TArray<FPart> Parts;
+    bool BuildNativeBindings(const UOGSharedPoseAdaptationDefinition* D,UOGSharedMotionControllerComponent* Motion,
+        UOGGameCoreSubsystem* Owner,const TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>>& CandidateClips,
+        TArray<FPart>& CandidateParts,FString& Error);
+    bool StageNativeHandoff(UOGSharedMotionControllerComponent* Previous,UOGSharedMotionControllerComponent* Candidate,
+        TArray<FPart>& CandidateParts,FString& Error);
+    bool ValidateNativeHandoff(UOGSharedMotionControllerComponent* Previous,UOGSharedMotionControllerComponent* Candidate,
+        const TArray<FPart>& CandidateParts,FString& Error) const;
+    void CommitNativeHandoff(UOGSharedMotionControllerComponent* Candidate,TArray<FPart>&& CandidateParts,
+        const TSet<USceneComponent*>& Retiring);
     struct FAnchor { TWeakObjectPtr<USceneComponent> Component; FName Socket; };
     TMap<FName,FAnchor> Anchors;
     bool bActive=false;

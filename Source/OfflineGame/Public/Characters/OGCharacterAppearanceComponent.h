@@ -11,6 +11,7 @@ class USceneComponent;
 class USkeletalMeshComponent;
 class UOGGameCoreSubsystem;
 class UOGSharedMotionControllerComponent;
+struct FStreamableHandle;
 
 /** Read-only native presentation adapter; can be mounted on any authored Character/Actor. */
 UCLASS(ClassGroup=(OfflineGame), meta=(BlueprintSpawnableComponent))
@@ -41,6 +42,10 @@ public:
 
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Appearance")
     bool bSfwPresentation = true;
+
+    /** Exact presentation handoff outcome, not a canonical transition receipt. */
+    UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="Appearance|Motion")
+    FString MotionContinuityStatus;
 
     /** Exact live Core Store owner/Identity/Version/lifecycle and saved wardrobe; never writes. */
     UFUNCTION(BlueprintCallable, Category="Appearance")
@@ -83,7 +88,10 @@ public:
     UOGCharacterAppearanceDefinition* GetActiveDefinition() const { return ActiveDefinition.Get(); }
 
     UFUNCTION(BlueprintPure, Category="Appearance|Motion")
-    UOGSharedMotionControllerComponent* GetMotionController() const { return ActiveMotionController.Get(); }
+    UOGSharedMotionControllerComponent* GetMotionController() const { return bPrivacyWithheld?nullptr:ActiveMotionController.Get(); }
+
+    /** Exact published native part/socket. No equipment ownership or slot admission. */
+    USkeletalMeshComponent* ResolveNativeAttachment(FName PartId,FName Socket,FString& Error) const;
 
 protected:
     virtual void TickComponent(float DeltaTime, ELevelTick TickType,
@@ -105,6 +113,7 @@ private:
         TWeakObjectPtr<USceneComponent> Component;
         bool bVisible = false;
         bool bHiddenInGame = true;
+        ECollisionEnabled::Type Collision=ECollisionEnabled::NoCollision;
     };
 
     UPROPERTY(Transient)
@@ -126,10 +135,18 @@ private:
     bool bOwnedBound = false;
     bool bPreviewInitialized = false;
     bool bInstalling = false;
+    bool bPrivacyWithheld=false;
     float CanonicalRefreshElapsedSeconds = 0.f;
     TArray<FBodyVisibility> ReplacedBodyVisibility;
     TMap<FName, float> SemanticWeights;
     bool bExpressionRefreshPending=false;
+    TArray<bool> ActiveClothEnabled;
+    TSharedPtr<FStreamableHandle> PendingAppearanceLoad;
+    FName PendingWardrobe=NAME_None;
+    bool bPendingPrivacy=true;
+    void CancelAppearancePreload();
+    bool PrepareCanonicalRefresh(FString& Error);
+    void UpdateNativeCloth();
 
     UOGCharacterAppearanceDefinition* FindDefinition(
         const FOGContentId& Identity, const FOGContentId& Version, FString& Error) const;

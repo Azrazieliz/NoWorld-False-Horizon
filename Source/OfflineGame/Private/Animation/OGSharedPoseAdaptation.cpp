@@ -3,6 +3,7 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "Components/SceneComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/GameInstance.h"
@@ -32,13 +33,14 @@ bool Applies(const TArray<FName>& Actions,const TArray<FName>& Required,const UO
     for (const auto Capability:Required) if (!Motion.Capabilities.Contains(Capability)) return false;
     return true;
 }
-FName BoneName(FName Source,const UOGSharedMotionControllerComponent& Motion)
-{ if (const auto* Name=Motion.SharedSourceBoneAliases.Find(Source)) return *Name; return Source; }
 UOGSharedMotionControllerComponent* FindMotion(AActor* Owner)
 {
     if (!Owner) return nullptr;
     if (auto* Appearance=Owner->FindComponentByClass<UOGCharacterAppearanceComponent>())
+    {
         if (auto* Motion=Appearance->GetMotionController()) return Motion;
+        if (Appearance->GetActiveDefinition()) return nullptr; // withheld or interrupted published body
+    }
     return Owner->FindComponentByClass<UOGSharedMotionControllerComponent>();
 }
 }
@@ -69,7 +71,21 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
         { if (Error.IsEmpty()) Error=TEXT("An original pose-layer clip is unavailable or has no temporal source."); return false; }
         CandidateClips.Add(MoveTemp(Clip)); CandidateSources.Add(MoveTemp(ClipLease));
     }
-    TArray<FPart> CandidateParts; TArray<bool> UsedLayers,UsedChains;
+    TArray<FPart> CandidateParts;
+    if (!BuildNativeBindings(D,Motion,Owner,CandidateClips,CandidateParts,Error)) return false;
+    Prepared=D; BoundContext=Context; Controller=Motion; Core=Owner; DefinitionSource=MoveTemp(Lease);
+    Clips=MoveTemp(CandidateClips); ClipSources=MoveTemp(CandidateSources); Parts=MoveTemp(CandidateParts);
+    return true;
+}
+bool UOGSharedPoseAdaptationReceiver::BuildNativeBindings(const UOGSharedPoseAdaptationDefinition* D,
+    UOGSharedMotionControllerComponent* Motion,UOGGameCoreSubsystem* Owner,
+    const TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>>& CandidateClips,
+    TArray<FPart>& CandidateParts,FString& Error)
+{
+    if (!D || !Motion || !Owner || !D->CompatibleRigProfiles.Contains(Motion->RigProfile) ||
+        Motion->GetNativeParts().IsEmpty() || CandidateClips.Num()!=D->Layers.Num())
+    { Error=TEXT("The replacement requires its actual compatible pose rig and original layer clips."); return false; }
+    CandidateParts.Reset(); TArray<bool> UsedLayers,UsedChains;
     UsedLayers.Init(false,D->Layers.Num()); UsedChains.Init(false,D->Chains.Num());
     for (const auto& PartRef:Motion->GetNativeParts())
     {
@@ -84,11 +100,13 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
         {
             const auto& Layer=D->Layers[I];
             if (!Layer.ComponentTag.IsNone() && !Part->ComponentHasTag(Layer.ComponentTag)) continue;
-            if (!Bound.Rig.Map(*CandidateClips[I],Motion->SharedSourceBoneAliases,Bound.Mappings[I],Error,Owner->GetOptionalPackageHost(),&Motion->SharedSourceSegmentLengths)) return false;
+            if (!Bound.Rig.Map(*CandidateClips[I],Motion->PartSourceAliases(Part),Bound.Mappings[I],Error,Owner->GetOptionalPackageHost(),&Motion->PartSourceLengths(Part),Motion->PartExcludedTracks(Part))) return false;
+            if (!Bound.Mappings[I].ContainsByPredicate([](const auto& C){return !C.bExcluded;}))
+            { Error=TEXT("The selected pose layer has no original channels on this native part."); return false; }
             auto& Mask=Bound.Masks[I]; Mask.Init(0.f,Bound.Rig.Parents.Num());
             for (const auto& Term:Layer.Mask)
             {
-                const int32* Root=Bound.Rig.Bones.Find(BoneName(Term.Bone,*Motion));
+                const int32* Root=Bound.Rig.Bones.Find(Motion->ResolvePartSourceBone(Part,Term.Bone));
                 if (!Root) { Error=TEXT("An authored pose mask does not match the actual selected body part."); return false; }
                 for (int32 Bone=0;Bone<Mask.Num();++Bone)
                 {
@@ -107,14 +125,14 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
             auto& Bones=Bound.Chains[I];
             for (const auto Name:Chain.Bones)
             {
-                const auto* Bone=Bound.Rig.Bones.Find(BoneName(Name,*Motion));
+                const auto* Bone=Bound.Rig.Bones.Find(Motion->ResolvePartSourceBone(Part,Name));
                 if (!Bone || (!Bones.IsEmpty() && Bound.Rig.Parents[*Bone]!=Bones.Last()))
                 { Error=TEXT("The authored adaptation chain is not contiguous in the actual body part."); return false; }
                 Bones.Add(*Bone);
             }
             for (const auto& Limit:Chain.JointLimits)
             {
-                const auto* Bone=Bound.Rig.Bones.Find(BoneName(Limit.Bone,*Motion));
+                const auto* Bone=Bound.Rig.Bones.Find(Motion->ResolvePartSourceBone(Part,Limit.Bone));
                 if (!Bone || !Bones.Contains(*Bone) || Bound.LimitBones[I].Contains(*Bone))
                 { Error=TEXT("The actual rig cannot provide distinct authored joints for this constrained chain."); return false; }
                 Bound.LimitBones[I].Add(*Bone);
@@ -125,9 +143,50 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
     }
     if (UsedLayers.Contains(false) || UsedChains.Contains(false))
     { Error=TEXT("An authored pose layer or physical chain has no actual selected body part."); return false; }
-    Prepared=D; BoundContext=Context; Controller=Motion; Core=Owner; DefinitionSource=MoveTemp(Lease);
-    Clips=MoveTemp(CandidateClips); ClipSources=MoveTemp(CandidateSources); Parts=MoveTemp(CandidateParts);
     return true;
+}
+bool UOGSharedPoseAdaptationReceiver::StageNativeHandoff(UOGSharedMotionControllerComponent* Previous,
+    UOGSharedMotionControllerComponent* Candidate,TArray<FPart>& CandidateParts,FString& Error)
+{
+    if (!IsInGameThread() || !bActive || Controller.Get()!=Previous || !Prepared ||
+        !IsValid(Candidate) || Candidate->GetOwner()!=GetOwner() || !Candidate->IsRegistered() ||
+        !Core.IsValid() || !Core->IsCoreReady() || !DefinitionSource || !DefinitionSource->ValidateResidency(Error))
+    { if (Error.IsEmpty()) Error=TEXT("The live pose adaptation authority cannot prepare a native replacement."); return false; }
+    for (const auto& Source:ClipSources) if (!Source || !Source->ValidateResidency(Error)) return false;
+    const bool bWasWaiting=bWaitingForNativeParts;
+    const bool bPrepared=BuildNativeBindings(Prepared.Get(),Candidate,Core.Get(),Clips,CandidateParts,Error);
+    bWaitingForNativeParts=bWasWaiting;
+    return bPrepared && ValidateNativeHandoff(Previous,Candidate,CandidateParts,Error);
+}
+bool UOGSharedPoseAdaptationReceiver::ValidateNativeHandoff(UOGSharedMotionControllerComponent* Previous,
+    UOGSharedMotionControllerComponent* Candidate,const TArray<FPart>& CandidateParts,FString& Error) const
+{
+    if (!bActive || Controller.Get()!=Previous || !Prepared || !IsValid(Candidate) || !Candidate->IsRegistered() ||
+        !Core.IsValid() || !Core->IsCoreReady() || !DefinitionSource || !DefinitionSource->ValidateResidency(Error) ||
+        CandidateParts.Num()!=Candidate->GetNativeParts().Num())
+    { if (Error.IsEmpty()) Error=TEXT("The staged pose adaptation lost its source or replacement body."); return false; }
+    for (const auto& Source:ClipSources) if (!Source || !Source->ValidateResidency(Error)) return false;
+    for (int32 I=0;I<CandidateParts.Num();++I)
+    {
+        const auto* Part=CandidateParts[I].Component.Get();
+        if (!IsValid(Part) || !Part->IsRegistered() || Part!=Candidate->GetNativeParts()[I].Get() ||
+            !Part->GetSkeletalMeshAsset() || CandidateParts[I].Rig.Mesh.Get()!=Part->GetSkeletalMeshAsset())
+        { Error=TEXT("The staged pose rig changed before native publication."); return false; }
+    }
+    return true;
+}
+void UOGSharedPoseAdaptationReceiver::CommitNativeHandoff(UOGSharedMotionControllerComponent* Candidate,
+    TArray<FPart>&& CandidateParts,const TSet<USceneComponent*>& Retiring)
+{
+    // Cancel already captured worker frames before replacing the part mapping.
+    if (FrameCancellation) *FrameCancellation=true;
+    FrameCancellation=MakeShared<FThreadSafeBool,ESPMode::ThreadSafe>(false);
+    Controller=Candidate; Parts=MoveTemp(CandidateParts);
+    // New native rig: no stale planted contacts or inertial state. Unrelated
+    // real external anchors retain their identity; retired-body anchors do not.
+    for (auto It=Anchors.CreateIterator();It;++It)
+        if (!It.Value().Component.IsValid() || Retiring.Contains(It.Value().Component.Get())) It.RemoveCurrent();
+    Status.Reset(); bWaitingForNativeParts=false;
 }
 void UOGSharedPoseAdaptationReceiver::ActivateDefinition_Implementation()
 {
@@ -217,13 +276,17 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
             auto* Motion=Controller.Get();
             auto* Partner=Motion?Motion->ResolveSceneRole(Chain.TargetSceneRole):nullptr;
             if (!Partner) return true;
-            if (const auto* Alias=Partner->SharedSourceBoneAliases.Find(Socket)) Socket=*Alias;
             for (const auto& Ref:Partner->GetNativeParts())
             {
                 auto* Candidate=Ref.Get();
                 if (!IsValid(Candidate) || !Candidate->IsRegistered() || !Candidate->ComponentHasTag(Chain.TargetComponentTag)) continue;
                 if (Anchor) { Error=TEXT("Scene contact requires a unique native part on the selected role."); return false; }
                 Anchor=Candidate;
+            }
+            if (Anchor && !Socket.IsNone())
+            {
+                Socket=Partner->ResolvePartSourceBone(Cast<USkeletalMeshComponent>(Anchor),Socket);
+                if (Socket.IsNone()) return true; // An omitted joint is not the component root.
             }
         }
         else
@@ -302,6 +365,9 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
         Frame.Layers.Add(MoveTemp(Overlay));
     }
     auto Plants=Bound->Plants;
+    FOGSharedSecondaryState CollisionNext;
+    CollisionNext.Generation=Frame.Generation; CollisionNext.SampleSeconds=Frame.SampleSeconds;
+    CollisionNext.Binding=Frame.Cancellation;
     const double Phase=PrimaryPhaseTime/Duration;
     const double Cycle=Motion->IsLoopingAction()?FMath::FloorToDouble(PrimaryTime/Duration):0.;
     for (int32 I=0;I<Prepared->Chains.Num();++I)
@@ -335,10 +401,61 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
         if (!Secondary && (Chain.ContactWindows.IsEmpty() || Window!=INDEX_NONE) &&
             !ResolveTarget(*Bound,Chain,Bound->Chains[I],Candidate,Plant,Found,Target,Normal,Error)) return false;
         if (Influence<=0) Found=false;
+        bool bCapturedSecondary=false;
+        if (Secondary)
+        {
+            if (Chain.SecondaryMaximumLOD!=INDEX_NONE && Part.GetPredictedLODLevel()>Chain.SecondaryMaximumLOD)
+            { State={}; continue; }
+            if (Chain.SecondaryCollisionRadiusCentimeters>0)
+            {
+                TArray<FTransform> Components;
+                if (!FOGSharedPoseMath::ComponentPose(Frame.Parents,Candidate,Components,Error)) return false;
+                const int32 TipBone=Bound->Chains[I].Last();
+                if (!Components.IsValidIndex(TipBone)) return false;
+                const FVector Driver=Frame.PartToWorld.TransformPosition(Components[TipBone].GetTranslation());
+                FVector Proposed;
+                if (!FOGSharedPoseMath::AdvanceSecondaryTip(Frame,Chain,Driver,Bound->CollisionSecondary,CollisionNext,Proposed,Error)) return false;
+                // The exact rendered bone is the starting position, not a guessed
+                // prior contact. All collision queries remain on the game thread.
+                const FVector Start=Part.GetBoneTransform(TipBone).GetTranslation();
+                if (!Start.IsFinite() || !Proposed.IsFinite()) return false;
+                FCollisionQueryParams Query(SCENE_QUERY_STAT(SharedSecondarySweep),Chain.bTraceComplex);
+                Query.AddIgnoredComponent(&Part);
+                if (!Chain.bSecondaryCollideWithOwner)
+                {
+                    Query.AddIgnoredActor(GetOwner());
+                    TArray<AActor*> Attached; GetOwner()->GetAttachedActors(Attached,true,true); Query.AddIgnoredActors(Attached);
+                }
+                FHitResult Hit;
+                const bool Blocked=GetWorld()->SweepSingleByChannel(Hit,Start,Proposed,FQuat::Identity,Chain.TraceChannel,
+                    FCollisionShape::MakeSphere(Chain.SecondaryCollisionRadiusCentimeters),Query);
+                if (Blocked && Hit.bBlockingHit)
+                {
+                    if (Hit.bStartPenetrating || !Hit.Location.IsFinite() || !Hit.Normal.IsNormalized())
+                    {
+                        // No fabricated depenetration or contact: discard this
+                        // secondary correction and restart from the source pose.
+                        CollisionNext.Tips.Remove(Chain.Key); continue;
+                    }
+                    Proposed=Hit.Location;
+                    auto& Tip=CollisionNext.Tips.FindChecked(Chain.Key);
+                    Tip.Position=Proposed;
+                    Tip.Velocity-=Hit.Normal*FMath::Min(0.,FVector::DotProduct(Tip.Velocity,Hit.Normal));
+                }
+                // A collision-constrained target outside the authored reach is
+                // not approximated by a different, unqueried point.
+                if (FVector::Dist(Driver,Proposed)>Chain.MaximumAdjustmentCentimeters)
+                { CollisionNext.Tips.Remove(Chain.Key); continue; }
+                Target=Frame.PartToWorld.InverseTransformPosition(Proposed);
+                Found=Target.IsFinite(); bCapturedSecondary=Found;
+                if (!Found) return false;
+            }
+        }
         if (Secondary || Found || !Chain.JointLimits.IsEmpty())
         {
             FOGSharedPoseFrame::FChain Captured; Captured.Source=Chain; Captured.Bones=Bound->Chains[I];
             Captured.LimitBones=Bound->LimitBones[I]; Captured.bHasPhysicalTarget=Found;
+            Captured.bCapturedSecondaryTarget=bCapturedSecondary;
             if (Found)
             {
                 Captured.Target=Target; Captured.Normal=Normal;
@@ -348,6 +465,7 @@ bool UOGSharedPoseAdaptationReceiver::Capture(USkeletalMeshComponent& Part,const
         }
     }
     Bound->Plants=MoveTemp(Plants);
+    Bound->CollisionSecondary=MoveTemp(CollisionNext);
     if (Frame.Layers.IsEmpty() && Frame.Chains.IsEmpty()) return true;
     Out=MoveTemp(Frame); return true;
 }
@@ -390,6 +508,12 @@ bool UOGSharedPoseAdaptationReceiver::CanShareNativePose(const UOGSharedMotionCo
     const USkeletalMeshComponent& A,const USkeletalMeshComponent& B)
 {
     if (&A==&B || !Motion.GetOwner()) return true;
+    // Do not collapse independently authored rigs into one driver even when
+    // their current rest topology happens to match.
+    if (Motion.HasPartSourceRig(&A) || Motion.HasPartSourceRig(&B)) return false;
+    // Imported clothing must retain its independent native pose/simulation.
+    if ((A.GetSkeletalMeshAsset() && !A.GetSkeletalMeshAsset()->GetMeshClothingAssets().IsEmpty()) ||
+        (B.GetSkeletalMeshAsset() && !B.GetSkeletalMeshAsset()->GetMeshClothingAssets().IsEmpty())) return false;
     TArray<UOGSharedPoseAdaptationReceiver*> Receivers; Motion.GetOwner()->GetComponents(Receivers);
     for (const auto* Receiver:Receivers) if (Receiver->bActive && Receiver->Controller.Get()==&Motion)
     {

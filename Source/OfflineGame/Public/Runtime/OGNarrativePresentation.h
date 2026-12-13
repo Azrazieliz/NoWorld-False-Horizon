@@ -31,6 +31,10 @@ struct OFFLINEGAME_API FOGSpeechShapeTrack
 {
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName MorphTarget;
+    /** A nonempty tag binds exactly one native part. Empty retains explicitly shared legacy channels. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ComponentTag;
+    /** Exact native morph instead of the wardrobe-wide source alias. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bExactNativeMorph=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSpeechShapeKey> Keys;
 };
 
@@ -153,6 +157,7 @@ private:
         TWeakObjectPtr<USkeletalMeshComponent> Mesh;
         TWeakObjectPtr<USkeletalMesh> Asset;
         FName Morph;
+        int32 TrackIndex=INDEX_NONE;
         float Original=0,Last=0;
     };
     TArray<FFaceValue> FaceValues;

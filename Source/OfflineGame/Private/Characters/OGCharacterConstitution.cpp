@@ -654,7 +654,7 @@ bool UOGCharacterConstitutionReceiver::RefreshProjection(FString& Error)
     const bool HasStamp=Store->TryGetCanonicalReadStamp(Stamp);
     if (HasStamp && bHasCache && CachedStore==Store && CachedStamp==Stamp &&
         CachedLibraryRevision==Revision && CachedWorldTick==Tick)
-        return true;
+        return PublishParts(Cached,Error);
     bHasCache=false;
     FOGFoundationCharacterContext Selected; Selected.EntityId=BoundContext.EntityId;
     FOGCommittedCharacterConstitution Resolved;
@@ -700,7 +700,7 @@ void UOGCharacterConstitutionReceiver::ReleaseDefinition_Implementation()
     bActive=false;
     if (bPartsInstalled)
         for (const auto& Part:NativeParts)
-            if (auto* Primitive=Part.Component.Get())
+            if (auto* Primitive=Part.Component.Get(); Primitive && !Part.bWithheld)
             {
                 Primitive->SetVisibility(Part.bVisible,false);
                 Primitive->SetCollisionEnabled(Part.Collision);
@@ -756,6 +756,7 @@ bool UOGCharacterConstitutionReceiver::CanPublishPartTransition(const FOGCommitt
         for (const auto& Bound:NativeParts)
         {
             if (Bound.Id!=Part.PartId) continue;
+            if (Bound.bWithheld) return false;
             const auto* Primitive=Bound.Component.Get();
             if (!Primitive || !Primitive->IsRegistered() || Primitive->GetOwner()!=GetOwner() ||
                 !Primitive->ComponentHasTag(Bound.Tag) || !Primitive->GetAttachParent() ||
@@ -786,10 +787,115 @@ bool UOGCharacterConstitutionReceiver::PublishParts(const FOGCharacterConstituti
     for (const auto& Bound:NativeParts)
     {
         auto* Primitive=Bound.Component.Get();
-        const bool Present=Projection.PresentParts.Contains(Bound.Id);
+        const bool Present=!Bound.bWithheld && Projection.PresentParts.Contains(Bound.Id);
         const auto Collision=Present?Bound.Collision:ECollisionEnabled::NoCollision;
         if (Primitive->GetCollisionEnabled()!=Collision) Primitive->SetCollisionEnabled(Collision);
         if (Primitive->GetVisibleFlag()!=(Present && Bound.bVisible)) Primitive->SetVisibility(Present && Bound.bVisible,false);
     }
     return true;
+}
+
+// Transfer the exact existing tagged constitution bindings to hidden prepared
+// components. A new body plan/profile is deliberately not admitted here.
+bool UOGCharacterConstitutionReceiver::StageNativePartHandoff(const FOGEntityId& Entity,
+    const TSet<UPrimitiveComponent*>& Retiring,
+    const TMap<UPrimitiveComponent*,ECollisionEnabled::Type>& Candidates,
+    FNativePartHandoff& Out,FString& Error)
+{
+    Out={};
+    if (!IsInGameThread() || !IsConstitutionActive() || !Prepared || !bPartsInstalled ||
+        BoundContext.EntityId!=Entity || !Core.IsValid() || Core.Get()!=CurrentCore(this))
+        return Fail(Error,TEXT("Native reconstitution needs the exact active committed constitution."));
+    auto* Store=Core->GetWorldStore(); auto* Library=UOGDefinitionLibrary::Get();
+    if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive() || !Library ||
+        Library->GetRevision()!=BoundContext.DefinitionLibraryRevision ||
+        Library->Resolve(TEXT("constitution"),Prepared->DefinitionId)!=Prepared.Get() ||
+        !Store->TryGetCanonicalReadStamp(Out.Stamp))
+        return Fail(Error,TEXT("Native reconstitution cannot prove its committed constitution read boundary."));
+    Out.Store=Store; Out.LibraryRevision=Library->GetRevision(); Out.WorldTick=Core->GetCanonicalWorldTick();
+    FOGFoundationCharacterContext Selected; Selected.EntityId=Entity;
+    FOGCommittedCharacterConstitution Resolved;
+    if (!FOGCharacterConstitutionQuery::ResolveCommitted(*Store,Selected,Core->GetOptionalPackageHost(),
+        Resolved,Error,Out.WorldTick)) return false;
+    if (!Resolved.bHasConstitution || Resolved.EntityKind!=BoundContext.EntityKind ||
+        Resolved.ProfileId!=BoundContext.ProfileId || Resolved.DefinitionId!=Prepared->DefinitionId)
+        return Fail(Error,TEXT("A different constitution requires canonical transition authority before native replacement."));
+    Out.Projection=MoveTemp(Resolved.Projection);
+    TArray<UPrimitiveComponent*> Primitives; GetOwner()->GetComponents(Primitives);
+    TSet<UPrimitiveComponent*> Used;
+    for (const auto& Old:NativeParts)
+    {
+        auto* Previous=Old.Component.Get();
+        if (!IsValid(Previous) || !Previous->IsRegistered() || !Previous->ComponentHasTag(Old.Tag))
+            return Fail(Error,TEXT("The prior constitution part binding is no longer exact."));
+        UPrimitiveComponent* Match=nullptr;
+        for (auto* Primitive:Primitives)
+        {
+            if (!IsValid(Primitive) || Retiring.Contains(Primitive) || !Primitive->ComponentHasTag(Old.Tag)) continue;
+            if (Match) return Fail(Error,TEXT("Replacement anatomy tag is ambiguous."));
+            Match=Primitive;
+        }
+        if (!Match || Used.Contains(Match) || Match==GetOwner()->GetRootComponent() ||
+            (!Retiring.Contains(Previous) && Match!=Previous) ||
+            (Retiring.Contains(Previous) && !Candidates.Contains(Match)))
+            return Fail(Error,TEXT("Replacement anatomy cannot resolve the existing canonical part to an exact native component."));
+        FBoundPart Next=Old; Next.Component=Match;
+        if (const auto* Collision=Candidates.Find(Match))
+        {
+            if (Match->GetVisibleFlag() || Match->GetCollisionEnabled()!=ECollisionEnabled::NoCollision)
+                return Fail(Error,TEXT("A prepared replacement must still be hidden and noncolliding."));
+            Next.bVisible=true; Next.Collision=*Collision; Next.bWithheld=false;
+        }
+        Used.Add(Match); Out.Parts.Add(MoveTemp(Next));
+    }
+    return ValidateNativePartHandoff(Out,Error);
+}
+bool UOGCharacterConstitutionReceiver::ValidateNativePartHandoff(const FNativePartHandoff& Handoff,FString& Error) const
+{
+    auto* Library=UOGDefinitionLibrary::Get();
+    FOGCanonicalReadStamp Stamp;
+    if (!IsConstitutionActive() || !Prepared || !Core.IsValid() || Core.Get()!=CurrentCore(this) ||
+        !Core->IsCoreReady() || !Handoff.Store || Core->GetWorldStore()!=Handoff.Store ||
+        !Handoff.Store->IsOpen() || Handoff.Store->IsWriteTransactionActive() ||
+        !Handoff.Store->TryGetCanonicalReadStamp(Stamp) || Stamp!=Handoff.Stamp ||
+        !Library || Library->GetRevision()!=Handoff.LibraryRevision ||
+        Library->Resolve(TEXT("constitution"),Prepared->DefinitionId)!=Prepared.Get() ||
+        Core->GetCanonicalWorldTick()!=Handoff.WorldTick || Handoff.Parts.Num()!=NativeParts.Num())
+        return Fail(Error,TEXT("The staged native anatomy handoff lost its committed read boundary."));
+    for (int32 I=0;I<Handoff.Parts.Num();++I)
+    {
+        const auto& Part=Handoff.Parts[I]; auto* Primitive=Part.Component.Get();
+        if (Part.Id!=NativeParts[I].Id || Part.Tag!=NativeParts[I].Tag ||
+            !IsValid(Primitive) || !Primitive->IsRegistered() || Primitive->GetOwner()!=GetOwner() ||
+            !Primitive->GetAttachParent() || !Primitive->ComponentHasTag(Part.Tag) ||
+            Primitive->IsSimulatingPhysics() || Primitive->GetGenerateOverlapEvents() ||
+            (Part.Collision!=ECollisionEnabled::NoCollision && Part.Collision!=ECollisionEnabled::QueryOnly) ||
+            (Primitive!=NativeParts[I].Component.Get() &&
+                (Primitive->GetVisibleFlag() || Primitive->GetCollisionEnabled()!=ECollisionEnabled::NoCollision)))
+            return Fail(Error,TEXT("The staged native anatomy binding changed before publication."));
+    }
+    return true;
+}
+void UOGCharacterConstitutionReceiver::CommitNativePartHandoff(FNativePartHandoff&& Handoff)
+{
+    NativeParts=MoveTemp(Handoff.Parts); Cached=MoveTemp(Handoff.Projection);
+    CachedStore=Handoff.Store; CachedStamp=Handoff.Stamp; CachedLibraryRevision=Handoff.LibraryRevision;
+    CachedWorldTick=Handoff.WorldTick; bHasCache=true; bPartsInstalled=true;
+}
+bool UOGCharacterConstitutionReceiver::GetNativePartPublication(const UPrimitiveComponent* Component,
+    bool& bVisible,ECollisionEnabled::Type& Collision) const
+{
+    if (!IsConstitutionActive() || !bPartsInstalled || !Component) return false;
+    for (const auto& Bound:NativeParts) if (Bound.Component.Get()==Component)
+    {
+        const bool Present=!Bound.bWithheld && Cached.PresentParts.Contains(Bound.Id);
+        bVisible=Present && Bound.bVisible; Collision=Present?Bound.Collision:ECollisionEnabled::NoCollision;
+        return true;
+    }
+    return false;
+}
+void UOGCharacterConstitutionReceiver::WithholdNativePart(UPrimitiveComponent* Component)
+{
+    for (auto& Bound:NativeParts) if (Bound.Component.Get()==Component)
+        Bound.bWithheld=true;
 }

@@ -48,6 +48,12 @@ bool UOGSharedPoseAdaptationDefinition::ValidateDefinition_Implementation(FStrin
             Chain.bAlignTipToContactNormal || Chain.LocalAimAxis.ContainsNaN() || !Chain.LocalAimAxis.IsNormalized() ||
             Chain.JointLimits.Num()!=1))
         { Error=TEXT("Gaze requires one constrained joint, a native local axis and a physical target."); return false; }
+        if (!Nonnegative(Chain.SecondaryCollisionRadiusCentimeters) || Chain.SecondaryMaximumLOD<INDEX_NONE ||
+            (Chain.SecondaryCollisionRadiusCentimeters>0 && Chain.TraceChannel.GetValue()>=ECC_MAX) ||
+            (Chain.Target!=EOGSharedPoseTarget::SecondaryMotion &&
+                (Chain.SecondaryCollisionRadiusCentimeters>0 || Chain.bSecondaryCollideWithOwner || Chain.SecondaryMaximumLOD!=INDEX_NONE)) ||
+            (Chain.bSecondaryCollideWithOwner && Chain.SecondaryCollisionRadiusCentimeters<=0))
+        { Error=TEXT("Secondary collision and fidelity require an authored secondary chain and valid native query settings."); return false; }
         if (Chain.Target!=EOGSharedPoseTarget::SceneParticipant && !Chain.TargetSceneRole.IsNone())
         { Error=TEXT("Only coordinated targets may name a scene role."); return false; }
         if (Chain.Target==EOGSharedPoseTarget::GroundContact)

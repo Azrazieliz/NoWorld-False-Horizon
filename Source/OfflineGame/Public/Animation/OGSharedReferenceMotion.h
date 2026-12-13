@@ -42,6 +42,8 @@ struct OFFLINEGAME_API FOGReferenceBoneConnection
     FQuat TranslationBasis = FQuat::Identity;
     bool bScaleAxesMatch = true;
     double TranslationScale = 1.;
+    // Explicit, part-scoped authored omission; never a failed mapping fallback.
+    bool bExcluded = false;
 };
 
 /** One adapter per actual character part/rig. Clips never contain character indices. */
@@ -56,7 +58,7 @@ struct OFFLINEGAME_API FOGReferenceRigAdapter
     bool Bind(USkeletalMeshComponent* Part, FString& Error);
     bool Map(const FOGReferenceMotionClip& Clip, const TMap<FName, FName>& Aliases,
         TArray<FOGReferenceBoneConnection>& OutConnections,FString& Error,FOGOptionalPackageHost* Host=nullptr,
-        const TMap<FName,double>* SourceLengths=nullptr) const;
+        const TMap<FName,double>* SourceLengths=nullptr,const TArray<FName>* ExcludedTracks=nullptr) const;
     bool Evaluate(const FOGReferenceMotionClip& Clip, const TArray<FOGReferenceBoneConnection>& Connections,
         double Seconds, TArray<FTransform>& OutPose) const;
     /** Value-only counterpart for native feature construction workers. The

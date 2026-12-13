@@ -8,6 +8,7 @@
 
 class UOGTraversalCapabilityComponent;
 class UPrimitiveComponent;
+class UOGCharacterAppearanceComponent;
 
 /** Authored physical predicates use existing canonical state; a class or Factor
  * never implies a universal ability by its name. */
@@ -187,6 +188,7 @@ private:
     int64 CachedWorldTick=-1;
     FOGCharacterConstitutionProjection Cached;
     bool bHasCache=false,bActive=false,bTraversalExpected=false;
+    friend class UOGCharacterAppearanceComponent;
     struct FBoundPart
     {
         FOGContentId Id;
@@ -194,7 +196,26 @@ private:
         TWeakObjectPtr<UPrimitiveComponent> Component;
         ECollisionEnabled::Type Collision=ECollisionEnabled::NoCollision;
         bool bVisible=false;
+        bool bWithheld=false;
     };
+    struct FNativePartHandoff
+    {
+        TArray<FBoundPart> Parts;
+        FOGCharacterConstitutionProjection Projection;
+        FOGCanonicalReadStamp Stamp;
+        const IOGWorldStore* Store=nullptr;
+        int64 LibraryRevision=-1,WorldTick=-1;
+    };
+    // Native-only staging on the existing committed constitution authority.
+    // Does not admit an uncommitted gameplay transition or change equipment.
+    bool StageNativePartHandoff(const FOGEntityId& Entity,
+        const TSet<UPrimitiveComponent*>& Retiring,
+        const TMap<UPrimitiveComponent*,ECollisionEnabled::Type>& Candidates,
+        FNativePartHandoff& Out,FString& Error);
+    bool ValidateNativePartHandoff(const FNativePartHandoff& Handoff,FString& Error) const;
+    void CommitNativePartHandoff(FNativePartHandoff&& Handoff);
+    bool GetNativePartPublication(const UPrimitiveComponent* Component,bool& bVisible,ECollisionEnabled::Type& Collision) const;
+    void WithholdNativePart(UPrimitiveComponent* Component);
     TArray<FBoundPart> NativeParts;
     bool bPartsInstalled=false;
     bool PrepareParts(const UOGCharacterConstitutionDefinition& Definition,FString& Error);
