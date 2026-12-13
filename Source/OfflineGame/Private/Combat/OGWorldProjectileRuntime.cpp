@@ -85,12 +85,14 @@ const FOGNativeAbilityDefinition* FOGTurnBattle::FindNativeProjectileAbility(con
 {
     if (!NativeProjectileProof.IsSet() || NativeReactionProof.IsSet()) return nullptr;
     const auto& Proof=NativeProjectileProof.GetValue(); const auto* Cast=FindWorldDeliveryCast(Proof.CastId);
-    if (!Cast || Proof.SourceUnitId!=Source.UnitEntityId || Proof.SkillId!=Skill || Cast->Root.SourceUnitId!=Source.UnitEntityId ||
+    const auto* Original=FindUnit(Proof.SourceUnitId);
+    if (!Cast || !Original || (Proof.SourceUnitId!=Source.UnitEntityId && Proof.GetControllingOwner()!=Source.UnitEntityId) ||
+        Proof.SkillId!=Skill || Cast->Root.SourceUnitId!=Proof.SourceUnitId ||
         Cast->Root.SkillId!=Skill || Cast->AcceptedVersion!=Proof.AcceptedVersion || Cast->AcceptedAbilityKey!=Proof.AcceptedAbilityKey ||
         !Cast->DispatchedProjectileSteps.Contains(Proof.StepIndex) || !Cast->Specification.Steps.IsValidIndex(Proof.StepIndex) ||
         Proof.ProjectileId!=WorldProjectileId(Proof.CastId,Proof.StepIndex,Proof.DeliveryIndex) ||
         Proof.DeliveryIndex<0 || Proof.DeliveryIndex>=Cast->ProjectileLaunchCounts.FindRef(Proof.StepIndex)) return nullptr;
-    return FindAcceptedWorldCastAbility(*Cast,Source);
+    return FindAcceptedWorldCastAbility(*Cast,*Original);
 }
 bool FOGTurnBattle::HasNativeProjectileProof(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
 { return FindNativeProjectileAbility(Source,Skill)!=nullptr; }
@@ -115,7 +117,7 @@ bool FOGTurnBattle::QueryWorldProjectileSource(const FOGWorldProjectileView& Pro
     }
 }
 bool FOGTurnBattle::RecordWorldProjectile(EOGCombatLogEventType Type,const FOGWorldProjectileView& Projectile,
-    FName Reason,FString& Error)
+    FName Reason,FString& Error,int64 ContactObservation,const TArray<FOGEntityId>* ContactTargets)
 {
     if (!Log.CanAppend()) { Error=TEXT("Projectile lifecycle exhausted the combat journal."); return false; }
     auto Data=MakeShared<FJsonObject>(); Data->SetStringField(TEXT("projectile_id"),Projectile.ProjectileId.ToString());
@@ -130,6 +132,31 @@ bool FOGTurnBattle::RecordWorldProjectile(EOGCombatLogEventType Type,const FOGWo
     Data->SetStringField(TEXT("launch_sequence_exact"),LexToString(Projectile.LaunchSequence));
     Data->SetStringField(TEXT("world_ms_exact"),LexToString(State.WorldElapsedMilliseconds));
     Data->SetStringField(TEXT("reason"),Reason.ToString());
+    Data->SetStringField(TEXT("controlling_owner_id"),Projectile.GetControllingOwner().ToString());
+    if (ContactObservation>=0) Data->SetStringField(TEXT("contact_observation_ordinal_exact"),LexToString(ContactObservation));
+    if (ContactTargets)
+    {
+        TArray<TSharedPtr<FJsonValue>> Targets;
+        for (const auto& Target:*ContactTargets) Targets.Add(MakeShared<FJsonValueString>(Target.ToString()));
+        Data->SetArrayField(TEXT("accepted_contact_targets"),Targets);
+    }
+    if (!Projectile.OwnershipTransfers.IsEmpty())
+    {
+        TArray<TSharedPtr<FJsonValue>> Transfers;
+        for (const auto& Transfer:Projectile.OwnershipTransfers)
+        {
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("prior_owner"),Transfer.PriorOwner.ToString());
+            Row->SetStringField(TEXT("new_owner"),Transfer.NewOwner.ToString());
+            Row->SetStringField(TEXT("field_definition"),Transfer.FieldDefinition.ToString());
+            Row->SetStringField(TEXT("field_instance"),Transfer.FieldInstance.ToString());
+            Row->SetStringField(TEXT("field_action"),Transfer.FieldAction.ToString());
+            Row->SetStringField(TEXT("sequence"),LexToString(Transfer.Sequence));
+            Row->SetStringField(TEXT("observation"),LexToString(Transfer.Observation));
+            Transfers.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Data->SetArrayField(TEXT("ownership_transfers"),Transfers);
+    }
     const auto Vector=[](const FVector& V)
     { return TArray<TSharedPtr<FJsonValue>>{MakeShared<FJsonValueNumber>(V.X),MakeShared<FJsonValueNumber>(V.Y),MakeShared<FJsonValueNumber>(V.Z)}; };
     Data->SetArrayField(TEXT("launch_origin"),Vector(Projectile.LaunchOrigin));
@@ -224,15 +251,18 @@ bool FOGTurnBattle::FilterWorldProjectileContacts(const FOGEntityId& Id,const TA
     const auto* Cast=Projectile?FindWorldDeliveryCast(Projectile->CastId):nullptr;
     const auto* Source=Projectile?FindUnit(Projectile->SourceUnitId):nullptr;
     const auto* Definition=Cast && Source?FindAcceptedWorldCastAbility(*Cast,*Source):nullptr;
-    if (!Projectile || !Cast || !Source || !Definition)
-    { Error=TEXT("Physical projectile contact lost its original accepted packet authority."); return false; }
+    const auto* Controller=Projectile?FindUnit(Projectile->GetControllingOwner()):nullptr;
+    if (!Projectile || !Cast || !Source || !Definition || !Controller)
+    { Error=TEXT("Physical projectile contact lost its original accepted packet authority or controller."); return false; }
     bool Allowed=false; if (!QueryWorldProjectileSource(*Projectile,Allowed,Error)) return false;
     if (!Allowed) return true;
     const bool Single=Definition->Targets==EOGNativeAbilityTargets::Self || Definition->Targets==EOGNativeAbilityTargets::SingleAlly ||
         Definition->Targets==EOGNativeAbilityTargets::SingleEnemy;
+    auto Contact=Cast->Root; Contact.SourceUnitId=Controller->UnitEntityId;
+    if (!Projectile->OwnershipTransfers.IsEmpty()) Contact.TargetUnitIds.Reset();
     for (const auto& Target:Raw)
-        if (const auto* Unit=FindUnit(Target); Unit && !Projectile->HasPassed(Target) && IsNativeAbilityTarget(Cast->Root,*Source,*Unit,*Definition) &&
-            (!Single || Cast->Root.TargetUnitIds.IsEmpty() || Cast->Root.TargetUnitIds[0]==Target)) Out.AddUnique(Target);
+        if (const auto* Unit=FindUnit(Target); Unit && !Projectile->HasPassed(Target) && IsNativeAbilityTarget(Contact,*Controller,*Unit,*Definition) &&
+            (!Single || Contact.TargetUnitIds.IsEmpty() || Contact.TargetUnitIds[0]==Target)) Out.AddUnique(Target);
     Out.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
     if (Single && Out.Num()>1) Out.SetNum(1);
     return true;
@@ -256,8 +286,9 @@ bool FOGTurnBattle::SettleWorldBodyContact(const FOGEntityId& Id,const TArray<FO
     TGuardValue<bool> Settlement(Candidate.bSettlingIndependentDelivery,true);
     auto* Cast=Candidate.FindMutableWorldDeliveryCast(Projectile.CastId);
     auto* Source=Candidate.FindMutableUnit(Projectile.SourceUnitId);
+    auto* Controller=Candidate.FindMutableUnit(Projectile.GetControllingOwner());
     const auto* Definition=Cast && Source?Candidate.FindAcceptedWorldCastAbility(*Cast,*Source):nullptr;
-    if (!Cast || !Source || !Definition || Cast->CompletedSteps.Contains(Projectile.StepIndex))
+    if (!Cast || !Source || !Controller || !Definition || Cast->CompletedSteps.Contains(Projectile.StepIndex))
     { Error=TEXT("Independent delivery was already consumed or lost its source."); return false; }
     TArray<FOGEntityId> Eligible;
     if (!Candidate.FilterWorldProjectileContacts(Id,Contacts,Eligible,Error)) return false;
@@ -291,6 +322,16 @@ bool FOGTurnBattle::SettleWorldBodyContact(const FOGEntityId& Id,const TArray<FO
             if (!Candidate.SpendNativeAbilityCosts(Action,*Source,Error) || !Candidate.ExecuteNativeEffects(Action,true,Rng,Error,1)) return false;
             Cast->bCostsPaid=true;
         }
+        if (!Projectile.OwnershipTransfers.IsEmpty())
+        {
+            if (!Definition->Effects.IsEmpty() || !Definition->BeforeEffectProgram.IsEmpty() || !Definition->AfterEffectProgram.IsEmpty() || Definition->TurnActionValueDelta!=0)
+            { Error=TEXT("Transferred delivery lost its admitted packet-only authority."); return false; }
+            for (const auto& Target:Eligible) Cast->TransferredContactTargets.AddUnique(Target);
+            Action.SourceUnitId=Controller->UnitEntityId;
+            if (!Candidate.ExecuteNativePacketSlices(Action,*Controller,Cast->Specification.Steps[Projectile.StepIndex].GetProjectilePackets(Projectile.DeliveryIndex),Rng,Error)) return false;
+        }
+        else
+        {
         auto BeforeTargets=Action; BeforeTargets.TargetUnitIds.Reset();
         for (const auto& Target:Eligible)
         {
@@ -299,6 +340,7 @@ bool FOGTurnBattle::SettleWorldBodyContact(const FOGEntityId& Id,const TArray<FO
         }
         if ((!BeforeTargets.TargetUnitIds.IsEmpty() && !Candidate.ExecuteNativeEffects(BeforeTargets,true,Rng,Error,2)) ||
             !Candidate.ExecuteNativePacketSlices(Action,*Source,Cast->Specification.Steps[Projectile.StepIndex].GetProjectilePackets(Projectile.DeliveryIndex),Rng,Error)) return false;
+        }
         Cast->bHadContact=true;
     }
     bool Passed=false, SourceAllowed=false;
@@ -335,7 +377,8 @@ bool FOGTurnBattle::SettleWorldBodyContact(const FOGEntityId& Id,const TArray<FO
         }
     }
     const FName Outcome=Passed?FName(TEXT("accepted_body_pass")):!Affordable?FName(TEXT("unpaid_impact")):Eligible.IsEmpty()?FName(TEXT("physical_obstruction")):FName(TEXT("accepted_impact"));
-    if (!Candidate.RecordWorldProjectile(EOGCombatLogEventType::ProjectileContact,Projectile,Outcome,Error)) return false;
+    const TArray<FOGEntityId> Settled=Affordable?Eligible:TArray<FOGEntityId>();
+    if (!Candidate.RecordWorldProjectile(EOGCombatLogEventType::ProjectileContact,Projectile,Outcome,Error,Hit?Hit->ObservationOrdinal:-1,&Settled)) return false;
     Candidate.FlushTriggerRuntimeQueueToBattleQueue();
     // The retained source action owns one passive activation budget across
     // its launch, later contacts and terminal effects, even after another action.

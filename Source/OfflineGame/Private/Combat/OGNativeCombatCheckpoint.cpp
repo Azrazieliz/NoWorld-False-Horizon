@@ -32,7 +32,7 @@ namespace
 // v26 retains exact source-authored finite effect time and periodic phase.
 // v27 retains ordered material-gated body passages for independent deliveries.
 // v28 retains exact solid traversal geometry and material capacity in the journal.
-constexpr int32 CheckpointVersion=28;
+constexpr int32 CheckpointVersion=29;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -107,6 +107,8 @@ public:
             F.Field(V.Root); F.Field(V.Specification); F.Field(V.StartedAt); F.Field(V.Seed);
             F.Set(V.CompletedSteps); F.Map(V.Activations); F.Field(V.bCostsPaid); F.Field(V.bHadContact);
             F.Set(V.BeforeEffectTargets); F.Array(V.ContactTargets);
+            if (Version>=29) F.Array(V.TransferredContactTargets);
+            else if (Archive.IsLoading()) V.TransferredContactTargets.Reset();
             if (Version>=NativeSkillVersionWitnessVersion) F.Field(V.AcceptedVersion);
             if (Version>=NativeWorldCastAbilityKeyVersion) F.Field(V.AcceptedAbilityKey);
             if (Version>=NativeProjectileVersion) F.Set(V.DispatchedProjectileSteps);
@@ -631,6 +633,26 @@ public:
                         (Issued?(*Issued!=Order || !History || History->View.LastSurfaceDeflectionSequence!=Event.Sequence-1 ||
                             History->View.SourceUnitId!=Event.TargetUnitId):(!Trimmed || Event.Sequence!=First)))
                         return Bad(TEXT("Field return has no corresponding source-authorized deflection."));
+                    if (History && !History->View.OwnershipTransfers.IsEmpty() &&
+                        History->View.OwnershipTransfers.Last().Sequence==Event.Sequence-1)
+                    {
+                        const auto& Transfer=History->View.OwnershipTransfers.Last();
+                        FOGEntityId Instance,Action,Prior,Next; bool Transferred=false;
+                        if (!Rule->bTransferReturnedProjectileOwnership || Transfer.NewOwner!=Owner ||
+                            Transfer.FieldDefinition!=FOGContentId(Definition) || Transfer.Observation!=Order ||
+                            !Entity(Witness,TEXT("field_instance_id"),Instance) || Instance!=Transfer.FieldInstance ||
+                            !Entity(Witness,TEXT("source_action_id"),Action) || Action!=Transfer.FieldAction ||
+                            !Entity(Witness,TEXT("prior_controller_id"),Prior) || Prior!=Transfer.PriorOwner ||
+                            !Entity(Witness,TEXT("next_controller_id"),Next) || Next!=Transfer.NewOwner ||
+                            !Witness->TryGetBoolField(TEXT("ownership_transferred"),Transferred) || !Transferred)
+                            return Bad(TEXT("Field receipt contradicts the actual custody transfer."));
+                    }
+                    else if (History)
+                    {
+                        bool Transferred=false;
+                        if (Witness->TryGetBoolField(TEXT("ownership_transferred"),Transferred) && Transferred)
+                            return Bad(TEXT("Field receipt asserts uncommitted custody."));
+                    }
                     PendingReturns.Remove(Flight);
                 }
                 continue;
@@ -739,6 +761,37 @@ public:
             }
             else if (Data->HasField(TEXT("body_observation_ordinal_exact")))
                 return Bad(TEXT("A body observation requires its actual recipients."));
+            if (Data->HasField(TEXT("ownership_transfers")))
+            {
+                const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+                if (Version<29 || !Data->TryGetArrayField(TEXT("ownership_transfers"),Rows) || Rows->IsEmpty() ||
+                    Rows->Num()>View.SurfaceDeflections || !Ability->Effects.IsEmpty() || !Ability->BeforeEffectProgram.IsEmpty() ||
+                    !Ability->AfterEffectProgram.IsEmpty() || Ability->TurnActionValueDelta!=0)
+                    return Bad(TEXT("Invalid ownership transfer history or packet authority."));
+                for (const auto& Value:*Rows)
+                {
+                    const TSharedPtr<FJsonObject>* Row=nullptr; FString Definition;
+                    auto& Transfer=View.OwnershipTransfers.AddDefaulted_GetRef();
+                    if (!Value || !Value->TryGetObject(Row) || !Row || !Row->IsValid() ||
+                        !Entity(*Row,TEXT("prior_owner"),Transfer.PriorOwner) || !Entity(*Row,TEXT("new_owner"),Transfer.NewOwner) ||
+                        !B.FindUnit(Transfer.PriorOwner) || !B.FindUnit(Transfer.NewOwner) ||
+                        !Entity(*Row,TEXT("field_instance"),Transfer.FieldInstance) || !Entity(*Row,TEXT("field_action"),Transfer.FieldAction) ||
+                        !(*Row)->TryGetStringField(TEXT("field_definition"),Definition) ||
+                        !Exact(*Row,TEXT("sequence"),Transfer.Sequence) || !Exact(*Row,TEXT("observation"),Transfer.Observation))
+                        return Bad(TEXT("Ownership transfer has incomplete field and causal evidence."));
+                    Transfer.FieldDefinition=FOGContentId(Definition);
+                    const auto* Field=B.FindNativeFieldDefinition(Transfer.FieldDefinition);
+                    if (!Field || !Field->bTransferReturnedProjectileOwnership)
+                        return Bad(TEXT("Projectile ownership was not authorized by its field."));
+                }
+            }
+            if (Data->HasField(TEXT("controlling_owner_id")))
+            {
+                FOGEntityId Controller;
+                if (!Entity(Data,TEXT("controlling_owner_id"),Controller) || Controller!=View.GetControllingOwner())
+                    return Bad(TEXT("Projectile controller differs from its ordered custody history."));
+            }
+            else if (!View.OwnershipTransfers.IsEmpty()) return Bad(TEXT("Transferred delivery requires its actual controller."));
             if (!View.ValidateSurfaceState(Terms,Event.Sequence+1,Error)) return false;
             if (Terms.Delivery!=EOGWorldAbilityDelivery::Projectile || Terms.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent ||
                 !OGCheckedCombatClock::TryAdd(View.LaunchedAtMilliseconds,Terms.ProjectileLifecycle.LifetimeMilliseconds,Expires) ||
@@ -768,6 +821,11 @@ public:
                 {
                     auto Exactly=View; Exactly.BodyPasses=Previous->View.BodyPasses;
                     if (!Same(Exactly,View)) return Bad(TEXT("Reflection changed body passage history."));
+                    auto Prior=View;
+                    if (!Prior.OwnershipTransfers.IsEmpty() && Prior.OwnershipTransfers.Last().Sequence==Event.Sequence)
+                        Prior.OwnershipTransfers.Pop();
+                    Exactly=Prior; Exactly.OwnershipTransfers=Previous->View.OwnershipTransfers;
+                    if (!Same(Exactly,Prior)) return Bad(TEXT("Reflection rewrote its earlier ownership history."));
                 }
                 if (View.SurfaceDeflections<1 || View.LastSurfaceDeflectionSequence!=Event.Sequence ||
                     View.LastSurfaceObservationOrdinal<=LastDeflectionObservation ||
@@ -777,6 +835,16 @@ public:
                         View.bGuidanceSuppressed!=(Previous->View.bGuidanceSuppressed ||
                             Terms.ProjectileSurfaceResponses[View.LastSurfaceResponseIndex].bSuppressFurtherGuidance))))
                     return Bad(TEXT("Recovered projectile repeats a surface contact or changes its authored guidance continuation."));
+                if (!View.OwnershipTransfers.IsEmpty() && View.OwnershipTransfers.Last().Sequence==Event.Sequence)
+                {
+                    const auto& Transfer=View.OwnershipTransfers.Last();
+                    if (Transfer.Observation!=View.LastSurfaceObservationOrdinal ||
+                        !Terms.ProjectileSurfaceResponses[View.LastSurfaceResponseIndex].bAllowOwnershipTransfer)
+                        return Bad(TEXT("Ownership transfer differs from the accepted material response."));
+                    const auto* Next=B.Log.Events.FindByPredicate([&](const auto& E){return E.Sequence==Event.Sequence+1;});
+                    if (!Next || Next->Type!=EOGCombatLogEventType::FieldProjectileIntercepted || Next->SourceUnitId!=Transfer.NewOwner)
+                        return Bad(TEXT("Transferred custody lacks its immediate native field receipt."));
+                }
                 LastDeflectionObservation=View.LastSurfaceObservationOrdinal;
                 PendingReturns.Add(View.ProjectileId,LastDeflectionObservation);
             }
@@ -825,6 +893,14 @@ public:
                     if (Previous->Contacted || At>=View.ExpiresAtMilliseconds ||
                         (!Deflection && !Passed && Reason!=TEXT("accepted_impact") && Reason!=TEXT("unpaid_impact") && Reason!=TEXT("physical_obstruction")))
                         return Bad(TEXT("Recovered projectile has repeated contact or an invalid actual impact outcome."));
+                    if (Data->HasField(TEXT("contact_observation_ordinal_exact")))
+                    {
+                        int64 ContactOrder=-1;
+                        if (!Exact(Data,TEXT("contact_observation_ordinal_exact"),ContactOrder) || ContactOrder<0 || ContactOrder==MAX_int64 ||
+                            (Passed?ContactOrder!=View.BodyPasses.Last().Observation:ContactOrder<=LastDeflectionObservation))
+                            return Bad(TEXT("Physical contact repeats or changes its exact observation order."));
+                        LastDeflectionObservation=ContactOrder;
+                    }
                     if (!Deflection && !Passed) { Previous->Contacted=true; Previous->ContactReason=Reason; }
                 }
                 else
@@ -888,7 +964,8 @@ public:
             if (Version<27 && !P.BodyPasses.IsEmpty()) return Bad(TEXT("Unsupported body passage history."));
             for (const auto& Pass:P.BodyPasses)
                 if ((Pass.UnitId.IsValid() && (!B.FindUnit(Pass.UnitId) || !Cast->bCostsPaid || !Cast->bHadContact ||
-                    !Cast->ContactTargets.Contains(Pass.UnitId) || !Cast->BeforeEffectTargets.Contains(Pass.UnitId))) ||
+                    ((!Cast->ContactTargets.Contains(Pass.UnitId) || !Cast->BeforeEffectTargets.Contains(Pass.UnitId)) &&
+                     !Cast->TransferredContactTargets.Contains(Pass.UnitId)))) ||
                     (!Pass.UnitId.IsValid() && (!Pass.bHasSolidTraversal || Pass.bSettledBody)))
                     return Bad(TEXT("Live body passage lost its paid root or actual recipient."));
             const int64 Elapsed=P.LaunchedAtMilliseconds-Cast->StartedAt;
@@ -1378,8 +1455,8 @@ public:
                 // evidence, and a completed step settle on the first real impact.
                 const bool ExpectedPaid=C.Specification.CostTiming==EOGWorldAbilityCostTiming::AcceptedStart || C.bHadContact;
                 if (C.Root.InterruptPriority!=0 || C.bCostsPaid!=ExpectedPaid ||
-                    C.bHadContact!=!C.ContactTargets.IsEmpty() ||
-                    (C.bHadContact && C.CompletedSteps.IsEmpty()) ||
+                    C.bHadContact!=(!C.ContactTargets.IsEmpty() || !C.TransferredContactTargets.IsEmpty()) ||
+                    (C.bHadContact && C.CompletedSteps.IsEmpty() && C.DispatchedProjectileSteps.IsEmpty()) ||
                     C.BeforeEffectTargets.Num()!=C.ContactTargets.Num())
                 { Error=TEXT("Encounter checkpoint cast contradicts its committed cost and contact history."); return false; }
                 // Historical participants may now be defeated, but the
@@ -1396,6 +1473,14 @@ public:
                     if (!Participant || Declared.Contains(Id) || !B.MatchesNativeAbilityTargetIdentity(*Owner,*Participant,*Ability))
                     { Error=TEXT("Encounter checkpoint cast has an invalid declared participant."); return false; }
                     Declared.Add(Id);
+                }
+                TSet<FOGEntityId> Transferred;
+                for (const auto& Target:C.TransferredContactTargets)
+                {
+                    if (!B.FindUnit(Target) || Transferred.Contains(Target) || C.DispatchedProjectileSteps.IsEmpty() ||
+                        !Ability->Effects.IsEmpty() || !Ability->BeforeEffectProgram.IsEmpty() || !Ability->AfterEffectProgram.IsEmpty() || Ability->TurnActionValueDelta!=0)
+                    { Error=TEXT("Recovered transferred contacts lack their packet-only root authority."); return false; }
+                    Transferred.Add(Target);
                 }
                 TSet<FOGEntityId> Contacted;
                 for (const auto& Target:C.ContactTargets)

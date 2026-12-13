@@ -300,7 +300,7 @@ bool AOGNativeWorldProjectile::InitializeIndependent(UOGNativeWorldProjectileSub
     IndependentCollisionObjectType=Collision->GetCollisionObjectType(); IndependentCollisionResponses.Reset();
     for (int32 Channel=0;Channel<static_cast<int32>(ECC_OverlapAll_Deprecated);++Channel)
         IndependentCollisionResponses.Add(Collision->GetCollisionResponseToChannel(static_cast<ECollisionChannel>(Channel)));
-    if (OriginalSource) Collision->IgnoreActorWhenMoving(OriginalSource,true);
+    if (OriginalSource && Projectile.OwnershipTransfers.IsEmpty()) Collision->IgnoreActorWhenMoving(OriginalSource,true);
     Visual->SetStaticMesh(Mesh); Visual->SetRelativeTransform(Spec.ProjectileMeshTransform);
     IndependentMesh=Mesh; IndependentVisualTransform=Spec.ProjectileMeshTransform;
     IndependentSpeed=Spec.ProjectileSpeed; IndependentGravityScale=Spec.ProjectileGravityScale;

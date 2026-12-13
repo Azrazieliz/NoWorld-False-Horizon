@@ -21,7 +21,7 @@ bool FOGTurnBattle::SettleFieldInterception(const FOGEntityId& ProjectileId,cons
     const auto* Field=NativeFields.Find(FieldInstanceId);
     const auto* Specification=Field?NativeFieldDefinitions.Find(Field->DefinitionId):nullptr;
     if (!Field || !Specification || !Specification->bInterceptProjectiles) return true;
-    const auto* Owner=FindUnit(Field->OwnerUnitId); const auto* Source=FindUnit(Projectile.SourceUnitId);
+    const auto* Owner=FindUnit(Field->OwnerUnitId); const auto* Source=FindUnit(Projectile.GetControllingOwner());
     if (!Owner || !Source || !Field->ValidateGeometryWitnesses(*Specification,Error))
     { if (Error.IsEmpty()) Error=TEXT("The field or projectile lost its exact accepted canonical source."); return false; }
     bool SourceAllowed=false;
@@ -48,7 +48,8 @@ bool FOGTurnBattle::SettleFieldInterception(const FOGEntityId& ProjectileId,cons
         { Error=TEXT("Field return needs its original issued native collision."); return false; }
         if (Hit->bHasIncomingVelocity && !Hit->bStartPenetrating &&
             !Candidate.DeflectInCandidate(ProjectileId,Hit->PhysicalMaterialPath,Hit->bHasCharacterBody,
-                Hit->IncomingVelocity,Hit->ImpactNormal,Hit->ObservationOrdinal,Redirected,Error)) return false;
+                Hit->IncomingVelocity,Hit->ImpactNormal,Hit->ObservationOrdinal,Redirected,Error,
+                Specification->bTransferReturnedProjectileOwnership?&AcceptedField:nullptr)) return false;
     }
     {
     TGuardValue<bool> Settlement(Candidate.bSettlingIndependentDelivery,true);
@@ -78,6 +79,11 @@ bool FOGTurnBattle::SettleFieldInterception(const FOGEntityId& ProjectileId,cons
     Data->SetStringField(TEXT("projectile_launch_sequence_exact"),LexToString(Projectile.LaunchSequence));
     Data->SetStringField(TEXT("observed_world_ms_exact"),LexToString(State.WorldElapsedMilliseconds));
     Data->SetBoolField(TEXT("returned_by_material"),Redirected);
+    FOGWorldProjectileView ReturnedView;
+    const auto NextController=Redirected && Candidate.ReadWorldProjectile(ProjectileId,ReturnedView)?ReturnedView.GetControllingOwner():Projectile.GetControllingOwner();
+    Data->SetStringField(TEXT("prior_controller_id"),Projectile.GetControllingOwner().ToString());
+    Data->SetStringField(TEXT("next_controller_id"),NextController.ToString());
+    Data->SetBoolField(TEXT("ownership_transferred"),NextController!=Projectile.GetControllingOwner());
     if (Hit) Data->SetStringField(TEXT("observation_ordinal_exact"),LexToString(Hit->ObservationOrdinal));
     Data->SetStringField(TEXT("reason"),TEXT("actual_blocking_native_field_contact"));
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::FieldProjectileIntercepted;
@@ -87,7 +93,7 @@ bool FOGTurnBattle::SettleFieldInterception(const FOGEntityId& ProjectileId,cons
     { Error=TEXT("Cannot retain the exact native field interception event."); return false; }
     const int64 Sequence=Candidate.Log.GetNextSequence(); Candidate.Log.Append(MoveTemp(Event));
     Candidate.QueueTriggerEvent(TEXT("OnFieldProjectileIntercepted"),AcceptedField.OwnerUnitId,
-        Projectile.SourceUnitId,AcceptedField.SourceSkillId,Sequence);
+        Projectile.GetControllingOwner(),AcceptedField.SourceSkillId,Sequence);
     Candidate.FlushTriggerRuntimeQueueToBattleQueue();
     {
         TGuardValue<TMap<FString,int32>*> Budget(Candidate.NativeRootActivationBudget,&Activations);
