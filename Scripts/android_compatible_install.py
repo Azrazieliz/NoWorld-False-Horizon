@@ -14,14 +14,20 @@ from pathlib import Path
 
 
 PACKAGE = re.compile(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+')
+# Android's own "android" package is a valid single-segment inventory entry.
+# Target admission still requires a fully qualified application identity.
+INVENTORY_PACKAGE = re.compile(r'[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*')
 SHA = re.compile(r'[0-9a-f]{64}')
 APK_PATH = re.compile(r'/[A-Za-z0-9._~+@%=/:-]+\.apk')
 SERIAL = re.compile(r'[A-Za-z0-9._:-]+')
 
 
 def digest(path):
+    sha = hashlib.sha256()
     with Path(path).open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            sha.update(chunk)
+    return sha.hexdigest()
 
 
 def command(*args):
@@ -69,7 +75,7 @@ def packages(adb, user, include_retained=False):
     output = adb(*args)
     result = set()
     for line in output.splitlines():
-        if not line.startswith('package:') or not PACKAGE.fullmatch(line[8:]):
+        if not line.startswith('package:') or not INVENTORY_PACKAGE.fullmatch(line[8:]):
             raise ValueError('Unexpected Android package inventory response')
         result.add(line[8:])
     return result
