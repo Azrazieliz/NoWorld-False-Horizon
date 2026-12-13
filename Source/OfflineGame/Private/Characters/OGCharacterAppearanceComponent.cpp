@@ -456,6 +456,12 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     CandidateController->bPermitAuthoritativeRootMotion = false;
     Owner->AddInstanceComponent(CandidateController);
     CandidateController->RegisterComponent();
+    for (int32 I=0;I<Candidates.Num();++I)
+    {
+        const auto& Part=Rendered->Parts[I];
+        if (Part.bUsePartSourceRig && !CandidateController->ConfigurePartSourceRig(Candidates[I],Part.PartSourceBoneAliases,
+            Part.PartSourceSegmentLengths,Part.ExcludedSourceTracks,Error)) return false;
+    }
     if (!CandidateController->IsRegistered() ||
         !CandidateController->BindNativeRigAndParts(
             Rendered->RigProfile, Rendered->AnatomyProfile,
@@ -592,6 +598,17 @@ bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
             !Mesh->GetSkeleton() || Mesh->GetSkeleton()->GetPathName() != Part.NativeSkeleton.ToSoftObjectPath().ToString() ||
             !MatchesRig(Mesh->GetRefSkeleton(), Part) || !MatchesRig(Mesh->GetSkeleton()->GetReferenceSkeleton(), Part) ||
             Mesh->GetMorphTargets().Num() != Part.MorphTargets.Num()) return false;
+        if (ActiveMotionController->HasPartSourceRig(Component)!=Part.bUsePartSourceRig) return false;
+        if (Part.bUsePartSourceRig)
+        {
+            const auto& Aliases=ActiveMotionController->PartSourceAliases(Component);
+            const auto& Lengths=ActiveMotionController->PartSourceLengths(Component);
+            const auto* Excluded=ActiveMotionController->PartExcludedTracks(Component);
+            if (!Excluded || *Excluded!=Part.ExcludedSourceTracks || Aliases.Num()!=Part.PartSourceBoneAliases.Num() ||
+                Lengths.Num()!=Part.PartSourceSegmentLengths.Num()) return false;
+            for (const auto& Pair:Part.PartSourceBoneAliases) if (!Aliases.Contains(Pair.Key) || Aliases.FindChecked(Pair.Key)!=Pair.Value) return false;
+            for (const auto& Pair:Part.PartSourceSegmentLengths) if (!Lengths.Contains(Pair.Key) || Lengths.FindChecked(Pair.Key)!=Pair.Value) return false;
+        }
         for (FName Tag:Part.MotionTags) if (!Component->ComponentHasTag(Tag)) return false;
         for (FName Morph : Part.MorphTargets)
             if (!Mesh->FindMorphTarget(Morph)) return false;

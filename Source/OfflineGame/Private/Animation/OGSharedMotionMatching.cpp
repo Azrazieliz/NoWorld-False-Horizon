@@ -42,7 +42,7 @@ struct FOGSharedMotionMatcher::FState
     TSharedPtr<FIndexJob,ESPMode::ThreadSafe> Job;
     TUniquePtr<FOGSharedMotionSearchIndex> Index;
     int32 NextCandidate=0,PartIndex=INDEX_NONE;
-    uint64 SourceRevision=0;
+    uint64 SourceRevision=0,NativeRigRevision=0;
     int64 DefinitionRevision=-1;
     FVector Scale=FVector::OneVector,PreviousVelocity=FVector::ZeroVector,PreviousActorLocation=FVector::ZeroVector;
     bool bHasVelocityObservation=false;
@@ -70,7 +70,7 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         State->Action!=Action || State->Context!=Context || State->RigProfile!=Motion.RigProfile || State->Anatomy!=Motion.AnatomyProfile ||
         State->Outfit!=Motion.OutfitProfile || State->Capabilities!=Motion.Capabilities || !SameAliases(State->Aliases,Motion.SharedSourceBoneAliases) ||
         !SameAliases(State->SourceLengths,Motion.SharedSourceSegmentLengths) ||
-        State->SourceRevision!=Revision || State->DefinitionRevision!=Definitions || !State->Part.IsValid() ||
+        State->NativeRigRevision!=Motion.GetNativeRigRevision() || State->SourceRevision!=Revision || State->DefinitionRevision!=Definitions || !State->Part.IsValid() ||
         State->Part->GetSkeletalMeshAsset()!=State->Mesh.Get() || !State->Part->GetComponentScale().Equals(State->Scale) ||
         !Motion.RegisteredParts.IsValidIndex(State->PartIndex) || Motion.RegisteredParts[State->PartIndex].Get()!=State->Part.Get())) State.Reset();
     if (!State)
@@ -93,7 +93,7 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         const auto& Actual=Motion.ReferenceRigs[Candidate->PartIndex];
         if (Actual.Mesh.Get()!=Candidate->Part->GetSkeletalMeshAsset())
         { Status=TEXT("The source motion feature rig must be rebound to the current native body."); return false; }
-        const auto BoneName=[&](FName Source){const auto* Alias=Motion.SharedSourceBoneAliases.Find(Source); return Alias?*Alias:Source;};
+        const auto BoneName=[&](FName Source){return Motion.ResolvePartSourceBone(Candidate->Part.Get(),Source);};
         const int32* Root=Actual.Bones.Find(BoneName(Definition->Program.RootBone));
         if (!Root) { Status=TEXT("The actual source root bone is absent from the current rig."); return false; }
         Candidate->Rig.Root=*Root; Candidate->Rig.Reference=Actual.ReferencePose; Candidate->Rig.Parents=Actual.Parents;
@@ -112,7 +112,7 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         Candidate->RigProfile=Motion.RigProfile; Candidate->Anatomy=Motion.AnatomyProfile; Candidate->Outfit=Motion.OutfitProfile;
         Candidate->Capabilities=Motion.Capabilities; Candidate->Aliases=Motion.SharedSourceBoneAliases;
         Candidate->SourceLengths=Motion.SharedSourceSegmentLengths;
-        Candidate->SourceRevision=Revision; Candidate->DefinitionRevision=Definitions;
+        Candidate->SourceRevision=Revision; Candidate->DefinitionRevision=Definitions; Candidate->NativeRigRevision=Motion.GetNativeRigRevision();
         for (const auto& Entry:FOGSharedReferenceLibrary::Find(Action,Context,Motion.RigProfile,Motion.AnatomyProfile,Motion.Capabilities,1,NAME_None,Host))
             if (!Entry.bUsesRootMotion && !Entry.bContainsMatureContent && Entry.AuthoredSceneId.IsNone() &&
                 Entry.ContactSeconds<0 && Entry.ContactNotify.IsNone() && !Entry.bNaturalCompletionContact)

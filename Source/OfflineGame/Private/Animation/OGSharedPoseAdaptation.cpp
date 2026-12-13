@@ -32,8 +32,6 @@ bool Applies(const TArray<FName>& Actions,const TArray<FName>& Required,const UO
     for (const auto Capability:Required) if (!Motion.Capabilities.Contains(Capability)) return false;
     return true;
 }
-FName BoneName(FName Source,const UOGSharedMotionControllerComponent& Motion)
-{ if (const auto* Name=Motion.SharedSourceBoneAliases.Find(Source)) return *Name; return Source; }
 UOGSharedMotionControllerComponent* FindMotion(AActor* Owner)
 {
     if (!Owner) return nullptr;
@@ -84,11 +82,11 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
         {
             const auto& Layer=D->Layers[I];
             if (!Layer.ComponentTag.IsNone() && !Part->ComponentHasTag(Layer.ComponentTag)) continue;
-            if (!Bound.Rig.Map(*CandidateClips[I],Motion->SharedSourceBoneAliases,Bound.Mappings[I],Error,Owner->GetOptionalPackageHost(),&Motion->SharedSourceSegmentLengths)) return false;
+            if (!Bound.Rig.Map(*CandidateClips[I],Motion->PartSourceAliases(Part),Bound.Mappings[I],Error,Owner->GetOptionalPackageHost(),&Motion->PartSourceLengths(Part),Motion->PartExcludedTracks(Part))) return false;
             auto& Mask=Bound.Masks[I]; Mask.Init(0.f,Bound.Rig.Parents.Num());
             for (const auto& Term:Layer.Mask)
             {
-                const int32* Root=Bound.Rig.Bones.Find(BoneName(Term.Bone,*Motion));
+                const int32* Root=Bound.Rig.Bones.Find(Motion->ResolvePartSourceBone(Part,Term.Bone));
                 if (!Root) { Error=TEXT("An authored pose mask does not match the actual selected body part."); return false; }
                 for (int32 Bone=0;Bone<Mask.Num();++Bone)
                 {
@@ -107,14 +105,14 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
             auto& Bones=Bound.Chains[I];
             for (const auto Name:Chain.Bones)
             {
-                const auto* Bone=Bound.Rig.Bones.Find(BoneName(Name,*Motion));
+                const auto* Bone=Bound.Rig.Bones.Find(Motion->ResolvePartSourceBone(Part,Name));
                 if (!Bone || (!Bones.IsEmpty() && Bound.Rig.Parents[*Bone]!=Bones.Last()))
                 { Error=TEXT("The authored adaptation chain is not contiguous in the actual body part."); return false; }
                 Bones.Add(*Bone);
             }
             for (const auto& Limit:Chain.JointLimits)
             {
-                const auto* Bone=Bound.Rig.Bones.Find(BoneName(Limit.Bone,*Motion));
+                const auto* Bone=Bound.Rig.Bones.Find(Motion->ResolvePartSourceBone(Part,Limit.Bone));
                 if (!Bone || !Bones.Contains(*Bone) || Bound.LimitBones[I].Contains(*Bone))
                 { Error=TEXT("The actual rig cannot provide distinct authored joints for this constrained chain."); return false; }
                 Bound.LimitBones[I].Add(*Bone);
@@ -217,7 +215,6 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
             auto* Motion=Controller.Get();
             auto* Partner=Motion?Motion->ResolveSceneRole(Chain.TargetSceneRole):nullptr;
             if (!Partner) return true;
-            if (const auto* Alias=Partner->SharedSourceBoneAliases.Find(Socket)) Socket=*Alias;
             for (const auto& Ref:Partner->GetNativeParts())
             {
                 auto* Candidate=Ref.Get();
@@ -225,6 +222,7 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
                 if (Anchor) { Error=TEXT("Scene contact requires a unique native part on the selected role."); return false; }
                 Anchor=Candidate;
             }
+            if (Anchor) Socket=Partner->ResolvePartSourceBone(Cast<USkeletalMeshComponent>(Anchor),Socket);
         }
         else
         {
@@ -445,6 +443,9 @@ bool UOGSharedPoseAdaptationReceiver::CanShareNativePose(const UOGSharedMotionCo
     const USkeletalMeshComponent& A,const USkeletalMeshComponent& B)
 {
     if (&A==&B || !Motion.GetOwner()) return true;
+    // Do not collapse independently authored rigs into one driver even when
+    // their current rest topology happens to match.
+    if (Motion.HasPartSourceRig(&A) || Motion.HasPartSourceRig(&B)) return false;
     TArray<UOGSharedPoseAdaptationReceiver*> Receivers; Motion.GetOwner()->GetComponents(Receivers);
     for (const auto* Receiver:Receivers) if (Receiver->bActive && Receiver->Controller.Get()==&Motion)
     {

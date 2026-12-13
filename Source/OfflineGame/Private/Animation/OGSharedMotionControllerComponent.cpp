@@ -96,6 +96,52 @@ bool UOGSharedMotionControllerComponent::HaveIdenticalReferencePose(
     return true;
 }
 
+bool UOGSharedMotionControllerComponent::ConfigurePartSourceRig(USkeletalMeshComponent* Part,
+    const TMap<FName,FName>& Aliases,const TMap<FName,double>& Lengths,const TArray<FName>& Excluded,FString& Error)
+{
+    if (!IsInGameThread() || !RegisteredParts.IsEmpty() || bPlaying || !IsValid(Part) || Part->GetOwner()!=GetOwner() ||
+        !Part->GetSkeletalMeshAsset() || HasPartSourceRig(Part))
+    { Error=TEXT("Part rig authority requires an unbound staged native component."); return false; }
+    FOGReferenceRigAdapter Adapter;
+    if (!Adapter.Bind(Part,Error)) return false;
+    TSet<FName> Targets,Omitted;
+    for (FName Name:Excluded)
+    {
+        if (Name.IsNone() || Omitted.Contains(Name) || Aliases.Contains(Name) || Lengths.Contains(Name))
+        { Error=TEXT("Conflicting or duplicate authored track omission."); return false; }
+        Omitted.Add(Name);
+    }
+    for (const auto& Pair:Aliases)
+    {
+        if (Pair.Key.IsNone() || Pair.Value.IsNone() || Targets.Contains(Pair.Value) || !Adapter.Bones.Contains(Pair.Value))
+        { Error=TEXT("Part source alias does not identify a distinct native joint."); return false; }
+        Targets.Add(Pair.Value);
+    }
+    for (const auto& Pair:Lengths)
+    {
+        const auto* Alias=Aliases.Find(Pair.Key); const auto* Bone=Alias?Adapter.Bones.Find(*Alias):nullptr;
+        if (!Bone || Adapter.Parents[*Bone]==INDEX_NONE || !FMath::IsFinite(Pair.Value) || Pair.Value<=SMALL_NUMBER ||
+            Adapter.ReferencePose[*Bone].GetTranslation().Size()<=SMALL_NUMBER)
+        { Error=TEXT("Part translation adaptation needs measured non-root joints."); return false; }
+    }
+    FPartSourceRig Rig; Rig.Aliases=Aliases; Rig.Lengths=Lengths; Rig.Excluded=Excluded; Rig.Mesh=Part->GetSkeletalMeshAsset();
+    PartSourceRigs.Add(Part,MoveTemp(Rig)); return true;
+}
+const TMap<FName,FName>& UOGSharedMotionControllerComponent::PartSourceAliases(const USkeletalMeshComponent* Part) const
+{ if (const auto* Rig=PartSourceRigs.Find(Part)) return Rig->Aliases; return SharedSourceBoneAliases; }
+const TMap<FName,double>& UOGSharedMotionControllerComponent::PartSourceLengths(const USkeletalMeshComponent* Part) const
+{ if (const auto* Rig=PartSourceRigs.Find(Part)) return Rig->Lengths; return SharedSourceSegmentLengths; }
+const TArray<FName>* UOGSharedMotionControllerComponent::PartExcludedTracks(const USkeletalMeshComponent* Part) const
+{ if (const auto* Rig=PartSourceRigs.Find(Part)) return &Rig->Excluded; return nullptr; }
+bool UOGSharedMotionControllerComponent::HasPartSourceRig(const USkeletalMeshComponent* Part) const
+{ return PartSourceRigs.Contains(Part); }
+FName UOGSharedMotionControllerComponent::ResolvePartSourceBone(const USkeletalMeshComponent* Part,FName Source) const
+{
+    if (const auto* Excluded=PartExcludedTracks(Part); Excluded && Excluded->Contains(Source)) return NAME_None;
+    if (const auto* Alias=PartSourceAliases(Part).Find(Source)) return *Alias;
+    return Source;
+}
+
 bool UOGSharedMotionControllerComponent::RegisterNativeParts(
     const TArray<USkeletalMeshComponent*>& Parts)
 {
@@ -115,9 +161,10 @@ bool UOGSharedMotionControllerComponent::RegisterNativeParts(
     {
         FOGReferenceRigAdapter Adapter; FString Error;
         if (!Adapter.Bind(Part, Error)) return false;
-        for (const auto& Pair:SharedSourceSegmentLengths)
+        if (const auto* Authored=PartSourceRigs.Find(Part); Authored && Authored->Mesh.Get()!=Part->GetSkeletalMeshAsset()) return false;
+        for (const auto& Pair:PartSourceLengths(Part))
         {
-            const FName* Alias=SharedSourceBoneAliases.Find(Pair.Key);
+            const FName* Alias=PartSourceAliases(Part).Find(Pair.Key);
             const int32* Index=Alias?Adapter.Bones.Find(*Alias):nullptr;
             if (!Index || Adapter.Parents[*Index]==INDEX_NONE || !FMath::IsFinite(Pair.Value) || Pair.Value<=SMALL_NUMBER ||
                 Adapter.ReferencePose[*Index].GetTranslation().Size()<=SMALL_NUMBER) return false;
@@ -131,6 +178,9 @@ bool UOGSharedMotionControllerComponent::RegisterNativeParts(
         if (Previous) Previous->RemoveTickPrerequisiteComponent(this);
     RegisteredParts = MoveTemp(Verified);
     ReferenceRigs = MoveTemp(Adapters);
+    for (auto It=PartSourceRigs.CreateIterator();It;++It)
+        if (!It.Key().IsValid() || !Parts.ContainsByPredicate([&](const USkeletalMeshComponent* P){return P==It.Key().Get();})) It.RemoveCurrent();
+    ++NativeRigRevision;
     for (USkeletalMeshComponent* Part : RegisteredParts) Part->AddTickPrerequisiteComponent(this);
     ApplyMorphOverlays();
     return true;
@@ -1206,15 +1256,18 @@ bool UOGSharedMotionControllerComponent::PrepareReference(const FOGReferenceMoti
     Out.Reset();
     if (RegisteredParts.IsEmpty() || ReferenceRigs.Num()!=RegisteredParts.Num())
     { Error=TEXT("Register the character's actual native rigs first."); return false; }
+    TArray<bool> Covered; Covered.Init(false,Clip.Tracks.Num());
     for (int32 I=0; I<RegisteredParts.Num(); ++I)
     {
         const auto* Part=RegisteredParts[I].Get();
         if (!Part || ReferenceRigs[I].Mesh.Get()!=Part->GetSkeletalMeshAsset())
         { Out.Reset(); Error=TEXT("Character rig changed; refresh its shared-library connection."); return false; }
         TArray<FOGReferenceBoneConnection> Indices;
-        if (!ReferenceRigs[I].Map(Clip,SharedSourceBoneAliases,Indices,Error,GetMotionHost(),&SharedSourceSegmentLengths)) { Out.Reset(); return false; }
+        if (!ReferenceRigs[I].Map(Clip,PartSourceAliases(Part),Indices,Error,GetMotionHost(),&PartSourceLengths(Part),PartExcludedTracks(Part))) { Out.Reset(); return false; }
+        for (int32 J=0;J<Indices.Num();++J) if (!Indices[J].bExcluded) Covered[J]=true;
         Out.Add(MoveTemp(Indices));
     }
+    if (Covered.Contains(false)) { Out.Reset(); Error=TEXT("The composed physical body cannot represent every original source track."); return false; }
     return true;
 }
 bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Context,int32 Count,FName Role,

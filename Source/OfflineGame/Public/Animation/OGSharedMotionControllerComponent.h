@@ -157,6 +157,17 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Motion|Character")
     TMap<FName,double> SharedSourceSegmentLengths;
 
+    /** Configure an actual staged part before native registration. Only explicitly authored
+     * omissions are permitted, and complete playback must cover every original track. */
+    bool ConfigurePartSourceRig(USkeletalMeshComponent* Part,const TMap<FName,FName>& Aliases,
+        const TMap<FName,double>& Lengths,const TArray<FName>& Excluded,FString& Error);
+    const TMap<FName,FName>& PartSourceAliases(const USkeletalMeshComponent* Part) const;
+    const TMap<FName,double>& PartSourceLengths(const USkeletalMeshComponent* Part) const;
+    const TArray<FName>* PartExcludedTracks(const USkeletalMeshComponent* Part) const;
+    FName ResolvePartSourceBone(const USkeletalMeshComponent* Part,FName Source) const;
+    bool HasPartSourceRig(const USkeletalMeshComponent* Part) const;
+    uint64 GetNativeRigRevision() const { return NativeRigRevision; }
+
     /** Pure preflight for synchronized scene start. No actor or animation state changes. */
     UFUNCTION(BlueprintCallable, Category="Motion|Shared")
     bool CanPlayAction(FName GameplayAction, FName Context,
@@ -405,6 +416,15 @@ private:
         TArray<FTransform> EarlierSample, LatestSample;
         double EarlierSeconds=-1, LatestSeconds=-1;
     };
+    struct FPartSourceRig
+    {
+        TMap<FName,FName> Aliases;
+        TMap<FName,double> Lengths;
+        TArray<FName> Excluded;
+        TWeakObjectPtr<USkeletalMesh> Mesh;
+    };
+    TMap<TWeakObjectPtr<const USkeletalMeshComponent>,FPartSourceRig> PartSourceRigs;
+    uint64 NativeRigRevision=0;
     TArray<FOGReferenceRigAdapter> ReferenceRigs;
     TArray<TArray<FOGReferenceBoneConnection>> ReferenceMappings;
     TArray<FReferencePartRestore> ReferenceRestores;

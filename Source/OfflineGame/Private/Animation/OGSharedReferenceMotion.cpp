@@ -470,7 +470,7 @@ bool FOGReferenceRigAdapter::Bind(USkeletalMeshComponent* Part, FString& Error)
 }
 bool FOGReferenceRigAdapter::Map(const FOGReferenceMotionClip& Clip,const TMap<FName,FName>& Aliases,
     TArray<FOGReferenceBoneConnection>& Out,FString& Error,FOGOptionalPackageHost* Host,
-    const TMap<FName,double>* SourceLengths) const
+    const TMap<FName,double>* SourceLengths,const TArray<FName>* ExcludedTracks) const
 {
     Out.Reset();
     if (!Mesh.IsValid()) return Fail(Error,TEXT("Character rig adapter expired."));
@@ -479,6 +479,12 @@ bool FOGReferenceRigAdapter::Map(const FOGReferenceMotionClip& Clip,const TMap<F
     TSet<int32> Used;
     for (const auto& Track:Clip.Tracks)
     {
+        if (ExcludedTracks && ExcludedTracks->Contains(Track.Bone))
+        {
+            if (Aliases.Contains(Track.Bone) || (SourceLengths && SourceLengths->Contains(Track.Bone)))
+            { Out.Reset(); return Fail(Error,TEXT("Excluded source track also has a native binding.")); }
+            FOGReferenceBoneConnection Excluded; Excluded.bExcluded=true; Out.Add(Excluded); continue;
+        }
         const int32* Canonical=Calibration->Bones.Find(Track.CalibrationBone);
         const FName* Explicit=Aliases.Find(Track.Bone);
         const int32* Target=Bones.Find(Explicit?*Explicit:Track.CalibrationBone);
@@ -510,6 +516,7 @@ bool FOGReferenceRigAdapter::Map(const FOGReferenceMotionClip& Clip,const TMap<F
             { Out.Reset(); return Fail(Error,TEXT("Original nonuniform scale needs a shear-compatible native rig.")); }
         Used.Add(*Target); Out.Add(Connection);
     }
+    if (Used.IsEmpty()) { Out.Reset(); return Fail(Error,TEXT("The native part has no mapped track in this original performance.")); }
     return true;
 }
 bool FOGReferenceRigAdapter::Evaluate(const FOGReferenceMotionClip& Clip,
@@ -525,6 +532,7 @@ bool FOGReferenceRigAdapter::EvaluateMapped(const FOGReferenceMotionClip& Clip,
     for (int32 I=0; I<Connections.Num(); ++I)
     {
         const auto& Connection=Connections[I];
+        if (Connection.bExcluded) { if (Connection.Bone!=INDEX_NONE) return false; continue; }
         if (!Out.IsValidIndex(Connection.Bone)) return false;
         FTransform& Pose=Out[Connection.Bone];
         const FTransform Delta=Clip.Sample(I,Seconds);

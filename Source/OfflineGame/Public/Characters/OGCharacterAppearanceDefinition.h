@@ -43,6 +43,17 @@ struct OFFLINEGAME_API FOGCharacterAppearancePart
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
     TArray<FName> MotionTags;
 
+    /** Independent source rig for a skeletal family/appendage/facial part. Legacy
+     * parts inherit wardrobe mappings. Explicit exclusions are checked collectively. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
+    bool bUsePartSourceRig=false;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
+    TMap<FName,FName> PartSourceBoneAliases;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
+    TMap<FName,double> PartSourceSegmentLengths;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
+    TArray<FName> ExcludedSourceTracks;
+
     /** Relative to the component's authored attachment root. No implicit yaw/offset. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance")
     FTransform ComponentTransform = FTransform::Identity;
