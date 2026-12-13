@@ -157,7 +157,8 @@ void AOGNativeWorldProjectile::ClearSolidIgnores()
 bool AOGNativeWorldProjectile::AdvanceSolidTransit(float Delta,const FOGWorldProjectileView& View,FString& Error)
 {
     if (ActiveSolidTransits.IsEmpty()) return true;
-    if (!FMath::IsFinite(Delta) || Delta<0 || !Movement || !Collision) return false;
+    if (!FMath::IsFinite(Delta) || Delta<0 || !Movement || !Collision)
+    { Error=TEXT("Solid transit requires a valid native movement step."); return false; }
     ClearSolidIgnores();
     const FVector Start=GetActorLocation();
     const FVector Velocity=Movement->Velocity;
@@ -193,7 +194,7 @@ bool AOGNativeWorldProjectile::AdvanceSolidTransit(float Delta,const FOGWorldPro
     { Error=TEXT("Solid transit did not perform its actual swept movement."); return false; }
     for (const auto& Pass:View.BodyPasses)
         if (Pass.bHasSolidTraversal && ActiveSolidTransits.Contains(Pass.Observation) &&
-            FVector::DotProduct(Pass.SolidTraversal.CenterExit-End,Pass.SolidTraversal.Direction)<=GeometryTolerance*0.0001)
+            FVector::DotProduct(Pass.SolidTraversal.CenterExit-End,Pass.SolidTraversal.Direction)<=UE_DOUBLE_SMALL_NUMBER)
             ActiveSolidTransits.Remove(Pass.Observation);
     ClearSolidIgnores();
     return true;

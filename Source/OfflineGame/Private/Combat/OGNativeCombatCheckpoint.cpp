@@ -8,6 +8,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Misc/Crc.h"
+#include "Misc/Base64.h"
 #include "Misc/LexFromString.h"
 #include "Misc/SecureHash.h"
 #include "Dom/JsonObject.h"
@@ -30,7 +31,8 @@ namespace
 // v25 preserves authored rational cooldown progress and its exact source.
 // v26 retains exact source-authored finite effect time and periodic phase.
 // v27 retains ordered material-gated body passages for independent deliveries.
-constexpr int32 CheckpointVersion=27;
+// v28 retains exact solid traversal geometry and material capacity in the journal.
+constexpr int32 CheckpointVersion=28;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -697,19 +699,40 @@ public:
                 const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
                 int64 LastOrder=-1;
                 if (Version<27 || !Data->TryGetArrayField(TEXT("body_passes"),Rows) || Rows->IsEmpty() ||
-                    Rows->Num()>B.State.Units.Num() || !Exact(Data,TEXT("body_observation_ordinal_exact"),LastOrder))
+                    Rows->Num()>Terms.BodyPassCapacity || !Exact(Data,TEXT("body_observation_ordinal_exact"),LastOrder))
                     return Bad(TEXT("Invalid retained body passage list."));
                 for (const auto& Value:*Rows)
                 {
                     const TSharedPtr<FJsonObject>* Row=nullptr; double Index=-1;
                     auto& Pass=View.BodyPasses.AddDefaulted_GetRef();
                     if (!Value || !Value->TryGetObject(Row) || !Row || !Row->IsValid() ||
-                        !Entity(*Row,TEXT("unit_id"),Pass.UnitId) || !B.FindUnit(Pass.UnitId) ||
                         !Exact(*Row,TEXT("ordinal"),Pass.Observation) || !Exact(*Row,TEXT("sequence"),Pass.Sequence) ||
                         !(*Row)->TryGetNumberField(TEXT("rule"),Index) || !FMath::IsFinite(Index) ||
                         Index<0 || Index>MAX_int32 || Index!=FMath::FloorToDouble(Index))
                         return Bad(TEXT("Invalid retained body passage evidence."));
                     Pass.RuleIndex=static_cast<int32>(Index);
+                    FString UnitText;
+                    if (!(*Row)->TryGetStringField(TEXT("unit_id"),UnitText))
+                        return Bad(TEXT("Solid traversal is missing its original recipient identity."));
+                    const FOGEntityId EmptyId;
+                    if (UnitText!=EmptyId.ToString() &&
+                        (!Entity(*Row,TEXT("unit_id"),Pass.UnitId) || !B.FindUnit(Pass.UnitId)))
+                        return Bad(TEXT("Solid traversal references an unknown original recipient."));
+                    if ((*Row)->HasField(TEXT("solid_geometry_base64")))
+                    {
+                        FString Encoded; TArray<uint8> Bytes; double Paid=0;
+                        if (Version<28 || !(*Row)->TryGetStringField(TEXT("solid_geometry_base64"),Encoded) ||
+                            !FBase64::Decode(Encoded,Bytes) || Bytes.IsEmpty() ||
+                            !(*Row)->TryGetNumberField(TEXT("paid_capacity"),Paid) || Paid<=0 || Paid>MAX_int32 ||
+                            Paid!=FMath::FloorToDouble(Paid) || !(*Row)->TryGetBoolField(TEXT("settled_body"),Pass.bSettledBody))
+                            return Bad(TEXT("Invalid retained solid traversal geometry or cost."));
+                        FMemoryReader Memory(Bytes,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
+                        FOGWorldSolidTraversal::StaticStruct()->SerializeItem(Archive,&Pass.SolidTraversal,nullptr);
+                        if (Archive.IsError() || Memory.IsError() || !Memory.AtEnd() || !Pass.SolidTraversal.Validate())
+                            return Bad(TEXT("Solid traversal geometry does not reconstruct exactly."));
+                        Pass.bHasSolidTraversal=true; Pass.PaidCapacity=static_cast<int32>(Paid);
+                    }
+                    else if (!Pass.UnitId.IsValid()) return Bad(TEXT("Legacy body passage requires an original recipient."));
                 }
                 if (LastOrder!=View.BodyPasses.Last().Observation)
                     return Bad(TEXT("Body passage observation order is inconsistent."));
@@ -864,8 +887,9 @@ public:
             if (!P.ValidateSurfaceState(Step,B.Log.NextSequence,Error)) return false;
             if (Version<27 && !P.BodyPasses.IsEmpty()) return Bad(TEXT("Unsupported body passage history."));
             for (const auto& Pass:P.BodyPasses)
-                if (!B.FindUnit(Pass.UnitId) || !Cast->bCostsPaid || !Cast->bHadContact ||
-                    !Cast->ContactTargets.Contains(Pass.UnitId) || !Cast->BeforeEffectTargets.Contains(Pass.UnitId))
+                if ((Pass.UnitId.IsValid() && (!B.FindUnit(Pass.UnitId) || !Cast->bCostsPaid || !Cast->bHadContact ||
+                    !Cast->ContactTargets.Contains(Pass.UnitId) || !Cast->BeforeEffectTargets.Contains(Pass.UnitId))) ||
+                    (!Pass.UnitId.IsValid() && (!Pass.bHasSolidTraversal || Pass.bSettledBody)))
                     return Bad(TEXT("Live body passage lost its paid root or actual recipient."));
             const int64 Elapsed=P.LaunchedAtMilliseconds-Cast->StartedAt;
             if (Step.Delivery!=EOGWorldAbilityDelivery::Projectile || Policy.Lifetime!=EOGWorldProjectileLifetime::Independent ||

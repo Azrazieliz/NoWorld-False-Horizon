@@ -2,6 +2,7 @@
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeBattlefieldSubsystem.h"
 #include "Combat/OGNativeCombatSpatialQuery.h"
+#include "Combat/OGWorldSolidTraversal.h"
 #include "Combat/OGTurnBattle.h"
 #include "Characters/OGCharacterEffectiveKit.h"
 #include "Components/PrimitiveComponent.h"
@@ -45,7 +46,12 @@ bool ValidateHit(const FOGNativeProjectileHitWitness& Hit,FString& Error)
         (Hit.bHasIncomingVelocity?!Hit.IncomingVelocity.IsFinite():
             (!Hit.IncomingVelocity.IsZero() || !Hit.PhysicalMaterialPath.IsEmpty())) ||
         (!Hit.PhysicalMaterialPath.IsEmpty() && !FSoftObjectPath(Hit.PhysicalMaterialPath).IsValid()) ||
-        (!Hit.bLineOfSightEvaluated && Hit.bLineOfSightClear))
+        (!Hit.bLineOfSightEvaluated && Hit.bLineOfSightClear) ||
+        (Hit.bHasSolidTraversal && (!Hit.SolidTraversal.Validate() ||
+            Hit.SolidTraversal.ComponentPath!=Hit.ComponentPath || Hit.SolidTraversal.ComponentClassPath!=Hit.ComponentClassPath ||
+            !Hit.SolidTraversal.ComponentTransform.Equals(Hit.ComponentTransform,0.0) ||
+            Hit.SolidTraversal.Entry!=Hit.ImpactPoint || Hit.SolidTraversal.CenterEntry!=Hit.Location ||
+            Hit.SolidTraversal.MaterialPath!=Hit.PhysicalMaterialPath || Hit.SolidTraversal.Direction!=Hit.IncomingVelocity.GetSafeNormal())))
         return ProjectileFailure(Error,TEXT("Pending projectile contact is not the retained finite actual native hit."));
     return true;
 }
@@ -394,6 +400,17 @@ bool UOGNativeWorldProjectileSubsystem::ValidateCheckpoint(const FOGTurnBattle& 
     if (!FMath::IsFinite(Distance) || !FMath::IsFinite(BoundaryDistance) ||
         (Saved.PendingRetirement.IsNone() && BoundaryDistance>FMath::Square(Step.RangeCentimeters)))
         return ProjectileFailure(Error,TEXT("Saved independent flight is outside its original launch range without an actual retirement witness."));
+    TSet<int64> TransitOrders;
+    for (const int64 Ordinal:Saved.ActiveSolidTransits)
+    {
+        const auto* Pass=View.BodyPasses.FindByPredicate([&](const auto& Item){return Item.Observation==Ordinal;});
+        if (TransitOrders.Contains(Ordinal) || !Pass || !Pass->bHasSolidTraversal ||
+            !Pass->SolidTraversal.ContainsCenter(Saved.Transform.GetLocation()) ||
+            Pass->SolidTraversal.ProjectileRadius!=Step.RadiusCentimeters ||
+            Trajectory.Shape!=EOGWorldProjectileShape::Sphere)
+            return ProjectileFailure(Error,TEXT("Saved solid transit does not own its exact accepted passage and physical interval."));
+        TransitOrders.Add(Ordinal);
+    }
     if (Saved.bHasPendingHit)
     {
         if (!ValidateHit(Saved.PendingHit,Error) ||
@@ -429,17 +446,23 @@ bool UOGNativeWorldProjectileSubsystem::CaptureFlight(const FFlight& Flight,cons
         const auto& Hit=Flight.HitWitness;
         if (Flight.bStagedLaunch || !Flight.bHasPendingHit || !Flight.PendingRetirement.IsNone() ||
             View.BodyPasses.Num()!=Flight.View.BodyPasses.Num()+1 || !Hit.bBlockingHit || Hit.bStartPenetrating ||
-            !Hit.bHasIncomingVelocity || !Hit.bHasCharacterBody || !Hit.bFieldIdentityResolved || Hit.FieldInstanceId.IsValid() ||
+            !Hit.bHasIncomingVelocity || !Hit.bHasSolidTraversal || !Hit.bFieldIdentityResolved || Hit.FieldInstanceId.IsValid() ||
             !Flight.Source->Specification.Steps.IsValidIndex(View.StepIndex))
             return ProjectileFailure(Error,TEXT("Body passage requires an issued, unconsumed native hit."));
         const auto& Step=Flight.Source->Specification.Steps[View.StepIndex];
         const auto& Pass=View.BodyPasses.Last();
         auto Prior=View; Prior.BodyPasses.Pop();
+        int32 Paid=0;
         if (!SameView(Prior,Flight.View) || Pass.UnitId!=Hit.UnitId || Pass.Observation!=Flight.ObservationOrdinal ||
+            !Pass.bHasSolidTraversal ||
+            !FOGWorldSolidTraversal::StaticStruct()->CompareScriptStruct(&Pass.SolidTraversal,&Hit.SolidTraversal,0) ||
+            !Pass.SolidTraversal.ContainsCenter(Out.Transform.GetLocation()) ||
             !Step.BodyPassRules.IsValidIndex(Pass.RuleIndex) || View.RemainingBodyCapacity(Step)<0 ||
-            !Step.BodyPassRules[Pass.RuleIndex].Accepts(Hit.PhysicalMaterialPath,Hit.IncomingVelocity,Hit.ImpactNormal))
+            !Step.BodyPassRules[Pass.RuleIndex].Accepts(Hit.PhysicalMaterialPath,Hit.IncomingVelocity,Hit.ImpactNormal) ||
+            !Step.BodyPassRules[Pass.RuleIndex].TraversalCost(Pass.SolidTraversal,Paid) || Paid!=Pass.PaidCapacity)
             return ProjectileFailure(Error,TEXT("Body passage differs from its original material, recipient or history."));
         Out.Velocity=Hit.IncomingVelocity*Step.BodyPassRules[Pass.RuleIndex].SpeedRetention;
+        Out.ActiveSolidTransits.Add(Pass.Observation);
         Out.bHasPendingHit=false; Out.PendingHit=FOGNativeProjectileHitWitness();
         Out.ObservedWorldMilliseconds=-1; Out.ObservationOrdinal=-1;
     }
@@ -707,6 +730,17 @@ void UOGNativeWorldProjectileSubsystem::HandlePhysicalHit(AOGNativeWorldProjecti
         Battle->GetState().WorldElapsedMilliseconds!=ObservedAt) return;
     if (!ValidateHit(Witness,Error)) { Status=Error; return; }
     const auto& Step=Flight->Source->Specification.Steps[Flight->View.StepIndex];
+    if (!Step.BodyPassRules.IsEmpty() && Step.ProjectileTrajectory.Shape==EOGWorldProjectileShape::Sphere &&
+        Step.ProjectileTrajectory.Guidance==EOGWorldProjectileGuidance::Ballistic && Step.ProjectileGravityScale==0)
+    {
+        FOGWorldSolidTraversal Geometry;
+        if (OGWorldSolidTraversal::Witness(Hit,Witness.IncomingVelocity,Step.RadiusCentimeters,Geometry) &&
+            Geometry.ContainsCenter(Actor.GetActorLocation()) &&
+            OGWorldSolidTraversal::Resolve(GetWorld(),Geometry)==Hit.GetComponent())
+        {
+            Witness.bHasSolidTraversal=true; Witness.SolidTraversal=MoveTemp(Geometry);
+        }
+    }
     if (Step.bRequireLineOfSight && Witness.UnitId.IsValid() && Witness.bHasActor)
     {
         auto* OriginalSource=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),BattleId,Flight->View.SourceUnitId);
@@ -867,6 +901,7 @@ void UOGNativeWorldProjectileSubsystem::ReconcilePublished(const FOGTurnBattle& 
                 Actor->IndependentVelocity=Committed.Velocity;
                 Actor->bGuidanceHolding=Committed.bGuidanceHolding;
                 Actor->bGuidanceSuppressed=View.bGuidanceSuppressed;
+                Actor->ActiveSolidTransits=Committed.ActiveSolidTransits;
             }
             Flight->SavedGeometry=Committed; Flight->bHasPendingHit=false;
             Flight->HitWitness=FOGNativeProjectileHitWitness(); Flight->PendingHit=FHitResult();

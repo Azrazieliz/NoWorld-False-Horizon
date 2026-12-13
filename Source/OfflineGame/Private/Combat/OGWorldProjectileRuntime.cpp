@@ -5,6 +5,9 @@
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonSerializer.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "Misc/Base64.h"
 
 FOGEntityId FOGTurnBattle::WorldProjectileId(const FOGEntityId& Cast,int32 Step,int32 Delivery)
 {
@@ -141,6 +144,17 @@ bool FOGTurnBattle::RecordWorldProjectile(EOGCombatLogEventType Type,const FOGWo
             Row->SetNumberField(TEXT("rule"),Pass.RuleIndex);
             Row->SetStringField(TEXT("ordinal"),LexToString(Pass.Observation));
             Row->SetStringField(TEXT("sequence"),LexToString(Pass.Sequence));
+            if (Pass.bHasSolidTraversal)
+            {
+                auto Exact=Pass.SolidTraversal; TArray<uint8> Bytes;
+                FMemoryWriter Memory(Bytes,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
+                FOGWorldSolidTraversal::StaticStruct()->SerializeItem(Archive,&Exact,nullptr);
+                if (Archive.IsError() || Memory.IsError() || Bytes.IsEmpty())
+                { Error=TEXT("Cannot retain exact solid traversal geometry."); return false; }
+                Row->SetStringField(TEXT("solid_geometry_base64"),FBase64::Encode(Bytes));
+                Row->SetNumberField(TEXT("paid_capacity"),Pass.PaidCapacity);
+                Row->SetBoolField(TEXT("settled_body"),Pass.bSettledBody);
+            }
             Passes.Add(MakeShared<FJsonValueObject>(Row));
         }
         Data->SetArrayField(TEXT("body_passes"),Passes);
@@ -287,19 +301,34 @@ bool FOGTurnBattle::SettleWorldBodyContact(const FOGEntityId& Id,const TArray<FO
             !Candidate.ExecuteNativePacketSlices(Action,*Source,Cast->Specification.Steps[Projectile.StepIndex].GetProjectilePackets(Projectile.DeliveryIndex),Rng,Error)) return false;
         Cast->bHadContact=true;
     }
-    bool Passed=false;
-    if (Affordable && Eligible.Num()==1 && Hit && Hit->UnitId==Eligible[0] && Hit->bHasCharacterBody &&
+    bool Passed=false, SourceAllowed=false;
+    if (!Candidate.QueryWorldProjectileSource(Projectile,SourceAllowed,Error)) return false;
+    const bool SettledBody=Affordable && Eligible.Num()==1 && Hit && Hit->UnitId==Eligible[0] && Hit->bHasCharacterBody;
+    const bool EarlierBody=Hit && Hit->UnitId.IsValid() && Hit->bHasCharacterBody && Projectile.HasPassed(Hit->UnitId);
+    const bool Environment=Hit && !Hit->UnitId.IsValid() && !Hit->bHasCharacterBody;
+    if (SourceAllowed && Hit && (SettledBody || EarlierBody || Environment) &&
         Hit->bBlockingHit && !Hit->bStartPenetrating && Hit->bHasIncomingVelocity &&
-        Hit->bFieldIdentityResolved && !Hit->FieldInstanceId.IsValid())
+        Hit->bFieldIdentityResolved && !Hit->FieldInstanceId.IsValid() && Hit->bHasSolidTraversal &&
+        Hit->SolidTraversal.ComponentPath==Hit->ComponentPath &&
+        Hit->SolidTraversal.ComponentClassPath==Hit->ComponentClassPath &&
+        Hit->SolidTraversal.ComponentTransform.Equals(Hit->ComponentTransform,0.0) &&
+        Hit->SolidTraversal.MaterialPath==Hit->PhysicalMaterialPath &&
+        Hit->SolidTraversal.Entry==Hit->ImpactPoint && Hit->SolidTraversal.CenterEntry==Hit->Location &&
+        Hit->SolidTraversal.Direction==Hit->IncomingVelocity.GetSafeNormal())
     {
         const auto& Step=Cast->Specification.Steps[Projectile.StepIndex];
+        int32 Capacity=0;
         const int32 RuleIndex=Step.BodyPassRules.IndexOfByPredicate([&](const auto& Rule)
-        { return Rule.Accepts(Hit->PhysicalMaterialPath,Hit->IncomingVelocity,Hit->ImpactNormal); });
-        if (RuleIndex!=INDEX_NONE && Step.BodyPassRules[RuleIndex].CapacityCost<=Projectile.RemainingBodyCapacity(Step))
+        { return (!Environment || Rule.bAllowEnvironment) && Rule.Accepts(Hit->PhysicalMaterialPath,Hit->IncomingVelocity,Hit->ImpactNormal) &&
+            Rule.TraversalCost(Hit->SolidTraversal,Capacity); });
+        if (RuleIndex!=INDEX_NONE && Capacity<=Projectile.RemainingBodyCapacity(Step) &&
+            Step.ProjectileTrajectory.Shape==EOGWorldProjectileShape::Sphere &&
+            Hit->SolidTraversal.ProjectileRadius==Step.RadiusCentimeters)
         {
             auto& Pass=Projectile.BodyPasses.AddDefaulted_GetRef();
-            Pass.UnitId=Eligible[0]; Pass.RuleIndex=RuleIndex; Pass.Observation=Hit->ObservationOrdinal;
-            Pass.Sequence=Candidate.Log.GetNextSequence();
+            Pass.UnitId=Hit->UnitId; Pass.RuleIndex=RuleIndex; Pass.Observation=Hit->ObservationOrdinal;
+            Pass.Sequence=Candidate.Log.GetNextSequence(); Pass.bHasSolidTraversal=true;
+            Pass.SolidTraversal=Hit->SolidTraversal; Pass.PaidCapacity=Capacity; Pass.bSettledBody=SettledBody;
             if (Pass.Sequence==MAX_int64 || !Projectile.ValidateSurfaceState(Step,Pass.Sequence+1,Error)) return false;
             Candidate.WorldProjectiles.FindChecked(Id)=Projectile;
             Passed=true;
