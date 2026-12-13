@@ -11,6 +11,7 @@ class USceneComponent;
 class USkeletalMeshComponent;
 class UOGGameCoreSubsystem;
 class UOGSharedMotionControllerComponent;
+struct FStreamableHandle;
 
 /** Read-only native presentation adapter; can be mounted on any authored Character/Actor. */
 UCLASS(ClassGroup=(OfflineGame), meta=(BlueprintSpawnableComponent))
@@ -89,6 +90,9 @@ public:
     UFUNCTION(BlueprintPure, Category="Appearance|Motion")
     UOGSharedMotionControllerComponent* GetMotionController() const { return ActiveMotionController.Get(); }
 
+    /** Exact published native part/socket. No equipment ownership or slot admission. */
+    USkeletalMeshComponent* ResolveNativeAttachment(FName PartId,FName Socket,FString& Error) const;
+
 protected:
     virtual void TickComponent(float DeltaTime, ELevelTick TickType,
         FActorComponentTickFunction* ThisTickFunction) override;
@@ -134,6 +138,13 @@ private:
     TArray<FBodyVisibility> ReplacedBodyVisibility;
     TMap<FName, float> SemanticWeights;
     bool bExpressionRefreshPending=false;
+    TArray<bool> ActiveClothEnabled;
+    TSharedPtr<FStreamableHandle> PendingAppearanceLoad;
+    FName PendingWardrobe=NAME_None;
+    bool bPendingPrivacy=true;
+    void CancelAppearancePreload();
+    bool PrepareCanonicalRefresh(FString& Error);
+    void UpdateNativeCloth();
 
     UOGCharacterAppearanceDefinition* FindDefinition(
         const FOGContentId& Identity, const FOGContentId& Version, FString& Error) const;

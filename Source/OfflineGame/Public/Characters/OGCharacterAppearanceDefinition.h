@@ -73,6 +73,14 @@ struct OFFLINEGAME_API FOGCharacterAppearancePart
     TArray<TEnumAsByte<ECollisionChannel>> QueryBlockingChannels;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
     TEnumAsByte<ECollisionChannel> QueryObjectType=ECC_WorldDynamic;
+    /** Opt in only to the actual imported clothing simulation asset on this mesh. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Cloth")
+    bool bRequireNativeCloth=false;
+    /** Native LOD index; -1 means no authored LOD ceiling. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Cloth")
+    int32 NativeClothMaxLOD=INDEX_NONE;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Cloth")
+    bool bSuspendClothOffscreen=true;
     /** Relative to the component's authored attachment root. No implicit yaw/offset. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance")
     FTransform ComponentTransform = FTransform::Identity;

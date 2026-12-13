@@ -92,6 +92,8 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
             if ((!Part.PhysicsAsset.IsNull() && !IsGameAsset(Part.PhysicsAsset.ToSoftObjectPath())) ||
                 (!Part.QueryBlockingChannels.IsEmpty() && Part.PhysicsAsset.IsNull()) || Part.QueryObjectType>=ECC_MAX)
                 return FailAppearanceContract(OutError,TEXT("Body queries require an exact source physics asset and valid object type."));
+            if (Part.NativeClothMaxLOD<INDEX_NONE || (!Part.bRequireNativeCloth && Part.NativeClothMaxLOD!=INDEX_NONE))
+                return FailAppearanceContract(OutError,TEXT("Native cloth fidelity requires an explicit imported cloth consumer and valid LOD."));
             TSet<ECollisionChannel> Channels;
             for (const auto Channel:Part.QueryBlockingChannels)
             {

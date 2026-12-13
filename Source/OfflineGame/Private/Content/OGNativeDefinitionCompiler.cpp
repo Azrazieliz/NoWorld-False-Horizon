@@ -383,6 +383,8 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
                 return Fail(Error,TEXT("Measured bones or morphs conflict with supplied inventories."));
             Part.BoneNames=MoveTemp(Names); Part.BoneParentIndices=MoveTemp(Parents);
             Part.MorphTargets=MoveTemp(Morphs); Part.ReferenceLocalTransforms=Rig.GetRefBonePose();
+            if (Part.bRequireNativeCloth && Mesh->GetMeshClothingAssets().IsEmpty())
+                return Fail(Error,TEXT("Production cloth consumer requires an actual imported native clothing asset."));
             for (const auto& Pair:Part.MaterialOverrides)
             {
                 const FString Path=Pair.Value.ToSoftObjectPath().ToString();

@@ -75,6 +75,12 @@ TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
                     for (const auto& Pair:Part.MaterialOverrides) Material->SetStringField(Pair.Key.ToString(),Pair.Value.ToSoftObjectPath().ToString());
                     Item->SetObjectField(TEXT("material_overrides"),Material);
                 }
+                if (Part.bRequireNativeCloth)
+                {
+                    Item->SetBoolField(TEXT("requires_native_cloth"),true);
+                    Item->SetNumberField(TEXT("native_cloth_max_lod"),Part.NativeClothMaxLOD);
+                    Item->SetBoolField(TEXT("suspend_cloth_offscreen"),Part.bSuspendClothOffscreen);
+                }
                 if (!Part.PhysicsAsset.IsNull())
                 {
                     Item->SetStringField(TEXT("physics_asset"),Part.PhysicsAsset.ToSoftObjectPath().ToString());

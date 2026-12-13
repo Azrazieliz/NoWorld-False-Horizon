@@ -9,6 +9,8 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Engine/SkeletalMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -327,6 +329,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         GetOwner()->IsActorBeingDestroyed() || !GetWorld() || !IsValid(Definition))
         return AppearanceError(Error, TEXT("Appearance installation requires a live registered owner, definition and non-reentrant game thread."));
     TGuardValue<bool> Installing(bInstalling, true);
+    CancelAppearancePreload();
     TStrongObjectPtr<UOGCharacterAppearanceDefinition> PinnedDefinition(Definition);
     const FOGCharacterAppearanceWardrobe* Resolved = Definition->ResolveRenderedWardrobe(Wardrobe, bSfw, Error);
     if (!Resolved) return false;
@@ -384,6 +387,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             }
         if (Rendered->bUseIdenticalTopologyLeaderPose && !Meshes.IsEmpty() && !IdenticalRig(Meshes[0].Get(), Mesh.Get()))
             return AppearanceError(Error, TEXT("Leader-pose sharing requires identical actual topology and local rest poses for every part."));
+        if (Part.bRequireNativeCloth && Mesh->GetMeshClothingAssets().IsEmpty())
+            return AppearanceError(Error,TEXT("Native cloth requires an actual imported clothing simulation asset."));
         auto& Overrides=Materials.AddDefaulted_GetRef();
         for (const auto& Pair:Part.MaterialOverrides)
         {
@@ -484,6 +489,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         Candidate->SetCanEverAffectNavigation(false);
         Candidate->SetAnimationMode(EAnimationMode::AnimationSingleNode);
         Candidate->SetSkeletalMeshAsset(Meshes[Index].Get());
+        if (Part.bRequireNativeCloth) Candidate->SetDisableClothSimulation(true);
         if (Physics[Index].IsValid()) Candidate->SetPhysicsAsset(Physics[Index].Get(),true);
         for (const auto& Pair:Materials[Index]) Candidate->SetMaterial(Pair.Key,Pair.Value.Get());
         if (!Part.QueryBlockingChannels.IsEmpty())
@@ -566,6 +572,68 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     if (Core && (!Core->IsCoreReady() || Core->GetOptionalPackageHost()!=Host))
         return AppearanceError(Error,TEXT("Canonical content authority changed during appearance preparation."));
     if (!CandidateLease->ValidateResidency(Error)) return false;
+
+    // Preserve only existing real native attachments with an exact stable part
+    // and socket on the same projection. An unsupported body-dependent slot
+    // must be resolved by its canonical owner; we do not move or create items.
+    struct FAttachmentHandoff
+    {
+        TWeakObjectPtr<USceneComponent> Child;
+        TWeakObjectPtr<USkeletalMeshComponent> From,To;
+        FName Socket; FTransform Relative;
+    };
+    TArray<FAttachmentHandoff> Transfers;
+    for (int32 I=0;I<ActiveParts.Num();++I)
+    {
+        auto* Old=ActiveParts[I].Get(); if (!IsValid(Old)) continue;
+        for (auto* Child:Old->GetAttachChildren())
+        {
+            if (!IsValid(Child) || ActiveParts.ContainsByPredicate([&](const auto& Managed){return Managed.Get()==Child;})) continue;
+            if ((!SameProjection && !SamePreview) || !ActiveWardrobeContract.Parts.IsValidIndex(I) ||
+                !Child->IsRegistered() || Child->GetWorld()!=GetWorld())
+                return AppearanceError(Error,TEXT("An existing native attachment belongs to an unresolved physical projection."));
+            const FName Id=ActiveWardrobeContract.Parts[I].PartId,Socket=Child->GetAttachSocketName();
+            const int32 Target=Rendered->Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==Id;});
+            auto* Next=Candidates.IsValidIndex(Target)?Candidates[Target]:nullptr;
+            if (!IsValid(Next) || (!Socket.IsNone() && !Next->DoesSocketExist(Socket)))
+                return AppearanceError(Error,TEXT("The replacement body has no exact supported native attachment; resolve the canonical slot first."));
+            if (auto* Primitive=Cast<UPrimitiveComponent>(Child); Primitive && Primitive->IsSimulatingPhysics())
+                return AppearanceError(Error,TEXT("A simulated attachment requires an explicit physical transition boundary."));
+            Transfers.Add({Child,Old,Next,Socket,Child->GetRelativeTransform()});
+        }
+    }
+    int32 Transferred=0;
+    bool bAttachmentPublication=false;
+    ON_SCOPE_EXIT
+    {
+        if (!bAttachmentPublication)
+            for (int32 I=Transferred-1;I>=0;--I)
+            {
+                const auto& T=Transfers[I];
+                if (auto* Child=T.Child.Get(); Child && T.From.IsValid())
+                {
+                    Child->AttachToComponent(T.From.Get(),FAttachmentTransformRules::KeepRelativeTransform,T.Socket);
+                    Child->SetRelativeTransform(T.Relative);
+                }
+            }
+    };
+    for (const auto& T:Transfers)
+    {
+        auto* Child=T.Child.Get(); auto* From=T.From.Get(); auto* To=T.To.Get();
+        if (!Child || !From || !To || Child->GetAttachParent()!=From || Child->GetAttachSocketName()!=T.Socket)
+            return AppearanceError(Error,TEXT("Native attachment changed before physical publication."));
+        ++Transferred;
+        if (!Child->AttachToComponent(To,FAttachmentTransformRules::KeepRelativeTransform,T.Socket) || Child->GetAttachParent()!=To)
+            return AppearanceError(Error,TEXT("Native attachment reconstruction failed; restoring the prior parent."));
+        Child->SetRelativeTransform(T.Relative);
+    }
+    if (Binding)
+    {
+        FName Saved;
+        if (!ReadCanonicalWardrobe(*Binding,Definition,Saved,Core,Error) || Saved!=Wardrobe)
+            return AppearanceError(Error,TEXT("Canonical physical presentation changed during attachment reconstruction."));
+    }
+    if (!CandidateLease->ValidateResidency(Error)) return false;
     // All fallible checks are complete. Existing geometry/playback is untouched until this boundary.
     if (UOGGameCoreSubsystem* PreviousCore = BoundCore.Get())
         PreviousCore->OnCanonicalRuntimeReleasing.RemoveAll(this);
@@ -601,6 +669,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     ActiveDefinitionLease=MoveTemp(CandidateLease);
     ActiveDefinition = Definition;
     ActiveWardrobeContract = *Rendered;
+    ActiveClothEnabled.Init(false,Rendered->Parts.Num());
     for (USkeletalMeshComponent* Candidate : Candidates) ActiveParts.Add(Candidate);
     ActiveMotionController = CandidateController;
     MotionContinuityStatus=MoveTemp(ContinuityStatus);
@@ -628,7 +697,9 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         Candidate->SetHiddenInGame(false, false);
         Candidate->SetVisibility(true, false);
     }
+    bAttachmentPublication=true;
     bPublished = true;
+    UpdateNativeCloth();
     DestroyAppearanceComponent(PreviousController);
     for (USkeletalMeshComponent* Previous : PreviousParts) DestroyAppearanceComponent(Previous);
     PreviousLease.Reset();
@@ -777,6 +848,69 @@ bool UOGCharacterAppearanceComponent::PlaySemanticAction(FName Action, FName Con
     return true;
 }
 
+USkeletalMeshComponent* UOGCharacterAppearanceComponent::ResolveNativeAttachment(FName PartId,FName Socket,FString& Error) const
+{
+    if (!ValidateCurrentBinding(Error) || PartId.IsNone()) return nullptr;
+    const int32 Index=ActiveWardrobeContract.Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==PartId;});
+    auto* Part=ActiveParts.IsValidIndex(Index)?ActiveParts[Index].Get():nullptr;
+    if (!IsValid(Part) || (!Socket.IsNone() && !Part->DoesSocketExist(Socket)))
+    { Error=TEXT("The actual published body does not support this exact attachment."); return nullptr; }
+    return Part;
+}
+void UOGCharacterAppearanceComponent::UpdateNativeCloth()
+{
+    if (ActiveClothEnabled.Num()!=ActiveParts.Num() || ActiveWardrobeContract.Parts.Num()!=ActiveParts.Num()) return;
+    for (int32 I=0;I<ActiveParts.Num();++I)
+    {
+        const auto& Contract=ActiveWardrobeContract.Parts[I]; auto* Part=ActiveParts[I].Get();
+        if (!Contract.bRequireNativeCloth || !IsValid(Part)) continue;
+        const bool bWithinLOD=Contract.NativeClothMaxLOD==INDEX_NONE || Part->GetPredictedLODLevel()<=Contract.NativeClothMaxLOD;
+        const bool bVisible=Part->IsVisible() && (!Contract.bSuspendClothOffscreen || Part->WasRecentlyRendered(0.5f));
+        const bool bEnable=bWithinLOD && bVisible;
+        if (ActiveClothEnabled[I]==bEnable) continue;
+        Part->SetDisableClothSimulation(!bEnable);
+        if (bEnable) Part->ForceClothNextUpdateTeleportAndReset();
+        ActiveClothEnabled[I]=bEnable;
+    }
+}
+void UOGCharacterAppearanceComponent::CancelAppearancePreload()
+{
+    if (PendingAppearanceLoad) PendingAppearanceLoad->CancelHandle();
+    PendingAppearanceLoad.Reset(); PendingWardrobe=NAME_None;
+}
+bool UOGCharacterAppearanceComponent::PrepareCanonicalRefresh(FString& Error)
+{
+    if (!bOwnedBound || !IsValid(ActiveDefinition.Get()) || !ActiveDefinitionLease) { CancelAppearancePreload(); return false; }
+    FName Saved; UOGGameCoreSubsystem* Core=nullptr;
+    if (!ReadCanonicalWardrobe(OwnedBinding,ActiveDefinition.Get(),Saved,Core,Error) || Core!=BoundCore.Get())
+    { CancelAppearancePreload(); return false; }
+    if (Saved==RequestedWardrobe && HasCompleteNativeAppearance()) { CancelAppearancePreload(); return true; }
+    if (PendingAppearanceLoad && PendingWardrobe==Saved && bPendingPrivacy==bSfwPresentation)
+    {
+        if (!PendingAppearanceLoad->HasLoadCompleted()) return true;
+        // Keep the exact streamed objects pinned through the synchronous native
+        // publication, whose canonical and source lease checks still apply.
+        auto Loaded=MoveTemp(PendingAppearanceLoad); PendingWardrobe=NAME_None;
+        return RefreshCanonicalAppearance(Error);
+    }
+    CancelAppearancePreload();
+    const auto* Wardrobe=ActiveDefinition->ResolveRenderedWardrobe(Saved,bSfwPresentation,Error);
+    if (!Wardrobe || !ActiveDefinitionLease->ValidateResidency(Error)) return false;
+    TArray<FSoftObjectPath> Paths;
+    Paths.AddUnique(ActiveDefinition->SharedMotionLibrary.ToSoftObjectPath());
+    for (const auto& Part:Wardrobe->Parts)
+    {
+        Paths.AddUnique(Part.Mesh.ToSoftObjectPath()); Paths.AddUnique(Part.NativeSkeleton.ToSoftObjectPath());
+        if (!Part.PhysicsAsset.IsNull()) Paths.AddUnique(Part.PhysicsAsset.ToSoftObjectPath());
+        for (const auto& Pair:Part.MaterialOverrides) Paths.AddUnique(Pair.Value.ToSoftObjectPath());
+    }
+    for (const auto& Path:Paths) if (!ActiveDefinitionLease->ValidateAsset(Path,Error)) return false;
+    PendingWardrobe=Saved; bPendingPrivacy=bSfwPresentation;
+    PendingAppearanceLoad=UAssetManager::GetStreamableManager().RequestAsyncLoad(Paths);
+    if (!PendingAppearanceLoad) { PendingWardrobe=NAME_None; return AppearanceError(Error,TEXT("Native asynchronous appearance preparation could not begin.")); }
+    return true;
+}
+
 void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick TickType,
     FActorComponentTickFunction* ThisTickFunction)
 {
@@ -798,7 +932,8 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
                 ReleaseAppearance(false);
                 return;
             }
-            if (bOwnedBound) RefreshCanonicalAppearance(Error);
+            if (bOwnedBound) PrepareCanonicalRefresh(Error);
+            UpdateNativeCloth();
         }
     }
     // The controller now owns the composed layers. Rebuild only after
@@ -821,6 +956,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
 {
     if (UOGGameCoreSubsystem* Core = BoundCore.Get()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
     BoundCore.Reset();
+    CancelAppearancePreload(); ActiveClothEnabled.Reset();
     SetComponentTickEnabled(false);
     CanonicalRefreshElapsedSeconds = 0.f;
     if (IsValid(ActiveMotionController.Get()))

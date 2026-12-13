@@ -3,6 +3,7 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "Components/SceneComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/GameInstance.h"
@@ -446,6 +447,9 @@ bool UOGSharedPoseAdaptationReceiver::CanShareNativePose(const UOGSharedMotionCo
     // Do not collapse independently authored rigs into one driver even when
     // their current rest topology happens to match.
     if (Motion.HasPartSourceRig(&A) || Motion.HasPartSourceRig(&B)) return false;
+    // Imported clothing must retain its independent native pose/simulation.
+    if ((A.GetSkeletalMeshAsset() && !A.GetSkeletalMeshAsset()->GetMeshClothingAssets().IsEmpty()) ||
+        (B.GetSkeletalMeshAsset() && !B.GetSkeletalMeshAsset()->GetMeshClothingAssets().IsEmpty())) return false;
     TArray<UOGSharedPoseAdaptationReceiver*> Receivers; Motion.GetOwner()->GetComponents(Receivers);
     for (const auto* Receiver:Receivers) if (Receiver->bActive && Receiver->Controller.Get()==&Motion)
     {
