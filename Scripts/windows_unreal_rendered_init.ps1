@@ -12,9 +12,11 @@ if (-not $IsolatedDevelopmentCheckout) {
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Project = Join-Path $Root "OfflineGame.uproject"
 $Saved = Join-Path $Root "Saved"
-if ((Test-Path -LiteralPath $Saved) -and
-    ((Get-Item -LiteralPath $Saved).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-    throw "Refuse a linked Saved directory."
+foreach ($Directory in @($Saved, (Join-Path $Saved "Automation"), (Join-Path $Saved "Automation\RenderedInitialization"))) {
+    if ((Test-Path -LiteralPath $Directory) -and
+        ((Get-Item -LiteralPath $Directory -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Refuse a linked qualification directory: $Directory"
+    }
 }
 if (Test-Path -LiteralPath (Join-Path $Saved "OfflineGame")) {
     throw "Existing canonical Saved/OfflineGame must remain untouched. Use a fresh isolated checkout."
@@ -26,14 +28,29 @@ if ($LASTEXITCODE -ne 0 -or $Tree -notmatch '^[0-9a-f]{40}$') { throw "Exact sou
 $Changes = @(& git -C $Root status --porcelain --untracked-files=all -- Source Config Content Build Plugins Database Scripts OfflineGame.uproject)
 if ($LASTEXITCODE -ne 0 -or $Changes.Count -ne 0) { throw "Rendered initialization requires clean committed source inputs." }
 if (-not $GateReceipt) { $GateReceipt = Join-Path $Saved "Automation\last_unreal_gate.json" }
+$GateReceipt = (Resolve-Path -LiteralPath $GateReceipt).Path
+$GateHash = (Get-FileHash -LiteralPath $GateReceipt -Algorithm SHA256).Hash.ToLowerInvariant()
 $Gate = Get-Content -LiteralPath $GateReceipt -Raw | ConvertFrom-Json
+$AutomationReport = (Resolve-Path -LiteralPath $Gate.automation_report).Path
+$AutomationHash = (Get-FileHash -LiteralPath $AutomationReport -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($AutomationHash -ne $Gate.automation_report_sha256) {
+    throw "The underlying NullRHI report differs from the native gate receipt."
+}
 if ($Gate.commit -ne $Commit -or $Gate.tree -ne $Tree -or
     $Gate.compile -ne "passed" -or $Gate.automation -ne "passed") {
     throw "The real UBT/Automation receipt must identify this exact source."
 }
 if (-not $EngineRoot) { $EngineRoot = $Gate.engine_root }
 $EngineRoot = (Resolve-Path -LiteralPath $EngineRoot).Path
-$Version = Get-Content -LiteralPath (Join-Path $EngineRoot "Engine\Build\Build.version") -Raw | ConvertFrom-Json
+if ($EngineRoot -ne (Resolve-Path -LiteralPath $Gate.engine_root).Path) {
+    throw "Rendered qualification must use the same engine installation as the native gate."
+}
+$VersionPath = Join-Path $EngineRoot "Engine\Build\Build.version"
+$EngineVersionHash = (Get-FileHash -LiteralPath $VersionPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$Version = Get-Content -LiteralPath $VersionPath -Raw | ConvertFrom-Json
+if (($Version | ConvertTo-Json -Compress) -ne ($Gate.engine_version | ConvertTo-Json -Compress)) {
+    throw "Engine build version changed since the native gate."
+}
 if ($Version.MajorVersion -ne 5 -or $Version.MinorVersion -ne 8) { throw "Exact UE 5.8 required." }
 $Editor = Join-Path $EngineRoot "Engine\Binaries\Win64\UnrealEditor.exe"
 if (-not (Test-Path -LiteralPath $Editor -PathType Leaf)) { throw "Actual rendered UnrealEditor executable required." }
@@ -48,6 +65,41 @@ $ManifestHash = (Get-FileHash -LiteralPath $Manifest -Algorithm SHA256).Hash.ToL
 if ($ModuleHash -ne $Gate.native_module_sha256 -or $ManifestHash -ne $Gate.native_module_manifest_sha256) {
     throw "Local native module differs from the real qualification receipt."
 }
+
+# Reuse the exact pinned native admission check. Do not materialize or build
+# a different dependency while qualifying a previously compiled game.
+$Python = Get-Command python -ErrorAction SilentlyContinue
+if (-not $Python) { $Python = Get-Command py -ErrorAction SilentlyContinue }
+if (-not $Python) { throw "Python is required to verify the exact native dependency." }
+$VerifyArgs = @((Join-Path $Root "Scripts\prepare_asterion_native.py"), "--platform", "Win64")
+if ($Gate.asterion_native_abi_qualified) { $VerifyArgs += "--require-native" }
+if ($Python.Name -eq "py.exe") { $VerifyArgs = @("-3") + $VerifyArgs }
+$RuntimeDll = Join-Path (Split-Path $Manifest) "asterion_store.dll"
+function Verify-RenderedDependency {
+    $Result = & $Python.Source @VerifyArgs
+    if ($LASTEXITCODE -ne 0) { throw "Pinned Win64 native dependency re-verification failed." }
+    $Record = $Result | ConvertFrom-Json
+    foreach ($Field in @("source_revision", "source_tree", "source_materialized", "platform", "binary_sha256", "binary_evidence")) {
+        if ($Record.$Field -ne $Gate.asterion_dependency.$Field) {
+            throw "Dependency identity changed since native qualification: $Field"
+        }
+    }
+    if ($Record.binary_evidence -eq "actual_win64_abi_version_and_exports") {
+        if (-not $Gate.asterion_native_abi_qualified -or
+            -not (Test-Path -LiteralPath $RuntimeDll -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $RuntimeDll -Algorithm SHA256).Hash.ToLowerInvariant() -ne $Record.binary_sha256) {
+            throw "The runtime-staged Asterion DLL does not match the admitted dependency."
+        }
+    } elseif ($Record.binary_evidence -eq "not_bundled") {
+        if ($Gate.asterion_native_abi_qualified -or (Test-Path -LiteralPath $RuntimeDll)) {
+            throw "An independent diagnostic cannot use an ambiguous or stale runtime DLL."
+        }
+    } else {
+        throw "Unrecognized Win64 dependency evidence."
+    }
+    return $Record
+}
+$AsterionBefore = Verify-RenderedDependency
 
 $Run = [Guid]::NewGuid().ToString("N")
 $Output = Join-Path $Saved ("Automation\RenderedInitialization\" + $Run)
@@ -105,6 +157,13 @@ if ($LASTEXITCODE -ne 0 -or $After -ne $Commit -or
 }
 $Changes = @(& git -C $Root status --porcelain --untracked-files=all -- Source Config Content Build Plugins Database Scripts OfflineGame.uproject)
 if ($LASTEXITCODE -ne 0 -or $Changes.Count -ne 0) { throw "Source input changes invalidate rendered initialization." }
+$AsterionAfter = Verify-RenderedDependency
+if (($AsterionAfter | ConvertTo-Json -Compress) -ne ($AsterionBefore | ConvertTo-Json -Compress) -or
+    (Get-FileHash -LiteralPath $GateReceipt -Algorithm SHA256).Hash.ToLowerInvariant() -ne $GateHash -or
+    (Get-FileHash -LiteralPath $AutomationReport -Algorithm SHA256).Hash.ToLowerInvariant() -ne $AutomationHash -or
+    (Get-FileHash -LiteralPath $VersionPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $EngineVersionHash) {
+    throw "Native dependency, engine or qualification evidence changed during rendered initialization."
+}
 $Receipt = [ordered]@{
     schema = "noworld.rendered_initialization.v1"
     status = "RENDERED_OPENING_INITIALIZED"
@@ -114,9 +173,13 @@ $Receipt = [ordered]@{
     engine_root = $EngineRoot
     native_module_sha256 = $ModuleHash
     native_module_manifest_sha256 = $ManifestHash
-    nullrhi_automation_receipt = (Resolve-Path -LiteralPath $GateReceipt).Path
-    nullrhi_automation_receipt_sha256 = (Get-FileHash -LiteralPath $GateReceipt -Algorithm SHA256).Hash.ToLowerInvariant()
-    asterion_native_abi_qualified = $Gate.asterion_native_abi_qualified
+    engine_build_version_sha256 = $EngineVersionHash
+    nullrhi_automation_receipt = $GateReceipt
+    nullrhi_automation_receipt_sha256 = $GateHash
+    nullrhi_automation_report_sha256 = $AutomationHash
+    asterion_dependency = $AsterionAfter
+    asterion_native_abi_qualified = ($AsterionAfter.binary_evidence -eq "actual_win64_abi_version_and_exports")
+    asterion_native_game_invocation_verified = $false
     observation_sha256 = (Get-FileHash -LiteralPath $ObservationPath -Algorithm SHA256).Hash.ToLowerInvariant()
     screenshot_sha256 = (Get-FileHash -LiteralPath $Screenshot -Algorithm SHA256).Hash.ToLowerInvariant()
     log_sha256 = (Get-FileHash -LiteralPath $Log -Algorithm SHA256).Hash.ToLowerInvariant()
