@@ -5,6 +5,7 @@
 #include "Content/OGDefinitionLibrary.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
+#include "Animation/OGSharedPoseAdaptation.h"
 #include "Animation/Skeleton.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -558,6 +559,22 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             Rendered->OutfitProfile, Rendered->Capabilities, Candidates))
         return AppearanceError(Error, TEXT("Shared motion registration rejected the hidden native candidate parts."));
 
+    UOGSharedPoseAdaptationReceiver* PoseReceiver=nullptr;
+    TArray<UOGSharedPoseAdaptationReceiver*> PoseReceivers; Owner->GetComponents(PoseReceivers);
+    for (auto* Receiver:PoseReceivers) if (IsValid(Receiver) && Receiver->bActive && Receiver->Controller.Get()==ActiveMotionController.Get())
+    {
+        if (PoseReceiver) return AppearanceError(Error,TEXT("Multiple live native pose adaptation owners."));
+        PoseReceiver=Receiver;
+    }
+    TArray<UOGSharedPoseAdaptationReceiver::FPart> PoseHandoff;
+    if (PoseReceiver)
+    {
+        if (!PoseReceiver->StageNativeHandoff(ActiveMotionController.Get(),CandidateController,PoseHandoff,Error)) return false;
+        // A hidden staged controller has no published adaptation receiver yet.
+        // Do not infer leader/follower compatibility from that absence.
+        CandidateController->bUseIdenticalTopologyLeaderPose=false;
+        CandidateController->bGroupPartsByReferencePose=false;
+    }
     FString ContinuityStatus; bool bResumed=false;
     const bool SameProjection=Binding && bOwnedBound && OwnedBinding.Manifestation==Binding->Manifestation &&
         OwnedBinding.Identity==Binding->Identity && OwnedBinding.Ruler==Binding->Ruler;
@@ -678,6 +695,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         if (!Constitution->StageNativePartHandoff(Binding->Manifestation,Retiring,CandidateCollision,ConstitutionHandoff,Error) ||
             !Constitution->ValidateNativePartHandoff(ConstitutionHandoff,Error)) return false;
     }
+    if (PoseReceiver && !PoseReceiver->ValidateNativeHandoff(ActiveMotionController.Get(),CandidateController,PoseHandoff,Error)) return false;
     // All fallible checks are complete. Existing geometry/playback is untouched until this boundary.
     if (UOGGameCoreSubsystem* PreviousCore = BoundCore.Get())
         PreviousCore->OnCanonicalRuntimeReleasing.RemoveAll(this);
@@ -738,6 +756,13 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     ApplyExpressionWeights();
     SetComponentTickEnabled(bOwnedBound || bPreviewInitialized || !SemanticWeights.IsEmpty());
     if (Constitution) Constitution->CommitNativePartHandoff(MoveTemp(ConstitutionHandoff));
+    if (PoseReceiver)
+    {
+        TSet<USceneComponent*> Retiring;
+        for (USkeletalMeshComponent* Previous:PreviousParts) if (IsValid(Previous)) Retiring.Add(Previous);
+        for (auto* Body:Bodies) Retiring.Add(Body);
+        PoseReceiver->CommitNativeHandoff(CandidateController,MoveTemp(PoseHandoff),Retiring);
+    }
     for (int32 I=0;I<Candidates.Num();++I)
     {
         auto* Candidate=Candidates[I]; bool bVisible=true;

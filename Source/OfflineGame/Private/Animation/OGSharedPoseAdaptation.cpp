@@ -37,7 +37,10 @@ UOGSharedMotionControllerComponent* FindMotion(AActor* Owner)
 {
     if (!Owner) return nullptr;
     if (auto* Appearance=Owner->FindComponentByClass<UOGCharacterAppearanceComponent>())
+    {
         if (auto* Motion=Appearance->GetMotionController()) return Motion;
+        if (Appearance->GetActiveDefinition()) return nullptr; // withheld or interrupted published body
+    }
     return Owner->FindComponentByClass<UOGSharedMotionControllerComponent>();
 }
 }
@@ -68,7 +71,21 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
         { if (Error.IsEmpty()) Error=TEXT("An original pose-layer clip is unavailable or has no temporal source."); return false; }
         CandidateClips.Add(MoveTemp(Clip)); CandidateSources.Add(MoveTemp(ClipLease));
     }
-    TArray<FPart> CandidateParts; TArray<bool> UsedLayers,UsedChains;
+    TArray<FPart> CandidateParts;
+    if (!BuildNativeBindings(D,Motion,Owner,CandidateClips,CandidateParts,Error)) return false;
+    Prepared=D; BoundContext=Context; Controller=Motion; Core=Owner; DefinitionSource=MoveTemp(Lease);
+    Clips=MoveTemp(CandidateClips); ClipSources=MoveTemp(CandidateSources); Parts=MoveTemp(CandidateParts);
+    return true;
+}
+bool UOGSharedPoseAdaptationReceiver::BuildNativeBindings(const UOGSharedPoseAdaptationDefinition* D,
+    UOGSharedMotionControllerComponent* Motion,UOGGameCoreSubsystem* Owner,
+    const TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>>& CandidateClips,
+    TArray<FPart>& CandidateParts,FString& Error)
+{
+    if (!D || !Motion || !Owner || !D->CompatibleRigProfiles.Contains(Motion->RigProfile) ||
+        Motion->GetNativeParts().IsEmpty() || CandidateClips.Num()!=D->Layers.Num())
+    { Error=TEXT("The replacement requires its actual compatible pose rig and original layer clips."); return false; }
+    CandidateParts.Reset(); TArray<bool> UsedLayers,UsedChains;
     UsedLayers.Init(false,D->Layers.Num()); UsedChains.Init(false,D->Chains.Num());
     for (const auto& PartRef:Motion->GetNativeParts())
     {
@@ -126,9 +143,50 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
     }
     if (UsedLayers.Contains(false) || UsedChains.Contains(false))
     { Error=TEXT("An authored pose layer or physical chain has no actual selected body part."); return false; }
-    Prepared=D; BoundContext=Context; Controller=Motion; Core=Owner; DefinitionSource=MoveTemp(Lease);
-    Clips=MoveTemp(CandidateClips); ClipSources=MoveTemp(CandidateSources); Parts=MoveTemp(CandidateParts);
     return true;
+}
+bool UOGSharedPoseAdaptationReceiver::StageNativeHandoff(UOGSharedMotionControllerComponent* Previous,
+    UOGSharedMotionControllerComponent* Candidate,TArray<FPart>& CandidateParts,FString& Error)
+{
+    if (!IsInGameThread() || !bActive || Controller.Get()!=Previous || !Prepared ||
+        !IsValid(Candidate) || Candidate->GetOwner()!=GetOwner() || !Candidate->IsRegistered() ||
+        !Core.IsValid() || !Core->IsCoreReady() || !DefinitionSource || !DefinitionSource->ValidateResidency(Error))
+    { if (Error.IsEmpty()) Error=TEXT("The live pose adaptation authority cannot prepare a native replacement."); return false; }
+    for (const auto& Source:ClipSources) if (!Source || !Source->ValidateResidency(Error)) return false;
+    const bool bWasWaiting=bWaitingForNativeParts;
+    const bool bPrepared=BuildNativeBindings(Prepared.Get(),Candidate,Core.Get(),Clips,CandidateParts,Error);
+    bWaitingForNativeParts=bWasWaiting;
+    return bPrepared && ValidateNativeHandoff(Previous,Candidate,CandidateParts,Error);
+}
+bool UOGSharedPoseAdaptationReceiver::ValidateNativeHandoff(UOGSharedMotionControllerComponent* Previous,
+    UOGSharedMotionControllerComponent* Candidate,const TArray<FPart>& CandidateParts,FString& Error) const
+{
+    if (!bActive || Controller.Get()!=Previous || !Prepared || !IsValid(Candidate) || !Candidate->IsRegistered() ||
+        !Core.IsValid() || !Core->IsCoreReady() || !DefinitionSource || !DefinitionSource->ValidateResidency(Error) ||
+        CandidateParts.Num()!=Candidate->GetNativeParts().Num())
+    { if (Error.IsEmpty()) Error=TEXT("The staged pose adaptation lost its source or replacement body."); return false; }
+    for (const auto& Source:ClipSources) if (!Source || !Source->ValidateResidency(Error)) return false;
+    for (int32 I=0;I<CandidateParts.Num();++I)
+    {
+        const auto* Part=CandidateParts[I].Component.Get();
+        if (!IsValid(Part) || !Part->IsRegistered() || Part!=Candidate->GetNativeParts()[I].Get() ||
+            !Part->GetSkeletalMeshAsset() || CandidateParts[I].Rig.Mesh.Get()!=Part->GetSkeletalMeshAsset())
+        { Error=TEXT("The staged pose rig changed before native publication."); return false; }
+    }
+    return true;
+}
+void UOGSharedPoseAdaptationReceiver::CommitNativeHandoff(UOGSharedMotionControllerComponent* Candidate,
+    TArray<FPart>&& CandidateParts,const TSet<USceneComponent*>& Retiring)
+{
+    // Cancel already captured worker frames before replacing the part mapping.
+    if (FrameCancellation) *FrameCancellation=true;
+    FrameCancellation=MakeShared<FThreadSafeBool,ESPMode::ThreadSafe>(false);
+    Controller=Candidate; Parts=MoveTemp(CandidateParts);
+    // New native rig: no stale planted contacts or inertial state. Unrelated
+    // real external anchors retain their identity; retired-body anchors do not.
+    for (auto It=Anchors.CreateIterator();It;++It)
+        if (!It.Value().Component.IsValid() || Retiring.Contains(It.Value().Component.Get())) It.RemoveCurrent();
+    Status.Reset(); bWaitingForNativeParts=false;
 }
 void UOGSharedPoseAdaptationReceiver::ActivateDefinition_Implementation()
 {

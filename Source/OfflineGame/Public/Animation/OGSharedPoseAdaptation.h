@@ -7,6 +7,7 @@
 #include "OGSharedPoseAdaptation.generated.h"
 
 class UOGSharedMotionControllerComponent;
+class UOGCharacterAppearanceComponent;
 class USceneComponent;
 class UPrimitiveComponent;
 class USkeletalMeshComponent;
@@ -257,7 +258,17 @@ private:
         /** Separate game-thread history for collision-constrained secondary chains. */
         FOGSharedSecondaryState CollisionSecondary;
     };
+    friend class UOGCharacterAppearanceComponent;
     TArray<FPart> Parts;
+    bool BuildNativeBindings(const UOGSharedPoseAdaptationDefinition* D,UOGSharedMotionControllerComponent* Motion,
+        UOGGameCoreSubsystem* Owner,const TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>>& CandidateClips,
+        TArray<FPart>& CandidateParts,FString& Error);
+    bool StageNativeHandoff(UOGSharedMotionControllerComponent* Previous,UOGSharedMotionControllerComponent* Candidate,
+        TArray<FPart>& CandidateParts,FString& Error);
+    bool ValidateNativeHandoff(UOGSharedMotionControllerComponent* Previous,UOGSharedMotionControllerComponent* Candidate,
+        const TArray<FPart>& CandidateParts,FString& Error) const;
+    void CommitNativeHandoff(UOGSharedMotionControllerComponent* Candidate,TArray<FPart>&& CandidateParts,
+        const TSet<USceneComponent*>& Retiring);
     struct FAnchor { TWeakObjectPtr<USceneComponent> Component; FName Socket; };
     TMap<FName,FAnchor> Anchors;
     bool bActive=false;
