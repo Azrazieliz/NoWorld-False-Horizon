@@ -342,7 +342,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             // native body visible. Keep the canonical binding for a legitimate retry.
             bPrivacyWithheld=true; bSfwPresentation=true;
             if (ActiveMotionController) ActiveMotionController->StopAction();
-            TArray<UOGCharacterConstitutionReceiver*> Receivers; GetOwner()->GetComponents(Receivers);
+            TArray<UOGCharacterConstitutionReceiver*> Receivers;
+            if (IsValid(GetOwner())) GetOwner()->GetComponents(Receivers);
             for (USkeletalMeshComponent* Part:ActiveParts) if (IsValid(Part))
             {
                 for (auto* Receiver:Receivers) if (IsValid(Receiver)) Receiver->WithholdNativePart(Part);
@@ -569,6 +570,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     TArray<UOGSharedPoseAdaptationReceiver::FPart> PoseHandoff;
     if (PoseReceiver)
     {
+        if (!Binding || PoseReceiver->BoundContext.EntityId!=Binding->Manifestation)
+            return AppearanceError(Error,TEXT("The native pose adaptation belongs to a different canonical entity."));
         if (!PoseReceiver->StageNativeHandoff(ActiveMotionController.Get(),CandidateController,PoseHandoff,Error)) return false;
         // A hidden staged controller has no published adaptation receiver yet.
         // Do not infer leader/follower compatibility from that absence.
