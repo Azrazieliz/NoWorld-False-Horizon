@@ -55,6 +55,33 @@ TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
                 Item->SetStringField(TEXT("part_id"),Part.PartId.ToString());
                 Item->SetStringField(TEXT("mesh"),Part.Mesh.ToSoftObjectPath().ToString());
                 Item->SetStringField(TEXT("native_skeleton"),Part.NativeSkeleton.ToSoftObjectPath().ToString());
+                // Optional evidence keys preserve old measured receipt shapes for legacy assets.
+                if (Part.bUsePartSourceRig)
+                {
+                    auto Rig=MakeShared<FJsonObject>(); auto Aliases=MakeShared<FJsonObject>(); auto Lengths=MakeShared<FJsonObject>();
+                    for (const auto& Pair:Part.PartSourceBoneAliases) Aliases->SetStringField(Pair.Key.ToString(),Pair.Value.ToString());
+                    for (const auto& Pair:Part.PartSourceSegmentLengths) Lengths->SetNumberField(Pair.Key.ToString(),Pair.Value);
+                    Rig->SetObjectField(TEXT("aliases"),Aliases); Rig->SetObjectField(TEXT("measured_segment_lengths_cm"),Lengths);
+                    Rig->SetArrayField(TEXT("excluded_tracks"),Names(Part.ExcludedSourceTracks)); Item->SetObjectField(TEXT("part_source_rig"),Rig);
+                }
+                if (!Part.ParentPartId.IsNone())
+                {
+                    Item->SetStringField(TEXT("parent_part_id"),Part.ParentPartId.ToString());
+                    Item->SetStringField(TEXT("parent_socket"),Part.ParentSocket.ToString());
+                }
+                if (!Part.MaterialOverrides.IsEmpty())
+                {
+                    auto Material=MakeShared<FJsonObject>();
+                    for (const auto& Pair:Part.MaterialOverrides) Material->SetStringField(Pair.Key.ToString(),Pair.Value.ToSoftObjectPath().ToString());
+                    Item->SetObjectField(TEXT("material_overrides"),Material);
+                }
+                if (!Part.PhysicsAsset.IsNull())
+                {
+                    Item->SetStringField(TEXT("physics_asset"),Part.PhysicsAsset.ToSoftObjectPath().ToString());
+                    FRows Channels; for (const auto Channel:Part.QueryBlockingChannels) Channels.Add(MakeShared<FJsonValueNumber>(static_cast<int32>(Channel.GetValue())));
+                    Item->SetArrayField(TEXT("query_blocking_channels"),Channels);
+                    Item->SetNumberField(TEXT("query_object_type"),static_cast<int32>(Part.QueryObjectType.GetValue()));
+                }
                 Item->SetArrayField(TEXT("bone_names"),Names(Part.BoneNames));
                 Item->SetArrayField(TEXT("morph_targets"),Names(Part.MorphTargets)); FRows Parents;
                 for (const auto Parent:Part.BoneParentIndices) Parents.Add(MakeShared<FJsonValueNumber>(Parent));

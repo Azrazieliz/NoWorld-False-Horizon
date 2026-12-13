@@ -3,10 +3,13 @@
 #include "CoreMinimal.h"
 #include "Content/OGContentId.h"
 #include "Engine/DataAsset.h"
+#include "Engine/EngineTypes.h"
 #include "OGCharacterAppearanceDefinition.generated.h"
 
 class USkeletalMesh;
 class USkeleton;
+class UMaterialInterface;
+class UPhysicsAsset;
 class UOGSharedMotionLibrary;
 
 /** Exact imported native contract, independently authored for each wardrobe part. */
@@ -54,6 +57,22 @@ struct OFFLINEGAME_API FOGCharacterAppearancePart
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
     TArray<FName> ExcludedSourceTracks;
 
+    /** Parent must precede this part. None selects the actor's authored root. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Assembly")
+    FName ParentPartId=NAME_None;
+    /** Exact native parent socket/bone, no guessed attachment. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Assembly")
+    FName ParentSocket=NAME_None;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Materials")
+    TMap<FName,TSoftObjectPtr<UMaterialInterface>> MaterialOverrides;
+    /** Exact original or produced native body asset. No implicit primitive generation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
+    TSoftObjectPtr<UPhysicsAsset> PhysicsAsset;
+    /** Query-only shapes for owned bodies; no rigid simulation or movement authority. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
+    TArray<TEnumAsByte<ECollisionChannel>> QueryBlockingChannels;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
+    TEnumAsByte<ECollisionChannel> QueryObjectType=ECC_WorldDynamic;
     /** Relative to the component's authored attachment root. No implicit yaw/offset. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance")
     FTransform ComponentTransform = FTransform::Identity;

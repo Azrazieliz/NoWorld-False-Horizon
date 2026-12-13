@@ -83,6 +83,22 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                 Part.BoneNames.IsEmpty() || Part.BoneNames.Num() != Part.BoneParentIndices.Num() ||
                 (!Part.ReferenceLocalTransforms.IsEmpty() && Part.ReferenceLocalTransforms.Num() != Part.BoneNames.Num()))
                 return FailAppearanceContract(OutError, TEXT("Invalid part ID, native asset path, transform or complete bone contract."));
+            if ((!Part.ParentPartId.IsNone() && !PartIds.Contains(Part.ParentPartId)) ||
+                (Part.ParentPartId.IsNone() && !Part.ParentSocket.IsNone()))
+                return FailAppearanceContract(OutError,TEXT("A composed part needs an earlier exact parent; root parts cannot declare a part socket."));
+            for (const auto& Pair:Part.MaterialOverrides)
+                if (Pair.Key.IsNone() || !IsGameAsset(Pair.Value.ToSoftObjectPath()))
+                    return FailAppearanceContract(OutError,TEXT("Material override needs a named slot and exact native asset."));
+            if ((!Part.PhysicsAsset.IsNull() && !IsGameAsset(Part.PhysicsAsset.ToSoftObjectPath())) ||
+                (!Part.QueryBlockingChannels.IsEmpty() && Part.PhysicsAsset.IsNull()) || Part.QueryObjectType>=ECC_MAX)
+                return FailAppearanceContract(OutError,TEXT("Body queries require an exact source physics asset and valid object type."));
+            TSet<ECollisionChannel> Channels;
+            for (const auto Channel:Part.QueryBlockingChannels)
+            {
+                if (Channel>=ECC_MAX || Channels.Contains(Channel.GetValue()))
+                    return FailAppearanceContract(OutError,TEXT("Authored collision channels must be distinct and valid."));
+                Channels.Add(Channel.GetValue());
+            }
             PartIds.Add(Part.PartId);
             MeshPaths.Add(Part.Mesh.ToSoftObjectPath());
             TSet<FName> Bones;

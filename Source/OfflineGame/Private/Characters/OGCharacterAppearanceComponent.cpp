@@ -10,6 +10,9 @@
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
 #include "Engine/SkeletalMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Misc/ScopeExit.h"
@@ -52,6 +55,18 @@ bool MatchesRig(const FReferenceSkeleton& Rig, const FOGCharacterAppearancePart&
     return true;
 }
 
+bool HasAuthoredPhysicsGeometry(const UPhysicsAsset& Asset,const FReferenceSkeleton& Rig)
+{
+    if (Asset.SkeletalBodySetups.IsEmpty()) return false;
+    TSet<FName> Bones;
+    for (const auto& Setup:Asset.SkeletalBodySetups)
+    {
+        if (!Setup || Setup->BoneName.IsNone() || Bones.Contains(Setup->BoneName) ||
+            Rig.FindBoneIndex(Setup->BoneName)==INDEX_NONE || Setup->AggGeom.GetElementCount()==0) return false;
+        Bones.Add(Setup->BoneName);
+    }
+    return true;
+}
 bool IdenticalRig(const USkeletalMesh* A, const USkeletalMesh* B)
 {
     const FReferenceSkeleton& Left = A->GetRefSkeleton();
@@ -344,6 +359,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
 
     // Validate every source mesh before allocating anything or touching the previous body/controller.
     TArray<TStrongObjectPtr<USkeletalMesh>> Meshes;
+    TArray<TStrongObjectPtr<UPhysicsAsset>> Physics;
+    TArray<TMap<int32,TStrongObjectPtr<UMaterialInterface>>> Materials;
     for (const FOGCharacterAppearancePart& Part : Rendered->Parts)
     {
         if (!CandidateLease->ValidateAsset(Part.Mesh.ToSoftObjectPath(),Error) ||
@@ -367,6 +384,32 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             }
         if (Rendered->bUseIdenticalTopologyLeaderPose && !Meshes.IsEmpty() && !IdenticalRig(Meshes[0].Get(), Mesh.Get()))
             return AppearanceError(Error, TEXT("Leader-pose sharing requires identical actual topology and local rest poses for every part."));
+        auto& Overrides=Materials.AddDefaulted_GetRef();
+        for (const auto& Pair:Part.MaterialOverrides)
+        {
+            int32 Slot=INDEX_NONE;
+            for (int32 I=0;I<Mesh->GetMaterials().Num();++I) if (Mesh->GetMaterials()[I].MaterialSlotName==Pair.Key)
+            {
+                if (Slot!=INDEX_NONE) return AppearanceError(Error,TEXT("Native material slot name is ambiguous."));
+                Slot=I;
+            }
+            if (Slot==INDEX_NONE || !CandidateLease->ValidateAsset(Pair.Value.ToSoftObjectPath(),Error))
+                return AppearanceError(Error,TEXT("Exact authored material slot or source is unavailable."));
+            TStrongObjectPtr<UMaterialInterface> Material(Pair.Value.LoadSynchronous());
+            if (!Material.IsValid() || Material->GetPathName()!=Pair.Value.ToSoftObjectPath().ToString())
+                return AppearanceError(Error,TEXT("Authored material was unavailable or redirected."));
+            Overrides.Add(Slot,MoveTemp(Material));
+        }
+        TStrongObjectPtr<UPhysicsAsset> BodyAsset;
+        if (!Part.PhysicsAsset.IsNull())
+        {
+            if (!CandidateLease->ValidateAsset(Part.PhysicsAsset.ToSoftObjectPath(),Error)) return false;
+            BodyAsset.Reset(Part.PhysicsAsset.LoadSynchronous());
+            if (!BodyAsset.IsValid() || BodyAsset->GetPathName()!=Part.PhysicsAsset.ToSoftObjectPath().ToString() ||
+                !HasAuthoredPhysicsGeometry(*BodyAsset.Get(),Mesh->GetRefSkeleton()))
+                return AppearanceError(Error,TEXT("Native physics asset lacks actual compatible body shapes."));
+        }
+        Physics.Add(MoveTemp(BodyAsset));
         Meshes.Add(MoveTemp(Mesh));
     }
 
@@ -423,14 +466,34 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         Candidates.Add(Candidate);
         Candidate->SetVisibility(false, false);
         Candidate->SetHiddenInGame(true, false);
-        Candidate->SetupAttachment(Parent);
-        Candidate->SetRelativeTransform(Rendered->Parts[Index].ComponentTransform);
+        const auto& Part=Rendered->Parts[Index];
+        USceneComponent* PartParent=Parent;
+        if (!Part.ParentPartId.IsNone())
+        {
+            const int32 ParentIndex=Rendered->Parts.IndexOfByPredicate([&](const auto& P){return P.PartId==Part.ParentPartId;});
+            if (ParentIndex<0 || ParentIndex>=Index || !IsValid(Candidates[ParentIndex]) ||
+                (!Part.ParentSocket.IsNone() && !Candidates[ParentIndex]->DoesSocketExist(Part.ParentSocket)))
+                return AppearanceError(Error,TEXT("The native assembly parent socket is unavailable."));
+            PartParent=Candidates[ParentIndex];
+        }
+        Candidate->SetupAttachment(PartParent,Part.ParentSocket);
+        Candidate->SetRelativeTransform(Part.ComponentTransform);
         for (FName Tag:Rendered->Parts[Index].MotionTags) Candidate->ComponentTags.AddUnique(Tag);
         Candidate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Candidate->SetGenerateOverlapEvents(false);
         Candidate->SetCanEverAffectNavigation(false);
         Candidate->SetAnimationMode(EAnimationMode::AnimationSingleNode);
         Candidate->SetSkeletalMeshAsset(Meshes[Index].Get());
+        if (Physics[Index].IsValid()) Candidate->SetPhysicsAsset(Physics[Index].Get(),true);
+        for (const auto& Pair:Materials[Index]) Candidate->SetMaterial(Pair.Key,Pair.Value.Get());
+        if (!Part.QueryBlockingChannels.IsEmpty())
+        {
+            Candidate->SetCollisionObjectType(Part.QueryObjectType.GetValue());
+            Candidate->SetCollisionResponseToAllChannels(ECR_Ignore);
+            for (const auto Channel:Part.QueryBlockingChannels) Candidate->SetCollisionResponseToChannel(Channel.GetValue(),ECR_Block);
+        }
+        // Hidden candidates cannot affect actual contacts, even when their asset has collision shapes.
+        Candidate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Owner->AddInstanceComponent(Candidate);
         Candidate->RegisterComponent();
         if (!Candidate->IsRegistered() || Candidate->GetSkeletalMeshAsset() != Meshes[Index].Get())
@@ -516,6 +579,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     for (USkeletalMeshComponent* Previous : PreviousParts)
     {
         if (!IsValid(Previous)) continue;
+        Previous->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Previous->SetVisibility(false, false);
         Previous->SetHiddenInGame(true, false);
     }
@@ -557,8 +621,10 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     for (USkeletalMeshComponent* Candidate : Candidates) Candidate->AddTickPrerequisiteComponent(this);
     ApplyExpressionWeights();
     SetComponentTickEnabled(bOwnedBound || bPreviewInitialized || !SemanticWeights.IsEmpty());
-    for (USkeletalMeshComponent* Candidate : Candidates)
+    for (int32 I=0;I<Candidates.Num();++I)
     {
+        auto* Candidate=Candidates[I];
+        if (Binding && !Rendered->Parts[I].QueryBlockingChannels.IsEmpty()) Candidate->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
         Candidate->SetHiddenInGame(false, false);
         Candidate->SetVisibility(true, false);
     }
@@ -598,6 +664,31 @@ bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
             !Mesh->GetSkeleton() || Mesh->GetSkeleton()->GetPathName() != Part.NativeSkeleton.ToSoftObjectPath().ToString() ||
             !MatchesRig(Mesh->GetRefSkeleton(), Part) || !MatchesRig(Mesh->GetSkeleton()->GetReferenceSkeleton(), Part) ||
             Mesh->GetMorphTargets().Num() != Part.MorphTargets.Num()) return false;
+        if (!Part.ParentPartId.IsNone())
+        {
+            const int32 ParentIndex=ActiveWardrobeContract.Parts.IndexOfByPredicate([&](const auto& P){return P.PartId==Part.ParentPartId;});
+            if (ParentIndex<0 || ParentIndex>=Index || Component->GetAttachParent()!=ActiveParts[ParentIndex].Get() ||
+                Component->GetAttachSocketName()!=Part.ParentSocket) return false;
+        }
+        for (const auto& Pair:Part.MaterialOverrides)
+        {
+            const int32 Slot=Component->GetMaterialIndex(Pair.Key);
+            const auto* Material=Slot==INDEX_NONE?nullptr:Component->GetMaterial(Slot);
+            if (!Material || Material->GetPathName()!=Pair.Value.ToSoftObjectPath().ToString()) return false;
+        }
+        if (!Part.PhysicsAsset.IsNull() && (!Component->GetPhysicsAsset() ||
+            Component->GetPhysicsAsset()->GetPathName()!=Part.PhysicsAsset.ToSoftObjectPath().ToString())) return false;
+        const bool bQueries=bOwnedBound && !Part.QueryBlockingChannels.IsEmpty();
+        if (Component->GetCollisionEnabled()!=(bQueries?ECollisionEnabled::QueryOnly:ECollisionEnabled::NoCollision)) return false;
+        if (bQueries)
+        {
+            if (Component->GetCollisionObjectType()!=Part.QueryObjectType.GetValue()) return false;
+            for (int32 C=0;C<ECC_MAX;++C)
+            {
+                const auto Channel=static_cast<ECollisionChannel>(C);
+                if (Component->GetCollisionResponseToChannel(Channel)!=(Part.QueryBlockingChannels.Contains(Channel)?ECR_Block:ECR_Ignore)) return false;
+            }
+        }
         if (ActiveMotionController->HasPartSourceRig(Component)!=Part.bUsePartSourceRig) return false;
         if (Part.bUsePartSourceRig)
         {
