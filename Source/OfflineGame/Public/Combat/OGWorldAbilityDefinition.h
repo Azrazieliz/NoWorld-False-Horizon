@@ -102,6 +102,8 @@ struct OFFLINEGAME_API FOGWorldSolidTraversal
     UPROPERTY() FVector Extent=FVector::ZeroVector;
     UPROPERTY() FString MaterialPath;
     UPROPERTY() FVector Entry=FVector::ZeroVector;
+    /** Analytic geometric entry; Entry remains the unmodified native impact witness. */
+    UPROPERTY(BlueprintReadOnly) FVector MaterialEntry=FVector::ZeroVector;
     UPROPERTY() FVector Exit=FVector::ZeroVector;
     UPROPERTY() FVector CenterEntry=FVector::ZeroVector;
     UPROPERTY() FVector CenterExit=FVector::ZeroVector;
