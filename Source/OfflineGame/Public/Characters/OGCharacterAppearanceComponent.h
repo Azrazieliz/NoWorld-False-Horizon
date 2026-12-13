@@ -42,6 +42,10 @@ public:
     UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category="Appearance")
     bool bSfwPresentation = true;
 
+    /** Exact presentation handoff outcome, not a canonical transition receipt. */
+    UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="Appearance|Motion")
+    FString MotionContinuityStatus;
+
     /** Exact live Core Store owner/Identity/Version/lifecycle and saved wardrobe; never writes. */
     UFUNCTION(BlueprintCallable, Category="Appearance")
     bool BindOwnedManifestation(const FOGEntityId& Ruler, const FOGContentId& Identity,

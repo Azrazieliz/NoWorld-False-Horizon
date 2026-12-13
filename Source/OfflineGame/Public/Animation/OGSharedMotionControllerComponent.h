@@ -135,6 +135,9 @@ public:
     void CancelCombatAction(const FOGEntityId& BattleId,const FOGEntityId& ActionId);
     void CompleteCombatAction(const FOGEntityId& BattleId,const FOGEntityId& ActionId);
     bool IsLoopingAction() const { return bLooping; }
+    /** Stage a contact-free presentation on a hidden replacement controller.
+     * Never transfer a combat receipt, synchronized scene or root motion. */
+    bool StagePresentationContinuity(const UOGSharedMotionControllerComponent& Previous,bool& bResumed,FString& Error);
     double GetSourcePlaybackSeconds() const { return bPlaying ? static_cast<double>(ElapsedSeconds) * PlaybackRate : 0.; }
     float GetSourceDurationSeconds() const { return bPlaying ? SequenceSeconds : 0.f; }
     /** A visual HP-result cue. Its deduplication ID never enters canonical gameplay state. */
@@ -344,6 +347,8 @@ private:
     bool bPlayingQueuedCombat=false;
     bool StartNextCombatMotion();
     bool bPlaying = false;
+    bool bPortablePresentation=false;
+    FName CurrentContext=NAME_None;
     bool bLooping = false;
     bool bHasContact = false;
     bool bNaturalCompletionContact = false;
@@ -456,7 +461,7 @@ private:
         int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,
         TOptional<bool> RootPolicy = {}) const;
     bool PlayResolvedAction(FName Action, FName Context, bool bAuthorizedAdult,
-        int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip);
+        int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly=false);
     void ApplyMorphOverlays();
     bool ResolveForPart(const UOGSharedMotionLibrary* Library,
         USkeletalMeshComponent* Part, FName Action, FName Context,

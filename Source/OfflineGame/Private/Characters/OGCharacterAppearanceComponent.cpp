@@ -462,6 +462,19 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             Rendered->OutfitProfile, Rendered->Capabilities, Candidates))
         return AppearanceError(Error, TEXT("Shared motion registration rejected the hidden native candidate parts."));
 
+    FString ContinuityStatus; bool bResumed=false;
+    const bool SameProjection=Binding && bOwnedBound && OwnedBinding.Manifestation==Binding->Manifestation &&
+        OwnedBinding.Identity==Binding->Identity && OwnedBinding.Ruler==Binding->Ruler;
+    const bool SamePreview=!Binding && bPreviewInitialized && ActiveDefinition && ActiveDefinition->IdentityId==Definition->IdentityId;
+    if ((SameProjection || SamePreview) && IsValid(ActiveMotionController.Get()) && bSfw==bSfwPresentation)
+    {
+        if (CandidateController->StagePresentationContinuity(*ActiveMotionController,bResumed,ContinuityStatus))
+            ContinuityStatus=bResumed?TEXT("Original motion and source phase retained."):TEXT("No active presentation to transfer.");
+        // Ineligible or incompatible source is an explicit interruption, not
+        // a substitute clip. Gameplay/scene owners retain their recovery path.
+    }
+    else ContinuityStatus=TEXT("New identity projection or privacy presentation; prior playback not transferred.");
+
     // Loading/registering can invoke engine callbacks. Recheck canonical truth before publishing.
     if (!IsValid(Owner) || Owner->IsActorBeingDestroyed() || !IsValid(Parent) || !Parent->IsRegistered() ||
         !IsValid(CandidateController) || !CandidateController->IsRegistered())
@@ -520,6 +533,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     ActiveWardrobeContract = *Rendered;
     for (USkeletalMeshComponent* Candidate : Candidates) ActiveParts.Add(Candidate);
     ActiveMotionController = CandidateController;
+    MotionContinuityStatus=MoveTemp(ContinuityStatus);
     RequestedWardrobe = Wardrobe;
     RenderedWardrobe = Rendered->WardrobeId;
     bSfwPresentation = bSfw;
@@ -713,7 +727,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
     ActiveDefinition = nullptr;
     ActiveWardrobeContract = FOGCharacterAppearanceWardrobe();
     ActiveDefinitionLease.Reset();
-    SemanticWeights.Reset(); bExpressionRefreshPending=false;
+    SemanticWeights.Reset(); bExpressionRefreshPending=false; MotionContinuityStatus.Reset();
     RequestedWardrobe = RenderedWardrobe = NAME_None;
     bSfwPresentation = true;
     bOwnedBound = bPreviewInitialized = false;
