@@ -51,7 +51,7 @@ class CompatibleInstallTests(unittest.TestCase):
         if tail == ('shell', 'am', 'get-current-user'):
             return '0'
         if tail[:4] == ('shell', 'pm', 'list', 'packages'):
-            return 'package:' + self.package if self.device or (self.retained and '-u' in tail) else ''
+            return 'package:android\npackage:' + self.package if self.device or (self.retained and '-u' in tail) else 'package:android'
         if tail == ('shell', 'pm', 'list', 'users'):
             return 'Users:\n\tUserInfo{0:Owner:13} running'
         if tail[:3] == ('shell', 'pm', 'path'):
