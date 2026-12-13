@@ -13,6 +13,7 @@
 #include "Combat/OGPlayerTurnTactics.h"
 #include "Gacha/OGAcquisitionPlan.h"
 #include "Runtime/OGPerformanceTelemetry.h"
+#include "Runtime/OGApplicationLifecycleState.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
 #include "Runtime/OGFoundationStrategicRuntime.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
@@ -468,7 +469,9 @@ private:
     FString PendingCanonicalRematchConfirmation;
     bool CreateSettledManualRecoverySnapshot(FString& OutSnapshotPath, FString& OutError);
     bool CheckpointPlayerWorldState(FString& OutError);
-    void CheckpointForLifecycleBoundary(const TCHAR* BoundaryName);
+    bool CheckpointForLifecycleBoundary(const TCHAR* BoundaryName);
+    void EnterApplicationSuspension(EOGApplicationSuspensionReason Reason,const TCHAR* BoundaryName);
+    void LeaveApplicationSuspension(EOGApplicationSuspensionReason Reason,const TCHAR* BoundaryName);
     void QueueAutomaticExternalBackup();
     void VerifyCoreAfterResume(const TCHAR* BoundaryName);
 
@@ -617,6 +620,8 @@ private:
     // Retained across a failed teardown: no live simulation until the old runtime is fully released.
     bool bReleasingCanonicalRuntime = false;
     bool bCanonicalReleaseCallInProgress = false;
-    bool bApplicationBackgrounded = false;
+    FOGApplicationLifecycleState ApplicationLifecycle;
+    bool bLifecycleCheckpointPending = false;
+    bool bSkipNextPerformanceSample = false;
     bool bCanonicalClockNeedsCatchup = false;
 };

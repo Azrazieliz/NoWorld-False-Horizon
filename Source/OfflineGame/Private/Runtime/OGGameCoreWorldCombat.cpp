@@ -594,6 +594,7 @@ bool UOGGameCoreSubsystem::CancelOwnedWorldAbility(const FOGEntityId& CastId,FSt
 bool UOGGameCoreSubsystem::AdvanceOwnedWorldCombatTime(FString& Error)
 {
     Error.Reset();
+    if (ApplicationLifecycle.IsSuspended()) return true;
     if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle ||
         OwnedLuminousTurnBattle->GetState().ExecutionMode!=EOGCombatExecutionMode::World ||
@@ -654,6 +655,7 @@ bool UOGGameCoreSubsystem::AdvanceOwnedWorldCombatTime(FString& Error)
 }
 bool UOGGameCoreSubsystem::TickWorldCombat(float)
 {
+    if (ApplicationLifecycle.IsSuspended()) return true;
     BindWorldEventFeed();
     if (bCoreReady && !bReleasingCanonicalRuntime && !bSubmittingNativeAction && IsNativeCombatHandoffPending())
     {

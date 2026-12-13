@@ -741,6 +741,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     }
     StrategicRuntime.Reset();
     CanonicalClock.Reset();
+    bLifecycleCheckpointPending = false;
     bCanonicalClockNeedsCatchup = false;
     bReleasingCanonicalRuntime = false;
     return true;
@@ -824,18 +825,25 @@ bool UOGGameCoreSubsystem::FlushCanonicalClockBoundary(FString& OutError)
 
 bool UOGGameCoreSubsystem::TickCanonicalClock(float DeltaSeconds)
 {
-    if (!bReleasingCanonicalRuntime && !bApplicationBackgrounded && CanonicalClock)
+    if (!bReleasingCanonicalRuntime && !ApplicationLifecycle.IsSuspended() && CanonicalClock)
     {
         FString Error;
         if (!PumpCanonicalClock(Error))
         {
             UE_LOG(LogOfflineGame, Error, TEXT("Canonical clock pump failed: %s"), *Error);
         }
-        else if (const UOGPresentationModeSubsystem* Modes = GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>())
+        else
         {
-            // Also reconcile a mode boundary whose prior pump failed and was retried.
-            CanonicalClock->SetMode(Modes->GetMode() == EOGPresentationMode::Ruler
-                ? EOGCanonicalClockMode::Ruler : EOGCanonicalClockMode::World);
+            // Retry an interrupted lifecycle checkpoint only on an active
+            // application, after any pending offline catch-up has settled.
+            if (bLifecycleCheckpointPending)
+                bLifecycleCheckpointPending = !CheckpointForLifecycleBoundary(TEXT("active_lifecycle_retry"));
+            if (const UOGPresentationModeSubsystem* Modes = GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>())
+            {
+                // Also reconcile a mode boundary whose prior pump failed and was retried.
+                CanonicalClock->SetMode(Modes->GetMode() == EOGPresentationMode::Ruler
+                    ? EOGCanonicalClockMode::Ruler : EOGCanonicalClockMode::World);
+            }
         }
     }
     return true;
@@ -846,7 +854,7 @@ void UOGGameCoreSubsystem::HandlePresentationModeChanged(EOGPresentationMode New
     if (bReleasingCanonicalRuntime || !CanonicalClock) return;
     FString Error;
     // The previous runtime mode consumes its elapsed interval before applying the new rate.
-    if (bApplicationBackgrounded)
+    if (ApplicationLifecycle.IsSuspended())
     {
         CanonicalClock->SetMode(NewMode == EOGPresentationMode::Ruler
             ? EOGCanonicalClockMode::Ruler : EOGCanonicalClockMode::World);
@@ -869,8 +877,15 @@ void UOGGameCoreSubsystem::HandlePresentationModeChanged(EOGPresentationMode New
 bool UOGGameCoreSubsystem::TickPerformanceTelemetry(
     float DeltaSeconds)
 {
-    PerformanceTelemetry.RecordFrame(
-        static_cast<double>(DeltaSeconds));
+    if (ApplicationLifecycle.IsSuspended()) return true;
+    // The first ticker sample can include suspended wall time. It is not a
+    // rendered hitch and must not drive the active resource profile.
+    if (bSkipNextPerformanceSample)
+    {
+        bSkipNextPerformanceSample = false;
+        return true;
+    }
+    PerformanceTelemetry.RecordFrame(static_cast<double>(DeltaSeconds));
     return true;
 }
 
@@ -941,13 +956,13 @@ void UOGGameCoreSubsystem::QueueAutomaticExternalBackup()
 #endif
 }
 
-void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
+bool UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
     const TCHAR* BoundaryName)
 {
-    if (bReleasingCanonicalRuntime) return; // Canonical state is already quiesced for release.
+    if (bReleasingCanonicalRuntime) return true; // Canonical state is already quiesced for release.
     if (!WorldStore || !WorldStore->IsOpen())
     {
-        return;
+        return true; // No canonical connection has anything to checkpoint.
     }
 
     FString Error;
@@ -955,19 +970,19 @@ void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
     {
         UE_LOG(LogOfflineGame, Error, TEXT("Canonical clock failed at lifecycle boundary %s: %s"),
             BoundaryName ? BoundaryName : TEXT("unknown"), *Error);
-        return;
+        return false;
     }
     if (!CheckpointOwnedNativeEncounter(Error))
     {
         UE_LOG(LogOfflineGame,Error,TEXT("Encounter checkpoint failed at lifecycle boundary %s: %s"),
             BoundaryName ? BoundaryName : TEXT("unknown"),*Error);
-        return;
+        return false;
     }
     if (!CheckpointPlayerWorldState(Error))
     {
         UE_LOG(LogOfflineGame, Error, TEXT("Player World state checkpoint failed at lifecycle boundary %s: %s"),
             BoundaryName ? BoundaryName : TEXT("unknown"), *Error);
-        return;
+        return false;
     }
     if (!WorldStore->Checkpoint(Error))
     {
@@ -977,7 +992,7 @@ void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
             TEXT("World database checkpoint failed at lifecycle boundary %s: %s"),
             BoundaryName ? BoundaryName : TEXT("unknown"),
             *Error);
-        return;
+        return false;
     }
 
     QueueAutomaticExternalBackup();
@@ -987,14 +1002,13 @@ void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
         Log,
         TEXT("World database checkpoint completed at lifecycle boundary %s."),
         BoundaryName ? BoundaryName : TEXT("unknown"));
+    return true;
 }
 
 void UOGGameCoreSubsystem::VerifyCoreAfterResume(
     const TCHAR* BoundaryName)
 {
-    const bool bWasBackgrounded = bApplicationBackgrounded;
-    bApplicationBackgrounded = false;
-    if (bReleasingCanonicalRuntime) return;
+    if (bReleasingCanonicalRuntime || ApplicationLifecycle.IsSuspended()) return;
 
     if (!WorldStore || !WorldStore->IsOpen())
     {
@@ -1007,15 +1021,12 @@ void UOGGameCoreSubsystem::VerifyCoreAfterResume(
         return;
     }
 
-    if (bWasBackgrounded)
-    {
-        bCanonicalClockNeedsCatchup = true;
-        bReleasedDefinitionPublicationPending=true;
-    }
+    bCanonicalClockNeedsCatchup = true;
+    bReleasedDefinitionPublicationPending=true;
     // Returning after a legitimate install/restore should be able to repair
     // previously unavailable bytes even if an authored deadline held readiness.
     // Retry only already-activated failures and before the original due pass.
-    if (bWasBackgrounded && OptionalPackageHost && CanonicalClock && !DefinitionPackageRestoreFailures.IsEmpty())
+    if (OptionalPackageHost && CanonicalClock && !DefinitionPackageRestoreFailures.IsEmpty())
     {
         FString DefinitionError;
         if (!RestoreActivatedDefinitionPackages(DefinitionError, true))
@@ -1033,34 +1044,52 @@ void UOGGameCoreSubsystem::VerifyCoreAfterResume(
         Log,
         TEXT("Authoritative game core resumed without reinitialization at lifecycle boundary %s."),
         BoundaryName ? BoundaryName : TEXT("unknown"));
+    if (bLifecycleCheckpointPending)
+        bLifecycleCheckpointPending = !CheckpointForLifecycleBoundary(TEXT("interrupted_lifecycle_resume"));
 #if PLATFORM_ANDROID
-    if (bWasBackgrounded && FOGAndroidBackupDocumentBridge::ShouldQueueAutomaticBackup())
-    {
-        CheckpointForLifecycleBoundary(TEXT("external_recovery_resume"));
-    }
+    else if (FOGAndroidBackupDocumentBridge::ShouldQueueAutomaticBackup())
+        bLifecycleCheckpointPending = !CheckpointForLifecycleBoundary(TEXT("external_recovery_resume"));
 #endif
+}
+
+void UOGGameCoreSubsystem::EnterApplicationSuspension(
+    EOGApplicationSuspensionReason Reason,const TCHAR* BoundaryName)
+{
+    if (!ApplicationLifecycle.Enter(Reason)) return;
+    bSkipNextPerformanceSample = true;
+    bLifecycleCheckpointPending = !CheckpointForLifecycleBoundary(BoundaryName);
+    // Canonical offline catch-up is handled by the existing authored policy.
+    // Physical encounter time must never integrate the inactive interval.
+    LastWorldCombatSeconds = -1;
+}
+
+void UOGGameCoreSubsystem::LeaveApplicationSuspension(
+    EOGApplicationSuspensionReason Reason,const TCHAR* BoundaryName)
+{
+    if (!ApplicationLifecycle.Leave(Reason)) return;
+    LastWorldCombatSeconds = -1;
+    bSkipNextPerformanceSample = true;
+    VerifyCoreAfterResume(BoundaryName);
 }
 
 void UOGGameCoreSubsystem::HandleApplicationWillDeactivate()
 {
-    if (!bApplicationBackgrounded) CheckpointForLifecycleBoundary(TEXT("will_deactivate"));
-    bApplicationBackgrounded = true;
+    EnterApplicationSuspension(EOGApplicationSuspensionReason::Deactivated,TEXT("will_deactivate"));
 }
 
 void UOGGameCoreSubsystem::HandleApplicationHasReactivated()
 {
-    VerifyCoreAfterResume(TEXT("has_reactivated"));
+    LeaveApplicationSuspension(EOGApplicationSuspensionReason::Deactivated,TEXT("has_reactivated"));
 }
 
 void UOGGameCoreSubsystem::HandleApplicationWillEnterBackground()
 {
-    if (!bApplicationBackgrounded) CheckpointForLifecycleBoundary(TEXT("will_enter_background"));
-    bApplicationBackgrounded = true;
+    EnterApplicationSuspension(EOGApplicationSuspensionReason::Background,TEXT("will_enter_background"));
 }
 
 void UOGGameCoreSubsystem::HandleApplicationHasEnteredForeground()
 {
-    VerifyCoreAfterResume(TEXT("has_entered_foreground"));
+    LeaveApplicationSuspension(EOGApplicationSuspensionReason::Background,TEXT("has_entered_foreground"));
 }
 
 bool UOGGameCoreSubsystem::GenerateDiagnosticsBundle(
@@ -1432,7 +1461,7 @@ void UOGGameCoreSubsystem::Deinitialize()
     if (!bReleasingCanonicalRuntime && WorldStore && WorldStore->IsOpen())
     {
         FString ClockError;
-        if (!bApplicationBackgrounded && !FlushCanonicalClockBoundary(ClockError))
+        if (!ApplicationLifecycle.IsSuspended() && !FlushCanonicalClockBoundary(ClockError))
             UE_LOG(LogOfflineGame, Error, TEXT("Canonical clock shutdown boundary failed: %s"), *ClockError);
         FString WorldStateError;
         if (!CheckpointPlayerWorldState(WorldStateError))
