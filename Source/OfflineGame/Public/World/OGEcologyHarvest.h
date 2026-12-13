@@ -32,6 +32,14 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FText DisplayName;
     /** Canonical locations for exact original population members that can be surveyed. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FString, FOGEntityId> SurveySites;
+    /** Allows actual generated constituent Locations to establish this source
+     * only through their admitted construction grammar and receipt. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bAllowConstructedSites=false;
+    static FString ConstructedSourceId(const FOGEntityId& Location);
+    bool ReadExactSite(IOGWorldStore& Store,const FString& Original,int64 Tick,FOGEntityId& Out,
+        FString& Error,FOGEntityId* Construction=nullptr) const;
+    bool ReadConstructedGroup(IOGWorldStore& Store,const FOGEntityId& Construction,int64 Tick,
+        TArray<FString>& Out,FString& Error) const;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bAllowMigration = false;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bAllowReproduction = false;
     /** A held resource representing viable stock of this population. */

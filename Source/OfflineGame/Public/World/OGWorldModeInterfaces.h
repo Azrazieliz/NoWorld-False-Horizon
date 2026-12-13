@@ -83,6 +83,30 @@ public:
     virtual bool IsWorldContentReadyForEntry() const = 0;
 };
 
+/** Sample of the same actually contacted medium used by water traversal.
+ * No global current law or inferred body of water is supplied by Foundation. */
+struct OFFLINEGAME_API FOGWorldWaterState
+{
+    float SurfaceZ=0.f;
+    double DepthCentimeters=0.0;
+    FVector CurrentWorldCentimetersPerSecond=FVector::ZeroVector;
+    double CurrentResponsePerSecond=0.0;
+
+    /** Convert the source-authored velocity response into a physical force
+     * for the existing movement component. Zero response is inert. */
+    bool TryCurrentForce(const FVector& BodyVelocity,double BodyMass,FVector& OutForce) const
+    {
+        OutForce=FVector::ZeroVector;
+        if (BodyVelocity.ContainsNaN() || CurrentWorldCentimetersPerSecond.ContainsNaN() ||
+            !FMath::IsFinite(BodyMass) || BodyMass<=0.0 || !FMath::IsFinite(CurrentResponsePerSecond) ||
+            CurrentResponsePerSecond<0.0) return false;
+        if (CurrentResponsePerSecond==0.0) return true;
+        const FVector Force=(CurrentWorldCentimetersPerSecond-BodyVelocity)*(BodyMass*CurrentResponsePerSecond);
+        if (Force.ContainsNaN()) return false;
+        OutForce=Force; return true;
+    }
+};
+
 /** Terrain/water and recovery are supplied by the admitted environment,
  * not by a particular World generator. */
 UINTERFACE(meta=(CannotImplementInterfaceInBlueprint))
@@ -98,6 +122,10 @@ public:
     virtual bool ResolveRecoveryPosition(FVector& Out) const=0;
     virtual bool TraceEnvironmentGround(const FVector& Position,FHitResult& OutHit) const=0;
     virtual bool QueryEnvironmentWater(const FVector& Position,float& OutSurfaceZ) const=0;
+    virtual bool QueryEnvironmentWaterState(const FVector& Position,FOGWorldWaterState& Out) const
+    {
+        Out={}; return QueryEnvironmentWater(Position,Out.SurfaceZ);
+    }
     virtual bool IsGroundStreaming() const { return false; }
 };
 class UWorld;

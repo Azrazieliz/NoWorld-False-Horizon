@@ -2,6 +2,7 @@
 #include "Progression/OGCharacterProgressionService.h"
 #include "World/OGDomainCoreService.h"
 #include "World/OGProjectService.h"
+#include "World/OGCivilizationLogisticsService.h"
 #include "World/OGProjectPhasePlan.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -11,6 +12,7 @@
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 
 namespace
 {
@@ -985,6 +987,48 @@ bool FOGProjectPlanVersionCustodyTest::RunTest(const FString&)
         Store.ListProjectPhases(ProjectId, Saved, Error) && Saved.Num() == 1 && Saved[0].ResolveWorldTick == 15);
     Store.Close();
     IFileManager::Get().DeleteDirectory(*Directory, false, true);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSettlementCoverageHistoryTest,
+    "OfflineGame.WorldState.Territory.SettlementUsesHistoricalGeographicCoverage",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGSettlementCoverageHistoryTest::RunTest(const FString&)
+{
+    const FString Directory=MakeTerritoryTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    FOGSQLiteWorldStore Store;
+    ON_SCOPE_EXIT { Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true); };
+    FString Error;
+    const auto Ruler=FOGEntityId::NewId(), Root=FOGEntityId::NewId(), Settlement=FOGEntityId::NewId();
+    if (!Store.Open(FPaths::Combine(Directory,TEXT("settlement-coverage.db")),Error) ||
+        !PrepareRulerAndLocation(Store,Ruler,Root,Error)) return false;
+    FOGLocationRecord Place; Place.LocationId=Settlement; Place.ParentLocationId=Root; Place.Kind=TEXT("settlement");
+    if (!Store.UpsertLocation(Place,0,Error)) return false;
+    FOGTerritoryRecord Territory;
+    Territory.TerritoryId=FOGEntityId::NewId(); Territory.RulerId=Ruler;
+    Territory.RootLocationId=Root; Territory.Population=20;
+    if (!Store.UpsertTerritory(Territory,1,Error)) return false;
+    auto MemberAt=[&](const FOGEntityId& Site,int64 Tick,bool Expected)
+    {
+        bool Member=false;
+        return FOGCivilizationLogisticsService::ReadSettlementMembership(Store,Site,Territory,Tick,Member,Error) && Member==Expected;
+    };
+    TestTrue(TEXT("Unadmitted child geography is not automatically territorial"),MemberAt(Settlement,1,false));
+    TestTrue(TEXT("Canonical root has its existing relation"),MemberAt(Root,1,true));
+    FOGLocationTerritoryRecord Relation;
+    Relation.LocationId=Settlement; Relation.TerritoryId=Territory.TerritoryId; Relation.CoverageBps=10000;
+    if (!Store.UpsertLocationTerritory(Relation,Error,2)) return false;
+    TestTrue(TEXT("Actual coverage admits settlement"),MemberAt(Settlement,2,true));
+    Relation.CoverageBps=0;
+    if (!Store.UpsertLocationTerritory(Relation,Error,5)) return false;
+    TestTrue(TEXT("Earlier admitted coverage remains historically readable"),MemberAt(Settlement,2,true));
+    TestTrue(TEXT("No early coverage inferred from later admission"),MemberAt(Settlement,1,false));
+    TestTrue(TEXT("Actual loss suspends settlement membership"),MemberAt(Settlement,5,false));
+    Relation.LocationId=Root;
+    if (!Store.UpsertLocationTerritory(Relation,Error,6)) return false;
+    TestTrue(TEXT("Explicit root coverage loss defeats legacy root fallback"),MemberAt(Root,6,false));
+    TestTrue(TEXT("Earlier root membership is not rewritten"),MemberAt(Root,1,true));
     return true;
 }
 

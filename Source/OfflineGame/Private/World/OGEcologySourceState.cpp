@@ -6,6 +6,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/LexFromString.h"
 #include "Persistence/OGWorldStore.h"
 #include "Serialization/JsonReader.h"
@@ -160,6 +161,63 @@ bool FOGEcologySourceState::Write(IOGWorldStore& Store, bool bRemove, int64 Tick
     return true;
 }
 
+bool FOGEcologySourceState::WriteInitialPopulation(IOGWorldStore& Store,const FString& OriginalId,
+    const FOGEntityId& Location,const FOGContentId& Rule,bool Occupied,const FOGEntityId& Cause,int64 Tick,
+    FOGEcologySourceState& Out,bool& Created,FString& Error)
+{
+    Created=false;
+    if (!Store.IsWriteTransactionActive() || !IsQualifiedSource(OriginalId) ||
+        !Location.IsValid() || !Rule.IsValid() || !Cause.IsValid() || Tick<0)
+    { Error=TEXT("Population establishment requires an exact qualified source and canonical phase."); return false; }
+    bool Found=false; FOGLocationRecord Place; FOGWorldEvent Event;
+    if (!Store.TryReadLocation(Location,Found,Place,Error)) return false;
+    if (!Found || Place.CreatedWorldTick>Tick || Place.LatestGeometryWorldTick>Tick)
+    { Error=TEXT("Population establishment cannot precede its actual habitat."); return false; }
+    if (!Store.TryReadWorldEvent(Cause,Found,Event,Error)) return false;
+    if (!Found || Event.WorldTick!=Tick)
+    { Error=TEXT("Population establishment requires the actual current causal event."); return false; }
+    if (!Out.Read(Store,OriginalId,Error) || !Out.RequirePopulationStateAt(Tick,Error)) return false;
+    if (Out.bReadFound)
+    {
+        if (Out.Location!=Location || Out.HarvestRule!=Rule)
+        { Error=TEXT("The retained population cannot be rebound to another habitat or rule."); return false; }
+        // Never replace a depleted or moved population on repeat admission.
+        return true;
+    }
+    Out.Location=Location; Out.HarvestRule=Rule;
+    Out.Payload=MakeShared<FJsonObject>();
+    Out.Payload->SetStringField(TEXT("original_source_id"),OriginalId);
+    Out.Payload->SetStringField(TEXT("survey_location_id"),Location.ToString());
+    Out.Payload->SetStringField(TEXT("harvest_rule_id"),Rule.ToString());
+    Out.Payload->SetStringField(TEXT("initial_population_cause_id"),Cause.ToString());
+    Out.Payload->SetStringField(PopulationTickField,LexToString(Tick));
+    Out.LastPopulationMutationTick=Tick;
+    if (!Out.Write(Store,!Occupied,Tick,Error)) return false;
+    Created=true;
+    return true;
+}
+
+bool FOGEcologySourceState::TransferOccupancy(IOGWorldStore& Store,FOGEcologySourceState& Origin,
+    FOGEcologySourceState& Destination,int64 Tick,FString& Error)
+{
+    if (!Store.IsWriteTransactionActive() || !Origin.bReadFound || !Destination.bReadFound ||
+        Origin.Id==Destination.Id || Origin.bRemoved || !Destination.bRemoved ||
+        Origin.HarvestRule!=Destination.HarvestRule || !Origin.HarvestRule.IsValid() ||
+        !Origin.Location.IsValid() || !Destination.Location.IsValid() ||
+        !Origin.RequirePopulationStateAt(Tick,Error) || !Destination.RequirePopulationStateAt(Tick,Error))
+    { if (Error.IsEmpty()) Error=TEXT("Migration requires an occupied origin and a vacant destination of the same population."); return false; }
+    // A nested savepoint protects both slots even if the second write finds a
+    // stale revision. The caller still owns the causal receipt transaction.
+    if (!Store.BeginTransaction(Error)) return false;
+    bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
+    FOGEcologySourceState NewOrigin=Origin,NewDestination=Destination;
+    if (!NewOrigin.Write(Store,true,Tick,Error) || !NewDestination.Write(Store,false,Tick,Error) ||
+        !Store.CommitTransaction(Error)) return false;
+    Committed=true;
+    Origin=MoveTemp(NewOrigin); Destination=MoveTemp(NewDestination);
+    return true;
+}
+
 bool FOGEcologySourceState::IsKnownTo(IOGWorldStore& Store, const FOGEntityId& Ruler, int64 AsOfWorldTick, bool& bKnown, FString& Error) const
 {
     bKnown = false;
@@ -205,7 +263,8 @@ bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& Original
         if (Error.IsEmpty()) Error = TEXT("Survey requires the installed original ecology definition.");
         return false;
     }
-    const FOGEntityId Site = Definition.SurveySites.FindRef(OriginalId);
+    FOGEntityId Site;
+    if (!Definition.ReadExactSite(Store,OriginalId,Tick,Site,Error)) return false;
     if (!Site.IsValid())
     { Error = TEXT("The observed source is not an exact site of the installed ecology definition."); return false; }
     return WriteObservedSurvey(Store, OriginalId, Site, Definition.DefinitionId, Ruler, Observer, Tick, Error);

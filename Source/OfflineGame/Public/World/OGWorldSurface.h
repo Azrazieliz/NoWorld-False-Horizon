@@ -138,6 +138,11 @@ class OFFLINEGAME_API FOGWorldSurfaceBuilder
 public:
     static bool Validate(const FOGWorldSurfaceDefinition& Definition,int32 MaterialCount,FString& Error);
     static bool ValidatePatch(const FOGWorldSurfacePatch& Patch,FString& Error);
+    /** Samples the exact original tessellated height field, not the continuous
+     * noise between native vertices. Outside the source footprint is not ground.
+     * Caller supplies already validated immutable surface source. */
+    static bool SampleHeightField(const FOGWorldSurfaceDefinition& Definition,int64 Seed,
+        const FTransform& RootTransform,const FVector2D& LocalXY,double& OutLocalZ,double* OutRootSlopeDegrees=nullptr);
     static bool Build(const FOGWorldSurfaceDefinition& Definition,int64 Seed,const FTransform& RootTransform,
         FOGWorldSurfaceGeometry& Out,FString& Error,const FThreadSafeBool* Cancellation=nullptr);
     static bool Apply(const TArray<FOGWorldSurfacePatch>& Patches,FOGWorldSurfaceGeometry& Geometry,FString& Error,

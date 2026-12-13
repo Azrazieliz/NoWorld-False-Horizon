@@ -61,6 +61,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUnknown, "OfflineGame.Unknown", SomeFlags)
         self.assertEqual([x['name'] for x in inventory['complex']],['OfflineGame.Dynamic'])
         self.assertEqual({x['name'] for x in inventory['other']},
                          {'OfflineGame.Client','OfflineGame.Render','OfflineGame.Unknown'})
+        with self.assertRaisesRegex(ValueError,'Unresolved native automation'):
+            verify(self.write(self.rows),inventory=inventory)
+        # Explicit non-Editor/rendered contexts remain separately reported.
+        inventory['other']=[entry for entry in inventory['other']
+                            if entry['name']!='OfflineGame.Unknown']
         with self.assertRaisesRegex(ValueError,'Missing required'):
             verify(self.write(self.rows),inventory=inventory)
         extra=[{'fullTestPath':name,'state':'Success'} for name in
@@ -74,8 +79,15 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUnknown, "OfflineGame.Unknown", SomeFlags)
                      [{'fullTestPath':'OfflineGame.Dynamic.Case','state':'Success'}]),inventory=inventory)
         self.assertEqual(report['editor_simple_required'],2)
         self.assertEqual(report['editor_complex_registrations'],1)
-        self.assertEqual(len(report['other_or_unresolved_registrations']),3)
+        self.assertEqual(len(report['other_or_unresolved_registrations']),2)
         self.assertEqual(report['dynamic_complex_case_completeness'],'not_inferred_from_literal_source')
+
+    def test_outside_suite_cannot_silently_pass(self):
+        source = 'IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTest, "NoWorld.World.Missed", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)'
+        inventory = editor_inventory({'Private/Tests/Fixture.cpp': source})
+        self.assertEqual(inventory['other'][0]['reason'], 'outside_OfflineGame_suite')
+        with self.assertRaisesRegex(ValueError, 'Unresolved native automation'):
+            verify(self.write(self.rows), inventory=inventory)
 
     def test_duplicate_json_fields_cannot_fabricate_native_pass(self):
         self.report.write_text('{"tests":[],"tests":[]}',encoding='utf-8')

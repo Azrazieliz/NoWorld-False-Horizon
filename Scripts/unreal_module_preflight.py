@@ -113,6 +113,13 @@ def editor_inventory(sources):
     return {'simple': required, 'complex': complex_tests, 'other': other}
 
 
+def unresolved_editor_inventory(inventory):
+    """Registrations accidentally outside the smoke suite or with unknown flags
+    are defects, not intentional separate execution contexts."""
+    return [entry for entry in inventory['other']
+            if entry['reason'] in {'outside_OfflineGame_suite', 'unresolved_literal_flags'}]
+
+
 def load_tracked_sources(root):
     tracked = set(subprocess.check_output(
         ['git', '-C', str(root), 'ls-files', '-z']).decode('utf-8').split('\0'))
@@ -219,6 +226,9 @@ def main():
           f"{len(inventory['complex'])} editor complex, {len(inventory['other'])} other/unresolved (NOT executed).")
     for entry in inventory['other']:
         print('Separate native context:', entry['name'], entry['reason'], entry['flags'])
+    for entry in unresolved_editor_inventory(inventory):
+        errors.append(f"{entry['path']}:{entry['line']}: unresolved automation "
+                      f"{entry['name']}: {entry['reason']}")
     for error in errors:
         print('ERROR:', error)
     return int(bool(errors))

@@ -1,5 +1,6 @@
 #include "World/OGEcologySourceState.h"
 #include "World/OGEcologyHarvest.h"
+#include "World/OGSovereigntyJson.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Events/OGWorldEvent.h"
@@ -123,6 +124,39 @@ bool FOGEcologySourceTransactionTest::RunTest(const FString&)
         FOGEcologySourceState::WriteObservedSurvey(Store,ClosedSource,Location,Rule,Ruler,Ruler,4,Error));
     TestTrue(TEXT("Survey of actually accessible site is allowed at its established tick"),
         FOGEcologySourceState::WriteObservedSurvey(Store,ClosedSource,Location,Rule,Ruler,Ruler,5,Error));
+    // Initial population is independent of player knowledge, and migration
+    // preserves occupancy and both source identities even across rollback.
+    FOGWorldEvent Genesis; Genesis.EventId=FOGEntityId::NewId(); Genesis.EventType=TEXT("world.strategic_resolved");
+    Genesis.PrimaryEntity=Ruler; Genesis.WorldTick=6; Genesis.PayloadJson=TEXT("{}");
+    const FString OriginName=TEXT("ecology:test_world/origin"), DestinationName=TEXT("ecology:test_world/destination");
+    FOGEcologySourceState Origin,Destination; bool Created=false;
+    if (!TestTrue(TEXT("Establish canonical ecology without survey"),Store.BeginTransaction(Error) &&
+        Store.AppendWorldEvent(Genesis,Error) &&
+        FOGEcologySourceState::WriteInitialPopulation(Store,OriginName,Location,Rule,true,Genesis.EventId,6,Origin,Created,Error) &&
+        Created &&
+        FOGEcologySourceState::WriteInitialPopulation(Store,DestinationName,Location,Rule,false,Genesis.EventId,6,Destination,Created,Error) &&
+        Created && Store.CommitTransaction(Error))) return false;
+    TestTrue(TEXT("Establishment creates no player knowledge"),Origin.IsKnownTo(Store,Ruler,6,Known,Error) && !Known);
+    TestFalse(TEXT("New population does not exist before establishment"),Origin.RequirePopulationStateAt(5,Error));
+    if (!Store.BeginTransaction(Error)) return false;
+    const auto StaleDestination=Destination;
+    if (!Destination.Write(Store,false,7,Error)) return false;
+    auto StaleCopy=StaleDestination;
+    TestFalse(TEXT("Stale destination cannot consume origin"),FOGEcologySourceState::TransferOccupancy(Store,Origin,StaleCopy,7,Error));
+    TestTrue(TEXT("Failed second write restores origin"),Origin.Read(Store,OriginName,Error) && !Origin.bRemoved);
+    if (!Store.RollbackTransaction(Error) || !Destination.Read(Store,DestinationName,Error)) return false;
+    if (!TestTrue(TEXT("Migrate occupancy in canonical transaction"),Store.BeginTransaction(Error) &&
+        FOGEcologySourceState::TransferOccupancy(Store,Origin,Destination,7,Error) && Store.CommitTransaction(Error))) return false;
+    TestTrue(TEXT("Only occupancy moves; both site bindings persist"),Origin.Read(Store,OriginName,Error) &&
+        Destination.Read(Store,DestinationName,Error) && Origin.bRemoved && !Destination.bRemoved &&
+        Origin.Location==Location && Destination.Location==Location && Origin.HarvestRule==Rule && Destination.HarvestRule==Rule);
+    TestFalse(TEXT("No second migration from empty origin"),FOGEcologySourceState::TransferOccupancy(Store,Origin,Destination,8,Error));
+    if (!Store.BeginTransaction(Error)) return false;
+    Genesis.EventId=FOGEntityId::NewId(); Genesis.WorldTick=8;
+    if (!Store.AppendWorldEvent(Genesis,Error) ||
+        !FOGEcologySourceState::WriteInitialPopulation(Store,OriginName,Location,Rule,true,Genesis.EventId,8,Origin,Created,Error)) return false;
+    TestTrue(TEXT("Repeat establishment never resurrects depleted origin"),!Created && Origin.bRemoved);
+    if (!Store.CommitTransaction(Error)) return false;
     return true;
 }
 
@@ -182,6 +216,83 @@ bool FOGEcologyActiveToolProofTest::RunTest(const FString&)
         Rule->ReadQualification(Store,Ruler,Ruler,17,Unmet,Error));
     TestTrue(TEXT("The actual current seal stops qualification at its causal tick"),
         Rule->ReadQualification(Store,Ruler,Ruler,18,Unmet,Error) && !Unmet.IsEmpty());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGConstructedEcologyBindingTest,
+    "OfflineGame.WorldState.Ecology.GeneratedSiteAndGroupCustody",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGConstructedEcologyBindingTest::RunTest(const FString&)
+{
+    const FString Directory=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("Automation"),FGuid::NewGuid().ToString());
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    FOGSQLiteWorldStore Store;
+    ON_SCOPE_EXIT { Store.Close(); IFileManager::Get().DeleteDirectory(*Directory,false,true); };
+    FString Error;
+    if (!Store.Open(FPaths::Combine(Directory,TEXT("constructed-ecology.db")),Error)) return false;
+    auto* Rule=NewObject<UOGEcologyHarvestDefinition>();
+    Rule->DefinitionId=FOGContentId(TEXT("test:harvest.generated"));
+    Rule->bAllowConstructedSites=true;
+    const auto Build=FOGEntityId::NewId(), OtherBuild=FOGEntityId::NewId();
+    const auto Location=FOGEntityId::NewId(), OtherLocation=FOGEntityId::NewId();
+    auto Publish=[&](const FOGEntityId& Request,const FOGEntityId& PlaceId,FOGEntityId& ReceiptId)
+    {
+        FOGLocationRecord Place; Place.LocationId=PlaceId; Place.Kind=TEXT("ecology_site");
+        FOGWorldEvent Receipt; Receipt.EventId=FOGEntityId::NewId();
+        Receipt.EventType=TEXT("world.construction_completed"); Receipt.PrimaryEntity=Request;
+        Receipt.WorldTick=5; Receipt.PayloadJson=TEXT("{}");
+        ReceiptId=Receipt.EventId;
+        auto Site=MakeShared<FJsonObject>();
+        Site->SetStringField(TEXT("location_id"),PlaceId.ToString());
+        Site->SetStringField(TEXT("construction_id"),Request.ToString());
+        Site->SetStringField(TEXT("receipt_id"),ReceiptId.ToString());
+        Site->SetStringField(TEXT("ecology_definition_id"),Rule->DefinitionId.ToString());
+        Site->SetStringField(TEXT("ecology_source_id"),Rule->ConstructedSourceId(PlaceId));
+        return Store.UpsertEntity(Request,TEXT("world_construction"),5,TEXT("{}"),Error) &&
+            Store.UpsertLocation(Place,5,Error) && Store.AppendWorldEvent(Receipt,Error) &&
+            OGSovereigntyJson::Save(Store,OGSovereigntyJson::StableId(TEXT("constructed_site"),PlaceId.ToString()),
+                TEXT("constructed_site"),5,Site,Error);
+    };
+    FOGEntityId ReceiptId,OtherReceipt;
+    if (!Publish(Build,Location,ReceiptId) || !Publish(OtherBuild,OtherLocation,OtherReceipt)) return false;
+    const FString Original=Rule->ConstructedSourceId(Location), Other=Rule->ConstructedSourceId(OtherLocation);
+    FOGEntityId Bound,Construction;
+    TestTrue(TEXT("Exact generated source resolves its original Location and construction"),
+        Rule->ReadExactSite(Store,Original,5,Bound,Error,&Construction) && Bound==Location && Construction==Build);
+    TestTrue(TEXT("No future generated site admission"),
+        Rule->ReadExactSite(Store,Original,4,Bound,Error,&Construction) && !Bound.IsValid());
+    TestTrue(TEXT("No fabricated source resolves"),
+        Rule->ReadExactSite(Store,Rule->ConstructedSourceId(FOGEntityId::NewId()),5,Bound,Error) && !Bound.IsValid());
+    Rule->bAllowConstructedSites=false;
+    TestTrue(TEXT("Installed source must opt into generated sites"),
+        Rule->ReadExactSite(Store,Original,5,Bound,Error) && !Bound.IsValid());
+    Rule->bAllowConstructedSites=true;
+    const auto Definition=Rule->DefinitionId;
+    Rule->DefinitionId=FOGContentId(TEXT("test:harvest.other"));
+    TestTrue(TEXT("A different rule cannot claim the site"),
+        Rule->ReadExactSite(Store,Original,5,Bound,Error) && !Bound.IsValid());
+    Rule->DefinitionId=Definition;
+    auto Group=MakeShared<FJsonObject>();
+    Group->SetStringField(TEXT("construction_id"),Build.ToString());
+    Group->SetStringField(TEXT("receipt_id"),ReceiptId.ToString());
+    Group->SetStringField(TEXT("definition_id"),Definition.ToString());
+    auto GroupId=OGSovereigntyJson::StableId(TEXT("constructed_ecology_group"),Build.ToString()+TEXT(":")+Definition.ToString());
+    auto SaveGroup=[&](const TArray<FString>& Members,int64 Tick)
+    {
+        TArray<TSharedPtr<FJsonValue>> Rows;
+        for (const auto& Member:Members) Rows.Add(MakeShared<FJsonValueString>(Member));
+        Group->SetArrayField(TEXT("source_ids"),Rows);
+        return OGSovereigntyJson::Save(Store,GroupId,TEXT("constructed_ecology_group"),Tick,Group,Error);
+    };
+    if (!SaveGroup({Original},5)) return false;
+    TArray<FString> Members;
+    TestTrue(TEXT("Original group resolves exactly"),
+        Rule->ReadConstructedGroup(Store,Build,5,Members,Error) && Members.Num()==1 && Members[0]==Original);
+    TestTrue(TEXT("Group unavailable before actual construction"),
+        Rule->ReadConstructedGroup(Store,Build,4,Members,Error) && Members.IsEmpty());
+    if (!SaveGroup({Original,Other},6)) return false;
+    TestFalse(TEXT("Same rule does not permit a foreign construction member"),
+        Rule->ReadConstructedGroup(Store,Build,6,Members,Error));
     return true;
 }
 
