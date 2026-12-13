@@ -631,7 +631,9 @@ public:
                     const auto* History=Histories.Find(Flight);
                     if (Version<27 || !Rule || !Rule->bReturnByMaterialResponse ||
                         (Issued?(*Issued!=Order || !History || History->View.LastSurfaceDeflectionSequence!=Event.Sequence-1 ||
-                            History->View.SourceUnitId!=Event.TargetUnitId):(!Trimmed || Event.Sequence!=First)))
+                            (History->View.OwnershipTransfers.IsEmpty()?History->View.SourceUnitId:
+                                (History->View.OwnershipTransfers.Last().Sequence==Event.Sequence-1?
+                                 History->View.OwnershipTransfers.Last().PriorOwner:History->View.GetControllingOwner()))!=Event.TargetUnitId):(!Trimmed || Event.Sequence!=First)))
                         return Bad(TEXT("Field return has no corresponding source-authorized deflection."));
                     if (History && !History->View.OwnershipTransfers.IsEmpty() &&
                         History->View.OwnershipTransfers.Last().Sequence==Event.Sequence-1)
@@ -649,11 +651,22 @@ public:
                     }
                     else if (History)
                     {
-                        bool Transferred=false;
-                        if (Witness->TryGetBoolField(TEXT("ownership_transferred"),Transferred) && Transferred)
+                        bool Transferred=false; FOGEntityId Prior,Next;
+                        if ((Witness->HasField(TEXT("prior_controller_id")) &&
+                            (!Entity(Witness,TEXT("prior_controller_id"),Prior) || !Entity(Witness,TEXT("next_controller_id"),Next) ||
+                             Prior!=History->View.GetControllingOwner() || Next!=Prior)) ||
+                            (Witness->TryGetBoolField(TEXT("ownership_transferred"),Transferred) && Transferred))
                             return Bad(TEXT("Field receipt asserts uncommitted custody."));
                     }
                     PendingReturns.Remove(Flight);
+                    LastDeflectionObservation=FMath::Max(LastDeflectionObservation,Order);
+                }
+                else if (Witness->HasField(TEXT("observation_ordinal_exact")))
+                {
+                    int64 Order=-1;
+                    if (!Exact(Witness,TEXT("observation_ordinal_exact"),Order) || Order<=LastDeflectionObservation || Order==MAX_int64)
+                        return Bad(TEXT("Native field contact repeats its physical observation."));
+                    LastDeflectionObservation=Order;
                 }
                 continue;
             }
@@ -921,8 +934,11 @@ public:
                             TSharedPtr<FJsonObject> Hit; FString Id,Skill,VersionText,Key; FOGEntityId Cast,Source; int64 Sequence=-1; double Index=-1;
                             if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Intercept.PayloadJson),Hit) || !Hit ||
                                 !Hit->TryGetStringField(TEXT("projectile_id"),Id) || Id!=View.ProjectileId.ToString()) continue;
+                            FOGEntityId PriorController=View.SourceUnitId;
+                            for (const auto& Transfer:View.OwnershipTransfers)
+                                if (Transfer.Sequence<Intercept.Sequence-1) PriorController=Transfer.NewOwner;
                             if (!Entity(Hit,TEXT("projectile_cast_id"),Cast) || Cast!=View.CastId ||
-                                !Entity(Hit,TEXT("projectile_source_id"),Source) || Source!=View.SourceUnitId || Intercept.TargetUnitId!=Source ||
+                                !Entity(Hit,TEXT("projectile_source_id"),Source) || Source!=View.SourceUnitId || Intercept.TargetUnitId!=PriorController ||
                                 !Hit->TryGetStringField(TEXT("projectile_skill_id"),Skill) || FOGContentId(Skill)!=View.SkillId ||
                                 !Hit->TryGetStringField(TEXT("projectile_version_id"),VersionText) || FOGContentId(VersionText)!=View.AcceptedVersion ||
                                 !Hit->TryGetStringField(TEXT("projectile_ability_key"),Key) || Key!=View.AcceptedAbilityKey ||

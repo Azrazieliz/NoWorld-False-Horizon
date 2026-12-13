@@ -6,6 +6,7 @@
 #include "Combat/OGTurnBattle.h"
 #include "Characters/OGCharacterEffectiveKit.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/ShapeComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
@@ -70,10 +71,19 @@ bool ReadConsumedSurfaceOrder(const FOGTurnBattle& Battle,int64& LastOrder,FStri
     LastOrder=-1;
     for (const auto& Event:Battle.GetLog().GetEvents())
     {
-        if (Event.Type!=EOGCombatLogEventType::ProjectileContact && Event.Type!=EOGCombatLogEventType::ProjectileRetired) continue;
+        if (Event.Type!=EOGCombatLogEventType::ProjectileContact && Event.Type!=EOGCombatLogEventType::ProjectileRetired &&
+            Event.Type!=EOGCombatLogEventType::FieldProjectileIntercepted) continue;
         TSharedPtr<FJsonObject> Data;
         if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Data) || !Data)
             return ProjectileFailure(Error,TEXT("The retained native projectile journal is unreadable."));
+        if (Event.Type==EOGCombatLogEventType::FieldProjectileIntercepted && Data->HasField(TEXT("observation_ordinal_exact")))
+        {
+            FString Saved; int64 Order=-1;
+            if (!Data->TryGetStringField(TEXT("observation_ordinal_exact"),Saved) || !LexTryParseString(Order,*Saved) ||
+                Saved!=LexToString(Order) || Order<0 || Order==MAX_int64)
+                return ProjectileFailure(Error,TEXT("Saved field contact order is invalid."));
+            LastOrder=FMath::Max(LastOrder,Order);
+        }
         if (Data->HasField(TEXT("body_observation_ordinal_exact")))
         {
             FString Saved; int64 BodyOrder=-1;
@@ -511,6 +521,8 @@ bool UOGNativeWorldProjectileSubsystem::CaptureFlight(const FFlight& Flight,cons
             return ProjectileFailure(Error,TEXT("Surface response rewrites earlier ownership history."));
         // Stage only values in the canonical candidate checkpoint. The actual
         // actor stays frozen at its real collision until commit publication.
+        if (!Out.ActiveSolidTransits.IsEmpty())
+            return ProjectileFailure(Error,TEXT("A redirected in-material path requires a new exact traversal witness; the original straight interval cannot be reused."));
         Out.Velocity=Reflected;
         if (View.bGuidanceSuppressed) Out.bGuidanceHolding=false;
         Out.bHasPendingHit=false; Out.PendingHit=FOGNativeProjectileHitWitness();

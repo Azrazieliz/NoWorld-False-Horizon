@@ -222,9 +222,13 @@ void AOGNativeWorldProjectile::Tick(float Delta)
                 if (!NativeFields || !NativeFields->ResolveProjectileSteering(*Battle,IndependentProjectileId,GetActorLocation(),Steering,Error))
                 { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error.IsEmpty()?TEXT("The actual steering field is unavailable."):Error; return; }
             }
+            const FVector PriorVelocity=Movement->Velocity;
             if (!UpdateGuidance(Delta,Error) ||
                 (!bGuidanceHolding && !FOGNativeCombatFieldSpecification::ApplyProjectileSteering(Steering,Delta,Movement->Velocity,Error)))
-            { SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
+            { Movement->Velocity=PriorVelocity; SetIndependentProjection(Flight->bPublished,true); IndependentRuntime->Status=Error; return; }
+            if (!ActiveSolidTransits.IsEmpty() && !Movement->Velocity.GetSafeNormal().Equals(PriorVelocity.GetSafeNormal(),UE_DOUBLE_SMALL_NUMBER))
+            { Movement->Velocity=PriorVelocity; SetIndependentProjection(Flight->bPublished,true);
+              IndependentRuntime->Status=TEXT("Redirected in-material travel requires a newly accepted physical interval."); return; }
             // Existing custody captures this exact trajectory, including a save
             // between steering and collision. A field cannot manufacture a hit.
             IndependentVelocity=Movement->Velocity;

@@ -87,7 +87,7 @@ bool FOGTurnBattle::SettleFieldInterception(const FOGEntityId& ProjectileId,cons
     if (Hit) Data->SetStringField(TEXT("observation_ordinal_exact"),LexToString(Hit->ObservationOrdinal));
     Data->SetStringField(TEXT("reason"),TEXT("actual_blocking_native_field_contact"));
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::FieldProjectileIntercepted;
-    Event.SourceUnitId=AcceptedField.OwnerUnitId; Event.TargetUnitId=Projectile.SourceUnitId;
+    Event.SourceUnitId=AcceptedField.OwnerUnitId; Event.TargetUnitId=Projectile.GetControllingOwner();
     Event.SkillId=AcceptedField.SourceSkillId; Event.AcceptedSkillVersionId=AcceptedField.SourceVersionId;
     if (!FJsonSerializer::Serialize(Data,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     { Error=TEXT("Cannot retain the exact native field interception event."); return false; }
