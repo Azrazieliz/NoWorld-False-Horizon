@@ -39,7 +39,10 @@ int32 FOGWorldProjectileView::RemainingBodyCapacity(const FOGWorldAbilityStep& S
     for (const auto& Pass:BodyPasses)
     {
         if (!Step.BodyPassRules.IsValidIndex(Pass.RuleIndex)) return -1;
-        const int32 Cost=Step.BodyPassRules[Pass.RuleIndex].CapacityCost;
+        const auto& Rule=Step.BodyPassRules[Pass.RuleIndex];
+        int32 Cost=Rule.CapacityCost;
+        if (Pass.bHasSolidTraversal && (!Rule.TraversalCost(Pass.SolidTraversal,Cost) || Cost!=Pass.PaidCapacity ||
+            (!Pass.UnitId.IsValid() && !Rule.bAllowEnvironment))) return -1;
         if (Cost<=0 || Cost>Remaining) return -1;
         Remaining-=Cost;
     }
@@ -60,12 +63,17 @@ bool FOGWorldProjectileView::ValidateSurfaceState(const FOGWorldAbilityStep& Ste
     int64 Prior=LaunchSequence,Order=-1;
     for (const auto& Pass:BodyPasses)
     {
-        if (!Pass.UnitId.IsValid() || Seen.Contains(Pass.UnitId) || Pass.Sequence<=Prior || Pass.Sequence>=NextSequence ||
+        const bool SettledBody=Pass.bHasSolidTraversal?Pass.bSettledBody:true;
+        if ((!Pass.bHasSolidTraversal && !Pass.UnitId.IsValid()) ||
+            (SettledBody && (!Pass.UnitId.IsValid() || Seen.Contains(Pass.UnitId))) ||
+            (Pass.UnitId.IsValid() && !SettledBody && !Seen.Contains(Pass.UnitId)) ||
+            Pass.Sequence<=Prior || Pass.Sequence>=NextSequence ||
             Pass.Observation<=Order || Pass.Observation==MAX_int64 || Pass.Sequence==LastSurfaceDeflectionSequence ||
             Pass.Observation==LastSurfaceObservationOrdinal ||
             ((Pass.Sequence<LastSurfaceDeflectionSequence)!=(Pass.Observation<LastSurfaceObservationOrdinal)))
             return SurfaceFailure(Error,TEXT("Body passage repeats a recipient or conflicts with the original contact order."));
-        Seen.Add(Pass.UnitId); Prior=Pass.Sequence; Order=Pass.Observation;
+        if (SettledBody) Seen.Add(Pass.UnitId);
+        Prior=Pass.Sequence; Order=Pass.Observation;
     }
     if (SurfaceDeflections==0)
     {

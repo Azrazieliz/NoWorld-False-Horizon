@@ -86,6 +86,31 @@ struct OFFLINEGAME_API FOGWorldProjectileSurfaceResponse
     bool Reflect(const FVector& Incoming,const FVector& Normal,FVector& Out,FString& Error) const;
 };
 
+/** Exact simple-solid chord and swept-sphere clearance. A component with
+ * several physics primitives is not admitted by this representation. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldSolidTraversal
+{
+    GENERATED_BODY()
+    UPROPERTY() FString ComponentPath;
+    UPROPERTY() FString ComponentClassPath;
+    UPROPERTY() FTransform ComponentTransform;
+    UPROPERTY() EOGWorldProjectileShape Shape=EOGWorldProjectileShape::Sphere;
+    // Scaled box half extents, sphere radius X, or capsule radius X and half height Z.
+    UPROPERTY() FVector Extent=FVector::ZeroVector;
+    UPROPERTY() FString MaterialPath;
+    UPROPERTY() FVector Entry=FVector::ZeroVector;
+    UPROPERTY() FVector Exit=FVector::ZeroVector;
+    UPROPERTY() FVector CenterEntry=FVector::ZeroVector;
+    UPROPERTY() FVector CenterExit=FVector::ZeroVector;
+    UPROPERTY() FVector Direction=FVector::ZeroVector;
+    UPROPERTY() double ProjectileRadius=0;
+    UPROPERTY() double Thickness=0;
+    bool Solve();
+    bool Validate() const;
+    bool ContainsCenter(const FVector& Center) const;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldBodyPassRule
 {
@@ -94,6 +119,13 @@ struct OFFLINEGAME_API FOGWorldBodyPassRule
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 CapacityCost=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) double MinimumFacingCosine=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) double SpeedRetention=1;
+    /** Explicitly opt in to non-character simple solids. Legacy rules remain body-only. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowEnvironment=false;
+    /** Zero means no additional authored thickness limit. Capacity is still charged. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MaximumThicknessCentimeters=0;
+    /** Additional integer capacity units, rounded upward after multiplying by actual cm. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double CapacityCostPerCentimeter=0;
+    bool TraversalCost(const FOGWorldSolidTraversal& Geometry,int32& Out) const;
     bool Accepts(const FString& Material,const FVector& Velocity,const FVector& Normal) const;
 };
 
@@ -105,6 +137,11 @@ struct OFFLINEGAME_API FOGWorldBodyPass
     UPROPERTY(BlueprintReadOnly) int32 RuleIndex=INDEX_NONE;
     UPROPERTY(BlueprintReadOnly) int64 Observation=-1;
     UPROPERTY(BlueprintReadOnly) int64 Sequence=-1;
+    UPROPERTY() bool bHasSolidTraversal=false;
+    UPROPERTY() FOGWorldSolidTraversal SolidTraversal;
+    UPROPERTY() int32 PaidCapacity=0;
+    /** True only where the existing body packet actually settled. */
+    UPROPERTY() bool bSettledBody=false;
 };
 
 /** Ordered deliveries share the source step's timing/geometry and partition
