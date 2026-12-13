@@ -3,7 +3,9 @@ param(
     [string]$ArchiveDirectory = "",
     [switch]$AndroidFirst, # Historical invocation compatibility.
     [string]$ExpectedSignerSha256 = $env:OG_ANDROID_SIGNER_SHA256,
-    [switch]$InstallOnDevice
+    [switch]$InstallOnDevice,
+    [string]$DeviceSerial = "",
+    [switch]$AllowFreshInstall
 )
 
 Set-StrictMode -Version Latest
@@ -183,8 +185,11 @@ if ($ExpectedSignerSha256) {
         throw "Expected Android signer must be a SHA-256 certificate fingerprint."
     }
 }
-if ($InstallOnDevice -and -not $ExpectedSignerSha256) {
-    throw "Installation requires the existing Android signing certificate fingerprint for continuity."
+if ($InstallOnDevice -and (-not $ExpectedSignerSha256 -or -not $DeviceSerial)) {
+    throw "Installation requires the explicitly authorized device serial and existing Android signing certificate fingerprint."
+}
+if ($AllowFreshInstall -and -not $InstallOnDevice) {
+    throw "Fresh installation requires explicit device installation authorization."
 }
 
 $AsterionPreparation = Join-Path $Root "Scripts\prepare_asterion_native.py"
@@ -220,12 +225,12 @@ Invoke-Checked -FilePath $RunUAT -Arguments @(
 
 # A successful RunUAT exit is necessary but never sufficient: verify a real
 # current generated APK before offering or attempting to install it.
-$Artifact = Get-ChildItem -LiteralPath $ArchiveDirectory -Recurse -Filter "*.apk" -File |
-    Where-Object { $_.LastWriteTimeUtc -ge $BuildStartUtc -and $_.Length -gt 1000000 } |
-    Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-if (-not $Artifact) {
-    throw "RunUAT exited but produced no NEW nontrivial Android APK for this exact build; older APKs are rejected."
+$Artifacts = @(Get-ChildItem -LiteralPath $ArchiveDirectory -Recurse -Filter "*.apk" -File |
+    Where-Object { $_.LastWriteTimeUtc -ge $BuildStartUtc -and $_.Length -gt 1000000 })
+if ($Artifacts.Count -ne 1) {
+    throw "Expected one new nontrivial Android APK for this exact ARM64 build; ambiguous or missing artifacts are rejected."
 }
+$Artifact = $Artifacts[0]
 $AsterionVerifyArgs = @($AsterionArgs | Where-Object { $_ -ne "--materialize" })
 $AsterionAfter = Invoke-Checked -FilePath $python.Source -Arguments ($AsterionVerifyArgs + @("--apk", $Artifact.FullName)) | ConvertFrom-Json
 # Compare the entire native/DSP closure before packaging and after exact APK inspection.
@@ -301,14 +306,23 @@ Write-Host "APK size (bytes): $($Artifact.Length)"
 if ($InstallOnDevice) {
     $Adb = Join-Path $SdkRoot "platform-tools\adb.exe"
     if (-not (Test-Path $Adb)) { throw "ADB missing from configured SDK." }
-    $Connected = @(& $Adb devices | Where-Object { $_ -match '^\S+\s+device\s*$' })
-    if ($Connected.Count -ne 1) {
-        throw "Expected exactly one authorized Android device; got $($Connected.Count)."
+    $InstallReceipt = Join-Path $ArchiveDirectory "android_install_receipt.json"
+    $InstallArgs = @((Join-Path $Root "Scripts\android_compatible_install.py"),
+        "--adb", $Adb, "--aapt", $Aapt, "--apksigner", $ApkSigner,
+        "--serial", $DeviceSerial, "--apk", $Artifact.FullName,
+        "--package", $ExpectedPackage, "--signer", $ExpectedSignerSha256,
+        "--sha256", $Receipt.apk_sha256, "--receipt", $InstallReceipt)
+    if ($AllowFreshInstall) { $InstallArgs += "--allow-fresh-install" }
+    if ($python.Name -eq "py.exe") { $InstallArgs = @("-3") + $InstallArgs }
+    Invoke-Checked -FilePath $python.Source -Arguments $InstallArgs
+    $InstallEvidence = Get-Content -LiteralPath $InstallReceipt -Raw | ConvertFrom-Json
+    if ($InstallEvidence.status -ne "INSTALLED_BYTES_VERIFIED") {
+        throw "Installation has no exact post-install APK evidence; consult the local installation receipt."
     }
-    $DeviceSerial = ($Connected[0] -split '\s+')[0]
-    Invoke-Checked -FilePath $Adb -Arguments @("-s", $DeviceSerial, "install", "-r", $Artifact.FullName)
     $Receipt["installed_on_authorized_device"] = $true
+    $Receipt["install_receipt"] = $InstallReceipt
+    $Receipt["installed_apk_sha256"] = $InstallEvidence.installed_sha256
     $Receipt | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ReceiptPath -Encoding UTF8
-    Write-Host "Native APK installed on the connected Android device; execution is not yet verified." -ForegroundColor Green
+    Write-Host "Exact signed APK installed and verified on the authorized device; execution is not yet verified." -ForegroundColor Green
     Write-Host "Owner gameplay acceptance remains outstanding." -ForegroundColor Yellow
 }
