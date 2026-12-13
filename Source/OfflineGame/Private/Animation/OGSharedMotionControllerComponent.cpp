@@ -128,13 +128,13 @@ bool UOGSharedMotionControllerComponent::ConfigurePartSourceRig(USkeletalMeshCom
     PartSourceRigs.Add(Part,MoveTemp(Rig)); return true;
 }
 const TMap<FName,FName>& UOGSharedMotionControllerComponent::PartSourceAliases(const USkeletalMeshComponent* Part) const
-{ if (const auto* Rig=PartSourceRigs.Find(Part)) return Rig->Aliases; return SharedSourceBoneAliases; }
+{ if (const auto* Rig=PartSourceRigs.Find(TWeakObjectPtr<USkeletalMeshComponent>(const_cast<USkeletalMeshComponent*>(Part)))) return Rig->Aliases; return SharedSourceBoneAliases; }
 const TMap<FName,double>& UOGSharedMotionControllerComponent::PartSourceLengths(const USkeletalMeshComponent* Part) const
-{ if (const auto* Rig=PartSourceRigs.Find(Part)) return Rig->Lengths; return SharedSourceSegmentLengths; }
+{ if (const auto* Rig=PartSourceRigs.Find(TWeakObjectPtr<USkeletalMeshComponent>(const_cast<USkeletalMeshComponent*>(Part)))) return Rig->Lengths; return SharedSourceSegmentLengths; }
 const TArray<FName>* UOGSharedMotionControllerComponent::PartExcludedTracks(const USkeletalMeshComponent* Part) const
-{ if (const auto* Rig=PartSourceRigs.Find(Part)) return &Rig->Excluded; return nullptr; }
+{ if (const auto* Rig=PartSourceRigs.Find(TWeakObjectPtr<USkeletalMeshComponent>(const_cast<USkeletalMeshComponent*>(Part)))) return &Rig->Excluded; return nullptr; }
 bool UOGSharedMotionControllerComponent::HasPartSourceRig(const USkeletalMeshComponent* Part) const
-{ return PartSourceRigs.Contains(Part); }
+{ return PartSourceRigs.Contains(TWeakObjectPtr<USkeletalMeshComponent>(const_cast<USkeletalMeshComponent*>(Part))); }
 FName UOGSharedMotionControllerComponent::ResolvePartSourceBone(const USkeletalMeshComponent* Part,FName Source) const
 {
     if (const auto* Excluded=PartExcludedTracks(Part); Excluded && Excluded->Contains(Source)) return NAME_None;
@@ -161,7 +161,7 @@ bool UOGSharedMotionControllerComponent::RegisterNativeParts(
     {
         FOGReferenceRigAdapter Adapter; FString Error;
         if (!Adapter.Bind(Part, Error)) return false;
-        if (const auto* Authored=PartSourceRigs.Find(Part); Authored && Authored->Mesh.Get()!=Part->GetSkeletalMeshAsset()) return false;
+        if (const auto* Authored=PartSourceRigs.Find(TWeakObjectPtr<USkeletalMeshComponent>(const_cast<USkeletalMeshComponent*>(Part))); Authored && Authored->Mesh.Get()!=Part->GetSkeletalMeshAsset()) return false;
         for (const auto& Pair:PartSourceLengths(Part))
         {
             const FName* Alias=PartSourceAliases(Part).Find(Pair.Key);

@@ -516,7 +516,10 @@ bool FOGReferenceRigAdapter::Map(const FOGReferenceMotionClip& Clip,const TMap<F
             { Out.Reset(); return Fail(Error,TEXT("Original nonuniform scale needs a shear-compatible native rig.")); }
         Used.Add(*Target); Out.Add(Connection);
     }
-    if (Used.IsEmpty()) { Out.Reset(); return Fail(Error,TEXT("The native part has no mapped track in this original performance.")); }
+    // A genuinely independent appendage may have no channels in this clip.
+    // Only explicit exclusions permit that rest pose; the composed controller
+    // separately rejects any original track omitted by every part.
+    if (Used.IsEmpty() && (!ExcludedTracks || Out.IsEmpty())) { Out.Reset(); return Fail(Error,TEXT("The native part has no mapped or explicitly excluded original tracks.")); }
     return true;
 }
 bool FOGReferenceRigAdapter::Evaluate(const FOGReferenceMotionClip& Clip,

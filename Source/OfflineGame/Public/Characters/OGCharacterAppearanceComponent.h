@@ -88,7 +88,7 @@ public:
     UOGCharacterAppearanceDefinition* GetActiveDefinition() const { return ActiveDefinition.Get(); }
 
     UFUNCTION(BlueprintPure, Category="Appearance|Motion")
-    UOGSharedMotionControllerComponent* GetMotionController() const { return ActiveMotionController.Get(); }
+    UOGSharedMotionControllerComponent* GetMotionController() const { return bPrivacyWithheld?nullptr:ActiveMotionController.Get(); }
 
     /** Exact published native part/socket. No equipment ownership or slot admission. */
     USkeletalMeshComponent* ResolveNativeAttachment(FName PartId,FName Socket,FString& Error) const;
@@ -134,6 +134,7 @@ private:
     bool bOwnedBound = false;
     bool bPreviewInitialized = false;
     bool bInstalling = false;
+    bool bPrivacyWithheld=false;
     float CanonicalRefreshElapsedSeconds = 0.f;
     TArray<FBodyVisibility> ReplacedBodyVisibility;
     TMap<FName, float> SemanticWeights;

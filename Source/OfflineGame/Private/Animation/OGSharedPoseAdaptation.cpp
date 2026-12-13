@@ -84,6 +84,8 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
             const auto& Layer=D->Layers[I];
             if (!Layer.ComponentTag.IsNone() && !Part->ComponentHasTag(Layer.ComponentTag)) continue;
             if (!Bound.Rig.Map(*CandidateClips[I],Motion->PartSourceAliases(Part),Bound.Mappings[I],Error,Owner->GetOptionalPackageHost(),&Motion->PartSourceLengths(Part),Motion->PartExcludedTracks(Part))) return false;
+            if (!Bound.Mappings[I].ContainsByPredicate([](const auto& C){return !C.bExcluded;}))
+            { Error=TEXT("The selected pose layer has no original channels on this native part."); return false; }
             auto& Mask=Bound.Masks[I]; Mask.Init(0.f,Bound.Rig.Parents.Num());
             for (const auto& Term:Layer.Mask)
             {
@@ -223,7 +225,11 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
                 if (Anchor) { Error=TEXT("Scene contact requires a unique native part on the selected role."); return false; }
                 Anchor=Candidate;
             }
-            if (Anchor) Socket=Partner->ResolvePartSourceBone(Cast<USkeletalMeshComponent>(Anchor),Socket);
+            if (Anchor && !Socket.IsNone())
+            {
+                Socket=Partner->ResolvePartSourceBone(Cast<USkeletalMeshComponent>(Anchor),Socket);
+                if (Socket.IsNone()) return true; // An omitted joint is not the component root.
+            }
         }
         else
         {

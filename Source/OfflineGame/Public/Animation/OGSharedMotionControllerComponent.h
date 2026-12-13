@@ -423,7 +423,7 @@ private:
         TArray<FName> Excluded;
         TWeakObjectPtr<USkeletalMesh> Mesh;
     };
-    TMap<TWeakObjectPtr<const USkeletalMeshComponent>,FPartSourceRig> PartSourceRigs;
+    TMap<TWeakObjectPtr<USkeletalMeshComponent>,FPartSourceRig> PartSourceRigs;
     uint64 NativeRigRevision=0;
     TArray<FOGReferenceRigAdapter> ReferenceRigs;
     TArray<TArray<FOGReferenceBoneConnection>> ReferenceMappings;

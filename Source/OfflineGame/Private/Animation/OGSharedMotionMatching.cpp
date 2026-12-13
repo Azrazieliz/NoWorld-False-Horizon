@@ -134,7 +134,8 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         TArray<TArray<FOGReferenceBoneConnection>> Mappings; TArray<TUniquePtr<FOGDefinitionConsumerLease>> Leases;
         FString Error;
         if (Motion.FindReference(Action,Context,1,NAME_None,Entry,Clip,Mappings,Error,S.Candidates[S.NextCandidate],NAME_None,&Leases) &&
-            Clip && Clip->Duration>0 && Clip->Rate>0 && Mappings.IsValidIndex(S.PartIndex) && !Entry.bUsesRootMotion &&
+            Clip && Clip->Duration>0 && Clip->Rate>0 && Mappings.IsValidIndex(S.PartIndex) &&
+            Mappings[S.PartIndex].ContainsByPredicate([](const auto& C){return !C.bExcluded;}) && !Entry.bUsesRootMotion &&
             !Entry.bContainsMatureContent && Entry.AuthoredSceneId.IsNone() && Entry.ContactSeconds<0 && Entry.ContactNotify.IsNone() && !Entry.bNaturalCompletionContact)
         {
             FOGSharedMotionSearchSource Source; Source.Clip=MoveTemp(Clip); Source.Mapping=MoveTemp(Mappings[S.PartIndex]);
