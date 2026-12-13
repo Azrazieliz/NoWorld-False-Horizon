@@ -146,6 +146,13 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
         TArray<FOGPlayerTurnRule> Rules;
         Tactics.CollectRules(Team, NativeCommands.Commands, Rules);
         FOGNativeBattleCommands::RankLegalAutoActions(*Battle, Acting, NativeCommands, Ranked, Rules, Tactics.Preset);
+        FOGAdaptiveTurnDecisionWitness AdaptiveWitness;
+        FOGResolvedCombatAction AdaptiveAction;
+        FString AdaptiveError;
+        if (auto* Store=Core->GetWorldStore(); Store &&
+            Tactics.SelectKnownAdaptiveAction(*Store,*Battle,Acting,Team,NativeCommands,Core->GetCanonicalWorldTick(),
+                Core->GetLastNativeBattleReceipt(),AdaptiveAction,AdaptiveWitness,AdaptiveError) && AdaptiveAction.ActionId.IsValid())
+            Ranked.Insert(MoveTemp(AdaptiveAction),0);
         auto* Motion=OpponentMotion(ExistingSourceBody);
         auto* Staging=ExistingSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
         if (Motion && !Ranked.IsEmpty())
@@ -167,6 +174,11 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
                         Acting,Action,Battle->ResolveNativeAbilityMotion(Acting,Action.SkillId));
                     if (Semantic.IsNone() || !Motion->CanResolveTurnContactAction(Semantic)) continue;
                     FString Error;
+                    if (AdaptiveWitness.Action.IsValid() && AdaptiveWitness.Action==Action.ActionId)
+                    {
+                        Staging->StageLocalPlayerAdaptiveTurnAction(Action,Semantic,AdaptiveWitness,Error);
+                        return; // Reacquire the actual decision on the next tick, never reuse stale alternatives.
+                    }
                     if (Staging->StageLocalPlayerAutoTurnAction(Action,Semantic,Error)) return;
                 }
         }

@@ -2282,6 +2282,10 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         OutError=TEXT("The player-commanded Turn participant no longer belongs to the local player.");
         return RollbackAction();
     }
+    if (Contact && Contact->StagedAdaptive.IsSet() &&
+        (StagedProvenance!=EOGTurnCommandProvenance::LocalPlayerAutoContact || !bStillOwned || !IsPlayerTurnAutoEnabled() ||
+        !Contact->StagedAdaptive->Matches(Candidate,LastNativeBattleReceipt,Action)))
+    { OutError=TEXT("The adaptive selection no longer authorizes this exact physical action."); return RollbackAction(); }
     const auto CommandProvenance=!bStillOwned ? EOGTurnCommandProvenance::NonPlayer :
         StagedProvenance!=EOGTurnCommandProvenance::Unknown ? StagedProvenance :
         EOGTurnCommandProvenance::OwnedWithoutInputProof;
@@ -2338,6 +2342,14 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
          Before, Candidate.GetState(), CompleteAction, Candidate.GetLastNativeReactions(), ActiveCombatRulerId,
          WorldTick, ActionEvent, OutError,CommandProvenance,LastNativeBattleReceipt,bOpeningSetupReferencesMatch,bLiveSetupContinuity))
         return RollbackAction();
+    if (Contact && Contact->StagedAdaptive.IsSet())
+    {
+        TSharedPtr<FJsonObject> ActualPayload;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ActionEvent.PayloadJson),ActualPayload) ||
+            !ActualPayload.IsValid() || !Contact->StagedAdaptive->Annotate(*ActualPayload) ||
+            !FJsonSerializer::Serialize(ActualPayload.ToSharedRef(),TJsonWriterFactory<>::Create(&ActionEvent.PayloadJson)))
+        { OutError=TEXT("Could not bind the adaptive selection provenance to the actual committed action."); return RollbackAction(); }
+    }
     if (Candidate.GetState().Status==EOGTurnBattleStatus::Completed)
         FOGCombatActionJournal::AnnotateManualTurnParticipation(*WorldStore,ActionEvent);
     FOGNativeBattleOutcome Outcome;
