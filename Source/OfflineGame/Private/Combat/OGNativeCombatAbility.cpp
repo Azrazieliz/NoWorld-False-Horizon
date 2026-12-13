@@ -67,6 +67,7 @@ bool FOGNativeAbilityDefinition::operator==(const FOGNativeAbilityDefinition& V)
         OriginalSourceReference==V.OriginalSourceReference && MotionSemantic==V.MotionSemantic &&
         RequiredSourceCapabilities==V.RequiredSourceCapabilities && SourceEffectReadiness==V.SourceEffectReadiness &&
         RequiredEarlierResolvedOwnSkill==V.RequiredEarlierResolvedOwnSkill &&
+        SourceAcceptanceCondition==V.SourceAcceptanceCondition && RecipientAcceptanceCondition==V.RecipientAcceptanceCondition &&
         bNoResourceCost==V.bNoResourceCost && ResourceCosts==V.ResourceCosts &&
         SourceNonlethalHpCost==V.SourceNonlethalHpCost && SourceHpReadiness==V.SourceHpReadiness &&
         SourceHpThresholdBps==V.SourceHpThresholdBps && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
@@ -96,6 +97,7 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
     { Error=TEXT("A source HP readiness condition requires an exact ratio and explicit comparison."); return false; }
     if (!RequiredEarlierResolvedOwnSkill.IsEmpty() && !RequiredEarlierResolvedOwnSkill.IsValid())
     { Error=TEXT("Prior-action readiness must name an exact previously resolved skill."); return false; }
+    if (!SourceAcceptanceCondition.Validate(Error) || !RecipientAcceptanceCondition.Validate(Error)) return false;
     TSet<FName> Capabilities;
     for (const FName Capability:RequiredSourceCapabilities)
     {
@@ -186,6 +188,8 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
 }
 void FOGNativeAbilityDefinition::CollectFieldReferences(TArray<FOGContentId>& Out) const
 {
+    SourceAcceptanceCondition.CollectFieldReferences(Out);
+    RecipientAcceptanceCondition.CollectFieldReferences(Out);
     for (const auto& Packet:Packets) Packet.Condition.CollectFieldReferences(Out);
     for (const auto& Op:Effects)
     {
@@ -197,6 +201,8 @@ void FOGNativeAbilityDefinition::CollectFieldReferences(TArray<FOGContentId>& Ou
 }
 void FOGNativeAbilityDefinition::CollectMechanicalEffectReferences(TArray<FOGContentId>& Out) const
 {
+    SourceAcceptanceCondition.CollectEffectReferences(Out);
+    RecipientAcceptanceCondition.CollectEffectReferences(Out);
     for (const auto& Packet:Packets)
     {
         Packet.Condition.CollectEffectReferences(Out);
@@ -215,7 +221,8 @@ void FOGNativeAbilityDefinition::CollectMechanicalEffectReferences(TArray<FOGCon
 }
 bool FOGNativeAbilityDefinition::RequiresMechanicalCapabilities() const
 {
-    if (!RequiredSourceCapabilities.IsEmpty()) return true;
+    if (!RequiredSourceCapabilities.IsEmpty() || SourceAcceptanceCondition.RequiresCapabilities() ||
+        RecipientAcceptanceCondition.RequiresCapabilities()) return true;
     for (const auto& Packet:Packets) if (Packet.Condition.RequiresCapabilities()) return true;
     for (const auto& Effect:Effects) if (Effect.Condition.RequiresCapabilities()) return true;
     for (const auto* Program:{&BeforeEffectProgram,&AfterEffectProgram})
@@ -224,6 +231,7 @@ bool FOGNativeAbilityDefinition::RequiresMechanicalCapabilities() const
 }
 bool FOGNativeAbilityDefinition::RequiresSpatialWitnesses() const
 {
+    if (SourceAcceptanceCondition.RequiresSpatialWitnesses() || RecipientAcceptanceCondition.RequiresSpatialWitnesses()) return true;
     for (const auto& Packet:Packets) if (Packet.Condition.RequiresSpatialWitnesses()) return true;
     for (const auto& Effect:Effects) if (Effect.Condition.RequiresSpatialWitnesses()) return true;
     for (const auto* Program:{&BeforeEffectProgram,&AfterEffectProgram})
