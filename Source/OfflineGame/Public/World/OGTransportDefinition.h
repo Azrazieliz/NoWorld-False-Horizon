@@ -46,8 +46,12 @@ struct OFFLINEGAME_API FOGTransportPlan
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString InterceptorRequirementsJson;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 DurationTicks = 0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bLocalDuration = false;
-    /** Zero keeps a journey at its real waypoint until an explicit resume/reroute. */
+    /** Zero keeps a journey at its real waypoint until an explicit resume/reroute
+     * or an expressly admitted capacity-release dependency. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 AvailabilityRetryTicks = 0;
+    /** A provider may autonomously reconsider a capacity-blocked departure
+     * when another actual journey releases this route or carrying pool. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bWakeOnCapacityRelease = false;
     /** Shared physical pool; all journeys by one provider reserve this pool across routes. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CapacityPoolId;
     /** Installed carrying capacity, gated by the actual provider requirements. */

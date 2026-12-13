@@ -64,7 +64,25 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     if (LaunchingProjectile && !bEarnedKitsChanged && !PinEncounterDefinitions(Candidate,EarnedConsumers,Error)) return false;
     // Preparation records the exact no-change source observation. A held cast,
     // physical contact or missing authored late-resource term remains deferred.
-    if (SynchronizingKits && !bEarnedKitsChanged) return true;
+    // A live Rank change needs a durable native publication even if no
+    // ability changed. Recheck under the same canonical stamp as kit sources.
+    const auto RankChanged=[&]()
+    {
+        const auto& Original=OwnedLuminousTurnBattle->GetState().Units;
+        const auto& Proposed=Candidate.GetState().Units;
+        if (Original.Num()!=Proposed.Num()) return true;
+        for (int32 I=0;I<Original.Num();++I)
+            if (Original[I].UnitEntityId!=Proposed[I].UnitEntityId ||
+                !FOGResolvedRankProjection::StaticStruct()->CompareScriptStruct(
+                    &Original[I].RankProjection,&Proposed[I].RankProjection,0)) return true;
+        return false;
+    };
+    if (SynchronizingKits && !bEarnedKitsChanged)
+    {
+        if (!Candidate.ReconcileCommittedRank(*WorldStore,GetCanonicalWorldTick(),Error)) return false;
+        if (!RankChanged()) return true;
+        LastEarnedKitAttempt.Reset();
+    }
     FOGNativeBattlefieldTransaction NativeFields;
     if (!NativeFields.Begin(*this,Candidate,Error)) return false;
     if (!WorldStore->BeginTransaction(Error)) return false;
@@ -107,7 +125,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     }
     if (!NativeFields.Prepare(Candidate,Error)) return Fail();
     if ((Operation==TEXT("combat.world_clock_advanced") || ObservingFields) &&
-        !bEarnedKitsChanged &&
+        !bEarnedKitsChanged && !RankChanged() &&
         Candidate.GetLog().GetNextSequence()==OwnedLuminousTurnBattle->GetLog().GetNextSequence() &&
         Candidate.GetState().Status==Before.Status)
     {
@@ -131,7 +149,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
         const auto& P=ProjectileEvidence->Projectile;
         const auto* Source=Before.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==P.SourceUnitId;});
         TSharedPtr<FJsonObject> Payload;
-        if (!Cause || !Source || P.ProjectileId!=FOGTurnBattle::WorldProjectileId(Cause->ActionId,StepIndex) ||
+        if (!Cause || !Source || P.ProjectileId!=FOGTurnBattle::WorldProjectileId(Cause->ActionId,StepIndex,P.DeliveryIndex) ||
             P.CastId!=Cause->ActionId || P.SourceUnitId!=Cause->SourceUnitId || P.SkillId!=Cause->SkillId ||
             P.StepIndex!=StepIndex || !P.AcceptedVersion.IsValid() || P.AcceptedAbilityKey.IsEmpty() ||
             !ProjectileEvidence->PhysicalWitness ||
@@ -142,6 +160,7 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
         Payload->SetStringField(TEXT("accepted_native_ability_key"),P.AcceptedAbilityKey);
         Payload->SetStringField(TEXT("resolution_json"),Cause->ResolutionJson);
         Payload->SetStringField(TEXT("projectile_id"),P.ProjectileId.ToString());
+        Payload->SetNumberField(TEXT("delivery_index"),P.DeliveryIndex);
         Payload->SetStringField(TEXT("cast_id"),P.CastId.ToString());
         Payload->SetStringField(TEXT("launch_sequence_exact"),LexToString(P.LaunchSequence));
         Payload->SetObjectField(TEXT("native_projectile"),ProjectileEvidence->PhysicalWitness);
@@ -575,6 +594,7 @@ bool UOGGameCoreSubsystem::CancelOwnedWorldAbility(const FOGEntityId& CastId,FSt
 bool UOGGameCoreSubsystem::AdvanceOwnedWorldCombatTime(FString& Error)
 {
     Error.Reset();
+    if (ApplicationLifecycle.IsSuspended()) return true;
     if (!RequireNativeCombatHandoffReady(Error)) return false;
     if (!bCoreReady || bReleasingCanonicalRuntime || !OwnedLuminousTurnBattle ||
         OwnedLuminousTurnBattle->GetState().ExecutionMode!=EOGCombatExecutionMode::World ||
@@ -635,6 +655,7 @@ bool UOGGameCoreSubsystem::AdvanceOwnedWorldCombatTime(FString& Error)
 }
 bool UOGGameCoreSubsystem::TickWorldCombat(float)
 {
+    if (ApplicationLifecycle.IsSuspended()) return true;
     BindWorldEventFeed();
     if (bCoreReady && !bReleasingCanonicalRuntime && !bSubmittingNativeAction && IsNativeCombatHandoffPending())
     {

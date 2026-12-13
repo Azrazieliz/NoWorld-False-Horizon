@@ -35,4 +35,9 @@ class ConstitutionActiveVersionChronologyTests(unittest.TestCase):
         kit = core.read_text(encoding="utf-8").split("::ReadOwnedCharacterSkills(", 1)[1]
         kit = kit.split("::StartOwnedMechanismEncounter(", 1)[0]
         self.assertLess(kit.index("ValidateCurrentVersionAt(*Store,Record,Tick,OutError)"),
-                        kit.index("UOGCharacterGameplayDefinition::ResolveInstalledKit("))
+                        kit.index("FOGCharacterEffectiveKit::Resolve("))
+        shared = (ROOT / "Source/OfflineGame/Private/Characters/OGCharacterEffectiveKit.cpp").read_text()
+        resolve = shared.split("FOGCharacterEffectiveKit::Resolve(", 1)[1]
+        self.assertIn("Physical.Manifestation.ManifestationId!=Entity", resolve)
+        self.assertLess(resolve.index("ValidateCurrentVersionAt(Store,Physical.Manifestation,Tick,Error)"),
+                        resolve.index("UOGCharacterGameplayDefinition::ResolveInstalledKit("))

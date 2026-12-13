@@ -373,6 +373,48 @@ bool FOGSQLiteWorldStore::WriteLocationTerritoryCoverage(const FOGLocationTerrit
     return bAccepted;
 }
 
+bool FOGSQLiteWorldStore::ReadLocationTerritoryCoverage(const FOGEntityId& Location,const FOGEntityId& Territory,
+    int64 Tick,bool& bFound,int32& Coverage,FString& Error) const
+{
+    bFound=false; Coverage=0; Error.Reset();
+    if (!Location.IsValid() || !Territory.IsValid() || Tick<0)
+    { Error=TEXT("Geographic coverage needs exact canonical identities and time."); return false; }
+    // Query the same versioned coverage used by claim settlement. No new
+    // ownership or independent territorial table is introduced.
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql=
+        "SELECT lt.coverage_observed_world_tick,lt.coverage_legacy_precedes_history,lt.coverage_bps,"
+        "(SELECT h.coverage_bps FROM location_territory_coverage_history h "
+        "WHERE h.location_entity_id=lt.location_entity_id AND h.territory_entity_id=lt.territory_entity_id "
+        "AND h.effective_world_tick<=?3 ORDER BY h.effective_world_tick DESC LIMIT 1) "
+        "FROM location_territories lt WHERE lt.location_entity_id=?1 AND lt.territory_entity_id=?2;";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Read historical geographic coverage")); return false; }
+    const bool Bound=BindSovereigntyText(Statement,1,Location.ToString()) &&
+        BindSovereigntyText(Statement,2,Territory.ToString()) && sqlite3_bind_int64(Statement,3,Tick)==SQLITE_OK;
+    const int32 Result=Bound?sqlite3_step(Statement):SQLITE_ERROR;
+    bool Valid=Result==SQLITE_DONE;
+    if (Result==SQLITE_ROW)
+    {
+        // A known pair without a prior dated membership is absent at this
+        // tick, unless an undated legacy relation makes that past ambiguous.
+        bFound=true;
+        const bool Undated=sqlite3_column_type(Statement,0)==SQLITE_NULL;
+        const bool Historical=sqlite3_column_type(Statement,3)!=SQLITE_NULL;
+        Valid=(Undated || OGSQLiteExactInteger::InRange(Statement,0,0,MAX_int64)) &&
+            OGSQLiteExactInteger::InRange(Statement,1,0,1) &&
+            OGSQLiteExactInteger::InRange(Statement,2,0,10000) &&
+            (!Historical || OGSQLiteExactInteger::InRange(Statement,3,0,10000));
+        if (Valid && Historical) Coverage=sqlite3_column_int(Statement,3);
+        else if (Valid && Undated) Coverage=sqlite3_column_int(Statement,2);
+        else if (Valid && sqlite3_column_int(Statement,1)==1) Valid=false;
+        else if (Valid && sqlite3_column_int64(Statement,0)<=Tick) Valid=false; // missing expected history
+    }
+    sqlite3_finalize(Statement);
+    if (!Valid) Error=TEXT("Geographic coverage is malformed or cannot prove the requested World tick.");
+    return Valid;
+}
+
 bool FOGSQLiteWorldStore::ReadLocationTerritoryCoverageOrigin(const FOGLocationTerritoryRecord& Relation,
     bool& bFound, int32& Origin, TOptional<int64>& WorldTick, FString& OutError) const
 {

@@ -82,7 +82,7 @@ struct OFFLINEGAME_API FOGDomainConceptChange
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ConceptId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 Grade=0;
     /** active / suppressed / corrupted / lost; a lost Concept retains provenance. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName State=TEXT("active");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName State=FName(TEXT("active"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString PropertiesJson=TEXT("{}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> Abilities;
 };
@@ -103,6 +103,9 @@ struct OFFLINEGAME_API FOGDomainOperationRule
     /** Zero leaves the current maximum unchanged. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber NewMaximumDurability;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDomainConceptChange> Concepts;
+    /** Optional actual constructor for a TransformConcept intent. Inputs are
+     * independently selected and qualified; ordinary operations remain fixed. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference ConceptSynthesis;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString StateChangesJson=TEXT("{}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> Powers;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 LocalCooldownTicks=0;
@@ -162,7 +165,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGProjectResourceCost> Costs;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDomainConceptChange> ResultConcepts;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString InstabilityStateJson=TEXT("{}");
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OutcomeKind=TEXT("synthesized");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OutcomeKind=FName(TEXT("synthesized"));
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
 };
@@ -180,6 +183,9 @@ struct OFFLINEGAME_API FOGDomainPowerProjection
 {
     FOGEntityId CoreId, TerritoryId, ControllerRulerId;
     TArray<FOGDefinitionReference> Powers;
+    /** Owned earned constructions require the retained-receipt native adapter;
+     * these IDs are not advertised as installed reusable definitions. */
+    TArray<FOGContentId> ConstructedPowerConcepts;
     bool bContested=false;
     FString ConditionsJson=TEXT("{}");
 };

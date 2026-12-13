@@ -9,6 +9,13 @@
 #include "Engine/GameInstance.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "UI/OGGate12GothicChromeWidget.h"
+#include "UI/OGNativeUiStyle.h"
+#include "UI/OGNativeUiContent.h"
+#include "Components/EditableTextBox.h"
+#include "Components/WrapBox.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "World/OGItemDurabilityState.h"
+#include "World/OGPhysicalItemStack.h"
 #include "Objects/OGObjectActionDefinition.h"
 #include "Objects/OGObjectOfferDefinition.h"
 #include "Content/OGDefinitionLibrary.h"
@@ -20,6 +27,16 @@ const FLinearColor InventoryText(.90f, .90f, .89f, 1.f);
 const FLinearColor InventoryMuted(.55f, .58f, .61f, 1.f);
 const FLinearColor InventoryWarning(.88f, .57f, .43f, 1.f);
 const FLinearColor InventorySuccess(.60f, .79f, .65f, 1.f);
+FString InventoryLabel(FName Kind,const FOGContentId& Id,const TCHAR* Fallback)
+{
+    return UOGNativeUiContentDefinition::LabelOr(Kind,Id,FText::FromString(Fallback)).ToString();
+}
+FString InventoryProblem(const FString& Detail,const TCHAR* Guidance)
+{
+    if (!Detail.IsEmpty()) UE_LOG(LogTemp,Warning,TEXT("Inventory: %s"),*Detail);
+    return FString(Guidance);
+}
+constexpr int32 InventoryItemsPerPage=20;
 FString InventoryCopyLabel(const UOGGate12RulerSessionSubsystem* Session, const FOGEntityId& Id)
 {
     if (!Session) return TEXT("Owned character");
@@ -55,6 +72,7 @@ void UOGGate12NativeRulerWidget::ClearInventoryReview()
     PendingStorageRequestId=FOGEntityId();
     PendingObjectReview=FOGObjectActionPreview();
     PendingObjectRequestId=FOGEntityId();
+    PendingWorkReview={}; PendingWorkRequestId={}; bPendingWorkCollect=false;
     PendingEquipmentReview = FOGOwnedEquipmentPreview();
     PendingEquipmentRequestId = FOGEntityId();
 }
@@ -64,6 +82,8 @@ void UOGGate12NativeRulerWidget::ResetInventoryUi()
     bInventoryOpen = false;
     ClearObjectActionCounterparty();
     bInventoryTargetPicker = false;
+    InventorySection=InventoryFilter=InventoryPage=InventoryActionFilter=0;
+    InventorySearch.Reset(); InventoryItemRows.Reset(); WorkBefore={}; WorkNext={}; WorkBack.Reset();
     InventorySelectedItemId = FOGEntityId();
     InventoryContextRulerId = FOGEntityId();
     InventoryContextIdentityId = FOGContentId();
@@ -91,6 +111,7 @@ bool UOGGate12NativeRulerWidget::SynchronizeInventoryContext(
     InventoryContextRulerId = Session->BoundRulerId;
     InventoryContextIdentityId = Session->SelectedIdentityId;
     InventoryContextManifestationId = Session->SelectedManifestationId;
+    InventoryPage=0; WorkBefore={}; WorkNext={}; WorkBack.Reset();
     InventorySelectedItemId = FOGEntityId();
     ClearInventoryReview();
     InventoryFeedback.Reset();
@@ -118,7 +139,7 @@ void UOGGate12NativeRulerWidget::BuildEquipmentReview(
     else if (Review.bHasPreviousItem)
         AddMessage(Parent, TEXT("Replaces ") + Review.PreviousItemName +
             TEXT(". The previous item stays owned and becomes unequipped."), 17, InventoryWarning);
-    else AddMessage(Parent, TEXT("Equip this owned item in the empty authored slot."), 17, InventoryText);
+    else AddMessage(Parent, TEXT("Equip this item in the empty slot."), 17, InventoryText);
 
     if (Review.StorageContainerId.IsValid())
         AddMessage(Parent,TEXT("Withdraws this item from ")+Review.StorageContainerName+TEXT("."),16,InventoryText);
@@ -136,8 +157,7 @@ void UOGGate12NativeRulerWidget::BuildEquipmentReview(
         AddStat(TEXT("Speed"), FOGLargeNumber::FromInt64(Review.BeforeStats.Speed), FOGLargeNumber::FromInt64(Review.AfterStats.Speed));
         AddMessage(Parent, TEXT("Includes all resolved equipment and earned development. Current HP is preserved."), 15, InventoryMuted);
     }
-    else AddMessage(Parent, Review.StatsAvailability.IsEmpty() ?
-        TEXT("Total stats need this owned copy's existing resolved projection.") : Review.StatsAvailability, 16, InventoryMuted);
+    else AddMessage(Parent,InventoryProblem(Review.StatsAvailability,TEXT("A complete stat comparison is not currently available for this character.")),16,InventoryMuted);
     AddMessage(Parent, TEXT("Confirm rechecks ownership, the current slot and installed rules. It does not heal the character."),
         16, InventoryMuted);
     AddAction(Parent, Review.bUnequip ? TEXT("CONFIRM UNEQUIP") : TEXT("CONFIRM EQUIP"),
@@ -145,8 +165,61 @@ void UOGGate12NativeRulerWidget::BuildEquipmentReview(
     AddAction(Parent, TEXT("CANCEL"), TEXT("inventory/cancel"));
 }
 
+void UOGGate12NativeRulerWidget::HandleInventorySearchChanged(const FText& Text)
+{
+    if (!bInventoryOpen || InventorySection!=0 || !InventoryItemRows.IsValid()) return;
+    InventorySearch=Text.ToString(); InventoryPage=0; RebuildInventoryItemRows();
+}
+void UOGGate12NativeRulerWidget::RebuildInventoryItemRows()
+{
+    auto* Rows=InventoryItemRows.Get();
+    auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!Rows || !Session || !bInventoryOpen || InventorySection!=0) return;
+    Rows->ClearChildren();
+    FOGOwnedInventorySnapshot Snapshot; FString Error;
+    if (!Session->ReadOwnedInventory(Snapshot,Error))
+    { AddMessage(Rows,InventoryProblem(Error,TEXT("Your belongings could not be opened. Try again.")),17,InventoryWarning); return; }
+    TArray<const FOGOwnedInventoryItem*> Matches;
+    const FString Query=InventorySearch.TrimStartAndEnd();
+    for (const auto& Row:Snapshot.Items)
+    {
+        if (InventoryFilter==1 && !Row.Bindings.IsEmpty()) continue;
+        if (InventoryFilter==2 && Row.Bindings.IsEmpty()) continue;
+        if (InventoryFilter==3 && (!Snapshot.bHasTarget ||
+            (Row.Item.OwnerEntityId!=Snapshot.Target.ManifestationId &&
+             !Row.Bindings.ContainsByPredicate([&](const auto& Binding){return Binding.WearerEntityId==Snapshot.Target.ManifestationId;})))) continue;
+        if (!Query.IsEmpty() && !Row.DisplayName.Contains(Query,ESearchCase::IgnoreCase) &&
+            !InventoryLabel(TEXT("item_rank"),Row.Item.CurrentRankId,TEXT("")).Contains(Query,ESearchCase::IgnoreCase) &&
+            !InventoryLabel(TEXT("item_quality"),Row.Item.QualityId,TEXT("")).Contains(Query,ESearchCase::IgnoreCase)) continue;
+        Matches.Add(&Row);
+    }
+    Matches.Sort([](const FOGOwnedInventoryItem& A,const FOGOwnedInventoryItem& B)
+    { const int32 Order=A.DisplayName.Compare(B.DisplayName,ESearchCase::IgnoreCase);
+      return Order!=0?Order<0:A.Item.ItemId.ToString()<B.Item.ItemId.ToString(); });
+    const int32 LastPage=Matches.IsEmpty()?0:(Matches.Num()-1)/InventoryItemsPerPage;
+    InventoryPage=FMath::Clamp(InventoryPage,0,LastPage);
+    AddMessage(Rows,FString::Printf(TEXT("%s of %s items"),*FText::AsNumber(Matches.Num()).ToString(),*FText::AsNumber(Snapshot.Items.Num()).ToString()),16,InventoryMuted);
+    if (Matches.IsEmpty()) { AddMessage(Rows,TEXT("No belongings match your current filters."),17,InventoryMuted); return; }
+    const int32 Start=InventoryPage*InventoryItemsPerPage;
+    for (int32 I=Start;I<FMath::Min(Start+InventoryItemsPerPage,Matches.Num());++I)
+    {
+        const auto& Row=*Matches[I];
+        FString Caption=InventoryItemLabel(Snapshot,Row);
+        if (!Row.Bindings.IsEmpty()) Caption+=TEXT("  ·  Equipped");
+        FOGItemDurabilityState Condition; FString Problem;
+        if (FOGItemDurabilityState::Read(Row.Item.DurabilityStateJson,Condition,Problem) && Condition.bBroken) Caption+=TEXT("  ·  Broken");
+        auto* Actions=WidgetTree->ConstructWidget<UWrapBox>(); Rows->AddChildToVerticalBox(Actions);
+        AddCompactAction(Actions,Caption,TEXT("inventory/item/")+Row.Item.ItemId.ToString(),InventorySelectedItemId==Row.Item.ItemId);
+    }
+    auto* Paging=WidgetTree->ConstructWidget<UWrapBox>(); Rows->AddChildToVerticalBox(Paging);
+    if (InventoryPage>0) AddCompactAction(Paging,TEXT("Previous"),TEXT("inventory/previous"));
+    AddMessage(Rows,FString::Printf(TEXT("Page %d of %d"),InventoryPage+1,LastPage+1),15,InventoryMuted);
+    if (InventoryPage<LastPage) AddCompactAction(Paging,TEXT("Next"),TEXT("inventory/next"));
+}
+
 void UOGGate12NativeRulerWidget::BuildInventory()
 {
+    InventoryItemRows.Reset();
     if (!Content || !WidgetTree) return;
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
@@ -178,10 +251,11 @@ void UOGGate12NativeRulerWidget::BuildInventory()
     if (!Session->ReadOwnedInventory(Snapshot, Error))
     {
         ClearInventoryReview();
-        AddMessage(Body, TEXT("Inventory unavailable: ") + Error, 17, InventoryWarning);
+        AddMessage(Body,InventoryProblem(Error,TEXT("Your belongings could not be opened. Return home and try again.")),17,InventoryWarning);
         return;
     }
-    if (!Snapshot.Availability.IsEmpty()) AddMessage(Body, Snapshot.Availability, 17, InventoryMuted);
+    if (!Snapshot.Availability.IsEmpty())
+        AddMessage(Body,InventoryProblem(Snapshot.Availability,TEXT("Equipment changes are currently unavailable. Finish any active encounter or check the installed character content.")),17,InventoryMuted);
     AddMessage(Body, TEXT("EQUIPMENT TARGET"), 20, InventorySilver);
     if (Snapshot.bHasTarget)
     {
@@ -223,8 +297,22 @@ void UOGGate12NativeRulerWidget::BuildInventory()
         AddMessage(Body, TEXT("Equipment details changed. Review the current item and slot again."), 17, InventoryWarning);
     }
 
-    BuildObjectActions(Body,*Session);
-    if (!PendingObjectReview.ConfirmationToken.IsEmpty()) return;
+    const auto* Selected = Snapshot.Items.FindByPredicate([&](const auto& I) { return I.Item.ItemId == InventorySelectedItemId; });
+    if (InventorySelectedItemId.IsValid() && !Selected) { InventorySelectedItemId=FOGEntityId(); ClearInventoryReview(); }
+    if (!PendingObjectReview.ConfirmationToken.IsEmpty()) { BuildObjectActions(Body,*Session); return; }
+    auto* Sections=WidgetTree->ConstructWidget<UWrapBox>(); Body->AddChildToVerticalBox(Sections)->SetPadding(FMargin(0,10));
+    AddCompactAction(Sections,TEXT("Belongings"),TEXT("inventory/section/0"),InventorySection==0);
+    AddCompactAction(Sections,TEXT("Equipment"),TEXT("inventory/section/1"),InventorySection==1);
+    AddCompactAction(Sections,ObjectActionCounterpartyId.IsValid()?TEXT("Offers"):TEXT("Craft & services"),TEXT("inventory/section/2"),InventorySection==2);
+    AddCompactAction(Sections,TEXT("Production"),TEXT("inventory/section/3"),InventorySection==3);
+    if (InventorySection==3) { BuildProduction(Body,*Session); return; }
+    if (InventorySection==2)
+    {
+        if (Selected) AddMessage(Body,TEXT("Selected item: ")+InventoryItemLabel(Snapshot,*Selected),17,InventoryText);
+        BuildObjectActions(Body,*Session); return;
+    }
+    if (InventorySection==1)
+    {
     AddMessage(Body, TEXT("EQUIPMENT SLOTS"), 20, InventorySilver);
     if (!Snapshot.bHasTarget) AddMessage(Body, TEXT("Choose a character to inspect its slots."), 16, InventoryMuted);
     for (const auto& EquipmentSlot : Snapshot.Slots)
@@ -241,21 +329,49 @@ void UOGGate12NativeRulerWidget::BuildInventory()
             FOGOwnedEquipmentPreview Removal;
             if (Session->ReviewOwnedEquipment(EquipmentSlot.SlotId, EquipmentSlot.Binding.ItemId, true, Removal, Error) && Removal.bCanApply)
                 AddAction(Body, TEXT("REVIEW UNEQUIP"), TEXT("inventory/unequip/") + EquipmentSlot.SlotId.ToString());
-            else if (!Error.IsEmpty()) AddMessage(Body, Error, 15, InventoryMuted);
+            else if (!Error.IsEmpty()) AddMessage(Body,InventoryProblem(Error,TEXT("This item cannot be removed right now.")),15,InventoryMuted);
         }
     }
-    AddMessage(Body, FString::Printf(TEXT("OWNED ITEMS / %d"), Snapshot.Items.Num()), 20, InventorySilver);
-    if (Snapshot.Items.IsEmpty())
-        AddMessage(Body, TEXT("No owned item instances are recorded for this Ruler or its Manifestations."), 17, InventoryMuted);
-    const auto* Selected = Snapshot.Items.FindByPredicate([&](const auto& I) { return I.Item.ItemId == InventorySelectedItemId; });
-    if (InventorySelectedItemId.IsValid() && !Selected) InventorySelectedItemId = FOGEntityId();
-    for (const auto& Item : Snapshot.Items)
-        AddAction(Body, InventoryItemLabel(Snapshot, Item) + (Item.Bindings.IsEmpty() ? TEXT("") : TEXT(" [EQUIPPED]")),
-            TEXT("inventory/item/") + Item.Item.ItemId.ToString());
-    if (!Selected) return;
+    }
+    if (InventorySection==0)
+    {
+        auto* Search=WidgetTree->ConstructWidget<UEditableTextBox>(); FOGNativeUiStyle::StyleSearch(*Search);
+        Search->SetHintText(NSLOCTEXT("NoWorld","InventorySearch","Search belongings by name or grade"));
+        Search->SetText(FText::FromString(InventorySearch));
+        Body->AddChildToVerticalBox(Search)->SetPadding(FMargin(0,8));
+        Search->OnTextChanged.AddDynamic(this,&ThisClass::HandleInventorySearchChanged);
+        auto* Filters=WidgetTree->ConstructWidget<UWrapBox>(); Body->AddChildToVerticalBox(Filters);
+        static const TCHAR* Captions[]={TEXT("All"),TEXT("Unequipped"),TEXT("Equipped"),TEXT("Selected character")};
+        for (int32 I=0;I<4;++I) AddCompactAction(Filters,Captions[I],FString::Printf(TEXT("inventory/filter/%d"),I),InventoryFilter==I);
+        auto* Items=WidgetTree->ConstructWidget<UVerticalBox>(); Body->AddChildToVerticalBox(Items);
+        InventoryItemRows=Items; RebuildInventoryItemRows();
+    }
+    if (!Selected)
+    {
+        if (InventorySection==1) AddAction(Body,TEXT("CHOOSE AN ITEM"),TEXT("inventory/section/0"));
+        return;
+    }
     AddMessage(Body, TEXT("OWNED ITEM"), 21, InventorySilver);
     AddMessage(Body, InventoryItemLabel(Snapshot, *Selected), 20, InventoryText);
     AddMessage(Body, TEXT("Owner: ") + InventoryCopyLabel(Session, Selected->Item.OwnerEntityId), 16, InventoryMuted);
+    AddMessage(Body,InventoryLabel(TEXT("item_rank"),Selected->Item.CurrentRankId,TEXT("Rank unavailable"))+TEXT("  ·  ")+
+        InventoryLabel(TEXT("item_quality"),Selected->Item.QualityId,TEXT("Quality unavailable")),17,InventoryText);
+    FOGItemDurabilityState Condition; FString ConditionError;
+    if (FOGItemDurabilityState::Read(Selected->Item.DurabilityStateJson,Condition,ConditionError))
+        AddMessage(Body,Condition.bBroken?FString(TEXT("Broken")):FString::Printf(TEXT("Condition %.2f%%"),Condition.ConditionBps/100.0),17,Condition.bBroken?InventoryWarning:InventoryText);
+    else AddMessage(Body,InventoryProblem(ConditionError,TEXT("Condition unavailable.")),16,InventoryMuted);
+    if (auto* Core=GI->GetSubsystem<UOGGameCoreSubsystem>())
+        if (auto* Store=Core->GetWorldStore(); Store && Store->IsOpen() && !Store->IsWriteTransactionActive())
+        {
+            FOGContainerContentRecord Placement; FString Problem;
+            if (FOGPhysicalItemStack::Read(*Store,Selected->Item,Placement,Problem))
+                AddMessage(Body,TEXT("Quantity: ")+FText::AsNumber(Placement.Amount).ToString(),17,InventoryText);
+            else AddMessage(Body,InventoryProblem(Problem,TEXT("Quantity unavailable.")),16,InventoryMuted);
+            bool Available=false; FString Reason;
+            if (FOGPhysicalItemStack::ReadCustodyAvailability(*Store,Selected->Item,Available,Reason,Problem) && !Available)
+                AddMessage(Body,TEXT("This item is currently committed or unavailable for use."),17,InventoryWarning);
+        }
+    AddAction(Body,TEXT("USE, REPAIR OR DEVELOP"),TEXT("inventory/section/2"));
     TArray<FString> ItemChronicle;
     FString ChronicleError;
     if (Session->ReadOwnedItemChronicle(Selected->Item.ItemId,ItemChronicle,ChronicleError) && !ItemChronicle.IsEmpty())
@@ -263,8 +379,8 @@ void UOGGate12NativeRulerWidget::BuildInventory()
         AddMessage(Body,TEXT("RECENT ITEM HISTORY"),18,InventorySilver);
         for (const auto& Row:ItemChronicle) AddMessage(Body,Row,15,InventoryMuted);
     }
-    if (!Selected->Modifiers.IsEmpty())
-        AddMessage(Body, FString::Printf(TEXT("Stored modifiers: %d"), Selected->Modifiers.Num()), 15, InventoryMuted);
+    for (const auto& Modifier:Selected->Modifiers)
+        AddMessage(Body,InventoryLabel(TEXT("item_modifier"),Modifier.ModifierId,TEXT("Recorded item property")),16,InventoryMuted);
     for (const auto& Binding : Selected->Bindings)
     {
         const auto* LocatedSlot = Snapshot.Slots.FindByPredicate([&](const auto& S) { return S.SlotId == Binding.SlotId; });
@@ -285,7 +401,7 @@ void UOGGate12NativeRulerWidget::BuildInventory()
             else AddMessage(Body, EquipmentSlot.DisplayName + TEXT(": ") + FString::Join(Option.MissingRequirements, TEXT(" ")),
                 15, InventoryMuted);
         }
-        else if (!Error.IsEmpty()) AddMessage(Body, EquipmentSlot.DisplayName + TEXT(": ") + Error, 15, InventoryMuted);
+        else if (!Error.IsEmpty()) AddMessage(Body,EquipmentSlot.DisplayName+TEXT(": ")+InventoryProblem(Error,TEXT("Equipment unavailable.")),15,InventoryMuted);
     }
 }
 
@@ -298,13 +414,14 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
     const bool EquipmentConfirm = Action.StartsWith(TEXT("inventory/confirm/"));
     const bool ObjectConfirm = Action.StartsWith(TEXT("inventory/object/confirm/"));
     const bool StorageConfirm = Action.StartsWith(TEXT("inventory/storage/confirm/"));
+    const bool WorkConfirm = Action.StartsWith(TEXT("inventory/work/confirm/"));
     if (Action == TEXT("inventory/confirm") || Action == TEXT("inventory/object/confirm") ||
         Action == TEXT("inventory/storage/confirm")) return;
-    if (EquipmentConfirm || ObjectConfirm || StorageConfirm)
+    if (EquipmentConfirm || ObjectConfirm || StorageConfirm || WorkConfirm)
     {
-        const auto& Request = StorageConfirm ? PendingStorageRequestId :
+        const auto& Request = WorkConfirm ? PendingWorkRequestId : StorageConfirm ? PendingStorageRequestId :
             EquipmentConfirm ? PendingEquipmentRequestId : PendingObjectRequestId;
-        const FString Prefix = StorageConfirm ? TEXT("inventory/storage/confirm/") :
+        const FString Prefix = WorkConfirm ? TEXT("inventory/work/confirm/") : StorageConfirm ? TEXT("inventory/storage/confirm/") :
             EquipmentConfirm ? TEXT("inventory/confirm/") : TEXT("inventory/object/confirm/");
         if (!Request.IsValid() || Action != Prefix + Request.ToString()) return;
         if (SynchronizeInventoryContext(&Session)) { BuildCurrentPage(); return; }
@@ -324,6 +441,27 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
     else if (Action == TEXT("inventory/close")) ResetInventoryUi();
     else if (!bInventoryOpen || !Session.IsBoundToStoredRuler())
         Error = TEXT("Open this Ruler's inventory before reviewing equipment.");
+    else if (Action.StartsWith(TEXT("inventory/section/")) || Action.StartsWith(TEXT("inventory/filter/")))
+    {
+        const bool bSection=Action.StartsWith(TEXT("inventory/section/"));
+        int32 Index=INDEX_NONE;
+        if (LexTryParseString(Index,*Action.Mid(bSection?18:17)) && Index>=0 && Index<4)
+        {
+            ClearInventoryReview();
+            if (bSection) InventorySection=Index;
+            else { InventoryFilter=Index; InventoryPage=0; }
+        }
+    }
+    else if (Action==TEXT("inventory/previous") || Action==TEXT("inventory/next"))
+    {
+        InventoryPage=FMath::Max(0,InventoryPage+(Action==TEXT("inventory/next")?1:-1));
+    }
+    else if (Action.StartsWith(TEXT("inventory/action-filter/")))
+    {
+        int32 Index=INDEX_NONE;
+        if (LexTryParseString(Index,*Action.Mid(24)) && Index>=0 && Index<=5)
+        { ClearInventoryReview(); InventoryActionFilter=Index; }
+    }
     else if (Action == TEXT("inventory/targets"))
     {
         ClearInventoryReview();
@@ -362,6 +500,50 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
     else if (Action == TEXT("inventory/cancel")) ClearInventoryReview();
     else if (Action == TEXT("inventory/object/leave"))
     { ClearInventoryReview(); ClearObjectActionCounterparty(); }
+    else if (Action.StartsWith(TEXT("inventory/work/")))
+    {
+        if (InventorySection!=3 || Session.CurrentDestination!=EOGRulerPrimaryDestination::Home) return;
+        auto* GI=GetGameInstance(); auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
+        if (!Store) Error=TEXT("The World is unavailable.");
+        else if (Action==TEXT("inventory/work/next") || Action==TEXT("inventory/work/previous"))
+        {
+            ClearInventoryReview();
+            if (Action.EndsWith(TEXT("/next")) && WorkNext.EventId.IsValid()) { WorkBack.Add(WorkBefore); WorkBefore=WorkNext; }
+            else if (Action.EndsWith(TEXT("/previous")) && !WorkBack.IsEmpty()) WorkBefore=WorkBack.Pop();
+        }
+        else if (WorkConfirm)
+        {
+            const auto Review=PendingWorkReview; const auto Request=PendingWorkRequestId; const bool Collect=bPendingWorkCollect;
+            const auto Owner=Session.BoundRulerId; ClearInventoryReview();
+            FOGOwnedObjectWorkView Current;
+            if (!FOGObjectActionService(*Store).ReadOwnedWork(Review.ProjectId,Owner,Core->GetCanonicalWorldTick(),Current,Error) ||
+                Current.Witness!=Review.Witness || !(Collect?Current.bMayCollect:Current.bMayCancel))
+                Error=TEXT("This order or its property changed. Review it again.");
+            else
+            {
+                FOGWorldStrategicCommand Command; Command.RequestId=Request; Command.SubjectId=Review.ProjectId;
+                Command.Action=Collect?EOGWorldStrategicAction::CollectObjectWorkEscrow:EOGWorldStrategicAction::CancelObjectWork;
+                FOGWorldStrategicCommandResult Result;
+                const bool Applied=Core->ExecuteWorldStrategicCommand(Command,Result,Error);
+                if (!IsValid(Core) || !Core->IsCoreReady() || Core->GetWorldStore()!=Store || !IsValid(&Session) ||
+                    Session.BoundRulerId!=Owner || Session.CurrentDestination!=EOGRulerPrimaryDestination::Home || !bInventoryOpen) return;
+                if (Applied) { Error.Reset(); InventoryFeedback=Collect?TEXT("Collection recorded. Review remaining property below."):TEXT("Cancellation recorded."); }
+                else if (Error.IsEmpty()) Error=TEXT("The work action was not accepted.");
+            }
+        }
+        else
+        {
+            const FString CancelPrefix=TEXT("inventory/work/cancel/"), CollectPrefix=TEXT("inventory/work/collect/");
+            const bool Collect=Action.StartsWith(CollectPrefix); FGuid Project;
+            ClearInventoryReview();
+            if (!(Collect || Action.StartsWith(CancelPrefix)) || !FGuid::Parse(Action.Mid(Collect?CollectPrefix.Len():CancelPrefix.Len()),Project) ||
+                !FOGObjectActionService(*Store).ReadOwnedWork(FOGEntityId(Project),Session.BoundRulerId,Core->GetCanonicalWorldTick(),PendingWorkReview,Error) ||
+                !(Collect?PendingWorkReview.bMayCollect:PendingWorkReview.bMayCancel))
+                Error=TEXT("This order no longer supports that action.");
+            else { PendingWorkRequestId=FOGEntityId::NewId(); bPendingWorkCollect=Collect; }
+        }
+    }
     else if (StorageConfirm)
     {
         const auto Review=PendingStorageReview;
@@ -401,8 +583,10 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
             Error=TEXT("This World offer is no longer available. Return to the counterparty.");
         else if (Session.ConfirmOwnedObjectAction(Review,Request,Error))
         {
-            InventoryRefreshWarning=Error; Error.Reset();
-            InventoryFeedback=Review.DisplayName.ToString()+TEXT(" completed.");
+            InventoryRefreshWarning=Error.IsEmpty()?FString():InventoryProblem(Error,TEXT("Your action was saved. Some views need refreshing."));
+            Error.Reset();
+            // The canonical executor may start a lasting Project rather than produce output immediately.
+            InventoryFeedback=Review.DisplayName.ToString()+TEXT(" — accepted. Check your belongings or Production for the result.");
         }
     }
     else if (Action.StartsWith(TEXT("inventory/object/review/")))
@@ -453,7 +637,7 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
             Error = TEXT("Review an equipment change before confirming.");
         else if (Session.ConfirmOwnedEquipment(Review, Request, Error))
         {
-            InventoryRefreshWarning = Error;
+            InventoryRefreshWarning=Error.IsEmpty()?FString():InventoryProblem(Error,TEXT("Your equipment change was saved. Some views need refreshing."));
             Error.Reset();
             InventoryFeedback = Review.bUnequip ? TEXT("Unequip saved. The item remains owned.") :
                 TEXT("Equipment change saved for the selected owned copy.");
@@ -463,9 +647,9 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
     if (!Error.IsEmpty())
     {
         ClearInventoryReview();
-        InventoryFeedback = Error;
+        InventoryFeedback=InventoryProblem(Error,TEXT("This action could not be completed. Review the current item, character and requirements before trying again."));
         bInventoryFeedbackError = true;
-        if (!bInventoryOpen) LastUiError = Error;
+        if (!bInventoryOpen) LastUiError=InventoryFeedback;
     }
     BuildCurrentPage();
 }
@@ -519,7 +703,7 @@ bool UOGGate12NativeRulerWidget::OpenWorldObjectActions(const FOGEntityId& Count
     { Error=TEXT("No offers are available from this World source."); return false; }
     if (!Session->ReturnToRuler(Error) || !Session->Navigate(EOGRulerPrimaryDestination::Home,Error)) return false;
     ResetInventoryUi(); bInventoryOpen=true; SynchronizeInventoryContext(Session);
-    ObjectActionCounterpartyId=Counterparty;
+    ObjectActionCounterpartyId=Counterparty; InventorySection=2;
     WorldObjectOfferReceiver=PhysicalReceiver;
     WorldObjectOfferLease=SourceLease;
     // The local offer cannot silently migrate with a resident after the
@@ -530,6 +714,69 @@ bool UOGGate12NativeRulerWidget::OpenWorldObjectActions(const FOGEntityId& Count
     BuildCurrentPage();
     return true;
 }
+void UOGGate12NativeRulerWidget::BuildProduction(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session)
+{
+    auto* GI=GetGameInstance(); auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
+    if (!Store || !Session.IsBoundToStoredRuler()) return;
+    FOGObjectActionService Service(*Store); FString Error;
+    const auto Tick=Core->GetCanonicalWorldTick();
+    auto Render=[&](const FOGOwnedObjectWorkView& V)
+    {
+        auto* Card=WidgetTree->ConstructWidget<UVerticalBox>();
+        Parent->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,Card,EOGNativeSurface::Panel))->SetPadding(FMargin(0,6));
+        AddMessage(Card,V.DisplayName,21,InventorySilver);
+        const TCHAR* Status=V.Status==EOGProjectStatus::Completed?TEXT("Completed"):
+            V.Status==EOGProjectStatus::Failed?TEXT("Failed"):V.Status==EOGProjectStatus::Cancelled?TEXT("Cancelled"):
+            V.Phase==TEXT("working")?TEXT("In progress"):V.Phase==TEXT("interrupted")?TEXT("Interrupted"):TEXT("Awaiting work");
+        AddMessage(Card,FString(Status)+FString::Printf(TEXT(" · %.1f%%"),V.ProgressBps/100.0),17,InventoryText);
+        if (!V.bDefinitionAvailable) AddMessage(Card,TEXT("Install the required content version before managing this order."),16,InventoryWarning);
+        else if (V.bCommission) AddMessage(Card,TEXT("Commissioned service"),16,InventoryMuted);
+        else AddMessage(Card,InventoryCopyLabel(&Session,V.AssigneeId),16,InventoryMuted);
+        if (V.HeldItemStacks>0) AddMessage(Card,FString::Printf(TEXT("%d item stacks retained for you"),V.HeldItemStacks),16,InventoryMuted);
+        if (V.FinishedItemStacks>0) AddMessage(Card,FString::Printf(TEXT("%d item stacks awaiting collection"),V.FinishedItemStacks),16,InventorySuccess);
+        for (const auto& Resource:V.HeldResources)
+            AddMessage(Card,InventoryLabel(TEXT("resource"),Resource.Key,TEXT("Resource"))+TEXT(" retained · ")+FText::AsNumber(Resource.Value).ToString(),16,InventoryMuted);
+        if (!V.bPresent && (V.HeldItemStacks>0 || V.FinishedItemStacks>0))
+            AddMessage(Card,TEXT("Physical collection requires an available representative at the worksite."),16,InventoryWarning);
+        return Card;
+    };
+    AddMessage(Parent,TEXT("PRODUCTION & COMMISSIONS"),22,InventorySilver);
+    if (PendingWorkRequestId.IsValid())
+    {
+        FOGOwnedObjectWorkView Fresh;
+        if (Service.ReadOwnedWork(PendingWorkReview.ProjectId,Session.BoundRulerId,Tick,Fresh,Error) &&
+            Fresh.Witness==PendingWorkReview.Witness && (bPendingWorkCollect?Fresh.bMayCollect:Fresh.bMayCancel))
+        {
+            auto* Card=Render(Fresh);
+            if (bPendingWorkCollect)
+                AddMessage(Card,TEXT("Collect only property still retained by this order. Already spent or transferred materials are not returned."),17,InventoryMuted);
+            else
+                AddMessage(Card,Fresh.Cancellation==EOGObjectEscrowDisposition::Forfeit?
+                    TEXT("Cancelling forfeits the retained materials covered by this order."):
+                    Fresh.Cancellation==EOGObjectEscrowDisposition::Return?TEXT("The cancellation terms return remaining property where collection is possible."):
+                    TEXT("Remaining property stays with the order until collection is possible."),17,InventoryWarning);
+            AddAction(Card,bPendingWorkCollect?TEXT("CONFIRM COLLECTION"):TEXT("CONFIRM CANCELLATION"),
+                TEXT("inventory/work/confirm/")+PendingWorkRequestId.ToString());
+            AddAction(Card,TEXT("BACK TO PRODUCTION"),TEXT("inventory/cancel")); return;
+        }
+        ClearInventoryReview(); AddMessage(Parent,TEXT("Order details changed. Review the current order again."),17,InventoryWarning);
+    }
+    TArray<FOGOwnedObjectWorkView> Rows; int32 Unavailable=0;
+    if (!Service.ListOwnedWorkPage(Session.BoundRulerId,Tick,WorkBefore,Rows,WorkNext,Unavailable,Error))
+    { AddMessage(Parent,InventoryProblem(Error,TEXT("Production history is unavailable. Try opening it again.")),17,InventoryWarning); return; }
+    if (Rows.IsEmpty()) AddMessage(Parent,TEXT("No production orders on this page."),17,InventoryMuted);
+    if (Unavailable>0) AddMessage(Parent,FString::Printf(TEXT("%d orders could not be opened."),Unavailable),16,InventoryWarning);
+    for (const auto& V:Rows)
+    {
+        auto* Card=Render(V);
+        if (V.bMayCancel) AddAction(Card,TEXT("REVIEW CANCELLATION"),TEXT("inventory/work/cancel/")+V.ProjectId.ToString());
+        if (V.bMayCollect) AddAction(Card,TEXT("REVIEW COLLECTION"),TEXT("inventory/work/collect/")+V.ProjectId.ToString());
+    }
+    if (!WorkBack.IsEmpty()) AddAction(Parent,TEXT("NEWER ORDERS"),TEXT("inventory/work/previous"));
+    if (WorkNext.EventId.IsValid()) AddAction(Parent,TEXT("OLDER ORDERS"),TEXT("inventory/work/next"));
+}
+
 void UOGGate12NativeRulerWidget::BuildStorage(UVerticalBox* Parent,
     UOGGate12RulerSessionSubsystem& Session,const FOGEntityId& SelectedItem)
 {
@@ -553,7 +800,8 @@ void UOGGate12NativeRulerWidget::BuildStorage(UVerticalBox* Parent,
             {
                 const int64 Limit=Fresh.Capacity.FindChecked(Dimension);
                 const FString Maximum=Limit<0?FString(TEXT("Unlimited")):FText::AsNumber(Limit).ToString();
-                AddMessage(Parent,Dimension.ToString()+TEXT("  ")+FText::AsNumber(Fresh.Before.FindRef(Dimension)).ToString()+
+                const FString Label=InventoryLabel(TEXT("storage_capacity"),FOGContentId(Dimension.ToString()),TEXT("Capacity"));
+                AddMessage(Parent,Label+TEXT("  ")+FText::AsNumber(Fresh.Before.FindRef(Dimension)).ToString()+
                     TEXT(" → ")+FText::AsNumber(Fresh.After.FindRef(Dimension)).ToString()+TEXT(" / ")+Maximum,16,InventoryText);
             }
             AddAction(Parent,TEXT("CONFIRM MOVE"),TEXT("inventory/storage/confirm/")+PendingStorageRequestId.ToString());
@@ -561,11 +809,11 @@ void UOGGate12NativeRulerWidget::BuildStorage(UVerticalBox* Parent,
             return;
         }
         ClearInventoryReview();
-        AddMessage(Parent,Error.IsEmpty()?FString(TEXT("Storage changed. Review the move again.")):Error,16,InventoryWarning);
+        AddMessage(Parent,InventoryProblem(Error,TEXT("Storage changed. Review the move again.")),16,InventoryWarning);
     }
     TArray<FOGInventoryStorageMove> Options;
     if (!Session.ReadOwnedStorage(SelectedItem,Options,Error))
-    { if (!Error.IsEmpty()) AddMessage(Parent,Error,16,InventoryWarning); return; }
+    { AddMessage(Parent,InventoryProblem(Error,TEXT("Storage could not be opened.")),16,InventoryWarning); return; }
     if (Options.IsEmpty()) AddMessage(Parent,TEXT("This owner has no stored compartments."),16,InventoryMuted);
     for (const auto& Option:Options)
     {
@@ -579,7 +827,7 @@ void UOGGate12NativeRulerWidget::BuildStorage(UVerticalBox* Parent,
 
 void UOGGate12NativeRulerWidget::BuildObjectActions(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session)
 {
-    AddMessage(Parent,ObjectActionCounterpartyId.IsValid()?TEXT("AVAILABLE OFFERS"):TEXT("CRAFT / USE / REPAIR / ENHANCE"),20,InventorySilver);
+    AddMessage(Parent,ObjectActionCounterpartyId.IsValid()?TEXT("AVAILABLE OFFERS"):TEXT("CRAFT & SERVICES"),20,InventorySilver);
     if (ObjectActionCounterpartyId.IsValid()) AddAction(Parent,TEXT("LEAVE TRADE"),TEXT("inventory/object/leave"));
     if (!HasCurrentWorldObjectOffer())
     {
@@ -621,7 +869,7 @@ void UOGGate12NativeRulerWidget::BuildObjectActions(UVerticalBox* Parent,UOGGate
             }
             if (Fresh.bGrantsPractice)
             {
-                const auto Grade=[](const FOGContentId& Id){return Id.IsEmpty()?FString(TEXT("Unranked")):Id.ToString();};
+                const auto Grade=[](const FOGContentId& Id){return Id.IsEmpty()?FString(TEXT("Unranked")):InventoryLabel(TEXT("proficiency_grade"),Id,TEXT("Recorded grade"));};
                 AddMessage(Parent,InventoryCopyLabel(&Session,Fresh.Context.PracticingManifestationId)+TEXT(" / ")+
                     Fresh.PracticeToolName.ToString()+TEXT(" practice"),17,InventorySuccess);
                 if (Fresh.PracticeBefore.GradeId!=Fresh.PracticeAfter.GradeId)
@@ -631,11 +879,11 @@ void UOGGate12NativeRulerWidget::BuildObjectActions(UVerticalBox* Parent,UOGGate
             }
             if (Fresh.bEnhancesSubject)
             {
-                const auto Grade=[](const FOGContentId& Id){return Id.IsEmpty()?FString(TEXT("Ungraded")):Id.ToString();};
-                AddMessage(Parent,TEXT("Item Rank  ")+Grade(Fresh.SubjectBefore.CurrentRankId)+TEXT(" → ")+
-                    Grade(Fresh.EnhancedRankId),17,InventorySuccess);
-                AddMessage(Parent,TEXT("Item Quality  ")+Grade(Fresh.SubjectBefore.QualityId)+TEXT(" → ")+
-                    Grade(Fresh.EnhancedQualityId),17,InventorySuccess);
+                const auto Grade=[](FName Kind,const FOGContentId& Id){return Id.IsEmpty()?FString(TEXT("Ungraded")):InventoryLabel(Kind,Id,TEXT("Recorded grade"));};
+                AddMessage(Parent,TEXT("Item Rank  ")+Grade(TEXT("item_rank"),Fresh.SubjectBefore.CurrentRankId)+TEXT(" → ")+
+                    Grade(TEXT("item_rank"),Fresh.EnhancedRankId),17,InventorySuccess);
+                AddMessage(Parent,TEXT("Item Quality  ")+Grade(TEXT("item_quality"),Fresh.SubjectBefore.QualityId)+TEXT(" → ")+
+                    Grade(TEXT("item_quality"),Fresh.EnhancedQualityId),17,InventorySuccess);
                 AddMessage(Parent,TEXT("This item keeps its identity, condition and history."),16,InventoryMuted);
             }
             if (Fresh.bRestoresHealth)
@@ -657,10 +905,23 @@ void UOGGate12NativeRulerWidget::BuildObjectActions(UVerticalBox* Parent,UOGGate
     }
     TArray<FOGObjectActionPreview> Actions;
     if (!Session.ReadOwnedObjectActions(InventorySelectedItemId,ObjectActionCounterpartyId,Actions,Error))
-    { AddMessage(Parent,Error,16,InventoryWarning); return; }
+    { AddMessage(Parent,InventoryProblem(Error,TEXT("Available actions could not be opened. Check your selected character and try again.")),16,InventoryWarning); return; }
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Filters=WidgetTree->ConstructWidget<UWrapBox>(); Parent->AddChildToVerticalBox(Filters);
+    static const TCHAR* Captions[]={TEXT("All"),TEXT("Known recipes"),TEXT("Use"),TEXT("Repair"),TEXT("Enhance"),TEXT("Exchange")};
+    for (int32 I=0;I<6;++I) AddCompactAction(Filters,Captions[I],FString::Printf(TEXT("inventory/action-filter/%d"),I),InventoryActionFilter==I);
     Actions.RemoveAll([&](const auto& Action)
-        { return !HasCurrentWorldObjectOffer(Action.ActionId) || !HasCurrentWorldOfferQuote(Action); });
-    if (Actions.IsEmpty()) AddMessage(Parent,TEXT("No actions are available for the current selection."),16,InventoryMuted);
+    {
+        if (!HasCurrentWorldObjectOffer(Action.ActionId) || !HasCurrentWorldOfferQuote(Action)) return true;
+        const auto* Definition=Library?Cast<UOGObjectActionDefinition>(Library->Resolve(TEXT("object_action"),Action.ActionId)):nullptr;
+        if (!Definition) return true;
+        // A local undiscovered recipe must not reveal its name, ingredients or effects.
+        if (!ObjectActionCounterpartyId.IsValid() && Definition->RequiredRecipeDiscoveryId.IsValid() && !Action.RecipeKnowledgeSourceEventId.IsValid()) return true;
+        if (InventoryActionFilter==0) return false;
+        const EOGObjectActionKind Kinds[]={EOGObjectActionKind::Craft,EOGObjectActionKind::Use,EOGObjectActionKind::Repair,EOGObjectActionKind::Enhance,EOGObjectActionKind::Exchange};
+        return Definition->Kind!=Kinds[InventoryActionFilter-1];
+    });
+    if (Actions.IsEmpty()) AddMessage(Parent,TEXT("No actions match the selected category and current circumstances."),16,InventoryMuted);
     for (const auto& Action:Actions)
     {
         if (Action.bCanApply) AddAction(Parent,Action.DisplayName.ToString(),TEXT("inventory/object/review/")+Action.ActionId.ToString());

@@ -6,7 +6,7 @@
 namespace
 {
 bool CountPulses(const FOGNativeAbilityEffectOperation& Op,const FOGNativeEffectInstance& I,
-    const FOGTurnBattleState& State,int64& Count,FString& Error)
+    const FOGNativeEffectDefinition& D,const FOGTurnBattleState& State,int64& Count,FString& Error)
 {
     Count=0;
     if (Op.DetonationPulsePolicy==EOGNativeDetonationPulsePolicy::ExplicitCount)
@@ -17,6 +17,17 @@ bool CountPulses(const FOGNativeAbilityEffectOperation& Op,const FOGNativeEffect
     }
     if (Op.DetonationPulsePolicy!=EOGNativeDetonationPulsePolicy::RemainingScheduled)
     { Error=TEXT("Detonation lost its authored pulse policy."); return false; }
+    if (I.bUsesExactClock)
+    {
+        int64 WorldUnits=0,ActionUnits=0;
+        if (!D.ReadClockUnits(WorldUnits,ActionUnits,Error) || ActionUnits<=0 ||
+            I.ExactClockRemainingUnits<0 || I.ExactClockNextPulseUnits<0)
+        { if (Error.IsEmpty()) Error=TEXT("Remaining-schedule detonation needs the actual finite duration and periodic phase."); return false; }
+        if (I.ExactClockNextPulseUnits>I.ExactClockRemainingUnits) return true;
+        const int64 Later=(I.ExactClockRemainingUnits-I.ExactClockNextPulseUnits)/ActionUnits;
+        if (Later==MAX_int64) { Error=TEXT("The exact remaining pulse count cannot be represented."); return false; }
+        Count=Later+1; return true;
+    }
     if (State.ExecutionMode==EOGCombatExecutionMode::Turn)
     {
         if (I.RemainingActions<=0)
@@ -61,7 +72,7 @@ bool FOGTurnBattle::ExecuteNativeEffectDetonation(const FOGResolvedCombatAction&
     {
         if (I.EffectId!=Op.Id || (Op.bOnlyOwnSource && !IsNativeEffectExclusivelyOwned(*D,I,Action.SourceUnitId))) continue;
         int64 Pulses=0;
-        if (!CountPulses(Op,I,State,Pulses,Error)) return false;
+        if (!CountPulses(Op,I,*D,State,Pulses,Error)) return false;
         if (Pulses>0) Inputs.Add({I.InstanceId,Pulses});
     }
     if (Inputs.IsEmpty() || !FOGCombatMath::RollBasisPoints(Op.ApplicationChanceBps,Rng)) return true;
@@ -74,7 +85,7 @@ bool FOGTurnBattle::ExecuteNativeEffectDetonation(const FOGResolvedCombatAction&
         if (At==INDEX_NONE) continue;
         const auto Snapshot=Current->NativeEffects[At];
         int64 Pulses=0;
-        if (!CountPulses(Op,Snapshot,State,Pulses,Error)) return false;
+        if (!CountPulses(Op,Snapshot,*D,State,Pulses,Error)) return false;
         if (Pulses<=0) continue;
         const bool Original=Op.DetonationCredit==EOGNativeDetonationCredit::OriginalEffectSource;
         if (!Original && Op.DetonationCredit!=EOGNativeDetonationCredit::ActingSource)

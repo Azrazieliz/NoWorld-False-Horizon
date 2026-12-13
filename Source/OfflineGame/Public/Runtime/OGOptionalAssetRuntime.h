@@ -35,6 +35,7 @@ private:
     IOGWorldStore& Store;
     FOGOptionalPackageHost* ContainerHost = nullptr;
     bool bAcquiringAsset = false;
+    bool bAbortAcquisition = false;
     TMap<FSoftObjectPath, TStrongObjectPtr<UObject>> ResidentAssets;
     TMap<FSoftObjectPath, TArray<FAssetLease>> Leases;
     TSet<FGuid> PendingReleases;

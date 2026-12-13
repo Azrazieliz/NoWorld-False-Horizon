@@ -16,7 +16,18 @@ class AuthoredHybridRequestReceiptLineage(unittest.TestCase):
 
     def test_recovery_verifies_exact_predecessor_and_accepted_source(self):
         recovery = (SOURCE / "Runtime/OGGameCoreEncounterRecovery.cpp").read_text()
-        self.assertIn("RequestedReceipt!=PreviousReceipt", recovery)
+        self.assertIn("!IsNativeBoundaryReceiptSuccessor(Ruler,BattleId,RequestedReceipt,PreviousReceipt,Error)", recovery)
+        ancestry = (SOURCE / "Runtime/OGGameCoreBattlefields.cpp").read_text().split("::IsNativeBoundaryReceiptSuccessor(", 1)[1].split("::SettleNativeCombatFieldObservations(", 1)[0]
+        self.assertIn("while (Current!=Sponsor)", ancestry)
+        self.assertIn("Seen.Contains(Current)", ancestry)
+        self.assertIn('Event.EventType!=TEXT("combat.native_fields_observed") && Event.EventType!=TEXT("combat.earned_kits_admitted")', ancestry)
+        self.assertIn("Event.PrimaryEntity!=Ruler", ancestry)
+        self.assertIn("!Event.RelatedEntities.Contains(Battle)", ancestry)
+        self.assertIn("Event.WorldTick>LatestTick", ancestry)
+        self.assertIn("Before!=After", ancestry)
+        self.assertIn("ModeBefore!=ModeAfter", ancestry)
+        self.assertIn("Current=FOGEntityId(Id); LatestTick=Event.WorldTick", ancestry)
+        self.assertIn("TryReadWorldEvent(Sponsor,Found,Original,Error)", ancestry)
         self.assertIn("First<PreviousPhase || First>Completion", recovery)
         self.assertIn("ReadVerifiedEncounterCheckpointReceipt(*WorldStore,Ruler,BattleId,RequestedReceipt", recovery)
         self.assertIn('ParentPayload->TryGetArrayField(TEXT("world_cast_terminals"),Rows)', recovery)

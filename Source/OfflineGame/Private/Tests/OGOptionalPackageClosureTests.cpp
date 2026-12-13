@@ -148,11 +148,11 @@ struct FOptionalFixture
     }
 };
 
-bool WriteEmptyIndexedPak(const FString& Filename)
+bool WriteEmptyIndexedPak(const FString& Filename,const FString& MountOverride=FString())
 {
     // Real unencrypted version-8 pak index/footer, with zero files. No UnrealPak process required.
     FBufferArchive Index;
-    FString MountPoint = FPaths::ProjectContentDir();
+    FString MountPoint = MountOverride.IsEmpty()?FPaths::ProjectContentDir():MountOverride;
     int32 EntryCount = 0;
     Index << MountPoint; Index << EntryCount;
     FPakInfo Info;
@@ -1189,6 +1189,26 @@ bool FOGTrustedPackageDependenciesTest::RunTest(const FString&)
     TestTrue(TEXT("Read exact replacement record"),F.Read(Expected.PackageId,Root));
     TestTrue(TEXT("Resolve replacement receipt"),C.ResolveContainer(Root,Container,F.Error));
     TestTrue(TEXT("Verify replacement dependency graph"),C.VerifyArtifact(Root,Container,F.Error));
+    // Player offers are derived from the native receipt ledger, not the
+    // selected database revision or a forged imported package declaration.
+    TArray<FOGRetainedOptionalPackageRevision> Retained;
+    TestTrue(TEXT("List native retained revisions"),Provider.ListRetainedRevisions(Root,Retained,F.Error));
+    TestEqual(TEXT("Both installed revisions retained"),Retained.Num(),2);
+    if (Retained.Num()==2)
+    {
+        TestEqual(TEXT("Newest retained revision first"),Retained[0].Expected.Version,2);
+        TestEqual(TEXT("Earlier retained revision second"),Retained[1].Expected.Version,1);
+        TestTrue(TEXT("Both installed copies present"),Retained[0].bFilePresent && Retained[1].bFilePresent);
+        TestTrue(TEXT("Earlier native dependency declaration retained"),Retained[1].Expected.ManifestJson.Contains(TEXT("minimum_version")));
+    }
+    auto Imported=Root;
+    Imported.Version=99;
+    Imported.ManifestJson=TEXT("{}");
+    TestTrue(TEXT("Imported selection cannot mint a native offer"),Provider.ListRetainedRevisions(Imported,Retained,F.Error));
+    TestEqual(TEXT("Imported selection leaves only actual retained versions"),Retained.Num(),2);
+    TestFalse(TEXT("No invented imported revision"),Retained.ContainsByPredicate([](const auto& Offer){return Offer.Expected.Version==99;}));
+    Imported.bActivated=true;
+    TestFalse(TEXT("Active package cannot offer replacement revisions"),Provider.ListRetainedRevisions(Imported,Retained,F.Error));
     // Roll back to the original native revision without recopying its bytes.
     // Reconstruct its exact trusted installer decision (not imported metadata).
     FOGTrustedOptionalPackageInstall Rollback;
@@ -1354,5 +1374,194 @@ bool FOGOptionalExplicitActivationCutoffTest::RunTest(const FString&)
     return Restored.UnmountAll(F.Error);
 }
 
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalNativePublicationBoundaryTest,
+    "OfflineGame.Runtime.OptionalPackages.NativeMountAndAssetPublicationBoundary",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGOptionalNativePublicationBoundaryTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    FOGContentPackageRecord Dep,Root;
+    if (!F.Add(TEXT("diagnostic:boundary.dep"),Dep) || !F.Add(TEXT("diagnostic:boundary.root"),Root)) return false;
+    FOGPackageDependencyRecord Edge;
+    Edge.PackageId=Root.PackageId; Edge.DependencyPackageId=Dep.PackageId;
+    if (!F.Store.UpsertPackageDependency(Edge,F.Error)) return false;
+    auto C=F.Callbacks();
+    TSet<FOGContentId> Published;
+    bool DropDependency=true,ReleaseDuringAccess=false;
+    FOGOptionalAssetRuntime* Loader=nullptr;
+    C.StillPhysicallyMounted=[&](const FOGContentId&,const FString& Path)
+    { return F.Mounted.Contains(Path); };
+    C.ConfirmsPhysicalMountAbsent=[&](const FOGContentId&,const FString& Path)
+    { return !F.Mounted.Contains(Path); };
+    C.AdmitContent=[&](const auto& Record,const auto&,const auto&,FString&)
+    {
+        Published.Add(Record.PackageId);
+        if (DropDependency && Record.PackageId==Root.PackageId) F.Mounted.Remove(Dep.InstallUri);
+        return true;
+    };
+    C.WithdrawContent=[&](const auto& Id,FString&) { Published.Remove(Id); return true; };
+    C.ValidateAssetAccess=[&](const auto&,const auto&,FString&)
+    {
+        if (ReleaseDuringAccess && Loader) Loader->ReleaseAll();
+        return true;
+    };
+    FOGOptionalPackageHost Host(F.Store,MoveTemp(C),F.Engine());
+    FGuid Lease;
+    TestFalse(TEXT("Late native dependency loss prevents canonical activation"),Host.Acquire(Root.PackageId,Lease,F.Error));
+    TestFalse(TEXT("No lease granted for incomplete native closure"),Lease.IsValid());
+    FOGContentPackageRecord Read;
+    TestTrue(TEXT("Root remains logically inactive"),F.Read(Root.PackageId,Read) && !Read.bActivated);
+    TestTrue(TEXT("Dependency remains logically inactive"),F.Read(Dep.PackageId,Read) && !Read.bActivated);
+    TestTrue(TEXT("Failed publication is withdrawn"),Published.IsEmpty());
+    TestFalse(TEXT("Failed fixture closure retains no leases"),Host.HasOutstandingLeases());
+    DropDependency=false;
+    FOGOptionalAssetRuntime Assets(F.Store,&Host);
+    Loader=&Assets;
+    TStrongObjectPtr<UObject> Existing(NewObject<USoundClass>(GetTransientPackage()));
+    FOGOptionalAssetReference Ref{Root.PackageId,FSoftObjectPath(Existing.Get())};
+    UObject* Asset=nullptr;
+    ReleaseDuringAccess=true;
+    TestFalse(TEXT("Release during in-flight access prevents native asset publication"),Assets.ActivateAndLoad(Ref,Asset,F.Error));
+    TestNull(TEXT("Cancelled asset acquisition publishes no pointer"),Asset);
+    TestFalse(TEXT("Cancelled acquisition releases its pending container lease"),Host.HasOutstandingLeases());
+    ReleaseDuringAccess=false;
+    if (!TestTrue(TEXT("Exact closure can be acquired on a clean retry"),Assets.ActivateAndLoad(Ref,Asset,F.Error))) return false;
+    TestTrue(TEXT("Exact live cached reference is valid"),Assets.ValidateResident(Ref,Asset,F.Error));
+    ReleaseDuringAccess=true;
+    TestFalse(TEXT("Release during cached ownership validation cannot return stale success"),Assets.ValidateResident(Ref,Asset,F.Error));
+    TestFalse(TEXT("Released cache has no remaining container lease"),Host.HasOutstandingLeases());
+    ReleaseDuringAccess=false;
+    TestTrue(TEXT("Isolated mounts can be retired safely"),Host.UnmountAll(F.Error));
+    return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGOptionalForwardLocationCustodyTest,
+    "OfflineGame.Runtime.OptionalPackages.ForwardRevisionPreservesCanonicalLocations",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGOptionalForwardLocationCustodyTest::RunTest(const FString&)
+{
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    const FString Root=FPaths::Combine(F.Root,TEXT("native-location-authority"));
+    const FString Source=FPaths::Combine(F.Root,TEXT("native-location.pak"));
+    if (!WriteEmptyIndexedPak(Source)) return false;
+    FOGLocallyInstalledPackageProvider Provider(Root);
+    FOGTrustedOptionalPackageInstall Expected;
+    Expected.PackageId=FOGContentId(TEXT("diagnostic:optional.location_revision"));
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source,Expected.Sha256,F.Error)) return false;
+    FString Uri;
+    if (!Provider.InstallVerifiedPak(F.Store,Expected,Source,Uri,F.Error)) return false;
+    FOGContentPackageRecord Old;
+    if (!F.Read(Expected.PackageId,Old)) return false;
+    const FString Key=Old.PackageId.ToString()+TEXT("|")+FString::FromInt(Old.Version)+TEXT("|")+Old.ContentHash;
+    const FString ReceiptPath=FPaths::Combine(Root,TEXT("Receipts"),FMD5::HashAnsiString(*Key)+TEXT(".json"));
+    FString Original;
+    TSharedPtr<FJsonObject> Receipt;
+    if (!FFileHelper::LoadFileToString(Original,*ReceiptPath) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Original),Receipt) || !Receipt) return false;
+    // Simulate a historically authenticated mapping for the guard, not a
+    // real cooked map. The original bytes deliberately contain no map.
+    Old.ManifestJson=TEXT("{\"world_regions\":[{\"location_id\":\"62db5fe8-7124-4f90-b65c-c79fa84683ca\",\"level\":\"/Game/NoWorld/Packages/Independent/Region.Region\"}]}");
+    Receipt->SetStringField(TEXT("manifest"),Old.ManifestJson);
+    FString Bound;
+    if (!FJsonSerializer::Serialize(Receipt.ToSharedRef(),TJsonWriterFactory<>::Create(&Bound)) ||
+        !FFileHelper::SaveStringToFile(Bound,*ReceiptPath) ||
+        !F.Store.UpsertContentPackageRecord(Old,F.Error)) return false;
+    auto Next=Expected; Next.Version=2;
+    TestFalse(TEXT("Forward update cannot remove a receipted canonical location"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source,Uri,F.Error));
+    TestTrue(TEXT("Location guard runs before opening the candidate Pak"),
+        F.Error.Contains(TEXT("Existing canonical World location removed")));
+    TestTrue(TEXT("Rejected forward update publishes no URI"),Uri.IsEmpty());
+    TestFalse(TEXT("Retained selection uses the same canonical location guard"),
+        Provider.RestoreVerifiedRevision(F.Store,Next,Uri,F.Error));
+    TestTrue(TEXT("Retained selection reports the actual location conflict"),
+        F.Error.Contains(TEXT("Existing canonical World location removed")));
+    FOGContentPackageRecord Still;
+    TestTrue(TEXT("Rejected update leaves the original selected revision intact"),
+        F.Read(Old.PackageId,Still) && Still.Version==Old.Version &&
+        Still.ManifestJson==Old.ManifestJson && Still.ContentHash==Old.ContentHash);
+    // An imported row with the same mapping but without matching native
+    // custody must not be able to veto a valid independent install.
+    if (!FFileHelper::SaveStringToFile(Original,*ReceiptPath)) return false;
+    TestTrue(TEXT("Unauthenticated imported mapping cannot veto independent installation"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source,Uri,F.Error));
+    return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSignedNativeRevisionTransitionTest,
+    "OfflineGame.Runtime.OptionalPackages.SignedPriorRevisionAndReopenedReceipt",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGSignedNativeRevisionTransitionTest::RunTest(const FString&)
+{
+    // Signature parsing is exercised separately with real Ed25519. This
+    // diagnostic supplies its verified-decision shape to the actual receipt
+    // and canonical transaction path using two isolated real Pak indexes.
+    FOptionalFixture F;
+    if (!F.Open()) return false;
+    const FString Root=FPaths::Combine(F.Root,TEXT("signed-transition"));
+    const FString Source1=FPaths::Combine(F.Root,TEXT("signed-v1.pak"));
+    const FString Source2=FPaths::Combine(F.Root,TEXT("signed-v2.pak"));
+    if (!WriteEmptyIndexedPak(Source1) ||
+        !WriteEmptyIndexedPak(Source2,FPaths::ProjectContentDir()/TEXT("NoWorld/Packages/"))) return false;
+    FOGLocallyInstalledPackageProvider Provider(Root);
+    FOGTrustedOptionalPackageInstall First;
+    First.PackageId=FOGContentId(TEXT("diagnostic:optional.signed_transition"));
+    First.bAuthenticatedDelivery=true;
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source1,First.Sha256,F.Error)) return false;
+    FString Uri1,Uri2;
+    if (!TestTrue(TEXT("Initial signed decision installs absent package"),
+        Provider.InstallVerifiedPak(F.Store,First,Source1,Uri1,F.Error))) return false;
+    auto Next=First; Next.Version=2;
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source2,Next.Sha256,F.Error) ||
+        !TestNotEqual(TEXT("Distinct indexed Pak revisions"),Next.Sha256,First.Sha256)) return false;
+    TestFalse(TEXT("Initial signature cannot authorize an arbitrary forward replacement"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source2,Uri2,F.Error));
+    TestTrue(TEXT("Mismatched transition fails before publication"),Uri2.IsEmpty());
+    Next.PreviousVersion=First.Version;
+    Next.PreviousSha256=FString::ChrN(64,TEXT('f'));
+    Next.PreviousManifestSha256=TEXT("44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a");
+    TestFalse(TEXT("Different prior Pak digest cannot authorize update"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source2,Uri2,F.Error));
+    Next.PreviousSha256=First.Sha256;
+    const FString CorrectManifest=Next.PreviousManifestSha256;
+    Next.PreviousManifestSha256=FString::ChrN(64,TEXT('a'));
+    TestFalse(TEXT("Different prior manifest digest cannot authorize update"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source2,Uri2,F.Error));
+    TestTrue(TEXT("Rejection identifies exact manifest mismatch"),F.Error.Contains(TEXT("prior manifest")));
+    FOGContentPackageRecord Selected;
+    TestTrue(TEXT("Refusal leaves original selection intact"),F.Read(First.PackageId,Selected) &&
+        Selected.Version==First.Version && Selected.ContentHash==TEXT("sha256:")+First.Sha256);
+    Next.PreviousManifestSha256=CorrectManifest;
+    if (!TestTrue(TEXT("Exact prior receipt and manifest permit independently signed update"),
+        Provider.InstallVerifiedPak(F.Store,Next,Source2,Uri2,F.Error))) return false;
+    TestTrue(TEXT("Previous payload remains retained"),IFileManager::Get().FileExists(*Uri1));
+    TestTrue(TEXT("New revision has separate exact bytes"),IFileManager::Get().FileExists(*Uri2) &&
+        !FPaths::IsSamePath(Uri1,Uri2));
+
+    F.Store.Close();
+    if (!F.Store.Open(F.DatabasePath,F.Error)) return false;
+    FOGLocallyInstalledPackageProvider Reopened(Root);
+    TestTrue(TEXT("Restart reopens exact selected revision"),F.Read(Next.PackageId,Selected) &&
+        Selected.Version==Next.Version && Selected.ContentHash==TEXT("sha256:")+Next.Sha256);
+    FString Repair;
+    TestFalse(TEXT("Wrong source bytes cannot repair selected revision"),
+        Reopened.InstallVerifiedPak(F.Store,Next,Source1,Repair,F.Error));
+    TestTrue(TEXT("Exact signed repair after reopen reuses native custody"),
+        Reopened.InstallVerifiedPak(F.Store,Next,Source2,Repair,F.Error) && FPaths::IsSamePath(Repair,Uri2));
+    TestFalse(TEXT("Old initial delivery cannot act as implicit rollback"),
+        Reopened.InstallVerifiedPak(F.Store,First,Source1,Repair,F.Error));
+    TestTrue(TEXT("Explicit retained selection can roll back exact previous native receipt"),
+        Reopened.RestoreVerifiedRevision(F.Store,First,Repair,F.Error) && FPaths::IsSamePath(Repair,Uri1));
+    TestTrue(TEXT("Canonical row retains same package ID and original exact revision"),
+        F.Read(First.PackageId,Selected) && Selected.Version==First.Version &&
+        Selected.ContentHash==TEXT("sha256:")+First.Sha256);
+    return true;
+}
 
 #endif

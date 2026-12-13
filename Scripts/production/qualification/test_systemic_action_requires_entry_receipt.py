@@ -12,10 +12,12 @@ class SystemicActionRequiresEntryReceipt(unittest.TestCase):
         )
         commit = src.split("bool FOGSystemicInteractionRuntime::CommitEvent(", 1)[1]
         commit = commit.split("void FOGSystemicInteractionRuntime::RestoreGameplay(", 1)[0]
-        self.assertIn("Event.EventId = bEntering ? SessionId : FOGEntityId::NewId();", commit)
+        self.assertIn("Event.EventId = bEntering ? SessionId : SessionEventId(SessionId,SessionJournalSequence+1);", commit)
         for marker in ('Store.TryReadWorldEvent(SessionId, Found, Admission, Error)',
                        'Admission.EventType != TEXT("interaction.entered")',
                        "Admission.PrimaryEntity != RulerId", "Admission.WorldTick > Tick",
                        'AdmittedSession != SessionId.ToString()', 'AdmittedGraph != Graph.GraphId.ToString()'):
             self.assertLess(commit.index(marker), commit.index("Store.AppendWorldEvent(Event, Error)"))
         self.assertIn('Payload->SetStringField(TEXT("entry_event_id"), SessionId.ToString())', commit)
+        self.assertLess(commit.index("ValidateSessionFrontier(bEntering,Error)"),commit.index("Store.AppendWorldEvent(Event, Error)"))
+        self.assertIn("Admission.EventId != SessionId",commit)

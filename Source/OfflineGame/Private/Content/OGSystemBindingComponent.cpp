@@ -385,7 +385,18 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     if (bConstitution && Traversal) Traversal->RequireCanonicalConstitution();
     Context.DefinitionLibraryRevision=Library->GetRevision();
     if (CanonicalEntityId==Entity && BoundCore.Get()==Core && BoundEntityKind==Context.EntityKind &&
-        BoundProfile==ProfileId && BoundSelectionKey==Selected && BoundLibraryRevision==Context.DefinitionLibraryRevision) return true;
+        BoundProfile==ProfileId && BoundSelectionKey==Selected && BoundLibraryRevision==Context.DefinitionLibraryRevision)
+    {
+        // Changes to the same body's anatomy need no replacement binding.
+        // Consume its committed projection even if no traversal query occurs.
+        for (const auto& Receiver:ActiveReceivers)
+            if (auto* Body=Cast<UOGCharacterConstitutionReceiver>(Receiver.Get()); Body && Body->HasNativeParts())
+            {
+                FOGCharacterConstitutionProjection Current;
+                if (!Body->ReadProjection(Current,Error)) return false;
+            }
+        return true;
+    }
     auto CandidateLease=Library->AcquireConsumer(TEXT("binding"),ProfileId,Profile.Get(),Core->GetOptionalPackageHost(),Error);
     if (!CandidateLease) return false;
     TArray<TStrongObjectPtr<UOGDefinitionReceiverComponent>> Staged;

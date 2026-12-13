@@ -1,0 +1,467 @@
+#include "Intelligence/OGNarrativeAuthorshipService.h"
+#include "Intelligence/OGIntelligenceDefinition.h"
+#include "World/OGStrategicRuleExecution.h"
+#include "Runtime/OGCanonicalClockRuntime.h"
+#include "Narrative/OGNarrativeFingerprint.h"
+#include "Narrative/OGNarrativeChronicle.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+
+namespace
+{
+using FObject=TSharedPtr<FJsonObject>;
+using FValues=TArray<TSharedPtr<FJsonValue>>;
+FString Encode(const FObject& Value)
+{ FString Text; FJsonSerializer::Serialize(Value.ToSharedRef(),TJsonWriterFactory<>::Create(&Text)); return Text; }
+bool Parse(const FString& Text,FObject& Value,FString& Error)
+{
+    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Text,Error) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),Value) || !Value)
+    { if (Error.IsEmpty()) Error=TEXT("The authored choice lost its exact source record."); return false; }
+    return true;
+}
+FOGEntityId Id(const FObject& Value,const TCHAR* Key)
+{ FString Text; FGuid Guid; return Value && Value->TryGetStringField(Key,Text) && FGuid::Parse(Text,Guid)?FOGEntityId(Guid):FOGEntityId(); }
+FOGEntityId Stable(const FString& Key)
+{ FGuid Guid; FGuid::ParseExact(OGNarrative::Digest(Key),EGuidFormats::Digits,Guid); return FOGEntityId(Guid); }
+FOGEntityId SelectionId(const FOGEntityId& Document,const FOGEntityId& Viewer,const FString& Line)
+{
+    FString Key; OGNarrative::Part(Key,TEXT("noworld:authored-choice")); OGNarrative::Part(Key,Document.ToString());
+    OGNarrative::Part(Key,Viewer.ToString()); OGNarrative::Part(Key,Line); return Stable(Key);
+}
+bool Kind(const FString& Name,EOGNarrativeCommand& Out)
+{
+    if (Name==TEXT("start_dialogue")) Out=EOGNarrativeCommand::StartDialogue;
+    else if (Name==TEXT("choose_dialogue")) Out=EOGNarrativeCommand::ChooseDialogue;
+    else if (Name==TEXT("accept_quest")) Out=EOGNarrativeCommand::AcceptQuest;
+    else if (Name==TEXT("complete_quest")) Out=EOGNarrativeCommand::CompleteQuest;
+    else if (Name==TEXT("resolve_quest_outcome")) Out=EOGNarrativeCommand::ResolveQuestOutcome;
+    else if (Name==TEXT("abandon_quest")) Out=EOGNarrativeCommand::AbandonQuest;
+    else return false;
+    return true;
+}
+bool IsDialogue(EOGNarrativeCommand Kind)
+{ return Kind==EOGNarrativeCommand::StartDialogue || Kind==EOGNarrativeCommand::ChooseDialogue; }
+FString Fingerprint(const FOGNarrativeCatalog& Catalog,const FOGNarrativeCommand& Command)
+{
+    if (IsDialogue(Command.Kind))
+    {
+        const auto* Source=Catalog.Dialogues.FindByPredicate([&](const auto& Value){return Value.DialogueId==Command.ContentId;});
+        return Source?OGNarrative::DefinitionHash(*Source):FString();
+    }
+    const auto* Source=Catalog.Quests.FindByPredicate([&](const auto& Value){return Value.QuestId==Command.ContentId;});
+    return Source?OGNarrative::DefinitionHash(*Source):FString();
+}
+bool ReadCommand(const FObject& Value,FOGNarrativeCommand& Out,FString& Error)
+{
+    Out={}; FString Name,Content,Choice;
+    if (!Value || !Value->TryGetStringField(TEXT("command_kind"),Name) || !Kind(Name,Out.Kind) ||
+        !Value->TryGetStringField(TEXT("content_id"),Content) || !FOGContentId(Content).IsValid() ||
+        !Value->TryGetStringField(TEXT("native_choice_id"),Choice))
+    { Error=TEXT("An original choice must select an actual retained narrative command."); return false; }
+    Out.ContentId=FOGContentId(Content); Out.ChoiceId=FOGContentId(Choice);
+    Out.Context.RulerId=Id(Value,TEXT("ruler_id")); Out.Context.InteractorEntityId=Id(Value,TEXT("interactor_id"));
+    Out.Context.SubjectId=Id(Value,TEXT("subject_id")); Out.Context.LocationId=Id(Value,TEXT("location_id"));
+    if (!Out.Context.RulerId.IsValid() || !Out.Context.InteractorEntityId.IsValid() ||
+        ((Out.Kind==EOGNarrativeCommand::ChooseDialogue || Out.Kind==EOGNarrativeCommand::ResolveQuestOutcome)?!Out.ChoiceId.IsValid():!Out.ChoiceId.IsEmpty())) return false;
+    return true;
+}
+bool SameContext(const FOGNarrativeContext& A,const FOGNarrativeContext& B)
+{
+    return A.RulerId==B.RulerId && A.InteractorEntityId==B.InteractorEntityId && A.SubjectId==B.SubjectId && A.LocationId==B.LocationId;
+}
+bool Document(IOGWorldStore& Store,const FOGEntityId& Id,const FOGEntityId& Viewer,int64 Tick,FObject& Out,FOGWorldEvent& Receipt,FString& Error)
+{
+    bool Found=false; FName Kind; FString Raw; int64 Updated=0;
+    if (!Store.TryReadEntity(Id,Found,Kind,Raw,Updated,Error)) return false;
+    if (!Found || Kind!=TEXT("narrative_document") || Updated>Tick || !Parse(Raw,Out,Error) || ::Id(Out,TEXT("viewer_id"))!=Viewer)
+    { if (Error.IsEmpty()) Error=TEXT("This original choice is not disclosed to the current player."); return false; }
+    if (!Store.TryReadWorldEvent(::Id(Out,TEXT("receipt_id")),Found,Receipt,Error)) return false;
+    if (!Found || Receipt.EventType!=TEXT("narrative.authored") || Receipt.PrimaryEntity!=Viewer || Receipt.WorldTick>Tick ||
+        !Receipt.RelatedEntities.Contains(Id) || Receipt.PayloadJson!=Raw)
+    { Error=TEXT("An original choice requires its exact actual authorship receipt."); return false; }
+    return true;
+}
+bool Choice(const FObject& Document,const FString& LineId,const FString& ChoiceId,FObject& Out,FString& Error)
+{
+    const FValues* Lines=nullptr;
+    if (!Document->TryGetArrayField(TEXT("lines"),Lines)) return false;
+    for (const auto& Value:*Lines)
+    {
+        const auto Line=Value->AsObject(); if (Line->GetStringField(TEXT("key"))!=LineId) continue;
+        const FValues* Choices=nullptr; if (!Line->TryGetArrayField(TEXT("choices"),Choices)) break;
+        for (const auto& Item:*Choices) if (Item->AsObject()->GetStringField(TEXT("key"))==ChoiceId)
+        { Out=Item->AsObject(); return true; }
+    }
+    Error=TEXT("The selected original choice is absent from this retained line."); return false;
+}
+bool SourceIdentity(const FOGNarrativeCommand& Command,const FString& Definition,FString& Owner,FString& Fragment,FString& Error)
+{
+    Owner.Reset(); Fragment=Definition;
+    auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return true;
+    TArray<FOGPublishedCatalogFragment> Fragments; Library->ListPublishedCatalogFragments(TEXT("narrative"),Fragments);
+    for (const auto& Source:Fragments)
+    {
+        FOGNarrativeCatalog Catalog;
+        if (!FOGNarrativeCatalog::Parse(Source.Json,Catalog,Error)) return false;
+        if (Fingerprint(Catalog,Command)!=Definition) continue;
+        Owner=Source.Owner.ToString(); Fragment=OGNarrative::Digest(Source.Json); return true;
+    }
+    return true;
+}
+bool CurrentSource(const FObject& Option,FOGOptionalPackageHost* Host,FOGNarrativeCatalog& Catalog,
+    FOGNarrativeCommand& Command,TUniquePtr<FOGDefinitionConsumerLease>& Consumer,FString& Error)
+{
+    if (!ReadCommand(Option,Command,Error) || !FOGNarrativeCatalog::LoadInstalled(Catalog,Error)) return false;
+    const FString Definition=Fingerprint(Catalog,Command); FString Owner,Fragment;
+    if (Definition.IsEmpty() || Definition!=Option->GetStringField(TEXT("definition_fingerprint")) ||
+        !SourceIdentity(Command,Definition,Owner,Fragment,Error) || Owner!=Option->GetStringField(TEXT("catalog_owner")) ||
+        Fragment!=Option->GetStringField(TEXT("catalog_fragment_fingerprint")))
+    { if (Error.IsEmpty()) Error=TEXT("The original choice is waiting for its exact installed command source."); return false; }
+    if (!Owner.IsEmpty())
+    {
+        Consumer=FOGDefinitionConsumerLease::ForCatalogSource(Host,FOGContentId(Owner),Error);
+        if (!Consumer || !Consumer->ValidateResidency(Error)) return false;
+    }
+    return true;
+}
+bool LoadChoice(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& DocumentId,const FOGEntityId& Viewer,
+    const FString& LineId,const FString& ChoiceId,int64 Tick,FObject& State,FObject& Selected,
+    FOGWorldEvent& Receipt,FOGNarrativeCatalog& Catalog,FOGNarrativeCommand& Command,
+    TUniquePtr<FOGDefinitionConsumerLease>& Consumer,FString& Error)
+{
+    if (!Document(Store,DocumentId,Viewer,Tick,State,Receipt,Error) || !Choice(State,LineId,ChoiceId,Selected,Error)) return false;
+    bool External=false; State->TryGetBoolField(TEXT("player_only"),External);
+    const FObject* Option=nullptr;
+    if (External || !Selected->TryGetObjectField(TEXT("command"),Option) || !CurrentSource(*Option,Host,Catalog,Command,Consumer,Error) ||
+        Command.Context.RulerId!=Viewer || Command.Context.LocationId!=Id(State,TEXT("location_id")))
+    { if (Error.IsEmpty()) Error=TEXT("The original choice does not bind this actual diegetic audience and location."); return false; }
+    return true;
+}
+FString ReviewToken(const FOGEntityId& Document,const FOGWorldEvent& Receipt,const FString& Line,
+    const FString& Choice,const FOGNarrativeCommand& Command,const FOGNarrativePreview& Quote)
+{
+    FString Parts; for (const auto& Value:{Document.ToString(),Receipt.EventId.ToString(),Line,Choice,OGNarrative::CommandHash(Command),Quote.ConfirmationToken})
+        OGNarrative::Part(Parts,Value);
+    return OGNarrative::Digest(Parts);
+}
+}
+
+bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceDefinition& D,const FOGEntityId& Perspective,
+    const FOGStrategicRuleContext& C,FObject& Out,FString& Error) const
+{
+    Out=MakeShared<FJsonObject>(); FValues Options; bool Complete=true;
+    Out->SetArrayField(TEXT("options"),Options); Out->SetBoolField(TEXT("complete"),true);
+    TSet<FName> Allowed; for (const auto& Rule:D.AuthorshipRules) for (FName Name:Rule.PlayerChoiceCommands) Allowed.Add(Name);
+    if (Allowed.IsEmpty()) return true;
+    bool Found=false; FName EntityKind; FString State; int64 Updated=0;
+    if (!Store.TryReadEntity(Perspective,Found,EntityKind,State,Updated,Error)) return false;
+    if (!Found || EntityKind!=TEXT("ruler") || Updated>C.WorldTick) return true;
+    const FObject* Captured=nullptr;
+    if (!C.Facts || !C.Facts->TryGetObjectField(TEXT("perspective"),Captured)) return false;
+    TArray<FOGEntityId> Interactors={Perspective},Subjects;
+    for (const auto& Value:(*Captured)->GetArrayField(TEXT("participants")))
+    {
+        const auto Person=Value->AsObject(); const auto Candidate=Id(Person,TEXT("id"));
+        if (!Candidate.IsValid()) continue;
+        Subjects.AddUnique(Candidate);
+        if (Person->GetStringField(TEXT("kind"))==TEXT("character_manifestation"))
+        {
+            FOGCharacterManifestationRecord Copy;
+            if (!Store.TryReadCharacterManifestation(Candidate,Found,Copy,Error)) return false;
+            if (Found && Copy.OwningRulerId==Perspective && Copy.IsLiveLifecycle() && Copy.AcquisitionWorldTick<=C.WorldTick) Interactors.AddUnique(Candidate);
+        }
+    }
+    FOGNarrativeCatalog Catalog; if (!FOGNarrativeCatalog::LoadInstalled(Catalog,Error)) return false;
+    int32 Examined=0; TSet<FString> Seen;
+    const auto Add=[&](const FOGNarrativeContext& Context,const TCHAR* Name,const FOGContentId& Content,const FOGContentId& NativeChoice)
+    {
+        if (!Allowed.Contains(FName(Name))) return true;
+        if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; return true; }
+        ++Examined; FOGNarrativeCommand Command; Command.Context=Context; Command.ContentId=Content; Command.ChoiceId=NativeChoice;
+        if (!Kind(Name,Command.Kind)) return false;
+        FOGNarrativePreview Quote; FString Unavailable;
+        // The existing player command is the visibility and qualification
+        // boundary. A failed preview is never evidence of hidden requirements.
+        if (!FOGNarrativeService(Store).Preview(Catalog,Command,C.WorldTick,Quote,Unavailable) || !Quote.bCanApply) return true;
+        const FString Definition=Fingerprint(Catalog,Command);
+        const FString Key=OGNarrative::Digest(OGNarrative::CommandHash(Command)+TEXT(":")+Definition);
+        if (Seen.Contains(Key)) return true;
+        FString Owner,Fragment; if (!SourceIdentity(Command,Definition,Owner,Fragment,Error)) return false;
+        TUniquePtr<FOGDefinitionConsumerLease> Consumer;
+        if (!Owner.IsEmpty())
+        {
+            Consumer=FOGDefinitionConsumerLease::ForCatalogSource(Host,FOGContentId(Owner),Error);
+            if (!Consumer || !Consumer->ValidateResidency(Error)) return false;
+        }
+        auto Option=MakeShared<FJsonObject>(); Option->SetStringField(TEXT("command_id"),Key); Option->SetStringField(TEXT("command_kind"),Name);
+        Option->SetStringField(TEXT("ruler_id"),Context.RulerId.ToString()); Option->SetStringField(TEXT("interactor_id"),Context.InteractorEntityId.ToString());
+        Option->SetStringField(TEXT("subject_id"),Context.SubjectId.ToString()); Option->SetStringField(TEXT("location_id"),Context.LocationId.ToString());
+        Option->SetStringField(TEXT("content_id"),Content.ToString()); Option->SetStringField(TEXT("native_choice_id"),NativeChoice.ToString());
+        Option->SetStringField(TEXT("definition_fingerprint"),Definition); Option->SetStringField(TEXT("catalog_owner"),Owner);
+        Option->SetStringField(TEXT("catalog_fragment_fingerprint"),Fragment); Option->SetStringField(TEXT("display_name"),Quote.DisplayName);
+        if (IsDialogue(Command.Kind))
+        {
+            const auto* Dialogue=Catalog.Dialogues.FindByPredicate([&](const auto& Item){return Item.DialogueId==Content;});
+            if (Dialogue && Command.Kind==EOGNarrativeCommand::ChooseDialogue)
+                for (const auto& Node:Dialogue->Nodes) for (const auto& Choice:Node.Choices)
+                    if (Choice.ChoiceId==NativeChoice) Option->SetStringField(TEXT("command_meaning"),Choice.Text);
+        }
+        else
+        {
+            const auto* Quest=Catalog.Quests.FindByPredicate([&](const auto& Item){return Item.QuestId==Content;});
+            if (Quest)
+            {
+                Option->SetStringField(TEXT("command_meaning"),Quest->Description);
+                if (Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome)
+                    for (const auto& Outcome:Quest->Outcomes) if (Outcome.OutcomeId==NativeChoice) Option->SetStringField(TEXT("command_meaning"),Outcome.Summary);
+            }
+        }
+        Option->SetBoolField(TEXT("available_at_observation"),true); Option->SetBoolField(TEXT("effects_applied"),false);
+        FValues Resources;
+        for (const auto& Cost:Quote.Resources)
+        {
+            auto Row=MakeShared<FJsonObject>(); Row->SetStringField(TEXT("resource_id"),Cost.ResourceId.ToString()); Row->SetStringField(TEXT("name"),Cost.DisplayName);
+            Row->SetStringField(TEXT("cost_exact"),LexToString(Cost.Cost)); Row->SetStringField(TEXT("reward_exact"),LexToString(Cost.Reward));
+            Resources.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Option->SetArrayField(TEXT("resources"),Resources); Options.Add(MakeShared<FJsonValueObject>(Option)); Seen.Add(Key); return true;
+    };
+    for (const auto& Interactor:Interactors)
+    {
+        if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
+        FOGWorldPresenceRecord Presence;
+        if (!Store.TryReadWorldPresence(Interactor,Found,Presence,Error)) return false;
+        if (!Found || !Presence.LocationId.IsValid() || Presence.UpdatedWorldTick>C.WorldTick) continue;
+        FOGNarrativeContext Base; Base.RulerId=Perspective; Base.InteractorEntityId=Interactor; Base.LocationId=Presence.LocationId;
+        TArray<FOGEntityId> LocalSubjects;
+        for (const auto& Subject:Subjects)
+        {
+            FOGWorldPresenceRecord Other;
+            if (!Store.TryReadWorldPresence(Subject,Found,Other,Error)) return false;
+            if (Found && Other.LocationId==Presence.LocationId && Other.UpdatedWorldTick<=C.WorldTick && Subject!=Interactor) LocalSubjects.Add(Subject);
+        }
+        for (const auto& Quest:Catalog.Quests)
+        {
+            if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
+            const bool HasSubject=!Quest.Subject.ActorId.IsEmpty() || !Quest.Subject.IdentityId.IsEmpty();
+            TArray<FOGEntityId> Targets=HasSubject?LocalSubjects:TArray<FOGEntityId>{FOGEntityId()};
+            FOGNarrativeQuestState Existing;
+            if (!FOGNarrativeService(Store).ReadQuest(Perspective,Quest.QuestId,Existing,Error)) return false;
+            if (Existing.bExists && Existing.SubjectId.IsValid()) Targets.AddUnique(Existing.SubjectId);
+            for (const auto& Target:Targets)
+            {
+                if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
+                auto Context=Base; Context.SubjectId=Target;
+                if (!Add(Context,TEXT("accept_quest"),Quest.QuestId,{}) || !Add(Context,TEXT("complete_quest"),Quest.QuestId,{}) ||
+                    !Add(Context,TEXT("abandon_quest"),Quest.QuestId,{})) return false;
+                for (const auto& Outcome:Quest.Outcomes)
+                    if (!Outcome.bAutomatic && !Add(Context,TEXT("resolve_quest_outcome"),Quest.QuestId,Outcome.OutcomeId)) return false;
+            }
+        }
+        for (const auto& Subject:LocalSubjects)
+        {
+            if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
+            auto Context=Base; Context.SubjectId=Subject; TArray<FOGNarrativeDialogueMenuEntry> Dialogues;
+            if (!FOGNarrativeService(Store).ListVisibleDialogues(Catalog,Context,C.WorldTick,Dialogues,Error)) return false;
+            for (const auto& Dialogue:Dialogues)
+            {
+                if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
+                if (!Add(Context,TEXT("start_dialogue"),Dialogue.DialogueId,{})) return false;
+                FOGNarrativeConversationView Conversation;
+                if (!FOGNarrativeService(Store).GetConversation(Catalog,Context,Dialogue.DialogueId,C.WorldTick,Conversation,Error)) return false;
+                for (const auto& Choice:Conversation.Choices)
+                    if (Choice.bEligible && !Add(Context,TEXT("choose_dialogue"),Dialogue.DialogueId,Choice.ChoiceId)) return false;
+            }
+        }
+    }
+    Out->SetArrayField(TEXT("options"),Options); Out->SetBoolField(TEXT("complete"),Complete); return true;
+}
+
+bool FOGNarrativeAuthorshipService::AdmitLineChoices(const FOGIntelligenceAuthorshipRule& Rule,bool PlayerOnly,
+    const FOGEntityId& Perspective,const FOGEntityId& Viewer,const FOGEntityId& Location,
+    const FObject& Memory,const FObject& Input,FObject& Output,FString& Error) const
+{
+    const FValues* Choices=nullptr; if (!Input->TryGetArrayField(TEXT("choices"),Choices)) return !Input->HasField(TEXT("choices"));
+    if (Choices->IsEmpty()) { Output->SetArrayField(TEXT("choices"),{}); return true; }
+    const FObject* Commands=nullptr; const FValues* Options=nullptr;
+    if (PlayerOnly || Viewer!=Perspective || Rule.PlayerChoiceCommands.IsEmpty() || !Memory ||
+        !Memory->TryGetObjectField(TEXT("command_options"),Commands) || !(*Commands)->TryGetArrayField(TEXT("options"),Options))
+    { Error=TEXT("Original player choices require source authority and actual current command options for their diegetic audience."); return false; }
+    FValues Accepted; TSet<FString> Keys;
+    for (const auto& Value:*Choices)
+    {
+        if (!Value || Value->Type!=EJson::Object) return false;
+        const auto Item=Value->AsObject(); FString Key,Text,CommandId;
+        if (Item->Values.Num()!=3 || !Item->TryGetStringField(TEXT("key"),Key) || Key.IsEmpty() || Keys.Contains(Key) ||
+            !Item->TryGetStringField(TEXT("text"),Text) || Text.TrimStartAndEnd().IsEmpty() || !Item->TryGetStringField(TEXT("command_id"),CommandId)) return false;
+        const auto* Source=Options->FindByPredicate([&](const auto& Option){return Option->AsObject()->GetStringField(TEXT("command_id"))==CommandId;});
+        if (!Source || !Rule.PlayerChoiceCommands.Contains(FName(*(*Source)->AsObject()->GetStringField(TEXT("command_kind")))) ||
+            Id((*Source)->AsObject(),TEXT("ruler_id"))!=Viewer || Id((*Source)->AsObject(),TEXT("location_id"))!=Location)
+        { Error=TEXT("An original choice cannot manufacture a command, participant, cost or effect."); return false; }
+        auto Choice=MakeShared<FJsonObject>(); Choice->SetStringField(TEXT("key"),Key); Choice->SetStringField(TEXT("text"),Text);
+        Choice->SetStringField(TEXT("command_id"),CommandId); Choice->SetObjectField(TEXT("command"),(*Source)->AsObject());
+        Accepted.Add(MakeShared<FJsonValueObject>(Choice)); Keys.Add(Key);
+    }
+    Output->SetArrayField(TEXT("choices"),Accepted); return true;
+}
+
+bool FOGNarrativeAuthorshipService::ReadChoiceContext(const FOGEntityId& DocumentId,const FOGEntityId& Viewer,
+    const FString& LineId,const FString& ChoiceId,int64 Tick,FOGNarrativeContext& Out,bool& RequiresPhysicalSubject,FString& Error) const
+{
+    Out={}; RequiresPhysicalSubject=false; FObject State,Selected; FOGWorldEvent Receipt; FOGNarrativeCatalog Catalog;
+    FOGNarrativeCommand Command; TUniquePtr<FOGDefinitionConsumerLease> Consumer;
+    if (!LoadChoice(Store,Host,DocumentId,Viewer,LineId,ChoiceId,Tick,State,Selected,Receipt,Catalog,Command,Consumer,Error)) return false;
+    Out=Command.Context;
+    if (IsDialogue(Command.Kind)) RequiresPhysicalSubject=true;
+    else
+    {
+        const auto* Quest=Catalog.Quests.FindByPredicate([&](const auto& Item){return Item.QuestId==Command.ContentId;});
+        if (!Quest) return false;
+        const bool Subject=!Quest->Subject.ActorId.IsEmpty() || !Quest->Subject.IdentityId.IsEmpty();
+        RequiresPhysicalSubject=Subject && (Command.Kind==EOGNarrativeCommand::AcceptQuest ||
+            (Command.Kind==EOGNarrativeCommand::CompleteQuest && !Quest->bAllowRemoteCompletion));
+    }
+    return true;
+}
+
+bool FOGNarrativeAuthorshipService::ReadChoiceSelection(const FOGEntityId& DocumentId,const FOGEntityId& Viewer,
+    const FString& LineId,int64 Tick,FString& SelectedChoiceId,FOGEntityId& ReceiptId,FString& Error) const
+{
+    SelectedChoiceId.Reset(); ReceiptId={}; bool Found=false; FName Kind; FString Raw; int64 Updated=0;
+    const auto Selection=SelectionId(DocumentId,Viewer,LineId);
+    if (!Store.TryReadEntity(Selection,Found,Kind,Raw,Updated,Error)) return false;
+    if (!Found) return true;
+    FObject State,DocumentState,Selected; FOGWorldEvent Receipt,Authorship,CommandReceipt;
+    if (Kind!=TEXT("narrative_choice_selection") || Updated>Tick || !Parse(Raw,State,Error) ||
+        !Document(Store,DocumentId,Viewer,Tick,DocumentState,Authorship,Error) ||
+        Id(State,TEXT("document_id"))!=DocumentId || Id(State,TEXT("viewer_id"))!=Viewer || State->GetStringField(TEXT("line_id"))!=LineId ||
+        !State->TryGetStringField(TEXT("choice_id"),SelectedChoiceId) || !Choice(DocumentState,LineId,SelectedChoiceId,Selected,Error) ||
+        Id(State,TEXT("authorship_receipt_id"))!=Authorship.EventId) return false;
+    if (!Store.TryReadWorldEvent(Selection,Found,Receipt,Error)) return false;
+    if (!Found || Receipt.EventType!=TEXT("narrative.authored_choice_selected") || Receipt.PrimaryEntity!=Viewer ||
+        Receipt.WorldTick!=Updated || Receipt.PayloadJson!=Raw || !Receipt.RelatedEntities.Contains(DocumentId) ||
+        !Receipt.RelatedEntities.Contains(Authorship.EventId) || !Receipt.RelatedEntities.Contains(Id(State,TEXT("command_request_id"))) ||
+        State->GetStringField(TEXT("command_id"))!=Selected->GetStringField(TEXT("command_id"))) return false;
+    if (!Store.TryReadWorldEvent(Id(State,TEXT("command_request_id")),Found,CommandReceipt,Error)) return false;
+    FObject CommandPayload; FOGNarrativeCommand Command;
+    if (!Found || CommandReceipt.EventType!=OGNarrative::NarrativeReceiptType || CommandReceipt.PrimaryEntity!=Viewer ||
+        CommandReceipt.WorldTick!=Updated || !Parse(CommandReceipt.PayloadJson,CommandPayload,Error) ||
+        !ReadCommand(Selected->GetObjectField(TEXT("command")),Command,Error) ||
+        CommandPayload->GetStringField(TEXT("command_hash"))!=OGNarrative::CommandHash(Command) ||
+        CommandPayload->GetStringField(TEXT("confirmation_token"))!=State->GetStringField(TEXT("native_confirmation_token")) ||
+        CommandPayload->GetStringField(TEXT("definition_hash"))!=Selected->GetObjectField(TEXT("command"))->GetStringField(TEXT("definition_fingerprint"))) return false;
+    FOGNarrativePreview Quote; Quote.ConfirmationToken=State->GetStringField(TEXT("native_confirmation_token"));
+    if (State->GetStringField(TEXT("choice_token"))!=ReviewToken(DocumentId,Authorship,LineId,SelectedChoiceId,Command,Quote)) return false;
+    ReceiptId=Selection; return true;
+}
+
+bool FOGNarrativeAuthorshipService::ReviewChoice(const FOGEntityId& DocumentId,const FOGNarrativeContext& Actual,
+    const FString& LineId,const FString& ChoiceId,int64 Tick,FOGAuthoredNarrativeChoiceReview& Out,FString& Error) const
+{
+    Out={}; FObject State,Selected; FOGWorldEvent Receipt; FOGNarrativeCatalog Catalog; TUniquePtr<FOGDefinitionConsumerLease> Consumer;
+    if (!LoadChoice(Store,Host,DocumentId,Actual.RulerId,LineId,ChoiceId,Tick,State,Selected,Receipt,Catalog,Out.Command,Consumer,Error)) return false;
+    if (!SameContext(Actual,Out.Command.Context))
+    { Error=TEXT("The actual controlled body, subject or location changed; this original choice cannot substitute participants."); return false; }
+    if (!ReadChoiceSelection(DocumentId,Actual.RulerId,LineId,Tick,Out.SelectedChoiceId,Out.SelectionReceipt,Error)) return false;
+    if (!Out.SelectedChoiceId.IsEmpty())
+    { Out.bAlreadySelected=true; Out.Preview.MissingRequirements.Add(TEXT("A choice was already made on this line.")); return true; }
+    if (!FOGNarrativeService(Store).Preview(Catalog,Out.Command,Tick,Out.Preview,Error)) return false;
+    if (Out.Preview.bCanApply) Out.ChoiceToken=ReviewToken(DocumentId,Receipt,LineId,ChoiceId,Out.Command,Out.Preview);
+    return !Consumer || Consumer->ValidateResidency(Error);
+}
+
+bool FOGNarrativeAuthorshipService::ApplyChoice(const FOGEntityId& DocumentId,const FOGNarrativeContext& Actual,
+    const FString& LineId,const FString& ChoiceId,const FString& ChoiceToken,const FOGEntityId& RequestId,int64 Tick,
+    const FOGWorldStrategicEffectExecutor& Effects,FOGCanonicalClockRuntime* Clock,bool& AlreadyApplied,FString& Error)
+{
+    AlreadyApplied=false;
+    if (!Store.IsWriteTransactionActive() || !Clock || !Clock->IsResolvingGameplayAction() || Clock->GetGameplayObservationTick()!=Tick ||
+        ChoiceToken.IsEmpty() || !RequestId.IsValid())
+    { Error=TEXT("An original choice requires explicit reviewed player selection inside the canonical gameplay boundary."); return false; }
+    FOGAuthoredNarrativeChoiceReview Review;
+    if (!ReviewChoice(DocumentId,Actual,LineId,ChoiceId,Tick,Review,Error)) return false;
+    if (Review.bAlreadySelected)
+    {
+        if (Review.SelectedChoiceId!=ChoiceId) { Error=TEXT("This line already has another actual player choice."); return false; }
+        AlreadyApplied=true; return true;
+    }
+    if (!Review.Preview.bCanApply || Review.ChoiceToken!=ChoiceToken)
+    { Error=TEXT("The current command costs, source or circumstances changed; review this original choice again."); return false; }
+    FObject State,Selected; FOGWorldEvent Authorship; FOGNarrativeCatalog Catalog; FOGNarrativeCommand Command;
+    TUniquePtr<FOGDefinitionConsumerLease> Consumer;
+    if (!LoadChoice(Store,Host,DocumentId,Actual.RulerId,LineId,ChoiceId,Tick,State,Selected,Authorship,Catalog,Command,Consumer,Error)) return false;
+    bool Existing=false; FOGWorldEvent Previous;
+    if (!Store.TryReadWorldEvent(RequestId,Existing,Previous,Error)) return false;
+    if (Existing)
+    { Error=TEXT("The selected request identity already belongs to another canonical action."); return false; }
+    if (!FOGNarrativeService(Store).Apply(Catalog,Command,Review.Preview.ConfirmationToken,RequestId,Tick,AlreadyApplied,Error,Effects,Clock)) return false;
+    if (Consumer && !Consumer->ValidateResidency(Error)) return false;
+    const auto Id=SelectionId(DocumentId,Actual.RulerId,LineId); auto Body=MakeShared<FJsonObject>();
+    Body->SetStringField(TEXT("schema"),TEXT("noworld.authored-choice-selection.v1")); Body->SetStringField(TEXT("document_id"),DocumentId.ToString());
+    Body->SetStringField(TEXT("viewer_id"),Actual.RulerId.ToString()); Body->SetStringField(TEXT("line_id"),LineId); Body->SetStringField(TEXT("choice_id"),ChoiceId);
+    Body->SetStringField(TEXT("command_id"),Selected->GetStringField(TEXT("command_id"))); Body->SetStringField(TEXT("command_request_id"),RequestId.ToString());
+    Body->SetStringField(TEXT("authorship_receipt_id"),Authorship.EventId.ToString()); Body->SetStringField(TEXT("choice_token"),ChoiceToken);
+    Body->SetStringField(TEXT("native_confirmation_token"),Review.Preview.ConfirmationToken);
+    FOGWorldEvent Receipt; Receipt.EventId=Id; Receipt.EventType=TEXT("narrative.authored_choice_selected"); Receipt.WorldTick=Tick;
+    Receipt.PrimaryEntity=Actual.RulerId; Receipt.RelatedEntities={DocumentId,Authorship.EventId,RequestId}; Receipt.PayloadJson=Encode(Body);
+    Receipt.bChronicleEligible=false;
+    return Store.UpsertEntity(Id,TEXT("narrative_choice_selection"),Tick,Receipt.PayloadJson,Error) && Store.AppendWorldEvent(Receipt,Error);
+}
+bool FOGNarrativeAuthorshipService::ProjectDecision(const UOGIntelligenceDefinition& D,const FOGEntityId& Perspective,
+    const FOGStrategicRuleContext& C,FObject& Out,FString& Error) const
+{
+    Out.Reset();
+    FString Type;
+    if (!C.Facts || !C.Facts->TryGetStringField(TEXT("source_event_type"),Type) ||
+        Type!=TEXT("narrative.authored_choice_selected")) return true;
+    const auto Cause=Id(C.Facts,TEXT("source_event_id"));
+    FOGWorldEvent Selection,Source,Consequence;
+    bool Found=false;
+    if (!Store.TryReadWorldEvent(Cause,Found,Selection,Error) || !Found ||
+        Selection.EventType!=TEXT("narrative.authored_choice_selected") || Selection.WorldTick>C.WorldTick) return false;
+    const auto Viewer=Selection.PrimaryEntity;
+    const bool Author=D.Perspective==EOGIntelligencePerspective::WorldAuthor;
+    if (!Author && Perspective!=Viewer) return true;
+    FObject Body,Passage,Actual,Result;
+    if (!Parse(Selection.PayloadJson,Body,Error)) return false;
+    const auto DocumentId=Id(Body,TEXT("document_id"));
+    if (!Document(Store,DocumentId,Viewer,C.WorldTick,Passage,Source,Error)) return false;
+    if (Passage->GetStringField(TEXT("scope"))!=D.AuthorshipScope.ToString()) return true;
+    FString Line,Selected;
+    FOGEntityId Verified;
+    if (!Body->TryGetStringField(TEXT("line_id"),Line) ||
+        !ReadChoiceSelection(DocumentId,Viewer,Line,C.WorldTick,Selected,Verified,Error) || Verified!=Cause ||
+        !Choice(Passage,Line,Selected,Actual,Error)) return false;
+    const auto Request=Id(Body,TEXT("command_request_id"));
+    if (!Store.TryReadWorldEvent(Request,Found,Consequence,Error) || !Found ||
+        !Parse(Consequence.PayloadJson,Result,Error)) return false;
+    bool Applied=false;
+    if (!Result->TryGetBoolField(TEXT("effects_applied"),Applied) || !Applied) return false;
+    Out=MakeShared<FJsonObject>();
+    Out->SetStringField(TEXT("selection_receipt"),Cause.ToString());
+    Out->SetStringField(TEXT("world_tick"),LexToString(Selection.WorldTick));
+    Out->SetStringField(TEXT("viewer_id"),Viewer.ToString());
+    Out->SetStringField(TEXT("document_id"),DocumentId.ToString());
+    Out->SetStringField(TEXT("line_id"),Line);
+    Out->SetStringField(TEXT("choice_id"),Selected);
+    Out->SetStringField(TEXT("choice_text"),Actual->GetStringField(TEXT("text")));
+    if (Author)
+    {
+        Out->SetStringField(TEXT("command_receipt"),Request.ToString());
+        Out->SetStringField(TEXT("authorship_receipt"),Source.EventId.ToString());
+        Out->SetStringField(TEXT("command_kind"),Actual->GetObjectField(TEXT("command"))->GetStringField(TEXT("command_kind")));
+        // Read actual outcomes, not the command's prospective review. Never
+        // send another participant's observations or private branches into
+        // an individual's psychology invocation.
+        auto Outcomes=MakeShared<FJsonObject>();
+        for (const TCHAR* Key:{TEXT("execution_context"),TEXT("resources"),TEXT("branch_changes"),
+            TEXT("dialogue_result_node_id"),TEXT("dialogue_result_terminal"),TEXT("dialogue_interrupted"),
+            TEXT("quest_outcome_id"),TEXT("quest_outcome_state"),TEXT("completed_quest_subject_id"),
+            TEXT("witnessed_facts"),TEXT("language_teaching"),TEXT("individual_origins"),
+            TEXT("territorial_outcomes"),TEXT("facility_outcomes"),TEXT("geography_outcomes")})
+            if (Result->HasField(Key)) Outcomes->SetField(Key,Result->TryGetField(Key));
+        Out->SetObjectField(TEXT("committed_outcomes"),Outcomes);
+    }
+    return true;
+}

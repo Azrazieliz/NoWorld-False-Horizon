@@ -13,7 +13,8 @@ class RankEffectBypass(unittest.TestCase):
         self.assertIn("BlueprintReadOnly) FString RankChannelBypassSourceReference;", header)
         definition = read("Private/Effects/OGNativeCombatEffect.cpp")
         self.assertIn("RankChannelBypassSourceReference==V.RankChannelBypassSourceReference", definition)
-        self.assertIn("Operation!=EOGNativeEffectOperation::Apply || bToSource || RankChannelBypassSourceReference.TrimStartAndEnd().IsEmpty()", definition)
+        self.assertIn("return Operation==EOGNativeEffectOperation::Apply || IsComposedApplication();", header)
+        self.assertIn("!IsEffectApplication() || bToSource || RankChannelBypassSourceReference.TrimStartAndEnd().IsEmpty()", definition)
         self.assertIn("Effect->bBeneficial && !Operation.RankChannelBypassSourceReference.IsEmpty()",
                       read("Private/Combat/OGTurnBattleNativeAbilities.cpp"))
         runtime = read("Private/Combat/OGTurnBattleNativeEffects.cpp")
@@ -21,6 +22,9 @@ class RankEffectBypass(unittest.TestCase):
         self.assertNotIn("RankChannelBypassSourceReference", canon)
         self.assertIn("Op.RankChannelBypassSourceReference.IsEmpty() &&\n                    !ResolveRankSuppressionMultiplier(Action.SourceUnitId,TargetId,RankChannel", apply)
         self.assertIn("Op.ApplicationChanceBps)*Penetration/10000", apply)
+        composition = read("Private/Combat/OGTurnBattleEffectComposition.cpp")
+        self.assertIn("(Stealing || !Destination->bBeneficial) && Action.SourceUnitId!=TargetId && Op.RankChannelBypassSourceReference.IsEmpty()", composition)
+        self.assertLess(composition.index("ResolveRankSuppressionMultiplier("), composition.index("FOGCombatMath::RollBasisPoints"))
 
 
 if __name__ == "__main__":

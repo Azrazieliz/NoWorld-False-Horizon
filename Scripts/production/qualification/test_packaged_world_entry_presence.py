@@ -8,9 +8,14 @@ SOURCE = ROOT / "Private/World/OGPackagedWorldSubsystem.cpp"
 
 class PackagedWorldEntryPresenceTests(unittest.TestCase):
     def test_only_causal_committed_ruler_presence_can_select_region(self):
-        body = SOURCE.read_text(encoding="utf-8").split("::PrepareForRuler(", 1)[1]
+        source = SOURCE.read_text(encoding="utf-8")
+        body = source.split("::PrepareForPresence(", 1)[1]
+        controlled = source.split("::PrepareForBodyPresence(", 1)[1].split("::PrepareForPresence(", 1)[0]
+        self.assertIn("Registry->CanClaim(Entity,Receiver)", controlled)
+        self.assertIn("CanCommandIndividual(Session->BoundRulerId,", controlled)
+        self.assertIn("PrepareForPresence(Session->BoundRulerId,Entity,false", controlled)
         self.assertIn("Store->IsWriteTransactionActive()", body)
-        self.assertIn("Presence.EntityId!=Ruler", body)
+        self.assertIn("Presence.EntityId!=Entity", body)
         self.assertIn("Presence.UpdatedWorldTick>WorldTick", body)
         self.assertLess(body.index("Presence.UpdatedWorldTick>WorldTick"),
                         body.index("Store->ListContentPackageRecords("))

@@ -1,5 +1,6 @@
 #include "World/OGWorldIndividualDefinitions.h"
 #include "World/OGHeroicPatternDefinition.h"
+#include "World/OGExistentialContinuity.h"
 #include "OGSovereigntyJson.h"
 
 namespace
@@ -98,6 +99,28 @@ bool UOGIndividualLifecycleRuleDefinition::ValidateDefinition_Implementation(FSt
         !ValidateEffects(Effects,Error) || !ValidateCosts(Costs,Error)) return false;
     for (FName Kind:SubjectKinds) if (Kind!=TEXT("npc") && Kind!=TEXT("character_manifestation") && Kind!=TEXT("ruler"))
     { Error=TEXT("Individual lifecycle rules must target canonical characters, NPCs or Rulers."); return false; }
+    const bool Exceptional=Transition==EOGIndividualLifeTransition::ExistentialDestroy || Transition==EOGIndividualLifeTransition::Regress ||
+        Transition==EOGIndividualLifeTransition::Reincarnate || Transition==EOGIndividualLifeTransition::Terminate;
+    if (static_cast<uint8>(Transition)>static_cast<uint8>(EOGIndividualLifeTransition::Terminate) ||
+        (Exceptional && !ContinuityLaw.Id.IsValid()) || (!ContinuityLaw.Id.IsEmpty() &&
+        (!ContinuityLaw.Id.IsValid() || ContinuityLaw.System!=UOGExistentialContinuityDefinition::SystemId() || ContinuityLaw.MinimumVersion<1)))
+    { Error=TEXT("Exceptional life transitions require their installed existential continuity law."); return false; }
+    if (!ContinuityMechanismBinding.IsEmpty())
+    {
+        const bool Recovery=Transition==EOGIndividualLifeTransition::Resurrect || Transition==EOGIndividualLifeTransition::Regress ||
+            Transition==EOGIndividualLifeTransition::Reincarnate;
+        if (!Recovery || !ContinuityRouteId.IsValid() || !Binding(ContinuityMechanismBinding))
+        { Error=TEXT("A directed continuation requires an actual recovery route and causal entity binding."); return false; }
+        if (ContinuityMechanismBinding.StartsWith(TEXT("payload.")))
+        {
+            TArray<FString> Parts; ContinuityMechanismBinding.Mid(8).ParseIntoArray(Parts,TEXT("."),false);
+            if (Parts.IsEmpty() || Parts.ContainsByPredicate([](const auto& Part){return Part.IsEmpty() || Part!=Part.TrimStartAndEnd();}))
+            { Error=TEXT("The directed continuation mechanism needs an exact payload path."); return false; }
+        }
+    }
+    if ((Transition==EOGIndividualLifeTransition::Regress || Transition==EOGIndividualLifeTransition::Reincarnate) &&
+        (!ContinuityRouteId.IsValid() || Effects.IsEmpty()))
+    { Error=TEXT("A new incarnation requires its exact surviving route and executable inheritance/reconstitution effects."); return false; }
     if (Transition==EOGIndividualLifeTransition::Promote && !SimulationTierId.IsValid())
     { Error=TEXT("Named promotion requires an authored persistent simulation tier."); return false; }
     if (Transition==EOGIndividualLifeTransition::Heroify && (!HeroicIdentityId.IsValid() || !HeroicPatternId.IsValid() || HeroicAccessState.IsNone()))
@@ -110,6 +133,7 @@ bool UOGIndividualLifecycleRuleDefinition::ValidateDefinition_Implementation(FSt
 void UOGIndividualLifecycleRuleDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
 {
     Super::CollectRequiredDefinitions(Out); Out.Append(PromotionDefinitions);
+    if (ContinuityLaw.Id.IsValid()) Out.Add(ContinuityLaw);
     Add(Out,TEXT("binding"),SystemBindingId); Add(Out,SystemId(),FollowupRuleId);
     if (Transition==EOGIndividualLifeTransition::Heroify)
     { Add(Out,TEXT("character_identity"),HeroicIdentityId); Add(Out,UOGHeroicPatternDefinition::SystemId(),HeroicPatternId); }

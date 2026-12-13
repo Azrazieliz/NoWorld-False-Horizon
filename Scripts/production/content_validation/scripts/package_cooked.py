@@ -91,27 +91,42 @@ def verify_pak(tool,pak,inv,out,input_receipt_sha256):
     report={'status':'UNREALPAK_LIST_AND_TEST_PASSED','sha256':pre,'files':inv,'cooked_input_receipt_sha256':input_receipt_sha256,'runtime_verified':False}
     (out/'pak_verification.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');return report
 
+def build_pak(cooked_content, inv, base_inv, out, unrealpak):
+    out = Path(out).resolve()
+    _, source = prepare(cooked_content, inv, base_inv, out)
+    tool = Path(unrealpak).resolve(strict=True)
+    require(tool.is_file(), 'UnrealPak missing')
+    out.mkdir(parents=True, exist_ok=False)
+    response = out / 'pak_response.txt'
+    pak = out / 'content.pak'
+    with tempfile.TemporaryDirectory(prefix='noworld_cooked_', dir=out.parent) as staged:
+        staged = Path(staged)
+        snapshot_lines = snapshot_inputs(cooked_content, source, staged)
+        response.write_text('\n'.join(snapshot_lines) + '\n', encoding='utf-8')
+        run_tool(tool, [str(pak), '-Create=' + str(response), '-compress', '-compressionformats=Zlib'],
+                 out / 'pak_create.log')
+        for item in source:
+            path = staged / item['file'].removeprefix('/Game/')
+            require(digest(path) == item['sha256'], 'verified cooked snapshot changed during packaging')
+    for item in source:
+        path = Path(cooked_content) / item['file'].removeprefix('/Game/')
+        require(digest(path) == item['sha256'], 'cooked input changed during packing')
+    receipt = out / 'cooked_input_receipt.json'
+    receipt.write_text(json.dumps(source, indent=2) + '\n', encoding='utf-8')
+    result = verify_pak(tool, pak, inv, out, digest(receipt))
+    result['input_files'] = source
+    return result
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--cooked-content',required=True);ap.add_argument('--inventory',required=True);ap.add_argument('--base-inventory',required=True);ap.add_argument('--output',required=True);ap.add_argument('--unrealpak');ap.add_argument('--execute-local',action='store_true');args=ap.parse_args()
     try:
-        inv=read_json(args.inventory);base=read_json(args.base_inventory);out=Path(args.output).resolve();lines,source=prepare(args.cooked_content,inv,base,out)
-        result={'status':'DRY_RUN_ONLY','input_files':source,'response_lines':lines,'runtime_verified':False}
+        inv=read_json(args.inventory);base=read_json(args.base_inventory);out=Path(args.output).resolve()
         if args.execute_local:
-            require(args.unrealpak,'explicit matching UnrealPak executable required');tool=Path(args.unrealpak).resolve(strict=True);require(tool.is_file(),'UnrealPak missing');out.mkdir(parents=True,exist_ok=False)
-            response=out/'pak_response.txt';pak=out/'content.pak'
-            with tempfile.TemporaryDirectory(prefix='noworld_cooked_',dir=out.parent) as staged:
-                staged=Path(staged)
-                snapshot_lines=snapshot_inputs(args.cooked_content,source,staged)
-                response.write_text('\n'.join(snapshot_lines)+'\n',encoding='utf-8')
-                run_tool(tool,[str(pak),'-Create='+str(response),'-compress','-compressionformats=Zlib'],out/'pak_create.log')
-                for item in source:
-                    require(digest(staged/item['file'].removeprefix('/Game/'))==item['sha256'],
-                            'verified cooked snapshot changed during packaging')
-            for item in source:
-                p=Path(args.cooked_content)/item['file'].removeprefix('/Game/');require(digest(p)==item['sha256'],'cooked input changed during packing')
-            receipt=out/'cooked_input_receipt.json'
-            receipt.write_text(json.dumps(source,indent=2)+'\n',encoding='utf-8')
-            result=verify_pak(tool,pak,inv,out,digest(receipt));result['input_files']=source
+            require(args.unrealpak,'explicit matching UnrealPak executable required')
+            result = build_pak(args.cooked_content, inv, base, out, args.unrealpak)
+        else:
+            lines, source = prepare(args.cooked_content, inv, base, out)
+            result = {'status':'DRY_RUN_ONLY','input_files':source,'response_lines':lines,'runtime_verified':False}
         print(json.dumps(result,indent=2));return 0
     except (OSError,ValueError,TypeError,KeyError) as e:print(json.dumps({'status':'REJECTED','error':str(e)}),file=sys.stderr);return 2
 if __name__=='__main__':raise SystemExit(main())

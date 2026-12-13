@@ -33,6 +33,34 @@ const TCHAR* GetMemoryAction(const FString& Kind)
 }
 }
 
+bool OGNarrative::DescribeMemoryReceipt(const TSharedPtr<FJsonObject>& Receipt,FString& Out)
+{
+    Out.Reset(); FString Schema,Kind;
+    if (!Receipt || !Receipt->TryGetStringField(TEXT("schema"),Schema) || !IsNarrativeReceiptSchema(Schema) ||
+        !Receipt->TryGetStringField(TEXT("kind"),Kind)) return false;
+    const TCHAR* Action=GetMemoryAction(Kind); if (!Action) return false;
+    Out=Action;
+    FString DisplayName;
+    if (Receipt->TryGetStringField(TEXT("display_name"), DisplayName) && !DisplayName.IsEmpty())
+        Out += FString(TEXT(" / ")) + DisplayName;
+
+    FString ChoiceText;
+    if ((Kind == LexToString(static_cast<int32>(EOGNarrativeCommand::ChooseDialogue)) ||
+        Kind==LexToString(static_cast<int32>(EOGNarrativeCommand::ResolveDialogueDecision))) &&
+        Receipt->TryGetStringField(TEXT("choice_text"), ChoiceText) && !ChoiceText.IsEmpty())
+        Out += FString(TEXT(" / ")) + ChoiceText;
+    FString OutcomeSummary;
+    if (Receipt->TryGetStringField(TEXT("outcome_summary"),OutcomeSummary) && !OutcomeSummary.IsEmpty())
+        Out+=FString(TEXT(" / "))+OutcomeSummary;
+
+    const FArray* BranchChanges = nullptr;
+    if (Receipt->TryGetArrayField(TEXT("branch_changes"), BranchChanges) &&
+        BranchChanges && !BranchChanges->IsEmpty())
+        Out += TEXT(" / Story branch recorded");
+
+    return true;
+}
+
 bool UOGNarrativeSessionSubsystem::ReadRecentMemories(
     TArray<FOGNarrativeMemoryEntry>& Out, FString& Error) const
 {
@@ -82,34 +110,10 @@ bool UOGNarrativeSessionSubsystem::ReadMemoryPage(const FOGWorldEventCursor& Bef
                 Event.WorldTick < 0 || Event.WorldTick > Now) continue;
 
             FObject Receipt;
-            FString ParseError, Schema, Kind;
-            if (!ReadObject(Event.PayloadJson, Receipt, ParseError) ||
-                !Receipt->TryGetStringField(TEXT("schema"), Schema) || !IsNarrativeReceiptSchema(Schema) ||
-                !Receipt->TryGetStringField(TEXT("kind"), Kind)) continue;
-
-            const TCHAR* Action = GetMemoryAction(Kind);
-            if (!Action) continue;
-
+            FString ParseError,Summary;
+            if (!ReadObject(Event.PayloadJson,Receipt,ParseError) || !DescribeMemoryReceipt(Receipt,Summary)) continue;
             FOGNarrativeMemoryEntry Entry;
-            Entry.WorldTick = Event.WorldTick;
-            Entry.Summary = Action;
-            FString DisplayName;
-            if (Receipt->TryGetStringField(TEXT("display_name"), DisplayName) && !DisplayName.IsEmpty())
-                Entry.Summary += FString(TEXT(" / ")) + DisplayName;
-
-            FString ChoiceText;
-            if ((Kind == LexToString(static_cast<int32>(EOGNarrativeCommand::ChooseDialogue)) ||
-                Kind==LexToString(static_cast<int32>(EOGNarrativeCommand::ResolveDialogueDecision))) &&
-                Receipt->TryGetStringField(TEXT("choice_text"), ChoiceText) && !ChoiceText.IsEmpty())
-                Entry.Summary += FString(TEXT(" / ")) + ChoiceText;
-            FString OutcomeSummary;
-            if (Receipt->TryGetStringField(TEXT("outcome_summary"),OutcomeSummary) && !OutcomeSummary.IsEmpty())
-                Entry.Summary+=FString(TEXT(" / "))+OutcomeSummary;
-
-            const FArray* BranchChanges = nullptr;
-            if (Receipt->TryGetArrayField(TEXT("branch_changes"), BranchChanges) &&
-                BranchChanges && !BranchChanges->IsEmpty())
-                Entry.Summary += TEXT(" / Story branch recorded");
+            Entry.WorldTick=Event.WorldTick; Entry.Summary=MoveTemp(Summary);
 
             // Continue only if a further *visible* receipt exists. Its own
             // row belongs to the next page, not this page's continuation key.

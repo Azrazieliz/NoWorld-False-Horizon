@@ -1,5 +1,6 @@
 #include "World/OGDomainPowerExecution.h"
 #include "World/OGDomainCoreService.h"
+#include "World/OGDomainConceptSynthesis.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGRulerTurnCommand.h"
@@ -76,20 +77,28 @@ bool FOGDomainPowerExecution::ReadForEntity(IOGWorldStore& Store,const FOGEntity
     auto* Library=UOGDefinitionLibrary::Get();
     TArray<FOGEntityId> RuntimeIds;
     if (!Store.ListEntityIdsByKind(TEXT("domain_core_runtime"),RuntimeIds,Error)) return false;
-    struct FGrant { FOGEntityId Core,Controller; UOGDomainCombatPowerDefinition* Definition=nullptr; };
+    struct FGrant
+    {
+        FOGEntityId Core,Controller;
+        UOGDomainCombatPowerDefinition* Definition=nullptr;
+        TSharedPtr<FOGDomainConstructedPower> Constructed;
+    };
     TArray<FGrant> Grants;
     TArray<TSharedPtr<FJsonValue>> AppliedSources;
     for (const auto& RuntimeId:RuntimeIds)
     {
         // Historical Cores without an admitted operational profile have no manufactured power.
-        FName Kind; FString EntityJson; int64 Created=0;
-        if (!Store.TryReadEntity(RuntimeId,Found,Kind,EntityJson,Created,Error)) return false;
+        FName Kind; FString EntityJson; int64 Revision=0;
+        if (!Store.TryReadEntity(RuntimeId,Found,Kind,EntityJson,Revision,Error)) return false;
+        if (!Found || Kind!=TEXT("domain_core_runtime"))
+        { Error=TEXT("The indexed Domain runtime no longer has its canonical entity kind."); return false; }
         TSharedPtr<FJsonObject> CoreState;
         if (!Parse(EntityJson,CoreState,Error)) return false;
         const FOGEntityId CoreId=Id(CoreState,TEXT("core_id"));
         if (!CoreId.IsValid()) { Error=TEXT("Operational Domain profile has lost its Core identity."); return false; }
         FOGDomainPowerProjection Powers;
         if (!FOGDomainCoreService(Store).ReadAvailablePowers(CoreId,Presence.LocationId,WorldTick,Powers,Error,Host)) return false;
+        TArray<FGrant> Candidates;
         for (const auto& Ref:Powers.Powers)
         {
             if (Ref.System!=UOGDomainCombatPowerDefinition::SystemId())
@@ -101,6 +110,17 @@ bool FOGDomainPowerExecution::ReadForEntity(IOGWorldStore& Store,const FOGEntity
             auto* Definition=Library ? Cast<UOGDomainCombatPowerDefinition>(Library->Resolve(Ref.System,Ref.Id)) : nullptr;
             if (!Definition || !Definition->ValidateDefinition(Error) ||
                 !Definition->ValidateResolvedReferences([&](FName System,const FOGContentId& Id){return Library->Resolve(System,Id);},Error)) return false;
+            Candidates.Add({CoreId,Powers.ControllerRulerId,Definition,nullptr});
+        }
+        for (const auto& Concept:Powers.ConstructedPowerConcepts)
+        {
+            TSharedPtr<FOGDomainConstructedPower> Power;
+            if (!FOGDomainConceptSynthesisService::ReadPower(Store,Host,CoreId,Concept,WorldTick,Power,Error)) return false;
+            Candidates.Add({CoreId,Powers.ControllerRulerId,Power->Definition.Get(),Power});
+        }
+        for (const auto& Candidate:Candidates)
+        {
+            auto* Definition=Candidate.Definition;
             FOGStrategicRuleContext Context;
             Context.ActorId=Powers.ControllerRulerId; Context.SubjectId=CoreId; Context.TargetId=Entity;
             Context.LocationId=Presence.LocationId; Context.TerritoryId=Powers.TerritoryId; Context.WorldTick=WorldTick; Context.PackageHost=Host;
@@ -121,8 +141,10 @@ bool FOGDomainPowerExecution::ReadForEntity(IOGWorldStore& Store,const FOGEntity
                 if (!FOGStrategicRuleExecution::Evaluate(Store,Definition->PersonalWorldInteractionJson,Context,Eligible,Error)) return false;
                 if (!Eligible) continue;
             }
-            if (!Grants.ContainsByPredicate([&](const auto& Grant){return Grant.Core==CoreId && Grant.Definition==Definition;}))
-                Grants.Add({CoreId,Powers.ControllerRulerId,Definition});
+            const auto* Previous=Grants.FindByPredicate([&](const auto& Grant){return Grant.Core==CoreId && Grant.Definition->DefinitionId==Definition->DefinitionId;});
+            if (Previous && Previous->Definition!=Definition)
+            { Error=TEXT("The actual Core has conflicting installed and constructed native power identities."); return false; }
+            if (!Previous) Grants.Add(Candidate);
         }
     }
     TMap<FName,TArray<FGrant>> Groups;
@@ -135,38 +157,44 @@ bool FOGDomainPowerExecution::ReadForEntity(IOGWorldStore& Store,const FOGEntity
         if (Additive) Selected=Group;
         else
         {
-            const FGrant* Winner=nullptr;
+            const FGrant* Winner=nullptr; bool Ambiguous=false;
             for (const auto& Grant:Group)
             {
                 if (Grant.Definition->OverlapPolicy==TEXT("additive") && Group.Num()>1)
                 { Error=TEXT("Overlapping Domain powers disagree on their authored composition policy."); return false; }
-                if (!Winner || FOGRulePriority::Compare(Grant.Definition->Priority,Winner->Definition->Priority)>0) Winner=&Grant;
-                else if (FOGRulePriority::Compare(Grant.Definition->Priority,Winner->Definition->Priority)==0 &&
+                const int32 Priority=Winner?FOGRulePriority::Compare(Grant.Definition->Priority,Winner->Definition->Priority):1;
+                if (Priority>0) { Winner=&Grant; Ambiguous=false; }
+                else if (Priority==0 &&
                     (Grant.Core!=Winner->Core || Grant.Definition->DefinitionId!=Winner->Definition->DefinitionId))
-                { Error=TEXT("Equal-authority Domain contest requires an explicit authored interaction rule."); return false; }
+                    Ambiguous=true;
             }
+            if (Ambiguous) { Error=TEXT("Equal-authority Domain contest requires an explicit authored interaction rule."); return false; }
             if (Winner) Selected.Add(*Winner);
         }
         for (const auto& Grant:Selected)
         {
             TSharedPtr<FJsonObject> Provenance;
-            if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Grant.Definition,Host,Provenance,Error)) return false;
+            if (Grant.Constructed)
+            { Provenance=Grant.Constructed->Provenance; Out.ConstructedPowerConsumers.AddUnique(Grant.Constructed); }
+            else if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Grant.Definition,Host,Provenance,Error)) return false;
             auto Source=MakeShared<FJsonObject>();
             Put(Source,TEXT("core_id"),Grant.Core); Put(Source,TEXT("controller_ruler_id"),Grant.Controller);
             Source->SetStringField(TEXT("power_id"),Grant.Definition->DefinitionId.ToString());
-            Source->SetObjectField(TEXT("definition_provenance"),Provenance);
+            Source->SetObjectField(Grant.Constructed?TEXT("construction_provenance"):TEXT("definition_provenance"),Provenance);
             AppliedSources.Add(MakeShared<FJsonValueObject>(Source));
             Out.SourceCoreIds.AddUnique(Grant.Core); Out.SourcePowerIds.AddUnique(Grant.Definition->DefinitionId);
             for (const auto& Capability:Grant.Definition->GrantedCapabilities) Out.Capabilities.AddUnique(Capability);
             for (const auto& Ref:Grant.Definition->StatEffects)
             {
-                const auto* Effect=CastChecked<UOGNativeCombatEffect>(Library->Resolve(Ref.System,Ref.Id));
+                const auto* Effect=Library?Cast<UOGNativeCombatEffect>(Library->Resolve(Ref.System,Ref.Id)):nullptr;
+                if (!Effect) { Error=TEXT("A projected Domain statistic lost its installed native effect source."); return false; }
                 Out.Modifiers.Append(Effect->Specification.Modifiers);
             }
             TArray<TSharedPtr<FJsonValue>> RuleSources;
             for (const auto& Ref:Grant.Definition->RuleEffects)
             {
-                const auto* Effect=CastChecked<UOGNativeCombatEffect>(Library->Resolve(Ref.System,Ref.Id));
+                auto* Effect=Library?Cast<UOGNativeCombatEffect>(Library->Resolve(Ref.System,Ref.Id)):nullptr;
+                if (!Effect) { Error=TEXT("A projected Domain rule lost its installed native effect source."); return false; }
                 TSharedPtr<FJsonObject> RuleProvenance;
                 if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Effect,Host,RuleProvenance,Error)) return false;
                 RuleSources.Add(MakeShared<FJsonValueObject>(RuleProvenance));
@@ -209,6 +237,7 @@ bool FOGDomainPowerExecution::ApplyCombatProjection(IOGWorldStore& Store,FOGTurn
     TMap<FOGEntityId,TArray<FOGNativeEffectModifier>> Projected;
     TMap<FOGEntityId,TArray<FOGNativeContextualRule>> ProjectedRules;
     TSet<FOGContentId> ConditionEffects;
+    TArray<TSharedPtr<FOGDomainConstructedPower>> ConstructedConsumers;
     TArray<FOGEntityId> Recipients;
     for (const auto& Unit:Battle.GetState().Units) Recipients.AddUnique(Unit.UnitEntityId);
     if (AdditionalSource.IsValid()) Recipients.AddUnique(AdditionalSource);
@@ -220,6 +249,7 @@ bool FOGDomainPowerExecution::ApplyCombatProjection(IOGWorldStore& Store,FOGTurn
         if (!Projection.Modifiers.IsEmpty()) Projected.Add(Entity,MoveTemp(Projection.Modifiers));
         if (!Projection.Rules.IsEmpty()) ProjectedRules.Add(Entity,MoveTemp(Projection.Rules));
         for (const auto& Id:Projection.ConditionEffectIds) ConditionEffects.Add(Id);
+        ConstructedConsumers.Append(MoveTemp(Projection.ConstructedPowerConsumers));
         if (!Projection.SourceCoreIds.IsEmpty())
         {
             TSharedPtr<FJsonObject> Applied;
@@ -231,6 +261,7 @@ bool FOGDomainPowerExecution::ApplyCombatProjection(IOGWorldStore& Store,FOGTurn
     Battle.DomainStatProjections=MoveTemp(Projected);
     Battle.DomainRuleProjections=MoveTemp(ProjectedRules);
     Battle.DomainConditionEffectIds=MoveTemp(ConditionEffects);
+    Battle.DomainConstructedPowerConsumers=MoveTemp(ConstructedConsumers);
     Battle.DomainProjectionEvidenceJson=Json(Applied);
     return true;
 }

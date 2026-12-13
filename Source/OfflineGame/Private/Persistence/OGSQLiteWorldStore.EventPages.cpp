@@ -103,3 +103,34 @@ bool FOGSQLiteWorldStore::ListWorldEventsPage(const FOGEntityId& Entity, FName T
     if (Out.Num() == Limit) { Next.WorldTick = Out.Last().WorldTick; Next.EventId = Out.Last().EventId; }
     return true;
 }
+
+
+bool FOGSQLiteWorldStore::ListEntityIdsByKindPage(FName Kind,const FOGEntityId& After,int32 Limit,
+    TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+{
+    Out.Reset(); Next={}; Error.Reset();
+    if (!Database || Kind.IsNone() || Limit<=0)
+    { Error=TEXT("Entity paging requires an open World, an exact kind and a positive work budget."); return false; }
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql="SELECT id FROM entities WHERE kind=? COLLATE NOCASE AND id>? COLLATE BINARY ORDER BY id COLLATE BINARY LIMIT ?;";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare entity-kind page")); return false; }
+    const auto Fail=[&]() { Error=LastError(TEXT("Read entity-kind page")); sqlite3_finalize(Statement); Out.Reset(); return false; };
+    if (!EventPageBindText(Statement,1,Kind.ToString()) ||
+        !EventPageBindText(Statement,2,After.IsValid()?After.ToString():FString()) ||
+        sqlite3_bind_int(Statement,3,Limit)!=SQLITE_OK) return Fail();
+    for (;;)
+    {
+        const int32 Result=sqlite3_step(Statement);
+        if (Result==SQLITE_DONE) break;
+        if (Result!=SQLITE_ROW) return Fail();
+        const FString Text=EventPageColumnText(Statement,0); FGuid Id;
+        if (!FGuid::ParseExact(Text,EGuidFormats::DigitsWithHyphensLower,Id) || !Id.IsValid() ||
+            FOGEntityId(Id).ToString()!=Text)
+        { sqlite3_finalize(Statement); Out.Reset(); Error=TEXT("Entity page contains a noncanonical retained identity."); return false; }
+        Out.Emplace(Id);
+    }
+    sqlite3_finalize(Statement);
+    if (Out.Num()==Limit) Next=Out.Last();
+    return true;
+}

@@ -11,7 +11,9 @@ class StrategyClockStoreLeaseTests(unittest.TestCase):
         start = cpp.split("bool FOGGatheringDispatch::Start(", 1)[1]
         attach = cpp.split("bool FOGGatheringDispatch::AttachClock(", 1)[1]
         self.assertLess(start.index("!Clock.IsBoundToStore(Store)"), start.index("Store.BeginTransaction("))
-        self.assertLess(start.index("Clock.GetCanonicalWorldTick()"), start.index("Store.BeginTransaction("))
+        self.assertLess(start.index("Clock.GetGameplayObservationTick()"), start.index("Store.BeginTransaction("))
+        self.assertLess(start.index("!Clock.IsBoundToStore(Store) || Tick < 0"), start.index("Store.BeginTransaction("))
+        self.assertLess(start.index("bNestedExecution && !Clock.IsResolvingGameplayAction()"), start.index("Store.BeginTransaction("))
         self.assertLess(attach.index("!Clock.IsBoundToStore(Store)"), attach.index("Clock.RegisterResolver("))
         self.assertLess(attach.index("Store.IsWriteTransactionActive()"), attach.index("RegisterOrder(Store,Clock"))
 

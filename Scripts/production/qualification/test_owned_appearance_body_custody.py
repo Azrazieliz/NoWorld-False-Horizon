@@ -15,7 +15,8 @@ class OwnedAppearanceCustodyTests(unittest.TestCase):
     def test_selected_body_is_committed_acquired_exact_and_typed(self):
         proof = section("ReadLiveCanonicalBody", "ReadCanonicalWardrobe")
         for token in ("Store->IsWriteTransactionActive()", 'Kind != TEXT("character_manifestation")',
-                      "Record.OwningRulerId != Binding.Ruler", "Record.IdentityId != Binding.Identity",
+                      "CanCommandManifestation(Binding.Ruler,Binding.Manifestation,WorldTick,NAME_None,Commandable,Error)",
+                      "Record.ManifestationId != Binding.Manifestation", "!Commandable", "Record.IdentityId != Binding.Identity",
                       "Record.ActiveVersionId != Binding.Version", "!Record.IsLiveLifecycle()",
                       "Record.AcquisitionWorldTick > WorldTick"):
             self.assertIn(token, proof)

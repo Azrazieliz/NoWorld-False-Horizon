@@ -24,4 +24,6 @@ class SystemicTransitionLiveParticipants(unittest.TestCase):
         )
         advance = src.split("bool FOGSystemicInteractionRuntime::Advance(", 1)[1]
         committed = advance.split('CommitEvent(FName(TEXT("interaction.action_completed"))', 1)[1]
-        self.assertLess(committed.index("RefreshCharacters(Error)"), committed.index("StartNode(Next, Error)"))
+        self.assertLess(committed.index("RefreshCharacters(Error)"), committed.index("StartNode(Next,Error)"))
+        self.assertIn("bCompletionRefreshPending = true;", committed)
+        self.assertIn("if (!StartNode(Next,Error)) { Sequence.Insert(Next,0); return false; }", committed)

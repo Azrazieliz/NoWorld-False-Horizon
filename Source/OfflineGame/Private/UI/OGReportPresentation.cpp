@@ -6,6 +6,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UI/OGUiViewModelService.h"
+#include "UI/OGNativeUiContent.h"
 
 namespace
 {
@@ -27,9 +28,16 @@ FString FactText(const FString& ValueJson)
     Text = TextField(**Object, TEXT("summary"));
     if (Text.IsEmpty()) Text = TextField(**Object, TEXT("display_name"));
     if (Text.IsEmpty()) Text = TextField(**Object, TEXT("text"));
+    if (Text.IsEmpty()) Text = TextField(**Object, TEXT("description"));
     return Text;
 }
 
+}
+
+FString FOGReportPresentation::KnowledgeText(const FString& ValueJson)
+{
+    const FString Text=FactText(ValueJson); FGuid Id;
+    return FGuid::Parse(Text,Id) || FOGContentId(Text).IsValid()?FString():Text;
 }
 
 FString FOGReportPresentation::KnowledgeStateLabel(EOGUiKnowledgeState State)
@@ -103,10 +111,10 @@ bool FOGReportPresentation::Read(IOGWorldStore& Store, const FOGEntityId& Ruler,
     }
     if (Out.Summary.IsEmpty())
     {
-        Out.Summary = Report.Category.ToString();
-        Out.Summary.ReplaceInline(TEXT("_"), TEXT(" "));
-        if (Out.Summary.IsEmpty()) Out.Summary = TEXT("World report");
-        else Out.Summary[0] = FChar::ToUpper(Out.Summary[0]);
+        const FString Key=Report.Category.ToString();
+        const FOGContentId LabelId(FOGContentId(Key).IsValid()?Key:TEXT("report:")+Key);
+        Out.Summary=LabelId.IsValid()?UOGNativeUiContentDefinition::LabelOr(TEXT("report_category"),LabelId,
+            NSLOCTEXT("NoWorld","GenericWorldReport","World report")).ToString():TEXT("World report");
     }
 
     if (!bIncludeAnalysis || !bSourceFound) return true;
@@ -125,7 +133,7 @@ bool FOGReportPresentation::Read(IOGWorldStore& Store, const FOGEntityId& Ruler,
         const auto Knowledge = FOGUiViewModelService::ProjectKnowledgeFact(&Fact, false);
         const FString Belief = KnowledgeStateLabel(Knowledge.KnowledgeState);
         if (Belief.IsEmpty()) continue;
-        const FString Value = FactText(Knowledge.ValueJson);
+        const FString Value = KnowledgeText(Knowledge.ValueJson);
         if (!Value.IsEmpty()) Out.Analysis.AddUnique(Belief + TEXT(" · ") + Value);
     }
     return true;

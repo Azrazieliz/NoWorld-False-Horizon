@@ -1,14 +1,17 @@
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Random/OGDeterministicRng.h"
 #include "Math/OGCheckedCombatClock.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonSerializer.h"
 
-FOGEntityId FOGTurnBattle::WorldProjectileId(const FOGEntityId& Cast,int32 Step)
+FOGEntityId FOGTurnBattle::WorldProjectileId(const FOGEntityId& Cast,int32 Step,int32 Delivery)
 {
-    if (!Cast.IsValid() || Step<0) return {};
-    FGuid Id; FGuid::ParseExact(FMD5::HashAnsiString(*(TEXT("world.projectile|")+Cast.ToString()+TEXT("|")+LexToString(Step))),
+    if (!Cast.IsValid() || Step<0 || Delivery<0) return {};
+    const FString Key=TEXT("world.projectile|")+Cast.ToString()+TEXT("|")+LexToString(Step)+
+        (Delivery==0?FString():TEXT("|delivery|")+LexToString(Delivery));
+    FGuid Id; FGuid::ParseExact(FMD5::HashAnsiString(*Key),
         EGuidFormats::Digits,Id); return FOGEntityId(Id);
 }
 const FOGTurnBattle::FWorldCast* FOGTurnBattle::FindWorldDeliveryCast(const FOGEntityId& Id) const
@@ -24,8 +27,15 @@ FOGTurnBattle::FWorldCast* FOGTurnBattle::FindMutableWorldDeliveryCast(const FOG
 bool FOGTurnBattle::WorldCastDispatchComplete(const FWorldCast& Cast) const
 {
     for (int32 Index=0;Index<Cast.Specification.Steps.Num();++Index)
-        if (!Cast.CompletedSteps.Contains(Index) && !Cast.DispatchedProjectileSteps.Contains(Index)) return false;
+        if (!Cast.CompletedSteps.Contains(Index) &&
+            (!Cast.DispatchedProjectileSteps.Contains(Index) ||
+             Cast.ProjectileLaunchCounts.FindRef(Index)!=Cast.Specification.Steps[Index].GetProjectileDeliveryCount())) return false;
     return true;
+}
+int32 FOGTurnBattle::GetWorldProjectileLaunchCount(const FOGEntityId& Id,int32 Step) const
+{
+    const auto* Cast=FindWorldDeliveryCast(Id);
+    return Cast?Cast->ProjectileLaunchCounts.FindRef(Step):0;
 }
 bool FOGTurnBattle::ReadWorldProjectile(const FOGEntityId& Id,FOGWorldProjectileView& Out) const
 {
@@ -34,7 +44,8 @@ bool FOGTurnBattle::ReadWorldProjectile(const FOGEntityId& Id,FOGWorldProjectile
 void FOGTurnBattle::GetWorldProjectiles(TArray<FOGWorldProjectileView>& Out) const
 {
     Out.Reset(); for (const auto& Pair:WorldProjectiles) Out.Add(Pair.Value);
-    Out.Sort([](const auto& A,const auto& B){return A.ProjectileId.ToString()<B.ProjectileId.ToString();});
+    Out.Sort([](const auto& A,const auto& B){return A.LaunchSequence==B.LaunchSequence?
+        A.ProjectileId.ToString()<B.ProjectileId.ToString():A.LaunchSequence<B.LaunchSequence;});
 }
 bool FOGTurnBattle::ReadWorldProjectileRecovery(const FOGEntityId& Id,FOGResolvedCombatAction& Root,
     FOGWorldAbilitySpecification& Specification,FString& Error) const
@@ -53,7 +64,8 @@ bool FOGTurnBattle::IsWorldProjectileDamagingStep(const FOGEntityId& Id) const
     if (!Cast || !Projectile || !Ability || !Cast->Specification.Steps.IsValidIndex(Projectile->StepIndex)) return false;
     const auto& Step=Cast->Specification.Steps[Projectile->StepIndex];
     if (Step.bIgnoreDodgeInvulnerability) return false;
-    for (const auto& Slice:Step.Packets)
+    if (!Step.IsProjectileDeliveryIndex(Projectile->DeliveryIndex)) return false;
+    for (const auto& Slice:Step.GetProjectilePackets(Projectile->DeliveryIndex))
         if (Ability->Packets.IsValidIndex(Slice.PacketIndex) && Ability->Packets[Slice.PacketIndex].Effect==EOGNativeAbilityEffect::Damage) return true;
     return false;
 }
@@ -73,7 +85,8 @@ const FOGNativeAbilityDefinition* FOGTurnBattle::FindNativeProjectileAbility(con
     if (!Cast || Proof.SourceUnitId!=Source.UnitEntityId || Proof.SkillId!=Skill || Cast->Root.SourceUnitId!=Source.UnitEntityId ||
         Cast->Root.SkillId!=Skill || Cast->AcceptedVersion!=Proof.AcceptedVersion || Cast->AcceptedAbilityKey!=Proof.AcceptedAbilityKey ||
         !Cast->DispatchedProjectileSteps.Contains(Proof.StepIndex) || !Cast->Specification.Steps.IsValidIndex(Proof.StepIndex) ||
-        Proof.ProjectileId!=WorldProjectileId(Proof.CastId,Proof.StepIndex)) return nullptr;
+        Proof.ProjectileId!=WorldProjectileId(Proof.CastId,Proof.StepIndex,Proof.DeliveryIndex) ||
+        Proof.DeliveryIndex<0 || Proof.DeliveryIndex>=Cast->ProjectileLaunchCounts.FindRef(Proof.StepIndex)) return nullptr;
     return FindAcceptedWorldCastAbility(*Cast,Source);
 }
 bool FOGTurnBattle::HasNativeProjectileProof(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
@@ -105,6 +118,7 @@ bool FOGTurnBattle::RecordWorldProjectile(EOGCombatLogEventType Type,const FOGWo
     auto Data=MakeShared<FJsonObject>(); Data->SetStringField(TEXT("projectile_id"),Projectile.ProjectileId.ToString());
     Data->SetStringField(TEXT("cast_id"),Projectile.CastId.ToString());
     Data->SetNumberField(TEXT("step_index"),Projectile.StepIndex);
+    Data->SetNumberField(TEXT("delivery_index"),Projectile.DeliveryIndex);
     Data->SetStringField(TEXT("accepted_native_ability_key"),Projectile.AcceptedAbilityKey);
     if (const auto* Cast=FindWorldDeliveryCast(Projectile.CastId))
         Data->SetStringField(TEXT("cast_started_at_ms_exact"),LexToString(Cast->StartedAt));
@@ -117,6 +131,37 @@ bool FOGTurnBattle::RecordWorldProjectile(EOGCombatLogEventType Type,const FOGWo
     { return TArray<TSharedPtr<FJsonValue>>{MakeShared<FJsonValueNumber>(V.X),MakeShared<FJsonValueNumber>(V.Y),MakeShared<FJsonValueNumber>(V.Z)}; };
     Data->SetArrayField(TEXT("launch_origin"),Vector(Projectile.LaunchOrigin));
     Data->SetArrayField(TEXT("launch_direction"),Vector(Projectile.LaunchDirection));
+    if (!Projectile.BodyPasses.IsEmpty())
+    {
+        TArray<TSharedPtr<FJsonValue>> Passes;
+        for (const auto& Pass:Projectile.BodyPasses)
+        {
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("unit_id"),Pass.UnitId.ToString());
+            Row->SetNumberField(TEXT("rule"),Pass.RuleIndex);
+            Row->SetStringField(TEXT("ordinal"),LexToString(Pass.Observation));
+            Row->SetStringField(TEXT("sequence"),LexToString(Pass.Sequence));
+            Passes.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Data->SetArrayField(TEXT("body_passes"),Passes);
+        Data->SetStringField(TEXT("body_observation_ordinal_exact"),LexToString(Projectile.BodyPasses.Last().Observation));
+    }
+    Data->SetNumberField(TEXT("surface_deflections"),Projectile.SurfaceDeflections);
+    if (Projectile.SurfaceDeflections>0)
+    {
+        const auto ExactVector=[](const FVector& V)
+        { return TArray<TSharedPtr<FJsonValue>>{
+            MakeShared<FJsonValueString>(FString::Printf(TEXT("%.17g"),static_cast<double>(V.X))),
+            MakeShared<FJsonValueString>(FString::Printf(TEXT("%.17g"),static_cast<double>(V.Y))),
+            MakeShared<FJsonValueString>(FString::Printf(TEXT("%.17g"),static_cast<double>(V.Z)))}; };
+        Data->SetNumberField(TEXT("surface_response_index"),Projectile.LastSurfaceResponseIndex);
+        Data->SetStringField(TEXT("surface_sequence_exact"),LexToString(Projectile.LastSurfaceDeflectionSequence));
+        Data->SetStringField(TEXT("surface_observation_ordinal_exact"),LexToString(Projectile.LastSurfaceObservationOrdinal));
+        Data->SetArrayField(TEXT("surface_incoming_exact"),ExactVector(Projectile.LastSurfaceIncomingVelocity));
+        Data->SetArrayField(TEXT("surface_normal_exact"),ExactVector(Projectile.LastSurfaceNormal));
+        Data->SetArrayField(TEXT("surface_velocity_exact"),ExactVector(Projectile.LastSurfaceVelocity));
+        Data->SetBoolField(TEXT("guidance_suppressed"),Projectile.bGuidanceSuppressed);
+    }
     FOGCombatLogEvent Event; Event.Type=Type; Event.SourceUnitId=Projectile.SourceUnitId; Event.SkillId=Projectile.SkillId;
     Event.AcceptedSkillVersionId=Projectile.AcceptedVersion;
     if (!FJsonSerializer::Serialize(Data,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
@@ -125,13 +170,15 @@ bool FOGTurnBattle::RecordWorldProjectile(EOGCombatLogEventType Type,const FOGWo
 }
 
 bool FOGTurnBattle::LaunchWorldProjectile(const FOGEntityId& Id,int32 StepIndex,const FVector& Origin,
-    const FVector& Direction,FString& Error)
+    const FVector& Direction,FString& Error,int32 DeliveryIndex)
 {
     if (!CanBeginRootCombatMutation(Error)) return false;
     const auto* Cast=WorldCasts.Find(Id); const auto* Source=Cast?FindUnit(Cast->Root.SourceUnitId):nullptr;
     if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World || !Cast ||
         !Source || !Source->CanAct() || !Cast->Specification.Steps.IsValidIndex(StepIndex) ||
-        Cast->CompletedSteps.Contains(StepIndex) || Cast->DispatchedProjectileSteps.Contains(StepIndex) ||
+        Cast->CompletedSteps.Contains(StepIndex) ||
+        DeliveryIndex!=Cast->ProjectileLaunchCounts.FindRef(StepIndex) ||
+        !Cast->Specification.Steps[StepIndex].IsProjectileDeliveryIndex(DeliveryIndex) ||
         Origin.ContainsNaN() || Direction.ContainsNaN() || !Direction.IsNormalized())
     { Error=TEXT("Independent projectile launch needs its unspent accepted source step and actual finite native trajectory."); return false; }
     const auto& Step=Cast->Specification.Steps[StepIndex]; int64 Expires=0;
@@ -144,13 +191,14 @@ bool FOGTurnBattle::LaunchWorldProjectile(const FOGEntityId& Id,int32 StepIndex,
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     TGuardValue<bool> Mutation(Candidate.bCombatMutationCandidate,true);
     auto& Accepted=Candidate.WorldCasts.FindChecked(Id);
-    FOGWorldProjectileView Projectile; Projectile.ProjectileId=WorldProjectileId(Id,StepIndex);
+    FOGWorldProjectileView Projectile; Projectile.ProjectileId=WorldProjectileId(Id,StepIndex,DeliveryIndex);
     Projectile.CastId=Id; Projectile.SourceUnitId=Accepted.Root.SourceUnitId; Projectile.SkillId=Accepted.Root.SkillId;
     Projectile.AcceptedVersion=Accepted.AcceptedVersion; Projectile.AcceptedAbilityKey=Accepted.AcceptedAbilityKey;
-    Projectile.StepIndex=StepIndex; Projectile.LaunchedAtMilliseconds=State.WorldElapsedMilliseconds;
+    Projectile.StepIndex=StepIndex; Projectile.DeliveryIndex=DeliveryIndex; Projectile.LaunchedAtMilliseconds=State.WorldElapsedMilliseconds;
     Projectile.ExpiresAtMilliseconds=Expires; Projectile.LaunchSequence=Candidate.Log.GetNextSequence();
     Projectile.LaunchOrigin=Origin; Projectile.LaunchDirection=Direction;
-    Accepted.DispatchedProjectileSteps.Add(StepIndex); Candidate.WorldProjectiles.Add(Projectile.ProjectileId,Projectile);
+    Accepted.DispatchedProjectileSteps.Add(StepIndex); Accepted.ProjectileLaunchCounts.Add(StepIndex,DeliveryIndex+1);
+    Candidate.WorldProjectiles.Add(Projectile.ProjectileId,Projectile);
     if (!Candidate.RecordWorldProjectile(EOGCombatLogEventType::ProjectileLaunched,Projectile,TEXT("physical_launch"),Error)) return false;
     return CommitCombatCandidate(MoveTemp(Candidate),Error);
 }
@@ -169,7 +217,7 @@ bool FOGTurnBattle::FilterWorldProjectileContacts(const FOGEntityId& Id,const TA
     const bool Single=Definition->Targets==EOGNativeAbilityTargets::Self || Definition->Targets==EOGNativeAbilityTargets::SingleAlly ||
         Definition->Targets==EOGNativeAbilityTargets::SingleEnemy;
     for (const auto& Target:Raw)
-        if (const auto* Unit=FindUnit(Target); Unit && IsNativeAbilityTarget(Cast->Root,*Source,*Unit,*Definition) &&
+        if (const auto* Unit=FindUnit(Target); Unit && !Projectile->HasPassed(Target) && IsNativeAbilityTarget(Cast->Root,*Source,*Unit,*Definition) &&
             (!Single || Cast->Root.TargetUnitIds.IsEmpty() || Cast->Root.TargetUnitIds[0]==Target)) Out.AddUnique(Target);
     Out.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
     if (Single && Out.Num()>1) Out.SetNum(1);
@@ -177,13 +225,17 @@ bool FOGTurnBattle::FilterWorldProjectileContacts(const FOGEntityId& Id,const TA
 }
 
 bool FOGTurnBattle::ApplyWorldProjectileContact(const FOGEntityId& Id,const TArray<FOGEntityId>& Contacts,FString& Error)
+{ return SettleWorldBodyContact(Id,Contacts,nullptr,Error); }
+
+bool FOGTurnBattle::SettleWorldBodyContact(const FOGEntityId& Id,const TArray<FOGEntityId>& Contacts,
+    const FOGNativeProjectileHitWitness* Hit,FString& Error)
 {
     if (!CanBeginRootCombatMutation(Error)) return false;
     const auto* Live=WorldProjectiles.Find(Id);
     if (!Live || State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World ||
         State.WorldElapsedMilliseconds>=Live->ExpiresAtMilliseconds)
     { Error=TEXT("Physical projectile contact has no live accepted delivery window."); return false; }
-    const auto Projectile=*Live;
+    auto Projectile=*Live;
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     TGuardValue<bool> Mutation(Candidate.bCombatMutationCandidate,true);
     {
@@ -216,7 +268,9 @@ bool FOGTurnBattle::ApplyWorldProjectileContact(const FOGEntityId& Id,const TArr
     if (!Eligible.IsEmpty() && Affordable)
     {
         FOGResolvedCombatAction Action=Cast->Root; Action.TargetUnitIds=Eligible;
-        FOGDeterministicRng Rng(Cast->Seed^(static_cast<uint64>(Projectile.StepIndex+1)*0x9e3779b97f4a7c15ull));
+        FOGDeterministicRng Rng(Cast->Seed^(static_cast<uint64>(Projectile.StepIndex+1)*0x9e3779b97f4a7c15ull)^
+            (static_cast<uint64>(Projectile.DeliveryIndex)*0xd1b54a32d192ed03ull)^
+            (static_cast<uint64>(Projectile.BodyPasses.Num())*0x94d049bb133111ebull));
         TGuardValue<TOptional<FOGWorldProjectileView>> Proof(Candidate.NativeProjectileProof,TOptional<FOGWorldProjectileView>(Projectile));
         if (!Cast->bCostsPaid)
         {
@@ -230,10 +284,28 @@ bool FOGTurnBattle::ApplyWorldProjectileContact(const FOGEntityId& Id,const TArr
             if (!Cast->BeforeEffectTargets.Contains(Target)) { Cast->BeforeEffectTargets.Add(Target); BeforeTargets.TargetUnitIds.Add(Target); }
         }
         if ((!BeforeTargets.TargetUnitIds.IsEmpty() && !Candidate.ExecuteNativeEffects(BeforeTargets,true,Rng,Error,2)) ||
-            !Candidate.ExecuteNativePacketSlices(Action,*Source,Cast->Specification.Steps[Projectile.StepIndex].Packets,Rng,Error)) return false;
+            !Candidate.ExecuteNativePacketSlices(Action,*Source,Cast->Specification.Steps[Projectile.StepIndex].GetProjectilePackets(Projectile.DeliveryIndex),Rng,Error)) return false;
         Cast->bHadContact=true;
     }
-    const FName Outcome=!Affordable?FName(TEXT("unpaid_impact")):Eligible.IsEmpty()?FName(TEXT("physical_obstruction")):FName(TEXT("accepted_impact"));
+    bool Passed=false;
+    if (Affordable && Eligible.Num()==1 && Hit && Hit->UnitId==Eligible[0] && Hit->bHasCharacterBody &&
+        Hit->bBlockingHit && !Hit->bStartPenetrating && Hit->bHasIncomingVelocity &&
+        Hit->bFieldIdentityResolved && !Hit->FieldInstanceId.IsValid())
+    {
+        const auto& Step=Cast->Specification.Steps[Projectile.StepIndex];
+        const int32 RuleIndex=Step.BodyPassRules.IndexOfByPredicate([&](const auto& Rule)
+        { return Rule.Accepts(Hit->PhysicalMaterialPath,Hit->IncomingVelocity,Hit->ImpactNormal); });
+        if (RuleIndex!=INDEX_NONE && Step.BodyPassRules[RuleIndex].CapacityCost<=Projectile.RemainingBodyCapacity(Step))
+        {
+            auto& Pass=Projectile.BodyPasses.AddDefaulted_GetRef();
+            Pass.UnitId=Eligible[0]; Pass.RuleIndex=RuleIndex; Pass.Observation=Hit->ObservationOrdinal;
+            Pass.Sequence=Candidate.Log.GetNextSequence();
+            if (Pass.Sequence==MAX_int64 || !Projectile.ValidateSurfaceState(Step,Pass.Sequence+1,Error)) return false;
+            Candidate.WorldProjectiles.FindChecked(Id)=Projectile;
+            Passed=true;
+        }
+    }
+    const FName Outcome=Passed?FName(TEXT("accepted_body_pass")):!Affordable?FName(TEXT("unpaid_impact")):Eligible.IsEmpty()?FName(TEXT("physical_obstruction")):FName(TEXT("accepted_impact"));
     if (!Candidate.RecordWorldProjectile(EOGCombatLogEventType::ProjectileContact,Projectile,Outcome,Error)) return false;
     Candidate.FlushTriggerRuntimeQueueToBattleQueue();
     // The retained source action owns one passive activation budget across
@@ -241,7 +313,7 @@ bool FOGTurnBattle::ApplyWorldProjectileContact(const FOGEntityId& Id,const TArr
     auto Activations=Cast->Activations;
     if (!Candidate.ResolveNativeReactions(Error,&Activations)) return false;
     if (auto* Retained=Candidate.FindMutableWorldDeliveryCast(Projectile.CastId)) Retained->Activations=MoveTemp(Activations);
-    if (!Candidate.RetireWorldProjectileMutating(Id,Outcome,Error) ||
+    if ((!Passed && !Candidate.RetireWorldProjectileMutating(Id,Outcome,Error)) ||
         !Candidate.ResolvePendingReplacementsMutating(Error)) return false;
     }
     if (!Candidate.ResolvePendingReplacementsMutating(Error) || !Candidate.ReconcileWorldProjectilesMutating(Error)) return false;
@@ -264,9 +336,23 @@ bool FOGTurnBattle::RetainWorldDeliveryRoot(const FWorldCast& Cast,bool Complete
     for (const auto& Id:Retire)
     {
         const auto Projectile=WorldProjectiles.FindChecked(Id); WorldProjectiles.Remove(Id);
-        WorldDeliveryRoots.FindChecked(Cast.Root.ActionId).Cast.CompletedSteps.Add(Projectile.StepIndex);
+        bool Remaining=false;
+        for (const auto& Other:WorldProjectiles)
+            Remaining|=Other.Value.CastId==Projectile.CastId && Other.Value.StepIndex==Projectile.StepIndex;
+        if (!Remaining) WorldDeliveryRoots.FindChecked(Cast.Root.ActionId).Cast.CompletedSteps.Add(Projectile.StepIndex);
         if (!RecordWorldProjectile(EOGCombatLogEventType::ProjectileRetired,Projectile,
             CompletedNormally?FName(TEXT("source_action_completed")):FName(TEXT("source_action_cancelled")),Error)) return false;
+    }
+    // Cancellation may occur after a partially dispatched step's earlier
+    // deliveries already settled. Unlaunched ordinals remain unspent; they
+    // are never fabricated as misses or recreated after the source ends.
+    auto& Ended=WorldDeliveryRoots.FindChecked(Cast.Root.ActionId).Cast;
+    for (const int32 Step:Ended.DispatchedProjectileSteps)
+    {
+        bool Remaining=false;
+        for (const auto& Other:WorldProjectiles)
+            Remaining|=Other.Value.CastId==Cast.Root.ActionId && Other.Value.StepIndex==Step;
+        if (!Remaining) Ended.CompletedSteps.Add(Step);
     }
     return true;
 }
@@ -312,7 +398,13 @@ bool FOGTurnBattle::RetireWorldProjectileMutating(const FOGEntityId& Id,FName Re
     if (Reason.IsNone()) { Error=TEXT("Projectile retirement requires its actual lifecycle cause."); return false; }
     const auto Projectile=*Live; auto* Cast=FindMutableWorldDeliveryCast(Projectile.CastId);
     if (!Cast) { Error=TEXT("Projectile retirement lost its exact accepted source action."); return false; }
-    Cast->CompletedSteps.Add(Projectile.StepIndex); WorldProjectiles.Remove(Id);
+    WorldProjectiles.Remove(Id);
+    bool Remaining=false;
+    for (const auto& Other:WorldProjectiles)
+        Remaining|=Other.Value.CastId==Projectile.CastId && Other.Value.StepIndex==Projectile.StepIndex;
+    if (!Remaining && (!WorldCasts.Contains(Projectile.CastId) ||
+        Cast->ProjectileLaunchCounts.FindRef(Projectile.StepIndex)==Cast->Specification.Steps[Projectile.StepIndex].GetProjectileDeliveryCount()))
+        Cast->CompletedSteps.Add(Projectile.StepIndex);
     return RecordWorldProjectile(EOGCombatLogEventType::ProjectileRetired,Projectile,Reason,Error) &&
         SettleWorldDeliveryRoot(Projectile.CastId,Error);
 }

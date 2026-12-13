@@ -10,6 +10,7 @@
 #include "Runtime/OGPackageReportManagementRecords.h"
 #include "World/OGDispatchFactionWarRecords.h"
 #include "World/OGItemKnowledgeCharacterRecords.h"
+#include "Persistence/OGKnowledgeFactPage.h"
 #include "World/OGRealityTimeRecords.h"
 #include "World/OGStrategyExpansionRecords.h"
 #include "World/OGTerritoryStateRecords.h"
@@ -123,6 +124,28 @@ public:
     virtual bool ListEntityIdsByKind(FName, TArray<FOGEntityId>& Out, FString& Error) const
     { Out.Reset(); Error=TEXT("This World store does not support entity-kind discovery."); return false; }
 
+    /** Stable ascending UUID keyset. A full page returns its last identity as
+     * Next; an empty/short page ends this pass. New identities preceding a
+     * cursor are observed on the next pass, never silently skipped forever. */
+    virtual bool ListEntityIdsByKindPage(FName Kind,const FOGEntityId& After,int32 Limit,
+        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+    {
+        Out.Reset(); Next={};
+        if (Kind.IsNone() || Limit<=0)
+        { Error=TEXT("Entity paging requires an exact kind and a positive work budget."); return false; }
+        TArray<FOGEntityId> All;
+        if (!ListEntityIdsByKind(Kind,All,Error)) return false;
+        All.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+        const FString Key=After.IsValid()?After.ToString():FString();
+        for (const auto& Id:All)
+        {
+            if (!Id.IsValid()) { Out.Reset(); Error=TEXT("Entity paging encountered an invalid retained identity."); return false; }
+            if (After.IsValid() && Id.ToString()<=Key) continue;
+            Out.Add(Id); if (Out.Num()==Limit) { Next=Id; break; }
+        }
+        return true;
+    }
+
     virtual bool UpsertCharacterManifestation(const FOGCharacterManifestationRecord&, int64, FString&) = 0;
     virtual bool TryReadCharacterManifestation(const FOGEntityId&, bool&, FOGCharacterManifestationRecord&, FString&) const = 0;
     virtual bool ValidateOwnedVersionIdentity(const FOGContentId& Version,const FOGContentId& Identity,FString& Error) const = 0;
@@ -144,10 +167,44 @@ public:
     virtual bool TryReadKnowledgeFact(const FOGEntityId&, FName, const FOGEntityId&, bool&, FOGKnowledgeFactRecord&, FString&) const = 0;
     virtual bool ListKnowledgeFactsByOwner(
         const FOGEntityId&, TArray<FOGKnowledgeFactRecord>&, FString&) const = 0;
+    /** Same exact key+subject prefix as the planner. A cause witness may be
+     * outside that prefix, but does not confer access to the omitted payload. */
+    virtual bool ProjectOwnerKnowledge(const FOGEntityId& Owner,int64 Tick,const TArray<FName>& Keys,
+        const FOGEntityId& Cause,int32 Limit,TArray<FOGKnowledgeFactRecord>& Out,bool& More,bool& Witness,FString& Error) const
+    {
+        Out.Reset(); More=false; Witness=false;
+        if (!Owner.IsValid() || Tick<0 || Limit<=0)
+        { Error=TEXT("Knowledge projection requires a current owner, clock and work allowance."); return false; }
+        TArray<FOGKnowledgeFactRecord> All;
+        if (!ListKnowledgeFactsByOwner(Owner,All,Error)) return false;
+        All.Sort([](const auto& A,const auto& B)
+            { return A.FactKey.ToString()+A.SubjectEntityId.ToString()<B.FactKey.ToString()+B.SubjectEntityId.ToString(); });
+        for (auto& Fact:All)
+        {
+            if (Fact.OwnerEntityId!=Owner || Fact.UpdatedWorldTick>Tick || Fact.LearnedWorldTick>Tick) continue;
+            if (Cause.IsValid() && Fact.SourceEventId==Cause) Witness=true;
+            if (!Keys.Contains(Fact.FactKey)) continue;
+            if (Out.Num()==Limit) { More=true; continue; }
+            Out.Add(MoveTemp(Fact));
+        }
+        return true;
+    }
+    /** Bounded current owner knowledge, ordered by exact update tick descending,
+     * stored fact spelling and subject ascending. Empty matching pages must
+     * retain continuation; this is not a historical snapshot or knowledge cap. */
+    virtual bool ListKnowledgeFactsPage(const FOGEntityId&, int64, int32,
+        const FOGKnowledgeFactCursor&, TArray<FOGKnowledgeFactPageEntry>& Out,
+        FOGKnowledgeFactCursor& Next, FString& Error) const
+    { Out.Reset(); Next={}; Error=TEXT("This World store does not provide paged Knowledge reads."); return false; }
 
     virtual bool UpsertTerritory(const FOGTerritoryRecord&, int64, FString&) = 0;
     virtual bool TryReadTerritory(const FOGEntityId&, bool&, FOGTerritoryRecord&, FString&) const = 0;
     virtual bool UpsertLocationTerritory(const FOGLocationTerritoryRecord&, FString&, TOptional<int64> = {}) = 0;
+    /** Geographic coverage, not sovereignty. A retained explicit zero is a
+     * known absence, rather than a reason to fall back to a legacy root. */
+    virtual bool ReadLocationTerritoryCoverage(const FOGEntityId&,const FOGEntityId&,int64,
+        bool& bFound,int32& Coverage,FString& Error) const
+    { bFound=false; Coverage=0; Error=TEXT("This World store cannot prove geographic coverage."); return false; }
     virtual bool UpsertTerritoryClaim(const FOGTerritoryClaimRecord&, int64, FString&) = 0;
     virtual bool TryReadTerritoryClaim(const FOGEntityId&, bool&, FOGTerritoryClaimRecord&, FString&) const = 0;
     virtual bool ListTerritoryClaimsByTerritory(

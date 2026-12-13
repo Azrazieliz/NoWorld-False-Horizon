@@ -23,9 +23,38 @@ UENUM(BlueprintType)
 enum class EOGWorldProjectileModeExit : uint8 { Unspecified, Retire, PauseUntilWorld };
 UENUM(BlueprintType)
 enum class EOGWorldDeliverySettlement : uint8 { Unspecified, SourceActionEnd, AfterLastDelivery };
+UENUM(BlueprintType)
+enum class EOGWorldProjectileShape : uint8 { Sphere, Box, Capsule };
+UENUM(BlueprintType)
+enum class EOGWorldProjectileGuidance : uint8 { Ballistic, TrackAcceptedTarget };
+UENUM(BlueprintType)
+enum class EOGWorldProjectileTargetLoss : uint8 { Unspecified, ContinueVelocity, HoldPosition };
+UENUM(BlueprintType)
+enum class EOGCooldownClockBoundary : uint8 { Unspecified, NextNativeBoundary };
+
+/** Native delivery geometry and steering are authored independently from the
+ * packet. Steering never asserts that an impact occurred. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldProjectileTrajectory
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldProjectileShape Shape=EOGWorldProjectileShape::Sphere;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector BoxHalfExtents=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float CapsuleHalfHeight=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldProjectileGuidance Guidance=EOGWorldProjectileGuidance::Ballistic;
+    /** Index in the original accepted action's target list, never a new target search. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 AcceptedTargetIndex=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float TurnDegreesPerSecond=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPredictTargetVelocity=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumPredictionSeconds=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireCurrentLineOfSight=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldProjectileTargetLoss OnTargetUnavailable=EOGWorldProjectileTargetLoss::Unspecified;
+    bool Validate(float Radius,FString& Error) const;
+};
 
 /** An independently launched packet delivery still belongs to its original
- * accepted ability. A blocking collision consumes that one authored step. */
+ * accepted ability. A terminal collision consumes that one authored step;
+ * explicit material deflections retain the same unconsumed delivery. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldProjectileLifecycle
 {
@@ -40,6 +69,53 @@ struct OFFLINEGAME_API FOGWorldProjectileLifecycle
      * must explicitly retire this encounter's delivery at that boundary. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRetireAtEncounterEnd=false;
     bool Validate(FString& Error) const;
+};
+
+/** An actual native material can deflect an independently retained delivery.
+ * This changes its physical velocity, never its original ownership or damage. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldProjectileSurfaceResponse
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<class UPhysicalMaterial> PhysicalMaterial;
+    /** Authored fraction of the incoming speed; no energy is invented. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float SpeedRetention=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bEnvironmentOnly=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSuppressFurtherGuidance=false;
+    bool Validate(FString& Error) const;
+    bool Reflect(const FVector& Incoming,const FVector& Normal,FVector& Out,FString& Error) const;
+};
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldBodyPassRule
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<class UPhysicalMaterial> PhysicalMaterial;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 CapacityCost=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MinimumFacingCosine=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double SpeedRetention=1;
+    bool Accepts(const FString& Material,const FVector& Velocity,const FVector& Normal) const;
+};
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldBodyPass
+{
+    GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly) FOGEntityId UnitId;
+    UPROPERTY(BlueprintReadOnly) int32 RuleIndex=INDEX_NONE;
+    UPROPERTY(BlueprintReadOnly) int64 Observation=-1;
+    UPROPERTY(BlueprintReadOnly) int64 Sequence=-1;
+};
+
+/** Ordered deliveries share the source step's timing/geometry and partition
+ * its original packet repeats. They do not duplicate an action or its costs. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldProjectileDelivery
+{
+    GENERATED_BODY()
+    /** Relative to the actual aimed launch frame; distances remain native cm. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform LaunchTransform;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityPacketSlice> Packets;
 };
 
 USTRUCT(BlueprintType)
@@ -67,11 +143,26 @@ struct OFFLINEGAME_API FOGWorldAbilityStep
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TSoftObjectPtr<class UStaticMesh> ProjectileMesh;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform ProjectileMeshTransform;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldProjectileLifecycle ProjectileLifecycle;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGWorldProjectileTrajectory ProjectileTrajectory;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 BodyPassCapacity=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldBodyPassRule> BodyPassRules;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumSurfaceDeflections=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldProjectileSurfaceResponse> ProjectileSurfaceResponses;
+    /** Empty preserves the original single-delivery contract and identity. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldProjectileDelivery> ProjectileDeliveries;
+    int32 GetProjectileDeliveryCount() const { return ProjectileDeliveries.IsEmpty()?1:ProjectileDeliveries.Num(); }
+    bool IsProjectileDeliveryIndex(int32 Index) const { return Index>=0 && Index<GetProjectileDeliveryCount(); }
+    const TArray<FOGNativeAbilityPacketSlice>& GetProjectilePackets(int32 Index) const
+    { return ProjectileDeliveries.IsEmpty()?Packets:ProjectileDeliveries[Index].Packets; }
+    bool ValidateProjectileDeliveries(FString& Error) const;
+    bool ResolveProjectileLaunch(int32 Index,const FVector& Origin,const FVector& Direction,
+        FVector& OutOrigin,FVector& OutDirection,FString& Error) const;
 };
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldAbilitySpecification
 {
     GENERATED_BODY()
+    bool ReadGuidanceTargets(const TArray<FOGEntityId>& AcceptedTargets,TArray<FOGEntityId>& Out,FString& Error) const;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId SkillId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId IdentityId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId VersionId;
@@ -80,6 +171,15 @@ struct OFFLINEGAME_API FOGWorldAbilitySpecification
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldAbilityCostTiming CostTiming=EOGWorldAbilityCostTiming::Unspecified;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 DurationMilliseconds=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 CooldownMilliseconds=0;
+    /** Optional exact source-authored milliseconds / owner actions. Both
+     * values zero keep the existing no-conversion boundary. The original
+     * complete cooldowns must agree with this ratio. Fractions are retained
+     * between transitions, and readiness occurs at the next native frontier. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 CooldownWorldMillisecondsNumerator=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 CooldownOwnerActionsDenominator=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCooldownClockBoundary CooldownClockBoundary=EOGCooldownClockBoundary::Unspecified;
+    bool HasCooldownClockConversion() const { return CooldownWorldMillisecondsNumerator>0 && CooldownOwnerActionsDenominator>0; }
+    bool ReadCooldownClockUnits(int64& UnitsPerWorldMillisecond,int64& UnitsPerOwnerAction,FString& Error) const;
     /** This exact authored skill may be invoked as a reserve-member QTE. Its native
      * readiness, resources, capabilities and targets remain the eligibility authority. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPartyAssist=false;
@@ -138,9 +238,24 @@ struct OFFLINEGAME_API FOGWorldProjectileView
     UPROPERTY(BlueprintReadOnly) FOGContentId AcceptedVersion;
     UPROPERTY(BlueprintReadOnly) FString AcceptedAbilityKey;
     UPROPERTY(BlueprintReadOnly) int32 StepIndex=INDEX_NONE;
+    UPROPERTY(BlueprintReadOnly) int32 DeliveryIndex=0;
     UPROPERTY(BlueprintReadOnly) int64 LaunchedAtMilliseconds=0;
     UPROPERTY(BlueprintReadOnly) int64 ExpiresAtMilliseconds=0;
     UPROPERTY(BlueprintReadOnly) int64 LaunchSequence=-1;
     UPROPERTY(BlueprintReadOnly) FVector LaunchOrigin=FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) FVector LaunchDirection=FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly) TArray<FOGWorldBodyPass> BodyPasses;
+    bool HasPassed(const FOGEntityId& Unit) const
+    { return BodyPasses.ContainsByPredicate([&](const auto& Pass){return Pass.UnitId==Unit;}); }
+    int32 RemainingBodyCapacity(const FOGWorldAbilityStep& Step) const;
+    UPROPERTY(BlueprintReadOnly) int32 SurfaceDeflections=0;
+    UPROPERTY(BlueprintReadOnly) int32 LastSurfaceResponseIndex=INDEX_NONE;
+    UPROPERTY(BlueprintReadOnly) int64 LastSurfaceDeflectionSequence=-1;
+    UPROPERTY(BlueprintReadOnly) int64 LastSurfaceObservationOrdinal=-1;
+    UPROPERTY(BlueprintReadOnly) FVector LastSurfaceIncomingVelocity=FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly) FVector LastSurfaceNormal=FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly) FVector LastSurfaceVelocity=FVector::ZeroVector;
+    UPROPERTY(BlueprintReadOnly) bool bGuidanceSuppressed=false;
+    bool ValidateSurfaceState(const FOGWorldAbilityStep& Step,int64 NextSequence,FString& Error) const;
+    bool HasSameLaunch(const FOGWorldProjectileView& Other) const;
 };

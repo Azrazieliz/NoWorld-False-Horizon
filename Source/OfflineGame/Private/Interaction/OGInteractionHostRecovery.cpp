@@ -22,7 +22,7 @@ bool UOGFoundationInteractionHost::AbandonSession(const FOGEntityId& Session,FSt
     if (!Initialize() || !Runtime || IsActive())
     { Error=IsActive()?TEXT("Exit the active native interaction first."):Status; return false; }
     const bool Abandoned=Runtime->AbandonSavedSession(Session,Core->GetCanonicalWorldTick(),Error);
-    Status=Abandoned?TEXT("Saved interaction ended without completing its interrupted action."):Error;
+    SetStatus(Abandoned?EOGPlayerActivityStatus::Completed:EOGPlayerActivityStatus::SavePending, Abandoned?TEXT("Saved interaction ended without completing its interrupted action."):Error);
     return Abandoned;
 }
 bool UOGFoundationInteractionHost::SuspendForRecovery(FName Reason,FString& Error)
@@ -30,9 +30,9 @@ bool UOGFoundationInteractionHost::SuspendForRecovery(FName Reason,FString& Erro
     if (!Runtime || !Runtime->IsActive()) return true;
     const int64 Tick=Core.IsValid()?Core->GetCanonicalWorldTick():LastTick;
     const bool Saved=Runtime->Suspend(Reason,Tick,Error);
-    if (Runtime->IsActive()) { Status=Error; return false; }
+    if (Runtime->IsActive()) { SetStatus(EOGPlayerActivityStatus::SavePending, Error); return false; }
     RestoreGameplay();
-    Status=Saved?TEXT("Interaction suspended with its exact action phase and participant identities."):Error;
+    SetStatus(Saved?EOGPlayerActivityStatus::Interrupted:EOGPlayerActivityStatus::SavePending, Saved?TEXT("Interaction suspended with its exact action phase and participant identities."):Error);
     return Saved;
 }
 bool UOGFoundationInteractionHost::ResumeSession(const FOGEntityId& Session,FString& Error)

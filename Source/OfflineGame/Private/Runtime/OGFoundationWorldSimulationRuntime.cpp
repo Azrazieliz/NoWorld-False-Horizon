@@ -79,6 +79,7 @@ bool FOGFoundationWorldSimulationRuntime::SameAuthority(
         A.ControlledManifestation.ActiveVersionId == B.ControlledManifestation.ActiveVersionId &&
         A.ControlledManifestation.LifecycleState == B.ControlledManifestation.LifecycleState)) &&
         SamePresence(A.Presence, B.Presence) && A.bAvailable == B.bAvailable &&
+        A.bHasKinematics==B.bHasKinematics && (!A.bHasKinematics || A.Kinematics.Equals(B.Kinematics)) &&
         A.MovementProfileId == B.MovementProfileId && A.MovementDefinitionId == B.MovementDefinitionId &&
         A.bAbsent == B.bAbsent && A.bHasSchedule == B.bHasSchedule &&
         (!A.bHasSchedule || (A.Schedule.ScheduleId == B.Schedule.ScheduleId &&
@@ -179,6 +180,9 @@ bool FOGFoundationWorldSimulationRuntime::ReadCanonical(const UOGWorldSimulation
             State.bHasControlledManifestation = true;
         }
         // No Director read or route inference for genuine player-controlled presence.
+        if (!FOGWorldBodyKinematicsService::Read(Store,State.Presence,
+            State.bHasControlledManifestation?State.ControlledManifestation.ActiveVersionId:FOGContentId(),
+            Tick,State.bHasKinematics,State.Kinematics,Error)) return false;
         Out = MoveTemp(State); return true;
     }
     const FString Field = D.ScheduleIdField.ToString();
@@ -315,11 +319,12 @@ bool FOGFoundationWorldSimulationRuntime::Checkpoint(const UOGWorldSimulationDef
 
 bool FOGFoundationWorldSimulationRuntime::CheckpointControlled(const UOGWorldSimulationDefinition& D,
     const FOGFoundationWorldBodyState& Expected, const FVector& Actual, int64 Tick,
-    bool& bChanged, FString& Error)
+    bool& bChanged, FString& Error,const FOGWorldBodyKinematics* NativeMotion)
 {
     bChanged = false; Error.Reset();
     if (!D.bControlledPresence || Actual.ContainsNaN())
         return FailFoundationWorldSimulation(Error, TEXT("Controlled checkpoint requires its explicit source policy and finite measured position."));
+    if (NativeMotion && !NativeMotion->Validate(Error)) return false;
     FBodyTransaction Transaction(Store);
     if (!Transaction.Begin(Error)) return false;
     FOGFoundationWorldBodyState Current;
@@ -328,6 +333,7 @@ bool FOGFoundationWorldSimulationRuntime::CheckpointControlled(const UOGWorldSim
         !Current.LocalRulerId.IsValid())
         return FailFoundationWorldSimulation(Error, TEXT("Changed canonical position, availability, local owner or active version invalidates this physical writer."));
     const bool bPositionChanged = Actual != Current.Presence.LocalPosition;
+    const bool bMotionChanged=NativeMotion && (!Current.bHasKinematics || !Current.Kinematics.Equals(*NativeMotion));
     auto Presence = Current.Presence;
     if (bPositionChanged)
     {
@@ -370,7 +376,7 @@ bool FOGFoundationWorldSimulationRuntime::CheckpointControlled(const UOGWorldSim
 
     // A real, measured stationary boundary can prove first return without
     // rewriting the prior position or adding routine stationary events.
-    if (!bPositionChanged && AnchoredCopies.IsEmpty()) return Transaction.Commit(Error);
+    if (!bPositionChanged && !bMotionChanged && AnchoredCopies.IsEmpty()) return Transaction.Commit(Error);
 
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("definition_id"), D.DefinitionId.ToString());
@@ -383,8 +389,13 @@ bool FOGFoundationWorldSimulationRuntime::CheckpointControlled(const UOGWorldSim
     Event.EventType = ControlledCheckpointEventType(); Event.PrimaryEntity = Current.EntityId;
     Event.bChronicleEligible = !AnchoredCopies.IsEmpty();
     Event.RelatedEntities = MoveTemp(AnchoredCopies);
+    const auto Version=Current.bHasControlledManifestation?Current.ControlledManifestation.ActiveVersionId:FOGContentId();
+    if (NativeMotion)
+        Payload->SetObjectField(TEXT("native_kinematics"),FOGWorldBodyKinematicsService::Evidence(Presence,Version,Event.EventId,*NativeMotion));
     if (!FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
         return FailFoundationWorldSimulation(Error, TEXT("Controlled checkpoint receipt could not be serialized."));
-    if (!Store.AppendWorldEvent(Event, Error) || !Transaction.Commit(Error)) return false;
+    if (!Store.AppendWorldEvent(Event, Error) ||
+        (NativeMotion && !FOGWorldBodyKinematicsService::Write(Store,Presence,Version,Event,*NativeMotion,Error)) ||
+        !Transaction.Commit(Error)) return false;
     bChanged = true; return true;
 }

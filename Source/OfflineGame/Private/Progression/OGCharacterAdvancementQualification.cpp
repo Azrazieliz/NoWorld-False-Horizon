@@ -128,13 +128,26 @@ bool FOGCharacterAdvancementService::QualifyResolved(const UOGCharacterAdvanceme
     }
     Evidence->SetArrayField(TEXT("factors"),FactorProofs);
     TArray<TSharedPtr<FJsonValue>> FactorSources;
+    TSet<FOGEntityId> ConsumedConstituents;
     for (const auto& Operation:Rule.Operations)
     {
         if (Operation.Kind!=EOGCharacterAdvancementOperation::Factor || Operation.SourceFactors.IsEmpty()) continue;
         bool Satisfied=false; FString Reason; TArray<FResolvedFactorSource> Sources;
         if (!ResolveFactorSources(Store,Host,Request,Source,Payload,Operation,Satisfied,Sources,Reason,Error)) return false;
         if (!Satisfied) return Missing(Reason);
-        for (const auto& Resolved:Sources) FactorSources.Add(MakeShared<FJsonValueObject>(Resolved.Evidence));
+        for (const auto& Resolved:Sources)
+        {
+            if (Resolved.DispositionReceipt.IsValid())
+            {
+                if (ConsumedConstituents.Contains(Resolved.Factor.FactorInstanceId))
+                    return Missing(TEXT("Two operations claim the same donor contribution."));
+                ConsumedConstituents.Add(Resolved.Factor.FactorInstanceId);
+                FOGCharacterAdvancementRequest Donor=Request; Donor.SubjectId=Resolved.Factor.OwnerEntityId;
+                FName DonorKind;
+                if (!CurrentIndividual(Store,Donor,Tick,DonorKind,Error)) return false;
+            }
+            FactorSources.Add(MakeShared<FJsonValueObject>(Resolved.Evidence));
+        }
     }
     Evidence->SetArrayField(TEXT("factor_sources"),FactorSources);
     TArray<TSharedPtr<FJsonValue>> Inventions;

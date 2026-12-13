@@ -12,6 +12,7 @@ class USceneCaptureComponent2D;
 class UTextureRenderTarget2D;
 class USkeletalMeshComponent;
 class UPointLightComponent;
+struct FOGPlayerProfileSettings;
 
 /** Off-map isolated presentation stage. Its input must be an authored
  * non-Pawn actor containing the real imported modular skeletal meshes.
@@ -45,6 +46,11 @@ public:
     int32 GetDevelopmentQaSourcePartCount() const { return DevelopmentQaMeshParts.Num(); }
     /** Freeze a roster thumbnail to cap Android scene-capture frame cost. */
     void SetLiveCapture(bool bLive);
+    /** Presentation-only inspection of actual native bounds; compatible with any body plan. */
+    void OrbitInspection(const FVector2D& NormalizedDelta);
+    void ZoomInspection(float Stops);
+    void ResetInspection();
+    void SetInspectionAspect(float Aspect);
     void ReleasePreview();
 
 protected:
@@ -52,6 +58,14 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    void FitActualGeometry();
+    void UpdateInspectionCamera();
+    void ApplyInspectionProfile(const FOGPlayerProfileSettings& Profile);
+    FVector InspectionCenter=FVector::ZeroVector;
+    double InspectionRadius=0.;
+    float InspectionYaw=180.f,InspectionPitch=0.f,InspectionZoom=1.f,InspectionAspect=2.f/3.f;
+    bool bManualInspection=false,bInspectionReducedMotion=false;
+    FDelegateHandle InspectionProfileHandle;
     bool ValidatePreviewSource();
     FSoftObjectPath PreviewClassPath;
     TUniquePtr<FOGDefinitionConsumerLease> PreviewDefinitionLease;

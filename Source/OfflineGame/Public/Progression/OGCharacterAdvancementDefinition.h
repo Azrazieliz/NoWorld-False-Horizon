@@ -41,6 +41,9 @@ struct OFFLINEGAME_API FOGAdvancementFactorSource
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumPurityBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumMaturityBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MinimumCompletenessBps=-1;
+    /** Optional exact loss from the retained donor. Zero preserves copy-only
+     * inheritance. The receiving qualities are independently authored. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 DonorCompletenessCostBps=0;
     /** Uses canonical source facts and factor_source_owner / factor_source_instance bindings. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString EligibilityJson;
 };
@@ -63,7 +66,7 @@ struct OFFLINEGAME_API FOGAdvancementEventRequirement
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName EventType;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 MinimumDistinctEvents=1;
     /** Subject or actor; every witness must actually mention that canonical entity. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Subject=TEXT("subject");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Subject=FName(TEXT("subject"));
     /** Facts are the retained event payload, never a caller's asserted achievement. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString PredicateJson=TEXT("{\"constant\":true}");
 };
@@ -110,11 +113,18 @@ struct OFFLINEGAME_API FOGCharacterAdvancementOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName InputSelection;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> ParentFactors;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGAdvancementFactorSource> SourceFactors;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName LineageRelation=TEXT("synthesis");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName LineageRelation=FName(TEXT("synthesis"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultPurityBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultMaturityBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultCompletenessBps=-1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 ResultExpressionBps=-1;
+
+    /** Optional authored Grand succession. Both paths address the immutable
+     * source event, not free command selections. Empty retains the ordinary
+     * appointment (vacant seat or revision of the same bearer). */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString GrandPreviousBearerPath;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString GrandPreviousMandateReceiptPath;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName GrandSuccessionReason;
 
     /** Rank IDs are looked up in this same installed ordering used by combat. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference RankRules;
@@ -148,6 +158,9 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> AcceptedSourceEventTypes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAutomatic=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRepeatable=false;
+    /** Opt into permanent development at a settled live action boundary. The
+     * owning encounter still validates the resulting body and Rank policy. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowLiveDevelopment=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString EligibilityJson;
     /** Required for Transcendence: actual power/Existence floor, separately
      * evaluated from the personal proofs. No chosen grade supplies this proof. */

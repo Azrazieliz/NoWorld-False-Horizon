@@ -34,6 +34,9 @@ public:
     UFUNCTION(BlueprintImplementableEvent,Category="Combat|Field")
     void PresentField(const FOGNativeCombatFieldSpecification& Specification,
         const FOGNativeFieldInstance& Field,const TArray<FOGNativeFieldInstance>& Fields);
+    /** Same volume composition used by mechanical point interception. */
+    UFUNCTION(BlueprintPure,Category="Combat|Field")
+    bool QueryAcceptedPoint(const FOGNativeCombatFieldSpecification& Specification,FVector Position,bool& Inside) const;
     bool ValidateActualPresentation(const FOGDefinitionConsumerLease& Source,FString& Error) const;
 };
 
@@ -57,6 +60,10 @@ public:
      * inclusion component. A successful no-match returns an empty identity. */
     bool TryResolveProjectileInterception(const AOGNativeWorldProjectile& Projectile,const FHitResult& Hit,
         FOGEntityId& FieldInstanceId,FString& Error) const;
+    /** Authenticate all active steering volumes against their committed geometry
+     * before deriving the current independent flight's direction-rate. */
+    bool ResolveProjectileSteering(const FOGTurnBattle& Battle,const FOGEntityId& Projectile,const FVector& Point,
+        FVector& DirectionRate,FString& Error) const;
     bool PrepareCommit(const FOGTurnBattle& Battle,FString& Error);
     void Commit(const FOGTurnBattle& Battle);
     void Rollback();

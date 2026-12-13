@@ -20,7 +20,7 @@ class ExistingRecoveryImageOpen(unittest.TestCase):
     def test_recovery_reopens_existing_images_without_sqlite_create(self):
         store = (SOURCE / "Persistence/OGSQLiteWorldStore.cpp").read_text()
         self.assertIn("return OpenInternal(AbsoluteDatabasePath, false, OutError);", store)
-        self.assertIn("(bAllowCreate ? SQLITE_OPEN_CREATE : 0)", store)
+        self.assertIn("(bAllowCreate && !ReadOnly ? SQLITE_OPEN_CREATE : 0)", store)
         core = (SOURCE / "Runtime/OGGameCoreSubsystem.cpp").read_text()
         imported = core.split("::ImportCanonicalWorldBackup(", 1)[1].split("::ClearCanonicalWorld(", 1)[0]
         self.assertIn("WorldStore->OpenExisting(", imported)

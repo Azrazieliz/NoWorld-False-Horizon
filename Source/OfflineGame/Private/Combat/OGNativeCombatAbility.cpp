@@ -12,7 +12,9 @@ bool ValidateProgram(const TArray<FOGNativeCompositionNode>& Program,
     for (int32 Index=0;Index<Program.Num();++Index)
     {
         const auto& N=Program[Index];
-        if (!N.Condition.Validate(Error) || static_cast<uint8>(N.Kind)>static_cast<uint8>(EOGNativeCompositionKind::Concurrent)) return false;
+        if (!N.Condition.Validate(Error) || static_cast<uint8>(N.Kind)>static_cast<uint8>(EOGNativeCompositionKind::ConcurrentRecipients)) return false;
+        if (N.Kind==EOGNativeCompositionKind::ConcurrentRecipients && Index!=Program.Num()-1)
+        { Error=TEXT("Cross-recipient concurrency is the actual phase root, not a local recipient block."); return false; }
         if (N.Kind==EOGNativeCompositionKind::Operation)
         {
             if (!N.Children.IsEmpty() || !Effects.IsValidIndex(N.OperationIndex) ||

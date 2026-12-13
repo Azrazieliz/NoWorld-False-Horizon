@@ -288,6 +288,14 @@ bool FOGGate12LocalRulerBootstrap::Create(
             CanonicalWorldTick, BindingJson, OutError))
         return RollBack();
 
+    // The opening author observes actual creation in the same transaction.
+    // This grants no biography, amnesia, physical location or compulsory quest.
+    FOGWorldEvent Origin;
+    Origin.EventId=FOGEntityId::NewId(); Origin.EventType=TEXT("ruler.created");
+    Origin.PrimaryEntity=NewRuler; Origin.WorldTick=CanonicalWorldTick;
+    Origin.PayloadJson=TEXT("{\"schema\":\"noworld.player-origin.v1\",\"origin\":\"player_self\",\"opening_authorship_requested\":true}");
+    if (!Store.AppendWorldEvent(Origin,OutError)) return RollBack();
+
     if (!Store.CommitTransaction(OutError))
         return RollBack();
 

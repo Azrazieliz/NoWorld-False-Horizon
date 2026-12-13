@@ -37,11 +37,15 @@ bool UOGSharedMotionSceneComponent::StartSynchronizedScene(FName Action,FName Co
 {
     TArray<UOGSharedMotionControllerComponent*> Ready;
     if (!PrepareScene(Action,Context,Authorized,Ready,Status)) return false;
+    // A native start callback can mutate the public participant array.
+    // Bind only the role identities that passed the complete source preflight.
+    TArray<FName> Roles;
+    for (const auto& Participant:Participants) Roles.Add(Participant.SourceRole);
     StopSynchronizedScene(); ActiveSceneAction=Action; const float Start=GetWorld()->GetTimeSeconds();
     for (int32 I=0;I<Ready.Num();++I)
     {
         auto* Controller=Ready[I];
-        if (!Controller->PlayAction(Action,Context,Authorized,Ready.Num(),Participants[I].SourceRole))
+        if (!IsValid(Controller) || !Controller->PlayAction(Action,Context,Authorized,Ready.Num(),Roles[I]))
         {
             // Release only tracks this attempt actually started, never untouched participants' actions.
             Status=TEXT("A prepared source scene track could not start."); StopSynchronizedScene(); return false;
@@ -51,6 +55,19 @@ bool UOGSharedMotionSceneComponent::StartSynchronizedScene(FName Action,FName Co
         ActiveSources.Add(Controller,Controller->CurrentMotionId);
         Controller->OnNativeMotionFinished.AddUObject(this,&ThisClass::HandleSourceFinished);
     }
+    for (auto* Controller:Ready)
+    {
+        const auto* Generation=ActiveGenerations.Find(Controller);
+        if (!IsValid(Controller) || !Generation || Controller->GetPlaybackGeneration()!=*Generation ||
+            !Controller->IsPlayingAction() || !Controller->IsSceneTimeLocked())
+        { Status=TEXT("A participant changed during synchronized source binding."); StopSynchronizedScene(); return false; }
+    }
+    for (auto* Controller:Ready)
+        for (int32 I=0;I<Ready.Num();++I) if (Controller!=Ready[I])
+        {
+            auto& Other=Controller->ScenePartners.Add(Roles[I]);
+            Other.Motion=Ready[I]; Other.Generation=Ready[I]->GetPlaybackGeneration();
+        }
     Status.Reset(); bScenePlaying=true; SetComponentTickEnabled(true); return true;
 }
 void UOGSharedMotionSceneComponent::StopSynchronizedScene()

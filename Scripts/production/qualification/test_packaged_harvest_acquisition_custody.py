@@ -10,8 +10,12 @@ class PackagedHarvestAcquisitionCustody(unittest.TestCase):
         src = (ROOT / "Source/OfflineGame/Private/World/OGPackagedEcologySource.cpp").read_text(
             encoding="utf-8"
         )
-        self.assertIn("Record.ManifestationId==Unit", src)
-        self.assertIn("Record.AcquisitionWorldTick>=0 && Record.AcquisitionWorldTick<=Tick", src)
+        proof = src.split("bool IsOwnedActive(", 1)[1].split("bool SameReceipt(", 1)[0]
+        self.assertIn("CanCommandIndividual(Ruler,Unit,Tick,NAME_None,Commandable,Error)", proof)
+        self.assertIn("if (Commandable) return true;", proof)
+        authority = (ROOT / "Source/OfflineGame/Private/World/OGCharacterWorldLifeExecution.cpp").read_text()
+        self.assertIn("Copy.ManifestationId!=EntityId", authority)
+        self.assertIn("Copy.IsLiveLifecycle() && Copy.AcquisitionWorldTick>=0 && Copy.AcquisitionWorldTick<=WorldTick", authority)
         self.assertLess(src.index("!IsOwnedActive(Store,Ruler,Unit,Tick,Error)"),
                         src.index("Store.SetResourceBalance(Ruler"))
 

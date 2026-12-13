@@ -175,13 +175,6 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
         if (NextWorldEffect>=0 && NextWorldEffect<=State.WorldElapsedMilliseconds)
         { Error=TEXT("Resolve already-due World effect events before changing combat mode."); return false; }
     }
-    if (Mode!=State.ExecutionMode)
-        for (const auto& Unit:State.Units) for (const auto& I:Unit.NativeEffects)
-        {
-            const auto* D=NativeEffectDefinitions.Find(I.EffectId);
-            if (!D || D->Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Encounter)
-            { Error=TEXT("Complete finite status lifetimes before changing combat clocks."); return false; }
-        }
     if (Mode==EOGCombatExecutionMode::World)
     {
         for (const auto& Pair:NativeEffectDefinitions) if (!ValidateNativeWorldEffectTiming(Pair.Value,Error)) return false;
@@ -192,16 +185,13 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
             for (const auto& Skill:Skills)
             {
                 if (!FindWorldAbility(Unit,Skill)) { Error=TEXT("Missing exact World staging for owned skill: ")+Skill.ToString(); return false; }
-                if (!OGCheckedCombatClock::IsNextActionReady(NativeOwnerActions.FindRef(Unit.UnitEntityId),
-                    NativeAbilityReadyActions.FindRef(WorldKey(Unit.UnitEntityId,Skill))))
-                { Error=TEXT("Finish active own-action cooldowns before changing combat mode."); return false; }
             }
         }
     }
-    else
-        for (const auto& Pair:WorldAbilityReadyAt) if (Pair.Value>State.WorldElapsedMilliseconds)
-        { Error=TEXT("Finish active World cooldowns before changing combat mode."); return false; }
     if (State.ExecutionMode==Mode) return true;
+    // Only the original accepted source can authorize conversion. Exact
+    // fractional progress survives every return to either native clock.
+    if (!ConvertNativeCooldownClocks(Mode,Error) || !ConvertNativeEffectClocks(Mode,Error)) return false;
     LastNativeReactions.Reset();
     if (Mode==EOGCombatExecutionMode::Turn)
     {
@@ -219,15 +209,6 @@ bool FOGTurnBattle::SetExecutionModeMutating(EOGCombatExecutionMode Mode,FString
     }
     if (Mode==EOGCombatExecutionMode::Turn && (!BindWorldTransitionTurnSlots(Error) || !ValidateInitialState(Error,true)))
     { State.ExecutionMode=Previous; return false; }
-    for (auto& Unit:State.Units) for (auto& I:Unit.NativeEffects)
-    {
-        const auto& D=NativeEffectDefinitions.FindChecked(I.EffectId);
-        const int64 Interval=Mode==EOGCombatExecutionMode::World?D.WorldTickIntervalMilliseconds:0;
-        if (Interval>MAX_int64-State.WorldElapsedMilliseconds)
-        { State.ExecutionMode=Previous; Error=TEXT("World effect interval exhausted."); return false; }
-        I.WorldTickIntervalMilliseconds=Interval;
-        I.NextWorldTickMilliseconds=Interval>0?State.WorldElapsedMilliseconds+Interval:-1;
-    }
     if (!TryAdvanceNativeAbilityRevision()) { Error=TEXT("Native ability revision exhausted."); return false; }
     if (Mode==EOGCombatExecutionMode::Turn)
     {
@@ -244,6 +225,8 @@ bool FOGTurnBattle::CanBeginWorldAbility(const FOGResolvedCombatAction& Root,FSt
     if (WorldDeliveryRoots.Contains(Root.ActionId))
     { Error=TEXT("This source action still owns its original independently flying delivery history."); return false; }
     const auto* Spec=Source?FindWorldAbility(*Source,Root.SkillId):nullptr;
+    TArray<FOGEntityId> GuidanceTargets;
+    if (Spec && !Spec->ReadGuidanceTargets(Root.TargetUnitIds,GuidanceTargets,Error)) return false;
     if (Source && Source->Presence==EOGCombatPresence::Reserve && Spec && Spec->bPartyAssist)
         return CanBeginWorldPartyAssist(Root,Error);
     if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World ||
@@ -263,6 +246,8 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     if (!Log.CanAppend())
     { Error=TEXT("Combat journal sequence exhausted before the World cast."); return false; }
     const auto* Spec=FindWorldAbility(*FindUnit(Root.SourceUnitId),Root.SkillId);
+    TArray<FOGEntityId> GuidanceTargets;
+    if (!Spec->ReadGuidanceTargets(Root.TargetUnitIds,GuidanceTargets,Error)) return false;
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     TGuardValue<bool> CandidateScope(Candidate.bCombatMutationCandidate,true);
     if (const auto* Owner=Candidate.FindUnit(Root.SourceUnitId); Owner && Owner->Presence==EOGCombatPresence::Reserve)
@@ -287,6 +272,8 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     }
     Candidate.WorldCasts.Add(Root.ActionId,Cast);
     Candidate.WorldAbilityReadyAt.Add(WorldKey(Root.SourceUnitId,Root.SkillId),State.WorldElapsedMilliseconds+Spec->CooldownMilliseconds);
+    if (!Candidate.ArmNativeCooldownClock(Root,*Owner,*Ability,Cast.AcceptedVersion,
+        Candidate.NativeOwnerActions.FindRef(Root.SourceUnitId),Error)) return false;
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::ActionDeclared; Event.SourceUnitId=Root.SourceUnitId;
     Event.SkillId=Root.SkillId; Event.AcceptedSkillVersionId=Cast.AcceptedVersion;
     auto Receipt=MakeShared<FJsonObject>();
@@ -295,6 +282,12 @@ bool FOGTurnBattle::BeginWorldAbility(const FOGResolvedCombatAction& Root,FStrin
     Receipt->SetStringField(TEXT("seed_sequence_exact"),LexToString(SeedSequence));
     Receipt->SetStringField(TEXT("started_at_ms_exact"),LexToString(Cast.StartedAt));
     Receipt->SetStringField(TEXT("accepted_native_ability_key"),Cast.AcceptedAbilityKey);
+    if (!GuidanceTargets.IsEmpty())
+    {
+        TArray<TSharedPtr<FJsonValue>> TargetValues;
+        for (const auto& Target:GuidanceTargets) TargetValues.Add(MakeShared<FJsonValueString>(Target.ToString()));
+        Receipt->SetArrayField(TEXT("guided_target_ids"),TargetValues);
+    }
     if (!FJsonSerializer::Serialize(Receipt,TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     { Error=TEXT("Cannot write the accepted World cast seed witness."); return false; }
     Candidate.Log.Append(MoveTemp(Event));

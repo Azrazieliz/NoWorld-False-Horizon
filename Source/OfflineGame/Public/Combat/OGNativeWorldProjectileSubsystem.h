@@ -33,7 +33,7 @@ public:
     /** Core rechecks these immutable issued witnesses inside its canonical
      * mutation. Callers cannot manufacture contacts from unit identities. */
     bool ReadLaunchWitness(const AOGNativeWorldProjectile& Actor,const FOGTurnBattle& Battle,
-        FOGResolvedCombatAction& Root,int32& Step,FVector& Origin,FVector& Direction,FString& Error) const;
+        FOGResolvedCombatAction& Root,int32& Step,int32& Delivery,FVector& Origin,FVector& Direction,FString& Error) const;
     bool ReadContactWitness(const AOGNativeWorldProjectile& Actor,const FOGTurnBattle& Battle,
         FOGWorldProjectileView& View,FOGResolvedCombatAction& Root,FOGWorldAbilityStep& Step,
         FOGNativeProjectileHitWitness& Witness,FHitResult& Hit,FString& Error) const;
@@ -68,6 +68,8 @@ private:
         bool bHasPendingHit=false;
         bool bHandlingContact=false;
         bool bPendingWitnessCheckpointed=false;
+        FVector StagedBaseOrigin=FVector::ZeroVector;
+        FVector StagedBaseDirection=FVector::ZeroVector;
         FHitResult PendingHit;
         FOGNativeProjectileHitWitness HitWitness;
         FName PendingRetirement;
@@ -83,9 +85,12 @@ private:
     bool bPreparingRecovery=false;
     int64 NextObservationOrdinal=0;
     bool BindRuntime(UOGGameCoreSubsystem& Owner,const FOGTurnBattle& Battle,FString& Error);
+    bool LaunchDelivery(UOGWorldAbilityExecutionComponent& Source,const FOGEntityId& Cast,int32 Step,int32 Delivery,
+        const FVector& Origin,const FVector& Direction,FString& Error);
     bool AcquireSource(const FOGTurnBattle& Battle,const FOGEntityId& SourceUnit,const FOGWorldAbilitySpecification& Specification,
         int32 Step,TSharedPtr<FSource>& Out,FString& Error);
-    bool SpawnProjection(FFlight& Flight,const FOGIndependentProjectileCheckpoint* Saved,AActor* OriginalSource,FString& Error);
+    bool SpawnProjection(FFlight& Flight,const FOGResolvedCombatAction& Accepted,
+        const FOGIndependentProjectileCheckpoint* Saved,AActor* OriginalSource,FString& Error);
     bool CaptureFlight(const FFlight& Flight,const FOGWorldProjectileView& View,
         FOGIndependentProjectileCheckpoint& Out,FString& Error) const;
     bool ResolveSavedHit(FFlight& Flight,FString& Error);

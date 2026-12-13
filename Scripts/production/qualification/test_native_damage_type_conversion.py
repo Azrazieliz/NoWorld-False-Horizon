@@ -20,7 +20,11 @@ class NativeDamageTypeConversion(unittest.TestCase):
         self.assertIn("Type=Packet.ConvertedDamageType;", native)
         self.assertIn("ResolveNativePacketDamageType(Source,Packet,Request.DamageType,Error)", native)
         self.assertIn("Request.DamageType==EOGBaseDamageType::Physical && Request.DefenseReference.GetSign()<=0", native)
-        self.assertIn("!Admit(Packet.DamageConversionSourceEffectId)", read("Runtime/OGGameCoreSubsystem.cpp"))
+        self.assertIn("if (Packet.DamageConversionSourceEffectId.IsValid()) Out.AddUnique(Packet.DamageConversionSourceEffectId)", definition)
+        gamecore = read("Runtime/OGGameCoreSubsystem.cpp")
+        self.assertIn("Ability.CollectMechanicalEffectReferences(Effects)", gamecore)
+        self.assertIn("return AdmitSharedNativeReferences(Battle,MoveTemp(Effects),MoveTemp(Fields),Error)", gamecore)
+        self.assertIn("!Battle.RegisterNativeEffect(EffectSources.FindChecked(Id)->Specification,Error)", gamecore)
         self.assertIn("!B.NativeEffectDefinitions.Contains(Packet.DamageConversionSourceEffectId)", read("Combat/OGNativeCombatCheckpoint.cpp"))
 
 

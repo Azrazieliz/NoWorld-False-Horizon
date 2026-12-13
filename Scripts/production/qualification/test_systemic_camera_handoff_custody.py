@@ -12,8 +12,10 @@ class SystemicCameraHandoffCustody(unittest.TestCase):
         )
         camera = src.split("bool FOGSystemicInteractionRuntime::SetCamera(", 1)[1]
         camera = camera.split("Controller->SetViewTarget(CameraActor.Get())", 1)[0]
-        self.assertIn("Controller->GetPawn()!=ReturnControllerPawn.Get()", camera)
-        self.assertIn("Controller->GetViewTarget()!=ExpectedView", camera)
+        self.assertIn("Controller->GetPawn()==ReturnControllerPawn.Get()", camera)
+        self.assertIn("Controller->GetViewTarget()==ExpectedView.Get()", camera)
+        self.assertIn("if (!StillOwnsView())", camera)
+        self.assertIn("!StillOwnsView() || !Camera->SetActorTransform(Transform) || !StillOwnsView()", camera)
 
     def test_exit_releases_input_but_does_not_overwrite_new_camera_owner(self):
         src = (ROOT / "Source/OfflineGame/Private/Interaction/OGSystemicInteractionRuntime.cpp").read_text(

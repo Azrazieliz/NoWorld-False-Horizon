@@ -11,6 +11,7 @@ class FOGTurnBattle;
 class UOGRulerTurnCommand;
 struct FOGCombatUnitState;
 struct FOGWorldEvent;
+struct FOGDomainConstructedPower;
 
 /** An explicit executable adapter for a Core/Concept power, independent of character kits. */
 UCLASS(BlueprintType)
@@ -32,7 +33,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RulerCommands;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ConflictGroup;
     /** exclusive uses higher-order priority; additive requires every overlapping source to authorize it. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OverlapPolicy=TEXT("exclusive");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OverlapPolicy=FName(TEXT("exclusive"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGRulePriority Priority;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
@@ -49,6 +50,7 @@ struct OFFLINEGAME_API FOGDomainCombatProjection
     TMap<FOGContentId,FOGEntityId> CommandCoreIds;
     TArray<FOGEntityId> SourceCoreIds;
     TArray<FOGContentId> SourcePowerIds;
+    TArray<TSharedPtr<FOGDomainConstructedPower>> ConstructedPowerConsumers;
     FString EvidenceJson;
 };
 

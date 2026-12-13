@@ -1,6 +1,7 @@
 #include "World/OGPackagedWorldSubsystem.h"
 #include "World/OGWorldRegionManifest.h"
 #include "World/OGWorldSimulationReceiver.h"
+#include "World/OGWorldConstructionComponent.h"
 #include "World/OGPersistentBodyHandoff.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -8,22 +9,26 @@
 #include "Runtime/OGOptionalPackageHost.h"
 #include "Persistence/OGWorldStore.h"
 #include "Engine/LevelStreamingDynamic.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
+#include "Containers/Ticker.h"
 
 void UOGPackagedWorldSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
     Core=Collection.InitializeDependency<UOGGameCoreSubsystem>();
     if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::OnCanonicalRuntimeReleasing);
+    ResidencyTicker=FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this,&ThisClass::PollResidency));
 }
 void UOGPackagedWorldSubsystem::Deinitialize()
 {
     FString Error;
-    if (!ReleaseRegion(Error)) UE_LOG(LogTemp,Error,TEXT("World residency retained: %s"),*Error);
+    FTSTicker::GetCoreTicker().RemoveTicker(ResidencyTicker); ResidencyTicker.Reset();
+    if (!ReleaseRegionInternal(true,Error)) UE_LOG(LogTemp,Error,TEXT("World residency retained: %s"),*Error);
     if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
     Core.Reset();
     Super::Deinitialize();
@@ -31,7 +36,44 @@ void UOGPackagedWorldSubsystem::Deinitialize()
 void UOGPackagedWorldSubsystem::OnCanonicalRuntimeReleasing()
 {
     FString Error;
-    if (!ReleaseRegion(Error)) UE_LOG(LogTemp,Error,TEXT("Canonical release could not release World residency: %s"),*Error);
+    if (!ReleaseRegionInternal(true,Error)) UE_LOG(LogTemp,Error,TEXT("Canonical release could not release World residency: %s"),*Error);
+}
+bool UOGPackagedWorldSubsystem::PollResidency(float)
+{
+    if (bRegionReleasePending && !bReleasing)
+    {
+        FString Error;
+        // Native unload is polled independently of canonical World time. No
+        // new simulation tick, caller retry loop or synchronous frame stall.
+        ReleaseRegionInternal(false,Error);
+    }
+    return true;
+}
+EOGPackagedWorldLoadState UOGPackagedWorldSubsystem::GetLoadState() const
+{
+    return ReadLoadProgress().State;
+}
+FOGPackagedWorldLoadProgress UOGPackagedWorldSubsystem::ReadLoadProgress() const
+{
+    FOGPackagedWorldLoadProgress Progress;
+    if (IsValid(StreamingLevel) && StreamingLevel->GetLevelStreamingState()==ELevelStreamingState::FailedToLoad)
+    { Progress.State=EOGPackagedWorldLoadState::Unavailable; return Progress; }
+    if (bRegionReleasePending || bReleasing)
+    { Progress.State=EOGPackagedWorldLoadState::Releasing; return Progress; }
+    if (!Lease.IsValid() && !IsValid(StreamingLevel)) return Progress;
+    Progress.bContentAdmitted=HasAdmittedRegion(GetWorld());
+    if (!Progress.bContentAdmitted)
+    { Progress.State=EOGPackagedWorldLoadState::Unavailable; return Progress; }
+    Progress.bLocationLoaded=StreamingLevel->IsLevelLoaded();
+    if (!Progress.bLocationLoaded)
+    { Progress.State=EOGPackagedWorldLoadState::Loading; return Progress; }
+    Progress.bSceneVisible=StreamingLevel->IsLevelVisible();
+    if (!Progress.bSceneVisible)
+    { Progress.State=EOGPackagedWorldLoadState::MakingVisible; return Progress; }
+    Progress.bEnvironmentMeasured=ReadRequiredAreaReadiness(Progress.RequiredAreas,Progress.ReadyAreas);
+    Progress.State=Progress.bEnvironmentMeasured && Progress.ReadyAreas==Progress.RequiredAreas ?
+        EOGPackagedWorldLoadState::Ready : EOGPackagedWorldLoadState::Loading;
+    return Progress;
 }
 bool UOGPackagedWorldSubsystem::HasAdmittedRegion(const UWorld* World) const
 {
@@ -58,9 +100,35 @@ bool UOGPackagedWorldSubsystem::HasAdmittedRegion(const UWorld* World) const
                Core->GetCanonicalWorldTick(),Error) &&
            Host->ValidateAssetAccess(Lease,LevelPath,Error);
 }
-bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
+bool UOGPackagedWorldSubsystem::IsRegionStreamVisible(const UWorld* World) const
 {
     return HasAdmittedRegion(World) && StreamingLevel->IsLevelLoaded() && StreamingLevel->IsLevelVisible();
+}
+bool UOGPackagedWorldSubsystem::IsRegionReady(const UWorld* World) const
+{
+    if (!IsRegionStreamVisible(World)) return false;
+    int32 Required=0,Ready=0;
+    return ReadRequiredAreaReadiness(Required,Ready) && Required==Ready;
+}
+bool UOGPackagedWorldSubsystem::ReadRequiredAreaReadiness(int32& Required,int32& Ready) const
+{
+    Required=0; Ready=0;
+    if (!IsValid(StreamingLevel)) return false;
+    const auto* Level=StreamingLevel->GetLoadedLevel();
+    if (!Level) return false;
+    for (const auto& ActorRef:Level->Actors)
+    {
+        auto* Actor=ActorRef.Get();
+        if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) continue;
+        TArray<UOGWorldConstructionComponent*> Constructions; Actor->GetComponents(Constructions);
+        for (const auto* Construction:Constructions)
+            if (IsValid(Construction) && Construction->RequiresWorldEntryReadiness())
+            {
+                ++Required;
+                if (Construction->IsRegistered() && Construction->IsWorldContentReadyForEntry()) ++Ready;
+            }
+    }
+    return true;
 }
 bool UOGPackagedWorldSubsystem::TracksStreamedLevel(const ULevel* Level) const
 {
@@ -124,6 +192,10 @@ bool UOGPackagedWorldSubsystem::OwnsReadyActor(const AActor* Actor, const FOGEnt
 
 bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)
 {
+    return ReleaseRegionInternal(false,Error);
+}
+bool UOGPackagedWorldSubsystem::ReleaseRegionInternal(bool bCanonicalTeardown,FString& Error)
+{
     Error.Reset();
     if (!IsInGameThread() || bReleasing)
     { Error=TEXT("World region release requires a non-reentrant game-thread operation."); return false; }
@@ -134,8 +206,13 @@ bool UOGPackagedWorldSubsystem::ReleaseRegion(FString& Error)
         StreamingLevel->SetShouldBeVisible(false);
         StreamingLevel->SetShouldBeLoaded(false);
         StreamingLevel->SetIsRequestingUnloadAndRemoval(true);
-        if (UWorld* World=StreamingWorld.Get()) World->FlushLevelStreaming(EFlushLevelStreamingType::Full);
-        if (IsValid(StreamingLevel) && (StreamingLevel->IsLevelLoaded() || StreamingLevel->IsLevelVisible()))
+        // Teardown must release native consumers before the package host and
+        // Store disappear. Ordinary travel remains fully asynchronous.
+        if (bCanonicalTeardown)
+            if (UWorld* World=StreamingWorld.Get()) World->FlushLevelStreaming(EFlushLevelStreamingType::Full);
+        const auto* NativeWorld=StreamingWorld.Get();
+        if (IsValid(StreamingLevel) && (StreamingLevel->IsLevelLoaded() || StreamingLevel->IsLevelVisible() ||
+            (NativeWorld && NativeWorld->GetStreamingLevels().Contains(StreamingLevel.Get()))))
         { Error=TEXT("The previous cooked World level is still resident."); return false; }
         StreamingLevel=nullptr;
     }
@@ -343,6 +420,11 @@ bool UOGPackagedWorldSubsystem::PrepareForPresence(const FOGEntityId& Ruler,cons
             if (!ReleaseRegion(ReleaseError)) Error+=TEXT(" Release pending: ")+ReleaseError;
             return false;
         }
+    }
+    if (IsValid(StreamingLevel) && StreamingLevel->GetLevelStreamingState()==ELevelStreamingState::FailedToLoad)
+    {
+        Error=TEXT("The selected World could not be opened from its installed content.");
+        return RetireRejectedRegion();
     }
     if (!IsRegionReady(World))
     { Error=TEXT("The selected World is loading. Remain in Ruler Mode until the level is ready."); return false; }

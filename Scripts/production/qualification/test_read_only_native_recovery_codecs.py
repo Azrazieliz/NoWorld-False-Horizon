@@ -30,4 +30,13 @@ class ReadOnlyNativeRecoveryCodecsTests(unittest.TestCase):
         self.assertLess(load.index("if (!SameAdmission())"), load.index("BindSourceCapabilities") if "BindSourceCapabilities" in load
                         else load.index("Bindings.SourceCapabilities"))
         self.assertLess(load.index("PublicationStamp!=AdmissionStamp"), load.index("OwnedLuminousTurnBattle=MoveTemp(Candidate)"))
-        self.assertNotIn("BeginTransaction(", load)
+        # Only the explicitly retained terminal interaction handoff may
+        # settle its marker; callback decoding and running publication remain read-only.
+        self.assertEqual(load.count("BeginTransaction("), 1)
+        terminal = load.split('if (State==TEXT("completed") || State==TEXT("provider_required"))', 1)[1].split('if (State==TEXT("completed"))', 1)[0]
+        self.assertLess(terminal.index("!SameAdmission()"), terminal.index("BeginTransaction("))
+        self.assertIn("CurrentJson!=Json || CurrentRevision!=Revision", terminal)
+        self.assertLess(terminal.index('Record->RemoveField(TEXT("interaction_handoff"))'), terminal.index("CommitTransaction(Error)"))
+        self.assertIn("TryGetCanonicalReadStamp(AdmissionStamp)", terminal.split("CommitTransaction(Error)", 1)[1])
+        running = load.split("RestoreCombatRecoveryProvider(", 1)[1]
+        self.assertNotIn("BeginTransaction(", running)

@@ -112,6 +112,14 @@ struct OFFLINEGAME_API FOGPublishedCatalogFragment
     FOGContentId Owner;
     FString Json;
 };
+/** Value-only production input. Validation borrows these real asset objects;
+ * it does not install, activate, publish or grant a native package lease. */
+struct OFFLINEGAME_API FOGDefinitionProductionBundle
+{
+    UOGDefinitionBundle* Bundle=nullptr;
+    FOGContentId PackageOwner;
+    TArray<FOGContentId> AllowedPackageOwners;
+};
 using FOGDefinitionCatalogValidator=TFunction<bool(const FString&,FString&)>;
 DECLARE_MULTICAST_DELEGATE_OneParam(FOGDefinitionLibraryChanged,int64);
 
@@ -137,6 +145,12 @@ public:
     static bool IsOptionalBundlePath(const FString& Path);
     /** Stream native JSON before DOM parsing so duplicate fields cannot collapse. */
     static bool ValidateUnambiguousJson(const FString& Json,FString& Error);
+    /** Same class, dependency, cycle and resolved-mechanics contracts used at
+     * runtime admission, without changing the published library or WorldStore. */
+    bool ValidateProductionBundles(const TArray<FOGDefinitionProductionBundle>& Sources,
+        TMap<FString,FString>& DefinitionSources,FString& Error,
+        TMap<FString,TArray<FOGDefinitionReference>>* RequiredReferences=nullptr,
+        TMap<FString,TArray<FOGDefinitionReference>>* ObservedReferences=nullptr) const;
     UFUNCTION(BlueprintCallable,Category="Definitions") UDataAsset* Resolve(FName System,const FOGContentId& Id);
     void List(FName System,UClass* RequiredClass,TArray<UDataAsset*>& Out);
     /** Resolve ownership from the published entry, not caller package metadata. */

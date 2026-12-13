@@ -13,10 +13,12 @@ class USkeletalMeshComponent;
 class UAnimSequence;
 class UAnimationAsset;
 class UOGSharedReferenceAnimInstance;
+class UOGSharedCookedMotionAnimInstance;
 class USkinnedMeshComponent;
 class UOGSharedMotionControllerComponent;
 class UOGGameCoreSubsystem;
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOGSharedNativeMotionFinished,UOGSharedMotionControllerComponent*,FName,FName);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOGSharedNativeMotionStarted,UOGSharedMotionControllerComponent*,uint64);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOGSharedMotionSignal, FName, GameplayAction, FName, MotionId);
 
@@ -89,6 +91,8 @@ public:
     FOGSharedMotionSignal OnMotionFinished;
     /** Native owners receive the actual controller, including after natural completion. */
     FOGSharedNativeMotionFinished OnNativeMotionFinished;
+    /** Emitted only after actual compatible native source playback exists. */
+    FOGSharedNativeMotionStarted OnNativeMotionStarted;
 
     UPROPERTY(BlueprintReadOnly, Category="Motion|State")
     FName CurrentAction = NAME_None;
@@ -131,6 +135,8 @@ public:
     void CancelCombatAction(const FOGEntityId& BattleId,const FOGEntityId& ActionId);
     void CompleteCombatAction(const FOGEntityId& BattleId,const FOGEntityId& ActionId);
     bool IsLoopingAction() const { return bLooping; }
+    double GetSourcePlaybackSeconds() const { return bPlaying ? static_cast<double>(ElapsedSeconds) * PlaybackRate : 0.; }
+    float GetSourceDurationSeconds() const { return bPlaying ? SequenceSeconds : 0.f; }
     /** A visual HP-result cue. Its deduplication ID never enters canonical gameplay state. */
     bool EnqueueCombatCue(FName Cue,const FOGEntityId& BattleId,const FOGEntityId& ActionId,const FOGEntityId& SubjectId);
 
@@ -144,6 +150,9 @@ public:
     /** Character-side rig aliases, authored once for the actual rig. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Motion|Character")
     TMap<FName, FName> SharedSourceBoneAliases;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Motion|Character")
+    TMap<FName,double> SharedSourceSegmentLengths;
 
     /** Pure preflight for synchronized scene start. No actor or animation state changes. */
     UFUNCTION(BlueprintCallable, Category="Motion|Shared")
@@ -198,6 +207,10 @@ public:
     FName ResolveSourceMorph(FName SourceMorph) const;
     bool HasSourceMorph(FName SourceMorph) const;
     bool SetSourceMorphLayer(FName Layer,FName SourceMorph,float Weight);
+    /** Atomically replace one compositing layer over the ordered native parts.
+     * Each map is scoped to its exact part, even for equal morph names. */
+    bool ReplacePartMorphLayer(FName Layer,TArray<TMap<FName,float>>&& Weights);
+    void ReleasePartMorphLayer(FName Layer);
 
     UFUNCTION(BlueprintCallable, Category="Motion|Layers")
     void ClearMorphLayer(FName Layer);
@@ -226,6 +239,12 @@ public:
             NaturalCombatCompletionGeneration.GetValue()==PlaybackGeneration &&
             (!ExpectedSourceGeneration.IsSet() || ExpectedSourceGeneration.GetValue()==NaturalCombatSourceGeneration);
     }
+    bool IsDispatchingNativeMotionCompletion(FName MotionId,uint64 ExpectedSourceGeneration) const
+    {
+        return !MotionId.IsNone() && MotionId==NaturalCombatCompletionMotion &&
+            NaturalCombatCompletionGeneration.IsSet() && NaturalCombatCompletionGeneration.GetValue()==PlaybackGeneration &&
+            ExpectedSourceGeneration==NaturalCombatSourceGeneration;
+    }
     bool IsDispatchingNaturalCombatCompletion(const FOGEntityId& Receipt,FName MotionId) const
     {
         return bDispatchingAuthoredNaturalContact && IsDispatchingNaturalCombatPlaybackEnd(Receipt,MotionId);
@@ -234,6 +253,8 @@ public:
 
     UFUNCTION(BlueprintPure, Category="Motion|Shared")
     int32 GetNativePartCount() const { return RegisteredParts.Num(); }
+    /** The exact other participant while both original scene tracks are live. */
+    UOGSharedMotionControllerComponent* ResolveSceneRole(FName Role) const;
     const TArray<TObjectPtr<USkeletalMeshComponent>>& GetNativeParts() const { return RegisteredParts; }
 
 protected:
@@ -246,6 +267,14 @@ private:
     friend struct FOGSharedSceneLifecycleTestAccess;
     friend struct FOGSharedAnimationRouteLifetimeTestAccess;
     friend class UOGSharedAnimationReceiver;
+    friend class FOGSharedMotionMatcher;
+    friend class UOGSharedMotionSceneComponent;
+    struct FPartner
+    {
+        TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
+        uint64 Generation=0;
+    };
+    TMap<FName,FPartner> ScenePartners;
     friend class AOGContentPlayableCharacter;
     friend class AOGLuminousV3PlayableCharacter;
     void StopOwnedPresentationAction(uint64 ExpectedGeneration);
@@ -277,6 +306,30 @@ private:
     TArray<TObjectPtr<UAnimSequence>> PlayingSequences;
 
     TArray<float> PlayingSequenceLengths;
+    struct FCookedPartRestore
+    {
+        TWeakObjectPtr<USkeletalMeshComponent> Part;
+        TWeakObjectPtr<USkeletalMesh> Mesh;
+        TWeakObjectPtr<UOGSharedCookedMotionAnimInstance> Instance;
+        TWeakObjectPtr<USkinnedMeshComponent> Leader;
+        TStrongObjectPtr<UClass> PreviousClass;
+        TStrongObjectPtr<UAnimationAsset> PreviousAsset;
+        uint64 Generation=0;
+        uint8 Mode=0;
+        float Rate=1,Position=0;
+        bool bLoop=false,bWasPlaying=false;
+    };
+    struct FCookedFollowerRestore
+    {
+        TWeakObjectPtr<USkeletalMeshComponent> Part;
+        TWeakObjectPtr<USkeletalMesh> Mesh;
+        TWeakObjectPtr<USkinnedMeshComponent> Previous,Assigned;
+    };
+    TArray<FCookedPartRestore> CookedRestores;
+    TArray<FCookedFollowerRestore> CookedFollowers;
+    bool StartCookedPart(USkeletalMeshComponent* Part,UAnimSequence* Sequence,float Rate);
+    void AttachCookedFollower(USkeletalMeshComponent* Part,USkeletalMeshComponent* Leader);
+    void RestoreCookedPose();
 
     struct FQueuedCombatMotion { FName Action; FOGEntityId Receipt; };
     TArray<FQueuedCombatMotion> CombatQueue;
@@ -318,6 +371,7 @@ private:
         float Weight = 0.f;
     };
     TArray<FMorphOverlay> MorphOverlays;
+    TMap<FName,TArray<TMap<FName,float>>> PartMorphLayers;
     TSet<FName> AppliedMorphs;
     struct FMorphBaseline
     {
@@ -341,11 +395,28 @@ private:
         uint8 Mode = 0;
         float Rate = 1, Position = 0;
         bool bLoop = false, bWasPlaying = false;
+        // Only motion-matched playback retains the two local samples needed
+        // for an interrupted transition, before applying IK or pose layers.
+        TArray<FTransform> EarlierSample, LatestSample;
+        double EarlierSeconds=-1, LatestSeconds=-1;
     };
     TArray<FOGReferenceRigAdapter> ReferenceRigs;
     TArray<TArray<FOGReferenceBoneConnection>> ReferenceMappings;
     TArray<FReferencePartRestore> ReferenceRestores;
     TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> ReferenceClip;
+    struct FMatchedStart
+    {
+        float Resume=0;
+        double Duration=0;
+        TArray<TArray<FTransform>> Outgoing, Earlier;
+        TArray<double> Intervals;
+    };
+    bool bMatchedReference=false;
+    TArray<TArray<FTransform>> ReferenceTransitionPoses,ReferenceEarlierPoses;
+    TArray<double> ReferenceIntervals;
+    double ReferenceTransitionElapsed=0,ReferenceTransitionDuration=0;
+    bool PlayMatchedReference(FName Action,FName Context,FName Source,double SourceSeconds,double TransitionSeconds);
+    static bool ReadActualNativePose(USkeletalMeshComponent* Part,TArray<FTransform>& Out);
     bool PrepareReference(const FOGReferenceMotionClip&, TArray<TArray<FOGReferenceBoneConnection>>&, FString&) const;
     bool FindReference(FName Action, FName Context, int32 Count, FName Role,
         FOGSharedMotionEntry&, TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe>&,
@@ -356,7 +427,7 @@ private:
     bool StartReference(const FOGSharedMotionEntry&,
         TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe>,
         TArray<TArray<FOGReferenceBoneConnection>>&&,
-        TArray<TUniquePtr<FOGDefinitionConsumerLease>>&& Leases);
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>&& Leases,FMatchedStart* Match=nullptr);
     void UpdateReferencePose();
     void RestoreReferencePose();
 

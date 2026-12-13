@@ -124,7 +124,7 @@ struct OFFLINEGAME_API FOGNarrativeObjective
 struct OFFLINEGAME_API FOGNarrativeQuestOutcome
 {
     FOGContentId OutcomeId;
-    FName Status = TEXT("completed"); // completed, failed, resolved_by_world
+    FName Status = FName(TEXT("completed")); // completed, failed, resolved_by_world
     FString Summary;
     int32 Priority = 0;
     bool bAutomatic = false;

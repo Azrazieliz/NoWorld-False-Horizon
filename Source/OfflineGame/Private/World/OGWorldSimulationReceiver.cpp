@@ -9,6 +9,9 @@
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PawnMovementComponent.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "Interaction/OGInteractionParticipantComponent.h"
 #include "Combat/OGTurnBattle.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -42,6 +45,51 @@ bool SamePosition(const FOGWorldPresenceRecord& A, const FOGWorldPresenceRecord&
 {
     return A.LocationId == B.LocationId && A.MovementContext == B.MovementContext &&
         A.LocalPosition == B.LocalPosition && A.UpdatedWorldTick == B.UpdatedWorldTick;
+}
+bool CaptureBodyMotion(APawn& Pawn,const FTransform& Frame,FOGWorldBodyKinematics& Out,FString& Error)
+{
+    Out={}; Out.ActorClassPath=Pawn.GetClass()->GetPathName();
+    Out.LocalOrientation=Frame.GetRotation().Inverse()*Pawn.GetActorQuat();
+    Out.LocalVelocity=Frame.InverseTransformVector(Pawn.GetVelocity());
+    if (const auto* Character=Cast<ACharacter>(&Pawn))
+    {
+        const auto* Movement=Character->GetCharacterMovement();
+        if (!Movement) return FailBody(Error,TEXT("The native character lost its actual movement component."));
+        Out.bCharacterMovement=true;
+        Out.MovementMode=static_cast<uint8>(Movement->MovementMode.GetValue());
+        Out.CustomMovementMode=Movement->CustomMovementMode;
+        Out.LocalVelocity=Frame.InverseTransformVector(Movement->Velocity);
+    }
+    return Out.Validate(Error);
+}
+bool CanRestoreBodyMotion(APawn& Pawn,const FOGWorldBodyKinematics& State,FString& Error)
+{
+    if (!State.Validate(Error) || State.ActorClassPath!=Pawn.GetClass()->GetPathName())
+    { if (Error.IsEmpty()) Error=TEXT("Saved physical motion requires its original native body source or an explicit migration."); return false; }
+    const auto* Character=Cast<ACharacter>(&Pawn);
+    if (State.bCharacterMovement!=static_cast<bool>(Character && Character->GetCharacterMovement()))
+        return FailBody(Error,TEXT("Saved movement state requires its actual compatible native movement receiver."));
+    const auto* Primitive=Cast<UPrimitiveComponent>(Pawn.GetRootComponent());
+    if (!Pawn.GetMovementComponent() && (!Primitive || !Primitive->IsSimulatingPhysics()) && !State.LocalVelocity.IsZero())
+        return FailBody(Error,TEXT("The retained body velocity has no compatible native receiver."));
+    return true;
+}
+bool RestoreBodyMotion(APawn& Pawn,const FTransform& Frame,const FOGWorldBodyKinematics& State,
+    TFunctionRef<bool()> StillOwnsPose)
+{
+    const FVector Velocity=Frame.TransformVector(State.LocalVelocity);
+    if (auto* Character=Cast<ACharacter>(&Pawn); State.bCharacterMovement && Character)
+    {
+        auto* Movement=Character->GetCharacterMovement();
+        Movement->SetMovementMode(static_cast<EMovementMode>(State.MovementMode),State.CustomMovementMode);
+        if (!StillOwnsPose() || !IsValid(Movement) || Character->GetCharacterMovement()!=Movement) return false;
+        Movement->Velocity=Velocity; Movement->UpdateComponentVelocity();
+    }
+    else if (auto* Movement=Pawn.GetMovementComponent())
+    { Movement->Velocity=Velocity; Movement->UpdateComponentVelocity(); }
+    else if (auto* Primitive=Cast<UPrimitiveComponent>(Pawn.GetRootComponent()); Primitive && Primitive->IsSimulatingPhysics())
+        Primitive->SetPhysicsLinearVelocity(Velocity);
+    return StillOwnsPose();
 }
 }
 
@@ -248,7 +296,7 @@ bool UOGWorldSimulationReceiver::ResolvePhysicalLocationFrame(const AActor& Body
         if (*It == &Body || It->IsActorBeingDestroyed()) continue;
         TArray<UOGWorldSimulationLocationComponent*> Frames; It->GetComponents(Frames);
         for (auto* Frame : Frames)
-            if (Frame->IsRegistered() && Frame->LocationId == Location)
+            if (Frame->IsAvailableForWorldPlacement() && Frame->LocationId == Location)
             {
                 if (Found) return FailBody(Error, TEXT("Streamed Location has ambiguous physical coordinate frames."));
                 Found = Frame;
@@ -302,7 +350,13 @@ bool UOGWorldSimulationReceiver::PrepareExplorationResidency(UOGGameCoreSubsyste
     if (!Self.IsValid() || !Body.IsValid() || !Lifetime.IsValid() || CurrentCore(this)!=Core ||
         Core->GetWorldStore()!=Store || !Core->IsCoreReady())
         return FailBody(Error,TEXT("The native body or canonical lifetime changed while admitting the destination."));
-    if (!Prepared) return RetainBlocker();
+    if (!Prepared)
+    {
+        const auto LoadState=Packages->GetLoadState();
+        if (LoadState==EOGPackagedWorldLoadState::Loading || LoadState==EOGPackagedWorldLoadState::MakingVisible ||
+            LoadState==EOGPackagedWorldLoadState::Releasing) return false;
+        return RetainBlocker();
+    }
     UOGWorldSimulationLocationComponent* Frame=nullptr;
     if (!ResolveUniqueLocationFrame(Presence.LocationId,Frame,Error)) return RetainBlocker();
     if (Handled)
@@ -611,6 +665,7 @@ void UOGWorldSimulationReceiver::TickComponent(float Delta, ELevelTick Type, FAc
 }
 void UOGWorldSimulationReceiver::ReleaseDefinition_Implementation()
 {
+    ++ControlledRestoreRevision;
     if (bActive && IsControlledPresence()) HandleControlledBoundary();
     const bool RestoreFlags = !IsControlledPresence() || bSuppressOnRelease || !HasControlledPreemption();
     if (bActive && bHasAccepted && (MoveRequestId || bArrivalPending))
@@ -695,6 +750,7 @@ bool UOGWorldSimulationReceiver::HasControlledPreemption() const
 }
 void UOGWorldSimulationReceiver::InvalidateControlledPresence()
 {
+    ++ControlledRestoreRevision;
     StopOwnedMove(); bRestoreRequired = true; bHasAccepted = false; ControlledController.Reset();
 }
 void UOGWorldSimulationReceiver::WatchControlledPath()
@@ -783,14 +839,18 @@ bool UOGWorldSimulationReceiver::SaveControlledCheckpoint(AController* Departing
     }
     TStrongObjectPtr<UOGWorldSimulationDefinition> Definition(Prepared.Get());
     const auto Entity = BoundContext.EntityId;
+    const auto Revision = ControlledRestoreRevision;
     FOGFoundationWorldSimulationRuntime Runtime(*Store, Core->GetOptionalPackageHost()); bool Changed = false;
     const int64 Tick = Core->GetCanonicalWorldTick();
+    FOGWorldBodyKinematics NativeMotion;
+    if (!CaptureBodyMotion(*Pawn,Frame->GetComponentTransform(),NativeMotion,Error))
+    { InvalidateControlledPresence(); return false; }
     if (!Runtime.CheckpointControlled(*Definition, Accepted,
-        Frame->GetComponentTransform().InverseTransformPosition(Pawn->GetActorLocation()), Tick, Changed, Error))
+        Frame->GetComponentTransform().InverseTransformPosition(Pawn->GetActorLocation()), Tick, Changed, Error,&NativeMotion))
     { InvalidateControlledPresence(); return false; }
     // Committed callbacks may have released/replaced this binding. Never
     // dereference a released definition or resurrect an old writer afterwards.
-    if (!bActive || Prepared.Get() != Definition.Get() || BoundCore.Get() != Core ||
+    if (!bActive || ControlledRestoreRevision != Revision || Prepared.Get() != Definition.Get() || BoundCore.Get() != Core ||
         !Registry->Owns(Entity, this) || bControlledSuspended || bRestoreRequired) return true;
     FOGFoundationWorldBodyState Current;
     if (!Runtime.Read(*Definition, Entity, Tick, Current, Error))
@@ -841,6 +901,8 @@ void UOGWorldSimulationReceiver::RefreshControlled()
     if (!FOGFoundationWorldSimulationRuntime(*Store, Core->GetOptionalPackageHost()).Read(*Prepared, BoundContext.EntityId, Tick, Current, Error))
     { InvalidateControlledPresence(); Status = Error; return; }
     const bool PresenceChanged = !bHasAccepted || !SamePosition(Accepted.Presence, Current.Presence) ||
+        Accepted.bHasKinematics!=Current.bHasKinematics ||
+        (Current.bHasKinematics && !Accepted.Kinematics.Equals(Current.Kinematics)) ||
         Accepted.LocalRulerId != Current.LocalRulerId ||
         Accepted.bHasControlledManifestation != Current.bHasControlledManifestation ||
         (Current.bHasControlledManifestation &&
@@ -868,14 +930,37 @@ void UOGWorldSimulationReceiver::RefreshControlled()
         !FrameTransform.Equals(AcceptedFrameTransform);
     if (Restore)
     {
+        const auto Revision=ControlledRestoreRevision;
+        const auto Entity=BoundContext.EntityId;
+        const auto Controller=TWeakObjectPtr<AController>(Pawn->GetController());
+        const auto Frame=LocationFrame;
+        const auto StillOwnsPose=[&]()
+        {
+            return bActive && !bControlledSuspended && ControlledRestoreRevision==Revision &&
+                IsValid(Pawn) && !Pawn->IsActorBeingDestroyed() && Controller.IsValid() && Pawn->GetController()==Controller.Get() &&
+                IsValid(Registry) && Registry->Owns(Entity,this) && CurrentCore(this)==Core &&
+                Core->IsCoreReady() && Core->GetWorldStore()==Store && Frame.IsValid() &&
+                LocationFrame==Frame && Frame->GetComponentTransform().Equals(FrameTransform);
+        };
         SetBodySuppressed(true);
-        if (!Pawn->SetActorLocation(FrameTransform.TransformPosition(Accepted.Presence.LocalPosition),
-            false, nullptr, ETeleportType::TeleportPhysics))
+        if (!StillOwnsPose()) return;
+        const bool bRestoreMotion=Accepted.bHasKinematics;
+        const auto Motion=Accepted.Kinematics;
+        if (bRestoreMotion && !CanRestoreBodyMotion(*Pawn,Motion,Error))
+        { InvalidateControlledPresence(); Status=Error; return; }
+        const FQuat Orientation=bRestoreMotion?FrameTransform.GetRotation()*Motion.LocalOrientation:Pawn->GetActorQuat();
+        const bool Placed=Pawn->SetActorLocationAndRotation(FrameTransform.TransformPosition(Accepted.Presence.LocalPosition),
+            Orientation,false,nullptr,ETeleportType::TeleportPhysics);
+        if (!StillOwnsPose()) return;
+        if (!Placed)
         { InvalidateControlledPresence(); Status = TEXT("Controlled body could not restore its canonical Location-local position."); return; }
+        SetBodySuppressed(false);
+        if (!StillOwnsPose() || (bRestoreMotion && !RestoreBodyMotion(*Pawn,FrameTransform,Motion,StillOwnsPose))) return;
         AcceptedFrameTransform = FrameTransform; ControlledController = Pawn->GetController();
         bRestoreRequired = false; bHasAccepted = true; LastCheckpointTick = Tick;
     }
-    SetBodySuppressed(false); Status.Reset();
+    if (!Restore) SetBodySuppressed(false);
+    Status.Reset();
     if (PendingExplorationHandoff.IsValid())
     {
         const auto CompletedHandoff=PendingExplorationHandoff;

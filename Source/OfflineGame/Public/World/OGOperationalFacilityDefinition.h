@@ -21,7 +21,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString OperationAllowedWhen;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bRequiresSecuredControl = false;
     /** controller / facility / location; no implicit global stock transfer. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName ResourceOwner = TEXT("controller");
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName ResourceOwner = FName(TEXT("controller"));
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGEntityId> RequiredOperationalFacilities;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Consumes;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGProjectResourceCost> Produces;

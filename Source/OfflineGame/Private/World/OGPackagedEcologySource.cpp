@@ -1,4 +1,6 @@
 #include "World/OGPackagedEcologySource.h"
+#include "World/OGWorldConstructionComponent.h"
+#include "World/OGWorldEntityPresentation.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
 #include "World/OGInventoryStorageService.h"
@@ -29,6 +31,12 @@ UOGGameCoreSubsystem* GetEcologyCore(const UWorld* World)
 
 bool IsAdmittedSourceActor(const AActor* Actor,const FOGEntityId& ExpectedLocation)
 {
+    if (const auto* Ecology=Cast<AOGPackagedEcologySource>(Actor))
+        if (Ecology->SourceIdentity.ToString().StartsWith(TEXT("ecology:constructed/"),ESearchCase::CaseSensitive))
+        {
+            const auto* Authority=Ecology->GetConstructionAuthority();
+            return Authority && Authority->OwnsRealizedEcologySource(Ecology,ExpectedLocation);
+        }
     auto* World=Actor ? Actor->GetWorld() : nullptr;
     auto* Game=World ? World->GetGameInstance() : nullptr;
     auto* Packages=Game ? Game->GetSubsystem<UOGPackagedWorldSubsystem>() : nullptr;
@@ -96,18 +104,39 @@ AOGPackagedEcologySource::AOGPackagedEcologySource()
     PrimaryActorTick.TickInterval=.25f;
 }
 
-const UOGEcologyHarvestDefinition* AOGPackagedEcologySource::ReadBinding(FString& Error) const
+const UOGWorldConstructionComponent* AOGPackagedEcologySource::GetConstructionAuthority() const
+{ return ConstructionAuthority.Get(); }
+
+bool AOGPackagedEcologySource::HasAdmittedBinding(const FOGEntityId& Location) const
+{ return IsInGameThread() && Location.IsValid() && IsAdmittedSourceActor(this,Location); }
+
+const UOGEcologyHarvestDefinition* AOGPackagedEcologySource::ReadCanonicalBinding(FString& Error,FOGEntityId* OutLocation) const
 {
-    const auto* Library=UOGDefinitionLibrary::Get();
+    if (OutLocation) *OutLocation={};
+    if (!IsInGameThread())
+    { Error=TEXT("Ecology binding requires the native game thread."); return nullptr; }
+    auto* Library=UOGDefinitionLibrary::Get();
     const auto* Rule=Library ? Cast<UOGEcologyHarvestDefinition>(Library->Resolve(
         UOGEcologyHarvestDefinition::SystemId(),HarvestDefinitionId)) : nullptr;
-    if (!FOGEcologySourceState::IsQualifiedSource(SourceIdentity.ToString()) ||
+    auto* Core=GetEcologyCore(GetWorld()); FOGEntityId Location;
+    if (!Core || !FOGEcologySourceState::IsQualifiedSource(SourceIdentity.ToString()) ||
         !Rule || !Rule->ValidateDefinition(Error) ||
-        !IsAdmittedSourceActor(this,Rule->SurveySites.FindRef(SourceIdentity.ToString())) ||
-        !SourceMesh || !SourceMesh->IsRegistered() || !SourceMesh->GetStaticMesh() ||
+        !Rule->ReadExactSite(*Core->GetWorldStore(),SourceIdentity.ToString(),Core->GetCanonicalWorldTick(),Location,Error) ||
+        !HasAdmittedBinding(Location))
+    {
+        if (Error.IsEmpty()) Error=TEXT("The physical source has no exact admitted rule and canonical location binding.");
+        return nullptr;
+    }
+    if (OutLocation) *OutLocation=Location;
+    return Rule;
+}
+const UOGEcologyHarvestDefinition* AOGPackagedEcologySource::ReadBinding(FString& Error,FOGEntityId* OutLocation) const
+{
+    const auto* Rule=ReadCanonicalBinding(Error,OutLocation);
+    if (!Rule || !IsValid(SourceMesh.Get()) || !SourceMesh->IsRegistered() || !SourceMesh->GetStaticMesh() ||
         Rule->SourceMesh.ToSoftObjectPath()!=FSoftObjectPath(SourceMesh->GetStaticMesh()))
     {
-        if (Error.IsEmpty()) Error=TEXT("The physical source has no exact admitted mesh, rule and canonical location binding.");
+        if (Error.IsEmpty()) Error=TEXT("The physical source lacks its actual original harvest-contact mesh.");
         return nullptr;
     }
     return Rule;
@@ -116,26 +145,29 @@ const UOGEcologyHarvestDefinition* AOGPackagedEcologySource::ReadBinding(FString
 bool AOGPackagedEcologySource::ResolveEcologyHit(const FHitResult& Hit,FString& OutSource,FString& Error) const
 {
     OutSource.Reset(); Error.Reset();
+    if (!IsInGameThread())
+    { Error=TEXT("Ecology contact requires the native game thread."); return false; }
     UWorld* World=GetWorld();
-    if (!IsInGameThread() || !World || !World->IsGameWorld() ||
+    if (!World || !World->IsGameWorld() ||
         Hit.GetActor()!=this || Hit.GetComponent()!=SourceMesh ||
         !Hit.bBlockingHit || !Hit.ImpactPoint.IsFinite() || !GetActorEnableCollision() || !SourceMesh ||
         !SourceMesh->Bounds.GetBox().ExpandBy(25.).IsInsideOrOn(Hit.ImpactPoint))
     { Error=TEXT("No current admitted physical ecology hit."); return false; }
-    const auto* Rule=ReadBinding(Error);
+    FOGEntityId Location;
+    const auto* Rule=ReadBinding(Error,&Location);
     auto* Core=GetEcologyCore(World);
     if (!Rule || !Core || Core->GetWorldStore()->IsWriteTransactionActive()) return false;
-    if (HasDuplicateAdmittedSource(this,Rule->SurveySites.FindRef(SourceIdentity.ToString()),
+    if (HasDuplicateAdmittedSource(this,Location,
         [&](const AOGPackagedEcologySource* Candidate){return Candidate->SourceIdentity==SourceIdentity;}))
     { Error=TEXT("Two admitted actors claim the same exact ecology source."); return false; }
     FOGEcologySourceState State;
     const FString Id=SourceIdentity.ToString();
-    const auto Location=Rule->SurveySites.FindRef(Id);
     bool Found=false; FOGLocationRecord Place;
     auto& Store=*Core->GetWorldStore();
     if (!Store.TryReadLocation(Location,Found,Place,Error) || !Found || !Place.bPhysicallyAccessible ||
         Place.LatestGeometryWorldTick>Core->GetCanonicalWorldTick() ||
-        !State.Read(Store,Id,Error) || State.bRemoved ||
+        !State.Read(Store,Id,Error) || !State.RequirePopulationStateAt(Core->GetCanonicalWorldTick(),Error) ||
+        (ConstructedLocation.IsValid() && !State.bReadFound) || State.bRemoved ||
         (State.Location.IsValid() && (State.Location!=Location || State.HarvestRule!=Rule->DefinitionId))) return false;
     OutSource=Id;
     return true;
@@ -145,15 +177,18 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,const FOGEcologyPhysicalContactAuthority&, FString& Error)
 {
     Error.Reset();
+    if (!IsInGameThread())
+    { Error=TEXT("Ecology harvest requires the native game thread."); return false; }
     auto* World=GetWorld();
     auto* Core=GetEcologyCore(World);
     auto* Game=World ? World->GetGameInstance() : nullptr;
     const auto* Session=Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!IsInGameThread() || !World || !World->IsGameWorld() ||
+    FOGEntityId Location;
+    if (!World || !World->IsGameWorld() ||
         !Core || !Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Ruler ||
-        !Unit.IsValid() || !Request.IsValid() || Source!=SourceIdentity.ToString() || ReadBinding(Error)!=&Rule)
+        !Unit.IsValid() || !Request.IsValid() || Source!=SourceIdentity.ToString() || ReadBinding(Error,&Location)!=&Rule)
     { if (Error.IsEmpty()) Error=TEXT("The selected source or local World authority changed."); return false; }
-    if (HasDuplicateAdmittedSource(this,Rule.SurveySites.FindRef(Source),
+    if (HasDuplicateAdmittedSource(this,Location,
         [&](const AOGPackagedEcologySource* Candidate){return Candidate->SourceIdentity==SourceIdentity;}))
     { Error=TEXT("Two admitted actors claim the same exact ecology source."); return false; }
 
@@ -174,7 +209,8 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
         return true;
     }
     if (!State.RequirePopulationStateAt(Tick,Error)) return Rollback();
-    const auto Location=Rule.SurveySites.FindRef(Source);
+    FOGEntityId CurrentLocation;
+    if (!Rule.ReadExactSite(Store,Source,Tick,CurrentLocation,Error) || CurrentLocation!=Location) return Rollback();
     bool LocationFound=false,Known=false; FOGLocationRecord Place;
     if (!Store.TryReadLocation(Location,LocationFound,Place,Error) ||
         !State.IsKnownTo(Store,Ruler,Tick,Known,Error) || !IsOwnedActive(Store,Ruler,Unit,Tick,Error)) return Rollback();
@@ -231,29 +267,115 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
 
 void AOGPackagedEcologySource::BeginPlay()
 {
-    Super::BeginPlay(); RefreshCanonicalPresence();
+    Super::BeginPlay();
+    if (auto* Library=UOGDefinitionLibrary::Get())
+        DefinitionHandle=Library->OnDefinitionsChanged.AddUObject(this,&ThisClass::DefinitionsChanged);
+    ObserveRuntime(); RefreshCanonicalPresence();
+}
+void AOGPackagedEcologySource::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (auto* Library=UOGDefinitionLibrary::Get()) Library->OnDefinitionsChanged.Remove(DefinitionHandle);
+    if (SourceFeed) SourceFeed->Remove(SourceHandle);
+    if (LocationFeed) LocationFeed->Remove(LocationHandle);
+    SourceFeed.Reset(); LocationFeed.Reset();
+    if (ObservedCore.IsValid()) ObservedCore->OnCanonicalRuntimeReleasing.Remove(RuntimeHandle);
+    ObservedCore.Reset(); Super::EndPlay(Reason);
+}
+void AOGPackagedEcologySource::ReleaseRuntime()
+{
+    bPresenceDirty=true; SetActorEnableCollision(false); SetActorHiddenInGame(true);
+    if (ConstructedLocation.IsValid() && SourceMesh) SourceMesh->SetCanEverAffectNavigation(false);
+}
+void AOGPackagedEcologySource::Invalidate(const TArray<FOGWorldEvent>&)
+{
+    ReleaseRuntime();
+}
+void AOGPackagedEcologySource::DefinitionsChanged(int64)
+{
+    ObservedLocation=FOGEntityId(); ReleaseRuntime();
+}
+void AOGPackagedEcologySource::ObserveRuntime()
+{
+    auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    auto* Current=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    if (Current!=ObservedCore.Get())
+    {
+        if (SourceFeed) SourceFeed->Remove(SourceHandle);
+        if (LocationFeed) LocationFeed->Remove(LocationHandle);
+        SourceFeed.Reset(); LocationFeed.Reset(); ObservedLocation=FOGEntityId();
+        if (ObservedCore.IsValid()) ObservedCore->OnCanonicalRuntimeReleasing.Remove(RuntimeHandle);
+        ObservedCore=Current; ReleaseRuntime();
+        if (Current)
+        {
+            RuntimeHandle=Current->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::ReleaseRuntime);
+            if (FOGEcologySourceState::IsQualifiedSource(SourceIdentity.ToString()))
+            {
+                SourceFeed=Current->GetEntityEventFeed(FOGEcologySourceState::SourceId(SourceIdentity.ToString()));
+                SourceHandle=SourceFeed->AddUObject(this,&ThisClass::Invalidate);
+            }
+        }
+    }
+    if (!Current || ObservedLocation.IsValid()) return;
+    auto* Library=UOGDefinitionLibrary::Get();
+    const auto* Rule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(
+        UOGEcologyHarvestDefinition::SystemId(),HarvestDefinitionId)):nullptr;
+    FOGEntityId Location; FString Error;
+    auto* Store=Current->GetWorldStore();
+    if (!Current->IsCoreReady() || !Store || Store->IsWriteTransactionActive() || !Rule ||
+        !Rule->ReadExactSite(*Store,SourceIdentity.ToString(),Current->GetCanonicalWorldTick(),Location,Error) ||
+        !Location.IsValid()) return;
+    if (LocationFeed) LocationFeed->Remove(LocationHandle);
+    ObservedLocation=Location; LocationFeed=Current->GetEntityEventFeed(Location);
+    LocationHandle=LocationFeed->AddUObject(this,&ThisClass::Invalidate);
 }
 void AOGPackagedEcologySource::Tick(float DeltaSeconds)
 {
-    Super::Tick(DeltaSeconds); RefreshCanonicalPresence();
+    Super::Tick(DeltaSeconds); ObserveRuntime();
+    const auto* Projection=FindComponentByClass<UOGWorldEntityPresentationComponent>();
+    const bool Ready=Projection && Projection->IsPresentationReady();
+    if (Ready!=bProjectionWasReady) { bProjectionWasReady=Ready; bPresenceDirty=true; }
+    if (bPresenceDirty) RefreshCanonicalPresence();
 }
 void AOGPackagedEcologySource::RefreshCanonicalPresence()
 {
     FString Error;
     auto* Core=GetEcologyCore(GetWorld());
-    const auto* Rule=ReadBinding(Error);
-    bool Available=false;
+    FOGEntityId Location;
+    const auto* Rule=ReadCanonicalBinding(Error,&Location);
+    bool Available=false,CanonicalReady=false;
     if (Core && Rule && !Core->GetWorldStore()->IsWriteTransactionActive())
     {
         FOGEcologySourceState State;
         bool Found=false; FOGLocationRecord Place;
         auto& Store=*Core->GetWorldStore();
-        const auto Location=Rule->SurveySites.FindRef(SourceIdentity.ToString());
-        Available=Store.TryReadLocation(Location,Found,Place,Error) && Found && Place.bPhysicallyAccessible &&
+        CanonicalReady=Store.TryReadLocation(Location,Found,Place,Error) && Found && Place.bPhysicallyAccessible &&
             Place.LatestGeometryWorldTick<=Core->GetCanonicalWorldTick() &&
-            State.Read(Store,SourceIdentity.ToString(),Error) && !State.bRemoved &&
+            State.Read(Store,SourceIdentity.ToString(),Error) && State.RequirePopulationStateAt(Core->GetCanonicalWorldTick(),Error) &&
+            (!ConstructedLocation.IsValid() || State.bReadFound) &&
             (!State.Location.IsValid() || (State.Location==Location && State.HarvestRule==Rule->DefinitionId));
+        Available=CanonicalReady && !State.bRemoved;
     }
-    SetActorHiddenInGame(!Available);
-    SetActorEnableCollision(Available);
+    const bool bContactReady=Available && ReadBinding(Error);
+    const auto* Projection=FindComponentByClass<UOGWorldEntityPresentationComponent>();
+    if (Projection)
+    {
+        const bool Ready=CanonicalReady && Projection->IsPresentationReady() && Rule &&
+            Projection->OwnsEcologySource(SourceIdentity,HarvestDefinitionId,Location);
+        SetActorHiddenInGame(!Ready);
+        // Source-authored depleted remnants may still have real collision;
+        // the harvest provider separately requires its original mesh and an
+        // available canonical population member on every actual contact.
+        SetActorEnableCollision(Ready && (!Available || bContactReady));
+    }
+    else
+    {
+        SetActorHiddenInGame(!bContactReady); SetActorEnableCollision(bContactReady);
+    }
+    if (ConstructedLocation.IsValid() && SourceMesh)
+        SourceMesh->SetCanEverAffectNavigation(bConstructionAffectsNavigation && GetActorEnableCollision());
+    // Native package readiness has no canonical receipt; keep retrying while
+    // admission is unavailable. Resident sources refresh only on actual events.
+    // A non-projected original mesh can register after the canonical
+    // location is ready; retry that missing native contact, not the reward.
+    bPresenceDirty=!CanonicalReady || (Available && !bContactReady && !Projection);
 }

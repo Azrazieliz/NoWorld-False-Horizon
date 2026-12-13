@@ -6,6 +6,8 @@
 #include "World/OGSovereigntyDefinitions.h"
 
 class FOGOptionalPackageHost;
+struct FOGDomainConceptConstructionRequest;
+struct FOGStrategicRuleContext;
 
 /**
  * Domain Core / Territory-heart authority.
@@ -45,6 +47,10 @@ public:
     bool ExecuteOperation(const FOGEntityId& RulerId,const FOGEntityId& CoreId,
         const FOGContentId& OperationId,const FOGEntityId& TargetId,const FOGEntityId& RequestId,
         int64 WorldTick,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
+    /** An explicit source-owned construction intent uses the same actual
+     * authority, Reserve, actor costs, local recovery and atomic operation. */
+    bool ExecuteConceptConstruction(const FOGDomainConceptConstructionRequest& Request,
+        int64 WorldTick,FOGContentId& OutConcept,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
     bool ResolveFusion(const FOGEntityId& RulerId,const FOGEntityId& AbsorberId,
         const FOGEntityId& AbsorbedId,const FOGContentId& RuleId,const FOGEntityId& RequestId,
         int64 WorldTick,FOGDomainCoreFusionRecord& OutFusion,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
@@ -93,9 +99,14 @@ public:
         FString& OutError);
 
 private:
+    friend class FOGDomainConceptSynthesisService;
+    bool ReadConstructionContext(const FOGDomainConceptConstructionRequest& Request,int64 WorldTick,
+        UOGDomainProfileDefinition*& OutProfile,FOGDomainOperationRule& OutOperation,
+        FOGStrategicRuleContext& OutContext,bool& bEligible,FString& Reason,FString& OutError,FOGOptionalPackageHost* Host);
     bool ExecuteOperationInternal(const FOGEntityId& RulerId,const FOGEntityId& CoreId,
         const FOGContentId& OperationId,const FOGEntityId& TargetId,const FOGEntityId& RequestId,
-        int64 WorldTick,bool bAutonomous,FString& OutError,FOGOptionalPackageHost* Host);
+        int64 WorldTick,bool bAutonomous,FString& OutError,FOGOptionalPackageHost* Host,
+        const FOGDomainConceptConstructionRequest* Construction=nullptr,FOGContentId* OutConcept=nullptr);
     // The strategic fixture path supplies a precomputed outcome. Keep this
     // mutation private until an installed synthesis resolver can own it.
     friend class FOGFoundationStrategicRuntime;

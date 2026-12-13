@@ -31,7 +31,8 @@ class NativeHybridDurableOneShot(unittest.TestCase):
         gate = recovery.split("bool UOGGameCoreSubsystem::VerifyAuthoredPhaseSponsorFrontier", 1)[1]
         gate = gate.split("bool UOGGameCoreSubsystem::PersistNativeEncounter", 1)[0]
         self.assertIn("IsWriteTransactionActive()", gate)
-        self.assertIn('ReadEncounterRecoveryId(*Record,TEXT("receipt_id"),Receipt) || Receipt!=Request.Receipt', gate)
+        self.assertIn('ReadEncounterRecoveryId(*Record,TEXT("receipt_id"),Receipt) || Receipt!=LastNativeBattleReceipt', gate)
+        self.assertIn("!IsNativeBoundaryReceiptSuccessor(ActiveCombatRulerId,Request.Battle,Request.Receipt,Receipt,Error)", gate)
 
 
 if __name__ == "__main__":

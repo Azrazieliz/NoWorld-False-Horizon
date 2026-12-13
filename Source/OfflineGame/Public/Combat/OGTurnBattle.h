@@ -19,6 +19,7 @@ class UOGRulerTurnCommand;
 class UOGGameCoreSubsystem;
 class FJsonObject;
 struct FOGPlayerTurnRule;
+struct FOGDomainConstructedPower;
 
 UENUM(BlueprintType)
 enum class EOGTurnBattleStatus : uint8
@@ -79,6 +80,9 @@ struct OFFLINEGAME_API FOGTurnBattleState
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FOGEntityId BattleId;
     UPROPERTY(BlueprintReadOnly) FOGContentId EncounterDefinitionId;
+    /** Real authored role assignments survive history/recovery. Empty on older
+     * encounters; no rematch invents a lost assignment from a display label. */
+    UPROPERTY() TMap<FOGEntityId,FName> ParticipantRoles;
 
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCombatExecutionMode ExecutionMode=EOGCombatExecutionMode::Turn;
     /** Local gameplay milliseconds; menu/offline calendar time cannot silently advance an active cast. */
@@ -344,7 +348,8 @@ public:
     bool ValidateWorldWithdrawalState(FString& Error) const;
 
     bool ReadWorldCast(const FOGEntityId& CastId,FOGWorldAbilityCastView& Out) const;
-    static FOGEntityId WorldProjectileId(const FOGEntityId& Cast,int32 Step);
+    static FOGEntityId WorldProjectileId(const FOGEntityId& Cast,int32 Step,int32 Delivery=0);
+    int32 GetWorldProjectileLaunchCount(const FOGEntityId& Cast,int32 Step) const;
     bool ReadWorldProjectile(const FOGEntityId&,FOGWorldProjectileView&) const;
     void GetWorldProjectiles(TArray<FOGWorldProjectileView>& Out) const;
     void GetNativeKitAdmissionSnapshots(const FOGEntityId& Unit,TArray<FOGNativeKitAdmissionSnapshot>& Out) const
@@ -352,7 +357,7 @@ public:
     bool ReadWorldProjectileRecovery(const FOGEntityId&,FOGResolvedCombatAction&,
         FOGWorldAbilitySpecification&,FString& Error) const;
     FOGContentId FindWorldAbilityDefinitionId(const FOGWorldAbilitySpecification&) const;
-    bool LaunchWorldProjectile(const FOGEntityId& Cast,int32 Step,const FVector& Origin,const FVector& Direction,FString&);
+    bool LaunchWorldProjectile(const FOGEntityId& Cast,int32 Step,const FVector& Origin,const FVector& Direction,FString&,int32 Delivery=0);
     bool ApplyWorldProjectileContact(const FOGEntityId&,const TArray<FOGEntityId>& Contacts,FString&);
     bool RetireWorldProjectile(const FOGEntityId&,FName Reason,FString&);
     bool FilterWorldProjectileContacts(const FOGEntityId&,const TArray<FOGEntityId>&,
@@ -361,6 +366,10 @@ public:
     bool HasIndependentWorldProjectiles() const { return !WorldProjectiles.IsEmpty(); }
     bool IsWorldProjectileDamagingStep(const FOGEntityId& Projectile) const;
     bool TryInterceptWorldProjectile(const FOGEntityId& Projectile,const FOGEntityId& Field,bool& Intercepted,FString&);
+    /** Read-only direction-rate from the current committed geometry and original
+     * delivery/field sources. Native custody independently authenticates the
+     * actual volumes before using the result; no contact is asserted. */
+    bool QueryWorldProjectileSteering(const FOGEntityId& Projectile,const FVector& Point,FVector& DirectionRate,FString& Error) const;
     FOGEntityId GetUnitWorldCast(const FOGEntityId& UnitId) const;
     int64 GetWorldAbilityReadyAt(const FOGEntityId& UnitId,const FOGContentId& Skill) const;
     void GetWorldCasts(TArray<FOGWorldAbilityCastView>& Out) const
@@ -397,6 +406,8 @@ public:
     const FOGNativeAbilityDefinition* ReadNativeAbilityDefinition(const FOGCombatUnitState& Source,const FOGContentId& Skill) const
     { return FindNativeAbility(Source,Skill); }
     bool HasNativeEffect(const FOGEntityId& UnitId,const FOGContentId& Id,bool Family=false) const;
+    const FOGNativeEffectDefinition* FindNativeEffectDefinition(const FOGContentId& Id) const
+    { return NativeEffectDefinitions.Find(Id); }
     FString DescribeNativeEffects(const FOGEntityId& UnitId) const;
     int64 GetNativeAbilityRevision() const { return NativeAbilityRevision; }
 
@@ -461,6 +472,11 @@ public:
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+    // Narrow read-only intelligence adapter; rejects external/native state
+    // before copying and never publishes a candidate over this live battle.
+    friend class FOGCombatCandidateEvaluation;
+    // Historical exercises own a detached native battle and no World writer.
+    friend class FOGHistoricalCombatReplay;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGWorldCheckpointCastAuthorityTest;
     friend struct FOGCombatSequenceBoundaryFixture;
@@ -528,6 +544,7 @@ private:
         uint64 Seed=0;
         TSet<int32> CompletedSteps;
         TSet<int32> DispatchedProjectileSteps;
+        TMap<int32,int32> ProjectileLaunchCounts;
         TMap<FString,int32> Activations;
         bool bCostsPaid=false;
         bool bHadContact=false;
@@ -561,8 +578,31 @@ private:
     bool SettleWorldDeliveryRoot(const FOGEntityId&,FString&);
     bool RetainWorldDeliveryRoot(const FWorldCast&,bool CompletedNormally,FString&);
     bool RecordWorldProjectile(EOGCombatLogEventType,const FOGWorldProjectileView&,FName Reason,FString&);
+    /** Called only by the native custodian's already-issued collision witness. */
+    bool SettleFieldInterception(const FOGEntityId&,const FOGEntityId&,const struct FOGNativeProjectileHitWitness*,bool&,bool&,FString&);
+    bool SettleWorldBodyContact(const FOGEntityId&,const TArray<FOGEntityId>&,const struct FOGNativeProjectileHitWitness*,FString&);
+    bool DeflectInCandidate(const FOGEntityId&,const FString&,bool,const FVector&,const FVector&,int64,bool&,FString&);
+    bool TryDeflectWorldProjectile(const FOGEntityId&,const FString& PhysicalMaterial,bool HasCombatBody,
+        const FVector& Incoming,const FVector& Normal,int64 ObservationOrdinal,bool& Deflected,FString&);
     int64 GetNextWorldProjectileTime() const;
     TMap<FString,int64> WorldAbilityReadyAt;
+    /** Exact remaining fraction belongs to the accepted source. Absolute
+     * deadlines still use the existing native clocks and readiness maps. */
+    struct FNativeCooldownClock
+    {
+        FOGEntityId SourceUnitId,OriginActionId;
+        FOGContentId SkillId,AcceptedVersion,WorldDefinitionId;
+        FString AcceptedAbilityKey;
+        EOGCombatExecutionMode Mode=EOGCombatExecutionMode::Turn;
+        int64 RemainingUnits=0,AnchorWorldMilliseconds=0,AnchorOwnerActions=0,LastSequence=-1;
+    };
+    TMap<FString,FNativeCooldownClock> NativeCooldownClocks;
+    bool ArmNativeCooldownClock(const FOGResolvedCombatAction&,const FOGCombatUnitState&,
+        const FOGNativeAbilityDefinition&,const FOGContentId& AcceptedVersion,int64 OwnerActionAnchor,FString&);
+    bool ReadNativeCooldownRemaining(const FNativeCooldownClock&,int64& Remaining,FString&) const;
+    bool ConvertNativeCooldownClocks(EOGCombatExecutionMode Destination,FString&);
+    bool ValidateNativeCooldownClock(const FString& Key,const FNativeCooldownClock&,FString&) const;
+    bool RecordNativeCooldownClock(FNativeCooldownClock&,EOGCombatLogEventType,int64 PreviousSequence,FString&);
     TOptional<FOGResolvedCombatAction> WorldExecutionProof;
     bool ValidateNativeResource(const FOGCombatUnitState& Unit,const FOGCombatResourceValue& Value,FString& Error) const;
     bool SpendNativeAbilityCosts(const FOGResolvedCombatAction&,FOGCombatUnitState&,FString&);
@@ -597,6 +637,9 @@ private:
     TMap<FOGEntityId,TArray<FOGNativeEffectModifier>> DomainStatProjections;
     TMap<FOGEntityId,TArray<FOGNativeContextualRule>> DomainRuleProjections;
     TSet<FOGContentId> DomainConditionEffectIds;
+    /** Retains actual source revisions for the life of this derived native
+     * projection. Recovery rebuilds it from the canonical construction receipt. */
+    TArray<TSharedPtr<FOGDomainConstructedPower>> DomainConstructedPowerConsumers;
     FString DomainProjectionEvidenceJson;
     static bool IsNativeEffectExclusivelyOwned(const FOGNativeEffectDefinition& Definition,
         const FOGNativeEffectInstance& Effect,const FOGEntityId& Owner);
@@ -609,6 +652,18 @@ private:
     bool ExecuteNativeEffectDetonation(const FOGResolvedCombatAction& Action,const FOGNativeAbilityEffectOperation& Operation,
         int32 Index,const FOGEntityId& Target,FOGDeterministicRng& Rng,FString& Error);
     bool ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FString& Error);
+    bool InitializeNativeEffectClock(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,
+        const FOGNativeAbilityEffectOperation& Operation,const FOGNativeEffectInstance* Inherited,FString& Error);
+    bool ProjectNativeEffectClock(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,
+        EOGCombatExecutionMode Mode,int64 WorldFrontier,FString& Error) const;
+    bool ValidateNativeEffectClock(const FOGCombatUnitState& Holder,const FOGNativeEffectInstance& Instance,
+        const FOGNativeEffectDefinition& Definition,FString& Error) const;
+    bool ConvertNativeEffectClocks(EOGCombatExecutionMode Destination,FString& Error);
+    bool AdvanceNativeEffectTurnClock(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,
+        bool& bPulse,FString& Error) const;
+    bool AdvanceNativeEffectWorldClock(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,
+        int64 Elapsed,int64 WorldFrontier,FString& Error) const;
+    bool ConsumeNativeEffectWorldPulse(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,FString& Error) const;
     void CollectNativeWorldFrozenEffects(const FOGCombatUnitState& Holder,TSet<FOGContentId>& Out) const;
     /** Advance only the shared World frontier, retaining each frozen status's
      * exact remaining lifetime and interval. Other encounter clocks keep running. */

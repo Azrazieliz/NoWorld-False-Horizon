@@ -8,7 +8,7 @@ SOURCE = ROOT / "Source/OfflineGame"
 OWNERS = {
     "UpsertManifestationWithVersionEvidence": {"Private/Progression/OGCharacterProgressionService.cpp",
                                                "Private/Progression/OGGrandConvergenceService.cpp"},
-    "UpsertFactorInstance": {"Private/Progression/OGFactorService.cpp"},
+    "UpsertFactorInstance": {"Private/Progression/OGFactorService.cpp", "Private/Progression/OGFactorDevelopment.cpp"},
     "UpsertFactorLineage": {"Private/Progression/OGFactorService.cpp"},
     "UpsertEntitySkill": {"Private/Progression/OGCharacterProgressionService.cpp"},
     "UpsertSkillProvenance": {"Private/Progression/OGCharacterProgressionService.cpp"},
@@ -42,7 +42,36 @@ class PrivateWorldMutationOwnershipTests(unittest.TestCase):
                 continue
             for name in pattern.findall(path.read_text(encoding="utf-8-sig", errors="replace")):
                 found[name].add(path.relative_to(SOURCE).as_posix())
+        self.maxDiff = None
         self.assertEqual(found, OWNERS)
+        development = (SOURCE / "Private/Progression/OGFactorDevelopment.cpp").read_text()
+        self.assertIn("bool FOGFactorService::ApplyQualifiedDevelopment", development)
+        self.assertLess(development.index("FTransaction Mutation"), development.index("Store.UpsertFactorInstance"))
+        self.assertLess(development.index("Store.UpsertFactorInstance"), development.index("Mutation.Commit()"))
+
+    def test_donor_debit_and_receipt_stay_under_private_factor_authority(self):
+        header = (SOURCE / "Public/Progression/OGFactorService.h").read_text()
+        private = header.split("private:", 1)[1]
+        self.assertIn("friend class FOGCharacterAdvancementService;", private)
+        self.assertIn("bool CommitQualifiedContribution(", private)
+        advancement = (SOURCE / "Private/Progression/OGCharacterAdvancementService.cpp").read_text()
+        self.assertNotIn("Store.UpsertFactorInstance(", advancement)
+        self.assertLess(advancement.index("ApplyQualifiedDevelopment(Next"),
+                        advancement.index("CommitQualifiedContribution(Request"))
+        self.assertLess(advancement.index("CommitQualifiedContribution(Request"),
+                        advancement.index("Dispositions.Add("))
+        development = (SOURCE / "Private/Progression/OGFactorDevelopment.cpp").read_text()
+        debit = development.split("bool FOGFactorService::CommitQualifiedContribution(", 1)[1]
+        mutation = debit.index("Store.UpsertFactorInstance(Remaining,Tick,Error)")
+        for guard in ("Store.IsWriteTransactionActive()", "TryReadWorldEvent(QualificationId",
+                      "TryReadWorldEvent(OperationReceipt", "TryReadWorldEvent(Donor.DispositionReceipt",
+                      "CompareScriptStruct(&Donor.Factor,&Remaining,0)",
+                      "RequireOutsideCommittedEncounter(Remaining.OwnerEntityId,Error)",
+                      "FTransaction Mutation"):
+            self.assertLess(debit.index(guard), mutation)
+        receipt = debit.index('TEXT("factor.contribution_spent")')
+        self.assertLess(mutation, receipt)
+        self.assertLess(receipt, debit.index("Mutation.Commit()"))
 
 
 if __name__ == "__main__":

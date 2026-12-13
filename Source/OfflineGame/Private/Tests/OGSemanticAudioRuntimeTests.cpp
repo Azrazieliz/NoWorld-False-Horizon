@@ -13,6 +13,10 @@
 #include "Sound/SoundMix.h"
 #include "Sound/SoundWave.h"
 #include "Runtime/OGCanonicalCharacterPresentation.h"
+#include "Runtime/OGOptionalPackageHost.h"
+#include "Runtime/OGNativePresentationSequence.h"
+#include "Content/OGDefinitionLibrary.h"
+#include "Sound/SoundAttenuation.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "HAL/FileManager.h"
@@ -512,6 +516,145 @@ bool FOGSemanticEnvelopeLifecycleTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("Settings change did not erase retirement envelope"), F.Audio->IsSemanticEventActiveOrPending(TEXT("score")));
     TestTrue(TEXT("Unrelated voice event remains"), F.Audio->IsSemanticEventActiveOrPending(TEXT("voice")));
     TestFalse(TEXT("Invalid envelope is rejected"), F.Audio->TransitionSemanticEvent(TEXT("voice"), 2.f, 1.f, false));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSemanticAudioReentrantAuthorityTest,
+    "OfflineGame.Foundation.SemanticAudio.ReentrantAuthorityWithdrawalAndStop",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOGSemanticAudioReentrantAuthorityTest::RunTest(const FString& Parameters)
+{
+    // An embedded-only witness exercises the real host callback boundary
+    // without mounting a pak, loading an absent asset or altering a World.
+    FOGSQLiteWorldStore Store;
+    FSemanticAudioFixture F;
+    if (!TestNotNull(TEXT("Isolated runtime"),F.Audio)) return false;
+    const FName Event(TEXT("reentrant_source"));
+    enum class EAction { None, Withdraw, Stop, Cancel };
+    EAction Action=EAction::None;
+    int32 WitnessCalls=0, Played=0;
+    TSharedPtr<FOGDefinitionConsumerLease> Source;
+    FOGOptionalPackageHostCallbacks Callbacks;
+    Callbacks.ValidateAssetAccess=[&](const TArray<FOGContentId>&,const FSoftObjectPath&,FString&)
+    {
+        ++WitnessCalls;
+        const EAction Current=Action; Action=EAction::None;
+        if (Current==EAction::Withdraw)
+        {
+            F.Audio->UnregisterEventDefinition(Event);
+            Source.Reset();
+        }
+        else if (Current==EAction::Stop) F.Audio->StopSemanticEvent(Event);
+        else if (Current==EAction::Cancel) F.Audio->CancelOwnedPresentation();
+        return true;
+    };
+    FOGOptionalPackageHost Host(Store,MoveTemp(Callbacks));
+    const FSoftObjectPath Path(TEXT("/Game/Diagnostics/ReentrantAudio.ReentrantAudio"));
+    FString Error;
+    const auto AcquireSource=[&]()
+    {
+        auto Base=FOGDefinitionConsumerLease::ForBase(&Host,Path,Error);
+        Source=MakeShareable(Base.Release());
+        return Source.IsValid();
+    };
+    auto Definition=CaptionEvent(TEXT("Authored cue"));
+    Definition.SoftSound=TSoftObjectPtr<USoundBase>(Path);
+    Definition.SoftAttenuation=TSoftObjectPtr<USoundAttenuation>(
+        FSoftObjectPath(TEXT("/Game/Diagnostics/ReentrantAttenuation.ReentrantAttenuation")));
+    F.Audio->OnSemanticEventPlayed.AddLambda([&](FName,UAudioComponent*){++Played;});
+
+    if (!TestTrue(TEXT("Acquire test authority"),AcquireSource())) return false;
+    Action=EAction::Cancel;
+    TestFalse(TEXT("Registration interrupted by cancellation is not published"),
+        F.Audio->RegisterVerifiedEventDefinition(Event,Definition,Source,Error));
+    TestFalse(TEXT("Cancelled registration absent"),F.Audio->GetPlaybackProjection(Event).bRegistered);
+
+    if (!TestTrue(TEXT("Register verified definition"),F.Audio->RegisterVerifiedEventDefinition(Event,Definition,Source,Error))) return false;
+    int32 Before=WitnessCalls;
+    Action=EAction::Stop;
+    TestFalse(TEXT("Synchronous stop interrupts an unpublished start"),F.Audio->PlaySemanticEvent(Event));
+    TestEqual(TEXT("No later path is verified after stop"),WitnessCalls,Before+1);
+    TestTrue(TEXT("Stop preserves registered definition"),F.Audio->GetPlaybackProjection(Event).bRegistered);
+    TestFalse(TEXT("Stop does not leave a pending or active event"),F.Audio->IsSemanticEventActiveOrPending(Event));
+
+    Before=WitnessCalls;
+    Action=EAction::Withdraw;
+    TestFalse(TEXT("Withdrawal interrupts an unpublished start"),F.Audio->PlaySemanticEvent(Event));
+    TestEqual(TEXT("No later path uses the withdrawn authority"),WitnessCalls,Before+1);
+    TestFalse(TEXT("Withdrawn definition absent"),F.Audio->GetPlaybackProjection(Event).bRegistered);
+    TestFalse(TEXT("Withdrawn source no longer held by caller"),Source.IsValid());
+    TestEqual(TEXT("No playback notification escaped"),Played,0);
+    const auto Ownership=F.Audio->GetOwnershipProjection();
+    TestEqual(TEXT("No pending native consumer remains"),Ownership.PendingEvents,0);
+    TestEqual(TEXT("No active native consumer remains"),Ownership.ActiveEvents,0);
+    TestEqual(TEXT("No staged audio component remains"),Ownership.AudioComponents,0);
+    TestEqual(TEXT("No staged haptic component remains"),Ownership.FeedbackComponents,0);
+
+    // Interrupted starts must not poison future playback of this event name.
+    F.Audio->RegisterEventDefinition(Event,CaptionEvent(TEXT("Replacement cue")));
+    TestTrue(TEXT("A subsequent independent start succeeds"),F.Audio->PlaySemanticEvent(Event));
+    F.Audio->UnregisterEventDefinition(Event);
+    F.Audio->OnSemanticEventPlayed.RemoveAll(this);
+    F.Audio->OnSemanticEventPlayed.Clear();
+    return true;
+}
+
+// Lifecycle-only access: actual UWorld, component, verified embedded source
+// and semantic audio runtime. No substitute animation assets are asserted.
+struct FOGNativePresentationSequenceLifecycleTestAccess
+{
+    static void Prepare(UOGNativePresentationSequenceReceiver& Receiver,
+        UOGNativePresentationSequenceDefinition* Definition,UOGSemanticAudioRuntime* Audio,
+        const TSharedPtr<FOGDefinitionConsumerLease>& Source)
+    {
+        Receiver.Prepared=Definition; Receiver.Source=Source; Receiver.Audio=Audio;
+        Receiver.ActiveRule=0; Receiver.ActiveGeneration=1; Receiver.SequenceEpoch=1;
+        Receiver.SetActive(true);
+    }
+    static bool Play(UOGNativePresentationSequenceReceiver& Receiver,const FOGNativePresentationAudioCue& Cue)
+    { return Receiver.PlayCue(Cue); }
+    static int32 Owned(const UOGNativePresentationSequenceReceiver& Receiver)
+    { return Receiver.OwnedAudio.Num(); }
+};
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGNativePresentationSequenceInterruptedCue,
+    "OfflineGame.Foundation.NativePresentationSequence.InterruptedCueOwnership",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FOGNativePresentationSequenceInterruptedCue::RunTest(const FString& Parameters)
+{
+    FSemanticAudioFixture F;
+    if (!TestNotNull(TEXT("Isolated runtime"),F.Audio)) return false;
+    auto* Receiver=NewObject<UOGNativePresentationSequenceReceiver>(F.Owner);
+    F.Owner->AddInstanceComponent(Receiver); Receiver->RegisterComponentWithWorld(F.World);
+    auto* Definition=NewObject<UOGNativePresentationSequenceDefinition>(Receiver);
+    Definition->Rules.AddDefaulted();
+    FOGNativePresentationAudioCue Cue;
+    Cue.CueId=TEXT("fixture.cue"); Cue.Audio=CaptionEvent(TEXT("Authored cue"));
+    FString Error;
+    auto Base=FOGDefinitionConsumerLease::ForBase(nullptr,
+        FSoftObjectPath(TEXT("/Game/Diagnostics/PresentationFixture.PresentationFixture")),Error);
+    if (!TestTrue(TEXT("Embedded source authority"),Base.IsValid())) return false;
+    TSharedPtr<FOGDefinitionConsumerLease> Source=MakeShareable(Base.Release());
+    FOGNativePresentationSequenceLifecycleTestAccess::Prepare(*Receiver,Definition,F.Audio,Source);
+
+    FName Started;
+    F.Audio->OnSemanticEventPlayed.AddLambda([&](FName Name,UAudioComponent*)
+    {
+        Started=Name;
+        // Actual native broadcast interrupts the receiving sequence before
+        // PlayCue has returned and adopted the started event.
+        Receiver->ReleaseDefinition_Implementation();
+    });
+    TestFalse(TEXT("Interrupted cue is not adopted by a retired receiver"),
+        FOGNativePresentationSequenceLifecycleTestAccess::Play(*Receiver,Cue));
+    TestFalse(TEXT("Actual playback callback occurred"),Started.IsNone());
+    TestEqual(TEXT("No owned sequence audio survived release"),
+        FOGNativePresentationSequenceLifecycleTestAccess::Owned(*Receiver),0);
+    TestFalse(TEXT("Original runtime definition was removed"),F.Audio->GetPlaybackProjection(Started).bRegistered);
+    TestFalse(TEXT("Original runtime event was stopped"),F.Audio->IsSemanticEventActiveOrPending(Started));
+    F.Audio->OnSemanticEventPlayed.Clear();
     return true;
 }
 

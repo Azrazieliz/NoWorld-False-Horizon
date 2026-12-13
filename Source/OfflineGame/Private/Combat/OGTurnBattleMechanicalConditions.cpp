@@ -37,18 +37,47 @@ bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalC
     Pass=false;
     if (!Condition.Validate(Error)) return false;
     if (Condition.Nodes.IsEmpty()) { Pass=true; return true; }
-    TArray<bool> Values; Values.Reserve(Condition.Nodes.Num());
-    for (const auto& Node:Condition.Nodes)
+    // Structural admission still validates the entire authored expression.
+    // Evaluate only the dependencies actually reached from the root. A
+    // guarded absent resource or native witness is not needed when its
+    // enclosing conjunction/disjunction has already been resolved.
+    TArray<int8> Values; Values.Init(-1,Condition.Nodes.Num());
+    struct FConditionFrame { int32 Node; int32 NextChild=0; };
+    TArray<FConditionFrame> Work; Work.Add({Condition.Nodes.Num()-1});
+    while (!Work.IsEmpty())
     {
+        auto& Frame=Work.Last();
+        const int32 At=Frame.Node;
+        if (Values[At]>=0) { Work.Pop(EAllowShrinking::No); continue; }
+        const auto& Node=Condition.Nodes[At];
+        if (Node.Kind==EOGNativeConditionKind::All || Node.Kind==EOGNativeConditionKind::Any ||
+            Node.Kind==EOGNativeConditionKind::Not)
+        {
+            if (Frame.NextChild==Node.Children.Num())
+            {
+                Values[At]=Node.Kind==EOGNativeConditionKind::All?1:0;
+                Work.Pop(EAllowShrinking::No); continue;
+            }
+            const int32 Child=Node.Children[Frame.NextChild];
+            if (Values[Child]<0) { Work.Add({Child}); continue; }
+            const bool ChildPass=Values[Child]!=0;
+            if (Node.Kind==EOGNativeConditionKind::Not ||
+                (Node.Kind==EOGNativeConditionKind::All && !ChildPass) ||
+                (Node.Kind==EOGNativeConditionKind::Any && ChildPass))
+            {
+                Values[At]=Node.Kind==EOGNativeConditionKind::Not?!ChildPass:ChildPass;
+                Work.Pop(EAllowShrinking::No); continue;
+            }
+            ++Frame.NextChild; continue;
+        }
         const auto& Holder=Node.Subject==EOGNativeConditionSubject::Source?Source:Target;
         bool Value=false; int32 Order=0;
         switch (Node.Kind)
         {
         case EOGNativeConditionKind::All:
-            Value=true; for (const int32 Child:Node.Children) Value=Value && Values[Child]; break;
         case EOGNativeConditionKind::Any:
-            for (const int32 Child:Node.Children) Value=Value || Values[Child]; break;
-        case EOGNativeConditionKind::Not: Value=!Values[Node.Children[0]]; break;
+        case EOGNativeConditionKind::Not:
+            Error=TEXT("A composite mechanical predicate reached leaf execution."); return false;
         case EOGNativeConditionKind::Alive: Value=Holder.IsAlive(); break;
         case EOGNativeConditionKind::Active: Value=Holder.IsLivingFieldTarget(); break;
         case EOGNativeConditionKind::SameUnit: Value=Source.UnitEntityId==Target.UnitEntityId; break;
@@ -129,9 +158,10 @@ bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalC
             break;
         }
         }
-        Values.Add(Value);
+        Values[At]=Value?1:0;
+        Work.Pop(EAllowShrinking::No);
     }
-    Pass=Values.Last(); return true;
+    Pass=Values.Last()!=0; return true;
 }
 
 bool FOGTurnBattle::ExecuteNativeResourceOperation(const FOGResolvedCombatAction& Action,
@@ -215,11 +245,10 @@ bool FOGTurnBattle::ExecuteNativeEffectProgram(const FOGResolvedCombatAction& Ac
     if (!Definition || Program.IsEmpty()) return true;
     TArray<FOGEntityId> Recipients=Action.TargetUnitIds;
     Recipients.AddUnique(Action.SourceUnitId);
-    for (const auto& Recipient:Recipients)
+    using FGateSnapshot=TMap<int32,bool>;
+    const auto FindRelevant=[&](const FOGEntityId& Recipient,TArray<bool>& Relevant)
     {
-        auto* Target=FindUnit(Recipient);
-        if (!Target) { Error=TEXT("Composed effect recipient disappeared."); return false; }
-        TArray<bool> Relevant; Relevant.Reserve(Program.Num());
+        Relevant.Reset(); Relevant.Reserve(Program.Num());
         for (const auto& Node:Program)
         {
             bool Applies=false;
@@ -232,18 +261,77 @@ bool FOGTurnBattle::ExecuteNativeEffectProgram(const FOGResolvedCombatAction& Ac
             else for (const int32 Child:Node.Children) Applies=Applies || Relevant[Child];
             Relevant.Add(Applies);
         }
-        struct FWork { int32 Node; bool bGateFixed=false; bool bGate=true; TSharedPtr<TMap<int32,bool>> Snapshot; };
-        TArray<FWork> Work; Work.Add({Program.Num()-1});
+    };
+    const auto ReadGate=[&](const FOGEntityId& Recipient,int32 At,bool bIncludeOperation,bool& Eligible)
+    {
+        const auto* CurrentSource=FindUnit(Action.SourceUnitId);
+        const auto* Target=FindUnit(Recipient);
+        if (!CurrentSource || !Target) { Error=TEXT("Composed mechanical state lost a participant."); return false; }
+        const auto& Candidate=Program[At];
+        if (!EvaluateNativeMechanicalCondition(Candidate.Condition,*CurrentSource,*Target,Eligible,Error)) return false;
+        if (Eligible && bIncludeOperation && Candidate.Kind==EOGNativeCompositionKind::Operation)
+            return EvaluateNativeMechanicalCondition(Definition->Effects[Candidate.OperationIndex].Condition,
+                *CurrentSource,*Target,Eligible,Error);
+        return true;
+    };
+    const auto SnapshotChildren=[&](const FOGEntityId& Recipient,int32 Root,const TArray<bool>& Relevant,FGateSnapshot& Snapshot)
+    {
+        // Only reachable descendants and the selected alternative need their
+        // actual entry-state witnesses. All writes still use the real executor.
+        struct FSnapshotFrame { int32 Node; int32 NextChild=0; };
+        TArray<FSnapshotFrame> Pending; Pending.Add({Root});
+        while (!Pending.IsEmpty())
+        {
+            auto& Frame=Pending.Last();
+            const auto& Parent=Program[Frame.Node];
+            if (Frame.NextChild>=Parent.Children.Num())
+            { Pending.Pop(EAllowShrinking::No); continue; }
+            const int32 At=Parent.Children[Frame.NextChild++];
+            if (!Relevant[At]) continue;
+            bool Eligible=false;
+            if (!ReadGate(Recipient,At,true,Eligible)) return false;
+            Snapshot.Add(At,Eligible);
+            if (!Eligible) continue;
+            if (Parent.Kind==EOGNativeCompositionKind::FirstEligible)
+                Frame.NextChild=Parent.Children.Num();
+            if (Program[At].Kind!=EOGNativeCompositionKind::Operation) Pending.Add({At});
+        }
+        return true;
+    };
+    const int32 Root=Program.Num()-1;
+    const bool bAcrossRecipients=Program[Root].Kind==EOGNativeCompositionKind::ConcurrentRecipients;
+    TMap<FOGEntityId,TSharedPtr<FGateSnapshot>> EntryGates;
+    if (bAcrossRecipients)
+    {
+        // The entire admitted recipient set shares a phase-entry state. This
+        // intentionally does not predict unobserved future World contacts.
+        for (const auto& Recipient:Recipients)
+        {
+            TArray<bool> Relevant; FindRelevant(Recipient,Relevant);
+            auto Snapshot=MakeShared<FGateSnapshot>();
+            bool Eligible=false;
+            if (Relevant[Root] && !ReadGate(Recipient,Root,false,Eligible)) return false;
+            Snapshot->Add(Root,Eligible);
+            if (Eligible && !SnapshotChildren(Recipient,Root,Relevant,*Snapshot)) return false;
+            EntryGates.Add(Recipient,MoveTemp(Snapshot));
+        }
+    }
+    for (const auto& Recipient:Recipients)
+    {
+        if (!FindUnit(Recipient)) { Error=TEXT("Composed effect recipient disappeared."); return false; }
+        TArray<bool> Relevant; FindRelevant(Recipient,Relevant);
+        struct FWork { int32 Node; bool bGateFixed=false; bool bGate=true; TSharedPtr<FGateSnapshot> Snapshot; };
+        TArray<FWork> Work; Work.Add({Root,false,true,bAcrossRecipients?EntryGates.FindChecked(Recipient):TSharedPtr<FGateSnapshot>()});
         while (!Work.IsEmpty())
         {
             FWork Current=Work.Pop(EAllowShrinking::No);
             if (!Relevant[Current.Node]) continue;
             const auto& Node=Program[Current.Node];
-            Source=FindUnit(Action.SourceUnitId); Target=FindUnit(Recipient);
-            if (!Source || !Target) { Error=TEXT("Composed mechanical state lost a participant."); return false; }
+            if (!FindUnit(Action.SourceUnitId) || !FindUnit(Recipient))
+            { Error=TEXT("Composed mechanical state lost a participant."); return false; }
             bool Gate=Current.bGate;
             if (Current.Snapshot) Gate=Current.Snapshot->FindRef(Current.Node);
-            else if (!Current.bGateFixed && !EvaluateNativeMechanicalCondition(Node.Condition,*Source,*Target,Gate,Error)) return false;
+            else if (!Current.bGateFixed && !ReadGate(Recipient,Current.Node,false,Gate)) return false;
             if (!Gate) continue;
             if (Node.Kind==EOGNativeCompositionKind::Operation)
             {
@@ -253,19 +341,8 @@ bool FOGTurnBattle::ExecuteNativeEffectProgram(const FOGResolvedCombatAction& Ac
             }
             if (Node.Kind==EOGNativeCompositionKind::Concurrent && !Current.Snapshot)
             {
-                Current.Snapshot=MakeShared<TMap<int32,bool>>();
-                TArray<int32> Pending=Node.Children;
-                while (!Pending.IsEmpty())
-                {
-                    const int32 At=Pending.Pop(EAllowShrinking::No);
-                    if (!Relevant[At]) continue;
-                    bool Eligible=false;
-                    if (!EvaluateNativeMechanicalCondition(Program[At].Condition,*Source,*Target,Eligible,Error)) return false;
-                    if (Eligible && Program[At].Kind==EOGNativeCompositionKind::Operation &&
-                        !EvaluateNativeMechanicalCondition(Definition->Effects[Program[At].OperationIndex].Condition,
-                            *Source,*Target,Eligible,Error)) return false;
-                    Current.Snapshot->Add(At,Eligible); Pending.Append(Program[At].Children);
-                }
+                Current.Snapshot=MakeShared<FGateSnapshot>();
+                if (!SnapshotChildren(Recipient,Current.Node,Relevant,*Current.Snapshot)) return false;
             }
             TArray<int32> Chosen;
             for (const int32 Child:Node.Children)
@@ -275,7 +352,7 @@ bool FOGTurnBattle::ExecuteNativeEffectProgram(const FOGResolvedCombatAction& Ac
                 {
                     bool Eligible=false;
                     if (Current.Snapshot) Eligible=Current.Snapshot->FindRef(Child);
-                    else if (!EvaluateNativeMechanicalCondition(Program[Child].Condition,*Source,*Target,Eligible,Error)) return false;
+                    else if (!ReadGate(Recipient,Child,true,Eligible)) return false;
                     if (!Eligible) continue;
                     Chosen.Add(Child); break;
                 }

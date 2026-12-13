@@ -1,5 +1,6 @@
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSQLiteExactInteger.h"
+#include "World/OGWorldBodyKinematics.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/LexFromString.h"
@@ -341,6 +342,8 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
         return false;
     }
 
+    if (!BeginTransaction(OutError)) return false;
+    const auto Abort=[&]() { FString RollbackError; if (!RollbackTransaction(RollbackError)) OutError+=TEXT(" | ")+RollbackError; return false; };
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "INSERT INTO world_presence("
@@ -379,7 +382,7 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
         OutError =
             LastError(
                 TEXT("Prepare world presence upsert"));
-        return false;
+        return Abort();
     }
 
     const bool bBound =
@@ -432,7 +435,12 @@ bool FOGSQLiteWorldStore::UpsertWorldPresence(
         OutError = TEXT("World presence requires exact actor/location chronology and a live acquired Manifestation, and cannot overwrite newer or invalid history.");
 
     sqlite3_finalize(Statement);
-    return bPersisted;
+    // Every physical writer invalidates the prior measured orientation/motion,
+    // even for a same-tick return to identical coordinates. A native checkpoint
+    // may replace it later in this same transaction with its own real witness.
+    if (!bPersisted || !FOGWorldBodyKinematicsService::Invalidate(*this,Presence.EntityId,Presence.UpdatedWorldTick,OutError) ||
+        !CommitTransaction(OutError)) return Abort();
+    return true;
 }
 
 bool FOGSQLiteWorldStore::TryReadWorldPresence(
@@ -901,6 +909,154 @@ bool FOGSQLiteWorldStore::ReadKnowledgeFactByStorageKey(const FOGEntityId& Owner
         return false;
     }
 
+    sqlite3_finalize(Statement);
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ProjectOwnerKnowledge(const FOGEntityId& Owner,int64 Tick,const TArray<FName>& Keys,
+    const FOGEntityId& Cause,int32 Limit,TArray<FOGKnowledgeFactRecord>& Out,bool& More,bool& Witness,FString& Error) const
+{
+    Out.Reset(); More=false; Witness=false; Error.Reset();
+    if (!Database || !Owner.IsValid() || Tick<0 || Limit<=0)
+    { Error=TEXT("Knowledge projection requires a current owner, clock and work allowance."); return false; }
+    if (Keys.IsEmpty() && !Cause.IsValid()) return true;
+    // Read only identity/chronology until the exact projected prefix is known.
+    // Order by subject so FName spelling collisions are checked across the
+    // whole saved subject, including records beyond the worker's grant.
+    const char* Sql="SELECT fact_key,subject_entity_id,learned_world_tick,updated_world_tick,source_event_id,"
+        "confidence_bps,evidence_world_tick FROM knowledge_facts WHERE owner_entity_id=? "
+        "ORDER BY subject_entity_id COLLATE BINARY,fact_key COLLATE BINARY;";
+    sqlite3_stmt* Statement=nullptr;
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare owner Knowledge projection")); return false; }
+    const auto Fail=[&](const FString& Reason)
+    { sqlite3_finalize(Statement); Out.Reset(); Witness=false; More=false; Error=Reason; return false; };
+    if (!BindWorldText(Statement,1,Owner.ToString())) return Fail(LastError(TEXT("Bind owner Knowledge projection")));
+    struct FRow { FString Order,Spelling; FName Key; FOGEntityId Subject; int64 Updated; };
+    const auto Later=[](const FRow& A,const FRow& B){return B.Order<A.Order;};
+    TSet<FName> Allowed,Seen; for (const FName Key:Keys) Allowed.Add(Key);
+    FString PreviousSubject;
+    TArray<FRow> Rows;
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW) return Fail(LastError(TEXT("Read owner Knowledge projection")));
+        const FString Spelling=WorldColumnText(Statement,0),SubjectText=WorldColumnText(Statement,1);
+        const FOGEntityId Subject=ParseWorldEntityId(SubjectText);
+        const FName Key(*Spelling);
+        if (!PreviousSubject.Equals(SubjectText,ESearchCase::CaseSensitive))
+        { PreviousSubject=SubjectText; Seen.Reset(); }
+        if (Key.IsNone() || Seen.Contains(Key) || (!SubjectText.IsEmpty() &&
+            (!Subject.IsValid() || !SubjectText.Equals(Subject.ToString(),ESearchCase::CaseSensitive))))
+            return Fail(TEXT("Stored Knowledge facts contain invalid or ambiguous witness/subject identity."));
+        Seen.Add(Key);
+        const int64 Updated=sqlite3_column_int64(Statement,3);
+        if (!OGSQLiteExactInteger::InRange(Statement,3,0,MAX_int64) ||
+            !OGSQLiteExactInteger::InRange(Statement,2,0,Updated) ||
+            !OGSQLiteExactInteger::InRange(Statement,5,0,10000) ||
+            (sqlite3_column_type(Statement,6)!=SQLITE_NULL && !OGSQLiteExactInteger::InRange(Statement,6,0,Updated)))
+            return Fail(TEXT("Stored knowledge fact contains inexact confidence or chronology."));
+        if (Updated>Tick) continue;
+        if (Cause.IsValid() && !Witness && ParseWorldEntityId(WorldColumnText(Statement,4))==Cause) Witness=true;
+        if (!Allowed.Contains(Key)) continue;
+        FRow Row{Key.ToString()+Subject.ToString(),Spelling,Key,Subject,Updated};
+        if (Rows.Num()==Limit)
+        {
+            More=true;
+            if (!Later(Rows.HeapTop(),Row)) continue;
+            Rows.HeapPopDiscard(Later,EAllowShrinking::No);
+        }
+        Rows.HeapPush(MoveTemp(Row),Later);
+    }
+    sqlite3_finalize(Statement);
+    Rows.Sort([](const FRow& A,const FRow& B){return A.Order<B.Order;});
+    for (const auto& Row:Rows)
+    {
+        bool Found=false; FOGKnowledgeFactRecord Fact;
+        if (!ReadKnowledgeFactByStorageKey(Owner,Row.Key,Row.Subject,Row.Spelling,Found,Fact,Error) ||
+            !Found || Fact.UpdatedWorldTick!=Row.Updated)
+        {
+            Out.Reset(); Witness=false; More=false;
+            if (Error.IsEmpty()) Error=TEXT("An owner Knowledge projection changed during its read.");
+            return false;
+        }
+        Out.Add(MoveTemp(Fact));
+    }
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ListKnowledgeFactsPage(const FOGEntityId& Owner,int64 Tick,int32 Limit,
+    const FOGKnowledgeFactCursor& Before,TArray<FOGKnowledgeFactPageEntry>& Out,
+    FOGKnowledgeFactCursor& Next,FString& Error) const
+{
+    Out.Reset(); Next={}; Error.Reset();
+    if (!Database || !Owner.IsValid() || Tick<0 || Limit<=0 || Limit>1000 ||
+        (Before.IsValid() && Before.UpdatedWorldTick<0))
+    { Error=TEXT("Knowledge continuation requires a current owner, exact chronology and a finite read batch."); return false; }
+    FString Sql=TEXT("SELECT fact_key,subject_entity_id,updated_world_tick FROM knowledge_facts ")
+        TEXT("WHERE owner_entity_id=? AND updated_world_tick<=? AND learned_world_tick<=? ");
+    if (Before.IsValid()) Sql+=TEXT("AND (updated_world_tick<? OR (updated_world_tick=? AND ")
+        TEXT("(fact_key>? COLLATE BINARY OR (fact_key=? COLLATE BINARY AND subject_entity_id>? COLLATE BINARY)))) ");
+    Sql+=TEXT("ORDER BY updated_world_tick DESC,fact_key COLLATE BINARY ASC,subject_entity_id COLLATE BINARY ASC LIMIT ?;");
+    sqlite3_stmt* Statement=nullptr; FTCHARToUTF8 Query(*Sql);
+    if (sqlite3_prepare_v2(Database,Query.Get(),-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare Knowledge continuation")); return false; }
+    const auto Fail=[&](const FString& Reason)
+    { Error=Reason; sqlite3_finalize(Statement); Out.Reset(); Next={}; return false; };
+    const int64 NewestAllowed=Before.IsValid()?FMath::Min(Tick,Before.UpdatedWorldTick):Tick;
+    int32 Parameter=1;
+    if (!BindWorldText(Statement,Parameter++,Owner.ToString()) ||
+        sqlite3_bind_int64(Statement,Parameter++,NewestAllowed)!=SQLITE_OK ||
+        sqlite3_bind_int64(Statement,Parameter++,Tick)!=SQLITE_OK)
+        return Fail(LastError(TEXT("Bind Knowledge continuation owner")));
+    if (Before.IsValid())
+    {
+        if (sqlite3_bind_int64(Statement,Parameter++,Before.UpdatedWorldTick)!=SQLITE_OK ||
+            sqlite3_bind_int64(Statement,Parameter++,Before.UpdatedWorldTick)!=SQLITE_OK ||
+            !BindWorldText(Statement,Parameter++,Before.StorageFactKey) ||
+            !BindWorldText(Statement,Parameter++,Before.StorageFactKey) ||
+            !BindWorldText(Statement,Parameter++,Before.SubjectEntityId.IsValid()?Before.SubjectEntityId.ToString():FString()))
+            return Fail(LastError(TEXT("Bind exact Knowledge continuation key")));
+    }
+    if (sqlite3_bind_int(Statement,Parameter,Limit+1)!=SQLITE_OK)
+        return Fail(LastError(TEXT("Bind Knowledge read batch")));
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW) return Fail(LastError(TEXT("Read Knowledge continuation")));
+        if (Out.Num()==Limit) { Next=Out.Last().Cursor; break; }
+        FOGKnowledgeFactPageEntry Entry;
+        Entry.Cursor.StorageFactKey=WorldColumnText(Statement,0);
+        const FString Subject=WorldColumnText(Statement,1);
+        Entry.Cursor.SubjectEntityId=ParseWorldEntityId(Subject);
+        const FString CanonicalSubject=Entry.Cursor.SubjectEntityId.IsValid()?Entry.Cursor.SubjectEntityId.ToString():FString();
+        if (Entry.Cursor.StorageFactKey.IsEmpty() ||
+            !Subject.Equals(CanonicalSubject,ESearchCase::CaseSensitive) ||
+            !OGSQLiteExactInteger::InRange(Statement,2,0,Tick))
+            return Fail(TEXT("The stored Knowledge continuation has invalid identity or chronology."));
+        const FName Key(*Entry.Cursor.StorageFactKey);
+        if (Key.IsNone()) return Fail(TEXT("The stored Knowledge continuation has an invalid fact key."));
+        Entry.Cursor.UpdatedWorldTick=sqlite3_column_int64(Statement,2);
+        const auto& Previous=Out.IsEmpty()?Before:Out.Last().Cursor;
+        if (!Entry.Cursor.Follows(Previous)) return Fail(TEXT("The stored Knowledge continuation did not advance."));
+        // Check FName aliases even when another spelling lies in a different
+        // page. Reuse the exact historical identity rule, never SQL NOCASE.
+        FString ExactKey;
+        if (!ResolveKnowledgeFactStorageKey(Database,Owner,Key,Entry.Cursor.SubjectEntityId,ExactKey,Error))
+            return Fail(Error);
+        if (!ExactKey.Equals(Entry.Cursor.StorageFactKey,ESearchCase::CaseSensitive))
+            return Fail(TEXT("The paged Knowledge spelling no longer identifies its exact saved fact."));
+        bool Found=false;
+        // Keep this SELECT open while decoding the actual original row, so
+        // ordering, identity and payload share the SQLite read snapshot.
+        if (!ReadKnowledgeFactByStorageKey(Owner,Key,Entry.Cursor.SubjectEntityId,ExactKey,Found,Entry.Fact,Error))
+            return Fail(Error);
+        if (!Found || Entry.Fact.UpdatedWorldTick!=Entry.Cursor.UpdatedWorldTick || Entry.Fact.LearnedWorldTick>Tick)
+            return Fail(TEXT("A Knowledge fact changed while its continuation was being read."));
+        Out.Add(MoveTemp(Entry));
+    }
     sqlite3_finalize(Statement);
     return true;
 }

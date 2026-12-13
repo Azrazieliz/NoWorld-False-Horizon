@@ -94,6 +94,8 @@ public:
         const FOGCombatTriggerBindingAdmission* Admission=nullptr);
     bool HasSequenceFailure() const { return bSequenceFailure; }
     bool HasQueuedActions() const { return !QueuedActions.IsEmpty(); }
+    /** Read-only coverage proof for detached declarative evaluation. */
+    const TArray<FOGCombatTriggerBinding>& GetBindings() const { return Bindings; }
     TArray<FOGQueuedTriggeredAction> DrainQueuedActions();
     void Reset();
 

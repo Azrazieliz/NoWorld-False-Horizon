@@ -10,8 +10,9 @@ class NarrativePersonalHistoryKeysetTests(unittest.TestCase):
         self.assertIn("while (true)", source)
         self.assertIn("Event.PrimaryEntity != Ruler->BoundRulerId", source)
         self.assertIn("Event.WorldTick < 0 || Event.WorldTick > Now", source)
-        self.assertLess(source.index("if (!Action) continue;"), source.index("if (Visible.Num() == PageSize)"))
+        self.assertLess(source.index("!DescribeMemoryReceipt(Receipt,Summary)) continue;"), source.index("if (Visible.Num() == PageSize)"))
         self.assertIn("Scan = BackendNext;", source)
+        self.assertIn("const TCHAR* Action=GetMemoryAction(Kind); if (!Action) return false;", source)
         self.assertNotIn("Index < FMath::Min(Events.Num(),PageSize)", source)
 
     def test_next_cursor_is_last_visible_and_needs_visible_lookahead(self):

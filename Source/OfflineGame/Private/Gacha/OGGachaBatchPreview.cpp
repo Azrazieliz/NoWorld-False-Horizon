@@ -14,6 +14,19 @@ bool FOGGachaService::PreviewBatch(const FOGGachaBannerDefinition& Banner,const 
     { Error=TEXT("Review committed acquisition state outside another write transaction."); return false; }
     return BuildBatchPreview(Banner,Ruler,Tick,Count,Out,Error,BatchTicketId,DesignatedVersionId);
 }
+bool FOGGachaService::PreviewOrdinaryRates(const FOGGachaBannerDefinition& Source,
+    const FOGEntityId& Ruler,int64 Tick,FOGGachaBannerDefinition& Eligible,
+    TArray<FOGGachaEntryChance>& Rates,FString& Error) const
+{
+    Eligible=FOGGachaBannerDefinition(); Rates.Reset();
+    FOGGachaBatchPreview Quote;
+    if (!PreviewBatch(Source,Ruler,Tick,1,Quote,Error) ||
+        !ResolveEligibleBanner(Source,Ruler,Tick,Eligible,Error)) return false;
+    if (!CalculateOrdinaryRates(Eligible,Quote.Pity,Rates,Error))
+    { Eligible=FOGGachaBannerDefinition(); return false; }
+    return true;
+}
+
 bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& SourceBanner,const FOGEntityId& Ruler,
     int64 Tick,int32 Count,FOGGachaBatchPreview& Out,FString& Error,const FOGContentId& BatchTicketId,
     const FOGContentId& DesignatedVersionId) const

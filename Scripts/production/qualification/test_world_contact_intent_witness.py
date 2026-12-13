@@ -8,7 +8,10 @@ SOURCE = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private"
 class WorldContactIntentWitness(unittest.TestCase):
     def test_only_accepted_world_contact_records_observed_move(self):
         cpp = (SOURCE / "Runtime/OGGameCoreWorldCombat.cpp").read_text()
-        self.assertIn('Operation==TEXT("combat.world_impact_resolved") && Cause && !Cause->TargetUnitIds.IsEmpty()', cpp)
+        self.assertIn('const bool bCanObserveContact=(Operation==TEXT("combat.world_impact_resolved") ||', cpp)
+        self.assertIn('Operation==TEXT("combat.world_projectile_contact") && ProjectileEvidence && ProjectileEvidence->bAcceptedBodyContact', cpp)
+        self.assertIn('Cause && !Cause->TargetUnitIds.IsEmpty()', cpp)
+        self.assertIn('(bCanObserveContact &&', cpp)
         self.assertLess(cpp.index("!WorldStore->AppendWorldEvent(Event,Error)"),
                         cpp.index("!OGCombatIntentKnowledge::RecordObservedAction"))
         self.assertLess(cpp.index("!OGCombatIntentKnowledge::RecordObservedAction"),

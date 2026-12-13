@@ -1,5 +1,7 @@
 #include "UI/OGGate12NativeOpeningWidget.h"
 #include "UI/OGReactiveUiSubsystem.h"
+#include "UI/OGNativePresentationBackdrop.h"
+#include "UI/OGNativeUiStyle.h"
 #include "Misc/ScopeExit.h"
 
 #include "UI/OGGate12GothicChromeWidget.h"
@@ -17,6 +19,8 @@
 #include "Engine/Texture2D.h"
 #include "ImageUtils.h"
 #include "Components/SizeBox.h"
+#include "Components/ScrollBox.h"
+#include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
@@ -65,98 +69,50 @@ void UOGGate12NativeOpeningWidget::BuildRoot()
     WidgetTree->RootWidget = Safe;
     Safe->AddChild(Canvas);
 
-    // The frozen concept PNG is NEVER drawn as an interactive UI. This
-    // authored native layer is intentionally incomplete until a genuine
-    // Gate02/Gate09 gothic scene and the approved character idle are bound.
-    UBorder* Backdrop = WidgetTree->ConstructWidget<UBorder>(
-        UBorder::StaticClass(), TEXT("OpeningSceneBackdrop"));
-    Backdrop->SetBrushColor(GothicVoid);
-    UCanvasPanelSlot* BackdropSlot = Canvas->AddChildToCanvas(Backdrop);
+    PresentationBackdrop = WidgetTree->ConstructWidget<UOGNativePresentationBackdrop>(
+        UOGNativePresentationBackdrop::StaticClass(), TEXT("OpeningPresentation"));
+    PresentationBackdrop->Configure(TEXT("title"));
+    auto* BackdropSlot = Canvas->AddChildToCanvas(PresentationBackdrop);
     BackdropSlot->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-    BackdropSlot->SetOffsets(FMargin(0.f,0.f,0.f,0.f));
+    BackdropSlot->SetOffsets(FMargin(0.f));
 
-    // Editable Gothic architectural art is a noninteractive backdrop,
-    // not a pasted UI screenshot. Slate-only animation remains above it.
-    // All actions are independent native UMG buttons.
-    const TCHAR* OriginalScenePath =
-        TEXT("/Game/UI/Gate10/Opening/T_Gate10_VacantThroneBackdrop_V1."
-             "T_Gate10_VacantThroneBackdrop_V1");
-    const UTexture2D* ThroneArt =
-        LoadObject<UTexture2D>(nullptr, OriginalScenePath);
-    if (ThroneArt)
-    {
-        UImage* BackdropArt=WidgetTree->ConstructWidget<UImage>(
-            UImage::StaticClass(),TEXT("Gate10VacantThroneApprovedArtBackdrop"));
-        BackdropArt->SetVisibility(ESlateVisibility::HitTestInvisible);
-        BackdropArt->SetBrushFromTexture(
-            const_cast<UTexture2D*>(ThroneArt),true);
-        UCanvasPanelSlot* ArtSlot=Canvas->AddChildToCanvas(BackdropArt);
-        ArtSlot->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-        ArtSlot->SetOffsets(FMargin(0.f));
-    }
-
-    // Keep real reduced-motion-aware ambient elements and the native
-    // animated 04 Vacant Throne vector tracery over the backdrop.
-    UCanvasPanel* Stage = WidgetTree->ConstructWidget<UCanvasPanel>(
-        UCanvasPanel::StaticClass(), TEXT("OpeningAnimatedSceneStage"));
-    Stage->SetVisibility(ESlateVisibility::HitTestInvisible);
-    StageSlot = Canvas->AddChildToCanvas(Stage);
-    StageSlot->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-    StageSlot->SetOffsets(FMargin(0.f));
-    // Gate10 opening-04 genuine vector stage replaces the previous flat
-    // gray UMG primitives, retains independent 2D graphics and all real
-    // opening controls. Never load illustrative ten-concept artwork.
-    NativeThroneScene = WidgetTree->ConstructWidget<UOGGate12VacantThroneSceneWidget>(
-        UOGGate12VacantThroneSceneWidget::StaticClass(),
-        TEXT("Gate10AnimatedVacantThroneVectorScene"));
-    NativeThroneScene->SetVisibility(ESlateVisibility::HitTestInvisible);
-    // Do not superimpose a second opaque throne on the imported source.
-    // Subtle moving tracery preserves live HSR-style UI motion.
-    NativeThroneScene->SetRenderOpacity(ThroneArt ? .16f : 1.f);
-    UCanvasPanelSlot* VectorLayer=Stage->AddChildToCanvas(NativeThroneScene);
-    VectorLayer->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-    VectorLayer->SetOffsets(FMargin(0.f));
-
-    // Native particles animate deterministically with reduced-motion support.
-    // They are ambient UI effects, NEVER six-tier rarity frame VFX.
-    for (int32 Index = 0; Index < 13; ++Index)
-    {
-        UBorder* Ember = WidgetTree->ConstructWidget<UBorder>(
-            UBorder::StaticClass());
-        Ember->SetVisibility(ESlateVisibility::HitTestInvisible);
-        Ember->SetBrushColor(FLinearColor(.64f,.61f,.73f,.30f));
-        UCanvasPanelSlot* EmberSlot = Stage->AddChildToCanvas(Ember);
-        EmberSlot->SetAnchors(FAnchors(.15f + .056f * Index,
-            .40f + .025f * (Index % 4)));
-        EmberSlot->SetAlignment(FVector2D(.5f,.5f));
-        EmberSlot->SetSize(FVector2D(Index % 3 == 0 ? 3.f : 2.f,
-                                     Index % 2 == 0 ? 8.f : 5.f));
-        EmberSlots.Add(EmberSlot);
-        Embers.Add(Ember);
-    }
-
-    // Accent is an independent material-ready layer, not text burned into art.
-    AtmosphericAccent = WidgetTree->ConstructWidget<UBorder>(
-        UBorder::StaticClass(), TEXT("ThroneAtmosphereGoldAccent"));
-    AtmosphericAccent->SetBrushColor(FLinearColor(.29f,.22f,.13f,.18f));
-    UCanvasPanelSlot* AccentSlot = Stage->AddChildToCanvas(AtmosphericAccent);
-    AccentSlot->SetAnchors(FAnchors(.48f,.08f,.52f,.63f));
-    AccentSlot->SetOffsets(FMargin(0.f,0.f,0.f,0.f));
-
-    // The frozen Gate10 04 composition separates the central title from the
-    // lower interactive controls. Keep actual game title editable UMG text;
-    // the approved reference screenshot is never baked into the UI layer.
+    // Presentation content streams independently; Continue and recovery remain usable.
     UTextBlock* NativeTitle = WidgetTree->ConstructWidget<UTextBlock>(
         UTextBlock::StaticClass(), TEXT("ActualGameTitle"));
-    NativeTitle->SetText(FText::FromString(TEXT("NoWorld: False Horizon")));
+    Wordmark=NativeTitle;
+    NativeTitle->SetText(NSLOCTEXT("NoWorld","TitleWordmark","NoWorld"));
     NativeTitle->SetJustification(ETextJustify::Center);
-    NativeTitle->SetAutoWrapText(true);
-    NativeTitle->SetColorAndOpacity(FSlateColor(OrnamentGold));
+    NativeTitle->SetAutoWrapText(false);
+    NativeTitle->SetColorAndOpacity(FSlateColor(OpeningTextColor));
     NativeTitle->SetFont(OpeningDisplay(45));
+    NativeTitle->SetShadowOffset(FVector2D(0.f,3.f));
+    NativeTitle->SetShadowColorAndOpacity(FLinearColor(0,0,0,.8f));
+    auto* TitleColumn=WidgetTree->ConstructWidget<UVerticalBox>();
+    TitleColumn->AddChildToVerticalBox(NativeTitle)->SetPadding(FMargin(0,0,0,4));
+    Subtitle=WidgetTree->ConstructWidget<UTextBlock>();
+    Subtitle->SetText(NSLOCTEXT("NoWorld","TitleSubtitle","FALSE HORIZON"));
+    Subtitle->SetJustification(ETextJustify::Center);
+    Subtitle->SetColorAndOpacity(FSlateColor(OrnamentGold));
+    auto SubtitleFont=OpeningDisplay(20); SubtitleFont.LetterSpacing=190;
+    Subtitle->SetFont(SubtitleFont);
+    TitleColumn->AddChildToVerticalBox(Subtitle);
+    SceneStatus=WidgetTree->ConstructWidget<UTextBlock>();
+    SceneStatus->SetText(NSLOCTEXT("NoWorld","TitleScenePreparing","Preparing title scene"));
+    FOGNativeUiStyle::StyleText(*SceneStatus,EOGNativeTextRole::Caption);
+    SceneStatus->SetJustification(ETextJustify::Center);
+    SceneStatus->SetVisibility(ESlateVisibility::Collapsed);
+    TitleColumn->AddChildToVerticalBox(SceneStatus)->SetPadding(FMargin(0,14,0,3));
+    SceneProgress=WidgetTree->ConstructWidget<UProgressBar>();
+    SceneProgress->SetFillColorAndOpacity(OrnamentGold);
+    SceneProgress->SetVisibility(ESlateVisibility::Collapsed);
+    auto* SceneProgressBounds=WidgetTree->ConstructWidget<USizeBox>();
+    SceneProgressBounds->SetHeightOverride(4.f);
+    SceneProgressBounds->AddChild(SceneProgress);
+    TitleColumn->AddChildToVerticalBox(SceneProgressBounds)->SetPadding(FMargin(36,0));
     TitleWidthConstraint = WidgetTree->ConstructWidget<USizeBox>(
         USizeBox::StaticClass(), TEXT("OpeningTitleWidthConstraint"));
     TitleWidthConstraint->SetWidthOverride(320.f);
-    TitleWidthConstraint->AddChild(NativeTitle);
+    TitleWidthConstraint->AddChild(TitleColumn);
     TitleSlot = Canvas->AddChildToCanvas(TitleWidthConstraint);
     TitleSlot->SetAutoSize(true);
     TitleSlot->SetAnchors(FAnchors(.5f,.78f));
@@ -168,7 +124,9 @@ void UOGGate12NativeOpeningWidget::BuildRoot()
     MenuFrame->SetPadding(FMargin(4.f,2.f,4.f,2.f));
     Menu = WidgetTree->ConstructWidget<UVerticalBox>(
         UVerticalBox::StaticClass(), TEXT("OpeningRealButtons"));
-    MenuFrame->AddChild(Menu);
+    MenuScroll=WidgetTree->ConstructWidget<UScrollBox>();
+    MenuScroll->AddChild(Menu);
+    MenuFrame->AddChild(MenuScroll);
     // Constrain actual Slate desired size before Canvas auto-layout. Long
     // recovery/clear-confirmation captions otherwise push real buttons past
     // portrait edges, or off the right side of the landscape safe area.
@@ -176,6 +134,7 @@ void UOGGate12NativeOpeningWidget::BuildRoot()
         USizeBox::StaticClass(), TEXT("OpeningViewportWidthConstraint"));
     MenuWidthConstraint->AddChild(MenuFrame);
     MenuWidthConstraint->SetWidthOverride(320.f);
+    MenuWidthConstraint->SetMaxDesiredHeight(360.f);
     MenuSlot = Canvas->AddChildToCanvas(MenuWidthConstraint);
     MenuSlot->SetAutoSize(true);
     MenuSlot->SetAlignment(FVector2D(.5f,1.0f));
@@ -294,14 +253,7 @@ void UOGGate12NativeOpeningWidget::AddAction(
         CaptionSlot->SetPadding(FMargin(12.f,4.f));
     }
     // The approved angular frame, not Slate's default grey button face.
-    FSlateBrush InvisibleButtonBrush;
-    InvisibleButtonBrush.DrawAs=ESlateBrushDrawType::NoDrawType;
-    FButtonStyle ButtonStyle=Button->GetStyle();
-    ButtonStyle.SetNormal(InvisibleButtonBrush);
-    ButtonStyle.SetHovered(InvisibleButtonBrush);
-    ButtonStyle.SetPressed(InvisibleButtonBrush);
-    ButtonStyle.SetDisabled(InvisibleButtonBrush);
-    Button->SetStyle(ButtonStyle);
+    FOGNativeUiStyle::SkinButton(*Button);
     UOverlay* Decorations = WidgetTree->ConstructWidget<UOverlay>(
         UOverlay::StaticClass());
     UBorder* OpaqueBlack = WidgetTree->ConstructWidget<UBorder>(
@@ -336,12 +288,44 @@ void UOGGate12NativeOpeningWidget::AddAction(
     AddedButtonSlot->SetPadding(FMargin(3.f,4.f,3.f,4.f));
 }
 
+void UOGGate12NativeOpeningWidget::RefreshContinuity(const FText& Description,bool Terminal,const FString& Feedback)
+{
+    if (bTerminalLife==Terminal && ContinuityDescription.EqualTo(Description) && ContinuityFeedback==Feedback) return;
+    bTerminalLife=Terminal; ContinuityDescription=Description; ContinuityFeedback=Feedback; RebuildMenu();
+}
+
 void UOGGate12NativeOpeningWidget::RebuildMenu()
 {
     ON_SCOPE_EXIT { if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
     if (!Menu || !WidgetTree) return;
     Menu->ClearChildren();
+
+    const auto Notice=[&](const FString& Value)
+    {
+        if (Value.IsEmpty()) return;
+        auto* Text=WidgetTree->ConstructWidget<UTextBlock>(); Text->SetText(FText::FromString(Value));
+        Text->SetAutoWrapText(true); Text->SetJustification(ETextJustify::Center);
+        Text->SetFont(OpeningDisplay(22)); Text->SetColorAndOpacity(FSlateColor(OpeningTextColor));
+        Menu->AddChildToVerticalBox(Text)->SetPadding(FMargin(8,9));
+    };
+    Notice(ContinuityFeedback);
+    if (Page==TEXT("confirm_terminal"))
+    {
+        Notice(TEXT("Preserve this concluded World and begin another? Its Chronicle and recovery copies will remain available. The new World begins a separate life."));
+        AddAction(TEXT("RETURN"),TEXT("OG.Opening.TerminalCancel"),true);
+        AddAction(TEXT("PRESERVE AND BEGIN"),TEXT("OG.Opening.TerminalConfirm"),bTerminalLife,true);
+        return;
+    }
+    if (bTerminalLife)
+    {
+        Notice(ContinuityDescription.ToString());
+        AddAction(TEXT("OPEN RECORDS"),TEXT("OG.Opening.TerminalRecords"),true);
+        AddAction(TEXT("BEGIN A NEW WORLD"),TEXT("OG.Opening.TerminalNew"),true,true);
+        AddAction(TEXT("CONCLUDED WORLDS"),TEXT("OG.Opening.Histories"),true);
+        return;
+    }
+    if (!ContinuityDescription.IsEmpty()) Notice(ContinuityDescription.ToString());
 
     if (Page == TEXT("confirm_clear"))
     {
@@ -372,7 +356,7 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
         UTextBlock* Notice = WidgetTree->ConstructWidget<UTextBlock>(
             UTextBlock::StaticClass(), TEXT("UnverifiedWorldSaveNotice"));
         Notice->SetText(FText::FromString(
-            TEXT("WORLD SAVE UNVERIFIED — RECOVERY REQUIRED")));
+            TEXT("Your saved world needs recovery before you can continue.")));
         Notice->SetAutoWrapText(true);
         Notice->SetColorAndOpacity(FSlateColor(Muted));
         Notice->SetJustification(ETextJustify::Center);
@@ -389,6 +373,7 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
         // Unverified on-disk world: fail closed until Recovery, never replace.
         AddAction(TEXT("ENTER"),TEXT("OG.Opening.Ruler"),
                   !bWorldFilePresent || bHasSave,true);
+    AddAction(TEXT("CONCLUDED WORLDS"),TEXT("OG.Opening.Histories"),true);
 }
 
 void UOGGate12NativeOpeningWidget::DispatchNativeAction(FName Action)
@@ -402,36 +387,45 @@ void UOGGate12NativeOpeningWidget::NativeTick(
     Super::NativeTick(MyGeometry, InDeltaTime);
     const FVector2D Size = MyGeometry.GetLocalSize();
     const bool bPortrait = Size.Y > Size.X;
-    // Opening belongs to the portrait-only Ruler presentation family.
-    // During rotation, keep native UI hidden AND non-interactive rather
-    // than reflowing into a prohibited landscape opening.
-    if (UWidget* OpeningContent =
-            GetWidgetFromName(TEXT("OpeningNativeCanvas")))
-        OpeningContent->SetVisibility(
-            bPortrait ? ESlateVisibility::Visible
-                      : ESlateVisibility::Hidden);
-    if (bPortrait && MenuSlot && Size.X > 0 && Size.Y > 0)
+    if (UWidget* OpeningContent = GetWidgetFromName(TEXT("OpeningNativeCanvas")))
+        OpeningContent->SetVisibility(ESlateVisibility::Visible);
+    if (MenuSlot && Size.X > 0 && Size.Y > 0 && !Size.Equals(LastOpeningSize,1.f))
     {
+        LastOpeningSize=Size;
+        const float ColumnWidth = bPortrait ? Size.X*.90f : Size.X*.42f;
         if (MenuWidthConstraint)
         {
-            const float Width = FMath::Min(Size.X - 24.f,Size.X * .90f);
-            MenuWidthConstraint->SetWidthOverride(FMath::Max(150.f,Width));
+            MenuWidthConstraint->SetWidthOverride(FMath::Max(120.f, FMath::Min(Size.X-24.f,ColumnWidth)));
+            // Recovery and concluded-world actions must remain reachable at every size.
+            MenuWidthConstraint->SetMaxDesiredHeight(FMath::Max(80.f,static_cast<float>(Size.Y)*(bPortrait?.43f:.71f)));
         }
-        MenuSlot->SetAnchors(FAnchors(.5f,.92f));
+        MenuSlot->SetAnchors(bPortrait ? FAnchors(.5f,.96f) : FAnchors(.76f,.91f));
         MenuSlot->SetAlignment(FVector2D(.5f,1.f));
         if (TitleSlot && TitleWidthConstraint)
         {
-            TitleWidthConstraint->SetWidthOverride(FMath::Max(
-                150.f,FMath::Min(Size.X - 24.f,Size.X * .92f)));
-            TitleSlot->SetAnchors(FAnchors(.5f,.68f));
+            const float TitleWidth=FMath::Max(120.f,bPortrait?Size.X*.92f:Size.X*.43f);
+            TitleWidthConstraint->SetWidthOverride(TitleWidth);
+            TitleSlot->SetAnchors(bPortrait ? FAnchors(.5f,.41f) : FAnchors(.27f,.50f));
+            if (Wordmark) Wordmark->SetFont(OpeningDisplay(FMath::Clamp(FMath::RoundToInt(TitleWidth*.14f),24,76)));
+            if (Subtitle)
+            {
+                auto Font=OpeningDisplay(FMath::Clamp(FMath::RoundToInt(TitleWidth*.048f),12,25));
+                Font.LetterSpacing=160;
+                Subtitle->SetFont(Font);
+            }
         }
     }
-    // One portrait opening stage; never render a landscape Ruler scene.
-    if (StageSlot && !bStageLayoutInitialized)
+    TitleRevealElapsed=FMath::Min(1.0f,TitleRevealElapsed+FMath::Max(0.f,InDeltaTime));
+    if (TitleWidthConstraint)
+        TitleWidthConstraint->SetRenderOpacity(bReducedMotion?1.f:FMath::InterpEaseOut(.35f,1.f,TitleRevealElapsed,2.f));
+    if (PresentationBackdrop && SceneStatus && SceneProgress)
     {
-        bStageLayoutInitialized = true;
-        StageSlot->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-        StageSlot->SetOffsets(FMargin(0.f));
+        // Optional audiovisual package loading is never a gate on saved-World entry.
+        const bool bLoading=PresentationBackdrop->GetLoadState()==EOGNativePresentationLoadState::Loading;
+        SceneStatus->SetVisibility(bLoading?ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
+        const auto Progress=PresentationBackdrop->GetAssetLoadProgress();
+        SceneProgress->SetVisibility(bLoading&&Progress.IsSet()?ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
+        if (bLoading&&Progress.IsSet()) SceneProgress->SetPercent(FMath::Clamp(Progress.GetValue(),0.f,1.f));
     }
     const float Phase = bReducedMotion || !GetWorld()
         ? 0.f : static_cast<float>(GetWorld()->GetRealTimeSeconds());

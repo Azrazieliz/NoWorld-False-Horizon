@@ -1,0 +1,68 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Blueprint/UserWidget.h"
+#include "Components/Button.h"
+#include "Combat/OGCombatHistory.h"
+#include "Combat/OGCanonicalRematch.h"
+#include "OGNativeCombatHistoryWidget.generated.h"
+
+class UVerticalBox;
+class UOGGameCoreSubsystem;
+class IOGWorldStore;
+class UOGNativeCombatHistoryWidget;
+
+UCLASS()
+class OFFLINEGAME_API UOGCombatHistoryActionButton : public UButton
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(Transient) TObjectPtr<UOGNativeCombatHistoryWidget> Panel;
+    FString Action;
+    uint64 Generation=0;
+    UFUNCTION() void Invoke();
+};
+
+/** Player-operated native historical combat. Every displayed result comes
+ * from the shared detached battle; canonical rematches enter the real World. */
+UCLASS()
+class OFFLINEGAME_API UOGNativeCombatHistoryWidget : public UUserWidget
+{
+    GENERATED_BODY()
+public:
+    void Open(const FOGEntityId& FocusBattle=FOGEntityId());
+    void Close();
+    void Invoke(const FString& Action,uint64 Generation);
+protected:
+    virtual void NativeOnInitialized() override;
+    virtual void NativeConstruct() override;
+    virtual void NativeDestruct() override;
+    virtual void NativeTick(const FGeometry& Geometry,float DeltaSeconds) override;
+    virtual FReply NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key) override;
+private:
+    UPROPERTY(Transient) TObjectPtr<UVerticalBox> Body;
+    TWeakObjectPtr<UOGGameCoreSubsystem> Core;
+    const IOGWorldStore* BoundStore=nullptr;
+    uint64 DatabaseEpoch=0,ViewGeneration=0;
+    FOGEntityId Owner,SelectedHistory,SelectedSource,FocusedHistory;
+    uint8 BoundDestination=0;
+    FOGContentId SelectedSkill;
+    TArray<FOGEntityId> SelectedTargets;
+    TArray<FOGCombatHistoryView> Histories;
+    TArray<FOGHistoricalExerciseView> SavedExercises;
+    FOGCanonicalRematchPreview RematchReview;
+    TMap<FString,FOGEntityId> EntityActions;
+    TMap<FString,FOGContentId> SkillActions;
+    FString Feedback;
+    int32 HistoryLimit=20;
+    bool bBusy=false,bRefresh=false,bCommittedRematch=false;
+    bool Resolve(FString& Error) const;
+    void Release();
+    void ReadHistory();
+    void Rebuild();
+    void BuildExercise(const FOGHistoricalCombatReplay& Replay);
+    void Text(const FString& Value,bool Heading=false);
+    void Button(const FString& Caption,const FString& Action,bool Enabled=true);
+    FString UnitName(const FOGCombatUnitState& Unit,const FOGHistoricalCombatReplay& Replay) const;
+    bool SelectedAction(const FOGHistoricalCombatReplay& Replay,FOGResolvedCombatAction& Out,FString& Error) const;
+};

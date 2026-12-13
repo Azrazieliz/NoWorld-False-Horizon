@@ -7,6 +7,7 @@
 #include "Runtime/OGPackageManagerService.h"
 #include "Persistence/OGWorldStore.h"
 #include "ContentStreaming.h"
+#include "Containers/StringConv.h"
 #include "AssetRegistry/AssetRegistryState.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Dom/JsonObject.h"
@@ -1146,7 +1147,7 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
 }
 
 bool FOGLocallyInstalledPackageProvider::CheckForwardReleaseBinding(const FOGContentPackageRecord& Previous,
-    int32 CandidateVersion,const FOGContentId& FirstRelease,FString& Error)
+    int32 CandidateVersion,const FOGContentId& FirstRelease,const TArray<FOGPackagedWorldRegion>& CandidateRegions,FString& Error)
 {
     if (CandidateVersion<=Previous.Version) return true;
     // A selected newer revision is a forward update even when its bytes are
@@ -1160,6 +1161,13 @@ bool FOGLocallyInstalledPackageProvider::CheckForwardReleaseBinding(const FOGCon
         return false;
     if (PriorFirstRelease.IsValid() && PriorFirstRelease!=FirstRelease)
     { Error=TEXT("Existing Director first-release binding changed; explicit release-authority migration required."); return false; }
+    // Map paths may change, but a compatible forward revision cannot silently
+    // strand canonical locations and their saved bodies, routes or holdings.
+    TSet<FOGEntityId> CandidateLocations;
+    for (const auto& Region:CandidateRegions) CandidateLocations.Add(Region.LocationId);
+    for (const auto& Prior:PriorRegions)
+        if (!CandidateLocations.Contains(Prior.LocationId))
+        { Error=TEXT("Existing canonical World location removed; explicit state migration required."); return false; }
     return true;
 }
 
@@ -1206,7 +1214,7 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     FOGContentId FirstRelease;
     if (!FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error,&FirstRelease) ||
         !RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Error) ||
-        (Found && !CheckForwardReleaseBinding(Previous,Package.Version,FirstRelease,Error))) return false;
+        (Found && !CheckForwardReleaseBinding(Previous,Package.Version,FirstRelease,Regions,Error))) return false;
     TSharedPtr<FJsonObject> Stored;
     FString Raw;
     TArray<FString> Candidates;
@@ -1264,6 +1272,40 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     return false;
 }
 
+namespace
+{
+bool CheckSignedDeliveryTransition(const FString& Root,bool bFound,const FOGContentPackageRecord& Previous,
+    const FOGTrustedOptionalPackageInstall& Expected,FString& Error)
+{
+    if (!Expected.bAuthenticatedDelivery) return true;
+    if (bFound && Previous.Version==Expected.Version &&
+        Previous.ContentHash.Equals(TEXT("sha256:")+Expected.Sha256,ESearchCase::CaseSensitive) &&
+        Previous.ManifestJson.Equals(Expected.ManifestJson,ESearchCase::CaseSensitive))
+        return true; // Exact repair/re-download of selected bytes, including missing-file recovery.
+    if (!bFound && Expected.PreviousVersion==0) return true;
+    if (!bFound || Expected.PreviousVersion<1 || Expected.Version<=Expected.PreviousVersion ||
+        Previous.Version!=Expected.PreviousVersion ||
+        !Previous.ContentHash.Equals(TEXT("sha256:")+Expected.PreviousSha256,ESearchCase::CaseSensitive) ||
+        !HasNativeReceipt(Root,Previous))
+    {
+        Error=TEXT("Signed delivery requires the exact authenticated prior revision; use retained revision selection or explicit recovery.");
+        return false;
+    }
+    const FTCHARToUTF8 Utf8(*Previous.ManifestJson);
+    auto Context=IPlatformCrypto::Get().CreateContext();
+    if (!Context)
+    { Error=TEXT("Cannot authenticate prior manifest SHA256."); return false; }
+    auto Hasher=Context->CreateSHA256Hasher();
+    uint8 Digest[32];
+    if (Hasher.Init()!=EPlatformCryptoResult::Success ||
+        Hasher.Update(MakeArrayView<const uint8>(reinterpret_cast<const uint8*>(Utf8.Get()),Utf8.Length()))!=EPlatformCryptoResult::Success ||
+        Hasher.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success ||
+        !BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).ToLower().Equals(Expected.PreviousManifestSha256,ESearchCase::CaseSensitive))
+    { Error=TEXT("Signed delivery prior manifest differs from the reviewed baseline."); return false; }
+    return true;
+}
+}
+
 bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store,
     const FOGTrustedOptionalPackageInstall& Expected, const FString& SourcePak, FString& Uri, FString& Error)
 {
@@ -1310,7 +1352,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     }
     if (HasMountedRetainedRevision(Root,Expected.PackageId))
     { Error=TEXT("Unmount every authenticated retained native revision of this package before replacement."); return false; }
-    if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Error)) return false;
+    if (!CheckSignedDeliveryTransition(Root,Found,Previous,Expected,Error)) return false;
+    if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Regions,Error)) return false;
     FString Hash;
     if (!HashFileSha256(SourcePak, Hash, Error)) return false;
     if (!Hash.Equals(Expected.Sha256, ESearchCase::IgnoreCase))
@@ -1518,4 +1561,67 @@ bool FOGLocallyInstalledPackageProvider::FinalizeStorageMove(const FOGOptionalPa
 bool FOGLocallyInstalledPackageProvider::RollbackStorageMove(const FOGOptionalPackageStorageReceiptMove& Move, FString& Error)
 {
     return Move.ReceiptFilename.IsEmpty() || WriteReceiptIfUnchanged(Move.ReceiptFilename,Move.TransitionJson,Move.OriginalJson,Error);
+}
+
+bool FOGLocallyInstalledPackageProvider::ListRetainedRevisions(const FOGContentPackageRecord& Current,
+    TArray<FOGRetainedOptionalPackageRevision>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!IsInGameThread() || !Current.PackageId.IsValid() || Current.bActivated)
+    { Error=TEXT("Retained revision browsing requires an inactive known package."); return false; }
+    const FString Receipts=FPaths::Combine(Root,TEXT("Receipts"));
+    TArray<FString> Names;
+    IFileManager::Get().FindFiles(Names,*FPaths::Combine(Receipts,TEXT("*.json")),true,false);
+    for (const auto& Name:Names)
+    {
+        const FString Filename=FPaths::Combine(Receipts,Name);
+        FString Raw,Failure,Id,Hash,Path,PreviousPath,Manifest;
+        TSharedPtr<FJsonObject> Candidate;
+        double Version=0.,Order=-1.;
+        if (!SafePath(Filename,Root,Failure) || !FFileHelper::LoadFileToString(Raw,*Filename) ||
+            !UOGDefinitionLibrary::ValidateUnambiguousJson(Raw,Failure) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw),Candidate) || !Candidate ||
+            !Candidate->TryGetStringField(TEXT("package_id"),Id) ||
+            !Id.Equals(Current.PackageId.ToString(),ESearchCase::CaseSensitive) ||
+            !Candidate->TryGetNumberField(TEXT("version"),Version) ||
+            !FMath::IsFinite(Version) || Version<1. || Version>double(MAX_int32) || Version!=static_cast<int32>(Version) ||
+            !Candidate->TryGetNumberField(TEXT("mount_order"),Order) ||
+            !FMath::IsFinite(Order) || Order<0. || Order>100. || Order!=static_cast<int32>(Order) ||
+            !Candidate->TryGetStringField(TEXT("sha256"),Hash) || !IsSha256(Hash) ||
+            !Candidate->TryGetStringField(TEXT("manifest"),Manifest) ||
+            !Candidate->TryGetStringField(TEXT("path"),Path)) continue;
+        Candidate->TryGetStringField(TEXT("move_previous_path"),PreviousPath);
+        FOGRetainedOptionalPackageRevision Revision;
+        Revision.Record=Current;
+        Revision.Record.Version=static_cast<int32>(Version);
+        Revision.Record.ContentHash=TEXT("sha256:")+Hash;
+        Revision.Record.ManifestJson=Manifest;
+        if (!FPaths::IsSamePath(Filename,ReceiptFile(Root,Revision.Record))) continue;
+        bool bAuthenticated=false;
+        for (const auto& CandidatePath:{Path,PreviousPath})
+        {
+            if (CandidatePath.IsEmpty()) continue;
+            auto Probe=Revision.Record;
+            Probe.InstallUri=CandidatePath;
+            TSharedPtr<FJsonObject> Authenticated; FString Stable;
+            if (!ReadReceipt(Root,Probe,Authenticated,Stable,Failure)) continue;
+            const bool bPresent=IFileManager::Get().FileSize(*Probe.InstallUri)>=0;
+            if (!bAuthenticated || bPresent)
+            {
+                Revision.Record=MoveTemp(Probe); Revision.bFilePresent=bPresent;
+                bAuthenticated=true;
+            }
+            if (bPresent) break;
+        }
+        if (!bAuthenticated) continue;
+        Revision.Expected.PackageId=Current.PackageId;
+        Revision.Expected.Version=Revision.Record.Version;
+        Revision.Expected.Sha256=Hash;
+        Revision.Expected.ManifestJson=Manifest;
+        Revision.Expected.MountOrder=static_cast<int32>(Order);
+        Out.Add(MoveTemp(Revision));
+    }
+    Out.Sort([](const auto& A,const auto& B)
+    { return A.Record.Version==B.Record.Version?A.Record.ContentHash<B.Record.ContentHash:A.Record.Version>B.Record.Version; });
+    return true;
 }

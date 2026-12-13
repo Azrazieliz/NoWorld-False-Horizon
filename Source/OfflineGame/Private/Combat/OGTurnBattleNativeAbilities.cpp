@@ -619,6 +619,7 @@ bool FOGTurnBattle::ExecuteNativeAbility(const FOGResolvedCombatAction& Action, 
     TArray<FOGCombatTimelineChange>& TimelineChanges, FString& Error)
 {
     const auto* Definition=FindNativeAbility(Source,Action.SkillId); if (!Definition) return true;
+    const FOGContentId AcceptedVersion=Source.SkillSet.CurrentForm;
     const uint64 Seed=AbilitySeed(State,Action,Log.GetNextSequence()); FOGDeterministicRng Effects(Seed);
     TArray<FOGNativeAbilityPacketSlice> Slices;
     for (int32 Index=0;Index<Definition->Packets.Num();++Index)
@@ -655,5 +656,9 @@ bool FOGTurnBattle::ExecuteNativeAbility(const FOGResolvedCombatAction& Action, 
             NativeAbilityReadyActions.Add(Key,Deadline);
         }
     }
-    return true;
+    int64 CooldownAnchor=NativeOwnerActions.FindRef(Source.UnitEntityId);
+    if (State.ExecutionMode==EOGCombatExecutionMode::Turn && Action.InterruptPriority==0 &&
+        !OGCheckedCombatClock::TryAdd(CooldownAnchor,int64(1),CooldownAnchor))
+    { Error=TEXT("Accepted cooldown source action exhausted its exact owner clock."); return false; }
+    return ArmNativeCooldownClock(Action,Source,*Definition,AcceptedVersion,CooldownAnchor,Error);
 }

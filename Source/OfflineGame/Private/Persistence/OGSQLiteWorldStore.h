@@ -15,6 +15,9 @@ public:
     virtual bool Open(const FString&, FString&) override;
     /** Open an established SQLite image without admitting a new World. */
     virtual bool OpenExisting(const FString& AbsoluteDatabasePath, FString& OutError) override;
+    /** Frozen history projection: no creation, migration, journal-mode change,
+     * canonical clock or writable SQLite handle. */
+    bool OpenReadOnlyExisting(const FString& AbsoluteDatabasePath,FString& OutError);
     virtual void Close() override;
     virtual bool IsOpen() const override { return Database != nullptr; }
 
@@ -41,6 +44,7 @@ public:
     virtual bool UpsertEntity(const FOGEntityId&, FName, int64, const FString&, FString&) override;
     virtual bool TryReadEntity(const FOGEntityId&, bool&, FName&, FString&, int64&, FString&) const override;
     virtual bool ListEntityIdsByKind(FName, TArray<FOGEntityId>&, FString&) const override;
+    virtual bool ListEntityIdsByKindPage(FName,const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
 
     virtual bool UpsertCharacterManifestation(const FOGCharacterManifestationRecord&, int64, FString&) override;
     virtual bool TryReadCharacterManifestation(const FOGEntityId&, bool&, FOGCharacterManifestationRecord&, FString&) const override;
@@ -66,10 +70,17 @@ public:
     virtual bool TryReadKnowledgeFact(const FOGEntityId&, FName, const FOGEntityId&, bool&, FOGKnowledgeFactRecord&, FString&) const override;
     virtual bool ListKnowledgeFactsByOwner(
         const FOGEntityId&, TArray<FOGKnowledgeFactRecord>&, FString&) const override;
+    virtual bool ProjectOwnerKnowledge(const FOGEntityId&,int64,const TArray<FName>&,const FOGEntityId&,int32,
+        TArray<FOGKnowledgeFactRecord>&,bool&,bool&,FString&) const override;
+    virtual bool ListKnowledgeFactsPage(const FOGEntityId&, int64, int32,
+        const FOGKnowledgeFactCursor&, TArray<FOGKnowledgeFactPageEntry>&,
+        FOGKnowledgeFactCursor&, FString&) const override;
 
     virtual bool UpsertTerritory(const FOGTerritoryRecord&, int64, FString&) override;
     virtual bool TryReadTerritory(const FOGEntityId&, bool&, FOGTerritoryRecord&, FString&) const override;
     virtual bool UpsertLocationTerritory(const FOGLocationTerritoryRecord&, FString&, TOptional<int64> = {}) override;
+    virtual bool ReadLocationTerritoryCoverage(const FOGEntityId&,const FOGEntityId&,int64,
+        bool&,int32&,FString&) const override;
     virtual bool UpsertTerritoryClaim(const FOGTerritoryClaimRecord&, int64, FString&) override;
     virtual bool TryReadTerritoryClaim(const FOGEntityId&, bool&, FOGTerritoryClaimRecord&, FString&) const override;
     virtual bool ListTerritoryClaimsByTerritory(
@@ -440,7 +451,7 @@ private:
         FOGWorldEvent& OutEvent, FString& OutError) const;
     bool TryReadDataVersion(int64& OutVersion) const;
     bool OwnsOpenedWorldFile(FString& OutError) const;
-    bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError);
+    bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError,bool ReadOnly=false);
     // 0: imported unknown origin, 1: automatically derived root, 2: independent authored association.
     bool ReadLocationTerritoryCoverageOrigin(const FOGLocationTerritoryRecord&, bool&, int32&, TOptional<int64>&, FString&) const;
     bool WriteLocationTerritoryCoverage(const FOGLocationTerritoryRecord&, TOptional<int64>, int32, FString&);
@@ -477,6 +488,8 @@ private:
     FString LastError(const TCHAR*) const;
 
     sqlite3* Database = nullptr;
+    bool bReadOnlyImage=false;
+    bool bCanonicalWritableConnection=false;
     uint64 DatabaseReadEpoch=0;
     uint64 TransactionReadEpoch=0;
     FString DatabasePath;

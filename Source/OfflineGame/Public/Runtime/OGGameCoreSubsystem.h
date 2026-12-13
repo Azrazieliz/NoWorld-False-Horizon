@@ -5,20 +5,26 @@
 #include "Persistence/OGWorldStore.h"
 #include "Combat/OGLuminousCanonicalAuthorityBinding.h"
 #include "Combat/OGCombatRewardDefinition.h"
+#include "Combat/OGCombatHistory.h"
+#include "Combat/OGCanonicalRematch.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Combat/OGCombatRecoveryProvider.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGPlayerTurnTactics.h"
+#include "Gacha/OGAcquisitionPlan.h"
 #include "Runtime/OGPerformanceTelemetry.h"
+#include "Runtime/OGApplicationLifecycleState.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
 #include "Runtime/OGFoundationStrategicRuntime.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
 #include "Runtime/OGOptionalPackageHost.h"
+#include "Runtime/OGPlayerRetainedContentRevision.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "OGGameCoreSubsystem.generated.h"
 
 struct FOGCombatPhaseTransitionWitness;
+struct FOGExistentialContinuityView;
 
 struct FOGWorldPhysicalContact;
 
@@ -122,6 +128,14 @@ public:
         FString& OutError,
         bool* OutPriorWorldRetired = nullptr);
 
+    /** Spoiler-safe state of the actual local protagonist, independent of the
+     * currently selected owned body. No terminal state is inferred from 0 HP. */
+    bool ReadLocalContinuity(FOGExistentialContinuityView& Out,FString& Error) const;
+    /** Explicit terminal-only new World flow. The ended World is exported to a
+     * nonrotating protected history before the existing retirement path runs. */
+    bool StartWorldAfterTerminal(const FOGEntityId& ExpectedTerminalReceipt,
+        FString& OutArchive,FString& Error,bool* OutPriorWorldRetired=nullptr);
+
     UFUNCTION(BlueprintPure, Category = "OfflineGame|Performance")
     FOGPerformanceTelemetrySnapshot GetPerformanceTelemetry() const
     {
@@ -206,11 +220,26 @@ public:
     /** Rebind notification is presentation-only and releases no gameplay event/reward. */
     bool CompleteNativeWorldRecovery(FString& Error);
     UPROPERTY(BlueprintReadOnly,Category="OfflineGame|Combat|Recovery") FString NativeEncounterRecoveryStatus;
-    const FOGTurnBattle* GetOwnedLuminousTurnBattle() const { return OwnedLuminousTurnBattle.Get(); }
+    /** The one admitted native encounter, independent of character or content. */
+    const FOGTurnBattle* GetOwnedNativeEncounter() const { return OwnedLuminousTurnBattle.Get(); }
+    /** Historical API retained for existing receiver compatibility. */
+    const FOGTurnBattle* GetOwnedLuminousTurnBattle() const { return GetOwnedNativeEncounter(); }
     /** Generic definition-based entry; resolved participants retain their existing canonical identities. */
     bool StartOwnedNativeEncounter(const UOGNativeEncounterDefinition& Definition,
         const TArray<FOGResolvedEncounterParticipant>& Participants,const FOGEntityId& Ruler,
         FOGIdentityExclusivityContext IdentityContext,FString& Error,FName RecoveryProvider=NAME_None);
+    bool ReadCombatHistory(TArray<FOGCombatHistoryView>& Out,FString& Error) const;
+    bool OpenHistoricalCombatReplay(const FOGEntityId& Battle,EOGHistoricalTeamMode Mode,FString& Error);
+    bool ReadSavedHistoricalExercises(TArray<FOGHistoricalExerciseView>& Out,FString& Error) const;
+    bool ResumeHistoricalExercise(const FOGEntityId& Session,FString& Error);
+    bool RemoveSavedHistoricalExercise(const FOGEntityId& Session,FString& Error);
+    void CloseHistoricalCombatReplay();
+    const FOGHistoricalCombatReplay* GetHistoricalCombatReplay() const { return HistoricalCombatReplay.Get(); }
+    bool SubmitHistoricalReplayCommand(const FOGEntityId& Source,const FOGContentId& Skill,
+        const TArray<FOGEntityId>& Targets,FString& Error);
+    bool AdvanceHistoricalReplayOpponent(FString& Error);
+    bool PreviewCanonicalRematch(const FOGEntityId& History,FOGCanonicalRematchPreview& Out,FString& Error) const;
+    bool StartCanonicalRematch(const FOGEntityId& History,const FString& Confirmation,FString& Error);
     bool SetOwnedCombatExecutionMode(const FOGContentId& PhaseEdgeId,FString& Error);
     bool CanSetOwnedCombatExecutionMode(const FOGContentId& PhaseEdgeId,FString& Error) const;
     bool CancelOwnedWorldAbility(const FOGEntityId& CastId,FString& Error);
@@ -281,6 +310,13 @@ public:
     bool ExecuteWorldStrategicCommand(const FOGWorldStrategicCommand& Command,
         FOGWorldStrategicCommandResult& OutResult, FString& OutError);
 
+    bool PreviewAcquisitionPlan(const FOGAcquisitionPlanRequest&,FOGAcquisitionPlanPreview&,FString&) const;
+    bool StartAcquisitionPlan(const FOGAcquisitionPlanRequest&,const FString& ConfirmationToken,FOGAcquisitionPlanView&,FString&);
+    bool AdvanceAcquisitionPlan(const FOGEntityId& Plan,int64 ExpectedCompleted,FOGAcquisitionPlanView&,
+        TArray<FOGGachaPullResult>&,FString&);
+    bool ReadAcquisitionPlans(TArray<FOGAcquisitionPlanView>&,FString&) const;
+    bool ChangeAcquisitionPlanState(const FOGEntityId& Plan,bool bCancel,FOGAcquisitionPlanView&,FString&);
+
     // The installation host supplies byte/provenance and external-residency authority.
     // Imported world/package metadata cannot authorize physical mounting.
     bool ConfigureOptionalPackageHost(FOGOptionalPackageHostCallbacks Callbacks, FString& OutError);
@@ -288,9 +324,20 @@ public:
     // installation data, never from an imported world/package record.
     bool InstallVerifiedOptionalPackage(const FOGTrustedOptionalPackageInstall& Expected,
         const FString& SourcePak, FString& OutInstallUri, FString& OutError);
+    /** Untrusted delivery entry: signature, exact installed APK and cooked registry are required. */
+    bool InstallAuthenticatedOptionalPackage(const FString& Envelope,const FString& SourcePak,
+        FString& OutInstallUri,FString& OutError);
     /** Restore a retained native-authorized revision and its dependency declaration; no save replacement. */
     bool RestoreVerifiedOptionalPackageRevision(const FOGTrustedOptionalPackageInstall& Expected,
         FString& OutInstallUri,FString& OutError);
+    bool ListPlayerRetainedPackageRevisions(const FOGContentId& PackageId,
+        TArray<FOGPlayerRetainedRevision>& Out,FString& Error) const;
+    bool RestorePlayerRetainedPackageRevision(const FOGContentId& PackageId,
+        const FOGPlayerRetainedRevision& Reviewed,FString& Error);
+    /** Repair an exact, inactive, already authenticated revision from a user-selected file.
+     * The file supplies bytes, never the trusted expected identity or manifest. */
+    bool RepairPlayerRetainedPackageFile(const FOGContentId& PackageId,
+        const FOGPlayerRetainedRevision& Reviewed,const FString& SourcePak,FString& Error);
     /** Explicit activation, independent of byte installation and owned history. */
     bool ActivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
     bool DeactivateInstalledDefinitionPackage(const FOGContentId& PackageId,FString& OutError);
@@ -307,6 +354,8 @@ public:
     }
 
 private:
+    bool PrepareAcquisitionCommand(FOGEntityId& Ruler,FString& Error);
+    bool bSubmittingAcquisitionPlan=false;
     friend class UOGNativeWorldProjectileSubsystem;
     bool LaunchNativeWorldProjectile(UOGNativeWorldProjectileSubsystem& Owner,AOGNativeWorldProjectile& Actor,FString& Error);
     bool ResolveNativeWorldProjectileContact(UOGNativeWorldProjectileSubsystem& Owner,AOGNativeWorldProjectile& Actor,FString& Error);
@@ -409,9 +458,20 @@ private:
     void HandleApplicationWillEnterBackground();
     void HandleApplicationHasEnteredForeground();
     bool PrepareCanonicalRecoveryCapture(FString& OutError);
+    bool ClearCanonicalWorldInternal(bool DeleteBackups,FString& Error,bool* Retired,
+        const FOGEntityId& TerminalReceipt,FString* OutArchive);
+    bool PreserveTerminalHistory(const FOGEntityId& TerminalReceipt,int64 Tick,
+        FString& OutArchive,FString& Error);
+    bool bStartingTerminalWorld=false;
+    TUniquePtr<FOGHistoricalCombatReplay> HistoricalCombatReplay;
+    bool bSubmittingHistoricalReplay=false;
+    FOGEntityId PendingCanonicalRematchHistory;
+    FString PendingCanonicalRematchConfirmation;
     bool CreateSettledManualRecoverySnapshot(FString& OutSnapshotPath, FString& OutError);
     bool CheckpointPlayerWorldState(FString& OutError);
-    void CheckpointForLifecycleBoundary(const TCHAR* BoundaryName);
+    bool CheckpointForLifecycleBoundary(const TCHAR* BoundaryName);
+    void EnterApplicationSuspension(EOGApplicationSuspensionReason Reason,const TCHAR* BoundaryName);
+    void LeaveApplicationSuspension(EOGApplicationSuspensionReason Reason,const TCHAR* BoundaryName);
     void QueueAutomaticExternalBackup();
     void VerifyCoreAfterResume(const TCHAR* BoundaryName);
 
@@ -560,6 +620,8 @@ private:
     // Retained across a failed teardown: no live simulation until the old runtime is fully released.
     bool bReleasingCanonicalRuntime = false;
     bool bCanonicalReleaseCallInProgress = false;
-    bool bApplicationBackgrounded = false;
+    FOGApplicationLifecycleState ApplicationLifecycle;
+    bool bLifecycleCheckpointPending = false;
+    bool bSkipNextPerformanceSample = false;
     bool bCanonicalClockNeedsCatchup = false;
 };

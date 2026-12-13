@@ -5,10 +5,16 @@
 #include "Components/Button.h"
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "UI/OGUiViewModels.h"
+#include "UI/OGNativeUiContent.h"
+#include "UI/OGNativeContentLibrary.h"
+#include "Runtime/OGPlayerRetainedContentRevision.h"
+#include "UI/OGGate12ExploredMapWidget.h"
+#include "World/OGDomainManagement.h"
+#include "UI/OGNativeRecordsPresentation.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "Narrative/OGNarrativeService.h"
 #include "Types/SlateEnums.h"
-#include "Objects/OGObjectActionDefinition.h"
+#include "Objects/OGObjectActionService.h"
 #include "World/OGInventoryStorageService.h"
 #include "World/OGRulerDiplomacyService.h"
 #include "World/OGGatheringDispatch.h"
@@ -33,6 +39,14 @@ class UTexture2D;
 class FOGDefinitionConsumerLease;
 class UHorizontalBox;
 class UUniformGridPanel;
+class UScrollBox;
+class UWrapBox;
+class UOGNativePresentationBackdrop;
+class UOGNativeLogisticsWidget;
+class UOGNativeMilitaryWidget;
+class UOGNativeDomainConceptWidget;
+class UOGNativeAcquisitionPlanWidget;
+class UEditableTextBox;
 class UOGGate12CharacterVisualCatalog;
 class AOGGate12CharacterPreviewStage;
 class UOGGate12RulerSessionSubsystem;
@@ -110,6 +124,7 @@ protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
     virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
+    virtual FReply NativeOnKeyDown(const FGeometry& Geometry, const FKeyEvent& KeyEvent) override;
 
 private:
     FOGOptionalPackageHost* GetVisualPackageHost() const;
@@ -143,6 +158,43 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UVerticalBox> Content;
+    UPROPERTY(Transient) TObjectPtr<UScrollBox> PageScroll;
+    UPROPERTY(Transient) TObjectPtr<USizeBox> HomeSceneBounds;
+    UPROPERTY(Transient) TObjectPtr<UOGNativePresentationBackdrop> HomeScene;
+    TMap<FString,float> PageScrollOffsets;
+    FString CurrentPageKey;
+    bool bRestorePageScroll = false;
+    bool bLastLayoutWide = false;
+    FName PlayerActionContext;
+    FString NavigationKey() const;
+    void SavePageScroll();
+    void NavigateBack();
+    void AddCompactAction(UWrapBox* Parent,const FString& Caption,const FString& Action,bool Selected=false);
+    void BuildRosterControls();
+    void RefreshRosterFilterChoices();
+    bool MatchesRosterFilters(const FOGRosterIdentityViewModel& Identity) const;
+    bool HandleRosterControl(const FString& Action);
+    void BuildManifestationManagement(const FOGRosterIdentityViewModel& Identity,const FOGRosterManifestationViewModel& Selected,UVerticalBox* Parent);
+    bool HandleManifestationManagement(const FString& Action);
+    UFUNCTION() void CommitManifestationLabel(const FText& Text,ETextCommit::Type Method);
+    FOGContentId ManagementIdentity;
+    FOGEntityId ManagementManifestation;
+    UPROPERTY(Transient) TObjectPtr<UEditableTextBox> ManifestationLabelEditor;
+    void BuildCharacterSections(UVerticalBox* Parent,const FOGRosterIdentityViewModel& Identity,const FOGRosterManifestationViewModel& Selected);
+    void BuildCharacterSkillRows();
+    void BuildCharacterComparison(UVerticalBox* Parent,const FOGRosterIdentityViewModel& Identity,const FOGRosterManifestationViewModel& Selected);
+    bool HandleCharacterSectionAction(const FString& Action);
+    UFUNCTION() void HandleCharacterSkillSearch(const FText& Search);
+    int32 CharacterSection=0; // overview, skills, equipment, progression, forms, Manifestations, history, Classes
+    FString CharacterSkillQuery;
+    FName CharacterSkillState;
+    int32 CharacterSkillVisibleCount=24; // visible rows, never a learned-skill limit
+    int32 CharacterContestVisibleCount=12; // presentation page, never a contest-history limit
+    FOGEntityId CharacterSectionManifestation,ComparedManifestation;
+    FOGWorldEventCursor CharacterHistoryBefore,CharacterHistoryNext;
+    TArray<FOGWorldEventCursor> CharacterHistoryBack;
+    UPROPERTY(Transient) TObjectPtr<UVerticalBox> CharacterSkillRows;
+    UPROPERTY(Transient) TObjectPtr<UTextBlock> CharacterSkillSummary;
 
     // The Characters destination fills the full available portrait area.
     // Updated only on a genuine geometry change, not every frame.
@@ -167,8 +219,18 @@ private:
 
     FString RosterSearchQuery;
     float LastRosterLayoutWidth=0.f;
-    int32 RosterSortMode = 0; // 0 name, 1 selected level, 2 owned copies
+    int32 RosterSortMode = 0; // name, rank, class, rarity, World Fantasm, level, Manifestations
+    bool bRosterDescending = false;
+    bool bRosterFiltersOpen = false;
+    bool bRosterFavoritesOnly = false;
+    bool bRosterProtectedOnly = false;
+    int32 RosterColumns = 3;
+    FOGContentId RosterRankFilter, RosterClassFilter, RosterFantasmFilter;
+    FName RosterRarityFilter;
+    TArray<FOGNativeUiLabel> RosterRankOptions, RosterClassOptions, RosterFantasmOptions;
+    TArray<FName> RosterRarityOptions;
     int32 OpenIdentityIndex = INDEX_NONE;
+    FOGContentId OpenIdentityStableId;
     // UI preference only: never changes wardrobe, ownership, or world state.
     bool bPrefer3DCharacterPresentation = false;
     // Diagnostic artwork viewer only; not a real owned Manifestation.
@@ -178,10 +240,87 @@ private:
     TMap<FOGContentId,FOGContentPackageRecord> VisibleContentPackages;
     FOGEntityId ContentPackageRulerId;
     FString ContentPackageFeedback;
+    // Untrusted staged Android documents; never canonical installation authority.
+    FString ContentDeliveryStage;
     bool bContentPackageCommandInFlight=false;
     bool bContentPackagesRefresh=false;
+    FOGNativeContentLibrary ContentLibrary;
+    FOGNativeContentDisableReview ContentDisableReview;
+    FOGContentId ExpandedContentPackage;
+    FOGContentId RetainedContentTarget;
+    FOGContentPackageRecord RetainedContentCurrent;
+    TArray<FOGPlayerRetainedRevision> RetainedContentChoices;
+    int32 PendingRetainedContentChoice=INDEX_NONE;
+    FGuid RetainedContentReviewToken;
+    FString ExternalContentSource;
+    FString ExternalContentStage;
+    bool bExternalContentReview=false;
+    void ClearExternalContentReview();
+    UFUNCTION() void HandleExternalContentSource(const FText& Source);
+    FString ContentPackageSearch;
+    FString ContentPackageFocusAction;
+    FName ContentPackageGroup;
+    int32 ContentPackageStateFilter=0;
+    int32 ContentPackageVisibleLimit=24;
+    float LastContentLibraryWidth=0.f;
+    TWeakObjectPtr<UVerticalBox> ContentPackageRows;
+    TWeakObjectPtr<UTextBlock> ContentPackageSummary;
+    TWeakObjectPtr<UOGDefinitionLibrary> ContentObservedLibrary;
+    FDelegateHandle ContentLibraryHandle;
+    FOGEntityId TerritoryStrategyRuler;
+    UPROPERTY(Transient) TObjectPtr<UOGNativeLogisticsWidget> NativeLogisticsPanel;
+    UPROPERTY(Transient) TObjectPtr<UOGNativeMilitaryWidget> NativeMilitaryPanel;
+    UPROPERTY(Transient) TObjectPtr<UOGNativeDomainConceptWidget> NativeDomainConceptPanel;
+    int32 TerritorySection=0;
+    bool bTerritoryDomainsOnly=false;
+    bool bTerritoryCommandBusy=false;
+    FString TerritorySearch;
+    FString TerritoryFeedback;
+    TMap<FOGEntityId,FText> TerritoryNames;
+    TMap<FOGEntityId,FOGTerritorySummaryViewModel> TerritoryChoices;
+    TWeakObjectPtr<UVerticalBox> TerritoryHoldingRows;
+    FOGExploredMapViewState TerritoryMapView;
+    // Atlas navigation is scoped to the current Ruler. Never a source of discovery.
+    bool bAtlasTrail=false;
+    FOGEntityId AtlasSite,AtlasReality;
+    int32 AtlasPage=0;
+    FString AtlasSearch;
+    UPROPERTY(Transient) TObjectPtr<UEditableTextBox> AtlasSearchEditor;
+    UFUNCTION() void CommitAtlasSearch(const FText& Search,ETextCommit::Type Method);
+    TArray<FOGEntityId> AtlasTrail;
+    int32 TerritoryHoldingPage=0;
+    TSet<FOGEntityId> AtlasLinks,AtlasRealities;
+    void BuildTerritoryAtlas(UOGGate12RulerSessionSubsystem& Session);
+    TMap<FOGEntityId,FOGDomainCoreRecord> VisibleDomainCores;
+    FOGEntityId SelectedDomainCore;
+    FOGEntityId SelectedDomainTarget;
+    FOGContentId SelectedDomainConstruction;
+    TMap<FString,FOGEntityId> DomainTargetOptions;
+    TSet<FOGContentId> VisibleGenesisProfiles;
+    FName PendingTerritoryAction;
+    FOGEntityId PendingTerritoryRequest;
+    FOGDomainOperationReview PendingDomainOperation;
+    FOGDomainGenesisReview PendingDomainGenesis;
     FOGEntityId ExpandedReportId;
     FOGEntityId ExpandedReportOwner;
+    FOGEntityId NativeRecordsRuler;
+    TMap<int32,FOGNativeRecordsQuery> NativeRecordsQueries;
+    TArray<FOGNativeRecordRow> NativeRecordEntries;
+    TMap<FOGEntityId,FOGReportRecord> NativeRecordReports;
+    TWeakObjectPtr<UVerticalBox> NativeRecordRows;
+    TWeakObjectPtr<UEditableTextBox> NativeRecordSearchWidget;
+    FOGWorldEventCursor NativeRecordsBefore,NativeRecordsNext;
+    TArray<FOGWorldEventCursor> NativeRecordsBack;
+    FOGKnowledgeFactCursor NativeKnowledgeBefore,NativeKnowledgeNext;
+    TArray<FOGKnowledgeFactCursor> NativeKnowledgeBack;
+    FString OpenNativeRecordKey;
+    FOGEntityId OpenNativeSourceEvent;
+    FString NativeRecordsFeedback;
+    FString NativeRecordFocusAction;
+    int32 NativeRecordsSection=-1;
+    int32 NativeRecordsVisibleLimit=24;
+    int32 NativeReportStatus=0;
+    bool bNativeRecordCommandBusy=false;
     FOGEntityId GachaContextRulerId;
     FOGContentId GachaContextBannerId;
     TArray<FOGContentId> VisibleGachaBannerIds;
@@ -239,6 +378,12 @@ private:
     FOGContentId DevelopmentSessionIdentityId;
     FOGEntityId DevelopmentSessionManifestationId;
     FString DevelopmentFeedback;
+    FOGContentId ExpandedDevelopmentOption;
+    FString DevelopmentSearch;
+    int32 DevelopmentStatusFilter=0;
+    int32 DevelopmentPage=0;
+    UPROPERTY(Transient) TObjectPtr<UEditableTextBox> DevelopmentSearchEditor;
+    UFUNCTION() void CommitDevelopmentSearch(const FText& Search,ETextCommit::Type Method);
     FString DevelopmentRefreshWarning;
     bool bDevelopmentFeedbackError = false;
     bool bDevelopmentCommandInFlight = false;
@@ -246,6 +391,14 @@ private:
     // Inventory utility page and review are transient presentation only.
     bool bInventoryOpen = false;
     bool bInventoryTargetPicker = false;
+    int32 InventorySection = 0;
+    int32 InventoryFilter = 0;
+    int32 InventoryPage = 0;
+    int32 InventoryActionFilter = 0;
+    FString InventorySearch;
+    TWeakObjectPtr<UVerticalBox> InventoryItemRows;
+    UFUNCTION() void HandleInventorySearchChanged(const FText& Text);
+    void RebuildInventoryItemRows();
     FOGEntityId InventorySelectedItemId;
     FOGEntityId InventoryContextRulerId;
     FOGContentId InventoryContextIdentityId;
@@ -254,6 +407,11 @@ private:
     FOGEntityId PendingStorageRequestId;
     FOGObjectActionPreview PendingObjectReview;
     FOGEntityId PendingObjectRequestId;
+    FOGOwnedObjectWorkView PendingWorkReview;
+    FOGEntityId PendingWorkRequestId;
+    bool bPendingWorkCollect=false;
+    FOGWorldEventCursor WorkBefore,WorkNext;
+    TArray<FOGWorldEventCursor> WorkBack;
     FOGEntityId ObjectActionCounterpartyId;
     TWeakObjectPtr<UOGObjectOfferDefinitionReceiver> WorldObjectOfferReceiver;
     FGuid WorldObjectOfferLease;
@@ -276,6 +434,11 @@ private:
     FString NarrativeCodexSearch;
     FName NarrativeCodexCategory = NAME_None;
     TWeakObjectPtr<UVerticalBox> NarrativeCodexRows;
+    FOGEntityId CodexRulerId;
+    FOGContentId ExpandedCodexEntry;
+    TSet<FOGContentId> VisibleCodexEntries;
+    int32 CodexPage=0;
+    void HandleCodexAction(const FString& Action);
     FOGWorldEventCursor NarrativeMemoryBefore;
     FOGWorldEventCursor NarrativeMemoryNext;
     FOGContentId OpenNarrativeQuestId;
@@ -291,6 +454,7 @@ private:
     void BuildHome();
     void BuildGacha();
     void BuildGachaPortrait();
+    UPROPERTY(Transient) TObjectPtr<UOGNativeAcquisitionPlanWidget> AcquisitionPlanPanel;
     void HandleGachaAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void ResetGachaUi();
     void ReleaseGachaArtwork();
@@ -327,7 +491,7 @@ private:
     void HandleRosterSearchChanged(const FText& NewText);
     void BuildCharacterDetail();
     void BuildCharacterDevelopment(const FOGRosterIdentityViewModel& Identity,
-        const FOGRosterManifestationViewModel* Manifestation);
+        const FOGRosterManifestationViewModel* Manifestation,UVerticalBox* Parent);
     void AddDevelopmentPreview(UVerticalBox* Parent,
         const FOGCharacterDevelopmentPreview& Preview);
     void HandleDevelopmentAction(const FString& Action,
@@ -339,6 +503,7 @@ private:
     void BuildStorage(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session,
         const FOGEntityId& SelectedItem);
     void BuildObjectActions(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session);
+    void BuildProduction(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session);
     void BuildEquipmentReview(UVerticalBox* Parent, const FOGOwnedEquipmentPreview& Review);
     void HandleInventoryAction(const FString& Action, UOGGate12RulerSessionSubsystem& Session);
     void ClearInventoryReview();
@@ -355,9 +520,26 @@ private:
     void LoadSelectedPresentationPreference(const UOGGate12RulerSessionSubsystem* Session, FString& OutError);
     void BuildRecords();
     void BuildContentPackages(UOGGate12RulerSessionSubsystem& Session);
+    void RefreshContentPackages();
+    void RebuildContentPackageRows();
+    void RestoreContentPackageFocus();
+    void ResetContentPackages();
+    void ClearContentPackageReview();
+    UFUNCTION() void HandleContentPackageSearch(const FText& Search);
+    UFUNCTION() void HandleContentPackageCategory(FString Selected,ESelectInfo::Type Selection);
+    UFUNCTION() void HandleContentPackageState(FString Selected,ESelectInfo::Type Selection);
     void HandleContentPackageReleaseEvents(const TArray<FOGWorldEvent>& Events);
     void HandleContentPackageAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void BuildNarrativeJournal();
+    void BuildNativeRecords(UVerticalBox* Parent,UOGGate12RulerSessionSubsystem& Session);
+    void RebuildNativeRecordRows();
+    void ResetNativeRecords();
+    void ResetNativeRecordPage();
+    void RestoreNativeRecordFocus();
+    UFUNCTION() void HandleNativeRecordSearch(const FText& Search);
+    UFUNCTION() void HandleNativeRecordCategory(FString Selected,ESelectInfo::Type Selection);
+    UFUNCTION() void HandleNativeRecordState(FString Selected,ESelectInfo::Type Selection);
+    void HandleNativeRecordAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void BuildNarrativeCodex(UVerticalBox* Parent);
     void RebuildNarrativeCodexRows();
     UFUNCTION()
@@ -368,6 +550,17 @@ private:
     void ClearNarrativeReview();
     void ResetNarrativePage();
     void BuildTerritory();
+    void ResetTerritoryStrategy();
+    void ClearTerritoryStrategyReview();
+    void HandleDomainConstructionApplied();
+    void SaveTerritoryMapView();
+    void RebuildTerritoryHoldingRows();
+    UFUNCTION() void HandleTerritorySearch(const FText& Search);
+    UFUNCTION() void HandleDomainTarget(FString Selected,ESelectInfo::Type Selection);
+    void BuildDomainManagement(UOGGate12RulerSessionSubsystem& Session,const FOGTerritorySummaryViewModel& Holding);
+    void BuildTerritoryMilitary(const UOGGate12RulerSessionSubsystem& Session,const FOGTerritorySummaryViewModel& Holding);
+    void BuildTerritoryLogistics(const UOGGate12RulerSessionSubsystem& Session,const FOGTerritorySummaryViewModel& Holding);
+    void HandleTerritoryStrategyAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void BuildGathering(UOGGate12RulerSessionSubsystem& Session,const FOGTerritorySummaryViewModel& Holding);
     void HandleGatheringAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
     void ResetGathering();

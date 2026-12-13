@@ -39,6 +39,10 @@ struct OFFLINEGAME_API FOGCharacterAppearancePart
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Morphs")
     TArray<FName> MorphTargets;
 
+    /** Semantic selectors used by pose masks, chains and motion matching. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
+    TArray<FName> MotionTags;
+
     /** Relative to the component's authored attachment root. No implicit yaw/offset. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance")
     FTransform ComponentTransform = FTransform::Identity;
@@ -107,6 +111,19 @@ struct OFFLINEGAME_API FOGCharacterAppearanceWardrobe
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Motion")
     TArray<FName> Capabilities;
+
+    /** Source identities mapped into this wardrobe's actual rigs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Motion")
+    TMap<FName,FName> SourceBoneAliases;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Motion")
+    TMap<FName,FName> SourceMorphAliases;
+
+    /** Opt-in proportional local translation. Values are original measured
+     * parent-to-joint rest lengths in source rig centimeters, keyed by source
+     * bone. Unlisted tracks retain their decoded local displacement. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Motion")
+    TMap<FName,double> SourceSegmentLengths;
 
     /** Opt-in only; actual complete topology/rest poses must also match across parts. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Motion")

@@ -21,8 +21,8 @@ class LogisticsRouteAsOfTests(unittest.TestCase):
         self.assertIn("Exact != LexToString(Written)", read)
         self.assertIn("Written < OutRoute.LatestKnownWorldTick", read)
         consumer = (ROOT / "Objects/OGMerchantRestock.cpp").read_text()
-        self.assertIn("Route.LatestKnownWorldTick > Tick", consumer)
-        self.assertLess(consumer.index("Route.LatestKnownWorldTick > Tick"), consumer.index("FOGPhysicalItemStack::Take("))
+        self.assertIn("Route.LatestKnownWorldTick>Tick", consumer)
+        self.assertLess(consumer.index("Route.LatestKnownWorldTick>Tick"), consumer.index("FOGCivilizationLogisticsService(Store).StartShipment("))
 
 
 if __name__ == "__main__":

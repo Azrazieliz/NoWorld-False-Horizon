@@ -12,6 +12,9 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Engine/GameInstance.h"
+#include "Components/PrimitiveComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -118,14 +121,23 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
             bool bExpressionIndeterminate=false;
             for (const auto& F:P.Factors)
             {
-                if (F.FactorId!=C.Id || F.PurityBps<C.MinimumPurityBps ||
-                    F.MaturityBps<C.MinimumMaturityBps || F.CompletenessBps<C.MinimumCompletenessBps) continue;
+                if (F.FactorId!=C.Id) continue;
                 if (AsOfWorldTick.IsSet())
                 {
                     const int64 Tick=AsOfWorldTick.GetValue();
                     if (F.AcquiredWorldTick<0)
                         return Fail(Error,TEXT("Canonical Factor has an invalid acquisition clock."));
                     if (F.AcquiredWorldTick>Tick) continue;
+                    if (C.MinimumPurityBps>0 || C.MinimumMaturityBps>0 || C.MinimumCompletenessBps>0)
+                    {
+                        TSharedPtr<FJsonObject> State; FString Clock; int64 Observed=0;
+                        if (!F.StateJson.IsEmpty() && (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(F.StateJson),State) || !State))
+                            return Fail(Error,TEXT("Factor development lacks a readable observation."));
+                        if (State && State->HasField(TEXT("development_observed_world_tick_exact")) &&
+                            (!State->TryGetStringField(TEXT("development_observed_world_tick_exact"),Clock) ||
+                                !LexTryParseString(Observed,*Clock) || LexToString(Observed)!=Clock || Observed<F.AcquiredWorldTick || Observed>Tick))
+                        { bExpressionIndeterminate=true; continue; }
+                    }
                     // Emphasis is mutable, unlike possession. A zero minimum
                     // deliberately leaves other owned Factors causally active.
                     if (C.MinimumExpressionBps>0)
@@ -139,10 +151,12 @@ bool ConditionMatches(const FOGConstitutionCondition& C,const FOGFoundationChara
                         { bExpressionIndeterminate=true; continue; }
                     }
                 }
+                if (F.PurityBps<C.MinimumPurityBps || F.MaturityBps<C.MinimumMaturityBps ||
+                    F.CompletenessBps<C.MinimumCompletenessBps) continue;
                 Match |= F.ExpressionWeightBps>=C.MinimumExpressionBps;
             }
             if (!Match && bExpressionIndeterminate)
-                return Fail(Error,TEXT("Current Factor emphasis cannot establish earlier physical capability."));
+                return Fail(Error,TEXT("Current Factor quality or emphasis cannot establish earlier physical capability."));
         }
         break;
     case EOGConstitutionConditionKind::Class:
@@ -337,7 +351,24 @@ bool UOGCharacterConstitutionDefinition::ValidateDefinition_Implementation(FStri
     TArray<int32> Order;
     if (!PartOrder(Parts,Order,Error)) return false;
     TSet<FOGContentId> PartIds,ClaimIds;
-    for (const auto& Part:Parts) PartIds.Add(Part.PartId);
+    TSet<FName> NativeTags;
+    for (const auto& Part:Parts)
+    {
+        PartIds.Add(Part.PartId);
+        for (const auto& Tag:Part.NativePartTags)
+        {
+            if (Tag.IsNone() || NativeTags.Contains(Tag))
+                return Fail(Error,TEXT("A modular body requires distinct native part identities."));
+            NativeTags.Add(Tag);
+        }
+        TSet<FOGContentId> Slots;
+        for (const auto& Slot:Part.SupportedEquipmentSlots)
+        {
+            if (!Slot.IsValid() || Slots.Contains(Slot))
+                return Fail(Error,TEXT("An anatomical support requires distinct authored slots."));
+            Slots.Add(Slot);
+        }
+    }
     for (const auto& Claim:Claims)
     {
         const auto& Id=Claim.Priority.SourceRuleId;
@@ -423,6 +454,9 @@ bool UOGCharacterConstitutionDefinition::Evaluate(const FOGFoundationCharacterPh
         Present.Add(Part.PartId);
         for (FName Id:Part.ProvidedCapabilities) Capabilities.Add(Id);
     }
+    for (const auto& Part:Parts)
+        if (!Present.Contains(Part.PartId))
+            for (const auto& Slot:Part.SupportedEquipmentSlots) Candidate.UnavailableEquipmentSlots.Add(Slot);
     TMap<FName,TArray<const FOGConstitutionClaim*>> ByCapability;
     for (const auto* Claim:FunctionClaims)
     {
@@ -571,6 +605,7 @@ bool UOGCharacterConstitutionReceiver::PrepareDefinition_Implementation(UDataAss
         Physical.EntityKind!=Context.EntityKind ||
         (Physical.bHasManifestation && !FOGCharacterProgressionService::ValidateCurrentVersionAt(*Store,Physical.Manifestation,Tick,Error)) ||
         !Definition->Evaluate(Physical,Projection,Error,&Observer,TOptional<int64>(Tick),Store)) return false;
+    if (!PrepareParts(*Definition,Error)) return false;
     Prepared=Definition; Core=Runtime; bTraversalExpected=Components.Num()==1;
     Traversal=bTraversalExpected?Components[0]:nullptr;
     BoundContext=Context; Cached=MoveTemp(Projection); bHasCache=false; return true;
@@ -578,6 +613,16 @@ bool UOGCharacterConstitutionReceiver::PrepareDefinition_Implementation(UDataAss
 void UOGCharacterConstitutionReceiver::ActivateDefinition_Implementation()
 {
     if (!Prepared || !Core.IsValid() || (bTraversalExpected && !Traversal.IsValid())) return;
+    // A previous receiver can still own these components while preparing.
+    // Snapshot only after the previous binding has restored its own flags.
+    for (auto& Part:NativeParts)
+    {
+        auto* Primitive=Part.Component.Get();
+        if (!Primitive || !Primitive->IsRegistered() || Primitive->IsSimulatingPhysics()) return;
+        Part.bVisible=Primitive->GetVisibleFlag();
+        Part.Collision=Primitive->GetCollisionEnabled();
+        if (Part.Collision!=ECollisionEnabled::NoCollision && Part.Collision!=ECollisionEnabled::QueryOnly) return;
+    }
     bActive=!bTraversalExpected || Traversal->AttachConstitution(this);
     FString Error;
     if (bActive && !RefreshProjection(Error))
@@ -629,6 +674,7 @@ bool UOGCharacterConstitutionReceiver::RefreshProjection(FString& Error)
     FOGCanonicalReadStamp After;
     if (HasStamp && (!Store->TryGetCanonicalReadStamp(After) || After!=Stamp))
         return Fail(Error,TEXT("Canonical state changed during constitution projection."));
+    if (!PublishParts(Cached,Error)) return false;
     CachedStore=Store; CachedStamp=Stamp; CachedLibraryRevision=Revision; CachedWorldTick=Tick; bHasCache=HasStamp;
     return true;
 }
@@ -651,8 +697,99 @@ TArray<FName> UOGCharacterConstitutionReceiver::ReadCapabilities()
 void UOGCharacterConstitutionReceiver::ReleaseDefinition_Implementation()
 {
     if (Traversal.IsValid()) Traversal->DetachConstitution(this);
-    bActive=false; bHasCache=false; bTraversalExpected=false; Cached={}; CachedStore=nullptr;
+    bActive=false;
+    if (bPartsInstalled)
+        for (const auto& Part:NativeParts)
+            if (auto* Primitive=Part.Component.Get())
+            {
+                Primitive->SetVisibility(Part.bVisible,false);
+                Primitive->SetCollisionEnabled(Part.Collision);
+            }
+    NativeParts.Reset(); bPartsInstalled=false;
+    bHasCache=false; bTraversalExpected=false; Cached={}; CachedStore=nullptr;
     Prepared=nullptr; Traversal.Reset(); Core.Reset();
 }
 void UOGCharacterConstitutionReceiver::EndPlay(const EEndPlayReason::Type Reason)
 { ReleaseDefinition(); Super::EndPlay(Reason); }
+
+bool UOGCharacterConstitutionReceiver::PrepareParts(const UOGCharacterConstitutionDefinition& Definition,FString& Error)
+{
+    NativeParts.Reset();
+    TArray<UPrimitiveComponent*> Primitives;
+    GetOwner()->GetComponents(Primitives);
+    TSet<UPrimitiveComponent*> Seen;
+    for (const auto& Part:Definition.Parts)
+        for (const auto& Tag:Part.NativePartTags)
+        {
+            UPrimitiveComponent* Selected=nullptr;
+            for (auto* Primitive:Primitives)
+            {
+                if (!IsValid(Primitive) || !Primitive->ComponentHasTag(Tag)) continue;
+                if (Selected) return Fail(Error,TEXT("A modular part tag matches multiple primitives."));
+                Selected=Primitive;
+            }
+            if (!Selected || !Selected->IsRegistered() || Selected==GetOwner()->GetRootComponent() ||
+                Selected->GetOwner()!=GetOwner() || !Selected->GetAttachParent() || Seen.Contains(Selected) ||
+                Selected->IsSimulatingPhysics() || Selected->GetGenerateOverlapEvents() ||
+                (Selected->GetCollisionEnabled()!=ECollisionEnabled::NoCollision &&
+                    Selected->GetCollisionEnabled()!=ECollisionEnabled::QueryOnly))
+                return Fail(Error,TEXT("A modular part needs its dedicated attached visual or query-only primitive."));
+            Seen.Add(Selected);
+            auto& Bound=NativeParts.AddDefaulted_GetRef();
+            Bound.Component=Selected; Bound.Id=Part.PartId; Bound.Tag=Tag;
+        }
+    return true;
+}
+
+bool UOGCharacterConstitutionReceiver::CanPublishPartTransition(const FOGCommittedCharacterConstitution& Before,
+    const FOGCommittedCharacterConstitution& After) const
+{
+    if (!IsConstitutionActive() || !Prepared || !bPartsInstalled ||
+        Before.DefinitionId!=Prepared->DefinitionId || After.DefinitionId!=Before.DefinitionId ||
+        Before.ProfileId!=BoundContext.ProfileId || After.ProfileId!=Before.ProfileId ||
+        Cached.PresentParts!=Before.Projection.PresentParts) return false;
+    for (const auto& Part:Prepared->Parts)
+    {
+        const bool Present=Before.Projection.PresentParts.Contains(Part.PartId);
+        if (Present==After.Projection.PresentParts.Contains(Part.PartId)) continue;
+        bool HasMesh=false;
+        for (const auto& Bound:NativeParts)
+        {
+            if (Bound.Id!=Part.PartId) continue;
+            const auto* Primitive=Bound.Component.Get();
+            if (!Primitive || !Primitive->IsRegistered() || Primitive->GetOwner()!=GetOwner() ||
+                !Primitive->ComponentHasTag(Bound.Tag) || !Primitive->GetAttachParent() ||
+                Primitive->IsSimulatingPhysics() || Primitive->GetGenerateOverlapEvents() ||
+                Primitive->GetVisibleFlag()!=(Present && Bound.bVisible) ||
+                Primitive->GetCollisionEnabled()!=(Present?Bound.Collision:ECollisionEnabled::NoCollision)) return false;
+            const auto* Static=Cast<UStaticMeshComponent>(Primitive);
+            const auto* Skeletal=Cast<USkeletalMeshComponent>(Primitive);
+            HasMesh|=Bound.bVisible && ((Static && Static->GetStaticMesh()) || (Skeletal && Skeletal->GetSkeletalMeshAsset()));
+        }
+        if (!HasMesh) return false;
+    }
+    return true;
+}
+
+bool UOGCharacterConstitutionReceiver::PublishParts(const FOGCharacterConstitutionProjection& Projection,FString& Error)
+{
+    if (NativeParts.IsEmpty()) return true;
+    for (const auto& Bound:NativeParts)
+    {
+        const auto* Primitive=Bound.Component.Get();
+        if (!Primitive || !Primitive->IsRegistered() || Primitive->GetOwner()!=GetOwner() ||
+            !Primitive->GetAttachParent() || !Primitive->ComponentHasTag(Bound.Tag) ||
+            Primitive->IsSimulatingPhysics() || Primitive->GetGenerateOverlapEvents())
+            return Fail(Error,TEXT("A native modular body has lost an exact part binding."));
+    }
+    bPartsInstalled=true;
+    for (const auto& Bound:NativeParts)
+    {
+        auto* Primitive=Bound.Component.Get();
+        const bool Present=Projection.PresentParts.Contains(Bound.Id);
+        const auto Collision=Present?Bound.Collision:ECollisionEnabled::NoCollision;
+        if (Primitive->GetCollisionEnabled()!=Collision) Primitive->SetCollisionEnabled(Collision);
+        if (Primitive->GetVisibleFlag()!=(Present && Bound.bVisible)) Primitive->SetVisibility(Present && Bound.bVisible,false);
+    }
+    return true;
+}

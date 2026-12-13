@@ -118,9 +118,10 @@ bool ApplyEquipment(IOGWorldStore& Store,const FOGEquipmentCatalog* AdmittedEqui
 {
     bool Found=false; FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Target.UnitEntityId,Found,Copy,Error)) return false;
-    if (!Found || Copy.IdentityId!=Target.IdentityId || Copy.ActiveVersionId!=Target.SkillSet.CurrentForm ||
+    if (!Found || Copy.ManifestationId!=Target.UnitEntityId || Copy.IdentityId!=Target.IdentityId || Copy.ActiveVersionId!=Target.SkillSet.CurrentForm ||
         !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)
     { Error=TEXT("This participant requires its own admitted equipment stat resolver."); return false; }
+    if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,Tick,Error)) return false;
     FOGEquipmentCatalog Published;
     // Never initiate bundle discovery/publication in an accepted action transaction.
     if (!AdmittedEquipment && !FOGEquipmentCatalog::LoadInstalled(Published,Error,false)) return false;

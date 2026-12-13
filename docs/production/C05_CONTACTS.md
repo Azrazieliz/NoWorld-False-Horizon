@@ -1,0 +1,7 @@
+# Campaign 05 physical contacts
+
+BodyPassRules and BodyPassCapacity opt an independent delivery into successive distinct eligible bodies. Each accepted native hit reuses the original action and pays its actual material cost to continue. An exhausted or unmatched delivery settles normally. Field interception, LOS, dodge and replacement remain authoritative. Practice is credited once per delivery. Checkpoint v27 retains recipient, material index, ordered observation and log sequence. Physical custody resumes the same frozen sweep with retained speed after publication.
+
+Source only. Still open are arbitrary solid traversal, field-directed motion, credit transfer and separate authority for delivery outside this encounter. Native qualification remains independent.
+
+Field sources may request bClipInterceptionToComposition and bReturnByMaterialResponse. The former evaluates the witnessed impact against all committed sphere, capsule and box inclusions and exclusions, with QueryAcceptedPoint available to presentation. This clips the mechanical interception only. The physical blocking component remains solid. A return uses the original projectile's compatible native material rule and remaining deflection allowance inside the interception transaction. Unmatched returns retire. Recovery distinguishes each returned contact from a terminal interception. Attribution remains with the launcher.

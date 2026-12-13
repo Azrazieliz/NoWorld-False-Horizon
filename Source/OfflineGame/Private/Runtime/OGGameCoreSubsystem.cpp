@@ -35,6 +35,7 @@
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "World/OGOwnedEquipmentService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Runtime/OGAuthenticatedPackageDelivery.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "World/OGWorldRegionManifest.h"
 #include "Combat/OGNativeCombatMechanism.h"
@@ -394,6 +395,17 @@ bool UOGGameCoreSubsystem::InstallVerifiedOptionalPackage(
     return true;
 }
 
+bool UOGGameCoreSubsystem::InstallAuthenticatedOptionalPackage(const FString& Envelope,const FString& SourcePak,
+    FString& OutInstallUri,FString& OutError)
+{
+    OutInstallUri.Reset(); OutError.Reset();
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime)
+    { OutError=TEXT("Content delivery requires a ready application."); return false; }
+    FOGTrustedOptionalPackageInstall Expected;
+    if (!FOGAuthenticatedPackageDelivery::VerifyForInstalledApplication(Envelope,Expected,OutError)) return false;
+    return InstallVerifiedOptionalPackage(Expected,SourcePak,OutInstallUri,OutError);
+}
+
 bool UOGGameCoreSubsystem::RestoreVerifiedOptionalPackageRevision(const FOGTrustedOptionalPackageInstall& Expected,
     FString& Uri,FString& Error)
 {
@@ -406,6 +418,78 @@ bool UOGGameCoreSubsystem::RestoreVerifiedOptionalPackageRevision(const FOGTrust
     DefinitionPackageRestoreFailures.Remove(Expected.PackageId);
     bReleasedDefinitionPublicationPending=true;
     return true;
+}
+
+bool UOGGameCoreSubsystem::ListPlayerRetainedPackageRevisions(const FOGContentId& Id,
+    TArray<FOGPlayerRetainedRevision>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore ||
+        !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() || !OptionalPackageHost || !InstalledPackageProvider)
+    { Error=TEXT("Native retained content authority is unavailable."); return false; }
+    bool Found=false; FOGContentPackageRecord Current;
+    const int64 Tick=GetCanonicalWorldTick();
+    if (Tick<0 || !WorldStore->TryReadContentPackageRecord(Id,Found,Current,Error) || !Found || Current.bActivated ||
+        !FOGWorldRegionManifest::IsPlayerVisible(Current,*WorldStore,OptionalPackageHost.Get(),Tick))
+    { if (Error.IsEmpty()) Error=TEXT("Retained content requires an inactive discovered package."); return false; }
+    TArray<FOGRetainedOptionalPackageRevision> Revisions;
+    if (!InstalledPackageProvider->ListRetainedRevisions(Current,Revisions,Error)) return false;
+    for (const auto& Revision:Revisions)
+    {
+        if (!FOGWorldRegionManifest::IsPlayerVisible(Revision.Record,*WorldStore,OptionalPackageHost.Get(),Tick)) continue;
+        FOGPlayerRetainedRevision View;
+        View.Version=Revision.Record.Version; View.ContentHash=Revision.Record.ContentHash;
+        View.bFilePresent=Revision.bFilePresent;
+        Out.Add(MoveTemp(View));
+    }
+    return true;
+}
+
+bool UOGGameCoreSubsystem::RestorePlayerRetainedPackageRevision(const FOGContentId& Id,
+    const FOGPlayerRetainedRevision& Reviewed,FString& Error)
+{
+    TArray<FOGPlayerRetainedRevision> Visible;
+    if (!ListPlayerRetainedPackageRevisions(Id,Visible,Error)) return false;
+    if (!Reviewed.bFilePresent || !Visible.Contains(Reviewed))
+    { Error=TEXT("The retained copy changed since it was reviewed."); return false; }
+    bool Found=false; FOGContentPackageRecord Current;
+    if (!WorldStore->TryReadContentPackageRecord(Id,Found,Current,Error) || !Found || Current.bActivated)
+    { if (Error.IsEmpty()) Error=TEXT("The current content selection changed."); return false; }
+    TArray<FOGRetainedOptionalPackageRevision> Native;
+    if (!InstalledPackageProvider->ListRetainedRevisions(Current,Native,Error)) return false;
+    const auto* Selected=Native.FindByPredicate([&](const auto& Revision)
+    { return Revision.Record.Version==Reviewed.Version && Revision.Record.ContentHash==Reviewed.ContentHash && Revision.bFilePresent; });
+    if (!Selected || !FOGWorldRegionManifest::IsPlayerVisible(Selected->Record,*WorldStore,OptionalPackageHost.Get(),GetCanonicalWorldTick()))
+    { Error=TEXT("The retained copy is no longer available for selection."); return false; }
+    // Existing restoration rechecks the exact native receipt, hashes the bytes,
+    // validates cooked compatibility/dependencies, retires mounts, and commits
+    // through the canonical package manager. Listing is never authorization.
+    FString Uri;
+    return RestoreVerifiedOptionalPackageRevision(Selected->Expected,Uri,Error);
+}
+
+bool UOGGameCoreSubsystem::RepairPlayerRetainedPackageFile(const FOGContentId& Id,
+    const FOGPlayerRetainedRevision& Reviewed,const FString& SourcePak,FString& Error)
+{
+    TArray<FOGPlayerRetainedRevision> Visible;
+    if (!ListPlayerRetainedPackageRevisions(Id,Visible,Error)) return false;
+    const auto Matches=[&](const auto& R)
+    { return R.Version==Reviewed.Version && R.ContentHash==Reviewed.ContentHash; };
+    if (!Visible.ContainsByPredicate(Matches))
+    { Error=TEXT("The retained revision is no longer available."); return false; }
+    bool Found=false; FOGContentPackageRecord Current;
+    if (!WorldStore->TryReadContentPackageRecord(Id,Found,Current,Error) || !Found || Current.bActivated)
+    { if (Error.IsEmpty()) Error=TEXT("The current content selection changed."); return false; }
+    TArray<FOGRetainedOptionalPackageRevision> Native;
+    if (!InstalledPackageProvider->ListRetainedRevisions(Current,Native,Error)) return false;
+    const auto* Selected=Native.FindByPredicate([&](const auto& R)
+    { return R.Record.Version==Reviewed.Version && R.Record.ContentHash==Reviewed.ContentHash; });
+    if (!Selected || !FOGWorldRegionManifest::IsPlayerVisible(Selected->Record,*WorldStore,
+        OptionalPackageHost.Get(),GetCanonicalWorldTick()))
+    { Error=TEXT("This revision lacks a currently visible native installation receipt."); return false; }
+    // Never derive Expected from the selected file, its name, or the World database.
+    const auto Expected=Selected->Expected; FString Uri;
+    return InstallVerifiedOptionalPackage(Expected,SourcePak,Uri,Error);
 }
 
 bool UOGGameCoreSubsystem::RestoreActivatedDefinitionPackages(FString& Error, bool bRetryFailedOnly)
@@ -592,6 +676,16 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
             return false;
         }
     }
+    if (WorldStore && WorldStore->IsOpen())
+    {
+        FString SuspensionError;
+        if (!FOGSystemicInteractionRuntime::SuspendActiveSessions(*WorldStore,GetCanonicalWorldTick(),SuspensionError))
+        {
+            if (OutError) *OutError=SuspensionError;
+            UE_LOG(LogOfflineGame,Error,TEXT("Canonical release retained until interaction suspension succeeds: %s"),*SuspensionError);
+            return false;
+        }
+    }
     bReleasingCanonicalRuntime = true;
     bCoreReady = false;
     // A pending handoff already owns a durable combat recovery record. Do not
@@ -614,6 +708,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     OnCanonicalRuntimeReleasing.Broadcast();
     // Combat callbacks borrow live canonical Registry/WorldStore authority.
     OwnedLuminousTurnBattle.Reset();
+    HistoricalCombatReplay.Reset();
     ActiveEncounterDefinitionConsumers.Reset();
     LastEarnedKitAttempt.Reset();
     TurnInspectionOwner.Reset();
@@ -646,6 +741,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     }
     StrategicRuntime.Reset();
     CanonicalClock.Reset();
+    bLifecycleCheckpointPending = false;
     bCanonicalClockNeedsCatchup = false;
     bReleasingCanonicalRuntime = false;
     return true;
@@ -708,8 +804,12 @@ bool UOGGameCoreSubsystem::ExecuteWorldStrategicCommand(const FOGWorldStrategicC
     if (!Session || !Session->IsBoundToStoredRuler() || !Session->BoundRulerId.IsValid())
     { OutError=TEXT("A stored Ruler must own the strategic command."); return false; }
     const auto Ruler=Session->BoundRulerId;
-    if (!PumpCanonicalClock(OutError) || !WorldStrategicRuntime ||
-        !WorldStrategicRuntime->Execute(Ruler,Command,OutResult,OutError)) return false;
+    const auto* CommandStore=GetWorldStore(); const auto* CommandRuntime=WorldStrategicRuntime.Get();
+    if (!PumpCanonicalClock(OutError)) return false;
+    if (bReleasingCanonicalRuntime || GetWorldStore()!=CommandStore || WorldStrategicRuntime.Get()!=CommandRuntime ||
+        !IsValid(Session) || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=Ruler)
+    { OutError=TEXT("The Ruler's canonical session changed before the strategic command."); return false; }
+    if (!WorldStrategicRuntime->Execute(Ruler,Command,OutResult,OutError)) return false;
     FlushCommittedWorldEvents();
     return true;
 }
@@ -725,18 +825,25 @@ bool UOGGameCoreSubsystem::FlushCanonicalClockBoundary(FString& OutError)
 
 bool UOGGameCoreSubsystem::TickCanonicalClock(float DeltaSeconds)
 {
-    if (!bReleasingCanonicalRuntime && !bApplicationBackgrounded && CanonicalClock)
+    if (!bReleasingCanonicalRuntime && !ApplicationLifecycle.IsSuspended() && CanonicalClock)
     {
         FString Error;
         if (!PumpCanonicalClock(Error))
         {
             UE_LOG(LogOfflineGame, Error, TEXT("Canonical clock pump failed: %s"), *Error);
         }
-        else if (const UOGPresentationModeSubsystem* Modes = GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>())
+        else
         {
-            // Also reconcile a mode boundary whose prior pump failed and was retried.
-            CanonicalClock->SetMode(Modes->GetMode() == EOGPresentationMode::Ruler
-                ? EOGCanonicalClockMode::Ruler : EOGCanonicalClockMode::World);
+            // Retry an interrupted lifecycle checkpoint only on an active
+            // application, after any pending offline catch-up has settled.
+            if (bLifecycleCheckpointPending)
+                bLifecycleCheckpointPending = !CheckpointForLifecycleBoundary(TEXT("active_lifecycle_retry"));
+            if (const UOGPresentationModeSubsystem* Modes = GetGameInstance()->GetSubsystem<UOGPresentationModeSubsystem>())
+            {
+                // Also reconcile a mode boundary whose prior pump failed and was retried.
+                CanonicalClock->SetMode(Modes->GetMode() == EOGPresentationMode::Ruler
+                    ? EOGCanonicalClockMode::Ruler : EOGCanonicalClockMode::World);
+            }
         }
     }
     return true;
@@ -747,7 +854,7 @@ void UOGGameCoreSubsystem::HandlePresentationModeChanged(EOGPresentationMode New
     if (bReleasingCanonicalRuntime || !CanonicalClock) return;
     FString Error;
     // The previous runtime mode consumes its elapsed interval before applying the new rate.
-    if (bApplicationBackgrounded)
+    if (ApplicationLifecycle.IsSuspended())
     {
         CanonicalClock->SetMode(NewMode == EOGPresentationMode::Ruler
             ? EOGCanonicalClockMode::Ruler : EOGCanonicalClockMode::World);
@@ -770,8 +877,15 @@ void UOGGameCoreSubsystem::HandlePresentationModeChanged(EOGPresentationMode New
 bool UOGGameCoreSubsystem::TickPerformanceTelemetry(
     float DeltaSeconds)
 {
-    PerformanceTelemetry.RecordFrame(
-        static_cast<double>(DeltaSeconds));
+    if (ApplicationLifecycle.IsSuspended()) return true;
+    // The first ticker sample can include suspended wall time. It is not a
+    // rendered hitch and must not drive the active resource profile.
+    if (bSkipNextPerformanceSample)
+    {
+        bSkipNextPerformanceSample = false;
+        return true;
+    }
+    PerformanceTelemetry.RecordFrame(static_cast<double>(DeltaSeconds));
     return true;
 }
 
@@ -842,13 +956,13 @@ void UOGGameCoreSubsystem::QueueAutomaticExternalBackup()
 #endif
 }
 
-void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
+bool UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
     const TCHAR* BoundaryName)
 {
-    if (bReleasingCanonicalRuntime) return; // Canonical state is already quiesced for release.
+    if (bReleasingCanonicalRuntime) return true; // Canonical state is already quiesced for release.
     if (!WorldStore || !WorldStore->IsOpen())
     {
-        return;
+        return true; // No canonical connection has anything to checkpoint.
     }
 
     FString Error;
@@ -856,19 +970,19 @@ void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
     {
         UE_LOG(LogOfflineGame, Error, TEXT("Canonical clock failed at lifecycle boundary %s: %s"),
             BoundaryName ? BoundaryName : TEXT("unknown"), *Error);
-        return;
+        return false;
     }
     if (!CheckpointOwnedNativeEncounter(Error))
     {
         UE_LOG(LogOfflineGame,Error,TEXT("Encounter checkpoint failed at lifecycle boundary %s: %s"),
             BoundaryName ? BoundaryName : TEXT("unknown"),*Error);
-        return;
+        return false;
     }
     if (!CheckpointPlayerWorldState(Error))
     {
         UE_LOG(LogOfflineGame, Error, TEXT("Player World state checkpoint failed at lifecycle boundary %s: %s"),
             BoundaryName ? BoundaryName : TEXT("unknown"), *Error);
-        return;
+        return false;
     }
     if (!WorldStore->Checkpoint(Error))
     {
@@ -878,7 +992,7 @@ void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
             TEXT("World database checkpoint failed at lifecycle boundary %s: %s"),
             BoundaryName ? BoundaryName : TEXT("unknown"),
             *Error);
-        return;
+        return false;
     }
 
     QueueAutomaticExternalBackup();
@@ -888,14 +1002,13 @@ void UOGGameCoreSubsystem::CheckpointForLifecycleBoundary(
         Log,
         TEXT("World database checkpoint completed at lifecycle boundary %s."),
         BoundaryName ? BoundaryName : TEXT("unknown"));
+    return true;
 }
 
 void UOGGameCoreSubsystem::VerifyCoreAfterResume(
     const TCHAR* BoundaryName)
 {
-    const bool bWasBackgrounded = bApplicationBackgrounded;
-    bApplicationBackgrounded = false;
-    if (bReleasingCanonicalRuntime) return;
+    if (bReleasingCanonicalRuntime || ApplicationLifecycle.IsSuspended()) return;
 
     if (!WorldStore || !WorldStore->IsOpen())
     {
@@ -908,15 +1021,12 @@ void UOGGameCoreSubsystem::VerifyCoreAfterResume(
         return;
     }
 
-    if (bWasBackgrounded)
-    {
-        bCanonicalClockNeedsCatchup = true;
-        bReleasedDefinitionPublicationPending=true;
-    }
+    bCanonicalClockNeedsCatchup = true;
+    bReleasedDefinitionPublicationPending=true;
     // Returning after a legitimate install/restore should be able to repair
     // previously unavailable bytes even if an authored deadline held readiness.
     // Retry only already-activated failures and before the original due pass.
-    if (bWasBackgrounded && OptionalPackageHost && CanonicalClock && !DefinitionPackageRestoreFailures.IsEmpty())
+    if (OptionalPackageHost && CanonicalClock && !DefinitionPackageRestoreFailures.IsEmpty())
     {
         FString DefinitionError;
         if (!RestoreActivatedDefinitionPackages(DefinitionError, true))
@@ -934,34 +1044,52 @@ void UOGGameCoreSubsystem::VerifyCoreAfterResume(
         Log,
         TEXT("Authoritative game core resumed without reinitialization at lifecycle boundary %s."),
         BoundaryName ? BoundaryName : TEXT("unknown"));
+    if (bLifecycleCheckpointPending)
+        bLifecycleCheckpointPending = !CheckpointForLifecycleBoundary(TEXT("interrupted_lifecycle_resume"));
 #if PLATFORM_ANDROID
-    if (bWasBackgrounded && FOGAndroidBackupDocumentBridge::ShouldQueueAutomaticBackup())
-    {
-        CheckpointForLifecycleBoundary(TEXT("external_recovery_resume"));
-    }
+    else if (FOGAndroidBackupDocumentBridge::ShouldQueueAutomaticBackup())
+        bLifecycleCheckpointPending = !CheckpointForLifecycleBoundary(TEXT("external_recovery_resume"));
 #endif
+}
+
+void UOGGameCoreSubsystem::EnterApplicationSuspension(
+    EOGApplicationSuspensionReason Reason,const TCHAR* BoundaryName)
+{
+    if (!ApplicationLifecycle.Enter(Reason)) return;
+    bSkipNextPerformanceSample = true;
+    bLifecycleCheckpointPending = !CheckpointForLifecycleBoundary(BoundaryName);
+    // Canonical offline catch-up is handled by the existing authored policy.
+    // Physical encounter time must never integrate the inactive interval.
+    LastWorldCombatSeconds = -1;
+}
+
+void UOGGameCoreSubsystem::LeaveApplicationSuspension(
+    EOGApplicationSuspensionReason Reason,const TCHAR* BoundaryName)
+{
+    if (!ApplicationLifecycle.Leave(Reason)) return;
+    LastWorldCombatSeconds = -1;
+    bSkipNextPerformanceSample = true;
+    VerifyCoreAfterResume(BoundaryName);
 }
 
 void UOGGameCoreSubsystem::HandleApplicationWillDeactivate()
 {
-    if (!bApplicationBackgrounded) CheckpointForLifecycleBoundary(TEXT("will_deactivate"));
-    bApplicationBackgrounded = true;
+    EnterApplicationSuspension(EOGApplicationSuspensionReason::Deactivated,TEXT("will_deactivate"));
 }
 
 void UOGGameCoreSubsystem::HandleApplicationHasReactivated()
 {
-    VerifyCoreAfterResume(TEXT("has_reactivated"));
+    LeaveApplicationSuspension(EOGApplicationSuspensionReason::Deactivated,TEXT("has_reactivated"));
 }
 
 void UOGGameCoreSubsystem::HandleApplicationWillEnterBackground()
 {
-    if (!bApplicationBackgrounded) CheckpointForLifecycleBoundary(TEXT("will_enter_background"));
-    bApplicationBackgrounded = true;
+    EnterApplicationSuspension(EOGApplicationSuspensionReason::Background,TEXT("will_enter_background"));
 }
 
 void UOGGameCoreSubsystem::HandleApplicationHasEnteredForeground()
 {
-    VerifyCoreAfterResume(TEXT("has_entered_foreground"));
+    LeaveApplicationSuspension(EOGApplicationSuspensionReason::Background,TEXT("has_entered_foreground"));
 }
 
 bool UOGGameCoreSubsystem::GenerateDiagnosticsBundle(
@@ -1208,6 +1336,12 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
     FString& OutError,
     bool* OutPriorWorldRetired)
 {
+    return ClearCanonicalWorldInternal(bDeleteBackups,OutError,OutPriorWorldRetired,FOGEntityId(),nullptr);
+}
+
+bool UOGGameCoreSubsystem::ClearCanonicalWorldInternal(bool bDeleteBackups,FString& OutError,
+    bool* OutPriorWorldRetired,const FOGEntityId& TerminalReceipt,FString* OutArchive)
+{
     OutError.Reset();
     if (OutPriorWorldRetired) *OutPriorWorldRetired = false;
 
@@ -1234,6 +1368,7 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
         return false;
     }
 
+    const int64 RetainedTick=GetCanonicalWorldTick();
     // Teardown can itself settle the current encounter or record an
     // interaction's canonical exit. Preserve the final settled SQLite
     // image, not the live projection from before those callbacks.
@@ -1255,6 +1390,13 @@ bool UOGGameCoreSubsystem::ClearCanonicalWorld(
             TEXT("World checkpoint failed before clear: %s"),
             *CheckpointError);
         return false;
+    }
+
+    if (TerminalReceipt.IsValid())
+    {
+        FString Archive;
+        if (bDeleteBackups || !PreserveTerminalHistory(TerminalReceipt,RetainedTick,Archive,OutError)) return false;
+        if (OutArchive) *OutArchive=MoveTemp(Archive);
     }
 
     FString SafetySnapshot;
@@ -1319,7 +1461,7 @@ void UOGGameCoreSubsystem::Deinitialize()
     if (!bReleasingCanonicalRuntime && WorldStore && WorldStore->IsOpen())
     {
         FString ClockError;
-        if (!bApplicationBackgrounded && !FlushCanonicalClockBoundary(ClockError))
+        if (!ApplicationLifecycle.IsSuspended() && !FlushCanonicalClockBoundary(ClockError))
             UE_LOG(LogOfflineGame, Error, TEXT("Canonical clock shutdown boundary failed: %s"), *ClockError);
         FString WorldStateError;
         if (!CheckpointPlayerWorldState(WorldStateError))
@@ -1902,6 +2044,9 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     if (!WorldStore->TryGetActiveTransactionReadStamp(OpeningStamp) || OpeningStamp.TransactionDepth!=1 ||
         OpeningStamp.DatabaseEpoch!=AdmissionStamp.DatabaseEpoch || OpeningStamp.LocalChanges!=AdmissionStamp.LocalChanges)
     { OutError=TEXT("The opening transaction does not match the admitted state."); return RollbackOpening(); }
+    if (PendingCanonicalRematchHistory.IsValid() && !FOGCanonicalRematchService(*WorldStore).Admit(
+        PendingCanonicalRematchHistory,PendingCanonicalRematchConfirmation,RulerId,DevelopedState,
+        GetCanonicalWorldTick(),OutError,GetOptionalPackageHost())) return RollbackOpening();
     TSharedPtr<FJsonObject> SetupReferences;
     const FGuid OpeningSetupGeneration=PlayerTurnSetupGeneration;
     const int64 OpeningDefinitionRevision=Definitions?Definitions->GetRevision():-1;
@@ -1980,11 +2125,16 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
         // unsupported context neither blocks a new battle nor grants auto-play.
     }
     FOGNativeBattleOutcome OpeningOutcome;
+    FString HistoryPackages,HistorySources;
+    if (!EncodeEncounterDefinitionClosure(CandidateConsumers,HistoryPackages,OutError) ||
+        !EncodeEncounterDefinitionSources(CandidateConsumers,HistorySources,OutError)) return RollbackOpening();
     if (!AttachCanonicalCombatEvidence(*Candidate,0,OpeningEvent,OutError) ||
         !WorldStore->AppendWorldEvent(OpeningEvent,OutError) ||
         !FOGCombatVitalityService(*WorldStore).Commit(DevelopedState,Candidate->GetState(),RulerId,OpeningEvent,OutError) ||
         (Candidate->GetState().Status==EOGTurnBattleStatus::Completed &&
          !FOGCombatRewardService(*WorldStore).ApplyCommittedVictory(Candidate->GetState(),RulerId,OpeningEvent,OpeningOutcome,OutError)) ||
+        !FOGCombatHistoryService(*WorldStore).RecordOpening(*Candidate,DevelopedState,NativePassives,PendingNativeRankRecovery,
+            HistoryPackages,HistorySources,RulerId,OpeningEvent,GetOptionalPackageHost(),OutError) ||
         !PersistNativeEncounter(*Candidate,RulerId,OpeningEvent,nullptr,true,OutError,&CandidateConsumers)) return RollbackOpening();
     FOGCanonicalReadStamp OpeningFinal;
     const bool bCaptureOpeningSetup=SetupReferences.IsValid() && WorldStore->TryGetActiveTransactionReadStamp(OpeningFinal);

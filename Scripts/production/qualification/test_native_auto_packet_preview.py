@@ -8,10 +8,14 @@ SOURCE = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private/Comba
 class NativeAutoPacketPreview(unittest.TestCase):
     def test_auto_resolves_each_recipient_via_the_native_magnitude_authority(self):
         cpp = (SOURCE / "OGNativeBattleCommands.cpp").read_text()
-        utility = cpp.split("double AutoActionUtility", 1)[1].split("bool MatchesAutoFocus", 1)[0]
         self.assertNotIn("AutoPacketMagnitude(", cpp)
+        self.assertLess(cpp.index("Battle.AssessNativeTacticalAction(Expanded,Assessment,Error)"),
+                        cpp.index("Ranked.Add({MoveTemp(Expanded),Priority,MoveTemp(Assessment),Key})"))
+        assessment = (SOURCE / "OGNativeTacticalAssessment.cpp").read_text()
+        self.assertIn("AssessNativeTacticalDefinition(Action,*Definition,Out,Error)", assessment)
+        utility = assessment.split("bool FOGTurnBattle::AssessNativeTacticalDefinition", 1)[1]
         self.assertLess(utility.index("for (const auto& Id:Action.TargetUnitIds)"),
-                        utility.index("Battle.TryPreviewNativePacketMagnitude(Packet,Source,*Target,PerRepeat)"))
+                        utility.index("ResolveNativePacketMagnitude(Packet,Attacker,Source,*Target,Defender,TargetRates,Amount,Error,Action.SkillId)"))
 
     def test_preview_uses_dispatch_magnitude_and_outward_stats_without_execution(self):
         cpp = (SOURCE / "OGTurnBattleNativeAbilities.cpp").read_text()

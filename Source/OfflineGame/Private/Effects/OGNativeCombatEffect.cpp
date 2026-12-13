@@ -83,6 +83,8 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
         (Effect.Lifetime.Kind==EOGEffectLifetimeKind::RealTimeMilliseconds &&
          (WorldDurationMilliseconds!=0 || (Periodic && WorldTickIntervalMilliseconds<=0))))
     { Error=TEXT("Real-time effects require an exact periodic interval; finite lifetime is stored once in milliseconds."); return false; }
+    int64 WorldUnits=0,ActionUnits=0;
+    if (!ReadClockUnits(WorldUnits,ActionUnits,Error)) return false;
     const bool Exceptional=Mechanic==EOGNativeEffectMechanic::OverflowHp || Mechanic==EOGNativeEffectMechanic::OverhealBarrier;
     if (Exceptional && (!bBeneficial || !bRemoveOnDefeat || bRefillBarrierOnRefresh ||
         Effect.Lifetime.Kind==EOGEffectLifetimeKind::Encounter))
@@ -144,6 +146,30 @@ bool FOGNativeEffectDefinition::Validate(FString& Error) const
     { Error=TEXT("A barrier or periodic effect requires a positive explicit magnitude and no stat modifiers."); return false; }
     return true;
 }
+bool FOGNativeEffectDefinition::ReadClockUnits(int64& WorldUnits,int64& ActionUnits,FString& Error) const
+{
+    WorldUnits=0; ActionUnits=0;
+    if (ClockWorldMillisecondsNumerator==0 && ClockOwnerActionsDenominator==0 &&
+        ClockConversionBoundary==EOGNativeEffectClockBoundary::Unspecified) return true;
+    if (!HasClockConversion() || ClockConversionBoundary!=EOGNativeEffectClockBoundary::NextNativeBoundary ||
+        (Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Turns && Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Encounter))
+    { Error=TEXT("Effect clock conversion requires a positive sourced ratio, a supported owner-action lifetime and an explicit native boundary."); return false; }
+    int64 A=ClockWorldMillisecondsNumerator,B=ClockOwnerActionsDenominator;
+    while (B!=0) { const int64 R=A%B; A=B; B=R; }
+    WorldUnits=ClockOwnerActionsDenominator/A; ActionUnits=ClockWorldMillisecondsNumerator/A;
+    if (Effect.Lifetime.Kind==EOGEffectLifetimeKind::Turns &&
+        (Effect.Lifetime.Magnitude<=0 || WorldDurationMilliseconds<=0 ||
+         Effect.Lifetime.Magnitude>MAX_int64/ActionUnits || WorldDurationMilliseconds>MAX_int64/WorldUnits ||
+         Effect.Lifetime.Magnitude*ActionUnits!=WorldDurationMilliseconds*WorldUnits))
+    { Error=TEXT("The exact source clock ratio must match both authored finite lifetimes without overflow."); return false; }
+    const bool Periodic=Mechanic==EOGNativeEffectMechanic::PeriodicDamage || Mechanic==EOGNativeEffectMechanic::PeriodicHealing;
+    if (Periodic && (WorldTickIntervalMilliseconds<=0 || WorldTickIntervalMilliseconds>MAX_int64/WorldUnits ||
+        WorldTickIntervalMilliseconds*WorldUnits!=ActionUnits))
+    { Error=TEXT("Periodic conversion must preserve the authored one-pulse owner-action cadence and exact World interval."); return false; }
+    if (!Periodic && Effect.Lifetime.Kind==EOGEffectLifetimeKind::Encounter)
+    { Error=TEXT("An encounter-long nonperiodic effect has no duration or pulse clock to convert."); return false; }
+    return true;
+}
 bool FOGNativeEffectDefinition::MatchesSynergyFamily(const FOGContentId& Family) const
 {
     return Family.IsValid() && (Family==Effect.FamilyId || SynergyFamilies.Contains(Family));
@@ -179,6 +205,8 @@ bool FOGNativeEffectDefinition::operator==(const FOGNativeEffectDefinition& V) c
         Effect.MetadataTags==V.Effect.MetadataTags && OriginalSourceReference==V.OriginalSourceReference &&
         DisplayName.EqualTo(V.DisplayName) && Mechanic==V.Mechanic && Stacking==V.Stacking && Clock==V.Clock &&
         WorldDurationMilliseconds==V.WorldDurationMilliseconds && WorldTickIntervalMilliseconds==V.WorldTickIntervalMilliseconds &&
+        ClockWorldMillisecondsNumerator==V.ClockWorldMillisecondsNumerator && ClockOwnerActionsDenominator==V.ClockOwnerActionsDenominator &&
+        ClockConversionBoundary==V.ClockConversionBoundary &&
         bPerSource==V.bPerSource && bBeneficial==V.bBeneficial && bDispellable==V.bDispellable &&
         bRemoveOnDefeat==V.bRemoveOnDefeat && bAdvanceInTurnReserve==V.bAdvanceInTurnReserve && bRefillBarrierOnRefresh==V.bRefillBarrierOnRefresh &&
         FreezeOtherTurnEffectIds==V.FreezeOtherTurnEffectIds && FreezeOtherWorldEffectIds==V.FreezeOtherWorldEffectIds && Modifiers==V.Modifiers && Rules==V.Rules && FlatMagnitude==V.FlatMagnitude && AttackScalingBps==V.AttackScalingBps &&
@@ -314,6 +342,8 @@ bool FOGNativeEffectInstance::operator==(const FOGNativeEffectInstance& V) const
         RemainingActions==V.RemainingActions && AppliedAtOwnerAction==V.AppliedAtOwnerAction &&
         ExpiresAtWorldMilliseconds==V.ExpiresAtWorldMilliseconds && NextWorldTickMilliseconds==V.NextWorldTickMilliseconds &&
         WorldTickIntervalMilliseconds==V.WorldTickIntervalMilliseconds &&
+        bUsesExactClock==V.bUsesExactClock && ExactClockRemainingUnits==V.ExactClockRemainingUnits &&
+        ExactClockNextPulseUnits==V.ExactClockNextPulseUnits && ExactClockConversionSequence==V.ExactClockConversionSequence &&
         MagnitudePerStack==V.MagnitudePerStack && BarrierRemaining==V.BarrierRemaining;
 }
 bool UOGNativeCombatEffect::ValidateDefinition_Implementation(FString& Error) const

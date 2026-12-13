@@ -98,12 +98,20 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
             Targets.Contains(Key) || (bAutomatic && Op.bPlayerDirected) || !Object(Op.StatePatchJson,Patch,Error))
         { if (Error.IsEmpty()) Error=TEXT("Development operations must be unambiguous; player-directed commitments cannot run automatically."); return false; }
         Targets.Add(Key);
+        const bool Succession=!Op.GrandPreviousBearerPath.IsEmpty() || !Op.GrandPreviousMandateReceiptPath.IsEmpty() ||
+            !Op.GrandSuccessionReason.IsNone();
+        if (Succession && (Op.Kind!=EOGCharacterAdvancementOperation::GrandAppointment ||
+            !PayloadPath(Op.GrandPreviousBearerPath) || !PayloadPath(Op.GrandPreviousMandateReceiptPath) ||
+            Op.GrandPreviousBearerPath==Op.GrandPreviousMandateReceiptPath || Op.GrandSuccessionReason.IsNone()))
+        { Error=TEXT("Grand succession requires an authored cause and distinct immutable incumbent/mandate receipt paths."); return false; }
         // These are written by the resolver from actual receipts and cannot be
         // replaced by an authored JSON patch masquerading as persisted proof.
         for (const TCHAR* Reserved:{TEXT("practice"),TEXT("native_integration"),TEXT("native_selection"),TEXT("skill_invention"),TEXT("native_integration_suspended"),TEXT("development_provenance"),TEXT("qualification"),
             TEXT("qualification_receipt_id"),TEXT("native_contributions"),TEXT("composition_receipt_id"),TEXT("synthesis_definition_id"),
             TEXT("expression_definition_id"),TEXT("expression_definition_system"),TEXT("definition_provenance"),TEXT("personal_world_id"),
-            TEXT("factor_lineage_contributions"),TEXT("development_receipt_id"),TEXT("development_observed_world_tick_exact")})
+            TEXT("factor_lineage_contributions"),TEXT("development_receipt_id"),TEXT("development_observed_world_tick_exact"),
+            TEXT("grand_succession_source_event_id"),TEXT("grand_succession_previous_bearer_id"),TEXT("grand_succession_previous_mandate_receipt_id"),
+            TEXT("grand_succession_vacancy_receipt_id")})
             if (Patch->HasField(Reserved)) { Error=TEXT("Development state patches cannot overwrite canonical evidence or integration authority."); return false; }
         if (Op.Kind!=EOGCharacterAdvancementOperation::RestoreEffectiveRank &&
             Op.Kind!=EOGCharacterAdvancementOperation::Reinforcement && !Op.Id.IsValid())
@@ -146,6 +154,9 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
             for (const auto& Source:Op.SourceFactors)
             {
                 const FString Path=Source.OwnerPath+TEXT("|")+Source.InstancePath;
+                if (Source.DonorCompletenessCostBps<0 || Source.DonorCompletenessCostBps>10000 ||
+                    (Source.DonorCompletenessCostBps>0 && (!Op.bPlayerDirected || bAutomatic)))
+                { Error=TEXT("Donor loss requires an exact basis-point amount and a directed development operation."); return false; }
                 if (!PayloadPath(Source.OwnerPath) || !PayloadPath(Source.InstancePath) || SourcePaths.Contains(Path) ||
                     !Source.FactorId.IsValid() || (!Source.SubstanceId.IsEmpty() && !Source.SubstanceId.IsValid()) ||
                     Source.RelationKind.IsNone() || !Quality(Source.MinimumPurityBps) || !Quality(Source.MinimumMaturityBps) ||

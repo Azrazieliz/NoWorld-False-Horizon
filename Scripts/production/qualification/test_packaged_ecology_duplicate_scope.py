@@ -15,7 +15,8 @@ class PackagedEcologyDuplicateScopeTests(unittest.TestCase):
         for signature in ("::ResolveEcologyHit(", "::CommitEcologyHarvest("):
             body = text.split(signature, 1)[1].split("\n}\n", 1)[0]
             self.assertIn("HasDuplicateAdmittedSource(this", body)
-            self.assertIn("SurveySites.FindRef(", body)
+            self.assertIn("ReadBinding(Error,&Location)", body)
+            self.assertIn("HasDuplicateAdmittedSource(this,Location,", body)
 
 
 if __name__ == "__main__":

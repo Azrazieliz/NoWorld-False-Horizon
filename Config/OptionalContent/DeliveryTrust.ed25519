@@ -1,0 +1,3 @@
+# Approved content-delivery public keys only, one lowercase 32-byte hex key per line.
+# Intentionally empty until the owner authorizes a production trust anchor.
+# Never put private signing keys in this repository.

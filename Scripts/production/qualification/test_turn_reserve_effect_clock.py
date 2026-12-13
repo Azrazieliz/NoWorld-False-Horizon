@@ -16,8 +16,9 @@ class TurnReserveEffectClock(unittest.TestCase):
             "bool FOGTurnBattle::ProcessNativeEffectOwnerAction", 1)[1]
         self.assertIn("if (State.ExecutionMode==EOGCombatExecutionMode::World) return true;", clock)
         guard = clock.index("Target->Presence==EOGCombatPresence::Reserve && !D->bAdvanceInTurnReserve")
-        self.assertLess(guard, clock.index("ApplyDamageMutating"))
+        self.assertLess(guard, clock.index("ApplyNativeDamageWithRules"))
         self.assertLess(guard, clock.index("--I.RemainingActions"))
+        self.assertIn("D->Effect.RulePriority,Error,true,nullptr,true,Instance.EffectId", clock)
 
 
 if __name__ == "__main__":

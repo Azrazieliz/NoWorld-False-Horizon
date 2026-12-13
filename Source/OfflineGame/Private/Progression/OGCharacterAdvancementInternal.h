@@ -17,12 +17,46 @@ inline bool IsSkillOnlyAdvancement(const UOGCharacterAdvancementDefinition& Rule
         !Rule.Operations.ContainsByPredicate([](const auto& Op)
         {return Op.Kind!=EOGCharacterAdvancementOperation::Skill && Op.Kind!=EOGCharacterAdvancementOperation::SkillInvention;});
 }
+inline bool SupportsLiveDevelopment(const UOGCharacterAdvancementDefinition& Rule)
+{
+    if (!Rule.bAllowLiveDevelopment || !Rule.Effects.IsEmpty() || Rule.Operations.IsEmpty()) return false;
+    using E=EOGCharacterAdvancementOperation;
+    for (const auto& Op:Rule.Operations)
+        switch (Op.Kind)
+        {
+        case E::Factor: case E::Class: case E::RankDevelopment: case E::RankBreakthrough:
+        case E::EffectiveRank: case E::RestoreEffectiveRank: case E::Route: case E::Form:
+        case E::Constitution: break;
+        case E::Recovery:
+            // Permanent injury-state recovery may use the same live body proof.
+            // Nominal HP and resurrection remain the encounter owner's authority.
+            if (!Op.HealthRestoration.IsZero() || Op.HealthRestorationBps!=0 ||
+                Op.bPermitResurrection || Op.InjurySeverityBps<0) return false;
+            break;
+        default: return false;
+        }
+    return true;
+}
 inline bool ReadAdvancementBoundary(IOGWorldStore& Store,const UOGCharacterAdvancementDefinition& Rule,
     const FOGEntityId& Subject,int64 Tick,const FOGCharacterKitMutationBoundary& Boundary,
     FOGCharacterKitBoundaryReadiness& Out,FString& Error)
 {
     Out={};
     if (IsSkillOnlyAdvancement(Rule) && Boundary) return Boundary(Subject,Tick,Out,Error);
+    if (SupportsLiveDevelopment(Rule) && Boundary)
+    {
+        if (!Boundary(Subject,Tick,Out,Error)) return false;
+        if (!Out.bAvailable) return true;
+        bool Outside=false;
+        if (!FOGCombatVitalityService(Store).IsOutsideCommittedEncounter(Subject,Outside,Error)) return false;
+        if (Outside && !Out.BattleId.IsValid()) return true;
+        if (Outside || !Out.BattleId.IsValid() || !Out.CombatReceiptId.IsValid() || !Out.InspectDevelopment)
+        {
+            Out.bAvailable=false;
+            Out.Reason=TEXT("Live development requires the exact reserved body and its encounter projection.");
+        }
+        return true;
+    }
     if (!FOGCombatVitalityService(Store).IsOutsideCommittedEncounter(Subject,Out.bAvailable,Error)) return false;
     if (!Out.bAvailable)
         Out.Reason=TEXT("This participant belongs to an unsettled canonical encounter; finish or recover it before an independent permanent mutation.");
@@ -82,7 +116,20 @@ inline TSharedPtr<FJsonObject> SerializeRequest(const FOGCharacterAdvancementReq
     auto SkillInputs=MakeShared<FJsonObject>(); Names.Reset(); R.SkillInputs.GenerateKeyArray(Names);
     Names.Sort([](FName A,FName B){return A.ToString()<B.ToString();});
     for (FName Name:Names) SkillInputs->SetStringField(Name.ToString(),R.SkillInputs.FindChecked(Name).ToString());
-    P->SetObjectField(TEXT("skill_inputs"),SkillInputs); return P;
+    P->SetObjectField(TEXT("skill_inputs"),SkillInputs);
+    if (!R.SkillInputSequences.IsEmpty())
+    {
+        auto Sequences=MakeShared<FJsonObject>(); Names.Reset(); R.SkillInputSequences.GenerateKeyArray(Names);
+        Names.Sort([](FName A,FName B){return A.ToString()<B.ToString();});
+        for (FName Name:Names)
+        {
+            TArray<TSharedPtr<FJsonValue>> Values;
+            for (const auto& Input:R.SkillInputSequences.FindChecked(Name)) Values.Add(MakeShared<FJsonValueString>(Input.ToString()));
+            Sequences->SetArrayField(Name.ToString(),Values);
+        }
+        P->SetObjectField(TEXT("skill_input_sequences"),Sequences);
+    }
+    return P;
 }
 inline bool CurrentIndividual(IOGWorldStore& Store,const FOGCharacterAdvancementRequest& R,int64 Tick,
     FName& Kind,FString& Error)
@@ -149,6 +196,8 @@ inline UOGCharacterAdvancementDefinition* Definition(const FOGContentId& Id,FStr
 struct FResolvedFactorSource
 {
     FOGFactorInstanceRecord Factor;
+    int32 DonorCompletenessCostBps=0;
+    FOGEntityId DispositionReceipt;
     FName RelationKind;
     TSharedPtr<FJsonObject> Evidence;
 };

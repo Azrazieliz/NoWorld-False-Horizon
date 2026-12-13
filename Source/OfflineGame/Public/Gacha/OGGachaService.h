@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Gacha/OGGachaDefinitions.h"
+#include "Gacha/OGAcquisitionPlan.h"
 #include "Persistence/OGWorldStore.h"
 
 class FOGOptionalPackageHost;
@@ -11,6 +12,12 @@ class UOGGachaExecutionDefinition;
 struct OFFLINEGAME_API FOGGachaPaymentPreview
 {
     FOGContentId ResourceId; int64 Balance=0,Spend=0; bool bTicket=false;
+};
+/** Ordinary next-draw outcome odds for the actual eligible pool. */
+struct OFFLINEGAME_API FOGGachaEntryChance
+{
+    FOGGachaPoolEntry Entry;
+    double Probability=0.0;
 };
 struct OFFLINEGAME_API FOGGachaBatchPreview
 {
@@ -58,6 +65,11 @@ public:
     bool PreviewBatch(const FOGGachaBannerDefinition&,const FOGEntityId&,int64,int32,
         FOGGachaBatchPreview&,FString&,const FOGContentId& BatchTicketId=FOGContentId(),
         const FOGContentId& DesignatedVersionId=FOGContentId()) const;
+    /** Read-only presentation snapshot. No draw, spending, or change to the pity counter. */
+    bool PreviewOrdinaryRates(const FOGGachaBannerDefinition& Source,const FOGEntityId& Ruler,
+        int64 Tick,FOGGachaBannerDefinition& Eligible,TArray<FOGGachaEntryChance>& Rates,FString& Error) const;
+    static bool CalculateOrdinaryRates(const FOGGachaBannerDefinition& Eligible,
+        const FOGGachaStateRecord& State,TArray<FOGGachaEntryChance>& Rates,FString& Error);
     /** Validate the reviewed quote in the same root transaction as the acquisition. */
     bool PullBatchReviewed(const FOGGachaBannerDefinition&,const FOGEntityId&,int64,int64,int32,
         const FString&,TArray<FOGGachaPullResult>&,FString&,const FOGContentId& BatchTicketId=FOGContentId(),
@@ -67,6 +79,20 @@ public:
      * installed execution rule. Never grants free NPC copies or fabricated pity. */
     bool ExecuteAuthored(const FOGContentId& RuleId,const FOGEntityId& Ruler,const FOGEntityId& SourceEvent,
         const FOGEntityId& Request,int64 Tick,bool& bApplied,TArray<FOGGachaPullResult>& Out,FString& Error);
+
+    /** Flexible, resumable acquisition. A frame advances at most one draw;
+     * operational scheduling does not cap the authorized total quantity. */
+    bool PreviewPlan(const FOGAcquisitionPlanRequest&,int64 Tick,FOGAcquisitionPlanPreview&,FString&) const;
+    bool StartPlan(const FOGAcquisitionPlanRequest&,int64 Tick,const FString& ConfirmationToken,
+        FOGAcquisitionPlanView&,FString&);
+    bool ReadPlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,FOGAcquisitionPlanView&,FString&) const;
+    bool ListPlans(const FOGEntityId& Ruler,TArray<FOGAcquisitionPlanView>&,FString&) const;
+    /** ExpectedCompleted is the durable cursor. Retrying an already committed
+     * cursor returns its original result, without spending or advancing again. */
+    bool AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,int64 ExpectedCompleted,
+        FOGAcquisitionPlanView&,TArray<FOGGachaPullResult>&,FString&);
+    bool CancelPlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,FOGAcquisitionPlanView&,FString&);
+    bool ResumePlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,FOGAcquisitionPlanView&,FString&);
 
     static bool ValidateBanner(
         const FOGGachaBannerDefinition& Banner,
@@ -92,7 +118,7 @@ private:
         FString& OutError, bool bOwnTransaction,
         FName FinalPullReplacementRarity=NAME_None,const FOGContentId& BatchTicketId=FOGContentId(),
         const FOGEntityId& PaymentBatchId=FOGEntityId(),bool bFirstPrepaidPull=false,bool bPreserveBannerPity=false,
-        const FOGGachaPoolEntry* Designation=nullptr);
+        const FOGGachaPoolEntry* Designation=nullptr,const FOGContentId& PreferredPaymentResource=FOGContentId());
     IOGWorldStore& Store;
     FOGOptionalPackageHost* PackageHost=nullptr;
 };

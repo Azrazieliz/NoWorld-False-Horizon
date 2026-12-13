@@ -817,6 +817,9 @@ static const FOGMigrationDefinition Migrations[] =
         [](FOGSQLiteWorldStore& Store, FString& Error) { return Store.ValidateLocationTerritoryCoverage0020(Error); }},
     {21, TEXT("exact_skill_state_observation"), Migration0021Sql, {},
         [](FOGSQLiteWorldStore& Store, FString& Error) { return Store.ValidateSkillStateObservation0021(Error); }},
+    {22, TEXT("knowledge_owner_continuation"),
+        TEXT("CREATE INDEX IF NOT EXISTS idx_knowledge_owner_page ON knowledge_facts(owner_entity_id,updated_world_tick DESC,fact_key,subject_entity_id); ")
+        TEXT("CREATE INDEX IF NOT EXISTS idx_knowledge_owner_subject ON knowledge_facts(owner_entity_id,subject_entity_id,fact_key); "), {}, {}},
 };
 
 FString RelatedEntitiesToJson(const TArray<FOGEntityId>& EntityIds)
@@ -900,6 +903,52 @@ FString ColumnText(sqlite3_stmt* Statement, int32 Column)
     const unsigned char* Text = sqlite3_column_text(Statement, Column);
     return Text ? UTF8_TO_TCHAR(reinterpret_cast<const char*>(Text)) : FString();
 }
+
+bool HasWorldFoundationTables(sqlite3* Connection)
+{
+    sqlite3_stmt* Identity=nullptr;
+    const bool Found=sqlite3_prepare_v2(Connection,
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('entities','world_events');",
+        -1,&Identity,nullptr)==SQLITE_OK &&
+        sqlite3_step(Identity)==SQLITE_ROW && sqlite3_column_int(Identity,0)==2 &&
+        sqlite3_step(Identity)==SQLITE_DONE;
+    if (Identity) sqlite3_finalize(Identity);
+    return Found;
+}
+
+// SQLITE_OK from sqlite3_exec(PRAGMA journal_mode=WAL) alone does not
+// guarantee that the requested mode was actually selected by SQLite.
+bool SinglePragmaEquals(sqlite3* Connection,const char* Query,const TCHAR* Expected)
+{
+    sqlite3_stmt* Statement=nullptr;
+    const bool Matches=sqlite3_prepare_v2(Connection,Query,-1,&Statement,nullptr)==SQLITE_OK &&
+        sqlite3_step(Statement)==SQLITE_ROW &&
+        ColumnText(Statement,0).Equals(Expected,ESearchCase::IgnoreCase) &&
+        sqlite3_step(Statement)==SQLITE_DONE;
+    if (Statement) sqlite3_finalize(Statement);
+    return Matches;
+}
+
+bool AdmitRestoreSource(sqlite3* Connection,int32 MaximumSchema,FString& Error)
+{
+    // Hold the original read snapshot until backup finishes. Never migrate
+    // or checkpoint the recovery source, or admit a different reopened file.
+    if (sqlite3_exec(Connection,"BEGIN;",nullptr,nullptr,nullptr)!=SQLITE_OK)
+    { Error=TEXT("Cannot pin the original recovery source read transaction."); return false; }
+    if (!HasWorldFoundationTables(Connection))
+    { Error=TEXT("Restore source does not contain the World foundation tables."); return false; }
+    sqlite3_stmt* Ledger=nullptr;
+    int32 Version=INDEX_NONE;
+    const bool ValidLedger=sqlite3_prepare_v2(Connection,OGSQLiteMigrationLedger::ReadSql,-1,&Ledger,nullptr)==SQLITE_OK &&
+        sqlite3_step(Ledger)==SQLITE_ROW && OGSQLiteMigrationLedger::TryReadVersion(Ledger,Version) &&
+        sqlite3_step(Ledger)==SQLITE_DONE;
+    if (Ledger) sqlite3_finalize(Ledger);
+    if (!ValidLedger || Version<=0 || Version>MaximumSchema)
+    { Error=TEXT("Restore source has no compatible exact World migration ledger."); return false; }
+    if (!SinglePragmaEquals(Connection,"PRAGMA integrity_check;",TEXT("ok")))
+    { Error=TEXT("Restore source failed SQLite integrity validation."); return false; }
+    return true;
+}
 }
 
 FOGSQLiteWorldStore::~FOGSQLiteWorldStore()
@@ -916,9 +965,13 @@ bool FOGSQLiteWorldStore::OpenExisting(const FString& AbsoluteDatabasePath, FStr
 {
     return OpenInternal(AbsoluteDatabasePath, false, OutError);
 }
+bool FOGSQLiteWorldStore::OpenReadOnlyExisting(const FString& AbsoluteDatabasePath,FString& OutError)
+{
+    return OpenInternal(AbsoluteDatabasePath,false,OutError,true);
+}
 
 bool FOGSQLiteWorldStore::OpenInternal(
-    const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError)
+    const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError,bool ReadOnly)
 {
     Close();
     OutError.Reset();
@@ -942,7 +995,7 @@ bool FOGSQLiteWorldStore::OpenInternal(
     const int32 OpenResult = sqlite3_open_v2(
         PathUtf8.Get(),
         &Database,
-        SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | (bAllowCreate ? SQLITE_OPEN_CREATE : 0),
+        (ReadOnly?SQLITE_OPEN_READONLY:SQLITE_OPEN_READWRITE) | SQLITE_OPEN_FULLMUTEX | (bAllowCreate && !ReadOnly ? SQLITE_OPEN_CREATE : 0),
         nullptr);
 
     if (OpenResult != SQLITE_OK || Database == nullptr)
@@ -952,24 +1005,26 @@ bool FOGSQLiteWorldStore::OpenInternal(
         return false;
     }
 
-    DatabasePath = AbsoluteDatabasePath;
-    sqlite3_extended_result_codes(Database, 1);
-    sqlite3_busy_timeout(Database, 5000);
+    DatabasePath = AbsoluteDatabasePath; bReadOnlyImage=ReadOnly;
+    // SQLite normally checkpoints automatically when the last WAL connection
+    // closes. Disable that before inspecting a possibly unrelated image.
+    // Only the successfully admitted canonical writer may explicitly checkpoint.
+    int NoCloseCheckpoint=0;
+    if (sqlite3_extended_result_codes(Database,1)!=SQLITE_OK ||
+        sqlite3_busy_timeout(Database,5000)!=SQLITE_OK ||
+        (!ReadOnly && (sqlite3_db_config(Database,SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,1,&NoCloseCheckpoint)!=SQLITE_OK ||
+                       NoCloseCheckpoint!=1)))
+    {
+        OutError=LastError(TEXT("Configure World SQLite connection"));
+        Close(); return false;
+    }
 
     if (!bAllowCreate)
     {
         // SQLITE_OPEN_READWRITE alone still admits zero-byte or unrelated
         // SQLite files. Check the original World foundations on this same
         // handle before any journal change or migration can initialize it.
-        sqlite3_stmt* Identity = nullptr;
-        const bool bWorldIdentity =
-            sqlite3_prepare_v2(Database,
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('entities','world_events');",
-                -1, &Identity, nullptr) == SQLITE_OK &&
-            sqlite3_step(Identity) == SQLITE_ROW && sqlite3_column_int(Identity, 0) == 2 &&
-            sqlite3_step(Identity) == SQLITE_DONE;
-        if (Identity) sqlite3_finalize(Identity);
-        if (!bWorldIdentity)
+        if (!HasWorldFoundationTables(Database))
         {
             OutError = TEXT("Existing SQLite image does not contain the World foundation tables; it was not initialized.");
             Close();
@@ -977,17 +1032,39 @@ bool FOGSQLiteWorldStore::OpenInternal(
         }
     }
 
+    if (ReadOnly)
+    {
+        if (GetSchemaVersion(OutError)!=LatestSchemaVersion() ||
+            !ExecuteSql(TEXT("PRAGMA query_only = ON;"),OutError))
+        {
+            if (OutError.IsEmpty()) OutError=TEXT("This history requires a compatible application version.");
+            Close(); return false;
+        }
+        return true;
+    }
     if (!ExecuteSql(TEXT("PRAGMA foreign_keys = ON;"), OutError) ||
         !ExecuteSql(TEXT("PRAGMA journal_mode = WAL;"), OutError) ||
         !ExecuteSql(TEXT("PRAGMA synchronous = NORMAL;"), OutError) ||
-        !ExecuteSql(TEXT("PRAGMA temp_store = MEMORY;"), OutError) ||
-        !EnsureMigrationTable(OutError) ||
-        !ApplyMigrations(OutError))
+        !ExecuteSql(TEXT("PRAGMA temp_store = MEMORY;"), OutError))
+    {
+        Close(); return false;
+    }
+    if (!SinglePragmaEquals(Database,"PRAGMA foreign_keys;",TEXT("1")) ||
+        !SinglePragmaEquals(Database,"PRAGMA main.journal_mode;",TEXT("wal")) ||
+        !SinglePragmaEquals(Database,"PRAGMA synchronous;",TEXT("1")))
+    {
+        OutError=TEXT("SQLite did not admit the required canonical foreign-key, WAL and synchronization modes.");
+        Close(); return false;
+    }
+    if (!EnsureMigrationTable(OutError) ||
+        !ApplyMigrations(OutError) ||
+        !ExecuteSql(TEXT("CREATE INDEX IF NOT EXISTS idx_entities_kind_keyset ON entities(kind COLLATE NOCASE,id);"),OutError))
     {
         Close();
         return false;
     }
 
+    bCanonicalWritableConnection=true;
     UE_LOG(LogOfflineGame, Log, TEXT("Opened authoritative world database: %s"), *DatabasePath);
     return true;
 }
@@ -1053,37 +1130,32 @@ void FOGSQLiteWorldStore::Close()
     ++DatabaseReadEpoch;
     bRollbackOnlyRoot=false;
     PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
-    if (Database == nullptr)
+    if (Database)
     {
-        DatabasePath.Reset();
-        bTransactionActive = false;
-        TransactionDepth = 0;
-        return;
-    }
-
-    if (bTransactionActive)
-    {
-        char* ErrorMessage = nullptr;
-        sqlite3_exec(Database, "ROLLBACK;", nullptr, nullptr, &ErrorMessage);
-        if (ErrorMessage)
+        if (!sqlite3_get_autocommit(Database))
         {
-            sqlite3_free(ErrorMessage);
+            const int Result=sqlite3_exec(Database,"ROLLBACK;",nullptr,nullptr,nullptr);
+            if (Result!=SQLITE_OK)
+                UE_LOG(LogOfflineGame,Warning,TEXT("World close could not roll back its SQLite scope (%d)."),Result);
         }
-        bTransactionActive = false;
-        TransactionDepth = 0;
+        bTransactionActive=false;
+        TransactionDepth=0;
+        // Never explicitly checkpoint a rejected image or a stale file
+        // identity. Checkpoint already verifies actual autocommit and ownership.
+        if (bCanonicalWritableConnection && !bReadOnlyImage && sqlite3_get_autocommit(Database))
+        {
+            FString Error;
+            if (!Checkpoint(Error))
+                UE_LOG(LogOfflineGame,Warning,TEXT("World close retained its WAL: %s"),*Error);
+        }
+        sqlite3_close_v2(Database);
     }
-
-    char* ErrorMessage = nullptr;
-    sqlite3_exec(Database, "PRAGMA wal_checkpoint(TRUNCATE);", nullptr, nullptr, &ErrorMessage);
-    if (ErrorMessage)
-    {
-        sqlite3_free(ErrorMessage);
-    }
-
-    sqlite3_close_v2(Database);
-    Database = nullptr;
+    Database=nullptr;
+    bReadOnlyImage=false;
+    bCanonicalWritableConnection=false;
+    bTransactionActive=false;
     DatabasePath.Reset();
-    TransactionDepth = 0;
+    TransactionDepth=0;
 }
 
 bool FOGSQLiteWorldStore::ExecuteSql(const FString& Sql, FString& OutError) const
@@ -1453,6 +1525,8 @@ bool FOGSQLiteWorldStore::OwnsOpenedWorldFile(FString& OutError) const
 
 bool FOGSQLiteWorldStore::BeginTransaction(FString& OutError)
 {
+    if (bReadOnlyImage)
+    { OutError=TEXT("A read-only World image cannot begin a write transaction."); return false; }
     if (bRollbackOnlyRoot && !bTransactionActive)
     { OutError=TEXT("A rollback-only root must end before another transaction can begin."); return false; }
     if (!Database || bTransactionActive != (sqlite3_get_autocommit(Database) == 0))
@@ -2020,6 +2094,8 @@ bool FOGSQLiteWorldStore::BackupTo(const FString& AbsoluteBackupPath, FString& O
 bool FOGSQLiteWorldStore::RestoreFrom(const FString& AbsoluteBackupPath, FString& OutError)
 {
     OutError.Reset();
+    if (bReadOnlyImage || !bCanonicalWritableConnection)
+    { OutError=TEXT("Restore requires an admitted writable canonical World."); return false; }
     if (Database == nullptr)
     {
         OutError = TEXT("Database is not open.");
@@ -2058,6 +2134,11 @@ bool FOGSQLiteWorldStore::RestoreFrom(const FString& AbsoluteBackupPath, FString
         return false;
     }
 
+    if (!AdmitRestoreSource(BackupDatabase,LatestSchemaVersion(),OutError))
+    {
+        sqlite3_close_v2(BackupDatabase);
+        return false;
+    }
     sqlite3_backup* Restore = sqlite3_backup_init(Database, "main", BackupDatabase, "main");
     if (!Restore)
     {
@@ -2147,9 +2228,9 @@ bool FOGSQLiteWorldStore::RunIntegrityCheck(FString& OutReport, FString& OutErro
 bool FOGSQLiteWorldStore::Checkpoint(FString& OutError)
 {
     OutError.Reset();
-    if (!Database || bTransactionActive || !sqlite3_get_autocommit(Database))
+    if (!Database || bReadOnlyImage || !bCanonicalWritableConnection || bTransactionActive || !sqlite3_get_autocommit(Database))
     {
-        OutError = TEXT("World checkpoint requires an open store outside a write transaction.");
+        OutError = TEXT("World checkpoint requires an admitted writable store outside a write transaction.");
         return false;
     }
 

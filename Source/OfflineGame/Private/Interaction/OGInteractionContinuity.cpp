@@ -90,6 +90,22 @@ bool FOGSystemicInteractionRuntime::CheckpointActiveSessions(IOGWorldStore& Stor
         if (Pair.Value && Pair.Value->IsActive() && !Pair.Value->Checkpoint(Tick,Error)) return false;
     return true;
 }
+bool FOGSystemicInteractionRuntime::SuspendActiveSessions(IOGWorldStore& Store,int64 Tick,FString& Error)
+{
+    if (!IsInGameThread()) { Error=TEXT("Native interaction suspension runs on the game thread."); return false; }
+    const auto* Sessions=LiveSessions.Find(&Store); if (!Sessions) return true;
+    TArray<FOGEntityId> Ids; Sessions->GetKeys(Ids);
+    Ids.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    for (const auto& Id:Ids)
+    {
+        const auto* Current=LiveSessions.Find(&Store);
+        auto* Runtime=Current?Current->FindRef(Id):nullptr;
+        if (Runtime && Runtime->IsActive() && !Runtime->Suspend(FName(TEXT("canonical_world_releasing")),Tick,Error)) return false;
+    }
+    if (LiveSessions.Contains(&Store))
+    { Error=TEXT("Canonical release waits for every live interaction coordinator to retire."); return false; }
+    return true;
+}
 bool FOGSystemicInteractionRuntime::HandoffActiveSessionsForCombat(IOGWorldStore& Store,
     const FOGTurnBattleState& State,const FOGEntityId& Receipt,int64 Tick,FString& Error,bool* ReleasedAny,
     TArray<FOGEntityId>* ReleasedBodyIds)
@@ -131,6 +147,35 @@ bool FOGSystemicInteractionRuntime::ListRecoverableSessions(IOGWorldStore& Store
     }
     Out.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();}); return true;
 }
+bool FOGSystemicInteractionRuntime::ReadActionProgress(double& Fraction) const
+{
+    Fraction=0;
+    const auto* Node=bActive && !CurrentNode.IsNone()?FindNode(CurrentNode):nullptr;
+    if (!Node || !FMath::IsFinite(Node->DurationSeconds) || Node->DurationSeconds<=0 ||
+        !FMath::IsFinite(Elapsed)) return false;
+    Fraction=FMath::Clamp(Elapsed/Node->DurationSeconds,0.0,1.0); return true;
+}
+
+bool FOGSystemicInteractionRuntime::ReadRecoverablePresentation(const FOGEntityId& Id,int64 Tick,
+    FOGInteractionRecoveryView& Out,FString& Error) const
+{
+    Out={}; TSharedPtr<FJsonObject> Record;
+    if (!ReadSavedSession(Id,Tick,Record,Error)) return false;
+    FString Phase,GraphId; const TArray<TSharedPtr<FJsonValue>>* Roles=nullptr;
+    FOGInteractionRecoveryView V; V.Session=Id;
+    if (!Record->TryGetStringField(TEXT("phase"),Phase) || (Phase!=TEXT("active") && Phase!=TEXT("suspended")) ||
+        !Record->TryGetStringField(TEXT("graph_id"),GraphId) ||
+        !Record->TryGetStringField(TEXT("source_revision"),V.SourceRevision) ||
+        !Record->TryGetStringField(TEXT("source_contract_hash"),V.SourceContractHash) ||
+        !ExactId(*Record,TEXT("frontier_event_id"),V.Frontier) ||
+        !ExactInteger(*Record,TEXT("updated_tick_exact"),V.UpdatedTick) ||
+        !Record->TryGetArrayField(TEXT("participants"),Roles) || !Roles)
+    { Error=TEXT("This saved activity has no verified recovery state."); return false; }
+    V.GraphId=FOGContentId(GraphId); V.ParticipantCount=Roles->Num();
+    if (!V.GraphId.IsValid() || V.ParticipantCount<=0) return false;
+    Out=MoveTemp(V); return true;
+}
+
 bool FOGSystemicInteractionRuntime::ReadSavedSession(const FOGEntityId& Id,int64 Tick,
     TSharedPtr<FJsonObject>& Out,FString& Error) const
 {
@@ -326,10 +371,11 @@ bool FOGSystemicInteractionRuntime::Suspend(FName Reason,int64 Tick,FString& Err
     bool HandedOff=false;
     if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
     if (HandedOff) return true;
-    const bool Saved=Tick>=LastWorldTick && CommitEvent(TEXT("interaction.suspended"),Reason,Tick,nullptr,Error);
+    if (Tick<LastWorldTick) { Error=TEXT("Interaction suspension cannot move its canonical clock backward."); return false; }
+    if (!CommitEvent(TEXT("interaction.suspended"),Reason,Tick,nullptr,Error)) return false;
     FString Warning; RestoreGameplay(Tick,Warning);
     if (!Warning.IsEmpty()) Error+=(Error.IsEmpty()?FString():TEXT(" "))+Warning;
-    return Saved && Warning.IsEmpty();
+    return Warning.IsEmpty();
 }
 bool FOGSystemicInteractionRuntime::InterruptCurrentAction(FName Reason,int64 Tick,FString& Error)
 {

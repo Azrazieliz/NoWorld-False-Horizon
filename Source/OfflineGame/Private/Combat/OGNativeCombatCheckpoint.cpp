@@ -26,7 +26,11 @@ namespace
 // v21 admits explicit whole-snapshot status transfer/theft and removal authority.
 // v22 retains exact accepted native source identity for effects and each merged contribution.
 // v23 adds standalone clock isolation and authored aggregate detonation operations.
-constexpr int32 CheckpointVersion=23;
+// v24 retains the ordered independently launched deliveries of each source step.
+// v25 preserves authored rational cooldown progress and its exact source.
+// v26 retains exact source-authored finite effect time and periodic phase.
+// v27 retains ordered material-gated body passages for independent deliveries.
+constexpr int32 CheckpointVersion=27;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -85,6 +89,13 @@ public:
         F.Map(B.NativeAbilities); F.Map(B.NativeResourceSpecifications); F.Map(B.NativeEffectDefinitions);
         F.Map(B.WorldAbilities); F.Map(B.NativeOwnerActions); F.Map(B.NativeAbilityReadyActions);
         F.Map(B.NativeOwnerActionEpochs); F.Map(B.WorldAbilityReadyAt);
+        if (Version>=25) F.MapWith(B.NativeCooldownClocks,[&](auto& V)
+        {
+            F.Field(V.SourceUnitId); F.Field(V.OriginActionId); F.Field(V.SkillId); F.Field(V.AcceptedVersion);
+            F.Field(V.WorldDefinitionId); F.Field(V.AcceptedAbilityKey); F.Field(V.Mode); F.Field(V.RemainingUnits);
+            F.Field(V.AnchorWorldMilliseconds); F.Field(V.AnchorOwnerActions); F.Field(V.LastSequence);
+        });
+        else if (Archive.IsLoading()) B.NativeCooldownClocks.Reset();
         F.MapWith(B.NativeOwnerActivationCounts,[&](auto& V){F.Field(V.Epoch); F.Field(V.Count);});
         F.MapWith(B.NativePassiveRules,[&](auto& V)
         { F.Field(V.OwnerUnitId); F.Field(V.PassiveSkillId); F.Field(V.Rule); });
@@ -98,6 +109,12 @@ public:
             if (Version>=NativeWorldCastAbilityKeyVersion) F.Field(V.AcceptedAbilityKey);
             if (Version>=NativeProjectileVersion) F.Set(V.DispatchedProjectileSteps);
             else if (Archive.IsLoading()) V.DispatchedProjectileSteps.Reset();
+            if (Version>=24) F.Map(V.ProjectileLaunchCounts);
+            else if (Archive.IsLoading())
+            {
+                V.ProjectileLaunchCounts.Reset();
+                for (const int32 Step:V.DispatchedProjectileSteps) V.ProjectileLaunchCounts.Add(Step,1);
+            }
         };
         F.MapWith(B.WorldCasts,Cast);
         F.Map(B.LastEffectiveHpDamage);
@@ -196,6 +213,9 @@ public:
         if (E.ClockUnitId!=ExpectedOwner || !B.FindUnit(E.SourceUnitId) ||
             !OGCheckedCombatClock::IsNextActionReady(B.NativeOwnerActions.FindRef(ExpectedOwner),E.AppliedAtOwnerAction))
             return false;
+        if (D.HasClockConversion() || E.bUsesExactClock)
+        { FString Error; return B.ValidateNativeEffectClock(Target,E,D,Error); }
+        if (E.ExactClockRemainingUnits!=-1 || E.ExactClockNextPulseUnits!=-1 || E.ExactClockConversionSequence!=-1) return false;
         const auto Kind=D.Effect.Lifetime.Kind;
         const bool bTurnLifetime=Kind==EOGEffectLifetimeKind::Turns;
         if (B.State.ExecutionMode==EOGCombatExecutionMode::Turn)
@@ -354,6 +374,13 @@ public:
     }
     static bool HasAdmittedCooldownOwner(const FOGTurnBattle& B,const FString& Key,int64 Deadline,bool bWorld)
     {
+        if (const auto* Clock=B.NativeCooldownClocks.Find(Key))
+        {
+            FString Error;
+            const auto* Actual=bWorld?B.WorldAbilityReadyAt.Find(Key):B.NativeAbilityReadyActions.Find(Key);
+            return (Clock->Mode==EOGCombatExecutionMode::World)==bWorld && Actual && *Actual==Deadline &&
+                B.ValidateNativeCooldownClock(Key,*Clock,Error);
+        }
         FString OwnerText,SkillText;
         FGuid Guid;
         if (!Key.Split(TEXT("|"),&OwnerText,&SkillText) || !FGuid::Parse(OwnerText,Guid) || !Guid.IsValid()) return false;
@@ -562,8 +589,50 @@ public:
         };
         const auto Same=[](const FOGWorldProjectileView& A,const FOGWorldProjectileView& C)
         { return FOGWorldProjectileView::StaticStruct()->CompareScriptStruct(&A,&C,0); };
+        const auto ExactVector=[](const TSharedPtr<FJsonObject>& Data,const TCHAR* Key,FVector& Value)
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+            if (!Data->TryGetArrayField(Key,Rows) || Rows->Num()!=3) return false;
+            double Axes[3];
+            for (int32 I=0;I<3;++I)
+            {
+                FString Text;
+                if (!(*Rows)[I] || !(*Rows)[I]->TryGetString(Text) || !LexTryParseString(Axes[I],*Text) ||
+                    !FMath::IsFinite(Axes[I]) || Text!=FString::Printf(TEXT("%.17g"),Axes[I])) return false;
+            }
+            Value=FVector(Axes[0],Axes[1],Axes[2]); return true;
+        };
+        // A returned interception references exactly one preceding material
+        // response on this launch. It cannot authorize a later retirement.
+        TMap<FOGEntityId,int64> PendingReturns;
+        int64 LastDeflectionObservation=-1;
         for (const auto& Event:B.Log.Events)
         {
+            if (Event.Type==EOGCombatLogEventType::FieldProjectileIntercepted)
+            {
+                TSharedPtr<FJsonObject> Witness; bool Returned=false;
+                if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Witness) || !Witness ||
+                    (Witness->HasField(TEXT("returned_by_material")) &&
+                    !Witness->TryGetBoolField(TEXT("returned_by_material"),Returned)))
+                    return Bad(TEXT("Invalid retained interception evidence."));
+                if (Returned)
+                {
+                    FString Definition; FOGEntityId Flight,Owner; int64 Order=-1;
+                    if (!Witness->TryGetStringField(TEXT("field_id"),Definition) ||
+                        !Entity(Witness,TEXT("projectile_id"),Flight) || !Entity(Witness,TEXT("field_owner_id"),Owner) ||
+                        Owner!=Event.SourceUnitId || !Exact(Witness,TEXT("observation_ordinal_exact"),Order) || Order<0)
+                        return Bad(TEXT("Field return lost its original identity and observation."));
+                    const auto* Rule=B.FindNativeFieldDefinition(FOGContentId(Definition));
+                    const auto* Issued=PendingReturns.Find(Flight);
+                    const auto* History=Histories.Find(Flight);
+                    if (Version<27 || !Rule || !Rule->bReturnByMaterialResponse ||
+                        (Issued?(*Issued!=Order || !History || History->View.LastSurfaceDeflectionSequence!=Event.Sequence-1 ||
+                            History->View.SourceUnitId!=Event.TargetUnitId):(!Trimmed || Event.Sequence!=First)))
+                        return Bad(TEXT("Field return has no corresponding source-authorized deflection."));
+                    PendingReturns.Remove(Flight);
+                }
+                continue;
+            }
             if (Event.Type!=EOGCombatLogEventType::ProjectileLaunched && Event.Type!=EOGCombatLogEventType::ProjectileContact &&
                 Event.Type!=EOGCombatLogEventType::ProjectileRetired) continue;
             TSharedPtr<FJsonObject> Data; FOGWorldProjectileView View; FString Reason; double Step=-1; int64 At=-1,CastStarted=-1;
@@ -582,7 +651,15 @@ public:
                 View.LaunchSequence<0 || View.LaunchSequence>Event.Sequence || Event.Sequence>=B.Log.NextSequence)
                 return Bad(TEXT("Recovered projectile history has malformed physical launch or original source evidence."));
             View.StepIndex=static_cast<int32>(Step);
-            if (View.ProjectileId!=FOGTurnBattle::WorldProjectileId(View.CastId,View.StepIndex))
+            if (Data->HasField(TEXT("delivery_index")))
+            {
+                double Delivery=-1;
+                if (!Data->TryGetNumberField(TEXT("delivery_index"),Delivery) || !FMath::IsFinite(Delivery) ||
+                    Delivery<0 || Delivery>MAX_int32 || Delivery!=FMath::FloorToDouble(Delivery))
+                    return Bad(TEXT("Recovered projectile has an invalid source delivery ordinal."));
+                View.DeliveryIndex=static_cast<int32>(Delivery);
+            }
+            if (View.ProjectileId!=FOGTurnBattle::WorldProjectileId(View.CastId,View.StepIndex,View.DeliveryIndex))
                 return Bad(TEXT("Recovered projectile identity differs from its exact source action and delivery step."));
             auto AcceptedOwner=*B.FindUnit(View.SourceUnitId); AcceptedOwner.SkillSet.CurrentForm=View.AcceptedVersion;
             const auto* Spec=B.FindWorldAbility(AcceptedOwner,View.SkillId);
@@ -592,6 +669,54 @@ public:
             if (!Spec || !Ability || !Spec->Steps.IsValidIndex(View.StepIndex) || !Spec->ValidatePackets(*Ability,Error))
                 return Bad(TEXT("Recovered projectile history lost its admitted source staging and packet definition."));
             const auto& Terms=Spec->Steps[View.StepIndex];
+            if (!Terms.IsProjectileDeliveryIndex(View.DeliveryIndex) || (Version<24 && !Terms.ProjectileDeliveries.IsEmpty()))
+                return Bad(TEXT("Recovered projectile ordinal differs from its original source delivery contract."));
+            if (Data->HasField(TEXT("surface_deflections")))
+            {
+                double Count=-1,Index=-1;
+                if (!Data->TryGetNumberField(TEXT("surface_deflections"),Count) || !FMath::IsFinite(Count) ||
+                    Count<0 || Count>MAX_int32 || Count!=FMath::FloorToDouble(Count))
+                    return Bad(TEXT("Recovered projectile has an invalid native surface count."));
+                View.SurfaceDeflections=static_cast<int32>(Count);
+                if (View.SurfaceDeflections>0)
+                {
+                    if (!Data->TryGetNumberField(TEXT("surface_response_index"),Index) || !FMath::IsFinite(Index) ||
+                        Index<0 || Index>MAX_int32 || Index!=FMath::FloorToDouble(Index) ||
+                        !Exact(Data,TEXT("surface_sequence_exact"),View.LastSurfaceDeflectionSequence) ||
+                        !Exact(Data,TEXT("surface_observation_ordinal_exact"),View.LastSurfaceObservationOrdinal) ||
+                        !ExactVector(Data,TEXT("surface_incoming_exact"),View.LastSurfaceIncomingVelocity) ||
+                        !ExactVector(Data,TEXT("surface_normal_exact"),View.LastSurfaceNormal) ||
+                        !ExactVector(Data,TEXT("surface_velocity_exact"),View.LastSurfaceVelocity) ||
+                        !Data->TryGetBoolField(TEXT("guidance_suppressed"),View.bGuidanceSuppressed))
+                        return Bad(TEXT("Recovered native deflection lost its exact source response and incoming geometry."));
+                    View.LastSurfaceResponseIndex=static_cast<int32>(Index);
+                }
+            }
+            if (Data->HasField(TEXT("body_passes")))
+            {
+                const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+                int64 LastOrder=-1;
+                if (Version<27 || !Data->TryGetArrayField(TEXT("body_passes"),Rows) || Rows->IsEmpty() ||
+                    Rows->Num()>B.State.Units.Num() || !Exact(Data,TEXT("body_observation_ordinal_exact"),LastOrder))
+                    return Bad(TEXT("Invalid retained body passage list."));
+                for (const auto& Value:*Rows)
+                {
+                    const TSharedPtr<FJsonObject>* Row=nullptr; double Index=-1;
+                    auto& Pass=View.BodyPasses.AddDefaulted_GetRef();
+                    if (!Value || !Value->TryGetObject(Row) || !Row || !Row->IsValid() ||
+                        !Entity(*Row,TEXT("unit_id"),Pass.UnitId) || !B.FindUnit(Pass.UnitId) ||
+                        !Exact(*Row,TEXT("ordinal"),Pass.Observation) || !Exact(*Row,TEXT("sequence"),Pass.Sequence) ||
+                        !(*Row)->TryGetNumberField(TEXT("rule"),Index) || !FMath::IsFinite(Index) ||
+                        Index<0 || Index>MAX_int32 || Index!=FMath::FloorToDouble(Index))
+                        return Bad(TEXT("Invalid retained body passage evidence."));
+                    Pass.RuleIndex=static_cast<int32>(Index);
+                }
+                if (LastOrder!=View.BodyPasses.Last().Observation)
+                    return Bad(TEXT("Body passage observation order is inconsistent."));
+            }
+            else if (Data->HasField(TEXT("body_observation_ordinal_exact")))
+                return Bad(TEXT("A body observation requires its actual recipients."));
+            if (!View.ValidateSurfaceState(Terms,Event.Sequence+1,Error)) return false;
             if (Terms.Delivery!=EOGWorldAbilityDelivery::Projectile || Terms.ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent ||
                 !OGCheckedCombatClock::TryAdd(View.LaunchedAtMilliseconds,Terms.ProjectileLifecycle.LifetimeMilliseconds,Expires) ||
                 View.ExpiresAtMilliseconds!=Expires || View.LaunchedAtMilliseconds-CastStarted<Terms.OpensAtMilliseconds ||
@@ -600,8 +725,40 @@ public:
             if (const auto* Cast=B.FindWorldDeliveryCast(View.CastId); Cast && Cast->StartedAt!=CastStarted)
                 return Bad(TEXT("Recovered projectile changed the original accepted source start time."));
             auto* Previous=Histories.Find(View.ProjectileId);
-            if (Previous && (!Same(Previous->View,View) || Previous->CastStarted!=CastStarted || Previous->Retired || Event.Sequence<=Previous->LastSequence || At<Previous->LastWorldTime))
+            const bool Deflection=Event.Type==EOGCombatLogEventType::ProjectileContact && Reason==TEXT("physical_surface_deflection");
+            if (Previous && (!Previous->View.HasSameLaunch(View) || Previous->CastStarted!=CastStarted || Previous->Retired || Event.Sequence<=Previous->LastSequence || At<Previous->LastWorldTime))
                 return Bad(TEXT("Recovered projectile replays or contradicts an already consumed physical delivery."));
+            const bool Passed=Event.Type==EOGCombatLogEventType::ProjectileContact && Reason==TEXT("accepted_body_pass");
+            if (Passed)
+            {
+                if (View.BodyPasses.IsEmpty() || View.BodyPasses.Last().Sequence!=Event.Sequence ||
+                    View.BodyPasses.Last().Observation<=LastDeflectionObservation)
+                    return Bad(TEXT("Recovered body passage is out of contact order."));
+                auto Prior=View; Prior.BodyPasses.Pop();
+                if (Previous && (Previous->Contacted || !Same(Prior,Previous->View)))
+                    return Bad(TEXT("Body passage rewrote an earlier flight."));
+                LastDeflectionObservation=View.BodyPasses.Last().Observation;
+            }
+            else if (Deflection)
+            {
+                if (Previous)
+                {
+                    auto Exactly=View; Exactly.BodyPasses=Previous->View.BodyPasses;
+                    if (!Same(Exactly,View)) return Bad(TEXT("Reflection changed body passage history."));
+                }
+                if (View.SurfaceDeflections<1 || View.LastSurfaceDeflectionSequence!=Event.Sequence ||
+                    View.LastSurfaceObservationOrdinal<=LastDeflectionObservation ||
+                    (Previous && (Previous->Contacted || Previous->View.SurfaceDeflections==MAX_int32 ||
+                        View.SurfaceDeflections!=Previous->View.SurfaceDeflections+1 ||
+                        View.LastSurfaceObservationOrdinal<=Previous->View.LastSurfaceObservationOrdinal ||
+                        View.bGuidanceSuppressed!=(Previous->View.bGuidanceSuppressed ||
+                            Terms.ProjectileSurfaceResponses[View.LastSurfaceResponseIndex].bSuppressFurtherGuidance))))
+                    return Bad(TEXT("Recovered projectile repeats a surface contact or changes its authored guidance continuation."));
+                LastDeflectionObservation=View.LastSurfaceObservationOrdinal;
+                PendingReturns.Add(View.ProjectileId,LastDeflectionObservation);
+            }
+            else if ((Previous && !Same(Previous->View,View)) || View.LastSurfaceDeflectionSequence>=Event.Sequence)
+                return Bad(TEXT("A projectile lifecycle event cannot invent a new physical surface response."));
             if (!Previous)
             {
                 FHistory History; History.View=View; History.CastStarted=CastStarted; Histories.Add(View.ProjectileId,MoveTemp(History));
@@ -609,7 +766,7 @@ public:
             }
             if (Event.Type==EOGCombatLogEventType::ProjectileLaunched)
             {
-                if (Previous->Launched || Previous->Contacted || View.LaunchSequence!=Event.Sequence || At!=View.LaunchedAtMilliseconds || Reason!=TEXT("physical_launch"))
+                if (Previous->Launched || Previous->Contacted || !View.BodyPasses.IsEmpty() || View.SurfaceDeflections!=0 || View.LaunchSequence!=Event.Sequence || At!=View.LaunchedAtMilliseconds || Reason!=TEXT("physical_launch"))
                     return Bad(TEXT("Recovered projectile has a duplicate or inconsistent original physical launch."));
                 int32 Declarations=0;
                 for (const auto& Declaration:B.Log.Events)
@@ -643,9 +800,9 @@ public:
                 if (Event.Type==EOGCombatLogEventType::ProjectileContact)
                 {
                     if (Previous->Contacted || At>=View.ExpiresAtMilliseconds ||
-                        (Reason!=TEXT("accepted_impact") && Reason!=TEXT("unpaid_impact") && Reason!=TEXT("physical_obstruction")))
+                        (!Deflection && !Passed && Reason!=TEXT("accepted_impact") && Reason!=TEXT("unpaid_impact") && Reason!=TEXT("physical_obstruction")))
                         return Bad(TEXT("Recovered projectile has repeated contact or an invalid actual impact outcome."));
-                    Previous->Contacted=true; Previous->ContactReason=Reason;
+                    if (!Deflection && !Passed) { Previous->Contacted=true; Previous->ContactReason=Reason; }
                 }
                 else
                 {
@@ -674,7 +831,11 @@ public:
                                 !Exact(Hit,TEXT("projectile_launch_sequence_exact"),Sequence) || Sequence!=View.LaunchSequence ||
                                 Intercept.Sequence<=View.LaunchSequence)
                                 return Bad(TEXT("Recovered projectile interception differs from its exact original physical delivery."));
-                            ++Witnesses;
+                            bool Returned=false;
+                            if (Hit->HasField(TEXT("returned_by_material")) &&
+                                !Hit->TryGetBoolField(TEXT("returned_by_material"),Returned))
+                                return Bad(TEXT("Invalid field return disposition."));
+                            if (!Returned) ++Witnesses;
                         }
                         if (Witnesses>1 || (Witnesses==0 && (!Trimmed || View.LaunchSequence>=First)))
                             return Bad(TEXT("Recovered intercepted projectile has no exact retained native field interception witness."));
@@ -682,22 +843,30 @@ public:
                     Previous->Retired=true;
                 }
             }
-            Previous->LastSequence=Event.Sequence; Previous->LastWorldTime=At;
+            Previous->View=View; Previous->LastSequence=Event.Sequence; Previous->LastWorldTime=At;
         }
         TSet<FOGEntityId> RootsWithFlight;
         for (const auto& Pair:B.WorldProjectiles)
         {
             const auto& P=Pair.Value; const auto* Cast=B.FindWorldDeliveryCast(P.CastId); int64 Expires=-1;
             if (B.State.Status!=EOGTurnBattleStatus::Running || Pair.Key!=P.ProjectileId ||
-                Pair.Key!=FOGTurnBattle::WorldProjectileId(P.CastId,P.StepIndex) || !Cast || !Cast->Specification.Steps.IsValidIndex(P.StepIndex) ||
+                Pair.Key!=FOGTurnBattle::WorldProjectileId(P.CastId,P.StepIndex,P.DeliveryIndex) || !Cast || !Cast->Specification.Steps.IsValidIndex(P.StepIndex) ||
                 P.SourceUnitId!=Cast->Root.SourceUnitId || P.SkillId!=Cast->Root.SkillId || P.AcceptedVersion!=Cast->AcceptedVersion ||
                 P.AcceptedAbilityKey!=Cast->AcceptedAbilityKey || P.AcceptedAbilityKey.IsEmpty() || !P.AcceptedVersion.IsValid() ||
                 !Cast->DispatchedProjectileSteps.Contains(P.StepIndex) || Cast->CompletedSteps.Contains(P.StepIndex) ||
+                P.DeliveryIndex<0 || P.DeliveryIndex>=Cast->ProjectileLaunchCounts.FindRef(P.StepIndex) ||
+                !Cast->Specification.Steps[P.StepIndex].IsProjectileDeliveryIndex(P.DeliveryIndex) ||
                 P.LaunchedAtMilliseconds<Cast->StartedAt || P.LaunchedAtMilliseconds>B.State.WorldElapsedMilliseconds ||
                 P.ExpiresAtMilliseconds<=B.State.WorldElapsedMilliseconds || P.LaunchSequence<0 || P.LaunchSequence>=B.Log.NextSequence ||
                 !P.LaunchOrigin.IsFinite() || !P.LaunchDirection.IsFinite() || !P.LaunchDirection.IsNormalized())
                 return Bad(TEXT("Recovered live projectile does not own one unconsumed original launch."));
             const auto& Step=Cast->Specification.Steps[P.StepIndex]; const auto& Policy=Step.ProjectileLifecycle;
+            if (!P.ValidateSurfaceState(Step,B.Log.NextSequence,Error)) return false;
+            if (Version<27 && !P.BodyPasses.IsEmpty()) return Bad(TEXT("Unsupported body passage history."));
+            for (const auto& Pass:P.BodyPasses)
+                if (!B.FindUnit(Pass.UnitId) || !Cast->bCostsPaid || !Cast->bHadContact ||
+                    !Cast->ContactTargets.Contains(Pass.UnitId) || !Cast->BeforeEffectTargets.Contains(Pass.UnitId))
+                    return Bad(TEXT("Live body passage lost its paid root or actual recipient."));
             const int64 Elapsed=P.LaunchedAtMilliseconds-Cast->StartedAt;
             if (Step.Delivery!=EOGWorldAbilityDelivery::Projectile || Policy.Lifetime!=EOGWorldProjectileLifetime::Independent ||
                 Elapsed<Step.OpensAtMilliseconds || Elapsed>Step.ClosesAtMilliseconds || Elapsed>Cast->Specification.DurationMilliseconds ||
@@ -720,13 +889,27 @@ public:
         {
             for (const int32 Step:Cast.DispatchedProjectileSteps)
             {
-                const auto Id=FOGTurnBattle::WorldProjectileId(Cast.Root.ActionId,Step);
-                const bool Completed=Cast.CompletedSteps.Contains(Step);
-                if (Completed==B.WorldProjectiles.Contains(Id))
-                    return Bad(TEXT("Recovered projectile step is either replayable or missing its unresolved flight."));
-                const auto* History=Histories.Find(Id);
-                if (Completed && (History?!History->Retired:!Trimmed))
-                    return Bad(TEXT("Recovered completed projectile step lacks its actual retirement history."));
+                const int32 Count=Cast.ProjectileLaunchCounts.FindRef(Step);
+                bool HasFlight=false;
+                int64 PreviousLaunch=-1;
+                for (int32 Delivery=0;Delivery<Count;++Delivery)
+                {
+                    const auto Id=FOGTurnBattle::WorldProjectileId(Cast.Root.ActionId,Step,Delivery);
+                    const bool Live=B.WorldProjectiles.Contains(Id); HasFlight|=Live;
+                    const auto* History=Histories.Find(Id);
+                    if (!Live && (History?!History->Retired:!Trimmed))
+                        return Bad(TEXT("Recovered consumed delivery lacks its actual independent retirement history."));
+                    if (History)
+                    {
+                        if (History->View.LaunchSequence<=PreviousLaunch)
+                            return Bad(TEXT("Recovered deliveries differ from their source-authored launch ordering."));
+                        PreviousLaunch=History->View.LaunchSequence;
+                    }
+                }
+                const bool FullyLaunched=Count==Cast.Specification.Steps[Step].GetProjectileDeliveryCount();
+                const bool CanStillLaunch=B.WorldCasts.Contains(Cast.Root.ActionId) && !FullyLaunched;
+                if (Cast.CompletedSteps.Contains(Step)!=(!HasFlight && !CanStillLaunch))
+                    return Bad(TEXT("Recovered delivery step contradicts its remaining original launches or flights."));
             }
             return true;
         };
@@ -870,6 +1053,8 @@ public:
             { Error=TEXT("Encounter checkpoint has a completed action without an admitted owner epoch."); return false; }
         for (const auto& Pair:B.NativeOwnerActionEpochs)
             if (!Units.Contains(Pair.Key) || Pair.Value<0) return Bad();
+        for (const auto& Pair:B.NativeCooldownClocks)
+            if (Version<25 || !B.ValidateNativeCooldownClock(Pair.Key,Pair.Value,Error)) return false;
         for (const auto& Pair:B.NativeAbilityReadyActions)
             if (Pair.Value<0 || (Version>=NativeCombatPhaseBoundaryVersion && !HasAdmittedCooldownOwner(B,Pair.Key,Pair.Value,false)))
             { Error=TEXT("Encounter checkpoint own-action cooldown has no admitted owner, skill or deadline."); return false; }
@@ -1070,6 +1255,8 @@ public:
                 if (Error.IsEmpty()) Error=TEXT("Encounter checkpoint cast differs from its admitted World staging and packet authority.");
                 return false;
             }
+            TArray<FOGEntityId> GuidanceTargets;
+            if (!Staging->ReadGuidanceTargets(C.Root.TargetUnitIds,GuidanceTargets,Error)) return false;
             if (Version>=NativeCombatPhaseBoundaryVersion)
                 for (const auto& Used:C.Activations)
                 {
@@ -1099,6 +1286,19 @@ public:
                     { Error=TEXT("Held World cast differs from its accepted native ability definition."); return false; }
                     if (E.AcceptedSkillVersionId!=C.AcceptedVersion)
                     { Error=TEXT("Held World cast differs from its accepted source Version."); return false; }
+                    if (!GuidanceTargets.IsEmpty() || Payload->HasField(TEXT("guided_target_ids")))
+                    {
+                        const TArray<TSharedPtr<FJsonValue>>* OriginalTargets=nullptr;
+                        if (!Payload->TryGetArrayField(TEXT("guided_target_ids"),OriginalTargets) ||
+                            !OriginalTargets || OriginalTargets->Num()!=GuidanceTargets.Num())
+                            return Bad(TEXT("Recovered World guidance differs from the accepted target receipt."));
+                        for (int32 TargetIndex=0;TargetIndex<GuidanceTargets.Num();++TargetIndex)
+                        {
+                            const auto& Original=(*OriginalTargets)[TargetIndex]; FString Target;
+                            if (!Original || !Original->TryGetString(Target) || Target!=GuidanceTargets[TargetIndex].ToString())
+                                return Bad(TEXT("Recovered World guidance differs from the accepted target receipt."));
+                        }
+                    }
                     if (Payload->HasField(TEXT("started_at_ms_exact")))
                     {
                         FString Started; int64 Value=-1;
@@ -1190,6 +1390,12 @@ public:
                     (Version>=ExactWorldCastContactVersion &&
                      C.Specification.Steps[Step].OpensAtMilliseconds>S.WorldElapsedMilliseconds-C.StartedAt))
                 { Error=TEXT("Encounter checkpoint cast completed a step before its accepted opening."); return false; }
+            if (C.ProjectileLaunchCounts.Num()!=C.DispatchedProjectileSteps.Num())
+            { Error=TEXT("Recovered delivery counts differ from the actual dispatched source steps."); return false; }
+            for (const auto& Count:C.ProjectileLaunchCounts)
+                if (!C.DispatchedProjectileSteps.Contains(Count.Key) || Count.Value<1 ||
+                    !C.Specification.Steps.IsValidIndex(Count.Key) || Count.Value>C.Specification.Steps[Count.Key].GetProjectileDeliveryCount())
+                { Error=TEXT("Recovered delivery launch count exceeds or contradicts the actual source contract."); return false; }
             for (const int32 Step:C.DispatchedProjectileSteps)
                 if (!C.Specification.Steps.IsValidIndex(Step) ||
                     C.Specification.Steps[Step].Delivery!=EOGWorldAbilityDelivery::Projectile ||
@@ -1254,7 +1460,7 @@ public:
         for (const auto& E:B.Log.Events)
         {
             if (E.Sequence<=Previous || E.Sequence>=B.Log.NextSequence ||
-                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::FieldProjectileIntercepted)) return Bad();
+                static_cast<uint8>(E.Type)>static_cast<uint8>(EOGCombatLogEventType::EffectClockConverted)) return Bad();
             if (E.Type==EOGCombatLogEventType::BattleEnded) ++BattleEndReceipts;
             if (E.Type==EOGCombatLogEventType::CanonicalOperationApplied)
             {
@@ -1426,6 +1632,7 @@ bool FOGTurnBattle::ReadWorldCastRecovery(const FOGEntityId& Cast,FOGResolvedCom
 {
     const auto* Found=WorldCasts.Find(Cast); if (!Found) return false;
     Root=Found->Root; Specification=Found->Specification; Completed=Found->CompletedSteps; Started=Found->StartedAt;
-    for (const int32 Step:Found->DispatchedProjectileSteps) Completed.Add(Step);
+    for (const int32 Step:Found->DispatchedProjectileSteps)
+        if (Found->ProjectileLaunchCounts.FindRef(Step)==Found->Specification.Steps[Step].GetProjectileDeliveryCount()) Completed.Add(Step);
     return true;
 }

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root xmlns:android="http://schemas.android.com/apk/res/android">
+  <init>
+    <setBool result="isAsterionArm64" value="false" />
+    <isArch arch="arm64-v8a">
+      <setBool result="isAsterionArm64" value="true" />
+    </isArch>
+  </init>
+  <androidManifestUpdates>
+    <!-- Only the acceleration runtime declarations. Do not merge Nexus's exported services. -->
+    <addAttribute tag="application" name="android:extractNativeLibs" value="true" />
+    <addElements tag="application">
+      <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+      <uses-native-library android:name="libadsprpc.so" android:required="false" />
+    </addElements>
+  </androidManifestUpdates>
+  <resourceCopies>
+    <if condition="isAsterionArm64">
+      <true>
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/libasterion_store.so" dst="$S(BuildDir)/libs/arm64-v8a/libasterion_store.so" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/libasterion_accel.so" dst="$S(BuildDir)/libs/arm64-v8a/libasterion_accel.so" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/libQnnHtp.so" dst="$S(BuildDir)/libs/arm64-v8a/libQnnHtp.so" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/libQnnHtpPrepare.so" dst="$S(BuildDir)/libs/arm64-v8a/libQnnHtpPrepare.so" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/libQnnSystem.so" dst="$S(BuildDir)/libs/arm64-v8a/libQnnSystem.so" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/libQnnHtpV81Stub.so" dst="$S(BuildDir)/libs/arm64-v8a/libQnnHtpV81Stub.so" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/libQnnHtpV81CalculatorStub.so" dst="$S(BuildDir)/libs/arm64-v8a/libQnnHtpV81CalculatorStub.so" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/assets/asterion/native-build-receipt.json" dst="$S(BuildDir)/assets/asterion/native-build-receipt.json" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/assets/asterion/qairt/v81/manifest.json" dst="$S(BuildDir)/assets/asterion/qairt/v81/manifest.json" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/assets/asterion/qairt/v81/libQnnHtpV81Skel.so" dst="$S(BuildDir)/assets/asterion/qairt/v81/libQnnHtpV81Skel.so" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/assets/asterion/qairt/v81/libQnnHtpV81.so" dst="$S(BuildDir)/assets/asterion/qairt/v81/libQnnHtpV81.so" />
+        <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/assets/asterion/qairt/v81/libQnnSystem.so" dst="$S(BuildDir)/assets/asterion/qairt/v81/libQnnSystem.so" />
+        <!-- Never overwrite the UE-owned C++ runtime. The actual APK verifier checks any vendor runtime byte requirement. -->
+        <copyFile src="$S(PluginDir)/../../ThirdParty/AsterionFiles/native/android/src/org/asterion/runtime/NativeAcceleration.java" dst="$S(BuildDir)/src/org/asterion/runtime/NativeAcceleration.java" />
+      </true>
+    </if>
+  </resourceCopies>
+  <gameActivityClassAdditions>
+    <insert><![CDATA[
+public boolean AndroidThunkJava_OGInitializeAsterionAcceleration()
+{
+    try {
+        org.asterion.runtime.NativeAcceleration.initialize(getApplicationContext());
+        return true;
+    } catch (java.io.IOException | RuntimeException | LinkageError failure) {
+        android.util.Log.e("NoWorld", "WP09 acceleration initialization failed", failure);
+        return false;
+    }
+}
+    ]]></insert>
+  </gameActivityClassAdditions>
+</root>

@@ -9,6 +9,7 @@
 
 class AActor;
 class UOGGameCoreSubsystem;
+struct FOGAuthoredNarrativeChoiceReview;
 
 struct OFFLINEGAME_API FOGNarrativeJournalEntry
 {
@@ -31,6 +32,8 @@ struct OFFLINEGAME_API FOGNarrativeCodexEntry
 {
     FOGCodexEntryViewModel Entry;
     FString Summary;
+    FOGEntityId SourceEventId;
+    int32 ConfidenceBps=0;
 };
 
 /** Native journal/conversation command boundary. Stores only transient selection/review.
@@ -62,6 +65,11 @@ public:
         FOGNarrativePreview& Out, FString& Error);
     bool ConfirmReview(const FString& Token, const FOGEntityId& RequestId, FString& Error);
     void ClearReview();
+    bool ReviewAuthoredChoice(const FOGEntityId& Document,const FString& LineId,const FString& ChoiceId,
+        FOGAuthoredNarrativeChoiceReview& Out,FString& Error);
+    bool ConfirmAuthoredChoice(const FOGEntityId& Document,const FString& LineId,const FString& ChoiceId,
+        const FString& Token,const FOGEntityId& RequestId,FString& Error);
+    void ClearAuthoredChoiceReview();
 private:
     TWeakObjectPtr<AActor> SubjectActor;
     TWeakObjectPtr<AActor> SubjectInteractor;
@@ -70,6 +78,11 @@ private:
     FString ReviewedToken;
     FOGEntityId ReviewedRuler;
     bool bReviewedRequiresSubject = false;
+    FOGEntityId AuthoredReviewDocument;
+    FString AuthoredReviewLine,AuthoredReviewChoice,AuthoredReviewToken;
+    FOGNarrativeContext AuthoredReviewContext;
+    IOGWorldStore* AuthoredReviewStore=nullptr;
+    uint64 AuthoredReviewDatabaseEpoch=0;
 
     FTSTicker::FDelegateHandle QuestLifecycleTicker;
     FDelegateHandle QuestLifecycleForegroundHandle;
@@ -89,7 +102,9 @@ private:
     bool TickQuestLifecycle(float DeltaSeconds);
     void ResetQuestLifecycle();
     bool ResolveWorldSubject(const AActor& Subject, const AActor* Interactor,
-        FOGNarrativeContext& Out, FString& Error) const;
+        FOGNarrativeContext& Out, FString& Error,bool bAllowActionTransaction=false) const;
+    bool ResolveAuthoredChoiceContext(const FOGEntityId& Document,const FString& LineId,const FString& ChoiceId,
+        FOGNarrativeContext& Out,FString& Error,bool bAllowActionTransaction=false) const;
     bool ResolveRuntime(UOGGameCoreSubsystem*& Core, IOGWorldStore*& Store,
         FOGNarrativeCatalog& Catalog, FOGNarrativeContext& Context, bool bUseSubject, FString& Error) const;
     bool PrepareQuestCommand(IOGWorldStore& Store, const FOGNarrativeCatalog& Catalog,

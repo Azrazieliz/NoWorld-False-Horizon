@@ -58,7 +58,8 @@ public:
 UENUM(BlueprintType)
 enum class EOGIndividualLifeTransition : uint8
 {
-    History, Promote, Incapacitate, Capture, Missing, Recover, Die, Resurrect, Recruit, Release, Heroify
+    History, Promote, Incapacitate, Capture, Missing, Recover, Die, Resurrect, Recruit, Release, Heroify,
+    ExistentialDestroy, Regress, Reincarnate, Terminate
 };
 
 /** Causal individual history and availability; no rank/skill progression engine
@@ -75,6 +76,13 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> SubjectKinds;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString EligibilityJson;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGIndividualLifeTransition Transition=EOGIndividualLifeTransition::History;
+    /** Sourced individual metaphysics, retained through death. Exceptional
+     * destruction, Regression, reincarnation and termination require this law. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGDefinitionReference ContinuityLaw;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ContinuityRouteId;
+    /** Optional exact mechanism selected by the real causal event. Its entity
+     * must be an actual participant and satisfy the retained route. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ContinuityMechanismBinding;
     /** A source_primary / subject / payload.<entity-id-field> binding. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ActorBinding=TEXT("source_primary");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ConditionChangesJson=TEXT("{}");
@@ -85,7 +93,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> PromotionDefinitions;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId HeroicIdentityId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId HeroicPatternId;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName HeroicAccessState=TEXT("locked");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName HeroicAccessState=FName(TEXT("locked"));
     /** Recovery cannot mint health: any recorded native HP must be restored by
      * the existing authored effect operation before availability is resumed. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldStrategicEventEffect> Effects;

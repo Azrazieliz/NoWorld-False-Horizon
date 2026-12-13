@@ -9,7 +9,8 @@ SOURCE = Path(__file__).resolve().parents[3] / "Source/OfflineGame/Private/Persi
 
 class WorldEventSingleSnapshot(unittest.TestCase):
     def test_paged_history_decodes_complete_rows_in_one_statement(self):
-        page = (SOURCE / "OGSQLiteWorldStore.EventPages.cpp").read_text()
+        page = (SOURCE / "OGSQLiteWorldStore.EventPages.cpp").read_text().split(
+            "::ListWorldEventsPage(", 1)[1]
         self.assertIn("DecodeWorldEventRow(Statement, FOGEntityId(Guid), 1", page)
         self.assertNotIn("TryReadWorldEvent(", page)
         self.assertNotIn("TArray<FOGEntityId> Ids", page)

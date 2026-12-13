@@ -5,11 +5,18 @@
 
 class IOGWorldStore;
 class FOGOptionalPackageHost;
+class FJsonObject;
+struct FOGCommittedCharacterConstitution;
 
 struct OFFLINEGAME_API FOGCharacterKitBoundaryReadiness
 {
     bool bAvailable=false;
     FString Reason;
+    FOGEntityId BattleId,CombatReceiptId;
+    TFunction<bool(const FOGCommittedCharacterConstitution&,const FOGCommittedCharacterConstitution&)> SupportsParts;
+    /** Only the encounter owner can project a staged transaction onto a
+     * detached copy of its accepted combat state. Never publish from here. */
+    TFunction<bool(const UOGCharacterAdvancementDefinition&,FJsonObject&,bool&,FString&)> InspectDevelopment;
 };
 /** Supplied only by the owning native encounter runtime. False reports an
  * authority/read failure; a successful read can retain a temporary wait reason. */
@@ -22,8 +29,16 @@ struct OFFLINEGAME_API FOGCharacterAdvancementRequest
     FOGContentId DefinitionId;
     /** Exact owned input instances when content requires an explicit selection. */
     TMap<FName,FOGEntityId> Selections;
-    /** A finite installed synthesis grammar determines all executable meaning. */
+    /** Installed source rules determine all executable meaning. */
     TMap<FName,FOGContentId> SkillInputs;
+    /** Ordered variable input groups. A role cannot occur in both maps. The
+     * source defines admitted inputs and cardinality; no mechanics come from
+     * the request. Empty optional groups retain the explicit empty selection. */
+    TMap<FName,TArray<FOGContentId>> SkillInputSequences;
+    /** Shared strict reader for native commands, canonical experience and
+     * installed intelligence effects. It grants no input eligibility. */
+    bool ReadSkillInputs(const TSharedPtr<FJsonObject>& Payload,const TCHAR* ScalarField,
+        const TCHAR* SequenceField,FString& Error);
 };
 
 struct OFFLINEGAME_API FOGCharacterAdvancementQualification
@@ -42,7 +57,7 @@ struct OFFLINEGAME_API FOGNativeLearnedSkillIntegration
     TArray<FOGDefinitionReference> Resources;
     FOGContentId ReplacesSkillId;
     FOGContentId SourceDefinitionId;
-    FName SourceDefinitionSystem=TEXT("character_advancement");
+    FName SourceDefinitionSystem=FName(TEXT("character_advancement"));
     FOGEntityId SourceReceiptId;
 };
 
@@ -80,6 +95,8 @@ public:
     static bool ReadNativeSkillIntegration(const IOGWorldStore& Store,const FOGEntitySkillRecord& Skill,
         int64 Tick,FOGNativeLearnedSkillIntegration& Out,FString& Error);
 private:
+    bool ExecuteScoped(const FOGCharacterAdvancementRequest&,int64 Tick,
+        const FOGWorldStrategicEffectExecutor&,bool& Applied,FString& Error,FOGEntityId* DeferredBattle);
     bool QualifyResolved(const UOGCharacterAdvancementDefinition&,const FOGCharacterAdvancementRequest&,
         int64 Tick,FOGCharacterAdvancementQualification& Out,FString& Error) const;
     IOGWorldStore& Store;

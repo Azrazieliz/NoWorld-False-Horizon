@@ -57,7 +57,7 @@ Tactical coordination can explicitly select `ActiveCasts`, `IndependentDeliverie
 
 ## Boundaries
 
-The contract covers retained independent spherical collision under existing native projectile movement within one encounter. It does not create homing, piercing, multiple spawns per step, reflection, custom collision shapes, material permeability or cross-encounter autonomous damage. Those need explicit authored mechanisms and native adapters. Packet damage redirection remains a separate mechanical operation.
+The contract now also consumes [authored native shape and guidance](NATIVE_WORLD_PROJECTILE_TRAJECTORY_CONTENT.md): actual sphere/box/capsule collision, bounded angular tracking of an original accepted target, optional moving-target prediction and explicit target-loss behavior. Piercing, multiple spawns per step, reflection, material permeability and cross-encounter autonomous damage still require their explicit canonical mechanisms. Packet damage redirection remains a separate mechanical operation.
 
 Compound field membership operates on observed body overlaps; it does not automatically clip the native collider or renderer. A field's source/team/condition filter cannot make its real blocking component physically permeable.
 

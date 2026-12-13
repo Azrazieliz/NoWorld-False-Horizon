@@ -13,7 +13,10 @@ class BattleOutcomeTeamProjectionTests(unittest.TestCase):
         completion = battle.split("void FOGTurnBattle::EvaluateBattleCompletion", 1)[1]
         self.assertIn("State.KeepsTeamInContention(Unit)", projection)
         self.assertIn("State.KeepsTeamInContention(Unit)", completion)
-        self.assertIn("ExecutionMode==EOGCombatExecutionMode::World ? Unit.IsLivingFieldTarget()", types)
+        self.assertIn("ExecutionMode==EOGCombatExecutionMode::World ?", types)
+        self.assertIn("Unit.IsLivingFieldTarget() ||", types)
+        self.assertIn("!(bWorldPartyRulerDefeatTerminal && WorldPartyMembers.Contains(Unit.UnitEntityId))", types)
+        self.assertIn("WorldPartyMembers.Contains(Unit.UnitEntityId) && Unit.Presence!=EOGCombatPresence::Removed && Unit.IsAlive()", types)
         self.assertIn(": (Unit.Presence!=EOGCombatPresence::Removed && Unit.IsAlive())", types)
 
 if __name__ == "__main__":

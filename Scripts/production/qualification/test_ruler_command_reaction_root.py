@@ -19,7 +19,7 @@ class RulerCommandReactionRoot(unittest.TestCase):
     def test_existing_authored_budget_and_world_contract(self):
         reactions = (SOURCE / "OGTurnBattleNativePassives.cpp").read_text()
         self.assertIn("Activations.FindRef(Trigger)>=Registered.Rule.MaximumActivationsPerRoot", reactions)
-        self.assertIn("RootActivations?*RootActivations:LocalActivations", reactions)
+        self.assertIn("RootActivations?*RootActivations:NativeRootActivationBudget?*NativeRootActivationBudget:LocalActivations", reactions)
 
 
 if __name__ == "__main__":

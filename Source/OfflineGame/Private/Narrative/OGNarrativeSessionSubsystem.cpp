@@ -14,6 +14,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
 #include "Runtime/OGCanonicalCharacterPresentation.h"
+#include "Runtime/OGNarrativePresentation.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "World/OGWorldSimulationReceiver.h"
 
@@ -60,6 +61,7 @@ void UOGNarrativeSessionSubsystem::Deinitialize()
 
 void UOGNarrativeSessionSubsystem::HandleRuntimeReleasing()
 {
+    ClearAuthoredChoiceReview();
     ResetQuestLifecycle();
     CloseSubject();
 }
@@ -72,6 +74,8 @@ void UOGNarrativeSessionSubsystem::ClearReview()
 }
 void UOGNarrativeSessionSubsystem::CloseSubject()
 {
+    if (auto* Presenter=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGNativeNarrativePresenter>():nullptr)
+        Presenter->CloseDialogue();
     ClearReview();
     SubjectActor.Reset();
     SubjectInteractor.Reset();
@@ -85,7 +89,7 @@ bool UOGNarrativeSessionSubsystem::CanOpenWorldSubject(const AActor& Subject,
 }
 
 bool UOGNarrativeSessionSubsystem::ResolveWorldSubject(const AActor& Subject,
-    const AActor* Interactor, FOGNarrativeContext& Out, FString& Error) const
+    const AActor* Interactor, FOGNarrativeContext& Out, FString& Error,bool bAllowActionTransaction) const
 {
     Error.Reset();
     Out = FOGNarrativeContext();
@@ -107,7 +111,7 @@ bool UOGNarrativeSessionSubsystem::ResolveWorldSubject(const AActor& Subject,
     const UOGGameCoreSubsystem* Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     const UOGGate12RulerSessionSubsystem* Ruler = Game ? Game->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
     IOGWorldStore* Store = Core ? Core->GetWorldStore() : nullptr;
-    if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
+    if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() || (Store->IsWriteTransactionActive()&&!bAllowActionTransaction) ||
         !Ruler || !Ruler->IsBoundToStoredRuler())
     { Error = TEXT("Canonical narrative context is unavailable."); return false; }
     const FOGTurnBattle* Battle = Core->GetOwnedLuminousTurnBattle();
@@ -334,8 +338,14 @@ bool UOGNarrativeSessionSubsystem::ReadConversation(const FOGContentId& Dialogue
     IOGWorldStore* Store = nullptr;
     FOGNarrativeCatalog Catalog;
     FOGNarrativeContext Context;
-    return ResolveRuntime(Core, Store, Catalog, Context, true, Error) && Context.SubjectId.IsValid() &&
+    const bool Read=ResolveRuntime(Core, Store, Catalog, Context, true, Error) && Context.SubjectId.IsValid() &&
         FOGNarrativeService(*Store).GetConversation(Catalog, Context, DialogueId, Core->GetCanonicalWorldTick(), Out, Error);
+    if (auto* Presenter=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGNativeNarrativePresenter>():nullptr)
+    {
+        if (Read) Presenter->PresentDialogue(Context,DialogueId,Out,SubjectActor.Get(),SubjectInteractor.Get());
+        else Presenter->CloseDialogue();
+    }
+    return Read;
 }
 
 bool UOGNarrativeSessionSubsystem::PrepareQuestCommand(IOGWorldStore& Store,

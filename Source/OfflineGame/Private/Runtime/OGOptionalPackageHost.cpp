@@ -18,6 +18,16 @@ FOGOptionalPackageHost::FOGOptionalPackageHost(IOGWorldStore& InStore,
       Store(InStore), Callbacks(MoveTemp(InCallbacks)) {}
 #endif
 
+bool FOGOptionalPackageHost::RequiresProductionMountEvidence() const
+{
+#if WITH_DEV_AUTOMATION_TESTS
+    // Only the explicit isolated engine adapter can substitute a mount
+    // witness. It is not available in a production build.
+    if (TestEngine) return false;
+#endif
+    return true;
+}
+
 bool FOGOptionalPackageHost::BackendAvailable() const
 {
 #if WITH_DEV_AUTOMATION_TESTS
@@ -109,6 +119,10 @@ bool FOGOptionalPackageHost::ResolveAndVerify(const FOGContentPackageRecord& Rec
         Container.VerificationIdentity = TEXT("host-embedded");
         return true;
     }
+    if (RequiresProductionMountEvidence() &&
+        (!Callbacks.DidMount || !Callbacks.DidUnmount || !Callbacks.StillPhysicallyMounted ||
+         !Callbacks.ConfirmsPhysicalMountAbsent || !Callbacks.AdmitContent || !Callbacks.WithdrawContent))
+    { Error=TEXT("External native content requires physical mount and registry publication authority."); return false; }
     if (!Callbacks.ResolveContainer(Record, Container, Error)) return false;
     // Existing optional presentation loaders have no independent gameplay
     // clock. Reuse this host's live canonical owner instead of treating a
@@ -206,6 +220,8 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         }
         if (const FMounted* Existing = Mounted.Find(Record.PackageId))
         {
+            if (Existing->LeaseCount<0 || Existing->LeaseCount==MAX_int32)
+            { Error=TEXT("Native consumer lease count exhausted or invalid."); return false; }
             if (Existing->Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted &&
                 !Callbacks.StillPhysicallyMounted(Record.PackageId,Existing->Container.Filename))
             { Error=TEXT("Verified package mount is no longer present in the engine."); return false; }
@@ -264,6 +280,9 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         NewlyMounted.Add(Record.PackageId);
         }
         auto& Entry=Mounted.FindChecked(Record.PackageId);
+        if (Entry.Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted &&
+            !Callbacks.StillPhysicallyMounted(Record.PackageId,Entry.Container.Filename))
+        { Error=TEXT("The engine did not retain the exact newly mounted package."); return Rollback(); }
         if (!Entry.bContentAdmitted && Callbacks.AdmitContent && Containers[Index].Format!=FName(TEXT("embedded")))
         {
             if (!Callbacks.WithdrawContent)
@@ -278,6 +297,16 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
             Entry.bContentAdmitted=true;
             NewlyAdmitted.Add(Record.PackageId);
         }
+    }
+    // A later admission callback can invalidate an earlier dependency's
+    // native residency. Recheck the whole closure before logical activation.
+    for (const auto& Record:Ordered)
+    {
+        const auto& Entry=Mounted.FindChecked(Record.PackageId);
+        if (Entry.Container.Format==TEXT("embedded")) continue;
+        if ((RequiresProductionMountEvidence() && (!Entry.bContentAdmitted || !Callbacks.StillPhysicallyMounted)) ||
+            (Callbacks.StillPhysicallyMounted && !Callbacks.StillPhysicallyMounted(Record.PackageId,Entry.Container.Filename)))
+        { Error=TEXT("Package activation lost its admitted native dependency closure."); return Rollback(); }
     }
     FOGCanonicalReadStamp AfterCallbacks;
     // Resolver, mount and admission callbacks may reach runtime services. Never
@@ -373,7 +402,7 @@ bool FOGOptionalPackageHost::AcquirePublishedConsumerInternal(const FOGContentId
         }
         // Every member is the exact snapshot verified at initial admission.
         // This path is not a new verification or installation decision.
-        if (Existing->LeaseCount==MAX_int32)
+        if (Existing->LeaseCount<0 || Existing->LeaseCount==MAX_int32)
         { Error=TEXT("Native consumer lease count exhausted."); return false; }
     }
     FOGCanonicalReadStamp After;
@@ -399,6 +428,9 @@ bool FOGOptionalPackageHost::ReadLiveLeaseClosure(const FGuid& Lease,TArray<FOGC
         const auto* Item=Mounted.Find(Id);
         if (!Item || Item->LeaseCount<=0)
         { Error=TEXT("Consumer package snapshot is unavailable."); return false; }
+        if (Item->Container.Format!=TEXT("embedded") && RequiresProductionMountEvidence() &&
+            (!Item->bContentAdmitted || !Callbacks.StillPhysicallyMounted))
+        { Error=TEXT("Consumer package lost its native publication or mount authority."); return false; }
         if (Item->Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted)
         {
             const FString Filename=Item->Container.Filename;
@@ -460,9 +492,10 @@ bool FOGOptionalPackageHost::ValidateAssetAccess(const FGuid& Lease,const FSoftO
     if (!Callbacks.ValidateAssetAccess)
     { Error=TEXT("No verified native ownership authority for this consumer."); return false; }
     TArray<FOGContentId> Closure;
-    if (!ReadLiveLeaseClosure(Lease,Closure,Error) ||
+    const FGuid Witness=Lease;
+    if (!ReadLiveLeaseClosure(Witness,Closure,Error) ||
         !Callbacks.ValidateAssetAccess(Closure,Path,Error)) return false;
-    if (Lease.IsValid() && !Leases.Contains(Lease))
+    if (Witness.IsValid() && !Leases.Contains(Witness))
     { Error=TEXT("Consumer package lease was released during ownership validation."); return false; }
     return true;
 }
@@ -476,9 +509,10 @@ bool FOGOptionalPackageHost::ValidateContentFileAccess(const FGuid& Lease,const 
     if (!Callbacks.ValidateContentFileAccess)
     { Error=TEXT("No verified native ownership authority for this consumer."); return false; }
     TArray<FOGContentId> Closure;
-    if (!ReadLiveLeaseClosure(Lease,Closure,Error) ||
+    const FGuid Witness=Lease;
+    if (!ReadLiveLeaseClosure(Witness,Closure,Error) ||
         !Callbacks.ValidateContentFileAccess(Closure,Path,bRequireOwned,Error)) return false;
-    if (Lease.IsValid() && !Leases.Contains(Lease))
+    if (Witness.IsValid() && !Leases.Contains(Witness))
     { Error=TEXT("Consumer package lease was released during ownership validation."); return false; }
     return true;
 }
@@ -775,6 +809,47 @@ bool FOGOptionalPackageHost::Reload(const FOGContentId& Id, FGuid& OutLease, FSt
 }
 
 bool FOGOptionalPackageHost::IsMounted(const FOGContentId& Id) const { return Mounted.Contains(Id); }
+bool FOGOptionalPackageHost::DescribeDeactivationImpact(const FOGContentId& Id,TArray<FOGContentId>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive())
+    { Error=TEXT("Package impact inspection requires a stable read scope."); return false; }
+    TSet<FOGContentId> Affected;
+    if (!CollectAffectedPackages(Id,Affected,true,Error)) return false;
+    Out=Affected.Array();
+    Out.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    return true;
+}
+bool FOGOptionalPackageHost::DescribeMountedPackage(const FOGContentId& Id,FOGOptionalPackageResidency& Out) const
+{
+    Out=FOGOptionalPackageResidency();
+    if (!IsInGameThread() || bMutatingResidency) return false;
+    const auto* Native=Mounted.Find(Id);
+    if (!Native) return false;
+    // Native witnesses are callbacks. Retain the identity across the callback
+    // and reacquire the map entry before reading its current fields.
+    const FString Filename=Native->Container.Filename;
+    const FString Verification=Native->Container.VerificationIdentity;
+    const bool bEmbedded=Native->Container.Format==FName(TEXT("embedded"));
+    const bool bPhysicallyPresent=bEmbedded || (Callbacks.StillPhysicallyMounted &&
+        Callbacks.StillPhysicallyMounted(Id,Filename));
+    Native=Mounted.Find(Id);
+    if (!Native || bMutatingResidency || !Native->Container.Filename.Equals(Filename,ESearchCase::CaseSensitive) ||
+        !Native->Container.VerificationIdentity.Equals(Verification,ESearchCase::CaseSensitive)) return false;
+    Out.Record=Native->Record;
+    Out.bContentAdmitted=Native->bContentAdmitted;
+    Out.bPhysicalResidencyConfirmed=bPhysicallyPresent;
+    Out.ActiveLeaseCount=Native->LeaseCount;
+    Out.RequiredPackages=Native->Dependencies;
+    // Stat only the native host's retained, previously admitted filename. Never
+    // follow an imported package URI or claim this measurement verifies bytes.
+    if (Native->Container.Format==FName(TEXT("pak")) && !Native->Container.Filename.IsEmpty())
+    {
+        const int64 Size=IFileManager::Get().FileSize(*Native->Container.Filename);
+        if (Size>=0) Out.FileSizeBytes=Size;
+    }
+    return true;
+}
 
 bool FOGOptionalPackageHost::RequiresContainer(const FOGContentId& Id, bool& Required, FString& Error) const
 {

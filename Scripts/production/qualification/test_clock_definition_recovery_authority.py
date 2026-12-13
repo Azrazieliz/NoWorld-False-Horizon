@@ -23,7 +23,16 @@ class ClockDefinitionRecoveryAuthority(unittest.TestCase):
     def test_resume_retries_failed_assets_without_reordering_clock_or_releasing_gameplay_gate(self):
         src = SOURCE.read_text()
         resume = src.split("::VerifyCoreAfterResume(",1)[1].split("::HandleApplicationWillDeactivate(",1)[0]
-        self.assertIn("bWasBackgrounded && OptionalPackageHost && CanonicalClock",resume)
+        # Recovery is now reached only after the final paired suspension reason
+        # clears; a foreground event alone cannot release the inactive gate.
+        leave = src.split("::LeaveApplicationSuspension(",1)[1].split(
+            "::HandleApplicationWillDeactivate(",1)[0]
+        self.assertLess(leave.index("if (!ApplicationLifecycle.Leave(Reason)) return;"),
+                        leave.index("VerifyCoreAfterResume(BoundaryName)"))
+        self.assertIn("if (bReleasingCanonicalRuntime || ApplicationLifecycle.IsSuspended()) return;",resume)
+        self.assertIn("OptionalPackageHost && CanonicalClock && !DefinitionPackageRestoreFailures.IsEmpty()",resume)
+        self.assertLess(resume.index("bCanonicalClockNeedsCatchup = true;"),
+                        resume.index("RestoreActivatedDefinitionPackages(DefinitionError, true)"))
         self.assertLess(resume.index("RestoreActivatedDefinitionPackages(DefinitionError, true)"),
                         resume.index("PumpCanonicalClock("))
         pump = src.split("::PumpCanonicalClock(",1)[1].split("::FlushCanonicalClockBoundary(",1)[0]

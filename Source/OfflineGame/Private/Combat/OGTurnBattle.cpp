@@ -80,6 +80,7 @@ bool FOGTurnBattle::Initialize(
     for (auto& Unit:State.Units) { Unit.BattleResources.Reset(); Unit.NativeEffects.Reset(); }
     NativeCompletedSkills.Reset(); NativeCompletionVersions.Reset(); NativePhaseStartSequence=0;
     NativeEffectDefinitions.Reset(); WorldAbilities.Reset(); WorldCasts.Reset(); WorldAbilityReadyAt.Reset(); WorldExecutionProof.Reset();
+    NativeCooldownClocks.Reset();
     WorldDeliveryRoots.Reset(); WorldProjectiles.Reset(); NativeProjectileProof.Reset(); bSettlingIndependentDelivery=false;
     NativeFieldDefinitions.Reset(); NativeFields.Reset(); NativeFieldWitnesses={};
     FieldStatProjections.Reset(); FieldRuleProjections.Reset(); bRefreshingNativeFields=false;
@@ -88,6 +89,7 @@ bool FOGTurnBattle::Initialize(
     DomainStatProjections.Reset();
     DomainRuleProjections.Reset();
     DomainConditionEffectIds.Reset();
+    DomainConstructedPowerConsumers.Reset();
     NativeRuleBudgets.Reset(); NativeDamageRuleContext.Reset(); NativeDamageRecipientPath.Reset();
     DomainProjectionEvidenceJson.Reset();
     State.WorldElapsedMilliseconds=0;

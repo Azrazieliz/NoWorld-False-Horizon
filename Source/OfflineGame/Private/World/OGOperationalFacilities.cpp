@@ -296,6 +296,8 @@ bool FOGProjectService::ApplyFacilityOutcome(const FOGEntityId& CauseEventId, in
          Cause.EventType != TEXT("individual.generated") && Cause.EventType != TEXT("individual.promoted") &&
          Cause.EventType != TEXT("individual.state_changed") && Cause.EventType != TEXT("individual.died") &&
          Cause.EventType != TEXT("individual.revived") && Cause.EventType != TEXT("individual.recruited") &&
+         Cause.EventType != TEXT("individual.existentially_destroyed") && Cause.EventType != TEXT("individual.regressed") &&
+         Cause.EventType != TEXT("individual.reincarnated") && Cause.EventType != TEXT("individual.terminated") &&
          Cause.EventType != TEXT("individual.released") && Cause.EventType != TEXT("individual.heroified") &&
          Cause.EventType != TEXT("relationship.resolved") && Cause.EventType != TEXT("individual.action_resolved") &&
          Cause.EventType != TEXT("world.exploration_resolved") && Cause.EventType != TEXT("object_action_applied")) || !FacilityObject(Cause.PayloadJson, Payload) ||

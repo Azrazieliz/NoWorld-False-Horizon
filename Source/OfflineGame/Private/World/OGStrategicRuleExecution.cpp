@@ -1,4 +1,5 @@
 #include "World/OGStrategicRuleExecution.h"
+#include "Intelligence/OGNarrativeAuthorshipService.h"
 #include "Characters/OGCharacterConstitution.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Dom/JsonObject.h"
@@ -116,8 +117,15 @@ bool ValidateNode(const TSharedPtr<FJsonObject>& P,FString& Error)
     }
     FString Source,Op;
     if (!P->TryGetStringField(TEXT("source"),Source)) { Error=TEXT("Predicate source must be named."); return false; }
-    const TSet<FString> Sources={TEXT("fact"),TEXT("resource"),TEXT("control"),TEXT("entity"),TEXT("capability"),TEXT("rank"),TEXT("presence"),TEXT("tick"),TEXT("core"),TEXT("concept"),TEXT("project"),TEXT("knowledge"),TEXT("receipt"),TEXT("facility"),TEXT("individual"),TEXT("relationship"),TEXT("memory"),TEXT("language"),TEXT("constitution"),TEXT("skill"),TEXT("class"),TEXT("factor"),TEXT("form"),TEXT("proficiency"),TEXT("equipment"),TEXT("vitality")};
+    const TSet<FString> Sources={TEXT("fact"),TEXT("resource"),TEXT("control"),TEXT("entity"),TEXT("capability"),TEXT("rank"),TEXT("presence"),TEXT("tick"),TEXT("core"),TEXT("concept"),TEXT("project"),TEXT("knowledge"),TEXT("receipt"),TEXT("facility"),TEXT("individual"),TEXT("relationship"),TEXT("memory"),TEXT("language"),TEXT("constitution"),TEXT("skill"),TEXT("class"),TEXT("factor"),TEXT("form"),TEXT("proficiency"),TEXT("equipment"),TEXT("vitality"),TEXT("narrative")};
     if (!Sources.Contains(Source)) { Error=TEXT("Strategic predicate uses an unsupported canonical source."); return false; }
+    if (Source==TEXT("narrative"))
+    {
+        FString Scope,Predicate;
+        if (!P->TryGetStringField(TEXT("scope"),Scope) || Scope.IsEmpty() ||
+            !P->TryGetStringField(TEXT("id"),Predicate) || Predicate.IsEmpty())
+        { Error=TEXT("A canonical narrative predicate needs its exact authored scope and predicate identity."); return false; }
+    }
     if (Source==TEXT("control") || Source==TEXT("presence") || Source==TEXT("facility")) return true;
     if (!P->TryGetStringField(TEXT("op"),Op) || (Op!=TEXT("eq") && Op!=TEXT("ne") && Op!=TEXT("gt") && Op!=TEXT("gte") && Op!=TEXT("lt") && Op!=TEXT("lte") && Op!=TEXT("exists") && Op!=TEXT("contains")))
     { Error=TEXT("Strategic predicate requires an explicit supported comparison."); return false; }
@@ -233,6 +241,12 @@ bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const TSharedPtr<F
             else if (Path==TEXT("$revision")) Actual=Exact(Revision);
             else { TSharedPtr<FJsonObject> Object; if (!ParseRule(Json,Object,Error)) return false; Actual=AtPath(Object,Path); }
         }
+    }
+    else if (Source==TEXT("narrative"))
+    {
+        FString Scope; P->TryGetStringField(TEXT("scope"),Scope); FOGEntityId Receipt;
+        if (!FOGNarrativeAuthorshipService::ReadTruth(Store,FName(*Scope),Entity,FName(*Id),C.WorldTick,Actual,Receipt,Error)) return false;
+        if (C.Evidence && Receipt.IsValid()) C.Evidence->SetStringField(TEXT("narrative_receipt:")+Entity.ToString()+TEXT(":")+Id,Receipt.ToString());
     }
     else if (Source==TEXT("rank"))
     {

@@ -150,8 +150,10 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
     const auto* Library = UOGDefinitionLibrary::Get();
     const auto* Rule = Library ? Cast<UOGEcologyHarvestDefinition>(
         Library->Resolve(UOGEcologyHarvestDefinition::SystemId(), Destination.HarvestRule)) : nullptr;
-    FString RuleError;
-    if (!Rule || !Rule->ValidateDefinition(RuleError) || Rule->SurveySites.FindRef(Restoration.DestinationSourceId) != Destination.Location)
+    FString RuleError; FOGEntityId ExactDestination;
+    if (!Rule || !Rule->ValidateDefinition(RuleError) ||
+        !Rule->ReadExactSite(Store,Restoration.DestinationSourceId,Phase.ResolveWorldTick,ExactDestination,RuleError) ||
+        ExactDestination != Destination.Location)
     {
         Error = TEXT("Project restoration cannot settle without the installed original ecology rule and exact source binding.");
         return false;
@@ -176,8 +178,10 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
     if (!Donor.Read(Store, Restoration.DonorSourceId, Error) ||
         !Donor.RequirePopulationStateAt(Phase.ResolveWorldTick, Error) ||
         !Donor.IsKnownTo(Store, Project.OwnerEntityId, Phase.ResolveWorldTick, bKnown, Error)) return false;
+    FOGEntityId ExactDonor;
+    if (!Rule->ReadExactSite(Store,Restoration.DonorSourceId,Phase.ResolveWorldTick,ExactDonor,Error)) return false;
     if (!bKnown || Donor.bRemoved || Donor.HarvestRule != Destination.HarvestRule || Donor.Id == Destination.Id ||
-        Rule->SurveySites.FindRef(Restoration.DonorSourceId) != Donor.Location)
+        ExactDonor != Donor.Location)
     {
         Unmet = TEXT("There is no eligible living population at the supplying source.");
         return true;

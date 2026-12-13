@@ -1,11 +1,18 @@
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
 
 bool FOGTurnBattle::TryInterceptWorldProjectile(const FOGEntityId& ProjectileId,
     const FOGEntityId& FieldInstanceId,bool& Intercepted,FString& Error)
 {
-    Intercepted=false;
+    bool Returned=false;
+    return SettleFieldInterception(ProjectileId,FieldInstanceId,nullptr,Intercepted,Returned,Error);
+}
+bool FOGTurnBattle::SettleFieldInterception(const FOGEntityId& ProjectileId,const FOGEntityId& FieldInstanceId,
+    const FOGNativeProjectileHitWitness* Hit,bool& Intercepted,bool& Returned,FString& Error)
+{
+    Intercepted=false; Returned=false;
     if (!CanBeginRootCombatMutation(Error)) return false;
     FOGWorldProjectileView Projectile;
     if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World ||
@@ -33,6 +40,16 @@ bool FOGTurnBattle::TryInterceptWorldProjectile(const FOGEntityId& ProjectileId,
     const auto AcceptedField=*Field;
     FOGTurnBattle Candidate=*this; Candidate.LastNativeReactions.Reset();
     TGuardValue<bool> Mutation(Candidate.bCombatMutationCandidate,true);
+    bool Redirected=false;
+    if (Specification->bReturnByMaterialResponse)
+    {
+        if (!Hit || !Hit->bFieldIdentityResolved || Hit->FieldInstanceId!=FieldInstanceId || !Hit->bBlockingHit ||
+            Hit->ObservedWorldMilliseconds!=State.WorldElapsedMilliseconds)
+        { Error=TEXT("Field return needs its original issued native collision."); return false; }
+        if (Hit->bHasIncomingVelocity && !Hit->bStartPenetrating &&
+            !Candidate.DeflectInCandidate(ProjectileId,Hit->PhysicalMaterialPath,Hit->bHasCharacterBody,
+                Hit->IncomingVelocity,Hit->ImpactNormal,Hit->ObservationOrdinal,Redirected,Error)) return false;
+    }
     {
     TGuardValue<bool> Settlement(Candidate.bSettlingIndependentDelivery,true);
     const auto* OriginalDelivery=Candidate.FindWorldDeliveryCast(Projectile.CastId);
@@ -60,6 +77,8 @@ bool FOGTurnBattle::TryInterceptWorldProjectile(const FOGEntityId& ProjectileId,
     Data->SetNumberField(TEXT("projectile_step_index"),Projectile.StepIndex);
     Data->SetStringField(TEXT("projectile_launch_sequence_exact"),LexToString(Projectile.LaunchSequence));
     Data->SetStringField(TEXT("observed_world_ms_exact"),LexToString(State.WorldElapsedMilliseconds));
+    Data->SetBoolField(TEXT("returned_by_material"),Redirected);
+    if (Hit) Data->SetStringField(TEXT("observation_ordinal_exact"),LexToString(Hit->ObservationOrdinal));
     Data->SetStringField(TEXT("reason"),TEXT("actual_blocking_native_field_contact"));
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::FieldProjectileIntercepted;
     Event.SourceUnitId=AcceptedField.OwnerUnitId; Event.TargetUnitId=Projectile.SourceUnitId;
@@ -77,10 +96,10 @@ bool FOGTurnBattle::TryInterceptWorldProjectile(const FOGEntityId& ProjectileId,
     // Reactions may have changed the source lifecycle. Re-find it rather than
     // retaining a map element pointer across authored mechanical execution.
     if (auto* Delivery=Candidate.FindMutableWorldDeliveryCast(Projectile.CastId)) Delivery->Activations=Activations;
-    if (!Candidate.RetireWorldProjectileMutating(ProjectileId,TEXT("field_intercepted"),Error) ||
+    if ((!Redirected && !Candidate.RetireWorldProjectileMutating(ProjectileId,TEXT("field_intercepted"),Error)) ||
         !Candidate.ResolvePendingReplacementsMutating(Error)) return false;
     }
     if (!Candidate.ResolvePendingReplacementsMutating(Error) || !Candidate.ReconcileWorldProjectilesMutating(Error) ||
         !CommitCombatCandidate(MoveTemp(Candidate),Error)) return false;
-    Intercepted=true; return true;
+    Intercepted=true; Returned=Redirected; return true;
 }

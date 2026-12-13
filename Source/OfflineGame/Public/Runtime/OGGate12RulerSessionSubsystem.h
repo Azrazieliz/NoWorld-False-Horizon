@@ -19,6 +19,7 @@ struct FOGCharacterDevelopmentPreview;
 struct FOGCharacterManifestationRecord;
 struct FOGOwnedInventorySnapshot;
 struct FOGOwnedEquipmentPreview;
+struct FOGCombatStats;
 
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOGGate12CharacterDevelopmentApplied,
     const FOGEntityId&, const FOGContentId&);
@@ -84,6 +85,16 @@ public:
         const FOGContentId& IdentityId,
         const FOGEntityId& ManifestationId,
         FString& OutError);
+
+    /** Metadata commands re-read ownership under the same canonical transaction. */
+    bool SetOwnedManifestationFlag(const FOGContentId& IdentityId,const FOGEntityId& ManifestationId,
+        FName Flag,bool bValue,FString& OutError);
+    bool RenameOwnedManifestation(const FOGContentId& IdentityId,const FOGEntityId& ManifestationId,
+        const FString& BuildLabel,FString& OutError);
+    /** Read actual resolved totals, with fresh owned equipment/development.
+     * Unavailable sources remain unknown; this never constructs default stats. */
+    bool ReadOwnedManifestationStats(const FOGContentId& IdentityId,const FOGEntityId& ManifestationId,
+        FOGCombatStats& OutStats,FString& OutError);
 
     /** Read canonical state even when no authored development choices exist.
      * None means no reinforcement record, rather than an invented starting tier. */

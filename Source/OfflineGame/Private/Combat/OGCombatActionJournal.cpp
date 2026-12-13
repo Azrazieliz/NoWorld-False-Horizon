@@ -115,6 +115,10 @@ bool AddUnitDelta(
             Row->SetStringField(TEXT("expires_world_ms_exact"),LexToString(I.ExpiresAtWorldMilliseconds));
             Row->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(I.NextWorldTickMilliseconds));
             Row->SetStringField(TEXT("world_tick_interval_ms_exact"),LexToString(I.WorldTickIntervalMilliseconds));
+            Row->SetBoolField(TEXT("uses_exact_clock"),I.bUsesExactClock);
+            Row->SetStringField(TEXT("clock_remaining_units_exact"),LexToString(I.ExactClockRemainingUnits));
+            Row->SetStringField(TEXT("clock_next_pulse_units_exact"),LexToString(I.ExactClockNextPulseUnits));
+            Row->SetStringField(TEXT("clock_conversion_sequence_exact"),LexToString(I.ExactClockConversionSequence));
             Row->SetStringField(TEXT("magnitude_per_stack"),I.MagnitudePerStack.ToDebugString());
             Row->SetStringField(TEXT("barrier_remaining"),I.BarrierRemaining.ToDebugString());
             Row->SetStringField(TEXT("barrier_remaining_exact"),I.BarrierRemaining.ToExactString());

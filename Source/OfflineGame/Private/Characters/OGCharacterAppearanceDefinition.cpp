@@ -62,6 +62,16 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                 return FailAppearanceContract(OutError, TEXT("Motion capabilities must be explicit, nonempty names without duplicates."));
             Capabilities.Add(Capability);
         }
+        TSet<FName> AliasTargets;
+        for (const auto& Pair:Row.SourceBoneAliases)
+        {
+            if (Pair.Key.IsNone() || Pair.Value.IsNone() || AliasTargets.Contains(Pair.Value))
+                return FailAppearanceContract(OutError,TEXT("The motion rig needs distinct source and native joint bindings."));
+            AliasTargets.Add(Pair.Value);
+        }
+        for (const auto& Pair:Row.SourceSegmentLengths)
+            if (!Row.SourceBoneAliases.Contains(Pair.Key) || !FMath::IsFinite(Pair.Value) || Pair.Value<=SMALL_NUMBER)
+                return FailAppearanceContract(OutError,TEXT("Proportional motion requires a bound joint and positive source rest length."));
         TSet<FName> PartIds;
         TSet<FSoftObjectPath> MeshPaths;
         for (const FOGCharacterAppearancePart& Part : Row.Parts)
@@ -85,6 +95,21 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                     return FailAppearanceContract(OutError, TEXT("Bone names/parents/rest transforms do not form an exact ordered native hierarchy."));
                 Bones.Add(Part.BoneNames[Index]);
             }
+            for (const auto& Pair:Row.SourceBoneAliases)
+            {
+                const int32 Target=Part.BoneNames.IndexOfByKey(Pair.Value);
+                if (Target==INDEX_NONE || (Row.SourceSegmentLengths.Contains(Pair.Key) &&
+                    (Part.BoneParentIndices[Target]==INDEX_NONE || (!Part.ReferenceLocalTransforms.IsEmpty() &&
+                    Part.ReferenceLocalTransforms[Target].GetTranslation().Size()<=SMALL_NUMBER))))
+                    return FailAppearanceContract(OutError,TEXT("An authored motion joint or proportional segment is absent from a native part."));
+            }
+            TSet<FName> MotionTags;
+            for (FName Tag:Part.MotionTags)
+            {
+                if (Tag.IsNone() || MotionTags.Contains(Tag))
+                    return FailAppearanceContract(OutError,TEXT("Motion selectors require distinct nonempty part tags."));
+                MotionTags.Add(Tag);
+            }
             TSet<FName> Morphs;
             for (FName Morph : Part.MorphTargets)
             {
@@ -92,6 +117,14 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                     return FailAppearanceContract(OutError, TEXT("Part morph inventory contains an empty or duplicate name."));
                 Morphs.Add(Morph);
             }
+        }
+        TSet<FName> MappedMorphs;
+        for (const auto& Pair:Row.SourceMorphAliases)
+        {
+            if (Pair.Key.IsNone() || Pair.Value.IsNone() || MappedMorphs.Contains(Pair.Value) ||
+                !Row.Parts.ContainsByPredicate([&](const auto& Part){return Part.MorphTargets.Contains(Pair.Value);}))
+                return FailAppearanceContract(OutError,TEXT("Source facial channels require distinct actual native morphs."));
+            MappedMorphs.Add(Pair.Value);
         }
         TSet<FName> Semantics;
         for (const FOGCharacterSemanticExpression& Expression : Row.Expressions)

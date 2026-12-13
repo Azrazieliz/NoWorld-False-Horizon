@@ -199,6 +199,15 @@ public:
 /** Content-neutral native runtime. All consequences use the existing world Store.
  * Host advances the canonical clock normally, even while Pacing is zero.
  * UWorld and actors are optional for logical Ruler/event execution. */
+struct OFFLINEGAME_API FOGInteractionRecoveryView
+{
+    FOGEntityId Session,Frontier;
+    FOGContentId GraphId;
+    FString SourceRevision,SourceContractHash;
+    int64 UpdatedTick=-1;
+    int32 ParticipantCount=0;
+};
+
 class OFFLINEGAME_API FOGSystemicInteractionRuntime
 {
 public:
@@ -232,9 +241,13 @@ public:
     bool ValidateCombatAvailability(const FOGInteractionEntry&,FString&) const;
     bool IsHandingOffToCombat() const;
     bool IsCombatTakeoverBody(const FOGEntityId&) const;
+    bool ReadRecoverablePresentation(const FOGEntityId&,int64,FOGInteractionRecoveryView&,FString&) const;
+    bool ReadActionProgress(double& Fraction) const;
     bool AbandonSavedSession(const FOGEntityId& SavedSession,int64 WorldTick,FString&);
     static bool ListRecoverableSessions(IOGWorldStore&,const FOGEntityId& Ruler,TArray<FOGEntityId>&,FString&);
     static bool CheckpointActiveSessions(IOGWorldStore&,int64 WorldTick,FString&);
+    /** Refuse canonical teardown while a live session cannot retain its exact suspension. */
+    static bool SuspendActiveSessions(IOGWorldStore&,int64 WorldTick,FString&);
     const FOGEntityId& GetSessionId() const { return SessionId; }
     int64 GetActionOccurrence() const { return ActionOccurrence; }
     bool SelectAction(FName NodeId, FString&);
@@ -242,7 +255,7 @@ public:
     bool SetPacing(double Rate, FString&);
     bool Advance(double DeltaSeconds, int64 WorldTick, FString&);
     bool Restage(const FVector& PreferredLocation, FString&);
-    bool SetCamera(const FTransform& CameraTransform, FString&);
+    bool SetCamera(const FTransform& CameraTransform, FString&,TOptional<float> HorizontalFieldOfView={});
     void SetPrivacyPresentation(bool bPrivacy);
     void SetPresentationBridge(IOGSystemicInteractionPresentation* Bridge) { Presentation = Bridge; }
     bool Exit(FName Reason, int64 WorldTick, FString&);

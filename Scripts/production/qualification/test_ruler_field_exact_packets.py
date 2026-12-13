@@ -35,7 +35,10 @@ class RulerFieldExactPackets(unittest.TestCase):
         self.assertIn("Cast<UOGNativeCombatEffect>(Resolve(Ref.System,Ref.Id))", field)
         runtime = SOURCE.parents[1] / "Runtime"
         opening = (runtime / "OGGameCoreSubsystem.cpp").read_text()
-        self.assertIn("!Candidate->RegisterNativeEffect(Effect->Specification,OutError)", opening)
+        self.assertIn("!Battle.RegisterNativeEffect(EffectSources.FindChecked(Id)->Specification,Error)", opening)
+        ruler_admission = opening.split("Command->CollectRecipientStackEffects(Effects)", 1)[1]
+        self.assertLess(ruler_admission.index("EffectIds.AddUnique(Ref.Id)"),
+                        ruler_admission.index("!AdmitSharedNativeReferences(*Candidate,MoveTemp(EffectIds),{},OutError)"))
         pins = (runtime / "OGGameCoreEncounterDefinitions.cpp").read_text()
         self.assertIn("Battle.NativeEffectDefinitions.Contains(Ref.Id)", pins)
 

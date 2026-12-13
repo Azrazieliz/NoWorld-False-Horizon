@@ -31,7 +31,7 @@ class LogisticsExactRouteCapacityTests(unittest.TestCase):
         self.assertIn("ExactCapacity.Significand!=CapacitySig || ExactCapacity.Exponent10!=CapacityExp", reader)
         self.assertIn("OutRoute.Capacity=MoveTemp(ExactCapacity)", reader)
         merchant = (SRC / "Objects/OGMerchantRestock.cpp").read_text()
-        self.assertLess(merchant.index("Store.TryReadLogisticsRoute"), merchant.index("Compare(NextLoad,Route.Capacity)"))
+        self.assertLess(merchant.index("Store.TryReadLogisticsRoute"), merchant.index("Compare(Next,Route.Capacity)"))
 
     def test_real_route_sql_retains_envelope_beside_compatible_columns(self):
         with sqlite3.connect(":memory:") as db:

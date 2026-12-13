@@ -4,6 +4,7 @@
 #include "Content/OGDefinitionLibrary.h"
 #include "World/OGDispatchFactionWarRecords.h"
 #include "World/OGTerritoryStateRecords.h"
+#include "World/OGStrategyExpansionRecords.h"
 #include "OGMilitaryExecutionDefinition.generated.h"
 
 /** Comparisons retain separate capability axes; no universal EffectivePower formula. */
@@ -13,12 +14,12 @@ struct OFFLINEGAME_API FOGMilitaryCapabilityComparison
     GENERATED_BODY()
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CapabilityId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId OpposingCapabilityId;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Comparison = TEXT("gte");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Comparison = FName(TEXT("gte"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 OwnMultiplier = 1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 OpposingMultiplier = 1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber Minimum;
     /** Sum is appropriate for additive capabilities; max for strongest-user/counter axes. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Aggregation = TEXT("sum");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Aggregation = FName(TEXT("sum"));
 };
 
 USTRUCT(BlueprintType)
@@ -28,7 +29,7 @@ struct OFFLINEGAME_API FOGMilitaryNamedContribution
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CapabilityId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RequirementsJson;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber Magnitude;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Aggregation = TEXT("sum");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Aggregation = FName(TEXT("sum"));
 };
 
 USTRUCT(BlueprintType)
@@ -134,7 +135,7 @@ struct OFFLINEGAME_API FOGMilitaryCommandDecision
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RequirementsJson;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGMilitaryCapabilityComparison> Comparisons;
     /** execute / refuse / delay. Execution still requires actual authority and available forces. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Response = TEXT("execute");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Response = FName(TEXT("execute"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 ReconsiderationTicks = 0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bLocalDuration = false;
 };
@@ -170,7 +171,7 @@ struct OFFLINEGAME_API FOGArmyConstitutionCapability
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber FixedMagnitude;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber PerUnitMagnitude;
     /** How compatible detachments combine this axis; independent of casualty handling. */
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ReinforcementAggregation = TEXT("sum");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ReinforcementAggregation = FName(TEXT("sum"));
 };
 
 UCLASS(BlueprintType)
@@ -196,4 +197,20 @@ struct OFFLINEGAME_API FOGMilitaryOperationRequest
     TArray<FOGEntityId> FacilityIds;
     /** Existing order when continuing autonomous strategy; invalid issues one atomically. */
     FOGEntityId OrderId;
+};
+
+/** Read-only review; no Operation, phase payment, reservation or predicted result. */
+struct OFFLINEGAME_API FOGMilitaryOperationReview
+{
+    TArray<FOGArmyRecord> Armies;
+    TArray<FOGArmyCapabilityRecord> Capabilities;
+    TArray<FOGProjectResourceCost> InitialCosts;
+    TMap<FOGContentId,int64> ResourceBalances;
+    bool bForcesAvailable=false;
+    int64 InitialDurationTicks=0;
+    bool bLocalDuration=false;
+    bool bAwaitsPhysicalOutcome=false;
+    bool bMayRequest=false;
+    FName BlockedReason;
+    FString Witness;
 };

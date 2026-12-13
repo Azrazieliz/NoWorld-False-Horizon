@@ -3,6 +3,8 @@
 
 #include "Components/SceneComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "Components/StaticMeshComponent.h"
+#include "Runtime/OGPlayerProfileSettings.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
@@ -125,6 +127,12 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
         FAttachmentTransformRules::KeepWorldTransform);
     if (!ValidatePreviewSource()) return false;
     Capture->ShowOnlyActorComponents(PreviewActor, true);
+    FitActualGeometry();
+    FOGPlayerProfileSettings InspectionProfile; FString InspectionError;
+    if (FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(),InspectionProfile,InspectionError))
+        ApplyInspectionProfile(InspectionProfile);
+    FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(InspectionProfileHandle);
+    InspectionProfileHandle=FOGPlayerProfileSettingsService::OnSettingsChanged().AddUObject(this,&ThisClass::ApplyInspectionProfile);
     Capture->bCaptureEveryFrame=true;
     SetActorTickInterval(1.f/30.f);
     SetActorTickEnabled(PreviewDefinitionLease.IsValid());
@@ -288,15 +296,19 @@ void AOGGate12CharacterPreviewStage::Tick(float DeltaSeconds)
     if (Capture && Capture->bCaptureEveryFrame && ModelTurntable && RenderTarget &&
         (IsValid(PreviewActor) || !DevelopmentQaMeshParts.IsEmpty()))
     {
-        // Actual source geometry, live 3D turntable. This solves the
-        // frozen display without inventing skeletal motions for Gate09.
-        ModelTurntable->AddLocalRotation(
-            FRotator(0.f,9.f*DeltaSeconds,0.f));
+        if (PreviewActor && !bManualInspection && !bInspectionReducedMotion)
+        {
+            InspectionYaw=FMath::UnwindDegrees(InspectionYaw+9.f*DeltaSeconds);
+            UpdateInspectionCamera();
+        }
     }
 }
 
 void AOGGate12CharacterPreviewStage::ReleasePreview()
 {
+    FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(InspectionProfileHandle);
+    InspectionProfileHandle.Reset();
+    InspectionRadius=0.; bManualInspection=false; InspectionZoom=1.f; InspectionYaw=180.f; InspectionPitch=0.f;
     if (Capture)
     {
         Capture->bCaptureEveryFrame=false;
@@ -328,6 +340,72 @@ void AOGGate12CharacterPreviewStage::ReleasePreview()
     RenderTarget = nullptr;
     PreviewDefinitionLease.Reset();
     PreviewClassPath.Reset();
+}
+
+void AOGGate12CharacterPreviewStage::FitActualGeometry()
+{
+    if (!PreviewActor) return;
+    FBox Bounds(ForceInit);
+    TInlineComponentArray<UPrimitiveComponent*> Parts;
+    PreviewActor->GetComponents(Parts);
+    for (auto* Part:Parts)
+        if (Part && Part->IsVisible() && (Cast<USkinnedMeshComponent>(Part)||Cast<UStaticMeshComponent>(Part)))
+        { Part->UpdateBounds(); Bounds+=Part->Bounds.GetBox(); }
+    if (!Bounds.IsValid || Bounds.GetCenter().ContainsNaN()) return;
+    InspectionCenter=GetActorTransform().InverseTransformPosition(Bounds.GetCenter());
+    InspectionRadius=Bounds.GetExtent().Size();
+    UpdateInspectionCamera();
+}
+
+void AOGGate12CharacterPreviewStage::UpdateInspectionCamera()
+{
+    if (!Capture||InspectionRadius<=UE_SMALL_NUMBER) return;
+    const double HalfHorizontal=FMath::DegreesToRadians(Capture->FOVAngle*.5);
+    const double HalfVertical=FMath::Atan(FMath::Tan(HalfHorizontal)/FMath::Max(.01f,InspectionAspect));
+    const double Distance=FMath::Max(InspectionRadius*1.03,
+        InspectionRadius/FMath::Sin(FMath::Min(HalfHorizontal,HalfVertical))*InspectionZoom);
+    const FVector Offset=FRotator(InspectionPitch,InspectionYaw,0.f).Vector()*Distance;
+    Capture->SetRelativeLocation(InspectionCenter+Offset);
+    Capture->SetRelativeRotation((-Offset).Rotation());
+    if (!Capture->bCaptureEveryFrame && RenderTarget) Capture->CaptureScene();
+}
+
+void AOGGate12CharacterPreviewStage::OrbitInspection(const FVector2D& Delta)
+{
+    if (Delta.ContainsNaN()||!ValidatePreviewSource()||!PreviewActor) return;
+    bManualInspection=true;
+    InspectionYaw=FMath::UnwindDegrees(InspectionYaw-Delta.X*180.f);
+    InspectionPitch=FMath::Clamp(InspectionPitch+Delta.Y*120.f,-85.f,85.f);
+    UpdateInspectionCamera();
+}
+
+void AOGGate12CharacterPreviewStage::ZoomInspection(float Stops)
+{
+    if (!FMath::IsFinite(Stops)||!ValidatePreviewSource()||!PreviewActor) return;
+    bManualInspection=true;
+    InspectionZoom=FMath::Clamp(InspectionZoom*FMath::Pow(2.f,-Stops),.1f,20.f);
+    UpdateInspectionCamera();
+}
+
+void AOGGate12CharacterPreviewStage::ResetInspection()
+{
+    bManualInspection=false; InspectionZoom=1.f; InspectionYaw=180.f; InspectionPitch=0.f;
+    FitActualGeometry();
+}
+
+void AOGGate12CharacterPreviewStage::SetInspectionAspect(float Aspect)
+{
+    if (!FMath::IsFinite(Aspect)||Aspect<=0.f||FMath::IsNearlyEqual(Aspect,InspectionAspect,.01f)||!RenderTarget) return;
+    InspectionAspect=Aspect;
+    const int32 Width=Aspect>=1.f?1024:FMath::Max(1,FMath::RoundToInt(1024.f*Aspect));
+    const int32 Height=Aspect>=1.f?FMath::Max(1,FMath::RoundToInt(1024.f/Aspect)):1024;
+    RenderTarget->ResizeTarget(Width,Height);
+    UpdateInspectionCamera();
+}
+
+void AOGGate12CharacterPreviewStage::ApplyInspectionProfile(const FOGPlayerProfileSettings& Profile)
+{
+    bInspectionReducedMotion=Profile.bReducedMotion;
 }
 
 void AOGGate12CharacterPreviewStage::EndPlay(

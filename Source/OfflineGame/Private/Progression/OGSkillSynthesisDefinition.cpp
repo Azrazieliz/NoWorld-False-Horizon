@@ -18,12 +18,14 @@ bool UOGSkillSynthesisDefinition::ValidateDefinition_Implementation(FString& Err
         (!Envelope.Id.IsEmpty() && !Reference(Envelope,Passive?TEXT("passive"):TEXT("ability"))) ||
         (Passive && bHasWorldAbility) || (!Passive && !ReactionBindings.IsEmpty()) ||
         (!OutputIdentityId.IsEmpty() && !OutputIdentityId.IsValid()) || (!OutputVersionId.IsEmpty() && !OutputVersionId.IsValid()) ||
-        (!ReplacesSkillId.IsEmpty() && !ReplacesSkillId.IsValid()))
-    { Error=TEXT("Skill invention requires a sourced finite grammar and one envelope of its exact active, ultimate or passive role."); return false; }
+        (!ReplacesSkillId.IsEmpty() && !ReplacesSkillId.IsValid()) ||
+        !FOGStrategicRuleExecution::ValidatePredicate(CompositionQualificationJson,Error))
+    { if (Error.IsEmpty()) Error=TEXT("Skill invention requires sourced composition rules and one envelope of its exact active, ultimate or passive role."); return false; }
     TSet<FName> Names; bool Composes=false;
     for (const auto& Slot:Slots)
     {
-        if (Slot.SlotId.IsNone() || Names.Contains(Slot.SlotId) || !FOGStrategicRuleExecution::ValidatePredicate(Slot.QualificationJson,Error))
+        if (Slot.SlotId.IsNone() || Names.Contains(Slot.SlotId) || Slot.MinimumInputs<0 || Slot.MaximumInputs<=0 ||
+            Slot.MinimumInputs>Slot.MaximumInputs || !FOGStrategicRuleExecution::ValidatePredicate(Slot.QualificationJson,Error))
         { if (Error.IsEmpty()) Error=TEXT("Synthesis slots require unique names and actual individual qualification."); return false; }
         Names.Add(Slot.SlotId);
         if (static_cast<uint8>(Slot.Source)>static_cast<uint8>(EOGSkillSynthesisInput::InstalledPrimitive) ||
@@ -45,6 +47,10 @@ bool UOGSkillSynthesisDefinition::ValidateDefinition_Implementation(FString& Err
             if (!Skill.IsValid() || Choices.Contains(Skill)) { Error=TEXT("A synthesis technique selector requires distinct actual skill identities."); return false; }
             Choices.Add(Skill);
         }
+        if (!Slot.bAllowRepeatedInputs &&
+            ((Slot.Source==EOGSkillSynthesisInput::InstalledPrimitive && Slot.MinimumInputs>Slot.PrimitiveChoices.Num()) ||
+                (Slot.Source==EOGSkillSynthesisInput::LearnedTechnique && !Slot.AllowedLearnedSkills.IsEmpty() && Slot.MinimumInputs>Slot.AllowedLearnedSkills.Num())))
+        { Error=TEXT("A source's required distinct synthesis inputs exceed its actual permitted choices."); return false; }
         TSet<int32> Packets;
         for (int32 Index:Slot.PacketIndices)
         {
@@ -62,6 +68,7 @@ bool UOGSkillSynthesisDefinition::ValidateDefinition_Implementation(FString& Err
         { Error=TEXT("Passive synthesis copies complete trigger rules and binds whole abilities; action synthesis copies only action mechanics."); return false; }
         if (Slot.SlotId==EnvelopeInputSlot &&
             (!Slot.PacketIndices.IsEmpty() || Slot.bIncludeEffects || !Slot.TriggerIndices.IsEmpty() ||
+                Slot.MinimumInputs!=1 || Slot.MaximumInputs!=1 ||
                 (Slot.NativeKind==EOGSkillSynthesisNativeKind::Passive)!=Passive))
         { Error=TEXT("The envelope already includes its own complete mechanics; its input slot cannot duplicate them."); return false; }
         Composes|=!Slot.PacketIndices.IsEmpty() || Slot.bIncludeEffects || !Slot.TriggerIndices.IsEmpty();
@@ -71,7 +78,8 @@ bool UOGSkillSynthesisDefinition::ValidateDefinition_Implementation(FString& Err
     {
         const auto* Input=Slots.FindByPredicate([&](const auto& Slot){return Slot.SlotId==Binding.AbilityInputSlot;});
         const FString Key=LexToString(Binding.TriggerIndex)+TEXT("|")+LexToString(Binding.ActionIndex);
-        if (Binding.TriggerIndex<0 || Binding.ActionIndex<0 || !Input || Input->NativeKind!=EOGSkillSynthesisNativeKind::Ability ||
+        if (Binding.TriggerIndex<0 || Binding.ActionIndex<0 || Binding.AbilityInputOccurrence<0 || !Input ||
+            Binding.AbilityInputOccurrence>=Input->MinimumInputs || Input->NativeKind!=EOGSkillSynthesisNativeKind::Ability ||
             BoundActions.Contains(Key))
         { Error=TEXT("Passive reaction composition needs one exact trigger/action position and an admitted ability input per binding."); return false; }
         BoundActions.Add(Key); Composes=true;

@@ -10,7 +10,10 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "World/OGCivilizationLogisticsService.h"
+#include "World/OGLogisticsManagement.h"
 #include "World/OGDomainCoreService.h"
+#include "World/OGDomainManagement.h"
+#include "World/OGDomainConstructionManagement.h"
 #include "World/OGFactionWarService.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGStrategicRuleExecution.h"
@@ -48,6 +51,54 @@ bool CommandId(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field, FOGEnt
     FString Value;
     if (Object->TryGetStringField(Field, Value) && FGuid::Parse(Value, Out.Value) && Out.IsValid()) return true;
     Error = FString::Printf(TEXT("Strategic command field %s requires a persistent identity."), Field); return false;
+}
+bool CommandShipment(const FOGEntityId& Ruler,const FOGWorldStrategicCommand& Command,
+    const TSharedPtr<FJsonObject>& Payload,FOGShipmentRequest& Request,FString& Error)
+{
+    Request={};
+    Request.OwnerId = Ruler; Request.ProviderId = Command.SubjectId; Request.DestinationOwnerId = Command.TargetId;
+    Request.RouteIds = Command.Participants; Request.Cargo = Command.Resources;
+    if (!CommandId(Payload, TEXT("moving_army_id"), Request.MovingArmyId, Error) ||
+        !CommandId(Payload, TEXT("reinforce_army_id"), Request.ReinforceArmyId, Error) ||
+        !CommandId(Payload, TEXT("source_owner_id"), Request.SourceOwnerId, Error)) return false;
+    const TArray<TSharedPtr<FJsonValue>>* Cargo=nullptr;
+    if (Payload->HasField(TEXT("physical_cargo")) && (!Payload->TryGetArrayField(TEXT("physical_cargo"),Cargo) || !Cargo))
+    { Error=TEXT("Physical cargo must be a list of selected goods."); return false; }
+    if (Cargo)
+        for (const auto& Value:*Cargo)
+        {
+            if (!Value || Value->Type!=EJson::Object) { Error=TEXT("Shipment physical cargo must name exact existing item units."); return false; }
+            const auto Row=Value->AsObject(); FOGShipmentPhysicalCargo Item; FString Units; int64 Count=0;
+            if (!CommandId(Row,TEXT("item_id"),Item.ItemId,Error) || !Item.ItemId.IsValid() ||
+                !Row->TryGetStringField(TEXT("units_exact"),Units) || !LexTryParseString(Count,*Units) ||
+                Units!=LexToString(Count) || Count<=0 || Count>MAX_int32)
+            { if (Error.IsEmpty()) Error=TEXT("Shipment cargo units require an exact positive physical item count."); return false; }
+            Item.Units=static_cast<int32>(Count); Request.PhysicalCargo.Add(Item);
+        }
+    return true;
+}
+bool CommandMilitaryRequest(const FOGEntityId& Ruler,const FOGWorldStrategicCommand& Command,
+    const TSharedPtr<FJsonObject>& Payload,FOGMilitaryOperationRequest& Request,FString& Error)
+{
+    Request={}; Request.IssuerId=Ruler; Request.WarId=Command.SubjectId; Request.FrontId=Command.TargetId;
+    Request.TerritoryId=Command.TerritoryId; Request.LocationId=Command.LocationId; Request.DefinitionId=Command.DefinitionId;
+    Request.ArmyIds=Command.Participants; Request.OpposingArmyIds=Command.Opponents;
+    FString Objective;
+    if (Payload->TryGetStringField(TEXT("objective_id"),Objective)) Request.ObjectiveId=FOGContentId(Objective);
+    if (!CommandId(Payload,TEXT("order_id"),Request.OrderId,Error)) return false;
+    const TArray<TSharedPtr<FJsonValue>>* Facilities=nullptr;
+    if (Payload->HasField(TEXT("facility_ids")))
+    {
+        if (!Payload->TryGetArrayField(TEXT("facility_ids"),Facilities) || !Facilities) return false;
+        for (const auto& Value:*Facilities)
+        {
+            FString Text; FOGEntityId Id;
+            if (!Value || !Value->TryGetString(Text) || !FGuid::Parse(Text,Id.Value) || !Id.IsValid() || Request.FacilityIds.Contains(Id))
+            { Error=TEXT("Military facilities require distinct exact canonical identities."); return false; }
+            Request.FacilityIds.Add(Id);
+        }
+    }
+    return true;
 }
 void CommandIds(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field, const TArray<FOGEntityId>& Ids)
 {
@@ -153,6 +204,9 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     { Error = TEXT("Strategic commands require the live canonical session, its Ruler and a stable request identity."); return false; }
     TSharedPtr<FJsonObject> Payload;
     if (!CommandObject(Command.PayloadJson, Payload, Error)) return false;
+    if (Command.Action==EOGWorldStrategicAction::CoreOperation &&
+        (Payload->HasField(TEXT("concept_inputs")) || Payload->HasField(TEXT("construction_review_witness"))) &&
+        !UOGDefinitionLibrary::ValidateUnambiguousJson(Command.PayloadJson,Error)) return false;
     const auto Intent = CommandIntent(Ruler, Command);
     const FString Fingerprint = FMD5::HashAnsiString(*CommandJson(Intent));
     const FOGEntityId ReceiptId = CommandStableId(TEXT("world_strategic_command:") + Ruler.ToString() + TEXT(":") + Command.RequestId.ToString());
@@ -217,19 +271,7 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
                 { Error=TEXT("Development selections must identify actual canonical input instances."); return false; }
                 Request.Selections.Add(FName(*Pair.Key),FOGEntityId(Id));
             }
-        if (Payload->HasField(TEXT("skill_inputs")))
-        {
-            if (!Payload->TryGetObjectField(TEXT("skill_inputs"),Inputs))
-            { Error=TEXT("Skill invention inputs must map authored slot names to exact technique or primitive IDs."); return false; }
-            for (const auto& Pair:(*Inputs)->Values)
-            {
-                FString Value;
-                if (Pair.Key.IsEmpty() || !Pair.Value || !Pair.Value->TryGetString(Value) || !FOGContentId(Value).IsValid() ||
-                    Request.SkillInputs.Contains(FName(*Pair.Key)))
-                { Error=TEXT("Skill invention accepts unique authored slots and valid content IDs only."); return false; }
-                Request.SkillInputs.Add(FName(*Pair.Key),FOGContentId(Value));
-            }
-        }
+        if (!Request.ReadSkillInputs(Payload,TEXT("skill_inputs"),TEXT("skill_input_sequences"),Error)) return false;
         const bool Ok=ExecuteGameplayAction([&](int64 Observed,const FOGWorldStrategicEffectExecutor& Effects,FString& Failure)
         {
             if (!RequireIndividual(Store,Ruler,Command.SubjectId,Observed,true,Failure)) return false;
@@ -251,6 +293,83 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         return Ok;
     }
     if (auto* Library = UOGDefinitionLibrary::Get()) Library->EnsureDiscovered();
+    // A native review is an optional staleness guard, never action authority.
+    // Core has already pumped the real clock. Recheck the exact selected
+    // source/costs here so that due work cannot change a reviewed command on
+    // the boundary between the interface and this transaction.
+    if (Payload->HasField(TEXT("management_review_witness")))
+    {
+        FString Expected,Actual;
+        if (!Payload->TryGetStringField(TEXT("management_review_witness"),Expected) || Expected.IsEmpty())
+        { Error=TEXT("The Domain management review is unavailable."); return false; }
+        if (Command.Action==EOGWorldStrategicAction::CoreOperation)
+        {
+            FOGDomainOperationReview Review;
+            if (!FOGDomainManagement::ReviewOperation(Store,Host,Ruler,Command.SubjectId,Command.DefinitionId,
+                Command.TargetId,Tick,Review,Error)) return false;
+            if (!Review.bMayRequest) { Error=TEXT("The reviewed Core action is no longer available."); return false; }
+            Actual=Review.Witness;
+        }
+        else if (Command.Action==EOGWorldStrategicAction::CrystallizeCore)
+        {
+            FOGDomainGenesisReview Review;
+            if (!FOGDomainManagement::ReviewGenesis(Store,Host,Ruler,Command.TerritoryId,Command.DefinitionId,
+                Tick,Review,Error)) return false;
+            if (!Review.bAvailable) { Error=TEXT("Core crystallization is no longer available."); return false; }
+            Actual=Review.Witness;
+        }
+        else { Error=TEXT("This command does not accept a Domain management review."); return false; }
+        if (Expected!=Actual) { Error=TEXT("The Domain changed after review. Review its current state before confirming."); return false; }
+    }
+    if (Payload->HasField(TEXT("construction_review_witness")))
+    {
+        FString Expected;
+        if (Command.Action!=EOGWorldStrategicAction::CoreOperation || !Payload->HasField(TEXT("concept_inputs")) ||
+            !Payload->TryGetStringField(TEXT("construction_review_witness"),Expected) || Expected.IsEmpty())
+        { Error=TEXT("The explicit Concept review is unavailable for this command."); return false; }
+        FOGDomainConceptConstructionRequest Request;
+        Request.ActorId=Ruler; Request.CoreId=Command.SubjectId; Request.TargetId=Command.TargetId;
+        Request.OperationId=Command.DefinitionId; Request.RequestId=Command.RequestId;
+        FOGDomainConstructionReview Review;
+        if (!Request.ReadInputs(Payload,Error) ||
+            !FOGDomainConstructionManagement::Review(Store,Host,Request,Tick,Review,Error)) return false;
+        if (!Review.bMayRequest || Review.Witness!=Expected)
+        { Error=TEXT("The selected Concepts, source or costs changed. Review the current construction before confirming."); return false; }
+    }
+    if (Payload->HasField(TEXT("military_review_witness")))
+    {
+        FString Expected;
+        FOGMilitaryOperationRequest Request; FOGMilitaryOperationReview Review;
+        if (Command.Action!=EOGWorldStrategicAction::MilitaryOperation ||
+            !Payload->TryGetStringField(TEXT("military_review_witness"),Expected) || Expected.IsEmpty() ||
+            !CommandMilitaryRequest(Ruler,Command,Payload,Request,Error) ||
+            !FOGFactionWarService(Store).ReviewMilitaryOperation(Request,Tick,Host,Review,Error)) return false;
+        if (!Review.bMayRequest || Review.Witness!=Expected)
+        { Error=TEXT("The reviewed armies, front, operation source or costs changed. Review the current order before confirming."); return false; }
+    }
+    FOGLogisticsRouteReview ReviewedRoute;
+    if (Payload->HasField(TEXT("new_route_witness")))
+    {
+        FString Expected;
+        if (Command.Action!=EOGWorldStrategicAction::SaveTransportRoute ||
+            !Payload->TryGetStringField(TEXT("new_route_witness"),Expected) || Expected.IsEmpty() ||
+            !FOGLogisticsManagement::ReviewNewRoute(Store,Host,Ruler,Command.SubjectId,Command.RequestId,
+                Command.LocationId,Command.TargetId,Command.DefinitionId,Tick,ReviewedRoute,Error) ||
+            ReviewedRoute.Witness!=Expected)
+        { if (Error.IsEmpty()) Error=TEXT("The route or its provider has changed. Review the connection again."); return false; }
+    }
+    if (Payload->HasField(TEXT("logistics_review_witness")))
+    {
+        FString Expected;
+        if (Command.Action!=EOGWorldStrategicAction::StartShipment ||
+            !Payload->TryGetStringField(TEXT("logistics_review_witness"),Expected) || Expected.IsEmpty())
+        { Error=TEXT("The shipment review is unavailable for this command."); return false; }
+        FOGShipmentRequest Request; FOGLogisticsDepartureReview Review;
+        if (!CommandShipment(Ruler,Command,Payload,Request,Error) ||
+            !FOGLogisticsManagement::ReviewShipment(Store,Host,Request,Tick,Review,Error)) return false;
+        if (!Review.bMayRequest || Review.Witness!=Expected)
+        { Error=TEXT("The route, cargo or departure charges changed. Review the shipment again."); return false; }
+    }
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed = false;
     RootRegistrations.Reset();
@@ -271,7 +390,16 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
             Tick, Out.EntityId, Error, Host)) return false;
         break;
     case EOGWorldStrategicAction::CoreOperation:
-        if (!Cores.ExecuteOperation(Ruler, Command.SubjectId, Command.DefinitionId, Command.TargetId,
+        if (Payload->HasField(TEXT("concept_inputs")))
+        {
+            FOGDomainConceptConstructionRequest Request;
+            Request.ActorId=Ruler; Request.CoreId=Command.SubjectId; Request.TargetId=Command.TargetId;
+            Request.OperationId=Command.DefinitionId; Request.RequestId=Command.RequestId;
+            FOGContentId ResultConcept;
+            if (!Request.ReadInputs(Payload,Error) ||
+                !FOGDomainConceptSynthesisService::Execute(Store,Host,Request,Tick,ResultConcept,Error)) return false;
+        }
+        else if (!Cores.ExecuteOperation(Ruler, Command.SubjectId, Command.DefinitionId, Command.TargetId,
             Command.RequestId, Tick, Error, Host)) return false;
         Out.EntityId = Command.SubjectId;
         break;
@@ -366,33 +494,23 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     case EOGWorldStrategicAction::MilitaryOperation:
     {
         FOGMilitaryOperationRequest Request;
-        Request.IssuerId = Ruler; Request.WarId = Command.SubjectId; Request.FrontId = Command.TargetId;
-        Request.TerritoryId = Command.TerritoryId; Request.LocationId = Command.LocationId; Request.DefinitionId = Command.DefinitionId;
-        Request.ArmyIds = Command.Participants; Request.OpposingArmyIds = Command.Opponents;
-        for (const auto& Army : Request.ArmyIds)
-            if (!RequireArmy(Store, Ruler, Army, Command.TerritoryId, Tick, Error)) return false;
-        FString Objective; if (Payload->TryGetStringField(TEXT("objective_id"), Objective)) Request.ObjectiveId = FOGContentId(Objective);
-        if (!CommandId(Payload, TEXT("order_id"), Request.OrderId, Error)) return false;
-        const TArray<TSharedPtr<FJsonValue>>* Facilities = nullptr;
-        if (Payload->TryGetArrayField(TEXT("facility_ids"), Facilities))
-            for (const auto& Value : *Facilities)
-            {
-                FString Text; FOGEntityId Id;
-                if (!Value->TryGetString(Text) || !FGuid::Parse(Text, Id.Value) || !Id.IsValid())
-                { Error = TEXT("Military facilities require exact canonical identities."); return false; }
-                Request.FacilityIds.AddUnique(Id);
-            }
+        if (!CommandMilitaryRequest(Ruler,Command,Payload,Request,Error)) return false;
+        for (const auto& Army:Request.ArmyIds)
+            if (!RequireArmy(Store,Ruler,Army,Command.TerritoryId,Tick,Error)) return false;
         if (!Military.StartMilitaryOperation(Request, Tick, Out.EntityId, Out.NextDueWorldTick, Error)) return false;
         break;
     }
     case EOGWorldStrategicAction::SaveTransportRoute:
     {
         FOGLogisticsRouteRecord Route;
-        if (!FJsonObjectConverter::JsonObjectToUStruct(Payload.ToSharedRef(), &Route, 0, 0))
+        if (!ReviewedRoute.Witness.IsEmpty()) Route=ReviewedRoute.Route;
+        else if (!FJsonObjectConverter::JsonObjectToUStruct(Payload.ToSharedRef(), &Route, 0, 0))
         { Error = TEXT("Transport route intent does not match the canonical route contract."); return false; }
         if (!Route.RouteId.IsValid()) Route.RouteId = CommandStableId(TEXT("world_strategic_route:") + Ruler.ToString() + Command.RequestId.ToString());
         FOGLogisticsRouteRecord Prior;
         if (!Store.TryReadLogisticsRoute(Route.RouteId, Found, Prior, Error)) return false;
+        if (Found && !ReviewedRoute.Witness.IsEmpty())
+        { Error=TEXT("The reviewed new route is already in use."); return false; }
         if (Found && Prior.OwnerEntityId != Ruler)
         { Error = TEXT("A transport command cannot replace another owner's route."); return false; }
         Route.OwnerEntityId = Ruler; Route.LatestKnownWorldTick = Tick;
@@ -403,33 +521,22 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     case EOGWorldStrategicAction::StartShipment:
     {
         FOGShipmentRequest Request;
-        Request.OwnerId = Ruler; Request.ProviderId = Command.SubjectId; Request.DestinationOwnerId = Command.TargetId;
-        Request.RouteIds = Command.Participants; Request.Cargo = Command.Resources;
-        if (!CommandId(Payload, TEXT("moving_army_id"), Request.MovingArmyId, Error) ||
-            !CommandId(Payload, TEXT("reinforce_army_id"), Request.ReinforceArmyId, Error) ||
-            !CommandId(Payload, TEXT("source_owner_id"), Request.SourceOwnerId, Error)) return false;
-        const TArray<TSharedPtr<FJsonValue>>* Cargo=nullptr;
-        if (Payload->TryGetArrayField(TEXT("physical_cargo"),Cargo))
-            for (const auto& Value:*Cargo)
-            {
-                if (!Value || Value->Type!=EJson::Object) { Error=TEXT("Shipment physical cargo must name exact existing item units."); return false; }
-                const auto Row=Value->AsObject(); FOGShipmentPhysicalCargo Item; FString Units; int64 Count=0;
-                if (!CommandId(Row,TEXT("item_id"),Item.ItemId,Error) || !Item.ItemId.IsValid() ||
-                    !Row->TryGetStringField(TEXT("units_exact"),Units) || !LexTryParseString(Count,*Units) ||
-                    Units!=LexToString(Count) || Count<=0 || Count>MAX_int32)
-                { if (Error.IsEmpty()) Error=TEXT("Shipment cargo units require an exact positive physical item count."); return false; }
-                Item.Units=static_cast<int32>(Count); Request.PhysicalCargo.Add(Item);
-            }
+        if (!CommandShipment(Ruler,Command,Payload,Request,Error)) return false;
         if (Request.MovingArmyId.IsValid() && !RequireArmy(Store, Ruler, Request.MovingArmyId, Command.TerritoryId, Tick, Error)) return false;
         if (Request.ReinforceArmyId.IsValid() && !RequireArmy(Store, Ruler, Request.ReinforceArmyId, Command.TerritoryId, Tick, Error)) return false;
         if (!Civilization.StartShipment(Request, Tick, Out.EntityId, Out.NextDueWorldTick, Error)) return false;
         break;
     }
     case EOGWorldStrategicAction::BeginCivilizationDevelopment:
-        if (!RequireTerritory(Store, Ruler, Command.TerritoryId, Tick, Error) ||
-            !Civilization.BeginCivilizationDevelopment(Command.SubjectId, Command.TerritoryId, Command.DefinitionId, Tick, Error)) return false;
+    {
+        TMap<FName,FOGEntityId> Roles;
+        if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Command.PayloadJson,Error) ||
+            !FOGCivilizationLogisticsService::DecodeSettlementRoles(Payload,nullptr,Roles,Error) ||
+            !RequireTerritory(Store, Ruler, Command.TerritoryId, Tick, Error) ||
+            !Civilization.BeginCivilizationDevelopment(Command.SubjectId,Command.TerritoryId,Command.DefinitionId,Tick,Error,Roles)) return false;
         Out.EntityId = Command.SubjectId;
         break;
+    }
     case EOGWorldStrategicAction::SetCivilizationManager:
         if (!Civilization.SetCivilizationManager(Command.SubjectId, Command.TerritoryId, Ruler, Command.TargetId,
             Command.RequestId, Tick, Error)) return false;

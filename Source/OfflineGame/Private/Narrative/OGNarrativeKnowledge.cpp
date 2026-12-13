@@ -1,4 +1,5 @@
 #include "Narrative/OGNarrativeKnowledge.h"
+#include "Intelligence/OGNarrativeAuthorshipService.h"
 
 #include "Engine/GameInstance.h"
 #include "Narrative/OGNarrativeFingerprint.h"
@@ -144,6 +145,8 @@ bool FOGNarrativeService::VerifyNarrativeKnowledgeFact(IOGWorldStore& Store,cons
         Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick<Fact.LearnedWorldTick || Fact.UpdatedWorldTick>Tick ||
         !Fact.LanguageContextId.IsEmpty()) return true;
     const FString Key=Fact.FactKey.ToString();
+    if (Key==TEXT("narrative.assertion"))
+        return FOGNarrativeAuthorshipService::VerifyKnowledgeFact(Store,Fact,Tick,Visible,Error);
     if (Key.StartsWith(DiscoveryKeyPrefix))
     {
         FOGNarrativeDiscovery Discovery;
@@ -392,6 +395,8 @@ bool UOGNarrativeSessionSubsystem::ReadCodexDiscoveries(const FString& SearchTex
     const int64 Now = Core->GetCanonicalWorldTick();
     TArray<FOGCodexEntryViewModel> KnownEntries;
     TMap<FOGContentId,FString> KnownSummaries;
+    TMap<FOGContentId,FOGEntityId> KnownSources;
+    TMap<FOGContentId,int32> KnownConfidence;
     for (const FOGKnowledgeFactRecord& Fact : Facts)
     {
         if (!Fact.FactKey.ToString().StartsWith(DiscoveryKeyPrefix) || Fact.SubjectEntityId.IsValid() ||
@@ -413,14 +418,27 @@ bool UOGNarrativeSessionSubsystem::ReadCodexDiscoveries(const FString& SearchTex
         const FOGKnowledgeFactViewModel Knowledge = FOGUiViewModelService::ProjectKnowledgeFact(&Fact,false);
         Entry.KnowledgeState = Knowledge.KnowledgeState;
         if (Knowledge.bExactValueVisible) KnownSummaries.Add(Entry.EntryId,MoveTemp(Discovery.Summary));
+        KnownSources.Add(Entry.EntryId,Fact.SourceEventId);
+        KnownConfidence.Add(Entry.EntryId,FMath::Clamp(Fact.ConfidenceBps,0,10000));
         KnownEntries.Add(MoveTemp(Entry));
     }
 
-    FOGCodexViewModel Codex = FOGUiViewModelService::BuildCodex(KnownEntries,SearchText,CategoryFilter);
+    // Search only player-readable names and authorized summaries. A hidden
+    // summary or internal content ID must not become a discovery oracle.
+    const FString Query=SearchText.TrimStartAndEnd();
+    FOGCodexViewModel Codex = FOGUiViewModelService::BuildCodex(KnownEntries,FString(),CategoryFilter);
+    Codex.VisibleEntries.RemoveAll([&](const auto& Entry)
+    { return !Query.IsEmpty() && !Entry.DisplayNameKey.Contains(Query,ESearchCase::IgnoreCase)
+        && !KnownSummaries.FindRef(Entry.EntryId).Contains(Query,ESearchCase::IgnoreCase); });
+    Codex.VisibleEntries.Sort([](const auto& A,const auto& B)
+    { const int32 Order=A.DisplayNameKey.Compare(B.DisplayNameKey,ESearchCase::IgnoreCase);
+        return Order==0?A.EntryId.ToString()<B.EntryId.ToString():Order<0; });
     for (FOGCodexEntryViewModel& Entry : Codex.VisibleEntries)
     {
         FOGNarrativeCodexEntry& View = Out.AddDefaulted_GetRef();
         View.Summary = KnownSummaries.FindRef(Entry.EntryId);
+        View.SourceEventId=KnownSources.FindRef(Entry.EntryId);
+        View.ConfidenceBps=KnownConfidence.FindRef(Entry.EntryId);
         View.Entry = MoveTemp(Entry);
     }
     return true;

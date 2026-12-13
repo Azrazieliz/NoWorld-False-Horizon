@@ -18,9 +18,11 @@ class QuestRewardEvidenceTests(unittest.TestCase):
         completion = preview.split("Incomplete objective:", 1)[1]
         for required in ("Store.TryReadWorldEvent(Id,Found,Event,Error)", "Out.Quest.UpdatedWorldTick",
                          "StampEvent(Stamp,Event)"):
-            self.assertLess(completion.index(required), completion.index("Effects = &Q->CompletionEffects"))
+            self.assertLess(completion.index(required), completion.index("Effects=Selected?&Selected->Effects:&Q->CompletionEffects"))
         apply = text.split("bool FOGNarrativeService::Apply(", 1)[1]
         self.assertLess(apply.index("if (!Preview("), apply.index("Store.SetResourceBalance("))
+        self.assertIn("Event.EventId!=Id", completion)
+        self.assertIn("MatchesQuestObjectiveEvidence(Event,O,C.RulerId,Out.Quest,Out.Quest.UpdatedWorldTick)", completion)
 
 
 if __name__ == "__main__":

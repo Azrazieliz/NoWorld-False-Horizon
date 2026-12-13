@@ -123,6 +123,8 @@ public:
 
     bool StartMilitaryOperation(const FOGMilitaryOperationRequest& Request,int64 WorldTick,
         FOGEntityId& OutOperationId,int64& OutDueWorldTick,FString& OutError);
+    bool ReviewMilitaryOperation(const FOGMilitaryOperationRequest& Request,int64 WorldTick,
+        FOGOptionalPackageHost* Host,FOGMilitaryOperationReview& Out,FString& OutError);
     bool StartPendingMilitaryOrder(const FOGEntityId& OrderId,int64 WorldTick,
         FOGEntityId& OutOperationId,int64& OutDueWorldTick,FString& OutError);
     bool ObservePhysicalCombatReceipt(const FOGEntityId& ReceiptId,int64 WorldTick,FString& OutError);

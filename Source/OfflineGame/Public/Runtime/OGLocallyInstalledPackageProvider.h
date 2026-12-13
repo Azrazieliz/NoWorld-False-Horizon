@@ -2,6 +2,8 @@
 #include "CoreMinimal.h"
 #include "Runtime/OGOptionalPackageHost.h"
 
+struct FOGPackagedWorldRegion;
+
 /**
  * Native installer decision, supplied by authored content or an authenticated installation flow.
  * NEVER construct this decision from an imported world DB, bValidated, InstallUri or ContentHash.
@@ -13,6 +15,21 @@ struct OFFLINEGAME_API FOGTrustedOptionalPackageInstall
     FString Sha256;
     FString ManifestJson = TEXT("{}");
     int32 MountOrder = 0;
+    /** Signed delivery can repair exact selected bytes, install an initial
+     * revision, or advance from the exact signed reviewed baseline.
+     * Retained local selection remains a separate native receipt operation. */
+    bool bAuthenticatedDelivery = false;
+    int32 PreviousVersion = 0;
+    FString PreviousSha256;
+    FString PreviousManifestSha256;
+};
+
+/** Internal native offer, recovered solely from the local installation receipt ledger. */
+struct OFFLINEGAME_API FOGRetainedOptionalPackageRevision
+{
+    FOGContentPackageRecord Record;
+    FOGTrustedOptionalPackageInstall Expected;
+    bool bFilePresent=false;
 };
 
 /** Actual game package edge from the serialized Unreal cooked asset registry. */
@@ -45,6 +62,8 @@ public:
     FOGOptionalPackageHostCallbacks MakeCallbacks(IOGWorldStore& Store);
     bool InstallVerifiedPak(IOGWorldStore& Store, const FOGTrustedOptionalPackageInstall& Expected,
         const FString& SourcePak, FString& OutInstallUri, FString& OutError);
+    bool ListRetainedRevisions(const FOGContentPackageRecord& Current,
+        TArray<FOGRetainedOptionalPackageRevision>& Out,FString& Error) const;
     /** Select a retained exact revision using native receipt/bytes, without copying or changing owned World history. */
     bool RestoreVerifiedRevision(IOGWorldStore& Store,const FOGTrustedOptionalPackageInstall& Expected,
         FString& OutInstallUri,FString& OutError);
@@ -71,7 +90,7 @@ private:
     TMap<FOGContentId, TSet<FString>> VerifiedPaths;
     bool Resolve(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&);
     bool CheckForwardReleaseBinding(const FOGContentPackageRecord& Previous,int32 CandidateVersion,
-        const FOGContentId& FirstRelease,FString& Error);
+        const FOGContentId& FirstRelease,const TArray<FOGPackagedWorldRegion>& CandidateRegions,FString& Error);
     bool Verify(const FOGContentPackageRecord&, FOGOptionalPackageContainer&, FString&);
     bool CanTakeOwnership(const FOGOptionalPackageContainer&, FString&) const;
     bool CanUnload(const FOGContentId&, FString&) const;

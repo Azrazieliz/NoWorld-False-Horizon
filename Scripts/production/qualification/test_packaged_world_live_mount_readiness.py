@@ -19,8 +19,11 @@ class PackagedWorldLiveMountReadiness(unittest.TestCase):
             with self.subTest(function=function):
                 body = entries.split(f"::{function}(", 1)[1].split("\nbool ", 1)[0]
                 self.assertIn("!IsManagedWorldActor(Packages,*It)", body)
-        environment = entries.split("::FindEnvironment(", 1)[1]
-        self.assertIn("bManagedReady=Packages && Packages->IsRegionReady(World)", environment)
+        environment = entries.split("::FindEnvironmentProvider(", 1)[1].split("\nAActor*", 1)[0]
+        packaged = (WORLD / "OGPackagedWorldSubsystem.cpp").read_text()
+        visible = packaged.split("::IsRegionStreamVisible(", 1)[1].split("::IsRegionReady(", 1)[0]
+        self.assertIn("HasAdmittedRegion(World) && StreamingLevel->IsLevelLoaded() && StreamingLevel->IsLevelVisible()", visible)
+        self.assertIn("bManagedReady=Packages && Packages->IsRegionStreamVisible(World)", environment)
         self.assertIn("IsManagedWorldActor(Packages,*It) && !bManagedReady", environment)
 
 

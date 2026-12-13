@@ -1,4 +1,6 @@
 #include "Combat/OGNativeEncounterDefinition.h"
+#include "Progression/OGGrandCompetition.h"
+#include "Combat/OGCanonicalRematch.h"
 #include "Effects/OGNativeCombatEffect.h"
 #include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
@@ -124,6 +126,12 @@ bool UOGNativeEncounterDefinition::ValidateDefinition_Implementation(FString& Er
         Names.Add(R.Role); Teams.Add(R.TeamIndex);
     }
     if (Teams.Num()<2) { Error=TEXT("An encounter needs at least two authored teams."); return false; }
+    if (!CanonicalRematch.Id.IsEmpty() && (!CanonicalRematch.Id.IsValid() ||
+        CanonicalRematch.System!=UOGCanonicalRematchDefinition::SystemId() || CanonicalRematch.MinimumVersion<1))
+    { Error=TEXT("A canonical rematch must reference its installed recurrence law."); return false; }
+    if (!GrandCompetition.Id.IsEmpty() && (!GrandCompetition.Id.IsValid() ||
+        GrandCompetition.System!=UOGGrandCompetitionDefinition::SystemId() || GrandCompetition.MinimumVersion<1))
+    { Error=TEXT("A Grand contest must reference its installed Class succession law."); return false; }
     if (!RankRules.Id.IsEmpty() && (RankRules.System!=TEXT("rank_suppression") || RankRules.MinimumVersion<1))
     { Error=TEXT("Encounter rank rules must reference their shared native subsystem."); return false; }
     if (!HasAuthoredTurnPhase(Mode,CombatPhaseEdges) && !RulerCommands.IsEmpty())
@@ -155,6 +163,8 @@ void UOGNativeEncounterDefinition::CollectRequiredDefinitions(TArray<FOGDefiniti
 {
     Super::CollectRequiredDefinitions(Out);
     if (RankRules.Id.IsValid()) Out.Add(RankRules);
+    if (GrandCompetition.Id.IsValid()) Out.Add(GrandCompetition);
+    if (CanonicalRematch.Id.IsValid()) Out.Add(CanonicalRematch);
     Out.Append(RulerCommands);
     TArray<FOGContentId> RetreatEffects;
     for (const auto& Rule:WorldDisengagementRules) Rule.Condition.CollectEffectReferences(RetreatEffects);
@@ -165,6 +175,21 @@ void UOGNativeEncounterDefinition::CollectRequiredDefinitions(TArray<FOGDefiniti
 }
 bool UOGNativeEncounterDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
+    if (CanonicalRematch.Id.IsValid())
+    {
+        const auto* Rule=Cast<UOGCanonicalRematchDefinition>(Resolve(CanonicalRematch.System,CanonicalRematch.Id));
+        if (!Rule || !Rule->ValidateDefinition(Error))
+        { if (Error.IsEmpty()) Error=TEXT("The encounter has no compatible canonical recurrence law."); return false; }
+    }
+    if (GrandCompetition.Id.IsValid())
+    {
+        const auto* Rule=Cast<UOGGrandCompetitionDefinition>(Resolve(GrandCompetition.System,GrandCompetition.Id));
+        if (!Rule || !Rule->ValidateDefinition(Error))
+        { if (Error.IsEmpty()) Error=TEXT("The encounter has no compatible competitive succession law."); return false; }
+        for (const int32 Team:Rule->ContenderTeams)
+            if (!Roles.ContainsByPredicate([&](const auto& Role){return Role.TeamIndex==Team;}))
+            { Error=TEXT("A competitive succession contender team is absent from the actual encounter."); return false; }
+    }
     for (const auto& Ref : RulerCommands)
     {
         const auto* Command = Cast<UOGRulerTurnCommand>(Resolve(Ref.System, Ref.Id));
@@ -239,6 +264,7 @@ bool UOGNativeEncounterDefinition::Assemble(const TArray<FOGResolvedEncounterPar
             Unit.OccupiedLaneIndex=INDEX_NONE;
         }
         Candidate.Units.Add(Unit);
+        Candidate.ParticipantRoles.Add(Unit.UnitEntityId,Input.Role);
     }
     for (const auto& Plan:Roles)
     {

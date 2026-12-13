@@ -82,8 +82,22 @@ struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
      * A nonmatching collision retains its authored physical disposition; this
      * mechanical predicate does not silently make solid geometry permeable. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bInterceptProjectiles=false;
+    /** Test the actual impact point against every authored inclusion and exclusion. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bClipInterceptionToComposition=false;
+    /** Return the flight only if its own retained material rule permits it.
+     * Otherwise consume the interception normally. Credit stays at launch. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bReturnByMaterialResponse=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeFieldRecipients ProjectileSources=EOGNativeFieldRecipients::All;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeMechanicalCondition ProjectileCondition;
+    /** Optional steering of independent physical flights inside the actual
+     * inclusion/exclusion volume. Direction is in the accepted field actor's
+     * local frame. Zero rate disables steering. Eligible additive fields sum
+     * their direction-rate vectors; exclusive groups use the same authored
+     * priority as body membership. This changes neither speed nor ownership. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector ProjectileSteeringLocalDirection=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double ProjectileSteeringDegreesPerSecond=0;
+    bool HasProjectileSteering() const { return ProjectileSteeringDegreesPerSecond>0; }
+    static bool ApplyProjectileSteering(const FVector& DirectionRate,double DeltaSeconds,FVector& Velocity,FString& Error);
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> StatEffects;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGDefinitionReference> RuleEffects;
     /** Explicitly permits a field whose mechanics are its authored native
@@ -92,7 +106,7 @@ struct OFFLINEGAME_API FOGNativeCombatFieldSpecification
     /** Recipient-local overlap: additive requires agreement by every source;
      * exclusive uses this explicit priority. Ties need authored resolution. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ConflictGroup;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OverlapPolicy=TEXT("exclusive");
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName OverlapPolicy=FName(TEXT("exclusive"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGRulePriority Priority;
     bool Validate(FString& Error) const;
     void GetGeometryVolumes(TArray<FOGNativeFieldVolumeSpecification>& Out) const;
@@ -146,5 +160,7 @@ struct OFFLINEGAME_API FOGNativeFieldInstance
      * rebound during recovery; compound definitions always require all rows. */
     UPROPERTY(BlueprintReadOnly) TArray<FOGNativeFieldVolumeWitness> GeometryWitnesses;
     bool ValidateGeometryWitnesses(const FOGNativeCombatFieldSpecification& Specification,FString& Error) const;
+    bool ContainsPoint(const FOGNativeCombatFieldSpecification& Specification,const FVector& Point,
+        bool& Inside,FString& Error,FName ContactComponent=NAME_None) const;
     bool MatchesGeometryWitnesses(const FOGNativeFieldInstance& Other) const;
 };

@@ -129,6 +129,47 @@ int32 FOGGachaService::CalculateTopRarityChanceBps(
     return static_cast<int32>(FMath::Clamp<int64>(BaseBps + Bonus, 0, 10000));
 }
 
+bool FOGGachaService::CalculateOrdinaryRates(const FOGGachaBannerDefinition& Banner,
+    const FOGGachaStateRecord& State,TArray<FOGGachaEntryChance>& Rates,FString& Error)
+{
+    Rates.Reset();
+    if (!ValidateBanner(Banner,Error)) return false;
+    if (State.PullsSinceTopRarity<0 || State.PullsSinceTopRarity==MAX_int32)
+    { Error=TEXT("Invalid pity counter."); return false; }
+    int64 Top=0, Other=0, Featured=0, Standard=0;
+    for (const auto& Entry:Banner.Entries)
+        if (Entry.Rarity==Banner.TopRarity)
+        {
+            Top+=Entry.Weight;
+            (Entry.bFeatured?Featured:Standard)+=Entry.Weight;
+        }
+        else Other+=Entry.Weight;
+    const int32 Ordinal=State.PullsSinceTopRarity+1;
+    const bool Hard=Ordinal>=Banner.HardPity;
+    const bool Soft=!Hard && Banner.SoftPityStart>0 && Ordinal>Banner.SoftPityStart &&
+        Banner.SoftPityBonusPerPullBps>0;
+    const double PTop=Hard?1.0:Soft?CalculateTopRarityChanceBps(Banner,Ordinal)/10000.0:
+        static_cast<double>(Top)/static_cast<double>(Top+Other);
+    if (PTop<1.0 && Other==0)
+    { Error=TEXT("The current ordinary draw distribution is unavailable."); return false; }
+    for (const auto& Entry:Banner.Entries)
+    {
+        FOGGachaEntryChance Row; Row.Entry=Entry;
+        if (Entry.Rarity!=Banner.TopRarity)
+            Row.Probability=Other>0?(1.0-PTop)*Entry.Weight/Other:0.0;
+        else if (!Banner.bFeaturedGuaranteeAfterMiss)
+            Row.Probability=PTop*Entry.Weight/Top;
+        else
+        {
+            const double PFeatured=State.bFeaturedGuarantee?1.0:0.5;
+            Row.Probability=PTop*(Entry.bFeatured?PFeatured:1.0-PFeatured)*Entry.Weight/
+                (Entry.bFeatured?Featured:Standard);
+        }
+        Rates.Add(MoveTemp(Row));
+    }
+    return true;
+}
+
 bool FOGGachaService::ValidateBanner(
     const FOGGachaBannerDefinition& Banner,
     FString& OutError)
@@ -401,7 +442,8 @@ bool FOGGachaService::PullInternal(
     FString& OutError,
     bool bOwnTransaction,
     FName FinalPullReplacementRarity,const FOGContentId& BatchTicketId,const FOGEntityId& PaymentBatchId,
-    bool bFirstPrepaidPull,bool bPreserveBannerPity,const FOGGachaPoolEntry* Designation)
+    bool bFirstPrepaidPull,bool bPreserveBannerPity,const FOGGachaPoolEntry* Designation,
+    const FOGContentId& PreferredPaymentResource)
 {
     OutResult = FOGGachaPullResult();
     OutError.Reset();
@@ -489,6 +531,10 @@ bool FOGGachaService::PullInternal(
     bool bPaymentKnown = false;
     int64 PaymentBalance = 0;
 
+    if (!PreferredPaymentResource.IsEmpty() && (!PreferredPaymentResource.IsValid() || bPrepaid ||
+        (PreferredPaymentResource!=Banner.CurrencyId && !Banner.CompatibleTicketIds.Contains(PreferredPaymentResource))))
+        return Fail(TEXT("The acquisition plan selected a resource incompatible with this ordinary draw."));
+
     // Ordinary compatible tickets are additional access instruments, not a
     // second required grind. Consume one automatically before pull currency.
     if (!bPrepaid)
@@ -496,6 +542,7 @@ bool FOGGachaService::PullInternal(
         for (const FOGContentId& TicketId :
              Banner.CompatibleTicketIds)
         {
+            if (PreferredPaymentResource.IsValid() && PreferredPaymentResource!=TicketId) continue;
             bool bTicketKnown = false;
             int64 TicketBalance = 0;
             if (!Store.TryReadResourceBalance(
@@ -523,6 +570,9 @@ bool FOGGachaService::PullInternal(
             }
         }
     }
+
+    if (PreferredPaymentResource.IsValid() && PreferredPaymentResource!=Banner.CurrencyId && !bUsedTicket)
+        return Fail(TEXT("The selected acquisition ticket is no longer available."));
 
     if (!bUsedTicket &&
         Banner.PullCost > 0)

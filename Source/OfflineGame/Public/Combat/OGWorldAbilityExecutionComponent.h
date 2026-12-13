@@ -12,6 +12,9 @@ class UOGCanonicalCombatActorBindingComponent;
 class UOGWorldAbilityExecutionComponent;
 class UOGNativeTurnAgentComponent;
 class USphereComponent;
+class UBoxComponent;
+class UCapsuleComponent;
+class UShapeComponent;
 class UStaticMeshComponent;
 class UStaticMesh;
 class UProjectileMovementComponent;
@@ -38,6 +41,8 @@ struct OFFLINEGAME_API FOGNativeProjectileCheckpoint
     UPROPERTY() FVector Velocity=FVector::ZeroVector;
     UPROPERTY() FVector LaunchOrigin=FVector::ZeroVector;
     UPROPERTY() float RemainingLifeSeconds=0;
+    UPROPERTY() FOGEntityId GuidanceTargetId;
+    UPROPERTY() bool bGuidanceHolding=false;
 };
 /** Durable evidence of one real blocking native collision. The paths identify
  * the observed body/component; they are never an instruction to create one. */
@@ -76,6 +81,10 @@ struct OFFLINEGAME_API FOGNativeProjectileHitWitness
     UPROPERTY() int32 Item=INDEX_NONE;
     UPROPERTY() FName BoneName;
     UPROPERTY() FName MyBoneName;
+    UPROPERTY() bool bHasIncomingVelocity=false;
+    UPROPERTY() FVector IncomingVelocity=FVector::ZeroVector;
+    UPROPERTY() FString PhysicalMaterialPath;
+    UPROPERTY() bool bHasCharacterBody=false;
 };
 /** Independent flight geometry belongs to the accepted delivery, not to the
  * owner's current cast. Deadlines remain in the one canonical World clock. */
@@ -90,6 +99,11 @@ struct OFFLINEGAME_API FOGIndependentProjectileCheckpoint
     UPROPERTY() bool bHasCollisionWitness=false;
     UPROPERTY() FName CollisionProfile;
     UPROPERTY() float CollisionRadius=0;
+    UPROPERTY() EOGWorldProjectileShape CollisionShape=EOGWorldProjectileShape::Sphere;
+    UPROPERTY() FVector CollisionBoxHalfExtents=FVector::ZeroVector;
+    UPROPERTY() float CollisionCapsuleHalfHeight=0;
+    UPROPERTY() FOGEntityId GuidanceTargetId;
+    UPROPERTY() bool bGuidanceHolding=false;
     UPROPERTY() uint8 CollisionEnabled=0;
     UPROPERTY() TEnumAsByte<ECollisionChannel> CollisionObjectType=ECC_WorldDynamic;
     UPROPERTY() TArray<TEnumAsByte<ECollisionResponse>> CollisionResponses;
@@ -150,7 +164,10 @@ private:
     friend class UOGNativeWorldProjectileSubsystem;
     bool InitializeAcceptedStep(UOGWorldAbilityExecutionComponent* Source,const FOGEntityId& Cast,int32 Step,
         const FOGWorldAbilityStep& Specification,const FVector& Direction,FString& Error);
-    UPROPERTY() TObjectPtr<USphereComponent> Collision;
+    UPROPERTY() TObjectPtr<UShapeComponent> Collision;
+    UPROPERTY() TObjectPtr<USphereComponent> SphereCollision;
+    UPROPERTY() TObjectPtr<UBoxComponent> BoxCollision;
+    UPROPERTY() TObjectPtr<UCapsuleComponent> CapsuleCollision;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> Visual;
     UPROPERTY() TObjectPtr<UProjectileMovementComponent> Movement;
     TWeakObjectPtr<UOGWorldAbilityExecutionComponent> Source;
@@ -175,8 +192,19 @@ private:
     uint8 IndependentCollisionEnabled=0;
     TEnumAsByte<ECollisionChannel> IndependentCollisionObjectType=ECC_WorldDynamic;
     TArray<TEnumAsByte<ECollisionResponse>> IndependentCollisionResponses;
+    FOGWorldProjectileTrajectory Trajectory;
+    FOGEntityId GuidanceBattleId,GuidanceTargetId;
+    TWeakObjectPtr<UOGCanonicalCombatActorBindingComponent> GuidanceBinding;
+    ECollisionChannel GuidanceVisibilityChannel=ECC_Visibility;
+    bool bGuidanceHolding=false;
+    bool bGuidanceSuppressed=false;
+    bool ConfigureTrajectory(const FOGWorldAbilityStep& Spec,const FOGResolvedCombatAction& Accepted,
+        const FOGEntityId& Battle,FString& Error);
+    bool HasOriginalCollisionGeometry() const;
+    bool UpdateGuidance(float DeltaSeconds,FString& Error);
     bool InitializeIndependent(UOGNativeWorldProjectileSubsystem& Runtime,const FOGWorldProjectileView& Projectile,
-        const FOGWorldAbilityStep& Specification,UStaticMesh* Mesh,AActor* OriginalSource,FString& Error);
+        const FOGWorldAbilityStep& Specification,const FOGResolvedCombatAction& Accepted,
+        UStaticMesh* Mesh,AActor* OriginalSource,FString& Error);
     bool CaptureIndependent(FOGIndependentProjectileCheckpoint& Out,FString& Error) const;
     bool RestoreIndependent(const FOGIndependentProjectileCheckpoint& State,FString& Error);
     void SetIndependentProjection(bool Published,bool Paused);

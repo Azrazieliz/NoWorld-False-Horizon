@@ -64,6 +64,7 @@ void WriteProjection(const FOGWorldProjectileView& P,const TSharedPtr<FJsonObjec
     Out->SetStringField(TEXT("source_unit_id"),P.SourceUnitId.ToString()); Out->SetStringField(TEXT("skill_id"),P.SkillId.ToString());
     Out->SetStringField(TEXT("accepted_version_id"),P.AcceptedVersion.ToString());
     Out->SetStringField(TEXT("accepted_native_ability_key"),P.AcceptedAbilityKey); Out->SetNumberField(TEXT("step_index"),P.StepIndex);
+    Out->SetNumberField(TEXT("delivery_index"),P.DeliveryIndex);
     Out->SetStringField(TEXT("launch_sequence_exact"),LexToString(P.LaunchSequence));
     Out->SetStringField(TEXT("launched_at_ms_exact"),LexToString(P.LaunchedAtMilliseconds));
     Out->SetStringField(TEXT("expires_at_ms_exact"),LexToString(P.ExpiresAtMilliseconds));
@@ -81,14 +82,21 @@ bool ReadProjection(const TSharedPtr<FJsonObject>& Object,FOGWorldProjectileView
         !Exact(Object,TEXT("expires_at_ms_exact"),Out.ExpiresAtMilliseconds) || Out.ExpiresAtMilliseconds<=Out.LaunchedAtMilliseconds ||
         !Coordinates(Object,TEXT("launch_origin"),Out.LaunchOrigin) || !Coordinates(Object,TEXT("launch_direction"),Out.LaunchDirection) ||
         Out.LaunchDirection==FVector::ZeroVector) return false;
+    if (Object->HasField(TEXT("delivery_index")))
+    {
+        double Delivery=-1;
+        if (!Object->TryGetNumberField(TEXT("delivery_index"),Delivery) || !FMath::IsFinite(Delivery) ||
+            Delivery<0 || Delivery>MAX_int32 || Delivery!=FMath::FloorToDouble(Delivery)) return false;
+        Out.DeliveryIndex=static_cast<int32>(Delivery);
+    }
     Out.SkillId=FOGContentId(Skill); Out.AcceptedVersion=FOGContentId(Version);
     return Out.SkillId.IsValid() && Out.AcceptedVersion.IsValid() &&
-        Out.ProjectileId==FOGTurnBattle::WorldProjectileId(Out.CastId,Out.StepIndex);
+        Out.ProjectileId==FOGTurnBattle::WorldProjectileId(Out.CastId,Out.StepIndex,Out.DeliveryIndex);
 }
 bool SameProjection(const FOGWorldProjectileView& A,const FOGWorldProjectileView& B)
 {
     return A.ProjectileId==B.ProjectileId && A.CastId==B.CastId && A.SourceUnitId==B.SourceUnitId && A.SkillId==B.SkillId &&
-        A.AcceptedVersion==B.AcceptedVersion && A.AcceptedAbilityKey==B.AcceptedAbilityKey && A.StepIndex==B.StepIndex &&
+        A.AcceptedVersion==B.AcceptedVersion && A.AcceptedAbilityKey==B.AcceptedAbilityKey && A.StepIndex==B.StepIndex && A.DeliveryIndex==B.DeliveryIndex &&
         A.LaunchSequence==B.LaunchSequence && A.LaunchedAtMilliseconds==B.LaunchedAtMilliseconds &&
         A.ExpiresAtMilliseconds==B.ExpiresAtMilliseconds && A.LaunchOrigin==B.LaunchOrigin && A.LaunchDirection==B.LaunchDirection;
 }
@@ -247,7 +255,7 @@ bool FOGEquipmentGameplayService::CaptureProjectileUse(const FOGTurnBattleState&
 {
     Out.Reset(); const auto* Source=AtLaunch.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==Projectile.SourceUnitId;});
     if (!Store.IsWriteTransactionActive() || Tick<0 || !AtLaunch.BattleId.IsValid() || !Source ||
-        Projectile.ProjectileId!=FOGTurnBattle::WorldProjectileId(Projectile.CastId,Projectile.StepIndex) ||
+        Projectile.ProjectileId!=FOGTurnBattle::WorldProjectileId(Projectile.CastId,Projectile.StepIndex,Projectile.DeliveryIndex) ||
         Projectile.LaunchedAtMilliseconds!=AtLaunch.WorldElapsedMilliseconds || !Projectile.AcceptedVersion.IsValid())
     { Error=TEXT("Delayed equipment use must be captured at the original accepted native launch frontier."); return false; }
     auto SourceState=AtLaunch; SourceState.Units={*Source};
@@ -431,7 +439,14 @@ bool FOGEquipmentGameplayService::ReadProjectileContactUse(const FOGWorldEvent& 
     if (!Capture->HasField(TEXT("schema"))) return true;
     TArray<FOGDefinitionReference> Sources;
     if (bResolveSources && !CollectProjectileUseSources(Capture,Contact.WorldTick,Sources,Error)) return false;
-    Applicable=true; return true;
+    // The existing equipment contract grants at most one practice claim per
+    // delivery. Later contacts still retain their own damage and witnesses.
+    double Prior=0;
+    if (Native->HasField(TEXT("prior_body_passes")) &&
+        (!Native->TryGetNumberField(TEXT("prior_body_passes"),Prior) || !FMath::IsFinite(Prior) ||
+         Prior<0 || Prior>MAX_int32 || Prior!=FMath::FloorToDouble(Prior)))
+    { Error=TEXT("Invalid native body contact ordinal."); return false; }
+    Applicable=Prior==0; return true;
 }
 
 FOGEntityId FOGEquipmentGameplayService::ProjectilePracticeId(const FOGEntityId& Battle,const FOGEntityId& Projectile,

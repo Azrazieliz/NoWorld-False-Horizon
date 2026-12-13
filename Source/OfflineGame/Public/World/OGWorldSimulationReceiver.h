@@ -54,8 +54,13 @@ class OFFLINEGAME_API UOGWorldSimulationLocationComponent : public USceneCompone
     GENERATED_BODY()
 public:
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly) FOGEntityId LocationId;
+    bool IsAvailableForWorldPlacement() const { return IsRegistered() && !bConstructionStaged; }
 protected:
     virtual void OnUnregister() override;
+private:
+    friend class UOGWorldConstructionComponent;
+    friend class UOGWorldSurfaceComponent;
+    bool bConstructionStaged = false;
 };
 
 /** Enforces one physical writer per entity across streamed actors in this World. */
@@ -137,6 +142,7 @@ private:
     TWeakObjectPtr<UOGInteractionParticipantComponent> ControlledParticipant;
     FDelegateHandle InteractionHandle, BattleHandle;
     FTransform AcceptedFrameTransform = FTransform::Identity;
+    uint64 ControlledRestoreRevision = 0;
     bool bControlledSuspended = false;
     bool bControlledCheckpointing = false;
     friend class UOGWorldSimulationBodyRegistry;

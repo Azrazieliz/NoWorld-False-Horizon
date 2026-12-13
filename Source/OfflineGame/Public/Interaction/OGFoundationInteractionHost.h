@@ -7,6 +7,7 @@
 #include "Interaction/OGSystemicInteractionRuntime.h"
 #include "Interaction/OGInteractionDefinition.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
+#include "Runtime/OGPlayerActivityStatus.h"
 #include "OGFoundationInteractionHost.generated.h"
 
 class UOGGameCoreSubsystem;
@@ -23,6 +24,14 @@ struct OFFLINEGAME_API FOGFoundationInteractionRow
     FName Id;
     FString Label;
     bool bEnabled = true;
+};
+
+struct OFFLINEGAME_API FOGInteractionPlayerView
+{
+    FString ActiveLabel;
+    TArray<FString> Queue, Participants;
+    bool bActive=false,bHasProgress=false;
+    double Progress=0;
 };
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOGInteractionCharacterPresentation, const FOGInteractionParticipantState&);
@@ -45,8 +54,11 @@ public:
     TSoftObjectPtr<UOGInteractionCatalog> Catalog;
     bool IsActive() const;
     FString GetStatus() const;
+    FOGPlayerActivityStatus GetPlayerStatus() const;
     TArray<FOGFoundationInteractionRow> GetRows() const;
-    bool ActivateRow(FName Id);
+    bool ActivateRow(FName Id,const FString& ReviewedWitness=FString());
+    FString ReadControlWitness() const;
+    FOGInteractionPlayerView ReadPlayerView() const;
     bool BeginContext(FName Context, const TArray<FOGInteractionParticipant>& Participants = {},
         const FOGEntityId& ContextEventId = FOGEntityId());
     /** Admit the individual's actual pending action through the existing native graph. */
@@ -91,6 +103,7 @@ protected:
     virtual void TickComponent(float, ELevelTick, FActorComponentTickFunction*) override;
     virtual void EndPlay(const EEndPlayReason::Type) override;
 private:
+    void SetStatus(EOGPlayerActivityStatus State, const FString& Diagnostic);
     void HandleCanonicalRuntimeReleasing();
     void HandleApplicationDeactivated();
     void HandleBattleCommitted(const FOGTurnBattleState& State,const FOGEntityId& Receipt);
@@ -136,6 +149,13 @@ private:
     TWeakObjectPtr<UOGInteractionDefinition> SelectedDefinition;
     FOGContentId SelectedGraphId;
     FOGEntityId PendingResumeSession;
+    bool bRecoveryOpen=false;
+    int32 RecoveryPage=0;
+    TArray<FOGInteractionRecoveryView> RecoveryViews;
+    FOGInteractionRecoveryView PendingAbandonReview;
+    void ClearRecoverySelection();
+    bool RefreshRecoveryPage(int32 Page,FString& Error);
+    FString RecoveryLabel(const FOGInteractionRecoveryView& View,int32 Index) const;
     TUniquePtr<FOGDefinitionConsumerLease> ActiveDefinitionConsumer;
     TMap<FOGEntityId, TWeakObjectPtr<AActor>> BoundActors;
     TMap<FOGEntityId, FMeshRestore> MeshRestores;
@@ -157,6 +177,7 @@ private:
     TArray<FExpressionRestore> ActionExpressionLayers;
     FOGInteractionActionGraph ActiveGraph;
     FString Status = TEXT("Choose participants and an entry context.");
+    EOGPlayerActivityStatus PlayerStatus = EOGPlayerActivityStatus::Selecting;
     int64 LastTick = -1;
     double CameraAngle = 0;
     int32 SelectionIndex = 0;

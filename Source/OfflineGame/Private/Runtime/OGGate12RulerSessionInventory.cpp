@@ -8,6 +8,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
 #include "World/OGOwnedEquipmentService.h"
+#include "Progression/OGCharacterDevelopmentService.h"
 #include "Objects/OGObjectActionService.h"
 #include "World/OGInventoryStorageService.h"
 #include "Content/OGDefinitionLibrary.h"
@@ -226,6 +227,39 @@ FString InventoryObjectName(const FOGContentId& Id, const FString& CatalogName)
             if (!Definition->DisplayName.IsEmpty()) return Definition->DisplayName.ToString();
     return CatalogName.IsEmpty() || CatalogName == Id.ToString() ? TEXT("Unnamed stored item") : CatalogName;
 }
+}
+
+bool UOGGate12RulerSessionSubsystem::ReadOwnedManifestationStats(const FOGContentId& IdentityId,
+    const FOGEntityId& ManifestationId,FOGCombatStats& OutStats,FString& Error)
+{
+    OutStats=FOGCombatStats(); Error.Reset();
+    UOGGameCoreSubsystem* Core=nullptr; IOGWorldStore* Store=nullptr;
+    if (!ResolveStore(Core,Store,Error) || !bRulerValidated || !BoundRulerId.IsValid() ||
+        Store->IsWriteTransactionActive()) return false;
+    const FOGEntityId Owner=BoundRulerId;
+    FOGCanonicalReadStamp Before;
+    if (!Store->TryGetCanonicalReadStamp(Before))
+    { Error=TEXT("Character statistics require a committed World snapshot."); return false; }
+    const int64 Tick=Core->GetCanonicalWorldTick();
+    const auto* Library=UOGDefinitionLibrary::Get();
+    const int64 Revision=Library?Library->GetRevision():-1;
+    FOGOwnedEquipmentPreview Context;
+    if (!ValidateOwnedDevelopmentTarget(*Store,IdentityId,ManifestationId,Context.Target,Error)) return false;
+    FOGCombatUnitState Unit;
+    if (!ResolveInventoryStats(GetWorld(),Context,Unit))
+    { Error=TEXT("This Manifestation has no current resolved World statistics."); return false; }
+    FOGEquipmentCatalog Catalog;
+    if (!FOGEquipmentCatalog::LoadInstalled(Catalog,Error) ||
+        !FOGOwnedEquipmentService(*Store).ProjectCombatUnit(Unit,Catalog,Error) ||
+        !FOGCharacterDevelopmentService(*Store,Core->GetOptionalPackageHost()).ProjectCombatUnit(Unit,Error,TOptional<int64>(Tick)))
+        return false;
+    FOGCanonicalReadStamp After;
+    if (Core->GetWorldStore()!=Store || !Core->IsCoreReady() || BoundRulerId!=Owner || !bRulerValidated ||
+        Core->GetCanonicalWorldTick()!=Tick || (Library && Library->GetRevision()!=Revision) ||
+        !Store->TryGetCanonicalReadStamp(After) || After!=Before)
+    { Error=TEXT("The character changed while reading statistics. Refresh the character page."); return false; }
+    OutStats=MoveTemp(Unit.Stats);
+    return true;
 }
 
 bool UOGGate12RulerSessionSubsystem::ReadOwnedInventory(

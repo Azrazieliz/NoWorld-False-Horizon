@@ -11,10 +11,12 @@ class MerchantRestockAnchorChronologyTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         helper = source.split("bool ReadAnchoredAt(", 1)[1].split("bool ReadDeliveryTick(", 1)[0]
         self.assertIn("Presence.UpdatedWorldTick <= DeliveryTick", helper)
+        self.assertIn("Presence.EntityId==Actor", helper)
+        self.assertIn("Presence.UpdatedWorldTick>=0", helper)
         self.assertIn("ReadAnchoredAt(Store,Rule.SupplierId,Route.OriginLocationId,Tick,AtOrigin,Error)", source)
         self.assertIn("ReadAnchoredAt(Store,Merchant,Route.DestinationLocationId,Tick,AtDestination,Error)", source)
         self.assertLess(source.index("if (!AtOrigin || !AtDestination) continue;"),
-                        source.index("FOGPhysicalItemStack::Take("))
+                        source.index("FOGCivilizationLogisticsService(Store).StartShipment("))
         self.assertIn("if (Actor==Location) { At=true; return true; }", helper)
 
     def test_physical_location_authority_also_gates_direct_site_alias(self):

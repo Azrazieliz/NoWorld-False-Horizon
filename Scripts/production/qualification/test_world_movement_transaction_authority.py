@@ -34,7 +34,7 @@ class WorldMovementTransactionAuthorityTests(unittest.TestCase):
         write = body.index("UpdatePhysicalPresence(")
         proof = body.index("FindUniqueEffectiveTerritoryAtLocation(")
         anchor = body.index("SetManifestationAnchor(")
-        no_op = body.index("if (!bPositionChanged && AnchoredCopies.IsEmpty())")
+        no_op = body.index("if (!bPositionChanged && !bMotionChanged && AnchoredCopies.IsEmpty())")
         receipt = body.index("Store.AppendWorldEvent(")
         self.assertLess(position, write)
         self.assertLess(write, proof)
