@@ -113,6 +113,7 @@ private:
         TWeakObjectPtr<USceneComponent> Component;
         bool bVisible = false;
         bool bHiddenInGame = true;
+        ECollisionEnabled::Type Collision=ECollisionEnabled::NoCollision;
     };
 
     UPROPERTY(Transient)

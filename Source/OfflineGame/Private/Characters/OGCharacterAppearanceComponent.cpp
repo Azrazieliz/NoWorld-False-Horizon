@@ -1,4 +1,5 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "Characters/OGCharacterConstitution.h"
 #include "World/OGSovereigntyService.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Content/OGDefinitionLibrary.h"
@@ -340,8 +341,10 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             // native body visible. Keep the canonical binding for a legitimate retry.
             bPrivacyWithheld=true; bSfwPresentation=true;
             if (ActiveMotionController) ActiveMotionController->StopAction();
+            TArray<UOGCharacterConstitutionReceiver*> Receivers; GetOwner()->GetComponents(Receivers);
             for (USkeletalMeshComponent* Part:ActiveParts) if (IsValid(Part))
             {
+                for (auto* Receiver:Receivers) if (IsValid(Receiver)) Receiver->WithholdNativePart(Part);
                 Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
                 Part->SetVisibility(false,true); Part->SetHiddenInGame(true,true);
             }
@@ -465,7 +468,9 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
                 return AppearanceError(Error, TEXT("Authored replaced body component is ambiguous or not a skeletal mesh component."));
             Match = Cast<USkeletalMeshComponent>(Scene);
         }
-        if (!IsValid(Match) || !Match->IsRegistered() || Match == Parent || ActiveParts.Contains(Match))
+        if (!IsValid(Match) || !Match->IsRegistered() || Match == Parent || ActiveParts.Contains(Match) ||
+            Match->IsSimulatingPhysics() || Match->GetGenerateOverlapEvents() ||
+            (Match->GetCollisionEnabled()!=ECollisionEnabled::NoCollision && Match->GetCollisionEnabled()!=ECollisionEnabled::QueryOnly))
             return AppearanceError(Error, TEXT("Authored body replacement must name an existing independent skeletal component."));
         Bodies.Add(Match);
     }
@@ -651,6 +656,28 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             return AppearanceError(Error,TEXT("Canonical physical presentation changed during attachment reconstruction."));
     }
     if (!CandidateLease->ValidateResidency(Error)) return false;
+    // Use the existing constitution receiver as the single native part-presence
+    // authority. The old and new assemblies coexist only while the latter is hidden.
+    UOGCharacterConstitutionReceiver* Constitution=nullptr;
+    TArray<UOGCharacterConstitutionReceiver*> Receivers; Owner->GetComponents(Receivers);
+    for (auto* Receiver:Receivers) if (IsValid(Receiver) && Receiver->IsConstitutionActive() && Receiver->HasNativeParts())
+    {
+        if (Constitution) return AppearanceError(Error,TEXT("Multiple active native constitution owners."));
+        Constitution=Receiver;
+    }
+    UOGCharacterConstitutionReceiver::FNativePartHandoff ConstitutionHandoff;
+    if (Constitution)
+    {
+        if (!Binding) return AppearanceError(Error,TEXT("A preview cannot replace a live canonical anatomy binding."));
+        TSet<UPrimitiveComponent*> Retiring;
+        for (USkeletalMeshComponent* Previous:ActiveParts) if (IsValid(Previous)) Retiring.Add(Previous);
+        for (auto* Body:Bodies) Retiring.Add(Body);
+        TMap<UPrimitiveComponent*,ECollisionEnabled::Type> CandidateCollision;
+        for (int32 I=0;I<Candidates.Num();++I) CandidateCollision.Add(Candidates[I],
+            Rendered->Parts[I].QueryBlockingChannels.IsEmpty()?ECollisionEnabled::NoCollision:ECollisionEnabled::QueryOnly);
+        if (!Constitution->StageNativePartHandoff(Binding->Manifestation,Retiring,CandidateCollision,ConstitutionHandoff,Error) ||
+            !Constitution->ValidateNativePartHandoff(ConstitutionHandoff,Error)) return false;
+    }
     // All fallible checks are complete. Existing geometry/playback is untouched until this boundary.
     if (UOGGameCoreSubsystem* PreviousCore = BoundCore.Get())
         PreviousCore->OnCanonicalRuntimeReleasing.RemoveAll(this);
@@ -677,8 +704,10 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             Saved.Component = Body;
             Saved.bVisible = Body->GetVisibleFlag();
             Saved.bHiddenInGame = Body->bHiddenInGame;
+            Saved.Collision = Body->GetCollisionEnabled();
             ReplacedBodyVisibility.Add(Saved);
         }
+        Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Body->SetVisibility(false, false);
         Body->SetHiddenInGame(true, false);
     }
@@ -708,12 +737,16 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     for (USkeletalMeshComponent* Candidate : Candidates) Candidate->AddTickPrerequisiteComponent(this);
     ApplyExpressionWeights();
     SetComponentTickEnabled(bOwnedBound || bPreviewInitialized || !SemanticWeights.IsEmpty());
+    if (Constitution) Constitution->CommitNativePartHandoff(MoveTemp(ConstitutionHandoff));
     for (int32 I=0;I<Candidates.Num();++I)
     {
-        auto* Candidate=Candidates[I];
-        if (Binding && !Rendered->Parts[I].QueryBlockingChannels.IsEmpty()) Candidate->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        auto* Candidate=Candidates[I]; bool bVisible=true;
+        ECollisionEnabled::Type Collision=Binding && !Rendered->Parts[I].QueryBlockingChannels.IsEmpty()?
+            ECollisionEnabled::QueryOnly:ECollisionEnabled::NoCollision;
+        if (Constitution) Constitution->GetNativePartPublication(Candidate,bVisible,Collision);
+        Candidate->SetCollisionEnabled(Collision);
         Candidate->SetHiddenInGame(false, false);
-        Candidate->SetVisibility(true, false);
+        Candidate->SetVisibility(bVisible, false);
     }
     bAttachmentPublication=true;
     bPublished = true;
@@ -769,7 +802,12 @@ bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
         if (!Part.PhysicsAsset.IsNull() && (!Component->GetPhysicsAsset() ||
             Component->GetPhysicsAsset()->GetPathName()!=Part.PhysicsAsset.ToSoftObjectPath().ToString())) return false;
         const bool bQueries=bOwnedBound && !Part.QueryBlockingChannels.IsEmpty();
-        if (!Part.QueryBlockingChannels.IsEmpty() && Component->GetCollisionEnabled()!=(bQueries?ECollisionEnabled::QueryOnly:ECollisionEnabled::NoCollision)) return false;
+        bool bVisible=true, bConstitutionOwned=false;
+        ECollisionEnabled::Type ExpectedCollision=bQueries?ECollisionEnabled::QueryOnly:ECollisionEnabled::NoCollision;
+        TArray<UOGCharacterConstitutionReceiver*> Receivers; GetOwner()->GetComponents(Receivers);
+        for (const auto* Receiver:Receivers) if (IsValid(Receiver) && Receiver->GetNativePartPublication(Component,bVisible,ExpectedCollision))
+        { if (bConstitutionOwned) return false; bConstitutionOwned=true; }
+        if (Component->GetCollisionEnabled()!=ExpectedCollision || (bConstitutionOwned && Component->GetVisibleFlag()!=bVisible)) return false;
         if (bQueries)
         {
             if (Component->GetCollisionObjectType()!=Part.QueryObjectType.GetValue()) return false;
@@ -872,7 +910,7 @@ USkeletalMeshComponent* UOGCharacterAppearanceComponent::ResolveNativeAttachment
     if (!ValidateCurrentBinding(Error) || PartId.IsNone()) return nullptr;
     const int32 Index=ActiveWardrobeContract.Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==PartId;});
     auto* Part=ActiveParts.IsValidIndex(Index)?ActiveParts[Index].Get():nullptr;
-    if (!IsValid(Part) || (!Socket.IsNone() && !Part->DoesSocketExist(Socket)))
+    if (!IsValid(Part) || !Part->GetVisibleFlag() || (!Socket.IsNone() && !Part->DoesSocketExist(Socket)))
     { Error=TEXT("The actual published body does not support this exact attachment."); return nullptr; }
     return Part;
 }
@@ -1003,6 +1041,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
             {
                 Body->SetVisibility(Saved.bVisible, false);
                 Body->SetHiddenInGame(Saved.bHiddenInGame, false);
+                if (auto* Primitive=Cast<UPrimitiveComponent>(Body)) Primitive->SetCollisionEnabled(Saved.Collision);
             }
         ReplacedBodyVisibility.Reset();
     }
