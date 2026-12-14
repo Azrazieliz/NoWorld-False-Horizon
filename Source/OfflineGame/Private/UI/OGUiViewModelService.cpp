@@ -296,12 +296,13 @@ bool FOGUiViewModelService::BuildRulerShell(
 bool FOGUiViewModelService::BuildRoster(
     const FOGEntityId& RulerId,
     TArray<FOGRosterIdentityViewModel>& OutRoster,
-    FString& OutError) const
+    FString& OutError,
+    int64 ObservationWorldTick) const
 {
     OutRoster.Reset();
     OutError.Reset();
 
-    if (!RulerId.IsValid())
+    if (!RulerId.IsValid() || ObservationWorldTick<0)
     {
         OutError =
             TEXT("Roster projection requires a valid Ruler.");
@@ -310,12 +311,17 @@ bool FOGUiViewModelService::BuildRoster(
 
     TArray<FOGCharacterManifestationRecord> Manifestations;
     TArray<FOGEntityId> ContractRulers;
-    if (!FOGSovereigntyService(Store).ListContractRulers(RulerId,MAX_int64,NAME_None,ContractRulers,OutError)) return false;
+    if (!FOGSovereigntyService(Store).ListContractRulers(RulerId,ObservationWorldTick,NAME_None,ContractRulers,OutError)) return false;
     for (const auto& ContractRuler:ContractRulers)
     {
         TArray<FOGCharacterManifestationRecord> Contracts;
         if (!Store.ListCharacterManifestationsByOwner(ContractRuler,Contracts,OutError)) return false;
-        Manifestations.Append(Contracts);
+        for (auto& Copy:Contracts)
+        {
+            if (Copy.OwningRulerId!=ContractRuler || Copy.AcquisitionWorldTick<0)
+            { OutError=TEXT("A roster record has no matching owner or acquisition time."); return false; }
+            if (Copy.AcquisitionWorldTick<=ObservationWorldTick) Manifestations.Add(MoveTemp(Copy));
+        }
     }
 
     TMap<FOGContentId, TArray<FOGCharacterManifestationRecord>> Grouped;
@@ -375,7 +381,8 @@ bool FOGUiViewModelService::BuildRoster(
 
         const FOGCharacterManifestationRecord* Selected =
             nullptr;
-        if (bSelectionFound)
+        if (bSelectionFound && Selection.OwnerEntityId==RulerId && Selection.ContextId==ContextId &&
+            Selection.UpdatedWorldTick>=0 && Selection.UpdatedWorldTick<=ObservationWorldTick)
         {
             Selected =
                 Owned->FindByPredicate(
@@ -443,7 +450,8 @@ bool FOGUiViewModelService::BuildRoster(
             ManifestationView.CurrentRarity =
                 Manifestation.CurrentRarity;
             ManifestationView.bWorldModeAnchored =
-                Manifestation.WorldModeAnchorTerritoryId.IsValid();
+                Manifestation.WorldModeAnchorTerritoryId.IsValid() && Manifestation.WorldModeAnchorTick>=0 &&
+                Manifestation.WorldModeAnchorTick<=ObservationWorldTick;
             // Selected pointed into Owned before it was sorted. The saved
             // entity, not the occupant of its former slot, is last used.
             ManifestationView.bLastUsed =
@@ -462,7 +470,8 @@ bool FOGUiViewModelService::BuildRoster(
             {
                 return false;
             }
-            if (bRankFound)
+            if (bRankFound && Rank.EntityId==Manifestation.ManifestationId &&
+                Rank.UpdatedWorldTick>=0 && Rank.UpdatedWorldTick<=ObservationWorldTick)
             {
                 ManifestationView.RankId =
                     Rank.EffectiveRankId.IsValid()
@@ -480,7 +489,9 @@ bool FOGUiViewModelService::BuildRoster(
             {
                 return false;
             }
-            if (bFantasmFound)
+            if (bFantasmFound && Fantasm.ManifestationId==Manifestation.ManifestationId &&
+                Fantasm.UnlockedWorldTick>=0 && Fantasm.UnlockedWorldTick<=ObservationWorldTick &&
+                Fantasm.UpdatedWorldTick>=0 && Fantasm.UpdatedWorldTick<=ObservationWorldTick)
             {
                 ManifestationView.WorldFantasmGradeId =
                     Fantasm.GradeId;
@@ -497,6 +508,9 @@ bool FOGUiViewModelService::BuildRoster(
             for (const FOGEntityClassRecord& Class :
                  Classes)
             {
+                if (Class.OwnerEntityId!=Manifestation.ManifestationId || Class.RecognizedWorldTick<0 ||
+                    Class.RecognizedWorldTick>ObservationWorldTick || Class.UpdatedWorldTick<0 ||
+                    Class.UpdatedWorldTick>ObservationWorldTick) continue;
                 ManifestationView.ClassIds.Add(
                     Class.ClassId);
             }
@@ -513,6 +527,10 @@ bool FOGUiViewModelService::BuildRoster(
             }
             if (bManagementFound)
             {
+                // A missing projection must never make a lock look absent.
+                if (Management.ManifestationId!=Manifestation.ManifestationId || Management.UpdatedWorldTick<0 ||
+                    Management.UpdatedWorldTick>ObservationWorldTick)
+                { OutError=TEXT("Roster protection could not be established for the current time."); return false; }
                 ManifestationView.bFavorite =
                     Management.bFavorite;
                 ManifestationView.bProtected =

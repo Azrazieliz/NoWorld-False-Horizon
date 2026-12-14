@@ -339,7 +339,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
 
         FOGManifestationDetailViewModel Detail;
         if (FOGUiViewModelService(*Store).BuildManifestationDetail(Session->BoundRulerId,Copy,
-            FString(),4,FOGResolvedStatsProjectionResolver(),Detail,Error))
+            FString(),4,FOGResolvedStatsProjectionResolver(),Detail,Error,Core->GetCanonicalWorldTick()))
         {
             AddMessage(Section,FString::Printf(TEXT("Learned techniques: %d"),Detail.TotalLearnedSkillCount),
                 17,DevelopmentText);

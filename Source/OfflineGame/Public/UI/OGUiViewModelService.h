@@ -64,7 +64,8 @@ public:
     bool BuildRoster(
         const FOGEntityId& RulerId,
         TArray<FOGRosterIdentityViewModel>& OutRoster,
-        FString& OutError) const;
+        FString& OutError,
+        int64 ObservationWorldTick = MAX_int64) const;
 
     bool BuildCharacterIdentity(
         const FOGEntityId& RulerId,
@@ -148,7 +149,8 @@ public:
         int32 MaxVisibleSkills,
         const FOGResolvedStatsProjectionResolver& StatsResolver,
         FOGManifestationDetailViewModel& OutViewModel,
-        FString& OutError) const;
+        FString& OutError,
+        int64 ObservationWorldTick = MAX_int64) const;
 
     bool BuildCharacterHistory(
         const FOGEntityId& RulerId,
@@ -164,7 +166,8 @@ public:
         int32 MaxVisibleSkillsPerSide,
         const FOGResolvedStatsProjectionResolver& StatsResolver,
         FOGManifestationComparisonViewModel& OutViewModel,
-        FString& OutError) const;
+        FString& OutError,
+        int64 ObservationWorldTick = MAX_int64) const;
 
     bool BuildWardrobe(
         const FOGEntityId& RulerId,

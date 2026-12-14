@@ -307,7 +307,7 @@ bool UOGGate12RulerSessionSubsystem::RefreshCanonicalProjections(
     FOGRecordsHubViewModel NewRecords;
 
     if (!Ui.BuildRulerShell(BoundRulerId, NewShell, OutError) ||
-        !Ui.BuildRoster(BoundRulerId, NewRoster, OutError) ||
+        !Ui.BuildRoster(BoundRulerId, NewRoster, OutError, Core->GetCanonicalWorldTick()) ||
         !Ui.BuildTerritory(BoundRulerId, FOGEntityId(), NewTerritory, OutError, Core->GetCanonicalWorldTick()) ||
         !Ui.BuildRecordsHub(BoundRulerId, NewRecords, OutError))
     {
@@ -567,7 +567,7 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedManifestation(
 
     TArray<FOGRosterIdentityViewModel> Roster;
     FOGUiViewModelService Ui(*Store);
-    if (!Ui.BuildRoster(BoundRulerId, Roster, OutError))
+    if (!Ui.BuildRoster(BoundRulerId, Roster, OutError, Core->GetCanonicalWorldTick()))
     {
         return false;
     }

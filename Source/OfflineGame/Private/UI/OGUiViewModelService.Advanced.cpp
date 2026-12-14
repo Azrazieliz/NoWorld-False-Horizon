@@ -1,4 +1,5 @@
 #include "UI/OGUiViewModelService.h"
+#include "Progression/OGCharacterProgressionService.h"
 #include "UI/OGNativeRecoveryCatalog.h"
 #include "World/OGWorldRegionManifest.h"
 
@@ -87,7 +88,8 @@ bool BuildEquipmentRows(
     IOGWorldStore& Store,
     const FOGEntityId& WearerId,
     TArray<FOGEquipmentSlotViewModel>& OutRows,
-    FString& OutError)
+    FString& OutError,
+    int64 ObservationWorldTick=MAX_int64)
 {
     OutRows.Reset();
 
@@ -114,7 +116,8 @@ bool BuildEquipmentRows(
             return false;
         }
 
-        if (!bItemFound)
+        if (!bItemFound || Binding.WearerEntityId!=WearerId || Item.ItemId!=Binding.ItemId ||
+            Item.CreatedWorldTick<0 || Item.CreatedWorldTick>ObservationWorldTick)
         {
             OutError =
                 TEXT("Equipment binding references a missing item instance.");
@@ -150,7 +153,8 @@ bool BuildEquipmentRows(
             return false;
         }
 
-        if (bAffinityFound)
+        if (bAffinityFound && Affinity.OwnerEntityId==WearerId && Affinity.ItemId==Item.ItemId &&
+            Affinity.UpdatedWorldTick>=0 && Affinity.UpdatedWorldTick<=ObservationWorldTick)
         {
             Row.bAffinityKnown =
                 true;
@@ -490,7 +494,8 @@ bool FOGUiViewModelService::BuildManifestationDetail(
     int32 MaxVisibleSkills,
     const FOGResolvedStatsProjectionResolver& StatsResolver,
     FOGManifestationDetailViewModel& OutViewModel,
-    FString& OutError) const
+    FString& OutError,
+    int64 ObservationWorldTick) const
 {
     OutViewModel =
         FOGManifestationDetailViewModel();
@@ -516,25 +521,26 @@ bool FOGUiViewModelService::BuildManifestationDetail(
         return false;
     }
 
-    if (!bFound ||
-        Manifestation.OwningRulerId !=
-            RulerId)
+    if (!bFound || Manifestation.ManifestationId!=ManifestationId || Manifestation.OwningRulerId!=RulerId ||
+        ObservationWorldTick<0 || Manifestation.AcquisitionWorldTick<0 || Manifestation.AcquisitionWorldTick>ObservationWorldTick)
     {
         OutError =
             TEXT("Manifestation detail requires an owned Manifestation.");
         return false;
     }
 
+    if (ObservationWorldTick!=MAX_int64 && Manifestation.IsLiveLifecycle() &&
+        !FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Manifestation,ObservationWorldTick,OutError)) return false;
     OutViewModel.ManifestationId =
         ManifestationId;
     OutViewModel.IdentityId =
         Manifestation.IdentityId;
     OutViewModel.BuildLabel =
         Manifestation.BuildLabel;
-    OutViewModel.WorldModeAnchorTerritoryId =
-        Manifestation.WorldModeAnchorTerritoryId;
+    if (Manifestation.WorldModeAnchorTick>=0 && Manifestation.WorldModeAnchorTick<=ObservationWorldTick)
+        OutViewModel.WorldModeAnchorTerritoryId=Manifestation.WorldModeAnchorTerritoryId;
     OutViewModel.DeploymentState =
-        Manifestation.WorldModeAnchorTerritoryId.IsValid()
+        OutViewModel.WorldModeAnchorTerritoryId.IsValid()
             ? FName(TEXT("anchored"))
             : FName(TEXT("unanchored"));
     OutViewModel.Level =
@@ -551,7 +557,7 @@ bool FOGUiViewModelService::BuildManifestationDetail(
     {
         return false;
     }
-    if (bFound)
+    if (bFound && Rank.EntityId==ManifestationId && Rank.UpdatedWorldTick>=0 && Rank.UpdatedWorldTick<=ObservationWorldTick)
     {
         OutViewModel.RankId =
             Rank.EffectiveRankId.IsValid()
@@ -568,7 +574,8 @@ bool FOGUiViewModelService::BuildManifestationDetail(
     {
         return false;
     }
-    if (bFound)
+    if (bFound && Fantasm.ManifestationId==ManifestationId && Fantasm.UnlockedWorldTick>=0 &&
+        Fantasm.UnlockedWorldTick<=ObservationWorldTick && Fantasm.UpdatedWorldTick>=0 && Fantasm.UpdatedWorldTick<=ObservationWorldTick)
     {
         OutViewModel.WorldFantasmGradeId =
             Fantasm.GradeId;
@@ -585,6 +592,9 @@ bool FOGUiViewModelService::BuildManifestationDetail(
     for (const FOGEntityClassRecord& Class :
          Classes)
     {
+        if (Class.OwnerEntityId!=ManifestationId || Class.RecognizedWorldTick<0 ||
+            Class.RecognizedWorldTick>ObservationWorldTick || Class.UpdatedWorldTick<0 ||
+            Class.UpdatedWorldTick>ObservationWorldTick) continue;
         OutViewModel.ClassIds.Add(
             Class.ClassId);
     }
@@ -597,8 +607,10 @@ bool FOGUiViewModelService::BuildManifestationDetail(
     {
         return false;
     }
-    OutViewModel.TotalLearnedSkillCount =
-        Skills.Num();
+    Skills.RemoveAll([&](const auto& Skill)
+    { return Skill.OwnerEntityId!=ManifestationId || !Skill.SkillId.IsValid() || Skill.LearnedWorldTick<0 ||
+        Skill.LearnedWorldTick>ObservationWorldTick; });
+    OutViewModel.TotalLearnedSkillCount=Skills.Num();
 
     const int32 VisibleLimit =
         MaxVisibleSkills;
@@ -619,6 +631,10 @@ bool FOGUiViewModelService::BuildManifestationDetail(
             break;
         }
 
+        bool bKnown=false;
+        FString EvidenceError;
+        if (!FOGCharacterProgressionService::ReadSkillStateAt(Store,Skill,Skill.CurrentState,
+                ObservationWorldTick,bKnown,EvidenceError) || !bKnown) continue;
         FOGSkillViewModel View;
         View.SkillId =
             Skill.SkillId;
@@ -640,7 +656,9 @@ bool FOGUiViewModelService::BuildManifestationDetail(
         for (const FOGSkillProvenanceRecord& Source :
              Provenance)
         {
-            if (!Source.SourceKind.IsNone() &&
+            if (Source.OwnerEntityId==ManifestationId && Source.SkillId==Skill.SkillId &&
+                Source.SourceWorldTick>=0 && Source.SourceWorldTick<=ObservationWorldTick &&
+                !Source.SourceKind.IsNone() &&
                 !View.SourceKinds.Contains(
                     Source.SourceKind))
             {
@@ -665,6 +683,9 @@ bool FOGUiViewModelService::BuildManifestationDetail(
     for (const FOGManifestationRouteNodeRecord& Route :
          Routes)
     {
+        FString EvidenceError;
+        if (Route.ManifestationId!=ManifestationId || (!Route.bHasEnteredWorldTick && !Route.bHasCompletedWorldTick) ||
+            !FOGCharacterProgressionService::ValidateCurrentRouteAt(Route,ObservationWorldTick,EvidenceError)) continue;
         FOGRouteNodeViewModel View;
         View.RouteId =
             Route.RouteId;
@@ -691,6 +712,9 @@ bool FOGUiViewModelService::BuildManifestationDetail(
     for (const FOGManifestationFormRecord& Form :
          Forms)
     {
+        FString EvidenceError;
+        if (Form.ManifestationId!=ManifestationId ||
+            !FOGCharacterProgressionService::ValidateCurrentFormAt(Form,ObservationWorldTick,EvidenceError)) continue;
         FOGFormViewModel View;
         View.FormId =
             Form.FormId;
@@ -706,7 +730,7 @@ bool FOGUiViewModelService::BuildManifestationDetail(
             Store,
             ManifestationId,
             OutViewModel.Equipment,
-            OutError))
+            OutError,ObservationWorldTick))
     {
         return false;
     }
@@ -722,6 +746,8 @@ bool FOGUiViewModelService::BuildManifestationDetail(
     for (const FOGEquipmentProficiencyRecord& Proficiency :
          Proficiencies)
     {
+        if (Proficiency.OwnerEntityId!=ManifestationId || Proficiency.UpdatedWorldTick<0 ||
+            Proficiency.UpdatedWorldTick>ObservationWorldTick) continue;
         FOGEquipmentProficiencySummaryViewModel View;
         View.ProficiencyId =
             Proficiency.ProficiencyId;
@@ -746,7 +772,8 @@ bool FOGUiViewModelService::BuildManifestationDetail(
     {
         return false;
     }
-    if (bFound)
+    if (bFound && Presentation.ManifestationId==ManifestationId && Presentation.UpdatedWorldTick>=0 &&
+        Presentation.UpdatedWorldTick<=ObservationWorldTick)
     {
         OutViewModel.SelectedSkinId =
             Presentation.SelectedSkinId;
@@ -986,7 +1013,8 @@ bool FOGUiViewModelService::BuildManifestationComparison(
     int32 MaxVisibleSkillsPerSide,
     const FOGResolvedStatsProjectionResolver& StatsResolver,
     FOGManifestationComparisonViewModel& OutViewModel,
-    FString& OutError) const
+    FString& OutError,
+    int64 ObservationWorldTick) const
 {
     OutViewModel =
         FOGManifestationComparisonViewModel();
@@ -1010,7 +1038,7 @@ bool FOGUiViewModelService::BuildManifestationComparison(
             MaxVisibleSkillsPerSide,
             StatsResolver,
             OutViewModel.Left,
-            OutError) ||
+            OutError,ObservationWorldTick) ||
         !BuildManifestationDetail(
             RulerId,
             RightManifestationId,
@@ -1018,7 +1046,7 @@ bool FOGUiViewModelService::BuildManifestationComparison(
             MaxVisibleSkillsPerSide,
             StatsResolver,
             OutViewModel.Right,
-            OutError))
+            OutError,ObservationWorldTick))
     {
         return false;
     }

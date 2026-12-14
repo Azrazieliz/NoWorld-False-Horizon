@@ -161,7 +161,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
     FOGManifestationDetailViewModel Detail;
     FString Error;
     if (!FOGUiViewModelService(*Store).BuildManifestationDetail(Session->BoundRulerId,Selected.ManifestationId,
-        FString(),1,FOGResolvedStatsProjectionResolver(),Detail,Error))
+        FString(),1,FOGResolvedStatsProjectionResolver(),Detail,Error,Core->GetCanonicalWorldTick()))
     { AddMessage(Parent,FOGNativeUiStyle::ActionFailure(TEXT("character"),Error).ToString(),17,CharacterQuiet); return; }
     if (Detail.IdentityId!=Identity.IdentityId) return;
     if (CharacterSection==0)
@@ -466,7 +466,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterComparison(UVerticalBox* Parent,
     auto* Store=Core?Core->GetWorldStore():nullptr;
     FOGManifestationComparisonViewModel Comparison; FString Error;
     if (!Session || !Store || !FOGUiViewModelService(*Store).BuildManifestationComparison(Session->BoundRulerId,
-        Selected.ManifestationId,ComparedManifestation,1,FOGResolvedStatsProjectionResolver(),Comparison,Error)) return;
+        Selected.ManifestationId,ComparedManifestation,1,FOGResolvedStatsProjectionResolver(),Comparison,Error,Core->GetCanonicalWorldTick())) return;
     AddMessage(Parent,TEXT("COMPARE MANIFESTATIONS"),22,CharacterAccent);
     auto* Columns=WidgetTree->ConstructWidget<UHorizontalBox>(); Parent->AddChildToVerticalBox(Columns);
     const FOGManifestationDetailViewModel* Values[]={&Comparison.Left,&Comparison.Right};
