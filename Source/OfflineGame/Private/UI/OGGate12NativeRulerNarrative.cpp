@@ -25,11 +25,36 @@ const FLinearColor JournalSilver(.82f, .79f, .89f, 1.f);
 const FLinearColor JournalMuted(.57f, .56f, .63f, 1.f);
 const FLinearColor JournalGold(.76f, .65f, .46f, 1.f);
 const FLinearColor JournalWarning(.88f, .58f, .43f, 1.f);
+const TCHAR* QuestPhase(EOGNarrativeJournalState State)
+{
+    using E=EOGNarrativeJournalState;
+    switch (State)
+    {
+    case E::Available: return TEXT("AVAILABLE");
+    case E::Reviewed: return TEXT("OFFER REMEMBERED");
+    case E::Active: return TEXT("IN PROGRESS");
+    case E::Closing: return TEXT("OUTCOME PENDING");
+    case E::Completed: return TEXT("COMPLETED");
+    case E::Failed: return TEXT("FAILED");
+    case E::Missed: return TEXT("OFFER MISSED");
+    case E::Abandoned: return TEXT("ABANDONED");
+    case E::WorldResolved: return TEXT("RESOLVED IN THE WORLD");
+    case E::EditionUnavailable: return TEXT("SAVED EDITION UNAVAILABLE");
+    }
+    return TEXT("UNAVAILABLE");
+}
+
+FString JournalObjectiveText(const FOGNarrativeJournalObjective& Objective)
+{
+    return FString::Printf(TEXT("%s%s   %d / %d"),Objective.bOptional?TEXT("Optional · "):TEXT(""),
+        *Objective.Text,Objective.Recorded,Objective.Required);
+}
 const TCHAR* AllCodexCategories = TEXT("All categories");
 }
 
 void UOGGate12NativeRulerWidget::ClearNarrativeReview()
 {
+    QuestConfirmationKey.Reset();
     PendingNarrativePreview = FOGNarrativePreview();
     PendingNarrativeRequestId = FOGEntityId();
     if (UOGNarrativeSessionSubsystem* Narrative = GetGameInstance()
@@ -41,6 +66,7 @@ void UOGGate12NativeRulerWidget::ResetNarrativePage()
     ClearNarrativeReview();
     if (UOGNarrativeSessionSubsystem* Narrative = GetGameInstance()
         ? GetGameInstance()->GetSubsystem<UOGNarrativeSessionSubsystem>() : nullptr) Narrative->CloseSubject();
+    VisibleQuestActions.Reset(); QuestJournalPage=0; bQuestArchive=false;
     bNarrativeJournalOpen = false;
     bNarrativeCodexOpen = false;
     NarrativeCodexSearch.Reset();
@@ -56,13 +82,22 @@ void UOGGate12NativeRulerWidget::ResetNarrativePage()
 
 void UOGGate12NativeRulerWidget::BuildNarrativeJournal()
 {
+    VisibleQuestActions.Reset();
     if (!Content || !WidgetTree) return;
     UOGNarrativeSessionSubsystem* Narrative = GetGameInstance()
         ? GetGameInstance()->GetSubsystem<UOGNarrativeSessionSubsystem>() : nullptr;
     AddAction(Content, TEXT("BACK TO RECORDS"), TEXT("narrative/close"));
     if (!Narrative) { AddMessage(Content, TEXT("The journal is unavailable."), 18, JournalMuted); return; }
-    if (const UOGGate12RulerSessionSubsystem* Ruler = GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>())
-        NarrativePageRulerId = Ruler->BoundRulerId;
+    const auto* Ruler=GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>();
+    if (!Ruler || !Ruler->IsBoundToStoredRuler())
+    {
+        ResetNarrativePage(); AddMessage(Content,TEXT("Choose a Ruler to read this journal."),18,JournalMuted); return;
+    }
+    if (NarrativePageRulerId.IsValid() && NarrativePageRulerId!=Ruler->BoundRulerId)
+    {
+        ResetNarrativePage(); bNarrativeJournalOpen=true;
+    }
+    NarrativePageRulerId=Ruler->BoundRulerId;
     UOverlay* Layers = WidgetTree->ConstructWidget<UOverlay>();
     UBorder* Surface = WidgetTree->ConstructWidget<UBorder>();
     Surface->SetBrushColor(FLinearColor(.010f, .008f, .018f, .97f));
@@ -91,7 +126,11 @@ void UOGGate12NativeRulerWidget::BuildNarrativeJournal()
 
     if (!PendingNarrativePreview.ConfirmationToken.IsEmpty())
     {
-        AddMessage(Body, PendingNarrativePreview.DisplayName, 24, JournalGold);
+        AddMessage(Body,PendingNarrativePreview.DisplayName,24,JournalGold);
+        if (!PendingNarrativePreview.ReviewedAction.IsEmpty())
+            AddMessage(Body,PendingNarrativePreview.ReviewedAction,20,JournalSilver);
+        for (const auto& Change:PendingNarrativePreview.ReviewedProgress)
+            AddMessage(Body,Change,18,JournalSilver);
         for (const FOGNarrativeResourcePreview& Resource : PendingNarrativePreview.Resources)
             AddMessage(Body, FString::Printf(TEXT("%s  /  owned %s  /  cost %s  /  reward %s  /  after %s"),
                 *Resource.DisplayName, *FText::AsNumber(Resource.BalanceBefore).ToString(),
@@ -99,9 +138,14 @@ void UOGGate12NativeRulerWidget::BuildNarrativeJournal()
                 *FText::AsNumber(Resource.BalanceAfter).ToString()), 17, JournalSilver);
         for (const FString& Missing : PendingNarrativePreview.MissingRequirements)
             AddMessage(Body, Missing, 17, JournalWarning);
-        AddMessage(Body, TEXT("Your decision and its consequences will be saved."), 16, JournalMuted);
-        if (PendingNarrativePreview.bCanApply)
-            AddAction(Body, TEXT("CONFIRM CHOICE"), TEXT("narrative/confirm"));
+        if (PendingNarrativePreview.bCanApply && PendingNarrativeRequestId.IsValid())
+        {
+            const bool Leaving=OpenNarrativeQuestId.IsValid() && PendingNarrativePreview.Quest.bAbandoned;
+            AddMessage(Body,Leaving?TEXT("Abandoning closes this quest. You cannot accept it again."):
+                TEXT("Confirm to save this decision and its consequences."),16,Leaving?JournalWarning:JournalMuted);
+            QuestConfirmationKey=TEXT("narrative/confirm/")+PendingNarrativeRequestId.ToString();
+            AddAction(Body,Leaving?TEXT("CONFIRM ABANDONMENT"):TEXT("CONFIRM CHOICE"),QuestConfirmationKey);
+        }
         AddAction(Body, TEXT("CANCEL"), TEXT("narrative/cancel"));
         return;
     }
@@ -140,89 +184,112 @@ void UOGGate12NativeRulerWidget::BuildNarrativeJournal()
     }
 
     TArray<FOGNarrativeJournalEntry> Quests;
-    const bool bJournalAvailable = Narrative->ReadJournal(Quests, Error);
+    const bool bJournalAvailable=Narrative->ReadJournal(Quests,Error,OpenNarrativeQuestId);
     if (!bJournalAvailable)
-        AddMessage(Body, Error.IsEmpty() ? TEXT("The quest journal is unavailable.") : Error, 18, JournalWarning);
+        AddMessage(Body,TEXT("The quest journal is unavailable. Reopen it to try again."),18,JournalWarning);
     if (OpenNarrativeQuestId.IsValid())
     {
         AddAction(Body, TEXT("BACK TO JOURNAL"), TEXT("narrative/list"));
         if (!bJournalAvailable) return;
-        const FOGNarrativeJournalEntry* Quest = Quests.FindByPredicate(
-            [this](const FOGNarrativeJournalEntry& Q) { return Q.Definition.QuestId == OpenNarrativeQuestId; });
-        if (!Quest) { AddMessage(Body, TEXT("This quest is no longer available in your current history."), 18, JournalMuted); return; }
-        AddMessage(Body, Quest->Definition.DisplayName, 26, JournalGold);
-        AddMessage(Body, Quest->Definition.Description, 20, JournalSilver);
-        const TCHAR* Status = Quest->State.bCompleted ? TEXT("COMPLETED") :
-            Quest->State.bResolvedByWorld ? TEXT("RESOLVED IN THE WORLD") :
-            Quest->bExpired ? TEXT("CLOSED") : Quest->State.bExists ? TEXT("IN PROGRESS") : TEXT("AVAILABLE");
-        AddMessage(Body, Status, 17, JournalMuted);
+        const auto* Quest=Quests.FindByPredicate(
+            [this](const FOGNarrativeJournalEntry& Q) { return Q.QuestId==OpenNarrativeQuestId; });
+        if (!Quest) { AddMessage(Body,TEXT("This opportunity is no longer available here."),18,JournalMuted); return; }
+        AddMessage(Body,Quest->Title,26,JournalGold);
+        AddMessage(Body,QuestPhase(Quest->State),17,JournalMuted);
+        if (!Quest->Result.IsEmpty()) AddMessage(Body,Quest->Result,20,JournalSilver);
+        if (!Quest->Description.IsEmpty()) AddMessage(Body,Quest->Description,19,JournalSilver);
+        if (Quest->State==EOGNarrativeJournalState::Reviewed)
+            AddMessage(Body,TEXT("You reviewed this offer but did not accept it. It is not available here right now."),17,JournalMuted);
+        if (Quest->State==EOGNarrativeJournalState::EditionUnavailable)
+            AddMessage(Body,TEXT("The saved version of this quest is unavailable. Your history is unchanged."),17,JournalMuted);
+        if (Quest->State==EOGNarrativeJournalState::Closing)
+            AddMessage(Body,TEXT("The situation has changed. Its outcome is still being recorded."),17,JournalMuted);
         if (!Quest->GuidanceText.IsEmpty())
-            AddMessage(Body,(Quest->KnownGuidanceLocationId.IsValid()?FString(TEXT("Known location: ")):FString(TEXT("Clue: "))) +
+            AddMessage(Body,(Quest->bKnownLocation?FString(TEXT("Known location: ")):FString(TEXT("Clue: ")))+
                 Quest->GuidanceText,18,JournalSilver);
-        for (const FOGNarrativeObjective& Objective : Quest->Definition.Objectives)
+        const bool Active=Quest->State==EOGNarrativeJournalState::Active;
+        if (Quest->bSubjectHere) AddMessage(Body,TEXT("You are speaking with this quest’s contact."),16,JournalSilver);
+        else if (Quest->bReturnToContact) AddMessage(Body,TEXT("Return to the contact to review completion."),16,JournalMuted);
+        for (const auto& Objective:Quest->Objectives)
         {
-            const TArray<FOGEntityId>* Credited = Quest->State.CreditedEvents.Find(Objective.ObjectiveId);
-            AddMessage(Body, FString::Printf(TEXT("%s   %d / %d"), *Objective.DisplayName,
-                Credited ? FMath::Min(Credited->Num(), Objective.RequiredCount) : 0, Objective.RequiredCount), 19, JournalSilver);
+            const bool Done=Objective.Recorded>=Objective.Required;
+            AddMessage(Body,JournalObjectiveText(Objective),19,Done?JournalGold:JournalSilver);
         }
-        if (!Quest->State.bExists)
-            AddAction(Body, TEXT("REVIEW QUEST"), TEXT("narrative/accept"));
-        else if (!Quest->State.bCompleted && !Quest->bExpired)
+        if (Quest->bAutomaticProgress)
+            AddMessage(Body,TEXT("Progress is recorded as events unfold."),16,JournalMuted);
+        for (const auto& Option:Quest->Actions)
         {
-            AddAction(Body, TEXT("REVIEW RECENT PROGRESS"), TEXT("narrative/advance"));
-            AddAction(Body, TEXT("REVIEW COMPLETION"), TEXT("narrative/complete"));
-            const FString TrackingAction = Quest->bTracked ? TEXT("narrative/untrack/") : TEXT("narrative/track/");
-            AddAction(Body, Quest->bTracked ? TEXT("STOP TRACKING") : TEXT("TRACK QUEST"),
-                TrackingAction + NarrativePageRulerId.ToString() + TEXT("|") + Quest->Definition.QuestId.ToString());
-            if (Quest->bTracked)
+            if (Option.Kind==EOGNarrativeCommand::AbandonQuest) continue;
+            const FString Handle=TEXT("narrative/review/")+FOGEntityId::NewId().ToString();
+            VisibleQuestActions.Add(Handle,Option);
+            AddAction(Body,TEXT("Review · ")+Option.Text,Handle);
+        }
+        if (Active)
+        {
+            const FString Tracking=Quest->bTracked?TEXT("narrative/untrack/"):TEXT("narrative/track/");
+            AddAction(Body,Quest->bTracked?TEXT("STOP TRACKING"):TEXT("TRACK QUEST"),
+                Tracking+NarrativePageRulerId.ToString()+TEXT("|")+Quest->QuestId.ToString());
+            AddAction(Body,TEXT("RETURN TO WORLD"),TEXT("world"));
+            for (const auto& Option:Quest->Actions)
             {
-                AddMessage(Body, TEXT("This quest is tracked in your journal."), 16, JournalGold);
-                if (Quest->bTrackedSubjectHere)
-                    AddMessage(Body, TEXT("You are speaking with this quest's contact."), 16, JournalSilver);
-                else if (Quest->State.SubjectId.IsValid() && !Quest->Definition.bAllowRemoteCompletion)
-                    AddMessage(Body, TEXT("Return to this quest's contact to review completion."), 16, JournalMuted);
-                AddAction(Body, TEXT("RETURN TO WORLD"), TEXT("world"));
+                if (Option.Kind!=EOGNarrativeCommand::AbandonQuest) continue;
+                const FString Handle=TEXT("narrative/review/")+FOGEntityId::NewId().ToString();
+                VisibleQuestActions.Add(Handle,Option);
+                AddAction(Body,TEXT("Review · ")+Option.Text,Handle);
             }
         }
         return;
     }
 
-    AddAction(Body, TEXT("OPEN CODEX"), TEXT("narrative/codex"));
+    AddAction(Body,TEXT("OPEN CODEX"),TEXT("narrative/codex"));
     if (bJournalAvailable)
     {
-        if (const auto* Tracked = Quests.FindByPredicate(
-                [](const FOGNarrativeJournalEntry& Entry) { return Entry.bTracked; }))
+        if (const auto* Tracked=Quests.FindByPredicate([](const auto& Row){return Row.bTracked;}))
         {
-            AddMessage(Body, TEXT("TRACKED QUEST"), 19, JournalGold);
-            AddAction(Body, Tracked->Definition.DisplayName,
-                TEXT("narrative/quest/") + Tracked->Definition.QuestId.ToString());
-            if (Tracked->bTrackedSubjectHere)
-                AddMessage(Body, TEXT("You are speaking with this quest's contact."), 16, JournalSilver);
-            for (const FOGNarrativeObjective& Objective : Tracked->Definition.Objectives)
-            {
-                const auto* Credits = Tracked->State.CreditedEvents.Find(Objective.ObjectiveId);
-                const int32 Recorded = Credits ? Credits->Num() : 0;
-                if (Recorded >= Objective.RequiredCount) continue;
-                AddMessage(Body, FString::Printf(TEXT("%s   %d / %d"),
-                    *Objective.DisplayName, Recorded, Objective.RequiredCount), 16, JournalSilver);
-                break;
-            }
+            AddMessage(Body,TEXT("TRACKED QUEST"),19,JournalGold);
+            AddAction(Body,Tracked->Title,TEXT("narrative/quest/")+Tracked->QuestId.ToString());
+            const auto* Next=Tracked->Objectives.FindByPredicate([](const auto& O){return !O.bOptional && O.Recorded<O.Required;});
+            if (!Next) Next=Tracked->Objectives.FindByPredicate([](const auto& O){return O.Recorded<O.Required;});
+            if (Next) AddMessage(Body,JournalObjectiveText(*Next),17,JournalSilver);
+            if (Tracked->bSubjectHere) AddMessage(Body,TEXT("You are speaking with this quest’s contact."),16,JournalSilver);
+            else if (Tracked->bReturnToContact) AddMessage(Body,TEXT("Return to the contact."),16,JournalMuted);
+            else if (!Tracked->GuidanceText.IsEmpty()) AddMessage(Body,Tracked->GuidanceText,16,JournalSilver);
         }
         if (Narrative->HasOpenSubject())
         {
             TArray<FOGNarrativeDialogueMenuEntry> Dialogues;
-            if (!Narrative->ReadSubjectDialogues(Dialogues, Error)) AddMessage(Body, Error, 18, JournalWarning);
-            for (const FOGNarrativeDialogueMenuEntry& Dialogue : Dialogues)
-                AddAction(Body, Dialogue.DisplayName, TEXT("narrative/dialogue/") + Dialogue.DialogueId.ToString());
+            if (!Narrative->ReadSubjectDialogues(Dialogues,Error)) AddMessage(Body,TEXT("Conversation is unavailable here."),18,JournalWarning);
+            for (const auto& Dialogue:Dialogues)
+                AddAction(Body,Dialogue.DisplayName,TEXT("narrative/dialogue/")+Dialogue.DialogueId.ToString());
         }
-        if (Quests.IsEmpty()) AddMessage(Body, TEXT("No quests are available in your current history."), 19, JournalMuted);
-        for (const FOGNarrativeJournalEntry& Quest : Quests)
+        if (Quests.IsEmpty()) AddMessage(Body,TEXT("No quest offers or records are known here."),19,JournalMuted);
+        TArray<const FOGNarrativeJournalEntry*> Current,Closed;
+        for (const auto& Quest:Quests)
         {
             if (Quest.bTracked) continue;
-            AddAction(Body, Quest.Definition.DisplayName +
-                (Quest.State.bCompleted ? TEXT("  ·  COMPLETED") : Quest.State.bResolvedByWorld ? TEXT("  ·  RESOLVED IN THE WORLD") :
-                    Quest.bExpired ? TEXT("  ·  CLOSED") : TEXT("")),
-                TEXT("narrative/quest/") + Quest.Definition.QuestId.ToString());
+            if (Quest.State==EOGNarrativeJournalState::Active || Quest.State==EOGNarrativeJournalState::Closing) Current.Add(&Quest);
+            else if (Quest.State!=EOGNarrativeJournalState::Available && Quest.State!=EOGNarrativeJournalState::Reviewed)
+                Closed.Add(&Quest);
+        }
+        for (auto Phase:{EOGNarrativeJournalState::Available,EOGNarrativeJournalState::Reviewed})
+            for (const auto& Quest:Quests) if (Quest.State==Phase) Current.Add(&Quest);
+        if (Closed.IsEmpty()) bQuestArchive=false;
+        if (!Closed.IsEmpty())
+            AddAction(Body,bQuestArchive?TEXT("CURRENT QUESTS"):TEXT("PAST QUESTS"),TEXT("narrative/quests/toggle"));
+        const auto& Rows=bQuestArchive?Closed:Current;
+        if (!Rows.IsEmpty())
+        {
+            constexpr int32 PageSize=12;
+            QuestJournalPage=FMath::Clamp(QuestJournalPage,0,(Rows.Num()-1)/PageSize);
+            const int32 First=QuestJournalPage*PageSize,End=FMath::Min(Rows.Num(),First+PageSize);
+            AddMessage(Body,bQuestArchive?TEXT("PAST QUESTS"):TEXT("QUESTS & OFFERS"),19,JournalGold);
+            if (First>0) AddAction(Body,TEXT("PREVIOUS QUESTS"),TEXT("narrative/quests/previous"));
+            for (int32 Index=First;Index<End;++Index)
+            {
+                const auto& Quest=*Rows[Index];
+                AddAction(Body,Quest.Title+TEXT("  ·  ")+QuestPhase(Quest.State),TEXT("narrative/quest/")+Quest.QuestId.ToString());
+            }
+            if (End<Rows.Num()) AddAction(Body,TEXT("MORE QUESTS"),TEXT("narrative/quests/next"));
         }
     }
 
@@ -369,11 +436,17 @@ void UOGGate12NativeRulerWidget::HandleNarrativeAction(const FString& Action)
     bNarrativeJournalOpen = true;
     NarrativeFeedback.Reset();
     FString Error;
-    if (Action == TEXT("narrative/confirm"))
+    if (Action.StartsWith(TEXT("narrative/confirm/")))
     {
+        if (QuestConfirmationKey.IsEmpty() || QuestConfirmationKey!=Action || !PendingNarrativeRequestId.IsValid())
+        { NarrativeFeedback=TEXT("This review is no longer current."); BuildCurrentPage(); return; }
+        // Consume this exact review handle before dispatch so stale input
+        // cannot confirm a later option on a rebuilt journal.
+        QuestConfirmationKey.Reset();
         if (Narrative->ConfirmReview(PendingNarrativePreview.ConfirmationToken, PendingNarrativeRequestId, Error))
             NarrativeFeedback = TEXT("Your choice has been saved.");
-        else NarrativeFeedback = Error.IsEmpty() ? TEXT("The choice changed. Review it again.") : Error;
+        else NarrativeFeedback=(OpenNarrativeQuestId.IsValid() || Error.IsEmpty())?
+            TEXT("The choice could not be saved. Check the current options."):Error;
         ClearNarrativeReview();
     }
     else
@@ -391,6 +464,10 @@ void UOGGate12NativeRulerWidget::HandleNarrativeAction(const FString& Action)
             OpenNarrativeQuestId = FOGContentId();
             OpenNarrativeDialogueId = FOGContentId();
         }
+        else if (Action==TEXT("narrative/quests/toggle"))
+        { bQuestArchive=!bQuestArchive; QuestJournalPage=0; }
+        else if (Action==TEXT("narrative/quests/next") && QuestJournalPage<MAX_int32) ++QuestJournalPage;
+        else if (Action==TEXT("narrative/quests/previous") && QuestJournalPage>0) --QuestJournalPage;
         else if (Action == TEXT("narrative/codex"))
             bNarrativeCodexOpen = true;
         else if (Action == TEXT("narrative/history/latest"))
@@ -418,11 +495,22 @@ void UOGGate12NativeRulerWidget::HandleNarrativeAction(const FString& Action)
             else if (Narrative->SetQuestTracking(FOGEntityId(RulerGuid), OpenNarrativeQuestId, bTrack, Error))
                 NarrativeFeedback = bTrack ? TEXT("Quest tracked.") : TEXT("Quest tracking cleared.");
         }
-        else if (Action == TEXT("narrative/accept") || Action == TEXT("narrative/advance") || Action == TEXT("narrative/complete"))
+        else if (Action.StartsWith(TEXT("narrative/review/")))
         {
-            const EOGNarrativeCommand Kind = Action == TEXT("narrative/accept") ? EOGNarrativeCommand::AcceptQuest :
-                Action == TEXT("narrative/advance") ? EOGNarrativeCommand::AdvanceQuest : EOGNarrativeCommand::CompleteQuest;
-            Narrative->ReviewQuest(OpenNarrativeQuestId, Kind, PendingNarrativePreview, Error);
+            const auto* Visible=VisibleQuestActions.Find(Action);
+            if (!Visible || Visible->QuestId!=OpenNarrativeQuestId || Visible->RulerId!=NarrativePageRulerId ||
+                bNarrativeCodexOpen || OpenNarrativeDialogueId.IsValid())
+                Error=TEXT("The journal selection changed. Open the quest again.");
+            else
+            {
+                const auto Selected=*Visible;
+                VisibleQuestActions.Reset();
+                if (!Narrative->ReviewQuest(Selected.QuestId,Selected.Kind,PendingNarrativePreview,Error,Selected.OutcomeId,&Selected))
+                {
+                    PendingNarrativePreview={};
+                    Error=TEXT("This option changed. Review the current quest.");
+                }
+            }
         }
         else if (Action == TEXT("narrative/start") || Action.StartsWith(TEXT("narrative/choice/")))
         {

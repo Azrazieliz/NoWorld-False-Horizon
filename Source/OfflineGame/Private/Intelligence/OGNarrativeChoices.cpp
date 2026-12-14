@@ -217,7 +217,12 @@ bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceD
             {
                 Option->SetStringField(TEXT("command_meaning"),Quest->Description);
                 if (Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome)
-                    for (const auto& Outcome:Quest->Outcomes) if (Outcome.OutcomeId==NativeChoice) Option->SetStringField(TEXT("command_meaning"),Outcome.Summary);
+                    for (const auto& Outcome:Quest->Outcomes) if (Outcome.OutcomeId==NativeChoice)
+                    {
+                        if (!Outcome.ChoiceText.IsEmpty()) Option->SetStringField(TEXT("command_meaning"),Outcome.ChoiceText);
+                        else if (D.Perspective==EOGIntelligencePerspective::WorldAuthor)
+                            Option->SetStringField(TEXT("command_meaning"),Outcome.Summary);
+                    }
             }
         }
         Option->SetBoolField(TEXT("available_at_observation"),true); Option->SetBoolField(TEXT("effects_applied"),false);
@@ -259,7 +264,9 @@ bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceD
                 if (!Add(Context,TEXT("accept_quest"),Quest.QuestId,{}) || !Add(Context,TEXT("complete_quest"),Quest.QuestId,{}) ||
                     !Add(Context,TEXT("abandon_quest"),Quest.QuestId,{})) return false;
                 for (const auto& Outcome:Quest.Outcomes)
-                    if (!Outcome.bAutomatic && !Add(Context,TEXT("resolve_quest_outcome"),Quest.QuestId,Outcome.OutcomeId)) return false;
+                    if (!Outcome.bAutomatic && Outcome.OutcomeId!=Quest.DeadlineOutcomeId &&
+                        (!Outcome.ChoiceText.IsEmpty() || D.Perspective==EOGIntelligencePerspective::WorldAuthor) &&
+                        !Add(Context,TEXT("resolve_quest_outcome"),Quest.QuestId,Outcome.OutcomeId)) return false;
             }
         }
         for (const auto& Subject:LocalSubjects)
@@ -372,6 +379,13 @@ bool FOGNarrativeAuthorshipService::ReviewChoice(const FOGEntityId& DocumentId,c
     if (!ReadChoiceSelection(DocumentId,Actual.RulerId,LineId,Tick,Out.SelectedChoiceId,Out.SelectionReceipt,Error)) return false;
     if (!Out.SelectedChoiceId.IsEmpty())
     { Out.bAlreadySelected=true; Out.Preview.MissingRequirements.Add(TEXT("A choice was already made on this line.")); return true; }
+    if (Out.Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome)
+    {
+        const auto* Quest=Catalog.Quests.FindByPredicate([&](const auto& Q){return Q.QuestId==Out.Command.ContentId;});
+        const auto* Ending=Quest?Quest->Outcomes.FindByPredicate([&](const auto& O){return O.OutcomeId==Out.Command.ChoiceId;}):nullptr;
+        if (!Ending || Ending->bAutomatic || Ending->OutcomeId==Quest->DeadlineOutcomeId)
+        { Error=TEXT("This resolution belongs to the World, not a player choice."); return false; }
+    }
     if (!FOGNarrativeService(Store).Preview(Catalog,Out.Command,Tick,Out.Preview,Error)) return false;
     if (Out.Preview.bCanApply) Out.ChoiceToken=ReviewToken(DocumentId,Receipt,LineId,ChoiceId,Out.Command,Out.Preview);
     return !Consumer || Consumer->ValidateResidency(Error);

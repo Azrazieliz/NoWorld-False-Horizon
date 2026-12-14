@@ -526,6 +526,10 @@ private:
     FOGWorldEventCursor NarrativeMemoryBefore;
     FOGWorldEventCursor NarrativeMemoryNext;
     FOGContentId OpenNarrativeQuestId;
+    TMap<FString,FOGNarrativeQuestAction> VisibleQuestActions;
+    FString QuestConfirmationKey;
+    int32 QuestJournalPage=0;
+    bool bQuestArchive=false;
     FOGContentId OpenNarrativeDialogueId;
     FOGEntityId NarrativePageRulerId;
     FOGNarrativePreview PendingNarrativePreview;

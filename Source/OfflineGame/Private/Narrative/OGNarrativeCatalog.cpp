@@ -401,7 +401,7 @@ bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, F
         FObject O; FOGNarrativeQuestDefinition Q;
         const FString At = TEXT("quest");
         if (!Object(V,O,At,Error) || !Fields(O,{TEXT("quest_id"),TEXT("display_name"),TEXT("description"),TEXT("subject"),TEXT("allow_remote_completion"),TEXT("conditions"),TEXT("accept_effects"),TEXT("completion_effects"),TEXT("objectives"),TEXT("expires_on"),TEXT("guidance"),
-            TEXT("automatic_progress"),TEXT("automatic_completion"),TEXT("review_world_ticks"),TEXT("deadline_world_ticks"),TEXT("deadline_outcome_id"),TEXT("outcomes"),TEXT("allow_abandon"),TEXT("abandon_effects")},At,Error) ||
+            TEXT("automatic_progress"),TEXT("automatic_completion"),TEXT("review_world_ticks"),TEXT("deadline_world_ticks"),TEXT("deadline_outcome_id"),TEXT("outcomes"),TEXT("allow_abandon"),TEXT("abandon_effects"),TEXT("allow_standard_completion")},At,Error) ||
             !Id(O,TEXT("quest_id"),Q.QuestId,At,Error) || !String(O,TEXT("display_name"),Q.DisplayName,At,Error) ||
             !String(O,TEXT("description"),Q.Description,At,Error,false,true) ||
             !Boolean(O,TEXT("allow_remote_completion"),Q.bAllowRemoteCompletion,At,Error) ||
@@ -411,6 +411,7 @@ bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, F
             !Boolean(O,TEXT("automatic_progress"),Q.bAutomaticProgress,At,Error) ||
             !Boolean(O,TEXT("automatic_completion"),Q.bAutomaticCompletion,At,Error) ||
             !Boolean(O,TEXT("allow_abandon"),Q.bAllowAbandon,At,Error) ||
+            !Boolean(O,TEXT("allow_standard_completion"),Q.bAllowStandardCompletion,At,Error) ||
             !Duration(O,TEXT("review_world_ticks"),Q.AutomaticReviewWorldTicks,At,Error) ||
             !Duration(O,TEXT("deadline_world_ticks"),Q.DeadlineWorldTicks,At,Error) ||
             !Id(O,TEXT("deadline_outcome_id"),Q.DeadlineOutcomeId,At,Error,false)) return false;
@@ -419,10 +420,11 @@ bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, F
         for (const auto& Value:*Outcomes)
         {
             FObject Row; FOGNarrativeQuestOutcome Outcome;
-            if (!Object(Value,Row,At,Error) || !Fields(Row,{TEXT("outcome_id"),TEXT("status"),TEXT("summary"),TEXT("priority"),
+            if (!Object(Value,Row,At,Error) || !Fields(Row,{TEXT("outcome_id"),TEXT("status"),TEXT("summary"),TEXT("choice_text"),TEXT("priority"),
                 TEXT("automatic"),TEXT("require_mandatory_objectives"),TEXT("conditions"),TEXT("effects")},At,Error) ||
                 !Id(Row,TEXT("outcome_id"),Outcome.OutcomeId,At,Error) || !Name(Row,TEXT("status"),Outcome.Status,At,Error) ||
                 !String(Row,TEXT("summary"),Outcome.Summary,At,Error) || !Integer(Row,TEXT("priority"),Outcome.Priority,At,Error,MIN_int32,MAX_int32) ||
+                !String(Row,TEXT("choice_text"),Outcome.ChoiceText,At,Error,false) ||
                 !Boolean(Row,TEXT("automatic"),Outcome.bAutomatic,At,Error) ||
                 !Boolean(Row,TEXT("require_mandatory_objectives"),Outcome.bRequireMandatoryObjectives,At,Error) ||
                 !Optional(Row,TEXT("conditions"),Outcome.Conditions,ReadConditions,At,Error) ||
@@ -536,7 +538,10 @@ bool FOGNarrativeCatalog::Validate(const FOGNarrativeCatalog& Catalog, FString& 
             !ValidEffects(Q.AbandonEffects,FOGNarrativeConditions(),At,Error) ||
             !ValidSubjectFacts(Q.AbandonEffects.WitnessedFacts,false,At,Error))
             return Fail(Error,At,TEXT("automatic quests require authored review/deadline timing and explicit terminal outcomes"));
+        if (!Q.bAllowStandardCompletion && (Q.bAutomaticCompletion || Q.Outcomes.IsEmpty()))
+            return Fail(Error,At,TEXT("alternative-only quests require explicit resolutions, not ordinary automatic completion"));
         TSet<FOGContentId> OutcomeIds;
+        TSet<FString> PublicChoices;
         for (const auto& Outcome:Q.Outcomes)
         {
             if (!Outcome.OutcomeId.IsValid() || OutcomeIds.Contains(Outcome.OutcomeId) || Outcome.Summary.IsEmpty() ||
@@ -545,6 +550,14 @@ bool FOGNarrativeCatalog::Validate(const FOGNarrativeCatalog& Catalog, FString& 
                 !ValidEffects(Outcome.Effects,Outcome.Conditions,At,Error) ||
                 !ValidSubjectFacts(Outcome.Effects.WitnessedFacts,false,At,Error))
                 return Fail(Error,At,TEXT("quest outcome requires distinct identity, actual conditions, status and authored effects"));
+            if (!Outcome.ChoiceText.IsEmpty())
+            {
+                const FString Label=Outcome.ChoiceText.TrimStartAndEnd();
+                if (Label.IsEmpty() || Outcome.bAutomatic || Outcome.OutcomeId==Q.DeadlineOutcomeId ||
+                    PublicChoices.Contains(Label))
+                    return Fail(Error,At,TEXT("public quest actions require distinct player choices, not automatic outcomes"));
+                PublicChoices.Add(Label);
+            }
             OutcomeIds.Add(Outcome.OutcomeId);
         }
         if (Q.DeadlineOutcomeId.IsValid() && !OutcomeIds.Contains(Q.DeadlineOutcomeId))

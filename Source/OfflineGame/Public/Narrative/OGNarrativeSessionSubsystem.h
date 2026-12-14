@@ -11,15 +11,37 @@ class AActor;
 class UOGGameCoreSubsystem;
 struct FOGAuthoredNarrativeChoiceReview;
 
+enum class EOGNarrativeJournalState : uint8
+{
+    Available, Reviewed, Active, Closing, Completed, Failed, Missed, Abandoned, WorldResolved, EditionUnavailable
+};
+
+struct OFFLINEGAME_API FOGNarrativeJournalObjective
+{
+    FString Text;
+    int32 Recorded=0;
+    int32 Required=0;
+    bool bOptional=false;
+};
+
+// Only the currently disclosed slice crosses this boundary. In particular
+// never copy the full catalog, future objectives, predicates, receipt IDs,
+// branch conditions, outcome summaries or undetected coordinates to UMG.
 struct OFFLINEGAME_API FOGNarrativeJournalEntry
 {
-    FOGNarrativeQuestDefinition Definition;
-    FOGNarrativeQuestState State;
-    bool bExpired = false;
-    bool bTracked = false;
-    bool bTrackedSubjectHere = false;
+    FOGContentId QuestId;
+    FString Title;
+    FString Description;
+    FString Result;
+    EOGNarrativeJournalState State=EOGNarrativeJournalState::Available;
+    TArray<FOGNarrativeJournalObjective> Objectives;
+    TArray<FOGNarrativeQuestAction> Actions;
+    bool bTracked=false;
+    bool bSubjectHere=false;
+    bool bReturnToContact=false;
+    bool bAutomaticProgress=false;
+    bool bKnownLocation=false;
     FString GuidanceText;
-    FOGEntityId KnownGuidanceLocationId;
 };
 
 struct OFFLINEGAME_API FOGNarrativeMemoryEntry
@@ -49,7 +71,7 @@ public:
     bool OpenWorldSubject(AActor* Subject, AActor* Interactor, FString& Error);
     void CloseSubject();
     bool HasOpenSubject() const { return SubjectActor.IsValid(); }
-    bool ReadJournal(TArray<FOGNarrativeJournalEntry>& Out, FString& Error) const;
+    bool ReadJournal(TArray<FOGNarrativeJournalEntry>& Out,FString& Error,const FOGContentId& Focus={}) const;
     bool SetQuestTracking(const FOGEntityId& ExpectedRuler, const FOGContentId& QuestId,
         bool bTrack, FString& Error);
     bool ReadRecentMemories(TArray<FOGNarrativeMemoryEntry>& Out, FString& Error) const;
@@ -60,7 +82,8 @@ public:
     bool ReadSubjectDialogues(TArray<FOGNarrativeDialogueMenuEntry>& Out, FString& Error) const;
     bool ReadConversation(const FOGContentId& DialogueId, FOGNarrativeConversationView& Out, FString& Error) const;
     bool ReviewQuest(const FOGContentId& QuestId, EOGNarrativeCommand Kind,
-        FOGNarrativePreview& Out, FString& Error,const FOGContentId& OutcomeId = {});
+        FOGNarrativePreview& Out,FString& Error,const FOGContentId& OutcomeId={},
+        const FOGNarrativeQuestAction* Expected=nullptr);
     bool ReviewDialogue(const FOGContentId& DialogueId, const FOGContentId& ChoiceId,
         FOGNarrativePreview& Out, FString& Error);
     bool ConfirmReview(const FString& Token, const FOGEntityId& RequestId, FString& Error);

@@ -131,6 +131,9 @@ struct OFFLINEGAME_API FOGNarrativeQuestOutcome
     bool bRequireMandatoryObjectives = true;
     FOGNarrativeConditions Conditions;
     FOGNarrativeEffects Effects;
+    /** Optional public player decision. Summary describes a settled result
+     * only; it is never substituted for an undisclosed action name. */
+    FString ChoiceText;
 };
 
 struct OFFLINEGAME_API FOGNarrativeQuestGuidance
@@ -164,6 +167,9 @@ struct OFFLINEGAME_API FOGNarrativeQuestDefinition
     TArray<FOGNarrativeQuestOutcome> Outcomes;
     bool bAllowAbandon = false;
     FOGNarrativeEffects AbandonEffects;
+    /** Authored alternatives may be the only endings; legacy quests keep
+     * the existing ordinary completion command. */
+    bool bAllowStandardCompletion=true;
 };
 
 struct OFFLINEGAME_API FOGNarrativeChoiceDefinition
@@ -246,6 +252,13 @@ struct OFFLINEGAME_API FOGNarrativeQuestState
     /** Canonical events already present at acceptance's exact tick. These do
      * not count as new evidence; later appends at that same tick can count. */
     TMap<FOGContentId, TArray<FOGEntityId>> AcceptanceBaseline;
+    // Derived only from the retained record and verified receipts. These
+    // are not new serialized flags or authority for a completion.
+    FString RetainedDefinition;
+    FString RetainedTitle;
+    FString CommittedOutcomeSummary;
+    bool bReviewedOffer=false;
+    bool bClosurePending=false;
 };
 
 struct OFFLINEGAME_API FOGNarrativeDialogueState
@@ -267,6 +280,16 @@ struct OFFLINEGAME_API FOGNarrativeResourcePreview
     int64 BalanceAfter = 0;
 };
 
+struct OFFLINEGAME_API FOGNarrativeQuestAction
+{
+    FOGEntityId RulerId;
+    FOGContentId QuestId;
+    FOGContentId OutcomeId;
+    EOGNarrativeCommand Kind=EOGNarrativeCommand::AcceptQuest;
+    FString Text;
+    FString SnapshotToken;
+};
+
 struct OFFLINEGAME_API FOGNarrativePreview
 {
     bool bCanApply = false;
@@ -277,6 +300,8 @@ struct OFFLINEGAME_API FOGNarrativePreview
     FOGNarrativeDialogueState Dialogue; // proposed state
     TArray<FOGNarrativeResourcePreview> Resources;
     TArray<FOGEntityLanguageRecord> LanguageTeaching;
+    FString ReviewedAction;
+    TArray<FString> ReviewedProgress;
 };
 
 struct OFFLINEGAME_API FOGNarrativeChoiceView
@@ -348,10 +373,11 @@ public:
     /** Remember an actually reviewed offer so later missed outcomes reveal only known quests. */
     bool RememberReviewedQuestOffer(const FOGNarrativeCatalog& Catalog, const FOGNarrativeCommand& Command,
         const FString& ReviewToken, int64 WorldTick, FString& Error);
-    /** Materialize an authored closing event once, without applying quest completion effects. */
+    /** Materialize a closing event once. A journal read may project its
+     * presence pending settlement, but must never write from a UI rebuild. */
     bool ReconcileQuestLifecycle(const FOGNarrativeQuestDefinition& Quest, const FOGEntityId& Ruler,
         int64 WorldTick, FOGNarrativeQuestState& Out, bool& bMissed, FString& Error,
-        FOGCanonicalClockRuntime* Clock = nullptr);
+        FOGCanonicalClockRuntime* Clock = nullptr,bool bProjectionOnly=false);
     bool ReadQuestExpiration(const FOGNarrativeQuestDefinition& Quest, const FOGEntityId& Ruler,
         const FOGEntityId& Subject, int64 WorldTick, bool& bExpired, FString& Error) const;
     bool ReadDialogue(const FOGNarrativeContext& Context, const FOGContentId& DialogueId,

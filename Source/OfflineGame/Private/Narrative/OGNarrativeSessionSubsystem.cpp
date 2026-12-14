@@ -8,6 +8,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Narrative/OGNarrativeWorldActor.h"
+#include "Narrative/OGNarrativeFingerprint.h"
 #include "Koikatsu/OGLuminousV3PlayableCharacter.h"
 #include "Misc/CoreDelegates.h"
 #include "UI/OGGate12OwnedWorldCharacterBinding.h"
@@ -236,66 +237,160 @@ bool UOGNarrativeSessionSubsystem::ResolveRuntime(UOGGameCoreSubsystem*& Core, I
     return true;
 }
 
-bool UOGNarrativeSessionSubsystem::ReadJournal(TArray<FOGNarrativeJournalEntry>& Out, FString& Error) const
+namespace
+{
+bool JournalObjectiveVisible(const FOGNarrativeQuestDefinition& Definition,
+    const FOGNarrativeQuestState& State,const FOGNarrativeObjective& Objective)
+{
+    for (const auto& Need:Objective.RequiredEarlierObjectives)
+    {
+        const auto* Earlier=Definition.Objectives.FindByPredicate([&](const auto& O){return O.ObjectiveId==Need;});
+        const auto* Credits=State.CreditedEvents.Find(Need);
+        if (!Earlier || !Credits || Credits->Num()<Earlier->RequiredCount) return false;
+    }
+    return true;
+}
+
+FString PlayerQuestAction(EOGNarrativeCommand Kind,const FOGNarrativeQuestDefinition& Quest,const FOGContentId& Outcome)
+{
+    switch (Kind)
+    {
+    case EOGNarrativeCommand::AcceptQuest: return TEXT("Accept quest");
+    case EOGNarrativeCommand::AdvanceQuest: return TEXT("Record progress");
+    case EOGNarrativeCommand::CompleteQuest: return TEXT("Complete quest");
+    case EOGNarrativeCommand::AbandonQuest: return TEXT("Abandon quest");
+    case EOGNarrativeCommand::ResolveQuestOutcome:
+        for (const auto& Row:Quest.Outcomes)
+            if (Row.OutcomeId==Outcome && !Row.bAutomatic && Row.OutcomeId!=Quest.DeadlineOutcomeId)
+                return Row.ChoiceText.TrimStartAndEnd();
+        break;
+    default: break;
+    }
+    return {};
+}
+}
+
+bool UOGNarrativeSessionSubsystem::ReadJournal(TArray<FOGNarrativeJournalEntry>& Out, FString& Error,
+    const FOGContentId& Focus) const
 {
     Out.Reset();
-    UOGGameCoreSubsystem* Core = nullptr;
-    IOGWorldStore* Store = nullptr;
-    FOGNarrativeCatalog Catalog;
-    FOGNarrativeContext Context;
-    if (!ResolveRuntime(Core, Store, Catalog, Context, false, Error)) return false;
-    FOGNarrativeService Service(*Store);
-    FOGContentId TrackedQuest;
+    UOGGameCoreSubsystem* Core=nullptr; IOGWorldStore* Store=nullptr;
+    FOGNarrativeCatalog Catalog; FOGNarrativeContext Context;
+    if (!ResolveRuntime(Core,Store,Catalog,Context,false,Error)) return false;
+    if (Store->IsWriteTransactionActive()) { Error=TEXT("The World is still recording a change. Reopen the journal."); return false; }
+    const int64 Tick=Core->GetCanonicalWorldTick();
+    FOGNarrativeService Service(*Store); FOGContentId Tracked;
     FString TrackingError;
-    // A failed preference read should still leave the quest journal usable.
-    Service.ReadTrackedQuestId(Context.RulerId, TrackedQuest, TrackingError, Core->GetCanonicalWorldTick());
-    FOGNarrativeContext AvailableContext = Context;
-    FString SubjectError;
-    FOGNarrativeContext LocalContext;
-    const bool bLocalSubject = SubjectActor.IsValid() &&
-        ResolveWorldSubject(*SubjectActor.Get(), SubjectInteractor.Get(), LocalContext, SubjectError);
-    if (bLocalSubject) AvailableContext = LocalContext;
-    for (const FOGNarrativeQuestDefinition& Definition : Catalog.Quests)
+    Service.ReadTrackedQuestId(Context.RulerId,Tracked,TrackingError,Tick);
+    FOGNarrativeContext Local; FString SubjectError;
+    const bool bLocal=SubjectActor.IsValid() && ResolveWorldSubject(*SubjectActor.Get(),SubjectInteractor.Get(),Local,SubjectError) &&
+        Local.RulerId==Context.RulerId && Local.InteractorEntityId==Context.InteractorEntityId;
+    using EState=EOGNarrativeJournalState;
+    for (const auto& Definition:Catalog.Quests)
     {
-        FOGNarrativeJournalEntry Entry;
-        Entry.Definition = Definition;
-        // Exact unseen content is not part of the player-facing journal.
-        Entry.Definition.Guidance=FOGNarrativeQuestGuidance();
-        bool bMissed = false;
-        if (!Service.ReconcileQuestLifecycle(Definition, Context.RulerId, Core->GetCanonicalWorldTick(),
-                Entry.State, bMissed, Error)) return false;
-        Entry.bExpired = Entry.State.bFailed || Entry.State.bResolvedByWorld;
-        // Unaccepted story text is revealed only when its authored conditions
-        // actually permit acceptance in this context. A catalog is not a Codex.
-        if (!Entry.State.bExists)
+        const bool bFocused=Focus.IsValid() && Focus==Definition.QuestId;
+        if (Focus.IsValid() && !bFocused) continue;
+        FOGNarrativeQuestState State; bool Missed=false;
+        if (!Service.ReconcileQuestLifecycle(Definition,Context.RulerId,Tick,State,Missed,Error,nullptr,true)) return false;
+        if (State.bExists && State.UpdatedWorldTick>Tick) continue;
+        FOGNarrativeJournalEntry Entry; Entry.QuestId=Definition.QuestId;
+        Entry.Result=State.CommittedOutcomeSummary;
+        if ((State.bExists || State.bReviewedOffer) && State.RetainedDefinition!=OGNarrative::DefinitionHash(Definition))
         {
-            FOGNarrativeCommand Command;
-            Command.Context = AvailableContext;
-            Command.Kind = EOGNarrativeCommand::AcceptQuest;
-            Command.ContentId = Definition.QuestId;
-            FOGNarrativePreview Preview;
-            FString AvailabilityError;
-            const bool bAvailable = Service.Preview(Catalog, Command, Core->GetCanonicalWorldTick(),
-                Preview, AvailabilityError) && Preview.bCanApply;
-            if (!bAvailable)
-            {
-                if (!bMissed && !Entry.State.bResolvedByWorld) continue;
-                // The journal has a durable closed row for this known offer.
-                // The quest service still reports that it was never accepted.
-                Entry.State.bExists = true;
-                Entry.bExpired = true;
-            }
+            // An updated package cannot narrate a different quest under a
+            // saved identity. Keep only the earlier acknowledged title.
+            if (State.RetainedTitle.IsEmpty()) continue;
+            Entry.Title=State.RetainedTitle; Entry.State=EState::EditionUnavailable;
+            Out.Add(MoveTemp(Entry)); continue;
         }
-        Entry.bTracked = TrackedQuest == Definition.QuestId &&
-            Entry.State.bExists && !Entry.State.bCompleted && !Entry.bExpired;
-        Entry.bTrackedSubjectHere = Entry.bTracked && bLocalSubject &&
-            Entry.State.SubjectId.IsValid() && Entry.State.SubjectId == LocalContext.SubjectId;
-        if (Entry.State.bExists && !Entry.State.bCompleted && !Entry.bExpired)
+        Entry.Title=Definition.DisplayName;
+        auto Record=[&](const FOGNarrativeCommand& Command,const FOGNarrativePreview& Quote)
         {
-            FString GuidanceError;
-            if (!Service.ReadQuestGuidance(Definition,Context.RulerId,Core->GetCanonicalWorldTick(),
-                    Entry.GuidanceText,Entry.KnownGuidanceLocationId,GuidanceError))
-                Entry.KnownGuidanceLocationId=FOGEntityId(); // Keep only the safe clue.
+            if (!bFocused || !Quote.bCanApply || Quote.ConfirmationToken.IsEmpty()) return;
+            const auto Text=PlayerQuestAction(Command.Kind,Definition,Command.ChoiceId);
+            if (Text.IsEmpty()) return;
+            auto& Action=Entry.Actions.AddDefaulted_GetRef();
+            Action.RulerId=Context.RulerId; Action.QuestId=Definition.QuestId;
+            Action.Kind=Command.Kind; Action.OutcomeId=Command.ChoiceId;
+            Action.Text=Text; Action.SnapshotToken=Quote.ConfirmationToken;
+        };
+        if (State.bClosurePending) Entry.State=EState::Closing;
+        else if (State.bAbandoned) Entry.State=EState::Abandoned;
+        else if (State.bCompleted) Entry.State=EState::Completed;
+        else if (State.bFailed) Entry.State=EState::Failed;
+        else if (State.bResolvedByWorld) Entry.State=EState::WorldResolved;
+        else if (Missed) Entry.State=EState::Missed;
+        else if (State.bExists) Entry.State=EState::Active;
+        else
+        {
+            FOGNarrativeCommand Command; Command.Context=bLocal?Local:Context;
+            Command.Kind=EOGNarrativeCommand::AcceptQuest; Command.ContentId=Definition.QuestId;
+            FOGNarrativePreview Offer; FString Unavailable;
+            if (!Service.Preview(Catalog,Command,Tick,Offer,Unavailable) || !Offer.bCanApply)
+            {
+                if (!State.bReviewedOffer) continue;
+                Entry.State=EState::Reviewed;
+            }
+            else { Entry.State=EState::Available; Record(Command,Offer); }
+        }
+        // A reviewed but never accepted offer is not an active quest and
+        // does not expose its lost objectives or any future branches.
+        if (!State.bExists && Entry.State!=EState::Available)
+        {
+            if (!State.bReviewedOffer) continue;
+            Out.Add(MoveTemp(Entry)); continue;
+        }
+        Entry.Description=Definition.Description;
+        bool MandatoryDone=true;
+        for (const auto& Objective:Definition.Objectives)
+        {
+            const auto* Credits=State.CreditedEvents.Find(Objective.ObjectiveId);
+            const int32 Count=Credits?Credits->Num():0;
+            if (!Objective.bOptional && Count<Objective.RequiredCount) MandatoryDone=false;
+            if (!JournalObjectiveVisible(Definition,State,Objective)) continue;
+            Entry.Objectives.Add({Objective.DisplayName,Count,Objective.RequiredCount,Objective.bOptional});
+        }
+        if (Entry.State==EState::Active)
+        {
+            Entry.bTracked=Tracked==Definition.QuestId;
+            Entry.bSubjectHere=State.SubjectId.IsValid() && bLocal && State.SubjectId==Local.SubjectId;
+            Entry.bAutomaticProgress=Definition.bAutomaticProgress;
+            Entry.bReturnToContact=MandatoryDone && Definition.bAllowStandardCompletion &&
+                State.SubjectId.IsValid() && !Definition.bAllowRemoteCompletion && !Entry.bSubjectHere;
+            if (Entry.bTracked || bFocused)
+            {
+                FString Unavailable; FOGEntityId Known;
+                Entry.bKnownLocation=Service.ReadQuestGuidance(Definition,Context.RulerId,Tick,
+                    Entry.GuidanceText,Known,Unavailable) && Known.IsValid();
+            }
+            if (bFocused)
+            {
+                // Expensive evidence matching and alternate endings run only
+                // for the detail drawer. A failed preview reveals no reason,
+                // hidden decision, price or alternative to the renderer.
+                FOGNarrativeCommand Command;
+                Command.Context=Context; Command.Context.SubjectId=State.SubjectId; Command.ContentId=Definition.QuestId;
+                auto Offer=[&](EOGNarrativeCommand Kind,const FOGContentId& Choice)
+                {
+                    Command.Kind=Kind; Command.ChoiceId=Choice;
+                    FOGNarrativePreview Quote; FString Unavailable;
+                    if (Service.Preview(Catalog,Command,Tick,Quote,Unavailable)) Record(Command,Quote);
+                };
+                if (!Service.CollectQuestEvidence(Definition,Command.Context,State,Tick,false,Command.EvidenceEventIds,Error)) return false;
+                if (!Command.EvidenceEventIds.IsEmpty()) Offer(EOGNarrativeCommand::AdvanceQuest,{});
+                Command.EvidenceEventIds.Reset();
+                for (const auto& Option:Definition.Outcomes)
+                    if (!Option.ChoiceText.IsEmpty() && !Option.bAutomatic && Option.OutcomeId!=Definition.DeadlineOutcomeId)
+                        Offer(EOGNarrativeCommand::ResolveQuestOutcome,Option.OutcomeId);
+                if (MandatoryDone && Definition.bAllowStandardCompletion && !Entry.bReturnToContact)
+                {
+                    const auto Prior=Command.Context;
+                    if (State.SubjectId.IsValid() && !Definition.bAllowRemoteCompletion) Command.Context=Local;
+                    Offer(EOGNarrativeCommand::CompleteQuest,{});
+                    Command.Context=Prior;
+                }
+                if (Definition.bAllowAbandon) Offer(EOGNarrativeCommand::AbandonQuest,{});
+            }
         }
         Out.Add(MoveTemp(Entry));
     }
@@ -384,9 +479,9 @@ bool UOGNarrativeSessionSubsystem::PrepareQuestCommand(IOGWorldStore& Store,
 }
 
 bool UOGNarrativeSessionSubsystem::ReviewQuest(const FOGContentId& QuestId, EOGNarrativeCommand Kind,
-    FOGNarrativePreview& Out, FString& Error,const FOGContentId& OutcomeId)
+    FOGNarrativePreview& Out,FString& Error,const FOGContentId& OutcomeId,const FOGNarrativeQuestAction* Expected)
 {
-    ClearReview();
+    ClearReview(); Out={};
     UOGGameCoreSubsystem* Core = nullptr;
     IOGWorldStore* Store = nullptr;
     FOGNarrativeCatalog Catalog;
@@ -394,9 +489,14 @@ bool UOGNarrativeSessionSubsystem::ReviewQuest(const FOGContentId& QuestId, EOGN
     FOGNarrativeCommand Command;
     if (!ResolveRuntime(Core, Store, Catalog, Context, Kind == EOGNarrativeCommand::AcceptQuest, Error) ||
         !PrepareQuestCommand(*Store, Catalog, Context, QuestId, Kind, Command, Error)) return false;
+    const auto* Definition=Catalog.Quests.FindByPredicate([&](const auto& Q){return Q.QuestId==QuestId;});
+    if (!Definition) return false;
+    const auto Title=PlayerQuestAction(Kind,*Definition,OutcomeId);
+    if (Expected && (Expected->RulerId!=Context.RulerId || Expected->QuestId!=QuestId ||
+        Expected->Kind!=Kind || Expected->OutcomeId!=OutcomeId || Expected->Text!=Title || Title.IsEmpty()))
+    { Error=TEXT("The journal selection changed. Open the quest again."); return false; }
     if (Kind==EOGNarrativeCommand::ResolveQuestOutcome)
     {
-        const auto* Definition=Catalog.Quests.FindByPredicate([&](const auto& Q){return Q.QuestId==QuestId;});
         const auto* Outcome=Definition?Definition->Outcomes.FindByPredicate([&](const auto& O){return O.OutcomeId==OutcomeId;}):nullptr;
         if (!Outcome || Outcome->bAutomatic || OutcomeId==Definition->DeadlineOutcomeId)
         { Error=TEXT("Select an authored player quest outcome; World decisions follow their canonical execution."); return false; }
@@ -404,10 +504,25 @@ bool UOGNarrativeSessionSubsystem::ReviewQuest(const FOGContentId& QuestId, EOGN
     }
     else if (!OutcomeId.IsEmpty()) { Error=TEXT("This quest command does not accept an outcome selection."); return false; }
     if (!FOGNarrativeService(*Store).Preview(Catalog, Command, Core->GetCanonicalWorldTick(), Out, Error)) return false;
+    if (Expected && (!Out.bCanApply || Expected->SnapshotToken.IsEmpty() || Out.ConfirmationToken!=Expected->SnapshotToken))
+    { Out={}; Error=TEXT("The situation changed. Review the current options."); return false; }
     if (Out.bCanApply)
     {
-        const FOGNarrativeQuestDefinition* Definition = Catalog.Quests.FindByPredicate(
-            [&QuestId](const FOGNarrativeQuestDefinition& Q) { return Q.QuestId == QuestId; });
+        Out.ReviewedAction=Title;
+        if (Kind==EOGNarrativeCommand::AdvanceQuest)
+        {
+            FOGNarrativeQuestState Before;
+            if (!FOGNarrativeService(*Store).ReadQuest(Context.RulerId,QuestId,Before,Error)) { Out={}; return false; }
+            for (const auto& Objective:Definition->Objectives)
+            {
+                if (!JournalObjectiveVisible(*Definition,Before,Objective)) continue;
+                const auto* Prior=Before.CreditedEvents.Find(Objective.ObjectiveId);
+                const auto* After=Out.Quest.CreditedEvents.Find(Objective.ObjectiveId);
+                if (Prior && After && After->Num()>Prior->Num())
+                    Out.ReviewedProgress.Add(FString::Printf(TEXT("%s   %d → %d / %d"),*Objective.DisplayName,
+                        Prior->Num(),After->Num(),Objective.RequiredCount));
+            }
+        }
         if (Kind == EOGNarrativeCommand::AcceptQuest &&
             !FOGNarrativeService(*Store).RememberReviewedQuestOffer(Catalog, Command, Out.ConfirmationToken,
                 Core->GetCanonicalWorldTick(), Error))

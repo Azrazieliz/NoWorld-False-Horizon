@@ -294,6 +294,7 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
         TEXT("outcome_id"),TEXT("outcome_state"),TEXT("outcome_event_id"),TEXT("narrative_execution")},TEXT("quest state"),Error) ||
         !SavedIdentity(Root,Id,Out.SubjectId,Definition,Error) || !Root->HasField(TEXT("completed")) ||
         !Boolean(Root,TEXT("completed"),Out.bCompleted,TEXT("quest state"),Error)) return Fail(Error,TEXT("quest state"),TEXT("invalid saved quest fields"));
+    Out.RetainedDefinition=Definition;
     FString AcceptedBaselineHash;
     if (Root->HasField(TEXT("acceptance_event_id")))
     {
@@ -318,6 +319,7 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
             !Evidence->TryGetStringField(TEXT("command_hash"),Hash) || Hash.IsEmpty() ||
             !Evidence->TryGetStringField(TEXT("confirmation_token"),Token) || Token.IsEmpty())
             return Fail(Error,TEXT("quest acceptance"),TEXT("saved quest has no matching accepted command receipt"));
+        Evidence->TryGetStringField(TEXT("display_name"),Out.RetainedTitle);
         if (Evidence->HasField(TEXT("acceptance_baseline_hash")) &&
             (!Evidence->TryGetStringField(TEXT("acceptance_baseline_hash"),AcceptedBaselineHash) || AcceptedBaselineHash.IsEmpty()))
             return Fail(Error,TEXT("quest acceptance"),TEXT("invalid committed baseline fingerprint"));
@@ -357,17 +359,28 @@ bool LoadQuest(IOGWorldStore& Store, const FOGEntityId& Ruler, const FOGContentI
         FString IdText; FOGEntityId IdValue; bool Found=false; FOGWorldEvent Receipt; FObject Proof;
         FString Kind,Content,SavedOutcome,SavedStatus;
         if (!Root->TryGetStringField(TEXT("outcome_event_id"),IdText) || !FGuid::Parse(IdText,IdValue.Value) || !IdValue.IsValid() ||
-            !Store.TryReadWorldEvent(IdValue,Found,Receipt,Error) || !Found || Receipt.EventType!=NarrativeReceiptType ||
+            !Store.TryReadWorldEvent(IdValue,Found,Receipt,Error) || !Found || Receipt.EventId!=IdValue || Receipt.EventType!=NarrativeReceiptType ||
             Receipt.PrimaryEntity!=Ruler || Receipt.WorldTick!=P.ResolveWorldTick || !ReadObject(Receipt.PayloadJson,Proof,Error) ||
             !Proof->TryGetStringField(TEXT("kind"),Kind) ||
             (Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::ResolveQuestOutcome)) && Kind!=LexToString(static_cast<int32>(EOGNarrativeCommand::AbandonQuest))) ||
             !Proof->TryGetStringField(TEXT("content_id"),Content) || Content!=Id.ToString() ||
             !Proof->TryGetStringField(TEXT("quest_outcome_id"),SavedOutcome) || SavedOutcome!=OutcomeId ||
             !Proof->TryGetStringField(TEXT("quest_outcome_state"),SavedStatus) || SavedStatus!=OutcomeState ||
+            (Out.bAbandoned!=(Kind==LexToString(static_cast<int32>(EOGNarrativeCommand::AbandonQuest)))) ||
+            (Out.bAbandoned?!Out.OutcomeId.IsEmpty():!Out.OutcomeId.IsValid()) ||
             (OutcomeState!=TEXT("completed") && OutcomeState!=TEXT("failed") && OutcomeState!=TEXT("resolved_by_world") && OutcomeState!=TEXT("abandoned")) ||
             Out.bCompleted!=(OutcomeState==TEXT("completed")) ||
             P.Status!=(OutcomeState==TEXT("completed")?EOGProjectStatus::Completed:OutcomeState==TEXT("failed")?EOGProjectStatus::Failed:EOGProjectStatus::Cancelled))
             return Fail(Error,TEXT("quest outcome"),TEXT("saved terminal state lacks its actual applied outcome receipt"));
+        // Reopen the result that was actually committed, never a summary
+        // fetched from today's catalogue. Older receipts can lack a label.
+        FString Schema,Choice,Hash,Token;
+        if (!Out.bAbandoned && Proof->TryGetStringField(TEXT("schema"),Schema) && IsNarrativeReceiptSchema(Schema) &&
+            Proof->TryGetStringField(TEXT("choice_id"),Choice) && Choice==OutcomeId &&
+            Proof->TryGetStringField(TEXT("command_hash"),Hash) && !Hash.IsEmpty() &&
+            Proof->TryGetStringField(TEXT("confirmation_token"),Token) && !Token.IsEmpty() &&
+            (!Out.SubjectId.IsValid() || Receipt.RelatedEntities.Contains(Out.SubjectId)))
+            Proof->TryGetStringField(TEXT("outcome_summary"),Out.CommittedOutcomeSummary);
     }
     else if (Out.bFailed || Out.bResolvedByWorld)
     {
@@ -1179,8 +1192,8 @@ bool FOGNarrativeService::RememberReviewedQuestOffer(const FOGNarrativeCatalog& 
         [&](const FOGNarrativeQuestDefinition& Definition) { return Definition.QuestId == Command.ContentId; });
     if (Command.Kind != EOGNarrativeCommand::AcceptQuest || !Quest || Token.IsEmpty())
         return Fail(Error, TEXT("quest opportunity"), TEXT("a reviewed quest offer is required"));
-    if (Quest->ExpirationEvent.EventType.IsNone()) return true;
-
+    // Reviewing a real offer remains part of the player's history even
+    // without an expiry rule. Merely opening the journal does not enroll it.
     const auto& Context = Command.Context;
     FTransaction Transaction(Store, Error);
     if (!Transaction.Begin()) return false;
@@ -1258,7 +1271,7 @@ bool FindFirstQuestClosure(IOGWorldStore& Store, const FOGNarrativeEventRule& Ru
 
 bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinition& Quest,
     const FOGEntityId& Ruler, int64 Tick, FOGNarrativeQuestState& Out, bool& bMissed, FString& Error,
-    FOGCanonicalClockRuntime* Clock)
+    FOGCanonicalClockRuntime* Clock,bool bProjectionOnly)
 {
     Error.Reset();
     bMissed = false;
@@ -1279,7 +1292,8 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
                 Kind,CauseTick,Error,&Quest.ExpirationEvent))
             return false;
     }
-    if (Out.bCompleted || Out.bFailed || Out.bResolvedByWorld || Quest.ExpirationEvent.EventType.IsNone()) return true;
+    if (Out.bCompleted || Out.bFailed || Out.bResolvedByWorld ||
+        (Quest.ExpirationEvent.EventType.IsNone() && (!bProjectionOnly || Out.bExists))) return true;
 
     const bool bAccepted = Out.bExists;
     FOGEntityId Subject = Out.SubjectId;
@@ -1296,6 +1310,9 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
         if (!bFound) return true;
         if (!SavedIdentity(Payload, Quest.QuestId, Subject, Hash, Error) ||
             !VerifyQuestOpportunityEvidence(Store,Ruler,Quest.QuestId,Subject,Project,Payload,Hash,Error)) return false;
+        if (Project.StartWorldTick>Tick) return true;
+        Out.bReviewedOffer=true; Out.RetainedDefinition=Hash;
+        Payload->TryGetStringField(TEXT("display_name"),Out.RetainedTitle);
         if (Project.Status == EOGProjectStatus::Failed || Project.Status == EOGProjectStatus::Cancelled)
         {
             const bool Resolved=Project.Status==EOGProjectStatus::Cancelled;
@@ -1320,9 +1337,11 @@ bool FOGNarrativeService::ReconcileQuestLifecycle(const FOGNarrativeQuestDefinit
     if (!FindFirstQuestClosure(Store, Quest.ExpirationEvent, Ruler, Subject, Project.StartWorldTick, Tick,
             Cause, Error)) return false;
     if (!Cause.EventId.IsValid()) return true;
-    if (Store.IsWriteTransactionActive() && (!Clock || !Clock->IsResolvingGameplayAction() || Clock->GetGameplayObservationTick()!=Tick))
+    if (bProjectionOnly || (Store.IsWriteTransactionActive() && (!Clock || !Clock->IsResolvingGameplayAction() || Clock->GetGameplayObservationTick()!=Tick)))
     {
-        // Do not publish a closure receipt from a UI rebuild during another command.
+        // Only the canonical lifecycle settles an observed closure. A menu
+        // rebuild can explain a pending change but cannot publish a receipt.
+        Out.bClosurePending=true;
         Out.bResolvedByWorld=Quest.bWorldResolvesOnExpiration;
         Out.bFailed=bAccepted && !Out.bResolvedByWorld;
         bMissed=!bAccepted && !Out.bResolvedByWorld;
@@ -1556,7 +1575,7 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
         if (Out.Quest.bFailed || Out.Quest.bResolvedByWorld)
             Out.MissingRequirements.Add(Out.Quest.bResolvedByWorld ?
                 TEXT("This situation has already been resolved in the World.") : TEXT("This quest has failed."));
-        else if (!Closing && !Out.Quest.bCompleted && !Q->ExpirationEvent.EventType.IsNone())
+        else if (!Out.Quest.bCompleted && !Q->ExpirationEvent.EventType.IsNone())
         {
             FOGWorldEvent Expiration;
             const FOGEntityId Subject = Out.Quest.bExists ? Out.Quest.SubjectId : C.SubjectId;
@@ -1612,6 +1631,8 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
             else
             {
                 const FOGNarrativeQuestOutcome* Selected=nullptr;
+                if (Command.Kind==EOGNarrativeCommand::CompleteQuest && !Q->bAllowStandardCompletion)
+                    Out.MissingRequirements.Add(TEXT("This quest has no ordinary turn-in."));
                 if (Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome)
                 {
                     Selected=Q->Outcomes.FindByPredicate([&](const auto& O){return O.OutcomeId==Command.ChoiceId;});
@@ -1901,7 +1922,10 @@ bool FOGNarrativeService::Apply(const FOGNarrativeCatalog& Catalog, const FOGNar
         Receipt->SetStringField(TEXT("quest_outcome_state"),Quote.Quest.OutcomeState.ToString());
         if (Q && Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome)
             if (const auto* Outcome=Q->Outcomes.FindByPredicate([&](const auto& O){return O.OutcomeId==Command.ChoiceId;}))
+            {
                 Receipt->SetStringField(TEXT("outcome_summary"),Outcome->Summary);
+                if (!Outcome->ChoiceText.IsEmpty()) Receipt->SetStringField(TEXT("choice_text"),Outcome->ChoiceText);
+            }
     }
     if (Command.Kind==EOGNarrativeCommand::CompleteQuest)
         Receipt->SetStringField(TEXT("completed_quest_subject_id"),Quote.Quest.SubjectId.ToString());

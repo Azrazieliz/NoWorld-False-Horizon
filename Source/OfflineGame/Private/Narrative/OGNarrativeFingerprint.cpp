@@ -148,8 +148,10 @@ FString DefinitionHash(const FOGNarrativeQuestDefinition& Q)
             Part(S,Outcome.OutcomeId.ToString()); Part(S,Outcome.Status.ToString()); Part(S,Outcome.Summary);
             Part(S,LexToString(Outcome.Priority)); Part(S,LexToString(Outcome.bAutomatic)); Part(S,LexToString(Outcome.bRequireMandatoryObjectives));
             Conditions(S,Outcome.Conditions); Effects(S,Outcome.Effects);
+            if (!Outcome.ChoiceText.IsEmpty()) { Part(S,TEXT("public_quest_choice.v1")); Part(S,Outcome.ChoiceText); }
         }
     }
+    if (!Q.bAllowStandardCompletion) Part(S,TEXT("alternative_only_endings.v1"));
     if (!Q.ExpirationEvent.EventType.IsNone())
     {
         Part(S,TEXT("expires_on.v1"));
