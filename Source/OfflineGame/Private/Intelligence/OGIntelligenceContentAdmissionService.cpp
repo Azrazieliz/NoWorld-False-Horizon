@@ -231,13 +231,14 @@ bool FOGIntelligenceContentAdmissionService::Reconcile(int64 Tick,int32 MaximumE
 bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspective,bool bWorldAuthor,
     const TArray<FName>& Systems,int64 Tick,int32 MaximumEntries,TArray<TSharedPtr<FJsonValue>>& Out,
     bool& bComplete,FString& Error,TArray<TUniquePtr<FOGDefinitionConsumerLease>>* RetainedConsumers,
-    const FOGEntityId& OnlyAdmission,int32 AdditionalDiscoveryEvidence) const
+    const FOGEntityId& OnlyAdmission,int32 AdditionalDiscoveryEvidence,const TArray<FName>* AuthorSystems) const
 {
     Out.Reset(); bComplete=true; if (RetainedConsumers) RetainedConsumers->Reset();
     if (Systems.IsEmpty()) return true;
     if (MaximumEntries<=0 || Tick<0 || AdditionalDiscoveryEvidence<0 || (!bWorldAuthor && !Perspective.IsValid()))
     { Error=TEXT("Semantic projection requires an actual perspective and a valid work allowance."); return false; }
     auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return true;
+    const auto& Grant=AuthorSystems?*AuthorSystems:Systems;
     FOGIdentityPerspective Identities(Store,Host,Tick);
     FOGEntityId Cursor;
     do
@@ -296,8 +297,19 @@ bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspect
                 Entry->SetStringField(TEXT("availability_receipt_id"),Candidate.AvailabilityReceipt);
                 Entry->SetStringField(TEXT("first_available_tick"),Candidate.FirstTick);
                 Entry->SetObjectField(TEXT("definition_provenance"),Snapshot->GetObjectField(TEXT("definition_provenance")));
-                if (Systems.Contains(TEXT("character_identity")) &&
-                    !Identities.ForDefinition(Descriptor->Subject.System,Descriptor->Subject.Id,Entry,Error)) return false;
+                // Raw original-source references are private validation data.
+                // A cause can nominate its own installed subject; it cannot
+                // expand a role's rights to read other Character systems.
+                const auto Meaning=Entry->GetObjectField(TEXT("meaning"));
+                OGCharacterLineage::FDesign Design;
+                if (!OGCharacterLineage::Read(Meaning,Descriptor->Subject,Design,Error)) return false;
+                Meaning->RemoveField(TEXT("character_lineage"));
+                if (Grant.Contains(TEXT("character_identity")) && Grant.Contains(Descriptor->Subject.System))
+                {
+                    if (!Identities.ForDefinition(Descriptor->Subject.System,Descriptor->Subject.Id,Entry,Error)) return false;
+                    if (Design.IsDeclared() && (!Design.Reference.Id.IsValid() || Grant.Contains(Design.Reference.System)) &&
+                        !Identities.ForDesign(Descriptor->Subject,Design,Entry,Error)) return false;
+                }
             }
             else
             {

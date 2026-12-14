@@ -18,11 +18,14 @@ public:
      * Replaying completed entries is idempotent and preserves their first cause. */
     bool Reconcile(int64 Tick,int32 MaximumEntries,FOGEntityId& Cursor,bool& bMore,FString& Error);
     /** Returned meanings are explicitly availability data or individual beliefs.
-     * No ownership, instance, disclosure or historical fact is inferred. */
+     * No ownership, instance, disclosure or historical fact is inferred.
+     * When an event supplies an additional single admissible subject system,
+     * AuthorSystems preserves the original identity grant without expanding it. */
     bool Project(const FOGEntityId& Perspective,bool bWorldAuthor,const TArray<FName>& Systems,
         int64 Tick,int32 MaximumEntries,TArray<TSharedPtr<FJsonValue>>& Out,bool& bComplete,FString& Error,
         TArray<TUniquePtr<FOGDefinitionConsumerLease>>* RetainedConsumers=nullptr,
-        const FOGEntityId& OnlyAdmission=FOGEntityId(),int32 AdditionalDiscoveryEvidence=0) const;
+        const FOGEntityId& OnlyAdmission=FOGEntityId(),int32 AdditionalDiscoveryEvidence=0,
+        const TArray<FName>* AuthorSystems=nullptr) const;
     /** For an already witness-filtered observation only. Returns no value
      * when the actual definition, chronology or discovery scope does not
      * match. Never copies author meaning or catalogue receipts to a person. */

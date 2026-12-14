@@ -351,6 +351,34 @@ def character_functions():
                 compare("eq", get(item, "/authority/lifecycle"), const("active")),
                 compare("eq", get(item, "/authority/association_status"), const("associated")),
                 compare("ne", reference, const({})))), "coordinate", reference)), const([])))))
+    # Neither a repeated display name nor a shared body asset is an
+    # identity. Collapse only duplicate design statements for the very same
+    # typed subject, and retain every admission that contributed a statement.
+    row = var("row")
+    subject = record(system=get(row, "/definition_system"), id=get(row, "/definition_id"))
+    f["nw.read-design"] = function(["subject", "sources", "layers"], bind([
+        ("sources_here", filter_(var("sources"), "row", compare("eq", subject, var("subject")))),
+        ("declarations", unique(map_(var("sources_here"), "row", get(row, "/design_relationship")))),
+        ("identities", unique(map_(var("sources_here"), "row", get(row, "/identity_coordinates/identity_id")))),
+        ("consistent", and_(compare("eq", length(var("identities")), const(1)),
+            compare("eq", length(var("declarations")), const(1)),
+            all_(var("declarations"), "statement", compare("eq", get(var("statement"), "/status"), const("declared_design"))))),
+    ], record(subject=var("subject"),
+        evidence=map_(var("sources_here"), "row", record(
+            admission_id=get(row, "/admission_id"), revision=get(row, "/semantic_revision"),
+            available_at=get(row, "/availability_receipt_id"))),
+        statements=var("declarations"), competing_or_colliding=not_(var("consistent")),
+        supported_design=branch(var("consistent"), at(var("declarations"), const(0)), const({})),
+        separate_lives_on_exact_active_version=filter_(var("layers"), "coordinate", and_(
+            compare("eq", get(var("subject"), "/system"), const("character_version")),
+            compare("eq", get(item, "/layer"), const("manifestation")),
+            compare("eq", get(item, "/version_id", ""), get(var("subject"), "/id")))),
+        # One historical depiction can have zero or many actual records.
+        # Sharing the local identity never proves *which* encounter it depicts.
+        distinct_historical_records=filter_(var("layers"), "coordinate", and_(
+            compare("eq", get(item, "/layer"), const("heroic_record")),
+            compare("in", get(item, "/identity_id", ""), var("identities")))),
+        design_does_not_establish_life_or_death=const(True))))
     f["nw.identity-context"] = function(["context"], branch(
         compare("eq", get(here, "/perspective"), const("world_author")),
         bind([
@@ -362,7 +390,12 @@ def character_functions():
             ("linked", filter_(var("all_layers"), "coordinate", compare("in",
                 get(item, "/authority/state", ""), const(["current", "historical"])))),
             ("addresses", unique(map_(var("linked"), "coordinate", key))),
-        ], record(authority_groups=map_(var("addresses"), "address",
+            ("designs", filter_(get(here, "/installed_content", []), "row", compare("eq",
+                get(row, "/design_relationship/schema", ""), const("noworld.design-relationship.v1")))),
+            ("subjects", unique(map_(var("designs"), "row", subject))),
+        ], record(visible_designs=map_(var("subjects"), "subject",
+                call("nw.read-design", var("subject"), var("designs"), var("all_layers"))),
+            authority_groups=map_(var("addresses"), "address",
                 call("nw.identity-group", var("address"), var("linked"))),
             no_established_authority=filter_(var("all_layers"), "coordinate",
                 not_(compare("in", get(item, "/authority/state", ""), const(["current", "historical"])))),
@@ -1148,11 +1181,16 @@ def creative_program(responsibility, operation="propose"):
                                "actual_stage_and_delivery", "no_automatic_amnesia_or_tutorial"])
         if responsibility in CHARACTER_AUTHORS:
             dimensions.extend(["identity_lineage", "distinct_individual_history", "version_and_reference_fidelity"])
+        review_dimensions = const(dimensions)
+        if responsibility in CHARACTER_AUTHORS:
+            review_dimensions = branch(any_item(get(var("analysis"), "/identity_context/visible_designs", [])),
+                const(dimensions + ["declared_not_historical", "counterpart_not_alias", "conflicting_references_unresolved"]),
+                review_dimensions)
         reviewed = native_role(ctx, critic, record(
             schema=const("noworld.creative-criticism.v1"), responsibility=const(responsibility),
             captured_context=ctx, analysis=var("analysis"), laws=const(selected_laws), proposal=var("proposal"),
             structural_evaluation=var("evaluation"),
-            required_dimensions=const(dimensions),
+            required_dimensions=review_dimensions,
             canonical_write=const(False)))
         inquiry = call("nw.inquiry", ctx, const(KINDS[responsibility])) if responsibility in KINDS else record(available=const(False))
         formal = call("nw.formal-choice", ctx, const(KINDS[responsibility]), var("inquiry")) if responsibility in KINDS else record(configured=const(False))
@@ -1168,7 +1206,7 @@ def creative_program(responsibility, operation="propose"):
                       ("criticism", reviewed)],
                     branch(and_(get(var("criticism"), "/accepted", False),
                         compare("eq", get(var("criticism"), "/proposal_digest", ""), digest("noworld-original-proposal", var("proposal"))),
-                        all_(const(dimensions), "dimension",
+                        all_(review_dimensions, "dimension",
                             compare("eq", at(get(var("criticism"), "/dimensions", {}), var("dimension")), const("supported")))),
                         accepted_proposal, empty_result(ctx,
                             const("Original semantic development remains unresolved after actual independent criticism."), const([]),

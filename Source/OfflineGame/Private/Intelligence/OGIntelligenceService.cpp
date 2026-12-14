@@ -957,7 +957,8 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         ExactAdmission=Perspective; ContentSystems.AddUnique(FName(*System));
     }
     if (!Admission.Project(Perspective,D.Perspective==EOGIntelligencePerspective::WorldAuthor,ContentSystems,
-        Tick,D.MaximumContextContent,Content,ContentComplete,Error,ContentConsumers,ExactAdmission,D.MaximumContextFacts)) return false;
+        Tick,D.MaximumContextContent,Content,ContentComplete,Error,ContentConsumers,ExactAdmission,D.MaximumContextFacts,
+        &D.ContextContentSystems)) return false;
     if (ExactAdmission.IsValid())
     {
         // A withdrawal or revision makes the earlier opportunity stale; never

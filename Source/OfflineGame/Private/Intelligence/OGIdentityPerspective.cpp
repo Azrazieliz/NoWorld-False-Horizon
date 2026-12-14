@@ -164,6 +164,50 @@ bool FOGIdentityPerspective::ForDefinition(FName System,const FOGContentId& Id,c
     return true;
 }
 
+bool FOGIdentityPerspective::ForDesign(const FOGDefinitionReference& Subject,const OGCharacterLineage::FDesign& Design,
+    const FItem& Entry,FString& Error)
+{
+    using namespace OGIdentityPerspectivePrivate;
+    if (!Design.IsDeclared()) return true;
+    const FItem* Current=nullptr;
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (!Library || !Entry->TryGetObjectField(TEXT("identity_coordinates"),Current) || !Current || !*Current)
+        return Invalid(Error);
+    const FOGDefinitionResolver Lookup=[Library](FName System,const FOGContentId& Key)->UDataAsset*
+    { return Library->Resolve(System,Key); };
+    FOGContentId Identity,ReferenceIdentity;
+    if (!OGCharacterLineage::Resolve(Design,Subject,Lookup,Identity,ReferenceIdentity,Error) ||
+        (*Current)->GetStringField(TEXT("identity_id"))!=Identity.ToString()) return Invalid(Error);
+    auto Declaration=MakeShared<FJsonObject>();
+    Declaration->SetStringField(TEXT("schema"),TEXT("noworld.design-relationship.v1"));
+    Declaration->SetStringField(TEXT("relation"),Design.Relation);
+    bool Conflict=false;
+    if (Design.Reference.Id.IsValid())
+    {
+        auto Ref=MakeShared<FJsonObject>();
+        if (!ForDefinition(Design.Reference.System,Design.Reference.Id,Ref,Error)) return false;
+        const FItem* Other=nullptr;
+        if (!Ref->TryGetObjectField(TEXT("identity_coordinates"),Other) || !Other || !*Other ||
+            (*Other)->GetStringField(TEXT("identity_id"))!=ReferenceIdentity.ToString()) return Invalid(Error);
+        // Two different local IDs can be a migration of one CH address.
+        // Keep the declaration for revision, never silently split the person.
+        if (Design.Relation==TEXT("independent_counterpart"))
+        {
+            const auto A=(*Current)->GetObjectField(TEXT("authority"));
+            const auto B=(*Other)->GetObjectField(TEXT("authority"));
+            FString AN,BN,AK,BK;
+            Conflict=A->TryGetStringField(TEXT("authority_namespace"),AN) &&
+                B->TryGetStringField(TEXT("authority_namespace"),BN) && AN.Equals(BN,ESearchCase::CaseSensitive) &&
+                A->TryGetStringField(TEXT("canonical_id"),AK) && B->TryGetStringField(TEXT("canonical_id"),BK) &&
+                AK.Equals(BK,ESearchCase::CaseSensitive);
+        }
+        Declaration->SetObjectField(TEXT("reference"),*Other);
+    }
+    Declaration->SetStringField(TEXT("status"),Conflict?TEXT("authority_collision"):TEXT("declared_design"));
+    Entry->SetObjectField(TEXT("design_relationship"),Declaration);
+    return true;
+}
+
 bool FOGIdentityPerspective::ForLinkedEvent(const FOGWorldEvent& Event,const FItem& Cause,FString& Error)
 {
     using namespace OGIdentityPerspectivePrivate;
