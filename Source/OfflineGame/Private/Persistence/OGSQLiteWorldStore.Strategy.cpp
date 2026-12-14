@@ -104,6 +104,51 @@ bool FOGSQLiteWorldStore::ListDispatchIds(const FOGEntityId& Owner,bool ActiveOn
     return true;
 }
 
+bool FOGSQLiteWorldStore::ListDispatchReservationIdsPage(const FOGEntityId& After,int32 Limit,
+    TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+{
+    Error.Reset(); Out.Reset(); Next={};
+    if (!Database || Limit<=0)
+    { Error=TEXT("Dispatch reservation paging needs an open World and a positive page size."); return false; }
+    // A copy may have changed owner since launch. Do not query one owner's
+    // history, or broaden history access, to decide whether it is still busy.
+    const char* Sql =
+        "SELECT d.dispatch_entity_id FROM dispatches d JOIN entities e ON e.id=d.dispatch_entity_id "
+        "WHERE d.dispatch_entity_id>?1 COLLATE BINARY AND (d.status=?2 OR "
+        "(d.status IN (?3,?4) AND json_type(e.state_json,'$.mission_execution.recovering')='true')) "
+        "ORDER BY d.dispatch_entity_id COLLATE BINARY LIMIT ?5;";
+    sqlite3_stmt* Statement=nullptr;
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare Dispatch reservation page")); return false; }
+    const auto Fail=[&]()
+    {
+        Error=LastError(TEXT("Read Dispatch reservation page"));
+        sqlite3_finalize(Statement); Out.Reset(); return false;
+    };
+    if (!BindStrategyText(Statement,1,After.IsValid()?After.ToString():FString()) ||
+        sqlite3_bind_int(Statement,2,static_cast<int32>(EOGDispatchStatus::Active))!=SQLITE_OK ||
+        sqlite3_bind_int(Statement,3,static_cast<int32>(EOGDispatchStatus::Succeeded))!=SQLITE_OK ||
+        sqlite3_bind_int(Statement,4,static_cast<int32>(EOGDispatchStatus::Failed))!=SQLITE_OK ||
+        sqlite3_bind_int(Statement,5,Limit)!=SQLITE_OK) return Fail();
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW) return Fail();
+        const FString Text=StrategyColumnText(Statement,0);
+        const auto Id=ParseStrategyEntityId(Text);
+        if (!Id.IsValid() || !Id.ToString().Equals(Text,ESearchCase::CaseSensitive))
+        {
+            sqlite3_finalize(Statement); Out.Reset();
+            Error=TEXT("A Dispatch reservation has an invalid identity."); return false;
+        }
+        Out.Add(Id);
+    }
+    sqlite3_finalize(Statement);
+    if (Out.Num()==Limit) Next=Out.Last();
+    return true;
+}
+
 bool FOGSQLiteWorldStore::UpsertDispatch(
     const FOGDispatchRecord& Dispatch,
     int64 CreatedWorldTick,

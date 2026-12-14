@@ -83,6 +83,8 @@ public:
 
 private:
     friend class FOGGatheringDispatch;
+    static bool ReadOrderReservation(IOGWorldStore& Store, const FOGDispatchRecord& Dispatch,
+        bool& bReservesParticipants, FString& Error);
     bool InitializeMissionExecution(const FOGDispatchRecord& Dispatch, const FString& AuthoredPlanJson, FString& Error);
     bool BeginParticipantRecovery(const FOGDispatchRecord& Dispatch, int64 Tick,
         const FOGEntityId& CauseEventId, FString& Error);

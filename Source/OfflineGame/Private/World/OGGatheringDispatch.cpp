@@ -502,20 +502,30 @@ const UOGGatheringDispatchDefinition* FOGGatheringDispatch::FindDefinition(const
 
 bool FOGGatheringDispatch::ReadAssignedParticipants(IOGWorldStore& Store,TSet<FOGEntityId>& Out,FString& Error)
 {
+    return ReadAssignedExceptProject(Store,FOGEntityId(),Out,Error);
+}
+
+bool FOGGatheringDispatch::ReadAssignedExceptProject(IOGWorldStore& Store,const FOGEntityId& CurrentProject,
+    TSet<FOGEntityId>& Out,FString& Error)
+{
     Out.Reset();
-    TArray<FOGEntityId> Ids;
-    // An existing reservation follows a copy even if its owner changes.
-    if (!Store.ListDispatchIds(FOGEntityId(),false,Ids,Error)) return false;
     TSet<FOGEntityId> Assigned;
-    for (const auto& Id:Ids)
+    FOGEntityId After;
+    do
     {
-        bool Found=false;
-        FOGDispatchRecord Order;
-        if (!Store.TryReadDispatch(Id,Found,Order,Error)) return false;
-        bool Reserves=false;
-        if (Found && !FOGDispatchService::ReadMissionAvailability(Store,Id,Reserves,Error)) return false;
-        if (Found && Reserves)
+        TArray<FOGEntityId> Ids; FOGEntityId Next;
+        // Bound transient residency, not the number of assignments in a World.
+        if (!Store.ListDispatchReservationIdsPage(After,64,Ids,Next,Error)) return false;
+        for (const auto& Id:Ids)
         {
+            bool Found=false;
+            FOGDispatchRecord Order;
+            if (!Store.TryReadDispatch(Id,Found,Order,Error)) return false;
+            if (!Found || Order.DispatchId!=Id)
+            { Error=TEXT("A reserved Dispatch does not match its stored order."); return false; }
+            bool Reserves=false;
+            if (!FOGDispatchService::ReadOrderReservation(Store,Order,Reserves,Error)) return false;
+            if (!Reserves) continue;
             if (ClaimsAuthoredDispatchPolicy(Order))
             {
                 FOGWorldDirectorScheduleRecord Issued;
@@ -524,7 +534,11 @@ bool FOGGatheringDispatch::ReadAssignedParticipants(IOGWorldStore& Store,TSet<FO
             }
             for (const auto& Participant:Order.ParticipantEntityIds) Assigned.Add(Participant);
         }
-    }
+        if (Next.IsValid() && (Ids.IsEmpty() || Next!=Ids.Last() ||
+            (After.IsValid() && Next.ToString()<=After.ToString())))
+        { Error=TEXT("Dispatch reservation paging did not advance."); return false; }
+        After=Next;
+    } while (After.IsValid());
     TArray<FOGEntityId> Armies;
     if (!Store.ListEntityIdsByKind(TEXT("army"),Armies,Error)) return false;
     for (const auto& ArmyId : Armies)
@@ -552,6 +566,7 @@ bool FOGGatheringDispatch::ReadAssignedParticipants(IOGWorldStore& Store,TSet<FO
     if (!Store.ListEntityIdsByKind(TEXT("project"),Projects,Error)) return false;
     for (const auto& ProjectId:Projects)
     {
+        if (ProjectId==CurrentProject) continue;
         bool Found=false; FOGProjectRecord Project; TSharedPtr<FJsonObject> Payload;
         if (!Store.TryReadProject(ProjectId,Found,Project,Error)) return false;
         if (!Found || Project.Status!=EOGProjectStatus::Active || !Parse(Project.PayloadJson,Payload) ||

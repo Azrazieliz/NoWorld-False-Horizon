@@ -118,7 +118,7 @@ bool FOGAndroidBackupDocumentBridge::LaunchExport(
 
 bool FOGAndroidBackupDocumentBridge::LaunchImport(
     const FString& InternalDestinationPath,
-    FString& OutError)
+    FString& OutError, const FString& ExpectedSha256, int64 MaximumBytes)
 {
     OutError.Reset();
 #if PLATFORM_ANDROID
@@ -131,6 +131,20 @@ bool FOGAndroidBackupDocumentBridge::LaunchImport(
     {
         OutError = TEXT("Backup import destination is empty.");
         return false;
+    }
+
+    if (!ExpectedSha256.IsEmpty() || MaximumBytes!=0)
+    {
+        bool ValidDigest=ExpectedSha256.IsEmpty() || ExpectedSha256.Len()==64;
+        for (const TCHAR C:ExpectedSha256)
+            if (!FChar::IsHexDigit(C)) { ValidDigest=false; break; }
+        if (!ValidDigest || MaximumBytes<0)
+        { OutError=TEXT("Invalid import digest or document limit."); return false; }
+        return CallPickerMethod(
+            "AndroidThunkJava_OGImportCheckedDocument",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+            { IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*InternalDestinationPath),
+              ExpectedSha256.ToLower(), LexToString(MaximumBytes) },OutError);
     }
 
     return CallPickerMethod(
@@ -160,6 +174,31 @@ bool FOGAndroidBackupDocumentBridge::HasCompletedImport(const FString& InternalD
     return bPublished;
 #else
     return false;
+#endif
+}
+
+FName FOGAndroidBackupDocumentBridge::GetImportOutcome(const FString& InternalDestinationPath)
+{
+#if PLATFORM_ANDROID
+    JNIEnv* Env=FAndroidApplication::GetJavaEnv();
+    if (!Env || !FJavaWrapper::GameActivityThis || InternalDestinationPath.IsEmpty()) return NAME_None;
+    const jmethodID Method=FJavaWrapper::FindMethod(Env,FJavaWrapper::GameActivityClassID,
+        "AndroidThunkJava_OGImportOutcome","(Ljava/lang/String;)Ljava/lang/String;",false);
+    if (!Method) return NAME_None;
+    const FString Absolute=IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*InternalDestinationPath);
+    jstring Destination=Env->NewStringUTF(TCHAR_TO_UTF8(*Absolute));
+    if (!Destination) return NAME_None;
+    jstring Result=static_cast<jstring>(FJavaWrapper::CallObjectMethod(
+        Env,FJavaWrapper::GameActivityThis,Method,Destination));
+    Env->DeleteLocalRef(Destination);
+    if (!Result) return NAME_None;
+    const char* Utf=Env->GetStringUTFChars(Result,nullptr);
+    const FName Outcome=Utf && *Utf?FName(UTF8_TO_TCHAR(Utf)):NAME_None;
+    if (Utf) Env->ReleaseStringUTFChars(Result,Utf);
+    Env->DeleteLocalRef(Result);
+    return Outcome;
+#else
+    return NAME_None;
 #endif
 }
 

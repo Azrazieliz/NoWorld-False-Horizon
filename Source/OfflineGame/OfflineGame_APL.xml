@@ -70,6 +70,10 @@ private static final java.util.concurrent.ExecutorService OGBackupDocumentIO =
 private static String OGBackupExportSource = "";
 private static String OGBackupExportExpectedHash = "";
 private static String OGBackupImportDestination = "";
+private static String OGLastImportTarget = "";
+private static String OGImportProblem = "error";
+private static String OGImportExpectedSha256 = "";
+private static long OGImportMaximumBytes = 0;
 private static boolean OGBackupPickerClaimed = false;
 private static volatile String OGPublishedImportPath = "";
 private static volatile String OGBackupTransferState = "idle";
@@ -114,6 +118,7 @@ public void AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedN
     synchronized (OGBackupTransferLock)
     {
         if (OGBackupTransferPending()) return;
+        OGLastImportTarget = "";
         OGBackupExportSource = sourcePath != null ? sourcePath : "";
         OGBackupExportExpectedHash = expectedCatalogHash != null ? expectedCatalogHash : "";
         OGBackupPickerClaimed = false;
@@ -130,10 +135,32 @@ public void AndroidThunkJava_OGExportBackup(String sourcePath, String suggestedN
 
 public void AndroidThunkJava_OGImportBackup(String destinationPath)
 {
+    AndroidThunkJava_OGImportCheckedDocument(destinationPath, "", "0");
+}
+
+public void AndroidThunkJava_OGImportCheckedDocument(String destinationPath, String expectedSha256, String maxBytes)
+{
     synchronized (OGBackupTransferLock)
     {
         if (OGBackupTransferPending()) return;
         OGPublishedImportPath = "";
+        OGLastImportTarget = destinationPath != null ? destinationPath : "";
+        OGImportProblem = "error";
+        try
+        {
+            long maximum = Long.parseLong(maxBytes);
+            if (maximum < 0 || expectedSha256 == null ||
+                    (!expectedSha256.isEmpty() && !expectedSha256.matches("[0-9a-f]{64}")))
+                throw new IllegalArgumentException();
+            OGImportMaximumBytes = maximum;
+            OGImportExpectedSha256 = expectedSha256;
+        }
+        catch (IllegalArgumentException invalid)
+        {
+            OGBackupTransferDetail = "The requested import does not have a valid file identity.";
+            OGBackupTransferState = "error";
+            return;
+        }
         OGBackupImportDestination = destinationPath != null ? destinationPath : "";
         OGBackupPickerClaimed = false;
         OGBackupTransferDetail = "";
@@ -174,6 +201,17 @@ public String AndroidThunkJava_OGInstalledBaseApkSha256()
 public boolean AndroidThunkJava_OGHasPublishedImport(String destinationPath)
 {
     return destinationPath != null && !destinationPath.isEmpty() && OGPublishedImportPath.equals(destinationPath);
+}
+
+public String AndroidThunkJava_OGImportOutcome(String destinationPath)
+{
+    synchronized (OGBackupTransferLock)
+    {
+        String state = OGBackupTransferState;
+        if (destinationPath == null || destinationPath.isEmpty() || !OGLastImportTarget.equals(destinationPath))
+            return "";
+        return "error".equals(state) ? OGImportProblem : state;
+    }
 }
 
 public String AndroidThunkJava_OGGetBackupTransferState()
@@ -315,7 +353,7 @@ private boolean OGCopyPinnedPackageToUri(String sourcePath, String sourceHash, U
     }
 }
 
-private boolean OGCopyUriToFile(Uri source, String destinationPath)
+private boolean OGCopyUriToFile(Uri source, String destinationPath, String expectedSha256, long maximumBytes)
 {
     File staged = null;
     try
@@ -333,13 +371,18 @@ private boolean OGCopyUriToFile(Uri source, String destinationPath)
             return false;
         }
 
-        // Do not expose a partial document at the path that native restore reads.
+        // A failed or cancelled replacement leaves the previously staged
+        // document in place. Native receipt and signature checks still run
+        // separately before any installation or canonical save replacement.
+        java.security.MessageDigest digest = expectedSha256.isEmpty() ? null :
+                java.security.MessageDigest.getInstance("SHA-256");
+        long length = 0;
         staged = File.createTempFile("og-import-", ".pending", parent);
         try (InputStream input = getContentResolver().openInputStream(source))
         {
             if (input == null)
             {
-                OGBackupTransferDetail = "The selected backup could not be opened.";
+                OGBackupTransferDetail = "The selected document could not be opened.";
                 return false;
             }
             try (FileOutputStream output = new FileOutputStream(staged))
@@ -348,7 +391,30 @@ private boolean OGCopyUriToFile(Uri source, String destinationPath)
                 int read;
                 while ((read = input.read(buffer)) != -1)
                 {
-                    if (read > 0) output.write(buffer, 0, read);
+                    if (read <= 0 || (maximumBytes > 0 && read > maximumBytes - length))
+                    {
+                        OGImportProblem = "invalid_document";
+                        OGBackupTransferDetail = "The selected document is unreadable or exceeds the supported document size.";
+                        return false;
+                    }
+                    length += read;
+                    if (digest != null) digest.update(buffer, 0, read);
+                    output.write(buffer, 0, read);
+                }
+                if (length == 0)
+                {
+                    OGImportProblem = "invalid_document";
+                    OGBackupTransferDetail = "The selected document is empty.";
+                    return false;
+                }
+                if (digest != null)
+                {
+                    if (!OGMatchesCatalogDigest(digest.digest(), expectedSha256))
+                    {
+                        OGImportProblem = "wrong_revision";
+                        OGBackupTransferDetail = "The chosen archive does not match this content revision.";
+                        return false;
+                    }
                 }
                 output.flush();
                 output.getFD().sync();
@@ -362,7 +428,7 @@ private boolean OGCopyUriToFile(Uri source, String destinationPath)
     catch (Exception e)
     {
         android.util.Log.w("NoWorld", "Save document import interrupted.", e);
-        OGBackupTransferDetail = "The selected backup could not be copied. Check that the file is available and there is room on this device.";
+        OGBackupTransferDetail = "The selected document could not be copied. Check that the file is available and there is room on this device.";
         return false;
     }
     finally
@@ -420,7 +486,7 @@ if (requestCode == OG_BACKUP_IMPORT_REQUEST && OGClaimBackupPickerResult("pendin
     {
         Uri uri = data.getData();
         OGBackupDocumentIO.execute(() -> {
-            if (OGCopyUriToFile(uri, OGBackupImportDestination))
+            if (OGCopyUriToFile(uri, OGBackupImportDestination, OGImportExpectedSha256, OGImportMaximumBytes))
             {
                 OGPublishedImportPath = OGBackupImportDestination;
                 OGBackupImportDestination = "";

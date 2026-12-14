@@ -18,10 +18,14 @@ public:
 
     static bool LaunchImport(
         const FString& InternalDestinationPath,
-        FString& OutError);
+        FString& OutError,
+        const FString& ExpectedSha256 = FString(),
+        int64 MaximumBytes = 0);
 
     /** Exact internal file published by the accepted Android document pick. */
     static bool HasCompletedImport(const FString& InternalDestinationPath);
+    /** Last picker outcome for this exact private path, never a provider URI. */
+    static FName GetImportOutcome(const FString& InternalDestinationPath);
 
     /** Choose a writable Android SAF tree for rotating external snapshots. */
     static bool ChooseAutomaticBackupFolder(FString& OutError);

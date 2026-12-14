@@ -225,6 +225,8 @@ public:
     bool ValidateRealityTimeDirectorMigration0011(FString& OutError) const;
 
     virtual bool ListDispatchIds(const FOGEntityId&,bool,TArray<FOGEntityId>&,FString&) const override;
+    virtual bool ListDispatchReservationIdsPage(const FOGEntityId&,int32,
+        TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
         const FOGDispatchWriteAuthority* Authority = nullptr) override;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const override;

@@ -175,6 +175,14 @@ bool FOGDispatchPersistenceTest::RunTest(
                 DispatchId,
                 Error));
 
+        TArray<FOGEntityId> History;
+        TestFalse(TEXT("Reservation discovery must not grant ownerless history"),
+            Store.ListDispatchIds(FOGEntityId(),false,History,Error));
+        TSet<FOGEntityId> Reserved;
+        TestTrue(TEXT("Active assignments are visible across owner boundaries"),
+            FOGGatheringDispatch::ReadAssignedParticipants(Store,Reserved,Error) &&
+            Reserved.Contains(ScoutId) && Reserved.Contains(SpyId));
+
         FOGDispatchRecord Early;
         TestFalse(
             TEXT("Dispatch cannot resolve before due tick"),
@@ -196,6 +204,27 @@ bool FOGDispatchPersistenceTest::RunTest(
                 TEXT("{\"intel\":\"gate\"}"),
                 Resolved,
                 Error));
+
+        TestTrue(TEXT("Ordinary completion releases both members"),
+            FOGGatheringDispatch::ReadAssignedParticipants(Store,Reserved,Error) &&
+            !Reserved.Contains(ScoutId) && !Reserved.Contains(SpyId));
+        TestTrue(TEXT("Recovery remains a candidate after deadline settlement"),
+            Store.UpsertEntity(DispatchId,TEXT("dispatch"),100,
+                TEXT("{\"mission_execution\":{\"recovering\":true}}"),Error));
+        FOGEntityId Next;
+        TestTrue(TEXT("Recovery page includes the exact terminal reservation"),
+            Store.ListDispatchReservationIdsPage({},1,History,Next,Error) &&
+            History.Num()==1 && History[0]==DispatchId && Next==DispatchId);
+        TestTrue(TEXT("A terminal flag alone is not an issued recovery order"),
+            FOGGatheringDispatch::ReadAssignedParticipants(Store,Reserved,Error) &&
+            !Reserved.Contains(ScoutId) && !Reserved.Contains(SpyId));
+        FOGEntityId End;
+        TestTrue(TEXT("A subsequent reservation page cannot repeat the same order"),
+            Store.ListDispatchReservationIdsPage(Next,1,History,End,Error) && History.IsEmpty() && !End.IsValid());
+        TestTrue(TEXT("Released recovery is no longer a reservation candidate"),
+            Store.UpsertEntity(DispatchId,TEXT("dispatch"),100,
+                TEXT("{\"mission_execution\":{\"recovering\":false}}"),Error) &&
+            Store.ListDispatchReservationIdsPage({},1,History,Next,Error) && History.IsEmpty() && !Next.IsValid());
 
         TestEqual(
             TEXT("Dispatch result status is stored"),

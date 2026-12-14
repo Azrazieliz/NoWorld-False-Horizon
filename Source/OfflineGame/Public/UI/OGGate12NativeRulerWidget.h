@@ -249,6 +249,7 @@ private:
     FString ContentPackageFeedback;
     // Untrusted staged Android documents; never canonical installation authority.
     FString ContentDeliveryStage;
+    FGuid ContentDeliveryDiscardToken;
     bool bContentPackageCommandInFlight=false;
     bool bContentPackagesRefresh=false;
     FOGNativeContentLibrary ContentLibrary;
@@ -356,6 +357,9 @@ private:
     bool bGachaResultsExpanded = false;
     FOGEntityId SelectedTerritoryId;
     FOGEntityId GatheringRulerId,GatheringTerritoryId,GatheringRequest;
+    FOGEntityId GatheringRecallOrder;
+    int64 GatheringRecallRevision = -1;
+    int32 GatheringHistoryPage = 0;
     TArray<FOGEntityId> GatheringParticipants;
     FOGGatheringDispatchQuote PendingGathering;
     FString GatheringFeedback;

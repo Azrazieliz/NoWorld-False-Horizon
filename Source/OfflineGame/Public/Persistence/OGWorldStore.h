@@ -338,6 +338,12 @@ public:
 
     virtual bool ListDispatchIds(const FOGEntityId&,bool,TArray<FOGEntityId>& Out,FString& Error) const
     { Out.Reset(); Error=TEXT("This World store cannot list dispatches."); return false; }
+    /** Internal exclusivity discovery, not a history query. Only active orders
+     * and still-recovering terminal assignments are candidates; callers must
+     * rejoin the issued order and authority before admitting a reservation. */
+    virtual bool ListDispatchReservationIdsPage(const FOGEntityId& After,int32 Limit,
+        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+    { Out.Reset(); Next={}; Error=TEXT("This World store cannot list Dispatch reservations."); return false; }
     virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
         const FOGDispatchWriteAuthority* Authority = nullptr) = 0;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const = 0;

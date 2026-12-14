@@ -169,6 +169,9 @@ public:
     static bool IsAssigned(IOGWorldStore& Store,const FOGEntityId& Ruler,const FOGEntityId& Participant,
         bool& Assigned,FString& Error);
 private:
+    friend class FOGProjectService;
+    static bool ReadAssignedExceptProject(IOGWorldStore& Store,const FOGEntityId& CurrentProject,
+        TSet<FOGEntityId>& Out,FString& Error);
     static bool Resolve(IOGWorldStore& Store,const FOGWorldDirectorScheduleRecord& Schedule,int64 Tick,
         bool bOffline,FString& Outcome,FString& Error);
     IOGWorldStore& Store;

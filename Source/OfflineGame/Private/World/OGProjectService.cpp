@@ -14,7 +14,6 @@
 #include "World/OGTerritoryControlService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGStrategicOutcomeScope.h"
-#include "World/OGDispatchService.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGGatheringDispatch.h"
@@ -1636,19 +1635,8 @@ bool FOGProjectService::SetOwnedPhaseAssignment(const FOGEntityId& Owner, const 
             if (!IsAssigneeCommitted(Store, Assignee, FMath::Max(Tick, Phase.StartWorldTick),
                 Phase.ResolveWorldTick, ProjectId, Busy, Error)) return Rollback();
             TSet<FOGEntityId> Reserved;
-            if (!FOGGatheringDispatch::ReadAssignedParticipants(Store,Reserved,Error)) return Rollback();
+            if (!FOGGatheringDispatch::ReadAssignedExceptProject(Store,ProjectId,Reserved,Error)) return Rollback();
             Busy|=Reserved.Contains(Assignee);
-            TArray<FOGEntityId> Dispatches;
-            if (!Store.ListDispatchIds(FOGEntityId(), false, Dispatches, Error)) return Rollback();
-            for (const auto& DispatchId : Dispatches)
-            {
-                bool FoundDispatch = false; FOGDispatchRecord Dispatch;
-                if (!Store.TryReadDispatch(DispatchId, FoundDispatch, Dispatch, Error)) return Rollback();
-                if (!FoundDispatch || !Dispatch.ParticipantEntityIds.Contains(Assignee)) continue;
-                bool Reserves = false;
-                if (!FOGDispatchService::ReadMissionAvailability(Store, DispatchId, Reserves, Error)) return Rollback();
-                Busy |= Reserves;
-            }
             if (Busy) { Error = TEXT("This specialist is already committed to overlapping work or Dispatch recovery."); return Rollback(); }
         }
         if (Tick >= Phase.ResolveWorldTick)

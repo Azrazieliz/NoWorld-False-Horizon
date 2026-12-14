@@ -215,11 +215,43 @@ bool FOGDispatchService::ReadMissionAvailability(IOGWorldStore& Store, const FOG
     bReservesParticipants = false;
     if (!Store.TryReadDispatch(DispatchId, Found, Dispatch, Error)) return false;
     if (!Found) return true;
+    return ReadOrderReservation(Store, Dispatch, bReservesParticipants, Error);
+}
+
+bool FOGDispatchService::ReadOrderReservation(IOGWorldStore& Store, const FOGDispatchRecord& Dispatch,
+    bool& bReservesParticipants, FString& Error)
+{
     bReservesParticipants = Dispatch.Status == EOGDispatchStatus::Active;
+    if (bReservesParticipants || !IsOwnedAuthoredDispatchPolicy(Dispatch.AbortPolicyJson) ||
+        (Dispatch.Status != EOGDispatchStatus::Succeeded && Dispatch.Status != EOGDispatchStatus::Failed)) return true;
     TSharedPtr<FJsonObject> Entity, Mission;
-    if (!ReadMissionState(Store, DispatchId, Entity, Mission, Error)) return false;
-    if (Mission)
-    { bool Recovering = false; Mission->TryGetBoolField(TEXT("recovering"), Recovering); bReservesParticipants |= Recovering; }
+    if (!ReadMissionState(Store, Dispatch.DispatchId, Entity, Mission, Error)) return false;
+    bool Recovering = false;
+    if (!Mission || !Mission->TryGetBoolField(TEXT("recovering"), Recovering) || !Recovering) return true;
+    // A terminal flag must not indefinitely occupy a party. Rejoin it to
+    // both the immutable settlement and the recovery duration actually issued.
+    FOGEntityId Cause;
+    int64 Due = 0, Duration = 0;
+    TSharedPtr<FJsonObject> Envelope, Plan; FString PlanText;
+    if (!MissionId(*Mission, TEXT("recovery_cause_event_id"), Cause) ||
+        !MissionExact(*Mission, TEXT("next_due_world_tick_exact"), Due) ||
+        !MissionObject(Dispatch.AbortPolicyJson, Envelope) ||
+        !Envelope->TryGetStringField(TEXT("authored_plan"), PlanText) || !MissionObject(PlanText, Plan) ||
+        !MissionExact(*Plan, TEXT("recovery_world_ticks_exact"), Duration) || Duration <= 0)
+        return MissionError(Error, TEXT("The party's recovery interval has lost its issued duration or cause."));
+    bool Found = false; FOGWorldEvent Receipt;
+    if (!Store.TryReadWorldEvent(Cause, Found, Receipt, Error)) return false;
+    const FName ExpectedType = Dispatch.Type == EOGDispatchType::Gathering ?
+        FName(TEXT("dispatch.gathering_resolved")) : FName(TEXT("dispatch.authored_resolved"));
+    if (!Found || Receipt.EventId != Cause || Receipt.EventType != ExpectedType ||
+        Receipt.PrimaryEntity != Dispatch.OwnerEntityId || !Receipt.RelatedEntities.Contains(Dispatch.DispatchId) ||
+        !Receipt.PayloadJson.Equals(Dispatch.ResultJson, ESearchCase::CaseSensitive) || Receipt.WorldTick < Dispatch.ResolveWorldTick ||
+        Duration > MAX_int64 - Receipt.WorldTick || Receipt.WorldTick + Duration != Due)
+        return MissionError(Error, TEXT("The party's recovery no longer matches its settlement receipt."));
+    for (const auto& Member : Dispatch.ParticipantEntityIds)
+        if (!Receipt.RelatedEntities.Contains(Member))
+            return MissionError(Error, TEXT("A different party cannot occupy this recovery interval."));
+    bReservesParticipants = true;
     return true;
 }
 
