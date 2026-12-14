@@ -28,6 +28,7 @@
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
+#include "Components/Overlay.h"
 #include "Components/SafeZone.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
@@ -76,49 +77,66 @@ void UOGNativeBattleWidget::NativeConstruct()
 
     Super::NativeConstruct();
     if (!WidgetTree || WidgetTree->RootWidget) return;
+    SetIsFocusable(true);
     auto* Safe=WidgetTree->ConstructWidget<USafeZone>();
     Safe->SetVisibility(ESlateVisibility::SelfHitTestInvisible); WidgetTree->RootWidget=Safe;
-    auto* Canvas=WidgetTree->ConstructWidget<UCanvasPanel>(); Safe->AddChild(Canvas);
-    Canvas->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-    auto Panel=[&](float Top,float Bottom,UCanvasPanelSlot*& Out)
+    BattleCanvas=WidgetTree->ConstructWidget<UCanvasPanel>(); Safe->AddChild(BattleCanvas);
+    BattleCanvas->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    auto Panel=[&](TObjectPtr<UCanvasPanelSlot>& Out,TObjectPtr<UWidget>* Shell=nullptr)
     {
         auto* Frame=WidgetTree->ConstructWidget<UBorder>();
-        Frame->SetBrushColor(FLinearColor(.011f,.008f,.024f,.94f));
-        Frame->SetPadding(FMargin(16,12)); Frame->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-        Out=Canvas->AddChildToCanvas(FOGNativeUiStyle::Surface(*WidgetTree,Frame)); Out->SetAnchors(FAnchors(.02f,Top,.98f,Bottom));
-        Out->SetOffsets(FMargin(0)); return Frame;
+        Frame->SetBrushColor(FLinearColor(.011f,.008f,.024f,.89f));
+        Frame->SetPadding(FMargin(8.f,6.f));
+        Frame->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+        auto* Layer=FOGNativeUiStyle::Surface(*WidgetTree,Frame);
+        Layer->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+        if (Shell) *Shell=Layer;
+        Out=BattleCanvas->AddChildToCanvas(Layer);
+        Out->SetOffsets(FMargin(0));
+        return Frame;
     };
-    UCanvasPanelSlot* HeaderSlot=nullptr; auto* Header=Panel(.02f,.25f,HeaderSlot); HeaderPanelSlot=HeaderSlot;
-    auto* Column=WidgetTree->ConstructWidget<UVerticalBox>(); Header->AddChild(Column);
-    Heading=WidgetTree->ConstructWidget<UTextBlock>(); Heading->SetFont(BattleFont(22,true));
-    Heading->SetColorAndOpacity(Gold); Heading->SetAutoWrapText(true); Column->AddChildToVerticalBox(Heading);
-    Resources=WidgetTree->ConstructWidget<UTextBlock>(); Resources->SetFont(BattleFont(16));
-    Resources->SetColorAndOpacity(Pale); Resources->SetAutoWrapText(true);
-    Column->AddChildToVerticalBox(Resources)->SetPadding(FMargin(0,4,0,8));
-    auto AddMeter=[&](UProgressBar*& Meter,float Height)
+    auto* Header=Panel(HeaderPanelSlot,&HeaderFrame);
+    DetailScroll=WidgetTree->ConstructWidget<UScrollBox>();
+    Header->AddChild(DetailScroll);
+    auto* Column=WidgetTree->ConstructWidget<UVerticalBox>(); DetailScroll->AddChild(Column);
+    Heading=WidgetTree->ConstructWidget<UTextBlock>(); Heading->SetFont(BattleFont(19,true));
+    Heading->SetColorAndOpacity(Gold); Heading->SetAutoWrapText(true);
+    Heading->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
+    Column->AddChildToVerticalBox(Heading);
+    auto AddMeter=[&](TObjectPtr<UProgressBar>& Meter,float Height)
     {
         Meter=WidgetTree->ConstructWidget<UProgressBar>();
         Meter->SetVisibility(ESlateVisibility::HitTestInvisible);
-        auto* Bounds=WidgetTree->ConstructWidget<USizeBox>();Bounds->SetHeightOverride(Height);Bounds->AddChild(Meter);
-        Column->AddChildToVerticalBox(Bounds)->SetPadding(FMargin(0,0,0,5));
+        auto* Bounds=WidgetTree->ConstructWidget<USizeBox>(); Bounds->SetHeightOverride(Height); Bounds->AddChild(Meter);
+        Column->AddChildToVerticalBox(Bounds)->SetPadding(FMargin(0,3,0,0));
     };
-    UProgressBar* Health=nullptr;UProgressBar* Ultimate=nullptr;
-    AddMeter(Health,5);AddMeter(Ultimate,3);HealthBar=Health;UltimateBar=Ultimate;
-    Targets=WidgetTree->ConstructWidget<UScrollBox>(); Targets->SetOrientation(Orient_Horizontal);
-    Column->AddChildToVerticalBox(Targets)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-    UCanvasPanelSlot* TimelineSlot = nullptr;
-    TimelineFrame = Panel(.25f, .34f, TimelineSlot);
-    TimelineFrame->SetPadding(FMargin(12, 4));
-    TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
-    Timeline = WidgetTree->ConstructWidget<UScrollBox>();
-    Timeline->SetOrientation(Orient_Horizontal);
-    TimelineFrame->AddChild(Timeline);
+    AddMeter(HealthBar,5); AddMeter(UltimateBar,3);
+    Resources=WidgetTree->ConstructWidget<UTextBlock>(); Resources->SetFont(BattleFont(15));
+    Resources->SetColorAndOpacity(Pale); Resources->SetAutoWrapText(true);
+    Resources->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
+    Column->AddChildToVerticalBox(Resources)->SetPadding(FMargin(0,4,0,0));
 
-    UCanvasPanelSlot* LowerSlot=nullptr; auto* Lower=Panel(.61f,.98f,LowerSlot); ActionPanelSlot=LowerSlot;
+    // Independent scroll regions. A long ability name, standing effect, or
+    // denial message must not displace target selection or the command list.
+    auto* TargetPanel=Panel(TargetPanelSlot,&TargetFrame);
+    TargetPanel->SetPadding(FMargin(6.f,4.f));
+    Targets=WidgetTree->ConstructWidget<UScrollBox>();
+    TargetPanel->AddChild(Targets);
+    auto* Strip=Panel(TimelinePanelSlot,&TimelineFrame);
+    Strip->SetPadding(FMargin(8.f,3.f));
+    TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
+    Timeline=WidgetTree->ConstructWidget<UScrollBox>();
+    Timeline->SetOrientation(Orient_Horizontal);
+    Strip->AddChild(Timeline);
+
+    auto* Lower=Panel(ActionPanelSlot,&ActionFrame);
     auto* LowerColumn=WidgetTree->ConstructWidget<UVerticalBox>(); Lower->AddChild(LowerColumn);
-    Feedback=WidgetTree->ConstructWidget<UTextBlock>(); Feedback->SetFont(BattleFont(16));
+    Feedback=WidgetTree->ConstructWidget<UTextBlock>(); Feedback->SetFont(BattleFont(15));
     Feedback->SetColorAndOpacity(Gold); Feedback->SetAutoWrapText(true);
-    LowerColumn->AddChildToVerticalBox(Feedback)->SetPadding(FMargin(0,0,0,8));
+    Feedback->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
+    FeedbackScroll=WidgetTree->ConstructWidget<UScrollBox>(); FeedbackScroll->AddChild(Feedback);
+    FeedbackBounds=WidgetTree->ConstructWidget<USizeBox>(); FeedbackBounds->AddChild(FeedbackScroll);
+    LowerColumn->AddChildToVerticalBox(FeedbackBounds)->SetPadding(FMargin(0,0,0,6));
     ActionScroll=WidgetTree->ConstructWidget<UScrollBox>();
     LowerColumn->AddChildToVerticalBox(ActionScroll)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
     Commands=WidgetTree->ConstructWidget<UWrapBox>(); Commands->SetExplicitWrapSize(true);
@@ -182,19 +200,21 @@ UOGNativeBattleButton* UOGNativeBattleWidget::AddButton(UPanelWidget* Parent,con
     FName Command,int32 TargetIndex,bool Enabled,bool Selected,float Width)
 {
     auto* Bounds=WidgetTree->ConstructWidget<USizeBox>();
-    Bounds->SetWidthOverride(Width); Bounds->SetMinDesiredHeight(68);
+    Bounds->SetWidthOverride(Width); Bounds->SetMinDesiredHeight(56);
     Parent->AddChild(Bounds);
     auto* Button=WidgetTree->ConstructWidget<UOGNativeBattleButton>();
     Button->Screen=this; Button->Command=Command; Button->TargetIndex=TargetIndex;
     StampButton(*Button);
     // Native touch, keyboard and gamepad share the same authoritative action.
     Button->SetIsEnabled(Enabled); Button->SetToolTipText(FText::FromString(Hint));
+    Button->SetTouchMethod(EButtonTouchMethod::PreciseTap);
     Button->SetBackgroundColor(Selected?FLinearColor(.26f,.17f,.31f,1):FLinearColor(.07f,.045f,.105f,1));
     Button->OnClicked.AddDynamic(Button,&UOGNativeBattleButton::Invoke);
     FOGNativeUiStyle::SkinButton(*Button);
     Bounds->AddChild(FOGNativeUiStyle::Surface(*WidgetTree,Button,Selected?EOGNativeSurface::PrimaryAction:EOGNativeSurface::Action,Selected));
     auto* Text=WidgetTree->ConstructWidget<UTextBlock>(); Text->SetFont(BattleFont(17));
-    Text->SetAutoWrapText(true); Text->SetText(FText::FromString(Label));
+    Text->SetAutoWrapText(true); Text->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
+    Text->SetText(FText::FromString(Label));
     Text->SetColorAndOpacity(Selected?Gold:Enabled?Pale:FLinearColor(.49f,.47f,.53f,1));
     if (auto* NativeButtonSlot=Cast<UButtonSlot>(Button->AddChild(Text)))
     { NativeButtonSlot->SetPadding(FMargin(12,10)); NativeButtonSlot->SetVerticalAlignment(VAlign_Center); }
@@ -246,36 +266,133 @@ FString UOGNativeBattleWidget::OwnedEffects(const FOGTurnBattle& Battle,const FO
     }
     return FString::Join(Labels,TEXT("   •   "));
 }
-void UOGNativeBattleWidget::ApplyCombatLayout(bool WorldCombat)
+bool UOGNativeBattleWidget::CoversCombatPoint(const FVector2D& NormalizedPoint) const
 {
-    bWorldCombatLayout=WorldCombat;
-    if (!ActionPanelSlot || !HeaderPanelSlot) return;
-    const bool Portrait=ViewWidth<ViewHeight;
-    const bool Compact=WorldCombat&&!Portrait;
-    if (bActionAnchorsApplied && bActionPortraitLayout==Portrait && bAppliedWorldLayout==Compact &&
-        bAppliedTacticsLayout==bEditingTactics) return;
-    bAppliedTacticsLayout=bEditingTactics;
-    if (bEditingTactics)
+    if (!IsInViewport() || !IsVisible()) return false;
+    if (AppliedSurface!=EBattleSurface::Turn && AppliedSurface!=EBattleSurface::World) return true;
+    const auto& Root=GetCachedGeometry();
+    const FVector2D Size=Root.GetLocalSize();
+    if (Size.X<=0. || Size.Y<=0. || NormalizedPoint.ContainsNaN()) return true;
+    const auto Point=Root.LocalToAbsolute(Size*NormalizedPoint);
+    for (const UWidget* Layer:{HeaderFrame.Get(),ActionFrame.Get(),TargetFrame.Get(),TimelineFrame.Get()})
     {
-        HeaderPanelSlot->SetAnchors(FAnchors(.02f,.02f,.98f,Portrait?.16f:.24f));
-        ActionPanelSlot->SetAnchors(FAnchors(.02f,Portrait?.17f:.25f,.98f,.98f));
+        if (!Layer || !Layer->IsVisible()) continue;
+        const auto& Bounds=Layer->GetCachedGeometry();
+        const FVector2D Extent=Bounds.GetLocalSize();
+        if (Extent.X<=0. || Extent.Y<=0. || Bounds.IsUnderLocation(Point)) return true;
+    }
+    return false;
+}
+
+void UOGNativeBattleWidget::ApplyCombatLayout(EBattleSurface Surface)
+{
+    if (!ActionPanelSlot || !HeaderPanelSlot || !TargetPanelSlot || !TimelinePanelSlot) return;
+    const bool bTurn=Surface==EBattleSurface::Turn, bWorld=Surface==EBattleSurface::World;
+    const bool bFormation=Surface==EBattleSurface::Formation;
+    const bool bMirror=(bWorld || bTurn) && Character.IsValid() && Character->GetLeftHandedControls();
+    const FIntPoint Size(FMath::RoundToInt(ViewWidth),FMath::RoundToInt(ViewHeight));
+    if (AppliedExtent==Size && AppliedSurface==Surface && bAppliedMirror==bMirror) return;
+    const bool bChangedSurface=AppliedSurface!=Surface;
+    AppliedExtent=Size; AppliedSurface=Surface; bAppliedMirror=bMirror;
+    const float W=FMath::Max(1.f,ViewWidth),H=FMath::Max(1.f,ViewHeight);
+    const float Edge=FMath::Clamp(FMath::Min(W,H)*.02f,4.f,14.f),Gap=6.f;
+    const float StripH=bTurn?FMath::Clamp(H*.075f,33.f,46.f):0.f;
+    const bool bWide=W>H && W>=560.f;
+    const float StripBottom=Edge+(bTurn?StripH+Gap:0.f);
+    auto Place=[&](UCanvasPanelSlot* Slot,float X,float Y,float Width,float Height)
+    {
+        const float L=FMath::Clamp(X,0.f,W),T=FMath::Clamp(Y,0.f,H);
+        const float R=FMath::Clamp(X+Width,L,W),B=FMath::Clamp(Y+Height,T,H);
+        Slot->SetAnchors(FAnchors(L/W,T/H,R/W,B/H));
+        Slot->SetOffsets(FMargin(0));
+    };
+    auto Actions=[&](float X,float Y,float Width,float Height)
+    {
+        Place(ActionPanelSlot,X,Y,Width,Height);
+        CommandContentWidth=FMath::Max(1.f,Width-32.f);
+        FeedbackBounds->SetMaxDesiredHeight(FMath::Clamp((Height-12.f)*.28f,28.f,80.f));
+    };
+    auto Cards=[&](float X,float Y,float Width,float Height)
+    {
+        Place(TargetPanelSlot,X,Y,Width,Height);
+        TargetContentWidth=FMath::Max(1.f,Width-28.f);
+    };
+    if (bChangedSurface)
+    {
+        DetailScroll->ScrollToStart();
+        FeedbackScroll->ScrollToStart();
+        Targets->ScrollToStart();
+        ActionScroll->ScrollToStart();
+    }
+    TargetFrame->SetVisibility((bTurn || bWorld || bFormation)?
+        ESlateVisibility::SelfHitTestInvisible:ESlateVisibility::Collapsed);
+    Targets->SetOrientation(bFormation?Orient_Horizontal:Orient_Vertical);
+    if (!bTurn) TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
+    else
+    {
+        const float Width=FMath::Min(W-2.f*Edge,bWide?W*.70f:620.f);
+        Place(TimelinePanelSlot,(W-Width)*.5f,Edge,Width,StripH);
+    }
+    if (!bTurn && !bWorld)
+    {
+        // Only a deliberate editor, a result or interrupted encounter takes
+        // over the playfield. Formation retains its own horizontal lane strip.
+        const float Width=W*.96f,L=(W-Width)*.5f;
+        const float Head=FMath::Min(FMath::Clamp(H*.15f,64.f,105.f),H*.25f);
+        Place(HeaderPanelSlot,L,Edge,Width,Head);
+        float Top=Edge+Head+Gap;
+        if (bFormation)
+        {
+            const float CardsH=FMath::Min(132.f,H*.32f);
+            Cards(L,Top,Width,CardsH);
+            Top+=CardsH+Gap;
+        }
+        Actions(L,Top,Width,FMath::Max(1.f,H-Edge-Top));
+        return;
+    }
+
+    if (bWide)
+    {
+        // Leave the central ground and character silhouettes open. Mirror
+        // the entire interaction side without crossing the movement stick.
+        const float Info=FMath::Clamp(W*.30f,212.f,392.f);
+        const float Rail=FMath::Clamp(W*.315f,216.f,428.f);
+        const float Left=bMirror?W-Edge-Info:Edge;
+        const float Right=bMirror?Edge:W-Edge-Rail;
+        const float Top=StripBottom;
+        const float Bottom=bWorld?H*.48f:H-Edge;
+        const float Room=FMath::Max(1.f,Bottom-Top-Gap);
+        const float Head=FMath::Min(bWorld?Room*.48f:Room*.40f,FMath::Clamp(H*.24f,82.f,143.f));
+        Place(HeaderPanelSlot,Left,Top,Info,Head);
+        Cards(Left,Top+Head+Gap,Info,Room-Head);
+        const float CommandsH=FMath::Min(H-Edge-Top,bWorld?H*.63f:H*.83f);
+        Actions(Right,H-Edge-CommandsH,Rail,CommandsH);
     }
     else
     {
-        HeaderPanelSlot->SetAnchors(Compact?FAnchors(.02f,.02f,.64f,.30f):FAnchors(.02f,.02f,.98f,.25f));
-        ActionPanelSlot->SetAnchors(Compact?FAnchors(.58f,.48f,.98f,.98f):FAnchors(.02f,Portrait?.55f:.61f,.98f,.98f));
+        const float Width=W-2.f*Edge;
+        const float Head=FMath::Min(FMath::Clamp(H*.135f,78.f,124.f),H*.22f);
+        Place(HeaderPanelSlot,Edge,StripBottom,Width,Head);
+        const float Top=StripBottom+Head+Gap;
+        Cards(Edge,Top,Width,FMath::Max(1.f,H*.455f-Top));
+        const float Rail=bWorld?Width*.49f:Width*.82f;
+        const float CommandsH=H*(bWorld?.34f:.385f);
+        Actions(bMirror?Edge:W-Edge-Rail,H-Edge-CommandsH,Rail,CommandsH);
     }
-    bActionAnchorsApplied=true; bActionPortraitLayout=Portrait; bAppliedWorldLayout=Compact;
 }
 void UOGNativeBattleWidget::AddTargetCard(const FString& Name,const FString& Context,const FString& Vitality,
     int32 Index,FName Action,bool Enabled,bool Selected,TOptional<float> KnownHealth,const FString& StatusLabel)
 {
     auto* Group=WidgetTree->ConstructWidget<UHorizontalBox>();
     Targets->AddChild(Group);
-    auto* Bounds=WidgetTree->ConstructWidget<USizeBox>(); Bounds->SetWidthOverride(192); Bounds->SetMinDesiredHeight(86);
+    const float DetailWidth=StatusLabel.IsEmpty()?0.f:FMath::Min(118.f,TargetContentWidth*.365f);
+    auto* Bounds=WidgetTree->ConstructWidget<USizeBox>();
+    Bounds->SetWidthOverride(FMath::Max(1.f,TargetContentWidth-DetailWidth));
+    Bounds->SetMinDesiredHeight(76.f);
     Group->AddChild(Bounds);
     auto* Button=WidgetTree->ConstructWidget<UOGNativeBattleButton>();
     Button->Screen=this; Button->Command=Action; Button->TargetIndex=Index; Button->SetIsEnabled(Enabled);
+    Button->SetTouchMethod(EButtonTouchMethod::PreciseTap);
     StampButton(*Button);
     Button->OnClicked.AddDynamic(Button,&UOGNativeBattleButton::Invoke); FOGNativeUiStyle::SkinButton(*Button);
     auto* Column=WidgetTree->ConstructWidget<UVerticalBox>();
@@ -283,6 +400,7 @@ void UOGNativeBattleWidget::AddTargetCard(const FString& Name,const FString& Con
     {
         auto* Label=WidgetTree->ConstructWidget<UTextBlock>(); Label->SetText(FText::FromString(Value));
         Label->SetFont(BattleFont(Size)); Label->SetAutoWrapText(true); Label->SetColorAndOpacity(Color);
+        Label->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
         Column->AddChildToVerticalBox(Label)->SetPadding(FMargin(0,1));
     };
     Text(Name,17,Selected?Gold:Pale); Text(Context,13,Selected?Gold:FLinearColor(.68f,.67f,.72f,1));
@@ -301,7 +419,7 @@ void UOGNativeBattleWidget::AddTargetCard(const FString& Name,const FString& Con
     // use a long press or route it through the selection / command handlers.
     if (!StatusLabel.IsEmpty())
         AddButton(Group,StatusLabel,TEXT("View known effects without changing targets."),
-            TEXT("observe_target"),Index,true,false,120.f);
+            TEXT("observe_target"),Index,true,false,DetailWidth);
 }
 void UOGNativeBattleWidget::Refresh()
 {
@@ -309,6 +427,13 @@ void UOGNativeBattleWidget::Refresh()
     ON_SCOPE_EXIT { if (Signature!=ThemeSignatureBefore) if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
     if (!Heading) return;
+    const FText PreviousFeedback=Feedback->GetText();
+    ON_SCOPE_EXIT
+    {
+        const FText Next=Feedback->GetText();
+        FeedbackBounds->SetVisibility(Next.IsEmpty()?ESlateVisibility::Collapsed:ESlateVisibility::SelfHitTestInvisible);
+        if (!Next.EqualTo(PreviousFeedback)) FeedbackScroll->ScrollToStart();
+    };
     if (const auto* PC=GetOwningPlayer())
         if (const auto* Hud=Cast<AOGWorldPresentationHud>(PC->GetHUD()); Hud && Hud->HasTargetInspection()) return;
     if (!Character.IsValid())
@@ -327,7 +452,7 @@ void UOGNativeBattleWidget::Refresh()
         State.Status!=EOGTurnBattleStatus::Running || (TacticsBattle.IsValid() && TacticsBattle!=State.BattleId)))
     { bEditingTactics=false; ResetTacticsEditor(); Signature.Reset(); }
     RenderedSource=FOGEntityId();
-    ApplyCombatLayout(State.ExecutionMode==EOGCombatExecutionMode::World && State.Status!=EOGTurnBattleStatus::Completed);
+    // Choose the visible surface only after resolving the live encounter and its inspector.
     if (RulerCommandBattle != State.BattleId || State.ExecutionMode != EOGCombatExecutionMode::Turn)
     {
         bShowingRulerCommands = false;
@@ -338,6 +463,7 @@ void UOGNativeBattleWidget::Refresh()
     {
         if (State.BattleId == InspectedBattle && Core->IsNativeTurnInspectionPaused())
         {
+            ApplyCombatLayout(EBattleSurface::Formation);
             RenderFormationInspection(*Battle, *Session, *Core);
             return;
         }
@@ -346,6 +472,7 @@ void UOGNativeBattleWidget::Refresh()
     if (State.Status==EOGTurnBattleStatus::Completed)
     {
         bEditingTactics=false;
+        ApplyCombatLayout(EBattleSurface::Result);
         if (TimelineFrame) TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
         const auto& Outcome=Core->GetLastNativeBattleOutcome();
         if (Outcome.BattleId!=State.BattleId || !Outcome.CompletionEventId.IsValid() || DismissedResultReceipt==Outcome.CompletionEventId)
@@ -363,7 +490,7 @@ void UOGNativeBattleWidget::Refresh()
             ResultFeedback += TEXT(" Some totals from before recovery are unavailable.");
         if (!LastActionMessage.IsEmpty()) ResultFeedback+=TEXT("\n")+LastActionMessage;
         Feedback->SetText(FText::FromString(ResultFeedback));
-        const float Width=FMath::Max(200.f,ViewWidth*.90f-32.f); Commands->SetWrapSize(Width);
+        const float Width=CommandContentWidth; Commands->SetWrapSize(Width);
         AddButton(Commands,TEXT("CONTINUE"),TEXT("Return to the World."),TEXT("screen_results_close"),INDEX_NONE,true,false,Width);
         AddButton(Commands,TEXT("RULER"),TEXT("Open your Ruler screen."),TEXT("screen_ruler"),INDEX_NONE,true,false,Width);
         AddButton(Commands,TEXT("COMBAT HISTORY"),TEXT("Review this encounter or an available replay."),TEXT("screen_results_history"),INDEX_NONE,true,false,Width);
@@ -451,7 +578,8 @@ void UOGNativeBattleWidget::Refresh()
     {
         if (bEditingTactics) { bEditingTactics=false; ResetTacticsEditor(); }
         if (TimelineFrame) TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
-        const float Width=FMath::Max(200.f,ViewWidth*.96f-32.f);
+        ApplyCombatLayout(EBattleSurface::Recovery);
+        const float Width=CommandContentWidth;
         Commands->SetWrapSize(Width);
         if (State.ExecutionMode==EOGCombatExecutionMode::Turn)
         {
@@ -506,7 +634,7 @@ void UOGNativeBattleWidget::Refresh()
         FString::Printf(TEXT("|%lld|%d|%d|%lld|%d|%d|"),static_cast<long long>(Battle->GetLog().GetNextSequence()),
             Resource,Charge,static_cast<long long>(bEditingTactics ? 0 : Core->GetCanonicalWorldTick()/1000),
             FMath::RoundToInt(ViewWidth),FMath::RoundToInt(ViewHeight))+LastActionMessage;
-    if (State.ExecutionMode==EOGCombatExecutionMode::World) Key+=LexToString(State.WorldElapsedMilliseconds/100);
+    Key+=WorldMode?TEXT("|world|")+LexToString(State.WorldElapsedMilliseconds/100):FString(TEXT("|turn|"));
     for (const auto& Id:Body->GetSelectedCanonicalTurnTargets()) Key+=Id.ToString();
     if (Body->HasTargetHudProjectionForHud()) Key+=Body->GetTargetHudProjectionForHud().TargetEntityId.ToString();
     Key+=TEXT("|OBSERVED:")+LexToString(Body->TargetObservationRevisionForHud());
@@ -527,9 +655,10 @@ void UOGNativeBattleWidget::Refresh()
         TEXT("|AUTHORED_CONTACT_IDLE");
     if (StagedIntent) Key += StagedIntent->ActionId.ToString();
     if (Key==Signature) return;
-    Signature=Key;
     if (bEditingTactics)
     {
+        Signature=Key;
+        ApplyCombatLayout(EBattleSurface::Tactics);
         // The editor only reads actual owned kits; it needs neither an
         // actor scan nor a valid command set on the currently shown body.
         const float Offset=ActionScroll->GetScrollOffset();
@@ -538,15 +667,33 @@ void UOGNativeBattleWidget::Refresh()
         if (HealthBar) HealthBar->SetVisibility(ESlateVisibility::Collapsed);
         if (UltimateBar) UltimateBar->SetVisibility(ESlateVisibility::Collapsed);
         Resources->SetText(FText::FromString(TEXT("Auto off · changes apply when saved")));
-        const float PanelWidth=FMath::Max(180.f,ViewWidth*.96f-32.f);
+        const float PanelWidth=CommandContentWidth;
         Commands->SetWrapSize(PanelWidth);
-        ShowTurnTactics(*Battle,*Source,*Core,*Session,ViewWidth<ViewHeight?PanelWidth:FMath::Max(180.f,(PanelWidth-16.f)/3.f));
+        const int32 Count=PanelWidth>=580.f?3:PanelWidth>=378.f?2:1;
+        ShowTurnTactics(*Battle,*Source,*Core,*Session,(PanelWidth-8.f*(Count-1))/Count);
         ActionScroll->SetScrollOffset(Offset);
         return;
     }
     FOGNativeBattleCommandSet Set; FString Error;
     if (!Body->ReadOwnedLuminousBattleCommands(Set,Error))
-    { Heading->SetText(FText::FromString(TEXT("ENCOUNTER"))); Feedback->SetText(FText::FromString(CombatFailure(Error))); Resources->SetText(FText::GetEmpty()); LiveButtons.Reset(); Targets->ClearChildren(); Commands->ClearChildren(); AddRecoveryControls(); return; }
+    {
+        // Recovery is a distinct sheet. Its signature cannot short-circuit
+        // the next live attempt even if the battle log has not advanced.
+        const FString MissingKey=TEXT("waiting|")+State.BattleId.ToString()+TEXT("|")+Controlled.ToString()+
+            FString::Printf(TEXT("|%d|%d|%d"),static_cast<int32>(State.ExecutionMode),
+                FMath::RoundToInt(ViewWidth),FMath::RoundToInt(ViewHeight))+CombatFailure(Error)+
+            (Core->IsPlayerTurnAutoEnabled()?TEXT("|auto"):TEXT("|manual"));
+        if (Signature==MissingKey) return;
+        Signature=MissingKey;
+        Heading->SetText(FText::FromString(TEXT("ENCOUNTER")));
+        Feedback->SetText(FText::FromString(CombatFailure(Error)));
+        Resources->SetText(FText::GetEmpty());
+        HealthBar->SetVisibility(ESlateVisibility::Collapsed);
+        UltimateBar->SetVisibility(ESlateVisibility::Collapsed);
+        LiveButtons.Reset(); Targets->ClearChildren(); Commands->ClearChildren(); AddRecoveryControls(); return;
+    }
+    Signature=Key;
+    ApplyCombatLayout(WorldMode?EBattleSurface::World:EBattleSurface::Turn);
     if (WorldMode) bEditingTactics=false;
     if (TimelineFrame)
     {
@@ -706,10 +853,9 @@ void UOGNativeBattleWidget::Refresh()
             bShowingRulerCommands?(Unit.IsLivingFieldTarget()||bCommandReserve):
                 Own&&(bDefeatedAlly||(Unit.IsAlive()&&Embodied)),Selected,Meter,StatusLabel);
     }
-    const bool Portrait=ViewWidth<ViewHeight;
-    const float Available=FMath::Max(180.f,ViewWidth*(WorldMode&&!Portrait?.40f:.96f)-32.f);
+    const float Available=CommandContentWidth;
     Commands->SetWrapSize(Available);
-    const float Width=Portrait?Available:WorldMode?FMath::Max(88.f,(Available-8.f)/2.f):FMath::Max(180.f,(Available-16.f)/3.f);
+    const float Width=Available>=264.f?(Available-8.f)*.5f:Available;
     if (bShowingRulerCommands)
     {
         TArray<FOGRulerTurnCommandView> Views;
@@ -1165,13 +1311,13 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
 void UOGNativeBattleWidget::NativeTick(const FGeometry& Geometry,float DeltaSeconds)
 {
     Super::NativeTick(Geometry,DeltaSeconds);
-    const auto Size=Geometry.GetLocalSize(); ViewWidth=Size.X; ViewHeight=Size.Y;
-    // Changing Canvas anchors every frame invalidates layout and can
-    // interrupt gamepad focus on Android. Re-anchor only when the screen
-    // actually changes between portrait and landscape.
-    ApplyCombatLayout(bWorldCombatLayout);
+    const auto Size=BattleCanvas?BattleCanvas->GetCachedGeometry().GetLocalSize():Geometry.GetLocalSize();
+    const bool bMeasured=Size.X>1.f && Size.Y>1.f && FMath::IsFinite(Size.X) && FMath::IsFinite(Size.Y);
+    const bool bChanged=bMeasured && (FMath::Abs(Size.X-ViewWidth)>=.5f || FMath::Abs(Size.Y-ViewHeight)>=.5f);
+    const bool bMirror=(AppliedSurface==EBattleSurface::World || AppliedSurface==EBattleSurface::Turn) &&
+        Character.IsValid() && Character->GetLeftHandedControls();
     RefreshElapsed+=DeltaSeconds;
-    if (RefreshElapsed>=.2f)
+    if (RefreshElapsed>=.2f || bChanged || bMirror!=bAppliedMirror)
     {
         // Do not destroy a native button underneath a player's held touch.
         // On release ActivatePresented still validates the live battle,
@@ -1179,6 +1325,14 @@ void UOGNativeBattleWidget::NativeTick(const FGeometry& Geometry,float DeltaSeco
         LiveButtons.RemoveAll([](const auto& Button){return !Button.IsValid();});
         if (!LiveButtons.ContainsByPredicate([&](const auto& Button)
             { return Button.IsValid() && Button->PresentedSignature==Signature && Button->IsPressed(); }))
-        { RefreshElapsed=0; Refresh(); }
+        {
+            if (bMirror!=bAppliedMirror) Signature.Reset();
+            if (bChanged)
+            {
+                ViewWidth=static_cast<float>(Size.X); ViewHeight=static_cast<float>(Size.Y);
+                Signature.Reset();
+            }
+            RefreshElapsed=0; Refresh();
+        }
     }
 }

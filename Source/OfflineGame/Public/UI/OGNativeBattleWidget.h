@@ -19,6 +19,8 @@ class UScrollBox;
 class UWrapBox;
 class UVerticalBox;
 class UCanvasPanelSlot;
+class UCanvasPanel;
+class USizeBox;
 struct FOGNativeBattleCommandSet;
 
 UCLASS()
@@ -52,6 +54,7 @@ public:
     void ActivatePresented(const UOGNativeBattleButton& Button);
     void CloseTurnInspection();
     bool TryDismissInspection();
+    bool CoversCombatPoint(const FVector2D& NormalizedPoint) const;
 protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
@@ -59,7 +62,8 @@ protected:
     virtual FReply NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key) override;
 private:
     void Refresh();
-    void ApplyCombatLayout(bool WorldCombat);
+    enum class EBattleSurface : uint8 { Turn, World, Formation, Tactics, Result, Recovery };
+    void ApplyCombatLayout(EBattleSurface Surface);
     FString OwnedCombatantName(const FOGCombatUnitState& Unit,const UOGGate12RulerSessionSubsystem& Session) const;
     FString OwnedEffects(const FOGTurnBattle& Battle,const FOGCombatUnitState& Unit) const;
     FString CombatFailure(const FString& Diagnostic) const;
@@ -128,21 +132,29 @@ private:
     UPROPERTY(Transient) TObjectPtr<UProgressBar> UltimateBar;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> Feedback;
     UPROPERTY(Transient) TObjectPtr<UScrollBox> Targets;
-    UPROPERTY(Transient) TObjectPtr<UBorder> TimelineFrame;
+    UPROPERTY(Transient) TObjectPtr<UWidget> TimelineFrame;
+    UPROPERTY(Transient) TObjectPtr<UWidget> TargetFrame;
+    UPROPERTY(Transient) TObjectPtr<UWidget> HeaderFrame;
+    UPROPERTY(Transient) TObjectPtr<UWidget> ActionFrame;
+    UPROPERTY(Transient) TObjectPtr<UCanvasPanel> BattleCanvas;
+    UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> TargetPanelSlot;
+    UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> TimelinePanelSlot;
+    UPROPERTY(Transient) TObjectPtr<UScrollBox> DetailScroll;
+    UPROPERTY(Transient) TObjectPtr<UScrollBox> FeedbackScroll;
+    UPROPERTY(Transient) TObjectPtr<USizeBox> FeedbackBounds;
     UPROPERTY(Transient) TObjectPtr<UScrollBox> Timeline;
     UPROPERTY(Transient) TObjectPtr<UScrollBox> ActionScroll;
     UPROPERTY(Transient) TObjectPtr<UWrapBox> Commands;
     UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> ActionPanelSlot;
     UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> HeaderPanelSlot;
-    bool bWorldCombatLayout=false;
-    bool bAppliedWorldLayout=false;
-    bool bAppliedTacticsLayout=false;
+    EBattleSurface AppliedSurface=EBattleSurface::Turn;
+    FIntPoint AppliedExtent=FIntPoint::ZeroValue;
+    float CommandContentWidth=0,TargetContentWidth=0;
+    bool bAppliedMirror=false;
     FOGEntityId DismissedResultReceipt;
     FString Signature;
     FString LastActionMessage;
     float RefreshElapsed=0;
-    float ViewWidth=0;
-    float ViewHeight=0;
-    bool bActionAnchorsApplied=false;
-    bool bActionPortraitLayout=false;
+    float ViewWidth=720;
+    float ViewHeight=500;
 };

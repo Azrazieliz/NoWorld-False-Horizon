@@ -1,4 +1,5 @@
 #include "UI/OGMobileSettingsOverlay.h"
+#include "UI/OGNativeBattleWidget.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "World/OGWorldExplorationPoint.h"
 #include "Blueprint/WidgetTree.h"
@@ -136,6 +137,7 @@ void UOGMobileSettingsOverlay::SubmitReview(bool bCancel)
 
 bool AOGWorldPresentationHud::CoversFieldReview(const FVector2D& NormalizedPoint) const
 {
+    if (NativeBattleWidget && NativeBattleWidget->CoversCombatPoint(NormalizedPoint)) return true;
     return ReviewedExploration.ReviewStep>0 && MobileSettingsOverlay &&
         MobileSettingsOverlay->CoversReviewPoint(NormalizedPoint);
 }

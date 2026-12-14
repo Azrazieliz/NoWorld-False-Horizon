@@ -142,7 +142,7 @@ void UOGNativeBattleWidget::RenderFormationInspection(const FOGTurnBattle& Battl
     const auto& State = Battle.GetState();
     const FString Key = TEXT("formation/") + State.BattleId.ToString() + InspectedUnit.ToString() +
         LexToString(Battle.GetLog().GetNextSequence()) + (bInspectDeepReserves ? TEXT("/deep") : TEXT("/next")) +
-        LexToString(FMath::RoundToInt(ViewWidth));
+        LexToString(FMath::RoundToInt(ViewWidth))+TEXT("x")+LexToString(FMath::RoundToInt(ViewHeight));
     if (Signature == Key) return;
     Signature = Key;
     LiveButtons.Reset();
@@ -156,7 +156,7 @@ void UOGNativeBattleWidget::RenderFormationInspection(const FOGTurnBattle& Battl
     if (UltimateBar) UltimateBar->SetVisibility(ESlateVisibility::Collapsed);
     if (TimelineFrame) TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
 
-    const float Width = FMath::Max(200.f, ViewWidth * .92f - 32.f);
+    const float Width=CommandContentWidth;
     Commands->SetWrapSize(Width);
     AddButton(Commands, TEXT("Return to battle"), FString(), TEXT("formation_close"), INDEX_NONE, true, false, Width);
     AddButton(Commands, bInspectDeepReserves ? TEXT("Show immediate reserves") : TEXT("Show all reserves"),
