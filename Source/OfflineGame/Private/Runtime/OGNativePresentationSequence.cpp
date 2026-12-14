@@ -1,6 +1,7 @@
 #include "Runtime/OGNativePresentationSequence.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
+#include "Combat/OGTurnContactActionComponent.h"
 #include "Interaction/OGInteractionParticipantComponent.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Engine/AssetManager.h"
@@ -88,6 +89,8 @@ bool UOGNativePresentationSequenceDefinition::ValidateDefinition_Implementation(
         if (Rule.RuleId.IsNone() || Rule.MotionAction.IsNone() || Ids.Contains(Rule.RuleId) || Selectors.Contains(Selector) ||
             !FMath::IsFinite(Rule.ShortenedCameraSeconds) || Rule.ShortenedCameraSeconds<0)
         { Error=TEXT("Presentation routes require unique stable IDs, unambiguous semantic source selection and finite timing."); return false; }
+        if (Rule.bFrameStagedTurnGroup && !Rule.bCameraEnabled)
+        { Error=TEXT("A staged turn group requires an enabled native camera."); return false; }
         if (Rule.bCameraEnabled && !Rule.Camera.Validate(Error)) return false;
         TSet<FName> Cues;
         for (const auto& Cue:Rule.AudioCues)
@@ -250,7 +253,16 @@ void UOGNativePresentationSequenceReceiver::BeginSequence(uint64 Generation,bool
     {
         const auto Director=Camera;
         FGuid Candidate;
-        const bool bRequested=Director->Request(this,Controller,{GetOwner()},Rule->Camera,RetainedSource,Candidate,Error);
+        // Motion-start delegates fire before StartImmediateCombatAction has
+        // installed its active receipt. Defer, never infer an action from a clip.
+        bool bRequested=false;
+        if (Rule->bFrameStagedTurnGroup)
+        {
+            auto* Contact=GetOwner()?GetOwner()->FindComponentByClass<UOGTurnContactActionComponent>():nullptr;
+            if (Contact && Contact->IsAwaitingAuthoredContact())
+            { PendingTurnContact=Contact; PendingTurnReceipt=Contact->GetPendingActionReceipt(); }
+        }
+        else bRequested=Director->Request(this,Controller,{GetOwner()},Rule->Camera,RetainedSource,Candidate,Error);
         if (!IsSequenceCurrent(Epoch))
         {
             if (Director.IsValid() && Candidate.IsValid()) Director->Release(Candidate,this,true);
@@ -363,6 +375,27 @@ void UOGNativePresentationSequenceReceiver::AdvanceSequence(bool Initial,bool La
     const double Cycles=Looping?FMath::FloorToDouble(Time/SourceDuration):0.;
     if (!FMath::IsFinite(Cycles) || Cycles>=static_cast<double>(MAX_int64)) { EndSequence(true,true); return; }
     const double Phase=Looping?FMath::Fmod(Time,SourceDuration):FMath::Min(Time,SourceDuration);
+    if (!Initial && !CompletedSourceTime.IsSet() && !Paused && PendingTurnReceipt.IsValid())
+    {
+        const auto Contact=PendingTurnContact;
+        const auto Receipt=PendingTurnReceipt;
+        PendingTurnReceipt={}; PendingTurnContact.Reset();
+        const auto Director=Camera;
+        if (Contact.IsValid() && Contact->GetPendingActionReceipt()==Receipt && Motion->GetActiveCombatReceipt()==Receipt &&
+            ActiveGeneration==Motion->GetPlaybackGeneration() && Director.IsValid() && CameraAllowed(Rule) &&
+            (!Rule.bCinematic || CinematicPolicy!=TEXT("shortened") || Time<Rule.ShortenedCameraSeconds))
+        {
+            FGuid Candidate; FString CameraError;
+            const bool bRequested=Director->RequestTurn(this,Viewer.Get(),Contact.Get(),Motion.Get(),Rule.Camera,
+                RetainedSource,Candidate,CameraError);
+            if (!IsSequenceCurrent(Epoch))
+            {
+                if (Director.IsValid() && Candidate.IsValid()) Director->Release(Candidate,this,true);
+                return;
+            }
+            if (bRequested) CameraHandle=Candidate;
+        }
+    }
     if (Camera.IsValid() && CameraHandle.IsValid())
     {
         bCameraPresented|=Camera->WasPresented(CameraHandle,this);
@@ -457,7 +490,7 @@ void UOGNativePresentationSequenceReceiver::EndSequence(bool Interrupted,bool Im
         bCameraPresented|=Camera->WasPresented(CameraHandle,this);
         Camera->Release(CameraHandle,this,Immediately);
     }
-    CameraHandle.Invalidate();
+    CameraHandle.Invalidate(); PendingTurnReceipt={}; PendingTurnContact.Reset();
     if (!Interrupted && bCameraPresented) MarkCinematicViewed();
     RetireAudio(false,Interrupted,Immediately);
     ActiveRule=INDEX_NONE; ActiveGeneration=0; SourceDuration=0; CueCycles.Reset();
@@ -480,6 +513,12 @@ void UOGNativePresentationSequenceReceiver::ApplyProfile(const FOGPlayerProfileS
     if (ChangedPrivacy) { ++SequenceEpoch; RetireAudio(true,true,true); }
     if (!bEnding && Prepared && Prepared->Rules.IsValidIndex(ActiveRule) && !CameraAllowed(Prepared->Rules[ActiveRule]) && Camera.IsValid())
     { Camera->Release(CameraHandle,this,true); CameraHandle.Invalidate(); }
+}
+bool UOGNativePresentationSequenceReceiver::ClaimsFraming(const UOGSharedMotionControllerComponent& SourceMotion) const
+{
+    if (!IsActive() || !Prepared || bReleasing || bEnding || Motion.Get()!=&SourceMotion || !SourceMotion.IsPlayingAction()) return false;
+    const auto* Rule=Prepared->Select(SourceMotion.CurrentAction,SourceMotion.CurrentSourceClipId);
+    return Rule && Rule->bCameraEnabled;
 }
 bool UOGNativePresentationSequenceReceiver::CameraAllowed(const FOGNativePresentationSequenceRule& Rule) const
 {

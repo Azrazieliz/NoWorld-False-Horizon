@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Camera/CameraModifier.h"
+#include "Core/OGEntityId.h"
 #include "Camera/CameraTypes.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Runtime/OGPlayerProfileSettings.h"
@@ -9,6 +10,8 @@
 
 class FOGDefinitionConsumerLease;
 class UOGGameCoreSubsystem;
+class UOGTurnContactActionComponent;
+class UOGSharedMotionControllerComponent;
 class UOGNativeCameraDirector;
 class APlayerController;
 class APlayerCameraManager;
@@ -93,6 +96,11 @@ public:
     bool Request(UObject* Owner,APlayerController* Controller,const TArray<AActor*>& Subjects,
         const FOGNativeCameraProfile& Profile,const TSharedPtr<FOGDefinitionConsumerLease>& Source,
         FGuid& OutHandle,FString& Error);
+    /** A view of an already staged, actually visible group. Never expands a
+     * request into new recipients or supplies a combat result. */
+    bool RequestTurn(UObject* Owner,APlayerController* Controller,UOGTurnContactActionComponent* Contact,
+        UOGSharedMotionControllerComponent* Motion,const FOGNativeCameraProfile& Profile,
+        const TSharedPtr<FOGDefinitionConsumerLease>& Source,FGuid& OutHandle,FString& Error);
     bool UpdateSourceTime(const FGuid& Handle,const UObject* Owner,double SourceSeconds);
     void Release(const FGuid& Handle,const UObject* Owner,bool bImmediately=false);
     void ReleaseAll(const UObject* Owner,bool bImmediately=false);
@@ -111,6 +119,11 @@ private:
         TWeakObjectPtr<AActor> ViewTarget;
         TArray<TWeakObjectPtr<AActor>> Subjects;
         FOGNativeCameraProfile Profile;
+        TWeakObjectPtr<UOGTurnContactActionComponent> Contact;
+        TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
+        FOGEntityId Battle,Receipt,Acting;
+        TArray<FOGEntityId> Targets,SubjectUnits;
+        uint64 MotionGeneration=0;
         TSharedPtr<FOGDefinitionConsumerLease> Source;
         FRotator ControlRotation=FRotator::ZeroRotator;
         double SourceSeconds=0;
@@ -153,6 +166,7 @@ private:
     void ApplyProfile(const FOGPlayerProfileSettings& Profile);
     void ReleaseCanonicalPresentation();
     bool HasViewOwnership(const FRequest& Request) const;
+    bool HasTurnWitness(const FRequest& Request,bool bCheckVisibility=false) const;
     void RemoveExpiredRequests();
     bool EnsureModifier(APlayerController& Controller);
 };

@@ -39,6 +39,8 @@ struct OFFLINEGAME_API FOGNativePresentationSequenceRule
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RequiredSourceClip;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCameraEnabled=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeCameraProfile Camera;
+    /** Require the exact staged cast and its actual visible recipient bodies. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bFrameStagedTurnGroup=false;
     /** Opt into the existing player cinematic repeat/Auto preference. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCinematic=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPrivacySensitiveCamera=false;
@@ -74,6 +76,9 @@ public:
     virtual bool PrepareDefinition_Implementation(UDataAsset*,const FOGDefinitionBindingContext&,FString&) override;
     virtual void ActivateDefinition_Implementation() override;
     virtual void ReleaseDefinition_Implementation() override;
+    /** A source-authored shot owns the choice to play or to stay silent.
+     * Generic combat framing cannot bypass privacy, repeat or viewer policy. */
+    bool ClaimsFraming(const UOGSharedMotionControllerComponent& SourceMotion) const;
     UPROPERTY(BlueprintReadOnly) FString Status;
 protected:
     virtual void TickComponent(float,ELevelTick,FActorComponentTickFunction*) override;
@@ -111,6 +116,8 @@ private:
     TSharedPtr<FStreamableHandle> Preload;
     FDelegateHandle MotionStartHandle,MotionFinishHandle,CoreReleaseHandle,ProfileHandle;
     FGuid CameraHandle;
+    TWeakObjectPtr<class UOGTurnContactActionComponent> PendingTurnContact;
+    FOGEntityId PendingTurnReceipt;
     struct FOwnedAudio
     {
         FName Event;

@@ -2,6 +2,9 @@
 
 #include "Camera/PlayerCameraManager.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "Animation/OGSharedMotionControllerComponent.h"
+#include "Combat/OGTurnContactActionComponent.h"
+#include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Components/MeshComponent.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Engine/GameInstance.h"
@@ -333,6 +336,92 @@ bool UOGNativeCameraDirector::Request(UObject* Owner,APlayerController* Controll
     OutHandle=Candidate->Handle; Requests.Add(Candidate); ++CameraEpoch;
     return true;
 }
+bool UOGNativeCameraDirector::RequestTurn(UObject* Owner,APlayerController* Controller,
+    UOGTurnContactActionComponent* Contact,UOGSharedMotionControllerComponent* Motion,const FOGNativeCameraProfile& Profile,
+    const TSharedPtr<FOGDefinitionConsumerLease>& Source,FGuid& OutHandle,FString& Error)
+{
+    OutHandle.Invalidate(); Error.Reset();
+    if (!IsInGameThread() || !IsValid(Owner) || !IsValid(Controller) || !IsValid(Contact) || !IsValid(Motion) ||
+        !IsValid(Contact->GetOwner()) || Contact->GetOwner()!=Motion->GetOwner() || Contact->GetWorld()!=GetWorld() ||
+        !Contact->IsAwaitingAuthoredContact() || !Motion->IsPlayingAction() || Controller->GetWorld()!=GetWorld() ||
+        !Controller->IsLocalController() || !Controller->GetPawn() || !IsWorldPresentation(GetWorld())) return false;
+    auto* Actor=Contact->GetOwner();
+    const auto* Binding=Actor->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
+    const auto Battle=Contact->GetPendingBattleId();
+    const auto Receipt=Contact->GetPendingActionReceipt();
+    const uint64 Generation=Motion->GetPlaybackGeneration();
+    if (!Binding || !Battle.IsValid() || !Receipt.IsValid() || Contact->IsRulerCommandStagedFor(Battle) ||
+        Motion->GetActiveCombatReceipt()!=Receipt || Actor->IsHidden()) return false;
+    const auto Acting=Binding->GetBoundUnitId();
+    const auto* Staged=Contact->ReadStagedAction(Battle,Acting);
+    if (!Staged || Staged->ActionId!=Receipt) return false;
+    // Canonical binding checks may publish a changed body. Copy the staged
+    // target order and profile before any such callback and verify again after.
+    const auto Targets=Staged->TargetUnitIds;
+    const auto Retained=Source;
+    const auto Cut=Profile;
+    const uint64 Before=CameraEpoch;
+    const TWeakObjectPtr<APawn> Observer=Controller->GetPawn();
+    if (!Binding->IsCurrentPhysicalBodyFor(Battle,Acting)) return false;
+    TArray<AActor*> Participants{Actor};
+    TArray<FOGEntityId> SubjectUnits{Acting};
+    TSet<FOGEntityId> Bound; Bound.Add(Acting);
+    for (const auto& Unit:Targets)
+    {
+        if (!Unit.IsValid()) return false;
+        if (Bound.Contains(Unit)) continue;
+        auto* Target=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),Battle,Unit);
+        if (!IsValid(Target) || Target->IsHidden() || Target==Actor) return false;
+        Participants.Add(Target); SubjectUnits.Add(Unit); Bound.Add(Unit);
+    }
+    if (Before!=CameraEpoch || !IsValid(Owner) || !IsValid(Controller) || !Observer.IsValid() ||
+        Observer.Get()!=Controller->GetPawn() || !IsValid(Contact) || !IsValid(Motion) ||
+        Contact->GetPendingActionReceipt()!=Receipt || Generation!=Motion->GetPlaybackGeneration() ||
+        !Request(Owner,Controller,Participants,Cut,Retained,OutHandle,Error)) return false;
+    const auto Shot=FindRequest(OutHandle,Owner);
+    if (!Shot) { OutHandle.Invalidate(); return false; }
+    Shot->Contact=Contact; Shot->Motion=Motion; Shot->MotionGeneration=Generation;
+    Shot->Battle=Battle; Shot->Receipt=Receipt; Shot->Acting=Acting; Shot->Targets=Targets;
+    Shot->SubjectUnits=MoveTemp(SubjectUnits);
+    if (!HasViewOwnership(*Shot) || !HasTurnWitness(*Shot,true))
+    {
+        Release(OutHandle,Owner,true); OutHandle.Invalidate(); return false;
+    }
+    return true;
+}
+
+bool UOGNativeCameraDirector::HasTurnWitness(const FRequest& Shot,bool bCheckVisibility) const
+{
+    const auto* Contact=Shot.Contact.Get();
+    const auto* Motion=Shot.Motion.Get();
+    const auto* Viewer=Shot.Controller.Get();
+    const auto* Observer=Shot.Pawn.Get();
+    if (!Contact || !Motion || !Observer || !Viewer || Shot.Subjects.IsEmpty() ||
+        Contact->GetOwner()!=Shot.Subjects[0].Get() || Motion->GetOwner()!=Contact->GetOwner() ||
+        Motion->GetPlaybackGeneration()!=Shot.MotionGeneration || Motion->GetActiveCombatReceipt()!=Shot.Receipt ||
+        !Motion->IsPlayingAction() || Contact->GetPendingActionReceipt()!=Shot.Receipt ||
+        Contact->GetPendingBattleId()!=Shot.Battle || Contact->IsRulerCommandStagedFor(Shot.Battle)) return false;
+    const auto* Action=Contact->ReadStagedAction(Shot.Battle,Shot.Acting);
+    if (!Action || Action->ActionId!=Shot.Receipt || Action->TargetUnitIds!=Shot.Targets) return false;
+    if (Shot.SubjectUnits.Num()!=Shot.Subjects.Num()) return false;
+    FVector Eye=FVector::ZeroVector; FRotator Rotation;
+    if (bCheckVisibility)
+    {
+        Observer->GetActorEyesViewPoint(Eye,Rotation);
+        if (!Eye.IsFinite()) return false;
+    }
+    // Permission comes from the actual observer, never the cinematic lens.
+    for (int32 Index=0;Index<Shot.Subjects.Num();++Index)
+    {
+        const auto* Subject=Shot.Subjects[Index].Get();
+        if (!Subject || Subject->IsHidden() || Subject->IsActorBeingDestroyed()) return false;
+        const auto* Binding=Subject->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
+        if (!Binding || !Binding->IsBoundTo(Shot.Battle,Shot.SubjectUnits[Index]) ||
+            (bCheckVisibility && Subject!=Observer && !Viewer->LineOfSightTo(Subject,Eye))) return false;
+    }
+    return true;
+}
+
 TSharedPtr<UOGNativeCameraDirector::FRequest> UOGNativeCameraDirector::FindRequest(const FGuid& Handle,const UObject* Owner) const
 {
     if (!Handle.IsValid() || !Owner) return {};
@@ -351,7 +440,7 @@ bool UOGNativeCameraDirector::HasViewOwnership(const FRequest& Request) const
     if (Request.Profile.bYieldToManualLook && ChangedLook(*Controller,Request.ControlRotation)) return false;
     for (const auto& Subject:Request.Subjects)
         if (!Subject.IsValid() || Subject->GetWorld()!=GetWorld() || Subject->IsHidden()) return false;
-    return true;
+    return !Request.Receipt.IsValid() || HasTurnWitness(Request);
 }
 
 bool UOGNativeCameraDirector::IsResident(const FRequest& Shot) const
@@ -479,6 +568,7 @@ void UOGNativeCameraDirector::Apply(APlayerController* Controller,float DeltaSec
         Views.Add(Controller,MoveTemp(PreviousView));
         return;
     }
+    if (Best->Receipt.IsValid() && !HasTurnWitness(*Best,true)) return;
     TArray<AActor*> Subjects;
     for (const auto& Subject:Best->Subjects) Subjects.Add(Subject.Get());
     FMinimalViewInfo Target; FString Error;

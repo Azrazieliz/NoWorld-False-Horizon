@@ -2527,60 +2527,9 @@ void AOGWorldPrototypeCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& O
         OutResult.PostProcessSettings.bOverride_MotionBlurAmount = true;
         OutResult.PostProcessSettings.MotionBlurAmount = 0.f;
     }
-    if (IsLocallyControlled() && !bReducedMotion && GetWorld() && GetWorld()->IsGameWorld())
-    {
-        const auto* Ultimate = UltimateCameraContact.Get();
-        const bool bUltimate = Ultimate && UltimateCameraReceipt.IsValid() &&
-            Ultimate->GetPendingActionReceipt() == UltimateCameraReceipt;
-        const float Weight = bUltimate ? ReadUltimateCameraWeight() : 1.f;
-        const auto* Contact = bUltimate ? Ultimate : FindComponentByClass<UOGTurnContactActionComponent>();
-        if (Contact && Contact->IsAwaitingAuthoredContact() && Weight > 0.f)
-        {
-            const FOGEntityId Battle = Contact->GetPendingBattleId();
-            const FOGEntityId Focus = Contact->GetPendingPrimaryTarget();
-            const AActor* Source = Contact->GetOwner();
-            const AActor* Target = Battle.IsValid() && Focus.IsValid()
-                ? UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), Battle, Focus) : nullptr;
-            if (Source && (bUltimate || (IsValid(Target) && Target != Source)))
-            {
-                FVector SourceCenter, SourceExtent, Center, Extent;
-                if (bUltimate) Source->GetActorBounds(false, SourceCenter, SourceExtent);
-                else
-                {
-                    SourceCenter = GetActorLocation() + FVector(0.f, 0.f, 86.f);
-                    SourceExtent = FVector::ZeroVector;
-                }
-                if (IsValid(Target)) Target->GetActorBounds(false, Center, Extent);
-                else
-                {
-                    Center = SourceCenter;
-                    Extent = SourceExtent;
-                }
-                const FVector PhysicalFocus = FMath::Lerp(SourceCenter,
-                    Center + FVector(0.f, 0.f, Extent.Z * .35f), .54f);
-                const FVector Aim = PhysicalFocus - OutResult.Location;
-                if (Aim.SizeSquared() > FMath::Square(60.f))
-                {
-                    FRotator Desired = Aim.Rotation();
-                    Desired.Pitch = FMath::Clamp(Desired.Pitch, WorldCameraPitchMin, WorldCameraPitchMax);
-                    if (bUltimate)
-                    {
-                        OutResult.Rotation = FQuat::Slerp(OutResult.Rotation.Quaternion(),
-                            Desired.Quaternion(), .65f * Weight).Rotator();
-                        bUltimateCameraShown = true;
-                    }
-                    else
-                    {
-                        OutResult.Rotation = FMath::RInterpTo(OutResult.Rotation, Desired,
-                            FMath::Max(0.f, DeltaTime), 4.5f);
-                    }
-                    const float Separation = FVector::Dist(SourceCenter, Center);
-                    const float FovDelta = FMath::Clamp((Separation - 350.f) / 300.f, 0.f, 6.f);
-                    OutResult.FOV = FMath::Min(110.f, OutResult.FOV + FovDelta * Weight);
-                }
-            }
-        }
-    }
+    // Keep the underlying spring arm authoritative. Authored and contact
+    // framing share one local camera arbiter, never two successive POV edits.
+    RefreshTurnContactCamera();
     // Keep spring-arm collision intact. Hide the owner's body only when the
     // collision-shortened view is inside its silhouette; restore on retreat.
     const FVector RelativeCamera = OutResult.Location - GetActorLocation();

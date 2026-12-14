@@ -979,7 +979,9 @@ private:
     void RefreshFoundationTouchInterfaceIfNeeded();
     void LoadControlProfile();
     void ApplyCinematicPreferences(const FString& Json);
-    float ReadUltimateCameraWeight() const;
+    void RefreshTurnContactCamera();
+    void RetireTurnContactCamera(bool bImmediately);
+    bool WantsUltimateCamera(double SourceSeconds) const;
     bool LoadMutablePlayerProfile(FOGPlayerProfileSettings& OutProfile) const;
     void SaveMutablePlayerProfileAndApply(const FOGPlayerProfileSettings& Profile);
     void ApplyAudioAndSubtitlePresentationSettings();
@@ -1042,7 +1044,11 @@ private:
     TWeakObjectPtr<UOGTurnContactActionComponent> UltimateCameraContact;
     FOGEntityId UltimateCameraReceipt;
     FString UltimateCameraKey;
-    float UltimateCameraStart = 0.f;
+    TWeakObjectPtr<UOGTurnContactActionComponent> TurnCameraContact;
+    FGuid TurnCameraHandle;
+    FOGEntityId TurnCameraReceipt;
+    uint64 TurnCameraGeneration=0;
+    bool bTurnCameraRetired=false;
     bool bUltimateCameraInAuto = false;
     bool bUltimateCameraShown = false;
     bool bAutoDownload = true;
