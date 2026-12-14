@@ -860,6 +860,7 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
             AddAction(Content,TEXT("CONTINUE YOUR JOURNEY"),TEXT("restore-ruler"));
             AddAction(Content,TEXT("CREATE YOUR RULER"),TEXT("create-ruler"));
         }
+        AddAction(Content,TEXT("BACKUPS & RECOVERY"),TEXT("records/recovery"));
         BuildNav();
         return;
     }
@@ -1545,7 +1546,11 @@ void UOGGate12NativeRulerWidget::BuildRecords()
     }
     if (RecordsSection==4) { BuildContentPackages(*Session); return; }
     AddAction(Content, TEXT("QUEST JOURNAL"), TEXT("narrative/open"));
-    if (RecordsSection<0) AddAction(Content,TEXT("CONTENT LIBRARY"),TEXT("records/packages"));
+    if (RecordsSection<0)
+    {
+        AddAction(Content,TEXT("CONTENT LIBRARY"),TEXT("records/packages"));
+        AddAction(Content,TEXT("BACKUPS & RECOVERY"),TEXT("records/recovery"));
+    }
 
     // Frozen Gate10 Records: a 2x2 native UMG section board with independent
     // real buttons and a canonical detail panel. The illustrated mockup
@@ -2032,6 +2037,15 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    if (Action==TEXT("records/recovery"))
+    {
+        auto* Hud=GetOwningPlayer()?Cast<AOGWorldPresentationHud>(GetOwningPlayer()->GetHUD()):nullptr;
+        if (Hud && Hud->ShowNativeRecoveryFromRuler()) return;
+        PlayerActionContext=TEXT("recovery");
+        LastUiError=TEXT("The World recovery presentation is unavailable.");
+        BuildCurrentPage();
+        return;
+    }
     if (!Session)
     {
         ResetInventoryUi();

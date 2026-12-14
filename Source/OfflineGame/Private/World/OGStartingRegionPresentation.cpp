@@ -2,6 +2,7 @@
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/ScopeExit.h"
 #include "EngineSettings/GameMapsSettings.h"
 #include "Misc/PackageName.h"
 #include "Gacha/OGSharedGachaBannerDefinition.h"
@@ -75,6 +76,8 @@
 #include "Combat/OGTurnContactActionComponent.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "UI/OGGate12NativeOpeningWidget.h"
+#include "UI/OGNativeRecoveryCatalog.h"
+#include "UI/OGNativeWorldRecoveryWidget.h"
 
 #include "UI/OGGate12CharacterVisualCatalog.h"
 #include "UI/OGGate12OwnedWorldCharacterBinding.h"
@@ -6704,6 +6707,65 @@ void AOGWorldPresentationHud::SynchronizeGate12NativeRulerUMG(bool bShouldShow)
     }
 }
 
+FOGRecoveryMenuReply AOGWorldPresentationHud::HandleNativeRecoveryIntent(
+    EOGRecoveryIntent Intent,const FOGBackupCatalogEntry* Selection,bool bConfirm)
+{
+    using E=EOGRecoveryIntent;
+    FOGRecoveryMenuReply Reply;
+    if (bDispatchingNativeRecovery || !NativeRecoveryWidget || !NativeRecoveryWidget->IsInViewport() ||
+        FoundationSurface!=TEXT("ruler") || RulerDestination!=TEXT("records") ||
+        RecordsDestination!=TEXT("recovery") || (OpeningPage!=TEXT("recover") && OpeningPage!=TEXT("import")))
+        return Reply;
+    TGuardValue<bool> InDispatch(bDispatchingNativeRecovery,true);
+    TGuardValue<const FOGBackupCatalogEntry*> Displayed(RecoveryButtonSelection,Selection);
+    const bool bPick=Intent==E::ReviewImport;
+    const bool bRestore=Intent==E::ReviewCopy;
+    const bool bExport=Intent==E::ExportCopy;
+    // Review and Confirm are separate intent types. Never let a double tap
+    // on the first button inherit a pending same-row confirmation.
+    const bool bMatchingReview=bPick?!PendingPickedImportHash.IsEmpty():
+        bRestore && Selection && !PendingBackupRestoreHash.IsEmpty() &&
+        PendingBackupRestoreId.Equals(Selection->BackupId,ESearchCase::CaseSensitive) &&
+        PendingBackupRestorePath.Equals(Selection->BackupPathOrUri,ESearchCase::CaseSensitive) &&
+        PendingBackupRestoreHash.Equals(Selection->ContentHash,ESearchCase::CaseSensitive);
+    if (!bConfirm || !bMatchingReview) ForgetRestoreConfirmation();
+    FoundationStatusMessage.Reset();
+    FName Action=NAME_None;
+    if (bConfirm && !bMatchingReview)
+        FoundationStatusMessage=TEXT("This review expired. Select the backup again.");
+    else if (Intent==E::Back) Action=TEXT("OG.Recovery.BackToOpening");
+    else if (Intent==E::Cancel) FoundationStatusMessage=TEXT("Review closed. Your World has not been replaced.");
+    else if (Intent==E::Create) Action=TEXT("OG.Recovery.CreateBackup");
+    else if (Intent==E::ExportWorld) Action=TEXT("OG.Recovery.ExportCurrent");
+    else if (Intent==E::ChooseImport) Action=TEXT("OG.Recovery.PickImport");
+    else if (Intent==E::ChooseFolder) Action=TEXT("OG.Recovery.ChooseFolder");
+    else if (bPick) Action=TEXT("OG.Recovery.RestorePickedImport");
+    else if (bRestore || bExport)
+    {
+        const FString Token=Selection?BackupCatalogHitBoxToken(Selection->BackupId):FString();
+        if (Selection && !Token.IsEmpty() && OGNativeRecoveryCatalog::IsActionable(*Selection))
+            Action=FName(*((bRestore?TEXT("OG.Recovery.Restore."):TEXT("OG.Recovery.Export."))+Token));
+        else FoundationStatusMessage=TEXT("This copy is no longer available. Review the refreshed list.");
+    }
+    if (!Action.IsNone()) NotifyHitBoxClick(Action);
+    Reply.bReview=!bConfirm && ((bPick && !PendingPickedImportHash.IsEmpty()) ||
+        (bRestore && !PendingBackupRestoreHash.IsEmpty()));
+    if (bConfirm)
+    {
+        // A changed file may have armed a different review in the legacy
+        // handler. Do not retain it or turn an old Confirm into a new review.
+        if (!PendingPickedImportHash.IsEmpty() || !PendingBackupRestoreHash.IsEmpty())
+            FoundationStatusMessage=TEXT("This backup changed. Review the current copy before restoring.");
+        ForgetRestoreConfirmation();
+    }
+    Reply.PickedPath=PickedImportPath;
+    Reply.Feedback=FoundationStatusMessage;
+    if (const auto* Core=ReviewCore.Get())
+        Reply.bMayCapture=Core->IsCoreReady() && FOGOpeningResumeValidation::HasLiveReadableWorld(Core->GetWorldStore(),
+            FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("OfflineGame"),TEXT("WorldState.db")));
+    return Reply;
+}
+
 void AOGWorldPresentationHud::OnGate12NativeOpeningAction(FName Action)
 {
     if (FoundationSurface!=TEXT("opening") || bTerminalTransitionBusy) return;
@@ -6794,7 +6856,10 @@ void AOGWorldPresentationHud::SetFoundationSurface(FName Surface)
         OpeningFeedback.Reset();
     }
     if (Surface != FName(TEXT("ruler")))
+    {
+        SynchronizeNativeWorldRecovery(false);
         SynchronizeGate12NativeRulerUMG(false);
+    }
     if (Surface != FName(TEXT("opening")))
         SynchronizeGate12NativeOpeningUMG(false);
     FoundationSurface = Surface;
@@ -8671,20 +8736,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
         }
         else if (RecordsDestination == FName(TEXT("recovery")))
         {
-            const FString Base =
-                FPaths::Combine(
-                    FPaths::ProjectSavedDir(),
-                    TEXT("OfflineGame"));
-#if PLATFORM_ANDROID
-            const FString ImportedBackupPath = PickedImportPath;
-#else
-            const FString ImportedBackupPath =
-                FPaths::Combine(
-                    Base,
-                    TEXT("Import"),
-                    TEXT("selected_import.db"));
-#endif
-
+            const FString ImportedBackupPath=PickedImportPath;
             FString TransferDetail;
             const FName TransferState =
                 FOGAndroidBackupDocumentBridge::GetTransferState(
@@ -8726,6 +8778,17 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                     RecordY += 48.0f * Scale;
                 };
 
+            if (!PendingPickedImportHash.IsEmpty() || !PendingBackupRestoreHash.IsEmpty())
+            {
+                // Older Canvas fallback: never reuse the initial row's hitbox
+                // as confirmation. The safe choice always comes first.
+                RecoveryAction(TEXT("Keep current World"),TEXT("OG.Recovery.CancelReview"),true);
+                RecoveryAction(PendingPickedImportHash.IsEmpty()
+                    ?TEXT("Confirm replacing the World with the selected copy")
+                    :TEXT("Confirm replacing the World with the selected import"),
+                    TEXT("OG.Recovery.ConfirmReview"),true);
+                return;
+            }
             RecoveryAction(
                 TEXT("Create local recovery snapshot"),
                 FName(TEXT("OG.Recovery.CreateBackup")),
@@ -8752,15 +8815,10 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 TEXT("Import backup from Files..."),
                 FName(TEXT("OG.Recovery.PickImport")),
                 true);
-#if PLATFORM_ANDROID
-            const bool bPickedTransferComplete = FOGAndroidBackupDocumentBridge::HasCompletedImport(ImportedBackupPath);
-#else
-            const bool bPickedTransferComplete = TransferState == FName(TEXT("imported"));
-#endif
+            const bool bPickedTransferComplete=OGNativeRecoveryCatalog::IsImportPick(ImportedBackupPath) &&
+                FOGAndroidBackupDocumentBridge::HasCompletedImport(ImportedBackupPath);
             RecoveryAction(
-                !PendingPickedImportHash.IsEmpty()
-                    ? TEXT("Confirm restore selected import")
-                    : TEXT("Validate and restore selected import"),
+                TEXT("Review selected import"),
                 FName(TEXT("OG.Recovery.RestorePickedImport")),
                 bPickedTransferComplete && !ImportedBackupPath.IsEmpty() &&
                     IFileManager::Get().FileExists(
@@ -8829,7 +8887,10 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                     0.43f * Scale,
                     false);
 
-                const FString BackupToken = BackupCatalogHitBoxToken(Backup.BackupId);
+                const auto* Record=BackupCatalog.FindByPredicate([&](const FOGBackupCatalogEntry& E)
+                    { return E.BackupId.Equals(Backup.BackupId,ESearchCase::CaseSensitive); });
+                const FString BackupToken=Record && OGNativeRecoveryCatalog::IsActionable(*Record)?
+                    BackupCatalogHitBoxToken(Backup.BackupId):FString();
                 const float ActionW = 104.0f * Scale;
                 const float ActionH = 30.0f * Scale;
                 const float ActionY = RecordY + 36.0f * Scale;
@@ -8916,9 +8977,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
             else if (TransferState == FName(TEXT("error")))
             {
                 DrawFoundationText(
-                    FString::Printf(
-                        TEXT("Document transfer failed: %s"),
-                        *TransferDetail),
+                    TEXT("Document transfer failed. Check access and free space, then try again."),
                     SubText,
                     ContentX + 24.0f * Scale,
                     RecordY + 4.0f * Scale,
@@ -8929,7 +8988,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
             else if (!BackupCatalogError.IsEmpty())
             {
                 DrawFoundationText(
-                    FString::Printf(TEXT("Recovery catalog unavailable: %s"), *BackupCatalogError),
+                    TEXT("The backup list could not be read. The original list was preserved."),
                     SubText,
                     ContentX + 24.0f * Scale,
                     RecordY + 4.0f * Scale,
@@ -9177,7 +9236,9 @@ void AOGWorldPresentationHud::DrawHUD()
         Character && Character->IsFoundationSettingsOpen();
     const bool bPauseOpen =
         Character && Character->IsFoundationPauseMenuOpen();
-    SynchronizeUrgentReportOverlay(!bSettingsOpen && !bPauseOpen &&
+    const bool bRecoveryPanelRequested=FoundationSurface==TEXT("ruler") && RulerDestination==TEXT("records") &&
+        RecordsDestination==TEXT("recovery") && (OpeningPage==TEXT("recover") || OpeningPage==TEXT("import"));
+    SynchronizeUrgentReportOverlay(!bRecoveryPanelRequested && !bSettingsOpen && !bPauseOpen &&
         FoundationSurface != TEXT("opening"));
     if (NativeBattleWidget && (!Character || !NativeBattleWidget->IsForCharacter(Character) ||
         FoundationSurface!=TEXT("world") || bSettingsOpen || bPauseOpen || bInteractionMenuOpen ||
@@ -9218,12 +9279,15 @@ void AOGWorldPresentationHud::DrawHUD()
         return;
     }
 
-    const bool bRecoveryPanelRequested = RulerDestination == TEXT("records") &&
-        RecordsDestination == TEXT("recovery") && (OpeningPage == TEXT("recover") || OpeningPage == TEXT("import"));
     const bool bNativeRulerVisible =
         bGate12NativeRulerUMGEnabled && !bSettingsOpen && !bPauseOpen && !bInteractionMenuOpen &&
         !bRecoveryPanelRequested && FoundationSurface == FName(TEXT("ruler"));
     SynchronizeGate12NativeRulerUMG(bNativeRulerVisible);
+    if (SynchronizeNativeWorldRecovery(bRecoveryPanelRequested && !bSettingsOpen && !bPauseOpen && !bInteractionMenuOpen))
+    {
+        SynchronizeMobileSettingsOverlay(nullptr,false);
+        return;
+    }
     if (bNativeRulerVisible && Gate12NativeRulerWidget &&
         Gate12NativeRulerWidget->IsInViewport())
     {
@@ -10868,6 +10932,43 @@ void AOGWorldPresentationHud::DrawHUD()
 void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 {
     Super::NotifyHitBoxClick(BoxName);
+    const bool bRecoveryAction=BoxName.ToString().StartsWith(TEXT("OG.Recovery."));
+    if (NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport() && !bDispatchingNativeRecovery) return;
+    if (bRecoveryAction && (FoundationSurface!=TEXT("ruler") || RulerDestination!=TEXT("records") ||
+        RecordsDestination!=TEXT("recovery"))) return;
+    const bool bCanvasConfirm=BoxName==TEXT("OG.Recovery.ConfirmReview") && !bDispatchingNativeRecovery;
+    if (bCanvasConfirm)
+    {
+        if (!PendingPickedImportHash.IsEmpty()) BoxName=TEXT("OG.Recovery.RestorePickedImport");
+        else if (!PendingBackupRestoreHash.IsEmpty() && !PendingBackupRestoreId.IsEmpty())
+            BoxName=FName(*(TEXT("OG.Recovery.Restore.")+BackupCatalogHitBoxToken(PendingBackupRestoreId)));
+        else return;
+    }
+    else if (BoxName==TEXT("OG.Recovery.CancelReview"))
+    {
+        ForgetRestoreConfirmation();
+        FoundationStatusMessage.Reset();
+        return;
+    }
+    else if (!bDispatchingNativeRecovery && bRecoveryAction &&
+        (!PendingPickedImportHash.IsEmpty() || !PendingBackupRestoreHash.IsEmpty()))
+    {
+        ForgetRestoreConfirmation();
+        FoundationStatusMessage.Reset();
+        return;
+    }
+    ON_SCOPE_EXIT { if (bCanvasConfirm) ForgetRestoreConfirmation(); };
+    const bool bSameImport=BoxName==TEXT("OG.Recovery.RestorePickedImport");
+    const bool bSameCopy=!PendingBackupRestoreId.IsEmpty() && BoxName.ToString().Equals(
+        TEXT("OG.Recovery.Restore.")+BackupCatalogHitBoxToken(PendingBackupRestoreId),ESearchCase::IgnoreCase);
+    if (!bSameImport && !bSameCopy) ForgetRestoreConfirmation();
+    if (bSameCopy) PendingPickedImportHash.Reset();
+    if (bSameImport)
+    {
+        PendingBackupRestoreId.Reset();
+        PendingBackupRestoreHash.Reset();
+        PendingBackupRestorePath.Reset();
+    }
     // Modal controls never leak a second summon or a background navigation click.
     if (FoundationSurface == TEXT("ruler") && RulerDestination == TEXT("gacha") && !GachaOverlay.IsNone())
     {
@@ -11071,7 +11172,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         FString Error;
         if (!FOGAndroidBackupDocumentBridge::ChooseAutomaticBackupFolder(Error))
         {
-            FoundationStatusMessage = Error;
+            FoundationStatusMessage=TEXT("The folder picker could not open. Check Android Files access.");
         }
         return;
     }
@@ -11091,9 +11192,14 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == TEXT("OG.Recovery.BackToOpening"))
     {
-        PendingPickedImportHash.Reset();
-        OpeningPage = TEXT("main");
-        SetFoundationSurface(TEXT("opening"));
+        ForgetRestoreConfirmation();
+        const bool bToRecords=bRecoveryFromRuler;
+        bRecoveryFromRuler=false;
+        OpeningPage=TEXT("main");
+        RecordsDestination=TEXT("hub");
+        FoundationStatusMessage.Reset();
+        SynchronizeNativeWorldRecovery(false);
+        SetFoundationSurface(bToRecords?TEXT("ruler"):TEXT("opening"));
         return;
     }
 
@@ -11108,17 +11214,11 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 FString Error;
                 if (Core->CreateManualRecoverySnapshot(Path, Error))
                 {
-                    FoundationStatusMessage =
-                        FString::Printf(
-                            TEXT("Backup created: %s"),
-                            *FPaths::GetCleanFilename(Path));
+                    FoundationStatusMessage=TEXT("A local recovery copy was saved.");
                 }
                 else
                 {
-                    FoundationStatusMessage =
-                        FString::Printf(
-                            TEXT("Backup failed: %s"),
-                            *Error);
+                    FoundationStatusMessage=TEXT("Could not save a copy. Wait for the World to finish saving and check free space.");
                 }
             }
         }
@@ -11158,22 +11258,20 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                         BackupId,
                         Error))
                 {
-                    FoundationStatusMessage =
-                        FString::Printf(
-                            TEXT("Export preparation failed: %s"),
-                            *Error);
+                    FoundationStatusMessage=TEXT("The World was not ready for export. Check free space and try again.");
                     return;
                 }
 
-                if (!FOGAndroidBackupDocumentBridge::LaunchExport(
-                        StagingPath,
-                        SuggestedName,
-                        Error))
+                TArray<FOGBackupCatalogEntry> Catalog;
+                const bool bLoaded=FOGRecoveryCatalogService::LoadEntries(
+                    FPaths::Combine(Base,TEXT("RecoveryCatalog.json")),Catalog,Error);
+                const auto* Export=bLoaded?Catalog.FindByPredicate([&](const auto& Entry)
+                    { return Entry.BackupId.Equals(BackupId,ESearchCase::CaseSensitive) &&
+                        Entry.BackupPathOrUri.Equals(StagingPath,ESearchCase::CaseSensitive); }):nullptr;
+                if (!Export || !OGNativeRecoveryCatalog::IsActionable(*Export) ||
+                    !FOGAndroidBackupDocumentBridge::LaunchExport(StagingPath,SuggestedName,Error,Export->ContentHash))
                 {
-                    FoundationStatusMessage =
-                        FString::Printf(
-                            TEXT("Document export failed: %s"),
-                            *Error);
+                    FoundationStatusMessage=TEXT("A local copy was prepared, but file export could not start.");
                     return;
                 }
 
@@ -11203,10 +11301,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 Destination,
                 Error))
         {
-            FoundationStatusMessage =
-                FString::Printf(
-                    TEXT("Document import failed: %s"),
-                    *Error);
+            FoundationStatusMessage=TEXT("The backup picker could not open. Check Android Files access.");
         }
         else
         {
@@ -11220,23 +11315,14 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.Recovery.RestorePickedImport")))
     {
-#if PLATFORM_ANDROID
-        const FString Candidate = PickedImportPath;
-        if (Candidate.IsEmpty() ||
+        const FString Candidate=PickedImportPath;
+        if (!OGNativeRecoveryCatalog::IsImportPick(Candidate) ||
             !FOGAndroidBackupDocumentBridge::HasCompletedImport(Candidate))
         {
             PendingPickedImportHash.Reset();
-            FoundationStatusMessage = TEXT("Choose and import a backup document before confirming restore.");
+            FoundationStatusMessage=TEXT("Select a backup document before confirming restore.");
             return;
         }
-#else
-        const FString Candidate =
-            FPaths::Combine(
-                FPaths::ProjectSavedDir(),
-                TEXT("OfflineGame"),
-                TEXT("Import"),
-                TEXT("selected_import.db"));
-#endif
         const FString CandidateHash = FOGRecoveryCatalogService::HashFile(Candidate);
         if (CandidateHash.IsEmpty())
         {
@@ -11245,7 +11331,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
             return;
         }
 
-        if (PendingPickedImportHash != CandidateHash)
+        if (!PendingPickedImportHash.Equals(CandidateHash,ESearchCase::CaseSensitive))
         {
             PendingPickedImportHash = CandidateHash;
             FoundationStatusMessage =
@@ -11270,21 +11356,19 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                         ConfirmedHash,
                         &bReplacementCommitted))
                 {
+                    PickedImportPath.Reset();
                     FoundationStatusMessage =
                         TEXT("Imported backup validated and restored.");
                     ReloadConfiguredApplicationCarrier(this);
                 }
                 else if (bReplacementCommitted)
                 {
-                    FoundationStatusMessage = FString::Printf(
-                        TEXT("Backup restored, but the World could not resume: %s"), *Error);
+                    PickedImportPath.Reset();
+                    FoundationStatusMessage=TEXT("Backup restored, but the World could not reopen. Restart the game before another restore.");
                 }
                 else
                 {
-                    FoundationStatusMessage =
-                        FString::Printf(
-                            TEXT("Import restore failed: %s"),
-                            *Error);
+                    FoundationStatusMessage=TEXT("This backup could not be restored. Check the selected file and available storage.");
                 }
             }
         }
@@ -11307,7 +11391,8 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
             FString Error;
             if (!FOGRecoveryCatalogService::LoadEntries(CatalogPath, Entries, Error))
             {
-                FoundationStatusMessage = Error;
+                ForgetRestoreConfirmation();
+                FoundationStatusMessage=TEXT("The backup list could not be read. No copy was selected.");
                 return;
             }
 
@@ -11323,10 +11408,12 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 }
                 Entry = &Candidate;
             }
-            if (!Entry || Entry->ContentHash.IsEmpty() ||
-                !IFileManager::Get().FileExists(*Entry->BackupPathOrUri))
+            if (!Entry || !OGNativeRecoveryCatalog::IsActionable(*Entry) ||
+                (bDispatchingNativeRecovery && (!RecoveryButtonSelection ||
+                    !OGNativeRecoveryCatalog::IsSameEntry(*Entry,*RecoveryButtonSelection))))
             {
-                FoundationStatusMessage = TEXT("Selected backup is missing or has no recorded content hash.");
+                ForgetRestoreConfirmation();
+                FoundationStatusMessage=TEXT("This backup changed or is no longer available. Review the refreshed list.");
                 return;
             }
 
@@ -11341,7 +11428,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 if (!FOGAndroidBackupDocumentBridge::LaunchExport(
                         Entry->BackupPathOrUri, SuggestedName, Error, Entry->ContentHash))
                 {
-                    FoundationStatusMessage = FString::Printf(TEXT("Backup export failed: %s"), *Error);
+                    FoundationStatusMessage=TEXT("Backup export could not start. Check Android Files access.");
                 }
                 else
                 {
@@ -11359,7 +11446,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
             const FString& BackupId = Entry->BackupId;
             if (!PendingBackupRestoreId.Equals(BackupId, ESearchCase::CaseSensitive) ||
                 !PendingBackupRestorePath.Equals(Entry->BackupPathOrUri, ESearchCase::CaseSensitive) ||
-                PendingBackupRestoreHash != Entry->ContentHash)
+                !PendingBackupRestoreHash.Equals(Entry->ContentHash,ESearchCase::CaseSensitive))
             {
                 PendingBackupRestoreId = BackupId;
                 PendingBackupRestorePath = Entry->BackupPathOrUri;
@@ -11385,13 +11472,11 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
             }
             else if (bReplacementCommitted)
             {
-                FoundationStatusMessage = FString::Printf(
-                    TEXT("Backup restored, but the World could not resume: %s"), *Error);
+                FoundationStatusMessage=TEXT("Backup restored, but the World could not reopen. Restart the game before another restore.");
             }
             else
             {
-                FoundationStatusMessage = Error.IsEmpty() ? TEXT("World restore is unavailable.") :
-                    FString::Printf(TEXT("Restore failed: %s"), *Error);
+                FoundationStatusMessage=TEXT("The selected copy could not be restored. Check the file and available storage.");
             }
             return;
         }
@@ -11476,6 +11561,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     if (BoxName == FName(TEXT("OG.Opening.Recover")))
     {
         RecoveryBackupPage = 0;
+        bRecoveryFromRuler=false;
         OpeningPage = FName(TEXT("recover"));
         RulerDestination = FName(TEXT("records"));
         RecordsDestination = FName(TEXT("recovery"));
@@ -11491,6 +11577,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     if (BoxName == FName(TEXT("OG.Opening.Import")))
     {
         RecoveryBackupPage = 0;
+        bRecoveryFromRuler=false;
         OpeningPage = FName(TEXT("import"));
         RulerDestination = FName(TEXT("records"));
         RecordsDestination = FName(TEXT("recovery"));
@@ -11997,10 +12084,9 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                             // A verified destination may already be canonical even
                             // when old-file cleanup fails. Refresh that actual state.
                             if (!NewInstallUri.IsEmpty()) CachedPackageEntries.Reset();
-                            FoundationStatusMessage =
-                                FString::Printf(
-                                    TEXT("Package move failed: %s"),
-                                    *Error);
+                            FoundationStatusMessage=NewInstallUri.IsEmpty()
+                                ? TEXT("The package could not move. Check the selected storage and free space.")
+                                : TEXT("Storage selection changed; cleanup is incomplete. Keep both copies until verified.");
                         }
                     }
                 }

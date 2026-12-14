@@ -1,4 +1,5 @@
 #include "UI/OGUiViewModelService.h"
+#include "UI/OGNativeRecoveryCatalog.h"
 #include "World/OGWorldRegionManifest.h"
 
 #include "Gacha/OGGachaService.h"
@@ -2014,7 +2015,11 @@ FOGBackupManagerViewModel FOGUiViewModelService::BuildBackupManager(
             Entry.SourceBuildVersion;
         Backup.ValidationState =
             Entry.ValidationState;
-        Backup.SnapshotKind = Entry.BackupId.StartsWith(TEXT("pre_migration:"))
+        // Current automatic and manual snapshots share the world_* filename
+        // shape. Only their catalogued app directories distinguish them.
+        const FName Kind=OGNativeRecoveryCatalog::Kind(Entry);
+        Backup.SnapshotKind = !Kind.IsNone()?Kind:
+            Entry.BackupId.StartsWith(TEXT("pre_migration:"))
             ? FName(TEXT("pre_migration"))
             : Entry.BackupId.StartsWith(TEXT("WorldSnapshot_"))
                 ? FName(TEXT("automatic"))

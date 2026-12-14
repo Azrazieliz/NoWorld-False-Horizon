@@ -48,6 +48,9 @@ struct FOGEcologyItemYield;
 struct FOGWorldEvent;
 class UOGTurnContactActionComponent;
 struct FOGNativeBattleCommandSet;
+struct FOGBackupCatalogEntry;
+struct FOGRecoveryMenuReply;
+enum class EOGRecoveryIntent : uint8;
 
 /** Pure traversal-safety policy shared by runtime and regression tests. */
 struct OFFLINEGAME_API FOGWorldSafetyPolicy
@@ -1171,6 +1174,7 @@ public:
     /** Content-driven World interactions enter the actual native HUD surface. */
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Ruler|UMG")
     bool ShowNativeRulerSurface(FString& OutError);
+    bool ShowNativeRecoveryFromRuler();
     bool HasRetainedOwnedEncounter() const;
     bool ResumeRetainedOwnedEncounter(FString& OutError);
     /** Open the existing native transaction surface for a verified World interaction. */
@@ -1251,6 +1255,13 @@ private:
     TWeakObjectPtr<UOGGameCoreSubsystem> ReviewCore;
     FDelegateHandle ReviewBackgroundHandle, ReviewDeactivateHandle, ReviewReleaseHandle;
     FString OpeningFeedback;
+    UPROPERTY(Transient) TObjectPtr<class UOGNativeWorldRecoveryWidget> NativeRecoveryWidget;
+    bool SynchronizeNativeWorldRecovery(bool bShow);
+    FOGRecoveryMenuReply HandleNativeRecoveryIntent(EOGRecoveryIntent Intent,
+        const FOGBackupCatalogEntry* Selection,bool bConfirm);
+    bool bRecoveryFromRuler=false;
+    bool bDispatchingNativeRecovery=false;
+    const FOGBackupCatalogEntry* RecoveryButtonSelection=nullptr; // only during synchronous HUD dispatch
 
     UFUNCTION()
     void OnGate12NativeOpeningAction(FName Action);

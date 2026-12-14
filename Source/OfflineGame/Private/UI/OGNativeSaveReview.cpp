@@ -7,6 +7,9 @@
 #include "Persistence/OGRecoveryCatalogService.h"
 #include "Persistence/OGWorldStore.h"
 #include "Engine/GameInstance.h"
+#include "GameFramework/PlayerController.h"
+#include "UI/OGGate12NativeRulerWidget.h"
+#include "UI/OGNativeWorldRecoveryWidget.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/Paths.h"
 
@@ -30,6 +33,7 @@ void AOGWorldPresentationHud::ObserveSaveReviews()
 
 void AOGWorldPresentationHud::ReleaseSaveReviews()
 {
+    SynchronizeNativeWorldRecovery(false);
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(ReviewBackgroundHandle);
     FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(ReviewDeactivateHandle);
     ReviewBackgroundHandle.Reset();
@@ -51,6 +55,7 @@ void AOGWorldPresentationHud::ForgetRestoreConfirmation()
 void AOGWorldPresentationHud::InvalidateSaveReviews()
 {
     ForgetRestoreConfirmation();
+    if (NativeRecoveryWidget) NativeRecoveryWidget->InvalidateReview();
     ReviewedClearRuler={};
     if (OpeningPage==TEXT("confirm_clear") || OpeningPage==TEXT("confirm_terminal"))
     {
@@ -81,4 +86,46 @@ bool AOGWorldPresentationHud::ReadClearSubject(FOGEntityId& Ruler) const
     return FOGGate12LocalRulerBootstrap::TryLoad(*Store,Found,Ruler,Error) && Found && Ruler.IsValid() &&
         Ruler==Session->BoundRulerId && Core->ReadLocalContinuity(Life,Error) &&
         Life.bWorldMayContinue && !Life.bMayInitiateNewWorld && !Life.TerminalReceipt.IsValid();
+}
+
+bool AOGWorldPresentationHud::ShowNativeRecoveryFromRuler()
+{
+    if (FoundationSurface!=TEXT("ruler") || !Gate12NativeRulerWidget ||
+        !Gate12NativeRulerWidget->IsInViewport() || bInteractionMenuOpen || bTerminalTransitionBusy) return false;
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (Session && Session->IsBoundToStoredRuler() &&
+        Session->CurrentDestination!=EOGRulerPrimaryDestination::Records) return false;
+    InvalidateSaveReviews();
+    bRecoveryFromRuler=true;
+    RecoveryBackupPage=0;
+    OpeningPage=TEXT("recover");
+    RulerDestination=TEXT("records");
+    RecordsDestination=TEXT("recovery");
+    FoundationStatusMessage.Reset();
+    SynchronizeGate12NativeRulerUMG(false);
+    return true;
+}
+
+bool AOGWorldPresentationHud::SynchronizeNativeWorldRecovery(bool bShow)
+{
+    if (!bShow)
+    {
+        if (NativeRecoveryWidget)
+        {
+            ForgetRestoreConfirmation();
+            NativeRecoveryWidget->Command.Unbind();
+            NativeRecoveryWidget->RemoveFromParent();
+            NativeRecoveryWidget=nullptr;
+        }
+        return false;
+    }
+    if (!PlayerOwner || !PlayerOwner->IsLocalController() || !PlayerOwner->GetLocalPlayer() || !GetWorld()) return false;
+    if (NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport()) return true;
+    ForgetRestoreConfirmation();
+    NativeRecoveryWidget=CreateWidget<UOGNativeWorldRecoveryWidget>(PlayerOwner,UOGNativeWorldRecoveryWidget::StaticClass());
+    if (!NativeRecoveryWidget) return false;
+    NativeRecoveryWidget->Command.BindUObject(this,&AOGWorldPresentationHud::HandleNativeRecoveryIntent);
+    NativeRecoveryWidget->AddToViewport(85);
+    NativeRecoveryWidget->Open(bRecoveryFromRuler,OpeningPage==TEXT("import"));
+    return NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport();
 }
