@@ -1,5 +1,6 @@
 #include "World/OGCivilizationDevelopmentDefinition.h"
 #include "World/OGSettlementCharter.h"
+#include "World/OGSettlementIndustry.h"
 #include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 
@@ -551,6 +552,16 @@ bool FOGCivilizationLogisticsService::BeginCivilizationDevelopment(const FOGEnti
         }
     }
     int64 Allocated = 0;
+    TSet<FName> CharteredRoles;
+    for (const auto& Decision:Definition->Decisions)
+        if (Decision.ProjectDefinitionId.IsValid() && !Decision.SettlementRole.IsNone())
+        {
+            auto* Library=UOGDefinitionLibrary::Get();
+            const auto* Project=Library?Cast<UOGTerritoryProjectDefinition>(Library->Resolve(
+                UOGTerritoryProjectDefinition::DefinitionSystem(),Decision.ProjectDefinitionId)):nullptr;
+            if (!Project) return DevelopmentError(Error,TEXT("A development role lacks its installed Project."));
+            if (Project->IsA<UOGSettlementProjectDefinition>()) CharteredRoles.Add(Decision.SettlementRole);
+        }
     TArray<TSharedPtr<FJsonValue>> Settlements;
     for (const auto& Spec : Definition->Settlements)
     {
@@ -573,6 +584,8 @@ bool FOGCivilizationLogisticsService::BeginCivilizationDevelopment(const FOGEnti
         Settlement->SetStringField(TEXT("specialization_id"), Spec.InitialSpecialization.ToString());
         if (!OGSettlementCharter::Inspect(Store,Location,Civilization,TerritoryId,DefinitionId,Spec.LocationRole,
             Tick,Settlement,Spec.InitialPopulation,Error)) return false;
+        if (CharteredRoles.Contains(Spec.LocationRole) && !Settlement->HasField(TEXT("charter_receipt_id")))
+            return DevelopmentError(Error,TEXT("A local settlement Project requires its completed and admitted construction role."));
         Settlements.Add(MakeShared<FJsonValueObject>(Settlement));
     }
     if (!CanAllocateSettlementPopulation(Store,Civilization,Territory,Allocated,Tick,Error)) return false;
@@ -808,6 +821,7 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             if (!FOGStrategicRuleExecution::Evaluate(Store, Decision->EligibleWhen, Context, Eligible, Error)) return false;
             if (!Eligible) continue;
             const UOGTerritoryProjectDefinition* Construction = nullptr;
+            FOGSettlementEnrollment Enrollment;
             if (Decision->ProjectDefinitionId.IsValid())
             {
                 auto* Library = UOGDefinitionLibrary::Get();
@@ -816,7 +830,14 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                 if (!Construction || !Clock || !Construction->ValidateDefinition(Error))
                     return DevelopmentError(Error, TEXT("Autonomous construction requires its installed Project and active canonical clock."));
                 bool CanIssue = false;
-                if (!FOGTerritoryControlService(Store).HasSecuredControlAtLocation(Construction->LocationId,
+                if (const auto* Local=Cast<UOGSettlementProjectDefinition>(Construction))
+                {
+                    if (!OGSettlementIndustry::Prepare(Store,*Local,Definition->DefinitionId,Civilization,TerritoryId,
+                        Place,Decision->DecisionId,Settlement,History,Tick,Enrollment,CanIssue,Error)) return false;
+                    if (!CanIssue) continue;
+                }
+                if (!FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
+                    Enrollment.Charter.IsValid()?Enrollment.Site:Construction->LocationId,
                     Context.ActorId, TerritoryId, Tick, CanIssue, Error)) return false;
                 for (const auto& Cost : Construction->ResourceCosts)
                 {
@@ -834,7 +855,8 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             if (Construction)
             {
                 FOGFoundationStrategicRuntime Runtime(Store);
-                if (!Construction->Issue(Store, Runtime, Context.ActorId, TerritoryId, Tick, IssuedProject, IssuedSchedule, Error, Clock)) return false;
+                if (!Construction->IssueAt(Store, Runtime, Context.ActorId, TerritoryId, Tick, IssuedProject, IssuedSchedule,
+                    Error,Clock,Enrollment.Charter.IsValid()?&Enrollment:nullptr)) return false;
             }
             if (Settlement)
             {
@@ -899,6 +921,11 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                 Payload->SetStringField(TEXT("population_transfer_exact"),LexToString(Decision->PopulationTransfer));
             }
             Payload->SetStringField(TEXT("project_id"), IssuedProject.ToString());
+            if (Enrollment.Charter.IsValid())
+            {
+                Event.RelatedEntities.AddUnique(Enrollment.Charter);
+                Payload->SetStringField(TEXT("settlement_charter_id"),Enrollment.Charter.ToString());
+            }
             Payload->SetStringField(TEXT("world_tick_exact"), LexToString(Tick));
             TArray<TSharedPtr<FJsonValue>> Territorial;
             if (!FOGStrategicOutcomeScope::ResolveArray(Decision->TerritorialOutcomesJson, Context, Territorial, Error)) return false;
@@ -914,6 +941,7 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             auto Witness = MakeShared<FJsonObject>();
             Witness->SetStringField(TEXT("world_tick_exact"), LexToString(Tick));
             Witness->SetStringField(TEXT("receipt_event_id"), Event.EventId.ToString());
+            if (Enrollment.Charter.IsValid()) Witness->SetStringField(TEXT("project_id"),IssuedProject.ToString());
             History->SetObjectField(Decision->DecisionId.ToString(), Witness);
             Facts->SetStringField(TEXT("population_exact"), LexToString(Territory.Population));
         }

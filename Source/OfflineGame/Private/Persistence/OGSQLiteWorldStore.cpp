@@ -1042,6 +1042,14 @@ bool FOGSQLiteWorldStore::OpenInternal(
         }
         return true;
     }
+    // This is a new, private writer connection. Bind before migrations and
+    // before handing any world-scoped writer access to this store.
+    if (sqlite3_commit_hook(Database, &FOGSQLiteWorldStore::VetoUnownedPublication, this) != nullptr)
+    {
+        OutError = TEXT("The private World writer already had an unexpected publication owner.");
+        Close();
+        return false;
+    }
     if (!ExecuteSql(TEXT("PRAGMA foreign_keys = ON;"), OutError) ||
         !ExecuteSql(TEXT("PRAGMA journal_mode = WAL;"), OutError) ||
         !ExecuteSql(TEXT("PRAGMA synchronous = NORMAL;"), OutError) ||
@@ -1130,6 +1138,7 @@ bool FOGSQLiteWorldStore::TryGetActiveTransactionFrame(FOGCanonicalTransactionFr
 void FOGSQLiteWorldStore::Close()
 {
     ++DatabaseReadEpoch;
+    bPublishingCheckedRoot=false;
     bRollbackOnlyRoot=false;
     PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
     if (Database)
@@ -1150,6 +1159,9 @@ void FOGSQLiteWorldStore::Close()
             if (!Checkpoint(Error))
                 UE_LOG(LogOfflineGame,Warning,TEXT("World close retained its WAL: %s"),*Error);
         }
+        // close_v2 may outlive this instance while SQLite retires handles.
+        // Never leave a borrowed callback pointer in a deferred connection.
+        if (!bReadOnlyImage) sqlite3_commit_hook(Database, nullptr, nullptr);
         sqlite3_close_v2(Database);
     }
     Database=nullptr;
@@ -1525,6 +1537,19 @@ bool FOGSQLiteWorldStore::OwnsOpenedWorldFile(FString& OutError) const
     return false;
 }
 
+int FOGSQLiteWorldStore::VetoUnownedPublication(void* Context)
+{
+    // sqlite.org/c3ref/commit_hook.html: non-zero converts commit to rollback.
+    // Non-reentrant: no SQLite calls, allocation, callbacks or event delivery.
+    // A legacy writer may autocommit only outside *all* logical World scopes.
+    // An implicit engine rollback must never grant it fresh publish authority.
+    const auto* Store = static_cast<const FOGSQLiteWorldStore*>(Context);
+    if (!Store || Store->bReadOnlyImage || Store->bRollbackOnlyRoot) return 1;
+    if (!Store->bTransactionActive)
+        return (Store->TransactionDepth == 0 && !Store->bPublishingCheckedRoot) ? 0 : 1;
+    return (Store->TransactionDepth == 1 && Store->bPublishingCheckedRoot) ? 0 : 1;
+}
+
 bool FOGSQLiteWorldStore::BeginTransaction(FString& OutError)
 {
     if (bReadOnlyImage)
@@ -1584,7 +1609,10 @@ bool FOGSQLiteWorldStore::CommitTransaction(FString& OutError)
     if (bRollbackOnlyRoot)
     { OutError=TEXT("The rollback-only native preview cannot commit or publish its outer transaction."); return false; }
     if (!OwnsOpenedWorldFile(OutError)) return false;
-    if (!ExecuteSql(TEXT("COMMIT;"), OutError)) return false;
+    {
+        TGuardValue<bool> Permit(bPublishingCheckedRoot,true);
+        if (!ExecuteSql(TEXT("COMMIT;"), OutError)) return false;
+    }
     bTransactionActive = false;
     TransactionDepth = 0; EventSavepoints.Reset(); TransactionFrameIds.Reset();
     auto Events=MoveTemp(PendingCommittedEvents); PendingCommittedEvents.Reset();
@@ -1603,13 +1631,17 @@ bool FOGSQLiteWorldStore::RollbackTransaction(FString& OutError)
         return false;
     }
     // SQLITE_FULL, I/O errors or ON CONFLICT ROLLBACK can unwind every
-    // SQLite scope at once. Never leave the logical frames/receipts behind.
+    // SQLite scope at once. Invalidate all receipts and frame identities
+    // immediately, but do not grant autocommit permission while an outer
+    // caller still believes it owns an atomic scope. Each owner must unwind
+    // its frame. Begin, commit and frame reads already reject the lost scope.
     if (!bTransactionActive || (Database && sqlite3_get_autocommit(Database)))
     {
         OutError.Reset();
         if (bTransactionActive) ++TransactionReadEpoch;
-        bTransactionActive = false;
-        TransactionDepth = 0; PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
+        PendingCommittedEvents.Reset(); EventSavepoints.Reset(); TransactionFrameIds.Reset();
+        TransactionDepth = bTransactionActive && TransactionDepth > 1 ? TransactionDepth - 1 : 0;
+        bTransactionActive = TransactionDepth > 0;
         return true;
     }
     if (TransactionDepth > 1)

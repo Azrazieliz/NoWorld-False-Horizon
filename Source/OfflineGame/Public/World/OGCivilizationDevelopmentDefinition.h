@@ -93,4 +93,5 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGCivilizationDevelopmentDecision> Decisions;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
 };

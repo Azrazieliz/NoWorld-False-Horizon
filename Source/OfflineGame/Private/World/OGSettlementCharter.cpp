@@ -9,6 +9,12 @@
 #include "OGSovereigntyJson.h"
 #include "OGWorldCatchment.h"
 
+FOGEntityId FOGSettlementEnrollment::Facility(const FOGEntityId& Slot) const
+{
+    if (!Charter.IsValid() || !Slot.IsValid()) return {};
+    return OGSovereigntyJson::StableId(TEXT("civilization_site_facility"),Charter.ToString()+TEXT(":")+Slot.ToString());
+}
+
 namespace OGSettlementCharter
 {
 using namespace OGSovereigntyJson;
@@ -361,6 +367,35 @@ bool Enroll(IOGWorldStore& Store,const FOGStrategicRuleContext& Context,const FO
     if (!FOGCivilizationLogisticsService(Store).BeginCivilizationDevelopment(Civilization,Territory,Program,
         Context.WorldTick,Error,Proposed) || !Savepoint.Commit()) return false;
     Roles=MoveTemp(Proposed); return true;
+}
+
+bool ReadEnrollment(IOGWorldStore& Store,const FOGEntityId& Site,int64 At,
+    bool& Found,FOGSettlementEnrollment& Out,FString& Error)
+{
+    Found=false; Out={}; FOGWorldEvent Charter,Built; TSharedPtr<FJsonObject> Proof,Source;
+    bool Retained=false; FOGEntityId Slot; FString Role;
+    if (!Site.IsValid() || At<0 || !Store.TryReadWorldEvent(CharterId(Site),Retained,Charter,Error)) return false;
+    if (!Retained || Charter.WorldTick>At) return true;
+    const TSharedPtr<FJsonObject>* Declaration=nullptr;
+    FTerms Terms;
+    if (Charter.EventType!=TEXT("civilization.settlement_admitted") || Charter.PrimaryEntity!=Site ||
+        !Read(Charter.PayloadJson,Proof,Error) || !Id(Proof,TEXT("location_id"),Out.Site) || Out.Site!=Site ||
+        !Id(Proof,TEXT("civilization_id"),Out.Civilization) || !Charter.RelatedEntities.Contains(Out.Civilization) ||
+        !Id(Proof,TEXT("territory_id"),Out.Territory) || !Charter.RelatedEntities.Contains(Out.Territory) ||
+        !Id(Proof,TEXT("settlement_site_receipt_id"),Slot) || !Charter.RelatedEntities.Contains(Slot) ||
+        !Proof->TryGetStringField(TEXT("role"),Role) || !Name(Role,Out.Role) ||
+        !Proof->TryGetStringField(TEXT("program_id"),Out.Program.Value) || !Out.Program.IsValid() ||
+        !Store.TryReadWorldEvent(Slot,Retained,Built,Error) || !Retained ||
+        Built.EventType!=TEXT("world.settlement_site_built") || Built.PrimaryEntity!=Site || Built.WorldTick>Charter.WorldTick ||
+        !Read(Built.PayloadJson,Source,Error) || !Source->TryGetObjectField(TEXT("charter"),Declaration) ||
+        !Declaration || !*Declaration)
+        return Fail(Error,TEXT("The settlement role is not grounded in its admitted construction."));
+    auto Properties=MakeShared<FJsonObject>();
+    Properties->SetObjectField(TEXT("settlement_site_v1"),*Declaration);
+    if (!TermsFor(Properties,Terms,Error) || Terms.Role!=Out.Role || Terms.Program!=Out.Program)
+        return Fail(Error,TEXT("The settlement charter no longer matches the original site role."));
+    Out.Charter=Charter.EventId; Found=true;
+    return true;
 }
 
 bool Inspect(IOGWorldStore& Store,const FOGEntityId& Site,const FOGEntityId& Civilization,

@@ -4,6 +4,16 @@
 
 struct FOGWorldEvent;
 
+/** The receipt, not a role name or a Location alone, opens an instance
+ * namespace. A different world's instance can reuse the same authored slots. */
+struct FOGSettlementEnrollment
+{
+    FOGEntityId Charter,Site,Civilization,Territory;
+    FOGContentId Program;
+    FName Role;
+    FOGEntityId Facility(const FOGEntityId& Slot) const;
+};
+
 /** Generation can expose an addressable physical site, never a settlement
  * population, spatial entitlement or sovereign claim. Only a separate
  * admitted civilization development effect can exercise its charter. */
@@ -23,6 +33,8 @@ namespace OGSettlementCharter
     bool Inspect(IOGWorldStore& Store,const FOGEntityId& Site,const FOGEntityId& Civilization,
         const FOGEntityId& Territory,const FOGContentId& Program,FName Role,int64 At,
         const TSharedPtr<FJsonObject>& Settlement,int64 Initial,FString& Error);
+    bool ReadEnrollment(IOGWorldStore& Store,const FOGEntityId& Site,int64 At,
+        bool& Found,FOGSettlementEnrollment& Out,FString& Error);
     bool Housing(const TSharedPtr<FJsonObject>& Settlement,FString& Error);
     bool HasRoom(const TSharedPtr<FJsonObject>& Settlement,int64 Addition);
 }

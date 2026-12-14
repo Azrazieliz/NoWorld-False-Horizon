@@ -8,6 +8,8 @@
 class FOGFoundationStrategicRuntime;
 class FOGCanonicalClockRuntime;
 class IOGWorldStore;
+class FOGCivilizationLogisticsService;
+struct FOGSettlementEnrollment;
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGTerritoryProjectPhaseDefinition
@@ -71,4 +73,24 @@ public:
         const FOGEntityId& RulerId, const FOGEntityId& TerritoryId, int64 WorldTick,
         FOGEntityId& OutProjectId, FOGEntityId& OutScheduleId, FString& Error,
         FOGCanonicalClockRuntime* Clock) const;
+private:
+    friend class FOGCivilizationLogisticsService;
+    bool IssueAt(IOGWorldStore& Store, FOGFoundationStrategicRuntime& Runtime,
+        const FOGEntityId& RulerId, const FOGEntityId& TerritoryId, int64 WorldTick,
+        FOGEntityId& OutProjectId, FOGEntityId& OutScheduleId, FString& Error,
+        FOGCanonicalClockRuntime* Clock, const FOGSettlementEnrollment* Enrollment) const;
+};
+
+/** Reusable, never freely relocatable. Only an authorized development decision
+ * at this admitted settlement role can bind the otherwise empty LocationId.
+ * Phase facility IDs here name charter-local slots, including prerequisites.
+ * Each is lowered to a real canonical entity ID once, when the order is issued. */
+UCLASS(BlueprintType)
+class OFFLINEGAME_API UOGSettlementProjectDefinition : public UOGTerritoryProjectDefinition
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName SettlementRole;
+    virtual void CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
 };

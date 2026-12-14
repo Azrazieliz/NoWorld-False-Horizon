@@ -1,4 +1,5 @@
 #include "World/OGProjectService.h"
+#include "World/OGSettlementIndustry.h"
 #include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 
@@ -24,16 +25,20 @@
 namespace
 {
 bool ReadProjectTerritory(IOGWorldStore& Store, const FOGProjectRecord& Project,
-    int64 Tick, FOGEntityId& Territory, FString& Error)
+    int64 Tick, FOGStrategicRuleContext& Context, FString& Error,FString* Unmet=nullptr)
 {
+    auto& Territory=Context.TerritoryId;
     TSharedPtr<FJsonObject> Payload; FString Identity;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Project.PayloadJson), Payload) || !Payload)
     { Error = TEXT("The Project's canonical issuance payload is unreadable."); return false; }
     if (Payload->TryGetStringField(TEXT("territory_id"), Identity))
     {
-        if (FGuid::Parse(Identity, Territory.Value) && Territory.IsValid()) return true;
+        if (FGuid::Parse(Identity, Territory.Value) && Territory.IsValid())
+            return OGSettlementIndustry::Revalidate(Store,Project,Payload,Context,Unmet,Error);
         Error = TEXT("The Project's issued Territory identity is invalid."); return false;
     }
+    if (Payload->HasField(TEXT("settlement_charter_id")))
+    { Error=TEXT("A settlement order cannot lose its original territorial binding."); return false; }
     return FOGTerritoryControlService(Store).FindUniqueEffectiveTerritoryAtLocation(
         Project.LocationId, Project.OwnerEntityId, Tick, Territory, Error);
 }
@@ -50,7 +55,7 @@ bool FOGProjectService::BuildDeadlineGovernor(IOGWorldStore& Store, const FOGEnt
     FOGStrategicRuleContext Context;
     Context.ActorId = Project.OwnerEntityId; Context.SubjectId = Project.ProjectId;
     Context.TargetId = Project.LocationId; Context.LocationId = Project.LocationId; Context.WorldTick = ObservationTick;
-    if (!ReadProjectTerritory(Store, Project, ObservationTick, Context.TerritoryId, Error)) return false;
+    if (!ReadProjectTerritory(Store, Project, ObservationTick, Context, Error)) return false;
     struct FAssessment { int32 Requested = 0; int32 Maximum = 10000; bool Protected = false; };
     TMap<FOGEntityId, FAssessment> Assessments;
     for (const auto& Phase : Phases)
@@ -738,7 +743,7 @@ bool AppendProjectPhaseReceipt(IOGWorldStore& Store, const FOGProjectRecord& Pro
         FOGStrategicRuleContext Context;
         Context.ActorId = Project.OwnerEntityId; Context.SubjectId = Project.ProjectId;
         Context.TargetId = Project.LocationId; Context.LocationId = Project.LocationId; Context.WorldTick = Phase.ResolveWorldTick;
-        if (!ReadProjectTerritory(Store, Project, Phase.ResolveWorldTick, Context.TerritoryId, Error)) return false;
+        if (!ReadProjectTerritory(Store, Project, Phase.ResolveWorldTick, Context, Error)) return false;
         if (!FOGStrategicOutcomeScope::ResolveArray(Plan.TerritorialOutcomesJson, Context, Territorial, Error)) return false;
         Receipt->SetArrayField(TEXT("territorial_outcomes"), Territorial);
     }
@@ -822,7 +827,7 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
     StrategicContext.ActorId = Project.OwnerEntityId; StrategicContext.SubjectId = Project.ProjectId;
     StrategicContext.TargetId = Project.LocationId; StrategicContext.LocationId = Project.LocationId;
     StrategicContext.WorldTick = Phase.ResolveWorldTick;
-    if (!ReadProjectTerritory(Store, Project, Phase.ResolveWorldTick, StrategicContext.TerritoryId, Error)) return false;
+    if (!ReadProjectTerritory(Store, Project, Phase.ResolveWorldTick, StrategicContext, Error,&Unmet)) return false;
     FOGWorldSiteGround Site;
     if (!FOGWorldSurfaceService::ReadSupportAt(Store,Project.LocationId,Phase.ResolveWorldTick,Site,Error)) return false;
     StrategicContext.Facts=MakeShared<FJsonObject>();
@@ -839,7 +844,12 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
     if (!Store.ListProjectAssignments(Project.ProjectId, StrategicAssignments, Error)) return false;
     for (const auto& Assignment : StrategicAssignments)
         if (FOGProjectService::IsActiveAssignment(Assignment))
+        {
+            if (StrategicContext.Bindings.Contains(TEXT("settlement_charter")) &&
+                StrategicContext.Bindings.Contains(FName(*Assignment.RoleId.ToString())))
+            { Unmet=TEXT("Project roles cannot replace the bound settlement or its geographic evidence."); continue; }
             StrategicContext.Bindings.Add(FName(*Assignment.RoleId.ToString()), Assignment.AssigneeEntityId);
+        }
     if (!Plan.InterruptedWhenJson.IsEmpty())
     {
         bool Interrupted = false;

@@ -10,6 +10,9 @@ class FOGSQLiteWorldStore final : public IOGWorldStore
 {
 public:
     FOGSQLiteWorldStore() = default;
+    // Both SQLite and its publication callback belong to this exact instance.
+    FOGSQLiteWorldStore(const FOGSQLiteWorldStore&) = delete;
+    FOGSQLiteWorldStore& operator=(const FOGSQLiteWorldStore&) = delete;
     virtual ~FOGSQLiteWorldStore() override;
 
     virtual bool Open(const FString&, FString&) override;
@@ -512,6 +515,8 @@ private:
     FString DatabasePath;
     bool bTransactionActive = false;
     bool bRollbackOnlyRoot=false;
+    bool bPublishingCheckedRoot=false;
+    static int VetoUnownedPublication(void* Context);
     int32 TransactionDepth = 0;
     TSharedPtr<FOGWorldStoreCommittedEvents> CommittedFeed;
     TArray<FOGWorldEvent> PendingCommittedEvents;

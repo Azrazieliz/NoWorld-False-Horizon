@@ -7,17 +7,28 @@
 #include "Serialization/JsonSerializer.h"
 #include "World/OGProjectService.h"
 #include "World/OGTerritoryControlService.h"
+#include "World/OGOperationalFacilityDefinition.h"
+#include "World/OGSettlementCharter.h"
+#include "World/OGWorldSurface.h"
+#include "OGWorldCatchment.h"
 
 namespace
 {
 FString SaveProjectLabel(const FText& Label, const FString* Source = nullptr, const FOGProjectPhasePlan* Plan = nullptr,
-    const FOGEntityId* Territory = nullptr)
+    const FOGEntityId* Territory = nullptr, const FOGSettlementEnrollment* Enrollment = nullptr)
 {
     auto Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("display_name"), Label.ToString());
     if (Source)
         Payload->SetStringField(TEXT("original_source_reference"), *Source);
     if (Territory) Payload->SetStringField(TEXT("territory_id"), Territory->ToString());
+    if (Enrollment)
+    {
+        Payload->SetStringField(TEXT("settlement_charter_id"),Enrollment->Charter.ToString());
+        Payload->SetStringField(TEXT("civilization_id"),Enrollment->Civilization.ToString());
+        Payload->SetStringField(TEXT("settlement_role"),Enrollment->Role.ToString());
+        Payload->SetStringField(TEXT("development_program_id"),Enrollment->Program.ToString());
+    }
     if (Plan) Plan->WriteTo(*Payload);
     FString Json;
     FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Json));
@@ -29,8 +40,10 @@ bool UOGTerritoryProjectDefinition::ValidateDefinition_Implementation(FString& E
 {
     if (!Super::ValidateDefinition_Implementation(Error))
         return false;
+    const auto* SiteProject=Cast<UOGSettlementProjectDefinition>(this);
     if (System != DefinitionSystem() || DisplayName.ToString().TrimStartAndEnd().IsEmpty() ||
-        OriginalSourceReference.TrimStartAndEnd().IsEmpty() || !LocationId.IsValid() ||
+        OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
+        (SiteProject?(LocationId.IsValid() || SiteProject->SettlementRole.IsNone() || Phases.IsEmpty()):!LocationId.IsValid()) ||
         DurationWorldTicks < 0 || bExplicitNoCost != ResourceCosts.IsEmpty())
     {
         Error = TEXT("A territory project requires its authored source, name, location, duration and costs.");
@@ -47,6 +60,8 @@ bool UOGTerritoryProjectDefinition::ValidateDefinition_Implementation(FString& E
         Resources.Add(Cost.ResourceId);
     }
     TMap<FOGContentId, int64> EarlierPhaseDeadlines;
+    if (SiteProject && !Phases.ContainsByPredicate([](const auto& Phase){return Phase.Plan.IsConfigured();}))
+    { Error=TEXT("A settlement Project must have an actual executable phase."); return false; }
     for (const auto& Phase : Phases)
     {
         if (!Phase.PhaseId.IsValid() || EarlierPhaseDeadlines.Contains(Phase.PhaseId) ||
@@ -58,6 +73,14 @@ bool UOGTerritoryProjectDefinition::ValidateDefinition_Implementation(FString& E
             return false;
         }
         if (!Phase.Plan.Validate(Error)) return false;
+        if (SiteProject)
+            for (const auto& Role:Phase.Plan.RequiredAssignmentRoles)
+            {
+                const FName Key(*Role.ToString());
+                if (Key==TEXT("settlement") || Key==TEXT("settlement_charter") ||
+                    Key==TEXT("civilization") || Key==TEXT("site_ground_receipt"))
+                { Error=TEXT("A settlement Project assignment cannot replace its own site authority."); return false; }
+            }
         if (Phase.Plan.Training.IsConfigured() &&
             (Phase.ResolveOffsetWorldTicks <= 0 ||
              Phase.Plan.Training.MinimumAssignmentWorldTicks > Phase.ResolveOffsetWorldTicks - Phase.StartOffsetWorldTicks))
@@ -79,10 +102,43 @@ bool UOGTerritoryProjectDefinition::ValidateDefinition_Implementation(FString& E
     return true;
 }
 
+void UOGSettlementProjectDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
+{
+    Super::CollectRequiredDefinitions(Out);
+    for (const auto& Phase:Phases)
+        if (Phase.Plan.FacilityChange.IsConfigured())
+        {
+            FOGDefinitionReference Ref; Ref.System=UOGOperationalFacilityDefinition::DefinitionSystem();
+            Ref.Id=Phase.Plan.FacilityChange.FacilityTypeId;
+            Out.Add(Ref);
+        }
+}
+
+bool UOGSettlementProjectDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
+{
+    if (!Super::ValidateResolvedReferences(Resolve,Error)) return false;
+    for (const auto& Phase:Phases)
+    {
+        const auto& Change=Phase.Plan.FacilityChange;
+        if (Change.IsConfigured() && !Cast<UOGOperationalFacilityDefinition>(
+            Resolve(UOGOperationalFacilityDefinition::DefinitionSystem(),Change.FacilityTypeId)))
+        { Error=TEXT("A settlement installation must name the actual operational facility type."); return false; }
+    }
+    return true;
+}
+
 bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStrategicRuntime& Runtime,
     const FOGEntityId& RulerId, const FOGEntityId& TerritoryId, int64 WorldTick,
     FOGEntityId& OutProjectId, FOGEntityId& OutScheduleId, FString& Error,
     FOGCanonicalClockRuntime* Clock) const
+{
+    return IssueAt(Store,Runtime,RulerId,TerritoryId,WorldTick,OutProjectId,OutScheduleId,Error,Clock,nullptr);
+}
+
+bool UOGTerritoryProjectDefinition::IssueAt(IOGWorldStore& Store, FOGFoundationStrategicRuntime& Runtime,
+    const FOGEntityId& RulerId, const FOGEntityId& TerritoryId, int64 WorldTick,
+    FOGEntityId& OutProjectId, FOGEntityId& OutScheduleId, FString& Error,
+    FOGCanonicalClockRuntime* Clock,const FOGSettlementEnrollment* Enrollment) const
 {
     OutProjectId = FOGEntityId();
     OutScheduleId = FOGEntityId();
@@ -105,6 +161,10 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
         return false;
     }
     const bool bNestedExecution = Store.IsWriteTransactionActive();
+    const auto* SiteProject=Cast<UOGSettlementProjectDefinition>(this);
+    if ((SiteProject!=nullptr)!=(Enrollment!=nullptr) || (Enrollment &&
+        (!bNestedExecution || Enrollment->Territory!=TerritoryId || Enrollment->Role!=SiteProject->SettlementRole)))
+    { Error=TEXT("Settlement construction requires an authorized decision at its enrolled role."); return false; }
     if (bNestedExecution && !Clock->IsResolvingGameplayAction())
     {
         Error = TEXT("Issuing a Project requires its own transaction for the order and deadlines.");
@@ -121,11 +181,25 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
 
     FOGTerritoryRecord Holding;
     bool bFound = false;
+    const auto Site=Enrollment?Enrollment->Site:LocationId;
+    if (Enrollment)
+    {
+        FOGSettlementEnrollment Current; FOGWorldSiteGround Ground; FOGSiteEnvironment Climate;
+        if (!OGSettlementCharter::ReadEnrollment(Store,Site,WorldTick,bFound,Current,Error) || !bFound ||
+            Current.Charter!=Enrollment->Charter || Current.Civilization!=Enrollment->Civilization ||
+            Current.Territory!=TerritoryId || Current.Program!=Enrollment->Program || Current.Role!=Enrollment->Role ||
+            !FOGWorldSurfaceService::ReadSupportAt(Store,Site,WorldTick,Ground,Error) || !Ground.CanRealize() ||
+            !OGWorldCatchment::ReadSite(Store,Site,WorldTick,Climate,Error) || !Climate.Suitable)
+        {
+            if (Error.IsEmpty()) Error=TEXT("The settlement has lost its charter, site support or environmental requirements.");
+            return Rollback();
+        }
+    }
     if (!Store.TryReadTerritory(TerritoryId, bFound, Holding, Error))
         return Rollback();
     bool bControlledSite = false;
     if (bFound && !FOGTerritoryControlService(Store).HasSecuredControlAtLocation(
-        LocationId, RulerId, TerritoryId, WorldTick, bControlledSite, Error)) return Rollback();
+        Site, RulerId, TerritoryId, WorldTick, bControlledSite, Error)) return Rollback();
     if (!bFound || !bControlledSite)
     {
         Error = TEXT("The authored project belongs to a different holding.");
@@ -135,14 +209,14 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
     FOGFoundationStrategicContext Context;
     Context.OwnerId = RulerId;
     Context.TerritoryId = TerritoryId;
-    Context.LocationId = LocationId;
+    Context.LocationId = Site;
     FOGFoundationStrategicCommand Command;
     Command.Action = EOGFoundationStrategicAction::StartProject;
     Command.DefinitionId = DefinitionId;
     Command.WorldTick = WorldTick;
     Command.DueWorldTick = WorldTick + DurationWorldTicks;
     Command.ResourceCosts = ResourceCosts;
-    Command.PayloadJson = SaveProjectLabel(DisplayName, &OriginalSourceReference, nullptr, &TerritoryId);
+    Command.PayloadJson = SaveProjectLabel(DisplayName, &OriginalSourceReference, nullptr, &TerritoryId,Enrollment);
     FOGFoundationStrategicCommandResult Result;
     if (!Runtime.ExecuteInternal(Context, Command, Result, Error, false, true))
         return Rollback();
@@ -158,7 +232,15 @@ bool UOGTerritoryProjectDefinition::Issue(IOGWorldStore& Store, FOGFoundationStr
         Phase.Sequence = Index;
         Phase.StartWorldTick = WorldTick + Authored.StartOffsetWorldTicks;
         Phase.ResolveWorldTick = WorldTick + Authored.ResolveOffsetWorldTicks;
-        Phase.PayloadJson = SaveProjectLabel(Authored.DisplayName, nullptr, &Authored.Plan);
+        FOGProjectPhasePlan Plan=Authored.Plan;
+        if (Enrollment)
+        {
+            if (Plan.FacilityChange.IsConfigured())
+                Plan.FacilityChange.FacilityId=Enrollment->Facility(Plan.FacilityChange.FacilityId);
+            for (auto& Required:Plan.RequiredOperationalFacilities) Required=Enrollment->Facility(Required);
+            if (!Plan.Validate(Error)) return Rollback();
+        }
+        Phase.PayloadJson = SaveProjectLabel(Authored.DisplayName, nullptr, &Plan);
         if (Phase.PayloadJson.IsEmpty())
         {
             Error = TEXT("Could not save an authored Project phase.");
