@@ -140,6 +140,17 @@ struct OFFLINEGAME_API FOGConstructedWorldNode
     UPROPERTY() FName Layer;
     UPROPERTY() FName Archetype;
     UPROPERTY() FTransform RootLocalTransform;
+    /** Original source-space attachment, never a new authored transform.
+     * Ground displacement is a transient projection of committed receipts. */
+    TOptional<FVector2D> AcceptedParentXY;
+    FVector GroundOffset=FVector::ZeroVector;
+    FOGEntityId GroundReceipt;
+    FTransform PhysicalFrame() const
+    {
+        FTransform Frame=RootLocalTransform;
+        Frame.AddToTranslation(GroundOffset);
+        return Frame;
+    }
 };
 struct OFFLINEGAME_API FOGWorldConstructionRequest
 {

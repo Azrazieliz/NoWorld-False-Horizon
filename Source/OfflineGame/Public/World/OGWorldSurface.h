@@ -164,6 +164,20 @@ struct OFFLINEGAME_API FOGWorldSurfaceState
     TArray<FOGWorldSurfacePatch> Patches;
 };
 
+/** Source geometry is immutable. Parent-relative anchors follow their actual
+ * source triangles even when a patch changes several ancestors in sequence. */
+struct OFFLINEGAME_API FOGWorldSiteGround
+{
+    FOGEntityId Receipt;
+    int64 WorldTick=-1;
+    FVector AnchorOffset=FVector::ZeroVector;
+    FVector RootOffset=FVector::ZeroVector;
+    bool bAnchorPresent=true;
+    bool bPlacementPresent=true;
+    bool bSurfacePresent=true;
+    bool CanRealize() const { return bPlacementPresent && bSurfacePresent; }
+};
+
 /** Uses the existing canonical transaction, immutable event history and entity
  * store. Restoring geometry is another causal change, never history rollback. */
 class OFFLINEGAME_API FOGWorldSurfaceService
@@ -171,6 +185,8 @@ class OFFLINEGAME_API FOGWorldSurfaceService
 public:
     static bool Read(IOGWorldStore& Store,const FOGEntityId& Construction,const FOGEntityId& Location,
         int64 Tick,FOGWorldSurfaceState& Out,FString& Error);
+    static bool ReadGround(IOGWorldStore& Store,const FOGEntityId& Construction,const FOGEntityId& Location,
+        int64 Tick,FOGWorldSiteGround& Out,FString& Error);
     static bool Alter(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGWorldSurfaceAlterationRequest& Request,
         const FOGStrategicRuleContext& Context,FOGEntityId& Receipt,FString& Error);
 };

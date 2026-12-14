@@ -130,6 +130,166 @@ bool FOGWorldSurfaceService::Read(IOGWorldStore& Store,const FOGEntityId& Constr
     return true;
 }
 
+namespace
+{
+FOGEntityId GroundId(const FOGEntityId& Construction,const FOGEntityId& Location)
+{ return StableId(TEXT("constructed_site_ground"),Construction.ToString()+TEXT(":")+Location.ToString()); }
+FOGEntityId GroundReceipt(const FOGEntityId& Source,const FOGEntityId& Location)
+{ return StableId(TEXT("world_site_ground_receipt"),Source.ToString()+TEXT(":")+Location.ToString()); }
+}
+
+bool FOGWorldSurfaceService::ReadGround(IOGWorldStore& Store,const FOGEntityId& Construction,const FOGEntityId& Location,
+    int64 Tick,FOGWorldSiteGround& Out,FString& Error)
+{
+    Out={};
+    if (!Construction.IsValid() || !Location.IsValid() || Tick<0)
+    { Error=TEXT("Site support requires its actual construction, Location and observation time."); return false; }
+    TSharedPtr<FJsonObject> State;
+    bool Found=false;
+    if (!Load(Store,GroundId(Construction,Location),TEXT("constructed_site_ground"),Found,State,Error)) return false;
+    if (!Found) return true;
+    FOGEntityId C,L,Surface,Source,Base;
+    if (!Id(State,TEXT("construction_id"),C) || C!=Construction || !Id(State,TEXT("location_id"),L) || L!=Location ||
+        !Id(State,TEXT("surface_location_id"),Surface) || !Id(State,TEXT("source_event_id"),Source) ||
+        !Id(State,TEXT("base_receipt_id"),Base) || Base!=StableId(TEXT("world_construction_receipt"),Construction.ToString()) ||
+        !Id(State,TEXT("receipt_id"),Out.Receipt) || Out.Receipt!=GroundReceipt(Source,Location) ||
+        !Integer(State,TEXT("world_tick"),Out.WorldTick,-1) || Out.WorldTick<0 || Out.WorldTick>Tick ||
+        !Vector(State,TEXT("anchor_offset"),Out.AnchorOffset) || !Vector(State,TEXT("root_offset"),Out.RootOffset) ||
+        !State->TryGetBoolField(TEXT("anchor_present"),Out.bAnchorPresent) ||
+        !State->TryGetBoolField(TEXT("placement_present"),Out.bPlacementPresent) ||
+        !State->TryGetBoolField(TEXT("surface_present"),Out.bSurfacePresent) ||
+        (Out.bPlacementPresent && !Out.bAnchorPresent))
+    { Error=TEXT("The saved physical site no longer has a valid source attachment."); return false; }
+    FOGWorldEvent Event,Alteration;
+    if (!Store.TryReadWorldEvent(Out.Receipt,Found,Event,Error) || !Found ||
+        Event.EventType!=TEXT("world.site_ground_changed") || Event.PrimaryEntity!=Location ||
+        Event.WorldTick!=Out.WorldTick || !Event.RelatedEntities.Contains(Source) || Event.PayloadJson!=Write(State) ||
+        !Store.TryReadWorldEvent(Source,Found,Alteration,Error) || !Found ||
+        Alteration.EventType!=TEXT("world.surface_altered") || Alteration.PrimaryEntity!=Surface ||
+        Alteration.WorldTick!=Out.WorldTick || !Alteration.RelatedEntities.Contains(Construction))
+    { Error=TEXT("The physical attachment is not backed by its actual surface change."); return false; }
+    return true;
+}
+
+namespace
+{
+// Keep the original source triangle and barycentric coordinates. Sampling
+// continuous noise again would erase real face removals, horizontal shifts,
+// and exact placement on the seam between two native surface triangles.
+bool SampleChangedAttachment(const FOGConstructedWorldNode& Parent,const FOGWorldSurfaceDefinition& Definition,
+    const FOGWorldSurfaceGeometry& Geometry,const FOGConstructedWorldNode& Child,FOGWorldSiteGround& Ground,FString& Error)
+{
+    if (Definition.Topology!=EOGWorldSurfaceTopology::HeightField || Definition.Columns<2 || Definition.Rows<2)
+    { Error=TEXT("A ground attachment requires its actual height-field parent."); return false; }
+    const FVector Legacy=Parent.RootLocalTransform.InverseTransformPosition(Child.RootLocalTransform.GetTranslation());
+    const FVector2D Local=Child.AcceptedParentXY.Get(FVector2D(Legacy.X,Legacy.Y));
+    double X=Local.X/Definition.CellSizeCentimeters.X,Y=Local.Y/Definition.CellSizeCentimeters.Y;
+    if (!FMath::IsFinite(X) || !FMath::IsFinite(Y) || X< -UE_DOUBLE_KINDA_SMALL_NUMBER || Y< -UE_DOUBLE_KINDA_SMALL_NUMBER ||
+        X>Definition.Columns-1+UE_DOUBLE_KINDA_SMALL_NUMBER || Y>Definition.Rows-1+UE_DOUBLE_KINDA_SMALL_NUMBER)
+    { Error=TEXT("A saved attachment lies outside its actual parent surface."); return false; }
+    X=FMath::Clamp(X,0.,double(Definition.Columns-1));
+    Y=FMath::Clamp(Y,0.,double(Definition.Rows-1));
+    const int32 IX=FMath::Min(int32(X),Definition.Columns-2),IY=FMath::Min(int32(Y),Definition.Rows-2);
+    const double U=X-IX,V=Y-IY;
+    const bool First=U+V<=1.;
+    const int32 Face=2*(IY*(Definition.Columns-1)+IX)+(First?0:1);
+    if (!Geometry.FacePresent.IsValidIndex(Face) || !Geometry.Indices.IsValidIndex(3*Face+2))
+    { Error=TEXT("The parent surface has lost the original attachment face."); return false; }
+    const auto Shift=[&](int32 Corner)
+    {
+        const int32 Vertex=Geometry.Indices[3*Face+Corner];
+        return Geometry.Vertices[Vertex]-Geometry.SourceVertices[Vertex];
+    };
+    const FVector Shifted=First?Shift(0)*(1.-U-V)+Shift(1)*U+Shift(2)*V:
+        Shift(0)*(1.-V)+Shift(1)*(U+V-1.)+Shift(2)*(1.-U);
+    Ground.bAnchorPresent=Geometry.FacePresent[Face];
+    Ground.AnchorOffset=Parent.RootLocalTransform.TransformVector(Shifted);
+    if (Ground.AnchorOffset.ContainsNaN()) { Error=TEXT("The displaced source attachment exceeds the native frame."); return false; }
+    return true;
+}
+
+bool WriteGround(IOGWorldStore& Store,const FOGWorldConstructionSnapshot& Construction,const FOGConstructedWorldNode& Node,
+    const FOGEntityId& Surface,const FOGEntityId& Cause,const FOGWorldSiteGround& Before,const FOGWorldSiteGround& After,
+    const FOGLocationRecord& Location,int64 Tick,FString& Error)
+{
+    const auto Receipt=GroundReceipt(Cause,Node.LocationId);
+    auto State=MakeShared<FJsonObject>();
+    State->SetStringField(TEXT("receipt_id"),Receipt.ToString());
+    State->SetStringField(TEXT("previous_receipt_id"),Before.Receipt.IsValid()?Before.Receipt.ToString():FString());
+    State->SetStringField(TEXT("source_event_id"),Cause.ToString());
+    State->SetStringField(TEXT("surface_location_id"),Surface.ToString());
+    State->SetStringField(TEXT("base_receipt_id"),Construction.ReceiptId.ToString());
+    State->SetStringField(TEXT("construction_id"),Construction.Request.RequestId.ToString());
+    State->SetStringField(TEXT("location_id"),Node.LocationId.ToString());
+    State->SetStringField(TEXT("parent_location_id"),Node.ParentLocationId.ToString());
+    PutInteger(State,TEXT("world_tick"),Tick);
+    Vector(State,TEXT("anchor_offset"),After.AnchorOffset);
+    Vector(State,TEXT("root_offset"),After.RootOffset);
+    State->SetBoolField(TEXT("anchor_present"),After.bAnchorPresent);
+    State->SetBoolField(TEXT("placement_present"),After.bPlacementPresent);
+    State->SetBoolField(TEXT("surface_present"),After.bSurfacePresent);
+    State->SetBoolField(TEXT("physically_accessible"),Location.bPhysicallyAccessible);
+    return Store.UpsertLocation(Location,Tick,Error) &&
+        Save(Store,GroundId(Construction.Request.RequestId,Node.LocationId),TEXT("constructed_site_ground"),Tick,State,Error) &&
+        Emit(Store,Receipt,TEXT("world.site_ground_changed"),Node.LocationId,Tick,State,
+            {Cause,Surface,Construction.Request.RequestId,Node.ParentLocationId},Error);
+}
+
+// One walk of this construction's parent-first publication, not all World
+// Locations. Only changed branches read descendant state or write evidence.
+// The outer alteration transaction owns every spatial and access mutation.
+bool PropagateGround(IOGWorldStore& Store,const UOGWorldConstructionDefinition& Definition,
+    const FOGWorldConstructionSnapshot& Construction,const FOGConstructedWorldNode& Source,
+    const FOGWorldConstructionArchetype& Archetype,const FOGWorldSurfaceGeometry& Geometry,
+    const FOGWorldSiteGround& Before,FOGLocationRecord Location,const FOGEntityId& Cause,int64 Tick,FString& Error)
+{
+    FOGWorldSiteGround Root=Before;
+    Root.bSurfacePresent=Geometry.FacePresent.Contains(true);
+    Location.bPhysicallyAccessible=Archetype.bPhysicallyAccessible && Root.CanRealize();
+    if (Before.bSurfacePresent!=Root.bSurfacePresent)
+    {
+        if (!WriteGround(Store,Construction,Source,Source.LocationId,Cause,Before,Root,Location,Tick,Error)) return false;
+    }
+    else if (!Store.UpsertLocation(Location,Tick,Error)) return false;
+    TMap<FOGEntityId,FOGWorldSiteGround> Changed;
+    Changed.Add(Source.LocationId,Root);
+    for (const auto& Child:Construction.Nodes)
+    {
+        const auto* Parent=Changed.Find(Child.ParentLocationId);
+        if (!Parent) continue;
+        const auto* Layer=Definition.Layers.FindByPredicate([&](const auto& Row){return Row.Key==Child.Layer;});
+        const auto* ChildType=Definition.Archetypes.FindByPredicate([&](const auto& Row){return Row.Key==Child.Archetype;});
+        if (!Layer || !ChildType) { Error=TEXT("A generated site lost its original layer or archetype."); return false; }
+        const bool Direct=Child.ParentLocationId==Source.LocationId;
+        if (Direct && Layer->Placement!=EOGWorldPlacement::ParentHeightFieldAnchors &&
+            Layer->Placement!=EOGWorldPlacement::ParentHeightFieldVolume) continue;
+        FOGWorldSiteGround Prior;
+        if (!FOGWorldSurfaceService::ReadGround(Store,Construction.Request.RequestId,Child.LocationId,Tick,Prior,Error)) return false;
+        auto Current=Prior;
+        if (Direct && !SampleChangedAttachment(Source,Archetype.Surface,Geometry,Child,Current,Error)) return false;
+        Current.RootOffset=Parent->RootOffset+Current.AnchorOffset;
+        Current.bPlacementPresent=Parent->bPlacementPresent && Current.bAnchorPresent;
+        if (Prior.bAnchorPresent==Current.bAnchorPresent && Prior.bPlacementPresent==Current.bPlacementPresent &&
+            Prior.RootOffset==Current.RootOffset && Prior.AnchorOffset==Current.AnchorOffset) continue;
+        FOGWorldSurfaceState OwnSurface;
+        if (ChildType->Surface.Topology!=EOGWorldSurfaceTopology::None &&
+            !FOGWorldSurfaceService::Read(Store,Construction.Request.RequestId,Child.LocationId,Tick,OwnSurface,Error)) return false;
+        const int64 Expected=FMath::Max(Prior.WorldTick,OwnSurface.Revision?OwnSurface.UpdatedWorldTick:Construction.CreatedWorldTick);
+        FOGLocationRecord Site;
+        bool Found=false;
+        if (Current.RootOffset.ContainsNaN() || !Store.TryReadLocation(Child.LocationId,Found,Site,Error) || !Found ||
+            Site.ParentLocationId!=Child.ParentLocationId || Site.Kind!=ChildType->LocationKind ||
+            Site.CreatedWorldTick!=Construction.CreatedWorldTick || Site.LatestGeometryWorldTick!=Expected ||
+            Site.bPhysicallyAccessible!=(ChildType->bPhysicallyAccessible && Prior.CanRealize()))
+        { Error=TEXT("A site changed independently; surface deformation cannot overwrite its geography."); return false; }
+        Site.bPhysicallyAccessible=ChildType->bPhysicallyAccessible && Current.CanRealize();
+        if (!WriteGround(Store,Construction,Child,Source.LocationId,Cause,Prior,Current,Site,Tick,Error)) return false;
+        Changed.Add(Child.LocationId,Current);
+    }
+    return true;
+}
+}
+
 bool FOGWorldSurfaceService::Alter(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
     const FOGWorldSurfaceAlterationRequest& R,const FOGStrategicRuleContext& Context,FOGEntityId& Receipt,FString& Error)
 {
@@ -172,9 +332,11 @@ bool FOGWorldSurfaceService::Alter(IOGWorldStore& Store,FOGOptionalPackageHost* 
         !Store.TryReadLocation(R.LocationId,Found,Location,Error) || !Found ||
         !Read(Store,R.ConstructionId,R.LocationId,Context.WorldTick,Before,Error))
     { if (Error.IsEmpty()) Error=TEXT("Surface alteration lacks its permitted canonical cause or current geography."); return false; }
-    const int64 ExpectedTick=Before.Revision?Before.UpdatedWorldTick:Construction.CreatedWorldTick;
+    FOGWorldSiteGround Ground;
+    if (!ReadGround(Store,R.ConstructionId,R.LocationId,Context.WorldTick,Ground,Error)) return false;
+    const int64 ExpectedTick=FMath::Max(Ground.WorldTick,Before.Revision?Before.UpdatedWorldTick:Construction.CreatedWorldTick);
     if (Location.ParentLocationId!=Node->ParentLocationId || Location.Kind!=Archetype->LocationKind ||
-        Location.bPhysicallyAccessible!=Archetype->bPhysicallyAccessible || Location.CreatedWorldTick!=Construction.CreatedWorldTick ||
+        Location.bPhysicallyAccessible!=(Archetype->bPhysicallyAccessible && Ground.CanRealize()) || Location.CreatedWorldTick!=Construction.CreatedWorldTick ||
         Location.LatestGeometryWorldTick!=ExpectedTick || Before.Revision==MAX_int64)
     { Error=TEXT("The actual Location has an incompatible geometry revision; alteration cannot overwrite it."); return false; }
     FOGStrategicRuleContext C=Context; C.LocationId=R.LocationId; C.PackageHost=Host;
@@ -209,6 +371,7 @@ bool FOGWorldSurfaceService::Alter(IOGWorldStore& Store,FOGOptionalPackageHost* 
             {R.ConstructionId,R.CauseEventId,R.RequestId,Context.ActorId},Error) ||
         !Save(Store,R.RequestId,TEXT("world_surface_alteration"),Context.WorldTick,Payload,Error) ||
         !Save(Store,StateId(R.ConstructionId,R.LocationId),TEXT("constructed_surface_state"),Context.WorldTick,State,Error) ||
-        !Store.UpsertLocation(Location,Context.WorldTick,Error) || !Transaction.Commit()) return false;
+        !PropagateGround(Store,*Base,Construction,*Node,*Archetype,Geometry,Ground,Location,Result,Context.WorldTick,Error) ||
+        !Transaction.Commit()) return false;
     Receipt=Result; return true;
 }

@@ -98,16 +98,17 @@ void UOGWorldConstructionComponent::HandleEvents(const TArray<FOGWorldEvent>& Ev
     if (!ConstructionId.IsValid()) return;
     for (const auto& Event:Events)
     {
-        // Population actors have their own exact source and Location feeds;
-        // depletion is not a request to recreate the geographic construction.
-        if (Event.EventType.ToString().StartsWith(TEXT("ecology."),ESearchCase::CaseSensitive)) continue;
+        // A character moving through a site, or a harvested population,
+        // is not a geometry mutation. Site actors consume their own feeds.
+        if (Event.EventType!=TEXT("world.surface_altered") &&
+            Event.EventType!=TEXT("world.site_ground_changed") &&
+            Event.EventType!=TEXT("world.construction_completed")) continue;
         if (Event.PrimaryEntity==ConstructionId || Event.RelatedEntities.Contains(ConstructionId) ||
-            Event.PrimaryEntity==Snapshot.Request.ParentLocationId ||
-            Snapshot.Nodes.ContainsByPredicate([&](const auto& Node){return Node.LocationId==Event.PrimaryEntity || Event.RelatedEntities.Contains(Node.LocationId);}))
+            Event.PrimaryEntity==Snapshot.Request.ParentLocationId || NativeNodeIndices.Contains(Event.PrimaryEntity))
         { bRefresh=true; break; }
     }
 }
-bool UOGWorldConstructionComponent::ReadCanonical(FString& Error)
+bool UOGWorldConstructionComponent::ReadCanonical(FString& Error,bool* LayoutChanged)
 {
     const uint64 Generation=LoadGeneration;
     auto* Current=GetWorld() && GetWorld()->GetGameInstance()?GetWorld()->GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -130,18 +131,38 @@ bool UOGWorldConstructionComponent::ReadCanonical(FString& Error)
     if (Generation!=LoadGeneration) return false;
     if (OGSovereigntyJson::Write(Provenance)!=Actual.DefinitionProvenanceJson)
     { Error=TEXT("The installed construction source differs from the original persisted source; no reroll is permitted."); return false; }
-    for (const auto& Node:Actual.Nodes)
+    TSet<FOGEntityId> Unsupported;
+    for (auto& Node:Actual.Nodes)
     {
         FOGLocationRecord Location; const auto* Archetype=D->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
         if (!Archetype || !Store->TryReadLocation(Node.LocationId,Found,Location,Error)) return false;
         FOGWorldSurfaceState Surface;
         if (Archetype->Surface.Topology!=EOGWorldSurfaceTopology::None &&
             !FOGWorldSurfaceService::Read(*Store,ConstructionId,Node.LocationId,Current->GetCanonicalWorldTick(),Surface,Error)) return false;
-        const int64 GeometryTick=Surface.Revision?Surface.UpdatedWorldTick:Actual.CreatedWorldTick;
+        FOGWorldSiteGround Ground;
+        if (!FOGWorldSurfaceService::ReadGround(*Store,ConstructionId,Node.LocationId,
+            Current->GetCanonicalWorldTick(),Ground,Error)) return false;
+        const int64 GeometryTick=FMath::Max(Ground.WorldTick,Surface.Revision?Surface.UpdatedWorldTick:Actual.CreatedWorldTick);
         if (!Found || Location.ParentLocationId!=Node.ParentLocationId || Location.Kind!=Archetype->LocationKind ||
-            Location.bPhysicallyAccessible!=Archetype->bPhysicallyAccessible || Location.CreatedWorldTick!=Actual.CreatedWorldTick ||
+            Location.bPhysicallyAccessible!=(Archetype->bPhysicallyAccessible && Ground.CanRealize()) ||
+            Location.CreatedWorldTick!=Actual.CreatedWorldTick ||
             Location.LatestGeometryWorldTick!=GeometryTick)
         { Error=TEXT("Canonical geography changed after construction and requires its actual authored geometry adapter."); return false; }
+        if (!Ground.CanRealize()) Unsupported.Add(Node.LocationId);
+        Node.GroundOffset=Ground.RootOffset;
+        Node.GroundReceipt=Ground.Receipt;
+        if (!Node.PhysicalFrame().IsValid())
+        { Error=TEXT("A displaced geographic frame cannot be represented natively."); return false; }
+    }
+    // Suppress only these physical frames. The immutable construction and
+    // canonical site/population remain present, including during restoration.
+    Actual.Nodes.RemoveAll([&](const auto& Node){return Unsupported.Contains(Node.LocationId);});
+    if (LayoutChanged)
+    {
+        *LayoutChanged=Actual.Nodes.Num()!=Snapshot.Nodes.Num();
+        for (int32 I=0;I<Actual.Nodes.Num() && !*LayoutChanged;++I)
+            *LayoutChanged=Actual.Nodes[I].LocationId!=Snapshot.Nodes[I].LocationId ||
+                Actual.Nodes[I].GroundReceipt!=Snapshot.Nodes[I].GroundReceipt;
     }
     Definition=D; Snapshot=MoveTemp(Actual); Source=MoveTemp(Retained); return true;
 }
@@ -212,8 +233,17 @@ void UOGWorldConstructionComponent::CompleteLoad(uint64 Generation)
 {
     if (Generation!=LoadGeneration || !Definition || !Source) return;
     FString Error;
-    const bool bRead=ReadCanonical(Error);
+    bool LayoutChanged=false;
+    const bool bRead=ReadCanonical(Error,&LayoutChanged);
     if (Generation!=LoadGeneration) return;
+    if (bRead && LayoutChanged)
+    {
+        // The outstanding load may not include a newly restored site's
+        // resources. Re-enter on the next tick, never inside this callback.
+        ClearNative();
+        Residency=EOGWorldConstructionResidency::Waiting; bRefresh=true;
+        return;
+    }
     if (!bRead || !CheckNativePrerequisites(false,Error)) { Fail(Error); return; }
     Preparation=EPreparation::Nodes; Residency=EOGWorldConstructionResidency::Realizing;
     MeshGroups.Reset(); NextNode=NextFrame=NextMesh=NextEcologyNode=0;
@@ -225,7 +255,7 @@ bool UOGWorldConstructionComponent::PrepareNode(const FOGConstructedWorldNode& N
 {
     const uint64 Generation=LoadGeneration;
     const auto Location=Node.LocationId;
-    const auto Transform=Node.RootLocalTransform;
+    const auto Transform=Node.PhysicalFrame();
     auto* Owner=GetOwner();
     const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
     if (!Archetype) { Error=TEXT("The original geographic constituent is absent."); return false; }
@@ -321,7 +351,7 @@ bool UOGWorldConstructionComponent::PrepareEcologyActor(const FOGConstructedWorl
         !Source->ValidateAsset(Archetype->Mesh.ToSoftObjectPath(),Error) || !Archetype->Mesh.Get() ||
         !Profiles || !Profiles->GetProfileTemplate(Archetype->CollisionProfile,Collision))
     { if (Error.IsEmpty()) Error=TEXT("Generated ecology lacks its exact canonical and native source."); return false; }
-    const FTransform Local=Archetype->MeshTransform*Node.RootLocalTransform;
+    const FTransform Local=Archetype->MeshTransform*Node.PhysicalFrame();
     const FTransform Pose=Local*ParentFrame->GetComponentTransform();
     if (!Pose.IsValid()) return false;
     auto* Actor=World->SpawnActorDeferred<AOGPackagedEcologySource>(AOGPackagedEcologySource::StaticClass(),
@@ -376,7 +406,7 @@ bool UOGWorldConstructionComponent::OwnsRealizedEcologySource(const AOGPackagedE
         Actor->HarvestDefinitionId==Archetype->EcologyDefinitionId &&
         Actor->SourceMesh->GetStaticMesh()==Archetype->Mesh.Get() &&
         Actor->SourceMesh->GetAttachParent()==ParentFrame.Get() &&
-        Actor->SourceMesh->GetRelativeTransform().Equals(Archetype->MeshTransform*Node.RootLocalTransform);
+        Actor->SourceMesh->GetRelativeTransform().Equals(Archetype->MeshTransform*Node.PhysicalFrame());
 }
 
 void UOGWorldConstructionComponent::AdvancePreparation()
@@ -474,7 +504,7 @@ bool UOGWorldConstructionComponent::ValidatePreparedComponents(FString& Error) c
         const auto& Node=Snapshot.Nodes[Index]; const auto* Frame=Frames[Index].Get();
         const auto* NodeIndex=NativeNodeIndices.Find(Node.LocationId);
         if (!NodeIndex || *NodeIndex!=Index) return false;
-        const FTransform Local(Node.RootLocalTransform.GetRotation(),Node.RootLocalTransform.GetTranslation(),FVector::OneVector);
+        const FTransform Local(Node.RootLocalTransform.GetRotation(),Node.PhysicalFrame().GetTranslation(),FVector::OneVector);
         if (!IsValid(Frame) || !Frame->IsRegistered() || !Frame->bConstructionStaged || Frame->GetAttachParent()!=Root ||
             Frame->GetOwner()!=GetOwner() || Frame->LocationId!=Node.LocationId || !Frame->GetRelativeTransform().Equals(Local)) return false;
         const auto* Archetype=Archetypes.FindRef(Node.Archetype);
@@ -488,7 +518,7 @@ bool UOGWorldConstructionComponent::ValidatePreparedComponents(FString& Error) c
                 Actor->HarvestDefinitionId!=Archetype->EcologyDefinitionId || Actor->GetActorEnableCollision() ||
                 !Actor->SourceMesh || !Actor->SourceMesh->IsRegistered() || Actor->SourceMesh->GetStaticMesh()!=Archetype->Mesh.Get() ||
                 Actor->SourceMesh->GetAttachParent()!=Root ||
-                !Actor->SourceMesh->GetRelativeTransform().Equals(Archetype->MeshTransform*Node.RootLocalTransform)) return false;
+                !Actor->SourceMesh->GetRelativeTransform().Equals(Archetype->MeshTransform*Node.PhysicalFrame())) return false;
             continue;
         }
         if (Archetype->Mesh.IsNull()) continue;
@@ -510,8 +540,15 @@ void UOGWorldConstructionComponent::CommitPreparedConstruction(uint64 Expected)
     if (Expected!=LoadGeneration) return;
     FString Error;
     bRefresh=false;
-    const bool bRead=ReadCanonical(Error);
+    bool LayoutChanged=false;
+    const bool bRead=ReadCanonical(Error,&LayoutChanged);
     if (Expected!=LoadGeneration) return;
+    if (bRead && LayoutChanged)
+    {
+        const auto Request=ConstructionId;
+        RealizeConstruction(Request,Error);
+        return;
+    }
     if (!bRead || !CheckNativePrerequisites(true,Error) || !ValidatePreparedComponents(Error)) { Fail(Error); return; }
     for (const auto& Surface:Surfaces)
     {
@@ -542,8 +579,14 @@ void UOGWorldConstructionComponent::CommitPreparedConstruction(uint64 Expected)
     if (bRefresh)
     {
         bRefresh=false;
-        const bool bReadAfterActivation=ReadCanonical(Error);
+        const bool bReadAfterActivation=ReadCanonical(Error,&LayoutChanged);
         if (Expected!=LoadGeneration) return;
+        if (bReadAfterActivation && LayoutChanged)
+        {
+            ClearNative();
+            Residency=EOGWorldConstructionResidency::Waiting; bRefresh=true;
+            return;
+        }
         if (!bReadAfterActivation || bRefresh) { Fail(Error.IsEmpty()?TEXT("Canonical geography changed during activation."):Error); return; }
     }
     if (!CheckNativePrerequisites(true,Error) || !ValidatePreparedComponents(Error)) { Fail(Error); return; }
@@ -584,8 +627,17 @@ void UOGWorldConstructionComponent::TickComponent(float Delta,ELevelTick TickTyp
             Residency==EOGWorldConstructionResidency::Realizing)
         {
             const uint64 Generation=LoadGeneration;
-            const bool bRead=ReadCanonical(Error);
+            bool LayoutChanged=false;
+            const bool bRead=ReadCanonical(Error,&LayoutChanged);
             if (Generation!=LoadGeneration) return;
+            if (bRead && LayoutChanged)
+            {
+                // Location frame retirement invokes the existing canonical body
+                // handoff before collision, native ecology and nav are rebuilt.
+                const auto Request=ConstructionId;
+                RealizeConstruction(Request,Error);
+                return;
+            }
             if (!bRead || !CheckNativePrerequisites(true,Error)) Fail(Error);
             else for (const auto& Surface:Surfaces)
             {

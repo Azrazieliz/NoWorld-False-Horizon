@@ -63,6 +63,19 @@ bool ParseNode(const TSharedPtr<FJsonObject>& Data,FOGConstructedWorldNode& Out)
             !FMath::IsFinite(Coordinates[Index]) || ExactCoordinate(Coordinates[Index])!=Value) return false;
     }
     Out.Layer=FName(*Layer); Out.Archetype=FName(*Archetype);
+    if (Data->HasField(TEXT("parent_local_position")))
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Local=nullptr;
+        if (!Data->TryGetArrayField(TEXT("parent_local_position"),Local) || !Local || Local->Num()!=3) return false;
+        double Axis[3];
+        for (int32 I=0;I<3;++I)
+        {
+            FString Text;
+            if (!(*Local)[I] || !(*Local)[I]->TryGetString(Text) || !LexTryParseString(Axis[I],*Text) ||
+                !FMath::IsFinite(Axis[I]) || ExactCoordinate(Axis[I])!=Text) return false;
+        }
+        Out.AcceptedParentXY=FVector2D(Axis[0],Axis[1]);
+    }
     Out.RootLocalTransform=FTransform(FQuat(Coordinates[3],Coordinates[4],Coordinates[5],Coordinates[6]),
         FVector(Coordinates[0],Coordinates[1],Coordinates[2]),FVector(Coordinates[7],Coordinates[8],Coordinates[9]));
     return !Out.Layer.IsNone() && !Out.Archetype.IsNone() && Out.RootLocalTransform.IsValid() &&
@@ -485,7 +498,17 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
         Payload->SetObjectField(TEXT("definition_provenance"),Provenance);
         Payload->SetStringField(TEXT("receipt_id"),ReceiptId.ToString()); PutInteger(Payload,TEXT("created_world_tick"),Context.WorldTick);
         TArray<TSharedPtr<FJsonValue>> NodeRows;
-        for (const auto& Node:Nodes) NodeRows.Add(MakeShared<FJsonValueObject>(NodeEvidence(Node)));
+        for (int32 Index=0;Index<Nodes.Num();++Index)
+        {
+            auto Row=NodeEvidence(Nodes[Index]);
+            // Preserve the actual sampled face at tile seams. Reversing a
+            // rotated/scaled transform can otherwise pick the adjacent face.
+            const auto& P=Work.Progress.ParentLocalPositions[Index];
+            TArray<TSharedPtr<FJsonValue>> Local;
+            for (double V:{P.X,P.Y,P.Z}) Local.Add(MakeShared<FJsonValueString>(ExactCoordinate(V)));
+            Row->SetArrayField(TEXT("parent_local_position"),Local);
+            NodeRows.Add(MakeShared<FJsonValueObject>(Row));
+        }
         Payload->SetArrayField(TEXT("nodes"),NodeRows);
         if (!Emit(Store,ReceiptId,TEXT("world.construction_completed"),Request.RequestId,Context.WorldTick,Payload,
             {Request.CauseEventId,Request.ParentLocationId,Work.WorkId},Error)) return false;

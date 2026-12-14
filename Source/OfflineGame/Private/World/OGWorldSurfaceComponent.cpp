@@ -74,7 +74,12 @@ bool UOGWorldSurfaceComponent::ReadSourceAndState(FOGWorldSurfaceState& State,FS
     FOGLocationRecord Location; bool Found=false;
     if (!Archetype || !Store->TryReadLocation(Node.LocationId,Found,Location,Error) || !Found ||
         !FOGWorldSurfaceService::Read(*Store,Snapshot.Request.RequestId,Node.LocationId,Core->GetCanonicalWorldTick(),State,Error)) return false;
-    const int64 GeometryTick=State.Revision?State.UpdatedWorldTick:Snapshot.CreatedWorldTick;
+    FOGWorldSiteGround Ground;
+    if (!FOGWorldSurfaceService::ReadGround(*Store,Snapshot.Request.RequestId,Node.LocationId,
+        Core->GetCanonicalWorldTick(),Ground,Error)) return false;
+    const int64 GeometryTick=FMath::Max(Ground.WorldTick,State.Revision?State.UpdatedWorldTick:Snapshot.CreatedWorldTick);
+    if (Ground.Receipt!=Node.GroundReceipt || Ground.RootOffset!=Node.GroundOffset || !Ground.CanRealize())
+    { Error=TEXT("The physical support of this surface changed before native activation."); return false; }
     if (Archetype->Surface.Topology==EOGWorldSurfaceTopology::None || Location.ParentLocationId!=Node.ParentLocationId ||
         Location.Kind!=Archetype->LocationKind || Location.bPhysicallyAccessible!=Archetype->bPhysicallyAccessible ||
         Location.CreatedWorldTick!=Snapshot.CreatedWorldTick || Location.LatestGeometryWorldTick!=GeometryTick)
@@ -160,7 +165,7 @@ bool UOGWorldSurfaceComponent::BuildNativeSection(const FOGWorldSurfaceSection& 
     if (!Mesh) { Error=TEXT("Native surface section allocation failed."); return false; }
     StagedMeshes.Add(Mesh); StagedFaces.Add(Section.SourceFaces);
     Mesh->SetMobility(EComponentMobility::Movable); Mesh->SetupAttachment(RootFrame.Get());
-    Mesh->SetRelativeTransform(Node.RootLocalTransform); Mesh->SetVisibility(false); Mesh->SetHiddenInGame(true);
+    Mesh->SetRelativeTransform(Node.PhysicalFrame()); Mesh->SetVisibility(false); Mesh->SetHiddenInGame(true);
     Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision); Mesh->SetCanEverAffectNavigation(false);
     // A native section is bounded by the source partition. Its collision is
     // cooked before publication; an outstanding async cook is never "ready".
@@ -195,7 +200,7 @@ bool UOGWorldSurfaceComponent::Publish(FString& Error,bool bPublishLocation)
     {
         auto* Mesh=StagedMeshes[I].Get();
         if (!IsValid(Mesh) || !Mesh->IsRegistered() || Mesh->GetAttachParent()!=RootFrame.Get() ||
-            !Mesh->GetRelativeTransform().Equals(Node.RootLocalTransform))
+            !Mesh->GetRelativeTransform().Equals(Node.PhysicalFrame()))
         { Error=TEXT("Staged terrain lost its exact native coordinate frame."); return false; }
         Mesh->SetCollisionProfileName(Archetype->CollisionProfile,false);
         if (Expected!=Generation) return false;

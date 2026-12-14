@@ -81,7 +81,7 @@ private:
     void StopObservation();
     void ClearNative();
     void Fail(const FString& Detail);
-    bool ReadCanonical(FString& Error);
+    bool ReadCanonical(FString& Error,bool* LayoutChanged=nullptr);
     bool CheckNativePrerequisites(bool bAllowOwnFrames,FString& Error);
     void CompleteLoad(uint64 Generation);
     void AdvancePreparation();
