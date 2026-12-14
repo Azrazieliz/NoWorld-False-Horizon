@@ -17,12 +17,7 @@ namespace
 constexpr const TCHAR* VitalityField=TEXT("native_combat_vitality");
 bool IsCombatReceipt(FName Type)
 {
-    return Type==TEXT("combat.encounter_started") || Type==TEXT("combat.turn_action_resolved") || Type==TEXT("combat.native_fields_observed") ||
-        Type==TEXT("combat.earned_kits_admitted") ||
-        Type==TEXT("combat.world_projectile_launched") || Type==TEXT("combat.world_projectile_contact") || Type==TEXT("combat.world_projectile_retired") ||
-        Type==TEXT("combat.world_mode_changed") || Type==TEXT("combat.world_cast_started") ||
-        Type==TEXT("combat.world_impact_resolved") || Type==TEXT("combat.world_cast_cancelled") ||
-        (Type==TEXT("combat.world_clock_advanced") || Type==TEXT("combat.world_party_configured") || Type==TEXT("combat.world_party_switched") || Type==TEXT("combat.world_withdrawal_changed")) || Type==TEXT("combat.ruler_command");
+    return FOGCombatActionJournal::IsEncounterReceipt(Type);
 }
 bool IsOwnedStatTransition(FName Type)
 {
@@ -86,7 +81,7 @@ TSharedRef<FJsonObject> LargeJson(FOGLargeNumber Value)
     Out->SetStringField(TEXT("exponent10_exact"),LexToString(Value.Exponent10));
     Out->SetStringField(TEXT("exact_decimal"),Value.ToExactString()); return Out;
 }
-bool ReadRoot(IOGWorldStore& Store,const FOGEntityId& Entity,FName& Kind,TSharedPtr<FJsonObject>& Root,FString& Error)
+bool ReadRoot(const IOGWorldStore& Store,const FOGEntityId& Entity,FName& Kind,TSharedPtr<FJsonObject>& Root,FString& Error)
 {
     bool Found=false; FString Json; int64 Revision=0;
     if (!Entity.IsValid() || !Store.TryReadEntity(Entity,Found,Kind,Json,Revision,Error)) return false;
@@ -154,7 +149,7 @@ bool MatchesVitalityAfter(const FJsonObject& Row,const FOGStoredCombatVitality& 
     return Row.TryGetStringField(TEXT("identity_id"),Identity) && Identity==Saved.IdentityId.ToString() &&
         Row.TryGetStringField(TEXT("version_after"),Version) && Version==Saved.VersionId.ToString();
 }
-bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,FString& Error)
+bool ValidateSavedReceipt(const IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,FString& Error)
 {
     bool Found=false; FOGWorldEvent Event; TSharedPtr<FJsonObject> Payload; FString Battle;
     if (!Store.TryReadWorldEvent(Saved.ReceiptId,Found,Event,Error)) return false;
@@ -163,12 +158,7 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
         Battle!=Saved.BattleId.ToString())
     { Error=TEXT("Stored health lost its actual gameplay receipt."); return false; }
     const bool Opening=Event.EventType==TEXT("combat.encounter_started");
-    const bool Allowed=Opening || Event.EventType==TEXT("combat.turn_action_resolved") || Event.EventType==TEXT("combat.native_fields_observed") ||
-        Event.EventType==TEXT("combat.earned_kits_admitted") ||
-        Event.EventType==TEXT("combat.world_projectile_launched") || Event.EventType==TEXT("combat.world_projectile_contact") || Event.EventType==TEXT("combat.world_projectile_retired") ||
-        Event.EventType==TEXT("combat.world_mode_changed") || Event.EventType==TEXT("combat.world_cast_started") ||
-        Event.EventType==TEXT("combat.world_impact_resolved") || Event.EventType==TEXT("combat.world_cast_cancelled") ||
-        (Event.EventType==TEXT("combat.world_clock_advanced") || Event.EventType==TEXT("combat.world_party_configured") || Event.EventType==TEXT("combat.world_party_switched") || Event.EventType==TEXT("combat.world_withdrawal_changed")) || Event.EventType==TEXT("combat.ruler_command");
+    const bool Allowed=IsCombatReceipt(Event.EventType);
     const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr; int32 Matches=0;
     FString Recipient;
     const bool Consumable=Event.EventType==TEXT("object_action_applied") &&
@@ -327,11 +317,15 @@ bool HasHealthProof(const FJsonObject& Payload,const FOGStoredCombatVitality& Sa
 }
 }
 bool FOGCombatVitalityService::Read(const FOGEntityId& Entity,bool& Found,FOGStoredCombatVitality& Out,FString& Error) const
+{ return ReadStored(Store,Entity,Found,Out,Error); }
+bool FOGCombatVitalityService::ReadStored(const IOGWorldStore& Database,const FOGEntityId& Requested,
+    bool& Found,FOGStoredCombatVitality& Out,FString& Error)
 {
+    const FOGEntityId Entity=Requested;
     Error.Reset(); Found=false; Out=FOGStoredCombatVitality();
     FName Kind; TSharedPtr<FJsonObject> Root;
-    return ReadRoot(Store,Entity,Kind,Root,Error) && Decode(Entity,*Root,Found,Out,Error) &&
-        (!Found || ValidateSavedReceipt(Store,Out,Error));
+    return ReadRoot(Database,Entity,Kind,Root,Error) && Decode(Entity,*Root,Found,Out,Error) &&
+        (!Found || ValidateSavedReceipt(Database,Out,Error));
 }
 bool FOGCombatVitalityService::RequireOutsideCommittedEncounter(const FOGEntityId& Entity,FString& Error) const
 {

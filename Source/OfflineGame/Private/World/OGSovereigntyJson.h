@@ -46,7 +46,7 @@ inline bool Integer(const TSharedPtr<FJsonObject>& Object,const TCHAR* Key,int64
 }
 inline void PutInteger(const TSharedPtr<FJsonObject>& Object,const TCHAR* Key,int64 Value)
 { Object->SetStringField(Key,FString::Printf(TEXT("%lld"),(long long)Value)); }
-inline bool Load(IOGWorldStore& Store,const FOGEntityId& Id,FName Kind,bool& Found,
+inline bool Load(const IOGWorldStore& Store,const FOGEntityId& Id,FName Kind,bool& Found,
     TSharedPtr<FJsonObject>& State,FString& Error)
 {
     FName ExistingKind; FString Json; int64 Revision=0;

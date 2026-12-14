@@ -54,6 +54,10 @@ public:
     bool GenerateIndividual(const FOGEntityId& SourceEventId,int32 SourceOrdinal,int64 WorldTick,
         FOGEntityId& OutIndividual,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
     bool ReadIndividual(const FOGEntityId& EntityId,int64 WorldTick,FOGWorldIndividualView& Out,FString& OutError) const;
+    /** Same exact projection for mechanisms with a const World observation.
+     * LifeState, actual availability and a specific capability remain distinct. */
+    static bool ReadIndividualAt(const IOGWorldStore& Database,const FOGEntityId& EntityId,
+        int64 WorldTick,FOGWorldIndividualView& Out,FString& OutError);
     bool BuildIndividualFacts(const FOGEntityId& EntityId,int64 WorldTick,TSharedPtr<FJsonObject>& Out,FString& OutError) const;
     bool ApplyIndividualRule(const FOGEntityId& EntityId,const FOGContentId& RuleId,const FOGEntityId& SourceEventId,
         const FOGEntityId& RequestId,int64 WorldTick,const FOGWorldStrategicEffectExecutor& Execute,

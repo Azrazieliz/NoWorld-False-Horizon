@@ -33,6 +33,10 @@ class OFFLINEGAME_API FOGCombatVitalityService
 public:
     explicit FOGCombatVitalityService(IOGWorldStore& InStore):Store(InStore) {}
     bool Read(const FOGEntityId& Entity,bool& Found,FOGStoredCombatVitality& Out,FString& Error) const;
+    /** Same exact current-life receipt verification for read-only consumers.
+     * Zero HP is not a declaration of physical or existential death. */
+    static bool ReadStored(const IOGWorldStore& Database,const FOGEntityId& Entity,
+        bool& Found,FOGStoredCombatVitality& Out,FString& Error);
     /** Out-of-encounter permanent mutations must not invalidate an admitted,
      * durable encounter snapshot. The admitted combat operation path is separate. */
     bool RequireOutsideCommittedEncounter(const FOGEntityId& Entity,FString& Error) const;

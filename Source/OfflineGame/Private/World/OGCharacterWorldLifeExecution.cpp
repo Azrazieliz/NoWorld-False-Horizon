@@ -203,7 +203,7 @@ FOGEntityId Participant(const FString& Binding,const FOGWorldEvent& Source,const
     }
     return {};
 }
-bool CurrentTick(IOGWorldStore& Store,int64& Tick,FString& Error)
+bool CurrentTick(const IOGWorldStore& Store,int64& Tick,FString& Error)
 {
     if (Tick!=MAX_int64) return Tick>=0;
     bool Found=false; TSharedPtr<FJsonObject> Clock;
@@ -607,13 +607,18 @@ void AggregateScopes(const TSharedPtr<FJsonObject>& Object)
 
 bool FOGCharacterWorldStateService::ReadIndividual(const FOGEntityId& EntityId,int64 WorldTick,
     FOGWorldIndividualView& Out,FString& OutError) const
+{ return ReadIndividualAt(Store,EntityId,WorldTick,Out,OutError); }
+
+bool FOGCharacterWorldStateService::ReadIndividualAt(const IOGWorldStore& Database,const FOGEntityId& Requested,
+    int64 WorldTick,FOGWorldIndividualView& Out,FString& OutError)
 {
-    Out={}; if (!CurrentTick(Store,WorldTick,OutError)) return false;
+    const FOGEntityId EntityId=Requested;
+    Out={}; if (!CurrentTick(Database,WorldTick,OutError)) return false;
     bool Found=false; FString Json; int64 Revision=0;
-    if (!Store.TryReadEntity(EntityId,Found,Out.EntityKind,Json,Revision,OutError)) return false;
+    if (!Database.TryReadEntity(EntityId,Found,Out.EntityKind,Json,Revision,OutError)) return false;
     if (!Found || !CharacterKind(Out.EntityKind)) { OutError=TEXT("Individual state requires an existing canonical character."); return false; }
     TSharedPtr<FJsonObject> Entity,Life;
-    if (!Read(Json,Entity,OutError) || !Load(Store,LifeKey(EntityId),TEXT("individual_lifecycle"),Found,Life,OutError)) return false;
+    if (!Read(Json,Entity,OutError) || !Load(Database,LifeKey(EntityId),TEXT("individual_lifecycle"),Found,Life,OutError)) return false;
     if (Entity->HasField(TEXT("diagnosticFixture"))) { OutError=TEXT("Diagnostic individuals do not supply production life state."); return false; }
     int64 Updated=0;
     if (!Integer(Life,TEXT("updated_world_tick"),Updated) || Updated>WorldTick)
@@ -634,7 +639,7 @@ bool FOGCharacterWorldStateService::ReadIndividual(const FOGEntityId& EntityId,i
     Out.bAvailable=Out.LifeState==TEXT("alive") && Allowed && !Flag(Conditions,TEXT("incapacitated")) &&
         !Flag(Conditions,TEXT("captured")) && !Flag(Conditions,TEXT("missing"));
     FOGCharacterManifestationRecord Copy;
-    if (!Store.TryReadCharacterManifestation(EntityId,Found,Copy,OutError)) return false;
+    if (!Database.TryReadCharacterManifestation(EntityId,Found,Copy,OutError)) return false;
     if ((Found && Copy.ManifestationId!=EntityId) || (!Found && Out.EntityKind==TEXT("character_manifestation")))
     { OutError=TEXT("Individual projection requires its exact retained Manifestation identity."); return false; }
     if (Found)
@@ -645,20 +650,20 @@ bool FOGCharacterWorldStateService::ReadIndividual(const FOGEntityId& EntityId,i
     else
     {
         TSharedPtr<FJsonObject> Contract;
-        if (!Load(Store,ContractKey(EntityId),TEXT("individual_contract"),Found,Contract,OutError)) return false;
+        if (!Load(Database,ContractKey(EntityId),TEXT("individual_contract"),Found,Contract,OutError)) return false;
         int64 ContractTick=0;
         if (!Integer(Contract,TEXT("updated_world_tick"),ContractTick)) return false;
         if (Found && ContractTick<=WorldTick && Contract->TryGetStringField(TEXT("status"),Text) && Text==TEXT("active") &&
             !Id(Contract,TEXT("owner_id"),Out.ContractRulerId)) return false;
     }
     FOGNpcPromotionStateRecord Promotion;
-    if (!Store.TryReadNpcPromotionState(EntityId,Found,Promotion,OutError)) return false;
+    if (!Database.TryReadNpcPromotionState(EntityId,Found,Promotion,OutError)) return false;
     if (Found && Promotion.PromotedWorldTick<=WorldTick) { Out.bPromoted=true; Out.SimulationTierId=Promotion.SimulationTierId; }
     FOGWorldPresenceRecord Presence;
-    if (!Store.TryReadWorldPresence(EntityId,Found,Presence,OutError)) return false;
+    if (!Database.TryReadWorldPresence(EntityId,Found,Presence,OutError)) return false;
     if (Found && Presence.UpdatedWorldTick<=WorldTick) Out.LocationId=Presence.LocationId;
     FOGStoredCombatVitality Vitality;
-    if (!FOGCombatVitalityService(Store).Read(EntityId,Found,Vitality,OutError)) return false;
+    if (!FOGCombatVitalityService::ReadStored(Database,EntityId,Found,Vitality,OutError)) return false;
     if (Found && Vitality.WorldTick<=WorldTick && Vitality.CurrentHp.GetSign()<=0) Out.bAvailable=false;
     Out.StateJson=Json; Out.LifecycleJson=Write(Life); return true;
 }
