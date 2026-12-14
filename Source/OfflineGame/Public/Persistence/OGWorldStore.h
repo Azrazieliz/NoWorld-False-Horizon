@@ -380,6 +380,10 @@ public:
         const FOGDirectorLifecycleWriteAuthority* LifecycleAuthority = nullptr) = 0;
     virtual bool TryReadWorldDirectorSchedule(
         const FOGEntityId&, bool&, FOGWorldDirectorScheduleRecord&, FString&) const = 0;
+    /** Ascending recovery candidates, not a claim that a timer is pending.
+     * Every candidate still goes through the ordinary schedule/issuance reads. */
+    virtual bool ListDirectorRegistrationCandidates(TArray<FOGEntityId>& Out,FString& Error) const
+    { return ListEntityIdsByKind(TEXT("world_director_schedule"),Out,Error); }
     virtual bool ListWorldDirectorSchedulesByContent(
         const FOGContentId&, TArray<FOGWorldDirectorScheduleRecord>&, FString&) const = 0;
     virtual bool UpsertContentUnlockState(

@@ -156,11 +156,11 @@ bool FOGWorldStrategicRuntime::Attach(FString& Error)
     };
     bAttached=true;
     if (!Store.BeginTransaction(Error)) return false;
-    RootRegistrations.Reset(); FOGStrategicDefinitionScope Scope(Store,Host);
+    ResetRootRegistrations(); FOGStrategicDefinitionScope Scope(Store,Host);
     if (!RecoverRegistrations(Error) || !Synchronize(Clock.GetCanonicalWorldTick(),false,Error) ||
         !Clock.CommitTransactionWithDueActions(RootRegistrations,Error))
-    { FString Ignored; Store.RollbackTransaction(Ignored); RootRegistrations.Reset(); return false; }
-    RootRegistrations.Reset(); return true;
+    { FString Ignored; Store.RollbackTransaction(Ignored); ResetRootRegistrations(); return false; }
+    ResetRootRegistrations(); return true;
 }
 
 bool FOGWorldStrategicRuntime::Refresh(FString& Error)
@@ -168,10 +168,10 @@ bool FOGWorldStrategicRuntime::Refresh(FString& Error)
     if (!bAttached || Store.IsWriteTransactionActive()) { Error=TEXT("World strategy refresh requires its canonical runtime boundary."); return false; }
     if (auto* Library=UOGDefinitionLibrary::Get()) Library->EnsureDiscovered();
     if (!Store.BeginTransaction(Error)) return false;
-    RootRegistrations.Reset(); FOGStrategicDefinitionScope Scope(Store,Host);
+    ResetRootRegistrations(); FOGStrategicDefinitionScope Scope(Store,Host);
     if (!Synchronize(Clock.GetCanonicalWorldTick(),Clock.bHasOpenCatchupInterval,Error) || !Clock.CommitTransactionWithDueActions(RootRegistrations,Error))
-    { FString Ignored; Store.RollbackTransaction(Ignored); RootRegistrations.Reset(); return false; }
-    RootRegistrations.Reset(); return true;
+    { FString Ignored; Store.RollbackTransaction(Ignored); ResetRootRegistrations(); return false; }
+    ResetRootRegistrations(); return true;
 }
 
 bool FOGWorldStrategicRuntime::ExecuteGameplayAction(
@@ -223,14 +223,18 @@ bool FOGWorldStrategicRuntime::RegisterSchedule(const FOGWorldDirectorScheduleRe
     if (!Found || Issuance.EventType!=TEXT("world_strategic.timer_issued") || Issuance.PrimaryEntity!=Schedule.ScheduleId || Issuance.PayloadJson!=Schedule.DecisionProvenanceJson)
     { Error=TEXT("Strategic timer has no exact originating gameplay issuance receipt."); return false; }
     if (Clock.IsResolvingGameplayAction()) return Clock.StageGameplayDueAction(A,Error);
-    if (!RootRegistrations.ContainsByPredicate([&](const auto& R){return R.ScheduleId==A.ScheduleId;})) RootRegistrations.Add(A);
+    // The set is only an index. The array remains the sole publication order;
+    // a duplicate must still have passed all resolver and receipt checks above.
+    bool bPreviouslyRegistered=false;
+    RootRegistrationIds.Add(A.ScheduleId,&bPreviouslyRegistered);
+    if (!bPreviouslyRegistered) RootRegistrations.Add(A);
     return true;
 }
 
 bool FOGWorldStrategicRuntime::RecoverRegistrations(FString& Error)
 {
     TArray<FOGEntityId> Ids;
-    if (!Store.ListEntityIdsByKind(TEXT("world_director_schedule"),Ids,Error)) return false;
+    if (!Store.ListDirectorRegistrationCandidates(Ids,Error)) return false;
     for (const auto& Id:Ids)
     {
         bool Found=false; FOGWorldDirectorScheduleRecord Schedule;

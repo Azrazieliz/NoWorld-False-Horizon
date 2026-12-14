@@ -168,6 +168,7 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     // Private advancement seals authenticate an internal participant record.
     // They are not another encounter observation or a party address book.
     Visible->RemoveField(TEXT("participant_experience_seals"));
+    Visible->RemoveField(TEXT("retained_health_share"));
     Visible->RemoveField(TEXT("personal_traversal")); // assigned only by the actor-addressed branch above
     if (Type==TEXT("individual.regressed") || Type==TEXT("individual.reincarnated") ||
         Type==TEXT("individual.revived") || Type==TEXT("individual.state_changed"))

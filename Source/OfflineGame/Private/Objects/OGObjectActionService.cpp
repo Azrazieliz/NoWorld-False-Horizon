@@ -914,6 +914,8 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
               HealthRecipient!=Reviewed.Context.HealthRecipientId.ToString())) ||
             (!Receipt->HasField(TEXT("health_recipient_id")) && Reviewed.Context.HealthRecipientId.IsValid()))
         { Error=TEXT("Request ID belongs to a different consumable recipient."); return Fail(); }
+        if (Receipt->HasField(TEXT("retained_health_share")) &&
+            !FOGCombatVitalityService(Store).VerifyRetainedHealthShare(Previous,Error)) return Fail();
         FString Practitioner;
         if ((Receipt->HasField(TEXT("practicing_manifestation_id")) &&
              (!Receipt->TryGetStringField(TEXT("practicing_manifestation_id"),Practitioner) ||
@@ -1127,6 +1129,9 @@ bool FOGObjectActionService::ApplyImpl(const UOGObjectActionDefinition& D,const 
     {
         Receipt->SetStringField(TEXT("battle_id"),Fresh.HealthBattleId.ToString());
         Receipt->SetStringField(TEXT("health_recipient_id"),Fresh.Context.HealthRecipientId.ToString());
+        if (Fresh.HealthMaximum.HasExactAccumulation() && D.RestoreHealthBps>0 && D.RestoreHealthBps<10000 &&
+            !Vitality.CaptureRetainedHealthShare(Fresh.Context.HealthRecipientId,D.RestoreHealthBps,Tick,
+                Fresh.HealthBefore,Fresh.HealthMaximum,Fresh.HealthAfter,*Receipt,Error)) return Fail();
         auto Delta=MakeShared<FJsonObject>();
         Delta->SetStringField(TEXT("unit_id"),Fresh.Context.HealthRecipientId.ToString());
         Delta->SetStringField(TEXT("hp_before"),Fresh.HealthBefore.ToDebugString());

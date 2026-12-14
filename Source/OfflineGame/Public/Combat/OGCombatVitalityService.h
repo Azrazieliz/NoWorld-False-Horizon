@@ -52,6 +52,12 @@ public:
     bool Project(FOGCombatUnitState& Unit,FString& Error) const;
     static bool TryResolveRestoredHealth(const FOGStoredCombatVitality& Saved,int32 RestoreHealthBps,
         FOGLargeNumber& Out,FString& Error);
+    /** Seal the exact partial restoration of a retained maximum on the
+     * paid object action, and verify it independently on a later retry. */
+    bool CaptureRetainedHealthShare(const FOGEntityId& Recipient,int32 RestoreHealthBps,int64 Tick,
+        const FOGLargeNumber& Before,const FOGLargeNumber& Maximum,const FOGLargeNumber& After,
+        FJsonObject& Receipt,FString& Error) const;
+    bool VerifyRetainedHealthShare(const FOGWorldEvent& Event,FString& Error) const;
     bool CommitConsumableRestoration(const FOGEntityId& Recipient,int32 RestoreHealthBps,
         const FOGWorldEvent& Receipt,FString& Error);
     /** Capture pre-change normal HP and exact current maximum inside the command transaction.

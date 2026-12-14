@@ -199,6 +199,9 @@ bool ValidateVitalityStep(const IOGWorldStore& Store,const FOGStoredCombatVitali
             if (!Row || !Row->TryGetStringField(TEXT("unit_id"),Id) || Id!=Saved.EntityId.ToString()) continue;
             if (!MatchesVitalityAfter(*Row,Saved,Consumable))
             { Error=TEXT("Stored exact vitality conflicts with its gameplay receipt."); return false; }
+            if (Consumable && Payload->HasField(TEXT("retained_health_share")) &&
+                !OGQualifiedVitality::PreviousConsumable(Store,Saved,Event,Payload,Row,Previous,Error))
+            { if (Error.IsEmpty()) Error=TEXT("Stored recovery lost its exact share, life or preceding vitality."); return false; }
             ++Matches;
         }
     if (Matches!=1) { Error=TEXT("Stored health has no unique proven HP result."); return false; }
@@ -470,11 +473,99 @@ bool FOGCombatVitalityService::TryResolveRestoredHealth(const FOGStoredCombatVit
     // A full restore is the authoritative stored maximum, not its combat
     // formula projection. Avoid forming an uncapped sum just to discard it.
     if (RestoreHealthBps==10000) { Out=Saved.MaximumHpAtCommit; return true; }
-    const auto Grant=FOGLargeNumber::ScaleByBasisPoints(Saved.MaximumHpAtCommit,RestoreHealthBps);
+    FOGLargeNumber Grant;
+    if (Saved.MaximumHpAtCommit.HasExactAccumulation())
+    {
+        // Only the retained maximum has precision beyond formula state.
+        // Compare before materializing a share finer than the saved quantum:
+        // if already capped, that remainder cannot affect the result.
+        int32 Order=0;
+        if (!FOGLargeNumber::TryCompareIntegerScaled(Saved.CurrentHp,10000,
+            Saved.MaximumHpAtCommit,10000-RestoreHealthBps,Order))
+        { Error=TEXT("The retained health threshold cannot be compared."); return false; }
+        if (Order>=0) { Out=Saved.MaximumHpAtCommit; return true; }
+        if (!FOGLargeNumber::TryRetainedBasisPointShare(Saved.MaximumHpAtCommit,RestoreHealthBps,Grant))
+        { Error=TEXT("This exact share is finer than retained vitality can represent."); return false; }
+    }
+    else Grant=FOGLargeNumber::ScaleByBasisPoints(Saved.MaximumHpAtCommit,RestoreHealthBps);
     if (!FOGLargeNumber::TryAccumulateUpTo(Saved.CurrentHp,Grant,Saved.MaximumHpAtCommit,Out))
     { Error=TEXT("Cannot resolve exact consumable health restoration."); return false; }
     return true;
 }
+
+bool FOGCombatVitalityService::CaptureRetainedHealthShare(const FOGEntityId& Recipient,
+    int32 RestoreHealthBps,int64 Tick,const FOGLargeNumber& Before,const FOGLargeNumber& Maximum,
+    const FOGLargeNumber& After,FJsonObject& Receipt,FString& Error) const
+{
+    FOGStoredCombatVitality Saved; bool Found=false; FOGLargeNumber Expected;
+    FString Action,Fingerprint;
+    if (!Store.IsWriteTransactionActive() || !Maximum.HasExactAccumulation() ||
+        RestoreHealthBps<=0 || RestoreHealthBps>=10000 || Receipt.HasField(TEXT("retained_health_share")) ||
+        !Receipt.TryGetStringField(TEXT("action_id"),Action) || !FOGContentId(Action).IsValid() ||
+        !Receipt.TryGetStringField(TEXT("definition_fingerprint"),Fingerprint) || Fingerprint.IsEmpty() ||
+        !Read(Recipient,Found,Saved,Error) || !Found || Saved.WorldTick>Tick ||
+        Saved.CurrentHp!=Before || Saved.MaximumHpAtCommit!=Maximum || Before.GetSign()<=0 ||
+        !TryResolveRestoredHealth(Saved,RestoreHealthBps,Expected,Error) ||
+        Expected!=After || FOGLargeNumber::Compare(Expected,Before)<=0)
+    { if (Error.IsEmpty()) Error=TEXT("The exact recovery no longer matches the reviewed living recipient."); return false; }
+    auto Share=MakeShared<FJsonObject>();
+    Share->SetStringField(TEXT("schema"),OGQualifiedVitality::ShareSchema);
+    Share->SetStringField(TEXT("action_id"),Action);
+    Share->SetStringField(TEXT("definition_fingerprint"),Fingerprint);
+    Share->SetStringField(TEXT("life_id"),Saved.LifeId.ToString());
+    Share->SetStringField(TEXT("identity_id"),Saved.IdentityId.ToString());
+    Share->SetStringField(TEXT("version_id"),Saved.VersionId.ToString());
+    Share->SetNumberField(TEXT("maximum_health_bps"),RestoreHealthBps);
+    Share->SetStringField(TEXT("previous_vitality_receipt_id"),Saved.ReceiptId.ToString());
+    Share->SetNumberField(TEXT("previous_vitality_schema"),Saved.ReceiptSchema);
+    Receipt.SetObjectField(TEXT("retained_health_share"),Share);
+    return true;
+}
+
+bool FOGCombatVitalityService::VerifyRetainedHealthShare(const FOGWorldEvent& Event,FString& Error) const
+{
+    // A retry can occur after a Version, life or definition changed. Reopen
+    // only the immutable original action and its actual vitality chain.
+    TSharedPtr<FJsonObject> Payload; const TSharedPtr<FJsonObject>* Share=nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    FOGStoredCombatVitality Saved;
+    Saved.ReceiptId=Event.EventId; Saved.ReceiptSchema=2; Saved.WorldTick=Event.WorldTick;
+    FString Identity,Version,Exact;
+    const auto Mismatch=[&]()
+    { if (Error.IsEmpty()) Error=TEXT("This inventory action lost its exact retained health evidence."); return false; };
+    FOGWorldEvent Durable; bool Found=false;
+    if (Event.EventType!=TEXT("object_action_applied") || !Event.PrimaryEntity.IsValid() ||
+        !Store.TryReadWorldEvent(Event.EventId,Found,Durable,Error) || !Found ||
+        Durable.EventId!=Event.EventId || Durable.EventType!=Event.EventType || Durable.WorldTick!=Event.WorldTick ||
+        Durable.PrimaryEntity!=Event.PrimaryEntity || Durable.PayloadJson!=Event.PayloadJson ||
+        !Parse(Durable.PayloadJson,Payload) ||
+        !Payload->TryGetObjectField(TEXT("retained_health_share"),Share) || !Share || !*Share ||
+        !GuidField(*Payload,TEXT("health_recipient_id"),Saved.EntityId) ||
+        !GuidField(*Payload,TEXT("battle_id"),Saved.BattleId) ||
+        !GuidField(**Share,TEXT("life_id"),Saved.LifeId) ||
+        !(*Share)->TryGetStringField(TEXT("identity_id"),Identity) ||
+        !(*Share)->TryGetStringField(TEXT("version_id"),Version) ||
+        !Payload->TryGetArrayField(TEXT("unit_deltas"),Rows) || !Rows) return Mismatch();
+    Saved.IdentityId=FOGContentId(Identity); Saved.VersionId=FOGContentId(Version);
+    if (!Saved.IdentityId.IsValid() || !Saved.VersionId.IsValid()) return Mismatch();
+    const FJsonObject* Actual=nullptr;
+    for (const auto& Value:*Rows)
+    {
+        FOGEntityId Unit;
+        if (!Value || Value->Type!=EJson::Object || !Value->AsObject() ||
+            !GuidField(*Value->AsObject(),TEXT("unit_id"),Unit)) return Mismatch();
+        if (Unit!=Saved.EntityId) continue;
+        if (Actual) return Mismatch();
+        Actual=Value->AsObject().Get();
+    }
+    if (!Actual || !Actual->TryGetStringField(TEXT("hp_exact_after"),Exact) ||
+        !FOGLargeNumber::TryParseExactString(Exact,Saved.CurrentHp) ||
+        !Actual->TryGetStringField(TEXT("max_hp_exact_after"),Exact) ||
+        !FOGLargeNumber::TryParseExactString(Exact,Saved.MaximumHpAtCommit) ||
+        !ValidateSavedReceipt(Store,Saved,Error)) return Mismatch();
+    return true;
+}
+
 bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Recipient,int32 RestoreHealthBps,
     const FOGWorldEvent& Receipt,FString& Error)
 {
@@ -505,12 +596,27 @@ bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Re
     { Error=TEXT("An admitted encounter still owns this participant's health state."); return false; }
     FOGLargeNumber After;
     if (!TryResolveRestoredHealth(Saved,RestoreHealthBps,After,Error)) return false;
+    const auto PriorId=Saved.ReceiptId;
+    const int32 PriorScheme=Saved.ReceiptSchema;
+    const bool Retained=Saved.MaximumHpAtCommit.HasExactAccumulation() && RestoreHealthBps<10000;
+    if (Proof->HasField(TEXT("retained_health_share"))!=Retained)
+    { Error=TEXT("The inventory action lost its retained health contract."); return false; }
     const auto Before=Saved.CurrentHp;
     Saved.CurrentHp=After; Saved.ReceiptSchema=2;
     if (FOGLargeNumber::Compare(After,Before)<=0 || !HasHealthProof(*Proof,Saved,Before,false,true))
     { Error=TEXT("The inventory receipt does not prove the quoted exact health recovery."); return false; }
     Saved.ReceiptId=Receipt.EventId;
     Saved.WorldTick=Receipt.WorldTick;
+    if (Retained)
+    {
+        const TSharedPtr<FJsonObject>* Share=nullptr; int64 Bps=-1;
+        TOptional<FOGStoredCombatVitality> Previous;
+        if (!Proof->TryGetObjectField(TEXT("retained_health_share"),Share) || !Share || !*Share ||
+            !OGSovereigntyJson::Integer(*Share,TEXT("maximum_health_bps"),Bps,-1) || Bps!=RestoreHealthBps ||
+            !ValidateVitalityStep(Store,Saved,Previous,Error) || !Previous.IsSet() ||
+            Previous.GetValue().ReceiptId!=PriorId || Previous.GetValue().ReceiptSchema!=PriorScheme)
+        { if (Error.IsEmpty()) Error=TEXT("This recovery could not prove the exact previous vitality."); return false; }
+    }
     FString Json;
     return EncodeVitality(Saved,Json,Error) &&
         Store.UpsertEntity(VitalityRowId(Recipient),TEXT("combat_vitality"),Receipt.WorldTick,Json,Error);
@@ -566,6 +672,8 @@ bool FOGCombatVitalityService::CommitQualifiedRecovery(const FOGEntityId& Entity
     // individual lifecycle receipt can declare death or revive that life.
     Payload->SetStringField(TEXT("source_event_id"),Qualification.ToString()); Payload->SetBoolField(TEXT("resurrection"),Before.IsZero());
     Payload->SetStringField(TEXT("recovery_schema"),OGQualifiedVitality::Schema);
+    if (MaximumHealthBps>0 && MaximumHealthBps<10000 && Saved.MaximumHpAtCommit.HasExactAccumulation())
+        Payload->SetStringField(TEXT("health_share_arithmetic"),OGQualifiedVitality::ShareSchema);
     Payload->SetStringField(TEXT("previous_vitality_receipt_id"),PriorVitality.ToString());
     Payload->SetNumberField(TEXT("previous_vitality_schema"),Saved.ReceiptSchema);
     Payload->SetBoolField(TEXT("permits_zero"),PermitResurrection);

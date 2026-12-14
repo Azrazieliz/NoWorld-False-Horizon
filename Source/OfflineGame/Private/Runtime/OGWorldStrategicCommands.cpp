@@ -407,11 +407,11 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
     }
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed = false;
-    RootRegistrations.Reset();
+    ResetRootRegistrations();
     ON_SCOPE_EXIT
     {
         if (!Committed) { FString RollbackError; if (!Store.RollbackTransaction(RollbackError)) Error += TEXT(" | Rollback: ") + RollbackError; }
-        RootRegistrations.Reset();
+        ResetRootRegistrations();
     };
     FOGStrategicDefinitionScope DefinitionScope(Store, Host);
     FOGDomainCoreService Cores(Store);

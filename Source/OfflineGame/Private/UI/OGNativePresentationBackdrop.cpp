@@ -536,12 +536,12 @@ void UOGNativePresentationBackdrop::NativeTick(const FGeometry& Geometry, float 
     if (Source && !Source->ValidateResidency(Error)) { RecordFailure(Error); return; }
     if (Stage && Geometry.GetLocalSize().Y > UE_SMALL_NUMBER)
         Stage->SetViewportAspect(Geometry.GetLocalSize().X / Geometry.GetLocalSize().Y);
-    if (MayPresent() && Purpose == TEXT("title") && LoadState != EOGNativePresentationLoadState::Ready && !bPlateRequested)
+    if (MayPresent() && MayUseBundledPlate() && !bPlateRequested)
         PrepareTitlePlate();
-    if (MayPresent() && !bReducedMotion && FMath::IsFinite(Delta) && Delta > 0.f)
+    if (MayPresent() && TitlePlate && !bReducedMotion && FMath::IsFinite(Delta) && Delta > 0.f)
     {
         Phase = FMath::Fmod(Phase + Delta * .10f, 2.f * PI);
-        if (TitlePlate) PlateReveal = FMath::Min(1.f, PlateReveal + Delta * 2.7f);
+        PlateReveal = FMath::Min(1.f, PlateReveal + Delta * 2.7f);
         if (auto Cached = GetCachedWidget()) Cached->Invalidate(EInvalidateWidgetReason::Paint);
     }
 }
@@ -559,24 +559,8 @@ int32 UOGNativePresentationBackdrop::NativePaint(const FPaintArgs& Args, const F
     Stops.Emplace(FVector2D(0,Size.Y), FLinearColor(.004f,.006f,.012f,1));
     FSlateDrawElement::MakeGradient(Elements, Layer, Geometry.ToPaintGeometry(), Stops, Orient_Vertical);
     const int32 ChildLayer = Super::NativePaint(Args, Geometry, Clip, Elements, Layer+1, Style, Enabled);
-    if (TitlePlate && Purpose == TEXT("title"))
+    if (TitlePlate && MayUseBundledPlate())
         return PaintTitlePlate(Geometry, Elements, ChildLayer + 1, Style.GetColorAndOpacityTint().A);
-    // Usable even while the plate is absent or streaming.
-    const float Alpha = .23f;
-    const FVector2D Center(Size.X*.5f, Size.Y*.40f);
-    const float Radius = FMath::Min(Size.X*.46f, Size.Y*.31f);
-    for (int32 Ring=0; Ring<3; ++Ring)
-    {
-        TArray<FVector2D> Points;
-        const float Tilt = (Ring-1)*.36f + FMath::Sin(Phase)*.025f;
-        for (int32 I=0; I<=96; ++I)
-        {
-            const float Angle = I*(2.f*PI/96.f);
-            const FVector2D Ellipse(FMath::Cos(Angle)*Radius, FMath::Sin(Angle)*Radius*(.32f+Ring*.12f));
-            Points.Add(Center+Ellipse.GetRotated(FMath::RadiansToDegrees(Tilt)));
-        }
-        FSlateDrawElement::MakeLines(Elements, ChildLayer+1, Geometry.ToPaintGeometry(), Points,
-            ESlateDrawEffect::None, FLinearColor(.54f,.56f,.64f,Alpha/(1.f+Ring*.35f)), true, .8f);
-    }
-    return ChildLayer+1;
+    // No procedural stand-in for missing artwork or for a non-Home destination.
+    return ChildLayer;
 }

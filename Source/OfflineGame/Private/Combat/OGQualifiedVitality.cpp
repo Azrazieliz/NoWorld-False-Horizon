@@ -46,6 +46,10 @@ bool Capture(IOGWorldStore& Store,const UOGCharacterAdvancementDefinition& Rule,
         Term->SetNumberField(TEXT("operation_index"),Index);
         Term->SetStringField(TEXT("amount_exact"),Operation.HealthRestoration.ToExactString());
         Term->SetNumberField(TEXT("maximum_health_bps"),Operation.HealthRestorationBps);
+        // A prior operation can change the actual maximum. Bind the rule
+        // now; mark its use only if the operation encounters retained digits.
+        if (Operation.HealthRestorationBps>0 && Operation.HealthRestorationBps<10000)
+            Term->SetStringField(TEXT("sparse_share_contract"),ShareSchema);
         Term->SetBoolField(TEXT("permits_zero"),Operation.bPermitResurrection);
         Terms->SetObjectField(IdOfOperation.ToString(),Term);
     }
@@ -80,6 +84,41 @@ bool Resolve(FOGStoredCombatVitality Saved,const FOGLargeNumber& Amount,int32 Ma
     return true;
 }
 
+bool PreviousConsumable(const IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,
+    const FOGWorldEvent& Event,const FReceipt& Payload,const FReceipt& Delta,
+    TOptional<FOGStoredCombatVitality>& Out,FString& Error)
+{
+    Out.Reset();
+    const auto Share=Object(Payload,TEXT("retained_health_share"));
+    FOGStoredCombatVitality Prior=Saved;
+    FName Type; FOGEntityId Primary; bool Found=false;
+    int64 Bps=-1,Scheme=-1; FOGLargeNumber Expected;
+    FString Fingerprint,Action;
+    if (!Share || Saved.ReceiptSchema!=2 || !Saved.MaximumHpAtCommit.HasExactAccumulation() ||
+        !Same(Share,TEXT("schema"),ShareSchema) ||
+        !Same(Payload,TEXT("ruler_id"),Event.PrimaryEntity.ToString()) ||
+        !Payload->TryGetStringField(TEXT("action_id"),Action) || !FOGContentId(Action).IsValid() ||
+        !Payload->TryGetStringField(TEXT("definition_fingerprint"),Fingerprint) || Fingerprint.IsEmpty() ||
+        !Same(Share,TEXT("action_id"),Action) || !Same(Share,TEXT("definition_fingerprint"),Fingerprint) ||
+        !Same(Share,TEXT("life_id"),Saved.LifeId.ToString()) ||
+        !Same(Share,TEXT("identity_id"),Saved.IdentityId.ToString()) ||
+        !Same(Share,TEXT("version_id"),Saved.VersionId.ToString()) ||
+        !Integer(Share,TEXT("maximum_health_bps"),Bps,-1) || Bps<=0 || Bps>=10000 ||
+        !Integer(Share,TEXT("previous_vitality_schema"),Scheme,-1) || (Scheme!=1 && Scheme!=2) ||
+        !Id(Share,TEXT("previous_vitality_receipt_id"),Prior.ReceiptId) ||
+        !Store.TryReadWorldEventIdentity(Prior.ReceiptId,Found,Type,Primary,Prior.WorldTick,Error) ||
+        !Found || Prior.WorldTick<0 || Prior.WorldTick>Event.WorldTick ||
+        !Precedes(Store,Prior.ReceiptId,Event.EventId,Error) ||
+        !Number(Delta,TEXT("hp_exact_before"),TEXT("hp_before"),Prior.CurrentHp) || Prior.CurrentHp.GetSign()<=0 ||
+        FOGLargeNumber::Compare(Prior.CurrentHp,Saved.CurrentHp)>=0 ||
+        FOGLargeNumber::Compare(Saved.CurrentHp,Saved.MaximumHpAtCommit)>0 ||
+        !FOGCombatVitalityService::TryResolveRestoredHealth(Prior,static_cast<int32>(Bps),Expected,Error) ||
+        Expected!=Saved.CurrentHp) return false;
+    Prior.ReceiptSchema=static_cast<int32>(Scheme);
+    Out=MoveTemp(Prior);
+    return true;
+}
+
 bool Previous(const IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,const FOGWorldEvent& Event,
     const FReceipt& Payload,const FOGWorldEvent& Qualification,TOptional<FOGStoredCombatVitality>& Out,FString& Error)
 {
@@ -88,6 +127,7 @@ bool Previous(const IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,co
     if (!Read(Qualification.PayloadJson,Proof,Error)) return false;
     if (!Payload->HasField(TEXT("recovery_schema")) && !Proof->HasField(TEXT("recovery_schema")))
         return !Proof->HasField(TEXT("health_terms")) && !Payload->HasField(TEXT("previous_vitality_schema")) &&
+            !Payload->HasField(TEXT("health_share_arithmetic")) &&
             !Payload->HasField(TEXT("restored_from_zero")) && !Payload->HasField(TEXT("canonical_life_transition"));
 
     const auto Terms=Object(Proof,TEXT("health_terms"));
@@ -154,7 +194,25 @@ bool Previous(const IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,co
     }
     auto Effective=Prior; Effective.MaximumHpAtCommit=Saved.MaximumHpAtCommit;
     FOGLargeNumber Expected;
-    if (!Resolve(Effective,Amount,static_cast<int32>(Bps),Expected,Error) || Expected!=Saved.CurrentHp) return false;
+    const bool Conditional=Term->HasField(TEXT("sparse_share_contract"));
+    const bool Marked=Payload->HasField(TEXT("health_share_arithmetic"));
+    const bool SparsePartial=Bps>0 && Bps<10000 && Effective.MaximumHpAtCommit.HasExactAccumulation();
+    if ((Conditional && (Bps<=0 || Bps>=10000 || !Same(Term,TEXT("sparse_share_contract"),ShareSchema))) ||
+        Marked!=(Conditional && SparsePartial) || (Marked && !Same(Payload,TEXT("health_share_arithmetic"),ShareSchema)))
+        return false;
+    if (!Conditional && SparsePartial)
+    {
+        // An immutable pre-contract receipt used the formula projection.
+        // Never reinterpret that historical resolution under the new rule.
+        if (!Amount.IsZero()) return false;
+        if (FOGLargeNumber::Compare(Effective.CurrentHp,Effective.MaximumHpAtCommit)>0)
+            Effective.CurrentHp=Effective.MaximumHpAtCommit;
+        const auto Grant=FOGLargeNumber::ScaleByBasisPoints(Effective.MaximumHpAtCommit,static_cast<int32>(Bps));
+        if (!FOGLargeNumber::TryAccumulateUpTo(Effective.CurrentHp,Grant,Effective.MaximumHpAtCommit,Expected) ||
+            Expected.GetSign()<=0) return false;
+    }
+    else if (!Resolve(Effective,Amount,static_cast<int32>(Bps),Expected,Error)) return false;
+    if (Expected!=Saved.CurrentHp) return false;
     Out=MoveTemp(Prior);
     return true;
 }

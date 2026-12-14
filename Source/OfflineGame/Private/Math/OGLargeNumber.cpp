@@ -450,6 +450,36 @@ bool FOGLargeNumber::TryMultiplyByInt64Exact(const FOGLargeNumber& Value,int64 M
     return BuildExact(MoveTemp(Result),Out);
 }
 
+bool FOGLargeNumber::TryRetainedBasisPointShare(const FOGLargeNumber& Value,int32 Bps,FOGLargeNumber& Out)
+{
+    if (Bps<0 || Bps>10000 || !Value.HasValidExactEncoding()) return false;
+    if (!Bps || Value.IsZero()) { Out=FOGLargeNumber(); return true; }
+    if (Bps==10000) { Out=Value; return true; }
+    TArray<FOGExactDecimalDigit> Digits,Result;
+    Value.ReadDigits(Digits); Result.Reserve(Digits.Num());
+    // 1/10000 = 100000 * base^-1. Shift each occupied limb before
+    // multiplying: a percentage need not fit as a full unscaled product.
+    // |coefficient * scale| <= 5e17, |carry| <= 499950000.
+    const int64 Scale=static_cast<int64>(Bps)*(ExactBase/10000);
+    int64 Carry=0,LastPower=0;
+    for (const auto& Digit:Digits)
+    {
+        const int64 Power=Digit.Power-1;
+        if (Carry && LastPower+1<Power)
+        {
+            AddDigit(Result,LastPower+1,Carry);
+            Carry=0;
+        }
+        int64 Local=Digit.Coefficient*Scale+Carry;
+        BalanceDigit(Local,Carry);
+        AddDigit(Result,Power,Local);
+        LastPower=Power;
+    }
+    if (Carry) AddDigit(Result,LastPower+1,Carry);
+    // A remainder below the minimum retained place is not a zero grant.
+    return BuildExact(MoveTemp(Result),Out);
+}
+
 bool FOGLargeNumber::TryAccumulateUpTo(const FOGLargeNumber& Current,const FOGLargeNumber& Grant,
     const FOGLargeNumber& Maximum,FOGLargeNumber& Out)
 {

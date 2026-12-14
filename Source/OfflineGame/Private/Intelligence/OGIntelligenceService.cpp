@@ -871,11 +871,13 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         {
             if (!Identities.ForLinkedEvent(Event,Cause,Error)) return false;
         }
-        else if (Event.PayloadJson.Contains(TEXT("participant_experience_seals"),ESearchCase::CaseSensitive))
+        else if (Event.EventType==TEXT("object_action_applied") ||
+            Event.PayloadJson.Contains(TEXT("participant_experience_seals"),ESearchCase::CaseSensitive))
         {
             FObject PublicAction;
             if (!Parse(Event.PayloadJson,PublicAction,Error)) return false;
             PublicAction->RemoveField(TEXT("participant_experience_seals"));
+            PublicAction->RemoveField(TEXT("retained_health_share"));
             Cause->SetStringField(TEXT("canonical_payload_json"),Json(PublicAction));
         }
         else Cause->SetStringField(TEXT("canonical_payload_json"),Event.PayloadJson);

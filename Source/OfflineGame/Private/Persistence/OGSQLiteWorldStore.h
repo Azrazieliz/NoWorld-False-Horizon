@@ -217,6 +217,7 @@ public:
         const FOGDirectorLifecycleWriteAuthority* LifecycleAuthority = nullptr) override;
     virtual bool TryReadWorldDirectorSchedule(
         const FOGEntityId&, bool&, FOGWorldDirectorScheduleRecord&, FString&) const override;
+    virtual bool ListDirectorRegistrationCandidates(TArray<FOGEntityId>&,FString&) const override;
     virtual bool ListWorldDirectorSchedulesByContent(
         const FOGContentId&, TArray<FOGWorldDirectorScheduleRecord>&, FString&) const override;
     virtual bool UpsertContentUnlockState(
@@ -482,6 +483,7 @@ private:
         FOGWorldEvent& OutEvent, FString& OutError) const;
     bool TryReadDataVersion(int64& OutVersion) const;
     bool OwnsOpenedWorldFile(FString& OutError) const;
+    bool EnsureDirectorRecoveryIndexes(FString& Error) const;
     bool EnsureShipmentDependencyIndexes(FString& Error) const;
     bool EnsurePopulationDependencyIndexes(FString& Error) const;
     bool EnsureExplorationContactIndexes(FString& Error) const;

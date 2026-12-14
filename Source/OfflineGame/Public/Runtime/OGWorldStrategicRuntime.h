@@ -80,10 +80,12 @@ private:
     bool ObserveCanonicalReceipt(const FOGEntityId& Source,int64 Tick,FString& Outcome,FString& Error);
     bool ObserveCharacterAdvancement(const FOGEntityId& Source,int64 Tick,FString& Outcome,FString& Error);
     bool RegisterSchedule(const FOGWorldDirectorScheduleRecord& Schedule,FString& Error);
+    void ResetRootRegistrations() { RootRegistrations.Reset(); RootRegistrationIds.Reset(); }
     IOGWorldStore& Store;
     FOGCanonicalClockRuntime& Clock;
     FOGOptionalPackageHost* Host=nullptr;
     FOGCharacterKitMutationBoundary KitBoundary;
     TArray<FOGCanonicalDueActionRegistration> RootRegistrations;
+    TSet<FOGEntityId> RootRegistrationIds;
     bool bAttached=false;
 };

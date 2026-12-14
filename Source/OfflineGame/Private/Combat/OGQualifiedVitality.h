@@ -25,4 +25,11 @@ namespace OGQualifiedVitality
         const TSharedPtr<FJsonObject>& Payload,FString& Error);
 
     inline constexpr const TCHAR* Schema=TEXT("noworld.qualified_vitality.v1");
+    inline constexpr const TCHAR* ShareSchema=TEXT("noworld.retained_health_share.v1");
+
+    /** A paid inventory action that used exact accumulated (not formula)
+     * maximum HP. This is a predecessor reader, never a second grant. */
+    bool PreviousConsumable(const IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,
+        const FOGWorldEvent& Event,const TSharedPtr<FJsonObject>& Payload,
+        const TSharedPtr<FJsonObject>& Delta,TOptional<FOGStoredCombatVitality>& Out,FString& Error);
 }

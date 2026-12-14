@@ -138,6 +138,11 @@ private:
     bool bAppInactive=false, bBackground=false;
     FDelegateHandle BackgroundHandle, ForegroundHandle, DeactivateHandle, ReactivateHandle;
     // Bundled art is not registry content and never participates in scene readiness.
+    bool MayUseBundledPlate() const
+    {
+        return (Purpose == TEXT("title") || Purpose == TEXT("lobby")) &&
+            LoadState != EOGNativePresentationLoadState::Ready;
+    }
     void PrepareTitlePlate();
     void ReleaseTitlePlate();
     int32 PaintTitlePlate(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer, float Opacity) const;
