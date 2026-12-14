@@ -1,5 +1,6 @@
 #include "Combat/OGCombatHistory.h"
 #include "Combat/OGCombatActionJournal.h"
+#include "OGCombatPersonalExperience.h"
 #include "Combat/OGCanonicalRecurrenceEvidence.h"
 #include "Combat/OGNativeEncounterDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
@@ -168,7 +169,8 @@ bool FOGCombatHistoryService::RecordCompletion(const FOGTurnBattle& Battle,const
     Outcome=MakeShared<FJsonObject>(); Outcome->SetStringField(TEXT("battle_id"),Battle.GetState().BattleId.ToString());
     Outcome->SetStringField(TEXT("ruler_id"),Ruler.ToString()); Outcome->SetStringField(TEXT("completion_receipt"),Receipt.EventId.ToString());
     PutInteger(Outcome,TEXT("ended_tick"),Receipt.WorldTick); Outcome->SetStringField(TEXT("terminal_roster_proof"),Proof);
-    return Save(Store,OutcomeKey(Battle.GetState().BattleId),TEXT("combat_history_outcome"),Receipt.WorldTick,Outcome,Error);
+    return FOGCombatPersonalExperience::Publish(Store,Battle,Receipt,*Payload,Error) &&
+        Save(Store,OutcomeKey(Battle.GetState().BattleId),TEXT("combat_history_outcome"),Receipt.WorldTick,Outcome,Error);
 }
 
 bool FOGCombatHistoryService::LoadArchive(const FOGEntityId& Battle,const FOGEntityId& Ruler,TSharedPtr<FJsonObject>& Archive,

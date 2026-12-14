@@ -1,4 +1,5 @@
 #include "Progression/OGCharacterAdvancementDefinition.h"
+#include "../Combat/OGCombatPersonalExperience.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -69,6 +70,16 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
     { Error=TEXT("Character-specific advancement selectors require canonical identity/version references."); return false; }
     for (FName Type:AcceptedSourceEventTypes)
         if (Type.IsNone()) { Error=TEXT("Advancement source event type cannot be empty."); return false; }
+    const auto& Personal=PersonalCombat;
+    for (const auto* Value:{&Personal.MinimumDirectDamage,&Personal.MinimumPeriodicDamage,&Personal.MinimumHealing})
+        if (!Value->HasValidExactEncoding() || Value->GetSign()<0)
+        { Error=TEXT("Personal combat thresholds require exact nonnegative amounts."); return false; }
+    if ((!Personal.EncounterDefinition.IsEmpty() && !Personal.EncounterDefinition.IsValid()) ||
+        (!Personal.CompletedOwnSkill.IsEmpty() && !Personal.CompletedOwnSkill.IsValid()) ||
+        (!Personal.CompletedOwnVersion.IsEmpty() && (!Personal.CompletedOwnVersion.IsValid() || !Personal.CompletedOwnSkill.IsValid())) ||
+        (Personal.HasTerms() && (AcceptedSourceEventTypes.Num()!=1 ||
+            AcceptedSourceEventTypes[0]!=FOGCombatPersonalExperience::EventType())))
+    { Error=TEXT("Personal combat terms require a single witnessed encounter source and valid skill/Version scope."); return false; }
     if (RequestedIrreversibleLossBps<0 || RequestedIrreversibleLossBps>10000 ||
         MaximumOfflineLossBps<0 || MaximumOfflineLossBps>10000 ||
         !FOGStrategicRuleExecution::ValidatePredicate(CausallyLockedPredicateJson,Error))

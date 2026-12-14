@@ -482,6 +482,7 @@ public:
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+    friend class FOGCombatPersonalExperience;
     friend class FOGPreparedVersionTransition;
     bool ApplyPreparedKitAdmission(const FOGNativeEarnedKitAdmission& Admission,
         const UOGCharacterVersionTransitionDefinition* Change,FString& Error);

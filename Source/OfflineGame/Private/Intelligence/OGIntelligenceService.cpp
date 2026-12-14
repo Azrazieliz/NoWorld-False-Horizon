@@ -822,6 +822,13 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         {
             if (!Identities.ForLinkedEvent(Event,Cause,Error)) return false;
         }
+        else if (Event.PayloadJson.Contains(TEXT("participant_experience_seals"),ESearchCase::CaseSensitive))
+        {
+            FObject PublicAction;
+            if (!Parse(Event.PayloadJson,PublicAction,Error)) return false;
+            PublicAction->RemoveField(TEXT("participant_experience_seals"));
+            Cause->SetStringField(TEXT("canonical_payload_json"),Json(PublicAction));
+        }
         else Cause->SetStringField(TEXT("canonical_payload_json"),Event.PayloadJson);
         if (Event.PrimaryEntity.IsValid()) Participants.Add(Event.PrimaryEntity);
         for (const auto& Id:Event.RelatedEntities) if (Id.IsValid()) Participants.Add(Id);
@@ -1100,6 +1107,9 @@ bool FOGIntelligenceService::Observe(UOGIntelligenceDefinition& D,const FOGWorld
     const FOGEntityId& Perspective,int64 Tick,FString& Error)
 {
     if (!Store.IsWriteTransactionActive()) { Error=TEXT("Intelligence observation requires canonical transaction ownership."); return false; }
+    // Combat development alone consumes this sealed participant ledger.
+    // Actual public actions and personally grounded results remain distinct.
+    if (Event.EventType==TEXT("combat.personal_experience")) return true;
     const auto Job=Stable(TEXT("noworld:intelligence:job:")+D.DefinitionId.ToString()+TEXT(":")+Perspective.ToString()+TEXT(":")+Event.EventId.ToString());
     bool Found=false; FObject State;
     if (!Read(Store,Job,TEXT("intelligence_job"),State,Error,&Found)) return false;

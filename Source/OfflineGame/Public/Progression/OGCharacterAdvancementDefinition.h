@@ -143,6 +143,30 @@ struct OFFLINEGAME_API FOGCharacterAdvancementOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 InjurySeverityBps=-1;
 };
 
+/** Optional personal performance gate. This is a selector over one
+ * completed encounter, not an XP scale or a conversion from damage.
+ * Skill identity is the actor's own latest completed use, never a borrowed
+ * or returned effect. The usual authored operations grant all development. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGAdvancementCombatExperience
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId EncounterDefinition;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CompletedOwnSkill;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId CompletedOwnVersion;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireOnlyStandingTeam=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequirePersonalDefeat=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber MinimumDirectDamage;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber MinimumPeriodicDamage;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber MinimumHealing;
+    bool HasTerms() const
+    {
+        return !EncounterDefinition.IsEmpty() || !CompletedOwnSkill.IsEmpty() || !CompletedOwnVersion.IsEmpty() ||
+            bRequireOnlyStandingTeam || bRequirePersonalDefeat || !MinimumDirectDamage.IsZero() ||
+            !MinimumPeriodicDamage.IsZero() || !MinimumHealing.IsZero();
+    }
+};
+
 /** One qualified developmental consequence. Definitions may be installed by an
  * independent content package and are not tied to any character or native kit. */
 UCLASS(BlueprintType)
@@ -158,6 +182,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId VersionId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RequiredCurrentRarity;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> AcceptedSourceEventTypes;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGAdvancementCombatExperience PersonalCombat;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAutomatic=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRepeatable=false;
     /** Opt into permanent development at a settled live action boundary. The

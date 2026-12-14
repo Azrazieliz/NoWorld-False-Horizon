@@ -387,13 +387,14 @@ bool FOGCombatRewardService::ApplyCommittedVictory(const FOGTurnBattleState& Sta
         { Error=TEXT("Owned combatants span conflicting teams; no reward grant is inferred."); return false; }
         Out.bHasPlayerTeam=true; Out.PlayerTeamIndex=Unit.TeamIndex;
     }
+    // Use the same settled contention policy as the encounter and personal
+    // result evidence. A party ended by its Ruler's fall cannot be paid as
+    // victorious merely because another body remains physically present.
     Out.bVictory=Out.bHasPlayerTeam && State.Units.ContainsByPredicate([&](const auto& U)
-        { return U.TeamIndex==Out.PlayerTeamIndex && U.Presence!=EOGCombatPresence::Removed && U.IsAlive() &&
-            (State.ExecutionMode!=EOGCombatExecutionMode::World || U.Presence==EOGCombatPresence::Active); });
+        { return U.TeamIndex==Out.PlayerTeamIndex && State.KeepsTeamInContention(U); });
     if (!Out.bVictory) { bSucceeded=true; return true; }
     for (const auto& Unit:State.Units)
-        if (Unit.TeamIndex!=Out.PlayerTeamIndex && Unit.Presence!=EOGCombatPresence::Removed && Unit.IsAlive() &&
-            (State.ExecutionMode!=EOGCombatExecutionMode::World || Unit.Presence==EOGCombatPresence::Active))
+        if (Unit.TeamIndex!=Out.PlayerTeamIndex && State.KeepsTeamInContention(Unit))
         { Error=TEXT("A living opposing team remains; victory cannot grant rewards."); return false; }
     // Each object action owns its own savepoint, but every defeated life and
     // the authored victory receipt form one economic outcome under the

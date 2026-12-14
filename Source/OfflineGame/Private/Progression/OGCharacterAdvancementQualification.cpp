@@ -39,6 +39,17 @@ bool FOGCharacterAdvancementService::QualifyResolved(const UOGCharacterAdvanceme
     PutInteger(Evidence,TEXT("world_tick"),Tick); Evidence->SetObjectField(TEXT("canonical_conditions"),C.Evidence);
     const auto Missing=[&](const FString& Reason)
     { Out.Reason=Reason; Out.EvidenceJson=Write(Evidence); return true; };
+    if (Source.EventType==FOGCombatPersonalExperience::EventType())
+    {
+        bool FoundLife=false; FOGEntityId Life,ObservedLife;
+        if (!Id(Payload,TEXT("life_id"),ObservedLife) ||
+            !FOGCombatVitalityService::TryReadCurrentLife(Store,Request.SubjectId,FoundLife,Life,Error)) return false;
+        if (!FoundLife || Life!=ObservedLife)
+            return Missing(TEXT("Only the participating life can develop directly from this combat record."));
+        if (!FOGCombatPersonalExperience::Satisfies(Rule.PersonalCombat,*Payload,Eligible,Error)) return false;
+        if (!Eligible) return Missing(TEXT("The actual skill use, contribution or combat result did not meet this development's terms."));
+        Evidence->SetStringField(TEXT("personal_combat_receipt"),Source.EventId.ToString());
+    }
     if (!FOGStrategicRuleExecution::Evaluate(Store,Rule.EligibilityJson,C,Eligible,Error)) return false;
     if (!Eligible) return Missing(TEXT("Actual development prerequisites have not been fulfilled."));
     if (!Rule.PowerFoundationJson.IsEmpty())
@@ -194,7 +205,8 @@ bool FOGCharacterAdvancementService::QualifyResolved(const UOGCharacterAdvanceme
                 if (Event.WorldTick>Tick || Event.WorldTick<0 || Event.EventType!=Requirement.EventType ||
                     !Mentions(Event,Subject) || Witnesses.Contains(Event.EventId)) continue;
                 TSharedPtr<FJsonObject> Fact;
-                if (!Read(Event.PayloadJson,Fact,Error)) return false;
+                if (!Read(Event.PayloadJson,Fact,Error) ||
+                    !FOGCombatPersonalExperience::Verify(Store,Event,Subject,Fact,Error)) return false;
                 auto EC=C; EC.Facts=Fact; EC.Evidence=MakeShared<FJsonObject>();
                 EC.Bindings.Add(TEXT("proof_event"),Event.EventId);
                 bool Matches=false;

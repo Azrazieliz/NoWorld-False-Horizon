@@ -6,6 +6,7 @@
 #include "Progression/OGRankService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "Combat/OGCombatVitalityService.h"
+#include "../Combat/OGCombatPersonalExperience.h"
 #include "../World/OGSovereigntyJson.h"
 
 namespace OGAdvancement
@@ -72,7 +73,8 @@ inline bool ReadSource(IOGWorldStore& Store,const FOGCharacterAdvancementRequest
         !Store.TryReadWorldEvent(Request.SourceEventId,Found,Event,Error)) return false;
     if (!Found || Event.WorldTick<0 || Event.WorldTick>Tick || !Mentions(Event,Request.SubjectId))
     { Error=TEXT("Character development requires an actual canonical source involving this individual at the current chronology."); return false; }
-    return Read(Event.PayloadJson,Payload,Error);
+    return Read(Event.PayloadJson,Payload,Error) &&
+        FOGCombatPersonalExperience::Verify(Store,Event,Request.SubjectId,Payload,Error);
 }
 inline bool RootCause(IOGWorldStore& Store,const FOGWorldEvent& Source,int64 Tick,FOGEntityId& Out,FString& Error)
 {

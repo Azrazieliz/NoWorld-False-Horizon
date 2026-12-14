@@ -45,6 +45,7 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     // presentation reports are never direct character perceptions. A real
     // action or a witnessed disclosure has its own receipt below.
     if (Type.ToString().StartsWith(TEXT("intelligence.")) ||
+        Type==TEXT("combat.personal_experience") ||
         Type==TEXT("world.site_ground_changed") || Type==TEXT("world.site_environment_changed") ||
         Type==TEXT("world.settlement_site_built") || Type==TEXT("civilization.settlement_admitted") ||
         Type==TEXT("civilization.workforce_changed") || Type==TEXT("ecology.population_changed") ||
@@ -125,6 +126,9 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     }
     if (Type==TEXT("individual.objective_changed") && !Is(Raw,TEXT("individual_id"),Observer)) return false;
     Visible=MakeShared<FJsonObject>(); Visible->Values=Raw->Values;
+    // Private advancement seals authenticate an internal participant record.
+    // They are not another encounter observation or a party address book.
+    Visible->RemoveField(TEXT("participant_experience_seals"));
     if (Type==TEXT("individual.regressed") || Type==TEXT("individual.reincarnated") ||
         Type==TEXT("individual.revived") || Type==TEXT("individual.state_changed"))
     {

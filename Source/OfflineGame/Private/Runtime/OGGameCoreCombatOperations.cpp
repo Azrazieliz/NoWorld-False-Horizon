@@ -1,5 +1,6 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGCombatActionJournal.h"
+#include "../Combat/OGCombatPersonalExperience.h"
 #include "Combat/OGCanonicalCombatOperations.h"
 #include "Persistence/OGWorldStore.h"
 #include "Dom/JsonObject.h"
@@ -171,6 +172,7 @@ bool UOGGameCoreSubsystem::AttachCanonicalCombatEvidence(const FOGTurnBattle& Ca
     if (!Terminals.IsEmpty()) Payload->SetArrayField(TEXT("world_cast_terminals"),MoveTemp(Terminals));
     if (!ClockTransitions.IsEmpty()) Payload->SetArrayField(TEXT("native_cooldown_clock_transitions"),MoveTemp(ClockTransitions));
     if (!EffectClockTransitions.IsEmpty()) Payload->SetArrayField(TEXT("native_effect_clock_transitions"),MoveTemp(EffectClockTransitions));
+    if (!FOGCombatPersonalExperience::Seal(*WorldStore,Candidate,Event,*Payload,Error)) return false;
     FString Json;
     if (!FJsonSerializer::Serialize(Payload.ToSharedRef(),TJsonWriterFactory<>::Create(&Json)))
     { Error=TEXT("Cannot encode canonical combat evidence."); return false; }

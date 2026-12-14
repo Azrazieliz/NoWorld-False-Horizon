@@ -121,7 +121,11 @@ bool Plans(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& 
     if (!RootCause(Store,Event,Tick,Root,Error)) return false;
     TArray<UOGCharacterAdvancementDefinition*> Rules;
     if (!Definitions(Rules,Error)) return false;
-    TArray<FOGEntityId> Subjects=Event.RelatedEntities; Subjects.AddUnique(Event.PrimaryEntity);
+    // A personal witness proves only its actual actor. The related battle
+    // and receipt identifiers are evidence, never additional learners.
+    TArray<FOGEntityId> Subjects;
+    if (Event.EventType!=FOGCombatPersonalExperience::EventType()) Subjects=Event.RelatedEntities;
+    Subjects.AddUnique(Event.PrimaryEntity);
     Subjects.RemoveAll([](const auto& Id){return !Id.IsValid();});
     Subjects.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
     for (auto* Rule:Rules)
@@ -161,7 +165,7 @@ bool Plans(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& 
             // Retired historical bodies keep their unspent opportunity; they
             // cannot turn its later re-evaluation into an unrelated World error.
             FOGCharacterManifestationRecord Copy;
-            if (Opportunity.bExists)
+            if (Opportunity.bExists || Event.EventType==FOGCombatPersonalExperience::EventType())
             {
                 if (!Store.TryReadCharacterManifestation(Subject,Found,Copy,Error)) return false;
                 if (Found && !Copy.IsLiveLifecycle()) continue;
