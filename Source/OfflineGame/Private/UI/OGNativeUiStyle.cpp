@@ -108,6 +108,8 @@ FText FOGNativeUiStyle::ActionFailure(FName Context,const FString& Diagnostic)
         "Your character selection was saved. Reopen inventory to refresh equipment.");
     if (Context==TEXT("control")) return NSLOCTEXT("NoWorld","CharacterControlUnavailable",
         "This Manifestation is unavailable for World control. Check its current state, lock and assignments.");
+    if (Context==TEXT("roster")) return NSLOCTEXT("NoWorld","RosterSettingsUnavailable",
+        "Your display choice could not be saved. Check Settings and try again.");
     if (Context==TEXT("selection-changed")) return NSLOCTEXT("NoWorld","RulerSelectionChanged",
         "Your selection changed. Review the current details before continuing.");
     if (Context==TEXT("appearance-saved")) return NSLOCTEXT("NoWorld","AppearanceSavedRefresh",

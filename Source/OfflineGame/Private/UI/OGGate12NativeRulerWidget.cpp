@@ -51,6 +51,7 @@
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
 #include "Components/UniformGridPanel.h"
+#include "Components/WrapBox.h"
 #include "Components/UniformGridSlot.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
@@ -315,11 +316,18 @@ void UOGGate12NativeRulerWidget::NativeTick(
     if (bNarrativeContextChanged) ResetNarrativePage();
     if (SynchronizeDevelopmentContext(Session) || bInventoryContextChanged || bNarrativeContextChanged || bTerritoryContextChanged || bRecordsContextChanged)
         BuildCurrentPage();
-    if (!bTurnFormationOpen&&RosterGrid&&Content&&Session&&Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&OpenIdentityIndex==INDEX_NONE)
+    if (!bTurnFormationOpen && !bInventoryOpen && RosterGrid && Content && Session &&
+        Session->CurrentDestination==EOGRulerPrimaryDestination::Characters && OpenIdentityIndex==INDEX_NONE)
     {
         const float Width=Content->GetCachedGeometry().GetLocalSize().X;
-        if (Width>200.f&&FMath::Abs(Width-LastRosterLayoutWidth)>4.f)
-        { LastRosterLayoutWidth=Width;RebuildRosterGrid();if (auto* Style=UOGReactiveUiSubsystem::Find(this)) Style->TrackTree(this); }
+        const bool bSearching=RosterSearchDelay>0.f;
+        if (bSearching) RosterSearchDelay=FMath::Max(0.f,RosterSearchDelay-InDeltaTime);
+        if (RosterSearchDelay==0.f && (bSearching || (Width>200.f && FMath::Abs(Width-LastRosterLayoutWidth)>4.f)))
+        {
+            RebuildRosterGrid();
+            CurrentPageKey=NavigationKey();
+            if (auto* Style=UOGReactiveUiSubsystem::Find(this)) Style->TrackTree(this);
+        }
     }
     const FVector2D ViewportSize = MyGeometry.GetLocalSize();
     const bool bWide = ViewportSize.X > ViewportSize.Y;
@@ -822,6 +830,9 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     NativeRecordRows.Reset();
     NativeRecordSearchWidget.Reset();
     RosterGrid = nullptr;
+    RosterDisplayedCopies.Reset();
+    RosterSearchDelay=0.f;
+    RosterSearchField.Reset(); RosterPagesAbove.Reset(); RosterPagesBelow.Reset(); RosterResultCount.Reset();
     SaveTerritoryMapView();
     TerritoryHoldingRows.Reset();
     TerritoryMapWidget = nullptr;
@@ -1105,8 +1116,21 @@ void UOGGate12NativeRulerWidget::BuildHome()
 void UOGGate12NativeRulerWidget::HandleRosterSearchChanged(
     const FText& NewText)
 {
-    RosterSearchQuery = NewText.ToString();
-    RebuildRosterGrid();
+    auto* Field=RosterSearchField.Get();
+    if (!Field || !RosterGrid || !AcceptsActionFrom(*Field) || !Field->GetText().EqualTo(NewText)) return;
+    if (RosterSearchQuery==NewText.ToString()) return;
+    RosterSearchQuery=NewText.ToString();
+    RosterPage=0;
+    ++RosterQueryRevision;
+    CurrentPageKey=NavigationKey();
+    // Disarm old cards immediately. A quiet interval coalesces IME edits
+    // without remounting the input field or acquiring a model per keystroke.
+    RosterSearchDelay=.16f;
+    RosterGrid->SetIsEnabled(false);
+    if (auto* Upper=RosterPagesAbove.Get()) Upper->SetIsEnabled(false);
+    if (auto* Lower=RosterPagesBelow.Get()) Lower->SetIsEnabled(false);
+    if (auto* Status=RosterResultCount.Get())
+        Status->SetText(NSLOCTEXT("NoWorld","RosterSearching","Searching…"));
 }
 
 void UOGGate12NativeRulerWidget::BuildRoster()
@@ -1114,15 +1138,20 @@ void UOGGate12NativeRulerWidget::BuildRoster()
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    // The protagonist is always available independently of gacha ownership.
-    // This is NOT a character Manifestation and is never counted as one.
-    if (Session && Session->IsBoundToStoredRuler())
+    if (!Session || !Session->IsBoundToStoredRuler()) { ResetRosterView(); return; }
+    if (RosterViewRuler!=Session->BoundRulerId)
     {
-        AddMessage(Content, TEXT("YOUR RULER"), 22, TextMain);
-        AddAction(Content, TEXT("CONTROL THE RULER"), TEXT("select-ruler"));
-        AddAction(Content, TEXT("TURN FORMATIONS"), TEXT("formation/open"));
-        AddAction(Content, TEXT("INTERACTIONS"), TEXT("interaction/open"));
+        ResetRosterView();
+        RosterViewRuler=Session->BoundRulerId;
     }
+    // The protagonist never counts as a Manifestation. Keep the roster
+    // tools within reach without stacking three full-width rows over art.
+    auto* RulerTools=WidgetTree->ConstructWidget<UWrapBox>();
+    RulerTools->SetExplicitWrapSize(false);
+    Content->AddChildToVerticalBox(RulerTools)->SetPadding(FMargin(0.f,0.f,0.f,7.f));
+    AddCompactAction(RulerTools,TEXT("Control the Ruler"),TEXT("select-ruler"));
+    AddCompactAction(RulerTools,TEXT("Formations"),TEXT("formation/open"));
+    AddCompactAction(RulerTools,TEXT("Interactions"),TEXT("interaction/open"));
     if (!Session || Session->OwnedRoster.IsEmpty())
     {
         // No invented portrait, no stand-alone rotating QA tab in the
@@ -1180,13 +1209,23 @@ void UOGGate12NativeRulerWidget::BuildRoster()
     }
     UEditableTextBox* Search = WidgetTree->ConstructWidget<UEditableTextBox>(
         UEditableTextBox::StaticClass());
-    Search->SetHintText(FText::FromString(TEXT("Search owned characters")));
+    RosterSearchField=Search;
+    Search->SetHintText(NSLOCTEXT("NoWorld","RosterSearchHint","Name, build, rank, class, rarity or Fantasm"));
     Search->SetText(FText::FromString(RosterSearchQuery));
     Search->OnTextChanged.AddDynamic(
         this, &UOGGate12NativeRulerWidget::HandleRosterSearchChanged);
     FOGNativeUiStyle::StyleSearch(*Search);
     Content->AddChildToVerticalBox(Search);
     BuildRosterControls();
+    auto* Status=WidgetTree->ConstructWidget<UTextBlock>();
+    RosterResultCount=Status;
+    FOGNativeUiStyle::StyleText(*Status,EOGNativeTextRole::Caption);
+    Status->SetAutoWrapText(true);
+    Content->AddChildToVerticalBox(Status)->SetPadding(FMargin(6.f,6.f));
+    auto* Upper=WidgetTree->ConstructWidget<UWrapBox>();
+    Upper->SetExplicitWrapSize(false);
+    RosterPagesAbove=Upper;
+    Content->AddChildToVerticalBox(Upper);
 
     RosterGrid = WidgetTree->ConstructWidget<UUniformGridPanel>(
         UUniformGridPanel::StaticClass());
@@ -1197,6 +1236,10 @@ void UOGGate12NativeRulerWidget::BuildRoster()
     Responsive->SetStretchDirection(EStretchDirection::DownOnly);
     Responsive->AddChild(RosterGrid);
     Content->AddChildToVerticalBox(Responsive);
+    auto* Lower=WidgetTree->ConstructWidget<UWrapBox>();
+    Lower->SetExplicitWrapSize(false);
+    RosterPagesBelow=Lower;
+    Content->AddChildToVerticalBox(Lower);
     RebuildRosterGrid();
 }
 
@@ -1288,16 +1331,24 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!Session || Session->OwnedRoster.IsEmpty())
-    {
-        AddMessage(Content, TEXT("No owned character Manifestations."), 18, TextMuted);
-        return;
-    }
-
     if (!RosterGrid) return;
     ReleaseRosterPreviewStages();
     RosterGrid->ClearChildren();
-    // A search changes the grid contents only; the keyboard never loses focus.
+    RosterDisplayedCopies.Reset();
+    if (!Session || !Session->IsBoundToStoredRuler() || RosterViewRuler!=Session->BoundRulerId ||
+        Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters)
+    {
+        RosterPage=RosterPageCount=0;
+        UpdateRosterPaging(0,0,0);
+        return;
+    }
+    RosterGrid->SetIsEnabled(true);
+    const float AvailableWidth=Content?Content->GetCachedGeometry().GetLocalSize().X:0.f;
+    LastRosterLayoutWidth=AvailableWidth;
+    TArray<int32> VisibleIndices;
+    ProjectRosterPage(*Session,VisibleIndices);
+    if (VisibleIndices.IsEmpty()) return;
+    // Search changes this grid only; the keyboard retains its valid field.
     TMap<FString, bool> Cached3DPreferences;
     FString PreferenceError;
     FOGPlayerProfileSettings CardProfile;
@@ -1318,105 +1369,9 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         UE_LOG(LogTemp, Warning, TEXT("Character card preferences unavailable: %s"),
             *PreferenceError);
     }
-    TArray<int32> VisibleIndices;
-    for (int32 Index = 0; Index < Session->OwnedRoster.Num(); ++Index)
-    {
-        const FOGRosterIdentityViewModel& Identity = Session->OwnedRoster[Index];
-        bool bMatches = RosterSearchQuery.IsEmpty() ||
-            Identity.DisplayNameKey.Contains(RosterSearchQuery,
-                ESearchCase::IgnoreCase) ||
-            Identity.IdentityId.ToString().Contains(RosterSearchQuery,
-                ESearchCase::IgnoreCase);
-        for (const FOGRosterManifestationViewModel& M : Identity.Manifestations)
-        {
-            bMatches |= M.BuildLabel.Contains(RosterSearchQuery,
-                ESearchCase::IgnoreCase);
-        }
-        if (bMatches && MatchesRosterFilters(Identity)) VisibleIndices.Add(Index);
-    }
-    auto LevelOf = [Session](int32 Index) -> int32
-    {
-        const FOGRosterIdentityViewModel& Identity = Session->OwnedRoster[Index];
-        const FOGRosterManifestationViewModel* Selected =
-            Identity.Manifestations.FindByPredicate(
-                [&Identity](const FOGRosterManifestationViewModel& M)
-                {
-                    return M.ManifestationId == Identity.SelectedManifestationId;
-                });
-        return Selected ? Selected->Level : 0;
-    };
-    struct FSortKey { bool Known=false; int32 Order=0; FString Text; };
-    TMap<int32,FSortKey> SortKeys;
-    for (int32 Index:VisibleIndices)
-    {
-        const auto& Identity=Session->OwnedRoster[Index];
-        const auto* Selected=Identity.Manifestations.FindByPredicate([&](const auto& M){return M.ManifestationId==Identity.SelectedManifestationId;});
-        FSortKey Key;
-        if (Selected)
-        {
-            FOGNativeUiLabel Label;
-            if (RosterSortMode==1&&UOGNativeUiContentDefinition::FindLabel(TEXT("rank"),Selected->RankId,Label))
-                { Key.Known=true; Key.Order=Label.DisplayOrder; Key.Text=Label.Label.ToString(); }
-            else if (RosterSortMode==4&&UOGNativeUiContentDefinition::FindLabel(TEXT("world_fantasm"),Selected->WorldFantasmGradeId,Label))
-                { Key.Known=true; Key.Order=Label.DisplayOrder; Key.Text=Label.Label.ToString(); }
-            else if (RosterSortMode==2)
-            {
-                TArray<FString> Names;
-                for (const auto& Class:Selected->ClassIds)
-                    if (UOGNativeUiContentDefinition::FindLabel(TEXT("class"),Class,Label)) Names.Add(Label.Label.ToString());
-                Names.Sort(); Key.Known=!Names.IsEmpty(); Key.Text=FString::Join(Names,TEXT(" / "));
-            }
-            else if (RosterSortMode==3&&!Selected->CurrentRarity.IsNone())
-            {
-                static const TArray<FName> Order={TEXT("R"),TEXT("SR"),TEXT("SSR"),TEXT("UR"),TEXT("LR"),TEXT("MR")};
-                Key.Order=Order.IndexOfByKey(Selected->CurrentRarity); Key.Known=Key.Order!=INDEX_NONE;
-                Key.Text=Selected->CurrentRarity.ToString();
-            }
-        }
-        SortKeys.Add(Index,MoveTemp(Key));
-    }
-    VisibleIndices.Sort([this, Session, &LevelOf, &SortKeys](int32 A, int32 B)
-    {
-        const FOGRosterIdentityViewModel& Left = Session->OwnedRoster[A];
-        const FOGRosterIdentityViewModel& Right = Session->OwnedRoster[B];
-        if (Left.bFavorite!=Right.bFavorite) return Left.bFavorite;
-        if (RosterSortMode>=1&&RosterSortMode<=4)
-        {
-            const auto& L=SortKeys.FindChecked(A); const auto& R=SortKeys.FindChecked(B);
-            if (L.Known!=R.Known) return L.Known;
-            const int32 Order=L.Order==R.Order?L.Text.Compare(R.Text,ESearchCase::IgnoreCase):(L.Order<R.Order?-1:1);
-            if (Order!=0) return bRosterDescending?Order>0:Order<0;
-        }
-        if (RosterSortMode == 5 && LevelOf(A) != LevelOf(B))
-            return bRosterDescending ? LevelOf(A) < LevelOf(B) : LevelOf(A) > LevelOf(B);
-        if (RosterSortMode == 6 &&
-            Left.ManifestationCount != Right.ManifestationCount)
-            return bRosterDescending ? Left.ManifestationCount < Right.ManifestationCount : Left.ManifestationCount > Right.ManifestationCount;
-        const FString L = Left.DisplayNameKey.IsEmpty()
-            ? Left.IdentityId.ToString() : Left.DisplayNameKey;
-        const FString R = Right.DisplayNameKey.IsEmpty()
-            ? Right.IdentityId.ToString() : Right.DisplayNameKey;
-        const int32 Compared = L.Compare(R, ESearchCase::IgnoreCase);
-        return Compared == 0
-            ? Left.IdentityId.ToString().Compare(
-                Right.IdentityId.ToString(), ESearchCase::CaseSensitive) < 0
-            : (bRosterDescending ? Compared > 0 : Compared < 0);
-    });
-
-    // Exactly three TALL character portraits filling the full portrait
-    // page. 144 Slate units previously used barely half its available
-    // width; 262 x 3 plus gutters fits the 840-unit content viewport.
-    const float AvailableWidth=Content?Content->GetCachedGeometry().GetLocalSize().X:0.f;
-    const int32 Columns = RosterColumns==2 ? 2 : 3;
+    const int32 Columns=RosterColumns==2?2:GetApprovedRosterColumns();
     const float CardWidth=AvailableWidth>200.f?FMath::Max(60.f,(AvailableWidth-(Columns+1)*10.f)/Columns):262.f;
-    const float CardHeight = CardWidth / GetApprovedRosterCardRatio();
-    if (VisibleIndices.IsEmpty())
-    {
-        auto* Empty=WidgetTree->ConstructWidget<UTextBlock>();
-        Empty->SetText(NSLOCTEXT("NoWorld","RosterNoMatches","No characters match these filters."));
-        FOGNativeUiStyle::StyleText(*Empty,EOGNativeTextRole::Body);
-        RosterGrid->AddChildToUniformGrid(Empty,0,0);
-    }
+    const float CardHeight=CardWidth/GetApprovedRosterCardRatio();
     for (int32 Position = 0; Position < VisibleIndices.Num(); ++Position)
     {
         const int32 Index = VisibleIndices[Position];
@@ -1431,14 +1386,12 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         Button->RulerWidget = this;
         Button->ActionId = TEXT("identity/")+Identity.IdentityId.ToString();
         Button->OnClicked.AddDynamic(Button, &UOGGate12RulerActionButton::InvokeAction);
-        Button->SetBackgroundColor(FLinearColor(0.07f, 0.075f, 0.09f, 1.0f));
-
-        const FOGRosterManifestationViewModel* Selected =
-            Identity.Manifestations.FindByPredicate(
-                [&Identity](const FOGRosterManifestationViewModel& Candidate)
-                {
-                    return Candidate.ManifestationId == Identity.SelectedManifestationId;
-                });
+        Button->SetTouchMethod(EButtonTouchMethod::PreciseTap);
+        FOGNativeUiStyle::SkinButton(*Button);
+        const FOGEntityId DisplayedCopy=RosterDisplayedCopies.FindRef(Identity.IdentityId);
+        const auto* Selected=Identity.Manifestations.FindByPredicate([&](const auto& Candidate)
+            { return Candidate.ManifestationId==DisplayedCopy; });
+        if (!Selected) continue;
         const FName Rarity = Selected ? Selected->CurrentRarity : NAME_None;
         const FNativeRarityColors RarityColors = ResolveRarity(Rarity);
         UBorder* AngularFrameBase = WidgetTree->ConstructWidget<UBorder>(
@@ -1453,15 +1406,20 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         {
             auto* Caption=WidgetTree->ConstructWidget<UTextBlock>();
             Caption->SetText(FText::FromString(Value));Caption->SetFont(Gate10Type(Size,false,Size>=18));
-            Caption->SetColorAndOpacity(Color);Caption->SetAutoWrapText(true);
+            Caption->SetColorAndOpacity(Color);
+            Caption->SetAutoWrapText(false);
+            Caption->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
             Caption->SetJustification(ETextJustify::Center);
-            CardBody->AddChildToVerticalBox(Caption)->SetPadding(FMargin(7,5));
+            CardBody->AddChildToVerticalBox(Caption)->SetPadding(FMargin(6,3));
             if (Semantic) if (auto* Style=UOGReactiveUiSubsystem::Find(this)) Style->PreserveOriginal(Caption);
         };
-        if (RarityColors.bKnown)
+        FString Insignia=RarityColors.bKnown?Rarity.ToString():FString();
+        if (const auto* Rank=RosterRanks.Find(Selected->RankId))
         {
-            CardCaption(Rarity.ToString(),19,RarityColors.Badge,true);
+            if (!Insignia.IsEmpty()) Insignia+=TEXT(" · ");
+            Insignia+=Rank->Label.ToString();
         }
+        if (!Insignia.IsEmpty()) CardCaption(Insignia,17,RarityColors.bKnown?RarityColors.Badge:TextMain,true);
         const FOGGate12CharacterVisualEntry* Entry = Selected && VisualCatalog
             ? VisualCatalog->FindExact(Identity.IdentityId,
                 Selected->ActiveVersionId,GetVisualPackageHost()) : nullptr;
@@ -1472,8 +1430,12 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         UTexture* CardTexture = nullptr;
         TUniquePtr<FOGDefinitionConsumerLease> CardArtworkLease;
         FVector2D CardImageSize(512.0f, 768.0f);
-        if (bCard3D && Entry && !Entry->GenuineCharacterPreviewClass.IsNull()
-            && RosterPreviewStages.Num() < 6 && GetWorld())
+        // SceneColorHDR has inverse alpha. Drawing it as a bare texture
+        // erases the character; use the same authored UI cutout as detail.
+        UMaterialInstanceDynamic* CardCutout=nullptr;
+        UMaterialInterface* CutoutSource=bCard3D && Entry && !Entry->GenuineCharacterPreviewClass.IsNull()
+            ? LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/UI/Gate10/Materials/M_Gate10_CharacterCaptureAlphaUI.M_Gate10_CharacterCaptureAlphaUI")) : nullptr;
+        if (CutoutSource && GetWorld())
         {
             FActorSpawnParameters Spawn;
             Spawn.SpawnCollisionHandlingOverride =
@@ -1491,8 +1453,14 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
                     bCardSfwPresentation))
             {
                 Stage->SetLiveCapture(false);
-                RosterPreviewStages.Add(Stage);
-                CardTexture = Stage->GetLiveRenderTarget();
+                CardCutout=UMaterialInstanceDynamic::Create(CutoutSource,this);
+                if (CardCutout && Stage->GetLiveRenderTarget())
+                {
+                    CardTexture=Stage->GetLiveRenderTarget();
+                    CardCutout->SetTextureParameterValue(TEXT("LiveScene"),CardTexture);
+                    RosterPreviewStages.Add(Stage);
+                }
+                else Stage->Destroy();
             }
             else if (IsValid(Stage))
                 Stage->Destroy();
@@ -1513,9 +1481,12 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         {
             UImage* Portrait = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass());
             FSlateBrush ArtBrush;
-            ArtBrush.SetResourceObject(CardTexture);
+            if (CardCutout) ArtBrush.SetResourceObject(CardCutout);
+            else ArtBrush.SetResourceObject(CardTexture);
             ArtBrush.ImageSize = CardImageSize;
             Portrait->SetBrush(ArtBrush);
+            Portrait->SetVisibility(ESlateVisibility::HitTestInvisible);
+            if (CardCutout) LeasedRosterArtwork.Add(Portrait);
             if (CardArtworkLease)
             {
                 LeasedRosterArtwork.Add(Portrait);
@@ -1533,16 +1504,25 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
             UVerticalBoxSlot* Spacer = CardBody->AddChildToVerticalBox(
                 WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass()));
             Spacer->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-            AddMessage(CardBody,
-                bCard3D ? TEXT("3D PREVIEW UNAVAILABLE - OPEN CARD")
-                : bCardSfwPresentation ? TEXT("SFW ART NOT INSTALLED")
-                                       : TEXT("ORIGINAL ART NOT INSTALLED"),
-                12, TextMuted);
+            CardCaption(bCard3D?TEXT("3D unavailable"):TEXT("Art unavailable"),14,TextMuted);
         }
-        CardCaption(Identity.DisplayNameKey.IsEmpty()?TEXT("Unnamed character"):Identity.DisplayNameKey,19,TextMain);
-        CardCaption(Selected?FString::Printf(TEXT("Lv. %d  ·  %d Manifestations"),Selected->Level,Identity.ManifestationCount):
-            FString::Printf(TEXT("%d Manifestations"),Identity.ManifestationCount),15,TextMuted);
-        Button->AddChild(CardBody);
+        CardCaption(Identity.DisplayNameKey.IsEmpty()?TEXT("Name unavailable"):Identity.DisplayNameKey,19,TextMain);
+        const int32 CopyNumber=Identity.Manifestations.IndexOfByPredicate([&](const auto& Copy)
+            { return Copy.ManifestationId==DisplayedCopy; })+1;
+        FString CopyCue=FString::Printf(TEXT("Lv. %d"),Selected->Level);
+        if (Identity.Manifestations.Num()>1)
+            CopyCue+=FString::Printf(TEXT(" · %d/%d"),CopyNumber,Identity.Manifestations.Num());
+        if (Selected->bFavorite) CopyCue+=TEXT(" · ★");
+        CardCaption(CopyCue,15,TextMuted);
+        if (DisplayedCopy!=Identity.SelectedManifestationId)
+            CardCaption(Selected->BuildLabel.IsEmpty()?TEXT("Filter match"):TEXT("Match · ")+Selected->BuildLabel,14,Gate12RulerGold);
+        else if (!Selected->BuildLabel.IsEmpty()) CardCaption(Selected->BuildLabel,14,TextMuted);
+        if (auto* ButtonSlot=Cast<UButtonSlot>(Button->AddChild(CardBody)))
+        {
+            ButtonSlot->SetPadding(FMargin(2.f,6.f));
+            ButtonSlot->SetHorizontalAlignment(HAlign_Fill);
+            ButtonSlot->SetVerticalAlignment(VAlign_Fill);
+        }
         AngularFrameBase->AddChild(FOGNativeUiStyle::Surface(*WidgetTree,Button,EOGNativeSurface::Hero));
         Fixed->AddChild(AngularFrameBase);
         RosterGrid->AddChildToUniformGrid(Fixed, Position / Columns, Position % Columns);
@@ -2321,13 +2301,19 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         const FOGContentId Id(Action.Mid(FString(TEXT("identity/")).Len()));
         if (!Id.IsValid() || Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters) return;
         const int32 Index=Session->OwnedRoster.IndexOfByPredicate([&](const auto& Row){return Row.IdentityId==Id;});
-        if (Index==INDEX_NONE)
-        { PlayerActionContext=TEXT("selection-changed"); Error=TEXT("The selected Identity left the roster."); }
+        const FOGEntityId DisplayedCopy=RosterDisplayedCopies.FindRef(Id);
+        if (!RosterGrid || RosterSearchDelay>0.f || Session->BoundRulerId!=RosterViewRuler ||
+            Index==INDEX_NONE || !DisplayedCopy.IsValid() ||
+            !Session->OwnedRoster[Index].Manifestations.ContainsByPredicate([&](const auto& Copy)
+                { return Copy.ManifestationId==DisplayedCopy; }))
+        { PlayerActionContext=TEXT("selection-changed"); Error=TEXT("The displayed character left the roster."); }
         else
         {
             OpenIdentityIndex=Index;
             OpenIdentityStableId=Id;
-            InspectedManifestation={};
+            // A filtered sibling opens for inspection. This does not write
+            // the selected copy, change control or select the strongest one.
+            InspectedManifestation=DisplayedCopy;
             CharacterSection=0;
             SourceRecordAction.Reset();
             LoadSelectedPresentationPreference(Session,Error);

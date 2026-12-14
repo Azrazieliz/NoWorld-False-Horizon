@@ -22,6 +22,7 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGPlayerProfileSettings.h"
 #include "UI/OGNativeUiStyle.h"
+#include "UI/OGReactiveUiSubsystem.h"
 
 void UOGGate12NativeRulerWidget::InvalidateRulerNavigation()
 {
@@ -36,6 +37,7 @@ void UOGGate12NativeRulerWidget::InvalidateRulerNavigation()
     OpenIdentityIndex=INDEX_NONE;
     OpenIdentityStableId={};
     InspectedManifestation={};
+    ResetRosterView();
     RecordsSection=-1;
     ResetVersionChoices();
     LastUiError.Reset();
@@ -93,6 +95,7 @@ FString UOGGate12NativeRulerWidget::NavigationKey() const
                 if (bVersionRefreshPending) Key+=TEXT("/saved");
             }
         }
+        else Key+=TEXT("/roster/")+LexToString(RosterQueryRevision)+TEXT("/")+LexToString(RosterPage);
     }
     else if (Destination==EOGRulerPrimaryDestination::Records)
     {
@@ -227,7 +230,8 @@ void UOGGate12NativeRulerWidget::NavigateBack()
         if (ComparedManifestation.IsValid() && CharacterSection==5)
         { InvokeAction(TEXT("character/compare-clear")); return; }
         if (OpenIdentityIndex!=INDEX_NONE) { InvokeAction(TEXT("back")); return; }
-        if (bRosterFiltersOpen) { InvokeAction(TEXT("roster/filters")); return; }
+        if (RosterGrid && bRosterFiltersOpen) { InvokeAction(TEXT("roster/filters")); return; }
+        if (RosterGrid && !RosterSearchQuery.IsEmpty()) { InvokeAction(TEXT("roster/clear-search")); return; }
     }
     if (Destination==EOGRulerPrimaryDestination::Records)
     {
@@ -273,6 +277,7 @@ void UOGGate12NativeRulerWidget::AddCompactAction(UWrapBox* Parent,const FString
     if (!Parent||!WidgetTree) return;
     auto* Button=WidgetTree->ConstructWidget<UOGGate12RulerActionButton>();
     Button->RulerWidget=this; Button->ActionId=Action;
+    Button->SetTouchMethod(EButtonTouchMethod::PreciseTap);
     Button->OnClicked.AddDynamic(Button,&UOGGate12RulerActionButton::InvokeAction);
     FOGNativeUiStyle::SkinButton(*Button);
     auto* Text=WidgetTree->ConstructWidget<UTextBlock>();
@@ -284,34 +289,6 @@ void UOGGate12NativeRulerWidget::AddCompactAction(UWrapBox* Parent,const FString
     Bounds->SetMinDesiredHeight(48.f);
     Bounds->AddChild(FOGNativeUiStyle::Surface(*WidgetTree,Button,EOGNativeSurface::Action,Selected));
     Parent->AddChildToWrapBox(Bounds)->SetPadding(FMargin(3.f));
-}
-
-void UOGGate12NativeRulerWidget::RefreshRosterFilterChoices()
-{
-    RosterRankOptions.Reset(); RosterClassOptions.Reset(); RosterFantasmOptions.Reset(); RosterRarityOptions.Reset();
-    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
-    if (!Session) return;
-    auto Add=[](TArray<FOGNativeUiLabel>& Options,FName Kind,const FOGContentId& Id)
-    {
-        if (!Id.IsValid()||Options.ContainsByPredicate([&](const auto& O){return O.ContentId==Id;})) return;
-        FOGNativeUiLabel Label;
-        if (UOGNativeUiContentDefinition::FindLabel(Kind,Id,Label)) Options.Add(MoveTemp(Label));
-    };
-    for (const auto& Identity:Session->OwnedRoster)
-        for (const auto& Manifestation:Identity.Manifestations)
-        {
-            Add(RosterRankOptions,TEXT("rank"),Manifestation.RankId);
-            Add(RosterFantasmOptions,TEXT("world_fantasm"),Manifestation.WorldFantasmGradeId);
-            for (const auto& Class:Manifestation.ClassIds) Add(RosterClassOptions,TEXT("class"),Class);
-            if (!Manifestation.CurrentRarity.IsNone()) RosterRarityOptions.AddUnique(Manifestation.CurrentRarity);
-        }
-    auto Sort=[](TArray<FOGNativeUiLabel>& Options)
-    {
-        Options.Sort([](const auto& A,const auto& B)
-        { return A.DisplayOrder!=B.DisplayOrder?A.DisplayOrder<B.DisplayOrder:A.Label.CompareTo(B.Label)<0; });
-    };
-    Sort(RosterRankOptions); Sort(RosterClassOptions); Sort(RosterFantasmOptions);
-    RosterRarityOptions.Sort([](FName A,FName B){return A.LexicalLess(B);});
 }
 
 void UOGGate12NativeRulerWidget::BuildRosterControls()
@@ -327,7 +304,12 @@ void UOGGate12NativeRulerWidget::BuildRosterControls()
     AddCompactAction(Tools,FString(TEXT("Sort: "))+Sorts[FMath::Clamp(RosterSortMode,0,6)],TEXT("roster/sort"));
     AddCompactAction(Tools,bRosterDescending?TEXT("Descending"):TEXT("Ascending"),TEXT("roster/direction"));
     AddCompactAction(Tools,FString::Printf(TEXT("%d columns"),RosterColumns),TEXT("roster/density"));
-    AddCompactAction(Tools,TEXT("Filters"),TEXT("roster/filters"),bRosterFiltersOpen);
+    const int32 Count=int32(RosterRankFilter.IsValid())+int32(RosterClassFilter.IsValid())+
+        int32(RosterFantasmFilter.IsValid())+int32(!RosterRarityFilter.IsNone())+
+        int32(bRosterFavoritesOnly)+int32(bRosterProtectedOnly);
+    AddCompactAction(Tools,Count?FString::Printf(TEXT("Filters · %d"),Count):FString(TEXT("Filters")),
+        TEXT("roster/filters"),bRosterFiltersOpen || Count>0);
+    if (Count && !bRosterFiltersOpen) AddCompactAction(Tools,TEXT("Clear filters"),TEXT("roster/clear"));
     if (!bRosterFiltersOpen) return;
     auto* Filters=WidgetTree->ConstructWidget<UWrapBox>();
     Filters->SetExplicitWrapSize(false);
@@ -346,22 +328,33 @@ void UOGGate12NativeRulerWidget::BuildRosterControls()
     AddCompactAction(Filters,TEXT("Clear filters"),TEXT("roster/clear"));
 }
 
-bool UOGGate12NativeRulerWidget::MatchesRosterFilters(const FOGRosterIdentityViewModel& Identity) const
-{
-    if (bRosterFavoritesOnly&&!Identity.bFavorite) return false;
-    if (bRosterProtectedOnly&&!Identity.bProtected) return false;
-    return Identity.Manifestations.ContainsByPredicate([&](const auto& M)
-    {
-        return (!RosterRankFilter.IsValid()||M.RankId==RosterRankFilter)&&
-            (!RosterClassFilter.IsValid()||M.ClassIds.Contains(RosterClassFilter))&&
-            (!RosterFantasmFilter.IsValid()||M.WorldFantasmGradeId==RosterFantasmFilter)&&
-            (RosterRarityFilter.IsNone()||M.CurrentRarity==RosterRarityFilter);
-    });
-}
-
 bool UOGGate12NativeRulerWidget::HandleRosterControl(const FString& Action)
 {
     if (!Action.StartsWith(TEXT("roster/"))) return false;
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!RosterGrid || !Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=RosterViewRuler ||
+        Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters || OpenIdentityIndex!=INDEX_NONE ||
+        bInventoryOpen || bTurnFormationOpen) return true;
+    if (Action.StartsWith(TEXT("roster/page/")))
+    {
+        if (RosterSearchDelay>0.f || RosterPageCount<=1) return true;
+        int32 Next=RosterPage;
+        if (Action==TEXT("roster/page/first")) Next=0;
+        else if (Action==TEXT("roster/page/last")) Next=RosterPageCount-1;
+        else if (Action==TEXT("roster/page/next")) ++Next;
+        else if (Action==TEXT("roster/page/previous")) --Next;
+        if (Next<0 || Next==RosterPage || Next>=RosterPageCount) return true;
+        RosterPage=Next;
+        RebuildRosterGrid();
+        CurrentPageKey=NavigationKey();
+        PageScrollOffsets.Remove(CurrentPageKey);
+        PageScrollRecency.RemoveSingle(CurrentPageKey);
+        PageSectionAnchor=RosterResultCount.Get();
+        bRestorePageScroll=true;
+        if (auto* Player=GetOwningPlayer()) SetUserFocus(Player);
+        if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
+        return true;
+    }
     SavePageScroll();
     FString Error;
     auto Cycle=[](const TArray<FOGNativeUiLabel>& Values,FOGContentId& Selected)
@@ -382,6 +375,7 @@ bool UOGGate12NativeRulerWidget::HandleRosterControl(const FString& Action)
         const int32 Next=RosterRarityOptions.IndexOfByKey(RosterRarityFilter)+1;
         RosterRarityFilter=RosterRarityOptions.IsValidIndex(Next)?RosterRarityOptions[Next]:NAME_None;
     }
+    else if (Action==TEXT("roster/clear-search")) RosterSearchQuery.Reset();
     else if (Action==TEXT("roster/clear"))
     {
         RosterRankFilter=FOGContentId(); RosterClassFilter=FOGContentId(); RosterFantasmFilter=FOGContentId();
@@ -396,8 +390,16 @@ bool UOGGate12NativeRulerWidget::HandleRosterControl(const FString& Action)
             FOGPlayerProfileSettingsService::Save(FOGPlayerProfileSettingsService::DefaultProfilePath(),Profile,Error);
         }
     }
+    else return true;
+    if (Action!=TEXT("roster/filters") && Action!=TEXT("roster/density"))
+    {
+        RosterPage=0;
+        ++RosterQueryRevision;
+    }
     LastUiError=Error;
-    PageScrollOffsets.Add(NavigationKey(),0.f);
+    PlayerActionContext=TEXT("roster");
+    PageScrollOffsets.Remove(NavigationKey());
+    PageScrollRecency.RemoveSingle(NavigationKey());
     bRestorePageScroll=true;
     BuildCurrentPage();
     return true;

@@ -188,7 +188,9 @@ private:
     void AddCompactAction(UWrapBox* Parent,const FString& Caption,const FString& Action,bool Selected=false);
     void BuildRosterControls();
     void RefreshRosterFilterChoices();
-    bool MatchesRosterFilters(const FOGRosterIdentityViewModel& Identity) const;
+    void ProjectRosterPage(const UOGGate12RulerSessionSubsystem& Session,TArray<int32>& IdentityIndices);
+    void UpdateRosterPaging(int32 First,int32 Count,int32 Total);
+    void ResetRosterView();
     bool HandleRosterControl(const FString& Action);
     void BuildManifestationManagement(const FOGRosterIdentityViewModel& Identity,const FOGRosterManifestationViewModel& Selected,UVerticalBox* Parent);
     bool HandleManifestationManagement(const FString& Action);
@@ -248,6 +250,15 @@ private:
     TArray<TObjectPtr<AOGGate12CharacterPreviewStage>> RosterPreviewStages;
 
     FString RosterSearchQuery;
+    TWeakObjectPtr<UEditableTextBox> RosterSearchField;
+    TWeakObjectPtr<UWrapBox> RosterPagesAbove,RosterPagesBelow;
+    TWeakObjectPtr<UTextBlock> RosterResultCount;
+    TMap<FOGContentId,FOGEntityId> RosterDisplayedCopies;
+    TMap<FOGContentId,FOGNativeUiLabel> RosterRanks,RosterClasses,RosterFantasms;
+    FOGEntityId RosterViewRuler;
+    int32 RosterPage=0,RosterPageCount=0;
+    uint64 RosterQueryRevision=0;
+    float RosterSearchDelay=0.f;
     float LastRosterLayoutWidth=0.f;
     int32 RosterSortMode = 0; // name, rank, class, rarity, World Fantasm, level, Manifestations
     bool bRosterDescending = false;
