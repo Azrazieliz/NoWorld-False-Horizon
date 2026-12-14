@@ -238,6 +238,122 @@ void UOGWorldPartyExecutionSubsystem::Tick(float)
     FString Error; if (!ApplyPhysicalParty(Battle->GetState(),Error)) Status=Error;
 }
 
+bool FOGWorldPartyChoiceReview::SameMember(const FOGWorldPartyChoiceReview& Other) const
+{
+    return Battle.IsValid() && Battle==Other.Battle && Ruler==Other.Ruler && Controlled==Other.Controlled &&
+        Slot==Other.Slot && Member==Other.Member && Members==Other.Members && Versions==Other.Versions &&
+        PlayerBody.IsValid() && PlayerBody==Other.PlayerBody && MemberBody.IsValid() && MemberBody==Other.MemberBody &&
+        Party.IsValid() && Party==Other.Party && KitRevision==Other.KitRevision;
+}
+bool FOGWorldPartyChoiceReview::SameAssist(const FOGWorldPartyChoiceReview& Other) const
+{
+    // The live world can advance between touches. Compare the complete
+    // branch, mode, performer and intended recipients, not the freshly
+    // derived per-log action identity. Re-use neither the quoted ID nor
+    // the preview action as an execution request.
+    return HasAssist() && Other.HasAssist() && SameMember(Other) &&
+        Assist.SkillId==Other.Assist.SkillId && Assist.TargetUnitIds==Other.Assist.TargetUnitIds &&
+        Assist.ResolutionJson.Equals(Other.Assist.ResolutionJson,ESearchCase::CaseSensitive) &&
+        Assist.ActionDelay==Other.Assist.ActionDelay && Assist.InterruptPriority==Other.Assist.InterruptPriority &&
+        AssistTargetVersions==Other.AssistTargetVersions;
+}
+
+bool UOGWorldPartyExecutionSubsystem::ReadPlayerMember(const UOGWorldPartyRuntimeComponent& Party,
+    int32 Slot,FOGWorldPartyChoiceReview& Out) const
+{
+    Out={};
+    if (!IsInGameThread()) return false;
+    const auto* Runtime=Core.Get();
+    auto* World=GetWorld();
+    auto* Player=World?UGameplayStatics::GetPlayerController(World,0):nullptr;
+    auto* Pawn=Player?Player->GetPawn():nullptr;
+    const auto* Battle=Runtime?Runtime->GetOwnedLuminousTurnBattle():nullptr;
+    if (!World || !World->IsGameWorld() || !Runtime || !Runtime->IsCoreReady() ||
+        !Battle || Runtime->IsNativeEncounterAwaitingWorldRebind() || Runtime->IsNativeCombatHandoffPending() ||
+        !IsValid(Pawn) || !Player->IsLocalController() || Pawn->IsActorBeingDestroyed() || Pawn->IsHidden() ||
+        Pawn->FindComponentByClass<UOGWorldPartyRuntimeComponent>()!=&Party ||
+        !Party.IsRegistered() || Party.GetWorld()!=World || Party.GetOwner()!=Pawn || PendingAssistBody.IsValid()) return false;
+    const auto& State=Battle->GetState();
+    const auto& Slots=Party.GetSlots();
+    if (State.Status!=EOGTurnBattleStatus::Running || State.ExecutionMode!=EOGCombatExecutionMode::World ||
+        State.bWorldPartyRulerDefeatTerminal || !State.WorldPartyRulerId.IsValid() ||
+        Runtime->GetOwnedBattleRulerId()!=State.WorldPartyRulerId || State.WorldPartyMembers.Num()!=Slots.Num() ||
+        !Slots.IsValidIndex(Slot) || !Party.CanSwitchTo(Slot) || !Slots.IsValidIndex(Party.GetControlledSlot()) ||
+        !State.WorldPartyControlledId.IsValid() ||
+        Slots[Party.GetControlledSlot()].Unit.UnitEntityId!=State.WorldPartyControlledId) return false;
+    const auto* Current=Pawn->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
+    if (!Current || !Current->IsCurrentPhysicalBodyFor(State.BattleId,State.WorldPartyControlledId)) return false;
+    FOGWorldPartyChoiceReview View;
+    for (const auto& Entry:Slots)
+    {
+        const auto Id=Entry.Unit.UnitEntityId;
+        const auto* Unit=State.Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Id;});
+        if (!Unit || !State.WorldPartyMembers.Contains(Id) || View.Members.Contains(Id) ||
+            Entry.Unit.IdentityId!=Unit->IdentityId || Entry.Unit.SkillSet.CurrentForm!=Unit->SkillSet.CurrentForm) return false;
+        if (Id==Slots[Slot].Unit.UnitEntityId &&
+            (Unit->Presence==EOGCombatPresence::Removed || Unit->Presence==EOGCombatPresence::Defeated || !Unit->IsAlive())) return false;
+        View.Members.Add(Id); View.Versions.Add(Unit->SkillSet.CurrentForm);
+    }
+    View.Member=Slots[Slot].Unit.UnitEntityId;
+    const auto* Saved=Parked.Find(View.Member);
+    APawn* Receiver=Saved?Saved->Body.Get():Cast<APawn>(UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+        World,State.BattleId,View.Member));
+    if (!IsValid(Receiver) || Receiver==Pawn || Receiver->IsActorBeingDestroyed() ||
+        Receiver->GetWorld()!=World || (Saved?Saved->Hidden:Receiver->IsHidden())) return false;
+    const auto* Link=Receiver->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
+    if (!Link || !Link->IsCurrentPhysicalBodyFor(State.BattleId,View.Member)) return false;
+    View.Battle=State.BattleId; View.Ruler=State.WorldPartyRulerId;
+    View.Controlled=State.WorldPartyControlledId; View.Slot=Slot;
+    View.PlayerBody=Pawn; View.MemberBody=Receiver;
+    View.Party=Pawn->FindComponentByClass<UOGWorldPartyRuntimeComponent>();
+    View.KitRevision=Battle->GetNativeAbilityRevision();
+    View.OutgoingCast=Battle->GetUnitWorldCast(View.Controlled);
+    const auto* Movement=Pawn->FindComponentByClass<UOGWorldActionRuntimeComponent>();
+    View.bSwitchWindow=!Movement || Movement->CanCancelTo(EOGActionCancelDestination::Switch);
+    Out=MoveTemp(View);
+    return true;
+}
+
+bool UOGWorldPartyExecutionSubsystem::ReadPlayerChoice(const UOGWorldPartyRuntimeComponent& Party,
+    int32 Slot,FOGWorldPartyChoiceReview& Out) const
+{
+    if (!ReadPlayerMember(Party,Slot,Out)) return false;
+    auto* Receiver=Out.MemberBody.Get();
+    const auto* Reserve=Receiver?Receiver->FindComponentByClass<UOGWorldPartyRuntimeComponent>():nullptr;
+    if (!Reserve || !Reserve->AssistSkillId.IsValid() || !Receiver->FindComponentByClass<UOGWorldAbilityExecutionComponent>())
+        return true;
+    FOGResolvedCombatAction Action; APawn* Body=nullptr; FString Reason;
+    if (!BuildAssist(Party,Slot,Action,Body,Reason,Receiver) || Body!=Receiver ||
+        Action.SourceUnitId!=Out.Member || Action.SkillId!=Reserve->AssistSkillId) return true;
+    const auto* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!Battle || Battle->GetState().BattleId!=Out.Battle || Battle->GetNativeAbilityRevision()!=Out.KitRevision) return false;
+    TArray<FOGContentId> Targets;
+    for (const auto& Id:Action.TargetUnitIds)
+    {
+        const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Id;});
+        if (!Unit) return true;
+        Targets.Add(Unit->SkillSet.CurrentForm);
+    }
+    Out.Assist=MoveTemp(Action); Out.AssistTargetVersions=MoveTemp(Targets);
+    return true;
+}
+
+bool UOGWorldPartyExecutionSubsystem::SubmitPlayerChoice(UOGWorldPartyRuntimeComponent& Party,
+    const FOGWorldPartyChoiceReview& Reviewed,bool bAssist,FString& Error)
+{
+    FOGWorldPartyChoiceReview Current;
+    if (!ReadPlayerMember(Party,Reviewed.Slot,Current) || !Reviewed.SameMember(Current))
+    { Error=TEXT("The party has changed. Choose a member again."); return false; }
+    if (bAssist)
+    {
+        if (!Reviewed.HasAssist()) { Error=TEXT("This assist is not ready."); return false; }
+        return StartAssist(Party,Reviewed.Slot,&Reviewed,Error);
+    }
+    if (!Reviewed.bSwitchWindow || !Current.bSwitchWindow || Current.OutgoingCast!=Reviewed.OutgoingCast)
+    { Error=TEXT("The switch window changed. Choose a member again."); return false; }
+    return SwitchTo(Party,Reviewed.Slot,Error);
+}
+
 bool UOGWorldPartyExecutionSubsystem::SwitchTo(UOGWorldPartyRuntimeComponent& Party,int32 Slot,FString& Error)
 {
     if (!EnsureConfigured(Party,Error) || !Party.GetSlots().IsValidIndex(Slot)) return false;
@@ -245,7 +361,7 @@ bool UOGWorldPartyExecutionSubsystem::SwitchTo(UOGWorldPartyRuntimeComponent& Pa
 }
 
 bool UOGWorldPartyExecutionSubsystem::BuildAssist(const UOGWorldPartyRuntimeComponent& Party,int32 Slot,
-    FOGResolvedCombatAction& Action,APawn*& Body,FString& Error) const
+    FOGResolvedCombatAction& Action,APawn*& Body,FString& Error,APawn* ReviewedMember) const
 {
     Body=nullptr; Action={};
     const auto* Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
@@ -253,7 +369,10 @@ bool UOGWorldPartyExecutionSubsystem::BuildAssist(const UOGWorldPartyRuntimeComp
         Battle->GetState().Status!=EOGTurnBattleStatus::Running || Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::World)
     { Error=TEXT("No active World party QTE context."); return false; }
     const auto Id=Party.GetSlots()[Slot].Unit.UnitEntityId;
-    Body=Cast<APawn>(UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),Battle->GetState().BattleId,Id));
+    // A player review already resolved the exact current physical body,
+    // including native parking. Other callers keep their original lookup.
+    Body=ReviewedMember?ReviewedMember:Cast<APawn>(UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
+        GetWorld(),Battle->GetState().BattleId,Id));
     const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Id;});
     const auto* Receiver=Body?Body->FindComponentByClass<UOGWorldPartyRuntimeComponent>():nullptr;
     if (!Receiver || !Unit || !Receiver->AssistSkillId.IsValid())
@@ -276,6 +395,11 @@ bool UOGWorldPartyExecutionSubsystem::OwnsPendingAssist(const AActor* Body,const
 { return Body && PendingAssistBody.Get()==Body && Source.IsValid() && PendingAssistUnit==Source; }
 bool UOGWorldPartyExecutionSubsystem::TriggerAssist(UOGWorldPartyRuntimeComponent& Party,int32 Slot,FString& Error)
 {
+    return StartAssist(Party,Slot,nullptr,Error);
+}
+bool UOGWorldPartyExecutionSubsystem::StartAssist(UOGWorldPartyRuntimeComponent& Party,int32 Slot,
+    const FOGWorldPartyChoiceReview* Reviewed,FString& Error)
+{
     if (!EnsureConfigured(Party,Error) || PendingAssistBody.IsValid()) return false;
     const auto* PreviousBattle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
     if (!PreviousBattle || !Party.GetSlots().IsValidIndex(Slot)) return false;
@@ -290,7 +414,15 @@ bool UOGWorldPartyExecutionSubsystem::TriggerAssist(UOGWorldPartyRuntimeComponen
         PendingAssistBody.IsValid())
     { Error=TEXT("The World party decision changed while its earned assist was synchronized."); return false; }
     FOGResolvedCombatAction Action; APawn* Body=nullptr;
-    if (!BuildAssist(Party,Slot,Action,Body,Error)) return false;
+    if (Reviewed)
+    {
+        FOGWorldPartyChoiceReview Fresh;
+        if (!ReadPlayerChoice(Party,Slot,Fresh) || !Reviewed->SameAssist(Fresh))
+        { Error=TEXT("The assist or its recipients changed. Review the party again."); return false; }
+        Action=MoveTemp(Fresh.Assist); Body=Fresh.MemberBody.Get();
+    }
+    else if (!BuildAssist(Party,Slot,Action,Body,Error)) return false;
+    if (!IsValid(Body)) { Error=TEXT("The selected companion is unavailable."); return false; }
     auto* Runner=Body->FindComponentByClass<UOGWorldAbilityExecutionComponent>();
     const auto* Battle=Core->GetOwnedLuminousTurnBattle();
     const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Action.SourceUnitId;});

@@ -23,6 +23,7 @@ class UCanvasPanel;
 class USizeBox;
 struct FOGNativeBattleCommandSet;
 struct FOGNativeBattlePanel;
+struct FOGWorldPartyChoiceReview;
 
 UCLASS()
 class OFFLINEGAME_API UOGNativeBattleButton : public UButton
@@ -36,6 +37,7 @@ public:
     FOGEntityId PresentedBattle, PresentedSource, PresentedTarget;
     FOGContentId PresentedSkill, PresentedRulerCommand, PresentedVersion;
     int64 PresentedKitRevision=-1;
+    TSharedPtr<const FOGWorldPartyChoiceReview> PresentedParty;
     FName PresentedBranch, PresentedMode;
     TArray<FOGEntityId> PresentedSelection;
     uint8 PresentedExecutionMode = 0, PresentedStatus = 0;
@@ -70,6 +72,10 @@ private:
     FString OwnedEffects(const FOGTurnBattle& Battle,const FOGCombatUnitState& Unit) const;
     FString CombatFailure(const FString& Diagnostic) const;
     bool CloseAbilityDetails(bool bRestoreScroll=true);
+    void ShowWorldParty(const FOGTurnBattle& Battle,const UOGGate12RulerSessionSubsystem& Session,
+        AOGWorldPrototypeCharacter& Body);
+    void InvokeWorldParty(const UOGNativeBattleButton& Button);
+    bool bSubmittingParty=false;
     void AddAbilityReadout(const FString& Title,const FString& Facts,const FString& State,float Width);
     FOGEntityId DetailsBattle,DetailsUnit;
     FOGContentId DetailsVersion;
@@ -145,6 +151,10 @@ private:
     UPROPERTY(Transient) TObjectPtr<UScrollBox> Targets;
     UPROPERTY(Transient) TObjectPtr<UWidget> TimelineFrame;
     UPROPERTY(Transient) TObjectPtr<UWidget> TargetFrame;
+    UPROPERTY(Transient) TObjectPtr<UWidget> PartyFrame;
+    UPROPERTY(Transient) TObjectPtr<UScrollBox> PartyList;
+    UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> PartyPanelSlot;
+    float PartyContentWidth=0.f,PartyMaximumBottom=1.f;
     UPROPERTY(Transient) TObjectPtr<UWidget> HeaderFrame;
     UPROPERTY(Transient) TObjectPtr<UWidget> ActionFrame;
     UPROPERTY(Transient) TObjectPtr<UCanvasPanel> BattleCanvas;

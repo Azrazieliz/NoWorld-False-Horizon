@@ -11,6 +11,8 @@
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Combat/OGWorldAbilityDefinition.h"
+#include "Combat/OGWorldActionRuntime.h"
+#include "Combat/OGWorldPartyExecution.h"
 #include "Combat/OGRulerTurnCommand.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGCombatIntentKnowledge.h"
@@ -234,25 +236,25 @@ struct FOGNativeBattlePanel
             return Row;
         }
     };
-    FList Cards,Actions;
+    FList Cards,Actions,Party;
     FOGEntityId Battle,Subject;
     FOGContentId Version;
     int64 Revision=-1;
     FIntPoint Extent=FIntPoint::ZeroValue;
     bool bUpdating=false,bWorld=false,bDetails=false,bMirror=false;
-    void Begin(UPanelWidget& Targets,UPanelWidget& Commands,const FOGEntityId& BattleId,
+    void Begin(UPanelWidget& Targets,UPanelWidget& Commands,UPanelWidget& Companions,const FOGEntityId& BattleId,
         const FOGCombatUnitState& Source,int64 KitRevision,FIntPoint Size,bool bRealTime,bool bReading,bool bLeft)
     {
         const bool bKeep=Battle==BattleId && Subject==Source.UnitEntityId && Version==Source.SkillSet.CurrentForm &&
             Revision==KitRevision && Size==Extent && bRealTime==bWorld && bReading==bDetails && bLeft==bMirror;
         Battle=BattleId; Subject=Source.UnitEntityId; Version=Source.SkillSet.CurrentForm;
         Extent=Size; Revision=KitRevision; bWorld=bRealTime; bDetails=bReading; bMirror=bLeft;
-        Cards.Begin(Targets,bKeep); Actions.Begin(Commands,bKeep);
+        Cards.Begin(Targets,bKeep); Actions.Begin(Commands,bKeep); Party.Begin(Companions,bKeep);
         bUpdating=true;
     }
-    void Finish(UPanelWidget& Targets,UPanelWidget& Commands)
+    void Finish(UPanelWidget& Targets,UPanelWidget& Commands,UPanelWidget& Companions)
     {
-        Cards.Trim(Targets); Actions.Trim(Commands);
+        Cards.Trim(Targets); Actions.Trim(Commands); Party.Trim(Companions);
         bUpdating=false;
     }
 };
@@ -320,6 +322,11 @@ void UOGNativeBattleWidget::NativeConstruct()
     TargetPanel->SetPadding(FMargin(6.f,4.f));
     Targets=WidgetTree->ConstructWidget<UScrollBox>();
     TargetPanel->AddChild(Targets);
+    auto* PartyPanel=Panel(PartyPanelSlot,&PartyFrame);
+    PartyFrame->SetVisibility(ESlateVisibility::Collapsed);
+    PartyPanel->SetPadding(FMargin(4.f,2.f));
+    PartyList=WidgetTree->ConstructWidget<UScrollBox>();
+    PartyPanel->AddChild(PartyList);
     auto* Strip=Panel(TimelinePanelSlot,&TimelineFrame);
     Strip->SetPadding(FMargin(8.f,3.f));
     TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
@@ -504,7 +511,7 @@ bool UOGNativeBattleWidget::CoversCombatPoint(const FVector2D& NormalizedPoint) 
     const FVector2D Size=Root.GetLocalSize();
     if (Size.X<=0. || Size.Y<=0. || NormalizedPoint.ContainsNaN()) return true;
     const auto Point=Root.LocalToAbsolute(Size*NormalizedPoint);
-    for (const UWidget* Layer:{HeaderFrame.Get(),ActionFrame.Get(),TargetFrame.Get(),TimelineFrame.Get()})
+    for (const UWidget* Layer:{HeaderFrame.Get(),ActionFrame.Get(),TargetFrame.Get(),TimelineFrame.Get(),PartyFrame.Get()})
     {
         if (!Layer || !Layer->IsVisible()) continue;
         const auto& Bounds=Layer->GetCachedGeometry();
@@ -516,7 +523,7 @@ bool UOGNativeBattleWidget::CoversCombatPoint(const FVector2D& NormalizedPoint) 
 
 void UOGNativeBattleWidget::ApplyCombatLayout(EBattleSurface Surface)
 {
-    if (!ActionPanelSlot || !HeaderPanelSlot || !TargetPanelSlot || !TimelinePanelSlot) return;
+    if (!ActionPanelSlot || !HeaderPanelSlot || !TargetPanelSlot || !TimelinePanelSlot || !PartyPanelSlot) return;
     const bool bTurn=Surface==EBattleSurface::Turn, bWorld=Surface==EBattleSurface::World;
     const bool bFormation=Surface==EBattleSurface::Formation;
     const bool bMirror=(bWorld || bTurn) && Character.IsValid() && Character->GetLeftHandedControls();
@@ -533,6 +540,7 @@ void UOGNativeBattleWidget::ApplyCombatLayout(EBattleSurface Surface)
     {
         const float L=FMath::Clamp(X,0.f,W),T=FMath::Clamp(Y,0.f,H);
         const float R=FMath::Clamp(X+Width,L,W),B=FMath::Clamp(Y+Height,T,H);
+        if (Slot==PartyPanelSlot.Get()) PartyMaximumBottom=B/H;
         Slot->SetAnchors(FAnchors(L/W,T/H,R/W,B/H));
         Slot->SetOffsets(FMargin(0));
     };
@@ -547,8 +555,10 @@ void UOGNativeBattleWidget::ApplyCombatLayout(EBattleSurface Surface)
         Place(TargetPanelSlot,X,Y,Width,Height);
         TargetContentWidth=FMath::Max(1.f,Width-28.f);
     };
+    if (!bWorld) PartyFrame->SetVisibility(ESlateVisibility::Collapsed);
     if (bChangedSurface)
     {
+        PartyList->ScrollToStart();
         DetailScroll->ScrollToStart();
         FeedbackScroll->ScrollToStart();
         Targets->ScrollToStart();
@@ -587,24 +597,39 @@ void UOGNativeBattleWidget::ApplyCombatLayout(EBattleSurface Surface)
         // the entire interaction side without crossing the movement stick.
         const float Info=FMath::Clamp(W*.30f,212.f,392.f);
         const float Rail=FMath::Clamp(W*.315f,216.f,428.f);
-        const float Left=bMirror?W-Edge-Info:Edge;
+        // Keep the two Companion tabs upper-right even when the dominant
+        // action hand changes. In left-handed World mode the resource and
+        // target stack stays above, not behind, the action buttons.
+        const float Left=bMirror && !bWorld?W-Edge-Info:Edge;
         const float Right=bMirror?Edge:W-Edge-Rail;
         const float Top=StripBottom;
-        const float Bottom=bWorld?H*.48f:H-Edge;
+        const float CommandsH=FMath::Min(H-Edge-Top,bWorld?H*.59f:H*.83f);
+        const float ActionY=H-Edge-CommandsH;
+        const float Bottom=bWorld?(bMirror?ActionY-Gap:H*.48f):H-Edge;
+        if (bWorld)
+        {
+            PartyContentWidth=FMath::Max(1.f,Rail-24.f);
+            Place(PartyPanelSlot,W-Edge-Rail,Top,Rail,FMath::Max(1.f,FMath::Min(160.f,ActionY-Top-Gap)));
+        }
         const float Room=FMath::Max(1.f,Bottom-Top-Gap);
         const float Head=FMath::Min(bWorld?Room*.48f:Room*.40f,FMath::Clamp(H*.24f,82.f,143.f));
         Place(HeaderPanelSlot,Left,Top,Info,Head);
         Cards(Left,Top+Head+Gap,Info,Room-Head);
-        const float CommandsH=FMath::Min(H-Edge-Top,bWorld?H*.63f:H*.83f);
-        Actions(Right,H-Edge-CommandsH,Rail,CommandsH);
+        Actions(Right,ActionY,Rail,CommandsH);
     }
     else
     {
         const float Width=W-2.f*Edge;
         const float Head=FMath::Min(FMath::Clamp(H*.135f,78.f,124.f),H*.22f);
-        Place(HeaderPanelSlot,Edge,StripBottom,Width,Head);
+        const float SideWidth=bWorld?(Width-Gap)*.5f:Width;
+        Place(HeaderPanelSlot,Edge,StripBottom,SideWidth,Head);
         const float Top=StripBottom+Head+Gap;
-        Cards(Edge,Top,Width,FMath::Max(1.f,H*.455f-Top));
+        Cards(Edge,Top,SideWidth,FMath::Max(1.f,H*.455f-Top));
+        if (bWorld)
+        {
+            PartyContentWidth=FMath::Max(1.f,SideWidth-20.f);
+            Place(PartyPanelSlot,W-Edge-SideWidth,StripBottom,SideWidth,FMath::Min(188.f,H*.43f));
+        }
         const float Rail=bWorld?Width*.49f:Width*.82f;
         const float CommandsH=H*(bWorld?.34f:.385f);
         Actions(bMirror?Edge:W-Edge-Rail,H-Edge-CommandsH,Rail,CommandsH);
@@ -696,6 +721,170 @@ void UOGNativeBattleWidget::AddTargetCard(const FOGEntityId& UnitId,const FStrin
         if (Row) Row->Inspect=Inspect;
     }
 }
+void UOGNativeBattleWidget::ShowWorldParty(const FOGTurnBattle& Battle,
+    const UOGGate12RulerSessionSubsystem& Session,AOGWorldPrototypeCharacter& Body)
+{
+    if (!LiveRail || !LiveRail->bUpdating || !PartyFrame || !PartyList) return;
+    const auto& State=Battle.GetState();
+    auto* Party=Body.FindComponentByClass<UOGWorldPartyRuntimeComponent>();
+    auto* Execution=GetWorld()?GetWorld()->GetSubsystem<UOGWorldPartyExecutionSubsystem>():nullptr;
+    auto* Player=GetOwningPlayer();
+    if (!Party || !Execution || !Player || Player->GetPawn()!=&Body || !Body.IsLocallyControlled() ||
+        State.ExecutionMode!=EOGCombatExecutionMode::World || State.Status!=EOGTurnBattleStatus::Running ||
+        State.WorldPartyRulerId!=Session.BoundRulerId || State.WorldPartyControlledId!=RenderedSource ||
+        State.bWorldPartyRulerDefeatTerminal || State.WorldPartyMembers.Num()<2 ||
+        State.WorldPartyMembers.Num()!=Body.GetPartySlotCountForHud() ||
+        Body.GetPartySlotEntityForHud(Body.GetControlledPartySlotForHud())!=RenderedSource) return;
+
+    // Only project the two actual companions in the current immediate party.
+    // Never substitute surrounding allies, guessed portraits or a stale slot.
+    TArray<int32> Slots;
+    TSet<FOGEntityId> Seen;
+    for (int32 I=0;I<Body.GetPartySlotCountForHud();++I)
+    {
+        const auto Id=Body.GetPartySlotEntityForHud(I);
+        if (!Id.IsValid() || !State.WorldPartyMembers.Contains(Id) || Seen.Contains(Id)) return;
+        Seen.Add(Id);
+        if (Id!=RenderedSource) Slots.Add(I);
+    }
+    if (Slots.IsEmpty() || Slots.Num()>2) return;
+    auto& Items=LiveRail->Party;
+    const bool bInput=Body.IsFoundationWorldInputAllowed() && !bSubmittingParty && !DetailsBattle.IsValid();
+    for (const int32 Slot:Slots)
+    {
+        const auto Member=Body.GetPartySlotEntityForHud(Slot);
+        const auto* Unit=State.Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Member;});
+        if (!Unit) continue;
+        FOGWorldPartyChoiceReview Review;
+        const bool bAvailable=bInput && Execution->ReadPlayerChoice(*Party,Slot,Review);
+        const bool bSwitch=bAvailable && Review.bSwitchWindow;
+        const bool bAssist=bAvailable && Review.HasAssist();
+        const FString Name=Body.GetPartySlotNameForHud(Slot);
+        const TCHAR* StateText=!Unit->IsAlive()?TEXT("Defeated"):
+            bSwitch?(Review.OutgoingCast.IsValid()?TEXT("Interrupt & switch"):TEXT("Switch")):
+            bAvailable?TEXT("Switch locked"):TEXT("Unavailable");
+        const FString Label=Name+TEXT("\n")+StateText;
+        const bool bOwned=Member==Session.BoundRulerId || Session.OwnedRoster.ContainsByPredicate([&](const auto& Entry)
+        {
+            return Entry.IdentityId==Unit->IdentityId && Entry.Manifestations.ContainsByPredicate(
+                [&](const auto& Copy){return Copy.ManifestationId==Member;});
+        });
+        const bool bMeter=bOwned && Unit->Stats.MaxHp.GetSign()>0;
+        const float Fraction=bMeter?HealthFraction(Unit->CurrentHp,Unit->Stats.MaxHp):0.f;
+        const bool bCritical=bMeter && Fraction<=.25f;
+        auto* Existing=Items.Match(*PartyList,FOGNativeBattlePanel::EKind::Target);
+        auto* Prior=Existing?Existing->Control.Get():nullptr;
+        auto* Quick=Existing?Existing->Inspect.Get():nullptr;
+        const bool bSame=Prior && !Prior->IsPressed() && Prior->TargetIndex==Slot &&
+            Prior->PresentedTarget==Member && Prior->GetIsEnabled()==bSwitch && Existing->Title.IsValid() &&
+            Existing->bMeter==bMeter && (!bMeter || Existing->Meter.IsValid()) && Existing->bCritical==bCritical &&
+            Existing->bInspect==bAssist && (!bAssist || (Quick && !Quick->IsPressed())) &&
+            (!bAvailable?!Prior->PresentedParty:(Prior->PresentedParty &&
+                Review.SameMember(*Prior->PresentedParty) && Review.OutgoingCast==Prior->PresentedParty->OutgoingCast &&
+                (!bAssist || Review.SameAssist(*Prior->PresentedParty))));
+        if (bSame)
+        {
+            ++Items.Cursor;
+            StampButton(*Prior);
+            Existing->SetText(*Existing->Title.Get(),Label);
+            if (bMeter) Existing->Meter->SetPercent(Fraction);
+            if (Quick) StampButton(*Quick);
+            continue;
+        }
+        auto& Row=Items.Append(*PartyList,FOGNativeBattlePanel::EKind::Target);
+        auto* Column=WidgetTree->ConstructWidget<UVerticalBox>();
+        auto* Group=WidgetTree->ConstructWidget<UHorizontalBox>();
+        PartyList->AddChild(Column);
+        Column->AddChildToVerticalBox(Group)->SetPadding(FMargin(0.f,1.f));
+        Row.Root=Column; Row.bInspect=bAssist; Row.bMeter=bMeter; Row.bCritical=bCritical;
+        const float QuickWidth=bAssist?FMath::Min(68.f,FMath::Max(48.f,PartyContentWidth*.27f)):0.f;
+        auto* Select=AddButton(Group,Label,TEXT("Take control with this party member."),
+            TEXT("screen_party_switch"),Slot,bSwitch,false,FMath::Max(1.f,PartyContentWidth-QuickWidth));
+        Select->PresentedTarget=Member;
+        if (bAvailable) Select->PresentedParty=MakeShared<FOGWorldPartyChoiceReview>(MoveTemp(Review));
+        Row.Control=Select;
+        const auto Compact=[](UOGNativeBattleButton& Control)
+        {
+            auto* LabelText=Cast<UTextBlock>(Control.GetChildAt(0));
+            if (LabelText)
+            {
+                LabelText->SetFont(BattleFont(14));
+                if (auto* Child=Cast<UButtonSlot>(LabelText->Slot)) Child->SetPadding(FMargin(6.f,3.f));
+            }
+            return LabelText;
+        };
+        Row.Title=Compact(*Select);
+        if (bAssist)
+        {
+            Quick=AddButton(Group,TEXT("QTE"),TEXT("Call this companion’s ready assist."),
+                TEXT("screen_party_assist"),Slot,true,true,QuickWidth);
+            Quick->PresentedTarget=Member;
+            Quick->PresentedParty=Select->PresentedParty;
+            Compact(*Quick);
+            Row.Inspect=Quick;
+        }
+        if (bMeter)
+        {
+            auto* Meter=WidgetTree->ConstructWidget<UProgressBar>();
+            Meter->SetPercent(Fraction);
+            Meter->SetFillColorAndOpacity(bCritical?FLinearColor(.82f,.25f,.30f,1):FLinearColor(.28f,.72f,.60f,1));
+            Meter->SetVisibility(ESlateVisibility::HitTestInvisible);
+            auto* Line=WidgetTree->ConstructWidget<USizeBox>(); Line->SetHeightOverride(3); Line->AddChild(Meter);
+            Column->AddChildToVerticalBox(Line); Row.Meter=Meter;
+        }
+    }
+    if (Items.Cursor>0)
+    {
+        const float H=FMath::Max(ViewHeight,1.f);
+        auto Anchors=PartyPanelSlot->GetAnchors();
+        const double End=FMath::Min(static_cast<double>(PartyMaximumBottom),
+            Anchors.Minimum.Y+(Items.Cursor==1?82.0:160.0)/H);
+        if (!FMath::IsNearlyEqual(static_cast<double>(Anchors.Maximum.Y),End))
+        {
+            Anchors.Maximum.Y=End;
+            PartyPanelSlot->SetAnchors(Anchors);
+        }
+        PartyFrame->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    }
+}
+
+void UOGNativeBattleWidget::InvokeWorldParty(const UOGNativeBattleButton& Button)
+{
+    if (bSubmittingParty || !Character.IsValid() || !Button.PresentedParty || DetailsBattle.IsValid() ||
+        AppliedSurface!=EBattleSurface::World || !Character->IsFoundationWorldInputAllowed()) return;
+    const auto Review=Button.PresentedParty;
+    const bool bAssist=Button.Command==TEXT("screen_party_assist");
+    if ((!bAssist && Button.Command!=TEXT("screen_party_switch")) ||
+        (bAssist?!Review->HasAssist():!Review->bSwitchWindow)) return;
+    auto* Player=GetOwningPlayer();
+    auto* Execution=GetWorld()?GetWorld()->GetSubsystem<UOGWorldPartyExecutionSubsystem>():nullptr;
+    auto* Party=Review->Party.Get();
+    if (!Player || Player->GetPawn()!=Character.Get() || !Party || !Execution ||
+        Review->PlayerBody.Get()!=Character.Get() || Review->Battle!=Button.PresentedBattle ||
+        Review->Controlled!=Button.PresentedSource || Review->Slot!=Button.TargetIndex ||
+        Review->Member!=Button.PresentedTarget)
+    {
+        LastActionMessage=TEXT("The party has changed. Choose a member again.");
+        Signature.Reset(); Refresh(); return;
+    }
+    FString Error;
+    // Possession can change synchronously. Retain only the review across
+    // dispatch; never dereference the outgoing control or battle afterward.
+    bool bAccepted=false;
+    {
+        TGuardValue<bool> Dispatch(bSubmittingParty,true);
+        bAccepted=Execution->SubmitPlayerChoice(*Party,*Review,bAssist,Error);
+    }
+    if (!IsInViewport() || !Character.IsValid() || Character.Get()!=Review->PlayerBody.Get()) return;
+    Signature.Reset();
+    if (!IsValid(Player) || Player->GetPawn()!=Character.Get())
+    { SetVisibility(ESlateVisibility::Collapsed); return; }
+    LastActionMessage=bAccepted?FString():(bAssist?
+        FString(TEXT("The assist is no longer available. Check the party and try again.")):
+        FString(TEXT("Couldn’t switch now. Check the selected party member and current action.")));
+    Refresh();
+}
+
 bool UOGNativeBattleWidget::CloseAbilityDetails(bool bRestoreScroll)
 {
     if (!DetailsBattle.IsValid()) return false;
@@ -756,7 +945,7 @@ void UOGNativeBattleWidget::Refresh()
     bool bNeedsTreeRefresh=true;
     ON_SCOPE_EXIT { if (bNeedsTreeRefresh && Signature!=ThemeSignatureBefore) if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
-    if (!Heading) return;
+    if (!Heading || bSubmittingParty) return;
     const FText PreviousFeedback=Feedback->GetText();
     ON_SCOPE_EXIT
     {
@@ -1136,19 +1325,19 @@ void UOGNativeBattleWidget::Refresh()
     else
     {
         if (!LiveRail) LiveRail=MakeShared<FOGNativeBattlePanel>();
-        LiveRail->Begin(*Targets,*Commands,State.BattleId,*Source,Battle->GetNativeAbilityRevision(),
+        LiveRail->Begin(*Targets,*Commands,*PartyList,State.BattleId,*Source,Battle->GetNativeAbilityRevision(),
             AppliedExtent,WorldMode,DetailsBattle.IsValid(),bAppliedMirror);
     }
     ON_SCOPE_EXIT
     {
         if (LiveRail && LiveRail->bUpdating)
         {
-            LiveRail->Finish(*Targets,*Commands);
+            LiveRail->Finish(*Targets,*Commands,*PartyList);
             if (LiveRail->Cards.bChanged) Targets->SetScrollOffset(TargetOffset);
             if (LiveRail->Actions.bChanged) ActionScroll->SetScrollOffset(ActionOffset);
             // Ongoing casts and cooldowns should not rescan every widget
             // in the application, or drop kinetic scrolling on the rail.
-            bNeedsTreeRefresh=!WorldMode || LiveRail->Actions.bChanged || LiveRail->Cards.bChanged;
+            bNeedsTreeRefresh=!WorldMode || LiveRail->Actions.bChanged || LiveRail->Cards.bChanged || LiveRail->Party.bChanged;
         }
         else
         {
@@ -1156,6 +1345,9 @@ void UOGNativeBattleWidget::Refresh()
             ActionScroll->SetScrollOffset(ActionOffset);
         }
     };
+    if (WorldMode && !DetailsBattle.IsValid() && !Core->IsNativeEncounterAwaitingWorldRebind())
+        ShowWorldParty(*Battle,*Session,*Body);
+    if (!LiveRail || !LiveRail->Party.Cursor) PartyFrame->SetVisibility(ESlateVisibility::Collapsed);
     TSet<FOGEntityId> Bodies;
     // The exact possessed pawn can be the canonical control source without
     // a separate visual reservation. Never use it to cover a stale claim.
@@ -1526,6 +1718,11 @@ void UOGNativeBattleWidget::ActivatePresented(const UOGNativeBattleButton& Butto
     if (bEditingTactics && Button.Command.ToString().StartsWith(TEXT("tactics_")) &&
         (Battle->GetLog().GetNextSequence()!=Button.PresentedTurnSequence || !HasCurrentTacticalView(*Core,*Battle)))
     { Reject(); return; }
+    if (Button.PresentedParty)
+    {
+        InvokeWorldParty(Button);
+        return;
+    }
     if (!Button.PresentedSkill.IsValid() && Button.Command==TEXT("screen_ability_close"))
     {
         if (CloseAbilityDetails()) Refresh();
