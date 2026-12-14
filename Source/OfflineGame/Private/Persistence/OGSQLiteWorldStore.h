@@ -51,6 +51,7 @@ public:
     virtual bool ValidateOwnedVersionIdentity(const FOGContentId& Version,const FOGContentId& Identity,FString& Error) const override;
     virtual bool ListCharacterManifestationsByOwnerAndIdentity(
         const FOGEntityId&, const FOGContentId&, TArray<FOGCharacterManifestationRecord>&, FString&) const override;
+    virtual bool TryReadNextAcquisitionOrdinal(const FOGEntityId&,const FOGContentId&,int64,int64&,FString&) const override;
     virtual bool ListCharacterManifestationsByOwner(
         const FOGEntityId&, TArray<FOGCharacterManifestationRecord>&, FString&) const override;
     virtual bool SetManifestationLifecycle(

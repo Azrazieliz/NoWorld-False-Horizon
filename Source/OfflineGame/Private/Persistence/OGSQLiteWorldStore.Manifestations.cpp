@@ -1,4 +1,5 @@
 #include "Persistence/OGSQLiteWorldStore.h"
+#include "Persistence/OGSQLiteExactInteger.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -163,6 +164,39 @@ bool ReadCountQuery(
     sqlite3_finalize(Statement);
     return true;
 }
+}
+
+bool FOGSQLiteWorldStore::TryReadNextAcquisitionOrdinal(const FOGEntityId& Owner,const FOGContentId& Identity,
+    int64 Tick,int64& Next,FString& Error) const
+{
+    Next=0; Error.Reset();
+    if (!Database || !IsWriteTransactionActive() || !Owner.IsValid() || !Identity.IsValid() || Tick<0)
+    { Error=TEXT("The acquisition order requires an actual owner, Identity and owning transaction."); return false; }
+    // Migration 0007 already indexes (owner, Identity, acquisition_ordinal).
+    // Seek the tail and its immediate predecessor instead of deserializing
+    // the entire roster once per draw. Do not ignore retired copies.
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql="SELECT manifestation_entity_id,acquisition_ordinal FROM character_manifestations "
+        "WHERE owning_ruler_entity_id=?1 AND identity_content_id=?2 ORDER BY acquisition_ordinal DESC LIMIT 2;";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare acquisition order")); return false; }
+    const bool Bound=BindManifestationText(Statement,1,Owner.ToString()) && BindManifestationText(Statement,2,Identity.ToString());
+    const int32 Step=Bound?sqlite3_step(Statement):SQLITE_ERROR;
+    if (Step==SQLITE_DONE) { sqlite3_finalize(Statement); return true; }
+    FGuid Tail;
+    if (Step!=SQLITE_ROW || !OGSQLiteExactInteger::InRange(Statement,1,0,MAX_int64-1) ||
+        !FGuid::Parse(ManifestationColumnText(Statement,0),Tail) || !Tail.IsValid())
+    { sqlite3_finalize(Statement); Error=TEXT("The acquisition order is unavailable, invalid or exhausted."); return false; }
+    const int64 Last=sqlite3_column_int64(Statement,1);
+    const int32 More=sqlite3_step(Statement);
+    const bool Unique=More==SQLITE_DONE || (More==SQLITE_ROW && OGSQLiteExactInteger::InRange(Statement,1,0,Last-1));
+    sqlite3_finalize(Statement);
+    bool Found=false; FOGCharacterManifestationRecord Copy;
+    if (!Unique || !TryReadCharacterManifestation(FOGEntityId(Tail),Found,Copy,Error) || !Found ||
+        Copy.OwningRulerId!=Owner || Copy.IdentityId!=Identity || Copy.AcquisitionOrdinal!=Last || Copy.AcquisitionWorldTick>Tick)
+    { if (Error.IsEmpty()) Error=TEXT("The last acquired copy does not establish a unique current ordinal."); return false; }
+    Next=Last+1;
+    return true;
 }
 
 bool FOGSQLiteWorldStore::ListCharacterManifestationsByOwnerAndIdentity(
@@ -1114,7 +1148,10 @@ bool FOGSQLiteWorldStore::ValidateManifestationMigration0007(
     if (!ReadCountQuery(
             Database,
             "SELECT COUNT(*) FROM character_manifestations "
-            "WHERE acquisition_ordinal < 0 "
+            "WHERE typeof(acquisition_ordinal)<>'integer' OR acquisition_ordinal < 0 "
+            "OR typeof(acquisition_world_tick)<>'integer' OR acquisition_world_tick<0 "
+            "OR (world_mode_anchor_tick IS NOT NULL AND "
+            "(typeof(world_mode_anchor_tick)<>'integer' OR world_mode_anchor_tick<0)) "
             "OR lifecycle_state IS NULL "
             "OR lifecycle_state = '';",
             InvalidStateRows,

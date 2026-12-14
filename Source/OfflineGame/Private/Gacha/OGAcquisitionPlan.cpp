@@ -341,7 +341,7 @@ bool FOGGachaService::AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Rul
     PutInteger(Spent,*Payment.ToString(),AlreadySpent+Amount);
     const int64 Completed=Out.CompletedPulls+1,Matched=Out.MatchedResults+(Matches(R,Result)?1:0);
     PutInteger(State,TEXT("completed"),Completed); PutInteger(State,TEXT("matched"),Matched);
-    PutInteger(State,TEXT("next_seed"),static_cast<int64>(static_cast<uint64>(Out.NextSeed)+static_cast<uint64>(FMath::Max<int64>(1,Result.RngDrawCount+1))));
+    PutInteger(State,TEXT("next_seed"),NextAcquisitionSeed(Out.NextSeed,Result.RngDrawCount));
     FloorMet|=RarityRank(Result.Rarity)>=RarityRank(Banner.TenPullFloorRarity);
     ++BlockCompleted; if (BlockCompleted==10) { BlockCompleted=0; FloorMet=false; }
     PutInteger(State,TEXT("block_completed"),BlockCompleted); State->SetBoolField(TEXT("block_floor_met"),FloorMet);

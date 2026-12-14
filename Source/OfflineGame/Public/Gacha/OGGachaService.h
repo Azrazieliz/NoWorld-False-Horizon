@@ -104,6 +104,7 @@ public:
         int32 PullOrdinalSinceTop);
 
 private:
+    static int64 NextAcquisitionSeed(int64 Seed,int64 DrawCount);
     bool ResolveEligibleBanner(const FOGGachaBannerDefinition& Source,const FOGEntityId& Ruler,int64 Tick,
         FOGGachaBannerDefinition& Out,FString& Error) const;
     static bool ResolveTenPullReplacementRarity(const FOGGachaBannerDefinition& Banner,

@@ -109,13 +109,13 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& SourceBa
     if (!PityFound) { Out.Pity.RulerId=Ruler; Out.Pity.PityCategory=Banner.PityCategory; }
     if (PityFound && Tick < Out.Pity.UpdatedWorldTick)
     { Error=TEXT("The reviewed pull predates the saved acquisition history."); return false; }
-    if (Out.Pity.RulerId!=Ruler || Out.Pity.PityCategory!=Banner.PityCategory ||
-        Out.Pity.PullsSinceTopRarity<0 || Out.Pity.PullsSinceTopRarity==MAX_int32 || Out.Pity.TotalPulls<0 ||
-        Out.Pity.TotalPulls>MAX_int64-Count)
+    if (Out.Pity.RulerId!=Ruler || Out.Pity.PityCategory!=Banner.PityCategory || Out.Pity.UpdatedWorldTick<0 ||
+        Out.Pity.PullsSinceTopRarity<0 || Out.Pity.TotalPulls<0 ||
+        (Out.GuaranteedTicketRarity.IsNone() && (Out.Pity.PullsSinceTopRarity==MAX_int32 || Out.Pity.TotalPulls>MAX_int64-Count)))
     { Error=TEXT("The saved acquisition counter cannot be safely reviewed; preserve the existing record."); return false; }
     Out.NextTopRarityChanceBps=Out.GuaranteedTicketRarity.IsNone()
         ?CalculateTopRarityChanceBps(Banner,Out.Pity.PullsSinceTopRarity+1)
-        :(Designation && Designation->Rarity!=Banner.TopRarity?0:10000);
+        :(Out.GuaranteedTicketRarity==Banner.TopRarity?10000:0);
     Out.bCanPull=Out.MissingRequirements.IsEmpty();
     FString BannerText;
     FOGGachaBannerDefinition::StaticStruct()->ExportText(BannerText,&Banner,nullptr,nullptr,PPF_None,nullptr);

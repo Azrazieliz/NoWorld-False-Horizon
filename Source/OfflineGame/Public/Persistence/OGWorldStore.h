@@ -151,6 +151,25 @@ public:
     virtual bool ValidateOwnedVersionIdentity(const FOGContentId& Version,const FOGContentId& Identity,FString& Error) const = 0;
     virtual bool ListCharacterManifestationsByOwnerAndIdentity(
         const FOGEntityId&, const FOGContentId&, TArray<FOGCharacterManifestationRecord>&, FString&) const = 0;
+    /** Read the next ordinary copy index inside the acquisition write.
+     * Includes retired and converged copies. It is not a reservation. */
+    virtual bool TryReadNextAcquisitionOrdinal(const FOGEntityId& Owner,const FOGContentId& Identity,
+        int64 Tick,int64& Next,FString& Error) const
+    {
+        Next=0;
+        if (!IsWriteTransactionActive() || !Owner.IsValid() || !Identity.IsValid() || Tick<0)
+        { Error=TEXT("The acquisition order belongs to its owning transaction."); return false; }
+        TArray<FOGCharacterManifestationRecord> Copies;
+        if (!ListCharacterManifestationsByOwnerAndIdentity(Owner,Identity,Copies,Error)) return false;
+        for (const auto& Copy:Copies)
+        {
+            if (Copy.OwningRulerId!=Owner || Copy.IdentityId!=Identity || Copy.AcquisitionWorldTick<0 ||
+                Copy.AcquisitionWorldTick>Tick || Copy.AcquisitionOrdinal<0 || Copy.AcquisitionOrdinal==MAX_int64)
+            { Error=TEXT("A retained copy has invalid or exhausted acquisition chronology."); return false; }
+            Next=FMath::Max(Next,Copy.AcquisitionOrdinal+1);
+        }
+        return true;
+    }
     virtual bool ListCharacterManifestationsByOwner(
         const FOGEntityId&, TArray<FOGCharacterManifestationRecord>&, FString&) const = 0;
     virtual bool SetManifestationLifecycle(

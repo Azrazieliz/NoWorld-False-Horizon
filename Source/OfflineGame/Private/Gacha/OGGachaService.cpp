@@ -9,6 +9,7 @@
 #include "Gacha/OGRulerGachaAccessService.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "Random/OGDeterministicRng.h"
+#include "Math/OGCheckedTimeProjection.h"
 
 namespace
 {
@@ -23,6 +24,22 @@ int32 OriginRarityRank(FName Rarity)
     return INDEX_NONE;
 }
 
+int64 DrawWeightOrdinal(FOGDeterministicRng& Rng,int64 Total)
+{
+    // Keep every previously admitted banner's draw stream unchanged, down
+    // to the number of rejected samples. Larger totals could not be played
+    // before. Each positive int32 weight and the TArray count together fit
+    // in signed int64, but a sum need not fit in int32.
+    if (Total<=MAX_int32) return Rng.NextRange(0,static_cast<int32>(Total));
+    const uint64 Span=static_cast<uint64>(Total);
+    const uint64 Threshold=(uint64(0)-Span)%Span;
+    for (;;)
+    {
+        const uint64 Sample=Rng.NextUInt64();
+        if (Sample>=Threshold) return static_cast<int64>(Sample%Span);
+    }
+}
+
 bool SelectWeightedEntry(
     const FOGGachaBannerDefinition& Banner,
     FOGDeterministicRng& Rng,
@@ -34,9 +51,6 @@ bool SelectWeightedEntry(
     int32& OutIndex,
     FString& OutError)
 {
-    TArray<int64> EffectiveWeights;
-    EffectiveWeights.Init(0, Banner.Entries.Num());
-
     // The reviewed soft-pity rule adds percentage POINTS to top-rarity
     // probability, not a multiplier to entry weights.
     const bool bAdditivePity = !bTopOnly && !bFeaturedTopOnly &&
@@ -50,36 +64,19 @@ bool SelectWeightedEntry(
             FOGGachaService::CalculateTopRarityChanceBps(Banner, PullOrdinalSinceTop);
         bSoftTop = Rng.NextRange(0, 10000) < EffectiveTopBps;
     }
-    int64 TotalWeight = 0;
-    for (int32 Index = 0; Index < Banner.Entries.Num(); ++Index)
+    const auto WeightOf=[&](const FOGGachaPoolEntry& Entry)->int64
     {
-        const FOGGachaPoolEntry& Entry = Banner.Entries[Index];
         const bool bTop = Entry.Rarity == Banner.TopRarity;
 
         if ((bTopOnly && !bTop) ||
             (bFeaturedTopOnly && (!bTop || !Entry.bFeatured)) ||
             (bUnfeaturedTopOnly && (!bTop || Entry.bFeatured)) ||
             (!ExactRarity.IsNone() && Entry.Rarity != ExactRarity) ||
-            (bAdditivePity && bTop != bSoftTop))
-        {
-            continue;
-        }
-
-        const int64 Weight = Entry.Weight;
-        if (Weight <= 0)
-        {
-            continue;
-        }
-
-        if (TotalWeight > static_cast<int64>(MAX_int32) - Weight)
-        {
-            OutError = TEXT("Effective gacha weight exceeds supported deterministic range.");
-            return false;
-        }
-
-        EffectiveWeights[Index] = Weight;
-        TotalWeight += Weight;
-    }
+            (bAdditivePity && bTop != bSoftTop) || Entry.Weight<=0) return 0;
+        return Entry.Weight;
+    };
+    int64 TotalWeight=0;
+    for (const auto& Entry:Banner.Entries) TotalWeight+=WeightOf(Entry);
 
     if (TotalWeight <= 0)
     {
@@ -87,13 +84,12 @@ bool SelectWeightedEntry(
         return false;
     }
 
-    const int32 Roll =
-        Rng.NextRange(0, static_cast<int32>(TotalWeight));
+    const int64 Roll=DrawWeightOrdinal(Rng,TotalWeight);
 
     int64 Cursor = 0;
-    for (int32 Index = 0; Index < EffectiveWeights.Num(); ++Index)
+    for (int32 Index = 0; Index < Banner.Entries.Num(); ++Index)
     {
-        Cursor += EffectiveWeights[Index];
+        Cursor+=WeightOf(Banner.Entries[Index]);
         if (Roll < Cursor)
         {
             OutIndex = Index;
@@ -104,6 +100,15 @@ bool SelectWeightedEntry(
     OutError = TEXT("Gacha weighted selection failed unexpectedly.");
     return false;
 }
+}
+
+int64 FOGGachaService::NextAcquisitionSeed(int64 Seed,int64 DrawCount)
+{
+    // Advance the unsigned stream before mapping its bits back to the
+    // existing signed storage field. No signed addition may wrap here.
+    const uint64 Bits=static_cast<uint64>(Seed)+static_cast<uint64>(DrawCount)+uint64(1);
+    return Bits<=static_cast<uint64>(MAX_int64)?static_cast<int64>(Bits):
+        MIN_int64+static_cast<int64>(Bits-(uint64(1)<<63));
 }
 
 int32 FOGGachaService::CalculateTopRarityChanceBps(
@@ -120,7 +125,11 @@ int32 FOGGachaService::CalculateTopRarityChanceBps(
         if (Entry.Rarity == Banner.TopRarity) Top += Entry.Weight;
     }
     if (All <= 0) return 0;
-    const int64 BaseBps = (Top * 10000 + All / 2) / All;
+    // floor(2*x) followed by half-up rounding is the same rule as the
+    // original (Top*10000+All/2)/All without its intermediate overflow.
+    std::uint64_t TwiceBps=0;
+    if (!OGCheckedTimeProjection::TryMulDiv(Top,20000,All,TwiceBps)) return 0;
+    const int64 BaseBps=static_cast<int64>((TwiceBps+1)/2);
     const int64 Bonus = PullOrdinalSinceTop > Banner.SoftPityStart &&
         Banner.SoftPityStart > 0
         ? static_cast<int64>(PullOrdinalSinceTop - Banner.SoftPityStart) *
@@ -156,7 +165,8 @@ bool FOGGachaService::CalculateOrdinaryRates(const FOGGachaBannerDefinition& Ban
     {
         FOGGachaEntryChance Row; Row.Entry=Entry;
         if (Entry.Rarity!=Banner.TopRarity)
-            Row.Probability=Other>0?(1.0-PTop)*Entry.Weight/Other:0.0;
+            Row.Probability=(!Soft && !Hard)?static_cast<double>(Entry.Weight)/static_cast<double>(Top+Other):
+                (Other>0?(1.0-PTop)*Entry.Weight/Other:0.0);
         else if (!Banner.bFeaturedGuaranteeAfterMiss)
             Row.Probability=PTop*Entry.Weight/Top;
         else
@@ -225,15 +235,13 @@ bool FOGGachaService::ValidateBanner(
             SeenTickets.Contains(Ticket.ResourceId) || Ticket.DisplayName.IsEmpty() || Ticket.GuaranteedRarity.IsNone() || Ticket.Entries.IsEmpty())
         { OutError=TEXT("Guaranteed tickets require distinct resources and an original rarity-specific pool."); return false; }
         SeenTickets.Add(Ticket.ResourceId);
-        int64 Weight=0;
         TSet<FOGContentId> Versions;
         for (const auto& Entry:Ticket.Entries)
         {
             if (!Entry.IdentityId.IsValid() || !Entry.VersionId.IsValid() || Versions.Contains(Entry.VersionId) ||
-                Entry.Rarity!=Ticket.GuaranteedRarity || Entry.Weight<=0 || Weight>MAX_int32-Entry.Weight ||
+                Entry.Rarity!=Ticket.GuaranteedRarity || Entry.Weight<=0 ||
                 (!Entry.HeroicPatternId.IsEmpty() && !Entry.HeroicPatternId.IsValid()))
             { OutError=TEXT("Guaranteed pool entries must be distinct, eligible for the exact rarity, and have valid weights."); return false; }
-            Weight+=Entry.Weight;
             Versions.Add(Entry.VersionId);
         }
     }
@@ -264,8 +272,6 @@ bool FOGGachaService::ValidateBanner(
     bool bHasTop = false;
     bool bHasFeaturedTop = false;
     bool bHasUnfeaturedTop = false;
-    int64 BaseWeightTotal = 0;
-
     for (const FOGGachaPoolEntry& Entry : Banner.Entries)
     {
         if (!Entry.IdentityId.IsValid() ||
@@ -274,13 +280,6 @@ bool FOGGachaService::ValidateBanner(
             Entry.Weight <= 0 || (!Entry.HeroicPatternId.IsEmpty() && !Entry.HeroicPatternId.IsValid()))
         {
             OutError = TEXT("Gacha pool entry has invalid content IDs, rarity, or weight.");
-            return false;
-        }
-
-        BaseWeightTotal += Entry.Weight;
-        if (BaseWeightTotal > MAX_int32)
-        {
-            OutError = TEXT("Gacha base weight total exceeds supported deterministic range.");
             return false;
         }
 
@@ -418,8 +417,7 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& SourceBa
                 GuaranteedPool.IsSet() || Designation != nullptr, Designation))
             return Fail();
         bAlreadyMetFloor |= OriginRarityRank(Result.Rarity) >= FloorRank;
-        NextSeed = static_cast<int64>(static_cast<uint64>(NextSeed) +
-            static_cast<uint64>(FMath::Max<int64>(1, Result.RngDrawCount + 1)));
+        NextSeed=NextAcquisitionSeed(NextSeed,Result.RngDrawCount);
         OutResults.Add(MoveTemp(Result));
     }
     if (bOwnTransaction && !Store.CommitTransaction(OutError)) return Fail();
@@ -550,7 +548,7 @@ bool FOGGachaService::PullInternal(
                     TicketId,
                     bTicketKnown,
                     TicketBalance,
-                    Error))
+                    Error,WorldTick))
             {
                 return Fail(Error);
             }
@@ -582,7 +580,7 @@ bool FOGGachaService::PullInternal(
                 Banner.CurrencyId,
                 bPaymentKnown,
                 PaymentBalance,
-                Error))
+                Error,WorldTick))
         {
             return Fail(Error);
         }
@@ -617,8 +615,9 @@ bool FOGGachaService::PullInternal(
     if (bStateFound && WorldTick < State.UpdatedWorldTick)
         return Fail(TEXT("The pull predates the saved acquisition history."));
 
-    if (!bPreserveBannerPity && (State.TotalPulls<0 || State.TotalPulls==MAX_int64 ||
-        State.PullsSinceTopRarity<0 || State.PullsSinceTopRarity==MAX_int32))
+    if (State.RulerId!=RulerId || State.PityCategory!=Banner.PityCategory || State.UpdatedWorldTick<0 ||
+        State.TotalPulls<0 || State.PullsSinceTopRarity<0 ||
+        (!bPreserveBannerPity && (State.TotalPulls==MAX_int64 || State.PullsSinceTopRarity==MAX_int32)))
         return Fail(TEXT("Persistent gacha counters are invalid or exhausted."));
     const int32 PullOrdinalSinceTop =
         bPreserveBannerPity?1:State.PullsSinceTopRarity+1;
@@ -679,30 +678,10 @@ bool FOGGachaService::PullInternal(
         if (!Allowed) return Fail(TEXT("The selected Heroic Pattern is not currently released for this Ruler."));
     }
 
-    TArray<FOGCharacterManifestationRecord> ExistingManifestations;
-    if (!Store.ListCharacterManifestationsByOwnerAndIdentity(
-            RulerId,
-            Selected->IdentityId,
-            ExistingManifestations,
-            Error))
-    {
-        return Fail(Error);
-    }
-
-    const bool bDuplicate =
-        !ExistingManifestations.IsEmpty();
-
     int64 AcquisitionOrdinal = 0;
-    for (const FOGCharacterManifestationRecord& Existing :
-         ExistingManifestations)
-    {
-        if (Existing.AcquisitionOrdinal<0 || Existing.AcquisitionOrdinal==MAX_int64)
-            return Fail(TEXT("Persistent Manifestation acquisition ordinal is invalid or exhausted."));
-        AcquisitionOrdinal =
-            FMath::Max(
-                AcquisitionOrdinal,
-                Existing.AcquisitionOrdinal + 1);
-    }
+    if (!Store.TryReadNextAcquisitionOrdinal(RulerId,Selected->IdentityId,WorldTick,AcquisitionOrdinal,Error))
+        return Fail(Error);
+    const bool bDuplicate=AcquisitionOrdinal>0;
 
     FOGWorldEvent Event;
     Event.EventId = FOGEntityId::NewId();
@@ -800,6 +779,8 @@ bool FOGGachaService::PullInternal(
     }
 
     const int64 PaymentAmount=bPrepaid?(bFirstPrepaidPull?1:0):(bUsedTicket?1:Banner.PullCost);
+    if (Rng.GetDrawCount()>static_cast<uint64>(MAX_int64))
+        return Fail(TEXT("The acquisition draw sequence cannot be retained exactly."));
     Event.RelatedEntities.Add(Manifestation.ManifestationId);
     auto Payload=MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("banner"),Banner.BannerId.ToString());
@@ -814,6 +795,16 @@ bool FOGGachaService::PullInternal(
     Payload->SetStringField(TEXT("payment_batch_id"),PaymentBatchId.IsValid()?PaymentBatchId.ToString():FString());
     Payload->SetBoolField(TEXT("advances_banner_pity"),!bPreserveBannerPity);
     Payload->SetBoolField(TEXT("designated"),Designation!=nullptr);
+    Payload->SetStringField(TEXT("manifestation_id"),Manifestation.ManifestationId.ToString());
+    Payload->SetStringField(TEXT("acquisition_ordinal_exact"),LexToString(AcquisitionOrdinal));
+    Payload->SetStringField(TEXT("seed_exact"),LexToString(Seed));
+    Payload->SetStringField(TEXT("rng_draws_exact"),LexToString(Rng.GetDrawCount()));
+    Payload->SetBoolField(TEXT("top_rarity"),bTopRarity);
+    Payload->SetStringField(TEXT("pity_category"),State.PityCategory.ToString());
+    Payload->SetStringField(TEXT("total_pulls_after_exact"),LexToString(State.TotalPulls));
+    Payload->SetStringField(TEXT("misses_after_exact"),LexToString(State.PullsSinceTopRarity));
+    Payload->SetBoolField(TEXT("featured_guarantee_after"),State.bFeaturedGuarantee);
+    Payload->SetStringField(TEXT("pity_tick_after_exact"),LexToString(State.UpdatedWorldTick));
     if (HeroicSource.RecordId.IsValid())
     {
         Payload->SetStringField(TEXT("heroic_pattern_id"),Selected->HeroicPatternId.ToString());
