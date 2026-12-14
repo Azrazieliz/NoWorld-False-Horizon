@@ -6,6 +6,8 @@
 #include "World/OGRealityGraphService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGWorldSurface.h"
+#include "World/OGTerritoryProjectDefinition.h"
+#include "World/OGOperationalFacilityDefinition.h"
 #include "OGSovereigntyJson.h"
 #include "OGWorldCatchment.h"
 
@@ -272,7 +274,26 @@ bool Validate(const FOGWorldConstructionArchetype& Archetype,const TSharedPtr<FJ
     const auto* Settlement=Program?Program->Settlements.FindByPredicate([&](const auto& S){return S.LocationRole==Terms.Role;}):nullptr;
     if (!Settlement || Settlement->InitialPopulation>Terms.Capacity)
         return Fail(Error,TEXT("The named settlement role or its opening housing is incompatible with the installed development program."));
-    if (Terms.Capacity>0)
+    int64 FullHousing=Terms.Capacity;
+    for (const auto& Decision:Program->Decisions)
+    {
+        if (Decision.SettlementRole!=Terms.Role || !Decision.ProjectDefinitionId.IsValid()) continue;
+        const auto* Local=Cast<UOGSettlementProjectDefinition>((*Resolver)(
+            UOGTerritoryProjectDefinition::DefinitionSystem(),Decision.ProjectDefinitionId));
+        if (!Local) continue;
+        for (const auto& Phase:Local->Phases)
+        {
+            const auto& Change=Phase.Plan.FacilityChange;
+            if (Change.Operation!=EOGProjectFacilityChange::Commission) continue;
+            const auto* Building=Cast<UOGSettlementFacilityDefinition>((*Resolver)(
+                UOGOperationalFacilityDefinition::DefinitionSystem(),Change.FacilityTypeId));
+            if (!Building) continue;
+            if (Building->HousingPlaces<0 || Building->HousingPlaces>MAX_int64-FullHousing)
+                return Fail(Error,TEXT("Combined residential capacity exceeds the settlement's exact representation."));
+            FullHousing+=Building->HousingPlaces;
+        }
+    }
+    if (FullHousing>0)
         for (const FName Need:{FName(TEXT("food")),FName(TEXT("housing")),FName(TEXT("safety"))})
             if (!Settlement->Needs.ContainsByPredicate([&](const auto& Entry){return Entry.NeedId==Need;}))
                 return Fail(Error,TEXT("An initially empty settlement cannot admit future residents without its authored food, housing and safety means."));
@@ -441,7 +462,10 @@ bool Housing(const TSharedPtr<FJsonObject>& Settlement,FString& Error)
     // Keep the residents and their unmet need visible. An inaccessible
     // settlement may send aid requests, evacuate or be rebuilt, not silently
     // refill housing or lose its residents merely for lacking support.
-    const int64 Places=(Supported && Suitable)?Capacity:0;
+    int64 Extra=0;
+    if (!Integer(Settlement,TEXT("infrastructure_housing_exact"),Extra) || Extra<0 || Extra>MAX_int64-Capacity)
+        return Fail(Error,TEXT("The settlement's commissioned accommodation cannot be represented."));
+    const int64 Places=(Supported && Suitable)?Capacity+Extra:0;
     PutInteger(Settlement,TEXT("usable_housing_exact"),Places);
     PutInteger(Settlement,TEXT("housing_available_exact"),FMath::Max<int64>(0,Places-Population));
     PutInteger(Settlement,TEXT("housing_shortfall_exact"),FMath::Max<int64>(0,Population-Places));

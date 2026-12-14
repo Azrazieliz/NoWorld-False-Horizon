@@ -38,7 +38,7 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     if (Type.ToString().StartsWith(TEXT("intelligence.")) ||
         Type==TEXT("world.site_ground_changed") || Type==TEXT("world.site_environment_changed") ||
         Type==TEXT("world.settlement_site_built") || Type==TEXT("civilization.settlement_admitted") ||
-        Type==TEXT("ecology.population_changed") ||
+        Type==TEXT("civilization.workforce_changed") || Type==TEXT("ecology.population_changed") ||
         Type==TEXT("content.canonical_identity_linked") || Type==TEXT("content.semantic_available") ||
         Type==TEXT("content.semantic_withdrawn") || Type==TEXT("content.source_admitted") ||
         Type==TEXT("narrative.assertion_established") || Type==TEXT("narrative.authored") ||

@@ -72,7 +72,8 @@ bool SettlementSite(IOGWorldStore& Store,const FOGEntityId& Id,const FOGTerritor
 }
 
 bool ReadSettlementGround(IOGWorldStore& Store,const FOGEntityId& Place,int64 Tick,
-    const TSharedPtr<FJsonObject>& Settlement,bool& Supported,FString& Error)
+    const TSharedPtr<FJsonObject>& Settlement,bool& Supported,FString& Error,
+    OGSettlementIndustry::FWorksite* Worksite=nullptr)
 {
     FOGWorldSiteGround Ground;
     if (!FOGWorldSurfaceService::ReadSupportAt(Store,Place,Tick,Ground,Error)) return false;
@@ -81,6 +82,7 @@ bool ReadSettlementGround(IOGWorldStore& Store,const FOGEntityId& Place,int64 Ti
     {
         Settlement->SetBoolField(TEXT("site_supported"),Supported);
         if (!OGWorldCatchment::Attach(Store,Place,Tick,Settlement,TEXT("terrain"),Error) ||
+            (Worksite && !Worksite->Observe(Store,Tick,Settlement,Error)) ||
             !OGSettlementCharter::Housing(Settlement,Error)) return false;
         if (Ground.Receipt.IsValid()) Settlement->SetStringField(TEXT("ground_receipt_id"),Ground.Receipt.ToString());
         else Settlement->RemoveField(TEXT("ground_receipt_id"));
@@ -669,6 +671,9 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                 return DevelopmentError(Error, TEXT("Invalid canonical settlement allocation."));
             Settlements.Add(Location, Settlement);
         }
+        TMap<FOGEntityId,OGSettlementIndustry::FWorksite> Worksites;
+        if (!OGSettlementIndustry::Open(Store,*Definition,Civilization,TerritoryId,Tick,Roles,Settlements,Worksites,Error))
+            return false;
         auto History = *HistoryObject;
         TArray<FOGCivilizationDimensionRecord> Dimensions;
         if (!Store.ListCivilizationDimensions(Civilization, Dimensions, Error)) return false;
@@ -711,7 +716,7 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             if (!Member) continue;
             CurrentSettlementSites.Add(Place);
             bool Supported=false;
-            if (!ReadSettlementGround(Store,Place,Tick,*Settlement,Supported,Error)) return false;
+            if (!ReadSettlementGround(Store,Place,Tick,*Settlement,Supported,Error,Worksites.Find(Place))) return false;
             auto Needs = MakeShared<FJsonObject>();
             Context.LocationId = Place;
             Context.Bindings.Add(TEXT("settlement"),Place);
@@ -782,7 +787,7 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                 Settlement->SetBoolField(TEXT("site_in_territory"),Member);
                 if (!CurrentSettlementSites.Contains(Place) || !Member) continue;
                 bool Supported=false;
-                if (!ReadSettlementGround(Store,Place,Tick,Settlement,Supported,Error)) return false;
+                if (!ReadSettlementGround(Store,Place,Tick,Settlement,Supported,Error,Worksites.Find(Place))) return false;
                 if ((!Supported && RequiresIntactSettlement(*Decision)) ||
                     !OGSettlementCharter::HasRoom(Settlement,Decision->PopulationChange)) continue;
                 Facts->SetObjectField(TEXT("settlement"), Settlement);
@@ -802,7 +807,7 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                     DestinationPopulation<0 || !SettlementSite(Store,Destination,Territory,Tick,Member,Error)) return false;
                 DestinationSettlement->SetBoolField(TEXT("site_in_territory"),Member);
                 bool Supported=false;
-                if (!ReadSettlementGround(Store,Destination,Tick,DestinationSettlement,Supported,Error)) return false;
+                if (!ReadSettlementGround(Store,Destination,Tick,DestinationSettlement,Supported,Error,Worksites.Find(Destination))) return false;
                 if (!Member || !Supported || !CurrentSettlementSites.Contains(Destination) ||
                     !OGSettlementCharter::HasRoom(DestinationSettlement,Decision->PopulationTransfer) ||
                     Population<Decision->PopulationTransfer || DestinationPopulation>MAX_int64-Decision->PopulationTransfer) continue;
@@ -870,6 +875,12 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                     if (!OGSettlementCharter::Housing(DestinationSettlement,Error)) return false;
                 }
                 Settlement->SetStringField(TEXT("population_exact"), LexToString(Population));
+                // New arrivals have not passed this boundary's needs checks.
+                // Departing residents cannot be used even if others arrive
+                // later during the same ordered set of decisions.
+                if (Population<BeforePopulation)
+                    if (auto* Site=Worksites.Find(Place))
+                        Site->ResidentsAtObservation=FMath::Max<int64>(0,Site->ResidentsAtObservation-(BeforePopulation-Population));
                 if (!OGSettlementCharter::Housing(Settlement,Error)) return false;
                 if (Decision->PopulationChange!=0 || Decision->PopulationTransfer!=0)
                     Settlement->SetStringField(TEXT("population_changed_world_tick_exact"),LexToString(Tick));
@@ -932,6 +943,8 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             Payload->SetArrayField(TEXT("territorial_outcomes"), Territorial);
             Event.PayloadJson = DevelopmentJson(Payload);
             if (!Store.AppendWorldEvent(Event, Error)) return false;
+            if (Construction || !Territorial.IsEmpty())
+                for (auto& Site:Worksites) Site.Value.Dirty=true;
             for (int32 Index = 0; Index < Territorial.Num(); ++Index)
             {
                 FOGTerritoryClaimRecord Claim;
@@ -944,6 +957,24 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             if (Enrollment.Charter.IsValid()) Witness->SetStringField(TEXT("project_id"),IssuedProject.ToString());
             History->SetObjectField(Decision->DecisionId.ToString(), Witness);
             Facts->SetStringField(TEXT("population_exact"), LexToString(Territory.Population));
+        }
+        if (!Worksites.IsEmpty())
+        {
+            if (!Store.TryReadTerritory(TerritoryId,Found,Territory,Error) || !Found) return false;
+            // Use authored order, not TMap iteration, for canonical changes.
+            for (const auto& Spec:Definition->Settlements)
+            {
+                const auto Place=SettlementLocation(Spec,Roles);
+                auto* Site=Worksites.Find(Place);
+                if (!Site) continue;
+                const auto& Settlement=Settlements.FindChecked(Place);
+                bool Member=false,Supported=false;
+                if (!SettlementSite(Store,Place,Territory,Tick,Member,Error)) return false;
+                Settlement->SetBoolField(TEXT("site_in_territory"),Member);
+                if (!CurrentSettlementSites.Contains(Place)) Site->ResidentsAtObservation=0;
+                if (!ReadSettlementGround(Store,Place,Tick,Settlement,Supported,Error,Site) ||
+                    !Site->Allocate(Store,Context,Settlement,Error)) return false;
+            }
         }
         Program->SetStringField(TEXT("updated_world_tick_exact"), LexToString(Tick));
         Program->SetStringField(TEXT("next_due_world_tick_exact"), LexToString(Tick + Definition->EvaluationIntervalWorldTicks));

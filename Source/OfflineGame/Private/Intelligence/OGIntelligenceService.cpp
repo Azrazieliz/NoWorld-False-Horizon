@@ -1144,9 +1144,9 @@ bool FOGIntelligenceService::Ingest(int64 Tick,int32 MaximumEvents,FString& Erro
             if (!Definition->ValidateDefinition(Error)) return false;
             TArray<FOGEntityId> Perspectives=Definition->PerspectiveEntities;
             if (Event.EventType==TEXT("world.settlement_site_built") || Event.EventType==TEXT("civilization.settlement_admitted") ||
-                Event.EventType==TEXT("world.site_ground_changed") || Event.EventType==TEXT("world.site_environment_changed"))
+                Event.EventType==TEXT("civilization.workforce_changed") || Event.EventType==TEXT("world.site_ground_changed") || Event.EventType==TEXT("world.site_environment_changed"))
             {
-                // Location creation, physical reflow and actual settlement are
+                // Settlement creation, reflow, admission and staffing are
                 // distinct causes. None of these receipts is personal sight.
                 FObject Site;
                 if (Definition->Perspective!=EOGIntelligencePerspective::WorldAuthor ||

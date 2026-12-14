@@ -4,8 +4,36 @@
 #include "World/OGTerritoryControlService.h"
 #include "World/OGTerritoryProjectDefinition.h"
 #include "World/OGProjectService.h"
+#include "World/OGOperationalFacilityDefinition.h"
 #include "OGSovereigntyJson.h"
 #include "OGWorldCatchment.h"
+
+bool UOGSettlementFacilityDefinition::ValidateDefinition_Implementation(FString& Error) const
+{
+    if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    if (!bRequiresSecuredControl || HousingPlaces<0 || (HousingPlaces==0 && RequiredProfessions.IsEmpty()) ||
+        (OperationIntervalWorldTicks>0)==RequiredProfessions.IsEmpty())
+    { Error=TEXT("A settlement installation needs secured control, actual housing or a staffed operation, and its own timing."); return false; }
+    int64 Residents=0;
+    TSet<FOGContentId> Professions;
+    for (const auto& Job:RequiredProfessions)
+    {
+        if (!Job.ProfessionId.IsValid() || Professions.Contains(Job.ProfessionId) ||
+            Job.Workers<=0 || Job.ResidentsPerWorker<=0 || Job.Workers>(MAX_int64-Residents)/Job.ResidentsPerWorker)
+        { Error=TEXT("A profession needs a distinct identity and a positive representable resident commitment."); return false; }
+        Professions.Add(Job.ProfessionId);
+        Residents+=Job.Workers*Job.ResidentsPerWorker;
+        if (!FOGStrategicRuleExecution::ValidatePredicate(Job.QualifiedWhen,Error)) return false;
+        TSet<FName> Needs;
+        for (const auto Need:Job.RequiredMetNeeds)
+        {
+            if (Need.IsNone() || Needs.Contains(Need))
+            { Error=TEXT("A profession must name distinct settled needs."); return false; }
+            Needs.Add(Need);
+        }
+    }
+    return true;
+}
 
 bool UOGCivilizationDevelopmentDefinition::ValidateResolvedReferences(
     const FOGDefinitionResolver& Resolve,FString& Error) const
@@ -14,6 +42,7 @@ bool UOGCivilizationDevelopmentDefinition::ValidateResolvedReferences(
     struct FSlot
     {
         FOGContentId Type;
+        TArray<FOGEntityId> Requires;
         bool Commissioned=false;
     };
     TMap<FName,TMap<FOGEntityId,FSlot>> Roles;
@@ -41,10 +70,49 @@ bool UOGCivilizationDevelopmentDefinition::ValidateResolvedReferences(
             Slot.Commissioned|=Commission;
         }
     }
-    for (const auto& Role:Roles)
-        for (const auto& Slot:Role.Value)
+    for (auto& Role:Roles)
+    {
+        const auto* Settlement=Settlements.FindByPredicate([&](const auto& S){return S.LocationRole==Role.Key;});
+        if (!Settlement) { Error=TEXT("The installation has no resident settlement."); return false; }
+        TMap<FOGEntityId,TArray<FOGEntityId>> Downstream;
+        TMap<FOGEntityId,int32> Remaining;
+        TArray<FOGEntityId> Ready;
+        int64 Housing=0;
+        for (auto& Slot:Role.Value)
+        {
             if (!Slot.Value.Commissioned)
             { Error=TEXT("A charter-local facility cannot be used without its actual commissioning Project."); return false; }
+            const auto* Facility=Cast<UOGOperationalFacilityDefinition>(Resolve(
+                UOGOperationalFacilityDefinition::DefinitionSystem(),Slot.Value.Type));
+            if (!Facility) { Error=TEXT("The settlement's facility definition is not installed."); return false; }
+            if (const auto* Local=Cast<UOGSettlementFacilityDefinition>(Facility))
+            {
+                if (!Local->ValidateDefinition(Error)) return false;
+                if (Local->HousingPlaces>MAX_int64-Housing)
+                { Error=TEXT("The combined housing exceeds exact population representation."); return false; }
+                Housing+=Local->HousingPlaces;
+                for (const auto& Job:Local->RequiredProfessions)
+                    for (const auto Need:Job.RequiredMetNeeds)
+                        if (!Settlement->Needs.ContainsByPredicate([&](const auto& Entry){return Entry.NeedId==Need;}))
+                        { Error=TEXT("An occupation requires a need not assessed by its settlement."); return false; }
+                Slot.Value.Requires=Local->RequiredOperationalFacilities;
+                for (const auto& Required:Slot.Value.Requires)
+                {
+                    if (!Role.Value.Contains(Required))
+                    { Error=TEXT("An operating dependency refers outside its local charter."); return false; }
+                    Downstream.FindOrAdd(Required).Add(Slot.Key);
+                }
+            }
+            Remaining.Add(Slot.Key,Slot.Value.Requires.Num());
+            if (Slot.Value.Requires.IsEmpty()) Ready.Add(Slot.Key);
+        }
+        for (int32 Index=0;Index<Ready.Num();++Index)
+            if (const auto* Dependent=Downstream.Find(Ready[Index]))
+                for (const auto& Next:*Dependent)
+                    if (--Remaining.FindChecked(Next)==0) Ready.Add(Next);
+        if (Ready.Num()!=Role.Value.Num())
+        { Error=TEXT("Charter-bound installations cannot depend on themselves transitively."); return false; }
+    }
     return true;
 }
 

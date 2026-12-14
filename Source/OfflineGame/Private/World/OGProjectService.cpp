@@ -1,5 +1,6 @@
 #include "World/OGProjectService.h"
 #include "World/OGSettlementIndustry.h"
+#include "OGSovereigntyJson.h"
 #include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 
@@ -700,6 +701,15 @@ bool PrepareFacilityChange(IOGWorldStore& Store, const FOGProjectRecord& Project
     const FOGProjectPhaseRecord& Phase, const FOGProjectFacilityPlan& Change,
     FFacilityWitness& State, FString& Unmet, FString& Error)
 {
+    auto* Registry=UOGDefinitionLibrary::Get();
+    if (Registry && Cast<UOGSettlementFacilityDefinition>(Registry->Resolve(
+        UOGOperationalFacilityDefinition::DefinitionSystem(),Change.FacilityTypeId)))
+    {
+        TSharedPtr<FJsonObject> Source;
+        if (!OGSovereigntyJson::Read(Project.PayloadJson,Source,Error)) return false;
+        if (!Source->HasField(TEXT("settlement_charter_id")))
+        { Unmet=TEXT("A settlement installation must be commissioned or changed by its own settlement order."); return true; }
+    }
     bool bExists = false;
     FFacilityWitness At, Latest;
     if (!ReadFacilityHistory(Store, Change.FacilityId, Phase.ResolveWorldTick, bExists, At, Latest, Error)) return false;
@@ -1156,9 +1166,18 @@ bool FOGProjectService::ReadOperationalFacilityInternal(IOGWorldStore& Store, co
     auto* Library = UOGDefinitionLibrary::Get();
     const auto* Definition = Library ? Cast<UOGOperationalFacilityDefinition>(
         Library->Resolve(UOGOperationalFacilityDefinition::DefinitionSystem(), At.Type)) : nullptr;
+    FOGSettlementEnrollment Local;
+    if (bOperational && Cast<UOGSettlementFacilityDefinition>(Definition))
+    {
+        bool Enrolled=false; FOGSiteEnvironment Climate;
+        if (!OGSettlementCharter::ReadEnrollment(Store,Location,Tick,Enrolled,Local,Error) ||
+            !OGWorldCatchment::ReadSite(Store,Location,Tick,Climate,Error)) return false;
+        bOperational=Enrolled && Climate.Suitable && bHasPhysical;
+    }
     if (bOperational && Definition)
-        for (const auto& Dependency : Definition->RequiredOperationalFacilities)
+        for (const auto& Required : Definition->RequiredOperationalFacilities)
         {
+            const auto Dependency=Local.Charter.IsValid()?Local.Facility(Required):Required;
             bool Found = false; FName Kind; FString Json; int64 Revision = 0;
             if (!Store.TryReadEntity(Dependency, Found, Kind, Json, Revision, Error)) return false;
             TSharedPtr<FJsonObject> State; FOGEntityId Site;
@@ -1167,6 +1186,8 @@ bool FOGProjectService::ReadOperationalFacilityInternal(IOGWorldStore& Store, co
                 !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), State) || !State ||
                 !ReadFacilityId(*State, TEXT("location_id"), Site))
             { Error = TEXT("Facility dependency has invalid physical identity."); return false; }
+            if (Local.Charter.IsValid() && Site!=Location)
+            { Error=TEXT("A charter-local dependency has moved to an unrelated settlement."); return false; }
             bool Available = false; FOGEntityId DependencyReceipt;
             if (!ReadOperationalFacilityInternal(Store, Dependency, Site, Tick, Available, DependencyReceipt, Visiting, Error)) return false;
             if (!Available) { bOperational = false; break; }

@@ -9,6 +9,7 @@
 #include "Objects/OGObjectActionService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGTerritoryControlService.h"
+#include "World/OGSettlementIndustry.h"
 
 namespace
 {
@@ -164,7 +165,8 @@ bool UOGOperationalFacilityDefinition::ValidateDefinition_Implementation(FString
         !MinimumOperationalDurability.HasValidExactEncoding() || MinimumOperationalDurability.GetSign() < 0 ||
         FOGLargeNumber::Compare(MinimumOperationalDurability, MaximumDurability) > 0 ||
         OperationIntervalWorldTicks < 0 || (OperationIntervalWorldTicks == 0 && (!Consumes.IsEmpty() || !Produces.IsEmpty())) ||
-        (ResourceOwner != TEXT("controller") && ResourceOwner != TEXT("facility") && ResourceOwner != TEXT("location")))
+        (ResourceOwner != TEXT("controller") && ResourceOwner != TEXT("facility") && ResourceOwner != TEXT("location") &&
+            (ResourceOwner!=TEXT("territory") || !IsA<UOGSettlementFacilityDefinition>())))
         return FacilityError(Error, TEXT("Facility operation requires authored durability, ownership and production timing."));
     if (OperationIntervalWorldTicks > 0 && !FOGStrategicRuleExecution::ValidatePredicate(OperationAllowedWhen, Error)) return false;
     TSet<FOGEntityId> Dependencies;
@@ -380,16 +382,31 @@ bool FOGProjectService::AdvanceOperationalFacility(const FOGEntityId& Facility, 
     FOGStrategicRuleContext Context;
     Context.ActorId = Controller; Context.SubjectId = Facility; Context.TargetId = Location;
     Context.LocationId = Location; Context.WorldTick = Tick; Context.Facts = Entity;
-    if (!FOGTerritoryControlService(Store).FindUniqueEffectiveTerritoryAtLocation(
+    OGSettlementIndustry::FStaffing Staffing;
+    if (const auto* Local=Cast<UOGSettlementFacilityDefinition>(Definition))
+    {
+        int64 Start=0; FOGEntityId PhysicalEvidence;
+        if (!FacilityTick(**OperatingPtr,TEXT("last_world_tick_exact"),Start) || Start>Tick ||
+            Tick-Start!=Definition->OperationIntervalWorldTicks ||
+            !FacilityId(*Physical,TEXT("receipt_event_id"),PhysicalEvidence))
+            return FacilityError(Error,TEXT("A staffed operation requires its exact working interval and physical state."));
+        // Never store the settlement or its private knowledge on the facility.
+        Context.Facts=MakeShared<FJsonObject>(); Context.Facts->Values=Entity->Values;
+        if (!OGSettlementIndustry::ReadStaffing(Store,*Local,PhysicalEvidence,Start,Context,Staffing,Error)) return false;
+        Operational&=Staffing.Blocked.IsEmpty() && Evidence==PhysicalEvidence;
+        Evidence=PhysicalEvidence;
+    }
+    else if (!FOGTerritoryControlService(Store).FindUniqueEffectiveTerritoryAtLocation(
         Location, Controller, Tick, Context.TerritoryId, Error)) return false;
     bool Conditions = false;
     if (Operational && !FOGStrategicRuleExecution::Evaluate(Store, Definition->OperationAllowedWhen, Context, Conditions, Error)) return false;
     Operational &= Conditions;
     if (Operational && Definition->bRequiresSecuredControl)
         if (!FOGTerritoryControlService(Store).HasSecuredControlAtLocation(Location, Controller,
-            FOGEntityId(), Tick, Operational, Error)) return false;
+            Staffing.Territory, Tick, Operational, Error)) return false;
     const FOGEntityId ResourceOwner = Definition->ResourceOwner == TEXT("facility") ? Facility :
-        Definition->ResourceOwner == TEXT("location") ? Location : Controller;
+        Definition->ResourceOwner == TEXT("location") ? Location :
+        Definition->ResourceOwner == TEXT("territory") ? Staffing.Territory : Controller;
     TMap<FOGContentId, int64> Balances;
     auto Read = [&](const FOGContentId& Id)
     {
@@ -400,6 +417,7 @@ bool FOGProjectService::AdvanceOperationalFacility(const FOGEntityId& Facility, 
         Balances.Add(Id, Found ? Amount : 0); return true;
     };
     FString Reason = Operational ? TEXT("operational") : TEXT("physical_or_dependency_requirement");
+    if (!Staffing.Blocked.IsEmpty()) Reason=Staffing.Blocked;
     if (Operational)
         for (const auto& Cost : Definition->Consumes)
         {
@@ -423,8 +441,24 @@ bool FOGProjectService::AdvanceOperationalFacility(const FOGEntityId& Facility, 
     FOGWorldEvent Event;
     Event.EventId = FOGEntityId::NewId(); Event.EventType = TEXT("facility.operation_resolved");
     Event.WorldTick = Tick; Event.PrimaryEntity = Facility;
-    Event.RelatedEntities = {Controller, Location, Evidence}; Event.bChronicleEligible = false;
+    Event.RelatedEntities = {Controller, Location}; Event.bChronicleEligible = false;
+    if (Evidence.IsValid()) Event.RelatedEntities.AddUnique(Evidence);
     auto Payload = MakeShared<FJsonObject>();
+    if (Staffing.Charter.IsValid())
+    {
+        Event.RelatedEntities.AddUnique(Staffing.Charter);
+        Event.RelatedEntities.AddUnique(Staffing.Civilization);
+        Event.RelatedEntities.AddUnique(Staffing.Territory);
+        Payload->SetStringField(TEXT("location_id"),Location.ToString());
+        Payload->SetStringField(TEXT("settlement_charter_id"),Staffing.Charter.ToString());
+        Payload->SetStringField(TEXT("physical_receipt_id"),Evidence.ToString());
+        Payload->SetStringField(TEXT("interval_start_exact"),LexToString(Tick-Definition->OperationIntervalWorldTicks));
+        if (Staffing.Receipt.IsValid())
+        {
+            Event.RelatedEntities.AddUnique(Staffing.Receipt);
+            Payload->SetStringField(TEXT("workforce_receipt_id"),Staffing.Receipt.ToString());
+        }
+    }
     Payload->SetStringField(TEXT("definition_id"), Definition->DefinitionId.ToString());
     Payload->SetStringField(TEXT("resource_owner_id"), ResourceOwner.ToString());
     Payload->SetStringField(TEXT("reason"), Reason); Payload->SetBoolField(TEXT("produced"), Operational);
