@@ -16,6 +16,7 @@
 void AOGWorldPresentationHud::SuspendPlayerControls()
 {
     InvalidateSaveReviews();
+    CancelFieldReview();
     const bool bHadInspection=bTargetOwnsInput;
     DismissTargetInspection(nullptr,false);
     if (bHadInspection && PlayerOwner && FoundationSurface==TEXT("world") && !bInteractionMenuOpen)

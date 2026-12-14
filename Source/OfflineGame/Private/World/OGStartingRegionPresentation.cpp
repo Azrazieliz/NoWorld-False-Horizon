@@ -3109,7 +3109,11 @@ bool AOGWorldPrototypeCharacter::IsCameraDragTouch(
     }
 
     if (AHUD* Hud=PlayerController->GetHUD())
+    {
         if (Hud->GetHitBoxAtCoordinates(FVector2D(ScreenLocation.X,ScreenLocation.Y),true)) return false;
+        if (const auto* Field=Cast<AOGWorldPresentationHud>(Hud);
+            Field && Field->CoversFieldReview({NormalizedX,NormalizedY})) return false;
+    }
     if (NormalizedY<.11f || NormalizedY>1.f || NormalizedX<0.f || NormalizedX>1.f) return false;
     if (!FoundationTouchInterface || FoundationTouchInterface->Controls.IsEmpty()) return true;
     const FTouchInputControl& Stick=FoundationTouchInterface->Controls[0];
@@ -6902,6 +6906,7 @@ void AOGWorldPresentationHud::SetFoundationSurface(FName Surface)
     if (FoundationSurface!=Surface)
     {
         DismissTargetInspection(nullptr,false);
+        CancelFieldReview();
         InvalidateSaveReviews();
         OpeningFeedback.Reset();
     }
@@ -9269,6 +9274,7 @@ void AOGWorldPresentationHud::DrawHUD()
     PresentedContextActor.Reset();
     bPresentedHarvest = false;
     PresentedExploration = {};
+    ExplorationPrompt.Reset();
     PresentedPartyPawn.Reset();
     PresentedFieldPawn.Reset();
     PresentedTargetActor.Reset(); PresentedTargetEntity={};
@@ -9288,6 +9294,7 @@ void AOGWorldPresentationHud::DrawHUD()
         PlayerOwner
             ? Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn())
             : nullptr;
+    ON_SCOPE_EXIT { UpdateFieldReview(Character); };
     if (Character) Character->RefreshFoundationInputState();
     const bool bSettingsOpen =
         Character && Character->IsFoundationSettingsOpen();
@@ -10478,12 +10485,19 @@ void AOGWorldPresentationHud::DrawHUD()
         const FString FocusPrompt = Harvest.IsEmpty()
             ? Character->ReadExplorationPrompt(PresentedExploration) : Harvest;
         if (FocusPrompt.IsEmpty()) PresentedExploration = {};
+        const bool bManualReview=PresentedExploration.ReviewStep>0;
+        if (bManualReview) { PresentedContextPawn=Character; ExplorationPrompt=FocusPrompt; }
         const FString ContextFeedback = Character->ReadContextFeedback();
         const FString HarvestFeedback = ContextFeedback.IsEmpty() ? Character->ReadHarvestFeedback() : ContextFeedback;
-        if (!HarvestFeedback.IsEmpty())
+        if (!bManualReview && !HarvestFeedback.IsEmpty())
             DrawGameText(HarvestFeedback, Canvas->ClipX * .32f, Canvas->ClipY * .67f, 18.f * Scale,
                 MainText, Canvas->ClipX * .5f);
-        if (!FocusPrompt.IsEmpty())
+        if (bManualReview)
+        {
+            // The input remains pinned to this exact actor, contact and visible term.
+            // There is deliberately no overlapping canvas confirm hitbox.
+        }
+        else if (!FocusPrompt.IsEmpty())
         {
             const FVector2D At(Canvas->ClipX * .5f - 125.f * Scale, Canvas->ClipY * .72f);
             const FVector2D Size(250.f * Scale, 56.f * Scale);
@@ -11550,7 +11564,10 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         {
             if (bPresentedHarvest) Character->TriggerHarvestFromHud();
             else if (PresentedExploration.WasPresented())
-                Character->TriggerExplorationFromHud(PresentedExploration);
+            {
+                if (PresentedExploration.ReviewStep==0)
+                    AdvanceFieldReview(*Character,PresentedExploration);
+            }
             else Character->TriggerContextActorFromHud(PresentedContextActor.Get());
         }
         return;

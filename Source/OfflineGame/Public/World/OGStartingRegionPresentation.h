@@ -1240,6 +1240,8 @@ public:
     TWeakObjectPtr<AActor> PresentedContextActor;
     bool bPresentedHarvest = false;
     FOGExplorationFocus PresentedExploration;
+    void SubmitFieldReview(const FOGExplorationFocus& Presented,bool bCancel);
+    bool CoversFieldReview(const FVector2D& NormalizedPoint) const;
     int32 WorldMinimapRadiusCm=6000; // View preference only; no discovery or teleport.
     TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedPartyPawn;
     bool HasTargetInspection() const;
@@ -1358,6 +1360,11 @@ private:
     TObjectPtr<class UOGMobileSettingsOverlay> MobileSettingsOverlay;
     bool SynchronizeMobileSettingsOverlay(const AOGWorldPrototypeCharacter* Character, bool bShowSettingsShortcut,bool bTitleCaption=false,bool bMeasureField=false);
 
+    void UpdateFieldReview(AOGWorldPrototypeCharacter* Character);
+    void AdvanceFieldReview(AOGWorldPrototypeCharacter& Character,const FOGExplorationFocus& Presented);
+    bool CancelFieldReview();
+    FOGExplorationFocus ReviewedExploration;
+    FString ExplorationPrompt;
     TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedFieldPawn;
     FOGEntityId PresentedJournalOwner;
     bool bPresentedFromPause=false;

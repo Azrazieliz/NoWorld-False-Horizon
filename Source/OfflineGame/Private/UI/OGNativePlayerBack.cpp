@@ -22,6 +22,7 @@ void AOGWorldPresentationHud::RoutePlayerBack(AOGWorldPrototypeCharacter& Charac
         return;
     }
     if (HasTargetInspection()) { DismissTargetInspection(); return; }
+    if (CancelFieldReview()) return;
     if (BackFromPlayerHistory()) return;
     if (NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport())
     {

@@ -67,6 +67,7 @@ void UOGMobileSettingsOverlay::NativeOnInitialized()
     CaptionLine->SetJustification(ETextJustify::Center);
     CaptionLine->SetColorAndOpacity(FSlateColor(FLinearColor::White));
     CaptionPanel->SetContent(CaptionLine);
+    BuildManualReview();
 }
 
 bool UOGMobileSettingsOverlay::ReadSafeCanvas(const FVector2D& Viewport,
@@ -95,6 +96,7 @@ bool UOGMobileSettingsOverlay::ReadSafeCanvas(const FVector2D& Viewport,
 
 void UOGMobileSettingsOverlay::NativeDestruct()
 {
+    HideManualReview();
     if (SettingsFrame) SettingsFrame->SetVisibility(ESlateVisibility::Collapsed);
     if (CaptionPanel) CaptionPanel->SetVisibility(ESlateVisibility::Collapsed);
     if (CaptionLine) CaptionLine->SetText(FText::GetEmpty());
@@ -110,6 +112,14 @@ void UOGMobileSettingsOverlay::NativeTick(const FGeometry& Geometry,float DeltaS
     if (Size.X<=0.f || Size.Y<=0.f || Size.Equals(AppliedSize,1.f)) return;
     AppliedSize=Size;
     const bool bWide=Size.X>=Size.Y;
+    if (ReviewPlacement)
+    {
+        const float Side=FMath::Max(bWide?.205f:.045f,(1.f-550.f/static_cast<float>(Size.X))*.5f);
+        const float Height=FMath::Clamp(182.f/static_cast<float>(Size.Y),.23f,.72f);
+        const float Y=FMath::Clamp(.455f-Height*.5f,.035f,.965f-Height);
+        ReviewPlacement->SetAnchors(FAnchors(Side,Y,1.f-Side,Y+Height));
+        ReviewPlacement->SetOffsets(FMargin(0.f));
+    }
     const FAnchors Region=bTitlePlacement
         ? (bWide?FAnchors(.04f,.62f,.49f,.93f):FAnchors(.07f,.13f,.93f,.29f))
         : (bWide?FAnchors(.18f,.45f,.82f,.76f):FAnchors(.05f,.51f,.95f,.79f));
