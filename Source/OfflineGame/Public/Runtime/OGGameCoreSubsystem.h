@@ -367,6 +367,9 @@ public:
     }
 
 private:
+    friend class FOGAndroidDeliveryCopy;
+    bool ResolvePlayerRetainedRepair(const FOGContentId& PackageId,
+        const FOGPlayerRetainedRevision& Reviewed,FOGTrustedOptionalPackageInstall& Out,FString& Error) const;
     bool PrepareAcquisitionCommand(FOGEntityId& Ruler,FString& Error);
     bool bSubmittingAcquisitionPlan=false;
     friend class UOGNativeWorldProjectileSubsystem;

@@ -13,6 +13,11 @@ import java.io.OutputStream;
     </gameActivityImportAdditions>
 
     <androidManifestUpdates>
+        <!-- Point the game and its inherited launcher entry at the same adaptive artwork. -->
+        <removeAttribute tag="application" name="android:icon" />
+        <removeAttribute tag="application" name="android:roundIcon" />
+        <addAttribute tag="application" name="android:icon" value="@mipmap/og_false_horizon" />
+        <addAttribute tag="application" name="android:roundIcon" value="@mipmap/og_false_horizon" />
         <!-- UE 5.8 can emit this application property twice for non-resizable Android activities. -->
         <loopElements tag="property">
             <setStringFromAttribute result="PropertyName" tag="$" name="android:name" />
@@ -29,6 +34,12 @@ import java.io.OutputStream;
     </androidManifestUpdates>
 
     <resourceCopies>
+        <!-- Authored source drawables only; do not copy unrelated Build output. -->
+        <copyFile src="$S(PluginDir)/../../Build/Android/res/drawable/og_horizon_sky.xml" dst="$S(BuildDir)/res/drawable/og_horizon_sky.xml" />
+        <copyFile src="$S(PluginDir)/../../Build/Android/res/drawable/og_horizon_stone.xml" dst="$S(BuildDir)/res/drawable/og_horizon_stone.xml" />
+        <copyFile src="$S(PluginDir)/../../Build/Android/res/drawable/og_horizon_ink.xml" dst="$S(BuildDir)/res/drawable/og_horizon_ink.xml" />
+        <copyFile src="$S(PluginDir)/../../Build/Android/res/mipmap-anydpi-v26/og_false_horizon.xml" dst="$S(BuildDir)/res/mipmap-anydpi-v26/og_false_horizon.xml" />
+        <copyFile src="$S(PluginDir)/../../Build/Android/res/mipmap-anydpi-v33/og_false_horizon.xml" dst="$S(BuildDir)/res/mipmap-anydpi-v33/og_false_horizon.xml" />
         <!-- Keep UE's volume receiver contract; marshal notifications to its game-thread callback. -->
         <copyFile src="$S(PluginDir)/../../Build/Android/src/com/epicgames/unreal/VolumeReceiver.java"
                   dst="$S(BuildDir)/src/com/epicgames/unreal/VolumeReceiver.java" />

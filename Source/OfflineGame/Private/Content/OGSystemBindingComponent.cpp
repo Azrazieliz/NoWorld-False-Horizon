@@ -183,6 +183,24 @@ void UOGSystemBindingComponent::HandleEntityCommitted(const TArray<FOGWorldEvent
     if (bBinding) ++BindingGeneration;
     QueueRefresh();
 }
+bool UOGSystemBindingComponent::OwnsDevelopmentReceiver(const UOGDefinitionReceiverComponent& Receiver,
+    IOGWorldStore& Store,const FString& State,FString& Error) const
+{
+    const auto* Runtime=BoundCore.Get();
+    const auto& Context=Receiver.BoundContext;
+    if (!IsInGameThread() || !IsRegistered() || !Receiver.IsRegistered() || !Runtime ||
+        !Runtime->IsCoreReady() || Runtime->GetWorldStore()!=&Store || !Store.IsWriteTransactionActive() ||
+        !bAutoRefreshEnabled || bBinding || bAwaitingCanonicalRuntime || bHoldingWorldBody ||
+        CanonicalEntityId!=Context.EntityId || ObservedEntity!=CanonicalEntityId ||
+        BoundProfile!=Context.ProfileId || BoundEntityKind!=Context.EntityKind ||
+        BoundLibraryRevision!=Context.DefinitionLibraryRevision ||
+        !ActiveDefinitionLease || ActiveDefinitionLease.Get()!=Receiver.NativeAssetAuthority ||
+        Receiver.GetOwner()!=GetOwner() || !ActiveReceivers.ContainsByPredicate([&](const auto& Active)
+            {return Active.Get()==&Receiver;}) || (ActiveHull && !ActiveHull->MatchesActive())) return false;
+    TArray<FOGSystemBindingEntry> Bindings;
+    return ResolveCanonicalBindings(Store,CanonicalEntityId,State,Bindings,Error) &&
+        SelectionKey(Bindings).Equals(BoundSelectionKey,ESearchCase::CaseSensitive);
+}
 void UOGSystemBindingComponent::ReleaseActiveReceivers()
 {
     auto Released=MoveTemp(ActiveReceivers); ActiveReceivers.Reset();
@@ -457,10 +475,10 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
     {
         if (ActiveHull && !ActiveHull->MatchesActive())
             return FailBinding(Error,TEXT("The active physical movement root no longer matches the body plan."));
-        // Changes to the same body's anatomy need no replacement binding.
-        // Consume its committed projection even if no traversal query occurs.
+        // Consume same-body transitions after the outer commit even on a
+        // non-modular body whose traversal capabilities alone changed.
         for (const auto& Receiver:ActiveReceivers)
-            if (auto* Body=Cast<UOGCharacterConstitutionReceiver>(Receiver.Get()); Body && Body->HasNativeParts())
+            if (auto* Body=Cast<UOGCharacterConstitutionReceiver>(Receiver.Get()))
             {
                 FOGCharacterConstitutionProjection Current;
                 if (!Body->ReadProjection(Current,Error)) return false;

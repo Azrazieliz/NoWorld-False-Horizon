@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The far plane of the title illustration. Opaque right through Android's parallax bleed. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="42" android:startY="7"
+                android:endX="65" android:endY="99">
+                <item android:offset="0" android:color="#181525"/>
+                <item android:offset="0.22" android:color="#39283F"/>
+                <item android:offset="0.42" android:color="#95525A"/>
+                <item android:offset="0.55" android:color="#E6895E"/>
+                <item android:offset="0.69" android:color="#854B5D"/>
+                <item android:offset="1" android:color="#231D35"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0H108V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="59" android:centerY="57"
+                android:gradientRadius="39">
+                <item android:offset="0" android:color="#FFFFF4C7"/>
+                <item android:offset="0.21" android:color="#FFFFD390"/>
+                <item android:offset="0.50" android:color="#94FF9050"/>
+                <item android:offset="1" android:color="#00F57057"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Wind shears the upper cloud shelf. The warm break is deliberately off centre. -->
+    <path android:fillColor="#A8271F34"
+        android:pathData="M0,5L108,0V18C93,20 89,24 79,23L85,21C78,21 74,24 66,25L70,23C56,23 57,29 40,29L44,27C37,26 28,34 16,33L21,30L0,34Z"/>
+    <path android:fillColor="#73342238"
+        android:pathData="M0,29C15,26 22,27 28,29L18,33C24,32 28,31 37,32L31,34L40,34C29,39 23,38 15,42L19,39L0,44Z"/>
+    <path android:fillColor="#83BF7065"
+        android:pathData="M60,27C66,27 69,23 78,23L74,25L94,22C83,26 71,25 60,29Z"/>
+    <path android:fillColor="#81ED8B65"
+        android:pathData="M71,46C80,42 85,44 89,40L87,40L96,35L108,35L108,43L97,44L102,41L88,45L94,41Z"/>
+    <path android:fillColor="#9BFFBB7D"
+        android:pathData="M64,52C72,48 76,52 84,47L91,46L85,49L101,45L93,49C79,53 76,50 64,52Z"/>
+    <path android:fillColor="#73F2A771"
+        android:pathData="M10,50L22,46L20,48Q31,44 37,46L23,49L25,47Z"/>
+    <path android:fillColor="#BFFFE4AA"
+        android:pathData="M38,55C49,55 57,50 62,52L58,53L70,52L58,55L51,54L40,56Z"/>
+
+    <!-- Beyond the opening, two barely surviving thresholds dissolve into mist. -->
+    <path android:fillColor="#8B6B4050"
+        android:pathData="M7,59L15,58L16,48L15,48L15,46L34,42L35,45L32,46L32,60L28,60L29,47L20,48L20,59L15,64L4,64Z"/>
+    <path android:fillColor="#6899544C"
+        android:pathData="M37,65L39,52L37,52L37,49L49,51L52,52L54,52L54,54L52,54L52,61L50,61L50,54L43,53L43,65Z"/>
+    <path android:fillColor="#84724556"
+        android:pathData="M78,60L78,51L76,51L76,49L88,47L95,47L95,49L93,50L94,58L90,60L90,50L82,51L82,60Z"/>
+    <path android:fillColor="#976B4151"
+        android:pathData="M0,54L12,53L19,55L21,54L32,58L34,57L43,59L48,58L52,60L57,59L60,60L71,55L80,56L86,53L108,50V97H0Z"/>
+    <path android:fillColor="#8E533345"
+        android:pathData="M0,57L11,56L22,59L31,57L39,62L49,62L51,63L61,61L65,62L79,57L86,58L108,56V108H0Z"/>
+    <path android:pathData="M0,55L14,58L25,56L50,63L54,62L65,63L82,56L92,57L108,51V108H0Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="51" android:startY="57"
+                android:endX="54" android:endY="95">
+                <item android:offset="0" android:color="#00EE9772"/>
+                <item android:offset="0.30" android:color="#CCCF7971"/>
+                <item android:offset="0.65" android:color="#CB76485C"/>
+                <item android:offset="1" android:color="#FF261F37"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -177,8 +177,6 @@ public:
     virtual void ReleaseDefinition_Implementation() override;
     bool IsConstitutionActive() const;
     bool HasNativeParts() const { return !NativeParts.IsEmpty(); }
-    bool CanPublishPartTransition(const FOGCommittedCharacterConstitution& Before,
-        const FOGCommittedCharacterConstitution& After,FJsonObject& Proof) const;
     bool ReadProjection(FOGCharacterConstitutionProjection& Out,FString& Error);
     bool HasProjectedCapability(FName Capability);
     TArray<FName> ReadCapabilities();
@@ -196,6 +194,15 @@ private:
     bool bHasCache=false,bActive=false,bTraversalExpected=false;
     friend class UOGCharacterAppearanceComponent;
     friend class FOGCharacterVersionPresentation;
+    friend class FOGCharacterAdvancementService;
+    /** Read actual components, never mutate them under a borrowed savepoint.
+     * Unloaded characters retain canonical changes without a false live proof. */
+    static bool PrepareDevelopment(IOGWorldStore& Store,const FOGEntityId& Subject,
+        const FOGEntityId& Transition,const FOGEntityId& Battle,UOGCharacterConstitutionReceiver* Live,
+        const FOGCommittedCharacterConstitution& Before,const FOGCommittedCharacterConstitution& After,
+        FJsonObject& Proof,FString& Error);
+    bool CanPublishPartTransition(const FOGCommittedCharacterConstitution& Before,
+        const FOGCommittedCharacterConstitution& After,FJsonObject& Proof) const;
     struct FBoundPart
     {
         FOGContentId Id;

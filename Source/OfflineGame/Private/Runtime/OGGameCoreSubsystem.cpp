@@ -479,9 +479,10 @@ bool UOGGameCoreSubsystem::RestorePlayerRetainedPackageRevision(const FOGContent
     return RestoreVerifiedOptionalPackageRevision(Selected->Expected,Uri,Error);
 }
 
-bool UOGGameCoreSubsystem::RepairPlayerRetainedPackageFile(const FOGContentId& Id,
-    const FOGPlayerRetainedRevision& Reviewed,const FString& SourcePak,FString& Error)
+bool UOGGameCoreSubsystem::ResolvePlayerRetainedRepair(const FOGContentId& Id,
+    const FOGPlayerRetainedRevision& Reviewed,FOGTrustedOptionalPackageInstall& Out,FString& Error) const
 {
+    Out=FOGTrustedOptionalPackageInstall();
     TArray<FOGPlayerRetainedRevision> Visible;
     if (!ListPlayerRetainedPackageRevisions(Id,Visible,Error)) return false;
     const auto Matches=[&](const auto& R)
@@ -499,7 +500,16 @@ bool UOGGameCoreSubsystem::RepairPlayerRetainedPackageFile(const FOGContentId& I
         OptionalPackageHost.Get(),GetCanonicalWorldTick()))
     { Error=TEXT("This revision lacks a currently visible native installation receipt."); return false; }
     // Never derive Expected from the selected file, its name, or the World database.
-    const auto Expected=Selected->Expected; FString Uri;
+    Out=Selected->Expected;
+    return true;
+}
+
+bool UOGGameCoreSubsystem::RepairPlayerRetainedPackageFile(const FOGContentId& Id,
+    const FOGPlayerRetainedRevision& Reviewed,const FString& SourcePak,FString& Error)
+{
+    FOGTrustedOptionalPackageInstall Expected;
+    if (!ResolvePlayerRetainedRepair(Id,Reviewed,Expected,Error)) return false;
+    FString Uri;
     return InstallVerifiedOptionalPackage(Expected,SourcePak,Uri,Error);
 }
 

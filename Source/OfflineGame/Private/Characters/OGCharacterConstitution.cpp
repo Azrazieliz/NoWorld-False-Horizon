@@ -1,5 +1,6 @@
 #include "Characters/OGCharacterConstitution.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "OGNativeArticulation.h"
 #include "World/OGTraversalFramework.h"
 #include "World/OGPhysicalItemStack.h"
@@ -7,6 +8,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Rules/OGRuleResolver.h"
 #include "Progression/OGCharacterProgressionService.h"
+#include "../Progression/OGAdvancementAnatomy.h"
 #include "Progression/OGRankService.h"
 #include "Progression/OGClassRecognitionService.h"
 #include "Progression/OGPersonalWorldSynthesis.h"
@@ -21,6 +23,7 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/SkeletalMesh.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/UObjectIterator.h"
 
 namespace
 {
@@ -520,6 +523,12 @@ bool FOGCharacterConstitutionQuery::ResolveScoped(IOGWorldStore& Store,
     FOGFoundationCharacterPhysicalProjection Physical;
     FOGCommittedCharacterConstitution Candidate;
     if (!FOGFoundationCharacterRuntime(Store).ProjectPhysicalState(Context,Physical,Error)) return false;
+    // Publication/readback authenticates the committed receipt. Its cached
+    // capabilities are historical evidence only. Always re-evaluate the
+    // current definition and actual facts, including changes since that event.
+    FOGEntityId RetainedTransition;
+    if (!bActionTransaction && !OGAdvancementAnatomy::VerifyRetained(Store,Physical.Context.EntityId,
+        Physical.EntityStateJson,AsOfWorldTick.IsSet()?AsOfWorldTick.GetValue():MAX_int64,RetainedTransition,Error)) return false;
     if (AsOfWorldTick.IsSet() && Physical.bHasManifestation &&
         !FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Physical.Manifestation,AsOfWorldTick.GetValue(),Error)) return false;
     Candidate.EntityKind=Physical.EntityKind;
@@ -773,6 +782,80 @@ bool UOGCharacterConstitutionReceiver::ResolveNativeParts(const UOGCharacterCons
     return true;
 }
 
+bool UOGCharacterConstitutionReceiver::PrepareDevelopment(IOGWorldStore& Store,const FOGEntityId& Subject,
+    const FOGEntityId& Transition,const FOGEntityId& Battle,UOGCharacterConstitutionReceiver* Live,
+    const FOGCommittedCharacterConstitution& Before,const FOGCommittedCharacterConstitution& After,
+    FJsonObject& Proof,FString& Error)
+{
+    FOGCanonicalReadStamp Begin,End;
+    if (!IsInGameThread() || !Subject.IsValid() || !Transition.IsValid() ||
+        !Store.TryGetActiveTransactionReadStamp(Begin) || !Before.bHasConstitution || !After.bHasConstitution ||
+        Before.ProfileId!=After.ProfileId || Before.DefinitionId!=After.DefinitionId ||
+        Before.EntityKind!=After.EntityKind || Before.Projection.BodyPlanId!=After.Projection.BodyPlanId)
+        return Fail(Error,TEXT("A composition replacement needs the reviewed body transition, not a part mutation."));
+    Proof.SetStringField(TEXT("transition_id"),Transition.ToString());
+    Proof.SetStringField(TEXT("entity_id"),Subject.ToString());
+    Proof.SetStringField(TEXT("profile_id"),After.ProfileId.ToString());
+    Proof.SetStringField(TEXT("definition_id"),After.DefinitionId.ToString());
+    Proof.SetStringField(TEXT("body_plan_id"),After.Projection.BodyPlanId.ToString());
+    UOGSystemBindingComponent* Binding=nullptr;
+    UOGCharacterConstitutionReceiver* Body=nullptr;
+    if (Battle.IsValid())
+    {
+        auto* Runtime=IsValid(Live)?Live->Core.Get():nullptr;
+        if (!Runtime || Runtime->GetWorldStore()!=&Store || !Runtime->GetWorld() ||
+            UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(Runtime->GetWorld(),Battle,Subject)!=Live->GetOwner() ||
+            !IsValid(Live->GetOwner())) return Fail(Error,TEXT("The encounter no longer owns the reviewed body."));
+        TArray<UOGSystemBindingComponent*> Bindings;
+        Live->GetOwner()->GetComponents(Bindings);
+        for (auto* Candidate:Bindings)
+        {
+            if (!IsValid(Candidate) || Candidate->CanonicalEntityId!=Subject) continue;
+            if (Binding) return Fail(Error,TEXT("The encounter body has conflicting canonical bindings."));
+            Binding=Candidate;
+        }
+        Body=Live;
+    }
+    else
+    {
+        // Only a physical delta needs this lookup. Do not iterate actors for
+        // ordinary skill, Rank or experience changes with unchanged anatomy.
+        for (TObjectIterator<UOGSystemBindingComponent> It;It;++It)
+        {
+            auto* Candidate=*It;
+            if (!IsValid(Candidate) || Candidate->CanonicalEntityId!=Subject ||
+                !Candidate->bAutoRefreshEnabled || !Candidate->GetWorld()) continue;
+            const auto* Runtime=CurrentCore(Candidate);
+            if (!Runtime || Runtime->GetWorldStore()!=&Store) continue;
+            if (Binding) return Fail(Error,TEXT("The individual has more than one active World composition."));
+            Binding=Candidate;
+        }
+        if (!Binding)
+        {
+            Proof.SetStringField(TEXT("schema"),TEXT("noworld.deferred_native_anatomy.v1"));
+            Proof.SetBoolField(TEXT("resident"),false);
+            return Store.TryGetActiveTransactionReadStamp(End) && Begin==End;
+        }
+        for (const auto& Receiver:Binding->ActiveReceivers)
+            if (auto* Candidate=Cast<UOGCharacterConstitutionReceiver>(Receiver.Get()))
+            {
+                if (Body) return Fail(Error,TEXT("A physical transition requires one exact constitution receiver."));
+                Body=Candidate;
+            }
+    }
+    bool Found=false; FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(Subject,Found,Kind,State,Revision,Error)) return false;
+    if (!Found || Kind!=Before.EntityKind || !IsValid(Binding) || !IsValid(Body) ||
+        Body->BoundContext.EntityId!=Subject || !Binding->OwnsDevelopmentReceiver(*Body,Store,State,Error) ||
+        !Body->CanPublishPartTransition(Before,After,Proof) ||
+        !Store.TryGetActiveTransactionReadStamp(End) || Begin!=End)
+        return Fail(Error,TEXT("The current World body cannot safely retain this change. Its previous state remains in place."));
+    Proof.SetStringField(TEXT("binding_generation_exact"),LexToString(Binding->BindingGeneration));
+    Proof.SetStringField(TEXT("definition_revision_exact"),LexToString(Binding->BoundLibraryRevision));
+    Proof.SetBoolField(TEXT("resident"),true);
+    return true;
+}
+
 bool UOGCharacterConstitutionReceiver::CanPublishPartTransition(const FOGCommittedCharacterConstitution& Before,
     const FOGCommittedCharacterConstitution& After,FJsonObject& Proof) const
 {
@@ -781,20 +864,22 @@ bool UOGCharacterConstitutionReceiver::CanPublishPartTransition(const FOGCommitt
     // a primitive. Only committed events or the next physical witness publish.
     const auto* Owner=GetOwner();
     const auto* Runtime=Core.Get();
-    const auto* Library=UOGDefinitionLibrary::Get();
+    auto* Library=UOGDefinitionLibrary::Get();
     FString Error;
     if (!IsInGameThread() || !IsValid(Owner) || Owner->IsActorBeingDestroyed() ||
-        !IsConstitutionActive() || !Prepared || !bPartsInstalled || !BoundContext.EntityId.IsValid() ||
+        !IsConstitutionActive() || !Prepared || (!NativeParts.IsEmpty() && !bPartsInstalled) || !BoundContext.EntityId.IsValid() ||
         !Runtime || CurrentCore(this)!=Runtime || !Runtime->IsCoreReady() ||
         !Runtime->GetWorldStore() || !Runtime->GetWorldStore()->IsWriteTransactionActive() ||
         !NativeAssetAuthority || !NativeAssetAuthority->ValidateResidency(Error) ||
         !Library || Library->GetRevision()!=BoundContext.DefinitionLibraryRevision ||
+        Library->Resolve(TEXT("constitution"),Prepared->DefinitionId)!=Prepared.Get() ||
         !Before.bHasConstitution || !After.bHasConstitution || BoundDefinition.Get()!=Prepared.Get() ||
         Before.EntityKind!=BoundContext.EntityKind || After.EntityKind!=Before.EntityKind ||
         Before.DefinitionId!=Prepared->DefinitionId || After.DefinitionId!=Before.DefinitionId ||
         Before.ProfileId!=BoundContext.ProfileId || After.ProfileId!=Before.ProfileId ||
         Before.Projection.BodyPlanId!=Prepared->BodyPlanId || After.Projection.BodyPlanId!=Prepared->BodyPlanId ||
-        Cached.BodyPlanId!=Before.Projection.BodyPlanId || Cached.PresentParts!=Before.Projection.PresentParts) return false;
+        Cached.BodyPlanId!=Before.Projection.BodyPlanId || Cached.PresentParts!=Before.Projection.PresentParts ||
+        Cached.Capabilities!=Before.Projection.Capabilities) return false;
 
     TArray<UPrimitiveComponent*> Primitives;
     Owner->GetComponents(Primitives);
@@ -853,8 +938,13 @@ bool UOGCharacterConstitutionReceiver::CanPublishPartTransition(const FOGCommitt
         }
         if (Present!=Next && !HasMesh) return false;
     }
-    if (Rows.IsEmpty() || Observed!=NativeParts.Num()) return false;
-    Proof.SetStringField(TEXT("schema"),TEXT("noworld.prepared_native_anatomy.v1"));
+    if ((Rows.IsEmpty() && Before.Projection.PresentParts!=After.Projection.PresentParts) ||
+        Observed!=NativeParts.Num()) return false;
+    TArray<TSharedPtr<FJsonValue>> Capabilities;
+    for (const auto& Name:After.Projection.Capabilities)
+        Capabilities.Add(MakeShared<FJsonValueString>(Name.ToString()));
+    Proof.SetArrayField(TEXT("capabilities"),MoveTemp(Capabilities));
+    Proof.SetStringField(TEXT("schema"),TEXT("noworld.prepared_native_anatomy.v2"));
     Proof.SetStringField(TEXT("entity_id"),BoundContext.EntityId.ToString());
     Proof.SetStringField(TEXT("definition_id"),Prepared->DefinitionId.ToString());
     Proof.SetStringField(TEXT("body_plan_id"),Prepared->BodyPlanId.ToString());

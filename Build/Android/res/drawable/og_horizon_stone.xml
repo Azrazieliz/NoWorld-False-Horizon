@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hand-cut stone, warm eastern arris and low mist. Independent adaptive foreground. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M31,42L40,40L43,43L43,49L42,51L43,63L46,67L38,72L28,70L31,60L30,58Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="31" android:startY="44" android:endX="39" android:endY="71"
+                android:startColor="#171429" android:centerColor="#2F2034" android:endColor="#784358"/>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#A45044" android:pathData="M39,42L43,43L43,49L42.5,50L43.4,61L41,58L41,54L40,55Z"/>
+    <path android:fillColor="#FEAB67" android:pathData="M42,45L43.2,45L43.2,49L42.5,51L43.8,61L42.6,58L42,53L41.6,54L42.2,49Z"/>
+    <path android:fillColor="#482439" android:pathData="M31,49L35,45L34,51L36,50L32,62L30,61Z"/>
+    <path android:fillColor="#803C37" android:pathData="M63,37L69,35L76,37L77,43L76.5,45L78,61L75,65L66,65L63,56L62,48Z"/>
+    <path android:pathData="M63,37L69,36L70,46L70,52L71,53L72,64L69,67L62,63L63,55L62.5,53Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="65" android:startY="38" android:endX="69" android:endY="64"
+                android:startColor="#201529" android:centerColor="#352036" android:endColor="#683348"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M69,36L75,38L76,44L75.5,47L77,57L76,56L75,60L72,54L71,47L70,48Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="72" android:startY="37" android:endX="75" android:endY="59"
+                android:startColor="#F79750" android:centerColor="#C35B39" android:endColor="#774044"/>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FFCF80" android:pathData="M69.1,37L72.8,38L71,40L70.5,40L70.5,45L70,43ZM73.5,40L75.2,40L76.1,43L75.5,47L74.4,44ZM71.2,48L72.4,50L72,54Z"/>
+    <path android:fillColor="#B9523D" android:pathData="M63,46L65,41L64,50L65,52L62.4,58L62.8,54Z"/>
+    <path android:fillColor="#FFDA8D" android:pathData="M62.5,40L63.6,40L63.1,47L63.5,50L62.6,57L61.8,58L62.5,50L62,49Z"/>
+
+    <!-- The lintel carries more weight than the posts. No type or geometric insignia. -->
+    <path android:fillColor="#1B1527"
+        android:pathData="M25,39L28,37L36,36L39,35L41,35L42,35.6L52,33L56,33L58,32L64,31L66,31.4L71,30L75,30L78,31L79,36L77,38L69,38L66,40L58,40L54,41L51,41L43,43L41,42.5L37,44L30,44L25,45L24,43Z"/>
+    <path android:fillColor="#482435"
+        android:pathData="M25,39L36,36L42,36L55,33L60,33L64,31L67,32L71,30L75,30L76,35L68,35L64,36L65,34L55,37L57,35L49,36L44,39L42,38L30,40L33,39Z"/>
+    <path android:fillColor="#995042" android:pathData="M25,39L39,35L42,35L52,33L42,36L37,36.4ZM55,34L60,31.8L65,31L66,31.5L72,30L71,31.2L68,32L65,32L65,33L61,32.4Z"/>
+    <path android:fillColor="#EF8D4B" android:pathData="M74,30L78,31L79,36L77.8,36.5L76,35L75.8,33L75,33Z"/>
+    <path android:fillColor="#FFD996" android:pathData="M70,30L74,29.4L78,31L74,30.6L76,33L75,33L73.5,31ZM78,31L79.3,36L78.6,36Z"/>
+    <path android:fillColor="#633442" android:pathData="M35,42L43,40L46,40L53,38L62,38L66,36L74,36L69,38L65,38L62,39L58,39L54,40L51,40L43,42L39,42L34,44Z"/>
+    <path android:fillColor="#ED9059" android:pathData="M40,43L57,40L63,39L62.4,40.5L58,40.5L50,42.2L46,42L43,43.6Z"/>
+
+    <!-- The brink fragments asymmetrically into the rising valley fog. -->
+    <path android:pathData="M0,57L14,54L18,55L25,53L31,57L36,57L40,59L43,58L48,61L48,65L46,66L47,72L40,80L0,88Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="20" android:startY="53" android:endX="31" android:endY="77"
+                android:startColor="#251B30" android:centerColor="#392037" android:endColor="#005D374D"/>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M57,61L61,58L67,57L70,58L78,55L81,56L94,51L108,50V91L68,81L62,69L63,65L57,64Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="72" android:startY="56" android:endX="74" android:endY="74"
+                android:startColor="#321E32" android:centerColor="#51293D" android:endColor="#00714453"/>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FBAB66" android:pathData="M41,59L43,58L48,60L49,62L46,61ZM56,61L62,57L67,57L61,59L58,61ZM75,56L79,54L82,55L90,52L81,56L78,55Z"/>
+    <path android:fillColor="#C1FFB87C" android:pathData="M36,70C44,66 52,68 55,63C54,67 59,66 70,65C63,69 52,67 49,70L55,69L51,71L40,72L45,70Z"/>
+    <path android:fillColor="#7DE99D77" android:pathData="M58,74L64,72L60,72Q71,68 81,70L74,71L77,71Q65,73 60,76L65,73Z"/>
+    <path android:fillColor="#3B223B" android:pathData="M0,70L15,70L24,68L30,71L38,71L39,74L43,76L52,78L57,81L65,81L72,84L80,84L94,81L108,81V108H0Z"/>
+    <path android:fillColor="#1D182A" android:pathData="M0,75L24,69L29,71L35,72L30,74L41,75L45,78L47,79L45,80L58,81L60,84L74,87L81,85L95,83L108,80V108H0Z"/>
+    <path android:fillColor="#AE5A4D" android:pathData="M14,71L23,68L30,70L35,72L27,71L24,70ZM39,74L51,77L56,80L64,81L48,78L45,76Z"/>
+</vector>

@@ -226,13 +226,8 @@ bool MatchesFilter(const FOGNativeContentLibraryEntry& Entry,int32 Filter)
 
 void UOGGate12NativeRulerWidget::ClearExternalContentReview()
 {
-    // Do not race an Android document provider still writing its uniquely staged file.
-    if (!ExternalContentStage.IsEmpty())
-    {
-        FString Detail;
-        if (FOGAndroidBackupDocumentBridge::GetTransferState(Detail)!=TEXT("pending_import"))
-            IFileManager::Get().Delete(*ExternalContentStage,false,true,true);
-    }
+    // Dismissal is not a deletion decision. An interrupted picker may still
+    // be publishing, and this name alone says nothing about file ownership.
     if (PendingContentTransferPath==ExternalContentStage) PendingContentTransferPath.Reset();
     ExternalContentStage.Reset(); ExternalContentSource.Reset(); bExternalContentReview=false;
 }
@@ -1149,9 +1144,7 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
             const FString Digest=RetainedContentChoices[PendingRetainedContentChoice].ContentHash;
             if (!Digest.StartsWith(TEXT("sha256:"),ESearchCase::CaseSensitive) || Digest.Len()!=71)
             { ContentPackageFeedback=TEXT("This revision lacks its original archive identity."); RebuildContentPackageRows(); return; }
-            // The directory is exclusively temporary package intake, never installed content or saves.
-            TArray<FString> Old; Files.FindFiles(Old,*FPaths::Combine(Root,TEXT("intake-*.pak")),true,false);
-            for (const auto& Name:Old) Files.Delete(*FPaths::Combine(Root,Name),false,true,true);
+            // A new selection cannot evict other interrupted repair drafts.
             ExternalContentStage=FPaths::Combine(Root,TEXT("intake-")+FGuid::NewGuid().ToString()+TEXT(".pak"));
             if ((!Files.MakeDirectory(*Root,true) && !Files.DirectoryExists(*Root)) ||
                 !FOGAndroidBackupDocumentBridge::LaunchImport(ExternalContentStage,Detail,Digest.RightChop(7)))

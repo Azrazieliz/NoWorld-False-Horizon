@@ -1,4 +1,5 @@
 #include "OGCharacterAdvancementInternal.h"
+#include "OGAdvancementAnatomy.h"
 #include "Progression/OGFactorService.h"
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Progression/OGPersonalWorldSynthesis.h"
@@ -81,6 +82,7 @@ bool ReadReplay(IOGWorldStore& Store,const FOGCharacterAdvancementRequest& Reque
         !Read(Event.PayloadJson,State,Error) || !State->TryGetObjectField(TEXT("request"),Recorded) ||
         Write(*Recorded)!=Write(SerializeRequest(Request)))
     { Error=TEXT("This development request ID already belongs to a different canonical action."); return false; }
+    if (!OGAdvancementAnatomy::VerifyReceipt(Store,Event,State,Error)) return false;
     Replayed=true; return true;
 }
 }
@@ -119,24 +121,38 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
     FOGCharacterKitBoundaryReadiness Boundary;
     if (!ReadAdvancementBoundary(Store,*Rule,Request.SubjectId,Tick,KitBoundary,Boundary,Error)) return false;
     if (!Boundary.bAvailable) { Error=Boundary.Reason; return false; }
-    const bool Live=Boundary.BattleId.IsValid() && SupportsLiveDevelopment(*Rule);
+    const bool Reserved=Boundary.BattleId.IsValid();
+    const bool Live=Reserved && SupportsLiveDevelopment(*Rule);
     const auto Defer=[&]()
     {
         if (!Transaction.Rollback()) return false;
         if (!DeferredBattle)
         { Error=TEXT("This change needs a different body, action or Rank boundary before it can take effect."); return false; }
-        *DeferredBattle=Boundary.BattleId;
+        Error.Reset(); *DeferredBattle=Boundary.BattleId;
         return true;
     };
     FOGCommittedCharacterConstitution PhysicalBefore;
     FOGFoundationCharacterContext Body; Body.EntityId=Request.SubjectId;
     auto BeforeProof=MakeShared<FJsonObject>();
-    if (Live)
+    const bool ExplicitBody=Rule->Operations.ContainsByPredicate([](const auto& Op){
+        return Op.Kind==EOGCharacterAdvancementOperation::Constitution ||
+            (Op.Kind==EOGCharacterAdvancementOperation::Recovery && Op.InjurySeverityBps>=0);});
+    bool ProjectBody=Live;
+    if (!Live && !OGAdvancementAnatomy::HasProjection(Store,Request.SubjectId,ProjectBody,Error)) return false;
+    // A skill, Class or Factor can also enable an anatomical claim. Project
+    // the same installed source, not a hard-coded list of physical techniques.
+    bool Inspected=false;
+    if (Live || (ProjectBody && Reserved && Boundary.InspectDevelopment))
     {
-        bool Compatible=false;
-        if (!Boundary.InspectDevelopment(*Rule,*BeforeProof,Compatible,Error)) return false;
-        if (!Compatible) return Defer();
+        if (!Boundary.InspectDevelopment(*Rule,*BeforeProof,Inspected,Error)) return false;
+        if (Live && !Inspected) return Defer();
+    }
+    if (ProjectBody)
+    {
         if (!FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Body,Host,PhysicalBefore,Error,Tick)) return false;
+        bool Supported=false;
+        if (!OGAdvancementAnatomy::Describe(Store,Request.SubjectId,Tick,PhysicalBefore,*BeforeProof,Supported,Error))
+            return false;
     }
     if (!Spend(Store,Request.ActorId,Rule->Costs,Tick,Error)) return false;
     TSharedPtr<FJsonObject> Evidence;
@@ -158,6 +174,7 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
         const auto& Op=Rule->Operations[Index]; auto Outcome=MakeShared<FJsonObject>();
         Outcome->SetStringField(TEXT("id"),Op.Id.ToString()); Outcome->SetStringField(TEXT("state"),Op.ResultState.ToString());
         const auto OperationReceipt=StableId(TEXT("character_advancement_operation"),Request.RequestId.ToString()+TEXT(":")+LexToString(Index));
+        Outcome->SetStringField(TEXT("operation_id"),OperationReceipt.ToString());
         if (Op.Kind==EOGCharacterAdvancementOperation::Skill)
         {
             TArray<FOGEntitySkillRecord> Skills;
@@ -526,9 +543,10 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
             auto* Library=UOGDefinitionLibrary::Get();
             auto* Constitution=Library?Cast<UOGCharacterConstitutionDefinition>(Library->Resolve(TEXT("constitution"),Before.DefinitionId)):nullptr;
             if (!Constitution || !Constitution->ValidateDefinition(Error)) return false;
-            const TSet<FName> Reserved={TEXT("identity_id"),TEXT("character_identity_id"),TEXT("version_id"),TEXT("character_version_id"),
+            const TSet<FName> ProtectedFields={TEXT("identity_id"),TEXT("character_identity_id"),TEXT("version_id"),TEXT("character_version_id"),
                 TEXT("active_version_id"),TEXT("owner_id"),TEXT("owning_ruler_id"),TEXT("manifestation_id"),TEXT("system_binding_id"),
-                TEXT("combat_reward_life_id"),TEXT("native_combat_vitality"),TEXT("injury_state"),TEXT("injury_severity_bps")};
+                TEXT("combat_reward_life_id"),TEXT("native_combat_vitality"),TEXT("injury_state"),TEXT("injury_severity_bps"),
+                TEXT("physical_development"),TEXT("foundation_changes"),TEXT("foundation_presentation"),TEXT("system_bindings")};
             for (const auto& Change:Op.ConstitutionStateChanges)
             {
                 bool Declared=false;
@@ -536,7 +554,7 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
                     for (const auto& Condition:Claim.Conditions)
                         Declared|=Condition.Kind==EOGConstitutionConditionKind::EntityState && Condition.EntityField==Change.Key &&
                             Condition.ExpectedValue.Equals(Change.Value,ESearchCase::CaseSensitive);
-                if (Change.Key.IsNone() || Reserved.Contains(Change.Key) || !Declared)
+                if (Change.Key.IsNone() || ProtectedFields.Contains(Change.Key) || !Declared)
                 { Error=TEXT("A physical mutation may only write exact state values declared by its existing constitution claims."); return false; }
             }
             bool Found=false; FName Kind; FString Json; int64 Revision=0;
@@ -572,8 +590,13 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
             if (Op.InjurySeverityBps>=0)
             {
                 FOGFoundationCharacterContext Context; Context.EntityId=Request.SubjectId;
+                auto BeforeInjury=MakeShared<FJsonObject>(),AfterInjury=MakeShared<FJsonObject>();
+                if (!OGAdvancementAnatomy::ReadInjury(Store,Request.SubjectId,Tick,*BeforeInjury,Error)) return false;
                 if (!FOGFoundationCharacterRuntime(Store,Host).SetInjury(Context,Op.InjuryState,Op.InjurySeverityBps,
                     QualificationId,Tick,Error)) return false;
+                if (!OGAdvancementAnatomy::ReadInjury(Store,Request.SubjectId,Tick,*AfterInjury,Error)) return false;
+                Outcome->SetObjectField(TEXT("injury_before"),BeforeInjury);
+                Outcome->SetObjectField(TEXT("injury_after"),AfterInjury);
             }
             Outcome->SetStringField(TEXT("kind"),TEXT("recovery"));
             Outcome->SetStringField(TEXT("health_restoration_exact"),Op.HealthRestoration.ToExactString());
@@ -583,66 +606,65 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
         else { Error=TEXT("This authored developmental operation has no canonical production consumer."); return false; }
         Outcomes.Add(MakeShared<FJsonValueObject>(Outcome));
     }
-    if (Live)
+    bool LinkedPhysical=false;
+    FOGCommittedCharacterConstitution PhysicalAfter;
+    if (ProjectBody && !FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Body,Host,PhysicalAfter,Error,Tick))
+        return false;
+    const bool Reconstitute=ProjectBody && (OGAdvancementAnatomy::Changed(PhysicalBefore,PhysicalAfter) ||
+        (ExplicitBody && PhysicalBefore.bHasConstitution));
+    if (Live || Reconstitute)
     {
         FOGCharacterKitBoundaryReadiness Final;
-        if (!ReadAdvancementBoundary(Store,*Rule,Request.SubjectId,Tick,KitBoundary,Final,Error)) return false;
-        if (!Final.bAvailable || Final.BattleId!=Boundary.BattleId || Final.CombatReceiptId!=Boundary.CombatReceiptId)
-        { Error=TEXT("The encounter changed while settling permanent development."); return false; }
-        FOGCommittedCharacterConstitution PhysicalAfter;
-        if (!FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Body,Host,PhysicalAfter,Error,Tick)) return false;
-        auto AfterProof=MakeShared<FJsonObject>(); bool Compatible=false;
-        if (!Final.InspectDevelopment(*Rule,*AfterProof,Compatible,Error)) return false;
-        // Never substitute a visual-only change for the actual bound body.
-        // The current receiver must support every changed physical part.
-        if (!Compatible || PhysicalBefore.ProfileId!=PhysicalAfter.ProfileId ||
-            PhysicalBefore.DefinitionId!=PhysicalAfter.DefinitionId ||
-            PhysicalBefore.bHasConstitution!=PhysicalAfter.bHasConstitution ||
-            PhysicalBefore.Projection.BodyPlanId!=PhysicalAfter.Projection.BodyPlanId) return Defer();
-        if (PhysicalBefore.Projection.PresentParts!=PhysicalAfter.Projection.PresentParts)
+        auto Proof=MakeShared<FJsonObject>(),AfterProof=MakeShared<FJsonObject>();
+        if (Reserved)
+        {
+            if (!ReadAdvancementBoundary(Store,*Rule,Request.SubjectId,Tick,KitBoundary,Final,Error)) return false;
+            if (!Final.bAvailable || Final.BattleId!=Boundary.BattleId || Final.CombatReceiptId!=Boundary.CombatReceiptId)
+            { Error=TEXT("The encounter changed while settling permanent development."); return false; }
+            if (!Inspected || !Final.InspectDevelopment) return Defer();
+            bool Compatible=false;
+            if (!Final.InspectDevelopment(*Rule,*AfterProof,Compatible,Error)) return false;
+            if (!Compatible) return Defer();
+            for (const TCHAR* Field:{TEXT("identity_id"),TEXT("version_id"),TEXT("life_id"),TEXT("maximum_hp_exact")})
+                if (BeforeProof->GetStringField(Field)!=AfterProof->GetStringField(Field)) return Defer();
+            const bool AuthoredRecovery=Rule->Operations.ContainsByPredicate([](const auto& Op){return
+                Op.Kind==EOGCharacterAdvancementOperation::Recovery && (!Op.HealthRestoration.IsZero() || Op.HealthRestorationBps>0);});
+            FOGLargeNumber HpBefore,HpAfter;
+            if (!FOGLargeNumber::TryParseExactString(BeforeProof->GetStringField(TEXT("hp_exact")),HpBefore) ||
+                !FOGLargeNumber::TryParseExactString(AfterProof->GetStringField(TEXT("hp_exact")),HpAfter)) return false;
+            if (!AuthoredRecovery && (HpBefore!=HpAfter ||
+                BeforeProof->GetStringField(TEXT("vitality_receipt"))!=AfterProof->GetStringField(TEXT("vitality_receipt")))) return Defer();
+            if (AuthoredRecovery && (HpBefore.GetSign()<=0 || FOGLargeNumber::Compare(HpAfter,HpBefore)<0)) return Defer();
+            Proof->SetStringField(TEXT("battle_id"),Boundary.BattleId.ToString());
+            Proof->SetStringField(TEXT("combat_receipt_id"),Boundary.CombatReceiptId.ToString());
+        }
+        bool Supported=false;
+        if (!OGAdvancementAnatomy::Describe(Store,Request.SubjectId,Tick,PhysicalAfter,*AfterProof,Supported,Error))
+            return false;
+        if (!Supported)
+        {
+            if (Reserved) return Defer();
+            Error=TEXT("Move or remove the equipped item before its physical support changes.");
+            return false;
+        }
+        if (Reconstitute)
         {
             auto Native=MakeShared<FJsonObject>();
-            if (!Final.SupportsParts || !Final.SupportsParts(PhysicalBefore,PhysicalAfter,*Native)) return Defer();
+            auto* Receiver=Final.ResolveDevelopmentReceiver?Final.ResolveDevelopmentReceiver():nullptr;
+            if (!UOGCharacterConstitutionReceiver::PrepareDevelopment(Store,Request.SubjectId,Request.RequestId,
+                Boundary.BattleId,Receiver,PhysicalBefore,PhysicalAfter,*Native,Error))
+            {
+                if (Reserved) return Defer();
+                if (Error.IsEmpty()) Error=TEXT("The physical source changed during preparation.");
+                return false;
+            }
             AfterProof->SetObjectField(TEXT("prepared_native_parts"),Native);
+            if (!OGAdvancementAnatomy::Link(Store,Request.SubjectId,Request.RequestId,Tick,*Proof,Error)) return false;
+            Result->SetStringField(TEXT("physical_transition_id"),Request.RequestId.ToString());
+            LinkedPhysical=true;
         }
-        TArray<FOGEquipmentBindingRecord> Worn;
-        if (!Store.ListEquipmentBindings(Request.SubjectId,Worn,Error)) return false;
-        TArray<TSharedPtr<FJsonValue>> Slots;
-        for (const auto& Binding:Worn)
-        {
-            if (PhysicalAfter.Projection.UnavailableEquipmentSlots.Contains(Binding.SlotId)) return Defer();
-            auto Retained=MakeShared<FJsonObject>();
-            Retained->SetStringField(TEXT("slot_id"),Binding.SlotId.ToString());
-            Retained->SetStringField(TEXT("item_id"),Binding.ItemId.ToString());
-            Slots.Add(MakeShared<FJsonValueObject>(Retained));
-        }
-        AfterProof->SetArrayField(TEXT("retained_slots"),MoveTemp(Slots));
-        for (const TCHAR* Field:{TEXT("identity_id"),TEXT("version_id"),TEXT("life_id"),TEXT("maximum_hp_exact")})
-            if (BeforeProof->GetStringField(Field)!=AfterProof->GetStringField(Field)) return Defer();
-        const bool AuthoredRecovery=Rule->Operations.ContainsByPredicate([](const auto& Op){return
-            Op.Kind==EOGCharacterAdvancementOperation::Recovery && (!Op.HealthRestoration.IsZero() || Op.HealthRestorationBps>0);});
-        FOGLargeNumber HpBefore,HpAfter;
-        if (!FOGLargeNumber::TryParseExactString(BeforeProof->GetStringField(TEXT("hp_exact")),HpBefore) ||
-            !FOGLargeNumber::TryParseExactString(AfterProof->GetStringField(TEXT("hp_exact")),HpAfter)) return false;
-        if (!AuthoredRecovery && (HpBefore!=HpAfter ||
-            BeforeProof->GetStringField(TEXT("vitality_receipt"))!=AfterProof->GetStringField(TEXT("vitality_receipt")))) return Defer();
-        if (AuthoredRecovery && (HpBefore.GetSign()<=0 || FOGLargeNumber::Compare(HpAfter,HpBefore)<0)) return Defer();
-        const auto Capture=[](const FOGCommittedCharacterConstitution& View,FJsonObject& Target)
-        {
-            Target.SetStringField(TEXT("profile_id"),View.ProfileId.ToString());
-            Target.SetStringField(TEXT("constitution_id"),View.DefinitionId.ToString());
-            Target.SetStringField(TEXT("body_plan_id"),View.Projection.BodyPlanId.ToString());
-            TArray<TSharedPtr<FJsonValue>> Parts,Capabilities;
-            for (const auto& Part:View.Projection.PresentParts) Parts.Add(MakeShared<FJsonValueString>(Part.ToString()));
-            for (const auto& Name:View.Projection.Capabilities) Capabilities.Add(MakeShared<FJsonValueString>(Name.ToString()));
-            Target.SetArrayField(TEXT("parts"),MoveTemp(Parts)); Target.SetArrayField(TEXT("capabilities"),MoveTemp(Capabilities));
-        };
-        Capture(PhysicalBefore,*BeforeProof); Capture(PhysicalAfter,*AfterProof);
-        auto Proof=MakeShared<FJsonObject>();
-        Proof->SetStringField(TEXT("battle_id"),Boundary.BattleId.ToString());
-        Proof->SetStringField(TEXT("combat_receipt_id"),Boundary.CombatReceiptId.ToString());
         Proof->SetObjectField(TEXT("before"),BeforeProof); Proof->SetObjectField(TEXT("after"),AfterProof);
-        Result->SetObjectField(TEXT("live_development"),Proof);
+        Result->SetObjectField(Reserved?TEXT("live_development"):TEXT("physical_development"),Proof);
     }
     Result->SetArrayField(TEXT("operations"),Outcomes);
     // The existing consequence executor requires the real producer receipt.
@@ -659,6 +681,27 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
         C.Bindings.Add(TEXT("qualification"),QualificationId);
         if (!Effects(Rule->Effects,C,Request.RequestId,Succeeded,Reason,Error)) return false;
         if (!Succeeded) { Error=Reason.IsEmpty()?TEXT("The actual developmental consequence could not execute."):Reason; return false; }
+    }
+    if (LinkedPhysical)
+    {
+        // Check the persisted relation in this same savepoint, after all
+        // authored consequences. It must not depend on the caller's JSON.
+        bool Found=false; FName Kind; FString State; int64 Revision=0; FOGEntityId Current;
+        if (!Store.TryReadEntity(Request.SubjectId,Found,Kind,State,Revision,Error) || !Found ||
+            !OGAdvancementAnatomy::VerifyRetained(Store,Request.SubjectId,State,Tick,Current,Error) ||
+            Current!=Request.RequestId)
+        { if (Error.IsEmpty()) Error=TEXT("The physical transition lost its exact source before settlement."); return false; }
+        if (!Rule->Effects.IsEmpty())
+        {
+            FOGCommittedCharacterConstitution Checked;
+            if (!FOGCharacterConstitutionQuery::ResolveInActionTransaction(Store,Body,Host,Checked,Error,Tick))
+                return false;
+            FJsonObject Snapshot; bool Supported=false;
+            if (!OGAdvancementAnatomy::Describe(Store,Request.SubjectId,Tick,Checked,Snapshot,Supported,Error))
+                return false;
+            if (OGAdvancementAnatomy::Changed(PhysicalAfter,Checked) || !Supported)
+            { Error=TEXT("An added consequence needs its own compatible prepared body."); return false; }
+        }
     }
     auto Mark=MakeShared<FJsonObject>(); Mark->SetStringField(TEXT("receipt_id"),Request.RequestId.ToString());
     Mark->SetStringField(TEXT("root_cause_event_id"),Root.ToString()); Mark->SetStringField(TEXT("definition_id"),Rule->DefinitionId.ToString());

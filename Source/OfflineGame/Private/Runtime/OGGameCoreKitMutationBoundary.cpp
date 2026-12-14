@@ -100,8 +100,8 @@ FOGCharacterKitMutationBoundary UOGGameCoreSubsystem::MakeCharacterKitMutationBo
         TArray<FOGWorldProjectileView> Deliveries; Battle->GetWorldProjectiles(Deliveries);
         if (Deliveries.ContainsByPredicate([&](const auto& P){return P.SourceUnitId==Subject || P.GetControllingOwner()==Subject;}))
         { Out.bAvailable=false; Out.Reason=TEXT("The subject still owns an unsettled launch or transferred delivery."); return true; }
-        Out.SupportsParts=[Owner,Expected,Tick,ReceiptId,RulerId,BattleId,Subject]
-            (const auto& Before,const auto& After,FJsonObject& Proof)
+        Out.ResolveDevelopmentReceiver=[Owner,Expected,Tick,ReceiptId,RulerId,BattleId,Subject]()
+            ->UOGCharacterConstitutionReceiver*
         {
             const auto* Runtime=Owner.Get();
             FOGCanonicalReadStamp Start,End;
@@ -115,15 +115,14 @@ FOGCharacterKitMutationBoundary UOGGameCoreSubsystem::MakeCharacterKitMutationBo
                     Runtime->GetCanonicalWorldTick()==Tick && BattleNow &&
                     BattleNow->GetState().BattleId==BattleId && BattleNow->GetState().Status==EOGTurnBattleStatus::Running;
             };
-            if (!Stable() || !Expected->TryGetActiveTransactionReadStamp(Start)) return false;
+            if (!Stable() || !Expected->TryGetActiveTransactionReadStamp(Start)) return nullptr;
             auto* Body=Runtime->GetWorld()?UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
                 Runtime->GetWorld(),BattleId,Subject):nullptr;
-            if (!Body) return false;
+            if (!Body) return nullptr;
             TArray<UOGCharacterConstitutionReceiver*> Bindings;
             Body->GetComponents(Bindings);
             return Bindings.Num()==1 && IsValid(Bindings[0]) && Bindings[0]->BoundContext.EntityId==Subject &&
-                Bindings[0]->CanPublishPartTransition(Before,After,Proof) && Stable() &&
-                Expected->TryGetActiveTransactionReadStamp(End) && End==Start;
+                Stable() && Expected->TryGetActiveTransactionReadStamp(End) && End==Start?Bindings[0]:nullptr;
         };
         Out.InspectDevelopment=[Owner,Expected,Subject,Tick,BattleId,ReceiptId,RulerId]
             (const UOGCharacterAdvancementDefinition& Rule,FJsonObject& Proof,bool& Compatible,FString& Failure)

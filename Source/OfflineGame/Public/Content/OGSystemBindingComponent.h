@@ -106,6 +106,11 @@ protected:
 private:
     friend class UOGCharacterAppearanceComponent;
     friend class FOGCharacterVersionPresentation;
+    friend class UOGCharacterConstitutionReceiver;
+    /** Read-only. A provisional action cannot install a candidate receiver or
+     * silently change the system selection underneath the active body. */
+    bool OwnsDevelopmentReceiver(const UOGDefinitionReceiverComponent& Receiver,
+        IOGWorldStore& Store,const FString& State,FString& Error) const;
     // Read-only preflight of a not-yet-active Version. Never binds or grants
     // gameplay authority; the actual canonical profile is resolved again under lock.
     static bool ResolveProfileBindings(const FOGContentId& ProfileId,const FString& State,
