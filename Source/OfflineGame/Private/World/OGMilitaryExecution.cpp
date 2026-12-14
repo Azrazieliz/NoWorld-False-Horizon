@@ -11,6 +11,7 @@
 #include "World/OGCharacterWorldStateService.h"
 #include "OGMilitaryLogisticsInternal.h"
 #include "OGMilitaryIntervention.h"
+#include "OGMilitaryAdmission.h"
 #include "JsonObjectConverter.h"
 #include "Misc/ScopeExit.h"
 
@@ -250,10 +251,12 @@ bool PhaseStart(IOGWorldStore& Store,const FOGMilitaryOperationPlan& Plan,const 
     State->SetNumberField(TEXT("phase_index"),PhaseIndex);
     State->SetStringField(TEXT("phase_id"),Phase.PhaseId.ToString());
     PutTick(State,TEXT("phase_start_tick"),At);
-    auto Context=MilitaryContext(State,Operation,Own,Opposing,At); bool Allowed=false,Resources=false;
-    if (!Condition(Store,Phase.RequirementsJson,Context,Allowed,Error) || !CanConsume(Store,Context.ActorId,Phase.Costs,At,Resources,Error)) return false;
-    if (!Allowed || !Resources)
+    auto Context=MilitaryContext(State,Operation,Own,Opposing,At); bool Allowed=false,Resources=false,Available=false;
+    if (!ForcesAvailable(Store,Operation,Own,Available,Error) ||
+        !Condition(Store,Phase.RequirementsJson,Context,Allowed,Error) || !CanConsume(Store,Context.ActorId,Phase.Costs,At,Resources,Error)) return false;
+    if (!Allowed || !Resources || !Available)
         return SuspendMilitary(Store,State,TEXT("awaiting_phase"),
+            !Available ? TEXT("Phase awaits the actual assigned forces.") :
             !Allowed ? TEXT("Actual phase prerequisites are currently unsatisfied.") : TEXT("Phase awaits its actual resource requirements."),
             At,Phase.ReevaluationDelayTicks,Phase.bLocalDuration,OutDue,Error);
     if (!Consume(Store,Context.ActorId,Phase.Costs,At,Error) ||
@@ -643,6 +646,9 @@ bool FOGFactionWarService::ReviewMilitaryOperation(const FOGMilitaryOperationReq
         return true;
     };
     if (!CaptureForces(Candidate.Armies,true) || !CaptureForces(Opposing,false)) return false;
+    FString Denied;
+    if (!OGMilitaryAdmission::Admit(Store,Request,Candidate.Armies,At,{},Denied,Error)) return false;
+    if (!Denied.IsEmpty()) Block(TEXT("enrollment"));
     Witness->SetArrayField(TEXT("forces"),ForceProof);
     bool Available=false;
     if (!ForcesAvailable(Store,{},Candidate.Armies,Available,Error)) return false;
@@ -706,6 +712,10 @@ bool FOGFactionWarService::StartMilitaryOperation(const FOGMilitaryOperationRequ
         !ReadWarSide(Store,Request.WarId,Own,Opposing,War,Error)) return false;
     const FOGEntityId Operation=FOGEntityId::NewId();
     auto State=MakeShared<FJsonObject>();
+    FString Denied;
+    if (!OGMilitaryAdmission::Admit(Store,Request,Own,WorldTick,State,Denied,Error)) return false;
+    if (War.StartWorldTick>WorldTick || !Denied.IsEmpty())
+    { Error=Denied.IsEmpty()?TEXT("The War has not yet started."):Denied; return false; }
     State->SetStringField(TEXT("schema"),TEXT("military_operation.v1"));
     State->SetStringField(TEXT("status"),TEXT("active"));
     State->SetStringField(TEXT("definition_id"),Request.DefinitionId.ToString());
@@ -719,15 +729,7 @@ bool FOGFactionWarService::StartMilitaryOperation(const FOGMilitaryOperationRequ
     PutTick(State,TEXT("phase_start_tick"),WorldTick); State->SetNumberField(TEXT("phase_index"),0);
     State->SetNumberField(TEXT("maximum_loss_bps"),Definition->Plan.MaximumOfflineNewLossBps);
     FOGEntityId OrderId=Request.OrderId;
-    if (OrderId.IsValid())
-    {
-        bool Found=false; FOGWarOrderRecord Order;
-        if (!Store.TryReadWarOrder(OrderId,Found,Order,Error)) return false;
-        if (!Found || Order.WarId!=Request.WarId || Order.FrontId!=Request.FrontId || Order.IssuerEntityId!=Request.IssuerId ||
-            Order.IntentId!=Request.DefinitionId || Order.OutcomeState!=TEXT("pending"))
-        { Error=TEXT("Military execution does not match the canonical pending order."); return false; }
-    }
-    else if (!IssueWarOrder(Request.WarId,Request.FrontId,Request.IssuerId,Own[0].ArmyId,
+    if (!OrderId.IsValid() && !IssueWarOrder(Request.WarId,Request.FrontId,Request.IssuerId,Own[0].ArmyId,
         Request.DefinitionId,Json(State),WorldTick,OrderId,Error)) return false;
     Put(State,TEXT("order_id"),OrderId);
     FString PlanJson;
@@ -837,6 +839,18 @@ bool FOGFactionWarService::DescribeMilitaryConsequences(const FOGEntityId& Opera
     bool Found=false; FOGWarRecord War;
     if (!Store.TryReadWar(Id(State,TEXT("war_id")),Found,War,Error) || !Found) return false;
     if (War.Status!=EOGWarStatus::Active || !ForcesOnWarSides(War,Own,Opposing)) return true;
+    if (Status==TEXT("awaiting_command") || Status==TEXT("awaiting_phase"))
+    {
+        FString Denied;
+        if (!OGMilitaryAdmission::Continue(Store,OperationId,State,Own,WorldTick,Denied,Error)) return false;
+        if (!Denied.IsEmpty()) return true; // An interruption, not an unpaid debit.
+        if (Status==TEXT("awaiting_phase"))
+        {
+            bool Available=false;
+            if (!ForcesAvailable(Store,OperationId,Own,Available,Error)) return false;
+            if (!Available) return true;
+        }
+    }
     auto Context=MilitaryContext(State,OperationId,Own,Opposing,WorldTick); Context.Facts->SetBoolField(TEXT("offline"),bOffline);
     TSet<FOGEntityId> Scopes;
     if (Status==TEXT("awaiting_phase") || Status==TEXT("awaiting_command"))
@@ -933,15 +947,32 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
     FOGWarRecord War; bool Found=false;
     if (!Store.TryReadWar(Id(State,TEXT("war_id")),Found,War,Error)) return false;
     if (!Found) { Error=TEXT("Military operation's persistent War is absent."); return false; }
-    if (War.Status!=EOGWarStatus::Active || !ForcesOnWarSides(War,Own,Opposing))
+    const bool Participating=War.Status==EOGWarStatus::Active && ForcesOnWarSides(War,Own,Opposing);
+    FString Denied;
+    if (Participating && (Status==TEXT("awaiting_command") || Status==TEXT("awaiting_phase")) &&
+        !OGMilitaryAdmission::Continue(Store,OperationId,State,Own,WorldTick,Denied,Error)) return false;
+    if (!Participating || !Denied.IsEmpty())
     {
         State->SetStringField(TEXT("status"),TEXT("interrupted")); PutTick(State,TEXT("next_due_tick"),INDEX_NONE);
         OGMilitaryIntervention::Retire(State);
         auto Outcome=MakeShared<FJsonObject>(); Outcome->SetStringField(TEXT("outcome"),TEXT("war_already_resolved"));
         if (War.Status==EOGWarStatus::Active) Outcome->SetStringField(TEXT("outcome"),TEXT("war_participation_changed"));
+        if (!Denied.IsEmpty())
+        {
+            Outcome->SetStringField(TEXT("outcome"),TEXT("command_scope_changed"));
+            Outcome->SetStringField(TEXT("reason"),Denied);
+        }
         Outcome->SetBoolField(TEXT("effects_applied"),false);
-        for (auto& Army:Own) if (Army.State==TEXT("deployed"))
-        { Army.State=TEXT("ready"); if (!Store.UpsertArmy(Army,WorldTick,Error)) return false; }
+        // A delayed command never reserved the force. In particular it
+        // must not release another operation's still-live deployment.
+        for (auto& Army:Own) if (Status!=TEXT("awaiting_command") && Army.State==TEXT("deployed"))
+        {
+            FOGEntityId Scope;
+            if (!OGMilitaryAdmission::EnrolledScope(State,Army,Scope)) continue;
+            bool Free=false;
+            if (!ForcesAvailable(Store,OperationId,{Army},Free,Error)) return false;
+            if (Free) { Army.State=TEXT("ready"); if (!Store.UpsertArmy(Army,WorldTick,Error)) return false; }
+        }
         Put(Outcome,TEXT("operation_id"),OperationId); OutOutcomeJson=Json(Outcome); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
         FOGEntityId EventId;
         if (!Write(Store,OperationId,TEXT("military_operation"),State,Created,WorldTick,Error) ||
@@ -1159,24 +1190,8 @@ bool FOGFactionWarService::StartPendingMilitaryOrder(const FOGEntityId& OrderId,
         }
         if (!Store.CommitTransaction(Error)) return false; Committed=true; return true;
     }
-    TSharedPtr<FJsonObject> Bindings;
-    if (!Parse(Order.ConstraintsJson,Bindings,Error)) return false;
     FOGMilitaryOperationRequest Request;
-    Request.IssuerId=Order.IssuerEntityId; Request.WarId=Order.WarId; Request.FrontId=Order.FrontId;
-    Request.OrderId=Order.OrderId; Request.DefinitionId=Order.IntentId;
-    Request.LocationId=Id(Bindings,TEXT("location_id")); Request.TerritoryId=Id(Bindings,TEXT("territory_id"));
-    FString Objective;
-    if (Bindings->TryGetStringField(TEXT("objective_id"),Objective)) Request.ObjectiveId=FOGContentId(Objective);
-    if (Bindings->HasField(TEXT("army_ids"))) { if (!Ids(Bindings,TEXT("army_ids"),Request.ArmyIds,Error)) return false; }
-    else Request.ArmyIds.Add(Order.RecipientEntityId);
-    if (Bindings->HasField(TEXT("opposing_army_ids")) && !Ids(Bindings,TEXT("opposing_army_ids"),Request.OpposingArmyIds,Error)) return false;
-    if (Bindings->HasField(TEXT("facility_ids")) && !Ids(Bindings,TEXT("facility_ids"),Request.FacilityIds,Error)) return false;
-    if (!Request.LocationId.IsValid() && Order.FrontId.IsValid())
-    {
-        FOGWarFrontRecord Front;
-        if (!Store.TryReadWarFront(Order.FrontId,Found,Front,Error) || !Found) return false;
-        Request.LocationId=Front.LocationId;
-    }
+    if (!OGMilitaryAdmission::DecodeOrder(Store,Order,Request,Error)) return false;
     FOGWarRecord War;
     if (!Store.TryReadWar(Order.WarId,Found,War,Error) || !Found) return false;
     const auto Refuse=[&](FName Outcome,const FString& Reason)
@@ -1187,9 +1202,15 @@ bool FOGFactionWarService::StartPendingMilitaryOrder(const FOGEntityId& OrderId,
         Committed=true; return true;
     };
     if (War.Status!=EOGWarStatus::Active) return Refuse(TEXT("interrupted"),TEXT("The actual War has already ended."));
+    if (Order.IssuedWorldTick>WorldTick || War.StartWorldTick>WorldTick)
+    { Error=TEXT("A pending military order cannot be advanced before its issuance or War."); return false; }
+    TArray<FOGArmyRecord> Enrolled;
+    TSet<FOGEntityId> Seen;
     TOptional<int32> Side;
     for (const auto& ArmyId:Request.ArmyIds)
     {
+        if (Seen.Contains(ArmyId)) return Refuse(TEXT("refused"),TEXT("A force was assigned more than once."));
+        Seen.Add(ArmyId);
         FOGArmyRecord Army;
         if (!Store.TryReadArmy(ArmyId,Found,Army,Error)) return false;
         if (!Found) return Refuse(TEXT("refused"),TEXT("An assigned Army does not exist in canonical state."));
@@ -1197,10 +1218,13 @@ bool FOGFactionWarService::StartPendingMilitaryOrder(const FOGEntityId& OrderId,
         if (!Participant || (Side.IsSet() && Side.GetValue()!=Participant->SideIndex))
             return Refuse(TEXT("refused"),TEXT("Assigned forces no longer belong to one participating War side."));
         Side=Participant->SideIndex;
+        Enrolled.Add(MoveTemp(Army));
     }
     if (!Side.IsSet()) return Refuse(TEXT("refused"),TEXT("No actual force is assigned to the order."));
     for (const auto& ArmyId:Request.OpposingArmyIds)
     {
+        if (Seen.Contains(ArmyId)) return Refuse(TEXT("refused"),TEXT("A force was assigned more than once."));
+        Seen.Add(ArmyId);
         FOGArmyRecord Army;
         if (!Store.TryReadArmy(ArmyId,Found,Army,Error)) return false;
         if (!Found) return Refuse(TEXT("refused"),TEXT("An opposing Army no longer exists."));
@@ -1208,6 +1232,9 @@ bool FOGFactionWarService::StartPendingMilitaryOrder(const FOGEntityId& OrderId,
         if (!Participant || Participant->SideIndex==Side.GetValue())
             return Refuse(TEXT("refused"),TEXT("The intended adversary is no longer an opposing participant in this War."));
     }
+    FString Denied;
+    if (!OGMilitaryAdmission::Admit(Store,Request,Enrolled,WorldTick,{},Denied,Error)) return false;
+    if (!Denied.IsEmpty()) return Refuse(TEXT("refused"),Denied);
     if (!StartMilitaryOperation(Request,WorldTick,OutOperationId,OutDueWorldTick,Error) || !Store.CommitTransaction(Error)) return false;
     Committed=true; return true;
 }

@@ -1,4 +1,5 @@
 #include "World/OGMilitaryIntervention.h"
+#include "OGMilitaryAdmission.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Combat/OGTurnBattle.h"
 #include "Persistence/OGWorldStore.h"
@@ -286,9 +287,9 @@ bool Participants(IOGWorldStore& Store,const FAction& A,const FRecord& State,
                 if (!Store.TryReadFaction(Army.FactionId,Found,Record,Error)) return false;
                 if (!Found) continue;
                 bool Authorized=Record.LeaderRulerId==A.Ruler;
-                const auto Territory=Id(State,TEXT("territory_id"));
+                FOGEntityId Territory;
                 if (!Authorized && Attacking && Order.IssuerEntityId==A.Ruler && Record.LeaderRulerId.IsValid() &&
-                    Territory.IsValid() && Site.TerritoryId==Territory &&
+                    OGMilitaryAdmission::EnrolledScope(State,Army,Territory) && Territory.IsValid() &&
                     !FOGSovereigntyService(Store).HasDelegatedPermission(Record.LeaderRulerId,A.Ruler,Territory,
                         TEXT("military"),A.At,Authorized,Error)) return false;
                 if (Authorized && !Locate(Store,A,Location,A.Ruler,Side,Error)) return false;
