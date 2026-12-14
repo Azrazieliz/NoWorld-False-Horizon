@@ -237,6 +237,8 @@ private:
         const FOGContentId& IdentityId, const FOGEntityId& ManifestationId,
         FOGCharacterManifestationRecord& OutCurrent, FString& OutError) const;
 
+    bool RefreshForDestination(EOGRulerPrimaryDestination Destination,FString& OutError);
+    uint64 RulerBindingGeneration=0;
     void ClearProjectionAndSelection();
     void HandleCanonicalRuntimeReleasing();
     bool bRulerValidated = false;

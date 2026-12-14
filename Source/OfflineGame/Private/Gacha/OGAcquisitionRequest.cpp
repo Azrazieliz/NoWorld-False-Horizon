@@ -93,6 +93,36 @@ bool MatchesOriginPull(IOGWorldStore& Store,const FOGWorldEvent& Pull,const FOGG
 }
 }
 
+bool FOGAcquisitionRequest::ReadCurrentResultCopy(IOGWorldStore& Store,const FOGEntityId& Ruler,
+    const FOGGachaPullResult& Result,int64 Tick,FOGCharacterManifestationRecord& Out,FString& Error)
+{
+    Out={}; Error.Reset();
+    FOGCharacterManifestationRecord Copy;
+    FOGWorldEvent Pull;
+    bool Found=false,HasPull=false,FromHeroic=false;
+    const auto& After=Result.UpdatedState;
+    if (!Store.IsOpen() || Store.IsWriteTransactionActive() || Tick<0 || !Ruler.IsValid() ||
+        !Result.ManifestationId.IsValid() || !Result.BannerId.IsValid() || !Result.IdentityId.IsValid() ||
+        !Result.VersionId.IsValid() || Result.Rarity.IsNone() || Result.RngDrawCount<0 ||
+        !Result.PaymentResourceId.IsValid() || Result.PaymentAmount<0 || After.RulerId!=Ruler ||
+        After.PityCategory.IsNone() || After.TotalPulls<0 || After.PullsSinceTopRarity<0 || After.UpdatedWorldTick<0 ||
+        !Store.TryReadCharacterManifestation(Result.ManifestationId,Found,Copy,Error) || !Found ||
+        Copy.ManifestationId!=Result.ManifestationId || Copy.OwningRulerId!=Ruler || !Copy.IsLiveLifecycle() ||
+        Copy.IdentityId!=Result.IdentityId || Copy.ActiveVersionId!=Result.VersionId ||
+        Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick || Copy.AcquisitionOrdinal<0 ||
+        (Copy.AcquisitionOrdinal>0)!=Result.bDuplicateIdentity || !Copy.OriginPullEventId.IsValid() ||
+        !Store.TryReadWorldEvent(Copy.OriginPullEventId,HasPull,Pull,Error) || !HasPull ||
+        Pull.EventType!=TEXT("gacha_pull") || Pull.PrimaryEntity!=Ruler || !Pull.RelatedEntities.Contains(Copy.ManifestationId) ||
+        After.UpdatedWorldTick>Pull.WorldTick || (Result.bAdvancedBannerPity && After.UpdatedWorldTick!=Pull.WorldTick) ||
+        !MatchesOriginPull(Store,Pull,Result,Copy,true,FromHeroic,Error))
+    {
+        if (Error.IsEmpty()) Error=TEXT("The exact acquired copy is no longer available in its recorded form.");
+        return false;
+    }
+    Out=MoveTemp(Copy);
+    return true;
+}
+
 FOGEntityId FOGAcquisitionRequest::PlanResult(const FOGEntityId& Plan,int64 Ordinal)
 {
     if (!Plan.IsValid() || Ordinal<1) return {};

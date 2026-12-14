@@ -113,6 +113,7 @@ void UOGGate12RulerSessionSubsystem::HandleCanonicalRuntimeReleasing()
 
 void UOGGate12RulerSessionSubsystem::ClearProjectionAndSelection()
 {
+    ++RulerBindingGeneration;
     bRulerValidated = false;
     BoundRulerId = FOGEntityId();
     SelectedIdentityId = FOGContentId();
@@ -265,6 +266,12 @@ bool UOGGate12RulerSessionSubsystem::BindExistingRuler(
 bool UOGGate12RulerSessionSubsystem::RefreshCanonicalProjections(
     FString& OutError)
 {
+    return RefreshForDestination(CurrentDestination,OutError);
+}
+
+bool UOGGate12RulerSessionSubsystem::RefreshForDestination(
+    EOGRulerPrimaryDestination Destination,FString& OutError)
+{
     OutError.Reset();
     // A failed replacement must not publish the previous World's totals as current.
     RecordsProjection.bReportCountAvailable=false;
@@ -279,9 +286,21 @@ bool UOGGate12RulerSessionSubsystem::RefreshCanonicalProjections(
     IOGWorldStore* Store = nullptr;
     if (!ResolveStore(Core, Store, OutError))
     {
+        ClearProjectionAndSelection();
         UserFacingAvailability = OutError;
         return false;
     }
+    if (Store->IsWriteTransactionActive())
+    {
+        OutError=TEXT("Wait for the current World change to finish.");
+        UserFacingAvailability=OutError;
+        return false;
+    }
+    const auto Owner=BoundRulerId;
+    const auto Previous=CurrentDestination;
+    const uint64 Binding=RulerBindingGeneration;
+    FOGCanonicalReadStamp Before;
+    const bool bStamped=Store->TryGetCanonicalReadStamp(Before);
 
     // Recheck the bound owner on every refresh. A world import/recovery may
     // have swapped databases since selection was established.
@@ -289,9 +308,14 @@ bool UOGGate12RulerSessionSubsystem::RefreshCanonicalProjections(
     FName OwnerKind;
     FString OwnerState;
     int64 OwnerCreated = 0;
-    if (!Store->TryReadEntity(BoundRulerId, bOwnerStillFound,
+    if (!Store->TryReadEntity(Owner, bOwnerStillFound,
             OwnerKind, OwnerState, OwnerCreated, OutError))
+    {
+        if (RulerBindingGeneration==Binding) ClearProjectionAndSelection();
+        if (OutError.IsEmpty()) OutError=TEXT("Unable to verify the current Ruler.");
+        UserFacingAvailability=OutError;
         return false;
+    }
     if (!bOwnerStillFound || OwnerKind != FName(TEXT("ruler")) ||
         OwnerState.Contains(TEXT("\"diagnosticFixture\"")))
     {
@@ -309,13 +333,12 @@ bool UOGGate12RulerSessionSubsystem::RefreshCanonicalProjections(
     FOGRecordsHubViewModel NewRecords;
 
     const int64 ObservationTick=Core->GetCanonicalWorldTick();
-    if (!Ui.BuildRulerShell(BoundRulerId,NewShell,OutError,ObservationTick,&NewRecords) ||
-        !Ui.BuildRoster(BoundRulerId,NewRoster,OutError,ObservationTick) ||
-        !Ui.BuildTerritory(BoundRulerId,FOGEntityId(),NewTerritory,OutError,ObservationTick))
+    if (!Ui.BuildRulerShell(Owner,NewShell,OutError,ObservationTick,&NewRecords) ||
+        !Ui.BuildRoster(Owner,NewRoster,OutError,ObservationTick) ||
+        !Ui.BuildTerritory(Owner,FOGEntityId(),NewTerritory,OutError,ObservationTick))
     {
-        UserFacingAvailability = OutError.IsEmpty()
-            ? TEXT("Canonical Ruler projections unavailable.")
-            : OutError;
+        if (OutError.IsEmpty()) OutError=TEXT("Canonical Ruler projections unavailable.");
+        UserFacingAvailability = OutError;
         return false;
     }
 
@@ -340,6 +363,33 @@ bool UOGGate12RulerSessionSubsystem::RefreshCanonicalProjections(
         Identity.DisplayNameKey=Name?Name->Label.ToString():FString();
     }
 
+    // A content lookup can re-enter presentation. Never overwrite a later
+    // navigation, or publish the old World's roster after an import with the
+    // same Ruler IDs (even if the allocator reused the Store address).
+    if (RulerBindingGeneration!=Binding || CurrentDestination!=Previous)
+    {
+        OutError=TEXT("The active Ruler session changed during navigation.");
+        return false;
+    }
+    if (!bRulerValidated || BoundRulerId!=Owner || !IsValid(Core) ||
+        !Core->IsCoreReady() || Core->GetWorldStore()!=Store || !Store->IsOpen())
+    {
+        ClearProjectionAndSelection();
+        OutError=TEXT("The selected World is no longer available.");
+        UserFacingAvailability=OutError;
+        return false;
+    }
+    FOGCanonicalReadStamp After;
+    if (Store->IsWriteTransactionActive() || Core->GetCanonicalWorldTick()!=ObservationTick ||
+        (bStamped && (!Store->TryGetCanonicalReadStamp(After) || After!=Before)))
+    {
+        OutError=TEXT("The World changed during navigation. Try again.");
+        UserFacingAvailability=OutError;
+        return false;
+    }
+
+    // Destination and its validated projections become visible together.
+    CurrentDestination=Destination;
     HomeProjection = MoveTemp(NewShell);
     OwnedRoster = MoveTemp(NewRoster);
     TerritoryProjection = MoveTemp(NewTerritory);
@@ -517,8 +567,18 @@ bool UOGGate12RulerSessionSubsystem::Navigate(
         return false;
     }
 
-    CurrentDestination = Destination;
-    return RefreshCanonicalProjections(OutError);
+    switch (Destination)
+    {
+    case EOGRulerPrimaryDestination::Home:
+    case EOGRulerPrimaryDestination::Characters:
+    case EOGRulerPrimaryDestination::Gacha:
+    case EOGRulerPrimaryDestination::Territory:
+    case EOGRulerPrimaryDestination::Records:
+        return RefreshForDestination(Destination,OutError);
+    default:
+        OutError=TEXT("Unknown Ruler destination.");
+        return false;
+    }
 }
 
 bool UOGGate12RulerSessionSubsystem::SelectRulerForWorld(FString& OutError)

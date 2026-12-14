@@ -1,4 +1,5 @@
 #include "UI/OGNativeAcquisitionPlanWidget.h"
+#include "UI/OGNativeAcquisitionModelWidget.h"
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGNativeUiContent.h"
 #include "UI/OGAcquisitionReveal.h"
@@ -90,6 +91,7 @@ void UOGNativeAcquisitionPlanWidget::NativeConstruct()
 }
 void UOGNativeAcquisitionPlanWidget::NativeDestruct()
 {
+    FOGAcquisitionCameraGroup::Release(ResultCameras);
     bRunning=false; ++ViewSerial;
     if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(BackgroundHandle); BackgroundHandle.Reset();
@@ -129,12 +131,18 @@ bool UOGNativeAcquisitionPlanWidget::Resolve(FString& Error) const
 }
 void UOGNativeAcquisitionPlanWidget::Release()
 {
+    FOGAcquisitionCameraGroup::Release(ResultCameras);
     bRunning=false; ++ViewSerial; BoundStore=nullptr; BoundDatabaseEpoch=0; Owner={};
     Review={}; Active={}; HistoryPage={}; Saved.Reset(); RecentResults.Reset(); bSubmitted=false; RemoveFromParent();
 }
-void UOGNativeAcquisitionPlanWidget::Close() { bRunning=false; bManualDraw=false; ++ViewSerial; RemoveFromParent(); }
+void UOGNativeAcquisitionPlanWidget::Close()
+{
+    FOGAcquisitionCameraGroup::Release(ResultCameras);
+    bRunning=false; bManualDraw=false; ++ViewSerial; RemoveFromParent();
+}
 void UOGNativeAcquisitionPlanWidget::Background()
 {
+    FOGAcquisitionCameraGroup::Release(ResultCameras);
     bSuspended=true; bRunning=false; bManualDraw=false; bReviewCancel=false; ++ViewSerial;
     if (!bArchiveOnly) { ClearReview(); Feedback=TEXT("Drawing paused. Review the saved plan before continuing."); }
     bRefresh=true;
@@ -261,7 +269,7 @@ void UOGNativeAcquisitionPlanWidget::ReadResults(int64 ThroughOrdinal,bool bLate
 }
 void UOGNativeAcquisitionPlanWidget::ShowResults()
 {
-    const auto& Page=HistoryPage;
+    const auto Page=HistoryPage;
     Text(FString::Printf(TEXT("Saved draws %lld to %lld of %lld"),Page.NewestOrdinal-(Page.Results.Num()-1),
         Page.NewestOrdinal,Page.CompletedAtRead),ETextJustify::Left,true);
     Text(TEXT("Newest first. These are the copies and payments recorded at the time, not their current forms or balances."));
@@ -281,6 +289,7 @@ void UOGNativeAcquisitionPlanWidget::ShowResults()
             Text(FString::Printf(TEXT("Shared draw %lld · %d since top rarity%s"),State.TotalPulls,State.PullsSinceTopRarity,
                 State.bFeaturedGuarantee?TEXT(" · featured guarantee held"):TEXT("")));
         else Text(TEXT("This draw did not advance shared pity."));
+        UOGNativeAcquisitionModelWidget::Offer(*WidgetTree,*Body,Core.Get(),Owner,Result,ResultCameras);
     }
     if (Page.NextOlderOrdinal>0) Button(TEXT("OLDER DRAWS"),TEXT("older-results"));
 }
@@ -387,6 +396,7 @@ void UOGNativeAcquisitionPlanWidget::ReturnToList()
 bool UOGNativeAcquisitionPlanWidget::HandleBack()
 {
     if (bBusy) return true;
+    if (ResultCameras && ResultCameras->CloseActive()) return true;
     if (bRunning)
     { bRunning=bManualDraw=false; Feedback=TEXT("Drawing paused. All completed draws are saved."); }
     else if (HistoryPage.Plan.IsValid()) HistoryPage={};
@@ -399,6 +409,7 @@ bool UOGNativeAcquisitionPlanWidget::HandleBack()
 void UOGNativeAcquisitionPlanWidget::Rebuild()
 {
     if (!Body) return;
+    FOGAcquisitionCameraGroup::Release(ResultCameras);
     ++ViewSerial; Body->ClearChildren(); ProgressText=SpendingText=nullptr;
     Choices.Reset(); Rarities.Reset();
     if (bResetScroll) { if (PageScroll) PageScroll->ScrollToStart(); SetKeyboardFocus(); bResetScroll=false; }
@@ -420,7 +431,7 @@ void UOGNativeAcquisitionPlanWidget::Rebuild()
         ProgressText=Line(); SpendingText=Line(); RefreshProgress();
         if (!RecentResults.IsEmpty())
         {
-            const auto& Latest=RecentResults[0];
+            const auto Latest=RecentResults[0];
             auto* Card=WidgetTree->ConstructWidget<UVerticalBox>();
             auto* Caption=WidgetTree->ConstructWidget<UTextBlock>();
             Caption->SetText(FText::FromString(ResultCaption(Latest)+TEXT("\nPaid ")+LexToString(Latest.PaymentAmount)+
@@ -428,6 +439,8 @@ void UOGNativeAcquisitionPlanWidget::Rebuild()
             FOGNativeUiStyle::StyleText(*Caption,EOGNativeTextRole::Heading);
             Caption->SetJustification(ETextJustify::Center); Caption->SetAutoWrapText(true);
             Card->AddChildToVerticalBox(Caption)->SetPadding(FMargin(12,18));
+            if (!bRunning && !bReviewCancel)
+                UOGNativeAcquisitionModelWidget::Offer(*WidgetTree,*Card,Core.Get(),Owner,Latest,ResultCameras);
             Body->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,Card,EOGNativeSurface::Hero))->SetPadding(FMargin(0,12));
             if (!bArchiveOnly && !bRunning && !bReviewCancel && Latest.ManifestationId.IsValid())
                 Button(TEXT("OPEN LATEST OWNED COPY"),TEXT("open-copy"));
@@ -612,6 +625,8 @@ void UOGNativeAcquisitionPlanWidget::Invoke(const FString& Action,uint64 Generat
     if (bBusy || bSuspended || Generation!=ViewSerial ||
         (bRefresh && Action!=TEXT("pause") && Action!=TEXT("close"))) return;
     if (Action==TEXT("close")) { Close(); return; }
+    if (ResultCameras) ResultCameras->CloseActive();
+    if (Generation!=ViewSerial || bBusy || bSuspended) return;
     FString Error; if (!Resolve(Error)) { Release(); return; }
     if (Action==TEXT("plans")) ReturnToList();
     else if (Action==TEXT("newer-plans") && SavedStart>0) SavedStart=FMath::Max(0,SavedStart-PlanPageSize);

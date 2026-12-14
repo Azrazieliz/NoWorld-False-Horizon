@@ -86,6 +86,26 @@ bool ReadProfile(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGDoma
 }
 }
 
+bool FOGIntelligenceDomainConceptContext::CanInspect(IOGWorldStore& Store,const FOGEntityId& Perspective,
+    const FOGDomainCoreRecord& Core,int64 Tick,bool& Allowed,FString& Error)
+{
+    Allowed=false;
+    if (!Perspective.IsValid() || !Core.CoreId.IsValid() || Core.CreatedWorldTick<0 || Core.CreatedWorldTick>Tick ||
+        Core.Lifecycle==EOGDomainCoreLifecycle::Broken || Core.Lifecycle==EOGDomainCoreLifecycle::Absorbed ||
+        !Core.ControllerRulerId.IsValid() || !Core.TerritoryId.IsValid()) return true;
+    FOGTerritoryEffectiveControlResult Control;
+    if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(Core.TerritoryId,Tick,Control,Error))
+    { Error=TEXT("Current Domain authority could not be inspected."); return false; }
+    if (!Control.EffectiveRulerIds.Contains(Core.ControllerRulerId)) return true;
+    Allowed=Core.ControllerRulerId==Perspective;
+    // Match CoreExecution::Controls exactly. The canonical sovereign grant
+    // runs from the acting perspective to the effective Core controller.
+    if (!Allowed && !FOGSovereigntyService(Store).HasDelegatedPermission(Perspective,
+        Core.ControllerRulerId,Core.TerritoryId,TEXT("domain"),Tick,Allowed,Error))
+    { Error=TEXT("Current Domain authority could not be inspected."); return false; }
+    return true;
+}
+
 bool FOGIntelligenceDomainConceptContext::Project(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
     const FOGEntityId& Perspective,int64 Tick,int32 MaximumCoresExamined,int32 MaximumConcepts,
     int32 MaximumEvidenceBytes,FObject& Out,FString& Error)
@@ -120,19 +140,9 @@ bool FOGIntelligenceDomainConceptContext::Project(IOGWorldStore& Store,FOGOption
         ++CoresExamined; FOGDomainCoreRecord Core;
         if (!Store.TryReadDomainCore(CoreId,Found,Core,Error))
         { Error=TEXT("Current Domain authority could not be inspected."); return false; }
-        if (!Found || Core.CoreId!=CoreId || Core.CreatedWorldTick<0 || Core.CreatedWorldTick>Tick ||
-            Core.Lifecycle==EOGDomainCoreLifecycle::Broken || Core.Lifecycle==EOGDomainCoreLifecycle::Absorbed ||
-            !Core.ControllerRulerId.IsValid() || !Core.TerritoryId.IsValid()) continue;
-        FOGTerritoryEffectiveControlResult Control;
-        if (!FOGTerritoryControlService(Store).EvaluateEffectiveControl(Core.TerritoryId,Tick,Control,Error))
-        { Error=TEXT("Current Domain authority could not be inspected."); return false; }
-        if (!Control.EffectiveRulerIds.Contains(Core.ControllerRulerId)) continue;
-        bool Allowed=Core.ControllerRulerId==Perspective;
-        // Match CoreExecution::Controls exactly. The canonical sovereign grant
-        // runs from the acting perspective to the effective Core controller.
-        if (!Allowed && !FOGSovereigntyService(Store).HasDelegatedPermission(Perspective,
-            Core.ControllerRulerId,Core.TerritoryId,TEXT("domain"),Tick,Allowed,Error))
-        { Error=TEXT("Current Domain authority could not be inspected."); return false; }
+        if (!Found || Core.CoreId!=CoreId) continue;
+        bool Allowed=false;
+        if (!CanInspect(Store,Perspective,Core,Tick,Allowed,Error)) return false;
         if (!Allowed) continue;
 
         FOGContentId ProfileId; FObject Provenance; TUniquePtr<FOGDefinitionConsumerLease> Source;

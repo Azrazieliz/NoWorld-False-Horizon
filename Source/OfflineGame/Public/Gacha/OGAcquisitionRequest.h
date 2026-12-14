@@ -8,6 +8,11 @@
 class OFFLINEGAME_API FOGAcquisitionRequest
 {
 public:
+    /** Presentation only. Unlike historical Read, requires the acquired copy
+     * to remain live, under the original owner and in the recorded form.
+     * Neither missing evidence nor a subsequent transfer changes history. */
+    static bool ReadCurrentResultCopy(IOGWorldStore& Store,const FOGEntityId& Ruler,
+        const FOGGachaPullResult& Result,int64 Tick,FOGCharacterManifestationRecord& Out,FString& Error);
     static FOGEntityId PlanResult(const FOGEntityId& Plan,int64 Ordinal);
     static FOGEntityId Identity(const FOGContentId& Banner,const FOGEntityId& Ruler,int64 Seed,int32 Count,
         const FString& Confirmation,const FOGContentId& Ticket,const FOGContentId& Designation);

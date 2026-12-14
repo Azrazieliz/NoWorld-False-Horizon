@@ -723,15 +723,18 @@ def common_functions():
                 or_(get(var("slot"), "/allow_repeated_selections", False), compare("eq", length(var("selected")), length(unique(var("selected"))))),
                 all_(var("selected"), "member", compare("in", var("member"), var("choices")))))))))
     f["nw.node-admitted"] = function(["context", "node"], compare("gt", length(filter_(
-        get(var("context"), "/operators"), "operation", and_(
+        get(var("context"), "/operators"), "operation", branch(and_(
             compare("eq", get(var("operation"), "/id"), get(var("node"), "/operator")),
+            or_(compare("eq", get(var("operation"), "/construction_admission_id", ""), const("")),
+                compare("eq", get(var("operation"), "/construction_admission_id", ""),
+                    get(var("node"), "/content_bindings/grammar", "missing")))),
             all_(const([["slots", "bindings", True], ["party_slots", "party_bindings", False],
                 ["content_slots", "content_bindings", True], ["technique_slots", "technique_bindings", False],
                 ["concept_slots", "concept_bindings", False]]), "role", call("nw.bindings-admitted",
                     at(var("operation"), at(var("role"), const(0))),
                     at(merge(const({"bindings": {}, "party_bindings": {}, "content_bindings": {}, "technique_bindings": {}, "concept_bindings": {}}),
                         var("node")), at(var("role"), const(1))),
-                    at(var("role"), const(2)), get(var("node"), "/bindings")))))), const(0)))
+                    at(var("role"), const(2)), get(var("node"), "/bindings"))), const(False)))), const(0)))
     f["nw.graph-order"] = function(["nodes"], bind([
         ("nodes", bounded(var("nodes"), const(LIMITS["graph_nodes"]), "noworld-bounded-causal-graph")),
         ("ids", map_(var("nodes"), "node", get(var("node"), "/id"))),
@@ -789,6 +792,7 @@ def common_functions():
         perspective=get(var("context"), "/perspective"), perspective_id=get(var("context"), "/perspective_id"),
         evidence=call("nw.evidence", var("context")),
         identity_context=call("nw.identity-context", var("context")),
+        mechanical_inventions=call("nw.mechanical-trials", var("context")),
         personal_possibilities=call("nw.personal-possibilities", var("context")),
         possible_actions=get(var("action_frontier"), "/values"),
         causal_courses=call("nw.course-options", var("context"), var("action_frontier")),
@@ -864,6 +868,7 @@ def evaluation_functions():
             compare("eq", get(proposal, "/context_stamp"), get(ctx, "/context_stamp"))), const(True), "noworld-source-bound-creative-result")),
         ("nodes", call("nw.graph-order", bounded(get(proposal, "/nodes"), get(ctx, "/work_envelope/maximum_plan_nodes"), "noworld-admitted-plan-work-envelope"))),
         ("native", require(all_(var("nodes"), "node", has_native), const(True), "noworld-only-actual-native-operands")),
+        ("mechanical_choice", call("nw.mechanical-choice", proposal, var("analysis"))),
         ("intentions", bounded(get(proposal, "/continuity/entries", []), get(ctx, "/work_envelope/maximum_continuity_entries", 0),
             "noworld-admitted-private-intentions")),
         ("continuity", require(and_(
@@ -886,6 +891,7 @@ def evaluation_functions():
         ("intention", require(call("nw.intention-admitted", ctx, proposal, var("analysis")),
             const(True), "noworld-private-courses-require-two-personally-grounded-alternatives")),
     ], record(structurally_admissible=const(True), canonical_execution_performed=const(False),
+        mechanical_choice=var("mechanical_choice"),
         semantic_acceptance=const("requires-independent-acquired-critic"), ordered_nodes=var("nodes"), truth_conflicts=var("conflicts")))
     return {"nw.evaluate-proposal": function(["context", "proposal", "analysis"], body)}
 
@@ -1182,6 +1188,18 @@ def creative_program(responsibility, operation="propose"):
         if responsibility in CHARACTER_AUTHORS:
             dimensions.extend(["identity_lineage", "distinct_individual_history", "version_and_reference_fidelity"])
         review_dimensions = const(dimensions)
+        if responsibility in ("power_development", "domain_construction"):
+            choice = get(var("evaluation"), "/mechanical_choice", {})
+            invention = compare("ne", choice, const({}))
+            review_dimensions = branch(invention, const(dimensions + [
+                "native_compilation_evidence", "actual_earned_inputs_and_lineage", "cost_and_loss",
+                "separate_qualification_from_acquisition", "no_player_override"]), review_dimensions)
+            accepted_proposal = branch(invention, merge(var("proposal"), record(construction_review=record(
+                schema=const("noworld.construction-review.v1"),
+                candidate_id=get(choice, "/node/id"), inquiry_stamp=get(choice, "/inquiry_stamp"),
+                inquiry_index_exact=get(choice, "/inquiry_index_exact"),
+                proposal_digest=digest("noworld-original-proposal", var("proposal")),
+                critic_digest=digest("noworld-construction-critical-response", var("criticism"))))), accepted_proposal)
         if responsibility in CHARACTER_AUTHORS:
             review_dimensions = branch(any_item(get(var("analysis"), "/identity_context/visible_designs", [])),
                 const(dimensions + ["declared_not_historical", "counterpart_not_alias", "conflicting_references_unresolved"]),

@@ -1,4 +1,6 @@
 #include "Intelligence/OGIntelligenceOutcomeFeedback.h"
+#include "Intelligence/OGIntelligenceDomainConceptContext.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "Persistence/OGWorldStore.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Dom/JsonObject.h"
@@ -49,6 +51,8 @@ bool ExplicitlyLinked(const FOGWorldEvent& Cause,const FObject& Body,const FOGEn
     return Id(Body,TEXT("cause_event_id"))==Node || Id(Body,TEXT("cause_event_id"))==Effect ||
         Id(Body,TEXT("request_id"))==Request;
 }
+
+#include "OGInventionOutcome.inl"
 }
 
 bool FOGIntelligenceOutcomeFeedback::ProjectNode(IOGWorldStore& Store,const FOGEntityId& Node,
@@ -74,6 +78,8 @@ bool FOGIntelligenceOutcomeFeedback::ProjectNode(IOGWorldStore& Store,const FOGE
     int64 Count=0;
     if (!Body->HasField(TEXT("effect_count_exact")))
     {
+        if (Body->HasField(TEXT("construction_inquiry_id")))
+            return Fail(Error,TEXT("A reviewed construction requires complete effect evidence."));
         // Legacy node receipt proves acceptance only, not the complete effect set.
         Out->SetBoolField(TEXT("effect_coverage_complete"),false);
         Out->SetStringField(TEXT("coverage_reason"),TEXT("legacy_receipt_without_effect_count"));
@@ -85,6 +91,8 @@ bool FOGIntelligenceOutcomeFeedback::ProjectNode(IOGWorldStore& Store,const FOGE
     const TArray<TSharedPtr<FJsonValue>>* Kinds=nullptr;
     if (!Body->TryGetArrayField(TEXT("effect_kinds"),Kinds) || Kinds->Num()!=Count)
         return Fail(Error,TEXT("Canonical node receipt lacks its exact ordered effect kinds."));
+    if (Body->HasField(TEXT("construction_inquiry_id")) && Count!=1)
+        return Fail(Error,TEXT("An independently reviewed construction has exactly one paid operation."));
     FObject CauseBody;
     if (CurrentCause)
     {
@@ -144,7 +152,14 @@ bool FOGIntelligenceOutcomeFeedback::ProjectNode(IOGWorldStore& Store,const FOGE
             Row->SetArrayField(TEXT("created_entity_ids"),Ids);
             Row->SetBoolField(TEXT("created_entity_ids_complete"),Ids.Num()==Created->Num());
         }
-        if (Kind==TEXT("shipment") || Kind==TEXT("dispatch") || Kind==TEXT("project"))
+        if (Body->HasField(TEXT("construction_inquiry_id")))
+        {
+            FObject Result;
+            if (!ConstructionOutcome::Read(Store,Parent,Body,Receipt,Details,Request,Kind,bWorldAuthor,Tick,Result,Error))
+                return Fail(Error,TEXT("A paid invention lacks its current, exact inquiry and native settlement lineage."));
+            Row->SetObjectField(TEXT("realized_result"),Result);
+        }
+        else if (Kind==TEXT("shipment") || Kind==TEXT("dispatch") || Kind==TEXT("project"))
         {
             const TArray<TSharedPtr<FJsonValue>>* Created=nullptr; FString Text; FGuid G;
             if (Details->TryGetArrayField(TEXT("created_entity_ids"),Created) && Created && Created->Num()==1 &&

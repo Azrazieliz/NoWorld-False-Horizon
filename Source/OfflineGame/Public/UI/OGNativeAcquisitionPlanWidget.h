@@ -15,6 +15,7 @@ class UScrollBox;
 class UOGGameCoreSubsystem;
 class IOGWorldStore;
 class UOGNativeAcquisitionPlanWidget;
+struct FOGAcquisitionCameraGroup;
 
 UCLASS()
 class OFFLINEGAME_API UOGAcquisitionPlanButton : public UButton
@@ -84,6 +85,7 @@ private:
     FOGAcquisitionResultPage HistoryPage;
     TArray<FOGAcquisitionPlanView> Saved;
     TArray<FOGGachaPullResult> RecentResults;
+    TSharedPtr<FOGAcquisitionCameraGroup> ResultCameras;
     TMap<FString,FString> Inputs;
     TMap<FName,TMap<FString,FOGContentId>> Choices;
     TMap<FString,FName> Rarities;

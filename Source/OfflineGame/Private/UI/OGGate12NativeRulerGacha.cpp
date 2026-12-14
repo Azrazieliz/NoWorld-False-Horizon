@@ -1,5 +1,6 @@
 #include "UI/OGGate12NativeRulerWidget.h"
 #include "UI/OGNativeAcquisitionPlanWidget.h"
+#include "UI/OGNativeAcquisitionModelWidget.h"
 #include "UI/OGGate12CharacterVisualCatalog.h"
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGNativeUiContent.h"
@@ -139,6 +140,7 @@ bool UOGGate12NativeRulerWidget::AdvanceGachaReveal()
 
 void UOGGate12NativeRulerWidget::ReleaseGachaArtwork()
 {
+    FOGAcquisitionCameraGroup::Release(GachaResultCameras);
     for (const auto& Image:LeasedGachaArtwork)
         if (Image.IsValid()) Image->SetBrush(FSlateBrush());
     LeasedGachaArtwork.Reset();
@@ -612,7 +614,7 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
         else if (bGachaResultsExpanded&&!GachaSavedResults.IsEmpty())
         {
             const bool Playing=GachaRevealEndsAt>0.0;
-            const auto& Results=GachaSavedResults;
+            const auto Results=GachaSavedResults;
             AddMessage(Rows,Playing?TEXT("SUMMON RESULTS"):TEXT("ACQUISITION COMPLETE"),28,Main);
             if (Playing)
                 AddMessage(Rows,FString::Printf(TEXT("%d / %d"),FMath::Min(
@@ -650,7 +652,11 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
                 AddMessage(Card,Name(R.IdentityId),23,Main);
                 AddMessage(Card,R.bDuplicateIdentity?TEXT("INDEPENDENT COPY"):TEXT("NEW IDENTITY"),17,GachaMuted);
                 if (!Playing && R.ManifestationId.IsValid())
+                {
+                    UOGNativeAcquisitionModelWidget::Offer(*WidgetTree,*Card,GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>(),
+                        GachaContextRulerId,R,GachaResultCameras);
                     AddAction(Card,TEXT("OPEN OWNED COPY"),TEXT("gacha-copy/")+R.ManifestationId.ToString());
+                }
                 auto* Surface=FOGNativeUiStyle::Surface(*WidgetTree,Card,EOGNativeSurface::Hero);
                 Rows->AddChildToVerticalBox(Surface)->SetPadding(FMargin(0,12));
                 if (Playing) { GachaAnimatedReveal=Surface; GachaAnimatedReveal->SetRenderOpacity(.22f); }
@@ -667,12 +673,14 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
 void UOGGate12NativeRulerWidget::HandleGachaAction(const FString& Action,UOGGate12RulerSessionSubsystem& Session)
 {
     if (bGachaCommandInFlight||Session.CurrentDestination!=EOGRulerPrimaryDestination::Gacha||!Session.IsBoundToStoredRuler()) return;
+    if (Action==TEXT("gacha-overlay-close") && GachaResultCameras && GachaResultCameras->CloseActive()) return;
     auto* Hud=AcquisitionHud(*this);FString Error;
     const bool Archive=Action==TEXT("gacha-plan-history");
     if (!Hud && !Archive && Action!=TEXT("gacha-history-toggle") && Action!=TEXT("gacha-overlay-close"))
     {GachaFeedback=TEXT("Acquisition is unavailable.");BuildCurrentPage();return;}
     if (Action==TEXT("gacha-plan") || Archive)
     {
+        if (GachaResultCameras) GachaResultCameras->CloseActive();
         // History is independent of today's installed schedules. For a new
         // plan never expose locked Heroic rows from the unfiltered catalog.
         FOGGachaBannerDefinition Offer;

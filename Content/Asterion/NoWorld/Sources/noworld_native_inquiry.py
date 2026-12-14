@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from asterion.owned.resolver_native import (
     const, var, record, array, get, at, bind, call, compare, branch,
-    map_, filter_, concat, merge, unique, function,
+    map_, filter_, concat, merge, unique, require, function,
 )
 from asterion.owned.construction_native import fold, flat, and_, or_, all_, range_
 from asterion.owned.production_native import integer, length
@@ -47,18 +47,26 @@ def inquiry_functions():
     f["nw.inquiry-node"] = function(["node"], record(**{
         name: get(var("node"), "/" + name, {}) for name in
         ("id", "operator", "bindings", "party_bindings", "content_bindings", "technique_bindings", "concept_bindings")}))
-    f["nw.selected-input-count"] = function(["node", "kind"], branch(compare("eq", kind, const("dispatch")),
+    # Dynamic input groups can carry source-fixed primitive selections.
+    # Charge them to the same aggregate native allowance as the host does.
+    recipe = filter_(get(context, "/operators"), "op", and_(
+        compare("eq", get(var("op"), "/id"), get(var("node"), "/operator", "")),
+        compare("eq", get(var("op"), "/construction_admission_id", ""),
+            get(var("node"), "/content_bindings/grammar", "missing"))))
+    fixed = branch(compare("eq", length(recipe), const(1)), get(at(recipe, const(0)), "/fixed_input_count"),
+                   length(keys(get(var("node"), "/bindings", {}))))
+    f["nw.selected-input-count"] = function(["node", "kind", "context"], branch(compare("eq", kind, const("dispatch")),
         length(get(var("node"), "/participant_ids", [])),
         fold(keys(get(var("node"), "/concept_bindings", {})), "role",
             fold(keys(get(var("node"), "/technique_bindings", {})), "role",
-                branch(compare("eq", kind, const("development")), length(keys(get(var("node"), "/bindings", {}))), const(0)),
+                branch(compare("eq", kind, const("development")), fixed, const(0)),
                 integer("add", var("acc"), length(at(get(var("node"), "/technique_bindings"), var("role"))))),
             integer("add", var("acc"), length(at(get(var("node"), "/concept_bindings"), var("role")))))))
-    f["nw.inquiry-budget"] = function(["candidates", "contract", "kind"], bind([
+    f["nw.inquiry-budget"] = function(["candidates", "contract", "kind", "context"], bind([
         ("maximum_inputs", branch(compare("eq", kind, const("dispatch")), get(var("contract"), "/maximum_participant_selections"),
             get(var("contract"), "/maximum_selected_inputs"))),
         ("picked", fold(var("candidates"), "candidate", record(values=const([]), input_count=const(0)), bind([
-            ("prior", var("acc")), ("inputs", call("nw.selected-input-count", var("candidate"), kind)),
+            ("prior", var("acc")), ("inputs", call("nw.selected-input-count", var("candidate"), kind, context)),
         ], branch(and_(compare("lt", length(get(var("prior"), "/values")), get(var("contract"), "/maximum_candidates")),
             compare("le", integer("add", get(var("prior"), "/input_count"), var("inputs")), var("maximum_inputs"))),
             record(values=concat(get(var("prior"), "/values"), array(var("candidate"))),
@@ -106,7 +114,7 @@ def inquiry_functions():
             ("frontier", call("nw.inquiry-frontier", context, kind)),
             ("evaluated", unique(flat(map_(var("history"), "entry", map_(get(var("entry"), "/request/candidates", []), "candidate", get(var("candidate"), "/id")))))),
             ("pending", filter_(get(var("frontier"), "/values"), "candidate", not_(compare("in", get(var("candidate"), "/id"), var("evaluated"))))),
-            ("picked", call("nw.inquiry-budget", var("pending"), var("contract"), kind)),
+            ("picked", call("nw.inquiry-budget", var("pending"), var("contract"), kind, context)),
             ("available", and_(compare("eq", length(var("legacy")), const(0)),
                 compare("lt", var("count"), get(var("contract"), "/maximum_inquiries_per_context")),
                 compare("gt", length(var("picked")), const(0)))),
@@ -116,6 +124,38 @@ def inquiry_functions():
             canonical_execution_performed=const(False), future_prediction=const(False),
             request=record(schema=get(var("contract"), "/schema"), job_id=get(context, "/job_id"),
                 context_stamp=get(context, "/context_stamp"), candidates=var("picked")))))))
+    # Bind the native qualification to its exact *ordered* input roles. A
+    # creative producer may choose an examined construction or decline it;
+    # swapping one ingredient invalidates the choice, even at the same cost.
+    proposal, trial, item = var("proposal"), var("trial"), var("item")
+    recipe_ops = filter_(get(context, "/operators"), "op",
+        compare("ne", get(var("op"), "/construction_admission_id", ""), const("")))
+    request_rows = filter_(get(trial, "/request/candidates", []), "candidate", and_(
+        compare("eq", get(item, "/id"), get(var("candidate"), "/id")),
+        compare("in", get(var("candidate"), "/operator", ""), var("operator_ids"))))
+    joined = map_(request_rows, "candidate", record(
+        node=merge(var("candidate"), record(after=const([]))),
+        qualification=item, inquiry_stamp=get(trial, "/context_stamp"),
+        inquiry_index_exact=get(trial, "/inquiry_index_exact")))
+    f["nw.mechanical-trials"] = function(["context"], bind([
+        ("operator_ids", unique(map_(recipe_ops, "op", get(var("op"), "/id")))),
+        ("history", concat(call("nw.inquiry-history", context, const("development")),
+                           call("nw.inquiry-history", context, const("domain")))),
+        ("trials", flat(map_(var("history"), "trial", flat(map_(
+            get(trial, "/construction_evidence/candidates", []), "item", joined))))),
+    ], record(operators=var("operator_ids"), trials=var("trials"),
+        qualified=filter_(var("trials"), "row", get(var("row"), "/qualification/qualified_now", False)),
+        acquisition_granted=const(False), prediction=const(False))))
+    mechanical = get(var("analysis"), "/mechanical_inventions", {})
+    chosen = filter_(get(proposal, "/nodes", []), "node",
+        compare("in", get(var("node"), "/operator"), get(mechanical, "/operators", [])))
+    match = filter_(get(mechanical, "/qualified", []), "candidate",
+        compare("eq", array(get(var("candidate"), "/node")), get(proposal, "/nodes")))
+    f["nw.mechanical-choice"] = function(["proposal", "analysis"], branch(
+        compare("eq", length(chosen), const(0)), const({}),
+        require(and_(compare("eq", length(match), const(1)),
+                     not_(compare("in", const("construction_review"), keys(proposal)))),
+            at(match, const(0)), "noworld-mechanical-choice-needs-exact-current-qualification")))
     # Exact constraint satisfaction over real current native qualification.
     # The source owns its priorities; this introduces no numerical utility,
     # price, damage weight, success probability or semantic competence claim.

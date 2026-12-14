@@ -15,4 +15,10 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
 // Supply only a payload returned by Project for this exact receipt and owner.
 FOGEntityId PerceivedSource(const FOGWorldEvent& Event,const TSharedPtr<FJsonObject>& Visible);
 bool CanChangeDecision(FName Type);
+
+// A development journal proves an act, not public access to the recipe,
+// protected rank history or why another individual contemplated an act.
+// For these receipts even a World-author context gets no raw evidence.
+bool IsDevelopmentRecord(FName Type);
+bool LimitDevelopment(FName Type,const TSharedPtr<FJsonObject>& Raw,TSharedPtr<FJsonObject>& Out);
 }

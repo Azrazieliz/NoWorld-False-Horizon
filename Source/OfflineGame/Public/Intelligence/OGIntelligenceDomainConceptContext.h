@@ -6,6 +6,7 @@
 class IOGWorldStore;
 class FOGOptionalPackageHost;
 class FJsonObject;
+struct FOGDomainCoreRecord;
 
 /** Read-only operands for the actual Domain constructor. Only a current
  * effective controller or the canonical executor's sovereign domain permission
@@ -19,6 +20,10 @@ class FJsonObject;
 class OFFLINEGAME_API FOGIntelligenceDomainConceptContext
 {
 public:
+    /** The caller supplies the currently read Core in its canonical read
+     * boundary. A receipt about an older controller is not sufficient. */
+    static bool CanInspect(IOGWorldStore& Store,const FOGEntityId& Perspective,
+        const FOGDomainCoreRecord& Core,int64 Tick,bool& Allowed,FString& Error);
     static bool Project(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
         const FOGEntityId& Perspective,int64 Tick,int32 MaximumCoresExamined,
         int32 MaximumConcepts,int32 MaximumEvidenceBytes,

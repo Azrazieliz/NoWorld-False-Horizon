@@ -1,4 +1,5 @@
 #include "Intelligence/OGIntelligenceDefinition.h"
+#include "OGKnownInvention.h"
 #include "Intelligence/OGAsterionNativeHost.h"
 #include "Dom/JsonObject.h"
 #include "Misc/Paths.h"
@@ -209,6 +210,7 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
             !FOGStrategicRuleExecution::ValidatePredicate(Op.RequirementsJson,Error) ||
             !FOGStrategicRuleExecution::ValidatePredicate(Op.PostconditionsJson,Error))
         { if (Error.IsEmpty()) Error=TEXT("Intelligence gameplay operators need distinct IDs, meaning and canonical pre/postconditions."); return false; }
+        if (!OGKnownInvention::ValidateTemplate(*this,Op,Error)) return false;
         Names.Add(Op.OperatorId); TSet<FName> Slots;
         for (const auto& Slot:Op.Slots)
         {

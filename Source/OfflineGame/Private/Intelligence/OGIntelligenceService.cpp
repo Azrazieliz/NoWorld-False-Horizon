@@ -4,6 +4,7 @@
 #include "OGIdentityPerspective.h"
 #include "OGNarrativeBelief.h"
 #include "World/OGIndividualObservation.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "Narrative/OGNarrativeChronicle.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "Intelligence/OGIntelligenceContinuityService.h"
@@ -12,6 +13,7 @@
 #include "Combat/OGCombatIntentKnowledge.h"
 #include "OGGroundedTurnPreference.h"
 #include "OGPersonalAgency.h"
+#include "OGKnownInvention.h"
 #include "Intelligence/OGDispatchCandidateEvaluation.h"
 #include "Intelligence/OGIntelligenceLearnedTechniqueContext.h"
 #include "Intelligence/OGIntelligenceMemoryContext.h"
@@ -867,9 +869,17 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     Cause->SetStringField(TEXT("event_type"),Event.EventType.ToString()); Cause->SetStringField(TEXT("world_tick"),LexToString(Event.WorldTick));
     if (D.Perspective==EOGIntelligencePerspective::WorldAuthor)
     {
+        bool PrivateDevelopment=false;
         if (IdentityEvent)
         {
             if (!Identities.ForLinkedEvent(Event,Cause,Error)) return false;
+        }
+        else if (OGIndividualObservation::IsDevelopmentRecord(Event.EventType))
+        {
+            FObject Raw,Public;
+            if (!Parse(Event.PayloadJson,Raw,Error)) return false;
+            PrivateDevelopment=OGIndividualObservation::LimitDevelopment(Event.EventType,Raw,Public);
+            Cause->SetStringField(TEXT("canonical_payload_json"),PrivateDevelopment?Json(Public):Event.PayloadJson);
         }
         else if (Event.EventType==TEXT("object_action_applied") ||
             Event.PayloadJson.Contains(TEXT("participant_experience_seals"),ESearchCase::CaseSensitive))
@@ -882,7 +892,8 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         }
         else Cause->SetStringField(TEXT("canonical_payload_json"),Event.PayloadJson);
         if (Event.PrimaryEntity.IsValid()) Participants.Add(Event.PrimaryEntity);
-        for (const auto& Id:Event.RelatedEntities) if (Id.IsValid()) Participants.Add(Id);
+        if (!PrivateDevelopment)
+            for (const auto& Id:Event.RelatedEntities) if (Id.IsValid()) Participants.Add(Id);
     }
     else if (Witnessed) Cause->SetObjectField(TEXT("own_witnessed_facts"),Witnessed);
     else if (OwnResult) Cause->SetObjectField(TEXT("own_action_result"),OwnResult);
@@ -986,9 +997,25 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         Out->SetObjectField(TEXT("owned_domain_concepts"),Domains);
     }
     TArray<TSharedPtr<FJsonValue>> Operations;
-    for (const auto& Op:D.Operators)
+    TArray<OGKnownInvention::FBinding> Variants;
+    if (!OGKnownInvention::Project(Store,D,Perspective,Tick,Content,Variants,Error)) return false;
+    if (!OGKnownInvention::HasDiscoveryCause(D,Perspective,Event,Content,Variants))
+    { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
+    for (const auto& Variant:Variants)
     {
+        const auto& Op=Variant.Source();
         auto O=MakeShared<FJsonObject>(); O->SetStringField(TEXT("id"),Op.OperatorId.ToString());
+        if (Variant.Specialized)
+        {
+            O->SetStringField(TEXT("construction_admission_id"),Variant.Admission);
+            O->SetStringField(TEXT("construction_actor_proof"),Variant.ActorProof);
+            O->SetNumberField(TEXT("fixed_input_count"),Variant.FixedInputs);
+        }
+        const auto EligibleCore=[&](const FObject& Row)
+        {
+            return !Variant.IsConcept() || (Row->GetStringField(TEXT("profile_id"))==Variant.Profile &&
+                Id(Row,TEXT("controller_id"))!=Variant.Local);
+        };
         O->SetStringField(TEXT("meaning"),Op.Meaning.ToString()); O->SetBoolField(TEXT("repeatable"),Op.bRepeatable);
         TArray<TSharedPtr<FJsonValue>> Effects;
         for (const auto& Effect:Op.Effects) Effects.Add(MakeShared<FJsonValueString>(Effect.Kind.ToString()));
@@ -1035,6 +1062,9 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
                 const auto P=Person->AsObject(); const auto Candidate=Id(P,TEXT("id"));
                 if (P->GetStringField(TEXT("kind"))!=Slot.EntityKind.ToString()) continue;
                 const bool Self=Candidate==Perspective && Slot.bAllowPerspective;
+                // Controlled cores must be nominated by their exact current
+                // operation profile, not merely mentioned by a known fact.
+                if (Variant.Specialized && !Self) continue;
                 bool KnownSlot=Slot.KnowledgeFactKeys.IsEmpty() && D.Perspective==EOGIntelligencePerspective::WorldAuthor;
                 for (const auto& F:Known) if (F->AsObject()->GetStringField(TEXT("subject"))==Candidate.ToString() &&
                     Slot.KnowledgeFactKeys.Contains(FName(*F->AsObject()->GetStringField(TEXT("key"))))) KnownSlot=true;
@@ -1054,6 +1084,7 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
                 if (!Domains) { Error=TEXT("The controlled Core role lacks its actual Domain authority context."); return false; }
                 for (const auto& Core:Domains->GetArrayField(TEXT("cores")))
                 {
+                    if (!EligibleCore(Core->AsObject())) continue;
                     const FString CoreId=Core->AsObject()->GetStringField(TEXT("core_id"));
                     if (!Eligible.ContainsByPredicate([&](const auto& Value){return Value->AsString()==CoreId;})) Eligible.Add(MakeShared<FJsonValueString>(CoreId));
                 }
@@ -1086,7 +1117,8 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
             for (const auto& Value:Content)
             {
                 const auto Item=Value->AsObject();
-                if (Item->GetStringField(TEXT("definition_system"))!=Slot.DefinitionSystem.ToString() ||
+                if ((Variant.Specialized && Item->GetStringField(TEXT("admission_id"))!=Variant.Admission) ||
+                    Item->GetStringField(TEXT("definition_system"))!=Slot.DefinitionSystem.ToString() ||
                     (Slot.bFromCausalAdmissionOnly && (D.Perspective!=EOGIntelligencePerspective::WorldAuthor ||
                         Item->GetStringField(TEXT("availability_receipt_id"))!=Event.EventId.ToString()))) continue;
                 bool Matches=true;
@@ -1094,6 +1126,11 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
                     if (!Item->GetArrayField(TEXT("semantic_tags")).ContainsByPredicate([&](const auto& T){return T->AsString()==Tag.ToString();})) Matches=false;
                 if (Matches)
                 {
+                    // A discovered invention cannot be silently sent down
+                    // the ordinary no-input advancement route instead.
+                    if (!Variant.Specialized && Slot.DefinitionSystem==TEXT("character_advancement") &&
+                        D.Responsibility==TEXT("power_development") && Op.TechniqueSlots.IsEmpty() &&
+                        Item->GetObjectField(TEXT("meaning"))->HasField(TEXT("personal_construction"))) continue;
                     auto Candidate=MakeShared<FJsonValueString>(Item->GetStringField(TEXT("admission_id"))); Candidates.Add(Candidate);
                     if (D.bAllowDevelopmentInquiries && Slot.DefinitionSystem==TEXT("character_advancement"))
                     {
@@ -1141,6 +1178,7 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
             for (const auto& Value:Domains->GetArrayField(TEXT("cores")))
             {
                 const auto Core=Value->AsObject(); TArray<TSharedPtr<FJsonValue>> Concepts;
+                if (!EligibleCore(Core)) continue;
                 for (const auto& Part:Core->GetArrayField(TEXT("concepts")))
                 {
                     const FOGContentId Id(Part->AsObject()->GetStringField(TEXT("concept_id")));
@@ -1480,6 +1518,7 @@ struct FPlanNode
 {
     FString Id;
     const FOGIntelligenceGameplayOperator* Operator=nullptr;
+    OGKnownInvention::FBinding Invention;
     TMap<FName,FOGEntityId> Bindings;
     TMap<FName,TArray<FOGEntityId>> PartyBindings;
     TMap<FName,TArray<FOGEntityId>> ContentBindings;
@@ -1524,7 +1563,7 @@ bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObje
     TArray<FPlanNode>& OrderedPlan,FString& Error)
 {
     OrderedPlan.Reset();
-    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity"),TEXT("authorship"),TEXT("formal_evidence"),TEXT("turn_preference"),TEXT("personal_intent")},Error)) return false;
+    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity"),TEXT("authorship"),TEXT("formal_evidence"),TEXT("turn_preference"),TEXT("personal_intent"),TEXT("construction_review")},Error)) return false;
     FString Schema;
     if (!Proposal->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-proposal.v1"))
     { Error=TEXT("The intelligence result does not implement the installed NoWorld proposal contract."); return false; }
@@ -1545,10 +1584,17 @@ bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObje
         if (!Node.Operator || (!Node.Operator->bRepeatable && UsedOperators.Contains(Node.Operator->OperatorId)))
         { Error=TEXT("The proposed operation is unsupported or repeated without authored authority."); return false; }
         UsedOperators.Add(Node.Operator->OperatorId);
+        if (!OGKnownInvention::Select(D,*Node.Operator,Context,Row,Node.Invention,Error)) return false;
+        Node.Operator=&Node.Invention.Source();
         const FObject* Bindings=nullptr;
         if (!Row->TryGetObjectField(TEXT("bindings"),Bindings) || (*Bindings)->Values.Num()!=Node.Operator->Slots.Num())
         { Error=TEXT("The proposed operation does not bind exactly its declared participant roles."); return false; }
-        const auto* Operation=Available.FindByPredicate([&](const auto& O){return O->AsObject()->GetStringField(TEXT("id"))==Op;});
+        const auto* Operation=Available.FindByPredicate([&](const auto& O)
+        {
+            FString Admission;
+            O->AsObject()->TryGetStringField(TEXT("construction_admission_id"),Admission);
+            return O->AsObject()->GetStringField(TEXT("id"))==Op && Admission==Node.Invention.Admission;
+        });
         if (!Operation) return false;
         for (const auto& Slot:Node.Operator->Slots)
         {
@@ -1703,6 +1749,8 @@ int32 ComparePreferences(const TArray<bool>& Left,const TArray<bool>& Right)
     for (int32 I=0;I<Left.Num();++I) if (Left[I]!=Right[I]) return Left[I]?1:-1;
     return 0;
 }
+#include "OGInventionReview.inl"
+
 // Independently re-evaluate the exact native inquiry facts, selected operands
 // and source-owned goal. A source may reason about a partial frontier; it may
 // not relabel an unqualified choice, omit a better examined alternative or
@@ -1919,6 +1967,7 @@ bool ResolveOperands(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const UOG
     FObject& ContentEvidence,FObject& TechniqueEvidence,FString& Error)
 {
     Content.Reset(); ContentSequences.Reset();
+    if (!OGKnownInvention::Recheck(Store,D,Perspective,Node.Invention,Step.WorldTick,Error)) return false;
     ContentEvidence=MakeShared<FJsonObject>(); TechniqueEvidence=MakeShared<FJsonObject>();
     auto PartyEvidence=MakeShared<FJsonObject>();
     for (const auto& Slot:Node.Operator->PartySlots)
@@ -2019,6 +2068,8 @@ bool ResolveOperands(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const UOG
             const auto* Before=Previous.FindByPredicate(Matches); const auto* After=Now.FindByPredicate(Matches);
             if (!Before || !After || Canonical((*Before)->AsObject())!=Canonical((*After)->AsObject()))
             { Error=TEXT("The selected Core, actual Concept state or sovereign authority changed before this plan step."); return false; }
+            if (Node.Invention.IsConcept() && (*After)->AsObject()->GetStringField(TEXT("profile_id"))!=Node.Invention.Profile)
+            { Error=TEXT("The selected invention no longer belongs to the exact active Core profile."); return false; }
             SelectedCores.Add(Slot.Name,(*After)->AsObject());
         }
         for (const auto& Slot:Node.Operator->ConceptSlots)
@@ -2066,7 +2117,7 @@ bool CommandAuthority(IOGWorldStore& Store,const FOGEntityId& Actor,const FOGEnt
 }
 bool ResolveEffects(IOGWorldStore& Store,const FPlanNode& Node,const FOGStrategicRuleContext& C,
     const TMap<FName,FOGContentId>& Content,const TMap<FName,TArray<FOGContentId>>& ContentSequences,
-    TArray<FOGWorldStrategicEventEffect>& Effects,FObject& Receipt,FString& Error)
+    TArray<FOGWorldStrategicEventEffect>& Effects,const FObject& Receipt,FString& Error)
 {
     Effects.Reset();
     for (const auto& Source:Node.Operator->Effects)
@@ -2213,6 +2264,8 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     if (!Store.BeginTransaction(Error)) return false;
     bool Open=true;
     ON_SCOPE_EXIT { if (Open) { FString Ignored; Store.RollbackTransaction(Ignored); } };
+    FOGEntityId ConstructionInquiry;
+    if (!ReviewedInvention(Store,P,Tick,Proposal,Current,Nodes,Deterministic,ConstructionInquiry,Error)) return false;
     TArray<TSharedPtr<FJsonValue>> Applied;
     TMap<FString,FOGEntityId> AppliedNodes;
     for (const auto& Node:Nodes)
@@ -2243,6 +2296,17 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         Payload->SetStringField(TEXT("job_id"),P.JobId.ToString()); Payload->SetStringField(TEXT("thread_id"),P.ThreadId.ToString());
         Payload->SetStringField(TEXT("source_event_id"),P.SourceEventId.ToString()); Payload->SetStringField(TEXT("node_id"),Node.Id);
         Payload->SetStringField(TEXT("operator_id"),Node.Operator->OperatorId.ToString());
+        if (ConstructionInquiry.IsValid())
+        {
+            FOGWorldIndividualView Actor;
+            if (!FOGCharacterWorldStateService::ReadIndividualAt(Store,P.PerspectiveId,Tick,Actor,Error) ||
+                !Actor.bAvailable || !Actor.LifeId.IsValid() || Actor.EntityId!=P.PerspectiveId) return false;
+            const auto& Review=Proposal->GetObjectField(TEXT("construction_review"));
+            Payload->SetStringField(TEXT("construction_life_id"),Actor.LifeId.ToString());
+            Payload->SetStringField(TEXT("construction_inquiry_id"),ConstructionInquiry.ToString());
+            Payload->SetStringField(TEXT("construction_proposal_digest"),Review->GetStringField(TEXT("proposal_digest")));
+            Payload->SetStringField(TEXT("construction_critic_digest"),Review->GetStringField(TEXT("critic_digest")));
+        }
         Payload->SetStringField(TEXT("actor_id"),Step.ActorId.ToString()); Payload->SetStringField(TEXT("subject_id"),Step.SubjectId.ToString());
         Payload->SetStringField(TEXT("location_id"),Step.LocationId.ToString()); Payload->SetStringField(TEXT("target_id"),Step.TargetId.ToString());
         Payload->SetObjectField(TEXT("definition_provenance"),State->GetObjectField(TEXT("definition_provenance")));
@@ -2613,7 +2677,8 @@ bool FOGIntelligenceService::EvaluateDevelopmentInquiry(const FOGIntelligencePre
         {
             const auto Item=Entry->AsObject();
             return Item->GetStringField(TEXT("definition_system"))==TEXT("character_advancement") &&
-                Item->GetStringField(TEXT("definition_id"))==DefinitionId;
+                Item->GetStringField(TEXT("definition_id"))==DefinitionId && (!Node.Invention.Specialized ||
+                    Item->GetStringField(TEXT("admission_id"))==Node.Invention.Admission);
         });
         if (!AdmissionEntry) { Error=TEXT("The proposed developmental rule is outside its actual semantic discovery/admission."); return false; }
         const auto Admitted=(*AdmissionEntry)->AsObject(); FOGContentId RuleId;

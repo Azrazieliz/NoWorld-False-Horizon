@@ -1,6 +1,7 @@
 #include "Intelligence/OGIntelligenceContentDefinition.h"
 #include "OGNarrativeSourceTranscript.h"
 #include "OGCharacterLineage.h"
+#include "OGKnownInvention.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -17,6 +18,10 @@ bool UOGIntelligenceContentDefinition::ValidateDefinition_Implementation(FString
         if (!UOGDefinitionLibrary::ValidateUnambiguousJson(*Text,Error) ||
             !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(*Text),Object) || !Object)
         { if (Error.IsEmpty()) Error=TEXT("Semantic meaning must be an unambiguous structured object."); return false; }
+        if (Object->HasField(TEXT("personal_construction")) &&
+            (Text!=&DiscoveredMeaningJson || DiscoveryFactKeys.IsEmpty() ||
+             (Subject.System!=TEXT("character_advancement") && Subject.System!=TEXT("domain_profile"))))
+        { Error=TEXT("Personal construction requires the exact discoverable advancement or Core profile."); return false; }
         if (Object->HasField(TEXT("character_lineage")))
         {
             if (Text!=&WorldMeaningJson)
@@ -55,6 +60,12 @@ bool UOGIntelligenceContentDefinition::ValidateResolvedReferences(const FOGDefin
     auto* Definition=Cast<UOGReusableDefinition>(Resolve(Subject.System,Subject.Id));
     if (!Definition || Definition->System!=Subject.System || Definition->DefinitionId!=Subject.Id)
     { Error=TEXT("The semantic subject must resolve to its exact installed reusable gameplay definition."); return false; }
+    if (Subject.System==TEXT("character_advancement") || Subject.System==TEXT("domain_profile"))
+    {
+        TSharedPtr<FJsonObject> Discovered;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(DiscoveredMeaningJson),Discovered) ||
+            !OGKnownInvention::ValidateDeclaration(Discovered,Subject,Resolve,Error)) return false;
+    }
     if (Subject.System==TEXT("character_identity") || Subject.System==TEXT("character_version"))
     {
         TSharedPtr<FJsonObject> Meaning;

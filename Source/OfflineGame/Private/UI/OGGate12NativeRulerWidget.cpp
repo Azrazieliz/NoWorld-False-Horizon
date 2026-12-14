@@ -712,7 +712,7 @@ void UOGGate12NativeRulerWidget::BuildNav()
     }
 }
 
-void UOGGate12NativeRulerWidget::RefreshFromCanonical()
+void UOGGate12NativeRulerWidget::PrepareRulerPage()
 {
     ResetTechniqueReview();
     ResetVersionChoices();
@@ -734,6 +734,11 @@ void UOGGate12NativeRulerWidget::RefreshFromCanonical()
     DiplomacyRequest={}; PendingDiplomacy={};
     if (SourceRecordAction.IsEmpty()) ResetNativeRecordPage();
     if (!Screen) BuildRoot();
+}
+
+void UOGGate12NativeRulerWidget::RefreshFromCanonical()
+{
+    PrepareRulerPage();
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
@@ -2053,7 +2058,6 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         HandleTurnFormationAction(Action, *Session);
         return;
     }
-    if (Action.StartsWith(TEXT("nav/"))) { ResetTurnFormationEditor(); SourceRecordAction.Reset(); }
     if (Action.StartsWith(TEXT("gathering/")))
     {
         HandleGatheringAction(Action,*Session);
@@ -2261,6 +2265,14 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         const FString Page=Action.Mid(4);
         if (Page.Len()!=1 || Page[0]<TEXT('0') || Page[0]>TEXT('4')) return;
         const int32 Index=Page[0]-TEXT('0');
+        if (!Session->Navigate(static_cast<EOGRulerPrimaryDestination>(Index), Error))
+        {
+            LastUiError=Error.IsEmpty()?TEXT("The requested page could not be read."):Error;
+            BuildCurrentPage();
+            return;
+        }
+        ResetTurnFormationEditor();
+        SourceRecordAction.Reset();
         OpenIdentityIndex = INDEX_NONE;
         OpenIdentityStableId = FOGContentId();
         InspectedManifestation={};
@@ -2268,8 +2280,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         bGachaRatesExpanded = false;
         bGachaHistoryExpanded = false;
         bGachaResultsExpanded = false;
-        Session->Navigate(static_cast<EOGRulerPrimaryDestination>(Index), Error);
-        if (Error.IsEmpty() && Index == 2 && GetOwningPlayer())
+        if (Index == 2 && GetOwningPlayer())
         {
             if (AOGWorldPresentationHud* Hud =
                 Cast<AOGWorldPresentationHud>(GetOwningPlayer()->GetHUD()))
@@ -2280,6 +2291,12 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
                 // block Ruler navigation or invent a featured banner.
             }
         }
+        // Navigate already published this Ruler's complete projections.
+        // Retire old confirmations without reading the entire roster twice.
+        LastUiError.Reset();
+        PrepareRulerPage();
+        BuildCurrentPage();
+        return;
     }
     else if (Action.StartsWith(TEXT("identity/")))
     {

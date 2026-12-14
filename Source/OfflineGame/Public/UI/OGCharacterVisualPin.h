@@ -18,4 +18,5 @@ struct OFFLINEGAME_API FOGCharacterVisualPin
     bool Check(UOGGameCoreSubsystem* Core);
     struct FVisualStamp;
     TSharedPtr<FVisualStamp> LastCheck;
+    FOGEntityId OriginPull;
 };

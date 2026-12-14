@@ -12,13 +12,14 @@ struct FOGCharacterVisualPin::FVisualStamp
     const IOGWorldStore* Store=nullptr;
     FOGCanonicalReadStamp Read;
     int64 Tick=-1;
-    FOGEntityId Ruler,ContractOwner,Copy;
+    FOGEntityId Ruler,ContractOwner,Copy,OriginPull;
     FOGContentId Identity,Version;
 };
 
 bool FOGCharacterVisualPin::Check(UOGGameCoreSubsystem* Core)
 {
-    if (!IsInGameThread() || !Ruler.IsValid() || !Copy.IsValid() || !Identity.IsValid() || !Version.IsValid())
+    if (!IsInGameThread() || !Ruler.IsValid() || !Copy.IsValid() || !Identity.IsValid() || !Version.IsValid() ||
+        (Surface==TEXT("Acquisition") && (!OriginPull.IsValid() || Ruler!=ContractOwner)))
         return false;
     auto* Store=IsValid(Core) && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
     if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive()) return false;
@@ -27,9 +28,16 @@ bool FOGCharacterVisualPin::Check(UOGGameCoreSubsystem* Core)
     const bool bStamped=Store->TryGetCanonicalReadStamp(Read);
     if (bStamped && LastCheck && LastCheck->Store==Store && LastCheck->Tick==Tick && LastCheck->Read==Read &&
         Ruler==LastCheck->Ruler && ContractOwner==LastCheck->ContractOwner && Copy==LastCheck->Copy &&
-        Identity==LastCheck->Identity && Version==LastCheck->Version)
+        Identity==LastCheck->Identity && Version==LastCheck->Version && OriginPull==LastCheck->OriginPull)
         return true;
     LastCheck.Reset();
+    if (OriginPull.IsValid())
+    {
+        bool Found=false;
+        FOGCharacterManifestationRecord Current; FString Error;
+        if (!Store->TryReadCharacterManifestation(Copy,Found,Current,Error) || !Found ||
+            Current.ManifestationId!=Copy || Current.OwningRulerId!=Ruler || Current.OriginPullEventId!=OriginPull) return false;
+    }
     if (!UOGCharacterAppearanceComponent::IsCurrentVisualCopy(Core,Ruler,Identity,Version,Copy,&ContractOwner) ||
         !IsValid(Core) || Core->GetWorldStore()!=Store || Tick!=Core->GetCanonicalWorldTick()) return false;
     if (bStamped)
@@ -40,6 +48,7 @@ bool FOGCharacterVisualPin::Check(UOGGameCoreSubsystem* Core)
         LastCheck->Store=Store; LastCheck->Tick=Tick; LastCheck->Read=Read;
         LastCheck->Ruler=Ruler; LastCheck->ContractOwner=ContractOwner; LastCheck->Copy=Copy;
         LastCheck->Identity=Identity; LastCheck->Version=Version;
+        LastCheck->OriginPull=OriginPull;
     }
     return true;
 }

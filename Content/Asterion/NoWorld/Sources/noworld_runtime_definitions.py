@@ -85,6 +85,20 @@ def actual_operators(responsibility, entity_kind):
         values.append(operator("start_territory_project", "Start a source-owned project with its actual territory authority and costs.", "project",
             {"definition_id": "$content.project", "territory_id": "$binding.territory"},
             [participant("territory", "territory")], [content("project", "territory_project")]))
+    # The marker is resolved only by the actual discovered grammar. Not a
+    # literal effect, a choice of hidden rule or permission to mint skills.
+    if responsibility == "power_development" and entity_kind != "protagonist":
+        values.append({**operator("invent_from_earned_techniques",
+            "Develop one independently reviewed invention from the actual personal grammar and ordered learned inputs.",
+            "character_advancement", {"input_groups": "$discovery.inputs"},
+            [{"Name": "subject", "EntityKind": entity_kind, "KnowledgeFactKeys": [], "bAllowPerspective": True}],
+            [content("grammar", "character_advancement")]), "bRepeatable": False})
+    if responsibility == "domain_construction":
+        values.append({**operator("invent_from_controlled_concepts",
+            "Submit an independently reviewed, paid Concept construction from an actual controlled Core and its discovered profile.",
+            "domain_operation", {"input_groups": "$discovery.inputs"},
+            [{"Name": "core", "EntityKind": "domain_core", "KnowledgeFactKeys": [], "bAllowControlledCore": True}],
+            [content("grammar", "domain_profile")]), "bRepeatable": False})
     if responsibility == "power_development":
         values.append(operator("qualify_earned_advancement", "Execute an actually qualified source-owned advancement for this individual.", "character_advancement",
             {"definition_id": "$content.advancement", "subject_id": "$binding.subject", "source_event_id": "$binding.cause"},
@@ -245,6 +259,10 @@ def definition_properties(methods, responsibility, entity_kind):
         properties["ContextFactKeys"].extend(["combat.model", "combat.report"])
     if responsibility == "power_development":
         properties.update(bIncludeOwnLearnedTechniques=True, bAllowDevelopmentInquiries=True)
+        # The host watches only an exact personal discovery receipt in
+        # this family, not unrelated beliefs or a player's chosen body.
+        if entity_kind != "protagonist":
+            properties["ObservedEventTypes"] = SUBSCRIPTIONS[responsibility] + ["knowledge.belief_resolved"]
     if responsibility in ("dispatch_composition", "ruler_strategy"):
         properties.update(bIncludeOwnedDispatchContext=True, bAllowDispatchInquiries=True)
     if responsibility in ("domain_construction", "ruler_strategy"):

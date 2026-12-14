@@ -27,6 +27,7 @@
 
 class FOGOptionalPackageHost;
 struct FOGSignedDeliverySet;
+struct FOGAcquisitionCameraGroup;
 struct FOGCharacterVersionReview;
 struct FOGPlayerTechniqueSheet;
 struct FOGDirectedDevelopmentSheet;
@@ -408,6 +409,7 @@ private:
     FOGEntityId PendingGachaRequestId;
     TArray<FOGGachaBatchPreview> GachaQuotes;
     TArray<FOGGachaPullResult> GachaSavedResults;
+    TSharedPtr<FOGAcquisitionCameraGroup> GachaResultCameras;
     UPROPERTY(Transient) TArray<TObjectPtr<UOGGate12RulerActionButton>> GachaDrawButtons;
     UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> GachaCostLabels;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> GachaWalletLabel;
@@ -541,6 +543,7 @@ private:
     FString NarrativeFeedback;
 
     void BuildRoot();
+    void PrepareRulerPage();
     void BuildCurrentPage();
     void BuildHome();
     void BuildGacha();

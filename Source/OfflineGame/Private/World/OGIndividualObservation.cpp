@@ -36,6 +36,53 @@ bool CanChangeDecision(FName Type)
         Type==TEXT("narrative.claim_disclosed") || Type==OGNarrative::NarrativeReceiptType;
 }
 
+bool IsDevelopmentRecord(FName Type)
+{
+    return Type==TEXT("character.advancement_qualified") || Type==TEXT("character.advancement_applied") ||
+        Type==TEXT("world.strategic_effect_resolved") || Type==TEXT("world.strategic_resolved") ||
+        Type==TEXT("domain_core.operation_resolved");
+}
+
+bool LimitDevelopment(FName Type,const TSharedPtr<FJsonObject>& Raw,TSharedPtr<FJsonObject>& Out)
+{
+    Out.Reset();
+    if (!Raw || !IsDevelopmentRecord(Type)) return false;
+    const bool Advancement=Type==TEXT("character.advancement_qualified") || Type==TEXT("character.advancement_applied");
+    FString Kind;
+    const bool Effect=Type==TEXT("world.strategic_effect_resolved") &&
+        Raw->TryGetStringField(TEXT("effect_kind"),Kind) &&
+        (Kind==TEXT("character_advancement") || Kind==TEXT("domain_operation") || Kind==TEXT("character_skill_selection"));
+    const bool Constructed=Type==TEXT("domain_core.operation_resolved") &&
+        (Raw->HasField(TEXT("construction_request")) || Raw->HasField(TEXT("concept_construction")));
+    const bool Reviewed=Type==TEXT("world.strategic_resolved") && Raw->HasField(TEXT("construction_inquiry_id"));
+    if (!Advancement && !Effect && !Constructed && !Reviewed) return false;
+    Out=MakeShared<FJsonObject>();
+    // Never retain an object, embedded JSON, source selection, qualification
+    // evidence, receipt linkage, skill inputs or a private progression delta.
+    if (Advancement || Reviewed)
+    {
+        for (const TCHAR* Key:{TEXT("actor_id"),TEXT("subject_id")})
+            if (const auto* Value=Raw->Values.Find(Key); Value && *Value && (*Value)->Type==EJson::String)
+            {
+                FGuid Id;
+                if (FGuid::Parse((*Value)->AsString(),Id) && Id.IsValid()) Out->SetStringField(Key,FOGEntityId(Id).ToString());
+            }
+    }
+    if (Effect) Out->SetStringField(TEXT("effect_kind"),Kind);
+    if (Constructed)
+    {
+        FGuid Core; FString Text;
+        if (Raw->TryGetStringField(TEXT("core_id"),Text) && FGuid::Parse(Text,Core) && Core.IsValid())
+            Out->SetStringField(TEXT("core_id"),FOGEntityId(Core).ToString());
+    }
+    if (Reviewed)
+    {
+        bool Applied=false;
+        if (Raw->TryGetBoolField(TEXT("effects_applied"),Applied)) Out->SetBoolField(TEXT("effects_applied"),Applied);
+    }
+    return true;
+}
+
 bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TSharedPtr<FJsonObject>& Raw,
     TSharedPtr<FJsonObject>& Visible)
 {
@@ -45,6 +92,17 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     if (Type==TEXT("world_director.scheduled") || Type==TEXT("world_director.delayed") ||
         Type==TEXT("world_director.offline_catchup_governed") || Type==TEXT("world_strategic.timer_issued")) return false;
     const bool Principal=Event.PrimaryEntity==Observer;
+    if (LimitDevelopment(Type,Raw,Visible))
+    {
+        // Domain effects address the sovereign through their own canonical
+        // outcome reader. A named Core is not a human witness.
+        if (!Principal || Type==TEXT("domain_core.operation_resolved") ||
+            (Type==TEXT("world.strategic_resolved") && !Is(Raw,TEXT("actor_id"),Observer)) ||
+            ((Type==TEXT("character.advancement_qualified") || Type==TEXT("character.advancement_applied")) &&
+                !Is(Raw,TEXT("subject_id"),Observer)))
+        { Visible.Reset(); return false; }
+        return true;
+    }
     // Private work records and detached trial evidence are not in-world
     // broadcasts, including to a subject named by the author's plan.
     // Internal enquiries, author drafts, catalogue changes and client
