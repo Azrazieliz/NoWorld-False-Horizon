@@ -1016,7 +1016,10 @@ void UOGFoundationInteractionHost::SetSignificance(const FOGEntityId& Entity, bo
 
 void UOGFoundationInteractionHost::ApplyConstraint(const FOGInteractionConstraint& Constraint,
     const TArray<FOGInteractionParticipantState>& Participants)
-{ OnConstraintPresentation.Broadcast(Constraint, Participants); }
+{
+    if (Constraint.IsNative()) bAcceptStagedTargets=true;
+    else OnConstraintPresentation.Broadcast(Constraint, Participants);
+}
 
 UOGSharedMotionControllerComponent* UOGFoundationInteractionHost::FindMotionController(AActor* Actor) const
 {
@@ -1243,10 +1246,14 @@ void UOGFoundationInteractionHost::HandleOwnedMotionFinished(UOGSharedMotionCont
     if (auto* Saved=OwnedMotions.FindByPredicate([&](const auto& V){return V.Motion.Get()==Motion;}))
         if (Saved->bOwnsPlayback && Saved->Action==Action && Saved->Source==Source &&
             Motion->GetPlaybackGeneration()==Saved->Generation+1)
-        { Saved->bFinished=true; Saved->Generation=Motion->GetPlaybackGeneration(); }
+        {
+            Saved->bFinished=true; Saved->Generation=Motion->GetPlaybackGeneration();
+            ReleaseNativePerformance(Motion);
+        }
 }
 void UOGFoundationInteractionHost::ClearActionExpressions()
 {
+    ReleaseNativePerformance(); bAcceptStagedTargets=false;
     for (const auto& Saved:ActionExpressionLayers) if (auto* Motion=Saved.Motion.Get()) Motion->ClearMorphLayer(Saved.Layer);
     ActionExpressionLayers.Reset();
 }
@@ -1255,7 +1262,7 @@ bool UOGFoundationInteractionHost::PrepareActionPresentation(const FOGInteractio
 {
     Error.Reset();
     if (Privacy) return true;
-    if (!Node.Constraints.IsEmpty() && !OnConstraintPresentation.IsBound())
+    if (!OnConstraintPresentation.IsBound() && Node.Constraints.ContainsByPredicate([](const auto& C){return !C.IsNative();}))
     { Error=TEXT("This source action requires its installed native effector/constraint adapter."); return false; }
     TArray<FOGSharedMotionParticipant> SceneRoles;
     for (const auto& Participant:SourceParticipants)
@@ -1296,7 +1303,7 @@ bool UOGFoundationInteractionHost::PrepareActionPresentation(const FOGInteractio
         Candidate->Participants=MoveTemp(SceneRoles);
         if (!Candidate->CanStartSynchronizedScene(Node.SharedSceneAction,Node.SharedSceneContext,false,Error,true)) return false;
     }
-    return true;
+    return UpdateNativePerformance(Node,SourceParticipants,0.,true,Error);
 }
 bool UOGFoundationInteractionHost::AdvanceActionPresentation(const FOGInteractionActionNode& Node,
     const TArray<FOGInteractionParticipantState>& SourceParticipants,double Time,bool Privacy,FString& Error)
@@ -1305,7 +1312,7 @@ bool UOGFoundationInteractionHost::AdvanceActionPresentation(const FOGInteractio
     if (Privacy) { ClearActionExpressions(); return true; }
     if (!FMath::IsFinite(Time) || Time<0 || Time>MAX_flt)
     { Error=TEXT("The original expression source clock is invalid."); return false; }
-    if (!Node.Constraints.IsEmpty() && !OnConstraintPresentation.IsBound())
+    if (!OnConstraintPresentation.IsBound() && Node.Constraints.ContainsByPredicate([](const auto& C){return !C.IsNative();}))
     { Error=TEXT("The source action's native constraint adapter was released."); return false; }
     for (auto& Saved:OwnedMotions)
     {
@@ -1357,5 +1364,5 @@ bool UOGFoundationInteractionHost::AdvanceActionPresentation(const FOGInteractio
             { FExpressionRestore Saved; Saved.Motion=Motion; Saved.Layer=Layer; ActionExpressionLayers.Add(Saved); }
         }
     }
-    return true;
+    return UpdateNativePerformance(Node,SourceParticipants,Time,false,Error);
 }

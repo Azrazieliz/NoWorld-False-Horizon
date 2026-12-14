@@ -61,9 +61,12 @@ bool UOGCharacterAppearanceComponent::FVersionCandidate::PrepareMotion(
         if (PreviousPose.IsValid() || Active->BoundContext.EntityId!=Previous.OwnedBinding.Manifestation)
         { Error=TEXT("The old body does not own one exact pose receiver."); return false; }
         PreviousPose=Active;
+        if (Active->HasPerformedAnchor())
+        { Error=TEXT("Release the current interaction reach before changing this body."); return false; }
         if (!Pose) continue;
         for (const auto& Pair:Active->Anchors)
         {
+            if (Pair.Value.bPerformed) continue;
             // Different capability sets can remove an anchor. Never retain a
             // stale target or silently retarget a held object to a nearby hand.
             if (!Pose->Chains.ContainsByPredicate([&](const auto& C)
@@ -106,14 +109,14 @@ bool UOGCharacterAppearanceComponent::FVersionCandidate::CheckMotion(
     if (Previous.bCanonicalWithheld) return true;
     if (!Before.Matches(Previous.GetMotionController(),Error) || PreviousPose.IsStale()) return false;
     auto* Active=PreviousPose.Get();
-    if (Active && (!Active->bActive || Active->Controller!=Before.Motion ||
+    if (Active && (!Active->bActive || Active->HasPerformedAnchor() || Active->Controller!=Before.Motion ||
         Active->BoundContext.EntityId!=Previous.OwnedBinding.Manifestation))
     { Error=TEXT("The live pose authority changed before publication."); return false; }
     const auto* Visual=Target->ResolveRenderedWardrobe(Requested,bSafe,Error);
     if (!Visual) return false;
     if (Active && TargetPose.IsValid())
         for (const auto& Pair:Active->Anchors)
-            if (IsTransferSupport(Pair.Value.Component.Get(),Previous.GetWorld(),Pair.Value.Socket) &&
+            if (!Pair.Value.bPerformed && IsTransferSupport(Pair.Value.Component.Get(),Previous.GetWorld(),Pair.Value.Socket) &&
                 TargetPose->Chains.ContainsByPredicate([&](const auto& C)
                     {return C.Key==Pair.Key && C.Target==EOGSharedPoseTarget::PhysicalAnchor;}) &&
                 !Anchors.ContainsByPredicate([&](const auto& Row){return Row.Key==Pair.Key;}))

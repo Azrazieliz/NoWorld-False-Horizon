@@ -175,7 +175,7 @@ bool UOGSharedPoseAdaptationReceiver::StageNativeHandoff(UOGSharedMotionControll
 bool UOGSharedPoseAdaptationReceiver::ValidateNativeHandoff(UOGSharedMotionControllerComponent* Previous,
     UOGSharedMotionControllerComponent* Candidate,const TArray<FPart>& CandidateParts,FString& Error) const
 {
-    if (!bActive || Controller.Get()!=Previous || !Prepared || !IsValid(Candidate) || !Candidate->IsRegistered() ||
+    if (!bActive || HasPerformedAnchor() || Controller.Get()!=Previous || !Prepared || !IsValid(Candidate) || !Candidate->IsRegistered() ||
         !Core.IsValid() || !Core->IsCoreReady() || !DefinitionSource || !DefinitionSource->ValidateResidency(Error) ||
         CandidateParts.Num()!=Candidate->GetNativeParts().Num())
     { if (Error.IsEmpty()) Error=TEXT("The staged pose adaptation lost its source or replacement body."); return false; }
@@ -199,7 +199,7 @@ void UOGSharedPoseAdaptationReceiver::CommitNativeHandoff(UOGSharedMotionControl
     // New native rig: no stale planted contacts or inertial state. Unrelated
     // real external anchors retain their identity; retired-body anchors do not.
     for (auto It=Anchors.CreateIterator();It;++It)
-        if (!It.Value().Component.IsValid() || Retiring.Contains(It.Value().Component.Get())) It.RemoveCurrent();
+        if (It.Value().bPerformed || !It.Value().Component.IsValid() || Retiring.Contains(It.Value().Component.Get())) It.RemoveCurrent();
     Status.Reset(); bWaitingForNativeParts=false;
 }
 void UOGSharedPoseAdaptationReceiver::ActivateDefinition_Implementation()
@@ -223,9 +223,90 @@ bool UOGSharedPoseAdaptationReceiver::BindPhysicalAnchor(FName Key,USceneCompone
         (!Socket.IsNone() && !Anchor->DoesSocketExist(Socket))) return false;
     const auto* Chain=Prepared->Chains.FindByPredicate([&](const auto& C){return C.Key==Key;});
     if (!Chain || Chain->Target!=EOGSharedPoseTarget::PhysicalAnchor) return false;
-    Anchors.Add(Key,{Anchor,Socket}); return true;
+    if (const auto* Existing=Anchors.Find(Key); Existing && Existing->bPerformed && Existing->Performer.IsValid()) return false;
+    InvalidateAnchorFrames();
+    FAnchor Row; Row.Component=Anchor; Row.Socket=Socket;
+    Anchors.Add(Key,MoveTemp(Row)); return true;
 }
-void UOGSharedPoseAdaptationReceiver::ReleasePhysicalAnchor(FName Key) { Anchors.Remove(Key); }
+void UOGSharedPoseAdaptationReceiver::ReleasePhysicalAnchor(FName Key)
+{
+    const auto* Existing=Anchors.Find(Key);
+    if (!Existing || (Existing->bPerformed && Existing->Performer.IsValid())) return;
+    InvalidateAnchorFrames(); Anchors.Remove(Key);
+}
+void UOGSharedPoseAdaptationReceiver::InvalidateAnchorFrames()
+{
+    if (!FrameCancellation) return;
+    *FrameCancellation=true;
+    FrameCancellation=MakeShared<FThreadSafeBool,ESPMode::ThreadSafe>(false);
+}
+bool UOGSharedPoseAdaptationReceiver::HasPerformedAnchor() const
+{
+    for (const auto& Pair:Anchors)
+        if (Pair.Value.bPerformed && Pair.Value.Performer.IsValid()) return true;
+    return false;
+}
+bool UOGSharedPoseAdaptationReceiver::CanPerformReach(const UObject* Owner,FName Key,FName Action,FName Source,FString& Error) const
+{
+    const auto* Motion=Controller.Get();
+    const auto* Existing=Anchors.Find(Key);
+    if (!IsValid(Owner) || Owner->GetWorld()!=GetWorld() || !bActive || !Prepared || !Motion || !FrameCancellation ||
+        !DefinitionSource || !DefinitionSource->ValidateResidency(Error) || Source.IsNone() ||
+        (Existing && (!Existing->bPerformed || (Existing->Performer.IsValid() && Existing->Performer.Get()!=Owner))))
+    { if (Error.IsEmpty()) Error=TEXT("The action does not own this physical reach or its source."); return false; }
+    const int32 Index=Prepared->Chains.IndexOfByPredicate([&](const auto& C){return C.Key==Key;});
+    if (!Prepared->Chains.IsValidIndex(Index))
+    { Error=TEXT("The actual rig does not declare this physical reach."); return false; }
+    const auto& Chain=Prepared->Chains[Index];
+    if (Chain.Target!=EOGSharedPoseTarget::PhysicalAnchor || Chain.Weight<=0 ||
+        !Chain.PrimaryActions.Contains(Action) ||
+        Chain.RequiredCapabilities.ContainsByPredicate([&](const auto C){return !Motion->Capabilities.Contains(C);}) ||
+        (!Chain.ContactWindows.IsEmpty() && !Chain.ContactWindows.ContainsByPredicate([&](const auto& W){return W.SourceClip==Source;})))
+    { Error=TEXT("This exact action, source clip or current body cannot perform the authored reach."); return false; }
+    bool Found=false;
+    for (const auto& Part:Parts)
+    {
+        if (!Part.Chains.IsValidIndex(Index) || Part.Chains[Index].IsEmpty()) continue;
+        auto* Mesh=Part.Component.Get();
+        if (!Mesh || !Mesh->IsRegistered() || Mesh->GetSkeletalMeshAsset()!=Part.Rig.Mesh.Get() ||
+            !Mesh->GetVisibleFlag() || Mesh->bHiddenInGame || Mesh->GetOwner()!=GetOwner())
+        { Error=TEXT("A native part required by this reach has been withdrawn."); return false; }
+        Found=true;
+    }
+    if (!Found) Error=TEXT("This reach no longer selects any actual body part.");
+    return Found;
+}
+bool UOGSharedPoseAdaptationReceiver::BindPerformedReach(UObject* Owner,FName Key,USceneComponent* Component,
+    FName Socket,const FVector& Offset,bool Replace,FString& Error)
+{
+    auto* Motion=Controller.Get();
+    if (!Motion || !Motion->IsPlayingAction() || !IsValid(Component) || !Component->IsRegistered() ||
+        Component->GetWorld()!=GetWorld() || Socket.IsNone() || !Component->DoesSocketExist(Socket) ||
+        !Offset.IsFinite() || !CanPerformReach(Owner,Key,Motion->CurrentAction,Motion->CurrentSourceClipId,Error))
+    { if (Error.IsEmpty()) Error=TEXT("A performed reach lost its native source, target or socket."); return false; }
+    const auto Transform=Component->GetSocketTransform(Socket,RTS_World);
+    if (!Transform.IsValid() || Transform.GetScale3D().GetMin()<=SMALL_NUMBER || !Transform.TransformPosition(Offset).IsFinite())
+    { Error=TEXT("An observed target cannot supply a valid native frame."); return false; }
+    const auto Generation=Motion->GetPlaybackGeneration();
+    if (const auto* Row=Anchors.Find(Key); Row && Row->Performer.IsValid())
+    {
+        if (Row->Generation!=Generation)
+        { Error=TEXT("A different performance still owns the reach."); return false; }
+        if (Component==Row->Component.Get() && Row->Socket==Socket && Row->Offset==Offset) return true;
+    }
+    if (!Replace) { Error=TEXT("An interaction reach changed outside an approved staging boundary."); return false; }
+    InvalidateAnchorFrames();
+    auto& Saved=Anchors.FindOrAdd(Key);
+    Saved.Component=Component; Saved.Socket=Socket; Saved.Offset=Offset;
+    Saved.bPerformed=true; Saved.Performer=Owner; Saved.Generation=Generation;
+    return true;
+}
+void UOGSharedPoseAdaptationReceiver::EndPerformedReach(const UObject* Owner,FName Key,uint64 Generation)
+{
+    const auto* Row=Anchors.Find(Key);
+    if (!Row || !Row->bPerformed || Row->Performer.Get()!=Owner || Row->Generation!=Generation) return;
+    InvalidateAnchorFrames(); Anchors.Remove(Key);
+}
 bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGSharedPoseChain& Chain,
     const TArray<int32>& Bones,const TArray<FTransform>& Pose,FPlant* Plant,bool& Found,FVector& Target,
     TOptional<FVector>& Normal,FString& Error) const
@@ -280,9 +361,13 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
     else
     {
         USceneComponent* Anchor=nullptr; FName Socket=Chain.TargetSocket;
+        FVector Offset=FVector::ZeroVector;
         if (Chain.Target==EOGSharedPoseTarget::PhysicalAnchor)
         {
             const auto* Binding=Anchors.Find(Chain.Key); if (!Binding) return true;
+            if (Binding->bPerformed && (!Binding->Performer.IsValid() || !Controller.IsValid() ||
+                Controller->GetPlaybackGeneration()!=Binding->Generation)) return true;
+            Offset=Binding->Offset;
             Anchor=Binding->Component.Get(); Socket=Binding->Socket;
         }
         else if (Chain.Target==EOGSharedPoseTarget::SceneParticipant)
@@ -322,7 +407,7 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
             (!Socket.IsNone() && !Anchor->DoesSocketExist(Socket))) return true;
         const FTransform Frame=Socket.IsNone()?Anchor->GetComponentTransform():Anchor->GetSocketTransform(Socket,RTS_World);
         if (!Frame.IsValid()) { Error=TEXT("The actual pose target has an invalid native attachment transform."); return false; }
-        WorldTarget=Frame.GetTranslation(); WorldNormal=Frame.TransformVectorNoScale(Chain.TipNormalAxis).GetSafeNormal(); HasNormal=true;
+        WorldTarget=Frame.TransformPosition(Offset); WorldNormal=Frame.TransformVectorNoScale(Chain.TipNormalAxis).GetSafeNormal(); HasNormal=true;
     }
     Target=MeshToWorld.InverseTransformPosition(WorldTarget);
     if (HasNormal) Normal=MeshToWorld.InverseTransformVector(WorldNormal).GetSafeNormal();

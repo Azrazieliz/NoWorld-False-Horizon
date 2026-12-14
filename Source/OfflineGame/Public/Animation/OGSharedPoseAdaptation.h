@@ -7,6 +7,7 @@
 #include "OGSharedPoseAdaptation.generated.h"
 
 class UOGSharedMotionControllerComponent;
+class UOGFoundationInteractionHost;
 class UOGCharacterAppearanceComponent;
 class USceneComponent;
 class UPrimitiveComponent;
@@ -329,6 +330,7 @@ private:
     };
     friend class UOGCharacterAppearanceComponent;
     friend class FOGCharacterVersionPresentation;
+    friend class UOGFoundationInteractionHost;
     TArray<FPart> Parts;
     static bool PrepareLayers(const UOGSharedPoseAdaptationDefinition* D,UOGSharedMotionControllerComponent* Motion,
         UOGGameCoreSubsystem* Owner,TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>>& CandidateClips,
@@ -343,8 +345,22 @@ private:
         const TArray<FPart>& CandidateParts,FString& Error) const;
     void CommitNativeHandoff(UOGSharedMotionControllerComponent* Candidate,TArray<FPart>&& CandidateParts,
         const TSet<USceneComponent*>& Retiring);
-    struct FAnchor { TWeakObjectPtr<USceneComponent> Component; FName Socket; };
+    struct FAnchor
+    {
+        TWeakObjectPtr<USceneComponent> Component;
+        FName Socket;
+        TWeakObjectPtr<UObject> Performer;
+        uint64 Generation=0;
+        FVector Offset=FVector::ZeroVector;
+        bool bPerformed=false;
+    };
     TMap<FName,FAnchor> Anchors;
+    void InvalidateAnchorFrames();
+    bool HasPerformedAnchor() const;
+    bool CanPerformReach(const UObject* Owner,FName Key,FName Action,FName Source,FString& Error) const;
+    bool BindPerformedReach(UObject* Owner,FName Key,USceneComponent* Component,
+        FName Socket,const FVector& Offset,bool Replace,FString& Error);
+    void EndPerformedReach(const UObject* Owner,FName Key,uint64 Generation);
     bool bActive=false;
     bool bWaitingForNativeParts=false;
     TSharedPtr<FThreadSafeBool,ESPMode::ThreadSafe> FrameCancellation;

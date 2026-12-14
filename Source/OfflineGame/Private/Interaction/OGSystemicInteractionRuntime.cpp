@@ -356,10 +356,18 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
         }
         for (FName Role : Node.RequiredRoles) if (!Roles.Contains(Role))
             return FailSystemicInteraction(Error, TEXT("A graph role has no bound participant."));
+        if (!Node.ValidateNativePerformance(Roles,false,Error)) return false;
         for (const auto& Constraint : Node.Constraints)
-            if (!Roles.Contains(Constraint.ParticipantRole) || !Roles.Contains(Constraint.TargetRole) ||
-                Constraint.TargetOffset.ContainsNaN())
-                return FailSystemicInteraction(Error, TEXT("Constraints require bound roles and finite target offsets."));
+            if (!Roles.Contains(Constraint.ParticipantRole) ||
+                (!Constraint.bEnvironment && !Roles.Contains(Constraint.TargetRole)) ||
+                !Constraint.TargetOffset.IsFinite() ||
+                (Constraint.IsNative() && (!UniqueRole(Request.Participants,Constraint.ParticipantRole) ||
+                    (!Constraint.bEnvironment && !UniqueRole(Request.Participants,Constraint.TargetRole)))))
+                return FailSystemicInteraction(Error, TEXT("Constraints require exact bound roles and finite target offsets."));
+        for (const auto& Face:Node.FaceLayers)
+            if (!UniqueRole(Request.Participants,Face.ParticipantRole) ||
+                (!Face.Gaze.IsEmpty() && !UniqueRole(Request.Participants,Face.LookAtRole)))
+                return FailSystemicInteraction(Error,TEXT("A performed face or gaze must resolve to one exact participant."));
         if (Node.SharedSceneAction.IsNone() != Node.SharedSceneContext.IsNone())
             return FailSystemicInteraction(Error, TEXT("A shared scene requires both authored semantic action and context."));
         for (const auto& Binding : Node.AnimationBindings)
@@ -390,7 +398,8 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
     if ((!Recovering && !Start) || (Start && (!EvaluateActionRequirements(*Start,Tick,Available,Error) || !Available ||
         !ValidateSynchronizedSourceRoles(*Start,Participants,Error))) || !SolveStaging(Entry.PreferredLocation,Start,Error))
     { if (Error.IsEmpty()) Error=TEXT("This action's physical requirements are not currently satisfied."); Participants.Reset(); return false; }
-    if (Start && Presentation && !Presentation->PrepareActionPresentation(*Start,Participants,Entry.bPrivacyPresentation,Error))
+    if (Start && (!ValidatePerformedStaging(*Start,Error) ||
+        (Presentation && !Presentation->PrepareActionPresentation(*Start,Participants,Entry.bPrivacyPresentation,Error))))
     { Participants.Reset(); return false; }
     if (!ClaimLiveSession(Error)) { Participants.Reset(); return false; }
     // Admission/resumption and role claims precede native control changes.
@@ -469,15 +478,31 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
     const FName AnchorTag = Node ? Node->EnvironmentAnchorTag : NAME_None;
     constexpr int32 StagingRings=4;
     constexpr double RingStep=350.0;
-    TArray<FTransform> Anchors, Nearby;
+    struct FStagingFrame
+    {
+        FTransform Transform;
+        TWeakObjectPtr<AActor> Actor;
+    };
+    const bool NeedsEnvironment=World && Node && Node->Constraints.ContainsByPredicate([](const auto& C){return C.bEnvironment;});
+    TArray<FStagingFrame> Anchors, Nearby;
     if (World)
     {
         for (TActorIterator<AActor> It(World); It; ++It)
-            if (It->ActorHasTag(FName(TEXT("OGInteractionAnchor"))) &&
-                (AnchorTag.IsNone() || It->ActorHasTag(AnchorTag)) && !It->GetActorTransform().ContainsNaN())
-                Nearby.Add(FTransform(It->GetActorQuat(), It->GetActorLocation()));
-        Nearby.Sort([Preferred](const FTransform& A, const FTransform& B)
-            { return FVector::DistSquared(A.GetLocation(), Preferred) < FVector::DistSquared(B.GetLocation(), Preferred); });
+        {
+            if (!It->ActorHasTag(FName(TEXT("OGInteractionAnchor"))) ||
+                (!AnchorTag.IsNone() && !It->ActorHasTag(AnchorTag)) || !It->GetActorTransform().IsValid() ||
+                It->IsActorBeingDestroyed() || Participants.ContainsByPredicate([&](const auto& P){return P.Binding.Actor.Get()==*It;}))
+                continue;
+            if (NeedsEnvironment && Node->Constraints.ContainsByPredicate([&](const auto& C)
+                {return C.bEnvironment && !C.ResolveEnvironment(*It,AnchorTag);})) continue;
+            Nearby.Add({FTransform(It->GetActorQuat(), It->GetActorLocation()),*It});
+        }
+        Nearby.Sort([Preferred](const auto& A,const auto& B)
+        {
+            const auto DA=FVector::DistSquared(A.Transform.GetLocation(),Preferred);
+            const auto DB=FVector::DistSquared(B.Transform.GetLocation(),Preferred);
+            return DA!=DB?DA<DB:A.Actor->GetPathName()<B.Actor->GetPathName();
+        });
     }
     int32 PreferredCount=0;
     if (bPreferAuthoredAnchor && !AnchorTag.IsNone())
@@ -486,19 +511,19 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
         // without expanding the established local search or requiring an
         // optional anchor to be loaded. Explicit user restaging is unchanged.
         while (PreferredCount<Nearby.Num() &&
-            FVector::DistSquared(Nearby[PreferredCount].GetLocation(),Preferred)<=FMath::Square(StagingRings*RingStep))
+            FVector::DistSquared(Nearby[PreferredCount].Transform.GetLocation(),Preferred)<=FMath::Square(StagingRings*RingStep))
             ++PreferredCount;
         if (PreferredCount>0) Anchors.Append(Nearby.GetData(), PreferredCount);
     }
-    Anchors.Add(FTransform(FQuat::Identity, Preferred));
+    if (!NeedsEnvironment) Anchors.Add({FTransform(FQuat::Identity,Preferred),nullptr});
     for (int32 Index = PreferredCount; Index < Nearby.Num(); ++Index) Anchors.Add(Nearby[Index]);
-    if (World)
+    if (World && !NeedsEnvironment)
     {
         // Bounded geometry search budget does not bound logical participant arity.
         for (int32 Ring = 1; Ring <= StagingRings; ++Ring) for (int32 Sector = 0; Sector < 8; ++Sector)
         {
             const double Angle = Sector * UE_DOUBLE_PI / 4.0;
-            Anchors.Add(FTransform(FQuat::Identity, Preferred + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0) * (Ring * RingStep)));
+            Anchors.Add({FTransform(FQuat::Identity,Preferred + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0) * (Ring * RingStep)),nullptr});
         }
     }
     FCollisionQueryParams Params(SCENE_QUERY_STAT(OGInteractionStaging), false);
@@ -515,8 +540,9 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
         AuthoredExtent = FMath::Max(AuthoredExtent, Placement.RelativeToAnchor.GetTranslation().Size2D());
     const double CircleRadius = FMath::Max(AuthoredExtent + Spacing,
         FMath::Max(Spacing, Participants.Num() * Spacing / (2.0 * UE_DOUBLE_PI)));
-    for (const FTransform& Anchor : Anchors)
+    for (const auto& Candidate : Anchors)
     {
+        const auto& Anchor=Candidate.Transform;
         TArray<FTransform> Placements;
         TArray<bool> Authored;
         TArray<double> FloorHeights;
@@ -574,7 +600,11 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
         }
         if (bFits)
         {
-            for (int32 Index = 0; Index < Participants.Num(); ++Index) Participants[Index].StagingTransform = Placements[Index];
+            for (int32 Index = 0; Index < Participants.Num(); ++Index)
+            {
+                Participants[Index].StagingTransform=Placements[Index];
+                Participants[Index].StagingAnchor=Candidate.Actor;
+            }
             return true;
         }
     }
@@ -699,7 +729,8 @@ bool FOGSystemicInteractionRuntime::StartNode(FName Id,FString& Error,bool Resto
     { if (Error.IsEmpty()) Error=TEXT("This action's physical requirements are not currently satisfied."); return false; }
     const auto PreviousParticipants=Participants;
     if (!SolveStaging(Entry.PreferredLocation,Node,Error)) return false;
-    if (Presentation && !Presentation->PrepareActionPresentation(*Node,Participants,Entry.bPrivacyPresentation,Error))
+    if (!ValidatePerformedStaging(*Node,Error) ||
+        (Presentation && !Presentation->PrepareActionPresentation(*Node,Participants,Entry.bPrivacyPresentation,Error)))
     { Participants=PreviousParticipants; return false; }
     if (!RestoreOccurrence && ActionOccurrence==MAX_int64)
         return FailSystemicInteraction(Error,TEXT("Interaction action occurrence is exhausted."));
@@ -714,8 +745,9 @@ bool FOGSystemicInteractionRuntime::StartNode(FName Id,FString& Error,bool Resto
     for (const auto& Participant:Participants) if (auto* Actor=Participant.Binding.Actor.Get())
         Actor->SetActorTransform(Participant.StagingTransform,false,nullptr,ETeleportType::TeleportPhysics);
     UpdatePresentation(*Node);
-    const bool Ready=LastPresentationError.IsEmpty() && (!RestoreOccurrence || !Presentation ||
-        Presentation->AdvanceActionPresentation(*Node,Participants,Elapsed,Entry.bPrivacyPresentation,Error));
+    // UpdatePresentation already restores the exact source phase. A resumed
+    // action must not reacquire its channels or dispatch its first frame twice.
+    const bool Ready=LastPresentationError.IsEmpty();
     if (!Ready || (!RestoreOccurrence && !CommitEvent(TEXT("interaction.action_started"),Id,LastWorldTick,nullptr,Error)))
     {
         if (!LastPresentationError.IsEmpty()) Error=LastPresentationError;
@@ -774,6 +806,7 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     if (CurrentNode.IsNone()) return true;
     const auto* Node = FindNode(CurrentNode);
     if (!Node) return FailSystemicInteraction(Error, TEXT("Current action no longer exists."));
+    if (!ValidatePerformedStaging(*Node,Error)) return false;
     for (const auto& Participant:Participants)
     {
         bool Found=false; FOGCharacterManifestationRecord Current;
@@ -984,7 +1017,10 @@ void FOGSystemicInteractionRuntime::SetPrivacyPresentation(bool Privacy)
         Actor->SetActorHiddenInGame(Privacy || Saved.bHidden);
     }
     if (Presentation) Presentation->SetPrivacy(Privacy);
-    if (bActive) if (const auto* Node = FindNode(CurrentNode)) UpdatePresentation(*Node);
+    // Enter/Resume applies the mask before StartNode, which owns the only
+    // playback start for this occurrence.
+    if (bActive && !bStagingNativePresentation)
+        if (const auto* Node=FindNode(CurrentNode)) UpdatePresentation(*Node);
 }
 
 bool FOGSystemicInteractionRuntime::ApplyStatePatches(const FOGInteractionAuthoredConsequences& Consequences,

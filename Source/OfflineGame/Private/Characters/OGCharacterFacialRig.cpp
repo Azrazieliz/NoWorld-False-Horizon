@@ -35,6 +35,20 @@ float UOGCharacterAppearanceComponent::ExpressionWeight(FName Semantic) const
     return FMath::Clamp(Weight,0.f,1.f);
 }
 
+bool UOGCharacterAppearanceComponent::CanPrepareExpressionPerformance(const UOGSharedMotionControllerComponent& Motion,
+    const TArray<FName>& Semantics,bool bUsesGaze,FString& Error) const
+{
+    if (!IsInGameThread() || bInstalling || !IsRegistered() || !Motion.IsRegistered() ||
+        GetMotionController()!=&Motion || Motion.GetNativeParts()!=ActiveParts || !ActiveDefinitionLease ||
+        !ActiveDefinitionLease->ValidateResidency(Error) || (bUsesGaze && ActiveWardrobeContract.GazeJoints.IsEmpty()))
+    { if (Error.IsEmpty()) Error=TEXT("The required expression or gaze has no actual compatible rendered body."); return false; }
+    for (const auto Semantic:Semantics)
+        if (Semantic.IsNone() || !ActiveWardrobeContract.Expressions.ContainsByPredicate([&](const auto& Entry)
+            {return Entry.Semantic==Semantic;}))
+        { Error=TEXT("This body lacks an original semantic expression mapping."); return false; }
+    return true;
+}
+
 bool UOGCharacterAppearanceComponent::ReplaceExpressionPerformance(UObject* SourceOwner,FName Key,
     TMap<FName,float>&& Weights,USceneComponent* Target,FName Socket,float GazeWeight,FString& Error)
 {

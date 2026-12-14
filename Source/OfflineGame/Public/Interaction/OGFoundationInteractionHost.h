@@ -18,6 +18,8 @@ class UOGDiagnosticAnimationPresentation;
 class UOGSharedMotionSceneComponent;
 class USkeletalMeshComponent;
 class UOGSharedMotionControllerComponent;
+class UOGSharedPoseAdaptationReceiver;
+class UOGCharacterAppearanceComponent;
 
 struct OFFLINEGAME_API FOGFoundationInteractionRow
 {
@@ -90,6 +92,7 @@ public:
         const TArray<FOGInteractionParticipantState>&,double,bool,FString&) override;
     virtual void SetSignificance(const FOGEntityId&, bool, bool) override;
     virtual void ApplyConstraint(const FOGInteractionConstraint&, const TArray<FOGInteractionParticipantState>&) override;
+    virtual bool SupportsNativePerformance() const override { return true; }
     virtual void ApplyAnimation(const FOGEntityId&, UObject*) override;
     virtual bool PlaySharedAction(const FOGEntityId&, FName, FName) override;
     virtual bool PlaySharedScene(const FOGInteractionActionNode&,
@@ -116,6 +119,9 @@ private:
     void MarkOwnedPlayback(UOGSharedMotionControllerComponent*);
     void HandleOwnedMotionFinished(UOGSharedMotionControllerComponent*,FName,FName);
     void ClearActionExpressions();
+    bool UpdateNativePerformance(const FOGInteractionActionNode& Node,
+        const TArray<FOGInteractionParticipantState>& Participants,double Time,bool Preflight,FString& Error);
+    void ReleaseNativePerformance(UOGSharedMotionControllerComponent* Only=nullptr);
     void UpdateAnimationPacing();
     AActor* FindBoundActor(const FOGEntityId&) const;
     struct FMeshRestore
@@ -175,6 +181,22 @@ private:
     TArray<FMotionRestore> OwnedMotions;
     struct FExpressionRestore { TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion; FName Layer; };
     TArray<FExpressionRestore> ActionExpressionLayers;
+    struct FReachRestore
+    {
+        TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
+        TWeakObjectPtr<UOGSharedPoseAdaptationReceiver> Receiver;
+        FName Key;
+        uint64 Generation=0;
+    };
+    struct FFaceRestore
+    {
+        TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
+        TWeakObjectPtr<UOGCharacterAppearanceComponent> Body;
+        FName Key;
+    };
+    TArray<FReachRestore> PerformedReaches;
+    TArray<FFaceRestore> PerformedFaces;
+    bool bAcceptStagedTargets=false;
     FOGInteractionActionGraph ActiveGraph;
     FString Status = TEXT("Choose participants and an entry context.");
     EOGPlayerActivityStatus PlayerStatus = EOGPlayerActivityStatus::Selecting;

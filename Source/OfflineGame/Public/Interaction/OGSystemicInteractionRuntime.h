@@ -7,6 +7,7 @@
 #include "World/OGWorldStateRecords.h"
 #include "World/OGItemKnowledgeCharacterRecords.h"
 #include "Interaction/OGInteractionExecutionRequirements.h"
+#include "Interaction/OGInteractionPerformance.h"
 
 class AActor;
 class APlayerController;
@@ -42,13 +43,6 @@ struct OFFLINEGAME_API FOGInteractionParticipant
     bool bExplicitSourceRole=false;
     FOGContentId RigFamilyId;
     TWeakObjectPtr<AActor> Actor;
-};
-struct OFFLINEGAME_API FOGInteractionConstraint
-{
-    FName ParticipantRole;
-    FName TargetRole;
-    FName Effector;
-    FVector TargetOffset = FVector::ZeroVector;
 };
 struct OFFLINEGAME_API FOGInteractionAnimationBinding
 {
@@ -118,6 +112,7 @@ struct OFFLINEGAME_API FOGInteractionActionNode
     FName SharedSceneAction = NAME_None;
     FName SharedSceneContext = NAME_None;
     TArray<FOGInteractionConstraint> Constraints;
+    TArray<FOGInteractionFaceLayer> FaceLayers;
     FOGInteractionAuthoredConsequences Consequences;
     FName EnvironmentAnchorTag = NAME_None;
     FString DisplayName;
@@ -127,6 +122,11 @@ struct OFFLINEGAME_API FOGInteractionActionNode
     /** One source selector shared by solo playback, synchronized playback and compatibility reporting. */
     bool ResolveAnimationBinding(const FOGInteractionParticipantState& Participant,
         const FOGInteractionAnimationBinding*& Out,FString& Error) const;
+    bool ValidateNativePerformance(const TSet<FName>& Roles,bool Installed,FString& Error) const;
+    bool UsesNativePerformance() const
+    {
+        return !FaceLayers.IsEmpty() || Constraints.ContainsByPredicate([](const auto& C){return C.IsNative();});
+    }
 };
 struct OFFLINEGAME_API FOGInteractionActionGraph
 {
@@ -158,6 +158,9 @@ struct OFFLINEGAME_API FOGInteractionParticipantState
     FOGInteractionParticipant Binding;
     FOGFoundationCharacterProjection Character;
     FTransform StagingTransform;
+    /** Disposable native evidence. A restored session reacquires the source
+     * environment through staging, never by deserializing an actor pointer. */
+    TWeakObjectPtr<AActor> StagingAnchor;
     bool bActionRelevant = false;
     bool bCameraRelevant = false;
     bool bAnimationCompatible = false;
@@ -173,6 +176,7 @@ class OFFLINEGAME_API IOGSystemicInteractionPresentation
 public:
     virtual ~IOGSystemicInteractionPresentation() = default;
     virtual void ApplyCharacter(const FOGInteractionParticipantState&) = 0;
+    virtual bool SupportsNativePerformance() const { return false; }
     /** Pure native-source preparation; no playback or canonical state changes. */
     virtual bool PrepareActionPresentation(const FOGInteractionActionNode&,
         const TArray<FOGInteractionParticipantState>&,bool,FString&) { return true; }
@@ -285,6 +289,7 @@ private:
     const FOGInteractionActionNode* FindNode(FName Id) const;
     bool RefreshCharacters(FString&);
     bool ValidateActualParticipants(FString&) const;
+    bool ValidatePerformedStaging(const FOGInteractionActionNode&,FString&) const;
     bool EvaluateActionRequirements(const FOGInteractionActionNode&,int64,bool&,FString&,
         TSharedPtr<FJsonObject>* Evidence=nullptr) const;
     bool SolveStaging(const FVector&, const FOGInteractionActionNode*, FString&, bool bPreferAuthoredAnchor = true);

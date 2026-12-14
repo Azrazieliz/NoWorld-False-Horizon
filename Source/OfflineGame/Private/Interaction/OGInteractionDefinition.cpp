@@ -2,6 +2,9 @@
 #include "World/OGStrategicRuleExecution.h"
 #include "JsonObjectConverter.h"
 #include "Misc/SecureHash.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 
 namespace
 {
@@ -40,6 +43,8 @@ bool UOGInteractionDefinition::BuildGraph(FOGInteractionActionGraph& Out, FStrin
         Node.RequiredRoles = Source.RequiredRoles; Node.NextNodes = Source.NextNodes;
         Node.SharedSceneAction = Source.SceneAction; Node.SharedSceneContext = Source.SceneContext;
         Node.EnvironmentAnchorTag = Source.EnvironmentAnchorTag;
+        Node.Constraints=Source.Constraints;
+        Node.FaceLayers=Source.FaceLayers;
         Node.ConditionJson=Source.ConditionJson; Node.PhysicalRequirements=Source.PhysicalRequirements;
         if (!FOGStrategicRuleExecution::ValidatePredicate(Node.ConditionJson,Error)) return false;
         TSet<FName> ConditionRoles;
@@ -97,6 +102,7 @@ bool UOGInteractionDefinition::BuildGraph(FOGInteractionActionGraph& Out, FStrin
             for (FName Role:Required)
                 if (!Placements.Contains(Role))
                     return InvalidInteraction(Error,TEXT("Synchronized source tracks require their original active-role placements."));
+        if (!Node.ValidateNativePerformance(RoleSet,true,Error)) return false;
         for (const auto& Change : Source.StateChanges)
         {
             if (!RoleSet.Contains(Change.Role)) return InvalidInteraction(Error, TEXT("State change names an unknown role."));
@@ -129,8 +135,32 @@ bool UOGInteractionDefinition::BuildGraph(FOGInteractionActionGraph& Out, FStrin
     }
     if (Reached.Num() != Candidate.Nodes.Num()) return InvalidInteraction(Error, TEXT("Interaction contains unreachable nodes."));
     FString Original;
-    if (!FJsonObjectConverter::UStructToJsonObjectString(GetClass(),this,Original,0,0))
-        return InvalidInteraction(Error,TEXT("The installed source interaction definition cannot be retained exactly."));
+    if (Nodes.ContainsByPredicate([](const auto& N){return !N.Constraints.IsEmpty() || !N.FaceLayers.IsEmpty();}))
+    {
+        if (!FJsonObjectConverter::UStructToJsonObjectString(GetClass(),this,Original,0,0))
+            return InvalidInteraction(Error,TEXT("The installed source interaction definition cannot be retained exactly."));
+    }
+    else
+    {
+        // Preserve the deployed source fingerprint for sessions whose
+        // original nodes predate native constraints. Never omit any actual
+        // binding or key, even when it would simplify resuming an old action.
+        const auto Root=MakeShared<FJsonObject>();
+        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+        if (!FJsonObjectConverter::UStructToJsonObject(GetClass(),this,Root,0,0) ||
+            (!Root->TryGetArrayField(TEXT("nodes"),Rows) && !Root->TryGetArrayField(TEXT("Nodes"),Rows)) ||
+            !Rows || Rows->Num()!=Nodes.Num())
+            return InvalidInteraction(Error,TEXT("The original interaction source is missing its native nodes."));
+        for (const auto& Row:*Rows)
+        {
+            const auto Object=Row.IsValid()?Row->AsObject():nullptr;
+            if (!Object) return InvalidInteraction(Error,TEXT("Invalid original interaction node."));
+            Object->RemoveField(TEXT("constraints")); Object->RemoveField(TEXT("Constraints"));
+            Object->RemoveField(TEXT("faceLayers")); Object->RemoveField(TEXT("FaceLayers"));
+        }
+        if (!FJsonSerializer::Serialize(Root,TJsonWriterFactory<>::Create(&Original)))
+            return InvalidInteraction(Error,TEXT("Unable to retain the original interaction source."));
+    }
     Candidate.SourceContractHash=FMD5::HashAnsiString(*Original);
     Out = MoveTemp(Candidate); return true;
 }

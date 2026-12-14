@@ -61,6 +61,8 @@ struct OFFLINEGAME_API FOGInteractionNativeNode
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine=true)) FString ConditionJson=TEXT("{\"constant\":true}");
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGInteractionRoleRequirement> PhysicalRequirements;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName EnvironmentAnchorTag;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGInteractionConstraint> Constraints;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGInteractionFaceLayer> FaceLayers;
 };
 
 /** Reusable native content. No NPC whitelist, universal reward, or permission tree.

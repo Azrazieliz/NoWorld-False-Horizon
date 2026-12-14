@@ -84,6 +84,8 @@ public:
     /** Weight in [0,1]. Only mapped exact part/morph/joint targets are written. */
     UFUNCTION(BlueprintCallable, Category="Appearance|Expression")
     bool SetSemanticExpression(FName Semantic, float Weight, FString& Error);
+    bool CanPrepareExpressionPerformance(const UOGSharedMotionControllerComponent& Motion,
+        const TArray<FName>& Semantics,bool bUsesGaze,FString& Error) const;
     /** Nonpersistent, owned performance layers. All supplied semantics must
      * exist on the current rendered body. A look target must be an observed
      * component/socket, never a synthetic aim point or guessed eye height. */
