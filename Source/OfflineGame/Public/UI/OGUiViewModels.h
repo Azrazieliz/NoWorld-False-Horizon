@@ -8,6 +8,8 @@
 #include "World/OGWorldStateRecords.h"
 #include "OGUiViewModels.generated.h"
 
+struct FOGContentPackageRecord;
+
 UENUM(BlueprintType)
 enum class EOGRulerPrimaryDestination : uint8
 {
@@ -1283,6 +1285,15 @@ struct OFFLINEGAME_API FOGPackageStorageEntryViewModel
 
     UPROPERTY(BlueprintReadOnly)
     TArray<FName> Actions;
+
+private:
+    friend class AOGWorldPresentationHud;
+    friend class FOGUiViewModelService;
+    // Neither raw provenance nor these frame-local witnesses are exposed
+    // to Blueprint, serialized, displayed, or accepted as permission.
+    uint64 SelectionEpoch=0;
+    FString SelectionSeal;
+    bool MatchesNativeSelection(const FOGContentPackageRecord& Record,uint64 Epoch) const;
 };
 
 USTRUCT(BlueprintType)

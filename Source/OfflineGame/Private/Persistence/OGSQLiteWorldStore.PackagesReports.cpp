@@ -335,6 +335,54 @@ bool FOGSQLiteWorldStore::TryReadContentPackageRecord(
     return true;
 }
 
+bool FOGSQLiteWorldStore::ListPackageIdsPage(const FOGContentId& Boundary,bool bReverse,int32 Limit,
+    TArray<FOGContentId>& Out,FString& Error) const
+{
+    Out.Reset();
+    Error.Reset();
+    if (Limit<=0 || (!Boundary.IsEmpty() && !Boundary.IsValid()))
+    { Error=TEXT("Invalid package seek or page size."); return false; }
+    // Keep the index predicate separate from the empty-boundary case.
+    // No OFFSET and no reads of manifests outside this page.
+    const bool bFirst=Boundary.IsEmpty();
+    const char* Sql=bReverse?
+        (bFirst?"SELECT package_id FROM content_packages ORDER BY package_id DESC LIMIT ?1;":
+            "SELECT package_id FROM content_packages WHERE package_id<?2 ORDER BY package_id DESC LIMIT ?1;"):
+        (bFirst?"SELECT package_id FROM content_packages ORDER BY package_id LIMIT ?1;":
+            "SELECT package_id FROM content_packages WHERE package_id>?2 ORDER BY package_id LIMIT ?1;");
+    sqlite3_stmt* Statement=nullptr;
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK ||
+        sqlite3_bind_int(Statement,1,Limit)!=SQLITE_OK || (!bFirst && !BindP14Text(Statement,2,Boundary.Value)))
+    {
+        Error=LastError(TEXT("Prepare or bind package identity page"));
+        sqlite3_finalize(Statement);
+        return false;
+    }
+    TArray<FOGContentId> Result;
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW)
+        {
+            Error=LastError(TEXT("Read package identity page"));
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        FOGContentId Id(P14IdentityText(Statement,0));
+        if (!Id.IsValid() || Id==Boundary || (!Result.IsEmpty() && Result.Last()==Id))
+        {
+            Error=TEXT("Invalid package identity in the requested page.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        Result.Add(MoveTemp(Id));
+    }
+    sqlite3_finalize(Statement);
+    Out=MoveTemp(Result);
+    return true;
+}
+
 bool FOGSQLiteWorldStore::ListContentPackageRecords(
     TArray<FOGContentPackageRecord>& OutPackages,
     FString& OutError) const

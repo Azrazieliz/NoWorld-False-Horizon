@@ -48,6 +48,31 @@ using FOGWorldTickDisplayResolver =
         FString& OutDisplay,
         FString& OutError)>;
 
+/** Native fallback pager. Only the current bounded set of visible identities
+ * survives between frames. Hidden IDs are an internal seek cursor, never a
+ * displayed count, action grant or source of package metadata. */
+class FOGPackageStorageWindow final
+{
+public:
+    explicit FOGPackageStorageWindow(int32 InCapacity,FOGContentId InBoundary={},bool bInReverse=false)
+        : Capacity(InCapacity),Boundary(MoveTemp(InBoundary)),Cursor(Boundary),bReverse(bInReverse) {}
+    int32 PageSize() const { return Capacity; }
+    bool Scanning() const { return bScanning; }
+    bool HasPrevious() const { return !bScanning && (bReverse?bMore:Boundary.IsValid()); }
+    bool HasNext() const { return !bScanning && (bReverse?Boundary.IsValid():bMore); }
+    bool HasAnchor() const { return Boundary.IsValid(); }
+
+private:
+    friend class FOGUiViewModelService;
+    int32 Capacity;
+    FOGContentId Boundary,Cursor;
+    bool bReverse=false,bMore=false,bScanning=true;
+    uint64 Epoch=0;
+    TArray<FOGContentId> Visible;
+    bool Read(IOGWorldStore& Store,const class FOGOptionalPackageHost* Host,int64 Tick,uint64 DatabaseEpoch,
+        TArray<FOGContentPackageRecord>& Records,FString& Error);
+};
+
 class OFFLINEGAME_API FOGUiViewModelService
 {
 public:
@@ -273,7 +298,8 @@ public:
         const FOGPackageSizeResolver& SizeResolver,
         const FOGPackageStorageActionResolver& ActionResolver,
         FOGPackageStorageViewModel& OutViewModel,
-        FString& OutError,const class FOGOptionalPackageHost* Host=nullptr,int64 WorldTick=-1) const;
+        FString& OutError,const class FOGOptionalPackageHost* Host=nullptr,int64 WorldTick=-1,
+        FOGPackageStorageWindow* Window=nullptr) const;
 
     static bool ProjectRisk(
         int32 RiskBps,

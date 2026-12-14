@@ -614,6 +614,34 @@ public:
         const FOGContentId&, bool&, FOGContentPackageRecord&, FString&) const = 0;
     virtual bool ListContentPackageRecords(
         TArray<FOGContentPackageRecord>&, FString&) const = 0;
+    /** Exclusive binary-ID seek. These internal IDs have no player
+     * visibility authority. Callers must check each selected record. */
+    virtual bool ListPackageIdsPage(const FOGContentId& Boundary,bool bReverse,int32 Limit,
+        TArray<FOGContentId>& Out,FString& Error) const
+    {
+        Out.Reset();
+        Error.Reset();
+        if (Limit<=0 || (!Boundary.IsEmpty() && !Boundary.IsValid()))
+        { Error=TEXT("Invalid package seek or page size."); return false; }
+        TArray<FOGContentPackageRecord> All;
+        if (!ListContentPackageRecords(All,Error)) return false;
+        All.Sort([bReverse](const auto& A,const auto& B)
+        {
+            const int32 Order=A.PackageId.Value.Compare(B.PackageId.Value,ESearchCase::CaseSensitive);
+            return bReverse?Order>0:Order<0;
+        });
+        for (const auto& Record:All)
+        {
+            const auto& Id=Record.PackageId;
+            const int32 Order=Id.Value.Compare(Boundary.Value,ESearchCase::CaseSensitive);
+            if (!Boundary.IsEmpty() && (bReverse?Order>=0:Order<=0)) continue;
+            if (!Id.IsValid() || (!Out.IsEmpty() && Id==Out.Last()))
+            { Error=TEXT("Invalid package page identity."); Out.Reset(); return false; }
+            Out.Add(Id);
+            if (Out.Num()==Limit) break;
+        }
+        return true;
+    }
     virtual bool UpsertPackageDependency(
         const FOGPackageDependencyRecord&, FString&) = 0;
     /** Replacement is only legal within the native installation transaction. */

@@ -7497,62 +7497,6 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                         }
                     }
 
-                    FString PackageError;
-                    Ui.BuildPackageStorage(
-                        [](const FOGContentPackageRecord& Package,
-                           bool& bOutKnown,
-                           int64& OutSizeBytes,
-                           FString& OutError)
-                        {
-                            OutError.Reset();
-                            bOutKnown = false;
-                            OutSizeBytes = 0;
-                            if (!Package.InstallUri.IsEmpty() &&
-                                IFileManager::Get().FileExists(
-                                    *Package.InstallUri))
-                            {
-                                OutSizeBytes =
-                                    IFileManager::Get().FileSize(
-                                        *Package.InstallUri);
-                                bOutKnown = OutSizeBytes >= 0;
-                            }
-                            return true;
-                        },
-                        [](const FOGContentPackageRecord& Package,
-                           bool& bOutMoveAllowed,
-                           bool& bOutArchiveAllowed,
-                           FString& OutError)
-                        {
-                            OutError.Reset();
-                            const bool bFile =
-                                !Package.InstallUri.IsEmpty() &&
-                                IFileManager::Get().FileExists(
-                                    *Package.InstallUri);
-                            const bool bDirectory =
-                                !Package.InstallUri.IsEmpty() &&
-                                IFileManager::Get().DirectoryExists(
-                                    *Package.InstallUri);
-                            const bool bStorageSafe =
-                                Package.bInstalled &&
-                                Package.bValidated &&
-                                !Package.bActivated;
-                            bOutMoveAllowed =
-                                bStorageSafe &&
-                                (bFile || bDirectory);
-                            // Android SAF export is file-backed; directories
-                            // are deliberately not advertised as archivable.
-#if PLATFORM_ANDROID
-                            bOutArchiveAllowed =
-                                bStorageSafe && bFile;
-#else
-                            bOutArchiveAllowed = false;
-#endif
-                            return true;
-                        },
-                        PackageStorage,
-                        PackageError,Core->GetOptionalPackageHost(),Core->GetCanonicalWorldTick());
-                    CachedPackageEntries =
-                        PackageStorage.Packages;
                 }
             }
         }
@@ -7980,9 +7924,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
         }
         else if (RecordsDestination == FName(TEXT("packages")))
         {
-            Body = FString::Printf(
-                TEXT("Package/storage management. Installed package records visible: %d."),
-                PackageStorage.Packages.Num());
+            Body = TEXT("Installed content and storage");
         }
         else
         {
@@ -9091,8 +9033,8 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
         }
         else if (RecordsDestination == FName(TEXT("packages")))
         {
-#if PLATFORM_ANDROID
             bHudStoragePresented=true;
+#if PLATFORM_ANDROID
             if (const auto Access=HudContentArchive)
             {
                 using EPhase=FOGAndroidPackageAccess::EPhase;
@@ -9155,33 +9097,127 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 return; // Re-read the canonical selection before presenting more actions.
             }
 #endif
-            int32 Visible = 0;
-            for (const FOGPackageStorageEntryViewModel& Entry :
-                 PackageStorage.Packages)
+            // The fallback has its own small viewport, not a second catalog.
+            // Query only while it is actually presented, and never stat an
+            // imported URI until the local installation receipt authenticates it.
+            auto* PackageInstance=GetGameInstance();
+            auto* PackageCore=PackageInstance?PackageInstance->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+            auto* PackageStore=PackageCore?PackageCore->GetWorldStore():nullptr;
+            const auto PackageOwner=GetFoundationRulerPresentationOwner();
+            const float SelectionH=FMath::Max(42.f*Scale,RulerReadableHeight+18.f);
+            const float RowStep=FMath::Max(54.f*Scale,2.f*RulerReadableHeight+12.f*Scale)+SelectionH+8.f*Scale;
+            const float ListHeight=ContentY+ContentH-RecordY-SelectionH-54.f*Scale;
+            const int32 Capacity=FMath::Max(1,FMath::FloorToInt(ListHeight/FMath::Max(RowStep,1.f)));
+            if (!HudPackageWindow || HudPackageWindow->PageSize()!=Capacity || HudStorageOwner!=PackageOwner)
             {
-                if (Visible >= 5)
+                HudPackageWindow=MakeShared<FOGPackageStorageWindow>(Capacity);
+                CachedPackageEntries.Reset();
+            }
+            HudStorageOwner=PackageOwner;
+            FString PackageError;
+            FOGContentId MeasuredFile;
+            const bool bLoaded=bProjectionReady && PackageOwner.IsValid() && PackageStore &&
+                FOGUiViewModelService(*PackageStore).BuildPackageStorage(
+                    [&MeasuredFile](const FOGContentPackageRecord& Package,bool& Known,int64& Bytes,FString& Error)
+                    {
+                        Error.Reset();
+                        MeasuredFile={};
+                        const int64 Size=IFileManager::Get().FileSize(*Package.InstallUri);
+                        Known=Size>=0;
+                        Bytes=Known?Size:0;
+                        if (Size>0) MeasuredFile=Package.PackageId;
+                        return true;
+                    },
+                    [&MeasuredFile](const FOGContentPackageRecord& Package,bool& Move,bool& Archive,FString& Error)
+                    {
+                        Error.Reset();
+                        Move=MeasuredFile==Package.PackageId && Package.bInstalled && Package.bValidated &&
+                            !Package.bActivated && Package.DownloadState==TEXT("installed");
+#if PLATFORM_ANDROID
+                        Archive=Move;
+#else
+                        Archive=false;
+#endif
+                        return true;
+                    },PackageStorage,PackageError,PackageCore->GetOptionalPackageHost(),
+                    PackageCore->GetCanonicalWorldTick(),HudPackageWindow.Get());
+            if (!bLoaded || (!HudPackageWindow->Scanning() && HudPackageWindow->HasAnchor() &&
+                PackageStorage.Packages.IsEmpty()))
+            {
+                HudPackageWindow.Reset();
+                PackageStorage.Packages.Reset();
+            }
+            bool bChanged=CachedPackageEntries.Num()!=PackageStorage.Packages.Num();
+            for (int32 I=0;!bChanged && I<CachedPackageEntries.Num();++I)
+            {
+                const auto& A=CachedPackageEntries[I];
+                const auto& B=PackageStorage.Packages[I];
+                bChanged=A.PackageId!=B.PackageId || A.Version!=B.Version || A.SelectionEpoch!=B.SelectionEpoch ||
+                    A.SelectionSeal!=B.SelectionSeal || A.Actions!=B.Actions || A.bSizeKnown!=B.bSizeKnown ||
+                    A.SizeBytes!=B.SizeBytes;
+            }
+            if (bChanged) ++HudPackageGeneration;
+            CachedPackageEntries=MoveTemp(PackageStorage.Packages);
+            if (HudPackageWindow && !HudPackageWindow->Scanning())
+            {
+                const float Step=(ContentW-48.f*Scale)/3.f;
+                const auto PageButton=[&](int32 Column,const TCHAR* Caption,const TCHAR* Action,bool Enabled)
                 {
-                    break;
-                }
-
-                FString SizeText(TEXT("size unknown"));
+                    if (!Enabled) return;
+                    const FVector2D Position(ContentX+24.f*Scale+Column*Step,RecordY);
+                    const FVector2D Size(Step-8.f*Scale,SelectionH);
+                    DrawRect(Button,Position.X,Position.Y,Size.X,Size.Y);
+                    DrawFoundationText(Caption,MainText,Position.X+12.f*Scale,Position.Y+10.f*Scale,
+                        nullptr,.45f*Scale,false);
+                    AddFoundationHitBox(Position,Size,FName(Action),true,124);
+                };
+                PageButton(0,TEXT("Previous"),TEXT("OG.Package.Previous"),HudPackageWindow->HasPrevious());
+                PageButton(1,TEXT("Refresh"),TEXT("OG.Package.Refresh"),true);
+                PageButton(2,TEXT("Next"),TEXT("OG.Package.Next"),HudPackageWindow->HasNext());
+                RecordY+=SelectionH+8.f*Scale;
+            }
+            int32 Visible=0;
+            for (const FOGPackageStorageEntryViewModel& Entry:CachedPackageEntries)
+            {
+                FString SizeText(TEXT("Size unknown"));
                 if (Entry.bSizeKnown)
                 {
                     SizeText = FString::Printf(
-                        TEXT("%.1f MB"),
+                        TEXT("%.1f MiB"),
                         static_cast<double>(Entry.SizeBytes) /
                             (1024.0 * 1024.0));
                 }
-
+                FString Label=UOGNativeUiContentDefinition::LabelOr(TEXT("package"),Entry.PackageId,
+                    FText::FromString(Entry.PackageId.ToString())).ToString();
+                Label.ReplaceInline(TEXT("\n"),TEXT(" "));
+                Label.ReplaceInline(TEXT("\r"),TEXT(" "));
+                const FString Version=FString::Printf(TEXT("   v%d"),Entry.Version);
+                if (UFont* Font=GEngine?GEngine->GetLargeFont():nullptr)
+                {
+                    const float LabelScale=FMath::Max(.44f*Scale,
+                        RulerReadableHeight/FMath::Max(1.f,Font->GetMaxCharHeight()));
+                    const auto Fits=[&](const FString& Candidate)
+                    {
+                        float Width=0.f,Height=0.f;
+                        GetTextSize(Candidate+Version,Width,Height,Font,LabelScale);
+                        return Width<=ContentW-52.f*Scale;
+                    };
+                    if (!Fits(Label))
+                    {
+                        int32 Low=0,High=Label.Len();
+                        while (Low<High)
+                        {
+                            const int32 Middle=Low+(High-Low+1)/2;
+                            if (Fits(Label.Left(Middle)+TEXT("…"))) Low=Middle;
+                            else High=Middle-1;
+                        }
+                        if (Low>0 && static_cast<uint32>(Label[Low-1])>=0xd800u &&
+                            static_cast<uint32>(Label[Low-1])<=0xdbffu) --Low;
+                        Label=Label.Left(Low)+TEXT("…");
+                    }
+                }
                 DrawFoundationText(
-                    FString::Printf(
-                        TEXT("%s  v%d  |  %s  |  %s  |  update %s  |  %s"),
-                        *Entry.PackageId.ToString(),
-                        Entry.Version,
-                        *Entry.StorageClass.ToString(),
-                        *Entry.DownloadState.ToString(),
-                        *Entry.UpdateState.ToString(),
-                        *SizeText),
+                    Label+Version,
                     MainText,
                     ContentX + 24.0f * Scale,
                     RecordY + 6.0f * Scale,
@@ -9191,10 +9227,11 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 DrawFoundationText(
                     Entry.InstallUri.IsEmpty()
                         ? TEXT("Location unavailable")
-                        : Entry.StorageClass==TEXT("managed_external")?TEXT("Managed storage"):TEXT("Local storage"),
+                        : (Entry.StorageClass==TEXT("managed_external")?TEXT("Managed storage   ·   "):
+                            TEXT("Local storage   ·   "))+SizeText,
                     SubText,
                     ContentX + 36.0f * Scale,
-                    RecordY + 27.0f * Scale,
+                    RecordY + FMath::Max(27.0f*Scale,RulerReadableHeight+8.f*Scale),
                     nullptr,
                     0.40f * Scale,
                     false);
@@ -9205,12 +9242,9 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
 
                 if (bCanMove || bCanArchive)
                 {
-                    const float ActionY =
-                        RecordY + 46.0f * Scale;
-                    const float ActionW =
-                        96.0f * Scale;
-                    const float ActionH =
-                        28.0f * Scale;
+                    const float ActionY=RecordY+RowStep-SelectionH-8.f*Scale;
+                    const float ActionW=(ContentW-80.f*Scale)/2.f;
+                    const float ActionH=SelectionH;
                     float ActionX =
                         ContentX + 36.0f * Scale;
 
@@ -9236,8 +9270,8 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                             FVector2D(ActionX, ActionY),
                             FVector2D(ActionW, ActionH),
                             FName(*FString::Printf(
-                                TEXT("OG.Package.Move.%d"),
-                                Visible)),
+                                TEXT("OG.Package.Move.%d_%u"),
+                                Visible,HudPackageGeneration)),
                             true,
                             124);
                         ActionX += ActionW + 8.0f * Scale;
@@ -9263,8 +9297,8 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                             FVector2D(ActionX, ActionY),
                             FVector2D(ActionW, ActionH),
                             FName(*FString::Printf(
-                                TEXT("OG.Package.Archive.%d"),
-                                Visible)),
+                                TEXT("OG.Package.Archive.%d_%u"),
+                                Visible,HudPackageGeneration)),
                             true,
                             124);
                     }
@@ -9272,23 +9306,25 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 else
                 {
                     DrawFoundationText(
-                        TEXT("Move/archive unavailable while active or unsupported."),
+                        TEXT("No storage actions available"),
                         SubText,
                         ContentX + 36.0f * Scale,
-                        RecordY + 46.0f * Scale,
+                        RecordY+RowStep-SelectionH-4.f*Scale,
                         nullptr,
                         0.38f * Scale,
                         false);
                 }
 
-                RecordY += 82.0f * Scale;
+                RecordY+=RowStep;
                 ++Visible;
             }
 
-            if (PackageStorage.Packages.IsEmpty())
+            if (CachedPackageEntries.IsEmpty())
             {
                 DrawFoundationText(
-                    TEXT("No content packages are currently installed."),
+                    !bLoaded?TEXT("Installed content could not be checked."):
+                        (!HudPackageWindow || HudPackageWindow->Scanning())?TEXT("Checking installed content..."):
+                        TEXT("No content packages are currently installed."),
                     SubText,
                     ContentX + 24.0f * Scale,
                     RecordY + 8.0f * Scale,
@@ -9369,10 +9405,18 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
 void AOGWorldPresentationHud::DrawHUD()
 {
     Super::DrawHUD();
-#if PLATFORM_ANDROID
     // A native overlay, paused input or changing pages removes this exact
     // fallback presentation. It may not publish work while hidden.
     bHudStoragePresented=false;
+    ON_SCOPE_EXIT
+    {
+        if (!bHudStoragePresented)
+        {
+            HudPackageWindow.Reset();
+            CachedPackageEntries.Reset();
+        }
+    };
+#if PLATFORM_ANDROID
     ON_SCOPE_EXIT
     {
         if (HudContentArchive && !bHudStoragePresented)
@@ -11066,15 +11110,37 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
             if (HudContentArchive) HudContentArchive->Cancel();
             return;
         }
-        if ((bMove || bArchive) && (!bHudStoragePresented || HudStorageMove || HudContentArchive)) return;
 #endif
+        const bool bEarlier=Click==TEXT("OG.Package.Previous");
+        const bool bLater=Click==TEXT("OG.Package.Next");
+        const bool bRefresh=Click==TEXT("OG.Package.Refresh");
+        if (bMove || bArchive || bEarlier || bLater || bRefresh)
+        {
+            if (!bHudStoragePresented || HudStorageMove || HudContentArchive || !HudPackageWindow ||
+                HudPackageWindow->Scanning() || RulerDestination!=TEXT("records") ||
+                RecordsDestination!=TEXT("packages") || GetFoundationRulerPresentationOwner()!=HudStorageOwner) return;
+            if (bEarlier || bLater || bRefresh)
+            {
+                if (bRefresh) HudPackageWindow.Reset();
+                else
+                {
+                    if (CachedPackageEntries.IsEmpty() || (bEarlier && !HudPackageWindow->HasPrevious()) ||
+                        (bLater && !HudPackageWindow->HasNext())) return;
+                    const auto Anchor=bEarlier?CachedPackageEntries[0].PackageId:CachedPackageEntries.Last().PackageId;
+                    HudPackageWindow=MakeShared<FOGPackageStorageWindow>(HudPackageWindow->PageSize(),Anchor,bEarlier);
+                }
+                CachedPackageEntries.Reset();
+                return;
+            }
+        }
         if (bMove || bArchive)
         {
             const FString& Prefix =
                 bMove ? MovePrefix : ArchivePrefix;
             const int32 Index =
                 FCString::Atoi(*Click.Mid(Prefix.Len()));
-            if (!CachedPackageEntries.IsValidIndex(Index) || Click!=Prefix+FString::FromInt(Index))
+            if (!CachedPackageEntries.IsValidIndex(Index) ||
+                Click!=Prefix+FString::FromInt(Index)+TEXT("_")+LexToString(HudPackageGeneration))
             {
                 FoundationStatusMessage =
                     TEXT("Package action target is no longer available.");
@@ -11091,16 +11157,22 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 auto* Store=Core?Core->GetWorldStore():nullptr;
                 bool bFound=false;
                 FString Error;
+                FOGCanonicalReadStamp Before,After;
                 // Index-based hit boxes may outlive their displayed revision.
                 // Recheck the reviewed action and exact displayed installation
                 // before invoking a package-ID-based storage operation.
                 if (!Entry.Actions.Contains(FName(bArchive?TEXT("archive"):TEXT("move"))) ||
-                    !Store || !Store->TryReadContentPackageRecord(Entry.PackageId,bFound,Current,Error) ||
+                    !Store || !Store->TryGetCanonicalReadStamp(Before) ||
+                    !Store->TryReadContentPackageRecord(Entry.PackageId,bFound,Current,Error) ||
                     !bFound || Current.Version!=Entry.Version || !Current.InstallUri.Equals(Entry.InstallUri,ESearchCase::CaseSensitive) ||
                     Current.StorageClass!=Entry.StorageClass || Current.DownloadState!=Entry.DownloadState ||
                     !Current.bInstalled || !Current.bValidated || Current.bActivated ||
+                    !Entry.MatchesNativeSelection(Current,Before.DatabaseEpoch) || !Core->GetOptionalPackageHost() ||
                     !FOGWorldRegionManifest::IsPlayerVisible(Current,*Store,
-                        Core->GetOptionalPackageHost(),Core->GetCanonicalWorldTick()))
+                        Core->GetOptionalPackageHost(),Core->GetCanonicalWorldTick()) ||
+                    !Core->GetOptionalPackageHost()->AuthenticateExternalDeclaration(Current,Error) ||
+                    !Entry.bSizeKnown || IFileManager::Get().FileSize(*Current.InstallUri)!=Entry.SizeBytes ||
+                    !Store->TryGetCanonicalReadStamp(After) || Before!=After)
                 {
                     FoundationStatusMessage=TEXT("Package review is stale or unavailable.");
                     CachedPackageEntries.Reset();

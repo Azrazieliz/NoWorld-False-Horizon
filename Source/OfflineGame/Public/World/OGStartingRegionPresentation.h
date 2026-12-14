@@ -32,6 +32,7 @@ class UOGDiagnosticCombatComponent;
 class UOGGameCoreSubsystem;
 class FOGAndroidStorageMove;
 class FOGAndroidPackageAccess;
+class FOGPackageStorageWindow;
 class UOGDiagnosticAnimationPresentation;
 class UOGSemanticAudioRuntime;
 class UOGAdaptiveScoreComponent;
@@ -1501,6 +1502,8 @@ private:
         FLinearColor Surface,FLinearColor Ink,FLinearColor Subtle);
     void InspectFieldTarget(AOGWorldPrototypeCharacter& Character,FName Action);
     TArray<FOGPackageStorageEntryViewModel> CachedPackageEntries;
+    TSharedPtr<FOGPackageStorageWindow> HudPackageWindow;
+    uint32 HudPackageGeneration=0;
     TSharedPtr<FOGAndroidStorageMove> HudStorageMove;
     TSharedPtr<FOGAndroidPackageAccess> HudContentArchive;
     FOGEntityId HudStorageOwner;

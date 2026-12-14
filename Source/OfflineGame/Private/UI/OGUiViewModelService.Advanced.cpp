@@ -1,6 +1,11 @@
 #include "UI/OGUiViewModelService.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "UI/OGNativeRecoveryCatalog.h"
+#include "Runtime/OGOptionalPackageHost.h"
+#include "Algo/Reverse.h"
+#include "IPlatformCrypto.h"
+#include "PlatformCryptoTypes.h"
+#include "Misc/SecureHash.h"
 #include "World/OGWorldRegionManifest.h"
 
 #include "Gacha/OGGachaService.h"
@@ -2064,20 +2069,129 @@ FOGBackupManagerViewModel FOGUiViewModelService::BuildBackupManager(
     return View;
 }
 
+namespace
+{
+// Internal display evidence, never authority to access a file. Include
+// lengths and all native fields so delimiter aliases and same-version
+// replacements cannot turn an old hit target into a new installation.
+bool StorageActionSeal(const FOGContentPackageRecord& Record,FString& Out)
+{
+    Out.Reset();
+    auto Context=IPlatformCrypto::Get().CreateContext();
+    if (!Context) return false;
+    auto Sha=Context->CreateSHA256Hasher();
+    if (Sha.Init()!=EPlatformCryptoResult::Success) return false;
+    const auto Append=[&](const void* Buffer,int64 Bytes)
+    {
+        const auto* Data=static_cast<const uint8*>(Buffer);
+        while (Bytes>0)
+        {
+            const int32 Count=static_cast<int32>(FMath::Min<int64>(Bytes,64*1024));
+            if (Sha.Update(MakeArrayView<const uint8>(Data,Count))!=EPlatformCryptoResult::Success) return false;
+            Bytes-=Count;
+            Data+=Count;
+        }
+        return true;
+    };
+    const auto Field=[&](const FString& Value)
+    {
+        const int32 Length=Value.Len();
+        return Append(&Length,sizeof(Length)) && Append(*Value,static_cast<int64>(Length)*sizeof(TCHAR));
+    };
+    const uint8 Flags=static_cast<uint8>((Record.bInstalled?1:0)|(Record.bValidated?2:0)|(Record.bActivated?4:0));
+    uint8 Digest[32];
+    if (!Append(&Flags,sizeof(Flags)) || !Append(&Record.Version,sizeof(Record.Version)) ||
+        !Field(Record.PackageId.Value) || !Field(Record.ContentHash) || !Field(Record.InstallUri) ||
+        !Field(Record.ManifestJson) || !Field(Record.CompatibilityJson) || !Field(Record.Category.ToString()) ||
+        !Field(Record.StorageClass.ToString()) || !Field(Record.DownloadState.ToString()) ||
+        !Field(Record.SealedState.ToString()) ||
+        Sha.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success) return false;
+    Out=BytesToHex(Digest,UE_ARRAY_COUNT(Digest));
+    return true;
+}
+}
+
+bool FOGPackageStorageEntryViewModel::MatchesNativeSelection(const FOGContentPackageRecord& Record,uint64 Epoch) const
+{
+    FString Current;
+    return SelectionEpoch==Epoch && !SelectionSeal.IsEmpty() && StorageActionSeal(Record,Current) &&
+        Current.Equals(SelectionSeal,ESearchCase::CaseSensitive);
+}
+
+bool FOGPackageStorageWindow::Read(IOGWorldStore& Store,const FOGOptionalPackageHost* Host,int64 Tick,
+    uint64 DatabaseEpoch,TArray<FOGContentPackageRecord>& Records,FString& Error)
+{
+    Records.Reset();
+    if (!Host || Capacity<1 || (!Boundary.IsEmpty() && !Boundary.IsValid()) ||
+        (Epoch!=0 && Epoch!=DatabaseEpoch))
+    { Error=TEXT("The package window needs a current content host and World."); return false; }
+    Epoch=DatabaseEpoch;
+    // Do not retain manifests or visibility across frames. Recheck every
+    // retained ID against this frame's release and installed state.
+    bool bRestart=false;
+    for (const auto& Id:Visible)
+    {
+        FOGContentPackageRecord Record;
+        bool Found=false;
+        if (!Store.TryReadContentPackageRecord(Id,Found,Record,Error)) return false;
+        if (!Found || Record.PackageId!=Id || !FOGWorldRegionManifest::IsPlayerVisible(Record,Store,Host,Tick))
+        { bRestart=true; break; }
+        Records.Add(MoveTemp(Record));
+    }
+    if (bRestart)
+    {
+        Records.Reset();
+        Visible.Reset();
+        Cursor=Boundary;
+        bMore=false;
+        bScanning=true;
+    }
+    if (bScanning)
+    {
+        // One bounded primary-key seek per frame, even through a long
+        // undiscovered section. A next page needs a visible lookahead.
+        const int32 Batch=FMath::Clamp(Capacity,8,24);
+        TArray<FOGContentId> Ids;
+        if (!Store.ListPackageIdsPage(Cursor,bReverse,Batch,Ids,Error)) return false;
+        for (const auto& Id:Ids)
+        {
+            FOGContentPackageRecord Record;
+            bool Found=false;
+            if (!Store.TryReadContentPackageRecord(Id,Found,Record,Error)) return false;
+            if (!Found || Record.PackageId!=Id)
+            { Error=TEXT("An installed record changed during page discovery."); return false; }
+            Cursor=Id;
+            if (!FOGWorldRegionManifest::IsPlayerVisible(Record,Store,Host,Tick)) continue;
+            if (Visible.Num()==Capacity) { bMore=true; bScanning=false; break; }
+            Visible.Add(Id);
+            Records.Add(MoveTemp(Record));
+        }
+        if (Ids.Num()<Batch) bScanning=false;
+    }
+    if (bScanning) Records.Reset(); // A partial page is not an authoritative empty result.
+    else if (bReverse) Algo::Reverse(Records);
+    return true;
+}
+
 bool FOGUiViewModelService::BuildPackageStorage(
     const FOGPackageSizeResolver& SizeResolver,
     const FOGPackageStorageActionResolver& ActionResolver,
     FOGPackageStorageViewModel& OutViewModel,
-    FString& OutError,const FOGOptionalPackageHost* Host,int64 WorldTick) const
+    FString& OutError,const FOGOptionalPackageHost* Host,int64 WorldTick,FOGPackageStorageWindow* Window) const
 {
     OutViewModel =
         FOGPackageStorageViewModel();
     OutError.Reset();
 
     TArray<FOGContentPackageRecord> Packages;
-    if (!Store.ListContentPackageRecords(
-            Packages,
-            OutError))
+    FOGCanonicalReadStamp Before,After;
+    if (Window)
+    {
+        if (!Store.TryGetCanonicalReadStamp(Before) ||
+            !Window->Read(Store,Host,WorldTick,Before.DatabaseEpoch,Packages,OutError))
+        { if (OutError.IsEmpty()) OutError=TEXT("Cannot establish a stable installed package view."); return false; }
+    }
+    else if (!Store.ListContentPackageRecords(Packages,OutError))
     {
         return false;
     }
@@ -2085,7 +2199,12 @@ bool FOGUiViewModelService::BuildPackageStorage(
     for (const FOGContentPackageRecord& Package :
          Packages)
     {
-        if (!FOGWorldRegionManifest::IsPlayerVisible(Package,Store,Host,WorldTick)) continue;
+        if (!Window && !FOGWorldRegionManifest::IsPlayerVisible(Package,Store,Host,WorldTick)) continue;
+        // A restored World's URI alone must never trigger even a stat.
+        // The native panel resolves sizes and storage actions only for
+        // an installation with the matching local declaration receipt.
+        FString DeclarationError;
+        const bool bFileAuthorized=!Window || (Host && Host->AuthenticateExternalDeclaration(Package,DeclarationError));
         FOGPackageStorageEntryViewModel View;
         View.PackageId =
             Package.PackageId;
@@ -2095,8 +2214,7 @@ bool FOGUiViewModelService::BuildPackageStorage(
             Package.Category;
         View.StorageClass =
             Package.StorageClass;
-        View.InstallUri =
-            Package.InstallUri;
+        if (bFileAuthorized) View.InstallUri=Package.InstallUri;
         View.DownloadState =
             Package.DownloadState;
         // Remote metadata/version checks are provider-driven. Do not lie by
@@ -2104,7 +2222,7 @@ bool FOGUiViewModelService::BuildPackageStorage(
         View.UpdateState =
             FName(TEXT("unknown"));
 
-        if (SizeResolver)
+        if (bFileAuthorized && SizeResolver)
         {
             if (!SizeResolver(
                     Package,
@@ -2128,7 +2246,7 @@ bool FOGUiViewModelService::BuildPackageStorage(
 
         bool bMoveAllowed = false;
         bool bArchiveAllowed = false;
-        if (Package.bInstalled &&
+        if (bFileAuthorized && Package.bInstalled &&
             ActionResolver)
         {
             if (!ActionResolver(
@@ -2141,6 +2259,12 @@ bool FOGUiViewModelService::BuildPackageStorage(
             }
         }
 
+        if (Window && (bMoveAllowed || bArchiveAllowed))
+        {
+            View.SelectionEpoch=Before.DatabaseEpoch;
+            if (!StorageActionSeal(Package,View.SelectionSeal))
+            { bMoveAllowed=false; bArchiveAllowed=false; }
+        }
         if (bMoveAllowed)
         {
             View.Actions.Add(
@@ -2156,6 +2280,12 @@ bool FOGUiViewModelService::BuildPackageStorage(
             MoveTemp(View));
     }
 
+    if (Window && (!Store.TryGetCanonicalReadStamp(After) || Before!=After))
+    {
+        OutViewModel=FOGPackageStorageViewModel();
+        OutError=TEXT("Package storage changed while constructing the displayed selection.");
+        return false;
+    }
     return true;
 }
 

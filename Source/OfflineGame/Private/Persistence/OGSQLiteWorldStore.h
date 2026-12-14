@@ -405,6 +405,8 @@ public:
         const FOGContentId&, bool&, FOGContentPackageRecord&, FString&) const override;
     virtual bool ListContentPackageRecords(
         TArray<FOGContentPackageRecord>&, FString&) const override;
+    virtual bool ListPackageIdsPage(const FOGContentId& Boundary,bool bReverse,int32 Limit,
+        TArray<FOGContentId>& Out,FString& Error) const override;
     virtual bool UpsertPackageDependency(
         const FOGPackageDependencyRecord&, FString&) override;
     virtual bool ClearPackageDependencies(const FOGContentId&,FString&) override;
