@@ -7,18 +7,15 @@ public class OfflineGame : ModuleRules
 {
     public OfflineGame(ReadOnlyTargetRules Target) : base(Target)
     {
-        // This 8 GB Android build workstation cannot compile Unreal's shared PCH
-        // without paging into a full system drive. Leave normal developer builds
-        // untouched; use truly single-file incremental compilation when requested.
+        // OfflineGame translation units rely on file-local helper names.
+        // A unity batch gives their anonymous namespaces the same identity;
+        // adaptive grouping or a smaller byte limit cannot guarantee isolation.
+        // Limit this choice to this module, not engine or dependency builds.
+        bUseUnity = false;
+        // Keep the existing workstation policy. No-PCH builds parse headers
+        // per file and can cost more CPU; parallelism is a separate UBT limit.
         bool LowMemoryBuild = System.Environment.GetEnvironmentVariable("OG_LOW_MEMORY_BUILD") == "1";
         PCHUsage = LowMemoryBuild ? PCHUsageMode.NoPCHs : PCHUsageMode.UseExplicitOrSharedPCHs;
-        if (LowMemoryBuild)
-        {
-            // Small incremental unity batches amortize header parsing without
-            // a monolithic shared PCH or large all-module unity translation unit.
-            bUseUnity = true;
-            NumIncludedBytesPerUnityCPPOverride = 128 * 1024;
-        }
 
         PublicDependencyModuleNames.AddRange(new string[]
         {
