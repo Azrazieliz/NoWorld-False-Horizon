@@ -36,11 +36,12 @@ uint64 SeedFor(const FOGWorldConstructionRequest& Request,const FString& Key)
 class FAnchorAvailability
 {
 public:
-    explicit FAnchorAvailability(int32 Count):Remaining(Count)
+    explicit FAnchorAvailability(int32 Count,const FThreadSafeBool* Cancellation=nullptr):Remaining(Count)
     {
         Tree.SetNumUninitialized(Count);
         for (int32 Index=0;Index<Count;++Index)
         {
+            if (Cancellation && *Cancellation) return;
             const uint32 OneBased=static_cast<uint32>(Index)+1u;
             Tree[Index]=static_cast<int32>(OneBased & (~OneBased+1u));
         }
@@ -337,8 +338,13 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
     if (Progress.bComplete) return Progress.Layer==Input.Layers.Num();
     if (!Progress.Cache)
     {
-        Progress.Cache=MakeShared<FOGWorldConstructionPlannerCache>();
-        for (int32 I=0;I<Progress.Nodes.Num();++I) Progress.Cache->LayerNodes.FindOrAdd(Progress.Nodes[I].Layer).Add(I);
+        auto Restored=MakeShared<FOGWorldConstructionPlannerCache>();
+        for (int32 I=0;I<Progress.Nodes.Num();++I)
+        {
+            if (Cancellation && *Cancellation) return true;
+            Restored->LayerNodes.FindOrAdd(Progress.Nodes[I].Layer).Add(I);
+        }
+        Progress.Cache=Restored;
     }
     auto& Cache=*Progress.Cache;
     const auto SolveLayer=[&](FName Key)
@@ -348,8 +354,8 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
         if (!OGWorldCatchment::Solve(Input,Progress.Nodes,Key,nullptr,Cache.Drainage,Error,Cancellation)) return false;
         Cache.DrainageLayer=Key; return true;
     };
-    int32 Produced=0;
-    while (Progress.Layer<Input.Layers.Num() && Produced<MaximumNodes)
+    int32 Produced=0,Transitions=0;
+    while (Progress.Layer<Input.Layers.Num() && Produced<MaximumNodes && Transitions<MaximumNodes)
     {
         if (Cancellation && *Cancellation) return true;
         const auto& Layer=Input.Layers[Progress.Layer];
@@ -367,7 +373,7 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
                     const auto* A=Input.Archetypes.FindByPredicate([&](const auto& Type){return Type.Key==Choice.Archetype;});
                     return A && A->Terrain && A->Terrain->IsSurface();
                 }) && !SolveLayer(Layer.Key)) return false;
-            ++Progress.Layer; Progress.Parent=Progress.Ordinal=0; Progress.ParentStart=Progress.Nodes.Num(); continue;
+            ++Transitions; ++Progress.Layer; Progress.Parent=Progress.Ordinal=0; Progress.ParentStart=Progress.Nodes.Num(); continue;
         }
         if (!Cache.Parents.IsValidIndex(Progress.Parent)) return Failure(Error,TEXT("Geographic planning lost its exact parent order."));
         const int32 ParentIndex=Cache.Parents[Progress.Parent];
@@ -392,6 +398,7 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
             const auto& Tags=ParentArchetype?ParentArchetype->Tags:Input.RootTags;
             for (int32 ChoiceIndex=0;ChoiceIndex<Layer.Choices.Num();++ChoiceIndex)
             {
+                if (Cancellation && *Cancellation) { Progress.Cache.Reset(); return true; }
                 const auto& Choice=Layer.Choices[ChoiceIndex];
                 const auto* A=Input.Archetypes.FindByPredicate([&](const auto& Candidate){return Candidate.Key==Choice.Archetype;});
                 if (!A) return Failure(Error,TEXT("The copied geographic grammar lost a constituent."));
@@ -407,10 +414,12 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
             if (Cache.Count>0 && Cache.Choices.IsEmpty()) return Failure(Error,TEXT("No authored constituent is compatible with this geographic parent."));
             if (Progress.Ordinal>Cache.Count || Progress.Nodes.Num()-Progress.ParentStart!=Progress.Ordinal)
                 return Failure(Error,TEXT("Geographic cursor no longer matches its retained parent placements."));
-            Cache.Available=MakeUnique<FAnchorAvailability>(Layer.Anchors.Num());
+            Cache.Available=MakeUnique<FAnchorAvailability>(Layer.Anchors.Num(),Cancellation);
+            if (Cancellation && *Cancellation) { Progress.Cache.Reset(); return true; }
             Cache.Spacing=MakeUnique<FPlacementSpacing>(static_cast<double>(Layer.MinimumSeparationCentimeters));
             for (int32 I=Progress.ParentStart;I<Progress.Nodes.Num();++I)
             {
+                if (Cancellation && *Cancellation) { Progress.Cache.Reset(); return true; }
                 if (Progress.Nodes[I].Layer!=Layer.Key || Progress.Nodes[I].ParentLocationId!=ParentId)
                     return Failure(Error,TEXT("Retained geographic parent placements have changed identity."));
                 Cache.Spacing->Add(Progress.ParentLocalPositions[I]);
@@ -419,14 +428,20 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
             // floating transform equality. Duplicate authored anchors remain distinct.
             TArray<int32> Used;
             for (int32 I=Progress.ParentStart;I<Progress.Nodes.Num();++I)
+            {
+                if (Cancellation && *Cancellation) { Progress.Cache.Reset(); return true; }
                 if (Progress.Anchors[I]!=INDEX_NONE) Used.Add(Progress.Anchors[I]);
+            }
             Used.Sort();
             for (int32 I=Used.Num()-1;I>=0;--I)
+            {
+                if (Cancellation && *Cancellation) { Progress.Cache.Reset(); return true; }
                 if (!Layer.Anchors.IsValidIndex(Used[I]) || (I>0 && Used[I]==Used[I-1]) || Cache.Available->Take(Used[I])!=Used[I])
                     return Failure(Error,TEXT("Retained geographic anchors no longer match their source order."));
+            }
         }
         if (Progress.Ordinal==Cache.Count)
-        { ++Progress.Parent; Progress.Ordinal=0; Progress.ParentStart=Progress.Nodes.Num(); continue; }
+        { ++Transitions; ++Progress.Parent; Progress.Ordinal=0; Progress.ParentStart=Progress.Nodes.Num(); continue; }
         if (Progress.Nodes.Num()==MAX_int32)
             return Failure(Error,TEXT("Geographic plan exceeds this native array representation; partition the construction into dependent regions."));
         const FString Key=ParentKey+TEXT(":")+LexToString(Progress.Ordinal);

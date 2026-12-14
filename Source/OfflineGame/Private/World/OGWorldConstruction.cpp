@@ -425,7 +425,7 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
     Published=false; Error.Reset(); bool Found=false; FName Kind; FString Text; int64 Revision=0;
     if (!IsInGameThread() || !Store.IsWriteTransactionActive() || Tick<0 || !Work.WorkId.IsValid() ||
         !Store.TryReadEntity(Work.WorkId,Found,Kind,Text,Revision,Error) || !Found || Kind!=TEXT("world_construction_work") ||
-        Revision!=Work.Revision || Work.Checkpoint==MAX_int64)
+        Revision!=Work.Revision)
     { if (Error.IsEmpty()) Error=TEXT("Geographic continuation no longer owns its original work revision."); return false; }
     TSharedPtr<FJsonObject> State,Admission; FOGWorldConstructionRequest Request; FOGStrategicRuleContext Context;
     if (!OGSovereigntyJson::Read(Text,State,Error) || !ReadAdmission(Store,Work.WorkId,State,Admission,Request,Context,Error) ||
@@ -438,32 +438,46 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
         Work.Progress.Nodes.Num()!=Work.Progress.ParentLocalPositions.Num())
     { Error=TEXT("Geographic continuation no longer extends its exact durable frontier."); return false; }
     FTransaction Transaction(Store,Error); if (!Transaction) return false;
-    const int64 NextCheckpoint=Work.Checkpoint+1;
-    auto Page=MakeShared<FJsonObject>(); Page->SetStringField(TEXT("work_id"),Work.WorkId.ToString());
-    PutInteger(Page,TEXT("checkpoint"),NextCheckpoint); PutInteger(Page,TEXT("begin"),Work.RetainedNodes);
-    TArray<TSharedPtr<FJsonValue>> Rows;
-    for (int32 I=Work.RetainedNodes;I<Work.Progress.Nodes.Num();++I)
+    bool Rechecking=false;
+    FString Status;
+    if (!(*SavedProgress)->TryGetBoolField(TEXT("complete"),Rechecking) || !State->TryGetStringField(TEXT("status"),Status) ||
+        (Rechecking && (Status!=TEXT("deferred") || !PlanningFailure.IsEmpty() || !Work.Progress.bComplete ||
+            Work.Checkpoint<=0 || Work.RetainedNodes!=Work.Progress.Nodes.Num() ||
+            Write(*SavedProgress)!=Write(ProgressEvidence(Work.Progress,Work.Checkpoint)))) ||
+        (!Rechecking && (Work.Checkpoint==MAX_int64 || (Status!=TEXT("pending") && Status!=TEXT("planning")))))
+    { Error=TEXT("Only unchanged deferred geography may re-use a completed planning frontier."); return false; }
+    // Completing a calculation and receiving authority to publish it are
+    // separate. Reconsideration must not append empty immutable pages or
+    // wake itself indefinitely on its own planning-checkpoint receipt.
+    const int64 NextCheckpoint=Rechecking?Work.Checkpoint:Work.Checkpoint+1;
+    if (!Rechecking)
     {
-        auto Row=NodeEvidence(Work.Progress.Nodes[I]); PutInteger(Row,TEXT("source_anchor"),Work.Progress.Anchors[I]);
-        const auto& P=Work.Progress.ParentLocalPositions[I]; TArray<TSharedPtr<FJsonValue>> Local;
-        for (double V:{P.X,P.Y,P.Z}) Local.Add(MakeShared<FJsonValueString>(ExactCoordinate(V)));
-        Row->SetArrayField(TEXT("parent_local_position"),Local); Rows.Add(MakeShared<FJsonValueObject>(Row));
+        auto Page=MakeShared<FJsonObject>(); Page->SetStringField(TEXT("work_id"),Work.WorkId.ToString());
+        PutInteger(Page,TEXT("checkpoint"),NextCheckpoint); PutInteger(Page,TEXT("begin"),Work.RetainedNodes);
+        TArray<TSharedPtr<FJsonValue>> Rows;
+        for (int32 I=Work.RetainedNodes;I<Work.Progress.Nodes.Num();++I)
+        {
+            auto Row=NodeEvidence(Work.Progress.Nodes[I]); PutInteger(Row,TEXT("source_anchor"),Work.Progress.Anchors[I]);
+            const auto& P=Work.Progress.ParentLocalPositions[I]; TArray<TSharedPtr<FJsonValue>> Local;
+            for (double V:{P.X,P.Y,P.Z}) Local.Add(MakeShared<FJsonValueString>(ExactCoordinate(V)));
+            Row->SetArrayField(TEXT("parent_local_position"),Local); Rows.Add(MakeShared<FJsonValueObject>(Row));
+        }
+        Page->SetArrayField(TEXT("nodes"),Rows);
+        Page->SetObjectField(TEXT("progress"),ProgressEvidence(Work.Progress,NextCheckpoint));
+        if (!PlanningFailure.IsEmpty()) Page->SetStringField(TEXT("technical_failure"),PlanningFailure);
+        bool PageExists=false; TSharedPtr<FJsonObject> ExistingPage;
+        if (!Load(Store,PageIdFor(Work.WorkId,NextCheckpoint),TEXT("world_construction_page"),PageExists,ExistingPage,Error)) return false;
+        if (PageExists) { Error=TEXT("A geographic planning page already belongs to another committed frontier."); return false; }
+        if (!Save(Store,PageIdFor(Work.WorkId,NextCheckpoint),TEXT("world_construction_page"),Tick,Page,Error)) return false;
+        FOGWorldEvent CheckpointReceipt;
+        CheckpointReceipt.EventId=StableId(TEXT("world_construction_checkpoint_receipt"),PageIdFor(Work.WorkId,NextCheckpoint).ToString());
+        CheckpointReceipt.EventType=TEXT("world.construction_planning_checkpoint"); CheckpointReceipt.PrimaryEntity=Work.WorkId;
+        CheckpointReceipt.WorldTick=Tick; CheckpointReceipt.RelatedEntities={Request.CauseEventId,Request.RequestId};
+        CheckpointReceipt.PayloadJson=Write(Page); CheckpointReceipt.bChronicleEligible=false;
+        if (!Store.AppendWorldEvent(CheckpointReceipt,Error)) return false;
+        State->SetObjectField(TEXT("progress"),ProgressEvidence(Work.Progress,NextCheckpoint));
+        State->SetStringField(TEXT("status"),PlanningFailure.IsEmpty()?TEXT("planning"):TEXT("failed"));
     }
-    Page->SetArrayField(TEXT("nodes"),Rows);
-    Page->SetObjectField(TEXT("progress"),ProgressEvidence(Work.Progress,NextCheckpoint));
-    if (!PlanningFailure.IsEmpty()) Page->SetStringField(TEXT("technical_failure"),PlanningFailure);
-    bool PageExists=false; TSharedPtr<FJsonObject> ExistingPage;
-    if (!Load(Store,PageIdFor(Work.WorkId,NextCheckpoint),TEXT("world_construction_page"),PageExists,ExistingPage,Error)) return false;
-    if (PageExists) { Error=TEXT("A geographic planning page already belongs to another committed frontier."); return false; }
-    if (!Save(Store,PageIdFor(Work.WorkId,NextCheckpoint),TEXT("world_construction_page"),Tick,Page,Error)) return false;
-    FOGWorldEvent CheckpointReceipt;
-    CheckpointReceipt.EventId=StableId(TEXT("world_construction_checkpoint_receipt"),PageIdFor(Work.WorkId,NextCheckpoint).ToString());
-    CheckpointReceipt.EventType=TEXT("world.construction_planning_checkpoint"); CheckpointReceipt.PrimaryEntity=Work.WorkId;
-    CheckpointReceipt.WorldTick=Tick; CheckpointReceipt.RelatedEntities={Request.CauseEventId,Request.RequestId};
-    CheckpointReceipt.PayloadJson=Write(Page); CheckpointReceipt.bChronicleEligible=false;
-    if (!Store.AppendWorldEvent(CheckpointReceipt,Error)) return false;
-    State->SetObjectField(TEXT("progress"),ProgressEvidence(Work.Progress,NextCheckpoint));
-    State->SetStringField(TEXT("status"),PlanningFailure.IsEmpty()?TEXT("planning"):TEXT("failed"));
     if (!PlanningFailure.IsEmpty()) State->SetStringField(TEXT("technical_failure"),PlanningFailure);
     TSharedPtr<FJsonObject> Provenance; UOGWorldConstructionDefinition* Definition=nullptr;
     FString Deferred;
@@ -496,7 +510,13 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
             if (!FOGStrategicRuleExecution::Evaluate(Store,Definition->EligibilityJson,Context,Eligible,Deferred) || !Eligible)
             { if (Deferred.IsEmpty()) Deferred=TEXT("The originally admitted construction is not currently authorized by its source eligibility."); }
         }
-        if (!Deferred.IsEmpty()) { State->SetStringField(TEXT("status"),TEXT("deferred")); State->SetStringField(TEXT("technical_failure"),Deferred); }
+        if (!Deferred.IsEmpty())
+        {
+            FString Prior;
+            if (Rechecking && State->TryGetStringField(TEXT("technical_failure"),Prior) && Prior==Deferred)
+                return Transaction.Commit();
+            State->SetStringField(TEXT("status"),TEXT("deferred")); State->SetStringField(TEXT("technical_failure"),Deferred);
+        }
     }
     if (PlanningFailure.IsEmpty() && Deferred.IsEmpty() && Work.Progress.bComplete)
     {
