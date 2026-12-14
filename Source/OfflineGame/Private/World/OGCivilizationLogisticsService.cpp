@@ -1,12 +1,41 @@
 #include "World/OGCivilizationLogisticsService.h"
+#include "OGSovereigntyJson.h"
+#include "Content/OGDefinitionLibrary.h"
 
 bool FOGCivilizationLogisticsService::SetCivilizationState(
     const FOGCivilizationStateRecord& State,
     FString& OutError)
 {
-    return Store.UpsertCivilizationState(
-        State,
-        OutError);
+    // This profile writer is not the development owner. It must neither
+    // synthesize a program without an opening receipt nor make another
+    // allocation possible by dropping an existing one.
+    OGSovereigntyJson::FTransaction Transaction(Store,OutError);
+    if (!Transaction) return false;
+    bool Found=false; FOGCivilizationStateRecord Existing,Next=State;
+    TSharedPtr<FJsonObject> Prior,Proposed;
+    const auto Decode=[&](const FString& Text,TSharedPtr<FJsonObject>& Object)
+    {
+        const FString Json=Text.IsEmpty()?FString(TEXT("{}")):Text;
+        return UOGDefinitionLibrary::ValidateUnambiguousJson(Json,OutError) &&
+            OGSovereigntyJson::Read(Json,Object,OutError);
+    };
+    if (!Store.TryReadCivilizationState(State.CivilizationEntityId,Found,Existing,OutError) ||
+        !Decode(State.StateJson,Proposed) || (Found && !Decode(Existing.StateJson,Prior))) return false;
+    const TSharedPtr<FJsonObject> *Retained=nullptr,*Replacement=nullptr;
+    const bool Had=Found && Prior->HasField(TEXT("development"));
+    if (Had && (Existing.GenreProfileId!=State.GenreProfileId ||
+        !Prior->TryGetObjectField(TEXT("development"),Retained) || !Retained || !*Retained))
+    { OutError=TEXT("A civilization profile cannot replace its development genre or retained programs."); return false; }
+    if (Proposed->HasField(TEXT("development")) && (!Had ||
+        !Proposed->TryGetObjectField(TEXT("development"),Replacement) || !Replacement || !*Replacement ||
+        OGSovereigntyJson::Write(*Retained)!=OGSovereigntyJson::Write(*Replacement)))
+    { OutError=TEXT("Only civilization development can create or change settlement allocations."); return false; }
+    if (Had)
+    {
+        Proposed->SetObjectField(TEXT("development"),*Retained);
+        Next.StateJson=OGSovereigntyJson::Write(Proposed);
+    }
+    return Store.UpsertCivilizationState(Next,OutError) && Transaction.Commit();
 }
 
 bool FOGCivilizationLogisticsService::SetCivilizationDimension(

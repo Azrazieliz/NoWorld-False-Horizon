@@ -179,6 +179,84 @@ bool ReadDevelopment(IOGWorldStore& Store, const FOGEntityId& Civilization,
     return true;
 }
 
+// Territory.Population is an aggregate, not a fresh pool for every
+// civilization. Rejoin each prior opening to its live program only at
+// admission. Never infer free residents merely because control was lost,
+// a settlement was damaged, or a previous population grew or migrated.
+bool CanAllocateSettlementPopulation(IOGWorldStore& Store,const FOGEntityId& Civilization,
+    const FOGTerritoryRecord& Territory,int64 Proposed,int64 Tick,FString& Error)
+{
+    if (Proposed<0 || Proposed>Territory.Population)
+        return DevelopmentError(Error,TEXT("Settlement allocations exceed the Territory's actual population."));
+    if (!Proposed) return true;
+    int64 Remaining=Territory.Population-Proposed;
+    FOGEntityId After;
+    do
+    {
+        FOGEntityId Next; TArray<TPair<FOGEntityId,FOGEntityId>> Page;
+        if (!Store.ListSettlementProgramStartsPage(Territory.TerritoryId,After,32,Page,Next,Error)) return false;
+        for (const auto& Entry:Page)
+        {
+            bool Found=false; FOGWorldEvent Start; TSharedPtr<FJsonObject> Initial;
+            FOGEntityId Bound; FString Definition; int64 Began=-1;
+            if (Entry.Key==Civilization || !Store.TryReadWorldEvent(Entry.Value,Found,Start,Error) || !Found ||
+                Start.WorldTick<0 || Start.WorldTick>Tick || Start.EventType!=TEXT("civilization.development_started") ||
+                Start.PrimaryEntity!=Entry.Key || Start.RelatedEntities.IsEmpty() || Start.RelatedEntities[0]!=Territory.TerritoryId ||
+                !DevelopmentObject(Start.PayloadJson,Initial) ||
+                !DevelopmentId(*Initial,TEXT("territory_id"),Bound) || Bound!=Territory.TerritoryId ||
+                !Initial->TryGetStringField(TEXT("definition_id"),Definition) ||
+                !DevelopmentTick(*Initial,TEXT("started_world_tick_exact"),Began) || Began!=Start.WorldTick)
+                return DevelopmentError(Error,TEXT("Territorial population has an unresolved or future development start."));
+            FOGCivilizationStateRecord Existing; TSharedPtr<FJsonObject> Root,Development,Program;
+            const TArray<TSharedPtr<FJsonValue>> *Programs=nullptr,*Opening=nullptr,*Current=nullptr;
+            if (!ReadDevelopment(Store,Entry.Key,Existing,Root,Development,Error) ||
+                !Development->TryGetArrayField(TEXT("programs"),Programs) || !Programs)
+                return DevelopmentError(Error,TEXT("An earlier settlement allocation has lost its development history."));
+            for (const auto& Value:*Programs)
+            {
+                const TSharedPtr<FJsonObject>* Object=nullptr;
+                if (!Value || !Value->TryGetObject(Object) || !Object || !*Object ||
+                    !DevelopmentId(**Object,TEXT("territory_id"),Bound))
+                    return DevelopmentError(Error,TEXT("An earlier civilization has an unreadable program scope."));
+                if (Bound!=Territory.TerritoryId) continue;
+                if (Program) return DevelopmentError(Error,TEXT("A prior civilization claims the same territorial opening twice."));
+                Program=*Object;
+            }
+            FString Installed; int64 Updated=0,Started=0;
+            if (!Program || !Program->TryGetStringField(TEXT("definition_id"),Installed) || Installed!=Definition ||
+                !DevelopmentTick(*Program,TEXT("started_world_tick_exact"),Started) || Started!=Began ||
+                !DevelopmentTick(*Program,TEXT("updated_world_tick_exact"),Updated) || Updated<Started || Updated>Tick ||
+                !Initial->TryGetArrayField(TEXT("settlements"),Opening) || !Opening ||
+                !Program->TryGetArrayField(TEXT("settlements"),Current) || !Current || Current->Num()!=Opening->Num())
+                return DevelopmentError(Error,TEXT("Territorial settlement commitments cannot be proved at this World boundary."));
+            TSet<FOGEntityId> Locations;
+            for (const auto& Value:*Opening)
+            {
+                const TSharedPtr<FJsonObject>* Row=nullptr;
+                if (!Value || !Value->TryGetObject(Row) || !Row || !*Row ||
+                    !DevelopmentId(**Row,TEXT("location_id"),Bound) || Locations.Contains(Bound))
+                    return DevelopmentError(Error,TEXT("A previous settlement start contains duplicate or missing locations."));
+                Locations.Add(Bound);
+            }
+            for (const auto& Value:*Current)
+            {
+                const TSharedPtr<FJsonObject>* Row=nullptr; int64 Residents=0;
+                if (!Value || !Value->TryGetObject(Row) || !Row || !*Row ||
+                    !DevelopmentId(**Row,TEXT("location_id"),Bound) || !Locations.Remove(Bound) ||
+                    !DevelopmentTick(**Row,TEXT("population_exact"),Residents))
+                    return DevelopmentError(Error,TEXT("A previous settlement no longer matches its allocation authority."));
+                if (Residents>Remaining)
+                    return DevelopmentError(Error,TEXT("The requested inhabitants are already committed to another settlement program."));
+                Remaining-=Residents;
+            }
+        }
+        if (Next.IsValid() && (Page.IsEmpty() || Next!=Page.Last().Key || Next==After))
+            return DevelopmentError(Error,TEXT("Territorial settlement discovery did not advance."));
+        After=Next;
+    } while (After.IsValid());
+    return true;
+}
+
 bool DevelopmentControl(IOGWorldStore& Store, const FOGEntityId& Territory,
     const TSharedPtr<FJsonObject>& Program, int64 Tick, FOGTerritoryEffectiveControlResult& Control,
     FOGEntityId& Sovereign, FString& Error)
@@ -497,8 +575,7 @@ bool FOGCivilizationLogisticsService::BeginCivilizationDevelopment(const FOGEnti
             Tick,Settlement,Spec.InitialPopulation,Error)) return false;
         Settlements.Add(MakeShared<FJsonValueObject>(Settlement));
     }
-    if (Allocated > Territory.Population)
-        return DevelopmentError(Error, TEXT("Settlement allocations exceed the Territory's actual population."));
+    if (!CanAllocateSettlementPopulation(Store,Civilization,Territory,Allocated,Tick,Error)) return false;
     auto Program = MakeShared<FJsonObject>();
     Program->SetStringField(TEXT("territory_id"), TerritoryId.ToString());
     Program->SetStringField(TEXT("definition_id"), DefinitionId.ToString());

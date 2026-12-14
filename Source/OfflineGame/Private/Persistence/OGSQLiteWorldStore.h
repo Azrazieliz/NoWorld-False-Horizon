@@ -294,6 +294,8 @@ public:
     virtual bool TryReadCivilizationState(
         const FOGEntityId&, bool&, FOGCivilizationStateRecord&, FString&) const override;
     virtual bool ListCivilizationIds(TArray<FOGEntityId>&,FString&) const override;
+    virtual bool ListSettlementProgramStartsPage(const FOGEntityId&,const FOGEntityId&,int32,
+        TArray<TPair<FOGEntityId,FOGEntityId>>&,FOGEntityId&,FString&) const override;
     virtual bool UpsertCivilizationDimension(
         const FOGCivilizationDimensionRecord&, FString&) override;
     virtual bool ListCivilizationDimensions(
@@ -465,6 +467,7 @@ private:
     bool OwnsOpenedWorldFile(FString& OutError) const;
     bool EnsureShipmentDependencyIndexes(FString& Error) const;
     bool EnsurePopulationDependencyIndexes(FString& Error) const;
+    bool EnsureSettlementProgramIndex(FString& Error) const;
     bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError,bool ReadOnly=false);
     // 0: imported unknown origin, 1: automatically derived root, 2: independent authored association.
     bool ReadLocationTerritoryCoverageOrigin(const FOGLocationTerritoryRecord&, bool&, int32&, TOptional<int64>&, FString&) const;

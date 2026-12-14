@@ -443,6 +443,12 @@ public:
         const FOGCivilizationStateRecord&, FString&) = 0;
     virtual bool ListCivilizationIds(TArray<FOGEntityId>& Out,FString& Error) const
     { Out.Reset(); Error=TEXT("This World store does not support civilization discovery."); return false; }
+    /** Internal first-enrollment evidence for one Territory, not a public
+     * history. Each key is a civilization and each value its start receipt.
+     * Current allocations must still be read from the actual program. */
+    virtual bool ListSettlementProgramStartsPage(const FOGEntityId&,const FOGEntityId&,int32,
+        TArray<TPair<FOGEntityId,FOGEntityId>>& Out,FOGEntityId& Next,FString& Error) const
+    { Out.Reset(); Next={}; Error=TEXT("This World store cannot prove prior settlement allocations."); return false; }
     virtual bool TryReadCivilizationState(
         const FOGEntityId&, bool&, FOGCivilizationStateRecord&, FString&) const = 0;
     virtual bool UpsertCivilizationDimension(
