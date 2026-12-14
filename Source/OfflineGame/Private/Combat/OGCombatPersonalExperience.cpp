@@ -3,6 +3,7 @@
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGTurnBattle.h"
 #include "Progression/OGCharacterAdvancementDefinition.h"
+#include "World/OGSovereigntyService.h"
 #include "../World/OGSovereigntyJson.h"
 
 namespace
@@ -65,6 +66,8 @@ bool FOGCombatPersonalExperience::Gather(IOGWorldStore& Store,const FOGTurnBattl
     for (const auto& Unit:State.Units)
         if (State.KeepsTeamInContention(Unit)) Standing.Add(Unit.TeamIndex);
     const auto Opening=FOGCombatActionJournal::EncounterOpeningReceiptId(State.BattleId);
+    TArray<FOGEntityId> RecapOwners;
+    bool bResolvedRecapOwners=false;
     for (const auto& Unit:State.Units)
     {
         const auto Subject=Unit.UnitEntityId;
@@ -112,6 +115,22 @@ bool FOGCombatPersonalExperience::Gather(IOGWorldStore& Store,const FOGTurnBattl
         auto Proof=MakeShared<FJsonObject>();
         Proof->SetStringField(TEXT("schema"),PersonalExperienceSchema);
         Proof->SetStringField(TEXT("subject_id"),Subject.ToString());
+        // Only the Ruler and copies covered by the actual result reader's
+        // contract scope may later disclose their totals in that history.
+        bool bRecap=Subject==Terminal.PrimaryEntity;
+        if (!bRecap && Kind==TEXT("character_manifestation"))
+        {
+            FOGCharacterManifestationRecord Copy;
+            if (!Store.TryReadCharacterManifestation(Subject,Found,Copy,Error)) return false;
+            if (Found && !bResolvedRecapOwners)
+            {
+                if (!FOGSovereigntyService(Store).ListContractRulers(Terminal.PrimaryEntity,Terminal.WorldTick,
+                    NAME_None,RecapOwners,Error)) return false;
+                bResolvedRecapOwners=true;
+            }
+            bRecap=Found && RecapOwners.Contains(Copy.OwningRulerId);
+        }
+        if (bRecap) Proof->SetStringField(TEXT("recap_ruler_id"),Terminal.PrimaryEntity.ToString());
         Proof->SetStringField(TEXT("life_id"),Life.ToString());
         Proof->SetStringField(TEXT("identity_id"),Unit.IdentityId.ToString());
         Proof->SetStringField(TEXT("version_id"),Unit.SkillSet.CurrentForm.ToString());
@@ -156,8 +175,9 @@ bool FOGCombatPersonalExperience::Seal(IOGWorldStore& Store,const FOGTurnBattle&
 }
 
 bool FOGCombatPersonalExperience::Publish(IOGWorldStore& Store,const FOGTurnBattle& Battle,
-    const FOGWorldEvent& Terminal,const FJsonObject& Payload,FString& Error)
+    const FOGWorldEvent& Terminal,const FJsonObject& Payload,TSet<FOGEntityId>& Issued,FString& Error)
 {
+    Issued.Reset();
     if (!Payload.HasField(PersonalExperienceSeals)) return true; // An older result never earns a made-up new receipt.
     TArray<FOGWorldEvent> Rows;
     if (!Gather(Store,Battle,Terminal,Rows,Error)) return false;
@@ -176,6 +196,10 @@ bool FOGCombatPersonalExperience::Publish(IOGWorldStore& Store,const FOGTurnBatt
         // An existing personal row here would be an orphan, not a retry.
         if (Exists) { Error=TEXT("Personal experience already exists without its settled encounter history."); return false; }
         if (!Store.AppendWorldEvent(Row,Error)) return false;
+        TSharedPtr<FJsonObject> Scope; FOGEntityId Viewer;
+        if (!OGSovereigntyJson::Read(Row.PayloadJson,Scope,Error)) return false;
+        if (OGSovereigntyJson::Id(Scope,TEXT("recap_ruler_id"),Viewer) && Viewer==Terminal.PrimaryEntity)
+            Issued.Add(Row.PrimaryEntity);
     }
     return true;
 }

@@ -316,6 +316,23 @@ void UOGNativeCombatHistoryWidget::BuildRecord()
     default: Text(TEXT("The encounter concluded."),true); break;
     }
     Text(TEXT("This is the actual encounter, not an exercise. Reviewing it does not change your World or award anything."));
+    if (Record.bReviewingTeam)
+    {
+        Text(TEXT("YOUR ORIGINAL TEAM"),true);
+        Text(TEXT("Actual HP lost or restored. Over time is separate from direct damage. A reserve seat alone does not earn a result."));
+        if (!RecordBack.IsEmpty()) Button(TEXT("BACK"),TEXT("later-record"));
+        if (Record.Contributions.IsEmpty()) Text(TEXT("No individual totals were recorded for these team members."));
+        for (const auto& Entry:Record.Contributions)
+        {
+            Text(Entry.bRuler?FString(TEXT("You")):FString::Printf(TEXT("Team member %d"),Entry.OriginalSeat+1),true);
+            Text(TEXT("Direct  ")+FOGUiNumberFormatter::Format(Entry.DirectDamage,true,false)+
+                TEXT("   ·   Over time  ")+FOGUiNumberFormatter::Format(Entry.PeriodicDamage,true,false)+
+                TEXT("   ·   Healing  ")+FOGUiNumberFormatter::Format(Entry.Healing,true,false));
+        }
+        if (Record.Older.HasMore()) Button(TEXT("MORE TEAM MEMBERS"),TEXT("earlier-record"));
+        return;
+    }
+    if (Record.TeamReview.HasMore()) Button(TEXT("TEAM CONTRIBUTIONS"),TEXT("team-record"));
     if (Record.bLinked)
         Text(TEXT("Most recent first. Only recorded moments available to you appear here. HP changes are for the acting member of your team."));
     else Text(TEXT("This earlier record retains the conclusion but not an exact sequence of earlier decisions."));
@@ -495,6 +512,11 @@ void UOGNativeCombatHistoryWidget::Invoke(const FString& Action,uint64 Generatio
     if (Action==TEXT("refresh")) ReadLatest();
     else if (Action==TEXT("close-record")) CloseRecord();
     else if (Action==TEXT("later-record") && Record.Battle.IsValid()) PreviousRecord();
+    else if (Action==TEXT("team-record") && Record.Battle.IsValid() && Record.TeamReview.HasMore())
+    {
+        const auto Prior=RecordBefore;
+        if (ReadRecord(Record.Battle,Record.TeamReview)) RecordBack.Add(Prior);
+    }
     else if (Action==TEXT("earlier-record") && Record.Battle.IsValid() && Record.Older.HasMore())
     {
         const auto Prior=RecordBefore;

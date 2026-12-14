@@ -920,6 +920,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     if (!StillOwned()) return AppearanceError(Error,TEXT("The staged appearance lost its publication boundary."));
     // The replacement is structurally ready. A changed canonical profile
     // will reacquire its ordinary receivers only after old parts retire.
+    if (bAdopting) Stage->CaptureAccessoryContinuity(*this,*Rendered);
     if (ActiveDetail) ActiveDetail->Release();
     if (ActiveArticulation) ActiveArticulation->Stop();
     ClearNativeEquipment();

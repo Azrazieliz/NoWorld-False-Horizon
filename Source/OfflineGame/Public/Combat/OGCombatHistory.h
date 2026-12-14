@@ -24,6 +24,9 @@ struct OFFLINEGAME_API FOGCombatHistoryView
     UPROPERTY(BlueprintReadOnly) bool bCompleted=false;
     UPROPERTY(BlueprintReadOnly) FText Availability;
     UPROPERTY(BlueprintReadOnly) TArray<FOGEntityId> OriginalTeam;
+    /** Historical seat indices only; totals are fetched a page at a time
+     * and checked against the underlying personal and terminal receipts. */
+    TArray<int32> ContributionSeats;
 };
 
 /** Local, noncanonical exercise progress. It cannot authorize World rewards
@@ -78,7 +81,17 @@ private:
     friend class FOGCombatHistoryService;
     FOGEntityId Battle,Ruler,Terminal,Opening,Next,CycleAnchor;
     int64 CeilingTick=0;
+    int32 NextContributionSeat=INDEX_NONE;
     uint64 UntilAnchor=1,Span=1;
+};
+
+/** The same personal, realized totals visible in the original results.
+ * No action IDs, private skill inputs or opponent dossiers leave the reader. */
+struct OFFLINEGAME_API FOGCombatRecordContribution
+{
+    int32 OriginalSeat=INDEX_NONE;
+    bool bRuler=false;
+    FOGLargeNumber DirectDamage,PeriodicDamage,Healing;
 };
 
 struct OFFLINEGAME_API FOGCombatRecordPage
@@ -88,7 +101,9 @@ struct OFFLINEGAME_API FOGCombatRecordPage
     EOGCombatRecordOutcome Outcome=EOGCombatRecordOutcome::Unspecified;
     bool bLinked=false;
     TArray<FOGCombatRecordMoment> Moments;
-    FOGCombatRecordCursor Older;
+    FOGCombatRecordCursor Older,TeamReview;
+    bool bReviewingTeam=false;
+    TArray<FOGCombatRecordContribution> Contributions;
 };
 
 class IOGWorldStore;

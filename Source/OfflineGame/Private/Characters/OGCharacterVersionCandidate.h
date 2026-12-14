@@ -70,6 +70,8 @@ struct UOGCharacterAppearanceComponent::FVersionCandidate
     bool PrepareAccessories(const UOGCharacterAppearanceComponent& Previous,UOGGameCoreSubsystem& Core,
         const FOGVersionMechanicsReview& Review,FString& Error);
     bool CheckAccessories(const FOGCharacterAppearanceWardrobe& Visual,FString& Error) const;
+    void CaptureAccessoryContinuity(const UOGCharacterAppearanceComponent& Previous,
+        const FOGCharacterAppearanceWardrobe& Next);
     bool ProveAccessories(const TArray<FOGEquipmentBindingRecord>& Worn,
         const TSet<UPrimitiveComponent*>& Missing,FJsonObject& Payload,FString& Error) const;
     ~FVersionCandidate();

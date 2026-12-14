@@ -84,6 +84,28 @@ bool FOGNativeAccessoryDynamics::HasBodyAndJoint(bool bLive) const
     return Body->GetCollisionResponseToChannels()==Expected && Body->GetCollisionObjectType()==ECC_PhysicsBody;
 }
 
+void FOGNativeAccessoryDynamics::CaptureFrom(const FOGNativeAccessoryDynamics& From)
+{
+    Continuity.Reset();
+    FContinuity Prior;
+    FTransform Current;
+    if (bDynamic || !(Policy==From.Policy) || Material.Get()!=From.Material.Get() ||
+        Original.Get()!=From.Original.Get() || Socket!=From.Socket || !Rest.Equals(From.Rest) ||
+        !ReadPin(Current) || !From.ReadPin(Prior.Pin) || !Current.Equals(Prior.Pin) ||
+        !Prior.Pin.Equals(From.LastPin) || !From.HasBodyAndJoint(true) ||
+        Support->GetOwner()!=From.Support->GetOwner() ||
+        Support->GetSkeletalMeshAsset()!=From.Support->GetSkeletalMeshAsset()) return;
+    auto* PriorPiece=From.Piece.Get();
+    auto* Body=PriorPiece->GetBodyInstance(NAME_None,false);
+    if (!Body) return;
+    Prior.Scale=PriorPiece->GetComponentScale();
+    Prior.Pose=Body->GetUnrealWorldTransform();
+    Prior.Linear=Body->GetUnrealWorldVelocity();
+    Prior.Angular=Body->GetUnrealWorldAngularVelocityInRadians();
+    if (Prior.Scale.IsFinite() && Prior.Pose.IsValid() && Prior.Linear.IsFinite() && Prior.Angular.IsFinite())
+        Continuity=Prior;
+}
+
 bool FOGNativeAccessoryDynamics::Start(bool bLive)
 {
     FTransform Pin;
@@ -132,6 +154,19 @@ bool FOGNativeAccessoryDynamics::Start(bool bLive)
     LastPin=Pin;
     if (bLive)
     {
+        // Reconstruct the original hinge from the authored rest placement
+        // first. Only then can the exact old rigid phase be applied. The new
+        // solver owns all future contacts; no impulses are replayed.
+        const auto Saved=Continuity;
+        Continuity.Reset();
+        if (Saved.IsSet() && Saved->Pin.Equals(Pin) && Saved->Scale.Equals(Body->GetComponentScale()))
+        {
+            auto* Native=Body->GetBodyInstance(NAME_None,false);
+            Native->SetBodyTransform(Saved->Pose,ETeleportType::TeleportPhysics,false);
+            Body->SetPhysicsLinearVelocity(Saved->Linear,false);
+            Body->SetPhysicsAngularVelocityInRadians(Saved->Angular,false);
+            if (!HasBodyAndJoint(false)) return false;
+        }
         if (Policy.bCollideWorldStatic) Body->SetCollisionResponseToChannel(ECC_WorldStatic,ECR_Block);
         Body->SetEnableGravity(true);
         Body->WakeRigidBody();
@@ -202,7 +237,7 @@ bool FOGNativeAccessoryDynamics::Update(bool bThermal,const USceneComponent* Pub
         Body->GetVisibleFlag() && !Body->bHiddenInGame && (!Policy.bSuspendInThermalProfile || !bThermal) &&
         (Policy.MaximumLOD==INDEX_NONE || Parent->GetPredictedLODLevel()<=Policy.MaximumLOD) &&
         (!Policy.bSuspendOffscreen || Parent->WasRecentlyRendered(0.5f) || Body->WasRecentlyRendered(0.5f));
-    if (!bAvailable) return !bDynamic || Park();
+    if (!bAvailable) { Continuity.Reset(); return !bDynamic || Park(); }
     if (!bDynamic) return Start(true);
     if (!HasBodyAndJoint(true)) return false;
     const FVector Scale=Rest.GetScale3D()*Parent->GetSocketTransform(Socket,RTS_World).GetScale3D();

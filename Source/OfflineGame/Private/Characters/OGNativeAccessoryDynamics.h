@@ -19,6 +19,7 @@ struct FOGNativeAccessoryDynamics
     bool Matches(const FOGCharacterEquipmentAppearance& Rule,const USkeletalMeshComponent* Parent,
         const UStaticMeshComponent* Body,bool bStaged) const;
     bool Update(bool bThermal,const USceneComponent* PublishedRoot);
+    void CaptureFrom(const FOGNativeAccessoryDynamics& From);
     void Release();
     ~FOGNativeAccessoryDynamics();
 
@@ -32,6 +33,12 @@ private:
     FName Socket;
     FTransform Rest;
     FTransform LastPin;
+    struct FContinuity
+    {
+        FTransform Pin,Pose;
+        FVector Scale,Linear,Angular;
+    };
+    TOptional<FContinuity> Continuity;
     bool bReleased=false;
     bool bDynamic=false;
 

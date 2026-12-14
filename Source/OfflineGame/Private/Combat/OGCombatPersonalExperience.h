@@ -19,7 +19,7 @@ public:
     static bool Seal(IOGWorldStore& Store,const FOGTurnBattle& Battle,const FOGWorldEvent& Terminal,
         FJsonObject& Payload,FString& Error);
     static bool Publish(IOGWorldStore& Store,const FOGTurnBattle& Battle,const FOGWorldEvent& Terminal,
-        const FJsonObject& Payload,FString& Error);
+        const FJsonObject& Payload,TSet<FOGEntityId>& Issued,FString& Error);
     static bool Verify(IOGWorldStore& Store,const FOGWorldEvent& Event,const FOGEntityId& Subject,
         const TSharedPtr<FJsonObject>& Payload,FString& Error);
     static bool Satisfies(const FOGAdvancementCombatExperience& Terms,const FJsonObject& Evidence,

@@ -169,8 +169,18 @@ bool FOGCombatHistoryService::RecordCompletion(const FOGTurnBattle& Battle,const
     Outcome=MakeShared<FJsonObject>(); Outcome->SetStringField(TEXT("battle_id"),Battle.GetState().BattleId.ToString());
     Outcome->SetStringField(TEXT("ruler_id"),Ruler.ToString()); Outcome->SetStringField(TEXT("completion_receipt"),Receipt.EventId.ToString());
     PutInteger(Outcome,TEXT("ended_tick"),Receipt.WorldTick); Outcome->SetStringField(TEXT("terminal_roster_proof"),Proof);
-    return FOGCombatPersonalExperience::Publish(Store,Battle,Receipt,*Payload,Error) &&
-        Save(Store,OutcomeKey(Battle.GetState().BattleId),TEXT("combat_history_outcome"),Receipt.WorldTick,Outcome,Error);
+    TSet<FOGEntityId> Issued;
+    if (!FOGCombatPersonalExperience::Publish(Store,Battle,Receipt,*Payload,Issued,Error)) return false;
+    if (!Issued.IsEmpty())
+    {
+        FOGCombatHistoryView Original;
+        if (!DecodeView(Archive,Original,Error)) return false;
+        TArray<TSharedPtr<FJsonValue>> Seats;
+        for (int32 Seat=0;Seat<Original.OriginalTeam.Num();++Seat)
+            if (Issued.Contains(Original.OriginalTeam[Seat])) Seats.Add(MakeShared<FJsonValueNumber>(Seat));
+        if (!Seats.IsEmpty()) Outcome->SetArrayField(TEXT("personal_result_seats"),MoveTemp(Seats));
+    }
+    return Save(Store,OutcomeKey(Battle.GetState().BattleId),TEXT("combat_history_outcome"),Receipt.WorldTick,Outcome,Error);
 }
 
 bool FOGCombatHistoryService::LoadArchive(const FOGEntityId& Battle,const FOGEntityId& Ruler,TSharedPtr<FJsonObject>& Archive,
@@ -208,6 +218,23 @@ bool FOGCombatHistoryService::LoadArchive(const FOGEntityId& Battle,const FOGEnt
             !Payload->TryGetStringField(TEXT("terminal_reward_roster_proof"),ActualProof) ||
             Proof.IsEmpty() || !ActualProof.Equals(Proof,ESearchCase::CaseSensitive))
         { Error=TEXT("Historical completion has lost its real terminal outcome witness."); return false; }
+        if (Outcome->HasField(TEXT("personal_result_seats")))
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Seats=nullptr;
+            if (!Outcome->TryGetArrayField(TEXT("personal_result_seats"),Seats) || !Seats ||
+                Seats->IsEmpty() || Seats->Num()>View.OriginalTeam.Num())
+            { Error=TEXT("The original team's contribution index is incomplete."); return false; }
+            int32 Previous=INDEX_NONE;
+            for (const auto& Item:*Seats)
+            {
+                double Number=-1;
+                if (!Item || Item->Type!=EJson::Number || !Item->TryGetNumber(Number) || !FMath::IsFinite(Number) ||
+                    Number<=Previous || Number>=View.OriginalTeam.Num() || FMath::FloorToDouble(Number)!=Number)
+                { Error=TEXT("A contribution is outside the original team order."); return false; }
+                Previous=static_cast<int32>(Number);
+                View.ContributionSeats.Add(Previous);
+            }
+        }
         View.bCompleted=true;
     }
     View.bReplayAvailable&=View.bCompleted;
@@ -374,6 +401,55 @@ bool FOGCombatHistoryService::ReadRecordPage(const FOGEntityId& Battle,const FOG
     }
     else if (!Page.bLinked || Cursor.Battle!=Battle || Cursor.Ruler!=Ruler ||
         Cursor.Terminal!=History.CompletionReceipt || Cursor.Opening!=History.OpeningReceipt) return Invalid();
+
+    // The member cursor can only originate on this exact completed record.
+    // Seek directly by original command seat; a large roster never forces
+    // a full history walk and a later recruitment cannot reveal an opponent.
+    if (Cursor.NextContributionSeat!=INDEX_NONE)
+    {
+        if (Cursor.Next!=History.CompletionReceipt || !Page.bLinked ||
+            !History.ContributionSeats.IsValidIndex(Cursor.NextContributionSeat)) return Invalid();
+        Page.bReviewingTeam=true;
+        for (int32 ReadCount=0;ReadCount<ReceiptBudget &&
+            History.ContributionSeats.IsValidIndex(Cursor.NextContributionSeat);++ReadCount)
+        {
+            const int32 Seat=History.ContributionSeats[Cursor.NextContributionSeat++];
+            const auto& Subject=History.OriginalTeam[Seat];
+            const auto PersonalId=FOGCombatPersonalExperience::IdFor(Battle,Subject);
+            bool Found=false; FOGWorldEvent Personal;
+            if (!Store.TryReadWorldEvent(PersonalId,Found,Personal,Error)) return false;
+            if (!Found) return Invalid();
+            TSharedPtr<FJsonObject> Payload;
+            FOGEntityId Viewer;
+            if (Personal.EventType!=FOGCombatPersonalExperience::EventType() || Personal.EventId!=PersonalId ||
+                Personal.WorldTick!=History.EndedWorldTick || !Personal.RelatedEntities.Contains(History.CompletionReceipt) ||
+                !OGSovereigntyJson::Read(Personal.PayloadJson,Payload,Error) ||
+                !Id(Payload,TEXT("recap_ruler_id"),Viewer) || Viewer!=Ruler ||
+                !FOGCombatPersonalExperience::Verify(Store,Personal,Subject,Payload,Error)) return Invalid();
+            const TSharedPtr<FJsonObject>* Values=nullptr;
+            if (!Payload->TryGetObjectField(TEXT("private_contribution"),Values) || !Values || !Values->IsValid())
+                return Invalid();
+            const auto Amount=[&](const TCHAR* Key,FOGLargeNumber& Value)
+            {
+                FString Exact;
+                return (*Values)->TryGetStringField(Key,Exact) && FOGLargeNumber::TryParseExactString(Exact,Value) &&
+                    Value.HasValidExactEncoding() && Value.GetSign()>=0 && Exact==Value.ToExactString();
+            };
+            auto& Row=Page.Contributions.AddDefaulted_GetRef(); Row.OriginalSeat=Seat; Row.bRuler=Subject==Ruler;
+            if (!Amount(TEXT("direct_damage_exact"),Row.DirectDamage) ||
+                !Amount(TEXT("periodic_damage_exact"),Row.PeriodicDamage) ||
+                !Amount(TEXT("healing_exact"),Row.Healing)) return Invalid();
+        }
+        if (History.ContributionSeats.IsValidIndex(Cursor.NextContributionSeat)) Page.Older=Cursor;
+        if (!Store.TryGetCanonicalReadStamp(End) || Begin!=End) return Invalid();
+        Out=MoveTemp(Page); return true;
+    }
+    if (Page.bLinked && !History.ContributionSeats.IsEmpty())
+    {
+        Page.TeamReview=Cursor;
+        Page.TeamReview.Next=History.CompletionReceipt;
+        Page.TeamReview.NextContributionSeat=0;
+    }
 
     // Same-tick receipts are linked by the executor's actual predecessor, not
     // by GUID sort order. Older unlinked captures show their terminal only.

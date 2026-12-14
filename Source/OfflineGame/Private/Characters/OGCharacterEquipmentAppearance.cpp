@@ -272,6 +272,30 @@ bool UOGCharacterAppearanceComponent::FVersionCandidate::ProveAccessories(
     return true;
 }
 
+void UOGCharacterAppearanceComponent::FVersionCandidate::CaptureAccessoryContinuity(
+    const UOGCharacterAppearanceComponent& Previous,const FOGCharacterAppearanceWardrobe& Next)
+{
+    if (!Previous.NativeEquipment || Previous.bPrivacyWithheld || Previous.bCanonicalWithheld ||
+        Previous.bSfwPresentation!=bSafe) return;
+    const auto& Prior=Previous.ActiveWardrobeContract.Equipment;
+    for (const auto& Row:Accessories)
+    {
+        if (!Row.Dynamics || !Next.Equipment.IsValidIndex(Row.Index)) continue;
+        const auto& TargetPiece=Next.Equipment[Row.Index];
+        const FNativeEquipment::FVisible* SourcePiece=nullptr;
+        for (const auto& Old:Previous.NativeEquipment->Visible)
+        {
+            if (!Old.Dynamics || Old.Selection.Item!=Row.Item || !Prior.IsValidIndex(Old.Selection.Index)) continue;
+            const auto& Rule=Prior[Old.Selection.Index];
+            if (Rule.PartId!=TargetPiece.PartId || Rule.Socket!=TargetPiece.Socket ||
+                Rule.Mesh.ToSoftObjectPath()!=TargetPiece.Mesh.ToSoftObjectPath()) continue;
+            if (SourcePiece) { SourcePiece=nullptr; break; }
+            SourcePiece=&Old;
+        }
+        if (SourcePiece) Row.Dynamics->CaptureFrom(*SourcePiece->Dynamics);
+    }
+}
+
 bool UOGCharacterAppearanceComponent::AdoptPreparedAccessories(FVersionCandidate& Stage,FString& Error)
 {
     if (!Stage.CheckAccessories(ActiveWardrobeContract,Error)) return false;
