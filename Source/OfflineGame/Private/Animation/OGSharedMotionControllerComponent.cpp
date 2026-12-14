@@ -672,6 +672,15 @@ bool UOGSharedMotionControllerComponent::RestorePlaybackPhase(float ElapsedGamep
     ApplyMorphOverlays(); return true;
 }
 
+bool UOGSharedMotionControllerComponent::IsIndependentAppearanceBoundary() const
+{
+    return IsInGameThread() && IsRegistered() && !bAppearanceRetired && !bSceneTimeLocked &&
+        !ActiveCombatReceipt.IsValid() && !FinishingCombatReceipt.IsValid() && !bPlayingQueuedCombat &&
+        !AuthoredContactGeneration.IsSet() && !NaturalCombatCompletionGeneration.IsSet() &&
+        CombatQueue.IsEmpty() && !bApplyingRootMotion &&
+        (!bPlaying || (!bHasContact && !bNaturalCompletionContact));
+}
+
 bool UOGSharedMotionControllerComponent::StagePresentationContinuity(
     const UOGSharedMotionControllerComponent& Previous,bool& bResumed,FString& Error)
 {

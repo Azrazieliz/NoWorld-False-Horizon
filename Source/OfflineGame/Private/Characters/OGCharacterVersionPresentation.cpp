@@ -215,7 +215,7 @@ bool FOGCharacterVersionPresentation::Review(UOGGameCoreSubsystem& Core,const FO
             Body->bRecomposeSystems || Body->BoundCore.Get()!=&Core || Body->OwnedBinding.ContractOwner!=OwnerId ||
             Body->OwnedBinding.Identity!=Out.IdentityId || Body->OwnedBinding.Version!=Out.FromVersionId ||
             !Body->MatchesOwnedManifestation(OwnerId,CopyId) || !Body->GetMotionController() ||
-            Body->GetMotionController()->IsSceneTimeLocked()) return Busy();
+            !Body->GetMotionController()->IsIndependentAppearanceBoundary()) return Busy();
         TArray<UOGInteractionParticipantComponent*> Participants;
         Body->GetOwner()->GetComponents(Participants);
         for (auto* P:Participants) if (IsValid(P) && P->IsInInteractionPresentation()) return Busy();
@@ -359,6 +359,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
     UOGCharacterAppearanceComponent::FOwnedBinding NextBinding;
     UOGCharacterAppearanceComponent::FVersionCandidate Stage;
     TSharedPtr<FOGNativeMovementHullChange> MovementHull;
+    TStrongObjectPtr<UOGSharedPoseAdaptationDefinition> TargetPose;
     bool NoBody=false;
     {
         TGuardValue<bool> Preparing(Body.IsValid()?Body->bRefreshing:NoBody,true);
@@ -390,15 +391,18 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
                 TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>> Clips;
                 TArray<TUniquePtr<FOGDefinitionConsumerLease>> Leases;
                 TArray<UOGSharedPoseAdaptationReceiver::FPart> Parts;
-                if (!Pose || !Entry.ReceiverClass ||
+                if (!Pose || TargetPose.IsValid() || !Entry.ReceiverClass ||
                     !Entry.ReceiverClass->IsChildOf(UOGSharedPoseAdaptationReceiver::StaticClass()) ||
                     !Pose->ValidateDefinition(Error) || !Stage.Controller.IsValid() ||
                     !UOGSharedPoseAdaptationReceiver::PrepareLayers(Pose,Stage.Controller.Get(),&Core,
                         Clips,Leases,Parts,Error)) return false;
+                TargetPose.Reset(Pose);
                 for (auto& Clip:Clips) LayerSources.Add(MoveTemp(Clip));
                 for (auto& Lease:Leases) Consumers.Add(MoveTemp(Lease));
             }
         }
+        if (Seen.bHasLiveBody && (!IsValid(Body.Get()) ||
+            !Stage.PrepareMotion(*Body.Get(),TargetPose.Get(),Error))) return false;
     }
 
     if (Seen.bHasLiveBody)
@@ -437,7 +441,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
             Body->BoundCore.Get()!=&Core || Body->bInstalling || Body->bUpdatingEquipment || Body->bReleasing ||
             Body->bSfwPresentation!=Seen.bSafe || Body->OwnedBinding.Manifestation!=Seen.Manifestation ||
             Body->OwnedBinding.Version!=Seen.FromVersionId || Body->OwnedBinding.ContractOwner!=Seen.Owner ||
-            !Body->HasCompleteNativeAppearance() || Body->GetMotionController()->IsSceneTimeLocked() ||
+            !Body->HasCompleteNativeAppearance() || !Body->GetMotionController()->IsIndependentAppearanceBoundary() ||
             Seen.Systems.IsStale() || (Systems && (!Systems->bAutoRefreshEnabled || Systems->bBinding ||
                 Systems->CanonicalEntityId!=Seen.Manifestation || Systems->BindingGeneration!=Seen.SystemSerial ||
                 Systems->BoundCore.Get()!=&Core || Systems->GetOwner()!=Body->GetOwner())))
@@ -585,6 +589,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
             Payload.SetNumberField(TEXT("prepared_assembly_parts"),Stage.Parts.Num());
             Payload.SetStringField(TEXT("prepared_rig"),Stage.Controller->RigProfile.ToString());
             Payload.SetNumberField(TEXT("prepared_pose_layers"),LayerSources.Num());
+            Stage.DescribeMotion(Payload);
             if (MovementHull) MovementHull->Describe(Payload);
             if (Stage.Articulation) Stage.Articulation->Describe(Payload);
         }

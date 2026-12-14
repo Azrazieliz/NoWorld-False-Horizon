@@ -8,6 +8,8 @@
 
 struct FOGVersionMechanicsReview;
 class FJsonObject;
+class UOGSharedPoseAdaptationDefinition;
+class UOGSharedPoseAdaptationReceiver;
 
 /** Game-thread only, one synchronous reviewed change. Until committed none of
  * these physical parts can render, participate in collision or answer commands.
@@ -27,12 +29,40 @@ struct UOGCharacterAppearanceComponent::FVersionCandidate
         TStrongObjectPtr<UStaticMeshComponent> Component;
     };
     TArray<FAccessory> Accessories;
+    struct FPhase
+    {
+        TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
+        uint64 Playback=0,Rig=0;
+        FName Action,SourceClip;
+        double Elapsed=0;
+        float Pace=0;
+        bool bPlaying=false;
+        bool Capture(UOGSharedMotionControllerComponent* Controller,FString& Error);
+        bool Matches(const UOGSharedMotionControllerComponent* Controller,FString& Error) const;
+    };
+    struct FAnchor
+    {
+        TWeakObjectPtr<USceneComponent> Source,Target;
+        FName Key,Socket;
+    };
+    TArray<FAnchor> Anchors;
+    TWeakObjectPtr<UOGSharedPoseAdaptationReceiver> PreviousPose;
+    TWeakObjectPtr<UOGSharedPoseAdaptationDefinition> TargetPose;
+    FPhase Before,After;
+    FString Continuity;
+    bool bMotionPrepared=false,bResumed=false;
     TWeakObjectPtr<USceneComponent> Parent;
     FName Requested=NAME_None,Rendered=NAME_None;
     uint64 SourceSerial=0,RigRevision=0;
     bool bSafe=true,bReady=false;
 
     bool IsIntact(const UOGCharacterAppearanceComponent& Previous,FString& Error) const;
+    bool PrepareMotion(const UOGCharacterAppearanceComponent& Previous,UOGSharedPoseAdaptationDefinition* Pose,FString& Error);
+    USceneComponent* TransferAnchor(const UOGCharacterAppearanceComponent& Previous,USceneComponent* From,
+        const FOGCharacterAppearanceWardrobe& Visual,FName Socket) const;
+    bool CheckMotion(const UOGCharacterAppearanceComponent& Previous,FString& Error) const;
+    bool PublishMotion(UOGCharacterAppearanceComponent& Installed,FString& Error) const;
+    void DescribeMotion(FJsonObject& Payload) const;
     bool PrepareAccessories(const UOGCharacterAppearanceComponent& Previous,UOGGameCoreSubsystem& Core,
         const FOGVersionMechanicsReview& Review,FString& Error);
     bool CheckAccessories(const FOGCharacterAppearanceWardrobe& Visual,FString& Error) const;

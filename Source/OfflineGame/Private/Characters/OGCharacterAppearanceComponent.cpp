@@ -379,7 +379,7 @@ bool UOGCharacterAppearanceComponent::FVersionCandidate::IsIntact(
                 !Accessories.ContainsByPredicate([&](const auto& Row){return Row.Component.Get()==Child;}))
                 return AppearanceError(Error,TEXT("An external child attached to an unpublished body."));
     }
-    return CheckAccessories(*Visual,Error);
+    return CheckAccessories(*Visual,Error) && CheckMotion(Previous,Error);
 }
 
 bool UOGCharacterAppearanceComponent::InstallAppearance(
@@ -730,7 +730,12 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         OwnedBinding.Identity==Binding->Identity && OwnedBinding.Ruler==Binding->Ruler &&
         OwnedBinding.ContractOwner==Binding->ContractOwner;
     const bool SamePreview=!Binding && bPreviewInitialized && ActiveDefinition && ActiveDefinition->IdentityId==Definition->IdentityId;
-    if ((SameProjection || SamePreview) && !bCanonicalWithheld && !bPrivacyWithheld &&
+    if (bAdopting)
+    {
+        if (!Stage->bMotionPrepared || !Stage->CheckMotion(*this,Error)) return false;
+        ContinuityStatus=Stage->Continuity;
+    }
+    else if ((SameProjection || SamePreview) && !bCanonicalWithheld && !bPrivacyWithheld &&
         IsValid(ActiveMotionController.Get()) && bSfw==bSfwPresentation)
     {
         if (CandidateController->StagePresentationContinuity(*ActiveMotionController,bResumed,ContinuityStatus))
@@ -1014,7 +1019,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         if (Current()) SuspendCanonicalAppearance(Withdrawal);
         return false;
     }
-    if (bAdopting && !AdoptPreparedAccessories(*Stage,Error))
+    if (bAdopting && (!Stage->PublishMotion(*this,Error) || !AdoptPreparedAccessories(*Stage,Error)))
     {
         FString Withdrawal;
         if (Current()) SuspendCanonicalAppearance(Withdrawal);

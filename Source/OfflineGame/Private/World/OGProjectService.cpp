@@ -403,9 +403,11 @@ bool ProjectPhaseFinishedBy(const FOGProjectPhaseRecord& Work, const FOGEntityId
     return FOGProjectPhasePlan::ReadFrom(Work.PayloadJson, WorkPlan, PlanError) && WorkPlan.bOptional;
 }
 
-bool HasProjectCompletionReceipt(IOGWorldStore& Store, const FOGProjectRecord& Project, bool& bFound, FString& Error)
+bool HasProjectCompletionReceipt(IOGWorldStore& Store, const FOGProjectRecord& Project, bool& bFound, FString& Error,
+    FOGEntityId* OutProductionReceipt = nullptr)
 {
     bFound = false;
+    if (OutProductionReceipt) *OutProductionReceipt={};
     const FName Completed(TEXT("foundation.strategy.project_refreshed"));
     FOGWorldEventCursor Cursor;
     do
@@ -432,6 +434,13 @@ bool HasProjectCompletionReceipt(IOGWorldStore& Store, const FOGProjectRecord& P
                 (*Outcome)->TryGetStringField(TEXT("project_completed_at_due_tick_exact"), Due) &&
                 Due == LexToString(Project.ResolveWorldTick))
             {
+                if (OutProductionReceipt)
+                {
+                    bool Diagnostic=true;
+                    if (!Receipt->HasTypedField<EJson::Boolean>(TEXT("diagnostic")) ||
+                        !Receipt->TryGetBoolField(TEXT("diagnostic"),Diagnostic) || Diagnostic) continue;
+                    *OutProductionReceipt=Event.EventId;
+                }
                 bFound = true;
                 return true;
             }
@@ -1452,10 +1461,14 @@ bool FOGProjectService::SetProjectPhaseInternal(const FOGProjectPhaseRecord& Pha
     return Store.UpsertProjectPhase(Phase, OutError, bIssuedPlan ? &Authority : nullptr);
 }
 
-bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEntityId& Location,
-    TArray<FOGProjectRecord>& Out, FString& Error, const FOGEntityId& OnlyProject, TSet<FOGEntityId>* OutRequiresCompletionEvidence) const
+namespace
+{
+bool ReadIssuedProjects(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& Location,
+    TArray<FOGProjectRecord>& Out,FString& Error,const FOGEntityId& OnlyProject,
+    TSet<FOGEntityId>* OutRequiresCompletionEvidence,FOGEntityId* OutProductionStart)
 {
     Out.Reset();
+    if (OutProductionStart) *OutProductionStart={};
     if (OutRequiresCompletionEvidence) OutRequiresCompletionEvidence->Reset();
     const FName ProjectStarted(TEXT("foundation.strategy.project_started"));
     FOGWorldEventCursor Before;
@@ -1518,6 +1531,10 @@ bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEnt
                     continue;
                 }
                 if (OutRequiresCompletionEvidence) OutRequiresCompletionEvidence->Add(Id);
+                bool Diagnostic=true;
+                if (OutProductionStart && OnlyProject==Id && Receipt->HasTypedField<EJson::Boolean>(TEXT("diagnostic")) &&
+                    Receipt->TryGetBoolField(TEXT("diagnostic"),Diagnostic) && !Diagnostic)
+                    *OutProductionStart=Event.EventId;
             }
             // Do not let a malformed newer record shadow a genuine start.
             Seen.Add(Id);
@@ -1533,6 +1550,50 @@ bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEnt
         Before = Next;
     } while (Before.EventId.IsValid());
     return true;
+}
+
+}
+
+bool FOGProjectService::ListOwnedProjects(const FOGEntityId& Owner, const FOGEntityId& Location,
+    TArray<FOGProjectRecord>& Out, FString& Error, const FOGEntityId& OnlyProject, TSet<FOGEntityId>* OutRequiresCompletionEvidence) const
+{
+    return ReadIssuedProjects(Store,Owner,Location,Out,Error,OnlyProject,OutRequiresCompletionEvidence,nullptr);
+}
+
+bool FOGProjectService::ReadCompletionAt(IOGWorldStore& Store, const FOGEntityId& ProjectId, const FOGEntityId& Owner,
+    int64 Tick, bool& bRecognized, bool& bCompleted, FOGEntityId& TerminalReceipt, FString& Error)
+{
+    bRecognized=false; bCompleted=false; TerminalReceipt={}; Error.Reset();
+    if (!ProjectId.IsValid() || !Owner.IsValid() || Tick<0)
+    { Error=TEXT("Project feedback requires the actual order, sponsor and observation time."); return false; }
+    TArray<FOGProjectRecord> Issued; FOGEntityId Start;
+    if (!ReadIssuedProjects(Store,Owner,{},Issued,Error,ProjectId,nullptr,&Start)) return false;
+    if (Issued.Num()!=1 || !Start.IsValid()) return true;
+    const auto& Project=Issued[0];
+    if (Project.StartWorldTick>Tick) return true;
+    bRecognized=true;
+    if (Project.ResolveWorldTick>Tick || Project.Status!=EOGProjectStatus::Completed || Project.ProgressBps!=10000) return true;
+    TArray<FOGProjectPhaseRecord> Phases;
+    if (!Store.ListProjectPhases(ProjectId,Phases,Error)) return false;
+    TSet<FOGContentId> Seen; TSet<int32> Sequences;
+    for (const auto& Phase:Phases)
+    {
+        if (!Phase.PhaseId.IsValid() || Seen.Contains(Phase.PhaseId) || Phase.Sequence<0 ||
+            Phase.Sequence>=Phases.Num() || Sequences.Contains(Phase.Sequence) ||
+            Phase.StartWorldTick<Project.StartWorldTick || Phase.ResolveWorldTick<Phase.StartWorldTick)
+        { Error=TEXT("A Project phase lost its exact issued order or time window."); return false; }
+        Seen.Add(Phase.PhaseId); Sequences.Add(Phase.Sequence);
+        if (!ProjectPhaseFinishedBy(Phase,ProjectId,Project.ResolveWorldTick)) return true;
+        TSharedPtr<FJsonObject> State;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Phase.PayloadJson),State) ||
+            !State || !State->HasField(TEXT("phase_receipt_event_id"))) return true;
+        if (!VerifyProjectPhaseReceipt(Store,Project,Phase,Error)) return false;
+    }
+    // A genuine immediate issue resolves in its issuance transaction and
+    // has no later deadline. It still had to prove every actual phase.
+    if (Project.StartWorldTick==Project.ResolveWorldTick)
+    { TerminalReceipt=Start; bCompleted=true; return true; }
+    return HasProjectCompletionReceipt(Store,Project,bCompleted,Error,&TerminalReceipt);
 }
 
 bool FOGProjectService::IsActiveAssignment(const FOGProjectAssignmentRecord& Assignment)

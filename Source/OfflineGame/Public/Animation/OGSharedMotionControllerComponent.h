@@ -135,6 +135,9 @@ public:
     void CancelCombatAction(const FOGEntityId& BattleId,const FOGEntityId& ActionId);
     void CompleteCombatAction(const FOGEntityId& BattleId,const FOGEntityId& ActionId);
     bool IsLoopingAction() const { return bLooping; }
+    /** A body swap is not a way to consume or cancel a live contact, queued
+     * combat receipt, scene clock or authoritative movement. */
+    bool IsIndependentAppearanceBoundary() const;
     /** Stage a contact-free presentation on a hidden replacement controller.
      * Never transfer a combat receipt, synchronized scene or root motion. */
     bool StagePresentationContinuity(const UOGSharedMotionControllerComponent& Previous,bool& bResumed,FString& Error);

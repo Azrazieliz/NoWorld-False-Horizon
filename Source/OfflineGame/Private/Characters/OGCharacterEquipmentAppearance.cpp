@@ -93,6 +93,40 @@ bool UOGCharacterAppearanceComponent::OwnsNativeAccessory(const USceneComponent*
         [Component](const auto& Row){return Row.Component.Get()==Component;});
 }
 
+USceneComponent* UOGCharacterAppearanceComponent::FVersionCandidate::TransferAnchor(
+    const UOGCharacterAppearanceComponent& Previous,USceneComponent* From,
+    const FOGCharacterAppearanceWardrobe& Visual,FName Socket) const
+{
+    if (!IsValid(From)) return nullptr;
+    const int32 P=Previous.ActiveParts.IndexOfByPredicate([&](const auto& Part){return Part.Get()==From;});
+    if (Previous.ActiveWardrobeContract.Parts.IsValidIndex(P))
+    {
+        const auto PartId=Previous.ActiveWardrobeContract.Parts[P].PartId;
+        const int32 To=Visual.Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==PartId;});
+        return Parts.IsValidIndex(To)?Parts[To].Get():nullptr;
+    }
+    if (Previous.NativeEquipment)
+    {
+        const auto* Old=Previous.NativeEquipment->Visible.FindByPredicate([&](const auto& R){return R.Component.Get()==From;});
+        if (Old)
+        {
+            USceneComponent* Match=nullptr;
+            for (const auto& Row:Accessories) if (Row.Item==Old->Selection.Item && Row.Component.IsValid() &&
+                (Socket.IsNone() || Row.Component->DoesSocketExist(Socket)))
+            {
+                if (Match) return nullptr; // never choose between two possible supports
+                Match=Row.Component.Get();
+            }
+            return Match;
+        }
+    }
+    for (auto* ParentComponent=From->GetAttachParent();ParentComponent;ParentComponent=ParentComponent->GetAttachParent())
+        if (Previous.OwnsNativeAccessory(ParentComponent) ||
+            Previous.ActiveParts.ContainsByPredicate([&](const auto& Part){return Part.Get()==ParentComponent;}))
+            return nullptr;
+    return From;
+}
+
 bool UOGCharacterAppearanceComponent::FVersionCandidate::PrepareAccessories(
     const UOGCharacterAppearanceComponent& Previous,UOGGameCoreSubsystem& Core,
     const FOGVersionMechanicsReview& Review,FString& Error)
@@ -186,6 +220,10 @@ bool UOGCharacterAppearanceComponent::FVersionCandidate::ProveAccessories(
 {
     const auto* Visual=IsValid(Target.Get())?Target->ResolveRenderedWardrobe(Requested,bSafe,Error):nullptr;
     if (!Visual || !CheckAccessories(*Visual,Error)) return false;
+    for (const auto& Support:Anchors)
+        for (auto* C=Support.Target.Get();C;C=C->GetAttachParent())
+            if (Missing.Contains(Cast<UPrimitiveComponent>(C)))
+            { Error=TEXT("A retained physical anchor would refer to an absent part."); return false; }
     TArray<TSharedPtr<FJsonValue>> Evidence;
     for (const auto& Row:Accessories)
     {

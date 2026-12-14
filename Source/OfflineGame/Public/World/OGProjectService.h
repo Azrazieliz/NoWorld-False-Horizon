@@ -46,6 +46,11 @@ public:
         FString& OutError,
         TArray<FOGEntityId>* OutPhaseReceipts = nullptr);
 
+    /** Strict, read-only production feedback. No legacy projection, generic
+     * header progress, pending phase or diagnostic start attests success. */
+    static bool ReadCompletionAt(IOGWorldStore& Store, const FOGEntityId& ProjectId, const FOGEntityId& Owner,
+        int64 Tick, bool& bRecognized, bool& bCompleted, FOGEntityId& TerminalReceipt, FString& Error);
+
     /** Receipt-backed physical facility observation, distinct from Project completion.
      * Missing or withdrawn is a negative; inconsistent evidence is an error. */
     static bool ReadOperationalFacilityAt(IOGWorldStore& Store, const FOGEntityId& Facility,
