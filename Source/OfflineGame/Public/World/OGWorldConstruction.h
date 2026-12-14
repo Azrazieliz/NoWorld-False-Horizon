@@ -11,6 +11,7 @@ class IOGWorldStore;
 class FOGOptionalPackageHost;
 class UStaticMesh;
 class UMaterialInterface;
+struct FOGWorldTerrainProfile;
 
 UENUM(BlueprintType)
 enum class EOGWorldPlacement : uint8
@@ -145,6 +146,11 @@ struct OFFLINEGAME_API FOGConstructedWorldNode
     TOptional<FVector2D> AcceptedParentXY;
     FVector GroundOffset=FVector::ZeroVector;
     FOGEntityId GroundReceipt;
+    /** Original site observation is carried by the construction receipt.
+     * Live placement and native current are projections, not source edits. */
+    FString TerrainObservationJson;
+    FVector CatchmentCurrentRoot=FVector::ZeroVector;
+    FOGEntityId TerrainReceipt;
     FTransform PhysicalFrame() const
     {
         FTransform Frame=RootLocalTransform;
@@ -175,6 +181,7 @@ struct OFFLINEGAME_API FOGWorldConstructionPlanningArchetype
     TArray<FName> Tags,RequiredParentTags,ExcludedParentTags;
     // Copied value-only height-field input, never a UObject or native scene.
     FOGWorldSurfaceDefinition Surface;
+    TSharedPtr<const FOGWorldTerrainProfile> Terrain;
 };
 struct OFFLINEGAME_API FOGWorldConstructionPlanInput
 {

@@ -38,6 +38,8 @@ TSharedPtr<FJsonObject> NodeEvidence(const FOGConstructedWorldNode& Node)
     Data->SetStringField(TEXT("parent_location_id"),Node.ParentLocationId.ToString());
     Data->SetStringField(TEXT("layer"),Node.Layer.ToString());
     Data->SetStringField(TEXT("archetype"),Node.Archetype.ToString());
+    if (!Node.TerrainObservationJson.IsEmpty())
+        Data->SetStringField(TEXT("terrain_observation_json"),Node.TerrainObservationJson);
     const FVector Position=Node.RootLocalTransform.GetTranslation(), Scale=Node.RootLocalTransform.GetScale3D();
     const FQuat Rotation=Node.RootLocalTransform.GetRotation();
     const double Coordinates[]{Position.X,Position.Y,Position.Z,Rotation.X,Rotation.Y,Rotation.Z,Rotation.W,Scale.X,Scale.Y,Scale.Z};
@@ -63,6 +65,8 @@ bool ParseNode(const TSharedPtr<FJsonObject>& Data,FOGConstructedWorldNode& Out)
             !FMath::IsFinite(Coordinates[Index]) || ExactCoordinate(Coordinates[Index])!=Value) return false;
     }
     Out.Layer=FName(*Layer); Out.Archetype=FName(*Archetype);
+    if (Data->HasField(TEXT("terrain_observation_json")) &&
+        (!Data->TryGetStringField(TEXT("terrain_observation_json"),Out.TerrainObservationJson) || Out.TerrainObservationJson.IsEmpty())) return false;
     if (Data->HasField(TEXT("parent_local_position")))
     {
         const TArray<TSharedPtr<FJsonValue>>* Local=nullptr;
@@ -529,6 +533,17 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
             Site->SetStringField(TEXT("receipt_id"),ReceiptId.ToString());
             TSharedPtr<FJsonObject> Properties; if (!OGSovereigntyJson::Read(Archetype->PropertiesJson,Properties,Error)) return false;
             Site->SetObjectField(TEXT("properties"),Properties);
+            if (Properties->HasField(TEXT("terrain_dependency_v1"))!=(!Node.TerrainObservationJson.IsEmpty()))
+            { Error=TEXT("Generated terrain evidence no longer matches its admitted constituent."); return false; }
+            if (!Node.TerrainObservationJson.IsEmpty())
+            {
+                TSharedPtr<FJsonObject> Terrain; FOGEntityId Parent; bool Suitable=false;
+                if (!OGSovereigntyJson::Read(Node.TerrainObservationJson,Terrain,Error) ||
+                    !Id(Terrain,TEXT("terrain_location_id"),Parent) || Parent!=Node.ParentLocationId ||
+                    !Terrain->TryGetBoolField(TEXT("suitable"),Suitable) || !Suitable)
+                { Error=TEXT("A generated site lost its actual parent catchment or source suitability."); return false; }
+                Site->SetStringField(TEXT("terrain_observation_json"),Node.TerrainObservationJson);
+            }
             TArray<TSharedPtr<FJsonValue>> Tags; for (const auto Tag:Archetype->Tags) Tags.Add(MakeShared<FJsonValueString>(Tag.ToString()));
             Site->SetArrayField(TEXT("tags"),Tags);
             if (Archetype->EcologyDefinitionId.IsValid())

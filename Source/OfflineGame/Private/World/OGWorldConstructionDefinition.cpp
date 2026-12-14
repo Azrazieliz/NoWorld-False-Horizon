@@ -1,4 +1,5 @@
 #include "World/OGWorldConstruction.h"
+#include "OGWorldCatchment.h"
 #include "World/OGEcologyHarvest.h"
 #include "OGSovereigntyJson.h"
 #include "Random/OGDeterministicRng.h"
@@ -242,7 +243,7 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
         { Resolved.Add(Layer.Key); Progress=true; }
         if (!Progress) return Failure(Error,TEXT("World construction has a missing or cyclic geographic dependency."));
     }
-    return true;
+    return OGWorldCatchment::Validate(*this,Error);
 }
 void UOGWorldConstructionDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const
 {
@@ -275,6 +276,8 @@ struct FOGWorldConstructionPlannerCache
     uint64 Total=0;
     TUniquePtr<FAnchorAvailability> Available;
     TUniquePtr<FPlacementSpacing> Spacing;
+    FName DrainageLayer;
+    TSharedPtr<const FOGWorldDrainageGraph> Drainage;
 };
 
 bool FOGWorldConstructionService::CapturePlanInput(const UOGWorldConstructionDefinition& Definition,
@@ -289,9 +292,11 @@ bool FOGWorldConstructionService::CapturePlanInput(const UOGWorldConstructionDef
     {
         FOGWorldConstructionPlanningArchetype A;
         A.Key=Source.Key; A.Tags=Source.Tags; A.RequiredParentTags=Source.RequiredParentTags; A.ExcludedParentTags=Source.ExcludedParentTags;
-        // Height fields are only needed by the immutable placement worker
-        // when a source explicitly requests parent-surface placement.
-        if (Definition.Layers.ContainsByPredicate([&](const auto& Layer){return UsesParentSurface(Layer.Placement);}) &&
+        if (!OGWorldCatchment::Capture(Source,A.Terrain,Error)) return false;
+        // The worker needs only terrain used for placement or a declared
+        // network. No material, mesh or live content pointer enters it.
+        if (((A.Terrain && A.Terrain->IsSurface()) ||
+            Definition.Layers.ContainsByPredicate([&](const auto& Layer){return UsesParentSurface(Layer.Placement);})) &&
             Source.Surface.Topology==EOGWorldSurfaceTopology::HeightField) A.Surface=Source.Surface;
         Out.Archetypes.Add(MoveTemp(A));
     }
@@ -323,6 +328,13 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
         for (int32 I=0;I<Progress.Nodes.Num();++I) Progress.Cache->LayerNodes.FindOrAdd(Progress.Nodes[I].Layer).Add(I);
     }
     auto& Cache=*Progress.Cache;
+    const auto SolveLayer=[&](FName Key)
+    {
+        if (Cache.Drainage && Cache.DrainageLayer==Key) return true;
+        Cache.Drainage.Reset(); Cache.DrainageLayer=NAME_None;
+        if (!OGWorldCatchment::Solve(Input,Progress.Nodes,Key,nullptr,Cache.Drainage,Error,Cancellation)) return false;
+        Cache.DrainageLayer=Key; return true;
+    };
     int32 Produced=0;
     while (Progress.Layer<Input.Layers.Num() && Produced<MaximumNodes)
     {
@@ -334,7 +346,16 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
             Cache.Parents=Layer.ParentLayer.IsNone()?TArray<int32>{INDEX_NONE}:Cache.LayerNodes.FindRef(Layer.ParentLayer);
         }
         if (Progress.Parent==Cache.Parents.Num())
-        { ++Progress.Layer; Progress.Parent=Progress.Ordinal=0; Progress.ParentStart=Progress.Nodes.Num(); continue; }
+        {
+            // Validate seams only after every parent tile exists. A worker
+            // resumed at a child can recreate this value-only cache exactly.
+            if (Layer.Choices.ContainsByPredicate([&](const auto& Choice)
+                {
+                    const auto* A=Input.Archetypes.FindByPredicate([&](const auto& Type){return Type.Key==Choice.Archetype;});
+                    return A && A->Terrain && A->Terrain->IsSurface();
+                }) && !SolveLayer(Layer.Key)) return false;
+            ++Progress.Layer; Progress.Parent=Progress.Ordinal=0; Progress.ParentStart=Progress.Nodes.Num(); continue;
+        }
         if (!Cache.Parents.IsValidIndex(Progress.Parent)) return Failure(Error,TEXT("Geographic planning lost its exact parent order."));
         const int32 ParentIndex=Cache.Parents[Progress.Parent];
         if (ParentIndex!=INDEX_NONE && !Progress.Nodes.IsValidIndex(ParentIndex))
@@ -361,7 +382,8 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
                 const auto& Choice=Layer.Choices[ChoiceIndex];
                 const auto* A=Input.Archetypes.FindByPredicate([&](const auto& Candidate){return Candidate.Key==Choice.Archetype;});
                 if (!A) return Failure(Error,TEXT("The copied geographic grammar lost a constituent."));
-                bool Eligible=true;
+                bool Eligible=!A->Terrain || A->Terrain->IsSurface() ||
+                    (SurfaceParent && SurfaceParent->Terrain && SurfaceParent->Terrain->IsSurface());
                 for (const auto Tag:A->RequiredParentTags) if (!Tags.Contains(Tag)) Eligible=false;
                 for (const auto Tag:A->ExcludedParentTags) if (Tags.Contains(Tag)) Eligible=false;
                 if (Eligible) { Cache.Choices.Add(ChoiceIndex); Cache.Total+=static_cast<uint64>(Choice.Weight); }
@@ -399,6 +421,11 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
         FName Archetype;
         for (const int32 ChoiceIndex:Cache.Choices)
         { const auto& Choice=Layer.Choices[ChoiceIndex]; if (Selection<static_cast<uint64>(Choice.Weight)) { Archetype=Choice.Archetype; break; } Selection-=static_cast<uint64>(Choice.Weight); }
+        const auto* Selected=Input.Archetypes.FindByPredicate([&](const auto& A){return A.Key==Archetype;});
+        if (!Selected) return Failure(Error,TEXT("The selected geographic constituent no longer exists."));
+        const bool SampleTerrain=Selected->Terrain && !Selected->Terrain->IsSurface();
+        if (SampleTerrain && (!SurfaceParent || !SolveLayer(Layer.ParentLayer))) return false;
+        FString TerrainObservation;
         FTransform Local; bool Placed=false; TArray<int32> AttemptedAnchors;
         int32 AcceptedAnchor=INDEX_NONE;
         for (int32 Attempt=0;Attempt<Layer.PlacementAttemptsPerNode && !Placed;++Attempt)
@@ -434,6 +461,13 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
                         Elevation<Layer.MinimumParentSurfaceElevationCentimeters || Elevation>Layer.MaximumParentSurfaceElevationCentimeters ||
                         Slope<Layer.MinimumParentSurfaceSlopeDegrees || Slope>Layer.MaximumParentSurfaceSlopeDegrees) continue;
                 }
+                if (SampleTerrain)
+                {
+                    bool Suitable=false;
+                    if (!OGWorldCatchment::Sample(*Cache.Drainage,ParentId,FVector2D(Position.X,Position.Y),
+                        *Selected->Terrain,TerrainObservation,Suitable,Error)) return false;
+                    if (!Suitable) continue;
+                }
                 Position.Z+=Ground;
                 if (Position.ContainsNaN()) continue;
                 Local.SetTranslation(Position);
@@ -446,6 +480,7 @@ bool FOGWorldConstructionService::BuildSlice(const FOGWorldConstructionPlanInput
         FOGConstructedWorldNode Node;
         Node.LocationId=OGSovereigntyJson::StableId(TEXT("constructed_location"),Input.Request.RequestId.ToString()+TEXT(":")+Key);
         Node.ParentLocationId=ParentId; Node.Layer=Layer.Key; Node.Archetype=Archetype; Node.RootLocalTransform=Local*ParentTransform;
+        Node.TerrainObservationJson=MoveTemp(TerrainObservation);
         if (!Node.RootLocalTransform.IsValid() || Node.RootLocalTransform.GetScale3D().GetMin()<=0)
             return Failure(Error,TEXT("Composed geographic transform cannot be represented natively."));
         Cache.LayerNodes.FindOrAdd(Layer.Key).Add(Progress.Nodes.Add(MoveTemp(Node)));
