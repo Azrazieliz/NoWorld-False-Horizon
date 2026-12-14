@@ -8,12 +8,15 @@
 class OFFLINEGAME_API FOGAcquisitionRequest
 {
 public:
+    static FOGEntityId PlanResult(const FOGEntityId& Plan,int64 Ordinal);
     static FOGEntityId Identity(const FOGContentId& Banner,const FOGEntityId& Ruler,int64 Seed,int32 Count,
         const FString& Confirmation,const FOGContentId& Ticket,const FOGContentId& Designation);
     static bool Read(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
         bool& Found,TArray<FOGGachaPullResult>& Out,FString& Error,
-        const FOGContentId& ExecutionRule=FOGContentId(),const FOGEntityId& SourceEvent=FOGEntityId());
+        const FOGContentId& ExecutionRule=FOGContentId(),const FOGEntityId& SourceEvent=FOGEntityId(),
+        const FOGEntityId& Plan=FOGEntityId(),int64 Ordinal=0);
     static bool Commit(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
         const FOGContentId& Banner,int64 Tick,const TArray<FOGGachaPullResult>& Results,FString& Error,
-        const FOGContentId& ExecutionRule=FOGContentId(),const FOGEntityId& SourceEvent=FOGEntityId());
+        const FOGContentId& ExecutionRule=FOGContentId(),const FOGEntityId& SourceEvent=FOGEntityId(),
+        const FOGEntityId& Plan=FOGEntityId(),int64 Ordinal=0);
 };

@@ -86,6 +86,8 @@ public:
     bool StartPlan(const FOGAcquisitionPlanRequest&,int64 Tick,const FString& ConfirmationToken,
         FOGAcquisitionPlanView&,FString&);
     bool ReadPlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,FOGAcquisitionPlanView&,FString&) const;
+    bool ReadPlanResults(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,int64 ThroughOrdinal,
+        int32 Limit,FOGAcquisitionResultPage& Out,FString& Error) const;
     bool ListPlans(const FOGEntityId& Ruler,TArray<FOGAcquisitionPlanView>&,FString&) const;
     /** ExpectedCompleted is the durable cursor. Retrying an already committed
      * cursor returns its original result, without spending or advancing again. */
@@ -105,6 +107,8 @@ public:
 
 private:
     static int64 NextAcquisitionSeed(int64 Seed,int64 DrawCount);
+    bool ReadCommittedPlanDraw(const FOGAcquisitionPlanView& View,int64 Ordinal,
+        FOGGachaPullResult& Out,FString& Error) const;
     bool ResolveEligibleBanner(const FOGGachaBannerDefinition& Source,const FOGEntityId& Ruler,int64 Tick,
         FOGGachaBannerDefinition& Out,FString& Error) const;
     static bool ResolveTenPullReplacementRarity(const FOGGachaBannerDefinition& Banner,

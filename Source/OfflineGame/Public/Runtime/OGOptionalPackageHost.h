@@ -36,6 +36,8 @@ struct OFFLINEGAME_API FOGOptionalPackageContainer
     FString BaseRegistrySha256;
     /** Exact authenticated optional content release association, never a package activation request. */
     FOGContentId DirectorFirstReleaseContentId;
+    /** A v2 delivery requires complete runtime base-package edges, not only direct ownership. */
+    bool bRequireBaseClosure=false;
 };
 
 struct OFFLINEGAME_API FOGOptionalPackageHostCallbacks

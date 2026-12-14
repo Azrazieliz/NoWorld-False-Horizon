@@ -243,7 +243,8 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
         require(release.get('fixture') is False,'fixture release cannot qualify actual artifacts')
         require(all(isinstance(release.get(k),str) and re.fullmatch(r'[0-9a-f]{40}',release[k])
                     for k in ('source_commit','source_tree')), 'missing actual application source commit/tree')
-        require(release.get('native_reference_contract')=='cooked_registry_v1', 'missing current native reference contract')
+        require(release.get('native_reference_contract') in ('cooked_registry_v1', 'cooked_registry_v2'),
+                'missing current native reference contract')
     require(release.get('target_platform')=='Android_ASTC' and release.get('container_format')=='pak','wrong target/backend')
     require(release.get('engine_association')=='5.8','wrong engine association')
     require(sha(release.get('apk_sha256')) and sha(release.get('engine_build_id_sha256')) and sha(release.get('release_registry_sha256')),'missing exact baseline evidence digests')
@@ -301,6 +302,13 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
             validate_pak_input_binding(report,p['cooked_input_receipt_sha256'])
             validate_registry_binding(native,file_list,release['release_registry_sha256'],
                                       digest(registry_file),registry_file.stat().st_size,input_receipt)
+            registry = native['cooked_registry']
+            if release['native_reference_contract'] == 'cooked_registry_v2':
+                require(set(registry) == {'path','sha256','base_sha256','contract'} and
+                        registry['contract'] == 'cooked_registry_v2',
+                        'strict base graph admission must be bound by the exact signed package manifest')
+            else:
+                require('contract' not in registry, 'a versioned runtime graph must match its exact release contract')
         else: require(p.get('fixture') is True,'fixture mode cannot validate a real package as fixture')
         descriptors=read_pinned_json(safe_file(root,p['definitions']),p.get('definitions_sha256'),'definition descriptor hash mismatch')
         bundle_rows=[obj(row,'bundle descriptor') for row in array(descriptors.get('bundles'),'bundle descriptors')]

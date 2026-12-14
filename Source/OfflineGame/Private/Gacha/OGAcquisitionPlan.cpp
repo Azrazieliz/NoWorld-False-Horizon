@@ -10,6 +10,10 @@ using namespace OGSovereigntyJson;
 namespace
 {
 const FName PlanKind=TEXT("acquisition_plan");
+FOGEntityId TransitionId(const FOGEntityId& Plan,int64 Generation)
+{
+    return Generation==1?Plan:StableId(TEXT("gacha_plan_transition"),Plan.ToString()+TEXT(":")+LexToString(Generation));
+}
 int32 RarityRank(FName Rarity)
 {
     const FName Order[]={TEXT("R"),TEXT("SR"),TEXT("SSR"),TEXT("UR"),TEXT("LR"),TEXT("MR")};
@@ -50,12 +54,12 @@ bool DecodeRequest(const TSharedPtr<FJsonObject>& O,FOGAcquisitionPlanRequest& R
         !Integer(O,TEXT("matching_results"),R.MatchingResults) || !O->TryGetArrayField(TEXT("budgets"),Rows) || !Rows) return false;
     if (!O->TryGetStringField(TEXT("target_identity"),Text)) return false; R.TargetIdentityId=FOGContentId(Text);
     if (!O->TryGetStringField(TEXT("target_version"),Text)) return false; R.TargetVersionId=FOGContentId(Text);
-    if (!O->TryGetStringField(TEXT("minimum_rarity"),Text)) return false; R.MinimumRarity=FName(*Text);
+    if (!O->TryGetStringField(TEXT("minimum_rarity"),Text) || Text.Len()>=NAME_SIZE) return false; R.MinimumRarity=FName(*Text);
     if (!O->TryGetBoolField(TEXT("featured"),R.bRequireFeatured)) return false;
     TSet<FOGContentId> Seen;
     for (const auto& Row:*Rows)
     {
-        const auto B=Row.IsValid()?Row->AsObject():nullptr; FOGAcquisitionBudget Budget;
+        const auto B=Row.IsValid() && Row->Type==EJson::Object?Row->AsObject():nullptr; FOGAcquisitionBudget Budget;
         if (!B || !B->TryGetStringField(TEXT("resource"),Text) || !Integer(B,TEXT("limit"),Budget.MaximumSpend)) return false;
         Budget.ResourceId=FOGContentId(Text);
         if (!Budget.ResourceId.IsValid() || Budget.MaximumSpend<0 || Seen.Contains(Budget.ResourceId)) return false;
@@ -70,24 +74,40 @@ bool DecodeRequest(const TSharedPtr<FJsonObject>& O,FOGAcquisitionPlanRequest& R
 }
 bool DecodeState(const TSharedPtr<FJsonObject>& State,FOGAcquisitionPlanView& V,FString& Error)
 {
-    V={}; const TSharedPtr<FJsonObject>* R=nullptr; FString Status; int64 Generation=0;
-    if (!State->TryGetObjectField(TEXT("request"),R) || !R || !DecodeRequest(*R,V.Request,Error) ||
+    V={}; const TSharedPtr<FJsonObject>* R=nullptr; FString Status,Pin; int64 Generation=0,Block=0; bool Floor=false;
+    if (!State || !State->TryGetObjectField(TEXT("request"),R) || !R || !*R || !DecodeRequest(*R,V.Request,Error) ||
+        !State->TryGetStringField(TEXT("source_pin"),Pin) || Pin.IsEmpty() ||
+        !State->HasField(TEXT("completed")) || !State->HasField(TEXT("matched")) || !State->HasField(TEXT("next_seed")) ||
+        !State->HasField(TEXT("updated_tick")) || !State->HasField(TEXT("block_completed")) ||
+        !Integer(State,TEXT("block_completed"),Block) || !State->TryGetBoolField(TEXT("block_floor_met"),Floor) ||
         !State->TryGetStringField(TEXT("status"),Status) || !Integer(State,TEXT("completed"),V.CompletedPulls) ||
         !Integer(State,TEXT("matched"),V.MatchedResults) || !Integer(State,TEXT("next_seed"),V.NextSeed) ||
         !Integer(State,TEXT("updated_tick"),V.UpdatedWorldTick) || !Integer(State,TEXT("generation"),Generation) ||
         !Id(State,TEXT("last_result"),V.LastResultReceipt,false) || Generation<1 ||
         V.CompletedPulls<0 || V.CompletedPulls>V.Request.MaximumPulls || V.MatchedResults<0 ||
-        V.MatchedResults>V.CompletedPulls || V.UpdatedWorldTick<0)
+        V.MatchedResults>V.CompletedPulls || V.UpdatedWorldTick<0 || Status.Len()>=NAME_SIZE ||
+        Generation<=V.CompletedPulls || Block!=V.CompletedPulls%10 || (Block==0 && Floor) ||
+        !Id(State,TEXT("receipt_id"),V.LastTransitionReceipt) || V.LastTransitionReceipt!=TransitionId(V.Request.RequestId,Generation) ||
+        V.LastResultReceipt!=FOGAcquisitionRequest::PlanResult(V.Request.RequestId,V.CompletedPulls) ||
+        (V.CompletedPulls==0 && V.NextSeed!=V.Request.Seed))
     { if (Error.IsEmpty()) Error=TEXT("The retained acquisition plan is incomplete."); return false; }
     V.Status=FName(*Status);
     const TSet<FName> Valid={TEXT("active"),TEXT("quantity_reached"),TEXT("target_reached"),TEXT("budget_reached"),TEXT("unavailable"),TEXT("cancelled")};
-    if (!Valid.Contains(V.Status)) { Error=TEXT("The acquisition plan has an unsupported continuation state."); return false; }
+    const bool Reached=HasTarget(V.Request) && V.MatchedResults>=V.Request.MatchingResults;
+    if (!Valid.Contains(V.Status) || (!HasTarget(V.Request) && V.MatchedResults!=0) ||
+        (V.Status==TEXT("target_reached"))!=Reached ||
+        (V.Status==TEXT("quantity_reached"))!=(!Reached && V.CompletedPulls==V.Request.MaximumPulls))
+    { Error=TEXT("The acquisition plan has an inconsistent stopping condition."); return false; }
     const TSharedPtr<FJsonObject>* Spent=nullptr;
-    if (!State->TryGetObjectField(TEXT("spent"),Spent) || !Spent) return false;
+    if (!State->TryGetObjectField(TEXT("spent"),Spent) || !Spent || !*Spent) return false;
+    for (const auto& Entry:(*Spent)->Values)
+        if (!V.Request.Budgets.ContainsByPredicate([&](const auto& Budget){return Budget.ResourceId.ToString()==Entry.Key;}))
+        { Error=TEXT("The plan retained a debit outside the reviewed resources."); return false; }
     for (const auto& B:V.Request.Budgets)
     {
         FOGAcquisitionBudget S; S.ResourceId=B.ResourceId;
-        if (!Integer(*Spent,*B.ResourceId.ToString(),S.MaximumSpend) || S.MaximumSpend<0 || S.MaximumSpend>B.MaximumSpend) return false;
+        if (!Integer(*Spent,*B.ResourceId.ToString(),S.MaximumSpend) || S.MaximumSpend<0 || S.MaximumSpend>B.MaximumSpend ||
+            (V.CompletedPulls==0 && S.MaximumSpend!=0)) return false;
         V.Spent.Add(S);
     }
     return true;
@@ -99,11 +119,14 @@ bool LoadPlan(IOGWorldStore& Store,const FOGEntityId& Plan,const FOGEntityId& Ow
     if (!Plan.IsValid() || !Owner.IsValid() || !Load(Store,Plan,PlanKind,Found,State,Error) || !Found ||
         !DecodeState(State,V,Error) || V.Request.RequestId!=Plan || V.Request.RulerId!=Owner)
     { if (Error.IsEmpty()) Error=TEXT("This acquisition plan is not available to the current Ruler."); return false; }
-    FOGEntityId ReceiptId; FOGWorldEvent Receipt; TSharedPtr<FJsonObject> Payload; FString Saved;
-    if (!Id(State,TEXT("receipt_id"),ReceiptId) || !Store.TryReadWorldEvent(ReceiptId,Found,Receipt,Error) || !Found ||
+    FOGEntityId StoredPlan; FOGWorldEvent Receipt; TSharedPtr<FJsonObject> Payload; FString Saved;
+    if (!Store.TryReadWorldEvent(V.LastTransitionReceipt,Found,Receipt,Error) || !Found ||
+        Receipt.EventId!=V.LastTransitionReceipt || !Receipt.RelatedEntities.Contains(Plan) ||
         Receipt.PrimaryEntity!=Owner || Receipt.WorldTick!=V.UpdatedWorldTick ||
         (Receipt.EventType!=TEXT("gacha.plan_started") && Receipt.EventType!=TEXT("gacha.plan_progressed") && Receipt.EventType!=TEXT("gacha.plan_changed")) ||
-        !Read(Receipt.PayloadJson,Payload,Error) || !Payload->TryGetStringField(TEXT("state_json"),Saved) || Saved!=Write(State))
+        (Receipt.EventType==TEXT("gacha.plan_started"))!=(Receipt.EventId==Plan) ||
+        !Read(Receipt.PayloadJson,Payload,Error) || !Id(Payload,TEXT("plan_id"),StoredPlan) || StoredPlan!=Plan ||
+        !Payload->TryGetStringField(TEXT("state_json"),Saved) || !Saved.Equals(Write(State),ESearchCase::CaseSensitive))
     { if (Error.IsEmpty()) Error=TEXT("The acquisition cursor does not match its committed receipt."); return false; }
     return true;
 }
@@ -111,14 +134,24 @@ bool SavePlan(IOGWorldStore& Store,const FOGAcquisitionPlanRequest& R,const TSha
     int64 Tick,FName EventType,FOGAcquisitionPlanView& Out,FString& Error)
 {
     int64 Generation=0;
-    if (!Integer(State,TEXT("generation"),Generation) || Generation==MAX_int64) return false;
+    if (!Integer(State,TEXT("generation"),Generation) || Generation==MAX_int64)
+    { Error=TEXT("The acquisition transition counter is unavailable or exhausted."); return false; }
     ++Generation; PutInteger(State,TEXT("generation"),Generation); PutInteger(State,TEXT("updated_tick"),Tick);
-    const FOGEntityId Receipt=Generation==1?R.RequestId:StableId(TEXT("gacha_plan_transition"),R.RequestId.ToString()+TEXT(":")+LexToString(Generation));
+    const auto Receipt=TransitionId(R.RequestId,Generation);
     State->SetStringField(TEXT("receipt_id"),Receipt.ToString());
     auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("plan_id"),R.RequestId.ToString());
+    if (Generation>1) Payload->SetStringField(TEXT("previous_transition_id"),TransitionId(R.RequestId,Generation-1).ToString());
     Payload->SetStringField(TEXT("state_json"),Write(State));
+    TArray<FOGEntityId> Related={R.RequestId};
+    if (EventType==TEXT("gacha.plan_progressed"))
+    {
+        FOGEntityId Committed;
+        if (!Id(State,TEXT("last_result"),Committed)) return false;
+        Related.AddUnique(Committed);
+        Payload->SetStringField(TEXT("result_receipt_id"),Committed.ToString());
+    }
     if (!Save(Store,R.RequestId,PlanKind,Tick,State,Error) ||
-        !Emit(Store,Receipt,EventType,R.RulerId,Tick,Payload,{R.RequestId},Error)) return false;
+        !Emit(Store,Receipt,EventType,R.RulerId,Tick,Payload,Related,Error)) return false;
     return DecodeState(State,Out,Error);
 }
 FString HashParts(const TArray<FString>& Parts)
@@ -264,7 +297,75 @@ bool FOGGachaService::StartPlan(const FOGAcquisitionPlanRequest& R,int64 Tick,co
 }
 
 bool FOGGachaService::ReadPlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,FOGAcquisitionPlanView& Out,FString& Error) const
-{ TSharedPtr<FJsonObject> State; return LoadPlan(Store,Plan,Ruler,State,Out,Error); }
+{
+    TSharedPtr<FJsonObject> State;
+    if (!LoadPlan(Store,Plan,Ruler,State,Out,Error)) return false;
+    FOGGachaPullResult Last;
+    return !Out.CompletedPulls || ReadCommittedPlanDraw(Out,Out.CompletedPulls,Last,Error);
+}
+
+bool FOGGachaService::ReadCommittedPlanDraw(const FOGAcquisitionPlanView& View,int64 Ordinal,
+    FOGGachaPullResult& Out,FString& Error) const
+{
+    Out={}; const auto& R=View.Request;
+    const auto Receipt=FOGAcquisitionRequest::PlanResult(R.RequestId,Ordinal);
+    bool Found=false;
+    TArray<FOGGachaPullResult> Results;
+    if (Ordinal<1 || Ordinal>View.CompletedPulls || !Receipt.IsValid() ||
+        !FOGAcquisitionRequest::Read(Store,Receipt,R.RulerId,Found,Results,Error,{},{},R.RequestId,Ordinal) ||
+        !Found || Results.Num()!=1)
+    { if (Error.IsEmpty()) Error=TEXT("This acquisition position has no retained result."); return false; }
+    const auto& Draw=Results[0];
+    const auto* Debit=View.Spent.FindByPredicate([&](const auto& Row){return Row.ResourceId==Draw.PaymentResourceId;});
+    if (!Debit || Draw.BannerId!=R.BannerId || Draw.PaymentBatchId.IsValid() || !Draw.bAdvancedBannerPity ||
+        (Draw.bUsedTicket && Draw.PaymentAmount!=1) || Draw.PaymentAmount>Debit->MaximumSpend ||
+        Draw.UpdatedState.UpdatedWorldTick>View.UpdatedWorldTick ||
+        (Ordinal==1 && Draw.Seed!=R.Seed) ||
+        (Ordinal==View.CompletedPulls && (Receipt!=View.LastResultReceipt ||
+            NextAcquisitionSeed(Draw.Seed,Draw.RngDrawCount)!=View.NextSeed ||
+            (View.Status==TEXT("target_reached") && !Matches(R,Draw)))))
+    { Error=TEXT("The retained draw is inconsistent with the confirmed acquisition, payment or continuation."); return false; }
+    Out=MoveTemp(Results[0]); return true;
+}
+
+bool FOGGachaService::ReadPlanResults(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,int64 ThroughOrdinal,
+    int32 Limit,FOGAcquisitionResultPage& Out,FString& Error) const
+{
+    // This is a read, not an AdvancePlan retry. It never pumps the clock,
+    // acquires a live draw source, opens an RNG or writes a plan transition.
+    Out={}; Error.Reset();
+    FOGCanonicalReadStamp Begin,End; TSharedPtr<FJsonObject> State; FOGAcquisitionPlanView View;
+    if (!IsInGameThread() || Store.IsWriteTransactionActive() || ThroughOrdinal<0 || Limit<1 ||
+        !Store.TryGetCanonicalReadStamp(Begin) || !LoadPlan(Store,Plan,Ruler,State,View,Error) ||
+        View.UpdatedWorldTick>Tick || ThroughOrdinal>View.CompletedPulls)
+    { if (Error.IsEmpty()) Error=TEXT("Reopen the saved plan to read its current history."); return false; }
+    FOGAcquisitionResultPage Page;
+    Page.Plan=Plan; Page.CompletedAtRead=View.CompletedPulls;
+    Page.NewestOrdinal=ThroughOrdinal?ThroughOrdinal:View.CompletedPulls;
+    int64 Cursor=Page.NewestOrdinal;
+    // Verify one overlap at a page boundary. An intervening ordinary draw
+    // on another plan can change shared pity, but never this seed sequence.
+    FOGGachaPullResult Following;
+    if (Cursor<View.CompletedPulls && !ReadCommittedPlanDraw(View,Cursor+1,Following,Error)) return false;
+    while (Cursor>0 && Page.Results.Num()<Limit)
+    {
+        FOGGachaPullResult Draw;
+        if (!ReadCommittedPlanDraw(View,Cursor,Draw,Error)) return false;
+        if (Cursor<View.CompletedPulls)
+        {
+            const auto& Newer=Page.Results.IsEmpty()?Following:Page.Results.Last();
+            if (NextAcquisitionSeed(Draw.Seed,Draw.RngDrawCount)!=Newer.Seed ||
+                Newer.UpdatedState.UpdatedWorldTick<Draw.UpdatedState.UpdatedWorldTick ||
+                Newer.UpdatedState.PityCategory!=Draw.UpdatedState.PityCategory ||
+                Newer.UpdatedState.TotalPulls<=Draw.UpdatedState.TotalPulls)
+            { Error=TEXT("The saved acquisition page does not match the retained draw sequence."); return false; }
+        }
+        Page.Results.Add(MoveTemp(Draw)); --Cursor;
+    }
+    if (!Store.TryGetCanonicalReadStamp(End) || Begin!=End)
+    { Error=TEXT("Your saved acquisition history changed while it was open."); return false; }
+    Page.NextOlderOrdinal=Cursor; Out=MoveTemp(Page); return true;
+}
 
 bool FOGGachaService::ListPlans(const FOGEntityId& Ruler,TArray<FOGAcquisitionPlanView>& Out,FString& Error) const
 {
@@ -291,17 +392,20 @@ bool FOGGachaService::AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Rul
     FTransaction Transaction(Store,Error); if (!Transaction) return false;
     TSharedPtr<FJsonObject> State;
     if (!LoadPlan(Store,Plan,Ruler,State,Out,Error)) return false;
-    const auto ResultReceipt=StableId(TEXT("gacha_plan_result"),Plan.ToString()+TEXT(":")+LexToString(Expected+1));
+    if (Tick<Out.UpdatedWorldTick)
+    { Error=TEXT("Acquisition cannot read a result from a later World tick."); return false; }
+    const auto ResultReceipt=FOGAcquisitionRequest::PlanResult(Plan,Expected+1);
     if (Expected<Out.CompletedPulls)
     {
-        bool Found=false;
-        if (!FOGAcquisitionRequest::Read(Store,ResultReceipt,Ruler,Found,Results,Error) || !Found || Results.Num()!=1)
-        { if (Error.IsEmpty()) Error=TEXT("The requested acquisition cursor has no retained result."); return false; }
-        return Transaction.Commit();
+        FOGGachaPullResult Draw;
+        if (!ReadCommittedPlanDraw(Out,Expected+1,Draw,Error) || !Transaction.Commit()) return false;
+        Results.Add(MoveTemp(Draw)); return true;
     }
-    if (Expected!=Out.CompletedPulls || Tick<Out.UpdatedWorldTick)
+    if (Expected!=Out.CompletedPulls)
     { Error=TEXT("The acquisition progress changed. Recover its latest committed position."); return false; }
     if (!Out.CanAdvance()) return Transaction.Commit();
+    FOGGachaPullResult Previous;
+    if (Expected>0 && !ReadCommittedPlanDraw(Out,Expected,Previous,Error)) return false;
     const auto R=Out.Request;
     auto Stop=[&](const TCHAR* Status)
     { State->SetStringField(TEXT("status"),Status); return SavePlan(Store,R,State,Tick,TEXT("gacha.plan_changed"),Out,Error) && Transaction.Commit(); };
@@ -334,8 +438,10 @@ bool FOGGachaService::AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Rul
     if (!PullInternal(Banner,Ruler,Tick,Out.NextSeed,Result,Error,false,Replacement,{}, {},false,false,nullptr,Payment)) return false;
     if (Result.PaymentResourceId!=Payment || Result.PaymentAmount!=Amount)
     { Error=TEXT("The acquisition payment differed from the retained budget authorization."); return false; }
-    Results.Add(Result);
-    if (!FOGAcquisitionRequest::Commit(Store,ResultReceipt,Ruler,R.BannerId,Tick,Results,Error)) { Results.Reset(); return false; }
+    if (Expected>0 && (Previous.UpdatedState.PityCategory!=Result.UpdatedState.PityCategory ||
+        Result.UpdatedState.TotalPulls<=Previous.UpdatedState.TotalPulls))
+    { Error=TEXT("The shared pity history does not continue from the last saved acquisition."); return false; }
+    if (!FOGAcquisitionRequest::Commit(Store,ResultReceipt,Ruler,R.BannerId,Tick,{Result},Error,{},{},Plan,Expected+1)) return false;
     auto Spent=Child(State,TEXT("spent")); int64 AlreadySpent=0;
     if (!Integer(Spent,*Payment.ToString(),AlreadySpent) || AlreadySpent>MAX_int64-Amount) return false;
     PutInteger(Spent,*Payment.ToString(),AlreadySpent+Amount);
@@ -348,8 +454,9 @@ bool FOGGachaService::AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Rul
     State->SetStringField(TEXT("last_result"),ResultReceipt.ToString());
     if (HasTarget(R) && Matched>=R.MatchingResults) State->SetStringField(TEXT("status"),TEXT("target_reached"));
     else if (Completed>=R.MaximumPulls) State->SetStringField(TEXT("status"),TEXT("quantity_reached"));
-    if (!SavePlan(Store,R,State,Tick,TEXT("gacha.plan_progressed"),Out,Error) || !Transaction.Commit()) { Results.Reset(); return false; }
-    return true;
+    FOGAcquisitionPlanView Saved;
+    if (!SavePlan(Store,R,State,Tick,TEXT("gacha.plan_progressed"),Saved,Error) || !Transaction.Commit()) return false;
+    Out=MoveTemp(Saved); Results.Add(MoveTemp(Result)); return true;
 }
 
 bool FOGGachaService::CancelPlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,FOGAcquisitionPlanView& Out,FString& Error)

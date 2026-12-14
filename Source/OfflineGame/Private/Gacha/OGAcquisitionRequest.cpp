@@ -1,5 +1,7 @@
 #include "Gacha/OGAcquisitionRequest.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "Events/OGWorldEvent.h"
+#include "World/OGSovereigntyJson.h"
 #include "Dom/JsonObject.h"
 #include "Misc/Base64.h"
 #include "Misc/SecureHash.h"
@@ -8,6 +10,51 @@
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+
+namespace
+{
+bool MatchesOriginPull(const FOGWorldEvent& Pull,const FOGGachaPullResult& Result,
+    const FOGCharacterManifestationRecord& Copy,bool RequireExact,FString& Error)
+{
+    TSharedPtr<FJsonObject> O;
+    if (Pull.EventId!=Copy.OriginPullEventId || Pull.WorldTick!=Copy.AcquisitionWorldTick ||
+        !UOGDefinitionLibrary::ValidateUnambiguousJson(Pull.PayloadJson,Error) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Pull.PayloadJson),O,
+            FJsonSerializer::EFlags::StoreNumbersAsStrings) || !O) return false;
+    const auto Field=[&](const TCHAR* Key,const FString& Expected)
+    { FString Text; return O->TryGetStringField(Key,Text) && Text.Equals(Expected,ESearchCase::CaseSensitive); };
+    const auto Flag=[&](const TCHAR* Key,bool Expected)
+    { bool Value=false; return O->TryGetBoolField(Key,Value) && Value==Expected; };
+    const auto Name=[&](const TCHAR* Key,FName Expected)
+    { FString Text; return O->TryGetStringField(Key,Text) && Text.Len()<NAME_SIZE && FName(*Text)==Expected; };
+    // Historical copies may change form, rank, possession or lifecycle. Bind
+    // to the immutable pull, not the current form or a live banner lookup.
+    if (!Field(TEXT("banner"),Result.BannerId.ToString()) || !Field(TEXT("version"),Result.VersionId.ToString()) ||
+        !Field(TEXT("identity"),Result.IdentityId.ToString()) || !Name(TEXT("rarity"),Result.Rarity) ||
+        !Flag(TEXT("featured"),Result.bFeatured) || !Flag(TEXT("duplicate"),Result.bDuplicateIdentity) ||
+        !Flag(TEXT("used_ticket"),Result.bUsedTicket) || !Flag(TEXT("advances_banner_pity"),Result.bAdvancedBannerPity) ||
+        !Field(TEXT("payment_resource"),Result.PaymentResourceId.ToString()) ||
+        !Field(TEXT("payment_amount_exact"),LexToString(Result.PaymentAmount)) ||
+        !Field(TEXT("payment_batch_id"),Result.PaymentBatchId.IsValid()?Result.PaymentBatchId.ToString():FString()) ||
+        !Field(TEXT("seed"),LexToString(Result.Seed)) || !Field(TEXT("rng_draws"),LexToString(Result.RngDrawCount))) return false;
+    if (!RequireExact && !O->HasField(TEXT("manifestation_id"))) return true;
+    const auto& Pity=Result.UpdatedState;
+    return Field(TEXT("manifestation_id"),Copy.ManifestationId.ToString()) &&
+        Field(TEXT("acquisition_ordinal_exact"),LexToString(Copy.AcquisitionOrdinal)) &&
+        Field(TEXT("seed_exact"),LexToString(Result.Seed)) && Field(TEXT("rng_draws_exact"),LexToString(Result.RngDrawCount)) &&
+        Flag(TEXT("top_rarity"),Result.bTopRarity) && Name(TEXT("pity_category"),Pity.PityCategory) &&
+        Field(TEXT("total_pulls_after_exact"),LexToString(Pity.TotalPulls)) &&
+        Field(TEXT("misses_after_exact"),LexToString(Pity.PullsSinceTopRarity)) &&
+        Flag(TEXT("featured_guarantee_after"),Pity.bFeaturedGuarantee) &&
+        Field(TEXT("pity_tick_after_exact"),LexToString(Pity.UpdatedWorldTick));
+}
+}
+
+FOGEntityId FOGAcquisitionRequest::PlanResult(const FOGEntityId& Plan,int64 Ordinal)
+{
+    if (!Plan.IsValid() || Ordinal<1) return {};
+    return OGSovereigntyJson::StableId(TEXT("gacha_plan_result"),Plan.ToString()+TEXT(":")+LexToString(Ordinal));
+}
 
 FOGEntityId FOGAcquisitionRequest::Identity(const FOGContentId& Banner,const FOGEntityId& Ruler,
     int64 Seed,int32 Count,const FString& Confirmation,const FOGContentId& Ticket,const FOGContentId& Designation)
@@ -19,17 +66,34 @@ FOGEntityId FOGAcquisitionRequest::Identity(const FOGContentId& Banner,const FOG
 }
 bool FOGAcquisitionRequest::Read(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
     bool& Found,TArray<FOGGachaPullResult>& Out,FString& Error,
-    const FOGContentId& ExecutionRule,const FOGEntityId& SourceEvent)
+    const FOGContentId& ExecutionRule,const FOGEntityId& SourceEvent,const FOGEntityId& Plan,int64 Ordinal)
 {
     Out.Reset(); FOGWorldEvent Receipt;
     if (!Store.TryReadWorldEvent(Request,Found,Receipt,Error)) return false;
     if (!Found) return true;
-    TSharedPtr<FJsonObject> Payload; FString Encoded,Schema;
-    if (Receipt.EventType!=TEXT("gacha.acquisition_committed") || Receipt.PrimaryEntity!=Ruler ||
+    TSharedPtr<FJsonObject> Payload; FString Encoded,Schema,Banner;
+    const TArray<TSharedPtr<FJsonValue>>* Copies=nullptr;
+    if (!Request.IsValid() || !Ruler.IsValid() || Receipt.EventId!=Request || Receipt.WorldTick<0 ||
+        Receipt.EventType!=TEXT("gacha.acquisition_committed") || Receipt.PrimaryEntity!=Ruler ||
+        !UOGDefinitionLibrary::ValidateUnambiguousJson(Receipt.PayloadJson,Error) ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson),Payload) || !Payload ||
-        !Payload->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.acquisition_result.v1") ||
+        !Payload->TryGetStringField(TEXT("schema"),Schema) ||
+        (Schema!=TEXT("noworld.acquisition_result.v1") && Schema!=TEXT("noworld.acquisition_result.v2")) ||
+        !Payload->TryGetStringField(TEXT("banner_id"),Banner) || !FOGContentId(Banner).IsValid() ||
+        !Payload->TryGetArrayField(TEXT("manifestation_ids"),Copies) || !Copies ||
         !Payload->TryGetStringField(TEXT("results_base64"),Encoded))
     { Error=TEXT("The acquisition request identity belongs to a different canonical result."); return false; }
+    const bool Exact=Schema==TEXT("noworld.acquisition_result.v2");
+    FString Scope,StoredOrdinal;
+    if ((Plan.IsValid() || Ordinal!=0) &&
+        (PlanResult(Plan,Ordinal)!=Request || ExecutionRule.IsValid() || SourceEvent.IsValid() ||
+         (Exact && (!Payload->TryGetStringField(TEXT("plan_id"),Scope) || Scope!=Plan.ToString() ||
+          !Payload->TryGetStringField(TEXT("ordinal_exact"),StoredOrdinal) || StoredOrdinal!=LexToString(Ordinal) ||
+          !Receipt.RelatedEntities.Contains(Plan)))))
+    { Error=TEXT("The result is not at this acquisition plan position."); return false; }
+    if ((!Plan.IsValid() && (Payload->HasField(TEXT("plan_id")) || Payload->HasField(TEXT("ordinal_exact")))) ||
+        (!ExecutionRule.IsValid() && (Payload->HasField(TEXT("execution_rule_id")) || Payload->HasField(TEXT("source_event_id")))))
+    { Error=TEXT("The acquisition result belongs to a different operation."); return false; }
     FString Rule,Origin;
     if (ExecutionRule.IsValid() || SourceEvent.IsValid())
         if (!ExecutionRule.IsValid() || !SourceEvent.IsValid() ||
@@ -41,16 +105,30 @@ bool FOGAcquisitionRequest::Read(IOGWorldStore& Store,const FOGEntityId& Request
     if (!FBase64::Decode(Encoded,Bytes)) { Error=TEXT("The retained acquisition result is unreadable."); return false; }
     FMemoryReader Memory(Bytes,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
     int32 Count=0; Archive<<Count;
-    if (Count<1 || Count>10) { Error=TEXT("The retained acquisition result exceeds the existing draw contract."); return false; }
+    if (Count<1 || Count>10 || Copies->Num()!=Count || (Plan.IsValid() && Count!=1))
+    { Error=TEXT("The retained acquisition result differs from the original draw contract."); return false; }
     TArray<FOGGachaPullResult> Results; Results.SetNum(Count);
-    for (auto& Result:Results)
+    TSet<FOGEntityId> Seen;
+    for (int32 Index=0;Index<Count;++Index)
     {
+        auto& Result=Results[Index];
         FOGGachaPullResult::StaticStruct()->SerializeItem(Archive,&Result,nullptr);
+        FString CopyId; const auto& Pity=Result.UpdatedState;
+        if (Archive.IsError() || Result.BannerId.ToString()!=Banner || !Result.IdentityId.IsValid() ||
+            !Result.VersionId.IsValid() || !Result.ManifestationId.IsValid() || Seen.Contains(Result.ManifestationId) ||
+            !(*Copies)[Index] || !(*Copies)[Index]->TryGetString(CopyId) || CopyId!=Result.ManifestationId.ToString() ||
+            !Result.PaymentResourceId.IsValid() || Result.PaymentAmount<0 || Result.RngDrawCount<0 ||
+            Pity.RulerId!=Ruler || Pity.PityCategory.IsNone() || Pity.TotalPulls<0 || Pity.PullsSinceTopRarity<0 ||
+            Pity.UpdatedWorldTick<0 || Pity.UpdatedWorldTick>Receipt.WorldTick ||
+            (Result.bAdvancedBannerPity && Pity.UpdatedWorldTick!=Receipt.WorldTick))
+        { Error=TEXT("The saved acquisition payment, count or copy order is inconsistent."); return false; }
+        Seen.Add(Result.ManifestationId);
         bool HasCopy=false; FOGCharacterManifestationRecord Copy; FOGWorldEvent Pull; bool HasPull=false;
         if (Archive.IsError() || !Store.TryReadCharacterManifestation(Result.ManifestationId,HasCopy,Copy,Error) || !HasCopy ||
             Copy.IdentityId!=Result.IdentityId || !Receipt.RelatedEntities.Contains(Copy.ManifestationId) ||
             !Store.TryReadWorldEvent(Copy.OriginPullEventId,HasPull,Pull,Error) || !HasPull || Pull.EventType!=TEXT("gacha_pull") ||
-            Pull.PrimaryEntity!=Ruler || Pull.WorldTick!=Receipt.WorldTick || !Pull.RelatedEntities.Contains(Copy.ManifestationId))
+            Copy.ManifestationId!=Result.ManifestationId || Pull.PrimaryEntity!=Ruler || Pull.WorldTick!=Receipt.WorldTick ||
+            !Pull.RelatedEntities.Contains(Copy.ManifestationId) || !MatchesOriginPull(Pull,Result,Copy,Exact,Error))
         { if (Error.IsEmpty()) Error=TEXT("The acquisition result no longer identifies its actual independently acquired copies."); return false; }
     }
     if (Archive.IsError() || Memory.Tell()!=Memory.TotalSize())
@@ -59,9 +137,11 @@ bool FOGAcquisitionRequest::Read(IOGWorldStore& Store,const FOGEntityId& Request
 }
 bool FOGAcquisitionRequest::Commit(IOGWorldStore& Store,const FOGEntityId& Request,const FOGEntityId& Ruler,
     const FOGContentId& Banner,int64 Tick,const TArray<FOGGachaPullResult>& Results,FString& Error,
-    const FOGContentId& ExecutionRule,const FOGEntityId& SourceEvent)
+    const FOGContentId& ExecutionRule,const FOGEntityId& SourceEvent,const FOGEntityId& Plan,int64 Ordinal)
 {
-    if (!Store.IsWriteTransactionActive() || !Request.IsValid() || Results.IsEmpty() || Results.Num()>10 || Tick<0)
+    if (!Store.IsWriteTransactionActive() || !Request.IsValid() || !Ruler.IsValid() || !Banner.IsValid() ||
+        Results.IsEmpty() || Results.Num()>10 || Tick<0 || ((Plan.IsValid() || Ordinal!=0) &&
+        (PlanResult(Plan,Ordinal)!=Request || Results.Num()!=1 || ExecutionRule.IsValid() || SourceEvent.IsValid())))
     { Error=TEXT("Acquisition confirmation must commit inside its complete canonical draw transaction."); return false; }
     TArray<uint8> Bytes; FMemoryWriter Memory(Bytes,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
     int32 Count=Results.Num(); Archive<<Count;
@@ -70,15 +150,22 @@ bool FOGAcquisitionRequest::Commit(IOGWorldStore& Store,const FOGEntityId& Reque
     TArray<TSharedPtr<FJsonValue>> Copies;
     for (const auto& Result:Results)
     {
-        if (Result.BannerId!=Banner || !Result.ManifestationId.IsValid()) return false;
+        if (Result.BannerId!=Banner || !Result.ManifestationId.IsValid() ||
+            Receipt.RelatedEntities.Contains(Result.ManifestationId)) return false;
         auto Saved=Result; FOGGachaPullResult::StaticStruct()->SerializeItem(Archive,&Saved,nullptr);
         Receipt.RelatedEntities.AddUnique(Result.ManifestationId);
         Copies.Add(MakeShared<FJsonValueString>(Result.ManifestationId.ToString()));
     }
     if (Archive.IsError()) { Error=TEXT("The exact acquisition result could not be retained."); return false; }
-    auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("schema"),TEXT("noworld.acquisition_result.v1"));
+    auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("schema"),TEXT("noworld.acquisition_result.v2"));
     Payload->SetStringField(TEXT("banner_id"),Banner.ToString()); Payload->SetArrayField(TEXT("manifestation_ids"),Copies);
     Payload->SetStringField(TEXT("results_base64"),FBase64::Encode(Bytes));
+    if (Plan.IsValid())
+    {
+        Payload->SetStringField(TEXT("plan_id"),Plan.ToString());
+        Payload->SetStringField(TEXT("ordinal_exact"),LexToString(Ordinal));
+        Receipt.RelatedEntities.AddUnique(Plan);
+    }
     if (ExecutionRule.IsValid() || SourceEvent.IsValid())
     {
         if (!ExecutionRule.IsValid() || !SourceEvent.IsValid())

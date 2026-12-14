@@ -78,6 +78,7 @@ bool IsRegistryPathToken(const FString& Token)
 }
 bool ParseCookedRegistry(const FString& ManifestJson,FOGOptionalPackageContainer& Container,FString& Error)
 {
+    Container.bRequireBaseClosure=false;
     Container.CookedRegistryFile.Reset(); Container.CookedRegistrySha256.Reset(); Container.BaseRegistrySha256.Reset();
     TSharedPtr<FJsonObject> Manifest;
     if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(ManifestJson),Manifest) || !Manifest)
@@ -92,6 +93,15 @@ bool ParseCookedRegistry(const FString& ManifestJson,FOGOptionalPackageContainer
         !FPaths::IsRelative(Relative) || Relative.Contains(TEXT("\\")) || Relative.Contains(TEXT(":")) ||
         !Relative.EndsWith(TEXT(".assetregistry.bin"),ESearchCase::CaseSensitive))
     { Error=TEXT("Cooked registry evidence requires an exact Content-relative .assetregistry.bin, its SHA256 and the base application registry SHA256."); return false; }
+    if ((*Row)->HasField(TEXT("contract")))
+    {
+        FString Contract;
+        if (!(*Row)->HasTypedField<EJson::String>(TEXT("contract")) ||
+            !(*Row)->TryGetStringField(TEXT("contract"),Contract) ||
+            !Contract.Equals(TEXT("cooked_registry_v2"),ESearchCase::CaseSensitive) || (*Row)->Values.Num()!=4)
+        { Error=TEXT("Unsupported or ambiguous cooked dependency contract."); return false; }
+        Container.bRequireBaseClosure=true;
+    }
     TArray<FString> Segments; Relative.ParseIntoArray(Segments,TEXT("/"),false);
     if (!Relative.StartsWith(TEXT("NoWorld/Packages/"),ESearchCase::CaseSensitive) || Segments.Num()<3)
     { Error=TEXT("Cooked registry evidence must belong to the exact optional package namespace."); return false; }
@@ -643,6 +653,7 @@ struct FOGLocallyInstalledPackageProvider::FResidency
     TSet<FString> ClaimedFiles;
     // Set only after this exact resident snapshot's real registry has passed.
     bool bCookedReferencesVerified=false;
+    bool bBaseClosureVerified=false;
 };
 
 FString FOGLocallyInstalledPackageProvider::DefaultRoot()
@@ -738,6 +749,73 @@ bool VerifyDeclaredCookedCompatibility(const FOGOptionalPackageContainer& Eviden
     }
     return true;
 }
+
+bool IsKnownCompiledPackage(const FString& Path,FString& Error)
+{
+    // A package must not cause module loading to satisfy a content reference.
+    // Only the installed application's already registered native ABI is legal.
+    if (FindPackage(nullptr,*Path)) return true;
+    Error=TEXT("The required native package is not registered by this application: ")+Path;
+    return false;
+}
+
+bool AppendVerifiedGameEdges(FAssetRegistryState& Registry,FName Source,
+    TArray<FOGCookedNativeReference>& Out,FString& Error)
+{
+    if (Source.IsNone() || !Registry.GetAssetPackageData(Source))
+    { Error=TEXT("Cooked registry lacks exact indexed package data: ")+Source.ToString(); return false; }
+    TArray<FAssetDependency> Dependencies;
+    if (!Registry.GetDependencies(FAssetIdentifier(Source),Dependencies,
+        UE::AssetRegistry::EDependencyCategory::Package,UE::AssetRegistry::FDependencyQuery()))
+    { Error=TEXT("Cooked registry lacks a dependency node for indexed package: ")+Source.ToString(); return false; }
+    for (const auto& Edge:Dependencies)
+    {
+        const auto Properties=static_cast<uint8>(Edge.Properties);
+        if (!(Properties & static_cast<uint8>(UE::AssetRegistry::EDependencyProperty::Game))) continue;
+        if (!Edge.AssetId.IsPackage() || Edge.AssetId.PackageName.IsNone() ||
+            !FPackageName::IsValidLongPackageName(Edge.AssetId.PackageName.ToString(),true))
+        { Error=TEXT("Cooked registry contains an invalid game package edge."); return false; }
+        FOGCookedNativeReference Ref;
+        Ref.Source=Source; Ref.Target=Edge.AssetId.PackageName;
+        Ref.bHard=(Properties & static_cast<uint8>(UE::AssetRegistry::EDependencyProperty::Hard))!=0;
+        Out.Add(Ref);
+    }
+    return true;
+}
+
+bool VerifyBaseGameClosure(FAssetRegistryState& Registry,const TSet<FName>& Seeds,
+    const TSet<FName>& Optional,FString& Error)
+{
+    // A shipped package can never depend back on a later optional mount,
+    // even if that mount happens to be present in today's gameplay session.
+    // Follow every runtime hard and soft edge, once per node, including
+    // shared engine/plugin packages. A missing node is not an empty node.
+    TSet<FName> Seen=Seeds;
+    TArray<FName> Open=Seeds.Array();
+    TArray<FOGCookedNativeReference> Edges;
+    while (!Open.IsEmpty())
+    {
+        const FName Source=Open.Pop(EAllowShrinking::No);
+        const FString Path=Source.ToString();
+        if (Path.StartsWith(TEXT("/Script/"),ESearchCase::IgnoreCase))
+        {
+            if (!IsKnownCompiledPackage(Path,Error)) return false;
+            continue;
+        }
+        if (Optional.Contains(Source) || UOGDefinitionLibrary::IsOptionalBundlePath(Path) ||
+            !FPackageName::DoesPackageExist(Path))
+        { Error=TEXT("The installed base cannot supply its exact transitive dependency: ")+Path; return false; }
+        Edges.Reset();
+        if (!AppendVerifiedGameEdges(Registry,Source,Edges,Error)) return false;
+        for (const auto& Edge:Edges)
+        {
+            if (Seen.Contains(Edge.Target)) continue;
+            Seen.Add(Edge.Target);
+            Open.Add(Edge.Target);
+        }
+    }
+    return true;
+}
 }
 
 bool FOGLocallyInstalledPackageProvider::ReadCookedNativeReferences(const FString& Filename,
@@ -752,27 +830,10 @@ bool FOGLocallyInstalledPackageProvider::ReadCookedNativeReferences(const FStrin
     TSet<FName> Visited;
     for (const FName Source:Owned)
     {
-        if (Source.IsNone() || Visited.Contains(Source) || !State.GetAssetPackageData(Source))
-        { Error=TEXT("Cooked registry lacks exact indexed package data: ")+Source.ToString(); return false; }
+        if (Visited.Contains(Source))
+        { Error=TEXT("Cooked registry repeats an indexed package: ")+Source.ToString(); return false; }
         Visited.Add(Source);
-        TArray<FAssetDependency> Dependencies;
-        if (!State.GetDependencies(FAssetIdentifier(Source),Dependencies,
-            UE::AssetRegistry::EDependencyCategory::Package,UE::AssetRegistry::FDependencyQuery()))
-        { Error=TEXT("Cooked registry lacks a dependency node for indexed package: ")+Source.ToString(); return false; }
-        for (const auto& Edge:Dependencies)
-        {
-            // Game includes both hard and soft runtime references. Editor-only
-            // build references are not runtime content dependencies.
-            const auto Properties=static_cast<uint8>(Edge.Properties);
-            if (!(Properties & static_cast<uint8>(UE::AssetRegistry::EDependencyProperty::Game))) continue;
-            if (!Edge.AssetId.IsPackage() || Edge.AssetId.PackageName.IsNone() ||
-                !FPackageName::IsValidLongPackageName(Edge.AssetId.PackageName.ToString(),true))
-            { Error=TEXT("Cooked registry contains an invalid game package edge."); return false; }
-            FOGCookedNativeReference Ref;
-            Ref.Source=Source; Ref.Target=Edge.AssetId.PackageName;
-            Ref.bHard=(Properties & static_cast<uint8>(UE::AssetRegistry::EDependencyProperty::Hard))!=0;
-            Candidate.Add(Ref);
-        }
+        if (!AppendVerifiedGameEdges(State,Source,Candidate,Error)) return false;
     }
     Candidate.Sort([](const auto& A,const auto& B)
     {
@@ -850,6 +911,7 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
     Container.CookedRegistryFile=Resolved.CookedRegistryFile;
     Container.CookedRegistrySha256=Resolved.CookedRegistrySha256;
     Container.BaseRegistrySha256=Resolved.BaseRegistrySha256;
+    Container.bRequireBaseClosure=Resolved.bRequireBaseClosure;
     Container.ClaimedFiles.Reset();
     if (!InspectCompletePakIndex(*Pak,Container,Error)) return false;
     VerifiedPaths.FindOrAdd(Package.PackageId).Add(Container.Filename);
@@ -1054,6 +1116,14 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         if (!Entry || !(*Entry)->Pak || !FPaths::IsSamePath((*Entry)->Filename,Container.Filename))
         { Error=TEXT("Verified mounted package is required for native admission."); return false; }
         (*Entry)->bCookedReferencesVerified=false;
+        (*Entry)->bBaseClosureVerified=false;
+        FOGOptionalPackageContainer Declared;
+        if (!ParseCookedRegistry(Record.ManifestJson,Declared,Error) ||
+            Declared.bRequireBaseClosure!=Container.bRequireBaseClosure ||
+            !Declared.CookedRegistryFile.Equals(Container.CookedRegistryFile,ESearchCase::CaseSensitive) ||
+            !Declared.CookedRegistrySha256.Equals(Container.CookedRegistrySha256,ESearchCase::CaseSensitive) ||
+            !Declared.BaseRegistrySha256.Equals(Container.BaseRegistrySha256,ESearchCase::CaseSensitive))
+        { Error=TEXT("Mounted registry evidence differs from the authenticated package declaration."); return false; }
         if (!MatchesVerifiedMountedIndex(*(*Entry)->Pak,Container,Error)) return false;
         bool bReferencesVerified=Container.ClaimedObjectPackages.IsEmpty();
         if (!Container.CookedRegistryFile.IsEmpty())
@@ -1069,30 +1139,49 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
             const FString BaseFile=BaseCookedRegistryPath();
             FAssetRegistryState BaseRegistry;
             FAssetRegistryLoadOptions BaseOptions;
-            BaseOptions.bLoadDependencies=false; BaseOptions.bLoadPackageData=true;
+            BaseOptions.bLoadDependencies=Container.bRequireBaseClosure; BaseOptions.bLoadPackageData=true;
             if (BaseFile.IsEmpty() ||
                 !LoadVerifiedCookedRegistry(BaseFile,Container.BaseRegistrySha256,BaseOptions,BaseRegistry,Error))
             { if (Error.IsEmpty()) Error=TEXT("Installed base registry differs from the trusted cooked content baseline."); return false; }
+            TSet<FName> BaseSeeds,OptionalNames;
+            TMap<FName,FOGContentId> Owners;
+            for (const auto& Pair:Residency)
+            {
+                if (Container.bRequireBaseClosure && Allowed.Contains(Pair.Key) &&
+                    (!Pair.Value->bCookedReferencesVerified || !Pair.Value->bBaseClosureVerified))
+                { Error=TEXT("A required package has no verified transitive base graph."); return false; }
+                for (const FName Key:Pair.Value->ClaimedObjectPackages)
+                {
+                    if (Owners.Contains(Key))
+                    { Error=TEXT("Ambiguous native reference owner: ")+Key.ToString(); return false; }
+                    Owners.Add(Key,Pair.Key);
+                    if (Container.bRequireBaseClosure)
+                    {
+                        if (BaseRegistry.GetAssetPackageData(Key) || BaseRegistry.NumAssetsByPackageName(Key)>0)
+                        { Error=TEXT("Optional mount overlaps the shipped native package graph: ")+Key.ToString(); return false; }
+                        OptionalNames.Add(Key);
+                    }
+                }
+            }
             for (const auto& Ref:References)
             {
                 const FString Target=Ref.Target.ToString();
                 // Native Script packages belong to the compiled application ABI;
                 // content-only containers cannot supply or replace them.
-                if (Target.StartsWith(TEXT("/Script/"),ESearchCase::IgnoreCase)) continue;
-                FOGContentId Owner;
-                const FResidency* TargetResidency=nullptr;
-                for (const auto& Pair:Residency)
-                    if (Pair.Value->ClaimedObjectPackages.Contains(Ref.Target))
-                    {
-                        if (Owner.IsValid()) { Error=TEXT("Ambiguous native reference owner: ")+Target; return false; }
-                        Owner=Pair.Key; TargetResidency=Pair.Value.Get();
-                    }
-                if (Owner.IsValid())
+                if (Target.StartsWith(TEXT("/Script/"),ESearchCase::IgnoreCase))
                 {
-                    if (Owner==Record.PackageId) continue;
-                    if (!Allowed.Contains(Owner) || !TargetResidency || !TargetResidency->bCookedReferencesVerified)
+                    if (Container.bRequireBaseClosure && !IsKnownCompiledPackage(Target,Error)) return false;
+                    continue;
+                }
+                if (const FOGContentId* Owner=Owners.Find(Ref.Target))
+                {
+                    if (*Owner==Record.PackageId) continue;
+                    const auto* TargetResidency=Residency.Find(*Owner);
+                    if (!Allowed.Contains(*Owner) || !TargetResidency || !(*TargetResidency)->bCookedReferencesVerified ||
+                        (Container.bRequireBaseClosure && !(*TargetResidency)->bBaseClosureVerified))
                     { Error=TEXT("Cooked reference requires an admitted dependency with its own verified graph: ")+Target; return false; }
                 }
+                else if (Container.bRequireBaseClosure) BaseSeeds.Add(Ref.Target);
                 else if (UOGDefinitionLibrary::IsOptionalBundlePath(Target) ||
                     (!BaseRegistry.GetAssetPackageData(Ref.Target) && BaseRegistry.NumAssetsByPackageName(Ref.Target)==0) ||
                     !FPackageName::DoesPackageExist(Target))
@@ -1101,12 +1190,19 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
                         Ref.bHard?TEXT("hard"):TEXT("soft"),*Ref.Source.ToString(),*Target); return false;
                 }
             }
+            if (Container.bRequireBaseClosure && !VerifyBaseGameClosure(BaseRegistry,BaseSeeds,OptionalNames,Error))
+                return false;
             bReferencesVerified=true;
         }
         // Map-only and raw data packages pass the same prepublication check.
         // Old receipts without a registry keep their previous compatibility
         // path, but do not grant transitive registry verification.
-        if (Paths.IsEmpty()) { (*Entry)->bCookedReferencesVerified=bReferencesVerified; return true; }
+        if (Paths.IsEmpty())
+        {
+            (*Entry)->bCookedReferencesVerified=bReferencesVerified;
+            (*Entry)->bBaseClosureVerified=bReferencesVerified && Container.bRequireBaseClosure;
+            return true;
+        }
         auto* Library=UOGDefinitionLibrary::Get();
         if (!Library) { Error=TEXT("Definition library unavailable."); return false; }
         TArray<UOGDefinitionBundle*> Bundles;
@@ -1164,6 +1260,7 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
         }
         if (!Library->InstallPackageBundles(Record.PackageId,Allowed,Bundles,Error)) return false;
         (*Entry)->bCookedReferencesVerified=bReferencesVerified;
+        (*Entry)->bBaseClosureVerified=bReferencesVerified && Container.bRequireBaseClosure;
         return true;
     };
     Result.WithdrawContent=[](const FOGContentId& Id,FString& Error)
@@ -1175,7 +1272,8 @@ FOGOptionalPackageHostCallbacks FOGLocallyInstalledPackageProvider::MakeCallback
 }
 
 bool FOGLocallyInstalledPackageProvider::CheckForwardReleaseBinding(const FOGContentPackageRecord& Previous,
-    int32 CandidateVersion,const FOGContentId& FirstRelease,const TArray<FOGPackagedWorldRegion>& CandidateRegions,FString& Error)
+    int32 CandidateVersion,const FOGContentId& FirstRelease,const TArray<FOGPackagedWorldRegion>& CandidateRegions,
+    const FOGOptionalPackageContainer& Evidence,FString& Error)
 {
     if (CandidateVersion<=Previous.Version) return true;
     // A selected newer revision is a forward update even when its bytes are
@@ -1183,6 +1281,10 @@ bool FOGLocallyInstalledPackageProvider::CheckForwardReleaseBinding(const FOGCon
     // Historical authority is the native receipt, not whether today's
     // stricter cooked-reference or platform checks would admit the old Pak.
     if (!HasNativeReceipt(Root,Previous)) return true;
+    FOGOptionalPackageContainer PriorEvidence;
+    if (!ParseCookedRegistry(Previous.ManifestJson,PriorEvidence,Error)) return false;
+    if (PriorEvidence.bRequireBaseClosure && !Evidence.bRequireBaseClosure)
+    { Error=TEXT("A forward revision must retain the verified transitive dependency contract."); return false; }
     TArray<FOGPackagedWorldRegion> PriorRegions;
     FOGContentId PriorFirstRelease;
     if (!FOGWorldRegionManifest::Parse(Previous.ManifestJson,PriorRegions,Error,&PriorFirstRelease))
@@ -1242,7 +1344,7 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     FOGContentId FirstRelease;
     if (!FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error,&FirstRelease) ||
         !RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Error) ||
-        (Found && !CheckForwardReleaseBinding(Previous,Package.Version,FirstRelease,Regions,Error))) return false;
+        (Found && !CheckForwardReleaseBinding(Previous,Package.Version,FirstRelease,Regions,RegistryEvidence,Error))) return false;
     TSharedPtr<FJsonObject> Stored;
     FString Raw;
     TArray<FString> Candidates;
@@ -1455,7 +1557,7 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (HasMountedRetainedRevision(Root,Expected.PackageId))
     { Error=TEXT("Unmount every authenticated retained native revision of this package before replacement."); return false; }
     if (!CheckSignedDeliveryTransition(Root,Found,Previous,Expected,Error)) return false;
-    if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Regions,Error)) return false;
+    if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Regions,RegistryEvidence,Error)) return false;
     FString Hash;
     if (!HashFileSha256(SourcePak, Hash, Error)) return false;
     if (!Hash.Equals(Expected.Sha256, ESearchCase::IgnoreCase))

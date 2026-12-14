@@ -106,7 +106,7 @@ def collect_plan(path):
     release = obj(data.get('release'), 'release')
     require(release.get('fixture') is False and release.get('target_platform') == TARGET and
             release.get('container_format') == 'pak' and release.get('engine_association') == '5.8' and
-            release.get('native_reference_contract') == 'cooked_registry_v1' and
+            release.get('native_reference_contract') in ('cooked_registry_v1', 'cooked_registry_v2') and
             all(isinstance(release.get(field), str) and re.fullmatch(r'[0-9a-f]{40}', release[field])
                 for field in ('source_commit', 'source_tree')), 'exact Android release metadata required')
     baseline = pinned_inputs(root, data['release_inputs'])
@@ -251,6 +251,8 @@ def cooked_stage(root, store, key, job, package, release, editor):
 def produce_package(root, release, base, package, job, dependencies, tools):
     editor, unrealpak = tools
     baseline = {field: release[field] for field in (*RELEASE_DIGESTS, 'source_commit', 'source_tree')}
+    if release['native_reference_contract'] == 'cooked_registry_v2':
+        baseline['native_reference_contract'] = release['native_reference_contract']
     key = input_key({'worker': 1, 'package': package, 'roots': job['roots'], 'maps': job['maps'],
                      'release': baseline, 'source_inputs': job['source_inputs'], 'evidence': job['inputs'],
                      'dependencies': dependencies, 'tools': [editor[1], unrealpak[1]]})
@@ -268,6 +270,8 @@ def produce_package(root, release, base, package, job, dependencies, tools):
     registry_hash = digest(registry_path)
     draft = dict(job['draft'], cooked_registry={'path': relative_registry, 'sha256': registry_hash,
                                                 'base_sha256': release['release_registry_sha256']})
+    if release['native_reference_contract'] == 'cooked_registry_v2':
+        draft['cooked_registry']['contract'] = 'cooked_registry_v2'
     publish_new_json(draft, attempt / 'manifest.json')
     publish_new_json(files, attempt / 'inventory.json')
     require(digest(unrealpak[0]) == unrealpak[1], 'pinned UnrealPak binary changed before packaging')

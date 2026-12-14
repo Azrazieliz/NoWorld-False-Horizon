@@ -34,7 +34,17 @@ struct OFFLINEGAME_API FOGAcquisitionPlanView
     int64 CompletedPulls=0,MatchedResults=0,NextSeed=0,UpdatedWorldTick=0;
     TArray<FOGAcquisitionBudget> Spent;
     FOGEntityId LastResultReceipt;
+    FOGEntityId LastTransitionReceipt;
     bool CanAdvance() const { return Status==TEXT("active"); }
+};
+
+/** Newest first. Use an explicit ordinal rather than filtering a mutable
+ * roster or treating a new acquisition on another banner as this result. */
+struct OFFLINEGAME_API FOGAcquisitionResultPage
+{
+    FOGEntityId Plan;
+    int64 CompletedAtRead=0,NewestOrdinal=0,NextOlderOrdinal=0;
+    TArray<FOGGachaPullResult> Results;
 };
 
 struct OFFLINEGAME_API FOGAcquisitionPlanPreview

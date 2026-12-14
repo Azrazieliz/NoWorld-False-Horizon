@@ -54,6 +54,17 @@ bool UOGGameCoreSubsystem::ReadAcquisitionPlans(TArray<FOGAcquisitionPlanView>& 
     { Error=TEXT("Acquisition history requires your current World."); return false; }
     return FOGGachaService(*WorldStore,OptionalPackageHost.Get()).ListPlans(Session->BoundRulerId,Out,Error);
 }
+bool UOGGameCoreSubsystem::ReadAcquisitionResults(const FOGEntityId& Plan,int64 ThroughOrdinal,int32 Limit,
+    FOGAcquisitionResultPage& Out,FString& Error) const
+{
+    Out={};
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !Session ||
+        !Session->IsBoundToStoredRuler() || bSubmittingAcquisitionPlan)
+    { Error=TEXT("Open committed acquisition history from the current Ruler."); return false; }
+    return FOGGachaService(*WorldStore,OptionalPackageHost.Get()).ReadPlanResults(
+        Plan,Session->BoundRulerId,GetCanonicalWorldTick(),ThroughOrdinal,Limit,Out,Error);
+}
 bool UOGGameCoreSubsystem::ChangeAcquisitionPlanState(const FOGEntityId& Plan,bool Cancel,FOGAcquisitionPlanView& Out,FString& Error)
 {
     if (bSubmittingAcquisitionPlan) { Error=TEXT("Acquisition is already committing your previous action."); return false; }

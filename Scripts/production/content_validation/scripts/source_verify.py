@@ -21,7 +21,8 @@ def verify(repo):
     return {'status':'PINNED_GIT_OBJECTS_MATCH' if not errors else 'MISMATCH','commit':PIN,'historical_commit':historical,'historical_blob_count':len(evidence['blobs']),'mismatches':errors,'working_tree_verified':False}
 def verify_artifact_source(repo,plan):
     release=read_json(plan)['release']
-    require(release.get('fixture') is False and release.get('native_reference_contract')=='cooked_registry_v1',
+    require(release.get('fixture') is False and release.get('native_reference_contract') in
+            ('cooked_registry_v1', 'cooked_registry_v2'),
             'actual release contract required')
     commit,tree=release['source_commit'],release['source_tree']
     import re

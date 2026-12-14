@@ -316,6 +316,8 @@ public:
     bool AdvanceAcquisitionPlan(const FOGEntityId& Plan,int64 ExpectedCompleted,FOGAcquisitionPlanView&,
         TArray<FOGGachaPullResult>&,FString&);
     bool ReadAcquisitionPlans(TArray<FOGAcquisitionPlanView>&,FString&) const;
+    bool ReadAcquisitionResults(const FOGEntityId& Plan,int64 ThroughOrdinal,int32 Limit,
+        FOGAcquisitionResultPage& Out,FString& Error) const;
     bool ChangeAcquisitionPlanState(const FOGEntityId& Plan,bool bCancel,FOGAcquisitionPlanView&,FString&);
 
     // The installation host supplies byte/provenance and external-residency authority.
