@@ -523,6 +523,7 @@ void AOGWorldPresentationHud::EndPlay(const EEndPlayReason::Type Reason)
 {
     DismissTargetInspection(nullptr,false);
     CancelFieldReview();
+    FieldVitals.Reset();
     ReleaseSaveReviews();
     SynchronizeGate12NativeOpeningUMG(false);
     SynchronizeGate12NativeRulerUMG(false);

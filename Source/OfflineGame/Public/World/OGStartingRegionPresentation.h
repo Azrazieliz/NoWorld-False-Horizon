@@ -14,6 +14,7 @@
 #include "OGStartingRegionPresentation.generated.h"
 
 struct FOGNativeWorldField;
+struct FOGNativeFieldVitals;
 class UOGNativeTargetPanel;
 class UCameraComponent;
 class UHierarchicalInstancedStaticMeshComponent;
@@ -825,6 +826,7 @@ public:
     bool ShouldShowTraversalDownForHud() const;
     FString GetTraversalModeLabelForHud() const;
     float GetFoundationHealth() const;
+    bool ReadPartyHealthForField(const FOGEntityId& Body,FString& Text,float& Fraction,bool& bZero) const;
     FString GetCanonicalHealthText() const;
     float GetFoundationMaxHealth() const { return FoundationMaxHealth; }
     float GetRecentFoundationDamage() const { return RecentFoundationDamage; }
@@ -1373,6 +1375,9 @@ private:
     FOGEntityId PresentedJournalOwner;
     bool bPresentedFromPause=false;
     FString FieldMenuNotice;
+    TSharedPtr<FOGNativeFieldVitals> FieldVitals;
+    void DrawFieldVitals(AOGWorldPrototypeCharacter& Character,const FOGNativeWorldField& Field,
+        FLinearColor Surface,FLinearColor Ink,FLinearColor Subtle,bool bAllowFixture);
     void DrawFieldMenu(AOGWorldPrototypeCharacter& Character,const FOGNativeWorldField& Field,
         FLinearColor Surface,FLinearColor Ink,FLinearColor Subtle);
     void OpenFieldMenuDestination(AOGWorldPrototypeCharacter& Character,bool bJournal,bool bFromPause);

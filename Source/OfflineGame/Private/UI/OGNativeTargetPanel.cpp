@@ -41,8 +41,10 @@ FString PersonalEffectText(const FOGTurnBattle& Encounter,const FOGNativeEffectI
     if (State.ExecutionMode==EOGCombatExecutionMode::World && Effect.ExpiresAtWorldMilliseconds>=0)
         Label+=FString::Printf(TEXT(" · %.1f s"),FMath::Max<int64>(0,
             Effect.ExpiresAtWorldMilliseconds-State.WorldElapsedMilliseconds)/1000.);
-    else if (State.ExecutionMode==EOGCombatExecutionMode::Turn && Effect.RemainingActions>=0)
-        Label+=FString::Printf(TEXT(" · %lld %s actions"),static_cast<long long>(Effect.RemainingActions),
+    else if ((State.ExecutionMode==EOGCombatExecutionMode::Turn && Effect.RemainingActions>=0) ||
+        (State.ExecutionMode==EOGCombatExecutionMode::World && Effect.ExpiresAtWorldMilliseconds<0 &&
+            Effect.RemainingActions>0))
+        Label+=FString::Printf(TEXT(" · %lld eligible %s actions"),static_cast<long long>(Effect.RemainingActions),
             Rule->Clock==EOGNativeEffectClock::SourceActions?TEXT("source"):TEXT("target"));
     const TCHAR* Mechanic=TEXT("");
     switch (Rule->Mechanic)

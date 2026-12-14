@@ -6909,6 +6909,7 @@ void AOGWorldPresentationHud::SetFoundationSurface(FName Surface)
     {
         DismissTargetInspection(nullptr,false);
         CancelFieldReview();
+        FieldVitals.Reset();
         InvalidateSaveReviews();
         OpeningFeedback.Reset();
     }
@@ -10160,104 +10161,7 @@ void AOGWorldPresentationHud::DrawHUD()
         AddFoundationHitBox(FVector2D(MiniX,MiniY),FVector2D(MiniSize,MiniSize),
             TEXT("OG.World.MinimapRange"),true,101);
 
-        // Controlled-character HP: compact and permanently readable without
-        // turning World Mode into a dashboard.
-        const float HpPanelX = Canvas->ClipX * 0.5f - 125.0f * Scale;
-        const float HealthShortSide = FMath::Min(Canvas->ClipX, Canvas->ClipY);
-        const float HealthActionSize = HealthShortSide * 0.148f *
-            FMath::Clamp(Character->GetTouchControlScale(), 0.9f, 1.1f);
-        const float HealthCell = HealthActionSize + HealthShortSide * 0.016f;
-        const float HealthMinimumInset = HealthActionSize * 0.5f + HealthShortSide * 0.016f;
-        const float HealthBaseY = FMath::Clamp(HealthShortSide * 0.13f +
-            Canvas->ClipY * Character->GetActionClusterVerticalOffset(),
-            HealthMinimumInset, FMath::Max(HealthMinimumInset,
-                Canvas->ClipY * 0.65f - 2.0f * HealthCell - HealthActionSize * 0.5f));
-        const float HealthActionsTop = Canvas->ClipY - HealthBaseY -
-            2.0f * HealthCell - HealthActionSize * 0.5f;
-        const float HpPanelY = Canvas->ClipY > Canvas->ClipX
-            ? HealthActionsTop - 72.0f * Scale - HealthShortSide / 27.0f
-            : Canvas->ClipY - 112.0f * Scale;
-        const float HpPanelW = 250.0f * Scale;
-        const float HpPanelH = 24.0f * Scale;
-        const float HpRatio =
-            Character->GetFoundationMaxHealth() > KINDA_SMALL_NUMBER
-                ? FMath::Clamp(
-                    Character->GetFoundationHealth() /
-                        Character->GetFoundationMaxHealth(),
-                    0.0f,
-                    1.0f)
-                : 0.0f;
-        DrawRect(
-            FLinearColor(0.03f, 0.04f, 0.05f, 0.82f),
-            HpPanelX,
-            HpPanelY,
-            HpPanelW,
-            HpPanelH);
-        DrawRect(
-            FLinearColor(0.72f, 0.78f, 0.80f, 0.90f),
-            HpPanelX + 2.0f * Scale,
-            HpPanelY + 2.0f * Scale,
-            (HpPanelW - 4.0f * Scale) * HpRatio,
-            HpPanelH - 4.0f * Scale);
-        if (Character->GetFoundationHealth() <= 0.0f)
-        {
-            const float NoticeW = FMath::Min(Canvas->ClipX * 0.55f, 660.0f * Scale);
-            const float NoticeX = (Canvas->ClipX - NoticeW) * 0.5f;
-            const float NoticeY = Canvas->ClipY * 0.12f;
-            DrawGamePanel(Panel, NoticeX, NoticeY, NoticeW, 96.0f * Scale);
-            DrawFoundationText(TEXT("Party defeated"), MainText, NoticeX + 16.0f * Scale,
-                NoticeY + 14.0f * Scale, nullptr, 0.78f * Scale);
-            DrawFoundationText(TEXT("Ruler > Characters > Assign"), SubText,
-                NoticeX + 16.0f * Scale, NoticeY + 54.0f * Scale, nullptr, 0.56f * Scale);
-        }
-        DrawFoundationText(
-            Character->GetCanonicalHealthText(),
-            MainText,
-            HpPanelX,
-            HpPanelY - FMath::Max(42.0f * Scale, FMath::Min(Canvas->ClipX, Canvas->ClipY) / 27.0f + 8.0f),
-            nullptr,
-            0.58f * Scale,
-            false);
-
-        if (Character->IsControlledResourceVisibleForHud())
-        {
-            const float ResourceMax =
-                Character->GetControlledResourceMaxForHud();
-            const float ResourceRatio =
-                ResourceMax > KINDA_SMALL_NUMBER
-                    ? FMath::Clamp(
-                        Character->GetControlledResourceCurrentForHud() /
-                            ResourceMax,
-                        0.0f,
-                        1.0f)
-                    : 0.0f;
-            const float ResourceY =
-                HpPanelY + 32.0f * Scale;
-            DrawRect(
-                FLinearColor(0.03f, 0.04f, 0.05f, 0.78f),
-                HpPanelX,
-                ResourceY,
-                HpPanelW,
-                16.0f * Scale);
-            DrawRect(
-                FLinearColor(0.55f, 0.62f, 0.70f, 0.90f),
-                HpPanelX + 2.0f * Scale,
-                ResourceY + 2.0f * Scale,
-                (HpPanelW - 4.0f * Scale) * ResourceRatio,
-                12.0f * Scale);
-            DrawFoundationText(
-                FString::Printf(
-                    TEXT("%s %.0f / %.0f"),
-                    *Character->GetControlledResourceLabelForHud().ToString(),
-                    Character->GetControlledResourceCurrentForHud(),
-                    ResourceMax),
-                SubText,
-                HpPanelX,
-                ResourceY + 20.0f * Scale,
-                nullptr,
-                0.46f * Scale,
-                false);
-        }
+        DrawFieldVitals(*Character,Field,Panel,MainText,SubText,AreFoundationDebugFixturesEnabled());
 
         // Show the two off-field party members on the upper-right. The list
         // automatically changes when control transfers, so the protagonist
@@ -10505,20 +10409,6 @@ void AOGWorldPresentationHud::DrawHUD()
                 Canvas->ClipY * 0.40f,
                 nullptr,
                 0.95f * Scale,
-                false);
-        }
-
-        const FString TraversalLabel =
-            Character->GetTraversalModeLabelForHud();
-        if (TraversalLabel != TEXT("Ground"))
-        {
-            DrawFoundationText(
-                TraversalLabel,
-                MainText,
-                28.0f * Scale,
-                28.0f * Scale,
-                nullptr,
-                0.66f * Scale,
                 false);
         }
 

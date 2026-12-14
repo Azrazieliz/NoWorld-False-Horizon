@@ -234,8 +234,10 @@ FString UOGNativeBattleWidget::OwnedEffects(const FOGTurnBattle& Battle,const FO
         Label+=FString::Printf(TEXT(" ×%d"),Effect.Stacks);
         if (State.ExecutionMode==EOGCombatExecutionMode::World && Effect.ExpiresAtWorldMilliseconds>=0)
             Label+=FString::Printf(TEXT(" · %.1f s"),FMath::Max<int64>(0,Effect.ExpiresAtWorldMilliseconds-State.WorldElapsedMilliseconds)/1000.0);
-        else if (State.ExecutionMode==EOGCombatExecutionMode::Turn && Effect.RemainingActions>=0)
-            Label+=FString::Printf(TEXT(" · %lld actions"),static_cast<long long>(Effect.RemainingActions));
+        else if ((State.ExecutionMode==EOGCombatExecutionMode::Turn && Effect.RemainingActions>=0) ||
+            (State.ExecutionMode==EOGCombatExecutionMode::World && Effect.ExpiresAtWorldMilliseconds<0 &&
+                Effect.RemainingActions>0))
+            Label+=FString::Printf(TEXT(" · %lld eligible actions"),static_cast<long long>(Effect.RemainingActions));
         if (Definition->Mechanic==EOGNativeEffectMechanic::Barrier || Definition->Mechanic==EOGNativeEffectMechanic::OverhealBarrier ||
             Definition->Mechanic==EOGNativeEffectMechanic::OverflowHp)
             Label+=(Definition->Mechanic==EOGNativeEffectMechanic::OverflowHp?TEXT(" · Extra vitality "):TEXT(" · Barrier "))+
@@ -670,7 +672,8 @@ void UOGNativeBattleWidget::Refresh()
                     if (WorldMode && First.ExpiresAtWorldMilliseconds>=0)
                         StatusLabel+=FString::Printf(TEXT(" · %.1fs"),
                             FMath::Max<int64>(0,First.ExpiresAtWorldMilliseconds-State.WorldElapsedMilliseconds)/1000.);
-                    if (!WorldMode && First.RemainingActions>=0)
+                    if ((!WorldMode && First.RemainingActions>=0) ||
+                        (WorldMode && First.ExpiresAtWorldMilliseconds<0 && First.RemainingActions>0))
                         StatusLabel+=FString::Printf(TEXT(" · %lldA"),static_cast<long long>(First.RemainingActions));
                     if (Unit.NativeEffects.Num()>1) StatusLabel+=FString::Printf(TEXT(" +%d"),Unit.NativeEffects.Num()-1);
                 }
