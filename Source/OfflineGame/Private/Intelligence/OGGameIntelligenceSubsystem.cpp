@@ -5,6 +5,7 @@
 #include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
+#include "Runtime/OGPhoneWorkPressure.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Async/Async.h"
 #include "Containers/Queue.h"
@@ -21,6 +22,7 @@ struct FOGIntelligenceWorkSchedule
     enum ELane : uint8 { Foreground, Feedback, Ordinary, Changed, Restored, LaneCount };
     struct FWaiter { FOGEntityId Id; uint64 Epoch=0; };
     TMap<FOGEntityId,FOGIntelligenceJobHint> Active;
+    TQueue<FWaiter> WaitingDevice;
     TQueue<FOGEntityId> Ready[Ordinary+1];
     TQueue<FWaiter> Waiting,MissingSources;
     uint8 NextLane=Foreground;
@@ -67,8 +69,35 @@ struct FOGIntelligenceWorkSchedule
     }
 };
 
+// Reserve outstanding authored session grants, plus a separate allowance
+// for immutable host copies and UTF-8/JSON replies. These are never passed
+// back to the planner as smaller gameplay limits.
+struct FOGIntelligenceReservation
+{
+    static int64 ProcessLimit(int64 Configured,uint64 Physical)
+    {
+        // The WP09 process accepts one ceiling, not a reservation. Derive
+        // that ceiling from device size. Live free memory is checked again
+        // on every dispatch; startup pressure must not lower it forever.
+        static int64 Grant=0;
+        if (Grant==0 && Configured>0 && Physical>0)
+            Grant=static_cast<int64>(FMath::Min(static_cast<uint64>(Configured),Physical/4));
+        return Grant;
+    }
+    uint64 Native=0,Host=0;
+    void Measure(const FOGAsterionInvocation& Invocation,bool bIdentity)
+    {
+        const bool bNative=FOGAsterionNativeHost::IsBundled() && (bIdentity || !Invocation.Operation.IsEmpty());
+        Native=bNative?static_cast<uint64>(FMath::Max<int64>(0,Invocation.Grant.MemoryBytes)):0;
+        Host=2ull*(Invocation.InputsJson.GetAllocatedSize()+Invocation.TrustedKeysJson.GetAllocatedSize());
+        for (const auto& Query:Invocation.KnowledgeQueries) Host+=2ull*Query.RequestJson.GetAllocatedSize();
+        if (bNative) Host+=(sizeof(TCHAR)+2ull)*static_cast<uint64>(FMath::Clamp<int64>(Invocation.Grant.OutputBytes,0,MAX_int32));
+    }
+};
+
 struct FOGRunningIntelligenceJob
 {
+    FOGIntelligenceReservation Reservation;
     uint64 PreparedEpoch=0;
     TArray<FOGEntityId> ThreadFollowers;
     FOGIntelligencePreparedJob Prepared;
@@ -78,6 +107,7 @@ struct FOGRunningIntelligenceJob
 };
 struct FOGRunningCanonicalIdentityLink
 {
+    FOGIntelligenceReservation Reservation;
     FOGPreparedCanonicalIdentityLink Prepared;
     TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe> Cancellation=MakeShared<FOGAsterionCancellation,ESPMode::ThreadSafe>();
     TFuture<FOGAsterionInvocationResult> Future;
@@ -97,16 +127,13 @@ void UOGGameIntelligenceSubsystem::Initialize(FSubsystemCollectionBase& Collecti
         DefinitionsHandle=Library->OnDefinitionsChanged.AddUObject(this,&ThisClass::DefinitionsChanged);
     BackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(this,&ThisClass::Background);
     ForegroundHandle=FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddUObject(this,&ThisClass::Foreground);
+    DeactivateHandle=FCoreDelegates::ApplicationWillDeactivateDelegate.AddUObject(this,&ThisClass::Deactivated);
+    ReactivateHandle=FCoreDelegates::ApplicationHasReactivatedDelegate.AddUObject(this,&ThisClass::Reactivated);
+    FOGPhoneWorkPressure::Invalidate();
     // The native ABI permits exactly one trusted process grant. Keep the first
     // actual host/device observation across GameInstance replacement.
-    static int64 ProcessGrant=0;
-    if (ProcessGrant==0)
-    {
-        const auto Memory=FPlatformMemory::GetStats();
-        const uint64 Requested=static_cast<uint64>(FMath::Max<int64>(0,MaximumProcessMemoryBytes));
-        ProcessGrant=static_cast<int64>(FMath::Min(Requested,Memory.AvailablePhysical/4));
-    }
-    ProcessMemoryBytes=ProcessGrant;
+    ProcessMemoryBytes=FOGIntelligenceReservation::ProcessLimit(MaximumProcessMemoryBytes,
+        FPlatformMemory::GetConstants().TotalPhysical);
     bInitialized=true;
 }
 
@@ -118,6 +145,8 @@ void UOGGameIntelligenceSubsystem::Deinitialize()
     if (auto* Library=UOGDefinitionLibrary::Get()) Library->OnDefinitionsChanged.Remove(DefinitionsHandle);
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(BackgroundHandle);
     FCoreDelegates::ApplicationHasEnteredForegroundDelegate.Remove(ForegroundHandle);
+    FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(DeactivateHandle);
+    FCoreDelegates::ApplicationHasReactivatedDelegate.Remove(ReactivateHandle);
     // Shutdown joins cancellable workers before their package leases can outlive
     // the canonical package host. No game-thread callback is required to finish.
     for (const auto& Job:Running) if (Job->Future.IsValid()) Job->Future.Wait();
@@ -170,29 +199,50 @@ void UOGGameIntelligenceSubsystem::ReleaseWorld()
     DrainCompleted();
 }
 void UOGGameIntelligenceSubsystem::Background()
+{ if (Lifecycle.Enter(EOGApplicationSuspensionReason::Background)) { bBackground=true; PauseWorkers(); } }
+void UOGGameIntelligenceSubsystem::Foreground()
+{ if (Lifecycle.Leave(EOGApplicationSuspensionReason::Background)) { bBackground=false; ResumeWorkers(); } }
+void UOGGameIntelligenceSubsystem::Deactivated()
+{ if (Lifecycle.Enter(EOGApplicationSuspensionReason::Deactivated)) { bBackground=true; PauseWorkers(); } }
+void UOGGameIntelligenceSubsystem::Reactivated()
+{ if (Lifecycle.Leave(EOGApplicationSuspensionReason::Deactivated)) { bBackground=false; ResumeWorkers(); } }
+void UOGGameIntelligenceSubsystem::PauseWorkers()
 {
-    bBackground=true;
     for (const auto& Job:Running) Job->Cancellation->Cancel();
     for (const auto& Job:RunningIdentities) Job->Cancellation->Cancel();
 }
-void UOGGameIntelligenceSubsystem::Foreground()
-{ bBackground=false; ++SourceEpoch; bIdentityCatalogueDirty=true; ++ContextEpoch; bNeedsIngestion=true; }
+void UOGGameIntelligenceSubsystem::ResumeWorkers()
+{
+    if (bBackground || bWorkPaused) return;
+    FOGPhoneWorkPressure::Invalidate();
+    bDeviceHold=true; NextDispatchAt=0;
+    ++SourceEpoch; bIdentityCatalogueDirty=true; ++ContextEpoch; bNeedsIngestion=true;
+}
 void UOGGameIntelligenceSubsystem::SetWorkPaused(bool bPaused)
 {
+    if (bWorkPaused==bPaused) return;
     bWorkPaused=bPaused;
-    if (bPaused) for (const auto& Job:Running) Job->Cancellation->Cancel();
-    if (bPaused) for (const auto& Job:RunningIdentities) Job->Cancellation->Cancel();
-    else { bIdentityCatalogueDirty=true; ++SourceEpoch; ++ContextEpoch; }
+    if (bPaused) PauseWorkers();
+    else ResumeWorkers();
 }
 
 void UOGGameIntelligenceSubsystem::DrainCompleted()
 {
+    if (auto* ActiveCore=Core.Get(); ActiveCore && BoundStore &&
+        ActiveCore->GetWorldStore()==BoundStore && BoundStore->IsWriteTransactionActive()) return;
     for (int32 I=RunningIdentities.Num()-1;I>=0;--I)
     {
         const auto Job=RunningIdentities[I];
         if (!Job->Future.IsValid() || !Job->Future.IsReady()) continue;
         const auto Result=Job->Future.Get(); auto* C=Core.Get(); auto* Store=C?C->GetWorldStore():nullptr;
-        if (C && C->IsCoreReady() && Store==BoundStore && Job->Generation==Generation && !bBackground && !bWorkPaused && !Result.bCancelled && !Job->Cancellation->IsCancelled())
+        if (Job->Generation==Generation && (Result.bCancelled || Job->Cancellation->IsCancelled()))
+        {
+            bIdentityCatalogueDirty=true;
+            if (Result.bHostDeferred)
+            { LastTechnicalStatus=Result.Error; NextDispatchAt=FPlatformTime::Seconds()+1.0; }
+        }
+        if (C && C->IsCoreReady() && Store==BoundStore && Job->Generation==Generation && !bBackground && !bWorkPaused &&
+            !bDeviceHold && !Result.bCancelled && !Job->Cancellation->IsCancelled())
         {
             bool Admitted=false;
             if (Result.bSucceeded)
@@ -220,7 +270,9 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
         const auto Id=Job->Prepared.JobId;
         bool Resume=true,Terminal=false;
         auto* C=Core.Get(); auto* Store=C?C->GetWorldStore():nullptr;
-        if (C && C->IsCoreReady() && Store==BoundStore && Job->Generation==Generation && !bBackground && !bWorkPaused)
+        if (Job->Generation==Generation && Result.bHostDeferred)
+        { LastTechnicalStatus=Result.Error; NextDispatchAt=FPlatformTime::Seconds()+1.0; }
+        if (C && C->IsCoreReady() && Store==BoundStore && Job->Generation==Generation && !bBackground && !bWorkPaused && !bDeviceHold)
         {
             auto* Runtime=C->GetWorldStrategicRuntime(); FString Error;
             FOGIntelligenceService Service(*Store,C->GetOptionalPackageHost());
@@ -267,6 +319,13 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
 
 void UOGGameIntelligenceSubsystem::Tick(float)
 {
+    FOGPhoneWorkPressure Pressure;
+    if (!bBackground && !bWorkPaused)
+    {
+        Pressure=FOGPhoneWorkPressure::Current();
+        if (!bDeviceHold && Pressure.bHold) PauseWorkers();
+        bDeviceHold=Pressure.bHold;
+    }
     DrainCompleted();
     if (bBackground || bWorkPaused || MaximumConcurrentJobs<=0 || MaximumReceiptEventsPerPump<=0) return;
     auto* C=Core.Get();
@@ -320,7 +379,44 @@ void UOGGameIntelligenceSubsystem::Tick(float)
         { bNeedsIngestion=true; LastTechnicalStatus=Error; return; }
         bNeedsIngestion|=More;
     }
-    if (Running.Num()+RunningIdentities.Num()>=MaximumConcurrentJobs) return;
+    const double Now=FPlatformTime::Seconds();
+    if (bDeviceHold || Now<NextDispatchAt) return;
+    if (!ProcessMemoryBytes && Pressure.WorkBytes)
+        ProcessMemoryBytes=FOGIntelligenceReservation::ProcessLimit(MaximumProcessMemoryBytes,
+            Pressure.WorkBytes*(Pressure.bConserve?4:3));
+    const auto Telemetry=C->GetPerformanceTelemetry();
+    const bool bConserve=Pressure.bConserve || Telemetry.Profile==EOGPerformanceProfile::Thermal30 ||
+        (Telemetry.TargetFps>0 && Telemetry.LastFrameMs>1500.0/Telemetry.TargetFps);
+    const int32 Slots=bConserve?1:MaximumConcurrentJobs;
+    if (Running.Num()+RunningIdentities.Num()>=Slots) return;
+    uint64 NativeCapacity=static_cast<uint64>(FMath::Max<int64>(0,ProcessMemoryBytes));
+    if (Pressure.NativeLimit) NativeCapacity=FMath::Min(NativeCapacity,Pressure.NativeLimit);
+    uint64 NativeReserved=0,HostReserved=0;
+    auto Claim=[&](const FOGIntelligenceReservation& Reservation)
+    {
+        NativeReserved+=Reservation.Native;
+        HostReserved+=Reservation.Host;
+    };
+    for (const auto& Job:Running) Claim(Job->Reservation);
+    for (const auto& Job:RunningIdentities) Claim(Job->Reservation);
+    auto Reserve=[&](FOGIntelligenceReservation& Reservation,const FOGAsterionInvocation& Invocation,bool bIdentity)
+    {
+        Reservation.Measure(Invocation,bIdentity);
+        const uint64 NativeCommitted=FMath::Max(Pressure.NativeLive,NativeReserved);
+        // Already-live native bytes are reflected in the OS free-memory
+        // reading. Only the unspent part of that reservation is additional.
+        const uint64 Held=NativeCommitted-Pressure.NativeLive+HostReserved;
+        if (Reservation.Native>NativeCapacity || NativeCommitted>NativeCapacity-Reservation.Native ||
+            Held>Pressure.WorkBytes || Reservation.Host>Pressure.WorkBytes-Held ||
+            Reservation.Native>Pressure.WorkBytes-Held-Reservation.Host)
+        {
+            LastTechnicalStatus=Reservation.Native>NativeCapacity?
+                TEXT("The requested native session exceeds the admitted process grant."):
+                TEXT("Waiting for device memory; the original work request is retained.");
+            return false;
+        }
+        return true;
+    };
     // A long identity import cannot continuously take the only worker slot.
     // Never rehash the installed catalogue at frame frequency. Keep ids only
     // and acquire the actual source revision and lease at admission.
@@ -334,15 +430,18 @@ void UOGGameIntelligenceSubsystem::Tick(float)
             Identity.ListCandidates(IdentityCandidates);
             IdentityCursor=0; bIdentityCatalogueDirty=false;
             DeferredIdentities.Reset(); IdentityPassEpoch=ContextEpoch;
+            IdentityDeviceEpoch=Pressure.Epoch; bWaitingForDeviceIdentity=false;
         }
-        else if (IdentityCursor>=IdentityCandidates.Num() && IdentityPassEpoch!=ContextEpoch && !DeferredIdentities.IsEmpty())
+        else if (IdentityCursor>=IdentityCandidates.Num() && !DeferredIdentities.IsEmpty() &&
+            (IdentityPassEpoch!=ContextEpoch || (bWaitingForDeviceIdentity && IdentityDeviceEpoch!=Pressure.Epoch)))
         {
             IdentityCandidates=MoveTemp(DeferredIdentities);
             IdentityCursor=0; IdentityPassEpoch=ContextEpoch;
+            IdentityDeviceEpoch=Pressure.Epoch; bWaitingForDeviceIdentity=false;
         }
         int32 Examined=0;
         while (IdentityCursor<IdentityCandidates.Num() && Examined++<MaximumIdentityCandidatesPerPump &&
-            Running.Num()+RunningIdentities.Num()<MaximumConcurrentJobs)
+            Running.Num()+RunningIdentities.Num()<Slots)
         {
             const auto Id=IdentityCandidates[IdentityCursor++];
             if (RunningIdentities.ContainsByPredicate([&](const auto& Active)
@@ -357,6 +456,14 @@ void UOGGameIntelligenceSubsystem::Tick(float)
             if (!Identity.Prepare(Id,ProcessMemoryBytes,Job->Prepared,Error,&Pending))
             { LastTechnicalStatus=Error; DeferredIdentities.AddUnique(Id); continue; }
             if (!Pending) continue;
+            if (!Reserve(Job->Reservation,Job->Prepared.Invocation,true))
+            {
+                DeferredIdentities.AddUnique(Id);
+                bWaitingForDeviceIdentity|=Job->Reservation.Native<=NativeCapacity;
+                continue;
+            }
+            Claim(Job->Reservation);
+            if (bConserve) NextDispatchAt=Now+0.25;
             Job->Generation=Generation; auto Invocation=Job->Prepared.Invocation;
             const FString CanonicalId=Job->Prepared.Definition->CanonicalCharacterId; const auto Cancellation=Job->Cancellation;
             Job->Future=Async(EAsyncExecution::ThreadPool,[Invocation=MoveTemp(Invocation),CanonicalId,Cancellation]() mutable
@@ -371,8 +478,16 @@ void UOGGameIntelligenceSubsystem::Tick(float)
             bYieldToGameplay=true;
         }
     }
-    if (Running.Num()+RunningIdentities.Num()>=MaximumConcurrentJobs) return;
+    if (Running.Num()+RunningIdentities.Num()>=Slots) return;
     if (!Schedule || MaximumPendingJobsExaminedPerPump<=0) return;
+    for (int32 I=0;I<MaximumPendingJobsExaminedPerPump;++I)
+    {
+        FOGIntelligenceWorkSchedule::FWaiter Waiting;
+        if (!Schedule->WaitingDevice.Peek(Waiting) || Waiting.Epoch==Pressure.Epoch) break;
+        Schedule->WaitingDevice.Pop();
+        if (Schedule->Active.Contains(Waiting.Id))
+            Schedule->Ready[FOGIntelligenceWorkSchedule::Ordinary].Enqueue(Waiting.Id);
+    }
     if (!bPendingScanComplete)
     {
         TArray<FOGEntityId> Page;
@@ -385,7 +500,7 @@ void UOGGameIntelligenceSubsystem::Tick(float)
     }
     for (int32 Examined=0;Examined<MaximumPendingJobsExaminedPerPump;++Examined)
     {
-        if (Running.Num()+RunningIdentities.Num()>=MaximumConcurrentJobs) break;
+        if (Running.Num()+RunningIdentities.Num()>=Slots) break;
         FOGEntityId Id;
         if (!Schedule->Pop(ContextEpoch,SourceEpoch,Id)) break;
         const auto* Hint=Schedule->Active.Find(Id);
@@ -407,6 +522,15 @@ void UOGGameIntelligenceSubsystem::Tick(float)
             if (!Error.IsEmpty()) LastTechnicalStatus=Error;
             continue;
         }
+        // Do not write a preparation receipt or dispatch a reduced request
+        // merely because the renderer, another model or the OS needs memory.
+        if (!Reserve(Job->Reservation,Job->Prepared.Invocation,false))
+        {
+            if (Job->Reservation.Native>NativeCapacity)
+                Schedule->Defer(Id,EOGIntelligenceWait::Source,SourceEpoch);
+            else Schedule->WaitingDevice.Enqueue(FOGIntelligenceWorkSchedule::FWaiter{Id,Pressure.Epoch});
+            continue;
+        }
         Job->PreparedEpoch=ContextEpoch;
         if (!Runtime->ExecuteGameplayAction([&](int64 Tick,const auto&,FString& E)
             { return Service.RecordPrepared(Job->Prepared,Tick,E); },Error))
@@ -414,6 +538,8 @@ void UOGGameIntelligenceSubsystem::Tick(float)
             Schedule->Defer(Id,EOGIntelligenceWait::Context,ContextEpoch);
             LastTechnicalStatus=Error; continue;
         }
+        Claim(Job->Reservation);
+        if (bConserve) NextDispatchAt=Now+0.25;
         Job->Generation=Generation;
         FOGAsterionInvocation Invocation=Job->Prepared.Invocation;
         const auto Cancellation=Job->Cancellation;

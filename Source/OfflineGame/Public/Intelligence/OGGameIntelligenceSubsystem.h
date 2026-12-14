@@ -5,6 +5,7 @@
 #include "Tickable.h"
 #include "Core/OGEntityId.h"
 #include "Content/OGContentId.h"
+#include "Runtime/OGApplicationLifecycleState.h"
 #include "OGGameIntelligenceSubsystem.generated.h"
 
 class UOGGameCoreSubsystem;
@@ -53,6 +54,10 @@ private:
     void ReleaseWorld();
     void Background();
     void Foreground();
+    void Deactivated();
+    void Reactivated();
+    void PauseWorkers();
+    void ResumeWorkers();
     void DrainCompleted();
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     IOGWorldStore* BoundStore=nullptr;
@@ -62,6 +67,7 @@ private:
     UPROPERTY(Config) int32 MaximumIdentityCandidatesPerPump=4;
     TArray<FOGContentId> IdentityCandidates,DeferredIdentities;
     uint64 IdentityPassEpoch=0;
+    uint64 IdentityDeviceEpoch=0;
     int32 IdentityCursor=0;
     bool bIdentityCatalogueDirty=true,bYieldToGameplay=false;
     FOGEntityId PendingScanAfter;
@@ -71,7 +77,11 @@ private:
     int64 ProcessMemoryBytes=0;
     int32 SemanticAdmissionCursor=0;
     bool bInitialized=false,bBackground=false,bWorkPaused=false,bNeedsIngestion=true;
+    bool bDeviceHold=true,bWaitingForDeviceIdentity=false;
+    double NextDispatchAt=0;
+    FOGApplicationLifecycleState Lifecycle;
     bool bNeedsContentReconciliation=true;
     FDelegateHandle DefinitionsHandle,BackgroundHandle,ForegroundHandle;
+    FDelegateHandle DeactivateHandle,ReactivateHandle;
     FString LastTechnicalStatus;
 };

@@ -36,11 +36,17 @@ import java.io.OutputStream;
                   dst="$S(BuildDir)/src/com/epicgames/unreal/OGExternalBackupStore.java" />
         <copyFile src="$S(PluginDir)/../../Build/Android/src/com/epicgames/unreal/OGSignedDeliveryFolder.java"
                   dst="$S(BuildDir)/src/com/epicgames/unreal/OGSignedDeliveryFolder.java" />
+        <copyFile src="$S(PluginDir)/../../Build/Android/src/com/epicgames/unreal/OGPhoneWorkPressure.java"
+                  dst="$S(BuildDir)/src/com/epicgames/unreal/OGPhoneWorkPressure.java" />
     </resourceCopies>
 
     <gameActivityClassAdditions>
         <insert><![CDATA[
 public static native void nativeOGMediaVolumeChanged(int volume);
+public long[] AndroidThunkJava_OGPhoneWorkPressure()
+{
+    return OGPhoneWorkPressure.read(getApplicationContext());
+}
 private static final int OG_BACKUP_EXPORT_REQUEST = 8121;
 private static final int OG_BACKUP_IMPORT_REQUEST = 8122;
 private static final int OG_BACKUP_FOLDER_REQUEST = 8123;
