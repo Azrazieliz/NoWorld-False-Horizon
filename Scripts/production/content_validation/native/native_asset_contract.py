@@ -41,7 +41,37 @@ def conversion_record(row, scope, sources, read_proof):
     mode = request['conversion']['adapter']
     require(mode in formats and original['mime'] == formats[mode][0] and row['kind'] in formats[mode][1]
             and output['filename'] in formats[mode][2], 'Original encoding and derived consumer disagree')
+    if mode == 'glb.fbx/1':
+        verify_collision_provenance(row, request['conversion'], proof['observed'])
     return proof
+
+
+def verify_collision_provenance(row, conversion, proof):
+    shapes = proof['selected'].get('collision_hulls')
+    measured = proof['converted'].get('collision_hulls')
+    if 'collision_hulls' not in conversion:
+        require(shapes is None and measured is None and
+                (row['kind'] != 'StaticMesh' or 'android' not in row or not row['android']['collision']['convex_hulls']),
+                'Missing or unrequested GLB collision evidence')
+        return
+    names = conversion['collision_hulls']
+    distinct_names(names, 'Converted UCX inventory')
+    require(row['kind'] == 'StaticMesh' and row['settings']['one_convex_hull_per_ucx'] is True and
+            row['settings']['combine_meshes'] is False and row['settings']['transform_vertex_to_absolute'] is True and
+            row['android']['collision']['trace'] != 'CTF_USE_COMPLEX_AS_SIMPLE' and
+            isinstance(shapes, list) and isinstance(measured, list) and
+            len(names) == len(shapes) == len(measured) == row['android']['collision']['convex_hulls'] > 0,
+            'Source UCX selection does not match the Android native collision contract')
+    prefix = 'UCX_' + proof['selected']['node'] + '_'
+    for name, shape, observation in zip(names, shapes, measured):
+        require(name == shape['node'] == observation['node'] and re.fullmatch(re.escape(prefix) + '[0-9]+', name) and
+                exact_count(shape['node_index']) and exact_count(shape['mesh_index']) and
+                exact_count(shape['vertices'], 4) and shape['vertices'] == observation['vertices'] and
+                exact_count(shape['triangles'], 4) and shape['triangles'] == observation['triangles'] and
+                shape['triangles'] == 2 * shape['vertices'] - 4 and observation['closed_convex'] is True and
+                re.fullmatch('[0-9a-f]{64}', observation['topology_sha256']) and
+                isinstance(observation['world'], list) and len(observation['world']) == 16 and
+                all(real(n) for n in observation['world']), 'Retained source collision evidence is incomplete')
 
 
 def verify_converted_output(proof, evidence):

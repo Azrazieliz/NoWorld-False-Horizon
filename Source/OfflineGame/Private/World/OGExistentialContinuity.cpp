@@ -2,6 +2,8 @@
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGSovereigntyJson.h"
+#include "World/OGPhysicalItemStack.h"
+#include "World/OGItemDurabilityState.h"
 
 using namespace OGSovereigntyJson;
 namespace
@@ -18,10 +20,12 @@ TSharedPtr<FJsonValue> At(const TSharedPtr<FJsonObject>& Object,const FString& P
     }
     return {};
 }
-bool RequiresRoute(EOGIndividualLifeTransition Transition)
+bool RequiresRoute(const UOGIndividualLifecycleRuleDefinition& Rule)
 {
+    const auto Transition=Rule.Transition;
     return Transition==EOGIndividualLifeTransition::Resurrect || Transition==EOGIndividualLifeTransition::Regress ||
-        Transition==EOGIndividualLifeTransition::Reincarnate;
+        Transition==EOGIndividualLifeTransition::Reincarnate ||
+        (Transition==EOGIndividualLifeTransition::Recover && Rule.ContinuityRouteId.IsValid());
 }
 // Stable topological ordering preserves the declaration order of independent
 // alternatives and rejects an ungrounded circular prerequisite.
@@ -37,16 +41,18 @@ bool MechanismOrder(const TArray<FOGContinuityMechanism>& Mechanisms,TArray<int3
     }
     for (const auto& Mechanism:Mechanisms)
     {
-        TSet<FOGContentId> Routes; TSet<FName> Bindings;
+        // Two independent participants can satisfy the same qualification.
+        // Their roles, not a count or a guessed identity, distinguish them.
+        TSet<FName> Bindings;
         for (const auto& Companion:Mechanism.Companions)
         {
             const FString Alias=Companion.Binding.ToString();
             if (!Known.Contains(Companion.RouteId) || Companion.RouteId==Mechanism.RouteId ||
-                Routes.Contains(Companion.RouteId) || Bindings.Contains(Companion.Binding) ||
+                Bindings.Contains(Companion.Binding) ||
                 !Alias.StartsWith(TEXT("continuity_"),ESearchCase::CaseSensitive) || Alias.Len()<=11 ||
                 Alias!=Alias.TrimStartAndEnd())
             { Error=TEXT("Continuity companions require distinct existing routes and unambiguous continuity_ bindings."); return false; }
-            Routes.Add(Companion.RouteId); Bindings.Add(Companion.Binding);
+            Bindings.Add(Companion.Binding);
         }
     }
     while (Out.Num()<Mechanisms.Num())
@@ -60,6 +66,34 @@ bool MechanismOrder(const TArray<FOGContinuityMechanism>& Mechanisms,TArray<int3
             Resolved.Add(Mechanism.RouteId); Out.Add(I);
         }
         if (Previous==Out.Num()) { Error=TEXT("Continuity prerequisites contain a causal cycle."); return false; }
+    }
+    // Validate against the reachable aliases, not every name in the law.
+    // Equality is transitive, so A=B, B=C and A!=C is an invalid definition,
+    // never evidence that an individual's recovery routes have been lost.
+    TMap<FOGContentId,TSet<FName>> Reachable;
+    for (const int32 Index:Out)
+    {
+        const auto& Mechanism=Mechanisms[Index];
+        auto& Names=Reachable.Add(Mechanism.RouteId);
+        for (const auto& Child:Mechanism.Companions)
+        {
+            Names.Add(Child.Binding);
+            for (const FName Nested:Reachable.FindChecked(Child.RouteId)) Names.Add(Nested);
+        }
+        TMap<FName,FName> Group;
+        for (const auto Name:Names) Group.Add(Name,Name);
+        Group.Add(TEXT("subject"),TEXT("subject")); Group.Add(TEXT("mechanism"),TEXT("mechanism"));
+        for (const auto& Relation:Mechanism.RoleRelations)
+        {
+            if (Relation.First==Relation.Second || !Group.Contains(Relation.First) || !Group.Contains(Relation.Second))
+            { Error=TEXT("Continuity requires two different roles available to this exact route."); return false; }
+            if (!Relation.bSameEntity) continue;
+            const FName From=Group.FindChecked(Relation.First),To=Group.FindChecked(Relation.Second);
+            for (auto& Pair:Group) if (Pair.Value==From) Pair.Value=To;
+        }
+        for (const auto& Relation:Mechanism.RoleRelations)
+            if (!Relation.bSameEntity && Group.FindChecked(Relation.First)==Group.FindChecked(Relation.Second))
+            { Error=TEXT("Continuity requires the same mechanism to be both shared and independent."); return false; }
     }
     return true;
 }
@@ -85,6 +119,15 @@ bool UOGExistentialContinuityDefinition::ValidateDefinition_Implementation(FStri
             !FOGStrategicRuleExecution::ValidatePredicate(Mechanism.EligibilityJson,Error))
         { if (Error.IsEmpty()) Error=TEXT("Continuity mechanisms require distinct sourced routes and real state predicates."); return false; }
         Seen.Add(Mechanism.RouteId);
+        if ((Mechanism.bRequireAvailableCustody || Mechanism.bRequireUsableItem) &&
+            Mechanism.Source!=EOGContinuityMechanismSource::OwnedItems &&
+            Mechanism.Source!=EOGContinuityMechanismSource::EquippedItems)
+        { Error=TEXT("Custody and durability requirements refer to an actual item route."); return false; }
+        if (Mechanism.bRequireAvailableIntervener &&
+            (Mechanism.Source!=EOGContinuityMechanismSource::RelatedWorldEntities ||
+             Mechanism.RelatedEntityKinds.ContainsByPredicate([](FName Kind)
+             { return Kind!=TEXT("npc") && Kind!=TEXT("character_manifestation") && Kind!=TEXT("ruler"); })))
+        { Error=TEXT("An active intervention requires a related canonical individual."); return false; }
         if (Mechanism.Source==EOGContinuityMechanismSource::RelatedWorldEntities)
         {
             if (Mechanism.RelatedEntityKinds.IsEmpty() || Mechanism.SubjectReferencePath.TrimStartAndEnd().IsEmpty())
@@ -142,17 +185,38 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
                 if (!Store.ListEquipmentBindings(Context.SubjectId,Bindings,Error)) return false;
                 for (const auto& Binding:Bindings)
                 {
-                    if (Binding.WearerEntityId!=Context.SubjectId || Equipment.Contains(Binding.ItemId)) continue;
+                    if (Binding.WearerEntityId!=Context.SubjectId || Equipment.Contains(Binding.ItemId) ||
+                        !FOGPhysicalItemStack::RequireExclusiveEquipmentClaim(Store,Binding,Error))
+                    { if (Error.IsEmpty()) Error=TEXT("The equipped continuity mechanism has conflicting custody."); return false; }
                     bool Found=false; FOGItemInstanceRecord Item;
                     if (!Store.TryReadItemInstance(Binding.ItemId,Found,Item,Error)) return false;
-                    if (!Found) { Error=TEXT("An equipped recovery mechanism is missing its canonical item instance."); return false; }
+                    if (!Found || Item.ItemId!=Binding.ItemId)
+                    { Error=TEXT("An equipped recovery mechanism is missing its canonical item instance."); return false; }
                     Equipment.Add(Binding.ItemId,Binding); Items.Add(MoveTemp(Item));
                 }
             }
             for (const auto& Item:Items)
             {
-                if ((Mechanism.Source==EOGContinuityMechanismSource::OwnedItems && Item.OwnerEntityId!=Context.SubjectId) ||
-                    Item.CreatedWorldTick>Context.WorldTick) continue;
+                if (!Item.ItemId.IsValid() || !Item.OwnerEntityId.IsValid() ||
+                    (Mechanism.Source==EOGContinuityMechanismSource::OwnedItems && Item.OwnerEntityId!=Context.SubjectId))
+                { Error=TEXT("The continuity item has no exact owner or identity."); return false; }
+                if (Item.CreatedWorldTick>Context.WorldTick) continue;
+                bool Current=false;
+                if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Context.WorldTick,Current,Error)) return false;
+                if (!Current)
+                { Error=TEXT("A later item mutation cannot establish an earlier continuation or its absence."); return false; }
+                if (Mechanism.bRequireAvailableCustody)
+                {
+                    bool AvailableForUse=false; FString Reason;
+                    if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,AvailableForUse,Reason,Error)) return false;
+                    if (!AvailableForUse) continue;
+                }
+                if (Mechanism.bRequireUsableItem)
+                {
+                    FOGItemDurabilityState Condition;
+                    if (!FOGItemDurabilityState::Read(Item.DurabilityStateJson,Condition,Error)) return false;
+                    if (!Condition.IsUsable()) continue;
+                }
                 auto State=MakeShared<FJsonObject>(); TSharedPtr<FJsonObject> Durability,Evolution,History;
                 if (!OGSovereigntyJson::Read(Item.DurabilityStateJson,Durability,Error) || !OGSovereigntyJson::Read(Item.EvolutionStateJson,Evolution,Error) ||
                     !OGSovereigntyJson::Read(Item.HistoryStateJson,History,Error)) return false;
@@ -160,6 +224,9 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
                 State->SetStringField(TEXT("item_id"),Item.ItemId.ToString()); State->SetStringField(TEXT("owner_id"),Item.OwnerEntityId.ToString());
                 State->SetStringField(TEXT("definition_id"),Item.DefinitionId.ToString()); State->SetStringField(TEXT("rank_id"),Item.CurrentRankId.ToString());
                 State->SetStringField(TEXT("quality_id"),Item.QualityId.ToString());
+                PutInteger(State,TEXT("created_world_tick_exact"),Item.CreatedWorldTick);
+                if (Mechanism.bRequireAvailableCustody) State->SetBoolField(TEXT("available_for_use"),true);
+                if (Mechanism.bRequireUsableItem) State->SetBoolField(TEXT("usable_item"),true);
                 if (const auto* Binding=Equipment.Find(Item.ItemId))
                 {
                     TSharedPtr<FJsonObject> BindingState;
@@ -173,22 +240,30 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
         }
         else
         {
-            TArray<FOGEntityId> Ids;
-            if (Mechanism.Source==EOGContinuityMechanismSource::Subject) Ids.Add(Context.SubjectId);
-            else for (const auto Kind:Mechanism.RelatedEntityKinds)
-            { TArray<FOGEntityId> KindIds; if (!Store.ListEntityIdsByKind(Kind,KindIds,Error)) return false; Ids.Append(KindIds); }
-            Ids.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
-            for (const auto& Candidate:Ids)
+            const auto Observe=[&](const FOGEntityId& Candidate,FName ExpectedKind)
             {
                 bool Found=false; FName Kind; FString Json; int64 Revision=0; TSharedPtr<FJsonObject> State;
                 if (!Store.TryReadEntity(Candidate,Found,Kind,Json,Revision,Error)) return false;
-                if (!Found) continue;
+                if (!Found || (!ExpectedKind.IsNone() && Kind!=ExpectedKind))
+                { Error=TEXT("A continuation candidate changed during authoritative discovery."); return false; }
                 if (!OGSovereigntyJson::Read(Json,State,Error)) return false;
-                if (State->HasField(TEXT("diagnosticFixture"))) continue;
+                if (State->HasField(TEXT("diagnosticFixture"))) return true;
                 if (Mechanism.Source==EOGContinuityMechanismSource::RelatedWorldEntities)
                 {
                     const auto Relation=At(State,Mechanism.SubjectReferencePath); FString Subject;
-                    if (!Relation || !Relation->TryGetString(Subject) || Subject!=Context.SubjectId.ToString()) continue;
+                    if (!Relation || !Relation->TryGetString(Subject) || Subject!=Context.SubjectId.ToString()) return true;
+                    if (Mechanism.bRequireAvailableIntervener)
+                    {
+                        FOGWorldIndividualView Intervener;
+                        if (!FOGCharacterWorldStateService::ReadIndividualAt(Store,Candidate,Context.WorldTick,Intervener,Error)) return false;
+                        if (!Intervener.bAvailable) return true;
+                        auto Actual=MakeShared<FJsonObject>();
+                        Actual->SetStringField(TEXT("life_id"),Intervener.LifeId.ToString());
+                        Actual->SetStringField(TEXT("life_state"),Intervener.LifeState.ToString());
+                        if (Intervener.ContractRulerId.IsValid()) Actual->SetStringField(TEXT("contract_ruler_id"),Intervener.ContractRulerId.ToString());
+                        if (Intervener.LocationId.IsValid()) Actual->SetStringField(TEXT("location_id"),Intervener.LocationId.ToString());
+                        State->SetObjectField(TEXT("qualified_intervener"),Actual);
+                    }
                 }
                 // Preserve genuine relation fields such as an operation's
                 // entity_id (its patient) or a contract's subordinate. The
@@ -196,10 +271,29 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
                 State->SetStringField(TEXT("canonical_entity_id"),Candidate.ToString());
                 State->SetStringField(TEXT("canonical_entity_kind"),Kind.ToString());
                 Candidates.Emplace(Candidate,State);
+                return true;
+            };
+            if (Mechanism.Source==EOGContinuityMechanismSource::Subject)
+            {
+                if (!Observe(Context.SubjectId,NAME_None)) return false;
+            }
+            else for (const auto Kind:Mechanism.RelatedEntityKinds)
+            {
+                FOGEntityId After;
+                for (;;)
+                {
+                    TArray<FOGEntityId> Page; FOGEntityId Next;
+                    if (!Store.ListEntityIdsByKindPage(Kind,After,128,Page,Next,Error)) return false;
+                    for (const auto& Candidate:Page) if (!Observe(Candidate,Kind)) return false;
+                    if (!Next.IsValid()) break;
+                    if (Page.IsEmpty() || Next!=Page.Last() || Next==After)
+                    { Error=TEXT("Continuity discovery lost its canonical entity cursor."); return false; }
+                    After=Next;
+                }
             }
         }
-        // The rule selects its route; canonical identity only makes selection
-        // reproducible among multiple equally eligible sources of that route.
+        // Reproducible evidence order does not authorize an arbitrary cost
+        // or intervention when more than one qualified witness remains.
         Candidates.Sort([](const auto& A,const auto& B){return A.Key.ToString()<B.Key.ToString();});
         for (const auto& Candidate:Candidates)
         {
@@ -233,12 +327,22 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
                     if (Companion.CompanionEvidence) Detail->SetObjectField(TEXT("companions"),Companion.CompanionEvidence);
                     Companions->SetObjectField(Requirement.Binding.ToString(),Detail);
                 }
+                const auto Bound=[&](FName Name)
+                {
+                    if (Name==TEXT("subject")) return Context.SubjectId;
+                    if (Name==TEXT("mechanism")) return Candidate.Key;
+                    return Bindings.FindRef(Name);
+                };
+                for (const auto& Relation:Mechanism.RoleRelations)
+                {
+                    const auto First=Bound(Relation.First),Second=Bound(Relation.Second);
+                    Compatible&=First.IsValid() && Second.IsValid() && ((First==Second)==Relation.bSameEntity);
+                }
                 for (const auto& Pair:Bindings)
                     Compatible&=MergeBinding(Check.Bindings,Pair.Key,Pair.Value);
                 if (!CompanionChoices.IsEmpty())
                 {
                     Check.Facts->SetObjectField(TEXT("continuity_companions"),Companions);
-                    Check.Evidence->SetObjectField(TEXT("continuity_companions"),Companions);
                 }
                 bool Qualified=false;
                 if (Compatible && !FOGStrategicRuleExecution::Evaluate(Store,Mechanism.EligibilityJson,Check,Qualified,Error)) return false;
@@ -246,6 +350,16 @@ bool FOGExistentialContinuityService::Evaluate(const UOGExistentialContinuityDef
                 Row->SetStringField(TEXT("mechanism_id"),Candidate.Key.ToString()); Row->SetBoolField(TEXT("available"),Qualified);
                 if (Mechanism.bPrerequisiteOnly) Row->SetBoolField(TEXT("prerequisite_only"),true);
                 if (!Compatible) Row->SetBoolField(TEXT("incompatible_companion_bindings"),true);
+                // Every child already has its own evaluated row. Retaining
+                // the entire nested tree here and in the qualification inputs
+                // caused an exponential duplication on deep chains.
+                if (!Bindings.IsEmpty())
+                {
+                    auto Roles=MakeShared<FJsonObject>(); TArray<FName> Names;
+                    Bindings.GetKeys(Names); Names.Sort(FNameLexicalLess());
+                    for (const auto& Name:Names) Roles->SetStringField(Name.ToString(),Bindings.FindChecked(Name).ToString());
+                    Row->SetObjectField(TEXT("continuity_roles"),Roles);
+                }
                 Row->SetObjectField(TEXT("canonical_inputs"),Check.Evidence); EvidenceRows.Add(MakeShared<FJsonValueObject>(Row));
                 if (Qualified)
                 {
@@ -282,7 +396,7 @@ bool FOGExistentialContinuityService::Qualify(const UOGIndividualLifecycleRuleDe
     Eligible=true;
     const bool Exceptional=Rule.Transition==EOGIndividualLifeTransition::ExistentialDestroy || Rule.Transition==EOGIndividualLifeTransition::Terminate ||
         Rule.Transition==EOGIndividualLifeTransition::Regress || Rule.Transition==EOGIndividualLifeTransition::Reincarnate;
-    if (!Exceptional && !RequiresRoute(Rule.Transition) && Rule.ContinuityLaw.Id.IsEmpty()) return true;
+    if (!Exceptional && !RequiresRoute(Rule) && Rule.ContinuityLaw.Id.IsEmpty()) return true;
     FOGContentId LawId=Rule.ContinuityLaw.Id; TSharedPtr<FJsonObject> Life;
     if (!OGSovereigntyJson::Read(Before.LifecycleJson,Life,Error)) return false;
     FString RetainedLaw;
@@ -290,7 +404,7 @@ bool FOGExistentialContinuityService::Qualify(const UOGIndividualLifecycleRuleDe
     if (LawId.IsEmpty())
     {
         if (Before.LifeState==TEXT("existentially_destroyed") || Exceptional || Rule.ContinuityRouteId.IsValid() ||
-            !Rule.ContinuityMechanismBinding.IsEmpty())
+            !Rule.ContinuityMechanismBinding.IsEmpty() || !Rule.ContinuityCompanionBindings.IsEmpty())
         { Error=TEXT("Exceptional continuation requires the individual's actual retained metaphysical law."); return false; }
         return true; // Existing independently qualified physical resurrection rules retain their authority.
     }
@@ -300,19 +414,38 @@ bool FOGExistentialContinuityService::Qualify(const UOGIndividualLifecycleRuleDe
     TSharedPtr<FJsonObject> Source;
     if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Law,Context.PackageHost,Source,Error)) return false;
     TArray<FOGContinuityWitness> Routes; bool Terminal=false; TSharedPtr<FJsonObject> Proof;
-    if (!Evaluate(*Law,Context,Routes,Terminal,Proof,Error)) return false;
+    auto Unrestricted=Context;
+    for (const auto& Role:Rule.ContinuityCompanionBindings) Unrestricted.Bindings.Remove(Role.Key);
+    if (!Evaluate(*Law,Unrestricted,Routes,Terminal,Proof,Error)) return false;
     if (Rule.Transition==EOGIndividualLifeTransition::Terminate)
         Eligible=Before.LifeState==TEXT("existentially_destroyed") && Terminal;
-    else if (RequiresRoute(Rule.Transition))
+    else if (RequiresRoute(Rule))
     {
         const auto Outcome=Rule.Transition==EOGIndividualLifeTransition::Regress?EOGContinuityOutcome::Regression:
             (Rule.Transition==EOGIndividualLifeTransition::Reincarnate?EOGContinuityOutcome::Reincarnation:EOGContinuityOutcome::RestoreOriginal);
         const auto* Requested=Context.Bindings.Find(TEXT("requested_continuity_mechanism"));
         if (!Rule.ContinuityMechanismBinding.IsEmpty() && (!Requested || !Requested->IsValid()))
         { Error=TEXT("The directed continuation lost its original causal mechanism binding."); return false; }
-        const auto* Selected=Routes.FindByPredicate([&](const auto& Route){return Route.Outcome==Outcome &&
-            (Rule.ContinuityRouteId.IsEmpty() || Route.RouteId==Rule.ContinuityRouteId) &&
-            (!Requested || Route.MechanismId==*Requested);});
+        const FOGContinuityWitness* Selected=nullptr;
+        for (const auto& Route:Routes)
+        {
+            if (Route.Outcome!=Outcome || (Rule.ContinuityRouteId.IsValid() && Route.RouteId!=Rule.ContinuityRouteId) ||
+                (Requested && Route.MechanismId!=*Requested)) continue;
+            bool Matches=true;
+            for (const auto& Role:Rule.ContinuityCompanionBindings)
+            {
+                const auto Desired=Context.Bindings.FindRef(Role.Key);
+                if (!Desired.IsValid() || Desired!=Route.CompanionBindings.FindRef(Role.Key)) { Matches=false; break; }
+            }
+            if (!Matches) continue;
+            if (Selected)
+            {
+                // This source occurrence did not identify one complete set
+                // of participants. Do not select by UUID or infer loss.
+                Selected=nullptr; Proof->SetBoolField(TEXT("selection_ambiguous"),true); break;
+            }
+            Selected=&Route;
+        }
         Eligible=Selected!=nullptr;
         if (Selected)
         {
@@ -320,6 +453,12 @@ bool FOGExistentialContinuityService::Qualify(const UOGIndividualLifecycleRuleDe
             if (!Context.Facts) Context.Facts=MakeShared<FJsonObject>();
             Context.Facts->SetObjectField(TEXT("mechanism"),Selected->CanonicalState);
             auto Selection=MakeShared<FJsonObject>(); Selection->SetStringField(TEXT("route_id"),Selected->RouteId.ToString());
+            Selection->SetStringField(TEXT("subject_id"),Before.EntityId.ToString());
+            Selection->SetStringField(TEXT("life_id"),Before.LifeId.ToString());
+            FOGEntityId Incarnation;
+            if (!Id(Life,TEXT("incarnation_id"),Incarnation,Life->HasField(TEXT("incarnation_id"))))
+            { Error=TEXT("The continuity participant lacks its exact incarnation."); return false; }
+            Selection->SetStringField(TEXT("incarnation_id"),Incarnation.IsValid()?Incarnation.ToString():Before.EntityId.ToString());
             Selection->SetStringField(TEXT("mechanism_id"),Selected->MechanismId.ToString());
             Selection->SetObjectField(TEXT("canonical_state"),Selected->CanonicalState);
             Selection->SetObjectField(TEXT("qualification_inputs"),Selected->Evidence);

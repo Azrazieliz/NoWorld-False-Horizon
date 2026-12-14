@@ -201,6 +201,15 @@ def conversion_request(original, target, scope):
         else:
             import native_glb_motion as motion
             tools = {'runner_sha256': digest(motion.RUNNER), 'selector_sha256': digest(Path(motion.__file__))}
+            if 'collision_hulls' in spec:
+                collision = target.get('android', {}).get('collision', {})
+                require(kind == 'StaticMesh' and isinstance(spec['collision_hulls'], list) and spec['collision_hulls']
+                        and collision.get('convex_hulls') == len(spec['collision_hulls'])
+                        and collision.get('trace') != 'CTF_USE_COMPLEX_AS_SIMPLE',
+                        'A UCX conversion must be paired with the exact native collision profile')
+            elif kind == 'StaticMesh' and 'android' in target:
+                require(target['android']['collision']['convex_hulls'] == 0,
+                        'GLB collision delivery needs explicit original UCX node bindings')
         tool = pinned_file(spec['tool']['path'], spec['tool']['sha256'])
         require(str(tool) == spec['tool']['path'], 'Only a local exact conversion tool can be used')
         timeout = spec.get('timeout_seconds')

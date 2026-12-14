@@ -22,6 +22,18 @@ struct OFFLINEGAME_API FOGContinuityCompanionRequirement
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Binding;
 };
 
+/** Some laws require two independent witnesses; others require that the
+ * same artifact or individual supplies two properties. No implicit policy. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGContinuityRoleRelation
+{
+    GENERATED_BODY()
+    /** subject, mechanism, or a continuity_ binding reachable from this route. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName First;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Second;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSameEntity=false;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGContinuityMechanism
 {
@@ -42,6 +54,14 @@ struct OFFLINEGAME_API FOGContinuityMechanism
      * continuation in its own right. Companion routes form a finite DAG. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPrerequisiteOnly=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContinuityCompanionRequirement> Companions;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContinuityRoleRelation> RoleRelations;
+    /** Passive mechanisms may survive a reservation or damage. These
+     * requirements are opt-in only for an explicitly active item route. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireAvailableCustody=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireUsableItem=false;
+    /** A living intervention, as opposed to a passive relationship or a
+     * property left behind. Only valid on related canonical individuals. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRequireAvailableIntervener=false;
 };
 
 UCLASS(BlueprintType)

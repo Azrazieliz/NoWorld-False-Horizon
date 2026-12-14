@@ -83,6 +83,9 @@ public:
     /** Optional exact mechanism selected by the real causal event. Its entity
      * must be an actual participant and satisfy the retained route. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ContinuityMechanismBinding;
+    /** Bind specific companion roles to actual participants in the same
+     * source occurrence. Reusing the root mechanism never supplies a missing role. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TMap<FName,FString> ContinuityCompanionBindings;
     /** A source_primary / subject / payload.<entity-id-field> binding. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ActorBinding=TEXT("source_primary");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ConditionChangesJson=TEXT("{}");

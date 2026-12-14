@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import struct
 import sys
 
 import bpy
@@ -63,6 +64,75 @@ def take(rig, selected, report):
                   last_frame=scene.frame_end, fps=scene.render.fps)
 
 
+def inspect_hull(obj, source):
+    """Prove the source itself is a closed convex shell. Never replace a
+    concave mesh with a generated hull or silently weld coincident vertices.
+    """
+    require(obj is not None and obj.type == 'MESH' and obj.name == source['node'] and
+            not obj.modifiers and not obj.constraints and not obj.data.shape_keys and
+            not obj.material_slots and not obj.find_armature() and
+            len(obj.data.vertices) == source['vertices'] and len(obj.data.polygons) == source['triangles'],
+            'An original convex proxy changed during geometry import')
+    world = [float(value) for row in obj.matrix_world for value in row]
+    determinant = obj.matrix_world.to_3x3().determinant()
+    require(all(math.isfinite(value) for value in world) and math.isfinite(determinant) and determinant != 0,
+            'A collision transform has no finite three-dimensional volume')
+    # Blender stores positions as float32. An exact common denominator of
+    # 2**149 makes all orientation predicates integer operations, including
+    # very thin triangles. No mesh-relative epsilon guesses topology.
+    digest_state = hashlib.sha256()
+    points = []
+    for vertex in obj.data.vertices:
+        xyz = tuple(float(n) for n in vertex.co)
+        require(all(math.isfinite(n) for n in xyz), 'Nonfinite collision coordinate')
+        digest_state.update(struct.pack('<fff', *xyz))
+        points.append(tuple(int(math.ldexp(n, 149)) for n in xyz))
+    require(len(set(points)) == len(points) and len(obj.data.polygons) == 2 * len(points) - 4,
+            'Expected one indexed convex shell without coincident vertex aliases')
+    edges = set()
+    neighbors = [set() for _ in points]
+    planes = set()
+    for face in obj.data.polygons:
+        require(len(face.vertices) == 3, 'Only original UCX triangles may be exported')
+        i, j, k = face.vertices
+        digest_state.update(struct.pack('<III', i, j, k))
+        for u, v in ((i, j), (j, k), (k, i)):
+            require(u != v and (u, v) not in edges, 'Collision shell has repeated or nonmanifold edges')
+            edges.add((u, v))
+            neighbors[u].add(v)
+        a, b, c = points[i], points[j], points[k]
+        x, y, z = (r - s for r, s in zip(b, a))
+        p, q, r = (t - s for t, s in zip(c, a))
+        nx, ny, nz = y*r - z*q, z*p - x*r, x*q - y*p
+        scale = math.gcd(nx, ny, nz)
+        require(scale > 0, 'Collision shell has a collapsed source face')
+        nx, ny, nz = nx // scale, ny // scale, nz // scale
+        planes.add((nx, ny, nz, nx*a[0] + ny*a[1] + nz*a[2]))
+    require(all((v, u) in edges for u, v in edges), 'Collision shell is open or inconsistently wound')
+    seen, pending = {0}, [0]
+    while pending:
+        for v in neighbors[pending.pop()]:
+            if v not in seen:
+                seen.add(v)
+                pending.append(v)
+    require(len(seen) == len(points), 'A UCX name may not join disjoint collision surfaces')
+    # Each distinct face plane must support every vertex on the same side.
+    # This producer-only step runs inside the explicitly timed worker.
+    side = None
+    for nx, ny, nz, distance in planes:
+        volume = False
+        for x, y, z in points:
+            gap = nx*x + ny*y + nz*z - distance
+            if gap:
+                volume = True
+                if side is None:
+                    side = gap > 0
+                require(side == (gap > 0), 'A concave source needs separate original convex proxies')
+        require(volume, 'The original proxy is planar')
+    return {'node': obj.name, 'vertices': len(points), 'triangles': len(obj.data.polygons),
+            'topology_sha256': digest_state.hexdigest(), 'closed_convex': True, 'world': world}
+
+
 def main():
     job_name, expected = sys.argv[sys.argv.index('--') + 1:]
     raw = Path(job_name).read_bytes()
@@ -108,6 +178,14 @@ def main():
     for obj in bpy.context.scene.objects:
         obj.select_set(False)
     chosen = [rig] if animation else ([mesh, rig] if rig else [mesh])
+    if 'collision_hulls' in selected:
+        require(kind == 'StaticMesh', 'Static collision cannot be attached to a rig or animation')
+        report['collision_hulls'] = []
+        bpy.context.view_layer.update()
+        for shape in selected['collision_hulls']:
+            proxy = bpy.context.scene.objects.get(shape['node'])
+            report['collision_hulls'].append(inspect_hull(proxy, shape))
+            chosen.append(proxy)
     for obj in chosen:
         obj.select_set(True)
     bpy.context.view_layer.objects.active = chosen[0]

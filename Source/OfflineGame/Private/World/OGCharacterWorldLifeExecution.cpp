@@ -533,6 +533,12 @@ bool LifeContext(IOGWorldStore& Store,const UOGIndividualLifecycleRuleDefinition
         if (!Mentions(Source,Mechanism)) return true;
         Context.Bindings.Add(TEXT("requested_continuity_mechanism"),Mechanism);
     }
+    for (const auto& Role:Rule.ContinuityCompanionBindings)
+    {
+        const auto Intervener=Participant(Role.Value,Source,Payload,Subject);
+        if (!Mentions(Source,Intervener)) return true;
+        Context.Bindings.Add(Role.Key,Intervener);
+    }
     if (!FOGStrategicRuleExecution::Evaluate(Store,Rule.EligibilityJson,Context,Eligible,Error)) return false;
     if (!Eligible) return true;
     return FOGExistentialContinuityService(Store).Qualify(Rule,View,Context,Eligible,Error);

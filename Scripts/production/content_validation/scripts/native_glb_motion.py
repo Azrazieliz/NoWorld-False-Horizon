@@ -7,6 +7,7 @@ import copy
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -168,6 +169,86 @@ def bind_tracks(plan, definition_id, motion_id, observed, native_path=None):
     return len(observed['morph_tracks'])
 
 
+def select_hulls(data, node_id, node, options, settings):
+    """Only operator-selected static geometry from this exact scene. The
+    names are Unreal's UCX binding, never permission to synthesize a shell.
+    """
+    selectors = options['collision_hulls']
+    require(isinstance(selectors, list) and selectors and settings['one_convex_hull_per_ucx'] is True and
+            settings['combine_meshes'] is False and settings['transform_vertex_to_absolute'] is True and
+            re.fullmatch('[A-Za-z0-9_]+', node['name']) and options.get('timeout_seconds'),
+            'Source UCX delivery needs exact mesh names, individual shapes, scene transforms and a worker allowance')
+    names(selectors, 'Original convex proxies')
+    stem = 'UCX_' + node['name'] + '_'
+    require(all(re.fullmatch(re.escape(stem) + '[0-9]+', name) for name in selectors) and
+            sorted(name for row in data['nodes'] if isinstance((name := row.get('name')), str) and
+                   re.fullmatch(re.escape(stem) + '[0-9]+', name, re.IGNORECASE)) == sorted(selectors),
+            'Declare each exact source UCX mesh for this render node once')
+    shapes, members = [], {node_id}
+    for selector in selectors:
+        identity, proxy, mesh_id, mesh, morphs = selected_node(data, selector)
+        require(identity not in members and mesh_id != node['mesh'] and not morphs and not proxy.get('children') and
+                not mesh.get('weights') and not mesh.get('extensions') and 'skin' not in proxy and
+                len(mesh['primitives']) == 1, 'Expected one independent static shell for each collision node')
+        primitive = mesh['primitives'][0]
+        require(primitive.get('mode', 4) == 4 and not primitive.get('extensions') and
+                not primitive.get('targets') and 'material' not in primitive and
+                set(primitive['attributes']) == {'POSITION'}, 'A convex proxy must contain only indexed position triangles')
+        position = access(data, primitive['attributes']['POSITION'])
+        indices = access(data, primitive['indices'])
+        require(position['type'] == 'VEC3' and position['componentType'] == 5126 and
+                position['count'] >= 4 and indices['type'] == 'SCALAR' and
+                indices['componentType'] in (5121, 5123, 5125) and
+                indices['count'] >= 12 and indices['count'] % 3 == 0,
+                'UCX needs a closed triangle mesh with at least four 3D points')
+        for item, width in ((position, 12), (indices, {5121: 1, 5123: 2, 5125: 4}[indices['componentType']])):
+            require(type(item['bufferView']) is int and not item.get('normalized') and
+                    'sparse' not in item and not item.get('extensions'), 'Unsupported UCX stream encoding')
+            start, size = span(data, item['bufferView'])
+            view = data['bufferViews'][item['bufferView']]
+            stride, at = view.get('byteStride', width), item.get('byteOffset', 0)
+            unit = 4 if item is position else width
+            require(not view.get('extensions') and type(stride) is int and width <= stride <= 252 and
+                    stride % unit == 0 and type(at) is int and at >= 0 and (start + at) % unit == 0 and
+                    at + (item['count'] - 1) * stride + width <= size, 'UCX stream exceeds its original view')
+        shapes.append({'node': selector, 'node_index': identity, 'mesh_index': mesh_id,
+                       'vertices': position['count'], 'triangles': indices['count'] // 3})
+        members.add(identity)
+
+    # Resolve each ancestor once. Ambiguous parentage, scene substitution or
+    # dropping a motion channel would change the collision frame silently.
+    parents = {}
+    for parent, obj in enumerate(data['nodes']):
+        for child in obj.get('children', []):
+            require(type(child) is int and 0 <= child < len(data['nodes']), 'Invalid source scene hierarchy')
+            parents.setdefault(child, []).append(parent)
+    require('scene' in data or len(data['scenes']) == 1, 'Select one original collision scene')
+    scene_id = data.get('scene', 0)
+    require(type(scene_id) is int, 'Expected an exact default scene index')
+    roots = select(data['scenes'], scene_id)[1]['nodes']
+    require(all(type(value) is int for value in roots) and len(roots) == len(set(roots)),
+            'Ambiguous roots in the selected original scene')
+    roots = set(roots)
+    visited = set()
+    for identity in members:
+        chain = set()
+        while identity not in visited:
+            require(identity not in chain and not data['nodes'][identity].get('extensions') and
+                    'skin' not in data['nodes'][identity], 'Only a static unambiguous collision transform is supported')
+            chain.add(identity)
+            if identity in roots:
+                require(identity not in parents, 'Root collision frame is also parented')
+                break
+            ancestors = parents.get(identity, [])
+            require(len(ancestors) == 1, 'Collision and render nodes must belong to one original scene')
+            identity = ancestors[0]
+        visited.update(chain)
+    for animation in data.get('animations', []):
+        require(all(channel['target']['node'] not in visited for channel in animation['channels']),
+                'An animated transform cannot be discarded to make a static collision proxy')
+    return shapes
+
+
 def selection(source, request):
     options, settings, kind = request['conversion'], request['settings'], request['asset_class']
     data, offset = glb(source)
@@ -216,7 +297,11 @@ def selection(source, request):
         result.update(clock)
         data['animations'] = [animation]
     else:
-        require(set(options) <= {'adapter', 'tool', 'timeout_seconds', 'node'} and
+        allowed = {'adapter', 'tool', 'timeout_seconds', 'node'}
+        if kind == 'StaticMesh' and 'collision_hulls' in options:
+            allowed.add('collision_hulls')
+            result['collision_hulls'] = select_hulls(data, node_id, node, options, settings)
+        require(set(options) <= allowed and
                 len(settings['material_slots']) == len(slots) and not settings['import_mesh_lods'],
                 'Expected one source mesh and all authored material dependencies')
         if kind == 'SkeletalMesh':
@@ -258,6 +343,17 @@ def confirm(source, request, exported, proof):
         require(report['clip'] == observed['clip'] and report['fps'] == observed['fps'] and
                 report['first_frame'] == 0 and report['last_frame'] == observed['last_frame'],
                 'Converted action differs from the exact selected source take or clock')
+    if 'collision_hulls' in observed:
+        reports = report['collision_hulls']
+        require(isinstance(reports, list) and len(reports) == len(observed['collision_hulls']) and
+                all(row['node'] == shape['node'] and row['vertices'] == shape['vertices'] and
+                    row['triangles'] == shape['triangles'] and row['closed_convex'] is True and
+                    re.fullmatch('[0-9a-f]{64}', row['topology_sha256']) and
+                    len(row['world']) == 16 and all(type(n) in (float, int) and math.isfinite(n) for n in row['world'])
+                    for row, shape in zip(reports, observed['collision_hulls'])),
+                'Converted collision inventory differs from the original render selection')
+    else:
+        require('collision_hulls' not in report, 'Undeclared converted collision geometry')
     with exported.open('rb') as stream:
         require(stream.read(23) == b'Kaydara FBX Binary  \x00\x1a\x00', 'Binary FBX export is incomplete')
 
