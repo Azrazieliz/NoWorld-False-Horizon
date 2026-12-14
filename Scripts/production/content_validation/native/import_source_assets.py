@@ -131,7 +131,7 @@ def import_one(row, scope, project, sources, produced):
     settings = row['settings']
     kind = row['kind']
     validate_motion_settings(row)
-    declared = {scope + '/' + name + '.' + name.rsplit('/', 1)[1]: output_kind
+    declared = {scope + '/' + name + '.' + name.rsplit('/', 1)[-1]: output_kind
                 for name, output_kind in declared_outputs(row)}
     for path in declared:
         require(not unreal.EditorAssetLibrary.does_asset_exist(path), 'Declared import output already exists: ' + path)
@@ -301,7 +301,7 @@ def import_one(row, scope, project, sources, produced):
         for slot, material in zip(slots, materials):
             slot.set_editor_property('material_interface', material)
         asset.set_editor_property('materials', slots)
-        morphs = list(asset.get_all_morph_target_names())
+        morphs = [str(name) for name in asset.get_all_morph_target_names()]
         require({name.casefold() for name in morphs} ==
                 {name.casefold() for name in settings['expected_morph_targets']},
                 'Imported morph targets differ from the actual authored source inventory')

@@ -84,7 +84,7 @@ def recover(plan, stamp, receipt, project):
             skeleton = settings['skeleton']
             if kind == 'SkeletalMesh':
                 skeleton = skeleton.get('existing') or (plan['output_root'] + '/' + skeleton['create'] +
-                                                        '.' + skeleton['create'].rsplit('/', 1)[1])
+                                                        '.' + skeleton['create'].rsplit('/', 1)[-1])
             require(isinstance(evidence, dict) and evidence.get('skeleton') == skeleton,
                     'Native import receipt lost its actual skeleton binding')
             if kind == 'SkeletalMesh':

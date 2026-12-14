@@ -165,9 +165,6 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             require(import_timeout is None or (type(import_timeout) in (int, float) and
                     math.isfinite(import_timeout) and import_timeout > 0), 'Import timeout must be finite and positive')
             import_plans[pid] = (spec, import_file, import_plan, import_stamp)
-        if 'media_bindings' in compilation:
-            require(pid in import_plans, 'Media bindings require actual SoundWave imports')
-            media[pid] = bind_media(plan, import_plans[pid][2], compilation['media_bindings'])
     order = topo(versions, {pid: [(edge['package_id'], edge['minimum_version']) for edge in edges]
                            for pid, edges in dependencies.items()}, 'package')
     closure = {}
@@ -185,6 +182,13 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
                     'Compiled-source dependencies must be declared produced package dependencies')
             require(all(plans[dep][4] == plans[pid][4] for dep in needed),
                     'Automatic compiled-source reuse requires one exact source project; hydrate other source workspaces explicitly')
+            if 'media_bindings' in compilation:
+                # Resolve after the complete package graph, not in incidental
+                # recipe order. A shared recording stays in its owning library.
+                shared = {dep: import_plans[dep][2] for dep in closure[pid]
+                          if dep in import_plans and plans[dep][4] == plans[pid][4]}
+                local = import_plans[pid][2] if pid in import_plans else None
+                media[pid] = bind_media(plans[pid][2], local, compilation['media_bindings'], shared)
     required, providers, ordering = resolve(order, plans, import_plans, closure)
     if not execute:
         return {'status': 'NATIVE_COLLECTION_PLAN_ONLY', 'dependency_order': order,
@@ -242,9 +246,11 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             key_inputs['media_adapter'] = digest(media_tool)
         resolve_assets = pid in import_plans and (providers[pid] or
             ordering[pid] != list(range(len(import_plans[pid][2]['assets']))))
-        if resolve_assets:
+        if resolve_assets or required[pid]:
             resolver = Path(__file__).resolve().with_name('native_collection_dependencies.py')
             key_inputs['asset_resolver'] = digest(resolver)
+            add_pin(source_pins, str(resolver), key_inputs['asset_resolver'])
+            key_inputs['source_owners'] = required[pid]
         key = input_key(key_inputs)
         directory = root / 'compiled_collections' / key
         require(directory.resolve().is_relative_to(root) and not directory.is_symlink() and
@@ -275,7 +281,6 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             require(digest(import_file) == import_stamp == spec['plan']['sha256'], 'Original import template changed')
             if resolve_assets:
                 add_pin(source_pins, str(import_file), import_stamp)
-                add_pin(source_pins, str(resolver), key_inputs['asset_resolver'])
                 import_plan = resolve_import(import_plan, ordering[pid], providers[pid], produced)
                 import_file = directory / 'resolved_asset_import.json'
                 import_stamp = retain_json(import_plan, import_file)

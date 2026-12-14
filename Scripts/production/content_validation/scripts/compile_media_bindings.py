@@ -118,7 +118,7 @@ def target_event(definition, row, frames, rate):
     return cue[selector['channel']]
 
 
-def bind_media(plan, imports, spec):
+def bind_media(plan, imports, spec, shared_imports=None):
     path = pinned_file(spec['path'], spec['sha256'])
     sheet, stamp = read(path)
     require(stamp == spec['sha256'] and sheet['schema'] == 'noworld.native-media-bindings/1' and
@@ -128,15 +128,26 @@ def bind_media(plan, imports, spec):
     evidence = []
     for row in array(sheet['bindings'], 'media bindings'):
         require(set(row) <= {'system', 'definition_id', 'selector', 'wave', 'wave_sha256',
+                             'wave_package', 'wave_version',
                              'captions', 'speech_shapes', 'transcript'}, 'Unknown media binding property')
         system = row['system']
         require(system in TYPES, 'Unsupported native audio consumer')
         definition = one(plan['definitions'], definition_id=row['definition_id'], system=system,
                          native_class='/Script/OfflineGame.' + TYPES[system])
-        asset = one(imports['assets'], kind='SoundWave', relative_path=row['wave'])
+        library = imports
+        if 'wave_package' in row or 'wave_version' in row:
+            owner = row.get('wave_package')
+            require(isinstance(owner, str) and owner in (shared_imports or {}) and
+                    type(row.get('wave_version')) is int and row['wave_version'] == shared_imports[owner]['version'],
+                    'Shared recording requires an exact declared package revision in the same project')
+            library = shared_imports[owner]
+        require(library is not None, 'Media must resolve to an actual imported SoundWave')
+        asset = one(library['assets'], kind='SoundWave', relative_path=row['wave'])
         source = asset['source']
         require(row['wave_sha256'] == source['sha256'], 'Alignment belongs to a different recording')
         original = pinned_file(source['path'], source['sha256'])
+        require(pins.setdefault(str(original), source['sha256']) == source['sha256'],
+                'Shared recording has conflicting original source digests')
         try:
             with wave.open(str(original), 'rb') as audio:
                 rate, frames = audio.getframerate(), audio.getnframes()
@@ -147,7 +158,7 @@ def bind_media(plan, imports, spec):
         except (wave.Error, EOFError) as error:
             raise ValueError('A readable PCM WAV is required') from error
         event = target_event(definition, row, frames, rate)
-        package = imports['output_root'] + '/' + row['wave']
+        package = library['output_root'] + '/' + row['wave']
         native = package + '.' + package.rsplit('/', 1)[1]
         require(not event.get('Sound') and not event.get('SoftSound') and not event.get('Captions'),
                 'A media binding cannot shadow existing sound or captions')
@@ -158,6 +169,7 @@ def bind_media(plan, imports, spec):
         if 'captions' in row:
             event['Captions'] = captions(row['captions'], frames, rate, pins)
         evidence.append({'system': system, 'definition_id': row['definition_id'], 'selector': row['selector'],
+                         'wave_package': library['package_id'], 'wave_version': library['version'],
                          'asset': native, 'wave_sha256': source['sha256'], 'frames': frames, 'sample_rate': rate,
                          'captions': len(event.get('Captions', []))})
     require(evidence, 'Empty media binding stage')

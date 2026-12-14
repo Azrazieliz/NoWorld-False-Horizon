@@ -50,8 +50,52 @@ def object_name(root, relative):
     return root + '/' + relative + '.' + relative.rsplit('/', 1)[-1]
 
 
+def definition_references(plan):
+    """Discover candidates, not authority. Unreal reflection, the compiled
+    source registry and the cooked runtime registry independently admit them.
+    No text substring, guessed asset name or filesystem search is a binding.
+    """
+    yield from rig_references(plan)
+    for definition in plan['definitions']:
+        pending = [definition['properties']]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                # FSoftObjectPath can be a reflected map key as well as a value.
+                pending.extend(value.keys())
+                pending.extend(value.values())
+            elif isinstance(value, list):
+                pending.extend(value)
+            elif isinstance(value, str) and value.casefold().startswith('/game/') and '.' in value:
+                yield value
+
+
 def resolve(order, plans, imports, closure):
     owners = {}
+    roots = {}
+    for pid, (_, _, plan, _, project) in plans.items():
+        root = plan['output_root']
+        roots.setdefault(project, []).append((root, pid))
+        for relative in [plan['bundle_name'], *(row['asset_name'] for row in plan['definitions'])]:
+            path = object_name(root, relative)
+            require((project, path.casefold()) not in owners, 'Duplicate native definition or bundle ownership')
+            owners[project, path.casefold()] = (pid, None, path)
+
+    def owner_of(project, path):
+        require(isinstance(path, str) and path and '\0' not in path, 'A native dependency needs an exact path')
+        folded = path.casefold()
+        owner = owners.get((project, folded))
+        if owner is not None:
+            require(path == owner[2], 'Native dependency uses another source path casing: ' + path)
+            return owner
+        # A pinned pre-existing asset (map, material parent, effect, etc.) may
+        # belong to another compiled root even without a new import row.
+        for root, provider in roots.get(project, ()):
+            if folded.startswith(root.casefold() + '/'):
+                require(path.startswith(root + '/'), 'Native root casing differs from the declared provider')
+                return provider, None, path
+        return None
+
     for pid, (_, _, plan, _) in imports.items():
         project = plans[pid][4]
         for index, row in enumerate(plan['assets']):
@@ -67,19 +111,27 @@ def resolve(order, plans, imports, closure):
         needed = set(compilation.get('compile_dependencies', []))
         for bundle in plan.get('external_bundles', []):
             provider = bundle['package_id']
+            allowed = bundle.get('dependencies', [])
+            require(isinstance(provider, str) and isinstance(allowed, list) and all(isinstance(dep, str) for dep in allowed) and
+                    len(allowed) == len(set(allowed)), 'External bundle owners must be distinct exact package IDs')
+            bound = owner_of(project, bundle['asset'])
+            require((not provider and not allowed and bound is None and
+                     not bundle['asset'].casefold().startswith('/game/noworld/packages/')) or
+                    (provider in closure[pid] and set(allowed) <= closure[provider] and
+                     (bound is None or bound[0] == provider)),
+                    'An external bundle cannot claim unrelated or broader package authority')
             if provider not in plans or plans[provider][4] != project:
                 continue
             other = plans[provider][2]
             require(provider in closure[pid] and bundle['asset'] == object_name(other['output_root'], other['bundle_name'])
                     and bundle['version'] == other['version'], 'Compiled external bundle differs from its declared dependency')
             needed.add(provider)
-        for path in rig_references(plan):
-            require(isinstance(path, str), 'A rig requires a native source path')
-            owner = owners.get((project, path.casefold()))
+        for path in definition_references(plan):
+            owner = owner_of(project, path)
             if owner:
                 provider, _, exact = owner
                 require(path == exact and (provider == pid or provider in closure[pid]),
-                        'Rig binding references an undeclared package or differently cased path')
+                        'Native definition binding references an undeclared package or differently cased path: ' + path)
                 if provider != pid:
                     needed.add(provider)
         upstream = set()
@@ -93,12 +145,16 @@ def resolve(order, plans, imports, closure):
                 edges[index] = []
                 for path in references(row):
                     require(isinstance(path, str), 'A native dependency needs an exact path')
-                    owner = owners.get((project, path.casefold()))
+                    owner = owner_of(project, path)
                     if owner is None:
                         continue  # The Editor still requires a pinned, typed original.
                     provider, step, exact = owner
                     require(path == exact, 'Native asset dependency has different path casing')
                     if provider == pid:
+                        if step is None:
+                            require((project, path.casefold()) not in owners,
+                                    'An imported object cannot require a later compiled definition')
+                            continue  # Exact original pin is still required by the Editor.
                         require(automatic or step < index, 'Forward asset reference requires dependency ordering')
                         edges[index].append((step, 1))
                     else:
@@ -108,6 +164,7 @@ def resolve(order, plans, imports, closure):
         # A provider may itself consume a produced material, skeleton or bundle.
         for provider in list(upstream):
             upstream.update(providers[provider])
+            upstream.update(required[provider])
         providers[pid] = upstream
         needed.update(upstream)
         for provider in list(needed):
