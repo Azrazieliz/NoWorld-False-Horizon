@@ -48,6 +48,7 @@
 
 #if PLATFORM_ANDROID
 #include "AndroidPermissionFunctionLibrary.h"
+#include "Runtime/OGManagedCopySpace.h"
 #endif
 
 #include "Containers/Ticker.h"
@@ -991,13 +992,35 @@ void UOGGameCoreSubsystem::QueueAutomaticExternalBackup()
         *FDateTime::UtcNow().ToString(TEXT("%Y%m%dT%H%M%SZ")),
         *FGuid::NewGuid().ToString(EGuidFormats::Digits));
     const FString Snapshot = FPaths::Combine(Directory, Name);
-    FString Error;
+    FString Error,Token;
+    bool bResumed=false;
+    if (!FOGAndroidBackupDocumentBridge::ReserveAutomaticBackup(Snapshot,Name,Token,bResumed,Error))
+    {
+        UE_LOG(LogOfflineGame, Warning, TEXT("Automatic backup reservation unavailable: %s"), *Error);
+        return;
+    }
+    if (bResumed) return;
+
+    // Caller just checkpointed. Reserve a full image on the staging
+    // volume; detached verification on the worker checks its own volume.
+    FOGManagedCopySpace Space;
+    const FString Live=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("OfflineGame"),TEXT("WorldState.db"));
+    const int64 Bytes=Files.FileSize(*Live);
+    if (Bytes<=0 || !Space.Reserve(Files.ConvertToAbsolutePathForExternalAppForWrite(*Directory),
+            static_cast<uint64>(Bytes)))
+    {
+        FOGAndroidBackupDocumentBridge::RefuseAutomaticBackup(Token);
+        UE_LOG(LogOfflineGame, Warning, TEXT("Automatic backup needs verified local storage headroom."));
+        return;
+    }
     int32 SchemaVersion = INDEX_NONE;
     if (!WorldStore->BackupTo(Snapshot, Error) ||
+        !FOGAndroidBackupDocumentBridge::PinAutomaticBackup(Token,Error) ||
         !FOGSnapshotService::ValidateRecoveryImage(Snapshot, SchemaVersion, Error) ||
-        !FOGAndroidBackupDocumentBridge::QueueAutomaticBackup(Snapshot, Name, Error))
+        !FOGAndroidBackupDocumentBridge::QueueAutomaticBackup(Snapshot,Name,Token,Error))
     {
-        Files.Delete(*Snapshot, false, true, true);
+        // A rejected or interrupted request must not unlink by path.
+        FOGAndroidBackupDocumentBridge::RefuseAutomaticBackup(Token);
         UE_LOG(LogOfflineGame, Warning, TEXT("Automatic external backup could not start: %s"), *Error);
     }
 #endif

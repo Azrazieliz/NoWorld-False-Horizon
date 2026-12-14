@@ -34,7 +34,7 @@ final class OGDocumentTransfer {
     private static final int READ = Intent.FLAG_GRANT_READ_URI_PERMISSION;
     private static final int WRITE = Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     private final Context context;
-    private final boolean exporting, archive;
+    private final boolean exporting, archive, automatic;
     private final String expected;
     private final long maximum;
     private final File file, parent;
@@ -105,9 +105,92 @@ final class OGDocumentTransfer {
         return found;
     }
 
+    /** Unique staging area claimed before SQLite creates the snapshot.
+     * A resumed slot is accepted only with the recorded post-validation
+     * stamp and SHA, never by directory enumeration or by file name alone. */
+    static final class AutomaticSlot {
+        final Context app;
+        final String path, name;
+        final File file;
+        final StructStat parent;
+        private final boolean fresh;
+        private StructStat awaitingValidation;
+
+        AutomaticSlot(Context context, String path, String name, boolean fresh) throws Exception {
+            this.app = context;
+            this.path = path;
+            this.name = name;
+            this.fresh = fresh;
+            file = appFile(context, path);
+            check(name.matches("NoWorld_Auto_[0-9]{8}T[0-9]{6}Z_[0-9a-fA-F]{32}\\.db") &&
+                    name.equalsIgnoreCase(file.getName()) &&
+                    file.getParentFile().getPath().toLowerCase(Locale.ROOT).endsWith("/offlinegame/autorecoverystaging"));
+            parent = Os.lstat(file.getParent());
+            check(OsConstants.S_ISDIR(parent.st_mode));
+            if (fresh) {
+                check(present(file) == null);
+                for (String suffix : SIDECARS) check(present(new File(file.getPath() + suffix)) == null);
+            }
+        }
+
+        void pinForValidation() throws Exception {
+            check(fresh && awaitingValidation == null && file.equals(file.getCanonicalFile()) &&
+                    sameNode(parent, Os.lstat(file.getParent())));
+            StructStat found = present(file);
+            check(regular(found) && found.st_size > 0);
+            awaitingValidation = found;
+        }
+
+        OGDocumentTransfer validated(String pinnedDigest) throws Exception {
+            OGDocumentTransfer selected = new OGDocumentTransfer(app, true, path, pinnedDigest, 0, this);
+            // Native validation can checkpoint SQLite pages. It may not
+            // replace the file we admitted to the validator.
+            check(fresh ? pinnedDigest.isEmpty() && sameNode(awaitingValidation, selected.original)
+                        : pinnedDigest.matches("[0-9a-f]{64}"));
+            return selected;
+        }
+    }
+
+    interface TreeGrant {
+        Uri approveImage(String witness, long bytes, String sha) throws Exception;
+        void approveWrite(Uri uri, String name, String providerNode) throws Exception;
+        void requireCurrent() throws Exception;
+    }
+
+    private static String node(StructStat s) {
+        return s.st_dev + ":" + s.st_ino + ":" + s.st_mode + ":" + s.st_uid + ":" + s.st_gid;
+    }
+
+    private static String stamp(StructStat s) {
+        if (s == null) return "-";
+        String times = android.os.Build.VERSION.SDK_INT < 30 ? "" : ":" + s.st_mtim.tv_nsec + ":" + s.st_ctim.tv_nsec;
+        return node(s) + ":" + s.st_nlink + ":" + s.st_size + ":" + s.st_mtime + ":" + s.st_ctime + times;
+    }
+
+    private String witness() throws Exception {
+        StringBuilder selected = new StringBuilder(node(parentId)).append('|').append(stamp(original));
+        for (StructStat sidecar : sidecars) selected.append('|').append(stamp(sidecar));
+        return hex(MessageDigest.getInstance("SHA-256").digest(
+                selected.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    static boolean sameProviderNode(Context app, Uri uri, String expected, long bytes) throws Exception {
+        try (ParcelFileDescriptor fd = app.getContentResolver().openFileDescriptor(uri, "r")) {
+            if (fd == null) return false;
+            StructStat actual = Os.fstat(fd.getFileDescriptor());
+            return regular(actual) && expected.equals(node(actual)) && actual.st_size == bytes;
+        }
+    }
+
     OGDocumentTransfer(Context app, boolean out, String path, String digest, long limit) throws Exception {
+        this(app, out, path, digest, limit, null);
+    }
+
+    private OGDocumentTransfer(Context app, boolean out, String path, String digest, long limit,
+                               AutomaticSlot slot) throws Exception {
         check(app != null && limit >= 0 && digest != null);
         exporting = out;
+        automatic = slot != null;
         context = app;
         requestedPath = path;
         maximum = limit;
@@ -117,7 +200,13 @@ final class OGDocumentTransfer {
         original = present(file);
         check(OsConstants.S_ISDIR(parentId.st_mode) && (original == null || regular(original)));
         String local = file.getPath().toLowerCase(Locale.ROOT);
-        if (out) {
+        if (automatic) {
+            check(out && limit == 0 && original != null && original.st_size > 0 &&
+                    slot.file.equals(file) && sameNode(slot.parent, parentId) &&
+                    (digest.isEmpty() || digest.matches("[0-9a-f]{64}")));
+            archive = false;
+            expected = digest;
+        } else if (out) {
             check(original != null && original.st_size > 0 && limit == 0);
             archive = digest.startsWith("sha256:");
             if (archive) {
@@ -218,8 +307,13 @@ final class OGDocumentTransfer {
     // extend a readback past the expected image length.
     private Image copy(InputStream picker, FileDescriptor in, FileDescriptor out,
                        File volume, long length, Image prior, byte[] block) throws Exception {
+        return copy(picker, in, out, volume, length, prior, block, null);
+    }
+
+    private Image copy(InputStream picker, FileDescriptor in, FileDescriptor out, File volume,
+                       long length, Image prior, byte[] block, TreeGrant authority) throws Exception {
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
-        MessageDigest md5 = exporting && !archive ? MessageDigest.getInstance("MD5") : null;
+        MessageDigest md5 = exporting && !archive && !automatic ? MessageDigest.getInstance("MD5") : null;
         long available = volume == null ? 0 : volume.getUsableSpace();
         long leave = available / 16;
         boolean reserveInstall = !exporting && archive;
@@ -246,6 +340,7 @@ final class OGDocumentTransfer {
             sha.update(block, 0, n);
             if (md5 != null) md5.update(block, 0, n);
             if (out != null) {
+                if (authority != null) authority.requireCurrent();
                 for (int done = 0; done < n; ) {
                     int wrote = Os.write(out, block, done, n - done);
                     check(wrote > 0);
@@ -344,21 +439,22 @@ final class OGDocumentTransfer {
         }
     }
 
-    private void exportDocument(Pick pick, int grants, byte[] block) throws Exception {
-        check(pick.size <= 0);
+    private void exportDocument(Pick pick, int grants, byte[] block, TreeGrant tree) throws Exception {
         current();
         Image image;
-        StructStat target;
-        // "rw" is non-truncating. A provider that cannot expose the
-        // newly created empty file independently is not safe to write.
-        try (ParcelFileDescriptor output = context.getContentResolver().openFileDescriptor(pick.uri, "rw");
-             Temporary staging = new Temporary(context.getCacheDir().getCanonicalFile())) {
-            check(output != null);
-            FileDescriptor out = output.getFileDescriptor();
-            target = Os.fstat(out);
-            check(regular(target) && target.st_size == 0);
-            // Keep no named export image, even across process death.
+        StructStat target = null;
+        ParcelFileDescriptor output = null;
+        try (Temporary staging = new Temporary(context.getCacheDir().getCanonicalFile())) {
             staging.detach();
+            if (tree == null) {
+                // Manual selection: hold the original empty destination
+                // throughout staging, not a second lookup by name.
+                check(pick != null && pick.size <= 0);
+                output = context.getContentResolver().openFileDescriptor(pick.uri, "rw");
+                check(output != null);
+                target = Os.fstat(output.getFileDescriptor());
+                check(regular(target) && target.st_size == 0);
+            }
             FileDescriptor source = Os.open(file.getPath(), NO_FOLLOW | OsConstants.O_RDONLY, 0);
             try {
                 check(unchanged(original, Os.fstat(source)));
@@ -368,22 +464,40 @@ final class OGDocumentTransfer {
             rewind(staging.fd);
             copy(null, staging.fd, null, null, image.length, image, block);
             rewind(staging.fd);
+            current();
 
-            // Check the selected document, the held handle, and a fresh
-            // read through the URI immediately before the first disclosure.
+            if (tree != null) {
+                Uri automaticTarget = tree.approveImage(witness(), image.length, hex(image.sha));
+                if (automaticTarget == null) return; // existing attempt: confirm only, never write twice
+                pick = new Pick(automaticTarget, grants);
+                check(pick.size <= 0);
+                output = context.getContentResolver().openFileDescriptor(pick.uri, "rw");
+                check(output != null);
+                target = Os.fstat(output.getFileDescriptor());
+                check(regular(target) && target.st_size == 0);
+                tree.approveWrite(pick.uri, pick.name, node(target));
+            }
+
+            // "rw" is non-truncating. Verify the selected document, held
+            // handle and an independent open just before first disclosure.
+            FileDescriptor out = output.getFileDescriptor();
             try (ParcelFileDescriptor fresh = context.getContentResolver().openFileDescriptor(pick.uri, "r")) {
                 check(fresh != null && unchanged(target, Os.fstat(fresh.getFileDescriptor())));
             }
             pick.recheck(grants, 0);
+            if (tree != null) tree.requireCurrent();
             current();
             check(unchanged(target, Os.fstat(out)));
             rewind(out);
-            copy(null, staging.fd, out, null, image.length, image, block);
+            copy(null, staging.fd, out, null, image.length, image, block, tree);
             StructStat written = Os.fstat(out);
             check(regular(written) && sameNode(target, written) && written.st_size == image.length);
             target = written;
+        } finally {
+            if (output != null) output.close();
         }
         pick.recheck(grants, image.length);
+        if (tree != null) tree.requireCurrent();
         try (ParcelFileDescriptor verify = context.getContentResolver().openFileDescriptor(pick.uri, "r")) {
             check(verify != null);
             FileDescriptor readback = verify.getFileDescriptor();
@@ -396,11 +510,43 @@ final class OGDocumentTransfer {
         pick.recheck(grants, image.length);
     }
 
+    void exportAutomatic(TreeGrant authority) throws Exception {
+        check(automatic && authority != null);
+        exportDocument(null, READ | WRITE, new byte[256 * 1024], authority);
+    }
+
+    // Only an exclusively reserved staging snapshot, never a manual,
+    // catalogued or canonical World. Call after durable provider admission.
+    void retirePublished(String approvedWitness, String approvedSha) throws Exception {
+        check(automatic && approvedWitness.equals(witness()));
+        current();
+        FileDescriptor source = Os.open(file.getPath(), NO_FOLLOW | OsConstants.O_RDONLY, 0);
+        try {
+            check(unchanged(original, Os.fstat(source)));
+            Image actual = copy(null, source, null, null, original.st_size, null, new byte[256 * 1024]);
+            check(approvedSha.equals(hex(actual.sha)) && unchanged(original, Os.fstat(source)));
+            current();
+            // These are our previously absent, uniquely generated sidecars,
+            // not a wildcard. Never touch a newly appeared or changed one.
+            for (int i = 0; i < SIDECARS.length; ++i) {
+                File item = new File(file.getPath() + SIDECARS[i]);
+                check(sameNode(parentId, Os.lstat(parent.getPath())) &&
+                        unchanged(sidecars[i], present(item)) && unchanged(original, present(file)));
+                if (sidecars[i] != null) Os.unlink(item.getPath());
+            }
+            check(sameNode(parentId, Os.lstat(parent.getPath())) && unchanged(original, present(file)) &&
+                    unchanged(original, Os.fstat(source)));
+            for (String tail : SIDECARS) check(present(new File(file.getPath() + tail)) == null);
+            Os.unlink(file.getPath());
+        } finally { Os.close(source); }
+    }
+
     boolean transfer(Uri uri, int grants) {
         try {
             Pick pick = new Pick(uri, grants);
             byte[] block = new byte[256 * 1024];
-            if (exporting) exportDocument(pick, grants, block);
+            check(!automatic);
+            if (exporting) exportDocument(pick, grants, block, null);
             else importDocument(pick, grants, block);
             return true;
         } catch (Exception failure) {

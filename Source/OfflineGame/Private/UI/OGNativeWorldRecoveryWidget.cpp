@@ -351,10 +351,12 @@ void UOGNativeWorldRecoveryWidget::Rebuild(bool bResetScroll)
     if (Automatic==TEXT("writing")) Text(*Body,TEXT("Saving an automatic backup…"));
     else
     {
-        const bool bConfigured=Automatic==TEXT("folder_ready") || Automatic==TEXT("backed_up");
-        if (bConfigured) Text(*Body,Automatic==TEXT("backed_up")?TEXT("Automatic copy saved."):TEXT("Automatic backup folder enabled."));
-        if (Automatic==TEXT("backup_failed") || Automatic==TEXT("folder_unavailable"))
-            Text(*Body,TEXT("The last automatic backup could not be saved. Check folder access and free space."));
+        const bool bPending=Automatic==TEXT("backup_pending");
+        const bool bConfigured=bPending || Automatic==TEXT("folder_ready") || Automatic==TEXT("backed_up");
+        if (bPending) Text(*Body,TEXT("An interrupted copy is waiting for the next automatic save. Changing folders leaves it in place."));
+        else if (bConfigured) Text(*Body,Automatic==TEXT("backed_up")?TEXT("Automatic copy saved."):TEXT("Automatic backup folder enabled."));
+        else if (Automatic==TEXT("backup_failed") || Automatic==TEXT("folder_unavailable"))
+            Text(*Body,TEXT("Automatic backup needs your attention. Check free space, then choose a folder again. Earlier copies were kept."));
         if (!bWaiting) Button(*Body,bConfigured?TEXT("CHANGE AUTOMATIC BACKUP FOLDER"):TEXT("CHOOSE AUTOMATIC BACKUP FOLDER"),E::ChooseFolder);
     }
 #endif

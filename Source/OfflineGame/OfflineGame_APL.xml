@@ -82,9 +82,9 @@ private static final int OG_BACKUP_IMPORT_REQUEST = 8122;
 private static final int OG_BACKUP_FOLDER_REQUEST = 8123;
 private static final int OG_DELIVERY_FOLDER_REQUEST = 8124;
 
-public void AndroidThunkJava_OGChooseBackupFolder()
+public boolean AndroidThunkJava_OGChooseBackupFolder()
 {
-    OGExternalBackupStore.pickFolder(this, OG_BACKUP_FOLDER_REQUEST);
+    return OGExternalBackupStore.pickFolder(this, OG_BACKUP_FOLDER_REQUEST);
 }
 
 public boolean AndroidThunkJava_OGShouldQueueAutomaticBackup()
@@ -92,9 +92,24 @@ public boolean AndroidThunkJava_OGShouldQueueAutomaticBackup()
     return OGExternalBackupStore.shouldQueue(this);
 }
 
-public void AndroidThunkJava_OGQueueAutomaticBackup(String sourcePath, String name)
+public String AndroidThunkJava_OGReserveAutomaticBackup(String sourcePath, String name)
 {
-    OGExternalBackupStore.queue(this, sourcePath, name);
+    return OGExternalBackupStore.reserve(this, sourcePath, name);
+}
+
+public boolean AndroidThunkJava_OGPinAutomaticBackup(String token)
+{
+    return OGExternalBackupStore.pin(token);
+}
+
+public void AndroidThunkJava_OGRefuseAutomaticBackup(String token)
+{
+    OGExternalBackupStore.refuse(token);
+}
+
+public boolean AndroidThunkJava_OGQueueAutomaticBackup(String sourcePath, String name, String token)
+{
+    return OGExternalBackupStore.queue(this, sourcePath, name, token);
 }
 
 public String AndroidThunkJava_OGGetAutomaticBackupState()

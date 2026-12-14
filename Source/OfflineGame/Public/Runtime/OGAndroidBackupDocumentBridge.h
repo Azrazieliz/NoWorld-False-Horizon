@@ -37,7 +37,14 @@ public:
     /** Choose a writable Android SAF tree for rotating external snapshots. */
     static bool ChooseAutomaticBackupFolder(FString& OutError);
     static bool ShouldQueueAutomaticBackup();
-    static bool QueueAutomaticBackup(const FString& SourcePath, const FString& Name, FString& OutError);
+    /** Bind the exact grant and absent staging slot before writing. A
+     * recovered image consumes the attempt without a new SQLite copy. */
+    static bool ReserveAutomaticBackup(const FString& SourcePath,const FString& Name,
+        FString& OutToken,bool& bOutResumed,FString& OutError);
+    static bool PinAutomaticBackup(const FString& Token,FString& OutError);
+    static void RefuseAutomaticBackup(const FString& Token);
+    static bool QueueAutomaticBackup(const FString& SourcePath,const FString& Name,
+        const FString& Token,FString& OutError);
     static FName GetAutomaticBackupState();
 
     /** Manual picker state and user-safe detail. Provider URIs stay in Java. */

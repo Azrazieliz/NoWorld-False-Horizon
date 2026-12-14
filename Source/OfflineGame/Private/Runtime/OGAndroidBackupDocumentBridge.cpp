@@ -256,7 +256,7 @@ bool FOGAndroidBackupDocumentBridge::ChooseAutomaticBackupFolder(FString& OutErr
 {
     OutError.Reset();
 #if PLATFORM_ANDROID
-    return CallPickerMethod("AndroidThunkJava_OGChooseBackupFolder", "()V", {}, OutError);
+    return CallPickerMethod("AndroidThunkJava_OGChooseBackupFolder", "()Z", {}, OutError);
 #else
     OutError = TEXT("Android backup folders are available on Android.");
     return false;
@@ -273,14 +273,63 @@ bool FOGAndroidBackupDocumentBridge::ShouldQueueAutomaticBackup()
 #endif
 }
 
+bool FOGAndroidBackupDocumentBridge::ReserveAutomaticBackup(
+    const FString& SourcePath,const FString& Name,FString& OutToken,bool& bOutResumed,FString& OutError)
+{
+    OutToken.Reset(); bOutResumed=false; OutError.Reset();
+#if PLATFORM_ANDROID
+    FString Result;
+    if (!CallPickerMethod("AndroidThunkJava_OGReserveAutomaticBackup",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        {IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*SourcePath),Name},
+        OutError,&Result)) return false;
+    if (Result.Equals(TEXT("resumed"),ESearchCase::CaseSensitive))
+    {
+        bOutResumed=true;
+        return true;
+    }
+    FGuid Parsed;
+    if (Result.Len()!=32 || !FGuid::ParseExact(Result,EGuidFormats::Digits,Parsed) || !Parsed.IsValid() ||
+        !Parsed.ToString(EGuidFormats::Digits).ToLower().Equals(Result,ESearchCase::CaseSensitive))
+    {
+        OutError=TEXT("Automatic backup needs a verified folder and unused staging slot.");
+        return false;
+    }
+    OutToken=MoveTemp(Result);
+    return true;
+#else
+    OutError=TEXT("Android backup folders are available on Android.");
+    return false;
+#endif
+}
+
+bool FOGAndroidBackupDocumentBridge::PinAutomaticBackup(const FString& Token,FString& OutError)
+{
+#if PLATFORM_ANDROID
+    return CallPickerMethod("AndroidThunkJava_OGPinAutomaticBackup","(Ljava/lang/String;)Z",{Token},OutError);
+#else
+    OutError=TEXT("Android backup folders are available on Android.");
+    return false;
+#endif
+}
+
+void FOGAndroidBackupDocumentBridge::RefuseAutomaticBackup(const FString& Token)
+{
+#if PLATFORM_ANDROID
+    FString Error;
+    if (!Token.IsEmpty()) CallPickerMethod("AndroidThunkJava_OGRefuseAutomaticBackup",
+        "(Ljava/lang/String;)V",{Token},Error);
+#endif
+}
+
 bool FOGAndroidBackupDocumentBridge::QueueAutomaticBackup(
-    const FString& SourcePath, const FString& Name, FString& OutError)
+    const FString& SourcePath,const FString& Name,const FString& Token,FString& OutError)
 {
     OutError.Reset();
 #if PLATFORM_ANDROID
     return CallPickerMethod("AndroidThunkJava_OGQueueAutomaticBackup",
-        "(Ljava/lang/String;Ljava/lang/String;)V",
-        { IFileManager::Get().ConvertToAbsolutePathForExternalAppForRead(*SourcePath), Name }, OutError);
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+        {IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*SourcePath),Name,Token},OutError);
 #else
     OutError = TEXT("Android backup folders are available on Android.");
     return false;

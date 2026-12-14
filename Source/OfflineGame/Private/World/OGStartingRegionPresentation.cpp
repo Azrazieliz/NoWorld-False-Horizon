@@ -8842,11 +8842,13 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 ? TEXT("Automatic backup saved. Change folder...")
                 : AutomaticBackupState == TEXT("writing")
                     ? TEXT("Saving automatic backup...")
-                    : AutomaticBackupState == TEXT("folder_ready")
-                        ? TEXT("Automatic backups enabled. Change folder...")
-                        : AutomaticBackupState == TEXT("backup_failed") || AutomaticBackupState == TEXT("folder_unavailable")
-                            ? TEXT("Backup folder unavailable. Choose another...")
-                            : TEXT("Choose folder for automatic backups...");
+                    : AutomaticBackupState == TEXT("backup_pending")
+                        ? TEXT("Automatic copy waiting. Change folder...")
+                        : AutomaticBackupState == TEXT("folder_ready")
+                            ? TEXT("Automatic backups enabled. Change folder...")
+                            : AutomaticBackupState == TEXT("backup_failed") || AutomaticBackupState == TEXT("folder_unavailable")
+                                ? TEXT("Backup not verified. Choose folder again...")
+                                : TEXT("Choose folder for automatic backups...");
             RecoveryAction(AutomaticBackupLabel, TEXT("OG.Recovery.ChooseFolder"),
                 AutomaticBackupState != TEXT("writing"));
 #endif
