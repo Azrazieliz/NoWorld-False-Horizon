@@ -10,7 +10,7 @@ from pathlib import Path
 import unreal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from native_asset_contract import declared_outputs, validate_motion_settings
+from native_asset_contract import conversion_record, declared_outputs, validate_motion_settings
 from native_production_lock import claim_authorized_worker
 
 
@@ -128,6 +128,16 @@ def import_one(row, scope, project, sources, produced):
     source = Path(row['source']['path'])
     require(str(source) in sources and row['source']['sha256'] == sources[str(source)] and
             digest(source) == row['source']['sha256'], 'Actual import source changed')
+    conversion = conversion_record(row, scope, sources, read)
+
+    def mark_origin(imported):
+        unreal.EditorAssetLibrary.set_metadata_tag(imported, 'NoWorld.SourceSHA256', row['source']['sha256'])
+        if conversion:
+            original = conversion['request']['original']
+            unreal.EditorAssetLibrary.set_metadata_tag(imported, 'NoWorld.OriginalSourceSHA256', original['sha256'])
+            unreal.EditorAssetLibrary.set_metadata_tag(imported, 'NoWorld.OriginalSourceMime', original['mime'])
+            unreal.EditorAssetLibrary.set_metadata_tag(imported, 'NoWorld.ConversionReceiptSHA256', row['conversion']['sha256'])
+
     settings = row['settings']
     kind = row['kind']
     validate_motion_settings(row)
@@ -331,13 +341,13 @@ def import_one(row, scope, project, sources, produced):
     # rigs and physics assets are never saved or silently extended by this job.
     companion_outputs = []
     for companion, path, output_kind in companions:
-        unreal.EditorAssetLibrary.set_metadata_tag(companion, 'NoWorld.SourceSHA256', row['source']['sha256'])
+        mark_origin(companion)
         require(unreal.EditorAssetLibrary.save_loaded_asset(companion, only_if_is_dirty=False), 'Imported skeleton could not be saved')
         filename = project.parent / 'Content' / (path.split('.')[0].removeprefix('/Game/') + '.uasset')
         require(filename.is_file() and not filename.is_symlink(), 'Actual imported skeleton source is unavailable')
         companion_outputs.append(dict(file_pin(filename), asset=path, kind=output_kind,
                                       source=row['source'], settings=settings))
-    unreal.EditorAssetLibrary.set_metadata_tag(asset, 'NoWorld.SourceSHA256', row['source']['sha256'])
+    mark_origin(asset)
     require(unreal.EditorAssetLibrary.save_loaded_asset(asset, only_if_is_dirty=False), 'Native imported asset could not be saved')
     require(digest(source) == row['source']['sha256'], 'Source changed during native import')
     output = project.parent / 'Content' / (package.removeprefix('/Game/') + '.uasset')
@@ -345,6 +355,9 @@ def import_one(row, scope, project, sources, produced):
     result = dict(file_pin(output), asset=expected, kind=kind, source=row['source'], settings=settings)
     if evidence:
         result['native_evidence'] = evidence
+    if conversion:
+        for item in [result] + companion_outputs:
+            item['conversion'] = row['conversion']
     return [result] + companion_outputs
 
 

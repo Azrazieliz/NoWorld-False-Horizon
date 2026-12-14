@@ -1,4 +1,5 @@
 #include "World/OGCivilizationDevelopmentDefinition.h"
+#include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 
 #include "Dom/JsonObject.h"
@@ -77,6 +78,7 @@ bool ReadSettlementGround(IOGWorldStore& Store,const FOGEntityId& Place,int64 Ti
     if (Settlement)
     {
         Settlement->SetBoolField(TEXT("site_supported"),Supported);
+        if (!OGWorldCatchment::Attach(Store,Place,Tick,Settlement,TEXT("terrain"),Error)) return false;
         if (Ground.Receipt.IsValid()) Settlement->SetStringField(TEXT("ground_receipt_id"),Ground.Receipt.ToString());
         else Settlement->RemoveField(TEXT("ground_receipt_id"));
     }

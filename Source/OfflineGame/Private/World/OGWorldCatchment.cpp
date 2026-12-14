@@ -321,7 +321,7 @@ bool OGWorldCatchment::Solve(const FOGWorldConstructionPlanInput& Input,const TA
     Out.Reset();
     auto Graph=MakeShared<FOGWorldDrainageGraph>();
     TMap<FString,OGDrainage::FNetwork> Networks;
-    for (const auto& Node:Nodes) if (Node.Layer==Layer)
+    for (const auto& Node:Nodes) if (Node.Layer==Layer && (!Revisions || Revisions->Contains(Node.LocationId)))
     {
         if (OGDrainage::Cancelled(Cancellation,Error)) return false;
         const auto* Type=Input.Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});

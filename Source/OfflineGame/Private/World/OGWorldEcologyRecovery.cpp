@@ -1,4 +1,5 @@
 #include "World/OGWorldExplorationService.h"
+#include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
@@ -41,7 +42,15 @@ bool EcologyContext(IOGWorldStore& Store,const UOGEcologyHarvestDefinition& Rule
     if (!FOGWorldSurfaceService::ReadSupportAt(Store,Source.Location,At,HabitatSupport,Error)) return false;
     C.Facts->SetBoolField(TEXT("habitat_supported"),HabitatSupport.CanRealize());
     if (HabitatSupport.SupportEpoch.IsValid()) C.Bindings.Add(TEXT("habitat_support_epoch"),HabitatSupport.SupportEpoch);
-    if (!HabitatSupport.CanRealize()) return true;
+    FOGSiteEnvironment HabitatTerrain;
+    if (!OGWorldCatchment::ReadSite(Store,Source.Location,At,HabitatTerrain,Error)) return false;
+    C.Facts->SetBoolField(TEXT("habitat_suitable"),HabitatTerrain.Suitable);
+    if (HabitatTerrain.Facts)
+    {
+        C.Facts->SetObjectField(TEXT("habitat_terrain"),HabitatTerrain.Facts);
+        C.Bindings.Add(TEXT("habitat_environment_epoch"),HabitatTerrain.Epoch);
+    }
+    if (!HabitatSupport.CanRealize() || !HabitatTerrain.Suitable) return true;
     TArray<FString> Candidates=Recovery.DonorSourceIds;
     if (Recovery.bUseConstructedGroupDonors)
     {
@@ -67,10 +76,20 @@ bool EcologyContext(IOGWorldStore& Store,const UOGEcologyHarvestDefinition& Rule
         FOGWorldSiteGround DonorSupport;
         if (!FOGWorldSurfaceService::ReadSupportAt(Store,Donor.Location,At,DonorSupport,Error)) return false;
         if (!DonorSupport.CanRealize()) continue;
+        FOGSiteEnvironment DonorTerrain;
+        if (!OGWorldCatchment::ReadSite(Store,Donor.Location,At,DonorTerrain,Error)) return false;
+        // A living population may leave deteriorating habitat. Its presence
+        // does not imply it can reproduce there or recolonize that same site.
+        if (!DonorTerrain.Suitable && Recovery.Mechanism!=TEXT("migration")) continue;
         auto Candidate=C; Candidate.TargetId=Donor.Id; Candidate.Bindings.Add(TEXT("donor"),Donor.Id);
         if (DonorSupport.SupportEpoch.IsValid()) Candidate.Bindings.Add(TEXT("donor_support_epoch"),DonorSupport.SupportEpoch);
         Candidate.Evidence=MakeShared<FJsonObject>(); Candidate.Evidence->Values=C.Evidence->Values;
         Candidate.Bindings.Add(TEXT("donor_location"),Donor.Location); Candidate.Facts=MakeShared<FJsonObject>(); Candidate.Facts->Values=C.Facts->Values;
+        if (DonorTerrain.Facts)
+        {
+            Candidate.Facts->SetObjectField(TEXT("donor_terrain"),DonorTerrain.Facts);
+            Candidate.Bindings.Add(TEXT("donor_environment_epoch"),DonorTerrain.Epoch);
+        }
         Candidate.Facts->SetObjectField(TEXT("donor_state"),Donor.Payload); Candidate.Facts->SetBoolField(TEXT("has_living_donor"),true);
         Candidate.Facts->SetBoolField(TEXT("donor_habitat_accessible"),DonorHabitat.bPhysicallyAccessible);
         Candidate.Facts->SetStringField(TEXT("donor_population_revision_exact"),LexToString(Donor.PopulationRevision));
@@ -86,7 +105,7 @@ bool EligibleRecovery(IOGWorldStore& Store,const UOGEcologyHarvestDefinition& Ru
     const FOGStrategicRuleContext& C,bool Completion,bool& Eligible,FString& Error)
 {
     Eligible=false;
-    if (!C.Facts->GetBoolField(TEXT("habitat_supported")) ||
+    if (!C.Facts->GetBoolField(TEXT("habitat_supported")) || !C.Facts->GetBoolField(TEXT("habitat_suitable")) ||
         (D.Mechanism==TEXT("regrowth") && !Rule.bHarvestPreservesViability) ||
         (D.Mechanism==TEXT("reproduction") && !Rule.bAllowReproduction) ||
         (D.Mechanism==TEXT("migration") && !Rule.bAllowMigration) ||
@@ -135,18 +154,29 @@ bool WakeDependentRecoveries(IOGWorldStore& Store,const FOGWorldEvent& Receipt,
     const TSharedPtr<FJsonObject>& Payload,int64 At,FString& Error,FOGOptionalPackageHost* Host)
 {
     const bool Migration=Receipt.EventType==TEXT("ecology.source_migrated");
-    const bool Reattached=Receipt.EventType==TEXT("world.site_ground_changed");
+    const bool Environment=Receipt.EventType==TEXT("world.site_environment_changed");
+    const bool Reattached=Environment || Receipt.EventType==TEXT("world.site_ground_changed");
     if (!Migration && !Reattached && Receipt.EventType!=TEXT("ecology.source_established") &&
         Receipt.EventType!=TEXT("ecology.source_recovered")) return true;
     const TCHAR* SourceKey=Migration?TEXT("destination_source_id"):TEXT("source_id");
     const TCHAR* RevisionKey=Migration?TEXT("destination_population_revision_after"):TEXT("source_population_revision_after");
     FString Original; int64 Revision=-1;
+    FOGSiteEnvironment Climate;
     if (Reattached)
     {
-        if (Receipt.PrimaryEntity!=Id(Payload,TEXT("location_id")) || Id(Payload,TEXT("support_epoch_id"))!=Receipt.EventId) return true;
-        FOGWorldSiteGround Ground;
-        if (!FOGWorldSurfaceService::ReadSupportAt(Store,Receipt.PrimaryEntity,At,Ground,Error)) return false;
-        if (Ground.SupportEpoch!=Receipt.EventId || !Ground.CanRealize()) return true;
+        if (Receipt.PrimaryEntity!=Id(Payload,TEXT("location_id"))) return true;
+        if (Environment)
+        {
+            if (!OGWorldCatchment::ReadSite(Store,Receipt.PrimaryEntity,At,Climate,Error)) return false;
+            if (Climate.Receipt!=Receipt.EventId) return true;
+        }
+        else
+        {
+            if (Id(Payload,TEXT("support_epoch_id"))!=Receipt.EventId) return true;
+            FOGWorldSiteGround Ground;
+            if (!FOGWorldSurfaceService::ReadSupportAt(Store,Receipt.PrimaryEntity,At,Ground,Error)) return false;
+            if (Ground.SupportEpoch!=Receipt.EventId || !Ground.CanRealize()) return true;
+        }
         Original=UOGEcologyHarvestDefinition::ConstructedSourceId(Receipt.PrimaryEntity);
     }
     else if (!Payload->TryGetStringField(SourceKey,Original) || !Tick(Payload,RevisionKey,Revision,Error)) return false;
@@ -195,9 +225,10 @@ bool WakeDependentRecoveries(IOGWorldStore& Store,const FOGWorldEvent& Receipt,
         TSharedPtr<FJsonObject> State;
         if (Kind!=TEXT("ecology_recovery") || !Parse(Text,State,Error)) return false;
         const bool Growing=State->GetStringField(TEXT("status"))==TEXT("growing");
-        const TCHAR* EpochKey=OwnWait?TEXT("habitat_support_epoch"):TEXT("donor_support_epoch");
+        const TCHAR* EpochKey=Environment?(OwnWait?TEXT("habitat_environment_epoch"):TEXT("donor_environment_epoch")):
+            (OwnWait?TEXT("habitat_support_epoch"):TEXT("donor_support_epoch"));
         const bool Interrupted=Growing && Reattached && (OwnWait || State->GetStringField(TEXT("donor_source_id"))==Original) &&
-            Id(State,EpochKey)!=Receipt.EventId;
+            Id(State,EpochKey)!=(Environment?Climate.Epoch:Receipt.EventId);
         if (!Interrupted && State->GetStringField(TEXT("status"))!=TEXT("waiting_habitat")) continue;
         int64 Start=0,Due=-1,Updated=0,Sequence=0,Created=0,Epoch=0;
         if (!Tick(State,TEXT("timer_start_tick"),Start,Error) || !Tick(State,TEXT("next_due_tick"),Due,Error) ||
@@ -282,8 +313,11 @@ bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObj
     if (Operation==TEXT("establish"))
     {
         bool Occupied=true,Created=false;
+        FOGSiteEnvironment Environment;
         if (!Payload->TryGetBoolField(TEXT("initial_occupied"),Occupied) ||
-            !FOGEcologySourceState::WriteInitialPopulation(Store,Original,Location,Rule->DefinitionId,Occupied,
+            !OGWorldCatchment::ReadSite(Store,Location,Context.WorldTick,Environment,Error)) return false;
+        if (Occupied && !Environment.Suitable) return true;
+        if (!FOGEcologySourceState::WriteInitialPopulation(Store,Original,Location,Rule->DefinitionId,Occupied,
                 Cause,Context.WorldTick,Source,Created,Error)) return false;
         Results.Add(Source.Id);
         if (!Created) return true;
@@ -388,7 +422,8 @@ bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObj
 bool FOGWorldExplorationService::WatchesEcologyEventType(FName Type)
 { return Type==TEXT("ecology.source_harvested") || Type==TEXT("ecology.source_extracted") || Type==TEXT("ecology.source_migrated") ||
     Type==TEXT("ecology.source_vacancy_created") || Type==TEXT("ecology.source_predated") ||
-    Type==TEXT("ecology.source_established") || Type==TEXT("ecology.source_recovered") || Type==TEXT("world.site_ground_changed"); }
+    Type==TEXT("ecology.source_established") || Type==TEXT("ecology.source_recovered") ||
+    Type==TEXT("world.site_ground_changed") || Type==TEXT("world.site_environment_changed"); }
 
 bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& ReceiptId,int64 At,FString& Error,FOGOptionalPackageHost* Host)
 {
@@ -398,7 +433,8 @@ bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& Receip
     { Error=TEXT("Ecological recovery requires the actual depletion receipt."); return false; }
     if (!WatchesEcologyEventType(Receipt.EventType)) return true;
     TSharedPtr<FJsonObject> P; FString Original;
-    const bool GroundChanged=Receipt.EventType==TEXT("world.site_ground_changed");
+    const bool GroundChanged=Receipt.EventType==TEXT("world.site_ground_changed") ||
+        Receipt.EventType==TEXT("world.site_environment_changed");
     if (!Parse(Receipt.PayloadJson,P,Error) || (!GroundChanged && !P->TryGetStringField(TEXT("source_id"),Original))) return false;
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
@@ -453,6 +489,8 @@ bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& Receip
     PutTick(State,TEXT("donor_population_revision_exact"),DonorRevision);
     Put(State,TEXT("habitat_support_epoch"),C.Bindings.FindRef(TEXT("habitat_support_epoch")));
     Put(State,TEXT("donor_support_epoch"),C.Bindings.FindRef(TEXT("donor_support_epoch")));
+    Put(State,TEXT("habitat_environment_epoch"),C.Bindings.FindRef(TEXT("habitat_environment_epoch")));
+    Put(State,TEXT("donor_environment_epoch"),C.Bindings.FindRef(TEXT("donor_environment_epoch")));
     int64 Due=-1;
     // Admission observes current habitat. No unseen earlier interval is invented.
     if (!ScheduleRecovery(Store,Source.Location,State,At,Eligible?D->RecoveryLocalTicks:D->RetryLocalTicks,Due,Error)) return false;
@@ -497,13 +535,17 @@ bool FOGWorldExplorationService::AdvanceEcologyRecovery(const FOGEntityId& Runti
         const bool SameDonor=!D->bRequiresLivingDonor ||
             (RetainedDonor && Donor==PriorDonor && DonorRevision==PriorRevision);
         const bool Continuous=Id(State,TEXT("habitat_support_epoch"))==C.Bindings.FindRef(TEXT("habitat_support_epoch")) &&
-            (!D->bRequiresLivingDonor || Id(State,TEXT("donor_support_epoch"))==C.Bindings.FindRef(TEXT("donor_support_epoch")));
+            Id(State,TEXT("habitat_environment_epoch"))==C.Bindings.FindRef(TEXT("habitat_environment_epoch")) &&
+            (!D->bRequiresLivingDonor || (Id(State,TEXT("donor_support_epoch"))==C.Bindings.FindRef(TEXT("donor_support_epoch")) &&
+                Id(State,TEXT("donor_environment_epoch"))==C.Bindings.FindRef(TEXT("donor_environment_epoch"))));
         const bool CanComplete=Status==TEXT("growing") && SameDonor && Continuous;
         if (!EligibleRecovery(Store,*Rule,*D,C,CanComplete,Eligible,Error)) return false;
         State->SetStringField(TEXT("donor_source_id"),Donor);
         PutTick(State,TEXT("donor_population_revision_exact"),DonorRevision);
         Put(State,TEXT("habitat_support_epoch"),C.Bindings.FindRef(TEXT("habitat_support_epoch")));
         Put(State,TEXT("donor_support_epoch"),C.Bindings.FindRef(TEXT("donor_support_epoch")));
+        Put(State,TEXT("habitat_environment_epoch"),C.Bindings.FindRef(TEXT("habitat_environment_epoch")));
+        Put(State,TEXT("donor_environment_epoch"),C.Bindings.FindRef(TEXT("donor_environment_epoch")));
         if (!Eligible)
         {
             State->SetStringField(TEXT("status"),TEXT("waiting_habitat"));

@@ -1,4 +1,5 @@
 #include "World/OGWorldConstruction.h"
+#include "OGWorldCatchment.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
 #include "World/OGRealityGraphService.h"
@@ -542,7 +543,7 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
                     !Id(Terrain,TEXT("terrain_location_id"),Parent) || Parent!=Node.ParentLocationId ||
                     !Terrain->TryGetBoolField(TEXT("suitable"),Suitable) || !Suitable)
                 { Error=TEXT("A generated site lost its actual parent catchment or source suitability."); return false; }
-                Site->SetStringField(TEXT("terrain_observation_json"),Node.TerrainObservationJson);
+                if (!OGWorldCatchment::Initialize(Store,Request.RequestId,ReceiptId,Node,Context.WorldTick,Error)) return false;
             }
             TArray<TSharedPtr<FJsonValue>> Tags; for (const auto Tag:Archetype->Tags) Tags.Add(MakeShared<FJsonValueString>(Tag.ToString()));
             Site->SetArrayField(TEXT("tags"),Tags);

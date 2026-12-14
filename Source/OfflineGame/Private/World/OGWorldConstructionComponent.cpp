@@ -1,4 +1,5 @@
 #include "World/OGWorldConstructionComponent.h"
+#include "OGWorldCatchment.h"
 #include "World/OGPackagedEcologySource.h"
 #include "World/OGEcologyHarvest.h"
 #include "Engine/World.h"
@@ -102,6 +103,7 @@ void UOGWorldConstructionComponent::HandleEvents(const TArray<FOGWorldEvent>& Ev
         // is not a geometry mutation. Site actors consume their own feeds.
         if (Event.EventType!=TEXT("world.surface_altered") &&
             Event.EventType!=TEXT("world.site_ground_changed") &&
+            Event.EventType!=TEXT("world.site_environment_changed") &&
             Event.EventType!=TEXT("world.construction_completed")) continue;
         if (Event.PrimaryEntity==ConstructionId || Event.RelatedEntities.Contains(ConstructionId) ||
             Event.PrimaryEntity==Snapshot.Request.ParentLocationId || NativeNodeIndices.Contains(Event.PrimaryEntity))
@@ -151,6 +153,15 @@ bool UOGWorldConstructionComponent::ReadCanonical(FString& Error,bool* LayoutCha
         if (!Ground.CanRealize()) Unsupported.Add(Node.LocationId);
         Node.GroundOffset=Ground.RootOffset;
         Node.GroundReceipt=Ground.Receipt;
+        if (!Node.TerrainObservationJson.IsEmpty())
+        {
+            FOGSiteEnvironment Terrain;
+            if (!OGWorldCatchment::ReadSite(*Store,Node.LocationId,Current->GetCanonicalWorldTick(),Terrain,Error) ||
+                Terrain.Construction!=ConstructionId || Terrain.Parent!=Node.ParentLocationId || !Terrain.Receipt.IsValid())
+            { if (Error.IsEmpty()) Error=TEXT("Native geography requires its actual sampled terrain state."); return false; }
+            Node.TerrainReceipt=Terrain.Receipt;
+            Node.CatchmentCurrentRoot=Terrain.CurrentRoot;
+        }
         if (!Node.PhysicalFrame().IsValid())
         { Error=TEXT("A displaced geographic frame cannot be represented natively."); return false; }
     }

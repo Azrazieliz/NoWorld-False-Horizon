@@ -1,11 +1,44 @@
 """Shared source contract for real skeletal and motion import, without Editor side effects."""
 import math
 import re
+from pathlib import Path
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def conversion_record(row, scope, sources, read_proof):
+    """Keep the original and the bytes given to the importer distinct.
+    All three files are in the independently pinned job inventory."""
+    if 'conversion' not in row:
+        return None
+    binding = row['conversion']
+    original = binding['original']
+    source = row['source']
+    require(len({item['path'] for item in (source, original, binding)}) == 3 and
+            all(item['path'] in sources and item['sha256'] == sources[item['path']]
+                for item in (source, original, binding)), 'Conversion inputs or receipt are not pinned')
+    proof = read_proof(Path(binding['path']), binding['sha256'])
+    request, output = proof['request'], proof['output']
+    require(proof.get('schema') == 'noworld.derived-native-input/1' and
+            proof.get('native_import_verified') is False and proof.get('installer_grant') is False and
+            request['scope'] == scope and request['asset_class'] == row['kind'] and
+            request['settings'] == row['settings'] and request['original'] == original and
+            Path(original['path']).stat().st_size == original['size'] > 0 and
+            output['filename'] == Path(source['path']).name and output['sha256'] == source['sha256'] and
+            Path(source['path']).stat().st_size == output['size'] > 0 and
+            Path(source['path']).parent == Path(binding['path']).parent and
+            isinstance(proof['observed'], dict) and proof['observed'],
+            'Derived input was detached from its original, scope, settings or conversion')
+    formats = {'glb.image/1': ('model/gltf-binary', ('Texture2D',), ('image.png', 'image.jpg')),
+               'glb.material/1': ('model/gltf-binary', ('MaterialInstanceConstant',), ('material.json',)),
+               'flac.pcm-wav/1': ('audio/flac', ('SoundWave',), ('decoded.wav',))}
+    mode = request['conversion']['adapter']
+    require(mode in formats and original['mime'] == formats[mode][0] and row['kind'] in formats[mode][1]
+            and output['filename'] in formats[mode][2], 'Original encoding and derived consumer disagree')
+    return proof
 
 
 def object_path(value):

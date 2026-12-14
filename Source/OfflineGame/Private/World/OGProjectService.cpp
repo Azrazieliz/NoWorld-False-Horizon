@@ -1,4 +1,5 @@
 #include "World/OGProjectService.h"
+#include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 
 #include "Dom/JsonObject.h"
@@ -162,6 +163,9 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
     FOGWorldSiteGround DestinationSupport;
     if (!FOGWorldSurfaceService::ReadSupportAt(Store,ExactDestination,Phase.ResolveWorldTick,DestinationSupport,Error)) return false;
     if (!DestinationSupport.CanRealize()) { Unmet=TEXT("The destination habitat has lost its physical support."); return true; }
+    FOGSiteEnvironment Environment;
+    if (!OGWorldCatchment::ReadSite(Store,ExactDestination,Phase.ResolveWorldTick,Environment,Error)) return false;
+    if (!Environment.Suitable) { Unmet=TEXT("The destination no longer satisfies its habitat conditions."); return true; }
     if (Restoration.Cause == EOGEcologyRestorationCause::PreservedStock)
     {
         if (!Rule->ReintroductionStock.IsValid() || !Plan.Consumes.ContainsByPredicate([&](const auto& Cost)
@@ -802,6 +806,7 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
     if (!FOGWorldSurfaceService::ReadSupportAt(Store,Project.LocationId,Phase.ResolveWorldTick,Site,Error)) return false;
     StrategicContext.Facts=MakeShared<FJsonObject>();
     StrategicContext.Facts->SetBoolField(TEXT("site_supported"),Site.CanRealize());
+    if (!OGWorldCatchment::Attach(Store,Project.LocationId,Phase.ResolveWorldTick,StrategicContext.Facts,TEXT("site_terrain"),Error)) return false;
     if (Site.Receipt.IsValid()) StrategicContext.Bindings.Add(TEXT("site_ground_receipt"),Site.Receipt);
     // Loss of support stops material production and installation, not
     // withdrawal, evacuation or an authored reconstruction consequence.

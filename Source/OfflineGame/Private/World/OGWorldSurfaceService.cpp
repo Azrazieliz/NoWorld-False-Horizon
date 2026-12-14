@@ -1,4 +1,5 @@
 #include "World/OGWorldSurface.h"
+#include "OGWorldCatchment.h"
 #include "World/OGWorldConstruction.h"
 #include "World/OGCivilizationLogisticsService.h"
 #include "OGSovereigntyJson.h"
@@ -330,7 +331,7 @@ bool PropagateGround(IOGWorldStore& Store,const UOGWorldConstructionDefinition& 
         if (!WriteGround(Store,Construction,Child,Source.LocationId,Cause,Prior,Current,Site,Tick,Error)) return false;
         Changed.Add(Child.LocationId,Current);
     }
-    return true;
+    return OGWorldCatchment::Reflow(Store,Definition,Construction,Changed,Cause,Tick,Error);
 }
 }
 

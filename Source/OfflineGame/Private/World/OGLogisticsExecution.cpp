@@ -1,4 +1,5 @@
 #include "World/OGCivilizationLogisticsService.h"
+#include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 #include "World/OGLogisticsManagement.h"
 #include "World/OGTerritoryControlService.h"
@@ -282,6 +283,8 @@ bool RouteGeometry(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,con
     if (!FOGWorldSurfaceService::ReadSupportAt(Store,Route.OriginLocationId,Context.WorldTick,Departure,Error) ||
         !FOGWorldSurfaceService::ReadSupportAt(Store,Route.DestinationLocationId,Context.WorldTick,Arrival,Error)) return false;
     Context.TerritoryId=Origin.TerritoryId;
+    if (!OGWorldCatchment::Attach(Store,Route.OriginLocationId,Context.WorldTick,Context.Facts,TEXT("origin_terrain"),Error) ||
+        !OGWorldCatchment::Attach(Store,Route.DestinationLocationId,Context.WorldTick,Context.Facts,TEXT("destination_terrain"),Error)) return false;
     Context.Facts->SetBoolField(TEXT("origin_supported"),Departure.CanRealize());
     Context.Facts->SetBoolField(TEXT("destination_supported"),Arrival.CanRealize());
     if (Departure.Receipt.IsValid()) Context.Bindings.Add(TEXT("origin_ground_receipt"),Departure.Receipt);

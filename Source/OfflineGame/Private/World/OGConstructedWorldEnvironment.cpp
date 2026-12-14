@@ -147,7 +147,11 @@ bool UOGWorldConstructionComponent::QueryEnvironmentWaterState(const FVector& Po
         if (!Snapshot.Nodes.IsValidIndex(Index) || Snapshot.Nodes[Index].LocationId!=Location) return;
         const auto* Frame=Frames.IsValidIndex(Index)?Frames[Index].Get():nullptr;
         if (!IsValid(Frame) || !Frame->IsRegistered() || !Frame->IsAvailableForWorldPlacement()) return;
-        const FVector Flow=Frame->GetComponentTransform().TransformVectorNoScale(Archetype.WaterCurrentLocalCentimetersPerSecond);
+        // The source current is local to the water constituent. Catchment
+        // flow is measured in construction-root space; never rotate it by
+        // decorative instance orientation or apply mesh scale twice.
+        const FVector Flow=Frame->GetComponentTransform().TransformVectorNoScale(Archetype.WaterCurrentLocalCentimetersPerSecond)
+            +ParentFrame->GetComponentTransform().TransformVectorNoScale(Snapshot.Nodes[Index].CatchmentCurrentRoot);
         if (Flow.ContainsNaN()) return;
         WaterLocation=Location; Out.SurfaceZ=static_cast<float>(Hit.ImpactPoint.Z);
         Out.DepthCentimeters=Archetype.WaterDepthCentimeters;

@@ -15,6 +15,7 @@ import tempfile
 from compile_definitions import digest, pinned_file, read
 from validate import array, cid, integer, obj, require, safe_file, sha, validate_asterion
 from native_collection_dependencies import object_name
+import native_source_conversion as conversion
 
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPTS = ROOT / 'Scripts'
@@ -80,6 +81,10 @@ def read_inputs(spec, plan, imports):
                     (kind == 'asset') == (key[3] == 'native:resource'),
                     'An exported resource and a semantic record have distinct native consumers')
             if kind == 'asset':
+                if 'conversion' in target:
+                    options = obj(target['conversion'], 'explicit native conversion')
+                    if 'tool' in options:
+                        exact_pin(options['tool'])
                 root = sheet.get('asset_root')
                 require(isinstance(root, str) and root.startswith(plan['output_root'] + '/') and
                         re.fullmatch(r'/Game/NoWorld/Packages/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)+', root) and
@@ -194,12 +199,16 @@ def retain_file(source, destination, expected):
     return {'path': str(destination), 'sha256': expected}
 
 
-def bind_asset(entry, target, exported, directory):
+def bind_asset(entry, target, exported, directory, scope, retain_json):
     kind = target['asset_class']
-    require(set(target) <= {'kind', 'asset_class', 'relative_path', 'settings', 'definition_id', 'bind'} and
+    require(set(target) <= {'kind', 'asset_class', 'relative_path', 'settings', 'definition_id', 'bind', 'conversion'} and
             cid(target['definition_id']) and
             re.fullmatch(r'[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', target['relative_path']) and
             isinstance(target['settings'], dict), 'The native import needs an exact path and authored options')
+    if 'conversion' in target:
+        pin, proof, observed = conversion.derive(entry, target, exported, directory, scope, retain_json)
+        return ({'relative_path': target['relative_path'], 'kind': kind, 'settings': target['settings'],
+                 'source': pin, 'conversion': proof}, observed)
     suffix = {('Texture2D', 'image/png'): '.png', ('Texture2D', 'image/jpeg'): '.jpg',
               ('SoundWave', 'audio/wav'): '.wav', ('SoundWave', 'audio/x-wav'): '.wav',
               ('MaterialInstanceConstant', 'application/json'): '.json',
@@ -211,7 +220,7 @@ def bind_asset(entry, target, exported, directory):
     if suffix == '.json':
         require(source_json(pin).get('schema') == 'noworld.material-instance/1',
                 'The retained material must be an actual native material-instance description')
-    return {'relative_path': target['relative_path'], 'kind': kind, 'settings': target['settings'], 'source': pin}
+    return {'relative_path': target['relative_path'], 'kind': kind, 'settings': target['settings'], 'source': pin}, {}
 
 
 def connect_asset(plan, target, asset):
@@ -271,10 +280,14 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
     for row in [*plan['sources'], original, spec, sheet['native_library'], sheet['trusted_keys']]:
         pin(row)
     for tool in (Path(__file__).resolve(), Path(intake.__file__).resolve(), Path(runtime.__file__).resolve(),
-                 PRODUCTION / 'character_package_import.py', receipt):
+                 Path(conversion.__file__).resolve(), PRODUCTION / 'character_package_import.py', receipt):
         pin({'path': str(tool), 'sha256': digest(tool)})
     for job, request in jobs:
         pin(job['intake'])
+        for binding in job['bindings']:
+            options = binding['target'].get('conversion', {})
+            if 'tool' in options:
+                pin(options['tool'])
         for row in [request['source'], *request.get('dependencies', [])]:
             pin(row)
 
@@ -290,7 +303,7 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
     identity = {'source_commit': runtime.REVISION, 'source_tree': runtime.TREE, 'abi': runtime.ABI,
                 'native_library_sha256': sheet['native_library']['sha256'],
                 'trust_file_sha256': sheet['trusted_keys']['sha256'], 'host_receipt_sha256': digest(receipt)}
-    routes, pending = [], []
+    routes, pending, texture_bindings = [], [], []
     for job, request in jobs:
         require(source_json(job['intake']) == request, 'The exact invocation changed before production')
         with tempfile.TemporaryDirectory(prefix='.invocation-', dir=destination) as folder:
@@ -321,6 +334,7 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
                 require(key in actual, 'A requested native record is absent from the actual output')
                 target = binding['target']
                 outputs = []
+                lineage = {}
                 if target['kind'] == 'asset':
                     require(key in resources, 'An object description cannot substitute for exported bytes')
                     if imports is None:
@@ -328,10 +342,21 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
                                    'version': plan['version'], 'output_root': sheet['asset_root'],
                                    'sources': [], 'assets': []}
                     entry, source = resources[key]
-                    asset = bind_asset(entry, target, source, directory)
-                    pin(asset['source'])
-                    if asset['source'] not in imports['sources']:
-                        imports['sources'].append(asset['source'])
+                    asset, observed = bind_asset(entry, target, source, directory, imports['output_root'], retain_json)
+                    import_pins = [asset['source']]
+                    if 'conversion' in asset:
+                        proof = asset['conversion']
+                        import_pins.extend({'path': item['path'], 'sha256': item['sha256']}
+                                           for item in (proof['original'], proof))
+                        if Path(proof['path']) not in evidence:
+                            evidence.append(Path(proof['path']))
+                        lineage = {'conversion_sha256': proof['sha256'], 'original': proof['original']}
+                        if observed.get('required_textures'):
+                            texture_bindings.append(observed['required_textures'])
+                    for item in import_pins:
+                        pin(item)
+                        if item not in imports['sources']:
+                            imports['sources'].append(item)
                     imports['assets'].append(asset)
                     outputs.append((target['definition_id'], object_name(imports['output_root'], asset['relative_path'])))
                     if 'bind' in target:
@@ -352,13 +377,14 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
                     link = {'source_id': producers[key[:2]][0], 'definition_id': definition, 'native_asset': native_path}
                     if link not in links:
                         links.append(link)
-                routes.append({'invocation_sha256': stamp, 'source': binding['object'],
+                routes.append({'invocation_sha256': stamp, 'source': binding['object'], **lineage,
                                'target': target, 'count': count, 'outputs': [list(pair) for pair in outputs]})
             evidence.append(directory / 'receipt.json')
             pin(retain_file(manifest, evidence[-1], stamp))
             intake.sync_directory(directory)
     for target, asset in pending:
         connect_asset(plan, target, asset)
+    conversion.validate_texture_bindings(imports, texture_bindings)
     mapping = {'schema': 'noworld.asterion.native-projection/1', 'package_id': plan['package_id'],
                'version': plan['version'], 'binding': spec, 'consumers': routes, 'published': False,
                'runtime_verified': False, 'installer_grant': False}

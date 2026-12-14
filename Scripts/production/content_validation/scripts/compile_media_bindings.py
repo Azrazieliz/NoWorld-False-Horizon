@@ -1,6 +1,7 @@
 """Bind actual imported recordings and independently authored timed text / face tracks."""
 import hashlib
 import math
+from pathlib import Path
 import re
 import struct
 import wave
@@ -128,7 +129,7 @@ def bind_media(plan, imports, spec, shared_imports=None):
     evidence = []
     for row in array(sheet['bindings'], 'media bindings'):
         require(set(row) <= {'system', 'definition_id', 'selector', 'wave', 'wave_sha256',
-                             'wave_package', 'wave_version',
+                             'wave_package', 'wave_version', 'original_flac_sha256',
                              'captions', 'speech_shapes', 'transcript'}, 'Unknown media binding property')
         system = row['system']
         require(system in TYPES, 'Unsupported native audio consumer')
@@ -144,7 +145,27 @@ def bind_media(plan, imports, spec, shared_imports=None):
         require(library is not None, 'Media must resolve to an actual imported SoundWave')
         asset = one(library['assets'], kind='SoundWave', relative_path=row['wave'])
         source = asset['source']
-        require(row['wave_sha256'] == source['sha256'], 'Alignment belongs to a different recording')
+        lineage = {}
+        if 'original_flac_sha256' in row:
+            from native_source_conversion import pcm_proof
+            conversion = asset['conversion']
+            recording = conversion['original']
+            require(recording['mime'] == 'audio/flac' and recording['sha256'] == row['original_flac_sha256'],
+                    'Timed media does not belong to this original FLAC')
+            for item in (conversion, recording):
+                item_path = pinned_file(item['path'], item['sha256'])
+                require(pins.setdefault(str(item_path), item['sha256']) == item['sha256'],
+                        'Conflicting original media or conversion receipt')
+            proof, stamp = read(Path(conversion['path']))
+            require(stamp == conversion['sha256'] and proof['request']['original'] == recording and
+                    proof['output']['sha256'] == source['sha256'] and
+                    proof['request']['conversion']['adapter'] == 'flac.pcm-wav/1' and
+                    pcm_proof(Path(recording['path']), pinned_file(source['path'], source['sha256']),
+                              proof['request']['conversion']) == proof['observed'],
+                    'The original recording and converted audio no longer share the exact same clock and samples')
+            lineage = {'original_flac_sha256': recording['sha256'], 'conversion_sha256': stamp}
+        require(('wave_sha256' in row or lineage) and row.get('wave_sha256', source['sha256']) == source['sha256'],
+                'Alignment belongs to a different recording')
         original = pinned_file(source['path'], source['sha256'])
         require(pins.setdefault(str(original), source['sha256']) == source['sha256'],
                 'Shared recording has conflicting original source digests')
@@ -171,7 +192,7 @@ def bind_media(plan, imports, spec, shared_imports=None):
         evidence.append({'system': system, 'definition_id': row['definition_id'], 'selector': row['selector'],
                          'wave_package': library['package_id'], 'wave_version': library['version'],
                          'asset': native, 'wave_sha256': source['sha256'], 'frames': frames, 'sample_rate': rate,
-                         'captions': len(event.get('Captions', []))})
+                         'captions': len(event.get('Captions', [])), **lineage})
     require(evidence, 'Empty media binding stage')
     for filename, stamp in pins.items():
         pinned_file(filename, stamp)

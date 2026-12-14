@@ -19,7 +19,13 @@ from seal_artifact_plan import publish_new_json
 
 CONTRACT_PATH = Path(__file__).resolve().parents[1] / 'native' / 'native_asset_contract.py'
 sys.path.insert(0, str(CONTRACT_PATH.parent))
-from native_asset_contract import declared_outputs, validate_motion_settings
+from native_asset_contract import conversion_record, declared_outputs, validate_motion_settings
+
+
+def read_proof(path, stamp):
+    proof, observed = read(path)
+    require(stamp == observed, 'Conversion receipt changed after validation')
+    return proof
 
 
 def load_plan(path):
@@ -38,6 +44,7 @@ def load_plan(path):
         require(str(source) == row['path'] and source not in sources, 'Import sources must have unique absolute paths')
         sources[source] = row['sha256']
     names = set()
+    by_name = {str(source): value for source, value in sources.items()}
     for row in plan['assets']:
         name = row.get('relative_path')
         require(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', name) and
@@ -51,7 +58,8 @@ def load_plan(path):
             names.add(output_name.casefold())
         source = Path(row['source']['path'])
         require(source in sources and row['source']['sha256'] == sources[source],
-                'Each import must reference a byte-pinned original source')
+                'Each import must reference byte-pinned source data')
+        conversion_record(row, plan['output_root'], by_name, read_proof)
         formats = {'Texture2D': {'.png', '.tga', '.jpg', '.jpeg', '.bmp', '.exr'},
                    'SoundWave': {'.wav'}, 'StaticMesh': {'.fbx'}, 'MaterialInstanceConstant': {'.json'},
                    'SkeletalMesh': {'.fbx'}, 'AnimSequence': {'.fbx'}}
@@ -76,6 +84,7 @@ def recover(plan, stamp, receipt, project):
         require(row.get('asset') in expected and row['asset'] not in seen, 'Unknown or duplicate import output')
         path, source_row, kind = expected[row['asset']]
         require(pinned_file(row['path'], row['sha256']) == path and row['kind'] == kind and
+                row.get('conversion') == source_row.get('conversion') and
                 row['source'] == source_row['source'] and row['settings'] == source_row['settings'] and
                 row['bytes'] == str(path.stat().st_size), 'Imported asset differs from its actual source mapping')
         if kind in ('SkeletalMesh', 'AnimSequence'):

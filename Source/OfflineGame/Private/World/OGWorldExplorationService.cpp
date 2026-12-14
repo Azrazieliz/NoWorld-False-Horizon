@@ -1,4 +1,5 @@
 #include "World/OGWorldExplorationService.h"
+#include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGSharedWorldStateService.h"
@@ -78,6 +79,8 @@ bool ExplorationContext(IOGWorldStore& Store,const UOGWorldExplorationDefinition
     FOGWorldSiteGround Departure,Arrival;
     if (!FOGWorldSurfaceService::ReadSupportAt(Store,Origin.LocationId,At,Departure,Error) ||
         !FOGWorldSurfaceService::ReadSupportAt(Store,Target.LocationId,At,Arrival,Error)) return false;
+    if (!OGWorldCatchment::Attach(Store,Origin.LocationId,At,C.Facts,TEXT("origin_terrain"),Error) ||
+        !OGWorldCatchment::Attach(Store,Target.LocationId,At,C.Facts,TEXT("destination_terrain"),Error)) return false;
     C.Facts->SetBoolField(TEXT("origin_supported"),Departure.CanRealize());
     C.Facts->SetBoolField(TEXT("destination_supported"),Arrival.CanRealize());
     if (Departure.Receipt.IsValid()) C.Bindings.Add(TEXT("origin_ground_receipt"),Departure.Receipt);
