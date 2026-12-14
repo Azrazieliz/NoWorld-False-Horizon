@@ -119,23 +119,10 @@ bool FOGRealityGraphService::ResolveLocalDurationDeadline(const FOGEntityId& Loc
     FOGEntityId Reality,TimeDomain;
     if (!ResolveLocationRealityTime(LocationId,StartWorldTick,Reality,TimeDomain,OutError)) return false;
     FOGWorldTimeService Time(Store); const auto Resolver=FOGStrategicRuleExecution::CalendarResolver(CalendarResolver);
-    int64 Low=StartWorldTick,High=StartWorldTick,Step=1; bool Elapsed=false;
-    while (!Elapsed)
-    {
-        if (High==MAX_int64) { OutError=TEXT("Local calendar duration has no representable canonical deadline."); return false; }
-        High=Step>MAX_int64-High?MAX_int64:High+Step;
-        if (!Time.HasCalendarDuration(TimeDomain,StartWorldTick,High,DurationKind,DurationCount,
-            bStrictlyMoreThan,Resolver,Elapsed,OutError)) return false;
-        if (!Elapsed) { Low=High; Step=Step>MAX_int64/2?MAX_int64:Step*2; }
-    }
-    while (High-Low>1)
-    {
-        const int64 Middle=Low+(High-Low)/2;
-        if (!Time.HasCalendarDuration(TimeDomain,StartWorldTick,Middle,DurationKind,DurationCount,
-            bStrictlyMoreThan,Resolver,Elapsed,OutError)) return false;
-        if (Elapsed) High=Middle; else Low=Middle;
-    }
-    OutDeadline=High; return true;
+    if (StartWorldTick==MAX_int64)
+    { OutError=TEXT("Local calendar duration has no representable canonical deadline."); return false; }
+    return Time.ResolveCalendarDeadline(TimeDomain,StartWorldTick,StartWorldTick+1,DurationKind,DurationCount,
+        bStrictlyMoreThan,Resolver,OutDeadline,OutError);
 }
 
 bool FOGRealityGraphService::AdmitTerritorialGeography(const FOGContentId& DefinitionId,int64 WorldTick,FString& OutError)

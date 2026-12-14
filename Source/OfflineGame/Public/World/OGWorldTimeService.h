@@ -64,6 +64,12 @@ public:
         FName DurationKind, int32 DurationCount, bool bStrictlyMoreThan,
         const FOGCalendarElapsedResolver& Resolver, bool& bOutElapsed, FString& OutError) const;
 
+    /** First provable elapsed boundary no earlier than Earliest. The start
+     * still owns the history; Earliest cannot manufacture a new origin. */
+    bool ResolveCalendarDeadline(const FOGEntityId& TimeDomainId,int64 Start,int64 Earliest,
+        FName DurationKind,int32 DurationCount,bool bStrictlyMoreThan,
+        const FOGCalendarElapsedResolver& Resolver,int64& OutDeadline,FString& OutError) const;
+
     bool HasStrictlyMoreThanCalendarDuration(
         const FOGEntityId& TimeDomainId,
         int64 StartCanonicalWorldTick,
@@ -75,6 +81,11 @@ public:
         FString& OutError) const;
 
 private:
+    bool FindProvenCalendarTick(const FOGEntityId& TimeDomainId,int64 StartCanonicalWorldTick,
+        int64 Earliest,int64 EndCanonicalWorldTick,FName DurationKind,int32 DurationCount,bool bStrictlyMoreThan,
+        const FOGCalendarElapsedResolver& Resolver,TOptional<int64>& OutTick,FString& OutError) const;
+    static bool EvaluateCalendar(const FOGCalendarElapsedQuery& Query,const FOGCalendarElapsedResolver& Resolver,
+        bool& bOutElapsed,FString& OutError);
     bool BuildHistoricalDomainChain(const FOGEntityId& TimeDomainId,int64 CanonicalTick,
         TArray<FOGTimeDomainRecord>& OutRootToLeaf,int64& NextKnownTick,FString& OutError) const;
     static bool ProjectDomainChain(const TArray<FOGTimeDomainRecord>& Chain,int64 CanonicalTick,

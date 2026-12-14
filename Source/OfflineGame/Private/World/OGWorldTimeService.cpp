@@ -140,6 +140,17 @@ bool FOGWorldTimeService::BuildHistoricalDomainChain(const FOGEntityId& TimeDoma
         if (MappingTick==INDEX_NONE || MappingTick>CanonicalTick)
         {
             NextKnownTick=MappingTick;
+            // A child can move to a known lineage sooner than its current
+            // missing parent becomes observable. Only resume at a recorded
+            // change; the unknown interval contributes no elapsed time.
+            for (const auto& Child:OutRootToLeaf)
+            {
+                TOptional<int64> Change;
+                if (!Store.TryReadNextTimeDomainMappingTick(Child.TimeDomainId,CanonicalTick,Change,OutError))
+                { OutRootToLeaf.Reset(); return false; }
+                if (Change.IsSet() && (NextKnownTick==INDEX_NONE || Change.GetValue()<NextKnownTick))
+                    NextKnownTick=Change.GetValue();
+            }
             OutRootToLeaf.Reset();
             return true;
         }
@@ -325,11 +336,33 @@ bool FOGWorldTimeService::HasCalendarDuration(
     const FOGCalendarElapsedResolver& Resolver, bool& bOutElapsed, FString& OutError) const
 {
     bOutElapsed = false;
+    TOptional<int64> Boundary;
+    if (!FindProvenCalendarTick(TimeDomainId,StartCanonicalWorldTick,EndCanonicalWorldTick,EndCanonicalWorldTick,
+        DurationKind,DurationCount,bStrictlyMoreThan,Resolver,Boundary,OutError)) return false;
+    bOutElapsed=Boundary.IsSet();
+    return true;
+}
+
+bool FOGWorldTimeService::ResolveCalendarDeadline(const FOGEntityId& TimeDomainId,int64 Start,int64 Earliest,
+    FName DurationKind,int32 DurationCount,bool bStrictlyMoreThan,
+    const FOGCalendarElapsedResolver& Resolver,int64& OutDeadline,FString& OutError) const
+{
+    TOptional<int64> Boundary;
+    if (!FindProvenCalendarTick(TimeDomainId,Start,Earliest,MAX_int64,DurationKind,DurationCount,
+        bStrictlyMoreThan,Resolver,Boundary,OutError)) return false;
+    if (!Boundary.IsSet())
+    { OutError=TEXT("Local calendar duration has no representable proven canonical deadline."); return false; }
+    OutDeadline=Boundary.GetValue(); return true;
+}
+
+bool FOGWorldTimeService::FindProvenCalendarTick(const FOGEntityId& TimeDomainId,int64 StartCanonicalWorldTick,
+    int64 Earliest,int64 EndCanonicalWorldTick,FName DurationKind,int32 DurationCount,bool bStrictlyMoreThan,
+    const FOGCalendarElapsedResolver& Resolver,TOptional<int64>& OutTick,FString& OutError) const
+{
+    OutTick.Reset();
     OutError.Reset();
 
-    if (StartCanonicalWorldTick < 0 ||
-        EndCanonicalWorldTick <
-            StartCanonicalWorldTick ||
+    if (StartCanonicalWorldTick < 0 || Earliest<StartCanonicalWorldTick || EndCanonicalWorldTick<Earliest ||
         DurationKind.IsNone() ||
         DurationCount <= 0)
     {
@@ -357,20 +390,67 @@ bool FOGWorldTimeService::HasCalendarDuration(
     int64 StartLocalTick=0;
     if (!ProjectDomainChain(Chain,Cursor,StartLocalTick,OutError)) return false;
     FOGContentId CalendarId=Chain.Last().CalendarId;
-    while (Cursor<EndCanonicalWorldTick)
+    for (;;)
     {
         TOptional<int64> Boundary;
-        for (const auto& Domain:Chain)
+        if (Cursor<EndCanonicalWorldTick) for (const auto& Domain:Chain)
         {
             TOptional<int64> Change;
             if (!Store.TryReadNextTimeDomainMappingTick(Domain.TimeDomainId,Cursor,Change,OutError)) return false;
             if (Change.IsSet() && Change.GetValue()<=EndCanonicalWorldTick &&
                 (!Boundary.IsSet() || Change.GetValue()<Boundary.GetValue())) Boundary=Change.GetValue();
         }
-        if (!Boundary.IsSet()) break;
-        const int64 OldBoundary=Boundary.GetValue();
-        if (OldBoundary<=Cursor)
+        if (Boundary.IsSet() && Boundary.GetValue()<=Cursor)
         { OutError=TEXT("Retained Time Domain history is not strictly ordered."); return false; }
+        const int64 Last=Boundary.IsSet()?Boundary.GetValue()-1:EndCanonicalWorldTick;
+        if (Last>=Earliest)
+        {
+            if (!CalendarId.IsValid())
+            { OutError=TEXT("Calendar-duration query requires an authored calendar."); return false; }
+            FOGCalendarElapsedQuery Query;
+            Query.CalendarId=CalendarId; Query.StartLocalTick=StartLocalTick;
+            Query.DurationKind=DurationKind; Query.DurationCount=DurationCount;
+            Query.bStrictlyMoreThan=bStrictlyMoreThan;
+            // A calendar predicate is monotone only inside one retained
+            // mapping. No SQL or mutable ancestry is re-read by the probes.
+            const auto Probe=[&](int64 At,bool& Reached,FString& ProjectionError)
+            {
+                ProjectionError.Reset(); Reached=false;
+                if (!ProjectDomainChain(Chain,At,Query.EndLocalTick,ProjectionError)) return true;
+                return EvaluateCalendar(Query,Resolver,Reached,OutError);
+            };
+            int64 Low=FMath::Max(Cursor,Earliest);
+            bool Reached=false; FString ProjectionError;
+            if (!Probe(Low,Reached,ProjectionError)) return false;
+            if (!ProjectionError.IsEmpty()) { OutError=MoveTemp(ProjectionError); return false; }
+            if (Reached) { OutTick=Low; return true; }
+            int64 Step=1;
+            while (Low<Last)
+            {
+                int64 High=Step>Last-Low ? Last : Low+Step;
+                if (!Probe(High,Reached,ProjectionError)) return false;
+                if (!Reached && ProjectionError.IsEmpty())
+                {
+                    Low=High; Step=Step>MAX_int64/2 ? MAX_int64 : Step*2;
+                    continue;
+                }
+                // An overflowing probe can bracket a valid earlier result.
+                // Narrow it, but never accept overflow as elapsed time.
+                FString UpperError=MoveTemp(ProjectionError);
+                while (High-Low>1)
+                {
+                    const int64 Middle=Low+(High-Low)/2;
+                    if (!Probe(Middle,Reached,ProjectionError)) return false;
+                    if (Reached || !ProjectionError.IsEmpty())
+                    { High=Middle; UpperError=MoveTemp(ProjectionError); }
+                    else Low=Middle;
+                }
+                if (!UpperError.IsEmpty()) { OutError=MoveTemp(UpperError); return false; }
+                OutTick=High; return true;
+            }
+        }
+        if (!Boundary.IsSet()) return true;
+        const int64 OldBoundary=Boundary.GetValue();
         int64 BoundaryLocal=0,ReopenedLocal=0;
         if (!ProjectDomainChain(Chain,OldBoundary,BoundaryLocal,OutError)) return false;
         TArray<FOGTimeDomainRecord> Reopened;
@@ -387,21 +467,11 @@ bool FOGWorldTimeService::HasCalendarDuration(
         }
         Chain=MoveTemp(Reopened);
     }
-    if (!CalendarId.IsValid())
-    { OutError=TEXT("Calendar-duration query requires an authored calendar."); return false; }
-    int64 EndLocalTick=0;
-    if (!ProjectDomainChain(Chain,EndCanonicalWorldTick,EndLocalTick,OutError)) return false;
+}
 
-    FOGCalendarElapsedQuery Query;
-    Query.CalendarId=CalendarId;
-    Query.StartLocalTick=StartLocalTick;
-    Query.EndLocalTick=EndLocalTick;
-    Query.DurationKind =
-        DurationKind;
-    Query.DurationCount =
-        DurationCount;
-    Query.bStrictlyMoreThan = bStrictlyMoreThan;
-
+bool FOGWorldTimeService::EvaluateCalendar(const FOGCalendarElapsedQuery& Query,const FOGCalendarElapsedResolver& Resolver,
+    bool& bOutElapsed,FString& OutError)
+{
     if (Resolver) return Resolver(Query, bOutElapsed, OutError);
 
     // Reuse the installed immutable definition for this exact projected ID.
