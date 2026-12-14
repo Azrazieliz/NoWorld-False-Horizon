@@ -29,6 +29,19 @@ FString ColumnText(sqlite3_stmt* Statement,int32 Column)
     const auto* Bytes=sqlite3_column_text(Statement,Column);
     return Bytes ? FString(UTF8_TO_TCHAR(reinterpret_cast<const char*>(Bytes))) : FString();
 }
+
+bool HoldsReady(sqlite3* Database,const FOGCanonicalReadStamp& Stamp)
+{
+    sqlite3_stmt* Epoch=nullptr;
+    if (sqlite3_prepare_v2(Database,
+        "SELECT stamp FROM temp.nw_wake_epoch WHERE singleton=1 AND holds_ready=1 AND invalidation IN (0,1);",
+        -1,&Epoch,nullptr)!=SQLITE_OK) return false;
+    const FString Prefix=LexToString(Stamp.DatabaseEpoch)+TEXT(":")+LexToString(Stamp.DataVersion)+TEXT(":");
+    const bool Ready=sqlite3_step(Epoch)==SQLITE_ROW &&
+        ColumnText(Epoch,0).StartsWith(Prefix,ESearchCase::CaseSensitive);
+    sqlite3_finalize(Epoch);
+    return Ready;
+}
 constexpr const TCHAR* Dirty=
     TEXT("INSERT INTO nw_wake(kind,subject,dirty,wake,local_time) VALUES(NEW.kind,NEW.id,1,-1,0) ")
     TEXT("ON CONFLICT(kind,subject) DO UPDATE SET dirty=1 WHERE dirty=0;");
@@ -74,6 +87,7 @@ constexpr FHook Hooks[]={
     {TEXT("entity_remove"),TEXT("DELETE ON main.entities"),TEXT(""),
         TEXT("DELETE FROM nw_wake WHERE kind=OLD.kind AND subject=OLD.id; ")
         TEXT("DELETE FROM nw_work_hold WHERE project=OLD.id AND OLD.kind COLLATE NOCASE='project'; ")
+        TEXT("DELETE FROM nw_force_hold WHERE operation=OLD.id AND OLD.kind COLLATE NOCASE='military_operation'; ")
         TEXT("UPDATE nw_wake_epoch SET invalidation=1 WHERE invalidation=0 AND OLD.kind COLLATE NOCASE='location_reality_binding';")},
     {TEXT("identity_change"),TEXT("UPDATE OF id,kind,created_world_tick ON main.entities"),
         TEXT("OLD.id IS NOT NEW.id OR OLD.kind IS NOT NEW.kind OR OLD.created_world_tick IS NOT NEW.created_world_tick"),Rebuild},
@@ -109,6 +123,9 @@ FString Installation()
         TEXT("CREATE INDEX temp.nw_by_territory ON nw_wake(territory_ref) WHERE dirty=0 AND territory_ref IS NOT NULL;")
         TEXT("CREATE TEMP TABLE nw_work_hold(project TEXT NOT NULL,item TEXT NOT NULL,PRIMARY KEY(project,item)) WITHOUT ROWID;")
         TEXT("CREATE INDEX temp.nw_work_by_item ON nw_work_hold(item,project);")
+        TEXT("CREATE TEMP TABLE nw_force_hold(operation TEXT NOT NULL,kind INTEGER NOT NULL,scope_id TEXT NOT NULL,")
+        TEXT("PRIMARY KEY(operation,kind,scope_id)) WITHOUT ROWID;")
+        TEXT("CREATE INDEX temp.nw_force_by_scope ON nw_force_hold(kind,scope_id,operation);")
         TEXT("CREATE TEMP TABLE nw_wake_epoch(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stamp TEXT NOT NULL,")
         TEXT("invalidation INTEGER NOT NULL,observed INTEGER NOT NULL,holds_ready INTEGER NOT NULL);")
         TEXT("INSERT INTO temp.nw_wake_epoch VALUES(1,'',2,-1,0);");
@@ -178,7 +195,8 @@ bool FOGSQLiteWorldStore::RetireStrategicDiscovery(FString& Error) const
     for (const auto& Dependency:OGStrategicDiscovery::DomainDependencies)
         for (const TCHAR* Suffix:{TEXT("insert"),TEXT("update"),TEXT("remove")})
             Sql+=FString::Printf(TEXT("DROP TRIGGER IF EXISTS temp.nw_domain_%s_%s;"),Dependency.Table,Suffix);
-    Sql+=TEXT("DROP TABLE IF EXISTS temp.nw_wake; DROP TABLE IF EXISTS temp.nw_work_hold; DROP TABLE IF EXISTS temp.nw_wake_epoch;");
+    Sql+=TEXT("DROP TABLE IF EXISTS temp.nw_wake; DROP TABLE IF EXISTS temp.nw_work_hold; ")
+         TEXT("DROP TABLE IF EXISTS temp.nw_force_hold; DROP TABLE IF EXISTS temp.nw_wake_epoch;");
     return ExecuteSql(Sql,Error);
 }
 
@@ -220,7 +238,7 @@ bool FOGSQLiteWorldStore::PrepareStrategicDiscovery(int64 At,int64 DefinitionRev
         // The second military/shipment/gacha pass cannot certify that the
         // remaining kinds have been revisited. Leave full invalidation armed.
         if (!bCompletePass) return true;
-        if (!ExecuteSql(TEXT("DELETE FROM temp.nw_wake; DELETE FROM temp.nw_work_hold;"),Error)) return false;
+        if (!ExecuteSql(TEXT("DELETE FROM temp.nw_wake; DELETE FROM temp.nw_work_hold; DELETE FROM temp.nw_force_hold;"),Error)) return false;
         sqlite3_stmt* Reset=nullptr;
         if (sqlite3_prepare_v2(Database,"UPDATE temp.nw_wake_epoch SET stamp=?1,invalidation=0,observed=?2,holds_ready=0 WHERE singleton=1;",-1,&Reset,nullptr)!=SQLITE_OK)
         { Error=LastError(TEXT("Prepare strategic epoch reset")); return false; }
@@ -358,15 +376,7 @@ bool FOGSQLiteWorldStore::ListWorkReservationCandidates(const FOGEntityId& Item,
         !(bTransactionActive?TryGetActiveTransactionReadStamp(Before):TryGetCanonicalReadStamp(Before))) return Full();
     // Not all stores have attached strategy yet. Never assume an absent,
     // partly populated or externally invalidated TEMP index is an empty one.
-    sqlite3_stmt* Epoch=nullptr;
-    if (sqlite3_prepare_v2(Database,
-        "SELECT stamp FROM temp.nw_wake_epoch WHERE singleton=1 AND holds_ready=1 AND invalidation IN (0,1);",
-        -1,&Epoch,nullptr)!=SQLITE_OK) return Full();
-    const FString Prefix=LexToString(Before.DatabaseEpoch)+TEXT(":")+LexToString(Before.DataVersion)+TEXT(":");
-    const bool Ready=sqlite3_step(Epoch)==SQLITE_ROW &&
-        OGStrategicDiscovery::ColumnText(Epoch,0).StartsWith(Prefix,ESearchCase::CaseSensitive);
-    sqlite3_finalize(Epoch);
-    if (!Ready) return Full();
+    if (!OGStrategicDiscovery::HoldsReady(Database,Before)) return Full();
     // A Project may reserve another item inside the current savepoint, before
     // the next strategic boundary. Every such dirty row joins the current set
     // regardless of the previous projection. All candidates use typed re-read.
@@ -394,5 +404,141 @@ bool FOGSQLiteWorldStore::ListWorkReservationCandidates(const FOGEntityId& Item,
     if (!Ok) { Out.Reset(); Error=LastError(TEXT("Read Project reservation candidates")); return false; }
     FOGCanonicalReadStamp After;
     if (Legacy || (!bTransactionActive && (!TryGetCanonicalReadStamp(After) || Before!=After))) return Full();
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ObserveMilitaryBindings(const FOGEntityId& Operation,const TArray<FOGEntityId>& Forces,
+    const FOGEntityId& Site,bool bUnclassified,FString& Error)
+{
+    if (!Database || !bCanonicalWritableConnection || !bTransactionActive || sqlite3_get_autocommit(Database) || !Operation.IsValid())
+    { Error=TEXT("Military observation requires its canonical write scope."); return false; }
+    sqlite3_stmt* Statement=nullptr;
+    const auto Subject=Operation.ToString();
+    if (sqlite3_prepare_v2(Database,"DELETE FROM temp.nw_force_hold WHERE operation=?1;",-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare military observation replacement")); return false; }
+    const bool Cleared=OGStrategicDiscovery::Bind(Statement,1,Subject) && sqlite3_step(Statement)==SQLITE_DONE;
+    sqlite3_finalize(Statement);
+    if (!Cleared) { Error=LastError(TEXT("Replace military observations")); return false; }
+    if (!bUnclassified && Forces.IsEmpty() && !Site.IsValid()) return true;
+    if (sqlite3_prepare_v2(Database,
+        "INSERT INTO temp.nw_force_hold(operation,kind,scope_id) VALUES(?1,?2,?3) "
+        "ON CONFLICT(operation,kind,scope_id) DO NOTHING;",-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare military observation")); return false; }
+    const auto Record=[&](int Kind,const FString& Scope)
+    {
+        return sqlite3_bind_int(Statement,2,Kind)==SQLITE_OK && OGStrategicDiscovery::Bind(Statement,3,Scope) &&
+            sqlite3_step(Statement)==SQLITE_DONE && sqlite3_reset(Statement)==SQLITE_OK;
+    };
+    bool Ok=OGStrategicDiscovery::Bind(Statement,1,Subject);
+    // 0: uncertain shape (all readers); 1: reserved force; 2: paid site.
+    if (bUnclassified) Ok=Ok && Record(0,TEXT("*"));
+    else
+    {
+        for (const auto& Army:Forces) Ok=Ok && Army.IsValid() && Record(1,Army.ToString());
+        if (Site.IsValid()) Ok=Ok && Record(2,Site.ToString());
+    }
+    sqlite3_finalize(Statement);
+    if (!Ok) { Error=LastError(TEXT("Observe military bindings")); return false; }
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ListMilitaryCandidates(bool bContact,const TArray<FOGEntityId>& Subjects,
+    TArray<FOGEntityId>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    const auto Full=[&](){return ListEntityIdsByKind(TEXT("military_operation"),Out,Error);};
+    FOGCanonicalReadStamp Before;
+    if (Subjects.IsEmpty() || !Database || !bCanonicalWritableConnection || bReadOnlyImage ||
+        !(bTransactionActive?TryGetActiveTransactionReadStamp(Before):TryGetCanonicalReadStamp(Before)) ||
+        !OGStrategicDiscovery::HoldsReady(Database,Before)) return Full();
+
+    TSet<FOGEntityId> Candidates;
+    bool Legacy=false;
+    const auto Read=[&](sqlite3_stmt* Query)
+    {
+        for (;;)
+        {
+            const int32 Step=sqlite3_step(Query);
+            if (Step==SQLITE_DONE) return true;
+            if (Step!=SQLITE_ROW) return false;
+            const auto Text=OGStrategicDiscovery::ColumnText(Query,0);
+            FGuid Guid;
+            if (!FGuid::ParseExact(Text,EGuidFormats::DigitsWithHyphensLower,Guid) ||
+                !Guid.IsValid() || FOGEntityId(Guid).ToString()!=Text)
+            { Legacy=true; return true; }
+            Candidates.Add(FOGEntityId(Guid));
+        }
+    };
+    sqlite3_stmt* Query=nullptr;
+    // Include every changed operation (even in a nested savepoint) before
+    // its next synchronization. A stale hit will fail the typed rejoin.
+    if (sqlite3_prepare_v2(Database,
+        "SELECT operation FROM temp.nw_force_hold WHERE kind=0 UNION ALL "
+        "SELECT subject FROM temp.nw_wake INDEXED BY nw_ready WHERE kind='military_operation' AND dirty=1;",
+        -1,&Query,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare changed military observations")); return false; }
+    bool Ok=Read(Query);
+    sqlite3_finalize(Query);
+    if (!Ok) { Error=LastError(TEXT("Read changed military observations")); return false; }
+    if (Legacy) return Full();
+    TSet<FOGEntityId> Scopes;
+    if (bContact)
+    {
+        // Most battles have no potential strategic overlap. Only look up
+        // the roster's actual current presence keys if a paid site exists.
+        if (sqlite3_prepare_v2(Database,"SELECT 1 FROM temp.nw_force_hold WHERE kind=2 LIMIT 1;",-1,&Query,nullptr)!=SQLITE_OK)
+        { Error=LastError(TEXT("Prepare military contact admission")); return false; }
+        const int32 Present=sqlite3_step(Query);
+        sqlite3_finalize(Query);
+        if (Present!=SQLITE_ROW && Present!=SQLITE_DONE) { Error=LastError(TEXT("Read military contact admission")); return false; }
+        if (Present==SQLITE_ROW)
+        {
+            if (sqlite3_prepare_v2(Database,"SELECT location_entity_id FROM world_presence WHERE entity_id=?1;",
+                -1,&Query,nullptr)!=SQLITE_OK)
+            { Error=LastError(TEXT("Prepare potential campaign sites")); return false; }
+            for (const auto& Unit:Subjects)
+            {
+                if (!Unit.IsValid()) { Legacy=true; break; }
+                if (!OGStrategicDiscovery::Bind(Query,1,Unit.ToString())) { Ok=false; break; }
+                const int32 Step=sqlite3_step(Query);
+                if (Step==SQLITE_ROW)
+                {
+                    FGuid Guid;
+                    if (!FGuid::Parse(OGStrategicDiscovery::ColumnText(Query,0),Guid) || !Guid.IsValid())
+                    { Legacy=true; break; }
+                    Scopes.Add(FOGEntityId(Guid));
+                }
+                else if (Step!=SQLITE_DONE) { Ok=false; break; }
+                if (sqlite3_reset(Query)!=SQLITE_OK) { Ok=false; break; }
+            }
+            sqlite3_finalize(Query);
+            if (!Ok) { Error=LastError(TEXT("Read potential campaign sites")); return false; }
+            if (Legacy) return Full();
+        }
+    }
+    else for (const auto& Force:Subjects)
+    {
+        if (!Force.IsValid()) return Full();
+        Scopes.Add(Force);
+    }
+    if (!Scopes.IsEmpty())
+    {
+        if (sqlite3_prepare_v2(Database,"SELECT operation FROM temp.nw_force_hold WHERE kind=?1 AND scope_id=?2;",
+            -1,&Query,nullptr)!=SQLITE_OK)
+        { Error=LastError(TEXT("Prepare scoped military candidates")); return false; }
+        Ok=sqlite3_bind_int(Query,1,bContact?2:1)==SQLITE_OK;
+        for (const auto& Scope:Scopes)
+        {
+            if (!Ok || Legacy) break;
+            Ok=OGStrategicDiscovery::Bind(Query,2,Scope.ToString()) && Read(Query) && sqlite3_reset(Query)==SQLITE_OK;
+        }
+        sqlite3_finalize(Query);
+        if (!Ok) { Error=LastError(TEXT("Read scoped military candidates")); return false; }
+        if (Legacy) return Full();
+    }
+    FOGCanonicalReadStamp After;
+    if (!bTransactionActive && (!TryGetCanonicalReadStamp(After) || Before!=After)) return Full();
+    Out=Candidates.Array();
+    Out.Sort([](const auto& L,const auto& R){return L.ToString()<R.ToString();});
     return true;
 }

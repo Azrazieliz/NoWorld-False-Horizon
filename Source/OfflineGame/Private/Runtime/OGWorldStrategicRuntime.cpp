@@ -347,6 +347,34 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         // That includes a deferred offline action protecting HistoricalWork.
         int64 Wake=bOutstanding?Due:INDEX_NONE;
         bool bReproject=false;
+        if (Kind==TEXT("military_operation"))
+        {
+            // Only project what the two military readers actually use.
+            // Never project a commander list, authority, position, outcome,
+            // payment or opponent: every one can change independently.
+            FString Status;
+            bool Unknown=!State->TryGetStringField(TEXT("status"),Status);
+            TArray<FOGEntityId> Forces;
+            FOGEntityId Site;
+            if (Status==TEXT("active") || Status==TEXT("awaiting_phase") || Status==TEXT("awaiting_outcome"))
+            {
+                const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+                if (!State->TryGetArrayField(TEXT("army_ids"),Rows) || !Rows || Rows->IsEmpty()) Unknown=true;
+                else for (const auto& Row:*Rows)
+                {
+                    FString Text; FGuid Guid;
+                    if (!Row || Row->Type!=EJson::String || !Row->TryGetString(Text) ||
+                        !FGuid::Parse(Text,Guid) || !Guid.IsValid()) { Unknown=true; break; }
+                    Forces.Emplace(Guid);
+                }
+                if (Status!=TEXT("awaiting_phase") && Id(State,TEXT("phase_admission_receipt_id")).IsValid())
+                    Site=Id(State,TEXT("location_id"));
+            }
+            else if (Status!=TEXT("awaiting_command") && Status!=TEXT("completed") &&
+                Status!=TEXT("refused") && Status!=TEXT("interrupted")) Unknown=true;
+            if ((bIncremental || Unknown || !Forces.IsEmpty()) &&
+                !Store.ObserveMilitaryBindings(Subject,Forces,Site,Unknown,Error)) return false;
+        }
         if (Kind==TEXT("military_operation") || Kind==TEXT("logistics_shipment"))
             bReproject=Due>=0;
         else if (Kind==TEXT("individual_autonomy") || Kind==TEXT("individual_transition") ||
@@ -542,6 +570,8 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
             !Store.ObserveProjectRetentions(ProjectId,Retained,Unclassified,Error)) return false;
         return ObserveTyped(TEXT("project"),ProjectId,bDynamic?0:INDEX_NONE);
     })) return false;
+    // Both the military Scan and the typed Project pass must finish before
+    // either reservation reader can treat a cold projection as complete.
     if (!bIncremental && !Store.CompleteProjectRetentionPass(Error)) return false;
     if (!VisitTyped(TEXT("civilization_state"),[&](const FOGEntityId& Civilization)
     {

@@ -8,6 +8,28 @@
 #include "World/OGMilitaryExecutionDefinition.h"
 #include "World/OGRealityGraphService.h"
 
+/** Only this internal reader can request candidate operation identities.
+ * The existing military services re-read every matching full record. */
+struct FOGMilitaryCandidateReader
+{
+    static bool ForCommitments(IOGWorldStore& Store,const TArray<FOGArmyRecord>& Forces,
+        TArray<FOGEntityId>& Out,FString& Error)
+    {
+        TArray<FOGEntityId> Ids;
+        Ids.Reserve(Forces.Num());
+        for (const auto& Army:Forces) Ids.Add(Army.ArmyId);
+        return Store.ListMilitaryCandidates(false,Ids,Out,Error);
+    }
+
+    static bool ForEncounter(IOGWorldStore& Store,const TMap<FOGEntityId,int32>& Teams,
+        TArray<FOGEntityId>& Out,FString& Error)
+    {
+        TArray<FOGEntityId> Ids;
+        Teams.GetKeys(Ids);
+        return Store.ListMilitaryCandidates(true,Ids,Out,Error);
+    }
+};
+
 namespace OGMilitaryLogistics
 {
 inline FString Json(const TSharedPtr<FJsonObject>& Object)

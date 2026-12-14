@@ -884,6 +884,13 @@ private:
      * inspect each current active Project with its own exact exclusion. */
     virtual bool ListWorkReservationCandidates(const FOGEntityId&,TArray<FOGEntityId>& Out,FString& Error) const
     { return ListEntityIdsByKind(TEXT("project"),Out,Error); }
+    virtual bool ObserveMilitaryBindings(const FOGEntityId&,const TArray<FOGEntityId>&,const FOGEntityId&,bool,FString&)
+    { return true; }
+    friend struct FOGMilitaryCandidateReader;
+    /** False: actual force IDs. True: the encounter roster, not arbitrary
+     * geographic access. These IDs confer neither custody nor contact. */
+    virtual bool ListMilitaryCandidates(bool,const TArray<FOGEntityId>&,TArray<FOGEntityId>& Out,FString& Error) const
+    { return ListEntityIdsByKind(TEXT("military_operation"),Out,Error); }
     friend struct FOGMerchantLotReader;
     virtual bool ListMerchantStockPage(const FOGEntityId&,const FOGContentId&,const FOGContentId&,const FOGContentId&,
         const FOGEntityId&,int32,TArray<FOGItemInstanceRecord>&,FOGEntityId&,bool& bIndexed,FString&) const

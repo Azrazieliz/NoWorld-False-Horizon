@@ -482,6 +482,8 @@ private:
     virtual bool ObserveProjectRetentions(const FOGEntityId&,const TArray<FOGEntityId>&,bool,FString&) override;
     virtual bool CompleteProjectRetentionPass(FString&) override;
     virtual bool ListWorkReservationCandidates(const FOGEntityId&,TArray<FOGEntityId>&,FString&) const override;
+    virtual bool ObserveMilitaryBindings(const FOGEntityId&,const TArray<FOGEntityId>&,const FOGEntityId&,bool,FString&) override;
+    virtual bool ListMilitaryCandidates(bool,const TArray<FOGEntityId>&,TArray<FOGEntityId>&,FString&) const override;
     virtual bool ListMerchantStockPage(const FOGEntityId&,const FOGContentId&,const FOGContentId&,const FOGContentId&,
         const FOGEntityId&,int32,TArray<FOGItemInstanceRecord>&,FOGEntityId&,bool&,FString&) const override;
     bool EnsureMerchantStockIndexes(FString& Error) const;

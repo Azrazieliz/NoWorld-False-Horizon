@@ -382,7 +382,7 @@ bool Apply(IOGWorldStore& Store,const FAction& A,FString& Error)
     if (Bound && !InOrder) return true;
     TArray<FOGEntityId> Candidates;
     if (Bound) Candidates.Add(Claim.PrimaryEntity);
-    else if (!Store.ListEntityIdsByKind(TEXT("military_operation"),Candidates,Error)) return false;
+    else if (!FOGMilitaryCandidateReader::ForEncounter(Store,A.Teams,Candidates,Error)) return false;
     FParties Selected; FRecord Active,Summary; int64 Created=0;
     for (const auto& Operation:Candidates)
     {

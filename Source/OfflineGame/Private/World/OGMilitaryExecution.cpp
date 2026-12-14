@@ -227,7 +227,7 @@ bool ForcesAvailable(IOGWorldStore& Store,const FOGEntityId& Operation,const TAr
     for (const auto& Army:Own)
         Available&=Army.Headcount>0 && Army.State!=TEXT("in_transit") && Army.State!=TEXT("captured") && Army.State!=TEXT("destroyed");
     TArray<FOGEntityId> Operations;
-    if (!Store.ListEntityIdsByKind(TEXT("military_operation"),Operations,Error)) return false;
+    if (!FOGMilitaryCandidateReader::ForCommitments(Store,Own,Operations,Error)) return false;
     for (const auto& ExistingId:Operations)
     {
         if (ExistingId==Operation) continue;
