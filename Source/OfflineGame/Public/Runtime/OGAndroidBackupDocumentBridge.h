@@ -28,7 +28,7 @@ public:
     static FName GetImportOutcome(const FString& InternalDestinationPath);
     /** Read-only, foreground-selected production folder. Staging conveys no
      * installation authority and never counts as a world restore pick. */
-    static bool LaunchDeliveryFolder(const FString& StagingRoot,FString& OutError);
+    static bool LaunchDeliveryFolder(const FString& StagingRoot,FString& OutError,const FString& CatalogChoice=FString());
     static void CancelDeliveryFolder();
     static bool DeliveryFolderStatus(FString& StageId,int32& Complete,int32& Total,FName& Problem);
 

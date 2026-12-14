@@ -53,8 +53,24 @@ struct OFFLINEGAME_API FOGLogisticsShipmentView
     FOGEntityId OriginLocationId,DestinationLocationId,CurrentLocationId;
     FName Status;
     int64 CreatedWorldTick=0,UpdatedWorldTick=0;
+    /** A zero-duration unscheduled wait, never an interruption or a running leg. */
+    bool bManualWait=false;
     TArray<FOGProjectResourceCost> Cargo;
     TArray<FOGEntityId> RouteIds;
+};
+struct OFFLINEGAME_API FOGLogisticsResumeReview
+{
+    FOGEntityId ShipmentId,ProviderId,MovingArmyId,ReinforceArmyId;
+    int64 Headcount=0;
+    bool bInTransit=false;
+    bool bCanAsk=false;
+    FName BlockedReason;
+    int32 KnownRiskBps=0;
+    TArray<FOGProjectResourceCost> HeldCargo;
+    TArray<FOGLogisticsItemReview> HeldItems;
+    /** Unpaid leg only. An already-travelled leg is never charged a second time. */
+    TArray<FOGLogisticsResourceReview> PossibleDepartureCosts;
+    FString Witness;
 };
 struct OFFLINEGAME_API FOGLogisticsRouteReview
 {
@@ -79,4 +95,6 @@ struct OFFLINEGAME_API FOGLogisticsManagement
         const FOGShipmentRequest& Request,int64 Tick,FOGLogisticsDepartureReview& Out,FString& Error);
     static bool ReadOwnedShipment(IOGWorldStore& Store,const FOGEntityId& Owner,
         const FOGEntityId& Shipment,int64 Tick,FOGLogisticsShipmentView& Out,FString& Error);
+    static bool ReviewResume(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& Owner,
+        const FOGEntityId& Shipment,int64 Tick,FOGLogisticsResumeReview& Out,FString& Error);
 };

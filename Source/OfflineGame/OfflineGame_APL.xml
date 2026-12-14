@@ -182,7 +182,7 @@ public void AndroidThunkJava_OGImportCheckedDocument(String destinationPath, Str
     OGStartBackupPicker(intent, OG_BACKUP_IMPORT_REQUEST, "pending_import");
 }
 
-public void AndroidThunkJava_OGImportDeliveryFolder(String stagingRoot, String maximumDocument)
+public void AndroidThunkJava_OGImportDeliveryFolder(String stagingRoot, String maximumDocument, String catalogChoice)
 {
     synchronized (OGBackupTransferLock)
     {
@@ -194,7 +194,7 @@ public void AndroidThunkJava_OGImportDeliveryFolder(String stagingRoot, String m
         OGImportProblem = "error";
         OGBackupTransferDetail = "";
         OGDeliveryFolder = new OGSignedDeliveryFolder(getApplicationContext().getContentResolver(),
-                new File(stagingRoot), Long.parseLong(maximumDocument));
+                new File(stagingRoot), Long.parseLong(maximumDocument), catalogChoice);
         OGBackupTransferState = "pending_import";
     }
     Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);

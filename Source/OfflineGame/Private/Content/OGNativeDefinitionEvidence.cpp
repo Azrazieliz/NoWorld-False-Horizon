@@ -75,6 +75,24 @@ TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
                     for (const auto& Pair:Part.MaterialOverrides) Material->SetStringField(Pair.Key.ToString(),Pair.Value.ToSoftObjectPath().ToString());
                     Item->SetObjectField(TEXT("material_overrides"),Material);
                 }
+                if (!Part.SurfaceChannels.IsEmpty())
+                {
+                    FRows Channels;
+                    for (const auto& Channel:Part.SurfaceChannels)
+                    {
+                        auto Source=MakeShared<FJsonObject>();
+                        Source->SetStringField(TEXT("signal"),StaticEnum<EOGCharacterSurfaceSignal>()->GetNameStringByValue(static_cast<int64>(Channel.Signal)));
+                        Source->SetStringField(TEXT("state"),Channel.StateId.ToString());
+                        Source->SetStringField(TEXT("slot"),Channel.SlotId.ToString());
+                        Source->SetStringField(TEXT("material_slot"),Channel.MaterialSlot.ToString());
+                        Source->SetStringField(TEXT("scalar"),Channel.Scalar.ToString());
+                        Source->SetStringField(TEXT("morph"),Channel.Morph.ToString());
+                        Source->SetNumberField(TEXT("at_zero"),Channel.AtZero);
+                        Source->SetNumberField(TEXT("at_full"),Channel.AtFull);
+                        Add(Channels,Source);
+                    }
+                    Item->SetArrayField(TEXT("surface_channels"),MoveTemp(Channels));
+                }
                 if (Part.bRequireNativeCloth)
                 {
                     Item->SetBoolField(TEXT("requires_native_cloth"),true);

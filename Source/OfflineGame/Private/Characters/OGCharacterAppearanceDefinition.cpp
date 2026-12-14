@@ -1,5 +1,6 @@
 #include "Characters/OGCharacterAppearanceDefinition.h"
 #include "OGNativeArticulation.h"
+#include "OGNativeCharacterSurface.h"
 
 #include "Misc/PackageName.h"
 
@@ -153,6 +154,7 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                     return FailAppearanceContract(OutError, TEXT("Part morph inventory contains an empty or duplicate name."));
                 Morphs.Add(Morph);
             }
+            if (!FOGNativeCharacterSurface::Validate(Part,OutError)) return false;
         }
         for (int32 I=0;I<Row.Equipment.Num();++I)
         {

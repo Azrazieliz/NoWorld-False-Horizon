@@ -92,6 +92,7 @@ private:
     FOGShipmentRequest ReviewedRequest;
     FOGWorldEventCursor HistoryBefore,HistoryNext;
     FOGLogisticsShipmentView RerouteShipment;
+    FOGLogisticsResumeReview ResumeReview;
     TArray<FOGEntityId> ReroutePath;
     FOGEntityId RerouteRequest;
     void ClearReroute();

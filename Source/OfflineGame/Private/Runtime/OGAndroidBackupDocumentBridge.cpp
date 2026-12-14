@@ -203,7 +203,7 @@ FName FOGAndroidBackupDocumentBridge::GetImportOutcome(const FString& InternalDe
 #endif
 }
 
-bool FOGAndroidBackupDocumentBridge::LaunchDeliveryFolder(const FString& StagingRoot,FString& OutError)
+bool FOGAndroidBackupDocumentBridge::LaunchDeliveryFolder(const FString& StagingRoot,FString& OutError,const FString& CatalogChoice)
 {
     OutError.Reset();
 #if PLATFORM_ANDROID
@@ -213,8 +213,8 @@ bool FOGAndroidBackupDocumentBridge::LaunchDeliveryFolder(const FString& Staging
     OutError.Reset();
     const FString Root=IFileManager::Get().ConvertToAbsolutePathForExternalAppForWrite(*StagingRoot);
     if (Root.IsEmpty()) { OutError=TEXT("An internal staging directory is required."); return false; }
-    return CallPickerMethod("AndroidThunkJava_OGImportDeliveryFolder","(Ljava/lang/String;Ljava/lang/String;)V",
-        {Root,LexToString(FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters)},OutError);
+    return CallPickerMethod("AndroidThunkJava_OGImportDeliveryFolder","(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        {Root,LexToString(FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters),CatalogChoice},OutError);
 #else
     OutError=TEXT("Delivery folder selection is available on Android."); return false;
 #endif

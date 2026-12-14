@@ -13,6 +13,38 @@ class UMaterialInterface;
 class UPhysicsAsset;
 class UOGSharedMotionLibrary;
 
+/** Values derived from the exact body's canonical presentation, not an
+ * alternate injury inventory or an authored gameplay state machine. */
+UENUM(BlueprintType)
+enum class EOGCharacterSurfaceSignal : uint8
+{
+    InjurySeverity, InjuryState, OutfitDamage, Restoration, RestorationState,
+    EquipmentDamage, SlotCondition, SlotOccupied, Privacy
+};
+
+/** One authored signal drives either one exact material parameter or a
+ * part-local morph. No global shader names or inferred anatomy are required. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCharacterSurfaceChannel
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCharacterSurfaceSignal Signal=EOGCharacterSurfaceSignal::InjurySeverity;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName StateId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId SlotId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName MaterialSlot;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Scalar;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Morph;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float AtZero=0.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float AtFull=1.f;
+    bool operator==(const FOGCharacterSurfaceChannel& Other) const
+    {
+        return Signal==Other.Signal && StateId==Other.StateId && SlotId==Other.SlotId &&
+            MaterialSlot==Other.MaterialSlot && Scalar==Other.Scalar && Morph==Other.Morph &&
+            AtZero==Other.AtZero && AtFull==Other.AtFull;
+    }
+};
+
 /** An exact simulated subtree below a kinematic support. Constraint, inertia,
  * damping, mass, material and collision geometry come from the imported
  * PhysicsAsset. No runtime replacement joints or guessed dimensions. */
@@ -89,6 +121,8 @@ struct OFFLINEGAME_API FOGCharacterAppearancePart
     FName ParentSocket=NAME_None;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Materials")
     TMap<FName,TSoftObjectPtr<UMaterialInterface>> MaterialOverrides;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Surface")
+    TArray<FOGCharacterSurfaceChannel> SurfaceChannels;
     /** Exact original or produced native body asset. No implicit primitive generation. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
     TSoftObjectPtr<UPhysicsAsset> PhysicsAsset;

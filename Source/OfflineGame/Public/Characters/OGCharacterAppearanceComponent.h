@@ -15,6 +15,7 @@ class UOGSharedMotionControllerComponent;
 class UOGSystemBindingComponent;
 class UPrimitiveComponent;
 struct FOGNativeArticulation;
+struct FOGNativeCharacterSurface;
 struct FStreamableHandle;
 
 /** Read-only native presentation adapter; can be mounted on any authored Character/Actor. */
@@ -169,6 +170,7 @@ private:
     bool bExpressionRefreshPending=false;
     TArray<bool> ActiveClothEnabled;
     TSharedPtr<FOGNativeArticulation> ActiveArticulation;
+    TSharedPtr<FOGNativeCharacterSurface> ActiveSurface;
     bool OwnsArticulatedPart(const UPrimitiveComponent* Candidate) const;
     bool UpdateNativeArticulation(float DeltaSeconds,FString& Error);
     TSharedPtr<FStreamableHandle> PendingAppearanceLoad;
@@ -204,7 +206,7 @@ private:
     bool HasCompleteNativeAppearance() const;
     bool MatchesNativeAssembly(const UOGCharacterAppearanceDefinition* Definition,
         const FOGCharacterAppearanceWardrobe& Wardrobe, const UOGSharedMotionControllerComponent* Motion,
-        const USceneComponent* Parent, bool bOwned, bool bHidden) const;
+        const USceneComponent* Parent, bool bOwned, bool bHidden,const FOGNativeCharacterSurface* Surface) const;
     bool ValidateCurrentBinding(FString& Error) const;
     bool InstallAppearance(UOGCharacterAppearanceDefinition* Definition, FName Wardrobe,
         bool bSfw, const FOwnedBinding* Binding, FString& Error,FVersionCandidate* Stage=nullptr);

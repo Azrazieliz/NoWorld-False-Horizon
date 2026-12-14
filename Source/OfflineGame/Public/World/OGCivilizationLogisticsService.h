@@ -7,7 +7,9 @@
 
 class UOGCivilizationDevelopmentDefinition;
 class FOGCanonicalClockRuntime;
+class FOGOptionalPackageHost;
 class FJsonObject;
+struct FOGLogisticsResumeReview;
 struct FOGStrategicRuleContext;
 
 using FOGLogisticsCapabilityValidator =
@@ -83,5 +85,10 @@ public:
         TArray<FOGEntityId>& OutRouteIds,FString& OutError);
 
 private:
+    friend class FOGWorldStrategicRuntime;
+    /** Stage a due action within its owning command; never resolve cargo in a button handler. */
+    bool ResumeShipment(const FOGEntityId& ShipmentId,const FOGEntityId& Owner,const FOGEntityId& ReceiptId,
+        const FString& Witness,int64 WorldTick,FOGOptionalPackageHost* Host,FOGLogisticsResumeReview& Current,
+        int64& OutNextDueWorldTick,FString& OutError);
     IOGWorldStore& Store;
 };

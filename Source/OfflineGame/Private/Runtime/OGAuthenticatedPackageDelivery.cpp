@@ -128,14 +128,14 @@ bool DeliveryBytesHash(TArrayView<const uint8> Bytes,FString& Hash)
     return true;
 }
 
-bool VerifyDeliveryEnvelope(const FString& Envelope,const TArray<FString>& TrustedKeys,
-    FOGTrustedOptionalPackageInstall& Decision,FString& BaseApk,FString& Error,FString* OutPayloadHash=nullptr)
+bool ReadAuthenticatedDeliveryDocument(const FString& Envelope,const TCHAR* ExpectedEnvelope,
+    const TArray<FString>& TrustedKeys,TSharedPtr<FJsonObject>& Data,FString& Error,FString* OutPayloadHash=nullptr)
 {
     TSharedPtr<FJsonObject> Outer;
     FString Schema,Key,Payload64,Signature64;
     if (Envelope.IsEmpty() || Envelope.Len()>FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters ||
         !ReadDeliveryObject(Envelope,Outer,Error) || Outer->Values.Num()!=4 ||
-        !StrictString(Outer,TEXT("schema"),Schema) || !Schema.Equals(TEXT("noworld.package-delivery.v1"),ESearchCase::CaseSensitive) ||
+        !StrictString(Outer,TEXT("schema"),Schema) || !Schema.Equals(ExpectedEnvelope,ESearchCase::CaseSensitive) ||
         !StrictString(Outer,TEXT("public_key"),Key) || !StrictString(Outer,TEXT("payload_base64"),Payload64) ||
         !StrictString(Outer,TEXT("signature_base64"),Signature64))
     { Error=TEXT("Invalid content delivery envelope."); return false; }
@@ -159,11 +159,19 @@ bool VerifyDeliveryEnvelope(const FString& Envelope,const TArray<FString>& Trust
         if (Byte==0 || Byte>127) { Error=TEXT("Content delivery payload must be ASCII JSON."); return false; }
     const FUTF8ToTCHAR Converted(reinterpret_cast<const ANSICHAR*>(Payload.GetData()),Payload.Num());
     const FString PayloadJson(Converted.Length(),Converted.Get());
+    return ReadDeliveryObject(PayloadJson,Data,Error);
+}
+
+bool VerifyDeliveryEnvelope(const FString& Envelope,const TArray<FString>& TrustedKeys,
+    FOGTrustedOptionalPackageInstall& Decision,FString& BaseApk,FString& Error,FString* OutPayloadHash=nullptr)
+{
     TSharedPtr<FJsonObject> Data,Manifest;
-    FString Id,Hash,ManifestJson,Target,BaseRegistry,ManifestBase;
+    FString Schema,Id,Hash,ManifestJson,Target,BaseRegistry,ManifestBase;
     int32 Version=0,MountOrder=0;
     TArray<uint8> DigestBytes;
-    if (!ReadDeliveryObject(PayloadJson,Data,Error) ||
+    if (!ReadAuthenticatedDeliveryDocument(Envelope,TEXT("noworld.package-delivery.v1"),TrustedKeys,Data,Error,OutPayloadHash))
+        return false;
+    if (
         !StrictString(Data,TEXT("schema"),Schema) ||
         !(Schema.Equals(TEXT("noworld.package-delivery.payload.v1"),ESearchCase::CaseSensitive) ||
           Schema.Equals(TEXT("noworld.package-delivery.payload.v2"),ESearchCase::CaseSensitive)) ||
@@ -335,10 +343,133 @@ TSharedPtr<FOGSignedDeliverySet> FOGSignedDeliverySet::Open(const FString& Direc
         Seen.Add(Member.PackageId);
         Set->Members.Add(MoveTemp(Member));
     }
+    if (!Set->ReadCatalog(Error))
+    { if (Error.IsEmpty()) Error=TEXT("The distribution catalog does not match the selected files."); return nullptr; }
     if (!FOGAuthenticatedPackageDelivery::MeasureInstalledApplicationSha256(ActualApk,Error) ||
         !ActualApk.Equals(Set->ApkHash,ESearchCase::CaseSensitive))
     { Error=TEXT("This collection targets a different application build."); return nullptr; }
     return Set;
+}
+
+namespace
+{
+bool CatalogPlainTitle(const TSharedPtr<FJsonObject>& Object,FString& Title)
+{
+    if (!StrictString(Object,TEXT("title"),Title) || Title.IsEmpty() || Title.Len()>120 ||
+        !Title.TrimStartAndEnd().Equals(Title,ESearchCase::CaseSensitive)) return false;
+    for (const TCHAR Ch:Title)
+        if (Ch<0x20 || (Ch>=0x7f && Ch<=0x9f) || (Ch>=0x200b && Ch<=0x200f) ||
+            (Ch>=0x2028 && Ch<=0x202e) || (Ch>=0x2060 && Ch<=0x206f) || Ch==0x061c || Ch==0xfeff) return false;
+    return true;
+}
+
+bool CatalogNumber(const FString& Action,const FString& Confirmation,int32 Limit,int32& Number)
+{
+    FString Token,Index;
+    return Action.Split(TEXT("/"),&Token,&Index) && Token.Equals(Confirmation,ESearchCase::CaseSensitive) &&
+        !Index.IsEmpty() && Index.Len()<=10 && LexTryParseString(Number,*Index) && Number>=0 && Number<Limit &&
+        Index.Equals(LexToString(Number),ESearchCase::CaseSensitive);
+}
+}
+
+bool FOGSignedDeliverySet::ReadCatalog(FString& Error)
+{
+    const FString Document=FPaths::Combine(Directory,TEXT("distribution_catalog.json"));
+    IPlatformFile& Files=FPlatformFileManager::Get().GetPlatformFile();
+    if (Files.IsSymlink(*Document)==ESymlinkResult::Symlink || Files.DirectoryExists(*Document)) return false;
+    if (!Files.FileExists(*Document)) return true; // legacy locator; no trusted catalog labels
+    FString Envelope,Schema,BoundIndex,Change;
+    TSharedPtr<FJsonObject> Data;
+    const TArray<TSharedPtr<FJsonValue>> *Sizes=nullptr,*Rows=nullptr;
+    if (!ReadSetJsonSnapshot(Document,Envelope,CatalogHash,Error) ||
+        !ReadAuthenticatedDeliveryDocument(Envelope,TEXT("noworld.catalog-delivery.v1"),{ApprovedKey},Data,Error) ||
+        Data->Values.Num()!=6 || !StrictString(Data,TEXT("schema"),Schema) ||
+        !Schema.Equals(TEXT("noworld.distribution-catalog.v1"),ESearchCase::CaseSensitive) ||
+        !SetDigest(Data,TEXT("index_sha256"),BoundIndex) || !BoundIndex.Equals(IndexHash,ESearchCase::CaseSensitive) ||
+        !CatalogPlainTitle(Data,CatalogTitle) || !StrictString(Data,TEXT("change"),Change) ||
+        !Data->TryGetArrayField(TEXT("bytes"),Sizes) || !Sizes || Sizes->Num()!=Members.Num() ||
+        !Data->TryGetArrayField(TEXT("choices"),Rows) || !Rows || Rows->IsEmpty()) return false;
+    bAddition=Change.Equals(TEXT("addition"),ESearchCase::CaseSensitive);
+    if (bUpdate ? (!bAddition && !Change.Equals(TEXT("revision"),ESearchCase::CaseSensitive)) :
+                  !Change.Equals(TEXT("initial"),ESearchCase::CaseSensitive)) return false;
+    for (int32 I=0;I<Members.Num();++I)
+    {
+        const auto& Raw=(*Sizes)[I];
+        FString Size;
+        if (!Raw || Raw->Type!=EJson::String || !Raw->TryGetString(Size) || Size.IsEmpty() || Size.Len()>19 ||
+            !LexTryParseString(Members[I].Bytes,*Size) || Members[I].Bytes<1 ||
+            !Size.Equals(LexToString(Members[I].Bytes),ESearchCase::CaseSensitive)) return false;
+    }
+    TSet<FString> Titles;
+    TSet<int32> Covered;
+    for (const auto& Row:*Rows)
+    {
+        const TSharedPtr<FJsonObject>* Option=nullptr;
+        const TArray<TSharedPtr<FJsonValue>>* Selected=nullptr;
+        FChoice Value;
+        if (!Row || !Row->TryGetObject(Option) || !Option || !Option->IsValid() || (*Option)->Values.Num()!=2 ||
+            !CatalogPlainTitle(*Option,Value.Title) || Titles.Contains(Value.Title.ToLower()) ||
+            !(*Option)->TryGetArrayField(TEXT("members"),Selected) || !Selected || Selected->IsEmpty()) return false;
+        int32 Last=0;
+        for (const auto& Key:*Selected)
+        {
+            double Number=0;
+            if (!Key || Key->Type!=EJson::Number || !Key->TryGetNumber(Number) || !FMath::IsFinite(Number) ||
+                Number<=Last || Number>Members.Num() || Number!=double(int32(Number))) return false;
+            Last=int32(Number);
+            const int32 Index=Last-1;
+            if (Value.Bytes>MAX_int64-Members[Index].Bytes) return false;
+            Value.Bytes+=Members[Index].Bytes;
+            Value.Members.Add(Index);
+            Covered.Add(Index);
+        }
+        Titles.Add(Value.Title.ToLower());
+        Choices.Add(MoveTemp(Value));
+    }
+    if (Covered.Num()!=Members.Num()) return false;
+    Token=FGuid::NewGuid();
+    State=EState::Browsing;
+    return true;
+}
+
+bool FOGSignedDeliverySet::SetPage(const FString& Action)
+{
+    int32 Next=0;
+    if (!IsBrowsing() || !Token.IsValid() || !CatalogNumber(Action,Confirmation(),Choices.Num(),Next)) return false;
+    Page=Next;
+    Token=FGuid::NewGuid();
+    return true;
+}
+
+bool FOGSignedDeliverySet::SelectChoice(const FString& Action,bool bLocal,FString& Request,FString& Error)
+{
+    Request.Reset();
+    int32 Number=0;
+    if (!IsBrowsing() || !HasCatalog() || !Token.IsValid() ||
+        !CatalogNumber(Action,Confirmation(),Choices.Num(),Number) || !IndexUnchanged(Error))
+    { Error=TEXT("The selected catalog changed. Review it again."); return false; }
+    TArray<FMember> Selected;
+    const FChoice& Option=Choices[Number];
+    ChoiceTitle=Option.Title;
+    if (!bLocal) Request=IndexHash+TEXT(":")+CatalogHash;
+    for (const int32 Index:Option.Members)
+    {
+        FMember& Member=Members[Index];
+        if (!bLocal) Request+=TEXT(":")+FPaths::GetCleanFilename(Member.Folder)+TEXT("@")+LexToString(Member.Bytes);
+        Selected.Add(MoveTemp(Member));
+    }
+    Members=MoveTemp(Selected);
+    Choices.Reset();
+    Token.Invalidate();
+    State=bLocal?EState::Checking:EState::AwaitingCopy;
+    return true;
+}
+
+bool FOGSignedDeliverySet::CopyCompleted(int32 Completed,FString& Error)
+{
+    if (!IsAwaitingCopy() || Completed!=Count() || !IndexUnchanged(Error)) return false;
+    State=EState::Checking;
+    return true;
 }
 
 bool FOGSignedDeliverySet::ReadMember(const FMember& Member,FString& Envelope,FString& Archive,FString& Error) const
@@ -349,6 +480,7 @@ bool FOGSignedDeliverySet::ReadMember(const FMember& Member,FString& Envelope,FS
     if (Files.IsSymlink(*Directory)==ESymlinkResult::Symlink ||
         Files.IsSymlink(*Member.Folder)==ESymlinkResult::Symlink ||
         Files.IsSymlink(*Archive)==ESymlinkResult::Symlink || Files.FileSize(*Archive)<=0 ||
+        (Member.Bytes>0 && Files.FileSize(*Archive)!=Member.Bytes) ||
         !ReadSetJsonSnapshot(FPaths::Combine(Member.Folder,TEXT("delivery.json")),Envelope,Hash,Error) ||
         !Hash.Equals(Member.EnvelopeHash,ESearchCase::CaseSensitive))
     { Error=TEXT("A delivery document or archive is missing or changed. Select the same folder again."); return false; }
@@ -358,12 +490,42 @@ bool FOGSignedDeliverySet::ReadMember(const FMember& Member,FString& Envelope,FS
 bool FOGSignedDeliverySet::IndexUnchanged(FString& Error) const
 {
     FString Current;
+    if (HasCatalog())
+    {
+        const FString Catalog=FPaths::Combine(Directory,TEXT("distribution_catalog.json"));
+        const int64 Extent=IFileManager::Get().FileSize(*Catalog);
+        if (Extent<=0 || Extent>FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters ||
+            FPlatformFileManager::Get().GetPlatformFile().IsSymlink(*Catalog)==ESymlinkResult::Symlink ||
+            !FOGLocallyInstalledPackageProvider::HashFileSha256(Catalog,Current,Error) ||
+            !CatalogHash.Equals(Current,ESearchCase::CaseSensitive)) return false;
+        Current.Reset();
+    }
     const FString Index=FPaths::Combine(Directory,TEXT("delivery_index.json"));
     const int64 Size=IFileManager::Get().FileSize(*Index);
     return Size>0 && Size<=FOGAuthenticatedPackageDelivery::MaxEnvelopeCharacters &&
         FPlatformFileManager::Get().GetPlatformFile().IsSymlink(*Index)!=ESymlinkResult::Symlink &&
         FOGLocallyInstalledPackageProvider::HashFileSha256(Index,Current,Error) &&
         IndexHash.Equals(Current,ESearchCase::CaseSensitive);
+}
+
+bool FOGSignedDeliverySet::ReleaseSelectedCopies() const
+{
+    // Keep the authenticated catalog and all other staged choices available.
+    // Only the just-committed members' private, known leaves are eligible.
+    FString Error;
+    if (!IsFinished() || !HasCatalog() || !IndexUnchanged(Error)) return false;
+    auto& Files=IFileManager::Get();
+    bool bRemoved=true;
+    for (const FMember& Member:Members)
+    {
+        FString Envelope,Archive;
+        if (!ReadMember(Member,Envelope,Archive,Error) ||
+            !Files.Delete(*Archive,false,false,true) ||
+            !Files.Delete(*FPaths::Combine(Member.Folder,TEXT("delivery.json")),false,false,true))
+        { bRemoved=false; continue; }
+        Files.DeleteDirectory(*Member.Folder,false,false);
+    }
+    return bRemoved;
 }
 
 bool FOGSignedDeliverySet::ReviewNext(FString& Error)
@@ -395,7 +557,7 @@ bool FOGSignedDeliverySet::ReviewNext(FString& Error)
         !TargetApk.Equals(ApkHash,ESearchCase::CaseSensitive) ||
         !PayloadHash.Equals(Member.PayloadHash,ESearchCase::CaseSensitive) ||
         !Expected.PackageId.ToString().Equals(Member.PackageId,ESearchCase::CaseSensitive) ||
-        Expected.Version!=Member.Version || (Expected.PreviousVersion>0)!=bUpdate ||
+        Expected.Version!=Member.Version || (Expected.PreviousVersion>0)!=(bUpdate && !bAddition) ||
         !Expected.Sha256.Equals(Member.ArtifactHash,ESearchCase::CaseSensitive) ||
         !ReadDeliveryObject(Expected.ManifestJson,Manifest,Error) ||
         !Manifest->TryGetObjectField(TEXT("cooked_registry"),Cooked) || !Cooked || !Cooked->IsValid() ||

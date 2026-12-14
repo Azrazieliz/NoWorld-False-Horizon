@@ -448,6 +448,9 @@ void UOGNativeLogisticsWidget::BuildShipmentHistory(IOGWorldStore& Store,int64 T
         if (Shipment.CurrentLocationId.IsValid() && Shipment.CurrentLocationId!=Shipment.DestinationLocationId)
             Text(Body,TEXT("Last known waypoint · ")+(Locations.Contains(Shipment.CurrentLocationId)
                 ?Locations.FindChecked(Shipment.CurrentLocationId):FString(TEXT("Unidentified location"))),16,CargoMuted);
+        if (Shipment.bManualWait)
+            Button(Body,Shipment.Status==TEXT("awaiting_route") ? TEXT("REVIEW DEPARTURE AGAIN") : TEXT("REVIEW ARRIVAL AGAIN"),
+                TEXT("resume/")+Shipment.ShipmentId.ToString());
         if ((Shipment.Status==TEXT("awaiting_route") || Shipment.Status==TEXT("returned_to_waypoint"))
             && Shipment.CurrentLocationId.IsValid() && Shipment.DestinationLocationId.IsValid())
             Button(Body,TEXT("REVIEW ONWARD ROUTE"),TEXT("reroute/")+Shipment.ShipmentId.ToString());
@@ -459,7 +462,7 @@ void UOGNativeLogisticsWidget::BuildShipmentHistory(IOGWorldStore& Store,int64 T
 }
 
 void UOGNativeLogisticsWidget::ClearReroute()
-{ RerouteShipment={}; ReroutePath.Reset(); RerouteRequest={}; }
+{ RerouteShipment={}; ReroutePath.Reset(); RerouteRequest={}; ResumeReview={}; }
 
 bool UOGNativeLogisticsWidget::ReadOnwardPath(IOGWorldStore& Store,const FOGEntityId& ShipmentId,int64 Tick,
     FOGLogisticsShipmentView& Out,TArray<FOGEntityId>& OutPath,FString& Error) const
@@ -488,12 +491,44 @@ bool UOGNativeLogisticsWidget::ReadOnwardPath(IOGWorldStore& Store,const FOGEnti
 void UOGNativeLogisticsWidget::BuildRerouteReview(IOGWorldStore& Store,int64 Tick)
 {
     if (!RerouteRequest.IsValid()) return;
-    Text(Body,TEXT("ONWARD ROUTE REVIEW"),22,CargoGold);
     const auto Name=[&](const FOGEntityId& Id)
     {
         if (const auto* Known=Locations.Find(Id)) return *Known;
         return FString(TEXT("Unidentified location"));
     };
+    if (ResumeReview.ShipmentId.IsValid())
+    {
+        Text(Body,ResumeReview.bInTransit?TEXT("CHECK ARRIVAL"):TEXT("RESUME AT THE WAYPOINT"),22,CargoGold);
+        Text(Body,Name(RerouteShipment.CurrentLocationId)+TEXT(" → ")+Name(RerouteShipment.DestinationLocationId),18);
+        Text(Body,ResumeReview.bInTransit
+            ? TEXT("This leg is already paid. Check whether the shipment can arrive now. It could still be held, returned or lost.")
+            : TEXT("Ask the same carrier to continue. Only a successful departure incurs a new leg charge."),17,CargoMuted);
+        Text(Body,TEXT("Known route risk · ")+FText::AsNumber(ResumeReview.KnownRiskBps/100.0).ToString()+TEXT("%"),17,CargoMuted);
+        for (const auto& Cargo:ResumeReview.HeldCargo)
+            Text(Body,Label(TEXT("resource"),Cargo.ResourceId,TEXT("Resource"))+TEXT(" · ")+FText::AsNumber(Cargo.Amount).ToString()+TEXT(" held"),17);
+        TMap<FOGContentId,int32> Totals;
+        for (const auto& Item:ResumeReview.HeldItems) ++Totals.FindOrAdd(Item.DefinitionId);
+        TArray<FOGContentId> Types; Totals.GetKeys(Types);
+        Types.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+        for (const auto& Type:Types)
+            Text(Body,Label(TEXT("item"),Type,TEXT("Physical item"))+TEXT(" · ")+FText::AsNumber(Totals.FindChecked(Type)).ToString()+TEXT(" held"),17);
+        if (ResumeReview.MovingArmyId.IsValid())
+            Text(Body,TEXT("Travelling group · ")+FText::AsNumber(ResumeReview.Headcount).ToString(),17);
+        if (!ResumeReview.PossibleDepartureCosts.IsEmpty())
+            Text(Body,ResumeReview.bInTransit?TEXT("ONWARD CHARGES IF THE NEXT LEG STARTS"):TEXT("DEPARTURE CHARGES"),17,CargoGold);
+        for (const auto& Cost:ResumeReview.PossibleDepartureCosts)
+            Text(Body,Label(TEXT("resource"),Cost.Id,TEXT("Resource"))+TEXT(" · ")+FText::AsNumber(Cost.Amount).ToString()+
+                TEXT(" needed · ")+FText::AsNumber(Cost.Balance).ToString()+TEXT(" available"),17,Cost.Amount>Cost.Balance?CargoWarning:CargoMuted);
+        if (!ResumeReview.bCanAsk)
+            Text(Body,ResumeReview.BlockedReason==TEXT("cost")?TEXT("Your balance does not cover this departure."):
+                ResumeReview.BlockedReason==TEXT("capacity")?TEXT("The carrier or route cannot take this load yet."):
+                TEXT("The current connection does not permit departure."),17,CargoWarning);
+        Button(Body,ResumeReview.bInTransit?TEXT("CHECK JOURNEY NOW"):TEXT("CONTINUE JOURNEY"),
+            TEXT("resume-confirm/")+RerouteRequest.ToString(),ResumeReview.bCanAsk);
+        Button(Body,TEXT("KEEP WAITING"),TEXT("reroute-cancel"));
+        return;
+    }
+    Text(Body,TEXT("ONWARD ROUTE REVIEW"),22,CargoGold);
     Text(Body,Name(RerouteShipment.CurrentLocationId)+TEXT(" → ")+Name(RerouteShipment.DestinationLocationId),18);
     bool Valid=true;
     for (int32 I=0;I<ReroutePath.Num();++I)
@@ -530,6 +565,40 @@ void UOGNativeLogisticsWidget::Invoke(const FString& Action)
     if (!Resolve(Core,Session,Store,Error)) { ClearContext(); return; }
     Feedback.Reset(); FocusAction=Action;
     if (Action==TEXT("reroute-cancel")) { ClearReroute(); Rebuild(); return; }
+    if (Action.StartsWith(TEXT("resume/")))
+    {
+        FGuid Guid;
+        if (!FGuid::Parse(Action.Mid(7),Guid)) return;
+        ClearReroute(); ClearReview();
+        const auto Tick=Core->GetCanonicalWorldTick();
+        if (FOGLogisticsManagement::ReadOwnedShipment(*Store,Owner,FOGEntityId(Guid),Tick,RerouteShipment,Error) &&
+            FOGLogisticsManagement::ReviewResume(*Store,Core->GetOptionalPackageHost(),Owner,FOGEntityId(Guid),Tick,ResumeReview,Error))
+        {
+            RerouteRequest=FOGEntityId::NewId();
+            FocusAction=ResumeReview.bCanAsk?TEXT("resume-confirm/")+RerouteRequest.ToString():FString(TEXT("reroute-cancel"));
+        }
+        else { ClearReroute(); Feedback=FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString(); }
+        Rebuild(); return;
+    }
+    if (Action.StartsWith(TEXT("resume-confirm/")))
+    {
+        if (!RerouteRequest.IsValid() || Action!=TEXT("resume-confirm/")+RerouteRequest.ToString() ||
+            !ResumeReview.bCanAsk || !ResumeReview.ShipmentId.IsValid() || ResumeReview.ShipmentId!=RerouteShipment.ShipmentId) return;
+        FOGWorldStrategicCommand Command; Command.Action=EOGWorldStrategicAction::ResumeShipment;
+        Command.RequestId=RerouteRequest; Command.SubjectId=ResumeReview.ShipmentId; Command.TerritoryId=HoldingId;
+        auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("shipment_resume_witness"),ResumeReview.Witness);
+        Command.PayloadJson.Reset();
+        if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Command.PayloadJson))) return;
+        const auto BoundOwner=Owner,BoundHolding=HoldingId;
+        ClearReroute(); FOGWorldStrategicCommandResult Result; bool Applied=false;
+        { TGuardValue<bool> Busy(bBusy,true); Applied=Core->ExecuteWorldStrategicCommand(Command,Result,Error); }
+        if (!IsValid(Core) || !Core->IsCoreReady() || Core->GetWorldStore()!=Store || Owner!=BoundOwner || HoldingId!=BoundHolding ||
+            !IsValid(Session) || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=BoundOwner ||
+            Session->CurrentDestination!=EOGRulerPrimaryDestination::Territory) return;
+        Feedback=Applied?FString(TEXT("The carrier will check this journey again. Refresh to see the outcome."))
+            :FOGNativeUiStyle::ActionFailure(TEXT("strategy"),Error).ToString();
+        Rebuild(); return;
+    }
     if (Action.StartsWith(TEXT("reroute/")))
     {
         FGuid Guid;
@@ -542,7 +611,7 @@ void UOGNativeLogisticsWidget::Invoke(const FString& Action)
     }
     if (Action.StartsWith(TEXT("reroute-confirm/")))
     {
-        if (!RerouteRequest.IsValid() || Action!=TEXT("reroute-confirm/")+RerouteRequest.ToString()) return;
+        if (!RerouteRequest.IsValid() || ResumeReview.ShipmentId.IsValid() || Action!=TEXT("reroute-confirm/")+RerouteRequest.ToString()) return;
         FOGLogisticsShipmentView Current; TArray<FOGEntityId> CurrentPath;
         if (!ReadOnwardPath(*Store,RerouteShipment.ShipmentId,Core->GetCanonicalWorldTick(),Current,CurrentPath,Error)
             || Current.UpdatedWorldTick!=RerouteShipment.UpdatedWorldTick || Current.Status!=RerouteShipment.Status

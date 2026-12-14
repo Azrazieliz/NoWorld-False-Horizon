@@ -162,6 +162,9 @@ bool RemoveDeliveryCopies(const FString& Name)
         }
         // Keep the index for a resumable partial cleanup, never traverse a
         // provider path or delete the entire directory recursively.
+        const FString Catalog=FPaths::Combine(Directory,TEXT("distribution_catalog.json"));
+        if (Platform.IsSymlink(*Catalog)==ESymlinkResult::Symlink ||
+            (Files.FileExists(*Catalog) && !Files.Delete(*Catalog,false,false,true))) return false;
         if (!Files.Delete(*FPaths::Combine(Directory,TEXT("delivery_index.json")),false,false,true)) return false;
         return Files.DeleteDirectory(*Directory,false,false) || !Files.DirectoryExists(*Directory);
     }
@@ -497,16 +500,39 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
                         if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
                         return;
                     }
-                    if (Set && Set->IsReady())
+                    if (Set && Set->IsBrowsing())
                     {
+                        AddMessage(Rows,TEXT("Verified catalog · ")+Set->Title(),19,ContentGold);
+                        AddMessage(Rows,TEXT("Choose one edition. Each size includes its required files. Allow space for both the temporary copies and the installation."),16,ContentMuted);
+                        const int32 First=Set->ChoicePage();
+                        const int32 End=FMath::Min(First+4,Set->ChoiceCount());
+                        const FString Token=Set->Confirmation()+TEXT("/");
+                        for (int32 I=First;I<End;++I)
+                        {
+                            const auto& Choice=Set->Choice(I);
+                            AddMessage(Rows,Choice.Title,18,ContentGold);
+                            AddMessage(Rows,FString::Printf(TEXT("%s · %d deliveries"),*FormatContentBytes(Choice.Bytes),
+                                Choice.Members.Num()),17,ContentMuted);
+                            AddAction(Rows,TEXT("COPY FROM ORIGINAL FOLDER"),TEXT("package/delivery/copy-choice/")+Token+LexToString(I),!bPending);
+                            AddAction(Rows,TEXT("CHECK EXISTING COPIES"),TEXT("package/delivery/check-choice/")+Token+LexToString(I),!bPending);
+                        }
+                        if (First>0) AddAction(Rows,TEXT("PREVIOUS CHOICES"),TEXT("package/delivery/catalog-page/")+Token+LexToString(FMath::Max(0,First-4)));
+                        if (End<Set->ChoiceCount()) AddAction(Rows,TEXT("MORE CHOICES"),TEXT("package/delivery/catalog-page/")+Token+LexToString(End));
+                        AddMessage(Rows,TEXT("To copy, select the same delivery folder again. You can review each choice without installing it."),16,ContentMuted);
+                    }
+                    else if (Set && Set->IsReady())
+                    {
+                        if (Set->HasCatalog()) AddMessage(Rows,Set->Title()+TEXT(" · ")+Set->SelectedTitle(),18,ContentGold);
                         AddMessage(Rows,FString::Printf(TEXT("%d individually signed deliveries match this installation."),Set->Count()),18,ContentGold);
                         AddMessage(Rows,TEXT("Install in the checked dependency order? Each installation is separate. If one fails, earlier changes remain. Nothing is enabled or granted automatically."),17,ContentMuted);
                         AddAction(Rows,TEXT("INSTALL CHECKED DELIVERIES"),TEXT("package/delivery/install-set/")+Set->Confirmation(),!bPending);
                     }
                     else
                     {
-                        AddMessage(Rows,TEXT("Review the individual signatures, required versions and archive contents. A folder listing alone cannot authorize an installation."),17,ContentMuted);
-                        AddAction(Rows,TEXT("CHECK DELIVERY SET"),TEXT("package/delivery/review-set"),!bPending);
+                        const bool bCatalog=Files.FileExists(*FPaths::Combine(Directory,TEXT("distribution_catalog.json")));
+                        AddMessage(Rows,bCatalog?TEXT("Verify the catalog before viewing editions or copying their archives."):
+                            TEXT("No signed catalog. Check the individual signatures, required versions and archive contents. A folder listing alone cannot authorize installation."),17,ContentMuted);
+                        AddAction(Rows,bCatalog?TEXT("VERIFY CATALOG"):TEXT("CHECK DELIVERY SET"),TEXT("package/delivery/review-set"),!bPending);
                         AddAction(Rows,TEXT("RESUME FROM ORIGINAL FOLDER"),TEXT("package/delivery/folder"),!bPending);
                     }
                 }
@@ -540,6 +566,7 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
         {
             if (bTrusted)
             {
+                AddMessage(Rows,TEXT("Open a delivery folder to browse signed editions before copying. Older sets without a catalog copy all files for individual review."),16,ContentMuted);
                 AddAction(Rows,TEXT("CHOOSE DELIVERY FOLDER"),TEXT("package/delivery/folder"),!bPending);
                 AddAction(Rows,TEXT("CHOOSE INDIVIDUAL FILES"),TEXT("package/delivery/new"),!bPending);
             }
@@ -751,14 +778,38 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
                 const FName Outcome=FOGAndroidBackupDocumentBridge::GetImportOutcome(DeliveryStageRoot());
                 if (bFolder && FOGSignedDeliverySet::IsFolder(DeliveryStageDirectory(Stage)))
                     ContentDeliveryStage=Stage;
-                if (Outcome==TEXT("staged_collection") && bFolder && Complete==Total && Total>0)
+                FString Failure;
+                const FString Selected=DeliveryStageDirectory(Stage);
+                const bool bCopied=Outcome==TEXT("staged_collection") && bFolder && Complete==Total &&
+                    !Selected.IsEmpty() && FOGSignedDeliverySet::IsFolder(Selected);
+                if (bCopied && Total==0)
+                {
+                    ContentDeliverySet=FOGSignedDeliverySet::Open(Selected,Failure);
+                    if (!ContentDeliverySet || !ContentDeliverySet->IsBrowsing())
+                    {
+                        ContentDeliverySet.Reset();
+                        ContentPackageFeedback=TEXT("This catalog could not be verified for this installation. No archives were opened.");
+                    }
+                    else ContentPackageFeedback=TEXT("Catalog verified. No archives copied yet.");
+                }
+                else if (bCopied && ContentDeliverySet && ContentDeliverySet->IsAwaitingCopy())
+                {
+                    if (!ContentDeliverySet->BelongsTo(Selected) || !ContentDeliverySet->CopyCompleted(Complete,Failure))
+                    {
+                        ContentDeliverySet.Reset();
+                        ContentPackageFeedback=TEXT("The copied files don’t match your choice. Verify the catalog again.");
+                    }
+                    else ContentPackageFeedback=TEXT("Files copied. Checking individual deliveries before installation.");
+                }
+                else if (bCopied && Total>0)
                     ContentPackageFeedback=FString::Printf(TEXT("Staged %d deliveries. Nothing has been installed yet."),Total);
                 else if (Problem==TEXT("space"))
-                    ContentPackageFeedback=TEXT("There isn’t enough room to copy and install the full set. Free space, then select the same folder.");
+                    ContentPackageFeedback=TEXT("There isn’t enough room to copy and install this selection. Free space or choose a smaller edition.");
                 else if (Problem==TEXT("cancelled") || Outcome==TEXT("cancelled"))
                     ContentPackageFeedback=TEXT("Copying stopped. Completed copies are kept. Nothing was installed.");
                 else ContentPackageFeedback=FString::Printf(
                     TEXT("Staged %d of %d deliveries. No installation was attempted. Check the original folder and select it again."),Complete,Total);
+                if (ContentDeliverySet && ContentDeliverySet->IsAwaitingCopy()) ContentDeliverySet.Reset();
                 RebuildContentPackageRows();
             }
             else if (bFolder && Complete!=LastStagedMemberCount) RebuildContentPackageRows();
@@ -820,8 +871,9 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
         }
         if (Set->IsFinished())
         {
-            const bool bRemoved=RemoveDeliveryCopies(ContentDeliveryStage);
+            const bool bRemoved=Set->HasCatalog()?Set->ReleaseSelectedCopies():RemoveDeliveryCopies(ContentDeliveryStage);
             ContentPackageFeedback=FString::Printf(TEXT("%d individual installations confirmed. Activation choices are unchanged."),Set->Installed());
+            if (Set->HasCatalog()) ContentPackageFeedback+=TEXT(" Your catalog is still available.");
             if (!bRemoved) ContentPackageFeedback+=TEXT(" Some temporary files remain.");
             ContentDeliverySet.Reset(); ContentDeliveryStage.Reset();
             RefreshContentPackages(); return;
@@ -1056,7 +1108,37 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         if (FOGSignedDeliverySet::IsFolder(Directory))
         {
             FString Failure;
-            if (Verb==TEXT("review-set"))
+            if (ContentDeliverySet && ContentDeliverySet->IsBrowsing() && ContentDeliverySet->BelongsTo(Directory) &&
+                !ContentDeliveryDiscardToken.IsValid() && (Verb.StartsWith(TEXT("copy-choice/")) ||
+                Verb.StartsWith(TEXT("check-choice/")) || Verb.StartsWith(TEXT("catalog-page/"))))
+            {
+                FString Mode,Selection,Request;
+                Verb.Split(TEXT("/"),&Mode,&Selection);
+                ContentPackageFeedback.Reset();
+                if (Mode==TEXT("catalog-page"))
+                {
+                    if (!ContentDeliverySet->SetPage(Selection)) ContentPackageFeedback=TEXT("Choose a visible edition.");
+                }
+                else if (!ContentDeliverySet->SelectChoice(Selection,Mode==TEXT("check-choice"),Request,Failure))
+                {
+                    ContentDeliverySet.Reset();
+                    ContentPackageFeedback=TEXT("Verify the catalog again before choosing an edition.");
+                }
+                else if (!Request.IsEmpty())
+                {
+                    const FString Root=DeliveryStageRoot();
+                    if (!FOGAndroidBackupDocumentBridge::LaunchDeliveryFolder(Root,Failure,Request))
+                    {
+                        ContentDeliverySet.Reset();
+                        ContentPackageFeedback=TEXT("Cannot open the original folder. Review the catalog and try again.");
+                    }
+                    else
+                    {
+                        LastStagedMemberCount=INDEX_NONE; PendingContentTransferPath=Root;
+                    }
+                }
+            }
+            else if (Verb==TEXT("review-set"))
             {
                 ContentDeliverySet=FOGSignedDeliverySet::Open(Directory,Failure);
                 ContentPackageFeedback=ContentDeliverySet?FString():

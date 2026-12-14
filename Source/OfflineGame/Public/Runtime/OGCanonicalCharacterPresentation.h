@@ -91,6 +91,8 @@ public:
 
     const FOGFoundationCharacterProjection& GetProjection() const { return Projection; }
     const FOGCharacterVisualState& GetVisualState() const { return VisualState; }
+    /** Same basis-point and outfit projection for modular and single-rig bodies. */
+    static FOGCharacterVisualState ProjectVisualState(const FOGFoundationCharacterProjection& Readback);
     const FString& GetAssetStatus() const { return AssetStatus; }
     bool HasProjection() const { return bHasProjection; }
     FOGCanonicalCharacterProjectionChanged OnProjectionChanged;

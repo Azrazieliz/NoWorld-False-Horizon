@@ -3,6 +3,7 @@
 #include "OGCharacterVersionCandidate.h"
 #include "OGNativeMovementHull.h"
 #include "OGNativeArticulation.h"
+#include "OGNativeCharacterSurface.h"
 #include "Animation/OGSharedPoseAdaptation.h"
 #include "Characters/OGCharacterConstitution.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
@@ -566,6 +567,12 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
             if (!FOGFoundationCharacterRuntime(*Store,Host).SetPresentation(Context,Saved,Tick,Failure)) return false;
             Payload.SetStringField(TEXT("previous_wardrobe"),Previous);
             Payload.SetStringField(TEXT("wardrobe_field"),Seen.WardrobeField.ToString());
+        }
+        if (Seen.bHasLiveBody && Stage.Surface)
+        {
+            if (!Stage.Controller.IsValid() || !Stage.Surface->Observe(*Stage.Controller.Get(),*Store,Tick,
+                Seen.Manifestation,Seen.Owner,Seen.IdentityId,Seen.ToVersionId,Seen.bSafe,true,Failure)) return false;
+            Payload.SetNumberField(TEXT("prepared_surface_channels"),Stage.Surface->NumChannels());
         }
         if (!Intact(Failure)) return false;
         Payload.SetStringField(TEXT("prepared_transition_id"),Transition.ToString());

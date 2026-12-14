@@ -35,11 +35,13 @@ import java.util.Set;
  */
 final class OGSignedDeliveryFolder {
     private static final String INDEX = "delivery_index.json";
+    private static final String CATALOG = "distribution_catalog.json";
     private static final String ENVELOPE = "delivery.json";
     private static final String PAK = "content.pak";
     private final ContentResolver resolver;
     private final File root;
     private final long maximumDocument;
+    private final String choice;
     private final Set<String> documents = new HashSet<>();
     private volatile boolean cancelled;
     private volatile int complete;
@@ -51,10 +53,11 @@ final class OGSignedDeliveryFolder {
     // Count actual bytes instead of assuming every provider reports a size.
     private long requiredInstallBytes;
 
-    OGSignedDeliveryFolder(ContentResolver resolver, File stagingRoot, long maximumDocument) {
+    OGSignedDeliveryFolder(ContentResolver resolver, File stagingRoot, long maximumDocument, String choice) {
         this.resolver = resolver;
         this.root = stagingRoot;
         this.maximumDocument = maximumDocument;
+        this.choice = choice;
     }
 
     void cancel() { cancelled = true; }
@@ -115,6 +118,11 @@ final class OGSignedDeliveryFolder {
     }
 
     private Map<String, Uri> children(Uri parent, Set<String> files, Set<String> directories) throws IOException {
+        return children(parent, files, directories, false);
+    }
+
+    private Map<String, Uri> children(Uri parent, Set<String> files, Set<String> directories, boolean catalog)
+            throws IOException {
         Uri listing = DocumentsContract.buildChildDocumentsUriUsingTree(
                 tree, DocumentsContract.getDocumentId(parent));
         Map<String, Uri> selected = new HashMap<>();
@@ -126,14 +134,14 @@ final class OGSignedDeliveryFolder {
                 check(true);
                 String name = cursor.getString(1);
                 boolean folder = directories.contains(name);
-                if (!folder && !files.contains(name)) continue;
+                if (!folder && !files.contains(name) && !(catalog && CATALOG.equals(name))) continue;
                 String id = cursor.getString(0);
                 check(id != null && !id.isEmpty() && !selected.containsKey(name) && documents.add(id)
                         && folder == Document.MIME_TYPE_DIR.equals(cursor.getString(2)));
                 selected.put(name, DocumentsContract.buildDocumentUriUsingTree(tree, id));
             }
         }
-        check(selected.size() == files.size() + directories.size());
+        check(selected.keySet().containsAll(files) && selected.keySet().containsAll(directories));
         return selected;
     }
 
@@ -194,9 +202,10 @@ final class OGSignedDeliveryFolder {
         return hex(digest.digest());
     }
 
-    private String copy(Uri source, File target, String expected, boolean archive) throws Exception {
+    private String copy(Uri source, File target, String expected, boolean archive, long extent) throws Exception {
         if (target.exists()) {
             check(target.isFile() && target.length() > 0 && (archive || target.length() <= maximumDocument));
+            check(extent == 0 || target.length() == extent);
             check(expected != null && expected.equals(hash(target)));
             if (archive) {
                 reserve(target.getParentFile(), target.length(), false);
@@ -218,14 +227,15 @@ final class OGSignedDeliveryFolder {
                 check(input != null);
                 byte[] buffer = new byte[1024 * 1024];
                 for (int count; (count = input.read(buffer)) != -1; ) {
-                    check(count > 0 && (archive || count <= maximumDocument - length));
+                    check(count > 0 && (archive || count <= maximumDocument - length)
+                            && (extent == 0 || count <= extent - length));
                     reserve(parent, count, archive);
                     output.write(buffer, 0, count);
                     digest.update(buffer, 0, count);
                     if (archive) requiredInstallBytes += count;
                     length += count;
                 }
-                check(length > 0);
+                check(length > 0 && (extent == 0 || length == extent));
                 output.flush();
                 output.getFD().sync();
             }
@@ -242,6 +252,7 @@ final class OGSignedDeliveryFolder {
     boolean stage(Uri selected) {
         File scratch = null;
         File inputIndex = null;
+        File inputCatalog = null;
         try {
             tree = selected;
             check(tree != null && ContentResolver.SCHEME_CONTENT.equals(tree.getScheme())
@@ -249,7 +260,7 @@ final class OGSignedDeliveryFolder {
             String top = DocumentsContract.getTreeDocumentId(tree);
             check(top != null && !top.isEmpty() && documents.add(top));
             Map<String, Uri> topFiles = children(DocumentsContract.buildDocumentUriUsingTree(tree, top),
-                    Collections.singleton(INDEX), Collections.singleton("packages"));
+                    Collections.singleton(INDEX), Collections.singleton("packages"), true);
             File staging = root.getCanonicalFile();
             check(root.getParentFile() != null &&
                     new File(root.getParentFile().getCanonicalFile(), root.getName()).equals(staging));
@@ -258,32 +269,78 @@ final class OGSignedDeliveryFolder {
             check(scratch.isDirectory() || scratch.mkdir());
             inputIndex = local(scratch, INDEX);
             if (inputIndex.exists()) check(inputIndex.isFile() && inputIndex.delete());
-            String indexHash = copy(topFiles.get(INDEX), inputIndex, null, false);
+            String indexHash = copy(topFiles.get(INDEX), inputIndex, null, false, 0);
             ArrayList<Entry> rows = parse(inputIndex);
-            total = rows.size();
-            Set<String> names = new HashSet<>();
-            for (Entry row : rows) names.add(row.ordinal);
-            Map<String, Uri> folders = children(topFiles.get("packages"), Collections.emptySet(), names);
+            String catalogHash = "";
+            Map<String, Long> extents = new HashMap<>();
+            check(choice != null);
+            if (topFiles.containsKey(CATALOG)) {
+                inputCatalog = local(scratch, CATALOG);
+                if (inputCatalog.exists()) check(inputCatalog.isFile() && inputCatalog.delete());
+                catalogHash = copy(topFiles.get(CATALOG), inputCatalog, null, false, 0);
+                if (!choice.isEmpty()) {
+                    // This is a bounded copy request from the native review,
+                    // never a list of paths supplied by an outside document.
+                    String[] fields = choice.split(":", -1);
+                    check(fields.length > 2 && fields.length - 2 <= rows.size() &&
+                            indexHash.equals(fields[0]) && catalogHash.equals(fields[1]));
+                    ArrayList<Entry> selectedRows = new ArrayList<>();
+                    int previous = 0;
+                    for (int i = 2; i < fields.length; ++i) {
+                        String[] pair = fields[i].split("@", -1);
+                        check(pair.length == 2);
+                        int number = Integer.parseInt(pair[0]);
+                        long size = Long.parseLong(pair[1]);
+                        check(number > previous && number <= rows.size() && size > 0
+                                && rows.get(number - 1).ordinal.equals(pair[0]) && Long.toString(size).equals(pair[1]));
+                        previous = number;
+                        selectedRows.add(rows.get(number - 1));
+                        extents.put(pair[0], size);
+                    }
+                    rows = selectedRows;
+                }
+            } else check(choice.isEmpty());
             String id = indexHash.substring(0, 32);
             File destination = local(staging, id);
             boolean existing = destination.isDirectory();
             check(existing || destination.mkdir());
             File finalIndex = local(destination, INDEX);
+            File finalCatalog = local(destination, CATALOG);
+            if (finalCatalog.exists()) {
+                check(!catalogHash.isEmpty() && finalCatalog.isFile() && finalCatalog.length() <= maximumDocument &&
+                        catalogHash.equals(hash(finalCatalog)));
+            }
             if (finalIndex.exists()) {
                 check(finalIndex.isFile() && finalIndex.length() <= maximumDocument && hash(finalIndex).equals(indexHash));
             } else {
                 // A GUID collision must not turn a single delivery into a set.
                 String[] prior = destination.list();
-                check(prior != null && prior.length == 0);
+                check(prior != null && (prior.length == 0 || (prior.length == 1 && CATALOG.equals(prior[0]))));
+            }
+            // Catalog first: an interrupted discovery may not expose it as
+            // a finished unsigned set. Keep earlier pinned metadata intact.
+            if (inputCatalog != null && !finalCatalog.exists()) {
+                android.system.Os.rename(inputCatalog.getAbsolutePath(), finalCatalog.getAbsolutePath());
+            }
+            if (!finalIndex.exists()) {
                 android.system.Os.rename(inputIndex.getAbsolutePath(), finalIndex.getAbsolutePath());
             }
             stageId = id;
+            if (inputCatalog != null && choice.isEmpty()) {
+                check(true);
+                return true; // No Paks opened. Native code must verify the catalog before rendering choices.
+            }
+            total = rows.size();
+            Set<String> names = new HashSet<>();
+            for (Entry row : rows) names.add(row.ordinal);
+            Map<String, Uri> folders = children(topFiles.get("packages"), Collections.emptySet(), names);
             for (Entry row : rows) {
                 Map<String, Uri> pair = children(folders.get(row.ordinal),
                         new HashSet<>(Arrays.asList(ENVELOPE, PAK)), Collections.emptySet());
                 File member = directory(destination, row.ordinal);
-                copy(pair.get(ENVELOPE), local(member, ENVELOPE), row.envelopeHash, false);
-                copy(pair.get(PAK), local(member, PAK), row.archiveHash, true);
+                copy(pair.get(ENVELOPE), local(member, ENVELOPE), row.envelopeHash, false, 0);
+                copy(pair.get(PAK), local(member, PAK), row.archiveHash, true,
+                        extents.containsKey(row.ordinal) ? extents.get(row.ordinal) : 0L);
                 ++complete;
             }
             check(true);
@@ -294,6 +351,7 @@ final class OGSignedDeliveryFolder {
             return false;
         } finally {
             if (inputIndex != null && inputIndex.isFile()) inputIndex.delete();
+            if (inputCatalog != null && inputCatalog.isFile()) inputCatalog.delete();
             if (scratch != null) scratch.delete(); // Empty only.
             tree = null;
             documents.clear();

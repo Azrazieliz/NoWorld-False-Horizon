@@ -547,6 +547,20 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
             Tick, Out.NextDueWorldTick, Error)) return false;
         Out.EntityId = Command.SubjectId;
         break;
+    case EOGWorldStrategicAction::ResumeShipment:
+    {
+        FString Witness; FOGLogisticsResumeReview Retained;
+        if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Command.PayloadJson,Error) ||
+            Payload->Values.Num()!=1 || !Payload->TryGetStringField(TEXT("shipment_resume_witness"),Witness) || Witness.IsEmpty())
+        { Error=TEXT("Review the waiting shipment before asking it to continue."); return false; }
+        if (!Civilization.ResumeShipment(Command.SubjectId,Ruler,ReceiptId,Witness,Tick,Host,Retained,Out.NextDueWorldTick,Error)) return false;
+        // A Ruler may retain cargo after losing command of an accompanying force.
+        // Neither the staged clock change nor its receipt survives a failed check.
+        for (const auto& Army:{Retained.MovingArmyId,Retained.ReinforceArmyId})
+            if (Army.IsValid() && !RequireArmy(Store,Ruler,Army,Command.TerritoryId,Tick,Error)) return false;
+        Out.EntityId=Command.SubjectId;
+        break;
+    }
     case EOGWorldStrategicAction::CancelObjectWork:
         if (!FOGObjectActionService(Store).CancelWork(Command.SubjectId,Ruler,Command.RequestId,Tick,Error)) return false;
         Out.EntityId=Command.SubjectId;

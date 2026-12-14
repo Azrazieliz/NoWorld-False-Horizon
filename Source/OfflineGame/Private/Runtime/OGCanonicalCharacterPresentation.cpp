@@ -279,26 +279,32 @@ void UOGCanonicalCharacterPresentation::SetPrivacyPresentation(bool bPrivacy)
 
 void UOGCanonicalCharacterPresentation::DeriveVisualState()
 {
-    VisualState = FOGCharacterVisualState();
-    const TSharedPtr<FJsonObject> Entity = ObjectFromJson(Projection.EntityStateJson);
-    VisualState.InjuryState = FName(*StringValue(Entity, TEXT("injury_state")));
-    VisualState.InjurySeverity = BasisPointValue(Entity, TEXT("injury_severity_bps"), 0.f);
-    VisualState.RestorationState = FName(*StringValue(Entity, TEXT("restoration_state")));
-    VisualState.Restoration = BasisPointValue(Entity, TEXT("restoration_progress_bps"), 0.f);
-    if (VisualState.InjuryState == FName(TEXT("restored"))) VisualState.Restoration = 1.f;
-    if (Projection.bHasPresentation)
+    VisualState=ProjectVisualState(Projection);
+}
+
+FOGCharacterVisualState UOGCanonicalCharacterPresentation::ProjectVisualState(
+    const FOGFoundationCharacterProjection& Readback)
+{
+    FOGCharacterVisualState Result;
+    const TSharedPtr<FJsonObject> Entity = ObjectFromJson(Readback.EntityStateJson);
+    Result.InjuryState = FName(*StringValue(Entity, TEXT("injury_state")));
+    Result.InjurySeverity = BasisPointValue(Entity, TEXT("injury_severity_bps"), 0.f);
+    Result.RestorationState = FName(*StringValue(Entity, TEXT("restoration_state")));
+    Result.Restoration = BasisPointValue(Entity, TEXT("restoration_progress_bps"), 0.f);
+    if (Result.InjuryState == FName(TEXT("restored"))) Result.Restoration = 1.f;
+    if (Readback.bHasPresentation)
     {
-        VisualState.OutfitStateJson = Projection.Presentation.OutfitStateJson;
-        VisualState.VariantStateJson = Projection.Presentation.PresentationVariantStateJson;
-        const auto Outfit = ObjectFromJson(VisualState.OutfitStateJson);
-        const auto Variant = ObjectFromJson(VisualState.VariantStateJson);
-        VisualState.OutfitDamage = BasisPointValue(Outfit, TEXT("damage_bps"), 0.f);
-        VisualState.HairstyleId = StringValue(Variant, TEXT("hairstyle_id"));
+        Result.OutfitStateJson = Readback.Presentation.OutfitStateJson;
+        Result.VariantStateJson = Readback.Presentation.PresentationVariantStateJson;
+        const auto Outfit = ObjectFromJson(Result.OutfitStateJson);
+        const auto Variant = ObjectFromJson(Result.VariantStateJson);
+        Result.OutfitDamage = BasisPointValue(Outfit, TEXT("damage_bps"), 0.f);
+        Result.HairstyleId = StringValue(Variant, TEXT("hairstyle_id"));
     }
-    for (const auto& Equipped : Projection.Equipment)
+    for (const auto& Equipped : Readback.Equipment)
     {
         const FOGItemInstanceRecord* CurrentItem = &Equipped.Item;
-        for (const auto& InventoryItem : Projection.Inventory)
+        for (const auto& InventoryItem : Readback.Inventory)
         {
             if (InventoryItem.ItemId == Equipped.Item.ItemId)
             {
@@ -310,10 +316,11 @@ void UOGCanonicalCharacterPresentation::DeriveVisualState()
         // material floats. Subtracting an already-rounded float condition loses precision.
         const double Condition = Equipped.bBroken ? 0. :
             BasisPointValuePrecise(ObjectFromJson(CurrentItem->DurabilityStateJson), TEXT("condition_bps"), 1.);
-        VisualState.EquippedCondition.Add(Equipped.Binding.SlotId, static_cast<float>(Condition));
-        VisualState.EquipmentDamage = FMath::Max(VisualState.EquipmentDamage,
+        Result.EquippedCondition.Add(Equipped.Binding.SlotId, static_cast<float>(Condition));
+        Result.EquipmentDamage = FMath::Max(Result.EquipmentDamage,
             static_cast<float>(1. - Condition));
     }
+    return Result;
 }
 
 void UOGCanonicalCharacterPresentation::ApplyBinding(const FOGCharacterVisualBinding& Binding, IOGWorldStore& Store,

@@ -31,6 +31,7 @@
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
 #include "Characters/OGNativeArticulation.h"
+#include "Characters/OGNativeCharacterSurface.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetIdentifier.h"
@@ -405,6 +406,7 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
                 for (const auto& Slot:Mesh->GetMaterials()) if (Slot.MaterialSlotName==Pair.Key) ++Slots;
                 if (!Material || Material->GetPathName()!=Path || Material->GetOutermost()->IsDirty() || Slots!=1)
                     return Fail(Error,TEXT("Production material binding requires one actual named slot and pinned clean material."));
+                if (!FOGNativeCharacterSurface::ValidateMaterial(Part,Pair.Key,Material,Error)) return false;
             }
             if (!Part.PhysicsAsset.IsNull())
             {

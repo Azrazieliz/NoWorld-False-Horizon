@@ -82,8 +82,9 @@ def prepare_payload(plan_path, package_id, baseline=None):
     return payload_from_validated_plan(plan_path,plan,package_id,previous=previous)
 
 
-def seal_payload(raw, key_hex, signature, openssl='openssl'):
-    validate_payload(raw)
+def verify_detached_signature(raw, key_hex, signature, openssl='openssl'):
+    """Only a byte-level public verification. Each protocol owns its exact,
+    domain-separated payload validation and envelope schema."""
     require(sha(key_hex) and len(signature) == 64, 'invalid Ed25519 public key or signature size')
     # RFC 8410 SubjectPublicKeyInfo wrapper, not a key received from the envelope.
     # This verifies the actual signature using an independently supplied approved public key.
@@ -96,6 +97,11 @@ def seal_payload(raw, key_hex, signature, openssl='openssl'):
                                '-inkey',str(root/'key.der'),'-rawin','-in',str(root/'payload'),
                                '-sigfile',str(root/'signature')], capture_output=True, check=False)
         require(proc.returncode == 0, 'external signature verification failed')
+
+
+def seal_payload(raw, key_hex, signature, openssl='openssl'):
+    validate_payload(raw)
+    verify_detached_signature(raw, key_hex, signature, openssl)
     return dict(schema=ENVELOPE, public_key=key_hex, payload_base64=base64.b64encode(raw).decode('ascii'),
                 signature_base64=base64.b64encode(signature).decode('ascii'))
 
