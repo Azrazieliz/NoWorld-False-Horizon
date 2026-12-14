@@ -1,4 +1,5 @@
 #include "Intelligence/OGNarrativeAuthorshipService.h"
+#include "OGNarrativeCausality.h"
 #include "Intelligence/OGIntelligenceService.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "World/OGCharacterWorldStateService.h"
@@ -68,12 +69,12 @@ bool Equal(const TSharedPtr<FJsonValue>& A,const TSharedPtr<FJsonValue>& B)
 bool Read(IOGWorldStore& Store,const FOGEntityId& Entity,FName Wanted,FObject& Out,
     bool& Found,FString& Error,int64* Updated=nullptr)
 {
-    FName Kind; FString Text; int64 Tick=0;
-    if (!Store.TryReadEntity(Entity,Found,Kind,Text,Tick,Error)) return false;
-    if (Updated) *Updated=Tick;
+    FName Kind; FString Text; int64 Revision=0;
+    if (!Store.TryReadEntity(Entity,Found,Kind,Text,Revision,Error)) return false;
+    if (Updated) *Updated=-1;
     if (!Found) { Out=MakeShared<FJsonObject>(); return true; }
     if (Kind!=Wanted) { Error=TEXT("An original narrative identity conflicts with another canonical entity."); return false; }
-    return Parse(Text,Out,Error);
+    return Parse(Text,Out,Error) && (!Updated || OGNarrativeCausality::Created(Out,*Updated,Error));
 }
 bool Immutable(IOGWorldStore& Store,const FOGEntityId& Entity,FName Kind,int64 Tick,
     const FObject& State,FString& Error)
@@ -106,7 +107,8 @@ bool Array(const FObject& O,const TCHAR* Key,FValues& Out,FString& Error,bool Re
 bool Event(IOGWorldStore& Store,const FOGEntityId& Receipt,int64 Tick,FOGWorldEvent& Out,FString& Error)
 {
     bool Found=false;
-    if (!Receipt.IsValid() || !Store.TryReadWorldEvent(Receipt,Found,Out,Error) || !Found || Out.WorldTick>Tick)
+    if (!Receipt.IsValid() || !Store.TryReadWorldEvent(Receipt,Found,Out,Error) || !Found ||
+        Out.EventId!=Receipt || Out.WorldTick<0 || Out.WorldTick>Tick)
     { if (Error.IsEmpty()) Error=TEXT("An original narrative assertion needs its actual retained causal evidence."); return false; }
     return true;
 }
@@ -150,7 +152,8 @@ bool RetainedAuthorshipEvidence(IOGWorldStore& Store,const FObject& Memory,FName
             {
                 FString Text; FGuid Guid; FOGWorldEvent Witness;
                 if (!Ref || !Ref->TryGetString(Text) || !FGuid::Parse(Text,Guid) ||
-                    !Event(Store,FOGEntityId(Guid),Updated,Witness,Error)) return false;
+                    !Event(Store,FOGEntityId(Guid),Updated,Witness,Error) ||
+                    !OGNarrativeCausality::Precedes(Store,Witness,Actual,Error)) return false;
                 Evidence.Add(Text);
             }
         }
@@ -528,8 +531,10 @@ bool SourceSnapshot(UDataAsset* Source,FString& Out,FString& Error)
 }
 bool VerifyDocument(IOGWorldStore& Store,const FOGEntityId& Document,const FObject& State,int64 Tick,FString& Error)
 {
-    FOGWorldEvent Receipt;
-    if (!Event(Store,Id(State,TEXT("receipt_id")),Tick,Receipt,Error) || Receipt.EventType!=TEXT("narrative.authored") ||
+    FOGWorldEvent Receipt; int64 Created=0;
+    if (!OGNarrativeCausality::Created(State,Created,Error) ||
+        !Event(Store,Id(State,TEXT("receipt_id")),Tick,Receipt,Error) || Receipt.WorldTick!=Created ||
+        Receipt.EventType!=TEXT("narrative.authored") ||
         Receipt.PrimaryEntity!=Id(State,TEXT("viewer_id")) || !Receipt.RelatedEntities.Contains(Document)) return false;
     FObject Payload;
     return Parse(Receipt.PayloadJson,Payload,Error) && Equal(MakeShared<FJsonValueObject>(Payload),MakeShared<FJsonValueObject>(State));
@@ -588,17 +593,22 @@ bool FOGNarrativeAuthorshipService::ReadTruth(IOGWorldStore& Store,FName Scope,c
     Out.Reset(); Receipt={}; bool Found=false; FObject Index; int64 Updated=0;
     if (Scope.IsNone() || !Subject.IsValid() || Predicate.IsNone())
     { Error=TEXT("Narrative truth requires its declared causal scope, subject and predicate."); return false; }
-    if (!Read(Store,TruthId(Scope,Subject,Predicate),TEXT("narrative_truth"),Index,Found,Error,&Updated)) return false;
-    if (!Found || Updated>Tick) return true;
-    FObject Claim;
-    if (!Read(Store,Id(Index,TEXT("claim_id")),TEXT("narrative_assertion"),Claim,Found,Error) || !Found) return false;
+    if (!Read(Store,TruthId(Scope,Subject,Predicate),TEXT("narrative_truth"),Index,Found,Error)) return false;
+    if (!Found) return true;
+    FObject Claim; const auto ClaimEntity=Id(Index,TEXT("claim_id"));
+    if (!ClaimEntity.IsValid() || Id(Index,TEXT("subject_id"))!=Subject ||
+        Index->GetStringField(TEXT("scope"))!=Scope.ToString() || Index->GetStringField(TEXT("predicate"))!=Predicate.ToString() ||
+        !Read(Store,ClaimEntity,TEXT("narrative_assertion"),Claim,Found,Error,&Updated) || !Found) return false;
+    if (Updated>Tick) return true;
     const FString Status=Claim->GetStringField(TEXT("status"));
     if ((Status!=TEXT("foundation") && Status!=TEXT("constructed")) ||
         Claim->GetStringField(TEXT("scope"))!=Scope.ToString() || Id(Claim,TEXT("subject_id"))!=Subject ||
         Claim->GetStringField(TEXT("predicate"))!=Predicate.ToString())
     { Error=TEXT("A retained semantic truth lost its original authority."); return false; }
     Receipt=Id(Claim,TEXT("receipt_id")); FOGWorldEvent Evidence;
-    if (!Event(Store,Receipt,Tick,Evidence,Error) || Evidence.EventType!=TEXT("narrative.assertion_established")) return false;
+    if (!Event(Store,Receipt,Tick,Evidence,Error) || Evidence.EventType!=TEXT("narrative.assertion_established") ||
+        Evidence.WorldTick!=Updated || Evidence.PrimaryEntity!=Id(Claim,TEXT("perspective_id")) ||
+        !Evidence.RelatedEntities.Contains(ClaimEntity)) return false;
     FObject Body;
     if (!Parse(Evidence.PayloadJson,Body,Error) || !Equal(MakeShared<FJsonValueObject>(Body),MakeShared<FJsonValueObject>(Claim))) return false;
     Out=Claim->TryGetField(TEXT("value")); return Out.IsValid();
@@ -706,7 +716,7 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
             const bool CitesCause=Cause.IsValid() && State->TryGetArrayField(TEXT("evidence_event_ids"),Causal) &&
                 Causal->ContainsByPredicate([&](const auto& E){return E->AsString()==Cause.ToString();});
             if ((Cause.IsValid() && Id(State,TEXT("source_event_id"))==Cause) || CitesCause ||
-                LinkedClaims.Contains(Entity.ToString()) || LinkedReceipts.Contains(State->GetStringField(TEXT("receipt_id"))) ||
+                LinkedClaims.Contains(Entity.ToString()) || LinkedReceipts.Contains(Id(State,TEXT("receipt_id")).ToString()) ||
                 (Decision && Id(Decision,TEXT("document_id"))==Entity))
                 Relevant.Last().Distance=0;
         }

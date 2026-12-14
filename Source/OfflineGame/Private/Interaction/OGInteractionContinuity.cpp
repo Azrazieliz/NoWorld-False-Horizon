@@ -196,6 +196,11 @@ bool FOGSystemicInteractionRuntime::ReadSavedSession(const FOGEntityId& Id,int64
     if (!ParseState(Receipt.PayloadJson,Payload,Error) || !SameText(*Payload,TEXT("session_id"),Id.ToString()) ||
         !SameText(*Payload,TEXT("journal_sequence_exact"),LexToString(Sequence)))
     { if (Error.IsEmpty()) Error=TEXT("The interaction checkpoint does not match its own journal receipt."); return false; }
+    const auto Committed=Payload->Values.FindRef(TEXT("motion_cursor"));
+    const auto Saved=Out->Values.FindRef(TEXT("motion_cursor"));
+    if ((Committed || Saved) && (!Committed || !Saved || Saved->Type!=EJson::Object ||
+        !FJsonValue::CompareEqual(*Committed,*Saved)))
+    { Error=TEXT("The original performance cursor differs from this exact journal receipt."); return false; }
     return true;
 }
 bool FOGSystemicInteractionRuntime::ValidateSessionFrontier(bool Entering,FString& Error) const
@@ -247,13 +252,96 @@ bool FOGSystemicInteractionRuntime::RetainParticipantClaims(bool Active,const FO
     }
     return true;
 }
-bool FOGSystemicInteractionRuntime::WriteSessionSnapshot(const FOGWorldEvent& Event,FString& Error)
+TSharedRef<FJsonObject> FOGSystemicInteractionRuntime::MotionCursor(FName Type) const
+{
+    const bool Ended=Type==TEXT("interaction.exited") || Type==TEXT("interaction.action_interrupted") ||
+        Type==TEXT("interaction.action_completed");
+    const auto Cursor=MakeShared<FJsonObject>();
+    Cursor->SetNumberField(TEXT("schema"),1);
+    Cursor->SetBoolField(TEXT("masked"),Entry.bPrivacyPresentation);
+    Cursor->SetStringField(TEXT("contract"),Graph.SourceContractHash);
+    Cursor->SetStringField(TEXT("occurrence"),LexToString(ActionOccurrence));
+    Cursor->SetStringField(TEXT("node"),Ended || CurrentNode.IsNone()?FString():CurrentNode.ToString());
+    Cursor->SetNumberField(TEXT("elapsed"),Ended?0.:Elapsed);
+    Cursor->SetNumberField(TEXT("pace"),Pacing);
+    TArray<TSharedPtr<FJsonValue>> Tracks;
+    if (!Ended && !CurrentNode.IsNone()) for (const auto& Participant:Participants)
+    {
+        const auto& Original=Participant.OriginalMotion;
+        if (!Original.IsSet()) continue;
+        auto Track=MakeShared<FJsonObject>();
+        Track->SetStringField(TEXT("entity"),Participant.Binding.Character.EntityId.ToString());
+        Track->SetStringField(TEXT("role"),Participant.Binding.Role.ToString());
+        Track->SetStringField(TEXT("clip"),Original.Clip.ToString());
+        Track->SetStringField(TEXT("scene"),Original.Scene.IsNone()?FString():Original.Scene.ToString());
+        Track->SetStringField(TEXT("source_binding"),Original.Signature);
+        Tracks.Add(MakeShared<FJsonValueObject>(Track));
+    }
+    Cursor->SetArrayField(TEXT("tracks"),MoveTemp(Tracks));
+    return Cursor;
+}
+
+bool FOGSystemicInteractionRuntime::RestoreMotionCursor(const FJsonObject& Record,FString& Error)
+{
+    // Older legitimate sessions had no original-selection witness. They may
+    // select on first visible admission; never infer a previous source ID.
+    if (!Record.HasField(TEXT("motion_cursor"))) return true;
+    const TSharedPtr<FJsonObject>* Cursor=nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Tracks=nullptr;
+    double Schema=0,Seconds=0,Rate=0; bool Masked=false;
+    if (!Record.TryGetObjectField(TEXT("motion_cursor"),Cursor) || !Cursor || !*Cursor ||
+        !(*Cursor)->TryGetNumberField(TEXT("schema"),Schema) || Schema!=1 ||
+        !(*Cursor)->TryGetBoolField(TEXT("masked"),Masked) ||
+        !SameText(**Cursor,TEXT("contract"),Graph.SourceContractHash) ||
+        !SameText(**Cursor,TEXT("occurrence"),LexToString(ActionOccurrence)) ||
+        !SameText(**Cursor,TEXT("node"),CurrentNode.IsNone()?FString():CurrentNode.ToString()) ||
+        !(*Cursor)->TryGetNumberField(TEXT("elapsed"),Seconds) || Seconds!=Elapsed ||
+        !(*Cursor)->TryGetNumberField(TEXT("pace"),Rate) || Rate!=Pacing ||
+        !(*Cursor)->TryGetArrayField(TEXT("tracks"),Tracks) || !Tracks ||
+        Tracks->Num()>Participants.Num() || (CurrentNode.IsNone() && !Tracks->IsEmpty()))
+    { Error=TEXT("The original action phase, framing or source binding has changed."); return false; }
+    // A resumed interaction never unmasks itself. Only an explicit later
+    // user change can reveal an occurrence saved with privacy enabled.
+    Entry.bPrivacyPresentation|=Masked;
+    const auto IsMotionDigest=[](const FString& Value)
+    {
+        for (const auto Char:Value) if (!FChar::IsHexDigit(Char)) return false;
+        return true;
+    };
+    FName Group;
+    for (const auto& Value:*Tracks)
+    {
+        const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
+        FOGEntityId Entity; FString Clip,Scene,Signature;
+        if (!Row || !ExactId(*Row,TEXT("entity"),Entity) || !Row->TryGetStringField(TEXT("clip"),Clip) ||
+            Clip.IsEmpty() || Clip.Len()>=NAME_SIZE || !Row->TryGetStringField(TEXT("scene"),Scene) ||
+            Scene.Len()>=NAME_SIZE || !Row->TryGetStringField(TEXT("source_binding"),Signature) ||
+            Signature.Len()!=40 || !IsMotionDigest(Signature))
+        { Error=TEXT("A saved native track is missing its exact source identity."); return false; }
+        auto* Participant=Participants.FindByPredicate([&](const auto& P){return P.Binding.Character.EntityId==Entity;});
+        if (!Participant || !Participant->OriginalMotion.IsEmpty() ||
+            !SameText(*Row,TEXT("role"),Participant->Binding.Role.ToString()))
+        { Error=TEXT("The original native track no longer belongs to one exact role."); return false; }
+        auto& Original=Participant->OriginalMotion;
+        Original.Clip=FName(*Clip); Original.Scene=Scene.IsEmpty()?NAME_None:FName(*Scene);
+        Original.Signature=MoveTemp(Signature);
+        if (!Original.IsSet() || (!Scene.IsEmpty() && Original.Scene.IsNone()) ||
+            (!Group.IsNone() && !Original.Scene.IsNone() && Original.Scene!=Group))
+        { Error=TEXT("The recovered native tracks disagree on their original scene."); return false; }
+        if (!Original.Scene.IsNone()) Group=Original.Scene;
+    }
+    return true;
+}
+
+bool FOGSystemicInteractionRuntime::WriteSessionSnapshot(const FOGWorldEvent& Event,
+    const TSharedRef<FJsonObject>& Cursor,FString& Error)
 {
     const bool Completed=Event.EventType==TEXT("interaction.action_completed");
     const bool Interrupted=Event.EventType==TEXT("interaction.action_interrupted");
     const bool Closed=Event.EventType==TEXT("interaction.exited");
     const bool Suspended=Event.EventType==TEXT("interaction.suspended");
     auto Record=MakeShared<FJsonObject>(); Record->SetNumberField(TEXT("schema"),1);
+    Record->SetObjectField(TEXT("motion_cursor"),Cursor);
     Record->SetStringField(TEXT("session_id"),SessionId.ToString()); Record->SetStringField(TEXT("ruler_id"),RulerId.ToString());
     Record->SetStringField(TEXT("graph_id"),Graph.GraphId.ToString()); Record->SetStringField(TEXT("source_revision"),Graph.SourceRevision);
     Record->SetStringField(TEXT("source_contract_hash"),Graph.SourceContractHash);
@@ -274,7 +362,10 @@ bool FOGSystemicInteractionRuntime::WriteSessionSnapshot(const FOGWorldEvent& Ev
     for (const auto& Participant:Participants)
     {
         FOGFoundationCharacterPhysicalProjection Current=Participant.Character;
-        if (!Closed && !Characters.ProjectPhysicalState(Participant.Binding.Character,Current,Error)) return false;
+        // Suspension cannot silently upgrade this occurrence to another
+        // Version, owner or location after a participant was withdrawn.
+        // Only a committed consequence can legitimately update its baseline.
+        if (Completed && !Characters.ProjectPhysicalState(Participant.Binding.Character,Current,Error)) return false;
         auto Binding=MakeShared<FJsonObject>(); Binding->SetStringField(TEXT("entity_id"),Current.Context.EntityId.ToString());
         Binding->SetStringField(TEXT("role"),Participant.Binding.Role.ToString());
         Binding->SetStringField(TEXT("entity_kind"),Current.EntityKind.ToString());
@@ -342,7 +433,8 @@ bool FOGSystemicInteractionRuntime::RestoreSavedCursor(const TSharedPtr<FJsonObj
         { Error=TEXT("Saved interaction queue crosses an unauthored action transition."); return false; }
         Sequence.Add(Next); Prior=Next;
     }
-    Elapsed=SavedElapsed; Pacing=SavedPacing; return true;
+    Elapsed=SavedElapsed; Pacing=SavedPacing;
+    return RestoreMotionCursor(*Record,Error);
 }
 bool FOGSystemicInteractionRuntime::Resume(const FOGEntityId& Saved,const FOGInteractionEntry& Request,
     const FOGInteractionActionGraph& Definition,int64 Tick,FString& Error)
@@ -428,6 +520,7 @@ bool FOGSystemicInteractionRuntime::AbandonSavedSession(const FOGEntityId& Saved
         if (!WriteState(Store,Claim,ClaimKind,Tick,State,Error)) return Abort();
     }
     Record->SetStringField(TEXT("phase"),TEXT("closed")); Record->SetStringField(TEXT("current_node"),FString());
+    Record->RemoveField(TEXT("motion_cursor"));
     Record->SetNumberField(TEXT("elapsed_seconds"),0); Record->SetArrayField(TEXT("queue"),{});
     Record->SetStringField(TEXT("frontier_event_id"),Event.EventId.ToString());
     Record->SetStringField(TEXT("journal_sequence_exact"),LexToString(Sequence+1));

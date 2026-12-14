@@ -259,6 +259,8 @@ bool FOGSystemicInteractionRuntime::SuspendSavedSessionsForCombat(IOGWorldStore&
         Payload->SetStringField(TEXT("location_id"),Location); Payload->SetStringField(TEXT("reason"),TEXT("combat_started"));
         Payload->SetStringField(TEXT("previous_frontier_event_id"),Frontier.ToString());
         Payload->SetBoolField(TEXT("saved_session_recovery"),true); Payload->SetArrayField(TEXT("participants"),Bindings);
+        if (const auto Cursor=Record->Values.FindRef(TEXT("motion_cursor")))
+            Payload->SetField(TEXT("motion_cursor"),Cursor);
         auto Handoff=MakeShared<FJsonObject>(); Handoff->SetStringField(TEXT("battle_id"),State.BattleId.ToString());
         Handoff->SetStringField(TEXT("receipt_id"),ReceiptId.ToString()); Handoff->SetArrayField(TEXT("participants"),Overlap);
         Payload->SetObjectField(TEXT("combat_handoff"),Handoff);

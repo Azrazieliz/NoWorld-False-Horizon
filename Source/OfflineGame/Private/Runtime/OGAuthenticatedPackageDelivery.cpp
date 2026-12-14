@@ -619,8 +619,14 @@ bool FOGSignedDeliverySet::InstallNext(UOGGameCoreSubsystem& Core,FString& Error
     FString Envelope,Archive,Uri;
     // Per-member reauthentication, current-revision checks, native receipts
     // and canonical transaction. No aggregate rollback or activation implied.
-    if (!ReadMember(Member,Envelope,Archive,Error) ||
-        !Core.InstallAuthenticatedOptionalPackage(Envelope,Archive,Uri,Error)) return false;
+    if (!ReadMember(Member,Envelope,Archive,Error)) return false;
+#if PLATFORM_ANDROID
+    bool bPending=false;
+    if (!FOGDeliveryApplicationReview::AdvanceInstall(Core,Envelope,Archive,Uri,bPending,Error)) return false;
+    if (bPending) { State=EState::Installing; return true; }
+#else
+    if (!Core.InstallAuthenticatedOptionalPackage(Envelope,Archive,Uri,Error)) return false;
+#endif
     ++InstalledCount;
     State=InstalledCount==Count()?EState::Finished:EState::Installing;
     return true;

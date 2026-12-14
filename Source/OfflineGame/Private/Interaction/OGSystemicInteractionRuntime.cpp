@@ -398,8 +398,7 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
     if ((!Recovering && !Start) || (Start && (!EvaluateActionRequirements(*Start,Tick,Available,Error) || !Available ||
         !ValidateSynchronizedSourceRoles(*Start,Participants,Error))) || !SolveStaging(Entry.PreferredLocation,Start,Error))
     { if (Error.IsEmpty()) Error=TEXT("This action's physical requirements are not currently satisfied."); Participants.Reset(); return false; }
-    if (Start && (!ValidatePerformedStaging(*Start,Error) ||
-        (Presentation && !Presentation->PrepareActionPresentation(*Start,Participants,Entry.bPrivacyPresentation,Error))))
+    if (Start && !PrepareOriginalPerformance(*Start,Error))
     { Participants.Reset(); return false; }
     if (!ClaimLiveSession(Error)) { Participants.Reset(); return false; }
     // Admission/resumption and role claims precede native control changes.
@@ -729,11 +728,12 @@ bool FOGSystemicInteractionRuntime::StartNode(FName Id,FString& Error,bool Resto
     { if (Error.IsEmpty()) Error=TEXT("This action's physical requirements are not currently satisfied."); return false; }
     const auto PreviousParticipants=Participants;
     if (!SolveStaging(Entry.PreferredLocation,Node,Error)) return false;
-    if (!ValidatePerformedStaging(*Node,Error) ||
-        (Presentation && !Presentation->PrepareActionPresentation(*Node,Participants,Entry.bPrivacyPresentation,Error)))
+    if (!RestoreOccurrence)
+        for (auto& Participant:Participants) Participant.OriginalMotion={};
+    if (!PrepareOriginalPerformance(*Node,Error))
     { Participants=PreviousParticipants; return false; }
     if (!RestoreOccurrence && ActionOccurrence==MAX_int64)
-        return FailSystemicInteraction(Error,TEXT("Interaction action occurrence is exhausted."));
+    { Participants=PreviousParticipants; return FailSystemicInteraction(Error,TEXT("Interaction action occurrence is exhausted.")); }
     const FName PreviousNode=CurrentNode; const double PreviousElapsed=Elapsed;
     const int64 PreviousOccurrence=ActionOccurrence;
     TArray<FTransform> Before;
@@ -788,7 +788,7 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     if (!LastPresentationError.IsEmpty()) { Error=LastPresentationError; return false; }
     if (!ValidateActualParticipants(Error)) return false;
     for (const auto& Saved : Restore)
-        if (!Saved.Actor.IsValid()) return Exit(FName(TEXT("participant_unloaded")), Tick, Error);
+        if (!Saved.Actor.IsValid()) return Suspend(FName(TEXT("participant_unloaded")), Tick, Error);
     if (bCompletionRefreshPending)
     {
         if (!RefreshCharacters(Error)) return false;
@@ -826,6 +826,7 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     if (Elapsed < Node->DurationSeconds || Pacing==0) return true;
     if (!CommitEvent(FName(TEXT("interaction.action_completed")), Node->NodeId, Tick, &Node->Consequences, Error)) return false;
     LastCompletedNode = CurrentNode; CurrentNode = NAME_None; Elapsed = 0;
+    for (auto& Participant:Participants) Participant.OriginalMotion={};
     bCompletionRefreshPending = true;
     StopActionPresentation();
     if (!RefreshCharacters(Error)) return false;
@@ -1008,6 +1009,7 @@ bool FOGSystemicInteractionRuntime::SetCamera(const FTransform& Transform,FStrin
 
 void FOGSystemicInteractionRuntime::SetPrivacyPresentation(bool Privacy)
 {
+    const bool Changed=Privacy!=Entry.bPrivacyPresentation;
     Entry.bPrivacyPresentation = Privacy;
     // Mask only presentation. Runtime state, participant binding and consequences
     // are untouched, even when optional assets are missing.
@@ -1019,8 +1021,21 @@ void FOGSystemicInteractionRuntime::SetPrivacyPresentation(bool Privacy)
     if (Presentation) Presentation->SetPrivacy(Privacy);
     // Enter/Resume applies the mask before StartNode, which owns the only
     // playback start for this occurrence.
-    if (bActive && !bStagingNativePresentation)
-        if (const auto* Node=FindNode(CurrentNode)) UpdatePresentation(*Node);
+    if (bActive && !bStagingNativePresentation && Changed)
+        if (const auto* Node=FindNode(CurrentNode))
+        {
+            LastPresentationError.Reset();
+            if (!Privacy && !PrepareOriginalPerformance(*Node,LastPresentationError))
+            {
+                // A missing original must not expose an unprepared replacement
+                // frame. Keep the saved action masked until its source returns.
+                const FString Why=LastPresentationError;
+                SetPrivacyPresentation(true);
+                LastPresentationError=Why.IsEmpty()?TEXT("The original presentation could not be resumed."):Why;
+                return;
+            }
+            UpdatePresentation(*Node);
+        }
 }
 
 bool FOGSystemicInteractionRuntime::ApplyStatePatches(const FOGInteractionAuthoredConsequences& Consequences,
@@ -1209,6 +1224,8 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
     Payload->SetStringField(TEXT("context_event_id"), Entry.ContextEventId.ToString());
     Payload->SetStringField(TEXT("location_id"), Entry.LocationId.ToString());
     Payload->SetStringField(TEXT("reason"), Reason.ToString());
+    const auto Cursor=MotionCursor(Type);
+    Payload->SetObjectField(TEXT("motion_cursor"),Cursor);
     TArray<TSharedPtr<FJsonValue>> Bindings;
     for (const auto& Participant : Participants)
     {
@@ -1289,7 +1306,7 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         }
     }
     if (!FOGIndividualAutonomyService(Store).ObserveReceipt(Event.EventId,Tick,Error,BoundPackageHost) ||
-        !WriteSessionSnapshot(Event,Error)) return Abort();
+        !WriteSessionSnapshot(Event,Cursor,Error)) return Abort();
     if (!Store.CommitTransaction(Error)) return Abort();
     SessionFrontier=Event.EventId; ++SessionJournalSequence; LastWorldTick=Tick;
     return true;

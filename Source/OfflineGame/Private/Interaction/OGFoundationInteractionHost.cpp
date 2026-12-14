@@ -125,7 +125,9 @@ bool UOGFoundationInteractionHost::Initialize()
     UOGGameCoreSubsystem* Current = GetWorld()->GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
     if (Core.Get() != Current)
     {
-        Cancel(TEXT("core_rebind")); Runtime.Reset(); BoundStore = nullptr;
+        FString Error;
+        if (!SuspendForRecovery(TEXT("core_rebind"),Error) && IsActive()) return false;
+        Runtime.Reset(); BoundStore = nullptr;
         if (Core.IsValid())
         { Core->OnCanonicalRuntimeReleasing.Remove(ReleaseHandle); Core->OnNativeBattleStateCommitted.RemoveAll(this); }
         ReleaseHandle.Reset(); Core = Current;
@@ -156,7 +158,11 @@ bool UOGFoundationInteractionHost::EnsureRuntime()
         !Session->IsBoundToStoredRuler() || !Session->BoundRulerId.IsValid())
     { SetStatus(EOGPlayerActivityStatus::Loading, TEXT("Canonical world, clock and persisted Ruler are not ready.")); return false; }
     if (Runtime && (BoundStore != Core->GetWorldStore() || BoundRulerId != Session->BoundRulerId))
-    { Cancel(TEXT("canonical_binding_changed")); Runtime.Reset(); SelectedParticipants.Reset(); ClearRecoverySelection(); }
+    {
+        FString Error;
+        if (!SuspendForRecovery(TEXT("canonical_binding_changed"),Error) && IsActive()) return false;
+        Runtime.Reset(); SelectedParticipants.Reset(); ClearRecoverySelection();
+    }
     if (!Runtime)
     {
         BoundRulerId = Session->BoundRulerId;
@@ -574,6 +580,7 @@ FString UOGFoundationInteractionHost::ReadControlWitness() const
         W+=TEXT("|")+Runtime->GetSessionId().ToString()+TEXT("|")+LexToString(Runtime->GetActionOccurrence())+
             TEXT("|")+Runtime->GetCurrentNode().ToString()+TEXT("|")+LexToString(Runtime->GetPacing())+
             (bPrivacy?TEXT("|masked"):TEXT("|visible"));
+        if (!PendingSuspensionReason.IsNone()) W+=TEXT("|suspending");
         for (const auto& Node:Runtime->GetQueuedActions()) W+=TEXT("|q:")+Node.ToString();
         for (const auto& Node:Runtime->GetAvailableActions()) W+=TEXT("|a:")+Node.ToString();
     }
@@ -755,6 +762,12 @@ TArray<FOGFoundationInteractionRow> UOGFoundationInteractionHost::GetRows() cons
     }
     else
     {
+        if (!PendingSuspensionReason.IsNone())
+        {
+            Rows.Add({TEXT("suspend"),TEXT("Retry saving activity and return to World"),true});
+            Rows.Add({TEXT("exit"),TEXT("End activity and return to World"),true});
+            return Rows;
+        }
         TArray<FName> Next = Runtime->GetAvailableActions();
         const auto& Queue = Runtime->GetQueuedActions();
         if (!Queue.IsEmpty())
@@ -942,7 +955,12 @@ void UOGFoundationInteractionHost::TickComponent(float Delta, ELevelTick Tick,
 {
     Super::TickComponent(Delta, Tick, Function);
     if (!IsActive()) return;
-    if (!EnsureRuntime()) { Cancel(TEXT("core_unavailable")); return; }
+    if (!EnsureRuntime())
+    {
+        FString Error;
+        SuspendForRecovery(TEXT("core_unavailable"),Error);
+        return;
+    }
     if (const auto* Battle=Core->GetOwnedLuminousTurnBattle(); Core->IsNativeCombatHandoffPending() &&
         Battle && Runtime->HasCombatParticipants(Battle->GetState()))
     { SetStatus(EOGPlayerActivityStatus::SavePending, TEXT("Interaction is waiting for its committed combat handoff to be saved.")); return; }
@@ -950,6 +968,12 @@ void UOGFoundationInteractionHost::TickComponent(float Delta, ELevelTick Tick,
         Battle && Battle->GetState().Status==EOGTurnBattleStatus::Running && Runtime->HasCombatParticipants(Battle->GetState()))
     {
         HandleBattleCommitted(Battle->GetState(),Core->GetLastNativeBattleReceipt());
+        return;
+    }
+    if (!PendingSuspensionReason.IsNone())
+    {
+        FString Error;
+        SuspendForRecovery(PendingSuspensionReason,Error);
         return;
     }
     if (const AOGWorldPrototypeCharacter* Player = Cast<AOGWorldPrototypeCharacter>(GetOwner()))
@@ -962,7 +986,14 @@ void UOGFoundationInteractionHost::TickComponent(float Delta, ELevelTick Tick,
     // Only action progress uses pacing. The independent Core ticker remains the
     // sole canonical time authority, including when selected pacing is zero.
     if (!Runtime->Advance(Delta, LastTick, Error))
-    { Cancel(TEXT("runtime_error")); SetStatus(EOGPlayerActivityStatus::RequirementsChanged, Error); }
+    {
+        // Interruption is not withdrawal. Preserve the last accepted action
+        // occurrence and exact source, never close its history or retry effects.
+        FString Recovery;
+        if (SuspendForRecovery(TEXT("presentation_interrupted"),Recovery))
+            SetStatus(EOGPlayerActivityStatus::Interrupted,Error);
+        return;
+    }
     else if (!Runtime->IsActive()) SetStatus(EOGPlayerActivityStatus::Completed, TEXT("Interaction completed."));
     UpdateAnimationPacing();
 }
@@ -1044,10 +1075,14 @@ void UOGFoundationInteractionHost::OwnMotion(UOGSharedMotionControllerComponent*
 bool UOGFoundationInteractionHost::PlaySharedAction(const FOGEntityId& Entity, FName Action, FName Context)
 {
     auto* Motion = FindMotionController(FindBoundActor(Entity));
-    if (!Motion || !Motion->CanPlayAction(Action, Context, false, 1)) return false;
+    const auto* Role=Runtime?Runtime->GetParticipants().FindByPredicate([&](const auto& P)
+        {return P.Binding.Character.EntityId==Entity;}):nullptr;
+    if (!Motion || !Role || !Role->OriginalMotion.IsSet() || Runtime->GetActionElapsedSeconds()>MAX_flt) return false;
+    const auto Selection=Role->OriginalMotion;
+    const float Resume=static_cast<float>(Runtime->GetActionElapsedSeconds());
     OwnMotion(Motion);
-    const bool Played = Motion->PlayAction(Action, Context, false, 1);
-    if (Played) { MarkOwnedPlayback(Motion); if (Runtime) Motion->SetExternalPacing(static_cast<float>(Runtime->GetPacing())); }
+    const bool Played=Motion->PlayStagedPerformance(Action,Context,false,1,NAME_None,Selection,Resume);
+    if (Played) { MarkOwnedPlayback(Motion); UpdateAnimationPacing(); }
     return Played;
 }
 
@@ -1074,6 +1109,9 @@ bool UOGFoundationInteractionHost::PlaySharedScene(
         FOGSharedMotionParticipant& Role = Roles.AddDefaulted_GetRef();
         Role.Controller = Controller;
         Role.SourceRole = Authored->SharedSceneRole;
+        if (!Runtime || Runtime->GetActionElapsedSeconds()>MAX_flt || !Participant.OriginalMotion.IsSet()) return false;
+        Role.Selection=Participant.OriginalMotion;
+        Role.ResumeSeconds=static_cast<float>(Runtime->GetActionElapsedSeconds());
     }
 
     if (Roles.Num() < 2 || Roles.Num() != Node.RequiredRoles.Num()) return false;
@@ -1087,16 +1125,18 @@ bool UOGFoundationInteractionHost::PlaySharedScene(
     // Existing shared scene component preflights ALL authored source roles,
     // native Skeletons and grouped original scene IDs atomically. A rejected
     // clip is not silently substituted, including for mature interactions.
-    for (const auto& Role : ActiveSharedScene->Participants) OwnMotion(Role.Controller);
+    const auto Requested=ActiveSharedScene->Participants;
+    for (const auto& Role : Requested) OwnMotion(Role.Controller);
     const bool Played = ActiveSharedScene->StartSynchronizedScene(Node.SharedSceneAction, Node.SharedSceneContext, false);
-    if (Played) { for (const auto& Role:ActiveSharedScene->Participants) MarkOwnedPlayback(Role.Controller); UpdateAnimationPacing(); }
+    if (Played) { for (const auto& Role:Requested) MarkOwnedPlayback(Role.Controller); UpdateAnimationPacing(); }
     return Played;
 }
 
 void UOGFoundationInteractionHost::StopSharedScene()
 {
     ClearActionExpressions();
-    for (const auto& Saved:OwnedMotions) if (auto* Motion=Saved.Motion.Get())
+    auto Releasing=MoveTemp(OwnedMotions);
+    for (const auto& Saved:Releasing) if (auto* Motion=Saved.Motion.Get())
     {
         Motion->OnNativeMotionFinished.RemoveAll(this); Motion->RemoveTickPrerequisiteComponent(this);
         // A later combat/interaction owner must never be stopped by an old session.
@@ -1104,7 +1144,6 @@ void UOGFoundationInteractionHost::StopSharedScene()
         Motion->bPermitAuthoritativeRootMotion=Saved.bRootMotion; Motion->SetExternalPacing(Saved.Pacing);
         if (Saved.bOwnsPlayback && Motion->IsPlayingAction()) Motion->StopOwnedPresentationAction(Saved.Generation);
     }
-    OwnedMotions.Reset();
     if (IsValid(ActiveSharedScene)) ActiveSharedScene->StopSynchronizedScene();
 }
 
@@ -1150,19 +1189,22 @@ void UOGFoundationInteractionHost::SetPrivacy(bool Privacy)
 void UOGFoundationInteractionHost::UpdateAnimationPacing()
 {
     if (!Runtime) return;
+    const float Rate=PendingSuspensionReason.IsNone()
+        ?static_cast<float>(FMath::Min(Runtime->GetPacing(),static_cast<double>(MAX_flt))):0.f;
     for (const auto& Saved : OwnedMotions)
         if (auto* Motion = Saved.Motion.Get(); Motion && Motion->GetPlaybackGeneration()==Saved.Generation)
-            Motion->SetExternalPacing(static_cast<float>(Runtime->GetPacing()));
+            Motion->SetExternalPacing(Rate);
     for (auto& Pair : MeshRestores)
         if (Pair.Value.bOwnsClip && Pair.Value.Mesh.IsValid() && Pair.Value.Animation.IsValid())
             if (const auto* Clip = Pair.Value.Animation->Clips.Find(InteractionClip))
                 if (auto* Instance = Pair.Value.Mesh->GetSingleNodeInstance();
                     Instance && Instance->GetCurrentAsset() == Clip->Sequence)
-                    Pair.Value.Mesh->SetPlayRate(static_cast<float>(Runtime->GetPacing()));
+                    Pair.Value.Mesh->SetPlayRate(Rate);
 }
 
 void UOGFoundationInteractionHost::RestoreGameplay()
 {
+    PendingSuspensionReason=NAME_None;
     const bool CombatHandoff=Runtime && Runtime->IsHandingOffToCombat();
     StopSharedScene();
     for (const auto& Pair : BoundActors) if (auto* Actor = Pair.Value.Get())
@@ -1238,7 +1280,7 @@ void UOGFoundationInteractionHost::MarkOwnedPlayback(UOGSharedMotionControllerCo
     if (auto* Saved=OwnedMotions.FindByPredicate([&](const auto& V){return V.Motion.Get()==Motion;}))
     {
         Saved->Generation=Motion->GetPlaybackGeneration(); Saved->Action=Motion->CurrentAction;
-        Saved->Source=Motion->CurrentMotionId; Saved->bOwnsPlayback=true; Saved->bFinished=false; Saved->bPhaseRestored=false;
+        Saved->Source=Motion->CurrentMotionId; Saved->bOwnsPlayback=true; Saved->bFinished=false;
     }
 }
 void UOGFoundationInteractionHost::HandleOwnedMotionFinished(UOGSharedMotionControllerComponent* Motion,FName Action,FName Source)
@@ -1264,7 +1306,8 @@ bool UOGFoundationInteractionHost::PrepareActionPresentation(const FOGInteractio
     if (Privacy) return true;
     if (!OnConstraintPresentation.IsBound() && Node.Constraints.ContainsByPredicate([](const auto& C){return !C.IsNative();}))
     { Error=TEXT("This source action requires its installed native effector/constraint adapter."); return false; }
-    TArray<FOGSharedMotionParticipant> SceneRoles;
+    TSet<FName> SceneRoles;
+    FName Scene;
     for (const auto& Participant:SourceParticipants)
     {
         const FOGInteractionAnimationBinding* Binding=nullptr;
@@ -1286,12 +1329,15 @@ bool UOGFoundationInteractionHost::PrepareActionPresentation(const FOGInteractio
             if (Binding->SharedSceneRole.IsNone() || !Node.RolePlacements.ContainsByPredicate([&](const auto& P)
                 {return P.Role==Participant.Binding.Role;}))
             { Error=TEXT("An original synchronized role is missing its source track or placement."); return false; }
-            FOGSharedMotionParticipant Role; Role.Controller=Motion; Role.SourceRole=Binding->SharedSceneRole; SceneRoles.Add(Role);
+            if (!Participant.OriginalMotion.IsSet() || Participant.OriginalMotion.Scene.IsNone() ||
+                (!Scene.IsNone() && Scene!=Participant.OriginalMotion.Scene) || SceneRoles.Contains(Binding->SharedSceneRole))
+            { Error=TEXT("The selected source set lost one of its exact scene roles."); return false; }
+            Scene=Participant.OriginalMotion.Scene;
+            SceneRoles.Add(Binding->SharedSceneRole);
         }
         else if (Node.SharedSceneAction.IsNone() && !Binding->SharedGameplayAction.IsNone())
         {
-            FName Source,Scene;
-            if (!Motion->PreviewStagedSource(Binding->SharedGameplayAction,Binding->SharedGameplayContext,false,1,NAME_None,Source,Scene))
+            if (!Participant.OriginalMotion.IsSet())
             { Error=TEXT("The declared original body motion is unavailable for the staged rig policy."); return false; }
         }
     }
@@ -1299,9 +1345,6 @@ bool UOGFoundationInteractionHost::PrepareActionPresentation(const FOGInteractio
     {
         if (SceneRoles.Num()!=Node.RequiredRoles.Num())
         { Error=TEXT("The source scene lacks one or more actual participant roles."); return false; }
-        TStrongObjectPtr<UOGSharedMotionSceneComponent> Candidate(NewObject<UOGSharedMotionSceneComponent>(GetOwner()));
-        Candidate->Participants=MoveTemp(SceneRoles);
-        if (!Candidate->CanStartSynchronizedScene(Node.SharedSceneAction,Node.SharedSceneContext,false,Error,true)) return false;
     }
     return UpdateNativePerformance(Node,SourceParticipants,0.,true,Error);
 }
@@ -1322,14 +1365,6 @@ bool UOGFoundationInteractionHost::AdvanceActionPresentation(const FOGInteractio
         {
             if (Motion->GetPlaybackGeneration()!=Saved.Generation || (!Saved.bFinished && !Motion->IsPlayingAction()))
             { Error=TEXT("A different native action interrupted this source track."); return false; }
-            if (!Saved.bPhaseRestored)
-            {
-                // A new action still emits a genuine time-zero contact. Unmasking resumes
-                // its existing phase and cannot replay contacts already passed.
-                if (Time>0 && !Saved.bFinished && !Motion->RestorePlaybackPhase(static_cast<float>(Time)))
-                { Error=TEXT("The source action's native phase could not be restored."); return false; }
-                Saved.bPhaseRestored=true;
-            }
         }
     }
     for (const auto& Participant:SourceParticipants)
@@ -1340,7 +1375,13 @@ bool UOGFoundationInteractionHost::AdvanceActionPresentation(const FOGInteractio
         auto* Motion=FindMotionController(FindBoundActor(Participant.Binding.Character.EntityId));
         const bool NeedsBody=(!Node.SharedSceneAction.IsNone() && Node.RequiredRoles.Contains(Participant.Binding.Role)) ||
             (Node.SharedSceneAction.IsNone() && !Binding->SharedGameplayAction.IsNone());
-        if (NeedsBody && !OwnedMotions.ContainsByPredicate([&](const auto& V){return V.Motion.Get()==Motion && V.bOwnsPlayback;}))
+        if (NeedsBody && (!Motion || !Participant.OriginalMotion.IsSet() ||
+            !OwnedMotions.ContainsByPredicate([&](const auto& V)
+            {
+                return V.Motion.Get()==Motion && V.bOwnsPlayback &&
+                    (V.bFinished || (Motion->CurrentSourceClipId==Participant.OriginalMotion.Clip &&
+                        Motion->CurrentMotionId==V.Source && Motion->CurrentAction==V.Action));
+            })))
         { Error=TEXT("A prepared original body track did not start; action completion is withheld."); return false; }
         if (!Binding->ExpressionTracks.IsEmpty())
         {

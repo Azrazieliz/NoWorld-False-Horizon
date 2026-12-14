@@ -1,4 +1,5 @@
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Runtime/OGAndroidDeliveryCopy.h"
 #include "UObject/UObjectGlobals.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
@@ -1511,6 +1512,13 @@ bool FOGLocallyInstalledPackageProvider::ReconcileAuthenticatedDelivery(IOGWorld
     if (!Path.Equals(Container.Filename,ESearchCase::CaseSensitive))
     { Error=TEXT("The verified installation moved during delivery recovery."); return false; }
     FString SourceHash;
+#if PLATFORM_ANDROID
+    if (const auto* Copy=FOGAndroidDeliveryCopy::Current())
+    {
+        if (!Copy->VerifiedSource(Expected,Root,SourcePak,SourceHash,Error)) return false;
+    }
+    else
+#endif
     if (!HashFileSha256(SourcePak,SourceHash,Error)) return false;
     if (!SourceHash.Equals(Expected.Sha256,ESearchCase::CaseSensitive))
     { Error=TEXT("The staged content differs from the signed delivery."); return false; }
@@ -1567,6 +1575,14 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     if (!CheckSignedDeliveryTransition(Root,Found,Previous,Expected,Error)) return false;
     if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Regions,RegistryEvidence,Error)) return false;
     FString Hash;
+#if PLATFORM_ANDROID
+    auto* const Copy=FOGAndroidDeliveryCopy::Current();
+    if (Copy)
+    {
+        if (!Copy->VerifiedSource(Expected,Root,SourcePak,Hash,Error)) return false;
+    }
+    else
+#endif
     if (!HashFileSha256(SourcePak, Hash, Error)) return false;
     if (!Hash.Equals(Expected.Sha256, ESearchCase::IgnoreCase))
     { Error = TEXT("Source pak SHA256 does not match the native installer decision."); return false; }
@@ -1627,41 +1643,66 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
         { Error=TEXT("Cannot repair a revision without its exact authenticated native receipt and managed path."); return false; }
         Error.Reset();
     }
-    const FString PayloadDirectory = FPaths::Combine(Root, TEXT("Artifacts"), FGuid::NewGuid().ToString(EGuidFormats::Digits));
-    const FString Destination = FPaths::Combine(PayloadDirectory, TEXT("content.pak"));
-    if (!SafePath(Destination, Root, Error)) return false;
+    FString PayloadDirectory,Destination;
     IFileManager& Files = IFileManager::Get();
-    if (Files.DirectoryExists(*PayloadDirectory) || Files.FileExists(*PayloadDirectory) ||
-        !Files.MakeDirectory(*PayloadDirectory, true))
-    { Error=TEXT("Cannot create a fresh optional package artifact directory."); return false; }
-    // A copy may fail after bytes have been written (for example during
-    // storage exhaustion). Only this invocation's fresh payload is cleanup
-    // territory; all existing receipts and prior revision bytes are retained.
-    if (Files.Copy(*Destination,*SourcePak,false,false)!=COPY_OK)
+    bool bOwnsDirectCopy=false;
+    const auto CleanupDirectCopy=[&]()
     {
-        Error=TEXT("Optional installation copy failed; no installation was registered.");
-        if (!Files.DeleteDirectory(*PayloadDirectory,false,true))
-            Error+=TEXT(" Unregistered partial artifact requires cleanup.");
-        return false;
+        // A worker or interrupted installation may own a different file.
+        // Never recursively remove a directory on the strength of a name.
+        if (!bOwnsDirectCopy) return;
+        FString Failure,Observed;
+        if (!SafePath(Destination,Root,Failure) || IsMountedNativePakPath(Destination) ||
+            (Files.FileExists(*Destination) && (!HashFileSha256(Destination,Observed,Failure) ||
+                !Observed.Equals(Expected.Sha256,ESearchCase::IgnoreCase) || !Files.Delete(*Destination,false,false,true))) ||
+            !Files.DeleteDirectory(*PayloadDirectory,false,false))
+            Error+=TEXT(" Unregistered partial artifact requires review.");
+    };
+#if PLATFORM_ANDROID
+    if (Copy)
+    {
+        if (!Copy->VerifiedDestination(Destination,Error) || !SafePath(Destination,Root,Error) ||
+            HasIoStoreCompanion(Destination) || IsMountedNativePakPath(Destination))
+        { if (Error.IsEmpty()) Error=TEXT("The prepared archive is unavailable for native installation."); return false; }
+        PayloadDirectory=FPaths::GetPath(Destination);
     }
-    if (!HashFileSha256(Destination, Hash, Error) || !Hash.Equals(Expected.Sha256, ESearchCase::IgnoreCase))
-    { Files.DeleteDirectory(*PayloadDirectory, false, true); if (Error.IsEmpty()) Error = TEXT("Copied optional bytes failed SHA256 verification."); return false; }
+    else
+#endif
+    {
+        PayloadDirectory=FPaths::Combine(Root,TEXT("Artifacts"),FGuid::NewGuid().ToString(EGuidFormats::Digits));
+        Destination=FPaths::Combine(PayloadDirectory,TEXT("content.pak"));
+        if (!SafePath(Destination,Root,Error)) return false;
+        if (Files.DirectoryExists(*PayloadDirectory) || Files.FileExists(*PayloadDirectory) ||
+            !Files.MakeDirectory(*PayloadDirectory,true))
+        { Error=TEXT("Cannot create a fresh optional package artifact directory."); return false; }
+        bOwnsDirectCopy=true;
+        if (Files.Copy(*Destination,*SourcePak,false,false)!=COPY_OK)
+        {
+            Error=TEXT("Optional installation copy failed; no installation was registered.");
+            CleanupDirectCopy(); return false;
+        }
+        if (!HashFileSha256(Destination,Hash,Error) || !Hash.Equals(Expected.Sha256,ESearchCase::IgnoreCase))
+        {
+            if (Error.IsEmpty()) Error=TEXT("Copied optional bytes failed SHA256 verification.");
+            CleanupDirectCopy(); return false;
+        }
+    }
     TRefCountPtr<FPakFile> Pak = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *Destination, false);
     if (!Pak->IsValid())
-    { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory, false, true); Error = TEXT("Native optional installation requires a valid indexed pak."); return false; }
+    { Pak.SafeRelease(); Error = TEXT("Native optional installation requires a valid indexed pak."); CleanupDirectCopy(); return false; }
     for (const auto& Path:BundlePaths)
         if (!PakOwnsAsset(*Pak,Path))
-        { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true);
-          Error=TEXT("Declared bundle is not in the verified installation: ")+Path.ToString(); return false; }
+        { Pak.SafeRelease(); Error=TEXT("Declared bundle is not in the verified installation: ")+Path.ToString();
+          CleanupDirectCopy(); return false; }
     for (const auto& Region:Regions)
         if (!PakOwnsAsset(*Pak,Region.Level,TEXT(".umap")))
-        { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true);
-          Error=TEXT("Declared World map is not in the verified installation: ")+Region.Level.ToString(); return false; }
+        { Pak.SafeRelease(); Error=TEXT("Declared World map is not in the verified installation: ")+Region.Level.ToString();
+          CleanupDirectCopy(); return false; }
     FOGOptionalPackageContainer Inspected=MoveTemp(RegistryEvidence);
     for (const auto& Path:BundlePaths) Inspected.ClaimedObjectPackages.AddUnique(FName(*Path.GetLongPackageName()));
     for (const auto& Region:Regions) Inspected.ClaimedObjectPackages.AddUnique(FName(*Region.Level.GetLongPackageName()));
     if (!InspectCompletePakIndex(*Pak,Inspected,Error))
-    { Pak.SafeRelease(); Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
+    { Pak.SafeRelease(); CleanupDirectCopy(); return false; }
     Pak.SafeRelease();
     // Installation updates byte provenance, not the user's independent management metadata.
     FOGContentPackageRecord Package = Found ? Previous : FOGContentPackageRecord();
@@ -1682,7 +1723,7 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     Receipt->SetNumberField(TEXT("mount_order"), Expected.MountOrder);
     const FString ReceiptFilename = ReceiptFile(Root, Package);
     if (!SafePath(ReceiptFilename,Root,Error))
-    { Files.DeleteDirectory(*PayloadDirectory,false,true); return false; }
+    { CleanupDirectCopy(); return false; }
     const FString StableReceiptJson=SerializeReceipt(Receipt);
     if (bRepairExistingReceipt)
     {
@@ -1701,6 +1742,14 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
             (bRepairExistingReceipt && (!FFileHelper::LoadFileToString(CurrentReceiptJson,*ReceiptFilename) ||
                 !CurrentReceiptJson.Equals(OriginalReceiptJson,ESearchCase::CaseSensitive))))
         { Failure=TEXT("Native receipt changed during installation; retain the existing revision."); return false; }
+#if PLATFORM_ANDROID
+        if (Copy && (!SafePath(Destination,Root,Failure) || HasIoStoreCompanion(Destination) ||
+            IsMountedNativePakPath(Destination) || !Copy->PrepareReceipt(Expected,Root,SourcePak,Destination,Failure)))
+        { if (Failure.IsEmpty()) Failure=TEXT("The prepared archive changed before native registration."); return false; }
+#endif
+        // A failed receipt write may still have reached durable storage.
+        // Neither copy path may delete an ambiguous publication target.
+        bOwnsDirectCopy=false;
         bReceiptPublished=WriteReceipt(ReceiptFilename,TransitionReceiptJson,Failure,bRepairExistingReceipt);
         return bReceiptPublished;
     };
@@ -1709,8 +1758,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     {
         if (!bReceiptPublished)
         {
-            // No authority points to the invocation-owned staging directory.
-            Files.DeleteDirectory(*PayloadDirectory,false,true);
+            // Only a private copy that never reached receipt publication.
+            CleanupDirectCopy();
             return false;
         }
         // Retain the verified candidate. A repair's transitional receipt

@@ -1,6 +1,7 @@
 #include "Interaction/OGFoundationInteractionHost.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
+#include "Animation/OGSharedMotionSceneComponent.h"
 #include "Animation/OGSharedPoseAdaptation.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -22,6 +23,61 @@ float PerformedWeight(const TArray<FOGSharedMorphKey>& Keys,double Time)
     const double Span=static_cast<double>(Keys[Upper].TimeSeconds)-Keys[Lower].TimeSeconds;
     return FMath::Lerp(Keys[Lower].Weight,Keys[Upper].Weight,static_cast<float>((Time-Keys[Lower].TimeSeconds)/Span));
 }
+}
+
+bool UOGFoundationInteractionHost::SelectNativeSources(const FOGInteractionActionNode& Node,
+    const TArray<FOGInteractionParticipantState>& Participants,TArray<FOGSharedMotionSelection>& Out,FString& Error) const
+{
+    Out.Reset();
+    const bool Shared=!Node.SharedSceneAction.IsNone();
+    TArray<FOGSharedMotionParticipant> Roles;
+    TArray<int32> Indices;
+    TArray<FOGSharedMotionSelection> Selected;
+    Selected.SetNum(Participants.Num());
+    for (int32 I=0;I<Participants.Num();++I)
+    {
+        const auto& P=Participants[I];
+        const FOGInteractionAnimationBinding* Binding=nullptr;
+        if (!Node.ResolveAnimationBinding(P,Binding,Error)) return false;
+        const bool Active=Shared?Node.RequiredRoles.Contains(P.Binding.Role):
+            Binding && !Binding->SharedGameplayAction.IsNone();
+        if (!Active)
+        {
+            if (!P.OriginalMotion.IsEmpty())
+            { Error=TEXT("A retained original track no longer belongs to this role."); return false; }
+            continue;
+        }
+        auto* Actual=FindBoundActor(P.Binding.Character.EntityId);
+        auto* Motion=FindMotionController(Actual);
+        if (!Binding || !IsValid(Actual) || Actual!=P.Binding.Actor.Get() || !IsValid(Motion) ||
+            Motion->GetOwner()!=Actual || !Motion->IsRegistered() || Actual->GetWorld()!=GetWorld())
+        { Error=TEXT("Original motion selection requires the exact participating body."); return false; }
+        if (Shared)
+        {
+            auto& Role=Roles.AddDefaulted_GetRef(); Role.Controller=Motion; Role.SourceRole=Binding->SharedSceneRole;
+            Role.Selection=P.OriginalMotion; Indices.Add(I);
+        }
+        else
+        {
+            Selected[I]=P.OriginalMotion;
+            if (!Motion->SelectStagedPerformance(Binding->SharedGameplayAction,Binding->SharedGameplayContext,
+                false,1,NAME_None,Selected[I]))
+            { Error=TEXT("The original individual performance cannot be reopened on this body."); return false; }
+        }
+    }
+    if (Shared)
+    {
+        if (Roles.Num()!=Node.RequiredRoles.Num() || !GetOwner())
+        { Error=TEXT("An original scene needs all of its actual active roles."); return false; }
+        TStrongObjectPtr<UOGSharedMotionSceneComponent> Candidate(NewObject<UOGSharedMotionSceneComponent>(GetOwner()));
+        Candidate->Participants=MoveTemp(Roles);
+        TArray<FOGSharedMotionSelection> Takes;
+        if (!Candidate->SelectStagedScene(Node.SharedSceneAction,Node.SharedSceneContext,false,Takes,Error) ||
+            Takes.Num()!=Indices.Num()) return false;
+        for (int32 I=0;I<Indices.Num();++I) Selected[Indices[I]]=MoveTemp(Takes[I]);
+    }
+    Out=MoveTemp(Selected);
+    return true;
 }
 
 void UOGFoundationInteractionHost::ReleaseNativePerformance(UOGSharedMotionControllerComponent* Only)
@@ -100,10 +156,8 @@ bool UOGFoundationInteractionHost::UpdateNativePerformance(const FOGInteractionA
         Out.Action=Scene?Node.SharedSceneAction:Binding->SharedGameplayAction;
         if (Preflight)
         {
-            FName SceneId;
-            if (Out.Action.IsNone() || !Out.Motion->PreviewStagedSource(Out.Action,
-                Scene?Node.SharedSceneContext:Binding->SharedGameplayContext,false,Scene?Node.RequiredRoles.Num():1,
-                Scene?Binding->SharedSceneRole:NAME_None,Out.Source,SceneId))
+            Out.Source=Out.State->OriginalMotion.Clip;
+            if (Out.Action.IsNone() || !Out.State->OriginalMotion.IsSet())
             { Error=TEXT("The selected source role cannot drive this physical performance."); return false; }
         }
         else
@@ -111,7 +165,8 @@ bool UOGFoundationInteractionHost::UpdateNativePerformance(const FOGInteractionA
             const auto* Saved=OwnedMotions.FindByPredicate([&](const auto& M){return M.Motion.Get()==Out.Motion;});
             if (!Saved || !Saved->bOwnsPlayback || Saved->Action!=Out.Action ||
                 Saved->Generation!=Out.Motion->GetPlaybackGeneration() ||
-                (!Saved->bFinished && (!Out.Motion->IsPlayingAction() || Saved->Source!=Out.Motion->CurrentMotionId)))
+                (!Saved->bFinished && (!Out.Motion->IsPlayingAction() || Saved->Source!=Out.Motion->CurrentMotionId ||
+                    Out.State->OriginalMotion.Clip!=Out.Motion->CurrentSourceClipId)))
             { Error=TEXT("The original performance was interrupted by a different native action."); return false; }
             Out.Finished=Saved->bFinished;
             Out.Source=Out.Motion->CurrentSourceClipId;

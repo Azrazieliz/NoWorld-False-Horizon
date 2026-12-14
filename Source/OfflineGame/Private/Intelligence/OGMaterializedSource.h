@@ -4,7 +4,7 @@
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
-#include "HAL/PlatformMisc.h"
+#include "Runtime/OGManagedCopySpace.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
@@ -13,7 +13,6 @@
 #include <cstdlib>
 #include <limits.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #endif
 
 /** Private custody of disposable copies. This never approves a package,
@@ -140,42 +139,5 @@ public:
     }
 };
 
-// One allowance across simultaneous materializations. Only unprivileged
-// available space counts. Leave a proportional margin for WorldStore and
-// concurrent OS writes, and recheck actual copy and close results anyway.
-class FCopySpace
-{
-    static FCriticalSection& Guard() { static FCriticalSection Mutex; return Mutex; }
-    static uint64& Outstanding() { static uint64 Bytes=0; return Bytes; }
-    uint64 Held=0;
-public:
-    FCopySpace()=default;
-    FCopySpace(const FCopySpace&)=delete;
-    FCopySpace& operator=(const FCopySpace&)=delete;
-    bool Reserve(const FString& Path,uint64 Bytes)
-    {
-        uint64 Available=0;
-#if PLATFORM_ANDROID
-        struct statvfs Volume{};
-        if (::statvfs(TCHAR_TO_UTF8(*Path),&Volume)!=0 || !Volume.f_frsize ||
-            Volume.f_bavail>MAX_uint64/Volume.f_frsize) return false;
-        Available=static_cast<uint64>(Volume.f_bavail)*Volume.f_frsize;
-#else
-        uint64 Total=0;
-        if (!FPlatformMisc::GetDiskTotalAndFreeSpace(Path,Total,Available)) return false;
-#endif
-        FScopeLock Scope(&Guard());
-        const uint64 Budget=Available-Available/16;
-        if (!Bytes || Bytes>=Budget || Outstanding()>=Budget-Bytes) return false;
-        Outstanding()+=Bytes;
-        Held=Bytes;
-        return true;
-    }
-    ~FCopySpace()
-    {
-        if (!Held) return;
-        FScopeLock Scope(&Guard());
-        Outstanding()-=Held;
-    }
-};
+using FCopySpace=FOGManagedCopySpace;
 }

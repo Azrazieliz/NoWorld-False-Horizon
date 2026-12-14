@@ -2,6 +2,7 @@
 
 #if PLATFORM_ANDROID
 #include "Runtime/OGApplicationLifecycleState.h"
+#include "Runtime/OGAndroidDeliveryCopy.h"
 #include "Android/AndroidApplication.h"
 #include "Android/AndroidJNI.h"
 #include "Async/Async.h"
@@ -115,6 +116,7 @@ struct FOGDeliveryApplicationReview::FState
     uint64 Generation=1;
     TSharedPtr<FThreadSafeBool,ESPMode::ThreadSafe> Stop;
     TFuture<OGDeliveryApplication::FReadback> Worker;
+    TSharedPtr<FOGAndroidDeliveryCopy> Install;
     FString Digest;
     bool bFailed=false;
     bool bRequested=false;
@@ -141,6 +143,7 @@ FOGDeliveryApplicationReview::~FOGDeliveryApplicationReview()
 
 void FOGDeliveryApplicationReview::Dismiss()
 {
+    StopInstall();
     if (State->Stop) *State->Stop=true;
     ++State->Generation;
     State->Stop.Reset();
@@ -221,5 +224,40 @@ bool FOGDeliveryApplicationReview::ReadScoped(FString& Digest,bool& bScoped)
     }
     Digest=Current.Digest;
     return true;
+}
+
+bool FOGDeliveryApplicationReview::PreparingInstall() const { return State->Install.IsValid(); }
+bool FOGDeliveryApplicationReview::InstallReadbackReady() const
+{ return State->Install && State->Install->Ready(); }
+void FOGDeliveryApplicationReview::StopInstall()
+{
+    if (State->Install) State->Install->Cancel();
+    State->Install.Reset();
+}
+
+bool FOGDeliveryApplicationReview::AdvanceInstall(UOGGameCoreSubsystem& Core,const FString& Envelope,
+    const FString& Source,FString& Uri,bool& bPending,FString& Error)
+{
+    check(IsInGameThread());
+    bPending=false;
+    Uri.Reset();
+    FString Digest;
+    bool bScoped=false;
+    if (!ReadScoped(Digest,bScoped))
+    { Error=TEXT("Recheck this installation before installing content."); return false; }
+    auto& Work=OGDeliveryApplication::Scoped->State->Install;
+    if (!Work)
+    {
+        Work=FOGAndroidDeliveryCopy::Start(Envelope,Source,Error);
+        bPending=Work.IsValid();
+        return bPending;
+    }
+    if (!Work->Ready()) { bPending=true; return true; }
+    // Keep the worker result alive through callbacks and reentrant World
+    // release; never let a newly reviewed delivery consume its predecessor.
+    const auto Approved=Work;
+    const bool bCommitted=Approved->Commit(Core,Envelope,Source,Uri,Error);
+    if (Work==Approved) Work.Reset();
+    return bCommitted;
 }
 #endif

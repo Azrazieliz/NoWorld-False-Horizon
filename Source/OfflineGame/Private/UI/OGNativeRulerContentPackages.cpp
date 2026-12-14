@@ -532,6 +532,13 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
                     }
                     else AddMessage(Rows,TEXT("Checking this installation. You can leave and return to these files."),17,ContentMuted);
                 }
+                else if (ContentDeliveryApplication->PreparingInstall() && !ContentDeliverySet)
+                {
+                    AddMessage(Rows,TEXT("Copying and verifying the archive. Your earlier files and activation choices are unchanged."),17,ContentMuted);
+                    AddAction(Rows,TEXT("STOP INSTALLING"),TEXT("package/delivery/stop-set"));
+                    if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
+                    return;
+                }
                 else if (FOGSignedDeliverySet::IsFolder(Directory))
                 {
                     if (ContentDeliverySet && !ContentDeliverySet->BelongsTo(Directory)) ContentDeliverySet.Reset();
@@ -542,7 +549,7 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
                             FString::Printf(TEXT("Checking signatures and archives · %d of %d"),Set->Checked(),Set->Count()):
                             FString::Printf(TEXT("Verifying installations · %d of %d confirmed"),Set->Installed(),Set->Count()),18,ContentMuted);
                         AddMessage(Rows,TEXT("Stopping leaves completed installations in place. No activation choices change."),16,ContentMuted);
-                        AddAction(Rows,TEXT("STOP AFTER THIS FILE"),TEXT("package/delivery/stop-set"));
+                        AddAction(Rows,Set->IsReviewing()?TEXT("STOP CHECKING"):TEXT("STOP INSTALLING"),TEXT("package/delivery/stop-set"));
                         if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this);
                         return;
                     }
@@ -919,6 +926,49 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
     // navigation event or incomplete review.
     const auto Set=ContentDeliverySet;
     if (Application && Application==ContentDeliveryApplication && Application->Ready() &&
+        !Set && Application->InstallReadbackReady() && !bContentPackageCommandInFlight)
+    {
+        TGuardValue<bool> InFlight(bContentPackageCommandInFlight,true);
+        FOGDeliveryApplicationReview::FScope Scope(Application);
+        UGameInstance* GI=GetGameInstance();
+        auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+        auto* Store=Core?Core->GetWorldStore():nullptr;
+        const FString ReviewedStage=ContentDeliveryStage;
+        const FString Directory=DeliveryStageDirectory(ReviewedStage);
+        FString Envelope,Uri,Error;
+        bool bPending=false;
+        const bool bOk=Core && Core->IsCoreReady() && Store && Store->IsOpen() &&
+            !Store->IsWriteTransactionActive() && Session && Session->IsBoundToStoredRuler() &&
+            Session->BoundRulerId==ContentPackageRulerId && Session->CurrentDestination==EOGRulerPrimaryDestination::Records &&
+            RecordsSection==4 && !Directory.IsEmpty() && !FOGSignedDeliverySet::IsFolder(Directory) &&
+            !ContentDeliveryDiscardToken.IsValid() && !DeliveryTransferPending() &&
+            !IFileManager::Get().FileExists(*FPaths::Combine(Directory,TEXT("chosen.json"))) &&
+            ReadDeliveryDocument(FPaths::Combine(Directory,TEXT("delivery.json")),Envelope,Error) &&
+            FOGDeliveryApplicationReview::AdvanceInstall(*Core,Envelope,FPaths::Combine(Directory,TEXT("content.pak")),
+                Uri,bPending,Error) && !bPending;
+        if (!bOk) Application->StopInstall();
+        if (ContentDeliveryApplication!=Application || !IsValid(Core) || Core->GetWorldStore()!=Store ||
+            !IsValid(Session) || Session->BoundRulerId!=ContentPackageRulerId ||
+            Session->CurrentDestination!=EOGRulerPrimaryDestination::Records || RecordsSection!=4 ||
+            ReviewedStage!=ContentDeliveryStage) return;
+        if (bOk)
+        {
+            const bool bCleaned=RemoveDeliveryCopies(ReviewedStage);
+            ContentDeliveryStage.Reset();
+            ContentPackageFeedback=bCleaned?TEXT("Signed installation verified. Your activation choices are unchanged."):
+                TEXT("Signed installation verified. Some temporary copies remain; you can remove them from staged deliveries.");
+            RefreshFromCanonical();
+        }
+        else
+        {
+            ContentPackageFeedback=TEXT("Installation stopped. Check storage and the original delivery before trying again. Your staged files are kept.");
+            RebuildContentPackageRows();
+        }
+        return;
+    }
+    if (Application && Application==ContentDeliveryApplication && Application->Ready() &&
+        (!Application->PreparingInstall() || Application->InstallReadbackReady()) &&
         Set && (Set->IsReviewing() || Set->IsInstalling()) && !bContentPackageCommandInFlight &&
         !ContentDeliveryDiscardToken.IsValid() && FPlatformTime::Seconds()>=NextContentTransferCheck)
     {
@@ -928,9 +978,12 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
         UGameInstance* GI=GetGameInstance();
         auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
         auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
-        if (!Core || !Core->IsCoreReady() || !Session || Session->BoundRulerId!=ContentPackageRulerId ||
+        if (!Core || !Core->IsCoreReady() || !Core->GetWorldStore() || !Core->GetWorldStore()->IsOpen() ||
+            Core->GetWorldStore()->IsWriteTransactionActive() || !Session || !Session->IsBoundToStoredRuler() ||
+            Session->BoundRulerId!=ContentPackageRulerId ||
             !Set->BelongsTo(Directory) || !FOGSignedDeliverySet::IsFolder(Directory) || DeliveryTransferPending())
         {
+            Application->StopInstall();
             ContentDeliverySet.Reset();
             ContentPackageFeedback=TEXT("Delivery paused. Review the selected folder again. Earlier installations remain in place.");
             RebuildContentPackageRows(); return;
@@ -945,6 +998,7 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
             Session->CurrentDestination!=EOGRulerPrimaryDestination::Records || RecordsSection!=4) return;
         if (!bOk)
         {
+            Application->StopInstall();
             ContentPackageFeedback=bInstalling?
                 FString::Printf(TEXT("Stopped at delivery %d of %d. %d installations confirmed and retained. Check available space and disable any active revision before retrying."),
                     Set->Installed()+1,Set->Count(),Set->Installed()):
@@ -1002,7 +1056,11 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
             TEXT("package/review-disable/")+ContentDisableReview.Target.ToString();
         ClearContentPackageReview(); RebuildContentPackageRows(); return;
     }
-    if (Action==TEXT("package/refresh")) { ClearContentPackageReview(); ContentPackageFeedback.Reset(); RefreshContentPackages(); return; }
+    if (Action==TEXT("package/refresh"))
+    {
+        SuspendContentDeliveryReview();
+        ClearContentPackageReview(); ContentPackageFeedback.Reset(); RefreshContentPackages(); return;
+    }
     if (Action==TEXT("package/more"))
     {
         ContentPackageVisibleLimit=FMath::Min<int64>(MAX_int32,static_cast<int64>(ContentPackageVisibleLimit)+24);
@@ -1121,9 +1179,17 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
             RebuildContentPackageRows(); return;
         }
         IFileManager& Files=IFileManager::Get();
+        if (ContentDeliveryApplication && ContentDeliveryApplication->PreparingInstall() && !ContentDeliverySet)
+        {
+            if (Verb!=TEXT("stop-set") && Verb!=TEXT("back")) return;
+            ContentDeliveryApplication->StopInstall();
+            ContentPackageFeedback=TEXT("Installation stopped. Your staged files are kept.");
+            RebuildContentPackageRows(); return;
+        }
         if (ContentDeliverySet && (ContentDeliverySet->IsReviewing() || ContentDeliverySet->IsInstalling()))
         {
             if (Verb!=TEXT("stop-set") && Verb!=TEXT("back")) return;
+            if (ContentDeliveryApplication) ContentDeliveryApplication->StopInstall();
             ContentPackageFeedback=FString::Printf(TEXT("Stopped. %d of %d installations confirmed in this pass. Earlier changes are still in place."),
                 ContentDeliverySet->Installed(),ContentDeliverySet->Count());
             ContentDeliverySet.Reset();
@@ -1309,27 +1375,13 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
             RebuildContentPackageRows(); return;
         }
         if (Verb!=TEXT("confirm") || Files.FileExists(*ChosenPath)) return;
-        const FString ReviewedStage=ContentDeliveryStage;
         FString Envelope,Uri;
-        const bool bOk=Files.FileSize(*PakPath)>0 && ReadDeliveryDocument(EnvelopePath,Envelope,Error) &&
-            Core->InstallAuthenticatedOptionalPackage(Envelope,PakPath,Uri,Error);
-        const bool Cleaned=bOk && RemoveDeliveryCopies(ReviewedStage);
-        if (!IsValid(Core) || Core->GetWorldStore()!=Store || !IsValid(&Session) || Session.BoundRulerId!=ContentPackageRulerId ||
-            Session.CurrentDestination!=EOGRulerPrimaryDestination::Records || RecordsSection!=4 ||
-            ReviewedStage!=ContentDeliveryStage) return;
-        if (bOk)
-        {
-            ContentDeliveryStage.Reset();
-            ContentPackageFeedback=Cleaned?TEXT("Signed installation verified. Your activation choices are unchanged."):
-                TEXT("Signed installation verified. Some temporary copies remain; you can remove them from staged deliveries.");
-            RefreshFromCanonical();
-        }
-        else
-        {
-            ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),
-                Error.IsEmpty()?TEXT("The staged delivery is incomplete or invalid."):Error).ToString();
-            RebuildContentPackageRows(); // Keep both documents for a safe retry.
-        }
+        bool bPending=false;
+        if (Files.FileSize(*PakPath)>0 && ReadDeliveryDocument(EnvelopePath,Envelope,Error) &&
+            FOGDeliveryApplicationReview::AdvanceInstall(*Core,Envelope,PakPath,Uri,bPending,Error) && bPending)
+            ContentPackageFeedback.Reset();
+        else ContentPackageFeedback=TEXT("Couldn’t begin this installation. Keep your original files and check the delivery again.");
+        RebuildContentPackageRows();
         return;
     }
 #endif

@@ -1,4 +1,5 @@
 #include "Intelligence/OGNarrativeAuthorshipService.h"
+#include "OGNarrativeCausality.h"
 #include "Intelligence/OGIntelligenceDefinition.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
@@ -72,12 +73,14 @@ bool SameContext(const FOGNarrativeContext& A,const FOGNarrativeContext& B)
 }
 bool Document(IOGWorldStore& Store,const FOGEntityId& Id,const FOGEntityId& Viewer,int64 Tick,FObject& Out,FOGWorldEvent& Receipt,FString& Error)
 {
-    bool Found=false; FName Kind; FString Raw; int64 Updated=0;
-    if (!Store.TryReadEntity(Id,Found,Kind,Raw,Updated,Error)) return false;
-    if (!Found || Kind!=TEXT("narrative_document") || Updated>Tick || !Parse(Raw,Out,Error) || ::Id(Out,TEXT("viewer_id"))!=Viewer)
+    bool Found=false; FName Kind; FString Raw; int64 Revision=0,Created=0;
+    if (!Store.TryReadEntity(Id,Found,Kind,Raw,Revision,Error)) return false;
+    if (!Found || Kind!=TEXT("narrative_document") || !Parse(Raw,Out,Error) ||
+        !OGNarrativeCausality::Created(Out,Created,Error) || Created>Tick || ::Id(Out,TEXT("viewer_id"))!=Viewer)
     { if (Error.IsEmpty()) Error=TEXT("This original choice is not disclosed to the current player."); return false; }
     if (!Store.TryReadWorldEvent(::Id(Out,TEXT("receipt_id")),Found,Receipt,Error)) return false;
-    if (!Found || Receipt.EventType!=TEXT("narrative.authored") || Receipt.PrimaryEntity!=Viewer || Receipt.WorldTick>Tick ||
+    if (!Found || Receipt.EventType!=TEXT("narrative.authored") || Receipt.PrimaryEntity!=Viewer ||
+        Receipt.EventId!=::Id(Out,TEXT("receipt_id")) || Receipt.WorldTick!=Created ||
         !Receipt.RelatedEntities.Contains(Id) || Receipt.PayloadJson!=Raw)
     { Error=TEXT("An original choice requires its exact actual authorship receipt."); return false; }
     return true;
@@ -154,9 +157,9 @@ bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceD
     Out->SetArrayField(TEXT("options"),Options); Out->SetBoolField(TEXT("complete"),true);
     TSet<FName> Allowed; for (const auto& Rule:D.AuthorshipRules) for (FName Name:Rule.PlayerChoiceCommands) Allowed.Add(Name);
     if (Allowed.IsEmpty()) return true;
-    bool Found=false; FName EntityKind; FString State; int64 Updated=0;
-    if (!Store.TryReadEntity(Perspective,Found,EntityKind,State,Updated,Error)) return false;
-    if (!Found || EntityKind!=TEXT("ruler") || Updated>C.WorldTick) return true;
+    bool Found=false; FName EntityKind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(Perspective,Found,EntityKind,State,Revision,Error)) return false;
+    if (!Found || EntityKind!=TEXT("ruler") || C.WorldTick<0) return true;
     const FObject* Captured=nullptr;
     if (!C.Facts || !C.Facts->TryGetObjectField(TEXT("perspective"),Captured)) return false;
     TArray<FOGEntityId> Interactors={Perspective},Subjects;
@@ -328,25 +331,28 @@ bool FOGNarrativeAuthorshipService::ReadChoiceContext(const FOGEntityId& Documen
 bool FOGNarrativeAuthorshipService::ReadChoiceSelection(const FOGEntityId& DocumentId,const FOGEntityId& Viewer,
     const FString& LineId,int64 Tick,FString& SelectedChoiceId,FOGEntityId& ReceiptId,FString& Error) const
 {
-    SelectedChoiceId.Reset(); ReceiptId={}; bool Found=false; FName Kind; FString Raw; int64 Updated=0;
+    SelectedChoiceId.Reset(); ReceiptId={}; bool Found=false; FName Kind; FString Raw; int64 Revision=0;
     const auto Selection=SelectionId(DocumentId,Viewer,LineId);
-    if (!Store.TryReadEntity(Selection,Found,Kind,Raw,Updated,Error)) return false;
+    if (!Store.TryReadEntity(Selection,Found,Kind,Raw,Revision,Error)) return false;
     if (!Found) return true;
     FObject State,DocumentState,Selected; FOGWorldEvent Receipt,Authorship,CommandReceipt;
-    if (Kind!=TEXT("narrative_choice_selection") || Updated>Tick || !Parse(Raw,State,Error) ||
+    if (Kind!=TEXT("narrative_choice_selection") || !Parse(Raw,State,Error) ||
         !Document(Store,DocumentId,Viewer,Tick,DocumentState,Authorship,Error) ||
         Id(State,TEXT("document_id"))!=DocumentId || Id(State,TEXT("viewer_id"))!=Viewer || State->GetStringField(TEXT("line_id"))!=LineId ||
         !State->TryGetStringField(TEXT("choice_id"),SelectedChoiceId) || !Choice(DocumentState,LineId,SelectedChoiceId,Selected,Error) ||
         Id(State,TEXT("authorship_receipt_id"))!=Authorship.EventId) return false;
     if (!Store.TryReadWorldEvent(Selection,Found,Receipt,Error)) return false;
     if (!Found || Receipt.EventType!=TEXT("narrative.authored_choice_selected") || Receipt.PrimaryEntity!=Viewer ||
-        Receipt.WorldTick!=Updated || Receipt.PayloadJson!=Raw || !Receipt.RelatedEntities.Contains(DocumentId) ||
+        Receipt.EventId!=Selection || Receipt.WorldTick<0 || Receipt.WorldTick>Tick || Receipt.PayloadJson!=Raw || !Receipt.RelatedEntities.Contains(DocumentId) ||
         !Receipt.RelatedEntities.Contains(Authorship.EventId) || !Receipt.RelatedEntities.Contains(Id(State,TEXT("command_request_id"))) ||
         State->GetStringField(TEXT("command_id"))!=Selected->GetStringField(TEXT("command_id"))) return false;
     if (!Store.TryReadWorldEvent(Id(State,TEXT("command_request_id")),Found,CommandReceipt,Error)) return false;
     FObject CommandPayload; FOGNarrativeCommand Command;
     if (!Found || CommandReceipt.EventType!=OGNarrative::NarrativeReceiptType || CommandReceipt.PrimaryEntity!=Viewer ||
-        CommandReceipt.WorldTick!=Updated || !Parse(CommandReceipt.PayloadJson,CommandPayload,Error) ||
+        CommandReceipt.EventId!=Id(State,TEXT("command_request_id")) || CommandReceipt.WorldTick!=Receipt.WorldTick ||
+        !OGNarrativeCausality::Precedes(Store,Authorship,CommandReceipt,Error) ||
+        !OGNarrativeCausality::Precedes(Store,CommandReceipt,Receipt,Error) ||
+        !Parse(CommandReceipt.PayloadJson,CommandPayload,Error) ||
         !ReadCommand(Selected->GetObjectField(TEXT("command")),Command,Error) ||
         CommandPayload->GetStringField(TEXT("command_hash"))!=OGNarrative::CommandHash(Command) ||
         CommandPayload->GetStringField(TEXT("confirmation_token"))!=State->GetStringField(TEXT("native_confirmation_token")) ||

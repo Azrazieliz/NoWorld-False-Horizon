@@ -27,10 +27,17 @@ bool UOGFoundationInteractionHost::AbandonSession(const FOGEntityId& Session,FSt
 }
 bool UOGFoundationInteractionHost::SuspendForRecovery(FName Reason,FString& Error)
 {
-    if (!Runtime || !Runtime->IsActive()) return true;
-    const int64 Tick=Core.IsValid()?Core->GetCanonicalWorldTick():LastTick;
-    const bool Saved=Runtime->Suspend(Reason,Tick,Error);
-    if (Runtime->IsActive()) { SetStatus(EOGPlayerActivityStatus::SavePending, Error); return false; }
+    if (!Runtime || !Runtime->IsActive()) { PendingSuspensionReason=NAME_None; return true; }
+    if (PendingSuspensionReason.IsNone()) PendingSuspensionReason=Reason.IsNone()?FName(TEXT("presentation_lost")):Reason;
+    const int64 Tick=Core.IsValid() && Core->GetCanonicalWorldTick()>=0?Core->GetCanonicalWorldTick():LastTick;
+    const bool Saved=Runtime->Suspend(PendingSuspensionReason,Tick,Error);
+    if (Runtime->IsActive())
+    {
+        UpdateAnimationPacing();
+        SetStatus(EOGPlayerActivityStatus::SavePending, Error);
+        return false;
+    }
+    PendingSuspensionReason=NAME_None;
     RestoreGameplay();
     SetStatus(Saved?EOGPlayerActivityStatus::Interrupted:EOGPlayerActivityStatus::SavePending, Saved?TEXT("Interaction suspended with its exact action phase and participant identities."):Error);
     return Saved;

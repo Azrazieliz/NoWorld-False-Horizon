@@ -93,6 +93,8 @@ public:
     virtual void SetSignificance(const FOGEntityId&, bool, bool) override;
     virtual void ApplyConstraint(const FOGInteractionConstraint&, const TArray<FOGInteractionParticipantState>&) override;
     virtual bool SupportsNativePerformance() const override { return true; }
+    virtual bool SelectNativeSources(const FOGInteractionActionNode&,
+        const TArray<FOGInteractionParticipantState>&,TArray<FOGSharedMotionSelection>&,FString&) const override;
     virtual void ApplyAnimation(const FOGEntityId&, UObject*) override;
     virtual bool PlaySharedAction(const FOGEntityId&, FName, FName) override;
     virtual bool PlaySharedScene(const FOGInteractionActionNode&,
@@ -155,6 +157,7 @@ private:
     TWeakObjectPtr<UOGInteractionDefinition> SelectedDefinition;
     FOGContentId SelectedGraphId;
     FOGEntityId PendingResumeSession;
+    FName PendingSuspensionReason;
     bool bRecoveryOpen=false;
     int32 RecoveryPage=0;
     TArray<FOGInteractionRecoveryView> RecoveryViews;
@@ -176,7 +179,6 @@ private:
         FName Action,Source;
         bool bOwnsPlayback=false;
         bool bFinished=false;
-        bool bPhaseRestored=false;
     };
     TArray<FMotionRestore> OwnedMotions;
     struct FExpressionRestore { TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion; FName Layer; };

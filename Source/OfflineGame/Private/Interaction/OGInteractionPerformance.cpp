@@ -3,6 +3,29 @@
 #include "GameFramework/Actor.h"
 #include "Engine/World.h"
 
+bool FOGSystemicInteractionRuntime::PrepareOriginalPerformance(const FOGInteractionActionNode& Node,FString& Error)
+{
+    if (!ValidatePerformedStaging(Node,Error)) return false;
+    if (!Presentation) return true;
+    if (Entry.bPrivacyPresentation || !Presentation->SupportsNativePerformance())
+        return Presentation->PrepareActionPresentation(Node,Participants,Entry.bPrivacyPresentation,Error);
+    TArray<FOGSharedMotionSelection> Chosen;
+    if (!Presentation->SelectNativeSources(Node,Participants,Chosen,Error) || Chosen.Num()!=Participants.Num())
+    { if (Error.IsEmpty()) Error=TEXT("The selected source set lost one of its original participants."); return false; }
+    auto Candidate=Participants;
+    for (int32 I=0;I<Participants.Num();++I)
+    {
+        const auto& Before=Participants[I].OriginalMotion;
+        if (!Before.IsEmpty() && !(Before==Chosen[I]))
+        { Error=TEXT("An original performed track cannot be replaced within an action occurrence."); return false; }
+        Candidate[I].OriginalMotion=MoveTemp(Chosen[I]);
+    }
+    if (!Presentation->PrepareActionPresentation(Node,Candidate,false,Error)) return false;
+    for (int32 I=0;I<Participants.Num();++I)
+        Participants[I].OriginalMotion=MoveTemp(Candidate[I].OriginalMotion);
+    return true;
+}
+
 bool FOGSystemicInteractionRuntime::ValidatePerformedStaging(const FOGInteractionActionNode& Node,FString& Error) const
 {
     if (!Node.UsesNativePerformance() || Entry.World.IsExplicitlyNull()) return true;

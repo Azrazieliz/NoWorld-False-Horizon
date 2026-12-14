@@ -161,6 +161,8 @@ struct OFFLINEGAME_API FOGInteractionParticipantState
     /** Disposable native evidence. A restored session reacquires the source
      * environment through staging, never by deserializing an actor pointer. */
     TWeakObjectPtr<AActor> StagingAnchor;
+    /** Empty until this occurrence actually selects native presentation. */
+    FOGSharedMotionSelection OriginalMotion;
     bool bActionRelevant = false;
     bool bCameraRelevant = false;
     bool bAnimationCompatible = false;
@@ -177,6 +179,8 @@ public:
     virtual ~IOGSystemicInteractionPresentation() = default;
     virtual void ApplyCharacter(const FOGInteractionParticipantState&) = 0;
     virtual bool SupportsNativePerformance() const { return false; }
+    virtual bool SelectNativeSources(const FOGInteractionActionNode&,
+        const TArray<FOGInteractionParticipantState>&,TArray<FOGSharedMotionSelection>&,FString&) const { return false; }
     /** Pure native-source preparation; no playback or canonical state changes. */
     virtual bool PrepareActionPresentation(const FOGInteractionActionNode&,
         const TArray<FOGInteractionParticipantState>&,bool,FString&) { return true; }
@@ -254,6 +258,7 @@ public:
     static bool SuspendActiveSessions(IOGWorldStore&,int64 WorldTick,FString&);
     const FOGEntityId& GetSessionId() const { return SessionId; }
     int64 GetActionOccurrence() const { return ActionOccurrence; }
+    double GetActionElapsedSeconds() const { return Elapsed; }
     bool SelectAction(FName NodeId, FString&);
     bool SetSequence(const TArray<FName>& NodeIds, FString&);
     bool SetPacing(double Rate, FString&);
@@ -290,6 +295,7 @@ private:
     bool RefreshCharacters(FString&);
     bool ValidateActualParticipants(FString&) const;
     bool ValidatePerformedStaging(const FOGInteractionActionNode&,FString&) const;
+    bool PrepareOriginalPerformance(const FOGInteractionActionNode&,FString&);
     bool EvaluateActionRequirements(const FOGInteractionActionNode&,int64,bool&,FString&,
         TSharedPtr<FJsonObject>* Evidence=nullptr) const;
     bool SolveStaging(const FVector&, const FOGInteractionActionNode*, FString&, bool bPreferAuthoredAnchor = true);
@@ -298,7 +304,9 @@ private:
     bool ReadSavedSession(const FOGEntityId&,int64,TSharedPtr<FJsonObject>&,FString&) const;
     bool RestoreSavedCursor(const TSharedPtr<FJsonObject>&,FString&);
     bool ValidateSessionFrontier(bool bEntering,FString&) const;
-    bool WriteSessionSnapshot(const FOGWorldEvent&,FString&);
+    TSharedRef<FJsonObject> MotionCursor(FName Type) const;
+    bool RestoreMotionCursor(const FJsonObject& Record,FString&);
+    bool WriteSessionSnapshot(const FOGWorldEvent&,const TSharedRef<FJsonObject>& Cursor,FString&);
     bool RetainParticipantClaims(bool bActive,const FOGEntityId& Receipt,int64,FString&);
     static bool HasLiveSession(IOGWorldStore&,const FOGEntityId&);
     bool CaptureCombatHandoffRecovery(const FOGTurnBattleState&,FOGInteractionCombatRecoveryWitness&,FString&) const;

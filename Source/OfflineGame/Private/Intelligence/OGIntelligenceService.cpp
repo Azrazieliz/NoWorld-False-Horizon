@@ -1773,12 +1773,14 @@ bool ResolveOperands(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const UOG
                 { Error=TEXT("A selected memory changed, was forgotten or became inaccessible before the actual plan step."); return false; }
                 Members.Add(MakeShared<FJsonValueObject>(Now)); continue;
             }
-            bool Found=false; FName Kind; FString State; int64 Updated=0;
-            if (!Store.TryReadEntity(Selected,Found,Kind,State,Updated,Error)) return false;
-            if (!Found || Kind!=Slot.EntityKind || Updated>Step.WorldTick)
+            bool Found=false; FName Kind; FString State; int64 EntityRevision=0;
+            if (!Store.TryReadEntity(Selected,Found,Kind,State,EntityRevision,Error)) return false;
+            if (!Found || Kind!=Slot.EntityKind || EntityRevision<0 || Step.WorldTick<0)
             { Error=TEXT("An exact selected party member changed or became unavailable before this plan step."); return false; }
             auto Member=MakeShared<FJsonObject>(); Member->SetStringField(TEXT("entity_id"),Selected.ToString());
-            Member->SetStringField(TEXT("entity_kind"),Kind.ToString()); Member->SetStringField(TEXT("updated_tick"),LexToString(Updated));
+            Member->SetStringField(TEXT("entity_kind"),Kind.ToString());
+            Member->SetStringField(TEXT("entity_revision"),LexToString(EntityRevision));
+            Member->SetStringField(TEXT("observed_tick"),LexToString(Step.WorldTick));
             if (Slot.bAllowOwnedManifestation)
             {
                 FOGCharacterManifestationRecord Copy;

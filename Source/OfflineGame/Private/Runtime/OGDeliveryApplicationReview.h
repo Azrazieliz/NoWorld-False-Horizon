@@ -3,6 +3,8 @@
 #include "CoreMinimal.h"
 
 #if PLATFORM_ANDROID
+class UOGGameCoreSubsystem;
+
 /** One active, visible content review. No supplied APK path, digest or
  * install grant. Results cannot outlive this review or cross a pause. */
 class FOGDeliveryApplicationReview final
@@ -20,6 +22,11 @@ public:
     bool Suspended() const;
     void Retry();
     void Dismiss();
+    void StopInstall();
+    bool PreparingInstall() const;
+    bool InstallReadbackReady() const;
+    static bool AdvanceInstall(UOGGameCoreSubsystem& Core,const FString& Envelope,const FString& Source,
+        FString& Uri,bool& bPending,FString& Error);
 
     /** Constrain the existing synchronous authorization call to this
      * session's measured, rechecked APK. No process-wide digest cache. */
