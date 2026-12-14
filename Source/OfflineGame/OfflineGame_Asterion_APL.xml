@@ -31,11 +31,19 @@
         <copyFile src="$S(PluginDir)/../../Binaries/ThirdParty/Asterion/Android/arm64-v8a/assets/asterion/qairt/v81/libQnnSystem.so" dst="$S(BuildDir)/assets/asterion/qairt/v81/libQnnSystem.so" />
         <!-- Never overwrite the UE-owned C++ runtime. The actual APK verifier checks any vendor runtime byte requirement. -->
         <copyFile src="$S(PluginDir)/../../ThirdParty/AsterionFiles/native/android/src/org/asterion/runtime/NativeAcceleration.java" dst="$S(BuildDir)/src/org/asterion/runtime/NativeAcceleration.java" />
+        <copyFile src="$S(PluginDir)/../../Build/Android/src/com/epicgames/unreal/OGAsterionPackage.java" dst="$S(BuildDir)/src/com/epicgames/unreal/OGAsterionPackage.java" />
       </true>
     </if>
   </resourceCopies>
   <gameActivityClassAdditions>
     <insert><![CDATA[
+public String AndroidThunkJava_OGVerifiedAsterionStore(String inventory)
+{
+    android.content.Context app = getApplicationContext();
+    if (app == null || isFinishing() || isDestroyed()) return null;
+    return OGAsterionPackage.resolve(app, inventory);
+}
+
 public boolean AndroidThunkJava_OGInitializeAsterionAcceleration()
 {
     try {

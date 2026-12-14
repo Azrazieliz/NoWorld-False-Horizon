@@ -58,6 +58,9 @@ struct OFFLINEGAME_API FOGAsterionInvocationResult
     FString OperationalKnowledgeJson;
     FString SourceHistoryJson;
     FString Error;
+    /** Host lifecycle blocked admission before opening a native session.
+     * Do not pass this outcome to a gameplay fallback or retire the job. */
+    bool bHostDeferred=false;
 };
 
 /** Owned by both the game-thread lifecycle and the worker until ast_close completes. */

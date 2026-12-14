@@ -3,6 +3,9 @@
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Dom/JsonObject.h"
 #include "HAL/PlatformProcess.h"
+#include "HAL/FileManager.h"
+#include "IPlatformCrypto.h"
+#include "PlatformCryptoTypes.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/ScopeExit.h"
@@ -13,6 +16,12 @@
 #if PLATFORM_ANDROID
 #include "Android/AndroidApplication.h"
 #include "Android/AndroidJNI.h"
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cstdlib>
 #endif
 
 #ifndef OG_ASTERION_BUNDLED
@@ -52,8 +61,9 @@ struct FNativeLibrary
     bool bReady=false,bAttempted=false;
     uint64 ProcessGrant=0;
     FString Failure;
-    bool Load(int64 MemoryBytes,FString& Error)
+    bool Load(int64 MemoryBytes,const FOGAsterionCancellation& Cancellation,FString& Error,bool& Deferred)
     {
+        Deferred=false;
         // Invalid caller input must not consume the one process-wide initialization attempt.
         if (MemoryBytes<=0) { Error=TEXT("Asterion requires a positive process memory grant."); return false; }
         FScopeLock Guard(&Mutex);
@@ -64,12 +74,61 @@ struct FNativeLibrary
             return true;
         }
         if (bAttempted) { Error=Failure; return false; }
+#if OG_ASTERION_BUNDLED && PLATFORM_ANDROID
+        // Android can replace its activity while a source is being copied.
+        // Retain a JNI local only on this worker. Absence of an activity is
+        // not an ABI failure and cannot consume the one process grant.
+        JNIEnv* Env=FAndroidApplication::GetJavaEnv();
+        const jobject Activity=Env && FJavaWrapper::GameActivityThis?
+            Env->NewLocalRef(FJavaWrapper::GameActivityThis):nullptr;
+        if (!Env || !Activity)
+        {
+            if (Env && Env->ExceptionCheck()) Env->ExceptionClear();
+            Deferred=true; Error=TEXT("Android activity is unavailable during source admission."); return false;
+        }
+        ON_SCOPE_EXIT { Env->DeleteLocalRef(Activity); };
+        const jmethodID Locate=FJavaWrapper::FindMethod(Env,FJavaWrapper::GameActivityClassID,
+            "AndroidThunkJava_OGVerifiedAsterionStore","(Ljava/lang/String;)Ljava/lang/String;",false);
+        const jmethodID Initialize=FJavaWrapper::FindMethod(Env,FJavaWrapper::GameActivityClassID,
+            "AndroidThunkJava_OGInitializeAsterionAcceleration","()Z",false);
+        if (!Locate || !Initialize)
+        {
+            if (Env->ExceptionCheck()) Env->ExceptionClear();
+            bAttempted=true; Failure=TEXT("The WP09 Android package bridge is incomplete."); Error=Failure; return false;
+        }
+        const jstring Inventory=Env->NewStringUTF(OG_ASTERION_ANDROID_INVENTORY);
+        if (!Inventory)
+        {
+            if (Env->ExceptionCheck()) Env->ExceptionClear();
+            Deferred=true; Error=TEXT("Cannot reserve Android package verification memory."); return false;
+        }
+        ON_SCOPE_EXIT { Env->DeleteLocalRef(Inventory); };
+        const auto Store=static_cast<jstring>(Env->CallObjectMethod(Activity,Locate,Inventory));
+        if (Env->ExceptionCheck() || !Store)
+        {
+            if (Env->ExceptionCheck()) Env->ExceptionClear();
+            Deferred=true; Error=TEXT("Android package verification was interrupted."); return false;
+        }
+        ON_SCOPE_EXIT { Env->DeleteLocalRef(Store); };
+        const char* Utf8=Env->GetStringUTFChars(Store,nullptr);
+        if (!Utf8)
+        {
+            if (Env->ExceptionCheck()) Env->ExceptionClear();
+            Deferred=true; Error=TEXT("Cannot reserve the admitted Android package path."); return false;
+        }
+        const FString Path=UTF8_TO_TCHAR(Utf8);
+        Env->ReleaseStringUTFChars(Store,Utf8);
+        if (!Path.StartsWith(TEXT("/")) || !Path.EndsWith(TEXT("/libasterion_store.so"),ESearchCase::CaseSensitive))
+        {
+            bAttempted=true; Failure=TEXT("Installed WP09 library or DSP data differs from the admitted package.");
+            Error=Failure; return false;
+        }
+#endif
+        if (Cancellation.IsCancelled()) return false;
         bAttempted=true;
 #if OG_ASTERION_BUNDLED
 #if PLATFORM_ANDROID
-        // This library is part of the signed APK, selected and hashed by the
-        // NoWorld build receipt. An optional content package cannot replace it.
-        Module=FPlatformProcess::GetDllHandle(TEXT("libasterion_store.so"));
+        Module=FPlatformProcess::GetDllHandle(*Path);
 #elif PLATFORM_WINDOWS
         const FString Path=FPaths::Combine(FPlatformProcess::BaseDir(),TEXT("asterion_store.dll"));
         FString Hash;
@@ -86,7 +145,17 @@ struct FNativeLibrary
         if (!Module) Failure=TEXT("The bundled Asterion native runtime could not be loaded.");
         if (Module)
         {
-#define OG_AST_BIND(Name,Field) Field=reinterpret_cast<decltype(Field)>(FPlatformProcess::GetDllExport(Module,TEXT(#Name)))
+            const auto Bind=[&](const TCHAR* Name)->void*
+            {
+                void* Symbol=FPlatformProcess::GetDllExport(Module,Name);
+#if PLATFORM_ANDROID
+                Dl_info Info{};
+                if (!Symbol || !dladdr(Symbol,&Info) || !Info.dli_fname ||
+                    !Path.Equals(UTF8_TO_TCHAR(Info.dli_fname),ESearchCase::CaseSensitive)) return nullptr;
+#endif
+                return Symbol;
+            };
+#define OG_AST_BIND(Name,Field) Field=reinterpret_cast<decltype(Field)>(Bind(TEXT(#Name)))
             OG_AST_BIND(ast_abi_version,Version); OG_AST_BIND(ast_configure_process_memory,Configure);
             OG_AST_BIND(ast_process_memory_usage,Memory); OG_AST_BIND(ast_open,Open);
             OG_AST_BIND(ast_request,Request); OG_AST_BIND(ast_cancel,Cancel);
@@ -101,11 +170,7 @@ struct FNativeLibrary
 #if PLATFORM_ANDROID
                 // The pinned host verifies and materializes DSP assets inside
                 // app-private storage. No content source selects native paths.
-                JNIEnv* Env=FAndroidApplication::GetJavaEnv();
-                jmethodID Initialize=Env ? FJavaWrapper::FindMethod(Env,
-                    FJavaWrapper::GameActivityClassID, "AndroidThunkJava_OGInitializeAsterionAcceleration", "()Z", false) : nullptr;
-                if (!Initialize || !FJavaWrapper::GameActivityThis ||
-                    Env->CallBooleanMethod(FJavaWrapper::GameActivityThis,Initialize)!=JNI_TRUE)
+                if (Env->CallBooleanMethod(Activity,Initialize)!=JNI_TRUE || Env->ExceptionCheck())
                 {
                     if (Env && Env->ExceptionCheck()) Env->ExceptionClear();
                     Failure=TEXT("The admitted WP09 Android acceleration runtime could not initialize.");
@@ -133,17 +198,89 @@ bool Consume(AstBuffer Buffer,int64 Maximum,TSharedPtr<FJsonObject>& Out,FString
     { Error=TEXT("Asterion returned an empty or out-of-grant response."); return false; }
     FUTF8ToTCHAR Converted(reinterpret_cast<const ANSICHAR*>(Buffer.data),static_cast<int32>(Buffer.len));
     const FString Text(Converted.Length(),Converted.Get());
+    const FTCHARToUTF8 Exact(*Text);
+    if (static_cast<size_t>(Exact.Length())!=Buffer.len || FMemory::Memcmp(Exact.Get(),Buffer.data,Buffer.len)!=0)
+    { Error=TEXT("The native result is not an exact UTF-8 document."); return false; }
     if (Buffer.status!=0) { Error=TEXT("Asterion native operation failed: ")+Text; return false; }
     return Parse(Text,Out,Error);
 }
-bool VerifySource(const FOGAsterionPinnedSource& Source,const FOGAsterionCancellation& Cancellation,FString& Error)
+struct FAdmittedPhysicalSource
+{
+    FString Path;
+#if PLATFORM_ANDROID
+    struct stat Stamp{};
+    bool Matches(const struct stat& Observed) const
+    {
+        return S_ISREG(Observed.st_mode) && Stamp.st_dev==Observed.st_dev && Stamp.st_ino==Observed.st_ino &&
+            Stamp.st_size==Observed.st_size && Stamp.st_mtim.tv_sec==Observed.st_mtim.tv_sec &&
+            Stamp.st_mtim.tv_nsec==Observed.st_mtim.tv_nsec && Stamp.st_ctim.tv_sec==Observed.st_ctim.tv_sec &&
+            Stamp.st_ctim.tv_nsec==Observed.st_ctim.tv_nsec;
+    }
+#endif
+    bool IsCurrent() const
+    {
+#if PLATFORM_ANDROID
+        struct stat Observed{};
+        return ::lstat(TCHAR_TO_UTF8(*Path),&Observed)==0 && Matches(Observed);
+#else
+        return true;
+#endif
+    }
+};
+
+bool VerifySource(const FOGAsterionPinnedSource& Source,const FOGAsterionCancellation& Cancellation,
+    FAdmittedPhysicalSource& Physical,FString& Error)
 {
     if (Source.Path.IsEmpty() || FPaths::IsRelative(Source.Path) || Source.Namespace.IsEmpty() ||
         !Digest(Source.Revision) || !Digest(Source.Sha256))
     { Error=TEXT("An Asterion source requires its exact namespace, revision and admitted physical bytes."); return false; }
     FString Actual;
+#if PLATFORM_ANDROID
+    // Rust opens ordinary OS paths. A UE mount path and its Android file
+    // mapping are not interchangeable. Admit only the exact physical bytes
+    // in the application's digest-keyed, materialized source cache.
+    const FString Root=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir());
+    const FString Relative=FPaths::Combine(TEXT("IntelligenceSources"),Source.Sha256,TEXT("source.asterion"));
+    if (!Source.Path.Equals(FPaths::Combine(Root,Relative),ESearchCase::CaseSensitive))
+    { Error=TEXT("Android intelligence requires the admitted local source cache."); return false; }
+    auto& Files=IFileManager::Get();
+    const FString Saved=Files.ConvertToAbsolutePathForExternalAppForWrite(*Root);
+    const FString Candidate=Files.ConvertToAbsolutePathForExternalAppForRead(*Source.Path);
+    char Directory[PATH_MAX],Resolved[PATH_MAX];
+    if (Saved.IsEmpty() || Candidate.IsEmpty() || !::realpath(TCHAR_TO_UTF8(*Saved),Directory) ||
+        !::realpath(TCHAR_TO_UTF8(*Candidate),Resolved) ||
+        !FPaths::Combine(UTF8_TO_TCHAR(Directory),Relative).Equals(UTF8_TO_TCHAR(Resolved),ESearchCase::CaseSensitive))
+    { Error=TEXT("The native intelligence input does not resolve to its exact physical cache entry."); return false; }
+    Physical.Path=UTF8_TO_TCHAR(Resolved);
+    const int File=::open(Resolved,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    if (File<0) { Error=TEXT("Cannot open the admitted physical native source."); return false; }
+    ON_SCOPE_EXIT { ::close(File); };
+    auto Crypto=IPlatformCrypto::Get().CreateContext();
+    if (!Crypto || ::fstat(File,&Physical.Stamp)!=0 || !S_ISREG(Physical.Stamp.st_mode) || Physical.Stamp.st_size<=0)
+    { Error=TEXT("Cannot establish a stable physical source identity."); return false; }
+    auto Hasher=Crypto->CreateSHA256Hasher();
+    if (Hasher.Init()!=EPlatformCryptoResult::Success)
+    { Error=TEXT("Cannot initialize the native source digest."); return false; }
+    TArray<uint8> Chunk;
+    Chunk.SetNumUninitialized(64*1024);
+    int64 Remaining=Physical.Stamp.st_size;
+    while (Remaining>0)
+    {
+        if (Cancellation.IsCancelled()) return false;
+        const auto Count=::read(File,Chunk.GetData(),static_cast<size_t>(FMath::Min<int64>(Remaining,Chunk.Num())));
+        if (Count<=0 || Hasher.Update(MakeArrayView<const uint8>(Chunk.GetData(),static_cast<int32>(Count)))!=EPlatformCryptoResult::Success)
+        { Error=TEXT("The physical source could not be verified completely."); return false; }
+        Remaining-=Count;
+    }
+    uint8 Hash[32];
+    if (Hasher.Finalize(MakeArrayView(Hash))!=EPlatformCryptoResult::Success || !Physical.IsCurrent())
+    { Error=TEXT("The retained source changed during physical verification."); return false; }
+    Actual=BytesToHex(Hash,UE_ARRAY_COUNT(Hash)).ToLower();
+#else
+    Physical.Path=Source.Path;
     if (!FOGLocallyInstalledPackageProvider::HashFileSha256Cancellable(Source.Path,Actual,Error,
         [&]{ return Cancellation.IsCancelled(); })) return false;
+#endif
     if (Actual!=Source.Sha256) { Error=TEXT("A retained Asterion source changed before execution."); return false; }
     return true;
 }
@@ -232,7 +369,9 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     ON_SCOPE_EXIT { Executing.Store(false); };
     if (Invocation.ProcessMemoryBytes<=0)
     { Result.Error=TEXT("Asterion requires a positive process memory grant."); return Result; }
-    if (!Invocation.Grant.Validate(Result.Error) || !VerifySource(Invocation.Source,*Cancellation,Result.Error))
+    TArray<FAdmittedPhysicalSource> Sources;
+    if (!Invocation.Grant.Validate(Result.Error) ||
+        !VerifySource(Invocation.Source,*Cancellation,Sources.AddDefaulted_GetRef(),Result.Error))
     { Result.bCancelled=Cancellation->IsCancelled(); return Result; }
     FOGAsterionExecutionGrant PhaseGrant=Invocation.Grant; int64 Phases=1;
     if (!Invocation.RequiredAncestorRevision.IsEmpty())
@@ -253,7 +392,7 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     { Result.Error=TEXT("The immutable game context exceeds its admitted native memory envelope."); return Result; }
     TSharedPtr<FJsonObject> Keys,Input;
     if (!Parse(Invocation.TrustedKeysJson,Keys,Result.Error) || !Parse(Invocation.InputsJson,Input,Result.Error)) return Result;
-    auto Options=MakeShared<FJsonObject>(); Options->SetStringField(TEXT("path"),Invocation.Source.Path);
+    auto Options=MakeShared<FJsonObject>(); Options->SetStringField(TEXT("path"),Sources[0].Path);
     Options->SetStringField(TEXT("revision"),Invocation.Source.Revision);
     Options->SetStringField(TEXT("preservedBaselineSha256"),Invocation.Source.Sha256);
     Options->SetObjectField(TEXT("trustedKeys"),Keys); Options->SetBoolField(TEXT("compute"),true);
@@ -262,11 +401,16 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     Options->SetStringField(TEXT("caller"),TEXT("noworld:local-intelligence"));
     Options->SetObjectField(TEXT("budget"),Invocation.Grant.ToJson());
     TArray<TSharedPtr<FJsonValue>> Dependencies;
+    TSet<FString> Pins;
+    Pins.Add(Invocation.Source.Namespace+TEXT("@")+Invocation.Source.Revision);
     for (const auto& Source:Invocation.Dependencies)
     {
-        if (!VerifySource(Source,*Cancellation,Result.Error))
+        const FString Identity=Source.Namespace+TEXT("@")+Source.Revision;
+        if (Pins.Contains(Identity)) { Result.Error=TEXT("Repeated native dependency revision."); return Result; }
+        Pins.Add(Identity);
+        if (!VerifySource(Source,*Cancellation,Sources.AddDefaulted_GetRef(),Result.Error))
         { Result.bCancelled=Cancellation->IsCancelled(); return Result; }
-        auto D=MakeShared<FJsonObject>(); D->SetStringField(TEXT("path"),Source.Path);
+        auto D=MakeShared<FJsonObject>(); D->SetStringField(TEXT("path"),Sources.Last().Path);
         D->SetStringField(TEXT("revision"),Source.Revision); Dependencies.Add(MakeShared<FJsonValueObject>(D));
     }
     Options->SetArrayField(TEXT("dependencies"),Dependencies);
@@ -275,8 +419,11 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     // the source, dependencies, grants and JSON before attempting to configure it.
     if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
     auto& Native=Library();
-    if (!Native.Load(Invocation.ProcessMemoryBytes,Result.Error)) return Result;
+    if (!Native.Load(Invocation.ProcessMemoryBytes,*Cancellation,Result.Error,Result.bHostDeferred))
+    { Result.bCancelled=Cancellation->IsCancelled() || Result.bHostDeferred; return Result; }
     if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
+    if (Sources.ContainsByPredicate([](const auto& Pin){ return !Pin.IsCurrent(); }))
+    { Result.Error=TEXT("A native input changed before the session opened."); return Result; }
     // ast_open's successful handle envelope is host ABI ownership, not a
     // mechanism's output. Decode it even when the authored operation grant is
     // smaller, so every successful open can immediately acquire its close guard.
@@ -421,6 +568,8 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
         { Result.Error=TEXT("Asterion returned no exact pure invocation receipt and structured proposal."); return Result; }
     }
     if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
+    if (Sources.ContainsByPredicate([](const auto& Pin){ return !Pin.IsCurrent(); }))
+    { Result.Error=TEXT("A native input changed before the result could be admitted."); return Result; }
     Result.ReplyJson=Json(Reply); Result.bSucceeded=true; return Result;
 }
 }
@@ -435,7 +584,10 @@ FOGAsterionInvocationResult FOGAsterionNativeHost::ReadCanonicalCharacter(const 
 { return Execute(Invocation,&CanonicalId,Cancellation,Cancellation->HandleGuard,Cancellation->Handle,Cancellation->bExecuting,true); }
 bool FOGAsterionNativeHost::ReadProcessMemory(uint64& Maximum,uint64& Live,uint64& Peak)
 {
-    Maximum=Live=Peak=0; auto& Native=Library(); FScopeLock Guard(&Native.Mutex);
+    Maximum=Live=Peak=0; auto& Native=Library();
+    // The game-thread device sampler must not wait behind native setup.
+    if (!Native.Mutex.TryLock()) return false;
+    ON_SCOPE_EXIT { Native.Mutex.Unlock(); };
     uint64_t Values[3]={}; if (!Native.bReady || Native.Memory(Values,3)!=0) return false;
     Maximum=Values[0]; Live=Values[1]; Peak=Values[2]; return true;
 }

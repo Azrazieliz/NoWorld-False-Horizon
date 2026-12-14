@@ -118,6 +118,7 @@ public class OfflineGame : ModuleRules
                     var Allowed = new System.Collections.Generic.HashSet<string>(Required, System.StringComparer.Ordinal);
                     Allowed.Add("libc++_shared.so");
                     var Seen = new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
+                    var Inventory = new System.Collections.Generic.List<string>();
                     foreach (JsonProperty Entry in Closure.EnumerateObject())
                     {
                         if (!Allowed.Contains(Entry.Name) || !Seen.Add(Entry.Name))
@@ -131,10 +132,15 @@ public class OfflineGame : ModuleRules
                             MemberHash = System.BitConverter.ToString(Hash.ComputeHash(Input)).Replace("-", "").ToLowerInvariant();
                         if (Entry.Value.GetString() != MemberHash)
                             throw new BuildException("Changed Android WP09 closure member: " + Entry.Name);
+                        Inventory.Add(Entry.Name + ":" + MemberHash);
                         ExternalDependencies.Add(Member);
                     }
                     if (!Required.IsSubsetOf(Seen))
                         throw new BuildException("Incomplete Android WP09 native or DSP closure.");
+                    Inventory.Sort(System.StringComparer.Ordinal);
+                    PrivateDefinitions.Add("OG_ASTERION_ANDROID_INVENTORY=\"" + System.String.Join(",", Inventory) + "\"");
+                    ExternalDependencies.Add(Path.GetFullPath(Path.Combine(ModuleDirectory,
+                        "../../Build/Android/src/com/epicgames/unreal/OGAsterionPackage.java")));
                     string JavaHost = Path.Combine(AsterionSource, "native/android/src/org/asterion/runtime/NativeAcceleration.java");
                     if (!File.Exists(JavaHost))
                         throw new BuildException("Missing pinned WP09 Java acceleration initialization.");

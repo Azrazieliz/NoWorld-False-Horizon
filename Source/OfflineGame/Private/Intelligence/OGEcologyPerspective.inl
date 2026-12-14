@@ -71,6 +71,19 @@ bool Read(IOGWorldStore& Store,const FOGWorldEvent& Event,int64 Tick,FResolution
         Current->SetStringField(TEXT("event_side"),Destination?TEXT("migration_destination"):
             (Migration?TEXT("migration_origin"):TEXT("source")));
         Current->SetBoolField(TEXT("currently_occupied"),!Source.bRemoved);
+        Current->SetBoolField(TEXT("quantified"),Source.IsQuantified());
+        if (Source.IsQuantified())
+        {
+            // A legacy occupancy bit carries no estimate of group size or
+            // reserves. Only the canonical quantified record has these.
+            Current->SetStringField(TEXT("current_population_exact"),LexToString(Source.Count));
+            Current->SetStringField(TEXT("carrying_capacity_exact"),LexToString(Source.Capacity));
+            Current->SetStringField(TEXT("current_energy_exact"),LexToString(Source.Energy));
+            Current->SetStringField(TEXT("energy_capacity_exact"),LexToString(Source.EnergyCapacity));
+            Current->SetStringField(TEXT("occupation_epoch_exact"),LexToString(Source.OccupationEpoch));
+            if (Source.PopulationParent.IsValid()) Current->SetStringField(TEXT("population_parent_id"),Source.PopulationParent.ToString());
+            if (Source.NetworkRoot.IsValid()) Current->SetStringField(TEXT("population_network_root_id"),Source.NetworkRoot.ToString());
+        }
         Current->SetBoolField(TEXT("physically_accessible"),Habitat.bPhysicallyAccessible);
         const TCHAR* AtEvent=Destination?TEXT("destination_population_revision_after"):TEXT("source_population_revision_after");
         if (Body->HasField(AtEvent))
