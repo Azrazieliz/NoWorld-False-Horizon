@@ -19,6 +19,7 @@ public:
     void BindSharedMotion(UOGSharedMotionControllerComponent* Motion,uint64 Generation);
     bool OwnsSharedMotion(const UOGSharedMotionControllerComponent* Motion,uint64 Generation) const;
     bool CaptureAdaptation(FOGSharedPoseFrame& Out,FString& Error);
+    bool CaptureExpression(FOGSharedPoseFrame& Out,FString& Error);
     UPROPERTY(BlueprintReadOnly,Category="Animation|Adaptation") FString AdaptationStatus;
     virtual void NativePostEvaluateAnimation() override;
 protected:

@@ -81,9 +81,17 @@ public:
     UFUNCTION(BlueprintPure, Category="Appearance")
     bool MatchesOwnedManifestation(const FOGEntityId& Ruler, const FOGEntityId& Manifestation) const;
 
-    /** Weight in [0,1]. Only mapped exact (part,morph) targets are written. */
+    /** Weight in [0,1]. Only mapped exact part/morph/joint targets are written. */
     UFUNCTION(BlueprintCallable, Category="Appearance|Expression")
     bool SetSemanticExpression(FName Semantic, float Weight, FString& Error);
+    /** Nonpersistent, owned performance layers. All supplied semantics must
+     * exist on the current rendered body. A look target must be an observed
+     * component/socket, never a synthetic aim point or guessed eye height. */
+    bool ReplaceExpressionPerformance(UObject* Owner,FName Key,TMap<FName,float>&& Weights,
+        USceneComponent* Target,FName Socket,float GazeWeight,FString& Error);
+    void ReleaseExpressionPerformance(const UObject* Owner,FName Key);
+    static bool CaptureNativeExpressionPose(UOGSharedMotionControllerComponent& Motion,
+        USkeletalMeshComponent& Part,FOGSharedPoseFrame& Out,FString& Error);
 
     /** Presentation playback only; caller retains gameplay/adult-context authority. */
     UFUNCTION(BlueprintCallable, Category="Appearance|Motion")
@@ -167,6 +175,21 @@ private:
     float CanonicalRefreshElapsedSeconds = 0.f;
     TArray<FBodyVisibility> ReplacedBodyVisibility;
     TMap<FName, float> SemanticWeights;
+    struct FPerformance
+    {
+        TWeakObjectPtr<UObject> Owner;
+        FName Key;
+        TMap<FName,float> Weights;
+        TWeakObjectPtr<USceneComponent> Target;
+        FName Socket;
+        float GazeWeight=0.f;
+    };
+    TArray<FPerformance> Performances;
+    TSharedPtr<FThreadSafeBool,ESPMode::ThreadSafe> FacialLifetime;
+    void InvalidateExpressionFrames(bool bClearPerformances);
+    float ExpressionWeight(FName Semantic) const;
+    bool CaptureExpressionPart(UOGSharedMotionControllerComponent& Motion,USkeletalMeshComponent& Part,
+        FOGSharedPoseFrame& Out,FString& Error);
     bool bExpressionRefreshPending=false;
     TArray<bool> ActiveClothEnabled;
     TSharedPtr<FOGNativeArticulation> ActiveArticulation;

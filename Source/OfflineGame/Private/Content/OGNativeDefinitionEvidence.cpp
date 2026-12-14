@@ -10,6 +10,21 @@ using FRows=TArray<TSharedPtr<FJsonValue>>;
 void Add(FRows& Out,const TSharedPtr<FJsonObject>& Object) { Out.Add(MakeShared<FJsonValueObject>(Object)); }
 FRows Names(const TArray<FName>& Values)
 { FRows Out; for (const auto Value:Values) Out.Add(MakeShared<FJsonValueString>(Value.ToString())); return Out; }
+FRows FacialVector(const FVector& V)
+{
+    return { MakeShared<FJsonValueNumber>(V.X),MakeShared<FJsonValueNumber>(V.Y),MakeShared<FJsonValueNumber>(V.Z) };
+}
+TSharedPtr<FJsonObject> FacialLimit(FName PartId,const FOGSharedPoseJointLimit& Limit)
+{
+    auto Entry=MakeShared<FJsonObject>();
+    Entry->SetStringField(TEXT("part_id"),PartId.ToString());
+    Entry->SetStringField(TEXT("bone"),Limit.Bone.ToString());
+    Entry->SetArrayField(TEXT("twist_axis"),FacialVector(Limit.TwistAxis));
+    Entry->SetNumberField(TEXT("maximum_swing_degrees"),Limit.MaximumSwingDegrees);
+    Entry->SetNumberField(TEXT("minimum_twist_degrees"),Limit.MinimumTwistDegrees);
+    Entry->SetNumberField(TEXT("maximum_twist_degrees"),Limit.MaximumTwistDegrees);
+    return Entry;
+}
 TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
 {
     auto Out=MakeShared<FJsonObject>();
@@ -164,7 +179,33 @@ TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
                     Mapping->SetStringField(TEXT("morph"),Morph.Morph.ToString());
                     Mapping->SetNumberField(TEXT("scale"),Morph.Scale); Add(Morphs,Mapping);
                 }
+                if (!Expression.Joints.IsEmpty())
+                {
+                    FRows Joints;
+                    for (const auto& Joint:Expression.Joints)
+                    {
+                        auto Source=FacialLimit(Joint.PartId,Joint.Limit);
+                        Source->SetArrayField(TEXT("local_translation"),FacialVector(Joint.LocalDelta.GetTranslation()));
+                        const auto Q=Joint.LocalDelta.GetRotation();
+                        auto Rotation=FacialVector(FVector(Q.X,Q.Y,Q.Z)); Rotation.Add(MakeShared<FJsonValueNumber>(Q.W));
+                        Source->SetArrayField(TEXT("local_rotation_xyzw"),MoveTemp(Rotation));
+                        Add(Joints,Source);
+                    }
+                    Item->SetArrayField(TEXT("joints"),MoveTemp(Joints));
+                }
                 Item->SetArrayField(TEXT("morphs"),Morphs); Add(Expressions,Item);
+            }
+            if (!Wardrobe.GazeJoints.IsEmpty())
+            {
+                FRows Gaze;
+                for (const auto& Joint:Wardrobe.GazeJoints)
+                {
+                    auto Source=FacialLimit(Joint.PartId,Joint.Limit);
+                    Source->SetArrayField(TEXT("local_axis"),FacialVector(Joint.LocalAimAxis));
+                    Source->SetNumberField(TEXT("weight"),Joint.Weight);
+                    Add(Gaze,Source);
+                }
+                Row->SetArrayField(TEXT("gaze_joints"),MoveTemp(Gaze));
             }
             Row->SetArrayField(TEXT("parts"),Parts); Row->SetArrayField(TEXT("expressions"),Expressions); Add(Wardrobes,Row);
         }

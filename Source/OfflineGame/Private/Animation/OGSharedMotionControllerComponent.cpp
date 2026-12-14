@@ -1,4 +1,5 @@
 #include "Animation/OGSharedMotionControllerComponent.h"
+#include "Characters/OGCharacterAppearanceComponent.h"
 #include "Animation/OGSharedPoseAdaptation.h"
 #include "Misc/SecureHash.h"
 
@@ -1527,6 +1528,9 @@ void UOGSharedMotionControllerComponent::UpdateReferencePose()
         // unavailable physical target/source, retain the original valid pose;
         // never mint a contact or stop the canonical action to conceal it.
         UOGSharedPoseAdaptationReceiver::ApplyReferencePose(*this,*Part,Pose,AdaptationError);
+        FOGSharedPoseFrame Face;
+        if (UOGCharacterAppearanceComponent::CaptureNativeExpressionPose(*this,*Part,Face,AdaptationError) &&
+            Face.IsAvailable()) FOGSharedPoseMath::ApplyFrame(Face,Pose,AdaptationError);
         Instance->SetSharedPose(Pose);
     }
     if (ReferenceTransitionElapsed>=ReferenceTransitionDuration)

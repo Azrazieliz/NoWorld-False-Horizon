@@ -576,7 +576,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     TArray<USkeletalMeshComponent*> Candidates;
     UOGSharedMotionControllerComponent* CandidateController = nullptr;
     const bool bPhysical=Binding && PhysicalAppearance(*Owner);
-    const bool bIndependent=FOGNativeArticulation::Independent(*Rendered);
+    const bool bIndependent=FOGNativeArticulation::Independent(*Rendered) || !Rendered->GazeJoints.IsEmpty() ||
+        Rendered->Expressions.ContainsByPredicate([](const auto& Row){return !Row.Joints.IsEmpty();});
     TSharedPtr<FOGNativeArticulation> Dynamics;
     TSharedPtr<FOGNativeCharacterSurface> Surface;
     ON_SCOPE_EXIT
@@ -972,6 +973,9 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         if (CanonicalEntityFeed)
             EntityFeedHandle=CanonicalEntityFeed->AddUObject(this,&ThisClass::HandleManifestationCommitted);
     }
+    // Transport owners rebind their transient performance at the current
+    // sample after publication. No prior rig target survives by pointer.
+    InvalidateExpressionFrames(true);
     // Preserve only semantics actually authored on the new exact rendered wardrobe.
     for (auto It = SemanticWeights.CreateIterator(); It; ++It)
         if (!Rendered->Expressions.ContainsByPredicate(
@@ -1187,7 +1191,8 @@ bool UOGCharacterAppearanceComponent::SetSemanticExpression(FName Semantic, floa
             !ActiveParts[Index]->GetSkeletalMeshAsset() || !ActiveParts[Index]->GetSkeletalMeshAsset()->FindMorphTarget(Morph.Morph))
             return AppearanceError(Error, TEXT("An exact rendered part/morph binding disappeared; expression was not changed."));
     }
-    if (Weight>0) SemanticWeights.Add(Semantic, Weight); else SemanticWeights.Remove(Semantic);
+    if (Weight>0) SemanticWeights.Add(Semantic, Weight);
+    else { SemanticWeights.Remove(Semantic); InvalidateExpressionFrames(false); }
     ApplyExpressionWeights();
     SetComponentTickEnabled(true);
     return true;
@@ -1204,11 +1209,11 @@ void UOGCharacterAppearanceComponent::ApplyExpressionWeights()
         auto& Mapped=Weights[Index];
         for (const FOGCharacterSemanticExpression& Expression : ActiveWardrobeContract.Expressions)
         {
-            const float* Weight = SemanticWeights.Find(Expression.Semantic);
-            if (!Weight) continue;
+            const float Weight=ExpressionWeight(Expression.Semantic);
+            if (Weight<=0) continue;
             for (const FOGCharacterExpressionMorph& Morph : Expression.Morphs)
                 if (Morph.PartId == ActiveWardrobeContract.Parts[Index].PartId)
-                    Mapped.FindOrAdd(Morph.Morph) += *Weight * Morph.Scale;
+                    Mapped.FindOrAdd(Morph.Morph) += Weight * Morph.Scale;
         }
     }
     // Merge once with action and dialogue curves before native saturation.
@@ -1303,6 +1308,7 @@ bool UOGCharacterAppearanceComponent::CanComposeAppearance(const FOGEntityId& En
 
 void UOGCharacterAppearanceComponent::WithholdNativeAppearance(bool bPrivacy)
 {
+    InvalidateExpressionFrames(true);
     if (bPrivacy) { bSfwPresentation=true; bPrivacyWithheld=true; }
     else bCanonicalWithheld=true;
     if (ActiveArticulation) ActiveArticulation->Stop();
@@ -1501,6 +1507,8 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
     }
     // The controller now owns the composed layers. Rebuild only after
     // an interrupted binding instead of rewriting every channel each frame.
+    if (Performances.RemoveAll([](const auto& Row){return !Row.Owner.IsValid();})>0)
+    { InvalidateExpressionFrames(false); bExpressionRefreshPending=true; }
     if (bExpressionRefreshPending && !bPrivacyWithheld && !bCanonicalWithheld) ApplyExpressionWeights();
 }
 
@@ -1525,6 +1533,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
     if (ActiveArticulation) ActiveArticulation->Stop();
     ActiveArticulation.Reset();
     ActiveSurface.Reset();
+    InvalidateExpressionFrames(true);
     ClearNativeEquipment();
     CancelAppearancePreload(); ActiveClothEnabled.Reset();
     SetComponentTickEnabled(false);

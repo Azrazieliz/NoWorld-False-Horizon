@@ -182,12 +182,50 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                 return FailAppearanceContract(OutError,TEXT("Source facial channels require distinct actual native morphs."));
             MappedMorphs.Add(Pair.Value);
         }
+        // A joint has one anatomy even when several independent performances
+        // contribute to it. Never write the root or a directly simulated body.
+        TMap<FName,TMap<FName,FOGSharedPoseJointLimit>> Limits;
+        const auto AdmitJoint=[&](FName PartId,const FOGSharedPoseJointLimit& Limit)
+        {
+            const auto* Part=Row.Parts.FindByPredicate([&](const auto& P){return P.PartId==PartId;});
+            FQuat Rest=FQuat::Identity;
+            if (!Part || Limit.Bone.IsNone() || Part->BoneNames.IndexOfByKey(Limit.Bone)<=0 ||
+                Part->ArticulatedBranches.ContainsByPredicate([&](const auto& B){return B.DrivenBodies.Contains(Limit.Bone);}) ||
+                !FOGSharedPoseMath::ConstrainRotation(FQuat::Identity,Limit,Rest,OutError) ||
+                !Rest.Equals(FQuat::Identity)) return false;
+            auto& Bound=Limits.FindOrAdd(PartId);
+            if (const auto* Other=Bound.Find(Limit.Bone))
+                return Other->TwistAxis.Equals(Limit.TwistAxis) && Other->MaximumSwingDegrees==Limit.MaximumSwingDegrees &&
+                    Other->MinimumTwistDegrees==Limit.MinimumTwistDegrees && Other->MaximumTwistDegrees==Limit.MaximumTwistDegrees;
+            Bound.Add(Limit.Bone,Limit);
+            return true;
+        };
+        TMap<FName,TSet<FName>> Eyes;
+        for (const auto& Gaze:Row.GazeJoints)
+        {
+            if (!AdmitJoint(Gaze.PartId,Gaze.Limit) || !Gaze.LocalAimAxis.IsFinite() ||
+                !Gaze.LocalAimAxis.IsNormalized() || !FMath::IsFinite(Gaze.Weight) || Gaze.Weight<=0 || Gaze.Weight>1 ||
+                Eyes.FindOrAdd(Gaze.PartId).Contains(Gaze.Limit.Bone))
+                return FailAppearanceContract(OutError,TEXT("A gaze effector requires a unique supported joint, axis and anatomical limit."));
+            Eyes.FindOrAdd(Gaze.PartId).Add(Gaze.Limit.Bone);
+        }
         TSet<FName> Semantics;
         for (const FOGCharacterSemanticExpression& Expression : Row.Expressions)
         {
-            if (Expression.Semantic.IsNone() || Semantics.Contains(Expression.Semantic) || Expression.Morphs.IsEmpty())
+            if (Expression.Semantic.IsNone() || Semantics.Contains(Expression.Semantic) ||
+                (Expression.Morphs.IsEmpty() && Expression.Joints.IsEmpty()))
                 return FailAppearanceContract(OutError, TEXT("Expression semantics require unique names and explicit mappings."));
             Semantics.Add(Expression.Semantic);
+            TMap<FName,TSet<FName>> Joints;
+            for (const auto& Joint:Expression.Joints)
+            {
+                if (!AdmitJoint(Joint.PartId,Joint.Limit) || !Joint.LocalDelta.IsValid() ||
+                    !Joint.LocalDelta.GetScale3D().Equals(FVector::OneVector) ||
+                    Joint.LocalDelta.Equals(FTransform::Identity) ||
+                    Joints.FindOrAdd(Joint.PartId).Contains(Joint.Limit.Bone))
+                    return FailAppearanceContract(OutError,TEXT("A facial performance requires a unique, compatible nonroot joint and measured local offset."));
+                Joints.FindOrAdd(Joint.PartId).Add(Joint.Limit.Bone);
+            }
             TMap<FName, TSet<FName>> Targets;
             for (const FOGCharacterExpressionMorph& Binding : Expression.Morphs)
             {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Animation/OGSharedPoseAdaptation.h"
 #include "Content/OGContentId.h"
 #include "Engine/DataAsset.h"
 #include "Engine/EngineTypes.h"
@@ -165,6 +166,29 @@ struct OFFLINEGAME_API FOGCharacterExpressionMorph
     float Scale = 1.f;
 };
 
+/** Measured additive expression in this exact part's local reference frame.
+ * The limit names an actual native joint, not an inferred human landmark. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCharacterExpressionJoint
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName PartId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGSharedPoseJointLimit Limit;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FTransform LocalDelta=FTransform::Identity;
+};
+
+/** Multiple independently limited effectors look at the same observed point.
+ * Parent-first order is derived from the admitted rig, not a head/eye count. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCharacterGazeJoint
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName PartId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGSharedPoseJointLimit Limit;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector LocalAimAxis=FVector::ForwardVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float Weight=1.f;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGCharacterSemanticExpression
 {
@@ -175,6 +199,8 @@ struct OFFLINEGAME_API FOGCharacterSemanticExpression
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Expression")
     TArray<FOGCharacterExpressionMorph> Morphs;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Expression")
+    TArray<FOGCharacterExpressionJoint> Joints;
 };
 
 USTRUCT(BlueprintType)
@@ -223,6 +249,8 @@ struct OFFLINEGAME_API FOGCharacterAppearanceWardrobe
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Expression")
     TArray<FOGCharacterSemanticExpression> Expressions;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Expression")
+    TArray<FOGCharacterGazeJoint> GazeJoints;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Motion")
     FName RigProfile = NAME_None;

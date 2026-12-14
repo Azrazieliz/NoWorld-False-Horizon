@@ -1,5 +1,6 @@
 #include "Animation/OGSharedCookedMotionAnimInstance.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
+#include "Characters/OGCharacterAppearanceComponent.h"
 #include "Animation/AnimSingleNodeInstanceProxy.h"
 #include "Animation/AnimNodeBase.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -13,15 +14,17 @@ public:
     virtual void PreUpdate(UAnimInstance* Instance,float Delta) override
     {
         FAnimSingleNodeInstanceProxy::PreUpdate(Instance,Delta);
-        Frame={}; Error.Reset();
+        Frame={}; Face={}; Error.Reset();
         auto* Motion=Cast<UOGSharedCookedMotionAnimInstance>(Instance);
         if (Motion && !Motion->CaptureAdaptation(Frame,Error)) Frame={};
+        if (Motion && !Motion->CaptureExpression(Face,Error)) Face={};
     }
     virtual bool Evaluate(FPoseContext& Output) override
     {
         const bool Evaluated=FAnimSingleNodeInstanceProxy::Evaluate(Output);
-        if (!Evaluated || !Frame.IsAvailable()) { Secondary={}; return Evaluated; }
-        auto Pose=Frame.Reference; TArray<bool> Present; Present.Init(false,Pose.Num());
+        if (!Evaluated || (!Frame.IsAvailable() && !Face.IsAvailable())) { Secondary={}; return Evaluated; }
+        auto Pose=Frame.IsAvailable()?Frame.Reference:Face.Reference;
+        TArray<bool> Present; Present.Init(false,Pose.Num());
         const FBoneContainer& Required=Output.Pose.GetBoneContainer();
         for (FCompactPoseBoneIndex Bone:Output.Pose.ForEachBoneIndex())
         {
@@ -36,7 +39,18 @@ public:
                 Error=TEXT("The current native LOD omits an authored physical chain; the original sequence pose is retained.");
                 return true;
             }
-        if (!FOGSharedPoseMath::ApplyFrame(Frame,Pose,Error,&Secondary) || !Frame.IsAvailable()) return true;
+        const bool Adapted=Frame.IsAvailable();
+        if (Adapted && (!FOGSharedPoseMath::ApplyFrame(Frame,Pose,Error,&Secondary) || !Frame.IsAvailable())) return true;
+        if (!Adapted) Secondary={};
+        if (Face.IsAvailable())
+        {
+            bool Complete=true;
+            for (const auto& Chain:Face.Chains) for (int32 Bone:Chain.Bones)
+                if (!Present.IsValidIndex(Bone) || !Present[Bone]) Complete=false;
+            if (Complete) FOGSharedPoseMath::ApplyFrame(Face,Pose,Error);
+            else Error=TEXT("The current LOD does not contain the complete authored facial rig.");
+        }
+        if ((Adapted && !Frame.IsAvailable()) || (!Adapted && !Face.IsAvailable())) return true;
         for (FCompactPoseBoneIndex Bone:Output.Pose.ForEachBoneIndex())
             Output.Pose[Bone]=Pose[Required.MakeMeshPoseIndex(Bone).GetInt()];
         // The base evaluator's curves and custom attributes are deliberately
@@ -47,6 +61,7 @@ public:
     FString Error;
 private:
     FOGSharedPoseFrame Frame;
+    FOGSharedPoseFrame Face;
     FOGSharedSecondaryState Secondary;
 };
 }
@@ -64,6 +79,13 @@ void UOGSharedCookedMotionAnimInstance::BindSharedMotion(UOGSharedMotionControll
 }
 bool UOGSharedCookedMotionAnimInstance::OwnsSharedMotion(const UOGSharedMotionControllerComponent* Motion,uint64 Generation) const
 { return Controller.Get()==Motion && SourceGeneration==Generation; }
+bool UOGSharedCookedMotionAnimInstance::CaptureExpression(FOGSharedPoseFrame& Out,FString& Error)
+{
+    Out={}; auto* Motion=Controller.Get(); auto* Part=GetSkelMeshComponent();
+    if (!Motion || !Part || !OwnsSharedMotion(Motion,Motion->GetPlaybackGeneration()) ||
+        !Motion->IsPlayingAction() || Part->GetAnimInstance()!=this) return true;
+    return UOGCharacterAppearanceComponent::CaptureNativeExpressionPose(*Motion,*Part,Out,Error);
+}
 bool UOGSharedCookedMotionAnimInstance::CaptureAdaptation(FOGSharedPoseFrame& Out,FString& Error)
 {
     Out={}; auto* Motion=Controller.Get(); auto* Part=GetSkelMeshComponent();
