@@ -1,6 +1,7 @@
 #include "World/OGWorldConstruction.h"
 #include "OGWorldCatchment.h"
 #include "World/OGEcologyHarvest.h"
+#include "World/OGEcologyPopulation.h"
 #include "OGSovereigntyJson.h"
 #include "Random/OGDeterministicRng.h"
 #include <cmath>
@@ -159,6 +160,7 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
             !OGSovereigntyJson::Read(Archetype.PropertiesJson,Properties,Error) || !Archetype.MeshTransform.IsValid())
             return Failure(Error,TEXT("Geographic constituents require distinct identities, finite native transforms and unambiguous properties."));
         ArchetypeKeys.Add(Archetype.Key);
+        if (!FOGEcologyPopulation::Validate(Archetype,Properties,nullptr,Error)) return false;
         const bool bSurface=Archetype.Surface.Topology!=EOGWorldSurfaceTopology::None;
         if (!FOGWorldSurfaceBuilder::Validate(Archetype.Surface,Archetype.Materials.Num(),Error)) return false;
         if (bSurface && (!Archetype.Mesh.IsNull() || !Archetype.MeshTransform.Equals(FTransform::Identity)))
@@ -263,6 +265,9 @@ bool UOGWorldConstructionDefinition::ValidateResolvedReferences(const FOGDefinit
         const auto* Rule=Cast<UOGEcologyHarvestDefinition>(Resolve(UOGEcologyHarvestDefinition::SystemId(),Archetype.EcologyDefinitionId));
         if (!Rule || !Rule->bAllowConstructedSites || Rule->SourceMesh.ToSoftObjectPath()!=Archetype.Mesh.ToSoftObjectPath())
             return Failure(Error,TEXT("Generated ecology requires explicit source permission and the original contact mesh."));
+        TSharedPtr<FJsonObject> Properties;
+        if (!OGSovereigntyJson::Read(Archetype.PropertiesJson,Properties,Error) ||
+            !FOGEcologyPopulation::Validate(Archetype,Properties,Rule,Error)) return false;
     }
     return true;
 }

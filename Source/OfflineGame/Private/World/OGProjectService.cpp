@@ -223,13 +223,25 @@ bool ApplyRestoration(IOGWorldStore& Store, const FOGProjectRecord& Project, con
     Receipt->SetStringField(TEXT("source_id"), Restoration.DestinationSourceId);
     Receipt->SetStringField(TEXT("phase_id"), Phase.PhaseId.ToString());
     if (Donor.Id.IsValid()) Receipt->SetStringField(TEXT("donor_source_id"), Restoration.DonorSourceId);
+    const auto Tick=Phase.ResolveWorldTick;
+    const int64 MembersBefore=Destination.Count,EnergyBefore=Destination.Energy;
+    if (Restoration.Cause==EOGEcologyRestorationCause::Migration)
+    {
+        if (!FOGEcologySourceState::TransferOccupancy(Store,Donor,Destination,Tick,Error)) return false;
+        Receipt->SetStringField(TEXT("donor_population_revision_after"),LexToString(Donor.PopulationRevision));
+        if (Donor.IsQuantified()) Receipt->SetStringField(TEXT("donor_population_after_exact"),LexToString(Donor.Count));
+    }
+    else if (!Destination.Write(Store, false, Phase.ResolveWorldTick, Error)) return false;
+    Receipt->SetStringField(TEXT("source_entity_id"),Destination.Id.ToString());
+    Receipt->SetStringField(TEXT("location_id"),Destination.Location.ToString());
+    Receipt->SetStringField(TEXT("source_population_revision_after"),LexToString(Destination.PopulationRevision));
+    Destination.DescribeChange(Receipt,MembersBefore,EnergyBefore);
     if (!FJsonSerializer::Serialize(Receipt, TJsonWriterFactory<>::Create(&Event.PayloadJson)))
     {
         Error = TEXT("Could not save the ecology restoration event.");
         return false;
     }
-    if (Restoration.Cause == EOGEcologyRestorationCause::Migration && !Donor.Write(Store, true, Phase.ResolveWorldTick, Error)) return false;
-    return Destination.Write(Store, false, Phase.ResolveWorldTick, Error) && Store.AppendWorldEvent(Event, Error);
+    return Store.AppendWorldEvent(Event, Error);
 }
 
 // The last actual change is persisted as an exact decimal tick. Legacy rows

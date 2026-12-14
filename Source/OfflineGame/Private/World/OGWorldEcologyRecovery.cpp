@@ -156,7 +156,7 @@ bool WakeDependentRecoveries(IOGWorldStore& Store,const FOGWorldEvent& Receipt,
     const bool Migration=Receipt.EventType==TEXT("ecology.source_migrated");
     const bool Environment=Receipt.EventType==TEXT("world.site_environment_changed");
     const bool Reattached=Environment || Receipt.EventType==TEXT("world.site_ground_changed");
-    if (!Migration && !Reattached && Receipt.EventType!=TEXT("ecology.source_established") &&
+    if (!Migration && !Reattached && Receipt.EventType!=TEXT("ecology.source_reintroduced") && Receipt.EventType!=TEXT("ecology.source_established") &&
         Receipt.EventType!=TEXT("ecology.source_recovered")) return true;
     const TCHAR* SourceKey=Migration?TEXT("destination_source_id"):TEXT("source_id");
     const TCHAR* RevisionKey=Migration?TEXT("destination_population_revision_after"):TEXT("source_population_revision_after");
@@ -402,7 +402,9 @@ bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObj
         Put(EventPayload,TEXT("predator_entity_id"),Predator.Id);
         PutTick(EventPayload,TEXT("predator_population_revision_exact"),Predator.PopulationRevision);
         PutTick(EventPayload,TEXT("source_population_revision_before"),Source.PopulationRevision);
+        const int64 MembersBefore=Source.Count,EnergyBefore=Source.Energy;
         if (!Source.Write(Store,true,Context.WorldTick,Error)) return false;
+        Source.DescribeChange(EventPayload,MembersBefore,EnergyBefore);
         Type=TEXT("ecology.source_predated"); Related.AddUnique(Predator.Id); Results.Add(Source.Id);
     }
     else { Error=TEXT("Unknown population effect operation."); return false; }
@@ -422,7 +424,7 @@ bool FOGWorldExplorationService::ApplyPopulationEffect(const TSharedPtr<FJsonObj
 bool FOGWorldExplorationService::WatchesEcologyEventType(FName Type)
 { return Type==TEXT("ecology.source_harvested") || Type==TEXT("ecology.source_extracted") || Type==TEXT("ecology.source_migrated") ||
     Type==TEXT("ecology.source_vacancy_created") || Type==TEXT("ecology.source_predated") ||
-    Type==TEXT("ecology.source_established") || Type==TEXT("ecology.source_recovered") ||
+    Type==TEXT("ecology.source_established") || Type==TEXT("ecology.source_recovered") || Type==TEXT("ecology.source_reintroduced") ||
     Type==TEXT("world.site_ground_changed") || Type==TEXT("world.site_environment_changed"); }
 
 bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& ReceiptId,int64 At,FString& Error,FOGOptionalPackageHost* Host)
@@ -436,14 +438,26 @@ bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& Receip
     const bool GroundChanged=Receipt.EventType==TEXT("world.site_ground_changed") ||
         Receipt.EventType==TEXT("world.site_environment_changed");
     if (!Parse(Receipt.PayloadJson,P,Error) || (!GroundChanged && !P->TryGetStringField(TEXT("source_id"),Original))) return false;
+    const bool Reintroduced=Receipt.EventType==TEXT("ecology.source_reintroduced");
+    // Historical Project receipts lacking a population revision do not
+    // establish the identity of today's occupant or a new donor vacancy.
+    if (Reintroduced && !P->HasField(TEXT("source_population_revision_after"))) return true;
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
     if (!WakeDependentRecoveries(Store,Receipt,P,At,Error,Host)) return false;
     if (GroundChanged || Receipt.EventType==TEXT("ecology.source_established") || Receipt.EventType==TEXT("ecology.source_recovered"))
     { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
+    if (Reintroduced && !P->HasField(TEXT("donor_population_revision_after")))
+    { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
+    if (Reintroduced && !P->TryGetStringField(TEXT("donor_source_id"),Original))
+    { Error=TEXT("A transferred Project population has lost its source identity."); return false; }
     FOGEcologySourceState Source;
     if (!Source.Read(Store,Original,Error) || !Source.RequirePopulationStateAt(At,Error)) return false;
+    const TCHAR* RevisionKey=Reintroduced?TEXT("donor_population_revision_after"):TEXT("source_population_revision_after");
+    int64 After=-1;
+    if (P->HasField(RevisionKey) && !Tick(P,RevisionKey,After,Error)) return false;
     if (!Source.bReadFound || !Source.bRemoved || !Source.HarvestRule.IsValid() || !Source.Location.IsValid() ||
+        ((Source.IsQuantified() || P->HasField(RevisionKey)) && After!=Source.PopulationRevision) ||
         !Receipt.RelatedEntities.Contains(Source.Id) || !Source.LastPopulationMutationTick.IsSet() || Source.LastPopulationMutationTick.GetValue()!=Receipt.WorldTick)
     { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
     auto* Library=UOGDefinitionLibrary::Get();
@@ -566,6 +580,7 @@ bool FOGWorldExplorationService::AdvanceEcologyRecovery(const FOGEntityId& Runti
             Payload->SetObjectField(TEXT("facts"),C.Facts); PutTick(Payload,TEXT("source_population_revision_before"),Source.PopulationRevision);
             const bool Migration=D->Mechanism==TEXT("migration");
             FOGEcologySourceState Moving;
+            const int64 MembersBefore=Source.Count,EnergyBefore=Source.Energy;
             if (Migration)
             {
                 if (!Rule->bAllowMigration || Donor.IsEmpty() || !Moving.Read(Store,Donor,Error) ||
@@ -578,12 +593,16 @@ bool FOGWorldExplorationService::AdvanceEcologyRecovery(const FOGEntityId& Runti
                 { if (Error.IsEmpty()) Error=TEXT("Migration lost the donor's admitted habitat."); return false; }
                 PutTick(Payload,TEXT("origin_population_revision_before"),Moving.PopulationRevision);
                 PutTick(Payload,TEXT("destination_population_revision_before"),Source.PopulationRevision);
+                const int64 OriginMembers=Moving.Count,OriginEnergy=Moving.Energy;
                 if (!FOGEcologySourceState::TransferOccupancy(Store,Moving,Source,At,Error)) return false;
+                Moving.DescribeChange(Payload,OriginMembers,OriginEnergy);
+                if (Source.IsQuantified()) PutTick(Payload,TEXT("destination_population_after_exact"),Source.Count);
                 PutTick(Payload,TEXT("origin_population_revision_after"),Moving.PopulationRevision);
                 // Both occupancy transitions share this one transaction.
                 // No harvest, stock, owner reward or new person is produced.
             }
             if (!Migration && !Source.Write(Store,false,At,Error)) return false;
+            if (!Migration) Source.DescribeChange(Payload,MembersBefore,EnergyBefore);
             PutTick(Payload,TEXT("source_population_revision_after"),Source.PopulationRevision);
             TArray<FOGEntityId> Related={Source.Location,Runtime,Id(State,TEXT("cause_event_id"))};
             if (!Donor.IsEmpty()) Related.AddUnique(FOGEcologySourceState::SourceId(Donor));

@@ -235,8 +235,10 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
         { Error=TEXT("The canonical resource quantity would overflow."); return Rollback(); }
         if (!Store.SetResourceBalance(Ruler,Rule.RewardResource,Balance+Rule.RewardAmount,Error, Tick)) return Rollback();
     }
+    const int64 MembersBefore=State.Count,EnergyBefore=State.Energy;
     if (!State.Write(Store,true,Tick,Error)) return Rollback();
     auto Payload=MakeShared<FJsonObject>();
+    State.DescribeChange(Payload,MembersBefore,EnergyBefore);
     Payload->SetStringField(TEXT("source_id"),Source);
     Payload->SetStringField(TEXT("source_entity_id"),State.Id.ToString());
     Payload->SetStringField(TEXT("unit_id"),Unit.ToString());

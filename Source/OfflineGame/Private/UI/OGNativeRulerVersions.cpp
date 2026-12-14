@@ -180,6 +180,59 @@ bool UOGGate12NativeRulerWidget::BuildVersionReview(const FOGRosterIdentityViewM
             WardrobeName(Review,VisualCatalog,GetVisualPackageHost()),18,FormSheetGold);
     if (Review.bHasLiveBody) AddMessage(Content,TEXT("The character in the World will also change form."),17,FormSheetQuiet);
 
+    // These are the effects of the actual reviewed transition. Base kit
+    // numbers below cannot predict the retained body's vitality or charges.
+    const auto& Terms=Review.Mechanics;
+    const auto Incomplete=[&]()
+    {
+        AddMessage(Content,TEXT("The full cost or equipment changes could not be shown. Keep the current form and review again."),18,FormSheetGold);
+        return true; // No confirm control for a partial or unnamed obligation.
+    };
+    bool bMoves=false;
+    for (const auto& Row:Terms.Equipment)
+    {
+        if (Row.FromSlot==Row.ToSlot) continue;
+        if (Row.DisplayName.TrimStartAndEnd().IsEmpty() || Row.FromSlotDisplay.TrimStartAndEnd().IsEmpty() ||
+            Row.ToSlotDisplay.TrimStartAndEnd().IsEmpty()) return Incomplete();
+        if (!bMoves)
+        {
+            AddMessage(Content,TEXT("EQUIPMENT MOVES"),20,FormSheetGold);
+            AddMessage(Content,TEXT("These items stay with this Manifestation. Only their slots change."),17,FormSheetQuiet);
+            bMoves=true;
+        }
+        AddMessage(Content,Row.DisplayName+TEXT("   ·   ")+Row.FromSlotDisplay+TEXT("  →  ")+Row.ToSlotDisplay,18);
+    }
+    if (!Terms.Battle.IsValid() && !Terms.Costs.IsEmpty()) return Incomplete();
+    if (Terms.Battle.IsValid())
+    {
+        if (!Terms.CurrentHp.HasValidExactEncoding() || !Terms.PreviousMaximum.HasValidExactEncoding() ||
+            !Terms.NextMaximum.HasValidExactEncoding() || Terms.PreviousMaximum.GetSign()<=0 ||
+            Terms.NextMaximum.GetSign()<=0 || Terms.CurrentHp.GetSign()<0) return Incomplete();
+        AddMessage(Content,TEXT("THIS ENCOUNTER"),20,FormSheetGold);
+        const auto Vitality=[](const FOGLargeNumber& Value)
+        {
+            int64 Exact=0;
+            return Value.TryToInt64Exact(Exact)?FText::AsNumber(Exact).ToString():FOGUiNumberFormatter::Format(Value,true,false);
+        };
+        const bool bReduced=FOGLargeNumber::Compare(Terms.CurrentHp,Terms.NextMaximum)>0;
+        const auto& Remaining=bReduced?Terms.NextMaximum:Terms.CurrentHp;
+        AddMessage(Content,TEXT("HP   ")+Vitality(Terms.CurrentHp)+TEXT(" / ")+Vitality(Terms.PreviousMaximum)+
+            TEXT("  →  ")+Vitality(Remaining)+TEXT(" / ")+Vitality(Terms.NextMaximum),19);
+        if (bReduced)
+            AddMessage(Content,TEXT("Current HP will fall to the new maximum. Changing back will not restore the lost HP."),18,FormSheetGold);
+        else
+            AddMessage(Content,TEXT("Current HP stays the same. Changing forms does not heal."),17,FormSheetQuiet);
+        if (Terms.Costs.IsEmpty()) AddMessage(Content,TEXT("No battle resource cost."),17,FormSheetQuiet);
+        for (const auto& Cost:Terms.Costs)
+        {
+            if (Cost.DisplayName.TrimStartAndEnd().IsEmpty() || Cost.Amount<=0 || Cost.Before<Cost.Amount)
+                return Incomplete();
+            AddMessage(Content,TEXT("Spend ")+FText::AsNumber(Cost.Amount).ToString()+TEXT(" ")+Cost.DisplayName+
+                TEXT("   ·   ")+FText::AsNumber(Cost.Before).ToString()+TEXT("  →  ")+
+                FText::AsNumber(Cost.Before-Cost.Amount).ToString(),18,FormSheetGold);
+        }
+    }
+
     FOGCombatStats Before,After;
     FString Error;
     if (UOGCharacterGameplayDefinition::ResolveInstalledBaseStats(Review.IdentityId,Review.FromVersionId,Before,Error) &&

@@ -19,12 +19,23 @@ struct FOGEcologySourceState
     int64 PopulationRevision=0;
     bool bRemoved = false;
     FName RecordKind;
+    /** Zero Capacity is the original one-slot contract, including empty
+     * legacy sites. Never infer a population from an old removed flag. */
+    int64 Count=0,Capacity=0,Energy=0,EnergyCapacity=0,OccupationEpoch=0;
+    FOGEntityId PopulationParent,NetworkRoot;
+    bool IsQuantified() const { return Capacity>0; }
 
     static bool IsQualifiedSource(const FString& OriginalId);
     static FOGEntityId SourceId(const FString& OriginalId);
     bool Read(IOGWorldStore& Store, const FString& OriginalId, FString& Error);
     bool RequirePopulationStateAt(int64 Tick, FString& Error) const;
+    /** One admitted member per physical harvest or directed restoration.
+     * Surveying an occupied source never adds a member. */
     bool Write(IOGWorldStore& Store, bool bRemove, int64 Tick, FString& Error);
+    bool SetPopulation(IOGWorldStore& Store,int64 Members,int64 Reserve,int64 Tick,FString& Error);
+    /** Whole-member reserve moved out with the selected units. */
+    int64 CarriedEnergy(int64 Units) const;
+    void DescribeChange(const TSharedPtr<FJsonObject>& Receipt,int64 Before,int64 PriorEnergy) const;
     /** Move between exact existing sites under the caller's transaction.
      * Knowledge stays with the sites; no stock or new population is created. */
     static bool TransferOccupancy(IOGWorldStore&,FOGEcologySourceState& Origin,FOGEcologySourceState& Destination,
@@ -34,9 +45,10 @@ private:
     friend class UOGEcologyHarvestComponent;
     friend class FOGWorldExplorationService;
     friend class FOGWorldConstructionService;
+    bool Persist(IOGWorldStore& Store,bool bRemove,int64 Members,int64 Reserve,int64 Tick,FString& Error);
     static bool WriteInitialPopulation(IOGWorldStore&,const FString& OriginalId,const FOGEntityId& Location,
         const FOGContentId& Rule,bool Occupied,const FOGEntityId& Cause,int64 Tick,
-        FOGEcologySourceState& Out,bool& Created,FString& Error);
+        FOGEcologySourceState& Out,bool& Created,FString& Error,const TSharedPtr<FJsonObject>& Profile=nullptr);
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FOGEcologySourceTransactionTest;
 #endif

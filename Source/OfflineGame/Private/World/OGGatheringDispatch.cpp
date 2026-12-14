@@ -292,6 +292,9 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     {
         Details->SetStringField(TEXT("extraction_event_id"),ExtractionId.ToString());
         Details->SetStringField(TEXT("settlement_event_id"),ReceiptId.ToString());
+        const int64 MembersBefore=Source.Count,EnergyBefore=Source.Energy;
+        if (!Source.Write(Store, true, Tick, Error)) return false;
+        Source.DescribeChange(Details,MembersBefore,EnergyBefore);
     }
     Result.bMandatoryObjectivesEvaluated = true;
     Result.bHardConstraintsEvaluated = true;
@@ -314,7 +317,7 @@ bool SettleEcologyExtraction(IOGWorldStore& Store, const FOGDispatchRecord& Orde
     Event.WorldTick = Tick;
     Event.PayloadJson = Result.ResultJson;
     Event.bChronicleEligible = true;
-    if (!Source.Write(Store, true, Tick, Error) || !Store.AppendWorldEvent(Event, Error) ||
+    if (!Store.AppendWorldEvent(Event, Error) ||
         !FOGWorldExplorationService(Store).ObserveEcologyReceipt(Event.EventId,Tick,Error)) return false;
     OutExtraction=MoveTemp(Event);
     return true;

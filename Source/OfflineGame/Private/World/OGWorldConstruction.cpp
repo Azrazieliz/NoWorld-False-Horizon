@@ -2,6 +2,7 @@
 #include "OGWorldCatchment.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
+#include "World/OGEcologyPopulation.h"
 #include "World/OGRealityGraphService.h"
 #include "OGSovereigntyJson.h"
 
@@ -559,8 +560,11 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
                 Site->SetStringField(TEXT("ecology_definition_id"),Rule->DefinitionId.ToString());
                 Site->SetStringField(TEXT("ecology_source_id"),Original);
                 FOGEcologySourceState Population; bool Established=false;
+                const TSharedPtr<FJsonObject>* Profile=nullptr;
+                if (!FOGEcologyPopulation::Validate(*Archetype,Properties,Rule,Error)) return false;
+                Properties->TryGetObjectField(TEXT("population_v1"),Profile);
                 if (!FOGEcologySourceState::WriteInitialPopulation(Store,Original,Node.LocationId,Rule->DefinitionId,
-                    Archetype->bInitialEcologyOccupied,ReceiptId,Tick,Population,Established,Error) || !Established)
+                    Archetype->bInitialEcologyOccupied,ReceiptId,Tick,Population,Established,Error,Profile?*Profile:nullptr) || !Established)
                 { if (Error.IsEmpty()) Error=TEXT("Generated ecology would replace an existing population member."); return false; }
                 auto Ecology=MakeShared<FJsonObject>();
                 Ecology->SetStringField(TEXT("source_id"),Original);
@@ -570,6 +574,7 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
                 Ecology->SetStringField(TEXT("source_population_revision_after"),LexToString(Population.PopulationRevision));
                 Ecology->SetStringField(TEXT("cause_event_id"),ReceiptId.ToString());
                 Ecology->SetBoolField(TEXT("initial_occupied"),Archetype->bInitialEcologyOccupied);
+                Population.DescribeChange(Ecology,0,0);
                 if (!Emit(Store,StableId(TEXT("constructed_ecology_establishment"),Population.Id.ToString()),
                     Archetype->bInitialEcologyOccupied?TEXT("ecology.source_established"):TEXT("ecology.source_vacancy_created"),
                     Population.Id,Tick,Ecology,{Node.LocationId,Population.Id,ReceiptId,Request.RequestId},Error)) return false;
