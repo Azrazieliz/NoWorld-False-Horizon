@@ -691,7 +691,7 @@ bool UOGSharedMotionControllerComponent::StagePresentationContinuity(
         !BoundCharacterIdentity.IsValid() || BoundCharacterIdentity!=Previous.BoundCharacterIdentity)
     { Error=TEXT("Presentation continuity requires the same live identity and an unused staged controller."); return false; }
     if (!Previous.bPlaying) return true;
-    if (!Previous.bPortablePresentation || Previous.bSceneTimeLocked || Previous.ActiveCombatReceipt.IsValid() ||
+    if (!Previous.bPortablePresentation || Previous.bObservedPerformanceClock || Previous.bSceneTimeLocked || Previous.ActiveCombatReceipt.IsValid() ||
         Previous.CombatScope.IsValid() || !Previous.CombatQueue.IsEmpty() || Previous.bApplyingRootMotion ||
         Previous.bHasContact || Previous.bNaturalCompletionContact || Previous.CurrentContext.IsNone())
     { Error=TEXT("The prior motion has no independently transferable presentation authority."); return false; }
@@ -1138,7 +1138,7 @@ void UOGSharedMotionControllerComponent::StopAction()
     CurrentSequence = nullptr;
     ActiveMotionLeases.Reset();
     CurrentAction = NAME_None;
-    CurrentContext=NAME_None; bPortablePresentation=false;
+    CurrentContext=NAME_None; bPortablePresentation=false; bObservedPerformanceClock=false;
     CurrentMotionId = NAME_None;
     CurrentSourceClipId = NAME_None;
     AuthoredMorphTracks.Reset();

@@ -71,6 +71,7 @@ public:
         const FString& Token,const FOGEntityId& RequestId,FString& Error);
     void ClearAuthoredChoiceReview();
 private:
+    friend class UOGNativeNarrativePresenter;
     TWeakObjectPtr<AActor> SubjectActor;
     TWeakObjectPtr<AActor> SubjectInteractor;
     TWeakObjectPtr<UOGGameCoreSubsystem> BoundCore;

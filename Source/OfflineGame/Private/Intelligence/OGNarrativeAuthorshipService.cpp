@@ -508,6 +508,7 @@ bool ProjectOpening(IOGWorldStore& Store,const UOGIntelligenceDefinition& D,cons
             Option->SetStringField(TEXT("transcript_sha256"),Cue.TranscriptSha256);
             Option->SetStringField(TEXT("spoken_language"),Cue.SpokenLanguage.ToString());
             if (Cue.SpeakerIdentity.IsValid()) Option->SetStringField(TEXT("speaker_identity"),Cue.SpeakerIdentity.ToString());
+            if (Cue.SpeakerVersionId.IsValid()) Option->SetStringField(TEXT("speaker_version"),Cue.SpeakerVersionId.ToString());
             if (!Cue.VoiceFamily.IsNone()) Option->SetStringField(TEXT("voice_family"),Cue.VoiceFamily.ToString());
             Option->SetBoolField(TEXT("spatial"),Cue.Voice.bSpatial);
             if (Cue.bCameraEnabled) Option->SetNumberField(TEXT("camera_seconds"),Cue.CameraSeconds);

@@ -32,6 +32,8 @@
 #include "Characters/OGCharacterAppearanceDefinition.h"
 #include "Characters/OGNativeArticulation.h"
 #include "Characters/OGNativeCharacterSurface.h"
+#include "Runtime/OGNarrativePresentation.h"
+#include "Sound/SoundWave.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetIdentifier.h"
@@ -560,6 +562,18 @@ bool UOGNativeDefinitionCompiler::CompileCollection(const FString& PlanPath,cons
     for (int32 I=0;I<Definitions.Num();++I)
     {
         if (!Compiler.Import(*Definitions[I],Properties[I],Error)) return false;
+        if (const auto* Discourse=Cast<UOGNarrativePresentationDefinition>(Definitions[I]))
+        {
+            for (const auto& Cue:Discourse->Cues) if (Cue.NeedsWaveform())
+            {
+                USoundBase* Recording=Cue.Voice.Sound.Get();
+                if (!Recording) Recording=Cue.Voice.SoftSound.LoadSynchronous();
+                const auto* Wave=Cast<USoundWave>(Recording);
+                if (!Cue.ValidateTimedWave(Wave,Error)) return false;
+                if (Wave->GetOutermost()->IsDirty() || !Compiler.Reference(Wave->GetPathName(),Error))
+                    return Fail(Error,TEXT("Voice timing requires a clean recording in the admitted source inventory."));
+            }
+        }
         const auto Row=(*Rows)[I]->AsObject();
         if (Row->HasField(TEXT("measure_appearance")))
         {

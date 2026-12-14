@@ -15,6 +15,9 @@ class UOGNativeDiscourseWidget;
 class USkeletalMeshComponent;
 class UOGSharedMotionControllerComponent;
 class USkeletalMesh;
+class UOGCharacterAppearanceComponent;
+class UAudioComponent;
+class USoundWave;
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSpeechShapeKey
@@ -38,6 +41,16 @@ struct OFFLINEGAME_API FOGSpeechShapeTrack
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSpeechShapeKey> Keys;
 };
 
+/** A measured vocal articulation or emotional performance using the actual
+ * wardrobe's named semantic (morphs, skeletal channels, or both). */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGSpeechExpressionTrack
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName Semantic;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSpeechShapeKey> Keys;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGNarrativeMediaCue
 {
@@ -51,15 +64,28 @@ struct OFFLINEGAME_API FOGNarrativeMediaCue
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString TranscriptSha256;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName SpokenLanguage=FName(TEXT("ja"));
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId SpeakerIdentity;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId SpeakerVersionId;
     /** Optional canonical voice_family of the actual individual. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName VoiceFamily;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGSemanticAudioEventDefinition Voice;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSpeechShapeTrack> SpeechShapes;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSpeechExpressionTrack> SpeechExpressions;
+    /** Optional coordinated gaze at the actual listener's measured socket. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ListenerPartTag;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ListenerSocket;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGSpeechShapeKey> ListenerGaze;
+    /** Optional contact-free source used only on an otherwise idle body.
+     * Existing gameplay motion is never replaced to accommodate a line. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName DeliveryAction;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName DeliveryContext;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName DeliverySourceClip;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bCameraEnabled=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGNativeCameraProfile Camera;
     /** Soundless cinematography uses this authored presentation duration. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float CameraSeconds=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAutoAdvanceAfterVoice=false;
+    bool NeedsWaveform() const;
+    bool ValidateTimedWave(const USoundWave* Wave,FString& Error) const;
 };
 
 /** Reusable discourse/voice-family/cinematic source; compatible packages use the
@@ -112,13 +138,22 @@ private:
     void ShowLine();
     void StopMedia();
     bool StartMedia(const FOGContentId&,FName Cue,const FString& Text,const FOGEntityId& Speaker,
-        const FOGContentId& Dialogue={},const FOGContentId& Node={});
+        const FOGContentId& Dialogue={},const FOGContentId& Node={},AActor* Subject=nullptr,AActor* Observer=nullptr);
     bool MatchesSpeaker(const FOGNarrativeMediaCue&,const FOGEntityId&) const;
     AActor* FindBody(const FOGEntityId&) const;
     bool SaveProgress(int32 Next,bool Dismissed,FString& Error);
     bool ReadProgress(const FOGAuthoredNarrativePresentation&,int32& Next,bool& Finished,FString& Error) const;
     void RestoreFace();
     void UpdateFace(double NativeSeconds);
+    void AttachVoiceObserver(FName Event,UAudioComponent* Component);
+    void ObserveVoicePercent(const UAudioComponent* Component,const USoundWave* Wave,float Percent);
+    bool VerifyDialogueActors(AActor* Subject,AActor* Observer,const FOGEntityId& Speaker,
+        const FOGContentId& Dialogue,const FOGContentId& Node) const;
+    bool HasSpeakerBinding(AActor* Actor,const FOGEntityId& Entity) const;
+    bool RetainPerformer(const FOGCanonicalReadStamp& Stamp,APlayerController* Viewer,const FOGNarrativeMediaCue& Cue);
+    USkeletalMeshComponent* ObserveListener(const FOGNarrativeMediaCue& Cue) const;
+    bool UpdateDelivery(UOGSharedMotionControllerComponent& Motion,const FOGNarrativeMediaCue& Cue,double Seconds);
+    void StopDelivery();
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     IOGWorldStore* BoundStore=nullptr;
     uint64 BoundDatabaseEpoch=0;
@@ -162,4 +197,15 @@ private:
     };
     TArray<FFaceValue> FaceValues;
     TWeakObjectPtr<UOGSharedMotionControllerComponent> FaceController;
+    TWeakObjectPtr<UOGCharacterAppearanceComponent> FaceAppearance;
+    TWeakObjectPtr<UOGSharedMotionControllerComponent> Delivery;
+    uint64 DeliveryGeneration=0;
+    TWeakObjectPtr<UAudioComponent> VoicePlayer;
+    TWeakObjectPtr<USoundWave> VerifiedWave;
+    TOptional<FOGCanonicalReadStamp> MediaObservation;
+    FOGEntityId ObservedListener;
+    FVector LastSubjectLocation=FVector::ZeroVector,LastObserverLocation=FVector::ZeroVector;
+    double WaveDuration=0,LastNativeSeconds=-1;
+    uint64 VoiceInstance=0;
+    bool bSawWaveEnd=false,bTimingInvalid=false,bStoppingMedia=false;
 };

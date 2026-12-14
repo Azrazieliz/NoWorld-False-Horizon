@@ -282,6 +282,7 @@ protected:
 
 private:
     friend class UOGCharacterAppearanceComponent;
+    friend class UOGNativeNarrativePresenter;
     // A withdrawn native body cannot be restarted by a stale scene, combat
     // callback or content Blueprint. Its successor has its own controller.
     bool bAppearanceRetired=false;
@@ -367,6 +368,8 @@ private:
     bool StartNextCombatMotion();
     bool bPlaying = false;
     bool bPortablePresentation=false;
+    /** Never clone an audio-owned pause as though it were a portable idle. */
+    bool bObservedPerformanceClock=false;
     FName CurrentContext=NAME_None;
     bool bLooping = false;
     bool bHasContact = false;

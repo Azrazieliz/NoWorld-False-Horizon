@@ -8,6 +8,9 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
+#include "Components/AudioComponent.h"
+#include "Sound/SoundWave.h"
+#include "UObject/StrongObjectPtr.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
@@ -21,6 +24,7 @@
 #include "Misc/CoreDelegates.h"
 #include "Misc/LexFromString.h"
 #include "Misc/SecureHash.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Sound/SoundBase.h"
@@ -52,7 +56,7 @@ bool IsHash(const FString& Text)
 {
     if (Text.Len()!=64) return false;
     for (TCHAR C:Text) if (!FChar::IsHexDigit(C)) return false;
-    return Text==Text.ToLower();
+    return Text.Equals(Text.ToLower(),ESearchCase::CaseSensitive);
 }
 FOGEntityId ProgressId(const FOGEntityId& Document,const FOGEntityId& Viewer)
 {
@@ -81,7 +85,8 @@ struct FDiscourseSelection
     void Offer(UOGNarrativePresentationDefinition* Definition,int32 I)
     {
         const auto& Cue=Definition->Cues[I];
-        const int32 Specificity=int32(Cue.SpeakerIdentity.IsValid())+int32(!Cue.VoiceFamily.IsNone());
+        const int32 Specificity=int32(Cue.SpeakerIdentity.IsValid())+int32(!Cue.VoiceFamily.IsNone())+
+            int32(Cue.SpeakerVersionId.IsValid());
         if (Specificity<Constraints) return;
         if (Specificity==Constraints) { Ambiguous=true; return; }
         Source=Definition; Index=I; Constraints=Specificity; Ambiguous=false;
@@ -104,11 +109,23 @@ bool ViewerAnchor(APlayerController* Controller,const FOGEntityId& Ruler,FOGEnti
 }
 float ShapeAt(const TArray<FOGSpeechShapeKey>& Keys,double Time)
 {
-    if (Time<=Keys[0].SourceSeconds) return Keys[0].Weight;
+    if (Keys.IsEmpty() || Time<Keys[0].SourceSeconds) return 0.f;
+    if (Time==Keys[0].SourceSeconds) return Keys[0].Weight;
     for (int32 I=1;I<Keys.Num();++I) if (Time<Keys[I].SourceSeconds)
         return FMath::Lerp(Keys[I-1].Weight,Keys[I].Weight,
             static_cast<float>((Time-Keys[I-1].SourceSeconds)/(Keys[I].SourceSeconds-Keys[I-1].SourceSeconds)));
     return Keys.Last().Weight;
+}
+bool ValidSpeechKeys(const TArray<FOGSpeechShapeKey>& Keys)
+{
+    float Last=-1;
+    for (const auto& Key:Keys)
+    {
+        if (!FMath::IsFinite(Key.SourceSeconds) || Key.SourceSeconds<0 || Key.SourceSeconds<=Last ||
+            !FMath::IsFinite(Key.Weight) || Key.Weight<0 || Key.Weight>1) return false;
+        Last=Key.SourceSeconds;
+    }
+    return !Keys.IsEmpty();
 }
 }
 
@@ -121,8 +138,10 @@ bool UOGNarrativePresentationDefinition::ValidateDefinition_Implementation(FStri
     for (const auto& Cue:Cues)
     {
         const FString Variant=Cue.CueId.ToString()+TEXT("|")+Cue.SpokenLanguage.ToString()+TEXT("|")+
-            Cue.SpeakerIdentity.ToString()+TEXT("|")+Cue.VoiceFamily.ToString();
+            Cue.SpeakerIdentity.ToString()+TEXT("|")+Cue.SpeakerVersionId.ToString()+TEXT("|")+Cue.VoiceFamily.ToString();
         if (Cue.CueId.IsNone() || Names.Contains(Variant) || Cue.SpokenLanguage.IsNone() ||
+            (!Cue.SpeakerIdentity.IsEmpty() && !Cue.SpeakerIdentity.IsValid()) ||
+            (!Cue.SpeakerVersionId.IsEmpty() && (!Cue.SpeakerVersionId.IsValid() || !Cue.SpeakerIdentity.IsValid())) ||
             Cue.DialogueId.IsValid()!=Cue.NodeId.IsValid() || !IsHash(Cue.TranscriptSha256) ||
             !FMath::IsFinite(Cue.CameraSeconds) || Cue.CameraSeconds<0 ||
             (Cue.bAutoAdvanceAfterVoice && !HasSound(Cue.Voice)))
@@ -131,7 +150,8 @@ bool UOGNarrativePresentationDefinition::ValidateDefinition_Implementation(FStri
         if (Cue.DialogueId.IsValid())
         {
             const FString Key=Cue.DialogueId.ToString()+TEXT("|")+Cue.NodeId.ToString()+TEXT("|")+
-                Cue.SpokenLanguage.ToString()+TEXT("|")+Cue.SpeakerIdentity.ToString()+TEXT("|")+Cue.VoiceFamily.ToString();
+                Cue.SpokenLanguage.ToString()+TEXT("|")+Cue.SpeakerIdentity.ToString()+TEXT("|")+
+                Cue.SpeakerVersionId.ToString()+TEXT("|")+Cue.VoiceFamily.ToString();
             if (Selectors.Contains(Key)) { Error=TEXT("Dialogue media selection is ambiguous."); return false; }
             Selectors.Add(Key);
         }
@@ -141,19 +161,29 @@ bool UOGNarrativePresentationDefinition::ValidateDefinition_Implementation(FStri
             Cue.Voice.Category!=EOGSemanticAudioCategory::Voice ||
             (Cue.Voice.bSpatial && HasSound(Cue.Voice) && !Cue.Voice.Attenuation && Cue.Voice.SoftAttenuation.IsNull()))
         { Error=TEXT("Narrative voice requires its actual voice route and spatial attenuation."); return false; }
+        const bool HasDelivery=!Cue.DeliveryAction.IsNone();
+        const bool HasGaze=!Cue.ListenerGaze.IsEmpty();
+        const bool Performance=HasDelivery || HasGaze || !Cue.SpeechExpressions.IsEmpty() || !Cue.SpeechShapes.IsEmpty();
+        if ((Performance && (!HasSound(Cue.Voice) || (!Cue.SpeakerIdentity.IsValid() && Cue.VoiceFamily.IsNone()))) ||
+            HasDelivery!=!Cue.DeliveryContext.IsNone() || HasDelivery!=!Cue.DeliverySourceClip.IsNone() ||
+            HasGaze!=!Cue.ListenerPartTag.IsNone() || HasGaze!=!Cue.ListenerSocket.IsNone() ||
+            (HasGaze && !ValidSpeechKeys(Cue.ListenerGaze)) ||
+            (Cue.Voice.Sound && !Cue.Voice.SoftSound.IsNull() &&
+                Cue.Voice.Sound->GetPathName()!=Cue.Voice.SoftSound.ToSoftObjectPath().ToString()))
+        { Error=TEXT("A dialogue performance needs a compatible speaker, one waveform, exact gaze target and complete optional source selector."); return false; }
+        TSet<FName> Expressions;
+        for (const auto& Track:Cue.SpeechExpressions)
+        {
+            if (Track.Semantic.IsNone() || Expressions.Contains(Track.Semantic) || !ValidSpeechKeys(Track.Keys))
+            { Error=TEXT("Speech expressions require unique semantics with ordered waveform samples."); return false; }
+            Expressions.Add(Track.Semantic);
+        }
         TMap<FName,TSet<FName>> Shapes;
         for (const auto& Track:Cue.SpeechShapes)
         {
-            if (!HasSound(Cue.Voice) || Track.MorphTarget.IsNone() || Shapes.FindOrAdd(Track.ComponentTag).Contains(Track.MorphTarget) || Track.Keys.IsEmpty())
+            if (!HasSound(Cue.Voice) || Track.MorphTarget.IsNone() || Shapes.FindOrAdd(Track.ComponentTag).Contains(Track.MorphTarget) || !ValidSpeechKeys(Track.Keys))
             { Error=TEXT("Speech shapes require actual voice media and unique native morph tracks."); return false; }
-            Shapes.FindOrAdd(Track.ComponentTag).Add(Track.MorphTarget); float Last=-1;
-            for (const auto& Key:Track.Keys)
-            {
-                if (!FMath::IsFinite(Key.SourceSeconds) || Key.SourceSeconds<=Last ||
-                    !FMath::IsFinite(Key.Weight) || Key.Weight<0 || Key.Weight>1)
-                { Error=TEXT("Speech shapes require ordered source time and valid morph weights."); return false; }
-                Last=Key.SourceSeconds;
-            }
+            Shapes.FindOrAdd(Track.ComponentTag).Add(Track.MorphTarget);
         }
     }
     return true;
@@ -352,15 +382,79 @@ void UOGNativeNarrativePresenter::DismissDocument()
     if (!SaveProgress(LineIndex,true,Error)) { UE_LOG(LogTemp,Warning,TEXT("Discourse dismissal: %s"),*Error); SuspendDocument(false); return; }
     StopMedia(); if (Widget) Widget->RemoveFromParent(); Active={}; DocumentSources.Reset();
 }
+bool UOGNativeNarrativePresenter::HasSpeakerBinding(AActor* Actor,const FOGEntityId& Entity) const
+{
+    if (!IsValid(Actor) || Actor->GetWorld()!=GetWorld() || Actor->IsHidden() || Actor->IsActorBeingDestroyed() ||
+        !BoundStore || !Entity.IsValid()) return false;
+    const auto* Presentation=Actor->FindComponentByClass<UOGCanonicalCharacterPresentation>();
+    bool Bound=Presentation && Presentation->HasProjection();
+    if (Bound && Presentation->GetProjection().Context.EntityId!=Entity) return false;
+    if (const auto* Appearance=Actor->FindComponentByClass<UOGCharacterAppearanceComponent>())
+    {
+        bool Found=false; FOGCharacterManifestationRecord Copy; FString Error;
+        if (Appearance->IsOwnedManifestationBound())
+        {
+            if (!BoundStore->TryReadCharacterManifestation(Entity,Found,Copy,Error) || !Found ||
+                !Appearance->MatchesOwnedManifestation(Copy.OwningRulerId,Entity)) return false;
+            Bound=true;
+        }
+        else if (!Bound || !Appearance->GetMotionController()) return false;
+    }
+    return Bound;
+}
+
+bool UOGNativeNarrativePresenter::VerifyDialogueActors(AActor* Subject,AActor* Observer,
+    const FOGEntityId& Speaker,const FOGContentId& Dialogue,const FOGContentId& Node) const
+{
+    auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGNarrativeSessionSubsystem>():nullptr;
+    FOGNarrativeContext Context; FOGNarrativeDialogueState State; FString Error;
+    return Session && BoundStore && IsValid(Subject) && IsValid(Observer) &&
+        !Subject->IsHidden() && !Observer->IsHidden() && Subject!=Observer &&
+        Session->SubjectActor.Get()==Subject && Session->SubjectInteractor.Get()==Observer &&
+        Session->ResolveWorldSubject(*Subject,Observer,Context,Error) &&
+        Context.SubjectId==Speaker && Context.RulerId==BoundRuler &&
+        FOGNarrativeService(*BoundStore).ReadDialogue(Context,Dialogue,State,Error) &&
+        State.bExists && !State.bInterrupted && State.NodeId==Node;
+}
+
+bool UOGNativeNarrativePresenter::RetainPerformer(const FOGCanonicalReadStamp& Stamp,
+    APlayerController* Viewer,const FOGNarrativeMediaCue& Cue)
+{
+    auto* Actor=SpeakerBody.Get();
+    auto* Observer=Viewer?Viewer->GetPawn():nullptr;
+    if (!Viewer || SpeakerBody.IsStale() || (Actor && (Actor->IsHidden() || Actor->IsActorBeingDestroyed() ||
+        Actor->GetWorld()!=GetWorld()))) return false;
+    const bool Dialogue=Cue.DialogueId.IsValid();
+    auto* Ruler=GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>();
+    if (!Ruler) return false;
+    const auto Listener=Ruler->SelectedManifestationId.IsValid()?Ruler->SelectedManifestationId:BoundRuler;
+    if (Dialogue)
+    {
+        auto* Session=GetGameInstance()->GetSubsystem<UOGNarrativeSessionSubsystem>();
+        if (!Actor || !Observer || !Session || Session->SubjectActor.Get()!=Actor ||
+            Session->SubjectInteractor.Get()!=Observer || Observer->IsHidden()) return false;
+    }
+    const FVector Here=Actor?Actor->GetActorLocation():FVector::ZeroVector;
+    const FVector There=Observer?Observer->GetActorLocation():FVector::ZeroVector;
+    if (!MediaObservation.IsSet() || MediaObservation.GetValue()!=Stamp || Listener!=ObservedListener ||
+        (Dialogue && (LastSubjectLocation!=Here || LastObserverLocation!=There)))
+    {
+        if (!MatchesSpeaker(Cue,MediaSpeaker) ||
+            (Dialogue && !VerifyDialogueActors(Actor,Observer,MediaSpeaker,Cue.DialogueId,Cue.NodeId)) ||
+            (!Dialogue && Actor && !HasSpeakerBinding(Actor,MediaSpeaker))) return false;
+        MediaObservation=Stamp; ObservedListener=Listener;
+        LastSubjectLocation=Here; LastObserverLocation=There;
+    }
+    return true;
+}
+
 AActor* UOGNativeNarrativePresenter::FindBody(const FOGEntityId& Entity) const
 {
     if (!Entity.IsValid() || !GetWorld()) return nullptr;
     AActor* Found=nullptr;
     for (TActorIterator<AActor> It(GetWorld());It;++It)
     {
-        if (It->IsHidden() || It->IsActorBeingDestroyed()) continue;
-        const auto* Presentation=It->FindComponentByClass<UOGCanonicalCharacterPresentation>();
-        if (!Presentation || !Presentation->HasProjection() || Presentation->GetProjection().Context.EntityId!=Entity) continue;
+        if (!HasSpeakerBinding(*It,Entity)) continue;
         if (Found) return nullptr;
         Found=*It;
     }
@@ -368,26 +462,35 @@ AActor* UOGNativeNarrativePresenter::FindBody(const FOGEntityId& Entity) const
 }
 bool UOGNativeNarrativePresenter::MatchesSpeaker(const FOGNarrativeMediaCue& Cue,const FOGEntityId& Speaker) const
 {
-    if (!BoundStore) return false;
+    if (!BoundStore || !Core.IsValid() || Core->GetWorldStore()!=BoundStore ||
+        BoundStore->IsWriteTransactionActive()) return false;
+    // Unassigned narration may use its own exact transcript. A generic
+    // waveform is not evidence that it is the named individual's voice.
+    if (Speaker.IsValid() && HasSound(Cue.Voice) && !Cue.SpeakerIdentity.IsValid() && Cue.VoiceFamily.IsNone()) return false;
     if (Cue.SpeakerIdentity.IsValid())
     {
         bool Found=false; FOGCharacterManifestationRecord M; FString Error;
-        if (!BoundStore->TryReadCharacterManifestation(Speaker,Found,M,Error) || !Found || M.IdentityId!=Cue.SpeakerIdentity) return false;
+        if (!Speaker.IsValid() || !BoundStore->TryReadCharacterManifestation(Speaker,Found,M,Error) || !Found ||
+            M.ManifestationId!=Speaker || !M.IsLiveLifecycle() || M.AcquisitionWorldTick<0 ||
+            M.AcquisitionWorldTick>Core->GetCanonicalWorldTick() || M.IdentityId!=Cue.SpeakerIdentity ||
+            (Cue.SpeakerVersionId.IsValid() && M.ActiveVersionId!=Cue.SpeakerVersionId)) return false;
     }
     if (!Cue.VoiceFamily.IsNone())
     {
         bool Found=false; FName Kind; FString Json,Error,Family; int64 Tick; TSharedPtr<FJsonObject> State;
-        if (!BoundStore->TryReadEntity(Speaker,Found,Kind,Json,Tick,Error) || !Found || !Decode(Json,State) ||
+        if (!Speaker.IsValid() || !BoundStore->TryReadEntity(Speaker,Found,Kind,Json,Tick,Error) || !Found ||
+            !UOGDefinitionLibrary::ValidateUnambiguousJson(Json,Error) || !Decode(Json,State) ||
             !State->TryGetStringField(TEXT("voice_family"),Family) || FName(*Family)!=Cue.VoiceFamily) return false;
     }
     return true;
 }
 bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueName,const FString& Text,
-    const FOGEntityId& Speaker,const FOGContentId& Dialogue,const FOGContentId& Node)
+    const FOGEntityId& Speaker,const FOGContentId& Dialogue,const FOGContentId& Node,AActor* Subject,AActor* Observer)
 {
     auto* Library=UOGDefinitionLibrary::Get();
     auto* PC=GetWorld()?GetWorld()->GetFirstPlayerController():nullptr;
-    if (!Library || !Core.IsValid() || !PC || !PC->IsLocalController()) return false;
+    if (bStoppingMedia || !Library || !Core.IsValid() || !PC || !PC->IsLocalController() ||
+        (Dialogue.IsValid() && (Observer!=PC->GetPawn() || !VerifyDialogueActors(Subject,Observer,Speaker,Dialogue,Node)))) return false;
     auto* Definition=Cast<UOGNarrativePresentationDefinition>(Library->Resolve(UOGNarrativePresentationDefinition::SystemId(),Id));
     FString Error; if (!Definition || !Definition->ValidateDefinition(Error)) return false;
     const FString Hash=TextHash(Text);
@@ -395,19 +498,31 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
     for (int32 I=0;I<Definition->Cues.Num();++I)
     {
         const auto& Cue=Definition->Cues[I];
-        const bool Key=Dialogue.IsValid()?(Cue.DialogueId==Dialogue&&Cue.NodeId==Node):Cue.CueId==CueName;
+        const bool Key=Dialogue.IsValid()?(Cue.DialogueId==Dialogue&&Cue.NodeId==Node):
+            !Cue.DialogueId.IsValid() && Cue.CueId==CueName;
         const FName Language=Profile.VoiceLanguage.IsNone()?FName(TEXT("ja")):Profile.VoiceLanguage;
-        if (!Key || Cue.SpokenLanguage!=Language || Cue.TranscriptSha256!=Hash || !MatchesSpeaker(Cue,Speaker)) continue;
+        if (!Key || Cue.SpokenLanguage!=Language || !Cue.TranscriptSha256.Equals(Hash,ESearchCase::CaseSensitive) ||
+            !MatchesSpeaker(Cue,Speaker)) continue;
         Selection.Offer(Definition,I);
     }
     if (!Selection.Valid()) return false;
     const int32 Index=Selection.Index;
+    TStrongObjectPtr<UOGNarrativePresentationDefinition> KeepAlive(Definition);
     const auto* Selected=&Definition->Cues[Index];
     auto Lease=Library->AcquireConsumer(Definition->System,Definition->DefinitionId,Definition,Core->GetOptionalPackageHost(),Error);
     if (!Lease) return false;
     StopMedia();
+    if (!KeepAlive.IsValid() || !IsValid(PC) || !Core.IsValid() || !Core->IsCoreReady() ||
+        Core->GetWorldStore()!=BoundStore || !Lease->ValidateResidency(Error) ||
+        !MatchesSpeaker(*Selected,Speaker) ||
+        (Dialogue.IsValid() && (PC->GetPawn()!=Observer || !VerifyDialogueActors(Subject,Observer,Speaker,Dialogue,Node))))
+        return false;
     MediaSource=MakeShareable(Lease.Release()); MediaDefinition=Definition; MediaCueIndex=Index; MediaSpeaker=Speaker;
-    SpeakerBody=FindBody(Speaker); ViewerPawn=PC->GetPawn(); ViewerTarget=PC->GetViewTarget();
+    AudioEvent=FName(*FString::Printf(TEXT("native.discourse.%u_%llu"),GetUniqueID(),static_cast<unsigned long long>(NextMediaId++)));
+    const FName Started=AudioEvent;
+    bool Accepted=false;
+    ON_SCOPE_EXIT { if (!Accepted && AudioEvent==Started) StopMedia(); };
+    SpeakerBody=Dialogue.IsValid()?Subject:FindBody(Speaker); ViewerPawn=PC->GetPawn(); ViewerTarget=PC->GetViewTarget();
     AActor* Owner=PC->GetPawn()?static_cast<AActor*>(PC->GetPawn()):static_cast<AActor*>(PC);
     if (Audio.IsValid() && Audio->GetOwner()!=Owner) Audio.Reset();
     if (!Audio.IsValid())
@@ -423,14 +538,20 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
             CreatedAudio->ConfigureRoutes(nullptr,nullptr,nullptr,nullptr,false,false); Audio=CreatedAudio;
         }
     }
+    if (!Audio.IsValid() || !Audio->IsRegistered() || MediaDefinition!=Definition || MediaCueIndex!=Index || AudioEvent!=Started) return false;
     Audio->ApplyProfile(Profile);
+    if (!Audio.IsValid() || MediaDefinition!=Definition || MediaCueIndex!=Index || AudioEvent!=Started) return false;
     auto Voice=Selected->Voice; Voice.Category=EOGSemanticAudioCategory::Voice;
     Voice.bWorldOnly=false; Voice.bUiEvent=false;
     Voice.Captions.Reset(); Voice.bAllowCaptionWithoutSound=false;
-    AudioEvent=FName(*FString::Printf(TEXT("native.discourse.%u.%llu"),GetUniqueID(),static_cast<unsigned long long>(NextMediaId++)));
     const bool SpatialAllowed=!Voice.bSpatial || (SpeakerBody.IsValid() && PC->LineOfSightTo(SpeakerBody.Get()));
-    if (HasSound(Voice) && SpatialAllowed && Audio->RegisterVerifiedEventDefinition(AudioEvent,Voice,MediaSource,Error))
+    if (HasSound(Voice) && SpatialAllowed && Audio->RegisterVerifiedEventDefinition(Started,Voice,MediaSource,Error))
+    {
+        if (!Audio.IsValid() || AudioEvent!=Started) return false;
+        Audio->OnSemanticEventPlayed.AddUObject(this,&ThisClass::AttachVoiceObserver);
         Audio->PlaySemanticEvent(AudioEvent,SpeakerBody.IsValid()?SpeakerBody->GetActorLocation():FVector::ZeroVector);
+        if (MediaDefinition!=Definition || MediaCueIndex!=Index || AudioEvent!=Started) return false;
+    }
     if (Selected->bCameraEnabled)
     {
         TArray<AActor*> Subjects;
@@ -450,7 +571,9 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
             if (auto* Director=GetWorld()->GetSubsystem<UOGNativeCameraDirector>())
                 Director->Request(this,PC,Subjects,Selected->Camera,MediaSource,CameraHandle,Error);
     }
-    if (SpeakerBody.IsValid() && !SpeakerMotion(SpeakerBody.Get()) &&
+    if (MediaDefinition!=Definition || MediaCueIndex!=Index || AudioEvent!=Started) return false;
+    if (Selected->SpeechExpressions.IsEmpty() && Selected->ListenerGaze.IsEmpty() &&
+        SpeakerBody.IsValid() && !SpeakerMotion(SpeakerBody.Get()) &&
         !SpeakerBody->FindComponentByClass<UOGCharacterAppearanceComponent>() &&
         !SpeakerBody->FindComponentByClass<UOGSharedMotionControllerComponent>())
     {
@@ -460,7 +583,8 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
         for (int32 I=0;I<Selected->SpeechShapes.Num() && Complete;++I)
         {
             const auto& Shape=Selected->SpeechShapes[I]; int32 Matches=0;
-            for (auto* Mesh:Meshes) if (IsValid(Mesh) && Mesh->IsRegistered() && Mesh->GetSkeletalMeshAsset() &&
+            for (auto* Mesh:Meshes) if (IsValid(Mesh) && Mesh->IsRegistered() && !Mesh->bHiddenInGame &&
+                Mesh->GetVisibleFlag() && Mesh->GetSkeletalMeshAsset() &&
                 (Shape.ComponentTag.IsNone() || Mesh->ComponentHasTag(Shape.ComponentTag)) && Mesh->GetSkeletalMeshAsset()->FindMorphTarget(Shape.MorphTarget))
             {
                 if (CandidateFace.ContainsByPredicate([&](const auto& V){return V.Mesh.Get()==Mesh && V.Morph==Shape.MorphTarget;}))
@@ -472,12 +596,16 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
         }
         if (Complete) FaceValues=MoveTemp(CandidateFace);
     }
+    Accepted=true;
     return true;
 }
 void UOGNativeNarrativePresenter::RestoreFace()
 {
+    if (auto* Body=FaceAppearance.Get()) Body->ReleaseExpressionPerformance(this,AudioEvent);
+    FaceAppearance.Reset();
     if (auto* Motion=FaceController.Get()) Motion->ReleasePartMorphLayer(AudioEvent);
     FaceController.Reset();
+    StopDelivery();
     for (const auto& Value:FaceValues) if (auto* Mesh=Value.Mesh.Get())
         if (Value.Asset.IsValid() && Mesh->GetSkeletalMeshAsset()==Value.Asset.Get() && FMath::IsNearlyEqual(Mesh->GetMorphTarget(Value.Morph),Value.Last)) Mesh->SetMorphTarget(Value.Morph,Value.Original);
     FaceValues.Reset();
@@ -485,13 +613,21 @@ void UOGNativeNarrativePresenter::RestoreFace()
 void UOGNativeNarrativePresenter::UpdateFace(double Seconds)
 {
     if (!MediaDefinition || !MediaDefinition->Cues.IsValidIndex(MediaCueIndex)) return;
-    const auto& Shapes=MediaDefinition->Cues[MediaCueIndex].SpeechShapes;
-    if (Shapes.IsEmpty()) return;
+    const auto& Cue=MediaDefinition->Cues[MediaCueIndex];
+    const auto& Shapes=Cue.SpeechShapes;
+    if (Shapes.IsEmpty() && Cue.SpeechExpressions.IsEmpty() && Cue.ListenerGaze.IsEmpty() && Cue.DeliverySourceClip.IsNone()) return;
     if (!FMath::IsFinite(Seconds) || Seconds<0) { RestoreFace(); return; }
     auto* Motion=SpeakerMotion(SpeakerBody.Get());
-    if (Motion!=FaceController.Get()) RestoreFace();
+    if (Motion!=FaceController.Get() || FaceController.IsStale()) RestoreFace();
     if (IsValid(Motion))
     {
+        const FName Event=AudioEvent;
+        if (!UpdateDelivery(*Motion,Cue,Seconds))
+        {
+            if (AudioEvent==Event) RestoreFace();
+            return;
+        }
+        if (AudioEvent!=Event || !IsValid(Motion) || Motion!=SpeakerMotion(SpeakerBody.Get())) return;
         // Follow wardrobe replacement at the current native audio position.
         // Never reconstruct visemes from rendered text or wall-clock time.
         const auto& Parts=Motion->GetNativeParts();
@@ -512,6 +648,22 @@ void UOGNativeNarrativePresenter::UpdateFace(double Seconds)
             // performance. Keep the actual audio, but release incompatible facial layers.
             if (Matches==0 || (!Shape.ComponentTag.IsNone() && Matches!=1)) { RestoreFace(); return; }
         }
+        if (!Cue.SpeechExpressions.IsEmpty() || !Cue.ListenerGaze.IsEmpty())
+        {
+            auto* Appearance=SpeakerBody.IsValid()?SpeakerBody->FindComponentByClass<UOGCharacterAppearanceComponent>():nullptr;
+            if (!Appearance || Appearance->GetMotionController()!=Motion) { RestoreFace(); return; }
+            TMap<FName,float> Semantics;
+            for (const auto& Track:Cue.SpeechExpressions) Semantics.Add(Track.Semantic,ShapeAt(Track.Keys,Seconds));
+            const float Attention=ShapeAt(Cue.ListenerGaze,Seconds);
+            auto* Observer=Attention>0?ObserveListener(Cue):nullptr;
+            FString Error;
+            // A hidden/occluded listener removes only the aim. Keep the
+            // waveform-bound expression rather than staring at a stale point.
+            if (!Appearance->ReplaceExpressionPerformance(this,AudioEvent,MoveTemp(Semantics),Observer,
+                Observer?Cue.ListenerSocket:NAME_None,Observer?Attention:0.f,Error))
+            { RestoreFace(); return; }
+            FaceAppearance=Appearance;
+        }
         if (!Motion->ReplacePartMorphLayer(AudioEvent,MoveTemp(Weights))) { RestoreFace(); return; }
         FaceController=Motion;
         return;
@@ -528,6 +680,12 @@ void UOGNativeNarrativePresenter::UpdateFace(double Seconds)
 }
 void UOGNativeNarrativePresenter::StopMedia()
 {
+    if (bStoppingMedia) return;
+    TGuardValue<bool> Stopping(bStoppingMedia,true);
+    if (auto* Player=VoicePlayer.Get()) Player->OnAudioPlaybackPercentNative.RemoveAll(this);
+    if (Audio.IsValid()) Audio->OnSemanticEventPlayed.RemoveAll(this);
+    VoicePlayer.Reset(); VerifiedWave.Reset(); WaveDuration=0; LastNativeSeconds=-1; VoiceInstance=0;
+    bTimingInvalid=false; bSawWaveEnd=false; MediaObservation.Reset(); ObservedListener={};
     if (GetWorld()) if (auto* Camera=GetWorld()->GetSubsystem<UOGNativeCameraDirector>()) Camera->ReleaseAll(this,true);
     CameraHandle.Invalidate(); RestoreFace();
     if (Audio.IsValid() && !AudioEvent.IsNone()) { Audio->StopSemanticEvent(AudioEvent); Audio->UnregisterEventDefinition(AudioEvent); }
@@ -554,9 +712,9 @@ void UOGNativeNarrativePresenter::PresentDialogue(const FOGNarrativeContext& Con
         {
             const auto& Cue=D->Cues[I];
             if (Cue.SpokenLanguage==Language && Cue.DialogueId==Dialogue && Cue.NodeId==View.State.NodeId &&
-                Cue.TranscriptSha256==Transcript && MatchesSpeaker(Cue,Context.SubjectId)) Candidate.Offer(D,I);
+                Cue.TranscriptSha256.Equals(Transcript,ESearchCase::CaseSensitive) && MatchesSpeaker(Cue,Context.SubjectId)) Candidate.Offer(D,I);
         }
-    if (Candidate.Valid()) StartMedia(Candidate.Source->DefinitionId,NAME_None,View.Text,Context.SubjectId,Dialogue,View.State.NodeId);
+    if (Candidate.Valid()) StartMedia(Candidate.Source->DefinitionId,NAME_None,View.Text,Context.SubjectId,Dialogue,View.State.NodeId,Speaker,Observer);
 }
 void UOGNativeNarrativePresenter::CloseDialogue()
 { DialogueWitness.Reset(); if (!HasDocument()) StopMedia(); }
@@ -610,22 +768,30 @@ void UOGNativeNarrativePresenter::Tick(float Delta)
         else ++PendingCursor;
     }
     if (!MediaDefinition) return;
+    TStrongObjectPtr<UOGNarrativePresentationDefinition> KeepAlive(MediaDefinition.Get());
     auto* PC=GetWorld()->GetFirstPlayerController(); FString Error;
     FOGEntityId CurrentAnchor;
-    if (!PC || (OpeningAnchor.IsValid() && (!ViewerAnchor(PC,BoundRuler,CurrentAnchor) || CurrentAnchor!=OpeningAnchor)) ||
+    if (!PC || !MediaDefinition->Cues.IsValidIndex(MediaCueIndex) ||
+        (OpeningAnchor.IsValid() && (!ViewerAnchor(PC,BoundRuler,CurrentAnchor) || CurrentAnchor!=OpeningAnchor)) ||
         PC->GetPawn()!=ViewerPawn.Get() || PC->GetViewTarget()!=ViewerTarget.Get() ||
         !MediaSource || !MediaSource->ValidateResidency(Error) ||
-        SpeakerBody.IsStale() || (SpeakerBody.IsValid() && (SpeakerBody->IsHidden() ||
-            !SpeakerBody->FindComponentByClass<UOGCanonicalCharacterPresentation>() ||
-            SpeakerBody->FindComponentByClass<UOGCanonicalCharacterPresentation>()->GetProjection().Context.EntityId!=MediaSpeaker)))
-    { StopMedia(); return; }
+        !RetainPerformer(Stamp,PC,MediaDefinition->Cues[MediaCueIndex]))
+    { StopMedia(); DialogueWitness.Reset(); return; }
     if (bPaused) return;
     FOGSemanticAudioTransport Transport;
     const bool HasTransport=Audio.IsValid() && Audio->ReadSemanticTransport(AudioEvent,Transport);
     bSawPlayingVoice|=HasTransport&&Transport.bPlaying;
     const auto& Cue=MediaDefinition->Cues[MediaCueIndex];
-    if (HasTransport && Transport.bHasNativeSourceTime && Transport.bPlaying) UpdateFace(Transport.NativeSourceSeconds);
-    else if (!HasTransport || (Transport.bPlaying && !Transport.bHasNativeSourceTime)) RestoreFace();
+    if (HasTransport && !Transport.bPending && VoiceInstance && VoiceInstance!=Transport.Instance)
+    { StopMedia(); return; }
+    const bool VerifiedTime=HasTransport && !bTimingInvalid && Transport.bHasNativeSourceTime &&
+        VoiceInstance!=0 && VoiceInstance==Transport.Instance && VoicePlayer.IsValid() && VerifiedWave.IsValid() &&
+        VoicePlayer->Sound==VerifiedWave.Get() && LastNativeSeconds>=0 && LastNativeSeconds<=WaveDuration &&
+        Transport.NativeSourceSeconds==LastNativeSeconds;
+    const FName Event=AudioEvent;
+    if (VerifiedTime && Transport.bPlaying) UpdateFace(Transport.NativeSourceSeconds);
+    else if (!HasTransport || (!Transport.bPending && !Transport.bPaused)) RestoreFace();
+    if (Event!=AudioEvent || KeepAlive.Get()!=MediaDefinition.Get() || !KeepAlive.IsValid()) return;
     if (!HasTransport || (!Transport.bPending&&!Transport.bPaused)) CameraElapsed+=FMath::Max(0.f,Delta);
     if (auto* Camera=GetWorld()->GetSubsystem<UOGNativeCameraDirector>();Camera && CameraHandle.IsValid())
     {
@@ -635,7 +801,8 @@ void UOGNativeNarrativePresenter::Tick(float Delta)
     }
     const bool HasUnselectedChoices=Active.Lines.IsValidIndex(LineIndex) &&
         !Active.Lines[LineIndex].Choices.IsEmpty() && Active.Lines[LineIndex].SelectedChoiceId.IsEmpty();
-    if (HasDocument() && !HasUnselectedChoices && Cue.bAutoAdvanceAfterVoice && bSawPlayingVoice && !HasTransport) NextLine();
+    if (HasDocument() && !HasUnselectedChoices && Cue.bAutoAdvanceAfterVoice && bSawPlayingVoice &&
+        bSawWaveEnd && !bTimingInvalid && !HasTransport) NextLine();
 }
 
 void UOGNativeNarrativePresenter::CancelAuthoredChoiceReview()
