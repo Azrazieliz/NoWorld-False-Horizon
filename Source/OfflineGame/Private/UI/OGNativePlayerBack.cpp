@@ -65,6 +65,7 @@ void AOGWorldPresentationHud::RoutePlayerBack(AOGWorldPrototypeCharacter& Charac
         return;
     }
     if (FoundationSurface!=TEXT("world") || bInteractionMenuOpen) return;
+    if (Character.IsFoundationPauseMenuOpen() && CloseFieldPoses()) return;
     if (bDiagnosticMenuOpen)
     {
         NotifyHitBoxClick(TEXT("OG.Diagnostics.Close"));

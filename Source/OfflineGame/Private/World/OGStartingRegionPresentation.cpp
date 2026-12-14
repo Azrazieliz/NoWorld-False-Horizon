@@ -6932,6 +6932,7 @@ void AOGWorldPresentationHud::SetFoundationSurface(FName Surface)
         DismissTargetInspection(nullptr,false);
         CancelFieldReview();
         FieldVitals.Reset();
+        FieldPoses.Reset();
         InvalidateSaveReviews();
         OpeningFeedback.Reset();
     }
@@ -9538,6 +9539,7 @@ void AOGWorldPresentationHud::DrawHUD()
     if (bWorldSurface && Character && Field.bMeasured && Canvas->ClipY>0)
         Character->ReportTouchSafeArea(Field.SafeLow,Field.SafeHigh,static_cast<float>(Canvas->ClipX)/Canvas->ClipY);
     if (!bPauseOpen) FieldMenuNotice.Reset();
+    if (bSettingsOpen || !bPauseOpen || !bWorldSurface) FieldPoses.Reset();
     if (bWorldSurface && !bSettingsOpen && Character)
     {
         DrawFieldMenu(*Character,Field,Panel,MainText,SubText);
@@ -10463,26 +10465,6 @@ void AOGWorldPresentationHud::DrawHUD()
         }
     }
 
-    // Presentation commands are contributed by the actually possessed content body.
-    TArray<FText> AuthoredEmotes;
-    if (bWorldSurface)
-        if (const auto* Provider=Cast<IOGGate12OwnedWorldCharacterBinding>(Character))
-            Provider->ListWorldEmotes(AuthoredEmotes);
-    if (!AuthoredEmotes.IsEmpty())
-    {
-        const float W=FMath::Min(156.f*Scale,Canvas->ClipX*.24f);
-        const float X=18.f*Scale;
-        const float Y=Canvas->ClipY*.26f;
-        DrawGameButton(
-            bAuthoredEmotesExpanded ? TEXT("CLOSE POSES") : TEXT("POSES"),
-            TEXT("OG.World.Emotes.Toggle"),X,Y,W,46.f*Scale,false,true,112);
-        if (bAuthoredEmotesExpanded)
-            for(int32 I=0;I<AuthoredEmotes.Num();++I)
-                DrawGameButton(AuthoredEmotes[I].ToString(),
-                    FName(*FString::Printf(TEXT("OG.World.Emote.%d"),I)),
-                    X,Y+(I+1)*50.f*Scale,W,44.f*Scale,false,true,112);
-    }
-    else bAuthoredEmotesExpanded=false;
 
     DrawFoundationDiagnosticSurface(Character, Scale, false);
     if (bWorldCaption && !bCaptionHosted)
@@ -10637,30 +10619,9 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         }
         return;
     }
-    if (FoundationSurface == FName(TEXT("world")) &&
-        BoxName == TEXT("OG.World.Emotes.Toggle"))
+    if (BoxName.ToString().StartsWith(TEXT("OG.Pause.Poses.")))
     {
-        TArray<FText> Available;
-        if (const auto* Provider=Cast<IOGGate12OwnedWorldCharacterBinding>(Character))
-            Provider->ListWorldEmotes(Available);
-        bAuthoredEmotesExpanded=!Available.IsEmpty() && !bAuthoredEmotesExpanded;
-        return;
-    }
-    if (FoundationSurface == FName(TEXT("world")) &&
-        BoxName.ToString().StartsWith(TEXT("OG.World.Emote.")))
-    {
-        if (auto* Provider=Cast<IOGGate12OwnedWorldCharacterBinding>(Character))
-        {
-            const FString Prefix=TEXT("OG.World.Emote.");
-            int32 Index=INDEX_NONE; FString Error;
-            TArray<FText> Available; Provider->ListWorldEmotes(Available);
-            if (LexTryParseString(Index,*BoxName.ToString().Mid(Prefix.Len())) && Available.IsValidIndex(Index))
-            {
-                if (!Provider->PlayWorldEmote(Index,Error)) FoundationStatusMessage=Error;
-                else FoundationStatusMessage.Reset();
-            }
-        }
-        bAuthoredEmotesExpanded=false;
+        if (Character) ChooseFieldPose(*Character,BoxName);
         return;
     }
 
@@ -11444,6 +11405,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         BoxName == FName(TEXT("OG.Pause.Resume")))
     {
         if (FoundationSurface!=TEXT("world") || Character->IsFoundationSettingsOpen()) return;
+        if (Character->IsFoundationPauseMenuOpen() && CloseFieldPoses()) return;
         Character->SetFoundationPauseMenuOpen(BoxName==TEXT("OG.Pause.Toggle") &&
             !Character->IsFoundationPauseMenuOpen());
         return;

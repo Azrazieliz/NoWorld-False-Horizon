@@ -484,29 +484,34 @@ bool FOGOptionalPackageHost::CollectAffectedPackages(const FOGContentId& Id,
 {
     Affected.Reset();
     if (!Id.IsValid()) { Error=TEXT("Invalid package lifecycle target."); return false; }
-    TArray<FOGContentPackageRecord> Records;
-    if (!Store.ListContentPackageRecords(Records,Error)) return false;
-    if (bRequireRegistered && !Records.ContainsByPredicate([&](const auto& R){return R.PackageId==Id;}))
-    { Error=TEXT("Package lifecycle target is not registered."); return false; }
+    if (bRequireRegistered)
+    {
+        FOGContentPackageRecord Record;
+        bool Found=false;
+        if (!Store.TryReadContentPackageRecord(Id,Found,Record,Error)) return false;
+        if (!Found || Record.PackageId!=Id)
+        { Error=TEXT("Package lifecycle target is not registered."); return false; }
+    }
     // Consider both current logical edges and the exact resident snapshot.
     // A changed/imported graph must not hide an older mounted dependent.
-    TMap<FOGContentId,TArray<FOGContentId>> Dependents;
-    for (const auto& Record:Records)
-    {
-        TArray<FOGPackageDependencyRecord> Edges;
-        if (!Store.ListPackageDependencies(Record.PackageId,Edges,Error)) return false;
-        for (const auto& Edge:Edges) Dependents.FindOrAdd(Edge.DependencyPackageId).AddUnique(Record.PackageId);
-    }
+    TMap<FOGContentId,TArray<FOGContentId>> ResidentParents;
     for (const auto& Pair:Mounted)
         for (const auto& Edge:Pair.Value.Dependencies)
-            Dependents.FindOrAdd(Edge.Key).AddUnique(Pair.Key);
+            ResidentParents.FindOrAdd(Edge.Key).Add(Pair.Key);
     TArray<FOGContentId> Pending{Id};
+    Affected.Add(Id);
     while (!Pending.IsEmpty())
     {
-        const FOGContentId Current=Pending.Pop();
-        if (Affected.Contains(Current)) continue;
-        Affected.Add(Current);
-        if (const auto* Parents=Dependents.Find(Current)) Pending.Append(*Parents);
+        const FOGContentId Current=Pending.Pop(EAllowShrinking::No);
+        TArray<FOGContentId> Parents;
+        if (!Store.ListPackageDependentIds(Current,Parents,Error)) return false;
+        if (const auto* Resident=ResidentParents.Find(Current)) Parents.Append(*Resident);
+        for (const auto& Parent:Parents)
+        {
+            if (Affected.Contains(Parent)) continue;
+            Affected.Add(Parent);
+            Pending.Add(Parent);
+        }
     }
     return true;
 }
@@ -584,6 +589,9 @@ bool FOGOptionalPackageHost::DeactivateInternal(const FOGContentId& Id,FString& 
     if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive())
     { Error=TEXT("Package deactivation needs a stable game-thread lifecycle and its own transaction."); return false; }
     TGuardValue<bool> Mutating(bMutatingResidency,true);
+    FOGCanonicalReadStamp Reviewed;
+    if (!Store.TryGetCanonicalReadStamp(Reviewed))
+    { Error=TEXT("Cannot establish package dependency custody for withdrawal."); return false; }
     TSet<FOGContentId> Affected;
     if (!CollectAffectedPackages(Id,Affected,true,Error)) return false;
     for (const auto& Key:Affected)
@@ -611,17 +619,22 @@ bool FOGOptionalPackageHost::DeactivateInternal(const FOGContentId& Id,FString& 
     };
     // Persist the authoritative logical transition in an enclosing transaction.
     // No outer caller may later roll it back beneath the registry.
+    FOGCanonicalReadStamp Locked;
+    if (!Store.TryGetActiveTransactionReadStamp(Locked) || Locked.DatabaseEpoch!=Reviewed.DatabaseEpoch ||
+        Locked.DataVersion!=Reviewed.DataVersion || Locked.LocalChanges!=Reviewed.LocalChanges)
+    { Error=TEXT("Package withdrawal dependencies changed before the write lock."); return Rollback(); }
     FOGPackageManagerService Manager(Store);
-    if (!Manager.DeactivateVerifiedClosure(Id,Error)) return Rollback();
+    TSet<FOGContentId> Visited;
+    if (!Manager.DeactivateVerifiedClosure(Id,Visited,Error)) return Rollback();
     if (bExplicitUserRequest && !Manager.SetUserActivationCutoff(Id,true,WorldTick,Error)) return Rollback();
     // A mounted snapshot can still contain dependents whose logical edges
     // have since changed. Invalidate those records as well.
     for (const auto& Key:Affected)
     {
-        if (Key==Id) continue;
+        if (Visited.Contains(Key)) continue;
         bool Found=false; FOGContentPackageRecord Record;
         if (!Store.TryReadContentPackageRecord(Key,Found,Record,Error)) return Rollback();
-        if (Found && Record.bActivated && !Manager.DeactivateVerifiedClosure(Key,Error)) return Rollback();
+        if (Found && Record.bActivated && !Manager.DeactivateVerifiedClosure(Key,Visited,Error)) return Rollback();
     }
     FOGCanonicalReadStamp WithdrawalSource;
     if (!Store.TryGetActiveTransactionReadStamp(WithdrawalSource))
@@ -652,6 +665,9 @@ bool FOGOptionalPackageHost::RetireInactive(const FOGContentId& Id,FString& Erro
     if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive())
     { Error=TEXT("Package replacement needs a stable game-thread lifecycle."); return false; }
     TGuardValue<bool> Mutating(bMutatingResidency,true);
+    FOGCanonicalReadStamp Before;
+    if (!Store.TryGetCanonicalReadStamp(Before))
+    { Error=TEXT("Cannot establish a stable retirement scope."); return false; }
     TSet<FOGContentId> Affected;
     if (!CollectAffectedPackages(Id,Affected,false,Error)) return false;
     // Do not partially retire a dependency graph while any target remains
@@ -667,7 +683,16 @@ bool FOGOptionalPackageHost::RetireInactive(const FOGContentId& Id,FString& Erro
     }
     const auto Order=MountSequence;
     for (int32 I=Order.Num()-1;I>=0;--I)
-        if (Affected.Contains(Order[I]) && !UnmountInternal(Order[I],Error)) return false;
+    {
+        if (!Affected.Contains(Order[I])) continue;
+        FOGCanonicalReadStamp Current;
+        if (!Store.TryGetCanonicalReadStamp(Current) || Before!=Current)
+        { Error=TEXT("Package dependencies changed during retirement."); return false; }
+        if (!UnmountInternal(Order[I],Error)) return false;
+    }
+    FOGCanonicalReadStamp After;
+    if (!Store.TryGetCanonicalReadStamp(After) || Before!=After)
+    { Error=TEXT("Package retirement lost its canonical read scope."); return false; }
     return true;
 }
 
@@ -778,7 +803,12 @@ bool FOGOptionalPackageHost::DescribeDeactivationImpact(const FOGContentId& Id,T
     if (!IsInGameThread() || bMutatingResidency || Store.IsWriteTransactionActive())
     { Error=TEXT("Package impact inspection requires a stable read scope."); return false; }
     TSet<FOGContentId> Affected;
+    FOGCanonicalReadStamp Before,After;
+    if (!Store.TryGetCanonicalReadStamp(Before))
+    { Error=TEXT("Cannot establish a stable package impact review."); return false; }
     if (!CollectAffectedPackages(Id,Affected,true,Error)) return false;
+    if (!Store.TryGetCanonicalReadStamp(After) || Before!=After)
+    { Error=TEXT("Package dependencies changed during impact review."); return false; }
     Out=Affected.Array();
     Out.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
     return true;

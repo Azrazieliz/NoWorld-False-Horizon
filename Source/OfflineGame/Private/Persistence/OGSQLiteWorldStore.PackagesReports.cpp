@@ -90,6 +90,88 @@ bool ReadP14Count(sqlite3* Database, const char* Sql, int32& OutCount, FString& 
     sqlite3_finalize(Statement);
     return true;
 }
+
+// Prove acyclicity without materializing every reachable pair. A chain
+// of N editions should not create N*(N-1)/2 rows in SQLite's memory temp
+// store on each open or recovery. Keep counts per participating ID; after
+// the first scan, replay each outgoing range once via the original PK.
+bool ValidateP14DependencyOrder(sqlite3* Database,FString& Error)
+{
+    struct FCounts { int64 Incoming=0; int64 Outgoing=0; };
+    TMap<FOGContentId,FCounts> Counts;
+    sqlite3_stmt* Statement=nullptr;
+    const auto Refuse=[&](const TCHAR* Message)
+    {
+        Error=Message;
+        sqlite3_finalize(Statement);
+        return false;
+    };
+    const char* Scan="SELECT d.package_id,d.dependency_package_id,p.package_id,r.package_id "
+        "FROM package_dependencies d "
+        "LEFT JOIN content_packages p ON p.package_id=d.package_id "
+        "LEFT JOIN content_packages r ON r.package_id=d.dependency_package_id "
+        "ORDER BY d.package_id,d.dependency_package_id;";
+    if (sqlite3_prepare_v2(Database,Scan,-1,&Statement,nullptr)!=SQLITE_OK)
+        return Refuse(TEXT("Migration 0014 could not prepare the package edge scan."));
+    FOGContentId LastOwner,LastProvider;
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW)
+            return Refuse(TEXT("Migration 0014 could not read the package edge scan."));
+        FOGContentId Owner(P14IdentityText(Statement,0));
+        FOGContentId Provider(P14IdentityText(Statement,1));
+        if (!Owner.IsValid() || !Provider.IsValid() || Owner==Provider ||
+            (Owner==LastOwner && Provider==LastProvider) ||
+            !Owner.Value.Equals(P14IdentityText(Statement,2),ESearchCase::CaseSensitive) ||
+            !Provider.Value.Equals(P14IdentityText(Statement,3),ESearchCase::CaseSensitive))
+            return Refuse(TEXT("Migration 0014 has a missing, malformed or repeated package dependency."));
+        ++Counts.FindOrAdd(Owner).Outgoing;
+        ++Counts.FindOrAdd(Provider).Incoming;
+        LastOwner=MoveTemp(Owner);
+        LastProvider=MoveTemp(Provider);
+    }
+    sqlite3_finalize(Statement);
+    Statement=nullptr;
+    if (Counts.IsEmpty()) return true;
+    TArray<FOGContentId> Pending;
+    for (const auto& Pair:Counts)
+        if (Pair.Value.Incoming==0) Pending.Add(Pair.Key);
+    const char* Seek="SELECT dependency_package_id FROM package_dependencies WHERE package_id=?1 "
+        "ORDER BY dependency_package_id;";
+    if (sqlite3_prepare_v2(Database,Seek,-1,&Statement,nullptr)!=SQLITE_OK)
+        return Refuse(TEXT("Migration 0014 could not prepare ordered package dependency reads."));
+    int32 Finished=0;
+    while (!Pending.IsEmpty())
+    {
+        const FOGContentId Owner=Pending.Pop(EAllowShrinking::No);
+        const auto& Degree=Counts.FindChecked(Owner);
+        ++Finished;
+        if (!Degree.Outgoing) continue;
+        if (!BindP14Text(Statement,1,Owner.Value))
+            return Refuse(TEXT("Migration 0014 could not bind a package dependency owner."));
+        int64 Seen=0;
+        for (;;)
+        {
+            const int32 Step=sqlite3_step(Statement);
+            if (Step==SQLITE_DONE) break;
+            if (Step!=SQLITE_ROW)
+                return Refuse(TEXT("Migration 0014 could not finish ordered package dependency reads."));
+            FOGContentId Provider(P14IdentityText(Statement,0));
+            auto* Child=Counts.Find(Provider);
+            if (!Provider.IsValid() || !Child || Child->Incoming<=0 || ++Seen>Degree.Outgoing)
+                return Refuse(TEXT("Migration 0014 package dependency evidence changed during validation."));
+            if (--Child->Incoming==0) Pending.Add(MoveTemp(Provider));
+        }
+        if (Seen!=Degree.Outgoing || sqlite3_reset(Statement)!=SQLITE_OK)
+            return Refuse(TEXT("Migration 0014 could not reconcile package dependency counts."));
+    }
+    sqlite3_finalize(Statement);
+    if (Finished!=Counts.Num())
+    { Error=TEXT("Migration 0014 contains a package dependency cycle."); return false; }
+    return true;
+}
 }
 
 bool FOGSQLiteWorldStore::UpsertContentPackageRecord(
@@ -448,6 +530,49 @@ bool FOGSQLiteWorldStore::ListPackageDependencies(
     }
 
     sqlite3_finalize(Statement);
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ListPackageDependentIds(const FOGContentId& Provider,
+    TArray<FOGContentId>& Out,FString& Error) const
+{
+    Out.Reset();
+    Error.Reset();
+    if (!Provider.IsValid())
+    { Error=TEXT("Package dependent lookup requires a valid provider."); return false; }
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql="SELECT package_id,minimum_version FROM package_dependencies "
+        "WHERE dependency_package_id=?1 ORDER BY package_id;";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK ||
+        !BindP14Text(Statement,1,Provider.ToString()))
+    {
+        Error=LastError(TEXT("Prepare or bind direct package dependents"));
+        sqlite3_finalize(Statement);
+        return false;
+    }
+    TArray<FOGContentId> Result;
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW)
+        {
+            Error=LastError(TEXT("Read direct package dependents"));
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        FOGContentId Parent(P14IdentityText(Statement,0));
+        if (!Parent.IsValid() || Parent==Provider || (!Result.IsEmpty() && Parent==Result.Last()) ||
+            !OGSQLiteExactInteger::InRange(Statement,1,1,MAX_int32))
+        {
+            Error=TEXT("Invalid reverse package edge or revision.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        Result.Add(MoveTemp(Parent));
+    }
+    sqlite3_finalize(Statement);
+    Out=MoveTemp(Result);
     return true;
 }
 
@@ -1254,28 +1379,13 @@ bool FOGSQLiteWorldStore::ValidatePackagesReportsManagementMigration0014(
         return false;
     }
 
-    int32 DependencyCycles = 0;
-    if (!ReadP14Count(
-            Database,
-            "WITH RECURSIVE reach(start_package_id, dependency_package_id) AS ("
-            "SELECT package_id, dependency_package_id FROM package_dependencies "
-            "UNION "
-            "SELECT reach.start_package_id, d.dependency_package_id "
-            "FROM reach JOIN package_dependencies d "
-            "ON d.package_id = reach.dependency_package_id"
-            ") "
-            "SELECT COUNT(*) FROM reach "
-            "WHERE start_package_id = dependency_package_id;",
-            DependencyCycles,
-            OutError))
+    // Do not trust a mixed snapshot if validation runs outside a migration
+    // transaction and another connection advances the world between scans.
+    int64 Before=0,After=0;
+    if (!TryReadDataVersion(Before) || !ValidateP14DependencyOrder(Database,OutError) ||
+        !TryReadDataVersion(After) || Before!=After)
     {
-        return false;
-    }
-    if (DependencyCycles != 0)
-    {
-        OutError = FString::Printf(
-            TEXT("Migration 0014 contains %d package dependency cycle path(s)."),
-            DependencyCycles);
+        if (OutError.IsEmpty()) OutError=TEXT("Migration 0014 lost the package graph read snapshot.");
         return false;
     }
 

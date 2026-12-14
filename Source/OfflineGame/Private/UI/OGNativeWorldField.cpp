@@ -1,6 +1,11 @@
 #include "UI/OGNativeWorldField.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "Combat/OGDiagnosticCombatComponent.h"
+#include "Characters/OGContentCharacterActors.h"
+#include "Interaction/OGInteractionParticipantComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "UI/OGGate12OwnedWorldCharacterBinding.h"
+#include "World/OGSovereigntyService.h"
 #include "Engine/Canvas.h"
 #include "Engine/GameInstance.h"
 #include "GameFramework/PlayerController.h"
@@ -86,6 +91,142 @@ bool CanBrowseField(AOGWorldPrototypeCharacter& Character)
 }
 }
 
+// Pose pages are a short-lived projection of the possessed body. The command
+// array is not a second motion library and is never used to play a fallback.
+struct FOGNativeFieldPoses
+{
+    TWeakObjectPtr<AOGWorldPrototypeCharacter> Pawn;
+    TWeakObjectPtr<UOGGameCoreSubsystem> Core;
+    TWeakObjectPtr<UOGDefinitionLibrary> Library;
+    FOGEntityId Ruler,Body;
+    FOGContentId Version;
+    int64 Revision=-1,Tick=-1;
+    TArray<FText> Labels;
+    TArray<FName> Semantics;
+    int32 Start=0,Capacity=0;
+    bool bOpen=false,bDrawn=false,bPrivacy=false;
+
+    bool Matches(AOGWorldPrototypeCharacter& Character) const
+    {
+        const auto* GI=Character.GetGameInstance();
+        const auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+        const auto* Participant=Character.FindComponentByClass<UOGInteractionParticipantComponent>();
+        return Pawn.Get()==&Character && !Character.IsHidden() && Character.IsLocallyControlled() &&
+            bPrivacy==Character.GetSfwPresentation() && Session && Session->IsBoundToStoredRuler() &&
+            Session->BoundRulerId==Ruler && Participant && Participant->GetBoundCanonicalEntityId()==Body &&
+            Library.IsValid() && Library.Get()==UOGDefinitionLibrary::Get() && Library->GetRevision()==Revision &&
+            Core.IsValid() && Core.Get()==GI->GetSubsystem<UOGGameCoreSubsystem>() &&
+            Core->IsCoreReady() && Core->GetCanonicalWorldTick()==Tick;
+    }
+
+    void Observe(AOGWorldPrototypeCharacter& Character)
+    {
+        Pawn=&Character;
+        const auto* GI=Character.GetGameInstance();
+        const auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+        const auto* Participant=Character.FindComponentByClass<UOGInteractionParticipantComponent>();
+        const auto* Provider=Cast<IOGGate12OwnedWorldCharacterBinding>(&Character);
+        Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        Library=UOGDefinitionLibrary::Get();
+        Revision=Library.IsValid()?Library->GetRevision():-1;
+        Tick=Core.IsValid()?Core->GetCanonicalWorldTick():-1;
+        Ruler=Session?Session->BoundRulerId:FOGEntityId();
+        Body=Participant?Participant->GetBoundCanonicalEntityId():FOGEntityId();
+        bPrivacy=Character.GetSfwPresentation();
+        if (!Provider || !Body.IsValid() || !Ruler.IsValid() || Tick<0 || !Matches(Character)) return;
+        auto* Store=Core->GetWorldStore();
+        bool Found=false,Allowed=false; FOGCharacterManifestationRecord Copy; FString Error;
+        if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
+            !Store->TryReadCharacterManifestation(Body,Found,Copy,Error) || !Found ||
+            Copy.ManifestationId!=Body || !Copy.IsLiveLifecycle() ||
+            !Provider->MatchesOwnedCombatBody(Ruler,Body,Copy.ActiveVersionId) ||
+            !FOGSovereigntyService(*Store).CanCommandManifestation(Ruler,Body,Tick,NAME_None,Allowed,Error) ||
+            !Allowed) return;
+        Version=Copy.ActiveVersionId;
+        Provider->ListWorldEmotes(Labels);
+        if (const auto* Content=Cast<AOGContentPlayableCharacter>(&Character))
+        {
+            Semantics=Content->WorldEmoteActions;
+            if (Semantics.Num()!=Labels.Num()) Labels.Reset();
+        }
+    }
+
+    bool CanPlay(AOGWorldPrototypeCharacter& Character,int32 Index) const
+    {
+        if (!Matches(Character) || !Labels.IsValidIndex(Index)) return false;
+        FOGNativeFieldPoses Live;
+        Live.Observe(Character);
+        if (!Live.Matches(Character) || Live.Body!=Body || Live.Ruler!=Ruler || Live.Version!=Version ||
+            Live.Revision!=Revision || Live.Tick!=Tick || Semantics!=Live.Semantics ||
+            Labels.Num()!=Live.Labels.Num()) return false;
+        for (int32 I=0;I<Labels.Num();++I)
+            if (!Labels[I].EqualTo(Live.Labels[I])) return false;
+        return true;
+    }
+};
+
+bool AOGWorldPresentationHud::CloseFieldPoses()
+{
+    if (!FieldPoses || !FieldPoses->bOpen) return false;
+    FieldPoses.Reset();
+    FieldMenuNotice.Reset();
+    return true;
+}
+
+void AOGWorldPresentationHud::ChooseFieldPose(AOGWorldPrototypeCharacter& Character,FName Action)
+{
+    if (FoundationSurface!=TEXT("world") || !PlayerOwner || PlayerOwner->GetPawn()!=&Character ||
+        PresentedFieldPawn.Get()!=&Character || !bPresentedFromPause || !Character.IsFoundationPauseMenuOpen() ||
+        Character.IsFoundationSettingsOpen() || bDiagnosticMenuOpen || bInteractionMenuOpen ||
+        bTerminalTransitionBusy || HasPlayerHistory() || !FieldPoses || !FieldPoses->bDrawn) return;
+    const auto Shown=FieldPoses;
+    Shown->bDrawn=false;
+    if (Action==TEXT("OG.Pause.Poses.Back")) { CloseFieldPoses(); return; }
+    auto Unavailable=[&]()
+    {
+        FieldPoses.Reset();
+        FieldMenuNotice=TEXT("This pose is no longer available.");
+    };
+    if (!CanBrowseField(Character) || !Shown->Matches(Character) || Shown->Labels.IsEmpty())
+    { Unavailable(); return; }
+    if (!Shown->bOpen)
+    {
+        if (Action==TEXT("OG.Pause.Poses.Open"))
+        { FieldMenuNotice.Reset(); Shown->bOpen=true; Shown->Start=0; }
+        return;
+    }
+    if (Action==TEXT("OG.Pause.Poses.Earlier") || Action==TEXT("OG.Pause.Poses.Later"))
+    {
+        const int32 Next=Shown->Start+(Action==TEXT("OG.Pause.Poses.Later")?1:-1)*Shown->Capacity;
+        if (Shown->Labels.IsValidIndex(Next)) Shown->Start=Next;
+        return;
+    }
+    const FString Prefix=TEXT("OG.Pause.Poses.Play.");
+    const FString Key=Action.ToString();
+    int32 Index=INDEX_NONE;
+    if (!Key.StartsWith(Prefix) || !LexTryParseString(Index,*Key.Mid(Prefix.Len())) ||
+        Index<Shown->Start || Index-Shown->Start>=Shown->Capacity ||
+        !Shown->CanPlay(Character,Index)) { Unavailable(); return; }
+
+    // Explicit choice resumes first. A different pause owner, possession
+    // change or new encounter cannot trigger a pose on a different body.
+    FieldPoses.Reset();
+    Character.SetFoundationPauseMenuOpen(false);
+    if (!IsValid(&Character) || !PlayerOwner || PlayerOwner->GetPawn()!=&Character ||
+        FoundationSurface!=TEXT("world")) return;
+    auto* Provider=Cast<IOGGate12OwnedWorldCharacterBinding>(&Character);
+    FString Error;
+    if (!Character.IsFoundationPauseMenuOpen() && !UGameplayStatics::IsGamePaused(&Character) &&
+        Character.IsFoundationWorldInputAllowed() && CanBrowseField(Character) &&
+        Provider && Shown->CanPlay(Character,Index) && Provider->PlayWorldEmote(Index,Error)) return;
+    if (IsValid(&Character) && PlayerOwner && PlayerOwner->GetPawn()==&Character &&
+        FoundationSurface==TEXT("world"))
+    {
+        Character.SetFoundationPauseMenuOpen(true);
+        Unavailable();
+    }
+}
+
 void AOGWorldPresentationHud::DrawFieldMenu(AOGWorldPrototypeCharacter& Character,
     const FOGNativeWorldField& Field,FLinearColor Surface,FLinearColor Ink,FLinearColor Subtle)
 {
@@ -97,6 +238,7 @@ void AOGWorldPresentationHud::DrawFieldMenu(AOGWorldPrototypeCharacter& Characte
     const float U=Field.Unit;
     if (!bPaused)
     {
+        FieldPoses.Reset();
         // Keep the playfield clear. Journal, profile, privacy and system controls
         // live inside Pause; there is never a tracked-objective banner in World.
         DrawGameButton(TEXT("Ruler"),TEXT("OG.Field.Ruler"),Field.MenuLeft,Field.Top,
@@ -112,15 +254,59 @@ void AOGWorldPresentationHud::DrawFieldMenu(AOGWorldPrototypeCharacter& Characte
     if (bCanBrowse && bGate12NativeRulerUMGEnabled && Narrative && !Narrative->HasOpenSubject() &&
         Session && Session->IsBoundToStoredRuler()) PresentedJournalOwner=Session->BoundRulerId;
 
+    if (!bCanBrowse || !Session || !Session->IsBoundToStoredRuler() || Character.IsHidden() ||
+        !Cast<IOGGate12OwnedWorldCharacterBinding>(&Character) || !UOGDefinitionLibrary::Get() ||
+        !Character.FindComponentByClass<UOGInteractionParticipantComponent>() ||
+        (Narrative && Narrative->HasOpenSubject())) FieldPoses.Reset();
+    else if (!FieldPoses || !FieldPoses->Matches(Character))
+    {
+        if (FieldPoses && FieldPoses->bOpen) FieldMenuNotice=TEXT("The active character changed.");
+        FieldPoses=MakeShared<FOGNativeFieldPoses>();
+        FieldPoses->Observe(Character);
+    }
+    const bool bPoses=FieldPoses && !FieldPoses->Labels.IsEmpty();
+    if (FieldPoses) FieldPoses->bDrawn=bPoses;
+
     DrawRect(FLinearColor(.004f,.003f,.009f,.69f),0,0,Canvas->ClipX,Canvas->ClipY);
     const bool bWide=Field.IsWide();
     const float W=FMath::Min(Field.Width,(bWide?530.f:404.f)*U);
     const float Pad=18.f*U,Gap=9.f*U,RowH=58.f*U;
-    const int32 Rows=bWide?3:5;
+    const bool bSheet=bPoses && FieldPoses->bOpen;
+    const int32 Rows=bSheet?6:(bWide?(bPoses?4:3):(bPoses?6:5));
     const float H=Pad*2.f+74.f*U+Rows*RowH+(Rows-1)*Gap;
     const float X=Field.Left+(Field.Width-W)*.5f,Y=Field.Top+(Field.Height-H)*.5f;
     Surface.A=FMath::Max(Surface.A,.965f);
     DrawGamePanel(Surface,X,Y,W,H);
+    if (bSheet)
+    {
+        auto& Sheet=*FieldPoses;
+        const int32 Columns=bWide?2:1;
+        Sheet.Capacity=(Rows-1)*Columns;
+        Sheet.Start=(Sheet.Start/Sheet.Capacity)*Sheet.Capacity;
+        const int32 End=FMath::Min(Sheet.Start+Sheet.Capacity,Sheet.Labels.Num());
+        const float Full=W-2.f*Pad,Cell=(Full-(Columns-1)*Gap)/Columns;
+        const float ListY=Y+Pad+74.f*U;
+        DrawGameText(TEXT("Poses"),X+Pad,Y+Pad,30.f*U,Ink,Full);
+        DrawGameText(FString::Printf(TEXT("Choose to resume · %d–%d of %d"),Sheet.Start+1,End,Sheet.Labels.Num()),
+            X+Pad,Y+Pad+36.f*U,17.f*U,Subtle,Full);
+        for (int32 I=Sheet.Start;I<End;++I)
+        {
+            const int32 Local=I-Sheet.Start;
+            DrawGameButton(Sheet.Labels[I].ToString(),FName(*FString::Printf(TEXT("OG.Pause.Poses.Play.%d"),I)),
+                X+Pad+(Local%Columns)*(Cell+Gap),ListY+(Local/Columns)*(RowH+Gap),Cell,RowH,false,true,116);
+        }
+        const float NavY=ListY+(Rows-1)*(RowH+Gap), NavW=(Full-2.f*Gap)/3.f;
+        const bool bPaged=Sheet.Labels.Num()>Sheet.Capacity;
+        DrawGameButton(TEXT("Back"),TEXT("OG.Pause.Poses.Back"),X+Pad,NavY,bPaged?NavW:Full,RowH,true,true,116);
+        if (bPaged)
+        {
+            DrawGameButton(TEXT("Earlier"),TEXT("OG.Pause.Poses.Earlier"),X+Pad+NavW+Gap,NavY,NavW,RowH,
+                false,Sheet.Start>0,116);
+            DrawGameButton(TEXT("Later"),TEXT("OG.Pause.Poses.Later"),X+Pad+2.f*(NavW+Gap),NavY,NavW,RowH,
+                false,End<Sheet.Labels.Num(),116);
+        }
+        return;
+    }
     DrawGameText(TEXT("Paused"),X+Pad,Y+Pad,30.f*U,Ink,W-2.f*Pad);
     const FString Description=!FieldMenuNotice.IsEmpty()?FieldMenuNotice:
         !bCanBrowse?TEXT("Finish the current encounter to browse."):
@@ -141,6 +327,9 @@ void AOGWorldPresentationHud::DrawFieldMenu(AOGWorldPrototypeCharacter& Characte
     Choice(1,TEXT("Ruler"),TEXT("OG.Pause.Ruler"),bCanBrowse);
     Choice(2,TEXT("Settings"),TEXT("OG.Pause.Settings"),true);
     Choice(3,Character.GetSfwPresentation()?TEXT("Privacy: on"):TEXT("Privacy: off"),TEXT("OG.Settings.SFW"),true);
+    if (bPoses)
+        DrawGameButton(TEXT("Poses"),TEXT("OG.Pause.Poses.Open"),X+Pad,Start+(Rows-1)*(RowH+Gap),
+            Full,RowH,false,true,115);
 }
 
 void AOGWorldPresentationHud::OpenFieldMenuDestination(AOGWorldPrototypeCharacter& Character,

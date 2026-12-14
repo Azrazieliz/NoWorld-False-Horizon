@@ -408,6 +408,8 @@ public:
     virtual bool ClearPackageDependencies(const FOGContentId&,FString&) override;
     virtual bool ListPackageDependencies(
         const FOGContentId&, TArray<FOGPackageDependencyRecord>&, FString&) const override;
+    virtual bool ListPackageDependentIds(const FOGContentId& Provider,
+        TArray<FOGContentId>& Out,FString& Error) const override;
 
     virtual bool UpsertReport(
         const FOGReportRecord&, int64, FString&) override;

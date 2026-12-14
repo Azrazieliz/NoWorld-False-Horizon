@@ -621,78 +621,55 @@ bool FOGPackageManagerService::ValidateDependencyGraphInternal(
 }
 
 bool FOGPackageManagerService::DeactivatePackageAndDependents(
-    const FOGContentId& PackageId,
-    TSet<FOGContentId>& Visited,
+    const FOGContentId& PackageId,TSet<FOGContentId>& Visited,
     FString& OutError,bool bNativeWithdrawal)
 {
-    if (!PackageId.IsValid())
+    // Invalidate from the leaves back to the provider, once per logical
+    // package even if the native resident closure has multiple old roots.
+    struct FFrame
     {
-        OutError =
-            TEXT("Package deactivation requires a valid ID.");
-        return false;
-    }
-
-    if (Visited.Contains(
-            PackageId))
+        FOGContentId Id;
+        TArray<FOGContentId> Dependents;
+        int32 Next=0;
+        bool bActive=false;
+    };
+    TSet<FOGContentId> Pending;
+    TArray<FFrame> Stack;
+    const auto Enter=[&](const FOGContentId& Id)
     {
+        if (!Id.IsValid() || Pending.Contains(Id))
+        { OutError=TEXT("Invalid or cyclic package deactivation dependency."); return false; }
+        if (Visited.Contains(Id)) return true;
+        FOGContentPackageRecord Current;
+        bool Found=false;
+        if (!Store.TryReadContentPackageRecord(Id,Found,Current,OutError)) return false;
+        if (!Found || Current.PackageId!=Id)
+        { OutError=TEXT("Package deactivation lost a registered dependent."); return false; }
+        if (!MayInvalidateActivation(Current,bNativeWithdrawal,OutError)) return false;
+        FFrame Frame;
+        Frame.Id=Id;
+        Frame.bActive=Current.bActivated;
+        if (!Store.ListPackageDependentIds(Id,Frame.Dependents,OutError)) return false;
+        Pending.Add(Id);
+        Stack.Add(MoveTemp(Frame));
         return true;
-    }
-    Visited.Add(
-        PackageId);
-    bool bFound=false;
-    FOGContentPackageRecord Current;
-    if (!Store.TryReadContentPackageRecord(PackageId,bFound,Current,OutError) ||
-        (bFound && !MayInvalidateActivation(Current,bNativeWithdrawal,OutError))) return false;
-
-    TArray<FOGContentPackageRecord> Packages;
-    if (!Store.ListContentPackageRecords(
-            Packages,
-            OutError))
+    };
+    if (!Enter(PackageId)) return false;
+    while (!Stack.IsEmpty())
     {
-        return false;
-    }
-
-    for (const FOGContentPackageRecord& Candidate :
-         Packages)
-    {
-        if (Candidate.PackageId ==
-            PackageId)
+        auto& Frame=Stack.Last();
+        if (Frame.Next<Frame.Dependents.Num())
         {
+            const FOGContentId Next=Frame.Dependents[Frame.Next++];
+            if (!Enter(Next)) return false;
             continue;
         }
-
-        TArray<FOGPackageDependencyRecord> Dependencies;
-        if (!Store.ListPackageDependencies(
-                Candidate.PackageId,
-                Dependencies,
-                OutError))
-        {
-            return false;
-        }
-
-        const bool bDependsOnTarget =
-            Dependencies.ContainsByPredicate(
-                [&PackageId](
-                    const FOGPackageDependencyRecord& Dependency)
-                {
-                    return Dependency.DependencyPackageId ==
-                        PackageId;
-                });
-
-        if (bDependsOnTarget &&
-            !DeactivatePackageAndDependents(
-                Candidate.PackageId,
-                Visited,
-                OutError,bNativeWithdrawal))
-        {
-            return false;
-        }
+        if (Frame.bActive && !Store.SetContentPackageActivated(Frame.Id,false,OutError)) return false;
+        Pending.Remove(Frame.Id);
+        Visited.Add(Frame.Id);
+        Stack.Pop(EAllowShrinking::No);
     }
-
-    return Store.SetContentPackageActivated(
-        PackageId,
-        false,
-        OutError);
+    return true;
 }
 
 bool FOGPackageManagerService::ActivatePackage(const FOGContentId& PackageId,FString& OutError)
@@ -760,11 +737,11 @@ bool FOGPackageManagerService::ActivateVerifiedClosure(const FOGPackageDependenc
     return true;
 }
 
-bool FOGPackageManagerService::DeactivateVerifiedClosure(const FOGContentId& PackageId,FString& OutError)
+bool FOGPackageManagerService::DeactivateVerifiedClosure(const FOGContentId& PackageId,
+    TSet<FOGContentId>& Visited,FString& OutError)
 {
     if (!Store.IsWriteTransactionActive())
     { OutError=TEXT("Verified package deactivation must use its native host transaction."); return false; }
-    TSet<FOGContentId> Visited;
     return DeactivatePackageAndDependents(PackageId,Visited,OutError,true);
 }
 

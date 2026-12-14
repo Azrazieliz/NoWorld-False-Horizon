@@ -1076,6 +1076,15 @@ bool FOGSQLiteWorldStore::OpenInternal(
         return false;
     }
 
+    // The historical package primary key covers only forward edges. Keep
+    // reverse traversal off unrelated package manifests; never modify a
+    // read-only recovery image or a historical migration script.
+    if (!ExecuteSql(TEXT("CREATE INDEX IF NOT EXISTS idx_package_dependencies_by_requirement "
+        "ON package_dependencies(dependency_package_id,package_id);"),OutError))
+    {
+        Close();
+        return false;
+    }
     bCanonicalWritableConnection=true;
     UE_LOG(LogOfflineGame, Log, TEXT("Opened authoritative world database: %s"), *DatabasePath);
     return true;

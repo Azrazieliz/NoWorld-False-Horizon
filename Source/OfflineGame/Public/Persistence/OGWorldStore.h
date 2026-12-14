@@ -616,6 +616,39 @@ public:
     { Error=TEXT("This store does not support transactional dependency replacement."); return false; }
     virtual bool ListPackageDependencies(
         const FOGContentId&, TArray<FOGPackageDependencyRecord>&, FString&) const = 0;
+    /** Direct reverse edges only, including inactive dependents. Native
+     * storage resolves these by provider ID, without loading every manifest. */
+    virtual bool ListPackageDependentIds(const FOGContentId& Provider,
+        TArray<FOGContentId>& Out,FString& Error) const
+    {
+        Out.Reset();
+        Error.Reset();
+        if (!Provider.IsValid())
+        { Error=TEXT("Package dependent lookup requires a valid provider."); return false; }
+        TArray<FOGContentPackageRecord> Packages;
+        if (!ListContentPackageRecords(Packages,Error)) return false;
+        TArray<FOGContentId> Result;
+        TSet<FOGContentId> Seen;
+        for (const auto& Package:Packages)
+        {
+            TArray<FOGPackageDependencyRecord> Dependencies;
+            if (!ListPackageDependencies(Package.PackageId,Dependencies,Error)) return false;
+            for (const auto& Edge:Dependencies)
+            {
+                if (Edge.DependencyPackageId!=Provider) continue;
+                if (!Edge.PackageId.IsValid() || Edge.PackageId!=Package.PackageId ||
+                    !Edge.DependencyPackageId.IsValid() || Edge.PackageId==Provider ||
+                    Edge.MinimumVersion<=0 || Seen.Contains(Edge.PackageId))
+                { Error=TEXT("Malformed or duplicate package dependent."); return false; }
+                Seen.Add(Edge.PackageId);
+                Result.Add(Edge.PackageId);
+            }
+        }
+        Result.Sort([](const FOGContentId& A,const FOGContentId& B)
+        { return A.Value.Compare(B.Value,ESearchCase::CaseSensitive)<0; });
+        Out=MoveTemp(Result);
+        return true;
+    }
 
     virtual bool UpsertReport(
         const FOGReportRecord&, int64, FString&) = 0;

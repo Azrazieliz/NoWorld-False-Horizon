@@ -15,6 +15,7 @@
 
 struct FOGNativeWorldField;
 struct FOGNativeFieldVitals;
+struct FOGNativeFieldPoses;
 class UOGNativeTargetPanel;
 class UCameraComponent;
 class UHierarchicalInstancedStaticMeshComponent;
@@ -1402,9 +1403,9 @@ private:
     bool HandleFoundationDiagnosticClick(FName, AOGWorldPrototypeCharacter*);
     bool bDiagnosticMenuOpen = false;
     bool bInteractionMenuOpen = false;
-    // Visible genuine Koikatsu motions for the actually possessed Luminous,
-    // not a standalone costume-test pawn or fictional approved animation.
-    bool bAuthoredEmotesExpanded = false;
+    TSharedPtr<FOGNativeFieldPoses> FieldPoses;
+    bool CloseFieldPoses();
+    void ChooseFieldPose(AOGWorldPrototypeCharacter& Character,FName Action);
     bool DrawCanonicalTurnSurface(AOGWorldPrototypeCharacter* Character, float Scale);
     /** Live canonical Luminous battle controls over visible 3D World, never a
      * diagnostic stand-in render or second independent battle state. */

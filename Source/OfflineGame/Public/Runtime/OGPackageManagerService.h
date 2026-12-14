@@ -64,7 +64,7 @@ private:
 
     /** Publish only an exact, admitted dependency postorder inside the native host transaction. */
     bool ActivateVerifiedClosure(const FOGPackageDependencyOrder& Graph,FString& OutError);
-    bool DeactivateVerifiedClosure(const FOGContentId& PackageId,FString& OutError);
+    bool DeactivateVerifiedClosure(const FOGContentId& PackageId,TSet<FOGContentId>& Visited,FString& OutError);
     bool SetUserActivationCutoff(const FOGContentId& PackageId,bool bSuppressed,int64 WorldTick,FString& Error);
     bool RegisterPackageInternal(const FOGContentPackageRecord& Package,bool bVerifiedRevision,FString& OutError);
 
