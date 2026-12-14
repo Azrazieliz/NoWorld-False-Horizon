@@ -10,6 +10,7 @@
 #include "World/OGGatheringDispatch.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "OGMilitaryLogisticsInternal.h"
+#include "OGMilitaryIntervention.h"
 #include "JsonObjectConverter.h"
 #include "Misc/ScopeExit.h"
 
@@ -178,12 +179,14 @@ FOGStrategicRuleContext MilitaryContext(const TSharedPtr<FJsonObject>& State,con
     Context.Bindings.Add(TEXT("war"),Id(State,TEXT("war_id")));
     Context.Bindings.Add(TEXT("front"),Id(State,TEXT("front_id")));
     Context.Bindings.Add(TEXT("order"),Id(State,TEXT("order_id")));
-    Context.Bindings.Add(TEXT("physical_outcome"),Id(State,TEXT("physical_outcome_id")));
-    const TSharedPtr<FJsonObject>* Evidence=nullptr;
-    if (State->TryGetObjectField(TEXT("physical_evidence"),Evidence)) Context.Evidence=*Evidence;
+    // Historical pointer-only evidence is not a new tactical entitlement.
+    // Only the phase-bound intervention projection may fill this operand.
+    Context.Bindings.Add(TEXT("physical_outcome"),FOGEntityId{});
+    Context.Evidence=MakeShared<FJsonObject>();
     if (!Own.IsEmpty()) { Context.Bindings.Add(TEXT("army"),Own[0].ArmyId); Context.Bindings.Add(TEXT("faction"),Own[0].FactionId); }
     if (!Opposing.IsEmpty()) { Context.Bindings.Add(TEXT("opponent"),Opposing[0].ArmyId); Context.Bindings.Add(TEXT("opposing_faction"),Opposing[0].FactionId); }
     Context.Facts=MakeShared<FJsonObject>();
+    OGMilitaryIntervention::Project(State,Context);
     int64 OwnCount=0,OpponentCount=0; bool OwnPresent=false,OpponentPresent=false;
     for (const auto& Army:Own)
     {
@@ -243,6 +246,7 @@ bool PhaseStart(IOGWorldStore& Store,const FOGMilitaryOperationPlan& Plan,const 
 {
     if (!Plan.Phases.IsValidIndex(PhaseIndex)) { Error=TEXT("Military phase index is invalid."); return false; }
     const auto& Phase=Plan.Phases[PhaseIndex];
+    OGMilitaryIntervention::Retire(State);
     State->SetNumberField(TEXT("phase_index"),PhaseIndex);
     State->SetStringField(TEXT("phase_id"),Phase.PhaseId.ToString());
     PutTick(State,TEXT("phase_start_tick"),At);
@@ -254,6 +258,9 @@ bool PhaseStart(IOGWorldStore& Store,const FOGMilitaryOperationPlan& Plan,const 
             At,Phase.ReevaluationDelayTicks,Phase.bLocalDuration,OutDue,Error);
     if (!Consume(Store,Context.ActorId,Phase.Costs,At,Error) ||
         !Deadline(Store,Context.LocationId,At,Phase.DurationTicks,Phase.bLocalDuration,OutDue,Error)) return false;
+    // Reserve the identity of this same transaction's existing operation
+    // start/reconsideration receipt, only after successful admission.
+    Put(State,TEXT("phase_admission_receipt_id"),FOGEntityId::NewId());
     State->SetStringField(TEXT("status"),TEXT("active")); State->RemoveField(TEXT("waiting_reason"));
     State->SetStringField(TEXT("timer_kind"),TEXT("phase"));
     PutTick(State,TEXT("phase_start_tick"),At); PutTick(State,TEXT("next_due_tick"),OutDue);
@@ -302,7 +309,9 @@ bool SelectMilitaryOutcome(IOGWorldStore& Store,const FOGMilitaryOperationPlan& 
     const TArray<FOGArmyRecord>& Own,const TArray<FOGArmyRecord>& Opposing,int64 At,bool Offline,
     FOGStrategicRuleContext& Context,const FOGMilitaryOutcomeRule*& Selected,FString& Error)
 {
-    Selected=nullptr; Context=MilitaryContext(State,Operation,Own,Opposing,At);
+    Selected=nullptr;
+    if (!OGMilitaryIntervention::Verify(Store,Operation,State,At,Error)) return false;
+    Context=MilitaryContext(State,Operation,Own,Opposing,At);
     Context.Facts->SetBoolField(TEXT("offline"),Offline);
     bool PhaseEligible=false;
     if (!Condition(Store,Phase.RequirementsJson,Context,PhaseEligible,Error)) return false;
@@ -734,12 +743,14 @@ bool FOGFactionWarService::StartMilitaryOperation(const FOGMilitaryOperationRequ
     Payload->SetStringField(TEXT("definition_id"),Request.DefinitionId.ToString());
     const auto Status=State->GetStringField(TEXT("status"));
     Payload->SetStringField(TEXT("status"),Status); Payload->SetStringField(TEXT("decision_id"),State->GetStringField(TEXT("command_decision")));
+    if (Status==TEXT("active")) Payload->SetStringField(TEXT("phase_id"),State->GetStringField(TEXT("phase_id")));
     Payload->SetObjectField(TEXT("facts"),State->GetObjectField(TEXT("command_facts")));
     FString WaitingReason; if (State->TryGetStringField(TEXT("waiting_reason"),WaitingReason)) Payload->SetStringField(TEXT("reason"),WaitingReason);
     FOGEntityId EventId;
     const FName OrderState=Status==TEXT("active") ? FName(TEXT("executing")) : Status==TEXT("refused") ? FName(TEXT("refused")) : FName(TEXT("delayed"));
     if (!RecordWarOrderOutcome(OrderId,OrderState,Json(Payload),WorldTick,Error) ||
-        !Emit(Store,Status==TEXT("active") ? FName(TEXT("war.operation_started")) : FName(TEXT("war.command_decided")),Operation,WorldTick,Payload,{Request.WarId,OrderId},EventId,Error) ||
+        !Emit(Store,Status==TEXT("active") ? FName(TEXT("war.operation_started")) : FName(TEXT("war.command_decided")),Operation,WorldTick,Payload,{Request.WarId,OrderId},EventId,Error,
+            Id(State,TEXT("phase_admission_receipt_id"))) ||
         !Store.CommitTransaction(Error)) return false;
     Committed=true; OutOperationId=Operation; return true;
 }
@@ -748,11 +759,30 @@ bool FOGFactionWarService::RefreshMilitaryDeadline(const FOGEntityId& OperationI
 {
     TSharedPtr<FJsonObject> State; int64 Created=0,Due=-1,Start=0,Duration=0;
     if (!Read(Store,OperationId,TEXT("military_operation"),State,Created,Error) || !Tick(State,TEXT("next_due_tick"),Due,Error)) return false;
-    if (Due<0 || State->HasField(TEXT("physical_resolution_pending"))) return true;
+    if (Due<0) return true;
+    const auto Status=State->GetStringField(TEXT("status"));
+    if (Status!=TEXT("active") && Status!=TEXT("awaiting_phase") &&
+        Status!=TEXT("awaiting_command") && Status!=TEXT("awaiting_outcome")) return true;
+    const bool Pending=State->HasField(TEXT("physical_resolution_pending"));
+    const bool Legacy=Pending && !State->HasField(TEXT("physical_intervention_v1")) &&
+        !State->HasField(TEXT("phase_admission_receipt_id"));
+    if (Pending && !Legacy)
+    {
+        bool Requested=false;
+        if ((Status!=TEXT("active") && Status!=TEXT("awaiting_outcome")) ||
+            !State->TryGetBoolField(TEXT("physical_resolution_pending"),Requested) || !Requested ||
+            !State->HasField(TEXT("physical_intervention_v1")) || !Id(State,TEXT("phase_admission_receipt_id")).IsValid())
+        { Error=TEXT("The early military deadline is missing its paid phase or intervention."); return false; }
+        return true;
+    }
     bool Local=false; FString Timer;
     State->TryGetStringField(TEXT("timer_kind"),Timer);
-    if (Timer==TEXT("admission")) return true;
-    if (Timer==TEXT("wait"))
+    if (Timer==TEXT("admission"))
+    {
+        if (!Legacy) return true;
+        if (!Tick(State,TEXT("phase_start_tick"),Start,Error)) return false;
+    }
+    else if (Timer==TEXT("wait"))
     {
         if (!Tick(State,TEXT("wait_start_tick"),Start,Error) || !Tick(State,TEXT("wait_duration_ticks"),Duration,Error)) return false;
         State->TryGetBoolField(TEXT("wait_local_duration"),Local);
@@ -765,11 +795,23 @@ bool FOGFactionWarService::RefreshMilitaryDeadline(const FOGEntityId& OperationI
         if (!Plan.Phases.IsValidIndex(Index) || !Tick(State,TEXT("phase_start_tick"),Start,Error)) return false;
         Duration=Plan.Phases[Index].DurationTicks; Local=Plan.Phases[Index].bLocalDuration;
     }
-    if (!Local) return true;
-    int64 Projected=0;
+    if (!Local && !Legacy) return true;
+    int64 Projected=Timer==TEXT("wait") ? INDEX_NONE : Start;
     if (WorldTick<Start) return true;
-    if (!Deadline(Store,Id(State,TEXT("location_id")),Start,Duration,true,Projected,Error)) return false;
-    if (Projected==Due) return true;
+    if (Duration<0) { Error=TEXT("The retained military timer has a negative duration."); return false; }
+    if (Duration>0 && !Deadline(Store,Id(State,TEXT("location_id")),Start,Duration,Local,Projected,Error)) return false;
+    if (Projected==Due && !Legacy) return true;
+    if (Legacy)
+    {
+        // A pre-binding shortcut might reflect a passive kit/party event.
+        // Restore the original phase or waiting timer (including zero-retry
+        // parking), not a newly invented deadline. Immutable history stays.
+        int64 Sequence=0;
+        if (!Tick(State,TEXT("sequence"),Sequence,Error) || Sequence<0 || Sequence==MAX_int64)
+        { Error=TEXT("The military timer cannot retire its prior observation."); return false; }
+        OGMilitaryIntervention::Retire(State);
+        PutTick(State,TEXT("sequence"),Sequence+1);
+    }
     PutTick(State,TEXT("next_due_tick"),Projected);
     // Reprojection does not execute gameplay or advance the operation's causal observation.
     return Store.UpsertEntity(OperationId,TEXT("military_operation"),Created,Json(State),Error);
@@ -878,7 +920,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         Previous->SetBoolField(TEXT("effects_applied"),false); OutOutcomeJson=Json(Previous);
         if (!Store.CommitTransaction(Error)) return false; Committed=true; return true;
     }
-    if (WorldTick<Due) { OutNextDueWorldTick=Due; if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
+    if (Due<0 || WorldTick<Due) { OutNextDueWorldTick=Due; if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
     FOGMilitaryOperationPlan Plan;
     if (!FJsonObjectConverter::JsonObjectStringToUStruct(State->GetStringField(TEXT("plan_json")),&Plan,0,0))
     { Error=TEXT("Retained military plan cannot be recovered."); return false; }
@@ -894,6 +936,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
     if (War.Status!=EOGWarStatus::Active || !ForcesOnWarSides(War,Own,Opposing))
     {
         State->SetStringField(TEXT("status"),TEXT("interrupted")); PutTick(State,TEXT("next_due_tick"),INDEX_NONE);
+        OGMilitaryIntervention::Retire(State);
         auto Outcome=MakeShared<FJsonObject>(); Outcome->SetStringField(TEXT("outcome"),TEXT("war_already_resolved"));
         if (War.Status==EOGWarStatus::Active) Outcome->SetStringField(TEXT("outcome"),TEXT("war_participation_changed"));
         Outcome->SetBoolField(TEXT("effects_applied"),false);
@@ -927,14 +970,20 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         FOGEntityId EventId;
         if (!Write(Store,OperationId,TEXT("military_operation"),State,Created,WorldTick,Error) ||
             !RecordWarOrderOutcome(Id(State,TEXT("order_id")),OrderState,OutOutcomeJson,WorldTick,Error) ||
-            !Emit(Store,TEXT("war.operation_reconsidered"),OperationId,WorldTick,Payload,{War.WarId,Id(State,TEXT("order_id"))},EventId,Error) ||
+            !Emit(Store,TEXT("war.operation_reconsidered"),OperationId,WorldTick,Payload,{War.WarId,Id(State,TEXT("order_id"))},EventId,Error,
+                Id(State,TEXT("phase_admission_receipt_id"))) ||
             !Store.CommitTransaction(Error)) return false;
         Committed=true; return true;
     }
     int64 ReprojectedDue=0;
-    if (!Deadline(Store,Id(State,TEXT("location_id")),PhaseStartTick,Phase.DurationTicks,Phase.bLocalDuration,ReprojectedDue,Error)) return false;
-    const bool EarlyPhysical=Phase.bResolveOnPhysicalCombatReceipt && Id(State,TEXT("physical_outcome_id")).IsValid() && State->HasField(TEXT("physical_resolution_pending"));
-    if (WorldTick<ReprojectedDue && !EarlyPhysical)
+    if (Status==TEXT("active") &&
+        !Deadline(Store,Id(State,TEXT("location_id")),PhaseStartTick,Phase.DurationTicks,Phase.bLocalDuration,ReprojectedDue,Error)) return false;
+    bool Requested=false;
+    const bool EarlyPhysical=Phase.bResolveOnPhysicalCombatReceipt &&
+        Id(State,TEXT("phase_admission_receipt_id")).IsValid() && State->HasField(TEXT("physical_intervention_v1")) &&
+        Id(State,TEXT("physical_outcome_id")).IsValid() &&
+        State->TryGetBoolField(TEXT("physical_resolution_pending"),Requested) && Requested;
+    if (Status==TEXT("active") && WorldTick<ReprojectedDue && !EarlyPhysical)
     {
         PutTick(State,TEXT("next_due_tick"),ReprojectedDue);
         if (!Write(Store,OperationId,TEXT("military_operation"),State,Created,WorldTick,Error) || !Store.CommitTransaction(Error)) return false;
@@ -950,6 +999,12 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
         auto Waiting=MakeShared<FJsonObject>(); Put(Waiting,TEXT("operation_id"),OperationId);
         Waiting->SetStringField(TEXT("outcome"),TEXT("unresolved")); Waiting->SetObjectField(TEXT("facts"),Context.Facts);
         Waiting->SetBoolField(TEXT("effects_applied"),false);
+        // The current wake was consumed even when no outcome matched.
+        // A later intervention in the same World tick needs a distinct
+        // Director ticket and must not inherit the earlier early wake.
+        State->RemoveField(TEXT("physical_resolution_pending"));
+        if (Sequence==MAX_int64) { Error=TEXT("Military operation history sequence is exhausted."); return false; }
+        PutTick(State,TEXT("sequence"),Sequence+1);
         OutOutcomeJson=Json(Waiting); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
         FOGEntityId EventId;
         if (!Write(Store,OperationId,TEXT("military_operation"),State,Created,WorldTick,Error) ||
@@ -967,6 +1022,8 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
     FPreparedMilitaryConsequences Prepared;
     if (!PrepareMilitaryConsequences(Store,State,OperationId,*Selected,Own,Opposing,Context,Prepared,Error)) return false;
     Payload->SetObjectField(TEXT("world_state_inputs"),Context.Facts);
+    if (const auto Action=Context.Bindings.FindRef(TEXT("physical_outcome")); Action.IsValid())
+        Put(Payload,TEXT("physical_outcome_id"),Action);
     Put(Payload,TEXT("actor_id"),Context.ActorId); Put(Payload,TEXT("ruler_id"),Context.Bindings.FindRef(TEXT("ruler")));
     Put(Payload,TEXT("location_id"),Context.LocationId); Put(Payload,TEXT("territory_id"),Context.TerritoryId);
     Payload->SetArrayField(TEXT("withheld_territorial_outcomes"),Prepared.Withheld);
@@ -1069,7 +1126,7 @@ bool FOGFactionWarService::AdvanceMilitaryOperation(const FOGEntityId& Operation
     Payload->SetBoolField(TEXT("effects_applied"),EffectsApplied); OutOutcomeJson=Json(Payload);
     if (Sequence==MAX_int64) { Error=TEXT("Military operation history sequence is exhausted."); return false; }
     PutTick(State,TEXT("sequence"),Sequence+1); State->SetStringField(TEXT("last_outcome_json"),OutOutcomeJson);
-    State->RemoveField(TEXT("physical_resolution_pending"));
+    OGMilitaryIntervention::Retire(State);
     const auto CurrentStatus=State->GetStringField(TEXT("status"));
     const FName OrderState=CurrentStatus==TEXT("active") ? FName(TEXT("executing")) :
         CurrentStatus==TEXT("awaiting_phase") ? FName(TEXT("delayed")) : Selected->Outcome;
@@ -1157,55 +1214,7 @@ bool FOGFactionWarService::StartPendingMilitaryOrder(const FOGEntityId& OrderId,
 
 bool FOGFactionWarService::ObservePhysicalCombatReceipt(const FOGEntityId& ReceiptId,int64 WorldTick,FString& Error)
 {
-    bool Found=false; FOGWorldEvent Receipt;
-    if (!Store.TryReadWorldEvent(ReceiptId,Found,Receipt,Error)) return false;
-    if (!Found || Receipt.WorldTick!=WorldTick ||
-        (Receipt.EventType!=TEXT("combat.turn_action_resolved") && Receipt.EventType!=TEXT("combat.ruler_command") &&
-         Receipt.EventType!=TEXT("combat.world_impact_resolved") && Receipt.EventType!=TEXT("combat.world_clock_advanced") &&
-         Receipt.EventType!=TEXT("combat.world_projectile_launched") && Receipt.EventType!=TEXT("combat.world_projectile_contact") &&
-         Receipt.EventType!=TEXT("combat.world_projectile_retired") &&
-         Receipt.EventType!=TEXT("combat.native_fields_observed") && Receipt.EventType!=TEXT("combat.earned_kits_admitted")))
-    { Error=TEXT("Military intervention requires an actual committed native combat receipt at its canonical boundary."); return false; }
-    TSharedPtr<FJsonObject> Evidence;
-    if (!Parse(Receipt.PayloadJson,Evidence,Error)) return false;
-    const auto Battle=Id(Evidence,TEXT("battle_id"));
-    FOGWorldEvent Opening;
-    if (!Battle.IsValid() || !Store.TryReadWorldEvent(FOGCombatActionJournal::EncounterOpeningReceiptId(Battle),Found,Opening,Error)) return false;
-    if (!Found || Opening.EventType!=TEXT("combat.encounter_started") || Opening.WorldTick>WorldTick ||
-        !Receipt.RelatedEntities.Contains(Battle) || !Opening.RelatedEntities.Contains(Battle))
-    { Error=TEXT("Military intervention has no corresponding canonical encounter opening."); return false; }
-    if (!Store.BeginTransaction(Error)) return false;
-    bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString RollbackError; Store.RollbackTransaction(RollbackError); } };
-    TArray<FOGEntityId> Operations;
-    if (!Store.ListEntityIdsByKind(TEXT("military_operation"),Operations,Error)) return false;
-    for (const auto& Operation:Operations)
-    {
-        TSharedPtr<FJsonObject> State; int64 Created=0,Updated=0;
-        if (!Read(Store,Operation,TEXT("military_operation"),State,Created,Error) || !Tick(State,TEXT("updated_tick"),Updated,Error)) return false;
-        const auto Status=State->GetStringField(TEXT("status"));
-        if ((Status!=TEXT("active") && Status!=TEXT("awaiting_phase") && Status!=TEXT("awaiting_outcome") && Status!=TEXT("awaiting_command")) ||
-            WorldTick<Updated || Id(State,TEXT("physical_outcome_id"))==ReceiptId) continue;
-        TArray<FOGEntityId> OwnIds,OpponentIds; TArray<FOGArmyRecord> Own,Opposing;
-        if (!Ids(State,TEXT("army_ids"),OwnIds,Error) || !Ids(State,TEXT("opposing_army_ids"),OpponentIds,Error) ||
-            !ReadArmies(Store,OwnIds,Own,Error) || !ReadArmies(Store,OpponentIds,Opposing,Error)) return false;
-        bool Relevant=false;
-        for (const auto& Army:Own) for (const auto& Commander:Army.CommanderEntityIds)
-            Relevant|=Opening.RelatedEntities.Contains(Commander) && Receipt.RelatedEntities.Contains(Commander);
-        for (const auto& Army:Opposing) for (const auto& Commander:Army.CommanderEntityIds)
-            Relevant|=Opening.RelatedEntities.Contains(Commander) && Receipt.RelatedEntities.Contains(Commander);
-        if (!Relevant) continue;
-        Put(State,TEXT("physical_outcome_id"),ReceiptId); State->SetObjectField(TEXT("physical_evidence"),Evidence);
-        FOGMilitaryOperationPlan Plan;
-        if (!FJsonObjectConverter::JsonObjectStringToUStruct(State->GetStringField(TEXT("plan_json")),&Plan,0,0)) return false;
-        const int32 Phase=static_cast<int32>(State->GetNumberField(TEXT("phase_index")));
-        if (!Plan.Phases.IsValidIndex(Phase)) return false;
-        if (Plan.Phases[Phase].bResolveOnPhysicalCombatReceipt)
-        {
-            State->SetBoolField(TEXT("physical_resolution_pending"),true); PutTick(State,TEXT("next_due_tick"),WorldTick);
-        }
-        if (!Write(Store,Operation,TEXT("military_operation"),State,Created,WorldTick,Error)) return false;
-    }
-    if (!Store.CommitTransaction(Error)) return false; Committed=true; return true;
+    return OGMilitaryIntervention::Observe(Store,ReceiptId,WorldTick,Error);
 }
 
 bool FOGFactionWarService::EvolveFront(const FOGEntityId& FrontId,const FOGEntityId& CauseEventId,

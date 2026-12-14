@@ -158,10 +158,10 @@ inline bool AddCapability(TMap<FOGContentId,FOGLargeNumber>& Values,const FOGCon
 }
 inline bool Emit(IOGWorldStore& Store,FName Type,const FOGEntityId& Primary,int64 At,
     const TSharedPtr<FJsonObject>& Payload,const TArray<FOGEntityId>& Related,
-    FOGEntityId& EventId,FString& Error)
+    FOGEntityId& EventId,FString& Error,const FOGEntityId& Reserved=FOGEntityId())
 {
     FOGWorldEvent Event;
-    Event.EventId=FOGEntityId::NewId(); Event.EventType=Type; Event.PrimaryEntity=Primary;
+    Event.EventId=Reserved.IsValid()?Reserved:FOGEntityId::NewId(); Event.EventType=Type; Event.PrimaryEntity=Primary;
     Event.WorldTick=At; Event.RelatedEntities=Related; Event.PayloadJson=Json(Payload);
     Event.bChronicleEligible=true;
     if (!Store.AppendWorldEvent(Event,Error)) return false;
