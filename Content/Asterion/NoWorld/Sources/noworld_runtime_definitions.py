@@ -15,8 +15,10 @@ TRUE = '{"constant":true}'
 FALSE = '{"constant":false}'
 CHARACTERS = ["protagonist", "ruler", "npc", "character_manifestation"]
 SUBSCRIPTIONS = {
-    "literary_author": ["world.strategic_resolved", "narrative.quest_opportunity_observed", "knowledge.communication_received", "individual.action_resolved", "narrative.claim_disclosed", "narrative.authored_choice_selected"],
-    "cosmology_author": ["knowledge.belief_resolved", "world.exploration_resolved", "narrative.assertion_established"],
+    "literary_author": ["world.strategic_resolved", "narrative.quest_opportunity_observed", "knowledge.communication_received", "individual.action_resolved", "narrative.claim_disclosed", "narrative.authored_choice_selected",
+                        "noworld.narrative.command_applied", "world.exploration_resolved", "ecology.source_surveyed"],
+    "cosmology_author": ["knowledge.belief_resolved", "world.exploration_resolved", "narrative.assertion_established",
+                         "noworld.narrative.command_applied", "narrative.claim_disclosed", "ecology.source_surveyed"],
     "opening_author": ["ruler.created", "individual.regressed", "individual.reincarnated"],
     "character_psychology": ["combat.turn_action_resolved", "combat.world_impact_resolved", "combat.world_projectile_contact",
                              "knowledge.belief_resolved", "memory.operation_resolved", "individual.action_resolved", "knowledge.communication_received", "narrative.claim_disclosed", "narrative.authored_choice_selected"],

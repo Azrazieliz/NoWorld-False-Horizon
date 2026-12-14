@@ -49,6 +49,8 @@ LAWS = {
         "construction": "new compatible truths become persistent history on actual admission",
         "epistemology": "a character's confident account is not proof of metaphysical truth",
         "mystery": "independent discoverable paths may become unavailable without replacement",
+        "personal_leads": "A previously disclosed premise, present site record or personally acquired record may support further inquiry, not its conclusion. A reported premise is still testimony.",
+        "lost_opportunity": "An absent participant is not proven lost. A replacement needs the exact previous route, intervening loss and subsequent observation. Retain all three; never restore a missed scene by fiat.",
     },
     "continuity": {
         "normal": "one continuous authoritative World, with durable historical consequences",
@@ -538,10 +540,28 @@ def common_functions():
             compare("ne", get(var("claim"), "/value"), get(var("old"), "/value")))), "old",
         record(proposed=get(var("claim"), "/key"), established=get(var("old"), "/id"),
             receipt=get(var("old"), "/receipt_id"), reason=const("immutable-established-truth"))))))
+    # Project actual routes separately from opportunities. Proposals can
+    # select the ordinary operands only. The native transaction must reopen
+    # the exact observation and any intervening loss before publishing.
+    path = var("path")
+    available = get(path, "/currently_available")
+    candidate = get(path, "/candidate_only", False)
+    paths = get(var("mystery"), "/paths")
+    source = branch(compare("in", const("trace_route"), keys(path)),
+        get(path, "/trace_route/mode"), const("witness"))
+    option = record(
+        origin=source, underlying_claim=get(var("mystery"), "/claim_ref"),
+        mode=get(var("mystery"), "/mode"),
+        operands=record(key=get(path, "/key"), rule_id=get(path, "/rule_id"),
+            subject_id=get(path, "/subject_id"), evidence_event_ids=get(path, "/evidence_event_ids")),
+        personal_basis=get(path, "/trace_route", {}), witness_basis=get(path, "/witness_route", {}),
+        replaces_specific_lost_opportunity=compare("in", const("replacement_for"), keys(path)),
+        earlier_loss=get(path, "/replacement_for", {}), establishes_truth=const(False), teaches=const(False))
     f["nw.discovery"] = function(["context"], map_(get(var("context"), "/authorship_memory/mysteries", []), "mystery", record(
-        id=get(var("mystery"), "/id"), mode=get(var("mystery"), "/mode"),
-        available_paths=filter_(get(var("mystery"), "/paths"), "path", get(var("path"), "/currently_available")),
-        closed_paths=filter_(get(var("mystery"), "/paths"), "path", not_(get(var("path"), "/currently_available"))),
+        id=get(var("mystery"), "/id"), mode=get(var("mystery"), "/mode"), claim_ref=get(var("mystery"), "/claim_ref"),
+        available_paths=filter_(paths, "path", and_(available, not_(candidate))),
+        opportunities=map_(filter_(paths, "path", and_(available, candidate)), "path", option),
+        closed_paths=filter_(paths, "path", and_(not_(available), not_(candidate))),
         replacement_required=const(False), inevitable_revelation=const(False))))
     f["nw.analysis"] = function(["context"], bind([
         ("action_frontier", call("nw.action-frontier", var("context"))),
@@ -599,6 +619,22 @@ def evaluation_functions():
                 compare("gt", length(filter_(get(ctx, "/authorship_memory/rules", []), "rule", and_(
                     compare("eq", get(var("rule"), "/id"), get(var("document"), "/rule_id")),
                     compare("in", get(var("command"), "/command_kind"), get(var("rule"), "/player_choice_commands", []))))), const(0))))), const(0))))))
+    # A generated proposal never supplies its own observation/loss proof.
+    # Require exact source operands for every previously offered lead it uses;
+    # newly composed paths take the existing independent admission route.
+    offered = flat(map_(get(var("analysis"), "/discovery", []), "question", get(var("question"), "/opportunities")))
+    path = var("path")
+    option = var("option")
+    exact_offer = and_(
+        compare("eq", get(option, "/underlying_claim"), get(var("question"), "/claim_ref")),
+        compare("eq", get(option, "/mode"), get(var("question"), "/mode")),
+        compare("eq", get(option, "/operands/rule_id"), get(path, "/rule_id")),
+        compare("eq", get(option, "/operands/subject_id"), get(path, "/subject_id")),
+        compare("eq", get(option, "/operands/evidence_event_ids"), get(path, "/evidence_event_ids", [])),
+        compare("eq", length(get(path, "/evidence_nodes", [])), const(0)))
+    leads = all_(get(proposal, "/authorship/mysteries", []), "question", all_(get(var("question"), "/paths"), "path",
+        all_(filter_(var("offers"), "option", compare("eq", get(option, "/operands/key"), get(path, "/key"))),
+            "option", exact_offer)))
     body = bind([
         ("job", require(and_(compare("eq", get(proposal, "/schema"), const("noworld.intelligence-proposal.v1")),
             compare("eq", get(proposal, "/job_id"), get(ctx, "/job_id")),
@@ -616,6 +652,8 @@ def evaluation_functions():
         ("conflicts", call("nw.existing-truth-conflicts", get(ctx, "/authorship_memory/claims", []), var("claims"))),
         ("truth", require(compare("eq", length(var("conflicts")), const(0)), const(True), "noworld-no-retcon-of-established-truth")),
         ("authority", require(authority, const(True), "noworld-explicit-authorship-rule-and-truth-status")),
+        ("offers", offered),
+        ("leads", require(leads, const(True), "noworld-exact-independent-discovery-basis")),
         ("literal", require(literal, const(True), "noworld-original-literal-document-required")),
         ("choices", require(choices, const(True), "noworld-original-choice-must-bind-actual-authorized-command")),
     ], record(structurally_admissible=const(True), canonical_execution_performed=const(False),
@@ -876,6 +914,9 @@ def creative_program(responsibility, operation="propose"):
         if responsibility in ("ruler_strategy", "faction_strategy", "grand_succession", "dispatch_composition",
                               "power_development", "domain_construction", "world_ecology", "character_psychology"):
             dimensions.extend(["objective_evidence", "counterfactual_alternatives", "delayed_consequences", "decision_reconsideration"])
+        if responsibility in ("literary_author", "cosmology_author", "opening_author"):
+            dimensions.extend(["evidence_not_disclosure", "loss_and_replacement_lineage", "reinterpretation_not_retcon",
+                               "preserve_ambiguity", "unforced_discovery"])
         if responsibility in CHARACTER_AUTHORS:
             dimensions.extend(["identity_lineage", "distinct_individual_history", "version_and_reference_fidelity"])
         reviewed = native_role(ctx, critic, record(

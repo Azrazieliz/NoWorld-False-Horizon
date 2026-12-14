@@ -8,6 +8,7 @@
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGWorldIndividualDefinitions.h"
 #include "Narrative/OGNarrativeService.h"
+#include "Narrative/OGNarrativeChronicle.h"
 #include "Runtime/OGNarrativePresentation.h"
 #include "Dom/JsonObject.h"
 #include "JsonObjectConverter.h"
@@ -230,6 +231,8 @@ bool WitnessRoute(IOGWorldStore& Store,const FOGEntityId& Claim,const FOGEntityI
     return true;
 }
 
+#include "OGNarrativeDiscoveryRoutes.inl"
+
 bool ProjectAlternatives(IOGWorldStore& Store,const UOGIntelligenceDefinition& D,
     const FOGStrategicRuleContext& C,const FOGEntityId& Viewer,const FValues& Claims,
     FValues& Mysteries,int32& Count,int64& Bytes,bool& Complete,FString& Error)
@@ -289,7 +292,7 @@ bool ProjectAlternatives(IOGWorldStore& Store,const UOGIntelligenceDefinition& D
         }
         M->SetArrayField(TEXT("paths"),Paths);
     }
-    return true;
+    return ProjectEvidencePaths(Store,D,C,Viewer,*Participants,Claims,Mysteries,Count,Bytes,Complete,Error);
 }
 // Plan over the already scoped projection only. Directed premise arcs retain
 // their original meaning. Shared receipts/participants are associations, never
@@ -817,8 +820,23 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
                             Paths.Add(MakeShared<FJsonValueObject>(P)); continue;
                         }
                     }
+                    else if (P->TryGetObjectField(TEXT("trace_route"),RetainedProof))
+                    {
+                        bool Present=false;
+                        if (!ReopenTrace(Store,Id(Row,TEXT("claim_ref")),Perspective,*RetainedProof,C.WorldTick,Present,Error)) return false;
+                        if (!Present || Id(P,TEXT("subject_id"))!=Perspective ||
+                            P->GetStringField(TEXT("key"))!=LeadKey(*RetainedProof))
+                        {
+                            P->SetBoolField(TEXT("currently_available"),false); P->RemoveField(TEXT("availability_json"));
+                            Paths.Add(MakeShared<FJsonValueObject>(P)); continue;
+                        }
+                    }
                     auto Input=Copy(P);
-                    if (RetainedProof) { Input->RemoveField(TEXT("availability_json")); Input->RemoveField(TEXT("witness_route")); }
+                    if (RetainedProof)
+                    {
+                        Input->RemoveField(TEXT("availability_json")); Input->RemoveField(TEXT("witness_route"));
+                        Input->RemoveField(TEXT("trace_route")); Input->RemoveField(TEXT("replacement_for"));
+                    }
                     auto PC=CandidateContext(C,Input,Id(P,TEXT("subject_id")),Perspective);
                     if (!FOGStrategicRuleExecution::Evaluate(Store,P->GetStringField(TEXT("availability_json")),PC,Available,Error)) return false;
                     P->SetBoolField(TEXT("currently_available"),Available); P->RemoveField(TEXT("availability_json"));
@@ -1133,13 +1151,19 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
             // key and operands. Recheck after mechanical execution, then freeze
             // the actual disclosure and presence proof beside the path.
             FGuid WitnessKey;
-            if (PathKey.StartsWith(TEXT("witness:"),ESearchCase::CaseSensitive) && FGuid::Parse(PathKey.Mid(8),WitnessKey))
+            if (PathKey.StartsWith(TEXT("trace:"),ESearchCase::CaseSensitive))
             {
-                if (!Memory) return false;
+                if (!Memory || !MatchProjectedTrace(Store,*Memory,Output,Claim,P.PerspectiveId,Mode,C.WorldTick,Error))
+                { if (Error.IsEmpty()) Error=TEXT("The personal lead changed during composition."); return false; }
+            }
+            else if (PathKey.StartsWith(TEXT("witness:"),ESearchCase::CaseSensitive))
+            {
+                if (!Memory || !FGuid::Parse(PathKey.Mid(8),WitnessKey)) return false;
                 FObject Expected;
                 for (const auto& Source:(*Memory)->GetArrayField(TEXT("mysteries")))
                 {
-                    if (Id(Source->AsObject(),TEXT("claim_ref"))!=Claim) continue;
+                    if (Id(Source->AsObject(),TEXT("claim_ref"))!=Claim ||
+                        Source->AsObject()->GetStringField(TEXT("mode"))!=Mode) continue;
                     for (const auto& Entry:Source->AsObject()->GetArrayField(TEXT("paths")))
                     {
                         const auto Offer=Entry->AsObject(); bool Candidate=false;
