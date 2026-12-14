@@ -41,17 +41,6 @@ UOGSharedMotionControllerComponent* SpeakerMotion(AActor* Speaker)
     Speaker->GetComponents(Controllers);
     return Controllers.Num()==1?Controllers[0]:nullptr;
 }
-FString TextHash(const FString& Text)
-{
-    FTCHARToUTF8 Bytes(*Text); uint8 Digest[32];
-    auto Context=IPlatformCrypto::Get().CreateContext();
-    if (!Context) return {};
-    auto Hasher=Context->CreateSHA256Hasher();
-    if (Hasher.Init()!=EPlatformCryptoResult::Success ||
-        Hasher.Update(MakeArrayView<const uint8>(reinterpret_cast<const uint8*>(Bytes.Get()),Bytes.Length()))!=EPlatformCryptoResult::Success ||
-        Hasher.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success) return {};
-    return BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).ToLower();
-}
 bool IsHash(const FString& Text)
 {
     if (Text.Len()!=64) return false;
@@ -127,6 +116,61 @@ bool ValidSpeechKeys(const TArray<FOGSpeechShapeKey>& Keys)
     }
     return !Keys.IsEmpty();
 }
+}
+
+FString FOGNarrativeDeliveryEvidence::TranscriptHash(const FString& Text)
+{
+    FTCHARToUTF8 Bytes(*Text,Text.Len()); uint8 Digest[32];
+    auto Context=IPlatformCrypto::Get().CreateContext();
+    if (!Context) return {};
+    auto Hasher=Context->CreateSHA256Hasher();
+    if (Hasher.Init()!=EPlatformCryptoResult::Success ||
+        Hasher.Update(MakeArrayView<const uint8>(reinterpret_cast<const uint8*>(Bytes.Get()),Bytes.Length()))!=EPlatformCryptoResult::Success ||
+        Hasher.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success) return {};
+    return BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).ToLower();
+}
+
+bool FOGNarrativeDeliveryEvidence::MatchesSpeakerAt(const IOGWorldStore& Store,const FOGEntityId& Speaker,
+    const FOGNarrativeMediaCue& Cue,int64 Tick,bool& Matches,FString& Error)
+{
+    Error.Reset(); Matches=false;
+    if (Tick<0 || (!Cue.SpeakerIdentity.IsEmpty() && !Cue.SpeakerIdentity.IsValid()) ||
+        (!Cue.SpeakerVersionId.IsEmpty() && (!Cue.SpeakerVersionId.IsValid() || !Cue.SpeakerIdentity.IsValid())))
+    { Error=TEXT("Invalid discourse admission frontier or voice identity."); return false; }
+    // Unassigned narration may use its own exact transcript. A generic
+    // waveform is not evidence that it is the named individual's voice.
+    if (Speaker.IsValid() && HasSound(Cue.Voice) && !Cue.SpeakerIdentity.IsValid() && Cue.VoiceFamily.IsNone())
+        return true;
+    if (Cue.SpeakerIdentity.IsValid())
+    {
+        if (!Speaker.IsValid()) return true;
+        bool Found=false; FOGCharacterManifestationRecord M;
+        if (!Store.TryReadCharacterManifestation(Speaker,Found,M,Error)) return false;
+        if (!Found) return true;
+        if (M.ManifestationId!=Speaker || M.AcquisitionWorldTick<0)
+        { Error=TEXT("Malformed canonical speaking Manifestation."); return false; }
+        if (!M.IsLiveLifecycle() || M.AcquisitionWorldTick>Tick || M.IdentityId!=Cue.SpeakerIdentity ||
+            (Cue.SpeakerVersionId.IsValid() && M.ActiveVersionId!=Cue.SpeakerVersionId)) return true;
+    }
+    if (!Cue.VoiceFamily.IsNone())
+    {
+        if (!Speaker.IsValid()) return true;
+        bool Found=false; FName Kind; FString Json,Family; int64 Revision=0; TSharedPtr<FJsonObject> State;
+        if (!Store.TryReadEntity(Speaker,Found,Kind,Json,Revision,Error)) return false;
+        if (!Found) return true;
+        // Entity revision can advance repeatedly at the same World tick.
+        // Only the Manifestation acquisition above is a canonical clock.
+        if (Revision<0 || !UOGDefinitionLibrary::ValidateUnambiguousJson(Json,Error) || !Decode(Json,State))
+        { if (Error.IsEmpty()) Error=TEXT("Malformed canonical voice-family state."); return false; }
+        if (!State->HasField(TEXT("voice_family"))) return true;
+        if (!State->HasTypedField<EJson::String>(TEXT("voice_family")) ||
+            !State->TryGetStringField(TEXT("voice_family"),Family) || Family.Len()>=NAME_SIZE ||
+            Family!=Family.TrimStartAndEnd())
+        { Error=TEXT("Malformed voice-family identity."); return false; }
+        if (Family.IsEmpty() || FName(*Family)!=Cue.VoiceFamily) return true;
+    }
+    Matches=true;
+    return true;
 }
 
 bool UOGNarrativePresentationDefinition::ValidateDefinition_Implementation(FString& Error) const
@@ -266,11 +310,12 @@ bool UOGNativeNarrativePresenter::ReadProgress(const FOGAuthoredNarrativePresent
 {
     Next=0; Finished=false;
     if (!BoundStore) return false;
-    bool Found=false; FName Kind; FString Json; int64 Tick=0;
-    if (!BoundStore->TryReadEntity(ProgressId(Document.DocumentId,Document.ViewerId),Found,Kind,Json,Tick,Error)) return false;
+    bool Found=false; FName Kind; FString Json; int64 Revision=0;
+    if (!BoundStore->TryReadEntity(ProgressId(Document.DocumentId,Document.ViewerId),Found,Kind,Json,Revision,Error)) return false;
     if (!Found) return true;
     TSharedPtr<FJsonObject> State; FString Index,Schema; int32 Parsed=0;
-    if (Kind!=TEXT("narrative_presentation_progress") || !Decode(Json,State) ||
+    if (Revision<0 || Kind!=TEXT("narrative_presentation_progress") ||
+        !UOGDefinitionLibrary::ValidateUnambiguousJson(Json,Error) || !Decode(Json,State) ||
         !State->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.discourse-progress.v1") ||
         !SameId(State,TEXT("document_id"),Document.DocumentId) || !SameId(State,TEXT("viewer_id"),Document.ViewerId) ||
         !SameId(State,TEXT("source_receipt"),Document.ReceiptId) ||
@@ -477,25 +522,8 @@ bool UOGNativeNarrativePresenter::MatchesSpeaker(const FOGNarrativeMediaCue& Cue
 {
     if (!BoundStore || !Core.IsValid() || Core->GetWorldStore()!=BoundStore ||
         BoundStore->IsWriteTransactionActive()) return false;
-    // Unassigned narration may use its own exact transcript. A generic
-    // waveform is not evidence that it is the named individual's voice.
-    if (Speaker.IsValid() && HasSound(Cue.Voice) && !Cue.SpeakerIdentity.IsValid() && Cue.VoiceFamily.IsNone()) return false;
-    if (Cue.SpeakerIdentity.IsValid())
-    {
-        bool Found=false; FOGCharacterManifestationRecord M; FString Error;
-        if (!Speaker.IsValid() || !BoundStore->TryReadCharacterManifestation(Speaker,Found,M,Error) || !Found ||
-            M.ManifestationId!=Speaker || !M.IsLiveLifecycle() || M.AcquisitionWorldTick<0 ||
-            M.AcquisitionWorldTick>Core->GetCanonicalWorldTick() || M.IdentityId!=Cue.SpeakerIdentity ||
-            (Cue.SpeakerVersionId.IsValid() && M.ActiveVersionId!=Cue.SpeakerVersionId)) return false;
-    }
-    if (!Cue.VoiceFamily.IsNone())
-    {
-        bool Found=false; FName Kind; FString Json,Error,Family; int64 Tick; TSharedPtr<FJsonObject> State;
-        if (!Speaker.IsValid() || !BoundStore->TryReadEntity(Speaker,Found,Kind,Json,Tick,Error) || !Found ||
-            !UOGDefinitionLibrary::ValidateUnambiguousJson(Json,Error) || !Decode(Json,State) ||
-            !State->TryGetStringField(TEXT("voice_family"),Family) || FName(*Family)!=Cue.VoiceFamily) return false;
-    }
-    return true;
+    bool Matches=false; FString Error;
+    return FOGNarrativeDeliveryEvidence::MatchesSpeakerAt(*BoundStore,Speaker,Cue,Core->GetCanonicalWorldTick(),Matches,Error) && Matches;
 }
 bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueName,const FString& Text,
     const FOGEntityId& Speaker,const FOGContentId& Dialogue,const FOGContentId& Node,AActor* Subject,AActor* Observer)
@@ -506,7 +534,7 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
         (Dialogue.IsValid() && (Observer!=PC->GetPawn() || !VerifyDialogueActors(Subject,Observer,Speaker,Dialogue,Node)))) return false;
     auto* Definition=Cast<UOGNarrativePresentationDefinition>(Library->Resolve(UOGNarrativePresentationDefinition::SystemId(),Id));
     FString Error; if (!Definition || !Definition->ValidateDefinition(Error)) return false;
-    const FString Hash=TextHash(Text);
+    const FString Hash=FOGNarrativeDeliveryEvidence::TranscriptHash(Text);
     FDiscourseSelection Selection;
     for (int32 I=0;I<Definition->Cues.Num();++I)
     {
@@ -711,14 +739,14 @@ void UOGNativeNarrativePresenter::PresentDialogue(const FOGNarrativeContext& Con
     if (HasDocument()) return;
     if (!View.State.bExists || View.State.bInterrupted || !Speaker || !Observer) { CloseDialogue(); return; }
     const FString Witness=Context.RulerId.ToString()+TEXT("|")+Context.SubjectId.ToString()+TEXT("|")+
-        Dialogue.ToString()+TEXT("|")+View.State.NodeId.ToString()+TEXT("|")+TextHash(View.Text);
+        Dialogue.ToString()+TEXT("|")+View.State.NodeId.ToString()+TEXT("|")+FOGNarrativeDeliveryEvidence::TranscriptHash(View.Text);
     if (Witness==DialogueWitness) return;
     CloseDialogue(); DialogueWitness=Witness;
     if (!Core.IsValid() || Core->GetWorldStore()!=BoundStore || Context.RulerId!=BoundRuler) return;
     auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return;
     TArray<UDataAsset*> Sources; Library->List(UOGNarrativePresentationDefinition::SystemId(),UOGNarrativePresentationDefinition::StaticClass(),Sources);
     FDiscourseSelection Candidate;
-    const FString Transcript=TextHash(View.Text);
+    const FString Transcript=FOGNarrativeDeliveryEvidence::TranscriptHash(View.Text);
     const FName Language=Profile.VoiceLanguage.IsNone()?FName(TEXT("ja")):Profile.VoiceLanguage;
     for (auto* Asset:Sources) if (auto* D=Cast<UOGNarrativePresentationDefinition>(Asset))
         for (int32 I=0;I<D->Cues.Num();++I)

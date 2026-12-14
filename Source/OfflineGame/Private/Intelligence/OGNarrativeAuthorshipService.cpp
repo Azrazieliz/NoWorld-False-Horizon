@@ -2,6 +2,8 @@
 #include "OGGroundedKnowledge.h"
 #include "OGNarrativeCausality.h"
 #include "OGNarrativeLineReceipt.h"
+#include "OGNarrativePlayerControl.h"
+#include "OGNarrativeSourceTranscript.h"
 #include "OGNarrativeBelief.h"
 #include "World/OGSharedWorldStateService.h"
 #include "Intelligence/OGIntelligenceService.h"
@@ -455,18 +457,23 @@ bool Composition(IOGWorldStore& Store,const FOGEntityId& Viewer,int64 Tick,const
     }
     return true;
 }
+#include "OGNarrativeOpening.inl"
+
 bool OpeningAnchorState(IOGWorldStore& Store,const FOGEntityId& Player,int64 Tick,FObject& Out,FString& Error)
 {
     Out.Reset();
+    bool Local=false; FOGEntityId Body;
+    if (!OGNarrativePlayerControl::Selected(Store,Player,Tick,Local,Body,Error)) return false;
+    if (!Local || !Body.IsValid()) return true;
     bool Found=false; FOGWorldPresenceRecord Presence;
-    if (!Store.TryReadWorldPresence(Player,Found,Presence,Error)) return false;
-    if (!Found || Presence.EntityId!=Player || Presence.UpdatedWorldTick<0 || Presence.UpdatedWorldTick>Tick ||
-        !Presence.LocationId.IsValid() || Presence.LocalPosition.ContainsNaN()) return true;
+    if (!Store.TryReadWorldPresence(Body,Found,Presence,Error)) return false;
+    if (!Found || !OGNarrativePlayerControl::PresentAt(Presence,Body,Tick)) return true;
     FOGLocationRecord Location;
     if (!Store.TryReadLocation(Presence.LocationId,Found,Location,Error)) return false;
     if (!Found || !Location.bPhysicallyAccessible || Location.LocationId!=Presence.LocationId ||
         Location.CreatedWorldTick>Tick || Location.LatestGeometryWorldTick>Tick) return true;
     Out=MakeShared<FJsonObject>();
+    Out->SetStringField(TEXT("body_id"),Body.ToString());
     Out->SetStringField(TEXT("location_id"),Location.LocationId.ToString());
     Out->SetStringField(TEXT("kind"),Location.Kind.ToString());
     Out->SetStringField(TEXT("geometry_tick"),LexToString(Location.LatestGeometryWorldTick));
@@ -484,17 +491,17 @@ bool ProjectOpening(IOGWorldStore& Store,const UOGIntelligenceDefinition& D,cons
     if (D.Perspective!=EOGIntelligencePerspective::WorldAuthor || D.Responsibility!=TEXT("opening_author")) return true;
     FString CauseType;
     if (!C.Facts || !C.Facts->TryGetStringField(TEXT("source_event_type"),CauseType) || CauseType!=TEXT("ruler.created")) return true;
-    FOGWorldEvent Origin; FObject Body;
+    FOGWorldEvent Origin; bool Verified=false;
     if (!Event(Store,Id(C.Facts,TEXT("source_event_id")),C.WorldTick,Origin,Error) ||
-        Origin.EventType!=TEXT("ruler.created") || !Parse(Origin.PayloadJson,Body,Error)) return false;
-    FString Schema,Identity; bool Requested=false;
-    if (Origin.PrimaryEntity!=Viewer || !Body->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.player-origin.v1") ||
-        !Body->TryGetStringField(TEXT("origin"),Identity) || Identity!=TEXT("player_self") ||
-        !Body->TryGetBoolField(TEXT("opening_authorship_requested"),Requested) || !Requested) return true;
+        !PlayerOrigin(Store,Viewer,Origin,Verified,Error)) return false;
+    if (!Verified) return true;
     auto Frame=MakeShared<FJsonObject>();
     Frame->SetStringField(TEXT("viewer_id"),Viewer.ToString());
     Frame->SetStringField(TEXT("origin_event_id"),Origin.EventId.ToString());
-    Frame->SetStringField(TEXT("identity"),Identity);
+    Frame->SetStringField(TEXT("identity"),TEXT("player_self"));
+    Frame->SetBoolField(TEXT("imposed_biography"),false);
+    Frame->SetBoolField(TEXT("compulsory_amnesia"),false);
+    Frame->SetBoolField(TEXT("compulsory_route"),false);
     FObject Anchor;
     if (!OpeningAnchorState(Store,Viewer,C.WorldTick,Anchor,Error)) return false;
     if (Anchor) Frame->SetObjectField(TEXT("physical_anchor"),Anchor);
@@ -503,7 +510,27 @@ bool ProjectOpening(IOGWorldStore& Store,const UOGIntelligenceDefinition& D,cons
 
     const FObject* Snapshot=nullptr;
     if (!C.Facts->TryGetObjectField(TEXT("perspective"),Snapshot)) return false;
-    FValues Options;
+    FValues Options,Present;
+    TArray<FOGEntityId> Speakers;
+    const FValues* Participants=nullptr;
+    if (Anchor && (*Snapshot)->TryGetArrayField(TEXT("participants"),Participants) && Participants)
+    {
+        for (const auto& Value:*Participants)
+        {
+            if (!Value || Value->Type!=EJson::Object) return false;
+            const auto Person=Value->AsObject();
+            const auto Kind=Person->GetStringField(TEXT("kind"));
+            if (Kind!=TEXT("ruler") && Kind!=TEXT("npc") && Kind!=TEXT("character_manifestation")) continue;
+            const auto Candidate=Id(Person,TEXT("id")); bool Here=false;
+            if (!OpeningParticipant(Store,Candidate,Id(Anchor,TEXT("location_id")),C.WorldTick,Here,Error)) return false;
+            if (!Here || Speakers.Contains(Candidate)) continue;
+            if (Count>=D.MaximumAuthorshipRecords || D.MaximumAuthorshipBytes-Bytes<40) { Complete=false; break; }
+            ++Count; Bytes+=40; Speakers.Add(Candidate);
+            Present.Add(MakeShared<FJsonValueString>(Candidate.ToString()));
+        }
+    }
+    Frame->SetArrayField(TEXT("present_subject_ids"),Present);
+    Frame->SetArrayField(TEXT("cue_options"),Options);
     auto* Library=UOGDefinitionLibrary::Get();
     const FValues* Content=nullptr;
     if (!Library || !(*Snapshot)->TryGetArrayField(TEXT("installed_content"),Content)) return true;
@@ -515,12 +542,28 @@ bool ProjectOpening(IOGWorldStore& Store,const UOGIntelligenceDefinition& D,cons
         auto* Asset=Cast<UOGNarrativePresentationDefinition>(Library->Resolve(
             UOGNarrativePresentationDefinition::SystemId(),FOGContentId(IdText)));
         if (!Asset) { Complete=false; continue; }
+        TMap<FString,FString> Transcripts;
+        if (!OGNarrativeSourceTranscript::Read(Source->GetObjectField(TEXT("meaning")),Asset,Transcripts,Error)) return false;
         for (const auto& Cue:Asset->Cues)
         {
             if (Count>=D.MaximumAuthorshipRecords || Bytes>=D.MaximumAuthorshipBytes)
             { Complete=false; Frame->SetArrayField(TEXT("cue_options"),Options); return true; }
-            if (Cue.DialogueId.IsValid()) continue;
+            if (Cue.DialogueId.IsValid() || (!Anchor && (Cue.Voice.bSpatial || Cue.bCameraEnabled))) continue;
+            bool Narrator=false;
+            if (!FOGNarrativeDeliveryEvidence::MatchesSpeakerAt(Store,{},Cue,C.WorldTick,Narrator,Error)) return false;
+            FValues Eligible;
+            for (const auto& Speaker:Speakers)
+            {
+                bool Same=false;
+                if (!FOGNarrativeDeliveryEvidence::MatchesSpeakerAt(Store,Speaker,Cue,C.WorldTick,Same,Error)) return false;
+                if (Same) Eligible.Add(MakeShared<FJsonValueString>(Speaker.ToString()));
+            }
+            if (!Narrator && Eligible.IsEmpty()) continue;
             auto Option=MakeShared<FJsonObject>();
+            Option->SetBoolField(TEXT("narrator"),Narrator);
+            Option->SetArrayField(TEXT("speaker_ids"),Eligible);
+            Option->SetStringField(TEXT("admission_id"),Source->GetStringField(TEXT("admission_id")));
+            if (const auto* Transcript=Transcripts.Find(Cue.TranscriptSha256)) Option->SetStringField(TEXT("transcript"),*Transcript);
             Option->SetStringField(TEXT("presentation_id"),IdText);
             Option->SetStringField(TEXT("semantic_revision"),Source->GetStringField(TEXT("semantic_revision")));
             Option->SetStringField(TEXT("line_key"),Cue.CueId.ToString());
@@ -988,6 +1031,8 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
         auto CC=CandidateContext(C,Item,Subject,P.PerspectiveId);
         if (!AdmitRule(Store,*R,CC,false,Error)) return false;
         FValues EvidenceRows,Premises; if (!Evidence(Item,EvidenceRows) || !Array(Item,TEXT("premises"),Premises,Error)) return false;
+        if ((Foundation || Constructed) && FName(*Predicate)==TEXT("narrative.origin") &&
+            !AdmitsOrigin(Store,Subject,Item,EvidenceRows,C.WorldTick,Error)) return false;
         FValues ResolvedPremises;
         for (const auto& Premise:Premises)
         {
@@ -1035,20 +1080,25 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
             !Item->TryGetStringField(TEXT("title"),Title) || Title.IsEmpty() || !Item->TryGetBoolField(TEXT("player_only"),PlayerOnly)) return false;
         KeysSeen.Add(Key); const auto* R=Rule(D,Item); const auto Viewer=Id(Item,TEXT("viewer_id")),Location=Id(Item,TEXT("location_id"));
         const FObject* Frame=nullptr;
-        const bool Initial=FName(*Kind)==TEXT("opening") && Memory && (*Memory)->TryGetObjectField(TEXT("opening_frame"),Frame);
+        const bool Initial=FName(*Kind)==TEXT("opening");
         bool BoundAnchor=false;
         if (Initial)
         {
-            if (Viewer!=P.PerspectiveId || Id(*Frame,TEXT("viewer_id"))!=Viewer || Id(*Frame,TEXT("origin_event_id"))!=P.SourceEventId) return false;
+            FOGWorldEvent Origin; bool Verified=false;
+            if (D.Perspective!=EOGIntelligencePerspective::WorldAuthor || D.Responsibility!=TEXT("opening_author") ||
+                !Memory || !(*Memory)->TryGetObjectField(TEXT("opening_frame"),Frame) || !Frame || !*Frame ||
+                Viewer!=P.PerspectiveId || Id(*Frame,TEXT("viewer_id"))!=Viewer || Id(*Frame,TEXT("origin_event_id"))!=P.SourceEventId ||
+                !Event(Store,P.SourceEventId,C.WorldTick,Origin,Error) || !PlayerOrigin(Store,Viewer,Origin,Verified,Error) || !Verified)
+            { if (Error.IsEmpty()) Error=TEXT("An opening needs this player's actual requested self-origin."); return false; }
             const FObject* Anchor=nullptr;
-            if (Location.IsValid() && (*Frame)->TryGetObjectField(TEXT("physical_anchor"),Anchor) && Id(*Anchor,TEXT("location_id"))==Location)
-            {
-                FObject Current;
-                if (!OpeningAnchorState(Store,Viewer,C.WorldTick,Current,Error) || !Current ||
-                    !Equal(MakeShared<FJsonValueObject>(*Anchor),MakeShared<FJsonValueObject>(Current)))
-                { if (Error.IsEmpty()) Error=TEXT("The opening's actual physical context has changed."); return false; }
-                BoundAnchor=true;
-            }
+            FObject Current;
+            if (!OpeningAnchorState(Store,Viewer,C.WorldTick,Current,Error)) return false;
+            const bool Captured=(*Frame)->TryGetObjectField(TEXT("physical_anchor"),Anchor);
+            if (Captured!=Current.IsValid() || (Captured && (!Anchor || !*Anchor ||
+                !Equal(MakeShared<FJsonValueObject>(*Anchor),MakeShared<FJsonValueObject>(Current)))) ||
+                (Location.IsValid() && (!Current || Id(Current,TEXT("location_id"))!=Location)))
+            { Error=TEXT("The opening's actual physical context has changed."); return false; }
+            BoundAnchor=Location.IsValid();
         }
         if (!R || !Participants.Contains(Viewer.ToString()) || !R->DocumentKinds.Contains(FName(*Kind)) ||
             (PlayerOnly && (!R->bAllowPlayerOnlyPerspective || D.Perspective!=EOGIntelligencePerspective::WorldAuthor)) ||
@@ -1061,6 +1111,7 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
         { Error=TEXT("The opening must retain the actual player's origin receipt."); return false; }
         if (Lines.Num()>D.MaximumAuthorshipRecords) return false;
         FValues Accepted,Media; TSet<FString> LineKeys,MediaIds;
+        bool UsedDefault=false;
         auto MediaSource=[&](const FString& Source)
         {
             if (Source.IsEmpty() || MediaIds.Contains(Source)) return true;
@@ -1095,6 +1146,13 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
             if (Line->HasField(TEXT("speaker_id")) && (!Speaker.IsValid() || !Participants.Contains(Speaker.ToString()))) return false;
             if (PlayerOnly && Speaker.IsValid())
             { Error=TEXT("An external player perspective cannot place author-only knowledge in an individual's speech."); return false; }
+            if (Initial && Speaker.IsValid())
+            {
+                bool Here=false;
+                if (!BoundAnchor || !HasReference(*Frame,TEXT("present_subject_ids"),Speaker) ||
+                    !OpeningParticipant(Store,Speaker,Location,C.WorldTick,Here,Error) || !Here)
+                { if (Error.IsEmpty()) Error=TEXT("The opening speaker is not present at the actual stage."); return false; }
+            }
             FValues References,Witnesses,Resolved;
             if (!Array(Line,TEXT("claim_refs"),References,Error) || !Array(Line,TEXT("knowledge_witnesses"),Witnesses,Error)) return false;
             FValues Testimony;
@@ -1134,11 +1192,24 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
             if (Consumed!=Witnesses.Num())
             { Error=TEXT("A knowledge citation has no corresponding spoken claim."); return false; }
             Line->TryGetStringField(TEXT("presentation_id"),MediaId); if (!MediaSource(MediaId)) return false;
+            if (Initial && (!MediaId.IsEmpty() || !Presentation.IsEmpty()))
+            {
+                const FString& Selected=MediaId.IsEmpty()?Presentation:MediaId;
+                const auto* Binding=Media.FindByPredicate([&](const auto& Entry)
+                { return Entry->AsObject()->GetStringField(TEXT("id"))==Selected; });
+                bool Matched=false;
+                if (!Binding || !OpeningDelivery(Store,*Frame,Line,(*Binding)->AsObject(),Speaker,BoundAnchor,C.WorldTick,Matched,Error)) return false;
+                if (!MediaId.IsEmpty() && !Matched)
+                { Error=TEXT("The requested opening cue is not available for this exact line, speaker and stage."); return false; }
+                if (Matched && Selected==Presentation) UsedDefault=true;
+            }
             auto Output=Copy(Line); Output->SetArrayField(TEXT("claim_refs"),Resolved);
             Output->SetArrayField(TEXT("reported_claim_refs"),Testimony);
             if (!AdmitLineChoices(*R,PlayerOnly,P.PerspectiveId,Viewer,Location,Memory?*Memory:FObject(),Line,Output,Error)) return false;
             Accepted.Add(MakeShared<FJsonValueObject>(Output));
         }
+        if (Initial && !Presentation.IsEmpty() && !UsedDefault)
+        { Error=TEXT("The opening's presentation must supply an actual compatible line."); return false; }
         const auto Entity=DocumentId(P,Key),Receipt=Stable(Entity.ToString()+TEXT(":authored"));
         auto State=Copy(Item); State->RemoveField(TEXT("evidence_nodes")); State->SetArrayField(TEXT("evidence_event_ids"),EvidenceRows);
         State->SetArrayField(TEXT("lines"),Accepted); State->SetArrayField(TEXT("presentation_sources"),Media);

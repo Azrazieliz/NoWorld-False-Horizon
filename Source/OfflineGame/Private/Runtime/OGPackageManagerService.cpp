@@ -1,4 +1,5 @@
 #include "Runtime/OGPackageManagerService.h"
+#include "Runtime/OGPackageDependencyOrder.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Runtime/OGAndroidStorageMove.h"
 
@@ -611,181 +612,12 @@ bool FOGPackageManagerService::ValidateDependencyGraphInternal(
     const FOGContentId* GraphRoot,bool bRequireActivation,
     FString& OutError) const
 {
-    OutError.Reset();
-
-    TArray<FOGContentPackageRecord> Packages;
-    if (!Store.ListContentPackageRecords(
-            Packages,
-            OutError))
-    {
-        return false;
-    }
-
-    TMap<FOGContentId, FOGContentPackageRecord> ById;
-    for (const FOGContentPackageRecord& Package :
-         Packages)
-    {
-        ById.Add(
-            Package.PackageId,
-            Package);
-    }
-
-    TMap<FOGContentId, int32> VisitState;
-    TFunction<bool(const FOGContentId&)> VisitForCycle =
-        [&](const FOGContentId& PackageId)
-        {
-            const int32* ExistingState =
-                VisitState.Find(PackageId);
-            if (ExistingState && *ExistingState == 1)
-            {
-                OutError = FString::Printf(
-                    TEXT("Package dependency cycle detected at %s."),
-                    *PackageId.ToString());
-                return false;
-            }
-            if (ExistingState && *ExistingState == 2)
-            {
-                return true;
-            }
-
-            if (!ById.Contains(PackageId))
-            {
-                OutError = FString::Printf(
-                    TEXT("Package dependency graph references unknown package %s."),
-                    *PackageId.ToString());
-                return false;
-            }
-
-            VisitState.Add(PackageId, 1);
-
-            TArray<FOGPackageDependencyRecord> Dependencies;
-            if (!Store.ListPackageDependencies(
-                    PackageId,
-                    Dependencies,
-                    OutError))
-            {
-                return false;
-            }
-
-            for (const FOGPackageDependencyRecord& Dependency :
-                 Dependencies)
-            {
-                const FOGContentPackageRecord* Required =
-                    ById.Find(Dependency.DependencyPackageId);
-                if (!Required)
-                {
-                    OutError = FString::Printf(
-                        TEXT("Package %s depends on missing package %s."),
-                        *PackageId.ToString(),
-                        *Dependency.DependencyPackageId.ToString());
-                    return false;
-                }
-
-                if (Required->Version < Dependency.MinimumVersion)
-                {
-                    OutError = FString::Printf(
-                        TEXT("Package %s requires %s version %d or newer; installed version is %d."),
-                        *PackageId.ToString(),
-                        *Dependency.DependencyPackageId.ToString(),
-                        Dependency.MinimumVersion,
-                        Required->Version);
-                    return false;
-                }
-
-                if (!VisitForCycle(
-                        Dependency.DependencyPackageId))
-                {
-                    return false;
-                }
-            }
-
-            VisitState.Add(PackageId, 2);
-            return true;
-        };
-
-    // Activation and dependency edits validate their own closure. An inactive
-    // broken/unavailable unrelated package cannot disable the rest of the game.
-    // The explicit whole-graph validator remains available for diagnostics.
-    if (GraphRoot)
-    {
-        if (!VisitForCycle(*GraphRoot)) return false;
-    }
-    else
-    {
-        for (const auto& Package:Packages)
-            if (!VisitForCycle(Package.PackageId)) return false;
-    }
-    if (!bRequireActivation) return true;
-    if (!GraphRoot) { OutError=TEXT("Activation requires a graph root."); return false; }
-
-    const FOGContentPackageRecord* Target =
-        ById.Find(*GraphRoot);
-    if (!Target)
-    {
-        OutError =
-            TEXT("Package activation target is unknown.");
-        return false;
-    }
-
-    if (!Target->bInstalled ||
-        !Target->bValidated ||
-        Target->DownloadState != FName(TEXT("installed")))
-    {
-        OutError =
-            TEXT("Package must be installed, downloaded and validated before activation.");
-        return false;
-    }
-
-    TSet<FOGContentId> ReadyVisited;
-    TFunction<bool(const FOGContentId&)> ValidateReady =
-        [&](const FOGContentId& PackageId)
-        {
-            if (ReadyVisited.Contains(PackageId))
-            {
-                return true;
-            }
-            ReadyVisited.Add(PackageId);
-
-            TArray<FOGPackageDependencyRecord> Dependencies;
-            if (!Store.ListPackageDependencies(
-                    PackageId,
-                    Dependencies,
-                    OutError))
-            {
-                return false;
-            }
-
-            for (const FOGPackageDependencyRecord& Dependency :
-                 Dependencies)
-            {
-                const FOGContentPackageRecord* Required =
-                    ById.Find(Dependency.DependencyPackageId);
-                if (!Required ||
-                    Required->Version < Dependency.MinimumVersion ||
-                    !Required->bInstalled ||
-                    !Required->bValidated ||
-                    Required->DownloadState != FName(TEXT("installed")) ||
-                    !Required->bActivated)
-                {
-                    OutError = FString::Printf(
-                        TEXT("Package %s dependency %s is not activation-ready at required version %d."),
-                        *PackageId.ToString(),
-                        *Dependency.DependencyPackageId.ToString(),
-                        Dependency.MinimumVersion);
-                    return false;
-                }
-
-                if (!ValidateReady(
-                        Dependency.DependencyPackageId))
-                {
-                    return false;
-                }
-            }
-            return true;
-        };
-
-    return ValidateReady(
-        *GraphRoot);
+    // An unrelated unavailable installation must not disable this closure.
+    // Only the explicit diagnostic intentionally traverses every root.
+    FOGPackageDependencyOrder Graph;
+    return Graph.Read(Store,GraphRoot,bRequireActivation ?
+        FOGPackageDependencyOrder::EPolicy::ActivePrerequisites :
+        FOGPackageDependencyOrder::EPolicy::Structure,OutError);
 }
 
 bool FOGPackageManagerService::DeactivatePackageAndDependents(
@@ -865,35 +697,67 @@ bool FOGPackageManagerService::DeactivatePackageAndDependents(
 
 bool FOGPackageManagerService::ActivatePackage(const FOGContentId& PackageId,FString& OutError)
 {
-    return ActivatePackageInternal(PackageId,nullptr,OutError);
-}
-
-bool FOGPackageManagerService::ActivateVerifiedPackage(const FOGContentPackageRecord& Verified,FString& OutError)
-{
-    if (!Store.IsWriteTransactionActive())
-    { OutError=TEXT("Verified package activation must use its native host transaction."); return false; }
-    return ActivatePackageInternal(Verified.PackageId,&Verified,OutError);
-}
-
-bool FOGPackageManagerService::ActivatePackageInternal(const FOGContentId& PackageId,
-    const FOGContentPackageRecord* Verified,FString& OutError)
-{
     if (!PackageId.IsValid())
     { OutError=TEXT("Package activation requires a valid ID."); return false; }
+    if (!Store.BeginTransaction(OutError)) return false;
+    const auto Rollback=[&]()
+    {
+        FString Failure;
+        if (!Store.RollbackTransaction(Failure)) OutError+=TEXT(" Activation rollback failed: ")+Failure;
+        return false;
+    };
     FOGContentPackageRecord Current;
     bool bFound=false;
-    if (!Store.TryReadContentPackageRecord(PackageId,bFound,Current,OutError)) return false;
-    if (!bFound)
-    { OutError=TEXT("Package activation requires a registered installation."); return false; }
-    if (IsExternalInstallation(Current) && !Verified)
-    { OutError=TEXT("External package activation requires its verified native host."); return false; }
-    if (Verified && (Current.PackageId!=Verified->PackageId || Current.Version!=Verified->Version ||
-        !Current.ContentHash.Equals(Verified->ContentHash,ESearchCase::CaseSensitive) ||
-        !Current.ManifestJson.Equals(Verified->ManifestJson,ESearchCase::CaseSensitive) ||
-        !Current.InstallUri.Equals(Verified->InstallUri,ESearchCase::CaseSensitive)))
-    { OutError=TEXT("Canonical installation changed before the verified activation commit."); return false; }
-    if (!ValidateDependencyGraphInternal(&PackageId,true,OutError)) return false;
-    return Store.SetContentPackageActivated(PackageId,true,OutError);
+    if (!Store.TryReadContentPackageRecord(PackageId,bFound,Current,OutError)) return Rollback();
+    if (!bFound || Current.PackageId!=PackageId)
+    { OutError=TEXT("Package activation requires a registered installation."); return Rollback(); }
+    if (IsExternalInstallation(Current))
+    { OutError=TEXT("External package activation requires its verified native host."); return Rollback(); }
+    if (!ValidateDependencyGraphInternal(&PackageId,true,OutError) ||
+        !Store.SetContentPackageActivated(PackageId,true,OutError) ||
+        !Store.CommitTransaction(OutError)) return Rollback();
+    return true;
+}
+
+bool FOGPackageManagerService::ActivateVerifiedClosure(const FOGPackageDependencyOrder& Graph,FString& OutError)
+{
+    if (!Store.IsWriteTransactionActive() || Graph.Records().IsEmpty())
+    { OutError=TEXT("Verified package activation must use its native host transaction."); return false; }
+    // The host checked the pre-mount stamp against this writer. Rebind the
+    // exact installation and every edge inside that lock, not the current
+    // catalog by name or a fresh closure obtained from later callbacks.
+    const auto Recheck=[&](const FOGContentPackageRecord& Verified,bool bAfterWrite)
+    {
+        FOGContentPackageRecord Current;
+        bool Found=false;
+        if (!Store.TryReadContentPackageRecord(Verified.PackageId,Found,Current,OutError)) return false;
+        if (!Found || !Current.bInstalled || !Current.bValidated ||
+            Current.DownloadState!=FName(TEXT("installed")) || (bAfterWrite && !Current.bActivated))
+        { OutError=TEXT("Canonical installation is no longer activation-ready."); return false; }
+        // Only the active bit is expected to change in the second pass.
+        if (bAfterWrite) Current.bActivated=Verified.bActivated;
+        if (!MatchesStorageSource(Current,Verified))
+        { OutError=TEXT("Canonical installation changed during verified activation."); return false; }
+        return Graph.SameEdges(Store,Verified.PackageId,OutError);
+    };
+    TMap<FOGContentId,int32> Ready;
+    for (const auto& Verified:Graph.Records())
+    {
+        if (!Recheck(Verified,false)) return false;
+        for (const auto& Edge:Graph.Edges(Verified.PackageId))
+        {
+            const int32* Revision=Ready.Find(Edge.DependencyPackageId);
+            if (!Revision || *Revision<Edge.MinimumVersion)
+            { OutError=TEXT("Activation lost an earlier verified dependency."); return false; }
+        }
+        if (!Verified.bActivated && !Store.SetContentPackageActivated(Verified.PackageId,true,OutError)) return false;
+        Ready.Add(Verified.PackageId,Verified.Version);
+    }
+    // Check final visibility together before the host may clear the root's
+    // explicit withdrawal cutoff or commit. Failure unwinds all members.
+    for (const auto& Verified:Graph.Records())
+        if (!Recheck(Verified,true)) return false;
+    return true;
 }
 
 bool FOGPackageManagerService::DeactivateVerifiedClosure(const FOGContentId& PackageId,FString& OutError)

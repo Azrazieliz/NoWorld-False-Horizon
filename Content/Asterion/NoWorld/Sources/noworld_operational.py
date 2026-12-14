@@ -40,7 +40,10 @@ LAWS = {
         "require": ["original_literal_language", "causal_continuity", "character_specific_intent",
                     "perspective_consistency", "semantic_parse_back", "independent_criticism"],
         "forbid": ["stock_plot_selection", "template_prose", "guaranteed_reveal", "owner_approval_queue",
-                   "author_secrets_in_player_interface", "automatic_protagonist_amnesia"],
+                   "author_secrets_in_player_interface", "automatic_protagonist_amnesia",
+                   "invented_player_biography", "compulsory_tutorial", "forced_starting_route"],
+        "initial_origin": "The real local player is themself. Only the player creation receipt establishes this; later returns are not another origin.",
+        "delivery": "A stage, subject, transcript or voice is available only through the actual matched sources. Missing performance remains optional, not fictional evidence.",
         "unresolved": "The World may retain unanswered questions and genuinely ambiguous metaphysics.",
         "player_agency": "original choice language may bind an exact currently offered canonical command; continue, skip and dismiss never choose its consequences",
     },
@@ -443,6 +446,43 @@ def development_functions():
     }
 
 
+def opening_functions():
+    """Constrain the initial discourse to the observed local player and actual stage.
+
+    The host independently verifies the exact recording digest, presence,
+    current selection and speaker before publication and again at delivery.
+    """
+    ctx, doc, line, option = var("context"), var("document"), var("line"), var("cue")
+    frame = get(ctx, "/authorship_memory/opening_frame", {})
+    location = get(doc, "/location_id", "")
+    actor = get(line, "/speaker_id", "")
+    media = get(line, "/presentation_id", "")
+    present = or_(compare("eq", actor, const("")), and_(
+        compare("ne", location, const("")), not_(get(doc, "/player_only", False)),
+        compare("in", actor, get(frame, "/present_subject_ids", []))))
+    source = filter_(get(frame, "/cue_options", []), "cue", and_(
+        compare("eq", get(option, "/line_key"), get(line, "/key")),
+        compare("eq", get(option, "/presentation_id"), media),
+        compare("eq", get_or(option, "/transcript", get(line, "/text")), get(line, "/text")),
+        branch(compare("eq", actor, const("")), get(option, "/narrator", False),
+               compare("in", actor, get(option, "/speaker_ids", [])))))
+    # An unrecorded passage is valid without a claimed media binding.
+    supported = and_(present, or_(compare("eq", media, const("")), compare("gt", length(source), const(0))))
+    authorized = and_(
+        compare("eq", get(ctx, "/responsibility"), const("opening_author")),
+        compare("eq", get(ctx, "/perspective"), const("world_author")),
+        compare("eq", get(frame, "/identity", ""), const("player_self")),
+        compare("eq", get(frame, "/viewer_id", ""), get(doc, "/viewer_id")),
+        compare("eq", get(frame, "/viewer_id", ""), get(ctx, "/perspective_id")),
+        compare("eq", get(frame, "/origin_event_id", ""), get(ctx, "/cause/event_id")),
+        compare("in", get(frame, "/origin_event_id", ""), get(doc, "/evidence_event_ids", [])),
+        or_(compare("eq", location, const("")), and_(get(frame, "/placed", False),
+            compare("eq", location, get(frame, "/physical_anchor/location_id", "")))),
+        all_(get(doc, "/lines"), "line", supported))
+    return {"nw.opening-admitted": function(["context", "documents"], all_(var("documents"), "document",
+        branch(compare("eq", get(doc, "/kind"), const("opening")), authorized, const(True))))}
+
+
 def common_functions():
     """Finite compositional reasoning over actual admitted sources and evidence.
 
@@ -451,7 +491,8 @@ def common_functions():
     """
     from noworld_native_construction import proof_functions
     from noworld_native_inquiry import inquiry_functions
-    f = {**proof_functions(), **inquiry_functions(), **course_functions(), **character_functions(), **development_functions()}
+    f = {**proof_functions(), **inquiry_functions(), **course_functions(), **character_functions(),
+         **development_functions(), **opening_functions()}
     f["nw.context"] = function(["context"], require(and_(
         compare("eq", get(var("context"), "/schema"), const("noworld.intelligence-context.v1")),
         compare("in", get(var("context"), "/perspective"), const(["world_author", "individual_beliefs"]))), var("context"),
@@ -729,6 +770,8 @@ def evaluation_functions():
         ("offers", offered),
         ("leads", require(leads, const(True), "noworld-exact-independent-discovery-basis")),
         ("literal", require(literal, const(True), "noworld-original-literal-document-required")),
+        ("opening", require(call("nw.opening-admitted", ctx, get(proposal, "/authorship/documents", [])),
+            const(True), "noworld-observed-stage-and-local-player-origin")),
         ("composition", require(call("nw.development-admitted", ctx, get(proposal, "/authorship/documents", []),
             get(var("analysis"), "/composition", {})), const(True), "noworld-exact-thematic-return-and-knowledge-basis")),
         ("choices", require(choices, const(True), "noworld-original-choice-must-bind-actual-authorized-command")),
@@ -1005,6 +1048,9 @@ def creative_program(responsibility, operation="propose"):
                                "thematic_change_and_cadence", "scale_and_interwoven_history",
                                "independent_agendas", "earned_return_and_audience_memory",
                                "subtext_without_unearned_disclosure"])
+        if responsibility == "opening_author":
+            dimensions.extend(["player_self_not_imposed_history", "agency_without_compulsion",
+                               "actual_stage_and_delivery", "no_automatic_amnesia_or_tutorial"])
         if responsibility in CHARACTER_AUTHORS:
             dimensions.extend(["identity_lineage", "distinct_individual_history", "version_and_reference_fidelity"])
         reviewed = native_role(ctx, critic, record(

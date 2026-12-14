@@ -4,6 +4,7 @@
 #include "Misc/CoreDelegates.h"
 #include "Misc/Paths.h"
 #include "Persistence/OGWorldStore.h"
+#include "Runtime/OGPackageDependencyOrder.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "World/OGWorldRegionManifest.h"
 
@@ -51,34 +52,6 @@ bool FOGOptionalPackageHost::UnmountContainer(const FString& Filename)
     if (TestEngine) return TestEngine->Unmount && TestEngine->Unmount(Filename);
 #endif
     return FCoreDelegates::OnUnmountPak.IsBound() && FCoreDelegates::OnUnmountPak.Execute(Filename);
-}
-
-bool FOGOptionalPackageHost::BuildClosure(const FOGContentId& Id, TSet<FOGContentId>& Visiting,
-    TSet<FOGContentId>& Complete, TArray<FOGContentPackageRecord>& Ordered, FString& Error)
-{
-    if (Complete.Contains(Id)) return true;
-    if (!Id.IsValid() || Visiting.Contains(Id)) { Error = TEXT("Invalid optional package or dependency cycle."); return false; }
-    FOGContentPackageRecord Record;
-    bool Found = false;
-    if (!Store.TryReadContentPackageRecord(Id, Found, Record, Error)) return false;
-    if (!Found || !Record.bInstalled || !Record.bValidated || Record.DownloadState != FName(TEXT("installed")))
-    { Error = TEXT("Optional package is not locally installed and validated: ") + Id.ToString(); return false; }
-    Visiting.Add(Id);
-    TArray<FOGPackageDependencyRecord> Dependencies;
-    if (!Store.ListPackageDependencies(Id, Dependencies, Error)) return false;
-    for (const FOGPackageDependencyRecord& Dependency : Dependencies)
-    {
-        bool DependencyFound = false;
-        FOGContentPackageRecord DependencyRecord;
-        if (!Store.TryReadContentPackageRecord(Dependency.DependencyPackageId, DependencyFound, DependencyRecord, Error)) return false;
-        if (!DependencyFound || DependencyRecord.Version < Dependency.MinimumVersion)
-        { Error = TEXT("Optional dependency is absent or below its required version."); return false; }
-        if (!BuildClosure(Dependency.DependencyPackageId, Visiting, Complete, Ordered, Error)) return false;
-    }
-    Visiting.Remove(Id);
-    Complete.Add(Id);
-    Ordered.Add(Record);
-    return true;
 }
 
 bool FOGOptionalPackageHost::HasReceiptAuthoredFirstReleaseBinding(const FOGContentPackageRecord& Record) const
@@ -185,9 +158,16 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
     if (!Store.TryGetCanonicalReadStamp(VerifiedSource))
     { Error=TEXT("Optional publication and activation must own their outermost transaction."); return false; }
     TGuardValue<bool> Mutating(bMutatingResidency,true);
-    TSet<FOGContentId> Visiting, Complete;
-    TArray<FOGContentPackageRecord> Ordered;
-    if (!BuildClosure(Id, Visiting, Complete, Ordered, Error)) return false;
+    FOGPackageDependencyOrder Graph;
+    if (!Graph.Read(Store,&Id,FOGPackageDependencyOrder::EPolicy::Available,Error)) return false;
+    const auto& Ordered=Graph.Records();
+    const auto StillCurrent=[&]()
+    {
+        FOGCanonicalReadStamp Now;
+        if (Store.TryGetCanonicalReadStamp(Now) && Now==VerifiedSource) return true;
+        Error=TEXT("Canonical state changed during optional package verification and publication.");
+        return false;
+    };
     TArray<FOGOptionalPackageContainer> Containers;
     FOGPackageManagerService Intent(Store);
     bool bClearRootCutoff=false;
@@ -235,8 +215,7 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
                 Existing->Container.ClaimedObjectPackages!=Container.ClaimedObjectPackages ||
                 Existing->Container.ClaimedFiles!=Container.ClaimedFiles)
             { Error = TEXT("Mounted package changed; release consumers and unmount before reloading."); return false; }
-            TArray<FOGPackageDependencyRecord> CurrentDependencies;
-            if (!Store.ListPackageDependencies(Record.PackageId, CurrentDependencies, Error)) return false;
+            const auto& CurrentDependencies=Graph.Edges(Record.PackageId);
             if (CurrentDependencies.Num() != Existing->Dependencies.Num())
             { Error = TEXT("Mounted package dependency graph changed; release and reload it."); return false; }
             for (const auto& Dependency : CurrentDependencies)
@@ -248,6 +227,7 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         }
         Containers.Add(MoveTemp(Container));
     }
+    if (!StillCurrent()) return false;
     TArray<FOGContentId> NewlyMounted;
     TArray<FOGContentId> NewlyAdmitted;
     auto Rollback=[&]()
@@ -261,14 +241,13 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         const auto& Record = Ordered[Index];
         if (!Mounted.Contains(Record.PackageId))
         {
-        TArray<FOGPackageDependencyRecord> Dependencies;
-        if (!Store.ListPackageDependencies(Record.PackageId, Dependencies, Error))
-        { return Rollback(); }
+        const auto& Dependencies=Graph.Edges(Record.PackageId);
         const bool bEmbedded = Containers[Index].Format == FName(TEXT("embedded"));
         if (!bEmbedded && !Callbacks.CanTakeOwnership(Containers[Index], Error))
         { return Rollback(); }
         if (!bEmbedded && !BackendAvailable())
         { Error = TEXT("Engine pak mount/unmount backend is unavailable on this host."); return Rollback(); }
+        if (!StillCurrent()) return Rollback();
         if (!bEmbedded && !MountContainer(Record.PackageId, Containers[Index]))
         { Error = TEXT("Engine rejected optional pak mount."); return Rollback(); }
         FMounted Entry;
@@ -287,12 +266,8 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         {
             if (!Callbacks.WithdrawContent)
             { Error=TEXT("Optional content publication requires a withdrawal callback."); return Rollback(); }
-            TSet<FOGContentId> LocalVisiting,LocalComplete;
-            TArray<FOGContentPackageRecord> LocalOrdered;
-            if (!BuildClosure(Record.PackageId,LocalVisiting,LocalComplete,LocalOrdered,Error)) return Rollback();
             TArray<FOGContentId> Allowed;
-            for (const auto& Dependency:LocalOrdered)
-                if (Dependency.PackageId!=Record.PackageId) Allowed.Add(Dependency.PackageId);
+            if (!StillCurrent() || !Graph.ProvidersFor(Record.PackageId,Allowed,Error)) return Rollback();
             if (!Callbacks.AdmitContent(Record,Containers[Index],Allowed,Error)) return Rollback();
             Entry.bContentAdmitted=true;
             NewlyAdmitted.Add(Record.PackageId);
@@ -308,11 +283,9 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
             (Callbacks.StillPhysicallyMounted && !Callbacks.StillPhysicallyMounted(Record.PackageId,Entry.Container.Filename)))
         { Error=TEXT("Package activation lost its admitted native dependency closure."); return Rollback(); }
     }
-    FOGCanonicalReadStamp AfterCallbacks;
     // Resolver, mount and admission callbacks may reach runtime services. Never
     // activate a newer canonical record using older verified container evidence.
-    if (!Store.TryGetCanonicalReadStamp(AfterCallbacks) || AfterCallbacks!=VerifiedSource)
-    { Error=TEXT("Canonical state changed during optional package verification and publication."); return Rollback(); }
+    if (!StillCurrent()) return Rollback();
     if (!Store.BeginTransaction(Error)) { return Rollback(); }
     FOGCanonicalReadStamp LockedSource;
     if (!Store.TryGetActiveTransactionReadStamp(LockedSource) ||
@@ -327,17 +300,8 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         return Rollback();
     }
     FOGPackageManagerService Manager(Store);
-    for (const auto& Record : Ordered)
-    {
-        if (!Manager.ActivateVerifiedPackage(Record, Error))
-        {
-            FString RollbackError;
-            Store.RollbackTransaction(RollbackError);
-            if (!RollbackError.IsEmpty()) Error += TEXT(" Store rollback: ") + RollbackError;
-            return Rollback();
-        }
-    }
-    if ((bClearRootCutoff && !Manager.SetUserActivationCutoff(Id,false,WorldTick,Error)) ||
+    if (!Manager.ActivateVerifiedClosure(Graph,Error) ||
+        (bClearRootCutoff && !Manager.SetUserActivationCutoff(Id,false,WorldTick,Error)) ||
         !Store.CommitTransaction(Error))
     {
         FString RollbackError;
@@ -376,9 +340,9 @@ bool FOGOptionalPackageHost::AcquirePublishedConsumerInternal(const FOGContentId
     // A physical mount witness is a callback. Keep it from reentering
     // residency mutation while the exact installed snapshot is checked.
     TGuardValue<bool> Mutating(bMutatingResidency,true);
-    TSet<FOGContentId> Visiting,Complete;
-    TArray<FOGContentPackageRecord> Ordered;
-    if (!BuildClosure(Id,Visiting,Complete,Ordered,Error)) return false;
+    FOGPackageDependencyOrder Graph;
+    if (!Graph.Read(Store,&Id,FOGPackageDependencyOrder::EPolicy::Available,Error)) return false;
+    const auto& Ordered=Graph.Records();
     for (const auto& Record:Ordered)
     {
         const auto* Existing=Mounted.Find(Record.PackageId);
@@ -390,8 +354,7 @@ bool FOGOptionalPackageHost::AcquirePublishedConsumerInternal(const FOGContentId
         if (Existing->Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted &&
             !Callbacks.StillPhysicallyMounted(Record.PackageId,Existing->Container.Filename))
         { Error=TEXT("Published consumer requires its existing physical engine mount."); return false; }
-        TArray<FOGPackageDependencyRecord> Edges;
-        if (!Store.ListPackageDependencies(Record.PackageId,Edges,Error)) return false;
+        const auto& Edges=Graph.Edges(Record.PackageId);
         if (Edges.Num()!=Existing->Dependencies.Num())
         { Error=TEXT("Published consumer dependency graph changed."); return false; }
         for (const auto& Edge:Edges)

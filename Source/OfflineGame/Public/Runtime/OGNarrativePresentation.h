@@ -18,6 +18,7 @@ class USkeletalMesh;
 class UOGCharacterAppearanceComponent;
 class UAudioComponent;
 class USoundWave;
+class IOGWorldStore;
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGSpeechShapeKey
@@ -86,6 +87,17 @@ struct OFFLINEGAME_API FOGNarrativeMediaCue
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAutoAdvanceAfterVoice=false;
     bool NeedsWaveform() const;
     bool ValidateTimedWave(const USoundWave* Wave,FString& Error) const;
+};
+
+/** Source compatibility only. Does not acquire a media lease, inspect an
+ * Actor, open a session, issue a presentation receipt or advance a line. */
+struct OFFLINEGAME_API FOGNarrativeDeliveryEvidence
+{
+    static FString TranscriptHash(const FString& Text);
+    /** A valid read with no compatible speaker is success + Matches=false.
+     * Tick is the current admission frontier, not a reconstruction of past state. */
+    static bool MatchesSpeakerAt(const IOGWorldStore& Store,const FOGEntityId& Speaker,
+        const FOGNarrativeMediaCue& Cue,int64 Tick,bool& Matches,FString& Error);
 };
 
 /** Reusable discourse/voice-family/cinematic source; compatible packages use the

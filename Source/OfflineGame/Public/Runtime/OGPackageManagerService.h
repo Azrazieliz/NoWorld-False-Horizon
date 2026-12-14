@@ -4,6 +4,8 @@
 #include "Persistence/OGWorldStore.h"
 #include "Runtime/OGPackageReportManagementRecords.h"
 
+class FOGPackageDependencyOrder;
+
 /**
  * Content-package lifecycle authority. Activation is dependency-aware and
  * refuses cycles, missing/old dependencies, or dependencies that are not
@@ -60,13 +62,11 @@ private:
         FString& OutError,TFunctionRef<bool(FString&)> RecheckWorldClaims);
 
 
-    /** Commit only the exact record verified by the native host, inside its outer transaction. */
-    bool ActivateVerifiedPackage(const FOGContentPackageRecord& Verified,FString& OutError);
+    /** Publish only an exact, admitted dependency postorder inside the native host transaction. */
+    bool ActivateVerifiedClosure(const FOGPackageDependencyOrder& Graph,FString& OutError);
     bool DeactivateVerifiedClosure(const FOGContentId& PackageId,FString& OutError);
     bool SetUserActivationCutoff(const FOGContentId& PackageId,bool bSuppressed,int64 WorldTick,FString& Error);
     bool RegisterPackageInternal(const FOGContentPackageRecord& Package,bool bVerifiedRevision,FString& OutError);
-    bool ActivatePackageInternal(const FOGContentId& PackageId,
-        const FOGContentPackageRecord* Verified,FString& OutError);
 
     bool ValidateDependencyGraphInternal(
         const FOGContentId* GraphRoot,bool bRequireActivation,

@@ -1,5 +1,6 @@
 #include "Intelligence/OGNarrativeAuthorshipService.h"
 #include "OGNarrativeCausality.h"
+#include "OGNarrativePlayerControl.h"
 #include "Intelligence/OGIntelligenceDefinition.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
@@ -162,13 +163,16 @@ bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceD
     if (!Found || EntityKind!=TEXT("ruler") || C.WorldTick<0) return true;
     const FObject* Captured=nullptr;
     if (!C.Facts || !C.Facts->TryGetObjectField(TEXT("perspective"),Captured)) return false;
-    TArray<FOGEntityId> Interactors={Perspective},Subjects;
+    bool Local=false; FOGEntityId Selection;
+    if (!OGNarrativePlayerControl::Selected(Store,Perspective,C.WorldTick,Local,Selection,Error)) return false;
+    if (Local && !Selection.IsValid()) { Out->SetBoolField(TEXT("complete"),false); return true; }
+    TArray<FOGEntityId> Interactors={Local?Selection:Perspective},Subjects;
     for (const auto& Value:(*Captured)->GetArrayField(TEXT("participants")))
     {
         const auto Person=Value->AsObject(); const auto Candidate=Id(Person,TEXT("id"));
         if (!Candidate.IsValid()) continue;
         Subjects.AddUnique(Candidate);
-        if (Person->GetStringField(TEXT("kind"))==TEXT("character_manifestation"))
+        if (!Local && Person->GetStringField(TEXT("kind"))==TEXT("character_manifestation"))
         {
             FOGCharacterManifestationRecord Copy;
             if (!Store.TryReadCharacterManifestation(Candidate,Found,Copy,Error)) return false;
@@ -240,14 +244,15 @@ bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceD
         if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
         FOGWorldPresenceRecord Presence;
         if (!Store.TryReadWorldPresence(Interactor,Found,Presence,Error)) return false;
-        if (!Found || !Presence.LocationId.IsValid() || Presence.UpdatedWorldTick>C.WorldTick) continue;
+        if (!Found || !OGNarrativePlayerControl::PresentAt(Presence,Interactor,C.WorldTick)) continue;
         FOGNarrativeContext Base; Base.RulerId=Perspective; Base.InteractorEntityId=Interactor; Base.LocationId=Presence.LocationId;
         TArray<FOGEntityId> LocalSubjects;
         for (const auto& Subject:Subjects)
         {
             FOGWorldPresenceRecord Other;
             if (!Store.TryReadWorldPresence(Subject,Found,Other,Error)) return false;
-            if (Found && Other.LocationId==Presence.LocationId && Other.UpdatedWorldTick<=C.WorldTick && Subject!=Interactor) LocalSubjects.Add(Subject);
+            if (Found && Other.LocationId==Presence.LocationId && Subject!=Interactor &&
+                OGNarrativePlayerControl::PresentAt(Other,Subject,C.WorldTick)) LocalSubjects.Add(Subject);
         }
         for (const auto& Quest:Catalog.Quests)
         {

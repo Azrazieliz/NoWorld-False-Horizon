@@ -181,7 +181,8 @@ def authorship_rules(perspective, responsibility):
                  "narrative.event_reason", "character.interpretation", "character.intention"]
     return [{"RuleId": "original_semantic_development", "Meaning": "Original compatible narrative knowledge with explicit epistemic status.",
              "ClaimPredicates": predicate, "SubjectKinds": CHARACTERS + ["location", "territory", "faction", "domain_core"],
-             "DocumentKinds": ["opening", "dialogue", "narration", "chronicle"],
+             "DocumentKinds": (["opening"] if world and responsibility == "opening_author" else []) +
+                              ["dialogue", "narration", "chronicle"],
              "bAllowConstructedTruth": world, "bAllowHypotheses": True, "bAllowMetaphysicalAmbiguity": world,
              "bAllowMysteries": world, "bAllowPlayerOnlyPerspective": world, "FoundationValueJson": "",
              "AdmissionJson": TRUE, "DisclosureJson": TRUE,
