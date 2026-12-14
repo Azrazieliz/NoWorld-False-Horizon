@@ -31,6 +31,7 @@ struct FOGPlayerTechniqueSheet;
 struct FOGCharacterTechniqueIndex;
 struct FOGSemanticCaptionProjection;
 class FOGDeliveryApplicationReview;
+class FOGContentStorageReview;
 
 class UVerticalBox;
 class UTextBlock;
@@ -312,6 +313,7 @@ private:
     FGuid ContentDeliveryDiscardToken;
     TSharedPtr<FOGSignedDeliverySet> ContentDeliverySet;
     TSharedPtr<FOGDeliveryApplicationReview> ContentDeliveryApplication;
+    TSharedPtr<FOGContentStorageReview> ContentStorage;
     FString PendingCatalogReviewStage;
     int32 LastStagedMemberCount=INDEX_NONE;
     FString PendingContentTransferPath;

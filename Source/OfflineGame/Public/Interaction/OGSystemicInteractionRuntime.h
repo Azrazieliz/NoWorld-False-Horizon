@@ -13,6 +13,8 @@ class AActor;
 class APlayerController;
 class USceneComponent;
 class UCharacterMovementComponent;
+class UPrimitiveComponent;
+struct FOGInteractionSupportWitness;
 class UWorld;
 class IOGWorldStore;
 class FJsonObject;
@@ -121,13 +123,16 @@ struct OFFLINEGAME_API FOGInteractionActionNode
     TArray<FOGInteractionRolePlacement> RolePlacements;
     FString ConditionJson=TEXT("{\"constant\":true}");
     TArray<FOGInteractionRoleRequirement> PhysicalRequirements;
+    FName SupportBodyTag=NAME_None;
+    FName SupportSocket=NAME_None;
+    bool UsesSupportFrame() const { return !SupportBodyTag.IsNone() || !SupportSocket.IsNone(); }
     /** One source selector shared by solo playback, synchronized playback and compatibility reporting. */
     bool ResolveAnimationBinding(const FOGInteractionParticipantState& Participant,
         const FOGInteractionAnimationBinding*& Out,FString& Error) const;
     bool ValidateNativePerformance(const TSet<FName>& Roles,bool Installed,FString& Error) const;
     bool UsesNativePerformance() const
     {
-        return !FaceLayers.IsEmpty() || Constraints.ContainsByPredicate([](const auto& C){return C.IsNative();});
+        return UsesSupportFrame() || !FaceLayers.IsEmpty() || Constraints.ContainsByPredicate([](const auto& C){return C.IsNative();});
     }
 };
 struct OFFLINEGAME_API FOGInteractionActionGraph
@@ -163,6 +168,7 @@ struct OFFLINEGAME_API FOGInteractionParticipantState
     /** Disposable native evidence. A restored session reacquires the source
      * environment through staging, never by deserializing an actor pointer. */
     TWeakObjectPtr<AActor> StagingAnchor;
+    TSharedPtr<const FOGInteractionSupportWitness> StagingSupport;
     /** Empty until this occurrence actually selects native presentation. */
     FOGSharedMotionSelection OriginalMotion;
     bool bActionRelevant = false;
@@ -307,7 +313,8 @@ private:
     bool SolveStaging(const FVector&, const FOGInteractionActionNode*, FString&, bool bPreferAuthoredAnchor = true);
     bool AcquireStagingControls(FString&);
     bool ValidateStagingControls(FString&) const;
-    bool PlaceStagingBodies(TArray<FTransform>& Before,bool bSweep,FString&);
+    bool PlaceStagingBodies(TArray<FTransform>& Before,bool bSweep,FString&,const UPrimitiveComponent* MovingSupport=nullptr);
+    bool FollowSupportFrame(const FOGInteractionActionNode&,FString&);
     void RollbackStagingBodies(const TArray<FTransform>& Before);
     bool StartNode(FName, FString&,bool bRestoreOccurrence=false,bool bAdmittedPlacement=false);
     bool InterruptCurrentAction(FName Reason,int64 WorldTick,FString&);

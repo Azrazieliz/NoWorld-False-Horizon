@@ -43,6 +43,8 @@ bool UOGInteractionDefinition::BuildGraph(FOGInteractionActionGraph& Out, FStrin
         Node.RequiredRoles = Source.RequiredRoles; Node.NextNodes = Source.NextNodes;
         Node.SharedSceneAction = Source.SceneAction; Node.SharedSceneContext = Source.SceneContext;
         Node.EnvironmentAnchorTag = Source.EnvironmentAnchorTag;
+        Node.SupportBodyTag=Source.SupportBodyTag;
+        Node.SupportSocket=Source.SupportSocket;
         Node.Constraints=Source.Constraints;
         Node.FaceLayers=Source.FaceLayers;
         Node.ConditionJson=Source.ConditionJson; Node.PhysicalRequirements=Source.PhysicalRequirements;
@@ -135,7 +137,8 @@ bool UOGInteractionDefinition::BuildGraph(FOGInteractionActionGraph& Out, FStrin
     }
     if (Reached.Num() != Candidate.Nodes.Num()) return InvalidInteraction(Error, TEXT("Interaction contains unreachable nodes."));
     FString Original;
-    if (Nodes.ContainsByPredicate([](const auto& N){return !N.Constraints.IsEmpty() || !N.FaceLayers.IsEmpty();}))
+    const bool HasPerformance=Nodes.ContainsByPredicate([](const auto& N){return !N.Constraints.IsEmpty() || !N.FaceLayers.IsEmpty();});
+    if (Nodes.ContainsByPredicate([](const auto& N){return !N.SupportBodyTag.IsNone() || !N.SupportSocket.IsNone();}))
     {
         if (!FJsonObjectConverter::UStructToJsonObjectString(GetClass(),this,Original,0,0))
             return InvalidInteraction(Error,TEXT("The installed source interaction definition cannot be retained exactly."));
@@ -155,8 +158,13 @@ bool UOGInteractionDefinition::BuildGraph(FOGInteractionActionGraph& Out, FStrin
         {
             const auto Object=Row.IsValid()?Row->AsObject():nullptr;
             if (!Object) return InvalidInteraction(Error,TEXT("Invalid original interaction node."));
-            Object->RemoveField(TEXT("constraints")); Object->RemoveField(TEXT("Constraints"));
-            Object->RemoveField(TEXT("faceLayers")); Object->RemoveField(TEXT("FaceLayers"));
+            Object->RemoveField(TEXT("supportBodyTag")); Object->RemoveField(TEXT("SupportBodyTag"));
+            Object->RemoveField(TEXT("supportSocket")); Object->RemoveField(TEXT("SupportSocket"));
+            if (!HasPerformance)
+            {
+                Object->RemoveField(TEXT("constraints")); Object->RemoveField(TEXT("Constraints"));
+                Object->RemoveField(TEXT("faceLayers")); Object->RemoveField(TEXT("FaceLayers"));
+            }
         }
         if (!FJsonSerializer::Serialize(Root,TJsonWriterFactory<>::Create(&Original)))
             return InvalidInteraction(Error,TEXT("Unable to retain the original interaction source."));

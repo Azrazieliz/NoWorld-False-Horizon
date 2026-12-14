@@ -89,7 +89,8 @@ bool FOGSystemicInteractionRuntime::ValidateStagingControls(FString& Error) cons
     return true;
 }
 
-bool FOGSystemicInteractionRuntime::PlaceStagingBodies(TArray<FTransform>& Before,bool bSweep,FString& Error)
+bool FOGSystemicInteractionRuntime::PlaceStagingBodies(TArray<FTransform>& Before,bool bSweep,FString& Error,
+    const UPrimitiveComponent* MovingSupport)
 {
     Before.Reset();
     TGuardValue<bool> Stage(bStagingNativePresentation,true);
@@ -114,7 +115,7 @@ bool FOGSystemicInteractionRuntime::PlaceStagingBodies(TArray<FTransform>& Befor
         auto* Actor=Restore[I].Actor.Get();
         const auto* Target=Targets.Find(Actor);
         if (!Actor || !Target || !Bodies[I].Capture(*Actor,*World,Error) ||
-            !Bodies[I].Clear(*World,*Target,Query,bSweep))
+            !Bodies[I].Clear(*World,*Target,Query,bSweep,MovingSupport))
         { if (Error.IsEmpty()) Error=TEXT("The native interaction geometry is obstructed."); return false; }
         Before.Add(Restore[I].OwnedTransform);
     }

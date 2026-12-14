@@ -14,6 +14,7 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Interaction/OGInteractionStagingVolume.h"
+#include "Interaction/OGInteractionSupportWitness.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "Engine/SkeletalMesh.h"
@@ -451,8 +452,15 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
     {
         FTransform Transform;
         TWeakObjectPtr<AActor> Actor;
+        TSharedPtr<const FOGInteractionSupportWitness> Support;
     };
-    const bool NeedsEnvironment=World && Node && Node->Constraints.ContainsByPredicate([](const auto& C){return C.bEnvironment;});
+    const bool Supported=Node && Node->UsesSupportFrame();
+    if (Supported && !World) return FailSystemicInteraction(Error,TEXT("This action requires an actual loaded support frame."));
+    const bool NeedsEnvironment=Supported || (World && Node &&
+        Node->Constraints.ContainsByPredicate([](const auto& C){return C.bEnvironment;}));
+    const auto* Retained=Supported && Node->NodeId==CurrentNode && !Participants.IsEmpty()
+        ? Participants[0].StagingSupport.Get():nullptr;
+    TSet<FString> Sources;
     TArray<FStagingFrame> Anchors, Nearby;
     if (World)
     {
@@ -464,7 +472,17 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
                 continue;
             if (NeedsEnvironment && Node->Constraints.ContainsByPredicate([&](const auto& C)
                 {return C.bEnvironment && !C.ResolveEnvironment(*It,AnchorTag);})) continue;
-            Nearby.Add({FTransform(It->GetActorQuat(), It->GetActorLocation()),*It});
+            if (Supported)
+            {
+                auto Support=FOGInteractionSupportWitness::Bind(*Node,Entry,**It);
+                if (!Support || (Retained && (Retained->Identity!=Support->Identity ||
+                    (!Retained->Component.IsExplicitlyNull() && Retained->Component!=Support->Component)))) continue;
+                if (Sources.Contains(Support->Identity))
+                    return FailSystemicInteraction(Error,TEXT("Two visible supports claim the same original physical frame."));
+                Sources.Add(Support->Identity);
+                Nearby.Add({Support->Frame,*It,Support});
+            }
+            else Nearby.Add({FTransform(It->GetActorQuat(), It->GetActorLocation()),*It,nullptr});
         }
         Nearby.Sort([Preferred](const auto& A,const auto& B)
         {
@@ -484,7 +502,7 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
             ++PreferredCount;
         if (PreferredCount>0) Anchors.Append(Nearby.GetData(), PreferredCount);
     }
-    if (!NeedsEnvironment) Anchors.Add({FTransform(FQuat::Identity,Preferred),nullptr});
+    if (!NeedsEnvironment) Anchors.Add({FTransform(FQuat::Identity,Preferred),nullptr,nullptr});
     for (int32 Index = PreferredCount; Index < Nearby.Num(); ++Index) Anchors.Add(Nearby[Index]);
     if (World && !NeedsEnvironment)
     {
@@ -492,7 +510,7 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
         for (int32 Ring = 1; Ring <= StagingRings; ++Ring) for (int32 Sector = 0; Sector < 8; ++Sector)
         {
             const double Angle = Sector * UE_DOUBLE_PI / 4.0;
-            Anchors.Add({FTransform(FQuat::Identity,Preferred + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0) * (Ring * RingStep)),nullptr});
+            Anchors.Add({FTransform(FQuat::Identity,Preferred + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0) * (Ring * RingStep)),nullptr,nullptr});
         }
     }
     FComponentQueryParams Params;
@@ -540,7 +558,8 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
             Placement.SetScale3D(Participant.Binding.Actor.IsValid() ? Participant.Binding.Actor->GetActorScale3D() : FVector::OneVector);
             if (!Placement.IsValid()) { bFits = false; break; }
             double SupportDelta=0.;
-            if (World && Participant.Binding.Actor.IsValid())
+            if (Candidate.Support && Source && !Participant.Binding.Actor.IsValid()) { bFits=false; break; }
+            if (World && Participant.Binding.Actor.IsValid() && (!Candidate.Support || !Source))
             {
                 if (!Bodies[Index].FitSupport(*World,Placement,Params,SupportDelta)) { bFits=false; break; }
                 if (Source) GroupLift=FMath::Max(GroupLift,SupportDelta);
@@ -567,6 +586,7 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
             {
                 Participants[Index].StagingTransform=Placements[Index];
                 Participants[Index].StagingAnchor=Candidate.Actor;
+                Participants[Index].StagingSupport=Candidate.Support;
             }
             return true;
         }
@@ -784,7 +804,6 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     if (CurrentNode.IsNone()) return true;
     const auto* Node = FindNode(CurrentNode);
     if (!Node) return FailSystemicInteraction(Error, TEXT("Current action no longer exists."));
-    if (!ValidatePerformedStaging(*Node,Error)) return false;
     for (const auto& Participant:Participants)
     {
         bool Found=false; FOGCharacterManifestationRecord Current;
@@ -793,6 +812,7 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     bool Available=false;
     if (!EvaluateActionRequirements(*Node,Tick,Available,Error) || !Available)
     { if (Error.IsEmpty()) Error=TEXT("An action participant's authored physical/context requirements changed."); return false; }
+    if (!FollowSupportFrame(*Node,Error) || !ValidatePerformedStaging(*Node,Error)) return false;
     const double Progress = Delta * Pacing;
     if (!FMath::IsFinite(Progress)) return FailSystemicInteraction(Error, TEXT("Pacing duration overflow."));
     // At most one completion per call. Surplus duration is discarded; the host

@@ -63,6 +63,10 @@ struct OFFLINEGAME_API FOGInteractionNativeNode
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName EnvironmentAnchorTag;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGInteractionConstraint> Constraints;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGInteractionFaceLayer> FaceLayers;
+    /** Optional exact moving frame. Role placements are measured from this
+     * physical socket, not projected onto a synthetic floor or actor centre. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName SupportBodyTag;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName SupportSocket;
 };
 
 /** Reusable native content. No NPC whitelist, universal reward, or permission tree.

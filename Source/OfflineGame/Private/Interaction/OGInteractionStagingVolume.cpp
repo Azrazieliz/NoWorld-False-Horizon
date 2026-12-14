@@ -16,7 +16,8 @@ bool NativeStagingBody(const UPrimitiveComponent* Part)
     const auto Mode=Part->GetCollisionEnabled();
     if (Mode!=ECollisionEnabled::QueryAndPhysics && Mode!=ECollisionEnabled::QueryOnly &&
         Mode!=ECollisionEnabled::QueryAndProbe) return false;
-    return Part->GetCollisionResponseToChannel(ECC_WorldStatic)==ECR_Block ||
+    return (Part->GetOwner() && Part==Part->GetOwner()->GetRootComponent()) ||
+        Part->GetCollisionResponseToChannel(ECC_WorldStatic)==ECR_Block ||
         Part->GetCollisionResponseToChannel(ECC_WorldDynamic)==ECR_Block ||
         Part->GetCollisionResponseToChannel(ECC_Pawn)==ECR_Block;
 }
@@ -126,7 +127,7 @@ bool FOGInteractionStagingVolume::FitSupport(UWorld& World,const FTransform& Can
 }
 
 bool FOGInteractionStagingVolume::Clear(UWorld& World,const FTransform& Candidate,
-    const FComponentQueryParams& Query,bool Sweep) const
+    const FComponentQueryParams& Query,bool Sweep,const UPrimitiveComponent* MovingSupport) const
 {
     if (Parts.IsEmpty()) return false;
     for (const auto& Part:Parts)
@@ -136,9 +137,14 @@ bool FOGInteractionStagingVolume::Clear(UWorld& World,const FTransform& Candidat
         auto* Native=Part.Component.Get();
         if (Sweep && !Native->GetComponentLocation().Equals(Target.GetLocation()))
         {
+            // The moving frame has already advanced in the World. Its new
+            // location is not an obstacle along its own relative transport.
+            // Final native overlaps below still include this exact support.
+            auto Transport=Query;
+            if (MovingSupport) Transport.AddIgnoredComponent(MovingSupport);
             TArray<FHitResult> Hits;
             World.ComponentSweepMultiByChannel(Hits,Native,Native->GetComponentLocation(),Target.GetLocation(),
-                Target.GetRotation(),Part.Channel,Query);
+                Target.GetRotation(),Part.Channel,Transport);
             for (const auto& Hit:Hits)
                 if (Hit.bBlockingHit && BlocksWorldContact(*Native,Hit.GetComponent())) return false;
         }

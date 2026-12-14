@@ -28,6 +28,7 @@
 #include "Engine/GameInstance.h"
 #include "Misc/Paths.h"
 #if PLATFORM_ANDROID
+#include "UI/OGContentStorageReview.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformTime.h"
 #include <cstdio>
@@ -70,6 +71,28 @@ FString MeasuredSize(const FOGNativeContentLibraryEntry& Entry)
     return FormatContentBytes(Entry.Native.FileSizeBytes.GetValue());
 }
 #if PLATFORM_ANDROID
+void SetContentStorageCaption(UTextBlock& Summary,const FOGContentStorageReview& Review)
+{
+    FString Caption=Review.BaseCaption;
+    const auto& Observation=Review.Read();
+    if (Observation.IsSet())
+    {
+        Caption+=TEXT("\n");
+        if (Observation->bComplete)
+        {
+            Caption+=FText::Format(NSLOCTEXT("NoWorld","ContentStorageObserved",
+                "Package files: {0} including retained copies · Import drafts: {1}"),
+                FText::FromString(FormatContentBytes(Observation->Managed)),
+                FText::FromString(FormatContentBytes(Observation->Drafts))).ToString();
+            Caption+=TEXT("\n")+NSLOCTEXT("NoWorld","ContentStorageObservedScope",
+                "File sizes at refresh, not free space. Selected files are already included when managed here.").ToString();
+        }
+        else Caption+=NSLOCTEXT("NoWorld","ContentStorageObservationUnavailable",
+            "Storage changed or could not be measured. Refresh the library to try again.").ToString();
+    }
+    Summary.SetText(FText::FromString(Caption));
+}
+
 FString DeliveryStageRoot()
 {
     return FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("OfflineGame"),TEXT("DeliveryStaging")));
@@ -230,6 +253,7 @@ void UOGGate12NativeRulerWidget::ClearContentPackageReview()
 
 void UOGGate12NativeRulerWidget::SuspendContentDeliveryReview()
 {
+    ContentStorage.Reset();
 #if PLATFORM_ANDROID
     // Drop the authorization context even when a synchronous callback
     // briefly retains the review. No worker owns a widget or WorldStore.
@@ -308,6 +332,9 @@ void UOGGate12NativeRulerWidget::BuildContentPackages(UOGGate12RulerSessionSubsy
 
 void UOGGate12NativeRulerWidget::RefreshContentPackages()
 {
+#if PLATFORM_ANDROID
+    if (ContentStorage) ContentStorage->Invalidate();
+#endif
     UGameInstance* GI=GetGameInstance();
     auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -316,6 +343,7 @@ void UOGGate12NativeRulerWidget::RefreshContentPackages()
     if (!Session || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=ContentPackageRulerId ||
         !Store || !Store->IsOpen())
     {
+        ContentStorage.Reset();
         ClearContentPackageReview(); ContentPackageFeedback=TEXT("The content library is unavailable while your World is being opened.");
         RebuildContentPackageRows(); return;
     }
@@ -323,9 +351,13 @@ void UOGGate12NativeRulerWidget::RefreshContentPackages()
     if (!FOGNativeContentLibrary::Read(*Store,Core->GetOptionalPackageHost(),Core->GetDefinitionPackageRestoreFailures(),
         Core->GetCanonicalWorldTick(),ContentLibrary,Error))
     {
+        ContentStorage.Reset();
         ClearContentPackageReview(); ContentPackageFeedback=FOGNativeUiStyle::ActionFailure(TEXT("content"),Error).ToString();
         RebuildContentPackageRows(); return;
     }
+#if PLATFORM_ANDROID
+    if (!ContentStorage) ContentStorage=MakeShared<FOGContentStorageReview>();
+#endif
     for (const auto& Entry:ContentLibrary.Entries) VisibleContentPackages.Add(Entry.Record.PackageId,Entry.Record);
     if (ExpandedContentPackage.IsValid() && !ContentLibrary.Find(ExpandedContentPackage)) ExpandedContentPackage=FOGContentId();
     if (ContentDisableReview.IsSet() && !ContentLibrary.Find(ContentDisableReview.Target)) ClearContentPackageReview();
@@ -798,8 +830,17 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
         if (!MeasuredPaths.IsEmpty() && !bSizeOverflow)
             Caption+=TEXT("\n")+FText::Format(NSLOCTEXT("NoWorld","MeasuredContentStorage","Measured selected files: {0} across {1} files"),
                 FText::FromString(FormatContentBytes(MeasuredBytes)),FText::AsNumber(MeasuredPaths.Num())).ToString();
+#if PLATFORM_ANDROID
+        if (ContentStorage)
+        {
+            ContentStorage->BaseCaption=Caption;
+            SetContentStorageCaption(*Summary,*ContentStorage);
+        }
+        else Summary->SetText(FText::FromString(Caption));
+#else
         Caption+=TEXT("\n")+NSLOCTEXT("NoWorld","ContentStorageScope","Unmeasured content and retained copies are not included in this storage figure.").ToString();
         Summary->SetText(FText::FromString(Caption));
+#endif
         Summary->SetAutoWrapText(true);
     }
     if (Matching==0) AddMessage(Rows,ContentLibrary.Entries.IsEmpty()?TEXT("No content is available in this library yet."):
@@ -813,6 +854,13 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
 #if PLATFORM_ANDROID
     const auto Application=ContentDeliveryApplication;
     if (Application && Application->Suspended()) return;
+    if (ContentStorage && ContentStorage->Pump(!PendingContentTransferPath.IsEmpty() ||
+        (Application && Application->PreparingInstall()) || (ContentDeliverySet && ContentDeliverySet->IsInstalling())))
+    {
+        // A storage read never rebuilds the page or steals input focus.
+        if (auto* Summary=ContentPackageSummary.Get(); Summary && !ContentStorage->BaseCaption.IsEmpty())
+            SetContentStorageCaption(*Summary,*ContentStorage);
+    }
     if (Application && !bContentPackageCommandInFlight && !ContentDeliveryStage.IsEmpty() &&
         !ContentDeliveryDiscardToken.IsValid() && PendingContentTransferPath.IsEmpty())
     {
@@ -1252,6 +1300,7 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
             if (Verb!=TEXT("remove/")+ContentDeliveryDiscardToken.ToString()) return;
             ContentDeliverySet.Reset();
             ContentDeliveryDiscardToken.Invalidate();
+            if (ContentStorage) ContentStorage->Invalidate();
             if (RemoveDeliveryCopies(ContentDeliveryStage))
             { ContentDeliveryStage.Reset(); ContentPackageFeedback=TEXT("Temporary delivery copies removed."); }
             else ContentPackageFeedback=TEXT("Some temporary files remain. No installed versions or originals were removed.");

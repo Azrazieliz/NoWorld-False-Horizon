@@ -1,4 +1,5 @@
 #include "Interaction/OGSystemicInteractionRuntime.h"
+#include "Interaction/OGInteractionSupportWitness.h"
 #include "Combat/OGTurnBattle.h"
 #include "Persistence/OGWorldStore.h"
 #include "Dom/JsonObject.h"
@@ -264,6 +265,8 @@ TSharedRef<FJsonObject> FOGSystemicInteractionRuntime::MotionCursor(FName Type) 
     Cursor->SetStringField(TEXT("node"),Ended || CurrentNode.IsNone()?FString():CurrentNode.ToString());
     Cursor->SetNumberField(TEXT("elapsed"),Ended?0.:Elapsed);
     Cursor->SetNumberField(TEXT("pace"),Pacing);
+    if (!Ended && !CurrentNode.IsNone() && !Participants.IsEmpty() && Participants[0].StagingSupport)
+        Cursor->SetStringField(TEXT("support_binding"),Participants[0].StagingSupport->Identity);
     TArray<TSharedPtr<FJsonValue>> Tracks;
     if (!Ended && !CurrentNode.IsNone()) for (const auto& Participant:Participants)
     {
@@ -285,7 +288,13 @@ bool FOGSystemicInteractionRuntime::RestoreMotionCursor(const FJsonObject& Recor
 {
     // Older legitimate sessions had no original-selection witness. They may
     // select on first visible admission; never infer a previous source ID.
-    if (!Record.HasField(TEXT("motion_cursor"))) return true;
+    const auto* Active=FindNode(CurrentNode);
+    if (!Record.HasField(TEXT("motion_cursor")))
+    {
+        if (Active && Active->UsesSupportFrame())
+        { Error=TEXT("A supported action cannot resume without its original physical frame."); return false; }
+        return true;
+    }
     const TSharedPtr<FJsonObject>* Cursor=nullptr;
     const TArray<TSharedPtr<FJsonValue>>* Tracks=nullptr;
     double Schema=0,Seconds=0,Rate=0; bool Masked=false;
@@ -308,6 +317,16 @@ bool FOGSystemicInteractionRuntime::RestoreMotionCursor(const FJsonObject& Recor
         for (const auto Char:Value) if (!FChar::IsHexDigit(Char)) return false;
         return true;
     };
+    if (Active && Active->UsesSupportFrame())
+    {
+        auto Required=MakeShared<FOGInteractionSupportWitness>();
+        if (!(*Cursor)->TryGetStringField(TEXT("support_binding"),Required->Identity) ||
+            Required->Identity.Len()!=40 || !IsMotionDigest(Required->Identity))
+        { Error=TEXT("An original staging support is missing its exact source identity."); return false; }
+        for (auto& Participant:Participants) Participant.StagingSupport=Required;
+    }
+    else if ((*Cursor)->HasField(TEXT("support_binding")))
+    { Error=TEXT("The saved physical frame does not belong to this action."); return false; }
     FName Group;
     for (const auto& Value:*Tracks)
     {

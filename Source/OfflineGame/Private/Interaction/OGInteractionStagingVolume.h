@@ -25,5 +25,6 @@ struct FOGInteractionStagingVolume
     double Radius=0;
     bool Capture(AActor& Actor,UWorld& World,FString& Error);
     bool FitSupport(UWorld& World,const FTransform& Candidate,const FComponentQueryParams& Query,double& Delta) const;
-    bool Clear(UWorld& World,const FTransform& Candidate,const FComponentQueryParams& Query,bool Sweep) const;
+    bool Clear(UWorld& World,const FTransform& Candidate,const FComponentQueryParams& Query,bool Sweep,
+        const UPrimitiveComponent* MovingSupport=nullptr) const;
 };

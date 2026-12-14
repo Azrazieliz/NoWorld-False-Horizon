@@ -1,4 +1,5 @@
 #include "Interaction/OGSystemicInteractionRuntime.h"
+#include "Interaction/OGInteractionSupportWitness.h"
 #include "Components/SceneComponent.h"
 #include "GameFramework/Actor.h"
 #include "Engine/World.h"
@@ -28,6 +29,13 @@ bool FOGSystemicInteractionRuntime::PrepareOriginalPerformance(const FOGInteract
 
 bool FOGSystemicInteractionRuntime::ValidatePerformedStaging(const FOGInteractionActionNode& Node,FString& Error) const
 {
+    if (Node.UsesSupportFrame())
+    {
+        const auto Support=Participants.IsEmpty()?TSharedPtr<const FOGInteractionSupportWitness>():Participants[0].StagingSupport;
+        FOGInteractionSupportWitness Live;
+        if (!Support || !Support->Observe(Node,Entry,Live) || !Live.Frame.Equals(Support->Frame))
+        { Error=TEXT("The original physical staging frame changed or is no longer available."); return false; }
+    }
     if (!Node.UsesNativePerformance() || Entry.World.IsExplicitlyNull()) return true;
     if (!Entry.World.IsValid() || (!Entry.bPrivacyPresentation && (!Presentation || !Presentation->SupportsNativePerformance())))
     { Error=TEXT("The original interaction needs its live World performance receiver."); return false; }
@@ -63,6 +71,15 @@ USceneComponent* FOGInteractionConstraint::ResolveEnvironment(AActor* Anchor,FNa
 
 bool FOGInteractionActionNode::ValidateNativePerformance(const TSet<FName>& Roles,bool Installed,FString& Error) const
 {
+    if (UsesSupportFrame())
+    {
+        if (EnvironmentAnchorTag.IsNone() || SupportBodyTag.IsNone() || SupportSocket.IsNone() ||
+            RolePlacements.IsEmpty() || RequiredRoles.IsEmpty())
+        { Error=TEXT("Supported staging needs an environment, physical body, socket and measured roles."); return false; }
+        for (const FName Role:RequiredRoles)
+            if (!RolePlacements.ContainsByPredicate([&](const auto& P){return P.Role==Role;}))
+            { Error=TEXT("Every supported source role needs its own measured socket-relative placement."); return false; }
+    }
     const auto HasSource=[&](FName Role)
     {
         if (Role.IsNone() || !Roles.Contains(Role)) return false;
