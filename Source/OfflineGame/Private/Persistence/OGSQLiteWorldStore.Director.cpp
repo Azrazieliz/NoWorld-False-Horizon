@@ -3,6 +3,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Events/OGWorldEvent.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "sqlite/sqlite3.h"
@@ -319,6 +320,46 @@ bool FOGSQLiteWorldStore::UpsertWorldDirectorSchedule(
         return false;
     }
 
+    return true;
+}
+
+bool FOGSQLiteWorldStore::VisitDirectorQueueKeys(const TArray<FOGEntityId>& Order,
+    TFunctionRef<bool(int32,const FOGDirectorQueueKey&)> Visit,bool& bSupported,FString& Error) const
+{
+    bSupported=true;
+    if (Order.IsEmpty()) return true;
+    sqlite3_stmt* Statement=nullptr;
+    // One prepared ID seek, reused without copying even an overdue order's
+    // potentially large decision history into the scheduling working set.
+    if (sqlite3_prepare_v2(Database,
+        "SELECT content_id,status,scheduled_start_world_tick,resolution_seed "
+        "FROM world_director_schedule WHERE schedule_entity_id=?;",-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare registered Director schedule keys")); return false; }
+    ON_SCOPE_EXIT { sqlite3_finalize(Statement); };
+    for (int32 Index=0;Index<Order.Num();++Index)
+    {
+        FOGDirectorQueueKey Key;
+        Key.ScheduleId=Order[Index];
+        if (!Key.ScheduleId.IsValid())
+        { Error=TEXT("World Director schedule lookup requires a valid ID."); return false; }
+        if (!BindDirectorText(Statement,1,Key.ScheduleId.ToString()))
+        { Error=LastError(TEXT("Bind registered Director schedule key")); return false; }
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE)
+        { Error=TEXT("Persisted due action references a missing Director schedule."); return false; }
+        if (Step!=SQLITE_ROW)
+        { Error=LastError(TEXT("Read registered Director schedule key")); return false; }
+        Key.ContentId=FOGContentId(DirectorColumnText(Statement,0));
+        Key.Status=FName(*DirectorColumnText(Statement,1));
+        Key.bHasStart=sqlite3_column_type(Statement,2)!=SQLITE_NULL;
+        if (Key.bHasStart) Key.Start=sqlite3_column_int64(Statement,2);
+        Key.Seed=sqlite3_column_int64(Statement,3);
+        if (!Key.ContentId.IsValid() || Key.Status.IsNone())
+        { Error=TEXT("Stored World Director schedule is invalid."); return false; }
+        if (sqlite3_reset(Statement)!=SQLITE_OK)
+        { Error=LastError(TEXT("Release registered Director schedule key")); return false; }
+        if (!Visit(Index,Key)) return false;
+    }
     return true;
 }
 

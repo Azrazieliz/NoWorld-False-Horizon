@@ -18,6 +18,27 @@
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOGWorldStoreCommittedEvents,const TArray<FOGWorldEvent>&);
 
+/** Clock selection only. This projection cannot stand in for a Director
+ * schedule, resolver binding, decision provenance or a completion receipt. */
+struct FOGDirectorQueueKey
+{
+    FOGEntityId ScheduleId;
+    FOGContentId ContentId;
+    FName Status;
+    bool bHasStart=false;
+    int64 Start=0;
+    int64 Seed=0;
+
+    static FOGDirectorQueueKey From(const FOGWorldDirectorScheduleRecord& S)
+    { return {S.ScheduleId,S.ContentId,S.Status,S.bHasScheduledStartWorldTick,S.ScheduledStartWorldTick,S.ResolutionSeed}; }
+    bool Matches(const FOGWorldDirectorScheduleRecord& S) const
+    {
+        return ScheduleId==S.ScheduleId && ContentId==S.ContentId && Status==S.Status &&
+            bHasStart==S.bHasScheduledStartWorldTick && (!bHasStart || Start==S.ScheduledStartWorldTick) &&
+            Seed==S.ResolutionSeed;
+    }
+};
+
 /** Stack-only authority to publish an activation or terminal lifecycle change.
  * Schedule admission and exact replays do not need transition authority. */
 class FOGDirectorLifecycleWriteAuthority final
@@ -842,6 +863,13 @@ public:
     virtual const FString& GetDatabasePath() const = 0;
 
 private:
+    // Visit exactly the registered IDs in registry order. No unregistered
+    // future schedules or historical timelines are exposed by this read.
+    friend class FOGCanonicalClockRuntime;
+    virtual bool VisitDirectorQueueKeys(const TArray<FOGEntityId>&,
+        TFunctionRef<bool(int32,const FOGDirectorQueueKey&)>,bool& bSupported,FString&) const
+    { bSupported=false; return true; }
+
     // Read acceleration belongs only to the existing strategic authority. No
     // gameplay producer may acknowledge another subject's dirty observation.
     // Stores without a transactional index retain the complete discovery path.

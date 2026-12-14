@@ -589,30 +589,98 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
     if (bDrainingDueActions || Store.IsWriteTransactionActive())
     { OutError = TEXT("Due resolution requires an independent root transaction."); return false; }
     TGuardValue<bool> Draining(bDrainingDueActions, true);
-    struct FReady { FDueAction Action; FOGWorldDirectorScheduleRecord Schedule; };
+    struct FReady { FDueAction Action; FOGDirectorQueueKey Key; FOGWorldDirectorScheduleRecord Schedule; };
     int32 Processed=0;
     bool IdleRefreshed=false;
     while (Processed<Policy.MaxDueActionsPerPump)
     {
     TArray<FReady> Ready;
     TSet<FOGEntityId> Completed;
-    for (const auto& Action : DueActions)
+    FOGCanonicalReadStamp BeforeKeys;
+    TArray<FOGEntityId> Order;
+    if (!DueActions.IsEmpty() && Store.TryGetCanonicalReadStamp(BeforeKeys))
     {
-        bool bFound = false;
-        FOGWorldDirectorScheduleRecord Schedule;
-        if (!Store.TryReadWorldDirectorSchedule(Action.ScheduleId, bFound, Schedule, OutError)) return false;
+        Order.Reserve(DueActions.Num());
+        for (const auto& Action : DueActions) Order.Add(Action.ScheduleId);
+    }
+    auto ReadFull=[&](const FDueAction& Action,FOGWorldDirectorScheduleRecord& Schedule)
+    {
+        bool bFound=false;
+        if (!Store.TryReadWorldDirectorSchedule(Action.ScheduleId,bFound,Schedule,OutError)) return false;
         if (!bFound) { OutError = TEXT("Persisted due action references a missing Director schedule."); return false; }
-        if (Schedule.Status == FName(TEXT("completed")))
+        return true;
+    };
+    bool bChanged=false;
+    auto Observe=[&](const FDueAction& Action,const FOGDirectorQueueKey& Key,FOGWorldDirectorScheduleRecord* Original)
+    {
+        if (Key.Status == FName(TEXT("completed")))
         {
+            FOGWorldDirectorScheduleRecord Rejoined;
+            if (!Original && !ReadFull(Action,Rejoined)) return false;
+            const auto& Schedule=Original?*Original:Rejoined;
+            if (!Key.Matches(Schedule)) { bChanged=true; return true; }
             FOGWorldEvent Completion;
             if (!ValidateDueResolverBinding(Store,Schedule, Action.ResolverKey, Action.ScopeId, OutError) ||
                 !Director.ReadCanonicalCompletion(Schedule, State.CurrentWorldTick, Completion, OutError)) return false;
             Completed.Add(Action.ScheduleId);
         }
         if ((!Action.bDeferredUntilActive || bCanResolveDeferred) &&
-            (Schedule.Status == FName(TEXT("scheduled")) || Schedule.Status == FName(TEXT("active"))) &&
-            Schedule.bHasScheduledStartWorldTick && Schedule.ScheduledStartWorldTick <= State.CurrentWorldTick)
-        { FReady Entry; Entry.Action = Action; Entry.Schedule = Schedule; Ready.Add(Entry); }
+            (Key.Status == FName(TEXT("scheduled")) || Key.Status == FName(TEXT("active"))) &&
+            Key.bHasStart && Key.Start <= State.CurrentWorldTick)
+        {
+            // Only the earliest tick can supply this turn. Consequences can
+            // move any later work, so it must be observed again next turn.
+            if (!Ready.IsEmpty() && Key.Start>Ready[0].Key.Start) return true;
+            if (!Ready.IsEmpty() && Key.Start<Ready[0].Key.Start) Ready.Reset();
+            FReady Entry; Entry.Action=Action; Ready.Add(Entry);
+            Ready.Last().Key=Key;
+            if (Original) Ready.Last().Schedule=MoveTemp(*Original);
+        }
+        return true;
+    };
+    bool bProjected=false;
+    int32 Seen=0;
+    if (!Order.IsEmpty() && !Store.VisitDirectorQueueKeys(Order,[&](int32 Index,const FOGDirectorQueueKey& Key)
+    {
+        if (Index!=Seen || !Order.IsValidIndex(Index) || Key.ScheduleId!=Order[Index])
+        { OutError=TEXT("Director schedule key escaped its registered order."); return false; }
+        ++Seen;
+        return Observe(DueActions[Index],Key,nullptr);
+    },bProjected,OutError)) return false;
+    if (Seen!=(bProjected?Order.Num():0))
+    { OutError=TEXT("Director schedule key read did not cover the registered order."); return false; }
+    if (!bProjected)
+    {
+        // A store without a stable projection retains the original full
+        // schedule snapshot, including its exact pre-transaction provenance.
+        for (const auto& Action : DueActions)
+        {
+            FOGWorldDirectorScheduleRecord Schedule;
+            if (!ReadFull(Action,Schedule) || !Observe(Action,FOGDirectorQueueKey::From(Schedule),&Schedule)) return false;
+        }
+    }
+    // Equal authored keys retain the persisted due registry's registration
+    // order, including across restart. Random schedule IDs are identity only.
+    Ready.StableSort([](const FReady& A, const FReady& B)
+    {
+        if (A.Key.Start!=B.Key.Start) return A.Key.Start<B.Key.Start;
+        if (A.Key.ContentId!=B.Key.ContentId) return A.Key.ContentId.Value<B.Key.ContentId.Value;
+        return A.Key.Seed<B.Key.Seed;
+    });
+    if (bProjected)
+    {
+        if (!Ready.IsEmpty())
+        {
+            auto& Winner=Ready[0];
+            if (!ReadFull(Winner.Action,Winner.Schedule)) return false;
+            if (!Winner.Key.Matches(Winner.Schedule)) bChanged=true;
+        }
+        // Never retire registrations or charge a selection across a change
+        // between the order scan and its full pre-transaction proofs.
+        FOGCanonicalReadStamp AfterKeys;
+        if (!Store.TryGetCanonicalReadStamp(AfterKeys))
+        { OutError=TEXT("Director schedule selection lost its canonical read stamp."); return false; }
+        if (bChanged || AfterKeys!=BeforeKeys) return true;
     }
     if (!Completed.IsEmpty())
     {
@@ -620,15 +688,6 @@ bool FOGCanonicalClockRuntime::DrainDueActions(bool bCanResolveDeferred, FString
         DueActions.RemoveAll([&Completed](const FDueAction& Action) { return Completed.Contains(Action.ScheduleId); });
         if (!Save(State, LastUtcMilliseconds, OutError)) { DueActions = MoveTemp(Previous); return false; }
     }
-    // Equal authored keys retain the persisted due registry's registration
-    // order, including across restart. Random schedule IDs are identity only.
-    Ready.StableSort([](const FReady& A, const FReady& B)
-    {
-        if (A.Schedule.ScheduledStartWorldTick != B.Schedule.ScheduledStartWorldTick)
-            return A.Schedule.ScheduledStartWorldTick < B.Schedule.ScheduledStartWorldTick;
-        if (A.Schedule.ContentId != B.Schedule.ContentId) return A.Schedule.ContentId.ToString() < B.Schedule.ContentId.ToString();
-        return A.Schedule.ResolutionSeed < B.Schedule.ResolutionSeed;
-    });
     if (Ready.IsEmpty())
     {
         if (IdleRefreshed || !OnStrategicBoundary) break;

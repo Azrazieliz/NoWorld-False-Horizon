@@ -477,6 +477,8 @@ public:
     virtual const FString& GetDatabasePath() const override { return DatabasePath; }
 
 private:
+    virtual bool VisitDirectorQueueKeys(const TArray<FOGEntityId>&,
+        TFunctionRef<bool(int32,const FOGDirectorQueueKey&)>,bool&,FString&) const override;
     virtual bool PrepareStrategicDiscovery(int64,int64,bool,bool&,FString&) override;
     virtual bool ListStrategicChangesPage(FName,const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool ObserveStrategicWake(FName,const FOGEntityId&,int64,bool,FString&,
