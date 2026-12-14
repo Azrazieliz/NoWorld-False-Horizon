@@ -10,8 +10,10 @@
 #include "World/OGWorldModeInterfaces.h"
 #include "World/OGEcologySourceProvider.h"
 #include "Content/OGDefinitionLibrary.h"
+#include "World/OGWorldExplorationFocus.h"
 #include "OGStartingRegionPresentation.generated.h"
 
+struct FOGNativeWorldField;
 class UCameraComponent;
 class UHierarchicalInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
@@ -649,6 +651,8 @@ public:
     bool IsFoundationPauseMenuOpen() const { return bFoundationPauseMenuOpen; }
     bool IsFoundationWorldInputAllowed() const;
     FString ReadHarvestPrompt() const;
+    FString ReadExplorationPrompt(FOGExplorationFocus& Out) const;
+    void TriggerExplorationFromHud(const FOGExplorationFocus& Presented);
     FString ReadHarvestFeedback() const;
     void RefreshFoundationInputState();
     void CancelSuspendedWorldInput();
@@ -1210,6 +1214,7 @@ public:
     TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedContextPawn;
     TWeakObjectPtr<AActor> PresentedContextActor;
     bool bPresentedHarvest = false;
+    FOGExplorationFocus PresentedExploration;
     int32 WorldMinimapRadiusCm=6000; // View preference only; no discovery or teleport.
     TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedPartyPawn;
     bool AllowsWorldGameplayInput() const
@@ -1320,6 +1325,13 @@ private:
     TObjectPtr<class UOGMobileSettingsOverlay> MobileSettingsOverlay;
     bool SynchronizeMobileSettingsOverlay(const AOGWorldPrototypeCharacter* Character, bool bShowSettingsShortcut,bool bTitleCaption=false);
 
+    TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedFieldPawn;
+    FOGEntityId PresentedJournalOwner;
+    bool bPresentedFromPause=false;
+    FString FieldMenuNotice;
+    void DrawFieldMenu(AOGWorldPrototypeCharacter& Character,const FOGNativeWorldField& Field,
+        FLinearColor Surface,FLinearColor Ink,FLinearColor Subtle);
+    void OpenFieldMenuDestination(AOGWorldPrototypeCharacter& Character,bool bJournal,bool bFromPause);
     void DrawGamePolygon(const TArray<FVector2D>& Points, FLinearColor Color);
     void DrawGamePanel(FLinearColor Fill, float X, float Y, float W, float H);
     void DrawGameText(const FString& Text, float X, float Y, float Height, FLinearColor Color, float MaxWidth = 0);

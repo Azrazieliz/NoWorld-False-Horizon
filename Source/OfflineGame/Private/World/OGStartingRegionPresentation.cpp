@@ -9,8 +9,10 @@
 #include "UI/OGNativeBattleWidget.h"
 #include "UI/OGNativeUiContent.h"
 #include "UI/OGNativeExplorationProjection.h"
+#include "UI/OGNativeWorldField.h"
 #include "UI/OGNativeVoiceLanguageWidget.h"
 #include "World/OGEcologyHarvest.h"
+#include "World/OGWorldExplorationFocus.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "HAL/FileManager.h"
@@ -4080,6 +4082,12 @@ void AOGWorldPrototypeCharacter::InteractPressed()
         return;
     }
     if (EcologyHarvest && EcologyHarvest->TryHarvestFromView()) return;
+    FOGExplorationFocus Focus;
+    if (!ReadExplorationPrompt(Focus).IsEmpty())
+    {
+        TriggerExplorationFromHud(Focus);
+        return;
+    }
     if (AActor* Interactable = FindBestInteractable())
     {
         TriggerContextActorFromHud(Interactable);
@@ -9241,7 +9249,11 @@ void AOGWorldPresentationHud::DrawHUD()
     PresentedContextPawn.Reset();
     PresentedContextActor.Reset();
     bPresentedHarvest = false;
+    PresentedExploration = {};
     PresentedPartyPawn.Reset();
+    PresentedFieldPawn.Reset();
+    PresentedJournalOwner={};
+    bPresentedFromPause=false;
     ObserveSaveReviews();
     RefreshLifeContinuity();
     RestoreHistoryFocus();
@@ -9417,142 +9429,12 @@ void AOGWorldPresentationHud::DrawHUD()
     const bool bWorldSurface =
         FoundationSurface == FName(TEXT("world"));
 
-    const float MenuWidth = 42.0f * Scale;
-    const float MenuHeight = 39.0f * Scale;
-    const float MenuX = Canvas->ClipX - MenuWidth - 24.0f * Scale;
-    const float MenuY = 22.0f * Scale;
-    // Gate10-style obsidian/silver circlets, rather than square settings,
-    // pause or Ruler blocks. Keep the Foundation's true touch hitboxes.
-    auto DrawGothicWorldUtility=[&](float X,float Y,float W,float H,
-                                   const FString& Glyph)
+    const FOGNativeWorldField Field(MobileSettingsOverlay.Get(),Canvas->ClipX,Canvas->ClipY);
+    if (!bPauseOpen) FieldMenuNotice.Reset();
+    if (bWorldSurface && !bSettingsOpen && Character)
     {
-        const FVector2D Center(X+W*.5f,Y+H*.5f);
-        const float Radius=FMath::Min(W,H)*.49f;
-        Canvas->K2_DrawPolygon(nullptr,Center,FVector2D(Radius,Radius),32,
-            FLinearColor(.007f,.006f,.012f,.94f));
-        for(int32 Step=0;Step<32;++Step)
-        {
-            const float A=Step*2.f*PI/32.f;
-            const float B=(Step+1)*2.f*PI/32.f;
-            DrawLine(Center.X+FMath::Cos(A)*Radius,
-                     Center.Y+FMath::Sin(A)*Radius,
-                     Center.X+FMath::Cos(B)*Radius,
-                     Center.Y+FMath::Sin(B)*Radius,
-                     FLinearColor(.69f,.64f,.77f,.9f),1.45f);
-        }
-        DrawLine(Center.X,Center.Y-Radius*1.17f,
-                 Center.X,Center.Y-Radius*.83f,
-                 FLinearColor(.78f,.68f,.87f,.94f),1.3f);
-        DrawFoundationText(Glyph,MainText,X+W*.34f,Y+H*.21f,
-                           nullptr,.49f*Scale,false);
-    };
-    DrawGothicWorldUtility(MenuX,MenuY,MenuWidth,MenuHeight,
-        bSettingsOpen ? TEXT("X") : TEXT("S"));
-    AddFoundationHitBox(
-        FVector2D(MenuX, MenuY),
-        FVector2D(MenuWidth, MenuHeight),
-        FName(TEXT("OG.Settings.Toggle")),
-        true,
-        100);
-
-    const float PauseWidth = 42.0f * Scale;
-    const float PauseX = MenuX - PauseWidth - 10.0f * Scale;
-    if (bWorldSurface && !bSettingsOpen)
-    {
-        DrawGothicWorldUtility(PauseX,MenuY,PauseWidth,MenuHeight,
-            bPauseOpen ? TEXT(">") : TEXT("II"));
-        AddFoundationHitBox(
-            FVector2D(PauseX, MenuY),
-            FVector2D(PauseWidth, MenuHeight),
-            FName(TEXT("OG.Pause.Toggle")),
-            true,
-            100);
-
-        const float RulerWidth = 42.0f * Scale;
-        const float RulerX = PauseX - RulerWidth - 10.0f * Scale;
-        DrawGothicWorldUtility(RulerX,MenuY,RulerWidth,MenuHeight,
-            TEXT("R"));
-        AddFoundationHitBox(
-            FVector2D(RulerX, MenuY),
-            FVector2D(RulerWidth, MenuHeight),
-            FName(TEXT("OG.World.Ruler")),
-            true,
-            100);
-    }
-
-    if (bWorldSurface &&
-        bPauseOpen && !bSettingsOpen && Character)
-    {
-        DrawRect(
-            FLinearColor(0.0f, 0.0f, 0.0f, 0.66f),
-            0.0f,
-            0.0f,
-            Canvas->ClipX,
-            Canvas->ClipY);
-        const float PausePanelW =
-            FMath::Min(520.0f * Scale, Canvas->ClipX * 0.82f);
-        const float PausePanelH = 260.0f * Scale;
-        const float PausePanelX =
-            (Canvas->ClipX - PausePanelW) * 0.5f;
-        const float PausePanelY =
-            (Canvas->ClipY - PausePanelH) * 0.5f;
-        DrawRect(
-            Panel,
-            PausePanelX,
-            PausePanelY,
-            PausePanelW,
-            PausePanelH);
-        DrawFoundationText(
-            TEXT("PAUSED"),
-            MainText,
-            PausePanelX + 28.0f * Scale,
-            PausePanelY + 24.0f * Scale,
-            nullptr,
-            0.92f * Scale,
-            false);
-
-        const float PauseButtonW = PausePanelW - 56.0f * Scale;
-        const float PauseButtonH = 44.0f * Scale;
-        const float PauseButtonX = PausePanelX + 28.0f * Scale;
-        float PauseButtonY = PausePanelY + 78.0f * Scale;
-        auto PauseAction =
-            [&](const FString& Label, FName Name)
-            {
-                DrawRect(
-                    Button,
-                    PauseButtonX,
-                    PauseButtonY,
-                    PauseButtonW,
-                    PauseButtonH);
-                DrawFoundationText(
-                    Label,
-                    MainText,
-                    PauseButtonX + 14.0f * Scale,
-                    PauseButtonY + 10.0f * Scale,
-                    nullptr,
-                    0.62f * Scale,
-                    false);
-                AddFoundationHitBox(
-                    FVector2D(PauseButtonX, PauseButtonY),
-                    FVector2D(PauseButtonW, PauseButtonH),
-                    Name,
-                    true,
-                    115);
-                PauseButtonY += 54.0f * Scale;
-            };
-
-        PauseAction(TEXT("Resume"), FName(TEXT("OG.Pause.Resume")));
-        PauseAction(
-            TEXT("Profile / Settings"),
-            FName(TEXT("OG.Pause.Settings")));
-        PauseAction(
-            FString::Printf(
-                TEXT("Privacy / SFW: %s"),
-                Character->GetSfwPresentation()
-                    ? TEXT("On")
-                    : TEXT("Off")),
-            FName(TEXT("OG.Settings.SFW")));
-        return;
+        DrawFieldMenu(*Character,Field,Panel,MainText,SubText);
+        if (bPauseOpen) return;
     }
 
     if (bSettingsOpen && Character)
@@ -9574,6 +9456,9 @@ void AOGWorldPresentationHud::DrawHUD()
             (Canvas->ClipY - PanelHeight) * 0.5f;
 
         DrawGamePanel(Panel, PanelX, PanelY, PanelWidth, PanelHeight);
+        DrawGameButton(TEXT("Back"),TEXT("OG.Settings.Toggle"),
+            PanelX+PanelWidth-Field.MenuWidth-14.f*Scale,PanelY+12.f*Scale,
+            Field.MenuWidth,Field.MenuHeight,false,true,119);
         DrawFoundationText(
             TEXT("SETTINGS"),
             MainText,
@@ -10088,13 +9973,14 @@ void AOGWorldPresentationHud::DrawHUD()
 
     if (Character)
     {
-        if (auto* Combat = Character->FindComponentByClass<UOGDiagnosticCombatComponent>())
+        if (auto* Combat = AreFoundationDebugFixturesEnabled()
+            ? Character->FindComponentByClass<UOGDiagnosticCombatComponent>() : nullptr)
         {
             FString Status = Combat->GetStatus();
             if (Status.StartsWith(TEXT("Training:"))) Status.Reset();
             const bool bNarrow = Canvas->ClipX < Canvas->ClipY;
             DrawFoundationText(Status.Left(bNarrow ? 28 : 80), MainText, Canvas->ClipX * .25f,
-                bNarrow ? Canvas->ClipY * .20f : MenuY + MenuHeight + 12.0f * Scale,
+                bNarrow ? Canvas->ClipY * .20f : Field.Top + Field.MenuHeight + 12.0f * Scale,
                 nullptr, .45f * Scale);
         }
         // Knowledge-safe navigation: a compass is always legitimate because
@@ -10115,9 +10001,10 @@ void AOGWorldPresentationHud::DrawHUD()
                         : TEXT("W");
         // Frozen Gate10 World HUD: circular, user-knowledge-only minimap in
         // the upper LEFT, no detached square compass box or on-HUD quest.
-        const float MiniX = 25.0f * Scale;
-        const float MiniY = 25.0f * Scale;
-        const float MiniSize = 157.0f * Scale;
+        const float MiniX=Field.Left;
+        const float MiniY=Field.Top;
+        const float MiniSize=Field.MapSize;
+        const float MapScale=MiniSize/157.f;
         const float MiniCenterX = MiniX + MiniSize * 0.5f;
         const float MiniCenterY = MiniY + MiniSize * 0.5f;
         const float MiniRadius = MiniSize * .48f;
@@ -10127,7 +10014,7 @@ void AOGWorldPresentationHud::DrawHUD()
             FLinearColor(.005f,.006f,.012f,.74f));
         for (int32 Ring = 0; Ring < 2; ++Ring)
         {
-            const float Radius = MiniRadius - Ring * 5.f * Scale;
+            const float Radius = MiniRadius - Ring * 5.f * MapScale;
             const FLinearColor Stroke = Ring == 0
                 ? FLinearColor(.77f,.66f,.40f,.87f)
                 : FLinearColor(.38f,.37f,.42f,.67f);
@@ -10145,8 +10032,8 @@ void AOGWorldPresentationHud::DrawHUD()
         for (int32 Mark=0; Mark<12; ++Mark)
         {
             const float Angle = Mark * 2.f*PI/12.f;
-            const float Outer = MiniRadius-2.f*Scale;
-            const float Inner = Outer-(Mark%3==0 ? 9.f:5.f)*Scale;
+            const float Outer = MiniRadius-2.f*MapScale;
+            const float Inner = Outer-(Mark%3==0 ? 9.f:5.f)*MapScale;
             DrawLine(MiniCenterX+FMath::Cos(Angle)*Inner,
                 MiniCenterY+FMath::Sin(Angle)*Inner,
                 MiniCenterX+FMath::Cos(Angle)*Outer,
@@ -10155,10 +10042,10 @@ void AOGWorldPresentationHud::DrawHUD()
         }
         // The labels and the actual movement samples use the same fixed
         // North-up basis. Camera facing is represented by the central arrow.
-        DrawGameText(TEXT("N"),MiniCenterX-5.f*Scale,MiniY+8.f*Scale,10.f*Scale,MainText);
-        DrawGameText(TEXT("E"),MiniX+MiniSize-14.f*Scale,MiniCenterY-5.f*Scale,10.f*Scale,SubText);
-        DrawGameText(TEXT("S"),MiniCenterX-5.f*Scale,MiniY+MiniSize-15.f*Scale,10.f*Scale,SubText);
-        DrawGameText(TEXT("W"),MiniX+5.f*Scale,MiniCenterY-5.f*Scale,10.f*Scale,SubText);
+        DrawGameText(TEXT("N"),MiniCenterX-5.f*MapScale,MiniY+8.f*MapScale,10.f*MapScale,MainText);
+        DrawGameText(TEXT("E"),MiniX+MiniSize-14.f*MapScale,MiniCenterY-5.f*MapScale,10.f*MapScale,SubText);
+        DrawGameText(TEXT("S"),MiniCenterX-5.f*MapScale,MiniY+MiniSize-15.f*MapScale,10.f*MapScale,SubText);
+        DrawGameText(TEXT("W"),MiniX+5.f*MapScale,MiniCenterY-5.f*MapScale,10.f*MapScale,SubText);
 
         const FVector CharacterLocation =
             Character->GetActorLocation();
@@ -10171,23 +10058,23 @@ void AOGWorldPresentationHud::DrawHUD()
         {
             FVector2D Point;
             if (!FOGNativeExplorationProjection::ProjectKnownSample(Samples[I],CurrentMapPoint,Center,
-                MiniRadius-16.f*Scale,WorldMinimapRadiusCm,Point)) continue;
+                MiniRadius-16.f*MapScale,WorldMinimapRadiusCm,Point)) continue;
             const float Age=Samples.Num()>1?static_cast<float>(I)/static_cast<float>(Samples.Num()-1):1.f;
-            const float Size=FMath::Lerp(2.f,3.8f,Age)*Scale;
+            const float Size=FMath::Lerp(2.f,3.8f,Age)*MapScale;
             DrawRect(FLinearColor(.67f,.68f,.78f,FMath::Lerp(.30f,.93f,Age)),
                 Point.X-Size*.5f,Point.Y-Size*.5f,Size,Size);
         }
 
         const FVector2D Forward=FOGNativeExplorationProjection::NorthUpHeading(CompassYaw);
         const FVector2D Right(-Forward.Y,Forward.X);
-        const FVector2D Tip=Center+Forward*11.f*Scale;
-        const FVector2D Back=Center-Forward*5.f*Scale;
-        const FVector2D Left=Back-Right*5.f*Scale,RightPoint=Back+Right*5.f*Scale;
-        DrawLine(Tip.X,Tip.Y,Left.X,Left.Y,MainText,2.1f*Scale);
-        DrawLine(Tip.X,Tip.Y,RightPoint.X,RightPoint.Y,MainText,2.1f*Scale);
-        DrawLine(Left.X,Left.Y,RightPoint.X,RightPoint.Y,MainText,1.4f*Scale);
+        const FVector2D Tip=Center+Forward*11.f*MapScale;
+        const FVector2D Back=Center-Forward*5.f*MapScale;
+        const FVector2D Left=Back-Right*5.f*MapScale,RightPoint=Back+Right*5.f*MapScale;
+        DrawLine(Tip.X,Tip.Y,Left.X,Left.Y,MainText,2.1f*MapScale);
+        DrawLine(Tip.X,Tip.Y,RightPoint.X,RightPoint.Y,MainText,2.1f*MapScale);
+        DrawLine(Left.X,Left.Y,RightPoint.X,RightPoint.Y,MainText,1.4f*MapScale);
         DrawGameText(FString::Printf(TEXT("%s · %d m"),Cardinal,WorldMinimapRadiusCm/100),
-            MiniX+8.f*Scale,MiniY+MiniSize+4.f*Scale,12.f*Scale,MainText,MiniSize-16.f*Scale);
+            MiniX+8.f*MapScale,MiniY+MiniSize+4.f*MapScale,18.f*MapScale,MainText,MiniSize-16.f*MapScale);
         AddFoundationHitBox(FVector2D(MiniX,MiniY),FVector2D(MiniSize,MiniSize),
             TEXT("OG.World.MinimapRange"),true,101);
 
@@ -10305,14 +10192,8 @@ void AOGWorldPresentationHud::DrawHUD()
 
             // Approved upper-right: exactly two compact companion/QTE tabs,
             // not tall character placeholders swallowing world visibility.
-            const float ShortSide = FMath::Min(Canvas->ClipX,Canvas->ClipY);
-            const float CardW = FMath::Min(238.f*Scale,ShortSide*.28f);
-            const float CardH = FMath::Min(64.f*Scale,ShortSide*.085f);
-            const float CardX =
-                Canvas->ClipX - CardW - 24.0f * Scale;
-            const float CardY =
-                MenuY + MenuHeight + 20.0f * Scale +
-                PartyDisplayIndex * (CardH + 12.0f * Scale);
+            const float CardW=Field.PartyWidth, CardH=Field.PartyHeight;
+            const float CardX=Field.Right-CardW, CardY=Field.PartyY(PartyDisplayIndex);
             const bool bAvailable =
                 Character->IsPartySlotAvailableForHud(SlotIndex);
             const bool bQteReady =
@@ -10355,24 +10236,14 @@ void AOGWorldPresentationHud::DrawHUD()
 
                 if (bQteReady)
                 {
-                    const float QteW = 42.0f * Scale;
-                    DrawRect(
-                        FLinearColor(0.20f, 0.23f, 0.28f, 0.96f),
-                        CardX - QteW - 8.0f * Scale,
-                        CardY,
-                        QteW,
-                        CardH);
-                    DrawFoundationText(
-                        TEXT("QTE"),
-                        MainText,
-                        CardX - QteW + 17.0f * Scale,
-                        CardY + 17.0f * Scale,
-                        nullptr,
-                        0.58f * Scale,
-                        false);
+                    const float QteW=CardH;
+                    const float QteX=CardX-QteW-Field.MenuGap;
+                    DrawGamePanel(FLinearColor(.20f,.23f,.28f,.96f),QteX,CardY,QteW,CardH);
+                    DrawGameText(TEXT("QTE"),QteX+QteW*.1f,CardY+CardH*.33f,
+                        CardH*.30f,MainText,QteW*.82f);
                     AddFoundationHitBox(
                         FVector2D(
-                            CardX - QteW - 8.0f * Scale,
+                            QteX,
                             CardY),
                         FVector2D(QteW, CardH),
                         FName(*FString::Printf(
@@ -10842,19 +10713,22 @@ void AOGWorldPresentationHud::DrawHUD()
         }
 
         const FString Harvest = Character->ReadHarvestPrompt();
+        const FString FocusPrompt = Harvest.IsEmpty()
+            ? Character->ReadExplorationPrompt(PresentedExploration) : Harvest;
+        if (FocusPrompt.IsEmpty()) PresentedExploration = {};
         const FString ContextFeedback = Character->ReadContextFeedback();
         const FString HarvestFeedback = ContextFeedback.IsEmpty() ? Character->ReadHarvestFeedback() : ContextFeedback;
         if (!HarvestFeedback.IsEmpty())
             DrawGameText(HarvestFeedback, Canvas->ClipX * .32f, Canvas->ClipY * .67f, 18.f * Scale,
                 MainText, Canvas->ClipX * .5f);
-        if (!Harvest.IsEmpty())
+        if (!FocusPrompt.IsEmpty())
         {
             const FVector2D At(Canvas->ClipX * .5f - 125.f * Scale, Canvas->ClipY * .72f);
             const FVector2D Size(250.f * Scale, 56.f * Scale);
             DrawGamePanel(Button, At.X, At.Y, Size.X, Size.Y);
-            DrawGameText(Harvest, At.X + 12.f * Scale, At.Y + 12.f * Scale, 23.f * Scale, MainText, Size.X - 24.f * Scale);
+            DrawGameText(FocusPrompt, At.X + 12.f * Scale, At.Y + 12.f * Scale, 23.f * Scale, MainText, Size.X - 24.f * Scale);
             PresentedContextPawn = Character;
-            bPresentedHarvest = true;
+            bPresentedHarvest = !Harvest.IsEmpty();
             AddFoundationHitBox(At, Size, TEXT("OG.World.Interact"), true, 118);
         }
         else if (AActor* Interactable = Character->GetContextInteractableForHud())
@@ -11621,6 +11495,13 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (!Character) return; // the remaining actor controls require a live pawn
 
+    if (BoxName==TEXT("OG.Field.Ruler") || BoxName==TEXT("OG.Pause.Ruler") ||
+        BoxName==TEXT("OG.Pause.Journal"))
+    {
+        OpenFieldMenuDestination(*Character,BoxName==TEXT("OG.Pause.Journal"),BoxName!=TEXT("OG.Field.Ruler"));
+        return;
+    }
+
     if (BoxName == FName(TEXT("OG.World.Ruler")))
     {
         Character->SetFoundationSettingsOpen(false);
@@ -11906,6 +11787,8 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         if (FoundationSurface == TEXT("world") && PresentedContextPawn.Get() == Character)
         {
             if (bPresentedHarvest) Character->TriggerHarvestFromHud();
+            else if (PresentedExploration.WasPresented())
+                Character->TriggerExplorationFromHud(PresentedExploration);
             else Character->TriggerContextActorFromHud(PresentedContextActor.Get());
         }
         return;

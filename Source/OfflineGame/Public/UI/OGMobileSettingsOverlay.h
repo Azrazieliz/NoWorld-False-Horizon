@@ -18,6 +18,8 @@ class UOGMobileSettingsOverlay : public UUserWidget
     GENERATED_BODY()
 
 public:
+    /** Project the actual laid-out SafeZone child into the HUD canvas, not Slate units. */
+    bool ReadSafeCanvas(const FVector2D& Viewport, FVector2D& OutMin, FVector2D& OutMax) const;
     void UpdatePresentation(bool bShowSettings, const FOGSemanticCaptionProjection& Caption, bool bOnTitle=false);
 
 protected:

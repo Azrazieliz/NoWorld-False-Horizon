@@ -41,7 +41,10 @@ bool AOGWorldPresentationHud::SynchronizeMobileSettingsOverlay(const AOGWorldPro
             Caption=Gate12NativeRulerWidget->ReadLobbyCaption();
     }
 
-    if ((!bShowSettingsShortcut && !Caption.bVisible) || !PlayerOwner || !PlayerOwner->IsLocalController() || !PlayerOwner->GetLocalPlayer())
+    // A hit-transparent, empty SafeZone remains the canvas layout witness when
+    // captions stop. Do not mount/unmount or move controls when speech changes.
+    const bool bMeasureField=!bTitleCaption && !bInteractionMenuOpen && FoundationSurface==TEXT("world");
+    if ((!bShowSettingsShortcut && !Caption.bVisible && !bMeasureField) || !PlayerOwner || !PlayerOwner->IsLocalController() || !PlayerOwner->GetLocalPlayer())
     {
         if (MobileSettingsOverlay && MobileSettingsOverlay->IsInViewport())
             MobileSettingsOverlay->RemoveFromParent();

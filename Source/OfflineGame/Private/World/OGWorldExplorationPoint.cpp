@@ -26,11 +26,17 @@ void UOGWorldExplorationPoint::BeginPlay()
     }
 }
 void UOGWorldExplorationPoint::Entered(UPrimitiveComponent*,AActor* Actor,UPrimitiveComponent*,int32,bool,const FHitResult&)
-{ if (bActivateOnOverlap) ActivateFor(Actor); }
+{
+    if (const auto* Pawn=Cast<APawn>(Actor); Pawn && Pawn->IsPlayerControlled())
+    { Review={}; ++ContactRevision; }
+    if (bActivateOnOverlap) ActivateFor(Actor);
+}
 
 void UOGWorldExplorationPoint::Departed(UPrimitiveComponent*,AActor* Actor,UPrimitiveComponent*,int32)
 {
     if (!IsValid(Actor) || !IsRegistered() || IsOverlappingActor(Actor) || !GetWorld()) return;
+    if (const auto* Pawn=Cast<APawn>(Actor); Pawn && Pawn->IsPlayerControlled())
+    { Review={}; ++ContactRevision; }
     const FVector Local=GetComponentTransform().InverseTransformPosition(Actor->GetActorLocation()); const FVector Extent=GetUnscaledBoxExtent();
     if (FMath::Abs(Local.X)<=Extent.X && FMath::Abs(Local.Y)<=Extent.Y && FMath::Abs(Local.Z)<=Extent.Z) return;
     auto* Game=GetWorld()->GetGameInstance(); auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;

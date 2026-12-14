@@ -69,6 +69,30 @@ void UOGMobileSettingsOverlay::NativeOnInitialized()
     CaptionPanel->SetContent(CaptionLine);
 }
 
+bool UOGMobileSettingsOverlay::ReadSafeCanvas(const FVector2D& Viewport,
+    FVector2D& OutMin, FVector2D& OutMax) const
+{
+    if (!IsInViewport() || !IsVisible() || !SafeCanvas || Viewport.X<=0. || Viewport.Y<=0.) return false;
+    const auto& Outer=GetCachedGeometry();
+    const auto& Inner=SafeCanvas->GetCachedGeometry();
+    const FVector2D Root=Outer.GetLocalSize(), Safe=Inner.GetLocalSize();
+    if (Root.ContainsNaN() || Safe.ContainsNaN() || Root.X<=0. || Root.Y<=0. || Safe.X<=0. || Safe.Y<=0.)
+        return false;
+    // During rotation the previous Slate frame may describe the opposite orientation.
+    // Mapping widget-local corners through the same root also cancels the UMG DPI curve.
+    const FVector2D Ratio=Viewport/Root;
+    if (Ratio.ContainsNaN() || !FMath::IsNearlyEqual(Ratio.X,Ratio.Y,.02*FMath::Max(Ratio.X,Ratio.Y)))
+        return false;
+    const FVector2D Low=FVector2D(Outer.AbsoluteToLocal(Inner.LocalToAbsolute(FVector2D::ZeroVector)))*Ratio;
+    const FVector2D High=FVector2D(Outer.AbsoluteToLocal(Inner.LocalToAbsolute(Safe)))*Ratio;
+    if (Low.ContainsNaN() || High.ContainsNaN() || Low.X < -1. || Low.Y < -1. ||
+        High.X>Viewport.X+1. || High.Y>Viewport.Y+1. ||
+        High.X-Low.X<Viewport.X*.5 || High.Y-Low.Y<Viewport.Y*.5) return false;
+    OutMin={FMath::Max(0.,Low.X), FMath::Max(0.,Low.Y)};
+    OutMax={FMath::Min(Viewport.X,High.X), FMath::Min(Viewport.Y,High.Y)};
+    return true;
+}
+
 void UOGMobileSettingsOverlay::NativeDestruct()
 {
     if (SettingsFrame) SettingsFrame->SetVisibility(ESlateVisibility::Collapsed);
