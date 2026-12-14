@@ -423,6 +423,7 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
 
     FOGEntityId Ruler, Unit;
     FString Source;
+    int64 SelectedOccupation=-1;
     if (!Generator->ResolveEcologyHit(Hit, Source, Feedback)) return true;
     if (Definition->SurveySites.Contains(Source) || Source.StartsWith(TEXT("ecology:constructed/"),ESearchCase::CaseSensitive))
     {
@@ -432,6 +433,7 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
         FOGEcologySourceState State;
         bool bKnown = false;
         if (!State.Read(Store, Source, Feedback) || !State.IsKnownTo(Store, Ruler, Core->GetCanonicalWorldTick(), bKnown, Feedback)) return true;
+        if (State.IsQuantified()) SelectedOccupation=State.OccupationEpoch;
         FString Unmet;
         if (!Definition->ReadSourceQualification(Store,Source,Ruler,Unit,Core->GetCanonicalWorldTick(),!bKnown,Unmet,Feedback,Core->GetOptionalPackageHost())) return true;
         if (!Unmet.IsEmpty()) { Feedback=Unmet; return true; }
@@ -451,7 +453,7 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
     if (Definition->bDirectCollection)
     {
         const FString DisplayName = Definition->DisplayName.ToString();
-        const FOGEcologyPhysicalContactAuthority Contact;
+        const FOGEcologyPhysicalContactAuthority Contact(Hit,SelectedOccupation);
         if (Generator->CommitEcologyHarvest(Source, *Definition, Ruler, Unit, RequestId, Contact, Feedback))
             Feedback = TEXT("Harvested ") + DisplayName;
         return true;
@@ -477,6 +479,7 @@ bool UOGEcologyHarvestComponent::TryHarvest(const FHitResult& Hit)
     ActiveDefinition = Definition;
     TargetProviderActor = Hit.GetActor();
     PendingSource = MoveTemp(Source);
+    PendingOccupation = SelectedOccupation;
     PendingOwner = Ruler;
     PendingUnit = Unit;
     Request = RequestId;
@@ -502,6 +505,7 @@ void UOGEcologyHarvestComponent::OnSourceContact(FName Action, FName MotionId)
         Library->Resolve(UOGEcologyHarvestDefinition::SystemId(), Definition->DefinitionId) == Definition &&
         CanHarvest(*Definition, Owner, Unit, Feedback) && Owner == PendingOwner && Unit == PendingUnit;
     bool bContact = false;
+    FHitResult ContactHit;
     if (bAuthorized)
     {
         TMap<TWeakObjectPtr<USkeletalMeshComponent>, FVector> Current;
@@ -518,6 +522,7 @@ void UOGEcologyHarvestComponent::OnSourceContact(FName Action, FName MotionId)
             if (FVector::DistSquared(GetOwner()->GetActorLocation(), Hit.ImpactPoint) <= FMath::Square(Definition->ReachCm) &&
                 Generator->ResolveEcologyHit(Hit, Source, Feedback) && Source == PendingSource)
             {
+                ContactHit = Hit;
                 bContact = true;
                 break;
             }
@@ -528,7 +533,7 @@ void UOGEcologyHarvestComponent::OnSourceContact(FName Action, FName MotionId)
     if (bContact)
     {
         const FString DisplayName = Definition->DisplayName.ToString();
-        const FOGEcologyPhysicalContactAuthority Contact;
+        const FOGEcologyPhysicalContactAuthority Contact(ContactHit,PendingOccupation);
         bSettled = Generator->CommitEcologyHarvest(PendingSource, *Definition, Owner, Unit, Request, Contact, Feedback);
         if (bSettled) Feedback = TEXT("Harvested ") + DisplayName;
     }
@@ -577,6 +582,7 @@ void UOGEcologyHarvestComponent::ClearPending()
     ActiveDefinition.Reset();
     PriorSockets.Reset();
     PendingSource.Reset();
+    PendingOccupation=-1;
     SetComponentTickEnabled(false);
 }
 

@@ -839,7 +839,7 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         ExactAdmission=Perspective; ContentSystems.AddUnique(FName(*System));
     }
     if (!Admission.Project(Perspective,D.Perspective==EOGIntelligencePerspective::WorldAuthor,ContentSystems,
-        Tick,D.MaximumContextContent,Content,ContentComplete,Error,ContentConsumers,ExactAdmission)) return false;
+        Tick,D.MaximumContextContent,Content,ContentComplete,Error,ContentConsumers,ExactAdmission,D.MaximumContextFacts)) return false;
     if (ExactAdmission.IsValid())
     {
         // A withdrawal or revision makes the earlier opportunity stale; never
@@ -966,7 +966,8 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
             {
                 const auto Item=Value->AsObject();
                 if (Item->GetStringField(TEXT("definition_system"))!=Slot.DefinitionSystem.ToString() ||
-                    (Slot.bFromCausalAdmissionOnly && Item->GetStringField(TEXT("availability_receipt_id"))!=Event.EventId.ToString())) continue;
+                    (Slot.bFromCausalAdmissionOnly && (D.Perspective!=EOGIntelligencePerspective::WorldAuthor ||
+                        Item->GetStringField(TEXT("availability_receipt_id"))!=Event.EventId.ToString()))) continue;
                 bool Matches=true;
                 for (FName Tag:Slot.RequiredSemanticTags)
                     if (!Item->GetArrayField(TEXT("semantic_tags")).ContainsByPredicate([&](const auto& T){return T->AsString()==Tag.ToString();})) Matches=false;

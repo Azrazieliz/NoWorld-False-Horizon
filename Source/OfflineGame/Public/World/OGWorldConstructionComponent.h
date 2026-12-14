@@ -11,6 +11,7 @@ class UOGWorldSurfaceComponent;
 class UOGWorldSimulationLocationComponent;
 class UOGGameCoreSubsystem;
 struct FStreamableHandle;
+struct FOGEcologyActivity;
 
 UENUM(BlueprintType)
 enum class EOGWorldConstructionResidency : uint8 { Inactive, Waiting, Loading, SemanticOnly, Ready, Unavailable, Realizing };
@@ -57,6 +58,9 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 private:
+    friend struct FOGEcologyActivity;
+    bool ProbeEcologyHabitat(const FOGEntityId& Parent,const FVector& Position,bool Water,
+        FHitResult& Hit,double& Depth) const;
     UPROPERTY(Transient) TObjectPtr<UOGWorldConstructionDefinition> Definition;
     UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> Meshes;
     UPROPERTY(Transient) TArray<TObjectPtr<UOGWorldSimulationLocationComponent>> Frames;
@@ -75,6 +79,9 @@ private:
     EPreparation Preparation=EPreparation::None;
     TMap<FName,int32> MeshGroups;
     TMap<FOGEntityId,int32> NativeNodeIndices;
+    /** One native body or surface slot per existing frame. Avoid probing
+     * every instance in a region for each moving ecological contact. */
+    TArray<int32> SupportIndices;
     int32 NextNode=0,NextFrame=0,NextMesh=0,NextEcologyNode=0;
     bool bRefresh=false,bStarting=false,bClearing=false;
     void ObserveRuntime();

@@ -2,6 +2,7 @@
 #include "OGWorldCatchment.h"
 #include "World/OGPackagedEcologySource.h"
 #include "World/OGEcologyHarvest.h"
+#include "World/OGEcologyActivity.h"
 #include "Engine/World.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGWorldSurfaceComponent.h"
@@ -54,7 +55,8 @@ void UOGWorldConstructionComponent::ClearNative()
     if (bClearing) return;
     TGuardValue<bool> Guard(bClearing,true);
     ++LoadGeneration;
-    Preparation=EPreparation::None; MeshGroups.Reset(); NativeNodeIndices.Reset(); NextNode=NextFrame=NextMesh=NextEcologyNode=0;
+    Preparation=EPreparation::None; MeshGroups.Reset(); NativeNodeIndices.Reset(); SupportIndices.Reset();
+    NextNode=NextFrame=NextMesh=NextEcologyNode=0;
     PrimaryComponentTick.TickInterval=0.1f;
     if (Loading) { Loading->CancelHandle(); Loading.Reset(); }
     auto RetainedSource=MoveTemp(Source);
@@ -267,6 +269,7 @@ bool UOGWorldConstructionComponent::PrepareNode(const FOGConstructedWorldNode& N
     const uint64 Generation=LoadGeneration;
     const auto Location=Node.LocationId;
     const auto Transform=Node.PhysicalFrame();
+    int32 SupportIndex=INDEX_NONE;
     auto* Owner=GetOwner();
     const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
     if (!Archetype) { Error=TEXT("The original geographic constituent is absent."); return false; }
@@ -315,6 +318,7 @@ bool UOGWorldConstructionComponent::PrepareNode(const FOGConstructedWorldNode& N
         { Error=TEXT("Native geographic instances lost their canonical identity mapping."); return false; }
         InstanceLocations[Group].Add(Location);
         PreparedInstanceTransforms[Group].Add(NativeTransform);
+        SupportIndex=Instance;
     }
     auto* Frame=NewObject<UOGWorldSimulationLocationComponent>(Owner,NAME_None,RF_Transient);
     if (!Frame) { Error=TEXT("Native geographic coordinate allocation failed."); return false; }
@@ -332,13 +336,15 @@ bool UOGWorldConstructionComponent::PrepareNode(const FOGConstructedWorldNode& N
     {
         auto* Surface=NewObject<UOGWorldSurfaceComponent>(Owner,NAME_None,RF_Transient);
         if (!Surface) { Error=TEXT("Native terrain adapter allocation failed."); return false; }
-        Surfaces.Add(Surface); Owner->AddInstanceComponent(Surface);
+        SupportIndex=Surfaces.Add(Surface); Owner->AddInstanceComponent(Surface);
         Surface->MaximumPreparationMillisecondsPerFrame=MaximumPreparationMillisecondsPerFrame;
         Surface->RegisterComponent();
         if (Generation!=LoadGeneration) return false;
         if (!Surface->Prepare(Snapshot,Node,ParentFrame.Get(),Frame,Error)) return false;
     }
-    return Generation==LoadGeneration;
+    if (Generation!=LoadGeneration) return false;
+    SupportIndices.Add(SupportIndex);
+    return true;
 }
 bool UOGWorldConstructionComponent::PrepareEcologyActor(const FOGConstructedWorldNode& Node,FString& Error)
 {
@@ -365,12 +371,22 @@ bool UOGWorldConstructionComponent::PrepareEcologyActor(const FOGConstructedWorl
     const FTransform Local=Archetype->MeshTransform*Node.PhysicalFrame();
     const FTransform Pose=Local*ParentFrame->GetComponentTransform();
     if (!Pose.IsValid()) return false;
+    TSharedPtr<FJsonObject> Properties; TSharedPtr<FOGEcologyActivity> Activity;
+    if (!OGSovereigntyJson::Read(Archetype->PropertiesJson,Properties,Error) ||
+        !FOGEcologyActivity::Read(Properties,Activity,Error)) return false;
+    if (Activity)
+    {
+        if (Collision.CollisionEnabled!=ECollisionEnabled::QueryOnly && Collision.CollisionEnabled!=ECollisionEnabled::QueryAndPhysics)
+        { Error=TEXT("A mobile ecological source needs a queryable native contact profile."); return false; }
+        Activity->Bind(Node,Local);
+    }
     auto* Actor=World->SpawnActorDeferred<AOGPackagedEcologySource>(AOGPackagedEcologySource::StaticClass(),
         Pose,GetOwner(),nullptr,ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
     if (!IsValid(Actor)) { Error=TEXT("The original ecological contact actor could not be staged."); return false; }
     if (Generation!=LoadGeneration) { Actor->Destroy(); return false; }
     EcologyActors.Add(Node.LocationId,Actor);
     Actor->ConstructionAuthority=this; Actor->ConstructedLocation=Node.LocationId;
+    Actor->Activity=MoveTemp(Activity);
     Actor->bConstructionAffectsNavigation=Archetype->bAffectsNavigation;
     Actor->SourceIdentity=FOGContentId(Original); Actor->HarvestDefinitionId=Archetype->EcologyDefinitionId;
     Actor->SetActorHiddenInGame(true); Actor->SetActorEnableCollision(false);
@@ -378,6 +394,8 @@ bool UOGWorldConstructionComponent::PrepareEcologyActor(const FOGConstructedWorl
     if (!IsValid(Mesh)) return false;
     Mesh->SetMobility(EComponentMobility::Movable); Mesh->SetCanEverAffectNavigation(false);
     Mesh->SetStaticMesh(Archetype->Mesh.Get()); Mesh->SetCollisionProfileName(Archetype->CollisionProfile,false);
+    if (Actor->Activity && Mesh->GetCollisionResponseToChannel(ECC_Visibility)!=ECR_Block)
+    { Error=TEXT("An ecological activity must support actual survey and collection hits."); return false; }
     for (int32 I=0;I<Archetype->Materials.Num();++I)
     {
         if (Generation!=LoadGeneration || !IsValid(Actor) || !IsValid(Mesh)) return false;
@@ -417,7 +435,9 @@ bool UOGWorldConstructionComponent::OwnsRealizedEcologySource(const AOGPackagedE
         Actor->HarvestDefinitionId==Archetype->EcologyDefinitionId &&
         Actor->SourceMesh->GetStaticMesh()==Archetype->Mesh.Get() &&
         Actor->SourceMesh->GetAttachParent()==ParentFrame.Get() &&
-        Actor->SourceMesh->GetRelativeTransform().Equals(Archetype->MeshTransform*Node.PhysicalFrame());
+        (Actor->Activity ?
+            Actor->Activity->Owns(Node,Archetype->MeshTransform*Node.PhysicalFrame(),Actor->SourceMesh->GetRelativeTransform()) :
+            Actor->SourceMesh->GetRelativeTransform().Equals(Archetype->MeshTransform*Node.PhysicalFrame()));
 }
 
 void UOGWorldConstructionComponent::AdvancePreparation()
@@ -541,7 +561,8 @@ bool UOGWorldConstructionComponent::ValidatePreparedComponents(FString& Error) c
             !Meshes[*Group]->GetInstanceTransform(Instance,NativeTransform) ||
             !NativeTransform.Equals(PreparedInstanceTransforms[*Group][Instance])) return false;
     }
-    if (EcologyCount!=EcologyActors.Num() || NativeNodeIndices.Num()!=Snapshot.Nodes.Num()) return false;
+    if (EcologyCount!=EcologyActors.Num() || NativeNodeIndices.Num()!=Snapshot.Nodes.Num() ||
+        SupportIndices.Num()!=Snapshot.Nodes.Num()) return false;
     for (int32 Group=0;Group<Meshes.Num();++Group)
         if (InstanceCursors[Group]==0 || InstanceCursors[Group]!=InstanceLocations[Group].Num()) return false;
     Error.Reset(); return true;

@@ -263,6 +263,7 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
         for (const auto& Slot:Op.ContentSlots)
         {
             if (Slot.Name.IsNone() || Slot.DefinitionSystem.IsNone() || Slots.Contains(Slot.Name) ||
+                (Slot.bFromCausalAdmissionOnly && Perspective!=EOGIntelligencePerspective::WorldAuthor) ||
                 Slot.Name==TEXT("actor") || Slot.Name==TEXT("cause") || !ContextContentSystems.Contains(Slot.DefinitionSystem) ||
                 Slot.MinimumSelections<0 || Slot.MaximumSelections<=0 || Slot.MinimumSelections>Slot.MaximumSelections)
             { Error=TEXT("Intelligence content roles require distinct names and an explicitly projected installed definition system."); return false; }

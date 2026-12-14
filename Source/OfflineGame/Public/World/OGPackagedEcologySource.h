@@ -10,6 +10,7 @@ class UStaticMeshComponent;
 class UOGEcologyHarvestDefinition;
 class UOGGameCoreSubsystem;
 class UOGWorldConstructionComponent;
+struct FOGEcologyActivity;
 
 /** Reusable native source actor for an independently authored World package.
  * An authored package actor or a source-native constructed constituent may
@@ -42,6 +43,7 @@ private:
     UPROPERTY(Transient) TWeakObjectPtr<UOGWorldConstructionComponent> ConstructionAuthority;
     FOGEntityId ConstructedLocation;
     bool bConstructionAffectsNavigation=false;
+    TSharedPtr<FOGEcologyActivity> Activity;
     const UOGEcologyHarvestDefinition* ReadCanonicalBinding(FString& Error,FOGEntityId* OutLocation=nullptr) const;
     const UOGEcologyHarvestDefinition* ReadBinding(FString& Error,FOGEntityId* OutLocation=nullptr) const;
     TWeakObjectPtr<UOGGameCoreSubsystem> ObservedCore;

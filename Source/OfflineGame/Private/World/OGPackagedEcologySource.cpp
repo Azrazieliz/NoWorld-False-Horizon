@@ -3,6 +3,7 @@
 #include "World/OGWorldEntityPresentation.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
+#include "World/OGEcologyActivity.h"
 #include "World/OGInventoryStorageService.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGCharacterWorldStateService.h"
@@ -19,6 +20,7 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Misc/LexFromString.h"
 
 namespace
 {
@@ -168,13 +170,14 @@ bool AOGPackagedEcologySource::ResolveEcologyHit(const FHitResult& Hit,FString& 
         Place.LatestGeometryWorldTick>Core->GetCanonicalWorldTick() ||
         !State.Read(Store,Id,Error) || !State.RequirePopulationStateAt(Core->GetCanonicalWorldTick(),Error) ||
         (ConstructedLocation.IsValid() && !State.bReadFound) || State.bRemoved ||
+        (Activity && !Activity->Current(State)) ||
         (State.Location.IsValid() && (State.Location!=Location || State.HarvestRule!=Rule->DefinitionId))) return false;
     OutSource=Id;
     return true;
 }
 
 bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const UOGEcologyHarvestDefinition& Rule,
-    const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,const FOGEcologyPhysicalContactAuthority&, FString& Error)
+    const FOGEntityId& Ruler,const FOGEntityId& Unit,const FOGEntityId& Request,const FOGEcologyPhysicalContactAuthority& Contact,FString& Error)
 {
     Error.Reset();
     if (!IsInGameThread())
@@ -192,6 +195,9 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
         [&](const AOGPackagedEcologySource* Candidate){return Candidate->SourceIdentity==SourceIdentity;}))
     { Error=TEXT("Two admitted actors claim the same exact ecology source."); return false; }
 
+    const auto& Hit=Contact.GetHit();
+    if (!Hit.bBlockingHit || Hit.GetActor()!=this || Hit.GetComponent()!=SourceMesh || !Hit.ImpactPoint.IsFinite())
+    { Error=TEXT("An ecological harvest needs the actual admitted mesh hit."); return false; }
     auto& Store=*Core->GetWorldStore();
     const int64 Tick=Core->GetCanonicalWorldTick();
     if (Tick<0 || Store.IsWriteTransactionActive() || !Store.BeginTransaction(Error)) return false;
@@ -209,6 +215,8 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
         return true;
     }
     if (!State.RequirePopulationStateAt(Tick,Error)) return Rollback();
+    if (State.IsQuantified() && State.OccupationEpoch!=Contact.GetSelectedOccupation())
+    { Error=TEXT("The selected population was replaced before physical contact."); return Rollback(); }
     FOGEntityId CurrentLocation;
     if (!Rule.ReadExactSite(Store,Source,Tick,CurrentLocation,Error) || CurrentLocation!=Location) return Rollback();
     bool LocationFound=false,Known=false; FOGLocationRecord Place;
@@ -220,6 +228,8 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     if (!Rule.ReadQualification(Store,Ruler,Unit,Tick,Unmet,Error)) return Rollback();
     if (Unmet.IsEmpty() && !Rule.ReadSourceQualification(Store,Source,Ruler,Unit,Tick,false,Unmet,Error,Core->GetOptionalPackageHost())) return Rollback();
     if (!Unmet.IsEmpty()) { Error=MoveTemp(Unmet); return Rollback(); }
+    auto Payload=MakeShared<FJsonObject>();
+    if (Activity && !Activity->Witness(State,Hit,Payload,Error)) return Rollback();
     FOGEntityId Item,Compartment;
     if (Rule.RewardItem.IsValid())
     {
@@ -237,7 +247,6 @@ bool AOGPackagedEcologySource::CommitEcologyHarvest(const FString& Source,const 
     }
     const int64 MembersBefore=State.Count,EnergyBefore=State.Energy;
     if (!State.Write(Store,true,Tick,Error)) return Rollback();
-    auto Payload=MakeShared<FJsonObject>();
     State.DescribeChange(Payload,MembersBefore,EnergyBefore);
     Payload->SetStringField(TEXT("source_id"),Source);
     Payload->SetStringField(TEXT("source_entity_id"),State.Id.ToString());
@@ -288,8 +297,26 @@ void AOGPackagedEcologySource::ReleaseRuntime()
     bPresenceDirty=true; SetActorEnableCollision(false); SetActorHiddenInGame(true);
     if (ConstructedLocation.IsValid() && SourceMesh) SourceMesh->SetCanEverAffectNavigation(false);
 }
-void AOGPackagedEcologySource::Invalidate(const TArray<FOGWorldEvent>&)
+void AOGPackagedEcologySource::Invalidate(const TArray<FOGWorldEvent>& Events)
 {
+    // A surviving population must not visibly vanish and reappear every
+    // upkeep interval. A new revision cannot settle a hit until the next
+    // canonical read. Actual vacancy or unknown changes retire immediately.
+    if (Activity && !Events.IsEmpty())
+    {
+        const auto Known=FOGEcologySourceState::SourceId(SourceIdentity.ToString());
+        bool Surviving=true;
+        for (const auto& Event:Events)
+        {
+            TSharedPtr<FJsonObject> P; FString Remaining; int64 Count=0;
+            if (Event.EventType!=TEXT("ecology.population_changed") || Event.PrimaryEntity!=Known ||
+                !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),P) ||
+                !P || !P->TryGetStringField(TEXT("population_after_exact"),Remaining) ||
+                !LexTryParseString(Count,*Remaining) || Count<=0 || LexToString(Count)!=Remaining)
+            { Surviving=false; break; }
+        }
+        if (Surviving) { bPresenceDirty=true; return; }
+    }
     ReleaseRuntime();
 }
 void AOGPackagedEcologySource::DefinitionsChanged(int64)
@@ -337,6 +364,13 @@ void AOGPackagedEcologySource::Tick(float DeltaSeconds)
     const bool Ready=Projection && Projection->IsPresentationReady();
     if (Ready!=bProjectionWasReady) { bProjectionWasReady=Ready; bPresenceDirty=true; }
     if (bPresenceDirty) RefreshCanonicalPresence();
+    if (Activity && !bPresenceDirty && GetActorEnableCollision() && ObservedCore.IsValid())
+    {
+        // A sweep may synchronously trigger native teardown. Retain only
+        // the non-UObject sample state until that call has returned.
+        const auto Current=Activity;
+        if (!Current->Step(*this,*ObservedCore.Get()) && IsValid(this) && !IsActorBeingDestroyed()) ReleaseRuntime();
+    }
 }
 void AOGPackagedEcologySource::RefreshCanonicalPresence()
 {
@@ -356,6 +390,14 @@ void AOGPackagedEcologySource::RefreshCanonicalPresence()
             (!ConstructedLocation.IsValid() || State.bReadFound) &&
             (!State.Location.IsValid() || (State.Location==Location && State.HarvestRule==Rule->DefinitionId));
         Available=CanonicalReady && !State.bRemoved;
+        if (Available && Activity)
+        {
+            const auto* Authority=GetConstructionAuthority();
+            const auto* Root=SourceMesh?SourceMesh->GetAttachParent():nullptr;
+            if (!Authority || !IsValid(Root) || SourceMesh->IsSimulatingPhysics() ||
+                !Activity->Admit(State,*Authority,Root->GetComponentTransform(),SourceMesh->GetComponentLocation()))
+            { Available=false; CanonicalReady=false; }
+        }
     }
     const bool bContactReady=Available && ReadBinding(Error);
     const auto* Projection=FindComponentByClass<UOGWorldEntityPresentationComponent>();

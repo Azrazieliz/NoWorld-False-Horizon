@@ -112,6 +112,7 @@ private:
     FOGEntityId PendingUnit;
     FOGEntityId Request;
     FString PendingSource;
+    int64 PendingOccupation=-1;
     FString Feedback;
     FString Prompt;
     uint64 PlaybackGeneration = 0;

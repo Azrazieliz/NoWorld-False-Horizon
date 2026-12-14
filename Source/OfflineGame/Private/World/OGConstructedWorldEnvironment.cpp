@@ -118,6 +118,45 @@ bool UOGWorldConstructionComponent::QueryEnvironmentWater(const FVector& Positio
     return Found;
 }
 
+bool UOGWorldConstructionComponent::ProbeEcologyHabitat(const FOGEntityId& Parent,const FVector& Position,
+    bool Water,FHitResult& Hit,double& Depth) const
+{
+    Hit={}; Depth=0;
+    if (bRefresh || Residency!=EOGWorldConstructionResidency::Ready || !CoversWorldPosition(Position)) return false;
+    const auto* Index=NativeNodeIndices.Find(Parent);
+    if (!Index || !Snapshot.Nodes.IsValidIndex(*Index) || !SupportIndices.IsValidIndex(*Index) ||
+        !Frames.IsValidIndex(*Index) || !IsValid(Frames[*Index].Get()) || !Frames[*Index]->IsAvailableForWorldPlacement()) return false;
+    const auto& Node=Snapshot.Nodes[*Index];
+    const auto* A=Definition->Archetypes.FindByPredicate([&](const auto& Entry){return Entry.Key==Node.Archetype;});
+    if (!A || Node.LocationId!=Parent || A->bWaterSurface!=Water) return false;
+    const auto Slot=SupportIndices[*Index];
+    const auto& Limits=Definition->Environment;
+    const FVector Start=Position+FVector(0,0,Limits.GroundTraceAboveCentimeters+(Water?A->WaterDepthCentimeters:0.));
+    const FVector End=Position-FVector(0,0,Limits.GroundTraceBelowCentimeters);
+    if (!Start.IsFinite() || !End.IsFinite()) return false;
+    if (A->Surface.Topology!=EOGWorldSurfaceTopology::None)
+    {
+        auto* Surface=Surfaces.IsValidIndex(Slot)?Surfaces[Slot].Get():nullptr;
+        int32 Face=INDEX_NONE; FOGEntityId Location;
+        if (!IsValid(Surface) || !Surface->IsPublished() || !Surface->TracePublishedSurface(Start,End,Hit) ||
+            !Surface->ResolveHit(Hit,Location,Face) || Location!=Parent) return false;
+    }
+    else
+    {
+        const auto* Group=MeshGroups.Find(Node.Archetype);
+        if (!Group || !InstanceLocations.IsValidIndex(*Group) || !InstanceLocations[*Group].IsValidIndex(Slot) ||
+            InstanceLocations[*Group][Slot]!=Parent || !Meshes.IsValidIndex(*Group)) return false;
+        auto* Mesh=Meshes[*Group].Get();
+        if (!IsValid(Mesh) || !Mesh->IsRegistered() || !Mesh->K2_IsQueryCollisionEnabled()) return false;
+        const auto* Body=Mesh->GetBodyInstance(NAME_None,false,Slot);
+        if (!Body || !Body->IsValidBodyInstance() || !Body->LineTrace(Hit,Start,End,true,false) ||
+            Hit.GetComponent()!=Mesh || Hit.Item!=Slot) return false;
+    }
+    Depth=A->WaterDepthCentimeters;
+    return Hit.bBlockingHit && Hit.ImpactPoint.IsFinite() && Hit.ImpactNormal.IsFinite() &&
+        Hit.ImpactNormal.Z>0 && Hit.GetActor()==GetOwner();
+}
+
 bool UOGWorldConstructionComponent::QueryEnvironmentWaterState(const FVector& Position,FOGWorldWaterState& Out) const
 {
     Out={};

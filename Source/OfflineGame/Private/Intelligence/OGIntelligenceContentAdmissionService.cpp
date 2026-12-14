@@ -1,7 +1,7 @@
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "OGIdentityPerspective.h"
 #include "World/OGStrategicRuleExecution.h"
-#include "World/OGCharacterWorldStateService.h"
+#include "World/OGSharedWorldStateService.h"
 #include "Dom/JsonObject.h"
 #include "IPlatformCrypto.h"
 #include "PlatformCryptoTypes.h"
@@ -137,6 +137,7 @@ bool Source(IOGWorldStore& Store,FOGOptionalPackageHost* Host,UOGIntelligenceCon
     Out->SetArrayField(TEXT("semantic_tags"),Values);
     return Digest(Out,Revision,Error);
 }
+#include "OGSemanticDiscovery.inl"
 }
 
 bool FOGIntelligenceContentAdmissionService::Reconcile(int64 Tick,int32 MaximumEntries,FOGEntityId& Cursor,bool& bMore,FString& Error)
@@ -229,76 +230,85 @@ bool FOGIntelligenceContentAdmissionService::Reconcile(int64 Tick,int32 MaximumE
 bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspective,bool bWorldAuthor,
     const TArray<FName>& Systems,int64 Tick,int32 MaximumEntries,TArray<TSharedPtr<FJsonValue>>& Out,
     bool& bComplete,FString& Error,TArray<TUniquePtr<FOGDefinitionConsumerLease>>* RetainedConsumers,
-    const FOGEntityId& OnlyAdmission) const
+    const FOGEntityId& OnlyAdmission,int32 AdditionalDiscoveryEvidence) const
 {
     Out.Reset(); bComplete=true; if (RetainedConsumers) RetainedConsumers->Reset();
     if (Systems.IsEmpty()) return true;
-    if (MaximumEntries<=0 || Tick<0) { Error=TEXT("Semantic projection requires a positive work allowance."); return false; }
+    if (MaximumEntries<=0 || Tick<0 || AdditionalDiscoveryEvidence<0 || (!bWorldAuthor && !Perspective.IsValid()))
+    { Error=TEXT("Semantic projection requires an actual perspective and a valid work allowance."); return false; }
     auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return true;
     FOGIdentityPerspective Identities(Store,Host,Tick);
-    TArray<FOGKnowledgeFactRecord> Facts;
-    if (!bWorldAuthor && !Store.ListKnowledgeFactsByOwner(Perspective,Facts,Error)) return false;
-    TArray<FOGEntityId> Ids;
-    if (OnlyAdmission.IsValid()) Ids.Add(OnlyAdmission);
-    else if (!Store.ListEntityIdsByKind(TEXT("intelligence_content_admission"),Ids,Error)) return false;
-    Ids.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
-    for (const auto& Id:Ids)
+    FOGEntityId Cursor;
+    do
     {
-        FObject State; bool Found=false; int64 Changed=0;
-        if (!Read(Store,Id,State,Found,Error)) return false;
-        if (!Found || !Active(State) || !ExactTick(State,TEXT("changed_tick"),Changed) || Changed>Tick) continue;
-        FString System,DefinitionId,DescriptorId,Revision;
-        if (!State->TryGetStringField(TEXT("definition_system"),System) || !Systems.Contains(FName(*System))) continue;
-        if (!State->TryGetStringField(TEXT("definition_id"),DefinitionId) || !State->TryGetStringField(TEXT("descriptor_id"),DescriptorId) ||
-            !State->TryGetStringField(TEXT("semantic_revision"),Revision))
-        { Error=TEXT("Semantic admission lost its exact source identity."); return false; }
-        if (!VerifiedAdmission(Store,Id,State,Tick,Error)) return false;
-        auto* Descriptor=Cast<UOGIntelligenceContentDefinition>(Library->Resolve(UOGIntelligenceContentDefinition::DefinitionSystem(),FOGContentId(DescriptorId)));
-        if (!Descriptor) { bComplete=false; continue; }
-        TArray<TSharedPtr<FJsonValue>> Evidence;
-        if (!bWorldAuthor)
+        FOGEntityId Next; TArray<FOGEntityId> Ids;
+        if (OnlyAdmission.IsValid()) Ids.Add(OnlyAdmission);
+        else if (!Store.ListEntityIdsByKindPage(TEXT("intelligence_content_admission"),Cursor,128,Ids,Next,Error)) return false;
+        if (Next.IsValid() && (Ids.IsEmpty() || Next!=Ids.Last() || (Cursor.IsValid() && !(Cursor.ToString()<Next.ToString()))))
+        { Error=TEXT("The semantic admission cursor failed to advance."); return false; }
+        TArray<FSemanticCandidate> Candidates;
+        for (const auto& Id:Ids)
         {
-            for (const auto& Fact:Facts)
+            FObject State; bool Found=false; int64 Changed=0;
+            if (!Read(Store,Id,State,Found,Error)) return false;
+            if (!Found || !Active(State) || !ExactTick(State,TEXT("changed_tick"),Changed) || Changed>Tick) continue;
+            FString System,DefinitionId,DescriptorId,Revision;
+            if (!State->TryGetStringField(TEXT("definition_system"),System) ||
+                !Systems.ContainsByPredicate([&](FName Name){return Name.ToString().Equals(System,ESearchCase::CaseSensitive);})) continue;
+            if (!State->TryGetStringField(TEXT("definition_id"),DefinitionId) || !State->TryGetStringField(TEXT("descriptor_id"),DescriptorId) ||
+                !State->TryGetStringField(TEXT("semantic_revision"),Revision) || AdmissionId(FOGContentId(DescriptorId))!=Id)
+            { Error=TEXT("Semantic admission lost its exact source identity."); return false; }
+            auto* Descriptor=Cast<UOGIntelligenceContentDefinition>(Library->Resolve(
+                UOGIntelligenceContentDefinition::DefinitionSystem(),FOGContentId(DescriptorId)));
+            if (!Descriptor || !Descriptor->DefinitionId.ToString().Equals(DescriptorId,ESearchCase::CaseSensitive) ||
+                !Descriptor->Subject.System.ToString().Equals(System,ESearchCase::CaseSensitive) ||
+                !Descriptor->Subject.Id.ToString().Equals(DefinitionId,ESearchCase::CaseSensitive))
             {
-                if (Fact.OwnerEntityId!=Perspective || Fact.UpdatedWorldTick>Tick || Fact.LearnedWorldTick>Tick ||
-                    !Descriptor->DiscoveryFactKeys.Contains(Fact.FactKey)) continue;
-                FObject Value; FString Ignored,KnownSystem,KnownId,KnownRevision;
-                if (!Decode(Fact.ValueJson,Value,Ignored) || !Value->TryGetStringField(TEXT("definition_system"),KnownSystem) ||
-                    !Value->TryGetStringField(TEXT("definition_id"),KnownId) || !Value->TryGetStringField(TEXT("semantic_revision"),KnownRevision) ||
-                    KnownSystem!=System || KnownId!=DefinitionId || KnownRevision!=Revision) continue;
-                bool Proved=false;
-                if (!FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,Tick,Proved,Error)) return false;
-                if (!Proved) continue;
-                auto E=MakeShared<FJsonObject>(); E->SetStringField(TEXT("fact_key"),Fact.FactKey.ToString());
-                E->SetStringField(TEXT("belief"),Fact.BeliefState.ToString()); E->SetNumberField(TEXT("confidence_bps"),Fact.ConfidenceBps);
-                E->SetStringField(TEXT("source_event_id"),Fact.SourceEventId.ToString()); E->SetStringField(TEXT("source_entity_id"),Fact.SourceEntityId.ToString());
-                E->SetStringField(TEXT("learned_tick"),LexToString(Fact.LearnedWorldTick)); E->SetStringField(TEXT("updated_tick"),LexToString(Fact.UpdatedWorldTick));
-                Evidence.Add(MakeShared<FJsonValueObject>(E));
+                if (bWorldAuthor) bComplete=false;
+                continue;
             }
-            if (Evidence.IsEmpty()) continue;
+            if (!VerifiedAdmission(Store,Id,State,Tick,Error)) return false;
+            FSemanticCandidate Candidate;
+            Candidate.Id=Id; Candidate.Descriptor=Descriptor; Candidate.Revision=Revision;
+            Candidate.AvailabilityReceipt=State->GetStringField(TEXT("availability_receipt_id"));
+            Candidate.FirstTick=State->GetStringField(TEXT("first_available_tick"));
+            Candidates.Add(MoveTemp(Candidate));
         }
-        if (Out.Num()>=MaximumEntries) { bComplete=false; break; }
-        FObject Snapshot; FString Actual; TUniquePtr<FOGDefinitionConsumerLease> Consumer;
-        if (!Source(Store,Host,*Descriptor,Snapshot,Actual,Error,&Consumer)) return false;
-        if (Actual!=Revision) { bComplete=false; continue; }
-        auto Entry=MakeShared<FJsonObject>(); Entry->SetStringField(TEXT("admission_id"),Id.ToString());
-        Entry->SetStringField(TEXT("definition_system"),System); Entry->SetStringField(TEXT("definition_id"),DefinitionId);
-        Entry->SetStringField(TEXT("semantic_revision"),Revision);
-        Entry->SetStringField(TEXT("availability_receipt_id"),State->GetStringField(TEXT("availability_receipt_id")));
-        Entry->SetStringField(TEXT("first_available_tick"),State->GetStringField(TEXT("first_available_tick")));
-        Entry->SetStringField(TEXT("perspective"),bWorldAuthor?TEXT("world_availability"):TEXT("individual_belief"));
-        Entry->SetObjectField(TEXT("meaning"),Snapshot->GetObjectField(bWorldAuthor?TEXT("world_meaning"):TEXT("discovered_meaning")));
-        Entry->SetArrayField(TEXT("semantic_tags"),bWorldAuthor?Snapshot->GetArrayField(TEXT("semantic_tags")):TArray<TSharedPtr<FJsonValue>>{});
-        if (bWorldAuthor)
+        if (!bWorldAuthor && !SemanticDiscovery(Store,Perspective,Tick,Candidates,AdditionalDiscoveryEvidence,Error)) return false;
+        for (auto& Candidate:Candidates)
         {
-            Entry->SetObjectField(TEXT("definition_provenance"),Snapshot->GetObjectField(TEXT("definition_provenance")));
-            if (Systems.Contains(TEXT("character_identity")) &&
-                !Identities.ForDefinition(Descriptor->Subject.System,Descriptor->Subject.Id,Entry,Error)) return false;
+            if (!bWorldAuthor && Candidate.Evidence.IsEmpty()) continue;
+            if (Out.Num()>=MaximumEntries) { bComplete=false; return true; }
+            auto* Descriptor=Candidate.Descriptor;
+            FObject Snapshot; FString Actual; TUniquePtr<FOGDefinitionConsumerLease> Consumer;
+            if (!Source(Store,Host,*Descriptor,Snapshot,Actual,Error,&Consumer)) return false;
+            if (!Actual.Equals(Candidate.Revision,ESearchCase::CaseSensitive)) { bComplete=false; continue; }
+            auto Entry=MakeShared<FJsonObject>(); Entry->SetStringField(TEXT("admission_id"),Candidate.Id.ToString());
+            Entry->SetStringField(TEXT("definition_system"),Descriptor->Subject.System.ToString());
+            Entry->SetStringField(TEXT("definition_id"),Descriptor->Subject.Id.ToString());
+            Entry->SetStringField(TEXT("semantic_revision"),Candidate.Revision);
+            Entry->SetStringField(TEXT("perspective"),bWorldAuthor?TEXT("world_availability"):TEXT("individual_belief"));
+            Entry->SetObjectField(TEXT("meaning"),Snapshot->GetObjectField(bWorldAuthor?TEXT("world_meaning"):TEXT("discovered_meaning")));
+            Entry->SetArrayField(TEXT("semantic_tags"),bWorldAuthor?Snapshot->GetArrayField(TEXT("semantic_tags")):TArray<TSharedPtr<FJsonValue>>{});
+            if (bWorldAuthor)
+            {
+                Entry->SetStringField(TEXT("availability_receipt_id"),Candidate.AvailabilityReceipt);
+                Entry->SetStringField(TEXT("first_available_tick"),Candidate.FirstTick);
+                Entry->SetObjectField(TEXT("definition_provenance"),Snapshot->GetObjectField(TEXT("definition_provenance")));
+                if (Systems.Contains(TEXT("character_identity")) &&
+                    !Identities.ForDefinition(Descriptor->Subject.System,Descriptor->Subject.Id,Entry,Error)) return false;
+            }
+            else
+            {
+                Entry->SetArrayField(TEXT("discovery_evidence"),Candidate.Evidence);
+                Entry->SetBoolField(TEXT("discovery_evidence_complete"),Candidate.bEvidenceComplete);
+                bComplete&=Candidate.bEvidenceComplete;
+            }
+            Out.Add(MakeShared<FJsonValueObject>(Entry));
+            if (RetainedConsumers) RetainedConsumers->Add(MoveTemp(Consumer));
         }
-        else Entry->SetArrayField(TEXT("discovery_evidence"),Evidence);
-        Out.Add(MakeShared<FJsonValueObject>(Entry));
-        if (RetainedConsumers) RetainedConsumers->Add(MoveTemp(Consumer));
-    }
+        Cursor=Next;
+    } while (Cursor.IsValid());
     return true;
 }
 

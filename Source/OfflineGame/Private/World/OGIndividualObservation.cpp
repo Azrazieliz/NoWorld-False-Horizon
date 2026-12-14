@@ -31,8 +31,15 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     const bool Principal=Event.PrimaryEntity==Observer;
     // Private work records and detached trial evidence are not in-world
     // broadcasts, including to a subject named by the author's plan.
-    if (Type==TEXT("intelligence.plan_settled") || Type==TEXT("intelligence.work_requested") ||
-        Type==TEXT("intelligence.work_cancelled") || Type==TEXT("intelligence.continuity_revised")) return false;
+    // Internal enquiries, author drafts, catalogue changes and client
+    // presentation reports are never direct character perceptions. A real
+    // action or a witnessed disclosure has its own receipt below.
+    if (Type.ToString().StartsWith(TEXT("intelligence.")) ||
+        Type==TEXT("content.canonical_identity_linked") || Type==TEXT("content.semantic_available") ||
+        Type==TEXT("content.semantic_withdrawn") || Type==TEXT("content.source_admitted") ||
+        Type==TEXT("narrative.assertion_established") || Type==TEXT("narrative.authored") ||
+        Type==TEXT("narrative.mystery_constructed") || Type==TEXT("narrative.presentation.advanced") ||
+        Type==TEXT("narrative.authored_choice_selected") || Type==TEXT("narrative.quest_opportunity_observed")) return false;
     if (Type==TEXT("combat.turn_action_resolved") || Type==TEXT("combat.world_impact_resolved") ||
         Type==TEXT("combat.world_projectile_contact") || Type==TEXT("combat.encounter_started") ||
         Type==TEXT("combat.ruler_command") || Type==TEXT("combat.earned_kits_admitted") ||

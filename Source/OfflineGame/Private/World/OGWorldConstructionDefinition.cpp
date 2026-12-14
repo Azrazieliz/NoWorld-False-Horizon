@@ -1,4 +1,5 @@
 #include "World/OGWorldConstruction.h"
+#include "World/OGEcologyActivity.h"
 #include "OGWorldCatchment.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologyPopulation.h"
@@ -160,7 +161,8 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
             !OGSovereigntyJson::Read(Archetype.PropertiesJson,Properties,Error) || !Archetype.MeshTransform.IsValid())
             return Failure(Error,TEXT("Geographic constituents require distinct identities, finite native transforms and unambiguous properties."));
         ArchetypeKeys.Add(Archetype.Key);
-        if (!FOGEcologyPopulation::Validate(Archetype,Properties,nullptr,Error)) return false;
+        if (!FOGEcologyPopulation::Validate(Archetype,Properties,nullptr,Error) ||
+            !FOGEcologyActivity::Validate(*this,Archetype,Properties,Error)) return false;
         const bool bSurface=Archetype.Surface.Topology!=EOGWorldSurfaceTopology::None;
         if (!FOGWorldSurfaceBuilder::Validate(Archetype.Surface,Archetype.Materials.Num(),Error)) return false;
         if (bSurface && (!Archetype.Mesh.IsNull() || !Archetype.MeshTransform.Equals(FTransform::Identity)))

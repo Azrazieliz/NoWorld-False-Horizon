@@ -52,6 +52,7 @@ CLAUSES = [
     clause("competitive-succession", "actual.grand_contest_receipt", "requires.terminal_roster_evidence", "forbid.caller_selected_grand_winner"),
     clause("existential-continuity", "actual.destroyed_state", "requires.source_continuity_assessment", "forbid.implicit_resurrection"),
     clause("native-production", "actual.independent_source", "requires.retained_native_original", "forbid.metadata_as_asset"),
+    clause("subjective-discovery", "actual.individual_discovery", "requires.current_evidence", "forbid.belief_as_ownership_or_source"),
     clause("paid-concept-construction", "requires.actual_concept_ownership", "requires.nonfactorized_native_mechanism"),
     clause("continuous-world", "forbid.retcon", "requires.causal_provenance", "requires.separate_disclosure_authority"),
 ]
@@ -142,8 +143,15 @@ def proof_functions():
             array(call("nw.fact", get(context, "/cause/event_id"), const("actual.grand_contest_receipt"), const(True), source_event)), const([])),
         branch(compare("eq", get(context, "/own_state/life_state", ""), const("destroyed")),
             array(call("nw.fact", get(context, "/perspective_id"), const("actual.destroyed_state"), const(True), const([]))), const([])),
-        map_(get(context, "/installed_content"), "source", call("nw.fact", get(var("source"), "/admission_id"),
-            const("actual.independent_source"), const(True), array(get(var("source"), "/availability_receipt_id")))),
+        map_(filter_(get(context, "/installed_content"), "source",
+              compare("eq", get(var("source"), "/perspective", ""), const("world_availability"))), "source",
+            call("nw.fact", get(var("source"), "/admission_id"),
+                 const("actual.independent_source"), const(True), array(get(var("source"), "/availability_receipt_id")))),
+        map_(filter_(get(context, "/installed_content"), "source", and_(
+              compare("eq", get(var("source"), "/perspective", ""), const("individual_belief")),
+              compare("gt", length(get(var("source"), "/discovery_evidence", [])), const(0)))), "source",
+            call("nw.fact", get(var("source"), "/admission_id"), const("actual.individual_discovery"), const(True),
+                unique(map_(get(var("source"), "/discovery_evidence"), "witness", get(var("witness"), "/source_event_id"))))),
     )
     f["nw.game-facts"] = function(["context"], facts)
     f["nw.operational-reason"] = function(["context"], call("nw.infer", call("nw.game-facts", context), const(CLAUSES), const(16)))
