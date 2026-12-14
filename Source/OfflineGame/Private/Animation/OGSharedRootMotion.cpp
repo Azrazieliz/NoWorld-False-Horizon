@@ -1,4 +1,5 @@
 #include "OGSharedRootMotion.h"
+#include "OGNativeClimbExit.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedCookedMotionAnimInstance.h"
@@ -51,11 +52,13 @@ bool UOGSharedMotionControllerComponent::AdvanceAuthoredRootMotion(float DeltaSe
     auto* Character=Cast<ACharacter>(GetOwner());
     auto* Driver=PlayingDriverParts.IsEmpty()?nullptr:PlayingDriverParts[0].Get();
     auto* Sequence=CurrentSequence.Get();
-    if (!bApplyingRootMotion || !bPermitAuthoritativeRootMotion || bSceneTimeLocked || !bPlaying ||
+    const auto Grant=ClimbExit;
+    if (!bApplyingRootMotion || (!Grant && !bPermitAuthoritativeRootMotion) || bSceneTimeLocked || !bPlaying ||
         !OGSharedRoot::Ready(Character,Driver,Sequence) || !FMath::IsFinite(DeltaSeconds) || DeltaSeconds<0.f ||
         !FMath::IsFinite(PlaybackRate) || PlaybackRate<=0.f || !FMath::IsFinite(ExternalPacing) || ExternalPacing<0.f ||
         SequenceSeconds!=Sequence->GetPlayLength()) return false;
     const uint64 Generation=PlaybackGeneration;
+    if (Grant && (!Grant->CanAdvance(*this) || PlaybackGeneration!=Generation)) return false;
     const double Length=SequenceSeconds;
     const double Speed=double(PlaybackRate)*ExternalPacing;
     const double Hz=Sequence->GetSamplingFrameRate().AsDecimal();
@@ -63,7 +66,8 @@ bool UOGSharedMotionControllerComponent::AdvanceAuthoredRootMotion(float DeltaSe
     const int32 Budget=Movement->MaxSimulationIterations;
     const auto StillCurrent=[&]()
     {
-        if (PlaybackGeneration!=Generation || !bPlaying || !bApplyingRootMotion || !bPermitAuthoritativeRootMotion ||
+        if (PlaybackGeneration!=Generation || !bPlaying || !bApplyingRootMotion ||
+            (Grant?!Grant->Owns(*this):!bPermitAuthoritativeRootMotion) ||
             bAppearanceRetired || CurrentSequence.Get()!=Sequence || PlayingDriverParts.IsEmpty() ||
             PlayingDriverParts[0].Get()!=Driver || !OGSharedRoot::Ready(Character,Driver,Sequence) ||
             Movement!=Character->GetCharacterMovement()) return false;
@@ -93,12 +97,13 @@ bool UOGSharedMotionControllerComponent::AdvanceAuthoredRootMotion(float DeltaSe
         if (!FMath::IsFinite(Next) || Next<=RootSourceClock) return false;
         FTransform Destination;
         if (!OGSharedRoot::Target(Character,Driver,Sequence,Begin,End,Destination) || !StillCurrent()) return false;
+        if (Grant && (!Grant->Allows(Destination) || !StillCurrent())) return false;
         FHitResult Hit;
         const auto Displacement=Destination.GetLocation()-Character->GetActorLocation();
         if (!Displacement.IsZero() || !Destination.GetRotation().Equals(Character->GetActorQuat()))
             Movement->MoveUpdatedComponent(Displacement,Destination.GetRotation(),true,&Hit);
         if (!StillCurrent() || Hit.bBlockingHit || Hit.bStartPenetrating ||
-            !Character->GetActorTransform().Equals(Destination)) return false;
+            !Character->GetActorTransform().Equals(Destination) || (Grant && !Grant->DidMove(Destination))) return false;
         RootPendingSeconds=End==RequestedEnd?0.:FMath::Max(0.,RootPendingSeconds-(End-Begin));
         RootSourceClock=Next;
         // Give the event consumer its opportunity to cancel or replace us

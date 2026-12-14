@@ -4798,7 +4798,7 @@ bool AOGWorldPrototypeCharacter::CanTraverseGate(
 
 bool AOGWorldPrototypeCharacter::TryBeginClimb()
 {
-    if (!TraversalCapabilities ||
+    if (ActiveClimbExit || !TraversalCapabilities ||
         !TraversalCapabilities->HasCapability(
             FOGTraversalCapabilityIds::Climb) ||
         CurrentCarrier.IsValid() ||
@@ -4896,6 +4896,7 @@ bool AOGWorldPrototypeCharacter::TryBeginClimb()
 
 void AOGWorldPrototypeCharacter::EndClimb()
 {
+    InterruptMeasuredClimbExit();
     if (!TraversalCapabilities ||
         TraversalCapabilities->GetTraversalMode() !=
             EOGTraversalMode::Climbing)
@@ -5279,6 +5280,7 @@ bool AOGWorldPrototypeCharacter::IsInteractionLineClear(AActor* Candidate) const
 
 void AOGWorldPrototypeCharacter::ResetTraversalForRelocation()
 {
+    InterruptMeasuredClimbExit();
     if (AActor* Carrier = CurrentCarrier.Get())
     {
         DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
@@ -5345,6 +5347,7 @@ bool AOGWorldPrototypeCharacter::FindDismountLocation(AActor* Carrier,
 
 void AOGWorldPrototypeCharacter::UpdateClimbSurface()
 {
+    if (RefreshMeasuredClimbExit() || !IsFoundationWorldInputAllowed()) return;
     if (!TraversalCapabilities ||
         TraversalCapabilities->GetTraversalMode() != EOGTraversalMode::Climbing) { return; }
     UWorld* World = GetWorld();
@@ -5393,10 +5396,7 @@ void AOGWorldPrototypeCharacter::UpdateClimbSurface()
                 !World->SweepSingleByChannel(Block, Center, Lift, GetActorQuat(), GetCapsuleComponent()->GetCollisionObjectType(), Capsule, Query) &&
                 !World->SweepSingleByChannel(Block, Lift, Landing, GetActorQuat(), GetCapsuleComponent()->GetCollisionObjectType(), Capsule, Query))
             {
-                EndClimb();
-                Movement->StopMovementImmediately();
-                SetActorLocation(Landing, false, nullptr, ETeleportType::TeleportPhysics);
-                Movement->SetMovementMode(MOVE_Walking);
+                StartMeasuredClimbExit(Lower,Floor,Lift,Landing);
                 return;
             }
         }
@@ -5724,6 +5724,11 @@ void AOGWorldPrototypeCharacter::SetupPlayerInputComponent(
 void AOGWorldPrototypeCharacter::MoveForward(float Value)
 {
     if (!IsFoundationWorldInputAllowed()) return;
+    if (ActiveClimbExit)
+    {
+        if (Value < -MovementDeadzone) EndClimb();
+        return;
+    }
     if (!Controller || FMath::Abs(Value) < MovementDeadzone ||
         (DiagnosticCombat && DiagnosticCombat->IsWorldDefeated()))
     {
@@ -5777,7 +5782,7 @@ void AOGWorldPrototypeCharacter::MoveForward(float Value)
 
 void AOGWorldPrototypeCharacter::MoveRight(float Value)
 {
-    if (!IsFoundationWorldInputAllowed()) return;
+    if (ActiveClimbExit || !IsFoundationWorldInputAllowed()) return;
     if (!Controller || FMath::Abs(Value) < MovementDeadzone ||
         (DiagnosticCombat && DiagnosticCombat->IsWorldDefeated()))
     {

@@ -130,6 +130,7 @@ private:
     friend class UOGCanonicalCombatActorBindingComponent;
     friend class UOGCharacterConstitutionReceiver;
     friend class FOGCharacterVersionPresentation;
+    friend struct FOGNativeClimbExit;
     struct FVersionCandidate;
     struct FOwnedBinding
     {

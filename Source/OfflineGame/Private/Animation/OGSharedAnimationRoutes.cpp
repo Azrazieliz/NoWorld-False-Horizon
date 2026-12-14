@@ -176,7 +176,7 @@ bool UOGSharedAnimationReceiver::IsGameplayBodyBusy() const
     if (const auto* Participant=GetOwner()->FindComponentByClass<UOGInteractionParticipantComponent>();
         Participant && Participant->IsInInteractionPresentation()) return true;
     if (const auto* Action=GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>(); Action && Action->HasActiveAction()) return true;
-    return Motion.IsValid() && (Motion->IsSceneTimeLocked() || (Motion->IsPlayingAction() && !BodyIsOwned() &&
+    return Motion.IsValid() && (Motion->bApplyingRootMotion || Motion->IsSceneTimeLocked() || (Motion->IsPlayingAction() && !BodyIsOwned() &&
         !Motion->CurrentAction.ToString().StartsWith(TEXT("Traversal."))));
 }
 void UOGSharedAnimationReceiver::StopOwnedBody()

@@ -62,6 +62,26 @@ struct OFFLINEGAME_API FOGTraversalRequirement
     bool bAllowAlternateRoute = true;
 };
 
+/** Optional native clip for an already authorized climb exit. The contact
+ * probes and traversal component still grant or withdraw the movement; this
+ * descriptor may only narrow it to a supported source and landing envelope. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGClimbExitPerformance
+{
+    GENERATED_BODY()
+    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly) FName Action;
+    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly) FName SourceClipId;
+    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly) float MaximumLandingErrorCm=0.f;
+    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly) float MaximumPathDeviationCm=0.f;
+    bool Requested() const
+    { return !Action.IsNone() || !SourceClipId.IsNone() || MaximumLandingErrorCm!=0.f || MaximumPathDeviationCm!=0.f; }
+    bool operator==(const FOGClimbExitPerformance& B) const
+    {
+        return Action==B.Action && SourceClipId==B.SourceClipId &&
+            MaximumLandingErrorCm==B.MaximumLandingErrorCm && MaximumPathDeviationCm==B.MaximumPathDeviationCm;
+    }
+};
+
 UCLASS(ClassGroup=(OfflineGame), BlueprintType, meta=(BlueprintSpawnableComponent))
 class OFFLINEGAME_API UOGTraversalCapabilityComponent : public UActorComponent
 {
@@ -69,6 +89,9 @@ class OFFLINEGAME_API UOGTraversalCapabilityComponent : public UActorComponent
 
 public:
     UOGTraversalCapabilityComponent();
+
+    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="OfflineGame|Traversal")
+    FOGClimbExitPerformance ClimbExit;
 
     UFUNCTION(BlueprintPure, Category="OfflineGame|Traversal")
     EOGTraversalMode GetTraversalMode() const { return CurrentMode; }

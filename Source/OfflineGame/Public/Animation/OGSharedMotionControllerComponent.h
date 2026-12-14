@@ -11,6 +11,7 @@
 
 class USkeletalMeshComponent;
 struct FOGSharedMotionAcquisition;
+struct FOGNativeClimbExit;
 class UAnimSequence;
 class UAnimationAsset;
 class UOGSharedReferenceAnimInstance;
@@ -290,6 +291,7 @@ protected:
 private:
     friend class UOGCharacterAppearanceComponent;
     friend class UOGNativeNarrativePresenter;
+    friend struct FOGNativeClimbExit;
     // A withdrawn native body cannot be restarted by a stale scene, combat
     // callback or content Blueprint. Its successor has its own controller.
     bool bAppearanceRetired=false;
@@ -399,6 +401,7 @@ private:
     // movement component has actually swept. Keep unprocessed source time.
     double RootSourceClock=0.;
     double RootPendingSeconds=0.;
+    TSharedPtr<FOGNativeClimbExit> ClimbExit;
     bool bSceneTimeLocked = false;
     float SceneWorldStartTime = 0.f;
     float SceneAnchorElapsed = 0.f;
@@ -509,7 +512,7 @@ private:
     bool PlayResolvedAction(FName Action, FName Context, bool bAuthorizedAdult,
         int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly=false,
         const FOGSharedMotionSelection* Expected=nullptr,float ResumeSeconds=0.f,
-        FOGSharedMotionAcquisition* Automatic=nullptr);
+        FOGSharedMotionAcquisition* Automatic=nullptr,TSharedPtr<FOGNativeClimbExit> Grant={});
     bool SelectPerformance(FName Action,FName Context,bool Authorized,int32 Count,FName Role,
         FName RequiredClip,bool Staged,FOGSharedMotionSelection& Out) const;
     void ListSceneSources(FName Action,FName Context,int32 Count,FName Role,
@@ -520,7 +523,7 @@ private:
         bool bAuthorizedAdult, int32 ParticipantCount, FName ParticipantRole,
         UAnimSequence*& OutSequence, FOGSharedMotionEntry& OutEntry,
         TUniquePtr<FOGDefinitionConsumerLease>& OutLease,
-        FName RequiredSourceClip = NAME_None, TOptional<bool> RootPolicy = {}) const;
+        FName RequiredSourceClip = NAME_None, TOptional<bool> RootPolicy = {},bool bRequireRoot=false) const;
     bool AdvanceAuthoredRootMotion(float DeltaSeconds,float& AcceptedSourceTime);
 
     static bool HaveIdenticalReferencePose(const USkeletalMeshComponent* A,

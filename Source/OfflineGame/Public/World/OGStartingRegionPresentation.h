@@ -1029,6 +1029,12 @@ private:
     bool FindDismountLocation(AActor* Carrier, FVector& OutLocation) const;
     void ResetTraversalForRelocation();
     void UpdateClimbSurface();
+    friend struct FOGNativeClimbExit;
+    TSharedPtr<struct FOGNativeClimbExit> ActiveClimbExit;
+    void StartMeasuredClimbExit(const FHitResult& Support,const FHitResult& Floor,
+        const FVector& Lift,const FVector& Landing);
+    bool RefreshMeasuredClimbExit();
+    void InterruptMeasuredClimbExit();
     bool IsWithinDeclaredPlayableBoundary(
         const FVector& WorldLocation,
         bool* bOutStableGroundRegion = nullptr) const;

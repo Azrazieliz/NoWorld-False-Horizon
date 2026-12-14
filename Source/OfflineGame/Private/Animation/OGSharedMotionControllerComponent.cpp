@@ -1,6 +1,7 @@
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedPacket.h"
 #include "OGSharedRootMotion.h"
+#include "OGNativeClimbExit.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Animation/OGSharedPoseAdaptation.h"
 #include "Misc/SecureHash.h"
@@ -273,7 +274,7 @@ bool UOGSharedMotionControllerComponent::ResolveForPart(
     int32 ParticipantCount, FName ParticipantRole,
     UAnimSequence*& OutSequence, FOGSharedMotionEntry& OutEntry,
     TUniquePtr<FOGDefinitionConsumerLease>& OutLease,
-    FName RequiredSourceClip, TOptional<bool> RootPolicy) const
+    FName RequiredSourceClip, TOptional<bool> RootPolicy,bool bRequireRoot) const
 {
     OutSequence = nullptr;
     OutEntry = FOGSharedMotionEntry();
@@ -287,6 +288,7 @@ bool UOGSharedMotionControllerComponent::ResolveForPart(
     const auto Authorize=[&](const UOGSharedMotionLibrary* Source,const FOGSharedMotionEntry& Entry)
     {
         OutLease.Reset();
+        if (bRequireRoot && !Entry.bUsesRootMotion) return false;
         if (Entry.bUsesRootMotion &&
             !(RootPolicy.Get(bPermitAuthoritativeRootMotion) && ParticipantCount==1 &&
               Entry.AuthoredSceneId.IsNone() && ParticipantRole.IsNone() &&
@@ -488,7 +490,7 @@ bool UOGSharedMotionControllerComponent::ResolveCoherentNativeAction(
             TUniquePtr<FOGDefinitionConsumerLease> Lease;
             if (!ResolveForPart(Library,Driver,Action,Context,bAuthorizedAdult,
                     ParticipantCount,ParticipantRole,Sequence,Entry,Lease,
-                    Candidate.Source,RootPolicy) ||
+                    Candidate.Source,RootPolicy,RootPolicy.Get(false) && Entries.IsEmpty()) ||
                 Entry.SourceClipId != Candidate.Source ||
                 (Entry.bUsesRootMotion && !OGSharedRoot::Ready(Cast<ACharacter>(GetOwner()),Driver,Sequence)) ||
                 (!Entries.IsEmpty() &&
@@ -909,8 +911,11 @@ bool UOGSharedMotionControllerComponent::PlayAction(
 bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     FName GameplayAction, FName Context, bool bAdultContextAuthorized,
     int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly,
-    const FOGSharedMotionSelection* Expected,float ResumeSeconds,FOGSharedMotionAcquisition* Automatic)
+    const FOGSharedMotionSelection* Expected,float ResumeSeconds,FOGSharedMotionAcquisition* Automatic,
+    TSharedPtr<FOGNativeClimbExit> Grant)
 {
+    if (Grant && (Automatic || Expected || bContinuityOnly || ResumeSeconds!=0.f || bPermitAuthoritativeRootMotion ||
+        ParticipantCount!=1 || !ParticipantRole.IsNone() || RequiredSourceClip.IsNone() || Context!=TEXT("Traversal"))) return false;
     if (Automatic)
     {
         Automatic->bWaiting=false;
@@ -932,7 +937,7 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     const FName AvoidPreviousPresentation = bCanVaryPresentation
         ? LastPresentationSourceByAction.FindRef(GameplayAction) : NAME_None;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ReferenceLeases;
-    if (FindReference(GameplayAction, Context, ParticipantCount, ParticipantRole,
+    if (!Grant && FindReference(GameplayAction, Context, ParticipantCount, ParticipantRole,
         Shared, Source, Mapping, SharedError, RequiredSourceClip, AvoidPreviousPresentation,&ReferenceLeases,Automatic))
     {
         if (Automatic && !Automatic->StillOwned()) return false;
@@ -955,7 +960,8 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     TArray<int32> RigDriverForPart;
     USkeletalMeshComponent* Leader = nullptr;
     if (!ResolveNativeRigAction(GameplayAction, Context, bAdultContextAuthorized,
-            ParticipantCount, ParticipantRole, RequiredSourceClip, bContinuityOnly?TOptional<bool>(false):TOptional<bool>(),
+            ParticipantCount, ParticipantRole, RequiredSourceClip, Grant?TOptional<bool>(true):
+                (bContinuityOnly?TOptional<bool>(false):TOptional<bool>()),
             RigDrivers, RigDriverForPart, Sequences, Entries, AvoidPreviousPresentation,&CandidateLeases))
     {
         return false;
@@ -975,9 +981,13 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     else if (RigDriverForPart.Num() != RegisteredParts.Num() ||
              Sequences.Num() != RigDrivers.Num()) return false;
 
+    if (Grant && (RigDrivers.IsEmpty() || Sequences.IsEmpty() ||
+        !Grant->Prepare(*this,Entries[0],RigDrivers[0],Sequences[0]))) return false;
     // All checks finish before interrupting an existing action.
     StopAction();
     const uint64 NativeGeneration=PlaybackGeneration;
+    ClimbExit=Grant;
+    if (Grant) Grant->Arm(NativeGeneration);
     ActiveMotionLeases=MoveTemp(CandidateLeases);
     ObserveMotionLifetime();
     const FOGSharedMotionEntry* PrimaryEntry = &Entries[0];
@@ -1127,6 +1137,7 @@ void UOGSharedMotionControllerComponent::StopAction()
     bApplyingRootMotion = false;
     RootSourceClock=0.;
     RootPendingSeconds=0.;
+    ClimbExit.Reset();
     bSceneTimeLocked = false;
     bLooping = false;
     bHasContact = false;
@@ -1230,6 +1241,12 @@ void UOGSharedMotionControllerComponent::TickComponent(
     }
     if (!bLooping && Accepted >= SequenceSeconds)
     {
+        const auto Landing=ClimbExit;
+        if (Landing && !Landing->CanLand(*this))
+        {
+            if (PlaybackGeneration==Generation) StopAction();
+            return;
+        }
         const FName FinishedAction = CurrentAction;
         const FName FinishedMotion = CurrentMotionId;
         const FOGEntityId FinishedReceipt=ActiveCombatReceipt;
@@ -1239,6 +1256,7 @@ void UOGSharedMotionControllerComponent::TickComponent(
             StopAction();
         }
         const uint64 FinishedGeneration=PlaybackGeneration;
+        if (Landing && (!Landing->Land() || PlaybackGeneration!=FinishedGeneration)) return;
         {
             TGuardValue<FOGEntityId> FinishedScope(FinishingCombatReceipt,FinishedReceipt);
             TGuardValue<TOptional<uint64>> NaturalWitness(NaturalCombatCompletionGeneration,

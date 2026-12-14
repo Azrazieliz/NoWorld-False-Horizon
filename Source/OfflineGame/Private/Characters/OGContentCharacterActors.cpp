@@ -182,7 +182,7 @@ void AOGContentPlayableCharacter::Tick(float DeltaSeconds)
     }
     if (UOGSharedAnimationReceiver::DrivesAutomaticMotion(this)) return;
     UOGSharedMotionControllerComponent* TraversalMotion = Appearance->GetMotionController();
-    if (!TraversalMotion) return;
+    if (!TraversalMotion || TraversalMotion->bApplyingRootMotion) return;
     if (LastMotionController.Get() != TraversalMotion)
     {
         LastMotionController = TraversalMotion;
