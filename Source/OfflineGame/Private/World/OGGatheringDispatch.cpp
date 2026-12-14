@@ -450,6 +450,21 @@ bool RegisterOrder(IOGWorldStore& Store, FOGCanonicalClockRuntime& Clock, const 
 }
 }
 
+bool OGDispatchAuthored::ReadAuthority(IOGWorldStore& Store,const FOGDispatchRecord& Order,
+    const FOGEntityId& Territory,const FOGEntityId& Origin,int64 Tick,bool& Access,
+    TArray<FOGEntityId>& Unavailable,FString& Error)
+{
+    Unavailable.Reset();
+    if (!HasHoldingAccess(Store,Order.OwnerEntityId,Territory,Origin,Tick,Access,Error)) return false;
+    for (const auto& Participant:Order.ParticipantEntityIds)
+    {
+        bool Owned=false;
+        if (!IsActiveOwned(Store,Order.OwnerEntityId,Participant,Tick,Owned,Error)) return false;
+        if (!Owned) Unavailable.Add(Participant);
+    }
+    return true;
+}
+
 bool FOGGatheringDispatch::VerifyIssuedDeadline(IOGWorldStore& Store, const FOGDispatchRecord& Order,
     const FOGWorldDirectorScheduleRecord& Schedule, FString& Error, FOGWorldEvent* Issuance)
 {
@@ -695,7 +710,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
     if (!bGathering)
     {
         bool Qualified=false;
-        if (!OGDispatchAuthored::CheckQualification(Store,Definition,Participants,Tick,Qualified,Error)) return false;
+        if (!OGDispatchAuthored::CheckQualification(Store,Definition,Out,Tick,Qualified,Error)) return false;
         if (!Qualified)
         {
             Out.Reason=FString::Printf(TEXT("This order requires %d participants with the authored capability."),
@@ -728,6 +743,7 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
         {
             auto Row=MakeShared<FJsonObject>();
             Row->SetStringField(TEXT("id"),Objective.ObjectiveId.Value);
+            Row->SetNumberField(TEXT("priority"),Objective.Priority);
             Row->SetBoolField(TEXT("mandatory"),Objective.bMandatory);
             Row->SetStringField(TEXT("rule"),Objective.StateJson);
             Objectives.Add(MakeShared<FJsonValueObject>(Row));
@@ -801,7 +817,8 @@ bool FOGGatheringDispatch::SelectParty(const UOGGatheringDispatchDefinition& Def
         { Objectives.Add(&Objective); Required.Add(Objective.MinimumQualifiedParticipants); }
     TArray<TArray<int32>> Coverage;
     FOGStrategicRuleContext Context;
-    Context.TargetId = Definition.TargetLocationId; Context.LocationId = Definition.TargetLocationId; Context.WorldTick = Tick;
+    if (!OGDispatchAuthored::BuildContext(Store,Ruler,Territory,Definition.LocationId,
+        Definition.TargetLocationId,{},Tick,Context,Error)) return false;
     for (const auto& Participant : Available)
     {
         TArray<int32> Axes; Axes.Add(1);
@@ -1119,14 +1136,9 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         if (!bGathering)
         {
             bool Access=false;
-            if (!HasHoldingAccess(Store,Order.OwnerEntityId,Plan.Territory,Plan.Origin,Tick,Access,Failure)) return false;
             TArray<FOGEntityId> Unavailable;
-            for (const auto& Participant:Order.ParticipantEntityIds)
-            {
-                bool Owned=false;
-                if (!IsActiveOwned(Store,Order.OwnerEntityId,Participant,Tick,Owned,Failure)) return false;
-                if (!Owned) Unavailable.Add(Participant);
-            }
+            if (!OGDispatchAuthored::ReadAuthority(Store,Order,Plan.Territory,Plan.Origin,Tick,
+                Access,Unavailable,Failure)) return false;
             return OGDispatchAuthored::Evaluate(Store,Order,Context,Plan.Origin,Current.ScheduleId,Tick,bOffline,Access,Unavailable,Result,LocationDiscovery,KnowledgeFact,Failure,
                 LaunchBaseline.IsSet() ? &LaunchBaseline.GetValue() : nullptr);
         }

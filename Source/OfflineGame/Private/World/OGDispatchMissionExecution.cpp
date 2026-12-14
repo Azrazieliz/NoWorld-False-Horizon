@@ -11,7 +11,7 @@
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGStrategicOutcomeScope.h"
 #include "World/OGTerritoryControlService.h"
-#include "World/OGSovereigntyService.h"
+#include "World/OGDispatchAuthored.h"
 
 namespace
 {
@@ -41,20 +41,20 @@ bool ReadMissionState(IOGWorldStore& Store, const FOGEntityId& Dispatch,
     Mission = Entity->TryGetObjectField(TEXT("mission_execution"), Object) && Object ? *Object : nullptr;
     return true;
 }
-bool MissionContext(const FOGDispatchRecord& Dispatch, int64 Tick,
+bool MissionContext(IOGWorldStore& Store, const FOGDispatchRecord& Dispatch, int64 Tick,
     FOGStrategicRuleContext& Context, TSharedPtr<FJsonObject>& Authored, FString& Error)
 {
-    TSharedPtr<FJsonObject> Envelope; FString Text; FOGEntityId Origin, Territory;
+    TSharedPtr<FJsonObject> Envelope; FString Text; FOGEntityId Origin, Territory, IssuedOrigin, Target;
     if (!MissionObject(Dispatch.AbortPolicyJson, Envelope) ||
         !Envelope->TryGetStringField(TEXT("authored_plan"), Text) || !MissionObject(Text, Authored) ||
-        !MissionId(*Authored, TEXT("origin"), Origin) || !MissionId(*Envelope, TEXT("territory_id"), Territory))
+        !MissionId(*Authored, TEXT("origin"), Origin) || !MissionId(*Envelope, TEXT("territory_id"), Territory) ||
+        (Dispatch.Type == EOGDispatchType::Gathering ? Origin != Dispatch.TargetEntityId :
+            (!MissionId(*Envelope, TEXT("origin_location_id"), IssuedOrigin) || Origin != IssuedOrigin ||
+             !MissionId(*Authored, TEXT("target"), Target) || Target != Dispatch.TargetEntityId)))
         return MissionError(Error, TEXT("The autonomous mission no longer matches its issued policy."));
-    Context.ActorId = Dispatch.OwnerEntityId; Context.SubjectId = Dispatch.DispatchId;
-    Context.TargetId = Dispatch.TargetEntityId; Context.LocationId = Dispatch.TargetEntityId;
-    Context.TerritoryId = Territory; Context.WorldTick = Tick;
-    Context.Bindings.Add(TEXT("origin"), Origin);
-    for (int32 Index = 0; Index < Dispatch.ParticipantEntityIds.Num(); ++Index)
-        Context.Bindings.Add(FName(*FString::Printf(TEXT("participant_%d"), Index)), Dispatch.ParticipantEntityIds[Index]);
+    if (!OGDispatchAuthored::BuildContext(Store, Dispatch.OwnerEntityId, Territory, Origin,
+        Dispatch.TargetEntityId, Dispatch.ParticipantEntityIds, Tick, Context, Error)) return false;
+    Context.SubjectId = Dispatch.DispatchId;
     return true;
 }
 bool ReadBoundConsequences(const FString& Json, const FOGStrategicRuleContext& Context,
@@ -63,26 +63,13 @@ bool ReadBoundConsequences(const FString& Json, const FOGStrategicRuleContext& C
     return FOGStrategicOutcomeScope::ResolveArray(Json, Context, Out, Error);
 }
 
-bool MissionTargetBindings(IOGWorldStore& Store, const FOGDispatchRecord& Dispatch,
-    int64 Tick, FOGStrategicRuleContext& Context, FString& Error)
-{
-    TArray<FOGTerritoryClaimRecord> Claims;
-    if (!FOGTerritoryControlService(Store).ListActiveClaimsForLocation(Dispatch.TargetEntityId, Claims, Error, Tick)) return false;
-    TSet<FOGEntityId> Territories;
-    for (const auto& Claim : Claims) Territories.Add(Claim.TerritoryId);
-    if (Territories.Num() == 1)
-        for (const auto& Territory : Territories) Context.Bindings.Add(TEXT("target_territory"), Territory);
-    return true;
-}
-
 bool MissionGovernor(IOGWorldStore& Store, const FOGDispatchRecord& Dispatch,
     const TSharedRef<FJsonObject>& Mission, int64 Tick, int64 NextDue, FString& Error)
 {
     FOGStrategicRuleContext Context; TSharedPtr<FJsonObject> Authored;
-    if (!MissionContext(Dispatch, Tick, Context, Authored, Error)) return false;
-    if (!MissionTargetBindings(Store, Dispatch, Tick, Context, Error)) return false;
+    if (!MissionContext(Store, Dispatch, Tick, Context, Authored, Error)) return false;
     const TArray<TSharedPtr<FJsonValue>>* Stages = nullptr;
-    if (!Mission->TryGetArrayField(TEXT("stages"), Stages) || !Stages) return false;
+    if (!Authored->TryGetArrayField(TEXT("mission_stages"), Stages) || !Stages) return false;
     TMap<FOGEntityId, TSharedPtr<FJsonObject>> Budgets;
     for (const auto& Value : *Stages)
     {
@@ -300,9 +287,9 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
     else
     {
         FOGStrategicRuleContext Context; TSharedPtr<FJsonObject> Plan;
-        if (!MissionContext(Dispatch, Tick, Context, Plan, Error)) return false;
+        if (!MissionContext(Store, Dispatch, Tick, Context, Plan, Error)) return false;
+        if (!OGDispatchAuthored::BindMissionEvidence(Store, Dispatch, *Plan, Mission, Tick, Error)) return false;
         Context.Facts = Mission;
-        if (!MissionTargetBindings(Store, Dispatch, Tick, Context, Error)) return false;
         const TArray<TSharedPtr<FJsonValue>>* StageRows = nullptr;
         const TSharedPtr<FJsonObject>* OutcomesObject = nullptr;
         if (!Mission->TryGetArrayField(TEXT("stages"), StageRows) || !StageRows ||
@@ -318,7 +305,9 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
                 !MissionExact(*Stage, TEXT("offset_world_ticks_exact"), Offset)) return false;
             if (!Outcomes->HasField(StageId) && Dispatch.StartWorldTick + Offset == Tick) DueStages.Add(Stage);
         }
-        DueStages.Sort([&](const auto& A, const auto& B)
+        // Preserve the installed stage order when objective and priority tie.
+        // Same-boundary effects can feed the next stage's resource or fact rule.
+        DueStages.StableSort([&](const auto& A, const auto& B)
         {
             FString AId, BId; A->TryGetStringField(TEXT("objective_id"), AId); B->TryGetStringField(TEXT("objective_id"), BId);
             const auto* AO = Objectives.FindByPredicate([&](const auto& O) { return O.ObjectiveId.ToString() == AId; });
@@ -342,39 +331,46 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
                 !Stage->TryGetNumberField(TEXT("risk_bps"), Risk)) return false;
             const auto* Objective = Objectives.FindByPredicate([&](const auto& O) { return O.ObjectiveId.ToString() == ObjectiveId; });
             if (!Objective) return MissionError(Error, TEXT("Mission stage has lost its binding objective."));
+            if (Aborted) break;
+            // Authority is not a launch-time lease. A previous stage can have
+            // moved stock or changed control, even on this exact boundary.
+            bool Access = false, Qualified = false;
+            TArray<FOGEntityId> Unavailable, Skilled;
+            if (!OGDispatchAuthored::ReadAuthority(Store, Dispatch, Context.TerritoryId,
+                    Context.Bindings.FindChecked(TEXT("origin")), Tick, Access, Unavailable, Error) ||
+                !OGDispatchAuthored::ReadIssuedQualification(Store, Dispatch, *Plan, Unavailable,
+                    Tick, Qualified, Skilled, Error)) return false;
+            bool TargetExists = false; FOGLocationRecord Target;
+            if (!Store.TryReadLocation(Dispatch.TargetEntityId, TargetExists, Target, Error)) return false;
+            TargetExists = TargetExists && Target.LocationId == Dispatch.TargetEntityId && Target.CreatedWorldTick <= Tick;
+            const bool Available = Unavailable.IsEmpty();
             bool RequirementsMet = false, HardConstraints = true, AbortNow = false;
-            if (!Aborted && !FOGStrategicRuleExecution::Evaluate(Store, Requirements, Context, RequirementsMet, Error)) return false;
             FString Hard, GeneralAbort;
             Plan->TryGetStringField(TEXT("hard_constraints_json"), Hard);
             Plan->TryGetStringField(TEXT("abort_when_json"), GeneralAbort);
-            if (!Aborted && !Hard.IsEmpty() && !FOGStrategicRuleExecution::Evaluate(Store, Hard, Context, HardConstraints, Error)) return false;
-            if (!Aborted && !GeneralAbort.IsEmpty() && !FOGStrategicRuleExecution::Evaluate(Store, GeneralAbort, Context, AbortNow, Error)) return false;
-            if (!Aborted && !AbortNow && !AbortRule.IsEmpty() && !FOGStrategicRuleExecution::Evaluate(Store, AbortRule, Context, AbortNow, Error)) return false;
-            bool Available = true;
-            for (const auto& Participant : Dispatch.ParticipantEntityIds)
+            if (Available && Access && TargetExists && Qualified)
             {
-                FOGCharacterManifestationRecord Copy; bool HasCopy = false;
-                if (!Store.TryReadCharacterManifestation(Participant, HasCopy, Copy, Error)) return false;
-                bool Commandable = false;
-                if (!FOGSovereigntyService(Store).CanCommandManifestation(Dispatch.OwnerEntityId,Participant,
-                    Tick,NAME_None,Commandable,Error)) return false;
-                Available &= Commandable && (!HasCopy || (Copy.IsLiveLifecycle() && Copy.AcquisitionWorldTick <= Tick));
+                if (!Hard.IsEmpty() && !FOGStrategicRuleExecution::Evaluate(Store, Hard, Context, HardConstraints, Error)) return false;
+                if (!GeneralAbort.IsEmpty() && !FOGStrategicRuleExecution::Evaluate(Store, GeneralAbort, Context, AbortNow, Error)) return false;
+                if (!AbortNow && !AbortRule.IsEmpty() && !FOGStrategicRuleExecution::Evaluate(Store, AbortRule, Context, AbortNow, Error)) return false;
+                if (!AbortNow && HardConstraints && !FOGStrategicRuleExecution::Evaluate(Store, Requirements, Context, RequirementsMet, Error)) return false;
             }
+            HardConstraints &= Access && TargetExists && Qualified;
             TSharedPtr<FJsonObject> ObjectivePlan;
             if (!MissionObject(Objective->StateJson, ObjectivePlan)) return false;
             FString CapabilityPredicate;
-            if (ObjectivePlan->TryGetStringField(TEXT("participant_requirement"), CapabilityPredicate) && !CapabilityPredicate.IsEmpty())
+            if (RequirementsMet && ObjectivePlan->TryGetStringField(TEXT("participant_requirement"), CapabilityPredicate) && !CapabilityPredicate.IsEmpty())
             {
-                int32 Minimum = 0, Qualified = 0;
+                int32 Minimum = 0, CapableCount = 0;
                 if (!ObjectivePlan->TryGetNumberField(TEXT("minimum_qualified"), Minimum) || Minimum <= 0) return false;
                 for (const auto& Participant : Dispatch.ParticipantEntityIds)
                 {
                     auto ParticipantContext = Context; ParticipantContext.ActorId = Participant;
                     bool Capable = false;
                     if (!FOGStrategicRuleExecution::Evaluate(Store, CapabilityPredicate, ParticipantContext, Capable, Error)) return false;
-                    if (Capable) ++Qualified;
+                    if (Capable) ++CapableCount;
                 }
-                RequirementsMet &= Qualified >= Minimum;
+                RequirementsMet &= CapableCount >= Minimum;
             }
             if (!Objective->bMandatory && RequirementsMet)
             {
@@ -383,7 +379,8 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
                 RequirementsMet &= CompatibleWithPrimary;
             }
             const bool WithinRisk = (Risk < 0 ? Dispatch.RiskBps : Risk) <= Dispatch.RiskToleranceBps;
-            bool Completed = RequirementsMet && HardConstraints && Available && WithinRisk && !Aborted && !AbortNow;
+            bool Completed = RequirementsMet && HardConstraints && Available && WithinRisk && !AbortNow;
+            const bool AttemptedTransfer = Completed;
             TArray<TSharedPtr<FJsonValue>> Transfers;
             if (Completed && !TransferMissionResources(Store, *Stage, Context, Completed, Transfers, Error)) return false;
             Aborted |= AbortNow || !HardConstraints || !Available || !WithinRisk || (!Completed && AbortOnFailure);
@@ -401,6 +398,13 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
             Event.RelatedEntities.AddUnique(Context.TerritoryId); Event.bChronicleEligible = true;
             auto Result = MakeShared<FJsonObject>();
             Result->SetStringField(TEXT("system"), TEXT("dispatch"));
+            Result->SetStringField(TEXT("dispatch_id"), DispatchId.ToString());
+            Result->SetBoolField(TEXT("holding_secured"), Access);
+            Result->SetBoolField(TEXT("party_available"), Available);
+            Result->SetBoolField(TEXT("target_available"), TargetExists);
+            Result->SetBoolField(TEXT("party_qualified"), Qualified);
+            Result->SetBoolField(TEXT("hard_constraints_met"), HardConstraints);
+            Result->SetBoolField(TEXT("within_risk_policy"), WithinRisk);
             Result->SetStringField(TEXT("stage_id"), StageId); Result->SetStringField(TEXT("objective_id"), ObjectiveId);
             Result->SetBoolField(TEXT("completed"), Completed); Result->SetBoolField(TEXT("aborted"), Aborted);
             Result->SetStringField(TEXT("exceptional_event_kind"), Exception);
@@ -408,8 +412,21 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
             Result->SetStringField(TEXT("receipt_event_id"), Event.EventId.ToString());
             Result->SetArrayField(TEXT("resource_transfers"), Completed ? Transfers : TArray<TSharedPtr<FJsonValue>>());
             Result->SetArrayField(TEXT("territorial_outcomes"), Territorial); Result->SetArrayField(TEXT("facility_outcomes"), Facilities);
-            Result->SetStringField(TEXT("summary"), Completed ? TEXT("The assigned mission milestone completed through its actual capabilities.") :
-                Aborted ? TEXT("The mission returned under its authored abort policy.") : TEXT("The assigned milestone could not meet its actual requirements."));
+            FString Label;
+            ObjectivePlan->TryGetStringField(TEXT("name"), Label);
+            const TCHAR* Reason = Completed ? TEXT("Milestone reached.") :
+                !Access ? TEXT("The party lost access to its issuing holding.") :
+                !Available ? TEXT("A party member is no longer available.") :
+                !TargetExists ? TEXT("The original destination is no longer available.") :
+                !Qualified ? TEXT("The party no longer has the required skills.") :
+                !HardConstraints ? TEXT("The order's requirements no longer hold.") :
+                AbortNow ? TEXT("The return condition was met.") :
+                !WithinRisk ? TEXT("Conditions exceeded the permitted risk.") :
+                AttemptedTransfer ? TEXT("Stock or receiving capacity changed before delivery.") :
+                TEXT("The party could not meet this milestone's requirements.");
+            FString Summary = Label.IsEmpty() ? FString(Reason) : Label + TEXT(": ") + Reason;
+            if (Aborted) Summary += TEXT(" The party is returning.");
+            Result->SetStringField(TEXT("summary"), Summary);
             Event.PayloadJson = MissionJson(Result);
             if (!Store.AppendWorldEvent(Event, Error)) return false;
             for (int32 Index = 0; Index < Territorial.Num(); ++Index)

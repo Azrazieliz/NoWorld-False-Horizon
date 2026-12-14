@@ -3,13 +3,31 @@
 #include "World/OGGatheringDispatch.h"
 #include "World/OGWorldStateRecords.h"
 
+struct FOGStrategicRuleContext;
+class FJsonObject;
+
 namespace OGDispatchAuthored
 {
 bool Validate(const UOGGatheringDispatchDefinition& Definition,FString& Error);
 bool Prepare(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& Definition,
     FOGGatheringDispatchQuote& Quote,int64 Tick,FString& Error);
+/** The issuer, location and ordered participants must resolve identically in a
+ * review, an autonomous milestone and the final objective evaluation. The
+ * dispatch subject itself only exists once the order has been issued. */
+bool BuildContext(IOGWorldStore& Store,const FOGEntityId& Issuer,const FOGEntityId& Territory,
+    const FOGEntityId& Origin,const FOGEntityId& Target,const TArray<FOGEntityId>& Participants,
+    int64 Tick,FOGStrategicRuleContext& Context,FString& Error);
+bool ReadAuthority(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGEntityId& Territory,
+    const FOGEntityId& Origin,int64 Tick,bool& Access,TArray<FOGEntityId>& Unavailable,FString& Error);
+/** Resolve only the milestones actually committed for this issued mission.
+ * Nonterminal reads may see unexecuted milestones at the current boundary. */
+bool BindMissionEvidence(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FJsonObject& Plan,
+    const TSharedPtr<FJsonObject>& Mission,int64 Tick,FString& Error);
+bool ReadIssuedQualification(IOGWorldStore& Store,const FOGDispatchRecord& Order,
+    const FJsonObject& Plan,const TArray<FOGEntityId>& Unavailable,int64 Tick,
+    bool& Qualified,TArray<FOGEntityId>& Skilled,FString& Error);
 bool CheckQualification(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& Definition,
-    const TArray<FOGEntityId>& Participants,int64 Tick,bool& Qualified,FString& Error);
+    const FOGGatheringDispatchQuote& Quote,int64 Tick,bool& Qualified,FString& Error);
 bool CaptureLaunchEvidence(IOGWorldStore& Store, const UOGGatheringDispatchDefinition& Definition,
     int64 Tick, TArray<FOGEntityId>& BeforeLaunch, FString& Error);
 bool Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGDispatchResolutionContext& Policy,

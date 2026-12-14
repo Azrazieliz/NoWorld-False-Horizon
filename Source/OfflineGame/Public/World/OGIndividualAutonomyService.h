@@ -39,6 +39,9 @@ struct OFFLINEGAME_API FOGIndividualActionChoice
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName TargetEntityKind;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> KnowledgeFactKeys;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString PerceptionRequirementsJson=TEXT("{\"constant\":false}");
+    /** A strategic eligibility predicate, or {eligible: predicate, priorities:
+     * [{when: personal predicate, priority: integer}, ...]}. First match
+     * overrides only this action/target priority, never an eligibility gate. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString RequirementsJson=TEXT("{\"constant\":false}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString ContinuationRequirementsJson=TEXT("{\"constant\":true}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString CompletionRequirementsJson=TEXT("{\"constant\":false}");

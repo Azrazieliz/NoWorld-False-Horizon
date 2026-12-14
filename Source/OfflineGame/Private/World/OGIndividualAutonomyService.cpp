@@ -8,6 +8,7 @@
 #include "Misc/SecureHash.h"
 #include "Misc/ScopeExit.h"
 #include "OGMilitaryLogisticsInternal.h"
+#include "OGIndividualDecisionPolicy.h"
 
 using namespace OGMilitaryLogistics;
 
@@ -188,7 +189,7 @@ bool IndividualContext(IOGWorldStore& Store,const FOGEntityId& Runtime,const TSh
     if (State->TryGetObjectField(TEXT("observed_evidence"),Evidence)) Context.Evidence->Values=(*Evidence)->Values;
     if (State->HasField(TEXT("native_interrupted"))) Context.Facts->SetBoolField(TEXT("native_interrupted"),State->GetBoolField(TEXT("native_interrupted")));
     else Context.Facts->SetBoolField(TEXT("native_interrupted"),false);
-    return true;
+    return OGIndividualDecision::ProjectFeedback(Store,State,Context,Error);
 }
 bool InteractionRoles(const FOGIndividualActionChoice& Action,const FOGStrategicRuleContext& Context,
     TMap<FName,FOGEntityId>& Out,FString& Error)
@@ -297,7 +298,7 @@ FString AttemptKey(FName Objective,FName Action,const FOGEntityId& Target)
 { return Objective.ToString()+TEXT("|")+Action.ToString()+TEXT("|")+Target.ToString(); }
 struct FChoice
 {
-    int32 Objective=INDEX_NONE,Action=INDEX_NONE;
+    int32 Objective=INDEX_NONE,Action=INDEX_NONE,Priority=0;
     FOGEntityId Target;
     FOGStrategicRuleContext Context;
 };
@@ -323,6 +324,8 @@ bool SelectChoice(IOGWorldStore& Store,const UOGIndividualAutonomyDefinition& De
         {
             const auto& Action=Goal.Actions[ActionIndex];
             if (Action.bRequiresUnassignedActor && !Unassigned) continue;
+            OGIndividualDecision::FPolicy Policy;
+            if (!Policy.Read(Action.RequirementsJson,Error)) return false;
             const auto Consider=[&](const FOGEntityId& Target)->bool
             {
                 const TSharedPtr<FJsonObject>* Previous=nullptr;
@@ -338,19 +341,28 @@ bool SelectChoice(IOGWorldStore& Store,const UOGIndividualAutonomyDefinition& De
                 if (!Found || (!Action.TargetEntityKind.IsNone() && Kind!=Action.TargetEntityKind)) return true;
                 auto Specific=DecisionContext(Motivation); Specific.TargetId=Target;
                 Specific.Bindings.Add(TEXT("target"),Target);
+                const TSharedPtr<FJsonObject>* Feedback=nullptr;
+                if (Specific.Facts->TryGetObjectField(TEXT("decision_feedback"),Feedback))
+                    Specific.Facts->SetBoolField(TEXT("same_feedback_target"),Id(*Feedback,TEXT("target_id"))==Target);
                 bool Allowed=false;
                 if (!Condition(Store,Action.PerceptionRequirementsJson,Specific,Allowed,Error)) return false;
-                if (Allowed && !Condition(Store,Action.RequirementsJson,Specific,Allowed,Error)) return false;
+                if (Allowed && !FOGStrategicRuleExecution::Evaluate(Store,Policy.Eligible,Specific,Allowed,Error)) return false;
                 if (Allowed && !AuthoredActionContext(Store,Action,Specific,Allowed,Error)) return false;
                 if (!Allowed) return true;
+                int32 Priority=Action.Priority;
+                if (!Policy.Rank(Store,Specific,Action.Priority,Priority,Error)) return false;
                 bool Better=Out.Objective==INDEX_NONE;
                 if (!Better)
                 {
-                    const auto& CurrentGoal=Definition.Objectives[Out.Objective]; const auto& CurrentAction=CurrentGoal.Actions[Out.Action];
-                    Better=Goal.Priority>CurrentGoal.Priority || (Goal.Priority==CurrentGoal.Priority && Action.Priority>CurrentAction.Priority) ||
-                        (GoalIndex==Out.Objective && ActionIndex==Out.Action && Target.ToString()<Out.Target.ToString());
+                    const auto& CurrentGoal=Definition.Objectives[Out.Objective];
+                    Better=Goal.Priority>CurrentGoal.Priority || (Goal.Priority==CurrentGoal.Priority && Priority>Out.Priority) ||
+                        (GoalIndex==Out.Objective && ActionIndex==Out.Action && Priority==Out.Priority && Target.ToString()<Out.Target.ToString());
                 }
-                if (Better) { Out.Objective=GoalIndex; Out.Action=ActionIndex; Out.Target=Target; Out.Context=MoveTemp(Specific); }
+                if (Better)
+                {
+                    Out.Objective=GoalIndex; Out.Action=ActionIndex; Out.Priority=Priority;
+                    Out.Target=Target; Out.Context=MoveTemp(Specific);
+                }
                 return true;
             };
             if (!VisitTargets(Store,Action,Motivation,Consider,Error)) return false;
@@ -412,7 +424,7 @@ bool UOGIndividualAutonomyDefinition::ValidateDefinition_Implementation(FString&
     TSet<FName> Goals;
     for (const auto& Goal:Objectives)
     {
-        if (Goal.ObjectiveId.IsNone() || Goals.Contains(Goal.ObjectiveId) || Goal.Actions.IsEmpty())
+        if (Goal.ObjectiveId.IsNone() || Goal.ObjectiveId.ToString().Contains(TEXT("|")) || Goals.Contains(Goal.ObjectiveId) || Goal.Actions.IsEmpty())
         { Error=TEXT("Individual objectives need distinct identities and meaningful authored actions."); return false; }
         Goals.Add(Goal.ObjectiveId);
         for (const auto* Predicate:{&Goal.ActivationRequirementsJson,&Goal.FulfillmentRequirementsJson,&Goal.AbandonRequirementsJson})
@@ -420,14 +432,16 @@ bool UOGIndividualAutonomyDefinition::ValidateDefinition_Implementation(FString&
         TSet<FName> Actions;
         for (const auto& Action:Goal.Actions)
         {
-            if (Action.ActionId.IsNone() || Actions.Contains(Action.ActionId) || Action.MinimumDurationTicks<0 || Action.DeadlineDurationTicks<0 ||
+            if (Action.ActionId.IsNone() || Action.ActionId.ToString().Contains(TEXT("|")) || Actions.Contains(Action.ActionId) || Action.MinimumDurationTicks<0 || Action.DeadlineDurationTicks<0 ||
                 Action.ReconsiderationTicks<0 || Action.RepeatCooldownTicks<0 || (Action.bRepeatable && Action.RepeatCooldownTicks<=0) ||
                 (Action.DeadlineDurationTicks>0 && Action.DeadlineDurationTicks<Action.MinimumDurationTicks) ||
                 (Action.TargetSelection!=TEXT("self") && Action.TargetSelection!=TEXT("binding") && Action.TargetSelection!=TEXT("known") && Action.TargetSelection!=TEXT("nearby")) ||
                 (Action.TargetSelection==TEXT("nearby") && Action.TargetEntityKind.IsNone()))
             { Error=TEXT("Individual action timing, target discovery or identity is invalid."); return false; }
             Actions.Add(Action.ActionId);
-            for (const auto* Predicate:{&Action.PerceptionRequirementsJson,&Action.RequirementsJson,&Action.ContinuationRequirementsJson,
+            OGIndividualDecision::FPolicy Policy;
+            if (!Policy.Read(Action.RequirementsJson,Error)) return false;
+            for (const auto* Predicate:{&Action.PerceptionRequirementsJson,&Action.ContinuationRequirementsJson,
                 &Action.CompletionRequirementsJson,&Action.AbortRequirementsJson,&Action.AuthorityRequirementsJson})
                 if (!FOGStrategicRuleExecution::ValidatePredicate(*Predicate,Error)) return false;
             for (const auto* Outcome:{&Action.Start,&Action.Success,&Action.Failure,&Action.Abort}) if (!ValidateConsequences(*Outcome,Error)) return false;
@@ -547,6 +561,7 @@ namespace
 struct FStep
 {
     FChoice Choice;
+    bool bEvaluatedChoices=false;
     FName Stage;
     const FOGIndividualActionConsequences* Consequences=nullptr;
 };
@@ -560,6 +575,7 @@ bool CurrentStep(IOGWorldStore& Store,const UOGIndividualAutonomyDefinition& Def
         if (!Condition(Store,Definition.ReadinessRequirementsJson,Base,Ready,Error)) return false;
         if (!CanAct || !Ready || (Definition.bRequiresPhysicalPresence && !Base.LocationId.IsValid())) return true;
         if (!SelectChoice(Store,Definition,State,Base,Out.Choice,Error)) return false;
+        Out.bEvaluatedChoices=true;
         if (Out.Choice.Objective!=INDEX_NONE)
         {
             Out.Stage=TEXT("start");
@@ -734,6 +750,9 @@ bool FOGIndividualAutonomyService::Advance(const FOGEntityId& Runtime,int64 At,b
     Put(State,TEXT("owner_id"),Context.Bindings.FindRef(TEXT("owner"))); Put(State,TEXT("location_id"),Context.LocationId);
     FStep Step;
     if (!CurrentStep(Store,*Definition,State,Context,CanAct,Step,Error)) return false;
+    // Immediate operational feedback is single-use. Long-term recollection
+    // must come through accessible memory/Knowledge, never the action log.
+    if (Step.bEvaluatedChoices) State->RemoveField(TEXT("decision_feedback_id"));
     bool EffectsApplied=false;
     if (Step.Consequences)
     {
@@ -743,6 +762,8 @@ bool FOGIndividualAutonomyService::Advance(const FOGEntityId& Runtime,int64 At,b
         FOGWorldEvent Result; bool Succeeded=false; FString Failure;
         if (!ApplyStep(Store,Runtime,State,Step,Execute,Sequence,Result,Succeeded,Failure,Error)) return false;
         Put(State,TEXT("last_action_event_id"),Result.EventId);
+        if ((!Succeeded && Step.Stage==TEXT("start")) || (Succeeded && Step.Stage!=TEXT("start")))
+            Put(State,TEXT("decision_feedback_id"),Result.EventId);
         EffectsApplied=Succeeded && !Step.Consequences->Effects.IsEmpty();
         if (!Succeeded)
         {

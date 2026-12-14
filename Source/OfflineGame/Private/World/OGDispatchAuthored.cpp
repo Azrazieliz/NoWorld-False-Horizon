@@ -7,6 +7,7 @@
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGStrategicOutcomeScope.h"
+#include "World/OGTerritoryControlService.h"
 
 namespace
 {
@@ -129,7 +130,8 @@ bool FindDispatchEvidence(IOGWorldStore& Store,const FOGDispatchRecord& Order,FN
 
 bool EvaluateDispatchObjectives(IOGWorldStore& Store,const FOGDispatchRecord& Order,
     const TArray<FOGDispatchObjectiveRecord>& Objectives,TOptional<bool> Accessible,bool& AllMet,
-    TArray<TSharedPtr<FJsonValue>>& Outcomes,FString& Error,const TSet<FOGEntityId>* LaunchBaseline)
+    TArray<TSharedPtr<FJsonValue>>& Outcomes,FString& Error,const TSet<FOGEntityId>* LaunchBaseline,
+    const FOGStrategicRuleContext& Execution,const TArray<FOGEntityId>& Unavailable)
 {
     AllMet=true;
     for (const auto& Objective:Objectives)
@@ -150,10 +152,7 @@ bool EvaluateDispatchObjectives(IOGWorldStore& Store,const FOGDispatchRecord& Or
         if (bHasRequiredEvidence && bNeedsAccess && !Accessible.IsSet())
             return DispatchError(Error,TEXT("Newer target geometry cannot establish accessibility at the Dispatch deadline."));
         bool bMet=bHasRequiredEvidence && (!bNeedsAccess || Accessible.Get(false));
-        FOGStrategicRuleContext Execution;
-        Execution.ActorId=Order.OwnerEntityId; Execution.SubjectId=Order.DispatchId;
-        Execution.TargetId=Order.TargetEntityId; Execution.LocationId=Order.TargetEntityId;
-        Execution.WorldTick=Order.ResolveWorldTick;
+        FOGEntityId StageReceipt;
         FString Predicate,StageId,ParticipantRequirement;
         if (Spec->TryGetStringField(TEXT("completion_predicate"),Predicate) && !Predicate.IsEmpty())
         {
@@ -163,18 +162,15 @@ bool EvaluateDispatchObjectives(IOGWorldStore& Store,const FOGDispatchRecord& Or
         }
         if (Spec->TryGetStringField(TEXT("completion_stage_id"),StageId) && !StageId.IsEmpty())
         {
-            bool Found=false; FName Kind; FString StateJson; int64 Revision=0;
-            TSharedPtr<FJsonObject> State;
-            const TSharedPtr<FJsonObject>* Mission=nullptr;
             const TSharedPtr<FJsonObject>* OutcomesById=nullptr;
             const TSharedPtr<FJsonObject>* Stage=nullptr;
             bool Completed=false;
-            if (!Store.TryReadEntity(Order.DispatchId,Found,Kind,StateJson,Revision,Error)) return false;
-            if (Found && ReadDispatchObject(StateJson,State) &&
-                State->TryGetObjectField(TEXT("mission_execution"),Mission) && Mission &&
-                (*Mission)->TryGetObjectField(TEXT("stage_outcomes"),OutcomesById) && OutcomesById &&
-                (*OutcomesById)->TryGetObjectField(StageId,Stage) && Stage)
-                (*Stage)->TryGetBoolField(TEXT("completed"),Completed);
+            if (Execution.Facts && Execution.Facts->TryGetObjectField(TEXT("stage_outcomes"),OutcomesById) &&
+                OutcomesById && (*OutcomesById)->TryGetObjectField(StageId,Stage) && Stage)
+            {
+                if (!(*Stage)->TryGetBoolField(TEXT("completed"),Completed) ||
+                    !ReadDispatchId(**Stage,TEXT("receipt_event_id"),StageReceipt)) return false;
+            }
             bMet &= Completed;
         }
         if (Spec->TryGetStringField(TEXT("participant_requirement"),ParticipantRequirement) && !ParticipantRequirement.IsEmpty())
@@ -183,9 +179,10 @@ bool EvaluateDispatchObjectives(IOGWorldStore& Store,const FOGDispatchRecord& Or
             if (!Spec->TryGetNumberField(TEXT("minimum_qualified"),Minimum) || Minimum<=0) return false;
             for (const auto& Participant:Order.ParticipantEntityIds)
             {
-                Execution.ActorId=Participant;
+                if (Unavailable.Contains(Participant)) continue;
+                auto ParticipantContext=Execution; ParticipantContext.ActorId=Participant;
                 bool Capable=false;
-                if (!FOGStrategicRuleExecution::Evaluate(Store,ParticipantRequirement,Execution,Capable,Error)) return false;
+                if (!FOGStrategicRuleExecution::Evaluate(Store,ParticipantRequirement,ParticipantContext,Capable,Error)) return false;
                 if (Capable) ++Qualified;
             }
             bMet &= Qualified>=Minimum;
@@ -196,6 +193,7 @@ bool EvaluateDispatchObjectives(IOGWorldStore& Store,const FOGDispatchRecord& Or
         Result->SetStringField(TEXT("name"),Name);
         Result->SetBoolField(TEXT("mandatory"),Objective.bMandatory);
         Result->SetBoolField(TEXT("met"),bMet);
+        if (StageReceipt.IsValid()) Result->SetStringField(TEXT("stage_receipt_event_id"),StageReceipt.ToString());
         if (Evidence.IsValid()) Result->SetStringField(TEXT("evidence_event_id"),Evidence.ToString());
         Outcomes.Add(MakeShared<FJsonValueObject>(Result));
     }
@@ -399,15 +397,135 @@ bool OGDispatchAuthored::Prepare(IOGWorldStore& Store,const UOGGatheringDispatch
     return true;
 }
 
-bool OGDispatchAuthored::CheckQualification(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& D,
-    const TArray<FOGEntityId>& Participants,int64 Tick,bool& Qualified,FString& Error)
+bool OGDispatchAuthored::BuildContext(IOGWorldStore& Store,const FOGEntityId& Issuer,
+    const FOGEntityId& Territory,const FOGEntityId& Origin,const FOGEntityId& Target,
+    const TArray<FOGEntityId>& Participants,int64 Tick,FOGStrategicRuleContext& Context,FString& Error)
 {
+    Context={};
+    Context.ActorId=Issuer; Context.TargetId=Target; Context.LocationId=Target;
+    Context.TerritoryId=Territory; Context.WorldTick=Tick;
+    Context.Bindings.Add(TEXT("issuer"),Issuer);
+    Context.Bindings.Add(TEXT("origin"),Origin);
+    for (int32 Index=0;Index<Participants.Num();++Index)
+        Context.Bindings.Add(FName(*FString::Printf(TEXT("participant_%d"),Index)),Participants[Index]);
+    TArray<FOGTerritoryClaimRecord> Claims;
+    if (!FOGTerritoryControlService(Store).ListActiveClaimsForLocation(Target,Claims,Error,Tick)) return false;
+    TSet<FOGEntityId> Territories;
+    for (const auto& Claim:Claims) Territories.Add(Claim.TerritoryId);
+    if (Territories.Num()==1)
+        for (const auto& Id:Territories) Context.Bindings.Add(TEXT("target_territory"),Id);
+    return true;
+}
+
+bool OGDispatchAuthored::BindMissionEvidence(IOGWorldStore& Store,const FOGDispatchRecord& Order,
+    const FJsonObject& Plan,const TSharedPtr<FJsonObject>& Mission,int64 Tick,FString& Error)
+{
+    if (!Plan.HasField(TEXT("mission_stages"))) return !Mission ||
+        DispatchError(Error,TEXT("A legacy order cannot acquire unissued mission stages."));
+    const TArray<TSharedPtr<FJsonValue>>* Stages=nullptr;
+    const TSharedPtr<FJsonObject>* Saved=nullptr;
+    bool Aborted=false;
+    if (!Mission || !Plan.TryGetArrayField(TEXT("mission_stages"),Stages) || !Stages ||
+        !Mission->TryGetObjectField(TEXT("stage_outcomes"),Saved) || !Saved || !Saved->IsValid() ||
+        !Mission->TryGetBoolField(TEXT("aborted"),Aborted))
+        return DispatchError(Error,TEXT("The issued mission has lost its milestone record."));
+    auto Verified=MakeShared<FJsonObject>();
+    TSet<FString> Seen;
+    bool HasAbortReceipt=false;
+    for (const auto& Value:*Stages)
+    {
+        const auto Stage=Value.IsValid()?Value->AsObject():nullptr;
+        FString StageId,ObjectiveId,OffsetText; int64 Offset=0;
+        if (!Stage || !Stage->TryGetStringField(TEXT("stage_id"),StageId) || StageId.IsEmpty() || Seen.Contains(StageId) ||
+            !Stage->TryGetStringField(TEXT("objective_id"),ObjectiveId) || ObjectiveId.IsEmpty() ||
+            !Stage->TryGetStringField(TEXT("offset_world_ticks_exact"),OffsetText) ||
+            !LexTryParseString(Offset,*OffsetText) || LexToString(Offset)!=OffsetText ||
+            Offset<=0 || Offset>=Order.ResolveWorldTick-Order.StartWorldTick)
+            return DispatchError(Error,TEXT("The issued mission has an invalid milestone binding."));
+        Seen.Add(StageId);
+        const int64 StageTick=Order.StartWorldTick+Offset;
+        if (!(*Saved)->HasField(StageId))
+        {
+            if (!Aborted && StageTick<Tick)
+                return DispatchError(Error,TEXT("A prior mission milestone has not been settled."));
+            continue;
+        }
+        const TSharedPtr<FJsonObject>* SavedStage=nullptr;
+        FOGEntityId ReceiptId;
+        if (StageTick>Tick || !(*Saved)->TryGetObjectField(StageId,SavedStage) || !SavedStage ||
+            !SavedStage->IsValid() || !ReadDispatchId(**SavedStage,TEXT("receipt_event_id"),ReceiptId))
+            return DispatchError(Error,TEXT("A mission milestone lacks its exact receipt."));
+        bool Found=false;
+        FOGWorldEvent Event;
+        if (!Store.TryReadWorldEvent(ReceiptId,Found,Event,Error)) return false;
+        TSharedPtr<FJsonObject> Payload;
+        FString System,BoundStage,BoundObjective,When;
+        FOGEntityId BoundReceipt;
+        bool Completed=false,Returned=false;
+        if (!Found || Event.EventId!=ReceiptId || Event.EventType!=TEXT("world.strategic_resolved") ||
+            Event.PrimaryEntity!=Order.OwnerEntityId || Event.WorldTick!=StageTick ||
+            !Event.RelatedEntities.Contains(Order.DispatchId) || !Event.RelatedEntities.Contains(Order.TargetEntityId) ||
+            !ReadDispatchObject(Event.PayloadJson,Payload) || !Payload->TryGetStringField(TEXT("system"),System) ||
+            System!=TEXT("dispatch") || !Payload->TryGetStringField(TEXT("stage_id"),BoundStage) || BoundStage!=StageId ||
+            !Payload->TryGetStringField(TEXT("objective_id"),BoundObjective) || BoundObjective!=ObjectiveId ||
+            !Payload->TryGetStringField(TEXT("world_tick_exact"),When) || When!=LexToString(StageTick) ||
+            !ReadDispatchId(*Payload,TEXT("receipt_event_id"),BoundReceipt) || BoundReceipt!=ReceiptId ||
+            !Payload->TryGetBoolField(TEXT("completed"),Completed) || !Payload->TryGetBoolField(TEXT("aborted"),Returned) ||
+            (Completed && Returned))
+            return DispatchError(Error,TEXT("The milestone receipt does not belong to this order and objective."));
+        for (const auto& Participant:Order.ParticipantEntityIds)
+            if (!Event.RelatedEntities.Contains(Participant))
+                return DispatchError(Error,TEXT("The milestone receipt belongs to a different party."));
+        HasAbortReceipt |= Returned;
+        Verified->SetObjectField(StageId,Payload);
+    }
+    if (Aborted!=HasAbortReceipt || Verified->Values.Num()!=(*Saved)->Values.Num())
+        return DispatchError(Error,TEXT("The mission contains an unissued outcome or an unproven return."));
+    // The entity retains a lookup index; only the committed journal payload may
+    // satisfy the next stage's fact predicate or a final objective.
+    Mission->SetObjectField(TEXT("stage_outcomes"),Verified);
+    Mission->SetArrayField(TEXT("stages"),*Stages);
+    return true;
+}
+
+bool OGDispatchAuthored::ReadIssuedQualification(IOGWorldStore& Store,const FOGDispatchRecord& Order,
+    const FJsonObject& Plan,const TArray<FOGEntityId>& Unavailable,int64 Tick,
+    bool& Qualified,TArray<FOGEntityId>& Skilled,FString& Error)
+{
+    Qualified=false;
+    FString Skill,SkillState;
+    if (!Plan.TryGetStringField(TEXT("skill_id"),Skill) || !Plan.TryGetStringField(TEXT("skill_state"),SkillState) ||
+        (Skill.IsEmpty()!=FName(*SkillState).IsNone()) || (!Skill.IsEmpty() && !FOGContentId(Skill).IsValid()))
+        return DispatchError(Error,TEXT("The saved dispatch capability requirement is unreadable."));
+    // Previously persisted authored orders had exactly one participant.
+    int32 Minimum=1,Maximum=1,MinimumQualified=1;
+    if (Plan.HasField(TEXT("minimum_party_size")) &&
+        (!ReadExactDispatchInt32(Plan,TEXT("minimum_party_size"),Minimum) ||
+            !ReadExactDispatchInt32(Plan,TEXT("maximum_party_size"),Maximum) ||
+            !ReadExactDispatchInt32(Plan,TEXT("minimum_qualified_participants"),MinimumQualified)))
+        return DispatchError(Error,TEXT("The saved dispatch party contract is unreadable."));
+    const int32 PartySize=Order.ParticipantEntityIds.Num();
+    if (Minimum<1 || Maximum<Minimum || MinimumQualified<1 || MinimumQualified>Maximum ||
+        PartySize<Minimum || PartySize>Maximum)
+        return DispatchError(Error,TEXT("The saved dispatch party does not match its authored limits."));
+
+    if (!ReadQualifiedDispatchParty(Store,Order.ParticipantEntityIds,Unavailable,
+        FOGContentId(Skill),FName(*SkillState),Tick,Skilled,Error)) return false;
+    Qualified=Skill.IsEmpty() || Skilled.Num()>=MinimumQualified;
+    return true;
+}
+
+bool OGDispatchAuthored::CheckQualification(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& D,
+    const FOGGatheringDispatchQuote& Quote,int64 Tick,bool& Qualified,FString& Error)
+{
+    const auto& Participants=Quote.ParticipantIds;
     TArray<FOGEntityId> Skilled;
     if (!ReadQualifiedDispatchParty(Store,Participants,{},D.RequiredParticipantSkillId,
         D.RequiredParticipantSkillState,Tick,Skilled,Error)) return false;
     Qualified=D.RequiredParticipantSkillId.IsEmpty() || Skilled.Num()>=D.MinimumQualifiedParticipants;
     FOGStrategicRuleContext Context;
-    Context.TargetId=D.TargetLocationId; Context.LocationId=D.TargetLocationId; Context.WorldTick=Tick;
+    if (!BuildContext(Store,Quote.RulerId,Quote.TerritoryId,D.LocationId,D.TargetLocationId,
+        Participants,Tick,Context,Error)) return false;
     for (const auto& Objective:D.Objectives)
     {
         if (!Objective.bMandatory || Objective.ParticipantRequirementJson.IsEmpty()) continue;
@@ -475,8 +593,8 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
     OutLocationDiscovery.Reset();
     OutKnowledgeFact.Reset();
     TSharedPtr<FJsonObject> Envelope,Plan;
-    FString PlanText,DefinitionId,Skill,SkillState,Summary;
-    FOGEntityId Origin,Target;
+    FString PlanText,DefinitionId,Summary;
+    FOGEntityId Origin,Target,Territory;
     int32 Type=0;
     if (!ReadDispatchObject(Policy.AbortPolicyJson,Envelope) ||
         !Envelope->TryGetStringField(TEXT("definition_id"),DefinitionId) ||
@@ -486,48 +604,43 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
         !ReadDispatchObject(PlanText,Plan) || !ReadDispatchId(*Plan,TEXT("origin"),Origin) || Origin!=HoldingOrigin ||
         !ReadDispatchId(*Plan,TEXT("target"),Target) || Target!=Order.TargetEntityId ||
         !Plan->TryGetNumberField(TEXT("type"),Type) || Type!=static_cast<int32>(Order.Type) ||
-        !Plan->TryGetStringField(TEXT("skill_id"),Skill) ||
-        !Plan->TryGetStringField(TEXT("skill_state"),SkillState) ||
+        ((Envelope->HasField(TEXT("territory_id")) || Plan->HasField(TEXT("mission_stages"))) &&
+            !ReadDispatchId(*Envelope,TEXT("territory_id"),Territory)) ||
         !Plan->TryGetStringField(TEXT("summary"),Summary))
         return DispatchError(Error,TEXT("The authored dispatch no longer matches its saved policy."));
 
-    // Previously persisted authored orders had exactly one participant.
-    int32 Minimum=1,Maximum=1,MinimumQualified=1;
-    if (Plan->HasField(TEXT("minimum_party_size")) &&
-        (!Plan->TryGetNumberField(TEXT("minimum_party_size"),Minimum) ||
-            !Plan->TryGetNumberField(TEXT("maximum_party_size"),Maximum) ||
-            !Plan->TryGetNumberField(TEXT("minimum_qualified_participants"),MinimumQualified)))
-        return DispatchError(Error,TEXT("The saved dispatch party contract is unreadable."));
-    const int32 PartySize=Order.ParticipantEntityIds.Num();
-    if (Minimum<1 || Maximum<Minimum || MinimumQualified<1 || MinimumQualified>Maximum ||
-        PartySize<Minimum || PartySize>Maximum)
-        return DispatchError(Error,TEXT("The saved dispatch party does not match its authored limits."));
-
     FOGLocationRecord Location;
-    bool bTarget=false;
+    bool bTarget=false,bQualified=false;
     TArray<FOGEntityId> Qualified;
     if (!Store.TryReadLocation(Target,bTarget,Location,Error) ||
-        !ReadQualifiedDispatchParty(Store,Order.ParticipantEntityIds,UnavailableParticipants,
-            FOGContentId(Skill),FName(*SkillState),Order.ResolveWorldTick,Qualified,Error)) return false;
+        !ReadIssuedQualification(Store,Order,*Plan,UnavailableParticipants,Order.ResolveWorldTick,
+            bQualified,Qualified,Error)) return false;
     // An existence test is determinate; prior accessibility is not when its
     // latest observation is newer than the authored objective deadline.
     bTarget = bTarget && Location.CreatedWorldTick <= Order.ResolveWorldTick;
     TOptional<bool> Accessible;
     if (!bTarget || Location.LatestGeometryWorldTick <= Order.ResolveWorldTick)
         Accessible = bTarget && Location.bPhysicallyAccessible;
-    const bool bQualified=Skill.IsEmpty() || Qualified.Num()>=MinimumQualified;
     const bool bParticipantAvailable=UnavailableParticipants.IsEmpty();
+    FOGStrategicRuleContext Execution;
+    if (!BuildContext(Store,Order.OwnerEntityId,Territory,Origin,Target,Order.ParticipantEntityIds,
+        Order.ResolveWorldTick,Execution,Error)) return false;
+    Execution.SubjectId=Order.DispatchId;
+    bool StateFound=false; FName StateKind; FString ExecutionState; int64 ExecutionRevision=0;
+    if (!Store.TryReadEntity(Order.DispatchId,StateFound,StateKind,ExecutionState,ExecutionRevision,Error)) return false;
+    TSharedPtr<FJsonObject> SavedExecution; const TSharedPtr<FJsonObject>* Mission=nullptr;
+    if (StateFound && (StateKind!=TEXT("dispatch") || !ReadDispatchObject(ExecutionState,SavedExecution)))
+        return DispatchError(Error,TEXT("Dispatch execution state has changed identity."));
+    if (SavedExecution && SavedExecution->TryGetObjectField(TEXT("mission_execution"),Mission) && Mission)
+        Execution.Facts=*Mission;
+    if (!BindMissionEvidence(Store,Order,*Plan,Execution.Facts,Order.ResolveWorldTick,Error)) return false;
     auto Outcome=MakeShared<FJsonObject>();
     TArray<TSharedPtr<FJsonValue>> ObjectiveResults;
     bool bMandatory=false,bSecondary=true;
     if (!EvaluateDispatchObjectives(Store,Order,Policy.MandatoryObjectives,Accessible,
-        bMandatory,ObjectiveResults,Error,LaunchBaseline)) return false;
+        bMandatory,ObjectiveResults,Error,LaunchBaseline,Execution,UnavailableParticipants)) return false;
     Result.bMandatoryObjectivesEvaluated=true;
     bool bHardConstraints=bHoldingAccess && bTarget && bQualified;
-    FOGStrategicRuleContext Execution;
-    Execution.ActorId=Order.OwnerEntityId; Execution.SubjectId=Order.DispatchId;
-    Execution.TargetId=Target; Execution.LocationId=Target; Execution.WorldTick=Tick;
-    Execution.Bindings.Add(TEXT("origin"),Origin);
     FString AdditionalConstraints,AbortRule;
     if (Plan->TryGetStringField(TEXT("hard_constraints_json"),AdditionalConstraints) && !AdditionalConstraints.IsEmpty())
     {
@@ -539,12 +652,8 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
     bool bAbort=false;
     if (Plan->TryGetStringField(TEXT("abort_when_json"),AbortRule) && !AbortRule.IsEmpty() &&
         !FOGStrategicRuleExecution::Evaluate(Store,AbortRule,Execution,bAbort,Error)) return false;
-    bool StateFound=false; FName StateKind; FString ExecutionState; int64 ExecutionRevision=0;
-    if (!Store.TryReadEntity(Order.DispatchId,StateFound,StateKind,ExecutionState,ExecutionRevision,Error)) return false;
-    TSharedPtr<FJsonObject> SavedExecution; const TSharedPtr<FJsonObject>* Mission=nullptr;
-    if (StateFound && ReadDispatchObject(ExecutionState,SavedExecution) &&
-        SavedExecution->TryGetObjectField(TEXT("mission_execution"),Mission) && Mission)
-    { bool Aborted=false; (*Mission)->TryGetBoolField(TEXT("aborted"),Aborted); bAbort |= Aborted; }
+    if (Execution.Facts)
+    { bool Aborted=false; Execution.Facts->TryGetBoolField(TEXT("aborted"),Aborted); bAbort |= Aborted; }
     const bool bWithinTolerance=Order.RiskBps<=Policy.RiskToleranceBps && !bAbort;
     Result.bSurvivalAbortPolicyEvaluated=true;
 
@@ -555,7 +664,7 @@ bool OGDispatchAuthored::Evaluate(IOGWorldStore& Store,const FOGDispatchRecord& 
         TEXT("The required objectives were not met by the deadline.");
     const bool bSecondaryEvaluated=bSuccess;
     if (bSecondaryEvaluated && !EvaluateDispatchObjectives(Store,Order,Policy.SecondaryObjectives,
-        Accessible,bSecondary,ObjectiveResults,Error,LaunchBaseline)) return false;
+        Accessible,bSecondary,ObjectiveResults,Error,LaunchBaseline,Execution,UnavailableParticipants)) return false;
 
     bool bTransfer=false,bReveal=false;
     FString Resource,ResourceName,AmountText,FactKey,KnowledgeSummary,Belief;

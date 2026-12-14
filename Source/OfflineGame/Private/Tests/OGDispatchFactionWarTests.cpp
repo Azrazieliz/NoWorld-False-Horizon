@@ -838,4 +838,73 @@ bool FOGDispatchKnowledgeAdmissionTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGDispatchMilestoneReceiptTest,
+    "OfflineGame.WorldState.Dispatch.MilestonesUseCommittedEvidence",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGDispatchMilestoneReceiptTest::RunTest(const FString&)
+{
+    const FString Directory=MakeStrategyTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    const FString Database=FPaths::Combine(Directory,TEXT("dispatch-stage.db"));
+    FString Error;
+    FOGSQLiteWorldStore Store;
+    if (!Store.Open(Database,Error)) return false;
+    FOGDispatchRecord Order;
+    Order.DispatchId=FOGEntityId::NewId(); Order.OwnerEntityId=FOGEntityId::NewId();
+    Order.TargetEntityId=FOGEntityId::NewId(); Order.ParticipantEntityIds={FOGEntityId::NewId()};
+    Order.StartWorldTick=11; Order.ResolveWorldTick=16;
+    if (!PersistEntity(Store,Order.OwnerEntityId,TEXT("ruler"),Error) ||
+        !PersistEntity(Store,Order.TargetEntityId,TEXT("location"),Error) ||
+        !PersistEntity(Store,Order.DispatchId,TEXT("dispatch"),Error) ||
+        !PersistEntity(Store,Order.ParticipantEntityIds[0],TEXT("npc"),Error)) return false;
+    auto Plan=MakeShared<FJsonObject>();
+    auto Stage=MakeShared<FJsonObject>();
+    Stage->SetStringField(TEXT("stage_id"),TEXT("test:survey"));
+    Stage->SetStringField(TEXT("objective_id"),TEXT("test:record"));
+    Stage->SetStringField(TEXT("offset_world_ticks_exact"),TEXT("2"));
+    Plan->SetArrayField(TEXT("mission_stages"),{MakeShared<FJsonValueObject>(Stage)});
+    auto Mission=MakeShared<FJsonObject>();
+    Mission->SetBoolField(TEXT("aborted"),false);
+    Mission->SetObjectField(TEXT("stage_outcomes"),MakeShared<FJsonObject>());
+    TestTrue(TEXT("A due milestone may be unsettled before execution"),
+        OGDispatchAuthored::BindMissionEvidence(Store,Order,*Plan,Mission,13,Error));
+    TestFalse(TEXT("The deadline cannot jump over missing earlier work"),
+        OGDispatchAuthored::BindMissionEvidence(Store,Order,*Plan,Mission,16,Error));
+
+    FOGWorldEvent Event;
+    Event.EventId=FOGEntityId::NewId(); Event.EventType=TEXT("world.strategic_resolved");
+    Event.WorldTick=13; Event.PrimaryEntity=Order.OwnerEntityId;
+    Event.RelatedEntities={Order.DispatchId,Order.TargetEntityId,Order.ParticipantEntityIds[0]};
+    auto Payload=MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("receipt_event_id"),Event.EventId.ToString());
+    Payload->SetStringField(TEXT("system"),TEXT("dispatch"));
+    Payload->SetStringField(TEXT("stage_id"),TEXT("test:survey"));
+    Payload->SetStringField(TEXT("objective_id"),TEXT("test:record"));
+    Payload->SetStringField(TEXT("world_tick_exact"),TEXT("13"));
+    Payload->SetBoolField(TEXT("completed"),false);
+    Payload->SetBoolField(TEXT("aborted"),false);
+    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
+        !Store.AppendWorldEvent(Event,Error)) return false;
+    Store.Close();
+    if (!Store.Open(Database,Error)) return false;
+    Payload->SetBoolField(TEXT("completed"),true);
+    Mission->GetObjectField(TEXT("stage_outcomes"))->SetObjectField(TEXT("test:survey"),Payload);
+    TestTrue(TEXT("Reload can rejoin the original journal receipt"),
+        OGDispatchAuthored::BindMissionEvidence(Store,Order,*Plan,Mission,16,Error));
+    TestFalse(TEXT("A mutable completion flag cannot reverse a failed milestone"),
+        Mission->GetObjectField(TEXT("stage_outcomes"))->GetObjectField(TEXT("test:survey"))->GetBoolField(TEXT("completed")));
+    TestFalse(TEXT("A future receipt cannot settle an earlier observation"),
+        OGDispatchAuthored::BindMissionEvidence(Store,Order,*Plan,Mission,12,Error));
+    Mission->SetBoolField(TEXT("aborted"),true);
+    TestFalse(TEXT("Abort requires its actual receipt"),
+        OGDispatchAuthored::BindMissionEvidence(Store,Order,*Plan,Mission,16,Error));
+    Mission->SetBoolField(TEXT("aborted"),false);
+    Order.DispatchId=FOGEntityId::NewId();
+    TestFalse(TEXT("A different order cannot consume this receipt"),
+        OGDispatchAuthored::BindMissionEvidence(Store,Order,*Plan,Mission,16,Error));
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
+}
+
 #endif
