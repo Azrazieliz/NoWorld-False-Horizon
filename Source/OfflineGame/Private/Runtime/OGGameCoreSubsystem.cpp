@@ -403,6 +403,14 @@ bool UOGGameCoreSubsystem::InstallAuthenticatedOptionalPackage(const FString& En
     { OutError=TEXT("Content delivery requires a ready application."); return false; }
     FOGTrustedOptionalPackageInstall Expected;
     if (!FOGAuthenticatedPackageDelivery::VerifyForInstalledApplication(Envelope,Expected,OutError)) return false;
+    if (WorldStore && InstalledPackageProvider && OptionalPackageHost)
+    {
+        if (!InstalledPackageProvider->ReconcileAuthenticatedDelivery(
+            *WorldStore,Expected,SourcePak,OutInstallUri,OutError)) return false;
+        // Acknowledging a verified prior commit does not change activation,
+        // retire live consumers, or repeat the WorldStore publication.
+        if (!OutInstallUri.IsEmpty()) return true;
+    }
     return InstallVerifiedOptionalPackage(Expected,SourcePak,OutInstallUri,OutError);
 }
 

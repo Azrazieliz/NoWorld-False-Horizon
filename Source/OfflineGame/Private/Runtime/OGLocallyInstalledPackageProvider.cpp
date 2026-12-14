@@ -1306,6 +1306,45 @@ bool CheckSignedDeliveryTransition(const FString& Root,bool bFound,const FOGCont
 }
 }
 
+bool FOGLocallyInstalledPackageProvider::ReconcileAuthenticatedDelivery(IOGWorldStore& Store,
+    const FOGTrustedOptionalPackageInstall& Expected,const FString& SourcePak,FString& Uri,FString& Error)
+{
+    Uri.Reset(); Error.Reset();
+    if (!IsInGameThread() || !Store.IsOpen() || Store.IsWriteTransactionActive() ||
+        !Expected.bAuthenticatedDelivery || !Expected.PackageId.IsValid() || Expected.Version<1 ||
+        !IsSha256(Expected.Sha256) || Expected.MountOrder<0 || Expected.MountOrder>100)
+    { Error=TEXT("Cannot reconcile this content delivery against the current installation."); return false; }
+
+    bool Found=false;
+    FOGContentPackageRecord Selected;
+    if (!Store.TryReadContentPackageRecord(Expected.PackageId,Found,Selected,Error)) return false;
+    if (!Found || !Selected.bInstalled || !Selected.bValidated || Selected.Version!=Expected.Version ||
+        !Selected.ContentHash.Equals(TEXT("sha256:")+Expected.Sha256,ESearchCase::CaseSensitive) ||
+        !Selected.ManifestJson.Equals(Expected.ManifestJson,ESearchCase::CaseSensitive))
+        return true;
+
+    // A previous launch may have committed the package and then died before
+    // removing its picker staging files. Neither a DB row nor a staging flag
+    // establishes that. Reconcile only the exact signed bytes, current native
+    // receipt (including its mount order), dependency set and inspected Pak.
+    FOGOptionalPackageContainer Container;
+    FString Path,Unavailable;
+    if (!Resolve(Selected,Container,Unavailable)) return true;
+    if (Container.MountOrder!=Expected.MountOrder)
+    { Error=TEXT("The selected revision uses a different signed mount order."); return false; }
+    if (!VerifyDeclaredCookedCompatibility(Container,Error) ||
+        (Selected.bActivated && !VerifyTrustedDependencies(Store,Selected,Error,true))) return false;
+    if (!ResolveVerifiedInstalledFile(Store,Selected,Path,Unavailable)) return true;
+    if (!Path.Equals(Container.Filename,ESearchCase::CaseSensitive))
+    { Error=TEXT("The verified installation moved during delivery recovery."); return false; }
+    FString SourceHash;
+    if (!HashFileSha256(SourcePak,SourceHash,Error)) return false;
+    if (!SourceHash.Equals(Expected.Sha256,ESearchCase::CaseSensitive))
+    { Error=TEXT("The staged content differs from the signed delivery."); return false; }
+    Uri=MoveTemp(Path);
+    return true;
+}
+
 bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store,
     const FOGTrustedOptionalPackageInstall& Expected, const FString& SourcePak, FString& Uri, FString& Error)
 {

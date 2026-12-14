@@ -703,7 +703,7 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
             if (FFileHelper::SaveStringToFile(TEXT("Installed by native authenticated delivery."),*Marker))
                 Files.Delete(*PakPath,false,false,true);
             ContentDeliveryStage.Reset();
-            ContentPackageFeedback=TEXT("Signed content installed. Enable it when you are ready.");
+            ContentPackageFeedback=TEXT("Signed installation verified. Your activation choices are unchanged.");
             RefreshFromCanonical();
         }
         else

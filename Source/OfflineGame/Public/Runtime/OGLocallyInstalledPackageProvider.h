@@ -62,6 +62,11 @@ public:
     FOGOptionalPackageHostCallbacks MakeCallbacks(IOGWorldStore& Store);
     bool InstallVerifiedPak(IOGWorldStore& Store, const FOGTrustedOptionalPackageInstall& Expected,
         const FString& SourcePak, FString& OutInstallUri, FString& OutError);
+    /** After signature and installed-APK verification, reconcile a retried
+     * delivery against the current native receipt. An empty successful URI
+     * means it still needs the ordinary install/repair transaction. */
+    bool ReconcileAuthenticatedDelivery(IOGWorldStore& Store,const FOGTrustedOptionalPackageInstall& Expected,
+        const FString& SourcePak,FString& OutConfirmedUri,FString& OutError);
     bool ListRetainedRevisions(const FOGContentPackageRecord& Current,
         TArray<FOGRetainedOptionalPackageRevision>& Out,FString& Error) const;
     /** Select a retained exact revision using native receipt/bytes, without copying or changing owned World history. */
