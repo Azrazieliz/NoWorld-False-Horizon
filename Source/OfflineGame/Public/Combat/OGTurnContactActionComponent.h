@@ -11,6 +11,17 @@ class UOGGameCoreSubsystem;
 class AController;
 class AOGWorldPrototypeCharacter;
 class USkeletalMeshComponent;
+class UOGNativeTurnAgentComponent;
+
+/** Non-persistent selection evidence, never authority over a local character. */
+struct FOGOpponentTurnSelectionBasis
+{
+    FOGEntityId Battle,Participant,PriorReceipt;
+    int64 Sequence=-1,AbilityRevision=-1;
+    FGuid PolicyGrant;
+    FName Phase=NAME_None;
+    int32 TeamIndex=INDEX_NONE;
+};
 
 /**
  * Real turn-mode action staging on the actual source character.
@@ -69,6 +80,12 @@ protected:
 private:
     friend class UOGGameCoreSubsystem;
     friend class AOGWorldPrototypeCharacter;
+    friend class UOGNativeTurnAgentComponent;
+    bool MatchesOpponentBasis(const UOGGameCoreSubsystem& Core,const FOGTurnBattle& Battle,
+        const FOGOpponentTurnSelectionBasis& Selection,const FOGResolvedCombatAction& Requested,
+        bool bReadCanonical,FString& Error) const;
+    bool IsStagedNonPlayerCurrent(const UOGGameCoreSubsystem& Core,const FOGTurnBattle& Battle,
+        const FOGResolvedCombatAction& Requested,bool bReadCanonical,FString& Error) const;
     bool StageLocalPlayerTurnAction(const FOGResolvedCombatAction& Requested,
         FName ApprovedMotionSemantic, FString& OutError);
     static bool CaptureLocalAutoBasis(const UOGGameCoreSubsystem& Core,const FOGTurnBattle& Battle,
@@ -82,7 +99,8 @@ private:
         const FOGAdaptiveTurnDecisionWitness* Adaptive=nullptr);
     bool StageTurnAction(const FOGResolvedCombatAction& Requested,
         FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError,
-        const FOGAdaptiveTurnDecisionWitness* Adaptive=nullptr,const FOGTurnAutoSelectionBasis* AutoBasis=nullptr);
+        const FOGAdaptiveTurnDecisionWitness* Adaptive=nullptr,const FOGTurnAutoSelectionBasis* AutoBasis=nullptr,
+        const FOGOpponentTurnSelectionBasis* OpponentBasis=nullptr);
     bool OwnsResolvedPhysicalSettlement(const FOGEntityId& Encounter,const FOGResolvedCombatAction& Action) const
     {
         return bStaged && bResolving && !bStagedRulerCommand && BattleId==Encounter &&
@@ -119,6 +137,7 @@ private:
     bool bStagedRulerCommand = false;
     EOGTurnCommandProvenance StagedProvenance = EOGTurnCommandProvenance::Unknown;
     TOptional<FOGTurnAutoSelectionBasis> StagedAutoBasis;
+    TOptional<FOGOpponentTurnSelectionBasis> StagedOpponentBasis;
     TOptional<FOGAdaptiveTurnDecisionWitness> StagedAdaptive;
     bool bPhysicalMeleeContact = false;
     bool bNaturalCompletionAuthorized = false;

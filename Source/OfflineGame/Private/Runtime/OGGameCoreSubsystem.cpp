@@ -2291,6 +2291,16 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
             !Contact->OwnsResolvedPhysicalSettlement(Encounter,Action))
         { OutError=TEXT("Embodied Turn action requires its exact source motion contact."); return false; }
     }
+    // Field publication can synchronously change control. An NPC decision
+    // must not become an owned spend, even through the compatibility entry.
+    bool bInitiallyOwned=false;
+    if (!TryIsPlayerBattleParticipant(Action.SourceUnitId,bInitiallyOwned,OutError)) return false;
+    const auto StagedProvenance=Contact ? Contact->StagedProvenance : EOGTurnCommandProvenance::Unknown;
+    if (Contact && (bInitiallyOwned ?
+        (StagedProvenance!=EOGTurnCommandProvenance::LocalPlayerContact &&
+         StagedProvenance!=EOGTurnCommandProvenance::LocalPlayerAutoContact) :
+         StagedProvenance!=EOGTurnCommandProvenance::NonPlayer))
+    { OutError=TEXT("This contact no longer has the authority that selected it."); return false; }
     if (!ObserveOwnedNativeFields(OutError)) return false;
     if (!RequireNativeCombatHandoffReady(OutError)) return false;
     if (!OwnedLuminousTurnBattle || OwnedLuminousTurnBattle->GetState().BattleId!=Encounter ||
@@ -2323,12 +2333,13 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     if (!ReconcileOwnedActionBaseline(Candidate,OutError)) return RollbackAction();
     bool bStillOwned=false;
     if (!TryIsPlayerBattleParticipant(Action.SourceUnitId,bStillOwned,OutError)) return RollbackAction();
-    const auto StagedProvenance=Contact ? Contact->StagedProvenance : EOGTurnCommandProvenance::Unknown;
-    if (StagedProvenance!=EOGTurnCommandProvenance::Unknown && !bStillOwned)
+    if (bInitiallyOwned!=bStillOwned || (Contact && Contact->StagedProvenance!=StagedProvenance))
     {
-        OutError=TEXT("The player-commanded Turn participant no longer belongs to the local player.");
+        OutError=TEXT("The original Turn participant changed control before settlement.");
         return RollbackAction();
     }
+    if (StagedProvenance==EOGTurnCommandProvenance::NonPlayer &&
+        !Contact->IsStagedNonPlayerCurrent(*this,Candidate,Action,true,OutError)) return RollbackAction();
     if (StagedProvenance==EOGTurnCommandProvenance::LocalPlayerAutoContact &&
         !Contact->IsStagedAutoCurrent(*this,Candidate,Action,true,OutError)) return RollbackAction();
     if (Contact && Contact->StagedAdaptive.IsSet() &&
@@ -2366,6 +2377,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
             !Candidate.ValidateResolvedAction(Action,CompleteAction,OutError)) return RollbackAction();
         if (StagedProvenance==EOGTurnCommandProvenance::LocalPlayerAutoContact &&
             !Contact->IsStagedAutoCurrent(*this,Candidate,CompleteAction,false,OutError)) return RollbackAction();
+        if (StagedProvenance==EOGTurnCommandProvenance::NonPlayer &&
+            !Contact->IsStagedNonPlayerCurrent(*this,Candidate,CompleteAction,false,OutError)) return RollbackAction();
         auto ObservedReactions=MoveTemp(Candidate.LastNativeReactions); Candidate.LastNativeReactions.Reset();
         if (Contact && CompleteAction.TargetUnitIds!=Action.TargetUnitIds)
         {

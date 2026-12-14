@@ -1,9 +1,10 @@
 # Authored native opponent policies
 
 The existing World non-player turn runner remains in place. A real opponent body
-may add `UOGNativeTurnAgentComponent` with a `UOGNativeTurnPolicy` to replace its
-generic ability rotation with authored decisions. The legacy runner yields to
-that component and requires a real bound body even for its existing fallback.
+may add `UOGNativeTurnAgentComponent` with a `UOGNativeTurnPolicy` to prioritize
+authored decisions. The independent runner yields to that component and
+requires a real bound body even for its fallback. Without an attached agent it
+now uses the same legal mechanical comparison, not action-value modulo rotation.
 This adds no encounter, NPC, mesh, stats, ordinary lineage or damage algorithm.
 
 The actual encounter factory must first create/load the original canonical NPC,
@@ -33,12 +34,21 @@ healing, cooldown, energy, QTE, Rank or status arithmetic.
 Decision timing and command context (including an exact Ultimate branch) are
 authored data. Normal action delay comes from the source unit's existing resolved
 timing. The existing FOGTurnBattle expands approved field targets and validates
-the ability, resources, cooldowns and effects. An unavailable rule can yield only
-to another authored rule. If all applicable rules fail, the component records
-the actual dependency and does not retry the unchanged battle-log sequence every
-frame. A changed native battle state or explicit RetryDecision allows another
-decision. ReleaseBattleUnit disables automatic rebinding until an explicit retry
-or configuration. Ruler Mode does not silently execute the player's turns.
+the ability, resources, cooldowns and effects. The later gameplay continuation's
+shared fallback follows the applicable authored rules. It uses only this actor's
+actual commands, not the player's policies or a detached subjective model.
+If no real choice can execute, the component records the actual dependency;
+reconnecting a required body, changing the battle, kit or canonical state, or
+explicit RetryDecision allows another decision. ReleaseBattleUnit disables
+automatic rebinding until an explicit retry or configuration.
+
+Non-player Turn selections carry their own transient receipt, original sequence,
+kit revision, team, and (where attached) uninterrupted policy grant and phase.
+At staging and settlement the real recipient set, control, phase and original
+policy must still match. Acquiring the actor while it is moving cannot turn
+the old motion into a command on behalf of the local player. The existing
+real-time World companion route is separate. This is a source contract, not
+evidence of rendered or on-device behavior.
 
 After a committed action, actual HP changes drive existing native impact cues and
 exact-rig hit/heal/defeat semantics; the source faces its actual target and requests

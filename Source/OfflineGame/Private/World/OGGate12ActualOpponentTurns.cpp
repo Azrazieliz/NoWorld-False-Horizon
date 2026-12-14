@@ -196,98 +196,44 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
         NextCanonicalOpponentActionAt=Now+2.5;
         return;
     }
-    TArray<const FOGNativeBattleCommand*> Authored;
-    Authored.Reserve(NativeCommands.Commands.Num());
-    for (const FOGNativeBattleCommand& Command : NativeCommands.Commands)
+    // A real actor without a policy still has its own legal commands. Use
+    // the same read-only mechanical comparison as companions and player Auto;
+    // never borrow the player's rules, preferences, private plan or knowledge.
+    const FOGOpponentTurnSelectionBasis Selection{ActualBattleId,ActingId,Core->GetLastNativeBattleReceipt(),
+        Sequence,Revision,FGuid(),NAME_None,Acting.TeamIndex};
+    TArray<FOGResolvedCombatAction> Choices;
+    FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Acting,NativeCommands,Choices);
+    for (const auto& Proposal:Choices)
     {
-        FString ExecutorError;
-        if (Command.SkillId.IsValid() &&
-            Battle->HasNativeActionExecutor(Acting,Command.SkillId,ExecutorError))
-            Authored.Add(&Command);
-    }
-    if (Authored.IsEmpty())
-    {
-        MissingExecutorUnit=ActingId; MissingExecutorSequence=Sequence; MissingExecutorRevision=Revision;
-        UE_LOG(LogTemp,Warning,TEXT("Actual opponent %s waits for registered source ability content; no empty action was accepted."),*ActingId.ToString());
-        return;
-    }
-
-    // Prefer living opponents for offensive actions. For authored support
-    // skills try eligible allies as well; the canonical skill preflight
-    // remains the ONLY authority for whether a target is legal.
-    TArray<const FOGCombatUnitState*> Candidates;
-    for (const FOGCombatUnitState& Unit : State.Units)
-        if (Unit.CanAct() && Unit.TeamIndex != Acting.TeamIndex)
-            Candidates.Add(&Unit);
-    for (const FOGCombatUnitState& Unit : State.Units)
-        if ((Unit.CanAct() ||
-            (Unit.Presence == EOGCombatPresence::Defeated && !Unit.IsAlive())) &&
-            Unit.TeamIndex == Acting.TeamIndex)
-            Candidates.Add(&Unit);
-
-    // Rotation chooses among genuine available abilities without hardcoding
-    // any opponent identity, invented kit, numeric scaling or target ceiling.
-    const int32 Start = static_cast<int32>(
-        static_cast<uint64>(FMath::Max<int64>(0, State.CurrentActionValue)) %
-        static_cast<uint64>(Authored.Num()));
-    for (int32 Offset = 0; Offset < Authored.Num(); ++Offset)
-    {
-        const FOGNativeBattleCommand& Command =
-            *Authored[(Start + Offset) % Authored.Num()];
-        const FOGContentId Skill=Command.SkillId;
-        for (const FOGCombatUnitState* Focus : Candidates)
+        if (!IsValid(ExistingSourceBody) || Core->GetOwnedLuminousTurnBattle()!=Battle ||
+            Core->GetLastNativeBattleReceipt()!=Selection.PriorReceipt || Battle->GetLog().GetNextSequence()!=Sequence ||
+            Battle->GetNativeAbilityRevision()!=Revision || Battle->GetState().BattleId!=ActualBattleId ||
+            ExistingSourceBody->FindComponentByClass<UOGNativeTurnAgentComponent>()) return;
+        const int32 CurrentIndex=Battle->SelectNextActingUnitIndex();
+        if (!Battle->GetState().Units.IsValidIndex(CurrentIndex) ||
+            Battle->GetState().Units[CurrentIndex].UnitEntityId!=ActingId) return;
+        const auto& Current=Battle->GetState().Units[CurrentIndex];
+        auto* Motion=OpponentMotion(ExistingSourceBody);
+        const FName Semantic=FOGNativeBattleCommands::MotionForResolvedAction(
+            Current,Proposal,Battle->ResolveNativeAbilityMotion(Current,Proposal.SkillId));
+        if (Semantic.IsNone() || !IsValid(Motion) || !Motion->CanResolveTurnContactAction(Semantic)) continue;
+        auto* Staging=ExistingSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
+        if (!Staging)
         {
-            FOGResolvedCombatAction Proposal;
-            TArray<FOGEntityId> FocusIds;
-            FocusIds.Add(Focus->UnitEntityId);
-            Command.BuildAction(Acting,FocusIds,Proposal);
-            FOGResolvedCombatAction Expanded;
-            bool bArea = false;
-            FString Error;
-            if (!Battle->ExpandApprovedFieldTargets(
-                Proposal, Expanded, bArea, Error))
-                continue;
-            // Keep the exact skill branch and its original clip together.
-            // Generic character definitions may provide a source-registered
-            // native semantic; otherwise use this command's authored mapping.
-            // Preserve the exact authored Ultimate branch and mode for
-            // both opponent turn staging and the visible action playback.
-            const FName Semantic=FOGNativeBattleCommands::MotionForResolvedAction(
-                Acting,Expanded,Battle->ResolveNativeAbilityMotion(
-                    Acting,Expanded.SkillId));
-            if (Semantic.IsNone())
-                continue; // Never resolve source damage without its actual motion.
-
-            UOGTurnContactActionComponent* Staging =
-                ExistingSourceBody->FindComponentByClass<
-                    UOGTurnContactActionComponent>();
-            if (!Staging)
-            {
-                Staging = NewObject<UOGTurnContactActionComponent>(
-                    ExistingSourceBody);
-                if (!Staging)
-                    continue;
-                ExistingSourceBody->AddInstanceComponent(Staging);
-                Staging->RegisterComponent();
-            }
-            if (Staging->IsAwaitingAuthoredContact())
-                return; // The original character is already mid-strike.
-            if (!Staging->StageActualTurnAction(
-                    Expanded, Semantic, Error))
-                continue;
-
-            // Gameplay settlement and HP reactions happen at the original
-            // clip's authored contact. No immediate invisible enemy attack.
-            UE_LOG(LogTemp, Display,
-                TEXT("Gate12 non-player original action staged: %s command %s skill %s"),
-                *ActingId.ToString(), *Command.Id.ToString(), *Skill.ToString());
-            return;
+            Staging=NewObject<UOGTurnContactActionComponent>(ExistingSourceBody);
+            if (!Staging) return;
+            ExistingSourceBody->AddInstanceComponent(Staging);
+            Staging->RegisterComponent();
         }
+        if (!IsValid(Staging) || !Staging->IsRegistered() || Staging->IsAwaitingAuthoredContact()) return;
+        FString Error;
+        if (Staging->StageTurnAction(Proposal,Semantic,EOGTurnCommandProvenance::NonPlayer,Error,
+            nullptr,nullptr,&Selection)) return; // Only the original source contact can settle it.
     }
     // The real unit cannot use any of its current authored skills. Do not
     // invent an auto-basic, omit a cooldown or skip an authoritative turn.
     UE_LOG(LogTemp, Warning,
-        TEXT("Gate12 non-player turn has no legal authored action for %s; preserving canonical timeline"),
-        *Acting.UnitEntityId.ToString());
+        TEXT("Non-player turn waits for an executable embodied choice for %s; preserving canonical timeline"),
+        *ActingId.ToString());
     NextCanonicalOpponentActionAt = Now + 2.5;
 }

@@ -125,13 +125,15 @@ bool UOGNativeTurnAgentComponent::ConfigureBattleUnit(const FOGEntityId& BattleI
     TUniquePtr<FOGDefinitionConsumerLease> CandidatePolicyLease;
     auto* CandidatePolicy=UOGNativeTurnPolicy::ResolveOwnedSource(Policy,Kit,
         Runtime->GetOptionalPackageHost(),CandidatePolicyLease,Error);
+    // Resolving a package can synchronously reconstruct an encounter.
+    Battle=IsValid(Runtime)?Runtime->GetOwnedLuminousTurnBattle():nullptr;
     TArray<UOGCanonicalCombatActorBindingComponent*> SourceBindings;
     if (GetOwner()) GetOwner()->GetComponents<UOGCanonicalCombatActorBindingComponent>(SourceBindings);
     UOGCanonicalCombatActorBindingComponent* CandidateBody = SourceBindings.Num() == 1 ? SourceBindings[0] : nullptr;
     if (!IsInGameThread() || bSubmitting || !GetWorld() || !GetWorld()->IsGameWorld() ||
-        !Runtime || !Runtime->IsCoreReady() || !Runtime->GetWorldStore() || !Battle ||
+        !IsValid(Runtime) || !Runtime->IsCoreReady() || !Runtime->GetWorldStore() || !Battle ||
         Battle->GetState().BattleId != BattleId || Battle->GetState().Status != EOGTurnBattleStatus::Running ||
-        !CandidatePolicy || !CandidatePolicy->Validate(Error) || !CandidateBody ||
+        !IsValid(CandidatePolicy) || !CandidatePolicy->Validate(Error) || !IsValid(CandidateBody) ||
         !CandidateBody->IsBoundTo(BattleId, UnitId))
     { if (Error.IsEmpty()) Error = TEXT("An authored policy and existing actual native battle body are required."); return false; }
     const APawn* Pawn = Cast<APawn>(GetOwner());
@@ -183,10 +185,24 @@ bool UOGNativeTurnAgentComponent::ConfigureBattleUnit(const FOGEntityId& BattleI
             Abilities.AddUnique(Ability);
         }
     }
-    if (!Runtime->ConfigureOwnedNativeAbilities(UnitId,Abilities,Required,Error)) return false;
+    if (!IsValid(Runtime) || !Runtime->ConfigureOwnedNativeAbilities(UnitId,Abilities,Required,Error)) return false;
+    Battle=IsValid(Runtime)?Runtime->GetOwnedLuminousTurnBattle():nullptr;
+    const auto* Current=Battle?Battle->GetState().Units.FindByPredicate(
+        [&](const auto& Entry){return Entry.UnitEntityId==UnitId;}):nullptr;
+    if (!Current || !Current->CanAct() || Battle->GetState().BattleId!=BattleId ||
+        Battle->GetState().Status!=EOGTurnBattleStatus::Running || !IsValid(CandidateBody) ||
+        !CandidateBody->IsBoundTo(BattleId,UnitId) || !IsValid(CandidatePolicy) ||
+        !CandidatePolicy->MatchesSource(Current->IdentityId,Current->SkillSet.CurrentForm) ||
+        !CandidatePolicyLease || !CandidatePolicyLease->ValidateAsset(FSoftObjectPath(CandidatePolicy),Error))
+    { if (Error.IsEmpty()) Error=TEXT("The actor or its policy changed while admitting the original abilities."); return false; }
 
-    if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    if (Core.IsValid())
+    {
+        Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+        Core->OnNativeBattleStateCommitted.RemoveAll(this);
+    }
     Core = Runtime; Body = CandidateBody; ActivePolicy = CandidatePolicy;
+    TurnPolicyGrant=FGuid::NewGuid();
     ActivePolicyLease=MoveTemp(CandidatePolicyLease);
     BoundBattleId = BattleId; BoundUnitId = UnitId;
     Core->OnCanonicalRuntimeReleasing.AddUObject(this, &ThisClass::HandleRuntimeReleasing);
@@ -201,6 +217,7 @@ void UOGNativeTurnAgentComponent::RetryDecision()
     StopAbilityApproach();
     bAutoBindingEnabled = true;
     FailedSequence = ObservedSequence = -1; FailedAbilityRevision=-1;
+    FailedTurnStamp.Reset(); LastAutoStamp.Reset();
     PendingTurnTargetBodies.Reset();
     ReadyAtSeconds = -1.0;
     LastAutoBattleId = LastAutoUnitId = FOGEntityId(); LastAutoAbilityRevision=-1; LastAutoDefinitionRevision=-1;
@@ -209,6 +226,7 @@ void UOGNativeTurnAgentComponent::RetryDecision()
 void UOGNativeTurnAgentComponent::ReleaseBattleUnit()
 {
     if (Core.IsValid()) Core->OnNativeBattleStateCommitted.RemoveAll(this);
+    TurnPolicyGrant.Invalidate();
     BoundBattleId = BoundUnitId = FOGEntityId();
     ActivePolicy = nullptr; ActivePolicyLease.Reset(); Body.Reset(); RetryDecision();
     bAutoBindingEnabled = false;
@@ -226,10 +244,25 @@ bool UOGNativeTurnAgentComponent::ReadCanonicalPhase(const FOGCombatUnitState& U
         Core->GetOwnedLuminousTurnBattle() && Core->GetOwnedLuminousTurnBattle()->GetState().ExecutionMode==EOGCombatExecutionMode::World,OutPhase, Error);
 }
 
+TOptional<FOGCanonicalReadStamp> UOGNativeTurnAgentComponent::CurrentDecisionStamp() const
+{
+    FOGCanonicalReadStamp Stamp;
+    const auto* Store=Core.IsValid()?Core->GetWorldStore():nullptr;
+    if (Store && Store->TryGetCanonicalReadStamp(Stamp)) return TOptional<FOGCanonicalReadStamp>(Stamp);
+    return {};
+}
+
+void UOGNativeTurnAgentComponent::RememberFailedTurn(const FOGTurnBattle& Battle)
+{
+    FailedSequence=Battle.GetLog().GetNextSequence();
+    FailedAbilityRevision=Battle.GetNativeAbilityRevision();
+    FailedTurnStamp=CurrentDecisionStamp();
+}
+
 bool UOGNativeTurnAgentComponent::IsTurnDecisionBlocked(const FOGTurnBattle& Battle) const
 {
     if (FailedSequence != Battle.GetLog().GetNextSequence() ||
-        FailedAbilityRevision != Battle.GetNativeAbilityRevision())
+        FailedAbilityRevision != Battle.GetNativeAbilityRevision() || FailedTurnStamp!=CurrentDecisionStamp())
         return false;
 
     // World streaming may reconnect an actual canonical target without
@@ -274,14 +307,19 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
     const bool WorldMode=Battle->GetState().ExecutionMode==EOGCombatExecutionMode::World;
     const int32 Acting=WorldMode?Battle->GetState().Units.IndexOfByPredicate([&](const auto& U){return U.UnitEntityId==BoundUnitId;}):Battle->SelectNextActingUnitIndex();
     if (!Battle->GetState().Units.IsValidIndex(Acting) || Battle->GetState().Units[Acting].UnitEntityId != BoundUnitId) return false;
+    if (!ActivePolicy->MatchesSource(Battle->GetState().Units[Acting].IdentityId,
+        Battle->GetState().Units[Acting].SkillSet.CurrentForm))
+    { Error=TEXT("The current form needs its own installed policy."); return false; }
     const int64 Sequence = Battle->GetLog().GetNextSequence();
     if (!WorldMode && IsTurnDecisionBlocked(*Battle)) { Error = Status; return false; }
     PendingTurnTargetBodies.Reset();
     FName Phase;
     if (!ReadCanonicalPhase(Battle->GetState().Units[Acting], Phase, Error))
-    { FailedSequence = Sequence; FailedAbilityRevision=Battle->GetNativeAbilityRevision(); Status = Error; return false; }
+    { RememberFailedTurn(*Battle); Status = Error; return false; }
     if (Core->IsNativeEncounterAwaitingWorldRebind())
     { Error=TEXT("Native encounter is reconnecting its actual bodies."); return false; }
+    const FOGOpponentTurnSelectionBasis Selection{BoundBattleId,BoundUnitId,Core->GetLastNativeBattleReceipt(),
+        Sequence,Battle->GetNativeAbilityRevision(),TurnPolicyGrant,Phase,Battle->GetState().Units[Acting].TeamIndex};
     if (WorldMode)
     {
         if (Battle->GetUnitWorldCast(BoundUnitId).IsValid())
@@ -406,9 +444,15 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
             GetOwner()->AddInstanceComponent(Staged);
             Staged->RegisterComponent();
         }
-        if (!Staged->StageActualTurnAction(
-                Action, OriginalSemantic, LastFailure))
+        if (!Staged->StageTurnAction(Action,OriginalSemantic,EOGTurnCommandProvenance::NonPlayer,
+            LastFailure,nullptr,nullptr,&Selection))
+        {
+            if (!Core.IsValid() || Core->GetOwnedLuminousTurnBattle()!=Battle || TurnPolicyGrant!=Selection.PolicyGrant ||
+                Core->GetLastNativeBattleReceipt()!=Selection.PriorReceipt || Battle->GetLog().GetNextSequence()!=Selection.Sequence ||
+                Battle->GetNativeAbilityRevision()!=Selection.AbilityRevision)
+            { Error=TEXT("The opponent will choose again from its current turn."); return false; }
             continue;
+        }
         // No damage has occurred yet: authored contact triggers exactly
         // one canonical GameCore commit, after the actual character moves.
         PendingTurnTargetBodies.Reset();
@@ -429,7 +473,8 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
         }
     }
     StopAbilityApproach();
-    FailedSequence = Battle->GetLog().GetNextSequence(); FailedAbilityRevision=Battle->GetNativeAbilityRevision();
+    if (!Core.IsValid() || Core->GetOwnedLuminousTurnBattle()!=Battle) return false;
+    RememberFailedTurn(*Battle);
     Error = LastFailure.IsEmpty() ? Error : LastFailure;
     const FString Failure=Error.IsEmpty()?TEXT("No approved opponent rule can execute in the current battle state."):Error;
     if (Failure!=Status) UE_LOG(LogTemp, Warning, TEXT("Native opponent waits for a changed state or repaired source: %s"), *Failure);
@@ -451,18 +496,25 @@ void UOGNativeTurnAgentComponent::TickComponent(float DeltaTime, ELevelTick Tick
     if (ObserveHumanControl() || Core->IsNativeEncounterAwaitingWorldRebind()) { StopAbilityApproach(); ReadyAtSeconds=-1.0; return; }
     const FOGTurnBattle* Battle = Core->GetOwnedLuminousTurnBattle();
     if (!Battle || Battle->GetState().Status != EOGTurnBattleStatus::Running) { StopAbilityApproach(); ReadyAtSeconds = -1.0; return; }
-    if (BoundBattleId != Battle->GetState().BattleId || !Body.IsValid() || !Body->IsBoundTo(BoundBattleId, BoundUnitId))
+    const auto* Bound=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==BoundUnitId;});
+    if (BoundBattleId != Battle->GetState().BattleId || !Body.IsValid() || !Body->IsBoundTo(BoundBattleId, BoundUnitId) ||
+        !Bound || !ActivePolicy || !ActivePolicy->MatchesSource(Bound->IdentityId,Bound->SkillSet.CurrentForm))
     {
         UOGCanonicalCombatActorBindingComponent* Existing = GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
         if (!Existing || Existing->GetBoundBattleId() != Battle->GetState().BattleId || !Existing->GetBoundUnitId().IsValid()) return;
         if (LastAutoBattleId == Existing->GetBoundBattleId() && LastAutoUnitId == Existing->GetBoundUnitId() &&
-            LastAutoAbilityRevision==Battle->GetNativeAbilityRevision() &&
+            LastAutoAbilityRevision==Battle->GetNativeAbilityRevision() && LastAutoStamp==CurrentDecisionStamp() &&
             LastAutoDefinitionRevision==(UOGDefinitionLibrary::Get()?UOGDefinitionLibrary::Get()->GetRevision():-1)) return;
         LastAutoBattleId = Existing->GetBoundBattleId(); LastAutoUnitId = Existing->GetBoundUnitId();
         LastAutoAbilityRevision=Battle->GetNativeAbilityRevision();
         LastAutoDefinitionRevision=UOGDefinitionLibrary::Get()?UOGDefinitionLibrary::Get()->GetRevision():-1;
+        LastAutoStamp=CurrentDecisionStamp();
         FString Error;
-        if (!ConfigureBattleUnit(LastAutoBattleId, LastAutoUnitId, Error)) { Status = Error; return; }
+        const auto RequestedBattle=LastAutoBattleId,RequestedUnit=LastAutoUnitId;
+        if (!ConfigureBattleUnit(RequestedBattle,RequestedUnit,Error)) { Status = Error; return; }
+        Battle=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+        if (!Battle || Battle->GetState().BattleId!=RequestedBattle || !ActivePolicy ||
+            BoundUnitId!=RequestedUnit || !Body.IsValid() || !Body->IsBoundTo(RequestedBattle,RequestedUnit)) return;
     }
     if (Battle->GetState().ExecutionMode==EOGCombatExecutionMode::World)
     {
@@ -476,7 +528,10 @@ void UOGNativeTurnAgentComponent::TickComponent(float DeltaTime, ELevelTick Tick
         const double Now=GetWorld()->GetTimeSeconds();
         if (ReadyAtSeconds<0) ReadyAtSeconds=Now+ActivePolicy->DecisionDelaySeconds;
         if (Now<ReadyAtSeconds) return;
-        FString Error; StepOwnTurn(Error); ReadyAtSeconds=Now+ActivePolicy->DecisionDelaySeconds; return;
+        const auto OriginalGrant=TurnPolicyGrant;
+        FString Error; StepOwnTurn(Error);
+        ReadyAtSeconds=ActivePolicy && OriginalGrant==TurnPolicyGrant?Now+ActivePolicy->DecisionDelaySeconds:-1.0;
+        return;
     }
     StopAbilityApproach();
     const int32 Acting = Battle->SelectNextActingUnitIndex();

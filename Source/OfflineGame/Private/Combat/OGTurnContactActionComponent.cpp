@@ -4,6 +4,7 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGNativeTurnAgentComponent.h"
 #include "Combat/OGTurnBattle.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
@@ -45,7 +46,8 @@ void UOGTurnContactActionComponent::TickComponent(
     FActorComponentTickFunction* ThisTickFunction)
 {
     Super::TickComponent(DeltaSeconds,TickType,ThisTickFunction);
-    if (bStaged && (bStagedRulerCommand || (StagedAutoBasis.IsSet() && !bPhysicalMeleeContact)) && !bResolving)
+    if (bStaged && (bStagedRulerCommand || ((StagedAutoBasis.IsSet() || StagedOpponentBasis.IsSet()) &&
+        !bPhysicalMeleeContact)) && !bResolving)
     {
         FString Error;
         if (!IsSameLiveTurn(Error)) DropStagedAction(true);
@@ -153,6 +155,8 @@ bool UOGTurnContactActionComponent::IsSameLiveTurn(
     }
     if (StagedProvenance==EOGTurnCommandProvenance::LocalPlayerAutoContact &&
         !IsStagedAutoCurrent(*Core,*Battle,StagedAction,false,Error)) return false;
+    if (StagedProvenance==EOGTurnCommandProvenance::NonPlayer &&
+        !IsStagedNonPlayerCurrent(*Core,*Battle,StagedAction,false,Error)) return false;
     if (StagedAdaptive.IsSet() && (!Core->IsPlayerTurnAutoEnabled() ||
         !StagedAdaptive->Matches(*Battle,Core->GetLastNativeBattleReceipt(),StagedAction)))
     { Error=TEXT("The uncommitted adaptive decision was disabled or invalidated before contact."); return false; }
@@ -255,7 +259,70 @@ bool UOGTurnContactActionComponent::StageActualTurnAction(
     const FOGResolvedCombatAction& Requested,
     FName ApprovedMotionSemantic, FString& OutError)
 {
-    return StageTurnAction(Requested,ApprovedMotionSemantic,EOGTurnCommandProvenance::Unknown,OutError);
+    auto* Instance=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    const auto* Core=Instance?Instance->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+    const int32 Next=Battle?Battle->SelectNextActingUnitIndex():INDEX_NONE;
+    if (!Battle || !Battle->GetState().Units.IsValidIndex(Next))
+    { OutError=TEXT("There is no current non-player turn."); return false; }
+    const FOGOpponentTurnSelectionBasis Selection{Battle->GetState().BattleId,Requested.SourceUnitId,
+        Core->GetLastNativeBattleReceipt(),Battle->GetLog().GetNextSequence(),Battle->GetNativeAbilityRevision(),
+        FGuid(),NAME_None,Battle->GetState().Units[Next].TeamIndex};
+    return StageTurnAction(Requested,ApprovedMotionSemantic,EOGTurnCommandProvenance::NonPlayer,
+        OutError,nullptr,nullptr,&Selection);
+}
+
+bool UOGTurnContactActionComponent::MatchesOpponentBasis(const UOGGameCoreSubsystem& Core,
+    const FOGTurnBattle& Battle,const FOGOpponentTurnSelectionBasis& Selection,
+    const FOGResolvedCombatAction& Requested,bool bReadCanonical,FString& Error) const
+{
+    const auto& State=Battle.GetState();
+    const int32 Next=Battle.SelectNextActingUnitIndex();
+    const auto* Pawn=Cast<APawn>(GetOwner());
+    if (!GetOwner() || (Pawn && Pawn->IsPlayerControlled()) || !Selection.Battle.IsValid() ||
+        State.BattleId!=Selection.Battle || State.Status!=EOGTurnBattleStatus::Running ||
+        State.ExecutionMode!=EOGCombatExecutionMode::Turn || !State.Units.IsValidIndex(Next) ||
+        !Selection.PriorReceipt.IsValid() || Core.GetLastNativeBattleReceipt()!=Selection.PriorReceipt ||
+        Battle.GetLog().GetNextSequence()!=Selection.Sequence || Battle.GetNativeAbilityRevision()!=Selection.AbilityRevision ||
+        Selection.Participant!=Requested.SourceUnitId || State.Units[Next].UnitEntityId!=Selection.Participant ||
+        State.Units[Next].TeamIndex!=Selection.TeamIndex || Core.GetOwnedBattleRulerId()==Selection.Participant)
+    { Error=TEXT("The original opponent no longer owns this decision."); return false; }
+    const auto* Agent=GetOwner()->FindComponentByClass<UOGNativeTurnAgentComponent>();
+    if (Selection.PolicyGrant.IsValid())
+    {
+        const auto& Source=State.Units[Next];
+        if (!IsValid(Agent) || !Agent->IsRegistered() || Agent->TurnPolicyGrant!=Selection.PolicyGrant ||
+            Agent->Core.Get()!=&Core || Agent->BoundBattleId!=State.BattleId || Agent->BoundUnitId!=Selection.Participant ||
+            !Agent->ActivePolicy || !Agent->ActivePolicyLease || !Agent->Body.IsValid() ||
+            !Agent->Body->IsBoundTo(State.BattleId,Selection.Participant) ||
+            !Agent->ActivePolicy->MatchesSource(Source.IdentityId,Source.SkillSet.CurrentForm))
+        { Error=TEXT("The original opponent policy has changed."); return false; }
+        FName Phase;
+        if (bReadCanonical && (!Agent->ActivePolicyLease->ValidateAsset(FSoftObjectPath(Agent->ActivePolicy.Get()),Error) ||
+            !Agent->ReadCanonicalPhase(Source,Phase,Error) || Phase!=Selection.Phase))
+        { if (Error.IsEmpty()) Error=TEXT("The opponent's phase has changed."); return false; }
+    }
+    else if (Agent)
+    { Error=TEXT("An attached policy must make its own decision."); return false; }
+    if (bReadCanonical)
+    {
+        bool Owned=false;
+        if (!Core.TryIsPlayerBattleParticipant(Selection.Participant,Owned,Error)) return false;
+        if (Owned) { Error=TEXT("An opponent cannot act for your team."); return false; }
+    }
+    return true;
+}
+
+bool UOGTurnContactActionComponent::IsStagedNonPlayerCurrent(const UOGGameCoreSubsystem& Core,
+    const FOGTurnBattle& Battle,const FOGResolvedCombatAction& Requested,bool bReadCanonical,FString& Error) const
+{
+    if (!bStaged || StagedProvenance!=EOGTurnCommandProvenance::NonPlayer || !StagedOpponentBasis.IsSet() ||
+        Requested.ActionId!=StagedAction.ActionId || Requested.SourceUnitId!=StagedAction.SourceUnitId ||
+        Requested.TargetUnitIds!=StagedAction.TargetUnitIds || Requested.SkillId!=StagedAction.SkillId ||
+        Requested.ResolutionJson!=StagedAction.ResolutionJson || Requested.ActionDelay!=StagedAction.ActionDelay ||
+        Requested.InterruptPriority!=StagedAction.InterruptPriority)
+    { Error=TEXT("The opponent's original command has changed."); return false; }
+    return MatchesOpponentBasis(Core,Battle,StagedOpponentBasis.GetValue(),Requested,bReadCanonical,Error);
 }
 
 bool UOGTurnContactActionComponent::StageLocalPlayerTurnAction(
@@ -330,7 +397,8 @@ bool UOGTurnContactActionComponent::StageLocalPlayerAutoTurnAction(
 bool UOGTurnContactActionComponent::StageTurnAction(
     const FOGResolvedCombatAction& Requested,
     FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError,
-    const FOGAdaptiveTurnDecisionWitness* Adaptive,const FOGTurnAutoSelectionBasis* AutoBasis)
+    const FOGAdaptiveTurnDecisionWitness* Adaptive,const FOGTurnAutoSelectionBasis* AutoBasis,
+    const FOGOpponentTurnSelectionBasis* OpponentBasis)
 {
     OutError.Reset();
     if (bStaged || bResolving)
@@ -361,6 +429,9 @@ bool UOGTurnContactActionComponent::StageTurnAction(
     }
     if ((Provenance==EOGTurnCommandProvenance::LocalPlayerAutoContact)!=(AutoBasis!=nullptr) || (Adaptive && !AutoBasis))
     { OutError=TEXT("This contact lacks its original local selection authority."); return false; }
+    if ((Provenance==EOGTurnCommandProvenance::NonPlayer)!=(OpponentBasis!=nullptr))
+    { OutError=TEXT("The non-player command has no decision evidence."); return false; }
+    if (OpponentBasis && !MatchesOpponentBasis(*Core,*Battle,*OpponentBasis,Requested,false,OutError)) return false;
     if (AutoBasis && !MatchesAutoBasis(*Core,*Battle,*AutoBasis,Requested,false,OutError)) return false;
     if (Adaptive && (!Core->IsPlayerTurnAutoEnabled() || !Adaptive->Matches(*Battle,Core->GetLastNativeBattleReceipt(),Requested)))
     { OutError=TEXT("The adaptive Turn decision lost its live source or receipt."); return false; }
@@ -393,6 +464,7 @@ bool UOGTurnContactActionComponent::StageTurnAction(
         return false;
     }
     if (AutoBasis && !MatchesAutoBasis(*Core,*Battle,*AutoBasis,Requested,true,OutError)) return false;
+    if (OpponentBasis && !MatchesOpponentBasis(*Core,*Battle,*OpponentBasis,Requested,true,OutError)) return false;
     const int32 Acting = Battle->SelectNextActingUnitIndex();
     if (!Battle->GetState().Units.IsValidIndex(Acting) ||
         Battle->GetState().Units[Acting].UnitEntityId != Requested.SourceUnitId)
@@ -415,12 +487,12 @@ bool UOGTurnContactActionComponent::StageTurnAction(
     FOGResolvedCombatAction Expanded;
     if (!Battle->ValidateResolvedAction(Requested, Expanded, OutError))
         return false;
-    if (AutoBasis && (Expanded.ActionId!=Requested.ActionId || Expanded.SourceUnitId!=Requested.SourceUnitId ||
+    if ((AutoBasis || OpponentBasis) && (Expanded.ActionId!=Requested.ActionId || Expanded.SourceUnitId!=Requested.SourceUnitId ||
         Expanded.SkillId!=Requested.SkillId || Expanded.TargetUnitIds!=Requested.TargetUnitIds ||
         Expanded.ResolutionJson!=Requested.ResolutionJson || Expanded.ActionDelay!=Requested.ActionDelay ||
         Expanded.InterruptPriority!=Requested.InterruptPriority ||
         (Adaptive && !Adaptive->Matches(*Battle,Core->GetLastNativeBattleReceipt(),Expanded))))
-    { OutError=TEXT("The selected Auto command or its real recipients changed."); return false; }
+    { OutError=TEXT("The selected command or its real recipients changed."); return false; }
     const FName ExpectedMotion=ExactTurnMotion(*Battle,Battle->GetState().Units[Acting],Expanded);
     if (ExpectedMotion.IsNone() || ExpectedMotion!=ApprovedMotionSemantic)
     {
@@ -478,6 +550,7 @@ bool UOGTurnContactActionComponent::StageTurnAction(
         ? Cast<APawn>(GetOwner())->GetController() : nullptr;
     StagedProvenance = Provenance;
     if (AutoBasis) StagedAutoBasis=*AutoBasis; else StagedAutoBasis.Reset();
+    if (OpponentBasis) StagedOpponentBasis=*OpponentBasis; else StagedOpponentBasis.Reset();
     if (Adaptive) StagedAdaptive=*Adaptive; else StagedAdaptive.Reset();
     bStaged = true;
     Motion->OnAuthoredContact.AddUniqueDynamic(
@@ -498,7 +571,8 @@ bool UOGTurnContactActionComponent::StageTurnAction(
     if (!bStaged || StagedAction.ActionId!=OriginalAction || !IsValid(Motion) || BoundMotion.Get()!=Motion || !Battle ||
         Battle->GetState().BattleId!=OriginalBattle || !Battle->GetState().Units.IsValidIndex(Acting) ||
         Battle->GetState().Units[Acting].UnitEntityId!=OriginalSource ||
-        (AutoBasis && !IsStagedAutoCurrent(*Core,*Battle,StagedAction,false,OutError)))
+        (AutoBasis && !IsStagedAutoCurrent(*Core,*Battle,StagedAction,false,OutError)) ||
+        (OpponentBasis && !IsStagedNonPlayerCurrent(*Core,*Battle,StagedAction,false,OutError)))
     {
         if (OutError.IsEmpty()) OutError=TEXT("The selected Turn changed while starting its motion.");
         if (bStaged && BattleId==OriginalBattle && StagedAction.ActionId==OriginalAction)
@@ -540,7 +614,7 @@ bool UOGTurnContactActionComponent::StageTurnAction(
     PreviousPhysicalMeleeBones.Reset();
     // Auto must also notice a switch to manual during marked or natural
     // clips, rather than holding the player until the original clip ends.
-    SetComponentTickEnabled(bPhysicalMeleeContact || StagedAutoBasis.IsSet());
+    SetComponentTickEnabled(bPhysicalMeleeContact || StagedAutoBasis.IsSet() || StagedOpponentBasis.IsSet());
 
     const auto& Source = Battle->GetState().Units[Acting];
     if (Source.SkillSet.GetUltimateSkills().Contains(StagedAction.SkillId))
@@ -701,6 +775,7 @@ void UOGTurnContactActionComponent::DropStagedAction(bool bStopSourcePlayback)
     bStaged = false;
     StagedProvenance = EOGTurnCommandProvenance::Unknown;
     StagedAutoBasis.Reset();
+    StagedOpponentBasis.Reset();
     StagedAdaptive.Reset();
     bStagedRulerCommand = false;
     RulerCommandParticipant = RulerCommandFocus = FOGEntityId();

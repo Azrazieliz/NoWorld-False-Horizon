@@ -5,6 +5,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Persistence/OGRecoveryCatalogService.h"
+#include "Persistence/OGRecoveryImageCustody.h"
 #include "Persistence/OGSQLiteWorldStore.h"
 #include "Persistence/OGSQLiteMigrationLedger.h"
 #include "Serialization/JsonSerializer.h"
@@ -19,6 +20,11 @@ bool OpenReadOnlyDatabase(
     FString& OutError)
 {
     OutDatabase = nullptr;
+    if (!OGRecoveryImageCustody::PlainDatabasePaths(DatabasePath))
+    {
+        OutError = TEXT("The World image or one of its journal paths is not a plain file location.");
+        return false;
+    }
 
     FTCHARToUTF8 PathUtf8(*DatabasePath);
     const int32 Result = sqlite3_open_v2(
@@ -48,6 +54,72 @@ bool OpenReadOnlyDatabase(
     sqlite3_busy_timeout(OutDatabase, 5000);
     return true;
 }
+
+// Keep one idle SQLite handle; data_version is meaningful only on the same
+// connection. No read transaction survives to block the final WAL checkpoint.
+// Check the physical image too: a VFS may not implement HAS_MOVED, and a
+// different database can have the same schema and change counter.
+class FMigrationSourceWitness
+{
+public:
+    FMigrationSourceWitness() = default;
+    FMigrationSourceWitness(const FMigrationSourceWitness&) = delete;
+    FMigrationSourceWitness& operator=(const FMigrationSourceWitness&) = delete;
+    ~FMigrationSourceWitness() { Close(); }
+
+    bool Begin(const FString& Source, FString& Error)
+    {
+        Path = Source;
+        return OpenReadOnlyDatabase(Path, Database, Error) &&
+            ReadVersion(Version, Error) && VerifyPath(Error) && Images.Capture(Path, false, Error);
+    }
+
+    bool Unchanged(FString& Error) const
+    {
+        sqlite3_int64 Latest = 0;
+        if (!Images.Matches(Path, Error) || !ReadVersion(Latest, Error) || !VerifyPath(Error)) return false;
+        if (Latest == Version) return true;
+        Error = TEXT("The live World changed during isolated migration. The newer World was not replaced.");
+        return false;
+    }
+
+    bool VerifyPath(FString& Error) const
+    {
+        int Moved = 0;
+        const int Status = sqlite3_file_control(Database, "main", SQLITE_FCNTL_HAS_MOVED, &Moved);
+        if (((Status == SQLITE_OK && Moved == 0) || Status == SQLITE_NOTFOUND) &&
+            OGRecoveryImageCustody::PlainDatabasePaths(Path) && IFileManager::Get().FileExists(*Path)) return true;
+        Error = TEXT("The original World no longer owns its migration path. Recovery files were retained.");
+        return false;
+    }
+
+    void Close()
+    {
+        if (Database) sqlite3_close_v2(Database);
+        Database = nullptr;
+    }
+
+private:
+    bool ReadVersion(sqlite3_int64& Out, FString& Error) const
+    {
+        sqlite3_stmt* Statement = nullptr;
+        bool Valid = sqlite3_prepare_v2(Database, "PRAGMA main.data_version;", -1, &Statement, nullptr) == SQLITE_OK &&
+            Statement && sqlite3_step(Statement) == SQLITE_ROW && sqlite3_column_type(Statement, 0) == SQLITE_INTEGER;
+        if (Valid)
+        {
+            Out = sqlite3_column_int64(Statement, 0);
+            Valid = sqlite3_step(Statement) == SQLITE_DONE;
+        }
+        if (sqlite3_finalize(Statement) == SQLITE_OK && Valid) return true;
+        Error = TEXT("Could not verify the live World revision for migration.");
+        return false;
+    }
+
+    sqlite3* Database = nullptr;
+    sqlite3_int64 Version = 0;
+    FString Path;
+    OGRecoveryImageCustody::FFileFamily Images;
+};
 
 bool ReadSchemaVersionWithoutMutation(
     const FString& DatabasePath,
@@ -143,10 +215,16 @@ bool CopyDatabaseWithoutMigrating(
     const FString& SourcePath,
     const FString& DestinationPath,
     bool bReplaceExistingDestination,
-    FString& OutError)
+    FString& OutError,
+    bool bLiveSource = false)
 {
     OutError.Reset();
 
+    if (!OGRecoveryImageCustody::PlainDatabasePaths(DestinationPath))
+    {
+        OutError = TEXT("The migration destination or one of its journal paths is not a plain file location.");
+        return false;
+    }
     IFileManager& Files = IFileManager::Get();
     const FString DestinationDirectory =
         FPaths::GetPath(DestinationPath);
@@ -180,6 +258,17 @@ bool CopyDatabaseWithoutMigrating(
             SourceDatabase,
             OutError))
     {
+        return false;
+    }
+
+    // Pin a source snapshot before opening the destination. A one-shot backup
+    // must not follow later commits or newly introduced journal pages.
+    if (sqlite3_exec(SourceDatabase, "BEGIN; SELECT 1 FROM sqlite_master LIMIT 1;", nullptr, nullptr, nullptr) != SQLITE_OK ||
+        (!bLiveSource && !OGRecoveryImageCustody::Standalone(SourcePath)) ||
+        !OGRecoveryImageCustody::PlainDatabasePaths(DestinationPath))
+    {
+        OutError = TEXT("Could not pin a stable SQLite migration source and plain destination.");
+        sqlite3_close_v2(SourceDatabase);
         return false;
     }
 
@@ -244,7 +333,7 @@ bool CopyDatabaseWithoutMigrating(
     sqlite3_close_v2(DestinationDatabase);
     sqlite3_close_v2(SourceDatabase);
 
-    if (!bSucceeded && !bReplaceExistingDestination)
+    if (!bSucceeded && !bReplaceExistingDestination && OGRecoveryImageCustody::Standalone(DestinationPath))
     {
         Files.Delete(*DestinationPath, false, true, true);
     }
@@ -257,6 +346,11 @@ bool CheckpointSourceWithoutMigration(
     FString& OutError)
 {
     OutError.Reset();
+    if (!OGRecoveryImageCustody::PlainDatabasePaths(DatabasePath))
+    {
+        OutError = TEXT("A migration checkpoint path changed or became ambiguous.");
+        return false;
+    }
 
     sqlite3* Database = nullptr;
     FTCHARToUTF8 PathUtf8(*DatabasePath);
@@ -302,8 +396,11 @@ bool CheckpointSourceWithoutMigration(
     return CheckpointResult == SQLITE_OK;
 }
 
-void DeleteSqliteSidecars(const FString& DatabasePath)
+void RetireMigrationWorkingImage(const FString& DatabasePath,
+    const OGRecoveryImageCustody::FStandaloneImage* Sealed = nullptr)
 {
+    FString Ignored;
+    if (!OGRecoveryImageCustody::Standalone(DatabasePath) || (Sealed && !Sealed->Matches(DatabasePath, Ignored))) return;
     IFileManager& Files = IFileManager::Get();
     Files.Delete(
         *(DatabasePath + TEXT("-wal")),
@@ -315,6 +412,7 @@ void DeleteSqliteSidecars(const FString& DatabasePath)
         false,
         true,
         true);
+    Files.Delete(*DatabasePath, false, true, true);
 }
 
 bool WriteMigrationReport(
@@ -327,6 +425,11 @@ bool WriteMigrationReport(
     FString& OutError)
 {
     OutError.Reset();
+    if (!OGRecoveryImageCustody::PlainPath(ReportPath))
+    {
+        OutError = TEXT("The migration report path is not a plain file location.");
+        return false;
+    }
 
     TSharedRef<FJsonObject> Root =
         MakeShared<FJsonObject>();
@@ -404,10 +507,13 @@ bool WriteMigrationReport(
 bool RestoreAuthoritativeDatabase(
     const FString& DatabasePath,
     const FString& RecoveryPath,
+    const OGRecoveryImageCustody::FStandaloneImage& PreservedImage,
     int32 ExpectedSchemaVersion,
     FString& OutError)
 {
-    if (!CopyDatabaseWithoutMigrating(RecoveryPath, DatabasePath, true, OutError))
+    if (!PreservedImage.Matches(RecoveryPath, OutError) ||
+        !CopyDatabaseWithoutMigrating(RecoveryPath, DatabasePath, true, OutError) ||
+        !PreservedImage.Matches(RecoveryPath, OutError))
         return false;
 
     // The fallback intentionally predates current application validators.
@@ -437,6 +543,11 @@ bool FOGWorldBootstrap::PrepareWorld(
     if (AbsoluteDatabasePath.IsEmpty())
     {
         OutError = TEXT("Database path is empty.");
+        return false;
+    }
+    if (!OGRecoveryImageCustody::PlainDatabasePaths(AbsoluteDatabasePath))
+    {
+        OutError = TEXT("The World image or one of its journals occupies an ambiguous path. No World was created.");
         return false;
     }
 
@@ -526,11 +637,14 @@ bool FOGWorldBootstrap::PrepareWorld(
             *Token);
 
     FString ReportError;
-    if (!CopyDatabaseWithoutMigrating(
+    FMigrationSourceWitness SourceWitness;
+    if (!SourceWitness.Begin(AbsoluteDatabasePath, OutError) ||
+        !CopyDatabaseWithoutMigrating(
             AbsoluteDatabasePath,
             OutResult.RecoveryDatabasePath,
             false,
-            OutError))
+            OutError,
+            true))
     {
         WriteMigrationReport(
             OutResult.MigrationReportPath,
@@ -544,9 +658,12 @@ bool FOGWorldBootstrap::PrepareWorld(
     }
 
     int32 PreservedSchemaVersion = INDEX_NONE;
+    OGRecoveryImageCustody::FStandaloneImage PreservedImage;
     if (!ReadSchemaVersionWithoutMutation(OutResult.RecoveryDatabasePath, PreservedSchemaVersion, OutError) ||
         PreservedSchemaVersion != OutResult.SourceSchemaVersion ||
-        !CheckpointSourceWithoutMigration(OutResult.RecoveryDatabasePath, OutError))
+        !CheckpointSourceWithoutMigration(OutResult.RecoveryDatabasePath, OutError) ||
+        !PreservedImage.Capture(OutResult.RecoveryDatabasePath, OutError) ||
+        !SourceWitness.Unchanged(OutError))
     {
         if (OutError.IsEmpty())
             OutError = TEXT("The protected migration copy does not match the observed source schema.");
@@ -593,7 +710,8 @@ bool FOGWorldBootstrap::PrepareWorld(
 
     // Read through SQLite even though the archive is checkpointed. A raw
     // main-file copy is not authority for any committed journal pages.
-    if (!CopyDatabaseWithoutMigrating(OutResult.RecoveryDatabasePath, WorkingPath, false, OutError))
+    if (!PreservedImage.Matches(OutResult.RecoveryDatabasePath, OutError) ||
+        !CopyDatabaseWithoutMigrating(OutResult.RecoveryDatabasePath, WorkingPath, false, OutError))
     {
         OutError = FString::Printf(TEXT("Failed to create migration working copy: %s"), *OutError);
         WriteMigrationReport(
@@ -627,8 +745,7 @@ bool FOGWorldBootstrap::PrepareWorld(
                 OutError,
                 ReportError);
             WorkingStore.Close();
-            DeleteSqliteSidecars(WorkingPath);
-            Files.Delete(*WorkingPath, false, true, true);
+            RetireMigrationWorkingImage(WorkingPath);
             return false;
         }
 
@@ -654,8 +771,7 @@ bool FOGWorldBootstrap::PrepareWorld(
                 OutError,
                 ReportError);
             WorkingStore.Close();
-            DeleteSqliteSidecars(WorkingPath);
-            Files.Delete(*WorkingPath, false, true, true);
+            RetireMigrationWorkingImage(WorkingPath);
             return false;
         }
 
@@ -675,8 +791,7 @@ bool FOGWorldBootstrap::PrepareWorld(
                 OutError,
                 ReportError);
             WorkingStore.Close();
-            DeleteSqliteSidecars(WorkingPath);
-            Files.Delete(*WorkingPath, false, true, true);
+            RetireMigrationWorkingImage(WorkingPath);
             return false;
         }
 
@@ -694,12 +809,20 @@ bool FOGWorldBootstrap::PrepareWorld(
                 OutError,
                 ReportError);
             WorkingStore.Close();
-            DeleteSqliteSidecars(WorkingPath);
-            Files.Delete(*WorkingPath, false, true, true);
+            RetireMigrationWorkingImage(WorkingPath);
             return false;
         }
 
         WorkingStore.Close();
+    }
+
+    OGRecoveryImageCustody::FStandaloneImage WorkingImage;
+    if (!WorkingImage.Capture(WorkingPath, OutError) ||
+        !PreservedImage.Matches(OutResult.RecoveryDatabasePath, OutError))
+    {
+        WriteMigrationReport(OutResult.MigrationReportPath, TEXT("migration_image_changed"),
+            AbsoluteDatabasePath, WorkingPath, OutResult, OutError, ReportError);
+        return false;
     }
 
     if (!RecoveryCatalogPath.IsEmpty())
@@ -714,12 +837,20 @@ bool FOGWorldBootstrap::PrepareWorld(
             if (OutError.IsEmpty()) OutError = TEXT("The protected pre-migration archive changed during verification.");
             WriteMigrationReport(OutResult.MigrationReportPath, TEXT("recovery_catalog_verification_failed"),
                 AbsoluteDatabasePath, WorkingPath, OutResult, OutError, ReportError);
-            DeleteSqliteSidecars(WorkingPath);
-            Files.Delete(*WorkingPath, false, true, true);
+            RetireMigrationWorkingImage(WorkingPath, &WorkingImage);
             return false;
         }
     }
 
+    // Check both the approved archive and working image even when an isolated
+    // import calls this bootstrap without publishing a recovery catalog.
+    if (!PreservedImage.Matches(OutResult.RecoveryDatabasePath, OutError) ||
+        !WorkingImage.Matches(WorkingPath, OutError) || !SourceWitness.Unchanged(OutError))
+    {
+        WriteMigrationReport(OutResult.MigrationReportPath, TEXT("migration_ownership_changed"),
+            AbsoluteDatabasePath, WorkingPath, OutResult, OutError, ReportError);
+        return false;
+    }
     FString CheckpointError;
     if (!CheckpointSourceWithoutMigration(
             AbsoluteDatabasePath,
@@ -734,10 +865,21 @@ bool FOGWorldBootstrap::PrepareWorld(
             OutResult,
             OutError,
             ReportError);
-        DeleteSqliteSidecars(WorkingPath);
-        Files.Delete(*WorkingPath, false, true, true);
+        RetireMigrationWorkingImage(WorkingPath, &WorkingImage);
         return false;
     }
+
+    // TRUNCATE can legitimately change the main bytes and invalidate WAL
+    // caches. Check path ownership again, not a pre-checkpoint byte digest.
+    if (!WorkingImage.Matches(WorkingPath, OutError) ||
+        !SourceWitness.VerifyPath(OutError) || !OGRecoveryImageCustody::Standalone(AbsoluteDatabasePath))
+    {
+        if (OutError.IsEmpty()) OutError = TEXT("The migration source is not standalone after its checkpoint.");
+        WriteMigrationReport(OutResult.MigrationReportPath, TEXT("promotion_custody_failed"),
+            AbsoluteDatabasePath, WorkingPath, OutResult, OutError, ReportError);
+        return false;
+    }
+    SourceWitness.Close();
 
     // Let SQLite publish the already validated working image as a destination
     // transaction. Never unlink the canonical database or its recovery journal
@@ -755,12 +897,10 @@ bool FOGWorldBootstrap::PrepareWorld(
             OutResult,
             OutError,
             ReportError);
-        DeleteSqliteSidecars(WorkingPath);
-        Files.Delete(*WorkingPath, false, true, true);
+        RetireMigrationWorkingImage(WorkingPath, &WorkingImage);
         return false;
     }
-    DeleteSqliteSidecars(WorkingPath);
-    Files.Delete(*WorkingPath, false, true, true);
+    RetireMigrationWorkingImage(WorkingPath, &WorkingImage);
 
     OutResult.bMigrationPerformed = true;
 
@@ -777,6 +917,7 @@ bool FOGWorldBootstrap::PrepareWorld(
         const bool bRestored = RestoreAuthoritativeDatabase(
             AbsoluteDatabasePath,
             OutResult.RecoveryDatabasePath,
+            PreservedImage,
             OutResult.SourceSchemaVersion,
             RestoreError);
 
@@ -820,6 +961,7 @@ bool FOGWorldBootstrap::PrepareWorld(
             const bool bRestored = RestoreAuthoritativeDatabase(
                 AbsoluteDatabasePath,
                 OutResult.RecoveryDatabasePath,
+                PreservedImage,
                 OutResult.SourceSchemaVersion,
                 RestoreError);
 

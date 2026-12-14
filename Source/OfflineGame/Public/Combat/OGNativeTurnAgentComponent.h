@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Combat/OGTurnBattle.h"
 #include "Content/OGDefinitionLibrary.h"
+#include "Persistence/OGWorldStore.h"
 #include "Components/ActorComponent.h"
 #include "Engine/DataAsset.h"
 #include "OGNativeTurnAgentComponent.generated.h"
@@ -139,6 +140,9 @@ protected:
     virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 private:
+    friend class UOGTurnContactActionComponent;
+    // Releasing and re-attaching the same policy invalidates its old motion.
+    FGuid TurnPolicyGrant;
     UPROPERTY(Transient) TObjectPtr<UOGNativeTurnPolicy> ActivePolicy;
     TUniquePtr<FOGDefinitionConsumerLease> ActivePolicyLease;
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
@@ -149,8 +153,12 @@ private:
     FOGEntityId LastAutoUnitId;
     int64 LastAutoAbilityRevision=-1;
     int64 LastAutoDefinitionRevision=-1;
+    TOptional<FOGCanonicalReadStamp> LastAutoStamp;
     int64 FailedSequence = -1;
     int64 FailedAbilityRevision = -1;
+    TOptional<FOGCanonicalReadStamp> FailedTurnStamp;
+    TOptional<FOGCanonicalReadStamp> CurrentDecisionStamp() const;
+    void RememberFailedTurn(const FOGTurnBattle& Battle);
     TSet<FOGEntityId> PendingTurnTargetBodies;
     double ReadyAtSeconds = -1.0;
     int64 ObservedSequence = -1;
