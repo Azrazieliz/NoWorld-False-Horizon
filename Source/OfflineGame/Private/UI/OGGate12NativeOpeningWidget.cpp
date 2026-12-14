@@ -10,30 +10,23 @@
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
-#include "UI/OGGate12VacantThroneSceneWidget.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
 #include "Components/ButtonSlot.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/SafeZone.h"
-#include "Components/Image.h"
-#include "Engine/Texture2D.h"
-#include "ImageUtils.h"
 #include "Components/SizeBox.h"
 #include "Components/ScrollBox.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
-#include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 
 namespace
 {
-const FLinearColor GothicVoid(.006f,.006f,.011f,1.0f);
-const FLinearColor DarkSlate(.019f,.018f,.026f,.98f);
 const FLinearColor OrnamentGold(.71f,.56f,.33f,1.0f);
 const FLinearColor OpeningTextColor(.91f,.89f,.85f,1.0f);
 const FLinearColor Muted(.65f,.62f,.68f,1.0f);
@@ -63,6 +56,9 @@ void UOGGate12NativeOpeningWidget::NativeOnInitialized()
 void UOGGate12NativeOpeningWidget::NativeConstruct()
 {
     Super::NativeConstruct();
+    bWorldOptions=false;
+    LastOpeningSize=FVector2D::ZeroVector;
+    SceneWaitSeconds=TitleRevealElapsed=0.f;
     RebuildMenu();
     bRestoreSafeFocus=true;
 }
@@ -77,6 +73,7 @@ void UOGGate12NativeOpeningWidget::HandleBack()
 {
     if (Page==TEXT("confirm_clear")) DispatchNativeAction(TEXT("OG.Opening.ClearCancel"));
     else if (Page==TEXT("confirm_terminal")) DispatchNativeAction(TEXT("OG.Opening.TerminalCancel"));
+    else if (bWorldOptions) DispatchNativeAction(TEXT("OG.Opening.CloseOptions"));
     else if (MenuScroll) MenuScroll->ScrollToStart();
 }
 
@@ -100,15 +97,22 @@ void UOGGate12NativeOpeningWidget::BuildRoot()
     UCanvasPanel* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>(
         UCanvasPanel::StaticClass(), TEXT("OpeningNativeCanvas"));
     if (!Safe || !Canvas) return;
-    WidgetTree->RootWidget = Safe;
+    // Only the artwork bleeds beneath the cutout. The title, real utility
+    // controls and the complete scrollable action region use safe geometry.
+    auto* Layers=WidgetTree->ConstructWidget<UOverlay>();
+    WidgetTree->RootWidget=Layers;
+    SafeCanvas=Canvas;
     Safe->AddChild(Canvas);
 
     PresentationBackdrop = WidgetTree->ConstructWidget<UOGNativePresentationBackdrop>(
         UOGNativePresentationBackdrop::StaticClass(), TEXT("OpeningPresentation"));
     PresentationBackdrop->Configure(TEXT("title"));
-    auto* BackdropSlot = Canvas->AddChildToCanvas(PresentationBackdrop);
-    BackdropSlot->SetAnchors(FAnchors(0.f,0.f,1.f,1.f));
-    BackdropSlot->SetOffsets(FMargin(0.f));
+    auto* BackdropSlot=Layers->AddChildToOverlay(PresentationBackdrop);
+    BackdropSlot->SetHorizontalAlignment(HAlign_Fill);
+    BackdropSlot->SetVerticalAlignment(VAlign_Fill);
+    auto* SafeSlot=Layers->AddChildToOverlay(Safe);
+    SafeSlot->SetHorizontalAlignment(HAlign_Fill);
+    SafeSlot->SetVerticalAlignment(VAlign_Fill);
 
     // Presentation content streams independently; Continue and recovery remain usable.
     UTextBlock* NativeTitle = WidgetTree->ConstructWidget<UTextBlock>(
@@ -149,7 +153,7 @@ void UOGGate12NativeOpeningWidget::BuildRoot()
     TitleWidthConstraint->AddChild(TitleColumn);
     TitleSlot = Canvas->AddChildToCanvas(TitleWidthConstraint);
     TitleSlot->SetAutoSize(true);
-    TitleSlot->SetAnchors(FAnchors(.5f,.78f));
+    TitleSlot->SetAnchors(FAnchors(.5f,.41f));
     TitleSlot->SetAlignment(FVector2D(.5f,.5f));
 
     UBorder* MenuFrame = WidgetTree->ConstructWidget<UBorder>(
@@ -194,6 +198,7 @@ void UOGGate12NativeOpeningWidget::AddTopUtilityIcon(
         WidgetTree->ConstructWidget<UOGGate12OpeningActionButton>(
             UOGGate12OpeningActionButton::StaticClass());
     Button->Opening=this;
+    Button->SetTouchMethod(EButtonTouchMethod::PreciseTap);
     Button->Action=Action;
     Button->SetToolTipText(FText::FromString(Description));
     Button->OnClicked.AddDynamic(
@@ -251,6 +256,7 @@ void UOGGate12NativeOpeningWidget::RefreshOpening(
     bHasImport = bImportAvailable;
     bReducedMotion = bInReducedMotion;
     if (auto* Style=UOGReactiveUiSubsystem::Find(this)) Style->SetReducedMotion(bReducedMotion);
+    if (Page!=CurrentPage) bWorldOptions=false;
     Page = CurrentPage;
     // Recovery remains available to inspect/import external backups even
     // before an account has created its first local world.
@@ -269,10 +275,13 @@ void UOGGate12NativeOpeningWidget::AddAction(
             UOGGate12OpeningActionButton::StaticClass());
     if (!Button) return;
     Button->Opening = this;
+    Button->SetTouchMethod(EButtonTouchMethod::PreciseTap);
     Button->Action = Action;
     Button->MenuGeneration=MenuGeneration;
     if (bEnabled && !DefaultAction) DefaultAction=Button;
     Button->SetIsEnabled(bEnabled);
+    const bool bCaution=Action==TEXT("OG.Opening.Clear") || Action==TEXT("OG.Opening.ClearConfirm");
+    const FLinearColor Caution(.99f,.56f,.44f,1.f);
     Button->SetBackgroundColor(FLinearColor(0.f,0.f,0.f,0.f));
     Button->OnClicked.AddDynamic(Button,
         &UOGGate12OpeningActionButton::InvokeOpeningAction);
@@ -282,8 +291,8 @@ void UOGGate12NativeOpeningWidget::AddAction(
     TextLabel->SetJustification(ETextJustify::Center);
     TextLabel->SetAutoWrapText(true);
     TextLabel->SetColorAndOpacity(FSlateColor(
-        bEnabled ? (bPrimary ? OrnamentGold : OpeningTextColor) : Muted));
-    TextLabel->SetFont(OpeningDisplay(bPrimary ? 39 : 31));
+        bEnabled ? (bCaution ? Caution : bPrimary ? OrnamentGold : OpeningTextColor) : Muted));
+    TextLabel->SetFont(OpeningDisplay(bPrimary ? 34 : 19));
     if (UButtonSlot* CaptionSlot =
             Cast<UButtonSlot>(Button->AddChild(TextLabel)))
     {
@@ -307,7 +316,7 @@ void UOGGate12NativeOpeningWidget::AddAction(
     LiveFrame->SetSurface(bPrimary?EOGNativeSurface::PrimaryAction:EOGNativeSurface::Action,false);
     LiveFrame->Configure(!bEnabled
         ? FLinearColor(.24f,.23f,.27f,1.f)
-        : bPrimary
+        : bCaution ? Caution : bPrimary
             ? FLinearColor(.78f,.68f,.45f,1.f)
             : FLinearColor(.56f,.54f,.61f,1.f),
         INDEX_NONE,bPrimary && bEnabled);
@@ -320,7 +329,7 @@ void UOGGate12NativeOpeningWidget::AddAction(
     FrameFill->SetVerticalAlignment(VAlign_Fill);
     USizeBox* ControlHeight=WidgetTree->ConstructWidget<USizeBox>(
         USizeBox::StaticClass());
-    ControlHeight->SetMinDesiredHeight(bPrimary ? 80.f : 68.f);
+    ControlHeight->SetMinDesiredHeight(bPrimary ? 74.f : 52.f);
     ControlHeight->AddChild(Decorations);
     UVerticalBoxSlot* AddedButtonSlot =
         Menu->AddChildToVerticalBox(ControlHeight);
@@ -330,6 +339,7 @@ void UOGGate12NativeOpeningWidget::AddAction(
 void UOGGate12NativeOpeningWidget::RefreshContinuity(const FText& Description,bool Terminal,const FString& Feedback)
 {
     if (bTerminalLife==Terminal && ContinuityDescription.EqualTo(Description) && ContinuityFeedback==Feedback) return;
+    if (bTerminalLife!=Terminal) bWorldOptions=false;
     bTerminalLife=Terminal; ContinuityDescription=Description; ContinuityFeedback=Feedback; RebuildMenu();
 }
 
@@ -345,7 +355,7 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
     Menu->ClearChildren();
     if (MenuScroll) MenuScroll->ScrollToStart();
 
-    const auto Notice=[&](const FString& Value)
+    const auto AddNotice=[&](const FString& Value)
     {
         if (Value.IsEmpty()) return;
         auto* Text=WidgetTree->ConstructWidget<UTextBlock>(); Text->SetText(FText::FromString(Value));
@@ -353,24 +363,36 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
         Text->SetFont(OpeningDisplay(22)); Text->SetColorAndOpacity(FSlateColor(OpeningTextColor));
         Menu->AddChildToVerticalBox(Text)->SetPadding(FMargin(8,9));
     };
-    Notice(ContinuityFeedback);
+    AddNotice(ContinuityFeedback);
     if (Page==TEXT("confirm_terminal"))
     {
-        Notice(TEXT("Preserve this concluded World and begin another? Its Chronicle and recovery copies will remain available. The new World begins a separate life."));
+        AddNotice(TEXT("Preserve this concluded World and begin another? Its Chronicle and recovery copies will remain available. The new World begins a separate life."));
         AddAction(TEXT("RETURN"),TEXT("OG.Opening.TerminalCancel"),true,true);
         AddAction(TEXT("PRESERVE AND BEGIN"),TEXT("OG.Opening.TerminalConfirm"),bTerminalLife);
         return;
     }
     if (bTerminalLife)
     {
-        Notice(ContinuityDescription.ToString());
+        AddNotice(ContinuityDescription.ToString());
         AddAction(TEXT("OPEN RECORDS"),TEXT("OG.Opening.TerminalRecords"),true);
         AddAction(TEXT("BEGIN A NEW WORLD"),TEXT("OG.Opening.TerminalNew"),true,true);
         AddAction(TEXT("CONCLUDED WORLDS"),TEXT("OG.Opening.Histories"),true);
         AddAction(TEXT("BACKUPS & RECOVERY"),TEXT("OG.Opening.Recover"),true);
         return;
     }
-    if (!ContinuityDescription.IsEmpty()) Notice(ContinuityDescription.ToString());
+    if (bWorldOptions && !bModal)
+    {
+        AddAction(TEXT("RETURN TO TITLE"),TEXT("OG.Opening.CloseOptions"),true);
+        AddAction(TEXT("RECOVER EXISTING WORLD"),TEXT("OG.Opening.Recover"),true);
+#if PLATFORM_ANDROID
+        AddAction(bHasImport?TEXT("REVIEW IMPORTED BACKUP"):TEXT("IMPORT BACKUP"),TEXT("OG.Opening.Import"),true);
+#endif
+        AddAction(TEXT("CONCLUDED WORLDS"),TEXT("OG.Opening.Histories"),true);
+        AddAction(TEXT("SETTINGS"),TEXT("OG.Settings.Toggle"),true);
+        if (bHasRuler && bHasSave) AddAction(TEXT("CLEAR WORLD…"),TEXT("OG.Opening.Clear"),true);
+        return;
+    }
+    if (!ContinuityDescription.IsEmpty()) AddNotice(ContinuityDescription.ToString());
 
     if (Page == TEXT("confirm_clear"))
     {
@@ -397,7 +419,7 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
     // A corrupt or outdated file is still user data and cannot be silently
     // discarded simply because read-only validation rejected Continue.
     if (!bWorldFilePresent && !bHasSave)
-        Notice(TEXT("Waiting for your World to open. You can also recover an existing backup."));
+        AddNotice(TEXT("Waiting for your World to open. You can also recover an existing backup."));
     if (bWorldFilePresent && !bHasSave)
     {
         UTextBlock* Notice = WidgetTree->ConstructWidget<UTextBlock>(
@@ -420,15 +442,14 @@ void UOGGate12NativeOpeningWidget::RebuildMenu()
         // Unverified on-disk world: fail closed until Recovery, never replace.
         AddAction(TEXT("ENTER"),TEXT("OG.Opening.Ruler"),
                   bHasSave,true);
-    AddAction(TEXT("RECOVER EXISTING WORLD"),TEXT("OG.Opening.Recover"),true);
+    // Keep the entry action visually dominant. Recovery and Settings have
+    // permanent top controls; their text alternatives stay in World options.
+    if (!bHasSave)
+        AddAction(TEXT("BACKUPS & RECOVERY"),TEXT("OG.Opening.Recover"),true);
 #if PLATFORM_ANDROID
-    AddAction(TEXT("IMPORT BACKUP"),TEXT("OG.Opening.Import"),true);
+    if (bHasImport) AddAction(TEXT("REVIEW IMPORTED BACKUP"),TEXT("OG.Opening.Import"),true);
 #endif
-    AddAction(TEXT("SETTINGS"),TEXT("OG.Settings.Toggle"),true);
-    AddAction(TEXT("CONCLUDED WORLDS"),TEXT("OG.Opening.Histories"),true);
-    // Secondary only. This never begins a new life on the terminal-history path.
-    if (bHasRuler && bHasSave)
-        AddAction(TEXT("CLEAR WORLD…"),TEXT("OG.Opening.Clear"),true);
+    AddAction(bHasSave?TEXT("WORLDS & BACKUPS"):TEXT("OTHER OPTIONS"),TEXT("OG.Opening.WorldOptions"),true);
 }
 
 void UOGGate12NativeOpeningWidget::DispatchNativeAction(FName Action)
@@ -439,6 +460,15 @@ void UOGGate12NativeOpeningWidget::DispatchNativeAction(FName Action)
     if ((Action==TEXT("OG.Opening.ClearConfirm") && Page!=TEXT("confirm_clear")) ||
         (Action==TEXT("OG.Opening.TerminalConfirm") && Page!=TEXT("confirm_terminal"))) return;
     TGuardValue<bool> Guard(bDispatching,true);
+    if (Action==TEXT("OG.Opening.WorldOptions") || Action==TEXT("OG.Opening.CloseOptions"))
+    {
+        if (bTerminalLife) return;
+        bWorldOptions=Action==TEXT("OG.Opening.WorldOptions");
+        bRestoreSafeFocus=true;
+        RebuildMenu();
+        return;
+    }
+    if (Action==TEXT("OG.Opening.Clear") && !bWorldOptions) return;
     OnOpeningAction.Broadcast(Action);
 }
 
@@ -451,25 +481,24 @@ void UOGGate12NativeOpeningWidget::NativeTick(
         bRestoreSafeFocus=false;
         if (auto* Player=GetOwningPlayer()) DefaultAction->SetUserFocus(Player);
     }
-    const FVector2D Size = MyGeometry.GetLocalSize();
+    FVector2D Size = SafeCanvas ? SafeCanvas->GetCachedGeometry().GetLocalSize() : MyGeometry.GetLocalSize();
+    if (Size.X<=0.f || Size.Y<=0.f) Size=MyGeometry.GetLocalSize();
     const bool bPortrait = Size.Y > Size.X;
-    if (UWidget* OpeningContent = GetWidgetFromName(TEXT("OpeningNativeCanvas")))
-        OpeningContent->SetVisibility(ESlateVisibility::Visible);
     if (MenuSlot && Size.X > 0 && Size.Y > 0 && !Size.Equals(LastOpeningSize,1.f))
     {
         LastOpeningSize=Size;
-        const float ColumnWidth = bPortrait ? Size.X*.90f : Size.X*.42f;
+        const float ColumnWidth = FMath::Min(460.f,static_cast<float>(Size.X)*(bPortrait?.88f:.42f));
         if (MenuWidthConstraint)
         {
-            MenuWidthConstraint->SetWidthOverride(FMath::Max(120.f, FMath::Min(Size.X-24.f,ColumnWidth)));
+            MenuWidthConstraint->SetWidthOverride(FMath::Clamp(ColumnWidth,1.f,FMath::Max(1.f,static_cast<float>(Size.X)-20.f)));
             // Recovery and concluded-world actions must remain reachable at every size.
-            MenuWidthConstraint->SetMaxDesiredHeight(FMath::Max(80.f,static_cast<float>(Size.Y)*(bPortrait?.43f:.71f)));
+            MenuWidthConstraint->SetMaxDesiredHeight(FMath::Max(1.f,bPortrait?static_cast<float>(Size.Y)*.43f:static_cast<float>(Size.Y)*.87f-65.f));
         }
         MenuSlot->SetAnchors(bPortrait ? FAnchors(.5f,.96f) : FAnchors(.76f,.91f));
         MenuSlot->SetAlignment(FVector2D(.5f,1.f));
         if (TitleSlot && TitleWidthConstraint)
         {
-            const float TitleWidth=FMath::Max(120.f,bPortrait?Size.X*.92f:Size.X*.43f);
+            const float TitleWidth=FMath::Max(1.f,static_cast<float>(Size.X)*(bPortrait?.92f:.43f));
             TitleWidthConstraint->SetWidthOverride(TitleWidth);
             TitleSlot->SetAnchors(bPortrait ? FAnchors(.5f,.41f) : FAnchors(.27f,.50f));
             if (Wordmark) Wordmark->SetFont(OpeningDisplay(FMath::Clamp(FMath::RoundToInt(TitleWidth*.14f),24,76)));
@@ -487,50 +516,12 @@ void UOGGate12NativeOpeningWidget::NativeTick(
     if (PresentationBackdrop && SceneStatus && SceneProgress)
     {
         // Optional audiovisual package loading is never a gate on saved-World entry.
-        const bool bLoading=PresentationBackdrop->GetLoadState()==EOGNativePresentationLoadState::Loading;
+        const bool bPreparing=PresentationBackdrop->GetLoadState()==EOGNativePresentationLoadState::Loading;
+        SceneWaitSeconds=bPreparing?SceneWaitSeconds+FMath::Max(0.f,InDeltaTime):0.f;
+        const bool bLoading=bPreparing && SceneWaitSeconds>.45f;
         SceneStatus->SetVisibility(bLoading?ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
         const auto Progress=PresentationBackdrop->GetAssetLoadProgress();
         SceneProgress->SetVisibility(bLoading&&Progress.IsSet()?ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
         if (bLoading&&Progress.IsSet()) SceneProgress->SetPercent(FMath::Clamp(Progress.GetValue(),0.f,1.f));
-    }
-    const float Phase = bReducedMotion || !GetWorld()
-        ? 0.f : static_cast<float>(GetWorld()->GetRealTimeSeconds());
-    if (AtmosphericAccent)
-    {
-        const float Alpha = bReducedMotion ? .08f :
-            .055f + .035f * (1.f + FMath::Sin(Phase * .43f));
-        AtmosphericAccent->SetBrushColor(
-            FLinearColor(.46f,.44f,.52f,Alpha));
-    }
-    if (NativeThroneScene)
-        NativeThroneScene->UpdateAtmosphere(Phase,bReducedMotion);
-    if (AmbientHalo)
-    {
-        const float Glow = bReducedMotion ? .09f :
-            .065f + .09f * (.5f + .5f * FMath::Sin(Phase * .31f));
-        AmbientHalo->SetBrushColor(
-            FLinearColor(.24f,.22f,.31f,Glow));
-    }
-    if (ThroneSilhouetteSlot)
-    {
-        const float Sway = bReducedMotion ? 0.f :
-            3.f * FMath::Sin(Phase * .21f);
-        ThroneSilhouetteSlot->SetPosition(FVector2D(Sway,0.f));
-    }
-    for (int32 Index = 0; Index < Embers.Num(); ++Index)
-    {
-        if (!Embers[Index]) continue;
-        const float Offset = Index * 1.17f;
-        const float DriftX = bReducedMotion ? 0.f :
-            14.f * FMath::Sin(Phase * .27f + Offset);
-        const float DriftY = bReducedMotion ? 0.f :
-            -FMath::Fmod(Phase * (5.2f + .48f * Index)
-                         + Index * 16.7f, 150.f);
-        Embers[Index]->SetRenderTranslation(FVector2D(DriftX, DriftY));
-        const float Opacity = bReducedMotion ? .09f :
-            .13f + .25f * (.5f + .5f *
-                           FMath::Sin(Phase * .59f + Offset));
-        Embers[Index]->SetBrushColor(
-            FLinearColor(.69f,.67f,.75f,Opacity));
     }
 }

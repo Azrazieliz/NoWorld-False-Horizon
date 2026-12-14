@@ -11,10 +11,7 @@ class UVerticalBox;
 class USizeBox;
 class UScrollBox;
 class UProgressBar;
-class UImage;
 class UTextBlock;
-class UBorder;
-class UOGGate12VacantThroneSceneWidget;
 class UOGNativePresentationBackdrop;
 class UOGGate12OpeningActionButton;
 
@@ -61,6 +58,9 @@ private:
     uint64 MenuGeneration=0;
     bool bDispatching=false;
     bool bRestoreSafeFocus=false;
+    bool bWorldOptions=false;
+    float SceneWaitSeconds=0.f;
+    UPROPERTY(Transient) TObjectPtr<UCanvasPanel> SafeCanvas;
     UPROPERTY(Transient) TObjectPtr<UOGGate12OpeningActionButton> DefaultAction;
     bool bHasRuler = false;
     bool bHasSave = false;
@@ -70,8 +70,6 @@ private:
     bool bTerminalLife=false;
     FText ContinuityDescription;
     FString ContinuityFeedback;
-    bool bStageLayoutInitialized = false;
-    bool bStageWasWide = false;
     FName Page = FName(TEXT("main"));
 
     FVector2D LastOpeningSize=FVector2D::ZeroVector;
@@ -89,15 +87,6 @@ private:
     UPROPERTY(Transient) TObjectPtr<USizeBox> MenuWidthConstraint;
     UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> TitleSlot;
     UPROPERTY(Transient) TObjectPtr<USizeBox> TitleWidthConstraint;
-    UPROPERTY(Transient) TObjectPtr<UBorder> AtmosphericAccent;
-    UPROPERTY(Transient) TObjectPtr<UImage> OpeningArtwork;
-    // Actual native animated atmospheric layers, not a screenshot or rarity VFX.
-    UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> StageSlot;
-    UPROPERTY(Transient) TObjectPtr<UOGGate12VacantThroneSceneWidget> NativeThroneScene;
-    UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> ThroneSilhouetteSlot;
-    UPROPERTY(Transient) TObjectPtr<UBorder> AmbientHalo;
-    UPROPERTY(Transient) TArray<TObjectPtr<UCanvasPanelSlot>> EmberSlots;
-    UPROPERTY(Transient) TArray<TObjectPtr<UBorder>> Embers;
 };
 
 UCLASS()
