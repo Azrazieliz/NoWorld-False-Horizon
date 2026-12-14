@@ -10,6 +10,7 @@
 #include "Persistence/OGWorldStore.h"
 #include "Events/OGWorldEvent.h"
 #include "Dom/JsonObject.h"
+#include "Misc/LexFromString.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -242,6 +243,19 @@ bool FOGCanonicalCombatOperations::ReadVerifiedReceipt(IOGWorldStore& Store,cons
         !BuildOperationReceiptId(BattleId,FOGEntityId(ActionId),static_cast<int32>(Index),Log.TargetUnitId,Expected) ||
         Expected!=Log.CanonicalReceiptId)
     { Error=TEXT("Canonical operation receipt does not match the accepted action consequence."); return false; }
+    // An unnumbered legacy receipt remains readable only as a raw legacy
+    // event. An archived endpoint must always match both immutable fields.
+    if (Log.PayloadJson!=TEXT("{}") || Payload->HasField(TEXT("combat_sequence_exact")) ||
+        Payload->HasField(TEXT("combat_occurrence_exact")))
+    {
+        FString Sequence,Occurrence;
+        int64 Ordinal=0;
+        if (!Payload->TryGetStringField(TEXT("combat_sequence_exact"),Sequence) || Sequence!=LexToString(Log.Sequence) ||
+            !Payload->TryGetStringField(TEXT("combat_occurrence_exact"),Occurrence) ||
+            !LexTryParseString(Ordinal,*Occurrence) || Ordinal<=0 || Ordinal-1>Log.Sequence ||
+            Occurrence!=LexToString(Ordinal) || Log.PayloadJson!=FOGCombatLog::OperationEvidence(Ordinal))
+        { Error=TEXT("The retained operation is not the committed encounter occurrence at this position."); return false; }
+    }
     return true;
 }
 
@@ -258,6 +272,9 @@ bool ExecuteCanonicalOperation(IOGWorldStore& Store,const FOGEntityId& BattleId,
     if (!IsInGameThread() || !Store.IsWriteTransactionActive() || !Store.TryGetActiveTransactionReadStamp(Stamp) ||
         !BattleId.IsValid() || !Action.ActionId.IsValid() || Source.UnitEntityId!=Action.SourceUnitId ||
         !Action.SkillId.IsValid() || Index<0 || Tick<0 ||
+        (Action.CanonicalOperationSequence==INDEX_NONE ? Action.CanonicalOperationOrdinal!=0 :
+            (Action.CanonicalOperationSequence<0 || Action.CanonicalOperationSequence>=MAX_int64 ||
+                Action.CanonicalOperationOrdinal<=0 || Action.CanonicalOperationOrdinal-1>Action.CanonicalOperationSequence)) ||
         (Op.bToSource?Target.UnitEntityId!=Action.SourceUnitId:!Action.TargetUnitIds.Contains(Target.UnitEntityId)))
     { Error=TEXT("Canonical operations require the admitted source, target and active owner transaction."); return false; }
     TSharedPtr<FJsonObject> SourceState,TargetState;
@@ -302,6 +319,11 @@ bool ExecuteCanonicalOperation(IOGWorldStore& Store,const FOGEntityId& BattleId,
     Payload->SetStringField(TEXT("operation_id"),Op.Id.ToString());
     Payload->SetNumberField(TEXT("operation_version"),Op.CanonicalOperationVersion);
     Payload->SetNumberField(TEXT("operation_index"),Index);
+    if (Action.CanonicalOperationSequence>=0)
+    {
+        Payload->SetStringField(TEXT("combat_sequence_exact"),LexToString(Action.CanonicalOperationSequence));
+        Payload->SetStringField(TEXT("combat_occurrence_exact"),LexToString(Action.CanonicalOperationOrdinal));
+    }
     FOGWorldEvent Event; Event.EventId=EventId; Event.EventType=TEXT("combat.canonical_operation");
     Event.WorldTick=Tick; Event.PrimaryEntity=Target.UnitEntityId; Event.RelatedEntities.Add(BattleId);
     Event.RelatedEntities.AddUnique(Source.UnitEntityId); Event.RelatedEntities.AddUnique(Target.UnitEntityId);

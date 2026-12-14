@@ -473,6 +473,7 @@ public:
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+    void CompactSettledHistory(bool bCheckpoint);
     // Narrow read-only intelligence adapter; rejects external/native state
     // before copying and never publishes a candidate over this live battle.
     friend class FOGCombatCandidateEvaluation;

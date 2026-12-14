@@ -109,6 +109,11 @@ bool UOGGameCoreSubsystem::CompletePendingNativeCombatHandoff(FString& Error)
             if (auto* Body=Witness.Value.Get(); Body &&
                 UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(),Publication.State.BattleId,Witness.Key)==Body)
                 Body->NotifyPerfectDodge();
+        // All canonical consumers have seen the full root, including its
+        // reactions. Never truncate a staged, failed or replaced publication.
+        if (OwnedLuminousTurnBattle && LastNativeBattleReceipt==Publication.FrontierReceipt &&
+            OwnedLuminousTurnBattle->GetState().BattleId==Publication.State.BattleId)
+            OwnedLuminousTurnBattle->CompactSettledHistory(false);
         if (Publication.bReleaseCompletedDefinitions) ReleaseCompletedEncounterDefinitions();
     }
     // A deferred start is already accepted. Only attach its original physical

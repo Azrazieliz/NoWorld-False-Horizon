@@ -32,7 +32,9 @@ namespace
 // v26 retains exact source-authored finite effect time and periodic phase.
 // v27 retains ordered material-gated body passages for independent deliveries.
 // v28 retains exact solid traversal geometry and material capacity in the journal.
-constexpr int32 CheckpointVersion=29;
+// v29 retains body transfers. v30 folds older consequences without turning
+// the bounded diagnostic window into a gameplay memory limit.
+constexpr int32 CheckpointVersion=30;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -54,10 +56,6 @@ constexpr int32 MaximumCheckpointBytes=16*1024*1024;
 class FOGNativeCombatCheckpointCodec
 {
 public:
-    static void TrimDiagnostics(FOGTurnBattle& B)
-    {
-        if (B.Log.Events.Num()>2048) B.Log.Events.RemoveAt(0,B.Log.Events.Num()-2048,EAllowShrinking::No);
-    }
     static uint32 Requirements(const FOGTurnBattle& B)
     {
         uint32 Mask=0;
@@ -208,6 +206,27 @@ public:
         }
         else if (Archive.IsLoading())
         { B.WorldDeliveryRoots.Reset(); B.WorldProjectiles.Reset(); }
+        if (Version>=30)
+        {
+            F.Field(B.Log.OutcomeCoverageStart); F.Field(B.Log.ExactOutcomeCoverageStart); F.Field(B.Log.OperationCoverageStart);
+            F.ArrayWith(B.Log.EarlierOutcomes,[&](auto& Segment)
+            {
+                uint8 Kind=static_cast<uint8>(Segment.Kind);
+                Archive<<Segment.Source.Value<<Segment.Target.Value;
+                F.Field(Segment.Skill.Value); F.Field(Kind);
+                if (Archive.IsLoading()) Segment.Kind=static_cast<EOGNativeConsequenceKind>(Kind);
+                F.Field(Segment.First); F.Field(Segment.Last); F.Field(Segment.Count);
+                if (Segment.Kind==EOGNativeConsequenceKind::HpLost) F.Field(Segment.PeakHpLoss);
+                if (Segment.Kind==EOGNativeConsequenceKind::CanonicalOperation)
+                    Archive<<Segment.FirstOperationReceipt.Value<<Segment.LastOperationReceipt.Value;
+            });
+        }
+        else if (Archive.IsLoading())
+        {
+            B.Log.EarlierOutcomes.Reset();
+            B.Log.OutcomeCoverageStart=B.Log.ExactOutcomeCoverageStart=B.Log.OperationCoverageStart=
+                B.Log.Events.IsEmpty()?B.Log.NextSequence:B.Log.Events[0].Sequence;
+        }
         return !Archive.IsError();
     }
     static bool HasExactEffectClock(const FOGTurnBattle& B,const FOGCombatUnitState& Target,
@@ -1074,6 +1093,7 @@ public:
         TMap<FOGEntityId,FEffectApplicationWitness> LatestApplications;
         TMap<int64,const FOGCombatLogEvent*> RetainedApplications;
         const int64 FirstRetainedSequence=B.Log.Events.IsEmpty()?B.Log.NextSequence:B.Log.Events[0].Sequence;
+        if (!B.Log.ValidateOutcomePrefix(Error)) return false;
         const bool bHistoryTrimmed=B.Log.Events.IsEmpty()?B.Log.NextSequence>0:B.Log.Events[0].Sequence>0;
         if (Version>=ExactEffectClockVersion &&
             S.Units.ContainsByPredicate([](const auto& U){return !U.NativeEffects.IsEmpty();}))
@@ -1564,6 +1584,8 @@ public:
             { Error=TEXT("Recovered delivery root lacks its single original source-action terminal witness."); return false; }
         }
         if (!ValidateProjectiles(B,Version,Error)) return false;
+        for (const auto& Row:B.Log.EarlierOutcomes)
+            if (!Units.Contains(Row.Source) || !Units.Contains(Row.Target)) return Bad();
         for (const auto& Entry:B.Log.Contributions)
             if (!Entry.Key.IsValid() || !Entry.Value.DirectDamage.HasValidExactEncoding() ||
                 !Entry.Value.PeriodicDamage.HasValidExactEncoding() || !Entry.Value.Healing.HasValidExactEncoding() ||
@@ -1689,8 +1711,10 @@ bool FOGTurnBattle::ExportNativeCheckpoint(TArray<uint8>& Out,FString& Error) co
     if (!FOGNativeCombatCheckpointCodec::Supported(*this,Error) ||
         !FOGNativeCombatCheckpointCodec::Validate(*this,CheckpointVersion,Error)) return false;
     FOGTurnBattle Snapshot=*this;
-    // Canonical history remains in SQLite. Keep bounded diagnostic history in the runtime image.
-    FOGNativeCombatCheckpointCodec::TrimDiagnostics(Snapshot);
+    // Canonical action receipts remain in SQLite. Compact only the settled
+    // prefix, retaining gameplay evidence the diagnostic tail cannot cover.
+    Snapshot.CompactSettledHistory(true);
+    if (!Snapshot.Log.ValidateOutcomePrefix(Error)) return false;
     TArray<uint8> Payload;
     FMemoryWriter Memory(Payload,true); FObjectAndNameAsStringProxyArchive Archive(Memory,false);
     uint32 Required=FOGNativeCombatCheckpointCodec::Requirements(Snapshot);

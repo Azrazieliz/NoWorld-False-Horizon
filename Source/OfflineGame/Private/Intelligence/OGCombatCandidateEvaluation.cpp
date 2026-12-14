@@ -13,7 +13,6 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/UnrealType.h"
-#include "UObject/UnrealType.h"
 
 namespace
 {
@@ -227,7 +226,14 @@ bool FOGCombatCandidateEvaluation::PrepareModel(const FOGTurnBattle& B,const FOG
         return Unavailable(TEXT("The encounter contains specialized, World, field or canonical Domain state outside this detached model."));
     if (B.State.Units.IsEmpty()) return Unavailable(TEXT("The encounter has no complete admitted participants."));
     Out.BaseExpansion=B.State.Units.Num();
-    if (!Add(Out.BaseExpansion,B.Log.GetEvents().Num(),G.MaximumExpansionUnits) ||
+    const int64 HistoryWork=B.Log.GetMaximumRetainedEvidenceUnits();
+    int64 CompletionWork=0;
+    for (const auto& History:B.NativeCompletedSkills)
+        if (!Add(CompletionWork,History.Value.Num(),G.MaximumExpansionUnits)) return Exhausted();
+    // At most an event plus two exact positive quantity records per
+    // uncompressed packet. The detached inquiry cannot assume free scans.
+    if (!Add(Out.BaseExpansion,HistoryWork,G.MaximumExpansionUnits) ||
+        !Add(Out.BaseExpansion,CompletionWork,G.MaximumExpansionUnits) ||
         !Add(Out.BaseExpansion,B.NativeAbilities.Num(),G.MaximumExpansionUnits) ||
         !Add(Out.BaseExpansion,B.NativeEffectDefinitions.Num(),G.MaximumExpansionUnits)) return Exhausted();
     TSet<FOGContentId> Identities;
@@ -247,9 +253,11 @@ bool FOGCombatCandidateEvaluation::PrepareModel(const FOGTurnBattle& B,const FOG
         for (const auto& Node:Condition.Nodes)
             if (Node.Kind==EOGNativeConditionKind::PriorCombatConsequence)
             {
-                int64 Scan=B.Log.GetEvents().Num();
+                int64 Scan=HistoryWork;
                 if (!Add(Scan,G.MaximumLogEvents,G.MaximumExpansionUnits) ||
-                    (Node.Consequence.bAfterSourceLastResolution && !Multiply(Scan,2,G.MaximumExpansionUnits,Scan)) ||
+                    (Node.Consequence.bAfterSourceLastResolution &&
+                        (!Add(Scan,CompletionWork,G.MaximumExpansionUnits) ||
+                         !Add(Scan,G.MaximumLogEvents,G.MaximumExpansionUnits))) ||
                     !Add(Work,Scan,G.MaximumExpansionUnits)) return false;
             }
         return Multiply(Work,Repeats,G.MaximumExpansionUnits,Work) && Add(Total,Work,G.MaximumExpansionUnits);
@@ -371,6 +379,9 @@ bool FOGCombatCandidateEvaluation::PrepareModel(const FOGTurnBattle& B,const FOG
                 RankRows.Add(MakeShared<FJsonValueObject>(Row));
             }
     Out.Detached=B;
+    // Use only the exact history represented in the observed checkpoint,
+    // never an extra span of live diagnostics not held by this perspective.
+    Out.Detached.CompactSettledHistory(true);
     Out.Detached.SourceCapabilities={}; Out.Detached.CanonicalConditions={}; Out.Detached.CanonicalOperations={};
     Out.Detached.SpatialConditions={}; Out.Detached.NativeFieldWitnesses={}; Out.Detached.NativeFallbackConditions={};
     Out.Detached.IdentityContext.Override={}; Out.Detached.TriggerRuntime.SetConditionEvaluator({});

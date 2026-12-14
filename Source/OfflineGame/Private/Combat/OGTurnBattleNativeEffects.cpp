@@ -483,11 +483,17 @@ bool FOGTurnBattle::ExecuteNativeEffectOperation(const FOGResolvedCombatAction& 
                 }
                 if (!Log.CanAppend())
                 { Error=TEXT("Combat journal sequence exhausted before the canonical operation."); return false; }
+                auto OperationAction=Action;
+                OperationAction.CanonicalOperationSequence=Log.GetNextSequence();
+                OperationAction.CanonicalOperationOrdinal=Log.NextOperationOrdinal(Action.SourceUnitId,TargetId,Action.SkillId);
                 FOGEntityId Receipt;
-                if (!CanonicalOperations || !CanonicalOperations(State.BattleId,Action,*Source,*Target,Op,Index,Receipt,Error) || !Receipt.IsValid())
+                if (!CanonicalOperations || OperationAction.CanonicalOperationOrdinal<=0 ||
+                    !CanonicalOperations(State.BattleId,OperationAction,*Source,*Target,Op,Index,Receipt,Error) ||
+                    !Receipt.IsValid() || OperationAction.CanonicalOperationSequence!=Log.GetNextSequence())
                 { if (Error.IsEmpty()) Error=TEXT("Canonical operation has no actual transactional receipt."); return false; }
                 FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::CanonicalOperationApplied;
                 Event.SourceUnitId=Action.SourceUnitId; Event.TargetUnitId=TargetId; Event.SkillId=Action.SkillId;
+                Event.PayloadJson=FOGCombatLog::OperationEvidence(OperationAction.CanonicalOperationOrdinal);
                 Event.CanonicalReceiptId=Receipt; Log.Append(MoveTemp(Event));
             }
             else if (Op.Operation==EOGNativeEffectOperation::Apply)

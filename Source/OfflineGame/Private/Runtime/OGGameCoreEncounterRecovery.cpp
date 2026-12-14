@@ -1052,6 +1052,12 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
             if (!FOGCanonicalCombatOperations::ReadVerifiedReceipt(*WorldStore,BattleId,Log,
                 Committed.WorldTick,Operation,Error)) return false;
         }
+    if (!Candidate->GetLog().VisitEarlierOperationReceipts([&](const FOGCombatLogEvent& Anchor)
+        {
+            FOGWorldEvent Operation;
+            return FOGCanonicalCombatOperations::ReadVerifiedReceipt(*WorldStore,BattleId,Anchor,
+                Committed.WorldTick,Operation,Error);
+        },Error)) return false;
     if (Committed.EventType==TEXT("combat.world_mode_changed"))
     {
         TSharedPtr<FJsonObject> Payload;

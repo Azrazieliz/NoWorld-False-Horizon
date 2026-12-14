@@ -156,6 +156,19 @@ bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalC
                     }
             int64 Count=0;
             bool Unknown=false;
+            const auto MatchesOrigin=[&](const FOGEntityId& Participant)
+            {
+                if (RequiredOtherAlly && C.Source==EOGNativeConsequenceSource::OtherAlly &&
+                    Participant!=*RequiredOtherAlly) return false;
+                const auto* Origin=FindUnit(Participant);
+                if (!Origin) { Unknown=true; return false; }
+                const bool Self=Origin->UnitEntityId==Source.UnitEntityId;
+                const bool Ally=Origin->TeamIndex==Source.TeamIndex;
+                return C.Source==EOGNativeConsequenceSource::AnyParticipant ||
+                    (C.Source==EOGNativeConsequenceSource::Self && Self) ||
+                    (C.Source==EOGNativeConsequenceSource::OtherAlly && Ally && !Self) ||
+                    (C.Source==EOGNativeConsequenceSource::Opponent && !Ally);
+            };
             int64 Expected=Next;
             for (int32 Index=Events.Num()-1;Index>=0;--Index)
             {
@@ -165,16 +178,7 @@ bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalC
                 Expected=Event.Sequence;
                 if (Event.Type!=EventType || Event.SkillId!=Node.ContentId ||
                     Event.TargetUnitId!=Holder.UnitEntityId || (C.bRequireCanonicalReceipt && !Event.CanonicalReceiptId.IsValid())) continue;
-                if (RequiredOtherAlly && C.Source==EOGNativeConsequenceSource::OtherAlly &&
-                    Event.SourceUnitId!=*RequiredOtherAlly) continue;
-                const auto* Origin=FindUnit(Event.SourceUnitId);
-                if (!Origin) { Unknown=true; continue; }
-                const bool Self=Origin->UnitEntityId==Source.UnitEntityId;
-                const bool Ally=Origin->TeamIndex==Source.TeamIndex;
-                if (!(C.Source==EOGNativeConsequenceSource::AnyParticipant ||
-                    (C.Source==EOGNativeConsequenceSource::Self && Self) ||
-                    (C.Source==EOGNativeConsequenceSource::OtherAlly && Ally && !Self) ||
-                    (C.Source==EOGNativeConsequenceSource::Opponent && !Ally))) continue;
+                if (!MatchesOrigin(Event.SourceUnitId)) continue;
                 if (Quantity!=EOGNativeReactionMagnitude::Unspecified)
                 {
                     FOGLargeNumber Settled;
@@ -187,7 +191,28 @@ bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalC
                 }
                 ++Count;
             }
-            Unknown|=Expected>First;
+            if (Expected>First)
+            {
+                const int64 Tail=Events.IsEmpty()?Next:Events[0].Sequence;
+                const int64 Coverage=C.Kind==EOGNativeConsequenceKind::CanonicalOperation?Log.OperationCoverageStart:
+                    Quantity==EOGNativeReactionMagnitude::Unspecified?Log.OutcomeCoverageStart:Log.ExactOutcomeCoverageStart;
+                Unknown|=Expected>Tail || First<Coverage;
+                for (const auto& Row:Log.GetEarlierOutcomes())
+                {
+                    if (Row.Last<First || Row.Kind!=C.Kind || Row.Skill!=Node.ContentId ||
+                        Row.Target!=Holder.UnitEntityId || !MatchesOrigin(Row.Source)) continue;
+                    if (C.bRequireCanonicalReceipt && !Row.LastOperationReceipt.IsValid())
+                    { Unknown=true; continue; }
+                    // A newly learned policy may start in an older interval
+                    // which had no authored rolling window when it was folded.
+                    // Only the known endpoint is then a guaranteed occurrence.
+                    int64 Increment=Row.Count;
+                    if (First>Row.First) { Increment=1; Unknown|=Row.Count>2; }
+                    if (Increment<=0 || Increment>MAX_int64-Count)
+                    { Error=TEXT("The retained consequence count is inconsistent."); return false; }
+                    Count+=Increment;
+                }
+            }
             const int32 CountOrder=Count<Node.IntegerAmount?-1:Count>Node.IntegerAmount?1:0;
             Value=Compare(CountOrder,Node.Comparison);
             if (Unknown)

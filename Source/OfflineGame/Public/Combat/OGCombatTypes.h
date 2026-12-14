@@ -213,4 +213,9 @@ struct OFFLINEGAME_API FOGResolvedCombatAction
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FString ResolutionJson = TEXT("{}");
+
+    // Only the executor's ephemeral callback copy sets these. Neither an
+    // authored action, a resumed cast nor a replay can serialize them.
+    int64 CanonicalOperationSequence = INDEX_NONE;
+    int64 CanonicalOperationOrdinal = 0;
 };

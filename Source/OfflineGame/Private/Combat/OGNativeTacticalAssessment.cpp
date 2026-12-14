@@ -1,9 +1,7 @@
 #include "Combat/OGNativeTacticalAssessment.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeCombatMechanism.h"
-#include "Dom/JsonObject.h"
-#include "Serialization/JsonReader.h"
-#include "Serialization/JsonSerializer.h"
+#include "Combat/OGNativeReactionEvidence.h"
 
 namespace
 {
@@ -15,16 +13,23 @@ bool AddExact(FOGLargeNumber& Accumulator,const FOGLargeNumber& Value)
 FOGLargeNumber ObservedThreat(const FOGTurnBattle& Battle,const FOGEntityId& Target)
 {
     FOGLargeNumber Threat;
+    const auto* Recipient=Battle.GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Target;});
+    if (!Recipient) return Threat;
+    const auto IsPresentOpponent=[&](const FOGEntityId& Participant)
+    {
+        const auto* Origin=Battle.GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Participant;});
+        return Origin && Origin->IsLivingFieldTarget() && Origin->TeamIndex!=Recipient->TeamIndex;
+    };
+    for (const auto& Row:Battle.GetLog().GetEarlierOutcomes())
+        if (Row.Kind==EOGNativeConsequenceKind::HpLost && Row.Target==Target && IsPresentOpponent(Row.Source) &&
+            FOGLargeNumber::Compare(Row.PeakHpLoss,Threat)>0) Threat=Row.PeakHpLoss;
     for (const auto& Entry:Battle.GetLog().GetEvents())
     {
-        if (Entry.Type!=EOGCombatLogEventType::DamageApplied || Entry.TargetUnitId!=Target) continue;
-        const auto* Source=Battle.GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Entry.SourceUnitId;});
-        const auto* Recipient=Battle.GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Target;});
-        if (!Source || !Recipient || !Source->IsLivingFieldTarget() || Source->TeamIndex==Recipient->TeamIndex) continue;
-        TSharedPtr<FJsonObject> Payload; FString Text; FOGLargeNumber Actual;
-        if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Entry.PayloadJson),Payload) && Payload &&
-            Payload->TryGetStringField(TEXT("effective_amount_exact"),Text) &&
-            FOGLargeNumber::TryParseExactString(Text,Actual) && FOGLargeNumber::Compare(Actual,Threat)>0) Threat=Actual;
+        if (Entry.Type!=EOGCombatLogEventType::DamageApplied || Entry.TargetUnitId!=Target ||
+            !IsPresentOpponent(Entry.SourceUnitId)) continue;
+        FString Why; FOGLargeNumber Actual;
+        if (OGNativeReactionEvidence::Read(Entry,TEXT("OnDamageDealt"),EOGNativeReactionMagnitude::ActualHpLoss,Actual,Why) &&
+            FOGLargeNumber::Compare(Actual,Threat)>0) Threat=Actual;
     }
     return Threat;
 }
