@@ -994,7 +994,13 @@ void UOGFoundationInteractionHost::TickComponent(float Delta, ELevelTick Tick,
             SetStatus(EOGPlayerActivityStatus::Interrupted,Error);
         return;
     }
-    else if (!Runtime->IsActive()) SetStatus(EOGPlayerActivityStatus::Completed, TEXT("Interaction completed."));
+    else if (!Runtime->IsActive())
+    {
+        // Advance can suspend a session when a real participant streams out
+        // or a battle takes over. Neither path is an authored completion.
+        SetStatus(EOGPlayerActivityStatus::Interrupted,TEXT("Interaction suspended. Resume when the original participants are available."));
+        return;
+    }
     UpdateAnimationPacing();
 }
 

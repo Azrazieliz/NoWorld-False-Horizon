@@ -13,7 +13,7 @@
 #include "Animation/AnimSequence.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
-#include "Components/CapsuleComponent.h"
+#include "Interaction/OGInteractionStagingVolume.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "Engine/SkeletalMesh.h"
@@ -240,21 +240,6 @@ namespace
             if (!ReadStateJson(TEXT("{\"value\":") + Record.ValueJson + TEXT("}"), Object, Error)) return false;
         return true;
     }
-    void BodySize(AActor* Actor, float& Radius, float& HalfHeight)
-    {
-        Radius = 35.f; HalfHeight = 90.f;
-        if (auto* Character = Cast<ACharacter>(Actor))
-        {
-            Character->GetCapsuleComponent()->GetScaledCapsuleSize(Radius, HalfHeight);
-        }
-        else if (Actor)
-        {
-            FVector Origin, Extent;
-            Actor->GetActorBounds(true, Origin, Extent);
-            Radius = FMath::Max(35.f, FMath::Max(Extent.X, Extent.Y));
-            HalfHeight = FMath::Max(90.f, Extent.Z);
-        }
-    }
 }
 
 FOGSystemicInteractionRuntime::FOGSystemicInteractionRuntime(IOGWorldStore& InStore, const FOGEntityId& InRuler,
@@ -298,7 +283,7 @@ TArray<FName> FOGSystemicInteractionRuntime::GetAvailableActions() const
 bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
     const FOGInteractionActionGraph& Definition, int64 Tick, FString& Error)
 {
-    if (bActive) return FailSystemicInteraction(Error, TEXT("An interaction is already active."));
+    if (bActive || bStagingNativePresentation) return FailSystemicInteraction(Error, TEXT("An interaction is already active."));
     if (bCommittingEvent || Store.IsWriteTransactionActive())
         return FailSystemicInteraction(Error, TEXT("Interaction entry requires its own canonical transaction."));
     if (!RulerId.IsValid() || Tick < 0 || !Definition.GraphId.IsValid() || Request.Participants.IsEmpty())
@@ -407,34 +392,20 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
     // A committed entry may itself cause an encounter through ordinary World
     // event consumers. Do not stage bodies after that canonical takeover.
     bActive=true;
+    // Admission has reached a committed boundary. Let any newly committed
+    // battle claim its handoff before touching movement or input.
+    bStagingNativePresentation=false;
     bool HandedOff=false;
     if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
     if (HandedOff) { Error=TEXT("Interaction admission was suspended by its participant's committed combat encounter."); return false; }
-    for (auto& Participant : Participants) if (auto* Actor = Participant.Binding.Actor.Get())
+    TArray<FTransform> Before;
+    if (!AcquireStagingControls(Error) || !PlaceStagingBodies(Before,false,Error))
     {
-        FActorRestore Saved;
-        Saved.Actor = Actor; Saved.Transform = Actor->GetActorTransform(); Saved.bHidden = Actor->IsHidden();
-        Saved.bHasPresence = Participant.Character.bHasPresence;
-        if (Saved.bHasPresence) Saved.Presence = Participant.Character.Presence;
-        if (auto* Character = Cast<ACharacter>(Actor))
-        {
-            auto* Movement = Character->GetCharacterMovement();
-            Saved.Velocity = Movement->Velocity;
-            Saved.MovementMode = static_cast<uint8>(Movement->MovementMode);
-            Saved.CustomMovementMode = Movement->CustomMovementMode;
-            Saved.bOwnsMovementFreeze=true;
-        }
-        // A native movement/overlap callback may cause combat. Its durable
-        // capture must already see the original owned control witness.
-        Restore.Add(Saved);
-        if (auto* Character=Cast<ACharacter>(Actor))
-        {
-            auto* Movement=Character->GetCharacterMovement();
-            Movement->StopMovementImmediately(); Movement->DisableMovement();
-        }
-        if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
-        Actor->SetActorTransform(Participant.StagingTransform, false, nullptr, ETeleportType::TeleportPhysics);
-        if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
+        FString Release;
+        if (!IsHandingOffToCombat()) RollbackStagingBodies(Before);
+        if (!Suspend(TEXT("native_staging_waits"),Tick,Release) && Error.IsEmpty()) Error=Release;
+        if (Error.IsEmpty()) Error=TEXT("The interaction is waiting for its actual bodies.");
+        return false;
     }
     if (auto* Controller = Entry.ReturnController.Get())
     {
@@ -444,10 +415,9 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
         Controller->SetIgnoreMoveInput(true); Controller->SetIgnoreLookInput(true);
         bMoveSuppressed = true; bLookSuppressed = true; bInputSuppressed = true;
     }
-    bActive = true;
     SetPrivacyPresentation(Entry.bPrivacyPresentation);
-    if (Start && !StartNode(Start->NodeId,Error,Recovering))
-    { FString Ignored; if (Recovering) Suspend(TEXT("source_recovery_waits"),Tick,Ignored); else Exit(TEXT("entry_failed"),Tick,Ignored); return false; }
+    if (!ValidateStagingControls(Error) || (Start && !StartNode(Start->NodeId,Error,Recovering,true)))
+    { FString Ignored; if (Recovering || IsHandingOffToCombat()) Suspend(TEXT("source_recovery_waits"),Tick,Ignored); else Exit(TEXT("entry_failed"),Tick,Ignored); return false; }
     return true;
 }
 
@@ -525,13 +495,18 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
             Anchors.Add({FTransform(FQuat::Identity,Preferred + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0) * (Ring * RingStep)),nullptr});
         }
     }
-    FCollisionQueryParams Params(SCENE_QUERY_STAT(OGInteractionStaging), false);
-    for (const auto& Participant : Participants) if (Participant.Binding.Actor.IsValid()) Params.AddIgnoredActor(Participant.Binding.Actor.Get());
-    float LargestRadius = 35.f;
-    for (const auto& Participant : Participants)
+    FComponentQueryParams Params;
+    Params.TraceTag=TEXT("OGInteractionStaging");
+    TArray<FOGInteractionStagingVolume> Bodies;
+    Bodies.SetNum(Participants.Num());
+    double LargestRadius=0.;
+    for (int32 Index=0;Index<Participants.Num();++Index)
     {
-        float Radius, Height; BodySize(Participant.Binding.Actor.Get(), Radius, Height);
-        LargestRadius = FMath::Max(LargestRadius, Radius);
+        auto* Actor=Participants[Index].Binding.Actor.Get();
+        if (!Actor) continue;
+        if (!World || !Bodies[Index].Capture(*Actor,*World,Error)) return false;
+        Params.AddIgnoredActor(Actor);
+        LargestRadius=FMath::Max(LargestRadius,Bodies[Index].Radius);
     }
     const double Spacing = LargestRadius * 2.0 + 35.0;
     double AuthoredExtent = 0;
@@ -544,13 +519,12 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
         const auto& Anchor=Candidate.Transform;
         TArray<FTransform> Placements;
         TArray<bool> Authored;
-        TArray<double> FloorHeights;
+        TArray<double> SupportDeltas;
         bool bFits = true;
         double GroupLift = -TNumericLimits<double>::Max();
         for (int32 Index = 0; Index < Participants.Num(); ++Index)
         {
             const auto& Participant = Participants[Index];
-            float Radius, Height; BodySize(Participant.Binding.Actor.Get(), Radius, Height);
             const double Angle = Index * 2.0 * UE_DOUBLE_PI / Participants.Num();
             const auto* Source = Node ? Node->RolePlacements.FindByPredicate([&Participant](const auto& Placement)
                 { return Placement.Role == Participant.Binding.Role; }) : nullptr;
@@ -564,18 +538,14 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
             }
             // Source scale never resizes the current canonical body.
             Placement.SetScale3D(Participant.Binding.Actor.IsValid() ? Participant.Binding.Actor->GetActorScale3D() : FVector::OneVector);
-            if (Placement.ContainsNaN()) { bFits = false; break; }
-            double FloorHeight = 0;
+            if (!Placement.IsValid()) { bFits = false; break; }
+            double SupportDelta=0.;
             if (World && Participant.Binding.Actor.IsValid())
             {
-                const FVector Position = Placement.GetLocation();
-                FHitResult Floor;
-                if (!World->LineTraceSingleByChannel(Floor, Position + FVector(0,0,500), Position - FVector(0,0,1500), ECC_WorldStatic, Params)
-                    || Floor.ImpactNormal.Z < 0.5f) { bFits = false; break; }
-                FloorHeight = Floor.ImpactPoint.Z + Height + 2.f;
-                if (Source) GroupLift = FMath::Max(GroupLift, FloorHeight - Position.Z);
+                if (!Bodies[Index].FitSupport(*World,Placement,Params,SupportDelta)) { bFits=false; break; }
+                if (Source) GroupLift=FMath::Max(GroupLift,SupportDelta);
             }
-            Placements.Add(Placement); Authored.Add(Source != nullptr); FloorHeights.Add(FloorHeight);
+            Placements.Add(Placement); Authored.Add(Source != nullptr); SupportDeltas.Add(SupportDelta);
         }
         if (!bFits) continue;
         if (GroupLift == -TNumericLimits<double>::Max()) GroupLift = 0;
@@ -586,16 +556,10 @@ bool FOGSystemicInteractionRuntime::SolveStaging(const FVector& Preferred, const
             // One shared vertical correction retains every source-role offset,
             // including relative height. Observers retain independent floor fit.
             if (Authored[Index]) Position.Z += GroupLift;
-            else if (World && Participant.Binding.Actor.IsValid()) Position.Z = FloorHeights[Index];
+            else Position.Z+=SupportDeltas[Index];
             Placements[Index].SetLocation(Position);
-            if (World && Participant.Binding.Actor.IsValid())
-            {
-                float Radius, Height; BodySize(Participant.Binding.Actor.Get(), Radius, Height);
-                FCollisionObjectQueryParams Objects;
-                Objects.AddObjectTypesToQuery(ECC_WorldStatic); Objects.AddObjectTypesToQuery(ECC_WorldDynamic); Objects.AddObjectTypesToQuery(ECC_Pawn);
-                if (World->OverlapAnyTestByObjectType(Position, FQuat::Identity, Objects,
-                    FCollisionShape::MakeCapsule(Radius, FMath::Max(Height, Radius)), Params)) { bFits = false; break; }
-            }
+            if (World && Participant.Binding.Actor.IsValid() && !Bodies[Index].Clear(*World,Placements[Index],Params,false))
+            { bFits=false; break; }
         }
         if (bFits)
         {
@@ -655,8 +619,9 @@ bool ValidateParticipantContinuity(IOGWorldStore& Store, const FOGInteractionPar
 bool FOGSystemicInteractionRuntime::Restage(const FVector& Location, FString& Error)
 {
     if (!bActive) return FailSystemicInteraction(Error, TEXT("No active interaction."));
-    if (bCommittingEvent || Store.IsWriteTransactionActive())
+    if (bStagingNativePresentation || bCommittingEvent || Store.IsWriteTransactionActive())
         return FailSystemicInteraction(Error, TEXT("Interaction restaging requires committed canonical state."));
+    TGuardValue<bool> Stage(bStagingNativePresentation,true);
     // Do not move an old staged actor after its current canonical body has
     // left the interaction. Use the same proof as the completion boundary.
     for (const auto& Participant : Participants)
@@ -665,17 +630,31 @@ bool FOGSystemicInteractionRuntime::Restage(const FVector& Location, FString& Er
         if (!ValidateParticipantContinuity(Store,Participant,LastWorldTick,Found,Current,Error)) return false;
     }
     const auto* Node = FindNode(CurrentNode);
+    const auto Previous=Participants;
     if (!SolveStaging(Location, Node, Error, false)) return false;
+    TArray<FTransform> Before;
+    const auto Rebind=[&](FString& Why)
+    {
+        if (!Node || !Presentation || Entry.bPrivacyPresentation) return true;
+        for (const auto& Constraint:Node->Constraints) Presentation->ApplyConstraint(Constraint,Participants);
+        return Presentation->AdvanceActionPresentation(*Node,Participants,Elapsed,false,Why);
+    };
+    const bool Placed=PlaceStagingBodies(Before,false,Error);
+    if (!Placed || (Node && !ValidatePerformedStaging(*Node,Error)) || !Rebind(Error) || !ValidateStagingControls(Error))
+    {
+        RollbackStagingBodies(Before);
+        Participants=Previous;
+        if (Placed && !IsHandingOffToCombat() && !Rebind(LastPresentationError) && LastPresentationError.IsEmpty())
+            LastPresentationError=TEXT("The prior staging contacts could not be restored.");
+        return false;
+    }
     Entry.PreferredLocation = Location;
-    for (const auto& Participant : Participants) if (auto* Actor = Participant.Binding.Actor.Get())
-        Actor->SetActorTransform(Participant.StagingTransform, false, nullptr, ETeleportType::TeleportPhysics);
-    if (Node && Presentation && !Entry.bPrivacyPresentation) for (const auto& Constraint : Node->Constraints) Presentation->ApplyConstraint(Constraint, Participants);
     return true;
 }
 
 bool FOGSystemicInteractionRuntime::SetSequence(const TArray<FName>& Requested, FString& Error)
 {
-    if (!bActive) return FailSystemicInteraction(Error, TEXT("No active interaction."));
+    if (!bActive || bStagingNativePresentation) return FailSystemicInteraction(Error, TEXT("No settled active interaction."));
     FName Previous = CurrentNode.IsNone() ? LastCompletedNode : CurrentNode;
     for (FName Id : Requested)
     {
@@ -707,12 +686,13 @@ bool FOGSystemicInteractionRuntime::SelectAction(FName Id, FString& Error)
     TArray<FName> Requested; Requested.Add(Id); return SetSequence(Requested, Error);
 }
 
-bool FOGSystemicInteractionRuntime::StartNode(FName Id,FString& Error,bool RestoreOccurrence)
+bool FOGSystemicInteractionRuntime::StartNode(FName Id,FString& Error,bool RestoreOccurrence,bool AdmittedPlacement)
 {
     const auto* Node = FindNode(Id);
     if (!Node) return false;
-    if (bCommittingEvent || Store.IsWriteTransactionActive())
+    if (bStagingNativePresentation || bCommittingEvent || Store.IsWriteTransactionActive())
         return FailSystemicInteraction(Error, TEXT("Interaction transition requires committed canonical state."));
+    TGuardValue<bool> Stage(bStagingNativePresentation,true);
     // Do not refresh away the last admitted body/location before checking
     // it. Authored committed consequences already refresh that baseline
     // explicitly; an unrelated move while the scene waits does not.
@@ -727,7 +707,7 @@ bool FOGSystemicInteractionRuntime::StartNode(FName Id,FString& Error,bool Resto
         !ValidateSynchronizedSourceRoles(*Node,Participants,Error))
     { if (Error.IsEmpty()) Error=TEXT("This action's physical requirements are not currently satisfied."); return false; }
     const auto PreviousParticipants=Participants;
-    if (!SolveStaging(Entry.PreferredLocation,Node,Error)) return false;
+    if (!AdmittedPlacement && !SolveStaging(Entry.PreferredLocation,Node,Error)) return false;
     if (!RestoreOccurrence)
         for (auto& Participant:Participants) Participant.OriginalMotion={};
     if (!PrepareOriginalPerformance(*Node,Error))
@@ -737,24 +717,21 @@ bool FOGSystemicInteractionRuntime::StartNode(FName Id,FString& Error,bool Resto
     const FName PreviousNode=CurrentNode; const double PreviousElapsed=Elapsed;
     const int64 PreviousOccurrence=ActionOccurrence;
     TArray<FTransform> Before;
-    for (const auto& Participant:Participants)
-        Before.Add(Participant.Binding.Actor.IsValid()?Participant.Binding.Actor->GetActorTransform():FTransform::Identity);
+    if (!ValidateStagingControls(Error) || (!AdmittedPlacement && !PlaceStagingBodies(Before,false,Error)))
+    { RollbackStagingBodies(Before); Participants=PreviousParticipants; return false; }
     bCompletionRefreshPending=false; CurrentNode=Id;
     if (!RestoreOccurrence) { Elapsed=0; ++ActionOccurrence; }
     LastPresentationError.Reset();
-    for (const auto& Participant:Participants) if (auto* Actor=Participant.Binding.Actor.Get())
-        Actor->SetActorTransform(Participant.StagingTransform,false,nullptr,ETeleportType::TeleportPhysics);
     UpdatePresentation(*Node);
     // UpdatePresentation already restores the exact source phase. A resumed
     // action must not reacquire its channels or dispatch its first frame twice.
-    const bool Ready=LastPresentationError.IsEmpty();
+    const bool Ready=LastPresentationError.IsEmpty() && ValidateStagingControls(Error) &&
+        ValidateActualParticipants(Error) && ValidatePerformedStaging(*Node,Error);
     if (!Ready || (!RestoreOccurrence && !CommitEvent(TEXT("interaction.action_started"),Id,LastWorldTick,nullptr,Error)))
     {
         if (!LastPresentationError.IsEmpty()) Error=LastPresentationError;
         StopActionPresentation();
-        for (int32 I=0;I<Participants.Num();++I)
-            if (auto* Actor=Participants[I].Binding.Actor.Get())
-                Actor->SetActorTransform(Before[I],false,nullptr,ETeleportType::TeleportPhysics);
+        RollbackStagingBodies(Before);
         Participants=PreviousParticipants; CurrentNode=PreviousNode; Elapsed=PreviousElapsed; ActionOccurrence=PreviousOccurrence; return false;
     }
     return true;
@@ -762,7 +739,7 @@ bool FOGSystemicInteractionRuntime::StartNode(FName Id,FString& Error,bool Resto
 
 bool FOGSystemicInteractionRuntime::SetPacing(double Rate, FString& Error)
 {
-    if (!bActive || !FMath::IsFinite(Rate) || Rate < 0) return FailSystemicInteraction(Error, TEXT("Pacing must be finite and nonnegative for an active interaction."));
+    if (!bActive || bStagingNativePresentation || !FMath::IsFinite(Rate) || Rate < 0) return FailSystemicInteraction(Error, TEXT("Pacing must be finite and nonnegative for a settled interaction."));
     const double Previous=Pacing; Pacing=Rate;
     if (!CommitEvent(TEXT("interaction.pacing_changed"),TEXT("player_pacing"),LastWorldTick,nullptr,Error))
     { Pacing=Previous; return false; }
@@ -778,7 +755,7 @@ bool FOGSystemicInteractionRuntime::SetPacing(double Rate, FString& Error)
 bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& Error)
 {
     if (!bActive) return true;
-    if (bCommittingEvent || Store.IsWriteTransactionActive())
+    if (bStagingNativePresentation || bCommittingEvent || Store.IsWriteTransactionActive())
         return FailSystemicInteraction(Error, TEXT("Interaction advancement requires committed canonical state."));
     if (!FMath::IsFinite(Delta) || Delta < 0 || Tick < 0 || Tick < LastWorldTick) return FailSystemicInteraction(Error, TEXT("Invalid frame duration or backward canonical tick."));
     LastWorldTick = Tick;
@@ -789,6 +766,7 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     if (!ValidateActualParticipants(Error)) return false;
     for (const auto& Saved : Restore)
         if (!Saved.Actor.IsValid()) return Suspend(FName(TEXT("participant_unloaded")), Tick, Error);
+    if (!ValidateStagingControls(Error)) return false;
     if (bCompletionRefreshPending)
     {
         if (!RefreshCharacters(Error)) return false;
@@ -820,8 +798,12 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     // At most one completion per call. Surplus duration is discarded; the host
     // continues advancing world time independently of action pacing/progress.
     const double NextElapsed=FMath::Min(Node->DurationSeconds,Elapsed+Progress);
-    if (Presentation && !Presentation->AdvanceActionPresentation(*Node,Participants,NextElapsed,Entry.bPrivacyPresentation,Error))
-        return false;
+    if (Presentation)
+    {
+        TGuardValue<bool> Stage(bStagingNativePresentation,true);
+        if (!Presentation->AdvanceActionPresentation(*Node,Participants,NextElapsed,Entry.bPrivacyPresentation,Error) ||
+            !ValidateStagingControls(Error) || !ValidatePerformedStaging(*Node,Error)) return false;
+    }
     Elapsed=NextElapsed;
     if (Elapsed < Node->DurationSeconds || Pacing==0) return true;
     if (!CommitEvent(FName(TEXT("interaction.action_completed")), Node->NodeId, Tick, &Node->Consequences, Error)) return false;
@@ -1009,33 +991,42 @@ bool FOGSystemicInteractionRuntime::SetCamera(const FTransform& Transform,FStrin
 
 void FOGSystemicInteractionRuntime::SetPrivacyPresentation(bool Privacy)
 {
+    if (bStagingNativePresentation || bCommittingEvent || IsHandingOffToCombat()) return;
+    TGuardValue<bool> Stage(bStagingNativePresentation,true);
     const bool Changed=Privacy!=Entry.bPrivacyPresentation;
     Entry.bPrivacyPresentation = Privacy;
+    const auto* Node=bActive && Changed?FindNode(CurrentNode):nullptr;
+    if (Node)
+    {
+        LastPresentationError.Reset();
+        // Do not unmask even for one callback while the original is absent.
+        if (!Privacy && (!ValidateStagingControls(LastPresentationError) ||
+            !PrepareOriginalPerformance(*Node,LastPresentationError)))
+        {
+            Entry.bPrivacyPresentation=true;
+            if (LastPresentationError.IsEmpty()) LastPresentationError=TEXT("The original presentation could not be resumed.");
+            return;
+        }
+    }
     // Mask only presentation. Runtime state, participant binding and consequences
     // are untouched, even when optional assets are missing.
     for (auto& Saved : Restore) if (auto* Actor = Saved.Actor.Get())
     {
-        Saved.bOwnsPrivacyMask=Privacy && !Saved.bHidden;
-        Actor->SetActorHiddenInGame(Privacy || Saved.bHidden);
+        if (Privacy && !Actor->IsHidden())
+        {
+            Saved.bOwnsPrivacyMask=true;
+            Actor->SetActorHiddenInGame(true);
+        }
+        else if (!Privacy && Saved.bOwnsPrivacyMask)
+        {
+            Saved.bOwnsPrivacyMask=false;
+            if (Actor->IsHidden()) Actor->SetActorHiddenInGame(Saved.bHidden);
+        }
     }
     if (Presentation) Presentation->SetPrivacy(Privacy);
     // Enter/Resume applies the mask before StartNode, which owns the only
     // playback start for this occurrence.
-    if (bActive && !bStagingNativePresentation && Changed)
-        if (const auto* Node=FindNode(CurrentNode))
-        {
-            LastPresentationError.Reset();
-            if (!Privacy && !PrepareOriginalPerformance(*Node,LastPresentationError))
-            {
-                // A missing original must not expose an unprepared replacement
-                // frame. Keep the saved action masked until its source returns.
-                const FString Why=LastPresentationError;
-                SetPrivacyPresentation(true);
-                LastPresentationError=Why.IsEmpty()?TEXT("The original presentation could not be resumed."):Why;
-                return;
-            }
-            UpdatePresentation(*Node);
-        }
+    if (Node) UpdatePresentation(*Node);
 }
 
 bool FOGSystemicInteractionRuntime::ApplyStatePatches(const FOGInteractionAuthoredConsequences& Consequences,
@@ -1155,7 +1146,9 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
     if (Consequences)
     {
         const auto* Node=FindNode(CurrentNode); bool Available=false;
-        if (!Node || !EvaluateActionRequirements(*Node,Tick,Available,Error,&PhysicalEvidence) || !Available)
+        if (!Node || !ValidateStagingControls(Error) || !ValidatePerformedStaging(*Node,Error) ||
+            !ValidateCombatAvailability(Entry,Error) ||
+            !EvaluateActionRequirements(*Node,Tick,Available,Error,&PhysicalEvidence) || !Available)
         { if (Error.IsEmpty()) Error=TEXT("The actual completion no longer satisfies its authored physical requirements."); return Abort(); }
     }
     if (Consequences)
@@ -1314,6 +1307,7 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
 
 void FOGSystemicInteractionRuntime::RestoreGameplay(int64 Tick, FString& Error)
 {
+    TGuardValue<bool> Stage(bStagingNativePresentation,true);
     StopActionPresentation();
     for (const auto& Saved : Restore) if (auto* Actor = Saved.Actor.Get())
     {
@@ -1330,9 +1324,10 @@ void FOGSystemicInteractionRuntime::RestoreGameplay(int64 Tick, FString& Error)
             const bool PlayingCombat=Motion && (Motion->GetActiveCombatReceipt().IsValid() || Motion->GetFinishingCombatReceipt().IsValid());
             if (!Parked && !PlayingCombat)
             {
-                if (Saved.bOwnsPrivacyMask && Actor->IsHidden()) Actor->SetActorHiddenInGame(false);
+                if (Saved.bOwnsPrivacyMask && Actor->IsHidden()) Actor->SetActorHiddenInGame(Saved.bHidden);
                 if (auto* Character=Cast<ACharacter>(Actor))
-                    if (auto* Movement=Character->GetCharacterMovement(); Saved.bOwnsMovementFreeze && Movement && Movement->MovementMode==MOVE_None)
+                    if (auto* Movement=Character->GetCharacterMovement(); Saved.bOwnsMovementFreeze && Movement &&
+                        Saved.FrozenMovement.Get()==Movement && Movement->MovementMode==MOVE_None)
                         Movement->SetMovementMode(static_cast<EMovementMode>(Saved.MovementMode),Saved.CustomMovementMode);
             }
             continue;
@@ -1386,14 +1381,26 @@ void FOGSystemicInteractionRuntime::RestoreGameplay(int64 Tick, FString& Error)
                 ReturnTransform.AddToTranslation(Current.LocalPosition - Saved.Presence.LocalPosition);
             break;
         }
-        if (bRestorePlacement)
-            Actor->SetActorTransform(ReturnTransform, false, nullptr, ETeleportType::TeleportPhysics);
-        Actor->SetActorHiddenInGame(Saved.bHidden);
+        // The scene owns only the transform it published, not a later
+        // relocation, a replacement movement component or a party/vehicle.
+        const auto* Party=Actor->GetWorld()?Actor->GetWorld()->GetSubsystem<UOGWorldPartyExecutionSubsystem>():nullptr;
+        if (Original && Party && Party->OwnsParkedBody(Actor,Original->Binding.Character.EntityId)) continue;
+        const bool Owns=Saved.StillOwnsPose(Entry.World.Get());
+        const bool Returned=bRestorePlacement && Owns && (ReturnTransform.Equals(Saved.OwnedTransform) ||
+            Actor->SetActorTransform(ReturnTransform,false,nullptr,ETeleportType::TeleportPhysics));
+        if (!Saved.Actor.IsValid() || Actor->IsActorBeingDestroyed() ||
+            (Original && IsCombatTakeoverBody(Original->Binding.Character.EntityId))) continue;
+        if (Saved.bOwnsPrivacyMask && Actor->IsHidden()) Actor->SetActorHiddenInGame(Saved.bHidden);
         if (auto* Character = Cast<ACharacter>(Actor))
         {
             auto* Movement = Character->GetCharacterMovement();
+            if (!Saved.bOwnsMovementFreeze || !Movement || Saved.FrozenMovement.Get()!=Movement ||
+                Movement->MovementMode!=MOVE_None || Movement->UpdatedComponent!=Saved.NativeRoot.Get()) continue;
             Movement->SetMovementMode(static_cast<EMovementMode>(Saved.MovementMode), Saved.CustomMovementMode);
-            Movement->Velocity = bRelocated ? FVector::ZeroVector : Saved.Velocity;
+            if (Returned && Saved.FrozenMovement.IsValid() && Saved.Actor.IsValid() &&
+                Character->GetCharacterMovement()==Movement && Character->GetActorTransform().Equals(ReturnTransform) &&
+                static_cast<uint8>(Movement->MovementMode)==Saved.MovementMode && !IsHandingOffToCombat())
+                Movement->Velocity=bRelocated?FVector::ZeroVector:Saved.Velocity;
         }
     }
     if (auto* Controller = Entry.ReturnController.Get(); Controller && bInputSuppressed)
@@ -1422,7 +1429,7 @@ void FOGSystemicInteractionRuntime::RestoreGameplay(int64 Tick, FString& Error)
 
 bool FOGSystemicInteractionRuntime::Exit(FName Reason, int64 Tick, FString& Error)
 {
-    if (bCommittingEvent)
+    if (bCommittingEvent || bStagingNativePresentation)
         return FailSystemicInteraction(Error, TEXT("Finish the canonical interaction event before exiting."));
     if (!bActive) return true;
     bool HandedOff=false;

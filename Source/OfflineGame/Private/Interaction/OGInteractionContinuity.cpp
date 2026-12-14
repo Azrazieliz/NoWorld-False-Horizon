@@ -451,6 +451,7 @@ bool FOGSystemicInteractionRuntime::Resume(const FOGEntityId& Saved,const FOGInt
 bool FOGSystemicInteractionRuntime::Checkpoint(int64 Tick,FString& Error)
 {
     if (!bActive) return true;
+    if (bStagingNativePresentation) { Error=TEXT("Save waits for the current interaction placement to settle."); return false; }
     if (Tick<LastWorldTick) { Error=TEXT("An interaction checkpoint cannot move its canonical clock backward."); return false; }
     bool HandedOff=false;
     if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
@@ -460,6 +461,7 @@ bool FOGSystemicInteractionRuntime::Checkpoint(int64 Tick,FString& Error)
 bool FOGSystemicInteractionRuntime::Suspend(FName Reason,int64 Tick,FString& Error)
 {
     if (!bActive) return true;
+    if (bStagingNativePresentation) { Error=TEXT("Suspension waits for the current interaction placement to settle."); return false; }
     bool HandedOff=false;
     if (!ReconcileCurrentCombat(Tick,HandedOff,Error)) return false;
     if (HandedOff) return true;

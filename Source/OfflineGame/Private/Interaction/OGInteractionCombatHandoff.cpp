@@ -58,7 +58,8 @@ bool FOGSystemicInteractionRuntime::CaptureCombatHandoffRecovery(const FOGTurnBa
         if (Motion && (Motion->GetActiveCombatReceipt().IsValid() || Motion->GetFinishingCombatReceipt().IsValid())) continue;
         FOGInteractionCombatBodyWitness Body; Body.SessionId=SessionId; Body.ParticipantId=Id; Body.Actor=Actor;
         if (const auto* Character=Cast<ACharacter>(Actor))
-            if (const auto* Movement=Character->GetCharacterMovement(); Saved->bOwnsMovementFreeze && Movement && Movement->MovementMode==MOVE_None)
+            if (const auto* Movement=Character->GetCharacterMovement(); Saved->bOwnsMovementFreeze && Movement &&
+                Saved->FrozenMovement.Get()==Movement && Movement->MovementMode==MOVE_None)
             {
                 Body.bRestoreMovement=true; Body.MovementMode=Saved->MovementMode;
                 Body.CustomMovementMode=Saved->CustomMovementMode;

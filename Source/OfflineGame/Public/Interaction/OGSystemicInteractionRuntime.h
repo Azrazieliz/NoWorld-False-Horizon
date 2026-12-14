@@ -11,6 +11,8 @@
 
 class AActor;
 class APlayerController;
+class USceneComponent;
+class UCharacterMovementComponent;
 class UWorld;
 class IOGWorldStore;
 class FJsonObject;
@@ -281,7 +283,10 @@ private:
     struct FActorRestore
     {
         TWeakObjectPtr<AActor> Actor;
+        TWeakObjectPtr<USceneComponent> NativeRoot;
+        TWeakObjectPtr<UCharacterMovementComponent> FrozenMovement;
         FTransform Transform;
+        FTransform OwnedTransform;
         FVector Velocity = FVector::ZeroVector;
         uint8 MovementMode = 0;
         uint8 CustomMovementMode = 0;
@@ -290,6 +295,7 @@ private:
         bool bOwnsPrivacyMask = false;
         bool bHasPresence = false;
         FOGWorldPresenceRecord Presence;
+        bool StillOwnsPose(UWorld* World) const;
     };
     const FOGInteractionActionNode* FindNode(FName Id) const;
     bool RefreshCharacters(FString&);
@@ -299,7 +305,11 @@ private:
     bool EvaluateActionRequirements(const FOGInteractionActionNode&,int64,bool&,FString&,
         TSharedPtr<FJsonObject>* Evidence=nullptr) const;
     bool SolveStaging(const FVector&, const FOGInteractionActionNode*, FString&, bool bPreferAuthoredAnchor = true);
-    bool StartNode(FName, FString&,bool bRestoreOccurrence=false);
+    bool AcquireStagingControls(FString&);
+    bool ValidateStagingControls(FString&) const;
+    bool PlaceStagingBodies(TArray<FTransform>& Before,bool bSweep,FString&);
+    void RollbackStagingBodies(const TArray<FTransform>& Before);
+    bool StartNode(FName, FString&,bool bRestoreOccurrence=false,bool bAdmittedPlacement=false);
     bool InterruptCurrentAction(FName Reason,int64 WorldTick,FString&);
     bool ReadSavedSession(const FOGEntityId&,int64,TSharedPtr<FJsonObject>&,FString&) const;
     bool RestoreSavedCursor(const TSharedPtr<FJsonObject>&,FString&);
