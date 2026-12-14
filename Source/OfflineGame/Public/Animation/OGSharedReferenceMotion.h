@@ -27,6 +27,10 @@ struct OFFLINEGAME_API FOGReferenceMotionClip
     /** Exact checked payload identity. This is a consistency witness, not a
      * rights receipt, source qualification or substitute for admission. */
     FString PayloadDigest;
+    /** Declared bundle and exact signed object coordinate, cross-checked
+     * against both the stable source ID and the installed manifest. */
+    FString SourceBundleSha256,SourcePathId;
+    bool bRelativePoseOnly=false;
     /** Sample original reference-local deltas. Missing channels preserve the target reference pose. */
     FTransform Sample(int32 Track, double Seconds) const;
 };

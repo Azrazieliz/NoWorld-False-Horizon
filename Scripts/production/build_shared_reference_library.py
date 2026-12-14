@@ -102,7 +102,8 @@ def finite_number(value, label, positive=False):
 
 
 def bone_name(value):
-    require(isinstance(value, str) and value and len(value) <= 1024 and
+    require(isinstance(value, str) and value and value == value.strip() and value.casefold() != "none" and
+            len(value.encode("utf-16-le", errors="surrogatepass")) < 2 * 1024 and
             not any(ord(c) < 32 for c in value), "Invalid source bone/alias name.")
     return value
 
@@ -126,7 +127,8 @@ def validate_motion(motion):
     require(motion.get("calibration_basis") == CALIBRATION_BASIS, "Missing or unsupported packet calibration basis.")
     rate = finite_number(motion.get("rate"), "rate", True)
     duration = finite_number(motion.get("duration"), "duration")
-    require(duration >= 0, "duration must be nonnegative.")
+    require(0 <= duration <= 3.4028234663852886e38 and 0 < rate <= 3.4028234663852886e38 and
+            struct.unpack("<f", struct.pack("<f", rate))[0] > 0, "Invalid native source timing.")
     frames = motion.get("frames")
     require(type(frames) is int and 1 <= frames <= 1000000, "frames must fit the native decoded clip limit.")
     require(abs((frames - 1) / rate - duration) <= 1.0 / rate + 1e-6, "Source rate/duration/frame extent mismatch.")
@@ -146,6 +148,7 @@ def validate_motion(motion):
         require(isinstance(aliases, list) and all(isinstance(a, str) for a in aliases), "Invalid aliases.")
         for alias in aliases:
             bone_name(alias)
+        require(len(aliases) == len({alias.casefold() for alias in aliases}), "Duplicate native source alias.")
         samples(track.get("rotations"), frames, 4, "rotations")
         for field, channel in (("translations", "translation"), ("scales", "scale")):
             if field in track:
@@ -160,6 +163,7 @@ def validate_motion(motion):
     expected_id = source_identity(provenance.get("source_bundle_sha256"),
                                   provenance.get("source_path_id"), True)
     require(expected_id == motion["id"], "Packet ID/provenance mismatch.")
+    require(motion.get("relative_source_pose_only") is True, "Reference packet is not declared as original relative pose data.")
     require(motion.get("source_data_complete") is False, "Calibrated references must not claim complete original source.")
     return motion
 
@@ -308,6 +312,13 @@ def route_from_row(row, clip_id):
     if "contact_notify" in row:
         require(isinstance(row["contact_notify"], str), "Contact-notify metadata must be a string.")
         result["contact_notify"] = row["contact_notify"]
+    if "natural_completion_contact" in row:
+        require(type(row["natural_completion_contact"]) is bool, "Completion metadata must be Boolean.")
+        result["natural_completion_contact"] = row["natural_completion_contact"]
+    if "movement_speed_cm_per_second" in row:
+        speed = finite_number(row["movement_speed_cm_per_second"], "movement_speed_cm_per_second")
+        require(0 <= speed <= 3.4028234663852886e38, "Invalid source travel speed in cm/s.")
+        result["movement_speed_cm_per_second"] = speed
     for field in ("mature_content", "adult_restricted"):
         if field in row:
             require(type(row[field]) is bool, "Source content classification must be boolean.")
@@ -319,10 +330,37 @@ def route_from_row(row, clip_id):
         result["root_motion"] = row["root_motion"]
     if "contact_seconds" in row:
         result["contact_seconds"] = finite_number(row["contact_seconds"], "contact_seconds")
+        require(0 <= result["contact_seconds"] <= 3.4028234663852886e38, "Invalid original contact instant.")
     if "morph_tracks" in row:
         require(isinstance(row["morph_tracks"], list) and all(isinstance(t, dict) for t in row["morph_tracks"]), "Invalid morph-track metadata.")
         result["morph_tracks"] = parse_json(json_bytes(row["morph_tracks"]))
+    for key in ("action", "context", "rig", "anatomy", "scene_id", "scene_role", "legacy_source_id", "contact_notify"):
+        if result.get(key):
+            bone_name(result[key])
+    require(len({bone_name(c).casefold() for c in result["capabilities"]}) == len(result["capabilities"]),
+            "Ambiguous source capability identity.")
     return result
+
+
+def _validate_timing(route, duration):
+    """Keep authored seconds; do not extend a source, clamp keys or grant a contact."""
+    require(route.get("contact_seconds", 0) <= duration, "Contact follows the measured performance.")
+    layers = set()
+    for track in route.get("morph_tracks", []):
+        key = (bone_name(track.get("layer")).casefold(), bone_name(track.get("morph")).casefold())
+        require(key not in layers, "Duplicate target in an original morph layer.")
+        layers.add(key)
+        keys = track.get("keys")
+        require(isinstance(keys, list) and keys, "Missing original morph samples.")
+        previous = -1.0
+        for sample in keys:
+            require(isinstance(sample, dict), "Invalid morph sample.")
+            time = finite_number(sample.get("time"), "morph time")
+            weight = finite_number(sample.get("weight"), "morph weight")
+            require(0 <= time <= duration and abs(weight) <= 1, "Invalid morph time or weight.")
+            native = struct.unpack("<f", struct.pack("<f", time))[0]
+            require(native > previous, "Morph samples collapse or reverse at native precision.")
+            previous = native
 
 
 def _write(path, data):
@@ -336,6 +374,25 @@ def _write(path, data):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def native_delivery(packet, motion):
+    """Measure the emitted transport and decoded source without inventing target-rig cost."""
+    _, length, _ = HEADER.unpack_from(packet)
+    tracks = motion["tracks"]
+    return {
+        "schema": "noworld.original_motion_delivery.v1",
+        "packet_sha256": hashlib.sha256(packet).hexdigest(),
+        "packet_bytes": len(packet),
+        "decoded_bytes": length,
+        "frames": motion["frames"],
+        "tracks": len(tracks),
+        "aliases": sum(len(t.get("aliases", [])) for t in tracks),
+        "rotation_channels": sum("rotations" in t for t in tracks),
+        "translation_channels": sum("translations" in t for t in tracks),
+        "scale_channels": sum("scales" in t for t in tracks),
+        "relative_source_pose_only": motion["relative_source_pose_only"],
+    }
 
 
 def _clip_path(root, entry):
@@ -361,7 +418,11 @@ def validate_library(output_root):
         path = _clip_path(root, entry)
         require(entry["id"] not in ids and path not in paths, "Duplicate library source identity/path.")
         ids.add(entry["id"]); paths.add(path)
-        motion = decode_packet(path.read_bytes())
+        packet = path.read_bytes()
+        motion = decode_packet(packet)
+        if "native_delivery" in entry:
+            require(json_bytes(entry["native_delivery"]) == json_bytes(native_delivery(packet, motion)),
+                    "Manifest delivery, provenance or channel measurements differ from the actual packet.")
         require(motion["calibration_basis"] == manifest["calibration_basis"], "Packet/manifest calibration basis mismatch.")
         require(motion["id"] == entry["id"] and motion["duration"] == entry.get("duration") and
                 motion["rate"] == entry.get("rate"), "Manifest/packet metadata mismatch.")
@@ -373,6 +434,7 @@ def validate_library(output_root):
                 "Invalid declared rig profiles.")
     actual = set((root / "Clips").rglob("*.nwmotion"))
     require(actual == paths, "Unlisted or missing generated packet.")
+    durations = {clip["id"]: clip["duration"] for clip in manifest["clips"]}
     for route in manifest["routes"]:
         require(isinstance(route, dict) and route.get("clip") in ids, "Dangling route clip.")
         expected = route_from_row({
@@ -383,9 +445,12 @@ def validate_library(output_root):
             "priority": route.get("priority"), "loop": route.get("loop"),
             "play_rate": route.get("play_rate"), "approved_for_gameplay": route.get("approved_legacy"),
             "source_clip_id": route.get("legacy_source_id"),
-            **{k: route[k] for k in ("root_motion", "contact_seconds", "morph_tracks", "contact_notify", "mature_content", "adult_restricted") if k in route}},
+            **{k: route[k] for k in ("root_motion", "contact_seconds", "morph_tracks", "contact_notify",
+                                     "natural_completion_contact", "movement_speed_cm_per_second",
+                                     "mature_content", "adult_restricted") if k in route}},
             route["clip"])
         require(expected == route, "Invalid route fields.")
+        _validate_timing(route, durations[route["clip"]])
     return manifest
 
 
@@ -398,6 +463,13 @@ def build_library(source_root=DEFAULT_SOURCE, catalog_path=DEFAULT_CATALOG, outp
     catalog = parse_json(catalog_path.read_bytes())
     require(isinstance(catalog, dict) and catalog.get("schema") == CATALOG_SCHEMA and
             isinstance(catalog.get("motions"), list), "Unsupported source catalog.")
+    # Do not keep the entire compressed bank in the importing process. Stage
+    # each canonical clip once and reopen only the coincident source on merge.
+    with tempfile.TemporaryDirectory(prefix="noworld-original-motion-") as directory:
+        return _build_staged(source_root, files, catalog, output_root, Path(directory))
+
+
+def _build_staged(source_root, files, catalog, output_root, stage):
     packets, profiles = {}, defaultdict(set)
     source_errors = []
     for path in files:
@@ -406,8 +478,10 @@ def build_library(source_root=DEFAULT_SOURCE, catalog_path=DEFAULT_CATALOG, outp
             motion = read_calibrated(path)
             clip_id = motion["id"]
             if clip_id in packets:
-                motion = merge_motion(decode_packet(packets[clip_id]), motion)
-            packets[clip_id] = encode_packet(motion)
+                motion = merge_motion(decode_packet(packets[clip_id].read_bytes()), motion)
+            path_in_stage = stage / "Clips" / (clip_id + ".nwmotion")
+            _write(path_in_stage, encode_packet(motion))
+            packets[clip_id] = path_in_stage
             profiles[clip_id].update(motion["provenance"]["original_rig_families"])
         except (LibraryError, OSError, EOFError) as error:
             source_errors.append(str(path.relative_to(source_root)) + ": " + str(error))
@@ -432,9 +506,11 @@ def build_library(source_root=DEFAULT_SOURCE, catalog_path=DEFAULT_CATALOG, outp
     clips = []
     calibration_tracks = 0
     for clip_id in sorted(packets):
-        motion = decode_packet(packets[clip_id])
+        packet = packets[clip_id].read_bytes()
+        motion = decode_packet(packet)
         calibration_tracks += len(motion["tracks"])
         clips.append({"id": clip_id, "path": "Clips/" + clip_id + ".nwmotion",
+                      "native_delivery": native_delivery(packet, motion),
                       "rig_profiles": sorted(profiles[clip_id]), "duration": motion["duration"],
                       "rate": motion["rate"], "source_hash": motion["provenance"]["source_bundle_sha256"],
                       "source_path_id": motion["provenance"]["source_path_id"]})
@@ -448,7 +524,11 @@ def build_library(source_root=DEFAULT_SOURCE, catalog_path=DEFAULT_CATALOG, outp
                              "calibration_tracks": calibration_tracks, "tracks_missing_calibration": 0,
                              "source_inventory_complete": False, "native_acceptance": False,
                              "boundary": "repository_available_relative_reference_channels_only_no_missing_source_synthesis"}}
-    # Inputs and all packets validate before any generated file is changed.
+    # Reopen the emitted bank alongside its actual manifest before modifying
+    # any installed packet. Preserve unrelated files at the destination.
+    manifest_bytes = json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False).encode("utf-8") + b"\n"
+    _write(stage / MANIFEST_NAME, manifest_bytes)
+    validate_library(stage)
     previous = []
     old_manifest = output_root / MANIFEST_NAME
     if old_manifest.exists():
@@ -465,9 +545,11 @@ def build_library(source_root=DEFAULT_SOURCE, catalog_path=DEFAULT_CATALOG, outp
             require(path not in previous_paths, "Duplicate previous owned packet path.")
             previous_paths.add(path)
     for entry in clips:
+        _clip_path(output_root, entry)
+    for entry in clips:
         path = _clip_path(output_root, entry)
-        _write(path, packets[entry["id"]])
-    _write(old_manifest, json.dumps(manifest, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False).encode("utf-8") + b"\n")
+        _write(path, packets[entry["id"]].read_bytes())
+    _write(old_manifest, manifest_bytes)
     current_ids = set(packets)
     for entry in previous:
         if entry["id"] not in current_ids:

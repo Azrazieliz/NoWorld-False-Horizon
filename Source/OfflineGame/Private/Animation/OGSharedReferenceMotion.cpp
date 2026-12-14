@@ -1,4 +1,5 @@
 #include "Animation/OGSharedReferenceMotion.h"
+#include "Animation/OGSharedPacket.h"
 #include "Content/OGDefinitionLibrary.h"
 
 #include "Components/SkeletalMeshComponent.h"
@@ -7,8 +8,7 @@
 #include "UObject/StrongObjectPtr.h"
 #include "Dom/JsonObject.h"
 #include "HAL/PlatformFileManager.h"
-#include "Misc/Compression.h"
-#include "Misc/Crc.h"
+#include "HAL/PlatformMemory.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
@@ -29,6 +29,12 @@ struct FCachedReference
     TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Clip;
     uint64 Used = 0;
 };
+struct FOriginalWorkingSet
+{
+    explicit FOriginalWorkingSet(int64 InBytes):Bytes(InBytes) {}
+    const int64 Bytes;
+};
+using FWorkingSetPtr=TSharedPtr<const FOriginalWorkingSet,ESPMode::ThreadSafe>;
 struct FReferenceRegistry
 {
     bool bLoaded = false;
@@ -39,15 +45,28 @@ struct FReferenceRegistry
     uint64 Clock = 0;
     uint64 SourceRevision = 0;
     TMap<FName, FString> Paths;
+    TMap<FName, FOGSharedPacket> Deliveries;
     TMap<FName, FOGContentId> ClipOwners;
     TArray<FOGSharedMotionEntry> Routes;
     TMap<FName, TSet<FName>> Aliases;
     TMap<FName, FCachedReference> Cache;
+    // Workers completing after withdrawal still own their native bytes. Weak
+    // accounting survives source revision changes without extending a lease.
+    TArray<TWeakPtr<const FOriginalWorkingSet,ESPMode::ThreadSafe>> Staging;
+    int64 Outstanding()
+    {
+        int64 Total=0;
+        for (int32 I=Staging.Num()-1;I>=0;--I)
+            if (const auto Reservation=Staging[I].Pin()) Total+=Reservation->Bytes;
+            else Staging.RemoveAtSwap(I);
+        return Total;
+    }
     FString CalibrationPath;
     TSharedPtr<const FOGReferenceCalibrationBasis, ESPMode::ThreadSafe> Calibration;
     bool Read(const FString& Text,FString& Error)
     {
         TSharedPtr<FJsonObject> Root;
+        if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Text,Error)) return false;
         if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root.IsValid())
             return Fail(Error,TEXT("Original source manifest is not a complete JSON object."));
         FString Schema;
@@ -61,25 +80,51 @@ struct FReferenceRegistry
             return Fail(Error,TEXT("Original source calibration contract is absent or invalid."));
         const TArray<TSharedPtr<FJsonValue>>* Clips = nullptr;
         if (!Root->TryGetArrayField(TEXT("clips"), Clips)) return Fail(Error,TEXT("Original source manifest has no clip array."));
+        TSet<FString> AssignedPaths;
         for (const auto& Value : *Clips)
         {
-            const auto Object = Value.IsValid() ? Value->AsObject() : nullptr;
-            FString Id, Path;
-            if (!Object || !Object->TryGetStringField(TEXT("id"), Id) || !Object->TryGetStringField(TEXT("path"), Path) ||
-                Id.IsEmpty() || !Path.StartsWith(TEXT("Clips/")) || Path.Contains(TEXT("..")) ||
-                Path.Contains(TEXT(":")) || Path.Contains(TEXT("\\")) || !Path.EndsWith(TEXT(".nwmotion")))
-                return Fail(Error,TEXT("Original source clip identity/path is invalid."));
-            const FName Key(*Id);
-            if (Paths.Contains(Key)) return Fail(Error,TEXT("Original source clip identity is duplicated across installed catalogs."));
-            Paths.Add(Key, Path);
+            const auto Object = Value && Value->Type==EJson::Object ? Value->AsObject() : nullptr;
+            if (!Object) return Fail(Error,TEXT("Original source clip is not an object."));
+            FOGSharedPacket Delivery;
+            if (!Delivery.Read(*Object,Error)) return false;
+            const FName Key(*Delivery.Key);
+            const FString Folded=Delivery.Relative.ToLower();
+            if (Paths.Contains(Key) || AssignedPaths.Contains(Folded))
+                return Fail(Error,TEXT("Original source clip identity or physical path is duplicated across installed catalogs."));
+            Paths.Add(Key,Delivery.Relative);
+            AssignedPaths.Add(Folded);
+            Deliveries.Add(Key,MoveTemp(Delivery));
         }
         const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
         if (!Root->TryGetArrayField(TEXT("routes"), Values)) return Fail(Error,TEXT("Original source manifest has no route array."));
         for (const auto& Value : *Values)
         {
-            const auto O = Value.IsValid() ? Value->AsObject() : nullptr;
+            const auto O=Value && Value->Type==EJson::Object ? Value->AsObject() : nullptr;
             if (!O) return Fail(Error,TEXT("Original source route is not an object."));
-            auto Name = [&O](const TCHAR* Key) { FString V; O->TryGetStringField(Key, V); return FName(*V); };
+            bool bValidNames=true;
+            auto Name=[&](const TCHAR* Key)
+            {
+                if (!O->HasField(Key)) return FName();
+                FString V;
+                if (!O->HasTypedField<EJson::String>(Key) || !O->TryGetStringField(Key,V) ||
+                    V.Len()>=NAME_SIZE || V!=V.TrimStartAndEnd() || (!V.IsEmpty() && FName(*V).IsNone()))
+                { bValidNames=false; return FName(); }
+                return FName(*V);
+            };
+            for (const TCHAR* Field:{TEXT("approved_legacy"),TEXT("loop"),TEXT("natural_completion_contact"),
+                TEXT("root_motion"),TEXT("mature_content"),TEXT("adult_restricted")})
+                if (O->HasField(Field) && !O->HasTypedField<EJson::Boolean>(Field))
+                    return Fail(Error,TEXT("Source route flag has a non-Boolean value."));
+            for (const TCHAR* Field:{TEXT("participants"),TEXT("priority"),TEXT("play_rate"),TEXT("contact_seconds"),
+                TEXT("movement_speed_cm_per_second")})
+                if (O->HasField(Field) && !O->HasTypedField<EJson::Number>(Field))
+                    return Fail(Error,TEXT("Source route timing or count has a non-numeric value."));
+            for (const TCHAR* Field:{TEXT("source_hash"),TEXT("source_bundle")})
+                if (O->HasField(Field) && !O->HasTypedField<EJson::String>(Field))
+                    return Fail(Error,TEXT("Source route provenance must retain its original text."));
+            for (const TCHAR* Field:{TEXT("capabilities"),TEXT("morph_tracks")})
+                if (O->HasField(Field) && !O->HasTypedField<EJson::Array>(Field))
+                    return Fail(Error,TEXT("Invalid source capability or morph list."));
             FOGSharedMotionEntry E;
             E.SourceClipId = Name(TEXT("clip")); E.MotionId = E.SourceClipId;
             O->TryGetStringField(TEXT("source_hash"),E.SourceObjectHash);
@@ -92,17 +137,27 @@ struct FReferenceRegistry
             O->TryGetBoolField(TEXT("loop"), E.bLoop);
             O->TryGetBoolField(TEXT("natural_completion_contact"), E.bNaturalCompletionContact);
             O->TryGetBoolField(TEXT("root_motion"), E.bUsesRootMotion);
+            bool bRestricted=false;
+            O->TryGetBoolField(TEXT("adult_restricted"),bRestricted);
             O->TryGetBoolField(TEXT("mature_content"), E.bContainsMatureContent);
+            E.bContainsMatureContent|=bRestricted;
             E.ContactNotify=Name(TEXT("contact_notify"));
             double Contact=-1;
-            if (O->TryGetNumberField(TEXT("contact_seconds"), Contact) && FMath::IsFinite(Contact) && Contact>=0 && Contact<=MAX_flt)
+            const auto* Delivery=Deliveries.Find(E.SourceClipId);
+            if (O->HasField(TEXT("contact_seconds")))
+            {
+                if (!O->TryGetNumberField(TEXT("contact_seconds"),Contact) || !FMath::IsFinite(Contact) ||
+                    Contact<0 || Contact>MAX_flt || (Delivery && Delivery->Rate>0 && static_cast<float>(Contact)>Delivery->Duration))
+                    return Fail(Error,TEXT("An original contact instant must belong to the measured clip."));
                 E.ContactSeconds=static_cast<float>(Contact);
+            }
             double Count = 1, Rate = 1, Priority = 0;
             O->TryGetNumberField(TEXT("participants"), Count); O->TryGetNumberField(TEXT("play_rate"), Rate);
             O->TryGetNumberField(TEXT("priority"), Priority);
-            if (!Paths.Contains(E.SourceClipId) || E.GameplayAction.IsNone() || E.GameplayContext.IsNone() ||
+            if (!bValidNames || !Delivery || E.CompatibleRigProfile.IsNone() ||
+                E.GameplayAction.IsNone() || E.GameplayContext.IsNone() ||
                 !FMath::IsFinite(Count) || Count < 1 || Count > MAX_int32 || FMath::FloorToDouble(Count) != Count ||
-                !FMath::IsFinite(Rate) || Rate <= 0 || Rate > MAX_flt ||
+                !FMath::IsFinite(Rate) || Rate <= 0 || Rate > MAX_flt || static_cast<float>(Rate)<=0 ||
                 !FMath::IsFinite(Priority) || Priority < MIN_int32 || Priority > MAX_int32 || FMath::FloorToDouble(Priority)!=Priority)
                 return Fail(Error,TEXT("Original source route has a missing clip/action/context or invalid source timing."));
             E.RequiredParticipants = static_cast<int32>(Count); E.PlayRate = static_cast<float>(Rate);
@@ -118,33 +173,47 @@ struct FReferenceRegistry
                 return Fail(Error,TEXT("Original scene routes require their actual grouped source identity and roles."));
             const TArray<TSharedPtr<FJsonValue>>* Caps = nullptr;
             if (O->TryGetArrayField(TEXT("capabilities"), Caps)) for (const auto& Cap : *Caps)
-                if (Cap.IsValid() && Cap->Type == EJson::String) E.RequiredCapabilities.Add(FName(*Cap->AsString()));
+            {
+                const FString Token=Cap && Cap->Type==EJson::String ? Cap->AsString() : FString();
+                if (Token.IsEmpty() || Token.Len()>=NAME_SIZE || Token!=Token.TrimStartAndEnd() ||
+                    FName(*Token).IsNone() || E.RequiredCapabilities.Contains(FName(*Token)))
+                    return Fail(Error,TEXT("Original route capability is missing, invalid or duplicated."));
+                E.RequiredCapabilities.Add(FName(*Token));
+            }
             const TArray<TSharedPtr<FJsonValue>>* Morphs=nullptr;
             if (O->TryGetArrayField(TEXT("morph_tracks"),Morphs)) for (const auto& MorphValue:*Morphs)
             {
-                const auto Morph=MorphValue.IsValid()?MorphValue->AsObject():nullptr;
-                if (!Morph) continue;
+                const auto Morph=MorphValue && MorphValue->Type==EJson::Object ? MorphValue->AsObject() : nullptr;
                 FString Layer,MorphName;
-                if (!Morph->TryGetStringField(TEXT("layer"),Layer) || Layer.IsEmpty() ||
-                    !Morph->TryGetStringField(TEXT("morph"),MorphName) || MorphName.IsEmpty()) continue;
+                if (!Morph || !Morph->HasTypedField<EJson::String>(TEXT("layer")) ||
+                    !Morph->HasTypedField<EJson::String>(TEXT("morph")) ||
+                    !Morph->TryGetStringField(TEXT("layer"),Layer) || Layer.Len()>=NAME_SIZE || Layer!=Layer.TrimStartAndEnd() ||
+                    !Morph->TryGetStringField(TEXT("morph"),MorphName) || MorphName.Len()>=NAME_SIZE ||
+                    MorphName!=MorphName.TrimStartAndEnd() || FName(*Layer).IsNone() || FName(*MorphName).IsNone())
+                    return Fail(Error,TEXT("Source morph layer or target identity is missing."));
                 FOGSharedMorphTrack Track; Track.Layer=FName(*Layer); Track.Morph=FName(*MorphName);
+                for (const auto& Prev:E.MorphTracks)
+                    if (Prev.Layer==Track.Layer && Prev.Morph==Track.Morph)
+                        return Fail(Error,TEXT("An original morph target is duplicated in the same layer."));
                 const TArray<TSharedPtr<FJsonValue>>* Keys=nullptr;
-                if (!Morph->TryGetArrayField(TEXT("keys"),Keys)) continue;
-                double Previous=-1; bool Valid=true;
+                if (!Morph->TryGetArrayField(TEXT("keys"),Keys) || Keys->IsEmpty())
+                    return Fail(Error,TEXT("A source morph requires its original samples."));
+                float Previous=-1;
                 for (const auto& KeyValue:*Keys)
                 {
-                    const auto Key=KeyValue.IsValid()?KeyValue->AsObject():nullptr;
+                    const auto Key=KeyValue && KeyValue->Type==EJson::Object ? KeyValue->AsObject() : nullptr;
                     double Time=0,Weight=0;
-                    if (!Key || !Key->TryGetNumberField(TEXT("time"),Time) ||
-                        !Key->TryGetNumberField(TEXT("weight"),Weight) ||
-                        !FMath::IsFinite(Time) || !FMath::IsFinite(Weight) ||
-                        Time<0 || Time<=Previous || Time>MAX_flt)
-                    { Valid=false; break; }
+                    if (!Key || !Key->HasTypedField<EJson::Number>(TEXT("time")) || !Key->TryGetNumberField(TEXT("time"),Time) ||
+                        !Key->HasTypedField<EJson::Number>(TEXT("weight")) || !Key->TryGetNumberField(TEXT("weight"),Weight) ||
+                        !FMath::IsFinite(Time) || !FMath::IsFinite(Weight) || FMath::Abs(Weight)>1 ||
+                        Time<0 || Time>MAX_flt || static_cast<float>(Time)<=Previous ||
+                        (Delivery->Rate>0 && static_cast<float>(Time)>Delivery->Duration))
+                        return Fail(Error,TEXT("Invalid or ambiguous original morph timing or weight."));
                     FOGSharedMorphKey Frame; Frame.TimeSeconds=static_cast<float>(Time);
-                    Frame.Weight=FMath::Clamp(static_cast<float>(Weight),-1.f,1.f);
-                    Track.Keys.Add(Frame); Previous=Time;
+                    Frame.Weight=static_cast<float>(Weight);
+                    Track.Keys.Add(Frame); Previous=Frame.TimeSeconds;
                 }
-                if (Valid && !Track.Keys.IsEmpty()) E.MorphTracks.Add(MoveTemp(Track));
+                E.MorphTracks.Add(MoveTemp(Track));
             }
             if (!LegacyId.IsNone()) Aliases.FindOrAdd(LegacyId).Add(E.SourceClipId);
             Routes.Add(MoveTemp(E));
@@ -212,7 +281,7 @@ struct FReferenceRegistry
         {
             if (bAttempted || bLoaded) ++SourceRevision;
             bAttempted=false; bLoaded=false;
-            Paths.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset(); Calibration.Reset();
+            Paths.Reset(); Deliveries.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset(); Calibration.Reset();
             return;
         }
         auto* Definitions=UOGDefinitionLibrary::Get();
@@ -223,7 +292,7 @@ struct FReferenceRegistry
         bAttempted=true; DefinitionOwner=Definitions; DefinitionRevision=Revision;
         // Never keep a withdrawn declaration or a decoded same-path older revision.
         // Playing clips retain their own shared pointer and live closure.
-        bLoaded=false; Paths.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset();
+        bLoaded=false; Paths.Reset(); Deliveries.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset();
         if (!FFileHelper::LoadFileToString(Base,*BaseFile)) return;
         if (!UOGDefinitionLibrary::LoadCatalog(TEXT("source_motion"),Base,Text,Error))
         { UE_LOG(LogTemp,Error,TEXT("Original source catalog could not compose: %s"),*Error); return; }
@@ -234,13 +303,117 @@ struct FReferenceRegistry
         { UE_LOG(LogTemp,Error,TEXT("Original source catalog admission failed: %s"),*Error); return; }
         if (!CalibrationPath.IsEmpty() && CalibrationPath!=Candidate.CalibrationPath)
         { UE_LOG(LogTemp,Error,TEXT("An active source library cannot replace its original calibration Skeleton.")); return; }
-        Paths=MoveTemp(Candidate.Paths); ClipOwners=MoveTemp(Candidate.ClipOwners);
+        Paths=MoveTemp(Candidate.Paths); Deliveries=MoveTemp(Candidate.Deliveries); ClipOwners=MoveTemp(Candidate.ClipOwners);
         Routes=MoveTemp(Candidate.Routes); Aliases=MoveTemp(Candidate.Aliases);
         CalibrationPath=MoveTemp(Candidate.CalibrationPath); bLoaded=true;
     }
 
 };
 FReferenceRegistry& Registry() { static FReferenceRegistry Value; return Value; }
+
+using FOriginalClipPtr=TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>;
+struct FAdmittedOriginal
+{
+    FName Id;
+    FOGSharedPacket Packet;
+    FOGContentId Owner;
+    FString Path;
+    uint64 Revision=0;
+    TUniquePtr<FOGDefinitionConsumerLease> Lease;
+    TUniquePtr<IFileHandle> File;
+    FWorkingSetPtr Working;
+    TArray<uint8> Bytes;
+    int32 Cursor=0;
+    bool Current(FOGOptionalPackageHost* Host,FString& Error) const
+    {
+        const auto& R=Registry();
+        if (!Lease || !Lease->ValidateContentFile(Path,Owner.IsValid(),Error)) return false;
+        const auto* Definitions=UOGDefinitionLibrary::Get();
+        if (R.SourceHost!=Host || R.SourceRevision!=Revision || !R.bLoaded ||
+            R.DefinitionOwner.Get()!=Definitions || (Definitions && Definitions->GetRevision()!=R.DefinitionRevision))
+            return Fail(Error,TEXT("The installed original motion source changed while it was being acquired."));
+        return true;
+    }
+    bool Bind(FName Key,FOGOptionalPackageHost* Host,bool bRetain,FString& Error)
+    {
+        const auto& R=Registry();
+        const auto* Selected=R.Deliveries.Find(Key);
+        const auto* Source=R.ClipOwners.Find(Key);
+        if (!Selected || !Source || !R.bLoaded || R.SourceHost!=Host)
+            return Fail(Error,TEXT("The requested original motion is not installed."));
+        if (Source->IsValid() && !bRetain)
+            return Fail(Error,TEXT("An external original motion requires a retained source lease."));
+        // Copy before invoking the host. A publication callback can replace
+        // every address in the source registry.
+        Id=Key; Packet=*Selected; Owner=*Source; Revision=R.SourceRevision;
+        Path=LibraryRoot()/Packet.Relative;
+        Lease=FOGDefinitionConsumerLease::ForCatalogSource(Host,Owner,Error);
+        return Lease && Current(Host,Error);
+    }
+    FOriginalClipPtr Cached() const
+    {
+        auto& R=Registry();
+        if (auto* Item=R.Cache.Find(Id))
+        { Item->Used=++R.Clock; return Item->Clip; }
+        return nullptr;
+    }
+    bool Open(FString& Error)
+    {
+        File.Reset(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*Path));
+        uint8 Header[16];
+        const int64 Length=File?File->Size():0;
+        if (Length<17 || !File->Read(Header,16))
+            return Fail(Error,TEXT("Cannot read the installed original performance header."));
+        int64 Required=0;
+        if (!Packet.Measure(Header,Length,Required,Error)) return false;
+        // Leave headroom for rendering, world streaming and the running
+        // game. Evict only idle references before rejecting a cold request.
+        auto& R=Registry();
+        const int64 Reserved=R.Outstanding();
+        auto Headroom=[](){ return static_cast<int64>(FPlatformMemory::GetStats().AvailablePhysical/4); };
+        if (Required+Reserved>Headroom())
+        {
+            FOGSharedReferenceLibrary::TrimCache(0);
+            if (Required+Reserved>Headroom())
+                return Fail(Error,TEXT("Insufficient current physical memory for the measured original performance."));
+        }
+        Working=MakeShared<FOriginalWorkingSet,ESPMode::ThreadSafe>(Required);
+        R.Staging.Emplace(Working);
+        Bytes.SetNumUninitialized(static_cast<int32>(Length));
+        FMemory::Memcpy(Bytes.GetData(),Header,16);
+        Cursor=16;
+        return true;
+    }
+    bool Read(int32 Allowance,FString& Error)
+    {
+        const int32 Count=FMath::Min(Allowance,Bytes.Num()-Cursor);
+        if (!File || Count<=0 || !File->Read(Bytes.GetData()+Cursor,Count))
+            return Fail(Error,TEXT("The original motion transport could not be read completely."));
+        Cursor+=Count;
+        if (Cursor==Bytes.Num())
+        {
+            File.Reset();
+            return Packet.CheckTransport(Bytes,Error);
+        }
+        return true;
+    }
+    FOriginalClipPtr Publish(FOriginalClipPtr Clip,FOGOptionalPackageHost* Host,FString& Error)
+    {
+        if (!Clip || !Packet.CheckDecoded(*Clip,Error) || !Current(Host,Error)) return nullptr;
+        if (auto Existing=Cached())
+        {
+            if (Existing->PayloadDigest!=Clip->PayloadDigest)
+            { Fail(Error,TEXT("Two reads of one installed original yielded different source data.")); return nullptr; }
+            return Existing;
+        }
+        auto& R=Registry();
+        FCachedReference Item; Item.Clip=Clip; Item.Used=++R.Clock;
+        R.Cache.Add(Id,MoveTemp(Item));
+        const int64 Elastic=static_cast<int64>(FPlatformMemory::GetStats().AvailablePhysical/8);
+        FOGSharedReferenceLibrary::TrimCache(FMath::Max<int64>(0,Elastic-R.Outstanding()));
+        return Clip;
+    }
+};
 bool BuildBasis(const FReferenceSkeleton& Ref, FOGReferenceCalibrationBasis& Out, FString& Error)
 {
     if (!Ref.GetNum()) return Fail(Error, TEXT("Reference basis has no actual bones."));
@@ -292,30 +465,6 @@ bool UniformScale(const FVector& Scale)
     return FMath::IsNearlyEqual(Scale.X,Scale.Y,KINDA_SMALL_NUMBER) &&
         FMath::IsNearlyEqual(Scale.X,Scale.Z,KINDA_SMALL_NUMBER);
 }
-bool VectorFrames(const TSharedPtr<FJsonObject>& Track, const TCHAR* Key, int32 Width, int32 Frames,
-    TArray<TArray<double>>& Out, FString& Error)
-{
-    const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
-    if (!Track->HasField(Key)) return true;
-    if (!Track->TryGetArrayField(Key, Values) || Values->Num() != Frames)
-        return Fail(Error, TEXT("Shared reference channel frame count mismatch."));
-    Out.Reserve(Frames);
-    for (const auto& Value : *Values)
-    {
-        if (!Value.IsValid() || Value->Type != EJson::Array || Value->AsArray().Num() != Width)
-            return Fail(Error, TEXT("Shared reference channel width mismatch."));
-        TArray<double> Row; Row.Reserve(Width);
-        for (const auto& Axis : Value->AsArray())
-        {
-            double Number = 0;
-            if (!Axis.IsValid() || !Axis->TryGetNumber(Number) || !FMath::IsFinite(Number) || FMath::Abs(Number) > MAX_flt)
-                return Fail(Error, TEXT("Non-finite shared source channel."));
-            Row.Add(Number);
-        }
-        Out.Add(MoveTemp(Row));
-    }
-    return true;
-}
 }
 
 bool FOGSharedReferenceLibrary::DecodeCalibration(const FString& Json,const FString& ExpectedSource,
@@ -361,81 +510,7 @@ bool FOGSharedReferenceLibrary::DecodeCalibration(const FString& Json,const FStr
 TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> FOGSharedReferenceLibrary::Decode(
     const TArray<uint8>& Bytes, FString& Error)
 {
-    Error.Reset();
-    const uint8 Magic[] = {'N','W','M','R','J','0','0','1'};
-    if (Bytes.Num() < 17 || FMemory::Memcmp(Bytes.GetData(), Magic, 8) != 0)
-    { Fail(Error, TEXT("Invalid shared reference motion header.")); return nullptr; }
-    auto U32 = [&Bytes](int32 At)
-    {
-        return uint32(Bytes[At]) | uint32(Bytes[At+1]) << 8 | uint32(Bytes[At+2]) << 16 | uint32(Bytes[At+3]) << 24;
-    };
-    const uint32 Length = U32(8), Checksum = U32(12);
-    if (!Length || Length > 64u * 1024 * 1024)
-    { Fail(Error, TEXT("Shared reference motion exceeds the decoded clip budget.")); return nullptr; }
-    TArray<uint8> Plain; Plain.SetNumUninitialized(Length);
-    if (!FCompression::UncompressMemory(NAME_Zlib, Plain.GetData(), Length, Bytes.GetData()+16, Bytes.Num()-16) ||
-        FCrc::MemCrc32(Plain.GetData(), Plain.Num()) != Checksum)
-    { Fail(Error, TEXT("Shared reference motion failed integrity verification.")); return nullptr; }
-    FUTF8ToTCHAR Text(reinterpret_cast<const ANSICHAR*>(Plain.GetData()), Plain.Num());
-    const FString Json(Text.Length(), Text.Get());
-    TSharedPtr<FJsonObject> Root;
-    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Root) || !Root.IsValid())
-    { Fail(Error, TEXT("Shared reference motion JSON is invalid.")); return nullptr; }
-    FString Schema, Id, Basis; double Rate = 0, Duration = 0, Count = 0;
-    if (!Root->TryGetStringField(TEXT("schema"), Schema) || Schema != TEXT("noworld.shared_reference_motion.v1") ||
-        !Root->TryGetStringField(TEXT("id"), Id) || Id.IsEmpty() ||
-        !Root->TryGetStringField(TEXT("calibration_basis"), Basis) ||
-        Basis != TEXT("koikatsu.native_original.reference_delta.v1") ||
-        !Root->TryGetNumberField(TEXT("rate"), Rate) || !Root->TryGetNumberField(TEXT("duration"), Duration) ||
-        !Root->TryGetNumberField(TEXT("frames"), Count) ||
-        !FMath::IsFinite(Rate) || Rate <= 0 || Rate > MAX_flt ||
-        !FMath::IsFinite(Duration) || Duration < 0 || Duration > MAX_flt ||
-        !FMath::IsFinite(Count) || Count < 1 || Count > 1000000 || FMath::FloorToDouble(Count) != Count)
-    { Fail(Error, TEXT("Shared reference motion identity or timing is invalid.")); return nullptr; }
-    auto Clip = MakeShared<FOGReferenceMotionClip, ESPMode::ThreadSafe>();
-    Clip->Id = FName(*Id); Clip->Rate = static_cast<float>(Rate); Clip->Duration = static_cast<float>(Duration);
-    Clip->Frames = static_cast<int32>(Count);
-    const TArray<TSharedPtr<FJsonValue>>* Tracks = nullptr;
-    if (!Root->TryGetArrayField(TEXT("tracks"), Tracks) || Tracks->IsEmpty() || Tracks->Num() > 8192)
-    { Fail(Error, TEXT("Shared reference motion needs actual source tracks.")); return nullptr; }
-    TSet<FName> Names;
-    for (const auto& Value : *Tracks)
-    {
-        const auto O = Value.IsValid() ? Value->AsObject() : nullptr;
-        FString Bone, CalibrationBone;
-        if (!O || !O->TryGetStringField(TEXT("bone"), Bone) || Bone.IsEmpty() || Names.Contains(FName(*Bone)) ||
-            !O->TryGetStringField(TEXT("calibration_bone"), CalibrationBone) || CalibrationBone.IsEmpty())
-        { Fail(Error, TEXT("Ambiguous source bone identity.")); return nullptr; }
-        Names.Add(FName(*Bone));
-        auto& Track = Clip->Tracks.AddDefaulted_GetRef(); Track.Bone = FName(*Bone);
-        Track.CalibrationBone=FName(*CalibrationBone);
-        const TArray<TSharedPtr<FJsonValue>>* Aliases = nullptr;
-        if (O->TryGetArrayField(TEXT("aliases"), Aliases)) for (const auto& Alias : *Aliases)
-            if (Alias.IsValid() && Alias->Type == EJson::String && !Alias->AsString().IsEmpty())
-                Track.Aliases.AddUnique(FName(*Alias->AsString()));
-        TArray<TArray<double>> Rotation, Translation, Scale;
-        if (!VectorFrames(O, TEXT("rotations"), 4, Clip->Frames, Rotation, Error) ||
-            !VectorFrames(O, TEXT("translations"), 3, Clip->Frames, Translation, Error) ||
-            !VectorFrames(O, TEXT("scales"), 3, Clip->Frames, Scale, Error)) return nullptr;
-        if (Rotation.IsEmpty() && Translation.IsEmpty() && Scale.IsEmpty())
-        { Fail(Error, TEXT("Source track contains no sampled channels.")); return nullptr; }
-        for (const auto& R : Rotation)
-        {
-            FQuat Q(R[0], R[1], R[2], R[3]);
-            if (Q.SizeSquared() < SMALL_NUMBER || FMath::Abs(Q.SizeSquared()-1.) > .01)
-            { Fail(Error, TEXT("Original quaternion delta is not normalized.")); return nullptr; }
-            Track.Rotations.Add(Q.GetNormalized());
-        }
-        for (const auto& T : Translation) Track.Translations.Add(FVector(T[0],T[1],T[2]));
-        for (const auto& S : Scale) Track.Scales.Add(FVector(S[0],S[1],S[2]));
-        Clip->ResidentBytes += Track.Rotations.GetAllocatedSize() + Track.Translations.GetAllocatedSize() +
-            Track.Scales.GetAllocatedSize() + Track.Aliases.GetAllocatedSize();
-    }
-    FSHAHash PayloadHash;
-    FSHA1::HashBuffer(Plain.GetData(),Plain.Num(),PayloadHash.Hash);
-    Clip->PayloadDigest=PayloadHash.ToString();
-    Clip->ResidentBytes += Clip->Tracks.GetAllocatedSize()+Clip->PayloadDigest.GetAllocatedSize();
-    return Clip;
+    return FOGSharedPacket::Decode(Bytes,Error);
 }
 
 FTransform FOGReferenceMotionClip::Sample(int32 Index, double Seconds) const
@@ -568,9 +643,12 @@ bool FOGSharedReferenceLibrary::ValidateManifestJson(const FString& Json,FString
 {
     Error.Reset(); FReferenceRegistry Candidate;
     if (!Candidate.Read(Json,Error)) return false;
-    if (RequireInstalledPackets) for (const auto& Pair:Candidate.Paths)
-        if (!FPlatformFileManager::Get().GetPlatformFile().FileExists(*(LibraryRoot()/Pair.Value)))
-        { Error=TEXT("Original source packet is not installed: ")+Pair.Key.ToString(); return false; }
+    if (RequireInstalledPackets) for (const auto& Pair:Candidate.Deliveries)
+    {
+        const int64 Size=FPlatformFileManager::Get().GetPlatformFile().FileSize(*(LibraryRoot()/Pair.Value.Relative));
+        if (Size<17 || Size>MAX_int32 || (Pair.Value.HasDelivery() && Size!=Pair.Value.PacketBytes))
+        { Error=TEXT("Original source packet is missing or has the wrong delivery size: ")+Pair.Key.ToString(); return false; }
+    }
     return true;
 }
 void FOGSharedReferenceLibrary::RefreshInstalledSources(FOGOptionalPackageHost* Host)
@@ -586,27 +664,16 @@ TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> FOGSharedReference
 {
     if (OutLease) OutLease->Reset();
     if (!IsInGameThread()) { Fail(Error,TEXT("Shared asset loading requires the game thread.")); return nullptr; }
-    auto& R = Registry(); R.Ensure(Host);
-    Id = CanonicalId(Id,Host);
-    const FString* Path = R.Paths.Find(Id);
-    const auto* Owner=R.ClipOwners.Find(Id);
-    if (!Path || !Owner) { Fail(Error,TEXT("Original shared motion is not installed.")); return nullptr; }
-    const bool bExternal=Owner->IsValid();
-    if (bExternal && !OutLease)
-    { Fail(Error,TEXT("External source motion requires a retained consumer lease.")); return nullptr; }
-    const FString FullPath=LibraryRoot()/ *Path;
-    auto Lease=FOGDefinitionConsumerLease::ForCatalogSource(Host,*Owner,Error);
-    if (!Lease || !Lease->ValidateContentFile(FullPath,bExternal,Error)) return nullptr;
-    if (auto* Cached = R.Cache.Find(Id))
-    { Cached->Used = ++R.Clock; if (OutLease) *OutLease=MoveTemp(Lease); return Cached->Clip; }
-    TArray<uint8> Bytes;
-    if (!FFileHelper::LoadFileToArray(Bytes, *FullPath))
-    { Fail(Error,TEXT("Shared source file is unavailable offline.")); return nullptr; }
-    auto Clip = Decode(Bytes,Error);
-    if (!Clip || Clip->Id!=Id) { if (Error.IsEmpty()) Fail(Error,TEXT("Shared file identity mismatch.")); return nullptr; }
-    FCachedReference Item; Item.Clip=Clip; Item.Used=++R.Clock; R.Cache.Add(Id,MoveTemp(Item));
-    TrimCache();
-    if (OutLease) *OutLease=MoveTemp(Lease);
+    FAdmittedOriginal Read;
+    if (!Read.Bind(CanonicalId(Id,Host),Host,OutLease!=nullptr,Error)) return nullptr;
+    auto Clip=Read.Cached();
+    if (!Clip)
+    {
+        if (!Read.Open(Error) || !Read.Read(MAX_int32,Error)) return nullptr;
+        Clip=Read.Publish(Decode(Read.Bytes,Error),Host,Error);
+        if (!Clip) return nullptr;
+    }
+    if (OutLease) *OutLease=MoveTemp(Read.Lease);
     return Clip;
 }
 void FOGSharedReferenceLibrary::TrimCache(int64 Budget)
