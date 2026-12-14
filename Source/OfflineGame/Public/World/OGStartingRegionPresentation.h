@@ -679,6 +679,7 @@ public:
     bool GetSprintTogglePreference() const { return bSprintTogglePreference; }
     bool GetLeftHandedControls() const { return bLeftHandedControls; }
     float GetTouchControlScale() const { return TouchControlScale; }
+    void ReportTouchSafeArea(FVector2D Low,FVector2D High,float Aspect);
     float GetTouchControlOpacity() const { return TouchControlOpacity; }
     float GetMovementDeadzone() const { return MovementDeadzone; }
     float GetLookDeadzone() const { return LookDeadzone; }
@@ -1093,6 +1094,8 @@ private:
     TWeakObjectPtr<APlayerController> FoundationInputController;
     int32 FoundationSettingsPage = 0;
     FIntPoint LastTouchViewportSize = FIntPoint::ZeroValue;
+    FVector2D TouchSafeLow=FVector2D::ZeroVector, TouchSafeHigh=FVector2D(1.,1.);
+    float TouchSafeAspect=0.f;
 
     bool bSprinting = false;
     bool bDodging = false;

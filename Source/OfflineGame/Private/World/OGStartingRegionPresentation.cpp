@@ -1,6 +1,7 @@
 #include "World/OGWorldRegionManifest.h"
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "World/OGStartingRegionPresentation.h"
+#include "World/OGWorldExplorationPoint.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ScopeExit.h"
 #include "EngineSettings/GameMapsSettings.h"
@@ -2965,6 +2966,21 @@ void AOGWorldPrototypeCharacter::CycleDamageNumberPresentation()
     SaveMutablePlayerProfileAndApply(Profile);
 }
 
+void AOGWorldPrototypeCharacter::ReportTouchSafeArea(FVector2D Low,FVector2D High,float Aspect)
+{
+#if PLATFORM_ANDROID || PLATFORM_IOS
+    if (Low.ContainsNaN() || High.ContainsNaN() || Low.X<0. || Low.Y<0. ||
+        High.X>1. || High.Y>1. || High.X-Low.X<.5 || High.Y-Low.Y<.5 ||
+        !FMath::IsFinite(Aspect) || Aspect<=0.f) return;
+    if (Low.Equals(TouchSafeLow,.0005) && High.Equals(TouchSafeHigh,.0005) &&
+        FMath::IsNearlyEqual(TouchSafeAspect,Aspect,.0005f)) return;
+    TouchSafeLow=Low; TouchSafeHigh=High; TouchSafeAspect=Aspect;
+    // Defer refresh to the normal player tick. Never rebuild a live joystick
+    // during HUD painting or for a one-frame missing Slate measurement.
+    LastTouchViewportSize=FIntPoint::ZeroValue;
+#endif
+}
+
 void AOGWorldPrototypeCharacter::CreateFoundationTouchInterface()
 {
 #if PLATFORM_ANDROID || PLATFORM_IOS
@@ -2982,7 +2998,12 @@ void AOGWorldPrototypeCharacter::CreateFoundationTouchInterface()
     auto* Next=NewObject<UTouchInterface>(this);
     if (!Next) return;
 
-    const float Size=FMath::Min(Width,Height)*TouchControlScale;
+    const float Aspect=static_cast<float>(Width)/Height;
+    const bool bMeasured=FMath::IsNearlyEqual(Aspect,TouchSafeAspect,.02f*Aspect);
+    const FVector2D Low=bMeasured?TouchSafeLow:FVector2D(.055,.058);
+    const FVector2D High=bMeasured?TouchSafeHigh:FVector2D(1.,1.)-Low;
+    const FVector2D Extent=High-Low;
+    const double Size=FMath::Min(Width*Extent.X,Height*Extent.Y)*TouchControlScale;
     const FVector2D Square(Size/Width,Size/Height);
     FTouchInputControl Stick;
     Stick.Image1=LoadObject<UTexture2D>(nullptr,
@@ -2993,9 +3014,10 @@ void AOGWorldPrototypeCharacter::CreateFoundationTouchInterface()
     Stick.VisualSize=Square*.15f;
     Stick.ThumbSize=Square*.065f;
     // Use the same authored profile ranges already persisted by the settings service.
-    const float InsetX=FMath::Clamp(MovementStickInset,Stick.InteractionSize.X*.5f+.015f,.34f);
-    const float InsetY=FMath::Clamp(MovementStickBottom,Stick.InteractionSize.Y*.5f+.015f,.36f);
-    Stick.Center=FVector2D(bLeftHandedControls?-InsetX:InsetX,-InsetY);
+    const double InsetX=FMath::Clamp(double(MovementStickInset),Stick.InteractionSize.X*.5/Extent.X+.015,.34)*Extent.X;
+    const double InsetY=FMath::Clamp(double(MovementStickBottom),Stick.InteractionSize.Y*.5/Extent.Y+.015,.36)*Extent.Y;
+    // UTouchInterface interprets a negative coordinate from the trailing edge.
+    Stick.Center=FVector2D(bLeftHandedControls?High.X-1.-InsetX:Low.X+InsetX,High.Y-1.-InsetY);
     Stick.InputScale=FVector2D(1.f,1.f);
     Stick.MainInputKey=EKeys::Gamepad_LeftX;
     Stick.AltInputKey=EKeys::Gamepad_LeftY;
@@ -9513,6 +9535,8 @@ void AOGWorldPresentationHud::DrawHUD()
         FoundationSurface == FName(TEXT("world"));
 
     const FOGNativeWorldField Field(MobileSettingsOverlay.Get(),Canvas->ClipX,Canvas->ClipY);
+    if (bWorldSurface && Character && Field.bMeasured && Canvas->ClipY>0)
+        Character->ReportTouchSafeArea(Field.SafeLow,Field.SafeHigh,static_cast<float>(Canvas->ClipX)/Canvas->ClipY);
     if (!bPauseOpen) FieldMenuNotice.Reset();
     if (bWorldSurface && !bSettingsOpen && Character)
     {
@@ -10250,36 +10274,14 @@ void AOGWorldPresentationHud::DrawHUD()
         // Active-kit controls are projected only when the controlled unit's
         // resolved authored kit actually contains them. This keeps the
         // unarmed opening clean while making real skills usable on touch.
+        const FOGNativeWorldActions Actions(Field,*Character);
         auto DrawWorldActionButton =
-            [&](const FString& Label,
-                FName HitBoxName,
-                float HorizontalInset,
-                float BottomInset)
+            [&](const FString& Label,FName HitBoxName,int32 Column,int32 Row)
             {
-                const bool bLeftHanded =
-                    Character->GetLeftHandedControls();
-                const float ShortSide = FMath::Min(Canvas->ClipX, Canvas->ClipY);
-                const float ButtonSize = ShortSide * 0.148f *
-                    FMath::Clamp(Character->GetTouchControlScale(), 0.9f, 1.1f);
-                const float Cell = ButtonSize + ShortSide * 0.016f;
-                const float Column = FMath::RoundToFloat((HorizontalInset - 0.08f) / 0.09f);
-                const float Row = FMath::RoundToFloat((BottomInset - 0.13f) / 0.17f);
-                const float Margin = ShortSide * 0.016f;
-                const float MinimumInset = ButtonSize * 0.5f + Margin;
-                // Clamp the whole grid, preserving spacing at profile extremes.
-                const float BaseX = FMath::Clamp(ShortSide * 0.08f +
-                    Canvas->ClipX * Character->GetActionClusterHorizontalOffset(),
-                    MinimumInset, FMath::Max(MinimumInset,
-                        Canvas->ClipX * 0.62f - 2.0f * Cell - ButtonSize * 0.5f));
-                const float BaseY = FMath::Clamp(ShortSide * 0.13f +
-                    Canvas->ClipY * Character->GetActionClusterVerticalOffset(),
-                    MinimumInset, FMath::Max(MinimumInset,
-                        Canvas->ClipY * 0.65f - 2.0f * Cell - ButtonSize * 0.5f));
-                const float SideInset = BaseX + Column * Cell;
-                const float CenterX = bLeftHanded ? SideInset : Canvas->ClipX - SideInset;
-                const float CenterY = Canvas->ClipY - BaseY - Row * Cell;
-                const float X = CenterX - ButtonSize * 0.5f;
-                const float Y = CenterY - ButtonSize * 0.5f;
+                const float ButtonSize=Actions.ButtonSize;
+                const auto Center=Actions.Center(Column,Row);
+                const float CenterX=static_cast<float>(Center.X),CenterY=static_cast<float>(Center.Y);
+                const float X=CenterX-ButtonSize*.5f, Y=CenterY-ButtonSize*.5f;
 
                 bool bReady = Character->GetFoundationHealth() > 0.0f;
                 FString DisabledReason;
@@ -10336,45 +10338,20 @@ void AOGWorldPresentationHud::DrawHUD()
                     109);
             };
 
-        DrawWorldActionButton(TEXT("Attack"), TEXT("OG.World.Attack"), .08f, .13f);
-        DrawWorldActionButton(TEXT("Dodge"), TEXT("OG.World.Dodge"), .17f, .13f);
-        const FString Traversal = Character->GetTraversalModeLabelForHud();
-        const bool bWater = Traversal == TEXT("Swimming") || Traversal == TEXT("Diving");
-        DrawWorldActionButton(bWater ? TEXT("Rise") :
-            Traversal == TEXT("Flying") ? TEXT("Ascend") : TEXT("Jump"),
-            TEXT("OG.World.Jump"), .26f, .13f);
-        DrawWorldActionButton(TEXT("Lock"), TEXT("OG.World.Lock"), .08f, .47f);
-        DrawWorldActionButton(TEXT("Sprint"), TEXT("OG.World.Sprint"), .17f, .47f);
-
-        if (Character->HasSkillSlotForHud(0))
-        {
-            DrawWorldActionButton(
-                TEXT("Skill 1"),
-                FName(TEXT("OG.World.Skill.0")),
-                0.08f,
-                0.30f);
-        }
-        if (Character->HasSkillSlotForHud(1))
-        {
-            DrawWorldActionButton(
-                TEXT("Skill 2"),
-                FName(TEXT("OG.World.Skill.1")),
-                0.17f,
-                0.30f);
-        }
-        if (Character->HasUltimateForHud())
-        {
-            DrawWorldActionButton(
-                TEXT("Ultimate"),
-                FName(TEXT("OG.World.Ultimate")),
-                0.26f,
-                0.30f);
-        }
-
+        DrawWorldActionButton(TEXT("Attack"),TEXT("OG.World.Attack"),0,0);
+        DrawWorldActionButton(TEXT("Dodge"),TEXT("OG.World.Dodge"),1,0);
+        const FString Traversal=Character->GetTraversalModeLabelForHud();
+        const bool bWater=Traversal==TEXT("Swimming") || Traversal==TEXT("Diving");
+        DrawWorldActionButton(bWater?TEXT("Rise"):
+            Traversal==TEXT("Flying")?TEXT("Ascend"):TEXT("Jump"),TEXT("OG.World.Jump"),2,0);
+        DrawWorldActionButton(TEXT("Lock"),TEXT("OG.World.Lock"),0,2);
+        DrawWorldActionButton(TEXT("Sprint"),TEXT("OG.World.Sprint"),1,2);
+        if (Actions.bFirst) DrawWorldActionButton(TEXT("Skill 1"),TEXT("OG.World.Skill.0"),0,1);
+        if (Actions.bSecond) DrawWorldActionButton(TEXT("Skill 2"),TEXT("OG.World.Skill.1"),1,1);
+        if (Actions.bUltimate) DrawWorldActionButton(TEXT("Ultimate"),TEXT("OG.World.Ultimate"),2,1);
         if (Character->ShouldShowTraversalDownForHud())
-            DrawWorldActionButton(bWater ? TEXT("Dive") :
-                Traversal == TEXT("Climbing") ? TEXT("Let go") : TEXT("Descend"),
-                TEXT("OG.World.Descend"), .26f, .47f);
+            DrawWorldActionButton(bWater?TEXT("Dive"):Traversal==TEXT("Climbing")?TEXT("Let go"):TEXT("Descend"),
+                TEXT("OG.World.Descend"),2,2);
 
         DrawFieldTarget(*Character,Field,Panel,MainText,SubText);
 
@@ -10412,96 +10389,76 @@ void AOGWorldPresentationHud::DrawHUD()
                 false);
         }
 
-        if (Traversal == TEXT("Flying"))
+        const FString Harvest=Character->ReadHarvestPrompt();
+        FString Prompt=Harvest.IsEmpty()?Character->ReadExplorationPrompt(PresentedExploration):Harvest;
+        if (Prompt.IsEmpty()) PresentedExploration={};
+        if (PresentedExploration.ReviewStep>0)
         {
-            const float ExitW = 180.0f * Scale, ExitH = 56.0f * Scale;
-            const FVector2D ExitAt((Canvas->ClipX - ExitW) * 0.5f, Canvas->ClipY * 0.65f);
-            DrawGamePanel(Button, ExitAt.X, ExitAt.Y, ExitW, ExitH);
-            DrawFoundationText(TEXT("Stop flight"), MainText, ExitAt.X + 12.0f * Scale,
-                ExitAt.Y + 14.0f * Scale, nullptr, 0.62f * Scale);
-            AddFoundationHitBox(ExitAt, FVector2D(ExitW, ExitH),
-                TEXT("OG.World.EndFlight"), true, 110);
+            // The wrapped review owns Next, Confirm and Cancel. No second
+            // canvas action sits beneath that exact operation.
+            PresentedContextPawn=Character;
+            ExplorationPrompt=MoveTemp(Prompt);
         }
-
-        const FString Harvest = Character->ReadHarvestPrompt();
-        const FString FocusPrompt = Harvest.IsEmpty()
-            ? Character->ReadExplorationPrompt(PresentedExploration) : Harvest;
-        if (FocusPrompt.IsEmpty()) PresentedExploration = {};
-        const bool bManualReview=PresentedExploration.ReviewStep>0;
-        if (bManualReview) { PresentedContextPawn=Character; ExplorationPrompt=FocusPrompt; }
-        const FString ContextFeedback = Character->ReadContextFeedback();
-        const FString HarvestFeedback = ContextFeedback.IsEmpty() ? Character->ReadHarvestFeedback() : ContextFeedback;
-        if (!bManualReview && !HarvestFeedback.IsEmpty())
-            DrawGameText(HarvestFeedback, Canvas->ClipX * .32f, Canvas->ClipY * .67f, 18.f * Scale,
-                MainText, Canvas->ClipX * .5f);
-        if (bManualReview)
+        else
         {
-            // The input remains pinned to this exact actor, contact and visible term.
-            // There is deliberately no overlapping canvas confirm hitbox.
-        }
-        else if (!FocusPrompt.IsEmpty())
-        {
-            const FVector2D At(Canvas->ClipX * .5f - 125.f * Scale, Canvas->ClipY * .72f);
-            const FVector2D Size(250.f * Scale, 56.f * Scale);
-            DrawGamePanel(Button, At.X, At.Y, Size.X, Size.Y);
-            DrawGameText(FocusPrompt, At.X + 12.f * Scale, At.Y + 12.f * Scale, 23.f * Scale, MainText, Size.X - 24.f * Scale);
-            PresentedContextPawn = Character;
-            bPresentedHarvest = !Harvest.IsEmpty();
-            AddFoundationHitBox(At, Size, TEXT("OG.World.Interact"), true, 118);
-        }
-        else if (AActor* Interactable = Character->GetContextInteractableForHud())
-        {
-            const float PromptX =
-                Canvas->ClipX * 0.5f - 125.0f * Scale;
-            const float PromptY =
-                Canvas->ClipY * 0.72f;
-            const float PromptW = 250.0f * Scale;
-            const float PromptH = 56.0f * Scale;
-            FText Prompt, Feedback;
-            if (const auto* Encounter = UOGNativeEncounterReceiver::FindWorldInteraction(Interactable, Character))
+            FString Feedback=Character->ReadContextFeedback();
+            if (Feedback.IsEmpty()) Feedback=Character->ReadHarvestFeedback();
+            AActor* Interactable=Prompt.IsEmpty()?Character->GetContextInteractableForHud():nullptr;
+            if (IsValid(Interactable))
             {
-                Prompt = Encounter->GetWorldInteractionPrompt();
-                Feedback = Encounter->GetWorldInteractionFeedback();
+                FText Interaction,Detail;
+                if (const auto* Encounter=UOGNativeEncounterReceiver::FindWorldInteraction(Interactable,Character))
+                {
+                    Interaction=Encounter->GetWorldInteractionPrompt();
+                    Detail=Encounter->GetWorldInteractionFeedback();
+                }
+                else if (const auto* Offers=UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Interactable,Character))
+                {
+                    Interaction=Offers->GetWorldInteractionPrompt();
+                    Detail=Offers->GetWorldInteractionFeedback();
+                }
+                else if (Interactable->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass()))
+                    Interaction=IOGWorldInteractable::Execute_GetInteractionPrompt(Interactable,Character);
+                if (IsValid(Interactable))
+                {
+                    PresentedContextActor=Interactable;
+                    Prompt=Traversal==TEXT("Mounted")?FString(TEXT("Dismount")):
+                        Traversal==TEXT("Vehicle")?FString(TEXT("Exit vehicle")):
+                        Interaction.IsEmpty()?FString(TEXT("Interact")):Interaction.ToString();
+                    if (Feedback.IsEmpty()) Feedback=Detail.ToString();
+                }
             }
-            else if (const auto* Offers = UOGObjectOfferDefinitionReceiver::FindWorldInteraction(Interactable, Character))
-            {
-                Prompt = Offers->GetWorldInteractionPrompt();
-                Feedback = Offers->GetWorldInteractionFeedback();
-            }
-            else if (Interactable->GetClass()->ImplementsInterface(UOGWorldInteractable::StaticClass()))
-                Prompt = IOGWorldInteractable::Execute_GetInteractionPrompt(Interactable, Character);
-            const FString PromptText =
-                Traversal == TEXT("Mounted") ? FString(TEXT("Dismount")) :
-                Traversal == TEXT("Vehicle") ? FString(TEXT("Exit vehicle")) :
-                Prompt.IsEmpty() ? FString(TEXT("Interact")) : Prompt.ToString();
 
-            DrawRect(
-                FLinearColor(0.04f, 0.05f, 0.06f, 0.84f),
-                PromptX,
-                PromptY,
-                PromptW,
-                PromptH);
-            DrawFoundationText(
-                PromptText,
-                MainText,
-                PromptX + 16.0f * Scale,
-                PromptY + 10.0f * Scale,
-                nullptr,
-                0.62f * Scale,
-                false);
-            PresentedContextPawn = Character;
-            PresentedContextActor = Interactable;
-            AddFoundationHitBox(
-                FVector2D(PromptX, PromptY),
-                FVector2D(PromptW, PromptH),
-                FName(TEXT("OG.World.Interact")),
-                true,
-                105);
+            const float U=Field.Unit,Gap=Field.MenuGap,Y=Actions.PromptY,H=Field.MenuHeight;
+            float X=Actions.PromptX, W=Actions.PromptW;
+            const bool bCycle=PresentedExploration.WasPresented() && PresentedExploration.ChoiceCount>1;
+            const bool bFlying=Traversal==TEXT("Flying");
+            auto Secondary=[&](const FString& Label,FName Action,float Width)
+            {
+                const float At=Actions.bLeft?X:X+W-Width;
+                DrawGameButton(Label,Action,At,Y,Width,H,false,true,118);
+                if (Actions.bLeft) X+=Width+Gap;
+                W-=Width+Gap;
+            };
+            if (bFlying) Secondary(TEXT("Stop flight"),TEXT("OG.World.EndFlight"),105.f*U);
+            if (bCycle)
+            {
+                const auto Counter=FString::Printf(TEXT("%d/%d"),PresentedExploration.ChoiceOrdinal+1,
+                    PresentedExploration.ChoiceCount);
+                Secondary(bFlying?Counter+TEXT(" ›"):FString(TEXT("Next · "))+Counter,
+                    TEXT("OG.World.NextInteraction"),(bFlying?65.f:109.f)*U);
+            }
+            if (!Prompt.IsEmpty())
+            {
+                PresentedContextPawn=Character;
+                bPresentedHarvest=!Harvest.IsEmpty();
+                DrawGameButton(Prompt,TEXT("OG.World.Interact"),X,Y,W,H,true,true,118);
+            }
             if (!Feedback.IsEmpty())
             {
-                const float Width = FMath::Min(Canvas->ClipX * 0.88f, 620.0f * Scale);
-                DrawGameText(Feedback.ToString(), (Canvas->ClipX - Width) * 0.5f,
-                    PromptY + PromptH + 10.0f * Scale, 23.0f * Scale, MainText, Width);
+                const float At=Y-Gap-30.f*U;
+                DrawGamePanel(FLinearColor(.008f,.009f,.017f,.91f),Actions.PromptX,At,Actions.PromptW,30.f*U);
+                DrawGameText(Feedback,Actions.PromptX+7.f*U,At+5.f*U,17.f*U,MainText,Actions.PromptW-14.f*U);
             }
         }
     }
@@ -11500,9 +11457,24 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         return;
     }
 
+    if (BoxName==TEXT("OG.World.NextInteraction"))
+    {
+        if (FoundationSurface==TEXT("world") && Character && Character->IsFoundationWorldInputAllowed() &&
+            PresentedContextPawn.Get()==Character && !bPresentedHarvest && PresentedExploration.WasPresented() &&
+            PresentedExploration.ReviewStep==0 && PresentedExploration.ChoiceCount>1)
+        {
+            // Consume this precise set before dispatch. Next never performs
+            // the action, even if a point unloaded or the player turned away.
+            const auto Shown=MoveTemp(PresentedExploration);
+            PresentedExploration={}; PresentedContextPawn.Reset(); PresentedContextActor.Reset();
+            if (auto* Point=Shown.Point.Get()) Point->CycleExplorationFocus(Shown);
+        }
+        return;
+    }
     if (BoxName == FName(TEXT("OG.World.Interact")))
     {
-        if (FoundationSurface == TEXT("world") && PresentedContextPawn.Get() == Character)
+        if (FoundationSurface == TEXT("world") && PresentedContextPawn.Get() == Character &&
+            Character && Character->IsFoundationWorldInputAllowed())
         {
             if (bPresentedHarvest) Character->TriggerHarvestFromHud();
             else if (PresentedExploration.WasPresented())

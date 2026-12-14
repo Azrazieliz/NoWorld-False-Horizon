@@ -14,13 +14,15 @@ FOGNativeWorldField::FOGNativeWorldField(const UOGMobileSettingsOverlay* Overlay
 {
     const FVector2D View(FMath::Max(1.f,ClipX),FMath::Max(1.f,ClipY));
     FVector2D Low,High;
-    if (!Overlay || !Overlay->ReadSafeCanvas(View,Low,High))
+    bMeasured=Overlay && Overlay->ReadSafeCanvas(View,Low,High);
+    if (!bMeasured)
     {
         // First frame / orientation change. The fallback is deliberately inset,
         // never guessed from a particular Android notch or navigation mode.
         Low=View*FVector2D(.055,.058);
         High=View-Low;
     }
+    SafeLow=Low/View; SafeHigh=High/View;
     Unit=static_cast<float>(FMath::Min(High.X-Low.X,High.Y-Low.Y))/560.f;
     Left=static_cast<float>(Low.X)+10.f*Unit;
     Top=static_cast<float>(Low.Y)+9.f*Unit;
@@ -32,6 +34,43 @@ FOGNativeWorldField::FOGNativeWorldField(const UOGMobileSettingsOverlay* Overlay
     MapSize=110.f*Unit;
     PartyWidth=142.f*Unit;
     PartyHeight=54.f*Unit;
+}
+
+FOGNativeWorldActions::FOGNativeWorldActions(const FOGNativeWorldField& Field,
+    const AOGWorldPrototypeCharacter& Character)
+{
+    bLeft=Character.GetLeftHandedControls();
+    bFirst=Character.HasSkillSlotForHud(0);
+    bSecond=Character.HasSkillSlotForHud(1);
+    bUltimate=Character.HasUltimateForHud();
+    Rows=(bFirst || bSecond || bUltimate)?3:2;
+    const float U=Field.Unit, Gap=Field.MenuGap;
+    const float Reach=Field.Width*.49f;
+    // Keep an empty lane for context + transient feedback even when neither
+    // is visible. Entering a contact must not move Sprint under a held thumb.
+    const float Clearance=(bLeft?241.f:180.f)*U;
+    const float Available=Field.Height-Clearance-Field.MenuHeight-2.f*Gap-30.f*U;
+    const float Limit=FMath::Min((Reach-2.f*Gap)/3.f,
+        (FMath::Min(Available,Field.Height*.46f)-(Rows-1)*Gap)/Rows);
+    ButtonSize=FMath::Clamp(66.f*U*Character.GetTouchControlScale(),49.f*U,Limit);
+    Pitch=ButtonSize+Gap;
+    const float W=3.f*Pitch-Gap,H=Rows*Pitch-Gap;
+    const float InsetX=FMath::Clamp(10.f*U+Field.Width*Character.GetActionClusterHorizontalOffset(),
+        0.f,FMath::Max(0.f,Reach-W));
+    const float InsetY=FMath::Clamp(17.f*U+Field.Height*Character.GetActionClusterVerticalOffset(),
+        0.f,FMath::Max(0.f,Available-H));
+    Edge=bLeft?Field.Left+InsetX:Field.Right-InsetX;
+    Bottom=Field.Bottom-InsetY;
+    PromptW=FMath::Min(Reach,346.f*U);
+    const float PromptInset=FMath::Min(InsetX,Reach-PromptW);
+    PromptX=bLeft?Field.Left+PromptInset:Field.Right-PromptInset-PromptW;
+    PromptY=Bottom-H-Gap-Field.MenuHeight;
+}
+
+FVector2D FOGNativeWorldActions::Center(int32 Column,int32 Row) const
+{
+    return {Edge+(bLeft?1.f:-1.f)*(ButtonSize*.5f+Column*Pitch),
+        Bottom-ButtonSize*.5f-FMath::Min(Row,Rows-1)*Pitch};
 }
 
 namespace
