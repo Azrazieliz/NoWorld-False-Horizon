@@ -16,6 +16,39 @@ using namespace OGMilitaryLogistics;
 
 namespace
 {
+class FExplorationContactCursor
+{
+public:
+    FExplorationContactCursor(IOGWorldStore& InStore,const FOGEntityId& InActor,
+        const FOGContentId& InDefinition,const FOGEntityId& InLocation)
+        :Store(InStore),Actor(InActor),Location(InLocation),Definition(InDefinition) {}
+
+    bool Next(FOGEntityId& Out,FString& Error)
+    {
+        Out={};
+        if (Index==Page.Num())
+        {
+            if (Finished) return true;
+            FOGEntityId More;
+            if (!Store.ListExplorationContactsPage(Actor,Definition,Location,After,32,Page,More,Error))
+                return false;
+            if (More.IsValid() && (Page.IsEmpty() || More!=Page.Last() ||
+                (After.IsValid() && More.ToString()<=After.ToString())))
+            { Error=TEXT("Exploration contacts did not advance."); return false; }
+            Index=0; After=More; Finished=!After.IsValid();
+        }
+        if (Page.IsValidIndex(Index)) Out=Page[Index++];
+        return true;
+    }
+private:
+    IOGWorldStore& Store;
+    FOGEntityId Actor,Location,After;
+    FOGContentId Definition;
+    TArray<FOGEntityId> Page;
+    int32 Index=0;
+    bool Finished=false;
+};
+
 FOGEntityId ExplorationId(const FString& Text)
 { FGuid Value; FGuid::ParseExact(FMD5::HashAnsiString(*Text),EGuidFormats::Digits,Value); return FOGEntityId(Value); }
 FOGEntityId Destination(const UOGWorldExplorationDefinition& D)
@@ -490,10 +523,12 @@ bool FOGWorldExplorationService::FindNativeHandoff(const FOGEntityId& Actor,cons
     OutOperation={};
     if (!Actor.IsValid() || Presence.EntityId!=Actor)
     { Error=TEXT("Native exploration handoff requires the actual actor checkpoint."); return false; }
-    TArray<FOGEntityId> Operations;
-    if (!Store.ListEntityIdsByKind(TEXT("exploration_operation"),Operations,Error)) return false;
-    for (const auto& Operation:Operations)
+    FExplorationContactCursor Contacts(Store,Actor,FOGContentId(),Presence.LocationId);
+    for (;;)
     {
+        FOGEntityId Operation;
+        if (!Contacts.Next(Operation,Error)) return false;
+        if (!Operation.IsValid()) break;
         TSharedPtr<FJsonObject> State; int64 Created=0;
         if (!Read(Store,Operation,TEXT("exploration_operation"),State,Created,Error)) return false;
         FString Handoff;
@@ -573,11 +608,13 @@ bool FOGWorldExplorationService::AdmitNativeContact(const FOGEntityId& Owner,con
     { if (Error.IsEmpty()) Error=TEXT("Measured exploration contact does not match the actual authored location."); return false; }
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
-    TArray<FOGEntityId> Candidates;
-    if (!Store.ListEntityIdsByKind(TEXT("exploration_operation"),Candidates,Error)) return false;
+    FExplorationContactCursor Contacts(Store,Actor,Definition,FOGEntityId());
     TSharedPtr<FJsonObject> State; int64 Created=0;
-    for (const auto& Candidate:Candidates)
+    for (;;)
     {
+        FOGEntityId Candidate;
+        if (!Contacts.Next(Candidate,Error)) return false;
+        if (!Candidate.IsValid()) break;
         TSharedPtr<FJsonObject> Current; int64 Creation=0;
         if (!Read(Store,Candidate,TEXT("exploration_operation"),Current,Creation,Error)) return false;
         const auto Status=Current->GetStringField(TEXT("status"));
@@ -634,10 +671,12 @@ bool FOGWorldExplorationService::DepartNativeContact(const FOGEntityId& Actor,co
     if (!D->bRequiresContinuousNativeContact && D->ActionKind!=TEXT("exposure")) return true;
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
-    TArray<FOGEntityId> Operations;
-    if (!Store.ListEntityIdsByKind(TEXT("exploration_operation"),Operations,Error)) return false;
-    for (const auto& Operation:Operations)
+    FExplorationContactCursor Contacts(Store,Actor,Definition,FOGEntityId());
+    for (;;)
     {
+        FOGEntityId Operation;
+        if (!Contacts.Next(Operation,Error)) return false;
+        if (!Operation.IsValid()) break;
         TSharedPtr<FJsonObject> State; int64 Created=0,Sequence=0,Updated=0;
         if (!Read(Store,Operation,TEXT("exploration_operation"),State,Created,Error)) return false;
         const auto Status=State->GetStringField(TEXT("status"));

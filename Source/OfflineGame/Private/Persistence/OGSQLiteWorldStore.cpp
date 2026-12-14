@@ -1068,6 +1068,7 @@ bool FOGSQLiteWorldStore::OpenInternal(
         !ApplyMigrations(OutError) ||
         !ExecuteSql(TEXT("CREATE INDEX IF NOT EXISTS idx_entities_kind_keyset ON entities(kind COLLATE NOCASE,id);"),OutError) ||
         !EnsureShipmentDependencyIndexes(OutError) || !EnsurePopulationDependencyIndexes(OutError) ||
+        !EnsureExplorationContactIndexes(OutError) ||
         !EnsureSettlementProgramIndex(OutError))
     {
         Close();

@@ -236,6 +236,10 @@ public:
         const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool ListPopulationSitesPage(const FOGEntityId&,const FOGContentId&,const FOGContentId&,
         const FOGEntityId&,const FOGEntityId&,int32,TArray<TPair<FOGEntityId,FString>>&,FOGEntityId&,FString&) const override;
+    virtual bool ListExplorationContactsPage(const FOGEntityId&,const FOGContentId&,const FOGEntityId&,
+        const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
+    virtual bool ListActivityReservationIdsPage(const FOGEntityId&,int32,
+        TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
         const FOGDispatchWriteAuthority* Authority = nullptr) override;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const override;
@@ -470,6 +474,7 @@ private:
     bool OwnsOpenedWorldFile(FString& OutError) const;
     bool EnsureShipmentDependencyIndexes(FString& Error) const;
     bool EnsurePopulationDependencyIndexes(FString& Error) const;
+    bool EnsureExplorationContactIndexes(FString& Error) const;
     bool EnsureSettlementProgramIndex(FString& Error) const;
     bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError,bool ReadOnly=false);
     // 0: imported unknown origin, 1: automatically derived root, 2: independent authored association.

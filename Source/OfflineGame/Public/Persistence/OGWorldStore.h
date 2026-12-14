@@ -382,6 +382,18 @@ public:
         const FOGContentId& Channel,const FOGEntityId& Exclude,const FOGEntityId& After,int32 Limit,
         TArray<TPair<FOGEntityId,FString>>& Out,FOGEntityId& Next,FString& Error) const
     { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover ecological dependencies."); return false; }
+    /** Internal candidates only. One actor and either its current action
+     * definition or its exact pending native handoff location. Rejoin actor,
+     * site, owner, chronology, status and any movement receipt before use. */
+    virtual bool ListExplorationContactsPage(const FOGEntityId& Actor,const FOGContentId& Definition,
+        const FOGEntityId& HandoffLocation,const FOGEntityId& After,int32 Limit,
+        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+    { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover physical exploration contacts."); return false; }
+    /** Candidate reservation rows, not autonomous histories or an assertion
+     * about which individual is able to move. Actual actor and bool rejoined. */
+    virtual bool ListActivityReservationIdsPage(const FOGEntityId& After,int32 Limit,
+        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+    { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover activity reservations."); return false; }
     virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
         const FOGDispatchWriteAuthority* Authority = nullptr) = 0;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const = 0;

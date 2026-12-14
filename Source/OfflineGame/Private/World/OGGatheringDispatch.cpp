@@ -559,19 +559,25 @@ bool FOGGatheringDispatch::ReadAssignedExceptProject(IOGWorldStore& Store,const 
             Army.State==TEXT("missing") || Army.State==TEXT("reinforced")) continue;
         for (const auto& Commander : Army.CommanderEntityIds) Assigned.Add(Commander);
     }
-    TArray<FOGEntityId> Autonomous;
-    if (!Store.ListEntityIdsByKind(TEXT("individual_autonomy"),Autonomous,Error)) return false;
-    TArray<FOGEntityId> Explorations;
-    if (!Store.ListEntityIdsByKind(TEXT("exploration_operation"),Explorations,Error)) return false;
-    Autonomous.Append(Explorations);
-    for (const auto& RuntimeId:Autonomous)
+    After={};
+    do
     {
-        bool Found=false; FName Kind; FString Json; int64 Revision=0; TSharedPtr<FJsonObject> State;
-        if (!Store.TryReadEntity(RuntimeId,Found,Kind,Json,Revision,Error)) return false;
-        if (!Found || !Parse(Json,State)) continue;
-        bool Reserves=false; FOGEntityId Actor;
-        if (State->TryGetBoolField(TEXT("reserves_actor"),Reserves) && Reserves && GuidField(*State,TEXT("actor_id"),Actor)) Assigned.Add(Actor);
-    }
+        TArray<FOGEntityId> Activities; FOGEntityId Next;
+        if (!Store.ListActivityReservationIdsPage(After,64,Activities,Next,Error)) return false;
+        for (const auto& RuntimeId:Activities)
+        {
+            bool Found=false; FName Kind; FString Json; int64 Revision=0; TSharedPtr<FJsonObject> State;
+            if (!Store.TryReadEntity(RuntimeId,Found,Kind,Json,Revision,Error)) return false;
+            if (!Found || (Kind!=TEXT("individual_autonomy") && Kind!=TEXT("exploration_operation")) || !Parse(Json,State)) continue;
+            bool Reserves=false; FOGEntityId Actor;
+            if (State->TryGetBoolField(TEXT("reserves_actor"),Reserves) && Reserves && GuidField(*State,TEXT("actor_id"),Actor))
+                Assigned.Add(Actor);
+        }
+        if (Next.IsValid() && (Activities.IsEmpty() || Next!=Activities.Last() ||
+            (After.IsValid() && Next.ToString()<=After.ToString())))
+        { Error=TEXT("Activity reservation discovery did not advance."); return false; }
+        After=Next;
+    } while (After.IsValid());
     TArray<FOGEntityId> Projects;
     if (!Store.ListEntityIdsByKind(TEXT("project"),Projects,Error)) return false;
     for (const auto& ProjectId:Projects)
