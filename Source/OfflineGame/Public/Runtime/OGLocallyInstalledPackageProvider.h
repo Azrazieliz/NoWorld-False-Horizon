@@ -91,6 +91,17 @@ public:
     static bool PrepareStorageMove(const FOGContentPackageRecord& Package,
         const FString& Destination, const FString& DestinationRoot,
         FOGOptionalPackageStorageReceiptMove& OutMove, FString& OutError);
+    static bool CheckStorageMovePaths(const FOGContentPackageRecord& Package,
+        const FString& Destination,const FString& DestinationRoot,FString& Error);
+    /** Reuse only the other exact location of an already-published native
+     * transition, never an arbitrary occupied storage destination. */
+    static bool IsInterruptedMoveTarget(const FOGContentPackageRecord& Package,
+        const FString& Destination,const FString& DestinationRoot);
+    /** Verify current authority, exact managed path and bytes immediately
+     * before removing the unselected side of a storage operation. */
+    static bool VerifyStorageRetirement(IOGWorldStore& Store,const FOGContentPackageRecord& Selected,
+        const FString& Retiring,const FString& RetiringRoot,
+        const FOGOptionalPackageStorageReceiptMove* CommittedMove,FString& Error);
     static bool PublishStorageMove(const FOGOptionalPackageStorageReceiptMove& Move, FString& OutError);
     /** Narrow receipt to the committed destination before deleting original bytes. */
     static bool FinalizeStorageMove(const FOGOptionalPackageStorageReceiptMove& Move,FString& OutError);

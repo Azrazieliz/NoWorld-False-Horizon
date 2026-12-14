@@ -340,6 +340,9 @@ bool FOGPackageManagerService::MovePackageStorage(
         OutError = TEXT("Package install location no longer exists.");
         return false;
     }
+    if (ExpectedSource && (!bSourceFile || bSourceDirectory))
+    { OutError=TEXT("Verified native package storage requires a single managed archive."); return false; }
+    const FOGContentPackageRecord OriginalSelection=Package;
 
     const FString SourcePath = FPaths::ConvertRelativePathToFull(Package.InstallUri);
     FString Leaf =
@@ -351,16 +354,21 @@ bool FOGPackageManagerService::MovePackageStorage(
 
     const FString DestinationPath = FPaths::ConvertRelativePathToFull(
         FPaths::Combine(DestinationRoot, Leaf));
+    if (ExpectedSource && !FOGLocallyInstalledPackageProvider::CheckStorageMovePaths(
+        Package,DestinationPath,DestinationRoot,OutError)) return false;
     if (FPaths::IsSamePath(SourcePath, DestinationPath))
     {
         OutNewInstallUri = Package.InstallUri;
         return true;
     }
 
-    // Never merge into or replace an existing destination. A directory cannot
-    // be copied into itself (or an ancestor that would subsequently be deleted).
-    if (FileManager.FileExists(*DestinationPath) ||
-        FileManager.DirectoryExists(*DestinationPath))
+    // An interruption after receipt publication but before canonical commit
+    // leaves a known second file. Reuse it only under that native transition;
+    // never merge with or overwrite an unrelated occupied destination.
+    const bool bOccupied=FileManager.FileExists(*DestinationPath);
+    const bool bReusingTransition=bOccupied && bSourceFile && ExpectedSource &&
+        FOGLocallyInstalledPackageProvider::IsInterruptedMoveTarget(Package,DestinationPath,DestinationRoot);
+    if ((bOccupied && !bReusingTransition) || FileManager.DirectoryExists(*DestinationPath))
     {
         OutError = TEXT("Package move destination already exists; existing files were preserved.");
         return false;
@@ -380,6 +388,17 @@ bool FOGPackageManagerService::MovePackageStorage(
 
     const auto RemoveOwnedCopy = [&]()
     {
+        if (bReusingTransition) return; // It predates this attempt, even on rollback.
+        if (ExpectedSource && bSourceFile && FileManager.FileExists(*DestinationPath))
+        {
+            FString Failure;
+            if (!FOGLocallyInstalledPackageProvider::VerifyStorageRetirement(Store,OriginalSelection,
+                DestinationPath,DestinationRoot,nullptr,Failure))
+            {
+                OutError+=TEXT(" Both locations retained because cleanup authority was uncertain: ")+Failure;
+                return;
+            }
+        }
         const bool bRemoved = bSourceFile
             ? (!FileManager.FileExists(*DestinationPath) ||
                PlatformFile.DeleteFile(*DestinationPath))
@@ -395,9 +414,9 @@ bool FOGPackageManagerService::MovePackageStorage(
 
     // Keep original storage untouched until a byte-verified copy is accepted by
     // the canonical store. Copy failure must never strand its old install URI.
-    const bool bCopied = bSourceFile
+    const bool bCopied = bReusingTransition || (bSourceFile
         ? FileManager.Copy(*DestinationPath, *SourcePath, false, false) == COPY_OK
-        : PlatformFile.CopyDirectoryTree(*DestinationPath, *SourcePath, false);
+        : PlatformFile.CopyDirectoryTree(*DestinationPath, *SourcePath, false));
     if (!bCopied)
     {
         // A failed copy may also mean another writer acquired the destination
@@ -469,8 +488,12 @@ bool FOGPackageManagerService::MovePackageStorage(
     // this existing storage operation; legacy/unreceipted packages gain no installation trust.
     FOGOptionalPackageStorageReceiptMove ReceiptMove;
     if (!FOGLocallyInstalledPackageProvider::PrepareStorageMove(
-            Package, DestinationPath, FPaths::ConvertRelativePathToFull(DestinationRoot), ReceiptMove, OutError))
+            Package, DestinationPath, FPaths::ConvertRelativePathToFull(DestinationRoot), ReceiptMove, OutError) ||
+        (ExpectedSource && ReceiptMove.ReceiptFilename.IsEmpty()) ||
+        (bReusingTransition && !FOGLocallyInstalledPackageProvider::IsInterruptedMoveTarget(
+            Package,DestinationPath,DestinationRoot)))
     {
+        if (OutError.IsEmpty()) OutError=TEXT("The native relocation receipt no longer matches both files.");
         RemoveOwnedCopy();
         return false;
     }
@@ -517,6 +540,19 @@ bool FOGPackageManagerService::MovePackageStorage(
     {
         OutError=TEXT("Package destination committed; transitional receipt and original bytes retained: ")+FinalizeError;
         return false;
+    }
+    if (!ReceiptMove.ReceiptFilename.IsEmpty())
+    {
+        FOGContentPackageRecord Committed;
+        bool bCommitted=false;
+        if (!Store.TryReadContentPackageRecord(PackageId,bCommitted,Committed,FinalizeError) || !bCommitted ||
+            !MatchesStorageSource(Package,Committed) ||
+            !FOGLocallyInstalledPackageProvider::VerifyStorageRetirement(
+                Store,Committed,SourcePath,FString(),&ReceiptMove,FinalizeError))
+        {
+            OutError=TEXT("Storage selection committed; both copies retained because retirement was not verified. ")+FinalizeError;
+            return false;
+        }
     }
     const bool bRemovedOriginal = bSourceFile
         ? PlatformFile.DeleteFile(*SourcePath)

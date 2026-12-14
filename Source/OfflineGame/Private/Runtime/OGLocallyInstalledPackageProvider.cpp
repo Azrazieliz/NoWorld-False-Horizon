@@ -13,6 +13,7 @@
 #include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
+#include "GenericPlatform/GenericPlatformFile.h"
 #include "IPlatformCrypto.h"
 #include "IPlatformFilePak.h"
 #include "Misc/FileHelper.h"
@@ -28,6 +29,9 @@
 #include "UObject/GarbageCollection.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
+#if PLATFORM_ANDROID
+#include <cstdio>
+#endif
 
 
 namespace
@@ -218,11 +222,35 @@ FString SerializeReceipt(const TSharedPtr<FJsonObject>& Object)
 bool WriteReceipt(const FString& Filename,const FString& Json,FString& Error,bool bAllowReplace=true)
 {
     IFileManager& Files = IFileManager::Get();
-    if (!Files.MakeDirectory(*FPaths::GetPath(Filename), true))
+    const FString Folder=FPaths::GetPath(Filename);
+    if ((!Files.MakeDirectory(*Folder,true) && !Files.DirectoryExists(*Folder)) || Json.IsEmpty())
     { Error = TEXT("Cannot create the native receipt directory."); return false; }
     const FString Temp = Filename + TEXT(".") + FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".tmp");
-    if (!FFileHelper::SaveStringToFile(Json, *Temp, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ||
-        !Files.Move(*Filename, *Temp, bAllowReplace, true))
+    const FTCHARToUTF8 Bytes(*Json);
+    if (!SafePath(Temp,Folder,Error) || !SafePath(Filename,Folder,Error) || Files.FileExists(*Temp)) return false;
+    TUniquePtr<IFileHandle> File(FPlatformFileManager::Get().GetPlatformFile().OpenWrite(*Temp));
+    const bool bWritten=File && File->Write(reinterpret_cast<const uint8*>(Bytes.Get()),Bytes.Length()) && File->Flush(true);
+    File.Reset();
+    FString RoundTrip;
+    if (!bWritten || !FFileHelper::LoadFileToString(RoundTrip,*Temp) || !RoundTrip.Equals(Json,ESearchCase::CaseSensitive))
+    { Files.Delete(*Temp); Error=TEXT("Cannot flush and verify the native installation receipt."); return false; }
+    bool bPublished=false;
+#if PLATFORM_ANDROID
+    // Replacement through a generic delete-then-move can lose both receipt
+    // states on process death. Replace the closed, synced sibling atomically.
+    if (bAllowReplace)
+    {
+        const FString From=Files.ConvertToAbsolutePathForExternalAppForWrite(*Temp);
+        const FString To=Files.ConvertToAbsolutePathForExternalAppForWrite(*Filename);
+        bPublished=!From.IsEmpty() && !To.IsEmpty() && From!=To && FPaths::GetPath(From)==FPaths::GetPath(To) &&
+            std::rename(TCHAR_TO_UTF8(*From),TCHAR_TO_UTF8(*To))==0;
+    }
+    else
+#endif
+    {
+        bPublished=Files.Move(*Filename,*Temp,bAllowReplace,true);
+    }
+    if (!bPublished)
     { Files.Delete(*Temp); Error = TEXT("Cannot publish the native installation receipt."); return false; }
     return true;
 }
@@ -1591,6 +1619,88 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     return true;
 }
 
+bool FOGLocallyInstalledPackageProvider::CheckStorageMovePaths(const FOGContentPackageRecord& Package,
+    const FString& Destination,const FString& DestinationRoot,FString& Error)
+{
+    TSharedPtr<FJsonObject> Source;
+    FString Raw;
+    if (!ReadReceipt(DefaultRoot(),Package,Source,Raw,Error) ||
+        !Source->GetStringField(TEXT("path")).Equals(Normalize(Package.InstallUri),ESearchCase::CaseSensitive) ||
+        !SafePath(Destination,DestinationRoot,Error) || IsMountedNativePakPath(Normalize(Package.InstallUri)) ||
+        IsMountedNativePakPath(Normalize(Destination)))
+    { if (Error.IsEmpty()) Error=TEXT("Cannot authorize both managed paths for relocation."); return false; }
+    return true;
+}
+
+bool FOGLocallyInstalledPackageProvider::IsInterruptedMoveTarget(const FOGContentPackageRecord& Package,
+    const FString& Destination,const FString& DestinationRoot)
+{
+    const FString Root=DefaultRoot();
+    FOGContentPackageRecord Alternate=Package;
+    Alternate.InstallUri=Normalize(Destination);
+    if (Alternate.InstallUri.IsEmpty() || FPaths::IsSamePath(Alternate.InstallUri,Normalize(Package.InstallUri)) ||
+        IsMountedNativePakPath(Alternate.InstallUri)) return false;
+    TSharedPtr<FJsonObject> Selected,Other;
+    FString First,Second,RawFirst,RawSecond,Failure;
+    // Both locations must independently resolve under the exact same native
+    // receipt. Equal bytes alone never establish an occupied target as ours.
+    return ReadReceipt(Root,Package,Selected,First,Failure,&RawFirst) &&
+        ReadReceipt(Root,Alternate,Other,Second,Failure,&RawSecond) &&
+        RawFirst.Equals(RawSecond,ESearchCase::CaseSensitive) &&
+        Selected->GetStringField(TEXT("path")).Equals(Normalize(Package.InstallUri),ESearchCase::CaseSensitive) &&
+        Other->GetStringField(TEXT("path")).Equals(Alternate.InstallUri,ESearchCase::CaseSensitive) &&
+        Other->GetStringField(TEXT("managed_root")).Equals(Normalize(DestinationRoot),ESearchCase::CaseSensitive);
+}
+
+bool FOGLocallyInstalledPackageProvider::VerifyStorageRetirement(IOGWorldStore& Store,
+    const FOGContentPackageRecord& Selected,const FString& Retiring,const FString& RetiringRoot,
+    const FOGOptionalPackageStorageReceiptMove* CommittedMove,FString& Error)
+{
+    Error.Reset();
+    const FString Root=DefaultRoot(),Old=Normalize(Retiring),Current=Normalize(Selected.InstallUri);
+    if (!IsInGameThread() || Store.IsWriteTransactionActive() || Selected.bActivated || Old.IsEmpty() ||
+        Current.IsEmpty() || FPaths::IsSamePath(Current,Old) || IsMountedNativePakPath(Old))
+    { Error=TEXT("Cannot establish independent storage candidates for cleanup."); return false; }
+
+    FString ManagedRoot=Normalize(RetiringRoot);
+    if (CommittedMove)
+    {
+        TSharedPtr<FJsonObject> Transition;
+        FString Recorded;
+        if (!CommittedMove->ReceiptFilename.Equals(ReceiptFile(Root,Selected),ESearchCase::CaseSensitive) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(CommittedMove->TransitionJson),Transition) || !Transition ||
+            !Transition->TryGetStringField(TEXT("move_previous_path"),Recorded) || !Recorded.Equals(Old,ESearchCase::CaseSensitive) ||
+            !Transition->TryGetStringField(TEXT("move_previous_root"),ManagedRoot))
+        { Error=TEXT("Cannot prove the prior managed storage identity."); return false; }
+    }
+    if (!SafePath(Old,ManagedRoot,Error)) return false;
+
+    // Re-open the selected installation through the exact native receipt,
+    // current DB, dependency records, indexed Pak and signed artifact digest.
+    // Also require that the publication we intend to keep has not changed.
+    FOGLocallyInstalledPackageProvider Provider;
+    FString Verified,Stable,Raw;
+    TSharedPtr<FJsonObject> Receipt;
+    if (!Provider.ResolveVerifiedInstalledFile(Store,Selected,Verified,Error) ||
+        !Verified.Equals(Current,ESearchCase::CaseSensitive) ||
+        !ReadReceipt(Root,Selected,Receipt,Stable,Error,&Raw) ||
+        (CommittedMove && !Raw.Equals(CommittedMove->DestinationJson,ESearchCase::CaseSensitive)))
+    { if (Error.IsEmpty()) Error=TEXT("The retained installation changed before cleanup."); return false; }
+    if (!CommittedMove)
+    {
+        // A failed operation may have refilled a previously missing fallback
+        // location. A still-authorized candidate is not abandoned scratch.
+        FOGContentPackageRecord Candidate=Selected; Candidate.InstallUri=Old;
+        if (HasNativeReceipt(Root,Candidate))
+        { Error=TEXT("The alternate path is retained by an existing installation receipt."); return false; }
+    }
+    FString Hash;
+    if (!HashFileSha256(Old,Hash,Error) || !Selected.ContentHash.Equals(TEXT("sha256:")+Hash,ESearchCase::CaseSensitive) ||
+        !SafePath(Old,ManagedRoot,Error) || IsMountedNativePakPath(Old))
+    { if (Error.IsEmpty()) Error=TEXT("The old storage copy changed; it was not removed."); return false; }
+    return true;
+}
+
 bool FOGLocallyInstalledPackageProvider::PrepareStorageMove(const FOGContentPackageRecord& Package,
     const FString& Destination, const FString& DestinationRoot, FOGOptionalPackageStorageReceiptMove& Move, FString& Error)
 {
@@ -1600,6 +1710,8 @@ bool FOGLocallyInstalledPackageProvider::PrepareStorageMove(const FOGContentPack
     if (!IFileManager::Get().FileExists(*ReceiptFilename)) return true; // Preserve legacy storage behavior without minting trust.
     TSharedPtr<FJsonObject> Receipt; FString Json,RawReceipt;
     if (!ReadReceipt(Root, Package, Receipt, Json, Error,&RawReceipt) || !SafePath(Destination, DestinationRoot, Error)) return false;
+    if (IsMountedNativePakPath(Normalize(Destination)))
+    { Error=TEXT("The proposed destination belongs to a mounted revision."); return false; }
     FOGOptionalPackageContainer Container;
     Container.Filename = Normalize(Package.InstallUri);
     if (FPakPlatformFile* Backend = PakBackend())

@@ -1212,6 +1212,22 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
             TEXT("OfflineGame"),TEXT("Packages"));
         FString NewUri;
         bOk=Core->MoveInstalledPackageStorage(Id,Root,FName(bManaged?TEXT("managed_external"):TEXT("local_hot")),NewUri,Error);
+        if (!bOk && !NewUri.IsEmpty())
+        {
+            // A committed selection with deferred cleanup is not a rejected
+            // move. Read the actual native selection before describing it.
+            FString Verified,Failure;
+            FOGContentPackageRecord Selected;
+            const bool bConfirmed=Core->ResolveInstalledPackageFile(Id,Verified,Failure,&Selected) &&
+                Verified.Equals(NewUri,ESearchCase::CaseSensitive) && Selected.Version==Current.Version &&
+                Selected.ManifestJson.Equals(Current.ManifestJson,ESearchCase::CaseSensitive) &&
+                Selected.ContentHash.Equals(Current.ContentHash,ESearchCase::CaseSensitive);
+            ClearContentPackageReview();
+            ContentPackageFeedback=bConfirmed?
+                TEXT("The new storage location is verified. Old-file cleanup is incomplete. Keep both copies for now."):
+                TEXT("The storage selection changed but couldn’t be confirmed. Keep both copies and recheck this content.");
+            RefreshContentPackages(); return;
+        }
     }
 #if PLATFORM_ANDROID
     else if (Verb==TEXT("archive") && !Current.bActivated)

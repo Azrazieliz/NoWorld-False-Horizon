@@ -646,13 +646,18 @@ bool UOGGameCoreSubsystem::MoveInstalledPackageStorage(const FOGContentId& Id,co
     FString VerifiedPath;
     FOGContentPackageRecord Record;
     if (!ResolveInstalledPackageFile(Id,VerifiedPath,Error,&Record)) return false;
-    if (DestinationRoot.IsEmpty() || DestinationStorageClass.IsNone())
+    const bool bManaged=DestinationStorageClass==FName(TEXT("managed_external"));
+    const FString ApprovedRoot=FPaths::ConvertRelativePathToFull(FPaths::Combine(
+        bManaged?FPaths::ProjectPersistentDownloadDir():FPaths::ProjectSavedDir(),TEXT("OfflineGame"),TEXT("Packages")));
+    if (DestinationRoot.IsEmpty() || ApprovedRoot.IsEmpty() ||
+        (!bManaged && DestinationStorageClass!=FName(TEXT("local_hot"))) ||
+        !FPaths::IsSamePath(ApprovedRoot,FPaths::ConvertRelativePathToFull(DestinationRoot)))
     { Error=TEXT("Choose a managed package destination."); return false; }
     if (!OptionalPackageHost->RetireInactive(Id,Error)) return false;
     // Installers intentionally use content.pak for every artifact. Allocate a
     // package/revision-specific directory so independent artifacts cannot collide.
     const FString ArtifactKey=Id.ToString()+TEXT("|")+FString::FromInt(Record.Version)+TEXT("|")+Record.ContentHash;
-    const FString ArtifactRoot=FPaths::Combine(DestinationRoot,TEXT("Artifacts"),FMD5::HashAnsiString(*ArtifactKey));
+    const FString ArtifactRoot=FPaths::Combine(ApprovedRoot,TEXT("Artifacts"),FMD5::HashAnsiString(*ArtifactKey));
     return FOGPackageManagerService(*WorldStore).MovePackageStorage(Id,ArtifactRoot,DestinationStorageClass,NewUri,Error,&Record);
 }
 
