@@ -154,7 +154,7 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
         Unmet = TEXT("The destination is no longer secured.");
         return true;
     }
-    const auto* Library = UOGDefinitionLibrary::Get();
+    auto* Library = UOGDefinitionLibrary::Get();
     const auto* Rule = Library ? Cast<UOGEcologyHarvestDefinition>(
         Library->Resolve(UOGEcologyHarvestDefinition::SystemId(), Destination.HarvestRule)) : nullptr;
     FString RuleError; FOGEntityId ExactDestination;

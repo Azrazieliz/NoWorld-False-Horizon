@@ -1,4 +1,6 @@
 """Shared source contract for real skeletal and motion import, without Editor side effects."""
+import hashlib
+import json
 import math
 import re
 from pathlib import Path
@@ -155,3 +157,177 @@ def validate_motion_settings(row):
         distinct_names(settings['expected_bone_tracks'], 'Expected animated bone tracks')
         require(settings['import_bone_tracks'] or not settings['expected_bone_tracks'],
                 'Disabled bone import cannot claim animated bone tracks')
+
+
+# Engine-native mobile production. The profile belongs to the exact source
+# operation, not a filename convention or an in-game quality heuristic.
+ANDROID_TYPES = ('StaticMesh', 'SkeletalMesh', 'Texture2D')
+
+
+def exact_count(n, minimum=0):
+    return type(n) is int and minimum <= n <= 2147483647
+
+
+def real(n):
+    return type(n) in (float, int) and abs(n) <= 3.402823466e38 and math.isfinite(n)
+
+
+def same_json(a, b):
+    # Python equates True with 1. A recorded native readback cannot.
+    return json.dumps(a, allow_nan=False, sort_keys=True) == json.dumps(b, allow_nan=False, sort_keys=True)
+
+
+def three(values):
+    return isinstance(values, list) and len(values) == 3 and all(real(n) for n in values)
+
+
+def stable_key(value):
+    return isinstance(value, str) and re.fullmatch(r'[a-z0-9_./-]+:[a-z0-9_./-]+', value)
+
+
+def validate_android_plan(plan):
+    assets = plan['assets']
+    if not any('android' in row for row in assets):
+        return  # Historical native source plans are not retroactively optimized.
+    for row in assets:
+        require(('android' in row) == (row['kind'] in ANDROID_TYPES),
+                'Every mesh and texture in this profiled production must have an explicit Android disposition')
+        if 'android' in row:
+            validate_android_profile(row)
+
+
+def validate_android_profile(row):
+    profile, kind, settings = row['android'], row['kind'], row['settings']
+    common = {'schema', 'profile', 'usage'}
+    require(isinstance(profile, dict) and profile.get('schema') == 'noworld.android-native-profile/1' and
+            stable_key(profile['profile']) and stable_key(profile['usage']) and kind in ANDROID_TYPES,
+            'A profiled asset needs an exact native mobile profile and usage key')
+    if kind == 'Texture2D':
+        require(set(profile) == common | {'max_edge', 'stream_mips'} and
+                exact_count(profile['max_edge'], 1) and not (profile['max_edge'] & (profile['max_edge'] - 1)) and
+                type(profile['stream_mips']) is bool and type(settings['srgb']) is bool and
+                all(isinstance(settings[field], str) and re.fullmatch('[A-Z][A-Z0-9_]*', settings[field])
+                    for field in ('mip_gen_settings', 'compression_settings', 'lod_group')),
+                'Android texture delivery requires a power-of-two edge, explicit mip, compression and color policy')
+        require(not profile['stream_mips'] or settings['mip_gen_settings'] != 'TMGS_NO_MIPMAPS',
+                'Streaming texture cannot keep a no-mipmap policy')
+        return
+    static = kind == 'StaticMesh'
+    required = common | {'lod_source', 'lods', 'bounds_cm', 'slot_names'}
+    if static:
+        required |= {'collision', 'lighting'}
+    require(set(profile) == required and profile['lod_source'] in ('authored', 'native_reduction') and
+            isinstance(profile['lods'], list) and profile['lods'], 'Explicit geometry and LOD strategy required')
+    bounds = profile['bounds_cm']
+    require(isinstance(bounds, dict) and set(bounds) == {'center', 'extent', 'tolerance'} and
+            three(bounds['center']) and three(bounds['extent']) and min(bounds['extent']) >= 0 and
+            max(bounds['extent']) > 0 and real(bounds['tolerance']) and 0 <= bounds['tolerance'] < max(bounds['extent']),
+            'Expected mesh bounds relative to its local pivot must be in native centimeters')
+    distinct_names(profile['slot_names'], 'Authored material slots')
+    require(len(profile['slot_names']) == len(settings['material_slots']) > 0, 'Material slots need exact named bindings')
+    for path in settings['material_slots']:
+        object_path(path)
+    require(type(settings['import_mesh_lods']) is bool, 'Whether to import original LODs must be explicit')
+    reducing = profile['lod_source'] == 'native_reduction'
+    if reducing:
+        require(not settings['import_mesh_lods'] and len(profile['lods']) > 1 and
+                (static or not settings['expected_morph_targets']),
+                'Native reduction cannot replace source LODs or assume facial correspondence; supply authored LODs')
+    elif len(profile['lods']) > 1:
+        require(settings['import_mesh_lods'], 'Authored LODs require the source LOD import setting')
+    fields = {'max_vertices', 'max_sections'}
+    if static:
+        fields |= {'max_triangles', 'screen_size'}
+        if reducing:
+            fields.add('triangle_ratio')
+        collision = profile['collision']
+        require(isinstance(collision, dict) and set(collision) == {'simple_shapes', 'convex_hulls', 'trace'} and
+                exact_count(collision['simple_shapes']) and exact_count(collision['convex_hulls']) and
+                isinstance(collision['trace'], str) and re.fullmatch('CTF_[A-Z0-9_]+', collision['trace']),
+                'Collision must describe source-owned native shapes, convex hulls and trace policy')
+        lighting = profile['lighting']
+        require(isinstance(lighting, dict) and (lighting == {'mode': 'dynamic'} or
+                (set(lighting) == {'mode', 'uv_channel', 'lightmap_size'} and
+                 lighting['mode'] in ('baked', 'hybrid') and exact_count(lighting['uv_channel']) and
+                 exact_count(lighting['lightmap_size'], 1) and
+                 not (lighting['lightmap_size'] & (lighting['lightmap_size'] - 1)))),
+                'Static mesh requires an explicit lighting and lightmap export policy')
+    previous = None
+    for level in profile['lods']:
+        require(isinstance(level, dict) and set(level) == fields and
+                all(exact_count(level[n], 1) for n in fields if n.startswith('max_')),
+                'Each LOD needs exact positive geometry and section budgets')
+        if static:
+            for field in (('screen_size', 'triangle_ratio') if reducing else ('screen_size',)):
+                require(real(level[field]) and 0 < level[field] <= 1 and
+                        (level[field] < previous[field] if previous else level[field] == 1),
+                        'LOD screen thresholds and retained triangle fractions must descend from 1')
+        previous = level
+
+
+def android_key(row, asset):
+    # A renamed or rebound output, different original, re-export, changed
+    # reduction plan or settings must never inherit an old measurement.
+    data = {'asset': asset, 'kind': row['kind'], 'settings': row['settings'], 'profile': row['android'],
+            'source': row['source'], 'conversion': row.get('conversion'), 'platform': 'Android_ASTC'}
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+                                     allow_nan=False).encode('utf-8')).hexdigest()
+
+
+def verify_android_output(row, asset, observed):
+    if 'android' not in row:
+        require(observed is None, 'Unprofiled output cannot claim mobile resource evidence')
+        return
+    validate_android_profile(row)
+    profile, settings, kind = row['android'], row['settings'], row['kind']
+    require(isinstance(observed, dict) and observed.get('request_sha256') == android_key(row, asset) and
+            observed.get('schema') == 'noworld.android-native-observation/1' and
+            observed.get('cooked') is False and observed.get('device_measured') is False,
+            'Mobile resource evidence is missing or belongs to another operation')
+    if kind == 'Texture2D':
+        require(exact_count(observed['width'], 1) and exact_count(observed['height'], 1) and
+                exact_count(observed['max_edge'], 1) and observed['max_edge'] == profile['max_edge'] and
+                observed['stream_mips'] is profile['stream_mips'] and observed['srgb'] is settings['srgb'] and
+                all(observed[key] == settings[key] for key in ('mip_gen_settings', 'compression_settings', 'lod_group')),
+                'Texture import did not preserve the intended Android export policy')
+        return
+    bounds = profile['bounds_cm']
+    require(three(observed['center_cm']) and three(observed['extent_cm']) and min(observed['extent_cm']) >= 0 and
+            max(observed['extent_cm']) > 0 and all(abs(a - b) <= bounds['tolerance']
+                for field in ('center', 'extent') for a, b in zip(bounds[field], observed[field + '_cm'])),
+            'Imported bounds are inconsistent with the authored dimensions, origin or pivot')
+    require(profile['slot_names'] == observed['slot_names'] and settings['material_slots'] == observed['material_slots'],
+            'Native material order or sharing changed')
+    static = kind == 'StaticMesh'
+    if static:
+        require(observed['collision'] == profile['collision'] and
+                all(exact_count(observed['collision'][key]) for key in ('simple_shapes', 'convex_hulls')),
+                'Native collision proxy evidence differs from the original application contract')
+        require(same_json(observed['lighting'], profile['lighting']), 'Native lightmap assignment changed')
+    else:
+        require(observed['physics_asset'] == settings['physics_asset'], 'Skeletal collision reference changed')
+    levels = observed['lods']
+    require(isinstance(levels, list) and len(levels) == len(profile['lods']) and
+            same_json(levels[0], observed['retained_base']), 'LOD processing changed or lost original geometry metrics')
+    previous = None
+    for level, request in zip(levels, profile['lods']):
+        require(exact_count(level['vertices'], 1) and level['vertices'] <= request['max_vertices'] and
+                exact_count(level['sections'], 1) and level['sections'] <= request['max_sections'] and
+                isinstance(level['section_slots'], list) and len(level['section_slots']) == level['sections'] and
+                all(exact_count(n) and n < len(settings['material_slots']) for n in level['section_slots']),
+                'Native LOD exceeded its geometry or section budget, or lost its material assignments')
+        if static:
+            require(exact_count(level['triangles'], 1) and level['triangles'] <= request['max_triangles'] and
+                    exact_count(level['uv_channels']) and
+                    (profile['lighting']['mode'] == 'dynamic' or level['uv_channels'] > profile['lighting']['uv_channel']),
+                    'Native LOD exceeded its triangle budget or lacks the declared lightmap UV channel')
+        if previous:
+            measure = 'triangles' if static else 'vertices'
+            require(level[measure] < previous[measure], 'LOD must actually reduce geometric work')
+        previous = level
+    if static:
+        sizes = observed['screen_sizes']
+        require(isinstance(sizes, list) and len(sizes) == len(levels) and
+                all(real(s) and 0 < s <= 1 and math.isclose(s, level['screen_size'], rel_tol=2**-21, abs_tol=0.0)
+                    for s, level in zip(sizes, profile['lods'])) and
+                all(b < a for a, b in zip(sizes, sizes[1:])), 'LOD screen transitions changed on native readback')

@@ -229,7 +229,7 @@ UOGEcologyHarvestDefinition* UOGEcologyHarvestComponent::FindDefinition(const FH
     if (!Provider->ResolveEcologyHit(Hit,Source,Error)) return nullptr;
     const auto* Instances = Cast<UStaticMeshComponent>(Hit.GetComponent());
     if (!Instances || !Instances->GetStaticMesh()) return nullptr;
-    const auto* Library = UOGDefinitionLibrary::Get();
+    auto* Library = UOGDefinitionLibrary::Get();
     if (!Library) return nullptr;
     TArray<UDataAsset*> Definitions;
     Library->List(UOGEcologyHarvestDefinition::SystemId(), UOGEcologyHarvestDefinition::StaticClass(), Definitions);

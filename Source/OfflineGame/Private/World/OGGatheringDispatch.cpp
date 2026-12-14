@@ -67,7 +67,7 @@ bool ReadEcology(const FJsonObject& Plan, FOGDispatchEcologySource& Ecology, con
 
 const UOGEcologyHarvestDefinition* FindEcologyRule(const FOGContentId& Id)
 {
-    const auto* Library = UOGDefinitionLibrary::Get();
+    auto* Library = UOGDefinitionLibrary::Get();
     return Library ? Cast<UOGEcologyHarvestDefinition>(Library->Resolve(UOGEcologyHarvestDefinition::SystemId(), Id)) : nullptr;
 }
 

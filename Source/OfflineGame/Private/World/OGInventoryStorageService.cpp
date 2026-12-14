@@ -17,7 +17,7 @@ const FName StorageMoveEvent(TEXT("inventory.storage_moved"));
 
 const UOGInventoryStorageDefinition* ResolveStorage(const FOGInventoryContainerRecord& Row)
 {
-    const auto* Library=UOGDefinitionLibrary::Get();
+    auto* Library=UOGDefinitionLibrary::Get();
     const auto* Definition=Library?Cast<UOGInventoryStorageDefinition>(
         Library->Resolve(TEXT("inventory_storage"),Row.ContainerTypeId)):nullptr;
     FString Error;
@@ -307,7 +307,7 @@ bool FOGInventoryStorageService::AcquireStowedItem(const FOGEntityId& Ruler, con
     Item.ItemId=FOGEntityId::NewId();
     Item.DefinitionId=ItemDefinition; Item.OwnerEntityId=Owner;
     const FOGEntityId ItemId=Item.ItemId;
-    const auto* Library=UOGDefinitionLibrary::Get();
+    auto* Library=UOGDefinitionLibrary::Get();
     const auto* ObjectAsset=Library?Library->Resolve(TEXT("object"),ItemDefinition):nullptr;
     if (ObjectAsset)
     {

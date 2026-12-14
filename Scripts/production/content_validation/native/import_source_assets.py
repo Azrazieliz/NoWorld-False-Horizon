@@ -10,7 +10,8 @@ from pathlib import Path
 import unreal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from native_asset_contract import conversion_record, declared_outputs, validate_motion_settings, verify_converted_output
+from native_asset_contract import (android_key, conversion_record, declared_outputs, same_json, validate_android_plan,
+                                   validate_motion_settings, verify_android_output, verify_converted_output)
 from native_production_lock import claim_authorized_worker
 
 
@@ -118,6 +119,104 @@ def material_instance(source, destination, leaf, project, sources, produced):
     return instance
 
 
+def android_resource(asset, row, expected, before_save=None):
+    """Derive only the new native output. The second pass is read-only.
+
+    Measurements concern the actual imported editor object, not a purported
+    cooked stream, device residency, visual acceptance or frame-rate result.
+    """
+    profile, kind, settings = row['android'], row['kind'], row['settings']
+    derive = before_save is None
+    result = {'schema': 'noworld.android-native-observation/1', 'request_sha256': android_key(row, expected),
+              'cooked': False, 'device_measured': False}
+    if kind == 'Texture2D':
+        if derive:
+            asset.set_editor_property('max_texture_size', profile['max_edge'])
+            asset.set_editor_property('never_stream', not profile['stream_mips'])
+        require(not asset.get_editor_property('virtual_texture_streaming'),
+                'A virtual texture needs a separate residency and tile contract')
+        result.update(width=asset.blueprint_get_size_x(), height=asset.blueprint_get_size_y(),
+                      max_edge=asset.get_editor_property('max_texture_size'),
+                      stream_mips=not asset.get_editor_property('never_stream'),
+                      srgb=asset.get_editor_property('srgb'))
+        for field, enum_type in (('compression_settings', unreal.TextureCompressionSettings),
+                                 ('lod_group', unreal.TextureGroup), ('mip_gen_settings', unreal.TextureMipGenSettings)):
+            require(asset.get_editor_property(field) == enum(enum_type, settings[field]),
+                    'Texture delivery setting changed: ' + field)
+            result[field] = settings[field]
+    else:
+        measure_geometry(asset, row, result, before_save)
+    verify_android_output(row, expected, result)
+    if not derive:
+        require(same_json(before_save, result), 'Native save changed the measured Android resource')
+    return result
+
+
+def measure_geometry(asset, row, result, before_save):
+    profile, settings = row['android'], row['settings']
+    static = row['kind'] == 'StaticMesh'
+    tools = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem if static else unreal.SkeletalMeshEditorSubsystem)
+    require(tools is not None, 'The native mesh editor subsystem is unavailable')
+
+    def level(index):
+        sections = asset.get_num_sections(index) if static else tools.get_num_sections(asset, index)
+        measured = {'vertices': asset.get_num_vertices(index) if static else tools.get_num_verts(asset, index),
+                    'sections': sections,
+                    'section_slots': [tools.get_lod_material_slot(asset, index, section) for section in range(sections)]}
+        if static:
+            measured.update(triangles=asset.get_num_triangles(index), uv_channels=tools.get_num_uv_channels(asset, index))
+        return measured
+
+    require(tools.get_lod_count(asset) > 0, 'No source geometry was imported')
+    result['retained_base'] = level(0) if before_save is None else before_save['retained_base']
+    lods = profile['lods']
+    if before_save is None and profile['lod_source'] == 'native_reduction':
+        require(tools.get_lod_count(asset) == 1, 'Cannot overwrite an authored LOD chain')
+        if static:
+            reductions = [unreal.StaticMeshReductionSettings(percent_triangles=spec['triangle_ratio'],
+                                                             screen_size=spec['screen_size']) for spec in lods]
+            options = unreal.StaticMeshReductionOptions(auto_compute_lod_screen_size=False,
+                                                        reduction_settings=reductions)
+            require(tools.set_lods(asset, options) > 0 and tools.get_lod_count(asset) == len(lods) and
+                    tools.set_lod_screen_sizes(asset, [spec['screen_size'] for spec in lods]),
+                    'Native static mesh LOD generation did not complete as requested')
+        else:
+            # Do not regenerate imported geometry or the original base.
+            require(tools.regenerate_lod(asset, len(lods), False, False),
+                    'Native skeletal mesh LOD generation did not complete')
+    if static:
+        lighting = profile['lighting']
+        result['lighting'] = {'mode': lighting['mode']}
+        if lighting['mode'] != 'dynamic':
+            if before_save is None:
+                asset.set_editor_property('light_map_coordinate_index', lighting['uv_channel'])
+                asset.set_editor_property('light_map_resolution', lighting['lightmap_size'])
+            result['lighting'].update(uv_channel=asset.get_editor_property('light_map_coordinate_index'),
+                                      lightmap_size=asset.get_editor_property('light_map_resolution'))
+        body = asset.get_editor_property('body_setup')
+        trace = profile['collision']['trace']
+        require(body and body.get_editor_property('collision_trace_flag') == enum(unreal.CollisionTraceFlag, trace),
+                'Imported collision behavior must match the declared trace policy')
+        result['collision'] = {'simple_shapes': tools.get_simple_collision_count(asset),
+                               'convex_hulls': tools.get_convex_collision_count(asset), 'trace': trace}
+        result['screen_sizes'] = list(tools.get_lod_screen_sizes(asset))
+        require(asset.get_num_lods() == len(lods), 'Native static mesh LOD data is incomplete')
+    else:
+        physics = asset.get_editor_property('physics_asset')
+        result['physics_asset'] = physics.get_path_name() if physics else None
+        require(sorted(str(name).casefold() for name in asset.get_all_morph_target_names()) ==
+                sorted(name.casefold() for name in settings['expected_morph_targets']),
+                'Native mesh processing changed the source morph bindings')
+    require(tools.get_lod_count(asset) == len(lods), 'Imported LOD count differs from the declared strategy')
+    result['lods'] = [level(index) for index in range(len(lods))]
+    slots = list(asset.get_editor_property('static_materials' if static else 'materials'))
+    result['slot_names'] = [str(slot.get_editor_property('imported_material_slot_name')) for slot in slots]
+    result['material_slots'] = [slot.get_editor_property('material_interface').get_path_name() for slot in slots]
+    bounds = asset.get_bounds() if static else asset.get_imported_bounds()
+    result['center_cm'] = [bounds.origin.x, bounds.origin.y, bounds.origin.z]
+    result['extent_cm'] = [bounds.box_extent.x, bounds.box_extent.y, bounds.box_extent.z]
+
+
 def import_one(row, scope, project, sources, produced):
     name = row['relative_path']
     require(re.fullmatch(r'[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', name), 'Invalid native output name')
@@ -132,6 +231,8 @@ def import_one(row, scope, project, sources, produced):
 
     def mark_origin(imported):
         unreal.EditorAssetLibrary.set_metadata_tag(imported, 'NoWorld.SourceSHA256', row['source']['sha256'])
+        if 'android' in row and imported.get_path_name() == expected:
+            unreal.EditorAssetLibrary.set_metadata_tag(imported, 'NoWorld.AndroidProfileSHA256', android_key(row, expected))
         if conversion:
             original = conversion['request']['original']
             unreal.EditorAssetLibrary.set_metadata_tag(imported, 'NoWorld.OriginalSourceSHA256', original['sha256'])
@@ -334,6 +435,7 @@ def import_one(row, scope, project, sources, produced):
                 'Imported animation has no actual finite sampled source data')
         evidence = {'skeleton': skeleton.get_path_name(), 'bone_tracks': tracks,
                     'duration_seconds': duration, 'sampled_frames': frames, 'sampled_keys': keys}
+    android = android_resource(asset, row, expected) if 'android' in row else None
     if conversion and kind in ('StaticMesh', 'SkeletalMesh'):
         slots = asset.get_editor_property('static_materials' if kind == 'StaticMesh' else 'materials')
         evidence['original_material_slots'] = [str(slot.get_editor_property('imported_material_slot_name'))
@@ -358,6 +460,14 @@ def import_one(row, scope, project, sources, produced):
     output = project.parent / 'Content' / (package.removeprefix('/Game/') + '.uasset')
     require(output.is_file() and not output.is_symlink(), 'Actual imported native source package is unavailable')
     result = dict(file_pin(output), asset=expected, kind=kind, source=row['source'], settings=settings)
+    if android is not None:
+        require(unreal.EditorAssetLibrary.get_metadata_tag(asset, 'NoWorld.AndroidProfileSHA256') ==
+                android['request_sha256'], 'Android production identity was lost')
+        if kind == 'SkeletalMesh':
+            require(asset.get_editor_property('skeleton') == skeleton,
+                    'Native mesh processing changed the source skeleton')
+        result['android'] = row['android']
+        result['android_observation'] = android_resource(asset, row, expected, android)
     if evidence:
         result['native_evidence'] = evidence
     if conversion:
@@ -378,6 +488,7 @@ def main():
     require(plan.get('schema') == 'noworld.native-asset-import/1' and
             re.fullmatch(r'/Game/NoWorld/Packages/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)+', plan['output_root']),
             'Invalid actual native import plan')
+    validate_android_plan(plan)
     sources = {}
     for row in plan['sources']:
         path = Path(row['path'])

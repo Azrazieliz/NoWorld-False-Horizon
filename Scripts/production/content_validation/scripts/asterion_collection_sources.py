@@ -202,14 +202,17 @@ def retain_file(source, destination, expected):
 
 def bind_asset(entry, target, exported, directory, scope, retain_json):
     kind = target['asset_class']
-    require(set(target) <= {'kind', 'asset_class', 'relative_path', 'settings', 'definition_id', 'bind', 'conversion'} and
+    require(set(target) <= {'kind', 'asset_class', 'relative_path', 'settings', 'definition_id', 'bind',
+                            'conversion', 'android'} and
             cid(target['definition_id']) and
             re.fullmatch(r'[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', target['relative_path']) and
             isinstance(target['settings'], dict), 'The native import needs an exact path and authored options')
+    asset = {'relative_path': target['relative_path'], 'kind': kind, 'settings': target['settings']}
+    if 'android' in target:
+        asset['android'] = obj(target['android'], 'native mobile delivery policy')
     if 'conversion' in target:
         pin, proof, observed = conversion.derive(entry, target, exported, directory, scope, retain_json)
-        return ({'relative_path': target['relative_path'], 'kind': kind, 'settings': target['settings'],
-                 'source': pin, 'conversion': proof}, observed)
+        return ({**asset, 'source': pin, 'conversion': proof}, observed)
     suffix = {('Texture2D', 'image/png'): '.png', ('Texture2D', 'image/jpeg'): '.jpg',
               ('SoundWave', 'audio/wav'): '.wav', ('SoundWave', 'audio/x-wav'): '.wav',
               ('MaterialInstanceConstant', 'application/json'): '.json',
@@ -221,7 +224,7 @@ def bind_asset(entry, target, exported, directory, scope, retain_json):
     if suffix == '.json':
         require(source_json(pin).get('schema') == 'noworld.material-instance/1',
                 'The retained material must be an actual native material-instance description')
-    return {'relative_path': target['relative_path'], 'kind': kind, 'settings': target['settings'], 'source': pin}, {}
+    return {**asset, 'source': pin}, {}
 
 
 def connect_asset(plan, target, asset):

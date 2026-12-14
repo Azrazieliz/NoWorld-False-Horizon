@@ -19,7 +19,8 @@ from seal_artifact_plan import publish_new_json
 
 CONTRACT_PATH = Path(__file__).resolve().parents[1] / 'native' / 'native_asset_contract.py'
 sys.path.insert(0, str(CONTRACT_PATH.parent))
-from native_asset_contract import conversion_record, declared_outputs, validate_motion_settings, verify_converted_output
+from native_asset_contract import (conversion_record, declared_outputs, same_json, validate_android_plan,
+                                   validate_motion_settings, verify_android_output, verify_converted_output)
 
 
 def read_proof(path, stamp):
@@ -64,15 +65,18 @@ def load_plan(path):
                    'SoundWave': {'.wav'}, 'StaticMesh': {'.fbx'}, 'MaterialInstanceConstant': {'.json'},
                    'SkeletalMesh': {'.fbx'}, 'AnimSequence': {'.fbx'}}
         require(source.suffix.lower() in formats[row['kind']], 'Source format requires another real adapter')
+    validate_android_plan(plan)
     return plan, stamp
 
 
 def recover(plan, stamp, receipt, project):
+    validate_android_plan(plan)
     data, _ = read(receipt)
     require(data.get('schema') == 'noworld.native-asset-import-receipt/1' and
             data.get('plan_sha256') == stamp and data.get('package_id') == plan['package_id'] and
             data.get('version') == plan['version'] and data.get('sources') == plan['sources'] and
-            data.get('project') == str(project), 'Import receipt does not identify this exact source operation')
+            data.get('project') == str(project) and data.get('cooked') is False and data.get('installed') is False,
+            'Import receipt does not identify this exact source operation')
     root = native_output_root(plan, project)
     expected = {}
     for row in plan['assets']:
@@ -85,8 +89,14 @@ def recover(plan, stamp, receipt, project):
         path, source_row, kind = expected[row['asset']]
         require(pinned_file(row['path'], row['sha256']) == path and row['kind'] == kind and
                 row.get('conversion') == source_row.get('conversion') and
-                row['source'] == source_row['source'] and row['settings'] == source_row['settings'] and
+                row['source'] == source_row['source'] and same_json(row['settings'], source_row['settings']) and
                 row['bytes'] == str(path.stat().st_size), 'Imported asset differs from its actual source mapping')
+        if kind != 'Skeleton' and 'android' in source_row:
+            require(same_json(row['android'], source_row['android']), 'Android production policy changed')
+            verify_android_output(source_row, row['asset'], row['android_observation'])
+        else:
+            require('android' not in row and 'android_observation' not in row,
+                    'Unprofiled outputs and companion skeletons cannot claim optimized resources')
         if kind != 'Skeleton' and 'conversion' in source_row:
             binding = source_row['conversion']
             verify_converted_output(read_proof(Path(binding['path']), binding['sha256']), row.get('native_evidence'))

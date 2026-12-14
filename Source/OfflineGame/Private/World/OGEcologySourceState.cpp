@@ -354,7 +354,7 @@ bool FOGEcologySourceState::Survey(IOGWorldStore& Store, const FString& Original
     const FOGEntityId& Observer, int64 Tick, FString& Error)
 {
     Error.Reset();
-    const auto* Library = UOGDefinitionLibrary::Get();
+    auto* Library = UOGDefinitionLibrary::Get();
     if (!Library || Library->Resolve(UOGEcologyHarvestDefinition::SystemId(), Definition.DefinitionId) != &Definition ||
         !Definition.ValidateDefinition(Error))
     {

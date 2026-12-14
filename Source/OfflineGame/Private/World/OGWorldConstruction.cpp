@@ -552,7 +552,7 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
             Site->SetArrayField(TEXT("tags"),Tags);
             if (Archetype->EcologyDefinitionId.IsValid())
             {
-                const auto* Library=UOGDefinitionLibrary::Get();
+                auto* Library=UOGDefinitionLibrary::Get();
                 const auto* Rule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(
                     UOGEcologyHarvestDefinition::SystemId(),Archetype->EcologyDefinitionId)):nullptr;
                 if (!Rule || !Rule->bAllowConstructedSites || !Rule->ValidateDefinition(Error) ||
