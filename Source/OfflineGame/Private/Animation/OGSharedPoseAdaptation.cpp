@@ -1,4 +1,5 @@
 #include "Animation/OGSharedPoseAdaptation.h"
+#include "Characters/OGNativeAttachment.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -21,7 +22,7 @@ bool SupportFrame(UPrimitiveComponent* Surface,FName Bone,int32 Item,FTransform&
     }
     else if (!Bone.IsNone())
     {
-        if (!Surface->DoesSocketExist(Bone)) return false;
+        if (!OGNativeAttachment::Exists(Surface,Bone)) return false;
         Out=Surface->GetSocketTransform(Bone,RTS_World);
     }
     else Out=Surface->GetComponentTransform();
@@ -220,7 +221,7 @@ void UOGSharedPoseAdaptationReceiver::ReleaseDefinition_Implementation()
 bool UOGSharedPoseAdaptationReceiver::BindPhysicalAnchor(FName Key,USceneComponent* Anchor,FName Socket)
 {
     if (!bActive || !Prepared || !IsValid(Anchor) || !Anchor->IsRegistered() || Anchor->GetWorld()!=GetWorld() ||
-        (!Socket.IsNone() && !Anchor->DoesSocketExist(Socket))) return false;
+        (!Socket.IsNone() && !OGNativeAttachment::Live(Anchor,Socket))) return false;
     const auto* Chain=Prepared->Chains.FindByPredicate([&](const auto& C){return C.Key==Key;});
     if (!Chain || Chain->Target!=EOGSharedPoseTarget::PhysicalAnchor) return false;
     if (const auto* Existing=Anchors.Find(Key); Existing && Existing->bPerformed && Existing->Performer.IsValid()) return false;
@@ -281,7 +282,7 @@ bool UOGSharedPoseAdaptationReceiver::BindPerformedReach(UObject* Owner,FName Ke
 {
     auto* Motion=Controller.Get();
     if (!Motion || !Motion->IsPlayingAction() || !IsValid(Component) || !Component->IsRegistered() ||
-        Component->GetWorld()!=GetWorld() || Socket.IsNone() || !Component->DoesSocketExist(Socket) ||
+        Component->GetWorld()!=GetWorld() || Socket.IsNone() || !OGNativeAttachment::Exists(Component,Socket) ||
         !Offset.IsFinite() || !CanPerformReach(Owner,Key,Motion->CurrentAction,Motion->CurrentSourceClipId,Error))
     { if (Error.IsEmpty()) Error=TEXT("A performed reach lost its native source, target or socket."); return false; }
     const auto Transform=Component->GetSocketTransform(Socket,RTS_World);
@@ -404,9 +405,9 @@ bool UOGSharedPoseAdaptationReceiver::ResolveTarget(const FPart& Part,const FOGS
             }
         }
         if (!IsValid(Anchor) || !Anchor->IsRegistered() || Anchor->GetWorld()!=GetWorld() ||
-            (!Socket.IsNone() && !Anchor->DoesSocketExist(Socket))) return true;
+            (!Socket.IsNone() && !OGNativeAttachment::Exists(Anchor,Socket))) return true;
         const FTransform Frame=Socket.IsNone()?Anchor->GetComponentTransform():Anchor->GetSocketTransform(Socket,RTS_World);
-        if (!Frame.IsValid()) { Error=TEXT("The actual pose target has an invalid native attachment transform."); return false; }
+        if (!OGNativeAttachment::ValidFrame(Frame)) { Error=TEXT("The actual pose target has an invalid native attachment transform."); return false; }
         WorldTarget=Frame.TransformPosition(Offset); WorldNormal=Frame.TransformVectorNoScale(Chain.TipNormalAxis).GetSafeNormal(); HasNormal=true;
     }
     Target=MeshToWorld.InverseTransformPosition(WorldTarget);

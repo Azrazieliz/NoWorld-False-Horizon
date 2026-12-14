@@ -1,4 +1,5 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "Characters/OGNativeAttachment.h"
 #include "OGCharacterVersionCandidate.h"
 #include "OGNativeArticulation.h"
 #include "OGNativeCharacterDetail.h"
@@ -622,7 +623,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         {
             const int32 ParentIndex=Rendered->Parts.IndexOfByPredicate([&](const auto& P){return P.PartId==Part.ParentPartId;});
             if (ParentIndex<0 || ParentIndex>=Index || !IsValid(Candidates[ParentIndex]) ||
-                (!Part.ParentSocket.IsNone() && !Candidates[ParentIndex]->DoesSocketExist(Part.ParentSocket)))
+                (!Part.ParentSocket.IsNone() && !OGNativeAttachment::Exists(Candidates[ParentIndex],Part.ParentSocket)))
                 return AppearanceError(Error,TEXT("The native assembly parent socket is unavailable."));
             PartParent=Candidates[ParentIndex];
         }
@@ -815,7 +816,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             const FName Id=ActiveWardrobeContract.Parts[I].PartId,Socket=Child->GetAttachSocketName();
             const int32 Target=Rendered->Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==Id;});
             auto* Next=Candidates.IsValidIndex(Target)?Candidates[Target]:nullptr;
-            if (!IsValid(Next) || (!Socket.IsNone() && !Next->DoesSocketExist(Socket)))
+            if (!IsValid(Next) || (!Socket.IsNone() && !OGNativeAttachment::Live(Next,Socket)))
                 return AppearanceError(Error,TEXT("The replacement body has no exact supported native attachment; resolve the canonical slot first."));
             if (auto* Primitive=Cast<UPrimitiveComponent>(Child); Primitive && Primitive->IsSimulatingPhysics())
                 return AppearanceError(Error,TEXT("A simulated attachment requires an explicit physical transition boundary."));
@@ -870,7 +871,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         auto* Child=Transfer.Child.Get(); auto* To=Transfer.To.Get();
         if (!To || !Child || !Child->IsRegistered() || !Transfer.From.IsValid() || Child->GetAttachParent()!=To ||
             Child->GetAttachSocketName()!=Transfer.Socket || !Child->GetRelativeTransform().Equals(Transfer.Relative) ||
-            (!Transfer.Socket.IsNone() && !To->DoesSocketExist(Transfer.Socket)))
+            (!Transfer.Socket.IsNone() && !OGNativeAttachment::Live(To,Transfer.Socket)))
             return AppearanceError(Error,TEXT("The staged native attachment changed before publication."));
     }
     for (const auto& Old:ActiveParts) if (IsValid(Old.Get()))
@@ -1168,7 +1169,7 @@ bool UOGCharacterAppearanceComponent::MatchesNativeAssembly(const UOGCharacterAp
         {
             const int32 ParentIndex=Wardrobe.Parts.IndexOfByPredicate([&](const auto& P){return P.PartId==Part.ParentPartId;});
             if (ParentIndex<0 || ParentIndex>=Index || Component->GetAttachParent()!=Parts[ParentIndex].Get() ||
-                (!Part.ParentSocket.IsNone() && !Parts[ParentIndex]->DoesSocketExist(Part.ParentSocket))) return false;
+                (!Part.ParentSocket.IsNone() && !OGNativeAttachment::Exists(Parts[ParentIndex].Get(),Part.ParentSocket))) return false;
         }
         for (const auto& Pair:Part.MaterialOverrides)
         {
@@ -1293,7 +1294,7 @@ USkeletalMeshComponent* UOGCharacterAppearanceComponent::ResolveNativeAttachment
     if (!ValidateCurrentBinding(Error) || PartId.IsNone()) return nullptr;
     const int32 Index=ActiveWardrobeContract.Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==PartId;});
     auto* Part=ActiveParts.IsValidIndex(Index)?ActiveParts[Index].Get():nullptr;
-    if (!IsValid(Part) || !Part->GetVisibleFlag() || (!Socket.IsNone() && !Part->DoesSocketExist(Socket)))
+    if (!IsValid(Part) || !Part->GetVisibleFlag() || (!Socket.IsNone() && !OGNativeAttachment::Live(Part,Socket)))
     { Error=TEXT("The actual published body does not support this exact attachment."); return nullptr; }
     return Part;
 }

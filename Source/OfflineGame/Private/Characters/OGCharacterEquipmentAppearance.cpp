@@ -1,4 +1,5 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "Characters/OGNativeAttachment.h"
 #include "OGCharacterVersionCandidate.h"
 #include "Progression/OGCharacterVersionMechanics.h"
 #include "Dom/JsonObject.h"
@@ -30,7 +31,7 @@ UStaticMeshComponent* PrepareAccessory(AActor* Owner,USkeletalMeshComponent* Par
     const FOGCharacterEquipmentAppearance& Rule,UStaticMesh* Mesh)
 {
     if (!IsValid(Owner) || Owner->IsActorBeingDestroyed() || !IsValid(Parent) ||
-        !Parent->IsRegistered() || Parent->GetOwner()!=Owner || !Parent->DoesSocketExist(Rule.Socket) ||
+        !Parent->IsRegistered() || Parent->GetOwner()!=Owner || !OGNativeAttachment::Live(Parent,Rule.Socket) ||
         !IsValid(Mesh) || Mesh->GetPathName()!=Rule.Mesh.ToSoftObjectPath().ToString()) return nullptr;
     auto* Component=NewObject<UStaticMeshComponent>(Owner,NAME_None,RF_Transient);
     if (!Component) return nullptr;
@@ -112,7 +113,7 @@ USceneComponent* UOGCharacterAppearanceComponent::FVersionCandidate::TransferAnc
         {
             USceneComponent* Match=nullptr;
             for (const auto& Row:Accessories) if (Row.Item==Old->Selection.Item && Row.Component.IsValid() &&
-                (Socket.IsNone() || Row.Component->DoesSocketExist(Socket)))
+                (Socket.IsNone() || OGNativeAttachment::Live(Row.Component.Get(),Socket)))
             {
                 if (Match) return nullptr; // never choose between two possible supports
                 Match=Row.Component.Get();
@@ -200,7 +201,7 @@ bool UOGCharacterAppearanceComponent::FVersionCandidate::CheckAccessories(
         const int32 P=Visual.Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==Rule.PartId;});
         auto* Support=Parts.IsValidIndex(P)?Parts[P].Get():nullptr;
         auto* Mesh=Row.Component.Get();
-        if (!IsValid(Support) || !Support->IsRegistered() || !Support->DoesSocketExist(Rule.Socket) ||
+        if (!IsValid(Support) || !Support->IsRegistered() || !OGNativeAttachment::Live(Support,Rule.Socket) ||
             !IsValid(Mesh) || !Mesh->IsRegistered() || Mesh->GetOwner()!=Support->GetOwner() ||
             Mesh->GetAttachParent()!=Support || Mesh->GetAttachSocketName()!=Rule.Socket ||
             !Mesh->GetAttachChildren().IsEmpty() || !Mesh->GetRelativeTransform().Equals(Rule.SocketTransform) ||
@@ -356,7 +357,7 @@ void UOGCharacterAppearanceComponent::RefreshNativeEquipment()
             [&](const auto& Part){return Part.PartId==Rule.PartId;});
         auto* Part=ActiveParts.IsValidIndex(Index)?ActiveParts[Index].Get():nullptr;
         if (!IsValid(Part) || Part->GetOwner()!=Owner || !Part->IsRegistered() || !Part->GetVisibleFlag() ||
-            Part->bHiddenInGame || !Part->DoesSocketExist(Rule.Socket)) return nullptr;
+            Part->bHiddenInGame || !OGNativeAttachment::Live(Part,Rule.Socket)) return nullptr;
         for (auto* Parent=Part->GetAttachParent();Parent && Parent!=ActiveAttachmentParent.Get();Parent=Parent->GetAttachParent())
             if (!IsValid(Parent) || !Parent->GetVisibleFlag() || Parent->bHiddenInGame) return nullptr;
         return Part;

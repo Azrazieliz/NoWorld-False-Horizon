@@ -1,4 +1,5 @@
 #include "Interaction/OGFoundationInteractionHost.h"
+#include "Characters/OGNativeAttachment.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedMotionSceneComponent.h"
@@ -143,7 +144,7 @@ bool UOGFoundationInteractionHost::UpdateNativePerformance(const FOGInteractionA
         }
         if (!Selected) return nullptr;
         Socket=Target->ResolvePartSourceBone(Selected,SourceJoint);
-        if (Socket.IsNone() || !Selected->DoesSocketExist(Socket)) return nullptr;
+        if (Socket.IsNone() || !OGNativeAttachment::Live(Selected,Socket)) return nullptr;
         const auto Transform=Selected->GetSocketTransform(Socket,RTS_World);
         return Transform.IsValid() && Transform.GetScale3D().GetMin()>SMALL_NUMBER?Selected:nullptr;
     };

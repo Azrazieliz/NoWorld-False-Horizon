@@ -1,4 +1,5 @@
 #include "Interaction/OGInteractionSupportWitness.h"
+#include "Characters/OGNativeAttachment.h"
 #include "Interaction/OGSystemicInteractionRuntime.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -32,7 +33,7 @@ bool ObserveStagingSocket(const FOGInteractionActionNode& Node,const FOGInteract
         Anchor->IsActorBeingDestroyed() || Anchor->IsHidden() || !Anchor->ActorHasTag(TEXT("OGInteractionAnchor")) ||
         !Anchor->ActorHasTag(Node.EnvironmentAnchorTag) || !IsValid(Native) || Native->GetOwner()!=Anchor ||
         !Native->IsRegistered() || !Native->IsPhysicsStateCreated() || !Native->IsVisible() || Native->bHiddenInGame ||
-        !Native->ComponentHasTag(Node.SupportBodyTag) || !Native->DoesSocketExist(Node.SupportSocket)) return false;
+        !Native->ComponentHasTag(Node.SupportBodyTag) || !OGNativeAttachment::Live(Native,Node.SupportSocket)) return false;
     if (!QueryableStagingSurface(*Native)) return false;
     const FTransform Socket=Native->GetSocketTransform(Node.SupportSocket,RTS_World);
     if (!Socket.IsValid() || Socket.GetScale3D().GetMin()<=SMALL_NUMBER) return false;

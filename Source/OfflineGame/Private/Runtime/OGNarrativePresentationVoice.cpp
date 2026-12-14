@@ -1,4 +1,5 @@
 #include "Runtime/OGNarrativePresentation.h"
+#include "Characters/OGNativeAttachment.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
@@ -95,7 +96,7 @@ USkeletalMeshComponent* UOGNativeNarrativePresenter::ObserveListener(const FOGNa
     {
         if (!IsValid(Mesh) || !Mesh->IsRegistered() || Mesh->GetOwner()!=Listener ||
             Mesh->bHiddenInGame || !Mesh->GetVisibleFlag() || !Mesh->ComponentHasTag(Cue.ListenerPartTag) ||
-            !Mesh->DoesSocketExist(Cue.ListenerSocket) || !Mesh->GetSocketLocation(Cue.ListenerSocket).IsFinite() ||
+            !OGNativeAttachment::Live(Mesh,Cue.ListenerSocket) ||
             (Appearance && (!Controller || !Controller->GetNativeParts().Contains(Mesh)))) continue;
         if (Selected) return nullptr;
         Selected=Mesh;

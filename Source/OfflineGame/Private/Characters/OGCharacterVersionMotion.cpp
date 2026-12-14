@@ -1,4 +1,5 @@
 #include "OGCharacterVersionCandidate.h"
+#include "Characters/OGNativeAttachment.h"
 
 #include "Animation/OGSharedPoseAdaptation.h"
 #include "Dom/JsonObject.h"
@@ -11,7 +12,7 @@ bool IsTransferSupport(const USceneComponent* Component,const UWorld* World,FNam
 {
     return IsValid(Component) && Component->IsRegistered() && Component->GetWorld()==World &&
         IsValid(Component->GetOwner()) && !Component->GetOwner()->IsActorBeingDestroyed() &&
-        (Socket.IsNone() || Component->DoesSocketExist(Socket));
+        (Socket.IsNone() || OGNativeAttachment::Live(Component,Socket));
 }
 }
 

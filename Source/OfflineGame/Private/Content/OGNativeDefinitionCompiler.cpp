@@ -1,4 +1,5 @@
 #include "Content/OGNativeDefinitionCompiler.h"
+#include "Characters/OGNativeAttachment.h"
 #include "OGNativeDefinitionEvidence.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Core/OGEntityId.h"
@@ -395,6 +396,10 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
                 return Fail(Error,TEXT("Measured bones or morphs conflict with supplied inventories."));
             Part.BoneNames=MoveTemp(Names); Part.BoneParentIndices=MoveTemp(Parents);
             Part.MorphTargets=MoveTemp(Morphs); Part.ReferenceLocalTransforms=Rig.GetRefBonePose();
+            for (const auto& Child:Wardrobe.Parts)
+                if (Child.ParentPartId==Part.PartId && !Child.ParentSocket.IsNone() &&
+                    !OGNativeAttachment::Source(Mesh,Child.ParentSocket))
+                    return Fail(Error,TEXT("A composed part requires a noncollapsed parent socket on a measured native bone."));
             if (Part.bRequireNativeCloth && Mesh->GetMeshClothingAssets().IsEmpty())
                 return Fail(Error,TEXT("Production cloth consumer requires an actual imported native clothing asset."));
             for (const auto& Entry:Wardrobe.Equipment)
@@ -404,7 +409,7 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
                 if (Path.IsEmpty() || !Compiler.Reference(Path,Error)) return false;
                 const auto* Art=Entry.Mesh.LoadSynchronous();
                 if (!Art || Art->GetPathName()!=Path || Art->GetOutermost()->IsDirty() ||
-                    (Rig.FindBoneIndex(Entry.Socket)==INDEX_NONE && !Mesh->FindSocket(Entry.Socket)))
+                    !OGNativeAttachment::Source(Mesh,Entry.Socket))
                     return Fail(Error,TEXT("Worn accessories require the exact clean native mesh and an actual source socket or bone."));
             }
             for (const auto& Pair:Part.MaterialOverrides)

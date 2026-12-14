@@ -1,4 +1,5 @@
 #include "Interaction/OGSystemicInteractionRuntime.h"
+#include "Characters/OGNativeAttachment.h"
 #include "Interaction/OGInteractionSupportWitness.h"
 #include "Components/SceneComponent.h"
 #include "GameFramework/Actor.h"
@@ -67,7 +68,7 @@ USceneComponent* FOGInteractionConstraint::ResolveEnvironment(AActor* Anchor,FNa
     for (auto* Part:Components)
     {
         if (!IsValid(Part) || !Part->IsRegistered() || !Part->ComponentHasTag(TargetPart)) continue;
-        if (Selected || Part->GetOwner()!=Anchor || !Part->DoesSocketExist(TargetSocket)) return nullptr;
+        if (Selected || Part->GetOwner()!=Anchor || !OGNativeAttachment::Live(Part,TargetSocket)) return nullptr;
         Selected=Part;
     }
     return Selected;
