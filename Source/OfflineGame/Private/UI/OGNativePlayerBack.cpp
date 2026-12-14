@@ -21,6 +21,7 @@ void AOGWorldPresentationHud::RoutePlayerBack(AOGWorldPrototypeCharacter& Charac
         PlayerVoicePanel.Reset();
         return;
     }
+    if (HasTargetInspection()) { DismissTargetInspection(); return; }
     if (BackFromPlayerHistory()) return;
     if (NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport())
     {

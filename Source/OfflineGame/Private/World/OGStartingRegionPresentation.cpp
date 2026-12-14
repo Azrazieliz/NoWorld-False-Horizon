@@ -10,6 +10,7 @@
 #include "UI/OGNativeUiContent.h"
 #include "UI/OGNativeExplorationProjection.h"
 #include "UI/OGNativeWorldField.h"
+#include "UI/OGMobileSettingsOverlay.h"
 #include "UI/OGNativeTargetObservation.h"
 #include "UI/OGNativeVoiceLanguageWidget.h"
 #include "World/OGEcologyHarvest.h"
@@ -6900,6 +6901,7 @@ void AOGWorldPresentationHud::SetFoundationSurface(FName Surface)
 {
     if (FoundationSurface!=Surface)
     {
+        DismissTargetInspection(nullptr,false);
         InvalidateSaveReviews();
         OpeningFeedback.Reset();
     }
@@ -9269,6 +9271,8 @@ void AOGWorldPresentationHud::DrawHUD()
     PresentedExploration = {};
     PresentedPartyPawn.Reset();
     PresentedFieldPawn.Reset();
+    PresentedTargetActor.Reset(); PresentedTargetEntity={};
+    PresentedSecondaryTargets.Reset(); PresentedStatusIndices.Reset();
     PresentedJournalOwner={};
     bPresentedFromPause=false;
     ObserveSaveReviews();
@@ -9289,6 +9293,7 @@ void AOGWorldPresentationHud::DrawHUD()
         Character && Character->IsFoundationSettingsOpen();
     const bool bPauseOpen =
         Character && Character->IsFoundationPauseMenuOpen();
+    if (SynchronizeTargetInspection(Character)) return;
     const bool bRecoveryPanelRequested=FoundationSurface==TEXT("ruler") && RulerDestination==TEXT("records") &&
         RecordsDestination==TEXT("recovery") && (OpeningPage==TEXT("recover") || OpeningPage==TEXT("import"));
     SynchronizeUrgentReportOverlay(!HasPlayerHistory() && !bRecoveryPanelRequested && !bSettingsOpen && !bPauseOpen &&
@@ -9416,7 +9421,8 @@ void AOGWorldPresentationHud::DrawHUD()
     // old lines before drawing an unrelated menu or a paused backdrop.
     const bool bWorldCaption=FoundationSurface==TEXT("world") && !bSettingsOpen && !bPauseOpen &&
         !bDiagnosticMenuOpen && !bInteractionMenuOpen && Character;
-    const bool bCaptionHosted=SynchronizeMobileSettingsOverlay(bWorldCaption?Character:nullptr,false);
+    const bool bCaptionHosted=SynchronizeMobileSettingsOverlay(bWorldCaption?Character:nullptr,false,false,
+        !bInteractionMenuOpen && (FoundationSurface==TEXT("world") || bSettingsOpen));
 
     if (!bSettingsOpen &&
         FoundationSurface == FName(TEXT("opening")))
@@ -10407,268 +10413,7 @@ void AOGWorldPresentationHud::DrawHUD()
                 Traversal == TEXT("Climbing") ? TEXT("Let go") : TEXT("Descend"),
                 TEXT("OG.World.Descend"), .26f, .47f);
 
-        int32 SecondaryIndex = 0;
-        for (const FOGWorldTargetViewModel& Secondary :
-             Character->GetSecondaryTargetHudProjectionsForHud())
-        {
-            if (SecondaryIndex >= 4)
-            {
-                break;
-            }
-
-            const float IndicatorW = 152.0f * Scale;
-            const float IndicatorH = 34.0f * Scale;
-            const float IndicatorX =
-                Canvas->ClipX - IndicatorW - 24.0f * Scale;
-            const float IndicatorY =
-                238.0f * Scale +
-                SecondaryIndex * 40.0f * Scale;
-            DrawRect(
-                FLinearColor(0.055f, 0.07f, 0.085f, 0.84f),
-                IndicatorX,
-                IndicatorY,
-                IndicatorW,
-                IndicatorH);
-            DrawFoundationText(
-                FString::Printf(
-                    TEXT("Enemy %d  %s"),
-                    SecondaryIndex + 1,
-                    *Secondary.HpDisplay),
-                SubText,
-                IndicatorX + 8.0f * Scale,
-                IndicatorY + 8.0f * Scale,
-                nullptr,
-                0.42f * Scale,
-                false);
-            ++SecondaryIndex;
-        }
-
-        if (AActor* LockedTarget = Character->GetHardLockedTarget())
-        {
-            const FVector TargetPoint =
-                LockedTarget->GetClass()->ImplementsInterface(
-                    UOGWorldTargetable::StaticClass())
-                    ? IOGWorldTargetable::Execute_GetTargetPoint(
-                        LockedTarget,
-                        Character)
-                    : LockedTarget->GetActorLocation();
-            FVector2D TargetScreen;
-            if (PlayerOwner &&
-                PlayerOwner->ProjectWorldLocationToScreen(
-                    TargetPoint,
-                    TargetScreen,
-                    true))
-            {
-                const float Marker = 18.0f * Scale;
-                DrawRect(
-                    MainText,
-                    TargetScreen.X - Marker,
-                    TargetScreen.Y - 1.0f * Scale,
-                    Marker * 0.7f,
-                    2.0f * Scale);
-                DrawRect(
-                    MainText,
-                    TargetScreen.X + Marker * 0.3f,
-                    TargetScreen.Y - 1.0f * Scale,
-                    Marker * 0.7f,
-                    2.0f * Scale);
-                DrawRect(
-                    MainText,
-                    TargetScreen.X - 1.0f * Scale,
-                    TargetScreen.Y - Marker,
-                    2.0f * Scale,
-                    Marker * 0.7f);
-                DrawRect(
-                    MainText,
-                    TargetScreen.X - 1.0f * Scale,
-                    TargetScreen.Y + Marker * 0.3f,
-                    2.0f * Scale,
-                    Marker * 0.7f);
-            }
-
-            const float TargetW = 330.0f * Scale;
-            const float TargetH = 48.0f * Scale;
-            const float TargetX =
-                (Canvas->ClipX - TargetW) * 0.5f;
-            const float TargetY = 24.0f * Scale;
-            DrawRect(
-                FLinearColor(0.04f, 0.05f, 0.06f, 0.90f),
-                TargetX,
-                TargetY,
-                TargetW,
-                TargetH);
-
-            FString TargetState(TEXT("Target locked"));
-            const FOGWorldTargetViewModel* TargetProjection =
-                Character->HasTargetHudProjectionForHud()
-                    ? &Character->GetTargetHudProjectionForHud()
-                    : nullptr;
-
-            if (TargetProjection)
-            {
-                TargetState = FString::Printf(
-                    TEXT("Target  %s"),
-                    *TargetProjection->HpDisplay);
-            }
-            else if (AreFoundationDebugFixturesEnabled())
-            {
-                if (const AOGFoundationCombatTarget* FoundationTarget =
-                        Cast<AOGFoundationCombatTarget>(LockedTarget))
-                {
-                    TargetState = FString::Printf(
-                        TEXT("Target  %.0f / %.0f HP"),
-                        FoundationTarget->GetCurrentHealth(),
-                        FoundationTarget->GetMaxHealth());
-
-                    const float TargetHpRatio =
-                        FoundationTarget->GetMaxHealth() > KINDA_SMALL_NUMBER
-                            ? FMath::Clamp(
-                                FoundationTarget->GetCurrentHealth() /
-                                    FoundationTarget->GetMaxHealth(),
-                                0.0f,
-                                1.0f)
-                            : 0.0f;
-                    DrawRect(
-                        FLinearColor(0.68f, 0.68f, 0.70f, 0.85f),
-                        TargetX + 2.0f * Scale,
-                        TargetY + TargetH - 6.0f * Scale,
-                        (TargetW - 4.0f * Scale) * TargetHpRatio,
-                        4.0f * Scale);
-                }
-            }
-
-            DrawFoundationText(
-                TargetState,
-                MainText,
-                TargetX + 12.0f * Scale,
-                TargetY + 10.0f * Scale,
-                nullptr,
-                0.62f * Scale,
-                false);
-
-            if (TargetProjection)
-            {
-                float StatusX = TargetX;
-                const float StatusY =
-                    TargetY + TargetH + 6.0f * Scale;
-                for (int32 StatusIndex = 0;
-                     StatusIndex < TargetProjection->StatusEffects.Num() &&
-                     StatusIndex < 6;
-                     ++StatusIndex)
-                {
-                    const FOGHudStatusEffectViewModel& Status =
-                        TargetProjection->StatusEffects[StatusIndex];
-                    const float StatusW = 82.0f * Scale;
-                    const float StatusH = 34.0f * Scale;
-                    DrawRect(
-                        ExpandedTargetStatusIndex == StatusIndex
-                            ? FLinearColor(0.18f, 0.22f, 0.27f, 0.96f)
-                            : FLinearColor(0.08f, 0.10f, 0.12f, 0.90f),
-                        StatusX,
-                        StatusY,
-                        StatusW,
-                        StatusH);
-                    DrawFoundationText(
-                        FString::Printf(
-                            TEXT("%s x%d"),
-                            *Status.EffectId.ToString(),
-                            Status.Stacks),
-                        MainText,
-                        StatusX + 6.0f * Scale,
-                        StatusY + 8.0f * Scale,
-                        nullptr,
-                        0.38f * Scale,
-                        false);
-                    AddFoundationHitBox(
-                        FVector2D(StatusX, StatusY),
-                        FVector2D(StatusW, StatusH),
-                        FName(*FString::Printf(
-                            TEXT("OG.Target.Status.%d"),
-                            StatusIndex)),
-                        true,
-                        110);
-                    StatusX += StatusW + 6.0f * Scale;
-                }
-
-                if (TargetProjection->StatusEffects.IsValidIndex(
-                        ExpandedTargetStatusIndex))
-                {
-                    const FOGHudStatusEffectViewModel& Expanded =
-                        TargetProjection->StatusEffects[
-                            ExpandedTargetStatusIndex];
-                    const FString Detail =
-                        Expanded.bPreciseDetailsVisible &&
-                        !Expanded.PreciseEffectTextKey.IsEmpty()
-                            ? Expanded.PreciseEffectTextKey
-                            : FString::Printf(
-                                TEXT("%s â€” exact details unknown"),
-                                *Expanded.EffectId.ToString());
-                    DrawFoundationText(
-                        Detail,
-                        SubText,
-                        TargetX,
-                        StatusY + 40.0f * Scale,
-                        nullptr,
-                        0.44f * Scale,
-                        false);
-                }
-
-                if (TargetProjection->Phase.bExactValueVisible)
-                {
-                    DrawFoundationText(
-                        FString::Printf(
-                            TEXT("Phase: %s"),
-                            *TargetProjection->Phase.ValueJson),
-                        SubText,
-                        TargetX,
-                        StatusY + 64.0f * Scale,
-                        nullptr,
-                        0.42f * Scale,
-                        false);
-                }
-                if (TargetProjection->ResourceState.bExactValueVisible)
-                {
-                    DrawFoundationText(
-                        FString::Printf(
-                            TEXT("Resource: %s"),
-                            *TargetProjection->ResourceState.ValueJson),
-                        SubText,
-                        TargetX,
-                        StatusY + 84.0f * Scale,
-                        nullptr,
-                        0.42f * Scale,
-                        false);
-                }
-            }
-
-            const float AimW = 74.0f * Scale;
-            const float AimX =
-                TargetX + TargetW + 10.0f * Scale;
-            DrawRect(
-                Character->IsManualAimEnabled()
-                    ? FLinearColor(0.20f, 0.24f, 0.30f, 0.96f)
-                    : FLinearColor(0.10f, 0.12f, 0.14f, 0.90f),
-                AimX,
-                TargetY,
-                AimW,
-                TargetH);
-            DrawFoundationText(
-                Character->IsManualAimEnabled()
-                    ? TEXT("Aim on")
-                    : TEXT("Aim"),
-                MainText,
-                AimX + 10.0f * Scale,
-                TargetY + 13.0f * Scale,
-                nullptr,
-                0.53f * Scale,
-                false);
-            AddFoundationHitBox(
-                FVector2D(AimX, TargetY),
-                FVector2D(AimW, TargetH),
-                FName(TEXT("OG.World.Aim")),
-                true,
-                108);
-        }
+        DrawFieldTarget(*Character,Field,Panel,MainText,SubText);
 
         if (Character->IsManualAimEnabled())
         {
@@ -10850,7 +10595,7 @@ void AOGWorldPresentationHud::DrawHUD()
 void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 {
     if ((PlayerVoicePanel.IsValid() && PlayerVoicePanel->IsInViewport()) ||
-        HasPlayerHistory()) return;
+        HasPlayerHistory() || HasTargetInspection()) return;
     Super::NotifyHitBoxClick(BoxName);
     const bool bRecoveryAction=BoxName.ToString().StartsWith(TEXT("OG.Recovery."));
     if (NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport() && !bDispatchingNativeRecovery) return;
@@ -11813,6 +11558,8 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
     if (BoxName == FName(TEXT("OG.World.Aim")))
     {
+        if (PresentedFieldPawn.Get()!=Character || !PresentedTargetActor.IsValid() ||
+            PresentedTargetActor.Get()!=Character->GetHardLockedTarget()) return;
         Character->ToggleManualAimFromHud();
         return;
     }
@@ -11841,20 +11588,10 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         return;
     }
 
+    if (BoxName.ToString().StartsWith(TEXT("OG.Observe.")))
     {
-        const FString Click = BoxName.ToString();
-        const FString StatusPrefix(TEXT("OG.Target.Status."));
-        if (Click.StartsWith(StatusPrefix))
-        {
-            const int32 Index =
-                FCString::Atoi(
-                    *Click.Mid(StatusPrefix.Len()));
-            ExpandedTargetStatusIndex =
-                ExpandedTargetStatusIndex == Index
-                    ? INDEX_NONE
-                    : Index;
-            return;
-        }
+        InspectFieldTarget(*Character,BoxName);
+        return;
     }
 
     if (BoxName==TEXT("OG.World.MinimapRange"))

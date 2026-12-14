@@ -16,9 +16,20 @@
 void AOGWorldPresentationHud::SuspendPlayerControls()
 {
     InvalidateSaveReviews();
+    const bool bHadInspection=bTargetOwnsInput;
+    DismissTargetInspection(nullptr,false);
+    if (bHadInspection && PlayerOwner && FoundationSurface==TEXT("world") && !bInteractionMenuOpen)
+        PlayerOwner->SetInputMode(FInputModeGameOnly());
     PressedWorldControls.Reset();
+    PresentedFieldPawn.Reset();
+    PresentedContextPawn.Reset();
+    PresentedPartyPawn.Reset();
+    PresentedTargetActor.Reset();
     if (auto* Pawn=PlayerOwner?Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn()):nullptr)
+    {
+        Pawn->InvalidateTargetObservations();
         Pawn->CancelSuspendedWorldInput();
+    }
 }
 
 void AOGWorldPresentationHud::ObserveSaveReviews()

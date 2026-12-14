@@ -521,6 +521,7 @@ bool AOGWorldPresentationHud::DrawOwnedLuminousCombatSurface(
 
 void AOGWorldPresentationHud::EndPlay(const EEndPlayReason::Type Reason)
 {
+    DismissTargetInspection(nullptr,false);
     ReleaseSaveReviews();
     SynchronizeGate12NativeOpeningUMG(false);
     SynchronizeGate12NativeRulerUMG(false);

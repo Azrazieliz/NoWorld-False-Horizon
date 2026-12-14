@@ -3,6 +3,7 @@
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGUiViewModelService.h"
 #include "UI/OGNativeUiContent.h"
+#include "UI/OGNativeTargetObservation.h"
 #include "UI/OGNativeCombatHistoryWidget.h"
 #include "Misc/ScopeExit.h"
 
@@ -26,6 +27,7 @@
 #include "Components/ButtonSlot.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
+#include "Components/HorizontalBox.h"
 #include "Components/SafeZone.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
@@ -164,8 +166,13 @@ void UOGNativeBattleWidget::StampButton(UOGNativeBattleButton& Button)
         Button.PresentedTarget=RulerCommandFocus;
     }
     else if (Button.Command.IsNone() || Button.Command==TEXT("ruler_command_target") ||
-        Button.Command==TEXT("formation_unit"))
+        Button.Command==TEXT("formation_unit") || Button.Command==TEXT("observe_target"))
     {
+        if (Button.Command==TEXT("observe_target") && Character.IsValid())
+        {
+            Button.PresentedObservationRevision=Character->TargetObservationRevisionForHud();
+            Button.PresentedTurnSequence=Battle->GetLog().GetNextSequence();
+        }
         if (State.Units.IsValidIndex(Button.TargetIndex))
             Button.PresentedTarget=State.Units[Button.TargetIndex].UnitEntityId;
     }
@@ -259,10 +266,12 @@ void UOGNativeBattleWidget::ApplyCombatLayout(bool WorldCombat)
     bActionAnchorsApplied=true; bActionPortraitLayout=Portrait; bAppliedWorldLayout=Compact;
 }
 void UOGNativeBattleWidget::AddTargetCard(const FString& Name,const FString& Context,const FString& Vitality,
-    int32 Index,FName Action,bool Enabled,bool Selected,TOptional<float> KnownHealth)
+    int32 Index,FName Action,bool Enabled,bool Selected,TOptional<float> KnownHealth,const FString& StatusLabel)
 {
+    auto* Group=WidgetTree->ConstructWidget<UHorizontalBox>();
+    Targets->AddChild(Group);
     auto* Bounds=WidgetTree->ConstructWidget<USizeBox>(); Bounds->SetWidthOverride(192); Bounds->SetMinDesiredHeight(86);
-    Targets->AddChild(Bounds);
+    Group->AddChild(Bounds);
     auto* Button=WidgetTree->ConstructWidget<UOGNativeBattleButton>();
     Button->Screen=this; Button->Command=Action; Button->TargetIndex=Index; Button->SetIsEnabled(Enabled);
     StampButton(*Button);
@@ -286,6 +295,11 @@ void UOGNativeBattleWidget::AddTargetCard(const FString& Name,const FString& Con
     }
     if (auto* Slot=Cast<UButtonSlot>(Button->AddChild(Column))) Slot->SetPadding(FMargin(10,8));
     Bounds->AddChild(FOGNativeUiStyle::Surface(*WidgetTree,Button,EOGNativeSurface::Action,Selected));
+    // Inspection is independent of targeting, even on an opponent turn. Never
+    // use a long press or route it through the selection / command handlers.
+    if (!StatusLabel.IsEmpty())
+        AddButton(Group,StatusLabel,TEXT("View known effects without changing targets."),
+            TEXT("observe_target"),Index,true,false,120.f);
 }
 void UOGNativeBattleWidget::Refresh()
 {
@@ -293,6 +307,8 @@ void UOGNativeBattleWidget::Refresh()
     ON_SCOPE_EXIT { if (Signature!=ThemeSignatureBefore) if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
     if (!Heading) return;
+    if (const auto* PC=GetOwningPlayer())
+        if (const auto* Hud=Cast<AOGWorldPresentationHud>(PC->GetHUD()); Hud && Hud->HasTargetInspection()) return;
     if (!Character.IsValid())
     { bEditingTactics=false; ResetTacticsEditor(); SetVisibility(ESlateVisibility::Collapsed); return; }
     auto* Body=Character.Get();
@@ -631,12 +647,44 @@ void UOGNativeBattleWidget::Refresh()
             ?FString::Printf(TEXT("HP %s / %s"),
                 *FOGUiNumberFormatter::Format(Unit.CurrentHp, true, true), *FOGUiNumberFormatter::Format(Unit.Stats.MaxHp, true, true))
             :TEXT("HP Unknown");
-        // Never expose unobserved opponent HP from the privileged battle
-        // resolver. Use only the actual knowledge-scoped HUD projection.
-        if (Unit.TeamIndex!=Source->TeamIndex)
+        // Selection is not discovery, and even an ally need not be owned.
+        const auto* Observed=Body->ObservedTargetForHud(State.BattleId,Unit.UnitEntityId);
+        if (!Ally && Observed) HpLine=TEXT("HP ")+FOGUiNumberFormatter::CombatHpText(Observed->HpDisplay);
+        FString StatusLabel;
+        if (Unit.Presence==EOGCombatPresence::Active && !bShowingRulerCommands &&
+            !bPerformingAuthoredStrike && !bRulerCommandInProgress)
         {
-            if (const auto* Observed=Body->ObservedTargetForHud(State.BattleId,Unit.UnitEntityId))
-                HpLine=TEXT("HP ")+FOGUiNumberFormatter::CombatHpText(Observed->HpDisplay);
+            const bool bPersonal=Ally && (Unit.UnitEntityId==Source->UnitEntityId ||
+                Unit.UnitEntityId==Session->BoundRulerId || Session->OwnedRoster.ContainsByPredicate([&](const auto& Entry)
+                {
+                    return Entry.IdentityId==Unit.IdentityId && Entry.Manifestations.ContainsByPredicate(
+                        [&](const auto& Copy){return Copy.ManifestationId==Unit.UnitEntityId;});
+                }));
+            if (bPersonal && (!Unit.NativeEffects.IsEmpty() || !Unit.BattleResources.IsEmpty()))
+            {
+                StatusLabel=TEXT("Status");
+                if (!Unit.NativeEffects.IsEmpty())
+                {
+                    const auto& First=Unit.NativeEffects[0];
+                    StatusLabel+=FString::Printf(TEXT("\n×%d"),First.Stacks);
+                    if (WorldMode && First.ExpiresAtWorldMilliseconds>=0)
+                        StatusLabel+=FString::Printf(TEXT(" · %.1fs"),
+                            FMath::Max<int64>(0,First.ExpiresAtWorldMilliseconds-State.WorldElapsedMilliseconds)/1000.);
+                    if (!WorldMode && First.RemainingActions>=0)
+                        StatusLabel+=FString::Printf(TEXT(" · %lldA"),static_cast<long long>(First.RemainingActions));
+                    if (Unit.NativeEffects.Num()>1) StatusLabel+=FString::Printf(TEXT(" +%d"),Unit.NativeEffects.Num()-1);
+                }
+            }
+            else if (Observed && (!Observed->StatusEffects.IsEmpty() ||
+                Observed->Phase.bExactValueVisible || Observed->ResourceState.bExactValueVisible))
+            {
+                StatusLabel=TEXT("Inspect");
+                if (!Observed->StatusEffects.IsEmpty())
+                {
+                    StatusLabel+=TEXT("\n")+FOGNativeTargetObservation::Timing(Observed->StatusEffects[0]);
+                    if (Observed->StatusEffects.Num()>1) StatusLabel+=FString::Printf(TEXT(" +%d"),Observed->StatusEffects.Num()-1);
+                }
+            }
         }
         // Targetability is not turn eligibility: a living incapacitated or
         // stunned opponent is still a valid target for an authored ability.
@@ -653,7 +701,7 @@ void UOGNativeBattleWidget::Refresh()
         if (Ally) Meter=HealthFraction(Unit.CurrentHp,Unit.Stats.MaxHp);
         AddTargetCard(Name,Context,HpLine,I,bShowingRulerCommands?FName(TEXT("ruler_command_target")):NAME_None,
             bShowingRulerCommands?(Unit.IsLivingFieldTarget()||bCommandReserve):
-                Own&&(bDefeatedAlly||(Unit.IsAlive()&&Embodied)),Selected,Meter);
+                Own&&(bDefeatedAlly||(Unit.IsAlive()&&Embodied)),Selected,Meter,StatusLabel);
     }
     const bool Portrait=ViewWidth<ViewHeight;
     const float Available=FMath::Max(180.f,ViewWidth*(WorldMode&&!Portrait?.40f:.96f)-32.f);
@@ -876,6 +924,8 @@ void UOGNativeBattleWidget::RefreshTurnTimeline(const FOGTurnBattle& Battle,
 
 void UOGNativeBattleWidget::ActivatePresented(const UOGNativeBattleButton& Button)
 {
+    if (const auto* PC=GetOwningPlayer())
+        if (const auto* Hud=Cast<AOGWorldPresentationHud>(PC->GetHUD()); Hud && Hud->HasTargetInspection()) return;
     if (!Character.IsValid() || !IsVisible() || Button.PresentedSignature!=Signature ||
         !LiveButtons.ContainsByPredicate([&](const auto& Entry){return Entry.Get()==&Button;})) return;
     const auto* Game=GetGameInstance();
@@ -894,8 +944,9 @@ void UOGNativeBattleWidget::ActivatePresented(const UOGNativeBattleButton& Butto
     if (bEditingTactics && Button.Command.ToString().StartsWith(TEXT("tactics_")) &&
         (Battle->GetLog().GetNextSequence()!=Button.PresentedTurnSequence || !HasCurrentTacticalView(*Core,*Battle)))
     { Reject(); return; }
+    const bool bInspect=Button.Command==TEXT("observe_target");
     const bool bTarget=Button.Command.IsNone() || Button.Command==TEXT("ruler_command_target") ||
-        Button.Command==TEXT("formation_unit");
+        Button.Command==TEXT("formation_unit") || bInspect;
     if (bTarget && (!State.Units.IsValidIndex(Button.TargetIndex) ||
         State.Units[Button.TargetIndex].UnitEntityId!=Button.PresentedTarget)) { Reject(); return; }
     const bool bRulerIssue=Button.Command==TEXT("ruler_command_issue");
@@ -921,6 +972,16 @@ void UOGNativeBattleWidget::ActivatePresented(const UOGNativeBattleButton& Butto
                         Row.Branch==Button.PresentedBranch && Row.Mode==Button.PresentedMode;
                 })) { Reject(); return; }
         }
+    }
+    if (bInspect)
+    {
+        auto* PC=GetOwningPlayer();
+        auto* Hud=PC?Cast<AOGWorldPresentationHud>(PC->GetHUD()):nullptr;
+        if (!Hud || bEditingTactics || bShowingRulerCommands || InspectedBattle.IsValid() ||
+            !Character.IsValid() || Character->TargetObservationRevisionForHud()!=Button.PresentedObservationRevision ||
+            Battle->GetLog().GetNextSequence()!=Button.PresentedTurnSequence ||
+            !Hud->ShowTargetInspection(*Character.Get(),State.BattleId,Button.PresentedTarget)) Reject();
+        return;
     }
     Activate(Button.Command,Button.TargetIndex);
 }

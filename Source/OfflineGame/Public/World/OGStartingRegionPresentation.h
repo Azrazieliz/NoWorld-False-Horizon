@@ -14,6 +14,7 @@
 #include "OGStartingRegionPresentation.generated.h"
 
 struct FOGNativeWorldField;
+class UOGNativeTargetPanel;
 class UCameraComponent;
 class UHierarchicalInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
@@ -872,6 +873,7 @@ public:
         const FOGEntityId& BattleId,const FOGEntityId& Subject) const;
     const TArray<FOGWorldTargetViewModel>* ObservedSecondariesForHud(const FOGEntityId& BattleId) const;
     uint64 TargetObservationRevisionForHud() const { return TargetObservationRevision; }
+    void InvalidateTargetObservations();
     bool HasTargetHudProjectionForHud() const
     {
         return bHasTargetHudProjection;
@@ -1240,8 +1242,12 @@ public:
     FOGExplorationFocus PresentedExploration;
     int32 WorldMinimapRadiusCm=6000; // View preference only; no discovery or teleport.
     TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedPartyPawn;
+    bool HasTargetInspection() const;
+    bool ShowTargetInspection(AOGWorldPrototypeCharacter& Character,const FOGEntityId& BattleId,
+        const FOGEntityId& SubjectId,int32 EffectIndex=INDEX_NONE);
+    void DismissTargetInspection(UOGNativeTargetPanel* Expected=nullptr,bool bRestoreFocus=true);
     bool AllowsWorldGameplayInput() const
-    { return FoundationSurface == TEXT("world") && !bDiagnosticMenuOpen && !bInteractionMenuOpen; }
+    { return FoundationSurface == TEXT("world") && !bDiagnosticMenuOpen && !bInteractionMenuOpen && !HasTargetInspection(); }
 
     /** Query-owner seam for installed content or an isolated diagnostic world. */
     void SetFoundationRulerPresentationOwner(const FOGEntityId& RulerId);
@@ -1287,6 +1293,10 @@ private:
     TMap<FOGEntityId, TWeakObjectPtr<AOGWorldPrototypeCharacter>> EmbodiedOwnedWorldPawns;
     UPROPERTY(Transient) TObjectPtr<class UOGNativeInteractionWidget> NativeInteractionWidget;
     UPROPERTY(Transient) TObjectPtr<class UOGNativeBattleWidget> NativeBattleWidget;
+    UPROPERTY(Transient) TObjectPtr<UOGNativeTargetPanel> TargetInspection;
+    bool SynchronizeTargetInspection(AOGWorldPrototypeCharacter* Character);
+    bool bTargetMouseBefore=false;
+    bool bTargetOwnsInput=false;
     void CloseNativeInteractionSurface();
     void SynchronizeUrgentReportOverlay(bool bShow);
     UPROPERTY(Transient) TObjectPtr<class UOGUrgentReportWidget> UrgentReportOverlay;
@@ -1346,7 +1356,7 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<class UOGMobileSettingsOverlay> MobileSettingsOverlay;
-    bool SynchronizeMobileSettingsOverlay(const AOGWorldPrototypeCharacter* Character, bool bShowSettingsShortcut,bool bTitleCaption=false);
+    bool SynchronizeMobileSettingsOverlay(const AOGWorldPrototypeCharacter* Character, bool bShowSettingsShortcut,bool bTitleCaption=false,bool bMeasureField=false);
 
     TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedFieldPawn;
     FOGEntityId PresentedJournalOwner;
@@ -1448,7 +1458,18 @@ private:
     FString PendingBackupRestoreHash;
     FString PickedImportPath;
     FString PendingPickedImportHash;
-    int32 ExpandedTargetStatusIndex = INDEX_NONE;
+    TWeakObjectPtr<AActor> PresentedTargetActor;
+    FOGEntityId PresentedTargetEntity;
+    uint64 PresentedTargetRevision=0;
+    TArray<FOGEntityId> PresentedSecondaryTargets;
+    TArray<int32> PresentedStatusIndices;
+    TWeakObjectPtr<AActor> SecondaryPageActor;
+    FOGEntityId SecondaryPageSubject;
+    int32 SecondaryPage=0;
+    int32 SecondaryPageCount=1;
+    void DrawFieldTarget(AOGWorldPrototypeCharacter& Character,const FOGNativeWorldField& Field,
+        FLinearColor Surface,FLinearColor Ink,FLinearColor Subtle);
+    void InspectFieldTarget(AOGWorldPrototypeCharacter& Character,FName Action);
     TArray<FOGPackageStorageEntryViewModel> CachedPackageEntries;
     bool bReviewedGachaDrawInFlight = false;
     bool bHasActiveGachaPresentation = false;

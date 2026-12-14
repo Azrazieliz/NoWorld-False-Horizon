@@ -34,6 +34,12 @@ AOGWorldPrototypeCharacter::FObservationBinding AOGWorldPrototypeCharacter::Capt
     return Stamp;
 }
 
+void AOGWorldPrototypeCharacter::InvalidateTargetObservations()
+{
+    PrincipalObservation={}; SecondaryObservation={};
+    ++TargetObservationRevision;
+}
+
 bool AOGWorldPrototypeCharacter::CanReadObservation(const FObservationBinding& Stamp,
     const FOGEntityId& BattleId) const
 {

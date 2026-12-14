@@ -21,7 +21,7 @@ FOGSemanticCaptionProjection UOGGate12NativeRulerWidget::ReadLobbyCaption() cons
 }
 
 bool AOGWorldPresentationHud::SynchronizeMobileSettingsOverlay(const AOGWorldPrototypeCharacter* Character,
-    bool bShowSettingsShortcut,bool bTitleCaption)
+    bool bShowSettingsShortcut,bool bTitleCaption,bool bMeasureField)
 {
     if (HasPlayerHistory())
     {
@@ -43,7 +43,6 @@ bool AOGWorldPresentationHud::SynchronizeMobileSettingsOverlay(const AOGWorldPro
 
     // A hit-transparent, empty SafeZone remains the canvas layout witness when
     // captions stop. Do not mount/unmount or move controls when speech changes.
-    const bool bMeasureField=!bTitleCaption && !bInteractionMenuOpen && FoundationSurface==TEXT("world");
     if ((!bShowSettingsShortcut && !Caption.bVisible && !bMeasureField) || !PlayerOwner || !PlayerOwner->IsLocalController() || !PlayerOwner->GetLocalPlayer())
     {
         if (MobileSettingsOverlay && MobileSettingsOverlay->IsInViewport())

@@ -36,6 +36,7 @@ public:
     TArray<FOGEntityId> PresentedSelection;
     uint8 PresentedExecutionMode = 0, PresentedStatus = 0;
     int64 PresentedTurnSequence = -1;
+    uint64 PresentedObservationRevision=0;
     UFUNCTION() void Invoke();
 };
 
@@ -63,7 +64,8 @@ private:
     FString OwnedEffects(const FOGTurnBattle& Battle,const FOGCombatUnitState& Unit) const;
     FString CombatFailure(const FString& Diagnostic) const;
     void AddTargetCard(const FString& Name,const FString& Context,const FString& Vitality,
-        int32 Index,FName Action,bool Enabled,bool Selected,TOptional<float> KnownHealth);
+        int32 Index,FName Action,bool Enabled,bool Selected,TOptional<float> KnownHealth,
+        const FString& StatusLabel=FString());
     void ActivateFormationInspection(FName Command, int32 UnitIndex);
     void RenderFormationInspection(const FOGTurnBattle& Battle, const UOGGate12RulerSessionSubsystem& Session,
         const UOGGameCoreSubsystem& Core);
