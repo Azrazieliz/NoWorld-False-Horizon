@@ -25,6 +25,8 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     Visible.Reset();
     if (!Raw || !Observer.IsValid()) return false;
     const auto Type=Event.EventType;
+    if (Type==TEXT("world_director.scheduled") || Type==TEXT("world_director.delayed") ||
+        Type==TEXT("world_director.offline_catchup_governed") || Type==TEXT("world_strategic.timer_issued")) return false;
     const bool Principal=Event.PrimaryEntity==Observer;
     const bool Knowledge=Type==TEXT("knowledge.belief_resolved") || Type==TEXT("knowledge.assertion_resolved");
     const bool Memory=Type==TEXT("memory.operation_resolved");
@@ -44,6 +46,20 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     }
     if (Type==TEXT("individual.objective_changed") && !Is(Raw,TEXT("individual_id"),Observer)) return false;
     Visible=MakeShared<FJsonObject>(); Visible->Values=Raw->Values;
+    if (Type==TEXT("world_director.activated") || Type==TEXT("world_director.completed"))
+    {
+        // A release can be observed through an admitted perception rule;
+        // the scheduler's concealed composition and later phases cannot.
+        Visible->Values.Reset();
+        if (const auto* Content=Raw->Values.Find(TEXT("content"))) Visible->SetField(TEXT("content"),*Content);
+    }
+    if (Type==TEXT("world.strategic_resolved") || Type==TEXT("world.strategic_blocked") ||
+        Type==TEXT("world.strategic_failed"))
+    {
+        for (const TCHAR* Field:{TEXT("world_state_inputs"),TEXT("definition_provenance"),TEXT("authored_summary"),
+            TEXT("context_stamp"),TEXT("content_operands"),TEXT("party_operands"),TEXT("technique_operands"),TEXT("concept_operands")})
+            Visible->RemoveField(Field);
+    }
     if (Communication && Type!=TEXT("knowledge.communication_received"))
     {
         // Older start/interruption receipts contain the private in-transit

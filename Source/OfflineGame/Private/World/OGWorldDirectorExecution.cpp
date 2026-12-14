@@ -40,6 +40,49 @@ bool ReadEntity(IOGWorldStore& Store,const FOGEntityId& Entity,FName Required,bo
     if (Kind!=Required) { Error=TEXT("Director lifecycle identity belongs to another canonical entity kind."); return false; }
     return Read(Json,State,Error);
 }
+// Merge authored identities and live-kind pages in the original stable
+// UUID order. Static + discovered overlap must never generate two attempts.
+bool VisitDirectorScopes(IOGWorldStore& Store,const UOGWorldStrategicEventDefinition& Definition,
+    TFunctionRef<bool(const FOGEntityId&)> Visit,FString& Error)
+{
+    auto Kind=Definition.ScopeEntityKind;
+    TArray<FOGEntityId> Named=Definition.ScopeEntityIds;
+    // The following internal kinds can grow during scheduling itself. Keep
+    // their previous snapshot-at-entry semantics rather than walking new rows.
+    if (Kind==TEXT("director_candidate") || Kind==TEXT("director_event_instance") || Kind==TEXT("world_director_schedule"))
+    {
+        TArray<FOGEntityId> Snapshot;
+        if (!Store.ListEntityIdsByKind(Kind,Snapshot,Error)) return false;
+        Named.Append(Snapshot); Kind=NAME_None;
+    }
+    Named.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
+    FOGEntityId After,Last; int32 Index=0;
+    auto Once=[&](const FOGEntityId& IdOfScope)
+    {
+        if (!IdOfScope.IsValid()) { Error=TEXT("Invalid Director scope identity."); return false; }
+        if (Last==IdOfScope) return true;
+        Last=IdOfScope;
+        return Visit(IdOfScope);
+    };
+    while (!Kind.IsNone())
+    {
+        TArray<FOGEntityId> Page; FOGEntityId Next;
+        if (!Store.ListEntityIdsByKindPage(Kind,After,128,Page,Next,Error)) return false;
+        for (const auto& Discovered:Page)
+        {
+            while (Named.IsValidIndex(Index) && Named[Index].ToString()<=Discovered.ToString())
+                if (!Once(Named[Index++])) return false;
+            if (!Once(Discovered)) return false;
+        }
+        if (!Next.IsValid()) break;
+        if (Page.IsEmpty() || Page.Last()!=Next || (After.IsValid() && Next.ToString()<=After.ToString()))
+        { Error=TEXT("Director scope cursor failed to advance."); return false; }
+        After=Next;
+    }
+    while (Named.IsValidIndex(Index)) if (!Once(Named[Index++])) return false;
+    return true;
+}
+
 bool ContextFor(IOGWorldStore& Store,const FOGEntityId& Scope,int64 Tick,FOGStrategicRuleContext& C,FString& Error)
 {
     bool Found=false; FName Kind; FString Json; int64 Revision=0;
@@ -168,6 +211,18 @@ bool PhaseAt(const TSharedPtr<FJsonObject>& State,int64 Index,FOGWorldStrategicE
     if (!Integer(Object,TEXT("delay_world_ticks_exact"),Phase.DelayWorldTicks,Error) ||
         !Integer(Object,TEXT("retry_world_ticks_exact"),Phase.RetryWorldTicks,Error)) return false;
     return true;
+}
+FString DirectorAttemptOutcome(const FOGEntityId& Instance,const TSharedPtr<FJsonObject>& State)
+{
+    // Clock completion is itself journaled and may become an input to
+    // other services. Keep unreached phases and private rule inputs solely
+    // on the retained instance and its internal decision evidence.
+    auto Receipt=MakeShared<FJsonObject>();
+    Receipt->SetStringField(TEXT("instance_id"),Instance.ToString());
+    for (const TCHAR* Field:{TEXT("status"),TEXT("phase_state"),TEXT("last_event_id"),TEXT("effects_applied"),
+        TEXT("failure_reason"),TEXT("phase_attempt"),TEXT("phase_index"),TEXT("completed_tick"),TEXT("updated_tick")})
+        if (const auto* Value=State->Values.Find(Field)) Receipt->SetField(Field,*Value);
+    return Write(Receipt);
 }
 bool SchedulePhase(IOGWorldStore& Store,const FOGEntityId& Instance,const TSharedPtr<FJsonObject>& State,
     int64 Tick,int64 Due,const FOGWorldStrategicEventPhase& Phase,bool bOffline,const FOGStrategicScheduleSink& Sink,FString& Error)
@@ -356,10 +411,7 @@ bool FOGWorldDirectorService::DiscoverStrategicEvents(int64 Tick,FOGOptionalPack
     {
         auto* D=CastChecked<UOGWorldStrategicEventDefinition>(Asset);
         if (!D->ValidateDefinition(Error)) return false;
-        TArray<FOGEntityId> Scopes=D->ScopeEntityIds;
-        if (!D->ScopeEntityKind.IsNone()) { TArray<FOGEntityId> Found; if (!Store.ListEntityIdsByKind(D->ScopeEntityKind,Found,Error)) return false; for (const auto& Scope:Found) Scopes.AddUnique(Scope); }
-        Scopes.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
-        for (const auto& Scope:Scopes)
+        if (!VisitDirectorScopes(Store,*D,[&](const FOGEntityId& Scope)
         {
             const FOGEntityId Candidate=Stable(TEXT("world_director_candidate:")+D->DefinitionId.ToString()+TEXT(":")+Scope.ToString());
             bool Found=false; TSharedPtr<FJsonObject> State;
@@ -374,12 +426,12 @@ bool FOGWorldDirectorService::DiscoverStrategicEvents(int64 Tick,FOGOptionalPack
                     bool HasInstance=false; TSharedPtr<FJsonObject> Instance;
                     if (!ReadEntity(Store,Active,TEXT("director_event_instance"),HasInstance,Instance,Error) || !HasInstance) return false;
                     FString Status; Instance->TryGetStringField(TEXT("status"),Status);
-                    if (Status!=TEXT("completed") && Status!=TEXT("cancelled") && Status!=TEXT("failed")) continue;
+                    if (Status!=TEXT("completed") && Status!=TEXT("cancelled") && Status!=TEXT("failed")) return true;
                     if (!Integer(Instance,TEXT("completed_tick"),LastComplete,Error)) return false;
                     State->RemoveField(TEXT("instance_id")); SetInteger(State,TEXT("last_complete_tick"),LastComplete);
                     if (!Store.UpsertEntity(Candidate,TEXT("director_candidate"),Tick,Write(State),Error)) return false;
                 }
-                if ((!D->bRepeatable && LastComplete>=0) || Tick<NextCheck) continue;
+                if ((!D->bRepeatable && LastComplete>=0) || Tick<NextCheck) return true;
             }
             else
             {
@@ -410,7 +462,7 @@ bool FOGWorldDirectorService::DiscoverStrategicEvents(int64 Tick,FOGOptionalPack
                     FOGWorldDirectorScheduleRecord Schedule; if (!Sink(S,Schedule,Error)) return false;
                 }
                 if (!Store.UpsertEntity(Candidate,TEXT("director_candidate"),Tick,Write(State),Error)) return false;
-                continue;
+                return true;
             }
             if (D->LatestStartDelay>MAX_int64-Tick || Ordinal==MAX_int64) { Error=TEXT("Director authored schedule exceeds canonical range."); return false; }
             TSharedPtr<FJsonObject> Provenance;
@@ -462,7 +514,8 @@ bool FOGWorldDirectorService::DiscoverStrategicEvents(int64 Tick,FOGOptionalPack
             Instance->SetStringField(TEXT("schedule_id"),Schedule.ScheduleId.ToString()); SetInteger(Instance,TEXT("next_due_tick"),Schedule.ScheduledStartWorldTick);
             State->SetStringField(TEXT("instance_id"),InstanceId.ToString()); State->SetStringField(TEXT("owner_id"),C.ActorId.ToString()); SetInteger(State,TEXT("ordinal"),Ordinal+1); SetInteger(State,TEXT("next_check_tick"),0);
             if (!Store.UpsertEntity(InstanceId,TEXT("director_event_instance"),Tick,Write(Instance),Error) || !Store.UpsertEntity(Candidate,TEXT("director_candidate"),Tick,Write(State),Error)) return false;
-        }
+            return true;
+        },Error)) return false;
     }
     return true;
 }
@@ -508,7 +561,7 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
     bool Found=false; TSharedPtr<FJsonObject> State;
     if (!ReadEntity(Store,InstanceId,TEXT("director_event_instance"),Found,State,Error) || !Found) return false;
     FString Status; State->TryGetStringField(TEXT("status"),Status);
-    if (Status==TEXT("completed") || Status==TEXT("cancelled") || Status==TEXT("failed")) { OutcomeJson=Write(State); return true; }
+    if (Status==TEXT("completed") || Status==TEXT("cancelled") || Status==TEXT("failed")) { OutcomeJson=DirectorAttemptOutcome(InstanceId,State); return true; }
     int64 Due=0,Index=-1;
     if (!Integer(State,TEXT("next_due_tick"),Due,Error) || !Integer(State,TEXT("phase_index"),Index,Error) || Tick<Due)
     { if (Error.IsEmpty()) Error=TEXT("Director phase cannot resolve before its canonical deadline."); return false; }
@@ -520,7 +573,7 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
         if (First.DelayWorldTicks>0)
         {
             if (!SchedulePhase(Store,InstanceId,State,Tick,Tick+First.DelayWorldTicks,First,bOffline,Sink,Error) || !Store.UpsertEntity(InstanceId,TEXT("director_event_instance"),Tick,Write(State),Error)) return false;
-            OutcomeJson=Write(State); return true;
+            OutcomeJson=DirectorAttemptOutcome(InstanceId,State); return true;
         }
     }
     FOGWorldStrategicEventPhase Phase;
@@ -630,10 +683,21 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
                     !SchedulePhase(Store,InstanceId,State,Tick,Tick+Next.DelayWorldTicks,Next,bOffline,Sink,Error)) return false;
             }
         }
-        FOGEntityId Report;
-        if ((!Succeeded || !Phase.Summary.IsEmpty()) && !FOGReportService(Store).CreateReport(C.ActorId,Event.EventId,TEXT("world_evolution"),Phase.ReportPriority,Tick,Write(Payload),Report,Error)) return false;
+        if (!Succeeded || !Phase.Summary.IsEmpty())
+        {
+            // The canonical event retains the full audit, including private
+            // eligibility evidence. A report carries the observed outcome,
+            // not package identities, unpublished outcomes or internal facts.
+            auto Visible=MakeShared<FJsonObject>();
+            for (const TCHAR* Field:{TEXT("summary"),TEXT("failure_reason"),TEXT("effect_status"),
+                TEXT("effects_applied"),TEXT("eligible"),TEXT("offline")})
+                if (const auto* Value=Payload->Values.Find(Field)) Visible->SetField(Field,*Value);
+            FOGEntityId Report;
+            if (!FOGReportService(Store).CreateReport(C.ActorId,Event.EventId,TEXT("world_evolution"),
+                Phase.ReportPriority,Tick,Write(Visible),Report,Error)) return false;
+        }
         State->SetStringField(TEXT("last_event_id"),Event.EventId.ToString());
     }
-    SetInteger(State,TEXT("updated_tick"),Tick); OutcomeJson=Write(State);
-    return Store.UpsertEntity(InstanceId,TEXT("director_event_instance"),Tick,OutcomeJson,Error);
+    SetInteger(State,TEXT("updated_tick"),Tick); OutcomeJson=DirectorAttemptOutcome(InstanceId,State);
+    return Store.UpsertEntity(InstanceId,TEXT("director_event_instance"),Tick,Write(State),Error);
 }
