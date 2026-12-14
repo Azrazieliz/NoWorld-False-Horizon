@@ -1,4 +1,5 @@
 #include "Intelligence/OGIntelligenceService.h"
+#include "OGMaterializedSource.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "Intelligence/OGIntelligenceContinuityService.h"
 #include "Intelligence/OGNarrativeAuthorshipService.h"
@@ -2689,77 +2690,137 @@ bool FOGIntelligenceService::Cancel(const FOGEntityId& Job,int64 Tick,const FStr
 bool FOGIntelligenceService::MaterializeSources(FOGAsterionInvocation& Invocation,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation,FString& Error)
 {
-    auto CheckBytes=[&](const FString& Path,FString& Hash,FString& Failure)
+    using namespace OGMaterializedSource;
+    Error.Reset();
+    auto Cancelled=[&]()
     {
-        return FOGLocallyInstalledPackageProvider::HashFileSha256Cancellable(Path,Hash,Failure,
+        if (!Cancellation->IsCancelled()) return false;
+        Error=TEXT("Intelligence source materialization was cancelled.");
+        return true;
+    };
+    auto CheckBytes=[&](const FString& Path,FString& Hash)
+    {
+        return FOGLocallyInstalledPackageProvider::HashFileSha256Cancellable(Path,Hash,Error,
             [&]{ return Cancellation->IsCancelled(); });
     };
     auto Copy=[&](FOGAsterionPinnedSource& Source)
     {
-        if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
-        // Cache directory identity is an exact lowercase digest, never an
-        // arbitrary source-supplied path component.
-        if (Source.Sha256.Len()!=64)
+        if (Cancelled()) return false;
+        const FString& Pin=Source.Sha256;
+        if (Pin.Len()!=64)
         { Error=TEXT("Asterion source cache requires an exact SHA-256."); return false; }
-        for (const TCHAR C:Source.Sha256)
+        for (const TCHAR C:Pin)
             if (!((C>='0'&&C<='9')||(C>='a'&&C<='f')))
             { Error=TEXT("Asterion source cache requires an exact SHA-256."); return false; }
-        // The source is already under an actual retained package-file lease.
-        // Rust needs a physical immutable file; mounted pak paths are not OS paths.
-        const FString Directory=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("IntelligenceSources"),Source.Sha256);
-        const FString Destination=FPaths::ConvertRelativePathToFull(FPaths::Combine(Directory,TEXT("source.asterion")));
-        auto& Files=IFileManager::Get(); FString Hash,Ignored;
-        if (Files.FileExists(*Destination) && CheckBytes(Destination,Hash,Ignored) && Hash==Source.Sha256)
+        // Keep the installed source lease while waiting. A second worker may
+        // reuse a verified winner, never another worker's partial material.
+        FPinClaim Claim(Pin);
+        if (!Claim.Acquire(Cancelled) || Cancelled()) return false;
+        auto& Files=IFileManager::Get();
+        const FString Folder=OGMaterializedSource::Directory(Pin);
+        FString PhysicalFolder;
+        if (Inspect(Pin,FString())==EEntry::Missing) Files.MakeDirectory(*Folder,true);
+        if (Inspect(Pin,FString(),&PhysicalFolder)!=EEntry::Directory)
+        { Error=TEXT("The exact local Asterion cache directory is unavailable."); return false; }
+
+        FString Winner;
+        auto Consider=[&](const FString& Leaf)
         {
-            if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
-            Source.Path=Destination; return true;
+            if (Cancelled()) return false;
+            const auto State=Inspect(Pin,Leaf);
+            if (State==EEntry::Missing) return true;
+            if (State!=EEntry::File)
+            { Error=TEXT("An Asterion cache entry cannot be identified safely."); return false; }
+            const FString Path=FPaths::Combine(Folder,Leaf);
+            FString Hash;
+            if (!CheckBytes(Path,Hash) || Cancelled()) return false;
+            if (Hash==Pin && Inspect(Pin,Leaf)==EEntry::File) Winner=Path;
+            return true;
+        };
+        if (!Consider(Primary())) return false;
+        if (Winner.IsEmpty())
+        {
+            // A digest mismatch is not authority to replace any old bytes.
+            // Reuse a previously published recovery before copying again,
+            // including when the primary disappeared after a process death.
+            TArray<FString> Candidates;
+            Files.FindFiles(Candidates,*FPaths::Combine(Folder,TEXT("*.asterion")),true,false);
+            Candidates.Sort();
+            for (const FString& Leaf:Candidates)
+            {
+                if (!IsRecoveryName(Leaf)) continue;
+                if (!Consider(Leaf)) return false;
+                if (!Winner.IsEmpty()) break;
+            }
         }
-        if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
-        if (!Files.MakeDirectory(*Directory,true) && !Files.DirectoryExists(*Directory))
-        { Error=TEXT("Cannot create the disposable exact-source cache."); return false; }
-        const FString Temporary=Destination+TEXT(".")+FGuid::NewGuid().ToString(EGuidFormats::Digits)+TEXT(".pending");
-        bool Published=false;
-        ON_SCOPE_EXIT { if (!Published) Files.Delete(*Temporary,false,true); };
+        if (!Winner.IsEmpty())
+        {
+            if (Cancelled()) return false;
+            Source.Path=MoveTemp(Winner);
+            return true;
+        }
+        if (Cancelled()) return false;
+        // Only the retained input is authoritative. There is no recovery
+        // from a neighboring revision, namespace or guessed package path.
         TUniquePtr<FArchive> Input(Files.CreateFileReader(*Source.Path));
-        TUniquePtr<FArchive> Output(Files.CreateFileWriter(*Temporary));
-        if (!Input || !Output) { Error=TEXT("Cannot materialize an installed Asterion source."); return false; }
-        int64 Remaining=Input->TotalSize(); TArray<uint8> Buffer; Buffer.SetNumUninitialized(1024*1024);
-        if (Remaining<=0) { Error=TEXT("The installed Asterion source is empty."); return false; }
+        if (!Input || Input->TotalSize()<=0)
+        { Error=TEXT("The retained Asterion source cannot be reopened."); return false; }
+        int64 Remaining=Input->TotalSize();
+        FCopySpace Space;
+        if (!Space.Reserve(PhysicalFolder,static_cast<uint64>(Remaining)))
+        { Error=TEXT("Local storage cannot safely retain this exact Asterion source."); return false; }
+        const auto PrimaryState=Inspect(Pin,Primary());
+        if (PrimaryState!=EEntry::Missing && PrimaryState!=EEntry::File)
+        { Error=TEXT("The primary cache identity changed during recovery."); return false; }
+        const FString Target=PrimaryState==EEntry::Missing?
+            FString(Primary()):RecoveryName(FGuid::NewGuid());
+        const FString Pending=FGuid::NewGuid().ToString(EGuidFormats::Digits).ToLower()+TEXT(".pending");
+        const FString Temporary=FPaths::Combine(Folder,Pending);
+        if (Inspect(Pin,Pending)!=EEntry::Missing || Inspect(Pin,Target)!=EEntry::Missing)
+        { Error=TEXT("Asterion source materialization has no unused safe destination."); return false; }
+
+        // This scope owns only its exclusive pending file. Never recycle,
+        // delete or replace a retained original, prior recovery or cache hit.
+        bool bOwnsPending=false;
+        ON_SCOPE_EXIT
+        {
+            if (bOwnsPending && Inspect(Pin,Pending)==EEntry::File) Files.Delete(*Temporary,false,false);
+        };
+        TUniquePtr<FArchive> Output(Files.CreateFileWriter(*Temporary,FILEWRITE_NoReplaceExisting));
+        if (!Output) { Error=TEXT("Cannot stage an installed Asterion source."); return false; }
+        bOwnsPending=true;
+        TArray<uint8> Buffer;
+        Buffer.SetNumUninitialized(static_cast<int32>(FMath::Min<int64>(Remaining,1024*1024)));
         while (Remaining>0)
         {
-            if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
+            if (Cancelled()) return false;
             const int32 Count=static_cast<int32>(FMath::Min<int64>(Remaining,Buffer.Num()));
-            Input->Serialize(Buffer.GetData(),Count); Output->Serialize(Buffer.GetData(),Count);
-            if (Input->IsError() || Output->IsError()) { Error=TEXT("Asterion source bytes could not be copied completely."); return false; }
+            Input->Serialize(Buffer.GetData(),Count);
+            if (Input->IsError()) { Error=TEXT("The retained Asterion source could not be read completely."); return false; }
+            Output->Serialize(Buffer.GetData(),Count);
+            if (Output->IsError()) { Error=TEXT("The Asterion source could not be staged completely."); return false; }
             Remaining-=Count;
         }
-        Output->Flush(); const bool Failed=Output->IsError() || !Output->Close(); Input->Close(); Output.Reset(); Input.Reset();
-        if (Failed || !CheckBytes(Temporary,Hash,Error) || Hash!=Source.Sha256)
+        Output->Flush();
+        const bool bOutputClosed=Output->Close(),bInputClosed=Input->Close();
+        if (!bOutputClosed || !bInputClosed || Output->IsError() || Input->IsError())
+        { Error=TEXT("Asterion source materialization did not close completely."); return false; }
+        Output.Reset();
+        Input.Reset();
+        FString Hash;
+        if (Cancelled() || Inspect(Pin,Pending)!=EEntry::File || !CheckBytes(Temporary,Hash) || Hash!=Pin)
         { if (Error.IsEmpty()) Error=TEXT("Materialized Asterion bytes differ from their admitted source hash."); return false; }
-        // Two jobs may materialize the same immutable pin. Verify any winner;
-        // never overwrite bytes that a live SDK session may already retain.
-        if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
-        // Serialize publication within this host, including on platform file
-        // implementations whose existence check and rename are not atomic.
-        static FCriticalSection PublicationMutex;
-        FScopeLock PublishLock(&PublicationMutex);
-        if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
-        if (!Files.FileExists(*Destination) && Files.Move(*Destination,*Temporary,false,false,false,true))
-        {
-            Published=true;
-        }
-        else
-        {
-            // Another worker can win between the existence check and the
-            // non-replacing rename. Reuse its exact bytes rather than failing
-            // an otherwise valid durable job or replacing a live source.
-            if (!Files.FileExists(*Destination) ||
-                !CheckBytes(Destination,Hash,Error) || Hash!=Source.Sha256)
-            { Error=TEXT("The exact Asterion source cache could not be published without conflicting with existing bytes."); return false; }
-            // Scope exit removes this worker's temporary file on every return.
-        }
-        if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
-        Source.Path=Destination; return true;
+        if (Cancelled()) return false;
+        const FString Destination=FPaths::Combine(Folder,Target);
+        if (Inspect(Pin,Target)==EEntry::Missing && Files.Move(*Destination,*Temporary,false,false,false,true))
+            bOwnsPending=false;
+        // Even our own successful publication is not a cache hit until the
+        // destination reopens under its exact registered digest. The physical
+        // host checks the same file again immediately before native use.
+        if (!Consider(Target) || Winner.IsEmpty() || Cancelled())
+        { if (Error.IsEmpty()) Error=TEXT("The exact Asterion source cache could not be published safely."); return false; }
+        Source.Path=MoveTemp(Winner);
+        return true;
     };
     if (!Copy(Invocation.Source)) return false;
     for (auto& Dependency:Invocation.Dependencies) if (!Copy(Dependency)) return false;

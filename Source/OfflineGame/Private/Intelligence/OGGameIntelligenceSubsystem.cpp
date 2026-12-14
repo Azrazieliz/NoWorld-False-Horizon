@@ -98,6 +98,7 @@ struct FOGIntelligenceReservation
 struct FOGRunningIntelligenceJob
 {
     FOGIntelligenceReservation Reservation;
+    uint64 PreparedSourceEpoch=0;
     uint64 PreparedEpoch=0;
     TArray<FOGEntityId> ThreadFollowers;
     FOGIntelligencePreparedJob Prepared;
@@ -108,6 +109,7 @@ struct FOGRunningIntelligenceJob
 struct FOGRunningCanonicalIdentityLink
 {
     FOGIntelligenceReservation Reservation;
+    uint64 PreparedSourceEpoch=0;
     FOGPreparedCanonicalIdentityLink Prepared;
     TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe> Cancellation=MakeShared<FOGAsterionCancellation,ESPMode::ThreadSafe>();
     TFuture<FOGAsterionInvocationResult> Future;
@@ -235,14 +237,21 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
         const auto Job=RunningIdentities[I];
         if (!Job->Future.IsValid() || !Job->Future.IsReady()) continue;
         const auto Result=Job->Future.Get(); auto* C=Core.Get(); auto* Store=C?C->GetWorldStore():nullptr;
-        if (Job->Generation==Generation && (Result.bCancelled || Job->Cancellation->IsCancelled()))
+        if (Job->Generation==Generation && Result.bSourceDeferred)
+        {
+            // Do not put an unavailable source back onto the ordinary
+            // context-change retry queue. A new source or resume wakes it.
+            LastTechnicalStatus=Result.Error;
+            bIdentityCatalogueDirty|=Job->PreparedSourceEpoch!=SourceEpoch;
+        }
+        else if (Job->Generation==Generation && (Result.bCancelled || Job->Cancellation->IsCancelled()))
         {
             bIdentityCatalogueDirty=true;
             if (Result.bHostDeferred)
             { LastTechnicalStatus=Result.Error; NextDispatchAt=FPlatformTime::Seconds()+1.0; }
         }
         if (C && C->IsCoreReady() && Store==BoundStore && Job->Generation==Generation && !bBackground && !bWorkPaused &&
-            !bDeviceHold && !Result.bCancelled && !Job->Cancellation->IsCancelled())
+            !bDeviceHold && !Result.bSourceDeferred && !Result.bCancelled && !Job->Cancellation->IsCancelled())
         {
             bool Admitted=false;
             if (Result.bSucceeded)
@@ -272,7 +281,9 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
         auto* C=Core.Get(); auto* Store=C?C->GetWorldStore():nullptr;
         if (Job->Generation==Generation && Result.bHostDeferred)
         { LastTechnicalStatus=Result.Error; NextDispatchAt=FPlatformTime::Seconds()+1.0; }
-        if (C && C->IsCoreReady() && Store==BoundStore && Job->Generation==Generation && !bBackground && !bWorkPaused && !bDeviceHold)
+        if (Job->Generation==Generation && Result.bSourceDeferred) LastTechnicalStatus=Result.Error;
+        if (!Result.bSourceDeferred && C && C->IsCoreReady() && Store==BoundStore &&
+            Job->Generation==Generation && !bBackground && !bWorkPaused && !bDeviceHold)
         {
             auto* Runtime=C->GetWorldStrategicRuntime(); FString Error;
             FOGIntelligenceService Service(*Store,C->GetOptionalPackageHost());
@@ -307,6 +318,8 @@ void UOGGameIntelligenceSubsystem::DrainCompleted()
         if (Schedule && Job->Generation==Generation && Store==BoundStore && Schedule->Active.Contains(Id))
         {
             if (Terminal) Schedule->Active.Remove(Id);
+            else if (Result.bSourceDeferred && Job->PreparedSourceEpoch==SourceEpoch)
+                Schedule->Defer(Id,EOGIntelligenceWait::Source,SourceEpoch);
             else if (Resume) Schedule->Ready[FOGIntelligenceWorkSchedule::Feedback].Enqueue(Id);
             else Schedule->Defer(Id,EOGIntelligenceWait::Context,ContextEpoch);
         }
@@ -464,6 +477,7 @@ void UOGGameIntelligenceSubsystem::Tick(float)
             }
             Claim(Job->Reservation);
             if (bConserve) NextDispatchAt=Now+0.25;
+            Job->PreparedSourceEpoch=SourceEpoch;
             Job->Generation=Generation; auto Invocation=Job->Prepared.Invocation;
             const FString CanonicalId=Job->Prepared.Definition->CanonicalCharacterId; const auto Cancellation=Job->Cancellation;
             Job->Future=Async(EAsyncExecution::ThreadPool,[Invocation=MoveTemp(Invocation),CanonicalId,Cancellation]() mutable
@@ -471,7 +485,7 @@ void UOGGameIntelligenceSubsystem::Tick(float)
                 FOGAsterionInvocationResult Result;
                 if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
                 if (!FOGIntelligenceService::MaterializeSources(Invocation,Cancellation,Result.Error))
-                { Result.bCancelled=Cancellation->IsCancelled(); return Result; }
+                { Result.bCancelled=Cancellation->IsCancelled(); Result.bSourceDeferred=!Result.bCancelled; return Result; }
                 return FOGAsterionNativeHost::ReadCanonicalCharacter(Invocation,CanonicalId,Cancellation);
             });
             RunningIdentities.Add(Job);
@@ -541,6 +555,7 @@ void UOGGameIntelligenceSubsystem::Tick(float)
         Claim(Job->Reservation);
         if (bConserve) NextDispatchAt=Now+0.25;
         Job->Generation=Generation;
+        Job->PreparedSourceEpoch=SourceEpoch;
         FOGAsterionInvocation Invocation=Job->Prepared.Invocation;
         const auto Cancellation=Job->Cancellation;
         Job->Future=Async(EAsyncExecution::ThreadPool,[Invocation=MoveTemp(Invocation),Cancellation]() mutable
@@ -550,7 +565,7 @@ void UOGGameIntelligenceSubsystem::Tick(float)
             if (Invocation.Operation.IsEmpty() || !FOGAsterionNativeHost::IsBundled())
             { Result.Error=TEXT("The local native intelligence provider is unavailable; only an explicit installed fallback may execute."); return Result; }
             if (!FOGIntelligenceService::MaterializeSources(Invocation,Cancellation,Result.Error))
-            { Result.bCancelled=Cancellation->IsCancelled(); return Result; }
+            { Result.bCancelled=Cancellation->IsCancelled(); Result.bSourceDeferred=!Result.bCancelled; return Result; }
             return FOGAsterionNativeHost::Invoke(Invocation,Cancellation);
         });
         Running.Add(Job);

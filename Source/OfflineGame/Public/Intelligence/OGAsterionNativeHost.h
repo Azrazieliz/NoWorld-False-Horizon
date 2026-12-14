@@ -61,6 +61,9 @@ struct OFFLINEGAME_API FOGAsterionInvocationResult
     /** Host lifecycle blocked admission before opening a native session.
      * Do not pass this outcome to a gameplay fallback or retire the job. */
     bool bHostDeferred=false;
+    /** Retained input or safe materialization is unavailable. Reconsider
+     * only on an explicit source/lifecycle change, not on unrelated turns. */
+    bool bSourceDeferred=false;
 };
 
 /** Owned by both the game-thread lifecycle and the worker until ast_close completes. */

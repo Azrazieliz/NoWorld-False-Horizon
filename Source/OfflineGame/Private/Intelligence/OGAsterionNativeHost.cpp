@@ -1,4 +1,5 @@
 #include "Intelligence/OGAsterionNativeHost.h"
+#include "OGMaterializedSource.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Dom/JsonObject.h"
@@ -239,20 +240,14 @@ bool VerifySource(const FOGAsterionPinnedSource& Source,const FOGAsterionCancell
     // Rust opens ordinary OS paths. A UE mount path and its Android file
     // mapping are not interchangeable. Admit only the exact physical bytes
     // in the application's digest-keyed, materialized source cache.
-    const FString Root=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir());
-    const FString Relative=FPaths::Combine(TEXT("IntelligenceSources"),Source.Sha256,TEXT("source.asterion"));
-    if (!Source.Path.Equals(FPaths::Combine(Root,Relative),ESearchCase::CaseSensitive))
+    const FString Leaf=FPaths::GetCleanFilename(Source.Path);
+    if ((!Leaf.Equals(OGMaterializedSource::Primary(),ESearchCase::CaseSensitive) &&
+            !OGMaterializedSource::IsRecoveryName(Leaf)) ||
+        !Source.Path.Equals(FPaths::Combine(OGMaterializedSource::Directory(Source.Sha256),Leaf),ESearchCase::CaseSensitive))
     { Error=TEXT("Android intelligence requires the admitted local source cache."); return false; }
-    auto& Files=IFileManager::Get();
-    const FString Saved=Files.ConvertToAbsolutePathForExternalAppForWrite(*Root);
-    const FString Candidate=Files.ConvertToAbsolutePathForExternalAppForRead(*Source.Path);
-    char Directory[PATH_MAX],Resolved[PATH_MAX];
-    if (Saved.IsEmpty() || Candidate.IsEmpty() || !::realpath(TCHAR_TO_UTF8(*Saved),Directory) ||
-        !::realpath(TCHAR_TO_UTF8(*Candidate),Resolved) ||
-        !FPaths::Combine(UTF8_TO_TCHAR(Directory),Relative).Equals(UTF8_TO_TCHAR(Resolved),ESearchCase::CaseSensitive))
+    if (OGMaterializedSource::Inspect(Source.Sha256,Leaf,&Physical.Path)!=OGMaterializedSource::EEntry::File)
     { Error=TEXT("The native intelligence input does not resolve to its exact physical cache entry."); return false; }
-    Physical.Path=UTF8_TO_TCHAR(Resolved);
-    const int File=::open(Resolved,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    const int File=::open(TCHAR_TO_UTF8(*Physical.Path),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
     if (File<0) { Error=TEXT("Cannot open the admitted physical native source."); return false; }
     ON_SCOPE_EXIT { ::close(File); };
     auto Crypto=IPlatformCrypto::Get().CreateContext();
@@ -370,9 +365,9 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     if (Invocation.ProcessMemoryBytes<=0)
     { Result.Error=TEXT("Asterion requires a positive process memory grant."); return Result; }
     TArray<FAdmittedPhysicalSource> Sources;
-    if (!Invocation.Grant.Validate(Result.Error) ||
-        !VerifySource(Invocation.Source,*Cancellation,Sources.AddDefaulted_GetRef(),Result.Error))
-    { Result.bCancelled=Cancellation->IsCancelled(); return Result; }
+    if (!Invocation.Grant.Validate(Result.Error)) return Result;
+    if (!VerifySource(Invocation.Source,*Cancellation,Sources.AddDefaulted_GetRef(),Result.Error))
+    { Result.bCancelled=Cancellation->IsCancelled(); Result.bSourceDeferred=!Result.bCancelled; return Result; }
     FOGAsterionExecutionGrant PhaseGrant=Invocation.Grant; int64 Phases=1;
     if (!Invocation.RequiredAncestorRevision.IsEmpty())
     {
@@ -409,7 +404,7 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
         if (Pins.Contains(Identity)) { Result.Error=TEXT("Repeated native dependency revision."); return Result; }
         Pins.Add(Identity);
         if (!VerifySource(Source,*Cancellation,Sources.AddDefaulted_GetRef(),Result.Error))
-        { Result.bCancelled=Cancellation->IsCancelled(); return Result; }
+        { Result.bCancelled=Cancellation->IsCancelled(); Result.bSourceDeferred=!Result.bCancelled; return Result; }
         auto D=MakeShared<FJsonObject>(); D->SetStringField(TEXT("path"),Sources.Last().Path);
         D->SetStringField(TEXT("revision"),Source.Revision); Dependencies.Add(MakeShared<FJsonValueObject>(D));
     }
@@ -423,7 +418,7 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     { Result.bCancelled=Cancellation->IsCancelled() || Result.bHostDeferred; return Result; }
     if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
     if (Sources.ContainsByPredicate([](const auto& Pin){ return !Pin.IsCurrent(); }))
-    { Result.Error=TEXT("A native input changed before the session opened."); return Result; }
+    { Result.bSourceDeferred=true; Result.Error=TEXT("A native input changed before the session opened."); return Result; }
     // ast_open's successful handle envelope is host ABI ownership, not a
     // mechanism's output. Decode it even when the authored operation grant is
     // smaller, so every successful open can immediately acquire its close guard.
@@ -569,7 +564,7 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     }
     if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
     if (Sources.ContainsByPredicate([](const auto& Pin){ return !Pin.IsCurrent(); }))
-    { Result.Error=TEXT("A native input changed before the result could be admitted."); return Result; }
+    { Result.bSourceDeferred=true; Result.Error=TEXT("A native input changed before the result could be admitted."); return Result; }
     Result.ReplyJson=Json(Reply); Result.bSucceeded=true; return Result;
 }
 }
