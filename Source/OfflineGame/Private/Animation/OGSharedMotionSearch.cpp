@@ -1,4 +1,5 @@
 #include "Animation/OGSharedMotionMatching.h"
+#include "Animation/OGSharedMotionIndexBuilder.h"
 #include "Animation/OGSharedPoseAdaptation.h"
 #include "Algo/Sort.h"
 
@@ -155,40 +156,89 @@ bool FOGSharedMotionSearch::NativeFeatures(const FOGSharedMotionFeatureProgram& 
 bool FOGSharedMotionSearch::Build(const FOGSharedMotionFeatureProgram& P,const FOGSharedMotionSearchRig& Rig,
     const TArray<FOGSharedMotionSearchSource>& Sources,FOGSharedMotionSearchIndex& Out,FString& Error,const FThreadSafeBool* Cancellation)
 {
-    Out={}; FOGSharedMotionSearchIndex Index; TArray<double> Weights;
-    if (P.BonePositionWeight>0) Weight(Weights,P.BonePositionWeight,Rig.Bones.Num());
-    if (P.BoneVelocityWeight>0) Weight(Weights,P.BoneVelocityWeight,Rig.Bones.Num());
-    for (double Offset:P.TrajectorySeconds)
-    { if (P.TrajectoryPositionWeight>0) Weight(Weights,P.TrajectoryPositionWeight,1); if (P.TrajectoryFacingWeight>0) Weight(Weights,P.TrajectoryFacingWeight,1); }
-    if (Weights.IsEmpty() || Sources.IsEmpty() || P.SourceFrameStride<1 || P.MaximumIndexBytes<=0) return Fail(Error,TEXT("No actual source feature index can be constructed from this program."));
-    int64 Bytes=static_cast<int64>(Weights.Num())*sizeof(double)*4;
-    const int64 RowBytes=sizeof(FOGSharedMotionSearchRow)+sizeof(FOGSharedMotionSearchIndex::FNode)+sizeof(int32)+static_cast<int64>(Weights.Num())*sizeof(double);
-    Index.Mean.Init(0,Weights.Num()); TArray<double> Variance; Variance.Init(0,Weights.Num());
-    for (int32 SourceIndex=0;SourceIndex<Sources.Num();++SourceIndex)
+    Out={};
+    FOGSharedMotionIndexBuilder Builder(P,Rig);
+    for (int32 I=0;I<Sources.Num();++I)
+        if (!Builder.Append(Sources[I],I,Error,Cancellation)) return false;
+    return MoveTemp(Builder).Finish(Out,Error,Cancellation);
+}
+
+int64 FOGSharedMotionIndexBuilder::TotalBytes() const
+{
+    // Count allocated array capacity, not just logical row widths. Reserve
+    // the eventual KD nodes, sort order, normalization and axis working set.
+    return ValuesBytes+Index.Rows.GetAllocatedSize()+Weights.GetAllocatedSize()+Variance.GetAllocatedSize()+
+        Index.Mean.GetAllocatedSize()+int64(Weights.Num())*(sizeof(double)+sizeof(int32))+
+        int64(Index.Rows.Num())*(sizeof(FOGSharedMotionSearchIndex::FNode)+sizeof(int32));
+}
+
+bool FOGSharedMotionIndexBuilder::Append(const FOGSharedMotionSearchSource& Source,int32 SourceIndex,
+    FString& Error,const FThreadSafeBool* Cancellation,int64 AdditionalMemory)
+{
+    if (bFailed) return Fail(Error,TEXT("A rejected pose measurement cannot be resumed as a complete motion index."));
+    bFailed=true;
+    const auto& P=Program;
+    if (Cancelled(Cancellation,Error)) return false;
+    if (SourceIndex!=SourceCount || !Source.Clip || !FMath::IsFinite(Source.Clip->Rate) ||
+        Source.Clip->Rate<=0 || !FMath::IsFinite(Source.Clip->Duration) || Source.Clip->Duration<=0 ||
+        P.SourceFrameStride<1 || P.MaximumIndexBytes<1 || AdditionalMemory<=0)
+        return Fail(Error,TEXT("Motion measurements require a complete ordered source and positive resource allowance."));
+    const int64 PreviousBytes=TotalBytes();
+    const int64 Ceiling=FMath::Min(P.MaximumIndexBytes,PreviousBytes+FMath::Min(AdditionalMemory,MAX_int64-PreviousBytes));
+    if (SourceCount==0)
     {
-        const auto& Source=Sources[SourceIndex];
-        if (!Source.Clip) return Fail(Error,TEXT("An indexed source lost its original retained clip."));
-        for (int64 Frame=0;Frame<Source.Clip->Frames;Frame+=P.SourceFrameStride)
+        if (P.BonePositionWeight>0) Weight(Weights,P.BonePositionWeight,Rig.Bones.Num());
+        if (P.BoneVelocityWeight>0) Weight(Weights,P.BoneVelocityWeight,Rig.Bones.Num());
+        for (int32 I=0;I<P.TrajectorySeconds.Num();++I)
         {
-            if (Cancelled(Cancellation,Error)) return false;
-            const double Seconds=static_cast<double>(Frame)/Source.Clip->Rate;
-            if (Seconds>=Source.Clip->Duration) continue;
-            if (!Source.bLoop && !P.TrajectorySeconds.IsEmpty() && Seconds+P.TrajectorySeconds.Last()*Source.PlayRate>Source.Clip->Duration) continue;
-            if (Index.Rows.Num()==MAX_int32 || RowBytes>P.MaximumIndexBytes-Bytes)
-                return Fail(Error,TEXT("Complete source feature indexing exceeds its declared operational memory budget; no partial candidate index was admitted."));
-            FOGSharedMotionSearchRow Row; Row.Source=SourceIndex; Row.Seconds=Seconds;
-            if (!SourceFeatures(P,Rig,Source,Seconds,Row.Values,Error) || Row.Values.Num()!=Weights.Num()) return false;
-            const double Count=static_cast<double>(Index.Rows.Num())+1;
-            for (int32 I=0;I<Row.Values.Num();++I)
-            {
-                const double Delta=Row.Values[I]-Index.Mean[I]; Index.Mean[I]+=Delta/Count;
-                Variance[I]+=Delta*(Row.Values[I]-Index.Mean[I]);
-            }
-            Bytes+=RowBytes; Index.Rows.Add(MoveTemp(Row));
+            if (P.TrajectoryPositionWeight>0) Weight(Weights,P.TrajectoryPositionWeight,1);
+            if (P.TrajectoryFacingWeight>0) Weight(Weights,P.TrajectoryFacingWeight,1);
+        }
+        if (Weights.IsEmpty()) return Fail(Error,TEXT("The motion feature program has no measured axes."));
+        Index.Mean.Init(0,Weights.Num()); Variance.Init(0,Weights.Num());
+    }
+    const int64 RowBytes=sizeof(FOGSharedMotionSearchRow)+sizeof(FOGSharedMotionSearchIndex::FNode)+
+        sizeof(int32)+int64(Weights.Num())*sizeof(double);
+    for (int64 Frame=0;Frame<Source.Clip->Frames;Frame+=P.SourceFrameStride)
+    {
+        if (Cancelled(Cancellation,Error)) return false;
+        const double Seconds=static_cast<double>(Frame)/Source.Clip->Rate;
+        if (Seconds>=Source.Clip->Duration) continue;
+        if (!Source.bLoop && !P.TrajectorySeconds.IsEmpty() && Seconds+P.TrajectorySeconds.Last()*Source.PlayRate>Source.Clip->Duration) continue;
+        if (Index.Rows.Num()==MAX_int32 || RowBytes>Ceiling-TotalBytes())
+            return Fail(Error,TEXT("Complete motion measurements exceed the current native index budget; no partial candidate index was admitted."));
+        FOGSharedMotionSearchRow Row; Row.Source=SourceIndex; Row.Seconds=Seconds;
+        Row.Values.Reserve(Weights.Num());
+        if (!FOGSharedMotionSearch::SourceFeatures(P,Rig,Source,Seconds,Row.Values,Error) || Row.Values.Num()!=Weights.Num()) return false;
+        const double Count=static_cast<double>(Index.Rows.Num())+1;
+        for (int32 I=0;I<Row.Values.Num();++I)
+        {
+            const double Delta=Row.Values[I]-Index.Mean[I];
+            Index.Mean[I]+=Delta/Count;
+            Variance[I]+=Delta*(Row.Values[I]-Index.Mean[I]);
+        }
+        ValuesBytes+=Row.Values.GetAllocatedSize();
+        Index.Rows.Add(MoveTemp(Row));
+        if (TotalBytes()>Ceiling)
+        {
+            Index.Rows.Shrink();
+            if (TotalBytes()>Ceiling)
+                return Fail(Error,TEXT("Native motion index allocations exceed the approved working set."));
         }
     }
+    ++SourceCount;
+    bFailed=false;
+    return true;
+}
+
+bool FOGSharedMotionIndexBuilder::Finish(FOGSharedMotionSearchIndex& Out,FString& Error,
+    const FThreadSafeBool* Cancellation) &&
+{
+    Out={};
+    if (bFailed || SourceCount==0 || TotalBytes()>Program.MaximumIndexBytes || Cancelled(Cancellation,Error))
+        return Fail(Error,TEXT("No complete motion measurement set can be activated."));
     if (Index.Rows.IsEmpty() || !Finite(Index.Mean) || !Finite(Variance)) return Fail(Error,TEXT("Original motion samples do not form a finite usable source feature index."));
-    Index.Scale.SetNum(Weights.Num()); TArray<int32> Axes;
+    Index.Scale.SetNum(Weights.Num()); TArray<int32> Axes; Axes.Reserve(Weights.Num());
     for (int32 I=0;I<Weights.Num();++I)
     {
         const double Value=Index.Rows.Num()>1?Variance[I]/(Index.Rows.Num()-1):0;
@@ -197,6 +247,11 @@ bool FOGSharedMotionSearch::Build(const FOGSharedMotionFeatureProgram& P,const F
         if (Index.Scale[I]>0) Axes.Add(I);
     }
     TArray<int32> Order; Order.Reserve(Index.Rows.Num()); Index.Nodes.Reserve(Index.Rows.Num());
+    const int64 Actual=ValuesBytes+Index.Rows.GetAllocatedSize()+Index.Nodes.GetAllocatedSize()+Order.GetAllocatedSize()+
+        Index.Mean.GetAllocatedSize()+Index.Scale.GetAllocatedSize()+Axes.GetAllocatedSize()+
+        Weights.GetAllocatedSize()+Variance.GetAllocatedSize();
+    if (Actual>Program.MaximumIndexBytes)
+        return Fail(Error,TEXT("The native motion index exceeds its approved memory after allocation."));
     for (int32 R=0;R<Index.Rows.Num();++R)
     {
         if (Cancelled(Cancellation,Error)) return false;

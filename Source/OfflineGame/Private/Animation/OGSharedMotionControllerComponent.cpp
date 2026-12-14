@@ -1632,14 +1632,19 @@ void UOGSharedMotionControllerComponent::RestoreReferencePose()
     ReferenceTransitionPoses.Reset(); ReferenceTransitionElapsed=ReferenceTransitionDuration=0;
 }
 
-bool UOGSharedMotionControllerComponent::PlayMatchedReference(FName Action,FName Context,FName Source,
+bool UOGSharedMotionControllerComponent::PlayMatchedReference(FName Action,FName Context,const FOGSharedMotionSelection& Required,
     double SourceSeconds,double TransitionSeconds)
 {
-    if (Action.IsNone() || Context.IsNone() || Source.IsNone() || !FMath::IsFinite(SourceSeconds) || SourceSeconds<0 ||
+    if (Action.IsNone() || Context.IsNone() || !Required.IsSet() || !FMath::IsFinite(SourceSeconds) || SourceSeconds<0 ||
         !FMath::IsFinite(TransitionSeconds) || TransitionSeconds<0 || IsSceneTimeLocked() || ActiveCombatReceipt.IsValid()) return false;
+    const auto Source=Required;
+    const uint64 Before=PlaybackGeneration,BeforeRig=NativeRigRevision;
     FOGSharedMotionEntry Entry; TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe> Clip;
     TArray<TArray<FOGReferenceBoneConnection>> Mapping; TArray<TUniquePtr<FOGDefinitionConsumerLease>> Leases; FString Error;
-    if (!FindReference(Action,Context,1,NAME_None,Entry,Clip,Mapping,Error,Source,NAME_None,&Leases) || !Clip ||
+    if (!FindReference(Action,Context,1,NAME_None,Entry,Clip,Mapping,Error,Source.Clip,NAME_None,&Leases) || !Clip ||
+        Before!=PlaybackGeneration || BeforeRig!=NativeRigRevision || IsSceneTimeLocked() ||
+        ActiveCombatReceipt.IsValid() || bPlayingQueuedCombat || !CombatQueue.IsEmpty() ||
+        !(FOGSharedMotionSelection::Reference(Entry,*Clip)==Source) ||
         Entry.bUsesRootMotion || Entry.bContainsMatureContent || !Entry.AuthoredSceneId.IsNone() || Entry.ContactSeconds>=0 ||
         !Entry.ContactNotify.IsNone() || Entry.bNaturalCompletionContact || SourceSeconds>=Clip->Duration) return false;
     const double Resume=SourceSeconds/Entry.PlayRate;

@@ -460,7 +460,8 @@ private:
     TArray<TArray<FTransform>> ReferenceTransitionPoses,ReferenceEarlierPoses;
     TArray<double> ReferenceIntervals;
     double ReferenceTransitionElapsed=0,ReferenceTransitionDuration=0;
-    bool PlayMatchedReference(FName Action,FName Context,FName Source,double SourceSeconds,double TransitionSeconds);
+    bool PlayMatchedReference(FName Action,FName Context,const FOGSharedMotionSelection& Required,
+        double SourceSeconds,double TransitionSeconds);
     static bool ReadActualNativePose(USkeletalMeshComponent* Part,TArray<FTransform>& Out);
     bool PrepareReference(const FOGReferenceMotionClip&, TArray<TArray<FOGReferenceBoneConnection>>&, FString&) const;
     bool FindReference(FName Action, FName Context, int32 Count, FName Role,
