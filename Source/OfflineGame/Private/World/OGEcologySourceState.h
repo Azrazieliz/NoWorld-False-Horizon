@@ -6,6 +6,7 @@
 class FJsonObject;
 class IOGWorldStore;
 class UOGEcologyHarvestDefinition;
+struct FOGWorldEvent;
 
 /** WorldStore state for one exact authored population member. Legacy source IDs keep their original UUID mapping. */
 struct FOGEcologySourceState
@@ -23,6 +24,10 @@ struct FOGEcologySourceState
      * legacy sites. Never infer a population from an old removed flag. */
     int64 Count=0,Capacity=0,Energy=0,EnergyCapacity=0,OccupationEpoch=0;
     FOGEntityId PopulationParent,NetworkRoot;
+    /** A vacant site is not necessarily a site on which anything has ever
+     * lived. A vacancy proof dies with this exact unoccupied generation. */
+    FOGEntityId VacancyReceipt,ResponseReceipt;
+    bool VerifyVacancy(IOGWorldStore& Store,int64 At,bool& Proven,FString& Error) const;
     bool IsQuantified() const { return Capacity>0; }
 
     static bool IsQualifiedSource(const FString& OriginalId);
@@ -45,7 +50,10 @@ private:
     friend class UOGEcologyHarvestComponent;
     friend class FOGWorldExplorationService;
     friend class FOGWorldConstructionService;
-    bool Persist(IOGWorldStore& Store,bool bRemove,int64 Members,int64 Reserve,int64 Tick,FString& Error);
+    friend struct FOGEcologyResponse;
+    bool RetainVacancy(IOGWorldStore& Store,const FOGWorldEvent& Receipt,FString& Error);
+    bool Persist(IOGWorldStore& Store,bool bRemove,int64 Members,int64 Reserve,int64 Tick,FString& Error,
+        const FOGEntityId* NewResponse=nullptr);
     static bool WriteInitialPopulation(IOGWorldStore&,const FString& OriginalId,const FOGEntityId& Location,
         const FOGContentId& Rule,bool Occupied,const FOGEntityId& Cause,int64 Tick,
         FOGEcologySourceState& Out,bool& Created,FString& Error,const TSharedPtr<FJsonObject>& Profile=nullptr);

@@ -1,4 +1,5 @@
 #include "World/OGEcologyMovement.h"
+#include "World/OGEcologyResponse.h"
 #include "World/OGEcologyHarvest.h"
 #include "OGMilitaryLogisticsInternal.h"
 #include "OGSovereigntyJson.h"
@@ -92,10 +93,20 @@ bool Assess(IOGWorldStore& Store,const FOGEcologySourceState& Source,const FOGEc
         !OGEcologyCycle::HabitatAt(Store,D,At,Destination,Error)) return false;
     if (!Destination.Accessible || !Destination.Suitable() || Destination.Reality!=Habitat.Reality ||
         Inbound.Channel!=Terms.Channel) return true;
-    const int64 Maximum=FMath::Min(FMath::Min(Source.Count-Terms.Retain,Terms.MovementLimit),D.Capacity-D.Count);
+    FOGEcologyResponse Sender,Receiver;
+    if (!FOGEcologyResponse::Read(Store,Source,Terms,Habitat,At,Host,Sender,Error) ||
+        !FOGEcologyResponse::Read(Store,D,Inbound,Destination,At,Host,Receiver,Error)) return false;
+    // A receiving colony's locally learned tolerance is not a right of
+    // entry for newcomers. The destination itself must remain suitable.
+    if (D.Count>=Receiver.Capacity) return true;
+    const int64 Space=Receiver.Capacity-D.Count;
+    int64 Maximum=FMath::Min(FMath::Min(Source.Count-Terms.Retain,Terms.MovementLimit),Space);
+    if (Sender.ExcessOnly) Maximum=FMath::Min(Maximum,FMath::Max<int64>(0,Source.Count-Sender.Capacity));
     if (!Maximum || Requested>Maximum) return true;
     if (!Trace(Store,Source,Terms,Inbound,Habitat.Reality,At,Out,Error)) return false;
     if (!Out.Witness) return true;
+    if (Sender.Receipt.IsValid()) Put(Out.Witness,TEXT("origin_response_receipt"),Sender.Receipt);
+    if (Receiver.Receipt.IsValid()) Put(Out.Witness,TEXT("destination_response_receipt"),Receiver.Receipt);
 
     const int64 Units=Requested?Requested:Maximum;
     FOGStrategicRuleContext C; C.WorldTick=At; C.PackageHost=Host;
@@ -107,10 +118,12 @@ bool Assess(IOGWorldStore& Store,const FOGEcologySourceState& Source,const FOGEc
     C.Facts->SetObjectField(TEXT("corridor"),Out.Witness);
     C.Facts->SetStringField(TEXT("travel_stage"),Requested?TEXT("passage"):TEXT("departure"));
     C.Facts->SetBoolField(TEXT("source_suitable"),Habitat.Suitable());
-    const int64 Effective=Habitat.Suitable()?Terms.Capacity:Terms.StressedCapacity;
+    const int64 Effective=Sender.Capacity;
+    if (Sender.Stage.IsValid()) C.Facts->SetStringField(TEXT("source_response_id"),Sender.Stage.ToString());
+    if (Receiver.Stage.IsValid()) C.Facts->SetStringField(TEXT("destination_response_id"),Receiver.Stage.ToString());
     C.Facts->SetBoolField(TEXT("source_over_capacity"),Source.Count>Effective);
     PutTick(C.Facts,TEXT("effective_capacity_exact"),Effective); PutTick(C.Facts,TEXT("migrants_exact"),Units);
-    PutTick(C.Facts,TEXT("destination_space_exact"),D.Capacity-D.Count);
+    PutTick(C.Facts,TEXT("destination_space_exact"),Space);
     if (Habitat.Environment.Facts) C.Facts->SetObjectField(TEXT("source_terrain"),Habitat.Environment.Facts);
     if (Destination.Environment.Facts) C.Facts->SetObjectField(TEXT("destination_terrain"),Destination.Environment.Facts);
     C.ActorId=Source.Id; C.SubjectId=Source.Id; C.TargetId=D.Id;

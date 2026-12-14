@@ -509,6 +509,7 @@ bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& Receip
         ((Source.IsQuantified() || P->HasField(RevisionKey)) && After!=Source.PopulationRevision) ||
         !Receipt.RelatedEntities.Contains(Source.Id) || !Source.LastPopulationMutationTick.IsSet() || Source.LastPopulationMutationTick.GetValue()!=Receipt.WorldTick)
     { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
+    if (!Source.RetainVacancy(Store,Receipt,Error)) return false;
     auto* Library=UOGDefinitionLibrary::Get();
     auto* Rule=Library?Cast<UOGEcologyHarvestDefinition>(Library->Resolve(UOGEcologyHarvestDefinition::SystemId(),Source.HarvestRule)):nullptr;
     if (!Rule || !Rule->ValidateDefinition(Error)) { if (Error.IsEmpty()) Error=TEXT("The depleted source's original ecology rule is unavailable."); return false; }

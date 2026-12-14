@@ -1,4 +1,5 @@
 #include "World/OGEcologyHarvest.h"
+#include "World/OGEcologyResponse.h"
 #include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 #include "OGSovereigntyJson.h"
@@ -191,6 +192,21 @@ bool UOGEcologyHarvestDefinition::ReadSourceQualification(IOGWorldStore& Store,c
     if (!FOGWorldSurfaceService::ReadSupportAt(Store,Location,Tick,Support,Error)) return false;
     if (!Support.CanRealize()) { Unmet=TEXT("The habitat no longer has physical support."); return true; }
     if (!OGWorldCatchment::Attach(Store,Location,Tick,C.Facts,TEXT("habitat_terrain"),Error)) return false;
+    const TSharedPtr<FJsonObject>* Population=nullptr;
+    if (Source.IsQuantified() && Source.Payload->TryGetObjectField(TEXT("population_v1"),Population) &&
+        Population && *Population && (*Population)->HasField(TEXT("habitat_responses_v1")))
+    {
+        FOGEcologyPopulation Terms; UOGEcologyHarvestDefinition* Actual=nullptr;
+        OGEcologyCycle::FHabitat Habitat; FOGEcologyResponse Response;
+        if (!OGEcologyCycle::ReadTerms(Store,Source,Tick,Terms,Actual,Error) || Actual!=this ||
+            !OGEcologyCycle::HabitatAt(Store,Source,Tick,Habitat,Error) ||
+            !FOGEcologyResponse::Read(Store,Source,Terms,Habitat,Tick,Host,Response,Error)) return false;
+        // Conditions can restrict collection under pressure. No stage
+        // grants a survey, an extraction, a different yield or a hit.
+        C.Facts->SetStringField(TEXT("habitat_response_id"),Response.Stage.ToString());
+        C.Facts->SetStringField(TEXT("effective_capacity_exact"),LexToString(Response.Capacity));
+        C.Facts->SetBoolField(TEXT("source_over_capacity"),Source.Count>Response.Capacity);
+    }
     C.TerritoryId=Place.TerritoryId; C.Facts->SetBoolField(TEXT("habitat_accessible"),Place.bPhysicallyAccessible);
     bool Available=false,Qualified=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,AvailabilityRequirementsJson,C,Available,Error) ||

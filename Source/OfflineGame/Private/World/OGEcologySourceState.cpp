@@ -29,6 +29,34 @@ bool Encode(const TSharedRef<FJsonObject>& Object, FString& Text)
 {
     return FJsonSerializer::Serialize(Object, TJsonWriterFactory<>::Create(&Text));
 }
+
+bool MatchesEcologicalLoss(const FOGEcologySourceState& S,const FOGWorldEvent& Event)
+{
+    const bool Project=Event.EventType==TEXT("ecology.source_reintroduced");
+    if (!Project && Event.EventType!=TEXT("ecology.source_harvested") &&
+        Event.EventType!=TEXT("ecology.source_extracted") && Event.EventType!=TEXT("ecology.source_predated") &&
+        Event.EventType!=TEXT("ecology.source_migrated") && Event.EventType!=TEXT("ecology.population_changed")) return false;
+    if (!Event.EventId.IsValid() || !Event.PrimaryEntity.IsValid() || !S.IsQuantified() || !S.bRemoved ||
+        !S.LastPopulationMutationTick.IsSet() || S.LastPopulationMutationTick.GetValue()!=Event.WorldTick ||
+        !Event.RelatedEntities.Contains(S.Id) || !Event.RelatedEntities.Contains(S.Location)) return false;
+    TSharedPtr<FJsonObject> P;
+    if (!Decode(Event.PayloadJson,P)) return false;
+    auto Matches=[&](const TCHAR* Key,const FString& Expected)
+    {
+        FString Value;
+        return P->HasTypedField<EJson::String>(Key) && P->TryGetStringField(Key,Value) &&
+            Value.Equals(Expected,ESearchCase::CaseSensitive);
+    };
+    FString Prior; int64 Before=0;
+    const auto BeforeKey=Project?TEXT("donor_population_before_exact"):TEXT("population_before_exact");
+    return P->HasTypedField<EJson::String>(BeforeKey) && P->TryGetStringField(BeforeKey,Prior) &&
+        LexTryParseString(Before,*Prior) && Prior==LexToString(Before) && Before>0 && Before<=S.Capacity &&
+        Matches(Project?TEXT("donor_population_after_exact"):TEXT("population_after_exact"),TEXT("0")) &&
+        Matches(Project?TEXT("donor_source_id"):TEXT("source_id"),S.Payload->GetStringField(TEXT("original_source_id"))) &&
+        Matches(Project?TEXT("donor_source_entity_id"):TEXT("source_entity_id"),S.Id.ToString()) &&
+        Matches(Project?TEXT("donor_location_id"):TEXT("location_id"),S.Location.ToString()) &&
+        Matches(Project?TEXT("donor_population_revision_after"):TEXT("source_population_revision_after"),LexToString(S.PopulationRevision));
+}
 }
 
 bool FOGEcologySourceState::IsQualifiedSource(const FString& OriginalId)
@@ -112,6 +140,9 @@ bool FOGEcologySourceState::Read(IOGWorldStore& Store, const FString& OriginalId
             !Exact(Payload,TEXT("population_count_exact"),Count) || Count>Capacity || (Count==0)!=bRemoved ||
             !Exact(Payload,TEXT("population_energy_exact"),Energy) || Energy>EnergyCapacity || (!Count && Energy) ||
             !Exact(Payload,TEXT("occupation_epoch_exact"),OccupationEpoch) || OccupationEpoch>PopulationRevision ||
+            (Payload->HasField(TEXT("vacancy_receipt_id")) && (!bRemoved || !Bound(TEXT("vacancy_receipt_id"),VacancyReceipt))) ||
+            (Payload->HasField(TEXT("response_receipt_id")) && (bRemoved || !(*Profile)->HasField(TEXT("habitat_responses_v1")) ||
+                !Bound(TEXT("response_receipt_id"),ResponseReceipt))) ||
             !Bound(TEXT("population_parent_id"),PopulationParent) ||
             ((*Profile)->HasField(TEXT("migration")) && !Bound(TEXT("population_network_root_id"),NetworkRoot)))
         { Error=TEXT("The retained population count, occupancy epoch, energy or habitat is inconsistent."); return false; }
@@ -139,6 +170,30 @@ bool FOGEcologySourceState::RequirePopulationStateAt(int64 Tick, FString& Error)
         Error = TEXT("Current ecology population state cannot prove an earlier World outcome.");
         return false;
     }
+    return true;
+}
+
+bool FOGEcologySourceState::RetainVacancy(IOGWorldStore& Store,const FOGWorldEvent& Receipt,FString& Error)
+{
+    // A movement and its demographic settlement can describe the same
+    // removal. Retain the first exact proof, not another population change.
+    if (VacancyReceipt.IsValid() || !MatchesEcologicalLoss(*this,Receipt)) return true;
+    Payload->SetStringField(TEXT("vacancy_receipt_id"),Receipt.EventId.ToString());
+    if (!Persist(Store,true,0,0,Receipt.WorldTick,Error)) return false;
+    VacancyReceipt=Receipt.EventId;
+    return true;
+}
+
+bool FOGEcologySourceState::VerifyVacancy(IOGWorldStore& Store,int64 At,bool& Proven,FString& Error) const
+{
+    Proven=false;
+    if (!RequirePopulationStateAt(At,Error)) return false;
+    if (!VacancyReceipt.IsValid()) return true; // Initial emptiness, or an unwitnessed legacy loss.
+    FOGWorldEvent Event; bool Found=false;
+    if (!Store.TryReadWorldEvent(VacancyReceipt,Found,Event,Error)) return false;
+    if (!Found || Event.EventId!=VacancyReceipt || Event.WorldTick>At || !MatchesEcologicalLoss(*this,Event))
+    { Error=TEXT("A vacancy no longer has its original population removal receipt."); return false; }
+    Proven=true;
     return true;
 }
 
@@ -182,7 +237,8 @@ bool FOGEcologySourceState::SetPopulation(IOGWorldStore& Store,int64 Members,int
     return Persist(Store,Members==0,Members,Reserve,Tick,Error);
 }
 
-bool FOGEcologySourceState::Persist(IOGWorldStore& Store,bool bRemove,int64 Members,int64 Reserve,int64 Tick,FString& Error)
+bool FOGEcologySourceState::Persist(IOGWorldStore& Store,bool bRemove,int64 Members,int64 Reserve,int64 Tick,FString& Error,
+    const FOGEntityId* NewResponse)
 {
     if (!Store.IsWriteTransactionActive() || !Id.IsValid() || !Payload ||
         (RecordKind != LegacyEcologyKind && RecordKind != QualifiedEcologyKind) ||
@@ -207,7 +263,8 @@ bool FOGEcologySourceState::Persist(IOGWorldStore& Store,bool bRemove,int64 Memb
     auto Updated = MakeShared<FJsonObject>();
     Updated->Values = Payload->Values;
     Updated->SetBoolField(TEXT("removed"), bRemove);
-    const bool Changed=bRemoved!=bRemove || Members!=Count || Reserve!=Energy;
+    const auto NextResponse=bRemove?FOGEntityId():(NewResponse?*NewResponse:ResponseReceipt);
+    const bool Changed=bRemoved!=bRemove || Members!=Count || Reserve!=Energy || NextResponse!=ResponseReceipt;
     if (Changed && PopulationRevision==MAX_int64)
     { Error=TEXT("The source's population history identity cannot be represented."); return false; }
     const int64 NewPopulationRevision=PopulationRevision+(Changed?1:0);
@@ -220,6 +277,9 @@ bool FOGEcologySourceState::Persist(IOGWorldStore& Store,bool bRemove,int64 Memb
         Updated->SetStringField(TEXT("population_count_exact"),LexToString(Members));
         Updated->SetStringField(TEXT("population_energy_exact"),LexToString(Reserve));
         Updated->SetStringField(TEXT("occupation_epoch_exact"),LexToString(NewEpoch));
+        if (!bRemove) Updated->RemoveField(TEXT("vacancy_receipt_id"));
+        if (NextResponse.IsValid()) Updated->SetStringField(TEXT("response_receipt_id"),NextResponse.ToString());
+        else Updated->RemoveField(TEXT("response_receipt_id"));
     }
     Updated->SetStringField(TEXT("population_revision_exact"),LexToString(NewPopulationRevision));
     if (Changed)
@@ -237,6 +297,8 @@ bool FOGEcologySourceState::Persist(IOGWorldStore& Store,bool bRemove,int64 Memb
     Payload = MoveTemp(Updated);
     if (Changed) LastPopulationMutationTick = Tick;
     Count=Members; Energy=Reserve; OccupationEpoch=NewEpoch;
+    if (!bRemove) VacancyReceipt={};
+    ResponseReceipt=NextResponse;
     bRemoved = bRemove;
     PopulationRevision=NewPopulationRevision;
     return true;

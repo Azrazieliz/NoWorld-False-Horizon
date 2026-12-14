@@ -433,12 +433,14 @@ public:
         TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
     { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover shipment dependencies."); return false; }
     /** Internal ecological candidate seek. Empty channel means an occupied
-     * food source under this exact parent. A channel spans only the named
+     * source under this exact parent unless bVacant explicitly requests
+     * unoccupied candidates. A vacancy is not evidence that a species
+     * previously lived here. A channel spans only the named
      * geographic ancestor, including vacant sites. A row is not movement,
      * harvest permission, or a grant of player knowledge. */
     virtual bool ListPopulationSitesPage(const FOGEntityId& Habitat,const FOGContentId& Species,
         const FOGContentId& Channel,const FOGEntityId& Exclude,const FOGEntityId& After,int32 Limit,
-        TArray<TPair<FOGEntityId,FString>>& Out,FOGEntityId& Next,FString& Error) const
+        TArray<TPair<FOGEntityId,FString>>& Out,FOGEntityId& Next,FString& Error,bool bVacant=false) const
     { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover ecological dependencies."); return false; }
     /** Internal candidates only. One actor and either its current action
      * definition or its exact pending native handoff location. Rejoin actor,

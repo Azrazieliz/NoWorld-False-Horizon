@@ -64,11 +64,11 @@ bool FOGSQLiteWorldStore::EnsurePopulationDependencyIndexes(FString& Error) cons
 
 bool FOGSQLiteWorldStore::ListPopulationSitesPage(const FOGEntityId& Habitat,const FOGContentId& Species,
     const FOGContentId& Channel,const FOGEntityId& Exclude,const FOGEntityId& After,int32 Limit,
-    TArray<TPair<FOGEntityId,FString>>& Out,FOGEntityId& Next,FString& Error) const
+    TArray<TPair<FOGEntityId,FString>>& Out,FOGEntityId& Next,FString& Error,bool bVacant) const
 {
     Out.Reset(); Next={}; Error.Reset();
     const bool Network=!Channel.IsEmpty();
-    if (!Database || !Habitat.IsValid() || !Species.IsValid() || (Network && !Channel.IsValid()) ||
+    if (!Database || !Habitat.IsValid() || !Species.IsValid() || (Network && (bVacant || !Channel.IsValid())) ||
         !Exclude.IsValid() || Limit<=0)
     { Error=TEXT("Ecological discovery requires an exact source, habitat, species and positive effort."); return false; }
     const FString Sql=FString::Printf(
@@ -82,7 +82,7 @@ bool FOGSQLiteWorldStore::ListPopulationSitesPage(const FOGEntityId& Habitat,con
     { Error=LastError(TEXT("Prepare ecological site seek")); return false; }
     const auto Fail=[&](){Error=LastError(TEXT("Read ecological site seek")); sqlite3_finalize(Query); Out.Reset(); return false;};
     if (!BindHabitatKey(Query,1,Habitat.ToString()) || !BindHabitatKey(Query,2,Species.ToString()) ||
-        (Network?!BindHabitatKey(Query,3,Channel.ToString()):sqlite3_bind_int(Query,3,0)!=SQLITE_OK) ||
+        (Network?!BindHabitatKey(Query,3,Channel.ToString()):sqlite3_bind_int(Query,3,bVacant?1:0)!=SQLITE_OK) ||
         !BindHabitatKey(Query,4,After.IsValid()?After.ToString():FString()) ||
         !BindHabitatKey(Query,5,Exclude.ToString()) || sqlite3_bind_int64(Query,6,int64(Limit)+1)!=SQLITE_OK) return Fail();
     for (;;)

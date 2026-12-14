@@ -94,6 +94,55 @@ bool FOGEcologyPopulation::Parse(const TSharedPtr<FJsonObject>& O,FOGEcologyPopu
             Seen.Add(Food.Rule); Out.Food.Add(MoveTemp(Food));
         }
     }
+    if (O->HasField(TEXT("habitat_responses_v1")))
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr; TSet<FOGContentId> Seen;
+        if (!O->TryGetArrayField(TEXT("habitat_responses_v1"),Rows) || !Rows || Rows->IsEmpty())
+        { Error=TEXT("Habitat responses require an ordered set of actual stages."); return false; }
+        for (const auto& Row:*Rows)
+        {
+            FOGPopulationResponse R;
+            if (!Row || !Row->TryGetObject(Rule) || !Rule || !*Rule ||
+                !(*Rule)->TryGetStringField(TEXT("response_id"),R.Id.Value) || !R.Id.IsValid() || Seen.Contains(R.Id) ||
+                !(*Rule)->TryGetStringField(TEXT("pathway"),R.Path) ||
+                (R.Path!=TEXT("acclimation") && R.Path!=TEXT("succession") && R.Path!=TEXT("displacement")) ||
+                !PopulationQuantity(*Rule,TEXT("consecutive_local_cycles"),R.Consecutive,true) ||
+                !PopulationQuantity(*Rule,TEXT("minimum_fed_residents"),R.Participants,true) || R.Participants>Out.Capacity ||
+                !PopulationQuantity(*Rule,TEXT("activation_energy"),R.ReserveCost) || R.ReserveCost>Out.EnergyCapacity ||
+                !PopulationQuantity(*Rule,TEXT("effective_capacity"),R.Capacity) || R.Capacity>Out.Capacity ||
+                !PopulationQuantity(*Rule,TEXT("maintenance_per_member"),R.Maintenance,true) ||
+                !PopulationQuantity(*Rule,TEXT("habitat_supply_per_cycle"),R.Supply) ||
+                !(*Rule)->HasTypedField<EJson::Boolean>(TEXT("allow_recruitment")) ||
+                !(*Rule)->TryGetBoolField(TEXT("allow_recruitment"),R.Recruit) ||
+                (R.Recruit && (!Out.Recruitment || Out.Breeders>=R.Capacity)) ||
+                !PopulationPredicate(*Rule,R.Admission,Error) ||
+                !PopulationPredicate(*Rule,R.Retention,Error,TEXT("retention_requirements_json")))
+            { if (Error.IsEmpty()) Error=TEXT("A habitat response requires an exact living cohort, duration, local energy terms and admission and retention conditions."); return false; }
+            if (R.Path==TEXT("acclimation"))
+            {
+                if ((*Rule)->HasField(TEXT("neighbour")) || !R.ReserveCost)
+                { Error=TEXT("Acclimation is paid by the resident population at its own measured site."); return false; }
+            }
+            else
+            {
+                const TSharedPtr<FJsonObject>* Link=nullptr;
+                if (!(*Rule)->TryGetObjectField(TEXT("neighbour"),Link) || !Link || !*Link ||
+                    !(*Link)->TryGetStringField(TEXT("harvest_rule_id"),R.Neighbour.Value) || !R.Neighbour.IsValid() ||
+                    !PopulationSpan(*Link,TEXT("sites_per_cycle"),R.Sites) ||
+                    !PopulationQuantity(*Link,TEXT("minimum_population"),R.MinimumNeighbours) ||
+                    !PopulationQuantity(*Link,TEXT("maximum_population"),R.MaximumNeighbours) ||
+                    R.MinimumNeighbours>R.MaximumNeighbours || (!R.MinimumNeighbours && R.MaximumNeighbours) ||
+                    (R.Path==TEXT("displacement") && (R.AfterVacancy() || R.Capacity>=Out.Capacity)))
+                { Error=TEXT("A community response requires either a living neighbour range or a witnessed vacancy. Displacement requires a living competitor and reduces carrying capacity."); return false; }
+            }
+            if ((*Rule)->HasField(TEXT("migrate_excess_only")) &&
+                (!(*Rule)->HasTypedField<EJson::Boolean>(TEXT("migrate_excess_only")) ||
+                 !(*Rule)->TryGetBoolField(TEXT("migrate_excess_only"),R.ExcessOnly) ||
+                 (R.ExcessOnly && (!Out.Channel.IsValid() || R.Path!=TEXT("displacement")))))
+            { Error=TEXT("Displacement-limited movement requires an existing bilateral migration channel."); return false; }
+            Seen.Add(R.Id); Out.Responses.Add(MoveTemp(R));
+        }
+    }
     return true;
 }
 
@@ -113,6 +162,15 @@ bool FOGEcologyPopulation::Validate(const FOGWorldConstructionArchetype& A,const
             !A.OperationalDefinitions.ContainsByPredicate([&](const auto& Ref)
                 {return Ref.System==UOGEcologyHarvestDefinition::SystemId() && Ref.Id==Food.Rule;}))
         { Error=TEXT("Food relationships require a different installed population declared by the construction source."); return false; }
+    for (const auto& R:P.Responses)
+    {
+        if (R.Path==TEXT("acclimation") && !Properties->HasField(TEXT("terrain_dependency_v1")))
+        { Error=TEXT("Acclimation needs an actual sampled terrain dependency at this site."); return false; }
+        if (R.Neighbour.IsValid() && (R.Neighbour==A.EcologyDefinitionId ||
+            !A.OperationalDefinitions.ContainsByPredicate([&](const auto& Ref)
+                {return Ref.System==UOGEcologyHarvestDefinition::SystemId() && Ref.Id==R.Neighbour;})))
+        { Error=TEXT("A community response needs the other species' actual operational harvest definition."); return false; }
+    }
     return true;
 }
 

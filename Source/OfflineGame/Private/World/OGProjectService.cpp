@@ -233,9 +233,16 @@ bool ApplyRestoration(IOGWorldStore& Store, const FOGProjectRecord& Project, con
     const int64 MembersBefore=Destination.Count,EnergyBefore=Destination.Energy;
     if (Restoration.Cause==EOGEcologyRestorationCause::Migration)
     {
+        const int64 DonorBefore=Donor.Count;
         if (!FOGEcologySourceState::TransferOccupancy(Store,Donor,Destination,Tick,Error)) return false;
         Receipt->SetStringField(TEXT("donor_population_revision_after"),LexToString(Donor.PopulationRevision));
-        if (Donor.IsQuantified()) Receipt->SetStringField(TEXT("donor_population_after_exact"),LexToString(Donor.Count));
+        if (Donor.IsQuantified())
+        {
+            Receipt->SetStringField(TEXT("donor_source_entity_id"),Donor.Id.ToString());
+            Receipt->SetStringField(TEXT("donor_location_id"),Donor.Location.ToString());
+            Receipt->SetStringField(TEXT("donor_population_before_exact"),LexToString(DonorBefore));
+            Receipt->SetStringField(TEXT("donor_population_after_exact"),LexToString(Donor.Count));
+        }
     }
     else if (!Destination.Write(Store, false, Phase.ResolveWorldTick, Error)) return false;
     Receipt->SetStringField(TEXT("source_entity_id"),Destination.Id.ToString());

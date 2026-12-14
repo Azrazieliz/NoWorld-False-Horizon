@@ -20,6 +20,20 @@ struct FOGEcologyFoodLink
     FString Requirements;
 };
 
+/** An authored change to how a resident community can live at this
+ * particular site. Never a replacement population, item or source rule. */
+struct FOGPopulationResponse
+{
+    FOGContentId Id,Neighbour;
+    FString Path,Admission,Retention;
+    int64 Consecutive=0,Participants=0,ReserveCost=0;
+    int64 Capacity=0,Supply=0,Maintenance=0;
+    int64 MinimumNeighbours=0,MaximumNeighbours=0;
+    int32 Sites=0;
+    bool Recruit=false,ExcessOnly=false;
+    bool AfterVacancy() const { return Neighbour.IsValid() && MaximumNeighbours==0; }
+};
+
 struct FOGEcologyPopulation
 {
     int64 Initial=0,Capacity=0,StressedCapacity=0,Interval=0;
@@ -27,6 +41,7 @@ struct FOGEcologyPopulation
     int64 Breeders=0,Recruitment=0,BirthEnergy=0;
     FString BirthRequirements;
     TArray<FOGEcologyFoodLink> Food;
+    TArray<FOGPopulationResponse> Responses;
     FOGContentId Channel;
     int32 AncestorDepth=0,DestinationChecks=0;
     int64 MovementLimit=0,Retain=0,PassageTicks=0;

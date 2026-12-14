@@ -238,7 +238,7 @@ public:
     virtual bool ListShipmentDependencyIdsPage(const FOGEntityId&,const FOGEntityId&,const FOGEntityId&,bool,
         const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool ListPopulationSitesPage(const FOGEntityId&,const FOGContentId&,const FOGContentId&,
-        const FOGEntityId&,const FOGEntityId&,int32,TArray<TPair<FOGEntityId,FString>>&,FOGEntityId&,FString&) const override;
+        const FOGEntityId&,const FOGEntityId&,int32,TArray<TPair<FOGEntityId,FString>>&,FOGEntityId&,FString&,bool=false) const override;
     virtual bool ListExplorationContactsPage(const FOGEntityId&,const FOGContentId&,const FOGEntityId&,
         const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool ListActiveDispatchPassages(const FOGEntityId&,const FOGEntityId&,int32,
