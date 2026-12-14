@@ -360,6 +360,8 @@ public:
         const FOGEntityId&, bool&, FOGSemanticMemoryRecord&, FString&) const override;
     virtual bool ListSemanticMemoriesByOwner(
         const FOGEntityId&, TArray<FOGSemanticMemoryRecord>&, FString&) const override;
+    virtual bool VisitSemanticMemoriesByOwner(const FOGEntityId& Owner,
+        TFunctionRef<bool(const FOGSemanticMemoryRecord&,bool&)> Visit,FString& Error) const override;
     virtual bool UpsertNpcPromotionState(
         const FOGNpcPromotionStateRecord&, FString&) override;
     virtual bool TryReadNpcPromotionState(

@@ -101,6 +101,10 @@ public:
         FOGOptionalPackageHost* Host=nullptr);
     static bool VerifyKnowledgeReceipt(IOGWorldStore& Store,const FOGKnowledgeFactRecord& Fact,
         int64 Tick,bool& Visible,FString& Error);
+    /** Same owner, access and chronology checks as ReadAccessibleMemories,
+     * but no resident copy of the owner's entire history during rule scans. */
+    static bool VisitAccessibleMemories(IOGWorldStore& Store,const FOGEntityId& Owner,int64 Tick,
+        TFunctionRef<bool(const FOGSemanticMemoryRecord&,const TSharedPtr<FJsonObject>&,bool&)> Visit,FString& Error);
     static bool ReadAccessibleMemories(IOGWorldStore& Store,const FOGEntityId& Owner,int64 Tick,
         TArray<FOGSemanticMemoryRecord>& Out,FString& Error);
 

@@ -288,20 +288,21 @@ void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
                 Expanded=Proposed;
             }
             else if (!Battle.ValidateResolvedAction(Proposed,Expanded,Error)) continue;
-            bool PolicyReadFailed=false;
             const int32 Match = Rules.IndexOfByPredicate([&](const FOGPlayerTurnRule& Rule)
             {
                 if (!Rule.Matches(Command) ||
                     !WithinAutoHealth(Source.CurrentHp, MaxHp, Rule.MaximumOwnHpPercent)) return false;
-                if (!(Rule.Focus==EOGPlayerTurnFocus::Any && Rule.MaximumFocusHpPercent==100) &&
+                if (!(Rule.Focus==EOGPlayerTurnFocus::Any && Rule.MaximumFocusHpPercent==100 && Rule.Condition.Nodes.IsEmpty()) &&
                     (!Expanded.TargetUnitIds.Contains(Focus.UnitEntityId) || !MatchesAutoFocus(Rule.Focus,Source,Focus) ||
                      !WithinAutoHealth(Focus.CurrentHp,Battle.GetNativeEffectiveStats(Focus.UnitEntityId).MaxHp,Rule.MaximumFocusHpPercent))) return false;
                 bool Eligible=false;
-                if (!Battle.EvaluateNativeTacticalRuleConditions(Rule,Source,Focus,Eligible,Error))
-                { PolicyReadFailed=true; return false; }
+                // A missing conditional witness earns no preference. It
+                // cannot disqualify an independently preflighted command
+                // from the ordinary legal fallback or a later valid rule.
+                FString ConditionError;
+                if (!Battle.EvaluateNativeTacticalRuleConditions(Rule,Source,Focus,Eligible,ConditionError)) return false;
                 return Eligible;
             });
-            if (PolicyReadFailed) continue;
             const int32 Priority = Match == INDEX_NONE ? MAX_int32 : Match;
             FOGNativeTacticalAssessment Assessment;
             if (!Battle.AssessNativeTacticalAction(Expanded,Assessment,Error)) continue;

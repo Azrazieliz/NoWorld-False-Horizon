@@ -21,7 +21,7 @@ bool FOGNativeSpatialCondition::Validate(bool LineOfSight,FString& Error) const
 bool FOGNativeConsequenceCondition::Validate(FString& Error) const
 {
     if (Kind==EOGNativeConsequenceKind::Unspecified ||
-        static_cast<uint8>(Kind)>static_cast<uint8>(EOGNativeConsequenceKind::CanonicalOperation) ||
+        static_cast<uint8>(Kind)>static_cast<uint8>(EOGNativeConsequenceKind::BarrierGranted) ||
         static_cast<uint8>(Source)>static_cast<uint8>(EOGNativeConsequenceSource::AnyParticipant) || LookbackEvents<0 ||
         (bRequireCanonicalReceipt && Kind!=EOGNativeConsequenceKind::CanonicalOperation))
     { Error=TEXT("Prior consequences require an exact executable journal outcome, source relation and authored history scope."); return false; }

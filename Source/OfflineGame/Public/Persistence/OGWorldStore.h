@@ -478,6 +478,27 @@ public:
         const FOGEntityId&, bool&, FOGSemanticMemoryRecord&, FString&) const = 0;
     virtual bool ListSemanticMemoriesByOwner(
         const FOGEntityId&, TArray<FOGSemanticMemoryRecord>&, FString&) const = 0;
+    /** Read in descending salience then ascending memory identity. A visitor
+     * may look up supporting receipts but must not mutate this World. It can
+     * stop the read successfully via Continue=false. SQLite streams one row
+     * at a time; the fallback keeps non-SQL stores source-compatible. */
+    virtual bool VisitSemanticMemoriesByOwner(const FOGEntityId& Owner,
+        TFunctionRef<bool(const FOGSemanticMemoryRecord&,bool&)> Visit,FString& Error) const
+    {
+        TArray<FOGSemanticMemoryRecord> Rows;
+        if (!ListSemanticMemoriesByOwner(Owner,Rows,Error)) return false;
+        Rows.Sort([](const auto& A,const auto& B)
+        { return A.SalienceBps==B.SalienceBps?A.MemoryId.ToString()<B.MemoryId.ToString():A.SalienceBps>B.SalienceBps; });
+        for (const auto& Row:Rows)
+        {
+            if (Row.OwnerEntityId!=Owner)
+            { Error=TEXT("Semantic memory enumeration crossed an owner boundary."); return false; }
+            bool Continue=true;
+            if (!Visit(Row,Continue)) return false;
+            if (!Continue) break;
+        }
+        return true;
+    }
     virtual bool UpsertNpcPromotionState(
         const FOGNpcPromotionStateRecord&, FString&) = 0;
     virtual bool TryReadNpcPromotionState(

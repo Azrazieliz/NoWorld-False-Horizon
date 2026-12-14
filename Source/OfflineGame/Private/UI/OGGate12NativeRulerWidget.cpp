@@ -6,6 +6,10 @@
 #include "UI/OGNativePresentationBackdrop.h"
 #include "UI/OGNativeCharacterInspectionWidget.h"
 #include "Misc/ScopeExit.h"
+#include "Persistence/OGWorldStore.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 #include "Gacha/OGSharedGachaBannerDefinition.h"
 #include "Narrative/OGNarrativeSessionSubsystem.h"
@@ -59,6 +63,33 @@ namespace
 const FLinearColor TextMain(0.90f, 0.90f, 0.89f, 1.0f);
 const FLinearColor TextMuted(0.55f, 0.58f, 0.61f, 1.0f);
 const FLinearColor Gate12RulerGold(0.72f, 0.62f, 0.44f, 1.0f);
+
+FString WardrobeAction(const FOGEntityId& Copy,const FOGContentId& Version,FName Choice)
+{
+    return TEXT("wardrobe/")+Copy.ToString()+TEXT("|")+Version.ToString()+TEXT("|")+Choice.ToString();
+}
+
+// Display the saved choice, never merely the first row in a replacement
+// catalogue. A prior form's unsupported outfit can still be replaced.
+bool ReadSavedWardrobe(UOGGameCoreSubsystem* Core,const FOGEntityId& Copy,FName Field,FString& Out)
+{
+    Out.Reset();
+    auto* Store=Core && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
+    bool bFound=false;
+    FString Error;
+    FOGManifestationPresentationStateRecord Record;
+    if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
+        !Store->TryReadManifestationPresentationState(Copy,bFound,Record,Error)) return false;
+    if (!bFound) return true;
+    if (Record.ManifestationId!=Copy || Record.UpdatedWorldTick<0 || Record.UpdatedWorldTick>Core->GetCanonicalWorldTick())
+        return false;
+    if (Record.OutfitStateJson.IsEmpty()) return true;
+    TSharedPtr<FJsonObject> Outfit;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Record.OutfitStateJson),Outfit) || !Outfit.IsValid())
+        return false;
+    if (Outfit->HasField(Field.ToString())) Outfit->TryGetStringField(Field.ToString(),Out);
+    return true;
+}
 
 // A single approved-display typography hierarchy across native Ruler pages.
 // The OFL Cinzel faces ship in Content/Slate/Fonts (packaged as UFS), never
@@ -698,6 +729,7 @@ void UOGGate12NativeRulerWidget::RefreshFromCanonical()
     ClearTerritoryProjectReview();
     ClearTerritoryStrategyReview();
     GatheringRequest={}; PendingGathering={};
+    GatheringRecallOrder={}; GatheringRecallRevision=-1;
     DiplomacyRequest={}; PendingDiplomacy={};
     ResetNativeRecordPage();
     if (!Screen) BuildRoot();
@@ -755,6 +787,9 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     HomeScene = nullptr;
     HomeSceneBounds = nullptr;
     ManifestationLabelEditor = nullptr;
+    DisplayedDetailManifestation={};
+    DisplayedDetailVersion={};
+    DisplayedAppearanceRevision=-1;
     ManagementIdentity = FOGContentId();
     ManagementManifestation = FOGEntityId();
     CharacterSkillRows = nullptr;
@@ -1724,7 +1759,7 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
     if (!Session || !Session->IsBoundToStoredRuler())
     {
-        AddMessage(Parent, TEXT("No verified Ruler for character preview."), 15, TextMuted);
+        AddMessage(Parent, TEXT("Reopen your journey to view this character."), 15, TextMuted);
         return;
     }
 
@@ -1736,7 +1771,7 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
             });
     if (!Selected)
     {
-        AddMessage(Parent, TEXT("No verified selected Manifestation."), 15, TextMuted);
+        AddMessage(Parent, TEXT("Select a Manifestation to view its appearance."), 15, TextMuted);
         return;
     }
 
@@ -1744,7 +1779,7 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
         VisualCatalog->FindExact(Identity.IdentityId, Selected->ActiveVersionId,GetVisualPackageHost());
     if (!Entry)
     {
-        AddMessage(Parent, TEXT("No unambiguous approved visual package for this version."), 15, TextMuted);
+        AddMessage(Parent, TEXT("This form’s appearance is unavailable. Check its installed content."), 15, TextMuted);
         return;
     }
 
@@ -1755,6 +1790,15 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
             DetailProfile, ProfileError))
         DetailProfile.bSfwPresentation = true;
     const bool bDetailSfwPresentation = DetailProfile.bSfwPresentation;
+    const bool bAlternateAvailable=bThreeDimensional
+        ? !(bDetailSfwPresentation?Entry->ApprovedSfwArtwork2D:Entry->OriginalArtwork2D).IsNull()
+        : !Entry->GenuineCharacterPreviewClass.IsNull();
+    const bool bCanSwitch=bAlternateAvailable && !Selected->bLocked;
+    ON_SCOPE_EXIT
+    {
+        if (bCanSwitch)
+            AddAction(Parent,bThreeDimensional?TEXT("VIEW ILLUSTRATION"):TEXT("VIEW 3D MODEL"),TEXT("presentation/toggle"));
+    };
 
     FSlateBrush Brush;
     TUniquePtr<FOGDefinitionConsumerLease> ArtworkLease;
@@ -1762,7 +1806,7 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
     {
         if (Entry->GenuineCharacterPreviewClass.IsNull())
         {
-            AddMessage(Parent, TEXT("Genuine 3D character preview not yet installed."), 15, TextMuted);
+            AddMessage(Parent, TEXT("No 3D model is installed for this form."), 15, TextMuted);
             return;
         }
         FActorSpawnParameters Spawn;
@@ -1776,7 +1820,7 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
                 bDetailSfwPresentation))
         {
             ReleasePreviewStage();
-            AddMessage(Parent, TEXT("Live skeletal 3D preview unavailable."), 15, TextMuted);
+            AddMessage(Parent, TEXT("This model could not be displayed. Check the outfit and installed content."), 15, TextMuted);
             return;
         }
         // Detail view remains live; roster thumbnails alone stay frozen for
@@ -1885,11 +1929,6 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
     PortraitSurface->AddChild(VisualCardContents);
     AddCharacterVisual(VisualCardContents, Identity,
         bPrefer3DCharacterPresentation);
-    AddAction(VisualCardContents,
-        bPrefer3DCharacterPresentation
-            ? TEXT("3D VIEW  /  SELECT 2D")
-            : TEXT("2D VIEW  /  SELECT 3D"),
-        TEXT("presentation/toggle"));
     auto* Details=WidgetTree->ConstructWidget<UVerticalBox>();
     if (GetCachedGeometry().GetLocalSize().X>GetCachedGeometry().GetLocalSize().Y)
     {
@@ -1915,7 +1954,12 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
             {
                 return M.ManifestationId == Identity.SelectedManifestationId;
             });
-    if (Selected) BuildCharacterSections(Details,Identity,*Selected);
+    if (Selected)
+    {
+        DisplayedDetailManifestation=Selected->ManifestationId;
+        DisplayedDetailVersion=Selected->ActiveVersionId;
+        BuildCharacterSections(Details,Identity,*Selected);
+    }
     else
     {
         AddMessage(Details,TEXT("Select a Manifestation to view its abilities and development."),18,TextMuted);
@@ -1935,18 +1979,31 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
         if (Art && !Art->WardrobeStateJsonField.IsNone() &&
             !Art->ApprovedWardrobeChoices.IsEmpty())
         {
-            AddMessage(VisualCardContents, TEXT("WARDROBE"), 18, Gate12RulerGold);
-            for (int32 Index = 0; Index < Art->ApprovedWardrobeChoices.Num(); ++Index)
-                AddAction(VisualCardContents, UOGNativeUiContentDefinition::LabelOr(TEXT("appearance"),
-                    FOGContentId(Art->ApprovedWardrobeChoices[Index].ToString()),
-                    FText::FromString(Art->ApprovedWardrobeChoices[Index].ToString().Replace(TEXT("_"),TEXT(" ")))).ToString(),
-                    FString::Printf(TEXT("wardrobe/%d"), Index),
-                    !Selected->bLocked);
+            const auto* Library=UOGDefinitionLibrary::Get();
+            DisplayedAppearanceRevision=Library?Library->GetRevision():-1;
+            AddMessage(VisualCardContents,TEXT("WARDROBE"),18,Gate12RulerGold);
+            FString Saved;
+            const bool bReadable=ReadSavedWardrobe(GI->GetSubsystem<UOGGameCoreSubsystem>(),
+                Selected->ManifestationId,Art->WardrobeStateJsonField,Saved);
+            if (!bReadable)
+                AddMessage(VisualCardContents,TEXT("The saved outfit could not be read. Reopen this journey before changing it."),16,TextMuted);
+            else if (!Saved.IsEmpty() && !Art->ApprovedWardrobeChoices.ContainsByPredicate([&](FName Name)
+                { return Name.ToString().Equals(Saved,ESearchCase::CaseSensitive); }))
+                AddMessage(VisualCardContents,TEXT("The previous outfit is not available in this form. Choose another below."),16,TextMuted);
+            if (Selected->bLocked) AddMessage(VisualCardContents,TEXT("Unlock this Manifestation to change its outfit."),16,TextMuted);
+            for (int32 Index=0;Index<Art->ApprovedWardrobeChoices.Num();++Index)
+            {
+                const FName Choice=Art->ApprovedWardrobeChoices[Index];
+                const FString Label=UOGNativeUiContentDefinition::LabelOr(TEXT("appearance"),FOGContentId(Choice.ToString()),
+                    FText::FromString(FString::Printf(TEXT("Outfit %d"),Index+1))).ToString();
+                if (bReadable && Choice.ToString().Equals(Saved,ESearchCase::CaseSensitive))
+                    AddMessage(VisualCardContents,TEXT("Saved outfit  ·  ")+Label,18,Gate12RulerGold);
+                else AddAction(VisualCardContents,Label,WardrobeAction(Selected->ManifestationId,Selected->ActiveVersionId,Choice),
+                    bReadable && !Selected->bLocked);
+            }
+            AddMessage(VisualCardContents,TEXT("Changing outfits leaves your privacy settings unchanged."),15,TextMuted);
         }
     }
-    AddMessage(VisualCardContents,
-        TEXT("Choose an appearance for this Manifestation. Privacy presentation can be changed in Settings."),
-        15, TextMuted);
 }
 
 void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
@@ -2064,30 +2121,22 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     }
     if (Action == TEXT("presentation/toggle"))
     {
-        if (!Session->IsBoundToStoredRuler() ||
-            !Session->OwnedRoster.IsValidIndex(OpenIdentityIndex))
-            Error = TEXT("Select an actually owned character before changing presentation.");
+        const auto* Identity=Session->OwnedRoster.FindByPredicate([&](const auto& Row)
+            { return Row.IdentityId==OpenIdentityStableId; });
+        const bool bDisplayed=Session->IsBoundToStoredRuler() &&
+            Session->CurrentDestination==EOGRulerPrimaryDestination::Characters &&
+            Identity && Identity->SelectedManifestationId==DisplayedDetailManifestation &&
+            Identity->Manifestations.ContainsByPredicate([&](const auto& Copy)
+            { return Copy.ManifestationId==DisplayedDetailManifestation &&
+                Copy.ActiveVersionId==DisplayedDetailVersion && !Copy.bLocked; });
+        if (!bDisplayed) Error=TEXT("The selected Manifestation changed.");
         else
         {
-            const FOGRosterIdentityViewModel& Identity =
-                Session->OwnedRoster[OpenIdentityIndex];
-            const FOGRosterManifestationViewModel* Owned =
-                Identity.Manifestations.FindByPredicate(
-                    [&Identity](const FOGRosterManifestationViewModel& M)
-                    {
-                        return M.ManifestationId == Identity.SelectedManifestationId;
-                    });
-            if (!Owned || Owned->bLocked)
-                Error = TEXT("A verified unlocked Manifestation is required.");
-            else
-            {
-                const bool bNext = !bPrefer3DCharacterPresentation;
-                if (FOGGate12CharacterPresentationPreferences::Save(
-                    FOGPlayerProfileSettingsService::DefaultProfilePath(),
-                    Session->BoundRulerId, Identity.IdentityId,
-                    Owned->ManifestationId, bNext, Error))
-                    bPrefer3DCharacterPresentation = bNext;
-            }
+            const bool bNext=!bPrefer3DCharacterPresentation;
+            if (FOGGate12CharacterPresentationPreferences::Save(
+                FOGPlayerProfileSettingsService::DefaultProfilePath(),Session->BoundRulerId,OpenIdentityStableId,
+                DisplayedDetailManifestation,bNext,Error))
+                bPrefer3DCharacterPresentation=bNext;
         }
     }
 #if !UE_BUILD_SHIPPING
@@ -2138,31 +2187,22 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     }
     else if (Action.StartsWith(TEXT("wardrobe/")))
     {
-        const int32 Index = FCString::Atoi(*Action.Mid(9));
-        if (VisualCatalog && Session->OwnedRoster.IsValidIndex(OpenIdentityIndex))
+        const auto* Identity=Session->OwnedRoster.FindByPredicate([&](const auto& Row)
+            { return Row.IdentityId==OpenIdentityStableId; });
+        const auto* Selected=Identity?Identity->Manifestations.FindByPredicate([&](const auto& Row)
+            { return Row.ManifestationId==DisplayedDetailManifestation && Row.ManifestationId==Identity->SelectedManifestationId &&
+                Row.ActiveVersionId==DisplayedDetailVersion && !Row.bLocked; }):nullptr;
+        const auto* Art=Selected && VisualCatalog && Session->CurrentDestination==EOGRulerPrimaryDestination::Characters
+            ?VisualCatalog->FindExact(OpenIdentityStableId,DisplayedDetailVersion,GetVisualPackageHost()):nullptr;
+        const auto* Choice=Art?Art->ApprovedWardrobeChoices.FindByPredicate([&](FName Name)
+            { return Action.Equals(WardrobeAction(DisplayedDetailManifestation,DisplayedDetailVersion,Name),ESearchCase::CaseSensitive); }):nullptr;
+        if (!Choice) Error=TEXT("The displayed wardrobe is no longer available.");
+        else if (Session->SelectOwnedWardrobeChoice(OpenIdentityStableId,DisplayedDetailManifestation,
+            VisualCatalog,*Choice,DisplayedDetailVersion,DisplayedAppearanceRevision,Error))
         {
-            const FOGRosterIdentityViewModel& Identity =
-                Session->OwnedRoster[OpenIdentityIndex];
-            const FOGRosterManifestationViewModel* Selected =
-                Identity.Manifestations.FindByPredicate(
-                    [&Identity](const FOGRosterManifestationViewModel& M)
-                    {
-                        return M.ManifestationId == Identity.SelectedManifestationId;
-                    });
-            if (Selected)
-            {
-                const FOGGate12CharacterVisualEntry* Art =
-                    VisualCatalog->FindExact(Identity.IdentityId,
-                        Selected->ActiveVersionId,GetVisualPackageHost());
-                if (Art && Art->ApprovedWardrobeChoices.IsValidIndex(Index))
-                    Session->SelectOwnedWardrobeChoice(
-                        Identity.IdentityId, Selected->ManifestationId,
-                        VisualCatalog, Art->ApprovedWardrobeChoices[Index], Error);
-                else Error = TEXT("Unrecognized wardrobe choice.");
-            }
-            else Error = TEXT("No verified selected Manifestation.");
+            if (!Error.IsEmpty()) PlayerActionContext=TEXT("appearance-saved");
         }
-        else Error = TEXT("A verified character visual catalog is required.");
+        else if (Error.IsEmpty()) Error=TEXT("The displayed wardrobe could not be applied.");
     }
     else if (Action.StartsWith(TEXT("report/ack/")) || Action.StartsWith(TEXT("report/analysis/")))
     {

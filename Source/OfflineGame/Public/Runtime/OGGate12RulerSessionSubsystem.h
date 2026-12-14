@@ -147,13 +147,17 @@ public:
 
     /** Writes only an authored, version-exact real wardrobe value in canonical
      * presentation JSON, preserving other physical outfit/equipment/world data.
+     * Pass the Version and definition revision displayed with this choice.
+     * IDs are snapshots: refreshing the roster invalidates references into it.
      * Privacy is NEVER changed by this command. */
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Ruler|Characters")
     bool SelectOwnedWardrobeChoice(
-        const FOGContentId& IdentityId,
-        const FOGEntityId& ManifestationId,
+        FOGContentId IdentityId,
+        FOGEntityId ManifestationId,
         const UOGGate12CharacterVisualCatalog* VisualCatalog,
         FName WardrobeChoice,
+        FOGContentId ExpectedVersionId,
+        int64 ExpectedLibraryRevision,
         FString& OutError);
 
     /** Resolve a strictly approved playable actor for selected owned

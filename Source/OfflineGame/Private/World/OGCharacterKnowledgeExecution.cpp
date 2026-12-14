@@ -193,18 +193,25 @@ TSharedPtr<FJsonObject> FactPayload(const FOGKnowledgeFactRecord& Fact,bool Acce
     Integer(O,TEXT("evidence_tick"),Fact.EvidenceWorldTick); O->SetStringField(TEXT("language_id"),Fact.LanguageContextId.ToString());
     O->SetBoolField(TEXT("accessible"),Accessible); return O;
 }
-bool MemoryAccessible(IOGWorldStore& Store,const FOGEntityId& MemoryId,int64 Tick,bool& Accessible,FString& Error)
+bool MemoryAccessible(IOGWorldStore& Store,const FOGEntityId& MemoryId,const FOGEntityId& Owner,
+    const FOGEntityId& Subject,const FOGEntityId& Claim,const FOGEntityId& Belief,int64 Tick,bool& Accessible,FString& Error)
 {
-    Accessible=true; if (!MemoryId.IsValid()) return true;
+    Accessible=!MemoryId.IsValid();
+    if (Accessible) return true; // this claim never had a memory dependency
     bool Found=false; FOGSemanticMemoryRecord Memory;
     if (!Store.TryReadSemanticMemory(MemoryId,Found,Memory,Error)) return false;
-    if (!Found) { Accessible=false; return true; }
+    if (!Found || Memory.MemoryId!=MemoryId || Memory.OwnerEntityId!=Owner || Memory.SubjectEntityId!=Subject) return true;
     TSharedPtr<FJsonObject> State; if (!Parse(Memory.StateJson,State,Error)) return false;
-    FString Access; State->TryGetStringField(TEXT("access_state"),Access);
-    Accessible=Access!=TEXT("sealed") && Access!=TEXT("destroyed") && Access!=TEXT("revised");
+    FString Access;
+    if (Id(State,TEXT("claim_id"))!=Claim || Id(State,TEXT("belief_id"))!=Belief ||
+        !State->TryGetStringField(TEXT("access_state"),Access) ||
+        (Access!=TEXT("accessible") && Access!=TEXT("consolidated"))) return true;
     int64 Changed=0;
-    if (State->HasField(TEXT("updated_tick")))
-    { if (!Integer(State,TEXT("updated_tick"),Changed,Error)) return false; if (Changed>Tick) Accessible=false; }
+    if (!Integer(State,TEXT("updated_tick"),Changed,Error)) return false;
+    if (Changed<0 || Changed>Tick || !Memory.SourceEventId.IsValid()) return true;
+    FOGWorldEvent Event;
+    if (!Store.TryReadWorldEvent(Memory.SourceEventId,Found,Event,Error)) return false;
+    Accessible=Found && Event.WorldTick>=0 && Event.WorldTick<=Changed;
     return true;
 }
 bool AddClaim(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& Subject,FName Key,
@@ -362,7 +369,11 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeBelief(const FOGEntityId& Be
             !Integer(E.State,TEXT("learned_tick"),E.Learned,Error)) return false;
         if (E.Learned>Tick) continue;
         bool Accessible=false;
-        if (!MemoryAccessible(Store,Id(E.State,TEXT("memory_id")),Tick,Accessible,Error)) return false;
+        if (Id(E.State,TEXT("owner_id"))!=Owner || Id(E.State,TEXT("subject_id"))!=Subject ||
+            E.State->GetStringField(TEXT("fact_key"))!=Key.ToString() ||
+            (E.State->HasField(TEXT("memory_id")) && !Id(E.State,TEXT("memory_id")).IsValid()))
+        { Error=TEXT("A belief no longer owns its exact knowledge claim or memory link."); return false; }
+        if (!MemoryAccessible(Store,Id(E.State,TEXT("memory_id")),Owner,Subject,E.Id,BeliefId,Tick,Accessible,Error)) return false;
         if (!Accessible || E.State->GetNumberField(TEXT("confidence"))<Policy->GetNumberField(TEXT("minimum_confidence"))) continue;
         int64 Expires=-1; if (!Integer(E.State,TEXT("expires_tick"),Expires,Error)) return false;
         E.Current=Expires<0 || Tick<Expires; AnyCurrent|=E.Current;
@@ -871,25 +882,101 @@ bool FOGCharacterWorldStateService::VerifyKnowledgeReceipt(IOGWorldStore& Store,
     return true;
 }
 
+bool FOGCharacterWorldStateService::RecordSemanticMemory(const FOGSemanticMemoryRecord& Memory,
+    int64 WorldTick,FString& OutError)
+{
+    // Direct native interaction consequences and knowledge claims share one
+    // memory store. Only the knowledge/mechanic paths may create or replace
+    // belief ownership, seals, revisions and consolidation lineage.
+    Transaction Tx(Store,OutError);
+    TSharedPtr<FJsonObject> State;
+    if (!Tx || !Parse(Memory.StateJson.IsEmpty()?FString(TEXT("{}")):Memory.StateJson,State,OutError)) return false;
+    for (const TCHAR* Field:{TEXT("claim_id"),TEXT("belief_id"),TEXT("semantic_sources"),TEXT("last_operation_receipt"),
+        TEXT("consolidation_rule"),TEXT("access_before_seal")})
+    {
+        if (State->HasField(Field))
+        { OutError=TEXT("A direct memory cannot replace an authored knowledge or access mechanism."); return false; }
+    }
+    FString Access;
+    if (State->HasField(TEXT("access_state")) &&
+        (!State->TryGetStringField(TEXT("access_state"),Access) || Access!=TEXT("accessible")))
+    { OutError=TEXT("Memory access changes require the actual memory operation."); return false; }
+    bool Found=false; FOGSemanticMemoryRecord Previous;
+    if (!Store.TryReadSemanticMemory(Memory.MemoryId,Found,Previous,OutError)) return false;
+    if (Found)
+    {
+        TSharedPtr<FJsonObject> Old; if (!Parse(Previous.StateJson,Old,OutError)) return false;
+        int64 Changed=0; FString Prior;
+        if (Previous.OwnerEntityId!=Memory.OwnerEntityId || Previous.SubjectEntityId!=Memory.SubjectEntityId ||
+            Previous.MemoryTypeId!=Memory.MemoryTypeId || Old->HasField(TEXT("claim_id")) || Old->HasField(TEXT("belief_id")) ||
+            Old->HasField(TEXT("semantic_sources")) || Old->HasField(TEXT("last_operation_receipt")) ||
+            (Old->HasField(TEXT("access_state")) && (!Old->TryGetStringField(TEXT("access_state"),Prior) || Prior!=TEXT("accessible"))) ||
+            (Old->HasField(TEXT("updated_tick")) && (!Integer(Old,TEXT("updated_tick"),Changed,OutError) || Changed>WorldTick)))
+        { OutError=TEXT("A direct memory cannot overwrite a protected or unrelated personal history."); return false; }
+    }
+    bool Witnessed=false;
+    if (Memory.SourceEventId.IsValid())
+    {
+        FOGWorldEvent Event;
+        if (!Source(Store,Memory.SourceEventId,WorldTick,Event,OutError)) return false;
+        Witnessed=Event.PrimaryEntity==Memory.OwnerEntityId || Event.RelatedEntities.Contains(Memory.OwnerEntityId);
+    }
+    if (Witnessed)
+    {
+        if (!State->HasField(TEXT("semantic_value")))
+        {
+            // Preserve direct content keys for existing authored predicates,
+            // while exposing exactly their meaning to the private consumer.
+            auto Value=MakeShared<FJsonObject>(); Value->Values=State->Values;
+            Value->RemoveField(TEXT("access_state")); Value->RemoveField(TEXT("updated_tick"));
+            State->SetObjectField(TEXT("semantic_value"),Value);
+        }
+        else if (!State->HasTypedField<EJson::Object>(TEXT("semantic_value")))
+        { OutError=TEXT("A direct semantic meaning must be a structured object."); return false; }
+        State->SetStringField(TEXT("access_state"),TEXT("accessible"));
+    }
+    else if (State->HasField(TEXT("access_state")))
+    { OutError=TEXT("An unwitnessed summary cannot grant private intelligence access."); return false; }
+    Integer(State,TEXT("updated_tick"),WorldTick);
+    auto Record=Memory; Record.StateJson=Json(State);
+    return Store.UpsertSemanticMemory(Record,WorldTick,OutError) && Tx.Commit();
+}
+
+bool FOGCharacterWorldStateService::VisitAccessibleMemories(IOGWorldStore& Store,const FOGEntityId& Owner,int64 Tick,
+    TFunctionRef<bool(const FOGSemanticMemoryRecord&,const TSharedPtr<FJsonObject>&,bool&)> Visit,FString& Error)
+{
+    if (!Owner.IsValid() || Tick<0)
+    { Error=TEXT("Semantic memory requires an actual owner and observation boundary."); return false; }
+    return Store.VisitSemanticMemoriesByOwner(Owner,[&](const FOGSemanticMemoryRecord& Row,bool& Continue)
+    {
+        if (Row.OwnerEntityId!=Owner || !Row.MemoryId.IsValid())
+        { Error=TEXT("Semantic memory cannot cross the individual owner's history."); return false; }
+        TSharedPtr<FJsonObject> State; if (!Parse(Row.StateJson,State,Error)) return false;
+        // Unclassified legacy summaries retain their existing non-model behavior.
+        // Explicit access classes are never relaxed or reinterpreted here.
+        FString Access;
+        if (State->HasField(TEXT("access_state")) &&
+            (!State->TryGetStringField(TEXT("access_state"),Access) || Access!=TEXT("accessible"))) return true;
+        int64 Changed=Tick;
+        if (State->HasField(TEXT("updated_tick")) && !Integer(State,TEXT("updated_tick"),Changed,Error)) return false;
+        if (Changed<0 || Changed>Tick) return true;
+        if (Row.SourceEventId.IsValid())
+        {
+            bool Found=false; FOGWorldEvent Event;
+            if (!Store.TryReadWorldEvent(Row.SourceEventId,Found,Event,Error)) return false;
+            if (!Found || Event.WorldTick<0 || Event.WorldTick>Changed) return true;
+        }
+        return Visit(Row,State,Continue);
+    },Error);
+}
+
 bool FOGCharacterWorldStateService::ReadAccessibleMemories(IOGWorldStore& Store,const FOGEntityId& Owner,
     int64 Tick,TArray<FOGSemanticMemoryRecord>& Out,FString& Error)
 {
-    Out.Reset(); TArray<FOGSemanticMemoryRecord> Rows;
-    if (!Store.ListSemanticMemoriesByOwner(Owner,Rows,Error)) return false;
-    for (const auto& Row:Rows)
-    {
-        bool Accessible=false; if (!MemoryAccessible(Store,Row.MemoryId,Tick,Accessible,Error)) return false;
-        if (!Accessible) continue;
-        if (Row.SourceEventId.IsValid())
-        {
-            bool Found=false; FOGWorldEvent SourceEvent;
-            if (!Store.TryReadWorldEvent(Row.SourceEventId,Found,SourceEvent,Error)) return false;
-            if (!Found || SourceEvent.WorldTick>Tick) continue;
-        }
-        TSharedPtr<FJsonObject> State; if (!Parse(Row.StateJson,State,Error)) return false;
-        FString Access; State->TryGetStringField(TEXT("access_state"),Access);
-        if (Access!=TEXT("consolidated")) Out.Add(Row);
-    }
+    Out.Reset();
+    if (!VisitAccessibleMemories(Store,Owner,Tick,[&](const auto& Row,const auto&,bool&)
+        { Out.Add(Row); return true; },Error))
+    { Out.Reset(); return false; }
     return true;
 }
 
@@ -928,11 +1015,21 @@ bool FOGCharacterWorldStateService::ApplyMemoryOperation(const FOGEntityId& Owne
             !Parse(Row.StateJson,State,Error))
         { if (Error.IsEmpty()) Error=TEXT("The memory mechanic does not own all required existing semantic memories."); return false; }
         if (Row.SourceEventId.IsValid()) { FOGWorldEvent MemorySource; if (!Source(Store,Row.SourceEventId,Tick,MemorySource,Error)) return false; }
-        FString Access; State->TryGetStringField(TEXT("access_state"),Access);
-        if (Access==TEXT("destroyed") && D->Operation!=EOGMemoryOperation::Destroy)
-        { Error=TEXT("Destroyed semantic knowledge cannot be restored by a seal-release mechanism."); return false; }
-        if (D->Operation==EOGMemoryOperation::Restore && Access!=TEXT("sealed"))
-        { Error=TEXT("Memory restoration requires an actual existing seal."); return false; }
+        int64 PreviousTick=0;
+        if (State->HasField(TEXT("updated_tick")) &&
+            (!Integer(State,TEXT("updated_tick"),PreviousTick,Error) || PreviousTick<0 || PreviousTick>Tick))
+        { Error=TEXT("A memory mechanic cannot precede a retained memory transition."); return false; }
+        FString Access=TEXT("accessible");
+        if (State->HasField(TEXT("access_state")) && !State->TryGetStringField(TEXT("access_state"),Access))
+        { Error=TEXT("A memory has no valid retained access classification."); return false; }
+        if (D->Operation==EOGMemoryOperation::Restore)
+        {
+            if (Access!=TEXT("sealed"))
+            { Error=TEXT("Memory restoration requires an actual existing seal."); return false; }
+        }
+        else if (D->Operation!=EOGMemoryOperation::Destroy &&
+            Access!=TEXT("accessible") && Access!=TEXT("consolidated"))
+        { Error=TEXT("Sealed, revised and destroyed memories cannot be recycled through another memory operation."); return false; }
         auto InputState=MakeShared<FJsonObject>(); InputState->SetStringField(TEXT("memory_id"),Input.ToString());
         InputState->SetObjectField(TEXT("semantic_state"),State); InputStates.Add(MakeShared<FJsonValueObject>(InputState));
         const auto Belief=Id(State,TEXT("belief_id")); if (Belief.IsValid()) Beliefs.Add(Belief);
@@ -961,10 +1058,21 @@ bool FOGCharacterWorldStateService::ApplyMemoryOperation(const FOGEntityId& Owne
     {
         TSharedPtr<FJsonObject> State; if (!Parse(Row.StateJson,State,Error)) return false;
         FString PreviousAccess=TEXT("accessible"); State->TryGetStringField(TEXT("access_state"),PreviousAccess);
+        FString Restored=TEXT("accessible");
+        if (D->Operation==EOGMemoryOperation::Seal)
+            State->SetStringField(TEXT("access_before_seal"),PreviousAccess);
+        else if (D->Operation==EOGMemoryOperation::Restore)
+        {
+            if (State->HasField(TEXT("access_before_seal")) &&
+                (!State->TryGetStringField(TEXT("access_before_seal"),Restored) ||
+                (Restored!=TEXT("accessible") && Restored!=TEXT("consolidated"))))
+            { Error=TEXT("The retained seal cannot restore an invalid prior classification."); return false; }
+            State->RemoveField(TEXT("access_before_seal"));
+        }
         const FString Access=D->Operation==EOGMemoryOperation::Seal?TEXT("sealed"):
             D->Operation==EOGMemoryOperation::Destroy?TEXT("destroyed"):
             D->Operation==EOGMemoryOperation::Revise?TEXT("revised"):
-            D->Operation==EOGMemoryOperation::Restore?TEXT("accessible"):
+            D->Operation==EOGMemoryOperation::Restore?Restored:
             D->bConsolidateInputProjection?TEXT("consolidated"):PreviousAccess;
         State->SetStringField(TEXT("access_state"),Access); State->SetStringField(TEXT("last_operation_receipt"),ReceiptId.ToString());
         Integer(State,TEXT("updated_tick"),Tick); Row.StateJson=Json(State);

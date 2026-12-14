@@ -54,6 +54,15 @@ bool DecodeRules(const FJsonObject& Object, const TCHAR* Field, bool bLegacy, TA
             return false;
         Rule.Command = FName(*Command);
         if (Rule.Command.IsNone()) return false;
+        const auto Member=[&](const TCHAR* Key,FOGEntityId& Target)
+        {
+            if (!(*RuleObject)->HasField(Key)) return true;
+            FString Id;
+            return !bLegacy && (*RuleObject)->TryGetStringField(Key,Id) &&
+                FGuid::Parse(Id,Target.Value) && Target.IsValid();
+        };
+        if (!Member(TEXT("participant_id"),Rule.Participant) ||
+            !Member(TEXT("preceding_ally_id"),Rule.PrecedingAlly)) return false;
         if (!bLegacy)
         {
             int32 Focus;
@@ -162,6 +171,9 @@ bool DecodeLibrary(const TSharedPtr<FJsonObject>& Root, FOGPlayerTurnTactics& Ou
             Policy.Team.Add(Entity);
         }
         Policy.Team.Sort([](const FOGEntityId& A, const FOGEntityId& B) { return A.ToString() < B.ToString(); });
+        for (const auto& Rule:Policy.Rules)
+            if ((Rule.Participant.IsValid() && !Members.Contains(Rule.Participant)) ||
+                (Rule.PrecedingAlly.IsValid() && !Members.Contains(Rule.PrecedingAlly))) return false;
         Parsed.Policies.Add(MoveTemp(Policy));
     }
     Out = MoveTemp(Parsed);
@@ -176,6 +188,8 @@ TArray<TSharedPtr<FJsonValue>> EncodeRules(const TArray<FOGPlayerTurnRule>& Rule
         auto Object = MakeShared<FJsonObject>();
         Object->SetStringField(TEXT("skill"), Rule.Skill.Value);
         Object->SetStringField(TEXT("command"), Rule.Command.ToString());
+        if (Rule.Participant.IsValid()) Object->SetStringField(TEXT("participant_id"),Rule.Participant.ToString());
+        if (Rule.PrecedingAlly.IsValid()) Object->SetStringField(TEXT("preceding_ally_id"),Rule.PrecedingAlly.ToString());
         Object->SetStringField(TEXT("label"), Rule.Label);
         Object->SetNumberField(TEXT("max_own_hp_percent"), Rule.MaximumOwnHpPercent);
         Object->SetNumberField(TEXT("focus"), static_cast<int32>(Rule.Focus));

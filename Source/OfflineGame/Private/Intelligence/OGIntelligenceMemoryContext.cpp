@@ -64,21 +64,25 @@ bool FOGIntelligenceMemoryContext::Project(IOGWorldStore& Store,const FOGEntityI
     Out.Reset();
     if (!Owner.IsValid() || Tick<0 || MaximumEntries<=0 || MaximumBytes<=0)
     { Error=TEXT("Invalid private semantic memory projection grant."); return false; }
-    TArray<FOGSemanticMemoryRecord> Rows;
-    if (!Store.ListSemanticMemoriesByOwner(Owner,Rows,Error)) return false;
-    Rows.Sort([](const auto& A,const auto& B)
-    { return A.SalienceBps==B.SalienceBps?A.MemoryId.ToString()<B.MemoryId.ToString():A.SalienceBps>B.SalienceBps; });
     TArray<TSharedPtr<FJsonValue>> Entries; int64 Used=0; bool Complete=true;
-    for (const auto& Row:Rows)
+    const auto ProjectRow=[&](const FOGSemanticMemoryRecord& Row,bool& Continue)->bool
     {
         FObject Value; if (!Entry(Store,Owner,Row,Tick,Value,Error)) return false;
-        if (!Value) continue;
-        FString Text; if (!FJsonSerializer::Serialize(Value.ToSharedRef(),TJsonWriterFactory<>::Create(&Text))) return false;
+        if (!Value) return true;
+        // Only a further *visible* entry can mark this perspective incomplete.
+        // Do not leak the existence or number of hidden memories at the limit.
+        if (Entries.Num()>=MaximumEntries || Used>=MaximumBytes)
+        { Complete=false; Continue=false; return true; }
+        FString Text;
+        if (!FJsonSerializer::Serialize(Value.ToSharedRef(),TJsonWriterFactory<>::Create(&Text)))
+        { Error=TEXT("Could not encode a visible semantic memory."); return false; }
         const int64 Size=static_cast<int64>(FTCHARToUTF8(*Text).Length())+1;
-        if (Entries.Num()>=MaximumEntries || Size>static_cast<int64>(MaximumBytes)-Used)
-        { Complete=false; continue; }
+        if (Size>static_cast<int64>(MaximumBytes)-Used)
+        { Complete=false; return true; } // a later, smaller entry may still fit
         Used+=Size; Entries.Add(MakeShared<FJsonValueObject>(Value));
-    }
+        return true;
+    };
+    if (!Store.VisitSemanticMemoriesByOwner(Owner,ProjectRow,Error)) return false;
     Out=MakeShared<FJsonObject>(); Out->SetArrayField(TEXT("entries"),Entries);
     Out->SetBoolField(TEXT("complete"),Complete); Out->SetStringField(TEXT("scope"),TEXT("accessible_own_semantic_memories"));
     return true;

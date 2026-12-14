@@ -238,6 +238,9 @@ private:
     TArray<FName> RosterRarityOptions;
     int32 OpenIdentityIndex = INDEX_NONE;
     FOGContentId OpenIdentityStableId;
+    FOGEntityId DisplayedDetailManifestation;
+    FOGContentId DisplayedDetailVersion;
+    int64 DisplayedAppearanceRevision = -1;
     // UI preference only: never changes wardrobe, ownership, or world state.
     bool bPrefer3DCharacterPresentation = false;
     // Diagnostic artwork viewer only; not a real owned Manifestation.

@@ -20,17 +20,6 @@ bool FOGCharacterWorldStateService::RecordLanguage(
         OutError);
 }
 
-bool FOGCharacterWorldStateService::RecordSemanticMemory(
-    const FOGSemanticMemoryRecord& Memory,
-    int64 WorldTick,
-    FString& OutError)
-{
-    return Store.UpsertSemanticMemory(
-        Memory,
-        WorldTick,
-        OutError);
-}
-
 bool FOGCharacterWorldStateService::PromoteNpc(
     const FOGEntityId& ExistingEntityId,
     const FOGContentId& SimulationTierId,

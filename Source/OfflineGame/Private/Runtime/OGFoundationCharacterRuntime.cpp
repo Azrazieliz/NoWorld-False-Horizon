@@ -1,4 +1,6 @@
 #include "Runtime/OGFoundationCharacterRuntime.h"
+#include "Runtime/OGCanonicalClockRuntime.h"
+#include "Misc/LexFromString.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
 #include "World/OGInventoryEquipmentService.h"
@@ -197,20 +199,36 @@ bool FOGFoundationCharacterRuntime::Project(const FOGFoundationCharacterContext&
     Out=FOGFoundationCharacterProjection();
     FOGFoundationCharacterProjection P;
     if (!ProjectPhysicalState(Context,P,Error)) return false;
+    // Projection has no caller-supplied timestamp. Read the actual stored
+    // frontier when the World has a clock; standalone content/diagnostic
+    // stores without one retain their latest-committed projection.
+    int64 Frontier=MAX_int64,Revision=0; bool HasClock=false; FName ClockKind; FString ClockJson;
+    if (!Store.TryReadEntity(FOGCanonicalClockRuntime::ClockEntityId(),HasClock,ClockKind,ClockJson,Revision,Error)) return false;
+    if (HasClock)
+    {
+        TSharedPtr<FJsonObject> Clock; FString ExactTick;
+        if (ClockKind!=TEXT("runtime.canonical_clock") || !ReadObject(ClockJson,Clock,Error) ||
+            !Clock->TryGetStringField(TEXT("world_tick"),ExactTick) || !LexTryParseString(Frontier,*ExactTick) ||
+            Frontier<0 || LexToString(Frontier)!=ExactTick)
+        { Error=TEXT("Individual knowledge requires the exact canonical observation boundary."); return false; }
+    }
     if (!Store.ListItemInstancesByOwner(P.Context.OwnerEntityId,P.Inventory,Error) ||
         !Store.TryReadManifestationPresentationState(P.Context.EntityId,P.bHasPresentation,P.Presentation,Error) ||
         !Store.TryReadCharacterAdultRuntimeState(P.Context.EntityId,P.bHasAdultContext,P.AdultContext,Error) ||
         !Store.TryReadNpcPromotionState(P.Context.EntityId,P.bHasNpcPromotion,P.NpcPromotion,Error) ||
         !Store.ListKnowledgeFactsByOwner(P.Context.EntityId,P.Knowledge,Error) ||
-        !FOGCharacterWorldStateService::ReadAccessibleMemories(Store,P.Context.EntityId,MAX_int64,P.Memories,Error)) return false;
+        !FOGCharacterWorldStateService::ReadAccessibleMemories(Store,P.Context.EntityId,Frontier,P.Memories,Error)) return false;
     TArray<FOGKnowledgeFactRecord> AvailableKnowledge;
     for (const auto& Fact:P.Knowledge)
     {
-        bool Visible=Fact.BeliefState!=TEXT("unavailable");
+        bool Visible=Fact.OwnerEntityId==P.Context.EntityId && Fact.BeliefState!=TEXT("unavailable") &&
+            Fact.LearnedWorldTick>=0 && Fact.LearnedWorldTick<=Fact.UpdatedWorldTick && Fact.UpdatedWorldTick<=Frontier &&
+            (!Fact.bHasEvidenceWorldTick || (Fact.EvidenceWorldTick>=0 && Fact.EvidenceWorldTick<=Fact.UpdatedWorldTick));
         if (Visible && Fact.SourceEventId.IsValid())
         {
             bool FoundSource=false; FOGWorldEvent Source;
             if (!Store.TryReadWorldEvent(Fact.SourceEventId,FoundSource,Source,Error)) return false;
+            if (!FoundSource || Source.WorldTick<0 || Source.WorldTick>Frontier) continue;
             bool ExactKnowledge=FoundSource && (Source.EventType==TEXT("knowledge.belief_resolved") ||
                 Source.EventType==TEXT("knowledge.assertion_resolved"));
             if (FoundSource && (Source.EventType==TEXT("interaction.action_completed") || Source.EventType==TEXT("ecology.source_surveyed")))
@@ -218,7 +236,7 @@ bool FOGFoundationCharacterRuntime::Project(const FOGFoundationCharacterContext&
                 TSharedPtr<FJsonObject> Proof; if (!ReadObject(Source.PayloadJson,Proof,Error)) return false;
                 ExactKnowledge=Proof->HasField(TEXT("knowledge_facts"));
             }
-            if (ExactKnowledge && !FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,MAX_int64,Visible,Error)) return false;
+            if (ExactKnowledge && !FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Frontier,Visible,Error)) return false;
         }
         if (Visible) AvailableKnowledge.Add(Fact);
     }

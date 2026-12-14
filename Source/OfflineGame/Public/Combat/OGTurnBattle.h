@@ -393,7 +393,8 @@ public:
         const FOGCombatUnitState& Target,FOGLargeNumber& Amount) const;
     /** Actual admitted encounter/canonical state, without mutation or RNG. */
     bool EvaluateNativeMechanicalCondition(const FOGNativeMechanicalCondition& Condition,
-        const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,bool& Pass,FString& Error) const;
+        const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,bool& Pass,FString& Error,
+        const FOGEntityId* RequiredOtherAlly=nullptr) const;
     bool AssessNativeTacticalAction(const FOGResolvedCombatAction& Action,FOGNativeTacticalAssessment& Out,FString& Error) const;
     bool EvaluateNativeTacticalRuleConditions(const FOGPlayerTurnRule& Rule,const FOGCombatUnitState& Source,
         const FOGCombatUnitState& Focus,bool& Match,FString& Error) const;

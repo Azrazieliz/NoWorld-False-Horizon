@@ -402,21 +402,47 @@ bool FOGStrategicRuleExecution::Evaluate(IOGWorldStore& Store,const TSharedPtr<F
     }
     else if (Source==TEXT("memory"))
     {
-        TArray<FOGSemanticMemoryRecord> Memories;
-        if (!FOGCharacterWorldStateService::ReadAccessibleMemories(Store,Entity,C.WorldTick,Memories,Error)) return false;
         FString Subject; P->TryGetStringField(TEXT("subject"),Subject);
         const auto MemorySubject=ResolveEntity(Subject,C);
-        TArray<TSharedPtr<FJsonValue>> Values;
-        for (const auto& Memory:Memories)
+        const auto* Expected=P->Values.Find(TEXT("value"));
+        int64 Count=0; bool Matched=false;
+        const auto Inspect=[&](const FOGSemanticMemoryRecord& Memory,const TSharedPtr<FJsonObject>& State,bool& Continue)
         {
             if ((!Id.IsEmpty() && Memory.MemoryTypeId!=FOGContentId(Id)) ||
-                (!Subject.IsEmpty() && Memory.SubjectEntityId!=MemorySubject)) continue;
-            TSharedPtr<FJsonObject> State; if (!ParseRule(Memory.StateJson,State,Error)) return false;
-            if (Field==TEXT("salience")) Values.Add(Exact(Memory.SalienceBps));
-            else if (auto Value=AtPath(State,Path)) Values.Add(Value);
+                (!Subject.IsEmpty() && (!MemorySubject.IsValid() || Memory.SubjectEntityId!=MemorySubject))) return true;
+            if (Field==TEXT("count"))
+            {
+                if (Path.IsEmpty() || AtPath(State,Path)) ++Count;
+                return true;
+            }
+            const auto Value=Field==TEXT("salience")?Exact(Memory.SalienceBps):AtPath(State,Path);
+            if (!Value) return true;
+            ++Count;
+            if (Op==TEXT("contains"))
+            {
+                if (!Compare(Value,Expected?*Expected:nullptr,TEXT("eq"),Matched,Error)) return false;
+                Continue=!Matched;
+            }
+            else Continue=false;
+            return true;
+        };
+        if (!FOGCharacterWorldStateService::VisitAccessibleMemories(Store,Entity,C.WorldTick,Inspect,Error)) return false;
+        if (Field==TEXT("count")) Actual=Exact(Count);
+        else if (Op==TEXT("contains") || Op==TEXT("exists"))
+        {
+            // A decision needs the answer, not an array of every private
+            // recollection duplicated in the action's public evidence.
+            Result=Op==TEXT("contains")?Matched:Count>0;
+            if (C.Evidence) C.Evidence->SetBoolField(TEXT("memory_match:")+Entity.ToString()+TEXT(":")+
+                MemorySubject.ToString()+TEXT(":")+Id+TEXT(":")+Path+TEXT(":")+Field,Result);
+            return true;
         }
-        if (Field==TEXT("count")) Actual=Exact(Values.Num());
-        else if (!Values.IsEmpty()) Actual=MakeShared<FJsonValueArray>(Values);
+        else if (Count>0)
+        {
+            // Preserve the established comparison type (an array, not the
+            // first matching value) without persisting its private contents.
+            Actual=MakeShared<FJsonValueArray>(TArray<TSharedPtr<FJsonValue>>());
+        }
     }
     else if (Source==TEXT("receipt"))
     {

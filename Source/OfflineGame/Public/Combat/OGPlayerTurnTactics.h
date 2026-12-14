@@ -101,6 +101,10 @@ struct OFFLINEGAME_API FOGPlayerTurnRule
     FOGContentId CommittedSkill;
     int32 MinimumOtherAllyCommitments=0;
     int32 MaximumOtherAllyCommitments=-1;
+    /** Optional exact team bindings. A global policy remains portable.
+     * Neither participant gets to issue commands for the other. */
+    FOGEntityId Participant;
+    FOGEntityId PrecedingAlly;
 
     bool Matches(const FOGNativeBattleCommand& Candidate) const;
     bool ValidateConditions(FString& Error) const;
@@ -110,7 +114,8 @@ struct OFFLINEGAME_API FOGPlayerTurnRule
             MaximumOwnHpPercent == Other.MaximumOwnHpPercent && Focus == Other.Focus &&
             MaximumFocusHpPercent == Other.MaximumFocusHpPercent && Condition==Other.Condition && GroupConditions==Other.GroupConditions &&
             CommitmentScope==Other.CommitmentScope && CommittedSkill==Other.CommittedSkill && MinimumOtherAllyCommitments==Other.MinimumOtherAllyCommitments &&
-            MaximumOtherAllyCommitments==Other.MaximumOtherAllyCommitments;
+            MaximumOtherAllyCommitments==Other.MaximumOtherAllyCommitments &&
+            Participant==Other.Participant && PrecedingAlly==Other.PrecedingAlly;
     }
 };
 

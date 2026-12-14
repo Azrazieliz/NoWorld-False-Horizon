@@ -16,6 +16,11 @@ bool FOGPlayerTurnRule::ValidateConditions(FString& Error) const
         MaximumOtherAllyCommitments< -1 || (MaximumOtherAllyCommitments>=0 && MinimumOtherAllyCommitments>MaximumOtherAllyCommitments))
     { Error=TEXT("Tactical coordination requires exact optional skill identity and valid commitment counts."); return false; }
     if (!Condition.Validate(Error)) return false;
+    if (PrecedingAlly.IsValid() && (PrecedingAlly==Participant ||
+        !Condition.Nodes.ContainsByPredicate([](const FOGNativeConditionNode& Node)
+        { return Node.Kind==EOGNativeConditionKind::PriorCombatConsequence &&
+            Node.Consequence.Source==EOGNativeConsequenceSource::OtherAlly; })))
+    { Error=TEXT("A named teammate requires a genuine other-ally outcome condition."); return false; }
     for (const auto& Group:GroupConditions) if (!Group.Validate(Error)) return false;
     return true;
 }
@@ -24,7 +29,15 @@ bool FOGTurnBattle::EvaluateNativeTacticalRuleConditions(const FOGPlayerTurnRule
     const FOGCombatUnitState& Focus,bool& Match,FString& Error) const
 {
     Match=false;
-    if (!Rule.ValidateConditions(Error) || !EvaluateNativeMechanicalCondition(Rule.Condition,Source,Focus,Match,Error)) return false;
+    if (Rule.Participant.IsValid() && Rule.Participant!=Source.UnitEntityId) return true;
+    if (!Rule.ValidateConditions(Error)) return false;
+    if (Rule.PrecedingAlly.IsValid())
+    {
+        const auto* Ally=FindUnit(Rule.PrecedingAlly);
+        if (!Ally || Ally->UnitEntityId==Source.UnitEntityId || Ally->TeamIndex!=Source.TeamIndex) return true;
+    }
+    if (!EvaluateNativeMechanicalCondition(Rule.Condition,Source,Focus,Match,Error,
+        Rule.PrecedingAlly.IsValid()?&Rule.PrecedingAlly:nullptr)) return false;
     if (!Match) return true;
     for (const auto& Group:Rule.GroupConditions)
     {

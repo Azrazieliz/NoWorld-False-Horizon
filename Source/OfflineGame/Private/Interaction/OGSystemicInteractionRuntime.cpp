@@ -6,6 +6,7 @@
 #include "Persistence/OGWorldStore.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGIndividualAutonomyService.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
@@ -1238,7 +1239,7 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         {
             if (!Record.MemoryId.IsValid()) Record.MemoryId = FOGEntityId::NewId();
             Record.SourceEventId = Event.EventId;
-            if (!Store.UpsertSemanticMemory(Record, Tick, Error)) return Abort();
+            if (!FOGCharacterWorldStateService(Store).RecordSemanticMemory(Record, Tick, Error)) return Abort();
         }
         for (auto Record : Consequences->Presentation)
         {

@@ -600,22 +600,34 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedManifestation(
 }
 
 bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
-    const FOGContentId& IdentityId,
-    const FOGEntityId& ManifestationId,
+    FOGContentId IdentityId,
+    FOGEntityId ManifestationId,
     const UOGGate12CharacterVisualCatalog* VisualCatalog,
     FName WardrobeChoice,
+    FOGContentId ExpectedVersionId,
+    int64 ExpectedLibraryRevision,
     FString& OutError)
 {
     OutError.Reset();
     if (!bRulerValidated || !BoundRulerId.IsValid() ||
         !IdentityId.IsValid() || !ManifestationId.IsValid() ||
-        !VisualCatalog || WardrobeChoice.IsNone())
+        !ExpectedVersionId.IsValid() || !VisualCatalog || WardrobeChoice.IsNone())
     {
         OutError = TEXT("A verified owned Manifestation and authored wardrobe are required.");
         return false;
     }
-    // Recheck that this Ruler still exists in the current world after imports.
+    // Roster arrays are replaced by the refresh. Inputs must be independent
+    // values, and a form switch or package replacement invalidates the tap
+    // even if both Versions happen to use the same local wardrobe name.
+    const FOGEntityId ReviewedRuler=BoundRulerId;
+    const auto MatchesDisplayedRevision=[ExpectedLibraryRevision]()
+    {
+        const auto* Library=UOGDefinitionLibrary::Get();
+        return (Library?Library->GetRevision():-1)==ExpectedLibraryRevision;
+    };
     if (!RefreshCanonicalProjections(OutError)) return false;
+    if (BoundRulerId!=ReviewedRuler || !MatchesDisplayedRevision())
+    { OutError=TEXT("The wardrobe catalogue or Ruler changed. Review the current choices."); return false; }
 
     const FOGRosterIdentityViewModel* Identity = OwnedRoster.FindByPredicate(
         [&IdentityId](const FOGRosterIdentityViewModel& Entry)
@@ -629,9 +641,9 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
                 return Entry.ManifestationId == ManifestationId;
             })
         : nullptr;
-    if (!Owned || Owned->bLocked)
+    if (!Owned || Owned->bLocked || Owned->ActiveVersionId!=ExpectedVersionId)
     {
-        OutError = TEXT("Only unlocked owned Manifestations can change wardrobe.");
+        OutError = TEXT("Choose an unlocked Manifestation in its current Version.");
         return false;
     }
 
@@ -649,7 +661,7 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
     bool Commandable=false;
     if (!FOGSovereigntyService(*Store).CanCommandManifestation(BoundRulerId,ManifestationId,Core->GetCanonicalWorldTick(),NAME_None,Commandable,OutError)) return false;
     if (!bFound || !Commandable ||
-        Record.IdentityId != IdentityId || !Record.ActiveVersionId.IsValid() ||
+        Record.IdentityId != IdentityId || Record.ActiveVersionId!=ExpectedVersionId ||
         !Record.IsLiveLifecycle())
     {
         OutError = TEXT("Canonical ownership/Version has changed; wardrobe not modified.");
@@ -754,7 +766,8 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
     if (!Store->TryGetActiveTransactionReadStamp(LockedSource) ||
         LockedSource.DatabaseEpoch!=ReviewedSource.DatabaseEpoch ||
         LockedSource.DataVersion!=ReviewedSource.DataVersion ||
-        LockedSource.LocalChanges!=ReviewedSource.LocalChanges)
+        LockedSource.LocalChanges!=ReviewedSource.LocalChanges ||
+        BoundRulerId!=ReviewedRuler || !MatchesDisplayedRevision())
     { OutError=TEXT("Canonical wardrobe source changed during review; refresh before retrying."); return false; }
     bool bHasManagement=false;
     FOGManifestationManagementMetadataRecord Management;
@@ -764,7 +777,10 @@ bool UOGGate12RulerSessionSubsystem::SelectOwnedWardrobeChoice(
     if (!Runtime.SetPresentation(Context,Presentation,Tick,OutError) || !Store->CommitTransaction(OutError))
         return false;
     bCommitted=true;
-    return RefreshCanonicalProjections(OutError);
+    // A projection error is not a failed save. Do not invite a second write.
+    if (!RefreshCanonicalProjections(OutError) && OutError.IsEmpty())
+        OutError=TEXT("Wardrobe saved; the updated Ruler projection is unavailable.");
+    return true;
 }
 
 bool UOGGate12RulerSessionSubsystem::ResolveSelectedOwnedWorldPawn(

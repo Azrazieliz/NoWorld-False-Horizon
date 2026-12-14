@@ -1,4 +1,5 @@
 #include "Combat/OGTurnBattle.h"
+#include "Combat/OGNativeReactionEvidence.h"
 #include "Random/OGDeterministicRng.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -32,7 +33,8 @@ bool ConvertResourceExactly(int64 Input,int64 Numerator,int64 Denominator,int64&
 }
 
 bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalCondition& Condition,
-    const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,bool& Pass,FString& Error) const
+    const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,bool& Pass,FString& Error,
+    const FOGEntityId* RequiredOtherAlly) const
 {
     Pass=false;
     if (!Condition.Validate(Error)) return false;
@@ -120,10 +122,19 @@ bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalC
         {
             const auto& C=Node.Consequence;
             EOGCombatLogEventType EventType=EOGCombatLogEventType::DamageApplied;
+            EOGNativeReactionMagnitude Quantity=EOGNativeReactionMagnitude::Unspecified;
             switch (C.Kind)
             {
             case EOGNativeConsequenceKind::Damage: EventType=EOGCombatLogEventType::DamageApplied; break;
             case EOGNativeConsequenceKind::Healing: EventType=EOGCombatLogEventType::HealingApplied; break;
+            case EOGNativeConsequenceKind::HpLost:
+                Quantity=EOGNativeReactionMagnitude::ActualHpLoss; break;
+            case EOGNativeConsequenceKind::HpRestored:
+                EventType=EOGCombatLogEventType::HealingApplied; Quantity=EOGNativeReactionMagnitude::ActualHpRestored; break;
+            case EOGNativeConsequenceKind::BarrierAbsorbed:
+                Quantity=EOGNativeReactionMagnitude::BarrierAbsorbed; break;
+            case EOGNativeConsequenceKind::BarrierGranted:
+                EventType=EOGCombatLogEventType::HealingApplied; Quantity=EOGNativeReactionMagnitude::OverhealBarrierGranted; break;
             case EOGNativeConsequenceKind::Defeat: EventType=EOGCombatLogEventType::UnitDefeated; break;
             case EOGNativeConsequenceKind::EffectApplication: EventType=EOGCombatLogEventType::EffectApplied; break;
             case EOGNativeConsequenceKind::CanonicalOperation: EventType=EOGCombatLogEventType::CanonicalOperationApplied; break;
@@ -132,26 +143,51 @@ bool FOGTurnBattle::EvaluateNativeMechanicalCondition(const FOGNativeMechanicalC
             const auto& Events=Log.GetEvents();
             const int64 Next=Log.GetNextSequence();
             int64 First=C.LookbackEvents>0 && C.LookbackEvents<Next?Next-C.LookbackEvents:0;
+            // Cancelled World actions, command activations and reactions may
+            // also emit ActionResolved. Only completed ordinary skills own
+            // this boundary. It survives checkpointing and changes of form.
             if (C.bAfterSourceLastResolution)
-                for (int32 I=Events.Num()-1;I>=0;--I)
-                    if (Events[I].Type==EOGCombatLogEventType::ActionResolved && !Events[I].bInterrupt &&
-                        Events[I].SourceUnitId==Source.UnitEntityId)
-                    { First=FMath::Max(First,Events[I].Sequence+1); break; }
+                if (const auto* History=NativeCompletedSkills.Find(Source.UnitEntityId))
+                    for (const auto& Completed:*History)
+                    {
+                        if (Completed.Value<0 || Completed.Value>=Next)
+                        { Error=TEXT("The retained skill completion lies outside the combat timeline."); return false; }
+                        First=FMath::Max(First,Completed.Value+1);
+                    }
             int64 Count=0;
-            bool Unknown=First<(Events.IsEmpty()?Next:Events[0].Sequence);
-            for (const auto& Event:Events)
+            bool Unknown=false;
+            int64 Expected=Next;
+            for (int32 Index=Events.Num()-1;Index>=0;--Index)
             {
-                if (Event.Sequence<First || Event.Type!=EventType || Event.SkillId!=Node.ContentId ||
+                const auto& Event=Events[Index];
+                if (Event.Sequence<First) break;
+                if (Event.Sequence!=Expected-1) Unknown=true;
+                Expected=Event.Sequence;
+                if (Event.Type!=EventType || Event.SkillId!=Node.ContentId ||
                     Event.TargetUnitId!=Holder.UnitEntityId || (C.bRequireCanonicalReceipt && !Event.CanonicalReceiptId.IsValid())) continue;
+                if (RequiredOtherAlly && C.Source==EOGNativeConsequenceSource::OtherAlly &&
+                    Event.SourceUnitId!=*RequiredOtherAlly) continue;
                 const auto* Origin=FindUnit(Event.SourceUnitId);
                 if (!Origin) { Unknown=true; continue; }
                 const bool Self=Origin->UnitEntityId==Source.UnitEntityId;
                 const bool Ally=Origin->TeamIndex==Source.TeamIndex;
-                if (C.Source==EOGNativeConsequenceSource::AnyParticipant ||
+                if (!(C.Source==EOGNativeConsequenceSource::AnyParticipant ||
                     (C.Source==EOGNativeConsequenceSource::Self && Self) ||
                     (C.Source==EOGNativeConsequenceSource::OtherAlly && Ally && !Self) ||
-                    (C.Source==EOGNativeConsequenceSource::Opponent && !Ally)) ++Count;
+                    (C.Source==EOGNativeConsequenceSource::Opponent && !Ally))) continue;
+                if (Quantity!=EOGNativeReactionMagnitude::Unspecified)
+                {
+                    FOGLargeNumber Settled;
+                    FString Unavailable;
+                    const FName Trigger=EventType==EOGCombatLogEventType::DamageApplied?
+                        FName(TEXT("OnDamageDealt")):FName(TEXT("OnHealingApplied"));
+                    if (!OGNativeReactionEvidence::Read(Event,Trigger,Quantity,Settled,Unavailable))
+                    { Unknown=true; continue; }
+                    if (Settled.GetSign()<=0) continue;
+                }
+                ++Count;
             }
+            Unknown|=Expected>First;
             const int32 CountOrder=Count<Node.IntegerAmount?-1:Count>Node.IntegerAmount?1:0;
             Value=Compare(CountOrder,Node.Comparison);
             if (Unknown)

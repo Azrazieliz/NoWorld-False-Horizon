@@ -16,7 +16,12 @@ enum class EOGNativeConditionKind : uint8
  * In an isolated candidate inquiry they remain conditional branch evidence. */
 UENUM(BlueprintType)
 enum class EOGNativeConsequenceKind : uint8
-{ Unspecified, Damage, Healing, Defeat, EffectApplication, CanonicalOperation };
+{
+    Unspecified, Damage, Healing, Defeat, EffectApplication, CanonicalOperation,
+    // Keep historical Damage/Healing as event counts. These additional
+    // predicates require a positive exact settled consequence, not a packet.
+    HpLost, HpRestored, BarrierAbsorbed, BarrierGranted
+};
 UENUM(BlueprintType)
 enum class EOGNativeConsequenceSource : uint8
 { Self, OtherAlly, Opponent, AnyParticipant };
