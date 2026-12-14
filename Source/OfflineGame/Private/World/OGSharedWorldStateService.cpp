@@ -129,7 +129,8 @@ bool FOGSharedWorldStateService::VerifyKnowledgeEvidence(const FOGKnowledgeFactR
             if (Proof->HasField(TEXT("knowledge_facts")))
                 return FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,AsOfWorldTick,Visible,Error);
         }
-        if (Found && Source.EventType==TEXT("noworld.narrative.command_applied"))
+        if (Found && (Source.EventType==TEXT("noworld.narrative.command_applied") ||
+            Source.EventType==TEXT("narrative.claim_disclosed")))
             return FOGNarrativeService::VerifyNarrativeKnowledgeFact(Store,Fact,AsOfWorldTick,Visible,Error);
     }
     if (Fact.FactKey==FOGSharedWorldStateService::LocationKnowledgeFactKey())

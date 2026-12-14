@@ -225,7 +225,9 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FText Objective;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGIntelligencePerspective Perspective=EOGIntelligencePerspective::Individual;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName PerspectiveEntityKind;
-    /** Empty means the source primary entity, after exact entity-kind validation. */
+    /** Empty means the source primary entity, after exact entity-kind validation.
+     * For a character observing individual.action_resolved, the primary is
+     * the action runtime; resolve only its proven actor, never other related IDs. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEntityId> PerspectiveEntities;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> ObservedEventTypes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString EligibilityJson=TEXT("{\"constant\":false}");

@@ -9,6 +9,8 @@
 #include "Intelligence/OGIntelligenceOutcomeFeedback.h"
 #include "Intelligence/OGIntelligenceDomainConceptContext.h"
 #include "World/OGDomainConceptSynthesis.h"
+#include "World/OGIndividualAutonomyService.h"
+#include "World/OGSharedWorldStateService.h"
 #include "Progression/OGCharacterAdvancementService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "World/OGStrategicOutcomeScope.h"
@@ -74,6 +76,131 @@ bool Read(IOGWorldStore& Store,const FOGEntityId& Id,FName Wanted,FObject& State
     if (!Found && Exists) { State=MakeShared<FJsonObject>(); return true; }
     if (!Found || Kind!=Wanted) { Error=TEXT("Intelligence work lost its canonical identity."); return false; }
     return Parse(Text,State,Error);
+}
+bool UsesActionPrincipal(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event)
+{
+    const FName Kind=D.PerspectiveEntityKind;
+    return D.PerspectiveEntities.IsEmpty() && Event.EventType==TEXT("individual.action_resolved") &&
+        (Kind==TEXT("ruler") || Kind==TEXT("npc") || Kind==TEXT("character_manifestation") || Kind==TEXT("protagonist"));
+}
+
+// An individual.action_resolved receipt is addressed to its persistent
+// autonomy runtime. It is not addressed to the target, effect authority or
+// every party mentioned in its payload. Bind the participating actor from
+// the exact journal entry and retained profile, also on every revalidation.
+bool ActionPrincipal(IOGWorldStore& Store,const FOGWorldEvent& Source,int64 Tick,FOGEntityId& Actor,FObject& Feedback,FString& Error)
+{
+    Actor={}; Feedback.Reset();
+    if (Source.EventType!=TEXT("individual.action_resolved") || !Source.EventId.IsValid() ||
+        !Source.PrimaryEntity.IsValid() || Source.WorldTick<0 || Source.WorldTick>Tick) return true;
+    FOGWorldEvent Actual; bool Found=false;
+    if (!Store.TryReadWorldEvent(Source.EventId,Found,Actual,Error)) return false;
+    if (!Found || Actual.EventType!=Source.EventType || Actual.PrimaryEntity!=Source.PrimaryEntity ||
+        Actual.WorldTick!=Source.WorldTick || Actual.PayloadJson!=Source.PayloadJson || Actual.RelatedEntities!=Source.RelatedEntities) return true;
+    FObject Body; FString Ignored;
+    if (!Parse(Actual.PayloadJson,Body,Ignored)) return true;
+    const auto Person=Id(Body,TEXT("individual_id")),Target=Id(Body,TEXT("target_id"));
+    if (!Person.IsValid() || !Target.IsValid() || Actual.PrimaryEntity!=FOGIndividualAutonomyService::RuntimeIdFor(Person) ||
+        !Actual.RelatedEntities.Contains(Person) || !Actual.RelatedEntities.Contains(Target)) return true;
+    FName Kind; FString Text; int64 Revision=0;
+    if (!Store.TryReadEntity(Actual.PrimaryEntity,Found,Kind,Text,Revision,Error)) return false;
+    FObject State; const FObject* Provenance=nullptr; const FObject* Admitted=nullptr; const FObject* Context=nullptr;
+    FString Schema,Created,Stage,Action,Objective,Declared; int64 Started=-1; bool Effects=false;
+    if (!Found || Kind!=TEXT("individual_autonomy") || !Parse(Text,State,Ignored) ||
+        !State->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("individual_autonomy.v1") ||
+        Id(State,TEXT("actor_id"))!=Person || !State->TryGetStringField(TEXT("created_tick"),Created) ||
+        !LexTryParseString(Started,*Created) || Started<0 || Created!=LexToString(Started) || Started>Actual.WorldTick ||
+        !State->TryGetObjectField(TEXT("provenance"),Admitted) || !Body->TryGetObjectField(TEXT("provenance"),Provenance) ||
+        Canonical(*Provenance)!=Canonical(*Admitted) || !Body->TryGetObjectField(TEXT("actual_context"),Context) ||
+        !Body->TryGetStringField(TEXT("action_id"),Action) || Action.IsEmpty() ||
+        !(*Context)->TryGetStringField(TEXT("action_id"),Declared) || Declared!=Action ||
+        !Body->TryGetStringField(TEXT("objective_id"),Objective) || Objective.IsEmpty() ||
+        !(*Context)->TryGetStringField(TEXT("objective_id"),Declared) || Declared!=Objective ||
+        !Body->TryGetBoolField(TEXT("effects_applied"),Effects) || !Body->TryGetStringField(TEXT("stage"),Stage) ||
+        (Stage!=TEXT("start") && Stage!=TEXT("success") && Stage!=TEXT("failure") && Stage!=TEXT("abort"))) return true;
+    if (Stage!=TEXT("start"))
+    {
+        const auto Parent=Id(Body,TEXT("parent_action_id"));
+        if (!Parent.IsValid() || Parent==Actual.EventId) return true;
+        FOGWorldEvent Request; FObject Original;
+        if (!Store.TryReadWorldEvent(Parent,Found,Request,Error)) return false;
+        if (!Found || Request.EventType!=Actual.EventType || Request.PrimaryEntity!=Actual.PrimaryEntity ||
+            Request.WorldTick<Started || Request.WorldTick>Actual.WorldTick || !Request.RelatedEntities.Contains(Person) ||
+            !Request.RelatedEntities.Contains(Target) || !Parse(Request.PayloadJson,Original,Ignored) ||
+            Id(Original,TEXT("individual_id"))!=Person || Id(Original,TEXT("target_id"))!=Target ||
+            !Original->TryGetStringField(TEXT("stage"),Declared) || Declared!=TEXT("start") ||
+            !Original->TryGetStringField(TEXT("objective_id"),Declared) || Declared!=Objective ||
+            !Original->TryGetStringField(TEXT("action_id"),Declared) || Declared!=Action ||
+            !Original->TryGetObjectField(TEXT("provenance"),Provenance) || Canonical(*Provenance)!=Canonical(*Admitted)) return true;
+    }
+    Actor=Person;
+    Feedback=MakeShared<FJsonObject>();
+    Feedback->SetStringField(TEXT("action_id"),Action); Feedback->SetStringField(TEXT("objective_id"),Objective);
+    Feedback->SetStringField(TEXT("stage"),Stage); Feedback->SetBoolField(TEXT("effects_applied"),Effects);
+    return true;
+}
+
+bool VerifiedPerspectiveFacts(IOGWorldStore& Store,const FOGEntityId& Owner,int64 Tick,const TArray<FName>& Keys,
+    const FOGEntityId& Cause,int32 Limit,TArray<FOGKnowledgeFactRecord>& Facts,bool& More,bool& Witness,FString& Error)
+{
+    bool HasPossibleWitness=false;
+    const int32 Window=Limit>0 && Limit<MAX_int32?Limit+1:Limit;
+    if (!Store.ProjectOwnerKnowledge(Owner,Tick,Keys,Cause,Window,Facts,More,HasPossibleWitness,Error)) return false;
+    Witness=false;
+    if (Cause.IsValid() && !HasPossibleWitness) { Facts.Reset(); More=false; return true; }
+    const auto Verify=[&](const FOGKnowledgeFactRecord& Fact,bool& Visible)
+    {
+        Visible=false;
+        if (Fact.OwnerEntityId!=Owner || Fact.BeliefState==TEXT("unavailable") || !Fact.SourceEventId.IsValid()) return true;
+        return FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Tick,Visible,Error);
+    };
+    for (int32 Index=Facts.Num()-1;Index>=0;--Index)
+    {
+        bool Visible=false; if (!Verify(Facts[Index],Visible)) return false;
+        if (!Visible) { Facts.RemoveAt(Index); continue; }
+        if (Cause.IsValid() && Facts[Index].SourceEventId==Cause) Witness=true;
+    }
+    if ((!More || Facts.Num()>Limit) && (!Cause.IsValid() || Witness))
+    {
+        More=Facts.Num()>Limit;
+        if (More) Facts.SetNum(Limit);
+        return true;
+    }
+    // A withdrawn fact must not starve a later admissible fact, set a false
+    // truncation flag, or witness a cause outside the requested prefix.
+    // Refill in the planner's exact existing order with bounded residency.
+    Facts.Reset(); More=false;
+    const auto Later=[](const FOGKnowledgeFactRecord& A,const FOGKnowledgeFactRecord& B)
+    { return B.FactKey.ToString()+B.SubjectEntityId.ToString()<A.FactKey.ToString()+A.SubjectEntityId.ToString(); };
+    FOGKnowledgeFactCursor Cursor;
+    do
+    {
+        TArray<FOGKnowledgeFactPageEntry> Page; FOGKnowledgeFactCursor Next;
+        if (!Store.ListKnowledgeFactsPage(Owner,Tick,128,Cursor,Page,Next,Error)) return false;
+        for (auto& Entry:Page)
+        {
+            auto& Fact=Entry.Fact;
+            const bool Requested=Keys.Contains(Fact.FactKey);
+            const bool Relevant=Cause.IsValid() && Fact.SourceEventId==Cause;
+            if (!Requested && !Relevant) continue;
+            bool Visible=false; if (!Verify(Fact,Visible)) return false;
+            if (!Visible) continue;
+            Witness|=Relevant;
+            if (!Requested) continue;
+            if (Facts.Num()==Limit)
+            {
+                More=true;
+                if (!Later(Facts.HeapTop(),Fact)) continue;
+                Facts.HeapPopDiscard(Later,EAllowShrinking::No);
+            }
+            Facts.HeapPush(MoveTemp(Fact),Later);
+        }
+        if (Next.IsValid() && (Page.IsEmpty() || !Next.Follows(Cursor) || !(Next==Page.Last().Cursor)))
+        { Error=TEXT("Individual Knowledge projection lost its exact continuation."); return false; }
+        Cursor=Next;
+    } while (Cursor.IsValid());
+    Facts.Sort([&](const auto& A,const auto& B){return Later(B,A);});
+    return true;
 }
 bool DefinitionSource(const UOGIntelligenceDefinition& Definition,FString& Snapshot,FString& Fingerprint,FString& Error)
 {
@@ -367,9 +494,16 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         Out->SetStringField(TEXT("movement_context"),Presence.MovementContext.ToString());
     }
     TArray<FOGKnowledgeFactRecord> Facts;
-    const bool Direct=Event.PrimaryEntity==Perspective || D.Perspective==EOGIntelligencePerspective::WorldAuthor;
+    FOGEntityId ActionActor; FObject OwnResult;
+    if (UsesActionPrincipal(D,Event))
+    {
+        if (!ActionPrincipal(Store,Event,Tick,ActionActor,OwnResult,Error)) return false;
+        if (ActionActor!=Perspective)
+        { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
+    }
+    const bool Direct=Event.PrimaryEntity==Perspective || ActionActor==Perspective || D.Perspective==EOGIntelligencePerspective::WorldAuthor;
     bool Truncated=false,Witness=false;
-    if (!Store.ProjectOwnerKnowledge(Perspective,Tick,D.ContextFactKeys,Direct?FOGEntityId():Event.EventId,
+    if (!VerifiedPerspectiveFacts(Store,Perspective,Tick,D.ContextFactKeys,Direct?FOGEntityId():Event.EventId,
         D.MaximumContextFacts,Facts,Truncated,Witness,Error)) return false;
     if (!Direct && !Witness)
     { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
@@ -422,6 +556,17 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
             const auto Copy=Id(Row->AsObject(),TEXT("manifestation_id"));
             if (Copy.IsValid()) { OwnedManifestations.Add(Copy); Participants.Add(Copy); }
         }
+        // A current Dispatch contract can make a person selectable for
+        // this inquiry; it never converts that person into an owned Copy.
+        const TArray<TSharedPtr<FJsonValue>>* Contracts=nullptr;
+        if (Roster->TryGetArrayField(TEXT("dispatch_contracts"),Contracts) && Contracts)
+            for (const auto& Row:*Contracts)
+            {
+                if (!Row || Row->Type!=EJson::Object)
+                { Error=TEXT("A retained Dispatch contract participant has no canonical identity."); return false; }
+                const auto Person=Id(Row->AsObject(),TEXT("participant_id"));
+                if (Person.IsValid()) Participants.Add(Person);
+            }
         // The issuing Ruler already owns these actual commands. This explicit
         // scope adds their participants/targets, never somebody else's roster.
         for (const auto& Row:Orders->GetArrayField(TEXT("orders")))
@@ -454,6 +599,7 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         if (Event.PrimaryEntity.IsValid()) Participants.Add(Event.PrimaryEntity);
         for (const auto& Id:Event.RelatedEntities) if (Id.IsValid()) Participants.Add(Id);
     }
+    else if (OwnResult) Cause->SetObjectField(TEXT("own_action_result"),OwnResult);
     // An observed event is not blanket permission to read every related entity.
     Out->SetObjectField(TEXT("cause"),Cause);
     TArray<TSharedPtr<FJsonValue>> WorldContext;
@@ -793,7 +939,13 @@ bool FOGIntelligenceService::Ingest(int64 Tick,int32 MaximumEvents,FString& Erro
             if (!Definition->ObservedEventTypes.Contains(Event.EventType) && !LegacySemanticSubscription) continue;
             if (!Definition->ValidateDefinition(Error)) return false;
             TArray<FOGEntityId> Perspectives=Definition->PerspectiveEntities;
-            if (Perspectives.IsEmpty() && Event.PrimaryEntity.IsValid()) Perspectives.Add(Event.PrimaryEntity);
+            if (UsesActionPrincipal(*Definition,Event))
+            {
+                FOGEntityId Actor; FObject Feedback;
+                if (!ActionPrincipal(Store,Event,Tick,Actor,Feedback,Error)) return false;
+                if (Actor.IsValid()) Perspectives.Add(Actor);
+            }
+            else if (Perspectives.IsEmpty() && Event.PrimaryEntity.IsValid()) Perspectives.Add(Event.PrimaryEntity);
             for (const auto& Perspective:Perspectives) if (!Observe(*Definition,Event,Perspective,Tick,Error)) return false;
         }
         Cursor->SetStringField(TEXT("after_event_id"),Event.EventId.ToString());

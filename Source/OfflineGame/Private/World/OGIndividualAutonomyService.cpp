@@ -1,5 +1,6 @@
 #include "World/OGIndividualAutonomyService.h"
 #include "World/OGCharacterWorldStateService.h"
+#include "World/OGSharedWorldStateService.h"
 #include "World/OGGatheringDispatch.h"
 #include "World/OGProjectService.h"
 #include "World/OGStrategicOutcomeScope.h"
@@ -276,9 +277,10 @@ bool VisitTargets(IOGWorldStore& Store,const FOGIndividualActionChoice& Choice,c
                 const auto& Fact=Entry.Fact;
                 if (Fact.OwnerEntityId!=Context.ActorId)
                 { Error=TEXT("Knowledge discovery crossed an individual's evidence boundary."); return false; }
-                if (!Fact.SubjectEntityId.IsValid() || (!Choice.KnowledgeFactKeys.IsEmpty() && !Choice.KnowledgeFactKeys.Contains(Fact.FactKey))) continue;
+                if (!Fact.SubjectEntityId.IsValid() || !Fact.SourceEventId.IsValid() || Fact.BeliefState==TEXT("unavailable") ||
+                    (!Choice.KnowledgeFactKeys.IsEmpty() && !Choice.KnowledgeFactKeys.Contains(Fact.FactKey))) continue;
                 bool Visible=false;
-                if (!FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,Context.WorldTick,Visible,Error)) return false;
+                if (!FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Context.WorldTick,Visible,Error)) return false;
                 if (Visible && !Visit(Fact.SubjectEntityId)) return false;
             }
             if (Next.IsValid() && (Page.IsEmpty() || !Next.Follows(After) || !(Next==Page.Last().Cursor)))

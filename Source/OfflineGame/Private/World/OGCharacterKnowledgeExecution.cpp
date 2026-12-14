@@ -875,7 +875,11 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeTransmission(const FOGEntity
     {
         int64 Lifetime=0; if (!Integer(State,TEXT("evidence_lifetime"),Lifetime,Error)) return false;
         bool Changed=false;
-        if (!AddClaim(Store,Recipient,Subject,FName(*State->GetStringField(TEXT("fact_key"))),Sender,ReceiptId,
+        // A report, even one repeated verbatim, is never the recipient's
+        // own presentation witness. Keep both when the recipient was there.
+        const FName OriginalKey(*State->GetStringField(TEXT("fact_key")));
+        const FName ReceivedKey=OriginalKey==TEXT("narrative.assertion")?FName(TEXT("narrative.report")):OriginalKey;
+        if (!AddClaim(Store,Recipient,Subject,ReceivedKey,Sender,ReceiptId,
             Id(State,TEXT("root_source_event_id")),FOGContentId(State->GetStringField(TEXT("definition_id"))),
             State->GetObjectField(TEXT("assertion")),FName(*State->GetStringField(TEXT("received_belief"))),
             static_cast<int32>(State->GetNumberField(TEXT("received_confidence"))),
