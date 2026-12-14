@@ -41,9 +41,8 @@ bool AOGWorldPresentationHud::HandleLifeOpeningAction(FName Action)
     if (bTerminalTransitionBusy || FoundationSurface!=TEXT("opening")) return true;
     if (Action==TEXT("OG.Opening.Histories"))
     {
-        if (NativeWorldHistoryWidget) NativeWorldHistoryWidget->RemoveFromParent();
-        NativeWorldHistoryWidget=CreateWidget<UOGNativeWorldHistoryWidget>(PlayerOwner,UOGNativeWorldHistoryWidget::StaticClass());
-        if (NativeWorldHistoryWidget) { NativeWorldHistoryWidget->AddToViewport(90); NativeWorldHistoryWidget->Open(); }
+        if (!OpenPlayerHistory(false))
+            LifeTransitionFeedback=TEXT("The concluded Worlds could not be opened. Try again from Records.");
         return true;
     }
     if (Action==TEXT("OG.Opening.TerminalCancel"))

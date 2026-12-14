@@ -17,6 +17,8 @@
 #include "Components/WrapBoxSlot.h"
 #include "Engine/GameInstance.h"
 #include "InputCoreTypes.h"
+#include "GameFramework/PlayerController.h"
+#include "World/OGStartingRegionPresentation.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGPlayerProfileSettings.h"
 #include "UI/OGNativeUiStyle.h"
@@ -44,6 +46,9 @@ bool UOGGate12NativeRulerWidget::AcceptsActionFrom(const UWidget& Sender) const
 {
     if (!bAcceptsRulerInput || bDispatchingRulerTap || !IsInViewport() || !WidgetTree ||
         !IsVisible() || !GetIsEnabled()) return false;
+    const auto* Player=GetOwningPlayer();
+    const auto* Hud=Player?Cast<AOGWorldPresentationHud>(Player->GetHUD()):nullptr;
+    if ((Hud && Hud->HasPlayerHistory()) || HasAcquisitionOverlay()) return false;
     // Both the portrait Canvas and regular scroll surface live under the
     // same SafeZone. Rebuilt rows may still deliver a delayed pointer-up.
     for (const UWidget* Node=&Sender; Node; Node=Node->GetParent())
@@ -139,7 +144,10 @@ FReply UOGGate12NativeRulerWidget::NativeOnKeyDown(const FGeometry& Geometry,con
 
 void UOGGate12NativeRulerWidget::HandleBack()
 {
-    if (bAcceptsRulerInput && !bDispatchingRulerTap && IsInViewport() && IsVisible()) NavigateBack();
+    if (!bAcceptsRulerInput || bDispatchingRulerTap || !IsInViewport() || !IsVisible()) return;
+    if (auto* Player=GetOwningPlayer())
+        if (auto* Hud=Cast<AOGWorldPresentationHud>(Player->GetHUD()); Hud && Hud->BackFromPlayerHistory()) return;
+    NavigateBack();
 }
 
 bool UOGGate12NativeRulerWidget::HasAcquisitionOverlay() const

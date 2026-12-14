@@ -5,6 +5,7 @@
 #include "Misc/ScopeExit.h"
 #include "InputCoreTypes.h"
 #include "GameFramework/PlayerController.h"
+#include "World/OGStartingRegionPresentation.h"
 
 #include "UI/OGGate12GothicChromeWidget.h"
 #include "Components/Overlay.h"
@@ -65,12 +66,17 @@ void UOGGate12NativeOpeningWidget::NativeConstruct()
 
 bool UOGGate12NativeOpeningWidget::AcceptsOpeningButton(const UOGGate12OpeningActionButton& Button) const
 {
+    const auto* Player=GetOwningPlayer();
+    const auto* Hud=Player?Cast<AOGWorldPresentationHud>(Player->GetHUD()):nullptr;
+    if (Hud && Hud->HasPlayerHistory()) return false;
     return !bDispatching && IsInViewport() && IsVisible() && Button.Opening==this &&
         (Button.MenuGeneration==MenuGeneration || &Button==SettingsIcon.Get() || &Button==RecoveryIcon.Get());
 }
 
 void UOGGate12NativeOpeningWidget::HandleBack()
 {
+    if (auto* Player=GetOwningPlayer())
+        if (auto* Hud=Cast<AOGWorldPresentationHud>(Player->GetHUD()); Hud && Hud->BackFromPlayerHistory()) return;
     if (Page==TEXT("confirm_clear")) DispatchNativeAction(TEXT("OG.Opening.ClearCancel"));
     else if (Page==TEXT("confirm_terminal")) DispatchNativeAction(TEXT("OG.Opening.TerminalCancel"));
     else if (bWorldOptions) DispatchNativeAction(TEXT("OG.Opening.CloseOptions"));
@@ -479,7 +485,11 @@ void UOGGate12NativeOpeningWidget::NativeTick(
     if (bRestoreSafeFocus && DefaultAction && IsInViewport())
     {
         bRestoreSafeFocus=false;
-        if (auto* Player=GetOwningPlayer()) DefaultAction->SetUserFocus(Player);
+        if (auto* Player=GetOwningPlayer())
+        {
+            const auto* Hud=Cast<AOGWorldPresentationHud>(Player->GetHUD());
+            if (!Hud || !Hud->HasPlayerHistory()) DefaultAction->SetUserFocus(Player);
+        }
     }
     FVector2D Size = SafeCanvas ? SafeCanvas->GetCachedGeometry().GetLocalSize() : MyGeometry.GetLocalSize();
     if (Size.X<=0.f || Size.Y<=0.f) Size=MyGeometry.GetLocalSize();

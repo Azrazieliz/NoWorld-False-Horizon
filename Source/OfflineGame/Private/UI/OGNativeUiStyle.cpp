@@ -94,6 +94,8 @@ FText FOGNativeUiStyle::ActionFailure(FName Context,const FString& Diagnostic)
         "No Ruler was found in this world. Create one to begin, or use Recovery if you expected a saved journey.");
     if (Context==TEXT("create-ruler")) return NSLOCTEXT("NoWorld","CreateRulerUnavailable",
         "Your Ruler could not be opened. Try Continue first. If the world is unavailable, check Recovery.");
+    if (Context==TEXT("history")) return NSLOCTEXT("NoWorld","HistoryReaderUnavailable",
+        "This history could not be opened. Return to Records to try again.");
     if (Context==TEXT("recovery")) return NSLOCTEXT("NoWorld","RecoveryUnavailable",
         "Your world could not be opened. Open Recovery to choose an available backup or restore missing content.");
     if (Context==TEXT("content")) return NSLOCTEXT("NoWorld","ContentUnavailable",

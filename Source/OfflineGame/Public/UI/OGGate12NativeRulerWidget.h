@@ -105,6 +105,7 @@ public:
     UOGGate12CharacterVisualCatalog* GetVisualCatalog() const { return VisualCatalog; }
 
     void ShowWorldTransitionError(const FString& Error);
+    void ShowHistoryUnavailable();
     /** Existing NPC/world interactions can open this same native transaction interface. */
     UFUNCTION(BlueprintCallable,Category="OfflineGame|Ruler|Objects")
     bool OpenWorldObjectActions(const FOGEntityId& Counterparty,

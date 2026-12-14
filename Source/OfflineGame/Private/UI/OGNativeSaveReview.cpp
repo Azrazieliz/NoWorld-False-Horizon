@@ -41,6 +41,7 @@ void AOGWorldPresentationHud::ObserveSaveReviews()
 
 void AOGWorldPresentationHud::ReleaseSaveReviews()
 {
+    ClosePlayerHistory();
     SynchronizeNativeWorldRecovery(false);
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(ReviewBackgroundHandle);
     FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(ReviewDeactivateHandle);

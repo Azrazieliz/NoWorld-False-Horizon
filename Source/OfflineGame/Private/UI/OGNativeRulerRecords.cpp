@@ -14,8 +14,8 @@
 #include "UI/OGNativeUiStyle.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "UI/OGReportPresentation.h"
-#include "UI/OGNativeCombatHistoryWidget.h"
-#include "UI/OGNativeWorldHistoryWidget.h"
+#include "GameFramework/PlayerController.h"
+#include "World/OGStartingRegionPresentation.h"
 
 namespace
 {
@@ -82,6 +82,9 @@ bool UOGGate12NativeRulerWidget::ReturnToSourceRecord(UOGGate12RulerSessionSubsy
 void UOGGate12NativeRulerWidget::RestoreNativeRecordFocus()
 {
     if (NativeRecordFocusAction.IsEmpty() || !NativeRecordRows.IsValid() || !WidgetTree) return;
+    const auto* Player=GetOwningPlayer();
+    const auto* Hud=Player?Cast<AOGWorldPresentationHud>(Player->GetHUD()):nullptr;
+    if (Hud && Hud->HasPlayerHistory()) return;
     UOGGate12RulerActionButton* Found=nullptr;
     WidgetTree->ForEachWidget([&](UWidget* Widget)
     {
@@ -341,16 +344,15 @@ void UOGGate12NativeRulerWidget::HandleNativeRecordAction(const FString& Action,
         Session.CurrentDestination!=EOGRulerPrimaryDestination::Records || !IsRecordsDetail(RecordsSection)) return;
     const auto BoundRuler=Session.BoundRulerId;
     NativeRecordsFeedback.Reset(); NativeRecordFocusAction=Action;
-    if (Action==TEXT("record-view/combat-history"))
+    if (Action==TEXT("record-view/combat-history") || Action==TEXT("record-view/concluded-worlds"))
     {
-        if (auto* Panel=CreateWidget<UOGNativeCombatHistoryWidget>(GetOwningPlayer(),UOGNativeCombatHistoryWidget::StaticClass()))
-        { Panel->AddToViewport(90); Panel->Open(); }
-        return;
-    }
-    if (Action==TEXT("record-view/concluded-worlds"))
-    {
-        if (auto* Panel=CreateWidget<UOGNativeWorldHistoryWidget>(GetOwningPlayer(),UOGNativeWorldHistoryWidget::StaticClass()))
-        { Panel->AddToViewport(90); Panel->Open(); }
+        auto* Player=GetOwningPlayer();
+        auto* Hud=Player?Cast<AOGWorldPresentationHud>(Player->GetHUD()):nullptr;
+        if (!Hud || !Hud->OpenPlayerHistory(Action==TEXT("record-view/combat-history")))
+        {
+            NativeRecordsFeedback=TEXT("This history could not be opened. Refresh Records and try again.");
+            RebuildNativeRecordRows();
+        }
         return;
     }
     if (Action==TEXT("record-view/refresh") || Action==TEXT("record-view/latest")) ResetNativeRecordPage();

@@ -19,9 +19,10 @@ bool PopulationSpan(const TSharedPtr<FJsonObject>& O,const TCHAR* Key,int32& Val
     if (!PopulationQuantity(O,Key,Exact,true) || Exact>MAX_int32) return false;
     Value=static_cast<int32>(Exact); return true;
 }
-bool PopulationPredicate(const TSharedPtr<FJsonObject>& O,FString& Value,FString& Error)
+bool PopulationPredicate(const TSharedPtr<FJsonObject>& O,FString& Value,FString& Error,
+    const TCHAR* Key=TEXT("requirements_json"))
 {
-    return O && O->TryGetStringField(TEXT("requirements_json"),Value) &&
+    return O && O->TryGetStringField(Key,Value) &&
         UOGDefinitionLibrary::ValidateUnambiguousJson(Value,Error) &&
         FOGStrategicRuleExecution::ValidatePredicate(Value,Error);
 }
@@ -53,14 +54,26 @@ bool FOGEcologyPopulation::Parse(const TSharedPtr<FJsonObject>& O,FOGEcologyPopu
     }
     if (O->HasField(TEXT("migration")))
     {
+        const TArray<TSharedPtr<FJsonValue>>* Kinds=nullptr;
         if (!O->TryGetObjectField(TEXT("migration"),Rule) || !Rule || !*Rule ||
             !(*Rule)->TryGetStringField(TEXT("channel_id"),Out.Channel.Value) || !Out.Channel.IsValid() ||
             !PopulationSpan(*Rule,TEXT("ancestor_depth"),Out.AncestorDepth) ||
             !PopulationSpan(*Rule,TEXT("sites_per_cycle"),Out.DestinationChecks) ||
             !PopulationQuantity(*Rule,TEXT("maximum_migrants"),Out.MovementLimit,true) ||
             !PopulationQuantity(*Rule,TEXT("minimum_retained"),Out.Retain) || Out.Retain>=Out.Capacity ||
-            !PopulationPredicate(*Rule,Out.TravelRequirements,Error))
-        { if (Error.IsEmpty()) Error=TEXT("Migration requires an admitted channel, geographic scope, search effort and actual departure terms."); return false; }
+            !PopulationQuantity(*Rule,TEXT("minimum_local_ticks_per_leg"),Out.PassageTicks,true) ||
+            !(*Rule)->TryGetArrayField(TEXT("traversable_kinds"),Kinds) || !Kinds || Kinds->IsEmpty() ||
+            !PopulationPredicate(*Rule,Out.TravelRequirements,Error) ||
+            !PopulationPredicate(*Rule,Out.ArrivalRequirements,Error,TEXT("arrival_requirements_json")))
+        { if (Error.IsEmpty()) Error=TEXT("Migration requires a scoped channel, search effort, traversable geography, local time and bilateral admission."); return false; }
+        for (const auto& Entry:*Kinds)
+        {
+            FString Kind;
+            if (!Entry || Entry->Type!=EJson::String || !Entry->TryGetString(Kind) || Kind.TrimStartAndEnd()!=Kind ||
+                Kind.IsEmpty() || Kind.Len()>=NAME_SIZE || FName(*Kind).IsNone() || Out.TraversableKinds.Contains(FName(*Kind)))
+            { Error=TEXT("A migration corridor requires distinct canonical Location kinds."); return false; }
+            Out.TraversableKinds.Add(FName(*Kind));
+        }
     }
     if (O->HasField(TEXT("food")))
     {

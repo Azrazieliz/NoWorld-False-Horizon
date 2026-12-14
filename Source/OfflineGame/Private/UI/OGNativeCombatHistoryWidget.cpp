@@ -67,6 +67,24 @@ void UOGNativeCombatHistoryWidget::Release()
 { ++ViewGeneration; BoundStore=nullptr; DatabaseEpoch=0; Owner={}; Close(); }
 void UOGNativeCombatHistoryWidget::Close()
 { if (Core.IsValid()) Core->CloseHistoricalCombatReplay(); RemoveFromParent(); }
+void UOGNativeCombatHistoryWidget::NavigateBack()
+{
+    if (bBusy || !IsInViewport() || !IsVisible()) return;
+    FString Error;
+    if (!Resolve(Error)) { Release(); return; }
+    if (bCommittedRematch) { Close(); return; }
+    Feedback.Reset();
+    if (RematchReview.HistoricalBattleId.IsValid()) RematchReview={};
+    else if (Core->GetHistoricalCombatReplay())
+    {
+        if (!SelectedTargets.IsEmpty()) SelectedTargets.Reset();
+        else if (SelectedSkill.IsValid()) SelectedSkill={};
+        else { Core->CloseHistoricalCombatReplay(); SelectedSource={}; ReadHistory(); }
+    }
+    else if (FocusedHistory.IsValid()) FocusedHistory={};
+    else { Close(); return; }
+    ++ViewGeneration; bRefresh=true;
+}
 void UOGNativeCombatHistoryWidget::NativeTick(const FGeometry& Geometry,float DeltaSeconds)
 {
     Super::NativeTick(Geometry,DeltaSeconds); FString Error;
@@ -76,7 +94,7 @@ void UOGNativeCombatHistoryWidget::NativeTick(const FGeometry& Geometry,float De
 FReply UOGNativeCombatHistoryWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key)
 {
     if (Key.GetKey()==EKeys::Escape || Key.GetKey()==EKeys::Android_Back || Key.GetKey()==EKeys::Gamepad_FaceButton_Right)
-    { Close(); return FReply::Handled(); }
+    { if (!Key.IsRepeat()) NavigateBack(); return FReply::Handled(); }
     return Super::NativeOnKeyDown(Geometry,Key);
 }
 void UOGNativeCombatHistoryWidget::ReadHistory()
@@ -262,7 +280,7 @@ void UOGNativeCombatHistoryWidget::BuildExercise(const FOGHistoricalCombatReplay
 }
 void UOGNativeCombatHistoryWidget::Invoke(const FString& Action,uint64 Generation)
 {
-    if (bBusy || Generation!=ViewGeneration) return;
+    if (bBusy || bRefresh || Generation!=ViewGeneration) return;
     if (Action==TEXT("close")) { Close(); return; }
     FString Error; if (!Resolve(Error)) { Release(); return; }
     TGuardValue<bool> Guard(bBusy,true); Feedback.Reset();

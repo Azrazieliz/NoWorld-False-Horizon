@@ -32,6 +32,7 @@ class OFFLINEGAME_API UOGNativeCombatHistoryWidget : public UUserWidget
 public:
     void Open(const FOGEntityId& FocusBattle=FOGEntityId());
     void Close();
+    void NavigateBack();
     void Invoke(const FString& Action,uint64 Generation);
 protected:
     virtual void NativeOnInitialized() override;

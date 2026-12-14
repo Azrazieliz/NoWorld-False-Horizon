@@ -84,12 +84,15 @@ bool FOGSQLiteWorldStore::ListPopulationSitesPage(const FOGEntityId& Habitat,con
     if (!BindHabitatKey(Query,1,Habitat.ToString()) || !BindHabitatKey(Query,2,Species.ToString()) ||
         (Network?!BindHabitatKey(Query,3,Channel.ToString()):sqlite3_bind_int(Query,3,0)!=SQLITE_OK) ||
         !BindHabitatKey(Query,4,After.IsValid()?After.ToString():FString()) ||
-        !BindHabitatKey(Query,5,Exclude.ToString()) || sqlite3_bind_int(Query,6,Limit)!=SQLITE_OK) return Fail();
+        !BindHabitatKey(Query,5,Exclude.ToString()) || sqlite3_bind_int64(Query,6,int64(Limit)+1)!=SQLITE_OK) return Fail();
     for (;;)
     {
         const int32 Result=sqlite3_step(Query);
         if (Result==SQLITE_DONE) break;
         if (Result!=SQLITE_ROW) return Fail();
+        // A full final page should wrap immediately. Waiting an extra
+        // biological interval to learn the page is empty can starve a site.
+        if (Out.Num()==Limit) { Next=Out.Last().Key; break; }
         const auto Key=HabitatColumnText(Query,0),Original=HabitatColumnText(Query,1);
         FGuid Guid;
         if (Original.IsEmpty() || !FGuid::Parse(Key,Guid) || !Guid.IsValid() || FOGEntityId(Guid).ToString()!=Key)
@@ -97,6 +100,5 @@ bool FOGSQLiteWorldStore::ListPopulationSitesPage(const FOGEntityId& Habitat,con
         Out.Emplace(FOGEntityId(Guid),Original);
     }
     sqlite3_finalize(Query);
-    if (Out.Num()==Limit) Next=Out.Last().Key;
     return true;
 }

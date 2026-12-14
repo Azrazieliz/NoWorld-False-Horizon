@@ -6842,7 +6842,7 @@ FOGRecoveryMenuReply AOGWorldPresentationHud::HandleNativeRecoveryIntent(
 void AOGWorldPresentationHud::OnGate12NativeOpeningAction(FName Action)
 {
     if (FoundationSurface!=TEXT("opening") || bTerminalTransitionBusy ||
-        (NativeWorldHistoryWidget && NativeWorldHistoryWidget->IsInViewport())) return;
+        HasPlayerHistory()) return;
     if (OpeningPage==TEXT("confirm_clear") && Action!=TEXT("OG.Opening.ClearCancel") &&
         Action!=TEXT("OG.Opening.ClearConfirm")) return;
     if (OpeningPage==TEXT("confirm_terminal") && Action!=TEXT("OG.Opening.TerminalCancel") &&
@@ -9295,6 +9295,7 @@ void AOGWorldPresentationHud::DrawHUD()
     PresentedPartyPawn.Reset();
     ObserveSaveReviews();
     RefreshLifeContinuity();
+    RestoreHistoryFocus();
 
     if (!Canvas)
     {
@@ -9312,7 +9313,7 @@ void AOGWorldPresentationHud::DrawHUD()
         Character && Character->IsFoundationPauseMenuOpen();
     const bool bRecoveryPanelRequested=FoundationSurface==TEXT("ruler") && RulerDestination==TEXT("records") &&
         RecordsDestination==TEXT("recovery") && (OpeningPage==TEXT("recover") || OpeningPage==TEXT("import"));
-    SynchronizeUrgentReportOverlay(!bRecoveryPanelRequested && !bSettingsOpen && !bPauseOpen &&
+    SynchronizeUrgentReportOverlay(!HasPlayerHistory() && !bRecoveryPanelRequested && !bSettingsOpen && !bPauseOpen &&
         FoundationSurface != TEXT("opening"));
     if (NativeBattleWidget && (!Character || !NativeBattleWidget->IsForCharacter(Character) ||
         FoundationSurface!=TEXT("world") || bSettingsOpen || bPauseOpen || bInteractionMenuOpen ||
@@ -11009,7 +11010,7 @@ void AOGWorldPresentationHud::DrawHUD()
 void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 {
     if ((PlayerVoicePanel.IsValid() && PlayerVoicePanel->IsInViewport()) ||
-        (NativeWorldHistoryWidget && NativeWorldHistoryWidget->IsInViewport())) return;
+        HasPlayerHistory()) return;
     Super::NotifyHitBoxClick(BoxName);
     const bool bRecoveryAction=BoxName.ToString().StartsWith(TEXT("OG.Recovery."));
     if (NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport() && !bDispatchingNativeRecovery) return;

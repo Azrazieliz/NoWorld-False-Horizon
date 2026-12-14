@@ -1184,6 +1184,9 @@ public:
     bool ShowNativeRulerSurface(FString& OutError);
     bool ShowNativeRecoveryFromRuler();
     void RoutePlayerBack(AOGWorldPrototypeCharacter& Character);
+    bool OpenPlayerHistory(bool bCombat,const FOGEntityId& Battle=FOGEntityId());
+    bool HasPlayerHistory() const;
+    bool BackFromPlayerHistory();
     bool HasRetainedOwnedEncounter() const;
     bool ResumeRetainedOwnedEncounter(FString& OutError);
     /** Open the existing native transaction surface for a verified World interaction. */
@@ -1284,6 +1287,11 @@ private:
     FString LifeTransitionFeedback;
     UPROPERTY(Transient) TObjectPtr<class UOGNativeWorldHistoryWidget> NativeWorldHistoryWidget;
     TWeakObjectPtr<class UOGNativeVoiceLanguageWidget> PlayerVoicePanel;
+    TWeakObjectPtr<class UOGNativeCombatHistoryWidget> PlayerCombatHistory;
+    TWeakObjectPtr<class UUserWidget> HistoryReturnFocus;
+    bool bOpeningPlayerHistory=false;
+    void RestoreHistoryFocus();
+    void ClosePlayerHistory();
 
     UPROPERTY(EditDefaultsOnly, Category="OfflineGame|Opening|UMG")
     bool bGate12NativeOpeningUMGEnabled = true;

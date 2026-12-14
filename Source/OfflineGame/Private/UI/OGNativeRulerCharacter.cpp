@@ -11,7 +11,8 @@
 #include "Progression/OGClassRecognitionService.h"
 #include "Progression/OGGrandCompetition.h"
 #include "World/OGExistentialContinuity.h"
-#include "UI/OGNativeCombatHistoryWidget.h"
+#include "GameFramework/PlayerController.h"
+#include "World/OGStartingRegionPresentation.h"
 #include "Objects/OGObjectActionDefinition.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
@@ -607,9 +608,12 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
         else
         {
             TArray<FOGCombatHistoryView> History;
-            if (!Core->ReadCombatHistory(History,Error) || !History.ContainsByPredicate([&](const auto& Row){return Row.BattleId==BattleId;})) return true;
-            if (auto* Panel=CreateWidget<UOGNativeCombatHistoryWidget>(GetOwningPlayer(),UOGNativeCombatHistoryWidget::StaticClass()))
-            { Panel->AddToViewport(90); Panel->Open(BattleId); }
+            auto* Player=GetOwningPlayer();
+            auto* Hud=Player?Cast<AOGWorldPresentationHud>(Player->GetHUD()):nullptr;
+            if (!Hud || !Core->ReadCombatHistory(History,Error) ||
+                !History.ContainsByPredicate([&](const auto& Row){return Row.BattleId==BattleId;}))
+            { ShowHistoryUnavailable(); return true; }
+            Hud->OpenPlayerHistory(true,BattleId);
             return true;
         }
     }

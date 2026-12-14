@@ -23,6 +23,11 @@ FOGSemanticCaptionProjection UOGGate12NativeRulerWidget::ReadLobbyCaption() cons
 bool AOGWorldPresentationHud::SynchronizeMobileSettingsOverlay(const AOGWorldPrototypeCharacter* Character,
     bool bShowSettingsShortcut,bool bTitleCaption)
 {
+    if (HasPlayerHistory())
+    {
+        if (MobileSettingsOverlay && MobileSettingsOverlay->IsInViewport()) MobileSettingsOverlay->RemoveFromParent();
+        return false;
+    }
     FOGSemanticCaptionProjection Caption;
     if (bTitleCaption && Gate12NativeOpeningWidget && (!NativeWorldHistoryWidget || !NativeWorldHistoryWidget->IsInViewport()))
         Caption=Gate12NativeOpeningWidget->ReadTitleCaption();

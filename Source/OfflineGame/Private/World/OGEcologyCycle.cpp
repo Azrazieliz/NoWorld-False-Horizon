@@ -1,5 +1,6 @@
 #include "World/OGEcologyCycle.h"
 #include "World/OGEcologyHarvest.h"
+#include "World/OGEcologyMovement.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "OGMilitaryLogisticsInternal.h"
 #include "OGSovereigntyJson.h"
@@ -30,7 +31,7 @@ bool ReadTerms(IOGWorldStore& Store,const FOGEcologySourceState& Source,int64 At
 {
     auto* Library=UOGDefinitionLibrary::Get(); Rule=Library?Cast<UOGEcologyHarvestDefinition>(
         Library->Resolve(UOGEcologyHarvestDefinition::SystemId(),Source.HarvestRule)):nullptr;
-    FOGEntityId Bound; FString Original; bool Found=false; TSharedPtr<FJsonObject> Site;
+    FOGEntityId Bound; FString Original,Channel; bool Found=false; TSharedPtr<FJsonObject> Site;
     const TSharedPtr<FJsonObject> *Terms=nullptr,*Properties=nullptr,*Initial=nullptr;
     if (!Source.IsQuantified() || !Rule || !Rule->ValidateDefinition(Error) ||
         !Source.Payload->TryGetStringField(TEXT("original_source_id"),Original) ||
@@ -42,6 +43,8 @@ bool ReadTerms(IOGWorldStore& Store,const FOGEcologySourceState& Source,int64 At
         !(*Properties)->TryGetObjectField(TEXT("population_v1"),Initial) || !Initial || !*Initial ||
         !Source.Payload->TryGetObjectField(TEXT("population_v1"),Terms) || !Terms || !*Terms ||
         Json(*Initial)!=Json(*Terms) || !FOGEcologyPopulation::Parse(*Terms,Profile,Error) ||
+        (Profile.Channel.IsValid() && (!Source.NetworkRoot.IsValid() ||
+            !Source.Payload->TryGetStringField(TEXT("population_channel_id"),Channel) || Channel!=Profile.Channel.ToString())) ||
         (Profile.Recruitment>0 && !Rule->bAllowReproduction) || (Profile.Channel.IsValid() && !Rule->bAllowMigration))
     { if (Error.IsEmpty()) Error=TEXT("Ecological activity requires the original installed population and its construction terms."); return false; }
     return true;
@@ -50,7 +53,8 @@ bool ReadTerms(IOGWorldStore& Store,const FOGEcologySourceState& Source,int64 At
 namespace
 {
 bool Arm(IOGWorldStore& Store,const FOGEcologySourceState& Source,const FOGEcologyPopulation& Profile,
-    const FHabitat& Habitat,const TSharedPtr<FJsonObject>& State,int64 At,int64& Due,FString& Error)
+    const FHabitat& Habitat,const TSharedPtr<FJsonObject>& State,int64 At,int64& Due,
+    FOGOptionalPackageHost* Host,FString& Error)
 {
     if (!Deadline(Store,Source.Location,At,Profile.Interval,true,Due,Error)) return false;
     State->SetStringField(TEXT("status"),TEXT("occupied_cycle"));
@@ -60,7 +64,8 @@ bool Arm(IOGWorldStore& Store,const FOGEcologySourceState& Source,const FOGEcolo
     Put(State,TEXT("habitat_support_epoch"),Habitat.Ground.SupportEpoch);
     Put(State,TEXT("habitat_environment_epoch"),Habitat.Environment.Epoch);
     State->SetBoolField(TEXT("suitable_at_start"),Habitat.Suitable());
-    return true;
+    return OGEcologyMovement::Enroll(Store,Source,Profile,Habitat,Id(State,TEXT("cause_event_id")),
+        OGSovereigntyJson::Child(State,TEXT("population_cycle_v1")),At,Host,Error);
 }
 
 FOGStrategicRuleContext ContextAt(const FOGEcologySourceState& S,const FHabitat& H,
@@ -83,16 +88,16 @@ FOGStrategicRuleContext ContextAt(const FOGEcologySourceState& S,const FHabitat&
 // when satiated before the end of the page; no region-wide donor search.
 bool Feed(IOGWorldStore& Store,const FOGEcologySourceState& Predator,const FHabitat& Habitat,
     const FOGEcologyFoodLink& Food,const FOGEntityId& Cause,int64 At,FOGOptionalPackageHost* Host,
-    const TSharedPtr<FJsonObject>& Cursors,int64& Energy,TArray<FOGEntityId>& Receipts,FString& Error)
+    const TSharedPtr<FJsonObject>& Cursors,int64 Limit,int64& Energy,TArray<FOGEntityId>& Receipts,FString& Error)
 {
-    if (Energy>=Predator.EnergyCapacity || !Habitat.Accessible) return true;
+    if (Energy>=Limit || !Habitat.Accessible) return true;
     const auto Key=Food.Rule.ToString(); const auto After=Id(Cursors,*Key); FOGEntityId Next;
     TArray<TPair<FOGEntityId,FString>> Page;
     if (!Store.ListPopulationSitesPage(Habitat.Parent,Food.Rule,{},Predator.Id,After,Food.Sites,Page,Next,Error)) return false;
     int64 Remaining=Food.Units; FOGEntityId Visited;
     for (const auto& Row:Page)
     {
-        if (Energy>=Predator.EnergyCapacity || Remaining==0) break;
+        if (Energy>=Limit || Remaining==0) break;
         Visited=Row.Key;
         FOGEcologySourceState Prey;
         if (!Prey.Read(Store,Row.Value,Error) || !Prey.bReadFound || Prey.Id!=Row.Key || Prey.Id==Predator.Id ||
@@ -112,7 +117,7 @@ bool Feed(IOGWorldStore& Store,const FOGEcologySourceState& Predator,const FHabi
         bool Eligible=false;
         if (!Condition(Store,Food.Requirements,Context,Eligible,Error)) return false;
         if (!Eligible) continue;
-        const int64 Room=Predator.EnergyCapacity-Energy;
+        const int64 Room=Limit-Energy;
         const int64 Units=FMath::Min(FMath::Min(Prey.Count-Food.Protected,Remaining),1+(Room-1)/Food.EnergyPerUnit);
         const int64 Assimilated=Units>Room/Food.EnergyPerUnit ? Room : Units*Food.EnergyPerUnit;
         const int64 Before=Prey.Count,Reserve=Prey.Energy;
@@ -180,7 +185,7 @@ bool Observe(IOGWorldStore& Store,const FOGEntityId& Runtime,const FOGEcologySou
     Put(State,TEXT("cause_event_id"),Receipt.EventId); PutTick(State,TEXT("created_tick"),Created);
     PutTick(State,TEXT("sequence"),Sequence+1);
     int64 Due=-1;
-    return Arm(Store,Source,Terms,Habitat,State,At,Due,Error) &&
+    return Arm(Store,Source,Terms,Habitat,State,At,Due,Host,Error) &&
         Write(Store,Runtime,TEXT("ecology_recovery"),State,Created,At,Error);
 }
 
@@ -229,34 +234,58 @@ bool Advance(IOGWorldStore& Store,const FOGEntityId& Runtime,const TSharedPtr<FJ
         H.Environment.Epoch==Id(State,TEXT("habitat_environment_epoch"));
     const int64 Capacity=H.Ground.CanRealize()?(H.Environment.Suitable?P.Capacity:P.StressedCapacity):0;
     const int64 Before=S.Count,Reserve=S.Energy;
-    const int64 Supply=Sustained?FMath::Min(P.HabitatSupply,P.EnergyCapacity-Reserve):0;
-    int64 Energy=Reserve+Supply;
-    auto Cursors=OGSovereigntyJson::Child(*Cycle,TEXT("food_cursors"));
+    const auto Current=*Cycle;
+    int64 Arrived=0,Held=0;
+    if (!OGEcologyMovement::Newcomers(Current,S,Arrived,Held,Error)) return false;
+    Current->RemoveField(TEXT("recent_arrivals_exact")); Current->RemoveField(TEXT("recent_arrival_energy_exact"));
+    const int64 Residents=Before-Arrived,Room=FMath::Max<int64>(0,Capacity-Arrived);
+    const int64 Supply=Sustained && Residents?FMath::Min(P.HabitatSupply,P.EnergyCapacity-Reserve):0;
+    int64 Energy=Reserve-Held+Supply;
+    auto Cursors=OGSovereigntyJson::Child(Current,TEXT("food_cursors"));
     TArray<FOGEntityId> Consumed;
-    for (const auto& Link:P.Food)
-        if (!Feed(Store,S,H,Link,Cause,At,Host,Cursors,Energy,Consumed,Error)) return false;
-    const int64 Fed=FMath::Min(Before,Energy/P.Maintenance);
+    if (Residents) for (const auto& Link:P.Food)
+        if (!Feed(Store,S,H,Link,Cause,At,Host,Cursors,P.EnergyCapacity-Held,Energy,Consumed,Error)) return false;
+    const int64 Fed=FMath::Min(Residents,Energy/P.Maintenance);
     const int64 Upkeep=Fed*P.Maintenance;
     Energy-=Upkeep;
-    const int64 Loss=FMath::Min(P.MaximumDecline,Before-FMath::Min(Capacity,Fed));
-    int64 Alive=Before-Loss,Born=0;
+    OGEcologyMovement::FArrival Moved;
+    if (Arrived) Current->RemoveField(TEXT("migration_plan_v1"));
+    if (!OGEcologyMovement::Advance(Store,S,P,H,Cause,Current,Fed,Energy,At,Moved,Host,Error)) return false;
+    Energy-=Moved.Energy;
+    const int64 Remaining=Residents-Moved.Count;
+    const int64 Loss=FMath::Min(P.MaximumDecline,Remaining-FMath::Min(Room,Fed-Moved.Count));
+    int64 Alive=Remaining-Loss,Born=0;
+    const int64 Dissipated=Alive?0:Energy;
     if (!Alive) Energy=0;
     auto Context=ContextAt(S,H,Cause,At,Host);
     PutTick(Context.Facts,TEXT("survivors_exact"),Alive); PutTick(Context.Facts,TEXT("available_energy_exact"),Energy);
     PutTick(Context.Facts,TEXT("effective_capacity_exact"),Capacity);
-    if (Sustained && Loss==0 && Alive<Capacity && P.Recruitment>0 && Alive>=P.Breeders && Energy>=P.BirthEnergy)
+    if (Sustained && Loss==0 && !Moved.Count && Alive<Room && P.Recruitment>0 && Alive>=P.Breeders && Energy>=P.BirthEnergy)
     {
         bool Allowed=false;
         if (!Condition(Store,P.BirthRequirements,Context,Allowed,Error)) return false;
         if (Allowed)
         {
-            Born=FMath::Min(FMath::Min(P.Recruitment,Capacity-Alive),Energy/P.BirthEnergy);
+            Born=FMath::Min(FMath::Min(P.Recruitment,Room-Alive),Energy/P.BirthEnergy);
             Energy-=Born*P.BirthEnergy; Alive+=Born;
         }
     }
+    Alive+=Arrived; Energy+=Held;
     const bool Changed=Before!=Alive || Reserve!=Energy;
     const auto PriorRevision=S.PopulationRevision;
     if (Changed && !S.SetPopulation(Store,Alive,Energy,At,Error)) return false;
+    if (!OGEcologyMovement::Publish(Store,S,Runtime,Cause,Before,Reserve,PriorRevision,At,Moved,Error)) return false;
+    // The party was fed first. In a declining habitat let it keep making
+    // progress if those same fed adults survived; births do not count as
+    // substitutes. Any later outside removal still changes the revision.
+    if (Current->HasField(TEXT("migration_plan_v1")))
+    {
+        const auto Plan=OGSovereigntyJson::Child(Current,TEXT("migration_plan_v1"));
+        int64 Units=0;
+        if (!Tick(Plan,TEXT("units_exact"),Units,Error)) return false;
+        if (Remaining-Loss-P.Retain<Units) Current->RemoveField(TEXT("migration_plan_v1"));
+        else PutTick(Plan,TEXT("origin_revision"),S.PopulationRevision);
+    }
     const bool Effects=Changed || !Consumed.IsEmpty();
     auto Report=MakeShared<FJsonObject>(); Report->SetBoolField(TEXT("effects_applied"),Effects);
     if (Effects)
@@ -267,6 +296,10 @@ bool Advance(IOGWorldStore& Store,const FOGEntityId& Runtime,const TSharedPtr<FJ
         PutTick(Pld,TEXT("source_population_revision_before"),PriorRevision);
         S.DescribeChange(Pld,Before,Reserve);
         PutTick(Pld,TEXT("habitat_supply_exact"),Supply); PutTick(Pld,TEXT("maintenance_exact"),Upkeep);
+        PutTick(Pld,TEXT("recent_arrivals_exact"),Arrived); PutTick(Pld,TEXT("recent_arrival_energy_exact"),Held);
+        PutTick(Pld,TEXT("migrants_exact"),Moved.Count); PutTick(Pld,TEXT("moving_energy_exact"),Moved.Energy);
+        PutTick(Pld,TEXT("dissipated_energy_exact"),Dissipated);
+        if (Moved.Receipt.IsValid()) Put(Pld,TEXT("movement_receipt_id"),Moved.Receipt);
         PutTick(Pld,TEXT("decline_exact"),Loss); PutTick(Pld,TEXT("births_exact"),Born);
         PutTick(Pld,TEXT("birth_cost_exact"),Born*P.BirthEnergy); PutTick(Pld,TEXT("effective_capacity_exact"),Capacity);
         PutTick(Pld,TEXT("cycle_start_world_tick"),Start); PutIds(Pld,TEXT("food_receipts"),Consumed);
@@ -286,7 +319,7 @@ bool Advance(IOGWorldStore& Store,const FOGEntityId& Runtime,const TSharedPtr<FJ
         State->SetStringField(TEXT("status"),Alive?TEXT("resting_population"):TEXT("vacant"));
         PutTick(State,TEXT("next_due_tick"),-1); OutDue=-1;
     }
-    else if (!Arm(Store,S,P,H,State,At,OutDue,Error)) return false;
+    else if (!Arm(Store,S,P,H,State,At,OutDue,Host,Error)) return false;
     PutTick(State,TEXT("sequence"),Sequence+1); State->SetBoolField(TEXT("effects_applied"),Effects);
     if (!Write(Store,Runtime,TEXT("ecology_recovery"),State,Created,At,Error)) return false;
     Outcome=Json(Report); return true;

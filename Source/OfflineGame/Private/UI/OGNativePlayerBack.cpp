@@ -4,6 +4,7 @@
 #include "UI/OGGate12NativeOpeningWidget.h"
 #include "UI/OGGate12NativeRulerWidget.h"
 #include "UI/OGNativeBattleWidget.h"
+#include "UI/OGNativeCombatHistoryWidget.h"
 #include "UI/OGNativeInteractionWidget.h"
 #include "UI/OGNativeVoiceLanguageWidget.h"
 #include "UI/OGNativeWorldHistoryWidget.h"
@@ -20,11 +21,7 @@ void AOGWorldPresentationHud::RoutePlayerBack(AOGWorldPrototypeCharacter& Charac
         PlayerVoicePanel.Reset();
         return;
     }
-    if (NativeWorldHistoryWidget && NativeWorldHistoryWidget->IsInViewport())
-    {
-        NativeWorldHistoryWidget->HandleBack();
-        return;
-    }
+    if (BackFromPlayerHistory()) return;
     if (NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport())
     {
         NativeRecoveryWidget->HandleBack();
@@ -74,4 +71,91 @@ void AOGWorldPresentationHud::RoutePlayerBack(AOGWorldPrototypeCharacter& Charac
     if (NativeBattleWidget && NativeBattleWidget->IsForCharacter(&Character) &&
         NativeBattleWidget->TryDismissInspection()) return;
     Character.SetFoundationPauseMenuOpen(!Character.IsFoundationPauseMenuOpen());
+}
+
+
+bool AOGWorldPresentationHud::HasPlayerHistory() const
+{
+    return bOpeningPlayerHistory || (NativeWorldHistoryWidget && NativeWorldHistoryWidget->IsInViewport()) ||
+        (PlayerCombatHistory.IsValid() && PlayerCombatHistory->IsInViewport());
+}
+
+bool AOGWorldPresentationHud::BackFromPlayerHistory()
+{
+    if (bOpeningPlayerHistory) return true;
+    if (auto* Active=PlayerCombatHistory.Get(); Active && Active->IsInViewport())
+    { Active->NavigateBack(); return true; }
+    if (NativeWorldHistoryWidget && NativeWorldHistoryWidget->IsInViewport())
+    { NativeWorldHistoryWidget->HandleBack(); return true; }
+    return false;
+}
+
+void AOGWorldPresentationHud::ClosePlayerHistory()
+{
+    HistoryReturnFocus.Reset();
+    if (auto* Active=PlayerCombatHistory.Get(); Active && Active->IsInViewport()) Active->Close();
+    PlayerCombatHistory.Reset();
+    if (NativeWorldHistoryWidget) NativeWorldHistoryWidget->RemoveFromParent();
+    NativeWorldHistoryWidget=nullptr;
+}
+
+void AOGWorldPresentationHud::RestoreHistoryFocus()
+{
+    if (HasPlayerHistory()) return;
+    auto* Parent=HistoryReturnFocus.Get();
+    HistoryReturnFocus.Reset();
+    if (!Parent || !PlayerOwner || !Parent->IsInViewport() || !Parent->IsVisible() ||
+        Parent->GetOwningPlayer()!=PlayerOwner || Parent->HasFocusedDescendants()) return;
+    if ((FoundationSurface==TEXT("opening") && Parent==Gate12NativeOpeningWidget.Get()) ||
+        (FoundationSurface==TEXT("ruler") && Parent==Gate12NativeRulerWidget.Get()))
+        Parent->SetUserFocus(PlayerOwner);
+}
+
+void UOGGate12NativeRulerWidget::ShowHistoryUnavailable()
+{
+    PlayerActionContext=TEXT("history");
+    LastUiError=TEXT("The requested historical reader could not be opened.");
+    BuildCurrentPage();
+}
+
+bool AOGWorldPresentationHud::OpenPlayerHistory(bool bCombat,const FOGEntityId& Battle)
+{
+    if (!PlayerOwner || !PlayerOwner->IsLocalController() || HasPlayerHistory() ||
+        (PlayerVoicePanel.IsValid() && PlayerVoicePanel->IsInViewport()) ||
+        (NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport()) || bTerminalTransitionBusy) return false;
+    const bool bTitle=FoundationSurface==TEXT("opening");
+    if (bTitle)
+    {
+        if (bCombat || OpeningPage==TEXT("confirm_clear") || OpeningPage==TEXT("confirm_terminal")) return false;
+    }
+    else if (FoundationSurface!=TEXT("ruler") || !Gate12NativeRulerWidget ||
+        !Gate12NativeRulerWidget->IsInViewport() || Gate12NativeRulerWidget->HasAcquisitionOverlay()) return false;
+    TGuardValue<bool> InFlight(bOpeningPlayerHistory,true);
+    if (bTitle) HistoryReturnFocus=Gate12NativeOpeningWidget.Get();
+    else HistoryReturnFocus=Gate12NativeRulerWidget.Get();
+    SynchronizeMobileSettingsOverlay(nullptr,false);
+    SynchronizeUrgentReportOverlay(false);
+    if (bCombat)
+    {
+        auto* Reader=CreateWidget<UOGNativeCombatHistoryWidget>(PlayerOwner,UOGNativeCombatHistoryWidget::StaticClass());
+        if (Reader)
+        {
+            PlayerCombatHistory=Reader;
+            Reader->AddToViewport(90);
+            Reader->Open(Battle);
+            if (Reader->IsInViewport()) return true;
+        }
+    }
+    else
+    {
+        NativeWorldHistoryWidget=CreateWidget<UOGNativeWorldHistoryWidget>(PlayerOwner,UOGNativeWorldHistoryWidget::StaticClass());
+        if (NativeWorldHistoryWidget)
+        {
+            NativeWorldHistoryWidget->AddToViewport(90);
+            NativeWorldHistoryWidget->Open();
+            if (NativeWorldHistoryWidget->IsInViewport()) return true;
+        }
+    }
+    if (!bTitle && Gate12NativeRulerWidget) Gate12NativeRulerWidget->ShowHistoryUnavailable();
+    return false;
 }

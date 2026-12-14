@@ -68,6 +68,9 @@ bool EcologyContext(IOGWorldStore& Store,const UOGEcologyHarvestDefinition& Rule
         if (!Donor.Read(Store,Original,Error) || !Donor.RequirePopulationStateAt(At,Error)) return false;
         if (!Donor.bReadFound || Donor.bRemoved || Donor.Id==Source.Id || Donor.HarvestRule!=Rule.DefinitionId ||
             !Donor.Location.IsValid()) continue;
+        // A routed population cannot lose an emigrant through the older
+        // one-slot recovery shortcut, even to a vacant legacy site.
+        if (Recovery.Mechanism==TEXT("migration") && (Donor.NetworkRoot.IsValid() || Source.NetworkRoot.IsValid())) continue;
         FOGEntityId Bound;
         if (!Rule.ReadExactSite(Store,Original,At,Bound,Error)) return false;
         if (Bound!=Donor.Location) continue;
@@ -512,6 +515,10 @@ bool FOGWorldExplorationService::ObserveEcologyReceipt(const FOGEntityId& Receip
     if (!Rule->NaturalRecoveryDefinitionId.IsValid()) { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
     auto* D=Cast<UOGEcologyRecoveryDefinition>(Library->Resolve(UOGEcologyRecoveryDefinition::SystemId(),Rule->NaturalRecoveryDefinitionId));
     if (!D || !D->ValidateDefinition(Error)) { if (Error.IsEmpty()) Error=TEXT("This source's authored natural recovery is unavailable."); return false; }
+    // Bilaterally admitted routes already search real vacancies in the
+    // occupied source's local interval. Never also arm a passive teleport.
+    if (D->Mechanism==TEXT("migration") && Source.NetworkRoot.IsValid())
+    { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
     // A vacant site, a migrated-away population or a consumed animal is
     // not proof of viable regrowth material left by a nonlethal harvest.
     if (D->Mechanism==TEXT("regrowth") &&

@@ -29,8 +29,9 @@ struct FOGEcologyPopulation
     TArray<FOGEcologyFoodLink> Food;
     FOGContentId Channel;
     int32 AncestorDepth=0,DestinationChecks=0;
-    int64 MovementLimit=0,Retain=0;
-    FString TravelRequirements;
+    int64 MovementLimit=0,Retain=0,PassageTicks=0;
+    TSet<FName> TraversableKinds;
+    FString TravelRequirements,ArrivalRequirements;
 
     static bool Parse(const TSharedPtr<FJsonObject>& Object,FOGEcologyPopulation& Out,FString& Error);
     static bool Validate(const FOGWorldConstructionArchetype& Archetype,

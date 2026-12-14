@@ -1047,10 +1047,7 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
         {
             LastActionMessage=CombatFailure(Error); Signature.Reset(); Refresh(); return;
         }
-        if (auto* Panel=CreateWidget<UOGNativeCombatHistoryWidget>(Player,UOGNativeCombatHistoryWidget::StaticClass()))
-        {
-            Panel->AddToViewport(90); Panel->Open(BattleId);
-        }
+        Hud->OpenPlayerHistory(true,BattleId);
         return;
     }
     if (Command==TEXT("screen_results_close"))
