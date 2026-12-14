@@ -322,6 +322,8 @@ bool ProfileMatches(IOGWorldStore& Store,const FOGEntityId& Runtime,const TShare
     { if (Error.IsEmpty()) Error=TEXT("Knowledge profile requires its original admitted observation and memory rules."); return false; }
     return true;
 }
+#include "OGKnowledgeReviewCauses.inl"
+
 bool MemoryAccessible(IOGWorldStore& Store,const FOGEntityId& MemoryId,const FOGEntityId& Owner,
     const FOGEntityId& Subject,const FOGEntityId& Claim,const FOGEntityId& Belief,int64 Tick,bool& Accessible,FString& Error)
 {
@@ -718,12 +720,7 @@ bool FOGCharacterWorldStateService::ObserveKnowledgeEvent(const FOGEntityId& Sou
             NewEvidence|=Changed;
         }
         if (NewEvidence && !State->GetArrayField(TEXT("consolidation_rules")).IsEmpty())
-        {
-            int64 Sequence=0; if (!Integer(State,TEXT("sequence"),Sequence,Error) || Sequence==MAX_int64) return false;
-            Integer(State,TEXT("sequence"),Sequence+1); Integer(State,TEXT("next_due_tick"),Tick);
-            State->SetStringField(TEXT("review_source_event_id"),SourceId.ToString());
-            if (!Store.UpsertEntity(Runtime,TEXT("knowledge_runtime"),Tick,Json(State),Error)) return false;
-        }
+            return FReviewCauses(Store,Runtime,State,Tick,Error).Append(SourceId);
         return true;
     },Error)) return false;
     if (!VisitKnowledgeRows(Store,TEXT("knowledge_transmission"),[&](const FOGEntityId& Transmission,bool&)
@@ -1127,23 +1124,37 @@ bool FOGCharacterWorldStateService::ApplyMemoryOperation(const FOGEntityId& Owne
     const FOGContentId& DefinitionId,const FOGEntityId& SourceId,const FOGEntityId& Request,int64 Tick,
     FOGEntityId& OutMemory,FString& Error,FOGOptionalPackageHost* Host)
 {
+    return ApplyMemoryOperationInternal(Owner,Memories,DefinitionId,SourceId,Request,Tick,OutMemory,Error,Host,{});
+}
+
+bool FOGCharacterWorldStateService::ApplyMemoryOperationInternal(const FOGEntityId& Owner,const TArray<FOGEntityId>& Memories,
+    const FOGContentId& DefinitionId,const FOGEntityId& SourceId,const FOGEntityId& Request,int64 Tick,
+    FOGEntityId& OutMemory,FString& Error,FOGOptionalPackageHost* Host,const FOGEntityId& ReviewId)
+{
     OutMemory={}; Transaction Tx(Store,Error);
     auto* D=Definition<UOGSemanticMemoryOperationDefinition>(DefinitionId,Error); FOGWorldEvent Event;
     if (!Tx || !D || !Request.IsValid() || Memories.IsEmpty() || !Exists(Store,Owner,Error) ||
         !Source(Store,SourceId,Tick,Event,Error)) return false;
     if (!D->SourceEventTypes.IsEmpty() && !D->SourceEventTypes.Contains(Event.EventType))
     { Error=TEXT("This actual event cannot cause the authored memory operation."); return false; }
+    if (ReviewId.IsValid() && D->Operation!=EOGMemoryOperation::Consolidate)
+    { Error=TEXT("Automatic review cannot issue another memory mechanic."); return false; }
     const auto ReceiptId=Stable(TEXT("memory_operation:")+Request.ToString());
     bool Found=false; FOGWorldEvent Existing;
     if (!Store.TryReadWorldEvent(ReceiptId,Found,Existing,Error)) return false;
     TArray<FOGEntityId> Inputs=Memories; Inputs.Sort([](const FOGEntityId& A,const FOGEntityId& B){return A.ToString()<B.ToString();});
     FString Fingerprint=Owner.ToString()+TEXT(":")+DefinitionId.ToString()+TEXT(":")+SourceId.ToString();
     for (const auto& Input:Inputs) Fingerprint+=TEXT(":")+Input.ToString();
+    if (ReviewId.IsValid()) Fingerprint+=TEXT(":review:")+ReviewId.ToString();
     Fingerprint=Hash(Fingerprint);
     if (Found)
     {
         TSharedPtr<FJsonObject> Previous; if (!Parse(Existing.PayloadJson,Previous,Error)) return false;
-        if (Existing.EventType!=TEXT("memory.operation_resolved") || Previous->GetStringField(TEXT("request_fingerprint"))!=Fingerprint)
+        FString PreviousFingerprint;
+        if (Existing.EventType!=TEXT("memory.operation_resolved") || Existing.WorldTick>Tick || Existing.WorldTick<Event.WorldTick ||
+            Existing.PrimaryEntity!=Owner || Id(Previous,TEXT("owner_id"))!=Owner || Id(Previous,TEXT("source_event_id"))!=SourceId ||
+            Id(Previous,TEXT("review_id"))!=ReviewId || !Previous->TryGetStringField(TEXT("request_fingerprint"),PreviousFingerprint) ||
+            PreviousFingerprint!=Fingerprint)
         { Error=TEXT("Memory operation request is already bound to another causal transition."); return false; }
         OutMemory=Id(Previous,TEXT("output_memory_id")); return Tx.Commit();
     }
@@ -1180,15 +1191,25 @@ bool FOGCharacterWorldStateService::ApplyMemoryOperation(const FOGEntityId& Owne
     }
     auto Facts=MakeShared<FJsonObject>(); Facts->SetArrayField(TEXT("memories"),InputStates);
     TSharedPtr<FJsonObject> SourceState; if (!Parse(Event.PayloadJson,SourceState,Error)) return false;
+    if (ReviewId.IsValid())
+    {
+        TSharedPtr<FJsonObject> Visible;
+        if (!OGIndividualObservation::Project(Event,Owner,SourceState,Visible)) return Tx.Commit();
+        SourceState=Visible;
+    }
     Facts->SetObjectField(TEXT("source_event"),SourceState);
     FOGStrategicRuleContext C; if (!Context(Store,Owner,Event.PrimaryEntity,Tick,Facts,C,Error)) return false; C.PackageHost=Host;
     C.Bindings.Add(TEXT("receipt"),SourceId); C.Bindings.Add(TEXT("source"),Event.PrimaryEntity);
     bool Eligible=false; if (!FOGStrategicRuleExecution::Evaluate(Store,D->EligibilityJson,C,Eligible,Error)) return false;
+    // A personal review is an opportunity, not a forced transition. Use
+    // this same sorted input set and visibility for admission and execution.
+    if (!Eligible && ReviewId.IsValid()) return Tx.Commit();
     if (!Eligible) { Error=TEXT("The real memory-changing circumstances do not satisfy the authored mechanism."); return false; }
     TSharedPtr<FJsonObject> Semantic,Provenance;
     if (!Parse(D->SemanticStateJson,Semantic,Error) ||
         !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*D,Host,Provenance,Error)) return false;
     auto Receipt=MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("request_fingerprint"),Fingerprint);
+    if (ReviewId.IsValid()) Receipt->SetStringField(TEXT("review_id"),ReviewId.ToString());
     Receipt->SetStringField(TEXT("owner_id"),Owner.ToString()); Receipt->SetStringField(TEXT("source_event_id"),SourceId.ToString());
     Receipt->SetStringField(TEXT("definition_id"),DefinitionId.ToString()); Receipt->SetNumberField(TEXT("operation"),static_cast<uint8>(D->Operation));
     Receipt->SetArrayField(TEXT("input_memories"),InputStates); Receipt->SetObjectField(TEXT("semantic_result"),Semantic);
@@ -1268,58 +1289,48 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeProfile(const FOGEntityId& R
     if (Sequence<0 || Sequence==MAX_int64) { Error=TEXT("Knowledge review sequence exhausted."); return false; }
     if (!ProfileMatches(Store,Runtime,State,Tick,Host,Error)) return false;
     const auto Owner=Id(State,TEXT("owner_id"));
+    FReviewCauses Causes(Store,Runtime,State,Tick,Error); FOGWorldEvent CausalEvent; TSharedPtr<FJsonObject> Perceived;
+    if (!Causes.Begin(CausalEvent,Perceived)) return false;
+    const auto RetainedSource=Id(State,TEXT("review_source_event_id"));
     const auto ReviewId=Stable(TEXT("knowledge_review:")+Runtime.ToString()+TEXT(":")+LexToString(Sequence));
     auto Review=MakeShared<FJsonObject>(); Review->SetStringField(TEXT("profile_id"),Runtime.ToString());
     Integer(Review,TEXT("sequence"),Sequence); Integer(Review,TEXT("review_tick"),Tick);
+    if (RetainedSource.IsValid())
+    {
+        Review->SetStringField(TEXT("review_source_event_id"),RetainedSource.ToString());
+        Review->SetBoolField(TEXT("source_accessible"),Perceived.IsValid());
+    }
     if (!Emit(Store,ReviewId,TEXT("knowledge.reviewed"),Owner,Runtime,Tick,Review,Error)) return false;
     for (const auto& Rule:State->GetArrayField(TEXT("consolidation_rules")))
     {
+        if (RetainedSource.IsValid() && !Perceived) break;
         auto* D=Definition<UOGSemanticMemoryOperationDefinition>(FOGContentId(Rule->AsString()),Error);
         if (!D || D->Operation!=EOGMemoryOperation::Consolidate)
         { if (Error.IsEmpty()) Error=TEXT("Knowledge profiles cannot invent passive forgetting or other memory mutations."); return false; }
-        TArray<FOGSemanticMemoryRecord> Memories; if (!ReadAccessibleMemories(Store,Owner,Tick,Memories,Error)) return false;
+        const bool UseObservation=RetainedSource.IsValid() &&
+            (D->SourceEventTypes.IsEmpty() || D->SourceEventTypes.Contains(CausalEvent.EventType));
+        const auto SemanticSource=UseObservation?RetainedSource:ReviewId;
+        if (!UseObservation && !D->SourceEventTypes.IsEmpty() && !D->SourceEventTypes.Contains(TEXT("knowledge.reviewed"))) continue;
         TArray<FOGEntityId> Inputs; bool NewMeaning=false;
-        for (const auto& Memory:Memories)
+        if (!VisitAccessibleMemories(Store,Owner,Tick,[&](const FOGSemanticMemoryRecord& Memory,
+            const TSharedPtr<FJsonObject>& Meaning,bool&)
         {
-            if (!D->InputMemoryTypes.IsEmpty() && !D->InputMemoryTypes.Contains(Memory.MemoryTypeId)) continue;
-            TSharedPtr<FJsonObject> Meaning; if (!Parse(Memory.StateJson,Meaning,Error)) return false;
+            if (!D->InputMemoryTypes.IsEmpty() && !D->InputMemoryTypes.Contains(Memory.MemoryTypeId)) return true;
             FString PreviousRule; Meaning->TryGetStringField(TEXT("consolidation_rule"),PreviousRule);
-            NewMeaning|=PreviousRule!=D->DefinitionId.ToString(); Inputs.Add(Memory.MemoryId);
-        }
+            NewMeaning|=PreviousRule!=D->DefinitionId.ToString();
+            Inputs.Add(Memory.MemoryId);
+            return true;
+        },Error)) return false;
         if (Inputs.IsEmpty() || !NewMeaning) continue;
-        // A nonmatching authored consolidation is an ordinary absence of a meaningful memory transition.
-        auto Facts=MakeShared<FJsonObject>(); TArray<TSharedPtr<FJsonValue>> Values;
-        for (const auto& Memory:Memories)
-        {
-            if (!Inputs.Contains(Memory.MemoryId)) continue;
-            TSharedPtr<FJsonObject> Meaning; if (!Parse(Memory.StateJson,Meaning,Error)) return false;
-            auto Entry=MakeShared<FJsonObject>(); Entry->SetStringField(TEXT("memory_id"),Memory.MemoryId.ToString());
-            Entry->SetObjectField(TEXT("semantic_state"),Meaning); Values.Add(MakeShared<FJsonValueObject>(Entry));
-        }
-        FOGEntityId SemanticSource=ReviewId; FOGWorldEvent CausalEvent;
-        TSharedPtr<FJsonObject> SourceState=Review;
-        const auto RetainedSource=Id(State,TEXT("review_source_event_id"));
-        if (RetainedSource.IsValid())
-        {
-            if (!Source(Store,RetainedSource,Tick,CausalEvent,Error)) return false;
-            if (D->SourceEventTypes.IsEmpty() || D->SourceEventTypes.Contains(CausalEvent.EventType))
-            { SemanticSource=RetainedSource; if (!Parse(CausalEvent.PayloadJson,SourceState,Error)) return false; }
-        }
-        const FName SourceType=SemanticSource==ReviewId?FName(TEXT("knowledge.reviewed")):CausalEvent.EventType;
-        Facts->SetArrayField(TEXT("memories"),Values); Facts->SetObjectField(TEXT("source_event"),SourceState);
-        FOGStrategicRuleContext C;
-        if (!Context(Store,Owner,SemanticSource==ReviewId?Owner:CausalEvent.PrimaryEntity,Tick,Facts,C,Error)) return false;
-        C.PackageHost=Host; C.Bindings.Add(TEXT("receipt"),SemanticSource);
-        C.Bindings.Add(TEXT("source"),SemanticSource==ReviewId?Owner:CausalEvent.PrimaryEntity);
-        bool Eligible=false; if (!FOGStrategicRuleExecution::Evaluate(Store,D->EligibilityJson,C,Eligible,Error)) return false;
-        if (!Eligible || (!D->SourceEventTypes.IsEmpty() && !D->SourceEventTypes.Contains(SourceType))) continue;
         FOGEntityId Output;
-        if (!ApplyMemoryOperation(Owner,Inputs,D->DefinitionId,SemanticSource,Stable(ReviewId.ToString()+TEXT(":")+D->DefinitionId.ToString()),
-            Tick,Output,Error,Host)) return false;
+        if (!ApplyMemoryOperationInternal(Owner,Inputs,D->DefinitionId,SemanticSource,
+            Stable(ReviewId.ToString()+TEXT(":")+D->DefinitionId.ToString()),Tick,Output,Error,Host,ReviewId)) return false;
     }
-    if (Interval>0 && Interval>MAX_int64-Tick) { Error=TEXT("Knowledge review exceeds canonical time."); return false; }
-    Next=Interval>0?Tick+Interval:-1; Integer(State,TEXT("next_due_tick"),Next); Integer(State,TEXT("sequence"),Sequence+1);
-    State->RemoveField(TEXT("review_source_event_id"));
+    bool Pending=false;
+    if (!Causes.Complete(ReviewId,Pending)) return false;
+    if (!Pending && Interval>0 && Interval>MAX_int64-Tick) { Error=TEXT("Knowledge review exceeds canonical time."); return false; }
+    Next=Pending?Tick:(Interval>0?Tick+Interval:-1);
+    Integer(State,TEXT("next_due_tick"),Next); Integer(State,TEXT("sequence"),Sequence+1);
     Integer(State,TEXT("updated_tick"),Tick);
     return Store.UpsertEntity(Runtime,TEXT("knowledge_runtime"),Tick,Json(State),Error) && Tx.Commit();
 }
