@@ -51,12 +51,26 @@ import java.io.OutputStream;
                   dst="$S(BuildDir)/src/com/epicgames/unreal/OGPhoneWorkPressure.java" />
     </resourceCopies>
 
+    <proguardAdditions>
+        <insert><![CDATA[
+-keepclassmembers class com.epicgames.unreal.GameActivity {
+    public static long[] AndroidThunkJava_OGPhoneWorkPressure();
+}
+        ]]></insert>
+    </proguardAdditions>
+
+    <gameActivityOnCreateAdditions>
+        <insert><![CDATA[
+OGPhoneWorkPressure.attach(getApplicationContext());
+        ]]></insert>
+    </gameActivityOnCreateAdditions>
+
     <gameActivityClassAdditions>
         <insert><![CDATA[
 public static native void nativeOGMediaVolumeChanged(int volume);
-public long[] AndroidThunkJava_OGPhoneWorkPressure()
+public static long[] AndroidThunkJava_OGPhoneWorkPressure()
 {
-    return OGPhoneWorkPressure.read(getApplicationContext());
+    return OGPhoneWorkPressure.read();
 }
 private static final int OG_BACKUP_EXPORT_REQUEST = 8121;
 private static final int OG_BACKUP_IMPORT_REQUEST = 8122;

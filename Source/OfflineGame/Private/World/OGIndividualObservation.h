@@ -11,5 +11,8 @@ namespace OGIndividualObservation
  * project a separate copy for each actual observer. */
 bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TSharedPtr<FJsonObject>& Raw,
     TSharedPtr<FJsonObject>& Visible);
+// Source perceived by this individual, not the authority who issued a command.
+// Supply only a payload returned by Project for this exact receipt and owner.
+FOGEntityId PerceivedSource(const FOGWorldEvent& Event,const TSharedPtr<FJsonObject>& Visible);
 bool CanChangeDecision(FName Type);
 }

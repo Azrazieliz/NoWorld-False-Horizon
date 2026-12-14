@@ -442,7 +442,9 @@ bool FOGNarrativeAuthorshipService::ProjectDecision(const UOGIntelligenceDefinit
         Selection.EventType!=TEXT("narrative.authored_choice_selected") || Selection.WorldTick>C.WorldTick) return false;
     const auto Viewer=Selection.PrimaryEntity;
     const bool Author=D.Perspective==EOGIntelligencePerspective::WorldAuthor;
-    if (!Author && Perspective!=Viewer) return true;
+    // Reading the command as a player is not the same as learning it as a
+    // protagonist or witness. Only the private author receives the decision.
+    if (!Author || !Perspective.IsValid()) return true;
     FObject Body,Passage,Actual,Result;
     if (!Parse(Selection.PayloadJson,Body,Error)) return false;
     const auto DocumentId=Id(Body,TEXT("document_id"));

@@ -453,6 +453,8 @@ bool FOGExistentialContinuityService::Qualify(const UOGIndividualLifecycleRuleDe
             if (!Context.Facts) Context.Facts=MakeShared<FJsonObject>();
             Context.Facts->SetObjectField(TEXT("mechanism"),Selected->CanonicalState);
             auto Selection=MakeShared<FJsonObject>(); Selection->SetStringField(TEXT("route_id"),Selected->RouteId.ToString());
+            Selection->SetStringField(TEXT("outcome"),Outcome==EOGContinuityOutcome::Regression?TEXT("regression"):
+                (Outcome==EOGContinuityOutcome::Reincarnation?TEXT("reincarnation"):TEXT("restore_original")));
             Selection->SetStringField(TEXT("subject_id"),Before.EntityId.ToString());
             Selection->SetStringField(TEXT("life_id"),Before.LifeId.ToString());
             FOGEntityId Incarnation;

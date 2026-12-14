@@ -1,5 +1,6 @@
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGExistentialContinuity.h"
+#include "OGContinuityAdmission.h"
 #include "World/OGSovereigntyService.h"
 #include "World/OGRealityGraphService.h"
 #include "World/OGSharedWorldStateService.h"
@@ -188,21 +189,7 @@ bool MarkCausalRule(IOGWorldStore& Store,const FCausalRule& Causal,FName Status,
     PutInteger(Causal.State,TEXT("updated_world_tick"),Tick);
     return Save(Store,Causal.Marker,TEXT("individual_causal_application"),Tick,Causal.State,Error);
 }
-FOGEntityId Participant(const FString& Binding,const FOGWorldEvent& Source,const TSharedPtr<FJsonObject>& Payload,const FOGEntityId& Subject)
-{
-    if (Binding==TEXT("source_primary")) return Source.PrimaryEntity;
-    if (Binding==TEXT("subject")) return Subject;
-    if (!Binding.StartsWith(TEXT("payload."))) return {};
-    TArray<FString> Parts; Binding.Mid(8).ParseIntoArray(Parts,TEXT("."),true); auto Cursor=Payload;
-    for (int32 I=0;I<Parts.Num();++I)
-    {
-        if (I==Parts.Num()-1) { FOGEntityId Result; return Id(Cursor,*Parts[I],Result)?Result:FOGEntityId(); }
-        const TSharedPtr<FJsonObject>* ChildValue=nullptr;
-        if (!Cursor->TryGetObjectField(Parts[I],ChildValue)) return {};
-        Cursor=*ChildValue;
-    }
-    return {};
-}
+using OGContinuityAdmission::Participant;
 bool CurrentTick(const IOGWorldStore& Store,int64& Tick,FString& Error)
 {
     if (Tick!=MAX_int64) return Tick>=0;
@@ -452,6 +439,7 @@ bool ProjectedLife(IOGWorldStore& Store,const UOGIndividualLifecycleRuleDefiniti
         !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,Rule,Context.PackageHost,Provenance,Error)) return false;
     Payload->SetObjectField(TEXT("biography_fact"),Biography); Payload->SetObjectField(TEXT("definition_provenance"),Provenance);
     Payload->SetObjectField(TEXT("world_state_inputs"),Context.Evidence?Context.Evidence:MakeShared<FJsonObject>());
+    if (!OGContinuityAdmission::Project(Rule,Before,Context,Payload,nullptr,Error)) return false;
     return ReceiptEffects(Rule.Effects,Context,Payload,Error);
 }
 bool RelationshipChanges(const UOGIndividualRelationshipRuleDefinition& Rule,const TSharedPtr<FJsonObject>& Before,
@@ -629,6 +617,7 @@ bool FOGCharacterWorldStateService::ReadIndividualAt(const IOGWorldStore& Databa
     int64 Updated=0;
     if (!Integer(Life,TEXT("updated_world_tick"),Updated) || Updated>WorldTick)
     { OutError=TEXT("Individual projection cannot precede retained life history."); return false; }
+    if (!OGContinuityAdmission::ReopenLatest(Database,EntityId,Updated,Life,OutError)) return false;
     Out.EntityId=EntityId; Out.LifeId=EntityId; Out.LifeState=TEXT("alive");
     Out.bUniqueWorldIndividual=Out.EntityKind==TEXT("npc");
     FString Text;
@@ -833,10 +822,11 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
             Existing.EventType==TEXT("individual.existentially_destroyed") || Existing.EventType==TEXT("individual.regressed") ||
             Existing.EventType==TEXT("individual.reincarnated") || Existing.EventType==TEXT("individual.terminated") ||
             Existing.EventType==TEXT("individual.recruited") || Existing.EventType==TEXT("individual.released") || Existing.EventType==TEXT("individual.heroified");
-        if (!LifeReceipt || Existing.PrimaryEntity!=EntityId || Existing.WorldTick>WorldTick || !Read(Existing.PayloadJson,Prior,OutError) ||
+        if (!LifeReceipt || Existing.EventId!=RequestId || Existing.PrimaryEntity!=EntityId || Existing.WorldTick>WorldTick || !Read(Existing.PayloadJson,Prior,OutError) ||
             !Prior->TryGetStringField(TEXT("rule_id"),Rule) || Rule!=RuleId.ToString() ||
             !Prior->TryGetStringField(TEXT("source_event_id"),Source) || Source!=SourceEventId.ToString())
         { OutError=TEXT("Individual rule request identity was used for another consequence."); return false; }
+        if (!OGContinuityAdmission::Verify(Store,Existing,Prior,OutError)) return false;
         bOutApplied=true; return Transaction.Commit();
     }
     FOGWorldEvent Source; TSharedPtr<FJsonObject> SourceJson;
@@ -856,6 +846,18 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
     if (Causal.Found)
     {
         FString Status; Causal.State->TryGetStringField(TEXT("status"),Status);
+        if (Status==TEXT("applied") && Causal.State->HasField(TEXT("continuity_activation_event_id")))
+        {
+            FOGEntityId Activation,Receipt,Root; FOGWorldEvent Previous; TSharedPtr<FJsonObject> PreviousPayload;
+            if (!Id(Causal.State,TEXT("continuity_activation_event_id"),Activation) ||
+                !Id(Causal.State,TEXT("receipt_id"),Receipt) || Receipt!=Activation ||
+                !Event(Store,Activation,WorldTick,Previous,PreviousPayload,OutError) ||
+                Previous.EventId!=Activation || Previous.PrimaryEntity!=EntityId ||
+                !Id(PreviousPayload,TEXT("root_cause_event_id"),Root) || Root!=Causal.Root ||
+                !PreviousPayload->HasField(TEXT("continuity_activation_schema")) ||
+                !OGContinuityAdmission::Verify(Store,Previous,PreviousPayload,OutError))
+            { if (OutError.IsEmpty()) OutError=TEXT("The retained intervention lost its original causal application."); return false; }
+        }
         bOutApplied=Status==TEXT("applied"); return Transaction.Commit();
     }
     FOGWorldIndividualView Before;
@@ -976,10 +978,8 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
     Request->SetObjectField(TEXT("biography_fact"),Biography); Request->SetStringField(TEXT("summary"),Rule->ReportSummary.ToString());
     Request->SetArrayField(TEXT("consumed_resources"),SelectedCosts); Request->SetObjectField(TEXT("world_state_inputs"),Context.Evidence);
     TArray<FOGEntityId> Related={SourceEventId,Context.ActorId,Before.LocationId,Before.ContractRulerId,Causal.Root};
-    const auto Mechanism=Context.Bindings.FindRef(TEXT("mechanism"));
-    if (Mechanism.IsValid())
-    { Request->SetStringField(TEXT("continuity_mechanism_id"),Mechanism.ToString()); Related.AddUnique(Mechanism); }
-    if (!ReceiptEffects(Rule->Effects,Context,Request,OutError) ||
+    if (!OGContinuityAdmission::Project(*Rule,Before,Context,Request,&Related,OutError) ||
+        !ReceiptEffects(Rule->Effects,Context,Request,OutError) ||
         !Emit(Store,RequestId,LifeEvent(Rule->Transition),EntityId,WorldTick,Request,Related,OutError)) return false;
     bool EffectsApplied=false; FString FailureReason;
     if (!ExecuteEffects(Rule->Effects,Execute,Context,RequestId,EffectsApplied,FailureReason,OutError)) return false;
@@ -1029,6 +1029,17 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
     // Publish only this transition's own changes onto that actual new state.
     TSharedPtr<FJsonObject> CurrentLife;
     if (!Load(Store,LifeKey(EntityId),TEXT("individual_lifecycle"),Found,CurrentLife,OutError)) return false;
+    if (Request->HasField(TEXT("continuity_activation_schema")))
+    {
+        FOGEntityId StillCurrent; FString State;
+        if (!Id(CurrentLife,TEXT("incarnation_id"),StillCurrent,CurrentLife->HasField(TEXT("incarnation_id"))) ||
+            (StillCurrent.IsValid()?StillCurrent:EntityId)!=PreviousIncarnation ||
+            (CurrentLife->HasField(TEXT("life_state")) &&
+             (!CurrentLife->TryGetStringField(TEXT("life_state"),State) || FName(*State)!=Before.LifeState)))
+        { OutError=TEXT("Another life transition intervened during the compound consequence."); return false; }
+        CurrentLife->SetStringField(TEXT("continuity_activation_event_id"),RequestId.ToString());
+        Causal.State->SetStringField(TEXT("continuity_activation_event_id"),RequestId.ToString());
+    }
     auto CurrentConditions=Child(CurrentLife,TEXT("conditions"));
     for (const auto& Pair:Changes->Values) CurrentConditions->SetField(Pair.Key,Pair.Value);
     if (Rule->Transition==EOGIndividualLifeTransition::Incapacitate) CurrentConditions->SetBoolField(TEXT("incapacitated"),true);
@@ -1073,7 +1084,8 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
     if (Rule->Transition==EOGIndividualLifeTransition::Promote && Rule->SystemBindingId.IsValid())
         Entity->SetStringField(TEXT("system_binding_id"),Rule->SystemBindingId.ToString());
     Entity->SetObjectField(TEXT("individual_availability"),Conditions);
-    if (!Store.UpsertEntity(EntityId,Before.EntityKind,WorldTick,Write(Entity),OutError) ||
+    if (!OGContinuityAdmission::ReopenLatest(Store,EntityId,WorldTick,Life,OutError) ||
+        !Store.UpsertEntity(EntityId,Before.EntityKind,WorldTick,Write(Entity),OutError) ||
         !Save(Store,LifeKey(EntityId),TEXT("individual_lifecycle"),WorldTick,Life,OutError)) return false;
     if (Rule->FollowupRuleId.IsValid())
     {

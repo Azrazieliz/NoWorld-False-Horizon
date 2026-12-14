@@ -24,24 +24,26 @@ FSnapshot Read()
     auto& Data=Measured.Data;
     uint64 Free=FPlatformMemory::GetStats().AvailablePhysical;
 #if PLATFORM_ANDROID
-    // Binder calls and memory probes do not run on the game thread.
+    // Neither a worker nor the callback borrows an Activity across
+    // recreation. The Java bridge holds the process Application only.
     auto* Env=FAndroidApplication::GetJavaEnv();
-    if (!Env || !FJavaWrapper::GameActivityThis) return Measured;
-    jobject Activity=Env->NewLocalRef(FJavaWrapper::GameActivityThis);
-    if (!Activity)
+    if (!Env || !FJavaWrapper::GameActivityClassID || Env->ExceptionCheck()) return Measured;
+    const auto ActivityClass=static_cast<jclass>(Env->NewLocalRef(FJavaWrapper::GameActivityClassID));
+    if (!ActivityClass)
     { if (Env->ExceptionCheck()) Env->ExceptionClear(); return Measured; }
-    ON_SCOPE_EXIT { Env->DeleteLocalRef(Activity); };
-    const jmethodID Method=FJavaWrapper::FindMethod(Env,FJavaWrapper::GameActivityClassID,
-        "AndroidThunkJava_OGPhoneWorkPressure","()[J",false);
+    ON_SCOPE_EXIT { Env->DeleteLocalRef(ActivityClass); };
+    // A missing method means no grant, not an assert or a permissive sample.
+    const jmethodID Method=Env->GetStaticMethodID(ActivityClass,"AndroidThunkJava_OGPhoneWorkPressure","()[J");
     if (!Method)
     { if (Env->ExceptionCheck()) Env->ExceptionClear(); return Measured; }
-    const auto Result=static_cast<jlongArray>(Env->CallObjectMethod(Activity,Method));
+    const auto Result=static_cast<jlongArray>(Env->CallStaticObjectMethod(ActivityClass,Method));
     if (Env->ExceptionCheck() || !Result)
     { if (Env->ExceptionCheck()) Env->ExceptionClear(); return Measured; }
     ON_SCOPE_EXIT { Env->DeleteLocalRef(Result); };
     jlong Values[5]={};
     constexpr jsize ValueCount=static_cast<jsize>(UE_ARRAY_COUNT(Values));
-    if (Env->GetArrayLength(Result)!=ValueCount) return Measured;
+    if (Env->GetArrayLength(Result)!=ValueCount || Env->ExceptionCheck())
+    { if (Env->ExceptionCheck()) Env->ExceptionClear(); return Measured; }
     Env->GetLongArrayRegion(Result,0,ValueCount,Values);
     if (Env->ExceptionCheck()) { Env->ExceptionClear(); return Measured; }
     // Respect the current OS low-memory watermark. Android 29+ reports

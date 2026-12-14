@@ -2,6 +2,7 @@
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGSharedWorldStateService.h"
 #include "Narrative/OGNarrativeService.h"
+#include "Narrative/OGNarrativeChronicle.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -20,7 +21,18 @@ bool OGGroundedKnowledge::Verify(IOGWorldStore& Store,const FOGKnowledgeFactReco
     if (Type==TEXT("knowledge.belief_resolved") || Type==TEXT("knowledge.assertion_resolved") ||
         Type==TEXT("interaction.action_completed"))
         return FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,Tick,Visible,Error);
-    if (Type==TEXT("narrative.claim_disclosed") || Type==TEXT("noworld.narrative.command_applied"))
+    if (Type==OGNarrative::NarrativeReceiptType)
+    {
+        // Historical v1/v2 entries can still be displayed by their original
+        // readers. They do not prove a specific witnessed or discovered value.
+        TSharedPtr<FJsonObject> Command;
+        FString Schema; bool Applied=false;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Receipt.PayloadJson),Command) || !Command ||
+            !Command->TryGetStringField(TEXT("schema"),Schema) || Schema!=OGNarrative::NarrativeCommandReceiptSchema ||
+            !Command->TryGetBoolField(TEXT("effects_applied"),Applied) || !Applied) return true;
+        return FOGNarrativeService::VerifyNarrativeKnowledgeFact(Store,Fact,Tick,Visible,Error);
+    }
+    if (Type==TEXT("narrative.claim_disclosed"))
         return FOGNarrativeService::VerifyNarrativeKnowledgeFact(Store,Fact,Tick,Visible,Error);
     if (Fact.FactKey==FOGSharedWorldStateService::LocationKnowledgeFactKey())
     {

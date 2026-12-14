@@ -3,6 +3,8 @@
 #include "OGGroundedKnowledge.h"
 #include "OGIdentityPerspective.h"
 #include "OGNarrativeBelief.h"
+#include "World/OGIndividualObservation.h"
+#include "Narrative/OGNarrativeChronicle.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "Intelligence/OGIntelligenceContinuityService.h"
 #include "Intelligence/OGNarrativeAuthorshipService.h"
@@ -146,6 +148,48 @@ bool CombatPerspective(IOGWorldStore& Store,const FOGWorldEvent& Source,const FO
     OGCombatIntentKnowledge::ProjectParticipant(Actual,Body,Participant,Personal);
     return true;
 }
+// A Journal command belongs to the player. A psychology inquiry belongs
+// to the actual subject, and only while its independently stored record
+// still names this exact command. Never project the player interface here.
+bool WitnessedDecision(IOGWorldStore& Store,const UOGIntelligenceDefinition& D,const FOGWorldEvent& Source,
+    const FOGEntityId& Observer,int64 Tick,FObject& Personal,FString& Error)
+{
+    Personal.Reset();
+    if (D.Responsibility!=TEXT("character_psychology") || !D.ObservedEventTypes.Contains(Source.EventType) ||
+        D.Perspective!=EOGIntelligencePerspective::Individual || Source.EventType!=OGNarrative::NarrativeReceiptType ||
+        !Observer.IsValid() || Source.WorldTick<0 || Source.WorldTick>Tick) return true;
+    bool Found=false; FOGWorldEvent Actual; FObject Body,Projected;
+    if (!Store.TryReadWorldEvent(Source.EventId,Found,Actual,Error)) return false;
+    if (!Found || Actual.EventType!=Source.EventType || Actual.EventId!=Source.EventId ||
+        Actual.WorldTick!=Source.WorldTick || Actual.PrimaryEntity!=Source.PrimaryEntity ||
+        Actual.RelatedEntities!=Source.RelatedEntities || !Actual.PayloadJson.Equals(Source.PayloadJson,ESearchCase::CaseSensitive))
+        return true;
+    if (!Parse(Actual.PayloadJson,Body,Error)) return false;
+    if (!OGIndividualObservation::Project(Actual,Observer,Body,Projected)) return true;
+    const auto Counterpart=OGIndividualObservation::PerceivedSource(Actual,Projected);
+    TArray<TSharedPtr<FJsonValue>> Current;
+    bool Complete=true;
+    for (const auto& Item:Projected->GetArrayField(TEXT("witnessed_facts")))
+    {
+        const auto Row=Item->AsObject();
+        const FString Key=TEXT("noworld.narrative.witness.")+Row->GetStringField(TEXT("fact_id"));
+        if (Key.Len()>=NAME_SIZE) continue;
+        FOGKnowledgeFactRecord Fact; bool Accessible=false;
+        if (!Store.TryReadKnowledgeFact(Observer,FName(*Key),Counterpart,Found,Fact,Error)) return false;
+        if (!Found || Fact.OwnerEntityId!=Observer || Fact.SubjectEntityId!=Counterpart ||
+            Fact.SourceEventId!=Actual.EventId || Fact.FactKey!=FName(*Key)) continue;
+        if (!OGGroundedKnowledge::Verify(Store,Fact,Tick,Accessible,Error)) return false;
+        if (!Accessible) continue;
+        if (Current.Num()>=D.MaximumContextFacts) { Complete=false; break; }
+        Current.Add(Item);
+    }
+    if (Current.IsEmpty()) return true;
+    Personal=Projected;
+    Personal->SetArrayField(TEXT("witnessed_facts"),MoveTemp(Current));
+    Personal->SetBoolField(TEXT("complete"),Complete);
+    return true;
+}
+
 bool UsesActionPrincipal(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event)
 {
     const FName Kind=D.PerspectiveEntityKind;
@@ -622,6 +666,14 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         if (ActionActor!=Perspective)
         { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
     }
+    FObject Witnessed;
+    if (D.Perspective==EOGIntelligencePerspective::Individual &&
+        (Event.EventType==OGNarrative::NarrativeReceiptType || Event.EventType==TEXT("narrative.authored_choice_selected")))
+    {
+        if (!WitnessedDecision(Store,D,Event,Perspective,Tick,Witnessed,Error)) return false;
+        if (!Witnessed)
+        { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
+    }
     FObject Personal;
     if (TacticalSettlement(D,Event) && !CombatPerspective(Store,Event,Perspective,Tick,Personal,Error)) return false;
     if (Personal && D.Responsibility==TEXT("combat_tactics") && Personal->HasField(TEXT("conditional_choice")))
@@ -637,7 +689,7 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         if (!FOGIntelligenceOutcomeFeedback::ReadIssuedOutcome(Store,Event,Tick,Sponsor,Realized,Error)) return false;
         if (Sponsor!=Perspective) Realized.Reset();
     }
-    const bool Direct=Event.PrimaryEntity==Perspective || Realized || Personal || ActionActor==Perspective ||
+    const bool Direct=Event.PrimaryEntity==Perspective || Realized || Personal || Witnessed || ActionActor==Perspective ||
         D.Perspective==EOGIntelligencePerspective::WorldAuthor;
     bool Truncated=false,Witness=false;
     TArray<FName> VisibleKeys=D.ContextFactKeys;
@@ -774,6 +826,7 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         if (Event.PrimaryEntity.IsValid()) Participants.Add(Event.PrimaryEntity);
         for (const auto& Id:Event.RelatedEntities) if (Id.IsValid()) Participants.Add(Id);
     }
+    else if (Witnessed) Cause->SetObjectField(TEXT("own_witnessed_facts"),Witnessed);
     else if (OwnResult) Cause->SetObjectField(TEXT("own_action_result"),OwnResult);
     else if (Personal) Cause->SetObjectField(TEXT("personal_combat_outcome"),Personal);
     else if (Realized) Cause->SetObjectField(TEXT("issued_operation_result"),Realized);
@@ -1155,6 +1208,20 @@ bool FOGIntelligenceService::Ingest(int64 Tick,int32 MaximumEvents,FString& Erro
                 if (!Parse(Event.PayloadJson,Site,Error)) return false;
                 if (Id(Site,TEXT("location_id"))!=Event.PrimaryEntity) continue;
                 Perspectives={Event.PrimaryEntity};
+            }
+            else if (Definition->Perspective==EOGIntelligencePerspective::Individual &&
+                (Event.EventType==OGNarrative::NarrativeReceiptType || Event.EventType==TEXT("narrative.authored_choice_selected")))
+            {
+                if (Definition->Responsibility!=TEXT("character_psychology") ||
+                    Event.EventType!=OGNarrative::NarrativeReceiptType) continue;
+                FObject Body,Personal;
+                if (!Parse(Event.PayloadJson,Body,Error)) return false;
+                const FObject* Context=nullptr;
+                if (!Body->TryGetObjectField(TEXT("execution_context"),Context) || !Context) continue;
+                const auto Subject=Id(*Context,TEXT("subject_id"));
+                if (!Subject.IsValid() || (!Perspectives.IsEmpty() && !Perspectives.Contains(Subject)) ||
+                    !OGIndividualObservation::Project(Event,Subject,Body,Personal)) continue;
+                Perspectives={Subject};
             }
             else if (UsesActionPrincipal(*Definition,Event))
             {

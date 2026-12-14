@@ -11,6 +11,7 @@
 #include "OGMilitaryLogisticsInternal.h"
 #include "OGIndividualDecisionPolicy.h"
 #include "OGIndividualObservation.h"
+#include "Narrative/OGNarrativeChronicle.h"
 #include "OGIndividualProvenance.h"
 
 using namespace OGMilitaryLogistics;
@@ -159,11 +160,12 @@ bool IndividualContext(IOGWorldStore& Store,const FOGEntityId& Runtime,const TSh
         if (!Parse(Event.PayloadJson,Raw,Error)) return false;
         if (OGIndividualObservation::Project(Event,Context.ActorId,Raw,Visible))
         {
+            const auto PerceivedSource=OGIndividualObservation::PerceivedSource(Event,Visible);
             auto Actual=MakeShared<FJsonObject>(); Put(Actual,TEXT("event_id"),ReceiptId);
-            Put(Actual,TEXT("primary_entity_id"),Event.PrimaryEntity); PutTick(Actual,TEXT("source_world_tick"),Event.WorldTick);
+            Put(Actual,TEXT("primary_entity_id"),PerceivedSource); PutTick(Actual,TEXT("source_world_tick"),Event.WorldTick);
             Actual->SetStringField(TEXT("event_type"),Event.EventType.ToString()); Actual->SetObjectField(TEXT("payload"),Visible);
             Context.Facts->SetObjectField(TEXT("observation"),Actual);
-            Context.Bindings.Add(TEXT("source_primary"),Event.PrimaryEntity);
+            Context.Bindings.Add(TEXT("source_primary"),PerceivedSource);
         }
         else Context.Bindings.Remove(TEXT("observed_receipt"));
     }
@@ -993,9 +995,10 @@ bool FOGIndividualAutonomyService::ObserveReceipt(const FOGEntityId& ReceiptId,i
         if (!OGIndividualObservation::Project(Receipt,Individual,SharedPayload,Payload)) continue;
         FOGStrategicRuleContext Context; bool CanAct=false;
         if (!IndividualContext(Store,Runtime,State,At,false,Context,CanAct,Error,Host)) return false;
-        Context.Bindings.Add(TEXT("observed_receipt"),ReceiptId); Context.Bindings.Add(TEXT("source_primary"),Receipt.PrimaryEntity);
+        const auto PerceivedSource=OGIndividualObservation::PerceivedSource(Receipt,Payload);
+        Context.Bindings.Add(TEXT("observed_receipt"),ReceiptId); Context.Bindings.Add(TEXT("source_primary"),PerceivedSource);
         auto Observation=MakeShared<FJsonObject>(); Put(Observation,TEXT("event_id"),ReceiptId);
-        Put(Observation,TEXT("primary_entity_id"),Receipt.PrimaryEntity); PutTick(Observation,TEXT("source_world_tick"),Receipt.WorldTick);
+        Put(Observation,TEXT("primary_entity_id"),PerceivedSource); PutTick(Observation,TEXT("source_world_tick"),Receipt.WorldTick);
         Observation->SetStringField(TEXT("event_type"),Receipt.EventType.ToString()); Observation->SetObjectField(TEXT("payload"),Payload);
         Context.Facts->SetObjectField(TEXT("observation"),Observation); Context.Evidence=MakeShared<FJsonObject>();
         bool Accepted=false;
@@ -1044,7 +1047,8 @@ bool FOGIndividualAutonomyService::ObserveReceipt(const FOGEntityId& ReceiptId,i
         // authored observation and must not overwrite the retained stimulus.
         const bool EvidenceWake=OGIndividualObservation::CanChangeDecision(Receipt.EventType) &&
             (Receipt.PrimaryEntity==Individual || ((Receipt.EventType==TEXT("relationship.resolved") ||
-            Receipt.EventType==TEXT("interaction.action_completed")) && Receipt.RelatedEntities.Contains(Individual)));
+            Receipt.EventType==TEXT("interaction.action_completed") || Receipt.EventType==OGNarrative::NarrativeReceiptType) &&
+            Receipt.RelatedEntities.Contains(Individual)));
         if (!Accepted && !EvidenceWake) continue;
         int64 Sequence=0,Updated=0;
         if (!Tick(State,TEXT("sequence"),Sequence,Error) || !Tick(State,TEXT("updated_tick"),Updated,Error)) return false;

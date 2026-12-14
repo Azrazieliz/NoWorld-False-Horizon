@@ -2,6 +2,7 @@
 #include "Intelligence/OGNarrativeBelief.h"
 #include "Combat/OGCombatIntentKnowledge.h"
 #include "Core/OGEntityId.h"
+#include "Narrative/OGNarrativeChronicle.h"
 
 namespace OGIndividualObservation
 {
@@ -13,12 +14,20 @@ bool Is(const TSharedPtr<FJsonObject>& Object,const TCHAR* Key,const FOGEntityId
     return Object && Object->TryGetStringField(Key,Text) && FGuid::Parse(Text,Id) && FOGEntityId(Id)==Observer;
 }
 }
+FOGEntityId PerceivedSource(const FOGWorldEvent& Event,const TSharedPtr<FJsonObject>& Visible)
+{
+    if (Event.EventType!=OGNarrative::NarrativeReceiptType) return Event.PrimaryEntity;
+    FString Text; FGuid Id;
+    if (!Visible || !Visible->TryGetStringField(TEXT("counterpart_id"),Text) || !FGuid::Parse(Text,Id)) return {};
+    return FOGEntityId(Id);
+}
+
 bool CanChangeDecision(FName Type)
 {
     return Type==TEXT("knowledge.belief_resolved") || Type==TEXT("knowledge.assertion_resolved") ||
         Type==TEXT("memory.operation_resolved") || Type==TEXT("relationship.resolved") ||
         Type==TEXT("interaction.action_completed") || Type==TEXT("knowledge.communication_received") ||
-        Type==TEXT("narrative.claim_disclosed");
+        Type==TEXT("narrative.claim_disclosed") || Type==OGNarrative::NarrativeReceiptType;
 }
 
 bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TSharedPtr<FJsonObject>& Raw,
@@ -44,6 +53,47 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
         Type==TEXT("narrative.assertion_established") || Type==TEXT("narrative.authored") ||
         Type==TEXT("narrative.mystery_constructed") || Type==TEXT("narrative.presentation.advanced") ||
         Type==TEXT("narrative.authored_choice_selected") || Type==TEXT("narrative.quest_opportunity_observed")) return false;
+    if (Type==OGNarrative::NarrativeReceiptType)
+    {
+        // Command approval, a discovery shown in the journal and the application
+        // of a World effect are not perceptions. Only the exact subject whose
+        // witnessed facts actually changed receives a personal observation.
+        const TSharedPtr<FJsonObject>* Context=nullptr;
+        const TArray<TSharedPtr<FJsonValue>>* Facts=nullptr;
+        FString Schema,Interactor; FGuid CounterpartId; bool Applied=false;
+        if (!Event.PrimaryEntity.IsValid() || !Event.RelatedEntities.Contains(Observer) ||
+            !Raw->TryGetStringField(TEXT("schema"),Schema) || Schema!=OGNarrative::NarrativeCommandReceiptSchema ||
+            !Raw->TryGetBoolField(TEXT("effects_applied"),Applied) || !Applied ||
+            !Raw->TryGetObjectField(TEXT("execution_context"),Context) || !Context ||
+            !Is(*Context,TEXT("subject_id"),Observer) || !Is(*Context,TEXT("ruler_id"),Event.PrimaryEntity) ||
+            !(*Context)->TryGetStringField(TEXT("interactor_id"),Interactor) || !FGuid::Parse(Interactor,CounterpartId) ||
+            !Raw->TryGetArrayField(TEXT("witnessed_facts"),Facts) || !Facts || Facts->IsEmpty()) return false;
+        const FOGEntityId Counterpart=CounterpartId.IsValid()?FOGEntityId(CounterpartId):Event.PrimaryEntity;
+        if (Counterpart!=Event.PrimaryEntity && !Event.RelatedEntities.Contains(Counterpart)) return false;
+        TArray<TSharedPtr<FJsonValue>> Owned;
+        TSet<FString> Seen;
+        for (const auto& Value:*Facts)
+        {
+            if (!Value || Value->Type!=EJson::Object) return false;
+            const auto Fact=Value->AsObject();
+            FString Key,Meaning;
+            if (!Is(Fact,TEXT("witness_id"),Observer) || !Is(Fact,TEXT("counterpart_id"),Counterpart) ||
+                !Fact->TryGetStringField(TEXT("fact_id"),Key) || Key.IsEmpty() || Seen.Contains(Key) ||
+                !Fact->TryGetStringField(TEXT("value_id"),Meaning) || Meaning.IsEmpty()) return false;
+            Seen.Add(Key);
+            auto Own=MakeShared<FJsonObject>();
+            Own->SetStringField(TEXT("witness_id"),Observer.ToString());
+            Own->SetStringField(TEXT("counterpart_id"),Counterpart.ToString());
+            Own->SetStringField(TEXT("fact_id"),Key);
+            Own->SetStringField(TEXT("value_id"),Meaning);
+            Owned.Add(MakeShared<FJsonValueObject>(Own));
+        }
+        Visible=MakeShared<FJsonObject>();
+        Visible->SetStringField(TEXT("subject_id"),Observer.ToString());
+        Visible->SetStringField(TEXT("counterpart_id"),Counterpart.ToString());
+        Visible->SetArrayField(TEXT("witnessed_facts"),MoveTemp(Owned));
+        return true;
+    }
     if (Type==TEXT("combat.turn_action_resolved") || Type==TEXT("combat.world_impact_resolved") ||
         Type==TEXT("combat.world_projectile_contact") || Type==TEXT("combat.encounter_started") ||
         Type==TEXT("combat.ruler_command") || Type==TEXT("combat.earned_kits_admitted") ||

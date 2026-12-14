@@ -14,6 +14,12 @@ final class OGPhoneWorkPressure implements ComponentCallbacks2 {
     private static final OGPhoneWorkPressure watcher = new OGPhoneWorkPressure();
     private static boolean registered;
     private static volatile long lastWarning;
+    private static volatile Context application;
+
+    static void attach(Context context) {
+        // Only the process Application survives Activity rotation/recreation.
+        if (context instanceof android.app.Application) application = context;
+    }
 
     private static synchronized void observe(Context context) {
         if (!registered) {
@@ -22,7 +28,8 @@ final class OGPhoneWorkPressure implements ComponentCallbacks2 {
         }
     }
 
-    static long[] read(Context app) {
+    static long[] read() {
+        Context app = application;
         if (app == null) return null;
         try {
             observe(app);

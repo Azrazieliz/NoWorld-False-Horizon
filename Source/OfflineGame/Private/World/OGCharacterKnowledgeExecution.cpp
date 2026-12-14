@@ -755,7 +755,8 @@ bool FOGCharacterWorldStateService::ObserveKnowledge(const FOGEntityId& Observer
     TSharedPtr<FJsonObject> Original,SourceValue;
     if (!Parse(Event.PayloadJson,Original,Error)) return false;
     if (!OGIndividualObservation::Project(Event,Observer,Original,SourceValue)) return Tx.Commit();
-    FOGEntityId Subject=Event.PrimaryEntity;
+    const auto PerceivedSource=OGIndividualObservation::PerceivedSource(Event,SourceValue);
+    FOGEntityId Subject=PerceivedSource;
     if (!D->SubjectField.IsEmpty())
     {
         const auto V=Path(SourceValue,D->SubjectField); FGuid G;
@@ -781,7 +782,7 @@ bool FOGCharacterWorldStateService::ObserveKnowledge(const FOGEntityId& Observer
     auto Facts=MakeShared<FJsonObject>(); Facts->SetObjectField(TEXT("source_event"),SourceValue);
     Facts->SetStringField(TEXT("event_type"),Event.EventType.ToString());
     FOGStrategicRuleContext C; if (!Context(Store,Observer,Subject,Tick,Facts,C,Error)) return false; C.PackageHost=Host;
-    C.Bindings.Add(TEXT("source"),Event.PrimaryEntity); C.Bindings.Add(TEXT("receipt"),SourceId);
+    C.Bindings.Add(TEXT("source"),PerceivedSource); C.Bindings.Add(TEXT("receipt"),SourceId);
     bool Perceived=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,D->PerceptionEligibilityJson,C,Perceived,Error)) return false;
     if (!Perceived) return Tx.Commit();
@@ -808,7 +809,7 @@ bool FOGCharacterWorldStateService::ObserveKnowledge(const FOGEntityId& Observer
     if (!Policy(Store,D->BeliefPolicyId,Host,PolicyState,Error)) return false;
     FOGEntityId Root=Id(SourceValue,TEXT("root_source_event_id")); if (!Root.IsValid()) Root=SourceId;
     FOGWorldEvent RootReceipt; if (!Source(Store,Root,Tick,RootReceipt,Error)) return false;
-    if (!AddClaim(Store,Observer,Subject,D->FactKey,Event.PrimaryEntity,SourceId,Root,DefinitionId,Value,
+    if (!AddClaim(Store,Observer,Subject,D->FactKey,PerceivedSource,SourceId,Root,DefinitionId,Value,
         D->BeliefState,D->ConfidenceBps,D->EvidencePriority,D->CurrentEvidenceWorldTicks,PolicyState,
         D->MemoryTypeId,D->MemorySalienceBps,FOGContentId(),Tick,Changed,Error)) return false;
     return Tx.Commit();
@@ -1417,9 +1418,10 @@ bool FOGCharacterWorldStateService::ApplyMemoryOperationInternal(const FOGEntity
         if (!OGIndividualObservation::Project(Event,Owner,SourceState,Visible)) return Tx.Commit();
         SourceState=Visible;
     }
+    const auto PerceivedSource=ReviewId.IsValid()?OGIndividualObservation::PerceivedSource(Event,SourceState):Event.PrimaryEntity;
     Facts->SetObjectField(TEXT("source_event"),SourceState);
-    FOGStrategicRuleContext C; if (!Context(Store,Owner,Event.PrimaryEntity,Tick,Facts,C,Error)) return false; C.PackageHost=Host;
-    C.Bindings.Add(TEXT("receipt"),SourceId); C.Bindings.Add(TEXT("source"),Event.PrimaryEntity);
+    FOGStrategicRuleContext C; if (!Context(Store,Owner,PerceivedSource,Tick,Facts,C,Error)) return false; C.PackageHost=Host;
+    C.Bindings.Add(TEXT("receipt"),SourceId); C.Bindings.Add(TEXT("source"),PerceivedSource);
     bool Eligible=false; if (!FOGStrategicRuleExecution::Evaluate(Store,D->EligibilityJson,C,Eligible,Error)) return false;
     // A personal review is an opportunity, not a forced transition. Use
     // this same sorted input set and visibility for admission and execution.
