@@ -1,4 +1,5 @@
 #include "World/OGProjectService.h"
+#include "World/OGWorldSurface.h"
 
 #include "Dom/JsonObject.h"
 #include "Events/OGWorldEvent.h"
@@ -158,6 +159,9 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
         return false;
     }
 
+    FOGWorldSiteGround DestinationSupport;
+    if (!FOGWorldSurfaceService::ReadSupportAt(Store,ExactDestination,Phase.ResolveWorldTick,DestinationSupport,Error)) return false;
+    if (!DestinationSupport.CanRealize()) { Unmet=TEXT("The destination habitat has lost its physical support."); return true; }
     if (Restoration.Cause == EOGEcologyRestorationCause::PreservedStock)
     {
         if (!Rule->ReintroductionStock.IsValid() || !Plan.Consumes.ContainsByPredicate([&](const auto& Cost)
@@ -185,6 +189,9 @@ bool ReadRestorationOutcome(IOGWorldStore& Store, const FOGProjectRecord& Projec
         Unmet = TEXT("There is no eligible living population at the supplying source.");
         return true;
     }
+    FOGWorldSiteGround DonorSupport;
+    if (!FOGWorldSurfaceService::ReadSupportAt(Store,ExactDonor,Phase.ResolveWorldTick,DonorSupport,Error)) return false;
+    if (!DonorSupport.CanRealize()) { Unmet=TEXT("The supplying habitat has lost its physical support."); return true; }
     if (!ControlsEcologyLocation(Store, Project.OwnerEntityId, Donor.Location, Phase.ResolveWorldTick, bControlled, Error))
         return false;
     if (!bControlled) Unmet = TEXT("The supplying source is no longer secured.");
@@ -791,6 +798,17 @@ bool SettleConditionalPhase(IOGWorldStore& Store, const FOGProjectRecord& Projec
     StrategicContext.TargetId = Project.LocationId; StrategicContext.LocationId = Project.LocationId;
     StrategicContext.WorldTick = Phase.ResolveWorldTick;
     if (!ReadProjectTerritory(Store, Project, Phase.ResolveWorldTick, StrategicContext.TerritoryId, Error)) return false;
+    FOGWorldSiteGround Site;
+    if (!FOGWorldSurfaceService::ReadSupportAt(Store,Project.LocationId,Phase.ResolveWorldTick,Site,Error)) return false;
+    StrategicContext.Facts=MakeShared<FJsonObject>();
+    StrategicContext.Facts->SetBoolField(TEXT("site_supported"),Site.CanRealize());
+    if (Site.Receipt.IsValid()) StrategicContext.Bindings.Add(TEXT("site_ground_receipt"),Site.Receipt);
+    // Loss of support stops material production and installation, not
+    // withdrawal, evacuation or an authored reconstruction consequence.
+    if (!Site.CanRealize() && (!Plan.Produces.IsEmpty() || Plan.EcologyRestoration.IsConfigured() ||
+        Plan.FacilityChange.Operation==EOGProjectFacilityChange::Commission ||
+        Plan.FacilityChange.Operation==EOGProjectFacilityChange::Restore))
+        Unmet=TEXT("The worksite has lost its physical support.");
     TArray<FOGProjectAssignmentRecord> StrategicAssignments;
     if (!Store.ListProjectAssignments(Project.ProjectId, StrategicAssignments, Error)) return false;
     for (const auto& Assignment : StrategicAssignments)
@@ -1090,6 +1108,9 @@ bool FOGProjectService::ReadOperationalFacilityInternal(IOGWorldStore& Store, co
     if (bExists && At.Location == Location && At.bOperational)
     { bOperational = true; OutReceipt = At.Receipt; }
     if (!bOperational) return true;
+    FOGWorldSiteGround Ground;
+    if (!FOGWorldSurfaceService::ReadSupportAt(Store,Location,Tick,Ground,Error)) return false;
+    if (!Ground.CanRealize()) { bOperational=false; return true; }
     if (Visiting.Contains(Facility))
     { Error = TEXT("Operational facility dependency cycle."); return false; }
     Visiting.Add(Facility);

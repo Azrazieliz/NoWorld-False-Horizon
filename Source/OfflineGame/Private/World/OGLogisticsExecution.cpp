@@ -1,4 +1,5 @@
 #include "World/OGCivilizationLogisticsService.h"
+#include "World/OGWorldSurface.h"
 #include "World/OGLogisticsManagement.h"
 #include "World/OGTerritoryControlService.h"
 #include "World/OGSharedWorldStateService.h"
@@ -275,7 +276,16 @@ bool RouteGeometry(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,con
     if (!Found || Origin.CreatedWorldTick>Context.WorldTick) return true;
     if (!Store.TryReadLocation(Route.DestinationLocationId,Found,Destination,Error)) return false;
     if (!Found || Destination.CreatedWorldTick>Context.WorldTick) return true;
+    if (Origin.LatestGeometryWorldTick>Context.WorldTick || Destination.LatestGeometryWorldTick>Context.WorldTick)
+    { Error=TEXT("Transport cannot use future endpoint geometry."); return false; }
+    FOGWorldSiteGround Departure,Arrival;
+    if (!FOGWorldSurfaceService::ReadSupportAt(Store,Route.OriginLocationId,Context.WorldTick,Departure,Error) ||
+        !FOGWorldSurfaceService::ReadSupportAt(Store,Route.DestinationLocationId,Context.WorldTick,Arrival,Error)) return false;
     Context.TerritoryId=Origin.TerritoryId;
+    Context.Facts->SetBoolField(TEXT("origin_supported"),Departure.CanRealize());
+    Context.Facts->SetBoolField(TEXT("destination_supported"),Arrival.CanRealize());
+    if (Departure.Receipt.IsValid()) Context.Bindings.Add(TEXT("origin_ground_receipt"),Departure.Receipt);
+    if (Arrival.Receipt.IsValid()) Context.Bindings.Add(TEXT("destination_ground_receipt"),Arrival.Receipt);
     Context.Facts->SetBoolField(TEXT("origin_accessible"),Origin.bPhysicallyAccessible);
     Context.Facts->SetBoolField(TEXT("destination_accessible"),Destination.bPhysicallyAccessible);
     FOGEntityId OriginReality,OriginTime,DestinationReality,DestinationTime;
@@ -293,7 +303,9 @@ bool RouteGeometry(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,con
         if (!Found || Junction.State!=TEXT("open") || Junction.FromRealityId!=Route.OriginRealityId || Junction.ToRealityId!=Route.DestinationRealityId) return true;
         Context.Bindings.Add(TEXT("junction"),JunctionId);
     }
-    Allowed=true; return true;
+    // Distinguish an exceptional travel mode able to reach a normally
+    // inaccessible site from a site whose actual landing surface is gone.
+    Allowed=Departure.CanRealize() && Arrival.CanRealize(); return true;
 }
 bool RouteRequirements(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,const FOGTransportPlan& Plan,
     FOGStrategicRuleContext& Context,bool& Allowed,FString& Error)
@@ -439,7 +451,14 @@ bool EnterLeg(IOGWorldStore& Store,const FOGEntityId& Shipment,const TSharedPtr<
             !Deadline(Store,Route.OriginLocationId,At,Definition->Plan.AvailabilityRetryTicks,Definition->Plan.bLocalDuration,Due,Error)) return false;
         PutTick(State,TEXT("next_due_tick"),Due); return true;
     };
-    if (!Allowed) return Wait(TEXT("Actual transport capability or route requirements are currently unsatisfied."));
+    if (!Allowed)
+    {
+        bool Origin=true,Destination=true;
+        Context.Facts->TryGetBoolField(TEXT("origin_supported"),Origin);
+        Context.Facts->TryGetBoolField(TEXT("destination_supported"),Destination);
+        if (!Origin || !Destination) return Wait(TEXT("A shipment endpoint has lost its physical support."),TEXT("ground"));
+        return Wait(TEXT("Actual transport capability or route requirements are currently unsatisfied."));
+    }
     TArray<FOGProjectResourceCost> Cargo;
     if (!ReadCargo(State,Cargo,Error)) return false;
     int64 Headcount=0; const FOGEntityId MovingArmy=Id(State,TEXT("moving_army_id"));

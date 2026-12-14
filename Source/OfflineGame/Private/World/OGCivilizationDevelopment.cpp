@@ -1,4 +1,5 @@
 #include "World/OGCivilizationDevelopmentDefinition.h"
+#include "World/OGWorldSurface.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/LexFromString.h"
@@ -66,6 +67,27 @@ bool SettlementSite(IOGWorldStore& Store,const FOGEntityId& Id,const FOGTerritor
 {
     return FOGCivilizationLogisticsService::ReadSettlementMembership(Store,Id,Territory,Tick,Member,Error);
 }
+
+bool ReadSettlementGround(IOGWorldStore& Store,const FOGEntityId& Place,int64 Tick,
+    const TSharedPtr<FJsonObject>& Settlement,bool& Supported,FString& Error)
+{
+    FOGWorldSiteGround Ground;
+    if (!FOGWorldSurfaceService::ReadSupportAt(Store,Place,Tick,Ground,Error)) return false;
+    Supported=Ground.CanRealize();
+    if (Settlement)
+    {
+        Settlement->SetBoolField(TEXT("site_supported"),Supported);
+        if (Ground.Receipt.IsValid()) Settlement->SetStringField(TEXT("ground_receipt_id"),Ground.Receipt.ToString());
+        else Settlement->RemoveField(TEXT("ground_receipt_id"));
+    }
+    return true;
+}
+
+// A lost platform is not an expropriation or an automatic population loss.
+// Evacuation, aid, restoration and decline still require actual decisions,
+// but the absent site cannot house newcomers or produce material output.
+bool RequiresIntactSettlement(const FOGCivilizationDevelopmentDecision& Decision)
+{ return Decision.PopulationChange>0 || !Decision.Produces.IsEmpty() || Decision.ProjectDefinitionId.IsValid(); }
 
 FOGEntityId DestinationLocation(const FOGCivilizationDevelopmentDecision& Decision,const TMap<FName,FOGEntityId>& Roles)
 {
@@ -222,7 +244,9 @@ bool PublishDevelopment(IOGWorldStore& Store, FOGCivilizationStateRecord& State,
             {
                 bool Member=false;
                 if (!SettlementSite(Store,Place,Territory,Tick,Member,Error)) return false;
-                if (!Member) continue;
+                bool Supported=false;
+                if (!ReadSettlementGround(Store,Place,Tick,{},Supported,Error)) return false;
+                if (!Member || (!Supported && RequiresIntactSettlement(Decision))) continue;
                 Context.Bindings.Add(TEXT("settlement"),Place);
             }
             Context.Bindings.Remove(TEXT("destination_settlement"));
@@ -231,7 +255,9 @@ bool PublishDevelopment(IOGWorldStore& Store, FOGCivilizationStateRecord& State,
             {
                 bool Member=false;
                 if (!SettlementSite(Store,Destination,Territory,Tick,Member,Error)) return false;
-                if (!Member) continue;
+                bool Supported=false;
+                if (!ReadSettlementGround(Store,Destination,Tick,{},Supported,Error)) return false;
+                if (!Member || !Supported) continue;
                 Context.Bindings.Add(TEXT("destination_settlement"),Destination);
             }
             PopulationLoss |= Decision.PopulationChange < 0;
@@ -449,11 +475,16 @@ bool FOGCivilizationLogisticsService::BeginCivilizationDevelopment(const FOGEnti
         const auto Location=SettlementLocation(Spec,SettlementRoles); bool Member=false;
         if (!SettlementSite(Store,Location,Territory,Tick,Member,Error)) return false;
         if (!Member) return DevelopmentError(Error,TEXT("A settlement must occupy actual geography of its Territory."));
+        bool Supported=false;
+        if (!ReadSettlementGround(Store,Location,Tick,{},Supported,Error)) return false;
+        if (!Supported && Spec.InitialPopulation>0)
+            return DevelopmentError(Error,TEXT("A settlement cannot populate a site with no remaining physical support."));
         if (Spec.InitialPopulation > MAX_int64 - Allocated)
             return DevelopmentError(Error, TEXT("Settlement population allocation overflows."));
         Allocated += Spec.InitialPopulation;
         auto Settlement = MakeShared<FJsonObject>();
         Settlement->SetStringField(TEXT("location_id"), Location.ToString());
+        Settlement->SetBoolField(TEXT("site_supported"),Supported);
         if (!Spec.LocationRole.IsNone()) Settlement->SetStringField(TEXT("location_role"),Spec.LocationRole.ToString());
         Settlement->SetStringField(TEXT("population_exact"), LexToString(Spec.InitialPopulation));
         Settlement->SetStringField(TEXT("state"), Spec.InitialState.ToString());
@@ -583,6 +614,8 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             // from the previous Territory on their behalf.
             if (!Member) continue;
             CurrentSettlementSites.Add(Place);
+            bool Supported=false;
+            if (!ReadSettlementGround(Store,Place,Tick,*Settlement,Supported,Error)) return false;
             auto Needs = MakeShared<FJsonObject>();
             Context.LocationId = Place;
             Context.Bindings.Add(TEXT("settlement"),Place);
@@ -590,7 +623,7 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             for (const auto& Need : Spec.Needs)
             {
                 bool Satisfied = Population == 0;
-                if (Population > 0 && !FOGStrategicRuleExecution::Evaluate(Store, Need.SatisfiedWhen, Context, Satisfied, Error)) return false;
+                if (Population > 0 && Supported && !FOGStrategicRuleExecution::Evaluate(Store, Need.SatisfiedWhen, Context, Satisfied, Error)) return false;
                 if (Satisfied && Population > 0)
                 {
                     bool Consumed = false;
@@ -650,6 +683,9 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                 if (!SettlementSite(Store,Place,Territory,Tick,Member,Error)) return false;
                 Settlement->SetBoolField(TEXT("site_in_territory"),Member);
                 if (!CurrentSettlementSites.Contains(Place) || !Member) continue;
+                bool Supported=false;
+                if (!ReadSettlementGround(Store,Place,Tick,Settlement,Supported,Error)) return false;
+                if (!Supported && RequiresIntactSettlement(*Decision)) continue;
                 Facts->SetObjectField(TEXT("settlement"), Settlement);
                 Context.LocationId = Place;
                 Context.Bindings.Add(TEXT("settlement"),Place);
@@ -666,7 +702,9 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                 if (!DestinationSettlement || !DevelopmentTick(*DestinationSettlement,TEXT("population_exact"),DestinationPopulation) ||
                     DestinationPopulation<0 || !SettlementSite(Store,Destination,Territory,Tick,Member,Error)) return false;
                 DestinationSettlement->SetBoolField(TEXT("site_in_territory"),Member);
-                if (!Member || !CurrentSettlementSites.Contains(Destination) ||
+                bool Supported=false;
+                if (!ReadSettlementGround(Store,Destination,Tick,DestinationSettlement,Supported,Error)) return false;
+                if (!Member || !Supported || !CurrentSettlementSites.Contains(Destination) ||
                     Population<Decision->PopulationTransfer || DestinationPopulation>MAX_int64-Decision->PopulationTransfer) continue;
                 Context.Bindings.Add(TEXT("destination_settlement"),Destination);
                 Facts->SetObjectField(TEXT("destination_settlement"),DestinationSettlement);

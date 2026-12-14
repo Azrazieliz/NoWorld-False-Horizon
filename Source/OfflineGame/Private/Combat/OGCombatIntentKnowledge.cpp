@@ -105,7 +105,7 @@ bool CheckObservedMoveReceipt(const IOGWorldStore& Store,const FOGEntityId& Rule
     // identity/version fields; their typed observed fact retains that scope.
     const bool bHasNewScope=bWorldContact || Payload->HasField(TEXT("source_identity_id")) || Payload->HasField(TEXT("source_version_id"));
     if (bHasNewScope && !ReadMoveScope(*Payload,Source,TEXT("source_identity_id"),TEXT("source_version_id"))) return true;
-    if (bWorldContact)
+    if (bWorldContact || Value->HasField(TEXT("observed_target_id")))
     {
         FString TargetText; FGuid TargetId;
         const TArray<TSharedPtr<FJsonValue>>* Targets=nullptr;
@@ -181,8 +181,7 @@ bool OGCombatIntentKnowledge::RecordObservedAction(IOGWorldStore& Store, const F
     Value->SetStringField(TEXT("ability_id"), Action.SkillId.ToString());
     Value->SetStringField(TEXT("branch"), Move.Branch.IsNone() ? FString() : Move.Branch.ToString());
     Value->SetStringField(TEXT("mode"), Move.Mode.IsNone() ? FString() : Move.Mode.ToString());
-    if (Event.EventType==TEXT("combat.world_impact_resolved") || ProjectileContact)
-        Value->SetStringField(TEXT("observed_target_id"),ObservedTarget.ToString());
+    Value->SetStringField(TEXT("observed_target_id"),ObservedTarget.ToString());
     if (!FJsonSerializer::Serialize(Value, TJsonWriterFactory<>::Create(&Fact.ValueJson)))
     {
         Error = TEXT("Could not record the observed move.");

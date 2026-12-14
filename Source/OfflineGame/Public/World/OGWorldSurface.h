@@ -169,6 +169,9 @@ struct OFFLINEGAME_API FOGWorldSurfaceState
 struct OFFLINEGAME_API FOGWorldSiteGround
 {
     FOGEntityId Receipt;
+    // Changes only on loss or restoration. Moving a continuously supported
+    // site must not restart its ecology or a facility's operating interval.
+    FOGEntityId SupportEpoch;
     int64 WorldTick=-1;
     FVector AnchorOffset=FVector::ZeroVector;
     FVector RootOffset=FVector::ZeroVector;
@@ -186,6 +189,11 @@ public:
     static bool Read(IOGWorldStore& Store,const FOGEntityId& Construction,const FOGEntityId& Location,
         int64 Tick,FOGWorldSurfaceState& Out,FString& Error);
     static bool ReadGround(IOGWorldStore& Store,const FOGEntityId& Construction,const FOGEntityId& Location,
+        int64 Tick,FOGWorldSiteGround& Out,FString& Error);
+    /** Support of an already resolved Location. A non-generated Location has
+     * no construction constraint; access, jurisdiction and travel permissions
+     * remain separate decisions of the calling authority. */
+    static bool ReadSupportAt(IOGWorldStore& Store,const FOGEntityId& Location,
         int64 Tick,FOGWorldSiteGround& Out,FString& Error);
     static bool Alter(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGWorldSurfaceAlterationRequest& Request,
         const FOGStrategicRuleContext& Context,FOGEntityId& Receipt,FString& Error);

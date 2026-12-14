@@ -3,6 +3,7 @@
 #include "Intelligence/OGIntelligenceContinuityService.h"
 #include "Intelligence/OGNarrativeAuthorshipService.h"
 #include "Intelligence/OGCombatCandidateEvaluation.h"
+#include "Combat/OGCombatIntentKnowledge.h"
 #include "Intelligence/OGDispatchCandidateEvaluation.h"
 #include "Intelligence/OGIntelligenceLearnedTechniqueContext.h"
 #include "Intelligence/OGIntelligenceMemoryContext.h"
@@ -76,6 +77,25 @@ bool Read(IOGWorldStore& Store,const FOGEntityId& Id,FName Wanted,FObject& State
     if (!Found && Exists) { State=MakeShared<FJsonObject>(); return true; }
     if (!Found || Kind!=Wanted) { Error=TEXT("Intelligence work lost its canonical identity."); return false; }
     return Parse(Text,State,Error);
+}
+bool TacticalSettlement(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event)
+{
+    return D.Perspective==EOGIntelligencePerspective::Individual && D.Responsibility==TEXT("combat_tactics") &&
+        (Event.EventType==TEXT("combat.turn_action_resolved") || Event.EventType==TEXT("combat.world_impact_resolved") ||
+         Event.EventType==TEXT("combat.world_projectile_contact"));
+}
+bool CombatPerspective(IOGWorldStore& Store,const FOGWorldEvent& Source,const FOGEntityId& Participant,int64 Tick,
+    FObject& Personal,FString& Error)
+{
+    Personal.Reset(); bool Found=false; FOGWorldEvent Actual; FObject Body;
+    if (!Store.TryReadWorldEvent(Source.EventId,Found,Actual,Error)) return false;
+    if (!Found || Actual.EventType!=Source.EventType || Actual.EventId!=Source.EventId || Actual.WorldTick>Tick ||
+        Actual.WorldTick!=Source.WorldTick || Actual.PrimaryEntity!=Source.PrimaryEntity ||
+        Actual.RelatedEntities!=Source.RelatedEntities || Actual.PayloadJson!=Source.PayloadJson)
+    { Error=TEXT("Combat observation no longer matches the original receipt."); return false; }
+    if (!Parse(Actual.PayloadJson,Body,Error)) return false;
+    OGCombatIntentKnowledge::ProjectParticipant(Actual,Body,Participant,Personal);
+    return true;
 }
 bool UsesActionPrincipal(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event)
 {
@@ -259,6 +279,19 @@ bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,int64 
         { FString Value; if (PriorState->TryGetStringField(Key,Value)) Item->SetStringField(Key,Value); }
         for (const TCHAR* Key:{TEXT("applied_node_receipts"),TEXT("goal_satisfied"),TEXT("deterministic_fallback")})
             if (const auto* Value=PriorState->Values.Find(Key)) Item->SetField(Key,*Value);
+        if (!bWorldAuthor && PriorState->HasField(TEXT("personal_combat_cause")) && Id(PriorState,TEXT("source_event_id")).IsValid())
+        {
+            FOGWorldEvent Cause; bool Exists=false;
+            if (!Store.TryReadWorldEvent(Id(PriorState,TEXT("source_event_id")),Exists,Cause,Error)) return false;
+            if (Exists && Cause.WorldTick<=Tick && (Cause.EventType==TEXT("combat.turn_action_resolved") ||
+                Cause.EventType==TEXT("combat.world_impact_resolved") || Cause.EventType==TEXT("combat.world_projectile_contact")))
+            {
+                FObject Body,Personal;
+                if (!Parse(Cause.PayloadJson,Body,Error)) return false;
+                if (OGCombatIntentKnowledge::ProjectParticipant(Cause,Body,Id(State,TEXT("perspective_id")),Personal))
+                    Item->SetObjectField(TEXT("personal_combat_outcome"),Personal);
+            }
+        }
         const TArray<TSharedPtr<FJsonValue>>* Applied=nullptr;
         if (PriorState->TryGetArrayField(TEXT("applied_node_receipts"),Applied))
         {
@@ -501,7 +534,9 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         if (ActionActor!=Perspective)
         { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
     }
-    const bool Direct=Event.PrimaryEntity==Perspective || ActionActor==Perspective || D.Perspective==EOGIntelligencePerspective::WorldAuthor;
+    FObject Personal;
+    if (TacticalSettlement(D,Event) && !CombatPerspective(Store,Event,Perspective,Tick,Personal,Error)) return false;
+    const bool Direct=Event.PrimaryEntity==Perspective || Personal || ActionActor==Perspective || D.Perspective==EOGIntelligencePerspective::WorldAuthor;
     bool Truncated=false,Witness=false;
     if (!VerifiedPerspectiveFacts(Store,Perspective,Tick,D.ContextFactKeys,Direct?FOGEntityId():Event.EventId,
         D.MaximumContextFacts,Facts,Truncated,Witness,Error)) return false;
@@ -600,6 +635,7 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         for (const auto& Id:Event.RelatedEntities) if (Id.IsValid()) Participants.Add(Id);
     }
     else if (OwnResult) Cause->SetObjectField(TEXT("own_action_result"),OwnResult);
+    else if (Personal) Cause->SetObjectField(TEXT("personal_combat_outcome"),Personal);
     // An observed event is not blanket permission to read every related entity.
     Out->SetObjectField(TEXT("cause"),Cause);
     TArray<TSharedPtr<FJsonValue>> WorldContext;
@@ -901,6 +937,7 @@ bool FOGIntelligenceService::Observe(UOGIntelligenceDefinition& D,const FOGWorld
     State->SetStringField(TEXT("perspective_id"),Perspective.ToString()); State->SetStringField(TEXT("source_event_id"),Event.EventId.ToString());
     State->SetStringField(TEXT("thread_id"),Thread.ToString()); State->SetStringField(TEXT("created_tick"),LexToString(Tick));
     State->SetStringField(TEXT("status"),TEXT("pending")); State->SetStringField(TEXT("attempt"),TEXT("0"));
+    if (TacticalSettlement(D,Event)) State->SetBoolField(TEXT("personal_combat_cause"),true);
     if (HasThread) State->SetStringField(TEXT("previous_job_id"),Id(ThreadState,TEXT("last_job_id")).ToString());
     ThreadState->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-thread.v1"));
     ThreadState->SetStringField(TEXT("definition_id"),D.DefinitionId.ToString()); ThreadState->SetStringField(TEXT("perspective_id"),Perspective.ToString());
@@ -944,6 +981,11 @@ bool FOGIntelligenceService::Ingest(int64 Tick,int32 MaximumEvents,FString& Erro
                 FOGEntityId Actor; FObject Feedback;
                 if (!ActionPrincipal(Store,Event,Tick,Actor,Feedback,Error)) return false;
                 if (Actor.IsValid()) Perspectives.Add(Actor);
+            }
+            else if (Perspectives.IsEmpty() && TacticalSettlement(*Definition,Event))
+            {
+                FObject Body; if (!Parse(Event.PayloadJson,Body,Error)) return false;
+                OGCombatIntentKnowledge::CollectParticipants(Event,Body,Perspectives);
             }
             else if (Perspectives.IsEmpty() && Event.PrimaryEntity.IsValid()) Perspectives.Add(Event.PrimaryEntity);
             for (const auto& Perspective:Perspectives) if (!Observe(*Definition,Event,Perspective,Tick,Error)) return false;

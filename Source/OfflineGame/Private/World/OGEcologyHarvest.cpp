@@ -1,4 +1,5 @@
 #include "World/OGEcologyHarvest.h"
+#include "World/OGWorldSurface.h"
 #include "OGSovereigntyJson.h"
 #include "World/OGItemDurabilityState.h"
 #include "World/OGPhysicalItemStack.h"
@@ -185,6 +186,9 @@ bool UOGEcologyHarvestDefinition::ReadSourceQualification(IOGWorldStore& Store,c
     bool Found=false; FOGLocationRecord Place;
     if (!Store.TryReadLocation(Location,Found,Place,Error)) return false;
     if (!Found || Place.LatestGeometryWorldTick>Tick) { Unmet=TEXT("The source's current habitat is unavailable."); return true; }
+    FOGWorldSiteGround Support;
+    if (!FOGWorldSurfaceService::ReadSupportAt(Store,Location,Tick,Support,Error)) return false;
+    if (!Support.CanRealize()) { Unmet=TEXT("The habitat no longer has physical support."); return true; }
     C.TerritoryId=Place.TerritoryId; C.Facts->SetBoolField(TEXT("habitat_accessible"),Place.bPhysicallyAccessible);
     bool Available=false,Qualified=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,AvailabilityRequirementsJson,C,Available,Error) ||

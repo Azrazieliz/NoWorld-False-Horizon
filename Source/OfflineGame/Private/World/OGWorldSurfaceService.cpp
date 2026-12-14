@@ -148,27 +148,66 @@ bool FOGWorldSurfaceService::ReadGround(IOGWorldStore& Store,const FOGEntityId& 
     bool Found=false;
     if (!Load(Store,GroundId(Construction,Location),TEXT("constructed_site_ground"),Found,State,Error)) return false;
     if (!Found) return true;
-    FOGEntityId C,L,Surface,Source,Base;
-    if (!Id(State,TEXT("construction_id"),C) || C!=Construction || !Id(State,TEXT("location_id"),L) || L!=Location ||
-        !Id(State,TEXT("surface_location_id"),Surface) || !Id(State,TEXT("source_event_id"),Source) ||
-        !Id(State,TEXT("base_receipt_id"),Base) || Base!=StableId(TEXT("world_construction_receipt"),Construction.ToString()) ||
-        !Id(State,TEXT("receipt_id"),Out.Receipt) || Out.Receipt!=GroundReceipt(Source,Location) ||
-        !Integer(State,TEXT("world_tick"),Out.WorldTick,-1) || Out.WorldTick<0 || Out.WorldTick>Tick ||
-        !Vector(State,TEXT("anchor_offset"),Out.AnchorOffset) || !Vector(State,TEXT("root_offset"),Out.RootOffset) ||
-        !State->TryGetBoolField(TEXT("anchor_present"),Out.bAnchorPresent) ||
-        !State->TryGetBoolField(TEXT("placement_present"),Out.bPlacementPresent) ||
-        !State->TryGetBoolField(TEXT("surface_present"),Out.bSurfacePresent) ||
-        (Out.bPlacementPresent && !Out.bAnchorPresent))
-    { Error=TEXT("The saved physical site no longer has a valid source attachment."); return false; }
-    FOGWorldEvent Event,Alteration;
-    if (!Store.TryReadWorldEvent(Out.Receipt,Found,Event,Error) || !Found ||
-        Event.EventType!=TEXT("world.site_ground_changed") || Event.PrimaryEntity!=Location ||
-        Event.WorldTick!=Out.WorldTick || !Event.RelatedEntities.Contains(Source) || Event.PayloadJson!=Write(State) ||
-        !Store.TryReadWorldEvent(Source,Found,Alteration,Error) || !Found ||
-        Alteration.EventType!=TEXT("world.surface_altered") || Alteration.PrimaryEntity!=Surface ||
-        Alteration.WorldTick!=Out.WorldTick || !Alteration.RelatedEntities.Contains(Construction))
-    { Error=TEXT("The physical attachment is not backed by its actual surface change."); return false; }
-    return true;
+    FOGEntityId Expected;
+    int64 Upper=MAX_int64;
+    TSet<FOGEntityId> Visited;
+    for (;;)
+    {
+        FOGEntityId C,L,Surface,Source,Base,Previous;
+        if (!Id(State,TEXT("construction_id"),C) || C!=Construction || !Id(State,TEXT("location_id"),L) || L!=Location ||
+            !Id(State,TEXT("surface_location_id"),Surface) || !Id(State,TEXT("source_event_id"),Source) ||
+            !Id(State,TEXT("base_receipt_id"),Base) || Base!=StableId(TEXT("world_construction_receipt"),Construction.ToString()) ||
+            !Id(State,TEXT("receipt_id"),Out.Receipt) || Out.Receipt!=GroundReceipt(Source,Location) ||
+            (Expected.IsValid() && Expected!=Out.Receipt) || Visited.Contains(Out.Receipt) ||
+            !Id(State,TEXT("previous_receipt_id"),Previous,false) || !State->HasField(TEXT("previous_receipt_id")) ||
+            !Id(State,TEXT("support_epoch_id"),Out.SupportEpoch,false) ||
+            !Integer(State,TEXT("world_tick"),Out.WorldTick,-1) || Out.WorldTick<0 || Out.WorldTick>Upper ||
+            !Vector(State,TEXT("anchor_offset"),Out.AnchorOffset) || !Vector(State,TEXT("root_offset"),Out.RootOffset) ||
+            !State->TryGetBoolField(TEXT("anchor_present"),Out.bAnchorPresent) ||
+            !State->TryGetBoolField(TEXT("placement_present"),Out.bPlacementPresent) ||
+            !State->TryGetBoolField(TEXT("surface_present"),Out.bSurfacePresent) ||
+            (Out.bPlacementPresent && !Out.bAnchorPresent))
+        { Error=TEXT("The saved physical site no longer has a valid source attachment."); return false; }
+        FOGWorldEvent Event,Alteration;
+        if (!Store.TryReadWorldEvent(Out.Receipt,Found,Event,Error) || !Found ||
+            Event.EventType!=TEXT("world.site_ground_changed") || Event.PrimaryEntity!=Location ||
+            Event.WorldTick!=Out.WorldTick || !Event.RelatedEntities.Contains(Source) || Event.PayloadJson!=Write(State) ||
+            !Store.TryReadWorldEvent(Source,Found,Alteration,Error) || !Found ||
+            Alteration.EventType!=TEXT("world.surface_altered") || Alteration.PrimaryEntity!=Surface ||
+            Alteration.WorldTick!=Out.WorldTick || !Alteration.RelatedEntities.Contains(Construction))
+        { Error=TEXT("The physical attachment is not backed by its actual surface change."); return false; }
+        if (Out.WorldTick<=Tick) return true;
+        // A historical facility observation must not inherit later destruction
+        // or restoration. Follow only this site's immutable predecessor chain.
+        if (!Previous.IsValid()) { Out={}; return true; }
+        Visited.Add(Out.Receipt); Upper=Out.WorldTick; Expected=Previous;
+        FOGWorldEvent Prior;
+        if (!Store.TryReadWorldEvent(Previous,Found,Prior,Error) || !Found ||
+            Prior.EventType!=TEXT("world.site_ground_changed") || Prior.PrimaryEntity!=Location ||
+            !OGSovereigntyJson::Read(Prior.PayloadJson,State,Error))
+        { Error=TEXT("A historical physical attachment is missing its predecessor."); return false; }
+    }
+}
+
+bool FOGWorldSurfaceService::ReadSupportAt(IOGWorldStore& Store,const FOGEntityId& Location,
+    int64 Tick,FOGWorldSiteGround& Out,FString& Error)
+{
+    Out={};
+    if (!Location.IsValid() || Tick<0)
+    { Error=TEXT("Site support needs an exact Location and observation time."); return false; }
+    bool Found=false;
+    TSharedPtr<FJsonObject> Site;
+    if (!Load(Store,StableId(TEXT("constructed_site"),Location.ToString()),TEXT("constructed_site"),Found,Site,Error)) return false;
+    if (!Found) return true;
+    FOGEntityId Bound,Construction,Receipt;
+    if (!Id(Site,TEXT("location_id"),Bound) || Bound!=Location || !Id(Site,TEXT("construction_id"),Construction) ||
+        !Id(Site,TEXT("receipt_id"),Receipt) || Receipt!=StableId(TEXT("world_construction_receipt"),Construction.ToString()))
+    { Error=TEXT("Generated site support lost its construction binding."); return false; }
+    FOGLocationRecord Place;
+    if (!Store.TryReadLocation(Location,Found,Place,Error) || !Found)
+    { Error=TEXT("Generated site support lost its Location."); return false; }
+    if (Place.CreatedWorldTick>Tick) { Out.bPlacementPresent=false; return true; }
+    return ReadGround(Store,Construction,Location,Tick,Out,Error);
 }
 
 namespace
@@ -216,6 +255,8 @@ bool WriteGround(IOGWorldStore& Store,const FOGWorldConstructionSnapshot& Constr
     auto State=MakeShared<FJsonObject>();
     State->SetStringField(TEXT("receipt_id"),Receipt.ToString());
     State->SetStringField(TEXT("previous_receipt_id"),Before.Receipt.IsValid()?Before.Receipt.ToString():FString());
+    const auto Epoch=Before.CanRealize()==After.CanRealize()?Before.SupportEpoch:Receipt;
+    State->SetStringField(TEXT("support_epoch_id"),Epoch.IsValid()?Epoch.ToString():FString());
     State->SetStringField(TEXT("source_event_id"),Cause.ToString());
     State->SetStringField(TEXT("surface_location_id"),Surface.ToString());
     State->SetStringField(TEXT("base_receipt_id"),Construction.ReceiptId.ToString());

@@ -1,4 +1,5 @@
 #include "World/OGWorldExplorationService.h"
+#include "World/OGWorldSurface.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGGatheringDispatch.h"
@@ -74,6 +75,13 @@ bool ExplorationContext(IOGWorldStore& Store,const UOGWorldExplorationDefinition
     if (!Found || Target.CreatedWorldTick>At || Target.LatestGeometryWorldTick>At)
     { Error=TEXT("Exploration requires an established current destination, not a fabricated map position."); return false; }
     C.TerritoryId=Origin.TerritoryId; C.Bindings.Add(TEXT("destination_territory"),Target.TerritoryId);
+    FOGWorldSiteGround Departure,Arrival;
+    if (!FOGWorldSurfaceService::ReadSupportAt(Store,Origin.LocationId,At,Departure,Error) ||
+        !FOGWorldSurfaceService::ReadSupportAt(Store,Target.LocationId,At,Arrival,Error)) return false;
+    C.Facts->SetBoolField(TEXT("origin_supported"),Departure.CanRealize());
+    C.Facts->SetBoolField(TEXT("destination_supported"),Arrival.CanRealize());
+    if (Departure.Receipt.IsValid()) C.Bindings.Add(TEXT("origin_ground_receipt"),Departure.Receipt);
+    if (Arrival.Receipt.IsValid()) C.Bindings.Add(TEXT("destination_ground_receipt"),Arrival.Receipt);
     C.Facts->SetBoolField(TEXT("origin_accessible"),Origin.bPhysicallyAccessible);
     C.Facts->SetBoolField(TEXT("destination_accessible"),Target.bPhysicallyAccessible);
     FOGEntityId OriginReality,OriginTime,TargetReality,TargetTime;

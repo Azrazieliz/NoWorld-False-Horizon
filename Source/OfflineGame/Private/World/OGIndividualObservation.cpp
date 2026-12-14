@@ -1,4 +1,5 @@
 #include "OGIndividualObservation.h"
+#include "Combat/OGCombatIntentKnowledge.h"
 #include "Core/OGEntityId.h"
 
 namespace OGIndividualObservation
@@ -28,6 +29,23 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     if (Type==TEXT("world_director.scheduled") || Type==TEXT("world_director.delayed") ||
         Type==TEXT("world_director.offline_catchup_governed") || Type==TEXT("world_strategic.timer_issued")) return false;
     const bool Principal=Event.PrimaryEntity==Observer;
+    // Private work records and detached trial evidence are not in-world
+    // broadcasts, including to a subject named by the author's plan.
+    if (Type==TEXT("intelligence.plan_settled") || Type==TEXT("intelligence.work_requested") ||
+        Type==TEXT("intelligence.work_cancelled") || Type==TEXT("intelligence.continuity_revised")) return false;
+    if (Type==TEXT("combat.turn_action_resolved") || Type==TEXT("combat.world_impact_resolved") ||
+        Type==TEXT("combat.world_projectile_contact") || Type==TEXT("combat.encounter_started") ||
+        Type==TEXT("combat.ruler_command") || Type==TEXT("combat.earned_kits_admitted") ||
+        Type==TEXT("combat.native_fields_observed") || Type.ToString().StartsWith(TEXT("combat.world_")))
+    {
+        if (OGCombatIntentKnowledge::ProjectParticipant(Event,Raw,Observer,Visible)) return true;
+        if (!Principal && !Event.RelatedEntities.Contains(Observer)) return false;
+        // A real availability change can still wake the individual. Ownership
+        // or being mentioned does not expose a combat log, setup or opponent.
+        Visible=MakeShared<FJsonObject>();
+        if (const auto* Battle=Raw->Values.Find(TEXT("battle_id"))) Visible->SetField(TEXT("battle_id"),*Battle);
+        return true;
+    }
     const bool Knowledge=Type==TEXT("knowledge.belief_resolved") || Type==TEXT("knowledge.assertion_resolved");
     const bool Memory=Type==TEXT("memory.operation_resolved");
     const bool Relationship=Type==TEXT("relationship.resolved");
