@@ -27,6 +27,12 @@ public:
         FOGTerritoryEffectiveControlResult& OutResult,
         FString& OutError) const;
 
+    /** Direct effective holdings and still-reclaimable claims only. A
+     * personal designation is not the shared Territory's ownership cache.
+     * Active claims precede any older grace claim for the same place. */
+    bool ListRetainedHoldings(const FOGEntityId& RulerId,int64 WorldTick,
+        TArray<FOGTerritoryClaimRecord>& OutClaims,FOGEntityId& OutMainTerritory,FString& OutError) const;
+
     bool BeginDisplacement(
         const FOGEntityId& ClaimId,
         int64 WorldTick,
@@ -98,6 +104,7 @@ public:
         TArray<FOGEntityId>& OutAffectedRulers,FString& OutError);
 
 private:
+    bool RefreshTerritoryProjection(const FOGEntityId& TerritoryId,int64 WorldTick,FString& OutError);
     friend class FOGFoundationStrategicRuntime;
     friend class FOGVerticalSliceScenarioHarness;
 #if WITH_DEV_AUTOMATION_TESTS

@@ -94,13 +94,18 @@ bool FOGSovereigntyService::BuildFacts(const FOGEntityId& RulerId,int64 WorldTic
     }
     bool EffectiveSovereignty=false,GraceSovereignty=false; int64 Earliest=MAX_int64;
     int32 Direct=0,Delegated=0,GraceHoldings=0;
+    FOGEntityId Main;
     for (int32 Index=0;Index<Queue.Num();++Index)
     {
         const FOGEntityId Sovereign=Queue[Index];
         if (Visited.Contains(Sovereign)) continue;
         Visited.Add(Sovereign);
         TArray<FOGTerritoryClaimRecord> Claims;
-        if (!Store.ListTerritoryClaimsByRuler(Sovereign,Claims,OutError)) return false;
+        if (Sovereign==RulerId)
+        {
+            if (!FOGTerritoryControlService(Store).ListRetainedHoldings(RulerId,WorldTick,Claims,Main,OutError)) return false;
+        }
+        else if (!Store.ListTerritoryClaimsByRuler(Sovereign,Claims,OutError)) return false;
         for (const auto& Claim:Claims)
         {
             if (Claim.UpdatedWorldTick>WorldTick || Claim.ClaimStartWorldTick>WorldTick) continue;
@@ -178,9 +183,7 @@ bool FOGSovereigntyService::BuildFacts(const FOGEntityId& RulerId,int64 WorldTic
         Personal->SetNumberField(TEXT("effective_level"),Rank.EffectiveLevel); Personal->SetStringField(TEXT("attained_rank_id"),Rank.AttainedRankId.ToString());
         OutFacts->SetObjectField(TEXT("personal"),Personal);
     }
-    TSharedPtr<FJsonObject> Runtime;
-    if (!Load(Store,StableId(TEXT("ruler_sovereignty_runtime"),RulerId.ToString()),TEXT("ruler_sovereignty_runtime"),Found,Runtime,OutError)) return false;
-    FString Main; if (Found && Runtime->TryGetStringField(TEXT("main_territory_id"),Main)) OutFacts->SetStringField(TEXT("main_territory_id"),Main);
+    if (Main.IsValid()) OutFacts->SetStringField(TEXT("main_territory_id"),Main.ToString());
     return true;
 }
 
@@ -237,22 +240,44 @@ bool FOGSovereigntyService::SetMainTerritory(const FOGEntityId& RulerId,const FO
     bool Controls=false;
     for (const auto& Claim:Claims) if (Claim.TerritoryId==TerritoryId && Effective(Claim,WorldTick)) Controls=true;
     if (!Controls) { OutError=TEXT("Main Territory designation requires the Ruler's actual effective control."); return false; }
+    bool Found=false;
+    FOGTerritoryRecord Target;
+    if (!Store.TryReadTerritory(TerritoryId,Found,Target,OutError) || !Found) return false;
+    TSharedPtr<FJsonObject> Runtime;
+    const auto RuntimeId=StableId(TEXT("ruler_sovereignty_runtime"),RulerId.ToString());
+    if (!Load(Store,RuntimeId,TEXT("ruler_sovereignty_runtime"),Found,Runtime,OutError)) return false;
+    int64 Prior=-1;
+    FOGEntityId Owner;
+    if (Found && (!Id(Runtime,TEXT("ruler_id"),Owner) || Owner!=RulerId ||
+        !Integer(Runtime,TEXT("main_observed_world_tick"),Prior,-1) || Prior>WorldTick))
+    { OutError=TEXT("The Main Territory choice requires its current Ruler and chronology."); return false; }
+
+    // Clear the previous sole-owner cache first, even when its claim no
+    // longer sorts before the destination. SQLite enforces one main per
+    // Ruler at each statement, not just at the end of the transaction.
     TSet<FOGEntityId> Updated;
     for (const auto& Claim:Claims)
     {
-        if (!Effective(Claim,WorldTick)) continue;
-        if (Updated.Contains(Claim.TerritoryId)) continue; Updated.Add(Claim.TerritoryId);
-        bool Found=false; FOGTerritoryRecord Territory;
-        if (!Store.TryReadTerritory(Claim.TerritoryId,Found,Territory,OutError)) return false;
-        if (!Found || Territory.RulerId!=RulerId) continue;
-        const bool Main=Claim.TerritoryId==TerritoryId;
-        if (Territory.bMainTerritory!=Main)
-        { Territory.bMainTerritory=Main; if (!Store.UpsertTerritory(Territory,WorldTick,OutError)) return false; }
+        if (Claim.TerritoryId==TerritoryId || Updated.Contains(Claim.TerritoryId)) continue;
+        Updated.Add(Claim.TerritoryId);
+        FOGTerritoryRecord Other;
+        if (!Store.TryReadTerritory(Claim.TerritoryId,Found,Other,OutError)) return false;
+        if (!Found || Other.RulerId!=RulerId || !Other.bMainTerritory) continue;
+        Other.bMainTerritory=false;
+        if (!Store.UpsertTerritory(Other,WorldTick,OutError)) return false;
     }
-    bool Found=false; TSharedPtr<FJsonObject> Runtime; const auto Id=StableId(TEXT("ruler_sovereignty_runtime"),RulerId.ToString());
-    if (!Load(Store,Id,TEXT("ruler_sovereignty_runtime"),Found,Runtime,OutError)) return false;
-    Runtime->SetStringField(TEXT("ruler_id"),RulerId.ToString()); Runtime->SetStringField(TEXT("main_territory_id"),TerritoryId.ToString());
-    if (!Save(Store,Id,TEXT("ruler_sovereignty_runtime"),WorldTick,Runtime,OutError) ||
+    // A shared holding can be main for either or both Rulers. No personal
+    // selection may alter the other sovereign's view or grant sole control.
+    if (Target.RulerId==RulerId && !Target.bMainTerritory)
+    {
+        Target.bMainTerritory=true;
+        if (!Store.UpsertTerritory(Target,WorldTick,OutError)) return false;
+    }
+    Runtime->SetStringField(TEXT("ruler_id"),RulerId.ToString());
+    Runtime->SetStringField(TEXT("main_territory_id"),TerritoryId.ToString());
+    Runtime->SetStringField(TEXT("main_receipt_id"),RequestId.ToString());
+    PutInteger(Runtime,TEXT("main_observed_world_tick"),WorldTick);
+    if (!Save(Store,RuntimeId,TEXT("ruler_sovereignty_runtime"),WorldTick,Runtime,OutError) ||
         !Emit(Store,RequestId,TEXT("sovereignty.main_territory_changed"),RulerId,WorldTick,Payload,{TerritoryId},OutError)) return false;
     return Transaction.Commit();
 }

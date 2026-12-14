@@ -152,6 +152,8 @@ bool FOGTerritoryControlService::ApplyResolvedOutcome(const FOGEntityId& SourceE
             { Claim=Candidate; ClaimId=Candidate.ClaimId; Existing=true; break; }
     if (Existing && Claim.UpdatedWorldTick>WorldTick)
     { OutError=TEXT("Resolved control cannot predate the current claim state."); return false; }
+    const bool Continuing=Existing && (Effective(Claim,WorldTick) ||
+        (Claim.ControlState==TEXT("displaced") && Claim.bHasReclaimDeadline && WorldTick<=Claim.ReclaimDeadlineWorldTick));
     if (!Existing)
     {
         if (Operation!=TEXT("establish") && Operation!=TEXT("transfer") && Operation!=TEXT("contest"))
@@ -181,7 +183,8 @@ bool FOGTerritoryControlService::ApplyResolvedOutcome(const FOGEntityId& SourceE
         for (const auto& Value:*Displaced)
         {
             FOGEntityId RivalId;
-            if (!FGuid::Parse(Value->AsString(),RivalId.Value) || !Displace(RivalId)) return false;
+            if (!FGuid::Parse(Value->AsString(),RivalId.Value) ||
+                (RivalId==ClaimId && Operation!=TEXT("displace")) || !Displace(RivalId)) return false;
         }
     if (Operation==TEXT("displace"))
     {
@@ -195,7 +198,7 @@ bool FOGTerritoryControlService::ApplyResolvedOutcome(const FOGEntityId& SourceE
             {
                 FOGEntityId PriorId; FOGTerritoryClaimRecord Prior;
                 if (!FGuid::Parse(Value->AsString(),PriorId.Value) || !Store.TryReadTerritoryClaim(PriorId,Found,Prior,OutError)) return false;
-                if (!Found || Prior.TerritoryId!=TerritoryId || !Effective(Prior,WorldTick))
+                if (!Found || PriorId==ClaimId || Prior.TerritoryId!=TerritoryId || !Effective(Prior,WorldTick))
                 { OutError=TEXT("A sovereignty transfer requires the actual previous effective claims."); return false; }
                 Prior.ControlState=TEXT("transferred"); Prior.UpdatedWorldTick=WorldTick;
                 Prior.bHasDisplacedWorldTick=false; Prior.bHasReclaimDeadline=false;
@@ -230,15 +233,18 @@ bool FOGTerritoryControlService::ApplyResolvedOutcome(const FOGEntityId& SourceE
     if (!Read(Claim.StateJson,ClaimState,OutError)) return false;
     ClaimState->SetStringField(TEXT("source_event_id"),SourceEventId.ToString());
     FString Joint;
-    if (Outcome->TryGetStringField(TEXT("co_sovereignty_id"),Joint)) ClaimState->SetStringField(TEXT("co_sovereignty_id"),Joint);
+    if (!Continuing || Operation==TEXT("transfer") || Operation==TEXT("neutralize"))
+        ClaimState->RemoveField(TEXT("co_sovereignty_id"));
+    if (Outcome->HasField(TEXT("co_sovereignty_id")))
+    {
+        if (!Outcome->TryGetStringField(TEXT("co_sovereignty_id"),Joint))
+        { OutError=TEXT("A joint sovereignty must identify its actual agreement."); return false; }
+        if (Joint.TrimStartAndEnd().IsEmpty()) ClaimState->RemoveField(TEXT("co_sovereignty_id"));
+        else ClaimState->SetStringField(TEXT("co_sovereignty_id"),Joint);
+    }
     Claim.StateJson=Write(ClaimState);
     if (!Store.UpsertTerritoryClaim(Claim,Claim.ClaimStartWorldTick,OutError)) return false;
-    FOGTerritoryEffectiveControlResult Control;
-    if (!EvaluateEffectiveControl(TerritoryId,WorldTick,Control,OutError)) return false;
-    Territory.RulerId=Control.EffectiveRulerIds.Num()==1?Control.EffectiveRulerIds[0]:FOGEntityId();
-    Territory.ControlState=Control.EffectiveRulerIds.IsEmpty()?FName(TEXT("neutral")):
-        (Control.bContested?FName(TEXT("contested")):(Control.EffectiveRulerIds.Num()>1?FName(TEXT("co_sovereign")):FName(TEXT("controlled"))));
-    if (!Store.UpsertTerritory(Territory,WorldTick,OutError)) return false;
+    if (!RefreshTerritoryProjection(TerritoryId,WorldTick,OutError)) return false;
     FOGEntityId CaptureCore;
     if (!Id(Outcome,TEXT("capture_core_id"),CaptureCore,false)) { OutError=TEXT("Invalid captured Core identity."); return false; }
     if (CaptureCore.IsValid() && !FOGDomainCoreService(Store).CaptureIntactCore(CaptureCore,RulerId,WorldTick,OutError)) return false;
@@ -281,12 +287,6 @@ bool FOGTerritoryControlService::RefreshReclamationWindows(int64 WorldTick,const
         if (Expired)
         {
             OutAffectedRulers.AddUnique(Claim.RulerId);
-            FOGTerritoryEffectiveControlResult Control;
-            if (!EvaluateEffectiveControl(Claim.TerritoryId,WorldTick,Control,OutError)) return false;
-            Territory.RulerId=Control.EffectiveRulerIds.Num()==1?Control.EffectiveRulerIds[0]:FOGEntityId();
-            Territory.ControlState=Control.EffectiveRulerIds.IsEmpty()?FName(TEXT("neutral")):
-                (Control.bContested?FName(TEXT("contested")):FName(TEXT("controlled")));
-            if (!Store.UpsertTerritory(Territory,WorldTick,OutError)) return false;
             FOGEntityId Report;
             auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("summary"),TEXT("The local-calendar reclamation window expired; sovereign continuity was lost."));
             const FOGEntityId EventId=StableId(TEXT("reclamation_expired_report"),ClaimId.ToString()+TEXT(":")+FString::Printf(TEXT("%lld"),(long long)Claim.DisplacedWorldTick));

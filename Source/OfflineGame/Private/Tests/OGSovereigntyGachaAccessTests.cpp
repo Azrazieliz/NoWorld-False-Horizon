@@ -8,6 +8,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "UI/OGUiViewModelService.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
@@ -188,6 +189,88 @@ FOGGachaBannerDefinition MakeAccessGateBanner()
     Banner.Entries.Add(Entry);
     return Banner;
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGPersonalMainTerritoryTest,
+    "OfflineGame.WorldState.Sovereignty.PersonalDesignationSurvivesJointControlAndNotLoss",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGPersonalMainTerritoryTest::RunTest(const FString&)
+{
+    const FString Directory=MakeSovereigntyTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    const FString Database=FPaths::Combine(Directory,TEXT("main.db"));
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    const auto A=FOGEntityId::NewId(),B=FOGEntityId::NewId();
+    const auto First=FOGEntityId::NewId(),Second=FOGEntityId::NewId(),Shared=FOGEntityId::NewId(),Other=FOGEntityId::NewId();
+    const auto SharedSite=FOGEntityId::NewId();
+    if (!Store.Open(Database,Error) || !PersistRuler(Store,A,Error) || !PersistRuler(Store,B,Error) ||
+        !PersistLocationAndTerritory(Store,FOGEntityId::NewId(),First,A,true,Error) ||
+        !PersistLocationAndTerritory(Store,FOGEntityId::NewId(),Second,B,true,Error) ||
+        !PersistLocationAndTerritory(Store,SharedSite,Shared,{},false,Error) ||
+        !PersistLocationAndTerritory(Store,FOGEntityId::NewId(),Other,A,false,Error)) return false;
+    auto Primary=MakeEffectiveClaim(FOGEntityId::NewId(),First,A,1,10000);
+    auto JointA=MakeEffectiveClaim(FOGEntityId::NewId(),Shared,A,1,10000);
+    auto JointB=MakeEffectiveClaim(FOGEntityId::NewId(),Shared,B,1,10000);
+    auto Separate=MakeEffectiveClaim(FOGEntityId::NewId(),Second,B,1,10000);
+    JointA.StateJson=JointB.StateJson=Separate.StateJson=TEXT("{\"co_sovereignty_id\":\"test:joint\"}");
+    if (!Store.UpsertTerritoryClaim(Primary,1,Error) || !Store.UpsertTerritoryClaim(Separate,1,Error) ||
+        !Store.UpsertTerritoryClaim(MakeEffectiveClaim(FOGEntityId::NewId(),Other,A,1,10000),1,Error) ||
+        !Store.UpsertTerritoryClaim(JointA,1,Error) || !Store.UpsertTerritoryClaim(JointB,1,Error)) return false;
+    FOGSovereigntyService Sovereignty(Store);
+    FOGTerritoryControlService Control(Store);
+    const auto IsMain=[&](const FOGEntityId& Ruler,const FOGEntityId& Expected,int64 Tick)
+    {
+        FOGTerritoryViewModel View;
+        if (!FOGUiViewModelService(Store).BuildTerritory(Ruler,{},View,Error,Tick)) return false;
+        int32 Count=0;
+        for (const auto& Row:View.Territories)
+            if (Row.bMainTerritory)
+            {
+                if (Row.TerritoryId!=Expected) return false;
+                ++Count;
+            }
+        return Count==int32(Expected.IsValid());
+    };
+    bool Secured=false;
+    TestTrue(TEXT("Reciprocal claims secure the shared place"),
+        Control.HasSecuredControlAtLocation(SharedSite,A,Shared,1,Secured,Error) && Secured);
+    const auto Move=FOGEntityId::NewId();
+    TestTrue(TEXT("Replacing the sole-owner cache works in either row order"),
+        Sovereignty.SetMainTerritory(A,Other,Move,2,Error) && IsMain(A,Other,2) &&
+        Sovereignty.SetMainTerritory(A,First,FOGEntityId::NewId(),3,Error) && IsMain(A,First,3));
+    TestTrue(TEXT("Selecting a shared Main Territory does not overwrite the other Ruler"),
+        Sovereignty.SetMainTerritory(A,Shared,FOGEntityId::NewId(),4,Error) &&
+        IsMain(A,Shared,4) && IsMain(B,Second,4));
+    TestTrue(TEXT("An older observation uses the earlier choice, not a future designation"),IsMain(A,First,3));
+    TestTrue(TEXT("Both co-sovereigns may select the same Main Territory"),
+        Sovereignty.SetMainTerritory(B,Shared,FOGEntityId::NewId(),5,Error) && IsMain(A,Shared,5) && IsMain(B,Shared,5));
+    if (!Sovereignty.SetMainTerritory(B,Second,FOGEntityId::NewId(),6,Error) ||
+        !Sovereignty.SetMainTerritory(A,First,FOGEntityId::NewId(),6,Error)) return false;
+    Store.Close();
+    if (!Store.Open(Database,Error)) return false;
+    TestTrue(TEXT("A repeated historical receipt does not reapply an obsolete choice"),
+        Sovereignty.SetMainTerritory(A,Other,Move,7,Error) && IsMain(A,First,7) && IsMain(B,Second,7));
+    if (!Store.UpsertTerritoryClaim(MakeEffectiveClaim(FOGEntityId::NewId(),First,B,8,10000),8,Error)) return false;
+    bool Found=false,Expired=false;
+    FOGTerritoryRecord Changed;
+    TestTrue(TEXT("Displacement preserves only the former Ruler's grace, not a second capital for the new owner"),
+        Control.BeginDisplacement(Primary.ClaimId,9,12,Error) && IsMain(A,First,9) && IsMain(B,Second,9) &&
+        Store.TryReadTerritory(First,Found,Changed,Error) && Found && Changed.RulerId==B && !Changed.bMainTerritory);
+    TestTrue(TEXT("Expiry removes the personal designation and the lost holding from ordinary observation"),
+        Control.ExpireReclamationIfDue(Primary.ClaimId,13,Expired,Error) && Expired && IsMain(A,{},13) && IsMain(B,Second,13));
+    FOGTerritoryViewModel View;
+    TestTrue(TEXT("Lost Territory is not an entitlement to inspect live Domain state"),
+        FOGUiViewModelService(Store).BuildTerritory(A,First,View,Error,13) &&
+        !View.Territories.ContainsByPredicate([&](const auto& Row){return Row.TerritoryId==First;}));
+    FOGLocationTerritoryRecord Overlap;
+    Overlap.LocationId=SharedSite; Overlap.TerritoryId=Second; Overlap.CoverageBps=10000;
+    TestTrue(TEXT("The same agreement name on a foreign overlapping Territory is not reciprocal joint control"),
+        Store.UpsertLocationTerritory(Overlap,Error,14) &&
+        Control.HasSecuredControlAtLocation(SharedSite,A,Shared,14,Secured,Error) && !Secured);
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

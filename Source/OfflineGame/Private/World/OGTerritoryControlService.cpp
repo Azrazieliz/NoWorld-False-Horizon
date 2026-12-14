@@ -81,7 +81,7 @@ bool FOGTerritoryControlService::EvaluateEffectiveControl(
         if (!IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim,WorldTick)) continue;
         TSharedPtr<FJsonObject> State; FString Joint,Ignored;
         if (!OGSovereigntyJson::Read(Claim.StateJson,State,Ignored) ||
-            !State->TryGetStringField(TEXT("co_sovereignty_id"),Joint) || Joint.IsEmpty())
+            !State->TryGetStringField(TEXT("co_sovereignty_id"),Joint) || Joint.TrimStartAndEnd().IsEmpty())
         { bSharedSovereignty=false; break; }
         if (JointIdentity.IsEmpty()) JointIdentity=Joint;
         else if (JointIdentity!=Joint) { bSharedSovereignty=false; break; }
@@ -133,7 +133,7 @@ bool FOGTerritoryControlService::BeginDisplacement(
     }
 
     if (!IsEffectiveState(
-            Claim.ControlState))
+            Claim.ControlState) || !CurrentClaimCanProveAt(Claim,WorldTick))
     {
         OutError =
             TEXT("Only an effectively controlled Territory claim can enter displacement.");
@@ -151,7 +151,8 @@ bool FOGTerritoryControlService::BeginDisplacement(
     Claim.UpdatedWorldTick =
         WorldTick;
 
-    if (!Store.UpsertTerritoryClaim(Claim, Claim.ClaimStartWorldTick, OutError)) return Rollback();
+    if (!Store.UpsertTerritoryClaim(Claim, Claim.ClaimStartWorldTick, OutError) ||
+        !RefreshTerritoryProjection(Claim.TerritoryId,WorldTick,OutError)) return Rollback();
 
     FOGWorldEvent Event;
     Event.EventId = FOGEntityId::NewId();
@@ -236,7 +237,7 @@ bool FOGTerritoryControlService::ReclaimTerritory(
         return false;
     }
 
-    if (WorldTick < Claim.DisplacedWorldTick)
+    if (WorldTick < Claim.DisplacedWorldTick || Claim.UpdatedWorldTick>WorldTick)
     {
         OutError = TEXT("Territory reclamation cannot predate the displacement.");
         return false;
@@ -275,6 +276,7 @@ bool FOGTerritoryControlService::ReclaimTerritory(
         return false;
     }
 
+    if (!RefreshTerritoryProjection(Claim.TerritoryId,WorldTick,OutError)) return false;
     FOGWorldEvent Event;
     Event.EventId = FOGEntityId::NewId();
     Event.EventType =
@@ -367,6 +369,11 @@ bool FOGTerritoryControlService::ExpireReclamationIfDue(
     {
         return true;
     }
+    if (Claim.UpdatedWorldTick>WorldTick)
+    {
+        OutError=TEXT("Reclamation cannot expire before the latest claim observation.");
+        return false;
+    }
 
     Claim.ControlState =
         FName(TEXT("lost"));
@@ -381,6 +388,7 @@ bool FOGTerritoryControlService::ExpireReclamationIfDue(
         return false;
     }
 
+    if (!RefreshTerritoryProjection(Claim.TerritoryId,WorldTick,OutError)) return false;
     FOGWorldEvent Event;
     Event.EventId = FOGEntityId::NewId();
     Event.EventType =
@@ -438,13 +446,16 @@ bool FOGTerritoryControlService::HasSecuredControlAtLocation(
     TArray<FOGTerritoryClaimRecord> Claims;
     if (!ListActiveClaimsForLocation(LocationId, Claims, OutError, WorldTick)) return false;
     bool bHasOwnedClaim = false;
-    TSet<FString> JointSovereignties;
+    TMap<FOGEntityId,TSet<FString>> JointByTerritory;
+    TSet<FOGEntityId> Unshared;
     for (const auto& Claim:Claims)
     {
         if (Claim.RulerId!=RulerId || !IsEffectiveState(Claim.ControlState) || !CurrentClaimCanProveAt(Claim,WorldTick)) continue;
         TSharedPtr<FJsonObject> State; FString Joint,Ignored;
-        if (OGSovereigntyJson::Read(Claim.StateJson,State,Ignored) && State->TryGetStringField(TEXT("co_sovereignty_id"),Joint) && !Joint.IsEmpty())
-            JointSovereignties.Add(Joint);
+        auto& JointSovereignties=JointByTerritory.FindOrAdd(Claim.TerritoryId);
+        if (OGSovereigntyJson::Read(Claim.StateJson,State,Ignored) && State->TryGetStringField(TEXT("co_sovereignty_id"),Joint) &&
+            !Joint.TrimStartAndEnd().IsEmpty()) JointSovereignties.Add(Joint);
+        else Unshared.Add(Claim.TerritoryId);
     }
     for (const FOGTerritoryClaimRecord& Claim : Claims)
     {
@@ -454,8 +465,12 @@ bool FOGTerritoryControlService::HasSecuredControlAtLocation(
         // irrelevant to the exact place where this action will take effect.
         if (Claim.RulerId != RulerId)
         {
+            // A joint claim has to cover this very Territory. A matching
+            // string on another overlapping holding grants no such right.
+            const auto& JointSovereignties=JointByTerritory.FindOrAdd(Claim.TerritoryId);
             TSharedPtr<FJsonObject> State; FString Joint,Ignored;
-            if (!OGSovereigntyJson::Read(Claim.StateJson,State,Ignored) || !State->TryGetStringField(TEXT("co_sovereignty_id"),Joint) ||
+            if (Unshared.Contains(Claim.TerritoryId) || JointSovereignties.Num()!=1 ||
+                !OGSovereigntyJson::Read(Claim.StateJson,State,Ignored) || !State->TryGetStringField(TEXT("co_sovereignty_id"),Joint) ||
                 !JointSovereignties.Contains(Joint)) return true;
             continue;
         }
@@ -526,23 +541,12 @@ bool FOGTerritoryControlService::FindPreferredEffectiveTerritoryForRuler(
     }
 
     TArray<FOGTerritoryClaimRecord> Claims;
-    if (!Store.ListTerritoryClaimsByRuler(
-            RulerId,
-            Claims,
-            OutError))
-    {
-        return false;
-    }
-
+    FOGEntityId AuthoredMain;
+    if (!ListRetainedHoldings(RulerId,WorldTick,Claims,AuthoredMain,OutError)) return false;
     bool bHaveBest = false;
     bool bBestMain = false;
     int64 BestStart = 0;
     FString BestId;
-    bool bMainStateFound=false; TSharedPtr<FJsonObject> MainState; FOGEntityId AuthoredMain;
-    if (!OGSovereigntyJson::Load(Store,OGSovereigntyJson::StableId(TEXT("ruler_sovereignty_runtime"),RulerId.ToString()),
-        TEXT("ruler_sovereignty_runtime"),bMainStateFound,MainState,OutError) ||
-        !OGSovereigntyJson::Id(MainState,TEXT("main_territory_id"),AuthoredMain,false)) return false;
-
     for (const FOGTerritoryClaimRecord& Claim :
          Claims)
     {
@@ -571,7 +575,7 @@ bool FOGTerritoryControlService::FindPreferredEffectiveTerritoryForRuler(
 
         const FString CandidateId =
             Claim.TerritoryId.ToString();
-        const bool bCandidateMain=AuthoredMain.IsValid()?Claim.TerritoryId==AuthoredMain:Territory.bMainTerritory;
+        const bool bCandidateMain=Claim.TerritoryId==AuthoredMain;
 
         const bool bBetter =
             !bHaveBest ||

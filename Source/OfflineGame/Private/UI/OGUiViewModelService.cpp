@@ -970,17 +970,10 @@ bool FOGUiViewModelService::BuildTerritory(
     };
 
     TArray<FOGTerritoryClaimRecord> Claims;
-    if (!Store.ListTerritoryClaimsByRuler(
-            RulerId,
-            Claims,
-            OutError))
-    {
-        return false;
-    }
-
     TSet<FOGEntityId> Seen;
-    FOGTerritoryControlService TerritoryControl(
-        Store);
+    FOGTerritoryControlService TerritoryControl(Store);
+    FOGEntityId Main;
+    if (!TerritoryControl.ListRetainedHoldings(RulerId,ObservationWorldTick,Claims,Main,OutError)) return false;
 
     for (const FOGTerritoryClaimRecord& Claim :
          Claims)
@@ -1017,8 +1010,7 @@ bool FOGUiViewModelService::BuildTerritory(
             Territory.TerritoryId;
         Summary.RootLocationId =
             Territory.RootLocationId;
-        Summary.bMainTerritory =
-            Territory.bMainTerritory;
+        Summary.bMainTerritory=Main==Territory.TerritoryId;
         Summary.ControlState =
             Claim.ControlState;
 
@@ -1036,7 +1028,9 @@ bool FOGUiViewModelService::BuildTerritory(
 
         bool bDomainFound = false;
         FOGTerritoryDomainStateRecord Domain;
-        if (!Store.TryReadTerritoryDomainState(
+        // A reclamation window preserves personal continuity, not an
+        // entitlement to the current occupier's Domain state.
+        if (Claim.ControlState!=TEXT("displaced") && !Store.TryReadTerritoryDomainState(
                 Territory.TerritoryId,
                 bDomainFound,
                 Domain,
