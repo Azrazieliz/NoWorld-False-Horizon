@@ -202,6 +202,7 @@ struct OFFLINEGAME_API FOGWorldConstructionPlanProgress
     /** Rebuilt from durable progress after recovery; never canonical authority. */
     TSharedPtr<FOGWorldConstructionPlannerCache> Cache;
 };
+struct FOGWorldConstructionReadCursor;
 struct OFFLINEGAME_API FOGWorldConstructionPreparedWork
 {
     FOGEntityId WorkId;
@@ -209,7 +210,11 @@ struct OFFLINEGAME_API FOGWorldConstructionPreparedWork
     FOGWorldConstructionPlanProgress Progress;
     int64 Revision=0,Checkpoint=0;
     int32 RetainedNodes=0;
+    uint64 RetainedTextBytes=0;
     FString AdmissionJson;
+    /** Game-thread-only reader. A partial reopening is never eligible for
+     * worker planning, publication or reuse as an admitted warm frontier. */
+    TSharedPtr<FOGWorldConstructionReadCursor> Reopening;
     TUniquePtr<FOGDefinitionConsumerLease> Consumer;
 };
 
@@ -236,4 +241,9 @@ public:
         const FOGStrategicRuleContext& Context,TArray<FOGEntityId>& Created,FString& Error);
     static bool Read(IOGWorldStore& Store,const FOGEntityId& Request,int64 Tick,
         bool& Found,FOGWorldConstructionSnapshot& Out,FString& Error);
+private:
+    friend class UOGWorldConstructionSubsystem;
+    static bool OpenWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& Work,
+        int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error,FOGWorldConstructionPreparedWork* Warm);
+    static bool RestorePage(IOGWorldStore& Store,int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error);
 };

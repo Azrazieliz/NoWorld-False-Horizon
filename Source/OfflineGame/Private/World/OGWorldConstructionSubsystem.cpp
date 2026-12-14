@@ -112,6 +112,23 @@ void UOGWorldConstructionSubsystem::BeginSlice()
 {
     if (!Running || Running->Future.IsValid() || *Running->Cancelled || bBackground || bPaused ||
         bDeviceHold || MaximumNodesPerSlice<=0) return;
+    if (Running->Work.Reopening)
+    {
+        // A retained page and its immutable receipt are one indivisible
+        // recovery unit. Never replay a large atlas in a single frame.
+        auto* C=Core.Get();
+        if (!C || !BoundStore || C->GetWorldStore()!=BoundStore || Running->Generation!=Generation ||
+            !FOGWorldConstructionService::RestorePage(*BoundStore,C->GetCanonicalWorldTick(),Running->Work,TechnicalStatus))
+        { Running.Reset(); return; }
+        if (Running->Work.Reopening) return;
+    }
+    if (!Running->Input)
+    {
+        // Keep only the request on the owning thread during planning. The
+        // worker consumes one immutable copy of the value-only grammar.
+        Running->Input=MakeShared<const FOGWorldConstructionPlanInput,ESPMode::ThreadSafe>(MoveTemp(Running->Work.Input));
+        Running->Work.Input.Request=Running->Input->Request;
+    }
     const auto Input=Running->Input; const auto Cancelled=Running->Cancelled;
     auto Progress=MoveTemp(Running->Work.Progress);
     const int32 Budget=bConserve?FMath::Max(1,MaximumNodesPerSlice/2):MaximumNodesPerSlice;
@@ -183,9 +200,8 @@ void UOGWorldConstructionSubsystem::Tick(float)
         if (Status==TEXT("completed") || Status==TEXT("failed")) continue;
         AttemptEpoch.Add(WorkId,ContextEpoch);
         auto Candidate=MakeShared<FOGRunningWorldConstruction>();
-        if (!FOGWorldConstructionService::PrepareWork(*Store,C->GetOptionalPackageHost(),WorkId,C->GetCanonicalWorldTick(),Candidate->Work,TechnicalStatus)) continue;
+        if (!FOGWorldConstructionService::OpenWork(*Store,C->GetOptionalPackageHost(),WorkId,C->GetCanonicalWorldTick(),Candidate->Work,TechnicalStatus,nullptr)) continue;
         Candidate->Generation=Generation;
-        Candidate->Input=MakeShared<const FOGWorldConstructionPlanInput,ESPMode::ThreadSafe>(Candidate->Work.Input);
         Running=MoveTemp(Candidate); BeginSlice(); return;
     }
     Cursor=Next;

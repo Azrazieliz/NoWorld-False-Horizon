@@ -70,6 +70,8 @@ public:
     virtual bool TryReadLocation(const FOGEntityId&, bool&, FOGLocationRecord&, FString&) const override;
     virtual bool UpsertWorldPresence(const FOGWorldPresenceRecord&, FString&) override;
     virtual bool TryReadWorldPresence(const FOGEntityId&, bool&, FOGWorldPresenceRecord&, FString&) const override;
+    virtual bool ListPresentEntityIdsPage(const FOGEntityId&,FName,const FOGEntityId&,int32,
+        TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool UpsertKnowledgeFact(const FOGKnowledgeFactRecord&, FString&) override;
     virtual bool TryReadKnowledgeFact(const FOGEntityId&, FName, const FOGEntityId&, bool&, FOGKnowledgeFactRecord&, FString&) const override;
     virtual bool ListKnowledgeFactsByOwner(

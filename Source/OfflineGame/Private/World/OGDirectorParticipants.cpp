@@ -120,7 +120,7 @@ bool Assess(IOGWorldStore& Store,const FRole& Role,const FOGEntityId& Candidate,
 
 // Walk one complete rotation of the existing UUID keyset. A seed changes
 // tie order only. It never gives an ineligible individual a chance to act.
-bool VisitCandidates(IOGWorldStore& Store,const FRole& Role,int64 Seed,
+bool VisitCandidates(IOGWorldStore& Store,const FOGEntityId& Location,const FRole& Role,int64 Seed,
     TFunctionRef<bool(const FOGEntityId&,bool&)> Visit,FString& Error)
 {
     const auto Key=FString(Algorithm)+TEXT(":")+LexToString(Seed)+TEXT(":")+Role.Name;
@@ -134,7 +134,7 @@ bool VisitCandidates(IOGWorldStore& Store,const FRole& Role,int64 Seed,
         for (;;)
         {
             TArray<FOGEntityId> Page; FOGEntityId Next;
-            if (!Store.ListEntityIdsByKindPage(Kind,After,128,Page,Next,Error)) return false;
+            if (!Store.ListPresentEntityIdsPage(Location,Kind,After,128,Page,Next,Error)) return false;
             for (const auto& Person:Page)
             {
                 if (Pass==1 && Person.ToString()>Pivot.ToString()) return true;
@@ -167,7 +167,7 @@ bool Assign(IOGWorldStore& Store,const FPlan& Plan,const FOGStrategicRuleContext
         for (int32 Index=0;Index<Queue.Num() && FreeFor==INDEX_NONE;++Index)
         {
             const int32 Slot=Queue[Index];
-            if (!VisitCandidates(Store,Plan.Roles[Slot],Seed,[&](const FOGEntityId& Candidate,bool& More)
+            if (!VisitCandidates(Store,C.LocationId,Plan.Roles[Slot],Seed,[&](const FOGEntityId& Candidate,bool& More)
             {
                 const int32* Taken=Occupied.Find(Candidate);
                 if (Taken && Parent.Contains(*Taken)) return true;

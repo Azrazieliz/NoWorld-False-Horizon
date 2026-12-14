@@ -341,8 +341,24 @@ bool FOGWorldConstructionService::Construct(IOGWorldStore& Store,FOGOptionalPack
     Created.Add(WorkId); return true;
 }
 
+struct FOGWorldConstructionReadCursor
+{
+    TSet<FOGEntityId> Seen;
+    FString ProgressProof;
+    int64 ReadPages=0;
+};
+
 bool FOGWorldConstructionService::PrepareWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
     const FOGEntityId& WorkId,int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error)
+{
+    if (!OpenWork(Store,Host,WorkId,Tick,Out,Error,nullptr)) return false;
+    while (Out.Reopening) if (!RestorePage(Store,Tick,Out,Error)) return false;
+    return true;
+}
+
+bool FOGWorldConstructionService::OpenWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
+    const FOGEntityId& WorkId,int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error,
+    FOGWorldConstructionPreparedWork* Warm)
 {
     Out={}; Error.Reset(); bool Found=false; FName Kind; FString Text; int64 Revision=0;
     if (!IsInGameThread() || Store.IsWriteTransactionActive() || Tick<0 ||
@@ -373,8 +389,44 @@ bool FOGWorldConstructionService::PrepareWork(IOGWorldStore& Store,FOGOptionalPa
     { Error=TEXT("Geographic work has an invalid durable planning cursor."); return false; }
     Out.Progress.Layer=static_cast<int32>(Layer); Out.Progress.Parent=static_cast<int32>(Parent);
     Out.Progress.Ordinal=static_cast<int32>(Ordinal); Out.Progress.ParentStart=static_cast<int32>(Start);
-    TSet<FOGEntityId> Seen; Seen.Add(Request.ParentLocationId);
-    for (int64 Page=1;Page<=Checkpoint;++Page)
+    Out.WorkId=WorkId; Out.Revision=Revision; Out.Checkpoint=Checkpoint; Out.RetainedNodes=static_cast<int32>(Count);
+    Out.AdmissionJson=Write(Admission);
+    if (Checkpoint==0)
+    {
+        if (Count!=0 || Layer!=0 || Parent!=0 || Start!=0 || Ordinal!=0 || Out.Progress.bComplete || Status!=TEXT("pending"))
+        { Error=TEXT("A new geographic request cannot start from an unreceipted frontier."); return false; }
+        return true;
+    }
+    if ((Status==TEXT("deferred"))!=Out.Progress.bComplete || Status==TEXT("pending"))
+    { Error=TEXT("The saved planning status and completed frontier disagree."); return false; }
+    const auto Proof=Write(*Progress);
+    // Only the same live Store generation can supply a warm, already
+    // committed value copy. Neither the old lease nor its source is reused.
+    if (Warm && !Warm->Reopening && Warm->WorkId==WorkId && Warm->Revision==Revision &&
+        Warm->AdmissionJson==Out.AdmissionJson && Warm->Checkpoint==Checkpoint && Warm->RetainedNodes==Count &&
+        Warm->Progress.Nodes.Num()==Count && Warm->Progress.Anchors.Num()==Count &&
+        Warm->Progress.ParentLocalPositions.Num()==Count && Write(ProgressEvidence(Warm->Progress,Checkpoint))==Proof)
+    {
+        Out.Progress=MoveTemp(Warm->Progress); Out.RetainedTextBytes=Warm->RetainedTextBytes;
+        return true;
+    }
+    Out.Reopening=MakeShared<FOGWorldConstructionReadCursor>();
+    Out.Reopening->ProgressProof=Proof;
+    Out.Reopening->Seen.Add(Request.ParentLocationId);
+    return true;
+}
+
+bool FOGWorldConstructionService::RestorePage(IOGWorldStore& Store,int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error)
+{
+    bool Found=false; FName Kind; FString Text; int64 Revision=0;
+    if (!IsInGameThread() || Store.IsWriteTransactionActive() || Tick<0 || !Out.Reopening ||
+        !Out.Consumer || !Out.Consumer->ValidateResidency(Error) ||
+        !Store.TryReadEntity(Out.WorkId,Found,Kind,Text,Revision,Error) || !Found ||
+        Kind!=TEXT("world_construction_work") || Revision!=Out.Revision || Out.Reopening->ReadPages>=Out.Checkpoint)
+    { if (Error.IsEmpty()) Error=TEXT("The geographic continuation changed during recovery."); return false; }
+    const auto WorkId=Out.WorkId;
+    const int64 Checkpoint=Out.Checkpoint,Page=Out.Reopening->ReadPages+1;
+    auto& Seen=Out.Reopening->Seen;
     {
         TSharedPtr<FJsonObject> SavedPage; const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
         int64 Begin=0,Index=0; FOGEntityId PageWork;
@@ -391,7 +443,7 @@ bool FOGWorldConstructionService::PrepareWork(IOGWorldStore& Store,FOGOptionalPa
         if (Page==Checkpoint)
         {
             const TSharedPtr<FJsonObject>* PageProgress=nullptr;
-            if (!SavedPage->TryGetObjectField(TEXT("progress"),PageProgress) || !PageProgress || Write(*PageProgress)!=Write(*Progress))
+            if (!SavedPage->TryGetObjectField(TEXT("progress"),PageProgress) || !PageProgress || Write(*PageProgress)!=Out.Reopening->ProgressProof)
             { Error=TEXT("Geographic cursor differs from its latest immutable planning receipt."); return false; }
         }
         for (const auto& Value:*Rows)
@@ -410,20 +462,24 @@ bool FOGWorldConstructionService::PrepareWork(IOGWorldStore& Store,FOGOptionalPa
                     !FMath::IsFinite(Coordinates[I]) || ExactCoordinate(Coordinates[I])!=V)
                 { Error=TEXT("Geographic continuation lost an exact parent-local coordinate."); return false; }
             }
+            if (Out.Progress.Nodes.Num()>=Out.RetainedNodes)
+            { Error=TEXT("The planning page exceeds its retained node count."); return false; }
+            Out.RetainedTextBytes+=Node.TerrainObservationJson.GetAllocatedSize();
             Seen.Add(Node.LocationId); Out.Progress.Nodes.Add(MoveTemp(Node)); Out.Progress.Anchors.Add(static_cast<int32>(Anchor));
             Out.Progress.ParentLocalPositions.Add(FVector(Coordinates[0],Coordinates[1],Coordinates[2]));
         }
     }
-    if (Out.Progress.Nodes.Num()!=Count) { Error=TEXT("Geographic continuation differs from its retained node count."); return false; }
-    Out.WorkId=WorkId; Out.Revision=Revision; Out.Checkpoint=Checkpoint; Out.RetainedNodes=static_cast<int32>(Count);
-    Out.AdmissionJson=Write(Admission); return true;
+    Out.Reopening->ReadPages=Page;
+    if (Page<Checkpoint) return true;
+    if (Out.Progress.Nodes.Num()!=Out.RetainedNodes) { Error=TEXT("Geographic continuation differs from its retained node count."); return false; }
+    Out.Reopening.Reset(); return true;
 }
 
 bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
     FOGWorldConstructionPreparedWork& Work,int64 Tick,const FString& PlanningFailure,bool& Published,FString& Error)
 {
     Published=false; Error.Reset(); bool Found=false; FName Kind; FString Text; int64 Revision=0;
-    if (!IsInGameThread() || !Store.IsWriteTransactionActive() || Tick<0 || !Work.WorkId.IsValid() ||
+    if (!IsInGameThread() || !Store.IsWriteTransactionActive() || Tick<0 || !Work.WorkId.IsValid() || Work.Reopening ||
         !Store.TryReadEntity(Work.WorkId,Found,Kind,Text,Revision,Error) || !Found || Kind!=TEXT("world_construction_work") ||
         Revision!=Work.Revision)
     { if (Error.IsEmpty()) Error=TEXT("Geographic continuation no longer owns its original work revision."); return false; }
@@ -625,6 +681,8 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
     }
     if (!Save(Store,Work.WorkId,TEXT("world_construction_work"),Tick,State,Error) || !Transaction.Commit())
     { Published=false; return false; }
+    for (int32 I=Work.RetainedNodes;I<Work.Progress.Nodes.Num();++I)
+        Work.RetainedTextBytes+=Work.Progress.Nodes[I].TerrainObservationJson.GetAllocatedSize();
     ++Work.Revision; Work.Checkpoint=NextCheckpoint; Work.RetainedNodes=Work.Progress.Nodes.Num();
     return true;
 }

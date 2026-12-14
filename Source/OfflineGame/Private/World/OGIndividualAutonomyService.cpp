@@ -280,12 +280,14 @@ bool VisitTargets(IOGWorldStore& Store,const FOGIndividualActionChoice& Choice,c
         do
         {
             TArray<FOGEntityId> Page; FOGEntityId Next;
-            if (!Store.ListEntityIdsByKindPage(Choice.TargetEntityKind,After,PageSize,Page,Next,Error)) return false;
+            if (!Store.ListPresentEntityIdsPage(Context.LocationId,Choice.TargetEntityKind,After,PageSize,Page,Next,Error)) return false;
             for (const auto& Entity:Page)
             {
                 bool Found=false; FOGWorldPresenceRecord Presence;
                 if (!Store.TryReadWorldPresence(Entity,Found,Presence,Error)) return false;
-                if (Found && Presence.UpdatedWorldTick<=Context.WorldTick && Presence.LocationId==Context.LocationId && !Visit(Entity)) return false;
+                if (Found && Presence.EntityId==Entity && Presence.UpdatedWorldTick>=0 &&
+                    Presence.UpdatedWorldTick<=Context.WorldTick && !Presence.LocalPosition.ContainsNaN() &&
+                    Presence.LocationId==Context.LocationId && !Visit(Entity)) return false;
             }
             if (Next.IsValid() && (Page.IsEmpty() || Next!=Page.Last() || (After.IsValid() && Next.ToString()<=After.ToString())))
             { Error=TEXT("Nearby individual target discovery did not advance."); return false; }

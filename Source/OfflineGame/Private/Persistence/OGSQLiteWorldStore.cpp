@@ -1066,6 +1066,7 @@ bool FOGSQLiteWorldStore::OpenInternal(
     }
     if (!EnsureMigrationTable(OutError) ||
         !ApplyMigrations(OutError) ||
+        !ExecuteSql(TEXT("CREATE INDEX IF NOT EXISTS idx_presence_local_keyset ON world_presence(location_entity_id,entity_id);"),OutError) ||
         !ExecuteSql(TEXT("CREATE INDEX IF NOT EXISTS idx_entities_kind_keyset ON entities(kind COLLATE NOCASE,id);"),OutError) ||
         !EnsureShipmentDependencyIndexes(OutError) || !EnsurePopulationDependencyIndexes(OutError) ||
         !EnsureExplorationContactIndexes(OutError) ||

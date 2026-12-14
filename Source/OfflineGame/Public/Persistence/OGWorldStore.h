@@ -182,6 +182,39 @@ public:
     virtual bool TryReadLocation(const FOGEntityId&, bool&, FOGLocationRecord&, FString&) const = 0;
     virtual bool UpsertWorldPresence(const FOGWorldPresenceRecord&, FString&) = 0;
     virtual bool TryReadWorldPresence(const FOGEntityId&, bool&, FOGWorldPresenceRecord&, FString&) const = 0;
+    /** Location-scoped UUID keyset. A returned address is not proof of
+     * perception, historic presence, availability, role, or commandability.
+     * Consumers must reopen current presence and their own authority. */
+    virtual bool ListPresentEntityIdsPage(const FOGEntityId& Location,FName Kind,
+        const FOGEntityId& After,int32 Limit,TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+    {
+        Out.Reset(); Next={}; Error.Reset();
+        if (!Location.IsValid() || Kind.IsNone() || Limit<=0)
+        { Error=TEXT("Local presence discovery needs a valid location, entity kind and page size."); return false; }
+        FOGEntityId Cursor=After;
+        do
+        {
+            TArray<FOGEntityId> Page; FOGEntityId Following;
+            if (!ListEntityIdsByKindPage(Kind,Cursor,FMath::Min(Limit,128),Page,Following,Error))
+            { Out.Reset(); return false; }
+            if (Following.IsValid() && (Page.IsEmpty() || Page.Last()!=Following ||
+                (Cursor.IsValid() && Following.ToString()<=Cursor.ToString())))
+            { Error=TEXT("A local entity cursor did not advance."); Out.Reset(); return false; }
+            for (const auto& Entity:Page)
+            {
+                bool Found=false; FOGWorldPresenceRecord Presence;
+                if (!TryReadWorldPresence(Entity,Found,Presence,Error)) { Out.Reset(); return false; }
+                if (!Found) continue;
+                if (Presence.EntityId!=Entity)
+                { Error=TEXT("A local presence belongs to a different entity."); Out.Reset(); return false; }
+                if (Presence.LocationId!=Location) continue;
+                Out.Add(Entity);
+                if (Out.Num()==Limit) { Next=Entity; return true; }
+            }
+            Cursor=Following;
+        } while (Cursor.IsValid());
+        return true;
+    }
     virtual bool UpsertKnowledgeFact(const FOGKnowledgeFactRecord&, FString&) = 0;
     virtual bool TryReadKnowledgeFact(const FOGEntityId&, FName, const FOGEntityId&, bool&, FOGKnowledgeFactRecord&, FString&) const = 0;
     virtual bool ListKnowledgeFactsByOwner(
