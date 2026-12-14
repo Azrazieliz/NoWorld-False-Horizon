@@ -12,6 +12,7 @@
 #include "Intelligence/OGIntelligenceDomainConceptContext.h"
 #include "World/OGDomainConceptSynthesis.h"
 #include "World/OGIndividualAutonomyService.h"
+#include "World/OGEcologySourceState.h"
 #include "World/OGSharedWorldStateService.h"
 #include "Progression/OGCharacterAdvancementService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
@@ -79,6 +80,8 @@ bool Read(IOGWorldStore& Store,const FOGEntityId& Id,FName Wanted,FObject& State
     if (!Found || Kind!=Wanted) { Error=TEXT("Intelligence work lost its canonical identity."); return false; }
     return Parse(Text,State,Error);
 }
+#include "OGEcologyPerspective.inl"
+
 bool IssuedOutcome(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event)
 {
     return D.Perspective==EOGIntelligencePerspective::Individual &&
@@ -551,6 +554,16 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         Out->SetStringField(TEXT("location_id"),Presence.LocationId.ToString());
         Out->SetStringField(TEXT("presence_tick"),LexToString(Presence.UpdatedWorldTick));
         Out->SetStringField(TEXT("movement_context"),Presence.MovementContext.ToString());
+    }
+    if (EcologyPerspective::Handles(D,Event))
+    {
+        EcologyPerspective::FResolution Sites;
+        if (!EcologyPerspective::Read(Store,Event,Tick,Sites,Error)) return false;
+        const auto* Current=Sites.Find(Perspective);
+        if (!Current)
+        { Error=TEXT("The intelligence perspective no longer has its required canonical identity."); return false; }
+        Out->SetStringField(TEXT("location_id"),Perspective.ToString());
+        Out->SetArrayField(TEXT("affected_populations"),*Current);
     }
     TArray<FOGKnowledgeFactRecord> Facts;
     FOGEntityId ActionActor; FObject OwnResult;
@@ -1054,6 +1067,14 @@ bool FOGIntelligenceService::Ingest(int64 Tick,int32 MaximumEvents,FString& Erro
                 FOGEntityId Actor; FObject Feedback;
                 if (!ActionPrincipal(Store,Event,Tick,Actor,Feedback,Error)) return false;
                 if (Actor.IsValid()) Perspectives.Add(Actor);
+            }
+            else if (EcologyPerspective::Handles(*Definition,Event))
+            {
+                EcologyPerspective::FResolution Sites;
+                if (!EcologyPerspective::Read(Store,Event,Tick,Sites,Error)) return false;
+                if (Perspectives.IsEmpty()) Sites.GetKeys(Perspectives);
+                else Perspectives.RemoveAll([&](const auto& Site){return !Sites.Contains(Site);});
+                Perspectives.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
             }
             else if (IssuedOutcome(*Definition,Event))
             {

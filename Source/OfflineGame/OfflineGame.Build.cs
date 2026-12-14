@@ -37,6 +37,7 @@ public class OfflineGame : ModuleRules
             "ApplicationCore",
             "AssetRegistry",
             "EngineSettings",
+            "ImageWrapper",
             "InputCore",
             "Json",
             "JsonUtilities",

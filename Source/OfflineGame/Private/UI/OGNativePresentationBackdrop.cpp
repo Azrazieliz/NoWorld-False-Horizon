@@ -277,7 +277,13 @@ void AOGNativePresentationStage::EndPlay(const EEndPlayReason::Type Reason)
 
 void UOGNativePresentationBackdrop::Configure(FName InPurpose)
 {
-    if (Purpose != InPurpose) { Purpose = InPurpose; bRefreshPending = true; }
+    if (Purpose != InPurpose)
+    {
+        ReleaseTitlePlate();
+        ReleaseScene();
+        Purpose = InPurpose;
+        bRefreshPending = true;
+    }
 }
 
 void UOGNativePresentationBackdrop::NativeOnInitialized()
@@ -315,6 +321,7 @@ void UOGNativePresentationBackdrop::NativeDestruct()
     FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(ProfileHandle);
     if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.Remove(RuntimeReleaseHandle);
     DefinitionsHandle.Reset(); ProfileHandle.Reset(); RuntimeReleaseHandle.Reset();
+    ReleaseTitlePlate();
     ReleaseScene(); Core.Reset();
     Super::NativeDestruct();
 }
@@ -342,7 +349,8 @@ void UOGNativePresentationBackdrop::ApplyProfile(const FOGPlayerProfileSettings&
     }
     bPrivacy = Profile.bSfwPresentation;
     bReducedMotion = Profile.bReducedMotion;
-    if (bReducedMotion) Phase = 0.f;
+    if (bReducedMotion) { Phase = 0.f; if (TitlePlate) PlateReveal = 1.f; }
+    if (auto Cached = GetCachedWidget()) Cached->Invalidate(EInvalidateWidgetReason::Paint);
     if (Stage) Stage->SetPresentationActive(bActive, bReducedMotion);
 }
 
@@ -425,6 +433,7 @@ void UOGNativePresentationBackdrop::CompleteLoad(uint64 Expected)
     }
     SceneImage->SetOpacity(1.f);
     LoadState = EOGNativePresentationLoadState::Ready;
+    ReleaseTitlePlate();
     // Keep the handle as a residency reference until components and brushes are released.
 }
 
@@ -451,23 +460,33 @@ void UOGNativePresentationBackdrop::NativeTick(const FGeometry& Geometry, float 
     if (Source && !Source->ValidateResidency(Error)) { RecordFailure(Error); return; }
     if (Stage && Geometry.GetLocalSize().Y > UE_SMALL_NUMBER)
         Stage->SetViewportAspect(Geometry.GetLocalSize().X / Geometry.GetLocalSize().Y);
+    if (bActive && Purpose == TEXT("title") && LoadState != EOGNativePresentationLoadState::Ready && !bPlateRequested)
+        PrepareTitlePlate();
     if (bActive && !bReducedMotion && FMath::IsFinite(Delta) && Delta > 0.f)
+    {
         Phase = FMath::Fmod(Phase + Delta * .10f, 2.f * PI);
-    if (auto Cached = GetCachedWidget(); Cached.IsValid()) Cached->Invalidate(EInvalidateWidgetReason::Paint);
+        if (TitlePlate) PlateReveal = FMath::Min(1.f, PlateReveal + Delta * 2.7f);
+        if (auto Cached = GetCachedWidget()) Cached->Invalidate(EInvalidateWidgetReason::Paint);
+    }
 }
 
 int32 UOGNativePresentationBackdrop::NativePaint(const FPaintArgs& Args, const FGeometry& Geometry,
     const FSlateRect& Clip, FSlateWindowElementList& Elements, int32 Layer, const FWidgetStyle& Style, bool Enabled) const
 {
     const FVector2D Size = Geometry.GetLocalSize();
+    // Slate has already drawn the UImage child for installed presentations. Never
+    // cover the active scene with the opaque neutral underlay or a second image.
+    if (LoadState == EOGNativePresentationLoadState::Ready)
+        return Super::NativePaint(Args, Geometry, Clip, Elements, Layer, Style, Enabled);
     TArray<FSlateGradientStop> Stops;
     Stops.Emplace(FVector2D(0,0), FLinearColor(.025f,.03f,.045f,1));
     Stops.Emplace(FVector2D(0,Size.Y), FLinearColor(.004f,.006f,.012f,1));
     FSlateDrawElement::MakeGradient(Elements, Layer, Geometry.ToPaintGeometry(), Stops, Orient_Vertical);
     const int32 ChildLayer = Super::NativePaint(Args, Geometry, Clip, Elements, Layer+1, Style, Enabled);
-    // A reusable native dimensional motif, not invented scenery or a copied title image.
-    const bool bImage = LoadState == EOGNativePresentationLoadState::Ready;
-    const float Alpha = bImage ? .075f : .23f;
+    if (TitlePlate && Purpose == TEXT("title"))
+        return PaintTitlePlate(Geometry, Elements, ChildLayer + 1, Style.GetColorAndOpacityTint().A);
+    // Usable even while the plate is absent or streaming.
+    const float Alpha = .23f;
     const FVector2D Center(Size.X*.5f, Size.Y*.40f);
     const float Radius = FMath::Min(Size.X*.46f, Size.Y*.31f);
     for (int32 Ring=0; Ring<3; ++Ring)

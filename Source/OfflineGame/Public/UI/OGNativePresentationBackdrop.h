@@ -129,6 +129,14 @@ protected:
         FSlateWindowElementList&, int32, const FWidgetStyle&, bool) const override;
 private:
     void RefreshDefinition();
+    // Bundled art is not registry content and never participates in scene readiness.
+    void PrepareTitlePlate();
+    void ReleaseTitlePlate();
+    int32 PaintTitlePlate(const FGeometry& Geometry, FSlateWindowElementList& Elements, int32 Layer, float Opacity) const;
+    UPROPERTY(Transient) TObjectPtr<UTexture2D> TitlePlate;
+    uint64 TitlePlateGeneration = 0;
+    bool bPlateRequested = false;
+    float PlateReveal = 0.f;
     void CompleteLoad(uint64 ExpectedGeneration);
     void ReleaseScene();
     void HandleRuntimeRelease();
