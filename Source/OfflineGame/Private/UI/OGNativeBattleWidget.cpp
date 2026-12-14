@@ -17,7 +17,8 @@
 #include "Combat/OGTurnContactActionComponent.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
-#include "EngineUtils.h"
+#include "UObject/UObjectIterator.h"
+#include "Engine/World.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Blueprint/WidgetTree.h"
@@ -60,6 +61,44 @@ float HealthFraction(const FOGLargeNumber& Current,const FOGLargeNumber& Maximum
 }
 const FLinearColor Gold(.82f,.73f,.57f,1);
 const FLinearColor Pale(.93f,.91f,.95f,1);
+// A short-lived projection of the engine's typed component collection. No
+// independent actor registry and no retained reservation can authorize input.
+struct FOGVisibleBattleBodies
+{
+    TMap<FOGEntityId,TWeakObjectPtr<UOGCanonicalCombatActorBindingComponent>> Claims;
+    TSet<FOGEntityId> Ambiguous;
+    TWeakObjectPtr<UWorld> World;
+    FOGEntityId Battle;
+
+    void Gather(UWorld* Current,const FOGEntityId& Id)
+    {
+        if (!Current || !IsInGameThread() || !Id.IsValid()) return;
+        World=Current; Battle=Id;
+        for (TObjectIterator<UOGCanonicalCombatActorBindingComponent> It;It;++It)
+        {
+            auto* Link=*It;
+            if (!IsValid(Link) || Link->IsTemplate() || Link->GetWorld()!=Current ||
+                Link->GetBoundBattleId()!=Id || !Link->GetBoundUnitId().IsValid()) continue;
+            const auto Unit=Link->GetBoundUnitId();
+            // A duplicate reservation is not resolved by iterator order, even
+            // when one of the two is just now becoming visible.
+            if (Claims.Contains(Unit)) Ambiguous.Add(Unit);
+            else Claims.Add(Unit,Link);
+        }
+    }
+
+    AActor* CurrentBody(const FOGEntityId& Id) const
+    {
+        const auto* Claim=Claims.Find(Id);
+        auto* Link=Claim?Claim->Get():nullptr;
+        auto* Actor=Link?Link->GetOwner():nullptr;
+        if (!World.IsValid() || Ambiguous.Contains(Id) || !Link || !Link->IsRegistered() ||
+            !IsValid(Actor) || Actor->IsActorBeingDestroyed() || Actor->IsHidden() ||
+            Actor->GetWorld()!=World.Get() || !Link->IsBoundTo(Battle,Id) ||
+            !Link->IsCurrentPhysicalBodyFor(Battle,Id)) return nullptr;
+        return Actor;
+    }
+};
 }
 void UOGNativeBattleButton::Invoke() { if (Screen && GetIsEnabled()) Screen->ActivatePresented(*this); }
 bool UOGNativeBattleWidget::IsForCharacter(const AOGWorldPrototypeCharacter* InCharacter) const { return Character.Get()==InCharacter; }
@@ -478,7 +517,11 @@ void UOGNativeBattleWidget::Refresh()
         if (Outcome.BattleId!=State.BattleId || !Outcome.CompletionEventId.IsValid() || DismissedResultReceipt==Outcome.CompletionEventId)
         { SetVisibility(ESlateVisibility::Collapsed); return; }
         SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-        const FString ResultKey=TEXT("result|")+Outcome.CompletionEventId.ToString()+FString::Printf(TEXT("|%d|%d"),FMath::RoundToInt(ViewWidth),FMath::RoundToInt(ViewHeight))+LastActionMessage;
+        PresentedResultBattle=State.BattleId;
+        PresentedResultReceipt=Outcome.CompletionEventId;
+        const FString ResultKey=TEXT("result|")+State.BattleId.ToString()+TEXT("|")+
+            Outcome.CompletionEventId.ToString()+FString::Printf(TEXT("|%d|%d"),FMath::RoundToInt(ViewWidth),
+                FMath::RoundToInt(ViewHeight))+LastActionMessage;
         if (Signature==ResultKey) return;
         Signature=ResultKey; LiveButtons.Reset(); Targets->ClearChildren(); Commands->ClearChildren();
         Heading->SetText(FText::FromString(!Outcome.bHasPlayerTeam?TEXT("ENCOUNTER COMPLETE"):Outcome.bVictory?TEXT("VICTORY"):TEXT("DEFEAT")));
@@ -518,22 +561,7 @@ void UOGNativeBattleWidget::Refresh()
                 FString Error;
                 if (!Core->TryIsPlayerBattleParticipant(Unit.UnitEntityId, bOwned, Error) || !bOwned) continue;
                 OwnedResultUnits.Add(Unit.UnitEntityId);
-                FString Name = Unit.UnitEntityId == Session->BoundRulerId ? TEXT("Ruler") : TEXT("Manifestation");
-                const auto* Identity = Session->OwnedRoster.FindByPredicate(
-                    [&](const auto& Row) { return Row.IdentityId == Unit.IdentityId; });
-                if (Identity && Unit.UnitEntityId != Session->BoundRulerId)
-                {
-                    if (!Identity->DisplayNameKey.IsEmpty()) Name = Identity->DisplayNameKey;
-                    const int32 CopyIndex = Identity->Manifestations.IndexOfByPredicate(
-                        [&](const auto& Row) { return Row.ManifestationId == Unit.UnitEntityId; });
-                    if (Identity->Manifestations.IsValidIndex(CopyIndex))
-                    {
-                        const FString& Build = Identity->Manifestations[CopyIndex].BuildLabel;
-                        if (!Build.IsEmpty()) Name += TEXT(" · ") + Build;
-                        else if (Identity->ManifestationCount > 1)
-                            Name += FString::Printf(TEXT(" · %d"), CopyIndex + 1);
-                    }
-                }
+                const FString Name=OwnedCombatantName(Unit,*Session);
                 const auto Totals = Battle->GetLog().GetContribution(Unit.UnitEntityId);
                 AddResultLine(FString::Printf(TEXT("%s\nDamage %s   ·   Over time %s   ·   Healing %s"),
                     *Name, *FOGUiNumberFormatter::Format(Totals.DirectDamage, true, false),
@@ -569,11 +597,12 @@ void UOGNativeBattleWidget::Refresh()
         }
         if (!Recent.IsEmpty())
         {
-            AddResultLine(TEXT("Recent retained combat events"),Gold);
+            AddResultLine(TEXT("Recent actions"),Gold);
             for (int32 I=Recent.Num()-1; I>=0; --I) AddResultLine(Recent[I],Pale);
         }
         return;
     }
+    PresentedResultBattle={}; PresentedResultReceipt={};
     auto AddRecoveryControls=[&]()
     {
         if (bEditingTactics) { bEditingTactics=false; ResetTacticsEditor(); }
@@ -622,12 +651,13 @@ void UOGNativeBattleWidget::Refresh()
     const int32 Acting = Battle->SelectNextActingUnitIndex();
     const FOGCombatUnitState* Opponent = !WorldMode && State.Units.IsValidIndex(Acting) &&
         State.Units[Acting].TeamIndex != Source->TeamIndex ? &State.Units[Acting] : nullptr;
-    const FOGResolvedCombatAction* StagedIntent = nullptr;
+    FOGVisibleBattleBodies VisibleBodies;
+    if (!bEditingTactics) VisibleBodies.Gather(GetWorld(),State.BattleId);
+    const FOGResolvedCombatAction* StagedIntent=nullptr;
     if (Opponent)
-        if (const auto* Actor = UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(GetWorld(), State.BattleId,
-            Opponent->UnitEntityId))
-            if (const auto* Contact = Actor->FindComponentByClass<UOGTurnContactActionComponent>())
-                StagedIntent = Contact->ReadStagedAction(State.BattleId, Opponent->UnitEntityId);
+        if (const auto* Actor=VisibleBodies.CurrentBody(Opponent->UnitEntityId))
+            if (const auto* Contact=Actor->FindComponentByClass<UOGTurnContactActionComponent>())
+                StagedIntent=Contact->ReadStagedAction(State.BattleId,Opponent->UnitEntityId);
     int32 Resource=0,Charge=0; int64 OwnerActions=0;
     Battle->ReadMechanismCommandResources(Source->UnitEntityId,Resource,Charge,OwnerActions);
     FString Key=State.BattleId.ToString()+Source->UnitEntityId.ToString()+
@@ -654,6 +684,23 @@ void UOGNativeBattleWidget::Refresh()
     Key+=bPerformingAuthoredStrike ? TEXT("|AUTHORED_CONTACT_PENDING") :
         TEXT("|AUTHORED_CONTACT_IDLE");
     if (StagedIntent) Key += StagedIntent->ActionId.ToString();
+    if (!bEditingTactics)
+    {
+        // Invalidation only. Replacement of a delayed body is reflected
+        // even when the turn log is stationary. No actor ID reaches a label.
+        Key+=TEXT("|bodies:")+LexToString(ActualSourceBody->GetUniqueID())+
+            (ActualSourceBody->IsHidden()?TEXT(":hidden:"):TEXT(":visible:"));
+        for (const auto& Unit:State.Units)
+        {
+            const auto* Claim=VisibleBodies.Claims.Find(Unit.UnitEntityId);
+            const auto* Link=Claim?Claim->Get():nullptr;
+            auto* Actor=Link?Link->GetOwner():nullptr;
+            if (VisibleBodies.Ambiguous.Contains(Unit.UnitEntityId)) Key+=TEXT("!/");
+            else if (!IsValid(Actor) || Actor->IsActorBeingDestroyed() || Actor->IsHidden() || !Link->IsRegistered())
+                Key+=TEXT("-/");
+            else Key+=LexToString(Link->GetUniqueID())+TEXT("/");
+        }
+    }
     if (Key==Signature) return;
     if (bEditingTactics)
     {
@@ -765,18 +812,20 @@ void UOGNativeBattleWidget::Refresh()
         Feedback->SetText(FText::FromString(CombatFailure(Core->NativeEncounterRecoveryStatus)));
     const float TargetOffset=Targets->GetScrollOffset(),ActionOffset=ActionScroll->GetScrollOffset();
     LiveButtons.Reset(); Targets->ClearChildren(); Commands->ClearChildren();
-    // One actor pass per refresh; expose only existing native battle bodies.
-    TMap<FOGEntityId,AActor*> Bodies; TSet<FOGEntityId> AmbiguousBodies;
-    for (TActorIterator<AActor> It(GetWorld());It;++It)
+    TSet<FOGEntityId> Bodies;
+    // The exact possessed pawn can be the canonical control source without
+    // a separate visual reservation. Never use it to cover a stale claim.
+    if (ActualSourceBody==Body && !VisibleBodies.Claims.Contains(Controlled) &&
+        Body->GetWorld()==GetWorld() && Body->IsLocallyControlled() && !Body->IsHidden() &&
+        !Body->IsActorBeingDestroyed() && Source->Presence==EOGCombatPresence::Active)
+        Bodies.Add(Controlled);
+    for (const auto& Unit:State.Units)
     {
-        AActor* Actor=*It; if (!IsValid(Actor)) continue;
-        const auto* Binding=Actor->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
-        if (!Binding || Binding->GetBoundBattleId()!=State.BattleId || !Binding->GetBoundUnitId().IsValid()) continue;
-        const auto Id=Binding->GetBoundUnitId();
-        if (Bodies.Contains(Id)) AmbiguousBodies.Add(Id);
-        else Bodies.Add(Id,Actor);
+        if (Unit.Presence!=EOGCombatPresence::Active) continue;
+        if (const auto* Visible=VisibleBodies.CurrentBody(Unit.UnitEntityId))
+            if (Unit.UnitEntityId!=Source->UnitEntityId || ActualSourceBody==Visible)
+                Bodies.Add(Unit.UnitEntityId);
     }
-    if (!Bodies.Contains(Source->UnitEntityId)) Bodies.Add(Source->UnitEntityId,ActualSourceBody);
     for (int32 I=0;I<State.Units.Num();++I)
     {
         const auto& Unit=State.Units[I];
@@ -789,26 +838,26 @@ void UOGNativeBattleWidget::Refresh()
             Body->IsOwnedBattleTargetSelected(Unit.UnitEntityId);
         const bool Ally=Unit.TeamIndex==Source->TeamIndex;
         const FString Side=Unit.UnitEntityId==Source->UnitEntityId?TEXT("Controlled"):Ally?TEXT("Ally"):TEXT("Opponent");
-        const bool Embodied=Bodies.Contains(Unit.UnitEntityId) && !AmbiguousBodies.Contains(Unit.UnitEntityId);
+        const bool Embodied=Bodies.Contains(Unit.UnitEntityId);
         const FString Suffix=bDefeatedAlly?TEXT(" · Defeated"):
             bCommandReserve?TEXT(" · Reserve"):!Embodied?TEXT(" · Unavailable"):Selected?TEXT(" · Selected"):TEXT("");
-        FString HpLine=Unit.TeamIndex==Source->TeamIndex
+        const bool bPersonal=Ally && (Unit.UnitEntityId==Source->UnitEntityId ||
+            Unit.UnitEntityId==Session->BoundRulerId || Session->OwnedRoster.ContainsByPredicate([&](const auto& Entry)
+            {
+                return Entry.IdentityId==Unit.IdentityId && Entry.Manifestations.ContainsByPredicate(
+                    [&](const auto& Copy){return Copy.ManifestationId==Unit.UnitEntityId;});
+            }));
+        FString HpLine=bPersonal
             ?FString::Printf(TEXT("HP %s / %s"),
                 *FOGUiNumberFormatter::Format(Unit.CurrentHp, true, true), *FOGUiNumberFormatter::Format(Unit.Stats.MaxHp, true, true))
             :TEXT("HP Unknown");
         // Selection is not discovery, and even an ally need not be owned.
         const auto* Observed=Body->ObservedTargetForHud(State.BattleId,Unit.UnitEntityId);
-        if (!Ally && Observed) HpLine=TEXT("HP ")+FOGUiNumberFormatter::CombatHpText(Observed->HpDisplay);
+        if (!bPersonal && Observed) HpLine=TEXT("HP ")+FOGUiNumberFormatter::CombatHpText(Observed->HpDisplay);
         FString StatusLabel;
         if (Unit.Presence==EOGCombatPresence::Active && !bShowingRulerCommands &&
             !bPerformingAuthoredStrike && !bRulerCommandInProgress)
         {
-            const bool bPersonal=Ally && (Unit.UnitEntityId==Source->UnitEntityId ||
-                Unit.UnitEntityId==Session->BoundRulerId || Session->OwnedRoster.ContainsByPredicate([&](const auto& Entry)
-                {
-                    return Entry.IdentityId==Unit.IdentityId && Entry.Manifestations.ContainsByPredicate(
-                        [&](const auto& Copy){return Copy.ManifestationId==Unit.UnitEntityId;});
-                }));
             if (bPersonal && (!Unit.NativeEffects.IsEmpty() || !Unit.BattleResources.IsEmpty()))
             {
                 StatusLabel=TEXT("Status");
@@ -841,14 +890,14 @@ void UOGNativeBattleWidget::Refresh()
         // The canonical action validator determines actual ability targets.
         const FString Name=Ally?OwnedCombatantName(Unit,*Session):FString::Printf(TEXT("Opponent %d"),I+1);
         FString Context=Side+Suffix;
-        if (!WorldMode && Ally && Unit.CanAct())
+        if (!WorldMode && bPersonal && Unit.CanAct())
         {
             const FString Next=ReadImmediateSuccessor(State,Unit,*Session);
             if (!Next.IsEmpty()) Context+=TEXT("\nNext · ")+Next;
         }
         // Never infer an enemy health percentage from the privileged battle state.
         TOptional<float> Meter;
-        if (Ally) Meter=HealthFraction(Unit.CurrentHp,Unit.Stats.MaxHp);
+        if (bPersonal) Meter=HealthFraction(Unit.CurrentHp,Unit.Stats.MaxHp);
         AddTargetCard(Name,Context,HpLine,I,bShowingRulerCommands?FName(TEXT("ruler_command_target")):NAME_None,
             bShowingRulerCommands?(Unit.IsLivingFieldTarget()||bCommandReserve):
                 Own&&(bDefeatedAlly||(Unit.IsAlive()&&Embodied)),Selected,Meter,StatusLabel);
@@ -915,8 +964,7 @@ void UOGNativeBattleWidget::Refresh()
                 const bool bDefeatedAlly =
                     Target && Target->Presence==EOGCombatPresence::Defeated &&
                     !Target->IsAlive() && Target->TeamIndex==Source->TeamIndex;
-                if (!bDefeatedAlly &&
-                    (!Bodies.Contains(Id) || AmbiguousBodies.Contains(Id)))
+                if (!bDefeatedAlly && !Bodies.Contains(Id))
                 {
                     Enabled=false;
                     Reason=TEXT("The selected character is not available on the battlefield.");
@@ -962,7 +1010,7 @@ void UOGNativeBattleWidget::Refresh()
     if (!WorldMode)
     {
         AddButton(Commands,Core->IsPlayerTurnAutoEnabled()?TEXT("Auto: On"):TEXT("Auto: Off"),
-            TEXT("Automatically play your legal turns. Manual input disables Auto."),
+            TEXT("Use Auto for your turns. A manual action turns Auto off."),
             TEXT("screen_auto"),INDEX_NONE,true,Core->IsPlayerTurnAutoEnabled(),Width);
         AddButton(Commands, FString::Printf(TEXT("Speed · %d×"), Core->GetPlayerTurnTactics().PlaybackRate),
             TEXT("Cycle turn presentation speed."), TEXT("screen_speed"), INDEX_NONE, true, false, Width);
@@ -1028,9 +1076,8 @@ void UOGNativeBattleWidget::RefreshTurnTimeline(const FOGTurnBattle& Battle,
         if (Unit.UnitEntityId == Session.BoundRulerId) return FString(TEXT("Ruler"));
         if (Unit.TeamIndex == Source.TeamIndex)
         {
-            const auto* Identity = Session.OwnedRoster.FindByPredicate(
-                [&](const auto& Row) { return Row.IdentityId == Unit.IdentityId; });
-            if (Identity && !Identity->DisplayNameKey.IsEmpty()) return Identity->DisplayNameKey;
+            const FString Name=OwnedCombatantName(Unit,Session);
+            if (Name!=TEXT("Ally")) return Name;
         }
         return FString::Printf(TEXT("%s %d"), Unit.TeamIndex == Source.TeamIndex ? TEXT("Ally") : TEXT("Opponent"), Index + 1);
     };
@@ -1090,6 +1137,10 @@ void UOGNativeBattleWidget::ActivatePresented(const UOGNativeBattleButton& Butto
     if (State.BattleId!=Button.PresentedBattle ||
         static_cast<uint8>(State.ExecutionMode)!=Button.PresentedExecutionMode ||
         static_cast<uint8>(State.Status)!=Button.PresentedStatus) { Reject(); return; }
+    if (State.Status==EOGTurnBattleStatus::Completed &&
+        (State.BattleId!=PresentedResultBattle || !PresentedResultReceipt.IsValid() ||
+        Core->GetLastNativeBattleOutcome().CompletionEventId!=PresentedResultReceipt ||
+        Core->GetLastNativeBattleOutcome().BattleId!=PresentedResultBattle)) { Reject(); return; }
     if (bEditingTactics && Button.Command.ToString().StartsWith(TEXT("tactics_")) &&
         (Battle->GetLog().GetNextSequence()!=Button.PresentedTurnSequence || !HasCurrentTacticalView(*Core,*Battle)))
     { Reject(); return; }
@@ -1258,7 +1309,13 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
     if (Command==TEXT("screen_results_close"))
     {
         const auto* Game=Character->GetGameInstance(); const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
-        if (Core) DismissedResultReceipt=Core->GetLastNativeBattleOutcome().CompletionEventId;
+        const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+        if (!Battle || Battle->GetState().Status!=EOGTurnBattleStatus::Completed ||
+            Battle->GetState().BattleId!=PresentedResultBattle || !PresentedResultReceipt.IsValid() ||
+            Core->GetLastNativeBattleOutcome().CompletionEventId!=PresentedResultReceipt ||
+            Core->GetLastNativeBattleOutcome().BattleId!=PresentedResultBattle)
+        { Signature.Reset(); Refresh(); return; }
+        DismissedResultReceipt=PresentedResultReceipt;
         // Release the real World's touch/camera input from the completed
         // combat overlay. A dismissed native UMG result cannot keep the
         // player stuck in GameAndUI mode during ordinary exploration.

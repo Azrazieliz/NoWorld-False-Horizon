@@ -151,7 +151,7 @@ private:
     FIntPoint AppliedExtent=FIntPoint::ZeroValue;
     float CommandContentWidth=0,TargetContentWidth=0;
     bool bAppliedMirror=false;
-    FOGEntityId DismissedResultReceipt;
+    FOGEntityId DismissedResultReceipt,PresentedResultBattle,PresentedResultReceipt;
     FString Signature;
     FString LastActionMessage;
     float RefreshElapsed=0;

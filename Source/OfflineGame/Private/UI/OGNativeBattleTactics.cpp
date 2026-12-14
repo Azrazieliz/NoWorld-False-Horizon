@@ -190,6 +190,19 @@ bool UOGNativeBattleWidget::TryDismissInspection()
 {
     if (!IsInViewport() || !IsVisible()) return false;
     if (bEditingTactics) { Activate(TEXT("tactics_back"),INDEX_NONE); return true; }
+    if (bShowingRulerCommands)
+    {
+        bShowingRulerCommands=false; RulerCommandFocus={};
+        LastActionMessage.Reset(); Signature.Reset();
+        if (ActionScroll) ActionScroll->SetScrollOffset(0.f);
+        Refresh();
+        return true;
+    }
+    if (AppliedSurface==EBattleSurface::Result)
+    {
+        Activate(TEXT("screen_results_close"),INDEX_NONE);
+        return true;
+    }
     if (!InspectedBattle.IsValid()) return false;
     CloseTurnInspection();
     Signature.Reset();
