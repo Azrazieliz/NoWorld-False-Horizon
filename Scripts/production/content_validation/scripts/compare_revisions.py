@@ -2,7 +2,8 @@
 """Compare independent update plans; preserve exact baseline and unaffected package revisions."""
 import argparse,json,sys
 from pathlib import Path
-from validate import validate_plan,read_pinned_json,require,manifest,safe_file
+from validate import (validate_plan,read_pinned_json,require,manifest,safe_file,package_dependencies,
+                      dependency_transition,validate_dependency_transition)
 
 def compare_plans(before,after,changed,mode='fixture', *, return_plans=False):
     before,after=Path(before).resolve(),Path(after).resolve()
@@ -46,7 +47,14 @@ def compare_plans(before,after,changed,mode='fixture', *, return_plans=False):
                     new_choices=replacement.get('approved_wardrobe_choices',[])
                 require({value.casefold() for value in old_choices}<={value.casefold() for value in new_choices},
                         f'existing wardrobe choice removed for {ident}; explicit state migration required')
-        require(x['dependencies']==y['dependencies'],'dependency edges changed; explicit native edge migration required')
+        transition=validate_dependency_transition(new_manifest,changed,y['version'])
+        if package_dependencies(x['dependencies'],changed)!=package_dependencies(y['dependencies'],changed):
+            require(mode=='artifact' and transition is not None and
+                    transition==dependency_transition(p,changed,y['version'],y['dependencies']),
+                    'dependency edges changed without the exact reviewed predecessor and provider set')
+        else:
+            require(transition is None and x['dependencies']==y['dependencies'],
+                    'unchanged edges cannot carry a migration or unreviewed declaration changes')
     result={'status':'INDEPENDENT_UPDATE_PLAN_PASS','changed_package':changed,'operation':'update' if changed in p else 'addition','untouched_packages':sorted(set(q)-{changed}),'base_apk_sha256':b['release']['apk_sha256'],'native_verified':False}
     return (result,a,b) if return_plans else result
 

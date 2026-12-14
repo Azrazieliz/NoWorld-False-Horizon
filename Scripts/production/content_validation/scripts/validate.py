@@ -166,6 +166,52 @@ def package_dependencies(rows, owner):
     no_dupes((r['package_id'] for r in result),'package dependency')
     return sorted(result,key=lambda r:r['package_id'])
 
+def dependency_transition(prior, package_id, revision, dependencies):
+    """Derive a single forward graph edit from the retained artifact plan.
+
+    The manifest still owns the new minimum/exact edges. Provider snapshots
+    witness compatibility at migration, not additional permanent constraints.
+    """
+    previous=prior.get(package_id)
+    require(previous and previous['version']<revision, 'dependency migration needs the actual preceding revision')
+    old=package_dependencies(previous.get('dependencies',[]),package_id)
+    new=package_dependencies(dependencies,package_id)
+    require(old!=new, 'dependency migration cannot be attached to unchanged edges')
+    providers=[]
+    for row in new:
+        target=prior.get(row['package_id'])
+        require(target is not None, 'install the independent provider before changing dependency edges')
+        providers.append(dict(package_id=row['package_id'],version=target['version'],
+                              pak_sha256=target['sha256'],manifest_sha256=target['manifest_sha256']))
+    return dict(schema='noworld.package-edges.v1',from_version=previous['version'],
+                from_pak_sha256=previous['sha256'],from_manifest_sha256=previous['manifest_sha256'],
+                dependencies=old,providers=providers)
+
+def validate_dependency_transition(native,package_id,revision):
+    if 'dependency_transition' not in native:
+        return None
+    registry=obj(native.get('cooked_registry'),'migration registry')
+    record=obj(native['dependency_transition'],'dependency transition')
+    require(registry.get('contract')=='cooked_registry_v2' and
+            set(record)=={'schema','from_version','from_pak_sha256','from_manifest_sha256','dependencies','providers'} and
+            record['schema']=='noworld.package-edges.v1' and integer(record['from_version'],1,revision-1) and
+            sha(record['from_pak_sha256']) and sha(record['from_manifest_sha256']),
+            'dependency migration requires strict native closure and exact predecessor provenance')
+    old=package_dependencies(record['dependencies'],package_id)
+    new=package_dependencies(native.get('dependencies'),package_id)
+    require(old!=new and record['dependencies']==old,
+            'migration predecessor must contain the complete normalized changed edge set')
+    providers=array(record['providers'],'migration providers')
+    require(len(providers)==len(new),'missing or extra dependency migration provider')
+    for pin,edge in zip(providers,new):
+        require(isinstance(pin,dict) and set(pin)=={'package_id','version','pak_sha256','manifest_sha256'} and
+                pin['package_id']==edge['package_id'] and integer(pin['version'],edge['minimum_version']) and
+                sha(pin['pak_sha256']) and sha(pin['manifest_sha256']) and
+                edge.get('exact_version',pin['version'])==pin['version'] and
+                edge.get('exact_content_hash','sha256:'+pin['pak_sha256'])=='sha256:'+pin['pak_sha256'],
+                'dependency migration target does not meet its signed constraints')
+    return record
+
 def check_dependency_pins(declarations,versions,hashes):
     for rows in declarations.values():
         for edge in rows:
@@ -266,6 +312,9 @@ def validate_plan(path, mode='fixture', *, return_plan=False):
         require(integer(p.get('mount_order'),0,100),'invalid mount order');versions[pid]=ver;by_id[pid]=p
         mf=safe_file(root,p['manifest'])
         native=read_pinned_json(mf,p.get('manifest_sha256'),'manifest byte hash mismatch');bundles,regions=manifest(native)
+        if validate_dependency_transition(native,pid,ver) is not None:
+            require(mode=='artifact' and release.get('native_reference_contract')=='cooked_registry_v2',
+                    'dependency transition cannot be demonstrated by a fixture or legacy registry')
         declared=package_dependencies(native.get('dependencies',[]),pid)
         require(declared==package_dependencies(p.get('dependencies',[]),pid),'native manifest/plan dependency mismatch')
         declarations[pid]=declared

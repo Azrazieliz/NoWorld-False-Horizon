@@ -491,6 +491,159 @@ bool VerifyTrustedDependencies(IOGWorldStore& Store,const FOGContentPackageRecor
     return true;
 }
 
+// An explicit graph change is a compatibility operation, not a way to
+// rewrite World identities. The old manifest and its minimum-version index
+// must agree; the replacement manifest already carries the new canonical
+// edges. Keep exact pins in the signed declaration, never in a parallel DB.
+struct FDeliveryEdge
+{
+    int32 Minimum=0,Exact=0;
+    FString Artifact;
+};
+using FDeliveryEdges=TMap<FOGContentId,FDeliveryEdge>;
+
+bool ReadDeliveryEdges(const FString& Json,const FOGContentId& Id,FDeliveryEdges& Out,FString& Error)
+{
+    TArray<FOGPackageDependencyRecord> Edges;
+    TArray<FTrustedDependencyPin> Pins;
+    if (!ParseTrustedDependencies(Json,Id,Edges,Error,&Pins)) return false;
+    for (const auto& Edge:Edges) Out.Add(Edge.DependencyPackageId,FDeliveryEdge{Edge.MinimumVersion,0,FString()});
+    for (const auto& Pin:Pins)
+    {
+        auto* Target=Out.Find(Pin.Id);
+        if (!Target) return false;
+        Target->Exact=Pin.ExactVersion;
+        Target->Artifact=Pin.ExactContentHash;
+    }
+    return true;
+}
+
+bool SameDeliveryEdges(const FDeliveryEdges& Left,const FDeliveryEdges& Right)
+{
+    if (Left.Num()!=Right.Num()) return false;
+    for (const auto& Pair:Left)
+    {
+        const auto* Target=Right.Find(Pair.Key);
+        if (!Target || Target->Minimum!=Pair.Value.Minimum || Target->Exact!=Pair.Value.Exact ||
+            !Target->Artifact.Equals(Pair.Value.Artifact,ESearchCase::CaseSensitive)) return false;
+    }
+    return true;
+}
+
+bool MatchesDeliveryManifest(const FString& Json,const FString& Expected)
+{
+    if (!IsSha256(Expected)) return false;
+    const FTCHARToUTF8 Utf8(*Json);
+    auto Context=IPlatformCrypto::Get().CreateContext();
+    if (!Context) return false;
+    auto Hasher=Context->CreateSHA256Hasher();
+    uint8 Digest[32];
+    return Hasher.Init()==EPlatformCryptoResult::Success &&
+        Hasher.Update(MakeArrayView<const uint8>(reinterpret_cast<const uint8*>(Utf8.Get()),Utf8.Length()))==EPlatformCryptoResult::Success &&
+        Hasher.Finalize(MakeArrayView(Digest))==EPlatformCryptoResult::Success &&
+        BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).ToLower().Equals(Expected,ESearchCase::CaseSensitive);
+}
+
+bool CheckSignedDeliveryTransition(const FString& Root,bool bFound,const FOGContentPackageRecord& Previous,
+    const FOGTrustedOptionalPackageInstall& Expected,FString& Error);
+
+bool ReviewDependencyTransition(IOGWorldStore& Store,const FString& Root,bool bFound,
+    const FOGContentPackageRecord& Previous,const FOGTrustedOptionalPackageInstall& Expected,
+    bool bRetainedSelection,FString& Error)
+{
+    // Exact repairs, historical rollbacks and an initial installation do not
+    // rewrite a predecessor graph. The signed update path checks predecessor
+    // presence separately, before this policy is reached.
+    if (!bFound || Expected.Version<=Previous.Version) return true;
+    TSharedPtr<FJsonObject> Manifest;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Expected.ManifestJson),Manifest) || !Manifest)
+    { Error=TEXT("Cannot read the proposed package revision."); return false; }
+    const bool bDeclared=Manifest->HasField(TEXT("dependency_transition"));
+    if (!bDeclared && !Expected.bAuthenticatedDelivery) return true; // Original retained or native-authored path.
+    if (bDeclared && !Expected.bAuthenticatedDelivery && !bRetainedSelection)
+    { Error=TEXT("A new package graph transition requires a signed delivery."); return false; }
+    FDeliveryEdges Prior,Next,Declared;
+    if (!ReadDeliveryEdges(Previous.ManifestJson,Expected.PackageId,Prior,Error) ||
+        !ReadDeliveryEdges(Expected.ManifestJson,Expected.PackageId,Next,Error)) return false;
+    if (SameDeliveryEdges(Prior,Next))
+    {
+        if (!bDeclared) return true;
+        Error=TEXT("The graph transition does not apply to the selected revision."); return false;
+    }
+
+    const TSharedPtr<FJsonObject>* Change=nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Providers=nullptr;
+    FString Schema,FromArtifact,FromManifest;
+    double FromVersion=0;
+    FOGOptionalPackageContainer Baseline,Candidate;
+    if (!bDeclared || !Manifest->TryGetObjectField(TEXT("dependency_transition"),Change) ||
+        !Change || !Change->IsValid() || (*Change)->Values.Num()!=6 ||
+        !(*Change)->TryGetStringField(TEXT("schema"),Schema) ||
+        !Schema.Equals(TEXT("noworld.package-edges.v1"),ESearchCase::CaseSensitive) ||
+        !(*Change)->HasTypedField<EJson::Number>(TEXT("from_version")) ||
+        !(*Change)->TryGetNumberField(TEXT("from_version"),FromVersion) || FromVersion!=Previous.Version ||
+        !(*Change)->TryGetStringField(TEXT("from_pak_sha256"),FromArtifact) || !IsSha256(FromArtifact) ||
+        !Previous.ContentHash.Equals(TEXT("sha256:")+FromArtifact,ESearchCase::CaseSensitive) ||
+        !(*Change)->TryGetStringField(TEXT("from_manifest_sha256"),FromManifest) ||
+        !MatchesDeliveryManifest(Previous.ManifestJson,FromManifest) ||
+        !(*Change)->HasTypedField<EJson::Array>(TEXT("dependencies")) ||
+        !(*Change)->TryGetArrayField(TEXT("providers"),Providers) || !Providers || Providers->Num()!=Next.Num() ||
+        !ReadDeliveryEdges(SerializeReceipt(*Change),Expected.PackageId,Declared,Error) ||
+        !SameDeliveryEdges(Prior,Declared) || !HasNativeReceipt(Root,Previous) ||
+        !VerifyTrustedDependencies(Store,Previous,Error) ||
+        !ParseCookedRegistry(Previous.ManifestJson,Baseline,Error) || !Baseline.bRequireBaseClosure ||
+        !ParseCookedRegistry(Expected.ManifestJson,Candidate,Error) || !Candidate.bRequireBaseClosure ||
+        !Candidate.BaseRegistrySha256.Equals(Baseline.BaseRegistrySha256,ESearchCase::CaseSensitive))
+    {
+        if (Error.IsEmpty()) Error=TEXT("The new dependency graph needs its exact signed and retained predecessor.");
+        return false;
+    }
+    if (Expected.bAuthenticatedDelivery &&
+        (Expected.PreviousVersion!=Previous.Version ||
+         !Expected.PreviousSha256.Equals(FromArtifact,ESearchCase::CaseSensitive) ||
+         !Expected.PreviousManifestSha256.Equals(FromManifest,ESearchCase::CaseSensitive)))
+    { Error=TEXT("The signed predecessor disagrees with the dependency transition."); return false; }
+
+    TSet<FOGContentId> Seen;
+    for (const auto& Value:*Providers)
+    {
+        const TSharedPtr<FJsonObject>* Row=nullptr;
+        FString Id,Artifact,ManifestHash;
+        double Version=0;
+        if (!Value || !Value->TryGetObject(Row) || !Row || !Row->IsValid() || (*Row)->Values.Num()!=4 ||
+            !(*Row)->TryGetStringField(TEXT("package_id"),Id) ||
+            !(*Row)->HasTypedField<EJson::Number>(TEXT("version")) ||
+            !(*Row)->TryGetNumberField(TEXT("version"),Version) ||
+            !(*Row)->TryGetStringField(TEXT("pak_sha256"),Artifact) || !IsSha256(Artifact) ||
+            !(*Row)->TryGetStringField(TEXT("manifest_sha256"),ManifestHash) || !IsSha256(ManifestHash))
+        { Error=TEXT("Incomplete dependency transition provider."); return false; }
+        const FOGContentId ProviderId(Id);
+        const auto* Edge=Next.Find(ProviderId);
+        bool bPresent=false;
+        FOGContentPackageRecord Selected;
+        FOGOptionalPackageContainer Evidence;
+        if (!Edge || Seen.Contains(ProviderId) || !Store.TryReadContentPackageRecord(ProviderId,bPresent,Selected,Error) ||
+            !bPresent || !Selected.bInstalled || !Selected.bValidated || Selected.DownloadState!=FName(TEXT("installed")) ||
+            Version!=Selected.Version || Selected.Version<Edge->Minimum ||
+            (Edge->Exact && Edge->Exact!=Selected.Version) ||
+            !Selected.ContentHash.Equals(TEXT("sha256:")+Artifact,ESearchCase::CaseSensitive) ||
+            (!Edge->Artifact.IsEmpty() && !Selected.ContentHash.Equals(Edge->Artifact,ESearchCase::CaseSensitive)) ||
+            !MatchesDeliveryManifest(Selected.ManifestJson,ManifestHash) || !HasNativeReceipt(Root,Selected) ||
+            !ParseCookedRegistry(Selected.ManifestJson,Evidence,Error) || !Evidence.bRequireBaseClosure ||
+            !Evidence.BaseRegistrySha256.Equals(Candidate.BaseRegistrySha256,ESearchCase::CaseSensitive) ||
+            IFileManager::Get().FileSize(*Selected.InstallUri)<=0 || !VerifyTrustedDependencies(Store,Selected,Error,true))
+        {
+            if (Error.IsEmpty()) Error=TEXT("Install the exact reviewed dependency revisions before changing this graph.");
+            return false;
+        }
+        Seen.Add(ProviderId);
+    }
+    // This witness cannot mount a dependency or replace activation's real
+    // archive/index checks. The manager validates the resulting graph and
+    // commits the new minimum edges with the package row, or rolls both back.
+    return true;
+}
+
 bool ParseBundlePaths(const FString& Json,TArray<FSoftObjectPath>& Out,FString& Error)
 {
     Out.Reset();
@@ -1353,6 +1506,8 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
     FOGContentId FirstRelease;
     if (!FOGWorldRegionManifest::Parse(Package.ManifestJson,Regions,Error,&FirstRelease) ||
         !RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Error) ||
+        !CheckSignedDeliveryTransition(Root,Found,Previous,Expected,Error) ||
+        !ReviewDependencyTransition(Store,Root,Found,Previous,Expected,true,Error) ||
         (Found && !CheckForwardReleaseBinding(Previous,Package.Version,FirstRelease,Regions,RegistryEvidence,Error))) return false;
     TSharedPtr<FJsonObject> Stored;
     FString Raw;
@@ -1388,7 +1543,9 @@ bool FOGLocallyInstalledPackageProvider::RestoreVerifiedRevision(IOGWorldStore& 
                 !FPaths::IsSamePath(CurrentReceipt.Filename,Container.Filename) ||
                 CurrentReceipt.MountOrder!=Container.MountOrder)
             { Failure=TEXT("Verified retained receipt changed before canonical selection."); return false; }
-            return RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure);
+            return RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure) &&
+                CheckSignedDeliveryTransition(Root,Found,Previous,Expected,Failure) &&
+                ReviewDependencyTransition(Store,Root,Found,Previous,Expected,true,Failure);
         };
         if (!FOGPackageManagerService(Store).RegisterPackageWithDependencies(
                 Package,Dependencies,Found?&Previous:nullptr,Error,RecheckWorldClaims)) return false;
@@ -1430,16 +1587,7 @@ bool CheckSignedDeliveryTransition(const FString& Root,bool bFound,const FOGCont
         Error=TEXT("Signed delivery requires the exact authenticated prior revision; use retained revision selection or explicit recovery.");
         return false;
     }
-    const FTCHARToUTF8 Utf8(*Previous.ManifestJson);
-    auto Context=IPlatformCrypto::Get().CreateContext();
-    if (!Context)
-    { Error=TEXT("Cannot authenticate prior manifest SHA256."); return false; }
-    auto Hasher=Context->CreateSHA256Hasher();
-    uint8 Digest[32];
-    if (Hasher.Init()!=EPlatformCryptoResult::Success ||
-        Hasher.Update(MakeArrayView<const uint8>(reinterpret_cast<const uint8*>(Utf8.Get()),Utf8.Length()))!=EPlatformCryptoResult::Success ||
-        Hasher.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success ||
-        !BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).ToLower().Equals(Expected.PreviousManifestSha256,ESearchCase::CaseSensitive))
+    if (!MatchesDeliveryManifest(Previous.ManifestJson,Expected.PreviousManifestSha256))
     { Error=TEXT("Signed delivery prior manifest differs from the reviewed baseline."); return false; }
     return true;
 }
@@ -1572,7 +1720,8 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     }
     if (HasMountedRetainedRevision(Root,Expected.PackageId))
     { Error=TEXT("Unmount every authenticated retained native revision of this package before replacement."); return false; }
-    if (!CheckSignedDeliveryTransition(Root,Found,Previous,Expected,Error)) return false;
+    if (!CheckSignedDeliveryTransition(Root,Found,Previous,Expected,Error) ||
+        !ReviewDependencyTransition(Store,Root,Found,Previous,Expected,false,Error)) return false;
     if (Found && !CheckForwardReleaseBinding(Previous,Expected.Version,FirstRelease,Regions,RegistryEvidence,Error)) return false;
     FString Hash;
 #if PLATFORM_ANDROID
@@ -1734,7 +1883,9 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     bool bReceiptPublished=false;
     const auto RecheckWorldClaims=[&](FString& Failure)
     {
-        if (!RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure)) return false;
+        if (!RequireUniqueWorldLocationClaims(Store,Root,Package.PackageId,Regions,Failure) ||
+            !CheckSignedDeliveryTransition(Root,Found,Previous,Expected,Failure) ||
+            !ReviewDependencyTransition(Store,Root,Found,Previous,Expected,false,Failure)) return false;
         // The canonical writer already holds the exact prior row and its
         // write lock. Recheck receipt custody here, not before entering it.
         FString CurrentReceiptJson;

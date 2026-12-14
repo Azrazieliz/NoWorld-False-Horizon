@@ -1,8 +1,11 @@
 #include "Intelligence/OGNarrativeAuthorshipService.h"
 #include "OGNarrativeCausality.h"
+#include "OGNarrativeBelief.h"
+#include "World/OGSharedWorldStateService.h"
 #include "Intelligence/OGIntelligenceService.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "World/OGCharacterWorldStateService.h"
+#include "World/OGWorldIndividualDefinitions.h"
 #include "Narrative/OGNarrativeService.h"
 #include "Runtime/OGNarrativePresentation.h"
 #include "Dom/JsonObject.h"
@@ -176,6 +179,7 @@ bool AdmitRule(IOGWorldStore& Store,const FOGIntelligenceAuthorshipRule& R,
     if (!Allowed) { Error=TEXT("The creative development no longer meets its actual source-owned circumstances."); return false; }
     return true;
 }
+#include "OGNarrativeSpeakerEvidence.inl"
 // A route is an opportunity to compose discourse. Even the verified co-presence
 // of a witness does not mean a conversation took place or a claim was learned.
 bool WitnessRoute(IOGWorldStore& Store,const FOGEntityId& Claim,const FOGEntityId& Witness,
@@ -183,11 +187,19 @@ bool WitnessRoute(IOGWorldStore& Store,const FOGEntityId& Claim,const FOGEntityI
 {
     Out.Reset();
     if (Witness==Viewer || !Witness.IsValid() || !Claim.IsValid() || !Viewer.IsValid()) return true;
-    FOGKnowledgeFactRecord Fact; bool Found=false,Visible=false;
-    if (!Store.TryReadKnowledgeFact(Witness,TEXT("narrative.assertion"),Claim,Found,Fact,Error)) return false;
-    if (!Found) return true;
-    if (!FOGNarrativeAuthorshipService::VerifyKnowledgeFact(Store,Fact,Tick,Visible,Error)) return false;
-    if (!Visible || Fact.OwnerEntityId!=Witness || Fact.SubjectEntityId!=Claim) return true;
+    bool Found=false,Visible=false; FObject Statement; int64 Created=0;
+    if (!Read(Store,Claim,TEXT("narrative_assertion"),Statement,Found,Error,&Created)) return false;
+    if (!Found || Created>Tick) return true;
+    FOGKnowledgeFactRecord Fact; bool Direct=false;
+    for (const FName Key:{FName(TEXT("narrative.assertion")),FName(TEXT("narrative.testimony")),FName(TEXT("narrative.report"))})
+    {
+        if (!ReadSpeakerClaim(Store,Witness,Key,Claim,Claim,Statement,Tick,Fact,Visible,Direct,Error)) return false;
+        if (Visible) break;
+    }
+    if (!Visible) return true;
+    FOGWorldIndividualView SpeakerLife,ViewerLife;
+    if (!RoutePerson(Store,Witness,Tick,SpeakerLife,Error) || !RoutePerson(Store,Viewer,Tick,ViewerLife,Error)) return false;
+    if (!SpeakerLife.bAvailable || !ViewerLife.bAvailable) return true;
     FOGKnowledgeFactRecord Prior;
     if (!Store.TryReadKnowledgeFact(Viewer,TEXT("narrative.assertion"),Claim,Found,Prior,Error)) return false;
     if (Found)
@@ -202,6 +214,9 @@ bool WitnessRoute(IOGWorldStore& Store,const FOGEntityId& Claim,const FOGEntityI
     if (!Found || B.EntityId!=Viewer || B.UpdatedWorldTick>Tick || A.LocationId!=B.LocationId) return true;
     Out=MakeShared<FJsonObject>();
     Out->SetStringField(TEXT("viewer_id"),Viewer.ToString());
+    Out->SetStringField(TEXT("witness_life_id"),SpeakerLife.LifeId.ToString());
+    Out->SetStringField(TEXT("viewer_life_id"),ViewerLife.LifeId.ToString());
+    Out->SetStringField(TEXT("evidence_mode"),Direct?TEXT("disclosed"):TEXT("testimony"));
     Out->SetStringField(TEXT("location_id"),A.LocationId.ToString());
     Out->SetStringField(TEXT("witness_presence_tick"),LexToString(A.UpdatedWorldTick));
     Out->SetStringField(TEXT("viewer_presence_tick"),LexToString(B.UpdatedWorldTick));
@@ -544,7 +559,7 @@ bool VerifyDocument(IOGWorldStore& Store,const FOGEntityId& Document,const FObje
 // In particular an undisclosed line, its choices and the author's evidence
 // must never enter a psychology invocation.
 bool IndividualDiscourse(IOGWorldStore& Store,const FOGEntityId& Document,const FOGEntityId& Viewer,
-    int64 Tick,const TMap<FOGEntityId,FOGEntityId>& Observations,FObject& State,FString& Error)
+    int64 Tick,const FPresentedAddresses& Observations,FObject& State,FString& Error)
 {
     if (!VerifyDocument(Store,Document,State,Tick,Error)) return false;
     FValues Observed;
@@ -559,11 +574,8 @@ bool IndividualDiscourse(IOGWorldStore& Store,const FOGEntityId& Document,const 
             FGuid Guid;
             if (!FGuid::Parse(Ref->AsString(),Guid)) return false;
             const FOGEntityId Claim(Guid);
-            if (!Observations.Contains(Claim)) continue;
-            FOGKnowledgeFactRecord Fact; bool Found=false,Visible=false;
-            if (!Store.TryReadKnowledgeFact(Viewer,TEXT("narrative.assertion"),Claim,Found,Fact,Error)) return false;
-            if (!Found || Observations.FindRef(Claim)!=Fact.SourceEventId || Fact.SourceEntityId!=Document || Fact.OwnerEntityId!=Viewer || Fact.SubjectEntityId!=Claim) continue;
-            if (!FOGNarrativeAuthorshipService::VerifyKnowledgeFact(Store,Fact,Tick,Visible,Error)) return false;
+            FOGKnowledgeFactRecord Fact; bool Visible=false;
+            if (!ObservedBy(Store,Observations,Viewer,Claim,Document,Tick,Visible,Fact,Error)) return false;
             if (!Visible) continue;
             FOGWorldEvent Receipt; FObject Body;
             if (!Event(Store,Fact.SourceEventId,Tick,Receipt,Error) || !Parse(Receipt.PayloadJson,Body,Error)) return false;
@@ -638,16 +650,20 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
     FObject Choices;
     if (!ProjectCommandOptions(D,Perspective,C,Choices,Error)) return false;
     Out->SetObjectField(TEXT("command_options"),Choices);
-    TMap<FOGEntityId,FOGEntityId> Observations;
+    FPresentedAddresses Observations;
     const FObject* Snapshot=nullptr;
-    if (D.Perspective!=EOGIntelligencePerspective::WorldAuthor && D.ContextFactKeys.Contains(TEXT("narrative.assertion")) &&
+    if (D.Perspective!=EOGIntelligencePerspective::WorldAuthor &&
         C.Facts && C.Facts->TryGetObjectField(TEXT("perspective"),Snapshot))
     {
         const FValues* Knowledge=nullptr;
         if ((*Snapshot)->TryGetArrayField(TEXT("knowledge"),Knowledge))
             for (const auto& Entry:*Knowledge)
-                if (Entry->AsObject()->GetStringField(TEXT("key"))==TEXT("narrative.assertion"))
-                    Observations.Add(Id(Entry->AsObject(),TEXT("subject")),Id(Entry->AsObject(),TEXT("source_event")));
+            {
+                const auto Fact=Entry->AsObject();
+                const FName Key(*Fact->GetStringField(TEXT("key")));
+                if (OGNarrativeBelief::Presented(Key) && D.ContextFactKeys.Contains(Key))
+                    Observations.FindOrAdd(Id(Fact,TEXT("subject"))).Add(Key,Id(Fact,TEXT("source_event")));
+            }
     }
     int32 Count=0; int64 Bytes=0; bool Complete=true;
     FObject Decision;
@@ -686,14 +702,15 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
                         Id(State,TEXT("perspective_id"))!=Perspective || Id(State,TEXT("thread_id"))!=Thread)
                     {
                         if (!Observations.Contains(Entity)) continue;
-                        FOGKnowledgeFactRecord Fact; bool HasFact=false,Visible=false;
-                        if (!Store.TryReadKnowledgeFact(Perspective,TEXT("narrative.assertion"),Entity,HasFact,Fact,Error)) return false;
-                        if (!HasFact || Observations.FindRef(Entity)!=Fact.SourceEventId || Fact.OwnerEntityId!=Perspective || Fact.SubjectEntityId!=Entity) continue;
-                        if (!VerifyKnowledgeFact(Store,Fact,C.WorldTick,Visible,Error)) return false;
+                        FOGKnowledgeFactRecord Fact; bool Visible=false;
+                        if (!ObservedBy(Store,Observations,Perspective,Entity,{},C.WorldTick,Visible,Fact,Error)) return false;
                         if (!Visible) continue;
                         auto Learned=MakeShared<FJsonObject>();
-                        for (const TCHAR* Key:{TEXT("subject_id"),TEXT("predicate"),TEXT("value"),TEXT("status")})
+                        for (const TCHAR* Key:{TEXT("subject_id"),TEXT("predicate"),TEXT("value")})
                             Learned->SetField(Key,State->TryGetField(Key));
+                        Learned->SetStringField(TEXT("status"),Fact.FactKey==TEXT("narrative.testimony")?TEXT("reported"):TEXT("observed"));
+                        Learned->SetStringField(TEXT("belief"),Fact.BeliefState.ToString());
+                        Learned->SetNumberField(TEXT("confidence_bps"),Fact.ConfidenceBps);
                         Learned->SetStringField(TEXT("receipt_id"),Fact.SourceEventId.ToString());
                         Learned->SetBoolField(TEXT("observations_only"),true);
                         State=Learned; Updated=Fact.UpdatedWorldTick;
@@ -789,6 +806,9 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
                         FObject Current;
                         if (!WitnessRoute(Store,Id(Row,TEXT("claim_ref")),Id(P,TEXT("subject_id")),Perspective,C.WorldTick,Current,Error)) return false;
                         if (!Current || Id(*RetainedProof,TEXT("viewer_id"))!=Perspective ||
+                            ((*RetainedProof)->HasField(TEXT("witness_life_id")) &&
+                             (Id(Current,TEXT("witness_life_id"))!=Id(*RetainedProof,TEXT("witness_life_id")) ||
+                              Id(Current,TEXT("viewer_life_id"))!=Id(*RetainedProof,TEXT("viewer_life_id")))) ||
                             Id(Current,TEXT("location_id"))!=Id(*RetainedProof,TEXT("location_id")) ||
                             !Equal(Current->TryGetField(TEXT("knowledge_witness")),(*RetainedProof)->TryGetField(TEXT("knowledge_witness"))))
                         {
@@ -1031,38 +1051,45 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
             { Error=TEXT("An external player perspective cannot place author-only knowledge in an individual's speech."); return false; }
             FValues References,Witnesses,Resolved;
             if (!Array(Line,TEXT("claim_refs"),References,Error) || !Array(Line,TEXT("knowledge_witnesses"),Witnesses,Error)) return false;
-            TArray<FOGKnowledgeFactRecord> SpeakerFacts;
-            if (Speaker.IsValid() && !Store.ListKnowledgeFactsByOwner(Speaker,SpeakerFacts,Error)) return false;
+            FValues Testimony;
+            TSet<FOGEntityId> SeenClaims;
+            int32 Consumed=0;
             for (const auto& Ref:References)
             {
                 FString Name; FOGEntityId Claim; FObject Actual;
-                if (!Ref->TryGetString(Name) || !ResolveClaim(Name,Claim,Actual)) return false;
+                if (!Ref || !Ref->TryGetString(Name) || !ResolveClaim(Name,Claim,Actual) || SeenClaims.Contains(Claim)) return false;
+                SeenClaims.Add(Claim);
                 if (Speaker.IsValid())
                 {
-                    bool Known=false;
+                    bool Known=false,Direct=false;
                     for (const auto& Witness:Witnesses)
                     {
-                        if (!Witness || Witness->Type!=EJson::Object) return false; const auto W=Witness->AsObject();
-                        FString ClaimRef,FactKey; if (!W->TryGetStringField(TEXT("claim_ref"),ClaimRef) || ClaimRef!=Name) continue;
-                        if (!Keys(W,{TEXT("claim_ref"),TEXT("fact_key"),TEXT("subject_id"),TEXT("source_event_id")},Error) || !W->TryGetStringField(TEXT("fact_key"),FactKey)) return false;
-                        for (const auto& Fact:SpeakerFacts)
-                        {
-                            if (Fact.FactKey.ToString()!=FactKey || Fact.SubjectEntityId!=Id(W,TEXT("subject_id")) || Fact.SourceEventId!=Id(W,TEXT("source_event_id"))) continue;
-                            bool Visible=false; if (!FOGCharacterWorldStateService::VerifyKnowledgeReceipt(Store,Fact,C.WorldTick,Visible,Error)) return false;
-                            if (!Visible && !FOGNarrativeService::VerifyNarrativeKnowledgeFact(Store,Fact,C.WorldTick,Visible,Error)) return false;
-                            FObject Assertion;
-                            if (Visible && Parse(Fact.ValueJson,Assertion,Error) && Id(Assertion,TEXT("claim_id"))==Claim &&
-                                Equal(Assertion->TryGetField(TEXT("value")),Actual->TryGetField(TEXT("value")))) Known=true;
-                        }
+                        if (!Witness || Witness->Type!=EJson::Object) return false;
+                        const auto W=Witness->AsObject();
+                        FString ClaimRef,FactKey;
+                        if (!W->TryGetStringField(TEXT("claim_ref"),ClaimRef) || ClaimRef!=Name) continue;
+                        if (!Keys(W,{TEXT("claim_ref"),TEXT("fact_key"),TEXT("subject_id"),TEXT("source_event_id")},Error) ||
+                            !W->TryGetStringField(TEXT("fact_key"),FactKey) || FactKey.IsEmpty() || FactKey.Len()>=NAME_SIZE) return false;
+                        const auto Receipt=Id(W,TEXT("source_event_id"));
+                        bool Exact=false,FirstHand=false; FOGKnowledgeFactRecord Fact;
+                        if (!Receipt.IsValid() || !ReadSpeakerClaim(Store,Speaker,FName(*FactKey),Id(W,TEXT("subject_id")),
+                            Claim,Actual,C.WorldTick,Fact,Exact,FirstHand,Error) || !Exact || Fact.SourceEventId!=Receipt ||
+                            !Fact.FactKey.ToString().Equals(FactKey,ESearchCase::CaseSensitive))
+                        { if (Error.IsEmpty()) Error=TEXT("A speaker no longer has the cited exact knowledge."); return false; }
+                        Known=true; Direct|=FirstHand; ++Consumed;
                     }
                     if (!Known) { Error=TEXT("A speaking individual must have actual knowledge evidence for a claimed concealed truth."); return false; }
+                    if (!Direct) Testimony.Add(MakeShared<FJsonValueString>(Claim.ToString()));
                 }
                 else if (!PlayerOnly && D.Perspective==EOGIntelligencePerspective::Individual &&
                     Id(Actual,TEXT("perspective_id"))!=P.PerspectiveId) return false;
                 Resolved.Add(MakeShared<FJsonValueString>(Claim.ToString()));
             }
+            if (Consumed!=Witnesses.Num())
+            { Error=TEXT("A knowledge citation has no corresponding spoken claim."); return false; }
             Line->TryGetStringField(TEXT("presentation_id"),MediaId); if (!MediaSource(MediaId)) return false;
             auto Output=Copy(Line); Output->SetArrayField(TEXT("claim_refs"),Resolved);
+            Output->SetArrayField(TEXT("reported_claim_refs"),Testimony);
             if (!AdmitLineChoices(*R,PlayerOnly,P.PerspectiveId,Viewer,Location,Memory?*Memory:FObject(),Line,Output,Error)) return false;
             Accepted.Add(MakeShared<FJsonValueObject>(Output));
         }

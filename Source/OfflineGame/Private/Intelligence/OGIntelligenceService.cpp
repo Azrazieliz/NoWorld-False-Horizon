@@ -1,6 +1,7 @@
 #include "Intelligence/OGIntelligenceService.h"
 #include "OGMaterializedSource.h"
 #include "OGIdentityPerspective.h"
+#include "OGNarrativeBelief.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "Intelligence/OGIntelligenceContinuityService.h"
 #include "Intelligence/OGNarrativeAuthorshipService.h"
@@ -744,6 +745,13 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
             auto Identity=MakeShared<FJsonObject>(); Identity->SetStringField(TEXT("model_fingerprint"),Fingerprint);
             F->SetStringField(TEXT("value_json"),Json(Identity));
             F->SetObjectField(TEXT("observed_mechanics"),Typed);
+        }
+        else if (OGNarrativeBelief::Statement(Fact.FactKey))
+        {
+            FObject Statement;
+            if (!Parse(Fact.ValueJson,Statement,Error)) return false;
+            OGNarrativeBelief::HideEditorialStatus(Fact.FactKey,Statement);
+            F->SetStringField(TEXT("value_json"),Json(Statement));
         }
         else F->SetStringField(TEXT("value_json"),Fact.ValueJson);
         F->SetStringField(TEXT("belief"),Fact.BeliefState.ToString()); F->SetNumberField(TEXT("confidence_bps"),Fact.ConfidenceBps);

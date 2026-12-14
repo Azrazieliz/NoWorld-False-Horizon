@@ -1,4 +1,5 @@
 #include "OGIndividualObservation.h"
+#include "Intelligence/OGNarrativeBelief.h"
 #include "Combat/OGCombatIntentKnowledge.h"
 #include "Core/OGEntityId.h"
 
@@ -74,6 +75,15 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     }
     if (Type==TEXT("individual.objective_changed") && !Is(Raw,TEXT("individual_id"),Observer)) return false;
     Visible=MakeShared<FJsonObject>(); Visible->Values=Raw->Values;
+    if (Type==TEXT("narrative.claim_disclosed"))
+    {
+        // The authorized meaning is in the viewer's live knowledge record;
+        // never reconstruct expired testimony or expose author predicates.
+        Visible->Values.Reset();
+        for (const TCHAR* Field:{TEXT("viewer_id"),TEXT("claim_id"),TEXT("document_id"),TEXT("line_id"),TEXT("knowledge_key")})
+            if (const auto* Value=Raw->Values.Find(Field)) Visible->SetField(Field,*Value);
+        return true;
+    }
     if (Type==TEXT("world_director.activated") || Type==TEXT("world_director.completed"))
     {
         // A release can be observed through an admitted perception rule;
@@ -91,6 +101,19 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
         for (const TCHAR* Field:{TEXT("world_state_inputs"),TEXT("definition_provenance"),TEXT("authored_summary"),
             TEXT("context_stamp"),TEXT("content_operands"),TEXT("party_operands"),TEXT("technique_operands"),TEXT("concept_operands")})
             Visible->RemoveField(Field);
+    }
+    if (Type==TEXT("knowledge.communication_received"))
+    {
+        Visible->RemoveField(TEXT("provenance"));
+        const TSharedPtr<FJsonObject>* Statement=nullptr;
+        FString Key;
+        if (Raw->TryGetStringField(TEXT("fact_key"),Key) && !Key.IsEmpty() && Key.Len()<NAME_SIZE &&
+            OGNarrativeBelief::Statement(FName(*Key)) && Raw->TryGetObjectField(TEXT("assertion"),Statement))
+        {
+            auto Sanitized=MakeShared<FJsonObject>(); Sanitized->Values=(*Statement)->Values;
+            OGNarrativeBelief::HideEditorialStatus(FName(*Key),Sanitized);
+            Visible->SetObjectField(TEXT("assertion"),Sanitized);
+        }
     }
     if (Communication && Type!=TEXT("knowledge.communication_received"))
     {

@@ -12,7 +12,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from validate import cid, sha, integer, decode_json, require, safe_file, validate_plan, Rejected
+from validate import (cid, sha, integer, decode_json, require, safe_file, validate_plan, Rejected,
+                      validate_dependency_transition)
 
 SCHEMA = 'noworld.package-delivery.payload.v1'
 UPDATE_SCHEMA = 'noworld.package-delivery.payload.v2'
@@ -47,6 +48,12 @@ def validate_payload(raw):
     require(isinstance(manifest, dict) and isinstance(manifest.get('cooked_registry'), dict) and
             manifest['cooked_registry'].get('base_sha256') == data['base_registry_sha256'],
             'manifest does not bind the same cooked registry')
+    transition=validate_dependency_transition(manifest,data['package_id'],data['version'])
+    if transition is not None and update:
+        require(prior['version']==transition['from_version'] and
+                prior['pak_sha256']==transition['from_pak_sha256'] and
+                prior['manifest_sha256']==transition['from_manifest_sha256'],
+                'signed dependency migration and release predecessor differ')
     return data
 
 

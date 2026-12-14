@@ -1,5 +1,6 @@
 #include "Intelligence/OGNarrativeAuthorshipService.h"
 #include "OGNarrativeCausality.h"
+#include "OGNarrativeBelief.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
@@ -62,12 +63,20 @@ bool Advance(const FObject& Progress,const FObject& Document,FObject& Line,FStri
     { Error=TEXT("The presented line differs from its retained narrative source."); return false; }
     return true;
 }
-FObject Meaning(const FObject& Claim,const FOGEntityId& ClaimId)
+bool IsReported(const FObject& Line,const FOGEntityId& Claim)
 {
-    auto Value=MakeShared<FJsonObject>(); Value->SetStringField(TEXT("schema"),TEXT("noworld.disclosed-narrative-claim.v1"));
+    const FValues* Reported=nullptr;
+    return Line->TryGetArrayField(TEXT("reported_claim_refs"),Reported) && Reported &&
+        Reported->ContainsByPredicate([&](const auto& Ref){return Ref && Ref->AsString()==Claim.ToString();});
+}
+FObject Meaning(const FObject& Claim,const FOGEntityId& ClaimId,bool Legacy=false)
+{
+    auto Value=MakeShared<FJsonObject>();
+    Value->SetStringField(TEXT("schema"),Legacy?TEXT("noworld.disclosed-narrative-claim.v1"):TEXT("noworld.disclosed-narrative-claim.v2"));
     Value->SetStringField(TEXT("claim_id"),ClaimId.ToString()); Value->SetStringField(TEXT("subject_id"),Id(Claim,TEXT("subject_id")).ToString());
     Value->SetStringField(TEXT("predicate"),Claim->GetStringField(TEXT("predicate"))); Value->SetField(TEXT("value"),Claim->TryGetField(TEXT("value")));
-    Value->SetStringField(TEXT("epistemic_status"),Claim->GetStringField(TEXT("status"))); return Value;
+    if (Legacy) Value->SetStringField(TEXT("epistemic_status"),Claim->GetStringField(TEXT("status")));
+    return Value;
 }
 bool Teaches(const FObject& Document)
 {
@@ -130,16 +139,22 @@ bool FOGNarrativeAuthorshipService::ObservePresentation(const FOGWorldEvent& Pre
                 !OGNarrativeCausality::Precedes(Store,Retained,OldReceipt,Error)) return false;
             continue; // An observation replay cannot overwrite a later belief.
         }
+        // A speaker's indirect evidence remains testimony. It can coexist
+        // with a first-hand observation and cannot demote or confirm it.
+        const bool Reported=IsReported(Line,ClaimId);
+        const FName Key=Reported?FName(TEXT("narrative.testimony")):FName(TEXT("narrative.assertion"));
         FOGKnowledgeFactRecord Fact,Previous; bool HasPrevious=false;
-        if (!Store.TryReadKnowledgeFact(Viewer,TEXT("narrative.assertion"),ClaimId,HasPrevious,Previous,Error)) return false;
+        if (!Store.TryReadKnowledgeFact(Viewer,Key,ClaimId,HasPrevious,Previous,Error)) return false;
         if (HasPrevious && Previous.UpdatedWorldTick>Tick) return false;
-        const FString Status=Claim->GetStringField(TEXT("status")); const bool Confirmed=Status==TEXT("foundation") || Status==TEXT("constructed");
-        Fact.OwnerEntityId=Viewer; Fact.SubjectEntityId=ClaimId; Fact.FactKey=TEXT("narrative.assertion");
+        const FString Status=Claim->GetStringField(TEXT("status"));
+        const bool Confirmed=!Reported && (Status==TEXT("foundation") || Status==TEXT("constructed"));
+        Fact.OwnerEntityId=Viewer; Fact.SubjectEntityId=ClaimId; Fact.FactKey=Key;
         Fact.ValueJson=Encode(Meaning(Claim,ClaimId)); Fact.BeliefState=Confirmed?FName(TEXT("confirmed")):FName(TEXT("rumor"));
         Fact.ConfidenceBps=Confirmed?10000:0; Fact.SourceEventId=LearnedId; Fact.SourceEntityId=DocumentId;
         Fact.LearnedWorldTick=HasPrevious?Previous.LearnedWorldTick:Tick; Fact.UpdatedWorldTick=Tick;
         Fact.bHasEvidenceWorldTick=true; Fact.EvidenceWorldTick=Tick;
-        auto Body=MakeShared<FJsonObject>(); Body->SetStringField(TEXT("schema"),TEXT("noworld.narrative-knowledge-receipt.v1"));
+        auto Body=MakeShared<FJsonObject>(); Body->SetStringField(TEXT("schema"),TEXT("noworld.narrative-knowledge-receipt.v2"));
+        Body->SetStringField(TEXT("knowledge_key"),Key.ToString());
         Body->SetStringField(TEXT("viewer_id"),Viewer.ToString()); Body->SetStringField(TEXT("claim_id"),ClaimId.ToString());
         Body->SetStringField(TEXT("document_id"),DocumentId.ToString()); Body->SetStringField(TEXT("line_id"),LineKey);
         Body->SetStringField(TEXT("presentation_receipt_id"),Presented.EventId.ToString());
@@ -160,7 +175,7 @@ bool FOGNarrativeAuthorshipService::ObservePresentation(const FOGWorldEvent& Pre
 bool FOGNarrativeAuthorshipService::VerifyKnowledgeFact(IOGWorldStore& Store,const FOGKnowledgeFactRecord& Fact,int64 Tick,bool& Visible,FString& Error)
 {
     Visible=false;
-    if (Fact.FactKey!=TEXT("narrative.assertion") || !Fact.OwnerEntityId.IsValid() || !Fact.SubjectEntityId.IsValid() ||
+    if (!OGNarrativeBelief::Presented(Fact.FactKey) || !Fact.OwnerEntityId.IsValid() || !Fact.SubjectEntityId.IsValid() ||
         Fact.LearnedWorldTick<0 || Fact.UpdatedWorldTick<Fact.LearnedWorldTick || Fact.UpdatedWorldTick>Tick ||
         !Fact.bHasEvidenceWorldTick || Fact.EvidenceWorldTick!=Fact.UpdatedWorldTick || !Fact.LanguageContextId.IsEmpty()) return true;
     bool Found=false; FOGWorldEvent Learned;
@@ -168,6 +183,12 @@ bool FOGNarrativeAuthorshipService::VerifyKnowledgeFact(IOGWorldStore& Store,con
     if (!Found || Learned.EventId!=Fact.SourceEventId || Learned.EventType!=TEXT("narrative.claim_disclosed") || Learned.PrimaryEntity!=Fact.OwnerEntityId ||
         Learned.WorldTick!=Fact.UpdatedWorldTick || !Learned.RelatedEntities.Contains(Fact.SubjectEntityId) || !Learned.RelatedEntities.Contains(Fact.SourceEntityId)) return true;
     FObject Body; if (!Parse(Learned.PayloadJson,Body,Error)) return false;
+    FString Schema,KnowledgeKey;
+    if (!Body->TryGetStringField(TEXT("schema"),Schema)) return true;
+    const bool Legacy=Schema==TEXT("noworld.narrative-knowledge-receipt.v1");
+    if (Legacy?Fact.FactKey!=TEXT("narrative.assertion"):
+        (Schema!=TEXT("noworld.narrative-knowledge-receipt.v2") ||
+         !Body->TryGetStringField(TEXT("knowledge_key"),KnowledgeKey) || KnowledgeKey!=Fact.FactKey.ToString())) return true;
     FString Value,Belief,FirstTick,LastTick; double Confidence=0;
     if (Id(Body,TEXT("viewer_id"))!=Fact.OwnerEntityId || Id(Body,TEXT("claim_id"))!=Fact.SubjectEntityId || Id(Body,TEXT("document_id"))!=Fact.SourceEntityId ||
         !Body->TryGetStringField(TEXT("value_json"),Value) || Value!=Fact.ValueJson || !Body->TryGetStringField(TEXT("belief_state"),Belief) || FName(*Belief)!=Fact.BeliefState ||
@@ -200,8 +221,12 @@ bool FOGNarrativeAuthorshipService::VerifyKnowledgeFact(IOGWorldStore& Store,con
     const FValues* Refs=nullptr; bool Referenced=false;
     if (!Line->TryGetArrayField(TEXT("claim_refs"),Refs)) return false;
     for (const auto& Ref:*Refs) if (Ref->AsString()==Fact.SubjectEntityId.ToString()) Referenced=true;
-    const FString Status=Claim->GetStringField(TEXT("status")); const bool Confirmed=Status==TEXT("foundation") || Status==TEXT("constructed");
-    Visible=Referenced && Line->GetStringField(TEXT("key"))==Body->GetStringField(TEXT("line_id")) && Encode(Meaning(Claim,Fact.SubjectEntityId))==Fact.ValueJson &&
+    const bool Reported=IsReported(Line,Fact.SubjectEntityId);
+    if (Reported!=(Fact.FactKey==TEXT("narrative.testimony")) || (Reported && !Id(Line,TEXT("speaker_id")).IsValid())) return true;
+    const FString Status=Claim->GetStringField(TEXT("status"));
+    const bool Confirmed=!Reported && (Status==TEXT("foundation") || Status==TEXT("constructed"));
+    Visible=Referenced && Line->GetStringField(TEXT("key"))==Body->GetStringField(TEXT("line_id")) &&
+        Encode(Meaning(Claim,Fact.SubjectEntityId,Legacy)).Equals(Fact.ValueJson,ESearchCase::CaseSensitive) &&
         Fact.BeliefState==(Confirmed?FName(TEXT("confirmed")):FName(TEXT("rumor"))) && Fact.ConfidenceBps==(Confirmed?10000:0);
     return true;
 }

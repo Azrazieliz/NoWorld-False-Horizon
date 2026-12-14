@@ -5,6 +5,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
+#include "Intelligence/OGNarrativeBelief.h"
 #include "Dom/JsonObject.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/SecureHash.h"
@@ -531,7 +532,7 @@ bool SemanticObservation(const UOGKnowledgeObservationDefinition& D,const TShare
         System.IsEmpty() || System.Len()>=NAME_SIZE || !D.CompleteTurnPerceptionCapability.IsNone() ||
         D.SourceValuePath.IsEmpty() || D.SourceValuePath.StartsWith(TEXT(".")) || D.SourceValuePath.EndsWith(TEXT(".")) ||
         D.SourceValuePath.Contains(TEXT("..")) || (!D.bRequireDirectWitness && D.WitnessEntityPath.IsEmpty()) ||
-        D.FactKey==TEXT("combat.model") || D.FactKey==TEXT("narrative.assertion") ||
+        D.FactKey==TEXT("combat.model") || OGNarrativeBelief::Statement(D.FactKey) ||
         D.FactKey==FOGSharedWorldStateService::LocationKnowledgeFactKey())
     { Error=TEXT("Semantic observation needs a witnessed definition field and an exact discoverable descriptor."); return false; }
     Descriptor=FOGContentId(Name); return true;
@@ -1029,6 +1030,7 @@ bool FOGCharacterWorldStateService::CommunicateKnowledge(const FOGKnowledgeCommu
     // A communication can carry the speaker's interpretation of witnessed
     // mechanics. It cannot confer their private complete observation or
     // present a serialized native checkpoint as another actor's perception.
+    OGNarrativeBelief::HideEditorialStatus(R.FactKey,Value);
     if (R.FactKey==TEXT("combat.model"))
     {
         Value->RemoveField(TEXT("checkpoint_base64"));
@@ -1133,6 +1135,7 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeTransmission(const FOGEntity
     Receipt->SetStringField(TEXT("channel"),State->GetStringField(TEXT("channel")));
     if (Received)
     {
+        OGNarrativeBelief::HideEditorialStatus(FName(*State->GetStringField(TEXT("fact_key"))),State->GetObjectField(TEXT("assertion")));
         if (FName(*State->GetStringField(TEXT("fact_key")))==TEXT("combat.model"))
         {
             const auto Assertion=State->GetObjectField(TEXT("assertion"));
@@ -1159,7 +1162,7 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeTransmission(const FOGEntity
         // A report, even one repeated verbatim, is never the recipient's
         // own presentation witness. Keep both when the recipient was there.
         const FName OriginalKey(*State->GetStringField(TEXT("fact_key")));
-        const FName ReceivedKey=OriginalKey==TEXT("narrative.assertion")?FName(TEXT("narrative.report")):
+        const FName ReceivedKey=OGNarrativeBelief::Presented(OriginalKey)?FName(TEXT("narrative.report")):
             OriginalKey==TEXT("combat.model")?FName(TEXT("combat.report")):OriginalKey;
         if (!AddClaim(Store,Recipient,Subject,ReceivedKey,Sender,ReceiptId,
             Id(State,TEXT("root_source_event_id")),FOGContentId(State->GetStringField(TEXT("definition_id"))),

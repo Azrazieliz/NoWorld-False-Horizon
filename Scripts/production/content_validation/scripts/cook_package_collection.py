@@ -18,7 +18,7 @@ from seal_artifact_plan import publish_new_json, publish_validated_plan, seal_pl
 from validate import (
     array, check_dependency_pins, cid, digest, integer, inventory, manifest, obj,
     object_package, package_dependencies, read_json, read_pinned_json, require, safe_file, sha, topo,
-    validate_asterion, validate_plan,
+    validate_asterion, validate_plan, dependency_transition, validate_dependency_transition,
 )
 
 
@@ -127,6 +127,7 @@ def collect_plan(path):
         pid = item.get('package_id')
         require(cid(pid) and pid not in jobs and integer(item.get('version')), 'invalid or duplicate package revision')
         if 'retained_plan' in item:
+            require('dependency_transition_from' not in item,'retained bytes cannot introduce a dependency change')
             retained = safe_file(root, item['retained_plan'])
             require(retained.parent == root, 'retained plans must use the same evidence root')
             if retained not in retained_plans:
@@ -152,6 +153,24 @@ def collect_plan(path):
             require(package_dependencies(draft.get('dependencies', []), pid) ==
                     package_dependencies(package['dependencies'], pid), 'manifest and recipe dependencies differ')
             require('cooked_registry' not in draft, 'use an unsigned manifest draft without cooked registry evidence')
+            require('dependency_transition' not in draft,
+                    'derive dependency changes from dependency_transition_from, not hand-written predecessor fields')
+            if 'dependency_transition_from' in item:
+                name = item['dependency_transition_from']
+                require(isinstance(name, str) and name in inputs and
+                        release['native_reference_contract'] == 'cooked_registry_v2',
+                        'an edge transition needs a pinned preceding plan and strict cooked closure')
+                predecessor = safe_file(root, name)
+                require(predecessor.parent == root and digest(predecessor) == inputs[name],
+                        'the preceding graph must share this immutable evidence root')
+                _, plan = validate_plan(predecessor, 'artifact', return_plan=True)
+                require(digest(predecessor) == inputs[name] and plan['release'] == release,
+                        'the migration predecessor or APK release changed during review')
+                prior = {row['package_id']: row for row in plan['packages']}
+                draft.setdefault('dependencies', [])
+                draft['dependency_transition'] = dependency_transition(prior, pid, package['version'], package['dependencies'])
+                validate_dependency_transition(dict(draft, cooked_registry={'contract': 'cooked_registry_v2'}),
+                                               pid, package['version'])
             provenance = read_pinned_json(safe_file(root, package['provenance']), inputs[package['provenance']],
                                           'Asterion provenance changed while loading')
             validate_asterion(provenance, root, release, 'artifact')
@@ -253,6 +272,13 @@ def produce_package(root, release, base, package, job, dependencies, tools):
     baseline = {field: release[field] for field in (*RELEASE_DIGESTS, 'source_commit', 'source_tree')}
     if release['native_reference_contract'] == 'cooked_registry_v2':
         baseline['native_reference_contract'] = release['native_reference_contract']
+    if 'dependency_transition' in job['draft']:
+        transition = job['draft']['dependency_transition']
+        require({row['package_id']: {'version': row['version'], 'sha256': row['pak_sha256'],
+                                    'manifest_sha256': row['manifest_sha256']}
+                 for row in transition['providers']} == dependencies,
+                'dependency provider bytes changed after the compatibility review')
+        baseline['dependency_transition'] = transition
     key = input_key({'worker': 1, 'package': package, 'roots': job['roots'], 'maps': job['maps'],
                      'release': baseline, 'source_inputs': job['source_inputs'], 'evidence': job['inputs'],
                      'dependencies': dependencies, 'tools': [editor[1], unrealpak[1]]})
