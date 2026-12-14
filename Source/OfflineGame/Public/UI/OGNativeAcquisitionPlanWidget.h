@@ -57,6 +57,7 @@ class OFFLINEGAME_API UOGNativeAcquisitionPlanWidget : public UUserWidget
 public:
     void Open(const FOGEntityId& Ruler,const FOGGachaBannerDefinition& Banner);
     void Close();
+    void NavigateBack() { if (IsInViewport() && IsVisible() && !HandleBack()) Close(); }
     void Invoke(const FString& Action,uint64 Generation);
     void Edit(const FString& Field,const FString& Text,uint64 Generation);
     void Select(FName Field,const FString& Selected,uint64 Generation);

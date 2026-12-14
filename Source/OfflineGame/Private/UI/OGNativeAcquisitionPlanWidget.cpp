@@ -162,7 +162,7 @@ void UOGNativeAcquisitionPlanWidget::NativeTick(const FGeometry& Geometry,float 
 FReply UOGNativeAcquisitionPlanWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key)
 {
     if (Key.GetKey()==EKeys::Escape || Key.GetKey()==EKeys::Android_Back || Key.GetKey()==EKeys::Gamepad_FaceButton_Right)
-    { if (!HandleBack()) Close(); return FReply::Handled(); }
+    { if (!Key.IsRepeat()) NavigateBack(); return FReply::Handled(); }
     return Super::NativeOnKeyDown(Geometry,Key);
 }
 void UOGNativeAcquisitionPlanWidget::ReadSaved()

@@ -122,7 +122,12 @@ bool FOGCharacterVersionMechanics::ReadEquipment(IOGWorldStore& Store,const FOGC
         const auto* Target=Slot(Next.ActiveVersionId,Row.ToSlot);
         if (!Original || !Target || After.Contains(Row.ToSlot) || !Catalog.FindRule(Next,Row.ToSlot,Item))
         { Error=TEXT("The resulting form needs a distinct compatible slot for each worn item."); return false; }
-        Row.DisplayName=Catalog.ItemName(Item.DefinitionId);
+        // Player confirmation may not display the diagnostic definition-key
+        // fallback used by the inventory inspector. Keep absent labels blank
+        // so the Forms review can withhold an ambiguous move.
+        const auto* AuthoredItem=Catalog.Items.FindByPredicate([&](const auto& Definition)
+        { return Definition.DefinitionId==Item.DefinitionId; });
+        Row.DisplayName=AuthoredItem?AuthoredItem->DisplayName:FString();
         Row.FromSlotDisplay=Original->DisplayName; Row.ToSlotDisplay=Target->DisplayName;
         Items.Add(Row.Item); Before.Add(Row.FromSlot); After.Add(Row.ToSlot);
         Out.Add(MoveTemp(Row));
