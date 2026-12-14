@@ -28,6 +28,10 @@ struct FOGCombatPhaseTransitionWitness
 class OFFLINEGAME_API FOGCombatActionJournal
 {
 public:
+    /** One mechanical receipt vocabulary for encounter recovery and
+     * read-only historical traversal. It does not admit adjacent events. */
+    static bool DeclaresCombatRoot(FName EventType);
+    static bool IsEncounterReceipt(FName EventType);
     /** Terminal payout authority binds the reward-relevant result, not only battle ID. */
     static FString TerminalRewardRosterProof(const FOGTurnBattleState& State);
     /** Stable identities shared by receipt production and canonical admission checks. */

@@ -56,7 +56,7 @@ void UOGNativeCombatHistoryWidget::Open(const FOGEntityId& FocusBattle)
     SelectedSource={}; SelectedSkill={}; SelectedTargets.Reset(); DisplayedExercise={}; ReviewedAction={};
     RematchReview={}; ReviewedRemoval={}; bCommittedRematch=bRefresh=false; Feedback.Reset();
     BoundDestination=static_cast<uint8>(Session->CurrentDestination); FocusedHistory=FocusBattle;
-    bViewingSaves=false; SavedBefore={}; SavedBack.Reset(); ReadLatest(); Rebuild(); SetKeyboardFocus();
+    CloseRecord(); bViewingSaves=false; SavedBefore={}; SavedBack.Reset(); ReadLatest(); Rebuild(); SetKeyboardFocus();
 }
 bool UOGNativeCombatHistoryWidget::Resolve(FString& Error) const
 {
@@ -98,6 +98,7 @@ void UOGNativeCombatHistoryWidget::NavigateBack()
         else if (SelectedSkill.IsValid()) SelectedSkill={};
         else { Core->CloseHistoricalCombatReplay(); SelectedSource={}; if (bViewingSaves) ReadLatest(); else ReadHistory(); }
     }
+    else if (Record.Battle.IsValid()) PreviousRecord();
     else if (bViewingSaves && !SavedBack.IsEmpty()) PreviousPage();
     else if (bViewingSaves) { bViewingSaves=false; ReadHistory(); }
     else if (FocusedHistory.IsValid()) { FocusedHistory={}; ReadLatest(); }
@@ -255,6 +256,7 @@ void UOGNativeCombatHistoryWidget::Rebuild()
     }
     if (const auto* Replay=Core.IsValid()?Core->GetHistoricalCombatReplay():nullptr; Replay && Replay->GetBattle())
     { BuildExercise(*Replay); return; }
+    if (Record.Battle.IsValid()) { BuildRecord(); return; }
     if (bViewingSaves) { BuildSavedExercises(); return; }
     Button(TEXT("LATEST ENCOUNTERS"),TEXT("refresh"));
     Button(FocusedHistory.IsValid()?TEXT("SAVED EXERCISES FOR THIS BATTLE"):TEXT("BROWSE SAVED EXERCISES"),TEXT("show-saves"));
@@ -272,8 +274,10 @@ void UOGNativeCombatHistoryWidget::Rebuild()
         Text(Name,true); Text(FString::Printf(TEXT("%d original team member(s) · %s"),History.OriginalTeam.Num(),History.bCompleted?TEXT("Concluded"):TEXT("In progress")));
         Text(History.Availability.ToString());
         const FString Historic=TEXT("historical/")+LexToString(I),Evolved=TEXT("evolved/")+LexToString(I);
+        const FString Recap=TEXT("record/")+LexToString(I); EntityActions.Add(Recap,History.BattleId);
         const FString Rematch=TEXT("rematch/")+LexToString(I); EntityActions.Add(Rematch,History.BattleId);
         EntityActions.Add(Historic,History.BattleId); EntityActions.Add(Evolved,History.BattleId);
+        Button(TEXT("REVIEW ORIGINAL OUTCOME"),Recap,History.bCompleted);
         Button(TEXT("PLAY HISTORICAL TEAM"),Historic,History.bReplayAvailable);
         Button(TEXT("PLAY CURRENT EVOLVED TEAM"),Evolved,History.bReplayAvailable);
         Button(TEXT("REVIEW REAL REMATCH"),Rematch,History.bCompleted);
@@ -281,6 +285,67 @@ void UOGNativeCombatHistoryWidget::Rebuild()
     if (!Shown && FocusedHistory.IsValid()) Text(TEXT("The selected contest's history is not available in this World."));
     if (HistoryNext.EventId.IsValid()) Button(TEXT("OLDER ENCOUNTERS"),TEXT("older"));
     Text(TEXT("Real rematches are available when the encounter's conditions permit another meeting. Current participants, costs, danger and rewards remain real."));
+}
+bool UOGNativeCombatHistoryWidget::ReadRecord(const FOGEntityId& Battle,const FOGCombatRecordCursor& Before)
+{
+    FOGCombatRecordPage Page; FString Error;
+    if (!Core->ReadCombatHistoryRecordPage(Battle,Before,24,Page,Error))
+    { Feedback=FOGNativeUiStyle::ActionFailure(TEXT("original battle record"),Error).ToString(); return false; }
+    RecordBefore=Before; Record=MoveTemp(Page); return true;
+}
+void UOGNativeCombatHistoryWidget::PreviousRecord()
+{
+    if (RecordBack.IsEmpty()) { CloseRecord(); return; }
+    const auto Before=RecordBack.Last();
+    if (ReadRecord(Record.Battle,Before)) RecordBack.Pop(EAllowShrinking::No);
+}
+void UOGNativeCombatHistoryWidget::CloseRecord()
+{ Record={}; RecordBefore={}; RecordBack.Reset(); }
+void UOGNativeCombatHistoryWidget::BuildRecord()
+{
+    FOGNativeUiLabel Label;
+    Text(TEXT("ORIGINAL BATTLE · READ ONLY"),true);
+    if (UOGNativeUiContentDefinition::FindLabel(TEXT("encounter"),Record.Encounter,Label)) Text(Label.Label.ToString(),true);
+    Button(TEXT("RETURN TO ENCOUNTERS"),TEXT("close-record"));
+    switch (Record.Outcome)
+    {
+    case EOGCombatRecordOutcome::OriginalSide: Text(TEXT("Only your original side remained in contention."),true); break;
+    case EOGCombatRecordOutcome::OtherSide: Text(TEXT("Only another side remained in contention."),true); break;
+    case EOGCombatRecordOutcome::NoSide: Text(TEXT("No side remained in contention."),true); break;
+    case EOGCombatRecordOutcome::SeveralSides: Text(TEXT("Several sides remained in contention at the conclusion."),true); break;
+    default: Text(TEXT("The encounter concluded."),true); break;
+    }
+    Text(TEXT("This is the actual encounter, not an exercise. Reviewing it does not change your World or award anything."));
+    if (Record.bLinked)
+        Text(TEXT("Most recent first. Only recorded moments available to you appear here. HP changes are for the acting member of your team."));
+    else Text(TEXT("This earlier record retains the conclusion but not an exact sequence of earlier decisions."));
+    if (!RecordBack.IsEmpty()) Button(TEXT("LATER MOMENTS"),TEXT("later-record"));
+    if (Record.Moments.IsEmpty()) Text(TEXT("There are no visible moments in this part of the encounter."));
+    for (const auto& Moment:Record.Moments)
+    {
+        FString Line;
+        if (Moment.bConclusion) Line=TEXT("Conclusion · ");
+        if (Moment.OrdinaryTurn>0) Line+=FString::Printf(TEXT("Turn %lld · "),Moment.OrdinaryTurn);
+        switch (Moment.Kind)
+        {
+        case EOGCombatRecordMoment::Opening: Line+=TEXT("Encounter opened"); break;
+        case EOGCombatRecordMoment::RulerCommand: Line+=TEXT("Ruler command resolved"); break;
+        case EOGCombatRecordMoment::OtherTurn: Line+=TEXT("Turn resolved"); break;
+        case EOGCombatRecordMoment::WorldConclusion: Line+=TEXT("World encounter settled"); break;
+        case EOGCombatRecordMoment::PersonalTurn:
+        case EOGCombatRecordMoment::AutomaticTurn:
+            Line+=Moment.Kind==EOGCombatRecordMoment::PersonalTurn?TEXT("Manual · "):TEXT("Auto · ");
+            Line+=FString::Printf(TEXT("Team member %d"),Moment.OriginalSeat+1);
+            if (UOGNativeUiContentDefinition::FindLabel(TEXT("skill"),Moment.PersonalSkill,Label))
+                Line+=TEXT(" · ")+Label.Label.ToString();
+            if (Moment.bPersonalHpChanged)
+                Line+=TEXT(" · HP ")+FOGUiNumberFormatter::Format(Moment.HpBefore,true,true)+
+                    TEXT(" → ")+FOGUiNumberFormatter::Format(Moment.HpAfter,true,true);
+            break;
+        }
+        Text(Line);
+    }
+    if (Record.Older.HasMore()) Button(TEXT("EARLIER MOMENTS"),TEXT("earlier-record"));
 }
 void UOGNativeCombatHistoryWidget::BuildSavedExercises()
 {
@@ -428,6 +493,13 @@ void UOGNativeCombatHistoryWidget::Invoke(const FString& Action,uint64 Generatio
     bResetScroll=!Action.StartsWith(TEXT("skill/")) &&
         !Action.StartsWith(TEXT("target/")) && !Action.StartsWith(TEXT("source/")) && Action!=TEXT("clear-targets");
     if (Action==TEXT("refresh")) ReadLatest();
+    else if (Action==TEXT("close-record")) CloseRecord();
+    else if (Action==TEXT("later-record") && Record.Battle.IsValid()) PreviousRecord();
+    else if (Action==TEXT("earlier-record") && Record.Battle.IsValid() && Record.Older.HasMore())
+    {
+        const auto Prior=RecordBefore;
+        if (ReadRecord(Record.Battle,Record.Older)) RecordBack.Add(Prior);
+    }
     else if (Action==TEXT("all-history")) { FocusedHistory={}; ReadLatest(); }
     else if (Action==TEXT("show-saves")) { bViewingSaves=true; ReadLatest(); }
     else if (Action==TEXT("show-history")) { bViewingSaves=false; ReadHistory(); }
@@ -497,6 +569,7 @@ void UOGNativeCombatHistoryWidget::Invoke(const FString& Action,uint64 Generatio
         {
             ReviewedRemoval=*Entity;
         }
+        else if (Action.StartsWith(TEXT("record/"))) { CloseRecord(); ReadRecord(*Entity,{}); }
         else if (Action.StartsWith(TEXT("rematch/")))
         { if (!Core->PreviewCanonicalRematch(*Entity,RematchReview,Error)) { RematchReview={}; Feedback=FOGNativeUiStyle::ActionFailure(TEXT("real rematch"),Error).ToString(); } }
         else

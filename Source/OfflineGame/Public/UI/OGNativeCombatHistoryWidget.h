@@ -63,6 +63,9 @@ private:
     TArray<FOGWorldEventCursor> HistoryBack;
     TArray<FOGHistoricalExerciseCursor> SavedBack;
     bool bViewingSaves=false;
+    FOGCombatRecordPage Record;
+    FOGCombatRecordCursor RecordBefore;
+    TArray<FOGCombatRecordCursor> RecordBack;
     FOGCanonicalRematchPreview RematchReview;
     TMap<FString,FOGEntityId> EntityActions;
     TMap<FString,FOGContentId> SkillActions;
@@ -75,6 +78,10 @@ private:
     void ReadLatest();
     void BuildSavedExercises();
     void PreviousPage();
+    void BuildRecord();
+    bool ReadRecord(const FOGEntityId& Battle,const FOGCombatRecordCursor& Before);
+    void PreviousRecord();
+    void CloseRecord();
     void Rebuild();
     void BuildExercise(const FOGHistoricalCombatReplay& Replay);
     void Text(const FString& Value,bool Heading=false);

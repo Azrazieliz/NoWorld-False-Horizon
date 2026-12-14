@@ -233,6 +233,8 @@ public:
     bool ReadCombatHistoryEntry(const FOGEntityId& Battle,FOGCombatHistoryView& Out,FString& Error) const;
     bool ReadCombatHistoryPage(const FOGWorldEventCursor& Before,int32 Limit,TArray<FOGCombatHistoryView>& Out,
         FOGWorldEventCursor& Next,FString& Error) const;
+    bool ReadCombatHistoryRecordPage(const FOGEntityId& Battle,const FOGCombatRecordCursor& Before,
+        int32 ReceiptBudget,FOGCombatRecordPage& Out,FString& Error) const;
     bool OpenHistoricalCombatReplay(const FOGEntityId& Battle,EOGHistoricalTeamMode Mode,FString& Error);
     bool ReadSavedHistoricalExercises(TArray<FOGHistoricalExerciseView>& Out,FString& Error) const;
     bool ReadSavedHistoricalExercisesPage(const FOGHistoricalExerciseCursor& Before,int32 Limit,

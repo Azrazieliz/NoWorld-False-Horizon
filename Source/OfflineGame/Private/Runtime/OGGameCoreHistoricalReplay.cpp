@@ -34,6 +34,16 @@ bool UOGGameCoreSubsystem::ReadCombatHistoryPage(const FOGWorldEventCursor& Befo
     { Error=TEXT("Combat history requires your current Ruler and World."); return false; }
     return FOGCombatHistoryService(*WorldStore).ListPage(Session->BoundRulerId,Before,Limit,Out,Next,Error);
 }
+bool UOGGameCoreSubsystem::ReadCombatHistoryRecordPage(const FOGEntityId& Battle,const FOGCombatRecordCursor& Before,
+    int32 ReceiptBudget,FOGCombatRecordPage& Out,FString& Error) const
+{
+    Out={};
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen() ||
+        WorldStore->IsWriteTransactionActive() || !Session || !Session->IsBoundToStoredRuler())
+    { Error=TEXT("The original encounter requires the current Ruler and settled World."); return false; }
+    return FOGCombatHistoryService(*WorldStore).ReadRecordPage(Battle,Session->BoundRulerId,Before,ReceiptBudget,Out,Error);
+}
 bool UOGGameCoreSubsystem::OpenHistoricalCombatReplay(const FOGEntityId& Battle,EOGHistoricalTeamMode Mode,FString& Error)
 {
     const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;

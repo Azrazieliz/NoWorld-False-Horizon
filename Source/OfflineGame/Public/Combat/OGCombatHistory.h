@@ -53,6 +53,44 @@ struct OFFLINEGAME_API FOGHistoricalExerciseCursor
     FOGEntityId Session;
 };
 
+/** Only previously visible, settled facts. A row is neither an executor
+ * request nor an omniscient inspection of the original battle snapshot. */
+enum class EOGCombatRecordMoment : uint8 { Opening, PersonalTurn, AutomaticTurn, RulerCommand, OtherTurn, WorldConclusion };
+enum class EOGCombatRecordOutcome : uint8 { Unspecified, NoSide, OriginalSide, OtherSide, SeveralSides };
+struct OFFLINEGAME_API FOGCombatRecordMoment
+{
+    EOGCombatRecordMoment Kind=EOGCombatRecordMoment::OtherTurn;
+    int32 OriginalSeat=INDEX_NONE;
+    int64 OrdinaryTurn=INDEX_NONE;
+    FOGContentId PersonalSkill;
+    bool bPersonalHpChanged=false;
+    FOGLargeNumber HpBefore,HpAfter;
+    bool bConclusion=false;
+};
+
+/** Continuation can only be minted while following the exact predecessor
+ * chain from this history's completion. The cursor carries no event payload. */
+class OFFLINEGAME_API FOGCombatRecordCursor
+{
+public:
+    bool HasMore() const { return Next.IsValid(); }
+private:
+    friend class FOGCombatHistoryService;
+    FOGEntityId Battle,Ruler,Terminal,Opening,Next,CycleAnchor;
+    int64 CeilingTick=0;
+    uint64 UntilAnchor=1,Span=1;
+};
+
+struct OFFLINEGAME_API FOGCombatRecordPage
+{
+    FOGEntityId Battle;
+    FOGContentId Encounter;
+    EOGCombatRecordOutcome Outcome=EOGCombatRecordOutcome::Unspecified;
+    bool bLinked=false;
+    TArray<FOGCombatRecordMoment> Moments;
+    FOGCombatRecordCursor Older;
+};
+
 class IOGWorldStore;
 class FOGOptionalPackageHost;
 struct FOGWorldEvent;
@@ -69,6 +107,8 @@ public:
     /** Newest first. Traverse immutable capture receipts, never every model in a World. */
     bool ListPage(const FOGEntityId& Ruler,const FOGWorldEventCursor& Before,int32 Limit,
         TArray<FOGCombatHistoryView>& Out,FOGWorldEventCursor& Next,FString& Error) const;
+    bool ReadRecordPage(const FOGEntityId& Battle,const FOGEntityId& Ruler,const FOGCombatRecordCursor& Before,
+        int32 ReceiptBudget,FOGCombatRecordPage& Out,FString& Error) const;
 private:
     friend class UOGGameCoreSubsystem;
     friend class FOGHistoricalCombatReplay;

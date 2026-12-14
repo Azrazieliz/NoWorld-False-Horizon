@@ -249,6 +249,168 @@ bool FOGCombatHistoryService::ListPage(const FOGEntityId& Ruler,const FOGWorldEv
     { Next.WorldTick=Rows[Limit-1].WorldTick; Next.EventId=Rows[Limit-1].EventId; }
     Out=MoveTemp(Views); return true;
 }
+namespace
+{
+bool ReadPersonalMoment(const FOGWorldEvent& Event,const TSharedPtr<FJsonObject>& Payload,
+    const FOGCombatHistoryView& History,FOGCombatRecordMoment& Out)
+{
+    Out.bConclusion=Event.EventId==History.CompletionReceipt;
+    if (Event.EventId==History.OpeningReceipt) { Out.Kind=EOGCombatRecordMoment::Opening; return true; }
+    const bool RulerCommand=Event.EventType==TEXT("combat.ruler_command");
+    if (!RulerCommand && Event.EventType!=TEXT("combat.turn_action_resolved"))
+    { Out.Kind=EOGCombatRecordMoment::WorldConclusion; return Out.bConclusion; }
+    FOGEntityId Source,Action;
+    if (!Id(Payload,TEXT("source_unit_id"),Source) || !Event.RelatedEntities.Contains(Source) ||
+        !Id(Payload,TEXT("action_id"),Action)) return false;
+    if (RulerCommand)
+    { Out.Kind=EOGCombatRecordMoment::RulerCommand; return Source==History.RulerId; }
+    if (Payload->HasField(TEXT("ordinary_turns_after_exact")) &&
+        (!Integer(Payload,TEXT("ordinary_turns_after_exact"),Out.OrdinaryTurn) || Out.OrdinaryTurn<1)) return false;
+    FString Provenance;
+    // Archive ownership alone does not disclose an opposing decision. Only
+    // actual player contact or the player's own Auto may name a used skill.
+    const int32 Seat=History.OriginalTeam.IndexOfByKey(Source);
+    if (Seat==INDEX_NONE || !Payload->TryGetStringField(TEXT("command_provenance"),Provenance) ||
+        (Provenance!=TEXT("local_player_turn_contact") && Provenance!=TEXT("local_player_auto_turn_contact"))) return true;
+    Out.OriginalSeat=Seat;
+    Out.Kind=Provenance==TEXT("local_player_turn_contact")?EOGCombatRecordMoment::PersonalTurn:EOGCombatRecordMoment::AutomaticTurn;
+    FString Skill;
+    if (!Payload->TryGetStringField(TEXT("skill_id"),Skill) || !FOGContentId(Skill).IsValid()) return false;
+    Out.PersonalSkill=FOGContentId(Skill);
+    const TArray<TSharedPtr<FJsonValue>>* Deltas=nullptr;
+    if (!Payload->HasField(TEXT("unit_deltas"))) return true;
+    if (!Payload->TryGetArrayField(TEXT("unit_deltas"),Deltas) || !Deltas) return false;
+    bool Seen=false;
+    for (const auto& Value:*Deltas)
+    {
+        const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
+        FOGEntityId Unit;
+        if (!Row || !Id(Row,TEXT("unit_id"),Unit)) return false;
+        if (Unit!=Source) continue;
+        if (Seen) return false;
+        Seen=true;
+        if (!Row->HasField(TEXT("hp_exact_before")) && !Row->HasField(TEXT("hp_exact_after"))) continue;
+        FString Before,After;
+        if (!Row->TryGetStringField(TEXT("hp_exact_before"),Before) || !Row->TryGetStringField(TEXT("hp_exact_after"),After) ||
+            !FOGLargeNumber::TryParseExactString(Before,Out.HpBefore) || !FOGLargeNumber::TryParseExactString(After,Out.HpAfter) ||
+            Out.HpBefore.GetSign()<0 || Out.HpAfter.GetSign()<0) return false;
+        Out.bPersonalHpChanged=!(Out.HpBefore==Out.HpAfter);
+    }
+    return true;
+}
+
+bool ReadOriginalOutcome(const FOGCombatHistoryView& View,const TSharedPtr<FJsonObject>& Archive,
+    const TSharedPtr<FJsonObject>& Terminal,EOGCombatRecordOutcome& Out,FString& Error)
+{
+    const TArray<TSharedPtr<FJsonValue>>* Living=nullptr;
+    if (!Terminal->HasField(TEXT("living_team_indices_after"))) return true;
+    if (!Terminal->TryGetArrayField(TEXT("living_team_indices_after"),Living) || !Living) return false;
+    FString InitialText; FOGTurnBattleState Initial;
+    if (!Archive->TryGetStringField(TEXT("initial_state_base64"),InitialText) || !DecodeStruct(InitialText,Initial,Error) ||
+        Initial.BattleId!=View.BattleId || Initial.EncounterDefinitionId!=View.EncounterId) return false;
+    TSet<int32> Starting,Owned,Remaining;
+    for (const auto& Unit:Initial.Units)
+    {
+        Starting.Add(Unit.TeamIndex);
+        if (View.OriginalTeam.Contains(Unit.UnitEntityId)) Owned.Add(Unit.TeamIndex);
+    }
+    for (const auto& Value:*Living)
+    {
+        double Side=0;
+        if (!Value || Value->Type!=EJson::Number || !Value->TryGetNumber(Side) || !FMath::IsFinite(Side) ||
+            Side<MIN_int32 || Side>MAX_int32 || Side!=static_cast<int32>(Side) ||
+            !Starting.Contains(static_cast<int32>(Side)) || Remaining.Contains(static_cast<int32>(Side))) return false;
+        Remaining.Add(static_cast<int32>(Side));
+    }
+    if (Remaining.IsEmpty()) Out=EOGCombatRecordOutcome::NoSide;
+    else if (Remaining.Num()>1) Out=EOGCombatRecordOutcome::SeveralSides;
+    else if (!Owned.IsEmpty())
+        for (const int32 Team:Remaining) Out=Owned.Contains(Team)?EOGCombatRecordOutcome::OriginalSide:EOGCombatRecordOutcome::OtherSide;
+    return true;
+}
+}
+
+bool FOGCombatHistoryService::ReadRecordPage(const FOGEntityId& Battle,const FOGEntityId& Ruler,
+    const FOGCombatRecordCursor& Before,int32 ReceiptBudget,FOGCombatRecordPage& Out,FString& Error) const
+{
+    Out={}; Error.Reset();
+    const auto Invalid=[&]()
+    { if (Error.IsEmpty()) Error=TEXT("The original encounter no longer has a consistent record for this page."); return false; };
+    FOGCanonicalReadStamp Begin,End; FOGCombatHistoryView History; TSharedPtr<FJsonObject> Archive;
+    if (!IsInGameThread() || Store.IsWriteTransactionActive() || ReceiptBudget<=0 || !Store.TryGetCanonicalReadStamp(Begin) ||
+        !LoadArchive(Battle,Ruler,Archive,History,Error) || !History.bCompleted) return Invalid();
+    const auto ReadReceipt=[&](const FOGEntityId& Receipt,int64 Ceiling,FOGWorldEvent& Event,TSharedPtr<FJsonObject>& Payload)
+    {
+        bool Found=false; FOGEntityId ReceiptBattle; double Status=0;
+        if (!Receipt.IsValid() || !Store.TryReadWorldEvent(Receipt,Found,Event,Error) || !Found ||
+            Event.EventId!=Receipt || Event.PrimaryEntity!=Ruler || !Event.RelatedEntities.Contains(Battle) ||
+            Event.WorldTick<History.StartedWorldTick || Event.WorldTick>Ceiling ||
+            !FOGCombatActionJournal::IsEncounterReceipt(Event.EventType) ||
+            (Event.EventType==TEXT("combat.encounter_started"))!=(Receipt==History.OpeningReceipt) ||
+            !OGSovereigntyJson::Read(Event.PayloadJson,Payload,Error) || !Id(Payload,TEXT("battle_id"),ReceiptBattle) ||
+            ReceiptBattle!=Battle || !Payload->TryGetNumberField(TEXT("battle_status_after"),Status) ||
+            Status!=static_cast<uint8>(Receipt==History.CompletionReceipt?EOGTurnBattleStatus::Completed:EOGTurnBattleStatus::Running))
+            return false;
+        return true;
+    };
+    FOGWorldEvent Root,Terminal; TSharedPtr<FJsonObject> First,Last;
+    if (!ReadReceipt(History.OpeningReceipt,History.StartedWorldTick,Root,First) ||
+        !ReadReceipt(History.CompletionReceipt,History.EndedWorldTick,Terminal,Last) ||
+        !Terminal.bChronicleEligible || First->HasField(TEXT("previous_combat_receipt_id"))) return Invalid();
+    FOGCombatRecordPage Page; Page.Battle=Battle; Page.Encounter=History.EncounterId;
+    if (!ReadOriginalOutcome(History,Archive,Last,Page.Outcome,Error)) return Invalid();
+    Page.bLinked=First->HasField(TEXT("combat_receipt_chain_version"));
+    double OpeningVersion=0;
+    if (Page.bLinked && (!First->HasTypedField<EJson::Number>(TEXT("combat_receipt_chain_version")) ||
+        !First->TryGetNumberField(TEXT("combat_receipt_chain_version"),OpeningVersion) || OpeningVersion!=1)) return Invalid();
+    auto Cursor=Before;
+    if (!Before.HasMore())
+    {
+        Cursor.Battle=Battle; Cursor.Ruler=Ruler; Cursor.Terminal=History.CompletionReceipt;
+        Cursor.Opening=History.OpeningReceipt; Cursor.Next=Cursor.CycleAnchor=History.CompletionReceipt;
+        Cursor.CeilingTick=History.EndedWorldTick;
+    }
+    else if (!Page.bLinked || Cursor.Battle!=Battle || Cursor.Ruler!=Ruler ||
+        Cursor.Terminal!=History.CompletionReceipt || Cursor.Opening!=History.OpeningReceipt) return Invalid();
+
+    // Same-tick receipts are linked by the executor's actual predecessor, not
+    // by GUID sort order. Older unlinked captures show their terminal only.
+    for (int32 I=0;I<ReceiptBudget && Cursor.Next.IsValid();++I)
+    {
+        FOGWorldEvent Current; TSharedPtr<FJsonObject> Payload;
+        if (!ReadReceipt(Cursor.Next,Cursor.CeilingTick,Current,Payload)) return Invalid();
+        if (Page.bLinked)
+        {
+            double Version=0;
+            if (!Payload->HasTypedField<EJson::Number>(TEXT("combat_receipt_chain_version")) ||
+                !Payload->TryGetNumberField(TEXT("combat_receipt_chain_version"),Version) || Version!=1) return Invalid();
+        }
+        if (Current.bChronicleEligible && (Current.EventId==History.CompletionReceipt || Current.EventId==History.OpeningReceipt ||
+            Current.EventType==TEXT("combat.turn_action_resolved") || Current.EventType==TEXT("combat.ruler_command")))
+        {
+            FOGCombatRecordMoment Row;
+            if (!ReadPersonalMoment(Current,Payload,History,Row)) return Invalid();
+            Page.Moments.Add(MoveTemp(Row));
+        }
+        if (!Page.bLinked || Current.EventId==History.OpeningReceipt) { Cursor.Next={}; break; }
+        FOGEntityId Previous;
+        if (!Id(Payload,TEXT("previous_combat_receipt_id"),Previous) || Previous==Current.EventId ||
+            Previous==Cursor.CycleAnchor || Previous==History.CompletionReceipt) return Invalid();
+        // Constant-space cycle detection spans page boundaries. A corrupt
+        // chain cannot make a recurring history page look like fresh play.
+        if (--Cursor.UntilAnchor==0)
+        {
+            Cursor.CycleAnchor=Previous;
+            if (Cursor.Span>MAX_uint64/2) return Invalid();
+            Cursor.Span*=2; Cursor.UntilAnchor=Cursor.Span;
+        }
+        Cursor.Next=Previous; Cursor.CeilingTick=Current.WorldTick;
+    }
+    if (!Store.TryGetCanonicalReadStamp(End) || Begin!=End) return Invalid();
+    if (Cursor.HasMore()) Page.Older=Cursor;
+    Out=MoveTemp(Page); return true;
+}
+
 bool FOGCombatHistoryService::List(const FOGEntityId& Ruler,TArray<FOGCombatHistoryView>& Out,FString& Error) const
 {
     Out.Reset(); TArray<FOGEntityId> Ids;
