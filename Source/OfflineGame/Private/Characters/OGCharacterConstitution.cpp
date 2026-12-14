@@ -716,9 +716,16 @@ void UOGCharacterConstitutionReceiver::EndPlay(const EEndPlayReason::Type Reason
 
 bool UOGCharacterConstitutionReceiver::PrepareParts(const UOGCharacterConstitutionDefinition& Definition,FString& Error)
 {
-    NativeParts.Reset();
     TArray<UPrimitiveComponent*> Primitives;
     GetOwner()->GetComponents(Primitives);
+    return ResolveNativeParts(Definition,GetOwner(),Primitives,NativeParts,Error);
+}
+bool UOGCharacterConstitutionReceiver::ResolveNativeParts(const UOGCharacterConstitutionDefinition& Definition,
+    AActor* Owner,const TArray<UPrimitiveComponent*>& Primitives,TArray<FBoundPart>& Out,FString& Error)
+{
+    Out.Reset();
+    if (!IsValid(Owner) || Owner->IsActorBeingDestroyed())
+        return Fail(Error,TEXT("A modular part requires a live native owner."));
     TSet<UPrimitiveComponent*> Seen;
     for (const auto& Part:Definition.Parts)
         for (const auto& Tag:Part.NativePartTags)
@@ -730,14 +737,14 @@ bool UOGCharacterConstitutionReceiver::PrepareParts(const UOGCharacterConstituti
                 if (Selected) return Fail(Error,TEXT("A modular part tag matches multiple primitives."));
                 Selected=Primitive;
             }
-            if (!Selected || !Selected->IsRegistered() || Selected==GetOwner()->GetRootComponent() ||
-                Selected->GetOwner()!=GetOwner() || !Selected->GetAttachParent() || Seen.Contains(Selected) ||
+            if (!Selected || !Selected->IsRegistered() || Selected==Owner->GetRootComponent() ||
+                Selected->GetOwner()!=Owner || !Selected->GetAttachParent() || Seen.Contains(Selected) ||
                 Selected->IsSimulatingPhysics() || Selected->GetGenerateOverlapEvents() ||
                 (Selected->GetCollisionEnabled()!=ECollisionEnabled::NoCollision &&
                     Selected->GetCollisionEnabled()!=ECollisionEnabled::QueryOnly))
                 return Fail(Error,TEXT("A modular part needs its dedicated attached visual or query-only primitive."));
             Seen.Add(Selected);
-            auto& Bound=NativeParts.AddDefaulted_GetRef();
+            auto& Bound=Out.AddDefaulted_GetRef();
             Bound.Component=Selected; Bound.Id=Part.PartId; Bound.Tag=Tag;
         }
     return true;

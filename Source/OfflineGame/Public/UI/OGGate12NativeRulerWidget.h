@@ -26,6 +26,7 @@
 
 class FOGOptionalPackageHost;
 struct FOGSignedDeliverySet;
+struct FOGCharacterVersionReview;
 
 class UVerticalBox;
 class UTextBlock;
@@ -192,6 +193,20 @@ private:
     void BuildCharacterSkillRows();
     void BuildCharacterComparison(UVerticalBox* Parent,const FOGRosterIdentityViewModel& Identity,const FOGRosterManifestationViewModel& Selected);
     bool HandleCharacterSectionAction(const FString& Action);
+    void BuildVersionChoices(UVerticalBox& Parent,const FOGRosterIdentityViewModel& Identity,
+        const FOGRosterManifestationViewModel& Copy,const FOGManifestationDetailViewModel& Detail);
+    bool BuildVersionReview(const FOGRosterIdentityViewModel& Identity);
+    bool HandleVersionAction(const FString& Action);
+    void ResetVersionChoices();
+    void InterruptVersionReview();
+    TMap<FString,TSharedPtr<FOGCharacterVersionReview>> DisplayedVersions;
+    TMap<FString,FString> DisplayedVersionNames;
+    TSharedPtr<FOGCharacterVersionReview> PendingVersion;
+    FString ReviewedVersionName,VersionConfirmation,VersionFeedback;
+    FDelegateHandle VersionBackgroundHandle;
+    int64 VersionLibraryRevision=-1;
+    int32 VersionPage=0,VersionLastPage=0;
+    bool bChangingVersion=false,bVersionInterrupted=false,bVersionRefreshPending=false;
     UFUNCTION() void HandleCharacterSkillSearch(const FText& Search);
     int32 CharacterSection=0; // overview, skills, equipment, progression, forms, Manifestations, history, Classes
     FString CharacterSkillQuery;

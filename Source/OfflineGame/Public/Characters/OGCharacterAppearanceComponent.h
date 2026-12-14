@@ -109,6 +109,8 @@ protected:
 private:
     friend class UOGSystemBindingComponent;
     friend class UOGCanonicalCombatActorBindingComponent;
+    friend class FOGCharacterVersionPresentation;
+    struct FVersionCandidate;
     struct FOwnedBinding
     {
         FOGEntityId Ruler;
@@ -198,7 +200,7 @@ private:
         const USceneComponent* Parent, bool bOwned, bool bHidden) const;
     bool ValidateCurrentBinding(FString& Error) const;
     bool InstallAppearance(UOGCharacterAppearanceDefinition* Definition, FName Wardrobe,
-        bool bSfw, const FOwnedBinding* Binding, FString& Error);
+        bool bSfw, const FOwnedBinding* Binding, FString& Error,FVersionCandidate* Stage=nullptr);
     void ApplyExpressionWeights();
     void HandleCanonicalRuntimeReleasing();
     void ReleaseAppearance(bool bRestoreAuthoredBody);

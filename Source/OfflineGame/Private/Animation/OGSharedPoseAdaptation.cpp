@@ -63,6 +63,22 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
     auto Lease=NativeAssetAuthority->Duplicate(Error); if (!Lease) return false;
     TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>> CandidateClips;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> CandidateSources;
+    TArray<FPart> CandidateParts;
+    if (!PrepareLayers(D,Motion,Owner,CandidateClips,CandidateSources,CandidateParts,Error,&bWaitingForNativeParts)) return false;
+    Prepared=D; BoundContext=Context; Controller=Motion; Core=Owner; DefinitionSource=MoveTemp(Lease);
+    Clips=MoveTemp(CandidateClips); ClipSources=MoveTemp(CandidateSources); Parts=MoveTemp(CandidateParts);
+    return true;
+}
+bool UOGSharedPoseAdaptationReceiver::PrepareLayers(const UOGSharedPoseAdaptationDefinition* D,
+    UOGSharedMotionControllerComponent* Motion,UOGGameCoreSubsystem* Owner,
+    TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>>& CandidateClips,
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>>& CandidateSources,
+    TArray<FPart>& CandidateParts,FString& Error,bool* Waiting)
+{
+    if (!IsValid(D) || !IsValid(Motion) || !IsValid(Owner) || !Owner->IsCoreReady() ||
+        !D->CompatibleRigProfiles.Contains(Motion->RigProfile))
+    { Error=TEXT("Pose layers require a compatible actual rig and a live World."); return false; }
+    CandidateClips.Reset(); CandidateSources.Reset();
     for (const auto& Layer:D->Layers)
     {
         TUniquePtr<FOGDefinitionConsumerLease> ClipLease;
@@ -71,16 +87,12 @@ bool UOGSharedPoseAdaptationReceiver::PrepareDefinition_Implementation(UDataAsse
         { if (Error.IsEmpty()) Error=TEXT("An original pose-layer clip is unavailable or has no temporal source."); return false; }
         CandidateClips.Add(MoveTemp(Clip)); CandidateSources.Add(MoveTemp(ClipLease));
     }
-    TArray<FPart> CandidateParts;
-    if (!BuildNativeBindings(D,Motion,Owner,CandidateClips,CandidateParts,Error)) return false;
-    Prepared=D; BoundContext=Context; Controller=Motion; Core=Owner; DefinitionSource=MoveTemp(Lease);
-    Clips=MoveTemp(CandidateClips); ClipSources=MoveTemp(CandidateSources); Parts=MoveTemp(CandidateParts);
-    return true;
+    return BuildNativeBindings(D,Motion,Owner,CandidateClips,CandidateParts,Error,Waiting);
 }
 bool UOGSharedPoseAdaptationReceiver::BuildNativeBindings(const UOGSharedPoseAdaptationDefinition* D,
     UOGSharedMotionControllerComponent* Motion,UOGGameCoreSubsystem* Owner,
     const TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>>& CandidateClips,
-    TArray<FPart>& CandidateParts,FString& Error)
+    TArray<FPart>& CandidateParts,FString& Error,bool* Waiting)
 {
     if (!D || !Motion || !Owner || !D->CompatibleRigProfiles.Contains(Motion->RigProfile) ||
         Motion->GetNativeParts().IsEmpty() || CandidateClips.Num()!=D->Layers.Num())
@@ -91,7 +103,7 @@ bool UOGSharedPoseAdaptationReceiver::BuildNativeBindings(const UOGSharedPoseAda
     {
         auto* Part=PartRef.Get();
         if (!IsValid(Part) || !Part->GetSkeletalMeshAsset())
-        { bWaitingForNativeParts=true; Error=TEXT("A current modular body part is unavailable."); return false; }
+        { if (Waiting) *Waiting=true; Error=TEXT("A current modular body part is unavailable."); return false; }
         FPart Bound; Bound.Component=Part;
         if (!Bound.Rig.Bind(Part,Error)) return false;
         Bound.Mappings.SetNum(D->Layers.Num()); Bound.Masks.SetNum(D->Layers.Num()); Bound.Chains.SetNum(D->Chains.Num());

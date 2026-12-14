@@ -37,7 +37,7 @@ FString TechniqueCaption(const FOGContentId& Id,FString* Description=nullptr)
     FOGNativeUiLabel Label;
     if (UOGNativeUiContentDefinition::FindLabel(TEXT("skill"),Id,Label))
     { if (Description) *Description=Label.Description.ToString(); return Label.Label.ToString(); }
-    if (const auto* Library=UOGDefinitionLibrary::Get())
+    if (auto* Library=UOGDefinitionLibrary::Get())
         if (const auto* Ability=Cast<UOGNativeCombatAbility>(Library->Resolve(TEXT("ability"),Id)))
         {
             if (Description) *Description=Ability->Description.ToString();
@@ -82,7 +82,7 @@ FString HistoryCaption(FName Type)
     if (Type==TEXT("character_converged") || Type==TEXT("grand_convergence")) return TEXT("Grand Convergence completed");
     if (Type==TEXT("rank_changed") || Type==TEXT("character.rank_changed")) return TEXT("Rank changed");
     if (Type==TEXT("manifestation_presentation_changed")) return TEXT("Appearance changed");
-    if (Type==TEXT("character.form_changed")) return TEXT("Form changed");
+    if (Type==TEXT("character.form_changed") || Type==TEXT("character.version_transition")) return TEXT("Form changed");
     if (Type==TEXT("character_injured")) return TEXT("Injury recorded");
     if (Type==TEXT("character_healed")) return TEXT("Recovery recorded");
     if (Type==TEXT("class.recognized")) return TEXT("Class mastery recognized");
@@ -120,6 +120,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
     if (!Parent || !Session || !Session->IsBoundToStoredRuler() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive()) return;
     if (CharacterSectionManifestation!=Selected.ManifestationId)
     {
+        ResetVersionChoices();
         CharacterSectionManifestation=Selected.ManifestationId;
         CharacterHistoryBefore=CharacterHistoryNext=FOGWorldEventCursor();
         CharacterHistoryBack.Reset();
@@ -226,7 +227,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         for (const auto& Item:Detail.Equipment)
         {
             FString Name=ContentCaption(TEXT("item"),Item.DefinitionId,TEXT("Equipped item"));
-            if (const auto* Library=UOGDefinitionLibrary::Get())
+            if (auto* Library=UOGDefinitionLibrary::Get())
                 if (const auto* Object=Cast<UOGObjectDefinition>(Library->Resolve(TEXT("object"),Item.DefinitionId)))
                     if (!Object->DisplayName.IsEmpty()) Name=Object->DisplayName.ToString();
             AddMessage(Parent,ContentCaption(TEXT("equipment_slot"),Item.SlotId,TEXT("Equipment slot"))+TEXT("  ·  ")+Name,20,CharacterInk);
@@ -246,8 +247,11 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
     {
         AddMessage(Parent,TEXT("KNOWN FORMS & PATHS"),22,CharacterAccent);
         AddMessage(Parent,ContentCaption(TEXT("version"),Selected.ActiveVersionId,TEXT("Current form")),20,CharacterInk);
+        BuildVersionChoices(*Parent,Identity,Selected,Detail);
+        const int64 Now=Core->GetCanonicalWorldTick();
         for (const auto& Form:Detail.Forms)
-            if (Form.State==TEXT("unlocked") || Form.State==TEXT("active"))
+            if (Form.UnlockedWorldTick>=0 && Form.UnlockedWorldTick<=Now &&
+                (Form.State==TEXT("unlocked") || Form.State==TEXT("active")))
                 AddMessage(Parent,ContentCaption(TEXT("form"),Form.FormId,TEXT("Unlocked form"))+TEXT("  ·  ")+TechniqueState(Form.State),18,CharacterInk);
         for (const auto& Node:Detail.RouteNodes)
             if (Node.bEntered || Node.bCompleted)
@@ -508,7 +512,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterComparison(UVerticalBox* Parent,
             const auto* Item=Value->Equipment.FindByPredicate([&](const auto& E){return E.SlotId==SlotId;});
             if (!Item) { AddMessage(Side,TEXT("Not equipped"),16,CharacterQuiet); continue; }
             FString Name=ContentCaption(TEXT("item"),Item->DefinitionId,TEXT("Equipped item"));
-            if (const auto* Library=UOGDefinitionLibrary::Get())
+            if (auto* Library=UOGDefinitionLibrary::Get())
                 if (const auto* Object=Cast<UOGObjectDefinition>(Library->Resolve(TEXT("object"),Item->DefinitionId)))
                     if (!Object->DisplayName.IsEmpty()) Name=Object->DisplayName.ToString();
             AddMessage(Side,Name,17,CharacterInk);

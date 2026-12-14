@@ -82,6 +82,7 @@ FString EventTitle(FName Type,FName Category)
     else if (Type==TEXT("dispatch.return_ordered")) Fallback=TEXT("A Dispatch party was called back");
     else if (Type==TEXT("dispatch.participants_recovered")) Fallback=TEXT("A Dispatch recovery interval ended");
     else if (Type==TEXT("dispatch.gathering_resolved") || Type==TEXT("dispatch.authored_resolved")) Fallback=TEXT("A Dispatch was resolved");
+    else if (Type==TEXT("character.version_transition")) Fallback=TEXT("A Manifestation changed form");
     else if (Type==TEXT("class.grand_competition_opened")) Fallback=TEXT("A Grand contest began");
     else if (Type==TEXT("class.grand_competition_resolved")) Fallback=TEXT("A Grand contest concluded");
     else if (Type==TEXT("class.grand_appointed")) Fallback=TEXT("A Grand bearer was appointed");

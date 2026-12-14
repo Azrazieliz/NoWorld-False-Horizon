@@ -1,4 +1,5 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "OGCharacterVersionCandidate.h"
 #include "Characters/OGCharacterConstitution.h"
 #include "World/OGSovereigntyService.h"
 #include "Progression/OGCharacterProgressionService.h"
@@ -340,9 +341,41 @@ bool UOGCharacterAppearanceComponent::MatchesOwnedManifestation(
         Found && Copy.OwningRulerId==Ruler;
 }
 
+UOGCharacterAppearanceComponent::FVersionCandidate::~FVersionCandidate()
+{
+    // On transfer, InstallAppearance owns cleanup before any publication.
+    if (!bReady) return;
+    DestroyAppearanceComponent(Controller.Get());
+    for (const auto& Part:Parts) DestroyAppearanceComponent(Part.Get());
+}
+
+bool UOGCharacterAppearanceComponent::FVersionCandidate::IsIntact(
+    const UOGCharacterAppearanceComponent& Previous,FString& Error) const
+{
+    if (!bReady || !Source || !Source->ValidateResidency(Error) || !IsValid(Target.Get()) ||
+        !IsValid(Controller.Get()) || !IsValid(Library.Get()) || !Parent.IsValid() ||
+        Library.Get()!=Target->SharedMotionLibrary.Get() ||
+        Controller->GetNativeRigRevision()!=RigRevision || Controller->IsSceneTimeLocked() ||
+        Parts.Num()!=Controller->GetNativeParts().Num())
+        return AppearanceError(Error,TEXT("The prepared native body or its source changed before publication."));
+    const auto* Visual=Target->ResolveRenderedWardrobe(Requested,bSafe,Error);
+    if (!Visual || Rendered!=Visual->WardrobeId ||
+        !Previous.MatchesNativeAssembly(Target.Get(),*Visual,Controller.Get(),Parent.Get(),true,true))
+        return AppearanceError(Error,TEXT("The prepared assembly no longer matches its exact hidden wardrobe."));
+    for (int32 I=0;I<Parts.Num();++I)
+    {
+        if (Parts[I].Get()!=Controller->GetNativeParts()[I].Get())
+            return AppearanceError(Error,TEXT("A prepared native part was replaced."));
+        for (auto* Child:Parts[I]->GetAttachChildren())
+            if (IsValid(Child) && !Parts.ContainsByPredicate([&](const auto& P){return P.Get()==Child;}))
+                return AppearanceError(Error,TEXT("An external child attached to an unpublished body."));
+    }
+    return true;
+}
+
 bool UOGCharacterAppearanceComponent::InstallAppearance(
     UOGCharacterAppearanceDefinition* Definition, FName Wardrobe, bool bSfw,
-    const FOwnedBinding* Binding, FString& Error)
+    const FOwnedBinding* Binding, FString& Error,FVersionCandidate* Stage)
 {
     if (!IsInGameThread() || bInstalling || bReleasing || bUpdatingEquipment || !IsRegistered() || !IsValid(GetOwner()) ||
         GetOwner()->IsActorBeingDestroyed() || !GetWorld() || !IsValid(Definition))
@@ -352,13 +385,23 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     // must not change the selector under a staged publication or revive it.
     const FOwnedBinding Selection=Binding?*Binding:FOwnedBinding();
     if (Binding) Binding=&Selection;
-    const uint64 Attempt=++PublicationSerial;
+    const bool bPreparing=Stage && !Stage->bReady;
+    const bool bAdopting=Stage && Stage->bReady;
+    if (Stage && (!Binding || !bOwnedBound || !OwnedBinding.ContractOwner.IsValid() ||
+        OwnedBinding.Manifestation!=Binding->Manifestation || OwnedBinding.Identity!=Binding->Identity ||
+        OwnedBinding.Ruler!=Binding->Ruler || OwnedBinding.ContractOwner!=Binding->ContractOwner ||
+        OwnedBinding.Version==Binding->Version || Definition->IdentityId!=Binding->Identity ||
+        Definition->VersionId!=Binding->Version || bSfw!=bSfwPresentation ||
+        (bAdopting && (Stage->SourceSerial!=PublicationSerial || Stage->Target.Get()!=Definition ||
+            Stage->Requested!=Wardrobe || Stage->bSafe!=bSfw || !Stage->IsIntact(*this,Error)))))
+        return AppearanceError(Error,TEXT("Reviewed body selector changed before preparation or publication."));
+    const uint64 Attempt=bPreparing?PublicationSerial:++PublicationSerial;
     const auto Current=[this,Attempt]()
     {
         return IsValid(this) && PublicationSerial==Attempt && !bReleasing && IsRegistered() &&
             IsValid(GetOwner()) && !GetOwner()->IsActorBeingDestroyed() && GetWorld();
     };
-    CancelAppearancePreload();
+    if (!bPreparing) CancelAppearancePreload();
     if (!Current()) return AppearanceError(Error,TEXT("Appearance was released during cancellation."));
     bool bPublished=false;
     const bool bMustWithhold=bSfw && !bSfwPresentation && ActiveDefinition && ActiveWardrobeContract.bMatureAppearance;
@@ -377,7 +420,15 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     const FOGCharacterAppearanceWardrobe RenderedSnapshot = *Resolved;
     const FOGCharacterAppearanceWardrobe* Rendered = &RenderedSnapshot;
     UOGGameCoreSubsystem* Core = nullptr;
-    if (Binding)
+    if (bPreparing)
+    {
+        FName CurrentWardrobe;
+        if (!HasCompleteNativeAppearance() ||
+            !ReadCanonicalWardrobe(OwnedBinding,ActiveDefinition.Get(),CurrentWardrobe,Core,Error) ||
+            CurrentWardrobe!=RequestedWardrobe || Core!=BoundCore.Get() || !Current())
+            return AppearanceError(Error,TEXT("Wait for the current body before preparing a change."));
+    }
+    else if (Binding)
     {
         FName Saved;
         if (!ReadCanonicalWardrobe(*Binding, Definition, Saved, Core, Error)) return false;
@@ -521,6 +572,18 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             for (USkeletalMeshComponent* Candidate : Candidates) DestroyAppearanceComponent(Candidate);
         }
     };
+    if (bAdopting)
+    {
+        if (Stage->Parent.Get()!=Parent || Stage->Library.Get()!=Library.Get() ||
+            Stage->Rendered!=Rendered->WardrobeId || !Stage->IsIntact(*this,Error))
+            return AppearanceError(Error,TEXT("The prepared body no longer belongs to this attachment parent."));
+        CandidateController=Stage->Controller.Get();
+        for (const auto& Candidate:Stage->Parts) Candidates.Add(Candidate.Get());
+        CandidateController->SetNativeAssetAuthority(CandidateLease.Get());
+        Stage->bReady=false;
+    }
+    else
+    {
     for (int32 Index = 0; Index < Meshes.Num(); ++Index)
     {
         USkeletalMeshComponent* Candidate = NewObject<USkeletalMeshComponent>(Owner, NAME_None, RF_Transient);
@@ -595,6 +658,31 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             Rendered->RigProfile, Rendered->AnatomyProfile,
             Rendered->OutfitProfile, Rendered->Capabilities, Candidates))
         return AppearanceError(Error, TEXT("Shared motion registration rejected the hidden native candidate parts."));
+    }
+    if (bPreparing)
+    {
+        // External components without an inventory projection require their
+        // own detach transaction; never orphan one as a side effect of a form.
+        for (USkeletalMeshComponent* Old:ActiveParts) if (IsValid(Old))
+            for (auto* Child:Old->GetAttachChildren())
+                if (IsValid(Child) && !OwnsNativeAccessory(Child) &&
+                    !ActiveParts.ContainsByPredicate([&](const auto& P){return P.Get()==Child;}))
+                    return AppearanceError(Error,TEXT("Resolve external attachments before changing Version."));
+        if (!StillOwned() || !HasCompleteNativeAppearance() || !CandidateLease->ValidateResidency(Error) ||
+            !MatchesNativeAssembly(Definition,*Rendered,CandidateController,Parent,true,true))
+            return AppearanceError(Error,TEXT("Hidden Version preparation could not retain both exact bodies."));
+        Stage->Source=MoveTemp(CandidateLease);
+        Stage->Target=MoveTemp(PinnedDefinition);
+        Stage->Library=MoveTemp(Library);
+        Stage->Controller.Reset(CandidateController);
+        for (auto* Part:Candidates) Stage->Parts.Emplace(Part);
+        Stage->Parent=Parent;
+        Stage->Requested=Wardrobe; Stage->Rendered=Rendered->WardrobeId;
+        Stage->SourceSerial=Attempt; Stage->RigRevision=CandidateController->GetNativeRigRevision();
+        Stage->bSafe=bSfw; Stage->bReady=true;
+        bPublished=true; // Ownership transferred to Stage, not to the actor's public presentation.
+        return Stage->IsIntact(*this,Error);
+    }
 
     UOGSharedPoseAdaptationReceiver* PoseReceiver=nullptr;
     TArray<UOGSharedPoseAdaptationReceiver*> PoseReceivers; Owner->GetComponents(PoseReceivers);

@@ -143,6 +143,7 @@ private:
     friend class UOGGameCoreSubsystem;
     friend class FOGStrategicRuleExecution;
     friend class FOGCharacterAdvancementService;
+    friend class FOGCharacterVersionPresentation;
     friend class FOGEquipmentGameplayService;
     friend class FOGFoundationWorldSimulationRuntime;
     friend class FOGSystemicInteractionRuntime;
@@ -191,6 +192,7 @@ private:
     FOGCharacterConstitutionProjection Cached;
     bool bHasCache=false,bActive=false,bTraversalExpected=false;
     friend class UOGCharacterAppearanceComponent;
+    friend class FOGCharacterVersionPresentation;
     struct FBoundPart
     {
         FOGContentId Id;
@@ -208,6 +210,8 @@ private:
         const IOGWorldStore* Store=nullptr;
         int64 LibraryRevision=-1,WorldTick=-1;
     };
+    static bool ResolveNativeParts(const UOGCharacterConstitutionDefinition& Definition,AActor* Owner,
+        const TArray<UPrimitiveComponent*>& Primitives,TArray<FBoundPart>& Out,FString& Error);
     // Native-only staging on the existing committed constitution authority.
     // Does not admit an uncommitted gameplay transition or change equipment.
     bool StageNativePartHandoff(const FOGEntityId& Entity,

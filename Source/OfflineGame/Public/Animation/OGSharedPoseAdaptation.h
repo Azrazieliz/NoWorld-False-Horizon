@@ -259,10 +259,15 @@ private:
         FOGSharedSecondaryState CollisionSecondary;
     };
     friend class UOGCharacterAppearanceComponent;
+    friend class FOGCharacterVersionPresentation;
     TArray<FPart> Parts;
-    bool BuildNativeBindings(const UOGSharedPoseAdaptationDefinition* D,UOGSharedMotionControllerComponent* Motion,
+    static bool PrepareLayers(const UOGSharedPoseAdaptationDefinition* D,UOGSharedMotionControllerComponent* Motion,
+        UOGGameCoreSubsystem* Owner,TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>>& CandidateClips,
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>& CandidateSources,
+        TArray<FPart>& CandidateParts,FString& Error,bool* Waiting=nullptr);
+    static bool BuildNativeBindings(const UOGSharedPoseAdaptationDefinition* D,UOGSharedMotionControllerComponent* Motion,
         UOGGameCoreSubsystem* Owner,const TArray<TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>>& CandidateClips,
-        TArray<FPart>& CandidateParts,FString& Error);
+        TArray<FPart>& CandidateParts,FString& Error,bool* Waiting=nullptr);
     bool StageNativeHandoff(UOGSharedMotionControllerComponent* Previous,UOGSharedMotionControllerComponent* Candidate,
         TArray<FPart>& CandidateParts,FString& Error);
     bool ValidateNativeHandoff(UOGSharedMotionControllerComponent* Previous,UOGSharedMotionControllerComponent* Candidate,

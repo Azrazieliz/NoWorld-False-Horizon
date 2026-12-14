@@ -35,6 +35,7 @@ void UOGGate12NativeRulerWidget::InvalidateRulerNavigation()
     OpenIdentityStableId={};
     InspectedManifestation={};
     RecordsSection=-1;
+    ResetVersionChoices();
     LastUiError.Reset();
     ResetTerritoryProjectOrders();
 }
@@ -80,6 +81,12 @@ FString UOGGate12NativeRulerWidget::NavigationKey() const
             const auto& Identity=Session->OwnedRoster[OpenIdentityIndex];
             Key+=TEXT("/identity/")+Identity.IdentityId.ToString()+TEXT("/manifestation/")+
                 ViewedManifestation(Identity).ToString()+TEXT("/section/")+LexToString(CharacterSection);
+            if (CharacterSection==4)
+            {
+                Key+=TEXT("/forms/")+LexToString(VersionPage);
+                if (PendingVersion.IsValid()) Key+=TEXT("/review");
+                if (bVersionRefreshPending) Key+=TEXT("/saved");
+            }
         }
     }
     else if (Destination==EOGRulerPrimaryDestination::Records)
@@ -193,7 +200,8 @@ void UOGGate12NativeRulerWidget::NavigateBack()
     }
     if (Destination==EOGRulerPrimaryDestination::Characters)
     {
-        if (bDevelopmentCommandInFlight) return;
+        if (bDevelopmentCommandInFlight || bChangingVersion) return;
+        if (PendingVersion.IsValid()) { InvokeAction(TEXT("version/cancel")); return; }
         if (bTurnFormationOpen)
         { InvokeAction(bEditingRulerCommandLoadout?TEXT("formation/commands/close"):TEXT("formation/close")); return; }
         if (PendingDevelopmentRequestId.IsValid()) { InvokeAction(TEXT("development/cancel")); return; }

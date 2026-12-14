@@ -104,6 +104,11 @@ protected:
     virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 private:
     friend class UOGCharacterAppearanceComponent;
+    friend class FOGCharacterVersionPresentation;
+    // Read-only preflight of a not-yet-active Version. Never binds or grants
+    // gameplay authority; the actual canonical profile is resolved again under lock.
+    static bool ResolveProfileBindings(const FOGContentId& ProfileId,const FString& State,
+        TArray<FOGSystemBindingEntry>& Out,FString& Error);
     // Called only when the old canonical body is no longer authorized. Keep
     // the same entity and its World body claim policy for exact reacquisition.
     bool SuspendForOwnedAppearance(const FOGEntityId& Entity,FString& Error);

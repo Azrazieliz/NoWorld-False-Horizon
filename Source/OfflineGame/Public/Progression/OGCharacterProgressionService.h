@@ -5,6 +5,7 @@
 #include "Progression/OGProgressionRecords.h"
 
 class UOGCharacterVersionTransitionDefinition;
+class FJsonObject;
 struct FOGEquipmentCatalog;
 
 /**
@@ -67,8 +68,14 @@ public:
 
 private:
     friend class FOGGrandConvergencePersistenceTest;
+    friend class FOGCharacterVersionPresentation;
+    // Called only inside the owning transition after provisional Version
+    // evidence is visible and before vitality + event commit together.
+    using FPreparePresentation=TFunction<bool(const FOGCharacterManifestationRecord&,
+        const FOGCharacterManifestationRecord&,FJsonObject&,FString&)>;
     bool TransitionResolved(const FOGEntityId& Owner,const FOGEntityId& Copy,
-        const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error);
+        const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error,
+        FPreparePresentation PreparePresentation={},const FOGCanonicalReadStamp* ExpectedSource=nullptr);
     bool ValidateManifestationExists(
         const FOGEntityId& ManifestationId,
         FString& OutError) const;

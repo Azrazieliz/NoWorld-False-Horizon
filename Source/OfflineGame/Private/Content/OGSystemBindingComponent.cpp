@@ -319,6 +319,12 @@ bool UOGSystemBindingComponent::ResolveCanonicalBindings(IOGWorldStore& Store,co
     Out.Reset(); FOGContentId ProfileId; bool Available=false;
     if (!ResolveCanonicalProfile(Store,Entity,State,ProfileId,Error,&Available)) return false;
     if (!Available) return FailBinding(Error,TEXT("Canonical component source is unavailable."));
+    return ResolveProfileBindings(ProfileId,State,Out,Error);
+}
+bool UOGSystemBindingComponent::ResolveProfileBindings(const FOGContentId& ProfileId,const FString& State,
+    TArray<FOGSystemBindingEntry>& Out,FString& Error)
+{
+    Out.Reset();
     if (!ProfileId.IsValid()) return true;
     auto* Library=UOGDefinitionLibrary::Get(); const auto* Profile=Library?Cast<UOGSystemBindingDefinition>(Library->Resolve(TEXT("binding"),ProfileId)):nullptr;
     if (!Profile || !Profile->ValidateDefinition(Error)) return false;

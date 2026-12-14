@@ -328,7 +328,8 @@ bool FOGCharacterProgressionService::ValidateRetainedVersionEquipment(IOGWorldSt
 }
 
 bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner,const FOGEntityId& Copy,
-    const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error)
+    const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error,
+    FPreparePresentation PreparePresentation,const FOGCanonicalReadStamp* ExpectedSource)
 {
     Error.Reset();
     if (!Owner.IsValid() || !Copy.IsValid() || WorldTick<0 || !Rule.ValidateDefinition(Error))
@@ -341,6 +342,14 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false;
     ON_SCOPE_EXIT { if (!Committed) { FString Failure; if (!Store.RollbackTransaction(Failure)) Error+=TEXT("; Version rollback failed: ")+Failure; } };
+    if (ExpectedSource)
+    {
+        FOGCanonicalReadStamp Locked;
+        if (!Store.TryGetActiveTransactionReadStamp(Locked) || Locked.DatabaseEpoch!=ExpectedSource->DatabaseEpoch ||
+            Locked.DataVersion!=ExpectedSource->DataVersion || Locked.LocalChanges!=ExpectedSource->LocalChanges ||
+            Locked.TransactionDepth!=1 || !PreparePresentation)
+        { Error=TEXT("The reviewed Version change no longer has the same committed source."); return false; }
+    }
     bool Found=false; FOGCharacterManifestationRecord M;
     if (!Store.TryReadCharacterManifestation(Copy,Found,M,Error)) return false;
     if (!Found || !M.IsLiveLifecycle() || M.OwningRulerId!=Owner || M.IdentityId!=Rule.IdentityId ||
@@ -394,6 +403,7 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     Payload->SetStringField(TEXT("from_version"),Rule.FromVersionId.ToString());
     Payload->SetStringField(TEXT("to_version"),Rule.ToVersionId.ToString());
     Payload->SetStringField(TEXT("acquired_form"),Rule.RequiredFormId.ToString());
+    if (PreparePresentation && !PreparePresentation(M,Next,*Payload,Error)) return false;
     if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
         !Vitality.AppendOwnedStatTransitionReceipt(Before,MechanicalCatalog,Event,Error) ||
         !Store.CommitTransaction(Error)) return false;

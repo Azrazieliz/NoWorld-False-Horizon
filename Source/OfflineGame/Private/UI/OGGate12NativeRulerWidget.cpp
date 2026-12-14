@@ -1,4 +1,5 @@
 #include "UI/OGGate12NativeRulerWidget.h"
+#include "Misc/CoreDelegates.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "UI/OGReportPresentation.h"
 #include "UI/OGReactiveUiSubsystem.h"
@@ -198,6 +199,9 @@ FOGOptionalPackageHost* UOGGate12NativeRulerWidget::GetVisualPackageHost() const
 void UOGGate12NativeRulerWidget::NativeConstruct()
 {
     Super::NativeConstruct();
+    if (!VersionBackgroundHandle.IsValid())
+        VersionBackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(
+            this,&UOGGate12NativeRulerWidget::InterruptVersionReview);
     if (UOGGameCoreSubsystem* Core = GetGameInstance()
             ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr)
     {
@@ -229,6 +233,9 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
 void UOGGate12NativeRulerWidget::NativeDestruct()
 {
     bAcceptsRulerInput=false;
+    FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(VersionBackgroundHandle);
+    VersionBackgroundHandle.Reset();
+    ResetVersionChoices();
     SavePageScroll();
     CurrentPageKey.Reset();
     ResetTerritoryProjectOrders();
@@ -257,6 +264,11 @@ void UOGGate12NativeRulerWidget::NativeTick(
     const FGeometry& MyGeometry, float InDeltaTime)
 {
     Super::NativeTick(MyGeometry, InDeltaTime);
+    if (bVersionInterrupted && !bChangingVersion)
+    {
+        bVersionInterrupted=false;
+        BuildCurrentPage();
+    }
     if (bRestorePageScroll && PageScroll)
     {
         if (PageSectionAnchor.IsValid() && !PageScrollOffsets.Contains(CurrentPageKey))
@@ -722,6 +734,7 @@ void UOGGate12NativeRulerWidget::BuildNav()
 
 void UOGGate12NativeRulerWidget::RefreshFromCanonical()
 {
+    ResetVersionChoices();
     CharacterSectionManifestation=FOGEntityId();
     ComparedManifestation=FOGEntityId();
     CharacterHistoryBefore=CharacterHistoryNext=FOGWorldEventCursor();
@@ -797,6 +810,8 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     DisplayedDetailManifestation={};
     DisplayedDetailVersion={};
     DisplayedAppearanceRevision=-1;
+    DisplayedVersions.Reset();
+    DisplayedVersionNames.Reset();
     ManagementIdentity = FOGContentId();
     ManagementManifestation = FOGEntityId();
     CharacterSkillRows = nullptr;
@@ -833,6 +848,9 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     }
     SynchronizeDevelopmentContext(Session);
     SynchronizeInventoryContext(Session);
+    if (!Session || !Session->IsBoundToStoredRuler() || Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters ||
+        !Session->OwnedRoster.IsValidIndex(OpenIdentityIndex) || CharacterSection!=4 || bInventoryOpen || bTurnFormationOpen)
+        ResetVersionChoices();
     if (!Session || !Session->IsBoundToStoredRuler() ||
         Session->CurrentDestination != EOGRulerPrimaryDestination::Territory)
     {
@@ -1931,6 +1949,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
         return;
     }
     const FOGRosterIdentityViewModel& Identity = Session->OwnedRoster[OpenIdentityIndex];
+    if (BuildVersionReview(Identity)) return;
     AddAction(Content,SourceRecordAction.IsEmpty()?TEXT("BACK TO ROSTER"):TEXT("BACK TO RECORD"),TEXT("back"));
     AddMessage(Content,
         Identity.DisplayNameKey.IsEmpty()
@@ -2028,7 +2047,9 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
 
 void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
 {
+    if (bChangingVersion) return;
     SavePageScroll();
+    if (HandleVersionAction(Action)) return;
     if (Action==TEXT("refresh-session")) { RefreshFromCanonical(); return; }
     if (HandleRosterControl(Action) || HandleManifestationManagement(Action) || HandleCharacterSectionAction(Action)) return;
     PlayerActionContext = Action==TEXT("world") ? FName(TEXT("world")) :
