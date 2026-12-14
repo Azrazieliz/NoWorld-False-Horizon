@@ -39,7 +39,11 @@ int32 FOGWorldProjectileView::RemainingBodyCapacity(const FOGWorldAbilityStep& S
     for (const auto& Pass:BodyPasses)
     {
         if (!Step.BodyPassRules.IsValidIndex(Pass.RuleIndex)) return -1;
-        const int32 Cost=Step.BodyPassRules[Pass.RuleIndex].CapacityCost;
+        const auto& Rule=Step.BodyPassRules[Pass.RuleIndex];
+        int32 Cost=Rule.CapacityCost;
+        if (Pass.bHasSolidTraversal && (Step.ProjectileTrajectory.Shape!=EOGWorldProjectileShape::Sphere ||
+            Pass.SolidTraversal.ProjectileRadius!=Step.RadiusCentimeters || !Rule.TraversalCost(Pass.SolidTraversal,Cost) || Cost!=Pass.PaidCapacity ||
+            (!Pass.UnitId.IsValid() && !Rule.bAllowEnvironment))) return -1;
         if (Cost<=0 || Cost>Remaining) return -1;
         Remaining-=Cost;
     }
@@ -56,16 +60,34 @@ bool FOGWorldProjectileView::HasSameLaunch(const FOGWorldProjectileView& Other) 
 bool FOGWorldProjectileView::ValidateSurfaceState(const FOGWorldAbilityStep& Step,int64 NextSequence,FString& Error) const
 {
     if (RemainingBodyCapacity(Step)<0) return SurfaceFailure(Error,TEXT("Body passage exceeds its retained material capacity."));
+    FOGEntityId Controller=SourceUnitId;
+    int64 TransferSequence=LaunchSequence,TransferObservation=-1;
+    if (OwnershipTransfers.Num()>SurfaceDeflections)
+        return SurfaceFailure(Error,TEXT("Ownership transfers cannot exceed actual reflected contacts."));
+    for (const auto& Transfer:OwnershipTransfers)
+    {
+        if (Transfer.PriorOwner!=Controller || !Transfer.NewOwner.IsValid() || Transfer.NewOwner==Controller ||
+            !Transfer.FieldDefinition.IsValid() || !Transfer.FieldInstance.IsValid() || !Transfer.FieldAction.IsValid() ||
+            Transfer.Sequence<=TransferSequence || Transfer.Sequence>LastSurfaceDeflectionSequence ||
+            Transfer.Observation<=TransferObservation || Transfer.Observation>LastSurfaceObservationOrdinal)
+            return SurfaceFailure(Error,TEXT("Transferred projectile custody has invalid causal ancestry."));
+        Controller=Transfer.NewOwner; TransferSequence=Transfer.Sequence; TransferObservation=Transfer.Observation;
+    }
     TSet<FOGEntityId> Seen;
     int64 Prior=LaunchSequence,Order=-1;
     for (const auto& Pass:BodyPasses)
     {
-        if (!Pass.UnitId.IsValid() || Seen.Contains(Pass.UnitId) || Pass.Sequence<=Prior || Pass.Sequence>=NextSequence ||
+        const bool SettledBody=Pass.bHasSolidTraversal?Pass.bSettledBody:true;
+        if ((!Pass.bHasSolidTraversal && !Pass.UnitId.IsValid()) ||
+            (SettledBody && (!Pass.UnitId.IsValid() || Seen.Contains(Pass.UnitId))) ||
+            (Pass.UnitId.IsValid() && !SettledBody && !Seen.Contains(Pass.UnitId)) ||
+            Pass.Sequence<=Prior || Pass.Sequence>=NextSequence ||
             Pass.Observation<=Order || Pass.Observation==MAX_int64 || Pass.Sequence==LastSurfaceDeflectionSequence ||
             Pass.Observation==LastSurfaceObservationOrdinal ||
             ((Pass.Sequence<LastSurfaceDeflectionSequence)!=(Pass.Observation<LastSurfaceObservationOrdinal)))
             return SurfaceFailure(Error,TEXT("Body passage repeats a recipient or conflicts with the original contact order."));
-        Seen.Add(Pass.UnitId); Prior=Pass.Sequence; Order=Pass.Observation;
+        if (SettledBody) Seen.Add(Pass.UnitId);
+        Prior=Pass.Sequence; Order=Pass.Observation;
     }
     if (SurfaceDeflections==0)
     {
@@ -101,7 +123,7 @@ bool FOGTurnBattle::TryDeflectWorldProjectile(const FOGEntityId& Id,const FStrin
     Deflected=true; return true;
 }
 bool FOGTurnBattle::DeflectInCandidate(const FOGEntityId& Id,const FString& Material,bool HasBody,
-    const FVector& Incoming,const FVector& Normal,int64 ObservationOrdinal,bool& Deflected,FString& Error)
+    const FVector& Incoming,const FVector& Normal,int64 ObservationOrdinal,bool& Deflected,FString& Error,const FOGNativeFieldInstance* TransferField)
 {
     Deflected=false;
     auto& Candidate=*this;
@@ -134,6 +156,23 @@ bool FOGTurnBattle::DeflectInCandidate(const FOGEntityId& Id,const FString& Mate
     Updated.LastSurfaceDeflectionSequence=Candidate.Log.GetNextSequence();
     Updated.LastSurfaceIncomingVelocity=Incoming; Updated.LastSurfaceNormal=Normal; Updated.LastSurfaceVelocity=Outgoing;
     Updated.bGuidanceSuppressed|=Response.bSuppressFurtherGuidance;
+    if (TransferField && Response.bAllowOwnershipTransfer && TransferField->OwnerUnitId!=Updated.GetControllingOwner())
+    {
+        const auto* Original=FindUnit(Updated.SourceUnitId);
+        const auto* Definition=Original?FindAcceptedWorldCastAbility(*Cast,*Original):nullptr;
+        // Effects retain independent source/version ownership and cannot be silently reassigned.
+        if (Definition && Definition->Effects.IsEmpty() && Definition->BeforeEffectProgram.IsEmpty() &&
+            Definition->AfterEffectProgram.IsEmpty() && Definition->TurnActionValueDelta==0 &&
+            (Step.ProjectileTrajectory.Guidance==EOGWorldProjectileGuidance::Ballistic || Updated.bGuidanceSuppressed))
+        {
+            const auto PriorOwner=Updated.GetControllingOwner();
+            auto& Transfer=Updated.OwnershipTransfers.AddDefaulted_GetRef();
+            Transfer.PriorOwner=PriorOwner;
+            Transfer.NewOwner=TransferField->OwnerUnitId; Transfer.FieldDefinition=TransferField->DefinitionId;
+            Transfer.FieldInstance=TransferField->InstanceId; Transfer.FieldAction=TransferField->SourceActionId;
+            Transfer.Observation=ObservationOrdinal; Transfer.Sequence=Updated.LastSurfaceDeflectionSequence;
+        }
+    }
     if (!Updated.ValidateSurfaceState(Step,Candidate.Log.GetNextSequence()+1,Error) ||
         !Candidate.RecordWorldProjectile(EOGCombatLogEventType::ProjectileContact,Updated,TEXT("physical_surface_deflection"),Error)) return false;
     Deflected=true; return true;

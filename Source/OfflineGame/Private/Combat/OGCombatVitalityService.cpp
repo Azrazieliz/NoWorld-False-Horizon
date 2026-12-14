@@ -212,9 +212,10 @@ bool ValidateSavedReceipt(IOGWorldStore& Store,const FOGStoredCombatVitality& Sa
 // indexed by its actual Ruler, not by the participant's possibly different
 // current owner. No duplicate reservation table or inferred UI authority.
 bool ReadCommittedEncounterReservation(IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,
-    FOGEntityId& Owner,bool& ProviderRequired,FString& Error)
+    FOGEntityId& Owner,bool& ProviderRequired,FString& Error,FOGEntityId* BoundaryReceipt=nullptr)
 {
     Owner=FOGEntityId(); ProviderRequired=false;
+    if (BoundaryReceipt) *BoundaryReceipt={};
     bool Found=false; FOGWorldEvent Opening;
     const auto OpeningId=FOGCombatActionJournal::EncounterOpeningReceiptId(Saved.BattleId);
     if (!Store.TryReadWorldEvent(OpeningId,Found,Opening,Error)) return false;
@@ -281,7 +282,9 @@ bool ReadCommittedEncounterReservation(IOGWorldStore& Store,const FOGStoredComba
     // same owner's replacement, never from an unverified battle ID alone.
     if (RecoveredBattle!=Saved.BattleId) return true;
     if (State==TEXT("completed")) return true;
-    Owner=Ruler; ProviderRequired=State==TEXT("provider_required"); return true;
+    Owner=Ruler; ProviderRequired=State==TEXT("provider_required");
+    if (BoundaryReceipt) *BoundaryReceipt=Receipt;
+    return true;
 }
 
 bool EncodeVitality(const FOGStoredCombatVitality& Saved,FString& Json,FString& Error)
@@ -409,7 +412,7 @@ bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Re
 
 bool FOGCombatVitalityService::CommitQualifiedRecovery(const FOGEntityId& Entity,const FOGLargeNumber& Amount,
     int32 MaximumHealthBps,bool PermitResurrection,const FOGEntityId& Qualification,const FOGEntityId& ReceiptId,
-    int64 Tick,FString& Error)
+    int64 Tick,FString& Error,const FOGEntityId& LiveBattle,const FOGEntityId& LiveCombatReceipt)
 {
     if (!Store.IsWriteTransactionActive() || !Qualification.IsValid() || !ReceiptId.IsValid() || Tick<0 ||
         !Amount.HasValidExactEncoding() || Amount.GetSign()<0 || MaximumHealthBps<0 || MaximumHealthBps>10000 ||
@@ -425,11 +428,23 @@ bool FOGCombatVitalityService::CommitQualifiedRecovery(const FOGEntityId& Entity
     { Error=TEXT("Recovery cannot manufacture absent native vitality or restore another life epoch."); return false; }
     if (Saved.CurrentHp.IsZero() && !PermitResurrection)
     { Error=TEXT("This authored healing mechanism does not resurrect a defeated individual."); return false; }
-    if (!RequireOutsideCommittedEncounter(Entity,Error)) return false;
+    const bool Live=LiveBattle.IsValid() || LiveCombatReceipt.IsValid();
+    FOGEntityId LiveRuler;
+    if (Live)
+    {
+        bool ProviderRequired=false; FOGEntityId ReservationReceipt;
+        if (!ReadCommittedEncounterReservation(Store,Saved,LiveRuler,ProviderRequired,Error,&ReservationReceipt)) return false;
+        if (Saved.BattleId!=LiveBattle || !LiveRuler.IsValid() || ProviderRequired ||
+            !LiveCombatReceipt.IsValid() || ReservationReceipt!=LiveCombatReceipt ||
+            PermitResurrection || Saved.CurrentHp.GetSign()<=0)
+        { Error=TEXT("Live recovery requires the exact still-reserved same-life encounter boundary."); return false; }
+    }
+    else if (!RequireOutsideCommittedEncounter(Entity,Error)) return false;
+    const auto PriorVitality=Saved.ReceiptId;
     const auto Before=Saved.CurrentHp; const auto MaximumBefore=Saved.MaximumHpAtCommit;
     FOGCharacterManifestationRecord Copy; bool HasCopy=false;
     if (!Store.TryReadCharacterManifestation(Entity,HasCopy,Copy,Error)) return false;
-    if (HasCopy)
+    if (HasCopy && !Live)
     {
         FOGContentId Identity,Version; FOGLargeNumber Maximum;
         if (!ResolveOwnedMaximum(Entity,nullptr,Identity,Version,Maximum,Error,Tick)) return false;
@@ -452,6 +467,12 @@ bool FOGCombatVitalityService::CommitQualifiedRecovery(const FOGEntityId& Entity
     Payload->SetStringField(TEXT("life_id"),Saved.LifeId.ToString()); Payload->SetStringField(TEXT("qualification_receipt_id"),Qualification.ToString());
     Payload->SetStringField(TEXT("source_event_id"),Qualification.ToString()); Payload->SetBoolField(TEXT("resurrection"),Before.IsZero());
     Payload->SetStringField(TEXT("authored_amount_exact"),Amount.ToExactString()); Payload->SetNumberField(TEXT("authored_maximum_health_bps"),MaximumHealthBps);
+    if (Live)
+    {
+        Payload->SetStringField(TEXT("live_combat_receipt_id"),LiveCombatReceipt.ToString());
+        Payload->SetStringField(TEXT("live_ruler_id"),LiveRuler.ToString());
+        Payload->SetStringField(TEXT("previous_vitality_receipt_id"),PriorVitality.ToString());
+    }
     auto Delta=MakeShared<FJsonObject>(); Delta->SetStringField(TEXT("unit_id"),Entity.ToString());
     Delta->SetStringField(TEXT("identity_id"),Saved.IdentityId.ToString()); Delta->SetStringField(TEXT("version_after"),Saved.VersionId.ToString());
     Delta->SetStringField(TEXT("hp_before"),Before.ToDebugString()); Delta->SetStringField(TEXT("hp_exact_before"),Before.ToExactString());
@@ -461,6 +482,7 @@ bool FOGCombatVitalityService::CommitQualifiedRecovery(const FOGEntityId& Entity
     TArray<TSharedPtr<FJsonValue>> Rows; Rows.Add(MakeShared<FJsonValueObject>(Delta)); Payload->SetArrayField(TEXT("unit_deltas"),Rows);
     FOGWorldEvent Event; Event.EventId=ReceiptId; Event.EventType=TEXT("character.vitality_restored");
     Event.PrimaryEntity=Entity; Event.RelatedEntities={Entity,Qualification,Saved.BattleId}; Event.WorldTick=Tick; Event.bChronicleEligible=true;
+    if (Live) { Event.RelatedEntities.AddUnique(LiveRuler); Event.RelatedEntities.AddUnique(LiveCombatReceipt); Event.RelatedEntities.AddUnique(PriorVitality); }
     if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) || !Store.AppendWorldEvent(Event,Error)) return false;
     Saved.CurrentHp=After; Saved.ReceiptId=ReceiptId; Saved.WorldTick=Tick; Saved.ReceiptSchema=2;
     FString Json;
@@ -816,10 +838,57 @@ bool FOGTurnBattle::ReconcileCommittedHealth(IOGWorldStore& Store,const FOGEntit
 
         FOGWorldEvent Source;
         if (!Store.TryReadWorldEvent(Saved.ReceiptId,Found,Source,Error)) return false;
-        if (!Found || Source.EventType!=TEXT("object_action_applied") || Source.PrimaryEntity!=Ruler ||
+        bool LiveRecovery=false;
+        if (Found && Source.EventType==TEXT("character.vitality_restored") && Source.PrimaryEntity==Unit.UnitEntityId)
+        {
+            FOGEntityId Owner,CurrentReceipt,ClaimedReceipt,ClaimedRuler,ClaimedLife,PriorReceipt;
+            bool ProviderRequired=false,Resurrection=false;
+            TSharedPtr<FJsonObject> Payload;
+            if (!ReadCommittedEncounterReservation(Store,Saved,Owner,ProviderRequired,Error,&CurrentReceipt)) return false;
+            LiveRecovery=Owner==Ruler && !ProviderRequired && Parse(Source.PayloadJson,Payload) &&
+                GuidField(*Payload,TEXT("live_combat_receipt_id"),ClaimedReceipt) && ClaimedReceipt==CurrentReceipt &&
+                GuidField(*Payload,TEXT("live_ruler_id"),ClaimedRuler) && ClaimedRuler==Ruler &&
+                GuidField(*Payload,TEXT("life_id"),ClaimedLife) && ClaimedLife==Saved.LifeId &&
+                GuidField(*Payload,TEXT("previous_vitality_receipt_id"),PriorReceipt) &&
+                PriorReceipt!=Source.EventId && Source.RelatedEntities.Contains(PriorReceipt) &&
+                Source.RelatedEntities.Contains(ClaimedReceipt) && Source.RelatedEntities.Contains(Ruler) &&
+                Payload->TryGetBoolField(TEXT("resurrection"),Resurrection) && !Resurrection;
+            // The retained receipt must have a real positive same-life HP
+            // predecessor. A new life, unproven predecessor, or cross-encounter
+            // restoration never authorizes reconciling this snapshot.
+            if (LiveRecovery)
+            {
+                FOGWorldEvent Previous; bool HasPrevious=false;
+                if (!Store.TryReadWorldEvent(PriorReceipt,HasPrevious,Previous,Error)) return false;
+                TSharedPtr<FJsonObject> PreviousProof; FOGEntityId PreviousBattle;
+                LiveRecovery=HasPrevious && Previous.WorldTick<=Source.WorldTick &&
+                    Previous.RelatedEntities.Contains(Unit.UnitEntityId) && Parse(Previous.PayloadJson,PreviousProof) &&
+                    GuidField(*PreviousProof,TEXT("battle_id"),PreviousBattle) && PreviousBattle==Saved.BattleId;
+                const TArray<TSharedPtr<FJsonValue>>* Deltas=nullptr;
+                if (LiveRecovery)
+                {
+                    LiveRecovery=false;
+                    if (Payload->TryGetArrayField(TEXT("unit_deltas"),Deltas) && Deltas)
+                        for (const auto& Delta:*Deltas)
+                        {
+                            if (!Delta || Delta->Type!=EJson::Object) continue;
+                            const auto Row=Delta->AsObject(); FOGEntityId Subject;
+                            FString Exact; FOGLargeNumber PriorHp;
+                            if (!Row || !GuidField(*Row,TEXT("unit_id"),Subject) || Subject!=Unit.UnitEntityId ||
+                                !Row->TryGetStringField(TEXT("hp_exact_before"),Exact) || !FOGLargeNumber::TryParseExactString(Exact,PriorHp)) continue;
+                            FOGStoredCombatVitality Prior=Saved; Prior.CurrentHp=PriorHp; Prior.ReceiptId=Previous.EventId; Prior.WorldTick=Previous.WorldTick;
+                            if (PriorHp.GetSign()>0 && FOGLargeNumber::Compare(PriorHp,Unit.CurrentHp)>=0 &&
+                                FOGLargeNumber::Compare(Health,PriorHp)>=0 &&
+                                MatchesNumber(*Row,TEXT("max_hp_before"),TEXT("max_hp_exact_before"),Saved.MaximumHpAtCommit,true) &&
+                                ValidateSavedReceipt(Store,Prior,Error)) LiveRecovery=true;
+                        }
+                }
+            }
+        }
+        if (!Found || (!LiveRecovery && (Source.EventType!=TEXT("object_action_applied") || Source.PrimaryEntity!=Ruler)) ||
             Saved.BattleId!=State.BattleId || Saved.VersionId!=Unit.SkillSet.CurrentForm || Saved.WorldTick<LastActionTick ||
             !Unit.IsAlive() || FOGLargeNumber::Compare(Health,Unit.CurrentHp)<0)
-        { Error=TEXT("Stored health differs from the encounter without a matching committed restoration."); return false; }
+        { if (Error.IsEmpty()) Error=TEXT("Stored health differs from the encounter without a matching committed restoration."); return false; }
         Updates.Add(Index,Health);
     }
     for (const auto& Pair:Updates) State.Units[Pair.Key].CurrentHp=Pair.Value;

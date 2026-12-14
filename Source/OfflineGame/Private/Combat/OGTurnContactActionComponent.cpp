@@ -151,6 +151,9 @@ bool UOGTurnContactActionComponent::IsSameLiveTurn(
         Error = TEXT("The source-authored turn was interrupted or its encounter ended.");
         return false;
     }
+    if (StagedAdaptive.IsSet() && (!Core->IsPlayerTurnAutoEnabled() ||
+        !StagedAdaptive->Matches(*Battle,Core->GetLastNativeBattleReceipt(),StagedAction)))
+    { Error=TEXT("The uncommitted adaptive decision was disabled or invalidated before contact."); return false; }
     if (const APawn* ActualPawn = Cast<APawn>(GetOwner());
         ActualPawn && ActualPawn->GetController() != OriginalPawnController.Get())
     {
@@ -266,9 +269,17 @@ bool UOGTurnContactActionComponent::StageLocalPlayerAutoTurnAction(
     return StageTurnAction(Requested,ApprovedMotionSemantic,EOGTurnCommandProvenance::LocalPlayerAutoContact,OutError);
 }
 
+bool UOGTurnContactActionComponent::StageLocalPlayerAdaptiveTurnAction(
+    const FOGResolvedCombatAction& Requested,FName ApprovedMotionSemantic,
+    const FOGAdaptiveTurnDecisionWitness& Decision,FString& OutError)
+{
+    return StageTurnAction(Requested,ApprovedMotionSemantic,EOGTurnCommandProvenance::LocalPlayerAutoContact,OutError,&Decision);
+}
+
 bool UOGTurnContactActionComponent::StageTurnAction(
     const FOGResolvedCombatAction& Requested,
-    FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError)
+    FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError,
+    const FOGAdaptiveTurnDecisionWitness* Adaptive)
 {
     OutError.Reset();
     if (bStaged || bResolving)
@@ -297,6 +308,8 @@ bool UOGTurnContactActionComponent::StageTurnAction(
         OutError = TEXT("Wait for the current Turn interaction to finish.");
         return false;
     }
+    if (Adaptive && (!Core->IsPlayerTurnAutoEnabled() || !Adaptive->Matches(*Battle,Core->GetLastNativeBattleReceipt(),Requested)))
+    { OutError=TEXT("The adaptive Turn decision lost its live source or receipt."); return false; }
     // Never stage a canonical battle action on an unbound or unrelated World
     // actor: the real embodied participant must own this exact battle/unit.
     const auto* Binding =
@@ -325,6 +338,10 @@ bool UOGTurnContactActionComponent::StageTurnAction(
         OutError = TEXT("The actual Turn decision changed while its earned skills were synchronized.");
         return false;
     }
+    bool bAdaptiveOwned=false;
+    if (Adaptive && (!Core->IsPlayerTurnAutoEnabled() || !Adaptive->Matches(*Battle,Core->GetLastNativeBattleReceipt(),Requested) ||
+        !Core->TryIsPlayerBattleParticipant(Requested.SourceUnitId,bAdaptiveOwned,OutError) || !bAdaptiveOwned))
+    { if (OutError.IsEmpty()) OutError=TEXT("The adaptive Turn decision changed before physical staging."); return false; }
     const int32 Acting = Battle->SelectNextActingUnitIndex();
     if (!Battle->GetState().Units.IsValidIndex(Acting) ||
         Battle->GetState().Units[Acting].UnitEntityId != Requested.SourceUnitId)
@@ -347,6 +364,9 @@ bool UOGTurnContactActionComponent::StageTurnAction(
     FOGResolvedCombatAction Expanded;
     if (!Battle->ValidateResolvedAction(Requested, Expanded, OutError))
         return false;
+    if (Adaptive && (Expanded.ActionId!=Requested.ActionId || Expanded.SourceUnitId!=Requested.SourceUnitId ||
+        Expanded.SkillId!=Requested.SkillId || Expanded.TargetUnitIds!=Requested.TargetUnitIds))
+    { OutError=TEXT("The adaptive command's real recipients or identity changed."); return false; }
     const FName ExpectedMotion=ExactTurnMotion(*Battle,Battle->GetState().Units[Acting],Expanded);
     if (ExpectedMotion.IsNone() || ExpectedMotion!=ApprovedMotionSemantic)
     {
@@ -401,6 +421,7 @@ bool UOGTurnContactActionComponent::StageTurnAction(
     OriginalPawnController = Cast<APawn>(GetOwner())
         ? Cast<APawn>(GetOwner())->GetController() : nullptr;
     StagedProvenance = Provenance;
+    if (Adaptive) StagedAdaptive=*Adaptive; else StagedAdaptive.Reset();
     bStaged = true;
     Motion->OnAuthoredContact.AddUniqueDynamic(
         this, &ThisClass::HandleSourceContact);
@@ -607,6 +628,7 @@ void UOGTurnContactActionComponent::DropStagedAction(bool bStopSourcePlayback)
     const FOGEntityId OldReceipt = StagedAction.ActionId;
     bStaged = false;
     StagedProvenance = EOGTurnCommandProvenance::Unknown;
+    StagedAdaptive.Reset();
     bStagedRulerCommand = false;
     RulerCommandParticipant = RulerCommandFocus = FOGEntityId();
     bNaturalCompletionAuthorized = false;

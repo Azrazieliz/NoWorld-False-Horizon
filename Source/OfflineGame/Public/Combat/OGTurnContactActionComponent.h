@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Combat/OGCombatTypes.h"
+#include "Combat/OGPlayerTurnTactics.h"
 #include "OGTurnContactActionComponent.generated.h"
 
 class UOGSharedMotionControllerComponent;
@@ -72,8 +73,11 @@ private:
         FName ApprovedMotionSemantic, FString& OutError);
     bool StageLocalPlayerAutoTurnAction(const FOGResolvedCombatAction& Requested,
         FName ApprovedMotionSemantic, FString& OutError);
+    bool StageLocalPlayerAdaptiveTurnAction(const FOGResolvedCombatAction& Requested,
+        FName ApprovedMotionSemantic,const FOGAdaptiveTurnDecisionWitness& Decision,FString& OutError);
     bool StageTurnAction(const FOGResolvedCombatAction& Requested,
-        FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError);
+        FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError,
+        const FOGAdaptiveTurnDecisionWitness* Adaptive=nullptr);
     bool OwnsResolvedPhysicalSettlement(const FOGEntityId& Encounter,const FOGResolvedCombatAction& Action) const
     {
         return bStaged && bResolving && !bStagedRulerCommand && BattleId==Encounter &&
@@ -109,6 +113,7 @@ private:
     bool bStaged = false;
     bool bStagedRulerCommand = false;
     EOGTurnCommandProvenance StagedProvenance = EOGTurnCommandProvenance::Unknown;
+    TOptional<FOGAdaptiveTurnDecisionWitness> StagedAdaptive;
     bool bPhysicalMeleeContact = false;
     bool bNaturalCompletionAuthorized = false;
     bool bResolving = false;

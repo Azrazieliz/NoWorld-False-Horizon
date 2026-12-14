@@ -25,6 +25,9 @@
 #include "Animation/Skeleton.h"
 #include "Animation/MorphTarget.h"
 #include "Engine/SkeletalMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -380,6 +383,32 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
                 return Fail(Error,TEXT("Measured bones or morphs conflict with supplied inventories."));
             Part.BoneNames=MoveTemp(Names); Part.BoneParentIndices=MoveTemp(Parents);
             Part.MorphTargets=MoveTemp(Morphs); Part.ReferenceLocalTransforms=Rig.GetRefBonePose();
+            if (Part.bRequireNativeCloth && Mesh->GetMeshClothingAssets().IsEmpty())
+                return Fail(Error,TEXT("Production cloth consumer requires an actual imported native clothing asset."));
+            for (const auto& Pair:Part.MaterialOverrides)
+            {
+                const FString Path=Pair.Value.ToSoftObjectPath().ToString();
+                if (!Compiler.Reference(Path,Error)) return false;
+                const auto* Material=Pair.Value.LoadSynchronous(); int32 Slots=0;
+                for (const auto& Slot:Mesh->GetMaterials()) if (Slot.MaterialSlotName==Pair.Key) ++Slots;
+                if (!Material || Material->GetPathName()!=Path || Material->GetOutermost()->IsDirty() || Slots!=1)
+                    return Fail(Error,TEXT("Production material binding requires one actual named slot and pinned clean material."));
+            }
+            if (!Part.PhysicsAsset.IsNull())
+            {
+                const FString Path=Part.PhysicsAsset.ToSoftObjectPath().ToString();
+                if (!Compiler.Reference(Path,Error)) return false;
+                const auto* Physics=Part.PhysicsAsset.LoadSynchronous();
+                if (!Physics || Physics->GetPathName()!=Path || Physics->GetOutermost()->IsDirty() || Physics->SkeletalBodySetups.IsEmpty())
+                    return Fail(Error,TEXT("Production physics binding requires its exact clean native body asset."));
+                TSet<FName> Bodies;
+                for (const auto& Setup:Physics->SkeletalBodySetups)
+                {
+                    if (!Setup || Bodies.Contains(Setup->BoneName) || Rig.FindBoneIndex(Setup->BoneName)==INDEX_NONE || Setup->AggGeom.GetElementCount()==0)
+                        return Fail(Error,TEXT("Production physics body is missing an actual compatible native shape or joint."));
+                    Bodies.Add(Setup->BoneName);
+                }
+            }
         }
     }
     const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
@@ -389,9 +418,9 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
     for (const auto& Value:*Rows)
     {
         TSharedPtr<FJsonObject> Row;
-        FString WardrobeName,Path;
+        FString WardrobeName,Path,PartName;
         const TArray<TSharedPtr<FJsonValue>>* Joints=nullptr;
-        if (!ReadObject(Value,Row,Error) || !Fields(Row,{TEXT("wardrobe"),TEXT("skeleton"),TEXT("joints")},Error) ||
+        if (!ReadObject(Value,Row,Error) || !Fields(Row,{TEXT("wardrobe"),TEXT("part"),TEXT("skeleton"),TEXT("joints")},Error) ||
             !Row->TryGetStringField(TEXT("wardrobe"),WardrobeName) || !Row->TryGetStringField(TEXT("skeleton"),Path) ||
             !Row->TryGetArrayField(TEXT("joints"),Joints) || !Joints || Joints->IsEmpty() || Path.IsEmpty() ||
             !Compiler.Reference(Path,Error)) return Fail(Error,TEXT("A proportional source needs a pinned Skeleton and exact joint list."));
@@ -399,6 +428,15 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
         const auto* Source=Cast<USkeleton>(FSoftObjectPath(Path).TryLoad());
         if (!Wardrobe || !Source || Source->GetPathName()!=Path || Source->GetOutermost()->IsDirty())
             return Fail(Error,TEXT("Missing exact wardrobe or original clean source Skeleton."));
+        auto* Aliases=&Wardrobe->SourceBoneAliases; auto* Lengths=&Wardrobe->SourceSegmentLengths;
+        if (Row->HasField(TEXT("part")))
+        {
+            if (!Row->TryGetStringField(TEXT("part"),PartName) || PartName.IsEmpty())
+                return Fail(Error,TEXT("Part segment measurement requires an exact part id."));
+            auto* Part=Wardrobe->Parts.FindByPredicate([&](const auto& P){return P.PartId.ToString()==PartName;});
+            if (!Part || !Part->bUsePartSourceRig) return Fail(Error,TEXT("Part source rig must be explicitly authored before measurement."));
+            Aliases=&Part->PartSourceBoneAliases; Lengths=&Part->PartSourceSegmentLengths;
+        }
         const auto& Rig=Source->GetReferenceSkeleton();
         for (const auto& Joint:*Joints)
         {
@@ -407,13 +445,13 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
                 return Fail(Error,TEXT("An explicit source joint name is required."));
             const FName Key(*Name);
             const int32 Index=Rig.FindBoneIndex(Key);
-            if (!Wardrobe->SourceBoneAliases.Contains(Key) || Wardrobe->SourceSegmentLengths.Contains(Key) ||
+            if (!Aliases->Contains(Key) || Lengths->Contains(Key) ||
                 Index==INDEX_NONE || Rig.GetParentIndex(Index)==INDEX_NONE || !Rig.GetRefBonePose().IsValidIndex(Index))
                 return Fail(Error,TEXT("A source segment needs a unique mapped joint with an actual parent."));
             const double Length=Rig.GetRefBonePose()[Index].GetTranslation().Size();
             if (!FMath::IsFinite(Length) || Length<=SMALL_NUMBER)
                 return Fail(Error,TEXT("The measured source joint has no valid rest length."));
-            Wardrobe->SourceSegmentLengths.Add(Key,Length);
+            Lengths->Add(Key,Length);
         }
     }
     return true;

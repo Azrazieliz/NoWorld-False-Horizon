@@ -35,6 +35,9 @@ def rig_references(plan):
                     yield part['Mesh']
                     if part.get('NativeSkeleton'):
                         yield part['NativeSkeleton']
+                    if part.get('PhysicsAsset'):
+                        yield part['PhysicsAsset']
+                    yield from part.get('MaterialOverrides', {}).values()
             for row in definition.get('measure_appearance', {}).get('source_segments', []):
                 yield row['skeleton']
         if definition['native_class'] == '/Script/OfflineGame.OGSharedMotionLibrary':

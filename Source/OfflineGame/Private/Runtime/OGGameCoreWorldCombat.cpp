@@ -155,6 +155,12 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
             !ProjectileEvidence->PhysicalWitness ||
             !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Payload) || !Payload)
         { Error=TEXT("The projectile receipt lost its exact original source, step or issued native witness."); return Fail(); }
+        const auto Controller=P.GetControllingOwner();
+        if (!Before.Units.ContainsByPredicate([&](const auto& Unit){return Unit.UnitEntityId==Controller;}))
+        { Error=TEXT("The projectile receipt lost its current controlling participant."); return Fail(); }
+        Payload->SetStringField(TEXT("controlling_owner_id"),Controller.ToString());
+        Payload->SetStringField(TEXT("launch_payer_id"),P.SourceUnitId.ToString());
+        Event.RelatedEntities.AddUnique(Controller);
         Payload->SetStringField(TEXT("source_identity_id"),Source->IdentityId.ToString());
         Payload->SetStringField(TEXT("source_version_id"),P.AcceptedVersion.ToString());
         Payload->SetStringField(TEXT("accepted_native_ability_key"),P.AcceptedAbilityKey);
@@ -182,7 +188,8 @@ bool UOGGameCoreSubsystem::ExecuteWorldCombatMutation(FName Operation,
     }
     FOGNativeBattleOutcome Outcome;
     const bool bCanObserveContact=(Operation==TEXT("combat.world_impact_resolved") ||
-        (Operation==TEXT("combat.world_projectile_contact") && ProjectileEvidence && ProjectileEvidence->bAcceptedBodyContact)) &&
+        (Operation==TEXT("combat.world_projectile_contact") && ProjectileEvidence && ProjectileEvidence->bAcceptedBodyContact &&
+         ProjectileEvidence->Projectile.OwnershipTransfers.IsEmpty())) &&
         Cause && !Cause->TargetUnitIds.IsEmpty();
     if (!AttachCanonicalCombatEvidence(Candidate,FirstSequence,Event,Error) ||
         !AttachEarnedKitAdmissionEvidence(EarnedKits,Event,Error) ||

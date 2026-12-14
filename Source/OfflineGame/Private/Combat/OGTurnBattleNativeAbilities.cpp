@@ -439,12 +439,28 @@ bool FOGTurnBattle::ValidateNativeAbility(const FOGResolvedCombatAction& Action,
         Action.TargetUnitIds.IsEmpty() && !Self;
     if (!FreeAimStart && (Action.TargetUnitIds.IsEmpty() || (Single && Action.TargetUnitIds.Num()!=1)))
     { Error=TEXT("Registered ability requires its authored single/field target set."); return false; }
+    if (!Continuation)
+    {
+        bool Accepted=false;
+        if (!EvaluateNativeMechanicalCondition(Definition->SourceAcceptanceCondition,Source,Source,Accepted,Error))
+        { if (AuthorityFailed) *AuthorityFailed=true; return false; }
+        if (!Accepted) { Error=TEXT("The source's authored acceptance condition is not satisfied."); return false; }
+        if (Action.TargetUnitIds.IsEmpty() && !Definition->RecipientAcceptanceCondition.Nodes.IsEmpty())
+        { Error=TEXT("The authored acceptance requires an actual intended recipient; free aim cannot establish that witness."); return false; }
+    }
     TSet<FOGEntityId> Seen;
     for (const auto& Id:Action.TargetUnitIds)
     {
         const auto* Target=FindUnit(Id);
         if (!Target || Seen.Contains(Id) || !IsNativeAbilityTarget(Action,Source,*Target,*Definition))
         { Error=TEXT("Registered ability target is absent, off-field, duplicate or has the wrong allegiance."); return false; }
+        if (!Continuation)
+        {
+            bool Accepted=false;
+            if (!EvaluateNativeMechanicalCondition(Definition->RecipientAcceptanceCondition,Source,*Target,Accepted,Error))
+            { if (AuthorityFailed) *AuthorityFailed=true; return false; }
+            if (!Accepted) { Error=TEXT("An actual recipient does not satisfy the authored acceptance condition."); return false; }
+        }
         Seen.Add(Id);
     }
     for (const auto& Packet:Definition->Packets)

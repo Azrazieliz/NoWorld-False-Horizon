@@ -135,6 +135,9 @@ public:
     void CancelCombatAction(const FOGEntityId& BattleId,const FOGEntityId& ActionId);
     void CompleteCombatAction(const FOGEntityId& BattleId,const FOGEntityId& ActionId);
     bool IsLoopingAction() const { return bLooping; }
+    /** Stage a contact-free presentation on a hidden replacement controller.
+     * Never transfer a combat receipt, synchronized scene or root motion. */
+    bool StagePresentationContinuity(const UOGSharedMotionControllerComponent& Previous,bool& bResumed,FString& Error);
     double GetSourcePlaybackSeconds() const { return bPlaying ? static_cast<double>(ElapsedSeconds) * PlaybackRate : 0.; }
     float GetSourceDurationSeconds() const { return bPlaying ? SequenceSeconds : 0.f; }
     /** A visual HP-result cue. Its deduplication ID never enters canonical gameplay state. */
@@ -153,6 +156,17 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Motion|Character")
     TMap<FName,double> SharedSourceSegmentLengths;
+
+    /** Configure an actual staged part before native registration. Only explicitly authored
+     * omissions are permitted, and complete playback must cover every original track. */
+    bool ConfigurePartSourceRig(USkeletalMeshComponent* Part,const TMap<FName,FName>& Aliases,
+        const TMap<FName,double>& Lengths,const TArray<FName>& Excluded,FString& Error);
+    const TMap<FName,FName>& PartSourceAliases(const USkeletalMeshComponent* Part) const;
+    const TMap<FName,double>& PartSourceLengths(const USkeletalMeshComponent* Part) const;
+    const TArray<FName>* PartExcludedTracks(const USkeletalMeshComponent* Part) const;
+    FName ResolvePartSourceBone(const USkeletalMeshComponent* Part,FName Source) const;
+    bool HasPartSourceRig(const USkeletalMeshComponent* Part) const;
+    uint64 GetNativeRigRevision() const { return NativeRigRevision; }
 
     /** Pure preflight for synchronized scene start. No actor or animation state changes. */
     UFUNCTION(BlueprintCallable, Category="Motion|Shared")
@@ -344,6 +358,8 @@ private:
     bool bPlayingQueuedCombat=false;
     bool StartNextCombatMotion();
     bool bPlaying = false;
+    bool bPortablePresentation=false;
+    FName CurrentContext=NAME_None;
     bool bLooping = false;
     bool bHasContact = false;
     bool bNaturalCompletionContact = false;
@@ -400,6 +416,15 @@ private:
         TArray<FTransform> EarlierSample, LatestSample;
         double EarlierSeconds=-1, LatestSeconds=-1;
     };
+    struct FPartSourceRig
+    {
+        TMap<FName,FName> Aliases;
+        TMap<FName,double> Lengths;
+        TArray<FName> Excluded;
+        TWeakObjectPtr<USkeletalMesh> Mesh;
+    };
+    TMap<TWeakObjectPtr<USkeletalMeshComponent>,FPartSourceRig> PartSourceRigs;
+    uint64 NativeRigRevision=0;
     TArray<FOGReferenceRigAdapter> ReferenceRigs;
     TArray<TArray<FOGReferenceBoneConnection>> ReferenceMappings;
     TArray<FReferencePartRestore> ReferenceRestores;
@@ -456,7 +481,7 @@ private:
         int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,
         TOptional<bool> RootPolicy = {}) const;
     bool PlayResolvedAction(FName Action, FName Context, bool bAuthorizedAdult,
-        int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip);
+        int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly=false);
     void ApplyMorphOverlays();
     bool ResolveForPart(const UOGSharedMotionLibrary* Library,
         USkeletalMeshComponent* Part, FName Action, FName Context,

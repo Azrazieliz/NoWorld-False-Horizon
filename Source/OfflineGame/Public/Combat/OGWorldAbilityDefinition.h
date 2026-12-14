@@ -82,8 +82,37 @@ struct OFFLINEGAME_API FOGWorldProjectileSurfaceResponse
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float SpeedRetention=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bEnvironmentOnly=true;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSuppressFurtherGuidance=false;
+    /** Physical reflection alone never transfers attribution. This permits an explicitly authored field to claim the delivery. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowOwnershipTransfer=false;
     bool Validate(FString& Error) const;
     bool Reflect(const FVector& Incoming,const FVector& Normal,FVector& Out,FString& Error) const;
+};
+
+/** Exact simple-solid chord and swept-sphere clearance. A component with
+ * several physics primitives is not admitted by this representation. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldSolidTraversal
+{
+    GENERATED_BODY()
+    UPROPERTY() FString ComponentPath;
+    UPROPERTY() FString ComponentClassPath;
+    UPROPERTY() FTransform ComponentTransform;
+    UPROPERTY() EOGWorldProjectileShape Shape=EOGWorldProjectileShape::Sphere;
+    // Scaled box half extents, sphere radius X, or capsule radius X and half height Z.
+    UPROPERTY() FVector Extent=FVector::ZeroVector;
+    UPROPERTY() FString MaterialPath;
+    UPROPERTY() FVector Entry=FVector::ZeroVector;
+    /** Analytic geometric entry; Entry remains the unmodified native impact witness. */
+    UPROPERTY(BlueprintReadOnly) FVector MaterialEntry=FVector::ZeroVector;
+    UPROPERTY() FVector Exit=FVector::ZeroVector;
+    UPROPERTY() FVector CenterEntry=FVector::ZeroVector;
+    UPROPERTY() FVector CenterExit=FVector::ZeroVector;
+    UPROPERTY() FVector Direction=FVector::ZeroVector;
+    UPROPERTY() double ProjectileRadius=0;
+    UPROPERTY() double Thickness=0;
+    bool Solve();
+    bool Validate() const;
+    bool ContainsCenter(const FVector& Center) const;
 };
 
 USTRUCT(BlueprintType)
@@ -94,6 +123,13 @@ struct OFFLINEGAME_API FOGWorldBodyPassRule
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 CapacityCost=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) double MinimumFacingCosine=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) double SpeedRetention=1;
+    /** Explicitly opt in to non-character simple solids. Legacy rules remain body-only. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowEnvironment=false;
+    /** Zero means no additional authored thickness limit. Capacity is still charged. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double MaximumThicknessCentimeters=0;
+    /** Additional integer capacity units, rounded upward after multiplying by actual cm. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) double CapacityCostPerCentimeter=0;
+    bool TraversalCost(const FOGWorldSolidTraversal& Geometry,int32& Out) const;
     bool Accepts(const FString& Material,const FVector& Velocity,const FVector& Normal) const;
 };
 
@@ -105,6 +141,11 @@ struct OFFLINEGAME_API FOGWorldBodyPass
     UPROPERTY(BlueprintReadOnly) int32 RuleIndex=INDEX_NONE;
     UPROPERTY(BlueprintReadOnly) int64 Observation=-1;
     UPROPERTY(BlueprintReadOnly) int64 Sequence=-1;
+    UPROPERTY() bool bHasSolidTraversal=false;
+    UPROPERTY() FOGWorldSolidTraversal SolidTraversal;
+    UPROPERTY() int32 PaidCapacity=0;
+    /** True only where the existing body packet actually settled. */
+    UPROPERTY() bool bSettledBody=false;
 };
 
 /** Ordered deliveries share the source step's timing/geometry and partition
@@ -228,6 +269,19 @@ struct OFFLINEGAME_API FOGWorldAbilityCastView
 /** Encounter-owned launch authority. Live native geometry is saved separately
  * and may never be recreated from this launch origin after an existing flight. */
 USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGWorldProjectileOwnershipTransfer
+{
+    GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly) FOGEntityId PriorOwner;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId NewOwner;
+    UPROPERTY(BlueprintReadOnly) FOGContentId FieldDefinition;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId FieldInstance;
+    UPROPERTY(BlueprintReadOnly) FOGEntityId FieldAction;
+    UPROPERTY(BlueprintReadOnly) int64 Observation=-1;
+    UPROPERTY(BlueprintReadOnly) int64 Sequence=-1;
+};
+
+USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldProjectileView
 {
     GENERATED_BODY()
@@ -244,6 +298,9 @@ struct OFFLINEGAME_API FOGWorldProjectileView
     UPROPERTY(BlueprintReadOnly) int64 LaunchSequence=-1;
     UPROPERTY(BlueprintReadOnly) FVector LaunchOrigin=FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) FVector LaunchDirection=FVector::ZeroVector;
+    /** SourceUnitId is immutable launch payer. This ordered history owns only subsequent packet control. */
+    UPROPERTY(BlueprintReadOnly) TArray<FOGWorldProjectileOwnershipTransfer> OwnershipTransfers;
+    FOGEntityId GetControllingOwner() const { return OwnershipTransfers.IsEmpty()?SourceUnitId:OwnershipTransfers.Last().NewOwner; }
     UPROPERTY(BlueprintReadOnly) TArray<FOGWorldBodyPass> BodyPasses;
     bool HasPassed(const FOGEntityId& Unit) const
     { return BodyPasses.ContainsByPredicate([&](const auto& Pass){return Pass.UnitId==Unit;}); }

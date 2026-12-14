@@ -154,4 +154,31 @@ bool FOGSharedIndependentCalibrationTest::RunTest(const FString&)
     TestEqual(TEXT("Rejected calibration leaves no partial basis"),Basis.Bones.Num(),0);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGSharedExplicitTrackExclusionTest,
+    "OfflineGame.Animation.SharedReference.ExplicitPartScopedTrackExclusions",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGSharedExplicitTrackExclusionTest::RunTest(const FString&)
+{
+    // Numerical fixture only; not a production source recording or clip.
+    FOGReferenceMotionClip Clip; Clip.Rate=1; Clip.Duration=1; Clip.Frames=2;
+    FOGReferenceMotionTrack Track; Track.Bone=TEXT("fixture_a"); Track.Translations={FVector::ZeroVector,FVector(4,0,0)};
+    Clip.Tracks.Add(Track); Track.Bone=TEXT("fixture_b"); Track.Translations={FVector::ZeroVector,FVector(0,5,0)}; Clip.Tracks.Add(Track);
+    TArray<FTransform> Reference={FTransform::Identity};
+    FOGReferenceBoneConnection Bound; Bound.Bone=0;
+    FOGReferenceBoneConnection Excluded; Excluded.bExcluded=true;
+    TArray<FOGReferenceBoneConnection> Mapping={Bound,Excluded}; TArray<FTransform> Pose;
+    TestTrue(TEXT("A declared omitted track leaves the other real mapping evaluable"),FOGReferenceRigAdapter::EvaluateMapped(Clip,Mapping,Reference,1,Pose));
+    if (Pose.Num()==1) TestTrue(TEXT("Only the first track contributes"),Pose[0].GetTranslation().Equals(FVector(4,0,0)));
+    Mapping={Excluded,Bound};
+    TestTrue(TEXT("A different body part can bind the other original track"),FOGReferenceRigAdapter::EvaluateMapped(Clip,Mapping,Reference,1,Pose));
+    if (Pose.Num()==1) TestTrue(TEXT("Only the second track contributes"),Pose[0].GetTranslation().Equals(FVector(0,5,0)));
+    Mapping={Excluded,Excluded};
+    TestTrue(TEXT("An explicitly unanimated appendage retains its actual rest pose"),FOGReferenceRigAdapter::EvaluateMapped(Clip,Mapping,Reference,1,Pose));
+    if (Pose.Num()==1) TestTrue(TEXT("Rest pose retained"),Pose[0].Equals(Reference[0]));
+    Mapping[0].Bone=0;
+    TestFalse(TEXT("An exclusion cannot simultaneously write a native bone"),FOGReferenceRigAdapter::EvaluateMapped(Clip,Mapping,Reference,1,Pose));
+    Mapping[0]={};
+    TestFalse(TEXT("An accidental missing mapping is not an authored exclusion"),FOGReferenceRigAdapter::EvaluateMapped(Clip,Mapping,Reference,1,Pose));
+    return true;
+}
 #endif

@@ -18,19 +18,28 @@ bool FOGNativeSpatialCondition::Validate(bool LineOfSight,FString& Error) const
     { Error=TEXT("Spatial conditions require authored finite distance or explicit native line-of-sight collision policy in their own scope."); return false; }
     return true;
 }
+bool FOGNativeConsequenceCondition::Validate(FString& Error) const
+{
+    if (Kind==EOGNativeConsequenceKind::Unspecified ||
+        static_cast<uint8>(Kind)>static_cast<uint8>(EOGNativeConsequenceKind::CanonicalOperation) ||
+        static_cast<uint8>(Source)>static_cast<uint8>(EOGNativeConsequenceSource::AnyParticipant) || LookbackEvents<0 ||
+        (bRequireCanonicalReceipt && Kind!=EOGNativeConsequenceKind::CanonicalOperation))
+    { Error=TEXT("Prior consequences require an exact executable journal outcome, source relation and authored history scope."); return false; }
+    return true;
+}
 bool FOGNativeConditionNode::operator==(const FOGNativeConditionNode& V) const
 {
     return Kind==V.Kind && Subject==V.Subject && Children==V.Children && Comparison==V.Comparison &&
         Amount==V.Amount && IntegerAmount==V.IntegerAmount && ContentId==V.ContentId && Capability==V.Capability &&
         CanonicalPredicateJson==V.CanonicalPredicateJson && Spatial==V.Spatial &&
-        FieldMembership==V.FieldMembership && FieldOwner==V.FieldOwner;
+        FieldMembership==V.FieldMembership && FieldOwner==V.FieldOwner && Consequence==V.Consequence;
 }
 bool FOGNativeMechanicalCondition::Validate(FString& Error) const
 {
     for (int32 Index=0;Index<Nodes.Num();++Index)
     {
         const auto& N=Nodes[Index];
-        if (static_cast<uint8>(N.Kind)>static_cast<uint8>(EOGNativeConditionKind::FieldMembership) ||
+        if (static_cast<uint8>(N.Kind)>static_cast<uint8>(EOGNativeConditionKind::PriorCombatConsequence) ||
             static_cast<uint8>(N.Subject)>static_cast<uint8>(EOGNativeConditionSubject::Target) ||
             static_cast<uint8>(N.Comparison)>static_cast<uint8>(EOGNativeConditionComparison::AtLeast))
         { Error=TEXT("Mechanical condition has an unsupported typed predicate."); return false; }
@@ -46,13 +55,17 @@ bool FOGNativeMechanicalCondition::Validate(FString& Error) const
         }
         const bool Field=N.Kind==EOGNativeConditionKind::FieldMembership;
         const bool Spatial=N.Kind==EOGNativeConditionKind::SpatialDistance || N.Kind==EOGNativeConditionKind::SpatialLineOfSight;
-        const bool Typed=N.Kind==EOGNativeConditionKind::Resource || N.Kind==EOGNativeConditionKind::ExactEffectStacks || N.Kind==EOGNativeConditionKind::CompletedSkill || Field;
+        const bool Typed=N.Kind==EOGNativeConditionKind::Resource || N.Kind==EOGNativeConditionKind::ExactEffectStacks || N.Kind==EOGNativeConditionKind::CompletedSkill || Field || N.Kind==EOGNativeConditionKind::PriorCombatConsequence;
         if ((Typed && !N.ContentId.IsValid()) || (!Typed && !N.ContentId.IsEmpty()) ||
             (N.Kind==EOGNativeConditionKind::Capability ? N.Capability.IsNone() : !N.Capability.IsNone()) ||
             !N.Amount.HasValidExactEncoding() || N.Amount.GetSign()<0 ||
             (N.Kind!=EOGNativeConditionKind::NominalHp && !N.Amount.IsZero()) || N.IntegerAmount<0 ||
             (N.Kind==EOGNativeConditionKind::NominalHpRatio && N.IntegerAmount>10000))
         { Error=TEXT("Mechanical predicate needs exact typed authority and a nonnegative authored threshold."); return false; }
+        if (N.Kind==EOGNativeConditionKind::PriorCombatConsequence)
+        { if (!N.Consequence.Validate(Error)) return false; }
+        else if (!N.Consequence.IsEmpty())
+        { Error=TEXT("Only a prior consequence predicate can carry a journal outcome scope."); return false; }
         if (N.Kind==EOGNativeConditionKind::CanonicalRequirement)
         { if (!FOGStrategicRuleExecution::ValidatePredicate(N.CanonicalPredicateJson,Error)) return false; }
         else if (!N.CanonicalPredicateJson.IsEmpty())

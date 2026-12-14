@@ -51,6 +51,7 @@ bool FOGNativeCombatFieldSpecification::Validate(FString& Error) const
         static_cast<uint8>(Recipients)>static_cast<uint8>(EOGNativeFieldRecipients::Owner) ||
         static_cast<uint8>(ProjectileSources)>static_cast<uint8>(EOGNativeFieldRecipients::Owner) ||
         (!bInterceptProjectiles && (bReturnByMaterialResponse || bClipInterceptionToComposition)) ||
+        (bTransferReturnedProjectileOwnership && !bReturnByMaterialResponse) ||
         (!bInterceptProjectiles && !HasProjectileSteering() && (ProjectileSources!=EOGNativeFieldRecipients::All || !ProjectileCondition.Nodes.IsEmpty())) ||
         !FMath::IsFinite(ProjectileSteeringDegreesPerSecond) || ProjectileSteeringDegreesPerSecond<0 ||
         !ProjectileSteeringLocalDirection.IsFinite() ||

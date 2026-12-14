@@ -33,7 +33,16 @@ class ManualTurnReceiptProvenanceTests(unittest.TestCase):
         receipt = (SOURCE / "Combat/OGCombatActionJournal.cpp").read_text()
         self.assertIn("!bRulerCommand && CommandProvenance", receipt)
         self.assertIn('CommandProvenance = TEXT("local_player_turn_contact")', receipt)
-        self.assertNotIn("IsPlayerTurnAutoEnabled", action.split("AppendWorldEvent(ActionEvent", 1)[0])
+        before_commit = action.split("AppendWorldEvent(ActionEvent", 1)[0]
+        # Auto may cancel an uncommitted adaptive choice, but must never
+        # infer manual provenance from the toggle at settlement.
+        guard = before_commit.split("if (Contact && Contact->StagedAdaptive.IsSet() &&", 1)[1].split("const auto CommandProvenance=", 1)[0]
+        self.assertIn("EOGTurnCommandProvenance::LocalPlayerAutoContact", guard)
+        self.assertIn("!IsPlayerTurnAutoEnabled()", guard)
+        self.assertIn("StagedAdaptive->Matches(", guard)
+        self.assertIn("return RollbackAction()", guard)
+        self.assertNotIn("IsPlayerTurnAutoEnabled", before_commit.replace(guard, ""))
+        self.assertIn("StagedAdaptive->Annotate(*ActualPayload)", before_commit)
 
     def test_auto_and_unproven_owned_never_masquerade_as_manual(self):
         opponent = (SOURCE / "World/OGGate12ActualOpponentTurns.cpp").read_text()

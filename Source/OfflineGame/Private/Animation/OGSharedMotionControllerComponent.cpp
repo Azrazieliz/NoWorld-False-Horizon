@@ -23,6 +23,12 @@ UOGSharedCookedMotionAnimInstance* CookedNode(const UOGSharedMotionControllerCom
     auto* Node=Part?Cast<UOGSharedCookedMotionAnimInstance>(Part->GetAnimInstance()):nullptr;
     return Node && Node->OwnsSharedMotion(&Motion,Motion.GetPlaybackGeneration())?Node:nullptr;
 }
+bool IsPortablePresentation(const FOGSharedMotionEntry& Entry)
+{
+    return !Entry.GameplayAction.IsNone() && !Entry.SourceClipId.IsNone() && Entry.RequiredParticipants==1 &&
+        Entry.SceneRole.IsNone() && Entry.AuthoredSceneId.IsNone() && !Entry.bContainsMatureContent &&
+        !Entry.bUsesRootMotion && Entry.ContactSeconds<0 && Entry.ContactNotify.IsNone() && !Entry.bNaturalCompletionContact;
+}
 // Original melee/sword clips frequently have no authored Unity contact notify.
 // Their only valid no-timestamp alternative is measured physical collision
 // from the actual animated source hand/weapon on the actual World target.
@@ -90,6 +96,52 @@ bool UOGSharedMotionControllerComponent::HaveIdenticalReferencePose(
     return true;
 }
 
+bool UOGSharedMotionControllerComponent::ConfigurePartSourceRig(USkeletalMeshComponent* Part,
+    const TMap<FName,FName>& Aliases,const TMap<FName,double>& Lengths,const TArray<FName>& Excluded,FString& Error)
+{
+    if (!IsInGameThread() || !RegisteredParts.IsEmpty() || bPlaying || !IsValid(Part) || Part->GetOwner()!=GetOwner() ||
+        !Part->GetSkeletalMeshAsset() || HasPartSourceRig(Part))
+    { Error=TEXT("Part rig authority requires an unbound staged native component."); return false; }
+    FOGReferenceRigAdapter Adapter;
+    if (!Adapter.Bind(Part,Error)) return false;
+    TSet<FName> Targets,Omitted;
+    for (FName Name:Excluded)
+    {
+        if (Name.IsNone() || Omitted.Contains(Name) || Aliases.Contains(Name) || Lengths.Contains(Name))
+        { Error=TEXT("Conflicting or duplicate authored track omission."); return false; }
+        Omitted.Add(Name);
+    }
+    for (const auto& Pair:Aliases)
+    {
+        if (Pair.Key.IsNone() || Pair.Value.IsNone() || Targets.Contains(Pair.Value) || !Adapter.Bones.Contains(Pair.Value))
+        { Error=TEXT("Part source alias does not identify a distinct native joint."); return false; }
+        Targets.Add(Pair.Value);
+    }
+    for (const auto& Pair:Lengths)
+    {
+        const auto* Alias=Aliases.Find(Pair.Key); const auto* Bone=Alias?Adapter.Bones.Find(*Alias):nullptr;
+        if (!Bone || Adapter.Parents[*Bone]==INDEX_NONE || !FMath::IsFinite(Pair.Value) || Pair.Value<=SMALL_NUMBER ||
+            Adapter.ReferencePose[*Bone].GetTranslation().Size()<=SMALL_NUMBER)
+        { Error=TEXT("Part translation adaptation needs measured non-root joints."); return false; }
+    }
+    FPartSourceRig Rig; Rig.Aliases=Aliases; Rig.Lengths=Lengths; Rig.Excluded=Excluded; Rig.Mesh=Part->GetSkeletalMeshAsset();
+    PartSourceRigs.Add(Part,MoveTemp(Rig)); return true;
+}
+const TMap<FName,FName>& UOGSharedMotionControllerComponent::PartSourceAliases(const USkeletalMeshComponent* Part) const
+{ if (const auto* Rig=PartSourceRigs.Find(TWeakObjectPtr<USkeletalMeshComponent>(const_cast<USkeletalMeshComponent*>(Part)))) return Rig->Aliases; return SharedSourceBoneAliases; }
+const TMap<FName,double>& UOGSharedMotionControllerComponent::PartSourceLengths(const USkeletalMeshComponent* Part) const
+{ if (const auto* Rig=PartSourceRigs.Find(TWeakObjectPtr<USkeletalMeshComponent>(const_cast<USkeletalMeshComponent*>(Part)))) return Rig->Lengths; return SharedSourceSegmentLengths; }
+const TArray<FName>* UOGSharedMotionControllerComponent::PartExcludedTracks(const USkeletalMeshComponent* Part) const
+{ if (const auto* Rig=PartSourceRigs.Find(TWeakObjectPtr<USkeletalMeshComponent>(const_cast<USkeletalMeshComponent*>(Part)))) return &Rig->Excluded; return nullptr; }
+bool UOGSharedMotionControllerComponent::HasPartSourceRig(const USkeletalMeshComponent* Part) const
+{ return PartSourceRigs.Contains(TWeakObjectPtr<USkeletalMeshComponent>(const_cast<USkeletalMeshComponent*>(Part))); }
+FName UOGSharedMotionControllerComponent::ResolvePartSourceBone(const USkeletalMeshComponent* Part,FName Source) const
+{
+    if (const auto* Excluded=PartExcludedTracks(Part); Excluded && Excluded->Contains(Source)) return NAME_None;
+    if (const auto* Alias=PartSourceAliases(Part).Find(Source)) return *Alias;
+    return Source;
+}
+
 bool UOGSharedMotionControllerComponent::RegisterNativeParts(
     const TArray<USkeletalMeshComponent*>& Parts)
 {
@@ -109,9 +161,10 @@ bool UOGSharedMotionControllerComponent::RegisterNativeParts(
     {
         FOGReferenceRigAdapter Adapter; FString Error;
         if (!Adapter.Bind(Part, Error)) return false;
-        for (const auto& Pair:SharedSourceSegmentLengths)
+        if (const auto* Authored=PartSourceRigs.Find(TWeakObjectPtr<USkeletalMeshComponent>(const_cast<USkeletalMeshComponent*>(Part))); Authored && Authored->Mesh.Get()!=Part->GetSkeletalMeshAsset()) return false;
+        for (const auto& Pair:PartSourceLengths(Part))
         {
-            const FName* Alias=SharedSourceBoneAliases.Find(Pair.Key);
+            const FName* Alias=PartSourceAliases(Part).Find(Pair.Key);
             const int32* Index=Alias?Adapter.Bones.Find(*Alias):nullptr;
             if (!Index || Adapter.Parents[*Index]==INDEX_NONE || !FMath::IsFinite(Pair.Value) || Pair.Value<=SMALL_NUMBER ||
                 Adapter.ReferencePose[*Index].GetTranslation().Size()<=SMALL_NUMBER) return false;
@@ -125,6 +178,9 @@ bool UOGSharedMotionControllerComponent::RegisterNativeParts(
         if (Previous) Previous->RemoveTickPrerequisiteComponent(this);
     RegisteredParts = MoveTemp(Verified);
     ReferenceRigs = MoveTemp(Adapters);
+    for (auto It=PartSourceRigs.CreateIterator();It;++It)
+        if (!It.Key().IsValid() || !Parts.ContainsByPredicate([&](const USkeletalMeshComponent* P){return P==It.Key().Get();})) It.RemoveCurrent();
+    ++NativeRigRevision;
     for (USkeletalMeshComponent* Part : RegisteredParts) Part->AddTickPrerequisiteComponent(this);
     ApplyMorphOverlays();
     return true;
@@ -616,6 +672,43 @@ bool UOGSharedMotionControllerComponent::RestorePlaybackPhase(float ElapsedGamep
     ApplyMorphOverlays(); return true;
 }
 
+bool UOGSharedMotionControllerComponent::StagePresentationContinuity(
+    const UOGSharedMotionControllerComponent& Previous,bool& bResumed,FString& Error)
+{
+    bResumed=false; Error.Reset();
+    if (!IsInGameThread() || &Previous==this || !IsRegistered() || !Previous.IsRegistered() ||
+        GetOwner()!=Previous.GetOwner() || GetWorld()!=Previous.GetWorld() || bPlaying ||
+        !BoundCharacterIdentity.IsValid() || BoundCharacterIdentity!=Previous.BoundCharacterIdentity)
+    { Error=TEXT("Presentation continuity requires the same live identity and an unused staged controller."); return false; }
+    if (!Previous.bPlaying) return true;
+    if (!Previous.bPortablePresentation || Previous.bSceneTimeLocked || Previous.ActiveCombatReceipt.IsValid() ||
+        Previous.CombatScope.IsValid() || !Previous.CombatQueue.IsEmpty() || Previous.bApplyingRootMotion ||
+        Previous.bHasContact || Previous.bNaturalCompletionContact || Previous.CurrentContext.IsNone())
+    { Error=TEXT("The prior motion has no independently transferable presentation authority."); return false; }
+    for (const auto& Lease:Previous.ActiveMotionLeases) if (!Lease || !Lease->ValidateResidency(Error)) return false;
+    const uint64 PreviousGeneration=Previous.PlaybackGeneration;
+    const FName Original=Previous.CurrentSourceClipId,Action=Previous.CurrentAction,Context=Previous.CurrentContext;
+    const double OldTime=Previous.GetSourcePlaybackSeconds(),OldDuration=Previous.SequenceSeconds;
+    const float Pacing=Previous.ExternalPacing;
+    if (Original.IsNone() || Action.IsNone() || !FMath::IsFinite(OldTime) || !FMath::IsFinite(OldDuration) ||
+        OldTime<0 || OldDuration<=0 || (!Previous.bLooping && OldTime>=OldDuration))
+    { Error=TEXT("The prior source phase is not live and representable."); return false; }
+    // Select the very same original, with the replacement's exact rig/alias
+    // mapping. A cooked derivative may have a different sample duration.
+    if (!PlayResolvedAction(Action,Context,false,1,NAME_None,Original,true))
+    { Error=TEXT("The replacement body has no compatible contact-free derivative of the original motion."); return false; }
+    const uint64 NewGeneration=PlaybackGeneration;
+    const double Resume=(OldTime/OldDuration)*SequenceSeconds/PlaybackRate;
+    if (Previous.PlaybackGeneration!=PreviousGeneration || CurrentSourceClipId!=Original || !bPortablePresentation ||
+        bLooping!=Previous.bLooping || !FMath::IsFinite(Resume) || Resume<0 || Resume>MAX_flt ||
+        !RestorePlaybackPhase(static_cast<float>(Resume)) || PlaybackGeneration!=NewGeneration || !SetExternalPacing(Pacing))
+    {
+        if (PlaybackGeneration==NewGeneration) StopAction();
+        Error=TEXT("The staged original phase changed or could not be restored on the replacement body."); return false;
+    }
+    bResumed=true; return true;
+}
+
 bool UOGSharedMotionControllerComponent::SetExternalPacing(float Rate)
 {
     if (!FMath::IsFinite(Rate) || Rate < 0.f) return false;
@@ -853,7 +946,7 @@ bool UOGSharedMotionControllerComponent::PlayAction(
 
 bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     FName GameplayAction, FName Context, bool bAdultContextAuthorized,
-    int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip)
+    int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly)
 {
     FOGSharedMotionEntry Shared;
     TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Source;
@@ -867,6 +960,7 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     if (FindReference(GameplayAction, Context, ParticipantCount, ParticipantRole,
         Shared, Source, Mapping, SharedError, RequiredSourceClip, AvoidPreviousPresentation,&ReferenceLeases))
     {
+        if (bContinuityOnly && !IsPortablePresentation(Shared)) return false;
         const bool bStarted=StartReference(Shared, MoveTemp(Source), MoveTemp(Mapping),MoveTemp(ReferenceLeases));
         if (bStarted && bCanVaryPresentation)
             LastPresentationSourceByAction.Add(GameplayAction,Shared.SourceClipId);
@@ -879,12 +973,13 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     TArray<int32> RigDriverForPart;
     USkeletalMeshComponent* Leader = nullptr;
     if (!ResolveNativeRigAction(GameplayAction, Context, bAdultContextAuthorized,
-            ParticipantCount, ParticipantRole, RequiredSourceClip, {},
+            ParticipantCount, ParticipantRole, RequiredSourceClip, bContinuityOnly?TOptional<bool>(false):TOptional<bool>(),
             RigDrivers, RigDriverForPart, Sequences, Entries, AvoidPreviousPresentation,&CandidateLeases))
     {
         return false;
     }
 
+    if (Entries.IsEmpty() || (bContinuityOnly && Entries.ContainsByPredicate([](const auto& Entry){return !IsPortablePresentation(Entry);}))) return false;
     const bool UseSingleLeader=bUseIdenticalTopologyLeaderPose && RigDrivers.Num()==1;
     if (UseSingleLeader)
     {
@@ -911,6 +1006,8 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
         for (USkeletalMeshComponent* Driver : RigDrivers)
             PlayingDriverParts.Add(Driver);
     bPlaying = true;
+    CurrentContext=Context;
+    bPortablePresentation=!Entries.ContainsByPredicate([](const auto& Entry){return !IsPortablePresentation(Entry);});
     bApplyingRootMotion = PrimaryEntry->bUsesRootMotion;
     AuthoredMorphTracks = PrimaryEntry->MorphTracks;
     bSceneTimeLocked = false;
@@ -1017,6 +1114,7 @@ void UOGSharedMotionControllerComponent::StopAction()
     CurrentSequence = nullptr;
     ActiveMotionLeases.Reset();
     CurrentAction = NAME_None;
+    CurrentContext=NAME_None; bPortablePresentation=false;
     CurrentMotionId = NAME_None;
     CurrentSourceClipId = NAME_None;
     AuthoredMorphTracks.Reset();
@@ -1158,15 +1256,18 @@ bool UOGSharedMotionControllerComponent::PrepareReference(const FOGReferenceMoti
     Out.Reset();
     if (RegisteredParts.IsEmpty() || ReferenceRigs.Num()!=RegisteredParts.Num())
     { Error=TEXT("Register the character's actual native rigs first."); return false; }
+    TArray<bool> Covered; Covered.Init(false,Clip.Tracks.Num());
     for (int32 I=0; I<RegisteredParts.Num(); ++I)
     {
         const auto* Part=RegisteredParts[I].Get();
         if (!Part || ReferenceRigs[I].Mesh.Get()!=Part->GetSkeletalMeshAsset())
         { Out.Reset(); Error=TEXT("Character rig changed; refresh its shared-library connection."); return false; }
         TArray<FOGReferenceBoneConnection> Indices;
-        if (!ReferenceRigs[I].Map(Clip,SharedSourceBoneAliases,Indices,Error,GetMotionHost(),&SharedSourceSegmentLengths)) { Out.Reset(); return false; }
+        if (!ReferenceRigs[I].Map(Clip,PartSourceAliases(Part),Indices,Error,GetMotionHost(),&PartSourceLengths(Part),PartExcludedTracks(Part))) { Out.Reset(); return false; }
+        for (int32 J=0;J<Indices.Num();++J) if (!Indices[J].bExcluded) Covered[J]=true;
         Out.Add(MoveTemp(Indices));
     }
+    if (Covered.Contains(false)) { Out.Reset(); Error=TEXT("The composed physical body cannot represent every original source track."); return false; }
     return true;
 }
 bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Context,int32 Count,FName Role,
@@ -1311,6 +1412,7 @@ bool UOGSharedMotionControllerComponent::StartReference(const FOGSharedMotionEnt
         if (!Instance) { StopAction(); return false; }
     }
     bPlaying=true; bLooping=Entry.bLoop; PlaybackRate=Entry.PlayRate;
+    CurrentContext=Entry.GameplayContext; bPortablePresentation=IsPortablePresentation(Entry) && !CurrentContext.IsNone();
     SequenceSeconds=FMath::Max(ReferenceClip->Duration,1.f/ReferenceClip->Rate);
     CurrentAction=Entry.GameplayAction; CurrentMotionId=Entry.MotionId; CurrentSourceClipId=ReferenceClip->Id;
     AuthoredMorphTracks=Entry.MorphTracks;

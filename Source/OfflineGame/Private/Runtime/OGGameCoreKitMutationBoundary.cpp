@@ -98,7 +98,8 @@ FOGCharacterKitMutationBoundary UOGGameCoreSubsystem::MakeCharacterKitMutationBo
         Out.BattleId=BattleId; Out.CombatReceiptId=ReceiptId;
         if (!Settled) return true;
         TArray<FOGWorldProjectileView> Deliveries; Battle->GetWorldProjectiles(Deliveries);
-        if (Deliveries.ContainsByPredicate([&](const auto& P){return P.SourceUnitId==Subject;})) return true;
+        if (Deliveries.ContainsByPredicate([&](const auto& P){return P.SourceUnitId==Subject || P.GetControllingOwner()==Subject;}))
+        { Out.bAvailable=false; Out.Reason=TEXT("The subject still owns an unsettled launch or transferred delivery."); return true; }
         Out.SupportsParts=[Owner,BattleId,Subject](const auto& Before,const auto& After)
         {
             const auto* Runtime=Owner.Get();

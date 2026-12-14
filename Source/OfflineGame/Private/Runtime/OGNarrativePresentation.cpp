@@ -141,12 +141,12 @@ bool UOGNarrativePresentationDefinition::ValidateDefinition_Implementation(FStri
             Cue.Voice.Category!=EOGSemanticAudioCategory::Voice ||
             (Cue.Voice.bSpatial && HasSound(Cue.Voice) && !Cue.Voice.Attenuation && Cue.Voice.SoftAttenuation.IsNull()))
         { Error=TEXT("Narrative voice requires its actual voice route and spatial attenuation."); return false; }
-        TSet<FName> Shapes;
+        TMap<FName,TSet<FName>> Shapes;
         for (const auto& Track:Cue.SpeechShapes)
         {
-            if (!HasSound(Cue.Voice) || Track.MorphTarget.IsNone() || Shapes.Contains(Track.MorphTarget) || Track.Keys.IsEmpty())
+            if (!HasSound(Cue.Voice) || Track.MorphTarget.IsNone() || Shapes.FindOrAdd(Track.ComponentTag).Contains(Track.MorphTarget) || Track.Keys.IsEmpty())
             { Error=TEXT("Speech shapes require actual voice media and unique native morph tracks."); return false; }
-            Shapes.Add(Track.MorphTarget); float Last=-1;
+            Shapes.FindOrAdd(Track.ComponentTag).Add(Track.MorphTarget); float Last=-1;
             for (const auto& Key:Track.Keys)
             {
                 if (!FMath::IsFinite(Key.SourceSeconds) || Key.SourceSeconds<=Last ||
@@ -455,13 +455,22 @@ bool UOGNativeNarrativePresenter::StartMedia(const FOGContentId& Id,FName CueNam
         !SpeakerBody->FindComponentByClass<UOGSharedMotionControllerComponent>())
     {
         TInlineComponentArray<USkeletalMeshComponent*> Meshes; SpeakerBody->GetComponents(Meshes);
-        for (auto* Mesh:Meshes) if (Mesh && Mesh->GetSkeletalMeshAsset())
-            for (const auto& Shape:Selected->SpeechShapes)
-                if (Mesh->GetSkeletalMeshAsset()->FindMorphTarget(Shape.MorphTarget))
-                {
-                    FFaceValue Value; Value.Mesh=Mesh; Value.Asset=Mesh->GetSkeletalMeshAsset(); Value.Morph=Shape.MorphTarget;
-                    Value.Original=Value.Last=Mesh->GetMorphTarget(Shape.MorphTarget); FaceValues.Add(Value);
-                }
+        TArray<FFaceValue> CandidateFace;
+        bool Complete=true;
+        for (int32 I=0;I<Selected->SpeechShapes.Num() && Complete;++I)
+        {
+            const auto& Shape=Selected->SpeechShapes[I]; int32 Matches=0;
+            for (auto* Mesh:Meshes) if (IsValid(Mesh) && Mesh->IsRegistered() && Mesh->GetSkeletalMeshAsset() &&
+                (Shape.ComponentTag.IsNone() || Mesh->ComponentHasTag(Shape.ComponentTag)) && Mesh->GetSkeletalMeshAsset()->FindMorphTarget(Shape.MorphTarget))
+            {
+                if (CandidateFace.ContainsByPredicate([&](const auto& V){return V.Mesh.Get()==Mesh && V.Morph==Shape.MorphTarget;}))
+                { Complete=false; break; }
+                FFaceValue Value; Value.Mesh=Mesh; Value.Asset=Mesh->GetSkeletalMeshAsset(); Value.Morph=Shape.MorphTarget; Value.TrackIndex=I;
+                Value.Original=Value.Last=Mesh->GetMorphTarget(Shape.MorphTarget); CandidateFace.Add(Value); ++Matches;
+            }
+            Complete&=Matches>0 && (Shape.ComponentTag.IsNone() || Matches==1);
+        }
+        if (Complete) FaceValues=MoveTemp(CandidateFace);
     }
     return true;
 }
@@ -478,6 +487,7 @@ void UOGNativeNarrativePresenter::UpdateFace(double Seconds)
     if (!MediaDefinition || !MediaDefinition->Cues.IsValidIndex(MediaCueIndex)) return;
     const auto& Shapes=MediaDefinition->Cues[MediaCueIndex].SpeechShapes;
     if (Shapes.IsEmpty()) return;
+    if (!FMath::IsFinite(Seconds) || Seconds<0) { RestoreFace(); return; }
     auto* Motion=SpeakerMotion(SpeakerBody.Get());
     if (Motion!=FaceController.Get()) RestoreFace();
     if (IsValid(Motion))
@@ -486,16 +496,21 @@ void UOGNativeNarrativePresenter::UpdateFace(double Seconds)
         // Never reconstruct visemes from rendered text or wall-clock time.
         const auto& Parts=Motion->GetNativeParts();
         TArray<TMap<FName,float>> Weights; Weights.SetNum(Parts.Num());
-        TSet<FName> BoundMorphs;
         for (const auto& Shape:Shapes)
         {
-            const FName Native=Motion->ResolveSourceMorph(Shape.MorphTarget);
-            if (Native.IsNone() || BoundMorphs.Contains(Native)) { RestoreFace(); return; }
-            BoundMorphs.Add(Native);
-            const float Weight=ShapeAt(Shape.Keys,Seconds);
+            const FName Native=Shape.bExactNativeMorph?Shape.MorphTarget:Motion->ResolveSourceMorph(Shape.MorphTarget);
+            if (Native.IsNone()) { RestoreFace(); return; }
+            const float Weight=ShapeAt(Shape.Keys,Seconds); int32 Matches=0;
             for (int32 I=0;I<Parts.Num();++I)
-                if (Parts[I] && Parts[I]->GetSkeletalMeshAsset() && Parts[I]->GetSkeletalMeshAsset()->FindMorphTarget(Native))
-                    Weights[I].Add(Native,Weight);
+                if (Parts[I] && Parts[I]->IsRegistered() && Parts[I]->GetSkeletalMeshAsset() &&
+                    (Shape.ComponentTag.IsNone() || Parts[I]->ComponentHasTag(Shape.ComponentTag)) && Parts[I]->GetSkeletalMeshAsset()->FindMorphTarget(Native))
+                {
+                    if (Weights[I].Contains(Native)) { RestoreFace(); return; }
+                    Weights[I].Add(Native,Weight); ++Matches;
+                }
+            // Partial viseme publication would silently misrepresent the authored
+            // performance. Keep the actual audio, but release incompatible facial layers.
+            if (Matches==0 || (!Shape.ComponentTag.IsNone() && Matches!=1)) { RestoreFace(); return; }
         }
         if (!Motion->ReplacePartMorphLayer(AudioEvent,MoveTemp(Weights))) { RestoreFace(); return; }
         FaceController=Motion;
@@ -505,9 +520,10 @@ void UOGNativeNarrativePresenter::UpdateFace(double Seconds)
     {
         if (!Value.Asset.IsValid() || Mesh->GetSkeletalMeshAsset()!=Value.Asset.Get()) continue;
         if (!FMath::IsNearlyEqual(Mesh->GetMorphTarget(Value.Morph),Value.Last)) continue;
-        const auto* Track=MediaDefinition->Cues[MediaCueIndex].SpeechShapes.FindByPredicate(
-            [&](const auto& Shape){return Shape.MorphTarget==Value.Morph;});
-        if (Track) { Value.Last=ShapeAt(Track->Keys,Seconds); Mesh->SetMorphTarget(Value.Morph,Value.Last); }
+        if (!Shapes.IsValidIndex(Value.TrackIndex)) continue;
+        const auto& Track=Shapes[Value.TrackIndex];
+        if (Track.MorphTarget==Value.Morph && (Track.ComponentTag.IsNone() || Mesh->ComponentHasTag(Track.ComponentTag)))
+        { Value.Last=ShapeAt(Track.Keys,Seconds); Mesh->SetMorphTarget(Value.Morph,Value.Last); }
     }
 }
 void UOGNativeNarrativePresenter::StopMedia()
@@ -609,7 +625,7 @@ void UOGNativeNarrativePresenter::Tick(float Delta)
     bSawPlayingVoice|=HasTransport&&Transport.bPlaying;
     const auto& Cue=MediaDefinition->Cues[MediaCueIndex];
     if (HasTransport && Transport.bHasNativeSourceTime && Transport.bPlaying) UpdateFace(Transport.NativeSourceSeconds);
-    else if (!HasTransport) RestoreFace();
+    else if (!HasTransport || (Transport.bPlaying && !Transport.bHasNativeSourceTime)) RestoreFace();
     if (!HasTransport || (!Transport.bPending&&!Transport.bPaused)) CameraElapsed+=FMath::Max(0.f,Delta);
     if (auto* Camera=GetWorld()->GetSubsystem<UOGNativeCameraDirector>();Camera && CameraHandle.IsValid())
     {

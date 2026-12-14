@@ -3,10 +3,13 @@
 #include "CoreMinimal.h"
 #include "Content/OGContentId.h"
 #include "Engine/DataAsset.h"
+#include "Engine/EngineTypes.h"
 #include "OGCharacterAppearanceDefinition.generated.h"
 
 class USkeletalMesh;
 class USkeleton;
+class UMaterialInterface;
+class UPhysicsAsset;
 class UOGSharedMotionLibrary;
 
 /** Exact imported native contract, independently authored for each wardrobe part. */
@@ -43,6 +46,41 @@ struct OFFLINEGAME_API FOGCharacterAppearancePart
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
     TArray<FName> MotionTags;
 
+    /** Independent source rig for a skeletal family/appendage/facial part. Legacy
+     * parts inherit wardrobe mappings. Explicit exclusions are checked collectively. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
+    bool bUsePartSourceRig=false;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
+    TMap<FName,FName> PartSourceBoneAliases;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
+    TMap<FName,double> PartSourceSegmentLengths;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Rig")
+    TArray<FName> ExcludedSourceTracks;
+
+    /** Parent must precede this part. None selects the actor's authored root. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Assembly")
+    FName ParentPartId=NAME_None;
+    /** Exact native parent socket/bone, no guessed attachment. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Assembly")
+    FName ParentSocket=NAME_None;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Materials")
+    TMap<FName,TSoftObjectPtr<UMaterialInterface>> MaterialOverrides;
+    /** Exact original or produced native body asset. No implicit primitive generation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
+    TSoftObjectPtr<UPhysicsAsset> PhysicsAsset;
+    /** Query-only shapes for owned bodies; no rigid simulation or movement authority. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
+    TArray<TEnumAsByte<ECollisionChannel>> QueryBlockingChannels;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
+    TEnumAsByte<ECollisionChannel> QueryObjectType=ECC_WorldDynamic;
+    /** Opt in only to the actual imported clothing simulation asset on this mesh. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Cloth")
+    bool bRequireNativeCloth=false;
+    /** Native LOD index; -1 means no authored LOD ceiling. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Cloth")
+    int32 NativeClothMaxLOD=INDEX_NONE;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Cloth")
+    bool bSuspendClothOffscreen=true;
     /** Relative to the component's authored attachment root. No implicit yaw/offset. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance")
     FTransform ComponentTransform = FTransform::Identity;

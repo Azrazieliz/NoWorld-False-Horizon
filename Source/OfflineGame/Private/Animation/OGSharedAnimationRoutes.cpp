@@ -147,7 +147,7 @@ bool UOGSharedAnimationReceiver::ResolveMotion(FString& Error)
         if (Motion.IsValid()) { Motion->OnAuthoredContact.RemoveAll(this); Motion->OnMotionFinished.RemoveAll(this); Motion->RemoveTickPrerequisiteComponent(this); }
         CancelOwnedCombatRoutes();
         StopOwnedBody();
-        MotionMatcher.Reset();
+        MotionMatcher.Reset(); bHasAutomaticObservation=false;
         Motion=Actual; Actual->OnAuthoredContact.AddUniqueDynamic(this,&ThisClass::HandleContact);
         Actual->OnMotionFinished.AddUniqueDynamic(this,&ThisClass::HandleFinished); Actual->AddTickPrerequisiteComponent(this);
     }
@@ -292,7 +292,7 @@ void UOGSharedAnimationReceiver::CancelOwnedCombatRoutes()
 void UOGSharedAnimationReceiver::ReleaseDefinition_Implementation()
 {
     ++LifecycleGeneration; SetComponentTickEnabled(false); SetActive(false);
-    MotionMatcher.Reset();
+    MotionMatcher.Reset(); bHasAutomaticObservation=false;
     if (EntityFeed) EntityFeed->Remove(EntityFeedHandle);
     EntityFeed.Reset(); EntityFeedHandle.Reset(); PendingSystemEvents.Reset();
     for (const auto& E:Expressions) ClearExpression(E);
@@ -359,8 +359,11 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
         if (!IsActive() || LifecycleGeneration!=Lifecycle || Cast<UOGSharedAnimationRoutes>(BoundDefinition)!=D) return;
     }
     if (IsGameplayBodyBusy() || (BodyIsOwned() && !bAutomaticBody))
-    { if (MotionMatcher) MotionMatcher->ResetObservation(); return; }
-    const auto* Character=Cast<ACharacter>(GetOwner()); if (!Character) return;
+    { if (MotionMatcher) MotionMatcher->ResetObservation(); bHasAutomaticObservation=false; return; }
+    const auto* Actor=GetOwner();
+    if (!IsValid(Actor) || !Actor->GetRootComponent() || !Actor->GetRootComponent()->IsRegistered() || !GetWorld())
+    { bHasAutomaticObservation=false; return; }
+    const auto* Character=Cast<ACharacter>(Actor);
     auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
     const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
@@ -368,14 +371,23 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
     {
         const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==BoundContext.EntityId;});
         if (Battle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn || (Unit && !Unit->CanAct()))
-        { if (bAutomaticBody) StopOwnedBody(); if (MotionMatcher) MotionMatcher->ResetObservation(); return; }
+        { if (bAutomaticBody) StopOwnedBody(); if (MotionMatcher) MotionMatcher->ResetObservation(); bHasAutomaticObservation=false; return; }
     }
-    FOGSharedMotionEnvironment E; E.Speed=Character->GetVelocity().Size2D(); E.VerticalSpeed=Character->GetVelocity().Z;
-    E.Capabilities=Motion->Capabilities;
-    const auto* Movement=Character->GetCharacterMovement(); E.bFalling=Movement && Movement->IsFalling();
+    const FVector Location=Actor->GetActorLocation(); const double Now=GetWorld()->GetTimeSeconds();
+    if (!Location.IsFinite() || !FMath::IsFinite(Now)) { bHasAutomaticObservation=false; return; }
+    FVector Velocity=FVector::ZeroVector;
+    const auto* Movement=Character?Character->GetCharacterMovement():nullptr;
+    const bool Observed=bHasAutomaticObservation && Now>PreviousAutomaticTime;
+    if (Movement) Velocity=Character->GetVelocity();
+    else if (Observed) Velocity=(Location-PreviousAutomaticLocation)/(Now-PreviousAutomaticTime);
+    PreviousAutomaticLocation=Location; PreviousAutomaticTime=Now; bHasAutomaticObservation=true;
+    if ((!Movement && !Observed) || !Velocity.IsFinite()) return;
+    FOGSharedMotionEnvironment E; E.Mode=EOGSharedMovementCondition::Any;
+    E.Capabilities=Motion->Capabilities; E.bFalling=Movement && Movement->IsFalling();
     if (Movement && Movement->IsSwimming()) E.Mode=EOGSharedMovementCondition::Swimming;
     else if (Movement && Movement->IsFlying()) E.Mode=EOGSharedMovementCondition::Flying;
-    if (const auto* Traversal=Character->FindComponentByClass<UOGTraversalCapabilityComponent>())
+    else if (Movement && Movement->IsMovingOnGround()) E.Mode=EOGSharedMovementCondition::Grounded;
+    if (const auto* Traversal=Actor->FindComponentByClass<UOGTraversalCapabilityComponent>())
     {
         switch (Traversal->GetTraversalMode())
         {
@@ -388,6 +400,9 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
         default: break;
         }
     }
+    E.Speed=E.Mode==EOGSharedMovementCondition::Grounded || E.bFalling?Velocity.Size2D():Velocity.Size();
+    E.VerticalSpeed=Velocity.Z;
+    if (!FMath::IsFinite(E.Speed) || !FMath::IsFinite(E.VerticalSpeed)) return;
     int32 Route=INDEX_NONE;
     if (!D->SelectAutomatic(E,Route,Error)) { Status=Error; return; }
     if (Route==INDEX_NONE) { if (bAutomaticBody) StopOwnedBody(); MotionMatcher.Reset(); return; }

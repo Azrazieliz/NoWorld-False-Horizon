@@ -1,15 +1,22 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
+#include "Characters/OGCharacterConstitution.h"
 #include "World/OGSovereigntyService.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Content/OGDefinitionLibrary.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
+#include "Animation/OGSharedPoseAdaptation.h"
 #include "Animation/Skeleton.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Engine/SkeletalMesh.h"
+#include "Materials/MaterialInterface.h"
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Misc/ScopeExit.h"
@@ -52,6 +59,18 @@ bool MatchesRig(const FReferenceSkeleton& Rig, const FOGCharacterAppearancePart&
     return true;
 }
 
+bool HasAuthoredPhysicsGeometry(const UPhysicsAsset& Asset,const FReferenceSkeleton& Rig)
+{
+    if (Asset.SkeletalBodySetups.IsEmpty()) return false;
+    TSet<FName> Bones;
+    for (const auto& Setup:Asset.SkeletalBodySetups)
+    {
+        if (!Setup || Setup->BoneName.IsNone() || Bones.Contains(Setup->BoneName) ||
+            Rig.FindBoneIndex(Setup->BoneName)==INDEX_NONE || Setup->AggGeom.GetElementCount()==0) return false;
+        Bones.Add(Setup->BoneName);
+    }
+    return true;
+}
 bool IdenticalRig(const USkeletalMesh* A, const USkeletalMesh* B)
 {
     const FReferenceSkeleton& Left = A->GetRefSkeleton();
@@ -312,6 +331,27 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         GetOwner()->IsActorBeingDestroyed() || !GetWorld() || !IsValid(Definition))
         return AppearanceError(Error, TEXT("Appearance installation requires a live registered owner, definition and non-reentrant game thread."));
     TGuardValue<bool> Installing(bInstalling, true);
+    CancelAppearancePreload();
+    bool bPublished=false;
+    const bool bMustWithhold=bSfw && !bSfwPresentation && ActiveDefinition && ActiveWardrobeContract.bMatureAppearance;
+    ON_SCOPE_EXIT
+    {
+        if (bMustWithhold && !bPublished)
+        {
+            // A failed privacy escalation cannot leave the previously disallowed
+            // native body visible. Keep the canonical binding for a legitimate retry.
+            bPrivacyWithheld=true; bSfwPresentation=true;
+            if (ActiveMotionController) ActiveMotionController->StopAction();
+            TArray<UOGCharacterConstitutionReceiver*> Receivers;
+            if (IsValid(GetOwner())) GetOwner()->GetComponents(Receivers);
+            for (USkeletalMeshComponent* Part:ActiveParts) if (IsValid(Part))
+            {
+                for (auto* Receiver:Receivers) if (IsValid(Receiver)) Receiver->WithholdNativePart(Part);
+                Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                Part->SetVisibility(false,true); Part->SetHiddenInGame(true,true);
+            }
+        }
+    };
     TStrongObjectPtr<UOGCharacterAppearanceDefinition> PinnedDefinition(Definition);
     const FOGCharacterAppearanceWardrobe* Resolved = Definition->ResolveRenderedWardrobe(Wardrobe, bSfw, Error);
     if (!Resolved) return false;
@@ -344,6 +384,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
 
     // Validate every source mesh before allocating anything or touching the previous body/controller.
     TArray<TStrongObjectPtr<USkeletalMesh>> Meshes;
+    TArray<TStrongObjectPtr<UPhysicsAsset>> Physics;
+    TArray<TMap<int32,TStrongObjectPtr<UMaterialInterface>>> Materials;
     for (const FOGCharacterAppearancePart& Part : Rendered->Parts)
     {
         if (!CandidateLease->ValidateAsset(Part.Mesh.ToSoftObjectPath(),Error) ||
@@ -367,6 +409,34 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             }
         if (Rendered->bUseIdenticalTopologyLeaderPose && !Meshes.IsEmpty() && !IdenticalRig(Meshes[0].Get(), Mesh.Get()))
             return AppearanceError(Error, TEXT("Leader-pose sharing requires identical actual topology and local rest poses for every part."));
+        if (Part.bRequireNativeCloth && Mesh->GetMeshClothingAssets().IsEmpty())
+            return AppearanceError(Error,TEXT("Native cloth requires an actual imported clothing simulation asset."));
+        auto& Overrides=Materials.AddDefaulted_GetRef();
+        for (const auto& Pair:Part.MaterialOverrides)
+        {
+            int32 Slot=INDEX_NONE;
+            for (int32 I=0;I<Mesh->GetMaterials().Num();++I) if (Mesh->GetMaterials()[I].MaterialSlotName==Pair.Key)
+            {
+                if (Slot!=INDEX_NONE) return AppearanceError(Error,TEXT("Native material slot name is ambiguous."));
+                Slot=I;
+            }
+            if (Slot==INDEX_NONE || !CandidateLease->ValidateAsset(Pair.Value.ToSoftObjectPath(),Error))
+                return AppearanceError(Error,TEXT("Exact authored material slot or source is unavailable."));
+            TStrongObjectPtr<UMaterialInterface> Material(Pair.Value.LoadSynchronous());
+            if (!Material.IsValid() || Material->GetPathName()!=Pair.Value.ToSoftObjectPath().ToString())
+                return AppearanceError(Error,TEXT("Authored material was unavailable or redirected."));
+            Overrides.Add(Slot,MoveTemp(Material));
+        }
+        TStrongObjectPtr<UPhysicsAsset> BodyAsset;
+        if (!Part.PhysicsAsset.IsNull())
+        {
+            if (!CandidateLease->ValidateAsset(Part.PhysicsAsset.ToSoftObjectPath(),Error)) return false;
+            BodyAsset.Reset(Part.PhysicsAsset.LoadSynchronous());
+            if (!BodyAsset.IsValid() || BodyAsset->GetPathName()!=Part.PhysicsAsset.ToSoftObjectPath().ToString() ||
+                !HasAuthoredPhysicsGeometry(*BodyAsset.Get(),Mesh->GetRefSkeleton()))
+                return AppearanceError(Error,TEXT("Native physics asset lacks actual compatible body shapes."));
+        }
+        Physics.Add(MoveTemp(BodyAsset));
         Meshes.Add(MoveTemp(Mesh));
     }
 
@@ -400,14 +470,15 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
                 return AppearanceError(Error, TEXT("Authored replaced body component is ambiguous or not a skeletal mesh component."));
             Match = Cast<USkeletalMeshComponent>(Scene);
         }
-        if (!IsValid(Match) || !Match->IsRegistered() || Match == Parent || ActiveParts.Contains(Match))
+        if (!IsValid(Match) || !Match->IsRegistered() || Match == Parent || ActiveParts.Contains(Match) ||
+            Match->IsSimulatingPhysics() || Match->GetGenerateOverlapEvents() ||
+            (Match->GetCollisionEnabled()!=ECollisionEnabled::NoCollision && Match->GetCollisionEnabled()!=ECollisionEnabled::QueryOnly))
             return AppearanceError(Error, TEXT("Authored body replacement must name an existing independent skeletal component."));
         Bodies.Add(Match);
     }
 
     TArray<USkeletalMeshComponent*> Candidates;
     UOGSharedMotionControllerComponent* CandidateController = nullptr;
-    bool bPublished = false;
     ON_SCOPE_EXIT
     {
         if (!bPublished)
@@ -423,14 +494,35 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         Candidates.Add(Candidate);
         Candidate->SetVisibility(false, false);
         Candidate->SetHiddenInGame(true, false);
-        Candidate->SetupAttachment(Parent);
-        Candidate->SetRelativeTransform(Rendered->Parts[Index].ComponentTransform);
+        const auto& Part=Rendered->Parts[Index];
+        USceneComponent* PartParent=Parent;
+        if (!Part.ParentPartId.IsNone())
+        {
+            const int32 ParentIndex=Rendered->Parts.IndexOfByPredicate([&](const auto& P){return P.PartId==Part.ParentPartId;});
+            if (ParentIndex<0 || ParentIndex>=Index || !IsValid(Candidates[ParentIndex]) ||
+                (!Part.ParentSocket.IsNone() && !Candidates[ParentIndex]->DoesSocketExist(Part.ParentSocket)))
+                return AppearanceError(Error,TEXT("The native assembly parent socket is unavailable."));
+            PartParent=Candidates[ParentIndex];
+        }
+        Candidate->SetupAttachment(PartParent,Part.ParentSocket);
+        Candidate->SetRelativeTransform(Part.ComponentTransform);
         for (FName Tag:Rendered->Parts[Index].MotionTags) Candidate->ComponentTags.AddUnique(Tag);
         Candidate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Candidate->SetGenerateOverlapEvents(false);
         Candidate->SetCanEverAffectNavigation(false);
         Candidate->SetAnimationMode(EAnimationMode::AnimationSingleNode);
         Candidate->SetSkeletalMeshAsset(Meshes[Index].Get());
+        if (Part.bRequireNativeCloth) Candidate->SetDisableClothSimulation(true);
+        if (Physics[Index].IsValid()) Candidate->SetPhysicsAsset(Physics[Index].Get(),true);
+        for (const auto& Pair:Materials[Index]) Candidate->SetMaterial(Pair.Key,Pair.Value.Get());
+        if (!Part.QueryBlockingChannels.IsEmpty())
+        {
+            Candidate->SetCollisionObjectType(Part.QueryObjectType.GetValue());
+            Candidate->SetCollisionResponseToAllChannels(ECR_Ignore);
+            for (const auto Channel:Part.QueryBlockingChannels) Candidate->SetCollisionResponseToChannel(Channel.GetValue(),ECR_Block);
+        }
+        // Hidden candidates cannot affect actual contacts, even when their asset has collision shapes.
+        Candidate->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Owner->AddInstanceComponent(Candidate);
         Candidate->RegisterComponent();
         if (!Candidate->IsRegistered() || Candidate->GetSkeletalMeshAsset() != Meshes[Index].Get())
@@ -456,11 +548,48 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     CandidateController->bPermitAuthoritativeRootMotion = false;
     Owner->AddInstanceComponent(CandidateController);
     CandidateController->RegisterComponent();
+    for (int32 I=0;I<Candidates.Num();++I)
+    {
+        const auto& Part=Rendered->Parts[I];
+        if (Part.bUsePartSourceRig && !CandidateController->ConfigurePartSourceRig(Candidates[I],Part.PartSourceBoneAliases,
+            Part.PartSourceSegmentLengths,Part.ExcludedSourceTracks,Error)) return false;
+    }
     if (!CandidateController->IsRegistered() ||
         !CandidateController->BindNativeRigAndParts(
             Rendered->RigProfile, Rendered->AnatomyProfile,
             Rendered->OutfitProfile, Rendered->Capabilities, Candidates))
         return AppearanceError(Error, TEXT("Shared motion registration rejected the hidden native candidate parts."));
+
+    UOGSharedPoseAdaptationReceiver* PoseReceiver=nullptr;
+    TArray<UOGSharedPoseAdaptationReceiver*> PoseReceivers; Owner->GetComponents(PoseReceivers);
+    for (auto* Receiver:PoseReceivers) if (IsValid(Receiver) && Receiver->bActive && Receiver->Controller.Get()==ActiveMotionController.Get())
+    {
+        if (PoseReceiver) return AppearanceError(Error,TEXT("Multiple live native pose adaptation owners."));
+        PoseReceiver=Receiver;
+    }
+    TArray<UOGSharedPoseAdaptationReceiver::FPart> PoseHandoff;
+    if (PoseReceiver)
+    {
+        if (!Binding || PoseReceiver->BoundContext.EntityId!=Binding->Manifestation)
+            return AppearanceError(Error,TEXT("The native pose adaptation belongs to a different canonical entity."));
+        if (!PoseReceiver->StageNativeHandoff(ActiveMotionController.Get(),CandidateController,PoseHandoff,Error)) return false;
+        // A hidden staged controller has no published adaptation receiver yet.
+        // Do not infer leader/follower compatibility from that absence.
+        CandidateController->bUseIdenticalTopologyLeaderPose=false;
+        CandidateController->bGroupPartsByReferencePose=false;
+    }
+    FString ContinuityStatus; bool bResumed=false;
+    const bool SameProjection=Binding && bOwnedBound && OwnedBinding.Manifestation==Binding->Manifestation &&
+        OwnedBinding.Identity==Binding->Identity && OwnedBinding.Ruler==Binding->Ruler;
+    const bool SamePreview=!Binding && bPreviewInitialized && ActiveDefinition && ActiveDefinition->IdentityId==Definition->IdentityId;
+    if ((SameProjection || SamePreview) && IsValid(ActiveMotionController.Get()) && bSfw==bSfwPresentation)
+    {
+        if (CandidateController->StagePresentationContinuity(*ActiveMotionController,bResumed,ContinuityStatus))
+            ContinuityStatus=bResumed?TEXT("Original motion and source phase retained."):TEXT("No active presentation to transfer.");
+        // Ineligible or incompatible source is an explicit interruption, not
+        // a substitute clip. Gameplay/scene owners retain their recovery path.
+    }
+    else ContinuityStatus=TEXT("New identity projection or privacy presentation; prior playback not transferred.");
 
     // Loading/registering can invoke engine callbacks. Recheck canonical truth before publishing.
     if (!IsValid(Owner) || Owner->IsActorBeingDestroyed() || !IsValid(Parent) || !Parent->IsRegistered() ||
@@ -484,6 +613,92 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     if (Core && (!Core->IsCoreReady() || Core->GetOptionalPackageHost()!=Host))
         return AppearanceError(Error,TEXT("Canonical content authority changed during appearance preparation."));
     if (!CandidateLease->ValidateResidency(Error)) return false;
+
+    // Preserve only existing real native attachments with an exact stable part
+    // and socket on the same projection. An unsupported body-dependent slot
+    // must be resolved by its canonical owner; we do not move or create items.
+    struct FAttachmentHandoff
+    {
+        TWeakObjectPtr<USceneComponent> Child;
+        TWeakObjectPtr<USkeletalMeshComponent> From,To;
+        FName Socket; FTransform Relative;
+    };
+    TArray<FAttachmentHandoff> Transfers;
+    for (int32 I=0;I<ActiveParts.Num();++I)
+    {
+        auto* Old=ActiveParts[I].Get(); if (!IsValid(Old)) continue;
+        for (USceneComponent* Child:Old->GetAttachChildren())
+        {
+            if (!IsValid(Child) || ActiveParts.ContainsByPredicate([&](const auto& Managed){return Managed.Get()==Child;})) continue;
+            if ((!SameProjection && !SamePreview) || bSfw!=bSfwPresentation || bPrivacyWithheld || !ActiveWardrobeContract.Parts.IsValidIndex(I) ||
+                !Child->IsRegistered() || Child->GetWorld()!=GetWorld())
+                return AppearanceError(Error,TEXT("An existing native attachment belongs to an unresolved physical projection."));
+            const FName Id=ActiveWardrobeContract.Parts[I].PartId,Socket=Child->GetAttachSocketName();
+            const int32 Target=Rendered->Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==Id;});
+            auto* Next=Candidates.IsValidIndex(Target)?Candidates[Target]:nullptr;
+            if (!IsValid(Next) || (!Socket.IsNone() && !Next->DoesSocketExist(Socket)))
+                return AppearanceError(Error,TEXT("The replacement body has no exact supported native attachment; resolve the canonical slot first."));
+            if (auto* Primitive=Cast<UPrimitiveComponent>(Child); Primitive && Primitive->IsSimulatingPhysics())
+                return AppearanceError(Error,TEXT("A simulated attachment requires an explicit physical transition boundary."));
+            Transfers.Add({Child,Old,Next,Socket,Child->GetRelativeTransform()});
+        }
+    }
+    int32 Transferred=0;
+    bool bAttachmentPublication=false;
+    ON_SCOPE_EXIT
+    {
+        if (!bAttachmentPublication)
+            for (int32 I=Transferred-1;I>=0;--I)
+            {
+                const auto& T=Transfers[I];
+                if (auto* Child=T.Child.Get(); Child && T.From.IsValid())
+                {
+                    if (!Child->AttachToComponent(T.From.Get(),FAttachmentTransformRules::KeepRelativeTransform,T.Socket) || Child->GetAttachParent()!=T.From.Get())
+                        Error+=TEXT(" Native attachment rollback could not restore its original parent.");
+                    else Child->SetRelativeTransform(T.Relative);
+                }
+            }
+    };
+    for (const auto& T:Transfers)
+    {
+        auto* Child=T.Child.Get(); auto* From=T.From.Get(); auto* To=T.To.Get();
+        if (!Child || !From || !To || Child->GetAttachParent()!=From || Child->GetAttachSocketName()!=T.Socket)
+            return AppearanceError(Error,TEXT("Native attachment changed before physical publication."));
+        ++Transferred;
+        if (!Child->AttachToComponent(To,FAttachmentTransformRules::KeepRelativeTransform,T.Socket) || Child->GetAttachParent()!=To)
+            return AppearanceError(Error,TEXT("Native attachment reconstruction failed; restoring the prior parent."));
+        Child->SetRelativeTransform(T.Relative);
+    }
+    if (Binding)
+    {
+        FName Saved;
+        if (!ReadCanonicalWardrobe(*Binding,Definition,Saved,Core,Error) || Saved!=Wardrobe)
+            return AppearanceError(Error,TEXT("Canonical physical presentation changed during attachment reconstruction."));
+    }
+    if (!CandidateLease->ValidateResidency(Error)) return false;
+    // Use the existing constitution receiver as the single native part-presence
+    // authority. The old and new assemblies coexist only while the latter is hidden.
+    UOGCharacterConstitutionReceiver* Constitution=nullptr;
+    TArray<UOGCharacterConstitutionReceiver*> Receivers; Owner->GetComponents(Receivers);
+    for (auto* Receiver:Receivers) if (IsValid(Receiver) && Receiver->IsConstitutionActive() && Receiver->HasNativeParts())
+    {
+        if (Constitution) return AppearanceError(Error,TEXT("Multiple active native constitution owners."));
+        Constitution=Receiver;
+    }
+    UOGCharacterConstitutionReceiver::FNativePartHandoff ConstitutionHandoff;
+    if (Constitution)
+    {
+        if (!Binding) return AppearanceError(Error,TEXT("A preview cannot replace a live canonical anatomy binding."));
+        TSet<UPrimitiveComponent*> Retiring;
+        for (USkeletalMeshComponent* Previous:ActiveParts) if (IsValid(Previous)) Retiring.Add(Previous);
+        for (auto* Body:Bodies) Retiring.Add(Body);
+        TMap<UPrimitiveComponent*,ECollisionEnabled::Type> CandidateCollision;
+        for (int32 I=0;I<Candidates.Num();++I) CandidateCollision.Add(Candidates[I],
+            Rendered->Parts[I].QueryBlockingChannels.IsEmpty()?ECollisionEnabled::NoCollision:ECollisionEnabled::QueryOnly);
+        if (!Constitution->StageNativePartHandoff(Binding->Manifestation,Retiring,CandidateCollision,ConstitutionHandoff,Error) ||
+            !Constitution->ValidateNativePartHandoff(ConstitutionHandoff,Error)) return false;
+    }
+    if (PoseReceiver && !PoseReceiver->ValidateNativeHandoff(ActiveMotionController.Get(),CandidateController,PoseHandoff,Error)) return false;
     // All fallible checks are complete. Existing geometry/playback is untouched until this boundary.
     if (UOGGameCoreSubsystem* PreviousCore = BoundCore.Get())
         PreviousCore->OnCanonicalRuntimeReleasing.RemoveAll(this);
@@ -497,6 +712,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     for (USkeletalMeshComponent* Previous : PreviousParts)
     {
         if (!IsValid(Previous)) continue;
+        Previous->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Previous->SetVisibility(false, false);
         Previous->SetHiddenInGame(true, false);
     }
@@ -509,8 +725,10 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             Saved.Component = Body;
             Saved.bVisible = Body->GetVisibleFlag();
             Saved.bHiddenInGame = Body->bHiddenInGame;
+            Saved.Collision = Body->GetCollisionEnabled();
             ReplacedBodyVisibility.Add(Saved);
         }
+        Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Body->SetVisibility(false, false);
         Body->SetHiddenInGame(true, false);
     }
@@ -518,11 +736,14 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     ActiveDefinitionLease=MoveTemp(CandidateLease);
     ActiveDefinition = Definition;
     ActiveWardrobeContract = *Rendered;
+    ActiveClothEnabled.Init(false,Rendered->Parts.Num());
     for (USkeletalMeshComponent* Candidate : Candidates) ActiveParts.Add(Candidate);
     ActiveMotionController = CandidateController;
+    MotionContinuityStatus=MoveTemp(ContinuityStatus);
     RequestedWardrobe = Wardrobe;
     RenderedWardrobe = Rendered->WardrobeId;
     bSfwPresentation = bSfw;
+    bPrivacyWithheld=false;
     OwnedBinding = Binding ? *Binding : FOwnedBinding();
     bOwnedBound = Binding != nullptr;
     bPreviewInitialized = !bOwnedBound;
@@ -537,12 +758,27 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     for (USkeletalMeshComponent* Candidate : Candidates) Candidate->AddTickPrerequisiteComponent(this);
     ApplyExpressionWeights();
     SetComponentTickEnabled(bOwnedBound || bPreviewInitialized || !SemanticWeights.IsEmpty());
-    for (USkeletalMeshComponent* Candidate : Candidates)
+    if (Constitution) Constitution->CommitNativePartHandoff(MoveTemp(ConstitutionHandoff));
+    if (PoseReceiver)
     {
-        Candidate->SetHiddenInGame(false, false);
-        Candidate->SetVisibility(true, false);
+        TSet<USceneComponent*> Retiring;
+        for (USkeletalMeshComponent* Previous:PreviousParts) if (IsValid(Previous)) Retiring.Add(Previous);
+        for (auto* Body:Bodies) Retiring.Add(Body);
+        PoseReceiver->CommitNativeHandoff(CandidateController,MoveTemp(PoseHandoff),Retiring);
     }
+    for (int32 I=0;I<Candidates.Num();++I)
+    {
+        auto* Candidate=Candidates[I]; bool bVisible=true;
+        ECollisionEnabled::Type Collision=Binding && !Rendered->Parts[I].QueryBlockingChannels.IsEmpty()?
+            ECollisionEnabled::QueryOnly:ECollisionEnabled::NoCollision;
+        if (Constitution) Constitution->GetNativePartPublication(Candidate,bVisible,Collision);
+        Candidate->SetCollisionEnabled(Collision);
+        Candidate->SetHiddenInGame(false, false);
+        Candidate->SetVisibility(bVisible, false);
+    }
+    bAttachmentPublication=true;
     bPublished = true;
+    UpdateNativeCloth();
     DestroyAppearanceComponent(PreviousController);
     for (USkeletalMeshComponent* Previous : PreviousParts) DestroyAppearanceComponent(Previous);
     PreviousLease.Reset();
@@ -551,6 +787,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
 
 bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
 {
+    if (bPrivacyWithheld) return false;
     FString ResidencyError;
     if (!ActiveDefinitionLease || !ActiveDefinitionLease->ValidateResidency(ResidencyError)) return false;
     if (!IsValid(ActiveDefinition.Get()) || !IsValid(ActiveMotionController.Get()) ||
@@ -578,6 +815,47 @@ bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
             !Mesh->GetSkeleton() || Mesh->GetSkeleton()->GetPathName() != Part.NativeSkeleton.ToSoftObjectPath().ToString() ||
             !MatchesRig(Mesh->GetRefSkeleton(), Part) || !MatchesRig(Mesh->GetSkeleton()->GetReferenceSkeleton(), Part) ||
             Mesh->GetMorphTargets().Num() != Part.MorphTargets.Num()) return false;
+        if (!Part.ParentPartId.IsNone())
+        {
+            const int32 ParentIndex=ActiveWardrobeContract.Parts.IndexOfByPredicate([&](const auto& P){return P.PartId==Part.ParentPartId;});
+            if (ParentIndex<0 || ParentIndex>=Index || Component->GetAttachParent()!=ActiveParts[ParentIndex].Get() ||
+                Component->GetAttachSocketName()!=Part.ParentSocket) return false;
+        }
+        for (const auto& Pair:Part.MaterialOverrides)
+        {
+            const int32 Slot=Component->GetMaterialIndex(Pair.Key);
+            const auto* Material=Slot==INDEX_NONE?nullptr:Component->GetMaterial(Slot);
+            if (!Material || Material->GetPathName()!=Pair.Value.ToSoftObjectPath().ToString()) return false;
+        }
+        if (!Part.PhysicsAsset.IsNull() && (!Component->GetPhysicsAsset() ||
+            Component->GetPhysicsAsset()->GetPathName()!=Part.PhysicsAsset.ToSoftObjectPath().ToString())) return false;
+        const bool bQueries=bOwnedBound && !Part.QueryBlockingChannels.IsEmpty();
+        bool bVisible=true, bConstitutionOwned=false;
+        ECollisionEnabled::Type ExpectedCollision=bQueries?ECollisionEnabled::QueryOnly:ECollisionEnabled::NoCollision;
+        TArray<UOGCharacterConstitutionReceiver*> Receivers; GetOwner()->GetComponents(Receivers);
+        for (const auto* Receiver:Receivers) if (IsValid(Receiver) && Receiver->GetNativePartPublication(Component,bVisible,ExpectedCollision))
+        { if (bConstitutionOwned) return false; bConstitutionOwned=true; }
+        if (Component->GetCollisionEnabled()!=ExpectedCollision || (bConstitutionOwned && Component->GetVisibleFlag()!=bVisible)) return false;
+        if (bQueries)
+        {
+            if (Component->GetCollisionObjectType()!=Part.QueryObjectType.GetValue()) return false;
+            for (int32 C=0;C<ECC_MAX;++C)
+            {
+                const auto Channel=static_cast<ECollisionChannel>(C);
+                if (Component->GetCollisionResponseToChannel(Channel)!=(Part.QueryBlockingChannels.Contains(Channel)?ECR_Block:ECR_Ignore)) return false;
+            }
+        }
+        if (ActiveMotionController->HasPartSourceRig(Component)!=Part.bUsePartSourceRig) return false;
+        if (Part.bUsePartSourceRig)
+        {
+            const auto& Aliases=ActiveMotionController->PartSourceAliases(Component);
+            const auto& Lengths=ActiveMotionController->PartSourceLengths(Component);
+            const auto* Excluded=ActiveMotionController->PartExcludedTracks(Component);
+            if (!Excluded || *Excluded!=Part.ExcludedSourceTracks || Aliases.Num()!=Part.PartSourceBoneAliases.Num() ||
+                Lengths.Num()!=Part.PartSourceSegmentLengths.Num()) return false;
+            for (const auto& Pair:Part.PartSourceBoneAliases) if (!Aliases.Contains(Pair.Key) || Aliases.FindChecked(Pair.Key)!=Pair.Value) return false;
+            for (const auto& Pair:Part.PartSourceSegmentLengths) if (!Lengths.Contains(Pair.Key) || Lengths.FindChecked(Pair.Key)!=Pair.Value) return false;
+        }
         for (FName Tag:Part.MotionTags) if (!Component->ComponentHasTag(Tag)) return false;
         for (FName Morph : Part.MorphTargets)
             if (!Mesh->FindMorphTarget(Morph)) return false;
@@ -655,6 +933,69 @@ bool UOGCharacterAppearanceComponent::PlaySemanticAction(FName Action, FName Con
     return true;
 }
 
+USkeletalMeshComponent* UOGCharacterAppearanceComponent::ResolveNativeAttachment(FName PartId,FName Socket,FString& Error) const
+{
+    if (!ValidateCurrentBinding(Error) || PartId.IsNone()) return nullptr;
+    const int32 Index=ActiveWardrobeContract.Parts.IndexOfByPredicate([&](const auto& Part){return Part.PartId==PartId;});
+    auto* Part=ActiveParts.IsValidIndex(Index)?ActiveParts[Index].Get():nullptr;
+    if (!IsValid(Part) || !Part->GetVisibleFlag() || (!Socket.IsNone() && !Part->DoesSocketExist(Socket)))
+    { Error=TEXT("The actual published body does not support this exact attachment."); return nullptr; }
+    return Part;
+}
+void UOGCharacterAppearanceComponent::UpdateNativeCloth()
+{
+    if (ActiveClothEnabled.Num()!=ActiveParts.Num() || ActiveWardrobeContract.Parts.Num()!=ActiveParts.Num()) return;
+    for (int32 I=0;I<ActiveParts.Num();++I)
+    {
+        const auto& Contract=ActiveWardrobeContract.Parts[I]; auto* Part=ActiveParts[I].Get();
+        if (!Contract.bRequireNativeCloth || !IsValid(Part)) continue;
+        const bool bWithinLOD=Contract.NativeClothMaxLOD==INDEX_NONE || Part->GetPredictedLODLevel()<=Contract.NativeClothMaxLOD;
+        const bool bVisible=Part->IsVisible() && (!Contract.bSuspendClothOffscreen || Part->WasRecentlyRendered(0.5f));
+        const bool bEnable=bWithinLOD && bVisible;
+        if (ActiveClothEnabled[I]==bEnable) continue;
+        Part->SetDisableClothSimulation(!bEnable);
+        if (bEnable) Part->ForceClothNextUpdateTeleportAndReset();
+        ActiveClothEnabled[I]=bEnable;
+    }
+}
+void UOGCharacterAppearanceComponent::CancelAppearancePreload()
+{
+    if (PendingAppearanceLoad) PendingAppearanceLoad->CancelHandle();
+    PendingAppearanceLoad.Reset(); PendingWardrobe=NAME_None;
+}
+bool UOGCharacterAppearanceComponent::PrepareCanonicalRefresh(FString& Error)
+{
+    if (!bOwnedBound || !IsValid(ActiveDefinition.Get()) || !ActiveDefinitionLease) { CancelAppearancePreload(); return false; }
+    FName Saved; UOGGameCoreSubsystem* Core=nullptr;
+    if (!ReadCanonicalWardrobe(OwnedBinding,ActiveDefinition.Get(),Saved,Core,Error) || Core!=BoundCore.Get())
+    { CancelAppearancePreload(); return false; }
+    if (Saved==RequestedWardrobe && HasCompleteNativeAppearance()) { CancelAppearancePreload(); return true; }
+    if (PendingAppearanceLoad && PendingWardrobe==Saved && bPendingPrivacy==bSfwPresentation)
+    {
+        if (!PendingAppearanceLoad->HasLoadCompleted()) return true;
+        // Keep the exact streamed objects pinned through the synchronous native
+        // publication, whose canonical and source lease checks still apply.
+        auto Loaded=MoveTemp(PendingAppearanceLoad); PendingWardrobe=NAME_None;
+        return RefreshCanonicalAppearance(Error);
+    }
+    CancelAppearancePreload();
+    const auto* Wardrobe=ActiveDefinition->ResolveRenderedWardrobe(Saved,bSfwPresentation,Error);
+    if (!Wardrobe || !ActiveDefinitionLease->ValidateResidency(Error)) return false;
+    TArray<FSoftObjectPath> Paths;
+    Paths.AddUnique(ActiveDefinition->SharedMotionLibrary.ToSoftObjectPath());
+    for (const auto& Part:Wardrobe->Parts)
+    {
+        Paths.AddUnique(Part.Mesh.ToSoftObjectPath()); Paths.AddUnique(Part.NativeSkeleton.ToSoftObjectPath());
+        if (!Part.PhysicsAsset.IsNull()) Paths.AddUnique(Part.PhysicsAsset.ToSoftObjectPath());
+        for (const auto& Pair:Part.MaterialOverrides) Paths.AddUnique(Pair.Value.ToSoftObjectPath());
+    }
+    for (const auto& Path:Paths) if (!ActiveDefinitionLease->ValidateAsset(Path,Error)) return false;
+    PendingWardrobe=Saved; bPendingPrivacy=bSfwPresentation;
+    PendingAppearanceLoad=UAssetManager::GetStreamableManager().RequestAsyncLoad(Paths);
+    if (!PendingAppearanceLoad) { PendingWardrobe=NAME_None; return AppearanceError(Error,TEXT("Native asynchronous appearance preparation could not begin.")); }
+    return true;
+}
+
 void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick TickType,
     FActorComponentTickFunction* ThisTickFunction)
 {
@@ -676,7 +1017,8 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
                 ReleaseAppearance(false);
                 return;
             }
-            if (bOwnedBound) RefreshCanonicalAppearance(Error);
+            if (bOwnedBound) PrepareCanonicalRefresh(Error);
+            UpdateNativeCloth();
         }
     }
     // The controller now owns the composed layers. Rebuild only after
@@ -699,6 +1041,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
 {
     if (UOGGameCoreSubsystem* Core = BoundCore.Get()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
     BoundCore.Reset();
+    CancelAppearancePreload(); ActiveClothEnabled.Reset();
     SetComponentTickEnabled(false);
     CanonicalRefreshElapsedSeconds = 0.f;
     if (IsValid(ActiveMotionController.Get()))
@@ -713,9 +1056,10 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
     ActiveDefinition = nullptr;
     ActiveWardrobeContract = FOGCharacterAppearanceWardrobe();
     ActiveDefinitionLease.Reset();
-    SemanticWeights.Reset(); bExpressionRefreshPending=false;
+    SemanticWeights.Reset(); bExpressionRefreshPending=false; MotionContinuityStatus.Reset();
     RequestedWardrobe = RenderedWardrobe = NAME_None;
     bSfwPresentation = true;
+    bPrivacyWithheld=false;
     bOwnedBound = bPreviewInitialized = false;
     OwnedBinding = FOwnedBinding();
     if (bRestoreAuthoredBody)
@@ -725,6 +1069,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
             {
                 Body->SetVisibility(Saved.bVisible, false);
                 Body->SetHiddenInGame(Saved.bHiddenInGame, false);
+                if (auto* Primitive=Cast<UPrimitiveComponent>(Body)) Primitive->SetCollisionEnabled(Saved.Collision);
             }
         ReplacedBodyVisibility.Reset();
     }

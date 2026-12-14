@@ -83,6 +83,24 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                 Part.BoneNames.IsEmpty() || Part.BoneNames.Num() != Part.BoneParentIndices.Num() ||
                 (!Part.ReferenceLocalTransforms.IsEmpty() && Part.ReferenceLocalTransforms.Num() != Part.BoneNames.Num()))
                 return FailAppearanceContract(OutError, TEXT("Invalid part ID, native asset path, transform or complete bone contract."));
+            if ((!Part.ParentPartId.IsNone() && !PartIds.Contains(Part.ParentPartId)) ||
+                (Part.ParentPartId.IsNone() && !Part.ParentSocket.IsNone()))
+                return FailAppearanceContract(OutError,TEXT("A composed part needs an earlier exact parent; root parts cannot declare a part socket."));
+            for (const auto& Pair:Part.MaterialOverrides)
+                if (Pair.Key.IsNone() || !IsGameAsset(Pair.Value.ToSoftObjectPath()))
+                    return FailAppearanceContract(OutError,TEXT("Material override needs a named slot and exact native asset."));
+            if ((!Part.PhysicsAsset.IsNull() && !IsGameAsset(Part.PhysicsAsset.ToSoftObjectPath())) ||
+                (!Part.QueryBlockingChannels.IsEmpty() && Part.PhysicsAsset.IsNull()) || Part.QueryObjectType>=ECC_MAX)
+                return FailAppearanceContract(OutError,TEXT("Body queries require an exact source physics asset and valid object type."));
+            if (Part.NativeClothMaxLOD<INDEX_NONE || (!Part.bRequireNativeCloth && Part.NativeClothMaxLOD!=INDEX_NONE))
+                return FailAppearanceContract(OutError,TEXT("Native cloth fidelity requires an explicit imported cloth consumer and valid LOD."));
+            TSet<ECollisionChannel> Channels;
+            for (const auto Channel:Part.QueryBlockingChannels)
+            {
+                if (Channel>=ECC_MAX || Channels.Contains(Channel.GetValue()))
+                    return FailAppearanceContract(OutError,TEXT("Authored collision channels must be distinct and valid."));
+                Channels.Add(Channel.GetValue());
+            }
             PartIds.Add(Part.PartId);
             MeshPaths.Add(Part.Mesh.ToSoftObjectPath());
             TSet<FName> Bones;
@@ -95,13 +113,28 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                     return FailAppearanceContract(OutError, TEXT("Bone names/parents/rest transforms do not form an exact ordered native hierarchy."));
                 Bones.Add(Part.BoneNames[Index]);
             }
-            for (const auto& Pair:Row.SourceBoneAliases)
+            if (!Part.bUsePartSourceRig && (!Part.PartSourceBoneAliases.IsEmpty() || !Part.PartSourceSegmentLengths.IsEmpty() || !Part.ExcludedSourceTracks.IsEmpty()))
+                return FailAppearanceContract(OutError,TEXT("Part-scoped source metadata requires explicit activation."));
+            const auto& Aliases=Part.bUsePartSourceRig?Part.PartSourceBoneAliases:Row.SourceBoneAliases;
+            const auto& Lengths=Part.bUsePartSourceRig?Part.PartSourceSegmentLengths:Row.SourceSegmentLengths;
+            TSet<FName> Omitted,Targets;
+            for (FName Name:Part.ExcludedSourceTracks)
+            {
+                if (Name.IsNone() || Omitted.Contains(Name) || Aliases.Contains(Name) || Lengths.Contains(Name))
+                    return FailAppearanceContract(OutError,TEXT("Part source exclusions must be distinct and cannot also be mapped."));
+                Omitted.Add(Name);
+            }
+            for (const auto& Pair:Lengths)
+                if (!Aliases.Contains(Pair.Key) || !FMath::IsFinite(Pair.Value) || Pair.Value<=SMALL_NUMBER)
+                    return FailAppearanceContract(OutError,TEXT("Part segment length requires a measured mapped joint."));
+            for (const auto& Pair:Aliases)
             {
                 const int32 Target=Part.BoneNames.IndexOfByKey(Pair.Value);
-                if (Target==INDEX_NONE || (Row.SourceSegmentLengths.Contains(Pair.Key) &&
+                if (Pair.Key.IsNone() || Targets.Contains(Pair.Value) || Target==INDEX_NONE || (Lengths.Contains(Pair.Key) &&
                     (Part.BoneParentIndices[Target]==INDEX_NONE || (!Part.ReferenceLocalTransforms.IsEmpty() &&
                     Part.ReferenceLocalTransforms[Target].GetTranslation().Size()<=SMALL_NUMBER))))
                     return FailAppearanceContract(OutError,TEXT("An authored motion joint or proportional segment is absent from a native part."));
+                Targets.Add(Pair.Value);
             }
             TSet<FName> MotionTags;
             for (FName Tag:Part.MotionTags)
