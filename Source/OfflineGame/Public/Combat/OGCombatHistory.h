@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeBattleCommands.h"
+#include "Events/OGWorldEvent.h"
 #include "OGCombatHistory.generated.h"
 
 UENUM(BlueprintType)
@@ -40,6 +41,16 @@ struct OFFLINEGAME_API FOGHistoricalExerciseView
     UPROPERTY(BlueprintReadOnly) int64 PreparedWorldTick=0;
     UPROPERTY(BlueprintReadOnly) FDateTime SavedAtUtc;
     UPROPERTY(BlueprintReadOnly) bool bCompleted=false;
+    /** Local revision witness only. Never interpreted as World authority. */
+    FString CheckpointHash;
+};
+
+/** Uses directory metadata only for ordering. Contents, identity, team and
+ * availability still come from the verified checkpoint and original history. */
+struct OFFLINEGAME_API FOGHistoricalExerciseCursor
+{
+    FDateTime ModifiedUtc;
+    FOGEntityId Session;
 };
 
 class IOGWorldStore;
@@ -55,6 +66,9 @@ public:
     explicit FOGCombatHistoryService(IOGWorldStore& InStore):Store(InStore) {}
     bool Read(const FOGEntityId& Battle,const FOGEntityId& Ruler,FOGCombatHistoryView& Out,FString& Error) const;
     bool List(const FOGEntityId& Ruler,TArray<FOGCombatHistoryView>& Out,FString& Error) const;
+    /** Newest first. Traverse immutable capture receipts, never every model in a World. */
+    bool ListPage(const FOGEntityId& Ruler,const FOGWorldEventCursor& Before,int32 Limit,
+        TArray<FOGCombatHistoryView>& Out,FOGWorldEventCursor& Next,FString& Error) const;
 private:
     friend class UOGGameCoreSubsystem;
     friend class FOGHistoricalCombatReplay;
@@ -67,6 +81,16 @@ private:
     bool LoadArchive(const FOGEntityId& Battle,const FOGEntityId& Ruler,TSharedPtr<FJsonObject>& Archive,
         FOGCombatHistoryView& View,FString& Error) const;
     IOGWorldStore& Store;
+};
+
+/** A proposal against one detached exercise, not a canonical action or a
+ * transferable authorization. Submission repeats the same native preflight. */
+struct OFFLINEGAME_API FOGHistoricalActionReview
+{
+    FOGEntityId Session;
+    int64 Cursor=INDEX_NONE;
+    int64 NextSequence=INDEX_NONE;
+    FOGResolvedCombatAction Action;
 };
 
 /** A native exercise, completely detached from canonical writes and
@@ -87,6 +111,9 @@ public:
     bool RestoreCheckpoint(IOGWorldStore& Store,const FOGEntityId& Ruler,const FString& Input,int64 CurrentTick,FString& Error);
     static bool DescribeCheckpoint(const FString& Input,FOGHistoricalExerciseView& Out,FString& Error);
     bool ListCommands(const FOGEntityId& Source,TArray<FOGNativeBattleCommand>& Out,FString& Error) const;
+    bool Preview(const FOGEntityId& Source,const FOGContentId& Skill,const TArray<FOGEntityId>& Targets,
+        FOGHistoricalActionReview& Out,FString& Error) const;
+    bool SubmitReviewed(const FOGHistoricalActionReview& Review,FString& Error);
     bool Submit(const FOGEntityId& Source,const FOGContentId& Skill,const TArray<FOGEntityId>& Targets,FString& Error);
     /** One legal native action for the currently acting side. Never grants a
      * canonical trusted clear or automates an actual World engagement. */
@@ -95,7 +122,9 @@ private:
     bool RestoreModel(const FString& Model,FOGTurnBattle& Out,FString& Error) const;
     bool EvolveTeam(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& Archive,int64 Tick,
         FOGOptionalPackageHost* Host,FOGTurnBattle& InOut,FString& FrozenModel,FString& Error) const;
-    bool Apply(const FOGEntityId& Source,const FOGContentId& Skill,const TArray<FOGEntityId>& Targets,FString& Error);
+    bool Prepare(const FOGEntityId& Source,const FOGContentId& Skill,const TArray<FOGEntityId>& Targets,
+        FOGHistoricalActionReview& Out,FString& Error) const;
+    bool Apply(const FOGHistoricalActionReview& Review,FString& Error);
     TUniquePtr<FOGTurnBattle> Battle;
     FOGCombatHistoryView History;
     EOGHistoricalTeamMode TeamMode=EOGHistoricalTeamMode::Historical;

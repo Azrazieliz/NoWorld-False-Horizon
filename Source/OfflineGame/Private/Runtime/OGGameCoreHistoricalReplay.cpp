@@ -8,10 +8,31 @@ bool UOGGameCoreSubsystem::ReadCombatHistory(TArray<FOGCombatHistoryView>& Out,F
 {
     Out.Reset();
     const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
-    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen() ||
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() ||
         !Session || !Session->IsBoundToStoredRuler())
     { Error=TEXT("Combat history requires your current Ruler and World."); return false; }
     return FOGCombatHistoryService(*WorldStore).List(Session->BoundRulerId,Out,Error);
+}
+bool UOGGameCoreSubsystem::ReadCombatHistoryEntry(const FOGEntityId& Battle,FOGCombatHistoryView& Out,FString& Error) const
+{
+    Out={};
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen() ||
+        WorldStore->IsWriteTransactionActive() || !Session || !Session->IsBoundToStoredRuler() || !Battle.IsValid())
+    { Error=TEXT("A historical encounter requires your current Ruler and settled World."); return false; }
+    FOGCombatHistoryView Selected;
+    if (!FOGCombatHistoryService(*WorldStore).Read(Battle,Session->BoundRulerId,Selected,Error)) return false;
+    Out=MoveTemp(Selected); return true;
+}
+bool UOGGameCoreSubsystem::ReadCombatHistoryPage(const FOGWorldEventCursor& Before,int32 Limit,
+    TArray<FOGCombatHistoryView>& Out,FOGWorldEventCursor& Next,FString& Error) const
+{
+    Out.Reset(); Next={};
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen() ||
+        !Session || !Session->IsBoundToStoredRuler())
+    { Error=TEXT("Combat history requires your current Ruler and World."); return false; }
+    return FOGCombatHistoryService(*WorldStore).ListPage(Session->BoundRulerId,Before,Limit,Out,Next,Error);
 }
 bool UOGGameCoreSubsystem::OpenHistoricalCombatReplay(const FOGEntityId& Battle,EOGHistoricalTeamMode Mode,FString& Error)
 {
@@ -35,7 +56,17 @@ bool UOGGameCoreSubsystem::ReadSavedHistoricalExercises(TArray<FOGHistoricalExer
     { Error=TEXT("Saved historical exercises require your current Ruler and World."); return false; }
     return FOGHistoricalReplayStorage::List(Session->BoundRulerId,Out,Error);
 }
-bool UOGGameCoreSubsystem::ResumeHistoricalExercise(const FOGEntityId& SavedSession,FString& Error)
+bool UOGGameCoreSubsystem::ReadSavedHistoricalExercisesPage(const FOGHistoricalExerciseCursor& Before,
+    int32 Limit,TArray<FOGHistoricalExerciseView>& Out,FOGHistoricalExerciseCursor& Next,FString& Error) const
+{
+    Out.Reset(); Next={};
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !WorldStore->IsOpen() ||
+        WorldStore->IsWriteTransactionActive() || !Session || !Session->IsBoundToStoredRuler())
+    { Error=TEXT("Saved historical exercises require your settled World and Ruler."); return false; }
+    return FOGHistoricalReplayStorage::ListPage(Session->BoundRulerId,Before,Limit,Out,Next,Error);
+}
+bool UOGGameCoreSubsystem::ResumeHistoricalExercise(const FOGEntityId& SavedSession,FString& Error,const FString& ExpectedHash)
 {
     const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || bSubmittingNativeAction || bSubmittingHistoricalReplay ||
@@ -45,18 +76,25 @@ bool UOGGameCoreSubsystem::ResumeHistoricalExercise(const FOGEntityId& SavedSess
     TGuardValue<bool> Guard(bSubmittingHistoricalReplay,true); TGuardValue<bool> NativeGuard(bSubmittingNativeAction,true);
     FString Input;
     if (!FOGHistoricalReplayStorage::Load(Session->BoundRulerId,SavedSession,Input,Error)) return false;
+    if (!ExpectedHash.IsEmpty())
+    {
+        FOGHistoricalExerciseView View;
+        if (!FOGHistoricalCombatReplay::DescribeCheckpoint(Input,View,Error)) return false;
+        if (!View.CheckpointHash.Equals(ExpectedHash,ESearchCase::CaseSensitive))
+        { Error=TEXT("The saved exercise changed. Refresh the list before continuing."); return false; }
+    }
     auto Candidate=MakeUnique<FOGHistoricalCombatReplay>();
     if (!Candidate->RestoreCheckpoint(*WorldStore,Session->BoundRulerId,Input,GetCanonicalWorldTick(),Error)) return false;
     HistoricalCombatReplay=MoveTemp(Candidate); return true;
 }
-bool UOGGameCoreSubsystem::RemoveSavedHistoricalExercise(const FOGEntityId& SavedSession,FString& Error)
+bool UOGGameCoreSubsystem::RemoveSavedHistoricalExercise(const FOGEntityId& SavedSession,FString& Error,const FString& ExpectedHash)
 {
     const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || bSubmittingHistoricalReplay ||
         !WorldStore || !WorldStore->IsOpen() || !Session || !Session->IsBoundToStoredRuler())
     { Error=TEXT("Saved historical exercises require your current Ruler and World."); return false; }
     TGuardValue<bool> Guard(bSubmittingHistoricalReplay,true);
-    if (!FOGHistoricalReplayStorage::Remove(Session->BoundRulerId,SavedSession,Error)) return false;
+    if (!FOGHistoricalReplayStorage::Remove(Session->BoundRulerId,SavedSession,Error,ExpectedHash)) return false;
     if (HistoricalCombatReplay && HistoricalCombatReplay->GetSessionId()==SavedSession) HistoricalCombatReplay.Reset();
     return true;
 }
@@ -65,22 +103,34 @@ void UOGGameCoreSubsystem::CloseHistoricalCombatReplay()
 bool UOGGameCoreSubsystem::SubmitHistoricalReplayCommand(const FOGEntityId& Source,const FOGContentId& Skill,
     const TArray<FOGEntityId>& Targets,FString& Error)
 {
+    FOGHistoricalActionReview Review;
+    if (!IsInGameThread() || !HistoricalCombatReplay || bReleasingCanonicalRuntime || bSubmittingHistoricalReplay)
+    { Error=TEXT("No settled historical exercise is open."); return false; }
+    if (!HistoricalCombatReplay->Preview(Source,Skill,Targets,Review,Error)) return false;
+    return SubmitHistoricalReplayReview(Review,Error);
+}
+bool UOGGameCoreSubsystem::SubmitHistoricalReplayReview(const FOGHistoricalActionReview& Review,FString& Error)
+{
     const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
-    if (!IsInGameThread() || bSubmittingHistoricalReplay || bReleasingCanonicalRuntime || !HistoricalCombatReplay || !Session ||
+    if (!IsInGameThread() || !bCoreReady || bSubmittingNativeAction || bSubmittingHistoricalReplay || bReleasingCanonicalRuntime ||
+        !HistoricalCombatReplay || !Session || !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() ||
+        (OwnedLuminousTurnBattle && OwnedLuminousTurnBattle->GetState().Status==EOGTurnBattleStatus::Running) ||
         !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=HistoricalCombatReplay->GetHistory().RulerId)
     { Error=TEXT("The historical exercise is no longer bound to this Ruler."); return false; }
-    TGuardValue<bool> Guard(bSubmittingHistoricalReplay,true);
+    TGuardValue<bool> Guard(bSubmittingHistoricalReplay,true); TGuardValue<bool> NativeGuard(bSubmittingNativeAction,true);
     auto Candidate=MakeUnique<FOGHistoricalCombatReplay>(*HistoricalCombatReplay);
-    if (!Candidate->Submit(Source,Skill,Targets,Error) || !FOGHistoricalReplayStorage::Save(*Candidate,Error)) return false;
+    if (!Candidate->SubmitReviewed(Review,Error) || !FOGHistoricalReplayStorage::Save(*Candidate,Error)) return false;
     HistoricalCombatReplay=MoveTemp(Candidate); return true;
 }
 bool UOGGameCoreSubsystem::AdvanceHistoricalReplayOpponent(FString& Error)
 {
     const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
-    if (!IsInGameThread() || bSubmittingHistoricalReplay || bReleasingCanonicalRuntime || !HistoricalCombatReplay || !Session ||
+    if (!IsInGameThread() || !bCoreReady || bSubmittingNativeAction || bSubmittingHistoricalReplay || bReleasingCanonicalRuntime ||
+        !HistoricalCombatReplay || !Session || !WorldStore || !WorldStore->IsOpen() || WorldStore->IsWriteTransactionActive() ||
+        (OwnedLuminousTurnBattle && OwnedLuminousTurnBattle->GetState().Status==EOGTurnBattleStatus::Running) ||
         !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=HistoricalCombatReplay->GetHistory().RulerId)
     { Error=TEXT("The historical exercise is no longer bound to this Ruler."); return false; }
-    TGuardValue<bool> Guard(bSubmittingHistoricalReplay,true);
+    TGuardValue<bool> Guard(bSubmittingHistoricalReplay,true); TGuardValue<bool> NativeGuard(bSubmittingNativeAction,true);
     auto Candidate=MakeUnique<FOGHistoricalCombatReplay>(*HistoricalCombatReplay);
     if (!Candidate->AdvanceOpponent(Error) || !FOGHistoricalReplayStorage::Save(*Candidate,Error)) return false;
     HistoricalCombatReplay=MoveTemp(Candidate); return true;

@@ -230,14 +230,20 @@ public:
         const TArray<FOGResolvedEncounterParticipant>& Participants,const FOGEntityId& Ruler,
         FOGIdentityExclusivityContext IdentityContext,FString& Error,FName RecoveryProvider=NAME_None);
     bool ReadCombatHistory(TArray<FOGCombatHistoryView>& Out,FString& Error) const;
+    bool ReadCombatHistoryEntry(const FOGEntityId& Battle,FOGCombatHistoryView& Out,FString& Error) const;
+    bool ReadCombatHistoryPage(const FOGWorldEventCursor& Before,int32 Limit,TArray<FOGCombatHistoryView>& Out,
+        FOGWorldEventCursor& Next,FString& Error) const;
     bool OpenHistoricalCombatReplay(const FOGEntityId& Battle,EOGHistoricalTeamMode Mode,FString& Error);
     bool ReadSavedHistoricalExercises(TArray<FOGHistoricalExerciseView>& Out,FString& Error) const;
-    bool ResumeHistoricalExercise(const FOGEntityId& Session,FString& Error);
-    bool RemoveSavedHistoricalExercise(const FOGEntityId& Session,FString& Error);
+    bool ReadSavedHistoricalExercisesPage(const FOGHistoricalExerciseCursor& Before,int32 Limit,
+        TArray<FOGHistoricalExerciseView>& Out,FOGHistoricalExerciseCursor& Next,FString& Error) const;
+    bool ResumeHistoricalExercise(const FOGEntityId& Session,FString& Error,const FString& ExpectedHash=FString());
+    bool RemoveSavedHistoricalExercise(const FOGEntityId& Session,FString& Error,const FString& ExpectedHash=FString());
     void CloseHistoricalCombatReplay();
     const FOGHistoricalCombatReplay* GetHistoricalCombatReplay() const { return HistoricalCombatReplay.Get(); }
     bool SubmitHistoricalReplayCommand(const FOGEntityId& Source,const FOGContentId& Skill,
         const TArray<FOGEntityId>& Targets,FString& Error);
+    bool SubmitHistoricalReplayReview(const FOGHistoricalActionReview& Review,FString& Error);
     bool AdvanceHistoricalReplayOpponent(FString& Error);
     bool PreviewCanonicalRematch(const FOGEntityId& History,FOGCanonicalRematchPreview& Out,FString& Error) const;
     bool StartCanonicalRematch(const FOGEntityId& History,const FString& Confirmation,FString& Error);

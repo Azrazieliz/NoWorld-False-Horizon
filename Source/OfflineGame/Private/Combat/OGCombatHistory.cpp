@@ -92,7 +92,7 @@ bool DecodeExercise(const FString& Input,TSharedPtr<FJsonObject>& Payload,FOGHis
         !FDateTime::ParseIso8601(*Saved,View.SavedAtUtc))
     { if (Error.IsEmpty()) Error=TEXT("The local exercise checkpoint is incomplete or damaged."); return false; }
     View.Mode=Mode==TEXT("historical")?EOGHistoricalTeamMode::Historical:EOGHistoricalTeamMode::CurrentEvolved;
-    View.EncounterId=FOGContentId(Encounter); return true;
+    View.EncounterId=FOGContentId(Encounter); View.CheckpointHash=MoveTemp(Digest); return true;
 }
 }
 
@@ -218,6 +218,37 @@ bool FOGCombatHistoryService::LoadArchive(const FOGEntityId& Battle,const FOGEnt
 }
 bool FOGCombatHistoryService::Read(const FOGEntityId& Battle,const FOGEntityId& Ruler,FOGCombatHistoryView& Out,FString& Error) const
 { TSharedPtr<FJsonObject> Archive; return LoadArchive(Battle,Ruler,Archive,Out,Error); }
+bool FOGCombatHistoryService::ListPage(const FOGEntityId& Ruler,const FOGWorldEventCursor& Before,int32 Limit,
+    TArray<FOGCombatHistoryView>& Out,FOGWorldEventCursor& Next,FString& Error) const
+{
+    Out.Reset(); Next={}; Error.Reset();
+    FOGCanonicalReadStamp Begin,End;
+    if (!IsInGameThread() || Store.IsWriteTransactionActive() || !Ruler.IsValid() ||
+        Limit<=0 || Limit>=1000 || !Store.TryGetCanonicalReadStamp(Begin))
+    { Error=TEXT("Combat history requires a settled World and one bounded ledger page."); return false; }
+    // One lookahead receipt distinguishes a full last page. Never fetch the
+    // next battle image or open every saved native model to count results.
+    TArray<FOGWorldEvent> Rows; FOGWorldEventCursor After;
+    if (!Store.ListWorldEventsPage(Ruler,TEXT("combat.history_recorded"),false,Limit+1,Before,Rows,After,Error)) return false;
+    TArray<FOGCombatHistoryView> Views;
+    for (int32 I=0;I<FMath::Min(Limit,Rows.Num());++I)
+    {
+        const auto& Row=Rows[I]; TSharedPtr<FJsonObject> Payload;
+        FOGEntityId IdBattle,Opening; FOGCombatHistoryView View;
+        if (Row.PrimaryEntity!=Ruler || Row.EventType!=TEXT("combat.history_recorded") ||
+            !OGSovereigntyJson::Read(Row.PayloadJson,Payload,Error) || !Id(Payload,TEXT("battle_id"),IdBattle) ||
+            Row.EventId!=ArchiveReceipt(IdBattle) || !Id(Payload,TEXT("opening_receipt"),Opening) ||
+            !Row.RelatedEntities.Contains(IdBattle) || !Row.RelatedEntities.Contains(Opening) ||
+            !Read(IdBattle,Ruler,View,Error) || Opening!=View.OpeningReceipt || Row.WorldTick!=View.StartedWorldTick)
+        { if (Error.IsEmpty()) Error=TEXT("A historical capture no longer matches its original encounter."); return false; }
+        Views.Add(MoveTemp(View));
+    }
+    if (!Store.TryGetCanonicalReadStamp(End) || Begin!=End)
+    { Error=TEXT("The World changed during history review. Open the page again."); return false; }
+    if (Rows.Num()>Limit)
+    { Next.WorldTick=Rows[Limit-1].WorldTick; Next.EventId=Rows[Limit-1].EventId; }
+    Out=MoveTemp(Views); return true;
+}
 bool FOGCombatHistoryService::List(const FOGEntityId& Ruler,TArray<FOGCombatHistoryView>& Out,FString& Error) const
 {
     Out.Reset(); TArray<FOGEntityId> Ids;
@@ -554,6 +585,9 @@ bool FOGHistoricalCombatReplay::ListCommands(const FOGEntityId& SourceId,TArray<
 {
     Out.Reset(); const auto* Source=Battle?Battle->FindUnit(SourceId):nullptr;
     if (!Source) { Error=TEXT("No historical replay participant is selected."); return false; }
+    for (const auto& Unit:Battle->State.Units)
+        if (FOGNativeCombatMechanisms::Find(Unit))
+        { Error=TEXT("An installed mechanism cannot replace a historical exercise's frozen commands."); return false; }
     TArray<FOGContentId> Skills=Source->SkillSet.ActiveSkills; Skills.Append(Source->SkillSet.GetUltimateSkills());
     for (const auto& Skill:Skills)
     {
@@ -564,24 +598,64 @@ bool FOGHistoricalCombatReplay::ListCommands(const FOGEntityId& SourceId,TArray<
     }
     return true;
 }
-bool FOGHistoricalCombatReplay::Apply(const FOGEntityId& SourceId,const FOGContentId& Skill,const TArray<FOGEntityId>& Targets,FString& Error)
+bool FOGHistoricalCombatReplay::Prepare(const FOGEntityId& SourceId,const FOGContentId& Skill,
+    const TArray<FOGEntityId>& Targets,FOGHistoricalActionReview& Out,FString& Error) const
 {
+    Out={}; Error.Reset();
     const auto* Source=Battle?Battle->FindUnit(SourceId):nullptr;
-    if (!IsInGameThread() || !Source || ActionCursor==MAX_int64 || Battle->State.Status!=EOGTurnBattleStatus::Running)
+    if (!IsInGameThread() || !Source || !SessionId.IsValid() || Battle->State.BattleId!=SessionId ||
+        ActionCursor==MAX_int64 || Battle->State.Status!=EOGTurnBattleStatus::Running ||
+        Battle->State.ExecutionMode!=EOGCombatExecutionMode::Turn)
     { Error=TEXT("The historical exercise is not accepting an action."); return false; }
+    // Newly installed live mechanisms cannot silently change a retained
+    // declarative skill, its reactions or its recipients after preparation.
+    for (const auto& Unit:Battle->State.Units)
+        if (FOGNativeCombatMechanisms::Find(Unit))
+        { Error=TEXT("This historical team now requires a different detached mechanism."); return false; }
     const auto* Ability=Battle->ReadNativeAbilityDefinition(*Source,Skill);
     if (!Ability || (!Source->SkillSet.ActiveSkills.Contains(Skill) && !Source->SkillSet.IsUltimate(Skill)))
     { Error=TEXT("The selected skill is not in this historical participant's actual kit."); return false; }
     FOGNativeBattleCommand Command; Command.SkillId=Skill; Command.bSelfTarget=Ability->Targets==EOGNativeAbilityTargets::Self;
     FOGResolvedCombatAction Intent,Resolved; Command.BuildAction(*Source,Targets,Intent);
     Intent.ActionId=StableId(TEXT("historical_replay_action"),SessionId.ToString()+TEXT(":")+LexToString(ActionCursor));
-    if (!Battle->ValidateResolvedAction(Intent,Resolved,Error) || !Battle->ApplyResolvedAction(Resolved,Error,true)) return false;
+    if (!Battle->ValidateResolvedAction(Intent,Resolved,Error)) return false;
+    // One optional center may select the primary recipient of a field-wide
+    // action. A supplied complete list must match the executor's exact order.
+    if ((!Targets.IsEmpty() && (Resolved.TargetUnitIds.IsEmpty() || Targets[0]!=Resolved.TargetUnitIds[0])) ||
+        (Targets.Num()>1 && Targets!=Resolved.TargetUnitIds))
+    { Error=TEXT("Choose an eligible primary recipient. Area effects include every eligible participant."); return false; }
+    Out.Session=SessionId; Out.Cursor=ActionCursor; Out.NextSequence=Battle->GetLog().GetNextSequence();
+    Out.Action=MoveTemp(Resolved); return true;
+}
+bool FOGHistoricalCombatReplay::Preview(const FOGEntityId& Source,const FOGContentId& Skill,
+    const TArray<FOGEntityId>& Targets,FOGHistoricalActionReview& Out,FString& Error) const
+{
+    Out={};
+    if (!History.OriginalTeam.Contains(Source)) { Error=TEXT("Select a member of the historical player team."); return false; }
+    return Prepare(Source,Skill,Targets,Out,Error);
+}
+bool FOGHistoricalCombatReplay::Apply(const FOGHistoricalActionReview& Review,FString& Error)
+{
+    const auto& Action=Review.Action; FOGHistoricalActionReview Fresh;
+    if (!Prepare(Action.SourceUnitId,Action.SkillId,Action.TargetUnitIds,Fresh,Error)) return false;
+    if (Review.Session!=Fresh.Session || Review.Cursor!=Fresh.Cursor || Review.NextSequence!=Fresh.NextSequence ||
+        Action.ActionId!=Fresh.Action.ActionId || Action.TargetUnitIds!=Fresh.Action.TargetUnitIds ||
+        Action.ActionDelay!=Fresh.Action.ActionDelay || Action.InterruptPriority!=Fresh.Action.InterruptPriority ||
+        !Action.ResolutionJson.Equals(Fresh.Action.ResolutionJson,ESearchCase::CaseSensitive))
+    { Error=TEXT("This exercise advanced. Review the current action and its recipients again."); return false; }
+    if (!Battle->ApplyResolvedAction(Fresh.Action,Error,true)) return false;
     ++ActionCursor; return true;
+}
+bool FOGHistoricalCombatReplay::SubmitReviewed(const FOGHistoricalActionReview& Review,FString& Error)
+{
+    if (!History.OriginalTeam.Contains(Review.Action.SourceUnitId))
+    { Error=TEXT("Select a member of the historical player team."); return false; }
+    return Apply(Review,Error);
 }
 bool FOGHistoricalCombatReplay::Submit(const FOGEntityId& Source,const FOGContentId& Skill,const TArray<FOGEntityId>& Targets,FString& Error)
 {
-    if (!History.OriginalTeam.Contains(Source)) { Error=TEXT("Select a member of the historical player team."); return false; }
-    return Apply(Source,Skill,Targets,Error);
+    FOGHistoricalActionReview Review;
+    return Preview(Source,Skill,Targets,Review,Error) && SubmitReviewed(Review,Error);
 }
 bool FOGHistoricalCombatReplay::AdvanceOpponent(FString& Error)
 {
@@ -594,5 +668,11 @@ bool FOGHistoricalCombatReplay::AdvanceOpponent(FString& Error)
     FOGNativeBattleCommandSet Set; Set.ApprovedSkills=Source.SkillSet; Set.Commands=MoveTemp(Commands);
     TArray<FOGResolvedCombatAction> Choices; FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Source,Set,Choices);
     if (Choices.IsEmpty()) { Error=TEXT("No legal action is available to this historical opponent."); return false; }
-    return Apply(Source.UnitEntityId,Choices[0].SkillId,Choices[0].TargetUnitIds,Error);
+    const auto& Best=Choices[0]; FOGHistoricalActionReview Review;
+    if (!Prepare(Source.UnitEntityId,Best.SkillId,Best.TargetUnitIds,Review,Error)) return false;
+    if (Best.SourceUnitId!=Review.Action.SourceUnitId || Best.ActionDelay!=Review.Action.ActionDelay ||
+        Best.InterruptPriority!=Review.Action.InterruptPriority ||
+        !Best.ResolutionJson.Equals(Review.Action.ResolutionJson,ESearchCase::CaseSensitive))
+    { Error=TEXT("The historical opponent's ranked choice is no longer available."); return false; }
+    return Apply(Review,Error);
 }
