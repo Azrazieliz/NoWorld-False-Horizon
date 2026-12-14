@@ -1306,7 +1306,7 @@ bool FOGObjectActionService::PublishOffers(const UOGObjectOfferDefinition& Profi
             return false;
         }
     }
-    if (Store.CommitTransaction(Error)) return true;
+    if (EnrollStandingSupply(Profile,Counterparty,Tick,Error) && Store.CommitTransaction(Error)) return true;
     FString Ignored;
     Store.RollbackTransaction(Ignored);
     return false;

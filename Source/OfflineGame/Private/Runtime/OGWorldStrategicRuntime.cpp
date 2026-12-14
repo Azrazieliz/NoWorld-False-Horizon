@@ -57,7 +57,7 @@ int32 ScopeNumber(const TSharedPtr<FJsonObject>& O,const TCHAR* K)
 bool Pending(const FOGWorldDirectorScheduleRecord& S) { return S.Status==TEXT("scheduled") || S.Status==TEXT("active"); }
 bool SequencedKind(const FString& Kind)
 {
-    return Kind==TEXT("military_operation") || Kind==TEXT("logistics_shipment") ||
+    return Kind==TEXT("military_operation") || Kind==TEXT("logistics_shipment") || Kind==TEXT("provider_supply") ||
         Kind==TEXT("individual_autonomy") || Kind==TEXT("individual_transition") ||
         Kind==TEXT("knowledge_runtime") || Kind==TEXT("knowledge_belief") ||
         Kind==TEXT("knowledge_transmission") || Kind==TEXT("narrative_project") ||
@@ -120,6 +120,8 @@ bool FOGWorldStrategicRuntime::Attach(FString& Error)
         { if (!FOGFactionWarService(Store).DescribeMilitaryConsequences(Subject,Tick,true,Actual,E)) return false; }
         else if (Kind==TEXT("logistics_shipment"))
         { if (!FOGCivilizationLogisticsService(Store).DescribeShipmentConsequences(Subject,Tick,true,Actual,E)) return false; }
+        else if (Kind==TEXT("provider_supply"))
+        { if (!FOGObjectActionService(Store).ObserveStandingSupply(Subject,Schedule,Tick,true,Actual,E)) return false; }
         else if (Kind==TEXT("dispatch"))
         { if (!FOGDispatchService(Store).DescribeMissionConsequences(Subject,Tick,Actual,E)) return false; }
         else if (Kind==TEXT("individual_autonomy"))
@@ -413,6 +415,13 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
                 State=*Nested;
             }
             int64 Due=-1;
+            if (Kind==TEXT("provider_supply"))
+            {
+                int64 Sequence=-1;
+                if (!Exact(State,DueField,Due) || Due<INDEX_NONE || Due==MAX_int64 ||
+                    !Exact(State,TEXT("sequence"),Sequence) || Sequence<0 || !Id(State,TEXT("owner_id")).IsValid())
+                { Error=TEXT("Provider supply lost its exact owner, sequence or next decision."); return false; }
+            }
             if (!Exact(State,DueField,Due))
             { if (!Observe(Kind,Subject,State,-1,false)) return false; continue; }
             FOGEntityId Owner=Id(EntityState,TEXT("owner_id"));
@@ -439,6 +448,7 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
     };
     if (!Scan(TEXT("military_operation"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("logistics_shipment"),nullptr,TEXT("next_due_tick")) ||
+        !Scan(TEXT("provider_supply"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("production_facility"),TEXT("operating_state"),TEXT("next_due_world_tick_exact")) ||
         !Scan(TEXT("dispatch"),TEXT("mission_execution"),TEXT("next_due_world_tick_exact")) ||
         !Scan(TEXT("individual_autonomy"),nullptr,TEXT("next_due_tick")) ||
@@ -632,6 +642,12 @@ bool FOGWorldStrategicRuntime::Resolve(IOGWorldStore& Incoming,const FOGWorldDir
         { return ApplyEffects(Batch,Context,Cause,Succeeded,Reason,E); };
     if (Kind==TEXT("military_operation")) Ok=FOGFactionWarService(Store).AdvanceMilitaryOperation(Subject,Tick,bOffline,Next,Outcome,Error);
     else if (Kind==TEXT("logistics_shipment")) Ok=FOGCivilizationLogisticsService(Store).AdvanceShipment(Subject,Tick,bOffline,Next,Outcome,Error);
+    else if (Kind==TEXT("provider_supply"))
+    {
+        TSharedPtr<FJsonObject> Result;
+        Ok=FOGObjectActionService(Store).ObserveStandingSupply(Subject,Schedule,Tick,false,Result,Error);
+        if (Ok) Outcome=Json(Result);
+    }
     else if (Kind==TEXT("civilization")) Ok=FOGCivilizationLogisticsService(Store).AdvanceCivilization(Subject,Tick,Next,Error,&Clock);
     else if (Kind==TEXT("production_facility")) Ok=FOGProjectService(Store).AdvanceOperationalFacility(Subject,Tick,Next,Error);
     else if (Kind==TEXT("dispatch")) Ok=FOGDispatchService(Store).AdvanceMission(Subject,Tick,Next,Error);

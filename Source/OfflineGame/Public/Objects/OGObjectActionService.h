@@ -5,6 +5,7 @@
 
 class UOGObjectOfferDefinition;
 struct FOGObjectOfferSpecification;
+struct FOGStandingSupplyTurn;
 class FOGCanonicalClockRuntime;
 
 /** Read-only projection of an issued production order; never grants ownership or advances work. */
@@ -78,6 +79,13 @@ public:
     bool MatchesLegacyAuthoredOfferQuote(const FOGEntityId& Counterparty,
         const FOGObjectOfferSpecification& Spec,const FString& Quote,int64 Tick) const;
 private:
+    friend class FOGWorldStrategicRuntime;
+    bool EnrollStandingSupply(const UOGObjectOfferDefinition& Profile,const FOGEntityId& Supplier,
+        int64 Tick,FString& Error);
+    bool ObserveStandingSupply(const FOGEntityId& Program,const FOGWorldDirectorScheduleRecord& Schedule,int64 Tick,bool bAssess,
+        TSharedPtr<FJsonObject>& Result,FString& Error);
+    bool RestockInScope(const UOGObjectOfferDefinition& Profile,const FOGEntityId& Merchant,
+        int64 Tick,FString& Error,FOGStandingSupplyTurn* Turn);
     bool ReadActiveAuthoredAllocation(const FOGEntityId& Counterparty, const FOGObjectOfferSpecification& Spec,
         int64 Tick, bool& Active, FString& Error, const FString* ExpectedLegacyQuote=nullptr) const;
     bool PublishOfferInTransaction(const UOGObjectActionDefinition& Definition,

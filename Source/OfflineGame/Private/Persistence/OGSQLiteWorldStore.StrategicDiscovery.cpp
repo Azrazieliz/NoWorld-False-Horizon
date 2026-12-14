@@ -10,7 +10,7 @@ constexpr const TCHAR* Kinds[]={
     TEXT("military_operation"),TEXT("logistics_shipment"),TEXT("production_facility"),TEXT("dispatch"),
     TEXT("individual_autonomy"),TEXT("individual_transition"),TEXT("knowledge_runtime"),TEXT("knowledge_belief"),
     TEXT("knowledge_transmission"),TEXT("exploration_operation"),TEXT("ecology_recovery"),TEXT("ruler_gacha_clock"),
-    TEXT("project"),TEXT("territory_claim"),TEXT("war_order"),TEXT("domain_core_runtime")
+    TEXT("project"),TEXT("territory_claim"),TEXT("war_order"),TEXT("domain_core_runtime"),TEXT("provider_supply")
 };
 bool Tracked(FName Kind)
 {

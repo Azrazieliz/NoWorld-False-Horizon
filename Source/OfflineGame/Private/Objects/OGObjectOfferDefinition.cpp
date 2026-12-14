@@ -1,5 +1,6 @@
 #include "Objects/OGObjectOfferDefinition.h"
 #include "Objects/OGObjectActionService.h"
+#include "Objects/OGStandingSupplyProfile.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
 #include "Engine/GameInstance.h"
@@ -118,10 +119,24 @@ void UOGObjectOfferDefinitionReceiver::TickComponent(float Delta,ELevelTick Tick
         return;
     }
 
+    const auto* Network=Cast<UOGStandingSupplyProfile>(Prepared.Get());
+    auto* Execution=Core->GetWorldStrategicRuntime();
+    if (Network && !Execution) { Status=TEXT("Waiting for the market's canonical lifecycle."); return; }
     SetComponentTickEnabled(false);
     FString Error;
-    if (!FOGObjectActionService(*Store).PublishOffers(*Prepared, BoundContext.EntityId,
-            Core->GetCanonicalWorldTick(), Error))
+    const FOGEntityId Merchant=BoundContext.EntityId;
+    const TStrongObjectPtr<UOGObjectOfferDefinition> Exact(Prepared.Get());
+    // Install provider registrations with the publication, not from Browse.
+    // A residency release after this commit retires only the UI lease.
+    const bool Published=Network?Execution->ExecuteGameplayAction(
+        [&](int64 At,const FOGWorldStrategicEffectExecutor&,FString& Failure)
+        {
+            return Prepared.Get()==Exact.Get() && BoundContext.EntityId==Merchant &&
+                FOGObjectActionService(*Store).PublishOffers(*Exact.Get(),Merchant,At,Failure);
+        },Error):FOGObjectActionService(*Store).PublishOffers(*Prepared, BoundContext.EntityId,
+            Core->GetCanonicalWorldTick(), Error);
+    if (!IsValid(this) || Prepared.Get()!=Exact.Get() || BoundContext.EntityId!=Merchant) return;
+    if (!Published)
     {
         Status = Error.IsEmpty() ? TEXT("Installed offer profile is unavailable.") : Error;
         UE_LOG(LogTemp, Warning, TEXT("%s"), *Status);
