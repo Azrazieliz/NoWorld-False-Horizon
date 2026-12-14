@@ -13,14 +13,22 @@
 #include "Misc/CoreDelegates.h"
 #include "Misc/Paths.h"
 
+void AOGWorldPresentationHud::SuspendPlayerControls()
+{
+    InvalidateSaveReviews();
+    PressedWorldControls.Reset();
+    if (auto* Pawn=PlayerOwner?Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn()):nullptr)
+        Pawn->CancelSuspendedWorldInput();
+}
+
 void AOGWorldPresentationHud::ObserveSaveReviews()
 {
     if (!ReviewBackgroundHandle.IsValid())
     {
         ReviewBackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(
-            this,&AOGWorldPresentationHud::InvalidateSaveReviews);
+            this,&AOGWorldPresentationHud::SuspendPlayerControls);
         ReviewDeactivateHandle=FCoreDelegates::ApplicationWillDeactivateDelegate.AddUObject(
-            this,&AOGWorldPresentationHud::InvalidateSaveReviews);
+            this,&AOGWorldPresentationHud::SuspendPlayerControls);
     }
     auto* Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     if (ReviewCore.Get()==Core) return;
@@ -28,7 +36,7 @@ void AOGWorldPresentationHud::ObserveSaveReviews()
     InvalidateSaveReviews();
     ReviewCore=Core;
     if (Core) ReviewReleaseHandle=Core->OnCanonicalRuntimeReleasing.AddUObject(
-        this,&AOGWorldPresentationHud::InvalidateSaveReviews);
+        this,&AOGWorldPresentationHud::SuspendPlayerControls);
 }
 
 void AOGWorldPresentationHud::ReleaseSaveReviews()

@@ -661,6 +661,7 @@ def tactical_proposal(inputs, producer, critic, laws):
         cause=get(var("outcome"), "/source_event_id"), battle=get(var("outcome"), "/battle_id"),
         executed_action=get(var("outcome"), "/action_id"),
         conditional_selection=get(var("outcome"), "/conditional_choice", {}),
+        personal_comparison=get(var("outcome"), "/personal_comparison", {}),
         changed_state=get(var("outcome"), "/own_change", {}),
         acted=get(var("outcome"), "/acted"), attribution_proven=const(False)))
     tactical_history = filter_(call("nw.current-inquiries", ctx), "trial", and_(
@@ -691,6 +692,7 @@ def tactical_proposal(inputs, producer, critic, laws):
         evidence=var("evidence"), laws=const(laws), perspective_id=participant,
         turn_model=model, inquiry_contract=contract, previous_effects=var("actual"),
         reconsideration=correlations, current_trial_count=length(history),
+        active_question=get(last, "/request/turn_basis", {}),
         alternatives=var("groups"), rejected_alternatives=rejected,
         permitted_decisions=branch(compare("eq", length(var("models")), const(1)),
             branch(compare("gt", length(frontier), const(0)), const(["inquire", "prefer", "abstain"]),
@@ -727,11 +729,13 @@ def tactical_proposal(inputs, producer, critic, laws):
         compare("ne", get(choice, "/reason", ""), const("")),
         compare("gt", length(get(choice, "/evidence_event_ids", [])), const(0)),
         all_(get(choice, "/evidence_event_ids", []), "id", compare("in", var("id"), var("evidence"))),
+        compare("eq", length(unique(get(choice, "/evidence_event_ids", []))), length(get(choice, "/evidence_event_ids", []))),
         branch(compare("eq", get(choice, "/kind"), const("abstain")), const(True),
             and_(compare("in", get(model, "/source_event"), get(choice, "/evidence_event_ids")),
                  compare("ne", get(choice, "/goal", ""), const("")),
                  branch(compare("eq", get(choice, "/kind"), const("inquire")), valid_trial,
                      and_(compare("eq", length(selected), const(1)),
+                          compare("eq", get(choice, "/goal"), get(last, "/request/turn_basis/goal", "")),
                           compare("eq", get(last, "/availability", ""), const("conditional_results")),
                           compare("eq", get(choice, "/inquiry_index_exact", ""), get(last, "/inquiry_index_exact", "missing")))))))
     opinion = native_role(ctx, critic, record(schema=const("noworld.tactical-criticism.v1"), problem=var("problem"),
@@ -742,12 +746,16 @@ def tactical_proposal(inputs, producer, critic, laws):
         all_(const(dimensions), "dimension", compare("eq", at(get(var("review"), "/dimensions", {}), var("dimension")), const("supported"))))
     inquiry = record(schema=const("noworld.intelligence-combat-inquiry.v1"), job_id=get(ctx, "/job_id"),
         context_stamp=get(ctx, "/context_stamp"), battle_id=get(model, "/subject"),
-        model_fact_key=get(model, "/key"), scenarios=trials)
+        model_fact_key=get(model, "/key"), scenarios=trials,
+        turn_basis=record(goal=get(choice, "/goal"), reason=get(choice, "/reason"),
+            model_observation_receipt_id=get(model, "/source_event"), evidence_event_ids=get(choice, "/evidence_event_ids"),
+            problem_digest=get(choice, "/problem_digest"), proposal_digest=digest("noworld-tactical-proposal", choice),
+            critic_digest=digest("noworld-tactical-criticism", var("review"))))
     abstain = record(schema=const("noworld.intelligence-proposal.v1"), job_id=get(ctx, "/job_id"),
         context_stamp=get(ctx, "/context_stamp"), nodes=const([]),
         reason=get(choice, "/reason"), uncertainties=get(choice, "/uncertainties", []))
     suggestion = merge(abstain, record(turn_preference=record(
-        inquiry_index_exact=get(last, "/inquiry_index_exact"), scenario_id=get(choice, "/scenario_id"),
+        inquiry_index_exact=get(last, "/inquiry_index_exact"), goal=get(choice, "/goal"), scenario_id=get(choice, "/scenario_id"),
         sample_id=get(choice, "/sample_id"), proposal_digest=digest("noworld-tactical-proposal", choice),
         critic_digest=digest("noworld-tactical-criticism", var("review")))))
     reviewed = bind([("review", opinion)], branch(accepted,

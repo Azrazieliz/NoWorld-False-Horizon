@@ -90,6 +90,38 @@ bool IssuedOutcome(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event
          Event.EventType==TEXT("logistics.resolved") || Event.EventType==TEXT("foundation.strategy.project_refreshed") ||
          Event.EventType==TEXT("foundation.strategy.project_started"));
 }
+// A retained catalog can contain many completed battles. Select the one
+// current decision by its exact private receipt, not by a lexicographic
+// slice of every old model or by importing the engine battle directly.
+bool CurrentDecisionFact(IOGWorldStore& Store,const UOGIntelligenceDefinition& D,
+    const FOGWorldEvent& Event,const FOGEntityId& Participant,int64 Tick,
+    TArray<FOGKnowledgeFactRecord>& Facts,bool& More,FString& Error)
+{
+    if (D.Perspective!=EOGIntelligencePerspective::Individual || D.Responsibility!=TEXT("combat_tactics") ||
+        Event.EventType!=TEXT("knowledge.belief_resolved") || Event.PrimaryEntity!=Participant ||
+        Event.WorldTick>Tick || D.MaximumContextFacts<=0) return true;
+    FObject Body; const FObject* Proof=nullptr; FString Name; bool Accessible=false;
+    if (!Parse(Event.PayloadJson,Body,Error)) return false;
+    if (!Body->TryGetObjectField(TEXT("knowledge_fact"),Proof) || !Proof ||
+        !(*Proof)->TryGetStringField(TEXT("fact_key"),Name) || Name.IsEmpty() || Name.Len()>=NAME_SIZE ||
+        !(*Proof)->TryGetBoolField(TEXT("accessible"),Accessible) || !Accessible ||
+        Id(*Proof,TEXT("owner_id"))!=Participant) return true;
+    const auto Subject=Id(*Proof,TEXT("subject_id")); const FName Key(*Name);
+    if (!Subject.IsValid() || !Event.RelatedEntities.Contains(Subject) ||
+        !D.CombatModelFactKeys.Contains(Key) || !D.ContextFactKeys.Contains(Key)) return true;
+    bool Found=false,Visible=false; FOGKnowledgeFactRecord Fact;
+    if (!Store.TryReadKnowledgeFact(Participant,Key,Subject,Found,Fact,Error)) return false;
+    if (!Found || Fact.OwnerEntityId!=Participant || Fact.SubjectEntityId!=Subject ||
+        Fact.FactKey!=Key || Fact.SourceEventId!=Event.EventId || Fact.UpdatedWorldTick>Tick ||
+        Fact.LearnedWorldTick>Tick || Fact.BeliefState==TEXT("unavailable")) return true;
+    if (!FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Tick,Visible,Error)) return false;
+    if (!Visible) return true;
+    if (Facts.Num()>=D.MaximumContextFacts)
+    { Facts.Pop(EAllowShrinking::No); More=true; }
+    Facts.Insert(MoveTemp(Fact),0);
+    return true;
+}
+
 bool TacticalSettlement(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event)
 {
     return D.Perspective==EOGIntelligencePerspective::Individual &&
@@ -309,7 +341,12 @@ bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,int64 
                 FObject Body,Personal;
                 if (!Parse(Cause.PayloadJson,Body,Error)) return false;
                 if (OGCombatIntentKnowledge::ProjectParticipant(Cause,Body,Id(State,TEXT("perspective_id")),Personal))
+                {
+                    if (PriorState->HasField(TEXT("tactical_outcome_cause")) &&
+                        !OGGroundedTurnPreference::ComparePersonal(Store,Cause,Body,Id(State,TEXT("perspective_id")),
+                            Id(State,TEXT("thread_id")),Personal,Error)) return false;
                     Item->SetObjectField(TEXT("personal_combat_outcome"),Personal);
+                }
             }
         }
         const TArray<TSharedPtr<FJsonValue>>* Applied=nullptr;
@@ -575,6 +612,13 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     }
     FObject Personal;
     if (TacticalSettlement(D,Event) && !CombatPerspective(Store,Event,Perspective,Tick,Personal,Error)) return false;
+    if (Personal && D.Responsibility==TEXT("combat_tactics") && Personal->HasField(TEXT("conditional_choice")))
+    {
+        const auto Thread=Stable(TEXT("noworld:intelligence:thread:")+D.DefinitionId.ToString()+TEXT(":")+Perspective.ToString());
+        FObject Body;
+        if (!Parse(Event.PayloadJson,Body,Error) ||
+            !OGGroundedTurnPreference::ComparePersonal(Store,Event,Body,Perspective,Thread,Personal,Error)) return false;
+    }
     FObject Realized; FOGEntityId Sponsor;
     if (IssuedOutcome(D,Event))
     {
@@ -584,8 +628,13 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     const bool Direct=Event.PrimaryEntity==Perspective || Realized || Personal || ActionActor==Perspective ||
         D.Perspective==EOGIntelligencePerspective::WorldAuthor;
     bool Truncated=false,Witness=false;
-    if (!VerifiedPerspectiveFacts(Store,Perspective,Tick,D.ContextFactKeys,Direct?FOGEntityId():Event.EventId,
-        D.MaximumContextFacts,Facts,Truncated,Witness,Error)) return false;
+    TArray<FName> VisibleKeys=D.ContextFactKeys;
+    if (D.Responsibility==TEXT("combat_tactics"))
+        VisibleKeys.RemoveAll([&](FName Key){return D.CombatModelFactKeys.Contains(Key) || Key==TEXT("combat.model");});
+    else if (!D.CombatModelFactKeys.Contains(TEXT("combat.model"))) VisibleKeys.Remove(TEXT("combat.model"));
+    if (!VerifiedPerspectiveFacts(Store,Perspective,Tick,VisibleKeys,Direct?FOGEntityId():Event.EventId,
+        D.MaximumContextFacts,Facts,Truncated,Witness,Error) ||
+        !CurrentDecisionFact(Store,D,Event,Perspective,Tick,Facts,Truncated,Error)) return false;
     if (!Direct && !Witness)
     { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
     TArray<TSharedPtr<FJsonValue>> Known; TSet<FOGEntityId> Participants,OwnedManifestations,CommandedArmies; Participants.Add(Perspective);
@@ -1022,7 +1071,11 @@ bool FOGIntelligenceService::Observe(UOGIntelligenceDefinition& D,const FOGWorld
     State->SetStringField(TEXT("perspective_id"),Perspective.ToString()); State->SetStringField(TEXT("source_event_id"),Event.EventId.ToString());
     State->SetStringField(TEXT("thread_id"),Thread.ToString()); State->SetStringField(TEXT("created_tick"),LexToString(Tick));
     State->SetStringField(TEXT("status"),TEXT("pending")); State->SetStringField(TEXT("attempt"),TEXT("0"));
-    if (TacticalSettlement(D,Event)) State->SetBoolField(TEXT("personal_combat_cause"),true);
+    if (TacticalSettlement(D,Event))
+    {
+        State->SetBoolField(TEXT("personal_combat_cause"),true);
+        if (D.Responsibility==TEXT("combat_tactics")) State->SetBoolField(TEXT("tactical_outcome_cause"),true);
+    }
     if (IssuedOutcome(D,Event)) State->SetBoolField(TEXT("issued_operation_cause"),true);
     if (HasThread) State->SetStringField(TEXT("previous_job_id"),Id(ThreadState,TEXT("last_job_id")).ToString());
     ThreadState->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-thread.v1"));
@@ -2077,12 +2130,13 @@ bool FOGIntelligenceService::EvaluateCombatInquiry(const FOGIntelligencePrepared
     if (!RevalidatePrepared(P,Tick,State,Current,Cause,Error)) return false;
     if (Terminal(State)) return true;
     const auto& D=*P.Definition; FString Stamp,FactText;
-    if (!Keys(Request,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("battle_id"),TEXT("model_fact_key"),TEXT("scenarios")},Error) ||
+    if (!Keys(Request,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("battle_id"),TEXT("model_fact_key"),TEXT("scenarios"),TEXT("turn_basis")},Error) ||
         Id(Request,TEXT("job_id"))!=P.JobId || !Request->TryGetStringField(TEXT("context_stamp"),Stamp) || Stamp!=P.ContextStamp ||
         !Request->TryGetStringField(TEXT("model_fact_key"),FactText) || !D.CombatModelFactKeys.Contains(FName(*FactText)))
     { if (Error.IsEmpty()) Error=TEXT("The combat inquiry is not bound to its exact admitted perspective, model key and context."); return false; }
     const auto BattleId=Id(Request,TEXT("battle_id"));
     if (!BattleId.IsValid()) { Error=TEXT("A combat inquiry must name the actual encounter."); return false; }
+    if (!OGGroundedTurnPreference::VerifyQuestion(P,Current,Request,Error)) return false;
     const TArray<TSharedPtr<FJsonValue>>* Knowledge=nullptr;
     if (!Current->TryGetArrayField(TEXT("knowledge"),Knowledge) || !Knowledge->ContainsByPredicate([&](const auto& Value)
         {

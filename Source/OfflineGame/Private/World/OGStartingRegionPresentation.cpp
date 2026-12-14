@@ -2435,6 +2435,7 @@ void AOGWorldPrototypeCharacter::RefreshFoundationInputState()
 {
     auto* PC = Cast<APlayerController>(Controller);
     const bool bAllow = IsFoundationWorldInputAllowed();
+    if (bCameraTouchActive && (!bAllow || !HasCurrentCameraCapture())) ClearCameraCapture();
     // Ignore-input flags are counters. Release only the suppression we own.
     if (bOwnsFoundationInputSuppression &&
         (bAllow || FoundationInputController.Get() != PC))
@@ -2453,12 +2454,8 @@ void AOGWorldPrototypeCharacter::RefreshFoundationInputState()
         PC->SetIgnoreLookInput(true);
         FoundationInputController = PC;
         bOwnsFoundationInputSuppression = true;
-        bCameraTouchActive = false;
-        bCameraTouchMovedBeyondTap = false;
-        bCameraPinchActive = false;
-        bCameraPinchUsed = false;
+        ClearCameraCapture();
         SelectedContextActor.Reset();
-        LastCameraPinchDistance = 0.0f;
         bTraversalAscendHeld = bTraversalDescendHeld = false;
         bSprinting = false;
         StopJumping();
@@ -3009,11 +3006,11 @@ void AOGWorldPrototypeCharacter::CreateFoundationTouchInterface()
     PC->GetViewportSize(Width,Height);
     if (Width<=0 || Height<=0) return;
 
-    JumpReleased(); TraversalDownReleased(); SprintReleased();
-    bCameraTouchActive=bCameraPinchActive=bCameraPinchUsed=false;
-    bCameraTouchMovedBeyondTap=false;
+    if (bTraversalAscendHeld) JumpReleased();
+    if (bTraversalDescendHeld) TraversalDownReleased();
+    if (bSprinting) SprintReleased();
+    ClearCameraCapture();
     ConsumeMovementInputVector();
-    LastCameraPinchDistance=0.f;
     auto* Next=NewObject<UTouchInterface>(this);
     if (!Next) return;
 
@@ -3086,6 +3083,37 @@ float AOGWorldPrototypeCharacter::ShapeLookInput(float Value) const
 }
 
 
+void AOGWorldPrototypeCharacter::ClearCameraCapture()
+{
+    CameraTouchController.Reset();
+    CameraTouchViewport=FIntPoint::ZeroValue;
+    PendingCameraDelta=FVector2D::ZeroVector;
+    bCameraTouchActive=bCameraPinchActive=bCameraPinchUsed=bCameraTouchMovedBeyondTap=false;
+    LastCameraPinchDistance=0.f;
+}
+
+bool AOGWorldPrototypeCharacter::HasCurrentCameraCapture() const
+{
+    const auto* Player=CameraTouchController.Get();
+    if (!Player || Player!=GetController() || Player->GetPawn()!=this || !Player->IsLocalController()) return false;
+    int32 Width=0,Height=0;
+    Player->GetViewportSize(Width,Height);
+    return Width>0 && Height>0 && CameraTouchViewport==FIntPoint(Width,Height);
+}
+
+void AOGWorldPrototypeCharacter::CancelSuspendedWorldInput()
+{
+    ClearCameraCapture();
+    SelectedContextActor.Reset();
+    bTraversalAscendHeld=bTraversalDescendHeld=false;
+    StopJumping();
+    if (bSprinting) SetSprinting(false);
+    ConsumeMovementInputVector();
+    // Android may return without a touch-up. Reinstall the movement control
+    // on the next live viewport rather than preserving a held direction.
+    LastTouchViewportSize=FIntPoint::ZeroValue;
+}
+
 bool AOGWorldPrototypeCharacter::IsCameraDragTouch(
     const FVector& ScreenLocation) const
 {
@@ -3129,21 +3157,18 @@ void AOGWorldPrototypeCharacter::TouchPressed(
     ETouchIndex::Type FingerIndex,
     FVector Location)
 {
-    if (APlayerController* PC = Cast<APlayerController>(Controller))
-    {
-        if (AHUD* Hud = PC->GetHUD())
-        {
-            if (Hud->GetHitBoxAtCoordinates(FVector2D(Location.X, Location.Y), true)) return;
-        }
-    }
-    if (Location.ContainsNaN() || !IsFoundationWorldInputAllowed()) return;
+    if (bCameraTouchActive && (!HasCurrentCameraCapture() || CameraTouchIndex==FingerIndex ||
+        (bCameraPinchActive && CameraPinchTouchIndex==FingerIndex))) ClearCameraCapture();
+    if (Location.ContainsNaN() || !IsCameraDragTouch(Location)) return;
+    auto* Player=Cast<APlayerController>(Controller);
+    if (!Player || Player->GetPawn()!=this || !Player->IsLocalController()) return;
     if (bCameraTouchActive)
     {
-        if (!bCameraPinchActive && FingerIndex != CameraTouchIndex &&
-            IsCameraDragTouch(Location))
+        if (!bCameraPinchActive && FingerIndex != CameraTouchIndex)
         {
             bCameraPinchActive = true;
             bCameraPinchUsed = true;
+            PendingCameraDelta=FVector2D::ZeroVector;
             CameraPinchTouchIndex = FingerIndex;
             CameraPinchPosition = FVector2D(Location.X, Location.Y);
             LastCameraPinchDistance = FVector2D::Distance(
@@ -3152,7 +3177,13 @@ void AOGWorldPrototypeCharacter::TouchPressed(
         return;
     }
 
-    if (!IsCameraDragTouch(Location)) return;
+    Player->GetViewportSize(CameraTouchViewport.X,CameraTouchViewport.Y);
+    if (CameraTouchViewport.X<=0 || CameraTouchViewport.Y<=0) return;
+    CameraTouchController=Player;
+    // Normalize tuning to a 1080-pixel short edge. Preserve gesture
+    // intent across resolution scaling, multi-window and orientation changes.
+    CameraTouchPixelsPerUnit=static_cast<float>(FMath::Min(CameraTouchViewport.X,CameraTouchViewport.Y))/1080.f;
+    PendingCameraDelta=FVector2D::ZeroVector;
     bCameraPinchUsed = false;
     bCameraTouchMovedBeyondTap = false;
     bCameraTouchActive = true;
@@ -3167,9 +3198,12 @@ void AOGWorldPrototypeCharacter::TouchMoved(
     ETouchIndex::Type FingerIndex,
     FVector Location)
 {
-    if (!IsFoundationWorldInputAllowed() || !bCameraTouchActive ||
-        !Controller || Location.ContainsNaN())
+    if (!bCameraTouchActive || (FingerIndex!=CameraTouchIndex &&
+        (!bCameraPinchActive || FingerIndex!=CameraPinchTouchIndex))) return;
+    if (!IsFoundationWorldInputAllowed() || !HasCurrentCameraCapture() || Location.ContainsNaN() ||
+        Location.X<0 || Location.Y<0 || Location.X>CameraTouchViewport.X || Location.Y>CameraTouchViewport.Y)
     {
+        ClearCameraCapture();
         return;
     }
 
@@ -3186,16 +3220,30 @@ void AOGWorldPrototypeCharacter::TouchMoved(
         const float Separation = FVector2D::Distance(
             LastCameraTouchPosition, CameraPinchPosition);
         if (LastCameraPinchDistance > KINDA_SMALL_NUMBER)
-            AdjustThirdPersonCameraZoom((LastCameraPinchDistance - Separation) * 0.70f);
+            AdjustThirdPersonCameraZoom((LastCameraPinchDistance - Separation) * .70f / CameraTouchPixelsPerUnit);
         LastCameraPinchDistance = Separation;
         return;
     }
     if (FingerIndex != CameraTouchIndex) return;
     // A drag that returns to its starting point is still not a selection tap.
-    bCameraTouchMovedBeyondTap |= FVector2D::DistSquared(Current, CameraTouchStartPosition) > FMath::Square(22.0);
-    const FVector2D Delta =
-        Current - LastCameraTouchPosition;
-    LastCameraTouchPosition = Current;
+    // Do not turn the camera during the tap slop. Otherwise release can select
+    // an entirely different body under the same point.
+    if (!bCameraPinchUsed && !bCameraTouchMovedBeyondTap)
+    {
+        const auto Stroke=Current-CameraTouchStartPosition;
+        const double Slop=22.0*CameraTouchPixelsPerUnit;
+        if (Stroke.SizeSquared()<=FMath::Square(Slop)) { LastCameraTouchPosition=Current; return; }
+        bCameraTouchMovedBeyondTap=true;
+        LastCameraTouchPosition=CameraTouchStartPosition+Stroke.GetSafeNormal()*Slop;
+    }
+    PendingCameraDelta+=(Current-LastCameraTouchPosition)/CameraTouchPixelsPerUnit;
+    LastCameraTouchPosition=Current;
+    // Keep fine movement below one sample's deadzone instead of discarding it
+    // on high-refresh screens. A reversal naturally unwinds the remainder.
+    const double Deadzone=FMath::Max(1.f,LookDeadzone*22.f);
+    if (PendingCameraDelta.SizeSquared()<=FMath::Square(Deadzone)) return;
+    const FVector2D Delta=PendingCameraDelta;
+    PendingCameraDelta=FVector2D::ZeroVector;
 
     // Touch uses the same precision-vs-speed intent as gamepad look: tiny
     // drags are damped for aiming, while fast swipes receive enough gain to
@@ -3204,13 +3252,6 @@ void AOGWorldPrototypeCharacter::TouchMoved(
         [this](float PixelDelta)
         {
             const float Magnitude = FMath::Abs(PixelDelta);
-            if (Magnitude <= FMath::Max(
-                    1.0f,
-                    LookDeadzone * 22.0f))
-            {
-                return 0.0f;
-            }
-
             const float Normalized =
                 FMath::Clamp(Magnitude / 22.0f, 0.0f, 1.0f);
             const float Gain =
@@ -3245,7 +3286,13 @@ void AOGWorldPrototypeCharacter::TouchReleased(
     ETouchIndex::Type FingerIndex,
     FVector Location)
 {
-    if (!bCameraTouchActive) return;
+    if (!bCameraTouchActive || (FingerIndex!=CameraTouchIndex &&
+        (!bCameraPinchActive || FingerIndex!=CameraPinchTouchIndex))) return;
+    if (!HasCurrentCameraCapture() || !IsFoundationWorldInputAllowed() || Location.ContainsNaN())
+    {
+        ClearCameraCapture();
+        return;
+    }
     if (bCameraPinchActive && FingerIndex == CameraPinchTouchIndex)
     {
         bCameraPinchActive = false;
@@ -3268,11 +3315,11 @@ void AOGWorldPrototypeCharacter::TouchReleased(
     }
 
     const bool bWasGesture = bCameraPinchUsed || bCameraPinchActive || bCameraTouchMovedBeyondTap;
-    bCameraTouchActive = bCameraPinchActive = bCameraPinchUsed = bCameraTouchMovedBeyondTap = false;
-    LastCameraPinchDistance = 0.f;
     const FVector2D End(Location.X, Location.Y);
-    if (bWasGesture || Location.ContainsNaN() || !IsFoundationWorldInputAllowed() ||
-        FVector2D::DistSquared(CameraTouchStartPosition, End) > FMath::Square(22.0)) return;
+    const bool bTap=!bWasGesture && IsCameraDragTouch(Location) &&
+        FVector2D::DistSquared(CameraTouchStartPosition, End)<=FMath::Square(22.0*CameraTouchPixelsPerUnit);
+    ClearCameraCapture();
+    if (!bTap) return;
 
     auto* PC = Cast<APlayerController>(Controller);
     if (!PC) return;

@@ -651,6 +651,7 @@ public:
     FString ReadHarvestPrompt() const;
     FString ReadHarvestFeedback() const;
     void RefreshFoundationInputState();
+    void CancelSuspendedWorldInput();
     virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
 
     /** Mobile pinch and accessible UI/gamepad zoom controls. No world-state write. */
@@ -984,6 +985,8 @@ private:
     void ApplyAudioAndSubtitlePresentationSettings();
     float ShapeLookInput(float Value) const;
     bool IsCameraDragTouch(const FVector& ScreenLocation) const;
+    bool HasCurrentCameraCapture() const;
+    void ClearCameraCapture();
     AActor* FindBestTarget(float MaxDistance = 3500.0f) const;
     AActor* FindBestInteractable(float MaxDistance = 450.0f) const;
     bool CanUseContextActor(AActor* Candidate, float MaxDistance) const;
@@ -1125,6 +1128,10 @@ private:
     FString ContextFeedback;
     double ContextFeedbackUntil = -1.0;
 
+    TWeakObjectPtr<APlayerController> CameraTouchController;
+    FIntPoint CameraTouchViewport = FIntPoint::ZeroValue;
+    FVector2D PendingCameraDelta = FVector2D::ZeroVector;
+    float CameraTouchPixelsPerUnit = 1.f;
     bool bCameraTouchActive = false;
     ETouchIndex::Type CameraTouchIndex = ETouchIndex::Touch1;
     FVector2D LastCameraTouchPosition = FVector2D::ZeroVector;
@@ -1247,6 +1254,7 @@ private:
     /** Native editable opening: preserves existing Canvas events/saves. */
     void SynchronizeGate12NativeOpeningUMG(bool bShouldShow);
     void ObserveSaveReviews();
+    void SuspendPlayerControls();
     void ReleaseSaveReviews();
     void InvalidateSaveReviews();
     void ForgetRestoreConfirmation();
