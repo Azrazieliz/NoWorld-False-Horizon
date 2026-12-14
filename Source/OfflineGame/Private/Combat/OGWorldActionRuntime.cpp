@@ -1,5 +1,6 @@
 #include "Combat/OGWorldActionRuntime.h"
 #include "Combat/OGWorldPartyExecution.h"
+#include "../Progression/OGPreparedVersionTransition.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGActionCombatAdapter.h"
@@ -359,6 +360,9 @@ bool UOGWorldPartyRuntimeComponent::RestorePresentationParty(
         if (Slot.bDefeated) { Slot.bAvailable=false; Slot.bQteReady=false; }
         else if (WasDefeated) Slot.bAvailable=true; // Only the stored canonical health authorized this recovery.
     }
+    // Restoring a different presentation snapshot invalidates the cached
+    // projection receipt, never the underlying combat authority.
+    LastBattleReceipt={};
     Slots = MoveTemp(Developed);
     ControlledSlot = SavedControl;
     if (!Slots.IsValidIndex(ControlledSlot) || Slots[ControlledSlot].bDefeated || !Slots[ControlledSlot].bAvailable)
@@ -430,9 +434,18 @@ void UOGWorldPartyRuntimeComponent::HandleBattleCommitted(const FOGTurnBattleSta
         UE_LOG(LogTemp,Warning,TEXT("Committed battle party projection unavailable: %s"),*Error);
 }
 bool UOGWorldPartyRuntimeComponent::ApplyCommittedBattleState(
-    const FOGTurnBattleState& State,const FOGEntityId& Receipt,FString& Error)
+    const FOGTurnBattleState& Presented,const FOGEntityId& Receipt,FString& Error)
 {
     Error.Reset();
+    const auto* Runtime=BoundCore.Get();
+    const auto* Live=Runtime?Runtime->GetOwnedNativeEncounter():nullptr;
+    if (Runtime && (!Runtime->IsCoreReady() || !Live || Runtime->IsNativeCombatHandoffPending() ||
+        Runtime->GetLastNativeBattleReceipt()!=Receipt || Presented.BattleId!=Live->GetState().BattleId ||
+        Presented.Status!=Live->GetState().Status))
+    { Error=TEXT("The party cannot follow a retired, pending or superseded encounter."); return false; }
+    // The notification may hold a detached copy. On a bound party project
+    // only the exact current native encounter behind that receipt.
+    const auto& State=Live?Live->GetState():Presented;
     if (!State.BattleId.IsValid() || !Receipt.IsValid() || (State.Status!=EOGTurnBattleStatus::Running && State.Status!=EOGTurnBattleStatus::Completed))
     { Error=TEXT("Party projection requires an actual committed native encounter receipt."); return false; }
     if (LastBattleReceipt==Receipt) return true;
@@ -448,15 +461,27 @@ bool UOGWorldPartyRuntimeComponent::ApplyCommittedBattleState(
     {
         const auto* Actual=State.Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==Slot.Unit.UnitEntityId;});
         if (!Actual) continue;
-        if (Actual->IdentityId!=Slot.Unit.IdentityId || Actual->SkillSet.CurrentForm!=Slot.Unit.SkillSet.CurrentForm ||
+        const bool ChangedVersion=Actual->SkillSet.CurrentForm!=Slot.Unit.SkillSet.CurrentForm;
+        if (Actual->IdentityId!=Slot.Unit.IdentityId || (ChangedVersion && (!Runtime ||
+            !FOGPreparedVersionTransition::VerifyPartySuccession(*Runtime,Slot.Unit,LastSyncedBattle,LastBattleReceipt,Receipt,Error))) ||
             Actual->CurrentHp.GetSign()<0 || Actual->Stats.MaxHp.GetSign()<=0 ||
             (Actual->Presence==EOGCombatPresence::Defeated && Actual->IsAlive()))
         { Error=TEXT("Battle/party Identity, Version or HP projection differs; no partial party update applied."); return false; }
         if (Slot.bDefeated && Actual->IsAlive() && LastSyncedBattle!=State.BattleId)
         { Error=TEXT("A different encounter cannot restore a previously defeated World party member."); return false; }
         const bool WasDefeated=Slot.bDefeated;
-        Slot.Unit.CurrentHp=Actual->CurrentHp;
-        Slot.Unit.BattleResources=Actual->BattleResources;
+        if (Live)
+        {
+            // Combat already owns the composed stats, HP clamp, meters and
+            // actual kit. Reapplying equipment or development would double it.
+            Slot.Unit=FOGActionCombatAdapter::MakeActionSnapshot(*Actual);
+            if (ChangedVersion) Slot.bQteReady=false;
+        }
+        else
+        {
+            Slot.Unit.CurrentHp=Actual->CurrentHp;
+            Slot.Unit.BattleResources=Actual->BattleResources;
+        }
         Slot.bDefeated=!Actual->IsAlive() || Actual->Presence==EOGCombatPresence::Defeated;
         if (Slot.bDefeated) { Slot.bAvailable=false; Slot.bQteReady=false; Slot.Unit.Presence=EOGCombatPresence::Defeated; }
         else if (WasDefeated)

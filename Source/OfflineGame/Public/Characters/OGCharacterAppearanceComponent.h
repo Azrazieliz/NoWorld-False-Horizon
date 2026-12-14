@@ -65,6 +65,12 @@ public:
     /** Withdraw a staged or expired owned body without changing the saved copy. */
     void ReleaseOwnedManifestation();
 
+    /** Same read-only ownership, active Version, lifecycle and command
+     * boundary as a native body. An optional owner is pinned on first use. */
+    static bool IsCurrentVisualCopy(UOGGameCoreSubsystem* Core,const FOGEntityId& Ruler,
+        const FOGContentId& Identity,const FOGContentId& Version,const FOGEntityId& Manifestation,
+        FOGEntityId* ContractOwner=nullptr);
+
     /** Local real-asset preview only. Cannot replace an owned binding or manufacture ownership. */
     UFUNCTION(BlueprintCallable, Category="Appearance|Preview")
     bool InitializePreviewDefinition(UOGCharacterAppearanceDefinition* Definition,
@@ -131,6 +137,7 @@ private:
     friend class UOGCharacterConstitutionReceiver;
     friend class FOGCharacterVersionPresentation;
     friend struct FOGNativeClimbExit;
+    friend class AOGGate12CharacterPreviewStage;
     struct FVersionCandidate;
     struct FOwnedBinding
     {
@@ -235,6 +242,8 @@ private:
         const FOGContentId& Identity, const FOGContentId& Version, FString& Error) const;
     bool ReadLiveCanonicalBody(const FOwnedBinding& Binding, UOGGameCoreSubsystem*& Core, FString& Error,
         FOwnedBinding* Current=nullptr) const;
+    static bool ReadCanonicalBodyAt(UOGGameCoreSubsystem* Core,const FOwnedBinding& Binding,FString& Error,
+        FOwnedBinding* Current);
     bool ReadCanonicalWardrobe(const FOwnedBinding& Binding,
         const UOGCharacterAppearanceDefinition* Definition, FName& Wardrobe,
         UOGGameCoreSubsystem*& Core, FString& Error) const;

@@ -1,4 +1,8 @@
 #include "OGPreparedVersionTransition.h"
+#include "Combat/OGCombatActionJournal.h"
+#include "Combat/OGCombatVitalityService.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "UObject/Class.h"
 #include "Combat/OGCombatResourceDefinition.h"
 #include "Dom/JsonObject.h"
 #include "Progression/OGCharacterVersionTransitionDefinition.h"
@@ -219,5 +223,86 @@ bool FOGPreparedVersionTransition::VerifyHistoricalEdge(IOGWorldStore& Store,con
     int32 Previous=Index-1;
     while (Previous>=0 && !(*Prior)[Previous].TransitionId.IsValid()) --Previous;
     if (Previous<0) Remaining.Remove(Subject); else Remaining.FindChecked(Subject)=Previous;
+    return true;
+}
+
+bool FOGPreparedVersionTransition::VerifyPartySuccession(const UOGGameCoreSubsystem& Core,
+    const FOGCombatUnitState& Before,const FOGEntityId& PriorBattle,const FOGEntityId& PriorReceipt,
+    const FOGEntityId& CurrentReceipt,FString& Error)
+{
+    using namespace OGVersionReceipt;
+    const auto Invalid=[&]()
+    { if (Error.IsEmpty()) Error=TEXT("A party Version change requires the same body and its actual continuing encounter receipts."); return false; };
+    const auto* Battle=Core.GetOwnedNativeEncounter();
+    auto* Store=Core.GetWorldStore();
+    const auto Owner=Core.GetOwnedBattleRulerId();
+    if (!Battle || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive() ||
+        !Owner.IsValid() || !Before.UnitEntityId.IsValid() || PriorBattle!=Battle->GetState().BattleId ||
+        !PriorReceipt.IsValid() || !CurrentReceipt.IsValid() || PriorReceipt==CurrentReceipt ||
+        CurrentReceipt!=Core.GetLastNativeBattleReceipt() || Before.EffectiveKitAuthorityJson.IsEmpty()) return Invalid();
+    const auto* Actual=Battle->FindUnit(Before.UnitEntityId);
+    const auto* History=Battle->NativeKitAdmissionHistory.Find(Before.UnitEntityId);
+    if (!Actual || !History || Actual->IdentityId!=Before.IdentityId ||
+        Actual->SkillSet.CurrentForm==Before.SkillSet.CurrentForm) return Invalid();
+
+    FOGCharacterManifestationRecord Copy; FOGEntityId Life; bool Found=false;
+    FOGCanonicalReadStamp Start,End;
+    if (!Store->TryGetCanonicalReadStamp(Start) ||
+        !Store->TryReadCharacterManifestation(Before.UnitEntityId,Found,Copy,Error) || !Found ||
+        Copy.ManifestationId!=Before.UnitEntityId || Copy.OwningRulerId!=Owner ||
+        Copy.IdentityId!=Actual->IdentityId || Copy.ActiveVersionId!=Actual->SkillSet.CurrentForm ||
+        !FOGCombatVitalityService::TryReadCurrentLife(*Store,Before.UnitEntityId,Found,Life,Error) ||
+        !Found || !Life.IsValid()) return Invalid();
+
+    // Usually the previous notification is the immediate predecessor. If
+    // publication was interrupted, permit only the exact skipped suffix of
+    // this same journal, not the mere existence of a later matching form.
+    TMap<FOGEntityId,int32> Remaining; GatherHistory(*Battle,Remaining);
+    FOGEntityId Id=CurrentReceipt;
+    int64 Upper=Core.GetCanonicalWorldTick(); int32 Earliest=INDEX_NONE;
+    for (;;)
+    {
+        FOGWorldEvent Event; TSharedPtr<FJsonObject> Data; double Schema=0;
+        if (!Store->TryReadWorldEvent(Id,Found,Event,Error) || !Found || Event.EventId!=Id ||
+            Event.PrimaryEntity!=Owner || Event.WorldTick<0 || Event.WorldTick>Upper ||
+            !Event.RelatedEntities.Contains(PriorBattle) || !FOGCombatActionJournal::IsEncounterReceipt(Event.EventType) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Data) || !Data ||
+            !Exact(*Data,TEXT("battle_id"),PriorBattle.ToString()) ||
+            !Data->HasTypedField<EJson::Number>(TEXT("combat_receipt_chain_version")) ||
+            !Data->TryGetNumberField(TEXT("combat_receipt_chain_version"),Schema) || Schema!=1) return Invalid();
+        if (Id==PriorReceipt) break;
+        if (Data->HasField(TEXT("version_transition")))
+        {
+            const TSharedPtr<FJsonObject>* Link=nullptr; FOGEntityId Subject;
+            if (!Data->TryGetObjectField(TEXT("version_transition"),Link) || !Link || !*Link ||
+                !ReadEntity(**Link,TEXT("manifestation_id"),Subject)) return Invalid();
+            if (Subject==Before.UnitEntityId)
+            {
+                const auto* Index=Remaining.Find(Subject);
+                if (!Index || !History->IsValidIndex(*Index) || (*History)[*Index].TransitionLifeId!=Life) return Invalid();
+                Earliest=*Index;
+            }
+            if (!VerifyHistoricalEdge(*Store,*Battle,Event,*Data,Remaining,Error)) return false;
+        }
+        FOGEntityId Previous; bool Comparable=false,Earlier=false;
+        if (!ReadEntity(*Data,TEXT("previous_combat_receipt_id"),Previous) ||
+            !Store->WasEventAppendedBefore(Previous,Id,Comparable,Earlier,Error) || !Comparable || !Earlier) return Invalid();
+        Upper=Event.WorldTick; Id=Previous;
+    }
+    if (Earliest==INDEX_NONE) return Invalid();
+    // An earlier non-Version kit admission can precede the first missed
+    // transition. Never step across another Version to find a convenient match.
+    bool Matched=false;
+    for (int32 Index=Earliest;Index>=0;--Index)
+    {
+        const auto& Edge=(*History)[Index];
+        if ((Index!=Earliest && Edge.TransitionId.IsValid()) || Edge.Skills.CurrentForm!=Before.SkillSet.CurrentForm) break;
+        if (Edge.AuthorityJson==Before.EffectiveKitAuthorityJson &&
+            FOGResolvedSkillSet::StaticStruct()->CompareScriptStruct(&Edge.Skills,&Before.SkillSet,0))
+        { Matched=true; break; }
+    }
+    if (!Matched || Core.GetWorldStore()!=Store || Core.GetOwnedNativeEncounter()!=Battle ||
+        Core.GetLastNativeBattleReceipt()!=CurrentReceipt || Core.GetOwnedBattleRulerId()!=Owner ||
+        !Store->TryGetCanonicalReadStamp(End) || Start!=End) return Invalid();
     return true;
 }

@@ -1,5 +1,7 @@
 #include "UI/OGGate12CharacterPreviewStage.h"
 #include "UI/OGGate12CharacterPreviewConfiguration.h"
+#include "Characters/OGCharacterAppearanceComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
 
 #include "Components/SceneComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
@@ -62,6 +64,9 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
     const FSoftObjectPath ClassPath=PreviewSource.ToSoftObjectPath();
     auto* GI=World->GetGameInstance();
     auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    FOGEntityId ContractOwner;
+    if (!UOGCharacterAppearanceComponent::IsCurrentVisualCopy(Core,RulerId,IdentityId,VersionId,ManifestationId,&ContractOwner))
+        return false;
     TUniquePtr<FOGDefinitionConsumerLease> Lease;
     if (auto* Library=UOGDefinitionLibrary::Get())
         if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(Library->Resolve(TEXT("character_visual"),VersionId)))
@@ -77,23 +82,24 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
         }
 
     FString BaseError;
-    if (!Lease && !FOGDefinitionConsumerLease::ForBase(Core?Core->GetOptionalPackageHost():nullptr,
-        ClassPath,BaseError)) return false;
+    if (!Lease) Lease=FOGDefinitionConsumerLease::ForBase(Core->GetOptionalPackageHost(),ClassPath,BaseError);
+    if (!Lease) return false;
 
     // Never load a package class without exact residency proof or spawn a
     // second gameplay Pawn in a presentation-only preview.
-    UClass* PreviewClass=PreviewSource.LoadSynchronous();
+    const auto PinnedClass=PreviewSource;
+    UClass* PreviewClass=PinnedClass.LoadSynchronous();
     if (!PreviewClass || FSoftObjectPath(PreviewClass)!=ClassPath ||
         PreviewClass->IsChildOf(APawn::StaticClass()) ||
         !PreviewClass->ImplementsInterface(UOGGate12CharacterPreviewConfiguration::StaticClass()))
         return false;
-    if (Lease)
-    {
-        PreviewClassPath=ClassPath;
-        PreviewDefinitionLease=MoveTemp(Lease);
-        Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
-        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::ReleasePreview);
-    }
+    if (!UOGCharacterAppearanceComponent::IsCurrentVisualCopy(Core,RulerId,IdentityId,VersionId,ManifestationId,&ContractOwner) ||
+        !Lease->ValidateResidency(BaseError) || !Lease->ValidateAsset(ClassPath,BaseError)) return false;
+    PreviewClassPath=ClassPath;
+    PreviewDefinitionLease=MoveTemp(Lease);
+    PreviewCore=Core;
+    Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::ReleasePreview);
 
     RenderTarget = NewObject<UTextureRenderTarget2D>(this, NAME_None, RF_Transient);
     if (!RenderTarget) { ReleasePreview(); return false; }
@@ -108,7 +114,7 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
     Params.Owner = this;
     PreviewActor = World->SpawnActor<AActor>(
         PreviewClass, GetActorLocation(), FRotator(0.f, 180.f, 0.f), Params);
-    if (!PreviewActor)
+    if (!IsValid(PreviewActor) || !PreviewDefinitionLease || PreviewCore.Get()!=Core)
     {
         ReleasePreview();
         return false;
@@ -118,7 +124,8 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
     // anything is captured, or we refuse to render an incorrect outfit.
     if (!IOGGate12CharacterPreviewConfiguration::Execute_ConfigureOwnedPreview(
             PreviewActor, RulerId, IdentityId, VersionId, ManifestationId,
-            bSfwPresentation))
+            bSfwPresentation) || !IsValid(PreviewActor) || PreviewActor->GetActorEnableCollision() ||
+        !UOGCharacterAppearanceComponent::IsCurrentVisualCopy(Core,RulerId,IdentityId,VersionId,ManifestationId,&ContractOwner))
     {
         ReleasePreview();
         return false;
@@ -269,11 +276,37 @@ bool AOGGate12CharacterPreviewStage::InitializeDevelopmentQaPreview(
 #endif
 }
 
+UMaterialInstanceDynamic* AOGGate12CharacterPreviewStage::CreatePreviewCutout(UObject* Outer)
+{
+    if (!IsValid(Outer) || !IsValid(RenderTarget) || !ValidatePreviewSource()) return nullptr;
+    static const FSoftObjectPath Path(TEXT("/Game/UI/Gate10/Materials/M_Gate10_CharacterCaptureAlphaUI.M_Gate10_CharacterCaptureAlphaUI"));
+    FString Error;
+    auto* Core=PreviewCore.Get();
+    auto Source=FOGDefinitionConsumerLease::ForBase(Core?Core->GetOptionalPackageHost():nullptr,Path,Error);
+    if (!Source) return nullptr;
+    auto* Texture=RenderTarget.Get();
+    auto* Parent=LoadObject<UMaterialInterface>(nullptr,*Path.ToString());
+    if (!IsValid(Parent) || FSoftObjectPath(Parent)!=Path || !Parent->IsUIMaterial() ||
+        !IsValid(Outer) || Texture!=RenderTarget.Get() || !IsValid(Texture) || !ValidatePreviewSource() ||
+        !Source->ValidateAsset(Path,Error)) return nullptr;
+    auto* Material=UMaterialInstanceDynamic::Create(Parent,Outer);
+    if (!IsValid(Material)) return nullptr;
+    Material->SetTextureParameterValue(TEXT("LiveScene"),Texture);
+    if (Material->K2_GetTextureParameterValue(TEXT("LiveScene"))!=Texture || Texture!=RenderTarget.Get() ||
+        !ValidatePreviewSource()) return nullptr;
+    CutoutLease=MoveTemp(Source);
+    return Material;
+}
+
 bool AOGGate12CharacterPreviewStage::ValidatePreviewSource()
 {
-    if (!PreviewDefinitionLease) return true;
     FString Error;
-    if (PreviewDefinitionLease->ValidateAsset(PreviewClassPath,Error)) return true;
+    if (CutoutLease && !CutoutLease->ValidateResidency(Error)) { ReleasePreview(); return false; }
+    if (!PreviewDefinitionLease) return !PreviewActor;
+    if (PreviewCore.IsValid() && PreviewCore->IsCoreReady() && IsValid(PreviewActor) &&
+        !PreviewActor->GetActorEnableCollision() && FSoftObjectPath(PreviewActor->GetClass())==PreviewClassPath &&
+        PreviewDefinitionLease->ValidateResidency(Error) &&
+        PreviewDefinitionLease->ValidateAsset(PreviewClassPath,Error)) return true;
     ReleasePreview();
     return false;
 }
@@ -306,6 +339,8 @@ void AOGGate12CharacterPreviewStage::Tick(float DeltaSeconds)
 
 void AOGGate12CharacterPreviewStage::ReleasePreview()
 {
+    if (auto* Core=PreviewCore.Get()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    PreviewCore.Reset();
     FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(InspectionProfileHandle);
     InspectionProfileHandle.Reset();
     InspectionRadius=0.; bManualInspection=false; InspectionZoom=1.f; InspectionYaw=180.f; InspectionPitch=0.f;
@@ -339,6 +374,7 @@ void AOGGate12CharacterPreviewStage::ReleasePreview()
     PreviewActor = nullptr;
     RenderTarget = nullptr;
     PreviewDefinitionLease.Reset();
+    CutoutLease.Reset();
     PreviewClassPath.Reset();
 }
 

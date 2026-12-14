@@ -8,6 +8,7 @@
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/PhysicsConstraintComponent.h"
+#include "UI/OGGate12CharacterPreviewConfiguration.h"
 
 bool FOGNativeAccessoryDynamics::ValidSource(const FOGCharacterEquipmentAppearance& Rule,
     const UStaticMesh* Mesh,const UPhysicalMaterial* Surface)
@@ -35,6 +36,17 @@ bool FOGNativeAccessoryDynamics::Prepare(const FOGCharacterEquipmentAppearance& 
     Candidate->Socket=Rule.Socket;
     Candidate->Rest=Rule.SocketTransform;
     Candidate->Original=Body->GetStaticMesh();
+    // A no-collision inspection actor is not a physical participant. Keep
+    // the exact piece on its animated socket without activating or claiming
+    // a simulated body; this mode cannot supply a Version transition witness.
+    if (IsValid(Body->GetOwner()) &&
+        Body->GetOwner()->GetClass()->ImplementsInterface(UOGGate12CharacterPreviewConfiguration::StaticClass()))
+    {
+        Candidate->bPreviewOnly=true;
+        if (Body->GetOwner()->GetActorEnableCollision() || !Candidate->Matches(Rule,Parent,Body,false)) return false;
+        Out=MoveTemp(Candidate);
+        return true;
+    }
     // Construct a real, contact-free joint on this hidden component, not a
     // declaration that a shape should work. Do not retain an active joint
     // across the canonical authorization/commit boundary.
@@ -109,7 +121,7 @@ void FOGNativeAccessoryDynamics::CaptureFrom(const FOGNativeAccessoryDynamics& F
 bool FOGNativeAccessoryDynamics::Start(bool bLive)
 {
     FTransform Pin;
-    if (bDynamic || Joint.IsValid() || !ReadPin(Pin)) return false;
+    if (bPreviewOnly || bDynamic || Joint.IsValid() || !ReadPin(Pin)) return false;
     auto* Body=Piece.Get();
     auto* Owner=Body->GetOwner();
     if (!Owner->GetActorEnableCollision() || Body->GetAttachParent()!=Support.Get() ||
@@ -217,6 +229,7 @@ bool FOGNativeAccessoryDynamics::Matches(const FOGCharacterEquipmentAppearance& 
     if (bReleased || Support.Get()!=Parent || Piece.Get()!=Body || !(Rule.Suspension==Policy) ||
         Rule.Socket!=Socket || !Rule.SocketTransform.Equals(Rest) || Rule.Mesh.Get()!=Original.Get() ||
         Policy.PhysicalMaterial.Get()!=Material.Get() || !ReadPin(Pin)) return false;
+    if (bPreviewOnly && (bStaged || bDynamic || Body->GetOwner()->GetActorEnableCollision())) return false;
     if (bDynamic) return !bStaged && HasBodyAndJoint(true);
     return !Joint.IsValid() && Body->GetAttachParent()==Parent && Body->GetAttachSocketName()==Socket &&
         Body->GetRelativeTransform().Equals(Rest) && !Body->IsSimulatingPhysics() &&
@@ -233,6 +246,7 @@ bool FOGNativeAccessoryDynamics::Update(bool bThermal,const USceneComponent* Pub
     for (auto* Ancestor=static_cast<USceneComponent*>(Parent);Ancestor!=PublishedRoot;Ancestor=Ancestor->GetAttachParent())
         if (!IsValid(Ancestor) || Ancestor->GetOwner()!=Owner ||
             Ancestor->bHiddenInGame || !Ancestor->GetVisibleFlag()) return false;
+    if (bPreviewOnly) return !bDynamic && !Owner->GetActorEnableCollision();
     const bool bAvailable=!Owner->IsHidden() && Owner->GetActorEnableCollision() &&
         Body->GetVisibleFlag() && !Body->bHiddenInGame && (!Policy.bSuspendInThermalProfile || !bThermal) &&
         (Policy.MaximumLOD==INDEX_NONE || Parent->GetPredictedLODLevel()<=Policy.MaximumLOD) &&

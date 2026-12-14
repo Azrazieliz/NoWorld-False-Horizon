@@ -5,6 +5,51 @@
 #include "Math/OGCheckedTimeProjection.h"
 #include "World/OGFixedDayCalendarDefinition.h"
 
+namespace OGWorldTimeDeadlines
+{
+// Back-project a lower bound through one positive-rate mapping. Do not combine
+// ratios: every intermediate domain truncates towards zero, even before its epoch.
+// A lower bound below the signed range includes all representable parents. A
+// bound above it has no witness in this mapping, but a later mapping may have one.
+bool ParentLowerBound(const FOGTimeDomainRecord& Domain,int64 Local,int64& Parent)
+{
+    using U=std::uint64_t;
+    constexpr U Bias=U(1)<<63;
+    constexpr U Max=std::numeric_limits<U>::max();
+    const U Numerator=static_cast<U>(Domain.RateNumerator);
+    const U Denominator=static_cast<U>(Domain.RateDenominator);
+    const U Epoch=static_cast<U>(Domain.ParentEpochTick)^Bias;
+    const bool Positive=Local>Domain.LocalEpochTick;
+    const U Gap=Positive ? static_cast<U>(Local)-static_cast<U>(Domain.LocalEpochTick)
+                         : static_cast<U>(Domain.LocalEpochTick)-static_cast<U>(Local);
+    // For a non-positive target offset -m all negative offsets satisfying
+    // floor(abs(delta)*N/D) <= m qualify. The first *excluded* magnitude is
+    // ceil((m+1)*D/N); this is what preserves the whole plateau around zero.
+    if (!Positive && Gap==Max) { Parent=MIN_int64; return true; }
+    const U Units=Positive ? Gap : Gap+1;
+    U Magnitude=0;
+    if (!OGCheckedTimeProjection::TryMulDiv(Units,Denominator,Numerator,Magnitude))
+    {
+        if (Positive) return false;
+        Parent=MIN_int64; return true;
+    }
+    const bool Exact=Units%(Numerator/std::gcd(Numerator,Denominator))==0;
+    U Position=0;
+    if (Positive)
+    {
+        if (Magnitude>Max-Epoch || (!Exact && Magnitude==Max-Epoch)) return false;
+        Position=Epoch+Magnitude+(Exact?0:1);
+    }
+    else
+    {
+        if (Exact) --Magnitude; // ceil(x)-1 without an overflowing intermediate.
+        Position=Magnitude>Epoch ? 0 : Epoch-Magnitude;
+    }
+    Parent=Position>=Bias ? static_cast<int64>(Position-Bias) : MIN_int64+static_cast<int64>(Position);
+    return true;
+}
+}
+
 bool FOGWorldTimeService::SaveTimeDomain(
     const FOGTimeDomainRecord& Domain,
     int64 CreatedWorldTick,
@@ -186,6 +231,78 @@ bool FOGWorldTimeService::ProjectCanonicalTick(
     }
 
     return true;
+}
+
+bool FOGWorldTimeService::ResolveLocalDeadline(const FOGEntityId& TimeDomainId,int64 Start,
+    EDeadlineBasis Basis,int64 LocalValue,int64& OutCanonicalTick,FString& OutError) const
+{
+    OutError.Reset();
+    if (Start<0 || (Basis==EDeadlineBasis::ElapsedTicks && LocalValue<0) ||
+        (Basis!=EDeadlineBasis::ElapsedTicks && Basis!=EDeadlineBasis::AbsoluteTick))
+    { OutError=TEXT("Local deadline requires canonical chronology and an exact nonnegative duration or absolute coordinate."); return false; }
+    int64 Cursor=Start,Target=LocalValue;
+    TArray<FOGTimeDomainRecord> Chain;
+    for (;;)
+    {
+        int64 KnownTick=INDEX_NONE;
+        if (!BuildHistoricalDomainChain(TimeDomainId,Cursor,Chain,KnownTick,OutError)) return false;
+        if (Chain.IsEmpty())
+        { OutError=TEXT("No retained Time Domain mapping proves this requested canonical tick."); return false; }
+        for (const auto& Domain:Chain)
+            if (Domain.CreatedWorldTick<0 || Domain.CreatedWorldTick>Cursor)
+            { OutError=TEXT("Local time cannot precede creation of its canonical Time Domain hierarchy."); return false; }
+        int64 Here=0;
+        if (!ProjectDomainChain(Chain,Cursor,Here,OutError)) return false;
+        if (Cursor==Start && Basis==EDeadlineBasis::ElapsedTicks)
+        {
+            if (Here>MAX_int64-LocalValue)
+            { OutError=TEXT("Local deadline exceeds its persisted signed time representation."); return false; }
+            Target=Here+LocalValue;
+        }
+        if (Here>=Target) { OutCanonicalTick=Cursor; return true; }
+
+        // Only the current root-to-leaf chain is stable up to the first change
+        // in any ancestor. Never binary-search across a reparent or epoch jump.
+        TOptional<int64> Boundary;
+        for (const auto& Domain:Chain)
+        {
+            TOptional<int64> Change;
+            if (!Store.TryReadNextTimeDomainMappingTick(Domain.TimeDomainId,Cursor,Change,OutError)) return false;
+            if (!Change.IsSet()) continue;
+            if (Change.GetValue()<=Cursor)
+            { OutError=TEXT("Retained Time Domain history is not strictly ordered."); return false; }
+            if (!Boundary.IsSet() || Change.GetValue()<Boundary.GetValue()) Boundary=Change.GetValue();
+        }
+        int64 Candidate=Target;
+        bool Representable=true;
+        for (int32 I=Chain.Num()-1;I>=0;--I)
+        {
+            if (!OGWorldTimeDeadlines::ParentLowerBound(Chain[I],Candidate,Candidate))
+            { Representable=false; break; }
+        }
+        if (Representable && (!Boundary.IsSet() || Candidate<Boundary.GetValue()))
+        {
+            if (Candidate<=Cursor)
+            { OutError=TEXT("The projected local deadline is inconsistent with its initial coordinate."); return false; }
+            // A rapid intermediate clock can skip a coordinate or overflow.
+            // Require the actual first crossing, never a saturated estimate.
+            int64 Before=0,Reached=0;
+            if (!ProjectDomainChain(Chain,Candidate-1,Before,OutError) ||
+                !ProjectDomainChain(Chain,Candidate,Reached,OutError)) return false;
+            if (Before>=Target || Reached<Target)
+            { OutError=TEXT("The Time Domain chain did not witness the first deadline crossing."); return false; }
+            OutCanonicalTick=Candidate; return true;
+        }
+        if (!Boundary.IsSet())
+        { OutError=TEXT("The current local time mapping cannot reach the authored deadline."); return false; }
+        // Reject an unrepresentable interval rather than jumping over it to a
+        // replacement mapping which happens to admit the requested coordinate.
+        int64 Last=0;
+        if (!ProjectDomainChain(Chain,Boundary.GetValue()-1,Last,OutError)) return false;
+        if (Last>=Target)
+        { OutError=TEXT("A local deadline was crossed before its proposed mapping boundary."); return false; }
+        Cursor=Boundary.GetValue();
+    }
 }
 
 bool FOGWorldTimeService::HasStrictlyMoreThanCalendarDuration(

@@ -41,6 +41,7 @@ private:
     TOptional<FContinuity> Continuity;
     bool bReleased=false;
     bool bDynamic=false;
+    bool bPreviewOnly=false;
 
     bool ReadPin(FTransform& Out) const;
     bool HasBodyAndJoint(bool bLive) const;

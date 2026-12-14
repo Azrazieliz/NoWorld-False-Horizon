@@ -167,6 +167,11 @@ bool UOGWorldPartyExecutionSubsystem::ApplyPhysicalParty(const FOGTurnBattleStat
         auto* IncomingParty=Incoming->FindComponentByClass<UOGWorldPartyRuntimeComponent>();
         if (!IncomingParty || !CurrentParty)
         { Error=TEXT("Both native party bodies require the shared party projection."); return false; }
+        const auto Receipt=Core.IsValid()?Core->GetLastNativeBattleReceipt():FOGEntityId();
+        if (!Receipt.IsValid() || !CurrentParty->ApplyCommittedBattleState(State,Receipt,Error) ||
+            !Core.IsValid() || Core->GetLastNativeBattleReceipt()!=Receipt || !IsValid(Player) ||
+            Player->GetPawn()!=Current || !IsValid(CurrentParty) || !IsValid(IncomingParty))
+        { if (Error.IsEmpty()) Error=TEXT("World party changed while projecting the committed outgoing body."); return false; }
         TArray<FOGWorldPartySlot> Slots=CurrentParty->GetSlots();
         const int32 Slot=Slots.IndexOfByPredicate([&](const auto& Row){return Row.Unit.UnitEntityId==State.WorldPartyControlledId;});
         // Use the canonical unit, including a defeat fallback or an authored
@@ -208,7 +213,7 @@ bool UOGWorldPartyExecutionSubsystem::ApplyPhysicalParty(const FOGTurnBattleStat
         if (!Unit->IsAlive() || Id==PhysicalControl || State.WorldPartyAssistCasts.Contains(Id)) Restore(Id,Body);
         else Park(Id,Body,Unit->IsAlive());
         if (auto* Party=Body->FindComponentByClass<UOGWorldPartyRuntimeComponent>())
-            Party->ApplyCommittedBattleState(State,Core->GetLastNativeBattleReceipt(),Error);
+            if (!Core.IsValid() || !Party->ApplyCommittedBattleState(State,Core->GetLastNativeBattleReceipt(),Error)) return false;
     }
     return true;
 }

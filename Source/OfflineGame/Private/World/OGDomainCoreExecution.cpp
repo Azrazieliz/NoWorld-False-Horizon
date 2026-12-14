@@ -40,24 +40,15 @@ bool LocalTick(IOGWorldStore& Store,const FOGTerritoryRecord& Territory,int64 Ti
     Out=Projection.LocalTick; return true;
 }
 
-bool CanonicalLocalDeadline(IOGWorldStore& Store,const FOGEntityId& TimeDomain,int64 StartWorld,
-    int64 LocalDue,int64& Out,FString& Error)
+bool ElapsedCoreDeadline(IOGWorldStore& Store,const FOGTerritoryRecord& Territory,int64 StartWorld,
+    int64 Duration,TOptional<int64>& Out,FString& Error)
 {
-    int64 Low=StartWorld,High=StartWorld,Step=1; FOGLocalTimeProjection Projection;
-    if (!FOGWorldTimeService(Store).ProjectCanonicalTick(TimeDomain,High,Projection,Error)) return false;
-    while (Projection.LocalTick<LocalDue)
-    {
-        if (High==MAX_int64) { Error=TEXT("The authored local deadline has no representable canonical boundary."); return false; }
-        Low=High; High=Step>MAX_int64-High?MAX_int64:High+Step; Step=Step>MAX_int64/2?MAX_int64:Step*2;
-        if (!FOGWorldTimeService(Store).ProjectCanonicalTick(TimeDomain,High,Projection,Error)) return false;
-    }
-    while (High-Low>1)
-    {
-        const int64 Middle=Low+(High-Low)/2;
-        if (!FOGWorldTimeService(Store).ProjectCanonicalTick(TimeDomain,Middle,Projection,Error)) return false;
-        if (Projection.LocalTick>=LocalDue) High=Middle; else Low=Middle;
-    }
-    Out=High; return true;
+    FOGEntityId Reality,Time;
+    int64 Due=0;
+    if (!FOGRealityGraphService(Store).ResolveLocationRealityTime(Territory.RootLocationId,StartWorld,Reality,Time,Error) ||
+        !FOGWorldTimeService(Store).ResolveLocalDeadline(Time,StartWorld,
+            FOGWorldTimeService::EDeadlineBasis::ElapsedTicks,Duration,Due,Error)) return false;
+    Out=Due; return true;
 }
 
 bool NextHeartRuinEvaluation(IOGWorldStore& Store,const FOGTerritoryRecord& Territory,
@@ -73,14 +64,7 @@ bool NextHeartRuinEvaluation(IOGWorldStore& Store,const FOGTerritoryRecord& Terr
     int64 LastWorld=Domain.HeartLostWorldTick;
     if (!Integer(Runtime,TEXT("heart_ruin_last_world_tick"),LastWorld,LastWorld)) return false;
     LastWorld=FMath::Max(LastWorld,Domain.HeartLostWorldTick);
-    FOGEntityId Reality,Time; FOGLocalTimeProjection Start;
-    if (!FOGRealityGraphService(Store).ResolveLocationRealityTime(Territory.RootLocationId,LastWorld,Reality,Time,Error) ||
-        !FOGWorldTimeService(Store).ProjectCanonicalTick(Time,LastWorld,Start,Error)) return false;
-    if (Start.LocalTick>MAX_int64-Profile.HeartRuinEvaluationIntervalLocalTicks)
-    { Error=TEXT("Lost-heart evaluation exceeds representable local chronology."); return false; }
-    int64 Due=0;
-    if (!CanonicalLocalDeadline(Store,Time,LastWorld,Start.LocalTick+Profile.HeartRuinEvaluationIntervalLocalTicks,Due,Error)) return false;
-    Out=Due; return true;
+    return ElapsedCoreDeadline(Store,Territory,LastWorld,Profile.HeartRuinEvaluationIntervalLocalTicks,Out,Error);
 }
 
 bool OperationDeadline(IOGWorldStore& Store,const FOGTerritoryRecord& Territory,int64 CreatedWorld,
@@ -97,14 +81,7 @@ bool OperationDeadline(IOGWorldStore& Store,const FOGTerritoryRecord& Territory,
             (IncludeEvaluation && !Integer(*Prior,TEXT("last_evaluated_world_tick"),Evaluated,CreatedWorld))) return false;
         LastWorld=FMath::Max(Executed,Evaluated);
     }
-    FOGEntityId Reality,Time; FOGLocalTimeProjection Start;
-    if (!FOGRealityGraphService(Store).ResolveLocationRealityTime(Territory.RootLocationId,LastWorld,Reality,Time,Error) ||
-        !FOGWorldTimeService(Store).ProjectCanonicalTick(Time,LastWorld,Start,Error)) return false;
-    if (Start.LocalTick>MAX_int64-Op.LocalCooldownTicks)
-    { Error=TEXT("The next Core operation exceeds exact local chronology."); return false; }
-    int64 Due=0;
-    if (!CanonicalLocalDeadline(Store,Time,LastWorld,Start.LocalTick+Op.LocalCooldownTicks,Due,Error)) return false;
-    Out=Due; return true;
+    return ElapsedCoreDeadline(Store,Territory,LastWorld,Op.LocalCooldownTicks,Out,Error);
 }
 
 bool AddProjectTargetFacts(IOGWorldStore& Store,const FOGEntityId& Target,
@@ -930,7 +907,8 @@ bool FOGDomainCoreService::NextAdvanceDeadline(const FOGEntityId& CoreId,int64 W
         const int64 LocalDue=LastLocal+Remaining; int64 High=0; FOGEntityId Reality,Time;
         if (!Id(Runtime,TEXT("time_domain_id"),Time,false)) return false;
         if (!Time.IsValid() && !FOGRealityGraphService(Store).ResolveLocationRealityTime(Territory.RootLocationId,LastWorld,Reality,Time,OutError)) return false;
-        if (!CanonicalLocalDeadline(Store,Time,LastWorld,LocalDue,High,OutError)) return false;
+        if (!FOGWorldTimeService(Store).ResolveLocalDeadline(Time,LastWorld,
+            FOGWorldTimeService::EDeadlineBasis::AbsoluteTick,LocalDue,High,OutError)) return false;
         if (!OutDeadline.IsSet() || High<OutDeadline.GetValue()) OutDeadline=High;
     }
     return true;

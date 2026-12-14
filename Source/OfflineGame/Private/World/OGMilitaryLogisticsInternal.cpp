@@ -13,29 +13,8 @@ bool OGMilitaryLogistics::Deadline(IOGWorldStore& Store,const FOGEntityId& Locat
     // Locations may bind time/reality through any parent; use the shared physical resolver.
     FOGEntityId Reality,TimeDomain;
     if (!FOGRealityGraphService(Store).ResolveLocationRealityTime(Location,Start,Reality,TimeDomain,Error)) return false;
-    FOGWorldTimeService Time(Store); FOGLocalTimeProjection Initial;
-    if (!Time.ProjectCanonicalTick(TimeDomain,Start,Initial,Error)) return false;
-    if (Initial.LocalTick>MAX_int64-Duration) { Error=TEXT("Strategic local deadline exceeds its time representation."); return false; }
-    const int64 Target=Initial.LocalTick+Duration;
-    int64 Low=Start,High=Start;
-    int64 Step=1;
-    for (;;)
-    {
-        High=Start>MAX_int64-Step ? MAX_int64 : Start+Step;
-        FOGLocalTimeProjection Projection;
-        if (!Time.ProjectCanonicalTick(TimeDomain,High,Projection,Error)) return false;
-        if (Projection.LocalTick>=Target) break;
-        if (High==MAX_int64) { Error=TEXT("The current local time mapping cannot reach the authored deadline."); return false; }
-        Low=High; Step=Step>MAX_int64/2 ? MAX_int64 : Step*2;
-    }
-    while (High-Low>1)
-    {
-        const int64 Middle=Low+(High-Low)/2;
-        FOGLocalTimeProjection Projection;
-        if (!Time.ProjectCanonicalTick(TimeDomain,Middle,Projection,Error)) return false;
-        if (Projection.LocalTick>=Target) High=Middle; else Low=Middle;
-    }
-    Out=High; return true;
+    return FOGWorldTimeService(Store).ResolveLocalDeadline(TimeDomain,Start,
+        FOGWorldTimeService::EDeadlineBasis::ElapsedTicks,Duration,Out,Error);
 }
 
 bool OGMilitaryLogistics::ReadArmies(IOGWorldStore& Store,const TArray<FOGEntityId>& Ids,

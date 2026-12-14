@@ -45,6 +45,14 @@ public:
         FOGLocalTimeProjection& OutProjection,
         FString& OutError) const;
 
+    enum class EDeadlineBasis : uint8 { ElapsedTicks, AbsoluteTick };
+
+    /** First representable canonical tick at or after Start whose projected local
+     * coordinate reaches the target. A duration is relative to the exact starting
+     * coordinate; this is deliberately not the calendar-continuity predicate. */
+    bool ResolveLocalDeadline(const FOGEntityId& TimeDomainId,int64 Start,EDeadlineBasis Basis,
+        int64 LocalValue,int64& OutCanonicalTick,FString& OutError) const;
+
     /** Binds one exact authored identity and fixed-day descriptor. Other
      * calendar grammars may supply their own existing resolver callback. */
     static FOGCalendarElapsedResolver MakeFixedDayCalendarResolver(

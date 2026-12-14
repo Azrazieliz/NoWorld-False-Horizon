@@ -179,7 +179,7 @@ UTexture2D* UOGGate12CharacterVisualCatalog::LoadExactArtwork(const FOGGate12Cha
 {
     OutLease.Reset();
     if (Entry.IdentityId!=Identity || Entry.VersionId!=Version) return nullptr;
-    const auto& Artwork=bSafePresentation?Entry.ApprovedSfwArtwork2D:Entry.OriginalArtwork2D;
+    const auto Artwork=bSafePresentation?Entry.ApprovedSfwArtwork2D:Entry.OriginalArtwork2D;
     if (Artwork.IsNull()) return nullptr;
     const FSoftObjectPath TexturePath=Artwork.ToSoftObjectPath();
     TUniquePtr<FOGDefinitionConsumerLease> Lease;
@@ -199,10 +199,13 @@ UTexture2D* UOGGate12CharacterVisualCatalog::LoadExactArtwork(const FOGGate12Cha
         if (auto* Local=Artwork.Get(); Local && Local->GetOutermost()==GetTransientPackage() &&
             FSoftObjectPath(Local)==TexturePath) return Local;
         FString Error;
-        if (!FOGDefinitionConsumerLease::ForBase(Host,TexturePath,Error)) return nullptr;
+        Lease=FOGDefinitionConsumerLease::ForBase(Host,TexturePath,Error);
+        if (!Lease) return nullptr;
     }
     auto* Texture=Artwork.LoadSynchronous();
-    if (!Texture || FSoftObjectPath(Texture)!=TexturePath) return nullptr;
+    FString Residency;
+    if (!Texture || FSoftObjectPath(Texture)!=TexturePath || !Lease ||
+        !Lease->ValidateResidency(Residency) || !Lease->ValidateAsset(TexturePath,Residency)) return nullptr;
     OutLease=MoveTemp(Lease);
     return Texture;
 }

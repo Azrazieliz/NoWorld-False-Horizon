@@ -201,24 +201,10 @@ bool CurrentTick(const IOGWorldStore& Store,int64& Tick,FString& Error)
 }
 bool LocalDeadline(IOGWorldStore& Store,const FOGEntityId& Location,int64 Tick,int64 Duration,int64& Due,FString& Error)
 {
-    FOGEntityId Reality,Time; FOGLocalTimeProjection Start,Projection;
-    if (Duration<=0 || !FOGRealityGraphService(Store).ResolveLocationRealityTime(Location,Tick,Reality,Time,Error) ||
-        !FOGWorldTimeService(Store).ProjectCanonicalTick(Time,Tick,Start,Error)) return false;
-    if (Start.LocalTick>MAX_int64-Duration) { Error=TEXT("Individual recovery exceeds representable local chronology."); return false; }
-    const int64 Target=Start.LocalTick+Duration; int64 Low=Tick,High=Tick,Step=1;
-    do
-    {
-        if (High==MAX_int64) { Error=TEXT("Individual recovery has no representable canonical deadline."); return false; }
-        Low=High; High=Step>MAX_int64-High?MAX_int64:High+Step; Step=Step>MAX_int64/2?MAX_int64:Step*2;
-        if (!FOGWorldTimeService(Store).ProjectCanonicalTick(Time,High,Projection,Error)) return false;
-    } while (Projection.LocalTick<Target);
-    while (High-Low>1)
-    {
-        const int64 Middle=Low+(High-Low)/2;
-        if (!FOGWorldTimeService(Store).ProjectCanonicalTick(Time,Middle,Projection,Error)) return false;
-        if (Projection.LocalTick>=Target) High=Middle; else Low=Middle;
-    }
-    Due=High; return true;
+    FOGEntityId Reality,Time;
+    if (Duration<=0 || !FOGRealityGraphService(Store).ResolveLocationRealityTime(Location,Tick,Reality,Time,Error)) return false;
+    return FOGWorldTimeService(Store).ResolveLocalDeadline(Time,Tick,
+        FOGWorldTimeService::EDeadlineBasis::ElapsedTicks,Duration,Due,Error);
 }
 FName LifeEvent(EOGIndividualLifeTransition Kind)
 {

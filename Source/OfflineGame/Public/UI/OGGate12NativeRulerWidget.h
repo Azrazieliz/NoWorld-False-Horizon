@@ -60,6 +60,7 @@ class UEditableTextBox;
 class UOGGate12CharacterVisualCatalog;
 class AOGGate12CharacterPreviewStage;
 class UOGGate12RulerSessionSubsystem;
+class UOGGameCoreSubsystem;
 class UOGObjectOfferDefinitionReceiver;
 class UOGGate12NativeRulerWidget;
 
@@ -608,7 +609,24 @@ private:
     void ClearInventoryReview();
     void ResetInventoryUi();
     bool SynchronizeInventoryContext(const UOGGate12RulerSessionSubsystem* Session);
-    void AddCharacterVisual(UVerticalBox* Parent, const FOGRosterIdentityViewModel& Identity, bool bThreeDimensional);
+    void AddCharacterVisual(UVerticalBox* Parent, const FOGRosterIdentityViewModel& Identity, bool bThreeDimensional,
+        FOGEntityId ExactCopy={},FName Surface=TEXT("Inspection"));
+    struct FVisualStamp;
+    struct FPresentedCharacter
+    {
+        FOGEntityId Ruler,ContractOwner,Copy;
+        FOGContentId Identity,Version;
+        FName Surface;
+        bool bThreeDimensional=false,bSafe=true;
+        bool Check(UOGGameCoreSubsystem* Core);
+        TSharedPtr<FVisualStamp> LastCheck;
+    };
+    FPresentedCharacter MainVisual,FrozenVisual;
+    TArray<FPresentedCharacter> RosterVisuals;
+    FDelegateHandle VisualProfileHandle;
+    bool bRefreshCharacterPrivacy=false;
+    double RecheckCharacterVisualsAt=0.;
+    void CheckCharacterVisuals(const UOGGate12RulerSessionSubsystem* Session);
     void ReleaseFrozenSceneArtwork();
     void ReleasePreviewStage();
     void ReleaseRosterPreviewStages();

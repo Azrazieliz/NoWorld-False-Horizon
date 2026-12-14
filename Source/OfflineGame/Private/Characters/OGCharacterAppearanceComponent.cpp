@@ -197,13 +197,32 @@ UOGCharacterAppearanceDefinition* UOGCharacterAppearanceComponent::FindDefinitio
 bool UOGCharacterAppearanceComponent::ReadLiveCanonicalBody(
     const FOwnedBinding& Binding, UOGGameCoreSubsystem*& Core, FString& Error,FOwnedBinding* Current) const
 {
+    UGameInstance* Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
+    Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
+    return ReadCanonicalBodyAt(Core,Binding,Error,Current);
+}
+
+bool UOGCharacterAppearanceComponent::IsCurrentVisualCopy(UOGGameCoreSubsystem* Core,const FOGEntityId& Ruler,
+    const FOGContentId& Identity,const FOGContentId& Version,const FOGEntityId& Manifestation,FOGEntityId* ContractOwner)
+{
+    if (!IsInGameThread() || !IsValid(Core)) return false;
+    FOwnedBinding Requested,Current;
+    Requested.Ruler=Ruler;
+    if (ContractOwner) Requested.ContractOwner=*ContractOwner;
+    Requested.Identity=Identity; Requested.Version=Version; Requested.Manifestation=Manifestation;
+    FString Error;
+    if (!ReadCanonicalBodyAt(Core,Requested,Error,&Current) || Current.Version!=Version) return false;
+    if (ContractOwner) *ContractOwner=Current.ContractOwner;
+    return true;
+}
+
+bool UOGCharacterAppearanceComponent::ReadCanonicalBodyAt(UOGGameCoreSubsystem* Core,
+    const FOwnedBinding& Binding,FString& Error,FOwnedBinding* Current)
+{
     if (Current) *Current={};
-    Core = nullptr;
     if (!Binding.Ruler.IsValid() || !Binding.Manifestation.IsValid() ||
         !Binding.Identity.IsValid() || !Binding.Version.IsValid())
         return AppearanceError(Error, TEXT("Appearance binding requires exact valid canonical identifiers."));
-    UGameInstance* Game = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
-    Core = Game ? Game->GetSubsystem<UOGGameCoreSubsystem>() : nullptr;
     IOGWorldStore* Store = Core ? Core->GetWorldStore() : nullptr;
     if (!Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive())
         return AppearanceError(Error, TEXT("Appearance requires committed canonical World state."));

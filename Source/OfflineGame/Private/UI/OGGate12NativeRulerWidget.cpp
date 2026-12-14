@@ -21,6 +21,7 @@
 #include "UI/OGGate12GothicChromeWidget.h"
 #include "GameFramework/PlayerController.h"
 #include "UI/OGGate12CharacterPreviewStage.h"
+#include "Characters/OGCharacterAppearanceComponent.h"
 #include "UI/OGGate12CharacterPresentationPreferences.h"
 #include "Runtime/OGPlayerProfileSettings.h"
 #include "Components/Image.h"
@@ -200,6 +201,18 @@ FOGOptionalPackageHost* UOGGate12NativeRulerWidget::GetVisualPackageHost() const
 void UOGGate12NativeRulerWidget::NativeConstruct()
 {
     Super::NativeConstruct();
+    FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(VisualProfileHandle);
+    VisualProfileHandle=FOGPlayerProfileSettingsService::OnSettingsChanged().AddWeakLambda(this,
+        [this](const FOGPlayerProfileSettings& Profile)
+        {
+            const auto Changed=[&](const FPresentedCharacter& Target)
+            { return Target.Copy.IsValid() && Target.bSafe!=Profile.bSfwPresentation; };
+            if (!Changed(FrozenVisual) && !Changed(MainVisual) && !RosterVisuals.ContainsByPredicate(Changed)) return;
+            // Withdraw immediately, before the next Slate paint.
+            ReleaseFrozenSceneArtwork();
+            ReleasePreviewStage();
+            bRefreshCharacterPrivacy=true;
+        });
     if (!TechniqueBackgroundHandle.IsValid())
         TechniqueBackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(
             this,&UOGGate12NativeRulerWidget::InterruptTechniqueReview);
@@ -240,6 +253,9 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
 void UOGGate12NativeRulerWidget::NativeDestruct()
 {
     bAcceptsRulerInput=false;
+    FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(VisualProfileHandle);
+    VisualProfileHandle.Reset();
+    bRefreshCharacterPrivacy=false;
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(TechniqueBackgroundHandle);
     TechniqueBackgroundHandle.Reset();
     ResetTechniqueReview();
@@ -313,6 +329,7 @@ void UOGGate12NativeRulerWidget::NativeTick(
     const UGameInstance* GI = GetGameInstance();
     const UOGGate12RulerSessionSubsystem* Session =
         GI ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
+    CheckCharacterVisuals(Session);
     if (ContentPackageRulerId.IsValid() && (!Session || !Session->IsBoundToStoredRuler() ||
         Session->BoundRulerId!=ContentPackageRulerId)) ResetContentPackages();
     if (bContentPackagesRefresh && !bContentPackageCommandInFlight)
@@ -391,6 +408,7 @@ void UOGGate12NativeRulerWidget::SetVisualCatalog(UOGGate12CharacterVisualCatalo
 
 void UOGGate12NativeRulerWidget::ReleaseRosterPreviewStages()
 {
+    RosterVisuals.Reset();
     for (const auto& Image:LeasedRosterArtwork)
         if (auto* Widget=Image.Get()) Widget->SetBrush(FSlateBrush());
     LeasedRosterArtwork.Reset();
@@ -402,6 +420,7 @@ void UOGGate12NativeRulerWidget::ReleaseRosterPreviewStages()
 
 void UOGGate12NativeRulerWidget::ReleasePreviewStage()
 {
+    MainVisual={};
     ReleaseRosterPreviewStages();
     if (auto* Image=LeasedDetailArtwork.Get()) Image->SetBrush(FSlateBrush());
     LeasedDetailArtwork.Reset();
@@ -512,6 +531,7 @@ void UOGGate12NativeRulerWidget::BuildRoot()
 
 void UOGGate12NativeRulerWidget::ReleaseFrozenSceneArtwork()
 {
+    FrozenVisual={};
     if (FrozenSceneArtwork)
     {
         FrozenSceneArtwork->SetOpacity(0.f);
@@ -547,11 +567,8 @@ void UOGGate12NativeRulerWidget::RefreshFrozenScene(
     {
         const FOGRosterManifestationViewModel* Owned =
             Identity.Manifestations.FindByPredicate(
-                [&Identity](const FOGRosterManifestationViewModel& Candidate)
-                {
-                    return Candidate.ManifestationId ==
-                        Identity.SelectedManifestationId;
-                });
+                [Session](const FOGRosterManifestationViewModel& Candidate)
+                { return Candidate.ManifestationId==Session->SelectedManifestationId; });
         if (!Owned || !Owned->ManifestationId.IsValid())
             continue;
 
@@ -569,11 +586,16 @@ void UOGGate12NativeRulerWidget::RefreshFrozenScene(
             // Fail closed: unknown privacy profile never exposes adult art.
             Profile.bSfwPresentation = true;
         }
-        const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        FPresentedCharacter Witness{Session->BoundRulerId,{},Owned->ManifestationId,
+            Identity.IdentityId,Owned->ActiveVersionId,TEXT("Lobby"),false,Profile.bSfwPresentation};
+        if (!Witness.Check(Core)) return;
         TUniquePtr<FOGDefinitionConsumerLease> Lease;
-        auto* Texture=UOGGate12CharacterVisualCatalog::LoadExactArtwork(*Approved,Identity.IdentityId,
-            Owned->ActiveVersionId,Profile.bSfwPresentation,Core?Core->GetOptionalPackageHost():nullptr,Lease);
-        if (!Texture) continue;
+        auto* Texture=UOGGate12CharacterVisualCatalog::LoadExactArtwork(*Approved,Witness.Identity,
+            Witness.Version,Witness.bSafe,Core->GetOptionalPackageHost(),Lease);
+        if (!Texture || !Witness.Check(Core) || Session->BoundRulerId!=Witness.Ruler ||
+            Session->SelectedManifestationId!=Witness.Copy) return;
+        FrozenVisual=Witness;
         if (Lease) FrozenSceneArtworkLease=MakeShareable(Lease.Release());
 
         // Art is purely visual and non-interactive; the approved 5-destination
@@ -1073,7 +1095,7 @@ void UOGGate12NativeRulerWidget::BuildHome()
         const bool ThreeDimensional=Preferences.FindRef(FOGGate12CharacterPresentationPreferences::MakeKey(
             Session->BoundRulerId,LobbyIdentity->IdentityId,Session->SelectedManifestationId));
         auto* Character=WidgetTree->ConstructWidget<UVerticalBox>();
-        AddCharacterVisual(Character,*LobbyIdentity,ThreeDimensional);
+        AddCharacterVisual(Character,*LobbyIdentity,ThreeDimensional,Session->SelectedManifestationId,TEXT("Lobby"));
         auto* CharacterFit=WidgetTree->ConstructWidget<UScaleBox>();
         CharacterFit->SetStretch(EStretch::ScaleToFit);
         CharacterFit->AddChild(Character);
@@ -1324,27 +1346,15 @@ void UOGGate12NativeRulerWidget::BuildDevelopmentQaCharacterViewer()
     // BuildCurrentPage()/ReleasePreviewStage destroys it on navigation.
     // Canonical production thumbnails retain their separate frozen policy.
     PreviewStage->SetLiveCapture(true);
-    FSlateBrush Brush;
-    Brush.SetResourceObject(PreviewStage->GetLiveRenderTarget());
-    Brush.ImageSize = FVector2D(512.f, 768.f);
+    LivePreviewCutoutMaterial=PreviewStage->CreatePreviewCutout(this);
+    if (!LivePreviewCutoutMaterial)
+    {
+        ReleasePreviewStage();
+        AddMessage(Content,TEXT("The character capture material is unavailable."),16,TextMuted);
+        return;
+    }
     UImage* Image = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass());
-    static const TCHAR* UiCutoutPath=TEXT(
-        "/Game/UI/Gate10/Materials/M_Gate10_CharacterCaptureAlphaUI."
-        "M_Gate10_CharacterCaptureAlphaUI");
-    if (UMaterialInterface* Mat=LoadObject<UMaterialInterface>(
-        nullptr,UiCutoutPath))
-    {
-        LivePreviewCutoutMaterial=UMaterialInstanceDynamic::Create(Mat,this);
-        LivePreviewCutoutMaterial->SetTextureParameterValue(
-            TEXT("LiveScene"),PreviewStage->GetLiveRenderTarget());
-        Image->SetBrushFromMaterial(LivePreviewCutoutMaterial);
-    }
-    else
-    {
-        Image->SetBrush(Brush);
-        UE_LOG(LogTemp,Warning,
-            TEXT("Original character preview alpha-compositing asset missing"));
-    }
+    Image->SetBrushFromMaterial(LivePreviewCutoutMaterial);
     UScaleBox* Fit = WidgetTree->ConstructWidget<UScaleBox>(UScaleBox::StaticClass());
     Fit->SetStretch(EStretch::ScaleToFit);
     Fit->AddChild(Image);
@@ -1467,9 +1477,11 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         // SceneColorHDR has inverse alpha. Drawing it as a bare texture
         // erases the character; use the same authored UI cutout as detail.
         UMaterialInstanceDynamic* CardCutout=nullptr;
-        UMaterialInterface* CutoutSource=bCard3D && Entry && !Entry->GenuineCharacterPreviewClass.IsNull()
-            ? LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/UI/Gate10/Materials/M_Gate10_CharacterCaptureAlphaUI.M_Gate10_CharacterCaptureAlphaUI")) : nullptr;
-        if (CutoutSource && GetWorld())
+        auto* VisualCore=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        FPresentedCharacter Card{Session->BoundRulerId,{},Selected->ManifestationId,Identity.IdentityId,
+            Selected->ActiveVersionId,TEXT("Roster"),bCard3D,bCardSfwPresentation};
+        if (!Card.Check(VisualCore)) Entry=nullptr;
+        if (bCard3D && Entry && !Entry->GenuineCharacterPreviewClass.IsNull() && GetWorld())
         {
             FActorSpawnParameters Spawn;
             Spawn.SpawnCollisionHandlingOverride =
@@ -1487,11 +1499,10 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
                     bCardSfwPresentation))
             {
                 Stage->SetLiveCapture(false);
-                CardCutout=UMaterialInstanceDynamic::Create(CutoutSource,this);
-                if (CardCutout && Stage->GetLiveRenderTarget())
+                CardCutout=Stage->CreatePreviewCutout(this);
+                if (CardCutout && Stage->GetLiveRenderTarget() && Card.Check(VisualCore))
                 {
                     CardTexture=Stage->GetLiveRenderTarget();
-                    CardCutout->SetTextureParameterValue(TEXT("LiveScene"),CardTexture);
                     RosterPreviewStages.Add(Stage);
                 }
                 else Stage->Destroy();
@@ -1511,8 +1522,9 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
                     OriginalArt->GetSizeX(), OriginalArt->GetSizeY());
             }
         }
-        if (CardTexture)
+        if (CardTexture && Card.Check(VisualCore))
         {
+            RosterVisuals.Add(Card);
             UImage* Portrait = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass());
             FSlateBrush ArtBrush;
             if (CardCutout) ArtBrush.SetResourceObject(CardCutout);
@@ -1520,12 +1532,8 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
             ArtBrush.ImageSize = CardImageSize;
             Portrait->SetBrush(ArtBrush);
             Portrait->SetVisibility(ESlateVisibility::HitTestInvisible);
-            if (CardCutout) LeasedRosterArtwork.Add(Portrait);
-            if (CardArtworkLease)
-            {
-                LeasedRosterArtwork.Add(Portrait);
-                RosterArtworkLeases.Add(MoveTemp(CardArtworkLease));
-            }
+            LeasedRosterArtwork.Add(Portrait);
+            if (CardArtworkLease) RosterArtworkLeases.Add(MoveTemp(CardArtworkLease));
             UScaleBox* FitArt = WidgetTree->ConstructWidget<UScaleBox>(
                 UScaleBox::StaticClass());
             FitArt->SetStretch(EStretch::ScaleToFit);
@@ -1799,7 +1807,7 @@ void UOGGate12NativeRulerWidget::LoadSelectedPresentationPreference(
 
 void UOGGate12NativeRulerWidget::AddCharacterVisual(
     UVerticalBox* Parent, const FOGRosterIdentityViewModel& Identity,
-    bool bThreeDimensional)
+    bool bThreeDimensional,FOGEntityId ExactCopy,FName Surface)
 {
     ReleasePreviewStage();
     if (!Parent || !VisualCatalog || !GetWorld())
@@ -1817,12 +1825,9 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
         return;
     }
 
-    const FOGRosterManifestationViewModel* Selected =
-        Identity.Manifestations.FindByPredicate(
-            [this,&Identity](const FOGRosterManifestationViewModel& Item)
-            {
-                return Item.ManifestationId == ViewedManifestation(Identity);
-            });
+    if (!ExactCopy.IsValid() && Surface==TEXT("Inspection")) ExactCopy=ViewedManifestation(Identity);
+    const auto* Selected=Identity.Manifestations.FindByPredicate(
+        [&](const FOGRosterManifestationViewModel& Item){return Item.ManifestationId==ExactCopy;});
     if (!Selected)
     {
         AddMessage(Parent, TEXT("Select a Manifestation to view its appearance."), 15, TextMuted);
@@ -1847,11 +1852,28 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
     const bool bAlternateAvailable=bThreeDimensional
         ? !(bDetailSfwPresentation?Entry->ApprovedSfwArtwork2D:Entry->OriginalArtwork2D).IsNull()
         : !Entry->GenuineCharacterPreviewClass.IsNull();
-    const bool bCanSwitch=bAlternateAvailable && !Selected->bLocked;
+    auto* Core=GI->GetSubsystem<UOGGameCoreSubsystem>();
+    FPresentedCharacter Pin{Session->BoundRulerId,{},ExactCopy,Identity.IdentityId,Selected->ActiveVersionId,
+        Surface,bThreeDimensional,bDetailSfwPresentation};
+    const auto Current=[&]()
+    {
+        return IsValid(Session) && Session->BoundRulerId==Pin.Ruler &&
+            (Surface!=TEXT("Lobby") || Session->SelectedManifestationId==Pin.Copy) &&
+            !bRefreshCharacterPrivacy && Pin.Check(Core);
+    };
+    if (!Current()) return;
+    MainVisual=Pin;
+    const bool bCanSwitch=bAlternateAvailable && !Selected->bLocked &&
+        (Surface==TEXT("Lobby") || Surface==TEXT("Inspection"));
     ON_SCOPE_EXIT
     {
-        if (bCanSwitch)
-            AddAction(Parent,bThreeDimensional?TEXT("VIEW ILLUSTRATION"):TEXT("VIEW 3D MODEL"),TEXT("presentation/toggle"));
+        if (Current())
+        {
+            MainVisual=Pin;
+            if (bCanSwitch)
+                AddAction(Parent,bThreeDimensional?TEXT("VIEW ILLUSTRATION"):TEXT("VIEW 3D MODEL"),
+                    Surface==TEXT("Lobby")?TEXT("presentation/lobby"):TEXT("presentation/toggle"));
+        }
     };
 
     FSlateBrush Brush;
@@ -1863,15 +1885,15 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
             AddMessage(Parent, TEXT("No 3D model is installed for this form."), 15, TextMuted);
             return;
         }
+        const auto PreviewClass=Entry->GenuineCharacterPreviewClass;
         FActorSpawnParameters Spawn;
         Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
         PreviewStage = GetWorld()->SpawnActor<AOGGate12CharacterPreviewStage>(
             AOGGate12CharacterPreviewStage::StaticClass(),
             FVector(0.0f, 0.0f, -200000.0f), FRotator::ZeroRotator, Spawn);
         if (!IsValid(PreviewStage) || !PreviewStage->InitializeApprovedPreview(
-                Entry->GenuineCharacterPreviewClass, Session->BoundRulerId, Identity.IdentityId,
-                Selected->ActiveVersionId, Selected->ManifestationId,
-                bDetailSfwPresentation))
+                PreviewClass,Pin.Ruler,Pin.Identity,Pin.Version,Pin.Copy,Pin.bSafe) ||
+            !IsValid(PreviewStage) || !Current())
         {
             ReleasePreviewStage();
             AddMessage(Parent, TEXT("This model could not be displayed. Check the outfit and installed content."), 15, TextMuted);
@@ -1880,7 +1902,14 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
         // Detail view remains live; roster thumbnails alone stay frozen for
         // mobile performance. Source animation/turntable can now advance.
         PreviewStage->SetLiveCapture(true);
-        Brush.SetResourceObject(PreviewStage->GetLiveRenderTarget());
+        LivePreviewCutoutMaterial=PreviewStage->CreatePreviewCutout(this);
+        if (!LivePreviewCutoutMaterial || !IsValid(PreviewStage) || !Current())
+        {
+            ReleasePreviewStage();
+            AddMessage(Parent,TEXT("This model needs its character capture material."),15,TextMuted);
+            return;
+        }
+        Brush.SetResourceObject(LivePreviewCutoutMaterial);
         Brush.ImageSize = FVector2D(512.0f, 768.0f);
     }
     else
@@ -1899,9 +1928,9 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
         const auto* ArtGI=GetGameInstance();
         const auto* ArtCore=ArtGI?ArtGI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
         UTexture2D* OriginalArt=UOGGate12CharacterVisualCatalog::LoadExactArtwork(*Entry,
-            Identity.IdentityId,Selected->ActiveVersionId,bDetailSfwPresentation,
+            Pin.Identity,Pin.Version,Pin.bSafe,
             ArtCore?ArtCore->GetOptionalPackageHost():nullptr,ArtworkLease);
-        if (!OriginalArt)
+        if (!OriginalArt || !Current())
         {
             AddMessage(Parent, TEXT("Original 2D artwork failed to load."), 15, TextMuted);
             return;
@@ -1915,25 +1944,8 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
     // ScaleToFit displays the complete artwork/model without cropping or bars.
     UImage* Image = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass());
     Image->SetBrush(Brush);
-    if (ArtworkLease)
-    {
-        LeasedDetailArtwork=Image;
-        DetailArtworkLease=MoveTemp(ArtworkLease);
-    }
-    if (bThreeDimensional && IsValid(PreviewStage))
-    {
-        static const TCHAR* UiCutoutPath=TEXT(
-            "/Game/UI/Gate10/Materials/M_Gate10_CharacterCaptureAlphaUI."
-            "M_Gate10_CharacterCaptureAlphaUI");
-        if (UMaterialInterface* Mat=LoadObject<UMaterialInterface>(
-            nullptr,UiCutoutPath))
-        {
-            LivePreviewCutoutMaterial=UMaterialInstanceDynamic::Create(Mat,this);
-            LivePreviewCutoutMaterial->SetTextureParameterValue(
-                TEXT("LiveScene"),PreviewStage->GetLiveRenderTarget());
-            Image->SetBrushFromMaterial(LivePreviewCutoutMaterial);
-        }
-    }
+    LeasedDetailArtwork=Image;
+    DetailArtworkLease=MoveTemp(ArtworkLease);
     UScaleBox* Fit = WidgetTree->ConstructWidget<UScaleBox>(UScaleBox::StaticClass());
     Fit->SetStretch(EStretch::ScaleToFit);
     if (bThreeDimensional && IsValid(PreviewStage))
@@ -2188,7 +2200,22 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         RefreshFromCanonical();
         return;
     }
-    if (Action == TEXT("presentation/toggle"))
+    if (Action == TEXT("presentation/lobby"))
+    {
+        auto* VisualCore=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        const bool bCurrent=Session->IsBoundToStoredRuler() && Session->CurrentDestination==EOGRulerPrimaryDestination::Home &&
+            MainVisual.Surface==TEXT("Lobby") && MainVisual.Ruler==Session->BoundRulerId &&
+            MainVisual.Copy==Session->SelectedManifestationId && MainVisual.Check(VisualCore) &&
+            Session->OwnedRoster.ContainsByPredicate([&](const auto& Identity)
+            {
+                return Identity.IdentityId==MainVisual.Identity && Identity.Manifestations.ContainsByPredicate([&](const auto& Copy)
+                { return Copy.ManifestationId==MainVisual.Copy && Copy.ActiveVersionId==MainVisual.Version && !Copy.bLocked; });
+            });
+        if (!bCurrent) Error=TEXT("The selected Manifestation changed.");
+        else FOGGate12CharacterPresentationPreferences::Save(FOGPlayerProfileSettingsService::DefaultProfilePath(),
+            MainVisual.Ruler,MainVisual.Identity,MainVisual.Copy,!MainVisual.bThreeDimensional,Error);
+    }
+    else if (Action == TEXT("presentation/toggle"))
     {
         const auto* Identity=Session->OwnedRoster.FindByPredicate([&](const auto& Row)
             { return Row.IdentityId==OpenIdentityStableId; });

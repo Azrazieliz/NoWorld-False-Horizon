@@ -24,6 +24,10 @@ public:
     // reverse order. A retained Version edge must occur exactly once, in
     // order, and include the actual independently stored character event.
     static void GatherHistory(const FOGTurnBattle& Battle,TMap<FOGEntityId,int32>& Remaining);
+    /** A party view may follow, never authorize, a committed Version edge.
+     * Historical or detached snapshots cannot become live presentation proof. */
+    static bool VerifyPartySuccession(const UOGGameCoreSubsystem& Core,const FOGCombatUnitState& Before,
+        const FOGEntityId& PriorBattle,const FOGEntityId& PriorReceipt,const FOGEntityId& CurrentReceipt,FString& Error);
     static bool VerifyHistoricalEdge(IOGWorldStore& Store,const FOGTurnBattle& Battle,
         const FOGWorldEvent& Receipt,const FJsonObject& Payload,TMap<FOGEntityId,int32>& Remaining,FString& Error);
     ~FOGPreparedVersionTransition();

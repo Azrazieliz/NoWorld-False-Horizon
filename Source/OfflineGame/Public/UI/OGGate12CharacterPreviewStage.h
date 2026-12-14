@@ -12,6 +12,8 @@ class USceneCaptureComponent2D;
 class UTextureRenderTarget2D;
 class USkeletalMeshComponent;
 class UPointLightComponent;
+class UMaterialInstanceDynamic;
+class UOGGameCoreSubsystem;
 struct FOGPlayerProfileSettings;
 
 /** Off-map isolated presentation stage. Its input must be an authored
@@ -42,6 +44,8 @@ public:
     static bool IsDevelopmentQaClassAllowed(const UClass* SourceQaClass);
 
     UTextureRenderTarget2D* GetLiveRenderTarget() const { return RenderTarget; }
+    /** No bare inverse-opacity SceneColor texture may be handed to Slate. */
+    UMaterialInstanceDynamic* CreatePreviewCutout(UObject* Outer);
     /** Actual transient imported mesh components installed for QA; no synthetic actor. */
     int32 GetDevelopmentQaSourcePartCount() const { return DevelopmentQaMeshParts.Num(); }
     /** Freeze a roster thumbnail to cap Android scene-capture frame cost. */
@@ -69,6 +73,8 @@ private:
     bool ValidatePreviewSource();
     FSoftObjectPath PreviewClassPath;
     TUniquePtr<FOGDefinitionConsumerLease> PreviewDefinitionLease;
+    TUniquePtr<FOGDefinitionConsumerLease> CutoutLease;
+    TWeakObjectPtr<UOGGameCoreSubsystem> PreviewCore;
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<USceneComponent> StageRoot;
 
