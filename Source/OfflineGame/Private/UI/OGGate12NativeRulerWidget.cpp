@@ -240,6 +240,7 @@ void UOGGate12NativeRulerWidget::NativeDestruct()
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(TechniqueBackgroundHandle);
     TechniqueBackgroundHandle.Reset();
     ResetTechniqueReview();
+    CharacterSkillIndex.Reset();
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(VersionBackgroundHandle);
     VersionBackgroundHandle.Reset();
     ResetVersionChoices();
@@ -287,6 +288,15 @@ void UOGGate12NativeRulerWidget::NativeTick(
             PageScroll->ScrollWidgetIntoView(PageSectionAnchor.Get(),false,EDescendantScrollDestination::TopOrLeft,12.f);
         else PageScroll->SetScrollOffset(PageScrollOffsets.FindRef(CurrentPageKey));
         bRestorePageScroll = false;
+    }
+    if (CharacterSkillRows && CharacterSkillSearchDelay>0.f && !TechniqueSheet)
+    {
+        CharacterSkillSearchDelay=FMath::Max(0.f,CharacterSkillSearchDelay-InDeltaTime);
+        if (CharacterSkillSearchDelay==0.f)
+        {
+            BuildCharacterSkillRows();
+            CurrentPageKey=NavigationKey();
+        }
     }
     SynchronizeGachaUi();
     RestoreNativeRecordFocus();
@@ -838,6 +848,9 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     ManagementManifestation = FOGEntityId();
     CharacterSkillRows = nullptr;
     CharacterSkillSummary = nullptr;
+    CharacterSkillSearchField.Reset();
+    CharacterSkillIndex.Reset();
+    CharacterSkillSearchDelay=0.f;
     ContentPackageRows.Reset();
     ContentPackageSummary.Reset();
     NativeRecordRows.Reset();
@@ -1953,7 +1966,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
             ? TEXT("Unnamed character") : Identity.DisplayNameKey,
         24, TextMain);
     AddMessage(Content,
-        FString::Printf(TEXT("%d separately owned Manifestations"),
+        FString::Printf(TEXT("Manifestations: %d"),
             Identity.ManifestationCount), 17, TextMuted);
     // The 2D/3D switch is PART OF this owned character's visual card.
     // It never appears as a free-floating Characters-page control.
@@ -2007,7 +2020,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
             AddAction(Details,TEXT("INSPECT ")+Name,TEXT("character/inspect/")+Copy.ManifestationId.ToString());
         }
     }
-    if (VisualCatalog && Selected)
+    if (VisualCatalog && Selected && Selected->OwningRulerId==Session->BoundRulerId)
     {
         const FOGGate12CharacterVisualEntry* Art =
             VisualCatalog->FindExact(Identity.IdentityId,

@@ -28,6 +28,7 @@ class FOGOptionalPackageHost;
 struct FOGSignedDeliverySet;
 struct FOGCharacterVersionReview;
 struct FOGPlayerTechniqueSheet;
+struct FOGCharacterTechniqueIndex;
 struct FOGSemanticCaptionProjection;
 class FOGDeliveryApplicationReview;
 
@@ -233,7 +234,11 @@ private:
     int32 CharacterSection=0; // overview, skills, equipment, progression, forms, Manifestations, history, Classes
     FString CharacterSkillQuery;
     FName CharacterSkillState;
-    int32 CharacterSkillVisibleCount=24; // visible rows, never a learned-skill limit
+    TWeakObjectPtr<UEditableTextBox> CharacterSkillSearchField;
+    TSharedPtr<FOGCharacterTechniqueIndex> CharacterSkillIndex;
+    int32 CharacterSkillPage=0,CharacterSkillLastPage=0;
+    int32 ComparisonPage=0,ComparisonLastPage=0;
+    float CharacterSkillSearchDelay=0.f;
     int32 CharacterContestVisibleCount=12; // presentation page, never a contest-history limit
     FOGEntityId CharacterSectionManifestation,ComparedManifestation;
     FOGWorldEventCursor CharacterHistoryBefore,CharacterHistoryNext;

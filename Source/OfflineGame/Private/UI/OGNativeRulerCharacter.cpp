@@ -9,6 +9,8 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Progression/OGClassRecognitionService.h"
+#include "Progression/OGCharacterProgressionService.h"
+#include "Progression/OGCharacterSkillSynthesisService.h"
 #include "Progression/OGGrandCompetition.h"
 #include "World/OGExistentialContinuity.h"
 #include "GameFramework/PlayerController.h"
@@ -19,6 +21,7 @@
 #include "Components/EditableTextBox.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/ScrollBox.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
@@ -32,22 +35,10 @@ FString ContentCaption(FName Kind,const FOGContentId& Id,const TCHAR* Fallback)
 {
     return UOGNativeUiContentDefinition::LabelOr(Kind,Id,FText::FromString(Fallback)).ToString();
 }
-FString TechniqueCaption(const FOGContentId& Id,FString* Description=nullptr)
-{
-    if (Description) Description->Reset();
-    FOGNativeUiLabel Label;
-    if (UOGNativeUiContentDefinition::FindLabel(TEXT("skill"),Id,Label))
-    { if (Description) *Description=Label.Description.ToString(); return Label.Label.ToString(); }
-    if (auto* Library=UOGDefinitionLibrary::Get())
-        if (const auto* Ability=Cast<UOGNativeCombatAbility>(Library->Resolve(TEXT("ability"),Id)))
-        {
-            if (Description) *Description=Ability->Description.ToString();
-            if (!Ability->DisplayName.IsEmpty()) return Ability->DisplayName.ToString();
-        }
-    return TEXT("Unnamed technique");
-}
 FString TechniqueState(FName State)
 {
+    if (State.IsNone()) return TEXT("State unavailable");
+    if (State==TEXT("lost")) return TEXT("Lost");
     if (State==TEXT("active")) return TEXT("Active");
     if (State==TEXT("integrated")) return TEXT("Integrated");
     if (State==TEXT("learned")) return TEXT("Learned");
@@ -86,6 +77,8 @@ FString HistoryCaption(FName Type)
     if (Type==TEXT("character.form_changed") || Type==TEXT("character.version_transition")) return TEXT("Form changed");
     if (Type==TEXT("character_injured")) return TEXT("Injury recorded");
     if (Type==TEXT("character_healed")) return TEXT("Recovery recorded");
+    if (Type==TEXT("character.skill_selection_changed")) return TEXT("Learned techniques changed");
+    if (Type==TEXT("character.advancement_applied")) return TEXT("A new development was attained");
     if (Type==TEXT("class.recognized")) return TEXT("Class mastery recognized");
     if (Type==TEXT("class.grand_appointed")) return TEXT("Grand mandate attained");
     if (Type==TEXT("class.grand_vacated")) return TEXT("Grand mandate relinquished");
@@ -106,6 +99,128 @@ FString ManifestationCaption(const FOGRosterIdentityViewModel& Identity,const FO
 }
 }
 
+// A short-lived, read-only index of learned rows for this exact open copy.
+// The rows contain display values only, not the retained source payloads.
+struct FOGCharacterTechniqueIndex
+{
+    struct FRow
+    {
+        FOGContentId Id,Native;
+        FName State,Role;
+        FString Name,Description;
+        bool bSelected=false,bSelectable=false;
+        FString Explain() const
+        {
+            FString Result=TechniqueState(State);
+            if (Role==TEXT("passive")) Result+=TEXT("  ·  Passive");
+            else if (Role==TEXT("ultimate")) Result+=TEXT("  ·  Ultimate");
+            else if (Role==TEXT("active")) Result+=TEXT("  ·  Active ability");
+            if (bSelected) Result+=TEXT("  ·  Selected");
+            else if (bSelectable) Result+=TEXT("  ·  Set aside");
+            return Result;
+        }
+    };
+    TArray<FRow> Rows;
+    TArray<FName> States;
+    FOGCanonicalReadStamp Stamp;
+    const IOGWorldStore* Store=nullptr;
+    FOGEntityId Actor,Subject;
+    FOGContentId Identity,Version;
+    int64 Revision=-1,Tick=-1;
+
+    bool Read(UOGGameCoreSubsystem& Core,const FOGEntityId& Owner,const FOGContentId& IdentityId,
+        const FOGEntityId& CopyId,const FOGContentId& VersionId)
+    {
+        auto* Current=Core.GetWorldStore();
+        auto* Library=UOGDefinitionLibrary::Get();
+        FOGCanonicalReadStamp Before,After;
+        if (!Current || !Core.IsCoreReady() || !Current->IsOpen() || Current->IsWriteTransactionActive() ||
+            !Current->TryGetCanonicalReadStamp(Before) || !Owner.IsValid() || !IdentityId.IsValid() ||
+            !CopyId.IsValid() || !VersionId.IsValid()) return false;
+        const int64 Now=Core.GetCanonicalWorldTick();
+        const int64 CurrentRevision=Library?Library->GetRevision():-1;
+        if (Store==Current && Actor==Owner && Subject==CopyId && Identity==IdentityId && Version==VersionId &&
+            Revision==CurrentRevision && Tick==Now && Stamp==Before) return true;
+        Store=nullptr; Rows.Reset(); States.Reset();
+        FOGCharacterManifestationRecord Copy; bool Found=false,Commandable=false;
+        FString Error;
+        if (!Current->TryReadCharacterManifestation(CopyId,Found,Copy,Error) || !Found ||
+            Copy.OwningRulerId!=Owner || Copy.ManifestationId!=CopyId || Copy.IdentityId!=IdentityId ||
+            Copy.ActiveVersionId!=VersionId || !FOGCharacterProgressionService::ValidateCurrentVersionAt(*Current,Copy,Now,Error) ||
+            !FOGSovereigntyService(*Current).CanCommandManifestation(Owner,CopyId,Now,NAME_None,Commandable,Error) ||
+            !Commandable) return false;
+        TArray<FOGEntitySkillRecord> Learned;
+        if (!Current->ListEntitySkills(CopyId,Learned,Error)) return false;
+        TSet<FOGContentId> Visible;
+        for (const auto& Skill:Learned)
+        {
+            if (Skill.OwnerEntityId!=CopyId || !Skill.SkillId.IsValid() || Skill.LearnedWorldTick<0 ||
+                Skill.LearnedWorldTick>Now) continue;
+            auto& Row=Rows.AddDefaulted_GetRef();
+            Row.Id=Skill.SkillId; Visible.Add(Row.Id);
+            bool bKnown=false;
+            if (!FOGCharacterProgressionService::ReadSkillStateAt(*Current,Skill,Skill.CurrentState,Now,bKnown,Error) || !bKnown)
+                continue; // An acquired technique is not proof of its later state.
+            Row.State=Skill.CurrentState;
+            States.AddUnique(Row.State);
+            if (FOGCharacterSkillSynthesisService::IsSynthesisRecord(Skill))
+            {
+                FOGSynthesizedSkillProjection Invented;
+                if (FOGCharacterSkillSynthesisService::ReadRecord(*Current,Skill,Now,Core.GetOptionalPackageHost(),Invented,Error) &&
+                    Invented.GetSkillId().IsValid())
+                {
+                    Row.Name=Invented.DisplayName.ToString();
+                    Row.Description=Invented.Description.ToString();
+                    Row.Native=Invented.GetSkillId(); Row.Role=Invented.Role;
+                    Row.bSelected=Invented.bSelected; Row.bSelectable=Invented.bOwnerSelectable;
+                }
+            }
+            else
+            {
+                FOGNativeLearnedSkillIntegration Known;
+                if (FOGCharacterAdvancementService::ReadNativeSkillIntegration(*Current,Skill,Now,Known,Error) &&
+                    Known.Definition.Id.IsValid())
+                {
+                    Row.Native=Known.Definition.Id; Row.Role=Known.Role;
+                    Row.bSelected=Known.bSelected; Row.bSelectable=Known.bOwnerSelectable;
+                }
+            }
+            if (Row.Native.IsValid()) Visible.Add(Row.Native);
+        }
+
+        TMap<FOGContentId,FOGNativeUiLabel> Skills,Abilities,Passives;
+        UOGNativeUiContentDefinition::FindVisibleLabels(TEXT("skill"),Visible,Skills);
+        UOGNativeUiContentDefinition::FindVisibleLabels(TEXT("ability"),Visible,Abilities);
+        UOGNativeUiContentDefinition::FindVisibleLabels(TEXT("passive"),Visible,Passives);
+        for (auto& Row:Rows)
+        {
+            const auto& NativeId=Row.Native.IsValid()?Row.Native:Row.Id;
+            if (Row.Name.IsEmpty())
+            {
+                const auto* Label=Skills.Find(Row.Id);
+                if (!Label) Label=Row.Role==TEXT("passive")?Passives.Find(NativeId):Abilities.Find(NativeId);
+                if (Label) { Row.Name=Label->Label.ToString(); Row.Description=Label->Description.ToString(); }
+                else if (Library && Row.Role!=TEXT("passive"))
+                    if (const auto* Ability=Cast<UOGNativeCombatAbility>(Library->Resolve(TEXT("ability"),NativeId)))
+                    { Row.Name=Ability->DisplayName.ToString(); Row.Description=Ability->Description.ToString(); }
+            }
+            if (Row.Name.IsEmpty() || Row.Name==Row.Id.ToString() || Row.Name==NativeId.ToString())
+                Row.Name=TEXT("Technique name unavailable");
+        }
+        Rows.Sort([](const auto& A,const auto& B)
+        {
+            const int32 Result=A.Name.Compare(B.Name,ESearchCase::IgnoreCase);
+            return Result!=0?Result<0:A.Id.Value<B.Id.Value;
+        });
+        States.Sort(FNameLexicalLess());
+        if (Core.GetWorldStore()!=Current || Core.GetCanonicalWorldTick()!=Now || !Current->TryGetCanonicalReadStamp(After) ||
+            After!=Before || Library!=UOGDefinitionLibrary::Get() || (Library && CurrentRevision!=Library->GetRevision())) return false;
+        Stamp=After; Tick=Now; Store=Current; Actor=Owner; Subject=CopyId;
+        Identity=IdentityId; Version=VersionId; Revision=CurrentRevision;
+        return true;
+    }
+};
+
 FOGEntityId UOGGate12NativeRulerWidget::ViewedManifestation(const FOGRosterIdentityViewModel& Identity) const
 {
     return OpenIdentityStableId==Identity.IdentityId && InspectedManifestation.IsValid()
@@ -125,7 +240,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         CharacterSectionManifestation=Selected.ManifestationId;
         CharacterHistoryBefore=CharacterHistoryNext=FOGWorldEventCursor();
         CharacterHistoryBack.Reset();
-        CharacterSkillVisibleCount=24;
+        CharacterSkillPage=CharacterSkillLastPage=ComparisonPage=ComparisonLastPage=0;
         CharacterContestVisibleCount=12;
         CharacterSkillQuery.Reset(); CharacterSkillState=NAME_None;
         ComparedManifestation=FOGEntityId();
@@ -139,6 +254,23 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         *Store,Session->BoundRulerId,Identity.IdentityId,Selected.ManifestationId,Core->GetCanonicalWorldTick(),Available,AvailabilityError) &&
         Available.ActiveVersionId==Selected.ActiveVersionId;
     AddMessage(Parent,ManifestationCaption(Identity,Selected.ManifestationId),22,CharacterAccent);
+    if (Selected.OwningRulerId!=Session->BoundRulerId)
+    {
+        // A contract can grant command. It never grants access to the owner's
+        // private choices, equipment management or progression records.
+        AddMessage(Parent,TEXT("Under contract"),18,CharacterAccent);
+        AddMessage(Parent,FString::Printf(TEXT("Level %d  ·  %s"),Selected.Level,*Selected.CurrentRarity.ToString()),18,CharacterInk);
+        if (bSelectable && !bControlled)
+            AddAction(Parent,TEXT("CONTROL IN WORLD"),TEXT("select/")+Selected.ManifestationId.ToString());
+        else AddMessage(Parent,bSelectable?TEXT("Selected for World control"):
+            TEXT("World control is unavailable right now."),17,CharacterQuiet);
+        AddMessage(Parent,TEXT("Equipment, development and appearance remain with the owning Ruler."),17,CharacterQuiet);
+        for (const auto& Other:Identity.Manifestations)
+            if (Other.ManifestationId!=Selected.ManifestationId)
+                AddAction(Parent,TEXT("INSPECT ")+ManifestationCaption(Identity,Other.ManifestationId),
+                    TEXT("character/inspect/")+Other.ManifestationId.ToString());
+        return;
+    }
     if (Selected.bLocked) AddAction(Parent,TEXT("UNLOCK THIS MANIFESTATION"),TEXT("character/lock/")+Selected.ManifestationId.ToString());
     else if (!bSelectable) AddMessage(Parent,TEXT("This Manifestation cannot take control in the World right now."),17,CharacterQuiet);
     else if (bControlled) AddMessage(Parent,TEXT("Selected for World control"),17,CharacterAccent);
@@ -207,6 +339,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         AddMessage(Parent,Detail.WorldFantasmGradeId.IsValid()?ContentCaption(TEXT("world_fantasm"),Detail.WorldFantasmGradeId,TEXT("Unlocked World Fantasm")):
             FString(TEXT("No World Fantasm is recorded for this Manifestation.")),18,CharacterInk);
         auto* Search=WidgetTree->ConstructWidget<UEditableTextBox>();
+        CharacterSkillSearchField=Search;
         Search->SetHintText(NSLOCTEXT("NoWorld","SkillSearch","Search learned techniques"));
         Search->SetText(FText::FromString(CharacterSkillQuery));
         FOGNativeUiStyle::StyleSearch(*Search);
@@ -276,6 +409,8 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
             else AddMessage(Parent,TEXT("Viewing this Manifestation"),16,CharacterAccent);
             if (Copy.ManifestationId==Session->SelectedManifestationId)
                 AddMessage(Parent,TEXT("Selected for World control"),16,CharacterQuiet);
+            if (Copy.OwningRulerId!=Session->BoundRulerId)
+            { AddMessage(Parent,TEXT("Under contract"),16,CharacterQuiet); continue; }
             AddCompactAction(Tools,Copy.bLocked?TEXT("Unlock"):TEXT("Lock"),TEXT("character/lock/")+Copy.ManifestationId.ToString(),Copy.bLocked);
             if (Copy.ManifestationId!=Selected.ManifestationId)
                 AddCompactAction(Tools,TEXT("Compare"),TEXT("character/compare/")+Copy.ManifestationId.ToString(),Copy.ManifestationId==ComparedManifestation);
@@ -390,85 +525,123 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
 
 void UOGGate12NativeRulerWidget::HandleCharacterSkillSearch(const FText& Search)
 {
-    CharacterSkillQuery=Search.ToString(); CharacterSkillVisibleCount=24;
-    BuildCharacterSkillRows(); // Keep the search field and keyboard focus alive.
+    auto* Field=CharacterSkillSearchField.Get();
+    if (!Field || !AcceptsActionFrom(*Field) || !Field->GetText().EqualTo(Search) || !CharacterSkillRows ||
+        !CharacterSkillSummary || CharacterSection!=1 || TechniqueSheet || Search.ToString()==CharacterSkillQuery) return;
+    CharacterSkillQuery=Search.ToString();
+    CharacterSkillPage=0;
+    CurrentPageKey=NavigationKey();
+    CharacterSkillSearchDelay=.16f;
+    CharacterSkillRows->SetIsEnabled(false);
+    CharacterSkillSummary->SetText(NSLOCTEXT("NoWorld","CharacterSkillsSearching","Searching…"));
 }
+
 void UOGGate12NativeRulerWidget::BuildCharacterSkillRows()
 {
     if (!CharacterSkillRows || !CharacterSkillSummary) return;
-    auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
-    auto* Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
-    auto* Store=Core?Core->GetWorldStore():nullptr;
-    if (!Session || !Session->IsBoundToStoredRuler() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive()) return;
     CharacterSkillRows->ClearChildren();
-    FOGCharacterManifestationRecord Copy; bool Found=false; FString Error;
-    bool Commandable=false;
-    if (!Store->TryReadCharacterManifestation(CharacterSectionManifestation,Found,Copy,Error) || !Found ||
-        !Copy.IsLiveLifecycle() || Copy.IdentityId!=OpenIdentityStableId || Copy.ActiveVersionId!=DisplayedDetailVersion ||
-        !FOGSovereigntyService(*Store).CanCommandManifestation(Session->BoundRulerId,CharacterSectionManifestation,
-            Core->GetCanonicalWorldTick(),NAME_None,Commandable,Error) || !Commandable)
+    CharacterSkillRows->SetIsEnabled(true);
+    CharacterSkillLastPage=0;
+    auto* Game=GetGameInstance();
+    auto* Session=Game?Game->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    if (!CharacterSkillIndex) CharacterSkillIndex=MakeShared<FOGCharacterTechniqueIndex>();
+    if (!Core || !Session || !Session->IsBoundToStoredRuler() ||
+        Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters || CharacterSection!=1 ||
+        CharacterSectionManifestation!=DisplayedDetailManifestation || TechniqueSheet ||
+        !CharacterSkillIndex->Read(*Core,Session->BoundRulerId,OpenIdentityStableId,CharacterSectionManifestation,DisplayedDetailVersion))
     {
+        CharacterSkillIndex.Reset();
         CharacterSkillSummary->SetText(NSLOCTEXT("NoWorld","CharacterSkillsUnavailable",
             "The techniques of this Manifestation are not available to you right now."));
         return;
     }
-    TArray<FOGEntitySkillRecord> Learned;
-    if (!Store->ListEntitySkills(CharacterSectionManifestation,Learned,Error))
+    const auto Pinned=CharacterSkillIndex;
+    const auto& Data=*Pinned;
+    const FString Query=CharacterSkillQuery.TrimStartAndEnd();
+    TArray<const FOGCharacterTechniqueIndex::FRow*> Matches;
+    for (const auto& Row:Data.Rows)
     {
-        CharacterSkillSummary->SetText(NSLOCTEXT("NoWorld","CharacterSkillsReadFailed","Reopen this character to refresh learned techniques."));
-        return;
+        if (!CharacterSkillState.IsNone() && Row.State!=CharacterSkillState) continue;
+        if (!Query.IsEmpty() && !Row.Name.Contains(Query,ESearchCase::IgnoreCase) &&
+            !Row.Description.Contains(Query,ESearchCase::IgnoreCase)) continue;
+        Matches.Add(&Row);
     }
-    struct FRow { FOGEntitySkillRecord Skill; FString Name,Description; };
-    TArray<FRow> Matches;
-    for (const auto& Skill:Learned)
+    constexpr int32 PageSize=16;
+    CharacterSkillLastPage=Matches.IsEmpty()?0:(Matches.Num()-1)/PageSize;
+    CharacterSkillPage=FMath::Clamp(CharacterSkillPage,0,CharacterSkillLastPage);
+    const int32 First=CharacterSkillPage*PageSize;
+    const int32 Count=FMath::Min(PageSize,Matches.Num()-First);
+    CharacterSkillSummary->SetText(Count?FText::Format(
+        NSLOCTEXT("NoWorld","LearnedRange","{0} learned  ·  Showing {1}–{2} of {3} matches"),
+        FText::AsNumber(Data.Rows.Num()),FText::AsNumber(First+1),FText::AsNumber(First+Count),FText::AsNumber(Matches.Num())):
+        FText::Format(NSLOCTEXT("NoWorld","LearnedCount","{0} learned"),FText::AsNumber(Data.Rows.Num())));
+    auto Paging=[this]()
     {
-        if (!CharacterSkillState.IsNone() && Skill.CurrentState!=CharacterSkillState) continue;
-        FRow Row; Row.Skill=Skill; Row.Name=TechniqueCaption(Skill.SkillId,&Row.Description);
-        if (CharacterSkillQuery.IsEmpty() || Row.Name.Contains(CharacterSkillQuery,ESearchCase::IgnoreCase) ||
-            Row.Description.Contains(CharacterSkillQuery,ESearchCase::IgnoreCase)) Matches.Add(MoveTemp(Row));
-    }
-    Matches.Sort([](const auto& A,const auto& B)
-    { const int32 Compare=A.Name.Compare(B.Name,ESearchCase::IgnoreCase); return Compare?Compare<0:A.Skill.SkillId.ToString()<B.Skill.SkillId.ToString(); });
-    const int32 Visible=FMath::Min(CharacterSkillVisibleCount,Matches.Num());
-    CharacterSkillSummary->SetText(FText::FromString(FString::Printf(TEXT("%d learned  ·  %d matching  ·  %d shown"),Learned.Num(),Matches.Num(),Visible)));
-    for (int32 I=0;I<Visible;++I)
+        if (!CharacterSkillLastPage) return;
+        auto* Buttons=WidgetTree->ConstructWidget<UWrapBox>();
+        CharacterSkillRows->AddChildToVerticalBox(Buttons);
+        if (CharacterSkillPage>1) AddCompactAction(Buttons,TEXT("First"),TEXT("character/skills-first"));
+        if (CharacterSkillPage>0) AddCompactAction(Buttons,TEXT("Previous"),TEXT("character/skills-previous"));
+        if (CharacterSkillPage<CharacterSkillLastPage) AddCompactAction(Buttons,TEXT("Next"),TEXT("character/skills-next"));
+        if (CharacterSkillPage+1<CharacterSkillLastPage) AddCompactAction(Buttons,TEXT("Last"),TEXT("character/skills-last"));
+    };
+    Paging();
+    for (int32 I=First;I<First+Count;++I)
     {
-        const auto& Row=Matches[I];
-        auto* Card=WidgetTree->ConstructWidget<UBorder>(); Card->SetBrushColor(FLinearColor(.015,.018,.028,.97)); Card->SetPadding(FMargin(14,14));
+        const auto& Row=*Matches[I];
+        auto* Card=WidgetTree->ConstructWidget<UBorder>();
+        Card->SetBrushColor(FLinearColor(.015,.018,.028,.97)); Card->SetPadding(FMargin(14,14));
         auto* Lines=WidgetTree->ConstructWidget<UVerticalBox>(); Card->AddChild(Lines);
         CharacterSkillRows->AddChildToVerticalBox(Card)->SetPadding(FMargin(0,4));
         AddMessage(Lines,Row.Name,21,CharacterInk);
-        AddMessage(Lines,TechniqueState(Row.Skill.CurrentState),16,CharacterAccent);
+        AddMessage(Lines,Row.Explain(),16,CharacterAccent);
         if (!Row.Description.IsEmpty()) AddMessage(Lines,Row.Description,17,CharacterQuiet);
         TArray<FOGSkillProvenanceRecord> Provenance;
-        if (Store->ListSkillProvenance(CharacterSectionManifestation,Row.Skill.SkillId,Provenance,Error))
+        FString Error;
+        if (Core->GetWorldStore()==Data.Store && Data.Store->ListSkillProvenance(Data.Subject,Row.Id,Provenance,Error))
         {
             TArray<FString> Sources;
             for (const auto& Receipt:Provenance)
-                if (Receipt.OwnerEntityId==CharacterSectionManifestation && Receipt.SkillId==Row.Skill.SkillId &&
-                    Receipt.SourceWorldTick<=Core->GetCanonicalWorldTick())
+                if (Receipt.OwnerEntityId==Data.Subject && Receipt.SkillId==Row.Id &&
+                    Receipt.SourceKind!=TEXT("native_skill_selection") && Receipt.SourceWorldTick>=0 &&
+                    Receipt.SourceWorldTick<=Data.Tick)
                     Sources.AddUnique(SourceCaption(Receipt.SourceKind,Receipt.SourceContentOrEntityId));
             if (!Sources.IsEmpty()) AddMessage(Lines,TEXT("Learned through ")+FString::Join(Sources,TEXT("  ·  ")),16,CharacterQuiet);
         }
     }
-    if (Visible<Matches.Num()) AddAction(CharacterSkillRows,TEXT("SHOW MORE TECHNIQUES"),TEXT("character/skills-more"));
-    if (Matches.IsEmpty()) AddMessage(CharacterSkillRows,Learned.IsEmpty()?TEXT("No learned techniques are recorded yet."):TEXT("No techniques match these filters."),17,CharacterQuiet);
+    Paging();
+    if (Matches.IsEmpty()) AddMessage(CharacterSkillRows,Data.Rows.IsEmpty()?TEXT("No learned techniques are recorded yet."):
+        TEXT("No techniques match these filters."),17,CharacterQuiet);
+    if (!CharacterSkillQuery.IsEmpty() || !CharacterSkillState.IsNone())
+        AddAction(CharacterSkillRows,TEXT("CLEAR SEARCH AND FILTERS"),TEXT("character/skills-clear"));
     if (auto* Style=UOGReactiveUiSubsystem::Find(this)) Style->TrackTree(this);
 }
 
 void UOGGate12NativeRulerWidget::BuildCharacterComparison(UVerticalBox* Parent,
     const FOGRosterIdentityViewModel& Identity,const FOGRosterManifestationViewModel& Selected)
 {
-    if (!ComparedManifestation.IsValid() || ComparedManifestation==Selected.ManifestationId ||
-        !Identity.Manifestations.ContainsByPredicate([&](const auto& M){return M.ManifestationId==ComparedManifestation;})) return;
+    if (!ComparedManifestation.IsValid()) return;
+    const auto* Other=Identity.Manifestations.FindByPredicate([&](const auto& M){return M.ManifestationId==ComparedManifestation;});
     auto* Session=GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>();
     auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
     auto* Store=Core?Core->GetWorldStore():nullptr;
     FOGManifestationComparisonViewModel Comparison; FString Error;
-    if (!Session || !Store || !FOGUiViewModelService(*Store).BuildManifestationComparison(Session->BoundRulerId,
-        Selected.ManifestationId,ComparedManifestation,1,FOGResolvedStatsProjectionResolver(),Comparison,Error,Core->GetCanonicalWorldTick())) return;
+    ComparisonLastPage=0;
+    if (!Session || !Store || !Other || Other->ManifestationId==Selected.ManifestationId ||
+        Selected.OwningRulerId!=Session->BoundRulerId || Other->OwningRulerId!=Session->BoundRulerId ||
+        !FOGUiViewModelService(*Store).BuildManifestationComparison(Session->BoundRulerId,
+            Selected.ManifestationId,ComparedManifestation,1,FOGResolvedStatsProjectionResolver(),Comparison,Error,Core->GetCanonicalWorldTick()) ||
+        Comparison.Left.ManifestationId!=Selected.ManifestationId || Comparison.Right.ManifestationId!=ComparedManifestation ||
+        Comparison.Left.IdentityId!=Identity.IdentityId || Comparison.Right.IdentityId!=Identity.IdentityId)
+    {
+        AddMessage(Parent,TEXT("These Manifestations can no longer be compared. Return to your roster and choose them again."),17,CharacterQuiet);
+        AddAction(Parent,TEXT("CLOSE COMPARISON"),TEXT("character/compare-clear"));
+        return;
+    }
     AddMessage(Parent,TEXT("COMPARE MANIFESTATIONS"),22,CharacterAccent);
     auto* Columns=WidgetTree->ConstructWidget<UHorizontalBox>(); Parent->AddChildToVerticalBox(Columns);
+    PageSectionAnchor=Columns;
     const FOGManifestationDetailViewModel* Values[]={&Comparison.Left,&Comparison.Right};
     for (const auto* Value:Values)
     {
@@ -524,31 +697,105 @@ void UOGGate12NativeRulerWidget::BuildCharacterComparison(UVerticalBox* Parent,
                 AddMessage(Side,ContentCaption(TEXT("affinity"),Item->AffinityMilestoneId,TEXT("Affinity recorded")),15,CharacterQuiet);
         }
     }
-    TArray<FOGEntitySkillRecord> LeftSkills,RightSkills;
-    if (Store->ListEntitySkills(Selected.ManifestationId,LeftSkills,Error) &&
-        Store->ListEntitySkills(ComparedManifestation,RightSkills,Error))
+    // Differences are a union of witnessed rows, not a catalogue walk:
+    // comparing two copies must not reveal unexplored branches of either.
+    struct FDifference
     {
-        AddMessage(Parent,TEXT("TECHNIQUE DIFFERENCES"),20,CharacterAccent);
-        TMap<FOGContentId,FName> Left,Right;
-        for (const auto& Skill:LeftSkills) Left.Add(Skill.SkillId,Skill.CurrentState);
-        for (const auto& Skill:RightSkills) Right.Add(Skill.SkillId,Skill.CurrentState);
-        TArray<FOGContentId> Ids;
-        Left.GetKeys(Ids); for (const auto& Entry:Right) Ids.AddUnique(Entry.Key);
-        Ids.Sort([](const auto& A,const auto& B){return TechniqueCaption(A).Compare(TechniqueCaption(B),ESearchCase::IgnoreCase)<0;});
-        int32 Differences=0;
-        for (const auto& Id:Ids)
+        int32 Group=0;
+        FString Key,Name;
+        FString Sides[2];
+    };
+    TArray<FDifference> Changes;
+    TMap<FString,int32> ByKey;
+    auto Record=[&](int32 Side,int32 Group,const FString& Key,const FString& Name,const FString& State)
+    {
+        int32& Index=ByKey.FindOrAdd(Key,INDEX_NONE);
+        if (Index==INDEX_NONE)
         {
-            const auto* A=Left.Find(Id); const auto* B=Right.Find(Id);
-            if (A && B && *A==*B) continue;
-            if (++Differences>24) continue; // bounded presentation, not a learned-skill limit
-            AddMessage(Parent,TechniqueCaption(Id),17,CharacterInk);
-            AddMessage(Parent,(A?TechniqueState(*A):FString(TEXT("Not learned")))+TEXT("     /     ")+
-                (B?TechniqueState(*B):FString(TEXT("Not learned"))),16,CharacterQuiet);
+            Index=Changes.AddDefaulted();
+            Changes[Index].Group=Group; Changes[Index].Key=Key; Changes[Index].Name=Name;
         }
-        if (!Differences) AddMessage(Parent,TEXT("No difference in recorded technique states."),16,CharacterQuiet);
-        else if (Differences>24) AddMessage(Parent,FString::Printf(TEXT("Showing 24 of %d differences. Full learned techniques remain in each skill screen."),Differences),16,CharacterQuiet);
+        Changes[Index].Sides[Side]=State;
+    };
+    const int64 Tick=Core->GetCanonicalWorldTick();
+    for (int32 Side=0;Side<2;++Side)
+    {
+        for (const auto& Form:Values[Side]->Forms)
+            if (Form.FormId.IsValid() && Form.UnlockedWorldTick>=0 && Form.UnlockedWorldTick<=Tick &&
+                (Form.State==TEXT("unlocked") || Form.State==TEXT("active")))
+                Record(Side,0,TEXT("form:")+Form.FormId.ToString(),
+                    ContentCaption(TEXT("form"),Form.FormId,TEXT("Known form")),TechniqueState(Form.State));
+        for (const auto& Node:Values[Side]->RouteNodes)
+            if (Node.RouteId.IsValid() && Node.NodeId.IsValid() && (Node.bEntered || Node.bCompleted))
+            {
+                const FString Route=Node.RouteId.ToString();
+                Record(Side,1,FString::Printf(TEXT("path:%d:"),Route.Len())+Route+Node.NodeId.ToString(),
+                    ContentCaption(TEXT("route_node"),Node.NodeId,TEXT("Known development path")),
+                    Node.bCompleted?TEXT("Completed"):TEXT("In progress"));
+            }
     }
-    else AddMessage(Parent,TEXT("Technique comparison is currently unavailable."),16,CharacterQuiet);
+    FOGCharacterTechniqueIndex Skills[2];
+    const bool bTechniques=Skills[0].Read(*Core,Session->BoundRulerId,Identity.IdentityId,Selected.ManifestationId,Selected.ActiveVersionId) &&
+        Skills[1].Read(*Core,Session->BoundRulerId,Identity.IdentityId,Other->ManifestationId,Other->ActiveVersionId) &&
+        Skills[0].Stamp==Skills[1].Stamp && Skills[0].Revision==Skills[1].Revision && Skills[0].Tick==Tick && Skills[1].Tick==Tick;
+    bool bIncomplete=!bTechniques;
+    if (bTechniques)
+        for (int32 Side=0;Side<2;++Side)
+            for (const auto& Skill:Skills[Side].Rows)
+            {
+                if (Skill.State.IsNone()) bIncomplete=true;
+                Record(Side,2,TEXT("skill:")+Skill.Id.ToString(),Skill.Name,Skill.Explain());
+            }
+    Changes.RemoveAll([](const FDifference& Change){return Change.Sides[0]==Change.Sides[1];});
+    Changes.Sort([](const FDifference& A,const FDifference& B)
+    {
+        if (A.Group!=B.Group) return A.Group<B.Group;
+        const int32 Result=A.Name.Compare(B.Name,ESearchCase::IgnoreCase);
+        return Result!=0?Result<0:A.Key<B.Key;
+    });
+    auto* Differences=WidgetTree->ConstructWidget<UVerticalBox>();
+    Parent->AddChildToVerticalBox(Differences)->SetPadding(FMargin(0,12));
+    constexpr int32 PageSize=12;
+    ComparisonLastPage=Changes.IsEmpty()?0:(Changes.Num()-1)/PageSize;
+    ComparisonPage=FMath::Clamp(ComparisonPage,0,ComparisonLastPage);
+    if (ComparisonPage>0) PageSectionAnchor=Differences;
+    if (bIncomplete) AddMessage(Differences,TEXT("Some technique states are unavailable. Only recorded differences are shown."),16,CharacterQuiet);
+    if (Changes.IsEmpty() && !bIncomplete)
+        AddMessage(Differences,TEXT("No differences in known forms, paths or learned technique states."),17,CharacterQuiet);
+    const int32 First=ComparisonPage*PageSize;
+    const int32 Count=FMath::Min(PageSize,Changes.Num()-First);
+    if (Count)
+    {
+        AddMessage(Differences,FString::Printf(TEXT("DIFFERENCES  ·  %d–%d of %d"),First+1,First+Count,Changes.Num()),20,CharacterAccent);
+        auto* Headings=WidgetTree->ConstructWidget<UHorizontalBox>();
+        Differences->AddChildToVerticalBox(Headings);
+        for (const auto* Value:Values)
+        {
+            auto* Side=WidgetTree->ConstructWidget<UVerticalBox>();
+            Headings->AddChildToHorizontalBox(Side)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+            AddMessage(Side,ManifestationCaption(Identity,Value->ManifestationId),18,CharacterAccent);
+        }
+    }
+    for (int32 Index=First;Index<First+Count;++Index)
+    {
+        const auto& Change=Changes[Index];
+        const TCHAR* Group=Change.Group==0?TEXT("Form"):Change.Group==1?TEXT("Path"):TEXT("Technique");
+        AddMessage(Differences,FString(Group)+TEXT("  ·  ")+Change.Name,17,CharacterInk);
+        auto* Row=WidgetTree->ConstructWidget<UHorizontalBox>(); Differences->AddChildToVerticalBox(Row);
+        for (const auto& State:Change.Sides)
+        {
+            auto* Side=WidgetTree->ConstructWidget<UVerticalBox>();
+            auto* Slot=Row->AddChildToHorizontalBox(Side);
+            Slot->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); Slot->SetPadding(FMargin(6,4));
+            AddMessage(Side,State.IsEmpty()?FString(Change.Group==2?TEXT("Not learned"):TEXT("Not recorded")):State,16,CharacterQuiet);
+        }
+    }
+    if (ComparisonLastPage>0)
+    {
+        auto* Paging=WidgetTree->ConstructWidget<UWrapBox>(); Differences->AddChildToVerticalBox(Paging);
+        if (ComparisonPage>0) AddCompactAction(Paging,TEXT("Previous"),TEXT("character/comparison-previous"));
+        if (ComparisonPage<ComparisonLastPage) AddCompactAction(Paging,TEXT("Next"),TEXT("character/comparison-next"));
+    }
     AddAction(Parent,TEXT("CLOSE COMPARISON"),TEXT("character/compare-clear"));
 }
 
@@ -618,19 +865,45 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
             return true;
         }
     }
-    else if (Action==TEXT("character/skills-more"))
-    { CharacterSkillVisibleCount=static_cast<int32>(FMath::Min<int64>(MAX_int32,static_cast<int64>(CharacterSkillVisibleCount)+24)); BuildCharacterSkillRows(); return true; }
-    else if (Action==TEXT("character/skill-state"))
+    else if (Action.StartsWith(TEXT("character/skills-")) || Action==TEXT("character/skill-state"))
     {
-        const auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
-        auto* Store=Core?Core->GetWorldStore():nullptr;
-        TArray<FOGEntitySkillRecord> Skills; TArray<FName> States; FString Error;
-        if (Store && Store->ListEntitySkills(CharacterSectionManifestation,Skills,Error))
-            for (const auto& Skill:Skills) if (!Skill.CurrentState.IsNone()) States.AddUnique(Skill.CurrentState);
-        States.Sort(FNameLexicalLess());
-        const int32 Index=States.IndexOfByKey(CharacterSkillState)+1;
-        CharacterSkillState=States.IsValidIndex(Index)?States[Index]:NAME_None;
-        CharacterSkillVisibleCount=24;
+        if (CharacterSection!=1 || !CharacterSkillRows || !CharacterSkillSummary || !CharacterSkillIndex ||
+            CharacterSkillSearchDelay>0.f || CharacterSkillIndex->Subject!=ViewedManifestation(Identity) ||
+            CharacterSkillIndex->Actor!=Session->BoundRulerId || CharacterSkillIndex->Version!=DisplayedDetailVersion) return true;
+        if (Action==TEXT("character/skill-state") || Action==TEXT("character/skills-clear"))
+        {
+            const auto& States=CharacterSkillIndex->States;
+            const int32 Next=States.IndexOfByKey(CharacterSkillState)+1;
+            if (Action==TEXT("character/skills-clear"))
+            { CharacterSkillState=NAME_None; CharacterSkillQuery.Reset(); }
+            else CharacterSkillState=States.IsValidIndex(Next)?States[Next]:NAME_None;
+            CharacterSkillPage=0;
+            BuildCurrentPage();
+        }
+        else
+        {
+            int32 Next=CharacterSkillPage;
+            if (Action==TEXT("character/skills-first")) Next=0;
+            else if (Action==TEXT("character/skills-last")) Next=CharacterSkillLastPage;
+            else if (Action==TEXT("character/skills-previous")) --Next;
+            else if (Action==TEXT("character/skills-next")) ++Next;
+            if (Next<0 || Next==CharacterSkillPage || Next>CharacterSkillLastPage) return true;
+            CharacterSkillPage=Next;
+            BuildCharacterSkillRows();
+            CurrentPageKey=NavigationKey();
+            if (PageScroll) PageScroll->ScrollWidgetIntoView(CharacterSkillSummary,false,EDescendantScrollDestination::TopOrLeft,8.f);
+            if (auto* Player=GetOwningPlayer()) SetUserFocus(Player);
+        }
+        return true;
+    }
+    else if (Action==TEXT("character/comparison-previous") || Action==TEXT("character/comparison-next"))
+    {
+        if (CharacterSection!=5 || !ComparedManifestation.IsValid()) return true;
+        const int32 Next=ComparisonPage+(Action==TEXT("character/comparison-next")?1:-1);
+        if (Next<0 || Next>ComparisonLastPage) return true;
+        ComparisonPage=Next;
+        PageScrollOffsets.Remove(NavigationKey());
+        PageScrollRecency.RemoveSingle(NavigationKey());
     }
     else if (Action.StartsWith(TEXT("character/compare/")) || Action.StartsWith(TEXT("character/lock/")))
     {
@@ -639,14 +912,15 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
         if (!FGuid::Parse(Action.Mid(Lock?15:18),Guid)) return true;
         const FOGEntityId Id(Guid);
         const auto* Copy=Identity.Manifestations.FindByPredicate([&](const auto& M){return M.ManifestationId==Id;});
-        if (!Copy) return true;
+        if (!Copy || Copy->OwningRulerId!=Session->BoundRulerId) return true;
         if (Lock)
         {
             FString Error;
             if (!Session->SetOwnedManifestationFlag(Identity.IdentityId,Id,TEXT("locked"),!Copy->bLocked,Error)) LastUiError=Error;
             else if (!Error.IsEmpty()) UE_LOG(LogTemp,Warning,TEXT("Manifestation lock saved; refresh pending: %s"),*Error);
         }
-        else ComparedManifestation=Id;
+        else if (Copy->OwningRulerId==Session->BoundRulerId && Id!=ViewedManifestation(Identity))
+        { ComparedManifestation=Id; ComparisonPage=ComparisonLastPage=0; }
     }
     else if (Action==TEXT("character/compare-clear")) ComparedManifestation=FOGEntityId();
     else if (Action==TEXT("character/history-next") && CharacterHistoryNext.EventId.IsValid())

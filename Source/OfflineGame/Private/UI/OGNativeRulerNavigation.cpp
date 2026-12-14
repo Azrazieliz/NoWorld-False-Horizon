@@ -39,6 +39,11 @@ void UOGGate12NativeRulerWidget::InvalidateRulerNavigation()
     InspectedManifestation={};
     ResetRosterView();
     ResetTechniqueReview();
+    CharacterSkillIndex.Reset();
+    CharacterSkillSearchField.Reset();
+    CharacterSkillSearchDelay=0.f;
+    CharacterSectionManifestation={};
+    ComparedManifestation={};
     RecordsSection=-1;
     ResetVersionChoices();
     LastUiError.Reset();
@@ -89,7 +94,13 @@ FString UOGGate12NativeRulerWidget::NavigationKey() const
             const auto& Identity=Session->OwnedRoster[OpenIdentityIndex];
             Key+=TEXT("/identity/")+Identity.IdentityId.ToString()+TEXT("/manifestation/")+
                 ViewedManifestation(Identity).ToString()+TEXT("/section/")+LexToString(CharacterSection);
-            if (CharacterSection==1) Key+=TechniquePageKey();
+            if (CharacterSection==1)
+            {
+                if (TechniqueSheet) Key+=TechniquePageKey();
+                else Key+=TEXT("/learned/")+LexToString(CharacterSkillPage)+TEXT("/")+CharacterSkillState.ToString();
+            }
+            if (CharacterSection==5 && ComparedManifestation.IsValid())
+                Key+=TEXT("/compare/")+ComparedManifestation.ToString()+TEXT("/")+LexToString(ComparisonPage);
             if (CharacterSection==4)
             {
                 Key+=TEXT("/forms/")+LexToString(VersionPage);
