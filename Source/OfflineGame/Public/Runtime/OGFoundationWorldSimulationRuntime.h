@@ -8,6 +8,23 @@ class UOGWorldSimulationDefinition;
 class FOGOptionalPackageHost;
 struct FOGCommittedCharacterConstitution;
 
+/** Read-only projection of an already issued Dispatch leg. Rebuilt at
+ * movement admission and checkpoint. No path or actor pointer is persisted. */
+struct OFFLINEGAME_API FOGDispatchNavigation
+{
+    FOGEntityId Order,Operation,Owner,Destination;
+    FOGContentId Action;
+    FString Fingerprint;
+    int64 Earliest=-1,LastObserved=-1;
+    bool bObservationPending=false;
+    bool Matches(const FOGDispatchNavigation& Other) const
+    {
+        return Order==Other.Order && Operation==Other.Operation && Owner==Other.Owner &&
+            Destination==Other.Destination && Action==Other.Action &&
+            Fingerprint==Other.Fingerprint && Earliest==Other.Earliest;
+    }
+};
+
 /** Read fence only. Canonical records remain in the shared Store. */
 struct OFFLINEGAME_API FOGFoundationWorldBodyState
 {
@@ -30,6 +47,7 @@ struct OFFLINEGAME_API FOGFoundationWorldBodyState
     bool bHasSchedule = false;
     FOGWorldDirectorScheduleRecord Schedule;
     FOGWorldPresenceRecord Destination;
+    FOGDispatchNavigation Passage;
 };
 
 /** Per-call adapter over existing presence and Director services.
@@ -62,6 +80,9 @@ public:
         const FOGFoundationWorldBodyState& Expected, const FVector& ActualLocalPosition,
         int64 Tick, bool& bChanged, FString& Error,const FOGWorldBodyKinematics* NativeMotion=nullptr);
 private:
+    friend class UOGWorldSimulationReceiver;
+    bool CheckpointWithAuthority(const UOGWorldSimulationDefinition&,const FOGFoundationWorldBodyState&,
+        const FVector&,int64,bool bArrived,bool bPassage,bool& bChanged,FString&);
     bool ReadCanonical(const UOGWorldSimulationDefinition&,const FOGEntityId&,int64,FOGFoundationWorldBodyState&,FString&) const;
     bool ReadMovementAuthority(const UOGWorldSimulationDefinition&,const FOGEntityId&,
         FOGCommittedCharacterConstitution&,FString&,int64 Tick,bool bWriteScope=false) const;

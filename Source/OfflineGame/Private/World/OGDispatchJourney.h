@@ -3,6 +3,7 @@
 
 class FJsonObject;
 class UOGWorldExplorationDefinition;
+struct FOGDispatchNavigation;
 
 /** Private, synchronous permit: never accepted on the public exploration
  * request, never reconstructed from user-provided flags. */
@@ -34,6 +35,8 @@ public:
     static bool Review(IOGWorldStore&,const FOGDispatchRecord&,int64 At,FOGDispatchReview&,FString& Error);
     static bool CheckOperation(IOGWorldStore&,const TSharedPtr<FJsonObject>& State,const FOGEntityId& Operation,
         int64 At,bool& Current,FString& Error);
+    static bool ReadNavigation(IOGWorldStore&,const FOGWorldPresenceRecord&,int64 At,
+        FOGDispatchNavigation& Out,FString& Error);
 private:
     static bool Board(IOGWorldStore&,const FOGDispatchRecord&,const TSharedPtr<FJsonObject>& Seat,
         const FOGEntityId& Cause,int64 At,bool Returning,FString& Blocked,FString& Error);

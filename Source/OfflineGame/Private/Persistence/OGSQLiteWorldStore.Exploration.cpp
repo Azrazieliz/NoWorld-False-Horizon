@@ -25,6 +25,9 @@ FString ContactWhere(bool Handoff)
 FString ContactBinding(bool Handoff)
 { return Handoff?ContactGuid(TEXT("native_handoff_location_id")):ContactField(TEXT("definition_id"))+TEXT(" COLLATE NOCASE"); }
 
+FString ActivePassageWhere()
+{ return ContactWhere(false)+TEXT(" AND ")+ContactField(TEXT("dispatch_id"))+TEXT(" IS NOT NULL"); }
+
 FString ConstructionWhere(bool Deferred)
 {
     return FString::Printf(TEXT("kind COLLATE NOCASE='world_construction_work' AND %s IN (%s)"),
@@ -56,7 +59,7 @@ bool SeekExplorationIds(sqlite3* Database,const FString& Sql,const FString& Acto
     };
     if (!Bind(1,After.IsValid()?After.ToString():FString()) ||
         sqlite3_bind_int64(Query,2,int64(Limit)+1)!=SQLITE_OK ||
-        (!Actor.IsEmpty() && (!Bind(3,Actor) || !Bind(4,Binding)))) return Fail();
+        (!Actor.IsEmpty() && !Bind(3,Actor)) || (!Binding.IsEmpty() && !Bind(4,Binding))) return Fail();
     for (;;)
     {
         const int Result=sqlite3_step(Query);
@@ -78,6 +81,9 @@ bool SeekExplorationIds(sqlite3* Database,const FString& Sql,const FString& Acto
 bool FOGSQLiteWorldStore::EnsureExplorationContactIndexes(FString& Error) const
 {
     const auto Actor=ContactGuid(TEXT("actor_id"));
+    if (!ExecuteSql(FString::Printf(
+        TEXT("CREATE INDEX IF NOT EXISTS idx_dispatch_passages ON entities(%s,id) WHERE %s;"),
+        *Actor,*ActivePassageWhere()),Error)) return false;
     for (const bool Handoff:{false,true})
         if (!ExecuteSql(FString::Printf(
             TEXT("CREATE INDEX IF NOT EXISTS idx_exploration_%s ON entities(%s,%s,id) WHERE %s;"),
@@ -123,4 +129,14 @@ bool FOGSQLiteWorldStore::ListActivityReservationIdsPage(const FOGEntityId& Afte
 {
     const auto Sql=FString::Printf(TEXT("SELECT id FROM entities WHERE %s AND id>?1 ORDER BY id LIMIT ?2;"),ActivityWhere());
     return SeekExplorationIds(Database,Sql,FString(),FString(),After,Limit,Out,Next,Error);
+}
+
+bool FOGSQLiteWorldStore::ListActiveDispatchPassages(const FOGEntityId& Actor,const FOGEntityId& After,int32 Limit,
+    TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+{
+    if (!Actor.IsValid())
+    { Out.Reset(); Next={}; Error=TEXT("An actual participant is required to find a Dispatch crossing."); return false; }
+    const auto Sql=FString::Printf(TEXT("SELECT id FROM entities WHERE %s AND %s IN (?3,'') AND id>?1 ORDER BY id LIMIT ?2;"),
+        *ActivePassageWhere(),*ContactGuid(TEXT("actor_id")));
+    return SeekExplorationIds(Database,Sql,Actor.ToString(),FString(),After,Limit,Out,Next,Error);
 }

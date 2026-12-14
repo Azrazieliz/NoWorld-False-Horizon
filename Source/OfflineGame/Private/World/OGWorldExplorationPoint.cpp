@@ -20,11 +20,19 @@ UOGWorldExplorationPoint::UOGWorldExplorationPoint()
 void UOGWorldExplorationPoint::BeginPlay()
 {
     Super::BeginPlay(); OnComponentBeginOverlap.AddDynamic(this,&ThisClass::Entered); OnComponentEndOverlap.AddDynamic(this,&ThisClass::Departed);
+    if (bArrivalPoint && bActivateOnOverlap && GetWorld())
+        if (auto* Registry=GetWorld()->GetSubsystem<UOGWorldSimulationBodyRegistry>()) Registry->RegisterArrival(*this);
     if (bActivateOnOverlap)
     {
         TArray<AActor*> Overlapping; GetOverlappingActors(Overlapping,APawn::StaticClass());
         for (auto* Actor:Overlapping) ActivateFor(Actor);
     }
+}
+void UOGWorldExplorationPoint::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (GetWorld())
+        if (auto* Registry=GetWorld()->GetSubsystem<UOGWorldSimulationBodyRegistry>()) Registry->ForgetArrival(*this);
+    Super::EndPlay(Reason);
 }
 void UOGWorldExplorationPoint::Entered(UPrimitiveComponent*,AActor* Actor,UPrimitiveComponent*,int32,bool,const FHitResult&)
 {
@@ -56,7 +64,8 @@ void UOGWorldExplorationPoint::Departed(UPrimitiveComponent*,AActor* Actor,UPrim
 bool UOGWorldExplorationPoint::ActivateFor(AActor* Participant)
 { return ActivateNative(Participant,nullptr); }
 
-bool UOGWorldExplorationPoint::ActivateNative(AActor* Participant,const FOGEntityId* PresentedOperation)
+bool UOGWorldExplorationPoint::ActivateNative(AActor* Participant,const FOGEntityId* PresentedOperation,
+    const FOGEntityId* DispatchOwner)
 {
     auto* World=GetWorld(); auto* Game=World?World->GetGameInstance():nullptr;
     auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -72,6 +81,10 @@ bool UOGWorldExplorationPoint::ActivateNative(AActor* Participant,const FOGEntit
         !Definition || !Receiver || !Receiver->IsBodyActive() || !Bodies || !Bodies->Owns(Receiver->BoundContext.EntityId,Receiver))
     { Status=TEXT("Exploration needs the actual admitted point and its overlapping canonical body."); return false; }
     const bool Generated=Landmark.Site.IsValid();
+    // AI path following can enter a box before its final measured checkpoint.
+    // Its owning receiver will rejoin the paid ticket from stationary contact.
+    if (!DispatchOwner && bArrivalPoint && Receiver->bHasAccepted && Receiver->Accepted.Passage.Operation.IsValid() &&
+        Receiver->Accepted.Passage.Action==DefinitionId) return false;
     if (Generated && (!Construction.IsValid() || !Construction->OwnsLandmark(*this,true) ||
         !Construction->Source->ValidateResidency(Status) || LandmarkAction.Get()!=Definition ||
         (!bActivateOnOverlap && !PresentedOperation)))
@@ -89,6 +102,15 @@ bool UOGWorldExplorationPoint::ActivateNative(AActor* Participant,const FOGEntit
     const int64 Tick=Core->GetCanonicalWorldTick();
     if (!FOGCharacterWorldStateService(*Core->GetWorldStore()).ReadIndividual(Actor,Tick,Individual,Status) || !Individual.bAvailable) return false;
     FOGEntityId Owner=Individual.ContractRulerId.IsValid()?Individual.ContractRulerId:Actor;
+    if (DispatchOwner)
+    {
+        bool Permitted=false;
+        if (!PresentedOperation || !PresentedOperation->IsValid() || !bActivateOnOverlap || !bArrivalPoint ||
+            Generated || Receiver->IsControlledPresence() ||
+            !FOGCharacterWorldStateService(*Core->GetWorldStore()).CanCommandIndividual(*DispatchOwner,Actor,Tick,NAME_None,Permitted,Status) ||
+            !Permitted) return false;
+        Owner=*DispatchOwner;
+    }
     if (const auto* Pawn=Cast<APawn>(Participant); Pawn && Pawn->IsPlayerControlled())
     {
         const auto* Session=Game->GetSubsystem<UOGGate12RulerSessionSubsystem>();

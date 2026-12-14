@@ -240,6 +240,8 @@ public:
         const FOGEntityId&,const FOGEntityId&,int32,TArray<TPair<FOGEntityId,FString>>&,FOGEntityId&,FString&) const override;
     virtual bool ListExplorationContactsPage(const FOGEntityId&,const FOGContentId&,const FOGEntityId&,
         const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
+    virtual bool ListActiveDispatchPassages(const FOGEntityId&,const FOGEntityId&,int32,
+        TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool ListActivityReservationIdsPage(const FOGEntityId&,int32,
         TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool ListConstructionWorkPage(bool,const FOGEntityId&,int32,

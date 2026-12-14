@@ -422,6 +422,11 @@ public:
         const FOGEntityId& HandoffLocation,const FOGEntityId& After,int32 Limit,
         TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
     { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover physical exploration contacts."); return false; }
+    /** Internal NPC approach seek. No navigation or knowledge authority.
+     * Rejoin the active actor, tickets and parent Dispatch before moving. */
+    virtual bool ListActiveDispatchPassages(const FOGEntityId& Actor,const FOGEntityId& After,int32 Limit,
+        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+    { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover active Dispatch crossings."); return false; }
     /** Candidate reservation rows, not autonomous histories or an assertion
      * about which individual is able to move. Actual actor and bool rejoined. */
     virtual bool ListActivityReservationIdsPage(const FOGEntityId& After,int32 Limit,

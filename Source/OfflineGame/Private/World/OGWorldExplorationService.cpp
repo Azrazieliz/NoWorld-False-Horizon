@@ -510,6 +510,15 @@ bool FOGWorldExplorationService::Advance(const FOGEntityId& Operation,int64 At,b
     FOGStrategicRuleContext C; const FOGWorldExplorationOutcome* Selected=nullptr; bool Interrupted=false;
     if (!ExplorationContext(Store,*D,Operation,State,At,Offline,C,Error,Host) || !SelectExploration(Store,*D,C,Selected,Interrupted,Error)) return false;
     bool Applied=false;
+    if (C.Bindings.Contains(TEXT("dispatch")))
+    {
+        // An actual loaded pawn can temporarily require navigation even
+        // though this authored action supports off-screen travel. Remember
+        // that reason, not a fabricated observation or an extra timer.
+        if (!D->bRequiresNativeWitness && !Interrupted && !C.Facts->GetBoolField(TEXT("dispatch_body_ready")))
+            State->SetBoolField(TEXT("waiting_for_dispatch_body"),true);
+        else State->RemoveField(TEXT("waiting_for_dispatch_body"));
+    }
     if (!Selected)
     {
         int64 Limit=-1; if (!Tick(State,TEXT("deadline_tick"),Limit,Error)) return false;
@@ -681,6 +690,23 @@ bool FOGWorldExplorationService::RefreshDeadline(const FOGEntityId& Operation,in
             else if (Duration==0) Projected=Due==Start?Start:INDEX_NONE;
         }
         if (Limit>=0 && (Projected<0 || Limit<Projected)) Projected=Limit;
+    }
+    if (State->HasField(TEXT("waiting_for_dispatch_body")) && !State->HasField(TEXT("native_completion_pending")) &&
+        Status==TEXT("waiting") && Id(State,TEXT("dispatch_id")).IsValid() && (Projected<0 || Projected>At))
+    {
+        bool Present=false; FOGWorldPresenceRecord Presence;
+        const auto Actor=Id(State,TEXT("actor_id"));
+        if (!Store.TryReadWorldPresence(Actor,Present,Presence,Error)) return false;
+        if (!Present || (Presence.UpdatedWorldTick<=At && (Presence.LocationId!=Location ||
+            UOGWorldSimulationBodyRegistry::CanCrossForDispatch(Store,Actor,Presence,
+                Id(State,TEXT("destination_location_id")),nullptr))))
+        {
+            Projected=FMath::Max(At,Earliest);
+            if (Limit>=0) Projected=FMath::Min(Projected,Limit);
+            // Retain this exact revised deadline across another discovery pass.
+            ExplorationTimer(State,Projected,0,false,Projected);
+            State->RemoveField(TEXT("waiting_for_dispatch_body")); Changed=true;
+        }
     }
     Changed|=Projected!=Due;
     if (!Changed) return true;

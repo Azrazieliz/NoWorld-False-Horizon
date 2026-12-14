@@ -1,6 +1,7 @@
 #include "Runtime/OGFoundationWorldSimulationRuntime.h"
 #include "Characters/OGCharacterConstitution.h"
 #include "World/OGWorldSimulationReceiver.h"
+#include "World/OGDispatchJourney.h"
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
 #include "World/OGSharedWorldStateService.h"
 #include "World/OGWorldDirectorService.h"
@@ -78,7 +79,7 @@ bool FOGFoundationWorldSimulationRuntime::SameAuthority(
         A.ControlledManifestation.IdentityId == B.ControlledManifestation.IdentityId &&
         A.ControlledManifestation.ActiveVersionId == B.ControlledManifestation.ActiveVersionId &&
         A.ControlledManifestation.LifecycleState == B.ControlledManifestation.LifecycleState)) &&
-        SamePresence(A.Presence, B.Presence) && A.bAvailable == B.bAvailable &&
+        SamePresence(A.Presence, B.Presence) && A.bAvailable == B.bAvailable && A.Passage.Matches(B.Passage) &&
         A.bHasKinematics==B.bHasKinematics && (!A.bHasKinematics || A.Kinematics.Equals(B.Kinematics)) &&
         A.MovementProfileId == B.MovementProfileId && A.MovementDefinitionId == B.MovementDefinitionId &&
         A.bAbsent == B.bAbsent && A.bHasSchedule == B.bHasSchedule &&
@@ -186,11 +187,20 @@ bool FOGFoundationWorldSimulationRuntime::ReadCanonical(const UOGWorldSimulation
         Out = MoveTemp(State); return true;
     }
     const FString Field = D.ScheduleIdField.ToString();
-    if (!Json->HasField(Field)) { Out = MoveTemp(State); return true; }
+    const auto WithoutSchedule=[&]()
+    {
+        // An authored AI schedule, including a malformed one, is never
+        // displaced by the Dispatch. Only its genuinely free slot can move.
+        if (D.bFollowDispatchPassages && State.bAvailable &&
+            !FOGDispatchJourney::ReadNavigation(Store,State.Presence,Tick,State.Passage,Error)) return false;
+        Out=MoveTemp(State);
+        return true;
+    };
+    if (!Json->HasField(Field)) return WithoutSchedule();
     FString ScheduleText;
     if (!Json->TryGetStringField(Field, ScheduleText))
         return FailFoundationWorldSimulation(Error, TEXT("Canonical schedule selector must be an exact persisted schedule ID string."));
-    if (ScheduleText.IsEmpty()) { Out = MoveTemp(State); return true; }
+    if (ScheduleText.IsEmpty()) return WithoutSchedule();
     FGuid Guid;
     if (!FGuid::Parse(ScheduleText, Guid) || !Guid.IsValid())
         return FailFoundationWorldSimulation(Error, TEXT("Canonical schedule selector contains an invalid ID."));
@@ -266,6 +276,13 @@ bool FOGFoundationWorldSimulationRuntime::Checkpoint(const UOGWorldSimulationDef
     const FOGFoundationWorldBodyState& Expected, const FVector& Actual, int64 Tick,
     bool bArrived, bool& bChanged, FString& Error)
 {
+    return CheckpointWithAuthority(D,Expected,Actual,Tick,bArrived,false,bChanged,Error);
+}
+
+bool FOGFoundationWorldSimulationRuntime::CheckpointWithAuthority(const UOGWorldSimulationDefinition& D,
+    const FOGFoundationWorldBodyState& Expected,const FVector& Actual,int64 Tick,
+    bool bArrived,bool bPassage,bool& bChanged,FString& Error)
+{
     bChanged = false; Error.Reset();
     if (D.bControlledPresence) return FailFoundationWorldSimulation(Error, TEXT("Controlled presence cannot checkpoint AI movement or arrival."));
     if (Actual.ContainsNaN()) return FailFoundationWorldSimulation(Error, TEXT("Actual body position must be finite."));
@@ -283,8 +300,10 @@ bool FOGFoundationWorldSimulationRuntime::Checkpoint(const UOGWorldSimulationDef
         return Transaction.Commit(Error);
     if (!bPermitted) { Error = MovementError; return false; }
     if (!CheckTransactionalMovementAuthority(D, Proof, Current, Error, Tick)) return false;
-    if (!SameAuthority(Current, Expected) || !Current.bAvailable || !Current.bHasSchedule ||
-        Current.Schedule.Status != TEXT("active") || Tick < Current.Schedule.ScheduledStartWorldTick)
+    const bool Authorized=bPassage ?
+        D.bFollowDispatchPassages && !bArrived && !Current.bHasSchedule && Current.Passage.Operation.IsValid() :
+        Current.bHasSchedule && Current.Schedule.Status==TEXT("active") && Tick>=Current.Schedule.ScheduledStartWorldTick;
+    if (!SameAuthority(Current, Expected) || !Current.bAvailable || !Authorized)
         return FailFoundationWorldSimulation(Error, TEXT("Obsolete or unavailable World body cannot overwrite canonical presence or activity."));
     if (bArrived && FVector::Dist(Actual, Current.Destination.LocalPosition) > D.AcceptanceRadiusCm)
         return FailFoundationWorldSimulation(Error, TEXT("Path result did not physically reach the authored destination."));
@@ -300,7 +319,14 @@ bool FOGFoundationWorldSimulationRuntime::Checkpoint(const UOGWorldSimulationDef
         if (!Store.UpsertEntity(Current.EntityId, Current.EntityKind, Tick, Text, Error)) return false;
     }
     auto Payload = MakeShared<FJsonObject>();
-    Payload->SetStringField(TEXT("schedule_id"), Current.Schedule.ScheduleId.ToString());
+    if (bPassage)
+    {
+        // The path follower checkpoints distance traveled in the origin
+        // frame, never arrival, rewards, elapsed travel or a Director result.
+        Payload->SetStringField(TEXT("operation_id"),Current.Passage.Operation.ToString());
+        Payload->SetStringField(TEXT("dispatch_id"),Current.Passage.Order.ToString());
+    }
+    else Payload->SetStringField(TEXT("schedule_id"), Current.Schedule.ScheduleId.ToString());
     Payload->SetStringField(TEXT("definition_id"), D.DefinitionId.ToString());
     Payload->SetStringField(TEXT("location_id"), Presence.LocationId.ToString());
     Payload->SetNumberField(TEXT("local_x"), Actual.X); Payload->SetNumberField(TEXT("local_y"), Actual.Y);
@@ -308,7 +334,9 @@ bool FOGFoundationWorldSimulationRuntime::Checkpoint(const UOGWorldSimulationDef
     FString Text; FJsonSerializer::Serialize(Payload, TJsonWriterFactory<>::Create(&Text));
     FOGWorldEvent Event; Event.EventId = FOGEntityId::NewId(); Event.WorldTick = Tick;
     Event.EventType = bArrived ? ArrivalEventType() : FName(TEXT("world.simulation.presence_checkpointed"));
-    Event.PrimaryEntity = Current.EntityId; Event.RelatedEntities.Add(Current.Schedule.ScheduleId);
+    Event.PrimaryEntity = Current.EntityId;
+    if (bPassage) Event.RelatedEntities={Current.Passage.Order,Current.Passage.Operation};
+    else Event.RelatedEntities.Add(Current.Schedule.ScheduleId);
     Event.PayloadJson = Text; Event.bChronicleEligible = bArrived;
     if (!Store.AppendWorldEvent(Event, Error) ||
         (bArrived && !FOGWorldDirectorService(Store).CompleteScheduleWithAuthority(

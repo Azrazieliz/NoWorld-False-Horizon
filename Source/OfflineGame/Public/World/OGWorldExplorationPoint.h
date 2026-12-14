@@ -30,8 +30,10 @@ public:
     UFUNCTION(BlueprintCallable,Category="Exploration") bool ActivateFor(AActor* Participant);
 protected:
     virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 private:
     friend class AOGWorldPrototypeCharacter;
+    friend class UOGWorldSimulationReceiver;
     friend class UOGWorldConstructionComponent;
     TWeakObjectPtr<UOGWorldConstructionComponent> Construction;
     TWeakObjectPtr<UOGWorldLandmarkDefinition> LandmarkAction;
@@ -50,7 +52,7 @@ private:
     uint64 ContactRevision=0;
     FString DescribeManualFocus(FOGExplorationFocus& Out) const;
     bool DescribeApproach(FOGExplorationFocus& Out) const;
-    bool ActivateNative(AActor* Participant,const FOGEntityId* PresentedOperation);
+    bool ActivateNative(AActor* Participant,const FOGEntityId* PresentedOperation,const FOGEntityId* DispatchOwner=nullptr);
     void UseManualFocus(AActor* Participant,const FOGExplorationFocus& Focus,FString& Feedback);
     UFUNCTION() void Entered(UPrimitiveComponent*,AActor*,UPrimitiveComponent*,int32,bool,const FHitResult&);
     UFUNCTION() void Departed(UPrimitiveComponent*,AActor*,UPrimitiveComponent*,int32);

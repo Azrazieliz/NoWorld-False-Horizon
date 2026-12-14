@@ -2,6 +2,9 @@
 
 #include "Misc/SecureHash.h"
 #include "Events/OGWorldEvent.h"
+#include "Runtime/OGFoundationWorldSimulationRuntime.h"
+#include "World/OGCharacterWorldStateService.h"
+#include "World/OGWorldSurface.h"
 #include "World/OGWorldDirectorService.h"
 #include "OGDispatchAuthored.h"
 #include "OGMilitaryLogisticsInternal.h"
@@ -154,7 +157,23 @@ bool Passage(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FItinerar
         !Out.State->TryGetStringField(TEXT("native_handoff_status"),Handoff))
         return Fail(Error,TEXT("The journey lost its destination handoff."));
     Out.bArrived=true; Out.Arrival=Event.WorldTick; Out.bPresent&=Presence.UpdatedWorldTick>=Event.WorldTick;
-    Out.bPlaced=Handoff==TEXT("placed"); Out.bBlocked=Handoff==TEXT("blocked");
+    if (Handoff!=TEXT("pending"))
+    {
+        FOGWorldEvent Placement; TSharedPtr<FJsonObject> Observed; int64 ObservedAt=0;
+        const auto Proof=Id(Out.State,TEXT("native_handoff_receipt_id"));
+        if (!Store.TryReadWorldEvent(Proof,Found,Placement,Error)) return false;
+        if (!Found || Placement.EventId!=Proof || Placement.EventType!=TEXT("world.exploration_native_handoff") ||
+            Placement.PrimaryEntity!=Order.OwnerEntityId || !Placement.RelatedEntities.Contains(Out.Actor) ||
+            !Placement.RelatedEntities.Contains(Order.DispatchId) || !Placement.RelatedEntities.Contains(Out.Operation) ||
+            !Placement.RelatedEntities.Contains(To) || !Tick(Out.State,TEXT("native_handoff_tick"),ObservedAt,Error) ||
+            ObservedAt!=Placement.WorldTick || ObservedAt<Event.WorldTick ||
+            !Parse(Placement.PayloadJson,Observed,Error) || Id(Observed,TEXT("cause_event_id"))!=Out.Receipt ||
+            Id(Observed,TEXT("operation_id"))!=Out.Operation || Id(Observed,TEXT("actor_id"))!=Out.Actor ||
+            Id(Observed,TEXT("location_id"))!=To || Id(Observed,TEXT("dispatch_id"))!=Order.DispatchId ||
+            Observed->GetStringField(TEXT("status"))!=Handoff || (Handoff!=TEXT("placed") && Handoff!=TEXT("blocked")))
+            return Fail(Error,TEXT("The crossing's physical placement does not match its actual handoff receipt."));
+        if (ObservedAt<=At) { Out.bPlaced=Handoff==TEXT("placed"); Out.bBlocked=Handoff==TEXT("blocked"); }
+    }
     return true;
 }
 
@@ -302,6 +321,62 @@ bool FOGDispatchJourney::AtObjective(IOGWorldStore& Store,const FOGDispatchRecor
         if (!Leg.bArrived || !Leg.bPresent || Leg.bBlocked) Present=false;
         else Arrivals.Add(Leg.Receipt);
     }
+    return true;
+}
+
+bool FOGDispatchJourney::ReadNavigation(IOGWorldStore& Store,const FOGWorldPresenceRecord& Presence,
+    int64 At,FOGDispatchNavigation& Out,FString& Error)
+{
+    using namespace OGJourney;
+    Out={};
+    FOGEntityId After;
+    do
+    {
+        TArray<FOGEntityId> Operations; FOGEntityId Next;
+        if (!Store.ListActiveDispatchPassages(Presence.EntityId,After,8,Operations,Next,Error)) return false;
+        for (const auto& Operation:Operations)
+        {
+            TSharedPtr<FJsonObject> State; int64 Created=0;
+            if (!Read(Store,Operation,TEXT("exploration_operation"),State,Created,Error)) return false;
+            if (Id(State,TEXT("actor_id"))!=Presence.EntityId || Id(State,TEXT("location_id"))!=Presence.LocationId ||
+                !Id(State,TEXT("dispatch_id")).IsValid() || Created>At) continue;
+            const auto Status=State->GetStringField(TEXT("status"));
+            if (Status!=TEXT("active") && Status!=TEXT("waiting")) continue;
+            bool Current=false,Allowed=false;
+            if (!CheckOperation(Store,State,Operation,At,Current,Error)) return false;
+            if (!Current) continue;
+            const auto Owner=Id(State,TEXT("owner_id"));
+            if (!FOGCharacterWorldStateService(Store).CanCommandIndividual(Owner,Presence.EntityId,At,NAME_None,Allowed,Error)) return false;
+            if (!Allowed) continue;
+            if (Out.Operation.IsValid()) return Fail(Error,TEXT("Multiple active Dispatch crossings claim this traveler."));
+            const auto Destination=Id(State,TEXT("destination_location_id"));
+            FOGWorldSiteGround From,To;
+            if (!FOGWorldSurfaceService::ReadSupportAt(Store,Presence.LocationId,At,From,Error) ||
+                !FOGWorldSurfaceService::ReadSupportAt(Store,Destination,At,To,Error)) return false;
+            if (!From.CanRealize() || !To.CanRealize()) continue;
+            FOGDispatchNavigation Navigation;
+            Navigation.Owner=Owner; Navigation.Order=Id(State,TEXT("dispatch_id")); Navigation.Operation=Operation;
+            Navigation.Action=FOGContentId(State->GetStringField(TEXT("definition_id"))); Navigation.Destination=Destination;
+            if (!Tick(State,TEXT("earliest_tick"),Navigation.Earliest,Error) ||
+                !State->TryGetStringField(TEXT("definition_fingerprint"),Navigation.Fingerprint)) return false;
+            if (State->HasField(TEXT("native_observed_tick")) &&
+                !Tick(State,TEXT("native_observed_tick"),Navigation.LastObserved,Error)) return false;
+            Navigation.bObservationPending=State->HasField(TEXT("native_completion_pending"));
+            auto* Library=UOGDefinitionLibrary::Get();
+            const auto* Definition=Library?Cast<UOGWorldExplorationDefinition>(Library->Resolve(
+                UOGWorldExplorationDefinition::SystemId(),Navigation.Action)):nullptr;
+            if (!Definition) continue;
+            FString Fingerprint;
+            if (!OGWorldLandmark::Fingerprint(*Definition,Fingerprint,Error)) return false;
+            if (Fingerprint!=Navigation.Fingerprint || Definition->OriginLocationId!=Presence.LocationId ||
+                Definition->DestinationLocationId!=Destination || Definition->ArrivalMovementContext!=Presence.MovementContext) continue;
+            Out=MoveTemp(Navigation);
+        }
+        if (Next.IsValid() && (Operations.IsEmpty() || Next!=Operations.Last() ||
+            (After.IsValid() && Next.ToString()<=After.ToString())))
+            return Fail(Error,TEXT("Active crossing discovery did not advance."));
+        After=Next;
+    } while (After.IsValid());
     return true;
 }
 

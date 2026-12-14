@@ -1,6 +1,7 @@
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGPackagedWorldSubsystem.h"
 #include "World/OGWorldExplorationService.h"
+#include "World/OGWorldExplorationPoint.h"
 #include "World/OGWorldModeInterfaces.h"
 #include "AIController.h"
 #include "Navigation/PathFollowingComponent.h"
@@ -105,7 +106,7 @@ bool UOGWorldSimulationDefinition::ValidateDefinition_Implementation(FString& Er
         return FailBody(Error, TEXT("World bodies require source-authored kind/state selectors, context and positive refresh/checkpoint cadence."));
     if (bControlledPresence)
     {
-        if (!ScheduleIdField.IsNone() || !ArrivalStateField.IsNone() || !ArrivalStateValue.IsEmpty() ||
+        if (bFollowDispatchPassages || !ScheduleIdField.IsNone() || !ArrivalStateField.IsNone() || !ArrivalStateValue.IsEmpty() ||
             AcceptanceRadiusCm != 0.f || !RequiredMovementCapabilities.IsEmpty())
             return FailBody(Error, TEXT("Controlled presence must omit AI schedule, arrival and acceptance-radius policy."));
     }
@@ -189,6 +190,41 @@ void UOGWorldSimulationBodyRegistry::Release(const FOGEntityId& Entity, const UO
     if (Owns(Entity, Receiver)) Bodies.Remove(Entity);
 }
 
+void UOGWorldSimulationBodyRegistry::RegisterArrival(UOGWorldExplorationPoint& Point)
+{
+    if (Point.GetWorld()==GetWorld() && Point.bArrivalPoint && Point.bActivateOnOverlap && Point.DefinitionId.IsValid())
+        ArrivalPoints.FindOrAdd(Point.DefinitionId).AddUnique(TWeakObjectPtr<UOGWorldExplorationPoint>(&Point));
+}
+
+void UOGWorldSimulationBodyRegistry::ForgetArrival(UOGWorldExplorationPoint& Point)
+{
+    if (auto* Values=ArrivalPoints.Find(Point.DefinitionId))
+    {
+        Values->RemoveAll([&](const auto& Value){return !Value.IsValid() || Value.Get()==&Point;});
+        if (Values->IsEmpty()) ArrivalPoints.Remove(Point.DefinitionId);
+    }
+}
+
+UOGWorldExplorationPoint* UOGWorldSimulationBodyRegistry::FindArrival(const FOGDispatchNavigation& Guide) const
+{
+    const auto* Candidates=ArrivalPoints.Find(Guide.Action);
+    auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    const auto* Packages=Game?Game->GetSubsystem<UOGPackagedWorldSubsystem>():nullptr;
+    if (!Packages || !Candidates) return nullptr;
+    UOGWorldExplorationPoint* Result=nullptr;
+    for (const auto& Candidate:*Candidates)
+    {
+        auto* Point=Candidate.Get();
+        if (!Point || !Point->IsRegistered() || Point->GetWorld()!=GetWorld() || !Point->bArrivalPoint ||
+            !Point->bActivateOnOverlap || !Point->GetGenerateOverlapEvents() || Point->DefinitionId!=Guide.Action ||
+            !Point->GetComponentTransform().IsValid() || !Point->GetScaledBoxExtent().IsFinite() ||
+            Point->GetScaledBoxExtent().GetMin()<=0 || !Packages->OwnsReadyActor(Point->GetOwner(),Guide.Destination)) continue;
+        if (Result) return nullptr; // Never choose between two live destinations by registration order.
+        Result=Point;
+    }
+    return Result;
+}
+
 void UOGWorldSimulationBodyRegistry::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
@@ -202,7 +238,7 @@ void UOGWorldSimulationBodyRegistry::Deinitialize()
     FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(DeactivateHandle);
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(BackgroundHandle);
     FWorldDelegates::OnWorldBeginTearDown.Remove(TearDownHandle);
-    Bodies.Reset(); Super::Deinitialize();
+    ArrivalPoints.Reset(); Bodies.Reset(); Super::Deinitialize();
 }
 void UOGWorldSimulationBodyRegistry::HandleSaveBoundary()
 {
@@ -450,6 +486,7 @@ void UOGWorldSimulationReceiver::HandleMoveCompleted(FAIRequestID RequestId, con
 }
 void UOGWorldSimulationReceiver::StopOwnedMove()
 {
+    PassagePoint.Reset(); PassagePointTransform=FTransform::Identity;
     const uint32 Request = MoveRequestId; MoveRequestId = 0; CompletedMoveRequestId = 0; bArrivalPending = false;
     if (auto* AI = MoveController.Get())
     {
@@ -506,9 +543,16 @@ bool UOGWorldSimulationReceiver::SavePhysicalCheckpoint(bool Arrived, FString& E
     TStrongObjectPtr<UOGWorldSimulationDefinition> Definition(Prepared.Get());
     TWeakObjectPtr<UOGWorldSimulationBodyRegistry> RegistryProof(Registry);
     bool Changed = false; FOGFoundationWorldSimulationRuntime Runtime(*Store, Core->GetOptionalPackageHost());
-    if (!Runtime.Checkpoint(*Definition, Accepted,
-        AcceptedNpcFrameTransform.InverseTransformPosition(Pawn->GetActorLocation()),
-        Tick, Arrived, Changed, Error)) return false;
+    const bool Passage=Accepted.Passage.Operation.IsValid();
+    if (Passage && (!PassagePoint.IsValid() || Registry->FindArrival(Accepted.Passage)!=PassagePoint.Get() ||
+        !PassagePoint->GetComponentTransform().Equals(PassagePointTransform)))
+        return FailBody(Error,TEXT("The assigned passage contact changed during native movement."));
+    const FVector Measured=AcceptedNpcFrameTransform.InverseTransformPosition(Pawn->GetActorLocation());
+    if (Passage)
+    {
+        if (!Runtime.CheckpointWithAuthority(*Definition,Accepted,Measured,Tick,false,true,Changed,Error)) return false;
+    }
+    else if (!Runtime.Checkpoint(*Definition,Accepted,Measured,Tick,Arrived,Changed,Error)) return false;
     // Committed callbacks can release or replace placement before returning.
     if (!bActive || Prepared.Get() != Definition.Get() || BoundCore.Get() != Core ||
         BoundContext.EntityId != Entity || !RegistryProof.IsValid() || !RegistryProof->Owns(Entity,this) ||
@@ -645,12 +689,27 @@ void UOGWorldSimulationReceiver::Refresh()
         }
     }
     SetBodySuppressed(Accepted.bAbsent);
-    if (!Accepted.bAvailable || !Accepted.bHasSchedule || Tick < Accepted.Schedule.ScheduledStartWorldTick ||
-        Accepted.Schedule.Status == TEXT("completed"))
+    const bool FollowingPassage=Accepted.Passage.Operation.IsValid();
+    if (!Accepted.bAvailable || (!FollowingPassage && (!Accepted.bHasSchedule ||
+        Tick < Accepted.Schedule.ScheduledStartWorldTick || Accepted.Schedule.Status == TEXT("completed"))))
     { StopOwnedMove(); Status = Accepted.MovementAuthorityError; return; }
     if (!AI || !CurrentPath)
     { StopOwnedMove(); Status = TEXT("Existing NPC AI controller/path follower is unavailable."); return; }
-    if (Accepted.Schedule.Status == TEXT("scheduled"))
+    auto* Endpoint=FollowingPassage?Registry->FindArrival(Accepted.Passage):nullptr;
+    if (FollowingPassage)
+    {
+        UOGWorldSimulationLocationComponent* DestinationFrame=nullptr;
+        if (!Endpoint || !ResolveUniqueLocationFrame(Accepted.Passage.Destination,DestinationFrame,Error) ||
+            !DestinationFrame || !DestinationFrame->IsAvailableForWorldPlacement() ||
+            !DestinationFrame->GetComponentScale().Equals(FVector::OneVector) ||
+            ((MoveRequestId || bArrivalPending) && (PassagePoint.Get()!=Endpoint ||
+                !PassagePointTransform.Equals(Endpoint->GetComponentTransform()))))
+        {
+            StopOwnedMove(); Status=TEXT("The order is waiting for its actual crossing point and destination frame.");
+            return;
+        }
+    }
+    else if (Accepted.Schedule.Status == TEXT("scheduled"))
     {
         const FOGEntityId Entity = BoundContext.EntityId;
         const FOGEntityId ScheduleId = Accepted.Schedule.ScheduleId;
@@ -714,11 +773,31 @@ void UOGWorldSimulationReceiver::Refresh()
     }
     if (Path->GetStatus() != EPathFollowingStatus::Idle)
     { Status = TEXT("Waiting for the existing native movement owner."); return; }
+    if (FollowingPassage && Endpoint->IsOverlappingActor(Pawn))
+    {
+        if (Accepted.Passage.bObservationPending || Tick<Accepted.Passage.Earliest || Accepted.Passage.LastObserved>=Tick)
+        { Status=TEXT("The party member has reached the passage and is awaiting clearance."); return; }
+        const auto Passage=Accepted.Passage;
+        // A path result is not a travel result. Only the point can measure
+        // physical contact and wake this exact exploration operation. The
+        // ensuing committed callback may tear down this entire receiver.
+        Endpoint->ActivateNative(Pawn,&Passage.Operation,&Passage.Owner);
+        return;
+    }
     StopOwnedMove(); MoveController = AI;
     Path->OnRequestFinished.AddUObject(this, &ThisClass::HandleMoveCompleted);
     FAIMoveRequest Request;
-    Request.SetGoalLocation(LocationFrame->GetComponentTransform().TransformPosition(Accepted.Destination.LocalPosition));
-    Request.SetAcceptanceRadius(Prepared->AcceptanceRadiusCm);
+    if (FollowingPassage)
+    {
+        PassagePoint=Endpoint; PassagePointTransform=Endpoint->GetComponentTransform();
+        Request.SetGoalLocation(Endpoint->GetComponentLocation());
+        Request.SetAcceptanceRadius(FMath::Min(Prepared->AcceptanceRadiusCm,float(Endpoint->GetScaledBoxExtent().GetMin())));
+    }
+    else
+    {
+        Request.SetGoalLocation(LocationFrame->GetComponentTransform().TransformPosition(Accepted.Destination.LocalPosition));
+        Request.SetAcceptanceRadius(Prepared->AcceptanceRadiusCm);
+    }
     Request.SetReachTestIncludesAgentRadius(false); Request.SetReachTestIncludesGoalRadius(false);
     Request.SetAllowPartialPath(false); Request.SetUsePathfinding(true); Request.SetProjectGoalLocation(false);
     const auto Result = AI->MoveTo(Request);

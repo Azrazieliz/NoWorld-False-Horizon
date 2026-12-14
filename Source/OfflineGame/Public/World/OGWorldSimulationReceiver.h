@@ -14,6 +14,7 @@ class UOGInteractionParticipantComponent;
 class UPathFollowingComponent;
 struct FOGTurnBattleState;
 class UOGWorldSimulationReceiver;
+class UOGWorldExplorationPoint;
 struct FAIRequestID;
 struct FPathFollowingResult;
 
@@ -28,6 +29,9 @@ public:
     /** Opt-in for measured local-player presence. AI remains the default.
      * Controlled mode must omit schedule/arrival selectors and AI acceptance radius. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bControlledPresence = false;
+    /** NPC only. Without its own active schedule this actor can follow its
+     * already issued order to a real automatic arrival volume. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bFollowDispatchPassages = false;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName EntityKind;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName ScheduleIdField;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FName MovementContext;
@@ -84,6 +88,12 @@ public:
     bool CheckpointControlledBodies(FString& Error);
     void HandleLocationUnregistering(UOGWorldSimulationLocationComponent* Frame);
 private:
+    friend class UOGWorldSimulationReceiver;
+    friend class UOGWorldExplorationPoint;
+    void RegisterArrival(UOGWorldExplorationPoint& Point);
+    void ForgetArrival(UOGWorldExplorationPoint& Point);
+    UOGWorldExplorationPoint* FindArrival(const FOGDispatchNavigation& Guide) const;
+    TMap<FOGContentId,TArray<TWeakObjectPtr<UOGWorldExplorationPoint>>> ArrivalPoints;
     TMap<FOGEntityId, TWeakObjectPtr<UOGWorldSimulationReceiver>> Bodies;
     FDelegateHandle DeactivateHandle, BackgroundHandle, TearDownHandle;
     void HandleSaveBoundary();
@@ -140,6 +150,8 @@ private:
     UPROPERTY(Transient) TObjectPtr<UOGWorldSimulationDefinition> Prepared;
     TWeakObjectPtr<UOGGameCoreSubsystem> BoundCore;
     TWeakObjectPtr<AAIController> MoveController;
+    TWeakObjectPtr<UOGWorldExplorationPoint> PassagePoint;
+    FTransform PassagePointTransform=FTransform::Identity;
     TWeakObjectPtr<AController> ControlledController;
     TWeakObjectPtr<UPathFollowingComponent> ControlledPath;
     bool bObservedControlledPath = false;
@@ -150,6 +162,7 @@ private:
     bool bControlledSuspended = false;
     bool bControlledCheckpointing = false;
     friend class UOGWorldSimulationBodyRegistry;
+    friend class UOGWorldExplorationPoint;
     friend struct FOGControlledPresenceTestAccess;
     TWeakObjectPtr<UOGWorldSimulationLocationComponent> AcceptedNpcFrame;
     FTransform AcceptedNpcFrameTransform = FTransform::Identity;
