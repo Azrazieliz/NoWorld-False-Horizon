@@ -5,8 +5,6 @@
 #include "Characters/OGCharacterConstitution.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Characters/OGContentCharacterActors.h"
-#include "Combat/OGCombatVitalityService.h"
-#include "Combat/OGTurnBattle.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Content/OGSystemBindingComponent.h"
 #include "Dom/JsonObject.h"
@@ -27,7 +25,6 @@
 #include "UI/OGGate12CharacterVisualCatalog.h"
 #include "UObject/UObjectIterator.h"
 #include "World/OGEquipmentGameplayService.h"
-#include "World/OGOwnedEquipmentService.h"
 #include "World/OGSovereigntyService.h"
 
 namespace OGVersionPresentation
@@ -37,13 +34,6 @@ bool HasOwner(UOGGameCoreSubsystem& Core,const FOGEntityId& Owner)
     auto* Game=Core.GetGameInstance();
     auto* Session=Game?Game->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     return Session && Session->IsBoundToStoredRuler() && Session->BoundRulerId==Owner;
-}
-
-bool UsesEncounter(const UOGGameCoreSubsystem& Core,const FOGEntityId& Copy)
-{
-    const auto* Battle=Core.GetOwnedNativeEncounter();
-    return Battle && Battle->GetState().Status==EOGTurnBattleStatus::Running &&
-        Battle->GetState().Units.ContainsByPredicate([&](const auto& Unit){return Unit.UnitEntityId==Copy;});
 }
 
 bool ReadObject(const FString& Text,TSharedPtr<FJsonObject>& Out,FString& Error)
@@ -143,10 +133,15 @@ bool FOGCharacterVersionPresentation::Review(UOGGameCoreSubsystem& Core,const FO
         Management.UpdatedWorldTick<0)) return Changed();
     if (Found && Management.bLocked)
         return Blocked(TEXT("Unavailable"),TEXT("Unlock this character before changing form."));
-    bool Outside=false;
-    if (!FOGCombatVitalityService(*Store).IsOutsideCommittedEncounter(CopyId,Outside,Error)) return Source();
-    if (!Outside || UsesEncounter(Core,CopyId))
-        return Blocked(TEXT("InEncounter"),TEXT("Finish the encounter before changing form."));
+    if (!FOGCharacterVersionMechanics::Review(Core,Copy,*Rule,Tick,Out.Mechanics,Error))
+    {
+        const FName Reason=Out.Mechanics.ReasonKey;
+        if (Reason==TEXT("InEncounter")) return Blocked(Reason,TEXT("This form cannot change at this point in the encounter."));
+        if (Reason==TEXT("Equipment")) return Blocked(Reason,TEXT("Review the equipped items before changing form."));
+        if (Reason==TEXT("Changed")) return Changed();
+        if (Reason==TEXT("Busy")) return Busy();
+        return Source();
+    }
 
     TArray<FOGManifestationFormRecord> Forms;
     if (!Store->ListManifestationForms(CopyId,Forms,Error)) return Source();
@@ -180,11 +175,7 @@ bool FOGCharacterVersionPresentation::Review(UOGGameCoreSubsystem& Core,const FO
     if (!FixedProfile.IsEmpty() && !Out.TargetProfile.IsValid()) return Source();
     TArray<FOGSystemBindingEntry> Bindings;
     if (!UOGSystemBindingComponent::ResolveProfileBindings(Out.TargetProfile,Out.EntityState,Bindings,Error)) return Source();
-    FOGCharacterManifestationRecord Next=Copy; Next.ActiveVersionId=Out.ToVersionId;
-    FOGEquipmentCatalog Catalog;
-    bool HasEquipment=false;
-    if (!FOGCharacterProgressionService::ValidateRetainedVersionEquipment(*Store,Next,Tick,Catalog,HasEquipment,Error) ||
-        !OGVersionPresentation::ReadEquipment(*Store,CopyId,Out.SlotSources,Error))
+    if (!OGVersionPresentation::ReadEquipment(*Store,CopyId,Out.SlotSources,Error))
         return Blocked(TEXT("Equipment"),TEXT("Review the equipped items before changing form."));
 
     // The existing body remains authoritative until the transaction commits.
@@ -212,6 +203,7 @@ bool FOGCharacterVersionPresentation::Review(UOGGameCoreSubsystem& Core,const FO
             Systems->BoundCore.Get()!=&Core) return Busy();
         Out.Systems=Systems; Out.SystemSerial=Systems->BindingGeneration;
     }
+    if (Out.Mechanics.Battle.IsValid() && !Body) return Appearance();
     if (Body)
     {
         if (Body->bInstalling || Body->bRefreshing || Body->bUpdatingEquipment || Body->bReleasing ||
@@ -322,7 +314,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
             Fresh.EntityState.Equals(Seen.EntityState,ESearchCase::CaseSensitive) &&
             Fresh.TargetPath.Equals(Seen.TargetPath,ESearchCase::CaseSensitive) &&
             Fresh.PlayableClassPath.Equals(Seen.PlayableClassPath,ESearchCase::CaseSensitive) &&
-            SameTokens(Fresh.SlotSources,Seen.SlotSources);
+            Fresh.Mechanics==Seen.Mechanics && SameTokens(Fresh.SlotSources,Seen.SlotSources);
     };
 
     FOGCharacterVersionReview Fresh;
@@ -415,7 +407,8 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
     const auto Intact=[&](FString& Failure)
     {
         if (!Core.IsCoreReady() || Core.GetWorldStore()!=Store || Core.GetOptionalPackageHost()!=Host ||
-            Core.GetCanonicalWorldTick()!=Tick || !HasOwner(Core,Seen.Owner) || UsesEncounter(Core,Seen.Manifestation) ||
+            Core.GetCanonicalWorldTick()!=Tick || !HasOwner(Core,Seen.Owner) ||
+            !FOGCharacterVersionMechanics::MatchesBoundary(Core,Seen.Manifestation,Seen.Mechanics) ||
             UOGDefinitionLibrary::Get()!=Registry || Registry->GetRevision()!=Seen.DefinitionRevision ||
             Registry->Resolve(TEXT("character_version_transition"),Seen.RuleId)!=Rule.Get() ||
             Rule->IdentityId!=Seen.IdentityId || Rule->FromVersionId!=Seen.FromVersionId ||
@@ -481,9 +474,13 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
             { Failure=TEXT("A prepared form would acquire a different native component."); return false; }
         }
         TArray<FOGEquipmentBindingRecord> Worn;
-        TArray<FString> SlotSources;
+        FOGEntityId Transition; FString Exact;
+        if (!Payload.TryGetStringField(TEXT("transition_id"),Exact) ||
+            !FGuid::ParseExact(Exact,EGuidFormats::DigitsWithHyphensLower,Transition.Value) ||
+            !Transition.IsValid() || !Transition.ToString().Equals(Exact,ESearchCase::CaseSensitive))
+        { Failure=TEXT("The physical preparation has no exact owning transition."); return false; }
         if (!Store->ListEquipmentBindings(Seen.Manifestation,Worn,Failure) ||
-            !OGVersionPresentation::ReadEquipment(*Store,Seen.Manifestation,SlotSources,Failure) || !SameTokens(Seen.SlotSources,SlotSources)) return false;
+            !FOGCharacterVersionMechanics::VerifyEquipment(*Store,Seen.Manifestation,Seen.Mechanics,Tick,Failure,&Transition)) return false;
         FOGEquipmentGameplayService Equipment(*Store,Host);
         for (const auto& Binding:Worn)
         {
@@ -547,6 +544,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
             Payload.SetStringField(TEXT("wardrobe_field"),Seen.WardrobeField.ToString());
         }
         if (!Intact(Failure)) return false;
+        Payload.SetStringField(TEXT("prepared_transition_id"),Transition.ToString());
         Payload.SetBoolField(TEXT("prepared_live_body"),Seen.bHasLiveBody);
         if (Seen.bHasLiveBody)
         {
@@ -566,7 +564,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
     };
 
     FOGCharacterProgressionService Progression(*Store,Host);
-    if (!Progression.TransitionResolved(Seen.Owner,Seen.Manifestation,*Rule.Get(),Tick,Error,Prepare,&Source))
+    if (!Progression.TransitionResolved(Seen.Owner,Seen.Manifestation,*Rule.Get(),Tick,Error,Prepare,&Source,&Core,&Seen.Mechanics))
     {
         if (Error.IsEmpty()) Error=TEXT("The reviewed form could not be committed.");
         return false;

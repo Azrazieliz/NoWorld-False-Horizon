@@ -11,6 +11,14 @@ bool UOGCharacterVersionTransitionDefinition::ValidateDefinition_Implementation(
         !FromVersionId.IsValid() || !ToVersionId.IsValid() || FromVersionId==ToVersionId ||
         !RequiredFormId.IsValid() || OriginalSourceReference.TrimStartAndEnd().IsEmpty())
     { Error=TEXT("A Version transition requires its exact Identity, distinct Versions, acquired form and source."); return false; }
+    TMap<FOGContentId,TSet<FOGContentId>> Moves;
+    for (const auto& Move:EquipmentRelocations)
+    {
+        if (!Move.FromSlot.IsValid() || !Move.ToSlot.IsValid() || Move.FromSlot==Move.ToSlot ||
+            !Move.ItemDefinition.IsValid() || Moves.FindOrAdd(Move.FromSlot).Contains(Move.ItemDefinition))
+        { Error=TEXT("Each Version equipment move must name an exact item definition and one distinct destination."); return false; }
+        Moves.FindOrAdd(Move.FromSlot).Add(Move.ItemDefinition);
+    }
     return true;
 }
 void UOGCharacterVersionTransitionDefinition::CollectRequiredDefinitions(TArray<FOGDefinitionReference>& Out) const

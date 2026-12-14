@@ -1,5 +1,7 @@
 #include "Progression/OGCharacterProgressionService.h"
 #include "Progression/OGCharacterVersionTransitionDefinition.h"
+#include "Progression/OGCharacterVersionMechanics.h"
+#include "Runtime/OGGameCoreSubsystem.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "World/OGOwnedEquipmentService.h"
@@ -329,11 +331,16 @@ bool FOGCharacterProgressionService::ValidateRetainedVersionEquipment(IOGWorldSt
 
 bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner,const FOGEntityId& Copy,
     const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error,
-    FPreparePresentation PreparePresentation,const FOGCanonicalReadStamp* ExpectedSource)
+    FPreparePresentation PreparePresentation,const FOGCanonicalReadStamp* ExpectedSource,
+    UOGGameCoreSubsystem* Core,const FOGVersionMechanicsReview* Reviewed)
 {
     Error.Reset();
     if (!Owner.IsValid() || !Copy.IsValid() || WorldTick<0 || !Rule.ValidateDefinition(Error))
     { if (Error.IsEmpty()) Error=TEXT("Invalid owned Version transition."); return false; }
+    if ((Core!=nullptr)!=(Reviewed!=nullptr) || (Reviewed && (!ExpectedSource || !PreparePresentation ||
+        !IsValid(Core) || Core->GetWorldStore()!=&Store || Core->GetCanonicalWorldTick()!=WorldTick ||
+        !FOGCharacterVersionMechanics::MatchesBoundary(*Core,Copy,*Reviewed))))
+    { Error=TEXT("The form change no longer matches the original mechanical preparation."); return false; }
     FOGResolvedSkillSet TargetKit; FOGCombatStats TargetStats;
     if (!UOGCharacterGameplayDefinition::ResolveInstalledKit(Rule.IdentityId,Rule.ToVersionId,TargetKit,Error) ||
         TargetKit.CurrentForm!=Rule.ToVersionId ||
@@ -389,21 +396,32 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     }
     FOGCharacterManifestationRecord Next=M; Next.ActiveVersionId=Rule.ToVersionId;
     FOGEquipmentCatalog Catalog;
-    bool HasManagedEquipment=false;
-    if (!ValidateRetainedVersionEquipment(Store,Next,WorldTick,Catalog,HasManagedEquipment,Error)) return false;
-    const auto* MechanicalCatalog=HasManagedEquipment?&Catalog:nullptr;
+    FOGVersionMechanicsReview Authorized;
+    if (!FOGCharacterVersionMechanics::ReadEquipment(Store,M,Rule,WorldTick,Catalog,Authorized.Equipment,Error)) return false;
+    if (Reviewed ? Authorized.Equipment!=Reviewed->Equipment :
+        Authorized.Equipment.ContainsByPredicate([](const auto& Row){return Row.FromSlot!=Row.ToSlot;}))
+    { Error=TEXT("A slot change requires its exact equipment review and native preparation."); return false; }
+    const auto* MechanicalCatalog=Authorized.Equipment.IsEmpty()?nullptr:&Catalog;
     FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Before;
-    if (!Vitality.CaptureOwnedStatTransition(Copy,MechanicalCatalog,Before,Error,WorldTick) ||
-        !Store.UpsertManifestationWithVersionEvidence(Next,WorldTick,Error)) return false;
+    if (!Vitality.CaptureOwnedStatTransition(Copy,MechanicalCatalog,Before,Error,WorldTick)) return false;
+    if (Reviewed && (Before.Prior.LifeId!=Reviewed->Life || Before.Prior.ReceiptId!=Reviewed->VitalityReceipt))
+    { Error=TEXT("The character's prior vitality or life changed before the reviewed transition."); return false; }
+    if (!Store.UpsertManifestationWithVersionEvidence(Next,WorldTick,Error)) return false;
     FOGWorldEvent Event; Event.EventId=FOGEntityId::NewId(); Event.EventType=TEXT("character.version_transition");
     Event.WorldTick=WorldTick; Event.PrimaryEntity=Copy; Event.RelatedEntities={Copy,Owner}; Event.bChronicleEligible=true;
     auto Payload=MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("transition_id"),Event.EventId.ToString());
+    Payload->SetStringField(TEXT("owner_id"),Owner.ToString());
+    Payload->SetStringField(TEXT("manifestation_id"),Copy.ToString());
     Payload->SetStringField(TEXT("rule_id"),Rule.DefinitionId.ToString());
     Payload->SetStringField(TEXT("identity_id"),Rule.IdentityId.ToString());
     Payload->SetStringField(TEXT("from_version"),Rule.FromVersionId.ToString());
     Payload->SetStringField(TEXT("to_version"),Rule.ToVersionId.ToString());
     Payload->SetStringField(TEXT("acquired_form"),Rule.RequiredFormId.ToString());
+    Payload->SetStringField(TEXT("form_unlocked_tick_exact"),LexToString(Acquired->UnlockedWorldTick));
+    if (!FOGCharacterVersionMechanics::ApplyEquipment(Store,Next,Authorized,Catalog,Event,*Payload,Error)) return false;
     if (PreparePresentation && !PreparePresentation(M,Next,*Payload,Error)) return false;
+    if (!FOGCharacterVersionMechanics::VerifyEquipment(Store,Copy,Authorized,WorldTick,Error,&Event.EventId)) return false;
     if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
         !Vitality.AppendOwnedStatTransitionReceipt(Before,MechanicalCatalog,Event,Error) ||
         !Store.CommitTransaction(Error)) return false;

@@ -5,6 +5,8 @@
 #include "Progression/OGProgressionRecords.h"
 
 class UOGCharacterVersionTransitionDefinition;
+class UOGGameCoreSubsystem;
+struct FOGVersionMechanicsReview;
 class FJsonObject;
 struct FOGEquipmentCatalog;
 
@@ -75,7 +77,8 @@ private:
         const FOGCharacterManifestationRecord&,FJsonObject&,FString&)>;
     bool TransitionResolved(const FOGEntityId& Owner,const FOGEntityId& Copy,
         const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error,
-        FPreparePresentation PreparePresentation={},const FOGCanonicalReadStamp* ExpectedSource=nullptr);
+        FPreparePresentation PreparePresentation={},const FOGCanonicalReadStamp* ExpectedSource=nullptr,
+        UOGGameCoreSubsystem* Core=nullptr,const FOGVersionMechanicsReview* Reviewed=nullptr);
     bool ValidateManifestationExists(
         const FOGEntityId& ManifestationId,
         FString& OutError) const;

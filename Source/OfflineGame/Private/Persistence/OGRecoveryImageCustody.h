@@ -96,10 +96,11 @@ private:
 // originals even those files must be archived and compared byte for byte.
 struct FFileFamily
 {
-    bool Capture(const FString& Path, bool bRaw, FString& Error)
+    bool Capture(const FString& Path, bool bRaw, FString& Error, bool bAllowOrphans = false)
     {
         Published.Reset();
         bIncludeAll = bRaw;
+        bIncludeOrphans = bRaw && bAllowOrphans;
         if (!Observe(Path, Published))
         {
             Published.Reset();
@@ -134,6 +135,22 @@ struct FFileFamily
         return Expected && Measure(Path + Suffix, Actual) && Actual.Equals(*Expected, ESearchCase::CaseSensitive);
     }
 
+    // Used only to reuse a partial quarantine across retries. The full digest
+    // of every file is still required; an occupied mismatching path is retained.
+    FString StorageKey() const
+    {
+        FString Key;
+        for (const TCHAR* Suffix : {TEXT(""), TEXT("-wal"), TEXT("-shm"), TEXT("-journal")})
+        {
+            const FString* Digest = Published.Find(Suffix);
+            Key += Digest ? Digest->Left(16) : TEXT("-");
+            Key += TEXT("_");
+        }
+        return Key;
+    }
+
+    bool Contains(const FString& Suffix) const { return Published.Contains(Suffix); }
+
 private:
     bool Observe(const FString& Path, TMap<FString, FString>& Out) const
     {
@@ -149,10 +166,11 @@ private:
             if (!Measure(Item, Digest)) return false;
             Out.Add(Suffix, MoveTemp(Digest));
         }
-        return Out.Contains(TEXT("")) && PlainDatabasePaths(Path);
+        return (Out.Contains(TEXT("")) || (bIncludeOrphans && !Out.IsEmpty())) && PlainDatabasePaths(Path);
     }
 
     TMap<FString, FString> Published;
     bool bIncludeAll = false;
+    bool bIncludeOrphans = false;
 };
 }

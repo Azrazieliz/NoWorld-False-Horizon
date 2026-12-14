@@ -1,4 +1,6 @@
 #include "Persistence/OGRecoveryCatalogService.h"
+#include "Persistence/OGRecoveryImageCustody.h"
+#include "Content/OGDefinitionLibrary.h"
 #include "Misc/ScopeExit.h"
 
 #include "Persistence/OGSnapshotService.h"
@@ -23,7 +25,8 @@ namespace
 {
 bool ReadOptionalCatalogText(const FJsonObject& Object,const TCHAR* Field,FString& Out)
 {
-    return !Object.HasField(Field) || Object.TryGetStringField(Field,Out);
+    return !Object.HasField(Field) || (Object.HasTypedField<EJson::String>(Field) &&
+        Object.TryGetStringField(Field,Out) && Out.Len()==FCString::Strlen(*Out));
 }
 
 FString ExactCatalogIdentityKey(const FString& BackupId)
@@ -50,15 +53,16 @@ FString RecoveryCatalogRollbackPath(const FString& CatalogPath)
     return CatalogPath+TEXT(".publication-rollback");
 }
 
-bool ReadExactCatalogBytes(const FString& Path,TArray<uint8>& Bytes)
+bool ReadExactCatalogBytes(const FString& Path,TArray<uint8>& Bytes,int64 MaxBytes=MAX_int32)
 {
     Bytes.Reset();
+    if (!OGRecoveryImageCustody::PlainPath(Path)) return false;
     TUniquePtr<IFileHandle> File(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*Path,false));
     if (!File) return false;
     const int64 Size=File->Size();
     // FString's existing catalog parser consumes an int32 byte count.
     // Read exactly the handle's bytes, without file-reader sentinel padding.
-    if (Size<=0 || Size>MAX_int32) return false;
+    if (Size<=0 || Size>MAX_int32 || Size>MaxBytes) return false;
     Bytes.SetNumUninitialized(static_cast<int32>(Size));
     if (!File->Read(Bytes.GetData(),Size) || File->Tell()!=Size || File->Size()!=Size)
     { Bytes.Reset(); return false; }
@@ -68,11 +72,13 @@ bool ReadExactCatalogBytes(const FString& Path,TArray<uint8>& Bytes)
 bool ReadMatchingCatalogBytes(const FString& Path,const TArray<uint8>& Expected)
 {
     TArray<uint8> Observed;
-    return ReadExactCatalogBytes(Path,Observed) && Observed==Expected;
+    return ReadExactCatalogBytes(Path,Observed,Expected.Num()) && Observed==Expected;
 }
 
 bool StoreFlushedCatalogImage(const FString& Path,const TArray<uint8>& Bytes,FString& Error)
 {
+    if (!OGRecoveryImageCustody::PlainPath(Path) || IFileManager::Get().FileExists(*Path))
+    { Error=TEXT("The staged catalog path is not a new local file."); return false; }
     TUniquePtr<IFileHandle> File(FPlatformFileManager::Get().GetPlatformFile().OpenWrite(*Path));
     if (!File || Bytes.IsEmpty() || !File->Write(Bytes.GetData(),Bytes.Num()) || !File->Flush(true))
     { Error=TEXT("Could not write and flush a staged recovery catalog image."); return false; }
@@ -88,6 +94,9 @@ bool WriteRecoveryCatalogEntries(
     const TArray<uint8>& PreviousBytes,
     FString& OutError)
 {
+    if (!OGRecoveryImageCustody::PlainPath(CatalogPath) ||
+        !OGRecoveryImageCustody::PlainPath(RecoveryCatalogRollbackPath(CatalogPath)))
+    { OutError=TEXT("The recovery catalog path changed. Prior records were retained."); return false; }
     const FString Directory =
         FPaths::GetPath(CatalogPath);
     if (!Directory.IsEmpty() &&
@@ -179,7 +188,8 @@ bool WriteRecoveryCatalogEntries(
 
     // Only retire the transient predecessor after verification. If cleanup is
     // refused, a subsequent load still prefers the validated primary.
-    Files.Delete(*Rollback,false,true,true);
+    if (!PreviousBytes.IsEmpty() && ReadMatchingCatalogBytes(Rollback,PreviousBytes))
+        Files.Delete(*Rollback,false,true,true);
     return true;
 }
 }
@@ -201,8 +211,9 @@ bool FOGRecoveryCatalogService::LoadEntries(const FString& CatalogPath,TArray<FO
     if (CatalogPath.IsEmpty()) { OutError=TEXT("Recovery catalog path is empty."); return false; }
     IFileManager& Files=IFileManager::Get();
     const FString Rollback=RecoveryCatalogRollbackPath(CatalogPath);
-    if (Files.DirectoryExists(*CatalogPath) || Files.DirectoryExists(*Rollback))
-    { OutError=TEXT("Recovery catalog path or its rollback image is a directory."); return false; }
+    if (!OGRecoveryImageCustody::PlainPath(CatalogPath) || !OGRecoveryImageCustody::PlainPath(Rollback) ||
+        Files.DirectoryExists(*CatalogPath) || Files.DirectoryExists(*Rollback))
+    { OutError=TEXT("Recovery catalog or rollback is not a plain file location."); return false; }
     const bool bPrimary=Files.FileExists(*CatalogPath);
     const bool bPrevious=Files.FileExists(*Rollback);
     if (!bPrimary && !bPrevious) return true;
@@ -227,7 +238,8 @@ bool FOGRecoveryCatalogService::ReadCatalogPublicationImage(const FString& Image
     TSharedPtr<FJsonObject> Root;
     const TSharedRef<TJsonReader<>> Reader =
         TJsonReaderFactory<>::Create(Json);
-    if (!FJsonSerializer::Deserialize(
+    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Json,OutError) ||
+        !FJsonSerializer::Deserialize(
             Reader,
             Root) ||
         !Root.IsValid())
@@ -265,8 +277,8 @@ bool FOGRecoveryCatalogService::ReadCatalogPublicationImage(const FString& Image
             return Malformed(TEXT("Rows must be exact objects"));
 
         FOGBackupCatalogEntry Entry;
-        if (!(*Object)->TryGetStringField(TEXT("backup_id"),Entry.BackupId) || Entry.BackupId.IsEmpty() ||
-            !(*Object)->TryGetStringField(TEXT("path_or_uri"),Entry.BackupPathOrUri) || Entry.BackupPathOrUri.IsEmpty())
+        if (!ReadOptionalCatalogText(**Object,TEXT("backup_id"),Entry.BackupId) || Entry.BackupId.IsEmpty() ||
+            !ReadOptionalCatalogText(**Object,TEXT("path_or_uri"),Entry.BackupPathOrUri) || Entry.BackupPathOrUri.IsEmpty())
             return Malformed(TEXT("a row has no exact backup identity or path"));
         const FString ExactKey=ExactCatalogIdentityKey(Entry.BackupId);
         if (SeenIds.Contains(ExactKey)) return Malformed(TEXT("duplicate exact backup identity"));
@@ -483,10 +495,12 @@ bool FOGRecoveryCatalogService::ExportWorldBackup(
     }
 
     IFileManager& Files = IFileManager::Get();
-    if (!Files.FileExists(*WorldDatabasePath))
+    if (!OGRecoveryImageCustody::PlainDatabasePaths(WorldDatabasePath) ||
+        !OGRecoveryImageCustody::PlainDatabasePaths(DestinationBackupPath) ||
+        !Files.FileExists(*WorldDatabasePath))
     {
         OutError =
-            TEXT("Canonical world database does not exist.");
+            TEXT("The World or destination is missing or its file locations are ambiguous.");
         return false;
     }
 
@@ -570,6 +584,8 @@ bool FOGRecoveryCatalogService::ExportWorldBackup(
     }
     VerificationStore.Close();
 
+    OGRecoveryImageCustody::FStandaloneImage ExportedImage;
+    if (!ExportedImage.Capture(DestinationBackupPath, OutError)) return false;
     const FString Hash =
         HashFile(DestinationBackupPath);
     if (Hash.IsEmpty())
@@ -602,7 +618,8 @@ bool FOGRecoveryCatalogService::ExportWorldBackup(
     Entry.ValidationState =
         FName(TEXT("validated"));
 
-    if (!AddOrUpdateEntry(
+    if (!ExportedImage.Matches(DestinationBackupPath, OutError) ||
+        !AddOrUpdateEntry(
             CatalogPath,
             Entry,
             OutError))
@@ -624,12 +641,116 @@ FString ImportIntentPath(const FString& WorldPath)
 constexpr int64 MaxImportIntentBytes = 4096;
 const TCHAR* const ImportDatabaseSuffixes[] = {TEXT(""), TEXT("-wal"), TEXT("-shm"), TEXT("-journal")};
 
-bool WriteImportIntent(const FString& WorldPath, const FString& Mode, const FString& ArchivePath,
-    const TArray<FString>& Suffixes, FString& OutError)
+bool GeneratedArchiveName(const FString& Archive, bool bSqlite)
+{
+    const FString Prefix = bSqlite ? TEXT("pre_import_") : TEXT("pre_import_unreadable_");
+    if (Archive.Len() != FCString::Strlen(*Archive) || !Archive.StartsWith(Prefix, ESearchCase::CaseSensitive) ||
+        !Archive.EndsWith(TEXT(".db"), ESearchCase::CaseSensitive)) return false;
+    FString Session = Archive.Mid(Prefix.Len()).LeftChop(3);
+    if (bSqlite)
+    {
+        if (Session.Len() < 17 || Session[8] != 'T' || Session[15] != 'Z' || Session[16] != '_') return false;
+        for (int32 Index = 0; Index < 15; ++Index)
+            if (Index != 8 && (Session[Index] < '0' || Session[Index] > '9')) return false;
+        Session = Session.Mid(17);
+        // Historical intents before the full-session filename change used
+        // the first eight hex digits. Never use a prefix to look up a file.
+        if (Session.Len() == 8)
+        {
+            for (const TCHAR Digit : Session) if (!FChar::IsHexDigit(Digit)) return false;
+            return true;
+        }
+    }
+    FGuid Id;
+    return FGuid::ParseExact(Session, EGuidFormats::DigitsWithHyphensLower, Id) && Id.IsValid() &&
+        Session.Equals(Id.ToString(EGuidFormats::DigitsWithHyphensLower), ESearchCase::CaseSensitive);
+}
+
+bool ReadImportIntent(const FString& Path, TArray<uint8>& Image, FString& Mode,
+    FString& Archive, TSharedPtr<FJsonObject>& Hashes)
+{
+    if (!ReadExactCatalogBytes(Path, Image, MaxImportIntentBytes)) return false;
+    // All historical writers serialize ASCII keys, generated names and hashes
+    // without a BOM. Never let a malformed byte or NUL truncate a path.
+    for (const uint8 Byte : Image) if (!Byte || Byte > 127) return false;
+    const FUTF8ToTCHAR Converted(reinterpret_cast<const ANSICHAR*>(Image.GetData()), Image.Num());
+    const FString Json(Converted.Length(), Converted.Get());
+    FString Error;
+    TSharedPtr<FJsonObject> Intent;
+    const TSharedPtr<FJsonObject>* Digests = nullptr;
+    if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Json, Error) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Intent) || !Intent.IsValid() ||
+        Intent->Values.Num() != 3 || !Intent->HasTypedField<EJson::String>(TEXT("mode")) ||
+        !Intent->HasTypedField<EJson::String>(TEXT("archive")) ||
+        !ReadOptionalCatalogText(*Intent, TEXT("mode"), Mode) ||
+        !ReadOptionalCatalogText(*Intent, TEXT("archive"), Archive) ||
+        !Intent->TryGetObjectField(TEXT("hashes"), Digests) || !Digests || !Digests->IsValid()) return false;
+    for (const auto& Pair : Intent->Values)
+        if (!Pair.Key.Equals(TEXT("mode"), ESearchCase::CaseSensitive) &&
+            !Pair.Key.Equals(TEXT("archive"), ESearchCase::CaseSensitive) &&
+            !Pair.Key.Equals(TEXT("hashes"), ESearchCase::CaseSensitive)) return false;
+    Hashes = *Digests;
+    if (Mode.Equals(TEXT("empty"), ESearchCase::CaseSensitive)) return Archive.IsEmpty() && Hashes->Values.IsEmpty();
+    const bool bSqlite = Mode.Equals(TEXT("sqlite"), ESearchCase::CaseSensitive);
+    return (bSqlite || Mode.Equals(TEXT("raw"), ESearchCase::CaseSensitive)) &&
+        GeneratedArchiveName(Archive, bSqlite) && Hashes->HasTypedField<EJson::String>(TEXT("")) &&
+        (!bSqlite || Hashes->Values.Num() == 1);
+}
+
+bool FlushPlainImportCopy(const FString& Path)
+{
+    if (!OGRecoveryImageCustody::PlainPath(Path) || !IFileManager::Get().FileExists(*Path)) return false;
+    TUniquePtr<IFileHandle> File(FPlatformFileManager::Get().GetPlatformFile().OpenWrite(*Path, true));
+    return File && File->Flush(true);
+}
+
+// A failure may leave the player's previous World, a partial replacement, or
+// orphaned journals at the destination. Preserve its exact bytes first. Never
+// catalog that unproven image as a valid save. Retries reuse identical files.
+bool PreserveInterruptedDestination(const FString& World, const FString& Directory, FString& Error)
 {
     IFileManager& Files = IFileManager::Get();
+    bool bOccupied = false;
+    for (const TCHAR* Suffix : ImportDatabaseSuffixes) bOccupied |= Files.FileExists(*(World + Suffix));
+    if (!bOccupied) return true;
+    OGRecoveryImageCustody::FFileFamily Displaced;
+    if (!Displaced.Capture(World, true, Error, true)) return false;
+    const FString Folder = FPaths::Combine(Directory, TEXT("Interrupted"));
+    const FString Copy = FPaths::Combine(Folder, TEXT("pending_") + Displaced.StorageKey() + TEXT("world.db"));
+    if (!OGRecoveryImageCustody::PlainDatabasePaths(Copy) ||
+        (!Files.MakeDirectory(*Folder, true) && !Files.DirectoryExists(*Folder)))
+    { Error = TEXT("Could not reserve protected space for the interrupted World. Recovery remains pending."); return false; }
+    for (const TCHAR* Suffix : ImportDatabaseSuffixes)
+    {
+        if (!Displaced.Contains(Suffix)) continue;
+        const FString Target = Copy + Suffix;
+        if (!Files.FileExists(*Target))
+        {
+            const FString TemporaryBase = Copy + TEXT(".tmp_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+            const FString Temporary = TemporaryBase + Suffix;
+            ON_SCOPE_EXIT { if (OGRecoveryImageCustody::PlainPath(Temporary)) Files.Delete(*Temporary, false, true, true); };
+            if (!OGRecoveryImageCustody::PlainPath(Temporary) ||
+                Files.Copy(*Temporary, *(World + Suffix), false, true) != COPY_OK)
+            { Error = TEXT("Could not retain the interrupted World. Free storage and retry recovery."); return false; }
+            if (!FlushPlainImportCopy(Temporary))
+            { Error = TEXT("Could not flush a retained recovery image. No recovery replacement was authorized."); return false; }
+            if (!Displaced.MatchesFile(TemporaryBase, Suffix) ||
+                !Files.Move(*Target, *Temporary, false, false, false, true))
+            { Error = TEXT("Could not publish the retained interrupted image. Recovery remains pending."); return false; }
+        }
+        if (!Displaced.MatchesFile(Copy, Suffix))
+        { Error = TEXT("The retained interrupted image could not be verified. No World was replaced."); return false; }
+    }
+    return Displaced.Matches(Copy, Error) && Displaced.Matches(World, Error);
+}
+
+bool WriteImportIntent(const FString& WorldPath, const FString& Mode, const FString& ArchivePath,
+    const TArray<FString>& Suffixes, TArray<uint8>& Published, FString& OutError)
+{
+    Published.Reset();
+    IFileManager& Files = IFileManager::Get();
     const FString Path = ImportIntentPath(WorldPath);
-    if (Files.FileExists(*Path) || Files.DirectoryExists(*Path))
+    if (!OGRecoveryImageCustody::PlainPath(Path) || Files.FileExists(*Path) || Files.DirectoryExists(*Path))
     {
         OutError = TEXT("An earlier World import still requires recovery.");
         return false;
@@ -669,11 +790,13 @@ bool WriteImportIntent(const FString& WorldPath, const FString& Mode, const FStr
     {
         TArray<uint8> Bytes;
         return Files.FileSize(*Candidate) == Utf8.Length() &&
-            ReadExactCatalogBytes(Candidate, Bytes) && Bytes.Num() == Utf8.Length() &&
+            ReadExactCatalogBytes(Candidate, Bytes, MaxImportIntentBytes) && Bytes.Num() == Utf8.Length() &&
             FMemory::Memcmp(Bytes.GetData(), Utf8.Get(), Utf8.Length()) == 0;
     };
 
     const FString Temporary = Path + TEXT(".tmp_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    if (!OGRecoveryImageCustody::PlainPath(Temporary) || Files.FileExists(*Temporary))
+    { OutError = TEXT("Could not reserve a World import marker."); return false; }
     ON_SCOPE_EXIT { Files.Delete(*Temporary, false, true, true); };
     {
         TUniquePtr<IFileHandle> File(FPlatformFileManager::Get().GetPlatformFile().OpenWrite(*Temporary));
@@ -684,13 +807,21 @@ bool WriteImportIntent(const FString& WorldPath, const FString& Mode, const FStr
         }
     }
 
+    TArray<uint8> CheckImage;
+    FString CheckMode, CheckArchive;
+    TSharedPtr<FJsonObject> CheckHashes;
     if (!MatchesIntent(Temporary) ||
+        !ReadImportIntent(Temporary, CheckImage, CheckMode, CheckArchive, CheckHashes) ||
+        !CheckMode.Equals(Mode, ESearchCase::CaseSensitive) ||
+        !CheckArchive.Equals(FPaths::GetCleanFilename(ArchivePath), ESearchCase::CaseSensitive) ||
+        CheckHashes->Values.Num() != Suffixes.Num() ||
         !Files.Move(*Path, *Temporary, false, false, false, true) ||
         !MatchesIntent(Path))
     {
         OutError = TEXT("Could not publish the World import recovery intent; no World was replaced.");
         return false;
     }
+    Published.Append(reinterpret_cast<const uint8*>(Utf8.Get()), Utf8.Length());
     return true;
 }
 }
@@ -699,7 +830,7 @@ bool FOGRecoveryCatalogService::HasInterruptedWorldImport(const FString& WorldPa
 {
     const FString Path = ImportIntentPath(WorldPath);
     IFileManager& Files = IFileManager::Get();
-    return Files.FileExists(*Path) || Files.DirectoryExists(*Path);
+    return !OGRecoveryImageCustody::PlainPath(Path) || Files.FileExists(*Path) || Files.DirectoryExists(*Path);
 }
 
 bool FOGRecoveryCatalogService::ResolveInterruptedWorldImport(
@@ -710,42 +841,35 @@ bool FOGRecoveryCatalogService::ResolveInterruptedWorldImport(
     const FString Path = ImportIntentPath(WorldPath);
     if (!HasInterruptedWorldImport(WorldPath)) return true;
 
-    FString Json, Mode, Archive;
-    TSharedPtr<FJsonObject> Intent;
-    const TSharedPtr<FJsonObject>* Hashes = nullptr;
-    if (Files.FileSize(*Path) > MaxImportIntentBytes ||
-        !FFileHelper::LoadFileToString(Json, *Path) ||
-        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Intent) ||
-        !Intent.IsValid() || !Intent->TryGetStringField(TEXT("mode"), Mode) ||
-        !Intent->TryGetStringField(TEXT("archive"), Archive) ||
-        !Intent->TryGetObjectField(TEXT("hashes"), Hashes) || !Hashes || !Hashes->IsValid() ||
-        (Mode != TEXT("empty") && Mode != TEXT("sqlite") && Mode != TEXT("raw")))
+    FString Mode, Archive;
+    TArray<uint8> IntentImage;
+    TSharedPtr<FJsonObject> Hashes;
+    if (!ReadImportIntent(Path, IntentImage, Mode, Archive, Hashes) ||
+        !OGRecoveryImageCustody::PlainPath(ArchiveDirectory) ||
+        !OGRecoveryImageCustody::PlainDatabasePaths(WorldPath))
     {
         OutError = TEXT("The pending World import record is invalid. No World was opened or replaced.");
         return false;
     }
 
-    const auto& HashObject = **Hashes;
-    const bool bEmpty = Mode == TEXT("empty");
-    const bool bSqlite = Mode == TEXT("sqlite");
-    if (bEmpty ? (!Archive.IsEmpty() || !HashObject.Values.IsEmpty()) :
-        (Archive != FPaths::GetCleanFilename(Archive) || !Archive.StartsWith(TEXT("pre_import_")) ||
-         !Archive.EndsWith(TEXT(".db")) || Archive.Find(TEXT(":"), ESearchCase::CaseSensitive) != INDEX_NONE ||
-         !HashObject.HasTypedField<EJson::String>(TEXT("")) || (bSqlite && HashObject.Values.Num() != 1)))
-    {
-        OutError = TEXT("The pending World import archive proof is invalid.");
-        return false;
-    }
-
+    const auto& HashObject = *Hashes;
+    const bool bEmpty = Mode.Equals(TEXT("empty"), ESearchCase::CaseSensitive);
+    const bool bSqlite = Mode.Equals(TEXT("sqlite"), ESearchCase::CaseSensitive);
     const FString ArchivePath = FPaths::Combine(ArchiveDirectory, Archive);
+    OGRecoveryImageCustody::FFileFamily Preserved;
+    if (!bEmpty && (FPaths::IsSamePath(ArchivePath, WorldPath) ||
+        (bSqlite && !OGRecoveryImageCustody::Standalone(ArchivePath)) ||
+        !Preserved.Capture(ArchivePath, !bSqlite, OutError)))
+    { OutError = TEXT("The pending World archive is absent, live or ambiguous. Recovery remains pending."); return false; }
     for (const auto& Pair : HashObject.Values)
     {
-        const bool bKnownSuffix = Pair.Key.IsEmpty() || Pair.Key == TEXT("-wal") ||
-            Pair.Key == TEXT("-shm") || Pair.Key == TEXT("-journal");
+        const bool bKnownSuffix = Pair.Key.IsEmpty() || Pair.Key.Equals(TEXT("-wal"), ESearchCase::CaseSensitive) ||
+            Pair.Key.Equals(TEXT("-shm"), ESearchCase::CaseSensitive) || Pair.Key.Equals(TEXT("-journal"), ESearchCase::CaseSensitive);
         FString Expected;
         const FString File = ArchivePath + Pair.Key;
-        if (!bKnownSuffix || !HashObject.TryGetStringField(Pair.Key, Expected) ||
-            Expected.IsEmpty() || !Files.FileExists(*File) || HashFile(File) != Expected)
+        if (!bKnownSuffix || Pair.Key.Len() != FCString::Strlen(*Pair.Key) ||
+            !ReadOptionalCatalogText(HashObject, *Pair.Key, Expected) || Expected.Len() != 32 ||
+            !Files.FileExists(*File) || HashFile(File) != Expected)
         {
             OutError = TEXT("The protected World import archive is unavailable or changed. The import remains pending.");
             return false;
@@ -754,6 +878,8 @@ bool FOGRecoveryCatalogService::ResolveInterruptedWorldImport(
 
     for (const TCHAR* Suffix : ImportDatabaseSuffixes)
     {
+        if (!bEmpty && !bSqlite && Preserved.Contains(Suffix) != HashObject.HasField(Suffix))
+        { OutError = TEXT("The pending raw World journal set changed. Recovery remains pending."); return false; }
         const FString Target = WorldPath + Suffix;
         if (Files.DirectoryExists(*Target))
         {
@@ -762,13 +888,24 @@ bool FOGRecoveryCatalogService::ResolveInterruptedWorldImport(
         }
     }
 
+    const auto RetainedAuthority = [&]()
+    {
+        if (ReadMatchingCatalogBytes(Path, IntentImage) && OGRecoveryImageCustody::PlainDatabasePaths(WorldPath) &&
+            (bEmpty || ((!bSqlite || OGRecoveryImageCustody::Standalone(ArchivePath)) &&
+                Preserved.Matches(ArchivePath, OutError)))) return true;
+        OutError = TEXT("The World import intent, rollback files or destination changed. Recovery remains pending.");
+        return false;
+    };
+    if (!RetainedAuthority() || !PreserveInterruptedDestination(WorldPath, ArchiveDirectory, OutError) ||
+        !RetainedAuthority()) return false;
+
     if (bSqlite)
     {
         // The SQLite destination transaction can be attempted again after an
         // interruption: the protected source is not itself modified.
         FOGSQLiteWorldStore RestoreStore;
         FString Report;
-        if (!RestoreStore.Open(WorldPath, OutError) ||
+        if (!RestoreStore.Open(WorldPath, OutError) || !RetainedAuthority() ||
             !RestoreStore.RestoreFrom(ArchivePath, OutError) ||
             !RestoreStore.RunApplicationValidation(Report, OutError) ||
             !RestoreStore.Checkpoint(OutError))
@@ -781,12 +918,15 @@ bool FOGRecoveryCatalogService::ResolveInterruptedWorldImport(
     {
         for (const TCHAR* Suffix : ImportDatabaseSuffixes)
         {
+            if (!ReadMatchingCatalogBytes(Path, IntentImage) || !OGRecoveryImageCustody::PlainDatabasePaths(WorldPath))
+            { OutError = TEXT("The World recovery intent changed during restoration."); return false; }
             const FString Target = WorldPath + Suffix;
             FString Expected;
             if (HashObject.TryGetStringField(Suffix, Expected))
             {
-                if (Files.Copy(*Target, *(ArchivePath + Suffix), true, true) != COPY_OK ||
-                    HashFile(Target) != Expected)
+                if (!Preserved.MatchesFile(ArchivePath, Suffix) ||
+                    Files.Copy(*Target, *(ArchivePath + Suffix), true, true) != COPY_OK || !FlushPlainImportCopy(Target) ||
+                    HashFile(Target) != Expected || !Preserved.MatchesFile(WorldPath, Suffix))
                 {
                     OutError = TEXT("Could not restore a protected World file. The import remains pending.");
                     return false;
@@ -798,6 +938,7 @@ bool FOGRecoveryCatalogService::ResolveInterruptedWorldImport(
                 return false;
             }
         }
+        if (!RetainedAuthority() || (!bEmpty && !Preserved.Matches(WorldPath, OutError))) return false;
         if (bEmpty)
         {
             // Keep the empty-origin intent until an explicitly selected new
@@ -808,7 +949,8 @@ bool FOGRecoveryCatalogService::ResolveInterruptedWorldImport(
         }
     }
 
-    if (!Files.Delete(*Path, true, true, true))
+    if (!RetainedAuthority() || !ReadMatchingCatalogBytes(Path, IntentImage) ||
+        !Files.Delete(*Path, true, true, true))
     {
         OutError = TEXT("The previous World was restored, but the pending import record could not be retired.");
         return false;
@@ -858,6 +1000,16 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
             WorldDatabasePath);
     FPaths::NormalizeFilename(SourceFull);
     FPaths::NormalizeFilename(TargetFull);
+    if (!OGRecoveryImageCustody::PlainDatabasePaths(SourceBackupPath) ||
+        !OGRecoveryImageCustody::PlainDatabasePaths(WorldDatabasePath) ||
+        !OGRecoveryImageCustody::PlainPath(ProtectedArchiveDirectory) ||
+        !OGRecoveryImageCustody::PlainPath(CatalogPath))
+    {
+        if (OutCanonicalWorldSafeToOpen && !OGRecoveryImageCustody::PlainDatabasePaths(WorldDatabasePath))
+            *OutCanonicalWorldSafeToOpen = false;
+        OutError = TEXT("The import source or a recovery location is not a plain file path.");
+        return false;
+    }
     if (SourceFull.Equals(
             TargetFull,
             ESearchCase::IgnoreCase))
@@ -865,6 +1017,15 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         OutError =
             TEXT("Import source must not be the canonical world database itself.");
         return false;
+    }
+    for (const TCHAR* Suffix : ImportDatabaseSuffixes)
+    {
+        if (FPaths::IsSamePath(SourceFull, TargetFull + Suffix) ||
+            FPaths::IsSamePath(SourceFull + Suffix, TargetFull) ||
+            FPaths::IsSamePath(SourceFull, ImportIntentPath(TargetFull)) ||
+            FPaths::IsSamePath(SourceFull, CatalogPath) ||
+            FPaths::IsSamePath(SourceFull, RecoveryCatalogRollbackPath(CatalogPath)))
+        { OutError = TEXT("The selected source overlaps a live World or a recovery control file."); return false; }
     }
 
     IFileManager& Files =
@@ -911,7 +1072,9 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
             TargetDirectory,
             TEXT("ImportStaging"),
             ImportSessionId);
-    if (!Files.MakeDirectory(
+    if (!OGRecoveryImageCustody::PlainPath(StagingDirectory) ||
+        Files.DirectoryExists(*StagingDirectory) || Files.FileExists(*StagingDirectory) ||
+        !Files.MakeDirectory(
             *StagingDirectory,
             true))
     {
@@ -925,20 +1088,47 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
             StagingDirectory,
             TEXT("ImportedWorld.db"));
 
-    auto CleanupStaging =
-        [&Files, &StagingDirectory]()
+    FOGWorldBootstrapResult ImportBootstrap;
+    OGRecoveryImageCustody::FStandaloneImage SelectedSource, ValidatedStage, IsolatedFallback;
+    FString IsolatedReportDigest;
+    auto CleanupStaging = [&]()
+    {
+        // Never recursively delete an import directory. Only retire the
+        // exact scratch images created in this request, not changed files,
+        // a live journal, or a separately retained original.
+        if (!OGRecoveryImageCustody::PlainPath(StagingDirectory)) return;
+        FString Ignored;
+        const auto Retire = [&](const FString& Image)
         {
-            Files.DeleteDirectory(
-                *StagingDirectory,
-                false,
-                true);
+            for (const TCHAR* Suffix : {TEXT("-wal"), TEXT("-shm"), TEXT("-journal"), TEXT("")})
+                Files.Delete(*(Image + Suffix), false, true, true);
         };
+        if (ValidatedStage.Matches(StagingDatabasePath, Ignored) ||
+            SelectedSource.Matches(StagingDatabasePath, Ignored)) Retire(StagingDatabasePath);
+        const FString RecoveryDirectory = FPaths::Combine(StagingDirectory, TEXT("MigrationRecovery"));
+        if (OGRecoveryImageCustody::PlainPath(RecoveryDirectory))
+        {
+            if (!ImportBootstrap.RecoveryDatabasePath.IsEmpty() &&
+                FPaths::IsUnderDirectory(ImportBootstrap.RecoveryDatabasePath, RecoveryDirectory) &&
+                IsolatedFallback.Matches(ImportBootstrap.RecoveryDatabasePath, Ignored))
+                Retire(ImportBootstrap.RecoveryDatabasePath);
+            FString ReportDigest;
+            if (!IsolatedReportDigest.IsEmpty() &&
+                FPaths::IsUnderDirectory(ImportBootstrap.MigrationReportPath, RecoveryDirectory) &&
+                OGRecoveryImageCustody::Measure(ImportBootstrap.MigrationReportPath, ReportDigest) &&
+                ReportDigest.Equals(IsolatedReportDigest, ESearchCase::CaseSensitive))
+                Files.Delete(*ImportBootstrap.MigrationReportPath, false, true, true);
+            Files.DeleteDirectory(*RecoveryDirectory, false, false);
+        }
+        Files.DeleteDirectory(*StagingDirectory, false, false);
+    };
 
     // Import accepts a standalone backup image, not a live SQLite database.
     // Copying only the main file can silently omit committed WAL pages (or
     // bypass a rollback journal) while the copied image still passes integrity.
     const auto HasStandaloneImportSource = [&]()
     {
+        if (!OGRecoveryImageCustody::PlainDatabasePaths(SourceBackupPath)) return false;
         for (const TCHAR* Suffix : {TEXT("-wal"), TEXT("-journal")})
         {
             const FString Sidecar = SourceBackupPath + Suffix;
@@ -956,6 +1146,8 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         OutError = TEXT("Import requires a standalone World backup. Export the source as a backup before importing; no World was replaced.");
         return false;
     }
+    if (!SelectedSource.Capture(SourceBackupPath, OutError))
+    { CleanupStaging(); return false; }
     const FString RequestedSourceHash = HashFile(SourceBackupPath);
     if (!ExpectedSourceHash.IsEmpty() && RequestedSourceHash != ExpectedSourceHash)
     {
@@ -963,10 +1155,11 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         OutError = TEXT("The backup bytes no longer match the confirmed catalog entry. No World was replaced.");
         return false;
     }
-    if (RequestedSourceHash.IsEmpty() || Files.Copy(
+    if (RequestedSourceHash.IsEmpty() || !OGRecoveryImageCustody::PlainDatabasePaths(StagingDatabasePath) ||
+        Files.Copy(
             *StagingDatabasePath,
             *SourceBackupPath,
-            true,
+            false,
             true) != COPY_OK)
     {
         CleanupStaging();
@@ -979,14 +1172,13 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     // image. Bind the receipt to the exact original bytes that entered staging.
     const FString StagedOriginalHash = HashFile(StagingDatabasePath);
     if (StagedOriginalHash.IsEmpty() || StagedOriginalHash != RequestedSourceHash ||
-        !HasStandaloneImportSource())
+        !HasStandaloneImportSource() || !SelectedSource.Matches(StagingDatabasePath, OutError))
     {
         CleanupStaging();
         OutError = TEXT("The import source changed while it was being copied. No World was replaced.");
         return false;
     }
 
-    FOGWorldBootstrapResult ImportBootstrap;
     if (!FOGWorldBootstrap::PrepareWorld(
             StagingDatabasePath,
             ImportBootstrap,
@@ -994,6 +1186,12 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     {
         CleanupStaging();
         return false;
+    }
+    if (ImportBootstrap.bMigrationPerformed)
+    {
+        if (!IsolatedFallback.Capture(ImportBootstrap.RecoveryDatabasePath, OutError))
+        { CleanupStaging(); return false; }
+        OGRecoveryImageCustody::Measure(ImportBootstrap.MigrationReportPath, IsolatedReportDigest);
     }
 
     FOGSQLiteWorldStore StagedStore;
@@ -1020,6 +1218,12 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     const int32 ImportedSchemaVersion =
         StagedStore.GetSchemaVersion(
             StagedSchemaError);
+    if (!StagedStore.Checkpoint(OutError))
+    {
+        StagedStore.Close();
+        CleanupStaging();
+        return false;
+    }
     StagedStore.Close();
     if (!StagedSchemaError.IsEmpty() ||
         ImportedSchemaVersion <= 0 ||
@@ -1033,7 +1237,10 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         return false;
     }
 
-    if (!HasStandaloneImportSource() || HashFile(SourceBackupPath) != StagedOriginalHash)
+    if (!ValidatedStage.Capture(StagingDatabasePath, OutError))
+    { CleanupStaging(); return false; }
+    if (!HasStandaloneImportSource() || HashFile(SourceBackupPath) != StagedOriginalHash ||
+        !SelectedSource.Matches(SourceBackupPath, OutError))
     {
         CleanupStaging();
         OutError = TEXT("The import source changed during validation. No World was replaced.");
@@ -1050,7 +1257,9 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         }
         if (OutCanonicalWorldSafeToOpen)
             *OutCanonicalWorldSafeToOpen = !bPreserveUnreadableWorld && !HasInterruptedWorldImport(WorldDatabasePath);
-        if (!HasStandaloneImportSource() || HashFile(SourceBackupPath) != StagedOriginalHash)
+        if (!HasStandaloneImportSource() || HashFile(SourceBackupPath) != StagedOriginalHash ||
+            !SelectedSource.Matches(SourceBackupPath, OutError) ||
+            !ValidatedStage.Matches(StagingDatabasePath, OutError))
         {
             CleanupStaging();
             OutError = TEXT("The import source changed while releasing the prior World. No World was replaced.");
@@ -1065,6 +1274,14 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         return false;
     }
 
+    if (!OGRecoveryImageCustody::PlainDatabasePaths(WorldDatabasePath) ||
+        !ValidatedStage.Matches(StagingDatabasePath, OutError))
+    {
+        if (OutCanonicalWorldSafeToOpen) *OutCanonicalWorldSafeToOpen = false;
+        if (OutError.IsEmpty()) OutError = TEXT("The import destination changed during recovery.");
+        CleanupStaging();
+        return false;
+    }
     const bool bHadWorld = Files.FileExists(*WorldDatabasePath);
     for (const TCHAR* Suffix : ImportDatabaseSuffixes)
     {
@@ -1081,13 +1298,47 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     }
 
     TArray<FString> ArchivedRawSuffixes;
-    bool bPendingArmed = Files.FileExists(*ImportIntentPath(WorldDatabasePath));
+    const FString ArmedPath = ImportIntentPath(WorldDatabasePath);
+    TArray<uint8> ArmedImage;
+    OGRecoveryImageCustody::FFileFamily PriorBytes;
+    OGRecoveryImageCustody::FStandaloneImage PriorBackup;
+    const bool bEarlierIntent = HasInterruptedWorldImport(WorldDatabasePath);
+    if (bEarlierIntent)
+    {
+        FString PriorMode, PriorArchive;
+        TSharedPtr<FJsonObject> PriorHashes;
+        if (OutCanonicalWorldSafeToOpen) *OutCanonicalWorldSafeToOpen = false;
+        if (bHadWorld || !ReadImportIntent(ArmedPath, ArmedImage, PriorMode, PriorArchive, PriorHashes) ||
+            !PriorMode.Equals(TEXT("empty"), ESearchCase::CaseSensitive))
+        {
+            CleanupStaging();
+            OutError = TEXT("Another import still owns recovery. The selected World was not installed.");
+            return false;
+        }
+    }
+    bool bPendingArmed = bEarlierIntent;
     bool bImportCommitted = false;
+    bool bReplacementStarted = false;
+    const auto ExactRollback = [&](FString& Error)
+    {
+        if (!bHadWorld) return true;
+        return bPreserveUnreadableWorld ? PriorBytes.Matches(OutPreservedWorldPath, Error) :
+            PriorBackup.Matches(OutPreservedWorldPath, Error);
+    };
+    const auto BoundIntent = [&](FString& Error)
+    {
+        if (bPendingArmed && ExactRollback(Error) && OGRecoveryImageCustody::PlainDatabasePaths(WorldDatabasePath) &&
+            ReadMatchingCatalogBytes(ArmedPath, ArmedImage)) return true;
+        Error = TEXT("The exact World recovery marker, destination or protected files changed. Recovery remains pending.");
+        return false;
+    };
     const auto ArmIntent = [&](const FString& Mode, const TArray<FString>& Suffixes)
     {
         if (!bPendingArmed)
         {
-            bPendingArmed = WriteImportIntent(WorldDatabasePath, Mode, OutPreservedWorldPath, Suffixes, OutError);
+            bPendingArmed = ValidatedStage.Matches(StagingDatabasePath, OutError) && ExactRollback(OutError) &&
+                (!bHadWorld || PriorBytes.Matches(WorldDatabasePath, OutError)) &&
+                WriteImportIntent(WorldDatabasePath, Mode, OutPreservedWorldPath, Suffixes, ArmedImage, OutError);
         }
         // A failed move/readback can still leave a marker. Do not claim a
         // live World is reopenable while restart recovery evidence remains.
@@ -1099,11 +1350,16 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     {
         if (!bPendingArmed || bImportCommitted) return;
         FString RollbackError;
-        const bool bRolledBack = ResolveInterruptedWorldImport(
-            WorldDatabasePath, ProtectedArchiveDirectory, false, RollbackError);
+        // A changed marker cannot supply new rollback authority to this
+        // operation. A new marker can be retired without rollback only when
+        // this invocation never started displacing the prior World.
+        const bool bRolledBack = BoundIntent(RollbackError) && (bReplacementStarted ?
+            ResolveInterruptedWorldImport(WorldDatabasePath, ProtectedArchiveDirectory, false, RollbackError) :
+            (!bEarlierIntent && Files.Delete(*ArmedPath, true, true, true)));
         if (OutCanonicalWorldSafeToOpen) *OutCanonicalWorldSafeToOpen = bRolledBack && bHadWorld && !bPreserveUnreadableWorld;
         if (!bRolledBack)
         {
+            if (RollbackError.IsEmpty()) RollbackError = TEXT("The existing recovery marker could not be retired.");
             OutError += FString::Printf(TEXT(" World restart recovery remains pending: %s"), *RollbackError);
         }
     };
@@ -1112,14 +1368,22 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
     {
         OutPreservedWorldPath = FPaths::Combine(
             ProtectedArchiveDirectory, TEXT("pre_import_unreadable_") + ImportSessionId + TEXT(".db"));
+        if (!OGRecoveryImageCustody::PlainDatabasePaths(OutPreservedWorldPath) ||
+            !PriorBytes.Capture(WorldDatabasePath, true, OutError))
+        {
+            CleanupStaging();
+            if (OutError.IsEmpty()) OutError = TEXT("The unreadable World archive path is not a plain file location.");
+            return false;
+        }
         for (const TCHAR* Suffix : {TEXT(""), TEXT("-wal"), TEXT("-shm"), TEXT("-journal")})
         {
             const FString Original = WorldDatabasePath + Suffix;
             if (!Files.FileExists(*Original)) continue;
             const FString Archive = OutPreservedWorldPath + Suffix;
             const FString OriginalHash = HashFile(Original);
-            if (OriginalHash.IsEmpty() || Files.Copy(*Archive, *Original, false, true) != COPY_OK ||
-                HashFile(Archive) != OriginalHash)
+            if (OriginalHash.IsEmpty() || !PriorBytes.MatchesFile(WorldDatabasePath, Suffix) ||
+                Files.Copy(*Archive, *Original, false, true) != COPY_OK || !FlushPlainImportCopy(Archive) ||
+                HashFile(Archive) != OriginalHash || !PriorBytes.MatchesFile(OutPreservedWorldPath, Suffix))
             {
                 CleanupStaging();
                 OutError = TEXT("Could not preserve the unreadable World and its SQLite journal. No World files were replaced.");
@@ -1137,7 +1401,8 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         PreservedEntry.ContentHash = HashFile(OutPreservedWorldPath);
         PreservedEntry.SourceBuildVersion = SourceBuildVersion;
         PreservedEntry.ValidationState = TEXT("preserved_unreadable");
-        if (!AddOrUpdateEntry(CatalogPath, PreservedEntry, OutError))
+        if (!ExactRollback(OutError) || !PriorBytes.Matches(WorldDatabasePath, OutError) ||
+            !AddOrUpdateEntry(CatalogPath, PreservedEntry, OutError))
         {
             CleanupStaging();
             return false;
@@ -1145,13 +1410,22 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
 
         // Incoming save is already validated. Archive every original file
         // before opening a replacement SQLite database at the canonical path.
-        if (!ArmIntent(TEXT("raw"), ArchivedRawSuffixes))
+        if (!ArmIntent(TEXT("raw"), ArchivedRawSuffixes) || !BoundIntent(OutError) ||
+            !PriorBytes.Matches(WorldDatabasePath, OutError))
         {
             CleanupStaging();
             return false;
         }
         for (const FString& Suffix : ArchivedRawSuffixes)
         {
+            if (!PriorBytes.MatchesFile(OutPreservedWorldPath, Suffix) ||
+                !PriorBytes.MatchesFile(WorldDatabasePath, Suffix) || !ReadMatchingCatalogBytes(ArmedPath, ArmedImage))
+            {
+                CleanupStaging();
+                OutError = TEXT("The original World, journal or import record changed during protected replacement.");
+                return false;
+            }
+            bReplacementStarted = true;
             if (!Files.Delete(*(WorldDatabasePath + Suffix), true, true, true))
             {
                 CleanupStaging();
@@ -1174,6 +1448,25 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
                     *ImportSessionId));
 
         FOGSQLiteWorldStore ExistingStore;
+        // Import is not permission to migrate the prior World in place.
+        // The normal bootstrap owns that protected migration.
+        if (!OGRecoveryImageCustody::PlainDatabasePaths(OutPreservedWorldPath) ||
+            !ExistingStore.OpenReadOnlyExisting(WorldDatabasePath, OutError))
+        {
+            CleanupStaging();
+            if (OutError.IsEmpty()) OutError = TEXT("The prior World requires separate recovery before replacement.");
+            return false;
+        }
+        ExistingStore.Close();
+        for (const TCHAR* Suffix : ImportDatabaseSuffixes)
+        {
+            if (Files.FileExists(*(OutPreservedWorldPath + Suffix)))
+            {
+                CleanupStaging();
+                OutError = TEXT("A retained World already owns the proposed backup location.");
+                return false;
+            }
+        }
         if (!ExistingStore.OpenExisting(
                 WorldDatabasePath,
                 OutError))
@@ -1186,11 +1479,15 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         const int32 ExistingSchemaVersion =
             ExistingStore.GetSchemaVersion(
                 ExistingSchemaError);
+        FOGCanonicalReadStamp BeforeCopy, AfterCopy;
         if (!ExistingSchemaError.IsEmpty() ||
             ExistingSchemaVersion <= 0 ||
+            !ExistingStore.TryGetCanonicalReadStamp(BeforeCopy) ||
             !ExistingStore.BackupTo(
                 OutPreservedWorldPath,
-                OutError))
+                OutError) ||
+            !ExistingStore.TryGetCanonicalReadStamp(AfterCopy) || BeforeCopy != AfterCopy ||
+            !ExistingStore.Checkpoint(OutError))
         {
             ExistingStore.Close();
             CleanupStaging();
@@ -1209,8 +1506,10 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         // the exact copied image before promising it as a usable fallback or
         // arming any replacement; SQLite backup success alone is insufficient.
         int32 PreservedSchemaVersion = INDEX_NONE;
-        if (!FOGSnapshotService::ValidateRecoveryImage(OutPreservedWorldPath, PreservedSchemaVersion, OutError) ||
-            PreservedSchemaVersion != ExistingSchemaVersion)
+        if (!PriorBytes.Capture(WorldDatabasePath, false, OutError) ||
+            !FOGSnapshotService::ValidateRecoveryImage(OutPreservedWorldPath, PreservedSchemaVersion, OutError) ||
+            PreservedSchemaVersion != ExistingSchemaVersion ||
+            !PriorBackup.Capture(OutPreservedWorldPath, OutError))
         {
             CleanupStaging();
             OutError = FString::Printf(
@@ -1219,7 +1518,7 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
             return false;
         }
 
-        PreservedBackupId =
+        const FString PreservedBackupId =
             FString::Printf(
                 TEXT("pre_import:%s"),
                 *ImportSessionId);
@@ -1261,6 +1560,23 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         return false;
     }
 
+    if (!BoundIntent(OutError) || !ValidatedStage.Matches(StagingDatabasePath, OutError) ||
+        (bHadWorld && !bPreserveUnreadableWorld && !PriorBytes.Matches(WorldDatabasePath, OutError)))
+    { CleanupStaging(); return false; }
+    if (!bHadWorld || bPreserveUnreadableWorld)
+    {
+        for (const TCHAR* Suffix : ImportDatabaseSuffixes)
+        {
+            if (Files.FileExists(*(WorldDatabasePath + Suffix)))
+            {
+                CleanupStaging();
+                OutError = TEXT("A World file appeared before replacement. Recovery was stopped to preserve it.");
+                return false;
+            }
+        }
+    }
+
+    bReplacementStarted = true;
     FOGSQLiteWorldStore TargetStore;
     if (!TargetStore.Open(
             WorldDatabasePath,
@@ -1270,7 +1586,8 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         return false;
     }
 
-    if (!TargetStore.RestoreFrom(
+    if (!BoundIntent(OutError) || !ValidatedStage.Matches(StagingDatabasePath, OutError) ||
+        !TargetStore.RestoreFrom(
             StagingDatabasePath,
             OutError))
     {
@@ -1330,7 +1647,8 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         FName(TEXT("validated"));
 
     if (!HasStandaloneImportSource() || !Files.FileExists(*SourceBackupPath) ||
-        HashFile(SourceBackupPath) != StagedOriginalHash)
+        HashFile(SourceBackupPath) != StagedOriginalHash || !SelectedSource.Matches(SourceBackupPath, OutError) ||
+        !ValidatedStage.Matches(StagingDatabasePath, OutError) || !BoundIntent(OutError))
     {
         CleanupStaging();
         OutError = TEXT("The verified import source changed before publication; World recovery is required.");
@@ -1345,7 +1663,8 @@ bool FOGRecoveryCatalogService::ImportWorldBackup(
         return false;
     }
 
-    if (!Files.Delete(*ImportIntentPath(WorldDatabasePath), true, true, true))
+    if (!BoundIntent(OutError) ||
+        !Files.Delete(*ImportIntentPath(WorldDatabasePath), true, true, true))
     {
         CleanupStaging();
         OutError = TEXT("Could not retire the pending World import record; the import did not commit.");

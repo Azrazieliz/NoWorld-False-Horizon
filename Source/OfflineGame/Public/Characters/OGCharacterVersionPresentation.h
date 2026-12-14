@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Content/OGContentId.h"
 #include "Core/OGEntityId.h"
+#include "Progression/OGCharacterVersionMechanics.h"
 
 class UOGCharacterAppearanceComponent;
 class UOGCharacterAppearanceDefinition;
@@ -14,6 +15,7 @@ struct OFFLINEGAME_API FOGCharacterVersionReview
 {
     FOGEntityId Owner,Manifestation;
     FOGContentId IdentityId,FromVersionId,ToVersionId,RuleId,RequiredFormId;
+    FOGVersionMechanicsReview Mechanics;
     FName TargetWardrobe=NAME_None;
     bool bChangesWardrobe=false;
     bool bHasLiveBody=false;
