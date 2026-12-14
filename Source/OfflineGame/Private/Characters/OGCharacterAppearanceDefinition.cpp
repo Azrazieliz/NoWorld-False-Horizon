@@ -1,4 +1,5 @@
 #include "Characters/OGCharacterAppearanceDefinition.h"
+#include "OGNativeArticulation.h"
 
 #include "Misc/PackageName.h"
 
@@ -92,7 +93,8 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
             if ((!Part.PhysicsAsset.IsNull() && !IsGameAsset(Part.PhysicsAsset.ToSoftObjectPath())) ||
                 (!Part.QueryBlockingChannels.IsEmpty() && Part.PhysicsAsset.IsNull()) || Part.QueryObjectType>=ECC_MAX)
                 return FailAppearanceContract(OutError,TEXT("Body queries require an exact source physics asset and valid object type."));
-            if (Part.NativeClothMaxLOD<INDEX_NONE || (!Part.bRequireNativeCloth && Part.NativeClothMaxLOD!=INDEX_NONE))
+            if (Part.NativeClothMaxLOD<INDEX_NONE || (!Part.bRequireNativeCloth &&
+                (Part.NativeClothMaxLOD!=INDEX_NONE || Part.bSuspendClothInThermalProfile)))
                 return FailAppearanceContract(OutError,TEXT("Native cloth fidelity requires an explicit imported cloth consumer and valid LOD."));
             TSet<ECollisionChannel> Channels;
             for (const auto Channel:Part.QueryBlockingChannels)
@@ -115,6 +117,7 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
             }
             if (!Part.bUsePartSourceRig && (!Part.PartSourceBoneAliases.IsEmpty() || !Part.PartSourceSegmentLengths.IsEmpty() || !Part.ExcludedSourceTracks.IsEmpty()))
                 return FailAppearanceContract(OutError,TEXT("Part-scoped source metadata requires explicit activation."));
+            if (!FOGNativeArticulation::Validate(Part,nullptr,OutError)) return false;
             const auto& Aliases=Part.bUsePartSourceRig?Part.PartSourceBoneAliases:Row.SourceBoneAliases;
             const auto& Lengths=Part.bUsePartSourceRig?Part.PartSourceSegmentLengths:Row.SourceSegmentLengths;
             TSet<FName> Omitted,Targets;

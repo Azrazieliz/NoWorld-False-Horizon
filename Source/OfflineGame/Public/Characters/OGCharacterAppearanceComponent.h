@@ -13,6 +13,8 @@ class USkeletalMeshComponent;
 class UOGGameCoreSubsystem;
 class UOGSharedMotionControllerComponent;
 class UOGSystemBindingComponent;
+class UPrimitiveComponent;
+struct FOGNativeArticulation;
 struct FStreamableHandle;
 
 /** Read-only native presentation adapter; can be mounted on any authored Character/Actor. */
@@ -109,6 +111,7 @@ protected:
 private:
     friend class UOGSystemBindingComponent;
     friend class UOGCanonicalCombatActorBindingComponent;
+    friend class UOGCharacterConstitutionReceiver;
     friend class FOGCharacterVersionPresentation;
     struct FVersionCandidate;
     struct FOwnedBinding
@@ -165,6 +168,9 @@ private:
     TMap<FName, float> SemanticWeights;
     bool bExpressionRefreshPending=false;
     TArray<bool> ActiveClothEnabled;
+    TSharedPtr<FOGNativeArticulation> ActiveArticulation;
+    bool OwnsArticulatedPart(const UPrimitiveComponent* Candidate) const;
+    bool UpdateNativeArticulation(float DeltaSeconds,FString& Error);
     TSharedPtr<FStreamableHandle> PendingAppearanceLoad;
     UPROPERTY(Transient)
     TObjectPtr<UOGCharacterAppearanceDefinition> PendingDefinition;

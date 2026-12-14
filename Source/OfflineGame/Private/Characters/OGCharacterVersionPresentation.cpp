@@ -2,6 +2,7 @@
 
 #include "OGCharacterVersionCandidate.h"
 #include "OGNativeMovementHull.h"
+#include "OGNativeArticulation.h"
 #include "Animation/OGSharedPoseAdaptation.h"
 #include "Characters/OGCharacterConstitution.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
@@ -557,6 +558,18 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
         }
         if (!Intact(Failure)) return false;
         Payload.SetStringField(TEXT("prepared_transition_id"),Transition.ToString());
+        TSet<FName> SeenCapabilities;
+        TArray<FString> Capabilities;
+        for (const FName Capability:Physical.Projection.Capabilities)
+        {
+            if (Capability.IsNone()) { Failure=TEXT("The resulting constitution supplied an empty capability."); return false; }
+            if (!SeenCapabilities.Contains(Capability))
+            { SeenCapabilities.Add(Capability); Capabilities.Add(Capability.ToString()); }
+        }
+        Capabilities.Sort([](const FString& A,const FString& B){return A.Compare(B,ESearchCase::CaseSensitive)<0;});
+        TArray<TSharedPtr<FJsonValue>> CapabilityEvidence;
+        for (const auto& Value:Capabilities) CapabilityEvidence.Add(MakeShared<FJsonValueString>(Value));
+        Payload.SetArrayField(TEXT("prepared_capabilities"),MoveTemp(CapabilityEvidence));
         CommittedTransition=Transition;
         Payload.SetBoolField(TEXT("prepared_live_body"),Seen.bHasLiveBody);
         if (Seen.bHasLiveBody)
@@ -566,6 +579,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
             Payload.SetStringField(TEXT("prepared_rig"),Stage.Controller->RigProfile.ToString());
             Payload.SetNumberField(TEXT("prepared_pose_layers"),LayerSources.Num());
             if (MovementHull) MovementHull->Describe(Payload);
+            if (Stage.Articulation) Stage.Articulation->Describe(Payload);
         }
         if (Physical.ProfileId.IsValid()) Payload.SetStringField(TEXT("body_profile"),Physical.ProfileId.ToString());
         if (Physical.bHasConstitution)

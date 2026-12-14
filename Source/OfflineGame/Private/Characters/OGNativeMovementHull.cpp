@@ -20,7 +20,10 @@ bool ConfiguredForQueries(UShapeComponent& Shape)
     // A withdrawn World actor may be temporarily suppressed while the new
     // body is staged. The underlying shape still needs actual query authority.
     const auto* Instance=Shape.GetBodyInstance();
-    return Instance && CollisionEnabledHasQuery(Instance->GetCollisionEnabled(false));
+    if (!Instance) return false;
+    const auto Type=Instance->GetCollisionEnabled(false);
+    return Type==ECollisionEnabled::QueryOnly || Type==ECollisionEnabled::QueryAndPhysics ||
+        Type==ECollisionEnabled::QueryAndProbe;
 }
 
 bool DimensionsValid(EOGCharacterMovementShape Kind,const FVector& Size)

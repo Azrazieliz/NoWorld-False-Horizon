@@ -13,6 +13,29 @@ class UMaterialInterface;
 class UPhysicsAsset;
 class UOGSharedMotionLibrary;
 
+/** An exact simulated subtree below a kinematic support. Constraint, inertia,
+ * damping, mass, material and collision geometry come from the imported
+ * PhysicsAsset. No runtime replacement joints or guessed dimensions. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCharacterArticulatedBranch
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName RootBone;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName AnchorBody;
+    /** Complete set in this subtree, with the corresponding physics joint
+     * name at the same index. No inferred extra simulated bodies. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> DrivenBodies;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> Constraints;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float PhysicsWeight=1.f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float BlendSeconds=0.f;
+    /** Fidelity controls affect only secondary movement, never root motion,
+     * part presence, ownership, or the underlying query geometry. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumLOD=INDEX_NONE;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSuspendOffscreen=false;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSuspendInThermalProfile=false;
+};
+
 /** Exact imported native contract, independently authored for each wardrobe part. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGCharacterAppearancePart
@@ -69,11 +92,17 @@ struct OFFLINEGAME_API FOGCharacterAppearancePart
     /** Exact original or produced native body asset. No implicit primitive generation. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
     TSoftObjectPtr<UPhysicsAsset> PhysicsAsset;
-    /** Query-only shapes for owned bodies; no rigid simulation or movement authority. */
+    /** Channels named here also constrain explicitly articulated branches.
+     * Other parts remain query-only. Neither grants root movement authority. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
     TArray<TEnumAsByte<ECollisionChannel>> QueryBlockingChannels;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Physics")
     TEnumAsByte<ECollisionChannel> QueryObjectType=ECC_WorldDynamic;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Physics")
+    TArray<FOGCharacterArticulatedBranch> ArticulatedBranches;
+    /** Optional thermal policy for actual native clothing. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Cloth")
+    bool bSuspendClothInThermalProfile=false;
     /** Opt in only to the actual imported clothing simulation asset on this mesh. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Cloth")
     bool bRequireNativeCloth=false;

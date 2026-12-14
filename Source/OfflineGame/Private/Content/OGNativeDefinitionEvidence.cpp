@@ -80,6 +80,26 @@ TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
                     Item->SetBoolField(TEXT("requires_native_cloth"),true);
                     Item->SetNumberField(TEXT("native_cloth_max_lod"),Part.NativeClothMaxLOD);
                     Item->SetBoolField(TEXT("suspend_cloth_offscreen"),Part.bSuspendClothOffscreen);
+                    if (Part.bSuspendClothInThermalProfile) Item->SetBoolField(TEXT("suspend_cloth_thermal"),true);
+                }
+                if (!Part.ArticulatedBranches.IsEmpty())
+                {
+                    FRows Branches;
+                    for (const auto& Branch:Part.ArticulatedBranches)
+                    {
+                        auto Source=MakeShared<FJsonObject>();
+                        Source->SetStringField(TEXT("root"),Branch.RootBone.ToString());
+                        Source->SetStringField(TEXT("anchor"),Branch.AnchorBody.ToString());
+                        Source->SetArrayField(TEXT("bodies"),Names(Branch.DrivenBodies));
+                        Source->SetArrayField(TEXT("constraints"),Names(Branch.Constraints));
+                        Source->SetNumberField(TEXT("weight"),Branch.PhysicsWeight);
+                        Source->SetNumberField(TEXT("blend_seconds"),Branch.BlendSeconds);
+                        Source->SetNumberField(TEXT("maximum_lod"),Branch.MaximumLOD);
+                        Source->SetBoolField(TEXT("suspend_offscreen"),Branch.bSuspendOffscreen);
+                        Source->SetBoolField(TEXT("suspend_thermal"),Branch.bSuspendInThermalProfile);
+                        Branches.Add(MakeShared<FJsonValueObject>(Source));
+                    }
+                    Item->SetArrayField(TEXT("articulated_branches"),MoveTemp(Branches));
                 }
                 if (!Part.PhysicsAsset.IsNull())
                 {

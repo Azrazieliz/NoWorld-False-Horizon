@@ -14,6 +14,7 @@ struct UOGCharacterAppearanceComponent::FVersionCandidate
     TStrongObjectPtr<UOGCharacterAppearanceDefinition> Target;
     TStrongObjectPtr<UOGSharedMotionLibrary> Library;
     TStrongObjectPtr<UOGSharedMotionControllerComponent> Controller;
+    TSharedPtr<FOGNativeArticulation> Articulation;
     TArray<TStrongObjectPtr<USkeletalMeshComponent>> Parts;
     TWeakObjectPtr<USceneComponent> Parent;
     FName Requested=NAME_None,Rendered=NAME_None;

@@ -215,6 +215,8 @@ private:
     };
     static bool ResolveNativeParts(const UOGCharacterConstitutionDefinition& Definition,AActor* Owner,
         const TArray<UPrimitiveComponent*>& Primitives,TArray<FBoundPart>& Out,FString& Error);
+    static UOGCharacterAppearanceComponent* ArticulationOwner(const UPrimitiveComponent* Part);
+    static bool PermittedNativePhysics(const UPrimitiveComponent* Part);
     // Native-only staging on the existing committed constitution authority.
     // Does not admit an uncommitted gameplay transition or change equipment.
     bool StageNativePartHandoff(const FOGEntityId& Entity,

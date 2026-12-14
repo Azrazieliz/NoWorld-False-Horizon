@@ -1,4 +1,6 @@
 #include "Characters/OGCharacterConstitution.h"
+#include "Characters/OGCharacterAppearanceComponent.h"
+#include "OGNativeArticulation.h"
 #include "World/OGTraversalFramework.h"
 #include "World/OGPhysicalItemStack.h"
 #include "Events/OGWorldEvent.h"
@@ -621,10 +623,9 @@ void UOGCharacterConstitutionReceiver::ActivateDefinition_Implementation()
     for (auto& Part:NativeParts)
     {
         auto* Primitive=Part.Component.Get();
-        if (!Primitive || !Primitive->IsRegistered() || Primitive->IsSimulatingPhysics()) return;
+        if (!Primitive || !Primitive->IsRegistered() || !PermittedNativePhysics(Primitive)) return;
         Part.bVisible=Primitive->GetVisibleFlag();
-        Part.Collision=Primitive->GetCollisionEnabled();
-        if (Part.Collision!=ECollisionEnabled::NoCollision && Part.Collision!=ECollisionEnabled::QueryOnly) return;
+        Part.Collision=ArticulationOwner(Primitive)?ECollisionEnabled::QueryAndPhysics:Primitive->GetCollisionEnabled();
     }
     bActive=!bTraversalExpected || Traversal->AttachConstitution(this);
     FString Error;
@@ -715,6 +716,29 @@ void UOGCharacterConstitutionReceiver::ReleaseDefinition_Implementation()
 void UOGCharacterConstitutionReceiver::EndPlay(const EEndPlayReason::Type Reason)
 { ReleaseDefinition(); Super::EndPlay(Reason); }
 
+UOGCharacterAppearanceComponent* UOGCharacterConstitutionReceiver::ArticulationOwner(const UPrimitiveComponent* Part)
+{
+    if (!IsValid(Part) || !IsValid(Part->GetOwner()) || !Cast<USkeletalMeshComponent>(Part)) return nullptr;
+    TArray<UOGCharacterAppearanceComponent*> All;
+    Part->GetOwner()->GetComponents(All);
+    UOGCharacterAppearanceComponent* Match=nullptr;
+    for (auto* Body:All) if (IsValid(Body) && Body->OwnsArticulatedPart(Part))
+    {
+        if (Match) return nullptr;
+        Match=Body;
+    }
+    return Match;
+}
+
+bool UOGCharacterConstitutionReceiver::PermittedNativePhysics(const UPrimitiveComponent* Part)
+{
+    if (!IsValid(Part) || Part->GetGenerateOverlapEvents()) return false;
+    const auto Collision=Part->GetCollisionEnabled();
+    if (Collision==ECollisionEnabled::QueryAndPhysics) return ArticulationOwner(Part)!=nullptr;
+    return !Part->IsSimulatingPhysics() &&
+        (Collision==ECollisionEnabled::NoCollision || Collision==ECollisionEnabled::QueryOnly);
+}
+
 bool UOGCharacterConstitutionReceiver::PrepareParts(const UOGCharacterConstitutionDefinition& Definition,FString& Error)
 {
     TArray<UPrimitiveComponent*> Primitives;
@@ -740,10 +764,8 @@ bool UOGCharacterConstitutionReceiver::ResolveNativeParts(const UOGCharacterCons
             }
             if (!Selected || !Selected->IsRegistered() || Selected==Owner->GetRootComponent() ||
                 Selected->GetOwner()!=Owner || !Selected->GetAttachParent() || Seen.Contains(Selected) ||
-                Selected->IsSimulatingPhysics() || Selected->GetGenerateOverlapEvents() ||
-                (Selected->GetCollisionEnabled()!=ECollisionEnabled::NoCollision &&
-                    Selected->GetCollisionEnabled()!=ECollisionEnabled::QueryOnly))
-                return Fail(Error,TEXT("A modular part needs its dedicated attached visual or query-only primitive."));
+                !PermittedNativePhysics(Selected))
+                return Fail(Error,TEXT("A modular part requires a dedicated visual, query or admitted articulated component."));
             Seen.Add(Selected);
             auto& Bound=Out.AddDefaulted_GetRef();
             Bound.Component=Selected; Bound.Id=Part.PartId; Bound.Tag=Tag;
@@ -790,7 +812,7 @@ bool UOGCharacterConstitutionReceiver::CanPublishPartTransition(const FOGCommitt
             const auto* Primitive=Bound->Component.Get();
             if (!Primitive || !Primitive->IsRegistered() || Primitive->GetOwner()!=Owner ||
                 !Primitive->ComponentHasTag(Tag) || !Primitive->GetAttachParent() ||
-                Primitive->IsSimulatingPhysics() || Primitive->GetGenerateOverlapEvents() ||
+                !PermittedNativePhysics(Primitive) ||
                 Primitive->GetVisibleFlag()!=(Present && Bound->bVisible) ||
                 Primitive->GetCollisionEnabled()!=(Present?Bound->Collision:ECollisionEnabled::NoCollision) ||
                 Primitives.ContainsByPredicate([&](const auto* Candidate)
@@ -823,7 +845,10 @@ bool UOGCharacterConstitutionReceiver::CanPublishPartTransition(const FOGCommitt
             Row->SetBoolField(TEXT("present_before"),Present);
             Row->SetBoolField(TEXT("present_after"),Next);
             Row->SetBoolField(TEXT("visible_when_present"),Bound->bVisible);
-            Row->SetBoolField(TEXT("queries_when_present"),Bound->Collision==ECollisionEnabled::QueryOnly);
+            Row->SetBoolField(TEXT("queries_when_present"),Bound->Collision==ECollisionEnabled::QueryOnly ||
+                Bound->Collision==ECollisionEnabled::QueryAndPhysics);
+            if (Bound->Collision==ECollisionEnabled::QueryAndPhysics)
+                Row->SetBoolField(TEXT("articulated_when_present"),true);
             Rows.Add(MakeShared<FJsonValueObject>(Row));
         }
         if (Present!=Next && !HasMesh) return false;
@@ -845,7 +870,7 @@ bool UOGCharacterConstitutionReceiver::PublishParts(const FOGCharacterConstituti
         const auto* Primitive=Bound.Component.Get();
         if (!Primitive || !Primitive->IsRegistered() || Primitive->GetOwner()!=GetOwner() ||
             !Primitive->GetAttachParent() || !Primitive->ComponentHasTag(Bound.Tag) ||
-            Primitive->IsSimulatingPhysics() || Primitive->GetGenerateOverlapEvents())
+            !PermittedNativePhysics(Primitive))
             return Fail(Error,TEXT("A native modular body has lost an exact part binding."));
     }
     bPartsInstalled=true;
@@ -854,6 +879,8 @@ bool UOGCharacterConstitutionReceiver::PublishParts(const FOGCharacterConstituti
         auto* Primitive=Bound.Component.Get();
         const bool Present=!Bound.bWithheld && Projection.PresentParts.Contains(Bound.Id);
         const auto Collision=Present?Bound.Collision:ECollisionEnabled::NoCollision;
+        if (!Present && Bound.Collision==ECollisionEnabled::QueryAndPhysics)
+            if (auto* Body=ArticulationOwner(Primitive)) Body->ActiveArticulation->Stop(Primitive);
         if (Primitive->GetCollisionEnabled()!=Collision) Primitive->SetCollisionEnabled(Collision);
         if (Primitive->GetVisibleFlag()!=(Present && Bound.bVisible)) Primitive->SetVisibility(Present && Bound.bVisible,false);
     }
@@ -933,8 +960,10 @@ bool UOGCharacterConstitutionReceiver::ValidateNativePartHandoff(const FNativePa
         if (Part.Id!=NativeParts[I].Id || Part.Tag!=NativeParts[I].Tag ||
             !IsValid(Primitive) || !Primitive->IsRegistered() || Primitive->GetOwner()!=GetOwner() ||
             !Primitive->GetAttachParent() || !Primitive->ComponentHasTag(Part.Tag) ||
-            Primitive->IsSimulatingPhysics() || Primitive->GetGenerateOverlapEvents() ||
-            (Part.Collision!=ECollisionEnabled::NoCollision && Part.Collision!=ECollisionEnabled::QueryOnly) ||
+            !PermittedNativePhysics(Primitive) ||
+            (Part.Collision!=ECollisionEnabled::NoCollision && Part.Collision!=ECollisionEnabled::QueryOnly &&
+                !(Part.Collision==ECollisionEnabled::QueryAndPhysics && Cast<USkeletalMeshComponent>(Primitive) &&
+                    (Primitive!=NativeParts[I].Component.Get() || ArticulationOwner(Primitive)))) ||
             (Primitive!=NativeParts[I].Component.Get() &&
                 (Primitive->GetVisibleFlag() || Primitive->GetCollisionEnabled()!=ECollisionEnabled::NoCollision)))
             return Fail(Error,TEXT("The staged native anatomy binding changed before publication."));

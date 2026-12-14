@@ -30,6 +30,7 @@
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
+#include "Characters/OGNativeArticulation.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/AssetIdentifier.h"
@@ -412,6 +413,7 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
                 const auto* Physics=Part.PhysicsAsset.LoadSynchronous();
                 if (!Physics || Physics->GetPathName()!=Path || Physics->GetOutermost()->IsDirty() || Physics->SkeletalBodySetups.IsEmpty())
                     return Fail(Error,TEXT("Production physics binding requires its exact clean native body asset."));
+                if (!FOGNativeArticulation::Validate(Part,Physics,Error)) return false;
                 TSet<FName> Bodies;
                 for (const auto& Setup:Physics->SkeletalBodySetups)
                 {
