@@ -10,7 +10,7 @@ from pathlib import Path
 import unreal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from native_asset_contract import conversion_record, declared_outputs, validate_motion_settings
+from native_asset_contract import conversion_record, declared_outputs, validate_motion_settings, verify_converted_output
 from native_production_lock import claim_authorized_worker
 
 
@@ -334,6 +334,11 @@ def import_one(row, scope, project, sources, produced):
                 'Imported animation has no actual finite sampled source data')
         evidence = {'skeleton': skeleton.get_path_name(), 'bone_tracks': tracks,
                     'duration_seconds': duration, 'sampled_frames': frames, 'sampled_keys': keys}
+    if conversion and kind in ('StaticMesh', 'SkeletalMesh'):
+        slots = asset.get_editor_property('static_materials' if kind == 'StaticMesh' else 'materials')
+        evidence['original_material_slots'] = [str(slot.get_editor_property('imported_material_slot_name'))
+                                               for slot in slots]
+    verify_converted_output(conversion, evidence)
     dirty_after = {package.get_path_name() for package in unreal.EditorLoadingAndSavingUtils.get_dirty_content_packages()}
     require((dirty_after - dirty_before) <= {path.split('.')[0] for path in declared},
             'Import attempted to change a pre-existing native dependency; preserve the failed workspace')

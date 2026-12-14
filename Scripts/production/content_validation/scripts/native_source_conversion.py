@@ -189,12 +189,18 @@ def conversion_request(original, target, scope):
     kind = target['asset_class']
     allowed = {'glb.image/1': ('model/gltf-binary', ('Texture2D',)),
                'glb.material/1': ('model/gltf-binary', ('MaterialInstanceConstant',)),
+               'glb.fbx/1': ('model/gltf-binary', ('StaticMesh', 'SkeletalMesh', 'AnimSequence')),
                'flac.pcm-wav/1': ('audio/flac', ('SoundWave',))}
     require(adapter in allowed and original['mime'] == allowed[adapter][0] and kind in allowed[adapter][1],
             'The selected conversion does not match the retained source format and native consumer')
-    if adapter == 'flac.pcm-wav/1':
-        require(set(spec) <= {'adapter', 'tool', 'timeout_seconds', 'pcm_md5'},
-                'Unknown FLAC conversion option')
+    tools = {}
+    if adapter in ('flac.pcm-wav/1', 'glb.fbx/1'):
+        if adapter == 'flac.pcm-wav/1':
+            require(set(spec) <= {'adapter', 'tool', 'timeout_seconds', 'pcm_md5'},
+                    'Unknown FLAC conversion option')
+        else:
+            import native_glb_motion as motion
+            tools = {'runner_sha256': digest(motion.RUNNER), 'selector_sha256': digest(Path(motion.__file__))}
         tool = pinned_file(spec['tool']['path'], spec['tool']['sha256'])
         require(str(tool) == spec['tool']['path'], 'Only a local exact conversion tool can be used')
         timeout = spec.get('timeout_seconds')
@@ -203,7 +209,7 @@ def conversion_request(original, target, scope):
     if adapter == 'glb.image/1':
         require(set(spec) == {'adapter', 'image'}, 'Select the original, not replacement texture data')
     return {'original': original, 'conversion': spec, 'asset_class': kind, 'scope': scope,
-            'settings': target['settings'], 'worker_sha256': digest(Path(__file__))}
+            'settings': target['settings'], 'worker_sha256': digest(Path(__file__)), **tools}
 
 
 def derive(entry, target, source, directory, scope, retain_json):
@@ -220,7 +226,10 @@ def derive(entry, target, source, directory, scope, retain_json):
             scratch = Path(work)
             prepared = scratch / 'ready'
             prepared.mkdir()
-            if adapter == 'flac.pcm-wav/1':
+            if adapter == 'glb.fbx/1':
+                import native_glb_motion as motion
+                result, proof = motion.export(source, request, scratch, prepared)
+            elif adapter == 'flac.pcm-wav/1':
                 snapshot = scratch / 'original.flac'
                 shutil.copyfile(source, snapshot)
                 require(digest(snapshot) == original['sha256'], 'FLAC source changed during snapshot')
@@ -265,13 +274,18 @@ def derive(entry, target, source, directory, scope, retain_json):
     output = receipt['output']
     require(receipt.get('schema') == 'noworld.derived-native-input/1' and receipt['request'] == request and
             receipt.get('installer_grant') is False and receipt.get('native_import_verified') is False and
-            sha(output['sha256']) and output['filename'] in ('image.png', 'image.jpg', 'decoded.wav', 'material.json'),
+            sha(output['sha256']) and output['filename'] in ('image.png', 'image.jpg', 'decoded.wav',
+                                                            'material.json', 'selected.fbx'),
             'A different source, converter or output owns this receipt')
     path = owner / output['filename']
     require(path.is_file() and not path.is_symlink() and path.stat().st_size == output['size'] > 0 and
             digest(path) == output['sha256'] and digest(source) == original['sha256'],
             'Retained derived input or original bytes changed')
-    if adapter == 'flac.pcm-wav/1':
+    if adapter == 'glb.fbx/1':
+        import native_glb_motion as motion
+        require(output['filename'] == 'selected.fbx', 'The selected geometry is not the derived FBX')
+        motion.confirm(source, request, path, receipt['observed'])
+    elif adapter == 'flac.pcm-wav/1':
         require(output['filename'] == 'decoded.wav' and pcm_proof(source, path, spec) == receipt['observed'],
                 'Source sample identity changed on reopening')
     else:

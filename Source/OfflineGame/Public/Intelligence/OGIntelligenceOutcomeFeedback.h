@@ -12,6 +12,10 @@ struct FOGWorldEvent;
 class OFFLINEGAME_API FOGIntelligenceOutcomeFeedback
 {
 public:
+    /** Empty unless the source proves the exact sponsoring actor and
+     * production object, including non-owner-addressed shipment receipts. */
+    static bool ReadIssuedOutcome(IOGWorldStore& Store,const FOGWorldEvent& Cause,int64 Tick,
+        FOGEntityId& Sponsor,TSharedPtr<FJsonObject>& Result,FString& Error);
     static bool ProjectNode(IOGWorldStore& Store,const FOGEntityId& Node,const FOGEntityId& Job,
         const FOGEntityId& Thread,const FOGEntityId& Perspective,int64 Tick,bool bWorldAuthor,
         int32& RemainingEffects,const FOGWorldEvent* CurrentCause,TSharedPtr<FJsonObject>& Out,FString& Error);

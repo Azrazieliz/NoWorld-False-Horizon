@@ -91,7 +91,8 @@ bool FOGIntelligenceOutcomeFeedback::ProjectNode(IOGWorldStore& Store,const FOGE
         bool Found=false; FOGWorldEvent ActualCause;
         if (!Store.TryReadWorldEvent(CurrentCause->EventId,Found,ActualCause,Error) || !Found ||
             ActualCause.PrimaryEntity!=CurrentCause->PrimaryEntity || ActualCause.EventType!=CurrentCause->EventType ||
-            ActualCause.WorldTick!=CurrentCause->WorldTick || ActualCause.PayloadJson!=CurrentCause->PayloadJson)
+            ActualCause.WorldTick!=CurrentCause->WorldTick || ActualCause.PayloadJson!=CurrentCause->PayloadJson ||
+            ActualCause.RelatedEntities!=CurrentCause->RelatedEntities)
             return Fail(Error,TEXT("Current causal feedback does not match the canonical ledger."));
     }
     const bool bAdmittedCause=CurrentCause && CurrentCause->WorldTick>=Parent.WorldTick &&
@@ -142,6 +143,23 @@ bool FOGIntelligenceOutcomeFeedback::ProjectNode(IOGWorldStore& Store,const FOGE
             }
             Row->SetArrayField(TEXT("created_entity_ids"),Ids);
             Row->SetBoolField(TEXT("created_entity_ids_complete"),Ids.Num()==Created->Num());
+        }
+        if (CurrentCause && CurrentCause->WorldTick>=Parent.WorldTick && CurrentCause->WorldTick<=Tick &&
+            (Kind==TEXT("shipment") || Kind==TEXT("dispatch") || Kind==TEXT("project")))
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Created=nullptr; FString Text; FGuid G;
+            if (Details->TryGetArrayField(TEXT("created_entity_ids"),Created) && Created && Created->Num()==1 &&
+                (*Created)[0] && (*Created)[0]->TryGetString(Text) && FGuid::Parse(Text,G) && G.IsValid() &&
+                Receipt.RelatedEntities.Contains(FOGEntityId(G)) &&
+                (CurrentCause->PrimaryEntity==FOGEntityId(G) || CurrentCause->RelatedEntities.Contains(FOGEntityId(G))))
+            {
+                FObject Result; FOGEntityId Sponsor;
+                if (!ReadIssuedOutcome(Store,*CurrentCause,Tick,Sponsor,Result,Error)) return false;
+                if (Result && Sponsor==Perspective && Id(Result,TEXT("issued_entity_id"))==FOGEntityId(G) &&
+                    Result->GetStringField(TEXT("effect_kind"))==Kind &&
+                    Result->GetStringField(TEXT("issued_tick_exact"))==LexToString(Receipt.WorldTick))
+                    Row->SetObjectField(TEXT("realized_result"),Result);
+            }
         }
         if (bAdmittedCause && ExplicitlyLinked(*CurrentCause,CauseBody,Node,Effect,Request))
         {

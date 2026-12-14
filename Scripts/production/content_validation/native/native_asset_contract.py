@@ -34,11 +34,28 @@ def conversion_record(row, scope, sources, read_proof):
             'Derived input was detached from its original, scope, settings or conversion')
     formats = {'glb.image/1': ('model/gltf-binary', ('Texture2D',), ('image.png', 'image.jpg')),
                'glb.material/1': ('model/gltf-binary', ('MaterialInstanceConstant',), ('material.json',)),
+               'glb.fbx/1': ('model/gltf-binary', ('StaticMesh', 'SkeletalMesh', 'AnimSequence'), ('selected.fbx',)),
                'flac.pcm-wav/1': ('audio/flac', ('SoundWave',), ('decoded.wav',))}
     mode = request['conversion']['adapter']
     require(mode in formats and original['mime'] == formats[mode][0] and row['kind'] in formats[mode][1]
             and output['filename'] in formats[mode][2], 'Original encoding and derived consumer disagree')
     return proof
+
+
+def verify_converted_output(proof, evidence):
+    if not proof or proof['request']['conversion']['adapter'] != 'glb.fbx/1':
+        return
+    selected = proof['observed']['selected']
+    if proof['request']['asset_class'] == 'AnimSequence':
+        require(math.isclose(evidence['duration_seconds'], selected['duration_seconds'], rel_tol=2 ** -21,
+                             abs_tol=0.000001) and evidence['sampled_frames'] == selected['last_frame'] and
+                evidence['sampled_keys'] == selected['last_frame'] + 1 and
+                sorted(evidence['bone_tracks']) == sorted(selected['bones']),
+                'Imported take does not retain the selected original duration, frame clock and rig tracks')
+    else:
+        require(evidence['original_material_slots'] == selected['materials'] and
+                sorted(evidence.get('morph_targets', [])) == sorted(selected['morphs']),
+                'Imported mesh changed the source material order or original morph targets')
 
 
 def object_path(value):

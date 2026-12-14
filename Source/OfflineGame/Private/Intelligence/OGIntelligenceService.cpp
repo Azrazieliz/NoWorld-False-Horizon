@@ -79,6 +79,14 @@ bool Read(IOGWorldStore& Store,const FOGEntityId& Id,FName Wanted,FObject& State
     if (!Found || Kind!=Wanted) { Error=TEXT("Intelligence work lost its canonical identity."); return false; }
     return Parse(Text,State,Error);
 }
+bool IssuedOutcome(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event)
+{
+    return D.Perspective==EOGIntelligencePerspective::Individual &&
+        (D.Responsibility==TEXT("ruler_strategy") || D.Responsibility==TEXT("dispatch_composition")) &&
+        (Event.EventType==TEXT("dispatch.authored_resolved") || Event.EventType==TEXT("dispatch.gathering_resolved") ||
+         Event.EventType==TEXT("logistics.resolved") || Event.EventType==TEXT("foundation.strategy.project_refreshed") ||
+         Event.EventType==TEXT("foundation.strategy.project_started"));
+}
 bool TacticalSettlement(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event)
 {
     return D.Perspective==EOGIntelligencePerspective::Individual &&
@@ -281,6 +289,13 @@ bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,int64 
         { FString Value; if (PriorState->TryGetStringField(Key,Value)) Item->SetStringField(Key,Value); }
         for (const TCHAR* Key:{TEXT("applied_node_receipts"),TEXT("goal_satisfied"),TEXT("deterministic_fallback")})
             if (const auto* Value=PriorState->Values.Find(Key)) Item->SetField(Key,*Value);
+        if (!bWorldAuthor && PriorState->HasField(TEXT("issued_operation_cause")))
+        {
+            FOGWorldEvent Source; bool Exists=false; FOGEntityId Sponsor; FObject Realized;
+            if (!Store.TryReadWorldEvent(Id(PriorState,TEXT("source_event_id")),Exists,Source,Error)) return false;
+            if (Exists && !FOGIntelligenceOutcomeFeedback::ReadIssuedOutcome(Store,Source,Tick,Sponsor,Realized,Error)) return false;
+            if (Realized && Sponsor==Id(State,TEXT("perspective_id"))) Item->SetObjectField(TEXT("issued_operation_result"),Realized);
+        }
         if (!bWorldAuthor && PriorState->HasField(TEXT("personal_combat_cause")) && Id(PriorState,TEXT("source_event_id")).IsValid())
         {
             FOGWorldEvent Cause; bool Exists=false;
@@ -546,7 +561,14 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     }
     FObject Personal;
     if (TacticalSettlement(D,Event) && !CombatPerspective(Store,Event,Perspective,Tick,Personal,Error)) return false;
-    const bool Direct=Event.PrimaryEntity==Perspective || Personal || ActionActor==Perspective || D.Perspective==EOGIntelligencePerspective::WorldAuthor;
+    FObject Realized; FOGEntityId Sponsor;
+    if (IssuedOutcome(D,Event))
+    {
+        if (!FOGIntelligenceOutcomeFeedback::ReadIssuedOutcome(Store,Event,Tick,Sponsor,Realized,Error)) return false;
+        if (Sponsor!=Perspective) Realized.Reset();
+    }
+    const bool Direct=Event.PrimaryEntity==Perspective || Realized || Personal || ActionActor==Perspective ||
+        D.Perspective==EOGIntelligencePerspective::WorldAuthor;
     bool Truncated=false,Witness=false;
     if (!VerifiedPerspectiveFacts(Store,Perspective,Tick,D.ContextFactKeys,Direct?FOGEntityId():Event.EventId,
         D.MaximumContextFacts,Facts,Truncated,Witness,Error)) return false;
@@ -668,6 +690,7 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     }
     else if (OwnResult) Cause->SetObjectField(TEXT("own_action_result"),OwnResult);
     else if (Personal) Cause->SetObjectField(TEXT("personal_combat_outcome"),Personal);
+    else if (Realized) Cause->SetObjectField(TEXT("issued_operation_result"),Realized);
     // An observed event is not blanket permission to read every related entity.
     Out->SetObjectField(TEXT("cause"),Cause);
     TArray<TSharedPtr<FJsonValue>> WorldContext;
@@ -986,6 +1009,7 @@ bool FOGIntelligenceService::Observe(UOGIntelligenceDefinition& D,const FOGWorld
     State->SetStringField(TEXT("thread_id"),Thread.ToString()); State->SetStringField(TEXT("created_tick"),LexToString(Tick));
     State->SetStringField(TEXT("status"),TEXT("pending")); State->SetStringField(TEXT("attempt"),TEXT("0"));
     if (TacticalSettlement(D,Event)) State->SetBoolField(TEXT("personal_combat_cause"),true);
+    if (IssuedOutcome(D,Event)) State->SetBoolField(TEXT("issued_operation_cause"),true);
     if (HasThread) State->SetStringField(TEXT("previous_job_id"),Id(ThreadState,TEXT("last_job_id")).ToString());
     ThreadState->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-thread.v1"));
     ThreadState->SetStringField(TEXT("definition_id"),D.DefinitionId.ToString()); ThreadState->SetStringField(TEXT("perspective_id"),Perspective.ToString());
@@ -1029,6 +1053,12 @@ bool FOGIntelligenceService::Ingest(int64 Tick,int32 MaximumEvents,FString& Erro
                 FOGEntityId Actor; FObject Feedback;
                 if (!ActionPrincipal(Store,Event,Tick,Actor,Feedback,Error)) return false;
                 if (Actor.IsValid()) Perspectives.Add(Actor);
+            }
+            else if (Perspectives.IsEmpty() && IssuedOutcome(*Definition,Event))
+            {
+                FOGEntityId Sponsor; FObject Result;
+                if (!FOGIntelligenceOutcomeFeedback::ReadIssuedOutcome(Store,Event,Tick,Sponsor,Result,Error)) return false;
+                if (Result && Sponsor.IsValid()) Perspectives.Add(Sponsor);
             }
             else if (Perspectives.IsEmpty() && TacticalSettlement(*Definition,Event))
             {

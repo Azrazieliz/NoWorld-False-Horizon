@@ -19,7 +19,7 @@ from seal_artifact_plan import publish_new_json
 
 CONTRACT_PATH = Path(__file__).resolve().parents[1] / 'native' / 'native_asset_contract.py'
 sys.path.insert(0, str(CONTRACT_PATH.parent))
-from native_asset_contract import conversion_record, declared_outputs, validate_motion_settings
+from native_asset_contract import conversion_record, declared_outputs, validate_motion_settings, verify_converted_output
 
 
 def read_proof(path, stamp):
@@ -87,6 +87,9 @@ def recover(plan, stamp, receipt, project):
                 row.get('conversion') == source_row.get('conversion') and
                 row['source'] == source_row['source'] and row['settings'] == source_row['settings'] and
                 row['bytes'] == str(path.stat().st_size), 'Imported asset differs from its actual source mapping')
+        if kind != 'Skeleton' and 'conversion' in source_row:
+            binding = source_row['conversion']
+            verify_converted_output(read_proof(Path(binding['path']), binding['sha256']), row.get('native_evidence'))
         if kind in ('SkeletalMesh', 'AnimSequence'):
             evidence = row.get('native_evidence')
             settings = source_row['settings']

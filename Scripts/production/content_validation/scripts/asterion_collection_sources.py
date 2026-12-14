@@ -16,6 +16,7 @@ from compile_definitions import digest, pinned_file, read
 from validate import array, cid, integer, obj, require, safe_file, sha, validate_asterion
 from native_collection_dependencies import object_name
 import native_source_conversion as conversion
+import native_glb_motion as motion
 
 ROOT = Path(__file__).resolve().parents[4]
 SCRIPTS = ROOT / 'Scripts'
@@ -77,8 +78,8 @@ def read_inputs(spec, plan, imports):
             require(key[:2] in selected, 'Consumer references an unpinned source revision')
             target = obj(binding['target'], 'native target')
             kind = target['kind']
-            require(kind in ('asset', 'properties', 'definitions', 'catalog') and
-                    (kind == 'asset') == (key[3] == 'native:resource'),
+            require(kind in ('asset', 'morphs', 'properties', 'definitions', 'catalog') and
+                    (kind in ('asset', 'morphs')) == (key[3] == 'native:resource'),
                     'An exported resource and a semantic record have distinct native consumers')
             if kind == 'asset':
                 if 'conversion' in target:
@@ -280,7 +281,8 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
     for row in [*plan['sources'], original, spec, sheet['native_library'], sheet['trusted_keys']]:
         pin(row)
     for tool in (Path(__file__).resolve(), Path(intake.__file__).resolve(), Path(runtime.__file__).resolve(),
-                 Path(conversion.__file__).resolve(), PRODUCTION / 'character_package_import.py', receipt):
+                 Path(conversion.__file__).resolve(), Path(motion.__file__).resolve(),
+                 PRODUCTION / 'character_package_import.py', receipt):
         pin({'path': str(tool), 'sha256': digest(tool)})
     for job, request in jobs:
         pin(job['intake'])
@@ -288,6 +290,8 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
             options = binding['target'].get('conversion', {})
             if 'tool' in options:
                 pin(options['tool'])
+            if options.get('adapter') == 'glb.fbx/1':
+                pin({'path': str(motion.RUNNER), 'sha256': digest(motion.RUNNER)})
         for row in [request['source'], *request.get('dependencies', [])]:
             pin(row)
 
@@ -303,7 +307,7 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
     identity = {'source_commit': runtime.REVISION, 'source_tree': runtime.TREE, 'abi': runtime.ABI,
                 'native_library_sha256': sheet['native_library']['sha256'],
                 'trust_file_sha256': sheet['trusted_keys']['sha256'], 'host_receipt_sha256': digest(receipt)}
-    routes, pending, texture_bindings = [], [], []
+    routes, pending, texture_bindings, motion_routes = [], [], [], []
     for job, request in jobs:
         require(source_json(job['intake']) == request, 'The exact invocation changed before production')
         with tempfile.TemporaryDirectory(prefix='.invocation-', dir=destination) as folder:
@@ -335,7 +339,17 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
                 target = binding['target']
                 outputs = []
                 lineage = {}
-                if target['kind'] == 'asset':
+                motion_route = None
+                if target['kind'] == 'morphs':
+                    require(key in resources and resources[key][0]['mime'] == 'model/gltf-binary',
+                            'A facial motion binding requires the retained original GLB')
+                    entry, source = resources[key]
+                    observed = motion.facial(source, target)
+                    lineage = {'original': {k: entry[k] for k in ('sha256', 'size', 'mime', 'resource')},
+                               'tracks_sha256': conversion.fingerprint(observed)}
+                    motion_route = (target['motion_id'], observed, None)
+                    count = len(observed['morph_tracks'])
+                elif target['kind'] == 'asset':
                     require(key in resources, 'An object description cannot substitute for exported bytes')
                     if imports is None:
                         imports = {'schema': 'noworld.native-asset-import/1', 'package_id': plan['package_id'],
@@ -359,6 +373,8 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
                             imports['sources'].append(item)
                     imports['assets'].append(asset)
                     outputs.append((target['definition_id'], object_name(imports['output_root'], asset['relative_path'])))
+                    if asset['kind'] == 'AnimSequence' and 'conversion' in asset:
+                        motion_route = (target['conversion']['motion_id'], observed['selected'], outputs[0][1])
                     if 'bind' in target:
                         require(target['bind'], 'No native asset consumers selected')
                         pending.append((target, outputs[0][1]))
@@ -379,11 +395,23 @@ def project(spec, prepared, plan, imports, root, package, release, retain_json):
                         links.append(link)
                 routes.append({'invocation_sha256': stamp, 'source': binding['object'], **lineage,
                                'target': target, 'count': count, 'outputs': [list(pair) for pair in outputs]})
+                if motion_route is not None:
+                    motion_routes.append((routes[-1], producers[key[:2]][0], motion_route))
             evidence.append(directory / 'receipt.json')
             pin(retain_file(manifest, evidence[-1], stamp))
             intake.sync_directory(directory)
     for target, asset in pending:
         connect_asset(plan, target, asset)
+    for route, producer, (motion_id, observed, native_path) in motion_routes:
+        identity = route['target']['definition_id']
+        route['facial_channels'] = motion.bind_tracks(plan, identity, motion_id, observed, native_path)
+        library = next(row for row in plan['definitions'] if row['definition_id'] == identity and
+                       row['system'] == 'motion' and row['native_class'] == '/Script/OfflineGame.OGSharedMotionLibrary')
+        asset = object_name(plan['output_root'], library['asset_name'])
+        route['outputs'].append([identity, asset])
+        link = {'source_id': producer, 'definition_id': identity, 'native_asset': asset}
+        if link not in links:
+            links.append(link)
     conversion.validate_texture_bindings(imports, texture_bindings)
     mapping = {'schema': 'noworld.asterion.native-projection/1', 'package_id': plan['package_id'],
                'version': plan['version'], 'binding': spec, 'consumers': routes, 'published': False,
