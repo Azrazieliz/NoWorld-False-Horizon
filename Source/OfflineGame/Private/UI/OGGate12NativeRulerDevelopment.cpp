@@ -97,6 +97,7 @@ FString DevelopmentNumber(int64 Value)
 
 void UOGGate12NativeRulerWidget::ClearDevelopmentReview()
 {
+    DirectedDevelopment.Reset();
     PendingDevelopmentReview = FOGCharacterDevelopmentPreview();
     PendingDevelopmentRequestId = FOGEntityId();
 }
@@ -141,7 +142,7 @@ bool UOGGate12NativeRulerWidget::SynchronizeDevelopmentContext(
         ManifestationId != DevelopmentContextManifestationId ||
         SelectedIdentity != DevelopmentSessionIdentityId ||
         SelectedManifestation != DevelopmentSessionManifestationId;
-    const bool bHasReviewOrFeedback =
+    const bool bHasReviewOrFeedback = DirectedDevelopment.IsValid() ||
         !PendingDevelopmentReview.ConfirmationToken.IsEmpty() ||
         !DevelopmentFeedback.IsEmpty() || !DevelopmentRefreshWarning.IsEmpty();
     if (bChanged)
@@ -314,6 +315,10 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
     AddMessage(Section, TEXT("Current reinforcement: ") +
         DevelopmentReinforcementName(Reinforcement, bMaxReinforced), 17, DevelopmentText);
 
+    // Earned experience has its own immutable causes and actual build
+    // choices, independent of the optional ordinary level-up catalogue.
+    if (BuildDirectedDevelopment(Section,*Session)) return;
+
     // Saved progression is visible independently of which offers are installed.
     const UOGGameCoreSubsystem* Core = GI->GetSubsystem<UOGGameCoreSubsystem>();
     IOGWorldStore* Store = Core ? Core->GetWorldStore() : nullptr;
@@ -420,7 +425,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
     {
         ClearDevelopmentReview();
         AddMessage(Section,
-            TEXT("No development choices are available for this character's current form."),
+            TEXT("No other development choices are available for this character's current form."),
             17, DevelopmentMuted);
         return;
     }
@@ -528,6 +533,15 @@ void UOGGate12NativeRulerWidget::HandleDevelopmentAction(
     if (bDevelopmentCommandInFlight) return;
     TGuardValue<bool> CommandGuard(bDevelopmentCommandInFlight, true);
     SynchronizeDevelopmentContext(&Session);
+    if (Action.StartsWith(TEXT("development/earned/")))
+    {
+        if (!DirectedDevelopment && Action!=TEXT("development/earned/open")) { BuildCurrentPage(); return; }
+        LastUiError.Reset(); DevelopmentFeedback.Reset(); DevelopmentRefreshWarning.Reset(); bDevelopmentFeedbackError=false;
+        HandleDirectedDevelopment(Action,Session);
+        if (IsValid(&Session) && Session.IsBoundToStoredRuler()) BuildCurrentPage();
+        return;
+    }
+    if (DirectedDevelopment) return;
     // A second queued tap must not replace a saved result with a purchase error.
     if (Action == TEXT("development/confirm") &&
         PendingDevelopmentReview.ConfirmationToken.IsEmpty() && !DevelopmentFeedback.IsEmpty()) return;

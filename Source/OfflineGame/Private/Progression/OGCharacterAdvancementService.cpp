@@ -65,14 +65,6 @@ bool SourceEntityAtPath(const TSharedPtr<FJsonObject>& Payload,const FString& Pa
     }
     return Object && Id(Object,*Parts.Last(),Out) && Out.IsValid();
 }
-bool MarkerAlreadyApplied(IOGWorldStore& Store,const UOGCharacterAdvancementDefinition& Rule,
-    const FOGEntityId& Subject,const FOGEntityId& Root,bool& Applied,FOGEntityId& Marker,FString& Error)
-{
-    Marker=StableId(TEXT("character_advancement_application"),Rule.DefinitionId.ToString()+TEXT(":")+
-        Subject.ToString()+(Rule.bRepeatable?TEXT(":")+Root.ToString():FString()));
-    TSharedPtr<FJsonObject> State;
-    return Load(Store,Marker,TEXT("character_advancement_application"),Applied,State,Error);
-}
 bool ReadReplay(IOGWorldStore& Store,const FOGCharacterAdvancementRequest& Request,bool& Replayed,FString& Error)
 {
     Replayed=false; bool Found=false; FOGWorldEvent Event;

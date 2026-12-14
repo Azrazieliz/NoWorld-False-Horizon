@@ -63,6 +63,21 @@ bool UOGCharacterAdvancementDefinition::ValidateDefinition_Implementation(FStrin
         SubjectKinds.IsEmpty() || AcceptedSourceEventTypes.IsEmpty() || Operations.IsEmpty() ||
         !FOGStrategicRuleExecution::ValidatePredicate(EligibilityJson,Error))
     { if (Error.IsEmpty()) Error=TEXT("Advancement requires source authority, actual subject/source types, qualification and outcomes."); return false; }
+    if (!DirectionTitle.IsEmpty() || !DirectionOutcome.IsEmpty() || !DirectionWarning.IsEmpty())
+    {
+        if (bAutomatic || DirectionTitle.ToString().TrimStartAndEnd().IsEmpty() ||
+            DirectionOutcome.ToString().TrimStartAndEnd().IsEmpty() || DirectionTitle.ToString()==DefinitionId.ToString())
+        { Error=TEXT("An owner invitation needs its public name and outcome, separately from automatic or hidden rules."); return false; }
+        const bool Risk=!Effects.IsEmpty() || RequestedIrreversibleLossBps>0 || bProtectedCatastrophicCollapse ||
+            Operations.ContainsByPredicate([](const auto& Operation)
+            {
+                return Operation.Kind==EOGCharacterAdvancementOperation::GrandVacancy ||
+                    !Operation.GrandPreviousBearerPath.IsEmpty() || Operation.SourceFactors.ContainsByPredicate(
+                        [](const auto& Donor){return Donor.DonorCompletenessCostBps>0;});
+            });
+        if (Risk && DirectionWarning.ToString().TrimStartAndEnd().IsEmpty())
+        { Error=TEXT("The owner must see the consequences for others and any irreversible losses before directing this development."); return false; }
+    }
     for (FName Kind:SubjectKinds)
         if (Kind!=TEXT("ruler") && Kind!=TEXT("protagonist") && Kind!=TEXT("npc") && Kind!=TEXT("character_manifestation"))
         { Error=TEXT("Advancement subjects must be actual independently existing characters."); return false; }

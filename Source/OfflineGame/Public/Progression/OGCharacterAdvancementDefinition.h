@@ -184,6 +184,13 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> AcceptedSourceEventTypes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGAdvancementCombatExperience PersonalCombat;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAutomatic=false;
+    /** Public, spoiler-safe owner invitation. Leaving these empty preserves
+     * private or scripted rules. These strings grant neither qualification
+     * nor control; the original source and every input must still be proven. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FText DirectionTitle;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FText DirectionOutcome;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FText DirectionWarning;
+    bool HasOwnerInvitation() const { return !bAutomatic && !DirectionTitle.IsEmpty() && !DirectionOutcome.IsEmpty(); }
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRepeatable=false;
     /** Opt into permanent development at a settled live action boundary. The
      * owning encounter still validates the resulting body and Rank policy. */

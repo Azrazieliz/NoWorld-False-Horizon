@@ -63,6 +63,14 @@ inline bool ReadAdvancementBoundary(IOGWorldStore& Store,const UOGCharacterAdvan
         Out.Reason=TEXT("This participant belongs to an unsettled canonical encounter; finish or recover it before an independent permanent mutation.");
     return true;
 }
+inline bool MarkerAlreadyApplied(IOGWorldStore& Store,const UOGCharacterAdvancementDefinition& Rule,
+    const FOGEntityId& Subject,const FOGEntityId& Root,bool& Applied,FOGEntityId& Marker,FString& Error)
+{
+    Marker=StableId(TEXT("character_advancement_application"),Rule.DefinitionId.ToString()+TEXT(":")+
+        Subject.ToString()+(Rule.bRepeatable?TEXT(":")+Root.ToString():FString()));
+    TSharedPtr<FJsonObject> State;
+    return Load(Store,Marker,TEXT("character_advancement_application"),Applied,State,Error);
+}
 inline bool Mentions(const FOGWorldEvent& Event,const FOGEntityId& Id)
 { return Id.IsValid() && (Event.PrimaryEntity==Id || Event.RelatedEntities.Contains(Id)); }
 inline bool ReadSource(IOGWorldStore& Store,const FOGCharacterAdvancementRequest& Request,int64 Tick,

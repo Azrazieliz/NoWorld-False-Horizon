@@ -101,6 +101,7 @@ FString UOGGate12NativeRulerWidget::NavigationKey() const
                 if (TechniqueSheet) Key+=TechniquePageKey();
                 else Key+=TEXT("/learned/")+LexToString(CharacterSkillPage)+TEXT("/")+CharacterSkillState.ToString();
             }
+            if (CharacterSection==3 && DirectedDevelopment) Key+=DirectedDevelopmentPageKey();
             if (CharacterSection==7 && CharacterContestFirst.IsValid())
                 Key+=TEXT("/contests/")+CharacterContestFirst.ToString();
             if (CharacterSection==6 && CharacterHistoryBefore.EventId.IsValid())
@@ -245,6 +246,7 @@ void UOGGate12NativeRulerWidget::NavigateBack()
         if (PendingVersion.IsValid()) { InvokeAction(TEXT("version/cancel")); return; }
         if (bTurnFormationOpen)
         { InvokeAction(bEditingRulerCommandLoadout?TEXT("formation/commands/close"):TEXT("formation/close")); return; }
+        if (CharacterSection==3 && DirectedDevelopment) { InvokeAction(TEXT("development/earned/back")); return; }
         if (PendingDevelopmentRequestId.IsValid()) { InvokeAction(TEXT("development/cancel")); return; }
         if (ExpandedDevelopmentOption.IsValid()) { ExpandedDevelopmentOption={}; BuildCurrentPage(); return; }
         if (CharacterSection==7 && !CharacterContestBack.IsEmpty())

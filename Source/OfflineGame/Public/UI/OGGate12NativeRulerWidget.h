@@ -28,6 +28,7 @@ class FOGOptionalPackageHost;
 struct FOGSignedDeliverySet;
 struct FOGCharacterVersionReview;
 struct FOGPlayerTechniqueSheet;
+struct FOGDirectedDevelopmentSheet;
 struct FOGCharacterTechniqueIndex;
 struct FOGSemanticCaptionProjection;
 class FOGDeliveryApplicationReview;
@@ -457,6 +458,12 @@ private:
     // In-memory review only: never reflected, serialized, or treated as truth.
     // Confirmation tokens and request IDs are discarded when context changes.
     FOGCharacterDevelopmentPreview PendingDevelopmentReview;
+    TSharedPtr<FOGDirectedDevelopmentSheet> DirectedDevelopment;
+    FDelegateHandle ExperienceBackgroundHandle;
+    bool BuildDirectedDevelopment(UVerticalBox* Parent,const UOGGate12RulerSessionSubsystem& Session);
+    void HandleDirectedDevelopment(const FString& Action,UOGGate12RulerSessionSubsystem& Session);
+    void InterruptDirectedDevelopment();
+    FString DirectedDevelopmentPageKey() const;
     FOGEntityId PendingDevelopmentRequestId;
     FOGEntityId DevelopmentContextRulerId;
     FOGContentId DevelopmentContextIdentityId;

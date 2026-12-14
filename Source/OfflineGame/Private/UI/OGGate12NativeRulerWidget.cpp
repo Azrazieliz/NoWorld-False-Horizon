@@ -206,6 +206,9 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
     if (!VersionBackgroundHandle.IsValid())
         VersionBackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(
             this,&UOGGate12NativeRulerWidget::InterruptVersionReview);
+    if (!ExperienceBackgroundHandle.IsValid())
+        ExperienceBackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(
+            this,&UOGGate12NativeRulerWidget::InterruptDirectedDevelopment);
     if (UOGGameCoreSubsystem* Core = GetGameInstance()
             ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr)
     {
@@ -243,6 +246,8 @@ void UOGGate12NativeRulerWidget::NativeDestruct()
     CharacterSkillIndex.Reset();
     FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(VersionBackgroundHandle);
     VersionBackgroundHandle.Reset();
+    FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(ExperienceBackgroundHandle);
+    ExperienceBackgroundHandle.Reset();
     ResetVersionChoices();
     SavePageScroll();
     CurrentPageKey.Reset();

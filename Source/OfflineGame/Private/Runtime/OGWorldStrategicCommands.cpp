@@ -23,6 +23,7 @@
 #include "World/OGWorldExplorationService.h"
 #include "Objects/OGObjectActionService.h"
 #include "Progression/OGCharacterAdvancementService.h"
+#include "../Progression/OGDirectedAdvancement.h"
 #include "Progression/OGCharacterSkillSelectionService.h"
 
 namespace
@@ -301,8 +302,16 @@ bool FOGWorldStrategicRuntime::Execute(const FOGEntityId& Ruler, const FOGWorldS
         const bool Ok=ExecuteGameplayAction([&](int64 Observed,const FOGWorldStrategicEffectExecutor& Effects,FString& Failure)
         {
             if (!RequireIndividual(Store,Ruler,Command.SubjectId,Observed,true,Failure)) return false;
+            // Rebuild the offer after the canonical clock pump and inside
+            // this action's frame. No UI price, prediction or output is applied.
+            bool Reviewed=false;
+            if (!FOGDirectedAdvancement::CheckCommand(Store,Host,Request,Observed,Command.PayloadJson,Payload,Reviewed,Failure) ||
+                Reviewed!=(Command.Operation==TEXT("reviewed_advancement")))
+            { if (Failure.IsEmpty()) Failure=TEXT("The expected owner development review is missing."); return false; }
             bool Applied=false;
             if (!FOGCharacterAdvancementService(Store,Host,KitBoundary).Execute(Request,Observed,Effects,Applied,Failure)) return false;
+            if (Reviewed && !Applied)
+            { Failure=TEXT("The reviewed development was not earned or was already applied."); return false; }
             Out.EntityId=Command.SubjectId; Out.ReceiptId=ReceiptId;
             bool Exists=false; FName Kind; int64 Revision=0;
             if (!Store.TryReadEntity(Out.EntityId,Exists,Kind,Out.StateJson,Revision,Failure)) return false;
