@@ -39,6 +39,8 @@ final class OGDocumentTransfer {
     private final long maximum;
     private final File file, parent;
     private final StructStat parentId, original;
+    private static final String[] SIDECARS = {"-wal", "-journal", "-shm"};
+    private final StructStat[] sidecars = new StructStat[SIDECARS.length];
     final String requestedPath;
     String problem = "error";
     String detail = "";
@@ -142,6 +144,14 @@ final class OGDocumentTransfer {
                 check(original == null && local.matches(".*/offlinegame/import/[0-9a-f]{32}\\.db"));
             }
         }
+        // Same standalone-image rule as OGRecoveryImageCustody. SQLite's
+        // NO_CKPT_ON_CLOSE may leave a shared-memory index and an empty
+        // WAL after a successful TRUNCATE checkpoint. Neither supplies pages.
+        if (exporting && !archive) for (int i = 0; i < SIDECARS.length; ++i) {
+            StructStat item = present(new File(file.getPath() + SIDECARS[i]));
+            check(item == null || (regular(item) && (i == 2 || item.st_size == 0)));
+            sidecars[i] = item;
+        }
         current();
     }
 
@@ -149,8 +159,8 @@ final class OGDocumentTransfer {
         check(parent.equals(parent.getCanonicalFile()) && sameNode(parentId, Os.lstat(parent.getPath())) &&
                 unchanged(original, present(file)));
         if (exporting && !archive) {
-            for (String tail : new String[]{"-wal", "-shm", "-journal"})
-                check(present(new File(file.getPath() + tail)) == null);
+            for (int i = 0; i < SIDECARS.length; ++i)
+                check(unchanged(sidecars[i], present(new File(file.getPath() + SIDECARS[i]))));
         }
     }
 
