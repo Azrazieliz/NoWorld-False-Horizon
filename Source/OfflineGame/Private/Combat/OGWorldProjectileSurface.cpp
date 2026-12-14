@@ -160,9 +160,8 @@ bool FOGTurnBattle::DeflectInCandidate(const FOGEntityId& Id,const FString& Mate
     {
         const auto* Original=FindUnit(Updated.SourceUnitId);
         const auto* Definition=Original?FindAcceptedWorldCastAbility(*Cast,*Original):nullptr;
-        // Effects retain independent source/version ownership and cannot be silently reassigned.
-        if (Definition && Definition->Effects.IsEmpty() && Definition->BeforeEffectProgram.IsEmpty() &&
-            Definition->AfterEffectProgram.IsEmpty() && Definition->TurnActionValueDelta==0 &&
+        // No ownership of a status program without an explicit source grant.
+        if (Definition && Definition->AllowsReturnedContact() &&
             (Step.ProjectileTrajectory.Guidance==EOGWorldProjectileGuidance::Ballistic || Updated.bGuidanceSuppressed))
         {
             const auto PriorOwner=Updated.GetControllingOwner();

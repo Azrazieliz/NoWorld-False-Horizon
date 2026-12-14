@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Combat/OGNativeCombatAbility.h"
+#include "Combat/OGReturnedEffectAuthority.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Combat/OGWorldActionRuntime.h"
 #include "Engine/EngineTypes.h"
@@ -268,18 +269,6 @@ struct OFFLINEGAME_API FOGWorldAbilityCastView
 
 /** Encounter-owned launch authority. Live native geometry is saved separately
  * and may never be recreated from this launch origin after an existing flight. */
-USTRUCT(BlueprintType)
-struct OFFLINEGAME_API FOGWorldProjectileOwnershipTransfer
-{
-    GENERATED_BODY()
-    UPROPERTY(BlueprintReadOnly) FOGEntityId PriorOwner;
-    UPROPERTY(BlueprintReadOnly) FOGEntityId NewOwner;
-    UPROPERTY(BlueprintReadOnly) FOGContentId FieldDefinition;
-    UPROPERTY(BlueprintReadOnly) FOGEntityId FieldInstance;
-    UPROPERTY(BlueprintReadOnly) FOGEntityId FieldAction;
-    UPROPERTY(BlueprintReadOnly) int64 Observation=-1;
-    UPROPERTY(BlueprintReadOnly) int64 Sequence=-1;
-};
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldProjectileView
@@ -298,7 +287,7 @@ struct OFFLINEGAME_API FOGWorldProjectileView
     UPROPERTY(BlueprintReadOnly) int64 LaunchSequence=-1;
     UPROPERTY(BlueprintReadOnly) FVector LaunchOrigin=FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly) FVector LaunchDirection=FVector::ZeroVector;
-    /** SourceUnitId is immutable launch payer. This ordered history owns only subsequent packet control. */
+    /** SourceUnitId is the immutable launch payer. Custody never conveys a permanent skill grant. */
     UPROPERTY(BlueprintReadOnly) TArray<FOGWorldProjectileOwnershipTransfer> OwnershipTransfers;
     FOGEntityId GetControllingOwner() const { return OwnershipTransfers.IsEmpty()?SourceUnitId:OwnershipTransfers.Last().NewOwner; }
     UPROPERTY(BlueprintReadOnly) TArray<FOGWorldBodyPass> BodyPasses;

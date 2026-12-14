@@ -186,6 +186,7 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
     }
     auto Json=MakeShared<FJsonObject>();
     Json->SetStringField(TEXT("effect_id"),Instance.EffectId.ToString());
+    Instance.ReturnedBy.WriteTo(*Json,ApplicationAction!=nullptr);
     Json->SetStringField(TEXT("instance_id"),Instance.InstanceId.IsValid()?Instance.InstanceId.ToString():TEXT(""));
     Json->SetStringField(TEXT("reason"),Reason);
     Json->SetNumberField(TEXT("stacks"),Instance.Stacks);
@@ -224,6 +225,7 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
         Parent->SetStringField(TEXT("effect_id"),CompositionSource->EffectId.ToString());
         Parent->SetStringField(TEXT("original_source_id"),CompositionSource->SourceUnitId.ToString());
         Parent->SetStringField(TEXT("original_skill_id"),CompositionSource->SourceSkillId.ToString());
+        CompositionSource->ReturnedBy.WriteTo(*Parent);
         if (!CompositionSource->SourceAbilityKey.IsEmpty())
         {
             Parent->SetStringField(TEXT("original_ability_key"),CompositionSource->SourceAbilityKey);
@@ -302,11 +304,32 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         NativeProjectileProof.GetValue().CastId==Action.ActionId;
     I.SourceVersionId=AcceptedDelivery?NativeProjectileProof.GetValue().AcceptedVersion:DeliverySource->SkillSet.CurrentForm;
     I.SourceAbilityKey=NativeAbilityStorageKey(*AppliedAbility);
-    if (!I.SourceVersionId.IsValid() || NativeAbilities.Find(I.SourceAbilityKey)!=AppliedAbility ||
-        !AppliedAbility->MatchesSource(DeliverySource->IdentityId,I.SourceVersionId))
+    const auto* Author=AcceptedDelivery?FindUnit(NativeProjectileProof.GetValue().SourceUnitId):DeliverySource;
+    if (!Author || !I.SourceVersionId.IsValid() || NativeAbilities.Find(I.SourceAbilityKey)!=AppliedAbility ||
+        !AppliedAbility->MatchesSource(Author->IdentityId,I.SourceVersionId))
     { Error=TEXT("Effect application has no matching accepted Version and definition key."); return false; }
+    // A refresh replaces the latest application, but not the surviving
+    // contributions of other owners. Source operations never transfer.
+    I.ReturnedBy={};
+    if (AcceptedDelivery && !Op.bToSource && !NativeProjectileProof.GetValue().OwnershipTransfers.IsEmpty())
+    {
+        const auto& Proof=NativeProjectileProof.GetValue();
+        const auto* Cast=FindWorldDeliveryCast(Proof.CastId);
+        if (!Cast || !Cast->bCostsPaid || !Cast->TransferredContactTargets.Contains(TargetId) ||
+            Cast->BeforeEffectTargets.Contains(TargetId) || Action.SourceUnitId!=Proof.GetControllingOwner() ||
+            !AppliedAbility->bAllowReturnedRecipientEffects || !AppliedAbility->AllowsReturnedContact() ||
+            Op.Operation!=EOGNativeEffectOperation::Apply || Inherited || Proof.AcceptedAbilityKey!=I.SourceAbilityKey ||
+            !Action.TargetUnitIds.Contains(TargetId))
+        { Error=TEXT("Returned status has no paid, recipient-specific custody authority."); return false; }
+        auto& Chain=I.ReturnedBy;
+        Chain.OriginalPayer=Proof.SourceUnitId; Chain.OriginalAction=Proof.CastId; Chain.Delivery=Proof.ProjectileId;
+        Chain.StepIndex=Proof.StepIndex; Chain.DeliveryIndex=Proof.DeliveryIndex; Chain.OperationIndex=OperationIndex;
+        Chain.LaunchSequence=Proof.LaunchSequence; Chain.Transfers=Proof.OwnershipTransfers;
+    }
+    else if (Author!=DeliverySource)
+    { Error=TEXT("Another caster cannot authorize a source operation for the current spell controller."); return false; }
     const bool FinishedDelivery=AcceptedDelivery && WorldDeliveryRoots.Contains(Action.ActionId);
-    if (Action.InterruptPriority==0 && I.ClockUnitId==Action.SourceUnitId && !FinishedDelivery)
+    if (Action.InterruptPriority==0 && I.ClockUnitId==Author->UnitEntityId && !FinishedDelivery)
     {
         if (I.AppliedAtOwnerAction==MAX_int64) { Error=TEXT("Effect application clock exhausted."); return false; }
         ++I.AppliedAtOwnerAction; // The applying ordinary action never consumes its own new duration.
@@ -339,8 +362,11 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         int32 Occupied=0; for (const auto& Other:Target->NativeEffects) if (Same(Other)) Occupied+=Other.Stacks;
         I.Stacks=FMath::Min(Op.Stacks,D.Effect.MaxStacks-Occupied); if (I.Stacks<=0) return true;
     }
-    else I.Stacks=FMath::Min(D.Effect.MaxStacks,Op.Stacks+
-        ((!New && D.Stacking==EOGNativeEffectStacking::AddAndRefresh)?I.Stacks:0));
+    else
+    {
+        const int32 Retained=!New && D.Stacking==EOGNativeEffectStacking::AddAndRefresh?I.Stacks:0;
+        I.Stacks=Retained+FMath::Min(D.Effect.MaxStacks-Retained,Op.Stacks);
+    }
     if (D.Mechanic==EOGNativeEffectMechanic::ClockIsolation)
     {
         if (Inherited && Op.MagnitudeInheritance==EOGNativeEffectMagnitudeInheritance::SourceSnapshot &&
@@ -429,6 +455,7 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
         if (!Times(I.MagnitudePerStack,I.Stacks,Cap,Error)) return false;
         I.BarrierRemaining=FOGLargeNumber::Compare(Balance,Cap)<0?Balance:Cap;
     }
+    if (!I.ReturnedBy.Transfers.IsEmpty()) I.ReturnedBy.ApplicationSequence=Log.GetNextSequence();
     if (D.HasMergedSourceStacks())
     {
         const int32 Added=I.Stacks-PriorStacks;
@@ -438,6 +465,7 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
             Contribution.SourceUnitId=Action.SourceUnitId; Contribution.SourceSkillId=Action.SkillId;
             Contribution.SourceVersionId=I.SourceVersionId; Contribution.SourceAbilityKey=I.SourceAbilityKey;
             Contribution.ActionId=Action.ActionId; Contribution.OperationIndex=OperationIndex;
+            Contribution.ReturnedBy=I.ReturnedBy;
             Contribution.Stacks=Added; Contribution.ApplicationSequence=Log.GetNextSequence();
             I.StackContributions.Add(MoveTemp(Contribution));
         }

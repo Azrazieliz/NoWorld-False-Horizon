@@ -5,6 +5,9 @@
 #include "Engine/Font.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Internationalization/BreakIterator.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include <initializer_list>
 
 namespace
@@ -117,9 +120,13 @@ void AOGWorldPresentationHud::DrawGameText(const FString& Text,float X,float Y,f
     const FName Profile = Character ? Character->GetUiReadabilityProfile() : NAME_None;
     float S = Height / FMath::Max(1.f, Font->GetMaxCharHeight());
     FString Line=Text;
-    Line.ReplaceInline(TEXT("diagnostic:identity.kit_0"),TEXT("Protagonist"));
-    Line.ReplaceInline(TEXT("diagnostic:identity.kit_1"),TEXT("Guardian"));
-    Line.ReplaceInline(TEXT("diagnostic:identity.kit_2"),TEXT("Striker"));
+    if (Line.Contains(TEXT("diagnostic:")))
+    {
+#if !UE_BUILD_SHIPPING
+        if (!FParse::Param(FCommandLine::Get(),TEXT("FoundationFixtures")))
+#endif
+            Line=TEXT("Unavailable");
+    }
     float W=0,H=0;
     GetTextSize(Line,W,H,Font,S);
     if (Profile == LargeTextProfile && W > 0.f && W < MaxWidth)
@@ -136,13 +143,27 @@ void AOGWorldPresentationHud::DrawGameText(const FString& Text,float X,float Y,f
     }
     if (MaxWidth>0 && W>MaxWidth)
     {
-        while (Line.Len()>1)
+        // Fit a measured suffix at grapheme boundaries, never split a
+        // combining mark, surrogate pair or joined emoji. Long authored
+        // names no longer cause one full font measurement per code unit.
+        const FString Suffix=TEXT("…");
+        GetTextSize(Suffix,W,H,Font,S);
+        if (W>MaxWidth) return;
+        const auto Iterator=FBreakIterator::CreateCharacterBoundaryIterator();
+        Iterator->SetString(Line);
+        TArray<int32,TInlineAllocator<64>> Stops;
+        Stops.Add(0);
+        Iterator->MoveToBeginning();
+        for (int32 End=Iterator->MoveToNext();End>0 && End<Line.Len();End=Iterator->MoveToNext())
+            Stops.Add(End);
+        int32 Low=0, High=Stops.Num()-1;
+        while (Low<High)
         {
-            Line.LeftChopInline(1);
-            GetTextSize(Line+TEXT("..."),W,H,Font,S);
-            if(W<=MaxWidth) break;
+            const int32 At=Low+(High-Low+1)/2;
+            GetTextSize(Line.Left(Stops[At])+Suffix,W,H,Font,S);
+            if (W<=MaxWidth) Low=At; else High=At-1;
         }
-        Line+=TEXT("...");
+        Line=Line.Left(Stops[Low])+Suffix;
     }
     if (Profile == HighContrastProfile)
     {
@@ -221,7 +242,8 @@ void AOGWorldPresentationHud::DrawGameButton(const FString& Label,FName Id,
     auto Face=FMath::Lerp(Palette.Surface,Accent,bPrimary?.09f:.025f);Face.A=.97f;
     DrawGamePanel(Face,X,Y,W,H);
     DrawRect(FLinearColor(Accent.R,Accent.G,Accent.B,bEnabled?.95f:.2f),X,Y+H-3,W,3);
-    DrawGameText(Label,X+H*.23f,Y+H*.24f,FMath::Min(H*.43f,FMath::Min(Canvas->ClipX,Canvas->ClipY)/30.f),
+    const FString Flat=Label.Replace(TEXT("\r"),TEXT(" ")).Replace(TEXT("\n"),TEXT(" "));
+    DrawGameText(Flat,X+H*.23f,Y+H*.24f,FMath::Min(H*.43f,FMath::Min(Canvas->ClipX,Canvas->ClipY)/30.f),
         bEnabled?Palette.Text:Palette.Muted,W-H*.4f);
     if(bEnabled) AddFoundationHitBox({X,Y},{W,H},Id,true,Priority);
 }

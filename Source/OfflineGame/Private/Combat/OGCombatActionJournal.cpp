@@ -108,6 +108,27 @@ bool AddUnitDelta(
             Row->SetStringField(TEXT("effect_id"),I.EffectId.ToString());
             Row->SetStringField(TEXT("source_unit_id"),I.SourceUnitId.ToString());
             Row->SetStringField(TEXT("source_skill_id"),I.SourceSkillId.ToString());
+            if (!I.SourceAbilityKey.IsEmpty())
+            {
+                Row->SetStringField(TEXT("source_version_id"),I.SourceVersionId.ToString());
+                Row->SetStringField(TEXT("source_ability_key"),I.SourceAbilityKey);
+            }
+            I.ReturnedBy.WriteTo(*Row);
+            TArray<TSharedPtr<FJsonValue>> ReturnedContributions;
+            for (const auto& Share:I.StackContributions)
+            {
+                if (Share.ReturnedBy.Transfers.IsEmpty()) continue;
+                auto Contribution=MakeShared<FJsonObject>();
+                Share.ReturnedBy.WriteTo(*Contribution);
+                Contribution->SetStringField(TEXT("source_unit_id"),Share.SourceUnitId.ToString());
+                Contribution->SetStringField(TEXT("source_skill_id"),Share.SourceSkillId.ToString());
+                Contribution->SetStringField(TEXT("source_version_id"),Share.SourceVersionId.ToString());
+                Contribution->SetStringField(TEXT("source_ability_key"),Share.SourceAbilityKey);
+                Contribution->SetNumberField(TEXT("stacks"),Share.Stacks);
+                ReturnedContributions.Add(MakeShared<FJsonValueObject>(Contribution));
+            }
+            if (!ReturnedContributions.IsEmpty())
+                Row->SetArrayField(TEXT("returned_contributions"),MoveTemp(ReturnedContributions));
             Row->SetStringField(TEXT("clock_unit_id"),I.ClockUnitId.ToString());
             Row->SetNumberField(TEXT("stacks"),I.Stacks);
             Row->SetStringField(TEXT("remaining_actions_exact"),LexToString(I.RemainingActions));

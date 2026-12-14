@@ -309,6 +309,7 @@ void AOGWorldPresentationHud::DrawFieldMenu(AOGWorldPrototypeCharacter& Characte
     }
     DrawGameText(TEXT("Paused"),X+Pad,Y+Pad,30.f*U,Ink,W-2.f*Pad);
     const FString Description=!FieldMenuNotice.IsEmpty()?FieldMenuNotice:
+        !Character.GetControlProfileIssue().IsEmpty()?Character.GetControlProfileIssue():
         !bCanBrowse?TEXT("Finish the current encounter to browse."):
         !PresentedJournalOwner.IsValid()?TEXT("The journal needs an active Ruler."):
         TEXT("Resume to return to the World.");

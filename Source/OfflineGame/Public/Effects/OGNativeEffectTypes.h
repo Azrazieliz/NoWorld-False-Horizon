@@ -5,6 +5,7 @@
 #include "Effects/OGEffectDefinition.h"
 #include "Combat/OGNativeMechanicalCondition.h"
 #include "Combat/OGNativeReactionEvidence.h"
+#include "Combat/OGReturnedEffectAuthority.h"
 #include "OGNativeEffectTypes.generated.h"
 
 UENUM(BlueprintType)
@@ -290,11 +291,13 @@ struct OFFLINEGAME_API FOGNativeEffectStackContribution
     UPROPERTY() int32 OperationIndex=INDEX_NONE;
     UPROPERTY() int32 Stacks=0;
     UPROPERTY() int64 ApplicationSequence=-1;
+    UPROPERTY() FOGReturnedEffectAuthority ReturnedBy;
     bool operator==(const FOGNativeEffectStackContribution& Other) const
     {
         return SourceUnitId==Other.SourceUnitId && SourceSkillId==Other.SourceSkillId &&
             SourceVersionId==Other.SourceVersionId && SourceAbilityKey==Other.SourceAbilityKey && ActionId==Other.ActionId &&
-            OperationIndex==Other.OperationIndex && Stacks==Other.Stacks && ApplicationSequence==Other.ApplicationSequence;
+            OperationIndex==Other.OperationIndex && Stacks==Other.Stacks && ApplicationSequence==Other.ApplicationSequence &&
+            ReturnedBy==Other.ReturnedBy;
     }
 };
 
@@ -311,6 +314,8 @@ struct OFFLINEGAME_API FOGNativeEffectInstance
      * checkpoints may lack both values; never reconstruct them from today's form. */
     UPROPERTY(BlueprintReadOnly) FOGContentId SourceVersionId;
     UPROPERTY(BlueprintReadOnly) FString SourceAbilityKey;
+    /** If present, SourceVersionId and SourceAbilityKey name the original definition, not an ability of SourceUnitId. */
+    UPROPERTY() FOGReturnedEffectAuthority ReturnedBy;
     UPROPERTY(BlueprintReadOnly) FOGEntityId CompositionParentInstanceId;
     UPROPERTY(BlueprintReadOnly) FOGEntityId CompositionParentHolderId;
     UPROPERTY(BlueprintReadOnly) FOGContentId CompositionParentEffectId;

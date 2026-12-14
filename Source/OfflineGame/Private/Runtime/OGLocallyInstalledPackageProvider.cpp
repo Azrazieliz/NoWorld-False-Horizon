@@ -1,5 +1,6 @@
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Runtime/OGAndroidDeliveryCopy.h"
+#include "Runtime/OGAndroidPackageAccess.h"
 #include "Runtime/OGAndroidStorageMove.h"
 #include "UObject/UObjectGlobals.h"
 #include "Content/OGDefinitionLibrary.h"
@@ -1050,6 +1051,8 @@ bool FOGLocallyInstalledPackageProvider::HashSelectedStorage(const FOGContentPac
     // stale operation and never expose its result to a general hash call.
     if (const auto* Move=FOGAndroidStorageMove::Current())
         return Move->ReadDigest(Record,Filename,Hash,Error);
+    if (auto* Foreground=FOGAndroidPackageAccess::Current())
+        return Foreground->ReadDigest(Record,Filename,Hash,Error);
 #endif
     return HashFileSha256(Filename,Hash,Error);
 }
@@ -1948,6 +1951,20 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
 }
 
 #if PLATFORM_ANDROID
+bool FOGAndroidPackageAccess::ReadAuthority(IOGWorldStore& Store,const FOGContentPackageRecord& Record,
+    bool bActivate,FString& Raw,FString& Error)
+{
+    TSharedPtr<FJsonObject> Source;
+    FString Stable;
+    // Keep the entire receipt's identity, including any interrupted move.
+    // Archive export does not require the other installations to be present;
+    // activation must satisfy every declared exact pin.
+    return IsInGameThread() &&
+        ReadReceipt(FOGLocallyInstalledPackageProvider::DefaultRoot(),Record,Source,Stable,Error,&Raw) &&
+        Source->GetStringField(TEXT("path")).Equals(Record.InstallUri,ESearchCase::CaseSensitive) &&
+        VerifyTrustedDependencies(Store,Record,Error,bActivate);
+}
+
 bool FOGAndroidStorageMove::ReadAuthority(IOGWorldStore& Store,const FOGContentPackageRecord& Record,
     FString& Raw,FString& Other,FString& OtherRoot,FString& Error)
 {

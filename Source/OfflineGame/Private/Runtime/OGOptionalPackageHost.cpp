@@ -4,6 +4,7 @@
 #include "Misc/CoreDelegates.h"
 #include "Misc/Paths.h"
 #include "Persistence/OGWorldStore.h"
+#include "Runtime/OGAndroidPackageAccess.h"
 #include "Runtime/OGPackageDependencyOrder.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "World/OGWorldRegionManifest.h"
@@ -161,6 +162,10 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
     FOGPackageDependencyOrder Graph;
     if (!Graph.Read(Store,&Id,FOGPackageDependencyOrder::EPolicy::Available,Error)) return false;
     const auto& Ordered=Graph.Records();
+#if PLATFORM_ANDROID
+    auto* const Foreground=FOGAndroidPackageAccess::Current();
+    if (Foreground && !Foreground->BindActivation(*this,Id,Graph,bExplicitUserRequest,Error)) return false;
+#endif
     const auto StillCurrent=[&]()
     {
         FOGCanonicalReadStamp Now;
@@ -227,6 +232,9 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         }
         Containers.Add(MoveTemp(Container));
     }
+#if PLATFORM_ANDROID
+    if (Foreground && !Foreground->CanPublish(Error)) return false;
+#endif
     if (!StillCurrent()) return false;
     TArray<FOGContentId> NewlyMounted;
     TArray<FOGContentId> NewlyAdmitted;
@@ -248,6 +256,9 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         if (!bEmbedded && !BackendAvailable())
         { Error = TEXT("Engine pak mount/unmount backend is unavailable on this host."); return Rollback(); }
         if (!StillCurrent()) return Rollback();
+#if PLATFORM_ANDROID
+        if (Foreground && !Foreground->StillCurrent(Record,Error)) return Rollback();
+#endif
         if (!bEmbedded && !MountContainer(Record.PackageId, Containers[Index]))
         { Error = TEXT("Engine rejected optional pak mount."); return Rollback(); }
         FMounted Entry;
@@ -302,6 +313,9 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
     FOGPackageManagerService Manager(Store);
     if (!Manager.ActivateVerifiedClosure(Graph,Error) ||
         (bClearRootCutoff && !Manager.SetUserActivationCutoff(Id,false,WorldTick,Error)) ||
+#if PLATFORM_ANDROID
+        (Foreground && !Foreground->CanPublish(Error)) ||
+#endif
         !Store.CommitTransaction(Error))
     {
         FString RollbackError;

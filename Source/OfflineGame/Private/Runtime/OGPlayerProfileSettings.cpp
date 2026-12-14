@@ -4,6 +4,8 @@
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeLock.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -390,15 +392,19 @@ bool FOGPlayerProfileSettingsService::Load(
     return true;
 }
 
-bool FOGPlayerProfileSettingsService::Save(
+namespace
+{
+// All local presentation writers use this path. Keep staging and rotation
+// together, but never hold a file lock while dispatching presentation events.
+bool PublishPlayerProfile(
     const FString& ProfilePath,
     const FOGPlayerProfileSettings& Settings,
     FString& OutError)
 {
     OutError.Reset();
 
-    if (ProfilePath.IsEmpty() ||
-        Settings.Version < 1)
+    const int32 Latest=FOGPlayerProfileSettings().Version;
+    if (ProfilePath.IsEmpty() || Settings.Version<1 || Settings.Version>Latest)
     {
         OutError =
             TEXT("Player profile save request is invalid.");
@@ -419,11 +425,32 @@ bool FOGPlayerProfileSettingsService::Save(
         return false;
     }
 
-    TSharedRef<FJsonObject> Root =
-        MakeShared<FJsonObject>();
+    IFileManager& Files=IFileManager::Get();
+    const FString PreviousPath=ProfilePath+TEXT(".previous");
+    const bool bPresent=Files.FileExists(*ProfilePath);
+    const bool bHasPrevious=Files.FileExists(*PreviousPath);
+    TSharedPtr<FJsonObject> Current,Previous;
+    int32 CurrentVersion=0,PreviousVersion=0;
+    const bool bCurrentOk=bPresent && ReadSavedProfile(ProfilePath,Current,CurrentVersion);
+    const bool bPreviousOk=bHasPrevious && ReadSavedProfile(PreviousPath,Previous,PreviousVersion);
+    // Both absent is first run. A broken primary can be recovered using a
+    // valid alternate, which is not rotated out when it is the only copy.
+    // Never use an existing unrecognized alternate as an empty destination.
+    if (Files.DirectoryExists(*ProfilePath) || Files.DirectoryExists(*PreviousPath) ||
+        (bPresent && !bCurrentOk && !bPreviousOk) || (bHasPrevious && !bPreviousOk) ||
+        CurrentVersion>Latest || PreviousVersion>Latest)
+    {
+        OutError=TEXT("Existing player settings cannot be safely replaced.");
+        return false;
+    }
+
+    // Carry forward additional fields in otherwise supported sidecars. Do
+    // not splice an older recovery profile into a valid current profile.
+    const TSharedRef<FJsonObject> Root=bCurrentOk?Current.ToSharedRef():
+        bPreviousOk?Previous.ToSharedRef():MakeShared<FJsonObject>();
     Root->SetNumberField(
         TEXT("version"),
-        FMath::Max(Settings.Version,5));
+        Latest);
     Root->SetBoolField(
         TEXT("sfw_presentation"),
         Settings.bSfwPresentation);
@@ -576,10 +603,26 @@ bool FOGPlayerProfileSettingsService::Save(
         return false;
     }
 
-    IFileManager& Files = IFileManager::Get();
     const FString PendingPath = ProfilePath + TEXT(".pending.") +
         FGuid::NewGuid().ToString(EGuidFormats::Digits);
-    if (!FFileHelper::SaveStringToFile(Json, *PendingPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+    const FString PendingPrevious=PendingPath+TEXT(".previous");
+    if (Files.FileExists(*PendingPath) || Files.FileExists(*PendingPrevious) ||
+        Files.DirectoryExists(*PendingPath) || Files.DirectoryExists(*PendingPrevious))
+    {
+        OutError=TEXT("Profile staging is unavailable.");
+        return false;
+    }
+    ON_SCOPE_EXIT
+    {
+        if (Files.FileExists(*PendingPath)) Files.Delete(*PendingPath,false,true,true);
+        if (Files.FileExists(*PendingPrevious)) Files.Delete(*PendingPrevious,false,true,true);
+    };
+    FString RoundTrip;
+    TSharedPtr<FJsonObject> Staged;
+    if (!FFileHelper::SaveStringToFile(Json, *PendingPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM) ||
+        !FFileHelper::LoadFileToString(RoundTrip,*PendingPath) ||
+        !RoundTrip.Equals(Json,ESearchCase::CaseSensitive) ||
+        !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(RoundTrip),Staged) || !Staged.IsValid())
     {
         OutError = TEXT("Failed to stage player profile settings.");
         return false;
@@ -587,24 +630,39 @@ bool FOGPlayerProfileSettingsService::Save(
 
     // Keep the last readable profile until its replacement is complete.
     // If Android terminates between these operations, Load still has it.
-    const FString PreviousPath = ProfilePath + TEXT(".previous");
-    TSharedPtr<FJsonObject> Current;
-    int32 CurrentVersion = 0;
-    if (ReadSavedProfile(ProfilePath, Current, CurrentVersion) &&
-        Files.Copy(*PreviousPath, *ProfilePath, true, true) != COPY_OK)
+    if (bCurrentOk)
     {
-        Files.Delete(*PendingPath, false, true, true);
-        OutError = TEXT("Failed to preserve the previous player profile.");
-        return false;
+        // A short copy must not replace the good alternate or authorize a
+        // primary write. This is the original file, not the reserialized JSON.
+        TSharedPtr<FJsonObject> Reopened; int32 Revision=0;
+        if (Files.Copy(*PendingPrevious,*ProfilePath,false,false)!=COPY_OK ||
+            Files.FileSize(*PendingPrevious)!=Files.FileSize(*ProfilePath) ||
+            !ReadSavedProfile(PendingPrevious,Reopened,Revision) || Revision!=CurrentVersion ||
+            !Files.Move(*PreviousPath,*PendingPrevious,true,true))
+        {
+            OutError=TEXT("Failed to preserve the previous player profile.");
+            return false;
+        }
     }
 
     if (!Files.Move(*ProfilePath, *PendingPath, true, true))
     {
-        Files.Delete(*PendingPath, false, true, true);
-        OutError = TEXT("Failed to publish player profile settings. The previous profile is preserved.");
+        OutError = TEXT("Failed to publish player profile settings.");
         return false;
     }
 
+    return true;
+}
+}
+
+bool FOGPlayerProfileSettingsService::Save(const FString& ProfilePath,
+    const FOGPlayerProfileSettings& Settings,FString& OutError)
+{
+    static FCriticalSection Writers;
+    {
+        FScopeLock Scope(&Writers);
+        if (!PublishPlayerProfile(ProfilePath,Settings,OutError)) return false;
+    }
     if (FPaths::IsSamePath(ProfilePath,DefaultProfilePath())) OnSettingsChanged().Broadcast(Settings);
     return true;
 }

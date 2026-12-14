@@ -338,9 +338,12 @@ bool FOGTurnBattle::ApplyWorldAbilityStep(const FOGEntityId& Id,int32 StepIndex,
                 !Candidate.ExecuteNativeEffects(Action,true,Rng,Error,1)) return false;
             Cast.bCostsPaid=true;
         }
+        const auto* Accepted=Candidate.FindAcceptedWorldCastAbility(Cast,*Source);
+        if (!Accepted) { Error=TEXT("World contact lost its accepted recipient effect terms."); return false; }
         auto BeforeTargets=Action; BeforeTargets.TargetUnitIds.Reset();
         for (const auto& Target:Action.TargetUnitIds)
         {
+            if (Accepted->bAllowReturnedRecipientEffects && Cast.TransferredContactTargets.Contains(Target)) continue;
             Cast.ContactTargets.AddUnique(Target);
             if (!Cast.BeforeEffectTargets.Contains(Target)) { Cast.BeforeEffectTargets.Add(Target); BeforeTargets.TargetUnitIds.Add(Target); }
         }

@@ -124,6 +124,7 @@ bool FOGTurnBattle::ExecuteNativeEffectDetonation(const FOGResolvedCombatAction&
         Evidence->SetStringField(TEXT("original_skill_id"),Snapshot.SourceSkillId.ToString());
         Evidence->SetStringField(TEXT("original_version_id"),Snapshot.SourceVersionId.ToString());
         Evidence->SetStringField(TEXT("original_ability_key"),Snapshot.SourceAbilityKey);
+        Snapshot.ReturnedBy.WriteTo(*Evidence);
         Evidence->SetStringField(TEXT("credit_source_id"),Credit.ToString());
         Evidence->SetStringField(TEXT("credit_skill_id"),CreditSkill.ToString());
         Evidence->SetStringField(TEXT("pulse_count_exact"),LexToString(Pulses));

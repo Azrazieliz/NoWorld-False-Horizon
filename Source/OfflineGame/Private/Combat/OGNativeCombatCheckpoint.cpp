@@ -36,7 +36,10 @@ namespace
 // the bounded diagnostic window into a gameplay memory limit.
 // v31 identifies a real permanent change of Version separately from a
 // same-Version earned kit refresh. No older record can imply that authority.
-constexpr int32 CheckpointVersion=31;
+// v32 distinguishes the admitted spell definition from the actual
+// controller of a returned status, including surviving stack shares.
+constexpr int32 CheckpointVersion=32;
+constexpr int32 ReturnedEffectAuthorityVersion=32;
 constexpr int32 ContinuingVersionHistoryVersion=31;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
@@ -307,6 +310,64 @@ public:
         return Definition && Definition->SkillId==Skill && B.NativeAbilityStorageKey(*Definition)==Key &&
             Definition->MatchesSource(Owner->IdentityId,Version)?Definition:nullptr;
     }
+    static const FOGNativeAbilityDefinition* ResolveAppliedAbility(const FOGTurnBattle& B,
+        const FOGCombatUnitState& Target,const FOGEntityId& Executor,const FOGContentId& Skill,
+        const FOGContentId& Version,const FString& Key,const FOGContentId& Effect,
+        const FOGReturnedEffectAuthority& Return)
+    {
+        if (!Return.IsSet()) return ResolveEffectAbility(B,Executor,Skill,Version,Key);
+        const auto* Author=B.FindUnit(Return.OriginalPayer);
+        const auto* Controller=B.FindUnit(Executor);
+        const auto* Ability=ResolveEffectAbility(B,Return.OriginalPayer,Skill,Version,Key);
+        if (!Author || !Controller || Key.IsEmpty() || !Version.IsValid() || !Ability ||
+            !Ability->bAllowReturnedRecipientEffects || !Ability->AllowsReturnedContact() ||
+            !Ability->Effects.IsValidIndex(Return.OperationIndex) ||
+            !B.MatchesNativeAbilityTargetIdentity(*Controller,Target,*Ability) ||
+            !Return.OriginalAction.IsValid() || !Return.Delivery.IsValid() || Return.Transfers.IsEmpty() ||
+            FOGTurnBattle::WorldProjectileId(Return.OriginalAction,Return.StepIndex,Return.DeliveryIndex)!=Return.Delivery ||
+            Return.LaunchSequence<0 || Return.ApplicationSequence<=Return.LaunchSequence ||
+            Return.ApplicationSequence>=B.Log.NextSequence) return nullptr;
+        const auto& Operation=Ability->Effects[Return.OperationIndex];
+        if (Operation.bToSource || Operation.Operation!=EOGNativeEffectOperation::Apply || Operation.Id!=Effect) return nullptr;
+        auto Accepted=*Author; Accepted.SkillSet.CurrentForm=Version;
+        const auto* Spell=B.FindWorldAbility(Accepted,Skill);
+        if (!Spell || !Spell->Steps.IsValidIndex(Return.StepIndex) ||
+            !Spell->Steps[Return.StepIndex].IsProjectileDeliveryIndex(Return.DeliveryIndex) ||
+            Spell->Steps[Return.StepIndex].ProjectileLifecycle.Lifetime!=EOGWorldProjectileLifetime::Independent)
+            return nullptr;
+
+        auto Owner=Return.OriginalPayer;
+        int64 Sequence=Return.LaunchSequence,Observation=-1;
+        for (const auto& Transfer:Return.Transfers)
+        {
+            const auto* Field=B.FindNativeFieldDefinition(Transfer.FieldDefinition);
+            if (Transfer.PriorOwner!=Owner || Transfer.NewOwner==Owner || !B.FindUnit(Transfer.NewOwner) ||
+                !Transfer.FieldInstance.IsValid() || !Transfer.FieldAction.IsValid() ||
+                !Field || !Field->bTransferReturnedProjectileOwnership ||
+                Transfer.Sequence<=Sequence || Transfer.Sequence>=Return.ApplicationSequence ||
+                Transfer.Observation<=Observation) return nullptr;
+            Sequence=Transfer.Sequence; Observation=Transfer.Observation; Owner=Transfer.NewOwner;
+        }
+        // A retained delivery can have changed hands again since application.
+        // Never reinterpret an older status using today's active controller.
+        if (const auto* Live=B.WorldProjectiles.Find(Return.Delivery))
+        {
+            if (Live->SourceUnitId!=Return.OriginalPayer || Live->CastId!=Return.OriginalAction ||
+                Live->LaunchSequence!=Return.LaunchSequence || Live->AcceptedAbilityKey!=Key ||
+                Live->AcceptedVersion!=Version || Live->OwnershipTransfers.Num()<Return.Transfers.Num()) return nullptr;
+            for (int32 Index=0;Index<Return.Transfers.Num();++Index)
+                if (!(Live->OwnershipTransfers[Index]==Return.Transfers[Index])) return nullptr;
+            if (Live->OwnershipTransfers.IsValidIndex(Return.Transfers.Num()) &&
+                Live->OwnershipTransfers[Return.Transfers.Num()].Sequence<=Return.ApplicationSequence) return nullptr;
+        }
+        if (const auto* Cast=B.FindWorldDeliveryCast(Return.OriginalAction))
+        {
+            if (!Cast->bCostsPaid || !Cast->TransferredContactTargets.Contains(Target.UnitEntityId) ||
+                Cast->BeforeEffectTargets.Contains(Target.UnitEntityId) || Cast->Root.SourceUnitId!=Return.OriginalPayer ||
+                Cast->Root.SkillId!=Skill || Cast->AcceptedAbilityKey!=Key || Cast->AcceptedVersion!=Version) return nullptr;
+        }
+        return Owner==Executor?Ability:nullptr;
+    }
     static bool MatchesEffectApplicationSource(const FOGCombatLogEvent& Entry,const TSharedPtr<FJsonObject>& Payload,
         const FOGContentId& Version,const FString& Key)
     {
@@ -320,7 +381,8 @@ public:
         const FOGNativeEffectInstance& E,const TMap<FOGEntityId,FEffectApplicationWitness>& LatestApplications,
         bool bHistoryTrimmed)
     {
-        const auto* Ability=ResolveEffectAbility(B,E.SourceUnitId,E.SourceSkillId,E.SourceVersionId,E.SourceAbilityKey);
+        const auto* Ability=ResolveAppliedAbility(B,Target,E.SourceUnitId,E.SourceSkillId,
+            E.SourceVersionId,E.SourceAbilityKey,E.EffectId,E.ReturnedBy);
         const auto MatchesOperation=[&](const FOGNativeAbilityEffectOperation& Op)
             {
                 return Op.IsEffectApplication() && Op.Id==E.EffectId &&
@@ -341,13 +403,17 @@ public:
         // A refresh retains the native instance ID. Use the latest available
         // actual application; don't reinterpret the merged contribution rule.
         const auto* Witness=LatestApplications.Find(E.InstanceId);
-        if (!Witness) return bHistoryTrimmed;
+        if (!Witness)
+            return bHistoryTrimmed && (!E.ReturnedBy.IsSet() || B.Log.Events.IsEmpty() ||
+                E.ReturnedBy.ApplicationSequence<B.Log.Events[0].Sequence);
         const auto* Entry=Witness->Entry;
         if (Witness->EffectId!=E.EffectId || Entry->SourceUnitId!=E.SourceUnitId || Entry->SkillId!=E.SourceSkillId ||
             Entry->TargetUnitId!=Target.UnitEntityId) return false;
         TSharedPtr<FJsonObject> Application;
         if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Entry->PayloadJson),Application) || !Application ||
-            !MatchesEffectApplicationSource(*Entry,Application,E.SourceVersionId,E.SourceAbilityKey)) return false;
+            !MatchesEffectApplicationSource(*Entry,Application,E.SourceVersionId,E.SourceAbilityKey) ||
+            !E.ReturnedBy.Matches(*Application) ||
+            (E.ReturnedBy.IsSet() && E.ReturnedBy.ApplicationSequence!=Entry->Sequence)) return false;
         if (!E.SourceAbilityKey.IsEmpty())
         {
             double Index=0;
@@ -388,8 +454,12 @@ public:
         int64 LastSequence=-1;
         for (const auto& Contribution:E.StackContributions)
         {
-            const auto* Ability=ResolveEffectAbility(B,Contribution.SourceUnitId,Contribution.SourceSkillId,
-                Contribution.SourceVersionId,Contribution.SourceAbilityKey);
+            const auto* Ability=ResolveAppliedAbility(B,Target,Contribution.SourceUnitId,Contribution.SourceSkillId,
+                Contribution.SourceVersionId,Contribution.SourceAbilityKey,E.EffectId,Contribution.ReturnedBy);
+            if (Contribution.ReturnedBy.IsSet() &&
+                (Contribution.ReturnedBy.ApplicationSequence!=Contribution.ApplicationSequence ||
+                 Contribution.ReturnedBy.OperationIndex!=Contribution.OperationIndex ||
+                 Contribution.ReturnedBy.OriginalAction!=Contribution.ActionId)) return false;
             if (!Ability || !Ability->Effects.IsValidIndex(Contribution.OperationIndex) ||
                 !Ability->Effects[Contribution.OperationIndex].IsEffectApplication() ||
                 Ability->Effects[Contribution.OperationIndex].Id!=E.EffectId ||
@@ -406,6 +476,7 @@ public:
                     Entry->TargetUnitId!=Target.UnitEntityId ||
                     !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Entry->PayloadJson),Receipt) || !Receipt ||
                     !MatchesEffectApplicationSource(*Entry,Receipt,Contribution.SourceVersionId,Contribution.SourceAbilityKey) ||
+                    !Contribution.ReturnedBy.Matches(*Receipt) ||
                     !Receipt->TryGetStringField(TEXT("instance_id"),InstanceText) || InstanceText!=E.InstanceId.ToString() ||
                     !Receipt->TryGetStringField(TEXT("application_action_id"),ActionText) || ActionText!=Contribution.ActionId.ToString() ||
                     !Receipt->TryGetNumberField(TEXT("operation_index"),Index) || Index!=Contribution.OperationIndex ||
@@ -819,9 +890,8 @@ public:
             {
                 const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
                 if (Version<29 || !Data->TryGetArrayField(TEXT("ownership_transfers"),Rows) || Rows->IsEmpty() ||
-                    Rows->Num()>View.SurfaceDeflections || !Ability->Effects.IsEmpty() || !Ability->BeforeEffectProgram.IsEmpty() ||
-                    !Ability->AfterEffectProgram.IsEmpty() || Ability->TurnActionValueDelta!=0)
-                    return Bad(TEXT("Invalid ownership transfer history or packet authority."));
+                    Rows->Num()>View.SurfaceDeflections || !Ability->AllowsReturnedContact())
+                    return Bad(TEXT("Invalid ownership transfer history or returned contact authority."));
                 for (const auto& Value:*Rows)
                 {
                     const TSharedPtr<FJsonObject>* Row=nullptr; FString Definition;
@@ -1170,6 +1240,9 @@ public:
                     !E.MagnitudePerStack.HasValidExactEncoding() || E.MagnitudePerStack.GetSign()<0 ||
                     E.Stacks<1 || E.Stacks>D->Effect.MaxStacks) return Bad();
                 EffectInstances.Add(E.InstanceId);
+                if (Version<ReturnedEffectAuthorityVersion && (E.ReturnedBy.IsSet() ||
+                    E.StackContributions.ContainsByPredicate([](const auto& Share){return Share.ReturnedBy.IsSet();})))
+                    return Bad();
                 if (!HasConsistentStackOwnership(B,U,E,*D,RetainedApplications,FirstRetainedSequence))
                 {
                     Error=TEXT("Encounter checkpoint effect has inconsistent ordered stack ownership.");
@@ -1360,6 +1433,7 @@ public:
         for (const auto& Pair:B.NativeAbilities)
         {
             if (!Pair.Value.Validate(Error)) return false;
+            if (Version<ReturnedEffectAuthorityVersion && Pair.Value.bAllowReturnedRecipientEffects) return Bad();
             for (const auto& Packet:Pair.Value.Packets)
             {
                 if (!Packet.DamageConversionSourceEffectId.IsEmpty() && !B.NativeEffectDefinitions.Contains(Packet.DamageConversionSourceEffectId))
@@ -1575,8 +1649,8 @@ public:
                 for (const auto& Target:C.TransferredContactTargets)
                 {
                     if (!B.FindUnit(Target) || Transferred.Contains(Target) || C.DispatchedProjectileSteps.IsEmpty() ||
-                        !Ability->Effects.IsEmpty() || !Ability->BeforeEffectProgram.IsEmpty() || !Ability->AfterEffectProgram.IsEmpty() || Ability->TurnActionValueDelta!=0)
-                    { Error=TEXT("Recovered transferred contacts lack their packet-only root authority."); return false; }
+                        !Ability->AllowsReturnedContact())
+                    { Error=TEXT("Recovered transferred contacts lack their accepted root authority."); return false; }
                     Transferred.Add(Target);
                 }
                 TSet<FOGEntityId> Contacted;

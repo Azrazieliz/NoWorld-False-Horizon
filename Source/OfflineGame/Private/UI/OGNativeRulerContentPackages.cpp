@@ -17,6 +17,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
+#include "Runtime/OGAndroidPackageAccess.h"
 #include "Runtime/OGAndroidStorageMove.h"
 #include "Runtime/OGAuthenticatedPackageDelivery.h"
 #include "Runtime/OGDeliveryApplicationReview.h"
@@ -245,8 +246,10 @@ void UOGGate12NativeRulerWidget::HandleExternalContentSource(const FText& Source
 void UOGGate12NativeRulerWidget::ClearContentPackageReview()
 {
 #if PLATFORM_ANDROID
+    if (ContentArchive) ContentArchive->Cancel();
     if (ContentMove) ContentMove->Cancel();
 #endif
+    ContentArchive.Reset();
     ContentMove.Reset();
     ContentDeliveryDiscardToken.Invalidate();
     ClearExternalContentReview(); RetainedContentReviewToken.Invalidate();
@@ -260,6 +263,12 @@ void UOGGate12NativeRulerWidget::SuspendContentDeliveryReview()
     if (ContentRepair) ClearExternalContentReview();
     ContentStorage.Reset();
 #if PLATFORM_ANDROID
+    if (ContentArchive)
+    {
+        ContentArchive->Cancel();
+        ContentArchive.Reset();
+        ContentPackageFeedback=TEXT("Archive check stopped. Select the content again to continue.");
+    }
     if (ContentMove)
     {
         ContentMove->Cancel();
@@ -419,6 +428,16 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
     const bool bTwoColumns=Width>=900.f;
     if (!ContentPackageFeedback.IsEmpty()) AddMessage(Rows,ContentPackageFeedback,17,ContentGold);
 #if PLATFORM_ANDROID
+    if (ContentArchive)
+    {
+        const bool bActivate=ContentArchive->Intent()==FOGAndroidPackageAccess::EIntent::Activate;
+        AddMessage(Rows,bActivate?
+            TEXT("Checking the selected content and its requirements before enabling them."):
+            TEXT("Checking the selected archive before opening Android Files."),18,ContentMuted);
+        AddMessage(Rows,TEXT("Keep this page open. The check waits if the device needs to cool down."),16,ContentMuted);
+        AddAction(Rows,TEXT("STOP CHECK"),TEXT("package/cancel"));
+        return;
+    }
     if (ContentMove)
     {
         const bool bRetiring=ContentMove->Phase()==FOGAndroidStorageMove::EPhase::Retiring;
@@ -903,6 +922,30 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
         });
     };
 #if PLATFORM_ANDROID
+    if (const auto Access=ContentArchive)
+    {
+        if (bContentPackageCommandInFlight) return;
+        auto* Instance=GetGameInstance();
+        auto* Session=Instance?Instance->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+        auto* Core=Instance?Instance->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        if (!Session || !Core || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=ContentPackageRulerId ||
+            Session->CurrentDestination!=EOGRulerPrimaryDestination::Records || RecordsSection!=4)
+        { SuspendContentDeliveryReview(); return; }
+        TGuardValue<bool> InFlight(bContentPackageCommandInFlight,true);
+        using EPhase=FOGAndroidPackageAccess::EPhase;
+        FString Error;
+        const auto Phase=Access->Pump(*Core,Error);
+        if (Access!=ContentArchive) return;
+        if (Phase==EPhase::Checking) { FocusAction(); return; }
+        ContentArchive.Reset();
+        ContentStorage.Reset();
+        ContentPackageFeedback=Phase==EPhase::Activated?TEXT("Content enabled."):
+            Phase==EPhase::Picker?TEXT("Choose where to save this content in Android Files."):
+            Phase==EPhase::Stopped?TEXT("Archive check stopped. Select the content again to continue."):
+            FOGNativeUiStyle::ActionFailure(TEXT("content"),Error).ToString();
+        if (Phase==EPhase::Activated) RefreshFromCanonical(); else RefreshContentPackages();
+        return;
+    }
     if (const auto Move=ContentMove)
     {
         if (bContentPackageCommandInFlight) return;
@@ -1196,6 +1239,16 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         Session.CurrentDestination!=EOGRulerPrimaryDestination::Records ||
         !Session.IsBoundToStoredRuler() || Session.BoundRulerId!=ContentPackageRulerId) return;
 #if PLATFORM_ANDROID
+    if (ContentArchive)
+    {
+        if (Action!=TEXT("package/cancel")) return;
+        ContentArchive->Cancel();
+        ContentArchive.Reset();
+        ContentPackageFeedback=TEXT("Archive check stopped.");
+        ContentStorage.Reset();
+        RefreshContentPackages();
+        return;
+    }
     if (ContentMove)
     {
         if (Action!=TEXT("package/cancel")) return;
@@ -1632,8 +1685,32 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         return;
     }
     bool bOk=false;
+#if PLATFORM_ANDROID
+    if (Verb==TEXT("activate") || (Verb==TEXT("archive") && !Current.bActivated))
+    {
+        if (!PendingContentTransferPath.IsEmpty() || DeliveryTransferPending() ||
+            !ContentDeliveryStage.IsEmpty() || (ContentDeliveryApplication && ContentDeliveryApplication->PreparingInstall()))
+        { ContentPackageFeedback=TEXT("Finish the current delivery before checking this content."); RebuildContentPackageRows(); return; }
+        using EIntent=FOGAndroidPackageAccess::EIntent;
+        const bool bActivate=Verb==TEXT("activate");
+        const auto* Entry=ContentLibrary.Find(Id);
+        FString Name=Entry?FPaths::MakeValidFileName(Entry->Title.ToString()):FString();
+        if (Name.IsEmpty()) Name=TEXT("NoWorld Content");
+        ContentStorage.Reset();
+        ContentArchive=FOGAndroidPackageAccess::Start(*Core,Current,bActivate?EIntent::Activate:EIntent::Export,
+            bActivate?FString():Name+TEXT(".pak"),Error);
+        if (ContentArchive)
+        {
+            ContentPackageFeedback.Reset();
+            ContentPackageFocusAction=TEXT("package/cancel");
+            RebuildContentPackageRows();
+            return;
+        }
+    }
+#else
     if (Verb==TEXT("activate"))
         bOk=Core->ActivateInstalledDefinitionPackage(Id,Error);
+#endif
     else if (Verb==TEXT("disable") && Current.bActivated && ContentDisableReview.Target==Id)
     {
         FOGNativeContentDisableReview Actual;
@@ -1686,17 +1763,6 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         }
 #endif
     }
-#if PLATFORM_ANDROID
-    else if (Verb==TEXT("archive") && !Current.bActivated)
-    {
-        FString Path;
-        const auto* Entry=ContentLibrary.Find(Id);
-        FString Name=Entry?FPaths::MakeValidFileName(Entry->Title.ToString()):FString();
-        if (Name.IsEmpty()) Name=TEXT("NoWorld Content");
-        bOk=Core->ResolveInstalledPackageFile(Id,Path,Error) &&
-            FOGAndroidBackupDocumentBridge::LaunchExport(Path,Name+TEXT(".pak"),Error,Current.ContentHash);
-    }
-#endif
     else Error=TEXT("Content action is no longer available.");
     ClearContentPackageReview();
     ContentPackageFeedback=bOk?(Verb==TEXT("archive")?TEXT("Choose where to save this content in Android Files."):

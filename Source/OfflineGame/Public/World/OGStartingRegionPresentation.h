@@ -31,6 +31,7 @@ class UOGObjectOfferDefinitionReceiver;
 class UOGDiagnosticCombatComponent;
 class UOGGameCoreSubsystem;
 class FOGAndroidStorageMove;
+class FOGAndroidPackageAccess;
 class UOGDiagnosticAnimationPresentation;
 class UOGSemanticAudioRuntime;
 class UOGAdaptiveScoreComponent;
@@ -671,6 +672,7 @@ public:
     void SetFoundationSettingsOpen(bool bOpen);
     void SetFoundationPauseMenuOpen(bool bOpen);
     int32 GetFoundationSettingsPage() const { return FoundationSettingsPage; }
+    const FString& GetControlProfileIssue() const { return ControlProfileIssue; }
     void SetFoundationSettingsPage(int32 Page);
     float GetCameraHorizontalSensitivity() const { return CameraHorizontalSensitivity; }
     float GetCameraVerticalSensitivity() const { return CameraVerticalSensitivity; }
@@ -1094,6 +1096,8 @@ private:
     bool bOwnsFoundationInputSuppression = false;
     TWeakObjectPtr<APlayerController> FoundationInputController;
     int32 FoundationSettingsPage = 0;
+    mutable FString ControlProfileIssue;
+    bool bControlProfileApplied=false;
     FIntPoint LastTouchViewportSize = FIntPoint::ZeroValue;
     FVector2D TouchSafeLow=FVector2D::ZeroVector, TouchSafeHigh=FVector2D(1.,1.);
     float TouchSafeAspect=0.f;
@@ -1468,6 +1472,12 @@ private:
     int32 SelectedManifestationIndex = INDEX_NONE;
     int32 ManifestationPage = 0;
     int32 ManifestationsPerPage = 5;
+    void DrawMobileSettings(AOGWorldPrototypeCharacter& Character,const FOGNativeWorldField& Field,
+        FLinearColor Surface,FLinearColor Ink,FLinearColor Subtle);
+    TWeakObjectPtr<AOGWorldPrototypeCharacter> PresentedSettingsPawn;
+    TSet<FName> PresentedSettingsActions;
+    FString SettingsMenuNotice;
+    int32 SettingsPreviousCapacity=0, SettingsPreviousTab=INDEX_NONE;
     int32 SettingsRowPage = 0;
     int32 SettingsLastRowPage = 0;
     int32 SelectedTerritoryIndex = INDEX_NONE;
@@ -1492,6 +1502,7 @@ private:
     void InspectFieldTarget(AOGWorldPrototypeCharacter& Character,FName Action);
     TArray<FOGPackageStorageEntryViewModel> CachedPackageEntries;
     TSharedPtr<FOGAndroidStorageMove> HudStorageMove;
+    TSharedPtr<FOGAndroidPackageAccess> HudContentArchive;
     FOGEntityId HudStorageOwner;
     bool bHudStoragePresented=false;
     bool bReviewedGachaDrawInFlight = false;

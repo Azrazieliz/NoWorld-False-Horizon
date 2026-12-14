@@ -135,6 +135,13 @@ struct OFFLINEGAME_API FOGNativeAbilityDefinition
     /** Optional topological operation trees; empty keeps the existing ordered effect list. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeCompositionNode> BeforeEffectProgram;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeCompositionNode> AfterEffectProgram;
+    /** World only. On the first eligible paid return to each recipient,
+     * the current controller resolves both phases of the recipient's
+     * status program at contact. Costs and all source operations stay
+     * with the original caster. An ordinary first contact keeps its
+     * existing deferred after phase, never both. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowReturnedRecipientEffects=false;
+    bool AllowsReturnedContact() const;
     /** Signed action-value change to each eligible resolved Turn recipient. Zero leaves timing untouched. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 TurnActionValueDelta = 0;
     bool MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const;

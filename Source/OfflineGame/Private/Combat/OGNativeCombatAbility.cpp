@@ -72,10 +72,25 @@ bool FOGNativeAbilityDefinition::operator==(const FOGNativeAbilityDefinition& V)
         SourceNonlethalHpCost==V.SourceNonlethalHpCost && SourceHpReadiness==V.SourceHpReadiness &&
         SourceHpThresholdBps==V.SourceHpThresholdBps && ResourceChanges==V.ResourceChanges && CooldownOwnerActions==V.CooldownOwnerActions && Targets==V.Targets &&
         bIncludeSelf==V.bIncludeSelf && Packets==V.Packets && Effects==V.Effects &&
+        bAllowReturnedRecipientEffects==V.bAllowReturnedRecipientEffects &&
         BeforeEffectProgram==V.BeforeEffectProgram && AfterEffectProgram==V.AfterEffectProgram && TurnActionValueDelta==V.TurnActionValueDelta;
 }
 bool FOGNativeAbilityDefinition::MatchesSource(const FOGContentId& Identity,const FOGContentId& Version) const
 { return (IdentityId.IsEmpty() || IdentityId==Identity) && (VersionId.IsEmpty() || VersionId==Version); }
+bool FOGNativeAbilityDefinition::AllowsReturnedContact() const
+{
+    if (TurnActionValueDelta!=0) return false;
+    if (Effects.IsEmpty()) return BeforeEffectProgram.IsEmpty() && AfterEffectProgram.IsEmpty();
+    if (!bAllowReturnedRecipientEffects) return false;
+    // The existing controller can apply status, including periodic status,
+    // or dispel under its own eligibility. It cannot inherit independent
+    // canonical, field, resource or other ownership-changing operations.
+    for (const auto& Op:Effects)
+        if (!Op.bToSource && Op.Operation!=EOGNativeEffectOperation::Apply &&
+            Op.Operation!=EOGNativeEffectOperation::DispelEffect && Op.Operation!=EOGNativeEffectOperation::DispelFamily)
+            return false;
+    return true;
+}
 bool FOGNativeAbilityDefinition::Validate(FString& Error) const
 {
     Error.Reset();
@@ -125,6 +140,8 @@ bool FOGNativeAbilityDefinition::Validate(FString& Error) const
     }
     for (const auto& Effect:Effects) if (!Effect.Validate(Error)) return false;
     if (!ValidateProgram(BeforeEffectProgram,Effects,true,Error) || !ValidateProgram(AfterEffectProgram,Effects,false,Error)) return false;
+    if (bAllowReturnedRecipientEffects && (Effects.IsEmpty() || !AllowsReturnedContact()))
+    { Error=TEXT("Returned status authority requires explicit, independently executable recipient effects."); return false; }
     for (const auto& Packet:Packets)
     {
         if (!Packet.Condition.Validate(Error)) return false;

@@ -39,6 +39,7 @@
 #include "World/OGOwnedEquipmentService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Runtime/OGAuthenticatedPackageDelivery.h"
+#include "Runtime/OGAndroidPackageAccess.h"
 #include "Runtime/OGAndroidStorageMove.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "World/OGWorldRegionManifest.h"
@@ -615,6 +616,11 @@ bool UOGGameCoreSubsystem::ActivateInstalledDefinitionPackage(const FOGContentId
     Error.Reset();
     if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !OptionalPackageHost)
     { Error=TEXT("Definition activation requires the ready canonical content host."); return false; }
+#if PLATFORM_ANDROID
+    const auto* Review=FOGAndroidPackageAccess::Current();
+    if (!Review || !Review->Owns(*this,Id,FOGAndroidPackageAccess::EIntent::Activate))
+    { Error=TEXT("Verify the selected content in Records before enabling it."); return false; }
+#endif
     FGuid Lease;
     if (!OptionalPackageHost->AcquireForUser(Id,Lease,Error,GetCanonicalWorldTick()) || !OptionalPackageHost->Release(Lease,Error))
     { DefinitionPackageRestoreFailures.Add(Id,Error); return false; }
@@ -640,6 +646,12 @@ bool UOGGameCoreSubsystem::ResolveInstalledPackageFile(const FOGContentId& Id,FS
     if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore ||
         !WorldStore->IsOpen() || !InstalledPackageProvider || !OptionalPackageHost)
     { Error=TEXT("Package file management requires the ready native installation authority."); return false; }
+#if PLATFORM_ANDROID
+    const auto* Review=FOGAndroidPackageAccess::Current();
+    if (!FOGAndroidStorageMove::Current() &&
+        (!Review || !Review->Owns(*this,Id,FOGAndroidPackageAccess::EIntent::Export)))
+    { Error=TEXT("Choose the installed file in Records before managing it."); return false; }
+#endif
     bool bFound=false;
     FOGContentPackageRecord Record;
     if (!WorldStore->TryReadContentPackageRecord(Id,bFound,Record,Error)) return false;

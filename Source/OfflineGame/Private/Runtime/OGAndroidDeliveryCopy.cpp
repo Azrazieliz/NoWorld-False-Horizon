@@ -1,11 +1,15 @@
 #include "Runtime/OGAndroidDeliveryCopy.h"
 
 #if PLATFORM_ANDROID
+#include "Runtime/OGAndroidBackupDocumentBridge.h"
+#include "Runtime/OGAndroidPackageAccess.h"
 #include "Runtime/OGAndroidStorageMove.h"
 #include "Runtime/OGAuthenticatedPackageDelivery.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGManagedCopySpace.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Runtime/OGPackageDependencyOrder.h"
+#include "Runtime/OGPackageManagerService.h"
 #include "Runtime/OGPhoneWorkPressure.h"
 #include "Runtime/OGPlayerRetainedContentRevision.h"
 #include "Runtime/OGSignedDeliverySet.h"
@@ -37,6 +41,7 @@ namespace OGAndroidDelivery
 // verified files. No worker or later delivery can see a former approval.
 FOGAndroidDeliveryCopy* Committing=nullptr;
 FOGAndroidStorageMove* Moving=nullptr;
+FOGAndroidPackageAccess* Accessing=nullptr;
 FCriticalSection ClaimLock;
 TSet<FString> InFlight;
 
@@ -877,5 +882,308 @@ FOGAndroidStorageMove::EPhase FOGAndroidStorageMove::Pump(UOGGameCoreSubsystem& 
     { Cancel(); return Phase(); }
     S.Phase=EPhase::Complete;
     return Phase();
+}
+
+namespace OGAndroidDelivery
+{
+struct FArchiveBatch
+{
+    struct FArchiveInput
+    {
+        FFile File;
+        FString Expected;
+
+        bool Verify(const FThreadSafeBool& Stop) const
+        {
+            // Retain the original inode throughout the canonical Unreal file
+            // read. It must still be the selected regular, single-link file
+            // when the worker finishes and again on foreground admission.
+            if (Stop || !File.Current()) return false;
+            const int Descriptor=::open(TCHAR_TO_UTF8(*File.Physical),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+            if (Descriptor<0) return false;
+            ON_SCOPE_EXIT { ::close(Descriptor); };
+            struct stat Stamp{};
+            return ::fstat(Descriptor,&Stamp)==0 && File.Matches(Stamp) &&
+                File.Verify(Expected,Stop) && ::fstat(Descriptor,&Stamp)==0 &&
+                File.Matches(Stamp) && !Stop && File.Current();
+        }
+    };
+    TArray<FArchiveInput> Files;
+    FThreadSafeBool Stop=false;
+
+    bool Verify() const
+    {
+        for (const auto& Input:Files)
+            if (!Input.Verify(Stop)) return false;
+        return !Stop && !Files.IsEmpty();
+    }
+};
+}
+
+struct FOGAndroidPackageAccess::FState
+{
+    struct FBinding
+    {
+        int32 Index=INDEX_NONE;
+        int32 File=INDEX_NONE;
+        int64 IntentRevision=0;
+        FString ReceiptKey;
+        bool bConsumed=false;
+    };
+    TWeakObjectPtr<UOGGameCoreSubsystem> Owner;
+    IOGWorldStore* Store=nullptr;
+    FOGOptionalPackageHost* Host=nullptr;
+    uint64 DatabaseEpoch=0;
+    FOGPackageDependencyOrder Activation;
+    TArray<FOGContentPackageRecord> Export;
+    TMap<FOGContentId,FBinding> ById;
+    FString SuggestedName;
+    EIntent Intent=EIntent::Activate;
+    EPhase Phase=EPhase::Checking;
+    TSharedPtr<OGAndroidDelivery::FArchiveBatch,ESPMode::ThreadSafe> Batch;
+    TFuture<bool> Worker;
+    FDelegateHandle Background,Deactivate;
+    bool bReady=false,bEntered=false;
+
+    const TArray<FOGContentPackageRecord>& Members() const
+    { return Intent==EIntent::Activate?Activation.Records():Export; }
+};
+
+FOGAndroidPackageAccess::FOGAndroidPackageAccess() : State(MakeUnique<FState>())
+{
+    State->Batch=MakeShared<OGAndroidDelivery::FArchiveBatch,ESPMode::ThreadSafe>();
+    State->Background=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddRaw(this,&FOGAndroidPackageAccess::Cancel);
+    State->Deactivate=FCoreDelegates::ApplicationWillDeactivateDelegate.AddRaw(this,&FOGAndroidPackageAccess::Cancel);
+}
+
+FOGAndroidPackageAccess::~FOGAndroidPackageAccess()
+{
+    FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(State->Background);
+    FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(State->Deactivate);
+    Cancel();
+}
+
+void FOGAndroidPackageAccess::Cancel()
+{
+    State->Batch->Stop=true;
+    if (State->Phase==EPhase::Checking) State->Phase=EPhase::Stopped;
+}
+
+FOGAndroidPackageAccess::EIntent FOGAndroidPackageAccess::Intent() const { return State->Intent; }
+
+FOGAndroidPackageAccess* FOGAndroidPackageAccess::Current()
+{ return IsInGameThread()?OGAndroidDelivery::Accessing:nullptr; }
+
+TSharedPtr<FOGAndroidPackageAccess> FOGAndroidPackageAccess::Start(UOGGameCoreSubsystem& Core,
+    const FOGContentPackageRecord& Reviewed,EIntent Requested,const FString& Name,FString& Error)
+{
+    check(IsInGameThread());
+    Error.Reset();
+    const bool bActivate=Requested==EIntent::Activate;
+    if (Current() || OGAndroidDelivery::Moving || OGAndroidDelivery::Committing ||
+        !Core.IsCoreReady() || !Core.GetOptionalPackageHost() || !Core.GetWorldStore() ||
+        !Reviewed.PackageId.IsValid() || Reviewed.InstallUri.IsEmpty() ||
+        Reviewed.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive) ||
+        !Reviewed.bInstalled || !Reviewed.bValidated || Reviewed.DownloadState!=FName(TEXT("installed")) ||
+        (!bActivate && (Name.IsEmpty() || Reviewed.bActivated)))
+    { Error=TEXT("Select a current installed archive for this action."); return {}; }
+    TSharedPtr<FOGAndroidPackageAccess> Review=MakeShareable(new FOGAndroidPackageAccess());
+    auto& S=*Review->State;
+    S.Owner=&Core;
+    S.Store=Core.GetWorldStore();
+    S.Host=Core.GetOptionalPackageHost();
+    S.Intent=Requested;
+    S.SuggestedName=Name;
+    FOGCanonicalReadStamp Before,After;
+    if (!S.Store->TryGetCanonicalReadStamp(Before))
+    { Error=TEXT("Content review needs a stable World."); return {}; }
+    S.DatabaseEpoch=Before.DatabaseEpoch;
+    if (bActivate)
+    {
+        if (!S.Activation.Read(*S.Store,&Reviewed.PackageId,FOGPackageDependencyOrder::EPolicy::Available,Error))
+            return {};
+    }
+    else S.Export.Add(Reviewed); // An inactive archive need not have its providers installed.
+    if (S.Members().IsEmpty() || !Matches(S.Members().Last(),Reviewed))
+    { Error=TEXT("The selected revision changed before verification."); return {}; }
+    FOGPackageManagerService IntentService(*S.Store);
+    for (int32 Index=0;Index<S.Members().Num();++Index)
+    {
+        const auto& Record=S.Members()[Index];
+        auto& Binding=S.ById.FindOrAdd(Record.PackageId);
+        Binding.Index=Index;
+        bool Suppressed=false;
+        int64 Tick=-1;
+        if (!ReadIntent(*S.Store,Record.PackageId,Binding.IntentRevision,Error) ||
+            !IntentService.ReadUserActivationCutoff(Record.PackageId,Suppressed,Tick,Error)) return {};
+        if (bActivate && Suppressed && Record.PackageId!=Reviewed.PackageId)
+        { Error=TEXT("A required package has been explicitly disabled."); return {}; }
+        if (Record.InstallUri.IsEmpty() || Record.InstallUri.StartsWith(TEXT("embedded:"),ESearchCase::CaseSensitive))
+            continue;
+        FString Raw;
+        OGAndroidDelivery::FArchiveBatch::FArchiveInput Input;
+        if (!ReadAuthority(*S.Store,Record,bActivate,Raw,Error) || !OGAndroidDelivery::Key(Raw,Binding.ReceiptKey) ||
+            !OGAndroidDelivery::BindManagedPak(Record.InstallUri,Input.File))
+        { if (Error.IsEmpty()) Error=TEXT("The installed archive has no current file or native receipt."); return {}; }
+        Input.Expected=Record.ContentHash.Mid(7).ToLower();
+        Binding.File=S.Batch->Files.Add(MoveTemp(Input));
+    }
+    if (S.Batch->Files.IsEmpty() || !Review->MatchLive(Core,Error) ||
+        !S.Store->TryGetCanonicalReadStamp(After) || Before!=After)
+    { if (Error.IsEmpty()) Error=TEXT("The selected content changed during review."); return {}; }
+    return Review;
+}
+
+bool FOGAndroidPackageAccess::MatchLive(UOGGameCoreSubsystem& Core,FString& Error) const
+{
+    const auto& S=*State;
+    FOGCanonicalReadStamp Before,After;
+    if (S.Batch->Stop || S.Owner.Get()!=&Core || !Core.IsCoreReady() || Core.GetWorldStore()!=S.Store ||
+        Core.GetOptionalPackageHost()!=S.Host || !S.Store->IsOpen() ||
+        !S.Store->TryGetCanonicalReadStamp(Before) || Before.DatabaseEpoch!=S.DatabaseEpoch ||
+        !FOGWorldRegionManifest::IsPlayerVisible(S.Members().Last(),*S.Store,S.Host,Core.GetCanonicalWorldTick()))
+    { Error=TEXT("The selected content is no longer available in this World."); return false; }
+    // Ordinary gameplay may advance while a large archive is checked. Bind
+    // this operation to the actual records, user decisions and DB lifetime,
+    // not to all unrelated World clock or simulation writes.
+    for (const auto& Record:S.Members())
+    {
+        bool Found=false;
+        FOGContentPackageRecord Live;
+        int64 Revision=0;
+        const auto& Binding=S.ById.FindChecked(Record.PackageId);
+        if (!S.Store->TryReadContentPackageRecord(Record.PackageId,Found,Live,Error) || !Found ||
+            !Matches(Record,Live) || !ReadIntent(*S.Store,Record.PackageId,Revision,Error) ||
+            Revision!=Binding.IntentRevision ||
+            (S.Intent==EIntent::Activate && !S.Activation.SameEdges(*S.Store,Record.PackageId,Error)))
+        { if (Error.IsEmpty()) Error=TEXT("The selected package, its requirements or its activation intent changed."); return false; }
+    }
+    if (!S.Store->TryGetCanonicalReadStamp(After) || Before!=After)
+    { Error=TEXT("The selected World changed while checking content."); return false; }
+    return true;
+}
+
+bool FOGAndroidPackageAccess::Owns(const UOGGameCoreSubsystem& Core,const FOGContentId& Id,EIntent Requested) const
+{
+    const auto& S=*State;
+    return Current()==this && S.bReady && !S.Batch->Stop && S.Phase==EPhase::Checking &&
+        S.Owner.Get()==&Core && S.Intent==Requested && S.Members().Last().PackageId==Id;
+}
+
+bool FOGAndroidPackageAccess::BindActivation(const FOGOptionalPackageHost& Host,const FOGContentId& Id,
+    const FOGPackageDependencyOrder& Graph,bool bExplicit,FString& Error)
+{
+    auto& S=*State;
+    if (Current()!=this || !S.bReady || S.bEntered || S.Batch->Stop || !bExplicit ||
+        S.Intent!=EIntent::Activate || S.Host!=&Host || S.Members().Last().PackageId!=Id ||
+        Graph.Records().Num()!=S.Members().Num())
+    { Error=TEXT("The foreground selection does not authorize this activation."); return false; }
+    for (int32 Index=0;Index<S.Members().Num();++Index)
+    {
+        const auto& Record=S.Members()[Index];
+        if (!Matches(Record,Graph.Records()[Index]) || !S.Activation.SameEdges(*S.Store,Record.PackageId,Error))
+        { if (Error.IsEmpty()) Error=TEXT("The admitted dependency order changed."); return false; }
+    }
+    S.bEntered=true;
+    return true;
+}
+
+bool FOGAndroidPackageAccess::StillCurrent(const FOGContentPackageRecord& Record,FString& Error) const
+{
+    const auto& S=*State;
+    const auto* Binding=S.ById.Find(Record.PackageId);
+    if (Current()!=this || S.Batch->Stop || !S.bReady || !S.bEntered || !Binding ||
+        !Matches(S.Members()[Binding->Index],Record))
+    { Error=TEXT("This installation no longer matches the foreground selection."); return false; }
+    if (Binding->File==INDEX_NONE) return true;
+    const auto& Input=S.Batch->Files[Binding->File];
+    FString Raw,Key;
+    if (!ReadAuthority(*S.Store,Record,S.Intent==EIntent::Activate,Raw,Error) ||
+        !OGAndroidDelivery::Key(Raw,Key) || !OGAndroidDelivery::Same(Key,Binding->ReceiptKey) || !Input.File.Current())
+    { if (Error.IsEmpty()) Error=TEXT("The verified archive or its native receipt changed."); return false; }
+    return true;
+}
+
+bool FOGAndroidPackageAccess::ReadDigest(const FOGContentPackageRecord& Record,const FString& Filename,
+    FString& Hash,FString& Error)
+{
+    if (!StillCurrent(Record,Error)) return false;
+    auto& Binding=State->ById.FindChecked(Record.PackageId);
+    if (Binding.bConsumed || Binding.File==INDEX_NONE ||
+        !OGAndroidDelivery::Same(Filename,State->Batch->Files[Binding.File].File.Logical))
+    { Error=TEXT("No unused file verification for the selected installation."); return false; }
+    Binding.bConsumed=true;
+    Hash=State->Batch->Files[Binding.File].Expected;
+    return true;
+}
+
+bool FOGAndroidPackageAccess::CanPublish(FString& Error) const
+{
+    for (const auto& Record:State->Members())
+    {
+        if (!StillCurrent(Record,Error)) return false;
+        const auto& Binding=State->ById.FindChecked(Record.PackageId);
+        if (Binding.File!=INDEX_NONE && !Binding.bConsumed)
+        { Error=TEXT("Native verification did not consume the complete archive selection."); return false; }
+    }
+    return true;
+}
+
+FOGAndroidPackageAccess::EPhase FOGAndroidPackageAccess::Pump(UOGGameCoreSubsystem& Core,FString& Error)
+{
+    check(IsInGameThread());
+    Error.Reset();
+    auto& S=*State;
+    if (S.Phase!=EPhase::Checking || Current()) return S.Phase;
+    const auto Refuse=[&]()
+    {
+        S.Batch->Stop=true;
+        if (S.Phase==EPhase::Checking) S.Phase=EPhase::Refused;
+        if (Error.IsEmpty()) Error=TEXT("The selected content could not be verified. No file was replaced.");
+        return S.Phase;
+    };
+    if (S.Owner.Get()!=&Core || !Core.IsCoreReady() || Core.GetWorldStore()!=S.Store ||
+        Core.GetOptionalPackageHost()!=S.Host || OGAndroidDelivery::Moving || OGAndroidDelivery::Committing)
+        return Refuse();
+    const auto Pressure=FOGPhoneWorkPressure::Current();
+    if (Pressure.bHold || Pressure.WorkBytes<256*1024)
+    {
+        if (!S.Worker.IsValid()) return S.Phase;
+        Error=TEXT("Content verification stopped while the device needs to recover.");
+        return Refuse();
+    }
+    if (!S.Worker.IsValid())
+    {
+        const auto Batch=S.Batch;
+        S.Worker=Async(EAsyncExecution::ThreadPool,[Batch]{ return Batch->Verify(); });
+        return S.Phase;
+    }
+    if (!S.Worker.IsReady()) return S.Phase;
+    if (!S.Worker.Get() || !MatchLive(Core,Error)) return Refuse();
+
+    // Only the canonical foreground call made here can consume these
+    // witnesses. A missing, changed or repeated request fails, never falls
+    // back to a game-thread full copy or a cached digest.
+    S.bReady=true;
+    TGuardValue<FOGAndroidPackageAccess*> Scope(OGAndroidDelivery::Accessing,this);
+    const auto& Root=S.Members().Last();
+    if (S.Intent==EIntent::Activate)
+    {
+        if (!Core.ActivateInstalledDefinitionPackage(Root.PackageId,Error)) return Refuse();
+        S.Phase=EPhase::Activated;
+    }
+    else
+    {
+        S.bEntered=true;
+        FString Path;
+        FOGContentPackageRecord Selected;
+        if (!Core.ResolveInstalledPackageFile(Root.PackageId,Path,Error,&Selected) ||
+            !Matches(Root,Selected) || !OGAndroidDelivery::Same(Path,Root.InstallUri) ||
+            !MatchLive(Core,Error) || !CanPublish(Error) ||
+            !FOGAndroidBackupDocumentBridge::LaunchExport(Path,S.SuggestedName,Error,Root.ContentHash))
+            return Refuse();
+        S.Phase=EPhase::Picker;
+    }
+    return S.Phase;
 }
 #endif

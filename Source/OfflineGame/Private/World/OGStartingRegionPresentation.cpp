@@ -92,6 +92,7 @@
 #include "Persistence/OGOpeningResumeValidation.h"
 #include "ProceduralMeshComponent.h"
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
+#include "Runtime/OGAndroidPackageAccess.h"
 #include "Runtime/OGAndroidStorageMove.h"
 #include "Misc/ScopeExit.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -2103,6 +2104,7 @@ void AOGWorldPrototypeCharacter::BeginPlay()
 
 void AOGWorldPrototypeCharacter::LoadControlProfile()
 {
+    ControlProfileIssue.Reset();
     FOGPlayerProfileSettings Profile;
     FString Error;
     if (!FOGPlayerProfileSettingsService::Load(
@@ -2113,10 +2115,15 @@ void AOGWorldPrototypeCharacter::LoadControlProfile()
         UE_LOG(
             LogOfflineGame,
             Warning,
-            TEXT("World Mode control profile load failed; using defaults. Error=%s"),
+            TEXT("World Mode control profile load failed. Error=%s"),
             *Error);
+        ControlProfileIssue=TEXT("Saved settings could not be read.");
+        if (bControlProfileApplied) return;
         Profile = FOGPlayerProfileSettings();
     }
+    else if (Profile.Version>FOGPlayerProfileSettings().Version)
+        ControlProfileIssue=TEXT("Update the game to change these settings.");
+    bControlProfileApplied=true;
 
     CameraHorizontalSensitivity =
         FMath::Clamp(Profile.CameraHorizontalSensitivity, 0.35f, 2.50f);
@@ -2180,9 +2187,12 @@ void AOGWorldPrototypeCharacter::LoadControlProfile()
     }
 
     ApplyAudioAndSubtitlePresentationSettings();
-    SemanticAudio->ConfigureRoutes(FoundationMusicSoundClass, FoundationVoiceSoundClass, FoundationSfxSoundClass, FoundationAmbienceSoundClass);
-    SemanticAudio->ApplyProfile(Profile);
-    CanonicalPresentation->SetPrivacyPresentation(bSfwPresentation);
+    if (SemanticAudio)
+    {
+        SemanticAudio->ConfigureRoutes(FoundationMusicSoundClass, FoundationVoiceSoundClass, FoundationSfxSoundClass, FoundationAmbienceSoundClass);
+        SemanticAudio->ApplyProfile(Profile);
+    }
+    if (CanonicalPresentation) CanonicalPresentation->SetPrivacyPresentation(bSfwPresentation);
     if (ProtagonistRepresentation)
         if (auto* Presenter = ProtagonistRepresentation->FindComponentByClass<UOGCanonicalCharacterPresentation>())
             Presenter->SetPrivacyPresentation(bSfwPresentation);
@@ -2362,22 +2372,22 @@ void AOGWorldPrototypeCharacter::ApplyAudioAndSubtitlePresentationSettings()
 bool AOGWorldPrototypeCharacter::LoadMutablePlayerProfile(
     FOGPlayerProfileSettings& OutProfile) const
 {
+    // Load already returns success for first run and recovers .previous.
+    // Failure is not permission to replace either copy with defaults.
     FString Error;
-    if (FOGPlayerProfileSettingsService::Load(
-            FOGPlayerProfileSettingsService::DefaultProfilePath(),
-            OutProfile,
-            Error))
+    if (!FOGPlayerProfileSettingsService::Load(
+            FOGPlayerProfileSettingsService::DefaultProfilePath(),OutProfile,Error))
     {
-        return true;
+        UE_LOG(LogOfflineGame,Warning,TEXT("Settings read failed: %s"),*Error);
+        ControlProfileIssue=TEXT("Settings unreadable. No changes saved.");
+        return false;
     }
-
-    UE_LOG(
-        LogOfflineGame,
-        Warning,
-        TEXT("Player profile load failed while editing settings; defaults will be used. Error=%s"),
-        *Error);
-    OutProfile = FOGPlayerProfileSettings();
-    return false;
+    if (OutProfile.Version>FOGPlayerProfileSettings().Version)
+    {
+        ControlProfileIssue=TEXT("Update the game to change these settings.");
+        return false;
+    }
+    return true;
 }
 
 void AOGWorldPrototypeCharacter::SaveMutablePlayerProfileAndApply(
@@ -2385,7 +2395,7 @@ void AOGWorldPrototypeCharacter::SaveMutablePlayerProfileAndApply(
 {
     FOGPlayerProfileSettings UpgradedProfile = Profile;
     UpgradedProfile.Version =
-        FMath::Max(UpgradedProfile.Version, 4);
+        FMath::Max(UpgradedProfile.Version, FOGPlayerProfileSettings().Version);
 
     FString Error;
     if (!FOGPlayerProfileSettingsService::Save(
@@ -2398,6 +2408,7 @@ void AOGWorldPrototypeCharacter::SaveMutablePlayerProfileAndApply(
             Error,
             TEXT("Player profile settings save failed. Error=%s"),
             *Error);
+        ControlProfileIssue=TEXT("Not saved. Check free space and retry.");
         return;
     }
 
@@ -2557,7 +2568,7 @@ void AOGWorldPrototypeCharacter::SetFoundationSettingsPage(int32 Page)
 void AOGWorldPrototypeCharacter::AdjustCameraHorizontalSensitivity(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.CameraHorizontalSensitivity =
         FMath::Clamp(CameraHorizontalSensitivity + Delta, 0.35f, 2.50f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2566,7 +2577,7 @@ void AOGWorldPrototypeCharacter::AdjustCameraHorizontalSensitivity(float Delta)
 void AOGWorldPrototypeCharacter::AdjustCameraVerticalSensitivity(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.CameraVerticalSensitivity =
         FMath::Clamp(CameraVerticalSensitivity + Delta, 0.30f, 2.00f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2575,7 +2586,7 @@ void AOGWorldPrototypeCharacter::AdjustCameraVerticalSensitivity(float Delta)
 void AOGWorldPrototypeCharacter::AdjustCameraResponseExponent(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.CameraResponseExponent =
         FMath::Clamp(CameraResponseExponent + Delta, 1.0f, 2.5f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2584,7 +2595,7 @@ void AOGWorldPrototypeCharacter::AdjustCameraResponseExponent(float Delta)
 void AOGWorldPrototypeCharacter::ToggleInvertCameraX()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.bInvertCameraX = !bInvertCameraX;
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2592,7 +2603,7 @@ void AOGWorldPrototypeCharacter::ToggleInvertCameraX()
 void AOGWorldPrototypeCharacter::ToggleInvertCameraY()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.bInvertCameraY = !bInvertCameraY;
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2600,7 +2611,7 @@ void AOGWorldPrototypeCharacter::ToggleInvertCameraY()
 void AOGWorldPrototypeCharacter::ToggleSprintPreference()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.bSprintToggle = !bSprintTogglePreference;
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2617,7 +2628,7 @@ void AOGWorldPrototypeCharacter::CycleOrientationOverride()
 void AOGWorldPrototypeCharacter::ToggleLeftHandedControls()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.bLeftHandedControls = !bLeftHandedControls;
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2625,7 +2636,7 @@ void AOGWorldPrototypeCharacter::ToggleLeftHandedControls()
 void AOGWorldPrototypeCharacter::AdjustTouchControlScale(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.TouchControlScale =
         FMath::Clamp(TouchControlScale + Delta, 0.75f, 1.40f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2634,7 +2645,7 @@ void AOGWorldPrototypeCharacter::AdjustTouchControlScale(float Delta)
 void AOGWorldPrototypeCharacter::AdjustTouchControlOpacity(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.TouchControlOpacity =
         FMath::Clamp(TouchControlOpacity + Delta, 0.30f, 1.0f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2643,7 +2654,7 @@ void AOGWorldPrototypeCharacter::AdjustTouchControlOpacity(float Delta)
 void AOGWorldPrototypeCharacter::AdjustMovementDeadzone(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.MovementDeadzone =
         FMath::Clamp(MovementDeadzone + Delta, 0.0f, 0.35f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2652,7 +2663,7 @@ void AOGWorldPrototypeCharacter::AdjustMovementDeadzone(float Delta)
 void AOGWorldPrototypeCharacter::AdjustLookDeadzone(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.LookDeadzone =
         FMath::Clamp(LookDeadzone + Delta, 0.0f, 0.25f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2661,7 +2672,7 @@ void AOGWorldPrototypeCharacter::AdjustLookDeadzone(float Delta)
 void AOGWorldPrototypeCharacter::AdjustMovementStickInset(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.MovementStickInset =
         FMath::Clamp(MovementStickInset + Delta, 0.06f, 0.34f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2670,7 +2681,7 @@ void AOGWorldPrototypeCharacter::AdjustMovementStickInset(float Delta)
 void AOGWorldPrototypeCharacter::AdjustMovementStickBottom(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.MovementStickBottom =
         FMath::Clamp(MovementStickBottom + Delta, 0.08f, 0.36f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2679,7 +2690,7 @@ void AOGWorldPrototypeCharacter::AdjustMovementStickBottom(float Delta)
 void AOGWorldPrototypeCharacter::AdjustActionClusterHorizontalOffset(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.ActionClusterHorizontalOffset =
         FMath::Clamp(
             ActionClusterHorizontalOffset + Delta,
@@ -2691,7 +2702,7 @@ void AOGWorldPrototypeCharacter::AdjustActionClusterHorizontalOffset(float Delta
 void AOGWorldPrototypeCharacter::AdjustActionClusterVerticalOffset(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.ActionClusterVerticalOffset =
         FMath::Clamp(
             ActionClusterVerticalOffset + Delta,
@@ -2703,7 +2714,7 @@ void AOGWorldPrototypeCharacter::AdjustActionClusterVerticalOffset(float Delta)
 void AOGWorldPrototypeCharacter::ToggleSfwPresentation()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.bSfwPresentation = !bSfwPresentation;
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2711,7 +2722,7 @@ void AOGWorldPrototypeCharacter::ToggleSfwPresentation()
 void AOGWorldPrototypeCharacter::CycleRosterDensity()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     if (RosterDensity == FName(TEXT("dense")))
     {
         Profile.RosterDensity = FName(TEXT("comfortable"));
@@ -2730,7 +2741,7 @@ void AOGWorldPrototypeCharacter::CycleRosterDensity()
 void AOGWorldPrototypeCharacter::CycleCinematicRepeatPolicy()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
 
     FString Next(TEXT("always"));
     if (CinematicRepeatPolicy == TEXT("always")) Next = TEXT("shortened");
@@ -2749,7 +2760,7 @@ void AOGWorldPrototypeCharacter::CycleCinematicRepeatPolicy()
 void AOGWorldPrototypeCharacter::ToggleAutoDownload()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.bAutoDownload = !bAutoDownload;
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2757,7 +2768,7 @@ void AOGWorldPrototypeCharacter::ToggleAutoDownload()
 void AOGWorldPrototypeCharacter::ToggleLargeDownloadsUnmeteredOnly()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.NetworkPreferencesJson =
         WriteJsonStringPreference(
             Profile.NetworkPreferencesJson,
@@ -2771,7 +2782,7 @@ void AOGWorldPrototypeCharacter::ToggleLargeDownloadsUnmeteredOnly()
 void AOGWorldPrototypeCharacter::ToggleReducedMotion()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.bReducedMotion = !bReducedMotion;
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2779,7 +2790,7 @@ void AOGWorldPrototypeCharacter::ToggleReducedMotion()
 void AOGWorldPrototypeCharacter::ToggleReducedCameraShake()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.bReducedCameraShake = !bReducedCameraShake;
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2803,7 +2814,7 @@ void AOGWorldPrototypeCharacter::AdjustUiEffectsIntensity(float Delta)
 void AOGWorldPrototypeCharacter::ToggleSubtitles()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.bSubtitlesEnabled = !bSubtitlesEnabled;
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2811,7 +2822,7 @@ void AOGWorldPrototypeCharacter::ToggleSubtitles()
 void AOGWorldPrototypeCharacter::CycleSubtitlePresentation()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     if (SubtitlePresentation == FName(TEXT("standard")))
     {
         Profile.SubtitlePresentation = FName(TEXT("large"));
@@ -2830,7 +2841,7 @@ void AOGWorldPrototypeCharacter::CycleSubtitlePresentation()
 void AOGWorldPrototypeCharacter::CycleUiReadabilityProfile()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     if (UiReadabilityProfile == FName(TEXT("standard")))
     {
         Profile.UiReadabilityProfile = FName(TEXT("large_text"));
@@ -2849,7 +2860,7 @@ void AOGWorldPrototypeCharacter::CycleUiReadabilityProfile()
 void AOGWorldPrototypeCharacter::CycleColorVisionProfile()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     if (ColorVisionProfile == FName(TEXT("standard")))
     {
         Profile.ColorVisionProfile = FName(TEXT("deuteranopia"));
@@ -2872,7 +2883,7 @@ void AOGWorldPrototypeCharacter::CycleColorVisionProfile()
 void AOGWorldPrototypeCharacter::ToggleHaptics()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     Profile.bHapticsEnabled = !bHapticsEnabled;
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2880,7 +2891,7 @@ void AOGWorldPrototypeCharacter::ToggleHaptics()
 void AOGWorldPrototypeCharacter::AdjustHapticsIntensity(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.HapticsIntensity =
         FMath::Clamp(HapticsIntensity + Delta, 0.0f, 1.0f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2889,7 +2900,7 @@ void AOGWorldPrototypeCharacter::AdjustHapticsIntensity(float Delta)
 void AOGWorldPrototypeCharacter::AdjustMasterVolume(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.MasterVolume = FMath::Clamp(MasterVolume + Delta, 0.0f, 1.0f);
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2897,7 +2908,7 @@ void AOGWorldPrototypeCharacter::AdjustMasterVolume(float Delta)
 void AOGWorldPrototypeCharacter::AdjustMusicVolume(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.MusicVolume = FMath::Clamp(MusicVolume + Delta, 0.0f, 1.0f);
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2905,7 +2916,7 @@ void AOGWorldPrototypeCharacter::AdjustMusicVolume(float Delta)
 void AOGWorldPrototypeCharacter::AdjustVoiceVolume(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.VoiceVolume = FMath::Clamp(VoiceVolume + Delta, 0.0f, 1.0f);
     SaveMutablePlayerProfileAndApply(Profile);
 }
@@ -2913,7 +2924,7 @@ void AOGWorldPrototypeCharacter::AdjustVoiceVolume(float Delta)
 void AOGWorldPrototypeCharacter::AdjustSfxVolume(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.SfxVolume = FMath::Clamp(SfxVolume + Delta, 0.0f, 1.0f);
     Profile.EffectsVolume = Profile.SfxVolume;
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2922,7 +2933,7 @@ void AOGWorldPrototypeCharacter::AdjustSfxVolume(float Delta)
 void AOGWorldPrototypeCharacter::AdjustAmbienceVolume(float Delta)
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!FMath::IsFinite(Delta) || !LoadMutablePlayerProfile(Profile)) return;
     Profile.AmbienceVolume =
         FMath::Clamp(AmbienceVolume + Delta, 0.0f, 1.0f);
     SaveMutablePlayerProfileAndApply(Profile);
@@ -2931,7 +2942,7 @@ void AOGWorldPrototypeCharacter::AdjustAmbienceVolume(float Delta)
 void AOGWorldPrototypeCharacter::CycleDynamicRangeProfile()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     if (DynamicRangeProfile == FName(TEXT("full")))
     {
         Profile.DynamicRangeProfile = FName(TEXT("night"));
@@ -2950,7 +2961,7 @@ void AOGWorldPrototypeCharacter::CycleDynamicRangeProfile()
 void AOGWorldPrototypeCharacter::CycleDamageNumberPresentation()
 {
     FOGPlayerProfileSettings Profile;
-    LoadMutablePlayerProfile(Profile);
+    if (!LoadMutablePlayerProfile(Profile)) return;
     if (DamageNumberPresentation == FName(TEXT("standard")))
     {
         Profile.DamageNumberPresentation = FName(TEXT("compact"));
@@ -9082,6 +9093,35 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
         {
 #if PLATFORM_ANDROID
             bHudStoragePresented=true;
+            if (const auto Access=HudContentArchive)
+            {
+                using EPhase=FOGAndroidPackageAccess::EPhase;
+                auto* GI=GetGameInstance();
+                auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+                FString Failure;
+                if (!Core || !bProjectionReady || GetFoundationRulerPresentationOwner()!=HudStorageOwner)
+                    Access->Cancel();
+                const auto Phase=Core?Access->Pump(*Core,Failure):EPhase::Stopped;
+                if (Access!=HudContentArchive) return;
+                if (Phase==EPhase::Checking)
+                {
+                    FoundationStatusMessage=TEXT("Checking the archive before opening Android Files.");
+                    DrawFoundationText(FoundationStatusMessage,MainText,ContentX+24.f*Scale,RecordY+6.f*Scale,
+                        nullptr,.42f*Scale,false);
+                    const FVector2D Position(ContentX+24.f*Scale,RecordY+42.f*Scale),Size(168.f*Scale,46.f*Scale);
+                    DrawRect(Button,Position.X,Position.Y,Size.X,Size.Y);
+                    DrawFoundationText(TEXT("Stop check"),MainText,Position.X+10.f*Scale,Position.Y+10.f*Scale,
+                        nullptr,.44f*Scale,false);
+                    AddFoundationHitBox(Position,Size,TEXT("OG.Package.StopArchive"),true,124);
+                    return;
+                }
+                FoundationStatusMessage=Phase==EPhase::Picker?TEXT("Choose an archive destination in Android Files."):
+                    Phase==EPhase::Stopped?TEXT("Archive check stopped."):
+                    TEXT("The archive could not be verified or Android Files could not open.");
+                HudContentArchive.Reset();
+                CachedPackageEntries.Reset();
+                return;
+            }
             if (const auto Move=HudStorageMove)
             {
                 using EPhase=FOGAndroidStorageMove::EPhase;
@@ -9335,6 +9375,13 @@ void AOGWorldPresentationHud::DrawHUD()
     bHudStoragePresented=false;
     ON_SCOPE_EXIT
     {
+        if (HudContentArchive && !bHudStoragePresented)
+        {
+            HudContentArchive->Cancel();
+            HudContentArchive.Reset();
+            FoundationStatusMessage=TEXT("Archive check stopped.");
+            CachedPackageEntries.Reset();
+        }
         if (HudStorageMove && !bHudStoragePresented)
         {
             HudStorageMove->Cancel();
@@ -9353,6 +9400,8 @@ void AOGWorldPresentationHud::DrawHUD()
     ExplorationPrompt.Reset();
     PresentedPartyPawn.Reset();
     PresentedFieldPawn.Reset();
+    PresentedSettingsPawn.Reset();
+    PresentedSettingsActions.Reset();
     PresentedTargetActor.Reset(); PresentedTargetEntity={};
     PresentedSecondaryTargets.Reset(); PresentedStatusIndices.Reset();
     PresentedJournalOwner={};
@@ -9548,535 +9597,7 @@ void AOGWorldPresentationHud::DrawHUD()
 
     if (bSettingsOpen && Character)
     {
-        DrawRect(
-            FLinearColor(0.0f, 0.0f, 0.0f, 0.55f),
-            0.0f,
-            0.0f,
-            Canvas->ClipX,
-            Canvas->ClipY);
-
-        const float PanelWidth =
-            FMath::Min(820.0f * Scale, Canvas->ClipX * 0.90f);
-        const float PanelHeight =
-            Canvas->ClipY * 0.84f;
-        const float PanelX =
-            (Canvas->ClipX - PanelWidth) * 0.5f;
-        const float PanelY =
-            (Canvas->ClipY - PanelHeight) * 0.5f;
-
-        DrawGamePanel(Panel, PanelX, PanelY, PanelWidth, PanelHeight);
-        DrawGameButton(TEXT("Back"),TEXT("OG.Settings.Toggle"),
-            PanelX+PanelWidth-Field.MenuWidth-14.f*Scale,PanelY+12.f*Scale,
-            Field.MenuWidth,Field.MenuHeight,false,true,119);
-        DrawFoundationText(
-            TEXT("SETTINGS"),
-            MainText,
-            PanelX + 28.0f * Scale,
-            PanelY + 24.0f * Scale,
-            nullptr,
-            0.92f * Scale,
-            false);
-        DrawFoundationText(
-            TEXT("Changes save automatically"),
-            SubText,
-            PanelX + 28.0f * Scale,
-            PanelY + 74.0f * Scale,
-            nullptr,
-            0.68f * Scale,
-            false);
-
-        const float ReadableHeight = FMath::Min(Canvas->ClipX, Canvas->ClipY) / 27.0f;
-        const float ButtonH = FMath::Max(32.0f * Scale, ReadableHeight + 16.0f);
-        const float RowStep = ButtonH + 10.0f * Scale;
-        const float RowsTop = PanelY + 122.0f * Scale + ButtonH + 12.0f * Scale;
-        const float RowsBottom = PanelY + PanelHeight - ButtonH - 20.0f * Scale;
-        const int32 VisibleRows = FMath::Max(1, FMath::FloorToInt((RowsBottom - RowsTop) / RowStep));
-        auto ProjectSettingsY = [&](float RawY) { return RawY - SettingsRowPage * VisibleRows * RowStep; };
-        auto IsSettingsRowVisible = [&](float RawY)
-        {
-            const float ScreenY = ProjectSettingsY(RawY);
-            return ScreenY >= RowsTop - 1.0f && ScreenY + ButtonH <= RowsBottom;
-        };
-
-        auto DrawHitButton =
-            [&](const FString& Label,
-                FName BoxName,
-                float X,
-                float Y,
-                float W,
-                float H,
-                float TextScale = 0.66f)
-            {
-                if (Y >= RowsTop - 1.0f)
-                {
-                    if (!IsSettingsRowVisible(Y)) return;
-                    Y = ProjectSettingsY(Y);
-                }
-                DrawGamePanel(Button, X, Y, W, H);
-                DrawFoundationText(
-                    Label,
-                    MainText,
-                    X + 10.0f * Scale,
-                    Y + 8.0f * Scale,
-                    nullptr,
-                    TextScale * Scale,
-                    false);
-                AddFoundationHitBox(
-                    FVector2D(X, Y),
-                    FVector2D(W, H),
-                    BoxName,
-                    true,
-                    110);
-            };
-
-        const float Left = PanelX + 28.0f * Scale;
-        const float RowWidth = PanelWidth - 56.0f * Scale;
-
-        const float SmallW = 48.0f * Scale;
-        const float ValueW = 150.0f * Scale;
-
-        float Y = PanelY + 122.0f * Scale;
-
-        const float TabGap = 6.0f * Scale;
-        const float TabW = (RowWidth - 3.0f * TabGap) / 4.0f;
-        DrawHitButton(
-            TEXT("Controls"),
-            FName(TEXT("OG.Settings.Page.Controls")),
-            Left,
-            Y,
-            TabW,
-            ButtonH,
-            0.56f);
-        DrawHitButton(
-            TEXT("Access"),
-            FName(TEXT("OG.Settings.Page.Accessibility")),
-            Left + TabW + TabGap,
-            Y,
-            TabW,
-            ButtonH,
-            0.50f);
-        DrawHitButton(
-            TEXT("Audio"),
-            FName(TEXT("OG.Settings.Page.Audio")),
-            Left + 2.0f * (TabW + TabGap),
-            Y,
-            TabW,
-            ButtonH,
-            0.56f);
-        DrawHitButton(
-            TEXT("Content"),
-            FName(TEXT("OG.Settings.Page.Content")),
-            Left + 3.0f * (TabW + TabGap),
-            Y,
-            TabW,
-            ButtonH,
-            0.52f);
-        Y = RowsTop;
-
-        auto DrawAdjustableRow =
-            [&](const TCHAR* Label,
-                float Value,
-                FName MinusName,
-                FName PlusName)
-            {
-                if (!IsSettingsRowVisible(Y)) { Y += RowStep; return; }
-                const float ScreenY = ProjectSettingsY(Y);
-                DrawFoundationText(
-                    Label,
-                    MainText,
-                    Left,
-                    ScreenY + 7.0f * Scale,
-                    nullptr,
-                    0.54f * Scale,
-                    false);
-                const float PlusX = Left + RowWidth - SmallW;
-                const float MinusX = PlusX - SmallW - 6.0f * Scale;
-                DrawHitButton(
-                    TEXT("-"),
-                    MinusName,
-                    MinusX,
-                    Y,
-                    SmallW,
-                    ButtonH,
-                    0.72f);
-                DrawHitButton(
-                    TEXT("+"),
-                    PlusName,
-                    PlusX,
-                    Y,
-                    SmallW,
-                    ButtonH,
-                    0.72f);
-                DrawFoundationText(
-                    FString::Printf(TEXT("%.2f"), Value),
-                    SubText,
-                    MinusX - FMath::Max(90.0f * Scale, ReadableHeight * 2.5f),
-                    ScreenY + 8.0f * Scale,
-                    nullptr,
-                    0.54f * Scale,
-                    false);
-                Y += RowStep;
-            };
-
-        const float HalfW = (RowWidth - 8.0f * Scale) * 0.5f;
-        const int32 Page = Character->GetFoundationSettingsPage();
-
-        if (Page == 0)
-        {
-            if (IsSettingsRowVisible(Y))
-                DrawFoundationText(TEXT("Orientation"), MainText, Left,
-                    ProjectSettingsY(Y) + 7.0f * Scale, nullptr, 0.54f * Scale, false);
-            const FName Orientation = Character->GetOrientationOverride();
-            DrawHitButton(Orientation == TEXT("portrait") ? TEXT("PORTRAIT") :
-                Orientation == TEXT("landscape") ? TEXT("LANDSCAPE") : TEXT("AUTOMATIC"),
-                TEXT("OG.Settings.Orientation"), Left + RowWidth - ValueW, Y, ValueW, ButtonH, .48f);
-            Y += RowStep;
-
-            DrawAdjustableRow(
-                TEXT("Camera horizontal"),
-                Character->GetCameraHorizontalSensitivity(),
-                FName(TEXT("OG.Settings.CameraH.Minus")),
-                FName(TEXT("OG.Settings.CameraH.Plus")));
-            DrawAdjustableRow(
-                TEXT("Camera vertical"),
-                Character->GetCameraVerticalSensitivity(),
-                FName(TEXT("OG.Settings.CameraV.Minus")),
-                FName(TEXT("OG.Settings.CameraV.Plus")));
-            DrawAdjustableRow(
-                TEXT("Camera response"),
-                Character->GetCameraResponseExponent(),
-                FName(TEXT("OG.Settings.Response.Minus")),
-                FName(TEXT("OG.Settings.Response.Plus")));
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Invert horizontal: %s"),
-                    Character->GetInvertCameraX()
-                        ? TEXT("On")
-                        : TEXT("Off")),
-                FName(TEXT("OG.Settings.InvertX")),
-                Left,
-                Y,
-                HalfW,
-                ButtonH,
-                0.48f);
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Invert vertical: %s"),
-                    Character->GetInvertCameraY()
-                        ? TEXT("On")
-                        : TEXT("Off")),
-                FName(TEXT("OG.Settings.InvertY")),
-                Left + HalfW + 8.0f * Scale,
-                Y,
-                HalfW,
-                ButtonH,
-                0.48f);
-            Y += RowStep;
-            DrawHitButton(
-                FString::Printf(TEXT("Motion blur: %s"),
-                    Character->GetMotionBlurEnabled() ? TEXT("On") : TEXT("Off")),
-                FName(TEXT("OG.Settings.MotionBlur")),
-                Left, Y, RowWidth, ButtonH, 0.52f);
-            Y += RowStep;
-            DrawAdjustableRow(
-                TEXT("Control scale"),
-                Character->GetTouchControlScale(),
-                FName(TEXT("OG.Settings.TouchScale.Minus")),
-                FName(TEXT("OG.Settings.TouchScale.Plus")));
-            DrawAdjustableRow(
-                TEXT("Control opacity"),
-                Character->GetTouchControlOpacity(),
-                FName(TEXT("OG.Settings.TouchOpacity.Minus")),
-                FName(TEXT("OG.Settings.TouchOpacity.Plus")));
-            DrawAdjustableRow(
-                TEXT("Movement deadzone"),
-                Character->GetMovementDeadzone(),
-                FName(TEXT("OG.Settings.MoveDeadzone.Minus")),
-                FName(TEXT("OG.Settings.MoveDeadzone.Plus")));
-            DrawAdjustableRow(
-                TEXT("Look deadzone"),
-                Character->GetLookDeadzone(),
-                FName(TEXT("OG.Settings.LookDeadzone.Minus")),
-                FName(TEXT("OG.Settings.LookDeadzone.Plus")));
-            DrawAdjustableRow(
-                TEXT("Stick horizontal"),
-                Character->GetMovementStickInset(),
-                FName(TEXT("OG.Settings.MoveInset.Minus")),
-                FName(TEXT("OG.Settings.MoveInset.Plus")));
-            DrawAdjustableRow(
-                TEXT("Stick vertical"),
-                Character->GetMovementStickBottom(),
-                FName(TEXT("OG.Settings.MoveBottom.Minus")),
-                FName(TEXT("OG.Settings.MoveBottom.Plus")));
-            DrawAdjustableRow(
-                TEXT("Actions horizontal"),
-                Character->GetActionClusterHorizontalOffset(),
-                FName(TEXT("OG.Settings.ActionX.Minus")),
-                FName(TEXT("OG.Settings.ActionX.Plus")));
-            DrawAdjustableRow(
-                TEXT("Actions vertical"),
-                Character->GetActionClusterVerticalOffset(),
-                FName(TEXT("OG.Settings.ActionY.Minus")),
-                FName(TEXT("OG.Settings.ActionY.Plus")));
-
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Handedness: %s"),
-                    Character->GetLeftHandedControls()
-                        ? TEXT("Left")
-                        : TEXT("Right")),
-                FName(TEXT("OG.Settings.Handedness")),
-                Left,
-                Y,
-                HalfW,
-                ButtonH,
-                0.48f);
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Sprint: %s"),
-                    Character->GetSprintTogglePreference()
-                        ? TEXT("Toggle")
-                        : TEXT("Hold")),
-                FName(TEXT("OG.Settings.Sprint")),
-                Left + HalfW + 8.0f * Scale,
-                Y,
-                HalfW,
-                ButtonH,
-                0.48f);
-        }
-        else if (Page == 1)
-        {
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Privacy / SFW: %s"),
-                    Character->GetSfwPresentation()
-                        ? TEXT("On")
-                        : TEXT("Off")),
-                FName(TEXT("OG.Settings.SFW")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.52f);
-            Y += RowStep;
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Reduced motion: %s"),
-                    Character->GetReducedMotion()
-                        ? TEXT("On")
-                        : TEXT("Off")),
-                FName(TEXT("OG.Settings.ReducedMotion")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.52f);
-            Y += RowStep;
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Reduced camera shake: %s"),
-                    Character->GetReducedCameraShake()
-                        ? TEXT("On")
-                        : TEXT("Off")),
-                FName(TEXT("OG.Settings.ReducedShake")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.52f);
-            Y += RowStep;
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Subtitles / captions: %s"),
-                    Character->GetSubtitlesEnabled()
-                        ? TEXT("On")
-                        : TEXT("Off")),
-                FName(TEXT("OG.Settings.Subtitles")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.52f);
-            Y += RowStep;
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Subtitle presentation: %s"),
-                    *Character->GetSubtitlePresentation().ToString()),
-                FName(TEXT("OG.Settings.SubtitlePresentation")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.52f);
-            Y += RowStep;
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("UI readability: %s"),
-                    *Character->GetUiReadabilityProfile().ToString()),
-                FName(TEXT("OG.Settings.Readability")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.52f);
-            Y += RowStep;
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Color-vision palette: %s"),
-                    *Character->GetColorVisionProfile().ToString()),
-                FName(TEXT("OG.Settings.ColorVision")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.52f);
-            Y += RowStep;
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Haptics: %s"),
-                    Character->GetHapticsEnabled()
-                        ? TEXT("On")
-                        : TEXT("Off")),
-                FName(TEXT("OG.Settings.Haptics")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.52f);
-            Y += RowStep;
-            DrawAdjustableRow(
-                TEXT("Haptics intensity"),
-                Character->GetHapticsIntensity(),
-                FName(TEXT("OG.Settings.HapticsIntensity.Minus")),
-                FName(TEXT("OG.Settings.HapticsIntensity.Plus")));
-            DrawAdjustableRow(
-                TEXT("UI effects intensity"),
-                Character->GetUiEffectsIntensity(),
-                FName(TEXT("OG.Settings.UiEffects.Minus")),
-                FName(TEXT("OG.Settings.UiEffects.Plus")));
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Damage numbers: %s"),
-                    *Character->GetDamageNumberPresentation().ToString()),
-                FName(TEXT("OG.Settings.DamageNumbers")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.52f);
-        }
-        else if (Page == 2)
-        {
-            DrawHitButton(TEXT("Voice language"),FName(TEXT("OG.Settings.VoiceLanguage")),
-                Left,Y,RowWidth,ButtonH,0.52f);
-            Y += RowStep;
-            DrawAdjustableRow(
-                TEXT("Master volume"),
-                Character->GetMasterVolume(),
-                FName(TEXT("OG.Settings.MasterVolume.Minus")),
-                FName(TEXT("OG.Settings.MasterVolume.Plus")));
-            DrawAdjustableRow(
-                TEXT("Music volume"),
-                Character->GetMusicVolume(),
-                FName(TEXT("OG.Settings.MusicVolume.Minus")),
-                FName(TEXT("OG.Settings.MusicVolume.Plus")));
-            DrawAdjustableRow(
-                TEXT("Voice volume"),
-                Character->GetVoiceVolume(),
-                FName(TEXT("OG.Settings.VoiceVolume.Minus")),
-                FName(TEXT("OG.Settings.VoiceVolume.Plus")));
-            DrawAdjustableRow(
-                TEXT("SFX volume"),
-                Character->GetSfxVolume(),
-                FName(TEXT("OG.Settings.SfxVolume.Minus")),
-                FName(TEXT("OG.Settings.SfxVolume.Plus")));
-            DrawAdjustableRow(
-                TEXT("Ambience volume"),
-                Character->GetAmbienceVolume(),
-                FName(TEXT("OG.Settings.AmbienceVolume.Minus")),
-                FName(TEXT("OG.Settings.AmbienceVolume.Plus")));
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Dynamic range: %s"),
-                    *Character->GetDynamicRangeProfile().ToString()),
-                FName(TEXT("OG.Settings.DynamicRange")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.52f);
-        }
-        else
-        {
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Roster density: %s"),
-                    *Character->GetRosterDensity().ToString()),
-                FName(TEXT("OG.Settings.RosterDensity")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.50f);
-            Y += RowStep;
-
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Ultimate cinematics · %s"),
-                    *Character->GetCinematicPolicyLabel()),
-                FName(TEXT("OG.Settings.CinematicPolicy")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.50f);
-            Y += RowStep;
-
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Automatic content downloads: %s"),
-                    Character->GetAutoDownloadEnabled()
-                        ? TEXT("On")
-                        : TEXT("Off")),
-                FName(TEXT("OG.Settings.AutoDownload")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.50f);
-            Y += RowStep;
-
-            DrawHitButton(
-                FString::Printf(
-                    TEXT("Large downloads: %s"),
-                    Character->GetLargeDownloadsUnmeteredOnly()
-                        ? TEXT("Wi-Fi / unmetered only")
-                        : TEXT("Any network")),
-                FName(TEXT("OG.Settings.DownloadNetwork")),
-                Left,
-                Y,
-                RowWidth,
-                ButtonH,
-                0.48f);
-        }
-        const int32 TotalRows = FMath::FloorToInt((Y - RowsTop) / RowStep) + 1;
-        SettingsLastRowPage = FMath::Max(0, (TotalRows - 1) / VisibleRows);
-        SettingsRowPage = FMath::Clamp(SettingsRowPage, 0, SettingsLastRowPage);
-        if (SettingsLastRowPage > 0)
-        {
-            const float FooterY = PanelY + PanelHeight - ButtonH - 8.0f * Scale;
-            const float FooterW = (RowWidth - 12.0f * Scale) * 0.5f;
-            // Footer targets are outside the scrolling row projection.
-            for (int32 Direction : {-1, 1})
-            {
-                const float X = Left + (Direction > 0 ? FooterW + 12.0f * Scale : 0.0f);
-                const FName Name = Direction < 0 ? TEXT("OG.Settings.Rows.Previous") : TEXT("OG.Settings.Rows.Next");
-                DrawGamePanel(Button, X, FooterY, FooterW, ButtonH);
-                DrawFoundationText(Direction < 0 ? TEXT("Previous controls") : TEXT("More controls"),
-                    MainText, X + 10.0f * Scale, FooterY + 8.0f * Scale, nullptr, 0.54f * Scale);
-                AddFoundationHitBox(FVector2D(X, FooterY), FVector2D(FooterW, ButtonH), Name, true, 112);
-            }
-        }
+        DrawMobileSettings(*Character,Field,Panel,MainText,SubText);
         return;
     }
 
@@ -10491,6 +10012,19 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 {
     if ((PlayerVoicePanel.IsValid() && PlayerVoicePanel->IsInViewport()) ||
         HasPlayerHistory() || HasTargetInspection()) return;
+    if (auto* Local=PlayerOwner?Cast<AOGWorldPrototypeCharacter>(PlayerOwner->GetPawn()):nullptr)
+    {
+        if (Local->IsFoundationSettingsOpen() && BoxName!=TEXT("OG.Settings.Toggle"))
+        {
+            if (PresentedSettingsPawn.Get()!=Local || !PresentedSettingsActions.Contains(BoxName)) return;
+            PresentedSettingsActions.Reset();
+            SettingsMenuNotice.Reset();
+        }
+        else if (!Local->IsFoundationSettingsOpen() && BoxName!=TEXT("OG.Settings.Toggle") &&
+            BoxName.ToString().StartsWith(TEXT("OG.Settings.")) &&
+            !(BoxName==TEXT("OG.Settings.SFW") && PresentedFieldPawn.Get()==Local &&
+                Local->IsFoundationPauseMenuOpen() && bPresentedFromPause)) return;
+    }
     Super::NotifyHitBoxClick(BoxName);
     const bool bRecoveryAction=BoxName.ToString().StartsWith(TEXT("OG.Recovery."));
     if (NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport() && !bDispatchingNativeRecovery) return;
@@ -11395,6 +10929,8 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     {
         // Settings is a child of Pause. Keep time suspended until Resume.
         if (Gate12NativeRulerWidget && Gate12NativeRulerWidget->HasAcquisitionOverlay()) return;
+        SettingsMenuNotice.Reset();
+        PresentedSettingsActions.Reset();
         Character->SetFoundationSettingsOpen(
             !Character->IsFoundationSettingsOpen());
         SetFoundationSurface(FoundationSurface);
@@ -11525,7 +11061,12 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
             if (HudStorageMove) HudStorageMove->Cancel();
             return;
         }
-        if ((bMove || bArchive) && (!bHudStoragePresented || HudStorageMove)) return;
+        if (Click==TEXT("OG.Package.StopArchive"))
+        {
+            if (HudContentArchive) HudContentArchive->Cancel();
+            return;
+        }
+        if ((bMove || bArchive) && (!bHudStoragePresented || HudStorageMove || HudContentArchive)) return;
 #endif
         if (bMove || bArchive)
         {
@@ -11569,6 +11110,17 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 
             if (bArchive)
             {
+#if PLATFORM_ANDROID
+                auto* GI=GetGameInstance();
+                auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+                HudStorageOwner=GetFoundationRulerPresentationOwner();
+                FString Error;
+                if (Core && HudStorageOwner.IsValid())
+                    HudContentArchive=FOGAndroidPackageAccess::Start(*Core,Current,
+                        FOGAndroidPackageAccess::EIntent::Export,TEXT("NoWorld Content.pak"),Error);
+                FoundationStatusMessage=HudContentArchive?TEXT("Checking the selected content archive."):
+                    TEXT("The selected revision is not available for export.");
+#else
                 FString Error,VerifiedPath;
                 UGameInstance* GI=GetGameInstance();
                 auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -11604,6 +11156,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                             TEXT("Package archive failed: %s"),
                             *Error);
                 }
+#endif
                 return;
             }
 
@@ -11871,10 +11424,14 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     }
     else if (BoxName == FName(TEXT("OG.Settings.VoiceLanguage")))
     {
+        SettingsMenuNotice=TEXT("Voice language could not open. Try again.");
         if (auto* Player=GetOwningPlayerController())
         {
-            auto* Panel=CreateWidget<UOGNativeVoiceLanguageWidget>(Player);
-            if (Panel) { PlayerVoicePanel=Panel; Panel->AddToViewport(230); Panel->Open(); }
+            if (auto* Panel=CreateWidget<UOGNativeVoiceLanguageWidget>(Player))
+            {
+                Panel->AddToViewport(230);
+                if (Panel->IsInViewport()) { PlayerVoicePanel=Panel; Panel->Open(); SettingsMenuNotice.Reset(); }
+            }
         }
     }
     else if (BoxName == FName(TEXT("OG.Settings.VoiceVolume.Minus")))

@@ -32,6 +32,7 @@ struct FOGCharacterTechniqueIndex;
 struct FOGSemanticCaptionProjection;
 class FOGDeliveryApplicationReview;
 class FOGAndroidStorageMove;
+class FOGAndroidPackageAccess;
 class FOGContentStorageReview;
 
 class UVerticalBox;
@@ -317,6 +318,7 @@ private:
     TSharedPtr<FOGContentStorageReview> ContentStorage;
     TSharedPtr<FOGDeliveryApplicationReview> ContentRepair;
     TSharedPtr<FOGAndroidStorageMove> ContentMove;
+    TSharedPtr<FOGAndroidPackageAccess> ContentArchive;
     FString PendingCatalogReviewStage;
     int32 LastStagedMemberCount=INDEX_NONE;
     FString PendingContentTransferPath;

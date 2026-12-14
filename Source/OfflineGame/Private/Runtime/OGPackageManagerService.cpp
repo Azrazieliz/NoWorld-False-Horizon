@@ -1,6 +1,7 @@
 #include "Runtime/OGPackageManagerService.h"
 #include "Runtime/OGPackageDependencyOrder.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Runtime/OGAndroidPackageAccess.h"
 #include "Runtime/OGAndroidStorageMove.h"
 
 #include "HAL/FileManager.h"
@@ -272,6 +273,23 @@ bool FOGPackageManagerService::SetDependency(
 #if PLATFORM_ANDROID
 bool FOGAndroidStorageMove::Matches(const FOGContentPackageRecord& A,const FOGContentPackageRecord& B)
 { return MatchesStorageSource(A,B); }
+
+bool FOGAndroidPackageAccess::Matches(const FOGContentPackageRecord& A,const FOGContentPackageRecord& B)
+{ return MatchesStorageSource(A,B); }
+
+bool FOGAndroidPackageAccess::ReadIntent(IOGWorldStore& Store,const FOGContentId& Id,
+    int64& Revision,FString& Error)
+{
+    bool Found=false;
+    FName Kind;
+    FString Payload;
+    Revision=0;
+    if (!Store.TryReadEntity(UserActivationIntentId(Id),Found,Kind,Payload,Revision,Error)) return false;
+    if (!Found) { Revision=-1; return true; } // First legal entity revision is zero.
+    if (Kind!=TEXT("content_package_user_activation") || Revision<0)
+    { Error=TEXT("Cannot establish a current package decision revision."); return false; }
+    return true;
+}
 #endif
 
 bool FOGPackageManagerService::MovePackageStorage(

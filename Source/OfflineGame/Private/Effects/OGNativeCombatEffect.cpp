@@ -361,6 +361,7 @@ bool FOGNativeEffectInstance::operator==(const FOGNativeEffectInstance& V) const
         CompositionParentInstanceId==V.CompositionParentInstanceId && CompositionParentHolderId==V.CompositionParentHolderId &&
         CompositionParentEffectId==V.CompositionParentEffectId &&
         SourceSkillId==V.SourceSkillId && SourceVersionId==V.SourceVersionId && SourceAbilityKey==V.SourceAbilityKey &&
+        ReturnedBy==V.ReturnedBy &&
         ClockUnitId==V.ClockUnitId && Stacks==V.Stacks &&
         StackContributions==V.StackContributions && LegacyUnattributedStacks==V.LegacyUnattributedStacks &&
         RemainingActions==V.RemainingActions && AppliedAtOwnerAction==V.AppliedAtOwnerAction &&

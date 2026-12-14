@@ -128,7 +128,13 @@ bool ParseContext(const TSharedPtr<FJsonObject>& Data,FOGStrategicRuleContext& O
     }
     const TSharedPtr<FJsonObject>* Object=nullptr;
     if (Data->TryGetObjectField(TEXT("facts"),Object) && Object) Out.Facts=*Object;
-    if (Data->TryGetObjectField(TEXT("evidence"),Object) && Object) Out.Evidence=*Object;
+    if (Data->TryGetObjectField(TEXT("evidence"),Object) && Object && *Object)
+    {
+        // Predicates record actual observations into Context.Evidence.
+        // Never let these writes replace the immutable admission's fields.
+        Out.Evidence=MakeShared<FJsonObject>();
+        Out.Evidence->Values=(*Object)->Values;
+    }
     return true;
 }
 
@@ -194,9 +200,32 @@ bool ReadAdmission(IOGWorldStore& Store,const FOGEntityId& WorkId,const TSharedP
     bool Found=false; FOGWorldEvent Receipt;
     if (!Store.TryReadWorldEvent(AdmissionIdFor(Request.RequestId),Found,Receipt,Error)) return false;
     if (!Found || Receipt.EventType!=TEXT("world.construction_requested") || Receipt.PrimaryEntity!=Request.RequestId ||
-        Receipt.WorldTick!=Context.WorldTick || Receipt.PayloadJson!=Write(*Saved) ||
+        Receipt.WorldTick!=Context.WorldTick ||
         !Receipt.RelatedEntities.Contains(Request.CauseEventId) || !Receipt.RelatedEntities.Contains(WorkId))
     { Error=TEXT("Geographic work no longer matches its immutable canonical admission."); return false; }
+    if (Receipt.PayloadJson!=Write(*Saved))
+    {
+        // Older completed-but-deferred work could save the LAST predicate
+        // observations over the original evidence object. The immutable
+        // request is authoritative. Only that one field may be restored,
+        // and only if the resulting full admission is byte-identical.
+        TSharedPtr<FJsonObject> Original;
+        const TSharedPtr<FJsonObject> *OriginalContext=nullptr,*OriginalEvidence=nullptr,*Progress=nullptr;
+        FString Status; bool Complete=false; int64 Checkpoint=-1;
+        if (Receipt.EventId!=AdmissionIdFor(Request.RequestId) || !Receipt.RelatedEntities.Contains(Request.ParentLocationId) ||
+            !State->TryGetStringField(TEXT("status"),Status) || Status!=TEXT("deferred") ||
+            !State->TryGetObjectField(TEXT("progress"),Progress) || !Progress || !*Progress ||
+            !Integer(*Progress,TEXT("checkpoint"),Checkpoint,-1) || Checkpoint<=0 ||
+            !(*Progress)->TryGetBoolField(TEXT("complete"),Complete) || !Complete ||
+            !(*ContextData)->HasTypedField<EJson::Object>(TEXT("evidence")) ||
+            !OGSovereigntyJson::Read(Receipt.PayloadJson,Original,Error) ||
+            !Original->TryGetObjectField(TEXT("context"),OriginalContext) || !OriginalContext || !*OriginalContext ||
+            !(*OriginalContext)->TryGetObjectField(TEXT("evidence"),OriginalEvidence) || !OriginalEvidence || !*OriginalEvidence)
+        { Error=TEXT("The saved construction admission changed outside its immutable request."); return false; }
+        (*ContextData)->SetObjectField(TEXT("evidence"),*OriginalEvidence);
+        if (Receipt.PayloadJson!=Write(*Saved) || !ParseContext(*ContextData,Context,Error))
+        { Error=TEXT("Construction cannot use a different actor, source or request than the original admission."); return false; }
+    }
     Admission=*Saved; return true;
 }
 bool ContextWitness(IOGWorldStore& Store,const FOGStrategicRuleContext& Context,TSharedPtr<FJsonObject>& Out,FString& Error)

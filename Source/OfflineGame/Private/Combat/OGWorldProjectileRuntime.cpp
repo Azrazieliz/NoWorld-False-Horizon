@@ -146,13 +146,7 @@ bool FOGTurnBattle::RecordWorldProjectile(EOGCombatLogEventType Type,const FOGWo
         for (const auto& Transfer:Projectile.OwnershipTransfers)
         {
             auto Row=MakeShared<FJsonObject>();
-            Row->SetStringField(TEXT("prior_owner"),Transfer.PriorOwner.ToString());
-            Row->SetStringField(TEXT("new_owner"),Transfer.NewOwner.ToString());
-            Row->SetStringField(TEXT("field_definition"),Transfer.FieldDefinition.ToString());
-            Row->SetStringField(TEXT("field_instance"),Transfer.FieldInstance.ToString());
-            Row->SetStringField(TEXT("field_action"),Transfer.FieldAction.ToString());
-            Row->SetStringField(TEXT("sequence"),LexToString(Transfer.Sequence));
-            Row->SetStringField(TEXT("observation"),LexToString(Transfer.Observation));
+            Transfer.WriteTo(*Row);
             Transfers.Add(MakeShared<FJsonValueObject>(Row));
         }
         Data->SetArrayField(TEXT("ownership_transfers"),Transfers);
@@ -322,25 +316,36 @@ bool FOGTurnBattle::SettleWorldBodyContact(const FOGEntityId& Id,const TArray<FO
             if (!Candidate.SpendNativeAbilityCosts(Action,*Source,Error) || !Candidate.ExecuteNativeEffects(Action,true,Rng,Error,1)) return false;
             Cast->bCostsPaid=true;
         }
-        if (!Projectile.OwnershipTransfers.IsEmpty())
+        const bool bReturned=!Projectile.OwnershipTransfers.IsEmpty();
+        if (bReturned)
         {
-            if (!Definition->Effects.IsEmpty() || !Definition->BeforeEffectProgram.IsEmpty() || !Definition->AfterEffectProgram.IsEmpty() || Definition->TurnActionValueDelta!=0)
-            { Error=TEXT("Transferred delivery lost its admitted packet-only authority."); return false; }
-            for (const auto& Target:Eligible) Cast->TransferredContactTargets.AddUnique(Target);
+            if (!Definition->AllowsReturnedContact())
+            { Error=TEXT("Returned spell lost its admitted recipient authority."); return false; }
             Action.SourceUnitId=Controller->UnitEntityId;
-            if (!Candidate.ExecuteNativePacketSlices(Action,*Controller,Cast->Specification.Steps[Projectile.StepIndex].GetProjectilePackets(Projectile.DeliveryIndex),Rng,Error)) return false;
         }
-        else
-        {
-        auto BeforeTargets=Action; BeforeTargets.TargetUnitIds.Reset();
+        auto First=Action; First.TargetUnitIds.Reset();
         for (const auto& Target:Eligible)
         {
-            Cast->ContactTargets.AddUnique(Target);
-            if (!Cast->BeforeEffectTargets.Contains(Target)) { Cast->BeforeEffectTargets.Add(Target); BeforeTargets.TargetUnitIds.Add(Target); }
+            // Previous paid contact fixes the recipient's effect owner.
+            // Every legal packet still executes; no later controller or
+            // another delivery of the cast gets a second status roll.
+            if (bReturned)
+            {
+                if (Definition->bAllowReturnedRecipientEffects && !Cast->BeforeEffectTargets.Contains(Target) &&
+                    !Cast->TransferredContactTargets.Contains(Target)) First.TargetUnitIds.Add(Target);
+                Cast->TransferredContactTargets.AddUnique(Target);
+            }
+            else if (!Definition->bAllowReturnedRecipientEffects || !Cast->TransferredContactTargets.Contains(Target))
+            {
+                Cast->ContactTargets.AddUnique(Target);
+                if (!Cast->BeforeEffectTargets.Contains(Target))
+                { Cast->BeforeEffectTargets.Add(Target); First.TargetUnitIds.Add(Target); }
+            }
         }
-        if ((!BeforeTargets.TargetUnitIds.IsEmpty() && !Candidate.ExecuteNativeEffects(BeforeTargets,true,Rng,Error,2)) ||
-            !Candidate.ExecuteNativePacketSlices(Action,*Source,Cast->Specification.Steps[Projectile.StepIndex].GetProjectilePackets(Projectile.DeliveryIndex),Rng,Error)) return false;
-        }
+        if ((!First.TargetUnitIds.IsEmpty() && !Candidate.ExecuteNativeEffects(First,true,Rng,Error,2)) ||
+            !Candidate.ExecuteNativePacketSlices(Action,*Controller,Cast->Specification.Steps[Projectile.StepIndex].GetProjectilePackets(Projectile.DeliveryIndex),Rng,Error) ||
+            (bReturned && !First.TargetUnitIds.IsEmpty() && !Candidate.ExecuteNativeEffects(First,false,Rng,Error,2)))
+            return false;
         Cast->bHadContact=true;
     }
     bool Passed=false, SourceAllowed=false;
