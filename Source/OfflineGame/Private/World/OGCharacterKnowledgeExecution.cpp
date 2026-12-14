@@ -324,6 +324,59 @@ bool ProfileMatches(IOGWorldStore& Store,const FOGEntityId& Runtime,const TShare
 }
 #include "OGKnowledgeReviewCauses.inl"
 
+// A retained input can stay directly accessible after consolidation. It
+// remains context for a later experience, but is not itself a new experience
+// on every clock tick. Track actual resolved rule ancestry on the individual
+// memory, not a population-wide history or a fabricated freshness score.
+bool MemoryLineage(const TSharedPtr<FJsonObject>& State,TSet<FString>& Rules,FString& Error)
+{
+    FString Origin;
+    if (State->TryGetStringField(TEXT("consolidation_rule"),Origin) && !Origin.IsEmpty()) Rules.Add(Origin);
+    if (!State->HasField(TEXT("consolidation_lineage"))) return true;
+    const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+    if (!State->TryGetArrayField(TEXT("consolidation_lineage"),Items)) { Error=TEXT("Invalid memory operation ancestry."); return false; }
+    for (const auto& Item:*Items)
+    {
+        if (!Item || Item->Type!=EJson::String || Item->AsString().IsEmpty())
+        { Error=TEXT("A semantic memory lost a contributing operation."); return false; }
+        Rules.Add(Item->AsString());
+    }
+    return true;
+}
+void WriteLineage(const TSharedPtr<FJsonObject>& State,const TSet<FString>& Rules)
+{
+    TArray<FString> Ordered=Rules.Array(); Ordered.Sort(); TArray<TSharedPtr<FJsonValue>> Names;
+    for (const auto& Rule:Ordered) Names.Add(MakeShared<FJsonValueString>(Rule));
+    if (!Names.IsEmpty()) State->SetArrayField(TEXT("consolidation_lineage"),Names);
+}
+// A retained marker is not authority on its own. Reopen each distinct
+// earlier review at most once per scan, then match the exact input identity.
+bool ReviewedInput(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& ReceiptId,const FString& Rule,
+    const FOGEntityId& Input,int64 Tick,TMap<FOGEntityId,TSet<FOGEntityId>>& Verified,FString& Error)
+{
+    if (!Verified.Contains(ReceiptId))
+    {
+        FOGWorldEvent Event,Review; TSharedPtr<FJsonObject> State; FString Name; double Kind=0;
+        const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+        if (!ReceiptId.IsValid() || !Source(Store,ReceiptId,Tick,Event,Error) ||
+            Event.PrimaryEntity!=Owner || Event.EventType!=TEXT("memory.operation_resolved") ||
+            !Parse(Event.PayloadJson,State,Error) || !State->TryGetStringField(TEXT("definition_id"),Name) || Name!=Rule ||
+            !State->TryGetNumberField(TEXT("operation"),Kind) || Kind!=static_cast<uint8>(EOGMemoryOperation::Consolidate) ||
+            !Source(Store,Id(State,TEXT("review_id")),Event.WorldTick,Review,Error) ||
+            Review.EventType!=TEXT("knowledge.reviewed") || Review.PrimaryEntity!=Owner ||
+            !State->TryGetArrayField(TEXT("input_memories"),Items))
+        { if (Error.IsEmpty()) Error=TEXT("Prior automatic consolidation lost its canonical review."); return false; }
+        auto& Ids=Verified.FindOrAdd(ReceiptId);
+        for (const auto& Item:*Items)
+        {
+            if (!Item || Item->Type!=EJson::Object) { Error=TEXT("Invalid retained review input."); return false; }
+            Ids.Add(Id(Item->AsObject(),TEXT("memory_id")));
+        }
+    }
+    if (!Verified.FindChecked(ReceiptId).Contains(Input))
+    { Error=TEXT("The retained review did not use this memory."); return false; }
+    return true;
+}
 bool MemoryAccessible(IOGWorldStore& Store,const FOGEntityId& MemoryId,const FOGEntityId& Owner,
     const FOGEntityId& Subject,const FOGEntityId& Claim,const FOGEntityId& Belief,int64 Tick,bool& Accessible,FString& Error)
 {
@@ -378,6 +431,12 @@ bool AddClaim(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& S
         auto Meaning=MakeShared<FJsonObject>(); Meaning->SetStringField(TEXT("claim_id"),ClaimId.ToString());
         Meaning->SetStringField(TEXT("belief_id"),BeliefId.ToString()); Meaning->SetStringField(TEXT("fact_key"),Key.ToString());
         Meaning->SetObjectField(TEXT("semantic_value"),Value); Meaning->SetStringField(TEXT("access_state"),TEXT("accessible"));
+        if (RootReceipt.EventType==TEXT("memory.operation_resolved"))
+        {
+            TSharedPtr<FJsonObject> Mechanic; TSet<FString> Lineage;
+            if (!Parse(RootReceipt.PayloadJson,Mechanic,Error) || !MemoryLineage(Mechanic,Lineage,Error)) return false;
+            WriteLineage(Meaning,Lineage);
+        }
         Integer(Meaning,TEXT("updated_tick"),Tick); Memory.StateJson=Json(Meaning);
         if (!Store.UpsertSemanticMemory(Memory,Tick,Error)) return false;
         Claim->SetStringField(TEXT("memory_id"),Memory.MemoryId.ToString());
@@ -1032,7 +1091,7 @@ bool FOGCharacterWorldStateService::RecordSemanticMemory(const FOGSemanticMemory
     TSharedPtr<FJsonObject> State;
     if (!Tx || !Parse(Memory.StateJson.IsEmpty()?FString(TEXT("{}")):Memory.StateJson,State,OutError)) return false;
     for (const TCHAR* Field:{TEXT("claim_id"),TEXT("belief_id"),TEXT("semantic_sources"),TEXT("last_operation_receipt"),
-        TEXT("consolidation_rule"),TEXT("access_before_seal")})
+        TEXT("consolidation_rule"),TEXT("consolidation_lineage"),TEXT("reviewed_inputs"),TEXT("semantic_subjects"),TEXT("access_before_seal")})
     {
         if (State->HasField(Field))
         { OutError=TEXT("A direct memory cannot replace an authored knowledge or access mechanism."); return false; }
@@ -1159,7 +1218,8 @@ bool FOGCharacterWorldStateService::ApplyMemoryOperationInternal(const FOGEntity
         OutMemory=Id(Previous,TEXT("output_memory_id")); return Tx.Commit();
     }
     TArray<FOGSemanticMemoryRecord> Rows; TArray<TSharedPtr<FJsonValue>> InputStates;
-    TSet<FOGEntityId> Seen; TSet<FOGEntityId> Beliefs;
+    TSet<FOGEntityId> Seen; TSet<FOGEntityId> Beliefs; TSet<FString> Lineage,Subjects;
+    if (D->Operation==EOGMemoryOperation::Consolidate) Lineage.Add(DefinitionId.ToString());
     for (const auto& Input:Inputs)
     {
         if (Seen.Contains(Input)) continue; Seen.Add(Input);
@@ -1184,7 +1244,22 @@ bool FOGCharacterWorldStateService::ApplyMemoryOperationInternal(const FOGEntity
         else if (D->Operation!=EOGMemoryOperation::Destroy &&
             Access!=TEXT("accessible") && Access!=TEXT("consolidated"))
         { Error=TEXT("Sealed, revised and destroyed memories cannot be recycled through another memory operation."); return false; }
+        if (D->Operation==EOGMemoryOperation::Consolidate && !MemoryLineage(State,Lineage,Error)) return false;
+        if (Row.SubjectEntityId.IsValid()) Subjects.Add(Row.SubjectEntityId.ToString());
+        const TArray<TSharedPtr<FJsonValue>>* PriorSubjects=nullptr;
+        if (State->TryGetArrayField(TEXT("semantic_subjects"),PriorSubjects))
+        {
+            for (const auto& Item:*PriorSubjects)
+            {
+                FGuid G;
+                if (!Item || Item->Type!=EJson::String || !FGuid::Parse(Item->AsString(),G) || !G.IsValid())
+                { Error=TEXT("An input recollection has an invalid subject."); return false; }
+                Subjects.Add(FOGEntityId(G).ToString());
+            }
+        }
         auto InputState=MakeShared<FJsonObject>(); InputState->SetStringField(TEXT("memory_id"),Input.ToString());
+        if (Row.SubjectEntityId.IsValid()) InputState->SetStringField(TEXT("subject_id"),Row.SubjectEntityId.ToString());
+        if (Row.SourceEventId.IsValid()) InputState->SetStringField(TEXT("source_event_id"),Row.SourceEventId.ToString());
         InputState->SetObjectField(TEXT("semantic_state"),State); InputStates.Add(MakeShared<FJsonValueObject>(InputState));
         const auto Belief=Id(State,TEXT("belief_id")); if (Belief.IsValid()) Beliefs.Add(Belief);
         Rows.Add(Row);
@@ -1210,6 +1285,7 @@ bool FOGCharacterWorldStateService::ApplyMemoryOperationInternal(const FOGEntity
         !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*D,Host,Provenance,Error)) return false;
     auto Receipt=MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("request_fingerprint"),Fingerprint);
     if (ReviewId.IsValid()) Receipt->SetStringField(TEXT("review_id"),ReviewId.ToString());
+    WriteLineage(Receipt,Lineage);
     Receipt->SetStringField(TEXT("owner_id"),Owner.ToString()); Receipt->SetStringField(TEXT("source_event_id"),SourceId.ToString());
     Receipt->SetStringField(TEXT("definition_id"),DefinitionId.ToString()); Receipt->SetNumberField(TEXT("operation"),static_cast<uint8>(D->Operation));
     Receipt->SetArrayField(TEXT("input_memories"),InputStates); Receipt->SetObjectField(TEXT("semantic_result"),Semantic);
@@ -1238,6 +1314,13 @@ bool FOGCharacterWorldStateService::ApplyMemoryOperationInternal(const FOGEntity
             D->Operation==EOGMemoryOperation::Revise?TEXT("revised"):
             D->Operation==EOGMemoryOperation::Restore?Restored:
             D->bConsolidateInputProjection?TEXT("consolidated"):PreviousAccess;
+        if (ReviewId.IsValid() && !D->bConsolidateInputProjection)
+        {
+            const TSharedPtr<FJsonObject>* Old=nullptr; auto Used=MakeShared<FJsonObject>();
+            if (State->TryGetObjectField(TEXT("reviewed_inputs"),Old)) Used->Values=(*Old)->Values;
+            Used->SetStringField(DefinitionId.ToString(),ReceiptId.ToString());
+            State->SetObjectField(TEXT("reviewed_inputs"),Used);
+        }
         State->SetStringField(TEXT("access_state"),Access); State->SetStringField(TEXT("last_operation_receipt"),ReceiptId.ToString());
         Integer(State,TEXT("updated_tick"),Tick); Row.StateJson=Json(State);
         if (!Store.UpsertSemanticMemory(Row,Tick,Error)) return false;
@@ -1245,11 +1328,22 @@ bool FOGCharacterWorldStateService::ApplyMemoryOperationInternal(const FOGEntity
     if (OutMemory.IsValid())
     {
         FOGSemanticMemoryRecord Output; Output.MemoryId=OutMemory; Output.OwnerEntityId=Owner;
-        Output.SubjectEntityId=Rows[0].SubjectEntityId; Output.MemoryTypeId=D->OutputMemoryTypeId;
-        Output.SourceEventId=ReceiptId; Output.SalienceBps=D->OutputSalienceBps;
+        Output.MemoryTypeId=D->OutputMemoryTypeId; Output.SourceEventId=ReceiptId; Output.SalienceBps=D->OutputSalienceBps;
         auto State=MakeShared<FJsonObject>(); State->SetObjectField(TEXT("semantic_value"),Semantic);
         TArray<TSharedPtr<FJsonValue>> References;
-        for (const auto& Row:Rows) References.Add(MakeShared<FJsonValueString>(Row.MemoryId.ToString()));
+        bool CommonSubject=true;
+        const auto FirstSubject=Rows[0].SubjectEntityId;
+        for (const auto& Row:Rows)
+        {
+            References.Add(MakeShared<FJsonValueString>(Row.MemoryId.ToString()));
+            CommonSubject&=Row.SubjectEntityId==FirstSubject;
+        }
+        // A recollection about several people is not a new claim about
+        // whichever of them happened to sort first by memory GUID.
+        if (CommonSubject && Subjects.Num()==1 && Subjects.Contains(FirstSubject.ToString())) Output.SubjectEntityId=FirstSubject;
+        TArray<FString> Ordered=Subjects.Array(); Ordered.Sort(); TArray<TSharedPtr<FJsonValue>> Named;
+        for (const auto& Subject:Ordered) Named.Add(MakeShared<FJsonValueString>(Subject));
+        State->SetArrayField(TEXT("semantic_subjects"),Named); WriteLineage(State,Lineage);
         State->SetArrayField(TEXT("semantic_sources"),References); State->SetStringField(TEXT("access_state"),TEXT("accessible"));
         State->SetStringField(TEXT("consolidation_rule"),DefinitionId.ToString()); Integer(State,TEXT("updated_tick"),Tick);
         Output.StateJson=Json(State); if (!Store.UpsertSemanticMemory(Output,Tick,Error)) return false;
@@ -1312,12 +1406,24 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeProfile(const FOGEntityId& R
         const auto SemanticSource=UseObservation?RetainedSource:ReviewId;
         if (!UseObservation && !D->SourceEventTypes.IsEmpty() && !D->SourceEventTypes.Contains(TEXT("knowledge.reviewed"))) continue;
         TArray<FOGEntityId> Inputs; bool NewMeaning=false;
+        const auto RuleId=D->DefinitionId.ToString();
+        TMap<FOGEntityId,TSet<FOGEntityId>> VerifiedInputs;
         if (!VisitAccessibleMemories(Store,Owner,Tick,[&](const FOGSemanticMemoryRecord& Memory,
             const TSharedPtr<FJsonObject>& Meaning,bool&)
         {
             if (!D->InputMemoryTypes.IsEmpty() && !D->InputMemoryTypes.Contains(Memory.MemoryTypeId)) return true;
-            FString PreviousRule; Meaning->TryGetStringField(TEXT("consolidation_rule"),PreviousRule);
-            NewMeaning|=PreviousRule!=D->DefinitionId.ToString();
+            TSet<FString> Lineage;
+            if (!MemoryLineage(Meaning,Lineage,Error)) return false;
+            // Keep the summary when its originals are compacted. If they
+            // remain directly visible, do not repeatedly fold their summary
+            // back into the same originals.
+            if (!D->bConsolidateInputProjection && Lineage.Contains(RuleId)) return true;
+            const TSharedPtr<FJsonObject>* Used=nullptr;
+            if (Meaning->HasField(TEXT("reviewed_inputs")) && !Meaning->TryGetObjectField(TEXT("reviewed_inputs"),Used))
+            { Error=TEXT("A retained memory lost its prior consolidation receipts."); return false; }
+            const bool Processed=Used && (*Used)->HasField(RuleId);
+            if (Processed && !ReviewedInput(Store,Owner,Id(*Used,*RuleId),RuleId,Memory.MemoryId,Tick,VerifiedInputs,Error)) return false;
+            NewMeaning|=!Processed && !Lineage.Contains(RuleId);
             Inputs.Add(Memory.MemoryId);
             return true;
         },Error)) return false;
