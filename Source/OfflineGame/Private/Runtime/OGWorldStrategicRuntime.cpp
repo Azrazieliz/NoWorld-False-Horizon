@@ -517,8 +517,32 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
             Assessment->SetStringField(TEXT("sequence"),LexToString(Sequence));
             if (!Enqueue(Kind,ProjectId,Project.OwnerEntityId,Due,Assessment)) return false;
         }
+        // Classify only the same active, typed Project and retained array
+        // used by ReadWorkReservation. Ambiguous source shapes remain
+        // candidates for every item until the actual Project is repaired.
+        TArray<FOGEntityId> Retained;
+        bool Unclassified=false;
+        if (Project.Status==EOGProjectStatus::Active && Root->HasField(TEXT("object_action_execution")))
+        {
+            const TSharedPtr<FJsonObject>* Work=nullptr;
+            const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+            if (!Root->TryGetObjectField(TEXT("object_action_execution"),Work) || !Work || !Work->IsValid() ||
+                !(*Work)->TryGetArrayField(TEXT("retained_item_ids"),Items) || !Items) Unclassified=true;
+            else for (const auto& Value:*Items)
+            {
+                FString Text; FGuid Guid;
+                if (!Value || Value->Type!=EJson::String || !Value->TryGetString(Text) ||
+                    !FGuid::ParseExact(Text,EGuidFormats::DigitsWithHyphensLower,Guid) ||
+                    !Guid.IsValid() || FOGEntityId(Guid).ToString()!=Text)
+                { Unclassified=true; break; }
+                Retained.Emplace(Guid);
+            }
+        }
+        if ((bIncremental || Unclassified || !Retained.IsEmpty()) &&
+            !Store.ObserveProjectRetentions(ProjectId,Retained,Unclassified,Error)) return false;
         return ObserveTyped(TEXT("project"),ProjectId,bDynamic?0:INDEX_NONE);
     })) return false;
+    if (!bIncremental && !Store.CompleteProjectRetentionPass(Error)) return false;
     if (!VisitTyped(TEXT("civilization_state"),[&](const FOGEntityId& Civilization)
     {
         bool Found=false; FOGCivilizationStateRecord Record; TSharedPtr<FJsonObject> State;

@@ -274,6 +274,101 @@ bool FOGSQLiteWorldStore::TryReadItemInstance(
     return true;
 }
 
+namespace OGMerchantLotStorage
+{
+// The original list permits older UUID spellings. Sorting them as raw
+// database strings could change which physical items a supplier releases.
+// Also retain the full decoder for embedded nulls, atypical column types
+// and IDs outside the ASCII subset where FOGContentId and binary equality
+// are interchangeable. Non-ASCII definitions remain legal in the fallback.
+constexpr const TCHAR* Legacy=
+    TEXT("typeof(item_entity_id)<>'text' OR instr(item_entity_id,char(0))<>0 OR length(item_entity_id)<>36 ")
+    TEXT("OR substr(item_entity_id,9,1)<>'-' OR substr(item_entity_id,14,1)<>'-' ")
+    TEXT("OR substr(item_entity_id,19,1)<>'-' OR substr(item_entity_id,24,1)<>'-' ")
+    TEXT("OR length(replace(item_entity_id,'-',''))<>32 OR item_entity_id GLOB '*[^a-f0-9-]*' ")
+    TEXT("OR item_entity_id='00000000-0000-0000-0000-000000000000' ")
+    TEXT("OR typeof(definition_content_id)<>'text' OR instr(definition_content_id,char(0))<>0 ")
+    TEXT("OR definition_content_id GLOB '*[^a-z0-9._:/-]*' ")
+    TEXT("OR (current_rank_content_id IS NOT NULL AND (typeof(current_rank_content_id)<>'text' OR ")
+    TEXT("current_rank_content_id='' OR instr(current_rank_content_id,char(0))<>0 OR ")
+    TEXT("current_rank_content_id GLOB '*[^a-z0-9._:/-]*')) ")
+    TEXT("OR (quality_content_id IS NOT NULL AND (typeof(quality_content_id)<>'text' OR ")
+    TEXT("quality_content_id='' OR instr(quality_content_id,char(0))<>0 OR ")
+    TEXT("quality_content_id GLOB '*[^a-z0-9._:/-]*'))");
+}
+
+bool FOGSQLiteWorldStore::EnsureMerchantStockIndexes(FString& Error) const
+{
+    return ExecuteSql(TEXT("CREATE INDEX IF NOT EXISTS idx_item_merchant_lots ON item_instances(")
+        TEXT("owner_entity_id,definition_content_id,current_rank_content_id,quality_content_id,item_entity_id) ")
+        TEXT("WHERE owner_entity_id IS NOT NULL;"),Error) &&
+        ExecuteSql(FString::Printf(TEXT("CREATE INDEX IF NOT EXISTS idx_item_merchant_legacy ON item_instances(owner_entity_id) ")
+            TEXT("WHERE %s;"),OGMerchantLotStorage::Legacy),Error);
+}
+
+bool FOGSQLiteWorldStore::ListMerchantStockPage(const FOGEntityId& Owner,const FOGContentId& Object,
+    const FOGContentId& Rank,const FOGContentId& Quality,const FOGEntityId& After,int32 Limit,
+    TArray<FOGItemInstanceRecord>& Out,FOGEntityId& Next,bool& bIndexed,FString& Error) const
+{
+    Out.Reset(); Next={}; bIndexed=false; Error.Reset();
+    if (!Database || !bCanonicalWritableConnection || !bTransactionActive || sqlite3_get_autocommit(Database) ||
+        !Owner.IsValid() || !Object.IsValid() || (!Rank.IsEmpty() && !Rank.IsValid()) ||
+        (!Quality.IsEmpty() && !Quality.IsValid()) || Limit<=0)
+    { Error=TEXT("Merchant lot discovery requires its exact stock and canonical transaction."); return false; }
+    if (!After.IsValid())
+    {
+        auto Ascii=[](const FOGContentId& Id)
+        {
+            for (const TCHAR Code:Id.Value) if (static_cast<uint32>(Code)>127u) return false;
+            return true;
+        };
+        if (!Ascii(Object) || !Ascii(Rank) || !Ascii(Quality)) return true;
+        const FString Probe=FString::Printf(TEXT("SELECT 1 FROM item_instances WHERE owner_entity_id=?1 AND (%s) LIMIT 1;"),
+            OGMerchantLotStorage::Legacy);
+        sqlite3_stmt* Check=nullptr;
+        if (sqlite3_prepare_v2(Database,TCHAR_TO_UTF8(*Probe),-1,&Check,nullptr)!=SQLITE_OK)
+        { Error=LastError(TEXT("Prepare merchant stock compatibility")); return false; }
+        const int32 Step=BindItemText(Check,1,Owner.ToString())?sqlite3_step(Check):SQLITE_ERROR;
+        sqlite3_finalize(Check);
+        if (Step==SQLITE_ROW) return true;
+        if (Step!=SQLITE_DONE) { Error=LastError(TEXT("Read merchant stock compatibility")); return false; }
+    }
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql=
+        "SELECT i.item_entity_id,i.definition_content_id,i.owner_entity_id,i.current_rank_content_id,i.quality_content_id,"
+        "i.durability_state_json,i.evolution_state_json,i.history_state_json,e.created_world_tick,e.kind "
+        "FROM item_instances i LEFT JOIN entities e ON e.id=i.item_entity_id "
+        "WHERE i.owner_entity_id=?1 AND i.definition_content_id=?2 AND i.current_rank_content_id IS ?3 "
+        "AND i.quality_content_id IS ?4 AND i.item_entity_id>?5 ORDER BY i.item_entity_id LIMIT ?6;";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare merchant lot page")); return false; }
+    ON_SCOPE_EXIT {sqlite3_finalize(Statement);};
+    if (!BindItemText(Statement,1,Owner.ToString()) || !BindItemText(Statement,2,Object.ToString()) ||
+        !BindOptionalItemContent(Statement,3,Rank) || !BindOptionalItemContent(Statement,4,Quality) ||
+        !BindItemText(Statement,5,After.IsValid()?After.ToString():FString()) ||
+        sqlite3_bind_int(Statement,6,Limit)!=SQLITE_OK)
+    { Error=LastError(TEXT("Bind merchant lot page")); return false; }
+    for (;;)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW) { Out.Reset(); Error=LastError(TEXT("Read merchant lot page")); return false; }
+        const FString Raw=ItemColumnText(Statement,0);
+        const FOGEntityId Id=ParseItemEntity(Raw); FOGItemInstanceRecord Item;
+        if (!Id.IsValid() || Id.ToString()!=Raw || !DecodeItemInstanceRow(Statement,Id,1,Item,Error) ||
+            Item.OwnerEntityId!=Owner || Item.DefinitionId!=Object || Item.CurrentRankId!=Rank || Item.QualityId!=Quality)
+        {
+            Out.Reset();
+            if (Error.IsEmpty()) Error=TEXT("The physical item does not match the merchant stock page.");
+            return false;
+        }
+        Out.Add(MoveTemp(Item));
+    }
+    bIndexed=true;
+    if (Out.Num()==Limit) Next=Out.Last().ItemId;
+    return true;
+}
+
 bool FOGSQLiteWorldStore::ListItemInstancesByOwner(
     const FOGEntityId& OwnerId,
     TArray<FOGItemInstanceRecord>& OutItems,

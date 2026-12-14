@@ -148,6 +148,40 @@ bool ProvePreviousConsignment(IOGWorldStore& Store,const FOGEntityId& Merchant,c
 }
 }
 
+/** One synchronous reader per side in the same restock savepoint. Stop
+ * fetching as soon as the authored shelf or dispatch allowance is satisfied. */
+struct FOGMerchantLotReader final
+{
+    FOGEntityId After;
+    int32 Index=0;
+    bool bDone=false;
+    bool Read(const IOGWorldStore& Store,const FOGEntityId& Owner,const FOGMerchantRestockRule& Rule,
+        TArray<FOGItemInstanceRecord>& Page,const FOGItemInstanceRecord*& Out,FString& Error)
+    {
+        Out=nullptr;
+        if (Index==Page.Num() && !bDone)
+        {
+            Page.Reset(); Index=0;
+            FOGEntityId Next; bool Indexed=false;
+            if (!Store.ListMerchantStockPage(Owner,Rule.ObjectId,Rule.RankId,Rule.QualityId,After,
+                64,Page,Next,Indexed,Error)) return false;
+            if (!Indexed)
+            {
+                if (After.IsValid()) { Error=TEXT("Merchant stock changed its ordering during custody review."); return false; }
+                if (!Store.ListItemInstancesByOwner(Owner,Page,Error)) return false;
+                if (Owner==Rule.SupplierId)
+                    Page.Sort([](const auto& A,const auto& B){return A.ItemId.ToString()<B.ItemId.ToString();});
+            }
+            if (Next.IsValid() && (Page.IsEmpty() || Page.Last().ItemId!=Next ||
+                (After.IsValid() && Next.ToString()<=After.ToString())))
+            { Error=TEXT("Physical merchant stock paging did not advance."); return false; }
+            After=Next; bDone=!Next.IsValid();
+        }
+        if (Page.IsValidIndex(Index)) Out=&Page[Index++];
+        return true;
+    }
+};
+
 bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profile,const FOGEntityId& Merchant,
     int64 Tick,FString& Error)
 {
@@ -243,10 +277,14 @@ bool FOGObjectActionService::RestockInScope(const UOGObjectOfferDefinition& Prof
             !ReadAnchoredAt(Store,Merchant,Route.DestinationLocationId,Tick,AtDestination,Error)) return Rollback();
         if (!AtOrigin || !AtDestination) continue;
         TArray<FOGItemInstanceRecord> Stock;
-        if (!Store.ListItemInstancesByOwner(Merchant,Stock,Error)) return Rollback();
+        FOGMerchantLotReader Receiving;
         int32 OnHand=0; bool CurrentStockProven=true;
-        for (const auto& Item:Stock)
+        while (OnHand<Rule.MaximumOnHand)
         {
+            const FOGItemInstanceRecord* Current=nullptr;
+            if (!Receiving.Read(Store,Merchant,Rule,Stock,Current,Error)) return Rollback();
+            if (!Current) break;
+            const auto& Item=*Current;
             if (Item.OwnerEntityId!=Merchant || !Matches(Item,Rule)) continue;
             bool Available=false,Equipped=false; FOGEquipmentBindingRecord Binding;
             if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error) ||
@@ -259,8 +297,8 @@ bool FOGObjectActionService::RestockInScope(const UOGObjectOfferDefinition& Prof
             FOGContainerContentRecord Placement;
             if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return Rollback();
             OnHand+=static_cast<int32>(FMath::Min<int64>(Placement.Amount,Rule.MaximumOnHand-OnHand));
-            if (OnHand==Rule.MaximumOnHand) break;
         }
+        Stock.Reset();
         if (!CurrentStockProven) continue;
         const int32 Limit=FMath::Min(Rule.MaximumPerDelivery,Rule.MaximumOnHand-OnHand);
         if (Limit<=0) continue;
@@ -270,15 +308,17 @@ bool FOGObjectActionService::RestockInScope(const UOGObjectOfferDefinition& Prof
             Load->LoadPerUnit,Limit,Tick,CanCarry,Error)) return Rollback();
         if (!CanCarry) continue;
         TArray<FOGItemInstanceRecord> Supply;
-        if (!Store.ListItemInstancesByOwner(Rule.SupplierId,Supply,Error)) return Rollback();
-        Supply.Sort([](const auto& A,const auto& B){return A.ItemId.ToString()<B.ItemId.ToString();});
+        FOGMerchantLotReader Sending;
         FOGShipmentRequest Request; Request.OwnerId=Rule.SupplierId; Request.DestinationOwnerId=Merchant;
         Request.ProviderId=Provider;
         Request.RouteIds={Rule.RouteId}; int32 Selected=0; FOGLargeNumber ReservedLoad;
         int64 ToRetain=Turn?Turn->Agreement.RetainedSupplierUnits:0;
-        for (const auto& Item:Supply)
+        while (Selected<CanCarry)
         {
-            if (Selected>=CanCarry) break;
+            const FOGItemInstanceRecord* Current=nullptr;
+            if (!Sending.Read(Store,Rule.SupplierId,Rule,Supply,Current,Error)) return Rollback();
+            if (!Current) break;
+            const auto& Item=*Current;
             if (Item.OwnerEntityId!=Rule.SupplierId || !Matches(Item,Rule)) continue;
             bool Available=false,Equipped=false; FOGEquipmentBindingRecord Binding;
             if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error) ||
@@ -310,6 +350,7 @@ bool FOGObjectActionService::RestockInScope(const UOGObjectOfferDefinition& Prof
             FOGShipmentPhysicalCargo Cargo; Cargo.ItemId=Item.ItemId; Cargo.Units=Units;
             Request.PhysicalCargo.Add(Cargo); Selected+=Units;
         }
+        Supply.Reset();
         if (Request.PhysicalCargo.IsEmpty()) continue;
         if (Turn)
         {

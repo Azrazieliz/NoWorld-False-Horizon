@@ -874,6 +874,18 @@ private:
     // gameplay producer may acknowledge another subject's dirty observation.
     // Stores without a transactional index retain the complete discovery path.
     friend class FOGWorldStrategicRuntime;
+    virtual bool ObserveProjectRetentions(const FOGEntityId&,const TArray<FOGEntityId>&,bool,FString&)
+    { return true; }
+    virtual bool CompleteProjectRetentionPass(FString&) { return true; }
+    friend struct FOGWorkReservationReader;
+    /** A candidate ID is not a reservation. The object service must still
+     * inspect each current active Project with its own exact exclusion. */
+    virtual bool ListWorkReservationCandidates(const FOGEntityId&,TArray<FOGEntityId>& Out,FString& Error) const
+    { return ListEntityIdsByKind(TEXT("project"),Out,Error); }
+    friend struct FOGMerchantLotReader;
+    virtual bool ListMerchantStockPage(const FOGEntityId&,const FOGContentId&,const FOGContentId&,const FOGContentId&,
+        const FOGEntityId&,int32,TArray<FOGItemInstanceRecord>&,FOGEntityId&,bool& bIndexed,FString&) const
+    { bIndexed=false; return true; }
     virtual bool PrepareStrategicDiscovery(int64,int64,bool,bool& bIncremental,FString&)
     { bIncremental=false; return true; }
     virtual bool ListStrategicChangesPage(FName,const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString& Error) const

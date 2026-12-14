@@ -73,6 +73,7 @@ constexpr FHook Hooks[]={
     {TEXT("entity_update"),TEXT("UPDATE ON main.entities"),nullptr,Dirty},
     {TEXT("entity_remove"),TEXT("DELETE ON main.entities"),TEXT(""),
         TEXT("DELETE FROM nw_wake WHERE kind=OLD.kind AND subject=OLD.id; ")
+        TEXT("DELETE FROM nw_work_hold WHERE project=OLD.id AND OLD.kind COLLATE NOCASE='project'; ")
         TEXT("UPDATE nw_wake_epoch SET invalidation=1 WHERE invalidation=0 AND OLD.kind COLLATE NOCASE='location_reality_binding';")},
     {TEXT("identity_change"),TEXT("UPDATE OF id,kind,created_world_tick ON main.entities"),
         TEXT("OLD.id IS NOT NEW.id OR OLD.kind IS NOT NEW.kind OR OLD.created_world_tick IS NOT NEW.created_world_tick"),Rebuild},
@@ -106,9 +107,11 @@ FString Installation()
         TEXT("CREATE INDEX temp.nw_local ON nw_wake(kind,subject) WHERE dirty=0 AND local_time=1;")
         TEXT("CREATE INDEX temp.nw_by_core ON nw_wake(core_ref) WHERE dirty=0 AND core_ref IS NOT NULL;")
         TEXT("CREATE INDEX temp.nw_by_territory ON nw_wake(territory_ref) WHERE dirty=0 AND territory_ref IS NOT NULL;")
+        TEXT("CREATE TEMP TABLE nw_work_hold(project TEXT NOT NULL,item TEXT NOT NULL,PRIMARY KEY(project,item)) WITHOUT ROWID;")
+        TEXT("CREATE INDEX temp.nw_work_by_item ON nw_work_hold(item,project);")
         TEXT("CREATE TEMP TABLE nw_wake_epoch(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stamp TEXT NOT NULL,")
-        TEXT("invalidation INTEGER NOT NULL,observed INTEGER NOT NULL);")
-        TEXT("INSERT INTO temp.nw_wake_epoch VALUES(1,'',2,-1);");
+        TEXT("invalidation INTEGER NOT NULL,observed INTEGER NOT NULL,holds_ready INTEGER NOT NULL);")
+        TEXT("INSERT INTO temp.nw_wake_epoch VALUES(1,'',2,-1,0);");
     // The typed tables can change independently of the entity's JSON.
     for (const auto& Subject:Subjects)
     {
@@ -175,7 +178,7 @@ bool FOGSQLiteWorldStore::RetireStrategicDiscovery(FString& Error) const
     for (const auto& Dependency:OGStrategicDiscovery::DomainDependencies)
         for (const TCHAR* Suffix:{TEXT("insert"),TEXT("update"),TEXT("remove")})
             Sql+=FString::Printf(TEXT("DROP TRIGGER IF EXISTS temp.nw_domain_%s_%s;"),Dependency.Table,Suffix);
-    Sql+=TEXT("DROP TABLE IF EXISTS temp.nw_wake; DROP TABLE IF EXISTS temp.nw_wake_epoch;");
+    Sql+=TEXT("DROP TABLE IF EXISTS temp.nw_wake; DROP TABLE IF EXISTS temp.nw_work_hold; DROP TABLE IF EXISTS temp.nw_wake_epoch;");
     return ExecuteSql(Sql,Error);
 }
 
@@ -217,9 +220,9 @@ bool FOGSQLiteWorldStore::PrepareStrategicDiscovery(int64 At,int64 DefinitionRev
         // The second military/shipment/gacha pass cannot certify that the
         // remaining kinds have been revisited. Leave full invalidation armed.
         if (!bCompletePass) return true;
-        if (!ExecuteSql(TEXT("DELETE FROM temp.nw_wake;"),Error)) return false;
+        if (!ExecuteSql(TEXT("DELETE FROM temp.nw_wake; DELETE FROM temp.nw_work_hold;"),Error)) return false;
         sqlite3_stmt* Reset=nullptr;
-        if (sqlite3_prepare_v2(Database,"UPDATE temp.nw_wake_epoch SET stamp=?1,invalidation=0,observed=?2 WHERE singleton=1;",-1,&Reset,nullptr)!=SQLITE_OK)
+        if (sqlite3_prepare_v2(Database,"UPDATE temp.nw_wake_epoch SET stamp=?1,invalidation=0,observed=?2,holds_ready=0 WHERE singleton=1;",-1,&Reset,nullptr)!=SQLITE_OK)
         { Error=LastError(TEXT("Prepare strategic epoch reset")); return false; }
         const bool Recorded=OGStrategicDiscovery::Bind(Reset,1,Current) && sqlite3_bind_int64(Reset,2,At)==SQLITE_OK &&
             sqlite3_step(Reset)==SQLITE_DONE && sqlite3_changes(Database)==1;
@@ -305,5 +308,91 @@ bool FOGSQLiteWorldStore::ObserveStrategicWake(FName Kind,const FOGEntityId& Sub
         sqlite3_step(Statement)==SQLITE_DONE;
     sqlite3_finalize(Statement);
     if (!Written) { Error=LastError(TEXT("Record lifecycle read acknowledgement")); return false; }
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ObserveProjectRetentions(const FOGEntityId& Project,const TArray<FOGEntityId>& Items,
+    bool bUnclassified,FString& Error)
+{
+    if (!Database || !bCanonicalWritableConnection || !bTransactionActive || sqlite3_get_autocommit(Database) || !Project.IsValid())
+    { Error=TEXT("Project retention observation requires its canonical write scope."); return false; }
+    sqlite3_stmt* Statement=nullptr;
+    const FString Subject=Project.ToString();
+    if (sqlite3_prepare_v2(Database,"DELETE FROM temp.nw_work_hold WHERE project=?1;",-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare Project retention replacement")); return false; }
+    const bool Cleared=OGStrategicDiscovery::Bind(Statement,1,Subject) && sqlite3_step(Statement)==SQLITE_DONE;
+    sqlite3_finalize(Statement);
+    if (!Cleared) { Error=LastError(TEXT("Replace Project retentions")); return false; }
+    const int32 Count=bUnclassified?1:Items.Num();
+    if (!Count) return true;
+    if (sqlite3_prepare_v2(Database,
+        "INSERT INTO temp.nw_work_hold(project,item) VALUES(?1,?2) ON CONFLICT(project,item) DO NOTHING;",
+        -1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare Project retention observation")); return false; }
+    bool Ok=OGStrategicDiscovery::Bind(Statement,1,Subject);
+    for (int32 Index=0;Ok && Index<Count;++Index)
+    {
+        // Empty is a conservative wildcard, never an actual item ID.
+        const FString Item=bUnclassified?FString():Items[Index].ToString();
+        Ok=(bUnclassified || Items[Index].IsValid()) && OGStrategicDiscovery::Bind(Statement,2,Item) &&
+            sqlite3_step(Statement)==SQLITE_DONE && sqlite3_reset(Statement)==SQLITE_OK;
+    }
+    sqlite3_finalize(Statement);
+    if (!Ok) { Error=LastError(TEXT("Observe Project retentions")); return false; }
+    return true;
+}
+
+bool FOGSQLiteWorldStore::CompleteProjectRetentionPass(FString& Error)
+{
+    if (!Database || !bCanonicalWritableConnection || !bTransactionActive || sqlite3_get_autocommit(Database))
+    { Error=TEXT("Project retention pass lost its gameplay transaction."); return false; }
+    return ExecuteSql(TEXT("UPDATE temp.nw_wake_epoch SET holds_ready=1 WHERE singleton=1;"),Error);
+}
+
+bool FOGSQLiteWorldStore::ListWorkReservationCandidates(const FOGEntityId& Item,TArray<FOGEntityId>& Out,FString& Error) const
+{
+    Out.Reset(); Error.Reset();
+    const auto Full=[&](){return ListEntityIdsByKind(TEXT("project"),Out,Error);};
+    FOGCanonicalReadStamp Before;
+    if (!Item.IsValid() || !Database || !bCanonicalWritableConnection || bReadOnlyImage ||
+        !(bTransactionActive?TryGetActiveTransactionReadStamp(Before):TryGetCanonicalReadStamp(Before))) return Full();
+    // Not all stores have attached strategy yet. Never assume an absent,
+    // partly populated or externally invalidated TEMP index is an empty one.
+    sqlite3_stmt* Epoch=nullptr;
+    if (sqlite3_prepare_v2(Database,
+        "SELECT stamp FROM temp.nw_wake_epoch WHERE singleton=1 AND holds_ready=1 AND invalidation IN (0,1);",
+        -1,&Epoch,nullptr)!=SQLITE_OK) return Full();
+    const FString Prefix=LexToString(Before.DatabaseEpoch)+TEXT(":")+LexToString(Before.DataVersion)+TEXT(":");
+    const bool Ready=sqlite3_step(Epoch)==SQLITE_ROW &&
+        OGStrategicDiscovery::ColumnText(Epoch,0).StartsWith(Prefix,ESearchCase::CaseSensitive);
+    sqlite3_finalize(Epoch);
+    if (!Ready) return Full();
+    // A Project may reserve another item inside the current savepoint, before
+    // the next strategic boundary. Every such dirty row joins the current set
+    // regardless of the previous projection. All candidates use typed re-read.
+    sqlite3_stmt* Statement=nullptr;
+    if (sqlite3_prepare_v2(Database,
+        "SELECT project FROM temp.nw_work_hold WHERE item=?1 "
+        "UNION SELECT project FROM temp.nw_work_hold WHERE item='' "
+        "UNION SELECT subject FROM temp.nw_wake INDEXED BY nw_ready WHERE kind='project' AND dirty=1 ORDER BY 1;",
+        -1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare Project reservation candidates")); return false; }
+    bool Ok=OGStrategicDiscovery::Bind(Statement,1,Item.ToString()),Legacy=false;
+    while (Ok)
+    {
+        const int32 Step=sqlite3_step(Statement);
+        if (Step==SQLITE_DONE) break;
+        if (Step!=SQLITE_ROW) { Ok=false; break; }
+        FGuid Guid;
+        const FString Raw=OGStrategicDiscovery::ColumnText(Statement,0);
+        if (!FGuid::ParseExact(Raw,EGuidFormats::DigitsWithHyphensLower,Guid) ||
+            !Guid.IsValid() || Raw!=FOGEntityId(Guid).ToString())
+        { Legacy=true; break; }
+        Out.Emplace(Guid);
+    }
+    sqlite3_finalize(Statement);
+    if (!Ok) { Out.Reset(); Error=LastError(TEXT("Read Project reservation candidates")); return false; }
+    FOGCanonicalReadStamp After;
+    if (Legacy || (!bTransactionActive && (!TryGetCanonicalReadStamp(After) || Before!=After))) return Full();
     return true;
 }

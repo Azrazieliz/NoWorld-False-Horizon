@@ -479,6 +479,12 @@ public:
 private:
     virtual bool VisitDirectorQueueKeys(const TArray<FOGEntityId>&,
         TFunctionRef<bool(int32,const FOGDirectorQueueKey&)>,bool&,FString&) const override;
+    virtual bool ObserveProjectRetentions(const FOGEntityId&,const TArray<FOGEntityId>&,bool,FString&) override;
+    virtual bool CompleteProjectRetentionPass(FString&) override;
+    virtual bool ListWorkReservationCandidates(const FOGEntityId&,TArray<FOGEntityId>&,FString&) const override;
+    virtual bool ListMerchantStockPage(const FOGEntityId&,const FOGContentId&,const FOGContentId&,const FOGContentId&,
+        const FOGEntityId&,int32,TArray<FOGItemInstanceRecord>&,FOGEntityId&,bool&,FString&) const override;
+    bool EnsureMerchantStockIndexes(FString& Error) const;
     virtual bool PrepareStrategicDiscovery(int64,int64,bool,bool&,FString&) override;
     virtual bool ListStrategicChangesPage(FName,const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool ObserveStrategicWake(FName,const FOGEntityId&,int64,bool,FString&,

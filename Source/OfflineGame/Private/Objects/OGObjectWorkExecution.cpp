@@ -281,12 +281,18 @@ TSharedPtr<FJsonObject> SourceProjection(const UOGObjectActionDefinition& D,cons
 }
 }
 
+struct FOGWorkReservationReader final
+{
+    static bool Candidates(const IOGWorldStore& Store,const FOGEntityId& Item,TArray<FOGEntityId>& Out,FString& Error)
+    { return Store.ListWorkReservationCandidates(Item,Out,Error); }
+};
+
 bool FOGObjectActionService::ReadWorkReservation(const IOGWorldStore& Store,const FOGEntityId& Item,
     const FOGEntityId& ExcludedProject,bool& Reserved,FString& Error)
 {
     Reserved=false; if (!Item.IsValid()) return true;
     TArray<FOGEntityId> Projects;
-    if (!Store.ListEntityIdsByKind(TEXT("project"),Projects,Error)) return false;
+    if (!FOGWorkReservationReader::Candidates(Store,Item,Projects,Error)) return false;
     for (const auto& Id:Projects)
     {
         if (Id==ExcludedProject) continue;
