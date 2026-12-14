@@ -102,8 +102,9 @@ bool DecodeState(const TSharedPtr<FJsonObject>& State,FOGAcquisitionPlanView& V,
     V.BlockCompleted=static_cast<int32>(Block); V.bBlockFloorMet=Floor;
     const TSet<FName> Valid={TEXT("active"),TEXT("quantity_reached"),TEXT("target_reached"),TEXT("budget_reached"),
         TEXT("unavailable"),TEXT("cancelled"),TEXT("offer_changed")};
-    const bool Reached=HasTarget(V.Request) && V.MatchedResults>=V.Request.MatchingResults;
-    if (!Valid.Contains(V.Status) || (!HasTarget(V.Request) && V.MatchedResults!=0) ||
+    const bool Reached=HasTarget(V.Request) && V.MatchedResults==V.Request.MatchingResults;
+    if (!Valid.Contains(V.Status) || V.MatchedResults>V.Request.MatchingResults ||
+        (!HasTarget(V.Request) && V.MatchedResults!=0) ||
         (V.Status==TEXT("target_reached"))!=Reached ||
         (V.Status==TEXT("quantity_reached"))!=(!Reached && V.CompletedPulls==V.Request.MaximumPulls))
     { Error=TEXT("The acquisition plan has an inconsistent stopping condition."); return false; }
@@ -137,6 +138,26 @@ bool LoadPlan(IOGWorldStore& Store,const FOGEntityId& Plan,const FOGEntityId& Ow
         !Read(Receipt.PayloadJson,Payload,Error) || !Id(Payload,TEXT("plan_id"),StoredPlan) || StoredPlan!=Plan ||
         !Payload->TryGetStringField(TEXT("state_json"),Saved) || !Saved.Equals(Write(State),ESearchCase::CaseSensitive))
     { if (Error.IsEmpty()) Error=TEXT("The acquisition cursor does not match its committed receipt."); return false; }
+    // Older Worlds have an immutable state snapshot but no explicit edge
+    // references. Where the links exist, never ignore a contradictory one.
+    const bool Linked=Payload->HasField(TEXT("previous_transition_id")) || Payload->HasField(TEXT("result_receipt_id"));
+    if (Linked)
+    {
+        int64 Generation=0; FOGEntityId Previous,Result; FOGWorldEvent Prior;
+        const bool Progressed=Receipt.EventType==TEXT("gacha.plan_progressed");
+        if (!Integer(State,TEXT("generation"),Generation) || Generation<=1 ||
+            !Id(Payload,TEXT("previous_transition_id"),Previous) || Previous!=TransitionId(Plan,Generation-1) ||
+            !Store.TryReadWorldEvent(Previous,Found,Prior,Error) || !Found || Prior.EventId!=Previous ||
+            Prior.PrimaryEntity!=Owner || Prior.WorldTick<0 || Prior.WorldTick>Receipt.WorldTick ||
+            !Prior.RelatedEntities.Contains(Plan) ||
+            (Prior.EventType!=TEXT("gacha.plan_started") && Prior.EventType!=TEXT("gacha.plan_progressed") &&
+                Prior.EventType!=TEXT("gacha.plan_changed")) ||
+            (Prior.EventType==TEXT("gacha.plan_started"))!=(Previous==Plan) ||
+            Progressed!=Payload->HasField(TEXT("result_receipt_id")) ||
+            (Progressed && (!Id(Payload,TEXT("result_receipt_id"),Result) ||
+                Result!=V.LastResultReceipt || !Receipt.RelatedEntities.Contains(Result))))
+        { if (Error.IsEmpty()) Error=TEXT("The saved plan has a conflicting prior transition or draw receipt."); return false; }
+    }
     return true;
 }
 bool SavePlan(IOGWorldStore& Store,const FOGAcquisitionPlanRequest& R,const TSharedPtr<FJsonObject>& State,
@@ -335,7 +356,9 @@ bool FOGGachaService::StartPlan(const FOGAcquisitionPlanRequest& R,int64 Tick,co
     if (!Load(Store,R.RequestId,PlanKind,Exists,State,Error)) return false;
     if (Exists)
     {
-        if (!LoadPlan(Store,R.RequestId,R.RulerId,State,Out,Error) || Write(RequestJson(Out.Request))!=Write(RequestJson(R)))
+        if (!LoadPlan(Store,R.RequestId,R.RulerId,State,Out,Error) ||
+            !Write(RequestJson(Out.Request)).Equals(Write(RequestJson(R)),ESearchCase::CaseSensitive) ||
+            Out.UpdatedWorldTick>Tick)
         { if (Error.IsEmpty()) Error=TEXT("This acquisition request already belongs to a different plan."); return false; }
         return Transaction.Commit();
     }
@@ -350,7 +373,7 @@ bool FOGGachaService::StartPlan(const FOGAcquisitionPlanRequest& R,int64 Tick,co
     if (!ResolveEligibleBanner(*Source,R.RulerId,Tick,Eligible,Error,nullptr,&Bindings)) return false;
     const FString PoolPin=EligiblePoolPin(Eligible,Bindings);
     if (!Review(Store,Eligible,R,Tick,Pin,PoolPin,ReviewResult,Error)) return false;
-    if (!ReviewResult.bCanStart || ReviewResult.ConfirmationToken!=Token)
+    if (!ReviewResult.bCanStart || !ReviewResult.ConfirmationToken.Equals(Token,ESearchCase::CaseSensitive))
     { Error=TEXT("The acquisition offer or resources changed. Review the current plan again."); return false; }
     State->SetObjectField(TEXT("request"),RequestJson(R)); State->SetStringField(TEXT("source_pin"),Pin);
     State->SetStringField(TEXT("eligible_pool_pin"),PoolPin);

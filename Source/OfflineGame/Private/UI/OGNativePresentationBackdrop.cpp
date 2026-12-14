@@ -17,11 +17,20 @@
 #include "Engine/World.h"
 #include "GameFramework/ForceFeedbackEffect.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/CoreDelegates.h"
 #include "Rendering/DrawElements.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "Widgets/SWidget.h"
+
+namespace OGInstalledPresentation
+{
+bool HasAudio(const FOGSemanticAudioEventDefinition& Event)
+{
+    return Event.Sound || !Event.SoftSound.IsNull() || !Event.Captions.IsEmpty();
+}
+}
 
 namespace
 {
@@ -141,6 +150,22 @@ bool AOGNativePresentationStage::InitializeScene(const UOGNativePresentationDefi
     Definition = const_cast<UOGNativePresentationDefinition*>(&InDefinition);
     bReduced = bInReducedMotion;
     Audio->ConfigureRoutes(nullptr, nullptr, nullptr, nullptr, false, false);
+    SetActorTickEnabled(false);
+    if (OGInstalledPresentation::HasAudio(InDefinition.Audio))
+    {
+        auto Event=InDefinition.Audio;
+        // An isolated title/lobby capture has no position in the player's
+        // physical World. Never project a World source from the hidden stage.
+        if (Event.bSpatial)
+        { Error=TEXT("A presentation soundtrack needs a non-spatial source."); return false; }
+        Event.bWorldOnly=false;
+        Event.bUiEvent=true;
+        if (!Audio->RegisterVerifiedEventDefinition(TEXT("presentation.scene"),Event,Source,Error)) return false;
+        bSceneAudio=true;
+    }
+    // A painting can own real music and authored cues without paying for
+    // a render target, extra camera pass, or a simulated World.
+    if (InDefinition.Geometry.IsEmpty() && InDefinition.AnimatedGeometry.IsEmpty()) return true;
     Target = NewObject<UTextureRenderTarget2D>(this);
     Target->ClearColor = InDefinition.AtmosphericColor;
     Target->InitAutoFormat(1024, 1024);
@@ -198,30 +223,43 @@ bool AOGNativePresentationStage::InitializeScene(const UOGNativePresentationDefi
         Part->LightingChannels.bChannel2 = true;
         Part->RegisterComponent();
     }
-    if (InDefinition.Audio.Sound || !InDefinition.Audio.SoftSound.IsNull() || !InDefinition.Audio.Captions.IsEmpty())
-    {
-        auto Event = InDefinition.Audio;
-        Event.bWorldOnly = false;
-        Event.bUiEvent = true;
-        if (!Audio->RegisterVerifiedEventDefinition(TEXT("presentation.scene"), Event, Source, Error)) return false;
-        Audio->PlaySemanticEvent(TEXT("presentation.scene"));
-    }
-    SetPresentationActive(true, bReduced);
-    Capture->CaptureScene();
     return true;
+}
+
+void AOGNativePresentationStage::ApplyProfile(const FOGPlayerProfileSettings& Profile)
+{
+    if (Audio) Audio->ApplyProfile(Profile);
+}
+
+FOGSemanticCaptionProjection AOGNativePresentationStage::ReadCaption() const
+{
+    return bActive && bSceneAudio && Audio ? Audio->GetCurrentCaption() : FOGSemanticCaptionProjection();
 }
 
 void AOGNativePresentationStage::SetPresentationActive(bool bInActive, bool bInReduced)
 {
-    bActive = bInActive;
-    bReduced = bInReduced;
-    SetActorTickEnabled(bActive && !bReduced);
+    const bool bChanged=bActive!=bInActive;
+    bActive=bInActive;
+    bReduced=bInReduced;
+    const bool bMoveCamera=bActive && !bReduced && Target && Definition &&
+        !FMath::IsNearlyZero(Definition->CameraOrbitDegrees);
+    SetActorTickEnabled(bMoveCamera);
     for (auto* Part : AnimatedParts) if (Part) Part->bPauseAnims = !bActive || bReduced;
-    Capture->bCaptureEveryFrame = bActive && !bReduced;
-    if (!bActive) Audio->StopSemanticEvent(TEXT("presentation.scene"));
-    else if (!Audio->IsSemanticEventActiveOrPending(TEXT("presentation.scene")))
+    Capture->bCaptureEveryFrame = bMoveCamera || (Target && bActive && !bReduced && !AnimatedParts.IsEmpty());
+    if (Target && bActive && !Capture->bCaptureEveryFrame) Capture->CaptureScene();
+    if (!bChanged || !bSceneAudio || !Audio) return;
+    if (bActive && !bAudioAttempted)
+    {
+        // Mark before dispatch: callbacks can change the scene synchronously.
+        bAudioAttempted=true;
         Audio->PlaySemanticEvent(TEXT("presentation.scene"));
-    if (bActive) Capture->CaptureScene();
+    }
+    else if (bAudioAttempted)
+    {
+        // Preserve the actual instance and caption clock, including pending
+        // sources. A finished one-shot never restarts after a settings edit.
+        Audio->PauseSemanticEvent(TEXT("presentation.scene"),!bActive);
+    }
 }
 
 void AOGNativePresentationStage::SetViewportAspect(float Aspect)
@@ -232,7 +270,7 @@ void AOGNativePresentationStage::SetViewportAspect(float Aspect)
     const int32 Width = Aspect >= 1.f ? 1024 : FMath::Max(1, FMath::RoundToInt(1024.f * Aspect));
     const int32 Height = Aspect >= 1.f ? FMath::Max(1, FMath::RoundToInt(1024.f / Aspect)) : 1024;
     Target->ResizeTarget(Width, Height);
-    if (bActive) Capture->CaptureScene();
+    if (bActive && !Capture->bCaptureEveryFrame) Capture->CaptureScene();
 }
 
 void AOGNativePresentationStage::Tick(float DeltaSeconds)
@@ -302,6 +340,15 @@ void UOGNativePresentationBackdrop::NativeOnInitialized()
 void UOGNativePresentationBackdrop::NativeConstruct()
 {
     Super::NativeConstruct();
+    bAppInactive=bBackground=false;
+    BackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddWeakLambda(this,
+        [this](){ bBackground=true; RefreshStagePlayback(); });
+    ForegroundHandle=FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddWeakLambda(this,
+        [this](){ bBackground=false; RefreshStagePlayback(); });
+    DeactivateHandle=FCoreDelegates::ApplicationWillDeactivateDelegate.AddWeakLambda(this,
+        [this](){ bAppInactive=true; RefreshStagePlayback(); });
+    ReactivateHandle=FCoreDelegates::ApplicationHasReactivatedDelegate.AddWeakLambda(this,
+        [this](){ bAppInactive=false; RefreshStagePlayback(); });
     FOGPlayerProfileSettings Profile;
     FString Error;
     if (!FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(), Profile, Error))
@@ -317,6 +364,10 @@ void UOGNativePresentationBackdrop::NativeConstruct()
 
 void UOGNativePresentationBackdrop::NativeDestruct()
 {
+    FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(BackgroundHandle);
+    FCoreDelegates::ApplicationHasEnteredForegroundDelegate.Remove(ForegroundHandle);
+    FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(DeactivateHandle);
+    FCoreDelegates::ApplicationHasReactivatedDelegate.Remove(ReactivateHandle);
     if (auto* Library = UOGDefinitionLibrary::Get()) Library->OnDefinitionsChanged.Remove(DefinitionsHandle);
     FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(ProfileHandle);
     if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.Remove(RuntimeReleaseHandle);
@@ -347,11 +398,13 @@ void UOGNativePresentationBackdrop::ApplyProfile(const FOGPlayerProfileSettings&
         // Privacy changes remove the old image immediately, before any asynchronous replacement.
         ReleaseScene(); bRefreshPending = true;
     }
+    PresentationProfile=Profile;
     bPrivacy = Profile.bSfwPresentation;
     bReducedMotion = Profile.bReducedMotion;
     if (bReducedMotion) { Phase = 0.f; if (TitlePlate) PlateReveal = 1.f; }
     if (auto Cached = GetCachedWidget()) Cached->Invalidate(EInvalidateWidgetReason::Paint);
-    if (Stage) Stage->SetPresentationActive(bActive, bReducedMotion);
+    if (Stage) Stage->ApplyProfile(PresentationProfile);
+    RefreshStagePlayback();
 }
 
 void UOGNativePresentationBackdrop::RecordFailure(const FString& Detail)
@@ -408,32 +461,39 @@ void UOGNativePresentationBackdrop::CompleteLoad(uint64 Expected)
     for (const auto& Path : Paths)
         if (!Source->ValidateAsset(Path, Error) || !Path.ResolveObject())
         { RecordFailure(Error.IsEmpty() ? TEXT("An authored presentation asset is unavailable.") : Error); return; }
-    if ((bPrivacy && !SelectedDefinition->bSafeForPrivacyPresentation) ||
-        (SelectedDefinition->Geometry.IsEmpty() && SelectedDefinition->AnimatedGeometry.IsEmpty()))
+    const bool bPrivateImage=bPrivacy && !SelectedDefinition->bSafeForPrivacyPresentation;
+    const bool bGeometry=!bPrivateImage &&
+        (!SelectedDefinition->Geometry.IsEmpty() || !SelectedDefinition->AnimatedGeometry.IsEmpty());
+    if (!bGeometry)
     {
-        UTexture2D* Image = bPrivacy && !SelectedDefinition->bSafeForPrivacyPresentation
-            ? SelectedDefinition->PrivacyBackground.Get() : SelectedDefinition->Background.Get();
+        UTexture2D* Image=bPrivateImage?SelectedDefinition->PrivacyBackground.Get():SelectedDefinition->Background.Get();
         if (!Image) { RecordFailure(TEXT("Authored presentation image did not resolve.")); return; }
         SceneImage->SetBrushFromTexture(Image, true);
     }
-    else
+    if (bGeometry || (!bPrivateImage && OGInstalledPresentation::HasAudio(SelectedDefinition->Audio)))
     {
+        auto* World=GetWorld();
+        if (!World) { RecordFailure(TEXT("The presentation World was released.")); return; }
         FActorSpawnParameters Spawn;
         Spawn.ObjectFlags |= RF_Transient;
         Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-        Stage = GetWorld()->SpawnActor<AOGNativePresentationStage>(AOGNativePresentationStage::StaticClass(),
+        Stage = World->SpawnActor<AOGNativePresentationStage>(AOGNativePresentationStage::StaticClass(),
             FVector(0.,0.,-220000.), FRotator::ZeroRotator, Spawn);
         if (!Stage || !Stage->InitializeScene(*SelectedDefinition, Source, bReducedMotion, Error))
         { RecordFailure(Error.IsEmpty() ? TEXT("Native presentation stage allocation failed.") : Error); return; }
-        Stage->SetPresentationActive(bActive, bReducedMotion);
-        FSlateBrush Brush;
-        Brush.SetResourceObject(Stage->GetTexture());
-        Brush.ImageSize = FVector2D(1024.f,1024.f);
-        SceneImage->SetBrush(Brush);
+        Stage->ApplyProfile(PresentationProfile);
+        if (bGeometry)
+        {
+            FSlateBrush Brush;
+            Brush.SetResourceObject(Stage->GetTexture());
+            Brush.ImageSize = FVector2D(1024.f,1024.f);
+            SceneImage->SetBrush(Brush);
+        }
     }
     SceneImage->SetOpacity(1.f);
     LoadState = EOGNativePresentationLoadState::Ready;
     ReleaseTitlePlate();
+    RefreshStagePlayback();
     // Keep the handle as a residency reference until components and brushes are released.
 }
 
@@ -441,7 +501,23 @@ void UOGNativePresentationBackdrop::SetPresentationActive(bool bInActive)
 {
     if (bActive == bInActive) return;
     bActive = bInActive;
-    if (Stage) Stage->SetPresentationActive(bActive, bReducedMotion);
+    RefreshStagePlayback();
+}
+
+void UOGNativePresentationBackdrop::RefreshStagePlayback()
+{
+    if (!Stage) return;
+    const bool bPlay=MayPresent() && LoadState==EOGNativePresentationLoadState::Ready;
+    FString Error;
+    if (bPlay && (!Source || !Source->ValidateResidency(Error))) { RecordFailure(Error); return; }
+    Stage->SetPresentationActive(bPlay,bReducedMotion);
+}
+
+FOGSemanticCaptionProjection UOGNativePresentationBackdrop::ReadCaption() const
+{
+    if (MayPresent() && Stage && LoadState==EOGNativePresentationLoadState::Ready && IsVisible())
+        return Stage->ReadCaption();
+    return {};
 }
 
 TOptional<float> UOGNativePresentationBackdrop::GetAssetLoadProgress() const
@@ -455,14 +531,14 @@ TOptional<float> UOGNativePresentationBackdrop::GetAssetLoadProgress() const
 void UOGNativePresentationBackdrop::NativeTick(const FGeometry& Geometry, float Delta)
 {
     Super::NativeTick(Geometry, Delta);
-    if (bRefreshPending && bActive) RefreshDefinition();
+    if (bRefreshPending && MayPresent()) RefreshDefinition();
     FString Error;
     if (Source && !Source->ValidateResidency(Error)) { RecordFailure(Error); return; }
     if (Stage && Geometry.GetLocalSize().Y > UE_SMALL_NUMBER)
         Stage->SetViewportAspect(Geometry.GetLocalSize().X / Geometry.GetLocalSize().Y);
-    if (bActive && Purpose == TEXT("title") && LoadState != EOGNativePresentationLoadState::Ready && !bPlateRequested)
+    if (MayPresent() && Purpose == TEXT("title") && LoadState != EOGNativePresentationLoadState::Ready && !bPlateRequested)
         PrepareTitlePlate();
-    if (bActive && !bReducedMotion && FMath::IsFinite(Delta) && Delta > 0.f)
+    if (MayPresent() && !bReducedMotion && FMath::IsFinite(Delta) && Delta > 0.f)
     {
         Phase = FMath::Fmod(Phase + Delta * .10f, 2.f * PI);
         if (TitlePlate) PlateReveal = FMath::Min(1.f, PlateReveal + Delta * 2.7f);

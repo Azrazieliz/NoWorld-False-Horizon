@@ -88,6 +88,8 @@ public:
     bool InitializeScene(const UOGNativePresentationDefinition& Definition,
         const TSharedPtr<FOGDefinitionConsumerLease>& Source, bool bReducedMotion, FString& Error);
     void SetPresentationActive(bool bActive, bool bReducedMotion);
+    void ApplyProfile(const FOGPlayerProfileSettings& Profile);
+    FOGSemanticCaptionProjection ReadCaption() const;
     void SetViewportAspect(float Aspect);
     UTextureRenderTarget2D* GetTexture() const { return Target; }
     virtual void Tick(float DeltaSeconds) override;
@@ -100,7 +102,7 @@ private:
     UPROPERTY(Transient) TObjectPtr<UOGNativePresentationDefinition> Definition;
     UPROPERTY(Transient) TArray<TObjectPtr<USkeletalMeshComponent>> AnimatedParts;
     TSharedPtr<FOGDefinitionConsumerLease> Source;
-    bool bActive = true, bReduced = false;
+    bool bActive = false, bReduced = false, bSceneAudio = false, bAudioAttempted = false;
     double PresentationSeconds = 0;
     float ViewportAspect = 1.f;
 };
@@ -120,6 +122,7 @@ public:
     EOGNativePresentationLoadState GetLoadState() const { return LoadState; }
     /** Asset progress only. Never reported as save, World, or gameplay initialization progress. */
     TOptional<float> GetAssetLoadProgress() const;
+    FOGSemanticCaptionProjection ReadCaption() const;
 protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
@@ -129,6 +132,11 @@ protected:
         FSlateWindowElementList&, int32, const FWidgetStyle&, bool) const override;
 private:
     void RefreshDefinition();
+    bool MayPresent() const { return bActive && !bAppInactive && !bBackground; }
+    void RefreshStagePlayback();
+    FOGPlayerProfileSettings PresentationProfile;
+    bool bAppInactive=false, bBackground=false;
+    FDelegateHandle BackgroundHandle, ForegroundHandle, DeactivateHandle, ReactivateHandle;
     // Bundled art is not registry content and never participates in scene readiness.
     void PrepareTitlePlate();
     void ReleaseTitlePlate();
