@@ -95,7 +95,7 @@ void UOGNativeVoiceLanguageWidget::Rebuild()
 }
 void UOGNativeVoiceLanguageWidget::Invoke(int32 Index,uint64 Serial)
 {
-    if (Serial!=Generation) return;
+    if (Serial!=Generation || !IsInViewport() || !IsVisible()) return;
     if (Index==INDEX_NONE) { RemoveFromParent(); return; }
     if (!Languages.IsValidIndex(Index)) return;
     const FName Chosen=Languages[Index]; FOGPlayerProfileSettings Profile; FString Error;
@@ -109,6 +109,6 @@ void UOGNativeVoiceLanguageWidget::Invoke(int32 Index,uint64 Serial)
 FReply UOGNativeVoiceLanguageWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key)
 {
     if (Key.GetKey()==EKeys::Escape || Key.GetKey()==EKeys::Android_Back || Key.GetKey()==EKeys::Gamepad_FaceButton_Right)
-    { RemoveFromParent(); return FReply::Handled(); }
+    { if (!Key.IsRepeat()) RemoveFromParent(); return FReply::Handled(); }
     return Super::NativeOnKeyDown(Geometry,Key);
 }

@@ -174,7 +174,7 @@ FReply UOGNativeInteractionWidget::NativeOnKeyDown(const FGeometry& Geometry,con
 {
     if (Event.GetKey()==EKeys::Escape || Event.GetKey()==EKeys::Android_Back ||
         Event.GetKey()==EKeys::Gamepad_FaceButton_Right)
-    { Activate(TEXT("screen_close")); return FReply::Handled(); }
+    { if (!Event.IsRepeat()) Activate(TEXT("screen_close")); return FReply::Handled(); }
     return Super::NativeOnKeyDown(Geometry,Event);
 }
 

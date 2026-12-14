@@ -78,6 +78,7 @@
 #include "UI/OGGate12NativeOpeningWidget.h"
 #include "UI/OGNativeRecoveryCatalog.h"
 #include "UI/OGNativeWorldRecoveryWidget.h"
+#include "UI/OGNativeWorldHistoryWidget.h"
 
 #include "UI/OGGate12CharacterVisualCatalog.h"
 #include "UI/OGGate12OwnedWorldCharacterBinding.h"
@@ -2479,9 +2480,21 @@ void AOGWorldPrototypeCharacter::SetFoundationSettingsOpen(bool bOpen)
 
 void AOGWorldPrototypeCharacter::SetFoundationPauseMenuOpen(bool bOpen)
 {
-    bFoundationPauseMenuOpen = bOpen;
+    if (bOpen==bFoundationPauseMenuOpen) return;
+    auto* World=GetWorld();
+    if (!World) return;
+    if (bOpen && !UGameplayStatics::IsGamePaused(World))
+    {
+        if (!UGameplayStatics::SetGamePaused(World,true)) return;
+        bOwnsFoundationPause=true;
+    }
+    if (!bOpen && bOwnsFoundationPause)
+    {
+        if (UGameplayStatics::IsGamePaused(World) && !UGameplayStatics::SetGamePaused(World,false)) return;
+        bOwnsFoundationPause=false;
+    }
+    bFoundationPauseMenuOpen=bOpen;
     RefreshFoundationInputState();
-    if (GetWorld()) UGameplayStatics::SetGamePaused(GetWorld(), bOpen);
 }
 
 float AOGWorldPrototypeCharacter::GetThirdPersonCameraDistance() const
@@ -4504,7 +4517,16 @@ void AOGWorldPrototypeCharacter::QtePressed()
 
 void AOGWorldPrototypeCharacter::PausePressed()
 {
-    SetFoundationPauseMenuOpen(!bFoundationPauseMenuOpen);
+    auto* Player=Cast<APlayerController>(Controller);
+    if (!Player || Player->GetPawn()!=this || !Player->IsLocalController()) return;
+    if (auto* Hud=Cast<AOGWorldPresentationHud>(Player->GetHUD()))
+    {
+        Hud->RoutePlayerBack(*this);
+        return;
+    }
+    if (bFoundationSettingsOpen) SetFoundationSettingsOpen(false);
+    else if (bFoundationPauseMenuOpen || IsFoundationWorldInputAllowed())
+        SetFoundationPauseMenuOpen(!bFoundationPauseMenuOpen);
 }
 
 void AOGWorldPrototypeCharacter::UpdateHardLock(
@@ -5661,6 +5683,10 @@ void AOGWorldPrototypeCharacter::SetupPlayerInputComponent(
             this,
             &AOGWorldPrototypeCharacter::PausePressed);
     PauseBinding.bExecuteWhenPaused = true;
+    // Focused UMG consumes Back first. This catches Android's hardware/back
+    // gesture when focus is on the viewport, including while paused.
+    PlayerInputComponent->BindKey(EKeys::Android_Back,IE_Pressed,this,
+        &AOGWorldPrototypeCharacter::PausePressed).bExecuteWhenPaused=true;
 
     PlayerInputComponent->BindTouch(
         IE_Pressed,
@@ -6815,7 +6841,8 @@ FOGRecoveryMenuReply AOGWorldPresentationHud::HandleNativeRecoveryIntent(
 
 void AOGWorldPresentationHud::OnGate12NativeOpeningAction(FName Action)
 {
-    if (FoundationSurface!=TEXT("opening") || bTerminalTransitionBusy) return;
+    if (FoundationSurface!=TEXT("opening") || bTerminalTransitionBusy ||
+        (NativeWorldHistoryWidget && NativeWorldHistoryWidget->IsInViewport())) return;
     if (OpeningPage==TEXT("confirm_clear") && Action!=TEXT("OG.Opening.ClearCancel") &&
         Action!=TEXT("OG.Opening.ClearConfirm")) return;
     if (OpeningPage==TEXT("confirm_terminal") && Action!=TEXT("OG.Opening.TerminalCancel") &&
@@ -9338,7 +9365,7 @@ void AOGWorldPresentationHud::DrawHUD()
     if (bNativeRulerVisible && Gate12NativeRulerWidget &&
         Gate12NativeRulerWidget->IsInViewport())
     {
-        SynchronizeMobileSettingsOverlay(Character, Character != nullptr);
+        SynchronizeMobileSettingsOverlay(Character, Character != nullptr && !Gate12NativeRulerWidget->HasAcquisitionOverlay());
         return;
     }
 
@@ -9477,7 +9504,7 @@ void AOGWorldPresentationHud::DrawHUD()
 
     const float PauseWidth = 42.0f * Scale;
     const float PauseX = MenuX - PauseWidth - 10.0f * Scale;
-    if (bWorldSurface)
+    if (bWorldSurface && !bSettingsOpen)
     {
         DrawGothicWorldUtility(PauseX,MenuY,PauseWidth,MenuHeight,
             bPauseOpen ? TEXT(">") : TEXT("II"));
@@ -10978,6 +11005,8 @@ void AOGWorldPresentationHud::DrawHUD()
 
 void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
 {
+    if ((PlayerVoicePanel.IsValid() && PlayerVoicePanel->IsInViewport()) ||
+        (NativeWorldHistoryWidget && NativeWorldHistoryWidget->IsInViewport())) return;
     Super::NotifyHitBoxClick(BoxName);
     const bool bRecoveryAction=BoxName.ToString().StartsWith(TEXT("OG.Recovery."));
     if (NativeRecoveryWidget && NativeRecoveryWidget->IsInViewport() && !bDispatchingNativeRecovery) return;
@@ -11894,8 +11923,8 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     if (BoxName == FName(TEXT("OG.Settings.Toggle")) ||
         BoxName == FName(TEXT("OG.Pause.Settings")))
     {
-        if (Character->IsFoundationPauseMenuOpen())
-            Character->SetFoundationPauseMenuOpen(false);
+        // Settings is a child of Pause. Keep time suspended until Resume.
+        if (Gate12NativeRulerWidget && Gate12NativeRulerWidget->HasAcquisitionOverlay()) return;
         Character->SetFoundationSettingsOpen(
             !Character->IsFoundationSettingsOpen());
         SetFoundationSurface(FoundationSurface);
@@ -11905,7 +11934,8 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
     if (BoxName == FName(TEXT("OG.Pause.Toggle")) ||
         BoxName == FName(TEXT("OG.Pause.Resume")))
     {
-        Character->SetFoundationPauseMenuOpen(
+        if (FoundationSurface!=TEXT("world") || Character->IsFoundationSettingsOpen()) return;
+        Character->SetFoundationPauseMenuOpen(BoxName==TEXT("OG.Pause.Toggle") &&
             !Character->IsFoundationPauseMenuOpen());
         return;
     }
@@ -12344,7 +12374,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         if (auto* Player=GetOwningPlayerController())
         {
             auto* Panel=CreateWidget<UOGNativeVoiceLanguageWidget>(Player);
-            if (Panel) { Panel->AddToViewport(230); Panel->Open(); }
+            if (Panel) { PlayerVoicePanel=Panel; Panel->AddToViewport(230); Panel->Open(); }
         }
     }
     else if (BoxName == FName(TEXT("OG.Settings.VoiceVolume.Minus")))

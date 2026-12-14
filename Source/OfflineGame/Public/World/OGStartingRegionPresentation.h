@@ -1067,6 +1067,7 @@ private:
     FName OrientationOverride = FName(TEXT("automatic"));
     bool bFoundationSettingsOpen = false;
     bool bFoundationPauseMenuOpen = false;
+    bool bOwnsFoundationPause = false;
     bool bOwnsFoundationInputSuppression = false;
     TWeakObjectPtr<APlayerController> FoundationInputController;
     int32 FoundationSettingsPage = 0;
@@ -1182,6 +1183,7 @@ public:
     UFUNCTION(BlueprintCallable, Category="OfflineGame|Ruler|UMG")
     bool ShowNativeRulerSurface(FString& OutError);
     bool ShowNativeRecoveryFromRuler();
+    void RoutePlayerBack(AOGWorldPrototypeCharacter& Character);
     bool HasRetainedOwnedEncounter() const;
     bool ResumeRetainedOwnedEncounter(FString& OutError);
     /** Open the existing native transaction surface for a verified World interaction. */
@@ -1281,6 +1283,7 @@ private:
     FText LocalContinuityDescription;
     FString LifeTransitionFeedback;
     UPROPERTY(Transient) TObjectPtr<class UOGNativeWorldHistoryWidget> NativeWorldHistoryWidget;
+    TWeakObjectPtr<class UOGNativeVoiceLanguageWidget> PlayerVoicePanel;
 
     UPROPERTY(EditDefaultsOnly, Category="OfflineGame|Opening|UMG")
     bool bGate12NativeOpeningUMGEnabled = true;

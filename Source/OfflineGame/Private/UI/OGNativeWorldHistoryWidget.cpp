@@ -46,6 +46,7 @@ void UOGNativeWorldHistoryWidget::Text(const FString& Value,bool Heading)
 void UOGNativeWorldHistoryWidget::Button(const FString& Caption,const FString& Action)
 {
     auto* Control=WidgetTree->ConstructWidget<UOGWorldHistoryActionButton>(); Control->Panel=this;
+    Control->SetTouchMethod(EButtonTouchMethod::PreciseTap);
     Control->Action=Action; Control->Generation=Generation; FOGNativeUiStyle::SkinButton(*Control);
     auto* Label=WidgetTree->ConstructWidget<UTextBlock>(); Label->SetText(FText::FromString(Caption));
     FOGNativeUiStyle::StyleText(*Label,EOGNativeTextRole::Body,true); Label->SetJustification(ETextJustify::Center);
@@ -85,7 +86,7 @@ void UOGNativeWorldHistoryWidget::Rebuild()
 }
 void UOGNativeWorldHistoryWidget::Invoke(const FString& Action,uint64 Serial)
 {
-    if (Serial!=Generation) return;
+    if (Serial!=Generation || !IsVisible() || !IsInViewport()) return;
     if (Action==TEXT("close")) { RemoveFromParent(); return; }
     if (Action==TEXT("list")) { Open(); return; }
     if (Action.StartsWith(TEXT("open:")))
@@ -104,9 +105,16 @@ void UOGNativeWorldHistoryWidget::Invoke(const FString& Action,uint64 Serial)
     else return;
     Rebuild();
 }
+void UOGNativeWorldHistoryWidget::HandleBack()
+{
+    if (!IsInViewport() || !IsVisible()) return;
+    if (Reader) Open();
+    else RemoveFromParent();
+}
+
 FReply UOGNativeWorldHistoryWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key)
 {
     if (Key.GetKey()==EKeys::Escape || Key.GetKey()==EKeys::Android_Back || Key.GetKey()==EKeys::Gamepad_FaceButton_Right)
-    { if (Reader) Open(); else RemoveFromParent(); return FReply::Handled(); }
+    { if (!Key.IsRepeat()) HandleBack(); return FReply::Handled(); }
     return Super::NativeOnKeyDown(Geometry,Key);
 }

@@ -131,15 +131,25 @@ FReply UOGGate12NativeRulerWidget::NativeOnKeyDown(const FGeometry& Geometry,con
 {
     if (Event.GetKey()==EKeys::Escape || Event.GetKey()==EKeys::Android_Back || Event.GetKey()==EKeys::Gamepad_FaceButton_Right)
     {
-        if (!Event.IsRepeat() && bAcceptsRulerInput && !bDispatchingRulerTap) NavigateBack();
+        if (!Event.IsRepeat()) HandleBack();
         return FReply::Handled();
     }
     return Super::NativeOnKeyDown(Geometry,Event);
 }
 
+void UOGGate12NativeRulerWidget::HandleBack()
+{
+    if (bAcceptsRulerInput && !bDispatchingRulerTap && IsInViewport() && IsVisible()) NavigateBack();
+}
+
+bool UOGGate12NativeRulerWidget::HasAcquisitionOverlay() const
+{
+    return AcquisitionPlanPanel && AcquisitionPlanPanel->IsInViewport() && AcquisitionPlanPanel->IsVisible();
+}
+
 void UOGGate12NativeRulerWidget::NavigateBack()
 {
-    if (AcquisitionPlanPanel && AcquisitionPlanPanel->IsInViewport()) { AcquisitionPlanPanel->Close(); return; }
+    if (HasAcquisitionOverlay()) { AcquisitionPlanPanel->NavigateBack(); return; }
     auto* GI=GetGameInstance();
     auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     if (!Session || !Session->IsBoundToStoredRuler()) return;

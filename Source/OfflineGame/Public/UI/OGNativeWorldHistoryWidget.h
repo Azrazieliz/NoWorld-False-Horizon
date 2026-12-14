@@ -27,6 +27,7 @@ class OFFLINEGAME_API UOGNativeWorldHistoryWidget : public UUserWidget
     GENERATED_BODY()
 public:
     void Open();
+    void HandleBack();
     void Invoke(const FString& Action,uint64 Generation);
 protected:
     virtual void NativeOnInitialized() override;

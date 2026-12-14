@@ -49,7 +49,7 @@ const TCHAR* OutcomeLabel(EOutcome Kind)
     case EOutcome::BarrierGranted: return TEXT("overheal granted a barrier");
     case EOutcome::EffectApplication: return TEXT("effect applied or refreshed");
     case EOutcome::Defeat: return TEXT("defeat");
-    case EOutcome::CanonicalOperation: return TEXT("recorded world change");
+    case EOutcome::CanonicalOperation: return TEXT("recorded world operation");
     default: return TEXT("authored outcome");
     }
 }
@@ -183,20 +183,22 @@ void UOGNativeBattleWidget::NavigateTacticsBack()
     }
 }
 
+bool UOGNativeBattleWidget::TryDismissInspection()
+{
+    if (!IsInViewport() || !IsVisible()) return false;
+    if (bEditingTactics) { Activate(TEXT("tactics_back"),INDEX_NONE); return true; }
+    if (!InspectedBattle.IsValid()) return false;
+    CloseTurnInspection();
+    Signature.Reset();
+    Refresh();
+    return true;
+}
+
 FReply UOGNativeBattleWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key)
 {
     if (Key.GetKey()==EKeys::Android_Back || Key.GetKey()==EKeys::Escape || Key.GetKey()==EKeys::Gamepad_FaceButton_Right)
     {
-        if (bEditingTactics)
-        {
-            if (!Key.IsRepeat()) Activate(TEXT("tactics_back"),INDEX_NONE);
-            return FReply::Handled();
-        }
-        if (InspectedBattle.IsValid())
-        {
-            if (!Key.IsRepeat()) { CloseTurnInspection(); Signature.Reset(); Refresh(); }
-            return FReply::Handled();
-        }
+        if (Key.IsRepeat() || TryDismissInspection()) return FReply::Handled();
     }
     return Super::NativeOnKeyDown(Geometry,Key);
 }

@@ -121,6 +121,9 @@ public:
     UFUNCTION(BlueprintPure, Category="OfflineGame|Ruler|Native")
     static float GetApprovedRosterCardRatio() { return 0.445f; }
 
+    void HandleBack();
+    bool HasAcquisitionOverlay() const;
+
 protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;

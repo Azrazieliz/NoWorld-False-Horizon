@@ -50,6 +50,7 @@ public:
     bool IsForCharacter(const AOGWorldPrototypeCharacter* InCharacter) const;
     void ActivatePresented(const UOGNativeBattleButton& Button);
     void CloseTurnInspection();
+    bool TryDismissInspection();
 protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
