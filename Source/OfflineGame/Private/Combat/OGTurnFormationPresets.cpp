@@ -329,7 +329,7 @@ bool FOGTurnFormationPresets::SaveCommandSlots(IOGWorldStore& Store, const FOGEn
         Error = TEXT("Saved preparations changed. Reopen them to continue.");
         return Rollback();
     }
-    const auto* Library = UOGDefinitionLibrary::Get();
+    auto* Library = UOGDefinitionLibrary::Get();
     for (const auto& Id : Slots)
     {
         if (Id.IsEmpty()) continue;

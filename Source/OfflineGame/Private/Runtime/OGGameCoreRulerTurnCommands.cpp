@@ -30,7 +30,7 @@ namespace
 {
 const UOGRulerTurnCommand* FindCommand(const FOGContentId& Id)
 {
-    const auto* Library = UOGDefinitionLibrary::Get();
+    auto* Library = UOGDefinitionLibrary::Get();
     return Library ? Cast<UOGRulerTurnCommand>(Library->Resolve(UOGRulerTurnCommand::SystemId(), Id)) : nullptr;
 }
 
@@ -201,7 +201,7 @@ bool UOGGameCoreSubsystem::ReadRulerFieldSource(AActor*& OutBody, FOGCombatUnitS
     }
     else
     {
-        const auto* Library = UOGDefinitionLibrary::Get();
+        auto* Library = UOGDefinitionLibrary::Get();
         const auto* Encounter = Library ? Cast<UOGNativeEncounterDefinition>(
             Library->Resolve(TEXT("encounter"), Battle->GetState().EncounterDefinitionId)) : nullptr;
         TSharedPtr<FJsonObject> Saved;

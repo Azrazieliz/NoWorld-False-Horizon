@@ -12,7 +12,7 @@ namespace
 {
 const UOGNativeEncounterDefinition* WithdrawalDefinition(const FOGTurnBattleState& State)
 {
-    const auto* Library=UOGDefinitionLibrary::Get();
+    auto* Library=UOGDefinitionLibrary::Get();
     return Library?Cast<UOGNativeEncounterDefinition>(Library->Resolve(TEXT("encounter"),State.EncounterDefinitionId)):nullptr;
 }
 FOGEntityId ActualControlledUnit(UWorld* World,const FOGTurnBattleState& State)

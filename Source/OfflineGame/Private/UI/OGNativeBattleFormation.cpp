@@ -217,7 +217,7 @@ void UOGNativeBattleWidget::RenderFormationInspection(const FOGTurnBattle& Battl
         for (const auto& Skill : Unit->SkillSet.ActiveSkills) AddLine(TEXT("Skill · ") + UOGNativeUiContentDefinition::LabelOr(TEXT("ability"),Skill,FText::FromString(TEXT("Details unavailable"))).ToString());
         for (const auto& Skill : Unit->SkillSet.GetUltimateSkills()) AddLine(TEXT("Ultimate · ") + UOGNativeUiContentDefinition::LabelOr(TEXT("ability"),Skill,FText::FromString(TEXT("Details unavailable"))).ToString());
     }
-    const auto* Library = UOGDefinitionLibrary::Get();
+    auto* Library = UOGDefinitionLibrary::Get();
     for (const auto& Skill : Unit->SkillSet.PassiveSkills)
     {
         const auto* Passive = Library ? Cast<UOGNativeCombatPassive>(Library->Resolve(TEXT("passive"), Skill)) : nullptr;

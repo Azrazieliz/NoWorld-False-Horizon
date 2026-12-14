@@ -34,7 +34,7 @@ bool UOGGameCoreSubsystem::ConfigureOwnedWorldParty(const TArray<FOGEntityId>& M
         { Error=TEXT("An immediate party member lacks actual ownership/command or its independent native body."); return false; }
     }
     FOGContentId Continuation;
-    if (const auto* Library=UOGDefinitionLibrary::Get())
+    if (auto* Library=UOGDefinitionLibrary::Get())
         if (const auto* Definition=Cast<UOGNativeEncounterDefinition>(Library->Resolve(
             TEXT("encounter"),OwnedLuminousTurnBattle->GetState().EncounterDefinitionId)))
             Continuation=Definition->WorldRulerDefeatContinuationEffect;

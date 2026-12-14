@@ -205,7 +205,7 @@ void UOGGate12NativeRulerWidget::BuildRulerCommandLoadout(const UOGGate12RulerSe
 {
     AddAction(Content, TEXT("BACK TO FORMATIONS"), TEXT("formation/commands/close"));
     AddMessage(Content, TEXT("Each encounter admits its own set of commands."), 17);
-    const auto* Library = UOGDefinitionLibrary::Get();
+    auto* Library = UOGDefinitionLibrary::Get();
     if (CommandLoadoutDraft.Num() != UOGRulerTurnCommand::SlotCount) return;
     for (int32 Slot = 0; Slot < CommandLoadoutDraft.Num(); ++Slot)
     {
@@ -306,7 +306,7 @@ void UOGGate12NativeRulerWidget::HandleTurnFormationAction(const FString& Action
             else if (Loadout.StartsWith(TEXT("assign/")))
             {
                 const FOGContentId Id(Loadout.RightChop(7));
-                const auto* Library = UOGDefinitionLibrary::Get();
+                auto* Library = UOGDefinitionLibrary::Get();
                 const auto* Definition = Library ? Cast<UOGRulerTurnCommand>(Library->Resolve(UOGRulerTurnCommand::SystemId(), Id)) : nullptr;
                 bool bKnown = false;
                 if (Definition && Definition->ValidateDefinition(Error) &&

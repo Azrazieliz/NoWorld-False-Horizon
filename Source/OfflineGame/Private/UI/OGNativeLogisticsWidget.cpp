@@ -538,7 +538,7 @@ void UOGNativeLogisticsWidget::BuildRerouteReview(IOGWorldStore& Store,int64 Tic
             Route.OwnerEntityId!=Owner || Route.LatestKnownWorldTick>Tick) { Valid=false; break; }
         Text(Body,FString::Printf(TEXT("%d · "),I+1)+Name(Route.OriginLocationId)+TEXT(" → ")+Name(Route.DestinationLocationId),17,CargoMuted);
         Text(Body,Label(TEXT("transport"),Route.TransportCapabilityId,TEXT("Transport capability")),16,CargoMuted);
-        const auto* Library=UOGDefinitionLibrary::Get();
+        auto* Library=UOGDefinitionLibrary::Get();
         const auto* Definition=Library?Cast<UOGTransportDefinition>(Library->Resolve(TEXT("world.transport"),Route.TransportCapabilityId)):nullptr;
         if (!Definition) { Valid=false; break; }
         for (const auto& Charge:Definition->Plan.DepartureCosts)

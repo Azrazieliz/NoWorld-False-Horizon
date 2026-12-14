@@ -265,7 +265,7 @@ bool UOGGameCoreSubsystem::FindCommittedAuthoredPhaseRequest(const FOGTurnBattle
     const auto& State=Battle.GetState();
     if (!Receipt.IsValid() || State.Status!=EOGTurnBattleStatus::Running ||
         FirstSequence<0 || FirstSequence>=Battle.GetLog().GetNextSequence()) return false;
-    const auto* Library=UOGDefinitionLibrary::Get();
+    auto* Library=UOGDefinitionLibrary::Get();
     const auto* Plan=Library && State.EncounterDefinitionId.IsValid()?
         Cast<UOGNativeEncounterDefinition>(Library->Resolve(TEXT("encounter"),State.EncounterDefinitionId)):nullptr;
     if (!Plan) return false;
