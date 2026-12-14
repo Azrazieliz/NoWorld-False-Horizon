@@ -134,7 +134,7 @@ bool ParseGachaPayload(
 bool ReadCountQuery(
     sqlite3* Database,
     const char* Sql,
-    int32& OutCount,
+    int64& OutCount,
     FString& OutError)
 {
     OutCount = 0;
@@ -160,7 +160,7 @@ bool ReadCountQuery(
         return false;
     }
 
-    OutCount = sqlite3_column_int(Statement, 0);
+    OutCount = sqlite3_column_int64(Statement, 0);
     sqlite3_finalize(Statement);
     return true;
 }
@@ -765,6 +765,15 @@ bool FOGSQLiteWorldStore::MigrateLegacyDuplicateManifestations0007(
                 ManifestationColumnText(
                     LegacyStatement,
                     3));
+        if (!OGSQLiteExactInteger::InRange(LegacyStatement, 4, 1, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(LegacyStatement, 7, 0, MAX_int32) ||
+            (sqlite3_column_type(LegacyStatement, 8) != SQLITE_NULL &&
+                !OGSQLiteExactInteger::InRange(LegacyStatement, 8, 0, MAX_int64)))
+        {
+            OutError = TEXT("Migration 0007 cannot preserve an inexact legacy Level, duplicate count or creation tick.");
+            sqlite3_finalize(LegacyStatement);
+            return false;
+        }
         Row.Manifestation.Level =
             sqlite3_column_int(
                 LegacyStatement,
@@ -792,14 +801,6 @@ bool FOGSQLiteWorldStore::MigrateLegacyDuplicateManifestations0007(
                 : sqlite3_column_int64(
                     LegacyStatement,
                     8);
-
-        if (Row.DuplicateCount < 0)
-        {
-            OutError =
-                TEXT("Migration 0007 found a negative legacy duplicate count.");
-            sqlite3_finalize(LegacyStatement);
-            return false;
-        }
 
         LegacyRows.Add(MoveTemp(Row));
     }
@@ -1125,11 +1126,11 @@ bool FOGSQLiteWorldStore::ValidateManifestationMigration0007(
 {
     OutError.Reset();
 
-    int32 LegacyCounterRows = 0;
+    int64 LegacyCounterRows = 0;
     if (!ReadCountQuery(
             Database,
             "SELECT COUNT(*) FROM character_manifestations "
-            "WHERE duplicate_acquisition_count <> 0;",
+            "WHERE typeof(duplicate_acquisition_count)<>'integer' OR duplicate_acquisition_count <> 0;",
             LegacyCounterRows,
             OutError))
     {
@@ -1139,16 +1140,17 @@ bool FOGSQLiteWorldStore::ValidateManifestationMigration0007(
     if (LegacyCounterRows != 0)
     {
         OutError = FString::Printf(
-            TEXT("Migration 0007 left %d gameplay duplicate counters non-zero."),
-            LegacyCounterRows);
+            TEXT("Migration 0007 left %lld invalid gameplay duplicate counters."),
+            static_cast<long long>(LegacyCounterRows));
         return false;
     }
 
-    int32 InvalidStateRows = 0;
+    int64 InvalidStateRows = 0;
     if (!ReadCountQuery(
             Database,
             "SELECT COUNT(*) FROM character_manifestations "
-            "WHERE typeof(acquisition_ordinal)<>'integer' OR acquisition_ordinal < 0 "
+            "WHERE typeof(level)<>'integer' OR level NOT BETWEEN 1 AND 2147483647 "
+            "OR typeof(acquisition_ordinal)<>'integer' OR acquisition_ordinal < 0 "
             "OR typeof(acquisition_world_tick)<>'integer' OR acquisition_world_tick<0 "
             "OR (world_mode_anchor_tick IS NOT NULL AND "
             "(typeof(world_mode_anchor_tick)<>'integer' OR world_mode_anchor_tick<0)) "
@@ -1163,12 +1165,12 @@ bool FOGSQLiteWorldStore::ValidateManifestationMigration0007(
     if (InvalidStateRows != 0)
     {
         OutError = FString::Printf(
-            TEXT("Migration 0007 produced %d Manifestations with invalid acquisition/lifecycle state."),
-            InvalidStateRows);
+            TEXT("Migration 0007 produced %lld Manifestations with invalid Level, acquisition or lifecycle state."),
+            static_cast<long long>(InvalidStateRows));
         return false;
     }
 
-    int32 DuplicateOrdinalGroups = 0;
+    int64 DuplicateOrdinalGroups = 0;
     if (!ReadCountQuery(
             Database,
             "SELECT COUNT(*) FROM ("
@@ -1185,8 +1187,8 @@ bool FOGSQLiteWorldStore::ValidateManifestationMigration0007(
     if (DuplicateOrdinalGroups != 0)
     {
         OutError = FString::Printf(
-            TEXT("Migration 0007 produced %d duplicate owner/Identity acquisition ordinals."),
-            DuplicateOrdinalGroups);
+            TEXT("Migration 0007 produced %lld duplicate owner/Identity acquisition ordinals."),
+            static_cast<long long>(DuplicateOrdinalGroups));
         return false;
     }
 

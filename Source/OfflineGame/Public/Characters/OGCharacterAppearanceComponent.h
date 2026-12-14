@@ -106,6 +106,11 @@ public:
     UFUNCTION(BlueprintPure, Category="Appearance")
     UOGCharacterAppearanceDefinition* GetActiveDefinition() const { return ActiveDefinition.Get(); }
 
+    /** Read the currently published, visible body only. Never frame hidden
+     * candidates, retired parts, replacement templates or streaming shells.
+     * This game-thread projection does not read canonical World records. */
+    bool ReadPublishedCameraBounds(FBox& Out) const;
+
     UFUNCTION(BlueprintPure, Category="Appearance|Motion")
     UOGSharedMotionControllerComponent* GetMotionController() const
     { return bPrivacyWithheld || bCanonicalWithheld || bReleasing ? nullptr : ActiveMotionController.Get(); }

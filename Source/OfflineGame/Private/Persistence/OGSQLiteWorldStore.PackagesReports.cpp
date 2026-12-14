@@ -22,6 +22,21 @@ FString P14Text(sqlite3_stmt* Statement, int32 Column)
     return Value ? UTF8_TO_TCHAR(reinterpret_cast<const char*>(Value)) : FString();
 }
 
+// Entity/content references must not collapse to a different identifier when
+// converted from SQLite bytes (e.g. embedded NUL or a malformed UTF-8 tail).
+FString P14IdentityText(sqlite3_stmt* Statement, int32 Column)
+{
+    if (sqlite3_column_type(Statement, Column) != SQLITE_TEXT) return {};
+    const unsigned char* Raw = sqlite3_column_text(Statement, Column);
+    if (!Raw) return {};
+    const int32 Bytes = sqlite3_column_bytes(Statement, Column);
+    FString Text = UTF8_TO_TCHAR(reinterpret_cast<const char*>(Raw));
+    const FTCHARToUTF8 RoundTrip(*Text);
+    if (Bytes <= 0 || Bytes != RoundTrip.Length() ||
+        FMemory::Memcmp(Raw, RoundTrip.Get(), Bytes) != 0) return {};
+    return Text;
+}
+
 FOGEntityId P14Entity(const FString& Value)
 {
     if (Value.IsEmpty())
@@ -58,14 +73,20 @@ bool ReadP14Count(sqlite3* Database, const char* Sql, int32& OutCount, FString& 
     }
 
     const int32 Step = sqlite3_step(Statement);
-    if (Step != SQLITE_ROW)
+    if (Step != SQLITE_ROW || !OGSQLiteExactInteger::InRange(Statement, 0, 0, MAX_int32))
     {
-        OutError = TEXT("Failed to execute migration-0014 validation query.");
+        OutError = TEXT("Migration 0014 could not determine an exact invalid-row count.");
         sqlite3_finalize(Statement);
         return false;
     }
 
     OutCount = sqlite3_column_int(Statement, 0);
+    if (sqlite3_step(Statement) != SQLITE_DONE)
+    {
+        OutError = TEXT("Migration 0014 could not finish reading the invalid-row count.");
+        sqlite3_finalize(Statement);
+        return false;
+    }
     sqlite3_finalize(Statement);
     return true;
 }
@@ -83,7 +104,8 @@ bool FOGSQLiteWorldStore::UpsertContentPackageRecord(
         Package.Category.IsNone() ||
         Package.StorageClass.IsNone() ||
         Package.SealedState.IsNone() ||
-        Package.DownloadState.IsNone())
+        Package.DownloadState.IsNone() ||
+        (Package.bActivated && (!Package.bInstalled || !Package.bValidated || Package.DownloadState != TEXT("installed"))))
     {
         OutError = TEXT("Content package record is invalid.");
         return false;
@@ -106,7 +128,11 @@ bool FOGSQLiteWorldStore::UpsertContentPackageRecord(
         "manifest_json = excluded.manifest_json, category = excluded.category, "
         "install_uri = excluded.install_uri, storage_class = excluded.storage_class, "
         "sealed_state = excluded.sealed_state, download_state = excluded.download_state, "
-        "compatibility_json = excluded.compatibility_json;";
+        "compatibility_json = excluded.compatibility_json "
+        "WHERE typeof(content_packages.version) = 'integer' AND content_packages.version BETWEEN 1 AND 2147483647 "
+        "AND typeof(content_packages.installed) = 'integer' AND content_packages.installed IN (0,1) "
+        "AND typeof(content_packages.validated) = 'integer' AND content_packages.validated IN (0,1) "
+        "AND typeof(content_packages.activated) = 'integer' AND content_packages.activated IN (0,1);";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -134,8 +160,11 @@ bool FOGSQLiteWorldStore::UpsertContentPackageRecord(
     {
         OutError = LastError(TEXT("Upsert content package record"));
     }
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bAccepted)
+        OutError = TEXT("A retained package has an inexact revision or lifecycle flags; no replacement was made.");
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
 }
 
 bool FOGSQLiteWorldStore::TryReadContentPackageRecord(
@@ -185,10 +214,9 @@ bool FOGSQLiteWorldStore::TryReadContentPackageRecord(
             sqlite3_finalize(Statement);
             return false;
         }
-        bOutFound = true;
         OutPackage.PackageId = PackageId;
         OutPackage.Version = sqlite3_column_int(Statement, 0);
-        OutPackage.ContentHash = P14Text(Statement, 1);
+        OutPackage.ContentHash = P14IdentityText(Statement, 1);
         OutPackage.bInstalled = sqlite3_column_int(Statement, 2) != 0;
         OutPackage.bValidated = sqlite3_column_int(Statement, 3) != 0;
         OutPackage.bActivated = sqlite3_column_int(Statement, 4) != 0;
@@ -208,9 +236,11 @@ bool FOGSQLiteWorldStore::TryReadContentPackageRecord(
             OutPackage.DownloadState.IsNone())
         {
             OutError = TEXT("Stored content package record is invalid.");
+            OutPackage = FOGContentPackageRecord();
             sqlite3_finalize(Statement);
             return false;
         }
+        bOutFound = true;
     }
     else if (Step != SQLITE_DONE)
     {
@@ -253,7 +283,7 @@ bool FOGSQLiteWorldStore::ListContentPackageRecords(
             return false;
         }
 
-        FOGContentId Id(P14Text(Statement, 0));
+        FOGContentId Id(P14IdentityText(Statement, 0));
         if (!Id.IsValid())
         {
             OutError = TEXT("Stored package list contains an invalid ID.");
@@ -303,7 +333,9 @@ bool FOGSQLiteWorldStore::UpsertPackageDependency(
         "INSERT INTO package_dependencies(package_id, dependency_package_id, minimum_version) "
         "VALUES(?, ?, ?) "
         "ON CONFLICT(package_id, dependency_package_id) DO UPDATE SET "
-        "minimum_version = excluded.minimum_version;";
+        "minimum_version = excluded.minimum_version "
+        "WHERE typeof(package_dependencies.minimum_version) = 'integer' "
+        "AND package_dependencies.minimum_version BETWEEN 1 AND 2147483647;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -321,8 +353,11 @@ bool FOGSQLiteWorldStore::UpsertPackageDependency(
     {
         OutError = LastError(TEXT("Upsert package dependency"));
     }
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bAccepted)
+        OutError = TEXT("A retained package edge has an inexact minimum revision; no replacement was made.");
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
 }
 
 bool FOGSQLiteWorldStore::ClearPackageDependencies(const FOGContentId& Id,FString& Error)
@@ -330,6 +365,10 @@ bool FOGSQLiteWorldStore::ClearPackageDependencies(const FOGContentId& Id,FStrin
     Error.Reset();
     if (!Id.IsValid() || !IsWriteTransactionActive())
     { Error=TEXT("Package dependency replacement requires a valid identity and an active installation transaction."); return false; }
+    // Validate before the first deletion. Never let a graph replacement launder
+    // an unreadable historical edge into a new apparently consistent revision.
+    TArray<FOGPackageDependencyRecord> Previous;
+    if (!ListPackageDependencies(Id,Previous,Error)) return false;
     sqlite3_stmt* Statement=nullptr;
     if (sqlite3_prepare_v2(Database,"DELETE FROM package_dependencies WHERE package_id=?;",-1,&Statement,nullptr)!=SQLITE_OK)
     { Error=LastError(TEXT("Prepare package dependency replacement")); return false; }
@@ -395,10 +434,10 @@ bool FOGSQLiteWorldStore::ListPackageDependencies(
         }
         FOGPackageDependencyRecord Row;
         Row.PackageId = PackageId;
-        Row.DependencyPackageId = FOGContentId(P14Text(Statement, 0));
+        Row.DependencyPackageId = FOGContentId(P14IdentityText(Statement, 0));
         Row.MinimumVersion = sqlite3_column_int(Statement, 1);
 
-        if (!Row.DependencyPackageId.IsValid() || Row.MinimumVersion <= 0)
+        if (!Row.DependencyPackageId.IsValid() || Row.DependencyPackageId == PackageId || Row.MinimumVersion <= 0)
         {
             OutError = TEXT("Stored package dependency is invalid.");
             sqlite3_finalize(Statement);
@@ -481,9 +520,13 @@ bool FOGSQLiteWorldStore::UpsertReport(
         "payload_json = excluded.payload_json "
         "WHERE reports.owner_entity_id = excluded.owner_entity_id "
         "AND reports.source_world_event_id IS excluded.source_world_event_id "
+        "AND typeof(reports.priority) = 'integer' AND reports.priority BETWEEN -2147483648 AND 2147483647 "
+        "AND typeof(reports.created_world_tick) = 'integer' "
         "AND reports.created_world_tick = excluded.created_world_tick "
         "AND (reports.acknowledged_world_tick IS NULL OR "
-        "(excluded.acknowledged_world_tick IS NOT NULL AND "
+        "(typeof(reports.acknowledged_world_tick) = 'integer' "
+        "AND reports.acknowledged_world_tick >= reports.created_world_tick "
+        "AND excluded.acknowledged_world_tick IS NOT NULL AND "
         "excluded.acknowledged_world_tick >= reports.acknowledged_world_tick));";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
@@ -504,7 +547,7 @@ bool FOGSQLiteWorldStore::UpsertReport(
 
     const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
     const FString SqlError = !bSucceeded ? LastError(TEXT("Upsert report")) :
-        (!bAccepted ? TEXT("Report recipient, source and creation chronology are immutable; acknowledgement cannot regress.") : TEXT(""));
+        (!bAccepted ? TEXT("Report recipient, source or exact priority/chronology is invalid, changed or regressed.") : TEXT(""));
     sqlite3_finalize(Statement);
 
     if (!bAccepted)
@@ -537,8 +580,10 @@ bool FOGSQLiteWorldStore::TryReadReport(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT owner_entity_id, source_world_event_id, category, priority, created_world_tick, "
-        "acknowledged_world_tick, payload_json FROM reports WHERE report_entity_id = ?;";
+        "SELECT r.owner_entity_id, r.source_world_event_id, r.category, r.priority, r.created_world_tick, "
+        "r.acknowledged_world_tick, r.payload_json, e.world_tick "
+        "FROM reports r LEFT JOIN world_events e ON e.event_id = r.source_world_event_id "
+        "WHERE r.report_entity_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -556,13 +601,30 @@ bool FOGSQLiteWorldStore::TryReadReport(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
-        bOutFound = true;
+        if (!OGSQLiteExactInteger::InRange(Statement, 3, MIN_int32, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement, 4, 0, MAX_int64))
+        {
+            OutError = TEXT("Stored Report priority or creation tick is not an exact canonical integer.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        const int64 Created = sqlite3_column_int64(Statement, 4);
+        const bool bHasSource = sqlite3_column_type(Statement, 1) != SQLITE_NULL;
+        const FOGEntityId Source = P14Entity(P14IdentityText(Statement, 1));
+        if ((bHasSource && (!Source.IsValid() || !OGSQLiteExactInteger::InRange(Statement, 7, 0, Created))) ||
+            (sqlite3_column_type(Statement, 5) != SQLITE_NULL &&
+             !OGSQLiteExactInteger::InRange(Statement, 5, Created, MAX_int64)))
+        {
+            OutError = TEXT("Stored Report source evidence or acknowledgement has invalid chronology.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
         OutReport.ReportId = ReportId;
-        OutReport.OwnerEntityId = P14Entity(P14Text(Statement, 0));
-        OutReport.SourceWorldEventId = P14Entity(P14Text(Statement, 1));
+        OutReport.OwnerEntityId = P14Entity(P14IdentityText(Statement, 0));
+        OutReport.SourceWorldEventId = Source;
         OutReport.Category = FName(*P14Text(Statement, 2));
         OutReport.Priority = sqlite3_column_int(Statement, 3);
-        OutReport.CreatedWorldTick = sqlite3_column_int64(Statement, 4);
+        OutReport.CreatedWorldTick = Created;
         if (sqlite3_column_type(Statement, 5) != SQLITE_NULL)
         {
             OutReport.bAcknowledged = true;
@@ -573,9 +635,11 @@ bool FOGSQLiteWorldStore::TryReadReport(
         if (!OutReport.OwnerEntityId.IsValid() || OutReport.Category.IsNone())
         {
             OutError = TEXT("Stored Report is invalid.");
+            OutReport = FOGReportRecord();
             sqlite3_finalize(Statement);
             return false;
         }
+        bOutFound = true;
     }
     else if (Step != SQLITE_DONE)
     {
@@ -605,7 +669,7 @@ bool FOGSQLiteWorldStore::ListReportsByOwner(
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
         "SELECT report_entity_id FROM reports WHERE owner_entity_id = ? "
-        "ORDER BY acknowledged_world_tick IS NULL DESC, priority DESC, created_world_tick DESC;";
+        "ORDER BY acknowledged_world_tick IS NULL DESC, priority DESC, created_world_tick DESC, report_entity_id ASC;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -632,7 +696,7 @@ bool FOGSQLiteWorldStore::ListReportsByOwner(
             return false;
         }
 
-        const FOGEntityId Id = P14Entity(P14Text(Statement, 0));
+        const FOGEntityId Id = P14Entity(P14IdentityText(Statement, 0));
         if (!Id.IsValid())
         {
             OutError = TEXT("Stored report list contains an invalid ID.");
@@ -647,9 +711,9 @@ bool FOGSQLiteWorldStore::ListReportsByOwner(
     {
         bool bFound = false;
         FOGReportRecord Report;
-        if (!TryReadReport(Id, bFound, Report, OutError) || !bFound)
+        if (!TryReadReport(Id, bFound, Report, OutError) || !bFound || Report.OwnerEntityId != OwnerId)
         {
-            if (OutError.IsEmpty()) OutError = TEXT("Report disappeared during list read.");
+            if (OutError.IsEmpty()) OutError = TEXT("Report disappeared or changed owner during list read.");
             OutReports.Reset();
             return false;
         }
@@ -687,7 +751,7 @@ bool FOGSQLiteWorldStore::ListUnreadReportsByOwner(const FOGEntityId& Owner, int
     TArray<FOGEntityId> Ids;
     int32 Step;
     while ((Step = sqlite3_step(Statement)) == SQLITE_ROW)
-        Ids.Add(P14Entity(P14Text(Statement, 0)));
+        Ids.Add(P14Entity(P14IdentityText(Statement, 0)));
     sqlite3_finalize(Statement);
     if (Step != SQLITE_DONE)
     {
@@ -698,9 +762,10 @@ bool FOGSQLiteWorldStore::ListUnreadReportsByOwner(const FOGEntityId& Owner, int
     {
         bool bFound = false;
         FOGReportRecord Report;
-        if (!Id.IsValid() || !TryReadReport(Id, bFound, Report, Error) || !bFound)
+        if (!Id.IsValid() || !TryReadReport(Id, bFound, Report, Error) || !bFound ||
+            Report.OwnerEntityId != Owner || Report.bAcknowledged || Report.Priority < MinimumPriority)
         {
-            if (Error.IsEmpty()) Error = TEXT("An unread report became unavailable.");
+            if (Error.IsEmpty()) Error = TEXT("An unread report changed eligibility or became unavailable.");
             Out.Reset();
             return false;
         }
@@ -914,6 +979,9 @@ bool FOGSQLiteWorldStore::UpsertManifestationManagementMetadata(
         "locked_state = excluded.locked_state, updated_world_tick = excluded.updated_world_tick, "
         "state_json = excluded.state_json "
         "WHERE typeof(manifestation_management_metadata.updated_world_tick) = 'integer' "
+        "AND typeof(manifestation_management_metadata.favorite) = 'integer' AND manifestation_management_metadata.favorite IN (0,1) "
+        "AND typeof(manifestation_management_metadata.protected_state) = 'integer' AND manifestation_management_metadata.protected_state IN (0,1) "
+        "AND typeof(manifestation_management_metadata.locked_state) = 'integer' AND manifestation_management_metadata.locked_state IN (0,1) "
         "AND manifestation_management_metadata.updated_world_tick BETWEEN 0 AND excluded.updated_world_tick;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
@@ -938,7 +1006,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationManagementMetadata(
     const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
     if (bSucceeded && !bAccepted)
     {
-        OutError = TEXT("Manifestation management metadata update predates retained state or its tick is invalid.");
+        OutError = TEXT("Manifestation management update predates retained state or its existing flags or tick are invalid.");
     }
     sqlite3_finalize(Statement);
     return bAccepted;
@@ -981,10 +1049,12 @@ bool FOGSQLiteWorldStore::TryReadManifestationManagementMetadata(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
-        if (sqlite3_column_type(Statement, 3) != SQLITE_INTEGER ||
-            sqlite3_column_int64(Statement, 3) < 0)
+        if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 1, 0, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 2, 0, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, MAX_int64))
         {
-            OutError = TEXT("Manifestation management metadata contains an invalid canonical tick.");
+            OutError = TEXT("Manifestation management metadata contains invalid guard flags or an invalid canonical tick.");
             sqlite3_finalize(Statement);
             return false;
         }
@@ -1031,7 +1101,11 @@ bool FOGSQLiteWorldStore::UpsertManifestationContextSelection(
         "ON CONFLICT(owner_entity_id, context_content_id) DO UPDATE SET "
         "manifestation_entity_id = excluded.manifestation_entity_id, "
         "updated_world_tick = excluded.updated_world_tick, state_json = excluded.state_json "
-        "WHERE excluded.updated_world_tick >= manifestation_context_selection.updated_world_tick;";
+        "WHERE typeof(manifestation_context_selection.updated_world_tick) = 'integer' "
+        "AND manifestation_context_selection.updated_world_tick BETWEEN 0 AND excluded.updated_world_tick "
+        "AND EXISTS (SELECT 1 FROM character_manifestations old "
+        "WHERE old.manifestation_entity_id = manifestation_context_selection.manifestation_entity_id "
+        "AND old.owning_ruler_entity_id = manifestation_context_selection.owner_entity_id);";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -1054,7 +1128,7 @@ bool FOGSQLiteWorldStore::UpsertManifestationContextSelection(
     const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
     if (bSucceeded && !bAccepted)
     {
-        OutError = TEXT("Manifestation context selection does not belong to this owner or is older than its saved selection.");
+        OutError = TEXT("Manifestation context selection has mismatched ownership, a malformed tick or a newer saved selection.");
     }
     sqlite3_finalize(Statement);
     return bAccepted;
@@ -1079,8 +1153,10 @@ bool FOGSQLiteWorldStore::TryReadManifestationContextSelection(
 
     sqlite3_stmt* Statement = nullptr;
     const char* Sql =
-        "SELECT manifestation_entity_id, updated_world_tick, state_json "
-        "FROM manifestation_context_selection WHERE owner_entity_id = ? AND context_content_id = ?;";
+        "SELECT s.manifestation_entity_id, s.updated_world_tick, s.state_json, m.owning_ruler_entity_id "
+        "FROM manifestation_context_selection s LEFT JOIN character_manifestations m "
+        "ON m.manifestation_entity_id = s.manifestation_entity_id "
+        "WHERE s.owner_entity_id = ? AND s.context_content_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -1099,19 +1175,20 @@ bool FOGSQLiteWorldStore::TryReadManifestationContextSelection(
     const int32 Step = sqlite3_step(Statement);
     if (Step == SQLITE_ROW)
     {
-        bOutFound = true;
-        OutSelection.OwnerEntityId = OwnerId;
-        OutSelection.ContextId = ContextId;
-        OutSelection.ManifestationId = P14Entity(P14Text(Statement, 0));
-        OutSelection.UpdatedWorldTick = sqlite3_column_int64(Statement, 1);
-        OutSelection.StateJson = P14Text(Statement, 2);
-
-        if (!OutSelection.ManifestationId.IsValid())
+        const FOGEntityId Selected = P14Entity(P14IdentityText(Statement, 0));
+        if (!Selected.IsValid() || P14Entity(P14IdentityText(Statement, 3)) != OwnerId ||
+            !OGSQLiteExactInteger::InRange(Statement, 1, 0, MAX_int64))
         {
-            OutError = TEXT("Stored Manifestation context selection is invalid.");
+            OutError = TEXT("Stored Manifestation context selection has invalid identity, ownership or chronology.");
             sqlite3_finalize(Statement);
             return false;
         }
+        bOutFound = true;
+        OutSelection.OwnerEntityId = OwnerId;
+        OutSelection.ContextId = ContextId;
+        OutSelection.ManifestationId = Selected;
+        OutSelection.UpdatedWorldTick = sqlite3_column_int64(Statement, 1);
+        OutSelection.StateJson = P14Text(Statement, 2);
     }
     else if (Step != SQLITE_DONE)
     {
@@ -1142,7 +1219,12 @@ bool FOGSQLiteWorldStore::ValidatePackagesReportsManagementMigration0014(
     int32 InvalidPackages = 0;
     if (!ReadP14Count(
             Database,
-            "SELECT COUNT(*) FROM content_packages WHERE version <= 0 "
+            "SELECT COUNT(*) FROM content_packages "
+            "WHERE typeof(version) <> 'integer' OR version NOT BETWEEN 1 AND 2147483647 "
+            "OR typeof(installed) <> 'integer' OR installed NOT IN (0,1) "
+            "OR typeof(validated) <> 'integer' OR validated NOT IN (0,1) "
+            "OR typeof(activated) <> 'integer' OR activated NOT IN (0,1) "
+            "OR content_hash = '' "
             "OR category = '' OR storage_class = '' OR sealed_state = '' OR download_state = '';",
             InvalidPackages,
             OutError))
@@ -1159,7 +1241,8 @@ bool FOGSQLiteWorldStore::ValidatePackagesReportsManagementMigration0014(
     if (!ReadP14Count(
             Database,
             "SELECT COUNT(*) FROM package_dependencies "
-            "WHERE package_id = dependency_package_id OR minimum_version <= 0;",
+            "WHERE package_id = dependency_package_id OR typeof(minimum_version) <> 'integer' "
+            "OR minimum_version NOT BETWEEN 1 AND 2147483647;",
             InvalidDependencies,
             OutError))
     {
@@ -1242,8 +1325,14 @@ bool FOGSQLiteWorldStore::ValidatePackagesReportsManagementMigration0014(
     int32 InvalidReports = 0;
     if (!ReadP14Count(
             Database,
-            "SELECT COUNT(*) FROM reports WHERE category = '' OR created_world_tick < 0 "
-            "OR (acknowledged_world_tick IS NOT NULL AND acknowledged_world_tick < created_world_tick);",
+            "SELECT COUNT(*) FROM reports r "
+            "LEFT JOIN world_events e ON e.event_id = r.source_world_event_id "
+            "WHERE r.category = '' OR typeof(r.priority) <> 'integer' OR r.priority NOT BETWEEN -2147483648 AND 2147483647 "
+            "OR typeof(r.created_world_tick) <> 'integer' OR r.created_world_tick < 0 "
+            "OR (r.source_world_event_id IS NOT NULL AND "
+            "(typeof(e.world_tick) <> 'integer' OR e.world_tick NOT BETWEEN 0 AND r.created_world_tick)) "
+            "OR (r.acknowledged_world_tick IS NOT NULL AND "
+            "(typeof(r.acknowledged_world_tick) <> 'integer' OR r.acknowledged_world_tick < r.created_world_tick));",
             InvalidReports,
             OutError))
     {
@@ -1251,7 +1340,7 @@ bool FOGSQLiteWorldStore::ValidatePackagesReportsManagementMigration0014(
     }
     if (InvalidReports != 0)
     {
-        OutError = FString::Printf(TEXT("Migration 0014 produced %d invalid Reports."), InvalidReports);
+        OutError = FString::Printf(TEXT("Migration 0014 found %d Reports with invalid category, priority, source or chronology."), InvalidReports);
         return false;
     }
 
@@ -1259,7 +1348,10 @@ bool FOGSQLiteWorldStore::ValidatePackagesReportsManagementMigration0014(
     if (!ReadP14Count(
             Database,
             "SELECT COUNT(*) FROM manifestation_management_metadata "
-            "WHERE favorite NOT IN (0,1) OR protected_state NOT IN (0,1) OR locked_state NOT IN (0,1);",
+            "WHERE typeof(favorite) <> 'integer' OR favorite NOT IN (0,1) "
+            "OR typeof(protected_state) <> 'integer' OR protected_state NOT IN (0,1) "
+            "OR typeof(locked_state) <> 'integer' OR locked_state NOT IN (0,1) "
+            "OR typeof(updated_world_tick) <> 'integer' OR updated_world_tick < 0;",
             InvalidManagement,
             OutError))
     {
@@ -1276,9 +1368,10 @@ bool FOGSQLiteWorldStore::ValidatePackagesReportsManagementMigration0014(
             Database,
             "SELECT COUNT(*) "
             "FROM manifestation_context_selection s "
-            "JOIN character_manifestations m "
+            "LEFT JOIN character_manifestations m "
             "ON m.manifestation_entity_id = s.manifestation_entity_id "
-            "WHERE s.owner_entity_id <> m.owning_ruler_entity_id;",
+            "WHERE s.owner_entity_id IS NOT m.owning_ruler_entity_id "
+            "OR typeof(s.updated_world_tick) <> 'integer' OR s.updated_world_tick < 0;",
             InvalidContextSelections,
             OutError))
     {
@@ -1287,7 +1380,7 @@ bool FOGSQLiteWorldStore::ValidatePackagesReportsManagementMigration0014(
     if (InvalidContextSelections != 0)
     {
         OutError = FString::Printf(
-            TEXT("Migration 0014 contains %d cross-owner Manifestation context selections."),
+            TEXT("Migration 0014 found %d Manifestation selections with invalid ownership or chronology."),
             InvalidContextSelections);
         return false;
     }

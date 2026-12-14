@@ -1048,6 +1048,49 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     return true;
 }
 
+bool UOGCharacterAppearanceComponent::ReadPublishedCameraBounds(FBox& Out) const
+{
+    Out=FBox(ForceInit);
+    if (!IsInGameThread() || !IsValid(this) || !IsRegistered() || bInstalling || bRefreshing || bReleasing ||
+        bPrivacyWithheld || bCanonicalWithheld || bRefreshRequested || (!bOwnedBound && !bPreviewInitialized) ||
+        !ActiveDefinitionLease) return false;
+    // The physical mount witness is a callback. Retain neither an actor nor
+    // a pointer into the part array across a possible withdrawal.
+    const uint64 Before=PublicationSerial;
+    FString Error;
+    if (!ActiveDefinitionLease->ValidateResidency(Error) || Before!=PublicationSerial || bReleasing ||
+        bCanonicalWithheld || bPrivacyWithheld || bRefreshRequested) return false;
+    const auto* Owner=GetOwner();
+    const auto* Parent=ActiveAttachmentParent.Get();
+    const auto* Motion=ActiveMotionController.Get();
+    if (!IsValid(Owner) || Owner->IsActorBeingDestroyed() || Owner->IsHidden() || !Parent ||
+        !Parent->IsRegistered() || Parent->GetOwner()!=Owner ||
+        !IsValid(ActiveDefinition.Get()) || !IsValid(Motion) || !Motion->IsRegistered() ||
+        Motion->GetOwner()!=Owner || Motion->bAppearanceRetired || Motion->GetNativeParts()!=ActiveParts ||
+        ActiveParts.IsEmpty() || ActiveParts.Num()!=ActiveWardrobeContract.ExpectedPartCount ||
+        ActiveParts.Num()!=ActiveWardrobeContract.Parts.Num() || ActiveWardrobeContract.WardrobeId!=RenderedWardrobe ||
+        (bOwnedBound && (!BoundCore.IsValid() || ActiveDefinition->IdentityId!=OwnedBinding.Identity ||
+            ActiveDefinition->VersionId!=OwnedBinding.Version))) return false;
+    FBox Visible(ForceInit);
+    for (int32 I=0;I<ActiveParts.Num();++I)
+    {
+        const auto* Part=ActiveParts[I].Get();
+        const auto& Source=ActiveWardrobeContract.Parts[I];
+        if (!IsValid(Part) || Part->GetOwner()!=Owner || !Part->IsRegistered() ||
+            Part->GetWorld()!=Owner->GetWorld() || !Part->IsAttachedTo(Parent) ||
+            !Part->GetComponentTransform().IsValid() || !IsValid(Part->GetSkeletalMeshAsset()) ||
+            Part->GetSkeletalMeshAsset()!=Source.Mesh.Get()) return false;
+        if (!Part->IsVisible() || Part->bHiddenInGame) continue;
+        const auto& Bounds=Part->Bounds;
+        if (!Bounds.Origin.IsFinite() || !Bounds.BoxExtent.IsFinite() || Bounds.BoxExtent.GetMin()<0. ||
+            Bounds.BoxExtent.GetMax()<=0. || !FMath::IsFinite(Bounds.SphereRadius) || Bounds.SphereRadius<=0.) return false;
+        Visible+=Bounds.GetBox();
+    }
+    if (!Visible.IsValid || !Visible.Min.IsFinite() || !Visible.Max.IsFinite() || Before!=PublicationSerial) return false;
+    Out=Visible;
+    return true;
+}
+
 bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
 {
     if (bPrivacyWithheld || bCanonicalWithheld || bReleasing) return false;

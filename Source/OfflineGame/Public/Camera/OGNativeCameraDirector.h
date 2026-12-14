@@ -38,6 +38,11 @@ struct OFFLINEGAME_API FOGNativeCameraProfile
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float BlendInSeconds=.25f;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float BlendOutSeconds=.20f;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float CollisionProbeRadius=8.f;
+    /** Kept clear on both sides of the actual camera gate, as a fraction of its size. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float HorizontalInset=.025f;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float VerticalInset=.04f;
+    /** Disable for authored cuts which cannot truthfully be viewed from another side. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAllowObstructionReframe=true;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRelativeToFirstSubject=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bRespectReducedMotion=true;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bYieldToManualLook=true;
@@ -53,7 +58,8 @@ struct OFFLINEGAME_API FOGNativeCameraFraming
     static bool FitBounds(const FBox& Bounds,const FVector& Focus,const FRotator& Rotation,
         double HorizontalFov,double Aspect,double& Distance,double& OrthoWidth);
     static bool Frame(UWorld& World,const TArray<AActor*>& Subjects,const FMinimalViewInfo& Base,
-        const FOGNativeCameraProfile& Profile,double SourceSeconds,FMinimalViewInfo& Out,FString& Error);
+        const FOGNativeCameraProfile& Profile,double SourceSeconds,FMinimalViewInfo& Out,FString& Error,
+        int32* RetainedPlacement=nullptr);
 };
 
 /** Installed on a real local PlayerCameraManager. The ordinary camera remains
@@ -117,6 +123,9 @@ private:
         FMinimalViewInfo LastOutput,BlendFrom;
         float BlendElapsed=0,BlendOutSeconds=0;
         bool bHasOutput=false,bReturning=false;
+        int32 Placement=0;
+        float ProbeRadius=0.f;
+        TArray<TWeakObjectPtr<AActor>> Subjects;
         bool bYieldToManualLook=false,bRespectReducedMotion=false;
         FRotator ControlRotation=FRotator::ZeroRotator;
         TWeakObjectPtr<APawn> Pawn;

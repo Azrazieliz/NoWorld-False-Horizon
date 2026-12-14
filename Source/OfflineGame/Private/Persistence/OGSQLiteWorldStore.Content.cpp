@@ -52,7 +52,9 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestationRow(
         !Manifestation.OwningRulerId.IsValid() ||
         !Manifestation.IdentityId.IsValid() ||
         !Manifestation.ActiveVersionId.IsValid() ||
-        Manifestation.Level < 1 || Manifestation.AcquisitionOrdinal < 0)
+        Manifestation.Level < 1 || Manifestation.AcquisitionOrdinal < 0 ||
+        Manifestation.AcquisitionWorldTick < 0 ||
+        (Manifestation.WorldModeAnchorTerritoryId.IsValid() && Manifestation.WorldModeAnchorTick < 0))
     {
         OutError = TEXT("Character Manifestation contains invalid identity/ownership/progression data.");
         return false;
@@ -149,7 +151,8 @@ bool FOGSQLiteWorldStore::UpsertCharacterManifestationRow(
         "origin_pull_event_id = excluded.origin_pull_event_id, "
         "lifecycle_state = excluded.lifecycle_state, "
         "build_label = excluded.build_label "
-        "WHERE character_manifestations.world_mode_anchor_territory_id IS excluded.world_mode_anchor_territory_id "
+        "WHERE typeof(character_manifestations.level)='integer' AND character_manifestations.level BETWEEN 1 AND 2147483647 "
+        "AND character_manifestations.world_mode_anchor_territory_id IS excluded.world_mode_anchor_territory_id "
         "AND character_manifestations.world_mode_anchor_tick IS excluded.world_mode_anchor_tick "
         "AND (lower(character_manifestations.lifecycle_state) <> 'converged' "
         "OR lower(excluded.lifecycle_state) = 'converged') "
@@ -280,13 +283,15 @@ bool FOGSQLiteWorldStore::TryReadCharacterManifestation(
     if (StepResult == SQLITE_ROW)
     {
         // Every roster and acquisition consumer reuses this canonical decoder.
-        // SQLite affinity alone must not round or synthesize a chronology.
-        if (!OGSQLiteExactInteger::InRange(Statement, 6, 0, MAX_int64) ||
+        // Validate the full-width value before sqlite3_column_int can narrow
+        // an invalid saved Level into an apparently valid character.
+        if (!OGSQLiteExactInteger::InRange(Statement, 3, 1, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement, 6, 0, MAX_int64) ||
             !OGSQLiteExactInteger::InRange(Statement, 7, 0, MAX_int64) ||
             (sqlite3_column_type(Statement, 10) != SQLITE_NULL &&
                 !OGSQLiteExactInteger::InRange(Statement, 10, 0, MAX_int64)))
         {
-            OutError = TEXT("Stored Manifestation acquisition, order or first-anchor chronology is not exact.");
+            OutError = TEXT("Stored Manifestation Level, acquisition, order or first-anchor chronology is not exact.");
             sqlite3_finalize(Statement);
             return false;
         }
@@ -389,7 +394,11 @@ bool FOGSQLiteWorldStore::UpsertContentPackage(
         "content_hash = excluded.content_hash, "
         "installed = excluded.installed, "
         "validated = excluded.validated, "
-        "manifest_json = excluded.manifest_json;";
+        "manifest_json = excluded.manifest_json "
+        "WHERE typeof(content_packages.version) = 'integer' AND content_packages.version BETWEEN 1 AND 2147483647 "
+        "AND typeof(content_packages.installed) = 'integer' AND content_packages.installed IN (0,1) "
+        "AND typeof(content_packages.validated) = 'integer' AND content_packages.validated IN (0,1) "
+        "AND typeof(content_packages.activated) = 'integer' AND content_packages.activated IN (0,1);";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -413,9 +422,11 @@ bool FOGSQLiteWorldStore::UpsertContentPackage(
     {
         OutError = LastError(TEXT("Upsert content package"));
     }
-
+    const bool bAccepted = bSucceeded && sqlite3_changes(Database) == 1;
+    if (bSucceeded && !bAccepted)
+        OutError = TEXT("Content package update refused: retained revision or lifecycle flags are malformed.");
     sqlite3_finalize(Statement);
-    return bSucceeded;
+    return bAccepted;
 }
 
 bool FOGSQLiteWorldStore::SetContentPackageActivated(
@@ -432,10 +443,13 @@ bool FOGSQLiteWorldStore::SetContentPackageActivated(
     }
 
     sqlite3_stmt* Statement = nullptr;
-    const char* Sql = bActivated
-        ? "UPDATE content_packages SET activated = 1 "
-          "WHERE package_id = ? AND installed = 1 AND validated = 1 AND download_state = 'installed' COLLATE NOCASE;"
-        : "UPDATE content_packages SET activated = 0 WHERE package_id = ?;";
+    const char* Sql =
+        "UPDATE content_packages SET activated = ?2 WHERE package_id = ?1 "
+        "AND typeof(version) = 'integer' AND version BETWEEN 1 AND 2147483647 "
+        "AND typeof(installed) = 'integer' AND installed IN (0,1) "
+        "AND typeof(validated) = 'integer' AND validated IN (0,1) "
+        "AND typeof(activated) = 'integer' AND activated IN (0,1) "
+        "AND (?2 = 0 OR (installed = 1 AND validated = 1 AND download_state = 'installed' COLLATE NOCASE));";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -443,7 +457,8 @@ bool FOGSQLiteWorldStore::SetContentPackageActivated(
         return false;
     }
 
-    const bool bBound = BindStoreText(Statement, 1, PackageId.ToString());
+    const bool bBound = BindStoreText(Statement, 1, PackageId.ToString()) &&
+        sqlite3_bind_int(Statement, 2, bActivated ? 1 : 0) == SQLITE_OK;
     const bool bStepped = bBound && sqlite3_step(Statement) == SQLITE_DONE;
     const int32 ChangedRows = bStepped ? sqlite3_changes(Database) : 0;
 
@@ -459,8 +474,8 @@ bool FOGSQLiteWorldStore::SetContentPackageActivated(
     if (ChangedRows == 0)
     {
         OutError = bActivated
-            ? TEXT("Package is unknown or has not been fully downloaded, installed and validated.")
-            : TEXT("Package is unknown.");
+            ? TEXT("Package is unknown, malformed or not fully downloaded, installed and validated.")
+            : TEXT("Package is unknown or its retained evidence is malformed.");
         return false;
     }
 
@@ -484,7 +499,8 @@ bool FOGSQLiteWorldStore::IsContentPackageActivated(
     }
 
     sqlite3_stmt* Statement = nullptr;
-    const char* Sql = "SELECT activated FROM content_packages WHERE package_id = ?;";
+    const char* Sql = "SELECT activated, version, installed, validated, lower(download_state) = 'installed' "
+        "FROM content_packages WHERE package_id = ?;";
 
     if (sqlite3_prepare_v2(Database, Sql, -1, &Statement, nullptr) != SQLITE_OK)
     {
@@ -502,9 +518,14 @@ bool FOGSQLiteWorldStore::IsContentPackageActivated(
     const int32 StepResult = sqlite3_step(Statement);
     if (StepResult == SQLITE_ROW)
     {
-        if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, 1))
+        if (!OGSQLiteExactInteger::InRange(Statement, 0, 0, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 1, 1, MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement, 2, 0, 1) ||
+            !OGSQLiteExactInteger::InRange(Statement, 3, 0, 1) ||
+            (sqlite3_column_int(Statement, 0) != 0 &&
+                (!sqlite3_column_int(Statement, 2) || !sqlite3_column_int(Statement, 3) || !sqlite3_column_int(Statement, 4))))
         {
-            OutError = TEXT("Stored package activation is not a canonical boolean.");
+            OutError = TEXT("Stored package activation has invalid revision, flags or install readiness.");
             sqlite3_finalize(Statement);
             return false;
         }

@@ -1,6 +1,7 @@
 #include "Camera/OGNativeCameraDirector.h"
 
 #include "Camera/PlayerCameraManager.h"
+#include "Characters/OGCharacterAppearanceComponent.h"
 #include "Components/MeshComponent.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Engine/GameInstance.h"
@@ -24,6 +25,47 @@ bool ChangedLook(const APlayerController& Controller,const FRotator& Original)
     const FRotator Delta=(Controller.GetControlRotation()-Original).GetNormalized();
     return Delta.ContainsNaN() || FMath::Abs(Delta.Yaw)>.5f || FMath::Abs(Delta.Pitch)>.5f;
 }
+bool ClearCameraPath(UWorld& World,const FVector& A,const FVector& B,float Radius,
+    const TArray<TWeakObjectPtr<AActor>>& Subjects)
+{
+    if (!A.IsFinite() || !B.IsFinite()) return false;
+    if (Radius<=0 || A.Equals(B,.01)) return true;
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(NoWorldCameraBlend),false);
+    for (const auto& Weak:Subjects)
+    {
+        auto* Subject=Weak.Get();
+        if (!Subject || Subject->GetWorld()!=&World || Subject->IsHidden()) return false;
+        Query.AddIgnoredActor(Subject);
+    }
+    return !World.SweepTestByChannel(A,B,FQuat::Identity,ECC_Camera,FCollisionShape::MakeSphere(Radius),Query);
+}
+
+bool ReadFramingBody(AActor& Subject,FBox& Body)
+{
+    Body=FBox(ForceInit);
+    if (Subject.IsHidden()) return false;
+    if (const auto* Appearance=Subject.FindComponentByClass<UOGCharacterAppearanceComponent>();
+        Appearance && (Appearance->IsOwnedManifestationBound() || Appearance->GetActiveDefinition()))
+    {
+        // A reconstitution can have old, pending and current parts on one actor.
+        // Never substitute a hidden staging mesh, capsule or unrelated attachment.
+        return Appearance->ReadPublishedCameraBounds(Body) && Body.IsValid &&
+            Body.Min.IsFinite() && Body.Max.IsFinite() && !Body.GetExtent().IsNearlyZero();
+    }
+    TInlineComponentArray<UMeshComponent*> Parts; Subject.GetComponents(Parts);
+    for (const auto* Part:Parts)
+        if (IsValid(Part) && Part->IsRegistered() && Part->IsVisible() && !Part->bHiddenInGame &&
+            Part->Bounds.Origin.IsFinite() && Part->Bounds.BoxExtent.IsFinite() && !Part->Bounds.BoxExtent.IsNearlyZero())
+            Body+=Part->Bounds.GetBox();
+    if (!Body.IsValid && Parts.IsEmpty())
+    {
+        FVector Origin,Extent;
+        Subject.GetActorBounds(true,Origin,Extent,false);
+        if (Origin.IsFinite() && Extent.IsFinite() && !Extent.IsNearlyZero()) Body=FBox(Origin-Extent,Origin+Extent);
+    }
+    return Body.IsValid && Body.Min.IsFinite() && Body.Max.IsFinite();
+}
+
 FMinimalViewInfo BlendView(const FMinimalViewInfo& From,const FMinimalViewInfo& To,float Alpha)
 {
     FMinimalViewInfo Result=To;
@@ -40,8 +82,9 @@ bool FOGNativeCameraProfile::Validate(FString& Error) const
 {
     Error.Reset();
     if (Keys.IsEmpty() || !FiniteNonnegative(BlendInSeconds) || !FiniteNonnegative(BlendOutSeconds) ||
-        !FiniteNonnegative(CollisionProbeRadius))
-    { Error=TEXT("Camera framing requires source keys and finite nonnegative blending/collision settings."); return false; }
+        !FiniteNonnegative(CollisionProbeRadius) || !FiniteNonnegative(HorizontalInset) || HorizontalInset>=.5f ||
+        !FiniteNonnegative(VerticalInset) || VerticalInset>=.5f)
+    { Error=TEXT("Camera framing requires source keys, finite blending and collision settings, and a nonempty safe gate."); return false; }
     float Previous=-1.f;
     for (const auto& Key:Keys)
     {
@@ -102,76 +145,91 @@ bool FOGNativeCameraFraming::FitBounds(const FBox& Bounds,const FVector& Focus,c
 }
 
 bool FOGNativeCameraFraming::Frame(UWorld& World,const TArray<AActor*>& Subjects,const FMinimalViewInfo& Base,
-    const FOGNativeCameraProfile& Profile,double SourceSeconds,FMinimalViewInfo& Out,FString& Error)
+    const FOGNativeCameraProfile& Profile,double SourceSeconds,FMinimalViewInfo& Out,FString& Error,
+    int32* RetainedPlacement)
 {
     Out=Base; Error.Reset();
-    if (Subjects.IsEmpty() || !FMath::IsFinite(SourceSeconds) || SourceSeconds<0.f ||
-        Base.Location.ContainsNaN() || Base.Rotation.ContainsNaN()) return false;
+    if (Subjects.IsEmpty() || Profile.Keys.IsEmpty() || !FMath::IsFinite(SourceSeconds) || SourceSeconds<0 ||
+        !Base.Location.IsFinite() || Base.Rotation.ContainsNaN() || !FiniteNonnegative(Profile.CollisionProbeRadius)) return false;
     FBox Bounds(ForceInit);
-    AActor* First=nullptr;
+    TArray<FVector,TInlineAllocator<8>> Centers;
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(NoWorldCameraFrame),false);
     for (AActor* Subject:Subjects)
     {
-        if (!IsValid(Subject) || Subject->GetWorld()!=&World || Subject->IsHidden()) continue;
         FBox Body(ForceInit);
-        TInlineComponentArray<UMeshComponent*> Parts; Subject->GetComponents(Parts);
-        for (const auto* Part:Parts)
-            if (IsValid(Part) && Part->IsRegistered() && Part->IsVisible() && !Part->bHiddenInGame &&
-                !Part->Bounds.Origin.ContainsNaN() && !Part->Bounds.BoxExtent.ContainsNaN()) Body+=Part->Bounds.GetBox();
-        if (!Body.IsValid && Parts.IsEmpty())
-        {
-            FVector Origin,Extent;
-            Subject->GetActorBounds(true,Origin,Extent,true);
-            if (!Origin.ContainsNaN() && !Extent.ContainsNaN() && !Extent.IsNearlyZero()) Body=FBox(Origin-Extent,Origin+Extent);
-        }
-        if (Body.IsValid)
-        {
-            if (!First) First=Subject;
-            Bounds+=Body;
-        }
+        if (!IsValid(Subject) || Subject->GetWorld()!=&World || !ReadFramingBody(*Subject,Body))
+        { Error=TEXT("A required participant has no currently published visible body."); return false; }
+        Bounds+=Body; Centers.Add(Body.GetCenter());
+        Query.AddIgnoredActor(Subject);
     }
-    if (!Bounds.IsValid || !First)
-    { Error=TEXT("Camera subjects have no visible native geometry or physical bounds."); return false; }
     const auto Key=Profile.Sample(SourceSeconds);
     const double Radius=Bounds.GetExtent().Size();
-    if (!FMath::IsFinite(Radius) || Radius<=UE_SMALL_NUMBER)
-    { Error=TEXT("Camera subject geometry has no finite framing extent."); return false; }
     const FVector Focus=Bounds.GetCenter()+Bounds.GetExtent()*Key.TargetOffset;
-    const FRotator Basis=Profile.bRelativeToFirstSubject?First->GetActorRotation():Base.Rotation;
-    const FVector Direction=(Basis.Quaternion()*Key.Orbit.Quaternion()).GetForwardVector();
+    const FRotator Basis=Profile.bRelativeToFirstSubject?Subjects[0]->GetActorRotation():Base.Rotation;
     const double Aspect=FMath::IsFinite(Base.AspectRatio)&&Base.AspectRatio>UE_SMALL_NUMBER?Base.AspectRatio:1.f;
     const double Fov=Key.HorizontalFieldOfView>0.f?Key.HorizontalFieldOfView:Base.FOV;
-    if (!FMath::IsFinite(Fov) || Fov<=0.f || Fov>=179.f) return false;
-    FRotator FramingRotation=Direction.Rotation(); FramingRotation.Roll=Basis.Roll+Key.Orbit.Roll;
-    double FitDistance=0.0,FitWidth=0.0;
-    if (!FitBounds(Bounds,Focus,FramingRotation,Fov,Aspect,FitDistance,FitWidth)) return false;
-    const double Distance=Base.ProjectionMode==ECameraProjectionMode::Orthographic?
-        FMath::Max(Radius*2.0,FitDistance):FitDistance*Key.DistanceScale;
-    FVector Desired=Focus-Direction*Distance;
-    if (!Focus.IsFinite() || !Desired.IsFinite() || Direction.IsNearlyZero())
-    { Error=TEXT("The authored camera cannot frame the current World geometry."); return false; }
-    if (Profile.CollisionProbeRadius>0.f)
+    const double Horizontal=1.0-2.0*Profile.HorizontalInset,Vertical=1.0-2.0*Profile.VerticalInset;
+    if (!FMath::IsFinite(Fov) || Fov<=0 || Fov>=179 || !Focus.IsFinite() || !FMath::IsFinite(Radius) ||
+        Radius<=UE_SMALL_NUMBER || !FMath::IsFinite(Key.DistanceScale) || Key.DistanceScale<=0 ||
+        !FMath::IsFinite(Horizontal) || !FMath::IsFinite(Vertical) ||
+        Horizontal<=0 || Horizontal>1 || Vertical<=0 || Vertical>1) return false;
+    const double SafeFov=2.0*FMath::RadiansToDegrees(FMath::Atan(FMath::Tan(FMath::DegreesToRadians(Fov*.5))*Horizontal));
+    const double SafeAspect=Aspect*Horizontal/Vertical;
+    const FQuat Orientation=Basis.Quaternion()*Key.Orbit.Quaternion();
+    const FRotator Original=Orientation.Rotator();
+    if (Original.ContainsNaN()) return false;
+
+    // Prefer the last unobstructed side of this same shot. A wall grazing the
+    // opening orbit must not make a moving group flicker left/right each frame.
+    static constexpr double Offsets[][2]={{0,0},{-10,0},{-5,22},{-5,-22},{-14,43},{-14,-43},{-22,0}};
+    const int32 Count=Profile.bAllowObstructionReframe?UE_ARRAY_COUNT(Offsets):1;
+    const int32 Previous=RetainedPlacement && *RetainedPlacement>=0 && *RetainedPlacement<Count?*RetainedPlacement:0;
+    const bool bOrtho=Base.ProjectionMode==ECameraProjectionMode::Orthographic;
+    for (int32 Attempt=0;Attempt<Count;++Attempt)
     {
-        FCollisionQueryParams Query(SCENE_QUERY_STAT(NoWorldCameraFrame),false);
-        for (auto* Subject:Subjects) if (Subject) Query.AddIgnoredActor(Subject);
-        FHitResult Hit;
-        if (World.SweepSingleByChannel(Hit,Focus,Desired,FQuat::Identity,ECC_Camera,
-            FCollisionShape::MakeSphere(Profile.CollisionProbeRadius),Query))
+        const int32 Choice=Attempt==0?Previous:(Attempt<=Previous?Attempt-1:Attempt);
+        FRotator Angle=Original;
+        if (Choice)
         {
-            if (Hit.bStartPenetrating)
-            { Error=TEXT("The framing origin is inside blocking World geometry."); return false; }
-            Desired=Hit.Location+Hit.Normal*FMath::Max(1.f,Profile.CollisionProbeRadius*.1f);
+            Angle.Pitch=FMath::Clamp(Angle.Pitch+Offsets[Choice][0],-89.0,89.0);
+            Angle.Yaw+=Offsets[Choice][1];
         }
+        double FitDistance=0,FitWidth=0;
+        if (!FitBounds(Bounds,Focus,Angle,SafeFov,SafeAspect,FitDistance,FitWidth)) continue;
+        const double Width=FitWidth*Key.DistanceScale/Horizontal;
+        if (bOrtho && (!FMath::IsFinite(Width) || Width>MAX_flt || Width<=0)) continue;
+        const FVector Direction=Angle.Vector();
+        double Distance=bOrtho?FMath::Max(Radius*2.0,FitDistance):FitDistance*Key.DistanceScale;
+        FVector Desired=Focus-Direction*Distance;
+        if (!Desired.IsFinite() || Direction.IsNearlyZero()) continue;
+        if (Profile.CollisionProbeRadius>0.f)
+        {
+            FHitResult Hit;
+            if (World.SweepSingleByChannel(Hit,Focus,Desired,FQuat::Identity,ECC_Camera,
+                FCollisionShape::MakeSphere(Profile.CollisionProbeRadius),Query))
+            {
+                if (Hit.bStartPenetrating) break;
+                // Give up overscan, not a participant. A shorter lens distance
+                // than the fitted gate must find another side or yield the shot.
+                const double Available=Hit.Distance-FMath::Max(1.f,Profile.CollisionProbeRadius*.1f);
+                const double Required=bOrtho?Radius:FMath::Min(Distance,FitDistance);
+                if (!FMath::IsFinite(Available) || Available<Required) continue;
+                Desired=Focus-Direction*Available;
+            }
+            bool bBlocked=false;
+            for (const FVector& Center:Centers)
+                if (World.LineTraceTestByChannel(Desired,Center,ECC_Camera,Query))
+                { bBlocked=true; break; }
+            if (bBlocked) continue;
+        }
+        if (!Desired.IsFinite() || Desired.Equals(Focus,.01)) continue;
+        Out.Location=Desired; Out.Rotation=Angle; Out.FOV=static_cast<float>(Fov);
+        if (bOrtho) Out.OrthoWidth=static_cast<float>(Width);
+        if (RetainedPlacement) *RetainedPlacement=Choice;
+        return true;
     }
-    if (Desired.ContainsNaN() || (Focus-Desired).IsNearlyZero()) return false;
-    Out.Location=Desired; Out.Rotation=(Focus-Desired).Rotation(); Out.Rotation.Roll=Basis.Roll+Key.Orbit.Roll;
-    Out.FOV=static_cast<float>(Fov);
-    if (Base.ProjectionMode==ECameraProjectionMode::Orthographic)
-    {
-        const double Width=FitWidth*Key.DistanceScale;
-        if (!FMath::IsFinite(Width) || Width>MAX_flt) return false;
-        Out.OrthoWidth=static_cast<float>(Width);
-    }
-    return true;
+    Error=TEXT("No unobstructed camera gate contains the requested participants.");
+    return false;
 }
 
 UOGNativeCameraModifier::UOGNativeCameraModifier(const FObjectInitializer& Initializer):Super(Initializer)
@@ -262,7 +320,7 @@ bool UOGNativeCameraDirector::HasViewOwnership(const FRequest& Request) const
         !Request.ViewTarget.IsValid() || (bReducedMotion && Request.Profile.bRespectReducedMotion)) return false;
     if (Request.Profile.bYieldToManualLook && ChangedLook(*Controller,Request.ControlRotation)) return false;
     for (const auto& Subject:Request.Subjects)
-        if (!Subject.IsValid() || Subject->GetWorld()!=GetWorld()) return false;
+        if (!Subject.IsValid() || Subject->GetWorld()!=GetWorld() || Subject->IsHidden()) return false;
     FString Error;
     return !Request.Source || Request.Source->ValidateResidency(Error);
 }
@@ -339,7 +397,12 @@ void UOGNativeCameraDirector::Apply(APlayerController* Controller,float DeltaSec
         View.BlendElapsed+=DeltaSeconds;
         const float Alpha=View.BlendOutSeconds>0?View.BlendElapsed/View.BlendOutSeconds:1.f;
         if (Alpha>=1.f) { View=FView(); return; }
-        POV=BlendView(View.BlendFrom,POV,Alpha); View.LastOutput=POV;
+        const FMinimalViewInfo Returning=BlendView(View.BlendFrom,POV,Alpha);
+        if (!GetWorld() || View.LastOutput.ProjectionMode!=POV.ProjectionMode ||
+            !ClearCameraPath(*GetWorld(),View.LastOutput.Location,Returning.Location,View.ProbeRadius,View.Subjects) ||
+            !ClearCameraPath(*GetWorld(),POV.Location,Returning.Location,View.ProbeRadius,View.Subjects))
+        { View=FView(); return; }
+        POV=Returning; View.LastOutput=POV;
         return;
     }
     TArray<AActor*> Subjects;
@@ -351,10 +414,15 @@ void UOGNativeCameraDirector::Apply(APlayerController* Controller,float DeltaSec
         int32 Width=0,Height=0; Controller->GetViewportSize(Width,Height);
         if (Width>0&&Height>0) FramingBase.AspectRatio=static_cast<float>(Width)/static_cast<float>(Height);
     }
-    if (!GetWorld() || !FOGNativeCameraFraming::Frame(*GetWorld(),Subjects,FramingBase,Best->Profile,Best->SourceSeconds,Target,Error)) return;
-    if (!View.bHasOutput || View.Request!=Best->Handle || View.bReturning)
+    const bool bSameShot=View.bHasOutput && !View.bReturning && View.Request==Best->Handle &&
+        View.LastOutput.ProjectionMode==FramingBase.ProjectionMode;
+    int32 Placement=bSameShot?View.Placement:0;
+    if (!GetWorld() || !FOGNativeCameraFraming::Frame(*GetWorld(),Subjects,FramingBase,Best->Profile,Best->SourceSeconds,Target,Error,&Placement))
+    { View=FView(); return; }
+    if (!bSameShot || Placement!=View.Placement)
     {
-        View.BlendFrom=View.bHasOutput?View.LastOutput:POV;
+        View.BlendFrom=View.bHasOutput && View.LastOutput.ProjectionMode==POV.ProjectionMode?View.LastOutput:POV;
+        View.Subjects=Best->Subjects; View.ProbeRadius=Best->Profile.CollisionProbeRadius; View.Placement=Placement;
         View.Request=Best->Handle; View.BlendElapsed=0; View.bReturning=false;
         View.Pawn=Controller->GetPawn(); View.ViewTarget=Controller->GetViewTarget();
         View.Manager=Best->Manager; View.ControlRotation=Best->ControlRotation;
@@ -362,7 +430,17 @@ void UOGNativeCameraDirector::Apply(APlayerController* Controller,float DeltaSec
     }
     View.BlendElapsed+=DeltaSeconds;
     const float Alpha=Best->Profile.BlendInSeconds>0?View.BlendElapsed/Best->Profile.BlendInSeconds:1.f;
-    POV=BlendView(View.BlendFrom,Target,Alpha);
-    Best->bPresented|=Alpha>0;
+    const auto Blended=BlendView(View.BlendFrom,Target,Alpha);
+    const FVector Start=View.bHasOutput?View.LastOutput.Location:POV.Location;
+    if (Alpha<1.f && (!ClearCameraPath(*GetWorld(),Start,Blended.Location,View.ProbeRadius,View.Subjects) ||
+        !ClearCameraPath(*GetWorld(),Target.Location,Blended.Location,View.ProbeRadius,View.Subjects)))
+    {
+        // Never interpolate through a blocker: cut directly to the already
+        // admitted shot, with no persistent displacement of the native camera.
+        View.BlendElapsed=Best->Profile.BlendInSeconds;
+        POV=Target;
+    }
+    else POV=Blended;
+    Best->bPresented|=View.BlendElapsed>=Best->Profile.BlendInSeconds;
     View.LastOutput=POV; View.bHasOutput=true;
 }
