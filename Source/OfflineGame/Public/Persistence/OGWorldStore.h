@@ -370,6 +370,14 @@ public:
         const FOGEntityId& Site,bool bWaiting,const FOGEntityId& After,int32 Limit,
         TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
     { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover shipment dependencies."); return false; }
+    /** Internal ecological candidate seek. Empty channel means an occupied
+     * food source under this exact parent. A channel spans only the named
+     * geographic ancestor, including vacant sites. A row is not movement,
+     * harvest permission, or a grant of player knowledge. */
+    virtual bool ListPopulationSitesPage(const FOGEntityId& Habitat,const FOGContentId& Species,
+        const FOGContentId& Channel,const FOGEntityId& Exclude,const FOGEntityId& After,int32 Limit,
+        TArray<TPair<FOGEntityId,FString>>& Out,FOGEntityId& Next,FString& Error) const
+    { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover ecological dependencies."); return false; }
     virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
         const FOGDispatchWriteAuthority* Authority = nullptr) = 0;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const = 0;

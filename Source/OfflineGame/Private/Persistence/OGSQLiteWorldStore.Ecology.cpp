@@ -13,6 +13,10 @@ FString HabitatColumnText(sqlite3_stmt* Statement,int Index)
     const auto* Bytes=sqlite3_column_text(Statement,Index);
     return Bytes?FString(UTF8_TO_TCHAR(reinterpret_cast<const char*>(Bytes))):FString();
 }
+FString HabitatField(const TCHAR* Key)
+{
+    return FString::Printf(TEXT("CASE WHEN json_valid(state_json) THEN json_extract(state_json,'$.%s') END"),Key);
+}
 }
 
 bool FOGSQLiteWorldStore::TryReadWorldEventIdentity(const FOGEntityId& Id,bool& Found,FName& Type,
@@ -40,5 +44,59 @@ bool FOGSQLiteWorldStore::TryReadWorldEventIdentity(const FOGEntityId& Id,bool& 
     if (sqlite3_step(Query)!=SQLITE_DONE) return Fail();
     sqlite3_finalize(Query);
     Type=FName(*Name); Primary=Subject.IsEmpty()?FOGEntityId():FOGEntityId(Guid); Tick=Observed; Found=true;
+    return true;
+}
+
+bool FOGSQLiteWorldStore::EnsurePopulationDependencyIndexes(FString& Error) const
+{
+    // Both indexes are projections of existing source rows. No membership
+    // side table, new World version or write to a read-only import is needed.
+    const auto Species=HabitatField(TEXT("harvest_rule_id"));
+    return ExecuteSql(FString::Printf(
+        TEXT("CREATE INDEX IF NOT EXISTS idx_ecology_food ON entities(%s,%s,%s,id) ")
+        TEXT("WHERE kind COLLATE NOCASE='noworld_ecology_source_v1';"),
+        *HabitatField(TEXT("population_parent_id")),*Species,*HabitatField(TEXT("removed"))),Error) &&
+        ExecuteSql(FString::Printf(
+        TEXT("CREATE INDEX IF NOT EXISTS idx_ecology_corridor ON entities(%s,%s,%s,id) ")
+        TEXT("WHERE kind COLLATE NOCASE='noworld_ecology_source_v1';"),
+        *HabitatField(TEXT("population_network_root_id")),*Species,*HabitatField(TEXT("population_channel_id"))),Error);
+}
+
+bool FOGSQLiteWorldStore::ListPopulationSitesPage(const FOGEntityId& Habitat,const FOGContentId& Species,
+    const FOGContentId& Channel,const FOGEntityId& Exclude,const FOGEntityId& After,int32 Limit,
+    TArray<TPair<FOGEntityId,FString>>& Out,FOGEntityId& Next,FString& Error) const
+{
+    Out.Reset(); Next={}; Error.Reset();
+    const bool Network=!Channel.IsEmpty();
+    if (!Database || !Habitat.IsValid() || !Species.IsValid() || (Network && !Channel.IsValid()) ||
+        !Exclude.IsValid() || Limit<=0)
+    { Error=TEXT("Ecological discovery requires an exact source, habitat, species and positive effort."); return false; }
+    const FString Sql=FString::Printf(
+        TEXT("SELECT id,%s FROM entities WHERE kind COLLATE NOCASE='noworld_ecology_source_v1' ")
+        TEXT("AND %s=?1 AND %s=?2 AND %s=?3 AND id>?4 AND id<>?5 ORDER BY id LIMIT ?6;"),
+        *HabitatField(TEXT("original_source_id")),
+        *HabitatField(Network?TEXT("population_network_root_id"):TEXT("population_parent_id")),
+        *HabitatField(TEXT("harvest_rule_id")),*HabitatField(Network?TEXT("population_channel_id"):TEXT("removed")));
+    sqlite3_stmt* Query=nullptr;
+    if (sqlite3_prepare_v2(Database,TCHAR_TO_UTF8(*Sql),-1,&Query,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare ecological site seek")); return false; }
+    const auto Fail=[&](){Error=LastError(TEXT("Read ecological site seek")); sqlite3_finalize(Query); Out.Reset(); return false;};
+    if (!BindHabitatKey(Query,1,Habitat.ToString()) || !BindHabitatKey(Query,2,Species.ToString()) ||
+        (Network?!BindHabitatKey(Query,3,Channel.ToString()):sqlite3_bind_int(Query,3,0)!=SQLITE_OK) ||
+        !BindHabitatKey(Query,4,After.IsValid()?After.ToString():FString()) ||
+        !BindHabitatKey(Query,5,Exclude.ToString()) || sqlite3_bind_int(Query,6,Limit)!=SQLITE_OK) return Fail();
+    for (;;)
+    {
+        const int32 Result=sqlite3_step(Query);
+        if (Result==SQLITE_DONE) break;
+        if (Result!=SQLITE_ROW) return Fail();
+        const auto Key=HabitatColumnText(Query,0),Original=HabitatColumnText(Query,1);
+        FGuid Guid;
+        if (Original.IsEmpty() || !FGuid::Parse(Key,Guid) || !Guid.IsValid() || FOGEntityId(Guid).ToString()!=Key)
+        { sqlite3_finalize(Query); Out.Reset(); Error=TEXT("An ecological site has lost its exact source identity."); return false; }
+        Out.Emplace(FOGEntityId(Guid),Original);
+    }
+    sqlite3_finalize(Query);
+    if (Out.Num()==Limit) Next=Out.Last().Key;
     return true;
 }
