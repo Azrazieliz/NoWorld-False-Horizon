@@ -8,6 +8,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "Misc/CoreDelegates.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
 
@@ -249,6 +250,10 @@ bool UOGNativeCameraDirector::ShouldCreateSubsystem(UObject* Outer) const
 void UOGNativeCameraDirector::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
+    BackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(this,&ThisClass::EnterBackground);
+    ForegroundHandle=FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddUObject(this,&ThisClass::EnterForeground);
+    DeactivateHandle=FCoreDelegates::ApplicationWillDeactivateDelegate.AddUObject(this,&ThisClass::LoseFocus);
+    ReactivateHandle=FCoreDelegates::ApplicationHasReactivatedDelegate.AddUObject(this,&ThisClass::RegainFocus);
     FOGPlayerProfileSettings Profile; FString Error;
     if (FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(),Profile,Error)) ApplyProfile(Profile);
     ProfileHandle=FOGPlayerProfileSettingsService::OnSettingsChanged().AddUObject(this,&ThisClass::ApplyProfile);
@@ -259,13 +264,26 @@ void UOGNativeCameraDirector::Initialize(FSubsystemCollectionBase& Collection)
     }
 }
 void UOGNativeCameraDirector::ApplyProfile(const FOGPlayerProfileSettings& Profile)
-{ bReducedMotion=Profile.bReducedMotion; }
+{
+    if (bReducedMotion!=Profile.bReducedMotion) ++CameraEpoch;
+    bReducedMotion=Profile.bReducedMotion;
+}
+// Keep retained actors tied to the same live source generation, but never
+// blend from a pre-suspend image or award a first viewing behind another app.
+void UOGNativeCameraDirector::EnterBackground() { bBackground=true; ++CameraEpoch; Views.Reset(); }
+void UOGNativeCameraDirector::EnterForeground() { bBackground=false; ++CameraEpoch; Views.Reset(); }
+void UOGNativeCameraDirector::LoseFocus() { bDeactivated=true; ++CameraEpoch; Views.Reset(); }
+void UOGNativeCameraDirector::RegainFocus() { bDeactivated=false; ++CameraEpoch; Views.Reset(); }
 void UOGNativeCameraDirector::ReleaseCanonicalPresentation()
 {
-    Requests.Reset(); Views.Reset(); // Removing our transform reveals the fresh native view.
+    ++CameraEpoch; Requests.Reset(); Views.Reset(); // Removing our transform reveals the fresh native view.
 }
 void UOGNativeCameraDirector::Deinitialize()
 {
+    FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(BackgroundHandle);
+    FCoreDelegates::ApplicationHasEnteredForegroundDelegate.Remove(ForegroundHandle);
+    FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(DeactivateHandle);
+    FCoreDelegates::ApplicationHasReactivatedDelegate.Remove(ReactivateHandle);
     ReleaseCanonicalPresentation();
     for (const auto& Pair:Modifiers)
         if (auto* Controller=Pair.Key.Get();Controller && Controller->PlayerCameraManager)
@@ -293,22 +311,34 @@ bool UOGNativeCameraDirector::Request(UObject* Owner,APlayerController* Controll
     if (!IsInGameThread() || !IsValid(Owner) || !IsValid(Controller) || Controller->GetWorld()!=GetWorld() ||
         !Controller->IsLocalController() || !IsValid(Controller->GetViewTarget()) || Subjects.IsEmpty() ||
         !IsWorldPresentation(GetWorld()) || !Profile.Validate(Error)) return false;
-    if (Source && !Source->ValidateResidency(Error)) return false;
-    if (bReducedMotion && Profile.bRespectReducedMotion)
-    { Error=TEXT("Camera motion is disabled by the player's reduced-motion preference."); return false; }
+    if (bBackground || bDeactivated || (bReducedMotion && Profile.bRespectReducedMotion))
+    { Error=TEXT("Camera motion is unavailable under the current viewing preferences."); return false; }
+    const auto Candidate=MakeShared<FRequest>();
+    Candidate->Handle=FGuid::NewGuid(); Candidate->Owner=Owner; Candidate->Controller=Controller;
+    Candidate->Pawn=Controller->GetPawn(); Candidate->ViewTarget=Controller->GetViewTarget(); Candidate->Manager=Controller->PlayerCameraManager;
+    Candidate->Profile=Profile; Candidate->Source=Source;
+    Candidate->ControlRotation=Controller->GetControlRotation();
     for (auto* Subject:Subjects)
-        if (!IsValid(Subject) || Subject->GetWorld()!=GetWorld())
-        { Error=TEXT("Camera participants must be actual actors in the local World."); return false; }
-    if (!EnsureModifier(*Controller))
+    {
+        if (!IsValid(Subject) || Subject->GetWorld()!=GetWorld() || Subject->IsHidden())
+        { Error=TEXT("Camera participants must be visible actors in the local World."); return false; }
+        Candidate->Subjects.AddUnique(Subject);
+    }
+    const uint64 Before=CameraEpoch;
+    if ((Candidate->Source && !Candidate->Source->ValidateResidency(Error)) || Before!=CameraEpoch ||
+        !HasViewOwnership(*Candidate)) return false;
+    if (!EnsureModifier(*Controller) || Before!=CameraEpoch || !HasViewOwnership(*Candidate))
     { Error=TEXT("The local native camera manager is unavailable."); return false; }
-    FRequest Request;
-    Request.Handle=FGuid::NewGuid(); Request.Owner=Owner; Request.Controller=Controller;
-    Request.Pawn=Controller->GetPawn(); Request.ViewTarget=Controller->GetViewTarget(); Request.Manager=Controller->PlayerCameraManager;
-    Request.Profile=Profile; Request.Source=Source; Request.Sequence=NextSequence++;
-    Request.ControlRotation=Controller->GetControlRotation();
-    for (auto* Subject:Subjects) Request.Subjects.Add(Subject);
-    OutHandle=Request.Handle; Requests.Add(MoveTemp(Request));
+    Candidate->Sequence=NextSequence++;
+    OutHandle=Candidate->Handle; Requests.Add(Candidate); ++CameraEpoch;
     return true;
+}
+TSharedPtr<UOGNativeCameraDirector::FRequest> UOGNativeCameraDirector::FindRequest(const FGuid& Handle,const UObject* Owner) const
+{
+    if (!Handle.IsValid() || !Owner) return {};
+    for (const auto& Shot:Requests)
+        if (Shot->Handle==Handle && Shot->Owner.Get()==Owner) return Shot;
+    return {};
 }
 bool UOGNativeCameraDirector::HasViewOwnership(const FRequest& Request) const
 {
@@ -321,19 +351,51 @@ bool UOGNativeCameraDirector::HasViewOwnership(const FRequest& Request) const
     if (Request.Profile.bYieldToManualLook && ChangedLook(*Controller,Request.ControlRotation)) return false;
     for (const auto& Subject:Request.Subjects)
         if (!Subject.IsValid() || Subject->GetWorld()!=GetWorld() || Subject->IsHidden()) return false;
+    return true;
+}
+
+bool UOGNativeCameraDirector::IsResident(const FRequest& Shot) const
+{
+    if (!HasViewOwnership(Shot)) return false;
+    if (!Shot.Source) return true;
     FString Error;
-    return !Request.Source || Request.Source->ValidateResidency(Error);
+    return Shot.Source->ValidateResidency(Error) && HasViewOwnership(Shot);
+}
+
+bool UOGNativeCameraDirector::HasFinalSample(const FRequest& Shot) const
+{
+    if (bBackground || bDeactivated || !HasViewOwnership(Shot)) return false;
+    const auto* View=Views.Find(Shot.Controller);
+    if (!View || !View->bAwaitingCameraSample || View->bReturning || View->Request!=Shot.Handle ||
+        GFrameCounter<=View->ProposedFrame || !View->bHasOutput) return false;
+    // The modifier only proposes a transform. Another modifier, camera cut
+    // or view target may have won. Only the settled local camera is evidence.
+    int32 Width=0,Height=0;
+    Shot.Controller->GetViewportSize(Width,Height);
+    if (Width<=0 || Height<=0) return false;
+    const auto& Actual=Shot.Manager->GetCameraCachePOV();
+    const auto& Expected=View->LastOutput;
+    return Actual.ProjectionMode==Expected.ProjectionMode && Actual.Location.Equals(Expected.Location,.25) &&
+        Actual.Rotation.Equals(Expected.Rotation,.05) &&
+        (Actual.ProjectionMode==ECameraProjectionMode::Orthographic?
+            FMath::IsNearlyEqual(Actual.OrthoWidth,Expected.OrthoWidth,.25f):
+            FMath::IsNearlyEqual(Actual.FOV,Expected.FOV,.05f));
 }
 void UOGNativeCameraDirector::RemoveExpiredRequests()
 {
-    for (int32 I=Requests.Num()-1;I>=0;--I)
-        if (!HasViewOwnership(Requests[I]))
+    if (bPruning || Requests.IsEmpty()) return;
+    TGuardValue<bool> Guard(bPruning,true);
+    const auto Snapshot=Requests;
+    for (const auto& Shot:Snapshot)
+    {
+        if (!Requests.Contains(Shot)) continue;
+        if (!IsResident(*Shot))
         {
-            // A replacement camera/body/input owns the next frame; never blend
-            // an obsolete shot over that new owner during teardown.
-            if (auto* View=Views.Find(Requests[I].Controller);View && View->Request==Requests[I].Handle) *View=FView();
-            Requests.RemoveAt(I);
+            if (auto* View=Views.Find(Shot->Controller); View && View->Request==Shot->Handle) *View=FView();
+            if (Requests.RemoveSingle(Shot)) ++CameraEpoch;
         }
+        else if (!Shot->bPresented && Requests.Contains(Shot)) Shot->bPresented=HasFinalSample(*Shot);
+    }
 }
 void UOGNativeCameraDirector::Tick(float)
 {
@@ -344,49 +406,60 @@ void UOGNativeCameraDirector::Tick(float)
 bool UOGNativeCameraDirector::UpdateSourceTime(const FGuid& Handle,const UObject* Owner,double SourceSeconds)
 {
     if (!FMath::IsFinite(SourceSeconds) || SourceSeconds<0.f) return false;
-    for (auto& Request:Requests) if (Request.Handle==Handle && Request.Owner.Get()==Owner)
-    { Request.SourceSeconds=SourceSeconds; return HasViewOwnership(Request); }
-    return false;
+    const auto Shot=FindRequest(Handle,Owner);
+    if (!Shot || !IsResident(*Shot) || !Requests.Contains(Shot)) return false;
+    if (Shot->SourceSeconds!=SourceSeconds) { Shot->SourceSeconds=SourceSeconds; ++CameraEpoch; }
+    return true;
 }
 bool UOGNativeCameraDirector::IsRequestRetained(const FGuid& Handle,const UObject* Owner) const
 {
-    return Requests.ContainsByPredicate([&](const auto& R){return R.Handle==Handle && R.Owner.Get()==Owner && HasViewOwnership(R);});
+    const auto Shot=FindRequest(Handle,Owner);
+    return Shot && IsResident(*Shot) && Requests.Contains(Shot);
 }
 bool UOGNativeCameraDirector::WasPresented(const FGuid& Handle,const UObject* Owner) const
 {
-    const auto* Request=Requests.FindByPredicate([&](const auto& R){return R.Handle==Handle && R.Owner.Get()==Owner;});
-    return Request && Request->bPresented;
+    const auto Shot=FindRequest(Handle,Owner);
+    return Shot && (Shot->bPresented || HasFinalSample(*Shot));
 }
 void UOGNativeCameraDirector::Release(const FGuid& Handle,const UObject* Owner,bool Immediately)
 {
-    const int32 At=Requests.IndexOfByPredicate([&](const auto& R){return R.Handle==Handle && R.Owner.Get()==Owner;});
-    if (At==INDEX_NONE) return;
-    if (auto* View=Views.Find(Requests[At].Controller);View && View->Request==Handle)
+    const auto Shot=FindRequest(Handle,Owner);
+    if (!Shot || !Requests.RemoveSingle(Shot)) return;
+    ++CameraEpoch;
+    if (auto* View=Views.Find(Shot->Controller); View && View->Request==Handle)
     {
-        if (Immediately || !HasViewOwnership(Requests[At])) *View=FView();
+        if (Immediately || bBackground || bDeactivated || !HasViewOwnership(*Shot)) *View=FView();
         else
         {
             View->BlendFrom=View->LastOutput; View->BlendElapsed=0;
-            View->BlendOutSeconds=Requests[At].Profile.BlendOutSeconds; View->bReturning=true;
+            View->BlendOutSeconds=Shot->Profile.BlendOutSeconds; View->bReturning=true;
+            View->bAwaitingCameraSample=false;
         }
     }
-    Requests.RemoveAt(At);
 }
 void UOGNativeCameraDirector::ReleaseAll(const UObject* Owner,bool Immediately)
 {
-    TArray<FGuid> Handles;
-    for (const auto& Request:Requests) if (Request.Owner.Get()==Owner) Handles.Add(Request.Handle);
-    for (const auto& Handle:Handles) Release(Handle,Owner,Immediately);
+    const auto Snapshot=Requests;
+    for (const auto& Shot:Snapshot) if (Shot->Owner.Get()==Owner) Release(Shot->Handle,Owner,Immediately);
 }
 void UOGNativeCameraDirector::Apply(APlayerController* Controller,float DeltaSeconds,FMinimalViewInfo& POV)
 {
-    if (!Controller || !FMath::IsFinite(DeltaSeconds) || DeltaSeconds<0.f) return;
+    if (bApplying || bPruning || bBackground || bDeactivated || !IsValid(Controller) ||
+        !FMath::IsFinite(DeltaSeconds) || DeltaSeconds<0.f) return;
+    TGuardValue<bool> Guard(bApplying,true);
     RemoveExpiredRequests();
-    FRequest* Best=nullptr;
-    for (auto& Request:Requests)
-        if (Request.Controller.Get()==Controller && (!Best || Request.Profile.Priority>Best->Profile.Priority ||
-            (Request.Profile.Priority==Best->Profile.Priority && Request.Sequence>Best->Sequence))) Best=&Request;
-    auto& View=Views.FindOrAdd(Controller);
+    if (!IsValid(Controller) || bBackground || bDeactivated || !GetWorld()) return;
+    TSharedPtr<FRequest> Best;
+    for (const auto& Shot:Requests)
+        if (Shot->Controller.Get()==Controller && (!Best || Shot->Profile.Priority>Best->Profile.Priority ||
+            (Shot->Profile.Priority==Best->Profile.Priority && Shot->Sequence>Best->Sequence))) Best=Shot;
+    FView PreviousView;
+    if (auto* Existing=Views.Find(Controller))
+    {
+        PreviousView=MoveTemp(*Existing);
+        Views.Remove(Controller);
+    }
+    auto& View=PreviousView;
     if (View.bHasOutput && (View.Pawn.Get()!=Controller->GetPawn() || View.ViewTarget.Get()!=Controller->GetViewTarget() ||
         View.Manager.Get()!=Controller->PlayerCameraManager || !IsWorldPresentation(GetWorld()) ||
         (View.bRespectReducedMotion && bReducedMotion) ||
@@ -396,13 +469,14 @@ void UOGNativeCameraDirector::Apply(APlayerController* Controller,float DeltaSec
         if (!View.bReturning || !View.bHasOutput) return;
         View.BlendElapsed+=DeltaSeconds;
         const float Alpha=View.BlendOutSeconds>0?View.BlendElapsed/View.BlendOutSeconds:1.f;
-        if (Alpha>=1.f) { View=FView(); return; }
+        if (Alpha>=1.f) return;
         const FMinimalViewInfo Returning=BlendView(View.BlendFrom,POV,Alpha);
         if (!GetWorld() || View.LastOutput.ProjectionMode!=POV.ProjectionMode ||
             !ClearCameraPath(*GetWorld(),View.LastOutput.Location,Returning.Location,View.ProbeRadius,View.Subjects) ||
             !ClearCameraPath(*GetWorld(),POV.Location,Returning.Location,View.ProbeRadius,View.Subjects))
-        { View=FView(); return; }
+            return;
         POV=Returning; View.LastOutput=POV;
+        Views.Add(Controller,MoveTemp(PreviousView));
         return;
     }
     TArray<AActor*> Subjects;
@@ -417,8 +491,10 @@ void UOGNativeCameraDirector::Apply(APlayerController* Controller,float DeltaSec
     const bool bSameShot=View.bHasOutput && !View.bReturning && View.Request==Best->Handle &&
         View.LastOutput.ProjectionMode==FramingBase.ProjectionMode;
     int32 Placement=bSameShot?View.Placement:0;
-    if (!GetWorld() || !FOGNativeCameraFraming::Frame(*GetWorld(),Subjects,FramingBase,Best->Profile,Best->SourceSeconds,Target,Error,&Placement))
-    { View=FView(); return; }
+    const uint64 Before=CameraEpoch;
+    const bool bFramed=FOGNativeCameraFraming::Frame(*GetWorld(),Subjects,FramingBase,Best->Profile,Best->SourceSeconds,Target,Error,&Placement);
+    if (CameraEpoch!=Before || !HasViewOwnership(*Best) || !Requests.Contains(Best)) return;
+    if (!bFramed) return;
     if (!bSameShot || Placement!=View.Placement)
     {
         View.BlendFrom=View.bHasOutput && View.LastOutput.ProjectionMode==POV.ProjectionMode?View.LastOutput:POV;
@@ -441,6 +517,8 @@ void UOGNativeCameraDirector::Apply(APlayerController* Controller,float DeltaSec
         POV=Target;
     }
     else POV=Blended;
-    Best->bPresented|=View.BlendElapsed>=Best->Profile.BlendInSeconds;
+    View.bAwaitingCameraSample=View.BlendElapsed>=Best->Profile.BlendInSeconds;
+    View.ProposedFrame=GFrameCounter;
     View.LastOutput=POV; View.bHasOutput=true;
+    Views.Add(Controller,MoveTemp(PreviousView));
 }

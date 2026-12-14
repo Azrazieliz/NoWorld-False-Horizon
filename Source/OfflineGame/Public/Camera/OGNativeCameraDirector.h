@@ -122,7 +122,8 @@ private:
         FGuid Request;
         FMinimalViewInfo LastOutput,BlendFrom;
         float BlendElapsed=0,BlendOutSeconds=0;
-        bool bHasOutput=false,bReturning=false;
+        bool bHasOutput=false,bReturning=false,bAwaitingCameraSample=false;
+        uint64 ProposedFrame=0;
         int32 Placement=0;
         float ProbeRadius=0.f;
         TArray<TWeakObjectPtr<AActor>> Subjects;
@@ -132,13 +133,23 @@ private:
         TWeakObjectPtr<AActor> ViewTarget;
         TWeakObjectPtr<APlayerCameraManager> Manager;
     };
-    TArray<FRequest> Requests;
+    // A native body or mount witness can synchronously revoke a lease.
+    // Pin requests across callbacks; do not retain array or map references.
+    TArray<TSharedPtr<FRequest>,TInlineAllocator<4>> Requests;
     TMap<TWeakObjectPtr<APlayerController>,FView> Views;
     TMap<TWeakObjectPtr<APlayerController>,TWeakObjectPtr<UOGNativeCameraModifier>> Modifiers;
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     FDelegateHandle CoreReleaseHandle,ProfileHandle;
-    uint64 NextSequence=1;
-    bool bReducedMotion=false;
+    FDelegateHandle BackgroundHandle,ForegroundHandle,DeactivateHandle,ReactivateHandle;
+    uint64 NextSequence=1,CameraEpoch=0;
+    bool bReducedMotion=false,bBackground=false,bDeactivated=false,bApplying=false,bPruning=false;
+    void EnterBackground();
+    void EnterForeground();
+    void LoseFocus();
+    void RegainFocus();
+    TSharedPtr<FRequest> FindRequest(const FGuid& Handle,const UObject* Owner) const;
+    bool IsResident(const FRequest& Request) const;
+    bool HasFinalSample(const FRequest& Request) const;
     void ApplyProfile(const FOGPlayerProfileSettings& Profile);
     void ReleaseCanonicalPresentation();
     bool HasViewOwnership(const FRequest& Request) const;
