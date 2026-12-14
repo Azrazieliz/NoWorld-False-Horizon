@@ -323,10 +323,17 @@ bool UOGNarrativeSessionSubsystem::ReadJournal(TArray<FOGNarrativeJournalEntry>&
         else if (State.bExists) Entry.State=EState::Active;
         else
         {
-            FOGNarrativeCommand Command; Command.Context=bLocal?Local:Context;
+            const bool NeedsContact=!Definition.Subject.ActorId.IsEmpty() || !Definition.Subject.IdentityId.IsEmpty();
+            if (NeedsContact && !bLocal)
+            {
+                if (!State.bReviewedOffer) continue;
+                Entry.State=EState::Reviewed;
+                Out.Add(MoveTemp(Entry)); continue;
+            }
+            FOGNarrativeCommand Command; Command.Context=NeedsContact?Local:Context;
             Command.Kind=EOGNarrativeCommand::AcceptQuest; Command.ContentId=Definition.QuestId;
             FOGNarrativePreview Offer; FString Unavailable;
-            if (!Service.Preview(Catalog,Command,Tick,Offer,Unavailable) || !Offer.bCanApply)
+            if (!Service.PreviewLoaded(&Definition,nullptr,Command,Tick,Offer,Unavailable) || !Offer.bCanApply)
             {
                 if (!State.bReviewedOffer) continue;
                 Entry.State=EState::Reviewed;
@@ -374,7 +381,7 @@ bool UOGNarrativeSessionSubsystem::ReadJournal(TArray<FOGNarrativeJournalEntry>&
                 {
                     Command.Kind=Kind; Command.ChoiceId=Choice;
                     FOGNarrativePreview Quote; FString Unavailable;
-                    if (Service.Preview(Catalog,Command,Tick,Quote,Unavailable)) Record(Command,Quote);
+                    if (Service.PreviewLoaded(&Definition,nullptr,Command,Tick,Quote,Unavailable)) Record(Command,Quote);
                 };
                 if (!Service.CollectQuestEvidence(Definition,Command.Context,State,Tick,false,Command.EvidenceEventIds,Error)) return false;
                 if (!Command.EvidenceEventIds.IsEmpty()) Offer(EOGNarrativeCommand::AdvanceQuest,{});
@@ -455,6 +462,8 @@ bool UOGNarrativeSessionSubsystem::PrepareQuestCommand(IOGWorldStore& Store,
     FOGNarrativeQuestState State;
     if (!FOGNarrativeService(Store).ReadQuest(Context.RulerId, QuestId, State, Error)) return false;
     if (State.bExists) Context.SubjectId = State.SubjectId;
+    else if (Definition->Subject.ActorId.IsEmpty() && Definition->Subject.IdentityId.IsEmpty())
+        Context.SubjectId={};
     if (Kind == EOGNarrativeCommand::CompleteQuest && State.SubjectId.IsValid() && !Definition->bAllowRemoteCompletion)
     {
         FOGNarrativeContext LocalContext;
@@ -487,10 +496,19 @@ bool UOGNarrativeSessionSubsystem::ReviewQuest(const FOGContentId& QuestId, EOGN
     FOGNarrativeCatalog Catalog;
     FOGNarrativeContext Context;
     FOGNarrativeCommand Command;
-    if (!ResolveRuntime(Core, Store, Catalog, Context, Kind == EOGNarrativeCommand::AcceptQuest, Error) ||
-        !PrepareQuestCommand(*Store, Catalog, Context, QuestId, Kind, Command, Error)) return false;
+    if (!ResolveRuntime(Core,Store,Catalog,Context,false,Error)) return false;
     const auto* Definition=Catalog.Quests.FindByPredicate([&](const auto& Q){return Q.QuestId==QuestId;});
     if (!Definition) return false;
+    if (Kind==EOGNarrativeCommand::AcceptQuest &&
+        (!Definition->Subject.ActorId.IsEmpty() || !Definition->Subject.IdentityId.IsEmpty()))
+    {
+        FOGNarrativeContext Contact;
+        if (!SubjectActor.IsValid() || !ResolveWorldSubject(*SubjectActor.Get(),SubjectInteractor.Get(),Contact,Error) ||
+            Contact.RulerId!=Context.RulerId || Contact.InteractorEntityId!=Context.InteractorEntityId || !Contact.SubjectId.IsValid())
+        { if (Error.IsEmpty()) Error=TEXT("Return to the person or place where this offer was made."); return false; }
+        Context=Contact;
+    }
+    if (!PrepareQuestCommand(*Store,Catalog,Context,QuestId,Kind,Command,Error)) return false;
     const auto Title=PlayerQuestAction(Kind,*Definition,OutcomeId);
     if (Expected && (Expected->RulerId!=Context.RulerId || Expected->QuestId!=QuestId ||
         Expected->Kind!=Kind || Expected->OutcomeId!=OutcomeId || Expected->Text!=Title || Title.IsEmpty()))
@@ -498,7 +516,7 @@ bool UOGNarrativeSessionSubsystem::ReviewQuest(const FOGContentId& QuestId, EOGN
     if (Kind==EOGNarrativeCommand::ResolveQuestOutcome)
     {
         const auto* Outcome=Definition?Definition->Outcomes.FindByPredicate([&](const auto& O){return O.OutcomeId==OutcomeId;}):nullptr;
-        if (!Outcome || Outcome->bAutomatic || OutcomeId==Definition->DeadlineOutcomeId)
+        if (!Outcome || Outcome->ChoiceText.IsEmpty() || Outcome->bAutomatic || OutcomeId==Definition->DeadlineOutcomeId)
         { Error=TEXT("Select an authored player quest outcome; World decisions follow their canonical execution."); return false; }
         Command.ChoiceId=OutcomeId;
     }

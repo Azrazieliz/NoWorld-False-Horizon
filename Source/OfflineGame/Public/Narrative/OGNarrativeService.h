@@ -391,6 +391,13 @@ public:
 private:
     friend class UOGNarrativeSessionSubsystem;
     friend class FOGNarrativeAuthorshipService;
+    // Private batch reads use a definition within the just-validated merged
+    // catalog. They never cache permission or bypass live World checks.
+    bool PreviewLoaded(const FOGNarrativeQuestDefinition* Quest,const FOGNarrativeDialogueDefinition* Dialogue,
+        const FOGNarrativeCommand& Command,int64 Tick,FOGNarrativePreview& Out,FString& Error) const;
+    bool InspectLoadedDialogue(const FOGNarrativeDialogueDefinition& Dialogue,const FOGNarrativeContext& Context,
+        int64 Tick,FOGNarrativeDialogueState& State,const FOGNarrativeNodeDefinition*& Node,
+        TArray<FString>& Missing,FString& Error) const;
     // Attribution is supplied by the actual command entry point only. It
     // neither changes the approved command nor grants permission to apply it.
     enum class EOrigin : uint8 { Unattributed, NativeReview, AuthoredChoice, World };

@@ -1,6 +1,8 @@
 #include "Content/OGDefinitionLibrary.h"
 #include "Narrative/OGNarrativeService.h"
 #include "Narrative/OGNarrativeJson.h"
+#include "Narrative/OGNarrativeFingerprint.h"
+#include "Narrative/OGNarrativeSources.h"
 #include "Narrative/OGNarrativeKnowledge.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -387,7 +389,12 @@ bool FOGNarrativeCatalog::LoadInstalled(FOGNarrativeCatalog& Out, FString& Error
     if (!Parse(Json,Out,Error)) { Error = Path + TEXT(": ") + Error; return false; }
     return true;
 }
-bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, FString& Error)
+namespace
+{
+// Parse the same strict source fields in both paths. A single package is
+// not necessarily a self-contained playable catalog: its prerequisites
+// can legitimately be defined by an already installed dependency.
+bool ParseNarrativeEntries(const FString& Json,FOGNarrativeCatalog& Out,FString& Error)
 {
     using namespace OGNarrative;
     Out = FOGNarrativeCatalog(); Error.Reset(); FObject Root; FString Schema;
@@ -513,8 +520,58 @@ bool FOGNarrativeCatalog::Parse(const FString& Json, FOGNarrativeCatalog& Out, F
         }
         Parsed.Dialogues.Add(MoveTemp(D));
     }
-    if (!Validate(Parsed,Error)) return false;
     Out = MoveTemp(Parsed); return true;
+}
+}
+
+bool FOGNarrativeCatalog::Parse(const FString& Json,FOGNarrativeCatalog& Out,FString& Error)
+{
+    Out={};
+    FOGNarrativeCatalog Parsed;
+    if (!ParseNarrativeEntries(Json,Parsed,Error) || !Validate(Parsed,Error)) return false;
+    Out=MoveTemp(Parsed); return true;
+}
+
+bool OGNarrative::LoadNarrativeSources(FOGNarrativeCatalog& Merged,
+    TMap<FOGContentId,FInstalledNarrativeSource>& Sources,FString& Error)
+{
+    Merged={}; Sources.Reset();
+    // LoadInstalled validates the entire merged dependency graph including
+    // uniqueness, branch constraints and completed-quest prerequisites.
+    if (!FOGNarrativeCatalog::LoadInstalled(Merged,Error)) return false;
+    auto* Registry=UOGDefinitionLibrary::Get();
+    if (!Registry) return true;
+    const auto Revision=Registry->GetRevision();
+    TArray<FOGPublishedCatalogFragment> Fragments;
+    Registry->ListPublishedCatalogFragments(TEXT("narrative"),Fragments);
+    if (Fragments.IsEmpty()) return Revision==Registry->GetRevision();
+    TMap<FOGContentId,const FOGNarrativeQuestDefinition*> Quests;
+    TMap<FOGContentId,const FOGNarrativeDialogueDefinition*> Dialogues;
+    for (const auto& Q:Merged.Quests) Quests.Add(Q.QuestId,&Q);
+    for (const auto& D:Merged.Dialogues) Dialogues.Add(D.DialogueId,&D);
+    for (const auto& Fragment:Fragments)
+    {
+        FOGNarrativeCatalog Rows;
+        if (!ParseNarrativeEntries(Fragment.Json,Rows,Error)) return false;
+        const FString DigestOfSource=Digest(Fragment.Json);
+        auto Bind=[&](const FOGContentId& Id,const auto& Row,const auto* Installed)
+        {
+            if (!Installed || Sources.Contains(Id) || DefinitionHash(*Installed)!=DefinitionHash(Row))
+                return Fail(Error,TEXT("narrative"),TEXT("a source member does not match its unique installed definition"));
+            auto& Address=Sources.Add(Id);
+            Address.Definition=DefinitionHash(Row);
+            Address.Owner=Fragment.Owner.ToString();
+            Address.Fragment=DigestOfSource;
+            return true;
+        };
+        for (const auto& Row:Rows.Quests)
+            if (!Bind(Row.QuestId,Row,Quests.FindRef(Row.QuestId))) return false;
+        for (const auto& Row:Rows.Dialogues)
+            if (!Bind(Row.DialogueId,Row,Dialogues.FindRef(Row.DialogueId))) return false;
+    }
+    if (Registry!=UOGDefinitionLibrary::Get() || Registry->GetRevision()!=Revision)
+        return Fail(Error,TEXT("narrative"),TEXT("published narrative sources changed during review"));
+    return true;
 }
 
 bool FOGNarrativeCatalog::Validate(const FOGNarrativeCatalog& Catalog, FString& Error)

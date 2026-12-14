@@ -1523,6 +1523,17 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
     int64 Tick, FOGNarrativePreview& Out, FString& Error) const
 {
     Out = FOGNarrativePreview(); Error.Reset();
+    if (!FOGNarrativeCatalog::Validate(Catalog,Error)) return false;
+    const bool IsQuest=QuestCommand(Command.Kind);
+    const auto* Q=IsQuest?Catalog.Quests.FindByPredicate([&](const auto& V){return V.QuestId==Command.ContentId;}):nullptr;
+    const auto* D=!IsQuest?Catalog.Dialogues.FindByPredicate([&](const auto& V){return V.DialogueId==Command.ContentId;}):nullptr;
+    return PreviewLoaded(Q,D,Command,Tick,Out,Error);
+}
+
+bool FOGNarrativeService::PreviewLoaded(const FOGNarrativeQuestDefinition* Q,const FOGNarrativeDialogueDefinition* D,
+    const FOGNarrativeCommand& Command,int64 Tick,FOGNarrativePreview& Out,FString& Error) const
+{
+    Out=FOGNarrativePreview(); Error.Reset();
     const auto& C = Command.Context;
     const bool IsQuest = QuestCommand(Command.Kind);
     const bool IsDialogue = Command.Kind == EOGNarrativeCommand::StartDialogue || Command.Kind == EOGNarrativeCommand::ChooseDialogue ||
@@ -1538,10 +1549,9 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
         if (!Id.IsValid() || EvidenceIds.Contains(Id)) return Fail(Error,TEXT("evidence"),TEXT("event IDs must be valid and unique"));
         EvidenceIds.Add(Id);
     }
-    if (!FOGNarrativeCatalog::Validate(Catalog,Error)) return false;
-    const auto* Q = IsQuest ? Catalog.Quests.FindByPredicate([&](const auto& V){return V.QuestId == Command.ContentId;}) : nullptr;
-    const auto* D = IsDialogue ? Catalog.Dialogues.FindByPredicate([&](const auto& V){return V.DialogueId == Command.ContentId;}) : nullptr;
-    if ((!Q && IsQuest) || (!D && IsDialogue)) return Fail(Error,TEXT("command"),TEXT("content ID is not in the approved catalog"));
+    if ((IsQuest && (!Q || D || Q->QuestId!=Command.ContentId)) ||
+        (IsDialogue && (!D || Q || D->DialogueId!=Command.ContentId)))
+        return Fail(Error,TEXT("command"),TEXT("content ID is not in the approved catalog"));
     FOGProjectRecord Project, BranchProject; FString SavedHash; FLocks Locks; bool BranchFound = false;
     if (!LoadLocks(Store,C.RulerId,Locks,BranchFound,BranchProject,Error)) return false;
     if (BranchFound && BranchProject.ResolveWorldTick > Tick) return Fail(Error,TEXT("branches"),TEXT("command precedes saved history"));
@@ -2126,15 +2136,16 @@ bool FOGNarrativeService::ApplyResolved(EOrigin Origin,const FOGNarrativeCatalog
     return Transaction.Commit();
 }
 
-namespace
+bool FOGNarrativeService::InspectLoadedDialogue(const FOGNarrativeDialogueDefinition& D,
+    const FOGNarrativeContext& C,int64 Tick,FOGNarrativeDialogueState& State,
+    const FOGNarrativeNodeDefinition*& Node,TArray<FString>& Missing,FString& Error) const
 {
-bool ReviewDialogueVisibility(IOGWorldStore& Store, const FOGNarrativeDialogueDefinition& D,
-    const FOGNarrativeContext& C, int64 Tick, FOGNarrativeDialogueState& State,
-    const FOGNarrativeNodeDefinition*& Node, TArray<FString>& Missing, FString& Error)
-{
+    State={}; Node=nullptr; Missing.Reset(); Error.Reset();
+    if (Tick<0 || !Store.IsOpen()) return false;
     FString Stamp;
     if (!ContextCheck(Store,C,true,Tick,Stamp,Missing,Error) ||
         !SubjectCheck(Store,D.Subject,C,true,Tick,Stamp,Missing,Error)) return false;
+    if (!Missing.IsEmpty()) return true;
     FLocks Locks; bool LockFound = false; FOGProjectRecord BranchProject;
     if (!LoadLocks(Store,C.RulerId,Locks,LockFound,BranchProject,Error) ||
         !Conditions(Store,D.Conditions,C,Locks,Tick,Stamp,Missing,Error)) return false;
@@ -2150,7 +2161,6 @@ bool ReviewDialogueVisibility(IOGWorldStore& Store, const FOGNarrativeDialogueDe
         Missing.Add(TEXT("Saved node/status or world tick mismatch."));
     return true;
 }
-}
 
 bool FOGNarrativeService::ListVisibleDialogues(const FOGNarrativeCatalog& Catalog,
     const FOGNarrativeContext& C, int64 Tick, TArray<FOGNarrativeDialogueMenuEntry>& Out,
@@ -2164,7 +2174,7 @@ bool FOGNarrativeService::ListVisibleDialogues(const FOGNarrativeCatalog& Catalo
         FOGNarrativeDialogueState State;
         const FOGNarrativeNodeDefinition* Node = nullptr;
         TArray<FString> Missing;
-        if (!ReviewDialogueVisibility(Store,D,C,Tick,State,Node,Missing,Error)) return false;
+        if (!InspectLoadedDialogue(D,C,Tick,State,Node,Missing,Error)) return false;
         if (!Missing.IsEmpty()) continue;
         if (!State.bExists)
         {
@@ -2172,7 +2182,7 @@ bool FOGNarrativeService::ListVisibleDialogues(const FOGNarrativeCatalog& Catalo
             Command.Context = C; Command.ContentId = D.DialogueId;
             Command.Kind = EOGNarrativeCommand::StartDialogue;
             FOGNarrativePreview Quote; FString PreviewError;
-            if (!Preview(Catalog,Command,Tick,Quote,PreviewError) || !Quote.bCanApply) continue;
+            if (!PreviewLoaded(nullptr,&D,Command,Tick,Quote,PreviewError) || !Quote.bCanApply) continue;
         }
         Visible.Add({D.DialogueId, D.DisplayName});
     }
@@ -2189,7 +2199,7 @@ bool FOGNarrativeService::GetConversation(const FOGNarrativeCatalog& Catalog, co
     if (!D) return Fail(Error,TEXT("dialogue"),TEXT("unknown authored conversation"));
     TArray<FString> Missing;
     const FOGNarrativeNodeDefinition* N = nullptr;
-    if (!ReviewDialogueVisibility(Store,*D,C,Tick,Out.State,N,Missing,Error)) return false;
+    if (!InspectLoadedDialogue(*D,C,Tick,Out.State,N,Missing,Error)) return false;
     if (!Missing.IsEmpty()) return Fail(Error,TEXT("dialogue"),FString::Join(Missing,TEXT("\n")));
     Out.DisplayName = D->DisplayName; Out.Text = N->Text;
     if (!Out.State.bExists || Out.State.bCompleted || Out.State.bInterrupted || N->bSubjectDecides) return true;
@@ -2197,7 +2207,7 @@ bool FOGNarrativeService::GetConversation(const FOGNarrativeCatalog& Catalog, co
     {
         FOGNarrativeCommand Command; Command.Context = C; Command.Kind = EOGNarrativeCommand::ChooseDialogue;
         Command.ContentId = Id; Command.ChoiceId = Choice.ChoiceId; FOGNarrativePreview Quote;
-        if (!Preview(Catalog,Command,Tick,Quote,Error)) return false;
+        if (!PreviewLoaded(nullptr,D,Command,Tick,Quote,Error)) return false;
         FOGNarrativeChoiceView V; V.ChoiceId = Choice.ChoiceId; V.Text = Choice.Text;
         V.bEligible = Quote.bCanApply; V.ConfirmationToken = Quote.ConfirmationToken; V.MissingRequirements = Quote.MissingRequirements;
         Out.Choices.Add(MoveTemp(V));

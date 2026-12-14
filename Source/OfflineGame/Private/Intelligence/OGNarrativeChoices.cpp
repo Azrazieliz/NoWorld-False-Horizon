@@ -5,6 +5,7 @@
 #include "World/OGStrategicRuleExecution.h"
 #include "Runtime/OGCanonicalClockRuntime.h"
 #include "Narrative/OGNarrativeFingerprint.h"
+#include "Narrative/OGNarrativeSources.h"
 #include "Narrative/OGNarrativeChronicle.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
@@ -99,27 +100,28 @@ bool Choice(const FObject& Document,const FString& LineId,const FString& ChoiceI
     }
     Error=TEXT("The selected original choice is absent from this retained line."); return false;
 }
-bool SourceIdentity(const FOGNarrativeCommand& Command,const FString& Definition,FString& Owner,FString& Fragment,FString& Error)
+bool SourceIdentity(const TMap<FOGContentId,OGNarrative::FInstalledNarrativeSource>& Sources,
+    const FOGNarrativeCommand& Command,const FString& Definition,FString& Owner,FString& Fragment,FString& Error)
 {
     Owner.Reset(); Fragment=Definition;
-    auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return true;
-    TArray<FOGPublishedCatalogFragment> Fragments; Library->ListPublishedCatalogFragments(TEXT("narrative"),Fragments);
-    for (const auto& Source:Fragments)
+    if (const auto* Source=Sources.Find(Command.ContentId))
     {
-        FOGNarrativeCatalog Catalog;
-        if (!FOGNarrativeCatalog::Parse(Source.Json,Catalog,Error)) return false;
-        if (Fingerprint(Catalog,Command)!=Definition) continue;
-        Owner=Source.Owner.ToString(); Fragment=OGNarrative::Digest(Source.Json); return true;
+        if (Source->Definition!=Definition)
+        { Error=TEXT("This command no longer belongs to the reviewed catalog source."); return false; }
+        Owner=Source->Owner; Fragment=Source->Fragment;
     }
     return true;
 }
+#include "OGNarrativeAvailableCommands.inl"
+
 bool CurrentSource(const FObject& Option,FOGOptionalPackageHost* Host,FOGNarrativeCatalog& Catalog,
     FOGNarrativeCommand& Command,TUniquePtr<FOGDefinitionConsumerLease>& Consumer,FString& Error)
 {
-    if (!ReadCommand(Option,Command,Error) || !FOGNarrativeCatalog::LoadInstalled(Catalog,Error)) return false;
+    TMap<FOGContentId,OGNarrative::FInstalledNarrativeSource> Sources;
+    if (!ReadCommand(Option,Command,Error) || !OGNarrative::LoadNarrativeSources(Catalog,Sources,Error)) return false;
     const FString Definition=Fingerprint(Catalog,Command); FString Owner,Fragment;
     if (Definition.IsEmpty() || Definition!=Option->GetStringField(TEXT("definition_fingerprint")) ||
-        !SourceIdentity(Command,Definition,Owner,Fragment,Error) || Owner!=Option->GetStringField(TEXT("catalog_owner")) ||
+        !SourceIdentity(Sources,Command,Definition,Owner,Fragment,Error) || Owner!=Option->GetStringField(TEXT("catalog_owner")) ||
         Fragment!=Option->GetStringField(TEXT("catalog_fragment_fingerprint")))
     { if (Error.IsEmpty()) Error=TEXT("The original choice is waiting for its exact installed command source."); return false; }
     if (!Owner.IsEmpty())
@@ -154,7 +156,7 @@ FString ReviewToken(const FOGEntityId& Document,const FOGWorldEvent& Receipt,con
 bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceDefinition& D,const FOGEntityId& Perspective,
     const FOGStrategicRuleContext& C,const FObject& Opening,FObject& Out,FString& Error) const
 {
-    Out=MakeShared<FJsonObject>(); FValues Options; bool Complete=true;
+    Out=MakeShared<FJsonObject>(); FValues Options;
     Out->SetArrayField(TEXT("options"),Options); Out->SetBoolField(TEXT("complete"),true);
     TSet<FName> Allowed; for (const auto& Rule:D.AuthorshipRules) for (FName Name:Rule.PlayerChoiceCommands) Allowed.Add(Name);
     if (Allowed.IsEmpty()) return true;
@@ -191,22 +193,29 @@ bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceD
             if (Found && Copy.OwningRulerId==Perspective && Copy.IsLiveLifecycle() && Copy.AcquisitionWorldTick<=C.WorldTick) Interactors.AddUnique(Candidate);
         }
     }
-    FOGNarrativeCatalog Catalog; if (!FOGNarrativeCatalog::LoadInstalled(Catalog,Error)) return false;
-    int32 Examined=0; TSet<FString> Seen;
-    const auto Add=[&](const FOGNarrativeContext& Context,const TCHAR* Name,const FOGContentId& Content,const FOGContentId& NativeChoice)
+    FOGNarrativeCatalog Catalog;
+    TMap<FOGContentId,OGNarrative::FInstalledNarrativeSource> Sources;
+    if (!OGNarrative::LoadNarrativeSources(Catalog,Sources,Error)) return false;
+    FOGNarrativeService Service(Store);
+    using FMenu=FAvailableCommands;
+    FMenu Menu;
+    const auto Seed=GetTypeHash(Id(C.Facts,TEXT("source_event_id")));
+    const int32 Limit=D.MaximumAuthorshipRecords;
+    auto Add=[&](FMenu::EGroup Group,const FOGNarrativeContext& Context,const TCHAR* Name,
+        const FOGNarrativeQuestDefinition* Quest,const FOGNarrativeDialogueDefinition* Dialogue,
+        const FOGContentId& NativeChoice,const FString& Meaning)
     {
-        if (!Allowed.Contains(FName(Name))) return true;
-        if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; return true; }
-        ++Examined; FOGNarrativeCommand Command; Command.Context=Context; Command.ContentId=Content; Command.ChoiceId=NativeChoice;
+        if (!Allowed.Contains(FName(Name)) || !Menu.HasRoom(Group,Limit)) return true;
+        const auto& Content=Quest?Quest->QuestId:Dialogue->DialogueId;
+        FOGNarrativeCommand Command; Command.Context=Context; Command.ContentId=Content; Command.ChoiceId=NativeChoice;
         if (!Kind(Name,Command.Kind)) return false;
         FOGNarrativePreview Quote; FString Unavailable;
-        // The existing player command is the visibility and qualification
-        // boundary. A failed preview is never evidence of hidden requirements.
-        if (!FOGNarrativeService(Store).Preview(Catalog,Command,C.WorldTick,Quote,Unavailable) || !Quote.bCanApply) return true;
-        const FString Definition=Fingerprint(Catalog,Command);
+        // A nomination is not evidence that a command exists for this
+        // player. Only the exact live preview can put it in this menu.
+        if (!Service.PreviewLoaded(Quest,Dialogue,Command,C.WorldTick,Quote,Unavailable) || !Quote.bCanApply) return true;
+        const FString Definition=Quest?OGNarrative::DefinitionHash(*Quest):OGNarrative::DefinitionHash(*Dialogue);
         const FString Key=OGNarrative::Digest(OGNarrative::CommandHash(Command)+TEXT(":")+Definition);
-        if (Seen.Contains(Key)) return true;
-        FString Owner,Fragment; if (!SourceIdentity(Command,Definition,Owner,Fragment,Error)) return false;
+        FString Owner,Fragment; if (!SourceIdentity(Sources,Command,Definition,Owner,Fragment,Error)) return false;
         TUniquePtr<FOGDefinitionConsumerLease> Consumer;
         if (!Owner.IsEmpty())
         {
@@ -219,28 +228,7 @@ bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceD
         Option->SetStringField(TEXT("content_id"),Content.ToString()); Option->SetStringField(TEXT("native_choice_id"),NativeChoice.ToString());
         Option->SetStringField(TEXT("definition_fingerprint"),Definition); Option->SetStringField(TEXT("catalog_owner"),Owner);
         Option->SetStringField(TEXT("catalog_fragment_fingerprint"),Fragment); Option->SetStringField(TEXT("display_name"),Quote.DisplayName);
-        if (IsDialogue(Command.Kind))
-        {
-            const auto* Dialogue=Catalog.Dialogues.FindByPredicate([&](const auto& Item){return Item.DialogueId==Content;});
-            if (Dialogue && Command.Kind==EOGNarrativeCommand::ChooseDialogue)
-                for (const auto& Node:Dialogue->Nodes) for (const auto& Choice:Node.Choices)
-                    if (Choice.ChoiceId==NativeChoice) Option->SetStringField(TEXT("command_meaning"),Choice.Text);
-        }
-        else
-        {
-            const auto* Quest=Catalog.Quests.FindByPredicate([&](const auto& Item){return Item.QuestId==Content;});
-            if (Quest)
-            {
-                Option->SetStringField(TEXT("command_meaning"),Quest->Description);
-                if (Command.Kind==EOGNarrativeCommand::ResolveQuestOutcome)
-                    for (const auto& Outcome:Quest->Outcomes) if (Outcome.OutcomeId==NativeChoice)
-                    {
-                        if (!Outcome.ChoiceText.IsEmpty()) Option->SetStringField(TEXT("command_meaning"),Outcome.ChoiceText);
-                        else if (D.Perspective==EOGIntelligencePerspective::WorldAuthor)
-                            Option->SetStringField(TEXT("command_meaning"),Outcome.Summary);
-                    }
-            }
-        }
+        if (!Meaning.IsEmpty()) Option->SetStringField(TEXT("command_meaning"),Meaning);
         Option->SetBoolField(TEXT("available_at_observation"),true); Option->SetBoolField(TEXT("effects_applied"),false);
         FValues Resources;
         for (const auto& Cost:Quote.Resources)
@@ -249,60 +237,111 @@ bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceD
             Row->SetStringField(TEXT("cost_exact"),LexToString(Cost.Cost)); Row->SetStringField(TEXT("reward_exact"),LexToString(Cost.Reward));
             Resources.Add(MakeShared<FJsonValueObject>(Row));
         }
-        Option->SetArrayField(TEXT("resources"),Resources); Options.Add(MakeShared<FJsonValueObject>(Option)); Seen.Add(Key); return true;
+        Option->SetArrayField(TEXT("resources"),Resources);
+        Menu.Admit(Group,Option,Limit,D.MaximumAuthorshipBytes);
+        return true;
     };
+    const bool DialogueAllowed=Allowed.Contains(TEXT("start_dialogue")) || Allowed.Contains(TEXT("choose_dialogue"));
+    const bool OffersAllowed=Allowed.Contains(TEXT("accept_quest"));
+    const bool ProgressAllowed=Allowed.Contains(TEXT("complete_quest")) || Allowed.Contains(TEXT("abandon_quest")) ||
+        Allowed.Contains(TEXT("resolve_quest_outcome"));
+    TSet<FName> SubjectKinds;
+    if (DialogueAllowed) for (const auto& Dialogue:Catalog.Dialogues) SubjectKinds.Add(Dialogue.Subject.EntityKind);
+    if (OffersAllowed || ProgressAllowed)
+        for (const auto& Quest:Catalog.Quests) if (!Quest.Subject.EntityKind.IsNone()) SubjectKinds.Add(Quest.Subject.EntityKind);
+    // Stable per source receipt without spending gameplay RNG. Exact
+    // priorities remain the author's decision, not a catalog-order rule.
+    auto Index=[&](int32 Ordinal,int32 Size)
+    { return (static_cast<int32>(Seed%static_cast<uint32>(Size))+Ordinal)%Size; };
     for (const auto& Interactor:Interactors)
     {
-        if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
         FOGWorldPresenceRecord Presence;
         if (!Store.TryReadWorldPresence(Interactor,Found,Presence,Error)) return false;
         if (!Found || !OGNarrativePlayerControl::PresentAt(Presence,Interactor,C.WorldTick)) continue;
-        FOGNarrativeContext Base; Base.RulerId=Perspective; Base.InteractorEntityId=Interactor; Base.LocationId=Presence.LocationId;
-        TArray<FOGEntityId> LocalSubjects;
+        FOGNarrativeContext Base;
+        Base.RulerId=Perspective; Base.InteractorEntityId=Interactor; Base.LocationId=Presence.LocationId;
+        FLocalContacts Contacts;
         for (const auto& Subject:Subjects)
+            if (!Contacts.Consider(Store,Subject,Base,SubjectKinds,C.WorldTick,Error)) return false;
+        auto VisitQuests=[&]()
         {
-            FOGWorldPresenceRecord Other;
-            if (!Store.TryReadWorldPresence(Subject,Found,Other,Error)) return false;
-            if (Found && Other.LocationId==Presence.LocationId && Subject!=Interactor &&
-                OGNarrativePlayerControl::PresentAt(Other,Subject,C.WorldTick)) LocalSubjects.Add(Subject);
-        }
-        for (const auto& Quest:Catalog.Quests)
-        {
-            if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
-            const bool HasSubject=!Quest.Subject.ActorId.IsEmpty() || !Quest.Subject.IdentityId.IsEmpty();
-            TArray<FOGEntityId> Targets=HasSubject?LocalSubjects:TArray<FOGEntityId>{FOGEntityId()};
-            FOGNarrativeQuestState Existing;
-            if (!FOGNarrativeService(Store).ReadQuest(Perspective,Quest.QuestId,Existing,Error)) return false;
-            if (Existing.bExists && Existing.SubjectId.IsValid()) Targets.AddUnique(Existing.SubjectId);
-            for (const auto& Target:Targets)
+            for (int32 I=0;I<Catalog.Quests.Num();++I)
             {
-                if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
-                auto Context=Base; Context.SubjectId=Target;
-                if (!Add(Context,TEXT("accept_quest"),Quest.QuestId,{}) || !Add(Context,TEXT("complete_quest"),Quest.QuestId,{}) ||
-                    !Add(Context,TEXT("abandon_quest"),Quest.QuestId,{})) return false;
+                const bool CanOffer=OffersAllowed && Menu.HasRoom(FMenu::Offer,Limit);
+                const bool CanContinue=ProgressAllowed && Menu.HasRoom(FMenu::Continuing,Limit);
+                if (!CanOffer && !CanContinue) break;
+                const auto& Quest=Catalog.Quests[Index(I,Catalog.Quests.Num())];
+                const bool HasSubject=!Quest.Subject.ActorId.IsEmpty() || !Quest.Subject.IdentityId.IsEmpty();
+                const auto* Targets=HasSubject?Contacts.Find(Quest.Subject):nullptr;
+                if (!CanContinue && HasSubject && !Targets) continue;
+                FOGNarrativeQuestState Existing;
+                if (!Service.ReadQuest(Perspective,Quest.QuestId,Existing,Error)) return false;
+                if (!Existing.bExists)
+                {
+                    if (!CanOffer) continue;
+                    if (!HasSubject)
+                    {
+                        if (!Add(FMenu::Offer,Base,TEXT("accept_quest"),&Quest,nullptr,{},Quest.Description)) return false;
+                    }
+                    else if (Targets) for (const auto& Target:*Targets)
+                    {
+                        if (!Menu.HasRoom(FMenu::Offer,Limit)) break;
+                        auto Context=Base; Context.SubjectId=Target;
+                        if (!Add(FMenu::Offer,Context,TEXT("accept_quest"),&Quest,nullptr,{},Quest.Description)) return false;
+                    }
+                    continue;
+                }
+                if (!CanContinue || Existing.bAbandoned || Existing.bCompleted || Existing.bResolvedByWorld ||
+                    Existing.bFailed || Existing.UpdatedWorldTick>C.WorldTick || HasSubject!=Existing.SubjectId.IsValid()) continue;
+                auto Context=Base; Context.SubjectId=Existing.SubjectId;
+                if (Quest.bAllowStandardCompletion && (!HasSubject || Quest.bAllowRemoteCompletion ||
+                    (Targets && Targets->Contains(Existing.SubjectId))) &&
+                    !Add(FMenu::Continuing,Context,TEXT("complete_quest"),&Quest,nullptr,{},Quest.Description)) return false;
                 for (const auto& Outcome:Quest.Outcomes)
                     if (!Outcome.bAutomatic && Outcome.OutcomeId!=Quest.DeadlineOutcomeId &&
                         (!Outcome.ChoiceText.IsEmpty() || D.Perspective==EOGIntelligencePerspective::WorldAuthor) &&
-                        !Add(Context,TEXT("resolve_quest_outcome"),Quest.QuestId,Outcome.OutcomeId)) return false;
+                        !Add(FMenu::Continuing,Context,TEXT("resolve_quest_outcome"),&Quest,nullptr,Outcome.OutcomeId,
+                            Outcome.ChoiceText.IsEmpty()?Outcome.Summary:Outcome.ChoiceText)) return false;
+                if (Quest.bAllowAbandon &&
+                    !Add(FMenu::Continuing,Context,TEXT("abandon_quest"),&Quest,nullptr,{},Quest.Description)) return false;
             }
-        }
-        for (const auto& Subject:LocalSubjects)
+            return true;
+        };
+        auto VisitDialogues=[&]()
         {
-            if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
-            auto Context=Base; Context.SubjectId=Subject; TArray<FOGNarrativeDialogueMenuEntry> Dialogues;
-            if (!FOGNarrativeService(Store).ListVisibleDialogues(Catalog,Context,C.WorldTick,Dialogues,Error)) return false;
-            for (const auto& Dialogue:Dialogues)
+            if (!DialogueAllowed) return true;
+            for (int32 I=0;I<Catalog.Dialogues.Num();++I)
             {
-                if (Examined>=D.MaximumAuthorshipRecords) { Complete=false; break; }
-                if (!Add(Context,TEXT("start_dialogue"),Dialogue.DialogueId,{})) return false;
-                FOGNarrativeConversationView Conversation;
-                if (!FOGNarrativeService(Store).GetConversation(Catalog,Context,Dialogue.DialogueId,C.WorldTick,Conversation,Error)) return false;
-                for (const auto& Choice:Conversation.Choices)
-                    if (Choice.bEligible && !Add(Context,TEXT("choose_dialogue"),Dialogue.DialogueId,Choice.ChoiceId)) return false;
+                if (!Menu.HasRoom(FMenu::Conversation,Limit)) break;
+                const auto& Dialogue=Catalog.Dialogues[Index(I,Catalog.Dialogues.Num())];
+                const auto* Targets=Contacts.Find(Dialogue.Subject);
+                if (!Targets) continue;
+                for (const auto& Subject:*Targets)
+                {
+                    if (!Menu.HasRoom(FMenu::Conversation,Limit)) break;
+                    auto Context=Base; Context.SubjectId=Subject;
+                    FOGNarrativeDialogueState Current; const FOGNarrativeNodeDefinition* Node=nullptr;
+                    TArray<FString> Missing;
+                    if (!Service.InspectLoadedDialogue(Dialogue,Context,C.WorldTick,Current,Node,Missing,Error)) return false;
+                    if (!Missing.IsEmpty() || !Node || Current.bCompleted || Current.bInterrupted) continue;
+                    if (!Current.bExists)
+                    {
+                        if (!Add(FMenu::Conversation,Context,TEXT("start_dialogue"),nullptr,&Dialogue,{},Dialogue.DisplayName)) return false;
+                    }
+                    else if (!Node->bSubjectDecides)
+                        for (const auto& Choice:Node->Choices)
+                            if (!Add(FMenu::Conversation,Context,TEXT("choose_dialogue"),nullptr,&Dialogue,
+                                Choice.ChoiceId,Choice.Text)) return false;
+                }
             }
-        }
+            return true;
+        };
+        if ((Seed&1u)!=0)
+        { if (!VisitQuests() || !VisitDialogues()) return false; }
+        else if (!VisitDialogues() || !VisitQuests()) return false;
     }
-    Out->SetArrayField(TEXT("options"),Options); Out->SetBoolField(TEXT("complete"),Complete); return true;
+    Menu.Publish(Options,Seed);
+    Out->SetArrayField(TEXT("options"),Options); Out->SetBoolField(TEXT("complete"),Menu.Complete); return true;
 }
 
 bool FOGNarrativeAuthorshipService::AdmitLineChoices(const FOGIntelligenceAuthorshipRule& Rule,bool PlayerOnly,
