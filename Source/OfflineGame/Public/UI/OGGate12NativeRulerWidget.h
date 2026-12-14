@@ -27,6 +27,7 @@
 class FOGOptionalPackageHost;
 struct FOGSignedDeliverySet;
 struct FOGCharacterVersionReview;
+struct FOGSemanticCaptionProjection;
 
 class UVerticalBox;
 class UTextBlock;
@@ -123,6 +124,7 @@ public:
 
     void HandleBack();
     bool HasAcquisitionOverlay() const;
+    FOGSemanticCaptionProjection ReadLobbyCaption() const;
 
 protected:
     virtual void NativeOnInitialized() override;

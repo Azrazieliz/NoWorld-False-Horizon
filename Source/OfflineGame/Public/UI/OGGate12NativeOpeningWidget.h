@@ -13,6 +13,7 @@ class UScrollBox;
 class UProgressBar;
 class UTextBlock;
 class UOGNativePresentationBackdrop;
+struct FOGSemanticCaptionProjection;
 class UOGGate12OpeningActionButton;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(
@@ -39,6 +40,7 @@ public:
     UFUNCTION()
     void DispatchNativeAction(FName Action);
     void HandleBack();
+    FOGSemanticCaptionProjection ReadTitleCaption() const;
     bool AcceptsOpeningButton(const UOGGate12OpeningActionButton& Button) const;
 
 protected:

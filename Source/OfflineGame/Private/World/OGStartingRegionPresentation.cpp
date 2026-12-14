@@ -9349,7 +9349,7 @@ void AOGWorldPresentationHud::DrawHUD()
     if (bNativeOpeningVisible && Gate12NativeOpeningWidget &&
         Gate12NativeOpeningWidget->IsInViewport())
     {
-        SynchronizeMobileSettingsOverlay(nullptr, false);
+        SynchronizeMobileSettingsOverlay(nullptr, false,true);
         return;
     }
 
@@ -9433,8 +9433,11 @@ void AOGWorldPresentationHud::DrawHUD()
         SynchronizeMobileSettingsOverlay(Character, false);
         return;
     }
-    // Existing Canvas screens own their own settings shortcut and captions.
-    SynchronizeMobileSettingsOverlay(nullptr, false);
+    // World and combat share one wrapping, safe-area caption surface. Suppress
+    // old lines before drawing an unrelated menu or a paused backdrop.
+    const bool bWorldCaption=FoundationSurface==TEXT("world") && !bSettingsOpen && !bPauseOpen &&
+        !bDiagnosticMenuOpen && !bInteractionMenuOpen && Character;
+    const bool bCaptionHosted=SynchronizeMobileSettingsOverlay(bWorldCaption?Character:nullptr,false);
 
     if (!bSettingsOpen &&
         FoundationSurface == FName(TEXT("opening")))
@@ -10983,7 +10986,7 @@ void AOGWorldPresentationHud::DrawHUD()
     else bAuthoredEmotesExpanded=false;
 
     DrawFoundationDiagnosticSurface(Character, Scale, false);
-    if (Character)
+    if (bWorldCaption && !bCaptionHosted)
     {
         // Not every approved playable World pawn installs optional semantic
         // audio. Missing audio must not crash the live World/HUD render loop.

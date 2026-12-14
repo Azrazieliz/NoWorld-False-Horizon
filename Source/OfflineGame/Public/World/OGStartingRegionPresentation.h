@@ -1304,7 +1304,7 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<class UOGMobileSettingsOverlay> MobileSettingsOverlay;
-    bool SynchronizeMobileSettingsOverlay(const AOGWorldPrototypeCharacter* Character, bool bShowSettingsShortcut);
+    bool SynchronizeMobileSettingsOverlay(const AOGWorldPrototypeCharacter* Character, bool bShowSettingsShortcut,bool bTitleCaption=false);
 
     void DrawGamePolygon(const TArray<FVector2D>& Points, FLinearColor Color);
     void DrawGamePanel(FLinearColor Fill, float X, float Y, float W, float H);
