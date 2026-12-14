@@ -60,7 +60,8 @@ bool FOGVersionMechanicsReview::operator==(const FOGVersionMechanicsReview& Othe
 {
     return ReasonKey==Other.ReasonKey && Battle==Other.Battle && PriorReceipt==Other.PriorReceipt &&
         Life==Other.Life && VitalityReceipt==Other.VitalityReceipt && Sequence==Other.Sequence &&
-        AbilityRevision==Other.AbilityRevision && Equipment==Other.Equipment;
+        AbilityRevision==Other.AbilityRevision && Equipment==Other.Equipment && Costs==Other.Costs &&
+        CurrentHp==Other.CurrentHp && PreviousMaximum==Other.PreviousMaximum && NextMaximum==Other.NextMaximum;
 }
 
 bool FOGCharacterVersionMechanics::ReadEquipment(IOGWorldStore& Store,const FOGCharacterManifestationRecord& Copy,

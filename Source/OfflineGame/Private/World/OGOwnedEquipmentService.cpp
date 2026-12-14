@@ -16,6 +16,7 @@
 #include "World/OGInventoryEquipmentService.h"
 #include "Progression/OGCharacterDevelopmentService.h"
 #include "Progression/OGCharacterProgressionService.h"
+#include "Progression/OGCharacterVersionMechanics.h"
 
 namespace
 {
@@ -509,15 +510,19 @@ bool FOGOwnedEquipmentService::ProjectCombatUnit(FOGCombatUnitState& Unit,
 
 bool FOGOwnedEquipmentService::ProjectCombatUnitImpl(FOGCombatUnitState& Unit,
     const FOGEquipmentCatalog& Catalog, const FOGOwnedEquipmentPreview* Change,
-    FString& Error) const
+    FString& Error,const FOGVersionMechanicsReview* VersionPreview) const
 {
     Error.Reset();
     bool bFound = false;
     FOGCharacterManifestationRecord M;
     if (!Store.TryReadCharacterManifestation(Unit.UnitEntityId, bFound, M, Error)) return false;
+    if (!bFound && VersionPreview)
+    { Error=TEXT("A Version preview requires the current owned character."); return false; }
     if (!bFound) return true; // Ruler/NPC mechanics have their own content resolvers.
     if (!Catalog.Validate(Error)) return false;
-    if (M.IdentityId != Unit.IdentityId || M.ActiveVersionId != Unit.SkillSet.CurrentForm || !M.IsLiveLifecycle())
+    if (M.IdentityId != Unit.IdentityId || (!VersionPreview && M.ActiveVersionId != Unit.SkillSet.CurrentForm) ||
+        (VersionPreview && (Change || Unit.SkillSet.CurrentForm==M.ActiveVersionId || !Unit.SkillSet.CurrentForm.IsValid())) ||
+        !M.IsLiveLifecycle())
     { Error = TEXT("Equipment projection does not match this active character/version."); return false; }
     FOGFoundationEquipmentFunctions Contributions;
     FOGFoundationEquipmentResolver Resolver = [&](const FOGFoundationCharacterProjection&,
@@ -543,6 +548,24 @@ bool FOGOwnedEquipmentService::ProjectCombatUnitImpl(FOGCombatUnitState& Unit,
     };
     FOGFoundationCharacterProjection Projection;
     if (!FOGFoundationCharacterRuntime(Store).Project(EquipmentContext(M), Projection, Error)) return false;
+    if (VersionPreview)
+    {
+        // This is a private read-only projection of all existing bindings.
+        // Keep the installed calculation and destination slot order identical
+        // to the subsequent authorized write. Never install this preview.
+        if (Projection.Equipment.Num()!=VersionPreview->Equipment.Num())
+        { Error=TEXT("The form preview no longer covers every worn item."); return false; }
+        M.ActiveVersionId=Unit.SkillSet.CurrentForm;
+        TSet<FOGContentId> Slots;
+        for (auto& Worn:Projection.Equipment)
+        {
+            const auto* Move=VersionPreview->Equipment.FindByPredicate([&](const auto& Row)
+            {return Row.Item==Worn.Item.ItemId && Row.FromSlot==Worn.Binding.SlotId;});
+            if (!Move || Slots.Contains(Move->ToSlot) || !Catalog.FindRule(M,Move->ToSlot,Worn.Item))
+            { Error=TEXT("The target form lost an approved equipment slot."); return false; }
+            Slots.Add(Move->ToSlot); Worn.Binding.SlotId=Move->ToSlot;
+        }
+    }
     if (Change)
     {
         // Read-only effective bindings; runtime and preview resolve and sum in

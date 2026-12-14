@@ -78,7 +78,8 @@ private:
     bool TransitionResolved(const FOGEntityId& Owner,const FOGEntityId& Copy,
         const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error,
         FPreparePresentation PreparePresentation={},const FOGCanonicalReadStamp* ExpectedSource=nullptr,
-        UOGGameCoreSubsystem* Core=nullptr,const FOGVersionMechanicsReview* Reviewed=nullptr);
+        UOGGameCoreSubsystem* Core=nullptr,const FOGVersionMechanicsReview* Reviewed=nullptr,
+        TFunction<void()> PublishPresentation={});
     bool ValidateManifestationExists(
         const FOGEntityId& ManifestationId,
         FString& OutError) const;

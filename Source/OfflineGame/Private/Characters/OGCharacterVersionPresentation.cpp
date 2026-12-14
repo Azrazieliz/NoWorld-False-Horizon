@@ -450,6 +450,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
     };
     if (!Intact(Error)) return false;
 
+    FOGEntityId CommittedTransition;
     const auto Prepare=[&](const FOGCharacterManifestationRecord& Before,const FOGCharacterManifestationRecord& Next,
         FJsonObject& Payload,FString& Failure)
     {
@@ -556,6 +557,7 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
         }
         if (!Intact(Failure)) return false;
         Payload.SetStringField(TEXT("prepared_transition_id"),Transition.ToString());
+        CommittedTransition=Transition;
         Payload.SetBoolField(TEXT("prepared_live_body"),Seen.bHasLiveBody);
         if (Seen.bHasLiveBody)
         {
@@ -575,36 +577,49 @@ bool FOGCharacterVersionPresentation::Execute(UOGGameCoreSubsystem& Core,const F
         return true;
     };
 
+    // Called by the progression owner only AFTER durable commit and after
+    // installation of any retained encounter candidate, before combat handoff.
+    // Native publication may be interrupted; payment and canonical changes are
+    // never repeated to recover the actor.
+    bool Published=false;
+    const auto Publish=[&]()
+    {
+        if (Published) return;
+        Published=true;
+        if (!Seen.bHasLiveBody) return;
+        TStrongObjectPtr<UOGSystemBindingComponent> NativeSystems(Seen.Systems.Get());
+        TSharedPtr<FOGNativeMovementHullChange> NoSystems;
+        TGuardValue<TSharedPtr<FOGNativeMovementHullChange>> ReviewedRoot(
+            NativeSystems.IsValid()?NativeSystems->ReviewedHull:NoSystems,MovementHull);
+        TArray<FOGWorldEvent> Latest;
+        if (!IsValid(Body.Get()) || Body->PublicationSerial!=Seen.BodySerial ||
+            (MovementHull && !NativeSystems.IsValid()) ||
+            Body->BoundCore.Get()!=&Core || !Core.IsCoreReady() || Core.GetWorldStore()!=Store ||
+            Core.GetOptionalPackageHost()!=Host || UOGDefinitionLibrary::Get()!=Registry ||
+            Registry->GetRevision()!=Seen.DefinitionRevision || !IsValid(Target.Get()) ||
+            !CommittedTransition.IsValid() ||
+            !Store->ListWorldEvents(Seen.Manifestation,TEXT("character.version_transition"),false,1,Latest,Error) ||
+            Latest.Num()!=1 || Latest[0].EventId!=CommittedTransition || Latest[0].PrimaryEntity!=Seen.Manifestation ||
+            !Body->InstallAppearance(Target.Get(),Seen.TargetWardrobe,Seen.bSafe,&NextBinding,Error,&Stage))
+        {
+            bPresentationPending=true;
+            if (IsValid(Body.Get()) && Body->bOwnedBound && Body->OwnedBinding.Manifestation==Seen.Manifestation &&
+                Body->OwnedBinding.Version==Seen.FromVersionId && Body->BoundCore.Get()==&Core)
+            {
+                FString Withdrawal;
+                Body->SuspendCanonicalAppearance(Withdrawal);
+                Body->bRefreshRequested=true;
+                Body->SetComponentTickEnabled(true);
+            }
+        }
+    };
     FOGCharacterProgressionService Progression(*Store,Host);
-    if (!Progression.TransitionResolved(Seen.Owner,Seen.Manifestation,*Rule.Get(),Tick,Error,Prepare,&Source,&Core,&Seen.Mechanics))
+    if (!Progression.TransitionResolved(Seen.Owner,Seen.Manifestation,*Rule.Get(),Tick,Error,
+        Prepare,&Source,&Core,&Seen.Mechanics,Publish))
     {
         if (Error.IsEmpty()) Error=TEXT("The reviewed form could not be committed.");
         return false;
     }
-    // A durable change is never returned as a gameplay failure. A released
-    // actor, privacy change or interrupted publication uses the normal
-    // canonical refresh/reopen path rather than paying or changing form again.
-    if (!Seen.bHasLiveBody) return true;
-    TStrongObjectPtr<UOGSystemBindingComponent> NativeSystems(Seen.Systems.Get());
-    TSharedPtr<FOGNativeMovementHullChange> NoSystems;
-    TGuardValue<TSharedPtr<FOGNativeMovementHullChange>> ReviewedRoot(
-        NativeSystems.IsValid()?NativeSystems->ReviewedHull:NoSystems,MovementHull);
-    if (!IsValid(Body.Get()) || Body->PublicationSerial!=Seen.BodySerial ||
-        (MovementHull && !NativeSystems.IsValid()) ||
-        Body->BoundCore.Get()!=&Core || !Core.IsCoreReady() || Core.GetWorldStore()!=Store ||
-        Core.GetOptionalPackageHost()!=Host || UOGDefinitionLibrary::Get()!=Registry ||
-        Registry->GetRevision()!=Seen.DefinitionRevision || !IsValid(Target.Get()) ||
-        !Body->InstallAppearance(Target.Get(),Seen.TargetWardrobe,Seen.bSafe,&NextBinding,Error,&Stage))
-    {
-        bPresentationPending=true;
-        if (IsValid(Body.Get()) && Body->bOwnedBound && Body->OwnedBinding.Manifestation==Seen.Manifestation &&
-            Body->OwnedBinding.Version==Seen.FromVersionId && Body->BoundCore.Get()==&Core)
-        {
-            FString Withdrawal;
-            Body->SuspendCanonicalAppearance(Withdrawal);
-            Body->bRefreshRequested=true;
-            Body->SetComponentTickEnabled(true);
-        }
-    }
+    if (Seen.bHasLiveBody && !Published) bPresentationPending=true;
     return true;
 }

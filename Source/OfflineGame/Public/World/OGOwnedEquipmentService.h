@@ -4,6 +4,8 @@
 #include "Combat/OGCombatTypes.h"
 #include "Persistence/OGWorldStore.h"
 
+struct FOGVersionMechanicsReview;
+
 /** Installed content declares exact anatomy/version slots. No default slots. */
 struct OFFLINEGAME_API FOGAuthoredEquipmentSlot
 {
@@ -133,9 +135,10 @@ public:
     bool ProjectCombatUnit(FOGCombatUnitState& Unit, FString& Error) const;
 
 private:
+    friend class FOGPreparedVersionTransition;
     bool ProjectCombatUnitImpl(FOGCombatUnitState& Unit,
         const FOGEquipmentCatalog& Catalog, const FOGOwnedEquipmentPreview* Change,
-        FString& Error) const;
+        FString& Error,const FOGVersionMechanicsReview* VersionPreview=nullptr) const;
     bool ValidateRuler(const FOGEntityId&, FString&) const;
     bool ReadTarget(const FOGEntityId&, const FOGContentId&, const FOGEntityId&,
         FOGCharacterManifestationRecord&, FString&) const;

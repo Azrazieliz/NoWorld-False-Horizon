@@ -332,7 +332,7 @@ bool FOGCharacterProgressionService::ValidateRetainedVersionEquipment(IOGWorldSt
 bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner,const FOGEntityId& Copy,
     const UOGCharacterVersionTransitionDefinition& Rule,int64 WorldTick,FString& Error,
     FPreparePresentation PreparePresentation,const FOGCanonicalReadStamp* ExpectedSource,
-    UOGGameCoreSubsystem* Core,const FOGVersionMechanicsReview* Reviewed)
+    UOGGameCoreSubsystem* Core,const FOGVersionMechanicsReview* Reviewed,TFunction<void()> PublishPresentation)
 {
     Error.Reset();
     if (!Owner.IsValid() || !Copy.IsValid() || WorldTick<0 || !Rule.ValidateDefinition(Error))
@@ -426,6 +426,7 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
         !Vitality.AppendOwnedStatTransitionReceipt(Before,MechanicalCatalog,Event,Error) ||
         !Store.CommitTransaction(Error)) return false;
     Committed=true;
+    if (PublishPresentation) PublishPresentation();
     return true;
 }
 

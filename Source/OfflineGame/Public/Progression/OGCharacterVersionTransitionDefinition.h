@@ -1,6 +1,18 @@
 #pragma once
 #include "Content/OGDefinitionLibrary.h"
+#include "Combat/OGWorldAbilityDefinition.h"
 #include "OGCharacterVersionTransitionDefinition.generated.h"
+
+/** An acquired form can also change at a settled encounter boundary only
+ * when this exact mode is authored. No implied price, action, refill or
+ * cost waiver is inferred for an unlisted mode. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGVersionEncounterTerms
+{
+    GENERATED_BODY()
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGCombatExecutionMode Mode=EOGCombatExecutionMode::Turn;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGNativeAbilityResourceAmount> Costs;
+};
 
 /** An explicit same-body custody move. No implicit owner, item substitution,
  * inventory transfer or auto-discard if the destination cannot be used. */
@@ -28,6 +40,7 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId FromVersionId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId ToVersionId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId RequiredFormId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGVersionEncounterTerms> SettledEncounterTerms;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGVersionEquipmentRelocation> EquipmentRelocations;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;

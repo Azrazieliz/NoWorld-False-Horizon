@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Content/OGContentId.h"
 #include "Core/OGEntityId.h"
+#include "Math/OGLargeNumber.h"
 #include "World/OGItemKnowledgeCharacterRecords.h"
 
 class UOGCharacterVersionTransitionDefinition;
@@ -27,11 +28,25 @@ private:
     bool bCarryBindingState=false;
 };
 
+struct OFFLINEGAME_API FOGVersionResourceCostReview
+{
+    FOGContentId ResourceId;
+    FString DisplayName;
+    int64 Before=0,Amount=0;
+    bool operator==(const FOGVersionResourceCostReview& Other) const
+    {
+        return ResourceId==Other.ResourceId && DisplayName.Equals(Other.DisplayName,ESearchCase::CaseSensitive) &&
+            Before==Other.Before && Amount==Other.Amount;
+    }
+};
+
 struct OFFLINEGAME_API FOGVersionMechanicsReview
 {
     FName ReasonKey=NAME_None;
     FOGEntityId Battle,PriorReceipt,Life,VitalityReceipt;
     int64 Sequence=-1,AbilityRevision=-1;
+    FOGLargeNumber CurrentHp,PreviousMaximum,NextMaximum;
+    TArray<FOGVersionResourceCostReview> Costs;
     TArray<FOGVersionEquipmentProjection> Equipment;
     bool operator==(const FOGVersionMechanicsReview& Other) const;
 };
