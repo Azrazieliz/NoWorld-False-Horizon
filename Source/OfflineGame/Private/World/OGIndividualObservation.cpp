@@ -1,0 +1,88 @@
+#include "OGIndividualObservation.h"
+#include "Core/OGEntityId.h"
+
+namespace OGIndividualObservation
+{
+namespace
+{
+bool Is(const TSharedPtr<FJsonObject>& Object,const TCHAR* Key,const FOGEntityId& Observer)
+{
+    FString Text; FGuid Id;
+    return Object && Object->TryGetStringField(Key,Text) && FGuid::Parse(Text,Id) && FOGEntityId(Id)==Observer;
+}
+}
+bool CanChangeDecision(FName Type)
+{
+    return Type==TEXT("knowledge.belief_resolved") || Type==TEXT("knowledge.assertion_resolved") ||
+        Type==TEXT("memory.operation_resolved") || Type==TEXT("relationship.resolved") ||
+        Type==TEXT("interaction.action_completed") || Type==TEXT("knowledge.communication_received") ||
+        Type==TEXT("narrative.claim_disclosed");
+}
+
+bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TSharedPtr<FJsonObject>& Raw,
+    TSharedPtr<FJsonObject>& Visible)
+{
+    Visible.Reset();
+    if (!Raw || !Observer.IsValid()) return false;
+    const auto Type=Event.EventType;
+    const bool Principal=Event.PrimaryEntity==Observer;
+    const bool Knowledge=Type==TEXT("knowledge.belief_resolved") || Type==TEXT("knowledge.assertion_resolved");
+    const bool Memory=Type==TEXT("memory.operation_resolved");
+    const bool Relationship=Type==TEXT("relationship.resolved");
+    const bool Communication=Type==TEXT("knowledge.communication_started") || Type==TEXT("knowledge.communication_interrupted") ||
+        Type==TEXT("knowledge.communication_uncomprehended") || Type==TEXT("knowledge.communication_received");
+    const bool PersonalAction=Type==TEXT("individual.action_resolved") || Type==TEXT("individual.action_blocked") ||
+        Type==TEXT("individual.objective_changed");
+    if (Knowledge || Memory || Type==TEXT("knowledge.reviewed") || Type==TEXT("knowledge.profile_started") ||
+        Type==TEXT("knowledge.communication_started") || Type==TEXT("narrative.claim_disclosed"))
+    { if (!Principal) return false; }
+    if (Communication && !Principal && !Is(Raw,TEXT("sender_id"),Observer) && !Is(Raw,TEXT("recipient_id"),Observer)) return false;
+    if (Relationship && !Principal)
+    {
+        bool Symmetric=false;
+        if (!Is(Raw,TEXT("second_id"),Observer) || !Raw->TryGetBoolField(TEXT("symmetric"),Symmetric) || !Symmetric) return false;
+    }
+    if (Type==TEXT("individual.objective_changed") && !Is(Raw,TEXT("individual_id"),Observer)) return false;
+    Visible=MakeShared<FJsonObject>(); Visible->Values=Raw->Values;
+    if (Communication && Type!=TEXT("knowledge.communication_received"))
+    {
+        // Older start/interruption receipts contain the private in-transit
+        // state. An untranslated message is not a second route to its text.
+        Visible->Values.Reset();
+        for (const TCHAR* Field:{TEXT("transmission_id"),TEXT("sender_id"),TEXT("recipient_id"),TEXT("channel"),
+            TEXT("status"),TEXT("delivered"),TEXT("understood"),TEXT("deadline_missed"),TEXT("resolved_tick")})
+            if (const auto* Value=Raw->Values.Find(Field)) Visible->SetField(Field,*Value);
+    }
+    if (Memory)
+    {
+        Visible->RemoveField(TEXT("input_memories"));
+        Visible->RemoveField(TEXT("semantic_result"));
+    }
+    if (Knowledge)
+    {
+        // Re-read through the current owner/subject/key when deciding. A
+        // cached observation must not resurrect a revoked value next turn.
+        Visible->RemoveField(TEXT("knowledge_fact"));
+        Visible->RemoveField(TEXT("evidence_claims"));
+    }
+    if (Relationship) Visible->RemoveField(TEXT("world_state_inputs"));
+    if (PersonalAction)
+    {
+        Visible->RemoveField(TEXT("actual_context"));
+        Visible->RemoveField(TEXT("resolution_evidence"));
+        Visible->RemoveField(TEXT("failure_reason"));
+        if (!Is(Raw,TEXT("individual_id"),Observer)) Visible->RemoveField(TEXT("objective_id"));
+    }
+    if (Raw->HasField(TEXT("knowledge_facts")))
+    {
+        const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+        if (!Raw->TryGetArrayField(TEXT("knowledge_facts"),Rows)) return false;
+        TArray<TSharedPtr<FJsonValue>> Owned;
+        for (const auto& Row:*Rows)
+            if (Row && Row->Type==EJson::Object && Is(Row->AsObject(),TEXT("owner_id"),Observer)) Owned.Add(Row);
+        if (Owned.IsEmpty()) Visible->RemoveField(TEXT("knowledge_facts"));
+        else Visible->SetArrayField(TEXT("knowledge_facts"),Owned);
+    }
+    return true;
+}
+}

@@ -171,6 +171,13 @@ void UOGGate12RulerActionButton::InvokeAction()
 {
     if (!IsValid(RulerWidget) || !RulerWidget->AcceptsActionFrom(*this)) return;
     TGuardValue<bool> Dispatch(RulerWidget->bDispatchingRulerTap,true);
+    if (RulerWidget->CurrentPageKey!=RulerWidget->NavigationKey())
+    {
+        RulerWidget->PlayerActionContext=TEXT("selection-changed");
+        RulerWidget->LastUiError=TEXT("The displayed Ruler page changed before input was received.");
+        RulerWidget->BuildCurrentPage();
+        return;
+    }
     RulerWidget->InvokeAction(ActionId);
 }
 
@@ -252,8 +259,8 @@ void UOGGate12NativeRulerWidget::NativeTick(
     Super::NativeTick(MyGeometry, InDeltaTime);
     if (bRestorePageScroll && PageScroll)
     {
-        if (TerritorySectionAnchor.IsValid() && !PageScrollOffsets.Contains(CurrentPageKey))
-            PageScroll->ScrollWidgetIntoView(TerritorySectionAnchor.Get(),false,EDescendantScrollDestination::TopOrLeft,12.f);
+        if (PageSectionAnchor.IsValid() && !PageScrollOffsets.Contains(CurrentPageKey))
+            PageScroll->ScrollWidgetIntoView(PageSectionAnchor.Get(),false,EDescendantScrollDestination::TopOrLeft,12.f);
         else PageScroll->SetScrollOffset(PageScrollOffsets.FindRef(CurrentPageKey));
         bRestorePageScroll = false;
     }
@@ -731,7 +738,7 @@ void UOGGate12NativeRulerWidget::RefreshFromCanonical()
     GatheringRequest={}; PendingGathering={};
     GatheringRecallOrder={}; GatheringRecallRevision=-1;
     DiplomacyRequest={}; PendingDiplomacy={};
-    ResetNativeRecordPage();
+    if (SourceRecordAction.IsEmpty()) ResetNativeRecordPage();
     if (!Screen) BuildRoot();
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
@@ -772,7 +779,7 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     // child. Don't steal focus from an independently mounted modal, either.
     const bool bOwnedChildFocus=HasFocusedDescendants();
     bAcceptsRulerInput=false;
-    TerritorySectionAnchor.Reset();
+    PageSectionAnchor.Reset();
     ON_SCOPE_EXIT
     {
         // A rebind can discard an unavailable copy, territory or journal entry.
@@ -805,15 +812,24 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     FullPageEmptyCharactersStage = nullptr;
     LastCharactersViewportHeight = 0.f;
     Content->ClearChildren();
-    if (OpenIdentityIndex == INDEX_NONE || !bPrefer3DCharacterPresentation)
-        ReleasePreviewStage();
+    // Every full rebuild replaces the visual card. Do not retain an offscreen
+    // capture while managing equipment or following a link from an inspection.
+    ReleasePreviewStage();
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
     if (Session && OpenIdentityStableId.IsValid())
     {
         OpenIdentityIndex = Session->OwnedRoster.IndexOfByPredicate([&](const auto& I){return I.IdentityId==OpenIdentityStableId;});
-        if (OpenIdentityIndex==INDEX_NONE) OpenIdentityStableId=FOGContentId();
+        if (OpenIdentityIndex==INDEX_NONE) { OpenIdentityStableId={}; InspectedManifestation={}; }
+        else if (InspectedManifestation.IsValid() && !Session->OwnedRoster[OpenIdentityIndex].Manifestations.ContainsByPredicate(
+            [&](const auto& Row){return Row.ManifestationId==InspectedManifestation;}))
+        {
+            // Do not substitute the next owned copy when this one has left the roster.
+            InspectedManifestation={}; OpenIdentityStableId={}; OpenIdentityIndex=INDEX_NONE;
+            PlayerActionContext=TEXT("selection-changed");
+            LastUiError=TEXT("The inspected Manifestation is no longer in the roster.");
+        }
     }
     SynchronizeDevelopmentContext(Session);
     SynchronizeInventoryContext(Session);
@@ -1393,7 +1409,7 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
             WidgetTree->ConstructWidget<UOGGate12RulerActionButton>(
                 UOGGate12RulerActionButton::StaticClass());
         Button->RulerWidget = this;
-        Button->ActionId = FString::Printf(TEXT("identity/%d"), Index);
+        Button->ActionId = TEXT("identity/")+Identity.IdentityId.ToString();
         Button->OnClicked.AddDynamic(Button, &UOGGate12RulerActionButton::InvokeAction);
         Button->SetBackgroundColor(FLinearColor(0.07f, 0.075f, 0.09f, 1.0f));
 
@@ -1731,9 +1747,9 @@ void UOGGate12NativeRulerWidget::LoadSelectedPresentationPreference(
         Session->OwnedRoster[OpenIdentityIndex];
     const FOGRosterManifestationViewModel* Owned =
         Identity.Manifestations.FindByPredicate(
-            [&Identity](const FOGRosterManifestationViewModel& M)
+            [this,&Identity](const FOGRosterManifestationViewModel& M)
             {
-                return M.ManifestationId == Identity.SelectedManifestationId;
+                return M.ManifestationId == ViewedManifestation(Identity);
             });
     if (!Owned || Owned->bLocked) return;
 
@@ -1765,9 +1781,9 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
 
     const FOGRosterManifestationViewModel* Selected =
         Identity.Manifestations.FindByPredicate(
-            [&Identity](const FOGRosterManifestationViewModel& Item)
+            [this,&Identity](const FOGRosterManifestationViewModel& Item)
             {
-                return Item.ManifestationId == Identity.SelectedManifestationId;
+                return Item.ManifestationId == ViewedManifestation(Identity);
             });
     if (!Selected)
     {
@@ -1910,7 +1926,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
         return;
     }
     const FOGRosterIdentityViewModel& Identity = Session->OwnedRoster[OpenIdentityIndex];
-    AddAction(Content, TEXT("BACK TO ROSTER"), TEXT("back"));
+    AddAction(Content,SourceRecordAction.IsEmpty()?TEXT("BACK TO ROSTER"):TEXT("BACK TO RECORD"),TEXT("back"));
     AddMessage(Content,
         Identity.DisplayNameKey.IsEmpty()
             ? TEXT("Unnamed character") : Identity.DisplayNameKey,
@@ -1950,9 +1966,9 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
     }
     const FOGRosterManifestationViewModel* Selected =
         Identity.Manifestations.FindByPredicate(
-            [&Identity](const FOGRosterManifestationViewModel& M)
+            [this,&Identity](const FOGRosterManifestationViewModel& M)
             {
-                return M.ManifestationId == Identity.SelectedManifestationId;
+                return M.ManifestationId == ViewedManifestation(Identity);
             });
     if (Selected)
     {
@@ -1967,8 +1983,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
         {
             const auto& Copy=Identity.Manifestations[Index];
             const FString Name=Copy.BuildLabel.IsEmpty()?FString::Printf(TEXT("Manifestation %d"),Index+1):Copy.BuildLabel;
-            AddAction(Details,Copy.bLocked?TEXT("UNLOCK ")+Name:TEXT("SELECT ")+Name,
-                Copy.bLocked?TEXT("character/lock/")+Copy.ManifestationId.ToString():FString::Printf(TEXT("select/%d"),Index));
+            AddAction(Details,TEXT("INSPECT ")+Name,TEXT("character/inspect/")+Copy.ManifestationId.ToString());
         }
     }
     if (VisualCatalog && Selected)
@@ -2026,6 +2041,10 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         return;
     }
 
+    if (Action==TEXT("record-return") || (Action==TEXT("back") && !SourceRecordAction.IsEmpty()))
+    {
+        if (ReturnToSourceRecord(*Session) || Action==TEXT("record-return")) return;
+    }
     if (Action.StartsWith(TEXT("record-view/")))
     {
         PlayerActionContext=TEXT("records");
@@ -2048,7 +2067,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         HandleTurnFormationAction(Action, *Session);
         return;
     }
-    if (Action.StartsWith(TEXT("nav/"))) ResetTurnFormationEditor();
+    if (Action.StartsWith(TEXT("nav/"))) { ResetTurnFormationEditor(); SourceRecordAction.Reset(); }
     if (Action.StartsWith(TEXT("gathering/")))
     {
         HandleGatheringAction(Action,*Session);
@@ -2125,7 +2144,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
             { return Row.IdentityId==OpenIdentityStableId; });
         const bool bDisplayed=Session->IsBoundToStoredRuler() &&
             Session->CurrentDestination==EOGRulerPrimaryDestination::Characters &&
-            Identity && Identity->SelectedManifestationId==DisplayedDetailManifestation &&
+            Identity && ViewedManifestation(*Identity)==DisplayedDetailManifestation &&
             Identity->Manifestations.ContainsByPredicate([&](const auto& Copy)
             { return Copy.ManifestationId==DisplayedDetailManifestation &&
                 Copy.ActiveVersionId==DisplayedDetailVersion && !Copy.bLocked; });
@@ -2153,13 +2172,10 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         {
             OpenIdentityIndex = INDEX_NONE;
             OpenIdentityStableId = FOGContentId();
+            InspectedManifestation={};
             bPrefer3DCharacterPresentation = false;
             ReleasePreviewStage();
         }
-    }
-    else if (Action == TEXT("roster/sort"))
-    {
-        RosterSortMode = (RosterSortMode + 1) % 3;
     }
     else if (Action.StartsWith(TEXT("map/")))
     {
@@ -2190,7 +2206,7 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
         const auto* Identity=Session->OwnedRoster.FindByPredicate([&](const auto& Row)
             { return Row.IdentityId==OpenIdentityStableId; });
         const auto* Selected=Identity?Identity->Manifestations.FindByPredicate([&](const auto& Row)
-            { return Row.ManifestationId==DisplayedDetailManifestation && Row.ManifestationId==Identity->SelectedManifestationId &&
+            { return Row.ManifestationId==DisplayedDetailManifestation && Row.ManifestationId==ViewedManifestation(*Identity) &&
                 Row.ActiveVersionId==DisplayedDetailVersion && !Row.bLocked; }):nullptr;
         const auto* Art=Selected && VisualCatalog && Session->CurrentDestination==EOGRulerPrimaryDestination::Characters
             ?VisualCatalog->FindExact(OpenIdentityStableId,DisplayedDetailVersion,GetVisualPackageHost()):nullptr;
@@ -2235,16 +2251,18 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     }
     else if (Action.StartsWith(TEXT("records/")))
     {
-        const int32 Index = FCString::Atoi(*Action.Mid(8));
-        if (Index < 0 || Index >= 4) return;
-        RecordsSection = Index;
+        const FString Record=Action.Mid(8);
+        if (Record.Len()!=1 || Record[0]<TEXT('0') || Record[0]>TEXT('3')) return;
+        RecordsSection=Record[0]-TEXT('0');
     }
     else if (Action.StartsWith(TEXT("nav/")))
     {
-        const int32 Index = FCString::Atoi(*Action.Mid(4));
-        if (Index < 0 || Index >= 5) return;
+        const FString Page=Action.Mid(4);
+        if (Page.Len()!=1 || Page[0]<TEXT('0') || Page[0]>TEXT('4')) return;
+        const int32 Index=Page[0]-TEXT('0');
         OpenIdentityIndex = INDEX_NONE;
         OpenIdentityStableId = FOGContentId();
+        InspectedManifestation={};
         RecordsSection = -1;
         bGachaRatesExpanded = false;
         bGachaHistoryExpanded = false;
@@ -2264,30 +2282,45 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     }
     else if (Action.StartsWith(TEXT("identity/")))
     {
-        const int32 Index = FCString::Atoi(*Action.Mid(9));
-        if (Session->OwnedRoster.IsValidIndex(Index))
+        const FOGContentId Id(Action.Mid(FString(TEXT("identity/")).Len()));
+        if (!Id.IsValid() || Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters) return;
+        const int32 Index=Session->OwnedRoster.IndexOfByPredicate([&](const auto& Row){return Row.IdentityId==Id;});
+        if (Index==INDEX_NONE)
+        { PlayerActionContext=TEXT("selection-changed"); Error=TEXT("The selected Identity left the roster."); }
+        else
         {
-            OpenIdentityIndex = Index;
-            OpenIdentityStableId = Session->OwnedRoster[Index].IdentityId;
-            LoadSelectedPresentationPreference(Session, Error);
+            OpenIdentityIndex=Index;
+            OpenIdentityStableId=Id;
+            InspectedManifestation={};
+            CharacterSection=0;
+            SourceRecordAction.Reset();
+            LoadSelectedPresentationPreference(Session,Error);
         }
     }
     else if (Action.StartsWith(TEXT("select/")))
     {
-        const int32 Index = FCString::Atoi(*Action.Mid(7));
-        if (Session->OwnedRoster.IsValidIndex(OpenIdentityIndex))
+        PlayerActionContext=TEXT("control");
+        const auto* Identity=Session->OwnedRoster.FindByPredicate([&](const auto& Row)
+            { return Row.IdentityId==OpenIdentityStableId; });
+        if (Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters || !Identity ||
+            !DisplayedDetailManifestation.IsValid() || ViewedManifestation(*Identity)!=DisplayedDetailManifestation ||
+            Action!=TEXT("select/")+DisplayedDetailManifestation.ToString() ||
+            !Identity->Manifestations.ContainsByPredicate([&](const auto& Copy)
+            { return Copy.ManifestationId==DisplayedDetailManifestation && !Copy.bLocked && Copy.ActiveVersionId==DisplayedDetailVersion; }))
+        { Error=TEXT("The displayed copy changed before it could be selected."); }
+        else if (Session->SelectOwnedManifestation(OpenIdentityStableId,DisplayedDetailManifestation,Error))
         {
-            const FOGRosterIdentityViewModel& Identity = Session->OwnedRoster[OpenIdentityIndex];
-            if (Identity.Manifestations.IsValidIndex(Index) &&
-                Session->SelectOwnedManifestation(Identity.IdentityId,
-                    Identity.Manifestations[Index].ManifestationId, Error))
-                LoadSelectedPresentationPreference(Session, Error);
+            InspectedManifestation=DisplayedDetailManifestation;
+            OpenIdentityIndex=Session->OwnedRoster.IndexOfByPredicate([&](const auto& Row){return Row.IdentityId==OpenIdentityStableId;});
+            LoadSelectedPresentationPreference(Session,Error);
         }
     }
     else if (Action == TEXT("back"))
     {
-        OpenIdentityIndex = INDEX_NONE;
-        OpenIdentityStableId = FOGContentId();
+        OpenIdentityIndex=INDEX_NONE;
+        OpenIdentityStableId={};
+        InspectedManifestation={};
+        SourceRecordAction.Reset();
     }
     else if (Action == TEXT("interaction/open"))
     {

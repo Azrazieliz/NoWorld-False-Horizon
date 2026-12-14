@@ -262,9 +262,14 @@ bool FOGDispatchService::BeginParticipantRecovery(const FOGDispatchRecord& Dispa
     TSharedPtr<FJsonObject> Entity, Mission;
     if (!ReadMissionState(Store, Dispatch.DispatchId, Entity, Mission, Error)) return false;
     if (!Mission) return true;
-    int64 Duration = 0;
-    if (!MissionExact(*Mission, TEXT("recovery_world_ticks_exact"), Duration) || Duration > MAX_int64 - Tick)
-        return MissionError(Error, TEXT("Participant recovery exceeds the authored canonical duration."));
+    int64 Duration = 0, IssuedDuration = 0;
+    TSharedPtr<FJsonObject> Envelope, Plan; FString PlanText;
+    if (!MissionObject(Dispatch.AbortPolicyJson, Envelope) ||
+        !Envelope->TryGetStringField(TEXT("authored_plan"), PlanText) || !MissionObject(PlanText, Plan) ||
+        !MissionExact(*Plan, TEXT("recovery_world_ticks_exact"), IssuedDuration) ||
+        !MissionExact(*Mission, TEXT("recovery_world_ticks_exact"), Duration) || Duration != IssuedDuration ||
+        (Duration > 0 && Duration >= MAX_int64 - Tick))
+        return MissionError(Error, TEXT("Participant recovery does not match a schedulable issued duration."));
     Mission->SetBoolField(TEXT("recovering"), Duration > 0);
     Mission->SetBoolField(TEXT("recovery_complete"), Duration == 0);
     Mission->SetStringField(TEXT("recovery_cause_event_id"), CauseEventId.ToString());
@@ -278,11 +283,38 @@ bool FOGDispatchService::BeginParticipantRecovery(const FOGDispatchRecord& Dispa
     return Store.UpsertEntity(Dispatch.DispatchId, TEXT("dispatch"), Dispatch.StartWorldTick, MissionJson(Entity.ToSharedRef()), Error);
 }
 
+bool FOGDispatchService::DescribeMissionConsequences(const FOGEntityId& DispatchId, int64 Tick,
+    TSharedPtr<FJsonObject>& Out, FString& Error) const
+{
+    Out.Reset();
+    bool Found = false; FOGDispatchRecord Order;
+    TSharedPtr<FJsonObject> Entity, Mission;
+    if (!Store.IsWriteTransactionActive() || Tick < 0 ||
+        !Store.TryReadDispatch(DispatchId, Found, Order, Error) || !Found ||
+        !ReadMissionState(Store, DispatchId, Entity, Mission, Error) || !Mission) return false;
+    int64 Due = MAX_int64;
+    if (!MissionExact(*Mission, TEXT("next_due_world_tick_exact"), Due)) return false;
+    Out = MakeShared<FJsonObject>();
+    Out->SetArrayField(TEXT("consequence_scopes"), {});
+    // A recall supersedes pending work without changing the saved timer.
+    // Recovery only releases a reservation, never a new territorial loss.
+    if (Due != Tick || Order.Status != EOGDispatchStatus::Active) return true;
+    if (Entity->HasField(TEXT("dispatch_recall_id")))
+        return MissionError(Error, TEXT("A recalled Dispatch retained a live mission boundary."));
+    FOGWorldDirectorScheduleRecord Issued;
+    if (!OGDispatchAuthored::ReadIssuance(Store, Order, Issued, Error)) return false;
+    // The target may have changed hands since launch. Derive affected scopes
+    // under the same canonical transaction as the imminent stage execution.
+    return MissionGovernor(Store, Order, Out.ToSharedRef(), Tick, Due, Error);
+}
+
 bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tick,
     int64& OutNextDue, FString& Error)
 {
     OutNextDue = MAX_int64;
-    if (Tick < 0 || !DispatchId.IsValid() || !Store.BeginTransaction(Error)) return false;
+    if (Tick < 0 || !DispatchId.IsValid() || !Store.IsWriteTransactionActive())
+        return MissionError(Error, TEXT("A mission boundary requires the active strategic transaction."));
+    if (!Store.BeginTransaction(Error)) return false;
     bool Committed = false;
     ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
     bool Found = false; FOGDispatchRecord Dispatch;
@@ -296,10 +328,15 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
     { if (!Store.CommitTransaction(Error)) return false; Committed = true; return true; }
     if (Tick != OutNextDue)
         return MissionError(Error, TEXT("Mission progression must settle its earliest canonical boundary first."));
+    FOGWorldDirectorScheduleRecord Issued;
+    if (!OGDispatchAuthored::ReadIssuance(Store, Dispatch, Issued, Error)) return false;
     bool Recovering = false;
-    Mission->TryGetBoolField(TEXT("recovering"), Recovering);
+    if (!Mission->TryGetBoolField(TEXT("recovering"), Recovering)) return false;
     if (Recovering)
     {
+        bool Reserved = false;
+        if (Dispatch.Status == EOGDispatchStatus::Active ||
+            !ReadOrderReservation(Store, Dispatch, Reserved, Error) || !Reserved) return false;
         // This releases assignment/recovery occupancy; it never revives or
         // heals a participant whose own canonical mechanics say otherwise.
         FOGWorldEvent Event;
@@ -318,6 +355,8 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
     else if (Dispatch.Status != EOGDispatchStatus::Active) OutNextDue = MAX_int64;
     else
     {
+        if (Entity->HasField(TEXT("dispatch_recall_id")))
+            return MissionError(Error, TEXT("A recalled Dispatch cannot execute another milestone."));
         FOGStrategicRuleContext Context; TSharedPtr<FJsonObject> Plan;
         if (!MissionContext(Store, Dispatch, Tick, Context, Plan, Error)) return false;
         if (!OGDispatchAuthored::BindMissionEvidence(Store, Dispatch, *Plan, Mission, Tick, Error)) return false;

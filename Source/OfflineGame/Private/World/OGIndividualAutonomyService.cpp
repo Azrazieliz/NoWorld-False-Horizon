@@ -9,6 +9,7 @@
 #include "Misc/ScopeExit.h"
 #include "OGMilitaryLogisticsInternal.h"
 #include "OGIndividualDecisionPolicy.h"
+#include "OGIndividualObservation.h"
 
 using namespace OGMilitaryLogistics;
 
@@ -167,8 +168,21 @@ bool IndividualContext(IOGWorldStore& Store,const FOGEntityId& Runtime,const TSh
     const TSharedPtr<FJsonObject>* Observation=nullptr;
     if (State->TryGetObjectField(TEXT("observed_event"),Observation))
     {
-        Context.Facts->SetObjectField(TEXT("observation"),*Observation);
-        Context.Bindings.Add(TEXT("source_primary"),Id(*Observation,TEXT("primary_entity_id")));
+        const auto ReceiptId=Id(State,TEXT("observed_receipt_id")); bool Exists=false; FOGWorldEvent Event;
+        if (!ReceiptId.IsValid() || Id(*Observation,TEXT("event_id"))!=ReceiptId ||
+            !Store.TryReadWorldEvent(ReceiptId,Exists,Event,Error) || !Exists || Event.WorldTick>At || Event.WorldTick<0)
+        { if (Error.IsEmpty()) Error=TEXT("Individual observation lost its exact source receipt."); return false; }
+        TSharedPtr<FJsonObject> Raw,Visible;
+        if (!Parse(Event.PayloadJson,Raw,Error)) return false;
+        if (OGIndividualObservation::Project(Event,Context.ActorId,Raw,Visible))
+        {
+            auto Actual=MakeShared<FJsonObject>(); Put(Actual,TEXT("event_id"),ReceiptId);
+            Put(Actual,TEXT("primary_entity_id"),Event.PrimaryEntity); PutTick(Actual,TEXT("source_world_tick"),Event.WorldTick);
+            Actual->SetStringField(TEXT("event_type"),Event.EventType.ToString()); Actual->SetObjectField(TEXT("payload"),Visible);
+            Context.Facts->SetObjectField(TEXT("observation"),Actual);
+            Context.Bindings.Add(TEXT("source_primary"),Event.PrimaryEntity);
+        }
+        else Context.Bindings.Remove(TEXT("observed_receipt"));
     }
     Context.Facts->SetBoolField(TEXT("offline"),Offline);
     TSharedPtr<FJsonObject> IndividualFacts;
@@ -186,7 +200,8 @@ bool IndividualContext(IOGWorldStore& Store,const FOGEntityId& Runtime,const TSh
     }
     const TSharedPtr<FJsonObject>* Evidence=nullptr;
     Context.Evidence=MakeShared<FJsonObject>();
-    if (State->TryGetObjectField(TEXT("observed_evidence"),Evidence)) Context.Evidence->Values=(*Evidence)->Values;
+    if (Context.Facts->HasField(TEXT("observation")) && State->TryGetObjectField(TEXT("observed_evidence"),Evidence))
+        Context.Evidence->Values=(*Evidence)->Values;
     if (State->HasField(TEXT("native_interrupted"))) Context.Facts->SetBoolField(TEXT("native_interrupted"),State->GetBoolField(TEXT("native_interrupted")));
     else Context.Facts->SetBoolField(TEXT("native_interrupted"),false);
     return OGIndividualDecision::ProjectFeedback(Store,State,Context,Error);
@@ -891,7 +906,7 @@ bool WantsReceipt(const TSharedPtr<FJsonObject>& State,FName Type)
 {
     const FString Status=State->GetStringField(TEXT("status"));
     if (Status==TEXT("completed")) return false;
-    if (AvailabilityEvent(Type)) return true;
+    if (AvailabilityEvent(Type) || OGIndividualObservation::CanChangeDecision(Type)) return true;
     if (Status==TEXT("awaiting_native") && NativeInteractionEvent(Type)) return true;
     const TArray<TSharedPtr<FJsonValue>>* Types=nullptr;
     if (!State->TryGetArrayField(TEXT("observed_event_types"),Types)) return false;
@@ -951,7 +966,7 @@ bool FOGIndividualAutonomyService::ObserveReceipt(const FOGEntityId& ReceiptId,i
     if (!Store.TryReadWorldEvent(ReceiptId,Found,Receipt,Error)) return false;
     if (!Found || Receipt.WorldTick<0 || Receipt.WorldTick>At)
     { Error=TEXT("An individual can only respond to an existing canonical receipt at its actual observation boundary."); return false; }
-    TSharedPtr<FJsonObject> Payload;
+    TSharedPtr<FJsonObject> SharedPayload;
     FOGEntityId After;
     constexpr int32 PageSize=256;
     do
@@ -989,7 +1004,9 @@ bool FOGIndividualAutonomyService::ObserveReceipt(const FOGEntityId& ReceiptId,i
         if (!Relevant) continue;
         UOGIndividualAutonomyDefinition* Definition=nullptr;
         if (!ReadProfile(Store,Runtime,State,Created,Definition,Error,Host)) return false;
-        if (!Payload.IsValid() && !Parse(Receipt.PayloadJson,Payload,Error)) return false;
+        if (!SharedPayload.IsValid() && !Parse(Receipt.PayloadJson,SharedPayload,Error)) return false;
+        TSharedPtr<FJsonObject> Payload;
+        if (!OGIndividualObservation::Project(Receipt,Individual,SharedPayload,Payload)) continue;
         FOGStrategicRuleContext Context; bool CanAct=false;
         if (!IndividualContext(Store,Runtime,State,At,false,Context,CanAct,Error,Host)) return false;
         Context.Bindings.Add(TEXT("observed_receipt"),ReceiptId); Context.Bindings.Add(TEXT("source_primary"),Receipt.PrimaryEntity);
@@ -1038,15 +1055,25 @@ bool FOGIndividualAutonomyService::ObserveReceipt(const FOGEntityId& ReceiptId,i
         if (!Accepted && AvailabilityEvent(Receipt.EventType) && ReceiptRelates(Receipt,Individual)) Accepted=true;
         if (!Accepted && Definition->ObservedEventTypes.Contains(Receipt.EventType))
             if (!Condition(Store,Definition->ObservedEventRequirementsJson,Context,Accepted,Error)) return false;
-        if (!Accepted) continue;
+        // A newly accessible belief or changed relationship may unblock an
+        // existing intent with no polling timer. It is not automatically an
+        // authored observation and must not overwrite the retained stimulus.
+        const bool EvidenceWake=OGIndividualObservation::CanChangeDecision(Receipt.EventType) &&
+            (Receipt.PrimaryEntity==Individual || ((Receipt.EventType==TEXT("relationship.resolved") ||
+            Receipt.EventType==TEXT("interaction.action_completed")) && Receipt.RelatedEntities.Contains(Individual)));
+        if (!Accepted && !EvidenceWake) continue;
         int64 Sequence=0,Updated=0;
         if (!Tick(State,TEXT("sequence"),Sequence,Error) || !Tick(State,TEXT("updated_tick"),Updated,Error)) return false;
         if (At<Updated || Sequence==MAX_int64)
         { Error=TEXT("Individual receipt progression would reverse canonical time or exhaust its sequence identity."); return false; }
         auto Seen=State->HasTypedField<EJson::Object>(TEXT("observations")) ? State->GetObjectField(TEXT("observations")) : MakeShared<FJsonObject>();
         Seen->SetStringField(ReceiptId.ToString(),LexToString(At)); State->SetObjectField(TEXT("observations"),Seen);
-        Put(State,TEXT("observed_receipt_id"),ReceiptId); State->SetObjectField(TEXT("observed_event"),Observation);
-        State->SetObjectField(TEXT("observed_evidence"),Context.Evidence); State->SetStringField(TEXT("timer_kind"),TEXT("wake"));
+        if (Accepted)
+        {
+            Put(State,TEXT("observed_receipt_id"),ReceiptId); State->SetObjectField(TEXT("observed_event"),Observation);
+            State->SetObjectField(TEXT("observed_evidence"),Context.Evidence);
+        }
+        State->SetStringField(TEXT("timer_kind"),TEXT("wake"));
         PutTick(State,TEXT("sequence"),Sequence+1); PutTick(State,TEXT("next_due_tick"),At);
         if (!Write(Store,Runtime,TEXT("individual_autonomy"),State,Created,At,Error)) return false;
         }

@@ -1106,7 +1106,9 @@ bool FOGCharacterWorldStateService::ApplyRelationshipRule(const FOGContentId& Ru
     PutInteger(Relationship,TEXT("updated_world_tick"),WorldTick); Relationship->SetObjectField(TEXT("provenance"),Provenance);
     Request->SetObjectField(TEXT("definition_provenance"),Provenance);
     Request->SetStringField(TEXT("root_cause_event_id"),Causal.Root.ToString());
-    Request->SetStringField(TEXT("relationship_type_id"),Rule->RelationshipTypeId.ToString()); Request->SetObjectField(TEXT("changed_facts"),ChangedFacts);
+    Request->SetStringField(TEXT("relationship_type_id"),Rule->RelationshipTypeId.ToString());
+    Request->SetBoolField(TEXT("symmetric"),Rule->bSymmetric);
+    Request->SetObjectField(TEXT("changed_facts"),ChangedFacts);
     Request->SetArrayField(TEXT("consumed_resources"),SelectedCosts); Request->SetObjectField(TEXT("world_state_inputs"),Context.Evidence);
     if (!ReceiptEffects(Rule->Effects,Context,Request,OutError) ||
         !Emit(Store,RequestId,TEXT("relationship.resolved"),First,WorldTick,Request,{Second,SourceEventId,Causal.Root},OutError)) return false;

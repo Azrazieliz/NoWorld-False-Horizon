@@ -5,6 +5,8 @@
 #include "World/OGDispatchFactionWarRecords.h"
 #include "World/OGStrategyExpansionRecords.h"
 
+class FJsonObject;
+
 class OFFLINEGAME_API FOGDispatchService
 {
 public:
@@ -22,6 +24,8 @@ public:
         FName Key, const FOGEntityId& ScopeId, FString& Error);
     /** Optional milestones and recovery belong to the same issued Dispatch. */
     bool AdvanceMission(const FOGEntityId& DispatchId, int64 Tick, int64& OutNextDue, FString& Error);
+    bool DescribeMissionConsequences(const FOGEntityId& DispatchId, int64 Tick,
+        TSharedPtr<FJsonObject>& Out, FString& Error) const;
     static bool ReadMissionAvailability(IOGWorldStore& Store, const FOGEntityId& DispatchId,
         bool& bReservesParticipants, FString& Error);
 

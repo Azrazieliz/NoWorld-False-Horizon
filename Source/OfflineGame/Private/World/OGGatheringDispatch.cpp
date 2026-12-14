@@ -443,6 +443,15 @@ bool RegisterOrder(IOGWorldStore& Store, FOGCanonicalClockRuntime& Clock, const 
 }
 }
 
+bool OGDispatchAuthored::ReadIssuance(IOGWorldStore& Store,const FOGDispatchRecord& Order,
+    FOGWorldDirectorScheduleRecord& Schedule,FString& Error)
+{
+    if (!FindIssuedDeadline(Store,Order,Schedule,Error)) return false;
+    if (Schedule.ScheduleId.IsValid()) return true;
+    Error=TEXT("This order does not have a matching launch and deadline.");
+    return false;
+}
+
 bool OGDispatchAuthored::ReadAuthority(IOGWorldStore& Store,const FOGDispatchRecord& Order,
     const FOGEntityId& Territory,const FOGEntityId& Origin,int64 Tick,bool& Access,
     TArray<FOGEntityId>& Unavailable,FString& Error)
@@ -603,8 +612,8 @@ bool FOGGatheringDispatch::PreviewParty(const UOGGatheringDispatchDefinition& De
 {
     Out=FOGGatheringDispatchQuote(); Error.Reset();
     if (!Ruler.IsValid() || !Territory.IsValid() || !IsDistinctDispatchParty(Participants) || Tick<0 ||
-        !Definition.ValidateDefinition(Error) || Definition.DurationTicks>MAX_int64-Tick ||
-        Definition.ParticipantRecoveryWorldTicks>MAX_int64-Tick-Definition.DurationTicks)
+        !Definition.ValidateDefinition(Error) || Definition.DurationTicks>=MAX_int64-Tick ||
+        Definition.ParticipantRecoveryWorldTicks>=MAX_int64-Tick-Definition.DurationTicks)
     { if (Error.IsEmpty()) Error=TEXT("Select an actual holding and distinct owned copies."); return false; }
     Out.DefinitionId=Definition.DefinitionId; Out.ResourceId=Definition.ResourceId; Out.RulerId=Ruler;
     Out.ParticipantIds=Participants;
@@ -775,8 +784,8 @@ bool FOGGatheringDispatch::SelectParty(const UOGGatheringDispatchDefinition& Def
 {
     Out = {}; Error.Reset();
     if (!Ruler.IsValid() || !Territory.IsValid() || Tick < 0 || !Definition.ValidateDefinition(Error) ||
-        Definition.DurationTicks > MAX_int64 - Tick ||
-        Definition.ParticipantRecoveryWorldTicks > MAX_int64 - Tick - Definition.DurationTicks) return false;
+        Definition.DurationTicks >= MAX_int64 - Tick ||
+        Definition.ParticipantRecoveryWorldTicks >= MAX_int64 - Tick - Definition.DurationTicks) return false;
     TArray<FOGEntityId> Roster; TSet<FOGEntityId> Assigned;
     TArray<FOGEntityId> ContractRulers;
     if (!FOGSovereigntyService(Store).ListContractRulers(Ruler, Tick, NAME_None, ContractRulers, Error) ||
@@ -1122,6 +1131,10 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
         return true;
     }
 
+    FOGWorldEvent RecallEvent;
+    int64 ReviewedRevision=-1;
+    if (!OGDispatchAuthored::ReadRecall(Store,Order,Current.ScheduleId,Tick,RecallEvent,ReviewedRevision,Error))
+        return Rollback();
     FOGDispatchRecord Settled;
     FOGWorldEvent ExtractionEvidence;
     TOptional<EOGLocationKnowledgeLevel> LocationDiscovery;
@@ -1155,6 +1168,8 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
     }
     const auto Resolver=[&](const FOGDispatchResolutionContext& Context,FOGDispatchResolutionResult& Result,FString& Failure)
     {
+        if (RecallEvent.EventId.IsValid())
+            return OGDispatchAuthored::SettleRecall(Store,Order,Context,RecallEvent,bOffline,Result,Failure);
         if (!bGathering)
         {
             bool Access=false;
@@ -1208,6 +1223,7 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
     Receipt.WorldTick=Tick; Receipt.PrimaryEntity=Order.OwnerEntityId; Receipt.RelatedEntities={Id};
     for (const auto& Participant:Order.ParticipantEntityIds) Receipt.RelatedEntities.AddUnique(Participant);
     if (bGathering || LocationDiscovery.IsSet() || KnowledgeFact.IsSet()) Receipt.RelatedEntities.AddUnique(Order.TargetEntityId);
+    if (RecallEvent.EventId.IsValid()) Receipt.RelatedEntities.AddUnique(RecallEvent.EventId);
     if (ExtractionEvidence.EventId.IsValid())
     {
         Receipt.RelatedEntities.AddUnique(ExtractionEvidence.EventId);

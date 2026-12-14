@@ -133,7 +133,7 @@ bool UOGGate12NativeRulerWidget::SynchronizeDevelopmentContext(
         const FOGRosterIdentityViewModel& Identity = Session->OwnedRoster[OpenIdentityIndex];
         RulerId = Session->BoundRulerId;
         IdentityId = Identity.IdentityId;
-        ManifestationId = Identity.SelectedManifestationId;
+        ManifestationId = ViewedManifestation(Identity);
     }
 
     const bool bChanged = RulerId != DevelopmentContextRulerId ||
@@ -428,7 +428,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDevelopment(
     const bool bExactSelection = Session->SelectedIdentityId == Identity.IdentityId &&
         Session->SelectedManifestationId == Manifestation->ManifestationId;
     if (!bExactSelection)
-        AddMessage(Section, TEXT("Select this Manifestation above to review its development choices."),
+        AddMessage(Section, TEXT("Take control of this Manifestation to review its development choices."),
             17, DevelopmentMuted);
 
     if (!PendingDevelopmentReview.ConfirmationToken.IsEmpty())

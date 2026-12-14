@@ -45,10 +45,40 @@ void UOGGate12NativeRulerWidget::ResetNativeRecordPage()
 void UOGGate12NativeRulerWidget::ResetNativeRecords()
 {
     ResetNativeRecordPage(); NativeRecordsRuler=FOGEntityId(); NativeRecordsQueries.Reset();
-    NativeReportStatus=0; NativeRecordsSection=-1; NativeRecordFocusAction.Reset();
+    NativeReportStatus=0; NativeRecordsSection=-1; NativeRecordFocusAction.Reset(); SourceRecordAction.Reset();
     if (auto* Rows=NativeRecordRows.Get()) Rows->ClearChildren();
     NativeRecordRows.Reset(); NativeRecordSearchWidget.Reset();
 }
+bool UOGGate12NativeRulerWidget::ReturnToSourceRecord(UOGGate12RulerSessionSubsystem& Session)
+{
+    if (SourceRecordAction.IsEmpty()) return false;
+    const bool bLinked=Session.IsBoundToStoredRuler() && NativeRecordsRuler==Session.BoundRulerId &&
+        IsRecordsDetail(NativeRecordsSection) &&
+        ((Session.CurrentDestination==EOGRulerPrimaryDestination::Characters &&
+          SourceRecordAction.StartsWith(TEXT("record-view/character/"))) ||
+         (Session.CurrentDestination==EOGRulerPrimaryDestination::Territory &&
+          SourceRecordAction.StartsWith(TEXT("record-view/territory/"))));
+    if (!bLinked) { SourceRecordAction.Reset(); return false; }
+    SavePageScroll();
+    FString Error;
+    NativeRecordFocusAction=MoveTemp(SourceRecordAction);
+    SourceRecordAction.Reset();
+    OpenIdentityIndex=INDEX_NONE; OpenIdentityStableId={}; InspectedManifestation={};
+    ResetCharacterDevelopment();
+    RecordsSection=NativeRecordsSection;
+    PlayerActionContext=TEXT("records");
+    if (!Session.Navigate(EOGRulerPrimaryDestination::Records,Error) || NativeRecordsRuler!=Session.BoundRulerId)
+    {
+        NativeRecordFocusAction.Reset();
+        LastUiError=Error.IsEmpty()?TEXT("The original records could not be reopened."):Error;
+    }
+    else LastUiError.Reset();
+    // Rows are re-read with current knowledge and control checks. Only the
+    // filter, cursor and focus are remembered, never the prior row contents.
+    BuildCurrentPage();
+    return true;
+}
+
 void UOGGate12NativeRulerWidget::RestoreNativeRecordFocus()
 {
     if (NativeRecordFocusAction.IsEmpty() || !NativeRecordRows.IsValid() || !WidgetTree) return;
@@ -390,14 +420,23 @@ void UOGGate12NativeRulerWidget::HandleNativeRecordAction(const FString& Action,
                 {return Identity.Manifestations.ContainsByPredicate([&](const auto& M){return M.ManifestationId==Id;});});
             if (Index==INDEX_NONE) return;
             const auto Identity=Session.OwnedRoster[Index].IdentityId;
-            if (!Session.SelectOwnedManifestation(Identity,Id,Error) ||
-                !Session.Navigate(EOGRulerPrimaryDestination::Characters,Error))
-            { NativeRecordsFeedback=FOGNativeUiStyle::ActionFailure(TEXT("records"),Error).ToString(); }
+            // Opening a record is inspection, not permission to change
+            // control of the World or rewrite the last-used copy.
+            if (!Session.Navigate(EOGRulerPrimaryDestination::Characters,Error))
+            { LastUiError=Error; BuildCurrentPage(); return; }
             else
             {
                 if (!Session.IsBoundToStoredRuler() || Session.BoundRulerId!=BoundRuler ||
                     Session.CurrentDestination!=EOGRulerPrimaryDestination::Characters) return;
-                OpenIdentityStableId=Identity; OpenIdentityIndex=Session.OwnedRoster.IndexOfByPredicate([&](const auto& Value){return Value.IdentityId==Identity;});
+                OpenIdentityIndex=Session.OwnedRoster.IndexOfByPredicate([&](const auto& Value)
+                { return Value.IdentityId==Identity && Value.Manifestations.ContainsByPredicate([&](const auto& Copy){return Copy.ManifestationId==Id;}); });
+                SourceRecordAction=Action;
+                if (OpenIdentityIndex==INDEX_NONE)
+                {
+                    NativeRecordsFeedback=TEXT("This Manifestation is no longer available. The record remains in your history.");
+                    ReturnToSourceRecord(Session); return;
+                }
+                OpenIdentityStableId=Identity; InspectedManifestation=Id; CharacterSection=0;
                 bTurnFormationOpen=false; bInventoryOpen=false; LoadSelectedPresentationPreference(&Session,Error);
                 NativeRecordFocusAction.Reset(); BuildCurrentPage(); return;
             }
@@ -409,13 +448,22 @@ void UOGGate12NativeRulerWidget::HandleNativeRecordAction(const FString& Action,
             if (!Holding || !NativeRecordEntries.ContainsByPredicate([&](const auto& Row)
                 {return Row.SubjectId==Id || Row.SubjectId==Holding->RootLocationId;})) return;
             if (!Session.Navigate(EOGRulerPrimaryDestination::Territory,Error))
-            { NativeRecordsFeedback=FOGNativeUiStyle::ActionFailure(TEXT("records"),Error).ToString(); }
+            { LastUiError=Error; BuildCurrentPage(); return; }
             else
             {
                 if (!Session.IsBoundToStoredRuler() || Session.BoundRulerId!=BoundRuler ||
                     Session.CurrentDestination!=EOGRulerPrimaryDestination::Territory) return;
+                SourceRecordAction=Action;
+                const auto* Current=Session.TerritoryProjection.Territories.FindByPredicate([&](const auto& H)
+                    { return H.TerritoryId==Id && HasHolding(H.ControlState); });
+                if (!Current)
+                {
+                    NativeRecordsFeedback=TEXT("This holding is no longer under your control.");
+                    ReturnToSourceRecord(Session); return;
+                }
                 if (TerritoryStrategyRuler!=Session.BoundRulerId) ResetTerritoryStrategy();
                 TerritoryStrategyRuler=Session.BoundRulerId; SelectedTerritoryId=Id; TerritorySection=0;
+                AtlasSite=Current->RootLocationId; AtlasPage=0; AtlasTrail.Reset(); bAtlasTrail=false; AtlasSearch.Reset();
                 ClearTerritoryStrategyReview(); SelectedDomainCore=SelectedDomainTarget=FOGEntityId();
                 bInventoryOpen=false; NativeRecordFocusAction.Reset(); BuildCurrentPage(); return;
             }

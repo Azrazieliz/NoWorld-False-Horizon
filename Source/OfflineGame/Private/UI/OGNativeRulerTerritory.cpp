@@ -158,6 +158,8 @@ void UOGGate12NativeRulerWidget::BuildTerritory()
         ClearTerritoryStrategyReview(); SelectedDomainCore=SelectedDomainTarget=FOGEntityId();
     }
 
+    if (SourceRecordAction.StartsWith(TEXT("record-view/territory/")))
+        AddAction(Content,TEXT("BACK TO RECORD"),TEXT("record-return"));
     AddMessage(Content,TEXT("YOUR TERRITORY"),28,StrategyGold);
     bool bSovereigntyKnown=false; FOGRulerSovereigntyStateRecord Sovereignty;
     if (FOGSovereigntyService(*Store).ReadKnownSovereignty(Session->BoundRulerId,Session->BoundRulerId,
@@ -223,7 +225,7 @@ void UOGGate12NativeRulerWidget::BuildTerritory()
     AddMessage(Content,TerritoryNames.FindRef(Holding->TerritoryId).ToString(),27,StrategyGold);
     auto* Sections=WidgetTree->ConstructWidget<UWrapBox>(); Sections->SetExplicitWrapSize(false);
     Content->AddChildToVerticalBox(Sections);
-    if (TerritorySection!=0) TerritorySectionAnchor=Sections;
+    if (TerritorySection!=0) PageSectionAnchor=Sections;
     for (int32 I=0;I<UE_ARRAY_COUNT(StrategySections);++I)
     {
         auto* Cell=WidgetTree->ConstructWidget<UVerticalBox>(); Sections->AddChildToWrapBox(Cell);

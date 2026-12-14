@@ -17,6 +17,12 @@ bool Prepare(IOGWorldStore& Store,const UOGGatheringDispatchDefinition& Definiti
 bool BuildContext(IOGWorldStore& Store,const FOGEntityId& Issuer,const FOGEntityId& Territory,
     const FOGEntityId& Origin,const FOGEntityId& Target,const TArray<FOGEntityId>& Participants,
     int64 Tick,FOGStrategicRuleContext& Context,FString& Error);
+bool ReadIssuance(IOGWorldStore& Store,const FOGDispatchRecord& Order,
+    FOGWorldDirectorScheduleRecord& Schedule,FString& Error);
+bool ReadRecall(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGEntityId& ScheduleId,
+    int64 Tick,FOGWorldEvent& Recall,int64& ReviewedRevision,FString& Error);
+bool SettleRecall(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGDispatchResolutionContext& Policy,
+    const FOGWorldEvent& Recall,bool bOffline,FOGDispatchResolutionResult& Result,FString& Error);
 bool ReadAuthority(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGEntityId& Territory,
     const FOGEntityId& Origin,int64 Tick,bool& Access,TArray<FOGEntityId>& Unavailable,FString& Error);
 /** Resolve only the milestones actually committed for this issued mission.

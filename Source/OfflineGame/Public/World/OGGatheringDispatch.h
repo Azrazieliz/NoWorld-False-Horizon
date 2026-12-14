@@ -140,6 +140,18 @@ struct OFFLINEGAME_API FOGGatheringDispatchQuote
     int32 MinimumPartySize=1,MaximumPartySize=1;
 };
 
+/** Owner-only projection. A return ends future work, not the existing
+ * journey, recovery interval, or any already committed World consequences. */
+struct OFFLINEGAME_API FOGDispatchReview
+{
+    FOGEntityId OwnerId, DispatchId, RecallEventId;
+    TArray<FOGEntityId> ParticipantIds;
+    FString Name, Outcome;
+    TArray<FString> Milestones;
+    int64 Revision=-1, Deadline=-1, NextMilestone=-1, RecoveryDuration=0, RecoveryUntil=-1;
+    bool bReturning=false, bCanRecall=false;
+};
+
 class OFFLINEGAME_API FOGGatheringDispatch
 {
 public:
@@ -156,6 +168,10 @@ public:
     bool Start(const FOGGatheringDispatchQuote& Quote,const FOGEntityId& Request,
         FOGCanonicalClockRuntime& Clock,FString& Error);
     bool ReadOrders(const FOGEntityId& Ruler,TArray<FOGDispatchRecord>& Out,FString& Error) const;
+    bool ReviewOrder(const FOGEntityId& Ruler,const FOGEntityId& DispatchId,int64 Tick,
+        FOGDispatchReview& Out,FString& Error) const;
+    bool Recall(const FOGEntityId& Ruler,const FOGEntityId& DispatchId,int64 ReviewedRevision,
+        const FOGEntityId& Request,FOGCanonicalClockRuntime& Clock,FString& Error);
     static bool ReadSummary(const FOGDispatchRecord& Order,FString& Name,FString& Outcome);
     static const UOGGatheringDispatchDefinition* FindDefinition(const FOGContentId& Id);
     static bool VerifyIssuedDeadline(IOGWorldStore& Store, const FOGDispatchRecord& Order,

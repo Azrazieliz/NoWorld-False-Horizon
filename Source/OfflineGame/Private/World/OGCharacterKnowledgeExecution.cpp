@@ -1,5 +1,6 @@
 #include "World/OGCharacterWorldStateService.h"
 #include "World/OGSharedWorldStateService.h"
+#include "OGIndividualObservation.h"
 #include "Dom/JsonObject.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/SecureHash.h"
@@ -141,7 +142,8 @@ bool SameLocation(IOGWorldStore& Store,const FOGEntityId& A,const FOGEntityId& B
 {
     bool FA=false,FB=false; FOGWorldPresenceRecord PA,PB;
     if (!Store.TryReadWorldPresence(A,FA,PA,Error) || !Store.TryReadWorldPresence(B,FB,PB,Error)) return false;
-    Same=FA && FB && PA.UpdatedWorldTick<=Tick && PB.UpdatedWorldTick<=Tick && PA.LocationId==PB.LocationId;
+    Same=FA && FB && PA.LocationId.IsValid() && PA.UpdatedWorldTick>=0 && PB.UpdatedWorldTick>=0 &&
+        PA.UpdatedWorldTick<=Tick && PB.UpdatedWorldTick<=Tick && PA.LocationId==PB.LocationId;
     return true;
 }
 bool Proficiency(IOGWorldStore& Store,const FOGEntityId& Entity,const FOGContentId& Language,
@@ -157,6 +159,12 @@ bool Comprehension(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& State,con
     bool& Understood,FString& Error)
 {
     Understood=true; if (!State->GetBoolField(TEXT("requires_language"))) return true;
+    bool Materialized=false,Encoded=false;
+    State->TryGetBoolField(TEXT("message_materialized"),Materialized);
+    // Translation at arrival cannot create an assertion the speaker never
+    // encoded. A genuine translation mechanism at send is already recorded.
+    if (Materialized && (!State->TryGetBoolField(TEXT("encoded_at_send"),Encoded) || !Encoded))
+    { Understood=false; return true; }
     bool Bypass=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,State->GetStringField(TEXT("translation_predicate")),C,Bypass,Error)) return false;
     if (Bypass) return true;
@@ -165,9 +173,8 @@ bool Comprehension(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& State,con
     const bool Written=State->GetBoolField(TEXT("written"));
     const int32 SpeakerMinimum=static_cast<int32>(State->GetNumberField(TEXT("speaker_proficiency")));
     const int32 ListenerMinimum=static_cast<int32>(State->GetNumberField(TEXT("recipient_proficiency")));
-    bool Speaker=false,Listener=false,Materialized=false;
-    State->TryGetBoolField(TEXT("message_materialized"),Materialized);
-    if (Materialized) State->TryGetBoolField(TEXT("encoded_at_send"),Speaker);
+    bool Speaker=false,Listener=false;
+    if (Materialized) Speaker=Encoded;
     else if (!Proficiency(Store,C.ActorId,SourceLanguage,Written,SpeakerMinimum,C.WorldTick,Speaker,Error)) return false;
     if (!Proficiency(Store,C.TargetId,RecipientLanguage,Written,ListenerMinimum,C.WorldTick,Listener,Error)) return false;
     Understood=Speaker && Listener && SourceLanguage==RecipientLanguage;
@@ -192,6 +199,35 @@ TSharedPtr<FJsonObject> FactPayload(const FOGKnowledgeFactRecord& Fact,bool Acce
     Integer(O,TEXT("learned_tick"),Fact.LearnedWorldTick); Integer(O,TEXT("updated_tick"),Fact.UpdatedWorldTick);
     Integer(O,TEXT("evidence_tick"),Fact.EvidenceWorldTick); O->SetStringField(TEXT("language_id"),Fact.LanguageContextId.ToString());
     O->SetBoolField(TEXT("accessible"),Accessible); return O;
+}
+// A start, an interruption and an untranslated message are not disclosures.
+// Keep text, source beliefs and hidden causal ancestry in transmission state.
+TSharedPtr<FJsonObject> ChannelNotice(const TSharedPtr<FJsonObject>& State,const FOGEntityId& Transmission)
+{
+    auto Notice=MakeShared<FJsonObject>();
+    Notice->SetStringField(TEXT("transmission_id"),Transmission.ToString());
+    Notice->SetStringField(TEXT("sender_id"),Id(State,TEXT("owner_id")).ToString());
+    for (const TCHAR* Field:{TEXT("recipient_id"),TEXT("channel"),TEXT("status"),TEXT("created_tick"),
+        TEXT("interruption_receipt_id"),TEXT("updated_tick")})
+        if (const auto* Value=State->Values.Find(Field)) Notice->SetField(Field,*Value);
+    return Notice;
+}
+bool DeliveryMatches(const FOGWorldEvent& Delivery,const TSharedPtr<FJsonObject>& Proof,
+    const FOGEntityId& Transmission,const TSharedPtr<FJsonObject>& State,int64 Sent)
+{
+    const FName Type(*State->GetStringField(TEXT("delivery_receipt_type")));
+    const auto Sender=Id(State,TEXT("owner_id")),Recipient=Id(State,TEXT("recipient_id")),Carrier=Id(State,TEXT("carrier_id"));
+    const auto Names=[&](const FOGEntityId& Who)
+    { return Who.IsValid() && (Delivery.PrimaryEntity==Who || Delivery.RelatedEntities.Contains(Who)); };
+    if (!Type.IsNone() && Type!=Delivery.EventType) return false;
+    if (Delivery.WorldTick<Sent || !Names(Recipient) ||
+        (!Names(Transmission) && !Names(Carrier) && !(Delivery.WorldTick==Sent && Names(Sender)))) return false;
+    // A real carrier may deliver a batch. An explicitly addressed receipt
+    // for a different transmission can never unlock the rest of that batch.
+    return (!Proof->HasField(TEXT("transmission_id")) || Id(Proof,TEXT("transmission_id"))==Transmission) &&
+        (!Proof->HasField(TEXT("recipient_id")) || Id(Proof,TEXT("recipient_id"))==Recipient) &&
+        (!Proof->HasField(TEXT("sender_id")) || Id(Proof,TEXT("sender_id"))==Sender) &&
+        (!Proof->HasField(TEXT("carrier_id")) || Id(Proof,TEXT("carrier_id"))==Carrier);
 }
 bool MemoryAccessible(IOGWorldStore& Store,const FOGEntityId& MemoryId,const FOGEntityId& Owner,
     const FOGEntityId& Subject,const FOGEntityId& Claim,const FOGEntityId& Belief,int64 Tick,bool& Accessible,FString& Error)
@@ -449,7 +485,9 @@ bool FOGCharacterWorldStateService::ObserveKnowledge(const FOGEntityId& Observer
     auto* D=Definition<UOGKnowledgeObservationDefinition>(DefinitionId,Error); FOGWorldEvent Event;
     if (!D || !Source(Store,SourceId,Tick,Event,Error)) return false;
     if (!D->SourceEventTypes.Contains(Event.EventType)) return Tx.Commit();
-    TSharedPtr<FJsonObject> SourceValue; if (!Parse(Event.PayloadJson,SourceValue,Error)) return false;
+    TSharedPtr<FJsonObject> Original,SourceValue;
+    if (!Parse(Event.PayloadJson,Original,Error)) return false;
+    if (!OGIndividualObservation::Project(Event,Observer,Original,SourceValue)) return Tx.Commit();
     FOGEntityId Subject=Event.PrimaryEntity;
     if (!D->SubjectField.IsEmpty())
     {
@@ -637,12 +675,14 @@ bool FOGCharacterWorldStateService::ObserveKnowledgeEvent(const FOGEntityId& Sou
                 Integer(State,TEXT("next_due_tick"),-1); Integer(State,TEXT("sequence"),Sequence+1); Integer(State,TEXT("updated_tick"),Tick);
                 if (!Store.UpsertEntity(Transmission,TEXT("knowledge_transmission"),Tick,Json(State),Error) ||
                     !Emit(Store,Stable(TEXT("knowledge_interrupted:")+Transmission.ToString()),TEXT("knowledge.communication_interrupted"),
-                        Sender,Recipient,Tick,State,Error)) return false;
+                        Sender,Recipient,Tick,ChannelNotice(State,Transmission),Error)) return false;
                 continue;
             }
         }
         if (Status!=TEXT("awaiting_delivery") || State->GetStringField(TEXT("delivery_receipt_type"))!=Event.EventType.ToString()) continue;
         if (!Carries || Event.WorldTick<Sent || (Event.PrimaryEntity!=Recipient && !Event.RelatedEntities.Contains(Recipient))) continue;
+        TSharedPtr<FJsonObject> Proof; if (!Parse(Event.PayloadJson,Proof,Error)) return false;
+        if (!DeliveryMatches(Event,Proof,Transmission,State,Sent)) continue;
         State->SetStringField(TEXT("delivery_receipt_id"),SourceId.ToString());
         Integer(State,TEXT("actual_delivery_tick"),Event.WorldTick);
         State->SetStringField(TEXT("status"),TEXT("in_transit")); Integer(State,TEXT("next_due_tick"),FMath::Max(Tick,Due));
@@ -686,7 +726,8 @@ bool FOGCharacterWorldStateService::CommunicateKnowledge(const FOGKnowledgeCommu
         !SameLocation(Store,R.SenderId,R.RecipientId,Tick,CoLocated,Error)) return false;
     if (!Allowed || (D->bRequireSameLocation && !CoLocated))
     { Error=TEXT("The actual participants and communication channel do not satisfy the authored conditions."); return false; }
-    if (R.CarrierEntityId.IsValid() && !Exists(Store,R.CarrierEntityId,Error)) return false;
+    if ((R.CarrierEntityId.IsValid() && !Exists(Store,R.CarrierEntityId,Error)) ||
+        (R.InterpreterId.IsValid() && !Exists(Store,R.InterpreterId,Error))) return false;
     if (D->DeliveryWorldTicks>MAX_int64-Tick || D->CurrentEvidenceWorldTicks>MAX_int64-Tick ||
         D->DeliveryDeadlineWorldTicks>MAX_int64-Tick)
     { Error=TEXT("Communication exceeds canonical time."); return false; }
@@ -755,10 +796,9 @@ bool FOGCharacterWorldStateService::CommunicateKnowledge(const FOGKnowledgeCommu
     if (R.DeliveryReceiptId.IsValid())
     {
         FOGWorldEvent Delivery; if (!Source(Store,R.DeliveryReceiptId,Tick,Delivery,Error)) return false;
-        if (!D->RequiredDeliveryReceiptType.IsNone() && (Delivery.WorldTick!=Tick || Delivery.EventType!=D->RequiredDeliveryReceiptType ||
-            (Delivery.PrimaryEntity!=R.RecipientId && !Delivery.RelatedEntities.Contains(R.RecipientId)) ||
-            (Delivery.PrimaryEntity!=R.SenderId && !Delivery.RelatedEntities.Contains(R.SenderId) &&
-             (!R.CarrierEntityId.IsValid() || (Delivery.PrimaryEntity!=R.CarrierEntityId && !Delivery.RelatedEntities.Contains(R.CarrierEntityId))))))
+        TSharedPtr<FJsonObject> Proof;
+        if (!Parse(Delivery.PayloadJson,Proof,Error)) return false;
+        if (!DeliveryMatches(Delivery,Proof,OutTransmission,State,Tick))
         { Error=TEXT("Communication delivery proof does not bind the actual channel and recipient."); return false; }
         Integer(State,TEXT("actual_delivery_tick"),Delivery.WorldTick);
     }
@@ -768,7 +808,8 @@ bool FOGCharacterWorldStateService::CommunicateKnowledge(const FOGKnowledgeCommu
     if (!Waiting && D->DeliveryDeadlineWorldTicks>0) Next=FMath::Min(Next,Tick+D->DeliveryDeadlineWorldTicks);
     Integer(State,TEXT("next_due_tick"),Next);
     if (!Store.UpsertEntity(OutTransmission,TEXT("knowledge_transmission"),Tick,Json(State),Error) ||
-        !Emit(Store,SentReceipt,TEXT("knowledge.communication_started"),R.SenderId,R.RecipientId,Tick,State,Error)) return false;
+        !Emit(Store,SentReceipt,TEXT("knowledge.communication_started"),R.SenderId,R.RecipientId,Tick,
+            ChannelNotice(State,OutTransmission),Error)) return false;
     return Tx.Commit();
 }
 
@@ -797,9 +838,15 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeTransmission(const FOGEntity
     if (DeliveryId.IsValid())
     {
         FOGWorldEvent Delivery; TSharedPtr<FJsonObject> Proof;
-        if (!Source(Store,DeliveryId,Tick,Delivery,Error) || !Parse(Delivery.PayloadJson,Proof,Error)) return false;
+        int64 Sent=0;
+        if (!Source(Store,DeliveryId,Tick,Delivery,Error) || !Parse(Delivery.PayloadJson,Proof,Error) ||
+            !Integer(State,TEXT("created_tick"),Sent,Error)) return false;
+        if (Delivery.WorldTick!=ActualDelivery || !DeliveryMatches(Delivery,Proof,Transmission,State,Sent))
+        { Error=TEXT("Retained delivery no longer matches this exact transmission."); return false; }
         Facts->SetObjectField(TEXT("delivery"),Proof); C.Bindings.Add(TEXT("delivery_receipt"),DeliveryId);
     }
+    else if (Status==TEXT("in_transit") && !FName(*State->GetStringField(TEXT("delivery_receipt_type"))).IsNone())
+    { Error=TEXT("An in-transit message lost its required delivery proof."); return false; }
     bool Eligible=false,CoLocated=false,Understood=false;
     if (!FOGStrategicRuleExecution::Evaluate(Store,State->GetStringField(TEXT("delivery_predicate")),C,Eligible,Error) ||
         !SameLocation(Store,Sender,Recipient,Tick,CoLocated,Error) || !Comprehension(Store,State,C,Understood,Error)) return false;
@@ -808,12 +855,16 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeTransmission(const FOGEntity
     const bool Received=Delivered && Understood;
     auto Receipt=MakeShared<FJsonObject>(); Receipt->SetStringField(TEXT("transmission_id"),Transmission.ToString());
     Receipt->SetStringField(TEXT("sender_id"),Sender.ToString()); Receipt->SetStringField(TEXT("recipient_id"),Recipient.ToString());
-    Receipt->SetStringField(TEXT("subject_id"),Subject.ToString()); Receipt->SetStringField(TEXT("fact_key"),State->GetStringField(TEXT("fact_key")));
-    Receipt->SetStringField(TEXT("root_source_event_id"),State->GetStringField(TEXT("root_source_event_id")));
-    Receipt->SetObjectField(TEXT("assertion"),State->GetObjectField(TEXT("assertion")));
-    Receipt->SetObjectField(TEXT("provenance"),State->GetObjectField(TEXT("provenance")));
+    Receipt->SetStringField(TEXT("channel"),State->GetStringField(TEXT("channel")));
+    if (Received)
+    {
+        Receipt->SetStringField(TEXT("subject_id"),Subject.ToString()); Receipt->SetStringField(TEXT("fact_key"),State->GetStringField(TEXT("fact_key")));
+        Receipt->SetStringField(TEXT("root_source_event_id"),State->GetStringField(TEXT("root_source_event_id")));
+        Receipt->SetObjectField(TEXT("assertion"),State->GetObjectField(TEXT("assertion")));
+        Receipt->SetObjectField(TEXT("provenance"),State->GetObjectField(TEXT("provenance")));
+    }
     Receipt->SetStringField(TEXT("status"),Received?TEXT("received"):Delivered?TEXT("uncomprehended"):TEXT("interrupted"));
-    Receipt->SetBoolField(TEXT("delivered"),Delivered); Receipt->SetBoolField(TEXT("understood"),Understood);
+    Receipt->SetBoolField(TEXT("delivered"),Delivered); Receipt->SetBoolField(TEXT("understood"),Received);
     Receipt->SetBoolField(TEXT("deadline_missed"),MissedDeadline);
     Receipt->SetBoolField(TEXT("effects_applied"),Received); Integer(Receipt,TEXT("resolved_tick"),Tick);
     const auto ReceiptId=Stable(TEXT("knowledge_delivery:")+Transmission.ToString()+TEXT(":")+LexToString(Sequence));

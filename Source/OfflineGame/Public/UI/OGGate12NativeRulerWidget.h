@@ -168,7 +168,7 @@ private:
     void InvalidateRulerNavigation();
     TMap<FString,float> PageScrollOffsets;
     TArray<FString> PageScrollRecency;
-    TWeakObjectPtr<UWidget> TerritorySectionAnchor;
+    TWeakObjectPtr<UWidget> PageSectionAnchor;
     FString CurrentPageKey;
     bool bRestorePageScroll = false;
     bool bLastLayoutWide = false;
@@ -238,6 +238,9 @@ private:
     TArray<FName> RosterRarityOptions;
     int32 OpenIdentityIndex = INDEX_NONE;
     FOGContentId OpenIdentityStableId;
+    // Inspecting a copy is local to this page; it never changes World control.
+    FOGEntityId InspectedManifestation;
+    FOGEntityId ViewedManifestation(const FOGRosterIdentityViewModel& Identity) const;
     FOGEntityId DisplayedDetailManifestation;
     FOGContentId DisplayedDetailVersion;
     int64 DisplayedAppearanceRevision = -1;
@@ -328,6 +331,8 @@ private:
     FOGEntityId OpenNativeSourceEvent;
     FString NativeRecordsFeedback;
     FString NativeRecordFocusAction;
+    FString SourceRecordAction;
+    bool ReturnToSourceRecord(UOGGate12RulerSessionSubsystem& Session);
     int32 NativeRecordsSection=-1;
     int32 NativeRecordsVisibleLimit=24;
     int32 NativeReportStatus=0;
@@ -415,6 +420,8 @@ private:
     void RebuildInventoryItemRows();
     FOGEntityId InventorySelectedItemId;
     FOGEntityId InventoryContextRulerId;
+    FOGContentId InventorySourceIdentity;
+    FOGEntityId InventorySourceManifestation;
     FOGContentId InventoryContextIdentityId;
     FOGEntityId InventoryContextManifestationId;
     FOGInventoryStorageMove PendingStorageReview;

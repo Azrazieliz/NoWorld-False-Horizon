@@ -29,10 +29,11 @@ void UOGGate12NativeRulerWidget::InvalidateRulerNavigation()
     PageScrollRecency.Reset();
     PageScrollOffsets.Reset();
     CurrentPageKey.Reset();
-    TerritorySectionAnchor.Reset();
+    PageSectionAnchor.Reset();
     bRestorePageScroll=false;
     OpenIdentityIndex=INDEX_NONE;
     OpenIdentityStableId={};
+    InspectedManifestation={};
     RecordsSection=-1;
     LastUiError.Reset();
     ResetTerritoryProjectOrders();
@@ -65,6 +66,11 @@ FString UOGGate12NativeRulerWidget::NavigationKey() const
         Key+=TEXT("/inventory/")+LexToString(InventorySection)+TEXT("/")+InventorySelectedItemId.ToString()
             +TEXT("/")+InventoryContextManifestationId.ToString()+TEXT("/")+ObjectActionCounterpartyId.ToString();
         if (bInventoryTargetPicker) Key+=TEXT("/targets");
+        else if (PendingEquipmentRequestId.IsValid()) Key+=TEXT("/equipment-review");
+        else if (PendingObjectRequestId.IsValid()) Key+=TEXT("/object-review");
+        else if (PendingStorageRequestId.IsValid()) Key+=TEXT("/storage-review");
+        else if (PendingWorkRequestId.IsValid()) Key+=TEXT("/production-review");
+        else if (InventorySection==0 && !InventorySelectedItemId.IsValid()) Key+=TEXT("/page/")+LexToString(InventoryPage);
     }
     else if (Destination==EOGRulerPrimaryDestination::Characters)
     {
@@ -73,7 +79,7 @@ FString UOGGate12NativeRulerWidget::NavigationKey() const
         {
             const auto& Identity=Session->OwnedRoster[OpenIdentityIndex];
             Key+=TEXT("/identity/")+Identity.IdentityId.ToString()+TEXT("/manifestation/")+
-                Identity.SelectedManifestationId.ToString()+TEXT("/section/")+LexToString(CharacterSection);
+                ViewedManifestation(Identity).ToString()+TEXT("/section/")+LexToString(CharacterSection);
         }
     }
     else if (Destination==EOGRulerPrimaryDestination::Records)
@@ -140,6 +146,10 @@ void UOGGate12NativeRulerWidget::NavigateBack()
             PendingEquipmentRequestId.IsValid() || PendingWorkRequestId.IsValid())
         { InvokeAction(TEXT("inventory/cancel")); return; }
         if (bInventoryTargetPicker) { InvokeAction(TEXT("inventory/targets")); return; }
+        if (InventorySection==0 && InventorySelectedItemId.IsValid())
+        { InvokeAction(TEXT("inventory/items")); return; }
+        if (InventorySection==1 && InventorySourceIdentity.IsValid())
+        { InvokeAction(TEXT("inventory/close")); return; }
         if (InventorySection!=0 && !ObjectActionCounterpartyId.IsValid())
         { InvokeAction(TEXT("inventory/section/0")); return; }
         InvokeAction(TEXT("inventory/close")); return;
@@ -175,6 +185,7 @@ void UOGGate12NativeRulerWidget::NavigateBack()
             if (TerritoryChoices.IsEmpty()) { InvokeAction(TEXT("diplomacy/toggle")); return; }
         }
         if (TerritorySection!=0) { InvokeAction(TEXT("strategy/section/0")); return; }
+        if (ReturnToSourceRecord(*Session)) return;
         if (bAtlasTrail) { InvokeAction(TEXT("strategy/atlas")); return; }
         if (!AtlasTrail.IsEmpty()) { InvokeAction(TEXT("strategy/back-place")); return; }
         if (AtlasSite.IsValid()) { InvokeAction(TEXT("strategy/sites")); return; }
@@ -187,6 +198,8 @@ void UOGGate12NativeRulerWidget::NavigateBack()
         { InvokeAction(bEditingRulerCommandLoadout?TEXT("formation/commands/close"):TEXT("formation/close")); return; }
         if (PendingDevelopmentRequestId.IsValid()) { InvokeAction(TEXT("development/cancel")); return; }
         if (ExpandedDevelopmentOption.IsValid()) { ExpandedDevelopmentOption={}; BuildCurrentPage(); return; }
+        if (ComparedManifestation.IsValid() && CharacterSection==5)
+        { InvokeAction(TEXT("character/compare-clear")); return; }
         if (OpenIdentityIndex!=INDEX_NONE) { InvokeAction(TEXT("back")); return; }
         if (bRosterFiltersOpen) { InvokeAction(TEXT("roster/filters")); return; }
     }
@@ -196,7 +209,8 @@ void UOGGate12NativeRulerWidget::NavigateBack()
         const auto* Narrative=GI->GetSubsystem<UOGNarrativeSessionSubsystem>();
         const bool bJournal=bNarrativeJournalOpen || (Narrative && Narrative->HasOpenSubject());
         if (bJournal && PendingNarrativeRequestId.IsValid()) { InvokeAction(TEXT("narrative/cancel")); return; }
-        if ((bJournal?bNarrativeCodexOpen:RecordsSection==2) && ExpandedCodexEntry.IsValid())
+        if ((bJournal?bNarrativeCodexOpen:RecordsSection==2) && ExpandedCodexEntry.IsValid() &&
+            VisibleCodexEntries.Contains(ExpandedCodexEntry) && NarrativeCodexRows.IsValid())
         { InvokeAction(TEXT("codex/detail/")+ExpandedCodexEntry.ToString()); return; }
         if (bJournal)
         {
@@ -219,7 +233,9 @@ void UOGGate12NativeRulerWidget::NavigateBack()
         if (RecordsSection>=0)
         {
             if (OpenNativeSourceEvent.IsValid()) { InvokeAction(TEXT("record-view/close-source")); return; }
-            if (!OpenNativeRecordKey.IsEmpty()) { InvokeAction(TEXT("record-view/details/")+OpenNativeRecordKey); return; }
+            if (!OpenNativeRecordKey.IsEmpty() && NativeRecordRows.IsValid() &&
+                NativeRecordEntries.ContainsByPredicate([&](const auto& Row){return Row.Key==OpenNativeRecordKey;}))
+            { InvokeAction(TEXT("record-view/details/")+OpenNativeRecordKey); return; }
             InvokeAction(TEXT("records/back")); return;
         }
     }
@@ -384,19 +400,22 @@ void UOGGate12NativeRulerWidget::BuildManifestationManagement(const FOGRosterIde
     AddCompactAction(Save,TEXT("Save build name"),TEXT("manifestation/save-label"));
 }
 
-void UOGGate12NativeRulerWidget::CommitManifestationLabel(const FText&,ETextCommit::Type Method)
+void UOGGate12NativeRulerWidget::CommitManifestationLabel(const FText& Text,ETextCommit::Type Method)
 {
-    if (Method==ETextCommit::OnEnter) HandleManifestationManagement(TEXT("manifestation/save-label"));
+    if (Method==ETextCommit::OnEnter && ManifestationLabelEditor && ManifestationLabelEditor->GetText().EqualTo(Text) &&
+        AcceptsActionFrom(*ManifestationLabelEditor)) HandleManifestationManagement(TEXT("manifestation/save-label"));
 }
 
 bool UOGGate12NativeRulerWidget::HandleManifestationManagement(const FString& Action)
 {
     if (!Action.StartsWith(TEXT("manifestation/"))) return false;
     auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
-    if (!Session||!ManagementIdentity.IsValid()||!ManagementManifestation.IsValid()) return true;
+    if (!Session || !Session->IsBoundToStoredRuler() || Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters ||
+        !ManagementIdentity.IsValid() || !ManagementManifestation.IsValid() || OpenIdentityStableId!=ManagementIdentity ||
+        DisplayedDetailManifestation!=ManagementManifestation) return true;
     const auto* Identity=Session->OwnedRoster.FindByPredicate([&](const auto& I){return I.IdentityId==ManagementIdentity;});
     const auto* Copy=Identity?Identity->Manifestations.FindByPredicate([&](const auto& M){return M.ManifestationId==ManagementManifestation;}):nullptr;
-    if (!Copy||Identity->SelectedManifestationId!=ManagementManifestation) return true;
+    if (!Copy || ViewedManifestation(*Identity)!=ManagementManifestation || Copy->ActiveVersionId!=DisplayedDetailVersion) return true;
     SavePageScroll();
     FString Error;
     bool Applied=false;
@@ -404,6 +423,8 @@ bool UOGGate12NativeRulerWidget::HandleManifestationManagement(const FString& Ac
         Applied=Session->RenameOwnedManifestation(ManagementIdentity,ManagementManifestation,ManifestationLabelEditor->GetText().ToString(),Error);
     else
     {
+        if (Action!=TEXT("manifestation/favorite") && Action!=TEXT("manifestation/protected") &&
+            Action!=TEXT("manifestation/locked")) return true;
         const FName Flag(*Action.Mid(14));
         const bool Current=Flag==TEXT("favorite")?Copy->bFavorite:Flag==TEXT("protected")?Copy->bProtected:Copy->bLocked;
         Applied=Session->SetOwnedManifestationFlag(ManagementIdentity,ManagementManifestation,Flag,!Current,Error);

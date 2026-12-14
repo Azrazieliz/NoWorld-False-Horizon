@@ -4,6 +4,8 @@
 #include "UI/OGUiViewModelService.h"
 #include "UI/OGReactiveUiSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
+#include "Runtime/OGGate12LocalRulerBootstrap.h"
+#include "World/OGSovereigntyService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Progression/OGClassRecognitionService.h"
@@ -101,6 +103,12 @@ FString ManifestationCaption(const FOGRosterIdentityViewModel& Identity,const FO
 }
 }
 
+FOGEntityId UOGGate12NativeRulerWidget::ViewedManifestation(const FOGRosterIdentityViewModel& Identity) const
+{
+    return OpenIdentityStableId==Identity.IdentityId && InspectedManifestation.IsValid()
+        ? InspectedManifestation : Identity.SelectedManifestationId;
+}
+
 void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
     const FOGRosterIdentityViewModel& Identity,const FOGRosterManifestationViewModel& Selected)
 {
@@ -119,8 +127,22 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         ComparedManifestation=FOGEntityId();
     }
     CharacterSkillRows=nullptr; CharacterSkillSummary=nullptr;
+    const bool bControlled=Session->SelectedIdentityId==Identity.IdentityId &&
+        Session->SelectedManifestationId==Selected.ManifestationId;
+    FOGCharacterManifestationRecord Available;
+    FString AvailabilityError;
+    const bool bSelectable=!Selected.bLocked && FOGGate12LocalRulerBootstrap::ReadSelectableWorldManifestation(
+        *Store,Session->BoundRulerId,Identity.IdentityId,Selected.ManifestationId,Core->GetCanonicalWorldTick(),Available,AvailabilityError) &&
+        Available.ActiveVersionId==Selected.ActiveVersionId;
+    AddMessage(Parent,ManifestationCaption(Identity,Selected.ManifestationId),22,CharacterAccent);
+    if (Selected.bLocked) AddAction(Parent,TEXT("UNLOCK THIS MANIFESTATION"),TEXT("character/lock/")+Selected.ManifestationId.ToString());
+    else if (!bSelectable) AddMessage(Parent,TEXT("This Manifestation cannot take control in the World right now."),17,CharacterQuiet);
+    else if (bControlled) AddMessage(Parent,TEXT("Selected for World control"),17,CharacterAccent);
+    else AddAction(Parent,TEXT("CONTROL IN WORLD"),TEXT("select/")+Selected.ManifestationId.ToString());
     auto* Tabs=WidgetTree->ConstructWidget<UWrapBox>();
     Tabs->SetExplicitWrapSize(false);
+    if (CharacterSection!=0 && GetCachedGeometry().GetLocalSize().X<=GetCachedGeometry().GetLocalSize().Y)
+        PageSectionAnchor=Parent;
     Parent->AddChildToVerticalBox(Tabs)->SetPadding(FMargin(0,0,0,8));
     static const TCHAR* Names[]={TEXT("Overview"),TEXT("Skills / World Fantasm"),TEXT("Equipment"),TEXT("Progression")};
     for (int32 I=0;I<4;++I)
@@ -131,7 +153,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
     for (int32 I=0;I<3;++I)
         AddCompactAction(Utilities,More[I],FString::Printf(TEXT("character/section/%d"),I+4),CharacterSection==I+4);
     AddCompactAction(Utilities,TEXT("Classes & Grand"),TEXT("character/section/7"),CharacterSection==7);
-    AddCompactAction(Utilities,TEXT("Interactions"),TEXT("interaction/open"));
+    AddCompactAction(Utilities,TEXT("World interactions"),TEXT("interaction/open"));
     FOGManifestationDetailViewModel Detail;
     FString Error;
     if (!FOGUiViewModelService(*Store).BuildManifestationDetail(Session->BoundRulerId,Selected.ManifestationId,
@@ -140,7 +162,6 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
     if (Detail.IdentityId!=Identity.IdentityId) return;
     if (CharacterSection==0)
     {
-        AddMessage(Parent,ManifestationCaption(Identity,Selected.ManifestationId),24,CharacterAccent);
         AddMessage(Parent,FString::Printf(TEXT("Level %d  ·  %s"),Detail.Level,*Detail.CurrentRarity.ToString()),20,CharacterInk);
         if (Detail.RankId.IsValid()) AddMessage(Parent,TEXT("Rank  ·  ")+ContentCaption(TEXT("rank"),Detail.RankId,TEXT("Recorded rank")),19,CharacterInk);
         for (const auto& Class:Detail.ClassIds) AddMessage(Parent,ContentCaption(TEXT("class"),Class,TEXT("Recognized class")),18,CharacterQuiet);
@@ -148,7 +169,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         if (FOGExistentialContinuityService(*Store).Read(Selected.ManifestationId,Core->GetCanonicalWorldTick(),Continuity,Error,Core->GetOptionalPackageHost()))
         {
             if (Continuity.Status==TEXT("alive"))
-                AddMessage(Parent,Detail.WorldModeAnchorTerritoryId.IsValid()?TEXT("Anchored in a territory"):TEXT("Available for deployment"),17,CharacterQuiet);
+                AddMessage(Parent,Detail.WorldModeAnchorTerritoryId.IsValid()?TEXT("Anchored in a territory"):TEXT("Alive"),17,CharacterQuiet);
             else
             {
                 AddMessage(Parent,Continuity.LifeState==TEXT("dead")?TEXT("PHYSICAL DEATH"):
@@ -215,7 +236,8 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
         for (const auto& Proficiency:Detail.Proficiencies)
             AddMessage(Parent,ContentCaption(TEXT("proficiency"),Proficiency.ProficiencyId,TEXT("Equipment proficiency"))+TEXT("  ·  ")+
                 ContentCaption(TEXT("proficiency_grade"),Proficiency.GradeId,TEXT("Practiced")),17,CharacterQuiet);
-        AddAction(Parent,TEXT("MANAGE EQUIPMENT"),TEXT("character/equipment"));
+        if (bSelectable && bControlled) AddAction(Parent,TEXT("MANAGE EQUIPMENT"),TEXT("character/equipment"));
+        else AddMessage(Parent,TEXT("Take control of this Manifestation before changing its equipment."),17,CharacterQuiet);
     }
     else if (CharacterSection==3) BuildCharacterDevelopment(Identity,&Selected,Parent);
     else if (CharacterSection==4)
@@ -241,8 +263,11 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
             AddMessage(Parent,FString::Printf(TEXT("Level %d  ·  %s%s%s"),Copy.Level,*Copy.CurrentRarity.ToString(),
                 Copy.bProtected?TEXT("  ·  Protected"):TEXT(""),Copy.bLocked?TEXT("  ·  Locked"):TEXT("")),16,CharacterQuiet);
             auto* Tools=WidgetTree->ConstructWidget<UWrapBox>(); Parent->AddChildToVerticalBox(Tools);
-            if (!Copy.bLocked) AddCompactAction(Tools,Copy.ManifestationId==Selected.ManifestationId?TEXT("Selected"):TEXT("Select"),
-                FString::Printf(TEXT("select/%d"),Index),Copy.ManifestationId==Selected.ManifestationId);
+            if (Copy.ManifestationId!=Selected.ManifestationId)
+                AddCompactAction(Tools,TEXT("Inspect"),TEXT("character/inspect/")+Copy.ManifestationId.ToString());
+            else AddMessage(Parent,TEXT("Viewing this Manifestation"),16,CharacterAccent);
+            if (Copy.ManifestationId==Session->SelectedManifestationId)
+                AddMessage(Parent,TEXT("Selected for World control"),16,CharacterQuiet);
             AddCompactAction(Tools,Copy.bLocked?TEXT("Unlock"):TEXT("Lock"),TEXT("character/lock/")+Copy.ManifestationId.ToString(),Copy.bLocked);
             if (Copy.ManifestationId!=Selected.ManifestationId)
                 AddCompactAction(Tools,TEXT("Compare"),TEXT("character/compare/")+Copy.ManifestationId.ToString(),Copy.ManifestationId==ComparedManifestation);
@@ -369,10 +394,22 @@ void UOGGate12NativeRulerWidget::BuildCharacterSkillRows()
     if (!Session || !Session->IsBoundToStoredRuler() || !Store || !Store->IsOpen() || Store->IsWriteTransactionActive()) return;
     CharacterSkillRows->ClearChildren();
     FOGCharacterManifestationRecord Copy; bool Found=false; FString Error;
+    bool Commandable=false;
     if (!Store->TryReadCharacterManifestation(CharacterSectionManifestation,Found,Copy,Error) || !Found ||
-        Copy.OwningRulerId!=Session->BoundRulerId || !Copy.IsLiveLifecycle()) return;
+        !Copy.IsLiveLifecycle() || Copy.IdentityId!=OpenIdentityStableId || Copy.ActiveVersionId!=DisplayedDetailVersion ||
+        !FOGSovereigntyService(*Store).CanCommandManifestation(Session->BoundRulerId,CharacterSectionManifestation,
+            Core->GetCanonicalWorldTick(),NAME_None,Commandable,Error) || !Commandable)
+    {
+        CharacterSkillSummary->SetText(NSLOCTEXT("NoWorld","CharacterSkillsUnavailable",
+            "The techniques of this Manifestation are not available to you right now."));
+        return;
+    }
     TArray<FOGEntitySkillRecord> Learned;
-    if (!Store->ListEntitySkills(CharacterSectionManifestation,Learned,Error)) return;
+    if (!Store->ListEntitySkills(CharacterSectionManifestation,Learned,Error))
+    {
+        CharacterSkillSummary->SetText(NSLOCTEXT("NoWorld","CharacterSkillsReadFailed","Reopen this character to refresh learned techniques."));
+        return;
+    }
     struct FRow { FOGEntitySkillRecord Skill; FString Name,Description; };
     TArray<FRow> Matches;
     for (const auto& Skill:Learned)
@@ -512,11 +549,32 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
     if (!Action.StartsWith(TEXT("character/"))) return false;
     auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
     if (!Session || !Session->IsBoundToStoredRuler() || Session->CurrentDestination!=EOGRulerPrimaryDestination::Characters ||
-        !Session->OwnedRoster.IsValidIndex(OpenIdentityIndex)) return true;
+        !OpenIdentityStableId.IsValid() || bTurnFormationOpen) return true;
+    OpenIdentityIndex=Session->OwnedRoster.IndexOfByPredicate([&](const auto& Row){return Row.IdentityId==OpenIdentityStableId;});
+    if (OpenIdentityIndex==INDEX_NONE) { BuildCurrentPage(); return true; }
     const auto& Identity=Session->OwnedRoster[OpenIdentityIndex];
     SavePageScroll();
-    if (Action.StartsWith(TEXT("character/section/")))
-    { CharacterSection=FMath::Clamp(FCString::Atoi(*Action.Mid(18)),0,7); }
+    LastUiError.Reset();
+    PlayerActionContext=TEXT("character");
+    if (Action.StartsWith(TEXT("character/inspect/")))
+    {
+        const auto* Copy=Identity.Manifestations.FindByPredicate([&](const auto& Row)
+        { return Row.ManifestationId.IsValid() && Action==TEXT("character/inspect/")+Row.ManifestationId.ToString(); });
+        if (!Copy) { PlayerActionContext=TEXT("selection-changed"); LastUiError=TEXT("Inspected copy unavailable."); }
+        else
+        {
+            InspectedManifestation=Copy->ManifestationId;
+            CharacterSection=0;
+            LoadSelectedPresentationPreference(Session,LastUiError);
+        }
+    }
+    else if (Action.StartsWith(TEXT("character/section/")))
+    {
+        const FString Index=Action.Mid(FString(TEXT("character/section/")).Len());
+        if (Index.Len()!=1 || Index[0]<TEXT('0') || Index[0]>TEXT('7')) return true;
+        CharacterSection=Index[0]-TEXT('0');
+        if (CharacterSection!=3) ClearDevelopmentReview();
+    }
     else if (Action==TEXT("character/class-contests-more"))
     { CharacterContestVisibleCount=static_cast<int32>(FMath::Min<int64>(MAX_int32,static_cast<int64>(CharacterContestVisibleCount)+12)); }
     else if (Action.StartsWith(TEXT("character/contest-world/")) || Action.StartsWith(TEXT("character/contest-history/")))
@@ -534,7 +592,11 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
             const auto* Battle=Core->GetOwnedNativeEncounter();
             if (!Battle || Battle->GetState().BattleId!=BattleId || Battle->GetState().Status!=EOGTurnBattleStatus::Running ||
                 Core->GetOwnedBattleRulerId()!=Session->BoundRulerId) return true;
-            if (!Session->EnterWorld(Error)) LastUiError=Error;
+            // The common World transition owns retained participant checks,
+            // possession, orientation and failure rollback; changing mode alone
+            // leaves the contest behind the Ruler surface.
+            InvokeAction(TEXT("world"));
+            return true;
         }
         else
         {
@@ -582,12 +644,27 @@ bool UOGGate12NativeRulerWidget::HandleCharacterSectionAction(const FString& Act
     { CharacterHistoryBefore=CharacterHistoryBack.Pop(EAllowShrinking::No); }
     else if (Action==TEXT("character/equipment"))
     {
-        FString Error;
-        if (!Session->SelectOwnedManifestation(Identity.IdentityId,Identity.SelectedManifestationId,Error))
-        { LastUiError=Error; BuildCurrentPage(); return true; }
-        Session->Navigate(EOGRulerPrimaryDestination::Home,Error);
-        if (!Error.IsEmpty()) LastUiError=Error;
-        else { bInventoryOpen=true; SynchronizeInventoryContext(Session); InventorySection=1; }
+        if (CharacterSection!=2 || Identity.IdentityId!=Session->SelectedIdentityId ||
+            ViewedManifestation(Identity)!=Session->SelectedManifestationId ||
+            DisplayedDetailManifestation!=Session->SelectedManifestationId || !DisplayedDetailManifestation.IsValid())
+        { PlayerActionContext=TEXT("selection-changed"); LastUiError=TEXT("Equipment target changed."); }
+        else
+        {
+            FString Error;
+            const auto Copy=DisplayedDetailManifestation;
+            if (!Session->Navigate(EOGRulerPrimaryDestination::Home,Error) || Session->SelectedManifestationId!=Copy)
+            {
+                PlayerActionContext=TEXT("selection-changed");
+                LastUiError=Error.IsEmpty()?TEXT("Equipment target changed."):Error;
+            }
+            else
+            {
+                ResetInventoryUi(); bInventoryOpen=true; SynchronizeInventoryContext(Session);
+                InventorySection=1;
+                InventorySourceIdentity=OpenIdentityStableId;
+                InventorySourceManifestation=Copy;
+            }
+        }
     }
     BuildCurrentPage();
     return true;

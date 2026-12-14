@@ -102,6 +102,12 @@ FText FOGNativeUiStyle::ActionFailure(FName Context,const FString& Diagnostic)
         "This action is unavailable right now. Check the target, available abilities and current encounter.");
     if (Context==TEXT("acquisition")) return NSLOCTEXT("NoWorld","AcquisitionUnavailable",
         "Acquisition could not proceed. Check the banner, tickets, currency and access, then review the draw again.");
+    if (Context==TEXT("control-saved")) return NSLOCTEXT("NoWorld","CharacterControlSaved",
+        "Your character selection was saved. Reopen inventory to refresh equipment.");
+    if (Context==TEXT("control")) return NSLOCTEXT("NoWorld","CharacterControlUnavailable",
+        "This Manifestation is unavailable for World control. Check its current state, lock and assignments.");
+    if (Context==TEXT("selection-changed")) return NSLOCTEXT("NoWorld","RulerSelectionChanged",
+        "Your selection changed. Review the current details before continuing.");
     if (Context==TEXT("appearance-saved")) return NSLOCTEXT("NoWorld","AppearanceSavedRefresh",
         "Your outfit was saved. Reopen Characters to see the updated appearance.");
     if (Context==TEXT("appearance")) return NSLOCTEXT("NoWorld","AppearanceUnavailable",

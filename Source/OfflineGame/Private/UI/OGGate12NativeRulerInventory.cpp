@@ -86,6 +86,8 @@ void UOGGate12NativeRulerWidget::ResetInventoryUi()
     InventorySearch.Reset(); InventoryItemRows.Reset(); WorkBefore={}; WorkNext={}; WorkBack.Reset();
     InventorySelectedItemId = FOGEntityId();
     InventoryContextRulerId = FOGEntityId();
+    InventorySourceIdentity={};
+    InventorySourceManifestation={};
     InventoryContextIdentityId = FOGContentId();
     InventoryContextManifestationId = FOGEntityId();
     ClearInventoryReview();
@@ -107,7 +109,12 @@ bool UOGGate12NativeRulerWidget::SynchronizeInventoryContext(
     if (InventoryContextRulerId == Session->BoundRulerId &&
         InventoryContextIdentityId == Session->SelectedIdentityId &&
         InventoryContextManifestationId == Session->SelectedManifestationId) return false;
-    if (InventoryContextRulerId!=Session->BoundRulerId) ClearObjectActionCounterparty();
+    if (InventoryContextRulerId!=Session->BoundRulerId)
+    {
+        ClearObjectActionCounterparty();
+        InventorySourceIdentity={};
+        InventorySourceManifestation={};
+    }
     InventoryContextRulerId = Session->BoundRulerId;
     InventoryContextIdentityId = Session->SelectedIdentityId;
     InventoryContextManifestationId = Session->SelectedManifestationId;
@@ -168,7 +175,9 @@ void UOGGate12NativeRulerWidget::BuildEquipmentReview(
 void UOGGate12NativeRulerWidget::HandleInventorySearchChanged(const FText& Text)
 {
     if (!bInventoryOpen || InventorySection!=0 || !InventoryItemRows.IsValid()) return;
+    SavePageScroll();
     InventorySearch=Text.ToString(); InventoryPage=0; RebuildInventoryItemRows();
+    CurrentPageKey=NavigationKey();
 }
 void UOGGate12NativeRulerWidget::RebuildInventoryItemRows()
 {
@@ -224,7 +233,7 @@ void UOGGate12NativeRulerWidget::BuildInventory()
     UGameInstance* GI = GetGameInstance();
     UOGGate12RulerSessionSubsystem* Session = GI
         ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    AddAction(Content, TEXT("BACK TO HOME"), TEXT("inventory/close"));
+    AddAction(Content,InventorySourceIdentity.IsValid()?TEXT("BACK TO CHARACTER"):TEXT("BACK TO HOME"),TEXT("inventory/close"));
     UOverlay* Layers = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass());
     UBorder* Surface = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass());
     Surface->SetBrushColor(FLinearColor(.010f, .010f, .014f, .97f));
@@ -267,18 +276,23 @@ void UOGGate12NativeRulerWidget::BuildInventory()
             TEXT("inventory/targets"));
     if (bInventoryTargetPicker)
     {
-        for (int32 I = 0; I < Session->OwnedRoster.Num(); ++I)
+        AddMessage(Body,TEXT("Choosing a character here also changes who you control in the World."),17,InventoryMuted);
+        bool bHasChoices=false;
+        for (const auto& Identity:Session->OwnedRoster)
         {
-            const auto& Identity = Session->OwnedRoster[I];
-            for (int32 J = 0; J < Identity.Manifestations.Num(); ++J)
+            for (const auto& Copy:Identity.Manifestations)
             {
-                const auto& Copy = Identity.Manifestations[J];
-                if (Copy.bLocked) continue;
-                AddAction(Body, InventoryCopyLabel(Session, Copy.ManifestationId) +
-                    FString::Printf(TEXT(" / level %d"), Copy.Level),
-                    FString::Printf(TEXT("inventory/target/%d/%d"), I, J));
+                if (Copy.bLocked || !Copy.ManifestationId.IsValid()) continue;
+                bHasChoices=true;
+                const bool bCurrent=Copy.ManifestationId==Session->SelectedManifestationId;
+                const FString Caption=InventoryCopyLabel(Session,Copy.ManifestationId)+
+                    FString::Printf(TEXT("  ·  Level %d"),Copy.Level);
+                if (bCurrent) AddMessage(Body,TEXT("Selected  ·  ")+Caption,18,InventorySuccess);
+                else AddAction(Body,Caption,TEXT("inventory/target/")+Identity.IdentityId.ToString()+TEXT("|")+Copy.ManifestationId.ToString());
             }
         }
+        if (!bHasChoices) AddMessage(Body,TEXT("Unlock a Manifestation in Characters before selecting it."),17,InventoryMuted);
+        return;
     }
 
     if (!PendingEquipmentReview.ConfirmationToken.IsEmpty())
@@ -333,7 +347,7 @@ void UOGGate12NativeRulerWidget::BuildInventory()
         }
     }
     }
-    if (InventorySection==0)
+    if (InventorySection==0 && !Selected)
     {
         auto* Search=WidgetTree->ConstructWidget<UEditableTextBox>(); FOGNativeUiStyle::StyleSearch(*Search);
         Search->SetHintText(NSLOCTEXT("NoWorld","InventorySearch","Search belongings by name or grade"));
@@ -351,6 +365,8 @@ void UOGGate12NativeRulerWidget::BuildInventory()
         if (InventorySection==1) AddAction(Body,TEXT("CHOOSE AN ITEM"),TEXT("inventory/section/0"));
         return;
     }
+    if (InventorySection==0)
+        AddAction(Body,TEXT("BACK TO BELONGINGS"),TEXT("inventory/items"));
     AddMessage(Body, TEXT("OWNED ITEM"), 21, InventorySilver);
     AddMessage(Body, InventoryItemLabel(Snapshot, *Selected), 20, InventoryText);
     AddMessage(Body, TEXT("Owner: ") + InventoryCopyLabel(Session, Selected->Item.OwnerEntityId), 16, InventoryMuted);
@@ -438,9 +454,38 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
         if (Session.Navigate(EOGRulerPrimaryDestination::Home, Error)) bInventoryOpen = true;
         SynchronizeInventoryContext(&Session);
     }
-    else if (Action == TEXT("inventory/close")) ResetInventoryUi();
+    else if (Action==TEXT("inventory/close"))
+    {
+        const auto Identity=InventorySourceIdentity;
+        const auto Copy=InventorySourceManifestation;
+        const auto Owner=InventoryContextRulerId;
+        ResetInventoryUi();
+        if (Identity.IsValid() && Copy.IsValid() && Session.IsBoundToStoredRuler() && Owner==Session.BoundRulerId &&
+            Session.Navigate(EOGRulerPrimaryDestination::Characters,Error))
+        {
+            // Return to the inspected subject, not whichever target the
+            // equipment picker may now have put in control of the World.
+            OpenIdentityIndex=Session.OwnedRoster.IndexOfByPredicate([&](const auto& Row)
+            { return Row.IdentityId==Identity && Row.Manifestations.ContainsByPredicate([&](const auto& M){return M.ManifestationId==Copy;}); });
+            if (OpenIdentityIndex==INDEX_NONE)
+            {
+                OpenIdentityStableId={}; InspectedManifestation={};
+                PlayerActionContext=TEXT("selection-changed");
+                LastUiError=TEXT("The inspected character is no longer available.");
+            }
+            else
+            {
+                OpenIdentityStableId=Identity; InspectedManifestation=Copy;
+                CharacterSection=2; LoadSelectedPresentationPreference(&Session,Error);
+            }
+        }
+    }
     else if (!bInventoryOpen || !Session.IsBoundToStoredRuler())
         Error = TEXT("Open this Ruler's inventory before reviewing equipment.");
+    else if (Action==TEXT("inventory/items"))
+    {
+        ClearInventoryReview(); InventorySelectedItemId={}; InventorySection=0;
+    }
     else if (Action.StartsWith(TEXT("inventory/section/")) || Action.StartsWith(TEXT("inventory/filter/")))
     {
         const bool bSection=Action.StartsWith(TEXT("inventory/section/"));
@@ -470,22 +515,35 @@ void UOGGate12NativeRulerWidget::HandleInventoryAction(
     else if (Action.StartsWith(TEXT("inventory/target/")))
     {
         ClearInventoryReview();
-        FString IdentityIndex, CopyIndex;
-        int32 I = INDEX_NONE, J = INDEX_NONE;
-        if (Action.Mid(17).Split(TEXT("/"), &IdentityIndex, &CopyIndex) &&
-            LexTryParseString(I, *IdentityIndex) && LexTryParseString(J, *CopyIndex) &&
-            Session.OwnedRoster.IsValidIndex(I) && Session.OwnedRoster[I].Manifestations.IsValidIndex(J))
+        FString IdentityText,CopyText;
+        FGuid Guid;
+        if (!bInventoryTargetPicker || InventoryContextRulerId!=Session.BoundRulerId ||
+            !Action.Mid(FString(TEXT("inventory/target/")).Len()).Split(TEXT("|"),&IdentityText,&CopyText) ||
+            !FGuid::Parse(CopyText,Guid) || !Guid.IsValid()) return;
+        const FOGContentId Identity(IdentityText);
+        const FOGEntityId Copy(Guid);
+        if (!Identity.IsValid() || !Session.OwnedRoster.ContainsByPredicate([&](const auto& Row)
+            { return Row.IdentityId==Identity && Row.Manifestations.ContainsByPredicate([&](const auto& M)
+                { return M.ManifestationId==Copy && !M.bLocked; }); }))
+            Error=TEXT("The owned character picker changed. Open it again.");
+        else if (Session.SelectOwnedManifestation(Identity,Copy,Error))
         {
-            const FOGContentId Identity = Session.OwnedRoster[I].IdentityId;
-            const FOGEntityId Copy = Session.OwnedRoster[I].Manifestations[J].ManifestationId;
-            if (Session.SelectOwnedManifestation(Identity, Copy, Error))
+            if (Session.Navigate(EOGRulerPrimaryDestination::Home,Error))
             {
-                Session.Navigate(EOGRulerPrimaryDestination::Home, Error);
-                bInventoryTargetPicker = false;
+                bInventoryTargetPicker=false;
                 SynchronizeInventoryContext(&Session);
             }
+            else
+            {
+                // A failed Home refresh must not be reported as a failed
+                // character selection or leave an invisible picker open.
+                ResetInventoryUi();
+                PlayerActionContext=TEXT("control-saved");
+                LastUiError=Error.IsEmpty()?TEXT("Equipment projection unavailable after selection."):Error;
+                BuildCurrentPage();
+                return;
+            }
         }
-        else Error = TEXT("The owned character picker changed. Open it again.");
     }
     else if (Action.StartsWith(TEXT("inventory/item/")))
     {

@@ -120,6 +120,8 @@ bool FOGWorldStrategicRuntime::Attach(FString& Error)
         { if (!FOGFactionWarService(Store).DescribeMilitaryConsequences(Subject,Tick,true,Actual,E)) return false; }
         else if (Kind==TEXT("logistics_shipment"))
         { if (!FOGCivilizationLogisticsService(Store).DescribeShipmentConsequences(Subject,Tick,true,Actual,E)) return false; }
+        else if (Kind==TEXT("dispatch"))
+        { if (!FOGDispatchService(Store).DescribeMissionConsequences(Subject,Tick,Actual,E)) return false; }
         else if (Kind==TEXT("individual_autonomy"))
         { if (!FOGIndividualAutonomyService(Store).DescribeConsequences(Subject,Tick,true,Actual,E,Host)) return false; }
         else if (Kind==TEXT("exploration_operation"))

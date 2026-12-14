@@ -936,4 +936,66 @@ bool FOGDispatchMilestoneReceiptTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FOGDispatchReturnEvidenceTest,
+    "OfflineGame.WorldState.Dispatch.ReturnEvidenceBindsPartyAndDeadline",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+bool FOGDispatchReturnEvidenceTest::RunTest(const FString&)
+{
+    const FString Directory=MakeStrategyTestDirectory();
+    IFileManager::Get().MakeDirectory(*Directory,true);
+    const FString Database=FPaths::Combine(Directory,TEXT("dispatch-return.db"));
+    FOGSQLiteWorldStore Store;
+    FString Error;
+    if (!Store.Open(Database,Error)) return false;
+    FOGDispatchRecord Order;
+    Order.DispatchId=FOGEntityId::NewId(); Order.OwnerEntityId=FOGEntityId::NewId();
+    Order.TargetEntityId=FOGEntityId::NewId(); Order.ParticipantEntityIds={FOGEntityId::NewId()};
+    Order.StartWorldTick=11; Order.ResolveWorldTick=16; Order.Type=EOGDispatchType::Gathering;
+    Order.AbortPolicyJson=TEXT("{\"definition_id\":\"test:collection\"}");
+    const auto Schedule=FOGEntityId::NewId();
+    if (!PersistEntity(Store,Order.OwnerEntityId,TEXT("ruler"),Error) ||
+        !PersistEntity(Store,Order.ParticipantEntityIds[0],TEXT("npc"),Error) ||
+        !PersistEntity(Store,Order.DispatchId,TEXT("dispatch"),Error)) return false;
+    FOGWorldEvent Event;
+    Event.EventId=FOGEntityId::NewId(); Event.EventType=TEXT("dispatch.return_ordered");
+    Event.WorldTick=12; Event.PrimaryEntity=Order.OwnerEntityId;
+    Event.RelatedEntities={Order.DispatchId,Order.ParticipantEntityIds[0]};
+    auto Payload=MakeShared<FJsonObject>();
+    Payload->SetStringField(TEXT("dispatch_id"),Order.DispatchId.ToString());
+    Payload->SetStringField(TEXT("deadline_schedule_id"),Schedule.ToString());
+    Payload->SetStringField(TEXT("expected_return_world_tick_exact"),TEXT("16"));
+    Payload->SetStringField(TEXT("reviewed_revision_exact"),TEXT("0"));
+    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
+        !Store.AppendWorldEvent(Event,Error)) return false;
+    FOGWorldEvent Recall; int64 Revision=-1;
+    TestFalse(TEXT("A stray event is not a return instruction"),
+        OGDispatchAuthored::ReadRecall(Store,Order,Schedule,16,Recall,Revision,Error));
+    const FString State=FString::Printf(TEXT("{\"dispatch_recall_id\":\"%s\"}"),*Event.EventId.ToString());
+    if (!Store.UpsertEntity(Order.DispatchId,TEXT("dispatch"),11,State,Error)) return false;
+    Store.Close();
+    if (!Store.Open(Database,Error)) return false;
+    TestFalse(TEXT("The order cannot use a different deadline"),
+        OGDispatchAuthored::ReadRecall(Store,Order,FOGEntityId::NewId(),16,Recall,Revision,Error));
+    TestFalse(TEXT("An earlier observation cannot consume a later return"),
+        OGDispatchAuthored::ReadRecall(Store,Order,Schedule,11,Recall,Revision,Error));
+    TestTrue(TEXT("The exact return survives a reopen"),
+        OGDispatchAuthored::ReadRecall(Store,Order,Schedule,16,Recall,Revision,Error) &&
+        Recall.EventId==Event.EventId && Revision==0);
+    FOGDispatchResolutionContext Policy;
+    Policy.AbortPolicyJson=Order.AbortPolicyJson;
+    auto& Objective=Policy.MandatoryObjectives.AddDefaulted_GetRef();
+    Objective.DispatchId=Order.DispatchId; Objective.ObjectiveId=FOGContentId(TEXT("test:collection"));
+    Objective.TargetEntityId=Order.TargetEntityId; Objective.bMandatory=true;
+    FOGDispatchResolutionResult Result;
+    TestTrue(TEXT("A recalled collection never produces a success or a second transfer"),
+        OGDispatchAuthored::SettleRecall(Store,Order,Policy,Recall,false,Result,Error) &&
+        !Result.bSucceeded && Result.OutcomeState==TEXT("recalled") && Result.ResultJson.Contains(TEXT("delivered_exact")));
+    Order.ParticipantEntityIds[0]=FOGEntityId::NewId();
+    TestFalse(TEXT("A different party cannot use the return instruction"),
+        OGDispatchAuthored::ReadRecall(Store,Order,Schedule,16,Recall,Revision,Error));
+    Store.Close();
+    IFileManager::Get().DeleteDirectory(*Directory,false,true);
+    return true;
+}
+
 #endif
