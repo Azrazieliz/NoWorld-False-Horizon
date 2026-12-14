@@ -1,5 +1,6 @@
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedPacket.h"
+#include "OGSharedRootMotion.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Animation/OGSharedPoseAdaptation.h"
 #include "Misc/SecureHash.h"
@@ -10,7 +11,6 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
-#include "GameFramework/CharacterMovementComponent.h"
 #include "Animation/AnimationAsset.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Animation/OGSharedReferenceAnimInstance.h"
@@ -288,8 +288,9 @@ bool UOGSharedMotionControllerComponent::ResolveForPart(
     {
         OutLease.Reset();
         if (Entry.bUsesRootMotion &&
-            !(RootPolicy.Get(bPermitAuthoritativeRootMotion) && GetOwner() &&
-              GetOwner()->HasAuthority() && Cast<ACharacter>(GetOwner()))) return false;
+            !(RootPolicy.Get(bPermitAuthoritativeRootMotion) && ParticipantCount==1 &&
+              Entry.AuthoredSceneId.IsNone() && ParticipantRole.IsNone() &&
+              GetOwner() && GetOwner()->HasAuthority() && Cast<ACharacter>(GetOwner()))) return false;
         FString Error;
         OutLease=FOGSharedMotionResolver::AcquireEntryLease(Source,Entry,GetMotionHost(),Error,NativeAssetAuthority);
         return OutLease.IsValid();
@@ -489,8 +490,10 @@ bool UOGSharedMotionControllerComponent::ResolveCoherentNativeAction(
                     ParticipantCount,ParticipantRole,Sequence,Entry,Lease,
                     Candidate.Source,RootPolicy) ||
                 Entry.SourceClipId != Candidate.Source ||
+                (Entry.bUsesRootMotion && !OGSharedRoot::Ready(Cast<ACharacter>(GetOwner()),Driver,Sequence)) ||
                 (!Entries.IsEmpty() &&
                  (Entry.bLoop != Entries[0].bLoop ||
+                  (Entry.bUsesRootMotion && !Entries[0].bUsesRootMotion) ||
                   Entry.AuthoredSceneId != Entries[0].AuthoredSceneId)))
             { bCoherent = false; break; }
             Sequences.Add(Sequence);
@@ -735,6 +738,7 @@ bool UOGSharedMotionControllerComponent::SetExternalPacing(float Rate)
         SceneWorldStartTime = Now;
     }
     ExternalPacing = Rate;
+    if (bApplyingRootMotion) return true; // manually sampled at the accepted swept phase
     for (int32 I = 0; I < PlayingDriverParts.Num(); ++I)
         if (auto* Node=CookedNode(*this,PlayingDriverParts[I]))
         {
@@ -893,61 +897,6 @@ void UOGSharedMotionControllerComponent::ApplyMorphOverlays()
     for (const auto& Pair : Combined) AppliedMorphs.Add(Pair.Key);
 }
 
-void UOGSharedMotionControllerComponent::ApplyAuthoredRootMotion(
-    float PreviousSourceTime, float SourceTime)
-{
-    if (!bApplyingRootMotion || !CurrentSequence || SourceTime <= PreviousSourceTime)
-        return;
-    ACharacter* Character = Cast<ACharacter>(GetOwner());
-    if (!Character || !Character->HasAuthority() ||
-        !Character->GetCharacterMovement()) return;
-
-    const float Length = SequenceSeconds;
-    const FAnimExtractContext Extraction(0., true);
-    auto ApplySegment = [Character, this, &Extraction](float Start, float End)
-    {
-        if (End <= Start) return;
-        const FTransform Delta =
-            CurrentSequence->ExtractRootMotionFromRange(Start, End, Extraction);
-        if (Delta.Equals(FTransform::Identity, KINDA_SMALL_NUMBER)) return;
-        // Original Koikatsu meshes use a measured visual-axis correction.
-        // Root displacement follows the selected actual skeletal component
-        // relative orientation rather than blindly following the capsule X.
-        const USkeletalMeshComponent* Driver = CurrentLeader
-            ? CurrentLeader.Get() : (PlayingParts.IsEmpty() ? nullptr : PlayingParts[0].Get());
-        const FQuat VisualToActor = Driver ? Driver->GetRelativeRotation().Quaternion()
-            : FQuat::Identity;
-        const FQuat ActorQuat = Character->GetActorQuat();
-        const FVector WorldDelta = ActorQuat.RotateVector(
-            VisualToActor.RotateVector(Delta.GetTranslation()));
-        const FQuat WorldRotation = ActorQuat *
-            (VisualToActor * Delta.GetRotation() * VisualToActor.Inverse());
-        FHitResult Hit;
-        Character->GetCharacterMovement()->MoveUpdatedComponent(
-            WorldDelta, WorldRotation, true, &Hit);
-        if (Hit.IsValidBlockingHit())
-        {
-            UE_LOG(LogTemp, Verbose,
-                TEXT("Shared root motion collision blocked action=%s"), *CurrentAction.ToString());
-        }
-    };
-    if (!bLooping)
-    {
-        ApplySegment(FMath::Min(PreviousSourceTime, Length),
-            FMath::Min(SourceTime, Length));
-        return;
-    }
-    float Cursor = PreviousSourceTime;
-    const float Stop = FMath::Min(SourceTime, Cursor + Length * 4.f);
-    while (Cursor < Stop)
-    {
-        const float CycleStart = FMath::FloorToFloat(Cursor / Length) * Length;
-        const float End = FMath::Min(Stop, CycleStart + Length);
-        ApplySegment(Cursor - CycleStart, End - CycleStart);
-        if (End <= Cursor + SMALL_NUMBER) break;
-        Cursor = End;
-    }
-}
 
 bool UOGSharedMotionControllerComponent::PlayAction(
     FName GameplayAction, FName Context, bool bAdultContextAuthorized,
@@ -1067,7 +1016,7 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     }
     bNaturalCompletionContact = PrimaryEntry->bNaturalCompletionContact &&
         !bLooping && !bHasContact && PrimaryEntry->ContactNotify.IsNone();
-    SequenceSeconds = FMath::Max(Sequences[0]->GetPlayLength(), 0.001f);
+    SequenceSeconds = bApplyingRootMotion ? Sequences[0]->GetPlayLength() : FMath::Max(Sequences[0]->GetPlayLength(), 0.001f);
     PlaybackRate = FMath::Clamp(PrimaryEntry->PlayRate, 0.01f, 8.f);
     ElapsedSeconds = 0.f;
     LastContactCycle = -1;
@@ -1176,6 +1125,8 @@ void UOGSharedMotionControllerComponent::StopAction()
     AuthoredMorphTracks.Reset();
     bPlaying = false;
     bApplyingRootMotion = false;
+    RootSourceClock=0.;
+    RootPendingSeconds=0.;
     bSceneTimeLocked = false;
     bLooping = false;
     bHasContact = false;
@@ -1218,17 +1169,32 @@ void UOGSharedMotionControllerComponent::TickComponent(
         { StopAction(); return; }
     }
     const uint64 Generation = PlaybackGeneration;
-    const float Before = ElapsedSeconds * PlaybackRate;
-    ElapsedSeconds = bSceneTimeLocked && GetWorld()
-        ? SceneAnchorElapsed + FMath::Max(0.f, GetWorld()->GetTimeSeconds() - SceneWorldStartTime) * ExternalPacing
-        : ElapsedSeconds + DeltaSeconds * ExternalPacing;
-    const float SourceTime = ElapsedSeconds * PlaybackRate;
-    if (!ReferenceTransitionPoses.IsEmpty()) ReferenceTransitionElapsed+=DeltaSeconds*ExternalPacing;
-    if (ReferenceClip) UpdateReferencePose();
-    if (!bPlaying) return;
-    ApplyAuthoredRootMotion(Before, SourceTime);
+    float SourceTime=0.f;
+    if (bApplyingRootMotion)
+    {
+        if (!AdvanceAuthoredRootMotion(DeltaSeconds,SourceTime))
+        {
+            // Blockage, withdrawal and re-entrant replacement do not imply
+            // contact, natural completion or permission to stop the successor.
+            if (Generation==PlaybackGeneration) StopAction();
+            return;
+        }
+        ElapsedSeconds=SourceTime/PlaybackRate;
+    }
+    else
+    {
+        ElapsedSeconds = bSceneTimeLocked && GetWorld()
+            ? SceneAnchorElapsed + FMath::Max(0.f, GetWorld()->GetTimeSeconds() - SceneWorldStartTime) * ExternalPacing
+            : ElapsedSeconds + DeltaSeconds * ExternalPacing;
+        SourceTime = ElapsedSeconds * PlaybackRate;
+        if (!FMath::IsFinite(SourceTime) || SourceTime<0.f) { StopAction(); return; }
+        if (!ReferenceTransitionPoses.IsEmpty()) ReferenceTransitionElapsed+=DeltaSeconds*ExternalPacing;
+        if (ReferenceClip) UpdateReferencePose();
+    }
+    if (!bPlaying || PlaybackGeneration!=Generation) return;
     ApplyMorphOverlays();
-    if (!ReferenceClip && !CurrentLeader && bPhaseLockIndependentParts)
+    if (!bPlaying || PlaybackGeneration!=Generation) return;
+    if (!bApplyingRootMotion && !ReferenceClip && !CurrentLeader && bPhaseLockIndependentParts)
     {
         // Synchronize independently imported part skeletons by normalized
         // source phase, not by assuming their native durations are identical.
@@ -1242,11 +1208,13 @@ void UOGSharedMotionControllerComponent::TickComponent(
     }
     // Crossing authored source contact must survive a low-FPS frame that
     // jumps straight past the event (or even across a full loop boundary).
+    if (!bPlaying || PlaybackGeneration!=Generation) return;
+    const double Accepted=bApplyingRootMotion?RootSourceClock:double(SourceTime);
     if (bHasContact && SourceContactSeconds <= SequenceSeconds &&
-        SourceTime >= SourceContactSeconds)
+        Accepted >= SourceContactSeconds)
     {
         const int32 ContactCycle = bLooping
-            ? FMath::FloorToInt((SourceTime - SourceContactSeconds) / SequenceSeconds)
+            ? FMath::FloorToInt((Accepted - SourceContactSeconds) / SequenceSeconds)
             : 0;
         if (ContactCycle > LastContactCycle)
         {
@@ -1260,7 +1228,7 @@ void UOGSharedMotionControllerComponent::TickComponent(
             if (Generation != PlaybackGeneration) return;
         }
     }
-    if (!bLooping && SourceTime >= SequenceSeconds)
+    if (!bLooping && Accepted >= SequenceSeconds)
     {
         const FName FinishedAction = CurrentAction;
         const FName FinishedMotion = CurrentMotionId;

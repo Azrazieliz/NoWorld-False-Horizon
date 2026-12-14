@@ -395,6 +395,10 @@ private:
     uint64 NaturalCombatSourceGeneration=0;
     bool bDispatchingAuthoredNaturalContact=false;
     bool bApplyingRootMotion = false;
+    // The pose, markers and completion can advance only as far as the
+    // movement component has actually swept. Keep unprocessed source time.
+    double RootSourceClock=0.;
+    double RootPendingSeconds=0.;
     bool bSceneTimeLocked = false;
     float SceneWorldStartTime = 0.f;
     float SceneAnchorElapsed = 0.f;
@@ -517,7 +521,7 @@ private:
         UAnimSequence*& OutSequence, FOGSharedMotionEntry& OutEntry,
         TUniquePtr<FOGDefinitionConsumerLease>& OutLease,
         FName RequiredSourceClip = NAME_None, TOptional<bool> RootPolicy = {}) const;
-    void ApplyAuthoredRootMotion(float PreviousSourceTime, float SourceTime);
+    bool AdvanceAuthoredRootMotion(float DeltaSeconds,float& AcceptedSourceTime);
 
     static bool HaveIdenticalReferencePose(const USkeletalMeshComponent* A,
         const USkeletalMeshComponent* B);

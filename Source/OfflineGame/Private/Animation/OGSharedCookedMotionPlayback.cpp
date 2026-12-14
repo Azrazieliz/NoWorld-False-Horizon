@@ -29,7 +29,10 @@ bool UOGSharedMotionControllerComponent::StartCookedPart(USkeletalMeshComponent*
     Instance->BindSharedMotion(this,Expected);
     Instance->SetAnimationAsset(Sequence,bLooping,Rate);
     if (Expected!=PlaybackGeneration) return false;
-    Instance->SetPlaying(true);
+    // Root-driven animation is sampled by the accepted movement clock. Do
+    // not let the single-node instance run ahead of collision or consume a
+    // second copy of elapsed time while a low-FPS backlog drains.
+    Instance->SetPlaying(!bApplyingRootMotion);
     return Part->GetAnimInstance()==Instance && Instance->GetCurrentAsset()==Sequence &&
         Instance->OwnsSharedMotion(this,Expected) && Part->GetSkeletalMeshAsset()==CookedRestores[Index].Mesh.Get();
 }

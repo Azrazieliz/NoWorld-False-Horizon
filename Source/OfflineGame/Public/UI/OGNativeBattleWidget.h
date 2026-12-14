@@ -67,6 +67,12 @@ private:
     FString OwnedCombatantName(const FOGCombatUnitState& Unit,const UOGGate12RulerSessionSubsystem& Session) const;
     FString OwnedEffects(const FOGTurnBattle& Battle,const FOGCombatUnitState& Unit) const;
     FString CombatFailure(const FString& Diagnostic) const;
+    bool CloseAbilityDetails(bool bRestoreScroll=true);
+    void AddAbilityReadout(const FString& Title,const FString& Facts,const FString& State,float Width);
+    FOGEntityId DetailsBattle,DetailsUnit;
+    FOGContentId DetailsVersion;
+    bool bDetailsWorld=false;
+    float PreDetailsOffset=0.f;
     void AddTargetCard(const FString& Name,const FString& Context,const FString& Vitality,
         int32 Index,FName Action,bool Enabled,bool Selected,TOptional<float> KnownHealth,
         const FString& StatusLabel=FString());

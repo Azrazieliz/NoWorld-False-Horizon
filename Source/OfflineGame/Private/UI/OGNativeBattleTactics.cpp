@@ -190,6 +190,7 @@ bool UOGNativeBattleWidget::TryDismissInspection()
 {
     if (!IsInViewport() || !IsVisible()) return false;
     if (bEditingTactics) { Activate(TEXT("tactics_back"),INDEX_NONE); return true; }
+    if (CloseAbilityDetails()) { Refresh(); return true; }
     if (bShowingRulerCommands)
     {
         bShowingRulerCommands=false; RulerCommandFocus={};
