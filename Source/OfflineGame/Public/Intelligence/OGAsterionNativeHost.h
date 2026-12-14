@@ -69,7 +69,9 @@ public:
 private:
     friend class FOGAsterionNativeHost;
     FThreadSafeBool bCancelled=false;
-    TAtomic<uint64> Handle{0};
+    FCriticalSection HandleGuard;
+    uint64 Handle=0;
+    bool bCancelSent=false;
     TAtomic<bool> bExecuting{false};
 };
 

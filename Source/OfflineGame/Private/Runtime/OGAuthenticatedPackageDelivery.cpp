@@ -570,10 +570,11 @@ bool FOGSignedDeliverySet::ReviewNext(FString& Error)
     { if (Error.IsEmpty()) Error=TEXT("The staged archive or dependency order is inconsistent."); return false; }
     // At most one read in flight per review. Capture only immutable values:
     // no widget, UObject, store or shared installer access from this worker.
-    ArchiveVerification=Async(EAsyncExecution::ThreadPool,[Archive,Hash=Member.ArtifactHash]()
+    ArchiveVerification=Async(EAsyncExecution::ThreadPool,[Archive,Hash=Member.ArtifactHash,Stop=CancelReads]()
     {
         FString Observed,Failure;
-        return FOGLocallyInstalledPackageProvider::HashFileSha256(Archive,Observed,Failure) &&
+        return FOGLocallyInstalledPackageProvider::HashFileSha256Cancellable(Archive,Observed,Failure,
+            [&]{ return bool(*Stop); }) &&
             Observed.Equals(Hash,ESearchCase::CaseSensitive);
     });
     State=EState::Checking;

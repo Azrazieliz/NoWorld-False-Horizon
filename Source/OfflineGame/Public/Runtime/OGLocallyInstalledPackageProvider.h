@@ -83,6 +83,8 @@ public:
     bool ResolveVerifiedInstalledFile(IOGWorldStore& Store,const FOGContentPackageRecord& Package,
         FString& OutPath,FString& OutError);
     static bool HashFileSha256(const FString& Filename, FString& OutHash, FString& OutError);
+    static bool HashFileSha256Cancellable(const FString& Filename,FString& OutHash,FString& OutError,
+        TFunctionRef<bool()> ShouldCancel);
     /** Read actual Unreal registry bytes without appending them to the global asset registry.
      * Every indexed native object package needs package data and a dependency node. */
     static bool ReadCookedNativeReferences(const FString& Filename,const FString& ExpectedSha256,

@@ -665,7 +665,7 @@ FOGLocallyInstalledPackageProvider::FOGLocallyInstalledPackageProvider(const FSt
 
 namespace
 {
-bool HashArchiveSha256(FArchive& Reader,FString& Hash,FString& Error)
+bool HashArchiveSha256(FArchive& Reader,FString& Hash,FString& Error,TFunctionRef<bool()> ShouldCancel)
 {
     Hash.Reset();
     auto Context = IPlatformCrypto::Get().CreateContext();
@@ -678,6 +678,7 @@ bool HashArchiveSha256(FArchive& Reader,FString& Hash,FString& Error)
     int64 Remaining = Reader.TotalSize();
     while (Remaining > 0)
     {
+        if (ShouldCancel()) { Error=TEXT("File verification was interrupted."); return false; }
         const int32 Count = static_cast<int32>(FMath::Min<int64>(Remaining, Buffer.Num()));
         Reader.Serialize(Buffer.GetData(), Count);
         if (Reader.IsError() || Hasher.Update(MakeArrayView<const uint8>(Buffer.GetData(), Count)) != EPlatformCryptoResult::Success)
@@ -711,7 +712,7 @@ bool LoadVerifiedCookedRegistry(const FString& Filename,const FString& ExpectedS
     }
     FMemoryReaderView Snapshot(MakeArrayView(RegistryBytes),true);
     FString Hash;
-    if (!HashArchiveSha256(Snapshot,Hash,Error) || !Hash.Equals(ExpectedSha256,ESearchCase::IgnoreCase))
+    if (!HashArchiveSha256(Snapshot,Hash,Error,[]{ return false; }) || !Hash.Equals(ExpectedSha256,ESearchCase::IgnoreCase))
     { if (Error.IsEmpty()) Error=TEXT("Cooked registry bytes do not match the trusted digest."); return false; }
     Snapshot.Seek(0);
     if (!State.Load(Snapshot,Options,nullptr) || Snapshot.IsError())
@@ -722,11 +723,18 @@ bool LoadVerifiedCookedRegistry(const FString& Filename,const FString& ExpectedS
 
 bool FOGLocallyInstalledPackageProvider::HashFileSha256(const FString& Filename, FString& Hash, FString& Error)
 {
+    return HashFileSha256Cancellable(Filename,Hash,Error,[]{ return false; });
+}
+
+bool FOGLocallyInstalledPackageProvider::HashFileSha256Cancellable(const FString& Filename,FString& Hash,
+    FString& Error,TFunctionRef<bool()> ShouldCancel)
+{
     Hash.Reset();
+    if (ShouldCancel()) { Error=TEXT("File verification was interrupted."); return false; }
     TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*Filename));
     if (!Reader || Reader->TotalSize() < 0)
     { Error = TEXT("Cannot read optional artifact bytes."); return false; }
-    return HashArchiveSha256(*Reader,Hash,Error);
+    return HashArchiveSha256(*Reader,Hash,Error,ShouldCancel);
 }
 
 namespace

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Async/Future.h"
+#include "HAL/ThreadSafeBool.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 
 class UOGGameCoreSubsystem;
@@ -13,6 +14,7 @@ class UOGGameCoreSubsystem;
  */
 struct FOGSignedDeliverySet
 {
+    ~FOGSignedDeliverySet() { *CancelReads=true; }
     static bool IsFolder(const FString& Directory);
     static bool IsOrdinal(const FString& Name);
     static TSharedPtr<FOGSignedDeliverySet> Open(const FString& Directory,FString& Error);
@@ -68,6 +70,7 @@ private:
     FGuid Token;
     int32 CheckedCount=0,InstalledCount=0;
     TFuture<bool> ArchiveVerification;
+    TSharedRef<FThreadSafeBool,ESPMode::ThreadSafe> CancelReads=MakeShared<FThreadSafeBool,ESPMode::ThreadSafe>(false);
     TArray<FMember> Members;
     TMap<FOGContentId,TPair<int32,FString>> CheckedRevisions;
 

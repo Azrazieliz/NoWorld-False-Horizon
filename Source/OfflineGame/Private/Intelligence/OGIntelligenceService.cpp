@@ -2614,6 +2614,11 @@ bool FOGIntelligenceService::Cancel(const FOGEntityId& Job,int64 Tick,const FStr
 bool FOGIntelligenceService::MaterializeSources(FOGAsterionInvocation& Invocation,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation,FString& Error)
 {
+    auto CheckBytes=[&](const FString& Path,FString& Hash,FString& Failure)
+    {
+        return FOGLocallyInstalledPackageProvider::HashFileSha256Cancellable(Path,Hash,Failure,
+            [&]{ return Cancellation->IsCancelled(); });
+    };
     auto Copy=[&](FOGAsterionPinnedSource& Source)
     {
         if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
@@ -2629,11 +2634,12 @@ bool FOGIntelligenceService::MaterializeSources(FOGAsterionInvocation& Invocatio
         const FString Directory=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("IntelligenceSources"),Source.Sha256);
         const FString Destination=FPaths::ConvertRelativePathToFull(FPaths::Combine(Directory,TEXT("source.asterion")));
         auto& Files=IFileManager::Get(); FString Hash,Ignored;
-        if (Files.FileExists(*Destination) && FOGLocallyInstalledPackageProvider::HashFileSha256(Destination,Hash,Ignored) && Hash==Source.Sha256)
+        if (Files.FileExists(*Destination) && CheckBytes(Destination,Hash,Ignored) && Hash==Source.Sha256)
         {
             if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
             Source.Path=Destination; return true;
         }
+        if (Cancellation->IsCancelled()) { Error=TEXT("Intelligence source materialization was cancelled."); return false; }
         if (!Files.MakeDirectory(*Directory,true) && !Files.DirectoryExists(*Directory))
         { Error=TEXT("Cannot create the disposable exact-source cache."); return false; }
         const FString Temporary=Destination+TEXT(".")+FGuid::NewGuid().ToString(EGuidFormats::Digits)+TEXT(".pending");
@@ -2653,7 +2659,7 @@ bool FOGIntelligenceService::MaterializeSources(FOGAsterionInvocation& Invocatio
             Remaining-=Count;
         }
         Output->Flush(); const bool Failed=Output->IsError() || !Output->Close(); Input->Close(); Output.Reset(); Input.Reset();
-        if (Failed || !FOGLocallyInstalledPackageProvider::HashFileSha256(Temporary,Hash,Error) || Hash!=Source.Sha256)
+        if (Failed || !CheckBytes(Temporary,Hash,Error) || Hash!=Source.Sha256)
         { if (Error.IsEmpty()) Error=TEXT("Materialized Asterion bytes differ from their admitted source hash."); return false; }
         // Two jobs may materialize the same immutable pin. Verify any winner;
         // never overwrite bytes that a live SDK session may already retain.
@@ -2673,7 +2679,7 @@ bool FOGIntelligenceService::MaterializeSources(FOGAsterionInvocation& Invocatio
             // non-replacing rename. Reuse its exact bytes rather than failing
             // an otherwise valid durable job or replacing a live source.
             if (!Files.FileExists(*Destination) ||
-                !FOGLocallyInstalledPackageProvider::HashFileSha256(Destination,Hash,Error) || Hash!=Source.Sha256)
+                !CheckBytes(Destination,Hash,Error) || Hash!=Source.Sha256)
             { Error=TEXT("The exact Asterion source cache could not be published without conflicting with existing bytes."); return false; }
             // Scope exit removes this worker's temporary file on every return.
         }

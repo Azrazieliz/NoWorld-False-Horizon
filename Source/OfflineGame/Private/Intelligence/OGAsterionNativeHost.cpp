@@ -136,13 +136,14 @@ bool Consume(AstBuffer Buffer,int64 Maximum,TSharedPtr<FJsonObject>& Out,FString
     if (Buffer.status!=0) { Error=TEXT("Asterion native operation failed: ")+Text; return false; }
     return Parse(Text,Out,Error);
 }
-bool VerifySource(const FOGAsterionPinnedSource& Source,FString& Error)
+bool VerifySource(const FOGAsterionPinnedSource& Source,const FOGAsterionCancellation& Cancellation,FString& Error)
 {
     if (Source.Path.IsEmpty() || FPaths::IsRelative(Source.Path) || Source.Namespace.IsEmpty() ||
         !Digest(Source.Revision) || !Digest(Source.Sha256))
     { Error=TEXT("An Asterion source requires its exact namespace, revision and admitted physical bytes."); return false; }
     FString Actual;
-    if (!FOGLocallyInstalledPackageProvider::HashFileSha256(Source.Path,Actual,Error)) return false;
+    if (!FOGLocallyInstalledPackageProvider::HashFileSha256Cancellable(Source.Path,Actual,Error,
+        [&]{ return Cancellation.IsCancelled(); })) return false;
     if (Actual!=Source.Sha256) { Error=TEXT("A retained Asterion source changed before execution."); return false; }
     return true;
 }
@@ -169,8 +170,11 @@ bool FOGAsterionNativeHost::IsBundled() { return OG_ASTERION_BUNDLED!=0; }
 void FOGAsterionCancellation::Cancel()
 {
     bCancelled=true;
-    const uint64 Current=Handle.Load();
-    if (Current && Library().Cancel) Library().Cancel(Current);
+    // Taking a copy of the handle is not sufficient: ast_close could retire
+    // it and a different worker could acquire that value before ast_cancel.
+    FScopeLock Guard(&HandleGuard);
+    if (Handle && !bCancelSent && Library().Cancel)
+    { bCancelSent=true; Library().Cancel(Handle); }
 }
 
 namespace
@@ -217,7 +221,7 @@ bool KnowledgeReply(const TSharedPtr<FJsonObject>& Reply,const FString& Namespac
 }
 FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,const FString* Query,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation,
-    TAtomic<uint64>& LiveHandle,TAtomic<bool>& Executing,bool bCanonicalCharacter=false)
+    FCriticalSection& HandleGuard,uint64& LiveHandle,TAtomic<bool>& Executing,bool bCanonicalCharacter=false)
 {
     FOGAsterionInvocationResult Result;
     if (Cancellation->IsCancelled()) { Result.bCancelled=true; return Result; }
@@ -228,8 +232,8 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     ON_SCOPE_EXIT { Executing.Store(false); };
     if (Invocation.ProcessMemoryBytes<=0)
     { Result.Error=TEXT("Asterion requires a positive process memory grant."); return Result; }
-    if (!Invocation.Grant.Validate(Result.Error) ||
-        !VerifySource(Invocation.Source,Result.Error)) return Result;
+    if (!Invocation.Grant.Validate(Result.Error) || !VerifySource(Invocation.Source,*Cancellation,Result.Error))
+    { Result.bCancelled=Cancellation->IsCancelled(); return Result; }
     FOGAsterionExecutionGrant PhaseGrant=Invocation.Grant; int64 Phases=1;
     if (!Invocation.RequiredAncestorRevision.IsEmpty())
     {
@@ -260,7 +264,8 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     TArray<TSharedPtr<FJsonValue>> Dependencies;
     for (const auto& Source:Invocation.Dependencies)
     {
-        if (!VerifySource(Source,Result.Error)) return Result;
+        if (!VerifySource(Source,*Cancellation,Result.Error))
+        { Result.bCancelled=Cancellation->IsCancelled(); return Result; }
         auto D=MakeShared<FJsonObject>(); D->SetStringField(TEXT("path"),Source.Path);
         D->SetStringField(TEXT("revision"),Source.Revision); Dependencies.Add(MakeShared<FJsonValueObject>(D));
     }
@@ -279,12 +284,17 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
     double HandleNumber=0;
     if (!Opened->TryGetNumberField(TEXT("handle"),HandleNumber) || HandleNumber<1 || HandleNumber>ExactJsonMaximum || FMath::FloorToDouble(HandleNumber)!=HandleNumber)
     { Result.Error=TEXT("Asterion returned an invalid native session handle."); return Result; }
-    const uint64 Handle=static_cast<uint64>(HandleNumber); LiveHandle.Store(Handle);
-    ON_SCOPE_EXIT { LiveHandle.Store(0); Native.Close(Handle); };
-    if (Cancellation->IsCancelled()) { Native.Cancel(Handle); Result.bCancelled=true; return Result; }
+    const uint64 Handle=static_cast<uint64>(HandleNumber);
+    { FScopeLock Guard(&HandleGuard); LiveHandle=Handle; }
+    ON_SCOPE_EXIT
+    {
+        { FScopeLock Guard(&HandleGuard); LiveHandle=0; }
+        Native.Close(Handle);
+    };
+    if (Cancellation->IsCancelled()) { Cancellation->Cancel(); Result.bCancelled=true; return Result; }
     auto Call=[&](const TSharedPtr<FJsonObject>& Request,TSharedPtr<FJsonObject>& Reply,int64 OutputLimit)
     {
-        if (Cancellation->IsCancelled()) { Native.Cancel(Handle); Result.bCancelled=true; return false; }
+        if (Cancellation->IsCancelled()) { Cancellation->Cancel(); Result.bCancelled=true; return false; }
         const FTCHARToUTF8 Bytes(*Json(Request));
         const bool Ok=Consume(Native.Request(Handle,reinterpret_cast<const uint8*>(Bytes.Get()),Bytes.Length()),OutputLimit,Reply,Result.Error);
         if (Cancellation->IsCancelled()) { Result.bCancelled=true; return false; }
@@ -416,13 +426,13 @@ FOGAsterionInvocationResult Execute(const FOGAsterionInvocation& Invocation,cons
 }
 FOGAsterionInvocationResult FOGAsterionNativeHost::Invoke(const FOGAsterionInvocation& Invocation,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation)
-{ return Execute(Invocation,nullptr,Cancellation,Cancellation->Handle,Cancellation->bExecuting); }
+{ return Execute(Invocation,nullptr,Cancellation,Cancellation->HandleGuard,Cancellation->Handle,Cancellation->bExecuting); }
 FOGAsterionInvocationResult FOGAsterionNativeHost::Query(const FOGAsterionInvocation& Invocation,const FString& QueryJson,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation)
-{ return Execute(Invocation,&QueryJson,Cancellation,Cancellation->Handle,Cancellation->bExecuting); }
+{ return Execute(Invocation,&QueryJson,Cancellation,Cancellation->HandleGuard,Cancellation->Handle,Cancellation->bExecuting); }
 FOGAsterionInvocationResult FOGAsterionNativeHost::ReadCanonicalCharacter(const FOGAsterionInvocation& Invocation,const FString& CanonicalId,
     const TSharedRef<FOGAsterionCancellation,ESPMode::ThreadSafe>& Cancellation)
-{ return Execute(Invocation,&CanonicalId,Cancellation,Cancellation->Handle,Cancellation->bExecuting,true); }
+{ return Execute(Invocation,&CanonicalId,Cancellation,Cancellation->HandleGuard,Cancellation->Handle,Cancellation->bExecuting,true); }
 bool FOGAsterionNativeHost::ReadProcessMemory(uint64& Maximum,uint64& Live,uint64& Peak)
 {
     Maximum=Live=Peak=0; auto& Native=Library(); FScopeLock Guard(&Native.Mutex);
