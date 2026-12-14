@@ -282,23 +282,36 @@ bool UOGNativeNarrativePresenter::ReadProgress(const FOGAuthoredNarrativePresent
 }
 bool UOGNativeNarrativePresenter::SaveProgress(int32 Next,bool Dismissed,FString& Error)
 {
-    if (!Core.IsValid() || Core->GetWorldStore()!=BoundStore || !BoundStore ||
-        BoundStore->IsWriteTransactionActive() || !Active.DocumentId.IsValid() || Next<LineIndex || Next>Active.Lines.Num()) return false;
+    if (!Core.IsValid() || Core->GetWorldStore()!=BoundStore || !BoundStore || BoundStore->IsWriteTransactionActive() ||
+        !Active.DocumentId.IsValid() || !Active.Lines.IsValidIndex(LineIndex) || Active.ViewerId!=BoundRuler ||
+        Next!=(Dismissed?LineIndex:LineIndex+1) || (!Dismissed && (!IsValid(Widget.Get()) ||
+            !Widget->IsInViewport() || !Widget->IsVisible())))
+    { Error=TEXT("Discourse progress requires the current displayed line and viewer."); return false; }
     if (!BoundStore->BeginTransaction(Error)) return false;
     const auto Fail=[&]() { FString Rollback; BoundStore->RollbackTransaction(Rollback); return false; };
     FOGAuthoredNarrativePresentation Fresh;
     const int64 Tick=Core->GetCanonicalWorldTick();
     if (!FOGNarrativeAuthorshipService(*BoundStore,Core->GetOptionalPackageHost()).ReadPresentation(
-        Active.DocumentId,BoundRuler,Tick,Fresh,Error) || Fresh.ReceiptId!=Active.ReceiptId || Fresh.Lines.Num()!=Active.Lines.Num()) return Fail();
+        Active.DocumentId,BoundRuler,Tick,Fresh,Error) || Fresh.DocumentId!=Active.DocumentId ||
+        Fresh.ViewerId!=BoundRuler || Fresh.ReceiptId!=Active.ReceiptId || Fresh.LocationId!=Active.LocationId ||
+        Fresh.PresentationDefinitionId!=Active.PresentationDefinitionId || Fresh.Lines.Num()!=Active.Lines.Num()) return Fail();
+    const auto& Shown=Active.Lines[LineIndex];
+    const auto& Current=Fresh.Lines[LineIndex];
+    if (Shown.LineId.IsEmpty() || !Shown.LineId.Equals(Current.LineId,ESearchCase::CaseSensitive) ||
+        Shown.SpeakerId!=Current.SpeakerId || Shown.PresentationId!=Current.PresentationId ||
+        !Shown.Text.Equals(Current.Text,ESearchCase::CaseSensitive) ||
+        !Shown.SelectedChoiceId.Equals(Current.SelectedChoiceId,ESearchCase::CaseSensitive) ||
+        Shown.ChoiceSelectionReceipt!=Current.ChoiceSelectionReceipt)
+    { Error=TEXT("The displayed discourse line changed before its continuation."); return Fail(); }
     int32 Existing=0; bool Finished=false;
     if (!ReadProgress(Fresh,Existing,Finished,Error)) return Fail();
-    if (Finished || Existing>LineIndex) { Error=TEXT("Discourse presentation advanced in another context."); return Fail(); }
+    if (Finished || Existing!=LineIndex) { Error=TEXT("Discourse presentation advanced in another context."); return Fail(); }
     auto Data=MakeShared<FJsonObject>(); Data->SetStringField(TEXT("schema"),TEXT("noworld.discourse-progress.v1"));
     Data->SetStringField(TEXT("document_id"),Active.DocumentId.ToString());
     Data->SetStringField(TEXT("viewer_id"),BoundRuler.ToString());
     Data->SetStringField(TEXT("source_receipt"),Active.ReceiptId.ToString());
     Data->SetStringField(TEXT("next_line"),FString::FromInt(Next));
-    if (!Dismissed && Next==LineIndex+1 && Fresh.Lines.IsValidIndex(LineIndex))
+    if (!Dismissed)
     {
         Data->SetStringField(TEXT("previous_line"),FString::FromInt(LineIndex));
         Data->SetStringField(TEXT("presented_line_id"),Fresh.Lines[LineIndex].LineId);
@@ -310,7 +323,7 @@ bool UOGNativeNarrativePresenter::SaveProgress(int32 Next,bool Dismissed,FString
     Event.PayloadJson=Encode(Data);
     if (!BoundStore->UpsertEntity(ProgressId(Active.DocumentId,BoundRuler),TEXT("narrative_presentation_progress"),Tick,
         Event.PayloadJson,Error) || !BoundStore->AppendWorldEvent(Event,Error)) return Fail();
-    if (!FOGNarrativeAuthorshipService(*BoundStore,Core->GetOptionalPackageHost()).ObservePresentation(Event,Tick,Error))
+    if (!Dismissed && !FOGNarrativeAuthorshipService(*BoundStore,Core->GetOptionalPackageHost()).ObservePresentation(Event,Tick,Error))
         return Fail();
     if (!BoundStore->CommitTransaction(Error)) return Fail();
     return true;
