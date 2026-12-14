@@ -25,6 +25,12 @@ FString ContactWhere(bool Handoff)
 FString ContactBinding(bool Handoff)
 { return Handoff?ContactGuid(TEXT("native_handoff_location_id")):ContactField(TEXT("definition_id"))+TEXT(" COLLATE NOCASE"); }
 
+FString ConstructionWhere(bool Deferred)
+{
+    return FString::Printf(TEXT("kind COLLATE NOCASE='world_construction_work' AND %s IN (%s)"),
+        *ContactField(TEXT("status")),Deferred?TEXT("'deferred'"):TEXT("'pending','planning'"));
+}
+
 const TCHAR* ActivityWhere()
 {
     // The existing Unreal reader also accepts legacy scalar encodings.
@@ -40,9 +46,9 @@ bool SeekExplorationIds(sqlite3* Database,const FString& Sql,const FString& Acto
     Out.Reset(); Next={}; Error.Reset();
     sqlite3_stmt* Query=nullptr;
     if (!Database || Limit<=0 || sqlite3_prepare_v2(Database,TCHAR_TO_UTF8(*Sql),-1,&Query,nullptr)!=SQLITE_OK)
-    { Error=TEXT("Cannot prepare the actor activity seek."); return false; }
+    { Error=TEXT("Cannot prepare the World operation seek."); return false; }
     const auto Fail=[&]()
-    { sqlite3_finalize(Query); Out.Reset(); Next={}; Error=TEXT("Cannot read the exact actor activity page."); return false; };
+    { sqlite3_finalize(Query); Out.Reset(); Next={}; Error=TEXT("Cannot read the exact World operation page."); return false; };
     const auto Bind=[&](int Index,const FString& Text)
     {
         FTCHARToUTF8 Bytes(*Text);
@@ -79,6 +85,23 @@ bool FOGSQLiteWorldStore::EnsureExplorationContactIndexes(FString& Error) const
             return false;
     return ExecuteSql(FString::Printf(
         TEXT("CREATE INDEX IF NOT EXISTS idx_activity_reservations ON entities(id) WHERE %s;"),ActivityWhere()),Error);
+}
+
+bool FOGSQLiteWorldStore::EnsureConstructionWorkIndexes(FString& Error) const
+{
+    for (const bool Deferred:{false,true})
+        if (!ExecuteSql(FString::Printf(
+            TEXT("CREATE INDEX IF NOT EXISTS idx_construction_%s ON entities(id) WHERE %s;"),
+            Deferred?TEXT("deferred"):TEXT("runnable"),*ConstructionWhere(Deferred)),Error)) return false;
+    return true;
+}
+
+bool FOGSQLiteWorldStore::ListConstructionWorkPage(bool Deferred,const FOGEntityId& After,int32 Limit,
+    TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+{
+    const auto Sql=FString::Printf(TEXT("SELECT id FROM entities WHERE %s AND id>?1 ORDER BY id LIMIT ?2;"),
+        *ConstructionWhere(Deferred));
+    return SeekExplorationIds(Database,Sql,FString(),FString(),After,Limit,Out,Next,Error);
 }
 
 bool FOGSQLiteWorldStore::ListExplorationContactsPage(const FOGEntityId& Actor,const FOGContentId& Definition,

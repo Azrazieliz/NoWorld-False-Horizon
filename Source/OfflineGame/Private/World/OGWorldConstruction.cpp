@@ -226,6 +226,74 @@ TSharedPtr<FJsonObject> ProgressEvidence(const FOGWorldConstructionPlanProgress&
     Out->SetBoolField(TEXT("complete"),Progress.bComplete); return Out;
 }
 
+// A deferred plan has already completed all geometric calculation. Check
+// the same live witnesses cheaply before reopening the immutable page chain.
+// This only routes retries; final authorization is still transactional.
+bool CanReopenDeferred(IOGWorldStore& Store,FOGOptionalPackageHost* Host,int64 Tick,
+    const TSharedPtr<FJsonObject>& Admission,const FOGWorldConstructionRequest& Request,
+    const UOGWorldConstructionDefinition& Definition,FOGStrategicRuleContext Context,
+    TSet<FOGEntityId>& WaitFor,bool& ClockDependent,FString& Error)
+{
+    const TSharedPtr<FJsonObject> *OriginalGeography=nullptr,*OriginalAuthority=nullptr;
+    TSharedPtr<FJsonObject> Actual;
+    if (!Admission->TryGetObjectField(TEXT("geography_witness"),OriginalGeography) || !OriginalGeography ||
+        !Admission->TryGetObjectField(TEXT("authority_witness"),OriginalAuthority) || !OriginalAuthority) return false;
+    if (!GeographyWitness(Store,Request,Tick,Actual,Error) || Write(Actual)!=Write(*OriginalGeography))
+    {
+        WaitFor.Add(Request.ParentLocationId); WaitFor.Add(Request.RealityId); WaitFor.Add(Request.TimeDomainId);
+        for (const auto& Witness:{*OriginalGeography,Actual})
+            if (Witness) for (const auto* Name:{TEXT("locations"),TEXT("realities"),TEXT("time_domains")})
+            {
+                const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+                if (!Witness->TryGetArrayField(Name,Rows)) continue;
+                for (const auto& Value:*Rows)
+                {
+                    const TSharedPtr<FJsonObject>* Row=nullptr; FOGEntityId Scope;
+                    if (Value && Value->TryGetObject(Row) && Row && *Row && Id(*Row,TEXT("id"),Scope)) WaitFor.Add(Scope);
+                }
+            }
+        return false;
+    }
+    if (!ContextWitness(Store,Context,Actual,Error) || Write(Actual)!=Write(*OriginalAuthority))
+    {
+        for (const auto& Id:{Context.ActorId,Context.SubjectId,Context.TargetId,Context.LocationId,Context.TerritoryId})
+            if (Id.IsValid()) WaitFor.Add(Id);
+        for (const auto& Pair:Context.Bindings) if (Pair.Value.IsValid()) WaitFor.Add(Pair.Value);
+        return false;
+    }
+    Context.WorldTick=Tick; Context.LocationId=Request.ParentLocationId; Context.PackageHost=Host;
+    Context.Bindings.Add(TEXT("construction"),Request.RequestId); Context.Bindings.Add(TEXT("reality"),Request.RealityId);
+    Context.Bindings.Add(TEXT("time_domain"),Request.TimeDomainId);
+    bool Eligible=false; TSharedPtr<FJsonObject> Predicate;
+    if (!OGSovereigntyJson::Read(Definition.EligibilityJson,Predicate,Error)) return false;
+    if (!FOGStrategicRuleExecution::Evaluate(Store,Predicate,Context,Eligible,Error) || !Eligible)
+    {
+        // An arbitrary authored predicate need not be local to the
+        // geography. A wildcard wake must never imply predicate success.
+        TArray<TSharedPtr<FJsonObject>> Remaining{Predicate};
+        while (!Remaining.IsEmpty() && !ClockDependent)
+        {
+            const auto Node=Remaining.Pop(EAllowShrinking::No);
+            if (!Node) continue;
+            FString Source;
+            if (Node->TryGetStringField(TEXT("source"),Source))
+                ClockDependent=Source==TEXT("tick") || Source==TEXT("control") || Source==TEXT("rank") ||
+                    Source==TEXT("resource") || Source==TEXT("capability");
+            const TSharedPtr<FJsonObject>* Child=nullptr;
+            if (Node->TryGetObjectField(TEXT("not"),Child) && Child) Remaining.Add(*Child);
+            for (const auto* Name:{TEXT("any"),TEXT("all")})
+            {
+                const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+                if (Node->TryGetArrayField(Name,Items))
+                    for (const auto& Value:*Items)
+                        if (Value && Value->TryGetObject(Child) && Child) Remaining.Add(*Child);
+            }
+        }
+        WaitFor.Add(FOGEntityId()); return false;
+    }
+    return true;
+}
+
 }
 
 bool FOGWorldConstructionService::Read(IOGWorldStore& Store,const FOGEntityId& Request,int64 Tick,
@@ -358,7 +426,7 @@ bool FOGWorldConstructionService::PrepareWork(IOGWorldStore& Store,FOGOptionalPa
 
 bool FOGWorldConstructionService::OpenWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
     const FOGEntityId& WorkId,int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error,
-    FOGWorldConstructionPreparedWork* Warm)
+    FOGWorldConstructionPreparedWork* Warm,TSet<FOGEntityId>* WaitFor)
 {
     Out={}; Error.Reset(); bool Found=false; FName Kind; FString Text; int64 Revision=0;
     if (!IsInGameThread() || Store.IsWriteTransactionActive() || Tick<0 ||
@@ -375,6 +443,8 @@ bool FOGWorldConstructionService::OpenWork(IOGWorldStore& Store,FOGOptionalPacka
         !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*Definition,Host,Provenance,Error,&Out.Consumer)) return false;
     if (Write(Provenance)!=Write(*OriginalSource))
     { Error=TEXT("Pending geography requires its original exact construction source revision."); return false; }
+    if (Status==TEXT("deferred") && WaitFor &&
+        !CanReopenDeferred(Store,Host,Tick,Admission,Request,*Definition,Context,*WaitFor,Out.bRetryOnClockChange,Error)) return false;
     if (!CapturePlanInput(*Definition,Request,Out.Input,Error)) return false;
     const TSharedPtr<FJsonObject>* Progress=nullptr;
     int64 Layer=0,Parent=0,Ordinal=0,Start=0,Count=0,Checkpoint=0;

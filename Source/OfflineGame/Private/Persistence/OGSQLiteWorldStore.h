@@ -242,6 +242,8 @@ public:
         const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool ListActivityReservationIdsPage(const FOGEntityId&,int32,
         TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
+    virtual bool ListConstructionWorkPage(bool,const FOGEntityId&,int32,
+        TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
         const FOGDispatchWriteAuthority* Authority = nullptr) override;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const override;
@@ -479,6 +481,7 @@ private:
     bool EnsureShipmentDependencyIndexes(FString& Error) const;
     bool EnsurePopulationDependencyIndexes(FString& Error) const;
     bool EnsureExplorationContactIndexes(FString& Error) const;
+    bool EnsureConstructionWorkIndexes(FString& Error) const;
     bool EnsureSettlementProgramIndex(FString& Error) const;
     bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError,bool ReadOnly=false);
     // 0: imported unknown origin, 1: automatically derived root, 2: independent authored association.

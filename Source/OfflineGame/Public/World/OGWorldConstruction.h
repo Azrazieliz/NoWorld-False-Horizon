@@ -211,6 +211,7 @@ struct OFFLINEGAME_API FOGWorldConstructionPreparedWork
     int64 Revision=0,Checkpoint=0;
     int32 RetainedNodes=0;
     uint64 RetainedTextBytes=0;
+    bool bRetryOnClockChange=false;
     FString AdmissionJson;
     /** Game-thread-only reader. A partial reopening is never eligible for
      * worker planning, publication or reuse as an admitted warm frontier. */
@@ -244,6 +245,7 @@ public:
 private:
     friend class UOGWorldConstructionSubsystem;
     static bool OpenWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& Work,
-        int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error,FOGWorldConstructionPreparedWork* Warm);
+        int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error,FOGWorldConstructionPreparedWork* Warm,
+        TSet<FOGEntityId>* WaitFor=nullptr);
     static bool RestorePage(IOGWorldStore& Store,int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error);
 };

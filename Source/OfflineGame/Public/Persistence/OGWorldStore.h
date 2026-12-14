@@ -427,6 +427,11 @@ public:
     virtual bool ListActivityReservationIdsPage(const FOGEntityId& After,int32 Limit,
         TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
     { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover activity reservations."); return false; }
+    /** Internal scheduler seek only. Completed and failed construction is
+     * history. Eligibility and authority are never inferred from this index. */
+    virtual bool ListConstructionWorkPage(bool Deferred,const FOGEntityId& After,int32 Limit,
+        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+    { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover construction frontiers."); return false; }
     virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
         const FOGDispatchWriteAuthority* Authority = nullptr) = 0;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const = 0;
