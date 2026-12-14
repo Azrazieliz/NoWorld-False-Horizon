@@ -83,6 +83,38 @@ struct OFFLINEGAME_API FOGPlayerTurnGroupCondition
     { return Relation==Other.Relation && Participants==Other.Participants && Condition==Other.Condition && Minimum==Other.Minimum && Maximum==Other.Maximum; }
 };
 
+/** An exact, owned setup preference. Completion is an existing ordinary
+ * skill witness (any branch); the command names the preferred Auto branch. */
+struct OFFLINEGAME_API FOGPlayerTurnSetup
+{
+    FOGEntityId Participant;
+    FOGContentId Skill,Version;
+    FName Command;
+    bool bRequireAble=false;
+    /** A current, not predicted relationship: setup actor -> finishing actor. */
+    FOGNativeMechanicalCondition Formation;
+    bool operator==(const FOGPlayerTurnSetup& Other) const
+    {
+        return Participant==Other.Participant && Skill==Other.Skill && Version==Other.Version &&
+            Command==Other.Command && bRequireAble==Other.bRequireAble && Formation==Other.Formation;
+    }
+};
+
+enum class EOGTeamSequenceState : uint8
+{
+    Inactive, Waiting, Reconsider, Ready, Absent, FormChanged, KitChanged, Held, FormationLost
+};
+
+/** Reconstructed only from the present team and settled skill witnesses.
+ * The UI doesn't own or advance a cursor and cannot issue a later command. */
+struct OFFLINEGAME_API FOGTeamSequenceReview
+{
+    EOGTeamSequenceState State=EOGTeamSequenceState::Inactive;
+    int32 Completed=0;
+    FOGEntityId Role;
+    bool WantsSetup() const { return State==EOGTeamSequenceState::Waiting || State==EOGTeamSequenceState::Reconsider; }
+};
+
 /** A player preference matched against the complete existing command, including its branch. */
 struct OFFLINEGAME_API FOGPlayerTurnRule
 {
@@ -105,6 +137,10 @@ struct OFFLINEGAME_API FOGPlayerTurnRule
      * Neither participant gets to issue commands for the other. */
     FOGEntityId Participant;
     FOGEntityId PrecedingAlly;
+    TArray<FOGPlayerTurnSetup> Setups;
+    FOGContentId FinisherVersion;
+    /** Off means observe the sequence, never direct any setup choice. */
+    bool bPreferSetups=false;
 
     bool Matches(const FOGNativeBattleCommand& Candidate) const;
     bool ValidateConditions(FString& Error) const;
@@ -115,7 +151,8 @@ struct OFFLINEGAME_API FOGPlayerTurnRule
             MaximumFocusHpPercent == Other.MaximumFocusHpPercent && Condition==Other.Condition && GroupConditions==Other.GroupConditions &&
             CommitmentScope==Other.CommitmentScope && CommittedSkill==Other.CommittedSkill && MinimumOtherAllyCommitments==Other.MinimumOtherAllyCommitments &&
             MaximumOtherAllyCommitments==Other.MaximumOtherAllyCommitments &&
-            Participant==Other.Participant && PrecedingAlly==Other.PrecedingAlly;
+            Participant==Other.Participant && PrecedingAlly==Other.PrecedingAlly &&
+            Setups==Other.Setups && FinisherVersion==Other.FinisherVersion && bPreferSetups==Other.bPreferSetups;
     }
 };
 
@@ -142,7 +179,7 @@ struct OFFLINEGAME_API FOGPlayerTurnTactics
     TArray<FOGPlayerTurnPolicy> Policies;
 
     void CollectRules(const TArray<FOGEntityId>& Team, const TArray<FOGNativeBattleCommand>& Commands,
-        TArray<FOGPlayerTurnRule>& Out) const;
+        TArray<FOGPlayerTurnRule>& Out,const FOGTurnBattle* Battle=nullptr,const FOGEntityId& Actor={}) const;
 
     static bool ValidateAdaptivePlan(const FString& Json,FString& Error);
     /** Read-only, subjectively authorized candidate inquiry followed by a fresh native command preflight.

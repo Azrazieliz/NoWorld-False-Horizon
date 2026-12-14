@@ -19,6 +19,7 @@ class UOGRulerTurnCommand;
 class UOGGameCoreSubsystem;
 class FJsonObject;
 struct FOGPlayerTurnRule;
+struct FOGTeamSequenceReview;
 struct FOGDomainConstructedPower;
 
 UENUM(BlueprintType)
@@ -403,6 +404,7 @@ public:
         const FOGCombatUnitState& Source,const FOGCombatUnitState& Target,bool& Pass,FString& Error,
         const FOGEntityId* RequiredOtherAlly=nullptr) const;
     bool AssessNativeTacticalAction(const FOGResolvedCombatAction& Action,FOGNativeTacticalAssessment& Out,FString& Error) const;
+    bool ReviewTeamSequence(const FOGPlayerTurnRule& Rule,FOGTeamSequenceReview& Out,FString& Error) const;
     bool EvaluateNativeTacticalRuleConditions(const FOGPlayerTurnRule& Rule,const FOGCombatUnitState& Source,
         const FOGCombatUnitState& Focus,bool& Match,FString& Error) const;
     /** Shared typed rule conflict; native adapters may use the same Authority

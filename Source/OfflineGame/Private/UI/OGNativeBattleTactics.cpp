@@ -174,6 +174,9 @@ void UOGNativeBattleWidget::NavigateTacticsBack()
     case ETacticsPage::Policy: TacticsPage=ETacticsPage::Library; break;
     case ETacticsPage::Command: TacticsPage=ETacticsPage::Member; break;
     case ETacticsPage::OutcomeSkill: TacticsPage=ETacticsPage::OtherMember; break;
+    case ETacticsPage::SetupAction: TacticsPage=ETacticsPage::SetupMember; break;
+    case ETacticsPage::SetupMember: TacticsPage=ETacticsPage::TeamOrder; break;
+    case ETacticsPage::TeamOrder: TacticsPage=ETacticsPage::Rule; break;
     case ETacticsPage::OtherMember: TacticsPage=ETacticsPage::Outcome; break;
     case ETacticsPage::Outcome:
     case ETacticsPage::Group: TacticsPage=ETacticsPage::Rule; break;
@@ -265,6 +268,9 @@ void UOGNativeBattleWidget::ShowTurnTactics(const FOGTurnBattle& Battle,const FO
             Line+=Node.Subject==EOGNativeConditionSubject::Source?TEXT(" on the actor"):TEXT(" on this target");
         }
         else if (!Rule.Condition.Nodes.IsEmpty()) Line+=TEXT("\nAdditional authored condition");
+        if (!Rule.Setups.IsEmpty())
+            Line+=(Rule.bPreferSetups?TEXT("\nAuto prefers setups: "):FString(TEXT("\nWait for setups: ")))+
+                LexToString(Rule.Setups.Num());
         for (const auto& Group:Rule.GroupConditions) Line+=TEXT("\n")+GroupDescription(Group);
         return Line;
     };
@@ -347,6 +353,85 @@ void UOGNativeBattleWidget::ShowTurnTactics(const FOGTurnBattle& Battle,const FO
         Button(All?TEXT("Delete policy"):TEXT("Remove rule"),TEXT("tactics_confirm_remove"));
         return;
     }
+    if (TacticsPage==ETacticsPage::TeamOrder)
+    {
+        const auto* Finisher=MemberFor(TacticsDraft.Participant);
+        const auto& Steps=TacticsDraft.Setups;
+        using E=EOGTeamSequenceState;
+        FOGTeamSequenceReview Progress; FString Why;
+        const bool Known=Battle.ReviewTeamSequence(TacticsDraft,Progress,Why);
+        FString Status=TEXT("Add teammates in order. Only their latest completed skills since the finisher’s last skill count.");
+        const FString Name=MemberName(Progress.Role);
+        if (!Known) Status=TEXT("The current sequence cannot be verified. No setup is selected.");
+        else switch (Progress.State)
+        {
+        case E::Inactive: break;
+        case E::Ready: Status=Name+TEXT(" can follow up if the final move and its conditions are legal."); break;
+        case E::Waiting: Status=TEXT("Next setup: ")+Name+TEXT(". An attempt or interruption doesn’t count."); break;
+        case E::Reconsider: Status=Name+TEXT(" used a different skill or form. This step must be completed again."); break;
+        case E::Absent: Status=Name+TEXT(" must return to the field before this sequence can continue."); break;
+        case E::FormChanged: Status=Name+TEXT(" changed form. Restore that form or edit this sequence."); break;
+        case E::KitChanged: Status=Name+TEXT(" no longer has the saved move available. Check the current kit."); break;
+        case E::Held: Status=Name+TEXT(" cannot act right now. This rule is on hold."); break;
+        case E::FormationLost: Status=Name+TEXT(" no longer meets the formation requirement."); break;
+        }
+        Header(TEXT("TEAM SEQUENCE"),Status);
+        if (!Steps.IsEmpty())
+        {
+            Button(TacticsDraft.bPreferSetups?TEXT("Auto prefers these setups"):TEXT("Observe setups only"),
+                TEXT("tactics_setup_mode"),INDEX_NONE,true,TacticsDraft.bPreferSetups,
+                TEXT("Only while Auto is on. The selected branch is preferred, not forced. Any branch of the same skill counts on completion."));
+            Button(FString::Printf(TEXT("%d of %d setups complete"),Progress.Completed,Steps.Num()),
+                TEXT("tactics_info"),INDEX_NONE,false);
+        }
+        for (int32 I=0;I<Steps.Num();++I)
+        {
+            const auto& Setup=Steps[I];
+            const auto* Member=MemberFor(Setup.Participant);
+            const auto* Choice=Member?Member->Commands.FindByPredicate([&](const auto& C)
+                {return C.SkillId==Setup.Skill && C.Id==Setup.Command;}):nullptr;
+            const FString Title=LexToString(I+1)+TEXT(". ")+MemberName(Setup.Participant)+TEXT(" · ")+
+                (Choice?Choice->Label:FString(TEXT("saved move unavailable")));
+            Button(Title,TEXT("tactics_info"),INDEX_NONE,false);
+            Button(Setup.bRequireAble?TEXT("Must remain able to act"):TEXT("Must stay on field"),
+                TEXT("tactics_setup_able"),I);
+            if (!Setup.Formation.Nodes.IsEmpty())
+                Button(TEXT("Formation condition retained"),TEXT("tactics_info"),INDEX_NONE,false);
+            if (I>0) Button(FString::Printf(TEXT("Move step %d earlier"),I+1),TEXT("tactics_setup_up"),I);
+            Button(FString::Printf(TEXT("Remove step %d"),I+1),TEXT("tactics_setup_remove"),I);
+        }
+        const bool CanAdd=Finisher && Finisher->Version.IsValid() &&
+            (Steps.IsEmpty() || TacticsDraft.FinisherVersion==Finisher->Version) &&
+            TacticsMembers.ContainsByPredicate([&](const auto& Candidate){return Candidate.Id!=Finisher->Id &&
+                Candidate.Version.IsValid() && !Candidate.Commands.IsEmpty() &&
+                !Steps.ContainsByPredicate([&](const auto& Step){return Step.Participant==Candidate.Id;});});
+        if (CanAdd) Button(TEXT("Add a setup…"),TEXT("tactics_setup_add"));
+        Button(TEXT("Finish with ")+MemberName(TacticsDraft.Participant)+TEXT(" · ")+TacticsDraft.Label,
+            TEXT("tactics_info"),INDEX_NONE,false);
+        Button(TEXT("Review rule"),TEXT("tactics_back"),INDEX_NONE,true,true);
+        return;
+    }
+    if (TacticsPage==ETacticsPage::SetupMember)
+    {
+        Header(TEXT("NEXT TEAMMATE"),TEXT("Choose another member of this team. Their current form is part of the order."));
+        for (int32 I=0;I<TacticsMembers.Num();++I)
+        {
+            const auto& Member=TacticsMembers[I];
+            if (Member.Id==TacticsDraft.Participant ||
+                TacticsDraft.Setups.ContainsByPredicate([&](const auto& S){return S.Participant==Member.Id;})) continue;
+            Button(Member.Label,TEXT("tactics_setup_member"),I,Member.Version.IsValid() && !Member.Commands.IsEmpty());
+        }
+        return;
+    }
+    if (TacticsPage==ETacticsPage::SetupAction)
+    {
+        const auto* Member=MemberFor(TacticsAlly);
+        Header(TEXT("SETUP MOVE"),TEXT("Auto can prefer this branch. Completing any branch of this skill counts. Conditions on the final move still apply."));
+        if (Member)
+            for (int32 I=0;I<Member->Commands.Num();++I)
+                Button(Member->Commands[I].Label,TEXT("tactics_setup_action"),I,true,false,Member->Commands[I].Hint);
+        return;
+    }
     if (TacticsPage==ETacticsPage::Member || TacticsPage==ETacticsPage::OtherMember)
     {
         const bool Other=TacticsPage==ETacticsPage::OtherMember;
@@ -386,7 +471,10 @@ void UOGNativeBattleWidget::ShowTurnTactics(const FOGTurnBattle& Battle,const FO
         Button(Description(TacticsDraft),TEXT("tactics_info"),INDEX_NONE,false);
         if (TeamPolicy && TacticsActor.IsValid())
             Button(TacticsDraft.Participant.IsValid()?TEXT("Only ")+MemberName(TacticsActor):
-                FString(TEXT("Any compatible actor")),TEXT("tactics_pin"),INDEX_NONE,TacticsActor!=TacticsDraft.PrecedingAlly);
+                FString(TEXT("Any compatible actor")),TEXT("tactics_pin"),INDEX_NONE,
+                TacticsActor!=TacticsDraft.PrecedingAlly && TacticsDraft.Setups.IsEmpty());
+        if (TeamPolicy && TacticsDraft.Participant.IsValid() && TacticsMembers.Num()>1)
+            Button(TacticsDraft.Setups.IsEmpty()?TEXT("Coordinate teammates…"):TEXT("Review team sequence…"),TEXT("tactics_team_order"));
         Button(FString::Printf(TEXT("Target · %s"),TurnFocusLabel(TacticsDraft.Focus)),TEXT("tactics_focus"));
         if (CanEditFollow(TacticsDraft.Condition))
         {
@@ -539,6 +627,50 @@ void UOGNativeBattleWidget::EditTurnTactics(FName Command,int32 Row)
         return;
     }
     if (Team && Policy.Team!=DisplayedTeam) return;
+    if (TacticsPage==ETacticsPage::TeamOrder || TacticsPage==ETacticsPage::SetupMember ||
+        TacticsPage==ETacticsPage::SetupAction)
+    {
+        const auto* Finisher=FindMember(TacticsDraft.Participant);
+        if (!Team || !Finisher) return;
+        auto& Sequence=TacticsDraft.Setups;
+        if (TacticsPage==ETacticsPage::TeamOrder)
+        {
+            if (Command==TEXT("tactics_setup_add") && Finisher->Version.IsValid() &&
+                (Sequence.IsEmpty() || TacticsDraft.FinisherVersion==Finisher->Version))
+            { TacticsPage=ETacticsPage::SetupMember; return; }
+            if (Command==TEXT("tactics_setup_mode") && !Sequence.IsEmpty())
+            { TacticsDraft.bPreferSetups=!TacticsDraft.bPreferSetups; return; }
+            if (!Sequence.IsValidIndex(Row)) return;
+            if (Command==TEXT("tactics_setup_able")) Sequence[Row].bRequireAble=!Sequence[Row].bRequireAble;
+            if (Command==TEXT("tactics_setup_up") && Row>0) Sequence.Swap(Row,Row-1);
+            if (Command==TEXT("tactics_setup_remove"))
+            {
+                Sequence.RemoveAt(Row);
+                if (Sequence.IsEmpty()) { TacticsDraft.FinisherVersion={}; TacticsDraft.bPreferSetups=false; }
+            }
+            return;
+        }
+        if (!Finisher->Version.IsValid() ||
+            (!Sequence.IsEmpty() && TacticsDraft.FinisherVersion!=Finisher->Version)) return;
+        if (TacticsPage==ETacticsPage::SetupMember)
+        {
+            if (Command!=TEXT("tactics_setup_member") || !TacticsMembers.IsValidIndex(Row)) return;
+            const auto& Choice=TacticsMembers[Row];
+            if (!Choice.Version.IsValid() || Choice.Id==Finisher->Id || Choice.Commands.IsEmpty() ||
+                Sequence.ContainsByPredicate([&](const auto& Step){return Step.Participant==Choice.Id;})) return;
+            TacticsAlly=Choice.Id; TacticsPage=ETacticsPage::SetupAction; return;
+        }
+        const auto* Member=FindMember(TacticsAlly);
+        if (Command!=TEXT("tactics_setup_action") || !Member || !Member->Version.IsValid() ||
+            Member->Id==Finisher->Id || !Member->Commands.IsValidIndex(Row) ||
+            Sequence.ContainsByPredicate([&](const auto& Step){return Step.Participant==Member->Id;})) return;
+        auto& Step=Sequence.AddDefaulted_GetRef();
+        Step.Participant=Member->Id; Step.Version=Member->Version;
+        Step.Skill=Member->Commands[Row].SkillId; Step.Command=Member->Commands[Row].Id;
+        TacticsDraft.FinisherVersion=Finisher->Version;
+        TacticsPage=ETacticsPage::TeamOrder;
+        return;
+    }
     if (TacticsPage==ETacticsPage::Member || TacticsPage==ETacticsPage::OtherMember)
     {
         if (Command!=TEXT("tactics_member") || !TacticsMembers.IsValidIndex(Row) || TacticsMembers[Row].Commands.IsEmpty()) return;
@@ -610,7 +742,10 @@ void UOGNativeBattleWidget::EditTurnTactics(FName Command,int32 Row)
     }
     if (Command==TEXT("tactics_clear_follow") && CanEditFollow(TacticsDraft.Condition))
     { TacticsDraft.Condition={}; TacticsDraft.PrecedingAlly={}; }
-    if (Command==TEXT("tactics_pin") && Team && TacticsActor.IsValid() && TacticsActor!=TacticsDraft.PrecedingAlly)
+    if (Command==TEXT("tactics_team_order") && Team && TacticsDraft.Participant.IsValid())
+    { TacticsPage=ETacticsPage::TeamOrder; return; }
+    if (Command==TEXT("tactics_pin") && Team && TacticsDraft.Setups.IsEmpty() &&
+        TacticsActor.IsValid() && TacticsActor!=TacticsDraft.PrecedingAlly)
         TacticsDraft.Participant=TacticsDraft.Participant.IsValid()?FOGEntityId():TacticsActor;
     if (Command==TEXT("tactics_own_hp")) TacticsDraft.MaximumOwnHpPercent=Percent(TacticsDraft.MaximumOwnHpPercent);
     if (Command==TEXT("tactics_focus_hp")) TacticsDraft.MaximumFocusHpPercent=Percent(TacticsDraft.MaximumFocusHpPercent);

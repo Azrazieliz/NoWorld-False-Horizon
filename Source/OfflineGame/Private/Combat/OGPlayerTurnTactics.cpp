@@ -1,6 +1,7 @@
 #include "Combat/OGPlayerTurnTactics.h"
 
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGTurnBattle.h"
 #include "Runtime/OGPlayerProfileSettings.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
@@ -63,6 +64,31 @@ bool DecodeRules(const FJsonObject& Object, const TCHAR* Field, bool bLegacy, TA
         };
         if (!Member(TEXT("participant_id"),Rule.Participant) ||
             !Member(TEXT("preceding_ally_id"),Rule.PrecedingAlly)) return false;
+        if ((*RuleObject)->HasField(TEXT("team_sequence")))
+        {
+            const TSharedPtr<FJsonObject>* Sequence=nullptr;
+            const TArray<TSharedPtr<FJsonValue>>* Steps=nullptr;
+            if (bLegacy || !(*RuleObject)->TryGetObjectField(TEXT("team_sequence"),Sequence) || !Sequence || !*Sequence ||
+                !(*Sequence)->TryGetStringField(TEXT("finisher_version"),Rule.FinisherVersion.Value) ||
+                !(*Sequence)->HasTypedField<EJson::Boolean>(TEXT("prefer_setups")) ||
+                !(*Sequence)->TryGetBoolField(TEXT("prefer_setups"),Rule.bPreferSetups) ||
+                !(*Sequence)->TryGetArrayField(TEXT("ordered_setups"),Steps) || !Steps || Steps->IsEmpty()) return false;
+            for (const auto& Value:*Steps)
+            {
+                const TSharedPtr<FJsonObject>* Entry=nullptr;
+                FOGPlayerTurnSetup Setup; FString Actor,SetupCommand;
+                if (!Value || !Value->TryGetObject(Entry) || !Entry || !*Entry ||
+                    !(*Entry)->TryGetStringField(TEXT("participant"),Actor) || !FGuid::Parse(Actor,Setup.Participant.Value) ||
+                    !(*Entry)->TryGetStringField(TEXT("skill"),Setup.Skill.Value) ||
+                    !(*Entry)->TryGetStringField(TEXT("version"),Setup.Version.Value) ||
+                    !(*Entry)->TryGetStringField(TEXT("command"),SetupCommand) || SetupCommand.IsEmpty() || SetupCommand.Len()>=NAME_SIZE ||
+                    !(*Entry)->HasTypedField<EJson::Boolean>(TEXT("require_able")) ||
+                    !(*Entry)->TryGetBoolField(TEXT("require_able"),Setup.bRequireAble) ||
+                    !DecodeCondition(**Entry,TEXT("formation"),Setup.Formation)) return false;
+                Setup.Command=FName(*SetupCommand);
+                Rule.Setups.Add(MoveTemp(Setup));
+            }
+        }
         if (!bLegacy)
         {
             int32 Focus;
@@ -173,7 +199,8 @@ bool DecodeLibrary(const TSharedPtr<FJsonObject>& Root, FOGPlayerTurnTactics& Ou
         Policy.Team.Sort([](const FOGEntityId& A, const FOGEntityId& B) { return A.ToString() < B.ToString(); });
         for (const auto& Rule:Policy.Rules)
             if ((Rule.Participant.IsValid() && !Members.Contains(Rule.Participant)) ||
-                (Rule.PrecedingAlly.IsValid() && !Members.Contains(Rule.PrecedingAlly))) return false;
+                (Rule.PrecedingAlly.IsValid() && !Members.Contains(Rule.PrecedingAlly)) ||
+                Rule.Setups.ContainsByPredicate([&](const auto& Step){return !Members.Contains(Step.Participant);})) return false;
         Parsed.Policies.Add(MoveTemp(Policy));
     }
     Out = MoveTemp(Parsed);
@@ -190,6 +217,26 @@ TArray<TSharedPtr<FJsonValue>> EncodeRules(const TArray<FOGPlayerTurnRule>& Rule
         Object->SetStringField(TEXT("command"), Rule.Command.ToString());
         if (Rule.Participant.IsValid()) Object->SetStringField(TEXT("participant_id"),Rule.Participant.ToString());
         if (Rule.PrecedingAlly.IsValid()) Object->SetStringField(TEXT("preceding_ally_id"),Rule.PrecedingAlly.ToString());
+        if (!Rule.Setups.IsEmpty())
+        {
+            auto Sequence=MakeShared<FJsonObject>();
+            Sequence->SetStringField(TEXT("finisher_version"),Rule.FinisherVersion.ToString());
+            Sequence->SetBoolField(TEXT("prefer_setups"),Rule.bPreferSetups);
+            TArray<TSharedPtr<FJsonValue>> Steps;
+            for (const auto& Setup:Rule.Setups)
+            {
+                auto Entry=MakeShared<FJsonObject>();
+                Entry->SetStringField(TEXT("participant"),Setup.Participant.ToString());
+                Entry->SetStringField(TEXT("skill"),Setup.Skill.ToString());
+                Entry->SetStringField(TEXT("version"),Setup.Version.ToString());
+                Entry->SetStringField(TEXT("command"),Setup.Command.ToString());
+                Entry->SetBoolField(TEXT("require_able"),Setup.bRequireAble);
+                Entry->SetField(TEXT("formation"),EncodeCondition(Setup.Formation));
+                Steps.Add(MakeShared<FJsonValueObject>(Entry));
+            }
+            Sequence->SetArrayField(TEXT("ordered_setups"),MoveTemp(Steps));
+            Object->SetObjectField(TEXT("team_sequence"),Sequence);
+        }
         Object->SetStringField(TEXT("label"), Rule.Label);
         Object->SetNumberField(TEXT("max_own_hp_percent"), Rule.MaximumOwnHpPercent);
         Object->SetNumberField(TEXT("focus"), static_cast<int32>(Rule.Focus));
@@ -222,14 +269,49 @@ bool FOGPlayerTurnRule::Matches(const FOGNativeBattleCommand& Candidate) const
 }
 
 void FOGPlayerTurnTactics::CollectRules(const TArray<FOGEntityId>& Team,
-    const TArray<FOGNativeBattleCommand>& Commands, TArray<FOGPlayerTurnRule>& Out) const
+    const TArray<FOGNativeBattleCommand>& Commands,TArray<FOGPlayerTurnRule>& Out,
+    const FOGTurnBattle* Battle,const FOGEntityId& Actor) const
 {
     Out.Reset();
     auto AppendCompatible = [&](const FOGPlayerTurnPolicy& Policy)
     {
         for (const FOGPlayerTurnRule& Rule : Policy.Rules)
+        {
+            if (!Rule.Setups.IsEmpty())
+            {
+                if (!Battle || !Actor.IsValid() || Policy.Team.IsEmpty() ||
+                    !Team.Contains(Actor) || !Team.Contains(Rule.Participant) ||
+                    Rule.Setups.ContainsByPredicate([&](const auto& Step){return !Team.Contains(Step.Participant);})) continue;
+                if (Actor!=Rule.Participant && (!Rule.bPreferSetups ||
+                    !Rule.Setups.ContainsByPredicate([&](const auto& Step){return Step.Participant==Actor;}))) continue;
+                FOGTeamSequenceReview Progress; FString Why;
+                if (!Battle->ReviewTeamSequence(Rule,Progress,Why) || Progress.Role!=Actor) continue;
+                if (Progress.WantsSetup() && Rule.bPreferSetups && Rule.Setups.IsValidIndex(Progress.Completed))
+                {
+                    // This is a preference on the normal Auto list, not a
+                    // forced cast. Neither an unowned participant nor a prior
+                    // decision may bypass fresh action/target preflight.
+                    const auto& Step=Rule.Setups[Progress.Completed];
+                    if (Step.Participant!=Actor) continue;
+                    const auto* Choice=Commands.FindByPredicate([&](const auto& C)
+                        {return C.SkillId==Step.Skill && C.Id==Step.Command;});
+                    if (!Choice) continue;
+                    auto& Setup=Out.AddDefaulted_GetRef();
+                    Setup.Participant=Actor; Setup.Skill=Step.Skill; Setup.Command=Step.Command; Setup.Label=Choice->Label;
+                    continue;
+                }
+                if (Progress.State!=EOGTeamSequenceState::Ready || Actor!=Rule.Participant) continue;
+                if (!Commands.ContainsByPredicate([&](const auto& Candidate){return Rule.Matches(Candidate);})) continue;
+                // This list belongs only to the current Auto decision.
+                // Resolve the target-independent team chain once, not again
+                // for every focus. All final live target filters still run.
+                auto& Current=Out.Add_GetRef(Rule);
+                Current.Setups.Reset(); Current.FinisherVersion={}; Current.bPreferSetups=false;
+                continue;
+            }
             if (Commands.ContainsByPredicate([&](const FOGNativeBattleCommand& Candidate) { return Rule.Matches(Candidate); }))
                 Out.Add(Rule);
+        }
     };
     ApplicablePolicies(Team,AppendCompatible);
 }

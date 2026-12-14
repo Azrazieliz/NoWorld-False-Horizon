@@ -87,7 +87,7 @@ private:
     enum class ETacticsPage : uint8
     {
         Library, Policy, Member, Command, Rule, Outcome, OtherMember, OutcomeSkill,
-        Group, DeleteRule, DeletePolicy
+        Group, DeleteRule, DeletePolicy, TeamOrder, SetupMember, SetupAction
     };
     struct FTacticMember
     {

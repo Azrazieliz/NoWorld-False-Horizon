@@ -146,7 +146,7 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
         if (!UOGTurnContactActionComponent::CaptureLocalAutoBasis(*Core,*Battle,Acting,AutoBasis,TeamError)) return;
         const auto& Team=AutoBasis.Team;
         TArray<FOGPlayerTurnRule> Rules;
-        Tactics.CollectRules(Team, NativeCommands.Commands, Rules);
+        Tactics.CollectRules(Team, NativeCommands.Commands, Rules,Battle,ActingId);
         int32 FirstUnprioritized=0;
         FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Acting,NativeCommands,Ranked,Rules,Tactics.Preset,&FirstUnprioritized);
         FOGAdaptiveTurnDecisionWitness AdaptiveWitness;
