@@ -24,6 +24,9 @@ struct OFFLINEGAME_API FOGReferenceMotionClip
     int32 Frames = 0;
     TArray<FOGReferenceMotionTrack> Tracks;
     int64 ResidentBytes = 0;
+    /** Exact checked payload identity. This is a consistency witness, not a
+     * rights receipt, source qualification or substitute for admission. */
+    FString PayloadDigest;
     /** Sample original reference-local deltas. Missing channels preserve the target reference pose. */
     FTransform Sample(int32 Track, double Seconds) const;
 };

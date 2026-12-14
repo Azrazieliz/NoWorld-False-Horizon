@@ -656,9 +656,11 @@ void UOGSharedMotionControllerComponent::SynchronizeToWorldTime(float SceneStart
 bool UOGSharedMotionControllerComponent::RestorePlaybackPhase(float ElapsedGameplaySeconds)
 {
     if (!bPlaying || !FMath::IsFinite(ElapsedGameplaySeconds) || ElapsedGameplaySeconds<0) return false;
+    const float SourceTime=ElapsedGameplaySeconds*PlaybackRate;
+    if (!FMath::IsFinite(SourceTime) || !FMath::IsFinite(SequenceSeconds) || SequenceSeconds<=0 ||
+        (bHasContact && bLooping && (static_cast<double>(SourceTime)-SourceContactSeconds)/SequenceSeconds>MAX_int32)) return false;
     ElapsedSeconds=ElapsedGameplaySeconds; SceneAnchorElapsed=ElapsedSeconds;
     if (bSceneTimeLocked && GetWorld()) SceneWorldStartTime=GetWorld()->GetTimeSeconds();
-    const float SourceTime=ElapsedSeconds*PlaybackRate;
     LastContactCycle=bHasContact && SourceTime>=SourceContactSeconds
         ? (bLooping?FMath::FloorToInt((SourceTime-SourceContactSeconds)/SequenceSeconds):0):-1;
     const float Phase=bLooping?FMath::Fmod(SourceTime,SequenceSeconds)/SequenceSeconds:FMath::Clamp(SourceTime/SequenceSeconds,0.f,1.f);
@@ -956,9 +958,14 @@ bool UOGSharedMotionControllerComponent::PlayAction(
 
 bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     FName GameplayAction, FName Context, bool bAdultContextAuthorized,
-    int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly)
+    int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly,
+    const FOGSharedMotionSelection* Expected,float ResumeSeconds)
 {
-    if (bAppearanceRetired) return false;
+    if (bAppearanceRetired || bRetiringPlayback || !FMath::IsFinite(ResumeSeconds) || ResumeSeconds<0 ||
+        (ResumeSeconds>0 && (!Expected || bPermitAuthoritativeRootMotion)) ||
+        (Expected && (!Expected->IsSet() || RequiredSourceClip!=Expected->Clip ||
+            ActiveCombatReceipt.IsValid() || FinishingCombatReceipt.IsValid() || bPlayingQueuedCombat || !CombatQueue.IsEmpty()))) return false;
+    const FOGSharedMotionSelection Retained=Expected?*Expected:FOGSharedMotionSelection();
     FOGSharedMotionEntry Shared;
     TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Source;
     TArray<TArray<FOGReferenceBoneConnection>> Mapping; FString SharedError;
@@ -971,8 +978,11 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     if (FindReference(GameplayAction, Context, ParticipantCount, ParticipantRole,
         Shared, Source, Mapping, SharedError, RequiredSourceClip, AvoidPreviousPresentation,&ReferenceLeases))
     {
-        if (bContinuityOnly && !IsPortablePresentation(Shared)) return false;
-        const bool bStarted=StartReference(Shared, MoveTemp(Source), MoveTemp(Mapping),MoveTemp(ReferenceLeases));
+        if ((bContinuityOnly && !IsPortablePresentation(Shared)) ||
+            (Expected && (!Source || !(FOGSharedMotionSelection::Reference(Shared,*Source)==Retained)))) return false;
+        FMatchedStart Resume; Resume.Resume=ResumeSeconds;
+        const bool bStarted=StartReference(Shared,MoveTemp(Source),MoveTemp(Mapping),MoveTemp(ReferenceLeases),
+            ResumeSeconds>0?&Resume:nullptr);
         if (bStarted && bCanVaryPresentation)
             LastPresentationSourceByAction.Add(GameplayAction,Shared.SourceClipId);
         return bStarted;
@@ -991,6 +1001,7 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     }
 
     if (bAppearanceRetired || Entries.IsEmpty() || (bContinuityOnly && Entries.ContainsByPredicate([](const auto& Entry){return !IsPortablePresentation(Entry);}))) return false;
+    if (Expected && !(FOGSharedMotionSelection::Cooked(Entries,Sequences)==Retained)) return false;
     const bool UseSingleLeader=bUseIdenticalTopologyLeaderPose && RigDrivers.Num()==1;
     if (UseSingleLeader)
     {
@@ -1087,6 +1098,12 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
             }
         }
     }
+    if (ResumeSeconds>0)
+    {
+        if (!RestorePlaybackPhase(ResumeSeconds) || NativeGeneration!=PlaybackGeneration || !bPlaying)
+        { if (NativeGeneration==PlaybackGeneration) StopAction(); return false; }
+        if (!bLooping && ElapsedSeconds*PlaybackRate>=SequenceSeconds) bNaturalCompletionContact=false;
+    }
     // Store selection only after the complete original multi-rig playback
     // actually started. Pure preflights and failed loads never advance it.
     if (bCanVaryPresentation)
@@ -1123,6 +1140,8 @@ void UOGSharedMotionControllerComponent::RetireAppearance()
 
 void UOGSharedMotionControllerComponent::StopAction()
 {
+    if (bRetiringPlayback) return;
+    TGuardValue<bool> Retiring(bRetiringPlayback,true);
     ScenePartners.Reset();
     if (!bPreserveCombatQueue) { CombatQueue.Reset(); CombatReceipts.Reset(); CombatScope=FOGEntityId(); }
     bPlayingQueuedCombat=false; ActiveCombatReceipt=FOGEntityId();
@@ -1411,13 +1430,23 @@ bool UOGSharedMotionControllerComponent::StartReference(const FOGSharedMotionEnt
     TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe> Clip,TArray<TArray<FOGReferenceBoneConnection>>&& Mapping,
     TArray<TUniquePtr<FOGDefinitionConsumerLease>>&& Leases,FMatchedStart* Match)
 {
-    if (bAppearanceRetired || !Clip || Mapping.Num()!=RegisteredParts.Num()) return false;
+    if (bAppearanceRetired || bRetiringPlayback || !Clip || Mapping.Num()!=RegisteredParts.Num()) return false;
+    const float Duration=FMath::Max(Clip->Duration,1.f/Clip->Rate);
+    const float Start=Match?Match->Resume*Entry.PlayRate:0.f;
+    if (!FMath::IsFinite(Start) || Start<0 || !FMath::IsFinite(Duration) || Duration<=0 ||
+        (Entry.bLoop && Entry.ContactSeconds>=0 && (static_cast<double>(Start)-Entry.ContactSeconds)/Duration>MAX_int32))
+        return false;
     // Every native part is checked before interrupting the previous action.
+    const auto ActualParts=RegisteredParts;
     StopAction();
+    if (bAppearanceRetired || RegisteredParts!=ActualParts) return false;
+    const auto Generation=PlaybackGeneration;
     ActiveMotionLeases=MoveTemp(Leases); ObserveMotionLifetime();
     ReferenceClip=MoveTemp(Clip); ReferenceMappings=MoveTemp(Mapping);
-    for (USkeletalMeshComponent* Part:RegisteredParts)
+    for (USkeletalMeshComponent* Part:ActualParts)
     {
+        if (!IsValid(Part) || !Part->IsRegistered() || !Part->GetSkeletalMeshAsset())
+        { StopAction(); return false; }
         FReferencePartRestore Saved; Saved.Part=Part; Saved.Mesh=Part->GetSkeletalMeshAsset();
         Saved.Mode=static_cast<uint8>(Part->GetAnimationMode());
         Saved.PreviousClass=TStrongObjectPtr<UClass>(Part->GetAnimClass());
@@ -1428,16 +1457,22 @@ bool UOGSharedMotionControllerComponent::StartReference(const FOGSharedMotionEnt
             Saved.Rate=Node->GetPlayRate(); Saved.Position=Node->GetCurrentTime();
             Saved.bLoop=Node->IsLooping(); Saved.bWasPlaying=Node->IsPlaying();
         }
-        ReferenceRestores.Add(MoveTemp(Saved));
+        const int32 At=ReferenceRestores.Add(MoveTemp(Saved));
         Part->SetLeaderPoseComponent(nullptr);
+        if (PlaybackGeneration!=Generation) return false;
+        if (!IsValid(Part) || Part->GetSkeletalMeshAsset()!=ReferenceRestores[At].Mesh.Get())
+        { StopAction(); return false; }
         Part->SetAnimInstanceClass(UOGSharedReferenceAnimInstance::StaticClass());
+        if (PlaybackGeneration!=Generation) return false;
+        if (!IsValid(Part) || Part->GetSkeletalMeshAsset()!=ReferenceRestores[At].Mesh.Get())
+        { StopAction(); return false; }
         auto* Instance=Cast<UOGSharedReferenceAnimInstance>(Part->GetAnimInstance());
-        ReferenceRestores.Last().Instance=Instance;
+        ReferenceRestores[At].Instance=Instance;
         if (!Instance) { StopAction(); return false; }
     }
     bPlaying=true; bLooping=Entry.bLoop; PlaybackRate=Entry.PlayRate;
     CurrentContext=Entry.GameplayContext; bPortablePresentation=IsPortablePresentation(Entry) && !CurrentContext.IsNone();
-    SequenceSeconds=FMath::Max(ReferenceClip->Duration,1.f/ReferenceClip->Rate);
+    SequenceSeconds=Duration;
     CurrentAction=Entry.GameplayAction; CurrentMotionId=Entry.MotionId; CurrentSourceClipId=ReferenceClip->Id;
     AuthoredMorphTracks=Entry.MorphTracks;
     bHasContact=Entry.ContactSeconds>=0; SourceContactSeconds=Entry.ContactSeconds;
@@ -1448,6 +1483,9 @@ bool UOGSharedMotionControllerComponent::StartReference(const FOGSharedMotionEnt
         // Enter the exact selected phase before the first pose, adaptation
         // query or listener callback. No intermediate frame at time zero.
         ElapsedSeconds=Match->Resume;
+        if (ElapsedSeconds>0 && bHasContact && Start>=SourceContactSeconds)
+            LastContactCycle=bLooping?FMath::FloorToInt((Start-SourceContactSeconds)/Duration):0;
+        if (!bLooping && Start>=Duration) bNaturalCompletionContact=false;
         bMatchedReference=Match->Duration>0;
         ReferenceTransitionPoses=MoveTemp(Match->Outgoing);
         ReferenceEarlierPoses=MoveTemp(Match->Earlier);
@@ -1455,8 +1493,9 @@ bool UOGSharedMotionControllerComponent::StartReference(const FOGSharedMotionEnt
         ReferenceTransitionDuration=Match->Duration;
         ReferenceTransitionElapsed=0;
     }
-    UpdateReferencePose(); if (!bPlaying) return false;
+    UpdateReferencePose(); if (!bPlaying || Generation!=PlaybackGeneration) return false;
     if (Match) ApplyMorphOverlays();
+    if (!bPlaying || Generation!=PlaybackGeneration) return false;
     SetComponentTickEnabled(true); const uint64 StartedGeneration=PlaybackGeneration;
     OnNativeMotionStarted.Broadcast(this,StartedGeneration);
     return bPlaying && PlaybackGeneration==StartedGeneration;

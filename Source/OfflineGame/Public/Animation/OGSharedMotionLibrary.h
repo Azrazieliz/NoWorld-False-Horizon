@@ -7,6 +7,22 @@
 
 class UAnimSequence;
 class USkeletalMeshComponent;
+struct FOGReferenceMotionClip;
+struct FOGSharedMotionEntry;
+
+/** Reopen binding, never permission to play. The existing resolver and leases
+ * must independently select a currently admitted compatible source. */
+struct OFFLINEGAME_API FOGSharedMotionSelection
+{
+    FName Clip,Scene;
+    FString Signature;
+    bool IsSet() const { return !Clip.IsNone() && !Signature.IsEmpty(); }
+    bool IsEmpty() const { return Clip.IsNone() && Scene.IsNone() && Signature.IsEmpty(); }
+    bool operator==(const FOGSharedMotionSelection& Other) const
+    { return Clip==Other.Clip && Scene==Other.Scene && Signature==Other.Signature; }
+    static FOGSharedMotionSelection Reference(const FOGSharedMotionEntry& Entry,const FOGReferenceMotionClip& Source);
+    static FOGSharedMotionSelection Cooked(const TArray<FOGSharedMotionEntry>& Entries,const TArray<UAnimSequence*>& Sequences);
+};
 
 /** Native morph-channel animation key sampled alongside body AnimSequences. */
 USTRUCT(BlueprintType)

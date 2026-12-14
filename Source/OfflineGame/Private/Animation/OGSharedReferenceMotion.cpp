@@ -11,6 +11,7 @@
 #include "Misc/Crc.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Misc/SecureHash.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -81,6 +82,8 @@ struct FReferenceRegistry
             auto Name = [&O](const TCHAR* Key) { FString V; O->TryGetStringField(Key, V); return FName(*V); };
             FOGSharedMotionEntry E;
             E.SourceClipId = Name(TEXT("clip")); E.MotionId = E.SourceClipId;
+            O->TryGetStringField(TEXT("source_hash"),E.SourceObjectHash);
+            O->TryGetStringField(TEXT("source_bundle"),E.SourceUnityBundle);
             const FName LegacyId = Name(TEXT("legacy_source_id"));
             E.GameplayAction = Name(TEXT("action")); E.GameplayContext = Name(TEXT("context"));
             E.CompatibleRigProfile = Name(TEXT("rig")); E.AnatomyProfile = Name(TEXT("anatomy"));
@@ -428,7 +431,10 @@ TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> FOGSharedReference
         Clip->ResidentBytes += Track.Rotations.GetAllocatedSize() + Track.Translations.GetAllocatedSize() +
             Track.Scales.GetAllocatedSize() + Track.Aliases.GetAllocatedSize();
     }
-    Clip->ResidentBytes += Clip->Tracks.GetAllocatedSize();
+    FSHAHash PayloadHash;
+    FSHA1::HashBuffer(Plain.GetData(),Plain.Num(),PayloadHash.Hash);
+    Clip->PayloadDigest=PayloadHash.ToString();
+    Clip->ResidentBytes += Clip->Tracks.GetAllocatedSize()+Clip->PayloadDigest.GetAllocatedSize();
     return Clip;
 }
 

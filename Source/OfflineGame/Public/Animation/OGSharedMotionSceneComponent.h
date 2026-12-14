@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Animation/OGSharedMotionLibrary.h"
 #include "OGSharedMotionSceneComponent.generated.h"
 
 class UOGSharedMotionControllerComponent;
@@ -17,6 +18,9 @@ struct OFFLINEGAME_API FOGSharedMotionParticipant
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Motion|Scene")
     FName SourceRole = NAME_None;
+    /** Optional exact original from a retained action occurrence. */
+    FOGSharedMotionSelection Selection;
+    float ResumeSeconds=0;
 };
 
 /**
@@ -41,6 +45,8 @@ public:
     /** Pure preparation; preserves all current playback when a source role cannot bind. */
     bool CanStartSynchronizedScene(FName Action,FName Context,bool bAuthorizedAdultContext,FString& Error,
         bool bStagedRootPolicy=false) const;
+    bool SelectStagedScene(FName Action,FName Context,bool Authorized,
+        TArray<FOGSharedMotionSelection>& Selected,FString& Error) const;
     /** No partially animated scene: each role/rig and original source is checked first. */
     UFUNCTION(BlueprintCallable, Category="Motion|Scene")
     bool StartSynchronizedScene(FName Action, FName Context,
@@ -60,11 +66,14 @@ protected:
 private:
     friend struct FOGSharedSceneLifecycleTestAccess;
     bool bScenePlaying = false;
+    bool bStarting=false,bStopping=false;
+    uint64 SceneEpoch=0;
     TArray<TWeakObjectPtr<UOGSharedMotionControllerComponent>> ActiveControllers;
     TMap<TWeakObjectPtr<UOGSharedMotionControllerComponent>,uint64> ActiveGenerations;
     TSet<TWeakObjectPtr<UOGSharedMotionControllerComponent>> FinishedControllers;
     TMap<TWeakObjectPtr<UOGSharedMotionControllerComponent>,FName> ActiveSources;
     void HandleSourceFinished(UOGSharedMotionControllerComponent* Controller,FName Action,FName Source);
     bool PrepareScene(FName Action,FName Context,bool Authorized,
-        TArray<UOGSharedMotionControllerComponent*>& Ready,FString& Error,bool bStagedRootPolicy=false) const;
+        TArray<UOGSharedMotionControllerComponent*>& Ready,TArray<FOGSharedMotionSelection>& Selected,
+        FString& Error,bool bStagedRootPolicy=false) const;
 };

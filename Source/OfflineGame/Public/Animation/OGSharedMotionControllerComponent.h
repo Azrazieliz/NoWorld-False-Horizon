@@ -188,6 +188,12 @@ public:
     /** Pure source query under the no-root policy used by staged interactions. */
     bool PreviewStagedSource(FName Action,FName Context,bool Authorized,int32 Count,
         FName Role,FName& OutSource,FName& OutScene) const;
+    /** Empty selects one eligible original; a retained binding must reopen exactly. */
+    bool SelectStagedPerformance(FName Action,FName Context,bool Authorized,int32 Count,
+        FName Role,FOGSharedMotionSelection& Selection) const;
+    /** No-root staged playback only, subject to all ordinary source/rig leases. */
+    bool PlayStagedPerformance(FName Action,FName Context,bool Authorized,int32 Count,
+        FName Role,const FOGSharedMotionSelection& Selection,float ResumeSeconds=0.f);
 
     /** Scene preflight: exposes original source identity, never a guessed role match. */
     UFUNCTION(BlueprintCallable, Category="Motion|Shared")
@@ -292,6 +298,7 @@ private:
     friend class UOGSharedAnimationReceiver;
     friend class FOGSharedMotionMatcher;
     friend class UOGSharedMotionSceneComponent;
+    friend class UOGFoundationInteractionHost;
     struct FPartner
     {
         TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
@@ -380,6 +387,7 @@ private:
     float PlaybackRate = 1.f;
     int32 LastContactCycle = -1;
     uint64 PlaybackGeneration = 0;
+    bool bRetiringPlayback=false;
     TOptional<uint64> AuthoredContactGeneration;
     TOptional<uint64> NaturalCombatCompletionGeneration;
     FName NaturalCombatCompletionMotion;
@@ -492,7 +500,12 @@ private:
         int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,
         TOptional<bool> RootPolicy = {}) const;
     bool PlayResolvedAction(FName Action, FName Context, bool bAuthorizedAdult,
-        int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly=false);
+        int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly=false,
+        const FOGSharedMotionSelection* Expected=nullptr,float ResumeSeconds=0.f);
+    bool SelectPerformance(FName Action,FName Context,bool Authorized,int32 Count,FName Role,
+        FName RequiredClip,bool Staged,FOGSharedMotionSelection& Out) const;
+    void ListSceneSources(FName Action,FName Context,int32 Count,FName Role,
+        TMap<FName,TMap<FName,int32>>& Out) const;
     void ApplyMorphOverlays();
     bool ResolveForPart(const UOGSharedMotionLibrary* Library,
         USkeletalMeshComponent* Part, FName Action, FName Context,
