@@ -152,7 +152,7 @@ FString ReviewToken(const FOGEntityId& Document,const FOGWorldEvent& Receipt,con
 }
 
 bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceDefinition& D,const FOGEntityId& Perspective,
-    const FOGStrategicRuleContext& C,FObject& Out,FString& Error) const
+    const FOGStrategicRuleContext& C,const FObject& Opening,FObject& Out,FString& Error) const
 {
     Out=MakeShared<FJsonObject>(); FValues Options; bool Complete=true;
     Out->SetArrayField(TEXT("options"),Options); Out->SetBoolField(TEXT("complete"),true);
@@ -167,6 +167,18 @@ bool FOGNarrativeAuthorshipService::ProjectCommandOptions(const UOGIntelligenceD
     if (!OGNarrativePlayerControl::Selected(Store,Perspective,C.WorldTick,Local,Selection,Error)) return false;
     if (Local && !Selection.IsValid()) { Out->SetBoolField(TEXT("complete"),false); return true; }
     TArray<FOGEntityId> Interactors={Local?Selection:Perspective},Subjects;
+    if (Opening && Local && D.Perspective==EOGIntelligencePerspective::WorldAuthor &&
+        D.Responsibility==TEXT("opening_author") && Id(Opening,TEXT("viewer_id"))==Perspective)
+    {
+        const FValues* Stage=nullptr;
+        if (!Opening->TryGetArrayField(TEXT("stage_subjects"),Stage) || !Stage) return false;
+        for (const auto& Value:*Stage)
+        {
+            if (!Value || Value->Type!=EJson::Object) return false;
+            const auto Candidate=Id(Value->AsObject(),TEXT("id"));
+            if (Candidate.IsValid()) Subjects.AddUnique(Candidate);
+        }
+    }
     for (const auto& Value:(*Captured)->GetArrayField(TEXT("participants")))
     {
         const auto Person=Value->AsObject(); const auto Candidate=Id(Person,TEXT("id"));

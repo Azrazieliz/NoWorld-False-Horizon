@@ -510,26 +510,9 @@ bool ProjectOpening(IOGWorldStore& Store,const UOGIntelligenceDefinition& D,cons
 
     const FObject* Snapshot=nullptr;
     if (!C.Facts->TryGetObjectField(TEXT("perspective"),Snapshot)) return false;
-    FValues Options,Present;
+    FValues Options;
     TArray<FOGEntityId> Speakers;
-    const FValues* Participants=nullptr;
-    if (Anchor && (*Snapshot)->TryGetArrayField(TEXT("participants"),Participants) && Participants)
-    {
-        for (const auto& Value:*Participants)
-        {
-            if (!Value || Value->Type!=EJson::Object) return false;
-            const auto Person=Value->AsObject();
-            const auto Kind=Person->GetStringField(TEXT("kind"));
-            if (Kind!=TEXT("ruler") && Kind!=TEXT("npc") && Kind!=TEXT("character_manifestation")) continue;
-            const auto Candidate=Id(Person,TEXT("id")); bool Here=false;
-            if (!OpeningParticipant(Store,Candidate,Id(Anchor,TEXT("location_id")),C.WorldTick,Here,Error)) return false;
-            if (!Here || Speakers.Contains(Candidate)) continue;
-            if (Count>=D.MaximumAuthorshipRecords || D.MaximumAuthorshipBytes-Bytes<40) { Complete=false; break; }
-            ++Count; Bytes+=40; Speakers.Add(Candidate);
-            Present.Add(MakeShared<FJsonValueString>(Candidate.ToString()));
-        }
-    }
-    Frame->SetArrayField(TEXT("present_subject_ids"),Present);
+    if (!ProjectOpeningStage(Store,D,*Snapshot,Anchor,Frame,C.WorldTick,Speakers,Count,Bytes,Complete,Error)) return false;
     Frame->SetArrayField(TEXT("cue_options"),Options);
     auto* Library=UOGDefinitionLibrary::Get();
     const FValues* Content=nullptr;
@@ -699,9 +682,6 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
         for (const FName Type:D.ObservedEventTypes) Observed.Add(MakeShared<FJsonValueString>(Type.ToString()));
         Out->SetArrayField(TEXT("observed_event_types"),Observed);
     }
-    FObject Choices;
-    if (!ProjectCommandOptions(D,Perspective,C,Choices,Error)) return false;
-    Out->SetObjectField(TEXT("command_options"),Choices);
     FPresentedAddresses Observations;
     const FObject* Snapshot=nullptr;
     if (D.Perspective!=EOGIntelligencePerspective::WorldAuthor &&
@@ -917,6 +897,11 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
         }
     }
     if (!ProjectOpening(Store,D,Perspective,C,Out,Count,Bytes,Complete,Error)) return false;
+    FObject Choices;
+    const FObject* Opening=nullptr;
+    Out->TryGetObjectField(TEXT("opening_frame"),Opening);
+    if (!ProjectCommandOptions(D,Perspective,C,Opening?*Opening:FObject(),Choices,Error)) return false;
+    Out->SetObjectField(TEXT("command_options"),Choices);
     if (!ProjectAlternatives(Store,D,C,Perspective,Claims,Mysteries,Count,Bytes,Complete,Error)) return false;
     if (D.Perspective==EOGIntelligencePerspective::WorldAuthor &&
         !Composition(Store,Perspective,C.WorldTick,Claims,Documents,Mysteries,D.MaximumAuthorshipBytes,Bytes,Complete,Error)) return false;
@@ -1143,15 +1128,20 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
                 !Line->TryGetStringField(TEXT("key"),LineKey) || !Token(LineKey) || LineKeys.Contains(LineKey) ||
                 !Line->TryGetStringField(TEXT("text"),Text) || Text.IsEmpty()) return false;
             LineKeys.Add(LineKey); const auto Speaker=Id(Line,TEXT("speaker_id"));
-            if (Line->HasField(TEXT("speaker_id")) && (!Speaker.IsValid() || !Participants.Contains(Speaker.ToString()))) return false;
+            const bool OnStage=Initial && Speaker.IsValid() && HasReference(*Frame,TEXT("present_subject_ids"),Speaker);
+            if (Line->HasField(TEXT("speaker_id")) && (!Speaker.IsValid() || (!Participants.Contains(Speaker.ToString()) && !OnStage))) return false;
             if (PlayerOnly && Speaker.IsValid())
             { Error=TEXT("An external player perspective cannot place author-only knowledge in an individual's speech."); return false; }
+            FObject SpeakerEvidence;
             if (Initial && Speaker.IsValid())
             {
-                bool Here=false;
-                if (!BoundAnchor || !HasReference(*Frame,TEXT("present_subject_ids"),Speaker) ||
-                    !OpeningParticipant(Store,Speaker,Location,C.WorldTick,Here,Error) || !Here)
-                { if (Error.IsEmpty()) Error=TEXT("The opening speaker is not present at the actual stage."); return false; }
+                const FValues* Stage=nullptr;
+                if (!BoundAnchor || !OnStage || !(*Frame)->TryGetArrayField(TEXT("stage_subjects"),Stage) || !Stage ||
+                    !OpeningParticipant(Store,Speaker,Location,C.WorldTick,SpeakerEvidence,Error) || !SpeakerEvidence ||
+                    !Stage->ContainsByPredicate([&](const auto& Entry)
+                    { return Entry && Entry->Type==EJson::Object && Id(Entry->AsObject(),TEXT("id"))==Speaker &&
+                        Equal(Entry,MakeShared<FJsonValueObject>(SpeakerEvidence)); }))
+                { if (Error.IsEmpty()) Error=TEXT("The speaking person, life or performance Version changed at the actual stage."); return false; }
             }
             FValues References,Witnesses,Resolved;
             if (!Array(Line,TEXT("claim_refs"),References,Error) || !Array(Line,TEXT("knowledge_witnesses"),Witnesses,Error)) return false;
@@ -1204,6 +1194,7 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
                 if (Matched && Selected==Presentation) UsedDefault=true;
             }
             auto Output=Copy(Line); Output->SetArrayField(TEXT("claim_refs"),Resolved);
+            if (SpeakerEvidence) Output->SetObjectField(TEXT("opening_speaker"),SpeakerEvidence);
             Output->SetArrayField(TEXT("reported_claim_refs"),Testimony);
             if (!AdmitLineChoices(*R,PlayerOnly,P.PerspectiveId,Viewer,Location,Memory?*Memory:FObject(),Line,Output,Error)) return false;
             Accepted.Add(MakeShared<FJsonValueObject>(Output));

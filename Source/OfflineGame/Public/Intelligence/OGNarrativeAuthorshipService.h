@@ -125,7 +125,8 @@ private:
     bool ProjectDecision(const UOGIntelligenceDefinition& Definition,const FOGEntityId& Perspective,
         const FOGStrategicRuleContext& Context,TSharedPtr<FJsonObject>& Out,FString& Error) const;
     bool ProjectCommandOptions(const UOGIntelligenceDefinition& Definition,const FOGEntityId& Perspective,
-        const FOGStrategicRuleContext& Context,TSharedPtr<FJsonObject>& Out,FString& Error) const;
+        const FOGStrategicRuleContext& Context,const TSharedPtr<FJsonObject>& Opening,
+        TSharedPtr<FJsonObject>& Out,FString& Error) const;
     bool AdmitLineChoices(const FOGIntelligenceAuthorshipRule& Rule,bool PlayerOnly,
         const FOGEntityId& Perspective,const FOGEntityId& Viewer,const FOGEntityId& Location,const TSharedPtr<FJsonObject>& Memory,
         const TSharedPtr<FJsonObject>& Input,TSharedPtr<FJsonObject>& Output,FString& Error) const;
