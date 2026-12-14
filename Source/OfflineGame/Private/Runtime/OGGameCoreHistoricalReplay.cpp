@@ -104,7 +104,7 @@ bool UOGGameCoreSubsystem::StartCanonicalRematch(const FOGEntityId& History,cons
     TArray<FOGResolvedEncounterParticipant> Participants;
     if (!FOGCanonicalRematchService(*WorldStore).Prepare(History,Session->BoundRulerId,GetCanonicalWorldTick(),
         Preview,Encounter,Participants,Error,GetOptionalPackageHost())) return false;
-    if (!Preview.bAvailable || Preview.ConfirmationToken!=Confirmation || !Encounter)
+    if (!Preview.bAvailable || Confirmation.IsEmpty() || !Preview.ConfirmationToken.Equals(Confirmation,ESearchCase::CaseSensitive) || !Encounter)
     { Error=Preview.UnavailableReason.IsEmpty()?TEXT("Review the current canonical rematch before entering it."):Preview.UnavailableReason; return false; }
     TGuardValue<FOGEntityId> Source(PendingCanonicalRematchHistory,History);
     TGuardValue<FString> Terms(PendingCanonicalRematchConfirmation,Confirmation);

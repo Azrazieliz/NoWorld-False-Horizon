@@ -178,8 +178,14 @@ bool UOGNativeEncounterDefinition::ValidateResolvedReferences(const FOGDefinitio
     if (CanonicalRematch.Id.IsValid())
     {
         const auto* Rule=Cast<UOGCanonicalRematchDefinition>(Resolve(CanonicalRematch.System,CanonicalRematch.Id));
-        if (!Rule || !Rule->ValidateDefinition(Error))
+        if (!Rule || !Rule->ValidateDefinition(Error) || !Rule->ValidateResolvedReferences(Resolve,Error))
         { if (Error.IsEmpty()) Error=TEXT("The encounter has no compatible canonical recurrence law."); return false; }
+        for (const auto& Need:Rule->Requirements)
+        {
+            const auto* Plan=Roles.FindByPredicate([&](const auto& Row){return Row.Role==Need.Role;});
+            if (!Plan || (Plan->MaximumParticipants>=0 && Need.RoleOrdinal>=Plan->MaximumParticipants))
+            { Error=TEXT("A recurrence law names an unavailable encounter role or role position."); return false; }
+        }
     }
     if (GrandCompetition.Id.IsValid())
     {

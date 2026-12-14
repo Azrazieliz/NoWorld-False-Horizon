@@ -8,6 +8,7 @@
 #include "OGNativeCombatHistoryWidget.generated.h"
 
 class UVerticalBox;
+class UScrollBox;
 class UOGGameCoreSubsystem;
 class IOGWorldStore;
 class UOGNativeCombatHistoryWidget;
@@ -42,10 +43,13 @@ protected:
     virtual FReply NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key) override;
 private:
     UPROPERTY(Transient) TObjectPtr<UVerticalBox> Body;
+    UPROPERTY(Transient) TObjectPtr<UScrollBox> PageScroll;
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     const IOGWorldStore* BoundStore=nullptr;
     uint64 DatabaseEpoch=0,ViewGeneration=0;
     FOGEntityId Owner,SelectedHistory,SelectedSource,FocusedHistory;
+    FOGEntityId ReviewedRemoval;
+    FDelegateHandle BackgroundHandle;
     uint8 BoundDestination=0;
     FOGContentId SelectedSkill;
     TArray<FOGEntityId> SelectedTargets;
@@ -56,9 +60,10 @@ private:
     TMap<FString,FOGContentId> SkillActions;
     FString Feedback;
     int32 HistoryLimit=20;
-    bool bBusy=false,bRefresh=false,bCommittedRematch=false;
+    bool bBusy=false,bRefresh=false,bCommittedRematch=false,bResetScroll=false;
     bool Resolve(FString& Error) const;
     void Release();
+    void Background();
     void ReadHistory();
     void Rebuild();
     void BuildExercise(const FOGHistoricalCombatReplay& Replay);

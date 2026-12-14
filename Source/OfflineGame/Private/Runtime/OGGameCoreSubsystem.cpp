@@ -4,6 +4,7 @@
 #include "Progression/OGCharacterProgressionService.h"
 #include "Combat/OGCombatIntentKnowledge.h"
 #include "Combat/OGGroundedTurnSelection.h"
+#include "Combat/OGCanonicalRecurrenceEvidence.h"
 #include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Combat/OGTurnFormationPresets.h"
 #include "Combat/OGTurnContactActionComponent.h"
@@ -2089,6 +2090,8 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     FOGWorldEvent OpeningEvent;
     if (!FOGCombatActionJournal::BuildEncounterStartedEvent(DevelopedState,Candidate->GetState(),
         Candidate->GetLastNativeReactions(),RulerId,GetCanonicalWorldTick(),OpeningEvent,OutError,SetupReferences)) return RollbackOpening();
+    if (PendingCanonicalRematchHistory.IsValid() && !OGCanonicalRecurrence::MarkOpening(
+        *WorldStore,OpeningEvent,PendingCanonicalRematchHistory,OutError)) return RollbackOpening();
     if (DevelopedState.EncounterDefinitionId.IsValid())
     {
         FOGWorldEvent PreviousVictory; FOGEntityId PreviousOpening;

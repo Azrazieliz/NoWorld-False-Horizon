@@ -20,6 +20,7 @@ struct FOGSignedDeliverySet
     static TSharedPtr<FOGSignedDeliverySet> Open(const FString& Directory,FString& Error);
 
     bool ReviewNext(FString& Error);
+    bool MatchesCurrentApplication() const;
     // The catalog authenticates a choice of package identities, not an
     // install grant. Every selected member still passes ReviewNext.
     struct FChoice

@@ -1,5 +1,6 @@
 #include "Combat/OGCombatHistory.h"
 #include "Combat/OGCombatActionJournal.h"
+#include "Combat/OGCanonicalRecurrenceEvidence.h"
 #include "Combat/OGNativeEncounterDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGNativeCombatMechanism.h"
@@ -182,6 +183,8 @@ bool FOGCombatHistoryService::LoadArchive(const FOGEntityId& Battle,const FOGEnt
     if (!Found || Opening.EventType!=TEXT("combat.encounter_started") || Opening.PrimaryEntity!=Ruler ||
         Opening.WorldTick!=View.StartedWorldTick || Opening.EventId!=FOGCombatActionJournal::EncounterOpeningReceiptId(Battle))
     { Error=TEXT("Historical opening has lost its exact canonical witness."); return false; }
+    if (!OGSovereigntyJson::Read(Opening.PayloadJson,Payload,Error) ||
+        !OGCanonicalRecurrence::VerifyOpening(Store,Opening,Payload,Battle,Error)) return false;
     if (!Store.TryReadWorldEvent(ArchiveReceipt(Battle),Found,Record,Error)) return false;
     if (!Found || Record.EventType!=TEXT("combat.history_recorded") || Record.PrimaryEntity!=Ruler || !Record.RelatedEntities.Contains(Battle) ||
         !OGSovereigntyJson::Read(Record.PayloadJson,Payload,Error) || !Payload->TryGetStringField(TEXT("archive_hash"),SavedHash) || SavedHash!=Hash(Write(Archive)))
@@ -191,11 +194,17 @@ bool FOGCombatHistoryService::LoadArchive(const FOGEntityId& Battle,const FOGEnt
     if (Found)
     {
         FString Proof,ActualProof; FOGWorldEvent Terminal;
-        if (!Id(Outcome,TEXT("completion_receipt"),View.CompletionReceipt) || !Integer(Outcome,TEXT("ended_tick"),View.EndedWorldTick) ||
+        FOGEntityId OutcomeBattle,OutcomeRuler,ReceiptBattle;
+        if (!Id(Outcome,TEXT("battle_id"),OutcomeBattle) || OutcomeBattle!=Battle ||
+            !Id(Outcome,TEXT("ruler_id"),OutcomeRuler) || OutcomeRuler!=Ruler ||
+            !Id(Outcome,TEXT("completion_receipt"),View.CompletionReceipt) || !Integer(Outcome,TEXT("ended_tick"),View.EndedWorldTick) ||
             !Outcome->TryGetStringField(TEXT("terminal_roster_proof"),Proof) || !Store.TryReadWorldEvent(View.CompletionReceipt,Found,Terminal,Error)) return false;
-        if (!Found || Terminal.PrimaryEntity!=Ruler || Terminal.WorldTick!=View.EndedWorldTick || Terminal.WorldTick<View.StartedWorldTick ||
+        if (!Found || Terminal.EventId!=View.CompletionReceipt || Terminal.PrimaryEntity!=Ruler ||
+            Terminal.WorldTick!=View.EndedWorldTick || Terminal.WorldTick<View.StartedWorldTick ||
             !Terminal.RelatedEntities.Contains(Battle) || !OGSovereigntyJson::Read(Terminal.PayloadJson,Payload,Error) ||
-            !Payload->TryGetStringField(TEXT("terminal_reward_roster_proof"),ActualProof) || ActualProof!=Proof)
+            !Id(Payload,TEXT("battle_id"),ReceiptBattle) || ReceiptBattle!=Battle ||
+            !Payload->TryGetStringField(TEXT("terminal_reward_roster_proof"),ActualProof) ||
+            Proof.IsEmpty() || !ActualProof.Equals(Proof,ESearchCase::CaseSensitive))
         { Error=TEXT("Historical completion has lost its real terminal outcome witness."); return false; }
         View.bCompleted=true;
     }

@@ -1,4 +1,5 @@
 #include "Runtime/OGAuthenticatedPackageDelivery.h"
+#include "Runtime/OGDeliveryApplicationReview.h"
 #include "Runtime/OGSignedDeliverySet.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Async/Async.h"
@@ -113,6 +114,18 @@ bool InstalledApkSha256(FString& Digest,FString& Error)
 #endif
     Error=TEXT("Cannot measure the installed standalone Android APK.");
     return false;
+}
+
+bool InstalledApkForDelivery(FString& Digest,FString& Error)
+{
+#if PLATFORM_ANDROID
+    bool bScoped=false;
+    if (FOGDeliveryApplicationReview::ReadScoped(Digest,bScoped)) return true;
+    if (bScoped)
+    { Error=TEXT("The current application review is incomplete or changed."); return false; }
+#endif
+    // Non-widget integrations still perform a separate full measurement.
+    return InstalledApkSha256(Digest,Error);
 }
 
 bool DeliveryBytesHash(TArrayView<const uint8> Bytes,FString& Hash)
@@ -237,7 +250,7 @@ bool FOGAuthenticatedPackageDelivery::VerifyForInstalledApplication(const FStrin
     FOGTrustedOptionalPackageInstall Candidate;
     FString ExpectedApk,ActualApk;
     if (!VerifyDeliveryEnvelope(Envelope,ConfiguredKeys(),Candidate,ExpectedApk,Error) ||
-        !InstalledApkSha256(ActualApk,Error)) return false;
+        !InstalledApkForDelivery(ActualApk,Error)) return false;
     if (!ActualApk.Equals(ExpectedApk,ESearchCase::CaseSensitive))
     { Error=TEXT("Content delivery targets a different application build."); return false; }
     Out=MoveTemp(Candidate);
@@ -292,7 +305,7 @@ TSharedPtr<FOGSignedDeliverySet> FOGSignedDeliverySet::Open(const FString& Direc
     Error.Reset();
     auto Set=MakeShared<FOGSignedDeliverySet>();
     Set->Directory=Directory;
-    FString Index,Schema,Operation,ActualApk;
+    FString Index,Schema,Operation;
     TSharedPtr<FJsonObject> Document;
     const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
     if (!IsFolder(Directory) ||
@@ -345,10 +358,16 @@ TSharedPtr<FOGSignedDeliverySet> FOGSignedDeliverySet::Open(const FString& Direc
     }
     if (!Set->ReadCatalog(Error))
     { if (Error.IsEmpty()) Error=TEXT("The distribution catalog does not match the selected files."); return nullptr; }
-    if (!FOGAuthenticatedPackageDelivery::MeasureInstalledApplicationSha256(ActualApk,Error) ||
-        !ActualApk.Equals(Set->ApkHash,ESearchCase::CaseSensitive))
+    if (!Set->MatchesCurrentApplication())
     { Error=TEXT("This collection targets a different application build."); return nullptr; }
     return Set;
+}
+
+bool FOGSignedDeliverySet::MatchesCurrentApplication() const
+{
+    FString ActualApk,Failure;
+    return InstalledApkForDelivery(ActualApk,Failure) &&
+        ActualApk.Equals(ApkHash,ESearchCase::CaseSensitive);
 }
 
 namespace

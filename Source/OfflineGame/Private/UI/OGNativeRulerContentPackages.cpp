@@ -18,6 +18,7 @@
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
 #include "Runtime/OGAuthenticatedPackageDelivery.h"
+#include "Runtime/OGDeliveryApplicationReview.h"
 #include "Runtime/OGSignedDeliverySet.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
@@ -227,6 +228,20 @@ void UOGGate12NativeRulerWidget::ClearContentPackageReview()
     RetainedContentChoices.Reset(); PendingRetainedContentChoice=INDEX_NONE;
 }
 
+void UOGGate12NativeRulerWidget::SuspendContentDeliveryReview()
+{
+#if PLATFORM_ANDROID
+    // Drop the authorization context even when a synchronous callback
+    // briefly retains the review. No worker owns a widget or WorldStore.
+    if (ContentDeliveryApplication) ContentDeliveryApplication->Dismiss();
+#endif
+    if (ContentDeliverySet && (ContentDeliverySet->IsReviewing() || ContentDeliverySet->IsInstalling()))
+        ContentPackageFeedback=TEXT("Review stopped. Check the files again to continue. Earlier installations remain in place.");
+    ContentDeliveryApplication.Reset();
+    ContentDeliverySet.Reset();
+    PendingCatalogReviewStage.Reset();
+}
+
 void UOGGate12NativeRulerWidget::ResetContentPackages()
 {
     if (auto* Library=ContentObservedLibrary.Get()) Library->OnDefinitionsChanged.Remove(ContentLibraryHandle);
@@ -235,7 +250,7 @@ void UOGGate12NativeRulerWidget::ResetContentPackages()
     ClearContentPackageReview();
     ContentPackageRulerId=FOGEntityId(); ExpandedContentPackage=FOGContentId();
     ContentDeliveryStage.Reset();
-    ContentDeliverySet.Reset(); LastStagedMemberCount=INDEX_NONE;
+    SuspendContentDeliveryReview(); LastStagedMemberCount=INDEX_NONE;
     PendingContentTransferPath.Reset(); NextContentTransferCheck=0.0;
     ContentPackageFeedback.Reset(); ContentPackageSearch.Reset(); ContentPackageFocusAction.Reset(); ContentPackageGroup=NAME_None;
     ContentPackageStateFilter=0; ContentPackageVisibleLimit=24; LastContentLibraryWidth=0.f;
@@ -455,6 +470,25 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
         const bool bTrusted=FOGAuthenticatedPackageDelivery::HasConfiguredTrust();
         const bool bPending=DeliveryTransferPending();
         const FString Directory=DeliveryStageDirectory(ContentDeliveryStage);
+        if (bTrusted && !ContentDeliveryApplication)
+        {
+            ContentDeliveryApplication=MakeShared<FOGDeliveryApplicationReview>(
+                FSimpleDelegate::CreateWeakLambda(this,[this]()
+                {
+                    // A trip to the system picker may keep the selected
+                    // locator, but never a checked installation or its token.
+                    if (ContentDeliverySet && !ContentDeliverySet->IsAwaitingCopy())
+                    {
+                        ContentDeliverySet.Reset();
+                        ContentPackageFeedback=TEXT("Review paused. Check the files again. Earlier installations remain in place.");
+                    }
+                }));
+        }
+        if (Directory.IsEmpty())
+        {
+            if (ContentDeliveryApplication) ContentDeliveryApplication->Dismiss();
+            PendingCatalogReviewStage.Reset();
+        }
         if (bTrusted) AddMessage(Rows,TEXT("INSTALL OR REPAIR SIGNED CONTENT"),22,ContentGold);
         FString TransferStage;
         int32 Staged=0,Total=0;
@@ -476,6 +510,9 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
             const bool bChosen=Files.FileExists(*FPaths::Combine(Directory,TEXT("chosen.json")));
             const int64 PakSize=Files.FileSize(*FPaths::Combine(Directory,TEXT("content.pak")));
             const bool bPak=PakSize>0;
+            const bool bNeedsCheck=bChosen || bEnvelope || FOGSignedDeliverySet::IsFolder(Directory);
+            if (bTrusted && bNeedsCheck && !bPending && !ContentDeliveryDiscardToken.IsValid())
+                ContentDeliveryApplication->Request();
             if (bPak) AddMessage(Rows,TEXT("Temporary archive · ")+FormatContentBytes(PakSize),17,ContentMuted);
             if (ContentDeliveryDiscardToken.IsValid())
             {
@@ -486,6 +523,15 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
             else
             {
                 if (!bTrusted) AddMessage(Rows,TEXT("This version of the game cannot verify signed deliveries. Keep your original files."),17,ContentWarning);
+                else if (bNeedsCheck && !bPending && !ContentDeliveryApplication->Ready())
+                {
+                    if (ContentDeliveryApplication->Failed())
+                    {
+                        AddMessage(Rows,TEXT("The installed game could not be verified. Your delivery files are still here."),17,ContentWarning);
+                        AddAction(Rows,TEXT("CHECK GAME AGAIN"),TEXT("package/delivery/retry-game"));
+                    }
+                    else AddMessage(Rows,TEXT("Checking this installation. You can leave and return to these files."),17,ContentMuted);
+                }
                 else if (FOGSignedDeliverySet::IsFolder(Directory))
                 {
                     if (ContentDeliverySet && !ContentDeliverySet->BelongsTo(Directory)) ContentDeliverySet.Reset();
@@ -758,6 +804,46 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
 void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
 {
 #if PLATFORM_ANDROID
+    const auto Application=ContentDeliveryApplication;
+    if (Application && Application->Suspended()) return;
+    if (Application && !bContentPackageCommandInFlight && !ContentDeliveryStage.IsEmpty() &&
+        !ContentDeliveryDiscardToken.IsValid() && PendingContentTransferPath.IsEmpty())
+    {
+        bool bChanged=Application->Pump();
+        if (bChanged && Application->Failed() && ContentDeliverySet)
+        {
+            ContentDeliverySet.Reset();
+            ContentPackageFeedback=TEXT("The installation could not be checked. Review the copied files again.");
+        }
+        if (Application->Ready() && (bChanged || !PendingCatalogReviewStage.IsEmpty()))
+        {
+            FOGDeliveryApplicationReview::FScope Scope(Application);
+            if (ContentDeliverySet && !ContentDeliverySet->MatchesCurrentApplication())
+            {
+                ContentDeliverySet.Reset();
+                ContentPackageFeedback=TEXT("This delivery does not match the current installation. Check your original files.");
+            }
+            if (!PendingCatalogReviewStage.IsEmpty())
+            {
+                const bool bCurrent=PendingCatalogReviewStage==ContentDeliveryStage;
+                PendingCatalogReviewStage.Reset();
+                const FString Selected=DeliveryStageDirectory(ContentDeliveryStage);
+                if (bCurrent && !Selected.IsEmpty() && FOGSignedDeliverySet::IsFolder(Selected))
+                {
+                    FString Failure;
+                    ContentDeliverySet=FOGSignedDeliverySet::Open(Selected,Failure);
+                    if (!ContentDeliverySet || !ContentDeliverySet->IsBrowsing())
+                    {
+                        ContentDeliverySet.Reset();
+                        ContentPackageFeedback=TEXT("This catalog could not be verified for this installation. No archives were opened.");
+                    }
+                    else ContentPackageFeedback=TEXT("Catalog verified. No archives copied yet.");
+                }
+                bChanged=true;
+            }
+        }
+        if (bChanged) RebuildContentPackageRows();
+    }
     // Called by the active Records/Content page's existing tick. A long
     // provider transfer may finish well after Android resumed our activity.
     // Refresh only the matching review, never a later picker or another page.
@@ -784,13 +870,8 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
                     !Selected.IsEmpty() && FOGSignedDeliverySet::IsFolder(Selected);
                 if (bCopied && Total==0)
                 {
-                    ContentDeliverySet=FOGSignedDeliverySet::Open(Selected,Failure);
-                    if (!ContentDeliverySet || !ContentDeliverySet->IsBrowsing())
-                    {
-                        ContentDeliverySet.Reset();
-                        ContentPackageFeedback=TEXT("This catalog could not be verified for this installation. No archives were opened.");
-                    }
-                    else ContentPackageFeedback=TEXT("Catalog verified. No archives copied yet.");
+                    PendingCatalogReviewStage=Stage;
+                    ContentPackageFeedback=TEXT("Catalog received. No archives copied yet.");
                 }
                 else if (bCopied && ContentDeliverySet && ContentDeliverySet->IsAwaitingCopy())
                 {
@@ -837,10 +918,12 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
     // a time. Never start installation from a folder callback, relaunch,
     // navigation event or incomplete review.
     const auto Set=ContentDeliverySet;
-    if (Set && (Set->IsReviewing() || Set->IsInstalling()) && !bContentPackageCommandInFlight &&
+    if (Application && Application==ContentDeliveryApplication && Application->Ready() &&
+        Set && (Set->IsReviewing() || Set->IsInstalling()) && !bContentPackageCommandInFlight &&
         !ContentDeliveryDiscardToken.IsValid() && FPlatformTime::Seconds()>=NextContentTransferCheck)
     {
         TGuardValue<bool> InFlight(bContentPackageCommandInFlight,true);
+        FOGDeliveryApplicationReview::FScope Scope(Application);
         const FString Directory=DeliveryStageDirectory(ContentDeliveryStage);
         UGameInstance* GI=GetGameInstance();
         auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -855,7 +938,8 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
         const bool bInstalling=Set->IsInstalling();
         const int32 Before=Set->Checked();
         FString Error;
-        const bool bOk=bInstalling?Set->InstallNext(*Core,Error):Set->ReviewNext(Error);
+        const bool bOk=Set->MatchesCurrentApplication() &&
+            (bInstalling?Set->InstallNext(*Core,Error):Set->ReviewNext(Error));
         NextContentTransferCheck=FPlatformTime::Seconds()+0.1;
         if (ContentDeliverySet!=Set || !IsValid(Session) || !IsValid(Core) || Session->BoundRulerId!=ContentPackageRulerId ||
             Session->CurrentDestination!=EOGRulerPrimaryDestination::Records || RecordsSection!=4) return;
@@ -882,6 +966,12 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
     }
 #endif
     if (ContentPackageFocusAction.IsEmpty() || !WidgetTree) return;
+#if PLATFORM_ANDROID
+    // Keep a picker return's focus request until that action actually exists.
+    if (Application && !Application->Ready() && !Application->Failed() &&
+        (ContentPackageFocusAction==TEXT("package/delivery/use") ||
+         ContentPackageFocusAction==TEXT("package/delivery/confirm"))) return;
+#endif
     const FString Requested=MoveTemp(ContentPackageFocusAction);
     WidgetTree->ForEachWidget([&](UWidget* Widget)
     {
@@ -1017,6 +1107,8 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     {
         if (!Core || !Store || !Store->IsOpen() || !Host) return;
         const FString Verb=Action.Mid(17);
+        if (ContentDeliveryApplication && ContentDeliveryApplication->Suspended() &&
+            Verb!=TEXT("back") && Verb!=TEXT("stop-folder") && Verb!=TEXT("stop-set")) return;
         if (Verb==TEXT("stop-folder") && PendingContentTransferPath==DeliveryStageRoot())
         {
             FOGAndroidBackupDocumentBridge::CancelDeliveryFolder();
@@ -1101,12 +1193,30 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
         }
         if (Verb==TEXT("discard"))
         {
+            if (ContentDeliveryApplication) ContentDeliveryApplication->Dismiss();
+            PendingCatalogReviewStage.Reset();
+            ContentDeliverySet.Reset();
             ContentDeliveryDiscardToken=FGuid::NewGuid(); ContentPackageFeedback.Reset();
             RebuildContentPackageRows(); return;
         }
-        if (!bTrusted) return;
+        if (!bTrusted || !ContentDeliveryApplication || ContentDeliveryApplication->Suspended()) return;
+        if (Verb==TEXT("retry-game"))
+        {
+            ContentDeliveryApplication->Retry();
+            ContentPackageFeedback.Reset();
+            RebuildContentPackageRows(); return;
+        }
+        if (Verb!=TEXT("document") && Verb!=TEXT("check") && Verb!=TEXT("keep") &&
+            !ContentDeliveryApplication->Ready()) return;
+        FOGDeliveryApplicationReview::FScope Scope(ContentDeliveryApplication);
         if (FOGSignedDeliverySet::IsFolder(Directory))
         {
+            if (ContentDeliverySet && !ContentDeliverySet->MatchesCurrentApplication())
+            {
+                ContentDeliverySet.Reset();
+                ContentPackageFeedback=TEXT("This installation changed. Check the original delivery again.");
+                RebuildContentPackageRows(); return;
+            }
             FString Failure;
             if (ContentDeliverySet && ContentDeliverySet->IsBrowsing() && ContentDeliverySet->BelongsTo(Directory) &&
                 !ContentDeliveryDiscardToken.IsValid() && (Verb.StartsWith(TEXT("copy-choice/")) ||

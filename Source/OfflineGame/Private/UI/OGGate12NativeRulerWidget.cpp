@@ -302,6 +302,7 @@ void UOGGate12NativeRulerWidget::NativeTick(
         if (Width>200.f && FMath::Abs(Width-LastContentLibraryWidth)>8.f) RebuildContentPackageRows();
         RestoreContentPackageFocus();
     }
+    else if (ContentDeliveryApplication || ContentDeliverySet) SuspendContentDeliveryReview();
     const bool bTerritoryContextChanged=TerritoryStrategyRuler.IsValid() && (!Session || !Session->IsBoundToStoredRuler() ||
         Session->BoundRulerId!=TerritoryStrategyRuler);
     if (bTerritoryContextChanged) ResetTerritoryStrategy();

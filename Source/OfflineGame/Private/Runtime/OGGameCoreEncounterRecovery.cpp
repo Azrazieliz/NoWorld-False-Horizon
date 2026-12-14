@@ -3,6 +3,7 @@
 #include "Combat/OGNativeWorldProjectileSubsystem.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatActionJournal.h"
+#include "Combat/OGCanonicalRecurrenceEvidence.h"
 #include "Progression/OGGrandCompetition.h"
 #include "../Progression/OGPreparedVersionTransition.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
@@ -384,6 +385,7 @@ bool ReadCanonicalEncounterOpening(IOGWorldStore& Store,const FOGEntityId& Ruler
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Opening.PayloadJson),Payload) ||
         !Payload || !ReadEncounterRecoveryId(*Payload,TEXT("battle_id"),OpeningBattle) || OpeningBattle!=Battle)
     { Error=TEXT("Encounter recovery has no matching earlier canonical opening."); return false; }
+    if (!OGCanonicalRecurrence::VerifyOpening(Store,Opening,Payload,Battle,Error)) return false;
     if (Payload->HasField(TEXT("encounter_definition_id")))
     {
         FString Id;

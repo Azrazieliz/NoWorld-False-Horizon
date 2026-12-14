@@ -28,6 +28,7 @@ class FOGOptionalPackageHost;
 struct FOGSignedDeliverySet;
 struct FOGCharacterVersionReview;
 struct FOGSemanticCaptionProjection;
+class FOGDeliveryApplicationReview;
 
 class UVerticalBox;
 class UTextBlock;
@@ -279,6 +280,8 @@ private:
     FString ContentDeliveryStage;
     FGuid ContentDeliveryDiscardToken;
     TSharedPtr<FOGSignedDeliverySet> ContentDeliverySet;
+    TSharedPtr<FOGDeliveryApplicationReview> ContentDeliveryApplication;
+    FString PendingCatalogReviewStage;
     int32 LastStagedMemberCount=INDEX_NONE;
     FString PendingContentTransferPath;
     double NextContentTransferCheck=0.0;
@@ -570,6 +573,7 @@ private:
     void RefreshContentPackages();
     void RebuildContentPackageRows();
     void RestoreContentPackageFocus();
+    void SuspendContentDeliveryReview();
     void ResetContentPackages();
     void ClearContentPackageReview();
     UFUNCTION() void HandleContentPackageSearch(const FText& Search);

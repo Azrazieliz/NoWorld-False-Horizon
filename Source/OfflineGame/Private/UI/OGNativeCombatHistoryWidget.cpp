@@ -14,6 +14,7 @@
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/GameInstance.h"
 #include "InputCoreTypes.h"
+#include "Misc/CoreDelegates.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 
@@ -25,9 +26,10 @@ void UOGNativeCombatHistoryWidget::NativeOnInitialized()
     auto* Safe=WidgetTree->ConstructWidget<USafeZone>(); WidgetTree->RootWidget=Safe;
     auto* Canvas=WidgetTree->ConstructWidget<UCanvasPanel>(); Safe->AddChild(Canvas);
     auto* Scrim=WidgetTree->ConstructWidget<UBorder>(); Scrim->SetBrushColor(FLinearColor(.008f,.009f,.018f,.97f));
-    auto* Slot=Canvas->AddChildToCanvas(Scrim); Slot->SetAnchors(FAnchors(0,0,1,1)); Slot->SetOffsets(FMargin(0));
-    auto* Scroll=WidgetTree->ConstructWidget<UScrollBox>(); Body=WidgetTree->ConstructWidget<UVerticalBox>(); Scroll->AddChild(Body);
-    auto* Padding=WidgetTree->ConstructWidget<UBorder>(); Padding->SetBrushColor(FLinearColor::Transparent); Padding->SetPadding(FMargin(20)); Padding->AddChild(Scroll);
+    auto* Shield=WidgetTree->ConstructWidget<UButton>(); FOGNativeUiStyle::SkinButton(*Shield); Shield->AddChild(Scrim);
+    auto* Slot=Canvas->AddChildToCanvas(Shield); Slot->SetAnchors(FAnchors(0,0,1,1)); Slot->SetOffsets(FMargin(0));
+    PageScroll=WidgetTree->ConstructWidget<UScrollBox>(); Body=WidgetTree->ConstructWidget<UVerticalBox>(); PageScroll->AddChild(Body);
+    auto* Padding=WidgetTree->ConstructWidget<UBorder>(); Padding->SetBrushColor(FLinearColor::Transparent); Padding->SetPadding(FMargin(20)); Padding->AddChild(PageScroll);
     auto* Frame=FOGNativeUiStyle::Surface(*WidgetTree,Padding,EOGNativeSurface::Panel);
     Slot=Canvas->AddChildToCanvas(Frame); Slot->SetAnchors(FAnchors(.04f,.035f,.96f,.965f)); Slot->SetOffsets(FMargin(0));
 }
@@ -35,10 +37,12 @@ void UOGNativeCombatHistoryWidget::NativeConstruct()
 {
     Super::NativeConstruct(); Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     if (Core.IsValid()) Core->OnCanonicalRuntimeReleasing.AddUObject(this,&ThisClass::Release);
+    BackgroundHandle=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddUObject(this,&ThisClass::Background);
 }
 void UOGNativeCombatHistoryWidget::NativeDestruct()
 {
     ++ViewGeneration;
+    FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(BackgroundHandle); BackgroundHandle.Reset();
     if (Core.IsValid()) { Core->OnCanonicalRuntimeReleasing.RemoveAll(this); Core->CloseHistoricalCombatReplay(); }
     Super::NativeDestruct();
 }
@@ -49,6 +53,7 @@ void UOGNativeCombatHistoryWidget::Open(const FOGEntityId& FocusBattle)
     BoundStore=Core.IsValid()?Core->GetWorldStore():nullptr; FOGCanonicalReadStamp Stamp;
     if (!BoundStore || !Session || !Session->IsBoundToStoredRuler() || !BoundStore->TryGetCanonicalReadStamp(Stamp)) { Release(); return; }
     Owner=Session->BoundRulerId; DatabaseEpoch=Stamp.DatabaseEpoch;
+    RematchReview={}; ReviewedRemoval={}; bCommittedRematch=bRefresh=false; Feedback.Reset();
     BoundDestination=static_cast<uint8>(Session->CurrentDestination); FocusedHistory=FocusBattle;
     ReadHistory(); Rebuild(); SetKeyboardFocus();
 }
@@ -67,6 +72,16 @@ void UOGNativeCombatHistoryWidget::Release()
 { ++ViewGeneration; BoundStore=nullptr; DatabaseEpoch=0; Owner={}; Close(); }
 void UOGNativeCombatHistoryWidget::Close()
 { if (Core.IsValid()) Core->CloseHistoricalCombatReplay(); RemoveFromParent(); }
+void UOGNativeCombatHistoryWidget::Background()
+{
+    ++ViewGeneration;
+    if (RematchReview.HistoricalBattleId.IsValid() || ReviewedRemoval.IsValid())
+    {
+        RematchReview={}; ReviewedRemoval={}; bResetScroll=true;
+        Feedback=TEXT("Confirmation closed. Review the current terms again before continuing.");
+    }
+    bRefresh=true;
+}
 void UOGNativeCombatHistoryWidget::NavigateBack()
 {
     if (bBusy || !IsInViewport() || !IsVisible()) return;
@@ -74,7 +89,8 @@ void UOGNativeCombatHistoryWidget::NavigateBack()
     if (!Resolve(Error)) { Release(); return; }
     if (bCommittedRematch) { Close(); return; }
     Feedback.Reset();
-    if (RematchReview.HistoricalBattleId.IsValid()) RematchReview={};
+    if (ReviewedRemoval.IsValid()) ReviewedRemoval={};
+    else if (RematchReview.HistoricalBattleId.IsValid()) RematchReview={};
     else if (Core->GetHistoricalCombatReplay())
     {
         if (!SelectedTargets.IsEmpty()) SelectedTargets.Reset();
@@ -83,7 +99,7 @@ void UOGNativeCombatHistoryWidget::NavigateBack()
     }
     else if (FocusedHistory.IsValid()) FocusedHistory={};
     else { Close(); return; }
-    ++ViewGeneration; bRefresh=true;
+    ++ViewGeneration; bRefresh=bResetScroll=true;
 }
 void UOGNativeCombatHistoryWidget::NativeTick(const FGeometry& Geometry,float DeltaSeconds)
 {
@@ -108,6 +124,7 @@ void UOGNativeCombatHistoryWidget::Text(const FString& Value,bool Heading)
 {
     auto* Label=WidgetTree->ConstructWidget<UTextBlock>(); Label->SetText(FText::FromString(Value));
     FOGNativeUiStyle::StyleText(*Label,Heading?EOGNativeTextRole::Heading:EOGNativeTextRole::Body);
+    Label->SetAutoWrapText(true);
     Body->AddChildToVerticalBox(Label)->SetPadding(FMargin(0,6));
 }
 void UOGNativeCombatHistoryWidget::Button(const FString& Caption,const FString& Action,bool Enabled)
@@ -116,6 +133,7 @@ void UOGNativeCombatHistoryWidget::Button(const FString& Caption,const FString& 
     FOGNativeUiStyle::SkinButton(*Control); Control->SetIsEnabled(Enabled && !bBusy);
     auto* Label=WidgetTree->ConstructWidget<UTextBlock>(); Label->SetText(FText::FromString(Caption));
     FOGNativeUiStyle::StyleText(*Label,EOGNativeTextRole::Body,true); Label->SetJustification(ETextJustify::Center);
+    Label->SetAutoWrapText(true);
     auto* Size=WidgetTree->ConstructWidget<USizeBox>(); Size->SetMinDesiredHeight(48); Size->AddChild(Label); Control->AddChild(Size);
     Control->OnClicked.AddDynamic(Control,&UOGCombatHistoryActionButton::Invoke);
     Body->AddChildToVerticalBox(FOGNativeUiStyle::Surface(*WidgetTree,Control,EOGNativeSurface::Action))->SetPadding(FMargin(0,4));
@@ -142,6 +160,7 @@ void UOGNativeCombatHistoryWidget::Rebuild()
 {
     if (!Body) return;
     ++ViewGeneration; Body->ClearChildren(); EntityActions.Reset(); SkillActions.Reset();
+    if (bResetScroll) { if (PageScroll) PageScroll->ScrollToStart(); SetKeyboardFocus(); bResetScroll=false; }
     Text(TEXT("COMBAT HISTORY"),true); Text(TEXT("Revisit a completed battle with its historical team or with those same individuals as they are now. Historical exercises have no effect on your World, possessions or development."));
     Button(TEXT("CLOSE"),TEXT("close")); if (!Feedback.IsEmpty()) Text(Feedback);
     if (bCommittedRematch)
@@ -149,17 +168,38 @@ void UOGNativeCombatHistoryWidget::Rebuild()
         Text(TEXT("REAL ENCOUNTER SAVED"),true); Text(TEXT("The rematch has begun. Return to the World to continue it."));
         Button(TEXT("ENTER WORLD"),TEXT("enter-rematch-world")); return;
     }
+    if (ReviewedRemoval.IsValid())
+    {
+        Text(TEXT("REMOVE SAVED EXERCISE?"),true);
+        Text(TEXT("Only this exercise's progress will be removed. Its original battle and real World history will remain."));
+        Button(TEXT("KEEP EXERCISE"),TEXT("keep-save")); Button(TEXT("REMOVE THIS EXERCISE"),TEXT("confirm-remove"));
+        return;
+    }
     if (RematchReview.HistoricalBattleId.IsValid())
     {
         Text(TEXT("REAL REMATCH"),true); if (!RematchReview.DisplayName.IsEmpty()) Text(RematchReview.DisplayName.ToString());
         Text(TEXT("This is a real World encounter with the actual current participants. Injury, defeat, death, expenditure and earned rewards persist in your World."));
-        for (const auto& Cost:RematchReview.Costs)
+        if (RematchReview.bAvailable)
         {
-            FOGNativeUiLabel Label; const FString Name=UOGNativeUiContentDefinition::FindLabel(TEXT("resource"),Cost.ResourceId,Label)?Label.Label.ToString():TEXT("Entry resource");
-            Text(Name+TEXT(" · ")+LexToString(Cost.Amount));
+            Text(FString::Printf(TEXT("%d current participants. The earlier battle and its rewards are not replayed."),RematchReview.ParticipantCount));
+            if (RematchReview.ReconstructedParticipants>0)
+                Text(FString::Printf(TEXT("Reconstruction: %d roles now belong to distinct individuals created by a consequence of that battle. The originals are not restored."),RematchReview.ReconstructedParticipants));
+            if (RematchReview.RegressedParticipants>0)
+                Text(FString::Printf(TEXT("Temporal recurrence: %d participants continue in their actual post-Regression incarnations."),RematchReview.RegressedParticipants));
+            if (RematchReview.SingleUseOccurrences>0)
+                Text(FString::Printf(TEXT("Entering consumes %d single-use opportunities, regardless of the outcome."),RematchReview.SingleUseOccurrences));
+        }
+        for (int32 I=0;I<RematchReview.Costs.Num();++I)
+        {
+            const auto& Cost=RematchReview.Costs[I];
+            FOGNativeUiLabel Label; const FString Name=UOGNativeUiContentDefinition::FindLabel(TEXT("resource"),Cost.ResourceId,Label)?
+                Label.Label.ToString():FString::Printf(TEXT("Entry resource %d"),I+1);
+            FString Line=Name+TEXT(" · spend ")+LexToString(Cost.Amount);
+            if (RematchReview.CurrentBalances.IsValidIndex(I)) Line+=TEXT(" · held ")+LexToString(RematchReview.CurrentBalances[I]);
+            Text(Line);
         }
         if (!RematchReview.UnavailableReason.IsEmpty()) Text(RematchReview.UnavailableReason);
-        Button(TEXT("ENTER REAL REMATCH"),TEXT("confirm-rematch"),RematchReview.bAvailable);
+        Button(TEXT("ENTER REAL REMATCH"),TEXT("confirm-rematch"),RematchReview.bAvailable && !RematchReview.ConfirmationToken.IsEmpty());
         Button(TEXT("RETURN TO COMBAT HISTORY"),TEXT("cancel-rematch")); return;
     }
     if (const auto* Replay=Core.IsValid()?Core->GetHistoricalCombatReplay():nullptr; Replay && Replay->GetBattle())
@@ -284,12 +324,22 @@ void UOGNativeCombatHistoryWidget::Invoke(const FString& Action,uint64 Generatio
     if (Action==TEXT("close")) { Close(); return; }
     FString Error; if (!Resolve(Error)) { Release(); return; }
     TGuardValue<bool> Guard(bBusy,true); Feedback.Reset();
+    bResetScroll=Action!=TEXT("more") && !Action.StartsWith(TEXT("skill/")) &&
+        !Action.StartsWith(TEXT("target/")) && !Action.StartsWith(TEXT("source/")) && Action!=TEXT("clear-targets");
     if (Action==TEXT("refresh")) ReadHistory();
     else if (Action==TEXT("all-history")) FocusedHistory={};
     else if (Action==TEXT("cancel-rematch")) RematchReview={};
-    else if (Action==TEXT("confirm-rematch"))
+    else if (Action==TEXT("keep-save")) ReviewedRemoval={};
+    else if (Action==TEXT("confirm-remove") && ReviewedRemoval.IsValid())
     {
-        if (!Core->StartCanonicalRematch(RematchReview.HistoricalBattleId,RematchReview.ConfirmationToken,Error))
+        const auto Saved=ReviewedRemoval; ReviewedRemoval={};
+        if (!Core->RemoveSavedHistoricalExercise(Saved,Error)) Feedback=FOGNativeUiStyle::ActionFailure(TEXT("saved exercise"),Error).ToString();
+        else { Feedback=TEXT("The saved exercise was removed. Its original World history is preserved."); ReadHistory(); }
+    }
+    else if (Action==TEXT("confirm-rematch") && RematchReview.bAvailable && !RematchReview.ConfirmationToken.IsEmpty())
+    {
+        const auto Review=MoveTemp(RematchReview); RematchReview={};
+        if (!Core->StartCanonicalRematch(Review.HistoricalBattleId,Review.ConfirmationToken,Error))
             Feedback=FOGNativeUiStyle::ActionFailure(TEXT("real rematch"),Error).ToString();
         else
         {
@@ -329,8 +379,7 @@ void UOGNativeCombatHistoryWidget::Invoke(const FString& Action,uint64 Generatio
         }
         else if (Action.StartsWith(TEXT("remove-save/")))
         {
-            if (!Core->RemoveSavedHistoricalExercise(*Entity,Error)) Feedback=FOGNativeUiStyle::ActionFailure(TEXT("saved exercise"),Error).ToString();
-            else { Feedback=TEXT("The saved exercise was removed. Its original World history is preserved."); ReadHistory(); }
+            ReviewedRemoval=*Entity;
         }
         else if (Action.StartsWith(TEXT("rematch/")))
         { if (!Core->PreviewCanonicalRematch(*Entity,RematchReview,Error)) { RematchReview={}; Feedback=FOGNativeUiStyle::ActionFailure(TEXT("real rematch"),Error).ToString(); } }

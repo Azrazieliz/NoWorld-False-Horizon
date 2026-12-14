@@ -220,15 +220,28 @@ public String AndroidThunkJava_OGDeliveryFolderStatus()
     return transfer == null ? "" : transfer.status();
 }
 
-// Measure the actual installed standalone base APK. Never hash an imported path.
+// No picker, metadata file or external caller can supply this location.
+public String AndroidThunkJava_OGInstalledBaseApkPath()
+{
+    try
+    {
+        android.content.pm.ApplicationInfo info = getApplicationInfo();
+        String path = getPackageCodePath();
+        return info != null && (info.splitSourceDirs == null || info.splitSourceDirs.length == 0) &&
+            path != null && path.equals(info.sourceDir) ? path : "";
+    }
+    catch (RuntimeException failure) { return ""; }
+}
+
+// Explicit independent measurement. Never use a previous review's hash.
 public String AndroidThunkJava_OGInstalledBaseApkSha256()
 {
     try
     {
-        String[] splits = getApplicationInfo().splitSourceDirs;
-        if (splits != null && splits.length != 0) return "";
+        String path = AndroidThunkJava_OGInstalledBaseApkPath();
+        if (path.isEmpty()) return "";
         java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
-        try (java.io.InputStream stream = new java.io.FileInputStream(getPackageCodePath()))
+        try (java.io.InputStream stream = new java.io.FileInputStream(path))
         {
             byte[] buffer = new byte[1024 * 1024];
             int count;
