@@ -9,6 +9,7 @@ class UInstancedStaticMeshComponent;
 class AOGPackagedEcologySource;
 class UOGWorldSurfaceComponent;
 class UOGWorldSimulationLocationComponent;
+class UOGWorldExplorationPoint;
 class UOGGameCoreSubsystem;
 struct FStreamableHandle;
 struct FOGEcologyActivity;
@@ -59,11 +60,15 @@ protected:
     virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 private:
     friend struct FOGEcologyActivity;
+    friend class UOGWorldExplorationPoint;
+    bool PrepareLandmarkStep(FString& Error);
+    bool OwnsLandmark(const UOGWorldExplorationPoint& Point,bool Published) const;
     bool ProbeEcologyHabitat(const FOGEntityId& Parent,const FVector& Position,bool Water,
         FHitResult& Hit,double& Depth) const;
     UPROPERTY(Transient) TObjectPtr<UOGWorldConstructionDefinition> Definition;
     UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> Meshes;
     UPROPERTY(Transient) TArray<TObjectPtr<UOGWorldSimulationLocationComponent>> Frames;
+    UPROPERTY(Transient) TArray<TObjectPtr<UOGWorldExplorationPoint>> Landmarks;
     UPROPERTY(Transient) TArray<TObjectPtr<UOGWorldSurfaceComponent>> Surfaces;
     UPROPERTY(Transient) TMap<FOGEntityId,TObjectPtr<AOGPackagedEcologySource>> EcologyActors;
     TArray<TArray<FOGEntityId>> InstanceLocations;
@@ -74,8 +79,8 @@ private:
     TSharedPtr<FStreamableHandle> Loading;
     FOGWorldConstructionSnapshot Snapshot;
     FDelegateHandle ReleaseHandle,EventHandle,DefinitionHandle;
-    uint64 LoadGeneration=0;
-    enum class EPreparation : uint8 { None,Nodes,Frames,Meshes,EcologyActors,Commit };
+    uint64 LoadGeneration=0,InteractionGeneration=0;
+    enum class EPreparation : uint8 { None,Nodes,Frames,Meshes,Landmarks,EcologyActors,Commit };
     EPreparation Preparation=EPreparation::None;
     TMap<FName,int32> MeshGroups;
     TMap<FOGEntityId,int32> NativeNodeIndices;
@@ -83,6 +88,9 @@ private:
      * every instance in a region for each moving ecological contact. */
     TArray<int32> SupportIndices;
     int32 NextNode=0,NextFrame=0,NextMesh=0,NextEcologyNode=0;
+    int32 NextLandmarkNode=0,NextLandmarkReference=0;
+    TArray<int32> NativeLandmarkNodes;
+    TMap<FName,TArray<FOGContentId>> LandmarkDefinitions;
     bool bRefresh=false,bStarting=false,bClearing=false;
     void ObserveRuntime();
     void StopObservation();

@@ -7,6 +7,16 @@
 class UOGWorldExplorationPoint;
 class UOGWorldSimulationReceiver;
 
+/** Only visible actions at this body. The order can change as the player
+ * looks around, so a Next tap must match the actually displayed choices. */
+struct FOGExplorationChoice
+{
+    TWeakObjectPtr<UOGWorldExplorationPoint> Point;
+    FOGEntityId ExistingOperation;
+    uint64 Contact=0;
+    bool operator==(const FOGExplorationChoice& Other) const;
+};
+
 /** Transient input identity, not proof of contact, consent or payment. The
  * HUD must not fall through to a different action when its target unloads. */
 struct OFFLINEGAME_API FOGExplorationFocus
@@ -21,6 +31,8 @@ struct OFFLINEGAME_API FOGExplorationFocus
     int32 ReviewStep=0;
     FString ReviewLine;
     bool bFinalStep=false;
+    int32 ChoiceOrdinal=0,ChoiceCount=0;
+    TArray<FOGExplorationChoice> Choices;
     bool Arrival=false;
     bool WasPresented() const { return Definition.IsValid(); }
     bool SameContact(const FOGExplorationFocus& Other) const;

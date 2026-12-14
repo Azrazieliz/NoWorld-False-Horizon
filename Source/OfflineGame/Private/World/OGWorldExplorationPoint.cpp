@@ -1,5 +1,6 @@
 #include "World/OGWorldExplorationPoint.h"
 #include "World/OGWorldExplorationService.h"
+#include "World/OGWorldConstructionComponent.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -45,12 +46,17 @@ void UOGWorldExplorationPoint::Departed(UPrimitiveComponent*,AActor* Actor,UPrim
     auto* Library=UOGDefinitionLibrary::Get(); const auto* D=Library?Cast<UOGWorldExplorationDefinition>(Library->Resolve(UOGWorldExplorationDefinition::SystemId(),DefinitionId)):nullptr;
     if (!Core || !Core->IsCoreReady() || !Core->GetWorldStore() || Core->GetWorldStore()->IsWriteTransactionActive() || !D ||
         !Receiver || !Receiver->IsBodyActive() || !Bodies || !Bodies->Owns(Receiver->BoundContext.EntityId,Receiver) ||
-        !Packages || !Packages->OwnsReadyActor(GetOwner(),D->OriginLocationId)) return;
+        !Packages || !Packages->OwnsReadyActor(GetOwner(),Landmark.Site.IsValid()?Landmark.Site:D->OriginLocationId)) return;
+    if (Landmark.Site.IsValid() && (!Construction.IsValid() || !Construction->OwnsLandmark(*this,true) ||
+        LandmarkAction.Get()!=D)) return;
     FOGWorldExplorationService(*Core->GetWorldStore()).DepartNativeContact(Receiver->BoundContext.EntityId,DefinitionId,
-        D->OriginLocationId,Core->GetCanonicalWorldTick(),Status);
+        Landmark.Site.IsValid()?Landmark.Origin:D->OriginLocationId,Core->GetCanonicalWorldTick(),Status,Landmark.Site);
 }
 
 bool UOGWorldExplorationPoint::ActivateFor(AActor* Participant)
+{ return ActivateNative(Participant,nullptr); }
+
+bool UOGWorldExplorationPoint::ActivateNative(AActor* Participant,const FOGEntityId* PresentedOperation)
 {
     auto* World=GetWorld(); auto* Game=World?World->GetGameInstance():nullptr;
     auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -65,11 +71,20 @@ bool UOGWorldExplorationPoint::ActivateFor(AActor* Participant)
         !IsOverlappingActor(Participant) || !Extent.IsFinite() || Extent.X<=0 || Extent.Y<=0 || Extent.Z<=0 ||
         !Definition || !Receiver || !Receiver->IsBodyActive() || !Bodies || !Bodies->Owns(Receiver->BoundContext.EntityId,Receiver))
     { Status=TEXT("Exploration needs the actual admitted point and its overlapping canonical body."); return false; }
-    const auto Location=bArrivalPoint && Definition->DestinationLocationId.IsValid()?Definition->DestinationLocationId:Definition->OriginLocationId;
-    if (!Packages || !Packages->OwnsReadyActor(GetOwner(),Location))
+    const bool Generated=Landmark.Site.IsValid();
+    if (Generated && (!Construction.IsValid() || !Construction->OwnsLandmark(*this,true) ||
+        !Construction->Source->ValidateResidency(Status) || LandmarkAction.Get()!=Definition ||
+        (!bActivateOnOverlap && !PresentedOperation)))
+    { Status=TEXT("This contact is no longer the reviewed landmark."); return false; }
+    const auto Location=Generated?Landmark.Destination:(bArrivalPoint && Definition->DestinationLocationId.IsValid()?
+        Definition->DestinationLocationId:Definition->OriginLocationId);
+    if (!Packages || !Packages->OwnsReadyActor(GetOwner(),Generated?Landmark.Site:Location))
     { Status=TEXT("The exploration point is not part of this location's admitted World source."); return false; }
     UOGWorldSimulationLocationComponent* Frame=nullptr;
     if (!Receiver->ResolveUniqueLocationFrame(Location,Frame,Status) || !Frame || !Frame->IsRegistered()) return false;
+    if (Generated && (!Frame->IsAvailableForWorldPlacement() || Frame->GetOwner()!=GetOwner() ||
+        !Frame->GetComponentScale().Equals(FVector::OneVector)))
+    { Status=TEXT("The destination frame is not part of this active geographic source."); return false; }
     const auto Actor=Receiver->BoundContext.EntityId; FOGWorldIndividualView Individual;
     const int64 Tick=Core->GetCanonicalWorldTick();
     if (!FOGCharacterWorldStateService(*Core->GetWorldStore()).ReadIndividual(Actor,Tick,Individual,Status) || !Individual.bAvailable) return false;
@@ -84,6 +99,7 @@ bool UOGWorldExplorationPoint::ActivateFor(AActor* Participant)
     FOGEntityId Operation;
     const FVector Local=Frame->GetComponentTransform().InverseTransformPosition(Participant->GetActorLocation());
     if (!FOGWorldExplorationService(*Core->GetWorldStore()).AdmitNativeContact(Owner,Actor,DefinitionId,Location,Local,
-        bArrivalPoint,Tick,Operation,Status,Core->GetOptionalPackageHost())) return false;
+        bArrivalPoint,Tick,Operation,Status,Core->GetOptionalPackageHost(),Generated?&Landmark:nullptr,PresentedOperation)) return false;
+    ApproachTick=-1;
     Status=bArrivalPoint?TEXT("Actual arrival recorded."):TEXT("Exploration action admitted."); return true;
 }

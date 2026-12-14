@@ -1,6 +1,9 @@
 #include "World/OGWorldExplorationFocus.h"
 #include "World/OGWorldExplorationPoint.h"
 #include "World/OGWorldExplorationService.h"
+#include "World/OGWorldConstructionComponent.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "OGSovereigntyJson.h"
 #include "World/OGWorldSimulationReceiver.h"
 #include "World/OGStartingRegionPresentation.h"
 #include "World/OGPackagedWorldSubsystem.h"
@@ -10,6 +13,9 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+
+bool FOGExplorationChoice::operator==(const FOGExplorationChoice& Other) const
+{ return Point==Other.Point && ExistingOperation==Other.ExistingOperation && Contact==Other.Contact; }
 
 bool FOGExplorationFocus::SameContact(const FOGExplorationFocus& Other) const
 {
@@ -50,6 +56,35 @@ FString ExplorationReview(const UOGWorldExplorationDefinition& Definition,int32 
 }
 }
 
+bool UOGWorldExplorationPoint::DescribeApproach(FOGExplorationFocus& Out) const
+{
+    const auto* Source=Construction.Get();
+    const auto* Runtime=Source?Source->Core.Get():nullptr;
+    if (!Source || !Runtime || !Runtime->IsCoreReady() || !Source->OwnsLandmark(*this,true)) return false;
+    const int64 Now=Runtime->GetCanonicalWorldTick();
+    FOGExplorationFocus Key=Out;
+    Key.ExistingOperation=CachedApproach.ExistingOperation;
+    if (ApproachGeneration!=Source->InteractionGeneration || ApproachTick!=Now || !CachedApproach.SameContact(Key))
+    {
+        auto* Store=Source->Core->GetWorldStore();
+        if (!Store || Store->IsWriteTransactionActive()) return false;
+        FString Error; FOGWorldPresenceRecord Current; bool Present=false;
+        if (!Store->TryReadWorldPresence(Out.Actor,Present,Current,Error)) return false;
+        const bool Here=Present && Current.EntityId==Out.Actor && Current.LocationId==Landmark.Origin &&
+            Current.UpdatedWorldTick<=Now;
+        int64 Created=0,Due=-1;
+        TSharedPtr<FJsonObject> State;
+        FOGEntityId Operation;
+        if (Here && !FOGWorldExplorationService(*Store).FindNativeAction(Out.Ruler,Out.Actor,DefinitionId,
+            Landmark.Site,Operation,State,Created,Error)) return false;
+        if (Operation.IsValid() && (!State || !OGSovereigntyJson::Integer(State,TEXT("earliest_tick"),Due,-1) || Due<0)) return false;
+        CachedApproach=Out; CachedApproach.ExistingOperation=Operation;
+        ApproachGeneration=Source->InteractionGeneration; ApproachTick=Now; Earliest=Due; bCanApproach=Here;
+    }
+    Out.ExistingOperation=CachedApproach.ExistingOperation;
+    return bCanApproach;
+}
+
 FString UOGWorldExplorationPoint::DescribeManualFocus(FOGExplorationFocus& Out) const
 {
     auto* Library=UOGDefinitionLibrary::Get();
@@ -58,11 +93,22 @@ FString UOGWorldExplorationPoint::DescribeManualFocus(FOGExplorationFocus& Out) 
     if (!Definition || bActivateOnOverlap) return {};
     Out.Definition=DefinitionId; Out.Revision=Library->GetRevision();
     Out.Contact=ContactRevision; Out.Arrival=bArrivalPoint;
-    Out.Location=bArrivalPoint && Definition->DestinationLocationId.IsValid()?
+    if (Landmark.Site.IsValid())
+    {
+        Out.Location=Landmark.Site;
+        if (LandmarkAction.Get()!=Definition || !DescribeApproach(Out)) return {};
+    }
+    else Out.Location=bArrivalPoint && Definition->DestinationLocationId.IsValid()?
         Definition->DestinationLocationId:Definition->OriginLocationId;
     if (!Out.Location.IsValid()) return {};
     const auto Verb=ExplorationVerb(*this,*Definition);
     if (bArrivalPoint) return Verb;
+    if (Out.ExistingOperation.IsValid())
+    {
+        if (Earliest>ApproachTick)
+            return Verb+TEXT(" · ")+FText::AsNumber(Earliest-ApproachTick).ToString()+TEXT(" World ticks");
+        return (Definition->ActionKind==TEXT("traverse")?TEXT("Finish: "):TEXT("Recheck: "))+Verb;
+    }
     Out.ReviewStep=Review.SameContact(Out)?Review.ReviewStep:0;
     const auto Detail=ExplorationReview(*Definition,Out.ReviewStep);
     if (Out.ReviewStep==0) return Detail.IsEmpty()?Verb:TEXT("Review: ")+Verb;
@@ -79,6 +125,27 @@ void UOGWorldExplorationPoint::CancelManualFocus(const FOGExplorationFocus& Pres
     Review={}; ++ContactRevision;
 }
 
+bool UOGWorldExplorationPoint::CycleExplorationFocus(const FOGExplorationFocus& Presented)
+{
+    if (Presented.Point.Get()!=this || Presented.ReviewStep!=0 || Presented.ChoiceCount<2 ||
+        Presented.ChoiceCount!=Presented.Choices.Num() || !Presented.Choices.IsValidIndex(Presented.ChoiceOrdinal) ||
+        !Presented.Body.IsValid()) return false;
+    auto* Character=Cast<AOGWorldPrototypeCharacter>(Presented.Body->GetOwner());
+    FOGExplorationFocus Current;
+    if (!IsValid(Character) || !Character->ReadHarvestPrompt().IsEmpty() ||
+        Character->ReadExplorationPrompt(Current).IsEmpty() || !Current.SameContact(Presented) ||
+        Current.ReviewStep!=0 || Current.ChoiceOrdinal!=Presented.ChoiceOrdinal || Current.Choices!=Presented.Choices) return false;
+    const auto& Choice=Current.Choices[(Current.ChoiceOrdinal+1)%Current.Choices.Num()];
+    auto* Next=Choice.Point.Get();
+    if (!IsValid(Next)) return false;
+    FOGExplorationFocus Selected;
+    Selected.Point=Next; Selected.Body=Current.Body; Selected.Actor=Current.Actor; Selected.Ruler=Current.Ruler;
+    if (Next->DescribeManualFocus(Selected).IsEmpty() || Selected.Contact!=Choice.Contact ||
+        Selected.ExistingOperation!=Choice.ExistingOperation || Selected.ReviewStep!=0) return false;
+    Character->SelectedExplorationChoice=MoveTemp(Selected);
+    return true;
+}
+
 void UOGWorldExplorationPoint::UseManualFocus(AActor* Participant,const FOGExplorationFocus& Focus,FString& Feedback)
 {
     auto* Library=UOGDefinitionLibrary::Get();
@@ -88,19 +155,24 @@ void UOGWorldExplorationPoint::UseManualFocus(AActor* Participant,const FOGExplo
         Focus.Definition!=DefinitionId || Focus.Arrival!=bArrivalPoint || Focus.Contact!=ContactRevision ||
         (Focus.ReviewStep!=0 && (!Review.SameContact(Focus) || Review.ReviewStep!=Focus.ReviewStep)))
     { Review={}; Feedback=TEXT("This interaction has changed."); return; }
-    if (!bArrivalPoint)
+    if (Focus.ExistingOperation.IsValid() && Earliest>ApproachTick)
+    { Feedback=TEXT("Still underway. No additional cost."); return; }
+    if (!bArrivalPoint && !Focus.ExistingOperation.IsValid())
     {
         const auto Detail=ExplorationReview(*Definition,Focus.ReviewStep);
         if (!Detail.IsEmpty())
         {
             Review=Focus; ++Review.ReviewStep;
+            if (auto* Character=Cast<AOGWorldPrototypeCharacter>(Participant))
+                Character->SelectedExplorationChoice=Focus;
             Feedback=Detail; return;
         }
     }
     Review={};
-    if (!ActivateFor(Participant))
+    if (!ActivateNative(Participant,Landmark.Site.IsValid()?&Focus.ExistingOperation:nullptr))
     { Feedback=bArrivalPoint?TEXT("No matching journey can finish here."):TEXT("You cannot do that here right now."); return; }
-    Feedback=bArrivalPoint?TEXT("Arrival recorded."):TEXT("Action underway.");
+    Feedback=bArrivalPoint?TEXT("Arrival recorded."):Focus.ExistingOperation.IsValid()?
+        TEXT("Contact recorded. No additional cost."):TEXT("Action underway.");
 }
 
 FString AOGWorldPrototypeCharacter::ReadExplorationPrompt(FOGExplorationFocus& Out) const
@@ -128,9 +200,14 @@ FString AOGWorldPrototypeCharacter::ReadExplorationPrompt(FOGExplorationFocus& O
     const FVector Eye=GetPawnViewLocation(),Facing=Rotation.Vector();
     if (!View.IsFinite() || !Eye.IsFinite() || !Facing.IsFinite()) return {};
     FCollisionQueryParams Sight(SCENE_QUERY_STAT(OGWorldExplorationSight),false,this);
-    int32 Priority=MIN_int32;
-    double Alignment=0,Distance=0;
-    FString Path,Label;
+    struct FChoice
+    {
+        FOGExplorationFocus Focus;
+        FString Label;
+        int32 Priority=0;
+        double Alignment=0,Distance=0;
+    };
+    TArray<FChoice,TInlineAllocator<4>> Choices;
     for (auto* Part:Overlap)
     {
         auto* Point=Cast<UOGWorldExplorationPoint>(Part);
@@ -145,21 +222,33 @@ FString AOGWorldPrototypeCharacter::ReadExplorationPrompt(FOGExplorationFocus& O
         if (World->LineTraceTestByChannel(Eye,Position,ECC_Visibility,Sight)) continue;
         const auto Aim=FVector::DotProduct(Facing,(Position-View).GetSafeNormal());
         const auto Range=FVector::DistSquared(Eye,Position);
-        const auto Rank=Point->FocusPriority;
-        if (Out.WasPresented())
-        {
-            if (Rank<Priority || (Rank==Priority && Aim<Alignment)) continue;
-            if (Rank==Priority && Aim==Alignment &&
-                (Range>Distance || (Range==Distance && Point->GetPathName()>=Path))) continue;
-        }
         FOGExplorationFocus Current;
         Current.Point=Point; Current.Body=Receiver;
         Current.Ruler=Session->BoundRulerId; Current.Actor=Receiver->BoundContext.EntityId;
         const auto Prompt=Point->DescribeManualFocus(Current);
         if (Prompt.IsEmpty()) continue;
-        Out=Current; Label=Prompt; Priority=Rank; Alignment=Aim; Distance=Range; Path=Point->GetPathName();
+        auto& Choice=Choices.AddDefaulted_GetRef(); Choice.Focus=MoveTemp(Current);
+        Choice.Label=Prompt; Choice.Priority=Point->FocusPriority; Choice.Alignment=Aim; Choice.Distance=Range;
     }
-    return Label;
+    if (Choices.IsEmpty()) { SelectedExplorationChoice={}; return {}; }
+    Choices.Sort([](const FChoice& A,const FChoice& B)
+    {
+        if (A.Priority!=B.Priority) return A.Priority>B.Priority;
+        if (A.Alignment!=B.Alignment) return A.Alignment>B.Alignment;
+        if (A.Distance!=B.Distance) return A.Distance<B.Distance;
+        if (A.Focus.Location!=B.Focus.Location) return A.Focus.Location.ToString()<B.Focus.Location.ToString();
+        if (A.Focus.Definition!=B.Focus.Definition) return A.Focus.Definition.ToString()<B.Focus.Definition.ToString();
+        return A.Focus.Point->GetPathName()<B.Focus.Point->GetPathName();
+    });
+    int32 Selected=Choices.IndexOfByPredicate([&](const auto& Entry){return SelectedExplorationChoice.SameContact(Entry.Focus);});
+    if (Selected==INDEX_NONE) { SelectedExplorationChoice={}; Selected=0; }
+    Out=Choices[Selected].Focus;
+    if (Out.ReviewStep>0) SelectedExplorationChoice=Out;
+    Out.ChoiceOrdinal=Selected; Out.ChoiceCount=Choices.Num();
+    if (Choices.Num()>1)
+        for (const auto& Entry:Choices)
+            Out.Choices.Add(FOGExplorationChoice{Entry.Focus.Point,Entry.Focus.ExistingOperation,Entry.Focus.Contact});
+    return Choices[Selected].Label;
 }
 
 void AOGWorldPrototypeCharacter::TriggerExplorationFromHud(const FOGExplorationFocus& Presented)

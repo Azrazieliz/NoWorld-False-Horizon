@@ -1162,6 +1162,9 @@ private:
 
     TWeakObjectPtr<AActor> HardLockedTarget;
     TWeakObjectPtr<AActor> SelectedContextActor;
+    // Focus is local to this body; it must not change another observer's offer.
+    friend class UOGWorldExplorationPoint;
+    mutable FOGExplorationFocus SelectedExplorationChoice;
     FString ContextFeedback;
     double ContextFeedbackUntil = -1.0;
 

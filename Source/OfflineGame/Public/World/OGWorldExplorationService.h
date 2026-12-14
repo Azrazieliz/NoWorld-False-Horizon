@@ -5,6 +5,7 @@
 #include "OGWorldExplorationService.generated.h"
 
 class UOGWorldExplorationPoint;
+struct FOGLandmarkBinding;
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldExplorationOutcome
@@ -62,6 +63,33 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 AdmissionRequestedIrreversibleLossBps=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 AdmissionMaximumOfflineLossBps=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGWorldExplorationOutcome> Outcomes;
+    virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+};
+
+UENUM(BlueprintType)
+enum class EOGWorldLandmarkApproach : uint8
+{
+    AtSite,FromParent,FromConstructionRoot,ReturnToParent,ReturnToConstructionRoot
+};
+
+/** Reusable physical verb on a real construction constituent. This is a
+ * world.exploration_action, not a second order or a destination generator.
+ * The construction archetype lists this definition in OperationalDefinitions.
+ * Placement and contact use the unscaled centimetre Location frame. */
+UCLASS(BlueprintType)
+class OFFLINEGAME_API UOGWorldLandmarkDefinition : public UOGWorldExplorationDefinition
+{
+    GENERATED_BODY()
+public:
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName SiteArchetype;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGWorldLandmarkApproach Approach=EOGWorldLandmarkApproach::AtSite;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector InteractionPivotCm=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FRotator InteractionRotation=FRotator::ZeroRotator;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FVector ContactHalfExtentCm=FVector::ZeroVector;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FText ActionPrompt;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 FocusPriority=0;
+    /** Passive exposure only. Intentional payments and travel remain manual. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bActivateOnEntry=false;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
 };
 
@@ -127,10 +155,15 @@ private:
         FOGEntityId& OutOperation,FString& Error) const;
     bool RecordNativeHandoff(const FOGEntityId& Operation,const FOGEntityId& Actor,
         bool bPlaced,const FString& BlockedReason,int64 Tick,FString& Error);
+    bool BeginAt(const FOGWorldExplorationRequest&,int64 Tick,FOGEntityId& OutOperation,int64& OutNextDue,
+        FString& Error,FOGOptionalPackageHost* Host,const FOGLandmarkBinding* Landmark);
+    bool FindNativeAction(const FOGEntityId& Owner,const FOGEntityId& Actor,const FOGContentId& Definition,
+        const FOGEntityId& Site,FOGEntityId& OutOperation,TSharedPtr<FJsonObject>& State,int64& Created,FString& Error) const;
     bool AdmitNativeContact(const FOGEntityId& Owner,const FOGEntityId& Actor,const FOGContentId& Definition,
         const FOGEntityId& ContactLocation,const FVector& MeasuredPosition,bool bArrival,int64 Tick,
-        FOGEntityId& OutOperation,FString& Error,FOGOptionalPackageHost* Host);
+        FOGEntityId& OutOperation,FString& Error,FOGOptionalPackageHost* Host,
+        const FOGLandmarkBinding* Landmark=nullptr,const FOGEntityId* PresentedOperation=nullptr);
     bool DepartNativeContact(const FOGEntityId& Actor,const FOGContentId& Definition,const FOGEntityId& Location,
-        int64 Tick,FString& Error);
+        int64 Tick,FString& Error,const FOGEntityId& Site=FOGEntityId());
     IOGWorldStore& Store;
 };

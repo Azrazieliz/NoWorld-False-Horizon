@@ -1,6 +1,7 @@
 #include "Intelligence/OGNarrativeAuthorshipService.h"
 #include "OGGroundedKnowledge.h"
 #include "OGNarrativeCausality.h"
+#include "OGNarrativeLineReceipt.h"
 #include "OGNarrativeBelief.h"
 #include "World/OGSharedWorldStateService.h"
 #include "Intelligence/OGIntelligenceService.h"
@@ -554,6 +555,8 @@ bool VerifyDocument(IOGWorldStore& Store,const FOGEntityId& Document,const FObje
     FObject Payload;
     return Parse(Receipt.PayloadJson,Payload,Error) && Equal(MakeShared<FJsonValueObject>(Payload),MakeShared<FJsonValueObject>(State));
 }
+#include "OGNarrativeDevelopment.inl"
+
 // A document addressed to an individual is not a memory. Reconstruct only
 // the observations for which that individual still owns an exact receipt.
 // In particular an undisclosed line, its choices and the author's evidence
@@ -647,6 +650,12 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
         Rules.Add(MakeShared<FJsonValueObject>(Row));
     }
     Out->SetArrayField(TEXT("rules"),Rules);
+    if (D.Perspective==EOGIntelligencePerspective::WorldAuthor)
+    {
+        FValues Observed;
+        for (const FName Type:D.ObservedEventTypes) Observed.Add(MakeShared<FJsonValueString>(Type.ToString()));
+        Out->SetArrayField(TEXT("observed_event_types"),Observed);
+    }
     FObject Choices;
     if (!ProjectCommandOptions(D,Perspective,C,Choices,Error)) return false;
     Out->SetObjectField(TEXT("command_options"),Choices);
@@ -707,6 +716,9 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
             }
         }
     }
+    FOGWorldEvent CurrentCause;
+    if (D.Perspective==EOGIntelligencePerspective::WorldAuthor && Cause.IsValid() &&
+        !Event(Store,Cause,C.WorldTick,CurrentCause,Error)) return false;
     // Select live responsibilities first and then walk their premise closure,
     // keeping remote, old evidence reachable when local history is dense.
     for (FName Kind:{FName(TEXT("narrative_mystery")),FName(TEXT("narrative_document")),FName(TEXT("narrative_assertion"))})
@@ -753,16 +765,18 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
             }
             Output=MoveTemp(State); return true;
         };
-        auto IsPrimary=[&](const FOGEntityId& Entity,const FObject& State)
+        const bool Author=D.Perspective==EOGIntelligencePerspective::WorldAuthor;
+        auto IsPrimary=[&](const FOGEntityId& Entity,const FObject& State,bool& Primary)
         {
-            if (NewlySeen.IsValid() && (Entity==SeenDocument || Id(State,TEXT("claim_ref"))==NewlySeen ||
-                HasReference(State,TEXT("premises"),NewlySeen))) return true;
-            return (Cause.IsValid() && Id(State,TEXT("source_event_id"))==Cause) ||
+            Primary=(NewlySeen.IsValid() && (Entity==SeenDocument || Id(State,TEXT("claim_ref"))==NewlySeen ||
+                HasReference(State,TEXT("premises"),NewlySeen))) ||
+                (Cause.IsValid() && Id(State,TEXT("source_event_id"))==Cause) ||
                 HasReference(State,TEXT("evidence_event_ids"),Cause) ||
                 LinkedClaims.Contains(Entity.ToString()) || LinkedReceipts.Contains(Id(State,TEXT("receipt_id")).ToString()) ||
                 (Decision && Id(Decision,TEXT("document_id"))==Entity);
+            return !Author || Kind!=TEXT("narrative_document") ||
+                OGNarrativeDevelopment::Nominate(Store,Entity,State,Perspective,CurrentCause,C.WorldTick,Primary,Error);
         };
-        const bool Author=D.Perspective==EOGIntelligencePerspective::WorldAuthor;
         const int32 RemainingKinds=Kind==TEXT("narrative_mystery")?3:Kind==TEXT("narrative_document")?2:1;
         // Projected discovery/actual opening cues must not be crowded out
         // by the last unbounded set of ambient claims. These are shares of
@@ -798,6 +812,13 @@ bool FOGNarrativeAuthorshipService::Project(const UOGIntelligenceDefinition& D,c
             if (Kind==TEXT("narrative_assertion")) Claims.Add(MakeShared<FJsonValueObject>(Row));
             else if (Kind==TEXT("narrative_document"))
             {
+                if (Author)
+                {
+                    const int64 Before=Bytes;
+                    if (!OGNarrativeDevelopment::Project(Store,Entity,Row,CurrentCause,C.WorldTick,
+                        D.MaximumAuthorshipBytes,Bytes,Complete,LinkedClaims,Error)) return false;
+                    KindBytes+=Bytes-Before;
+                }
                 Documents.Add(MakeShared<FJsonValueObject>(Row));
                 for (const auto& Line:Row->GetArrayField(TEXT("lines")))
                     for (const auto& Ref:Line->AsObject()->GetArrayField(TEXT("claim_refs"))) LinkedClaims.Add(Ref->AsString());
@@ -1009,7 +1030,7 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
         if (!Value || Value->Type!=EJson::Object) return false; const auto Item=Value->AsObject(); FString Key,Kind,Title,Presentation;
         bool PlayerOnly=false;
         if (!Keys(Item,{TEXT("key"),TEXT("rule_id"),TEXT("kind"),TEXT("title"),TEXT("viewer_id"),TEXT("location_id"),TEXT("player_only"),
-            TEXT("presentation_definition_id"),TEXT("lines"),TEXT("evidence_event_ids"),TEXT("evidence_nodes")},Error) ||
+            TEXT("presentation_definition_id"),TEXT("lines"),TEXT("developments"),TEXT("evidence_event_ids"),TEXT("evidence_nodes")},Error) ||
             !Item->TryGetStringField(TEXT("key"),Key) || !Token(Key) || KeysSeen.Contains(Key) || !Item->TryGetStringField(TEXT("kind"),Kind) ||
             !Item->TryGetStringField(TEXT("title"),Title) || Title.IsEmpty() || !Item->TryGetBoolField(TEXT("player_only"),PlayerOnly)) return false;
         KeysSeen.Add(Key); const auto* R=Rule(D,Item); const auto Viewer=Id(Item,TEXT("viewer_id")),Location=Id(Item,TEXT("location_id"));
@@ -1124,7 +1145,12 @@ bool FOGNarrativeAuthorshipService::Apply(const FOGIntelligencePreparedJob& P,co
         State->SetBoolField(TEXT("teaches_presented_claims"),R->bTeachPresentedClaims);
         State->SetStringField(TEXT("presented_knowledge_json"),R->PresentedKnowledgeJson);
         State->SetStringField(TEXT("schema"),TEXT("noworld.narrative-document.v1")); Provenance(State,Receipt);
-        if (!Publish(Entity,TEXT("narrative_document"),TEXT("narrative.authored"),Viewer,State)) return false;
+        TArray<OGNarrativeDevelopment::FClosure> Closures;
+        if (!OGNarrativeDevelopment::Admit(Store,D,Memory?*Memory:FObject(),Participants,Entity,State,
+                C.WorldTick,ResolveClaim,Closures,Error) ||
+            !Publish(Entity,TEXT("narrative_document"),TEXT("narrative.authored"),Viewer,State)) return false;
+        for (const auto& Closure:Closures)
+            if (!Immutable(Store,Closure.Address,TEXT("narrative_development_closed"),C.WorldTick,Closure.State,Error)) return false;
     }
     KeysSeen.Reset();
     for (const auto& Value:Mysteries)

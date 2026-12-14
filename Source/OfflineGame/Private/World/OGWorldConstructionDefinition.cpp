@@ -1,6 +1,7 @@
 #include "World/OGWorldConstruction.h"
 #include "World/OGEcologyActivity.h"
 #include "World/OGSettlementCharter.h"
+#include "OGWorldLandmark.h"
 #include "OGWorldCatchment.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologyPopulation.h"
@@ -268,7 +269,8 @@ bool UOGWorldConstructionDefinition::ValidateResolvedReferences(const FOGDefinit
     {
         TSharedPtr<FJsonObject> Properties;
         if (!OGSovereigntyJson::Read(Archetype.PropertiesJson,Properties,Error) ||
-            !OGSettlementCharter::Validate(Archetype,Properties,&Resolve,Error)) return false;
+            !OGSettlementCharter::Validate(Archetype,Properties,&Resolve,Error) ||
+            !OGWorldLandmark::Validate(Archetype,Resolve,Error)) return false;
         if (!Archetype.EcologyDefinitionId.IsValid()) continue;
         const auto* Rule=Cast<UOGEcologyHarvestDefinition>(Resolve(UOGEcologyHarvestDefinition::SystemId(),Archetype.EcologyDefinitionId));
         if (!Rule || !Rule->bAllowConstructedSites || Rule->SourceMesh.ToSoftObjectPath()!=Archetype.Mesh.ToSoftObjectPath())

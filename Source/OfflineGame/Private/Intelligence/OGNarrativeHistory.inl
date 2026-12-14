@@ -51,7 +51,10 @@ bool Select(IOGWorldStore& Store,FName Kind,const FOGEntityId& Thread,const FOGE
         {
             FObject State; int64 Tick=0;
             if (!Open(Entity,State,Tick)) return false;
-            if (State) Nominate(IsPrimary(Entity,State)?Primary:Ambient,Entity,State,Tick);
+            if (!State) continue;
+            bool Relevant=false;
+            if (!IsPrimary(Entity,State,Relevant)) return false;
+            Nominate(Relevant?Primary:Ambient,Entity,State,Tick);
         }
         Cursor=Next;
     } while (Cursor.IsValid());

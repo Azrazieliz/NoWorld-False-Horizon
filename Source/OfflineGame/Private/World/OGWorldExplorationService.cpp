@@ -1,4 +1,5 @@
 #include "World/OGWorldExplorationService.h"
+#include "OGWorldLandmark.h"
 #include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 #include "World/OGCharacterWorldStateService.h"
@@ -7,7 +8,6 @@
 #include "World/OGProjectService.h"
 #include "World/OGStrategicOutcomeScope.h"
 #include "Runtime/OGFoundationCharacterRuntime.h"
-#include "JsonObjectConverter.h"
 #include "Misc/SecureHash.h"
 #include "Misc/ScopeExit.h"
 #include "OGMilitaryLogisticsInternal.h"
@@ -54,12 +54,7 @@ FOGEntityId ExplorationId(const FString& Text)
 FOGEntityId Destination(const UOGWorldExplorationDefinition& D)
 { return D.DestinationLocationId.IsValid()?D.DestinationLocationId:D.OriginLocationId; }
 bool ExplorationSource(const UOGWorldExplorationDefinition& D,FString& Out,FString& Error)
-{
-    FString Json;
-    if (!FJsonObjectConverter::UStructToJsonObjectString(D.GetClass(),&D,Json,0,0))
-    { Error=TEXT("The installed exploration source cannot be retained."); return false; }
-    Out=FMD5::HashAnsiString(*Json); return true;
-}
+{ return OGWorldLandmark::Fingerprint(D,Out,Error); }
 bool LoadExploration(IOGWorldStore& Store,const FOGEntityId& Operation,TSharedPtr<FJsonObject>& State,
     int64& Created,UOGWorldExplorationDefinition*& D,FString& Error,FOGOptionalPackageHost* Host)
 {
@@ -79,10 +74,25 @@ bool ExplorationContext(IOGWorldStore& Store,const UOGWorldExplorationDefinition
     const TSharedPtr<FJsonObject>& State,int64 At,bool Offline,FOGStrategicRuleContext& C,FString& Error,FOGOptionalPackageHost* Host)
 {
     C={}; C.ActorId=Id(State,TEXT("actor_id")); C.SubjectId=Operation; C.TargetId=Id(State,TEXT("target_id"));
-    if (!C.TargetId.IsValid()) C.TargetId=Destination(D);
     C.WorldTick=At; C.PackageHost=Host; C.Facts=MakeShared<FJsonObject>(); C.Evidence=MakeShared<FJsonObject>();
-    C.Bindings.Add(TEXT("owner"),Id(State,TEXT("owner_id"))); C.Bindings.Add(TEXT("origin"),D.OriginLocationId);
-    C.Bindings.Add(TEXT("destination"),Destination(D)); C.Bindings.Add(TEXT("cause"),Id(State,TEXT("cause_event_id")));
+    FOGLandmarkBinding Landmark;
+    const auto* SiteAction=Cast<UOGWorldLandmarkDefinition>(&D);
+    if (SiteAction)
+    {
+        if (!OGWorldLandmark::ReadBinding(Store,*SiteAction,Id(State,TEXT("landmark_location_id")),At,Landmark,Error)) return false;
+        if (C.TargetId!=Landmark.Site || Id(State,TEXT("location_id"))!=Landmark.Origin ||
+            Id(State,TEXT("destination_location_id"))!=Landmark.Destination)
+        { Error=TEXT("This action no longer addresses its original landmark and approach."); return false; }
+        C.Bindings.Add(TEXT("landmark"),Landmark.Site);
+        C.Bindings.Add(TEXT("landmark_parent"),Landmark.Parent);
+        C.Bindings.Add(TEXT("construction_receipt"),Landmark.Receipt);
+        C.Facts->SetBoolField(TEXT("landmark_current"),Landmark.bSupported && OGWorldLandmark::Matches(Landmark,State));
+    }
+    const auto OriginId=SiteAction?Landmark.Origin:D.OriginLocationId;
+    const auto DestinationId=SiteAction?Landmark.Destination:Destination(D);
+    if (!C.TargetId.IsValid()) C.TargetId=DestinationId;
+    C.Bindings.Add(TEXT("owner"),Id(State,TEXT("owner_id"))); C.Bindings.Add(TEXT("origin"),OriginId);
+    C.Bindings.Add(TEXT("destination"),DestinationId); C.Bindings.Add(TEXT("cause"),Id(State,TEXT("cause_event_id")));
     C.Bindings.Add(TEXT("physical_witness"),Id(State,TEXT("native_witness_id")));
     C.Facts->SetObjectField(TEXT("operation"),State); C.Facts->SetBoolField(TEXT("offline"),Offline);
     FOGWorldIndividualView Individual;
@@ -100,12 +110,12 @@ bool ExplorationContext(IOGWorldStore& Store,const UOGWorldExplorationDefinition
     if (!Store.TryReadWorldPresence(C.ActorId,Found,Presence,Error)) return false;
     const bool Actual=Found && Presence.UpdatedWorldTick<=At;
     if (Actual) C.LocationId=Presence.LocationId;
-    C.Facts->SetBoolField(TEXT("still_at_origin"),Actual && Presence.LocationId==D.OriginLocationId);
+    C.Facts->SetBoolField(TEXT("still_at_origin"),Actual && Presence.LocationId==OriginId);
     FOGLocationRecord Origin,Target;
-    if (!Store.TryReadLocation(D.OriginLocationId,Found,Origin,Error)) return false;
+    if (!Store.TryReadLocation(OriginId,Found,Origin,Error)) return false;
     if (!Found || Origin.CreatedWorldTick>At || Origin.LatestGeometryWorldTick>At)
     { Error=TEXT("Exploration requires the actual current origin geography."); return false; }
-    if (!Store.TryReadLocation(Destination(D),Found,Target,Error)) return false;
+    if (!Store.TryReadLocation(DestinationId,Found,Target,Error)) return false;
     if (!Found || Target.CreatedWorldTick>At || Target.LatestGeometryWorldTick>At)
     { Error=TEXT("Exploration requires an established current destination, not a fabricated map position."); return false; }
     C.TerritoryId=Origin.TerritoryId; C.Bindings.Add(TEXT("destination_territory"),Target.TerritoryId);
@@ -122,8 +132,8 @@ bool ExplorationContext(IOGWorldStore& Store,const UOGWorldExplorationDefinition
     C.Facts->SetBoolField(TEXT("destination_accessible"),Target.bPhysicallyAccessible);
     FOGEntityId OriginReality,OriginTime,TargetReality,TargetTime;
     FOGRealityGraphService Reality(Store);
-    if (!Reality.ResolveLocationRealityTime(D.OriginLocationId,At,OriginReality,OriginTime,Error) ||
-        !Reality.ResolveLocationRealityTime(Destination(D),At,TargetReality,TargetTime,Error)) return false;
+    if (!Reality.ResolveLocationRealityTime(OriginId,At,OriginReality,OriginTime,Error) ||
+        !Reality.ResolveLocationRealityTime(DestinationId,At,TargetReality,TargetTime,Error)) return false;
     C.Bindings.Add(TEXT("origin_reality"),OriginReality); C.Bindings.Add(TEXT("destination_reality"),TargetReality);
     const bool Cross=OriginReality!=TargetReality; C.Facts->SetBoolField(TEXT("cross_reality"),Cross);
     bool JunctionOpen=false;
@@ -143,6 +153,12 @@ bool ExplorationContext(IOGWorldStore& Store,const UOGWorldExplorationDefinition
     if (!Found || Cause.WorldTick>At) { Error=TEXT("Exploration has lost its actual initiating evidence."); return false; }
     TSharedPtr<FJsonObject> Source;
     if (!Parse(Cause.PayloadJson,Source,Error)) return false;
+    if (SiteAction && (Cause.EventType!=TEXT("world.exploration_observed") ||
+        Cause.PrimaryEntity!=C.Bindings.FindRef(TEXT("owner")) || !Cause.RelatedEntities.Contains(C.ActorId) ||
+        !Cause.RelatedEntities.Contains(Landmark.Site) || Id(Source,TEXT("actor_id"))!=C.ActorId ||
+        Id(Source,TEXT("landmark_location_id"))!=Landmark.Site || Id(Source,TEXT("landmark_receipt_id"))!=Landmark.Receipt ||
+        Id(Source,TEXT("location_id"))!=DestinationId || Source->GetStringField(TEXT("definition_id"))!=D.DefinitionId.ToString()))
+    { Error=TEXT("This landmark action has lost its exact initiating observation."); return false; }
     C.Facts->SetObjectField(TEXT("source"),Source); C.Facts->SetStringField(TEXT("source_event_type"),Cause.EventType.ToString());
     bool Witnessed=false; const auto WitnessId=Id(State,TEXT("native_witness_id"));
     if (WitnessId.IsValid())
@@ -151,8 +167,26 @@ bool ExplorationContext(IOGWorldStore& Store,const UOGWorldExplorationDefinition
         if (!Store.TryReadWorldEvent(WitnessId,Found,Witness,Error)) return false;
         if (Found && Witness.EventType==TEXT("world.exploration_observed") && Witness.WorldTick<=At &&
             Witness.RelatedEntities.Contains(C.ActorId) && Parse(Witness.PayloadJson,Proof,Error))
-            Witnessed=Id(Proof,TEXT("actor_id"))==C.ActorId && Id(Proof,TEXT("location_id"))==Destination(D) &&
+            Witnessed=Id(Proof,TEXT("actor_id"))==C.ActorId && Id(Proof,TEXT("location_id"))==DestinationId &&
                 Proof->GetStringField(TEXT("definition_id"))==D.DefinitionId.ToString();
+        if (SiteAction && Witnessed)
+        {
+            const TArray<TSharedPtr<FJsonValue>> *ActualPosition=nullptr,*SavedPosition=nullptr;
+            Witnessed=Witness.PrimaryEntity==C.Bindings.FindRef(TEXT("owner")) &&
+                Witness.RelatedEntities.Contains(Landmark.Site) && OGWorldLandmark::Matches(Landmark,Proof) &&
+                (Witness.EventId==Cause.EventId || Id(Proof,TEXT("operation_id"))==Operation) &&
+                Proof->TryGetArrayField(TEXT("local_position"),ActualPosition) && ActualPosition->Num()==3 &&
+                State->TryGetArrayField(TEXT("native_local_position"),SavedPosition) && SavedPosition->Num()==3;
+            for (int32 Axis=0;Witnessed && Axis<3;++Axis)
+            {
+                double Observed=0,Saved=0;
+                Witnessed=(*ActualPosition)[Axis]->TryGetNumber(Observed) && (*SavedPosition)[Axis]->TryGetNumber(Saved) &&
+                    FMath::IsFinite(Observed) && Observed==Saved;
+            }
+            // A previous position is never a future teleport target. A
+            // crossing with elapsed time needs a fresh actual body sample.
+            if (D.ActionKind==TEXT("traverse")) Witnessed&=Witness.WorldTick==At;
+        }
     }
     C.Facts->SetBoolField(TEXT("native_witnessed"),Witnessed);
     int64 Limit=-1; if (State->HasField(TEXT("deadline_tick")) && !Tick(State,TEXT("deadline_tick"),Limit,Error)) return false;
@@ -165,6 +199,11 @@ bool SelectExploration(IOGWorldStore& Store,const UOGWorldExplorationDefinition&
     Out=nullptr; Interrupted=!C.Facts->GetBoolField(TEXT("actor_available")) || !C.Facts->GetBoolField(TEXT("still_at_origin"));
     Interrupted|=D.ActionKind!=TEXT("exposure") && !C.Facts->GetBoolField(TEXT("owner_can_command"));
     Interrupted|=(D.bRequiresContinuousNativeContact || D.ActionKind==TEXT("exposure")) && !C.Facts->GetBoolField(TEXT("native_contact_present"));
+    if (D.IsA<UOGWorldLandmarkDefinition>())
+        Interrupted|=!C.Facts->GetBoolField(TEXT("landmark_current")) || !C.Facts->GetBoolField(TEXT("origin_supported")) ||
+            !C.Facts->GetBoolField(TEXT("destination_supported")) || !C.Facts->GetBoolField(TEXT("origin_accessible")) ||
+            !C.Facts->GetBoolField(TEXT("destination_accessible")) ||
+            (D.ActionKind==TEXT("traverse") && !C.Facts->GetBoolField(TEXT("native_contact_present")));
     bool Continue=false;
     if (!Condition(Store,D.ContinuationRequirementsJson,C,Continue,Error)) return false;
     C.Facts->SetBoolField(TEXT("continuation_allowed"),Continue); Interrupted|=!Continue;
@@ -186,14 +225,20 @@ bool ExplorationPayload(const UOGWorldExplorationDefinition& D,const FOGWorldExp
     const FOGStrategicRuleContext& C,TSharedPtr<FJsonObject>& Out,FString& Error)
 {
     Out=MakeShared<FJsonObject>(); Put(Out,TEXT("actor_id"),C.ActorId); Put(Out,TEXT("operation_id"),C.SubjectId);
-    Put(Out,TEXT("target_id"),C.TargetId); Put(Out,TEXT("origin_location_id"),D.OriginLocationId);
-    Put(Out,TEXT("destination_location_id"),Destination(D)); Out->SetStringField(TEXT("definition_id"),D.DefinitionId.ToString());
+    Put(Out,TEXT("target_id"),C.TargetId); Put(Out,TEXT("origin_location_id"),C.Bindings.FindRef(TEXT("origin")));
+    Put(Out,TEXT("destination_location_id"),C.Bindings.FindRef(TEXT("destination"))); Out->SetStringField(TEXT("definition_id"),D.DefinitionId.ToString());
+    if (D.IsA<UOGWorldLandmarkDefinition>())
+    {
+        Put(Out,TEXT("landmark_location_id"),C.Bindings.FindRef(TEXT("landmark")));
+        Put(Out,TEXT("landmark_receipt_id"),C.Bindings.FindRef(TEXT("construction_receipt")));
+        Put(Out,TEXT("native_witness_id"),C.Bindings.FindRef(TEXT("physical_witness")));
+    }
     Out->SetStringField(TEXT("mechanism"),D.Mechanism.ToString()); Out->SetStringField(TEXT("outcome_id"),Outcome.OutcomeId.ToString());
     Out->SetStringField(TEXT("state"),Outcome.State.ToString()); Out->SetObjectField(TEXT("facts"),C.Facts);
     Out->SetBoolField(TEXT("moved_to_destination"),Outcome.bMoveToDestination);
     Out->SetObjectField(TEXT("resolution_evidence"),C.Evidence); Put(Out,TEXT("cause_event_id"),C.Bindings.FindRef(TEXT("cause")));
     if (Outcome.bDiscoverLocation)
-    { Put(Out,TEXT("revealed_location_id"),Destination(D)); Out->SetNumberField(TEXT("reported_location_knowledge_level"),static_cast<int32>(Outcome.DiscoveryLevel)); }
+    { Put(Out,TEXT("revealed_location_id"),C.Bindings.FindRef(TEXT("destination"))); Out->SetNumberField(TEXT("reported_location_knowledge_level"),static_cast<int32>(Outcome.DiscoveryLevel)); }
     for (const auto& Effect:Outcome.Effects)
         if (Effect.Kind==TEXT("territorial_outcomes") || Effect.Kind==TEXT("facility_outcomes") || Effect.Kind==TEXT("geography_outcomes") ||
             Effect.Kind==TEXT("individual_origins") || Effect.Kind==TEXT("individual_origin"))
@@ -219,7 +264,7 @@ void ExplorationTimer(const TSharedPtr<FJsonObject>& State,int64 At,int64 Durati
 }
 bool ExplorationWait(IOGWorldStore& Store,const UOGWorldExplorationDefinition& D,const TSharedPtr<FJsonObject>& State,int64 At,int64& Due,FString& Error)
 {
-    Due=-1; if (D.ReconsiderationTicks>0 && !Deadline(Store,D.OriginLocationId,At,D.ReconsiderationTicks,D.bLocalDuration,Due,Error)) return false;
+    Due=-1; if (D.ReconsiderationTicks>0 && !Deadline(Store,Id(State,TEXT("location_id")),At,D.ReconsiderationTicks,D.bLocalDuration,Due,Error)) return false;
     int64 Limit=-1; if (!Tick(State,TEXT("deadline_tick"),Limit,Error)) return false;
     if (Limit>At && (Due<0 || Limit<Due)) Due=Limit;
     ExplorationTimer(State,At,D.ReconsiderationTicks,D.bLocalDuration,Due); return true;
@@ -229,10 +274,12 @@ bool ExplorationWait(IOGWorldStore& Store,const UOGWorldExplorationDefinition& D
 bool UOGWorldExplorationDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
-    if (System!=SystemId() || !OriginLocationId.IsValid() || Mechanism.IsNone() || !ArrivalLocalPosition.IsFinite() ||
+    const bool Generated=IsA<UOGWorldLandmarkDefinition>();
+    if (System!=SystemId() || (!Generated && !OriginLocationId.IsValid()) || Mechanism.IsNone() || !ArrivalLocalPosition.IsFinite() ||
         (ActionKind!=TEXT("survey") && ActionKind!=TEXT("traverse") && ActionKind!=TEXT("interact") && ActionKind!=TEXT("exposure")) ||
         DurationTicks<0 || ReconsiderationTicks<0 || DeadlineTicks<0 || RepeatLocalTicks<0 || Outcomes.IsEmpty() ||
-        (ActionKind==TEXT("traverse") && (!DestinationLocationId.IsValid() || DestinationLocationId==OriginLocationId || ArrivalMovementContext.IsNone())) ||
+        (ActionKind==TEXT("traverse") && (ArrivalMovementContext.IsNone() ||
+            (!Generated && (!DestinationLocationId.IsValid() || DestinationLocationId==OriginLocationId)))) ||
         (RepeatLocalTicks>0 && (ActionKind!=TEXT("exposure") || bReserveActor)) ||
         AdmissionRequestedIrreversibleLossBps<0 || AdmissionRequestedIrreversibleLossBps>10000 || AdmissionMaximumOfflineLossBps<0 || AdmissionMaximumOfflineLossBps>10000)
     { Error=TEXT("Exploration needs authored geography, mechanism, exact timing and actual executable outcomes."); return false; }
@@ -263,12 +310,20 @@ bool UOGWorldExplorationDefinition::ValidateDefinition_Implementation(FString& E
 
 bool FOGWorldExplorationService::Begin(const FOGWorldExplorationRequest& R,int64 At,FOGEntityId& OutOperation,
     int64& OutDue,FString& Error,FOGOptionalPackageHost* Host)
+{ return BeginAt(R,At,OutOperation,OutDue,Error,Host,nullptr); }
+
+bool FOGWorldExplorationService::BeginAt(const FOGWorldExplorationRequest& R,int64 At,FOGEntityId& OutOperation,
+    int64& OutDue,FString& Error,FOGOptionalPackageHost* Host,const FOGLandmarkBinding* Landmark)
 {
     OutOperation={}; OutDue=-1;
     auto* Library=UOGDefinitionLibrary::Get();
     auto* D=Library?Cast<UOGWorldExplorationDefinition>(Library->Resolve(UOGWorldExplorationDefinition::SystemId(),R.DefinitionId)):nullptr;
     if (!D || !D->ValidateDefinition(Error) || !R.RequestId.IsValid() || !R.OwnerId.IsValid() || !R.ActorId.IsValid() || !R.CauseEventId.IsValid() || At<0)
     { if (Error.IsEmpty()) Error=TEXT("Exploration requires a real actor, canonical initiating evidence and an installed action."); return false; }
+    if (D->IsA<UOGWorldLandmarkDefinition>()!=(Landmark!=nullptr) || (Landmark && R.TargetId!=Landmark->Site))
+    { Error=TEXT("A landmark action requires its actual admitted contact, not a supplied location."); return false; }
+    const auto Origin=Landmark?Landmark->Origin:D->OriginLocationId;
+    const auto DestinationId=Landmark?Landmark->Destination:Destination(*D);
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
     const auto Operation=ExplorationId(R.RequestId.ToString()+TEXT(":exploration")); bool Found=false; FOGWorldEvent Prior;
@@ -279,7 +334,8 @@ bool FOGWorldExplorationService::Begin(const FOGWorldExplorationRequest& R,int64
         if (Prior.EventType!=TEXT("world.exploration_started") || Prior.PrimaryEntity!=R.OwnerId || !Parse(Prior.PayloadJson,P,Error) ||
             Id(P,TEXT("actor_id"))!=R.ActorId || P->GetStringField(TEXT("definition_id"))!=R.DefinitionId.ToString() ||
             Id(P,TEXT("cause_event_id"))!=R.CauseEventId || !Read(Store,Operation,TEXT("exploration_operation"),State,Created,Error) ||
-            !Tick(State,TEXT("next_due_tick"),OutDue,Error)) return false;
+            !Tick(State,TEXT("next_due_tick"),OutDue,Error) ||
+            (Landmark && (!OGWorldLandmark::Matches(*Landmark,P) || !OGWorldLandmark::Matches(*Landmark,State)))) return false;
         if (!Store.CommitTransaction(Error)) return false; Committed=true; OutOperation=Operation; return true;
     }
     bool Commandable=false;
@@ -295,7 +351,8 @@ bool FOGWorldExplorationService::Begin(const FOGWorldExplorationRequest& R,int64
     auto State=MakeShared<FJsonObject>(); State->SetStringField(TEXT("schema"),TEXT("exploration_operation.v1"));
     Put(State,TEXT("owner_id"),R.OwnerId); Put(State,TEXT("actor_id"),R.ActorId); Put(State,TEXT("request_id"),R.RequestId);
     Put(State,TEXT("cause_event_id"),R.CauseEventId); Put(State,TEXT("target_id"),D->TargetEntityId.IsValid()?D->TargetEntityId:R.TargetId);
-    Put(State,TEXT("location_id"),D->OriginLocationId); Put(State,TEXT("destination_location_id"),Destination(*D));
+    Put(State,TEXT("location_id"),Origin); Put(State,TEXT("destination_location_id"),DestinationId);
+    if (Landmark) OGWorldLandmark::Attach(*Landmark,State);
     State->SetStringField(TEXT("definition_id"),D->DefinitionId.ToString()); State->SetStringField(TEXT("status"),TEXT("active"));
     State->SetBoolField(TEXT("reserves_actor"),D->bReserveActor); PutTick(State,TEXT("created_tick"),At); PutTick(State,TEXT("sequence"),0);
     FOGStrategicRuleContext C;
@@ -304,10 +361,14 @@ bool FOGWorldExplorationService::Begin(const FOGWorldExplorationRequest& R,int64
     if (!Condition(Store,D->SourceRequirementsJson,C,Source,Error) || !Condition(Store,D->AdmissionRequirementsJson,C,Eligible,Error)) return false;
     if (!Source || !Eligible || !C.Facts->GetBoolField(TEXT("still_at_origin")) || !C.Facts->GetBoolField(TEXT("crossing_permitted")))
     { Error=TEXT("Actual source, traversal capabilities, geography or access requirements do not permit this action."); return false; }
-    if (!Consume(Store,R.OwnerId,D->Costs,At,Error) || !Deadline(Store,D->OriginLocationId,At,D->DurationTicks,D->bLocalDuration,OutDue,Error)) return false;
+    if (Landmark && (!C.Facts->GetBoolField(TEXT("landmark_current")) || !C.Facts->GetBoolField(TEXT("origin_supported")) ||
+        !C.Facts->GetBoolField(TEXT("destination_supported")) || !C.Facts->GetBoolField(TEXT("origin_accessible")) ||
+        !C.Facts->GetBoolField(TEXT("destination_accessible")) || !C.Facts->GetBoolField(TEXT("actor_available"))))
+    { Error=TEXT("There is no longer a usable physical approach to this landmark."); return false; }
+    if (!Consume(Store,R.OwnerId,D->Costs,At,Error) || !Deadline(Store,Origin,At,D->DurationTicks,D->bLocalDuration,OutDue,Error)) return false;
     PutTick(State,TEXT("earliest_tick"),OutDue); PutTick(State,TEXT("action_started_tick"),At);
     int64 Limit=-1;
-    if (D->DeadlineTicks>0 && !Deadline(Store,D->OriginLocationId,At,D->DeadlineTicks,D->bLocalDuration,Limit,Error)) return false;
+    if (D->DeadlineTicks>0 && !Deadline(Store,Origin,At,D->DeadlineTicks,D->bLocalDuration,Limit,Error)) return false;
     PutTick(State,TEXT("deadline_tick"),Limit); PutTick(State,TEXT("minimum_duration_ticks"),D->DurationTicks);
     PutTick(State,TEXT("deadline_duration_ticks"),D->DeadlineTicks); State->SetBoolField(TEXT("action_local_duration"),D->bLocalDuration);
     ExplorationTimer(State,At,D->DurationTicks,D->bLocalDuration,OutDue);
@@ -319,7 +380,7 @@ bool FOGWorldExplorationService::Begin(const FOGWorldExplorationRequest& R,int64
     State->SetObjectField(TEXT("provenance"),Provenance); State->SetNumberField(TEXT("requested_loss_bps"),0);
     State->SetNumberField(TEXT("maximum_loss_bps"),0); State->SetBoolField(TEXT("protected_collapse"),false); State->SetBoolField(TEXT("causally_locked"),false);
     FOGWorldEvent Receipt; Receipt.EventId=R.RequestId; Receipt.EventType=TEXT("world.exploration_started");
-    Receipt.PrimaryEntity=R.OwnerId; Receipt.RelatedEntities={Operation,R.ActorId,D->OriginLocationId,Destination(*D),R.CauseEventId}; Receipt.WorldTick=At;
+    Receipt.PrimaryEntity=R.OwnerId; Receipt.RelatedEntities={Operation,R.ActorId,Origin,DestinationId,R.CauseEventId}; Receipt.WorldTick=At;
     Receipt.PayloadJson=Json(State); Receipt.bChronicleEligible=true;
     if (!Write(Store,Operation,TEXT("exploration_operation"),State,At,At,Error) || !Store.AppendWorldEvent(Receipt,Error) || !Store.CommitTransaction(Error)) return false;
     Committed=true; OutOperation=Operation; return true;
@@ -392,7 +453,8 @@ bool FOGWorldExplorationService::Advance(const FOGEntityId& Operation,int64 At,b
         TSharedPtr<FJsonObject> P; if (!ExplorationPayload(*D,*Selected,C,P,Error)) return false;
         const auto EventId=ExplorationId(Operation.ToString()+TEXT(":result:")+LexToString(Sequence));
         FOGWorldEvent Event; Event.EventId=EventId; Event.EventType=TEXT("world.exploration_resolved"); Event.WorldTick=At;
-        Event.PrimaryEntity=C.Bindings.FindRef(TEXT("owner")); Event.RelatedEntities={Operation,C.ActorId,D->OriginLocationId,Destination(*D),C.TargetId};
+        const auto DestinationId=C.Bindings.FindRef(TEXT("destination"));
+        Event.PrimaryEntity=C.Bindings.FindRef(TEXT("owner")); Event.RelatedEntities={Operation,C.ActorId,C.Bindings.FindRef(TEXT("origin")),DestinationId,C.TargetId};
         Event.RelatedEntities.Remove(FOGEntityId()); Event.bChronicleEligible=true; Event.PayloadJson=Json(P);
         if (!Store.BeginTransaction(Error)) return false;
         bool ChildOpen=true; ON_SCOPE_EXIT { if (ChildOpen) { FString Ignored; Store.RollbackTransaction(Ignored); } };
@@ -410,11 +472,21 @@ bool FOGWorldExplorationService::Advance(const FOGEntityId& Operation,int64 At,b
         if (Success && Selected->bMoveToDestination)
         {
             bool Found=false; FOGLocationRecord Place;
-            if (!Store.TryReadLocation(Destination(*D),Found,Place,Error)) return false;
-            if (!Found || !Place.bPhysicallyAccessible) { Success=false; Failure=TEXT("The destination remains physically inaccessible."); }
-            else
+            if (!Store.TryReadLocation(DestinationId,Found,Place,Error)) return false;
+            if (const auto* SiteAction=Cast<UOGWorldLandmarkDefinition>(D))
             {
-                FOGWorldPresenceRecord Presence; Presence.EntityId=C.ActorId; Presence.LocationId=Destination(*D);
+                FOGLandmarkBinding Now;
+                if (!OGWorldLandmark::ReadBinding(Store,*SiteAction,C.TargetId,At,Now,Error)) return false;
+                FOGWorldPresenceRecord Current; bool Present=false;
+                if (!Store.TryReadWorldPresence(C.ActorId,Present,Current,Error)) return false;
+                if (!Now.bSupported || !OGWorldLandmark::Matches(Now,State) || !Present ||
+                    Current.LocationId!=Now.Origin || Current.UpdatedWorldTick>At)
+                { Success=false; Failure=TEXT("The crossing changed before its physical handoff."); }
+            }
+            if (!Found || !Place.bPhysicallyAccessible) { Success=false; Failure=TEXT("The destination remains physically inaccessible."); }
+            else if (Success)
+            {
+                FOGWorldPresenceRecord Presence; Presence.EntityId=C.ActorId; Presence.LocationId=DestinationId;
                 Presence.LocalPosition=D->ArrivalLocalPosition; Presence.MovementContext=D->ArrivalMovementContext; Presence.UpdatedWorldTick=At;
                 const TArray<TSharedPtr<FJsonValue>>* Position=nullptr;
                 if (D->bRequiresNativeWitness && State->TryGetArrayField(TEXT("native_local_position"),Position) && Position->Num()==3)
@@ -423,7 +495,7 @@ bool FOGWorldExplorationService::Advance(const FOGEntityId& Operation,int64 At,b
             }
         }
         if (Success && Selected->bDiscoverLocation && !FOGSharedWorldStateService(Store).RecordLocationDiscovery(
-            C.Bindings.FindRef(TEXT("owner")),Destination(*D),Selected->DiscoveryLevel,At,Error,EventId)) return false;
+            C.Bindings.FindRef(TEXT("owner")),DestinationId,Selected->DiscoveryLevel,At,Error,EventId)) return false;
         if (!Success)
         {
             if (!Store.RollbackTransaction(Error)) return false; ChildOpen=false;
@@ -454,7 +526,7 @@ bool FOGWorldExplorationService::Advance(const FOGEntityId& Operation,int64 At,b
             }
             if (Selected->State==TEXT("repeat"))
             {
-                if (!Deadline(Store,D->OriginLocationId,At,D->RepeatLocalTicks,true,OutDue,Error)) return false;
+                if (!Deadline(Store,C.Bindings.FindRef(TEXT("origin")),At,D->RepeatLocalTicks,true,OutDue,Error)) return false;
                 State->SetStringField(TEXT("status"),TEXT("active")); ExplorationTimer(State,At,D->RepeatLocalTicks,true,OutDue);
             }
             else if (Selected->State==TEXT("wait"))
@@ -480,6 +552,26 @@ bool FOGWorldExplorationService::RefreshDeadline(const FOGEntityId& Operation,in
         !Tick(State,TEXT("sequence"),Sequence,Error)) return false;
     if (At<Updated) return true;
     const auto Location=Id(State,TEXT("location_id")); bool Local=false;
+    // At the existing lifecycle discovery boundary a changed support,
+    // lost approach or altered habitat must wake even an indefinite wait.
+    // Do not advance the result here or pre-empt an earlier scheduled due.
+    if (const auto Site=Id(State,TEXT("landmark_location_id")); Site.IsValid() && (Due<0 || Due>At))
+    {
+        FOGWorldSiteGround Ground; FOGSiteEnvironment Environment;
+        FOGWorldPresenceRecord Current; bool Present=false;
+        if (!FOGWorldSurfaceService::ReadGround(Store,Id(State,TEXT("landmark_construction_id")),Site,At,Ground,Error) ||
+            !OGWorldCatchment::ReadSite(Store,Site,At,Environment,Error) ||
+            !Store.TryReadWorldPresence(Id(State,TEXT("actor_id")),Present,Current,Error)) return false;
+        if (Id(State,TEXT("landmark_ground_id"))!=Ground.Receipt || !Ground.CanRealize() ||
+            Id(State,TEXT("landmark_environment_id"))!=Environment.Epoch ||
+            !Present || (Current.UpdatedWorldTick<=At && Current.LocationId!=Location))
+        {
+            if (Sequence==MAX_int64) { Error=TEXT("Landmark interruption cannot advance its saved sequence."); return false; }
+            State->SetBoolField(TEXT("physical_departure_pending"),true);
+            PutTick(State,TEXT("sequence"),Sequence+1); PutTick(State,TEXT("next_due_tick"),At);
+            return Store.UpsertEntity(Operation,TEXT("exploration_operation"),Created,Json(State),Error);
+        }
+    }
     State->TryGetBoolField(TEXT("action_local_duration"),Local);
     int64 Earliest=0,Limit=-1;
     if (!Tick(State,TEXT("earliest_tick"),Earliest,Error) || !Tick(State,TEXT("deadline_tick"),Limit,Error)) return false;
@@ -597,19 +689,12 @@ bool FOGWorldExplorationService::RecordNativeHandoff(const FOGEntityId& Operatio
     Committed=true; return true;
 }
 
-bool FOGWorldExplorationService::AdmitNativeContact(const FOGEntityId& Owner,const FOGEntityId& Actor,const FOGContentId& Definition,
-    const FOGEntityId& ContactLocation,const FVector& MeasuredPosition,bool Arrival,int64 At,
-    FOGEntityId& OutOperation,FString& Error,FOGOptionalPackageHost* Host)
+bool FOGWorldExplorationService::FindNativeAction(const FOGEntityId& Owner,const FOGEntityId& Actor,
+    const FOGContentId& Definition,const FOGEntityId& Site,FOGEntityId& OutOperation,TSharedPtr<FJsonObject>& State,
+    int64& Created,FString& Error) const
 {
-    OutOperation={}; auto* Library=UOGDefinitionLibrary::Get();
-    auto* D=Library?Cast<UOGWorldExplorationDefinition>(Library->Resolve(UOGWorldExplorationDefinition::SystemId(),Definition)):nullptr;
-    if (!D || !D->ValidateDefinition(Error) || !MeasuredPosition.IsFinite() ||
-        ContactLocation!=(Arrival?Destination(*D):D->OriginLocationId))
-    { if (Error.IsEmpty()) Error=TEXT("Measured exploration contact does not match the actual authored location."); return false; }
-    if (!Store.BeginTransaction(Error)) return false;
-    bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
+    OutOperation={}; State.Reset(); Created=0;
     FExplorationContactCursor Contacts(Store,Actor,Definition,FOGEntityId());
-    TSharedPtr<FJsonObject> State; int64 Created=0;
     for (;;)
     {
         FOGEntityId Candidate;
@@ -619,12 +704,59 @@ bool FOGWorldExplorationService::AdmitNativeContact(const FOGEntityId& Owner,con
         if (!Read(Store,Candidate,TEXT("exploration_operation"),Current,Creation,Error)) return false;
         const auto Status=Current->GetStringField(TEXT("status"));
         if ((Status!=TEXT("active") && Status!=TEXT("waiting")) || Id(Current,TEXT("actor_id"))!=Actor ||
-            Id(Current,TEXT("owner_id"))!=Owner || Current->GetStringField(TEXT("definition_id"))!=Definition.ToString()) continue;
+            Id(Current,TEXT("owner_id"))!=Owner || Current->GetStringField(TEXT("definition_id"))!=Definition.ToString() ||
+            Id(Current,TEXT("landmark_location_id"))!=Site) continue;
         if (OutOperation.IsValid()) { Error=TEXT("More than one pending action claims this exact native exploration contact."); return false; }
         OutOperation=Candidate; State=Current; Created=Creation;
     }
+    return true;
+}
+
+bool FOGWorldExplorationService::AdmitNativeContact(const FOGEntityId& Owner,const FOGEntityId& Actor,const FOGContentId& Definition,
+    const FOGEntityId& ContactLocation,const FVector& MeasuredPosition,bool Arrival,int64 At,
+    FOGEntityId& OutOperation,FString& Error,FOGOptionalPackageHost* Host,
+    const FOGLandmarkBinding* Landmark,const FOGEntityId* PresentedOperation)
+{
+    OutOperation={}; auto* Library=UOGDefinitionLibrary::Get();
+    auto* D=Library?Cast<UOGWorldExplorationDefinition>(Library->Resolve(UOGWorldExplorationDefinition::SystemId(),Definition)):nullptr;
+    if (!D || !D->ValidateDefinition(Error) || !MeasuredPosition.IsFinite() ||
+        D->IsA<UOGWorldLandmarkDefinition>()!=(Landmark!=nullptr) ||
+        ContactLocation!=(Landmark?Landmark->Destination:(Arrival?Destination(*D):D->OriginLocationId)))
+    { if (Error.IsEmpty()) Error=TEXT("Measured exploration contact does not match the actual authored location."); return false; }
+    if (!Store.BeginTransaction(Error)) return false;
+    bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
+    TSharedPtr<FJsonObject> State; int64 Created=0;
+    if (!FindNativeAction(Owner,Actor,Definition,Landmark?Landmark->Site:FOGEntityId(),OutOperation,State,Created,Error)) return false;
+    if (PresentedOperation && OutOperation!=*PresentedOperation)
+    { Error=TEXT("The action has changed since review; no new payment was made."); return false; }
+    if (Landmark)
+    {
+        const auto* Action=CastChecked<UOGWorldLandmarkDefinition>(D);
+        FOGLandmarkBinding Actual;
+        if (Arrival || (!Action->bActivateOnEntry && !PresentedOperation) ||
+            !OGWorldLandmark::ReadBinding(Store,*Action,Landmark->Site,At,Actual,Error) ||
+            !OGWorldLandmark::Same(*Landmark,Actual) || !Actual.bSupported)
+        { if (Error.IsEmpty()) Error=TEXT("This contact is no longer the reviewed physical landmark."); return false; }
+        bool Present=false,Commandable=false; FOGWorldPresenceRecord Current;
+        if (!Store.TryReadWorldPresence(Actor,Present,Current,Error) ||
+            !FOGCharacterWorldStateService(Store).CanCommandIndividual(Owner,Actor,At,NAME_None,Commandable,Error)) return false;
+        if (!Present || Current.LocationId!=Actual.Origin || Current.UpdatedWorldTick>At || !Commandable)
+        { Error=TEXT("The actor is no longer available on this approach."); return false; }
+        if (OutOperation.IsValid())
+        {
+            bool Departed=false; State->TryGetBoolField(TEXT("native_departed"),Departed);
+            int64 Updated=0,Earliest=0;
+            if (!Tick(State,TEXT("updated_tick"),Updated,Error) || !Tick(State,TEXT("earliest_tick"),Earliest,Error)) return false;
+            if (Departed || At<Updated || !OGWorldLandmark::Matches(Actual,State))
+            { Error=TEXT("The existing action must first resolve its original contact."); return false; }
+            if (Action->bActivateOnEntry || At<Earliest || State->HasField(TEXT("native_completion_pending")))
+            { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
+            // A re-measurement resumes the same operation. Do not collect
+            // costs, re-open its deadline, or mint another request.
+        }
+    }
     if (Arrival && !OutOperation.IsValid()) { Error=TEXT("Native arrival has no actual admitted journey to complete."); return false; }
-    if (!Arrival && OutOperation.IsValid())
+    if (!Landmark && !Arrival && OutOperation.IsValid())
     {
         bool Departed=false; State->TryGetBoolField(TEXT("native_departed"),Departed);
         if (!Departed) { if (!Store.CommitTransaction(Error)) return false; Committed=true; return true; }
@@ -638,6 +770,12 @@ bool FOGWorldExplorationService::AdmitNativeContact(const FOGEntityId& Owner,con
     Observation.PrimaryEntity=Owner; Observation.WorldTick=At; Observation.RelatedEntities={Actor,ContactLocation}; Observation.bChronicleEligible=true;
     auto P=MakeShared<FJsonObject>(); Put(P,TEXT("actor_id"),Actor); Put(P,TEXT("location_id"),ContactLocation);
     P->SetStringField(TEXT("definition_id"),Definition.ToString()); P->SetStringField(TEXT("contact"),Arrival?TEXT("arrival"):TEXT("origin"));
+    if (Landmark)
+    {
+        OGWorldLandmark::Attach(*Landmark,P); P->SetStringField(TEXT("contact"),TEXT("landmark"));
+        Observation.RelatedEntities.AddUnique(Landmark->Site);
+        Observation.RelatedEntities.AddUnique(Landmark->Origin);
+    }
     TArray<TSharedPtr<FJsonValue>> Position={MakeShared<FJsonValueNumber>(MeasuredPosition.X),MakeShared<FJsonValueNumber>(MeasuredPosition.Y),MakeShared<FJsonValueNumber>(MeasuredPosition.Z)};
     P->SetArrayField(TEXT("local_position"),Position); if (OutOperation.IsValid()) Put(P,TEXT("operation_id"),OutOperation);
     Observation.PayloadJson=Json(P);
@@ -647,9 +785,11 @@ bool FOGWorldExplorationService::AdmitNativeContact(const FOGEntityId& Owner,con
         FOGWorldExplorationRequest Request; Request.RequestId=ExplorationId(Observation.EventId.ToString()+TEXT(":request"));
         Request.OwnerId=Owner; Request.ActorId=Actor; Request.DefinitionId=Definition; Request.CauseEventId=Observation.EventId;
         int64 Due=-1;
-        if (!Begin(Request,At,OutOperation,Due,Error,Host) || !Read(Store,OutOperation,TEXT("exploration_operation"),State,Created,Error)) return false;
+        if (Landmark) Request.TargetId=Landmark->Site;
+        if (!BeginAt(Request,At,OutOperation,Due,Error,Host,Landmark) ||
+            !Read(Store,OutOperation,TEXT("exploration_operation"),State,Created,Error)) return false;
     }
-    if (Arrival || Destination(*D)==ContactLocation)
+    if (Landmark || Arrival || Destination(*D)==ContactLocation)
     {
         int64 Earliest=0,Sequence=0;
         if (!Tick(State,TEXT("earliest_tick"),Earliest,Error) || !Tick(State,TEXT("sequence"),Sequence,Error) || Sequence==MAX_int64) return false;
@@ -663,12 +803,13 @@ bool FOGWorldExplorationService::AdmitNativeContact(const FOGEntityId& Owner,con
 }
 
 bool FOGWorldExplorationService::DepartNativeContact(const FOGEntityId& Actor,const FOGContentId& Definition,
-    const FOGEntityId& Location,int64 At,FString& Error)
+    const FOGEntityId& Location,int64 At,FString& Error,const FOGEntityId& Site)
 {
     auto* Library=UOGDefinitionLibrary::Get();
     const auto* D=Library?Cast<UOGWorldExplorationDefinition>(Library->Resolve(UOGWorldExplorationDefinition::SystemId(),Definition)):nullptr;
     if (!D) { Error=TEXT("The departed physical exploration source is unavailable."); return false; }
-    if (!D->bRequiresContinuousNativeContact && D->ActionKind!=TEXT("exposure")) return true;
+    if (!D->bRequiresContinuousNativeContact && D->ActionKind!=TEXT("exposure") &&
+        !(Site.IsValid() && D->ActionKind==TEXT("traverse"))) return true;
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
     FExplorationContactCursor Contacts(Store,Actor,Definition,FOGEntityId());
@@ -681,7 +822,8 @@ bool FOGWorldExplorationService::DepartNativeContact(const FOGEntityId& Actor,co
         if (!Read(Store,Operation,TEXT("exploration_operation"),State,Created,Error)) return false;
         const auto Status=State->GetStringField(TEXT("status"));
         if ((Status!=TEXT("active") && Status!=TEXT("waiting")) || Id(State,TEXT("actor_id"))!=Actor ||
-            State->GetStringField(TEXT("definition_id"))!=Definition.ToString() || Id(State,TEXT("location_id"))!=Location) continue;
+            State->GetStringField(TEXT("definition_id"))!=Definition.ToString() || Id(State,TEXT("location_id"))!=Location ||
+            Id(State,TEXT("landmark_location_id"))!=Site) continue;
         if (!Tick(State,TEXT("sequence"),Sequence,Error) || !Tick(State,TEXT("updated_tick"),Updated,Error) || At<Updated || Sequence==MAX_int64) return false;
         bool AlreadyDeparted=false; State->TryGetBoolField(TEXT("native_departed"),AlreadyDeparted);
         if (AlreadyDeparted) continue;

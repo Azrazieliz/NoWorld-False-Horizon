@@ -372,6 +372,77 @@ def character_functions():
     return f
 
 
+def development_functions():
+    """Recover thematic addressability without prescribing a story.
+
+    The native source separates what the author planted, what someone saw,
+    and what a person can still remember. Only the canonical host can check
+    the current receipt order, continued eligibility and later closure.
+    """
+    ctx, doc, marker = var("context"), var("document"), var("development")
+    entry, prior, learned = var("entry"), var("prior"), var("learned")
+    documents = get(ctx, "/authorship_memory/documents", [])
+    history = flat(map_(documents, "document", get(doc, "/development_history", [])))
+    visible = filter_(var("history"), "entry", get(entry, "/open", False))
+    by_cause = filter_(var("open"), "entry", and_(
+        get(entry, "/matched_cause", False),
+        compare("eq", get(entry, "/matched_receipt_id", ""), get(ctx, "/cause/event_id"))))
+    recollections = filter_(var("open"), "entry", and_(
+        compare("eq", get(entry, "/viewer_id"), get(ctx, "/perspective_id")),
+        get(entry, "/presented_before_cause", False)))
+    firsthand = filter_(var("shown"), "entry", and_(
+        not_(get(entry, "/player_only", False)),
+        compare("gt", length(filter_(get(entry, "/personal_observations", []), "learned",
+            get(learned, "/available_by_cause", False))), const(0))))
+    available = bind([("history", history), ("open", visible), ("shown", recollections)], record(
+        unclosed=var("open"), recalled_by_current_cause=by_cause,
+        previously_presented=var("shown"), personal_recollections=firsthand,
+        settled=filter_(var("history"), "entry", not_(get(entry, "/open", False))),
+        observed_event_types=get(ctx, "/authorship_memory/observed_event_types", []),
+        open_does_not_require_disclosure=const(True), presentation_is_knowledge=const(False)))
+
+    def has(item, key):
+        return compare("in", const(key), keys(item))
+
+    basis = get(marker, "/basis", "")
+    change = get(marker, "/change_event_id", "")
+    presented = and_(
+        compare("eq", get(prior, "/viewer_id"), get(doc, "/viewer_id")),
+        has(prior, "presentation_receipt_id"),
+        or_(not_(get(prior, "/player_only")), get(doc, "/player_only")),
+        or_(compare("ne", change, get(ctx, "/cause/event_id")), get(prior, "/presented_before_cause", False)))
+    personally_learned = filter_(get(prior, "/personal_observations", []), "learned", and_(
+        compare("eq", get(learned, "/claim_id"), get(marker, "/personal_claim_id", "")),
+        or_(compare("ne", change, get(ctx, "/cause/event_id")), get(learned, "/available_by_cause", False))))
+    right_basis = branch(compare("eq", basis, const("private")), const(True),
+        and_(presented, or_(compare("eq", basis, const("presented")),
+            and_(compare("eq", basis, const("personal")), not_(get(doc, "/player_only")),
+                 not_(get(prior, "/player_only")), compare("eq", length(personally_learned), const(1))))))
+    matching = filter_(get(var("composition"), "/unclosed", []), "prior", and_(
+        compare("eq", get(prior, "/key"), get(marker, "/previous_key", "")),
+        compare("eq", get(prior, "/document_id"), get(marker, "/previous_document_id", "")),
+        compare("eq", get(prior, "/publication_id"), get(marker, "/previous_receipt_id", "")),
+        compare("ne", get(prior, "/publication_id"), change),
+        compare("in", get(prior, "/publication_id"), get(doc, "/evidence_event_ids", [])),
+        compare("in", change, get(doc, "/evidence_event_ids", [])), right_basis))
+    predecessor = branch(has(marker, "previous_document_id"), and_(
+        has(marker, "close_previous"), compare("eq", length(matching), const(1)),
+        compare("eq", has(marker, "personal_claim_id"), compare("eq", basis, const("personal")))),
+        all_(const(["previous_key", "previous_receipt_id", "change_event_id", "close_previous",
+                    "basis", "personal_claim_id"]), "absent", not_(compare("in", var("absent"), keys(marker)))))
+    own_line = filter_(get(doc, "/lines"), "line", compare("eq", get(var("line"), "/key"), get(marker, "/line_key")))
+    admitted = all_(var("documents"), "document", all_(get(doc, "/developments", []), "development", and_(
+        compare("eq", get(ctx, "/perspective"), const("world_author")),
+        compare("eq", length(own_line), const(1)),
+        all_(get(marker, "/watch", []), "trigger", and_(get(marker, "/continues", False),
+            compare("in", var("trigger"), get(var("composition"), "/observed_event_types", [])))),
+        predecessor)))
+    return {
+        "nw.development-history": function(["context"], available),
+        "nw.development-admitted": function(["context", "documents", "composition"], admitted),
+    }
+
+
 def common_functions():
     """Finite compositional reasoning over actual admitted sources and evidence.
 
@@ -380,7 +451,7 @@ def common_functions():
     """
     from noworld_native_construction import proof_functions
     from noworld_native_inquiry import inquiry_functions
-    f = {**proof_functions(), **inquiry_functions(), **course_functions(), **character_functions()}
+    f = {**proof_functions(), **inquiry_functions(), **course_functions(), **character_functions(), **development_functions()}
     f["nw.context"] = function(["context"], require(and_(
         compare("eq", get(var("context"), "/schema"), const("noworld.intelligence-context.v1")),
         compare("in", get(var("context"), "/perspective"), const(["world_author", "individual_beliefs"]))), var("context"),
@@ -580,6 +651,7 @@ def common_functions():
             compare("in", get(var("claim"), "/status"), const(["foundation", "constructed"]))),
         ambiguity=filter_(get(var("context"), "/authorship_memory/claims", []), "claim", compare("eq", get(var("claim"), "/status"), const("ambiguous"))),
         discovery=call("nw.discovery", var("context")),
+        composition=call("nw.development-history", var("context")),
         operational_inference=call("nw.operational-reason", var("context")),
         qualification=call("nw.current-inquiries", var("context")),
         actual_player_commands=get(var("context"), "/authorship_memory/command_options", {"complete": True, "options": []}),
@@ -657,6 +729,8 @@ def evaluation_functions():
         ("offers", offered),
         ("leads", require(leads, const(True), "noworld-exact-independent-discovery-basis")),
         ("literal", require(literal, const(True), "noworld-original-literal-document-required")),
+        ("composition", require(call("nw.development-admitted", ctx, get(proposal, "/authorship/documents", []),
+            get(var("analysis"), "/composition", {})), const(True), "noworld-exact-thematic-return-and-knowledge-basis")),
         ("choices", require(choices, const(True), "noworld-original-choice-must-bind-actual-authorized-command")),
     ], record(structurally_admissible=const(True), canonical_execution_performed=const(False),
         semantic_acceptance=const("requires-independent-acquired-critic"), ordered_nodes=var("nodes"), truth_conflicts=var("conflicts")))
@@ -680,9 +754,18 @@ def proposal_schema(context):
         "knowledge_witnesses": {"type": "array", "maxItems": LIMITS["graph_nodes"], "items": {"type": "object", "additionalProperties": False,
             "required": ["claim_ref", "fact_key", "subject_id", "source_event_id"], "properties": {
                 "claim_ref": token, "fact_key": token, "subject_id": token, "source_event_id": token}}}}}
+    development = {"type": "object", "additionalProperties": False,
+        "required": ["key", "line_key", "motif", "meaning", "movement", "scale", "register", "rhythm", "continues"],
+        "properties": {"key": token, "line_key": token, "motif": text, "meaning": text, "movement": text,
+            "scale": text, "register": text, "rhythm": text, "continues": {"type": "boolean"},
+            "watch": ids, "watch_subject_id": token, "subtext_claim_ref": token,
+            "previous_document_id": token, "previous_key": token, "previous_receipt_id": token,
+            "basis": {"enum": ["private", "presented", "personal"]},
+            "personal_claim_id": token, "change_event_id": token, "close_previous": {"type": "boolean"}}}
     document = {"type": "object", "additionalProperties": False, "required": ["key", "rule_id", "kind", "title", "viewer_id", "player_only", "lines"],
         "properties": {"key": token, "rule_id": token, "kind": {"enum": ["opening", "dialogue", "narration", "chronicle"]},
             "title": text, "viewer_id": token, "location_id": token, "player_only": {"type": "boolean"},
+            "developments": {"type": "array", "maxItems": LIMITS["graph_nodes"], "items": development},
             "presentation_definition_id": token, "lines": {"type": "array", "minItems": 1, "maxItems": LIMITS["graph_nodes"], "items": line}, **evidence}}
     mystery = {"type": "object", "additionalProperties": False, "required": ["key", "rule_id", "claim_ref", "mode", "paths"],
         "properties": {"key": token, "rule_id": token, "claim_ref": token, "mode": {"enum": ["objective", "ambiguous"]},
@@ -918,7 +1001,10 @@ def creative_program(responsibility, operation="propose"):
             dimensions.extend(["objective_evidence", "counterfactual_alternatives", "delayed_consequences", "decision_reconsideration"])
         if responsibility in ("literary_author", "cosmology_author", "opening_author"):
             dimensions.extend(["evidence_not_disclosure", "loss_and_replacement_lineage", "reinterpretation_not_retcon",
-                               "preserve_ambiguity", "unforced_discovery"])
+                               "preserve_ambiguity", "unforced_discovery",
+                               "thematic_change_and_cadence", "scale_and_interwoven_history",
+                               "independent_agendas", "earned_return_and_audience_memory",
+                               "subtext_without_unearned_disclosure"])
         if responsibility in CHARACTER_AUTHORS:
             dimensions.extend(["identity_lineage", "distinct_individual_history", "version_and_reference_fidelity"])
         reviewed = native_role(ctx, critic, record(

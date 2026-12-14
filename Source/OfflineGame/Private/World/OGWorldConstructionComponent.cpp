@@ -1,4 +1,6 @@
 #include "World/OGWorldConstructionComponent.h"
+#include "World/OGWorldExplorationPoint.h"
+#include "OGWorldLandmark.h"
 #include "OGWorldCatchment.h"
 #include "World/OGPackagedEcologySource.h"
 #include "World/OGEcologyHarvest.h"
@@ -57,10 +59,13 @@ void UOGWorldConstructionComponent::ClearNative()
     ++LoadGeneration;
     Preparation=EPreparation::None; MeshGroups.Reset(); NativeNodeIndices.Reset(); SupportIndices.Reset();
     NextNode=NextFrame=NextMesh=NextEcologyNode=0;
+    NextLandmarkNode=NextLandmarkReference=0;
+    NativeLandmarkNodes.Reset(); LandmarkDefinitions.Reset();
     PrimaryComponentTick.TickInterval=0.1f;
     if (Loading) { Loading->CancelHandle(); Loading.Reset(); }
     auto RetainedSource=MoveTemp(Source);
     const auto ReleasingFrames=MoveTemp(Frames); const auto ReleasingMeshes=MoveTemp(Meshes);
+    const auto ReleasingLandmarks=MoveTemp(Landmarks);
     const auto ReleasingSurfaces=MoveTemp(Surfaces);
     const auto ReleasingEcology=MoveTemp(EcologyActors);
     InstanceLocations.Reset(); PreparedInstanceTransforms.Reset(); ParentFrame.Reset(); Definition=nullptr; Snapshot={};
@@ -72,6 +77,7 @@ void UOGWorldConstructionComponent::ClearNative()
         if (auto* Owner=Part->GetOwner()) Owner->RemoveInstanceComponent(Part);
         Part->DestroyComponent();
     };
+    for (const auto& Point:ReleasingLandmarks) DestroyPart(Point.Get());
     for (const auto& Frame:ReleasingFrames) DestroyPart(Frame.Get());
     for (const auto& Pair:ReleasingEcology) if (IsValid(Pair.Value.Get())) Pair.Value->Destroy();
     for (const auto& Surface:ReleasingSurfaces) DestroyPart(Surface.Get());
@@ -99,6 +105,7 @@ void UOGWorldConstructionComponent::HandleDefinitions(int64)
 void UOGWorldConstructionComponent::HandleEvents(const TArray<FOGWorldEvent>& Events)
 {
     if (!ConstructionId.IsValid()) return;
+    if (!Events.IsEmpty()) ++InteractionGeneration;
     for (const auto& Event:Events)
     {
         // A character moving through a site, or a harvested population,
@@ -175,7 +182,9 @@ bool UOGWorldConstructionComponent::ReadCanonical(FString& Error,bool* LayoutCha
         *LayoutChanged=Actual.Nodes.Num()!=Snapshot.Nodes.Num();
         for (int32 I=0;I<Actual.Nodes.Num() && !*LayoutChanged;++I)
             *LayoutChanged=Actual.Nodes[I].LocationId!=Snapshot.Nodes[I].LocationId ||
-                Actual.Nodes[I].GroundReceipt!=Snapshot.Nodes[I].GroundReceipt;
+                Actual.Nodes[I].GroundReceipt!=Snapshot.Nodes[I].GroundReceipt ||
+                (Actual.Nodes[I].TerrainReceipt!=Snapshot.Nodes[I].TerrainReceipt &&
+                 LandmarkDefinitions.Contains(Actual.Nodes[I].Archetype) && !LandmarkDefinitions[Actual.Nodes[I].Archetype].IsEmpty());
     }
     Definition=D; Snapshot=MoveTemp(Actual); Source=MoveTemp(Retained); return true;
 }
@@ -273,6 +282,21 @@ bool UOGWorldConstructionComponent::PrepareNode(const FOGConstructedWorldNode& N
     auto* Owner=GetOwner();
     const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
     if (!Archetype) { Error=TEXT("The original geographic constituent is absent."); return false; }
+    if (!LandmarkDefinitions.Contains(Node.Archetype))
+    {
+        TArray<FOGContentId> Actions;
+        auto* Library=UOGDefinitionLibrary::Get();
+        for (const auto& Ref:Archetype->OperationalDefinitions)
+        {
+            if (Ref.System!=UOGWorldExplorationDefinition::SystemId()) continue;
+            auto* Verb=Library?Cast<UOGWorldExplorationDefinition>(Library->Resolve(Ref.System,Ref.Id)):nullptr;
+            if (!Verb || Generation!=LoadGeneration)
+            { Error=TEXT("The retained exploration dependency did not resolve."); return false; }
+            if (Verb->IsA<UOGWorldLandmarkDefinition>()) Actions.Add(Ref.Id);
+        }
+        LandmarkDefinitions.Add(Node.Archetype,MoveTemp(Actions));
+    }
+    if (!LandmarkDefinitions[Node.Archetype].IsEmpty()) NativeLandmarkNodes.Add(Frames.Num());
     if (!Archetype->Mesh.IsNull() && !Archetype->EcologyDefinitionId.IsValid())
     {
         int32 Group=INDEX_NONE;
@@ -487,13 +511,21 @@ void UOGWorldConstructionComponent::AdvancePreparation()
         }
         else if (Preparation==EPreparation::Meshes)
         {
-            if (NextMesh==Meshes.Num()) { Preparation=EPreparation::EcologyActors; continue; }
+            if (NextMesh==Meshes.Num()) { Preparation=EPreparation::Landmarks; continue; }
             auto* Mesh=Meshes[NextMesh].Get();
             if (!IsValid(Mesh)) { Fail(TEXT("A prepared geographic mesh was removed.")); return; }
             Mesh->RegisterComponent();
             if (Generation!=LoadGeneration) return;
             if (!IsValid(Mesh) || !Mesh->IsRegistered()) { Fail(TEXT("A prepared geographic mesh did not register.")); return; }
             ++NextMesh; ++Operations;
+        }
+        else if (Preparation==EPreparation::Landmarks)
+        {
+            if (NextLandmarkNode==NativeLandmarkNodes.Num()) { Preparation=EPreparation::EcologyActors; continue; }
+            const bool Prepared=PrepareLandmarkStep(Error);
+            if (Generation!=LoadGeneration) return;
+            if (!Prepared) { Fail(Error.IsEmpty()?TEXT("The physical landmark could not be prepared."):Error); return; }
+            ++Operations;
         }
         else if (Preparation==EPreparation::EcologyActors)
         {
@@ -563,6 +595,8 @@ bool UOGWorldConstructionComponent::ValidatePreparedComponents(FString& Error) c
     }
     if (EcologyCount!=EcologyActors.Num() || NativeNodeIndices.Num()!=Snapshot.Nodes.Num() ||
         SupportIndices.Num()!=Snapshot.Nodes.Num()) return false;
+    for (const auto& Point:Landmarks)
+        if (!IsValid(Point.Get()) || !OwnsLandmark(*Point.Get(),false)) return false;
     for (int32 Group=0;Group<Meshes.Num();++Group)
         if (InstanceCursors[Group]==0 || InstanceCursors[Group]!=InstanceLocations[Group].Num()) return false;
     Error.Reset(); return true;
@@ -644,6 +678,22 @@ void UOGWorldConstructionComponent::CommitPreparedConstruction(uint64 Expected)
         if (Expected!=LoadGeneration) return;
         if (!IsValid(Mesh) || !Mesh->IsRegistered())
         { Fail(TEXT("A published geographic mesh was removed by its overlap notification.")); return; }
+    }
+    // A landmark is never a placement surface. Publish its pawn overlap
+    // only after the actual source geometry and its frame are both live.
+    for (int32 I=0;I<Landmarks.Num();++I)
+    {
+        auto* Point=Landmarks[I].Get();
+        if (!IsValid(Point) || !Point->IsRegistered()) { Fail(TEXT("A native landmark was released before activation.")); return; }
+        Point->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        if (Expected!=LoadGeneration) return;
+        if (!IsValid(Point) || !Point->IsRegistered()) { Fail(TEXT("A landmark lost its admitted query volume.")); return; }
+        Point->SetGenerateOverlapEvents(true);
+        if (Expected!=LoadGeneration) return;
+        if (!IsValid(Point) || !Point->IsRegistered()) { Fail(TEXT("A landmark lost its registered contact.")); return; }
+        Point->UpdateOverlaps();
+        if (Expected!=LoadGeneration) return;
+        if (!IsValid(Point) || !Point->IsRegistered()) { Fail(TEXT("A landmark was removed during overlap notification.")); return; }
     }
 }
 void UOGWorldConstructionComponent::TickComponent(float Delta,ELevelTick TickType,FActorComponentTickFunction* Tick)
