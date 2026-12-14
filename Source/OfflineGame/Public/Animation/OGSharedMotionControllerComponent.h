@@ -10,6 +10,7 @@
 #include "OGSharedMotionControllerComponent.generated.h"
 
 class USkeletalMeshComponent;
+struct FOGSharedMotionAcquisition;
 class UAnimSequence;
 class UAnimationAsset;
 class UOGSharedReferenceAnimInstance;
@@ -467,7 +468,8 @@ private:
         TArray<TArray<FOGReferenceBoneConnection>>&, FString&,
         FName RequiredSourceClip = NAME_None,
         FName AvoidPreviousPresentation = NAME_None,
-        TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OutLeases=nullptr) const;
+        TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OutLeases=nullptr,
+        FOGSharedMotionAcquisition* Automatic=nullptr) const;
     bool StartReference(const FOGSharedMotionEntry&,
         TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe>,
         TArray<TArray<FOGReferenceBoneConnection>>&&,
@@ -501,7 +503,8 @@ private:
         TOptional<bool> RootPolicy = {}) const;
     bool PlayResolvedAction(FName Action, FName Context, bool bAuthorizedAdult,
         int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly=false,
-        const FOGSharedMotionSelection* Expected=nullptr,float ResumeSeconds=0.f);
+        const FOGSharedMotionSelection* Expected=nullptr,float ResumeSeconds=0.f,
+        FOGSharedMotionAcquisition* Automatic=nullptr);
     bool SelectPerformance(FName Action,FName Context,bool Authorized,int32 Count,FName Role,
         FName RequiredClip,bool Staged,FOGSharedMotionSelection& Out) const;
     void ListSceneSources(FName Action,FName Context,int32 Count,FName Role,

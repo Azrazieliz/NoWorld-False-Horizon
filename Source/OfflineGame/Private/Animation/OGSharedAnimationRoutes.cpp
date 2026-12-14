@@ -1,4 +1,5 @@
 #include "Animation/OGSharedAnimationRoutes.h"
+#include "Animation/OGSharedPacket.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedMotionMatching.h"
 #include "Interaction/OGInteractionParticipantComponent.h"
@@ -147,7 +148,7 @@ bool UOGSharedAnimationReceiver::ResolveMotion(FString& Error)
         if (Motion.IsValid()) { Motion->OnAuthoredContact.RemoveAll(this); Motion->OnMotionFinished.RemoveAll(this); Motion->RemoveTickPrerequisiteComponent(this); }
         CancelOwnedCombatRoutes();
         StopOwnedBody();
-        MotionMatcher.Reset(); bHasAutomaticObservation=false;
+        AutomaticWarmup.Reset(); MotionMatcher.Reset(); bHasAutomaticObservation=false;
         Motion=Actual; Actual->OnAuthoredContact.AddUniqueDynamic(this,&ThisClass::HandleContact);
         Actual->OnMotionFinished.AddUniqueDynamic(this,&ThisClass::HandleFinished); Actual->AddTickPrerequisiteComponent(this);
     }
@@ -292,7 +293,7 @@ void UOGSharedAnimationReceiver::CancelOwnedCombatRoutes()
 void UOGSharedAnimationReceiver::ReleaseDefinition_Implementation()
 {
     ++LifecycleGeneration; SetComponentTickEnabled(false); SetActive(false);
-    MotionMatcher.Reset(); bHasAutomaticObservation=false;
+    AutomaticWarmup.Reset(); MotionMatcher.Reset(); bHasAutomaticObservation=false;
     if (EntityFeed) EntityFeed->Remove(EntityFeedHandle);
     EntityFeed.Reset(); EntityFeedHandle.Reset(); PendingSystemEvents.Reset();
     for (const auto& E:Expressions) ClearExpression(E);
@@ -306,7 +307,8 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
 {
     Super::TickComponent(Delta,Tick,Function);
     const auto* D=Cast<UOGSharedAnimationRoutes>(BoundDefinition);
-    FString Error; if (!IsActive() || !D || !ResolveMotion(Error)) { Status=Error; return; }
+    FString Error; if (!IsActive() || !D || !ResolveMotion(Error))
+    { AutomaticWarmup.Reset(); MotionMatcher.Reset(); Status=Error; return; }
     const uint64 Lifecycle=LifecycleGeneration;
     TArray<FOGEntityId> Interrupted;
     for (const auto& Entry:CombatRoutes) if (!Motion->IsCombatMotionPending(Entry.Key)) Interrupted.Add(Entry.Key);
@@ -358,11 +360,17 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
         if (!PlaySystemEvent(Pending.System,Pending.Event,Pending.Request,Error)) Status=Error;
         if (!IsActive() || LifecycleGeneration!=Lifecycle || Cast<UOGSharedAnimationRoutes>(BoundDefinition)!=D) return;
     }
+    const auto PauseAutomatic=[this]
+    {
+        AutomaticWarmup.Reset();
+        if (MotionMatcher) MotionMatcher->ResetObservation();
+        bHasAutomaticObservation=false;
+    };
     if (IsGameplayBodyBusy() || (BodyIsOwned() && !bAutomaticBody))
-    { if (MotionMatcher) MotionMatcher->ResetObservation(); bHasAutomaticObservation=false; return; }
+    { PauseAutomatic(); return; }
     const auto* Actor=GetOwner();
     if (!IsValid(Actor) || !Actor->GetRootComponent() || !Actor->GetRootComponent()->IsRegistered() || !GetWorld())
-    { bHasAutomaticObservation=false; return; }
+    { PauseAutomatic(); return; }
     const auto* Character=Cast<ACharacter>(Actor);
     auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
     const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -371,10 +379,10 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
     {
         const auto* Unit=Battle->GetState().Units.FindByPredicate([&](const auto& U){return U.UnitEntityId==BoundContext.EntityId;});
         if (Battle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn || (Unit && !Unit->CanAct()))
-        { if (bAutomaticBody) StopOwnedBody(); if (MotionMatcher) MotionMatcher->ResetObservation(); bHasAutomaticObservation=false; return; }
+        { if (bAutomaticBody) StopOwnedBody(); PauseAutomatic(); return; }
     }
     const FVector Location=Actor->GetActorLocation(); const double Now=GetWorld()->GetTimeSeconds();
-    if (!Location.IsFinite() || !FMath::IsFinite(Now)) { bHasAutomaticObservation=false; return; }
+    if (!Location.IsFinite() || !FMath::IsFinite(Now)) { PauseAutomatic(); return; }
     FVector Velocity=FVector::ZeroVector;
     const auto* Movement=Character?Character->GetCharacterMovement():nullptr;
     const bool Observed=bHasAutomaticObservation && Now>PreviousAutomaticTime;
@@ -404,8 +412,16 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
     E.VerticalSpeed=Velocity.Z;
     if (!FMath::IsFinite(E.Speed) || !FMath::IsFinite(E.VerticalSpeed)) return;
     int32 Route=INDEX_NONE;
-    if (!D->SelectAutomatic(E,Route,Error)) { Status=Error; return; }
-    if (Route==INDEX_NONE) { if (bAutomaticBody) StopOwnedBody(); MotionMatcher.Reset(); return; }
+    if (!D->SelectAutomatic(E,Route,Error)) { PauseAutomatic(); Status=Error; return; }
+    if (Route==INDEX_NONE) { if (bAutomaticBody) StopOwnedBody(); AutomaticWarmup.Reset(); MotionMatcher.Reset(); return; }
+    if (AutomaticWarmup && AutomaticWarmup->Route!=Route) AutomaticWarmup.Reset();
+    // A previous visual loop may bridge a read; authority to keep moving the
+    // actor may not. Stop the old root at the actual rule transition.
+    if (bAutomaticBody && BodyIsOwned() && BodyRoute!=Route && Motion->bApplyingRootMotion)
+    {
+        StopOwnedBody();
+        if (!IsActive() || LifecycleGeneration!=Lifecycle || !Motion.IsValid() || IsGameplayBodyBusy()) return;
+    }
     const auto& R=D->Routes[Route];
     FString MatchingStatus;
     if (R.MotionMatchingDefinitionId.IsValid())
@@ -420,13 +436,52 @@ void UOGSharedAnimationReceiver::TickComponent(float Delta,ELevelTick Tick,FActo
         { if (Started && RequestedMotion.IsValid()) RequestedMotion->StopOwnedPresentationAction(StartedGeneration); return; }
         Status=MatchingStatus;
         if (Started)
-        { BodyRoute=Route; BodyRequest=FOGEntityId(); BodyGeneration=StartedGeneration; bAutomaticBody=true; return; }
+        { AutomaticWarmup.Reset(); BodyRoute=Route; BodyRequest=FOGEntityId(); BodyGeneration=StartedGeneration; bAutomaticBody=true; return; }
     }
     else MotionMatcher.Reset();
-    if (BodyIsOwned() && BodyRoute==Route) return;
-    if (Motion->CanPlayAction(R.Action,R.Context,false,1,NAME_None) && Motion->PlayAction(R.Action,R.Context,false,1,NAME_None))
-    { BodyRoute=Route; BodyRequest=FOGEntityId(); BodyGeneration=Motion->GetPlaybackGeneration(); bAutomaticBody=true; Status=MatchingStatus; }
-    else Status=TEXT("Automatic source motion is not available for the connected rig.");
+    if (BodyIsOwned() && BodyRoute==Route) { AutomaticWarmup.Reset(); return; }
+    if (!Motion.IsValid() || (AutomaticWarmup && AutomaticWarmup->StillOwned)) return;
+    const auto Requested=Motion;
+    const auto Revision=FOGSharedReferenceLibrary::GetSourceRevision(Motion->GetMotionHost());
+    if (!IsActive() || LifecycleGeneration!=Lifecycle || Motion!=Requested || !Requested.IsValid()) return;
+    if (!AutomaticWarmup || AutomaticWarmup->SourceRevision!=Revision ||
+        AutomaticWarmup->NativeRigRevision!=Motion->GetNativeRigRevision() ||
+        AutomaticWarmup->Outfit!=Motion->OutfitProfile || AutomaticWarmup->Capabilities!=Motion->Capabilities)
+    {
+        AutomaticWarmup=MakeShared<FOGSharedMotionAcquisition>();
+        AutomaticWarmup->Route=Route;
+        AutomaticWarmup->SourceRevision=Revision;
+        AutomaticWarmup->NativeRigRevision=Motion->GetNativeRigRevision();
+        AutomaticWarmup->Outfit=Motion->OutfitProfile;
+        AutomaticWarmup->Capabilities=Motion->Capabilities;
+    }
+    const auto Warm=AutomaticWarmup;
+    const uint64 Before=Motion->GetPlaybackGeneration();
+    Warm->StillOwned=[this,Lifecycle,Requested,D,Before,Expected=Warm.Get()]()
+    {
+        return IsActive() && LifecycleGeneration==Lifecycle && AutomaticWarmup.Get()==Expected &&
+            Cast<UOGSharedAnimationRoutes>(BoundDefinition)==D && Motion==Requested && Requested.IsValid() && IsValid(GetOwner()) &&
+            Requested->GetPlaybackGeneration()==Before && Requested->GetNativeRigRevision()==Expected->NativeRigRevision &&
+            Requested->OutfitProfile==Expected->Outfit && Requested->Capabilities==Expected->Capabilities &&
+            !IsGameplayBodyBusy() && (!BodyIsOwned() || bAutomaticBody);
+    };
+    const bool Started=Motion->PlayResolvedAction(R.Action,R.Context,false,1,NAME_None,NAME_None,false,nullptr,0.f,Warm.Get());
+    Warm->StillOwned=nullptr;
+    if (!IsActive() || LifecycleGeneration!=Lifecycle || Motion!=Requested || AutomaticWarmup!=Warm || !Requested.IsValid())
+    {
+        // The controller refuses an interrupted start. Only stop a generation
+        // that this call actually acquired, never a later gameplay action.
+        if (Started && Requested.IsValid() && Requested->GetPlaybackGeneration()==Before+1)
+            Requested->StopOwnedPresentationAction(Before+1);
+        return;
+    }
+    if (Started)
+    {
+        AutomaticWarmup.Reset(); BodyRoute=Route; BodyRequest=FOGEntityId();
+        BodyGeneration=Motion->GetPlaybackGeneration(); bAutomaticBody=true; Status=MatchingStatus;
+    }
+    else Status=Warm->bWaiting?TEXT("Preparing the original movement for this body."):
+        TEXT("Automatic source motion is not available for the connected rig.");
 }
 
 void UOGSharedAnimationReceiver::EndPlay(const EEndPlayReason::Type Reason)

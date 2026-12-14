@@ -10,6 +10,7 @@ class UOGSharedMotionControllerComponent;
 struct FOGResolvedCombatAction;
 class FOGTurnBattle;
 class FOGSharedMotionMatcher;
+struct FOGSharedMotionAcquisition;
 UENUM(BlueprintType)
 enum class EOGSharedAnimationKind : uint8 { Body, Expression };
 UENUM(BlueprintType)
@@ -96,6 +97,7 @@ protected:
 private:
     TWeakObjectPtr<UOGSharedMotionControllerComponent> Motion;
     TSharedPtr<FOGSharedMotionMatcher> MotionMatcher;
+    TSharedPtr<FOGSharedMotionAcquisition> AutomaticWarmup;
     /** Non-Character actors use their observed native root displacement, not
      * an invented CharacterMovementComponent or assumed ground contact. */
     FVector PreviousAutomaticLocation=FVector::ZeroVector;

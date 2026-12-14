@@ -1,14 +1,20 @@
 #include "Animation/OGSharedReferenceMotion.h"
 #include "Animation/OGSharedPacket.h"
 #include "Content/OGDefinitionLibrary.h"
+#include "Runtime/OGGameCoreSubsystem.h"
 
+#include "Async/Async.h"
+#include "Async/AsyncFileHandle.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "Engine/SkeletalMesh.h"
 #include "Animation/Skeleton.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Dom/JsonObject.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformMemory.h"
+#include "HAL/PlatformMisc.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
@@ -50,6 +56,8 @@ struct FReferenceRegistry
     TArray<FOGSharedMotionEntry> Routes;
     TMap<FName, TSet<FName>> Aliases;
     TMap<FName, FCachedReference> Cache;
+    TMap<FName,TWeakPtr<FOGSharedReferenceStream>> Streams;
+    uint64 ColdFrame=MAX_uint64;
     // Workers completing after withdrawal still own their native bytes. Weak
     // accounting survives source revision changes without extending a lease.
     TArray<TWeakPtr<const FOriginalWorkingSet,ESPMode::ThreadSafe>> Staging;
@@ -281,7 +289,7 @@ struct FReferenceRegistry
         {
             if (bAttempted || bLoaded) ++SourceRevision;
             bAttempted=false; bLoaded=false;
-            Paths.Reset(); Deliveries.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset(); Calibration.Reset();
+            Paths.Reset(); Deliveries.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset(); Streams.Reset(); Calibration.Reset();
             return;
         }
         auto* Definitions=UOGDefinitionLibrary::Get();
@@ -292,7 +300,7 @@ struct FReferenceRegistry
         bAttempted=true; DefinitionOwner=Definitions; DefinitionRevision=Revision;
         // Never keep a withdrawn declaration or a decoded same-path older revision.
         // Playing clips retain their own shared pointer and live closure.
-        bLoaded=false; Paths.Reset(); Deliveries.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset();
+        bLoaded=false; Paths.Reset(); Deliveries.Reset(); ClipOwners.Reset(); Routes.Reset(); Aliases.Reset(); Cache.Reset(); Streams.Reset();
         if (!FFileHelper::LoadFileToString(Base,*BaseFile)) return;
         if (!UOGDefinitionLibrary::LoadCatalog(TEXT("source_motion"),Base,Text,Error))
         { UE_LOG(LogTemp,Error,TEXT("Original source catalog could not compose: %s"),*Error); return; }
@@ -364,6 +372,11 @@ struct FAdmittedOriginal
         const int64 Length=File?File->Size():0;
         if (Length<17 || !File->Read(Header,16))
             return Fail(Error,TEXT("Cannot read the installed original performance header."));
+        return Reserve(Header,Length,Error);
+    }
+    bool Reserve(const uint8 (&Header)[16],int64 Length,FString& Error,bool* Wait=nullptr)
+    {
+        if (Wait) *Wait=false;
         int64 Required=0;
         if (!Packet.Measure(Header,Length,Required,Error)) return false;
         // Leave headroom for rendering, world streaming and the running
@@ -375,7 +388,10 @@ struct FAdmittedOriginal
         {
             FOGSharedReferenceLibrary::TrimCache(0);
             if (Required+Reserved>Headroom())
+            {
+                if (Wait && Reserved>0 && Required<=Headroom()) *Wait=true;
                 return Fail(Error,TEXT("Insufficient current physical memory for the measured original performance."));
+            }
         }
         Working=MakeShared<FOriginalWorkingSet,ESPMode::ThreadSafe>(Required);
         R.Staging.Emplace(Working);
@@ -384,7 +400,7 @@ struct FAdmittedOriginal
         Cursor=16;
         return true;
     }
-    bool Read(int32 Allowance,FString& Error)
+    bool Read(int32 Allowance,FString& Error,bool Verify=true)
     {
         const int32 Count=FMath::Min(Allowance,Bytes.Num()-Cursor);
         if (!File || Count<=0 || !File->Read(Bytes.GetData()+Cursor,Count))
@@ -393,7 +409,7 @@ struct FAdmittedOriginal
         if (Cursor==Bytes.Num())
         {
             File.Reset();
-            return Packet.CheckTransport(Bytes,Error);
+            return !Verify || Packet.CheckTransport(Bytes,Error);
         }
         return true;
     }
@@ -465,6 +481,178 @@ bool UniformScale(const FVector& Scale)
     return FMath::IsNearlyEqual(Scale.X,Scale.Y,KINDA_SMALL_NUMBER) &&
         FMath::IsNearlyEqual(Scale.X,Scale.Z,KINDA_SMALL_NUMBER);
 }
+}
+
+// The ticket is owned only by live native consumers. The registry stores a
+// weak reference, so changing route, rig, Version or World cancels an orphan.
+// File I/O is finished before releasing the package. Decode uses only values.
+struct FOGSharedReferenceStream
+{
+    enum class EPhase : uint8 { New, Size, Header, Reserve, Body, Segmented, Decode, Done };
+    struct FDecoded { FOriginalClipPtr Clip; FString Error; };
+    FAdmittedOriginal Source;
+    TUniquePtr<IAsyncReadFileHandle> File;
+    TUniquePtr<IAsyncReadRequest> Request;
+    TSharedPtr<FThreadSafeBool,ESPMode::ThreadSafe> Cancellation=MakeShared<FThreadSafeBool,ESPMode::ThreadSafe>(false);
+    TFuture<FDecoded> Worker;
+    EPhase Phase=EPhase::New;
+    EAsyncIOPriorityAndFlags Priority=AIOP_BelowNormal;
+    uint8 Header[16]{};
+    int64 Length=0;
+    bool bPumping=false;
+    FOriginalClipPtr Result;
+    FString Failure;
+
+    ~FOGSharedReferenceStream()
+    {
+        *Cancellation=true;
+        // IAsyncReadRequest cannot be destroyed or its user buffer released
+        // until completion, even after Cancel(). Never wait on CPU decoding.
+        if (Request && !Request->PollCompletion())
+        {
+            Request->Cancel();
+            while (!Request->PollCompletion()) Request->WaitCompletion(0.f);
+        }
+        Request.Reset();
+        File.Reset();
+    }
+
+    EOGOriginalPreparation Stop(const FString& Why,FString& Error)
+    {
+        Failure=Why.IsEmpty()?TEXT("The original performance could not be prepared."):Why;
+        Error=Failure; Phase=EPhase::Done;
+        return EOGOriginalPreparation::Unavailable;
+    }
+
+    EOGOriginalPreparation Advance(FOGOptionalPackageHost* Host,FString& Error)
+    {
+        constexpr auto Wait=EOGOriginalPreparation::Waiting;
+        if (bPumping) return Wait;
+        TGuardValue<bool> Guard(bPumping,true);
+        if (!Source.Current(Host,Error)) return Stop(Error,Error);
+        if (Phase==EPhase::Done)
+        {
+            Error=Failure;
+            return Result?EOGOriginalPreparation::Resident:EOGOriginalPreparation::Unavailable;
+        }
+        if (Phase==EPhase::New)
+        {
+            File.Reset(FPlatformFileManager::Get().GetPlatformFile().OpenAsyncRead(*Source.Path,false));
+            if (File) Request.Reset(File->SizeRequest(nullptr));
+            if (Request) { Phase=EPhase::Size; return Wait; }
+            // Platform adapters without asynchronous file handles retain the
+            // same admission but read at most one transport page per update.
+            File.Reset();
+            if (!Source.Open(Error)) return Stop(Error,Error);
+            Phase=EPhase::Segmented; return Wait;
+        }
+        if (Request && !Request->PollCompletion()) return Wait;
+        if (Phase==EPhase::Size)
+        {
+            Length=Request->GetSizeResults(); Request.Reset();
+            if (Length<17 || Length>MAX_int32 || (Source.Packet.HasDelivery() && Length!=Source.Packet.PacketBytes))
+                return Stop(TEXT("The installed motion size is missing or differs from its manifest."),Error);
+            Request.Reset(File->ReadRequest(0,16,Priority,nullptr,Header));
+            if (!Request) return Stop(TEXT("Could not request the original packet header."),Error);
+            Phase=EPhase::Header; return Wait;
+        }
+        if (Phase==EPhase::Header)
+        {
+            uint8* Data=Request->GetReadResults(); Request.Reset();
+            if (Data!=Header) return Stop(TEXT("The original packet header read was interrupted."),Error);
+            Phase=EPhase::Reserve;
+        }
+        if (Phase==EPhase::Reserve)
+        {
+            bool bDeferred=false;
+            if (!Source.Reserve(Header,Length,Error,&bDeferred))
+                return bDeferred?Wait:Stop(Error,Error);
+            Request.Reset(File->ReadRequest(16,Length-16,Priority,nullptr,Source.Bytes.GetData()+16));
+            if (!Request) return Stop(TEXT("Could not request the measured original performance."),Error);
+            Phase=EPhase::Body; return Wait;
+        }
+        if (Phase==EPhase::Decode)
+        {
+            if (!Worker.IsReady()) return Wait;
+            auto Decoded=Worker.Get();
+            if (!Decoded.Clip) return Stop(Decoded.Error,Error);
+            Result=Source.Publish(MoveTemp(Decoded.Clip),Host,Error);
+            Source.Working.Reset();
+            if (!Result) return Stop(Error,Error);
+            Phase=EPhase::Done;
+            return EOGOriginalPreparation::Resident;
+        }
+        if (Phase==EPhase::Body)
+        {
+            uint8* Data=Request->GetReadResults(); Request.Reset(); File.Reset();
+            if (Data!=Source.Bytes.GetData()+16) return Stop(TEXT("The original motion transport read was interrupted."),Error);
+        }
+        else if (Phase==EPhase::Segmented)
+        {
+            const int32 Page=Priority==AIOP_Low?64*1024:256*1024;
+            if (!Source.Read(Page,Error,false)) return Stop(Error,Error);
+            if (Source.Cursor<Source.Bytes.Num()) return Wait;
+        }
+        else return Stop(TEXT("The original motion request lost its file state."),Error);
+        auto Verify=Source.Packet.MakeVerifier();
+        Worker=Async(EAsyncExecution::ThreadPool,
+            [Data=MoveTemp(Source.Bytes),Verify=MoveTemp(Verify),Cancel=Cancellation,Reservation=Source.Working]() mutable
+            {
+                FDecoded Decoded;
+                if (Reservation && !*Cancel && Verify(Data,Decoded.Error,Cancel.Get()) && !*Cancel)
+                    Decoded.Clip=FOGSharedPacket::Decode(Data,Decoded.Error,Cancel.Get());
+                return Decoded;
+            });
+        Phase=EPhase::Decode;
+        return Wait;
+    }
+};
+
+EOGOriginalPreparation FOGSharedPacket::Prepare(FName Key,FOGOptionalPackageHost* Host,UWorld* World,
+    TSharedPtr<FOGSharedReferenceStream>& Ticket,FString& Error)
+{
+    Error.Reset();
+    if (!IsInGameThread() || !IsValid(World) || Key.IsNone())
+    { Error=TEXT("Original performance preparation requires a live native World."); return EOGOriginalPreparation::Unavailable; }
+    auto& R=Registry(); R.Ensure(Host);
+    if (Ticket && (Ticket->Source.Id!=Key || Ticket->Source.Revision!=R.SourceRevision)) Ticket.Reset();
+    if (auto* Item=R.Cache.Find(Key))
+    {
+        Item->Used=++R.Clock;
+        // This is availability only. FindReference must still acquire the
+        // current exact route and packet leases and map the requested rig.
+        Ticket.Reset();
+        return EOGOriginalPreparation::Resident;
+    }
+    if (!Ticket) Ticket=R.Streams.FindRef(Key).Pin();
+    if (!Ticket)
+    {
+        if (R.ColdFrame==GFrameCounter) return EOGOriginalPreparation::Waiting;
+        auto* Game=World->GetGameInstance();
+        auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        const auto Budget=Core?Core->GetPerformanceTelemetry():FOGPerformanceTelemetrySnapshot();
+        const double FrameMs=1000./FMath::Max(1,Budget.TargetFps);
+        const bool Thermal=Budget.Profile==EOGPerformanceProfile::Thermal30;
+        const bool Busy=Thermal || Budget.LastFrameMs>FrameMs*2 || Budget.AverageFrameMs>FrameMs;
+        const int32 Slots=Busy?1:FMath::Max(1,FPlatformMisc::NumberOfCores()/4);
+        for (auto It=R.Streams.CreateIterator();It;++It)
+            if (!It.Value().IsValid()) It.RemoveCurrent();
+        if (R.Streams.Num()>=Slots) return EOGOriginalPreparation::Waiting;
+        R.ColdFrame=GFrameCounter;
+        const auto New=MakeShared<FOGSharedReferenceStream>();
+        if (!New->Source.Bind(Key,Host,true,Error)) return EOGOriginalPreparation::Unavailable;
+        New->Priority=Busy?AIOP_Low:AIOP_BelowNormal;
+        Ticket=New;
+        R.Streams.Add(Key,TWeakPtr<FOGSharedReferenceStream>(Ticket));
+    }
+    const auto Current=Ticket;
+    const auto Status=Current->Advance(Host,Error);
+    if (Status!=EOGOriginalPreparation::Waiting)
+    {
+        if (R.Streams.FindRef(Key).Pin()==Current) R.Streams.Remove(Key);
+        if (Status==EOGOriginalPreparation::Unavailable) Ticket.Reset();
+    }
+    return Status;
 }
 
 bool FOGSharedReferenceLibrary::DecodeCalibration(const FString& Json,const FString& ExpectedSource,

@@ -1,4 +1,5 @@
 #include "Animation/OGSharedMotionControllerComponent.h"
+#include "Animation/OGSharedPacket.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Animation/OGSharedPoseAdaptation.h"
 #include "Misc/SecureHash.h"
@@ -959,8 +960,15 @@ bool UOGSharedMotionControllerComponent::PlayAction(
 bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     FName GameplayAction, FName Context, bool bAdultContextAuthorized,
     int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly,
-    const FOGSharedMotionSelection* Expected,float ResumeSeconds)
+    const FOGSharedMotionSelection* Expected,float ResumeSeconds,FOGSharedMotionAcquisition* Automatic)
 {
+    if (Automatic)
+    {
+        Automatic->bWaiting=false;
+        if (RigProfile.IsNone() || GameplayAction.IsNone() || Context.IsNone() || RegisteredParts.IsEmpty() ||
+            ParticipantCount!=1 || !ParticipantRole.IsNone() || Expected || !Automatic->StillOwned ||
+            !Automatic->StillOwned()) return false;
+    }
     if (bAppearanceRetired || bRetiringPlayback || !FMath::IsFinite(ResumeSeconds) || ResumeSeconds<0 ||
         (ResumeSeconds>0 && (!Expected || bPermitAuthoritativeRootMotion)) ||
         (Expected && (!Expected->IsSet() || RequiredSourceClip!=Expected->Clip ||
@@ -976,8 +984,9 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
         ? LastPresentationSourceByAction.FindRef(GameplayAction) : NAME_None;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> ReferenceLeases;
     if (FindReference(GameplayAction, Context, ParticipantCount, ParticipantRole,
-        Shared, Source, Mapping, SharedError, RequiredSourceClip, AvoidPreviousPresentation,&ReferenceLeases))
+        Shared, Source, Mapping, SharedError, RequiredSourceClip, AvoidPreviousPresentation,&ReferenceLeases,Automatic))
     {
+        if (Automatic && !Automatic->StillOwned()) return false;
         if ((bContinuityOnly && !IsPortablePresentation(Shared)) ||
             (Expected && (!Source || !(FOGSharedMotionSelection::Reference(Shared,*Source)==Retained)))) return false;
         FMatchedStart Resume; Resume.Resume=ResumeSeconds;
@@ -987,6 +996,9 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
             LastPresentationSourceByAction.Add(GameplayAction,Shared.SourceClipId);
         return bStarted;
     }
+    // A cold original is not an absent original. Never pick a different
+    // lower-priority source merely because a real file is still in flight.
+    if (Automatic && (Automatic->bWaiting || !Automatic->StillOwned())) return false;
     TArray<UAnimSequence*> Sequences;
     TArray<FOGSharedMotionEntry> Entries;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> CandidateLeases;
@@ -1000,7 +1012,8 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
         return false;
     }
 
-    if (bAppearanceRetired || Entries.IsEmpty() || (bContinuityOnly && Entries.ContainsByPredicate([](const auto& Entry){return !IsPortablePresentation(Entry);}))) return false;
+    if ((Automatic && !Automatic->StillOwned()) || bAppearanceRetired || Entries.IsEmpty() ||
+        (bContinuityOnly && Entries.ContainsByPredicate([](const auto& Entry){return !IsPortablePresentation(Entry);}))) return false;
     if (Expected && !(FOGSharedMotionSelection::Cooked(Entries,Sequences)==Retained)) return false;
     const bool UseSingleLeader=bUseIdenticalTopologyLeaderPose && RigDrivers.Num()==1;
     if (UseSingleLeader)
@@ -1317,7 +1330,7 @@ bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Contex
     FOGSharedMotionEntry& OutEntry,TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe>& OutClip,
     TArray<TArray<FOGReferenceBoneConnection>>& OutMapping,FString& Error,
     FName RequiredSourceClip,FName AvoidPreviousPresentation,
-    TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OutLeases) const
+    TArray<TUniquePtr<FOGDefinitionConsumerLease>>* OutLeases,FOGSharedMotionAcquisition* Automatic) const
 {
     OutClip.Reset(); OutMapping.Reset();
     if (OutLeases) OutLeases->Reset();
@@ -1325,6 +1338,22 @@ bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Contex
     const auto* Explicit=ResolveExplicitLibrary(ExplicitLease);
     const auto Choices=FOGSharedReferenceLibrary::Find(
         Action,Context,RigProfile,AnatomyProfile,Capabilities,Count,Role,GetMotionHost());
+    const FName Pin=RequiredSourceClip.IsNone()?NAME_None:FOGSharedReferenceLibrary::CanonicalId(RequiredSourceClip,GetMotionHost());
+    if (!RequiredSourceClip.IsNone() && Pin.IsNone()) return false;
+    bool bDeclaredAction=false;
+    TSet<FName> DeclaredClips;
+    if (!SharedLibrary.IsNull())
+    {
+        if (!Explicit) return false;
+        for (const auto& Choice:Explicit->Motions)
+            if (Choice.GameplayAction==Action && Choice.CompatibleRigProfile==RigProfile &&
+                (Choice.GameplayContext.IsNone() || Choice.GameplayContext==Context) &&
+                Choice.RequiredParticipants==Count && (Count==1 ? Choice.SceneRole.IsNone() : Choice.SceneRole==Role))
+            {
+                bDeclaredAction=true;
+                DeclaredClips.Add(FOGSharedReferenceLibrary::CanonicalId(Choice.SourceClipId,GetMotionHost()));
+            }
+    }
     // Source-authentic presentation variation is best-effort and scoped to
     // the top authored priority. Failed alternate meshes/clip loads fall back
     // to the original complete ordering, without affecting pinned combat.
@@ -1338,27 +1367,18 @@ bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Contex
             (Entry.Priority!=Choices[0].Priority ||
              Entry.SourceClipId==AvoidPreviousPresentation))
             continue;
-        if (!RequiredSourceClip.IsNone() &&
-            FOGSharedReferenceLibrary::CanonicalId(RequiredSourceClip,GetMotionHost())!=Entry.SourceClipId) continue;
+        if (!Pin.IsNone() && Pin!=Entry.SourceClipId) continue;
         if (Entry.bUsesRootMotion || (!Entry.ContactNotify.IsNone() && Entry.ContactSeconds<0)) continue; // Existing collision-authorized native root path remains authoritative.
-        if (!SharedLibrary.IsNull())
+        // An existing local semantic override remains authoritative.
+        if (bDeclaredAction && !DeclaredClips.Contains(Entry.SourceClipId)) continue;
+        if (Automatic)
         {
-            if (!Explicit) continue;
-            bool Declared=false,DeclaresAction=false;
-            for (const auto& Choice:Explicit->Motions)
-                if (Choice.GameplayAction==Action &&
-                    Choice.CompatibleRigProfile==RigProfile &&
-                    (Choice.GameplayContext.IsNone() || Choice.GameplayContext==Context) &&
-                    Choice.RequiredParticipants==Count &&
-                    (Count==1 ? Choice.SceneRole.IsNone() : Choice.SceneRole==Role))
-                {
-                    DeclaresAction=true;
-                    if (FOGSharedReferenceLibrary::CanonicalId(Choice.SourceClipId,GetMotionHost())==Entry.SourceClipId)
-                    { Declared=true; break; }
-                }
-            // Preserve an existing local semantic override. New globally installed
-            // source semantics require no per-character copy or whitelist entry.
-            if (DeclaresAction && !Declared) continue;
+            if (Automatic->Unsupported.Contains(Entry.SourceClipId)) continue;
+            const auto Prepared=FOGSharedPacket::Prepare(Entry.SourceClipId,GetMotionHost(),GetWorld(),Automatic->Stream,Error);
+            if (!Automatic->StillOwned() || Prepared==EOGOriginalPreparation::Waiting)
+            { Automatic->bWaiting=true; return false; }
+            if (Prepared!=EOGOriginalPreparation::Resident)
+            { Automatic->Unsupported.Add(Entry.SourceClipId); continue; }
         }
         auto RouteLease=FOGDefinitionConsumerLease::ForCatalogSource(GetMotionHost(),Entry.SourceCatalogOwner,Error);
         if (!RouteLease) continue;
@@ -1369,6 +1389,7 @@ bool UOGSharedMotionControllerComponent::FindReference(FName Action,FName Contex
             if (OutLeases) { OutLeases->Add(MoveTemp(RouteLease)); OutLeases->Add(MoveTemp(ClipLease)); }
             OutEntry=Entry; OutClip=MoveTemp(Clip); return true;
         }
+        if (Automatic) Automatic->Unsupported.Add(Entry.SourceClipId);
     }
     return false;
 }

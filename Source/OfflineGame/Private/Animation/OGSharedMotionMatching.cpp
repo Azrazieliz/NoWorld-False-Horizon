@@ -1,4 +1,5 @@
 #include "Animation/OGSharedMotionMatching.h"
+#include "Animation/OGSharedPacket.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
@@ -40,6 +41,7 @@ struct FOGSharedMotionMatcher::FState
     TArray<FOGSharedMotionSearchSource> Sources;
     TArray<FOGSharedMotionEntry> Entries;
     TSharedPtr<FIndexJob,ESPMode::ThreadSafe> Job;
+    TSharedPtr<FOGSharedReferenceStream> Stream;
     TUniquePtr<FOGSharedMotionSearchIndex> Index;
     int32 NextCandidate=0,PartIndex=INDEX_NONE;
     uint64 SourceRevision=0,NativeRigRevision=0;
@@ -55,7 +57,7 @@ struct FOGSharedMotionMatcher::FState
 FOGSharedMotionMatcher::FOGSharedMotionMatcher()=default;
 FOGSharedMotionMatcher::~FOGSharedMotionMatcher()=default;
 void FOGSharedMotionMatcher::ResetObservation()
-{ if (State) { State->PreviousPose.Reset(); State->ObservedAt=0; State->bHasVelocityObservation=false; } }
+{ if (State) { State->Stream.Reset(); State->PreviousPose.Reset(); State->ObservedAt=0; State->bHasVelocityObservation=false; } }
 
 bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,const FOGContentId& DefinitionId,
     FName Action,FName Context,bool OwnsCurrent,bool& Started,uint64& StartedGeneration,FString& Status)
@@ -133,7 +135,13 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
         FOGSharedMotionEntry Entry; TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe> Clip;
         TArray<TArray<FOGReferenceBoneConnection>> Mappings; TArray<TUniquePtr<FOGDefinitionConsumerLease>> Leases;
         FString Error;
-        if (Motion.FindReference(Action,Context,1,NAME_None,Entry,Clip,Mappings,Error,S.Candidates[S.NextCandidate],NAME_None,&Leases) &&
+        const auto Ready=FOGSharedPacket::Prepare(S.Candidates[S.NextCandidate],Host,Motion.GetWorld(),S.Stream,Error);
+        if (Ready==EOGOriginalPreparation::Waiting)
+        { Status=TEXT("Loading the original movement samples for pose matching."); return true; }
+        if (State!=CurrentState || S.SourceRevision!=FOGSharedReferenceLibrary::GetSourceRevision(Host) ||
+            S.NativeRigRevision!=Motion.GetNativeRigRevision()) { State.Reset(); return false; }
+        if (Ready==EOGOriginalPreparation::Resident &&
+            Motion.FindReference(Action,Context,1,NAME_None,Entry,Clip,Mappings,Error,S.Candidates[S.NextCandidate],NAME_None,&Leases) &&
             Clip && Clip->Duration>0 && Clip->Rate>0 && Mappings.IsValidIndex(S.PartIndex) &&
             Mappings[S.PartIndex].ContainsByPredicate([](const auto& C){return !C.bExcluded;}) && !Entry.bUsesRootMotion &&
             !Entry.bContainsMatureContent && Entry.AuthoredSceneId.IsNone() && Entry.ContactSeconds<0 && Entry.ContactNotify.IsNone() && !Entry.bNaturalCompletionContact)
@@ -143,7 +151,8 @@ bool FOGSharedMotionMatcher::Update(UOGSharedMotionControllerComponent& Motion,c
             S.Sources.Add(MoveTemp(Source)); S.Entries.Add(MoveTemp(Entry));
             for (auto& Lease:Leases) S.SourceLeases.Add(MoveTemp(Lease));
         }
-        ++S.NextCandidate; Status=TEXT("Preparing matching from the installed original performances."); return true;
+        S.Stream.Reset(); ++S.NextCandidate;
+        Status=TEXT("Preparing matching from the installed original performances."); return true;
     }
     if (!S.Index)
     {

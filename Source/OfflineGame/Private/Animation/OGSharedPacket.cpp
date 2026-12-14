@@ -109,17 +109,40 @@ bool FOGSharedPacket::Measure(const uint8* Header,int64 FileBytes,int64& Working
 
 bool FOGSharedPacket::CheckTransport(TConstArrayView<uint8> Bytes,FString& Error) const
 {
-    int64 Working=0;
-    if (!Measure(Bytes.GetData(),Bytes.Num(),Working,Error)) return false;
-    if (!HasDelivery()) return true;
-    auto Context=IPlatformCrypto::Get().CreateContext();
-    if (!Context) { Error=TEXT("The native motion digest provider is unavailable."); return false; }
-    auto Hash=Context->CreateSHA256Hasher(); uint8 Digest[32];
-    if (Hash.Init()!=EPlatformCryptoResult::Success || Hash.Update(Bytes)!=EPlatformCryptoResult::Success ||
-        Hash.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success ||
-        !BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).Equals(PacketDigest,ESearchCase::IgnoreCase))
-    { Error=TEXT("The installed packet differs from the original measured delivery."); return false; }
-    return true;
+    return MakeVerifier()(Bytes,Error,nullptr);
+}
+
+FOGSharedPacket::FVerifier FOGSharedPacket::MakeVerifier() const
+{
+    // Resolve modules on the game thread. The verifier then has exclusive
+    // ownership of its context, with no host or UObject on the decode worker.
+    if (!HasDelivery()) return [Descriptor=*this](TConstArrayView<uint8> Bytes,FString& Error,const FThreadSafeBool*)
+    {
+        int64 Working=0;
+        return Descriptor.Measure(Bytes.GetData(),Bytes.Num(),Working,Error);
+    };
+    return [Descriptor=*this,Context=IPlatformCrypto::Get().CreateContext()](
+        TConstArrayView<uint8> Bytes,FString& Error,const FThreadSafeBool* Cancel) mutable
+    {
+        int64 Working=0;
+        if (!Descriptor.Measure(Bytes.GetData(),Bytes.Num(),Working,Error)) return false;
+        if (!Context) { Error=TEXT("The native motion digest provider is unavailable."); return false; }
+        auto Hash=Context->CreateSHA256Hasher(); uint8 Digest[32];
+        if (Hash.Init()!=EPlatformCryptoResult::Success)
+        { Error=TEXT("The native motion digest could not be initialized."); return false; }
+        for (int32 At=0;At<Bytes.Num();)
+        {
+            if (Cancel && *Cancel) return false;
+            const int32 Count=FMath::Min(256*1024,Bytes.Num()-At);
+            if (Hash.Update(MakeArrayView(Bytes.GetData()+At,Count))!=EPlatformCryptoResult::Success)
+            { Error=TEXT("Could not verify the full original motion delivery."); return false; }
+            At+=Count;
+        }
+        if (Hash.Finalize(MakeArrayView(Digest))!=EPlatformCryptoResult::Success ||
+            !BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).Equals(Descriptor.PacketDigest,ESearchCase::IgnoreCase))
+        { Error=TEXT("The installed packet differs from the original measured delivery."); return false; }
+        return true;
+    };
 }
 
 bool FOGSharedPacket::CheckDecoded(const FOGReferenceMotionClip& Clip,FString& Error) const
