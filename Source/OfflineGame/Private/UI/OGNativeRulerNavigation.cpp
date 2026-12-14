@@ -282,6 +282,7 @@ void UOGGate12NativeRulerWidget::NavigateBack()
         }
         if (RecordsSection==4)
         {
+            if (ContentMove) { InvokeAction(TEXT("package/cancel")); return; }
             if (bExternalContentReview) { InvokeAction(TEXT("package/back-external")); return; }
             if (RetainedContentTarget.IsValid() && PendingRetainedContentChoice!=INDEX_NONE)
             { InvokeAction(TEXT("package/back-retained")); return; }
