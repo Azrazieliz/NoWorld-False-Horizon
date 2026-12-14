@@ -7,6 +7,7 @@
 #include "OGCharacterAppearanceDefinition.generated.h"
 
 class USkeletalMesh;
+class UStaticMesh;
 class USkeleton;
 class UMaterialInterface;
 class UPhysicsAsset;
@@ -114,6 +115,23 @@ struct OFFLINEGAME_API FOGCharacterSemanticExpression
 };
 
 USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCharacterEquipmentAppearance
+{
+    GENERATED_BODY()
+
+    // Same exact selectors as the installed equipment rule; an empty rank
+    // or quality matches an empty value, never every rank or quality.
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FOGContentId SlotId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FOGContentId ItemDefinitionId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FOGContentId RankId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FOGContentId QualityId;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FName PartId=NAME_None;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FName Socket=NAME_None;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") TSoftObjectPtr<UStaticMesh> Mesh;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FTransform SocketTransform=FTransform::Identity;
+};
+
+USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGCharacterAppearanceWardrobe
 {
     GENERATED_BODY()
@@ -126,6 +144,11 @@ struct OFFLINEGAME_API FOGCharacterAppearanceWardrobe
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance")
     TArray<FOGCharacterAppearancePart> Parts;
+
+    /** Optional original accessories. A visual row is not a slot, an item
+     * instance, a simulation body or permission to equip anything. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment")
+    TArray<FOGCharacterEquipmentAppearance> Equipment;
 
     /** Presentation classification only; never defines canonical maturity/ownership. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Privacy")

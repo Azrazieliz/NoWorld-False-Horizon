@@ -49,6 +49,10 @@ public:
     UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="Appearance|Motion")
     FString MotionContinuityStatus;
 
+    /** Missing or incompatible optional artwork does not change item ownership. */
+    UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly,Category="Appearance|Equipment")
+    FString NativeEquipmentStatus;
+
     /** Exact live Core Store owner/Identity/Version/lifecycle and saved wardrobe; never writes. */
     UFUNCTION(BlueprintCallable, Category="Appearance")
     bool BindOwnedManifestation(const FOGEntityId& Ruler, const FOGContentId& Identity,
@@ -173,6 +177,12 @@ private:
     bool CanComposeAppearance(const FOGEntityId& Entity,FString& Error) const;
     bool SuspendCanonicalAppearance(FString& Error);
     void UpdateNativeCloth();
+    struct FNativeEquipment;
+    TSharedPtr<FNativeEquipment> NativeEquipment;
+    bool bUpdatingEquipment=false;
+    bool OwnsNativeAccessory(const USceneComponent* Component) const;
+    void RefreshNativeEquipment();
+    void ClearNativeEquipment();
 
     UOGCharacterAppearanceDefinition* FindDefinition(
         const FOGContentId& Identity, const FOGContentId& Version, FString& Error) const;

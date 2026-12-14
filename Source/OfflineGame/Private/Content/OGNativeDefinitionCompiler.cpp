@@ -25,6 +25,7 @@
 #include "Animation/Skeleton.h"
 #include "Animation/MorphTarget.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
@@ -385,6 +386,16 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
             Part.MorphTargets=MoveTemp(Morphs); Part.ReferenceLocalTransforms=Rig.GetRefBonePose();
             if (Part.bRequireNativeCloth && Mesh->GetMeshClothingAssets().IsEmpty())
                 return Fail(Error,TEXT("Production cloth consumer requires an actual imported native clothing asset."));
+            for (const auto& Entry:Wardrobe.Equipment)
+            {
+                if (Entry.PartId!=Part.PartId) continue;
+                const FString Path=Entry.Mesh.ToSoftObjectPath().ToString();
+                if (Path.IsEmpty() || !Compiler.Reference(Path,Error)) return false;
+                const auto* Art=Entry.Mesh.LoadSynchronous();
+                if (!Art || Art->GetPathName()!=Path || Art->GetOutermost()->IsDirty() ||
+                    (Rig.FindBoneIndex(Entry.Socket)==INDEX_NONE && !Mesh->FindSocket(Entry.Socket)))
+                    return Fail(Error,TEXT("Worn accessories require the exact clean native mesh and an actual source socket or bone."));
+            }
             for (const auto& Pair:Part.MaterialOverrides)
             {
                 const FString Path=Pair.Value.ToSoftObjectPath().ToString();

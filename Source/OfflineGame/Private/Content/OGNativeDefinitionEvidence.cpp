@@ -93,6 +93,29 @@ TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
                 for (const auto Parent:Part.BoneParentIndices) Parents.Add(MakeShared<FJsonValueNumber>(Parent));
                 Item->SetArrayField(TEXT("bone_parent_indices"),Parents); Add(Parts,Item);
             }
+            if (!Wardrobe.Equipment.IsEmpty())
+            {
+                FRows Accessories;
+                for (const auto& Attachment:Wardrobe.Equipment)
+                {
+                    auto Item=MakeShared<FJsonObject>();
+                    Item->SetStringField(TEXT("slot_id"),Attachment.SlotId.ToString());
+                    Item->SetStringField(TEXT("item_definition_id"),Attachment.ItemDefinitionId.ToString());
+                    Item->SetStringField(TEXT("rank_id"),Attachment.RankId.ToString());
+                    Item->SetStringField(TEXT("quality_id"),Attachment.QualityId.ToString());
+                    Item->SetStringField(TEXT("part_id"),Attachment.PartId.ToString());
+                    Item->SetStringField(TEXT("socket"),Attachment.Socket.ToString());
+                    Item->SetStringField(TEXT("mesh"),Attachment.Mesh.ToSoftObjectPath().ToString());
+                    const auto T=Attachment.SocketTransform.GetTranslation();
+                    const auto Q=Attachment.SocketTransform.GetRotation();
+                    const auto S=Attachment.SocketTransform.GetScale3D();
+                    FRows Placement;
+                    for (const double V:{T.X,T.Y,T.Z,Q.X,Q.Y,Q.Z,Q.W,S.X,S.Y,S.Z})
+                        Placement.Add(MakeShared<FJsonValueNumber>(V));
+                    Item->SetArrayField(TEXT("local_xyz_quat_xyzw_scale_xyz"),Placement); Add(Accessories,Item);
+                }
+                Row->SetArrayField(TEXT("equipment_attachments"),Accessories);
+            }
             for (const auto& Expression:Wardrobe.Expressions)
             {
                 auto Item=MakeShared<FJsonObject>(); Item->SetStringField(TEXT("semantic"),Expression.Semantic.ToString()); FRows Morphs;

@@ -269,7 +269,7 @@ bool UOGCharacterAppearanceComponent::BindOwnedManifestation(
     const FOGEntityId& Manifestation, bool bSfw, FString& Error)
 {
     Error.Reset();
-    if (!IsInGameThread() || bInstalling || bRefreshing || bReleasing)
+    if (!IsInGameThread() || bInstalling || bRefreshing || bUpdatingEquipment || bReleasing)
         return AppearanceError(Error, TEXT("Appearance binding must run without reentry on the game thread."));
     TGuardValue<bool> Resolving(bRefreshing,true);
     const uint64 Revision=PublicationSerial;
@@ -344,7 +344,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     UOGCharacterAppearanceDefinition* Definition, FName Wardrobe, bool bSfw,
     const FOwnedBinding* Binding, FString& Error)
 {
-    if (!IsInGameThread() || bInstalling || bReleasing || !IsRegistered() || !IsValid(GetOwner()) ||
+    if (!IsInGameThread() || bInstalling || bReleasing || bUpdatingEquipment || !IsRegistered() || !IsValid(GetOwner()) ||
         GetOwner()->IsActorBeingDestroyed() || !GetWorld() || !IsValid(Definition))
         return AppearanceError(Error, TEXT("Appearance installation requires a live registered owner, definition and non-reentrant game thread."));
     TGuardValue<bool> Installing(bInstalling, true);
@@ -668,7 +668,10 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         for (USceneComponent* Child:Old->GetAttachChildren())
         {
             if (!IsValid(Child) || ActiveParts.ContainsByPredicate([&](const auto& Managed){return Managed.Get()==Child;})) continue;
-            if ((!SameProjection && !SamePreview) || bSfw!=bSfwPresentation || bPrivacyWithheld || !ActiveWardrobeContract.Parts.IsValidIndex(I) ||
+            // These are derived from item claims, never borrowed across bodies.
+            if (OwnsNativeAccessory(Child)) continue;
+            if ((!SameProjection && !SamePreview) || bSfw!=bSfwPresentation || bPrivacyWithheld || bCanonicalWithheld ||
+                !ActiveWardrobeContract.Parts.IsValidIndex(I) ||
                 !Child->IsRegistered() || Child->GetWorld()!=GetWorld())
                 return AppearanceError(Error,TEXT("An existing native attachment belongs to an unresolved physical projection."));
             const FName Id=ActiveWardrobeContract.Parts[I].PartId,Socket=Child->GetAttachSocketName();
@@ -734,7 +737,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     }
     for (const auto& Old:ActiveParts) if (IsValid(Old.Get()))
         for (USceneComponent* Child:Old->GetAttachChildren())
-            if (IsValid(Child) && !ActiveParts.ContainsByPredicate([&](const auto& Part){return Part.Get()==Child;}))
+            if (IsValid(Child) && !OwnsNativeAccessory(Child) &&
+                !ActiveParts.ContainsByPredicate([&](const auto& Part){return Part.Get()==Child;}))
                 return AppearanceError(Error,TEXT("An external attachment arrived during body handoff."));
     // Use the existing constitution receiver as the single native part-presence
     // authority. The old and new assemblies coexist only while the latter is hidden.
@@ -775,7 +779,10 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         Participant=Existing;
     }
     if (!StillOwned()) return AppearanceError(Error,TEXT("The staged appearance lost its publication boundary."));
-    // All fallible checks are complete. Existing geometry/playback is untouched until this boundary.
+    // The replacement is structurally ready. A changed canonical profile
+    // will reacquire its ordinary receivers only after old parts retire.
+    ClearNativeEquipment();
+    if (!StillOwned()) return AppearanceError(Error,TEXT("The retiring body was released during accessory shutdown."));
     if (IsValid(ActiveMotionController.Get()))
     {
         RemoveTickPrerequisiteComponent(ActiveMotionController.Get());
@@ -889,6 +896,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         }
         SuspendedSystems.Reset(); bRecomposeSystems=false;
     }
+    if (Binding) RefreshNativeEquipment();
+    if (!StillOwned()) return AppearanceError(Error,TEXT("The published body was released during accessory preparation."));
     return true;
 }
 
@@ -1127,6 +1136,7 @@ void UOGCharacterAppearanceComponent::WithholdNativeAppearance(bool bPrivacy)
 {
     if (bPrivacy) { bSfwPresentation=true; bPrivacyWithheld=true; }
     else bCanonicalWithheld=true;
+    ClearNativeEquipment();
     if (IsValid(ActiveMotionController.Get())) ActiveMotionController->RetireAppearance();
     TArray<UOGCharacterConstitutionReceiver*> Receivers;
     if (IsValid(GetOwner())) GetOwner()->GetComponents(Receivers);
@@ -1135,8 +1145,8 @@ void UOGCharacterAppearanceComponent::WithholdNativeAppearance(bool bPrivacy)
     {
         for (auto* Receiver:Receivers) if (IsValid(Receiver)) Receiver->WithholdNativePart(Part);
         Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        Part->SetVisibility(false,bPrivacy);
-        Part->SetHiddenInGame(true,bPrivacy);
+        Part->SetVisibility(false,true);
+        Part->SetHiddenInGame(true,true);
     }
     UpdateNativeCloth();
 }
@@ -1178,7 +1188,7 @@ void UOGCharacterAppearanceComponent::CancelAppearancePreload()
 
 bool UOGCharacterAppearanceComponent::PrepareCanonicalRefresh(FString& Error,bool bStream)
 {
-    if (!IsInGameThread() || bInstalling || bRefreshing || bReleasing || !bOwnedBound ||
+    if (!IsInGameThread() || bInstalling || bRefreshing || bUpdatingEquipment || bReleasing || !bOwnedBound ||
         !IsValid(ActiveDefinition.Get()) || !ActiveDefinitionLease)
         return AppearanceError(Error,TEXT("Refresh requires a live owned appearance binding on the game thread."));
     TGuardValue<bool> Refreshing(bRefreshing,true);
@@ -1216,9 +1226,15 @@ bool UOGCharacterAppearanceComponent::PrepareCanonicalRefresh(FString& Error,boo
     if (Before!=PublicationSerial || !Pin.IsValid() || !Target->ValidateContract(Error)) return false;
     FName Saved;
     if (!ReadCanonicalWardrobe(Next,Target,Saved,Core,Error) || Core!=PreviousCore)
-    { CancelAppearancePreload(); return false; }
+    { CancelAppearancePreload(); ClearNativeEquipment(); return false; }
     if (!Changing && Saved==RequestedWardrobe && HasCompleteNativeAppearance())
-    { CancelAppearancePreload(); return true; }
+    {
+        CancelAppearancePreload();
+        if (Before!=PublicationSerial) return false;
+        RefreshNativeEquipment();
+        return Before==PublicationSerial && bOwnedBound;
+    }
+    ClearNativeEquipment();
     if (PendingAppearanceLoad && (PendingDefinition.Get()!=Target || PendingWardrobe!=Saved)) CancelAppearancePreload();
     if (Before!=PublicationSerial) return false;
     if (!bStream || PendingAppearanceLoad)
@@ -1315,6 +1331,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
     ++PublicationSerial;
     StopCanonicalObservation();
     BoundCore.Reset();
+    ClearNativeEquipment();
     CancelAppearancePreload(); ActiveClothEnabled.Reset();
     SetComponentTickEnabled(false);
     CanonicalRefreshElapsedSeconds = 0.f;

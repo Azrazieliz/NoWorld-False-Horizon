@@ -151,6 +151,24 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
                 Morphs.Add(Morph);
             }
         }
+        for (int32 I=0;I<Row.Equipment.Num();++I)
+        {
+            const auto& Entry=Row.Equipment[I];
+            if (!Entry.SlotId.IsValid() || !Entry.ItemDefinitionId.IsValid() ||
+                (!Entry.RankId.IsEmpty() && !Entry.RankId.IsValid()) ||
+                (!Entry.QualityId.IsEmpty() && !Entry.QualityId.IsValid()) ||
+                !PartIds.Contains(Entry.PartId) || Entry.Socket.IsNone() ||
+                !ValidTransform(Entry.SocketTransform) || !IsGameAsset(Entry.Mesh.ToSoftObjectPath()))
+                return FailAppearanceContract(OutError,TEXT("A worn accessory requires exact item and slot selectors, a real part/socket, mesh and transform."));
+            for (int32 Prior=0;Prior<I;++Prior)
+            {
+                const auto& Other=Row.Equipment[Prior];
+                if (Other.SlotId==Entry.SlotId && Other.ItemDefinitionId==Entry.ItemDefinitionId &&
+                    Other.RankId==Entry.RankId && Other.QualityId==Entry.QualityId &&
+                    Other.PartId==Entry.PartId && Other.Socket==Entry.Socket)
+                    return FailAppearanceContract(OutError,TEXT("A worn accessory has two conflicting visual definitions on the same socket."));
+            }
+        }
         TSet<FName> MappedMorphs;
         for (const auto& Pair:Row.SourceMorphAliases)
         {
