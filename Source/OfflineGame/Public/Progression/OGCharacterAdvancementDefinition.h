@@ -136,6 +136,8 @@ struct OFFLINEGAME_API FOGCharacterAdvancementOperation
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TMap<FName,FString> ConstitutionStateChanges;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGLargeNumber HealthRestoration;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 HealthRestorationBps=0;
+    /** Existing authored permission to restore from zero HP. Only the
+     * separate lifecycle owner can restore an individual declared dead. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bPermitResurrection=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName InjuryState;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 InjurySeverityBps=-1;

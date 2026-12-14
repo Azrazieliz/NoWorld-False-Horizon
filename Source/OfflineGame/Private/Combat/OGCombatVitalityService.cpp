@@ -1,4 +1,6 @@
 #include "Combat/OGCombatVitalityService.h"
+#include "OGQualifiedVitality.h"
+#include "World/OGSovereigntyJson.h"
 #include "Progression/OGRankService.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "World/OGPhysicalItemStack.h"
@@ -149,11 +151,13 @@ bool MatchesVitalityAfter(const FJsonObject& Row,const FOGStoredCombatVitality& 
     return Row.TryGetStringField(TEXT("identity_id"),Identity) && Identity==Saved.IdentityId.ToString() &&
         Row.TryGetStringField(TEXT("version_after"),Version) && Version==Saved.VersionId.ToString();
 }
-bool ValidateSavedReceipt(const IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,FString& Error)
+bool ValidateVitalityStep(const IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,
+    TOptional<FOGStoredCombatVitality>& Previous,FString& Error)
 {
+    Previous.Reset();
     bool Found=false; FOGWorldEvent Event; TSharedPtr<FJsonObject> Payload; FString Battle;
     if (!Store.TryReadWorldEvent(Saved.ReceiptId,Found,Event,Error)) return false;
-    if (!Found || Event.WorldTick!=Saved.WorldTick || !Event.RelatedEntities.Contains(Saved.EntityId) ||
+    if (!Found || Event.EventId!=Saved.ReceiptId || Event.WorldTick!=Saved.WorldTick || !Event.RelatedEntities.Contains(Saved.EntityId) ||
         !Parse(Event.PayloadJson,Payload) || !Payload->TryGetStringField(TEXT("battle_id"),Battle) ||
         Battle!=Saved.BattleId.ToString())
     { Error=TEXT("Stored health lost its actual gameplay receipt."); return false; }
@@ -182,8 +186,10 @@ bool ValidateSavedReceipt(const IOGWorldStore& Store,const FOGStoredCombatVitali
         FOGEntityId Qualification; FOGWorldEvent Proof; bool ProofFound=false;
         if (!GuidField(*Payload,TEXT("qualification_receipt_id"),Qualification) || !Event.RelatedEntities.Contains(Qualification) ||
             !Store.TryReadWorldEvent(Qualification,ProofFound,Proof,Error)) return false;
-        QualifiedRecovery=ProofFound && Proof.EventType==TEXT("character.advancement_qualified") &&
+        QualifiedRecovery=ProofFound && Proof.EventId==Qualification && Proof.EventType==TEXT("character.advancement_qualified") &&
             Proof.PrimaryEntity==Saved.EntityId && Proof.WorldTick==Event.WorldTick;
+        if (QualifiedRecovery && !OGQualifiedVitality::Previous(Store,Saved,Event,Payload,Proof,Previous,Error))
+        { if (Error.IsEmpty()) Error=TEXT("Stored healing lost its exact qualified operation, prior health or same-life chronology."); return false; }
     }
     if ((Allowed || Consumable || OwnedTransition || QualifiedRecovery) && Payload->TryGetArrayField(Opening?TEXT("opening_units"):TEXT("unit_deltas"),Rows) && Rows)
         for (const auto& Value:*Rows)
@@ -197,6 +203,19 @@ bool ValidateSavedReceipt(const IOGWorldStore& Store,const FOGStoredCombatVitali
         }
     if (Matches!=1) { Error=TEXT("Stored health has no unique proven HP result."); return false; }
     return true;
+}
+bool ValidateSavedReceipt(const IOGWorldStore& Store,const FOGStoredCombatVitality& Saved,FString& Error)
+{
+    // Every link must strictly precede its child in the immutable ledger,
+    // including at equal ticks. Long recovery sequences use constant stack.
+    FOGStoredCombatVitality Current=Saved;
+    for (;;)
+    {
+        TOptional<FOGStoredCombatVitality> Previous;
+        if (!ValidateVitalityStep(Store,Current,Previous,Error)) return false;
+        if (!Previous.IsSet()) return true;
+        Current=MoveTemp(Previous.GetValue());
+    }
 }
 // The opening receipt has a deterministic ID. The recovery record is
 // indexed by its actual Ruler, not by the participant's possibly different
@@ -316,6 +335,85 @@ bool HasHealthProof(const FJsonObject& Payload,const FOGStoredCombatVitality& Sa
     return Matches==1;
 }
 }
+bool OGQualifiedVitality::Review(const IOGWorldStore& Store,const FOGWorldEvent& Event,
+    const TSharedPtr<FJsonObject>& Payload,FString& Error)
+{
+    using namespace OGSovereigntyJson;
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    const bool HasRows=Payload && Payload->TryGetArrayField(TEXT("operations"),Rows) && Rows;
+    if (!Payload || !Payload->HasField(TEXT("recovery_schema")))
+    {
+        if (HasRows) for (const auto& Value:*Rows)
+            if (Value && Value->Type==EJson::Object && Value->AsObject()->HasField(TEXT("restoration")))
+            { Error=TEXT("A restored development outcome lost its qualification marker."); return false; }
+        return true;
+    }
+    const auto Mismatch=[&]()
+    { if (Error.IsEmpty()) Error=TEXT("The retained development outcome cannot prove its exact health operation."); return false; };
+    FOGEntityId Qualification; bool Found=false; FOGWorldEvent Proof; FString Encoding;
+    TSharedPtr<FJsonObject> Detail; const TSharedPtr<FJsonObject>* Terms=nullptr;
+    if (!HasRows || Event.EventType!=TEXT("character.advancement_applied") ||
+        !Payload->TryGetStringField(TEXT("recovery_schema"),Encoding) || Encoding!=OGQualifiedVitality::Schema ||
+        !GuidField(*Payload,TEXT("qualification_receipt_id"),Qualification) || !Event.RelatedEntities.Contains(Qualification) ||
+        !Store.TryReadWorldEvent(Qualification,Found,Proof,Error) || !Found || Proof.EventId!=Qualification ||
+        Proof.PrimaryEntity!=Event.PrimaryEntity || Proof.WorldTick!=Event.WorldTick ||
+        Proof.EventType!=TEXT("character.advancement_qualified") || !Parse(Proof.PayloadJson,Detail) ||
+        !Detail->TryGetObjectField(TEXT("health_terms"),Terms) || !Terms || !*Terms || (*Terms)->Values.IsEmpty()) return Mismatch();
+    for (const TCHAR* Field:{TEXT("actor_id"),TEXT("subject_id"),TEXT("source_event_id"),TEXT("definition_id"),TEXT("root_cause_event_id")})
+    {
+        FString Expected,Actual;
+        if (!Detail->TryGetStringField(Field,Expected) || !Payload->TryGetStringField(Field,Actual) || Actual!=Expected)
+            return Mismatch();
+    }
+    int32 Seen=0;
+    for (int32 Index=0;Index<Rows->Num();++Index)
+    {
+        const auto& Value=(*Rows)[Index];
+        if (!Value || Value->Type!=EJson::Object || !Value->AsObject()) return Mismatch();
+        const auto Row=Value->AsObject();
+        const auto Operation=StableId(TEXT("character_advancement_operation"),Event.EventId.ToString()+TEXT(":")+LexToString(Index));
+        const bool Qualified=(*Terms)->HasField(Operation.ToString());
+        if (!Qualified && !Row->HasField(TEXT("restoration"))) continue;
+        const TSharedPtr<FJsonObject>* Snapshot=nullptr;
+        FOGEntityId IdOfOperation,ActualQualification; FOGWorldEvent Recovery; TSharedPtr<FJsonObject> Body;
+        bool Comparable=false,Earlier=false; FString Kind;
+        if (!Qualified || !Row->TryGetStringField(TEXT("kind"),Kind) || Kind!=TEXT("recovery") ||
+            !GuidField(*Row,TEXT("operation_id"),IdOfOperation) || IdOfOperation!=Operation ||
+            !Row->TryGetObjectField(TEXT("restoration"),Snapshot) || !Snapshot || !*Snapshot ||
+            !Store.TryReadWorldEvent(Operation,Found,Recovery,Error) || !Found || Recovery.EventId!=Operation ||
+            Recovery.EventType!=TEXT("character.vitality_restored") || Recovery.PrimaryEntity!=Event.PrimaryEntity ||
+            Recovery.WorldTick!=Event.WorldTick || !Parse(Recovery.PayloadJson,Body) ||
+            !GuidField(*Body,TEXT("qualification_receipt_id"),ActualQualification) || ActualQualification!=Qualification ||
+            !Store.WasEventAppendedBefore(Operation,Event.EventId,Comparable,Earlier,Error) || !Comparable || !Earlier)
+            return Mismatch();
+        const TArray<TSharedPtr<FJsonValue>>* Deltas=nullptr;
+        const TSharedPtr<FJsonObject>* Delta=nullptr;
+        if (!Body->TryGetArrayField(TEXT("unit_deltas"),Deltas) || !Deltas || Deltas->Num()!=1 ||
+            !(*Deltas)[0] || (*Deltas)[0]->Type!=EJson::Object || !(*Deltas)[0]->AsObject() ||
+            !(*Snapshot)->TryGetObjectField(TEXT("unit_delta"),Delta) || !Delta || !*Delta ||
+            Write(*Delta)!=Write((*Deltas)[0]->AsObject())) return Mismatch();
+        for (const TCHAR* Field:{TEXT("restored_from_zero"),TEXT("canonical_life_transition"),TEXT("health_gained")})
+        {
+            bool Expected=false,Actual=false;
+            if (!Body->TryGetBoolField(Field,Expected) || !(*Snapshot)->TryGetBoolField(Field,Actual) ||
+                Actual!=Expected) return Mismatch();
+        }
+        FOGStoredCombatVitality Saved; Saved.EntityId=Event.PrimaryEntity; Saved.ReceiptId=Operation;
+        Saved.WorldTick=Event.WorldTick; Saved.ReceiptSchema=2;
+        FString Identity,Version,Exact;
+        if (!GuidField(*Body,TEXT("life_id"),Saved.LifeId) || !GuidField(*Body,TEXT("battle_id"),Saved.BattleId) ||
+            !(*Delta)->TryGetStringField(TEXT("identity_id"),Identity) || !(*Delta)->TryGetStringField(TEXT("version_after"),Version) ||
+            !(*Delta)->TryGetStringField(TEXT("hp_exact_after"),Exact) || !FOGLargeNumber::TryParseExactString(Exact,Saved.CurrentHp) ||
+            !(*Delta)->TryGetStringField(TEXT("max_hp_exact_after"),Exact) || !FOGLargeNumber::TryParseExactString(Exact,Saved.MaximumHpAtCommit))
+            return Mismatch();
+        Saved.IdentityId=FOGContentId(Identity); Saved.VersionId=FOGContentId(Version);
+        if (!Saved.IdentityId.IsValid() || !Saved.VersionId.IsValid() || !ValidateSavedReceipt(Store,Saved,Error)) return Mismatch();
+        ++Seen;
+    }
+    if (Seen!=(*Terms)->Values.Num()) return Mismatch();
+    return true;
+}
+
 bool FOGCombatVitalityService::TryReadCurrentLife(IOGWorldStore& Source,const FOGEntityId& Entity,
     bool& Found,FOGEntityId& Life,FString& Error)
 {
@@ -422,7 +520,7 @@ bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Re
 
 bool FOGCombatVitalityService::CommitQualifiedRecovery(const FOGEntityId& Entity,const FOGLargeNumber& Amount,
     int32 MaximumHealthBps,bool PermitResurrection,const FOGEntityId& Qualification,const FOGEntityId& ReceiptId,
-    int64 Tick,FString& Error,const FOGEntityId& LiveBattle,const FOGEntityId& LiveCombatReceipt)
+    int64 Tick,FString& Error,FJsonObject& Outcome,const FOGEntityId& LiveBattle,const FOGEntityId& LiveCombatReceipt)
 {
     if (!Store.IsWriteTransactionActive() || !Qualification.IsValid() || !ReceiptId.IsValid() || Tick<0 ||
         !Amount.HasValidExactEncoding() || Amount.GetSign()<0 || MaximumHealthBps<0 || MaximumHealthBps>10000 ||
@@ -430,14 +528,14 @@ bool FOGCombatVitalityService::CommitQualifiedRecovery(const FOGEntityId& Entity
     { Error=TEXT("Authored recovery requires an exact qualified restoration in the issuing action transaction."); return false; }
     bool Found=false; FOGWorldEvent Proof;
     if (!Store.TryReadWorldEvent(Qualification,Found,Proof,Error)) return false;
-    if (!Found || Proof.EventType!=TEXT("character.advancement_qualified") || Proof.PrimaryEntity!=Entity || Proof.WorldTick!=Tick)
+    if (!Found || Proof.EventId!=Qualification || Proof.EventType!=TEXT("character.advancement_qualified") || Proof.PrimaryEntity!=Entity || Proof.WorldTick!=Tick)
     { Error=TEXT("Recovery has no matching resolved qualification for this individual's current life."); return false; }
     FOGStoredCombatVitality Saved;
     if (!Read(Entity,Found,Saved,Error)) return false;
     if (!Found || Saved.WorldTick>Tick)
     { Error=TEXT("Recovery cannot manufacture absent native vitality or restore another life epoch."); return false; }
     if (Saved.CurrentHp.IsZero() && !PermitResurrection)
-    { Error=TEXT("This authored healing mechanism does not resurrect a defeated individual."); return false; }
+    { Error=TEXT("This healing mechanism cannot restore a participant from zero health."); return false; }
     const bool Live=LiveBattle.IsValid() || LiveCombatReceipt.IsValid();
     FOGEntityId LiveRuler;
     if (Live)
@@ -462,26 +560,25 @@ bool FOGCombatVitalityService::CommitQualifiedRecovery(const FOGEntityId& Entity
         { Error=TEXT("Native recovery requires the actual continuing Version to reconcile its retained health first."); return false; }
         Saved.MaximumHpAtCommit=Maximum;
     }
-    if (FOGLargeNumber::Compare(Saved.CurrentHp,Saved.MaximumHpAtCommit)>0) Saved.CurrentHp=Saved.MaximumHpAtCommit;
     FOGLargeNumber After;
-    if (MaximumHealthBps>0)
-    { if (!TryResolveRestoredHealth(Saved,MaximumHealthBps,After,Error)) return false; }
-    else
-    {
-        if (!FOGLargeNumber::TryAccumulate(Saved.CurrentHp,Amount,After))
-        { Error=TEXT("Authored recovery cannot retain its exact health consequence."); return false; }
-        if (FOGLargeNumber::Compare(After,Saved.MaximumHpAtCommit)>0) After=Saved.MaximumHpAtCommit;
-    }
-    if (After.GetSign()<=0) { Error=TEXT("The authored mechanism did not restore actual positive vitality."); return false; }
+    if (!OGQualifiedVitality::Resolve(Saved,Amount,MaximumHealthBps,After,Error)) return false;
     auto Payload=MakeShared<FJsonObject>(); Payload->SetStringField(TEXT("battle_id"),Saved.BattleId.ToString());
     Payload->SetStringField(TEXT("life_id"),Saved.LifeId.ToString()); Payload->SetStringField(TEXT("qualification_receipt_id"),Qualification.ToString());
+    // Keep the legacy zero-HP flag for prior predicates. Only an actual
+    // individual lifecycle receipt can declare death or revive that life.
     Payload->SetStringField(TEXT("source_event_id"),Qualification.ToString()); Payload->SetBoolField(TEXT("resurrection"),Before.IsZero());
+    Payload->SetStringField(TEXT("recovery_schema"),OGQualifiedVitality::Schema);
+    Payload->SetStringField(TEXT("previous_vitality_receipt_id"),PriorVitality.ToString());
+    Payload->SetNumberField(TEXT("previous_vitality_schema"),Saved.ReceiptSchema);
+    Payload->SetBoolField(TEXT("permits_zero"),PermitResurrection);
+    Payload->SetBoolField(TEXT("restored_from_zero"),Before.IsZero());
+    Payload->SetBoolField(TEXT("canonical_life_transition"),false);
+    Payload->SetBoolField(TEXT("health_gained"),FOGLargeNumber::Compare(After,Before)>0);
     Payload->SetStringField(TEXT("authored_amount_exact"),Amount.ToExactString()); Payload->SetNumberField(TEXT("authored_maximum_health_bps"),MaximumHealthBps);
     if (Live)
     {
         Payload->SetStringField(TEXT("live_combat_receipt_id"),LiveCombatReceipt.ToString());
         Payload->SetStringField(TEXT("live_ruler_id"),LiveRuler.ToString());
-        Payload->SetStringField(TEXT("previous_vitality_receipt_id"),PriorVitality.ToString());
     }
     auto Delta=MakeShared<FJsonObject>(); Delta->SetStringField(TEXT("unit_id"),Entity.ToString());
     Delta->SetStringField(TEXT("identity_id"),Saved.IdentityId.ToString()); Delta->SetStringField(TEXT("version_after"),Saved.VersionId.ToString());
@@ -492,9 +589,17 @@ bool FOGCombatVitalityService::CommitQualifiedRecovery(const FOGEntityId& Entity
     TArray<TSharedPtr<FJsonValue>> Rows; Rows.Add(MakeShared<FJsonValueObject>(Delta)); Payload->SetArrayField(TEXT("unit_deltas"),Rows);
     FOGWorldEvent Event; Event.EventId=ReceiptId; Event.EventType=TEXT("character.vitality_restored");
     Event.PrimaryEntity=Entity; Event.RelatedEntities={Entity,Qualification,Saved.BattleId}; Event.WorldTick=Tick; Event.bChronicleEligible=true;
-    if (Live) { Event.RelatedEntities.AddUnique(LiveRuler); Event.RelatedEntities.AddUnique(LiveCombatReceipt); Event.RelatedEntities.AddUnique(PriorVitality); }
+    Event.RelatedEntities.AddUnique(PriorVitality);
+    if (Live) { Event.RelatedEntities.AddUnique(LiveRuler); Event.RelatedEntities.AddUnique(LiveCombatReceipt); }
     if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) || !Store.AppendWorldEvent(Event,Error)) return false;
     Saved.CurrentHp=After; Saved.ReceiptId=ReceiptId; Saved.WorldTick=Tick; Saved.ReceiptSchema=2;
+    if (!ValidateSavedReceipt(Store,Saved,Error)) return false;
+    auto Snapshot=MakeShared<FJsonObject>();
+    Snapshot->SetObjectField(TEXT("unit_delta"),Delta);
+    Snapshot->SetBoolField(TEXT("restored_from_zero"),Before.IsZero());
+    Snapshot->SetBoolField(TEXT("canonical_life_transition"),false);
+    Snapshot->SetBoolField(TEXT("health_gained"),FOGLargeNumber::Compare(After,Before)>0);
+    Outcome.SetObjectField(TEXT("restoration"),Snapshot);
     FString Json;
     return EncodeVitality(Saved,Json,Error) && Store.UpsertEntity(VitalityRowId(Entity),TEXT("combat_vitality"),Tick,Json,Error);
 }

@@ -876,6 +876,10 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
     auto Conditions=Child(Life,TEXT("conditions"));
     TSharedPtr<FJsonObject> PendingContract; FOGEntityId PendingHeroicRecord;
     const bool NewIncarnation=Rule->Transition==EOGIndividualLifeTransition::Regress || Rule->Transition==EOGIndividualLifeTransition::Reincarnate;
+    const bool Restoring=Rule->Transition==EOGIndividualLifeTransition::Recover ||
+        Rule->Transition==EOGIndividualLifeTransition::Resurrect || NewIncarnation;
+    bool HadVitality=false; FOGStoredCombatVitality PriorVitality;
+    if (Restoring && !FOGCombatVitalityService(Store).Read(EntityId,HadVitality,PriorVitality,OutError)) return false;
     FOGEntityId PreviousIncarnation,NextIncarnation;
     if (!Id(Life,TEXT("incarnation_id"),PreviousIncarnation,false)) return false;
     if (!PreviousIncarnation.IsValid()) PreviousIncarnation=EntityId;
@@ -1009,12 +1013,23 @@ bool FOGCharacterWorldStateService::ApplyIndividualRuleInternal(const FOGEntityI
         RecordState->SetStringField(TEXT("source_world_individual_id"),EntityId.ToString()); Record.StateJson=Write(RecordState);
         if (!Store.UpsertHeroicRecord(Record,Record.CreatedWorldTick,OutError)) return false;
     }
-    if (Rule->Transition==EOGIndividualLifeTransition::Recover || Rule->Transition==EOGIndividualLifeTransition::Resurrect || NewIncarnation)
+    if (Restoring)
     {
         FOGStoredCombatVitality Vitality; bool HasVitality=false;
         if (!FOGCombatVitalityService(Store).Read(EntityId,HasVitality,Vitality,OutError)) return false;
-        if (HasVitality && (Vitality.WorldTick>WorldTick || Vitality.CurrentHp.GetSign()<=0))
+        if ((HadVitality && !HasVitality) || (HasVitality && (Vitality.WorldTick>WorldTick ||
+            Vitality.CurrentHp.GetSign()<=0 || (!NewIncarnation && Vitality.LifeId!=Before.LifeId))))
         { OutError=TEXT("Availability recovery requires actual authored restoration of the retained native vitality."); return false; }
+        if (HadVitality && (PriorVitality.CurrentHp.IsZero() || Vitality.LifeId!=PriorVitality.LifeId))
+        {
+            // Neither dropping retained HP nor changing the reward epoch
+            // simulates healing. Even a new life needs an actual successor.
+            bool Comparable=false,Earlier=false;
+            if (Vitality.WorldTick!=WorldTick || PriorVitality.ReceiptId==Vitality.ReceiptId ||
+                !Store.WasEventAppendedBefore(RequestId,Vitality.ReceiptId,Comparable,Earlier,OutError) ||
+                !Comparable || !Earlier)
+            { if (OutError.IsEmpty()) OutError=TEXT("The continuation did not produce its required health outcome."); return false; }
+        }
     }
     if (Rule->Transition==EOGIndividualLifeTransition::Terminate)
     {

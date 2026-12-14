@@ -1243,15 +1243,28 @@ bool FOGNarrativeAuthorshipService::ReadPresentation(const FOGEntityId& Document
 
 bool FOGNarrativeAuthorshipService::ListPresentations(const FOGEntityId& Viewer,int64 Tick,TArray<FOGEntityId>& Out,FString& Error) const
 {
-    Out.Reset(); TArray<FOGEntityId> Ids; if (!Viewer.IsValid() || !Store.ListEntityIdsByKind(TEXT("narrative_document"),Ids,Error)) return false;
-    struct FRow { FOGEntityId Id; int64 Tick; }; TArray<FRow> Rows;
-    for (const auto& Entity:Ids)
+    Out.Reset();
+    if (!Viewer.IsValid() || Tick<0) return false;
+    FOGEntityId Cursor;
+    TArray<OGNarrativeHistory::FPresentation> Rows;
+    do
     {
-        bool Found=false; FObject State; int64 Updated=0;
-        if (!Read(Store,Entity,TEXT("narrative_document"),State,Found,Error,&Updated)) return false;
-        if (Found && Updated<=Tick && Id(State,TEXT("viewer_id"))==Viewer)
-        { if (!VerifyDocument(Store,Entity,State,Tick,Error)) return false; Rows.Add({Entity,Updated}); }
-    }
-    Rows.Sort([](const auto& A,const auto& B){return A.Tick==B.Tick?A.Id.ToString()<B.Id.ToString():A.Tick<B.Tick;});
-    for (const auto& Row:Rows) Out.Add(Row.Id); return true;
+        TArray<FOGEntityId> Ids; FOGEntityId Next;
+        if (!Store.ListEntityIdsByKindPage(TEXT("narrative_document"),Cursor,128,Ids,Next,Error)) return false;
+        if (Next.IsValid() && (Ids.IsEmpty() || Next!=Ids.Last() ||
+            (Cursor.IsValid() && Next.ToString()<=Cursor.ToString())))
+        { Error=TEXT("Discourse recovery lost its ordered continuation."); return false; }
+        for (const auto& Entity:Ids)
+        {
+            bool Found=false; FObject State; int64 Created=0;
+            if (!Read(Store,Entity,TEXT("narrative_document"),State,Found,Error,&Created)) return false;
+            if (!Found || Created>Tick || Id(State,TEXT("viewer_id"))!=Viewer) continue;
+            if (!VerifyDocument(Store,Entity,State,Tick,Error)) return false;
+            Rows.Add({Entity,Id(State,TEXT("receipt_id")),Created});
+        }
+        Cursor=Next;
+    } while (Cursor.IsValid());
+    if (!OGNarrativeHistory::Chronological(Store,Rows,Error)) return false;
+    for (const auto& Row:Rows) Out.Add(Row.Entity);
+    return true;
 }

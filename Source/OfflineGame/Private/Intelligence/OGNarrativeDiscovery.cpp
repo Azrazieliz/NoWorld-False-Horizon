@@ -1,5 +1,6 @@
 #include "Intelligence/OGNarrativeAuthorshipService.h"
 #include "OGNarrativeCausality.h"
+#include "OGNarrativeLineReceipt.h"
 #include "OGNarrativeBelief.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "Dom/JsonObject.h"
@@ -59,7 +60,7 @@ bool Advance(const FObject& Progress,const FObject& Document,FObject& Line,FStri
         !Document->TryGetArrayField(TEXT("lines"),Lines) || !Lines->IsValidIndex(Before) || !(*Lines)[Before] || (*Lines)[Before]->Type!=EJson::Object)
     { Error=TEXT("Knowledge discovery requires one actually presented line, never a skipped interval."); return false; }
     Line=(*Lines)[Before]->AsObject(); FString Key;
-    if (!Line->TryGetStringField(TEXT("key"),Key) || Key!=LineKey)
+    if (!Line->TryGetStringField(TEXT("key"),Key) || !Key.Equals(LineKey,ESearchCase::CaseSensitive))
     { Error=TEXT("The presented line differs from its retained narrative source."); return false; }
     return true;
 }
@@ -84,8 +85,91 @@ bool Teaches(const FObject& Document)
     Document->TryGetBoolField(TEXT("player_only"),PlayerOnly); Document->TryGetBoolField(TEXT("teaches_presented_claims"),Enabled);
     return Enabled && !PlayerOnly;
 }
+
+FOGEntityId LineAddress(const FOGEntityId& Document,int32 Ordinal)
+{
+    return Stable(TEXT("noworld:line-observation:")+Document.ToString()+TEXT(":")+LexToString(Ordinal));
 }
 
+bool RecordLine(IOGWorldStore& Store,const FObject& Progress,const FObject& Document,
+    const FOGWorldEvent& Presented,const FString& LineKey,FString& Error)
+{
+    const FValues* Developments=nullptr;
+    if (!Document->HasField(TEXT("developments"))) return true;
+    if (!Document->TryGetArrayField(TEXT("developments"),Developments) || !Developments) return false;
+    bool Referenced=false;
+    for (const auto& Value:*Developments)
+    {
+        FString Name;
+        if (!Value || Value->Type!=EJson::Object || !Value->AsObject()->TryGetStringField(TEXT("line_key"),Name)) return false;
+        Referenced|=Name.Equals(LineKey,ESearchCase::CaseSensitive);
+    }
+    if (!Referenced) return true;
+    FString Format; bool Grants=true;
+    if (!Progress->TryGetStringField(TEXT("schema"),Format) || Format!=TEXT("noworld.discourse-progress.v1") ||
+        !Progress->TryGetBoolField(TEXT("grants_character_knowledge"),Grants) || Grants) return false;
+    const auto DocumentId=Id(Progress,TEXT("document_id"));
+    const int32 Ordinal=FCString::Atoi(*Progress->GetStringField(TEXT("previous_line"))); // canonicalized by Advance
+    const auto Index=LineAddress(DocumentId,Ordinal);
+    FOGWorldEvent Previous;
+    if (!OGNarrativeLineReceipt::Find(Store,DocumentId,Presented.PrimaryEntity,Ordinal,LineKey,
+        Id(Progress,TEXT("source_receipt")),Presented.WorldTick,Previous,Error)) return false;
+    if (Previous.EventId.IsValid())
+    {
+        if (Previous.EventId==Presented.EventId) return true;
+        Error=TEXT("A previously witnessed line cannot be attributed to a different presentation.");
+        return false;
+    }
+    FName Kind; FString Raw; bool Found=false; int64 Revision=0;
+    if (!Store.TryReadEntity(Index,Found,Kind,Raw,Revision,Error)) return false;
+    if (Found) { Error=TEXT("A narrative line address belongs to later history."); return false; }
+    auto Row=MakeShared<FJsonObject>();
+    Row->SetStringField(TEXT("schema"),TEXT("noworld.narrative-line-witness.v1"));
+    Row->SetStringField(TEXT("document_id"),DocumentId.ToString());
+    Row->SetStringField(TEXT("viewer_id"),Presented.PrimaryEntity.ToString());
+    Row->SetStringField(TEXT("ordinal"),LexToString(Ordinal));
+    Row->SetStringField(TEXT("receipt_id"),Presented.EventId.ToString());
+    return Store.UpsertEntity(Index,TEXT("narrative_line_witness"),Presented.WorldTick,Encode(Row),Error);
+}
+}
+
+bool OGNarrativeLineReceipt::Find(IOGWorldStore& Store,const FOGEntityId& Document,const FOGEntityId& Viewer,
+    int32 Ordinal,const FString& Line,const FOGEntityId& Publication,int64 Tick,FOGWorldEvent& Out,FString& Error)
+{
+    Out={};
+    if (!Document.IsValid() || !Viewer.IsValid() || Ordinal<0 || Line.IsEmpty() || !Publication.IsValid() || Tick<0)
+    { Error=TEXT("A narrative line lookup needs its exact publication and audience."); return false; }
+    FName Kind; FString Raw; int64 Revision=0; bool Found=false;
+    if (!Store.TryReadEntity(LineAddress(Document,Ordinal),Found,Kind,Raw,Revision,Error)) return false;
+    if (!Found) return true;
+    FObject Address,State,Progress,Seen;
+    FOGWorldEvent Authorship,Presented;
+    FString Format,Position,Name;
+    bool Dismissed=true,Grants=true;
+    if (Kind!=TEXT("narrative_line_witness") || !Parse(Raw,Address,Error) ||
+        !Address->TryGetStringField(TEXT("schema"),Format) || Format!=TEXT("noworld.narrative-line-witness.v1") ||
+        Id(Address,TEXT("document_id"))!=Document || Id(Address,TEXT("viewer_id"))!=Viewer ||
+        !Address->TryGetStringField(TEXT("ordinal"),Position) || Position!=LexToString(Ordinal) ||
+        !Receipt(Store,Id(Address,TEXT("receipt_id")),TEXT("narrative.presentation.advanced"),MAX_int64,Presented,Error))
+    { if (Error.IsEmpty()) Error=TEXT("A presentation witness lost its immutable address."); return false; }
+    if (Presented.WorldTick>Tick) return true;
+    if (!Authored(Store,Document,TEXT("narrative_document"),TEXT("narrative.authored"),Tick,State,Authorship,Error) ||
+        Authorship.EventId!=Publication || Authorship.PrimaryEntity!=Viewer ||
+        Presented.PrimaryEntity!=Viewer || !Presented.RelatedEntities.Contains(Document) ||
+        !Presented.RelatedEntities.Contains(Publication) || !OGNarrativeCausality::Precedes(Store,Authorship,Presented,Error) ||
+        !Parse(Presented.PayloadJson,Progress,Error) ||
+        !Progress->TryGetStringField(TEXT("schema"),Format) || Format!=TEXT("noworld.discourse-progress.v1") ||
+        Id(Progress,TEXT("document_id"))!=Document || Id(Progress,TEXT("viewer_id"))!=Viewer ||
+        Id(Progress,TEXT("source_receipt"))!=Publication ||
+        !Progress->TryGetBoolField(TEXT("grants_character_knowledge"),Grants) || Grants ||
+        !Progress->TryGetBoolField(TEXT("dismissed"),Dismissed) || Dismissed ||
+        !Progress->TryGetStringField(TEXT("previous_line"),Position) || Position!=LexToString(Ordinal) ||
+        !Advance(Progress,State,Seen,Error) || !Seen->TryGetStringField(TEXT("key"),Name) ||
+        !Name.Equals(Line,ESearchCase::CaseSensitive))
+    { if (Error.IsEmpty()) Error=TEXT("A recalled passage no longer matches an actual presented line."); return false; }
+    Out=MoveTemp(Presented);
+    return true;
+}
 bool FOGNarrativeAuthorshipService::ObservePresentation(const FOGWorldEvent& Presented,int64 Tick,FString& Error)
 {
     if (Presented.EventType!=TEXT("narrative.presentation.advanced")) return true;
@@ -93,7 +177,8 @@ bool FOGNarrativeAuthorshipService::ObservePresentation(const FOGWorldEvent& Pre
     { Error=TEXT("Diegetic discovery requires the actual presentation transaction and observation tick."); return false; }
     FOGWorldEvent Retained;
     if (!Receipt(Store,Presented.EventId,Presented.EventType,Tick,Retained,Error) || Retained.PrimaryEntity!=Presented.PrimaryEntity ||
-        Retained.PayloadJson!=Presented.PayloadJson || Retained.WorldTick!=Tick) return false;
+        !Retained.PayloadJson.Equals(Presented.PayloadJson,ESearchCase::CaseSensitive) ||
+        Retained.RelatedEntities!=Presented.RelatedEntities || Retained.WorldTick!=Tick) return false;
     FObject Progress; if (!Parse(Presented.PayloadJson,Progress,Error)) return false;
     bool Dismissed=false; FString LineKey;
     if (!Progress->TryGetBoolField(TEXT("dismissed"),Dismissed) || Dismissed ||
@@ -103,10 +188,12 @@ bool FOGNarrativeAuthorshipService::ObservePresentation(const FOGWorldEvent& Pre
     FObject Document; FOGWorldEvent DocumentReceipt;
     if (!Authored(Store,DocumentId,TEXT("narrative_document"),TEXT("narrative.authored"),Tick,Document,DocumentReceipt,Error) ||
         DocumentReceipt.PrimaryEntity!=Viewer || Id(Document,TEXT("viewer_id"))!=Viewer || DocumentReceipt.EventId!=Id(Progress,TEXT("source_receipt"))) return false;
-    if (!Teaches(Document)) return true;
+    if (!Teaches(Document) && !Document->HasField(TEXT("developments"))) return true;
     if (!Retained.RelatedEntities.Contains(DocumentId) || !Retained.RelatedEntities.Contains(DocumentReceipt.EventId) ||
         !OGNarrativeCausality::Precedes(Store,DocumentReceipt,Retained,Error)) return false;
-    FObject Line; if (!Advance(Progress,Document,Line,Error)) return false;
+    FObject Line;
+    if (!Advance(Progress,Document,Line,Error) || !RecordLine(Store,Progress,Document,Retained,LineKey,Error)) return false;
+    if (!Teaches(Document)) return true;
     const FValues* References=nullptr;
     if (!Line->TryGetArrayField(TEXT("claim_refs"),References)) return false;
     FString Predicate; if (!Document->TryGetStringField(TEXT("presented_knowledge_json"),Predicate)) return false;

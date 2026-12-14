@@ -15,7 +15,7 @@ bool FOGExplorationFocus::SameContact(const FOGExplorationFocus& Other) const
 {
     return WasPresented() && Point.IsValid() && Body.IsValid() && Point==Other.Point && Body==Other.Body &&
         Definition==Other.Definition && Location==Other.Location && Actor==Other.Actor && Ruler==Other.Ruler &&
-        Revision==Other.Revision && Arrival==Other.Arrival && Contact==Other.Contact;
+        ExistingOperation==Other.ExistingOperation && Revision==Other.Revision && Arrival==Other.Arrival && Contact==Other.Contact;
 }
 
 namespace
@@ -66,7 +66,17 @@ FString UOGWorldExplorationPoint::DescribeManualFocus(FOGExplorationFocus& Out) 
     Out.ReviewStep=Review.SameContact(Out)?Review.ReviewStep:0;
     const auto Detail=ExplorationReview(*Definition,Out.ReviewStep);
     if (Out.ReviewStep==0) return Detail.IsEmpty()?Verb:TEXT("Review: ")+Verb;
+    Out.ReviewLine=ExplorationReview(*Definition,Out.ReviewStep-1);
+    if (Out.ReviewLine.IsEmpty()) return {};
+    Out.bFinalStep=Detail.IsEmpty();
     return Detail.IsEmpty()?TEXT("Confirm: ")+Verb:TEXT("Next: ")+Verb;
+}
+
+void UOGWorldExplorationPoint::CancelManualFocus(const FOGExplorationFocus& Presented)
+{
+    if (Presented.Point.Get()!=this || Presented.ReviewStep<=0 || Presented.ReviewStep!=Review.ReviewStep ||
+        Presented.Contact!=ContactRevision || !Review.SameContact(Presented)) return;
+    Review={}; ++ContactRevision;
 }
 
 void UOGWorldExplorationPoint::UseManualFocus(AActor* Participant,const FOGExplorationFocus& Focus,FString& Feedback)

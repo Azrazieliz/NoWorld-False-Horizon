@@ -13,6 +13,9 @@ class OFFLINEGAME_API UOGWorldExplorationPoint : public UBoxComponent
     GENERATED_BODY()
 public:
     UOGWorldExplorationPoint();
+    /** Dismiss exactly the visible review. This never begins, cancels or
+     * settles a canonical operation and cannot consume resources. */
+    void CancelManualFocus(const FOGExplorationFocus& Presented);
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Exploration") FOGContentId DefinitionId;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Exploration") bool bArrivalPoint=false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Exploration") bool bActivateOnOverlap=false;

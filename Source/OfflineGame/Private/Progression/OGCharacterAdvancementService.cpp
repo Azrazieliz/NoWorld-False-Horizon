@@ -1,5 +1,6 @@
 #include "OGCharacterAdvancementInternal.h"
 #include "OGAdvancementAnatomy.h"
+#include "Combat/OGQualifiedVitality.h"
 #include "Progression/OGFactorService.h"
 #include "Progression/OGHigherOrderProgressionService.h"
 #include "Progression/OGPersonalWorldSynthesis.h"
@@ -78,11 +79,12 @@ bool ReadReplay(IOGWorldStore& Store,const FOGCharacterAdvancementRequest& Reque
     if (!Store.TryReadWorldEvent(Request.RequestId,Found,Event,Error)) return false;
     if (!Found) return true;
     TSharedPtr<FJsonObject> State; const TSharedPtr<FJsonObject>* Recorded=nullptr;
-    if (Event.EventType!=TEXT("character.advancement_applied") || Event.PrimaryEntity!=Request.SubjectId ||
+    if (Event.EventId!=Request.RequestId || Event.EventType!=TEXT("character.advancement_applied") || Event.PrimaryEntity!=Request.SubjectId ||
         !Read(Event.PayloadJson,State,Error) || !State->TryGetObjectField(TEXT("request"),Recorded) ||
         Write(*Recorded)!=Write(SerializeRequest(Request)))
     { Error=TEXT("This development request ID already belongs to a different canonical action."); return false; }
-    if (!OGAdvancementAnatomy::VerifyReceipt(Store,Event,State,Error)) return false;
+    if (!OGAdvancementAnatomy::VerifyReceipt(Store,Event,State,Error) ||
+        !OGQualifiedVitality::Review(Store,Event,State,Error)) return false;
     Replayed=true; return true;
 }
 }
@@ -160,6 +162,7 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
     auto Qualified=SerializeRequest(Request); Qualified->SetObjectField(TEXT("qualification"),Evidence);
     Qualified->SetObjectField(TEXT("definition_provenance"),DefinitionProvenance);
     Qualified->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
+    if (!OGQualifiedVitality::Capture(Store,*Rule,Request,*Qualified,Error)) return false;
     const auto QualificationId=StableId(TEXT("character_advancement_qualification"),Request.RequestId.ToString());
     if (!Emit(Store,QualificationId,TEXT("character.advancement_qualified"),Request.SubjectId,Tick,Qualified,
         {Request.ActorId,Request.SourceEventId,Root},Error)) return false;
@@ -167,6 +170,7 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
     Result->SetStringField(TEXT("root_cause_event_id"),Root.ToString());
     Result->SetStringField(TEXT("qualification_receipt_id"),QualificationId.ToString());
     Result->SetObjectField(TEXT("definition_provenance"),DefinitionProvenance);
+    if (Qualified->HasField(TEXT("health_terms"))) Result->SetStringField(TEXT("recovery_schema"),OGQualifiedVitality::Schema);
     TArray<TSharedPtr<FJsonValue>> Outcomes;
     FOGCharacterProgressionService Progression(Store,Host);
     for (int32 Index=0;Index<Rule->Operations.Num();++Index)
@@ -585,7 +589,7 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
         {
             if ((!Op.HealthRestoration.IsZero() || Op.HealthRestorationBps>0) &&
                 !FOGCombatVitalityService(Store).CommitQualifiedRecovery(Request.SubjectId,Op.HealthRestoration,
-                    Op.HealthRestorationBps,Op.bPermitResurrection,QualificationId,OperationReceipt,Tick,Error,
+                    Op.HealthRestorationBps,Op.bPermitResurrection,QualificationId,OperationReceipt,Tick,Error,*Outcome,
                     Live?Boundary.BattleId:FOGEntityId(),Live?Boundary.CombatReceiptId:FOGEntityId())) return false;
             if (Op.InjurySeverityBps>=0)
             {
@@ -672,6 +676,15 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
     // if a subsequent authored effect fails.
     if (!Emit(Store,Request.RequestId,TEXT("character.advancement_applied"),Request.SubjectId,Tick,Result,
         {Request.ActorId,Request.SourceEventId,Root,QualificationId},Error)) return false;
+    if (Qualified->HasField(TEXT("health_terms")))
+    {
+        FOGWorldEvent Actual; TSharedPtr<FJsonObject> Retained; bool Present=false;
+        if (!Store.TryReadWorldEvent(Request.RequestId,Present,Actual,Error) || !Present ||
+            Actual.EventId!=Request.RequestId || Actual.PrimaryEntity!=Request.SubjectId || Actual.WorldTick!=Tick ||
+            !Read(Actual.PayloadJson,Retained,Error) || !Retained->HasField(TEXT("recovery_schema")) ||
+            !OGQualifiedVitality::Review(Store,Actual,Retained,Error))
+        { if (Error.IsEmpty()) Error=TEXT("The development outcome lost its actual recovery witness."); return false; }
+    }
     // The effect batch sees post-development capabilities in the same canonical
     // transaction; failed costs, effects or receipts roll every mutation back.
     if (!Rule->Effects.IsEmpty())

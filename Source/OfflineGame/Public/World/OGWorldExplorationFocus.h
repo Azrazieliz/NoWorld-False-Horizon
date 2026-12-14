@@ -14,11 +14,23 @@ struct OFFLINEGAME_API FOGExplorationFocus
     TWeakObjectPtr<UOGWorldExplorationPoint> Point;
     TWeakObjectPtr<UOGWorldSimulationReceiver> Body;
     FOGEntityId Ruler,Actor,Location;
+    FOGEntityId ExistingOperation;
     FOGContentId Definition;
     int64 Revision=0;
     uint64 Contact=0;
     int32 ReviewStep=0;
+    FString ReviewLine;
+    bool bFinalStep=false;
     bool Arrival=false;
     bool WasPresented() const { return Definition.IsValid(); }
     bool SameContact(const FOGExplorationFocus& Other) const;
+};
+
+/** Exact immutable location binding rebuilt from the admitted construction
+ * and its receipt. No native mesh, body or contact pointer is serialized. */
+struct FOGLandmarkBinding
+{
+    FOGEntityId Site,Origin,Destination,Construction,Receipt,Anchor,Parent;
+    FOGEntityId Ground,Environment;
+    bool bSupported=false;
 };

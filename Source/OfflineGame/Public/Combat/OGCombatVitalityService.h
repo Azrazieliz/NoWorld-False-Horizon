@@ -4,6 +4,7 @@
 #include "Persistence/OGWorldStore.h"
 
 struct FOGTurnBattleState;
+class FJsonObject;
 struct FOGEquipmentCatalog;
 /** Durable HP belongs to the actual entity/life, never an identity-wide or UI cache.
  * Deterministic combat_vitality state rows leave original entity metadata untouched. */
@@ -72,7 +73,7 @@ private:
     friend class FOGCharacterAdvancementService;
     bool CommitQualifiedRecovery(const FOGEntityId& Entity,const FOGLargeNumber& Amount,int32 MaximumHealthBps,
         bool bPermitResurrection,const FOGEntityId& Qualification,const FOGEntityId& ReceiptId,
-        int64 Tick,FString& Error,const FOGEntityId& LiveBattle={},const FOGEntityId& LiveCombatReceipt={});
+        int64 Tick,FString& Error,FJsonObject& Outcome,const FOGEntityId& LiveBattle={},const FOGEntityId& LiveCombatReceipt={});
     bool ResolveOwnedMaximum(const FOGEntityId& Entity,const FOGEquipmentCatalog* Catalog,
         FOGContentId& Identity,FOGContentId& Version,FOGLargeNumber& Maximum,FString& Error,int64 WorldTick) const;
     IOGWorldStore& Store;

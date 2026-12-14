@@ -107,12 +107,19 @@ bool Select(IOGWorldStore& Store,FName Kind,const FOGEntityId& Thread,const FOGE
     return Append(Ambient);
 }
 
-// Only the admitted author projection is sorted chronologically. Compare
-// ties by actual append order, with no fallible store reads hidden inside a
-// sort predicate. Neither a UUID nor the storage revision is World time.
-bool Chronological(IOGWorldStore& Store,TArray<FObject>& Rows,FString& Error)
+// Recovery retains small addresses, not another copy of a lifetime of prose.
+struct FPresentation { FOGEntityId Entity; FOGEntityId Receipt; int64 Tick=0; };
+bool AddressOf(const FPresentation& Row,int64& Tick,FOGEntityId& Receipt,FString&)
+{ Tick=Row.Tick; Receipt=Row.Receipt; return true; }
+bool AddressOf(const FObject& Row,int64& Tick,FOGEntityId& Receipt,FString& Error)
+{ Receipt=Id(Row,TEXT("receipt_id")); return OGNarrativeCausality::Created(Row,Tick,Error); }
+
+// Compare ties by actual append order, with no fallible store reads hidden
+// inside a sort predicate. Neither a UUID nor the storage revision is time.
+template<typename TRow>
+bool Chronological(IOGWorldStore& Store,TArray<TRow>& Rows,FString& Error)
 {
-    TArray<FObject> Buffer; const int64 N=Rows.Num();
+    TArray<TRow> Buffer; const int64 N=Rows.Num();
     if (N<2) return true;
     Buffer.Reserve(Rows.Num());
     for (int64 Step=1;Step<N;Step*=2)
@@ -129,12 +136,11 @@ bool Chronological(IOGWorldStore& Store,TArray<FObject>& Rows,FString& Error)
                 {
                     const auto& A=Rows[static_cast<int32>(Left)];
                     const auto& B=Rows[static_cast<int32>(Right)];
-                    int64 Earlier=0,Later=0;
-                    if (!OGNarrativeCausality::Created(A,Earlier,Error) || !OGNarrativeCausality::Created(B,Later,Error)) return false;
+                    int64 Earlier=0,Later=0; FOGEntityId X,Y;
+                    if (!AddressOf(A,Earlier,X,Error) || !AddressOf(B,Later,Y,Error)) return false;
                     Before=Earlier<Later;
                     if (Earlier==Later)
                     {
-                        const auto X=Id(A,TEXT("receipt_id")),Y=Id(B,TEXT("receipt_id"));
                         bool Comparable=false;
                         if (X==Y || !Store.WasEventAppendedBefore(X,Y,Comparable,Before,Error) || !Comparable)
                         { if (Error.IsEmpty()) Error=TEXT("Simultaneous narrative receipts have no provable append order."); return false; }
