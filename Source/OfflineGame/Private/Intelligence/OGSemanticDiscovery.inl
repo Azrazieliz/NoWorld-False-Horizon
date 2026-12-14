@@ -49,7 +49,7 @@ bool SemanticDiscovery(IOGWorldStore& Store,const FOGEntityId& Perspective,int64
                 !KnownSystem.Equals(Subject.System.ToString(),ESearchCase::CaseSensitive) ||
                 !KnownId.Equals(Subject.Id.ToString(),ESearchCase::CaseSensitive)) continue;
             bool Visible=false;
-            if (!FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Tick,Visible,Error)) return false;
+            if (!OGGroundedKnowledge::Verify(Store,Fact,Tick,Visible,Error)) return false;
             if (!Visible) continue;
             // Each visible source has its own first actual witness. A heavily
             // reported one cannot spend the allowance of all later sources.

@@ -10,7 +10,7 @@ bool ReadSpeakerClaim(IOGWorldStore& Store,const FOGEntityId& Speaker,FName Key,
     if (!Found || !Fact.SourceEventId.IsValid() || Fact.FactKey!=Key || Fact.SubjectEntityId!=Subject ||
         Fact.OwnerEntityId!=Speaker || Fact.BeliefState==TEXT("unavailable") || Fact.UpdatedWorldTick>Tick) return true;
     bool Verified=false;
-    if (!FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Tick,Verified,Error)) return false;
+    if (!OGGroundedKnowledge::Verify(Store,Fact,Tick,Verified,Error)) return false;
     if (!Verified) return true;
     FObject Assertion;
     if (!Parse(Fact.ValueJson,Assertion,Error)) return false;

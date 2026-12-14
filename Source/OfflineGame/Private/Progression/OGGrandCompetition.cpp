@@ -80,12 +80,24 @@ bool Eligible(IOGWorldStore& Store,const UOGGrandCompetitionDefinition& Rule,con
         PutInteger(Mastery,TEXT("recognized_world_tick"),Class.RecognizedWorldTick); PutInteger(Mastery,TEXT("updated_world_tick"),Class.UpdatedWorldTick);
         Mastery->SetStringField(TEXT("state_json"),Class.StateJson); Proof->SetObjectField(TEXT("class_recognition"),Mastery);
     }
-    if (!Found || Class.AttainedTier!=TEXT("crown") || Class.RecognizedWorldTick>Cause.WorldTick || Class.UpdatedWorldTick>Cause.WorldTick) return true;
+    if (Found && (Class.OwnerEntityId!=Candidate || Class.ClassId!=Rule.ClassId ||
+        Class.RecognizedWorldTick<0 || Class.UpdatedWorldTick<Class.RecognizedWorldTick ||
+        Class.RecognizedWorldTick>Cause.WorldTick || Class.UpdatedWorldTick>Cause.WorldTick))
+    { Error=TEXT("The claimant's recorded Class mastery is inconsistent with this individual or observation tick."); return false; }
+    if (!Found || Class.AttainedTier!=TEXT("crown")) return true;
     FOGWorldIndividualView Life;
     if (!FOGCharacterWorldStateService(Store).ReadIndividual(Candidate,Cause.WorldTick,Life,Error)) return false;
     Proof->SetStringField(TEXT("life_state"),Life.LifeState.ToString()); Proof->SetStringField(TEXT("individual_state_json"),Life.StateJson);
     Proof->SetStringField(TEXT("lifecycle_json"),Life.LifecycleJson);
+    Proof->SetStringField(TEXT("life_id"),Life.LifeId.ToString());
+    Proof->SetBoolField(TEXT("available"),Life.bAvailable);
     if (Life.LifeState!=TEXT("alive")) return true;
+    if (Life.EntityKind==TEXT("character_manifestation"))
+    {
+        FOGCharacterManifestationRecord Copy;
+        if (!Store.TryReadCharacterManifestation(Candidate,Found,Copy,Error)) return false;
+        if (!Found || !Copy.IsLiveLifecycle() || Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Cause.WorldTick) return true;
+    }
     FOGStrategicRuleContext Context;
     Context.ActorId=Ruler; Context.SubjectId=Candidate; Context.WorldTick=Cause.WorldTick; Context.PackageHost=Host;
     Context.LocationId=Life.LocationId; Context.Facts=MakeShared<FJsonObject>(); Context.Evidence=MakeShared<FJsonObject>();
@@ -120,36 +132,98 @@ bool SaveReceipt(IOGWorldStore& Store,const FOGEntityId& Battle,const FOGEntityI
     return Save(Store,Key(Battle),CompetitionKind,Cause.WorldTick,State,Error) &&
         Emit(Store,Receipt,Type,Ruler,Cause.WorldTick,Payload,Related,Error);
 }
+bool VerifyGrandResult(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& State,FString& Error)
+{
+    // Older contests are still witnessed by their native terminal. A present
+    // linked settlement, however, cannot fall back to that legacy contract.
+    if (!State->HasField(TEXT("contest_settlement_schema"))) return true;
+    FOGGrandCompetitionView View; FString Schema; FOGEntityId Prior,Vacancy,Result;
+    const TSharedPtr<FJsonObject>* Seat=nullptr; bool Occupied=false,Active=false;
+    if (!State->TryGetStringField(TEXT("contest_settlement_schema"),Schema) ||
+        !Schema.Equals(TEXT("noworld.grand_office_result.v1"),ESearchCase::CaseSensitive) ||
+        !Decode(State,View,Error) || !View.CompletionReceipt.IsValid() ||
+        !State->TryGetObjectField(TEXT("settlement_seat_evidence"),Seat) || !Seat || !Seat->IsValid() ||
+        !(*Seat)->TryGetBoolField(TEXT("occupied"),Occupied) || !State->TryGetBoolField(TEXT("settlement_mandate_active"),Active) ||
+        !State->HasTypedField<EJson::String>(TEXT("settlement_seat_transition_receipt")) ||
+        !State->HasTypedField<EJson::String>(TEXT("vacancy_transition")) ||
+        !State->HasTypedField<EJson::String>(TEXT("resulting_office_transition")) ||
+        !Id(State,TEXT("settlement_seat_transition_receipt"),Prior,false) || !Id(State,TEXT("vacancy_transition"),Vacancy,false) ||
+        !Id(State,TEXT("resulting_office_transition"),Result,false) || (Occupied && !Prior.IsValid()) || (!Occupied && Active)) return false;
+    if (!View.Winner.IsValid()) return !Vacancy.IsValid() && Result==Prior;
+    const TSharedPtr<FJsonObject>* Qualification=nullptr;
+    bool Qualified=false; FOGEntityId Claimant,Cause,LifeId,Incumbent;
+    if (!State->TryGetObjectField(TEXT("winning_claim_qualification"),Qualification) || !Qualification || !Qualification->IsValid() ||
+        !(*Qualification)->TryGetBoolField(TEXT("qualified"),Qualified) || !Qualified ||
+        !Id(*Qualification,TEXT("contender_id"),Claimant) || Claimant!=View.Winner ||
+        !Id(*Qualification,TEXT("source_event_id"),Cause) || Cause!=View.CompletionReceipt ||
+        !Id(*Qualification,TEXT("life_id"),LifeId) || !Result.IsValid() ||
+        (Occupied && (!Active || !Id(*Seat,TEXT("bearer_id"),Incumbent))) || Incumbent!=View.PreviousBearer) return false;
+    if (View.State==TEXT("incumbent_retained"))
+        return Occupied && View.Winner==Incumbent && Result==Prior && !Vacancy.IsValid();
+    if (View.State!=TEXT("appointed") || View.Winner==Incumbent || Occupied!=Vacancy.IsValid() ||
+        Result==Prior || Result==Vacancy) return false;
+    // Inspect historical transitions, not today's possibly different Grand
+    // seat. Only the exact qualified handover can account for an appointment.
+    const auto ReadEdge=[&](const FOGEntityId& Edge,FName Type,const FOGEntityId& Bearer,
+        const FOGEntityId& Previous,TSharedPtr<FJsonObject>& Data)
+    {
+        FOGWorldEvent Event; bool Found=false; FOGEntityId Actual,Predecessor; FString Class;
+        return Store.TryReadWorldEvent(Edge,Found,Event,Error) && Found && Event.EventId==Edge && Event.EventType==Type &&
+            Event.PrimaryEntity==Bearer && Event.WorldTick==View.UpdatedWorldTick &&
+            OGSovereigntyJson::Read(Event.PayloadJson,Data,Error) && Id(Data,TEXT("bearer_entity_id"),Actual) && Actual==Bearer &&
+            Data->TryGetStringField(TEXT("class"),Class) && FOGContentId(Class)==View.ClassId &&
+            Data->HasTypedField<EJson::String>(TEXT("previous_grand_transition_id")) &&
+            Id(Data,TEXT("previous_grand_transition_id"),Predecessor,false) && Predecessor==Previous;
+    };
+    TSharedPtr<FJsonObject> Edge,Mandate; FString Reason,Json,Rule;
+    if (Occupied && (!ReadEdge(Vacancy,TEXT("class.grand_vacated"),Incumbent,Prior,Edge) ||
+        !Edge->TryGetStringField(TEXT("reason"),Reason) || Reason!=TEXT("competitive_succession"))) return false;
+    FOGEntityId Battle,Completion;
+    return ReadEdge(Result,TEXT("class.grand_appointed"),View.Winner,Occupied?Vacancy:Prior,Edge) &&
+        Edge->TryGetStringField(TEXT("mandate_state_json"),Json) && OGSovereigntyJson::Read(Json,Mandate,Error) &&
+        Id(Mandate,TEXT("competition_battle_id"),Battle) && Battle==View.BattleId &&
+        Id(Mandate,TEXT("competition_completion_receipt"),Completion) && Completion==View.CompletionReceipt &&
+        Mandate->TryGetStringField(TEXT("competition_rule_id"),Rule) && FOGContentId(Rule)==View.RuleId;
+}
 bool VerifyState(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& State,FString& Error)
 {
     FOGEntityId Receipt,Battle,Ruler,Opening,Source,PayloadBattle; bool Found=false;
-    FOGWorldEvent Event,Cause,Beginning; TSharedPtr<FJsonObject> Payload; FString Original;
+    FOGWorldEvent Event,Cause,Beginning; TSharedPtr<FJsonObject> Payload; FString Original; int64 Updated=-1;
     if (!Id(State,TEXT("state_receipt"),Receipt) || !Id(State,TEXT("battle_id"),Battle) || !Id(State,TEXT("ruler_id"),Ruler) ||
         !Id(State,TEXT("opening_receipt"),Opening) || !Store.TryReadWorldEvent(Receipt,Found,Event,Error)) return false;
-    if (!Found || (Event.EventType!=TEXT("class.grand_competition_opened") && Event.EventType!=TEXT("class.grand_competition_resolved")) ||
+    if (!Found || Event.EventId!=Receipt ||
+        (Event.EventType!=TEXT("class.grand_competition_opened") && Event.EventType!=TEXT("class.grand_competition_resolved")) ||
         Event.PrimaryEntity!=Ruler || !Event.RelatedEntities.Contains(Battle) || !OGSovereigntyJson::Read(Event.PayloadJson,Payload,Error) ||
         !Id(Payload,TEXT("battle_id"),PayloadBattle) || PayloadBattle!=Battle || !Id(Payload,TEXT("source_event_id"),Source) ||
-        !Payload->TryGetStringField(TEXT("state_json"),Original) || Original!=Write(State))
+        !Event.RelatedEntities.Contains(Source) || !Integer(State,TEXT("updated_tick"),Updated) || Updated!=Event.WorldTick ||
+        Receipt!=StableId(TEXT("grand_competition_transition"),Battle.ToString()+TEXT(":")+Source.ToString()+TEXT(":")+Event.EventType.ToString()) ||
+        !Payload->TryGetStringField(TEXT("state_json"),Original) || !Original.Equals(Write(State),ESearchCase::CaseSensitive))
     { Error=TEXT("The competition state has no exact committed transition receipt."); return false; }
     if (!Store.TryReadWorldEvent(Opening,Found,Beginning,Error)) return false;
     if (!Found || Beginning.EventType!=TEXT("combat.encounter_started") || Beginning.PrimaryEntity!=Ruler ||
         Opening!=FOGCombatActionJournal::EncounterOpeningReceiptId(Battle) || Beginning.WorldTick>Event.WorldTick)
     { Error=TEXT("The competition lost its actual opening encounter witness."); return false; }
     if (!Store.TryReadWorldEvent(Source,Found,Cause,Error)) return false;
-    if (!Found || Cause.PrimaryEntity!=Ruler || Cause.WorldTick!=Event.WorldTick || !Cause.RelatedEntities.Contains(Battle))
+    if (!Found || Cause.EventId!=Source || Cause.PrimaryEntity!=Ruler || Cause.WorldTick!=Event.WorldTick ||
+        !FOGCombatActionJournal::IsEncounterReceipt(Cause.EventType) || !Cause.RelatedEntities.Contains(Battle))
     { Error=TEXT("The competition has no authentic native cause at its recorded transition."); return false; }
     if (Event.EventType==TEXT("class.grand_competition_opened"))
     { if (Source!=Opening) { Error=TEXT("The competition opening differs from the native encounter opening."); return false; } }
     else
     {
-        FOGEntityId Completion; FString Expected,Actual;
+        FOGEntityId Completion,TerminalBattle; FString Expected,Actual; double Status=0;
         if (!Id(State,TEXT("completion_receipt"),Completion) || Completion!=Source ||
             !OGSovereigntyJson::Read(Cause.PayloadJson,Payload,Error) ||
-            !Payload->TryGetStringField(TEXT("terminal_reward_roster_proof"),Actual)) return false;
+            !Id(Payload,TEXT("battle_id"),TerminalBattle) || TerminalBattle!=Battle ||
+            !Payload->TryGetNumberField(TEXT("battle_status_after"),Status) || Status!=static_cast<uint8>(EOGTurnBattleStatus::Completed) ||
+            !Payload->TryGetStringField(TEXT("terminal_reward_roster_proof"),Actual) || Actual.IsEmpty()) return false;
         // Earlier competition records retain their immutable native source;
         // new ones additionally preserve the exact terminal roster witness.
-        if (State->TryGetStringField(TEXT("terminal_roster_proof"),Expected) && Expected!=Actual)
+        if (State->HasField(TEXT("terminal_roster_proof")) &&
+            (!State->TryGetStringField(TEXT("terminal_roster_proof"),Expected) || !Expected.Equals(Actual,ESearchCase::CaseSensitive)))
         { Error=TEXT("The competition outcome differs from the authentic terminal combat roster."); return false; }
+        if (!VerifyGrandResult(Store,State,Error))
+        { if (Error.IsEmpty()) Error=TEXT("The competition's recorded office outcome lost its succession evidence."); return false; }
     }
     return true;
 }
@@ -219,11 +293,11 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
     if (!FOGClassRecognitionService::ReadGrandOfficeAt(Store,Rule->ClassId,Receipt.WorldTick,
         HasSeat,Seat,SeatTransition,SeatTransitionTick,Error)) return false;
     const FString OfficeRevision=SeatTransition.IsValid()?SeatTransition.ToString():FString();
+    bool Active=false;
     if (HasSeat)
     {
-        bool Active=false;
         if (!FOGClassRecognitionService::ReadActiveMandateAt(Store,Rule->ClassId,Seat.BearerEntityId,Receipt.WorldTick,Active,Error)) return false;
-        if (!Active) { Error=TEXT("The Grand seat has no current attested mandate."); return false; }
+        if (!Found && !Active) { Error=TEXT("The Grand seat has no current attested mandate at contest admission."); return false; }
     }
     if (!Found)
     {
@@ -279,15 +353,21 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
     if (!OGSovereigntyJson::Read(Receipt.PayloadJson,Payload,Error)) return false;
     FString Proof,OriginalWitness,Eligibility,Mandate,RetainedRule;
     const TSharedPtr<FJsonObject>* OriginalSource=nullptr;
-    if (!Payload->TryGetStringField(TEXT("terminal_reward_roster_proof"),Proof) || Proof!=FOGCombatActionJournal::TerminalRewardRosterProof(State) ||
-        !Record->TryGetStringField(TEXT("rule_witness"),RetainedRule) || RetainedRule!=RuleWitness(*Rule) ||
-        !Record->TryGetObjectField(TEXT("source"),OriginalSource) || !OriginalSource || Write(*OriginalSource)!=Write(Provenance) ||
+    if (!Payload->TryGetStringField(TEXT("terminal_reward_roster_proof"),Proof) ||
+        !Proof.Equals(FOGCombatActionJournal::TerminalRewardRosterProof(State),ESearchCase::CaseSensitive) ||
+        !Record->TryGetStringField(TEXT("rule_witness"),RetainedRule) || !RetainedRule.Equals(RuleWitness(*Rule),ESearchCase::CaseSensitive) ||
+        !Record->TryGetObjectField(TEXT("source"),OriginalSource) || !OriginalSource || !Write(*OriginalSource).Equals(Write(Provenance),ESearchCase::CaseSensitive) ||
         !Record->TryGetStringField(TEXT("seat_witness"),OriginalWitness) || !Record->TryGetStringField(TEXT("eligibility_json"),Eligibility) ||
-        Eligibility!=Rule->EligibilityJson || !Record->TryGetStringField(TEXT("mandate_json"),Mandate) || Mandate!=Rule->MandateStateJson)
+        !Eligibility.Equals(Rule->EligibilityJson,ESearchCase::CaseSensitive) || !Record->TryGetStringField(TEXT("mandate_json"),Mandate) ||
+        !Mandate.Equals(Rule->MandateStateJson,ESearchCase::CaseSensitive))
     { Error=TEXT("Competitive succession lacks its exact committed terminal roster or retained Class law."); return false; }
     Record->SetStringField(TEXT("completion_receipt"),Receipt.EventId.ToString());
     Record->SetStringField(TEXT("terminal_roster_proof"),Proof); Record->SetObjectField(TEXT("settlement_seat_evidence"),SeatEvidence(HasSeat,Seat));
     Record->SetStringField(TEXT("settlement_seat_transition_receipt"),OfficeRevision);
+    Record->SetBoolField(TEXT("settlement_mandate_active"),Active);
+    Record->SetStringField(TEXT("contest_settlement_schema"),TEXT("noworld.grand_office_result.v1"));
+    Record->SetStringField(TEXT("resulting_office_transition"),OfficeRevision);
+    Record->SetStringField(TEXT("vacancy_transition"),FString());
     FString OpeningRevision;
     bool SameOfficeRevision=false;
     if (Record->HasField(TEXT("opening_seat_transition_receipt")))
@@ -310,10 +390,14 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
     Record->SetStringField(TEXT("state"),TEXT("no_qualified_winner"));
     TSet<int32> SurvivingTeams;
     for (const auto& Unit:State.Units) if (State.KeepsTeamInContention(Unit)) SurvivingTeams.Add(Unit.TeamIndex);
-    if (OriginalWitness!=SeatWitness(HasSeat,Seat) || !SameOfficeRevision)
+    if (!OriginalWitness.Equals(SeatWitness(HasSeat,Seat),ESearchCase::CaseSensitive) || !SameOfficeRevision || (HasSeat && !Active))
     {
+        // A genuine change of life or authority is not a technical defeat.
+        // Preserve the actual encounter and its other consequences, but
+        // neither evict an absent incumbent nor invent an appointment.
         Record->SetStringField(TEXT("state"),TEXT("superseded"));
-        Record->SetStringField(TEXT("supersession_reason"),SameOfficeRevision?TEXT("office_state_changed"):
+        Record->SetStringField(TEXT("supersession_reason"),HasSeat && !Active?TEXT("incumbent_mandate_unavailable"):
+            SameOfficeRevision?TEXT("office_state_changed"):
             Record->HasField(TEXT("opening_seat_transition_receipt"))?TEXT("office_revision_changed"):TEXT("legacy_revision_not_proven"));
     }
     else if (SurvivingTeams.Num()==1)
@@ -338,12 +422,30 @@ bool FOGGrandCompetitionService::ObserveCommittedBattle(const FOGTurnBattle& Bat
             Appointment->SetStringField(TEXT("competition_completion_receipt"),Receipt.EventId.ToString());
             Appointment->SetStringField(TEXT("competition_rule_id"),RuleId.ToString()); Appointment->SetObjectField(TEXT("competition_source"),Provenance);
             FOGClassRecognitionService Classes(Store);
-            if (HasSeat && Seat.BearerEntityId!=Winner && !Classes.VacateGrandSeat(Rule->ClassId,Receipt.WorldTick,TEXT("competitive_succession"),Error)) return false;
-            if ((!HasSeat || Seat.BearerEntityId!=Winner) && !Classes.AppointGrandSeat(Rule->ClassId,Winner,Receipt.WorldTick,Write(Appointment),Error)) return false;
+            bool Occupied=false; FOGGrandClassSeatRecord Current; FOGEntityId Revision; int64 ChangedAt=-1;
+            if (HasSeat && Seat.BearerEntityId!=Winner)
+            {
+                if (!Classes.VacateGrandSeat(Rule->ClassId,Receipt.WorldTick,TEXT("competitive_succession"),Error) ||
+                    !FOGClassRecognitionService::ReadGrandOfficeAt(Store,Rule->ClassId,Receipt.WorldTick,Occupied,Current,Revision,ChangedAt,Error) ||
+                    Occupied || ChangedAt!=Receipt.WorldTick || !Revision.IsValid() || Revision==SeatTransition)
+                { if (Error.IsEmpty()) Error=TEXT("Competitive succession lost its actual office vacancy."); return false; }
+                Record->SetStringField(TEXT("vacancy_transition"),Revision.ToString());
+            }
+            if (!HasSeat || Seat.BearerEntityId!=Winner)
+            {
+                const FString ExactMandate=Write(Appointment);
+                if (!Classes.AppointGrandSeat(Rule->ClassId,Winner,Receipt.WorldTick,ExactMandate,Error) ||
+                    !FOGClassRecognitionService::ReadGrandOfficeAt(Store,Rule->ClassId,Receipt.WorldTick,Occupied,Current,Revision,ChangedAt,Error) ||
+                    !Occupied || Current.BearerEntityId!=Winner || ChangedAt!=Receipt.WorldTick || !Revision.IsValid() ||
+                    Revision==SeatTransition || !Current.MandateStateJson.Equals(ExactMandate,ESearchCase::CaseSensitive))
+                { if (Error.IsEmpty()) Error=TEXT("Competitive succession lost its exact new appointment."); return false; }
+                Record->SetStringField(TEXT("resulting_office_transition"),Revision.ToString());
+            }
             Record->SetStringField(TEXT("winner"),Winner.ToString());
             Record->SetStringField(TEXT("state"),HasSeat && Seat.BearerEntityId==Winner?TEXT("incumbent_retained"):TEXT("appointed"));
             break;
         }
     }
-    return SaveReceipt(Store,State.BattleId,Ruler,Receipt,Record,TEXT("class.grand_competition_resolved"),Error);
+    return SaveReceipt(Store,State.BattleId,Ruler,Receipt,Record,TEXT("class.grand_competition_resolved"),Error) &&
+        VerifyState(Store,Record,Error);
 }

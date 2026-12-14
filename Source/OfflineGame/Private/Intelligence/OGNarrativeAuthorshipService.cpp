@@ -1,4 +1,5 @@
 #include "Intelligence/OGNarrativeAuthorshipService.h"
+#include "OGGroundedKnowledge.h"
 #include "OGNarrativeCausality.h"
 #include "OGNarrativeBelief.h"
 #include "World/OGSharedWorldStateService.h"

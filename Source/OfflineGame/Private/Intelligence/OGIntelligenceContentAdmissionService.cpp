@@ -1,4 +1,5 @@
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
+#include "OGGroundedKnowledge.h"
 #include "OGIdentityPerspective.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGSharedWorldStateService.h"

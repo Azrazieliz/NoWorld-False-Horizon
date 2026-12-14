@@ -6,6 +6,7 @@
 #include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "Intelligence/OGNarrativeBelief.h"
+#include "Intelligence/OGGroundedKnowledge.h"
 #include "Dom/JsonObject.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/SecureHash.h"
@@ -981,8 +982,11 @@ bool FOGCharacterWorldStateService::CommunicateKnowledge(const FOGKnowledgeCommu
         return Integer(State,TEXT("next_due_tick"),Next,Error) && Tx.Commit();
     }
     FOGKnowledgeFactRecord Fact; bool Visible=false;
+    const bool Grounded=OGNarrativeBelief::Statement(R.FactKey) || R.FactKey==TEXT("combat.model");
     if (!Store.TryReadKnowledgeFact(R.SenderId,R.FactKey,R.SubjectId,Found,Fact,Error) || !Found ||
-        !FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Tick,Visible,Error) || !Visible)
+        Fact.OwnerEntityId!=R.SenderId || Fact.FactKey!=R.FactKey || Fact.SubjectEntityId!=R.SubjectId ||
+        !(Grounded?OGGroundedKnowledge::Verify(Store,Fact,Tick,Visible,Error):
+            FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Tick,Visible,Error)) || !Visible)
     { if (Error.IsEmpty()) Error=TEXT("The speaker cannot communicate a belief they do not actually possess."); return false; }
     auto Facts=MakeShared<FJsonObject>(); Facts->SetObjectField(TEXT("sender_belief"),FactPayload(Fact,true));
     FOGStrategicRuleContext C; if (!Context(Store,R.SenderId,R.SubjectId,Tick,Facts,C,Error)) return false;

@@ -1,5 +1,6 @@
 #include "Intelligence/OGIntelligenceService.h"
 #include "OGMaterializedSource.h"
+#include "OGGroundedKnowledge.h"
 #include "OGIdentityPerspective.h"
 #include "OGNarrativeBelief.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
@@ -117,7 +118,7 @@ bool CurrentDecisionFact(IOGWorldStore& Store,const UOGIntelligenceDefinition& D
     if (!Found || Fact.OwnerEntityId!=Participant || Fact.SubjectEntityId!=Subject ||
         Fact.FactKey!=Key || Fact.SourceEventId!=Event.EventId || Fact.UpdatedWorldTick>Tick ||
         Fact.LearnedWorldTick>Tick || Fact.BeliefState==TEXT("unavailable")) return true;
-    if (!FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Tick,Visible,Error)) return false;
+    if (!OGGroundedKnowledge::Verify(Store,Fact,Tick,Visible,Error)) return false;
     if (!Visible) return true;
     if (Facts.Num()>=D.MaximumContextFacts)
     { Facts.Pop(EAllowShrinking::No); More=true; }
@@ -220,7 +221,7 @@ bool VerifiedPerspectiveFacts(IOGWorldStore& Store,const FOGEntityId& Owner,int6
     {
         Visible=false;
         if (Fact.OwnerEntityId!=Owner || Fact.BeliefState==TEXT("unavailable") || !Fact.SourceEventId.IsValid()) return true;
-        return FOGSharedWorldStateService(Store).VerifyKnowledgeEvidence(Fact,Tick,Visible,Error);
+        return OGGroundedKnowledge::Verify(Store,Fact,Tick,Visible,Error);
     };
     for (int32 Index=Facts.Num()-1;Index>=0;--Index)
     {

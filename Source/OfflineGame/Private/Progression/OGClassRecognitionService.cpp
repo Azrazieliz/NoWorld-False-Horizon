@@ -2,6 +2,7 @@
 
 #include "Events/OGWorldEvent.h"
 #include "Progression/OGCharacterProgressionService.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/LexFromString.h"
 #include "Dom/JsonObject.h"
@@ -27,8 +28,9 @@ bool CheckGrandChronology(const IOGWorldStore& Store, const FOGContentId& ClassI
     int64 Tick, FString& Error,FGrandChronology* Out=nullptr)
 {
     FGrandChronology History;
-    TMap<int64,int64> OrdinalTicks;
-    int64 LatestLegacyTick=-1;
+    struct FOfficeEdge { int64 Tick=0; FOGEntityId Receipt,Previous; bool bLinked=false; };
+    TMap<int64,FOfficeEdge> Edges;
+    int64 LatestLegacyTick=-1; FOGEntityId LegacyHead; bool LegacyTie=false;
     const FName Types[] = { FName(TEXT("class.grand_appointed")),
         FName(TEXT("class.grand_vacated")), FName(TEXT("class.grand_mandate_updated")) };
     for (const FName Type : Types)
@@ -66,11 +68,29 @@ bool CheckGrandChronology(const IOGWorldStore& Store, const FOGContentId& ClassI
                     if (!Payload->HasTypedField<EJson::String>(TEXT("grand_transition_ordinal_exact")) ||
                         !Payload->TryGetStringField(TEXT("grand_transition_ordinal_exact"),Exact) ||
                         !LexTryParseString(Ordinal,*Exact) || Ordinal<=0 || Exact!=LexToString(Ordinal) ||
-                        OrdinalTicks.Contains(Ordinal))
+                        Edges.Contains(Ordinal))
                     { Error=TEXT("Grand transition ordering is malformed or duplicated."); return false; }
-                    OrdinalTicks.Add(Ordinal,Event.WorldTick);
+                    FOfficeEdge Edge; Edge.Tick=Event.WorldTick; Edge.Receipt=Event.EventId;
+                    if (Payload->HasField(TEXT("previous_grand_transition_id")))
+                    {
+                        FString Prior;
+                        if (!Payload->HasTypedField<EJson::String>(TEXT("previous_grand_transition_id")) ||
+                            !Payload->TryGetStringField(TEXT("previous_grand_transition_id"),Prior) ||
+                            (!Prior.IsEmpty() && (!FGuid::Parse(Prior,Edge.Previous.Value) || !Edge.Previous.IsValid() ||
+                                Edge.Previous==Edge.Receipt || Edge.Previous.ToString()!=Prior)))
+                        { Error=TEXT("Grand transition has invalid predecessor evidence."); return false; }
+                        Edge.bLinked=true;
+                    }
+                    Edges.Add(Ordinal,MoveTemp(Edge));
                 }
-                else LatestLegacyTick=FMath::Max(LatestLegacyTick,Event.WorldTick);
+                else
+                {
+                    if (Payload->HasField(TEXT("previous_grand_transition_id")))
+                    { Error=TEXT("A linked Grand transition is missing its exact ordinal."); return false; }
+                    if (Event.WorldTick>LatestLegacyTick)
+                    { LatestLegacyTick=Event.WorldTick; LegacyHead=Event.EventId; LegacyTie=false; }
+                    else if (Event.WorldTick==LatestLegacyTick) LegacyTie=true;
+                }
                 if (!History.Latest.EventId.IsValid() || Event.WorldTick>History.Latest.WorldTick ||
                     (Event.WorldTick==History.Latest.WorldTick && Ordinal>History.LatestOrdinal))
                 {
@@ -91,14 +111,17 @@ bool CheckGrandChronology(const IOGWorldStore& Store, const FOGContentId& ClassI
         }
     }
     TArray<int64> Ordinals;
-    OrdinalTicks.GenerateKeyArray(Ordinals); Ordinals.Sort();
+    Edges.GenerateKeyArray(Ordinals); Ordinals.Sort();
     int64 PreviousOrdinal=0,PreviousTick=LatestLegacyTick;
+    FOGEntityId PreviousReceipt=LegacyHead; bool Linked=false;
     for (const int64 Ordinal:Ordinals)
     {
-        const int64 OrderedTick=OrdinalTicks.FindChecked(Ordinal);
-        if (PreviousOrdinal==MAX_int64 || Ordinal!=PreviousOrdinal+1 || OrderedTick<PreviousTick)
+        const auto& Edge=Edges.FindChecked(Ordinal);
+        if (PreviousOrdinal==MAX_int64 || Ordinal!=PreviousOrdinal+1 || Edge.Tick<PreviousTick ||
+            (Linked && !Edge.bLinked) ||
+            (Edge.bLinked && (Edge.Previous!=PreviousReceipt || (!PreviousOrdinal && LegacyTie))))
         { Error=TEXT("Grand transition history has a gap or reversed causal order."); return false; }
-        PreviousOrdinal=Ordinal; PreviousTick=OrderedTick;
+        PreviousOrdinal=Ordinal; PreviousTick=Edge.Tick; PreviousReceipt=Edge.Receipt; Linked=Edge.bLinked;
     }
     if (History.bAmbiguousLatest)
     { Error=TEXT("Legacy Grand transitions at the same tick do not prove a unique current office."); return false; }
@@ -128,7 +151,7 @@ bool MatchesGrandSeatReceipt(const FGrandChronology& History,const FOGGrandClass
 }
 
 bool SetGrandEventPayload(FOGWorldEvent& Event,const FOGGrandClassSeatRecord* Before,
-    const FOGGrandClassSeatRecord* After,FName Reason,int64 Ordinal,FString& Error)
+    const FOGGrandClassSeatRecord* After,FName Reason,int64 Ordinal,const FOGEntityId& Previous,FString& Error)
 {
     if (Ordinal<=0)
     { Error=TEXT("Grand transition requires a positive exact causal ordinal."); return false; }
@@ -136,6 +159,7 @@ bool SetGrandEventPayload(FOGWorldEvent& Event,const FOGGrandClassSeatRecord* Be
     const TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
     Payload->SetStringField(TEXT("class"),Seat.ClassId.ToString());
     Payload->SetStringField(TEXT("grand_transition_ordinal_exact"),LexToString(Ordinal));
+    Payload->SetStringField(TEXT("previous_grand_transition_id"),Previous.IsValid()?Previous.ToString():FString());
     Payload->SetStringField(TEXT("bearer_entity_id"),Seat.BearerEntityId.ToString());
     Payload->SetStringField(TEXT("appointment_world_tick_exact"),LexToString(Seat.AppointedWorldTick));
     if (Before)
@@ -216,7 +240,8 @@ bool FOGClassRecognitionService::AppointGrandSeat(
         return false;
     }
 
-    if (!bClassFound ||
+    if (!bClassFound || ClassState.OwnerEntityId!=BearerEntityId || ClassState.ClassId!=ClassId ||
+        ClassState.RecognizedWorldTick<0 || ClassState.UpdatedWorldTick<ClassState.RecognizedWorldTick ||
         ClassState.AttainedTier !=
             FName(TEXT("crown")) ||
         WorldTick < ClassState.RecognizedWorldTick ||
@@ -225,6 +250,18 @@ bool FOGClassRecognitionService::AppointGrandSeat(
         OutError =
             TEXT("Grand appointment requires already attained Crown mastery of the canonical Class at the requested tick.");
         return false;
+    }
+
+    FOGWorldIndividualView Person;
+    if (!FOGCharacterWorldStateService::ReadIndividualAt(Store,BearerEntityId,WorldTick,Person,OutError)) return false;
+    if (Person.LifeState!=TEXT("alive"))
+    { OutError=TEXT("A Grand appointment requires the actual continuing individual."); return false; }
+    if (Person.EntityKind==TEXT("character_manifestation"))
+    {
+        FOGCharacterManifestationRecord Copy; bool HasCopy=false;
+        if (!Store.TryReadCharacterManifestation(BearerEntityId,HasCopy,Copy,OutError)) return false;
+        if (!HasCopy || !Copy.IsLiveLifecycle() || !FOGCharacterProgressionService::ValidateCurrentVersionAt(Store,Copy,WorldTick,OutError))
+        { if (OutError.IsEmpty()) OutError=TEXT("The proposed Grand bearer is not a current Manifestation."); return false; }
     }
 
     bool bExistingSeat = false;
@@ -281,7 +318,7 @@ bool FOGClassRecognitionService::AppointGrandSeat(
     }
 
     if (!bExistingSeat || ExistingSeat.SeatState != Seat.SeatState ||
-        ExistingSeat.MandateStateJson != Seat.MandateStateJson)
+        !ExistingSeat.MandateStateJson.Equals(Seat.MandateStateJson,ESearchCase::CaseSensitive))
     {
         FOGWorldEvent Event;
         Event.EventId =
@@ -295,7 +332,7 @@ bool FOGClassRecognitionService::AppointGrandSeat(
             BearerEntityId;
         Event.bChronicleEligible =
             true;
-        if (!SetGrandEventPayload(Event,bExistingSeat?&ExistingSeat:nullptr,&Seat,NAME_None,History.LatestOrdinal+1,OutError)) return false;
+        if (!SetGrandEventPayload(Event,bExistingSeat?&ExistingSeat:nullptr,&Seat,NAME_None,History.LatestOrdinal+1,History.Latest.EventId,OutError)) return false;
 
         if (!Store.AppendWorldEvent(
                 Event,
@@ -363,13 +400,14 @@ bool FOGClassRecognitionService::ReadActiveMandateAt(const IOGWorldStore& Store,
     if (Seat.ClassId!=ClassId || Seat.AppointedWorldTick<0 || Seat.AppointedWorldTick>Tick)
     { Error=TEXT("The current Grand mandate has no valid appointment at this tick."); return false; }
 
-    FName Kind; FString State; int64 Revision=0;
-    if (!Store.TryReadEntity(Bearer,Found,Kind,State,Revision,Error)) return false;
-    if (!Found || State.Contains(TEXT("\"diagnosticFixture\"")))
-    { Error=TEXT("A Grand mandate cannot supply authority without its actual canonical bearer."); return false; }
+    FOGWorldIndividualView Person;
+    if (!FOGCharacterWorldStateService::ReadIndividualAt(Store,Bearer,Tick,Person,Error)) return false;
+    // Neither 0 HP, captivity nor ordinary incapacity is evidence of death or
+    // loss of office. A real inactive life cannot wield the mandate, however.
+    if (Person.LifeState!=TEXT("alive")) return true;
     FOGCharacterManifestationRecord Copy;
     if (!Store.TryReadCharacterManifestation(Bearer,Found,Copy,Error)) return false;
-    if (Found!=(Kind==TEXT("character_manifestation")) || (Found && Copy.ManifestationId!=Bearer))
+    if (Found!=(Person.EntityKind==TEXT("character_manifestation")) || (Found && Copy.ManifestationId!=Bearer))
     { Error=TEXT("The Grand mandate bearer does not match its canonical entity type."); return false; }
     // A formerly active body cannot exercise a current capability. Do not
     // infer that the seat vacates, or change any other bearer's mastery.
@@ -379,7 +417,8 @@ bool FOGClassRecognitionService::ReadActiveMandateAt(const IOGWorldStore& Store,
     FOGEntityClassRecord Mastery;
     if (!Store.TryReadEntityClass(Bearer,ClassId,Found,Mastery,Error)) return false;
     if (!Found || Mastery.OwnerEntityId!=Bearer || Mastery.ClassId!=ClassId ||
-        Mastery.RecognizedWorldTick<0 || Mastery.RecognizedWorldTick>Seat.AppointedWorldTick)
+        Mastery.RecognizedWorldTick<0 || Mastery.RecognizedWorldTick>Seat.AppointedWorldTick ||
+        Mastery.UpdatedWorldTick<Mastery.RecognizedWorldTick || Mastery.UpdatedWorldTick>Tick)
     { Error=TEXT("The Grand mandate has no retained underlying Class recognition."); return false; }
     // Recognition existed on appointment. Do not treat later suppression or
     // weakness as an implicit vacancy, and do not read Crown as Grand.
@@ -494,7 +533,7 @@ bool FOGClassRecognitionService::VacateGrandSeat(
         Seat.BearerEntityId;
     Event.bChronicleEligible =
         true;
-    if (!SetGrandEventPayload(Event,&Seat,nullptr,Reason,History.LatestOrdinal+1,OutError)) return false;
+    if (!SetGrandEventPayload(Event,&Seat,nullptr,Reason,History.LatestOrdinal+1,History.Latest.EventId,OutError)) return false;
 
     if (!Store.AppendWorldEvent(
             Event,

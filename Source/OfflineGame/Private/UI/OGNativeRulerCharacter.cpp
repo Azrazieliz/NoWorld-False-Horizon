@@ -27,6 +27,9 @@
 #include "Components/VerticalBoxSlot.h"
 #include "Components/WrapBox.h"
 #include "Engine/GameInstance.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -68,7 +71,17 @@ FString HistoryCaption(FName Type)
     if (Type==TEXT("dispatch.return_ordered")) return TEXT("Ordered to return from Dispatch");
     if (Type==TEXT("dispatch.participants_recovered")) return TEXT("Dispatch recovery interval ended");
     if (Type==TEXT("character_acquired") || Type==TEXT("gacha_pull")) return TEXT("Manifestation acquired");
-    if (Type==TEXT("character_development_applied")) return TEXT("Development completed");
+    if (Type==TEXT("character_development_applied") || Type==TEXT("character.development_applied")) return TEXT("Development completed");
+    if (Type==TEXT("character.grand_convergence")) return TEXT("Grand Convergence completed");
+    if (Type==TEXT("progression.world_fantasm_unlocked")) return TEXT("World Fantasm unlocked");
+    if (Type==TEXT("progression.world_fantasm_evolved")) return TEXT("World Fantasm evolved");
+    if (Type==TEXT("progression.personal_world_unlocked")) return TEXT("Personal World unlocked");
+    if (Type==TEXT("progression.personal_world_evolved")) return TEXT("Personal World evolved");
+    if (Type==TEXT("progression.transcended")) return TEXT("Transcendence attained");
+    if (Type==TEXT("factor.acquired")) return TEXT("Factor acquired");
+    if (Type==TEXT("factor.expression_changed")) return TEXT("Factor expression changed");
+    if (Type==TEXT("dispatch.gathering_started") || Type==TEXT("dispatch.authored_started")) return TEXT("Dispatched with a party");
+    if (Type==TEXT("dispatch.authored_resolved") || Type==TEXT("dispatch.gathering_resolved")) return TEXT("Dispatch resolved");
     if (Type==TEXT("equipment_changed")) return TEXT("Equipment changed");
     if (Type==TEXT("skill_learned") || Type==TEXT("character.skill_learned")) return TEXT("Technique learned");
     if (Type==TEXT("character_converged") || Type==TEXT("grand_convergence")) return TEXT("Grand Convergence completed");
@@ -88,7 +101,58 @@ FString HistoryCaption(FName Type)
     if (Type==TEXT("individual.died")) return TEXT("Physical death recorded");
     if (Type==TEXT("individual.revived")) return TEXT("Restoration recorded");
     if (Type==TEXT("individual.regressed") || Type==TEXT("individual.reincarnated")) return TEXT("New incarnation begun");
-    return TEXT("Character event recorded");
+    return {};
+}
+
+// Present only specifically witnessed fields of the subject's own receipt.
+// A Chronicle label does not authorize displaying arbitrary payload strings.
+FString CharacterReceiptDetail(const FOGWorldEvent& Event,const FOGEntityId& Subject,const FOGEntityId& Ruler)
+{
+    if (Event.PrimaryEntity!=Subject || !Event.RelatedEntities.Contains(Ruler) || Event.PayloadJson.IsEmpty()) return {};
+    if (Event.EventType!=TEXT("character.version_transition") && Event.EventType!=TEXT("character.development_applied") &&
+        Event.EventType!=TEXT("character.grand_convergence") && Event.EventType!=TEXT("character.skill_selection_changed")) return {};
+    TSharedPtr<FJsonObject> Data;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Event.PayloadJson),Data) || !Data) return {};
+    if (Event.EventType==TEXT("character.version_transition"))
+    {
+        FString From,To;
+        if (!Data->TryGetStringField(TEXT("from_version"),From) || !Data->TryGetStringField(TEXT("to_version"),To) ||
+            !FOGContentId(From).IsValid() || !FOGContentId(To).IsValid()) return {};
+        const FString Left=ContentCaption(TEXT("version"),FOGContentId(From),TEXT(""));
+        const FString Right=ContentCaption(TEXT("version"),FOGContentId(To),TEXT(""));
+        if (Left.IsEmpty() || Right.IsEmpty() || Left==From || Right==To) return {};
+        return Left+TEXT("  →  ")+Right;
+    }
+    if (Event.EventType==TEXT("character.skill_selection_changed"))
+    {
+        const TArray<TSharedPtr<FJsonValue>>* List=nullptr;
+        if (!Data->TryGetArrayField(TEXT("selections"),List) || !List) return {};
+        int32 Selected=0,Withdrawn=0;
+        for (const auto& Item:*List)
+        {
+            const TSharedPtr<FJsonObject>* Row=nullptr;
+            const TSharedPtr<FJsonObject>* Choice=nullptr;
+            bool WasChosen=false,NowChosen=false;
+            if (!Item || !Item->TryGetObject(Row) || !Row || !*Row ||
+                !(*Row)->TryGetBoolField(TEXT("previously_selected"),WasChosen) ||
+                !(*Row)->TryGetObjectField(TEXT("selection"),Choice) || !Choice || !*Choice ||
+                !(*Choice)->TryGetBoolField(TEXT("selected"),NowChosen)) return {};
+            if (WasChosen!=NowChosen) { if (NowChosen) ++Selected; else ++Withdrawn; }
+        }
+        if (Selected || Withdrawn) return FString::Printf(TEXT("Selected: %d  ·  Set aside: %d"),Selected,Withdrawn);
+        return {};
+    }
+    if (Event.EventType==TEXT("character.grand_convergence"))
+    {
+        int32 Sources=0;
+        if (Data->TryGetNumberField(TEXT("source_count"),Sources) && Sources>0 && Sources<=Event.RelatedEntities.Num())
+            return FString::Printf(TEXT("Contributing Manifestations: %d"),Sources);
+        return {};
+    }
+    int32 Before=0,After=0;
+    if (Data->TryGetNumberField(TEXT("previous_level"),Before) && Data->TryGetNumberField(TEXT("result_level"),After) &&
+        Before>0 && After>0 && Before!=After) return FString::Printf(TEXT("Level %d  →  %d"),Before,After);
+    return {};
 }
 FString ManifestationCaption(const FOGRosterIdentityViewModel& Identity,const FOGEntityId& Id)
 {
@@ -523,31 +587,66 @@ void UOGGate12NativeRulerWidget::BuildCharacterSections(UVerticalBox* Parent,
     {
         AddMessage(Parent,TEXT("CHARACTER HISTORY"),22,CharacterAccent);
         AddMessage(Parent,ManifestationCaption(Identity,Selected.ManifestationId),18,CharacterInk);
+        const int64 Now=Core->GetCanonicalWorldTick();
+        CharacterHistoryNext={};
+        FOGCanonicalReadStamp Before,After;
+        bool Found=false;
+        FOGCharacterManifestationRecord Current;
         TArray<FOGWorldEvent> Events;
-        CharacterHistoryNext=FOGWorldEventCursor();
-        // Cursor-based navigation covers the real ledger without a lifetime cap.
-        // Only this currently owned Manifestation's receipts are exposed.
-        if (!Store->ListWorldEventsPage(Selected.ManifestationId,NAME_None,true,24,CharacterHistoryBefore,Events,CharacterHistoryNext,Error))
+        FOGWorldEventCursor BackendNext;
+        if (!Store->TryGetCanonicalReadStamp(Before) ||
+            !Store->TryReadCharacterManifestation(Selected.ManifestationId,Found,Current,Error) || !Found ||
+            Current.ManifestationId!=Selected.ManifestationId || Current.OwningRulerId!=Session->BoundRulerId ||
+            Current.IdentityId!=Identity.IdentityId || Current.AcquisitionWorldTick!=Selected.AcquisitionWorldTick ||
+            Current.AcquisitionWorldTick<0 || Current.AcquisitionWorldTick>Now ||
+            !Store->ListWorldEventsPage(Selected.ManifestationId,NAME_None,true,96,CharacterHistoryBefore,Events,BackendNext,Error) ||
+            !Store->TryGetCanonicalReadStamp(After) || Before!=After || Now!=Core->GetCanonicalWorldTick())
             AddMessage(Parent,FOGNativeUiStyle::ActionFailure(TEXT("history"),Error).ToString(),17,CharacterQuiet);
         else
         {
-            if (Events.IsEmpty()) AddMessage(Parent,TEXT("No further character events are recorded."),17,CharacterQuiet);
+            // The ledger is newest first. Stop at acquisition even if this
+            // individual lived under another Ruler before joining the roster.
+            CharacterHistoryNext=BackendNext;
+            int32 Shown=0;
+            FOGWorldEventCursor LastShown;
             for (const auto& Event:Events)
             {
-                if (Event.WorldTick<Selected.AcquisitionWorldTick || Event.WorldTick>Core->GetCanonicalWorldTick()) continue;
-                AddMessage(Parent,HistoryCaption(Event.EventType),18,CharacterInk);
-                // Event identity and raw payload stay in diagnostics. Known owned
-                // participants provide useful lineage without exposing other owners.
+                if (Event.WorldTick<Current.AcquisitionWorldTick) { CharacterHistoryNext={}; break; }
+                if (!Event.EventId.IsValid() || !Event.bChronicleEligible || Event.WorldTick>Now) continue;
+                const bool bSubject=Event.PrimaryEntity==Current.ManifestationId;
+                const bool bRuler=Event.PrimaryEntity==Session->BoundRulerId || Event.RelatedEntities.Contains(Session->BoundRulerId);
+                if (!bSubject && !(bRuler && Event.RelatedEntities.Contains(Current.ManifestationId))) continue;
+                if (!bRuler && Event.WorldTick==Current.AcquisitionWorldTick) continue;
+                const FString Title=HistoryCaption(Event.EventType);
+                if (Title.IsEmpty()) continue;
+                if (Shown==16) { CharacterHistoryNext=LastShown; break; }
+                if (!Shown || Event.WorldTick!=LastShown.WorldTick)
+                    AddMessage(Parent,!Shown && !CharacterHistoryBefore.EventId.IsValid()?TEXT("Most recent recorded moment"):
+                        TEXT("Earlier recorded moment"),15,CharacterQuiet);
+                LastShown={Event.WorldTick,Event.EventId}; ++Shown;
+                AddMessage(Parent,Title,18,CharacterInk);
+                const FString DetailText=CharacterReceiptDetail(Event,Current.ManifestationId,Session->BoundRulerId);
+                if (!DetailText.IsEmpty()) AddMessage(Parent,DetailText,17,CharacterAccent);
+                if (!bRuler) continue;
                 TArray<FString> Participants;
                 for (const auto& Id:Event.RelatedEntities)
-                    if (Id!=Selected.ManifestationId&&Identity.Manifestations.ContainsByPredicate([&](const auto& M){return M.ManifestationId==Id;}))
+                    if (Id!=Current.ManifestationId && Identity.Manifestations.ContainsByPredicate([&](const auto& M)
+                    { return M.ManifestationId==Id && M.OwningRulerId==Session->BoundRulerId && M.AcquisitionWorldTick<=Event.WorldTick; }))
                         Participants.AddUnique(ManifestationCaption(Identity,Id));
                 if (!Participants.IsEmpty()) AddMessage(Parent,FString::Join(Participants,TEXT("  ·  ")),16,CharacterQuiet);
             }
-            auto* Paging=WidgetTree->ConstructWidget<UWrapBox>(); Parent->AddChildToVerticalBox(Paging);
-            if (!CharacterHistoryBack.IsEmpty()) AddCompactAction(Paging,TEXT("More recent"),TEXT("character/history-previous"));
-            if (CharacterHistoryNext.EventId.IsValid()) AddCompactAction(Paging,TEXT("Earlier events"),TEXT("character/history-next"));
+            if (CharacterHistoryNext.EventId.IsValid() && CharacterHistoryBefore.EventId.IsValid() &&
+                (CharacterHistoryNext.WorldTick>CharacterHistoryBefore.WorldTick ||
+                (CharacterHistoryNext.WorldTick==CharacterHistoryBefore.WorldTick &&
+                 CharacterHistoryNext.EventId.ToString()>=CharacterHistoryBefore.EventId.ToString())))
+                CharacterHistoryNext={};
+            if (!Shown) AddMessage(Parent,CharacterHistoryNext.EventId.IsValid()?
+                TEXT("No visible milestones in this interval. Earlier events are available."):
+                TEXT("No further character milestones are recorded."),17,CharacterQuiet);
         }
+        auto* Paging=WidgetTree->ConstructWidget<UWrapBox>(); Parent->AddChildToVerticalBox(Paging);
+        if (!CharacterHistoryBack.IsEmpty()) AddCompactAction(Paging,TEXT("More recent"),TEXT("character/history-previous"));
+        if (CharacterHistoryNext.EventId.IsValid()) AddCompactAction(Paging,TEXT("Earlier events"),TEXT("character/history-next"));
     }
 }
 
