@@ -38,6 +38,8 @@ private:
     UPROPERTY(Config) int32 MaximumParkedFrontierMiB=16;
     void RequestRunnablePass();
     void ChooseNextWork();
+    void ActivateTurn(const TSharedPtr<FOGRunningWorldConstruction>& Candidate);
+    void AdvanceReadAhead();
     void Observe(const TArray<FOGWorldEvent>& Events);
     void DefinitionsChanged(int64 Revision);
     void ReleaseWorld();
@@ -52,6 +54,8 @@ private:
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     IOGWorldStore* BoundStore=nullptr;
     TSharedPtr<FOGRunningWorldConstruction> Running;
+    /** One bounded game-thread page reader. It never has a worker future. */
+    TSharedPtr<FOGRunningWorldConstruction> Reading;
     TSharedPtr<FOGConstructionRounds> Rounds;
     FOGEntityId Cursor,InterruptedWork;
     TMap<FOGEntityId,uint64> AttemptEpoch;

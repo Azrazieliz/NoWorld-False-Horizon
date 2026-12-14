@@ -445,6 +445,14 @@ struct FOGWorldConstructionReadCursor
     int64 ReadPages=0;
 };
 
+FOGEntityId FOGWorldConstructionService::RequestedWork(const FOGWorldEvent& Event)
+{
+    if (Event.EventType!=TEXT("world.construction_requested") || !Event.PrimaryEntity.IsValid() ||
+        Event.EventId!=AdmissionIdFor(Event.PrimaryEntity)) return {};
+    const auto Work=WorkIdFor(Event.PrimaryEntity);
+    return Event.RelatedEntities.Contains(Work)?Work:FOGEntityId();
+}
+
 bool FOGWorldConstructionService::PrepareWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,
     const FOGEntityId& WorkId,int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error)
 {

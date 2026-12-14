@@ -1,5 +1,6 @@
 #include "World/OGWorldConstructionSubsystem.h"
 #include "World/OGWorldConstruction.h"
+#include "OGWorldCatchment.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGWorldStrategicRuntime.h"
 #include "Runtime/OGPhoneWorkPressure.h"
@@ -24,7 +25,7 @@ struct FOGRunningWorldConstruction
     TSharedRef<FThreadSafeBool,ESPMode::ThreadSafe> Cancelled=MakeShared<FThreadSafeBool,ESPMode::ThreadSafe>(false);
     TFuture<FConstructionSlice> Future;
     uint64 Generation=0;
-    uint64 ResidentBytes=0;
+    uint64 ResidentBytes=0,ReadTextBudget=0;
     int32 Slices=0;
     bool bYield=false,bReconsidering=false;
 };
@@ -53,12 +54,48 @@ struct FOGConstructionRounds
     TQueue<TSharedPtr<FWave>> Raised;
     TSharedPtr<FWave> CurrentWave;
     TMap<FOGEntityId,TSharedPtr<FOGRunningWorldConstruction>> Parked;
-    FOGEntityId DeferredCursor;
+    FOGEntityId DeferredCursor,Fresh;
     uint64 NextTicket=0,ParkedBytes=0;
     int32 NextLane=0;
     bool bDeferredPass=true;
 
     void DropCache() { Parked.Reset(); ParkedBytes=0; }
+    static bool CanReadAhead(FOGRunningWorldConstruction& Job,int32 MaximumMiB)
+    {
+        if (MaximumMiB<=0) return false;
+        const auto& Work=Job.Work;
+        // Include headroom for the temporary set of already-verified parent
+        // identities and the incremental arrays' allocation slack. Estimate
+        // the immutable grammar once, not via a process-memory poll per page.
+        uint64 Estimate=uint64(Work.RetainedNodes)*2*
+            (sizeof(FOGConstructedWorldNode)+sizeof(FVector)+sizeof(int32)+sizeof(FOGEntityId)*3)+
+            Work.AdmissionJson.GetAllocatedSize()+Work.Input.Archetypes.GetAllocatedSize()+
+            Work.Input.Layers.GetAllocatedSize()+Work.Input.RootTags.GetAllocatedSize();
+        for (const auto& Layer:Work.Input.Layers)
+            Estimate+=uint64(Layer.Anchors.GetAllocatedSize())+Layer.Choices.GetAllocatedSize();
+        for (const auto& A:Work.Input.Archetypes)
+        {
+            const auto& S=A.Surface;
+            Estimate+=uint64(A.Tags.GetAllocatedSize())+A.RequiredParentTags.GetAllocatedSize()+A.ExcludedParentTags.GetAllocatedSize()+
+                S.HeightSamples.GetAllocatedSize()+S.HeightBands.GetAllocatedSize()+S.ElevationPaths.GetAllocatedSize()+
+                S.Vertices.GetAllocatedSize()+S.Indices.GetAllocatedSize()+S.UVs.GetAllocatedSize()+
+                S.TriangleMaterialSlots.GetAllocatedSize()+S.MaterialRegions.GetAllocatedSize();
+            for (const auto& Path:S.ElevationPaths) Estimate+=Path.Points.GetAllocatedSize();
+            if (const auto* T=A.Terrain.Get())
+            {
+                Estimate+=uint64(sizeof(*T))+T->Outlets.GetAllocatedSize()+T->Springs.GetAllocatedSize()+
+                    T->Ranges.GetAllocatedSize()+T->AdjacentBiomes.GetAllocatedSize()+
+                    T->Network.GetAllocatedSize()+T->Biome.GetAllocatedSize();
+                for (const auto& Name:T->AdjacentBiomes) Estimate+=Name.GetAllocatedSize();
+                for (const auto& Pair:T->Ranges) Estimate+=Pair.Key.GetAllocatedSize();
+            }
+        }
+        const auto Budget=FMath::Min<uint64>(uint64(MaximumMiB)*1024*1024,
+            FPlatformMemory::GetStats().AvailablePhysical/64);
+        if (Estimate>Budget) return false;
+        Job.ReadTextBudget=Budget-Estimate;
+        return Work.RetainedTextBytes<=Job.ReadTextBudget;
+    }
     TSharedPtr<FOGRunningWorldConstruction> Take(const FOGEntityId& Id)
     {
         TSharedPtr<FOGRunningWorldConstruction> Value;
@@ -184,7 +221,12 @@ void UOGWorldConstructionSubsystem::Observe(const TArray<FOGWorldEvent>& Events)
     for (const auto& Event:Events)
     {
         if (Event.EventType==TEXT("world.construction_planning_checkpoint")) continue;
-        if (Event.EventType==TEXT("world.construction_requested")) RequestRunnablePass();
+        if (Event.EventType==TEXT("world.construction_requested"))
+        {
+            RequestRunnablePass();
+            if (!Reading && Running && Running->Work.Reopening && !Rounds->Fresh.IsValid())
+                Rounds->Fresh=FOGWorldConstructionService::RequestedWork(Event);
+        }
         if (Rounds->Subscriptions.IsEmpty()) continue;
         Rounds->Raise(FOGEntityId()); // Only subscriptions with genuinely dynamic predicates.
         if (Event.PrimaryEntity.IsValid()) Rounds->Raise(Event.PrimaryEntity);
@@ -202,7 +244,7 @@ void UOGWorldConstructionSubsystem::DefinitionsChanged(int64)
 void UOGWorldConstructionSubsystem::ReleaseWorld()
 {
     bInterrupted=false; InterruptedWork={};
-    Rounds.Reset(); bWrapScan=false;
+    Rounds.Reset(); Reading.Reset(); bWrapScan=false;
     ++Generation; BoundStore=nullptr; Cursor={}; AttemptEpoch.Reset(); bNeedsScan=true;
     if (Running)
     {
@@ -223,6 +265,11 @@ void UOGWorldConstructionSubsystem::Reactivated()
 void UOGWorldConstructionSubsystem::SuspendWorker()
 {
     if (Rounds) Rounds->DropCache();
+    if (Reading)
+    {
+        if (Rounds && Reading->Generation==Generation) Rounds->Reopen(Reading->Work.WorkId);
+        Reading.Reset();
+    }
     if (!Running || Running->Generation!=Generation || *Running->Cancelled) return;
     *Running->Cancelled=true;
     // Drop only the interrupted admission, never its durable frontier,
@@ -333,13 +380,22 @@ void UOGWorldConstructionSubsystem::ChooseNextWork()
 {
     const auto Turn=Rounds;
     auto* C=Core.Get();
-    if (!Turn || !C || !BoundStore || (Running && (!Running->bYield || Running->Future.IsValid()))) return;
+    if (!Turn || !C || !BoundStore || Reading || (Running && Running->Future.IsValid())) return;
     const int32 Limit=bConserve?FMath::Max(1,MaximumDiscoveryRowsPerFrame/2):MaximumDiscoveryRowsPerFrame;
     FOGEntityId WorkId;
+    if (Running && !Running->bYield)
+    {
+        // A newly admitted small job need not wait for a long cold resume.
+        // All other admissions remain discoverable in the sparse pass.
+        if (!Running->Work.Reopening || !Turn->Fresh.IsValid()) return;
+        WorkId=Turn->Fresh; Turn->Fresh={};
+        if (bConserve || !Turn->CanReadAhead(*Running,MaximumParkedFrontierMiB)) return;
+    }
+    else Turn->Fresh={};
     // Alternate runnable work, recovery of old deferred subscriptions,
     // and newly matching events. At most one keyset page or wake batch and
     // one expensive source admission in a native frame.
-    for (int32 Pass=0;Pass<3;++Pass)
+    for (int32 Pass=0;!WorkId.IsValid() && Pass<3;++Pass)
     {
         const int32 Lane=Turn->NextLane;
         Turn->NextLane=(Lane+1)%3;
@@ -391,15 +447,61 @@ void UOGWorldConstructionSubsystem::ChooseNextWork()
     if (bPaused || bBackground || bDeviceHold)
     { Turn->Reopen(WorkId); return; }
     AttemptEpoch.Remove(WorkId);
+    if (Running && Running->Work.Reopening)
+    {
+        if (Candidate->Work.Reopening) { Turn->Reopen(WorkId); return; }
+        Turn->DropCache(); Reading=MoveTemp(Running);
+    }
+    else if (Running && Candidate->Work.Reopening && !bConserve &&
+        Turn->CanReadAhead(*Candidate,MaximumParkedFrontierMiB))
+    {
+        // Do not idle the single worker while a competing frontier
+        // verifies its immutable receipts on the owning thread.
+        Turn->DropCache(); Reading=MoveTemp(Candidate); return;
+    }
+    ActivateTurn(Candidate);
+}
+
+void UOGWorldConstructionSubsystem::ActivateTurn(const TSharedPtr<FOGRunningWorldConstruction>& Candidate)
+{
+    const auto Turn=Rounds;
+    if (!Turn || !Candidate || Candidate->Generation!=Generation || Candidate->Future.IsValid()) return;
     if (Running)
     {
         // Yield only a committed value frontier. With no competing work,
         // the one live worker keeps its source, placement and drainage caches.
         RequestRunnablePass();
-        if (!bConserve) Turn->Park(Running,MaximumParkedFrontierMiB);
+        if (!bConserve && !Candidate->Work.Reopening) Turn->Park(Running,MaximumParkedFrontierMiB);
+        else Turn->DropCache();
         if (Turn!=Rounds || Generation!=Candidate->Generation) return;
     }
-    Running=MoveTemp(Candidate);
+    Running=Candidate;
+}
+
+void UOGWorldConstructionSubsystem::AdvanceReadAhead()
+{
+    if (!Reading || !Rounds || !BoundStore || !Core.IsValid()) return;
+    const auto Next=Reading;
+    if (Next->Generation!=Generation || *Next->Cancelled)
+    { Reading.Reset(); return; }
+    const bool Serialize=bConserve || !Running || Next->Work.RetainedTextBytes>Next->ReadTextBudget;
+    if (!Serialize && Next->Work.Reopening)
+    {
+        const bool Ok=FOGWorldConstructionService::RestorePage(
+            *BoundStore,Core->GetCanonicalWorldTick(),Next->Work,TechnicalStatus);
+        if (Next!=Reading || Next->Generation!=Generation) return;
+        if (!Ok)
+        {
+            Rounds->Watch(Next->Work.WorkId,TSet<FOGEntityId>{FOGEntityId()});
+            Reading.Reset(); return;
+        }
+    }
+    if ((Serialize || !Next->Work.Reopening) && (!Running || !Running->Future.IsValid()))
+    {
+        // The current slice has committed (or terminated). No future is
+        // abandoned and the second frontier cannot advance independently.
+        Reading.Reset(); ActivateTurn(Next);
+    }
 }
 
 void UOGWorldConstructionSubsystem::Tick(float)
@@ -427,6 +529,7 @@ void UOGWorldConstructionSubsystem::Tick(float)
     if (!bInitialized || bBackground || bPaused || bDeviceHold || !C || !C->IsCoreReady() || !Store || !Store->IsOpen() ||
         Store->IsWriteTransactionActive() || MaximumNodesPerSlice<=0 || MaximumDiscoveryRowsPerFrame<=0) return;
     if (Rounds) Rounds->ObserveTick(C->GetCanonicalWorldTick());
+    AdvanceReadAhead();
     if (Running && Running->Future.IsValid()) return;
     if (bInterrupted)
     {
@@ -434,7 +537,7 @@ void UOGWorldConstructionSubsystem::Tick(float)
         if (Rounds) Rounds->Reopen(InterruptedWork);
         bInterrupted=false; InterruptedWork={};
     }
-    if (!Running || Running->bYield) ChooseNextWork();
+    if (!Reading && (!Running || Running->bYield || (Rounds && Rounds->Fresh.IsValid()))) ChooseNextWork();
     if (Running)
     {
         if (Running->bYield) { Running->bYield=false; Running->Slices=0; }

@@ -12,6 +12,7 @@ class FOGOptionalPackageHost;
 class UStaticMesh;
 class UMaterialInterface;
 struct FOGWorldTerrainProfile;
+struct FOGWorldEvent;
 
 UENUM(BlueprintType)
 enum class EOGWorldPlacement : uint8
@@ -244,6 +245,7 @@ public:
         bool& Found,FOGWorldConstructionSnapshot& Out,FString& Error);
 private:
     friend class UOGWorldConstructionSubsystem;
+    static FOGEntityId RequestedWork(const FOGWorldEvent& Event);
     static bool OpenWork(IOGWorldStore& Store,FOGOptionalPackageHost* Host,const FOGEntityId& Work,
         int64 Tick,FOGWorldConstructionPreparedWork& Out,FString& Error,FOGWorldConstructionPreparedWork* Warm,
         TSet<FOGEntityId>* WaitFor=nullptr);
