@@ -24,15 +24,26 @@ bool CountPulses(const FOGNativeAbilityEffectOperation& Op,const FOGNativeEffect
             I.ExactClockRemainingUnits<0 || I.ExactClockNextPulseUnits<0)
         { if (Error.IsEmpty()) Error=TEXT("Remaining-schedule detonation needs the actual finite duration and periodic phase."); return false; }
         if (I.ExactClockNextPulseUnits>I.ExactClockRemainingUnits) return true;
-        const int64 Later=(I.ExactClockRemainingUnits-I.ExactClockNextPulseUnits)/ActionUnits;
+        const int64 Period=ActionUnits*D.OwnerPulseInterval();
+        const auto Remaining=I.ExactClockRemainingUnits-I.ExactClockNextPulseUnits;
+        if (I.ExactClockPulseCarryUnits<0 || I.ExactClockPulseCarryUnits>=WorldUnits ||
+            (I.ExactClockPulseCarryUnits>0 && I.ExactClockNextPulseUnits!=0))
+        { Error=TEXT("The retained pulse count has no admissible World carry."); return false; }
+        int64 Later=Remaining/Period;
+        if (Remaining%Period>=Period-I.ExactClockPulseCarryUnits) ++Later;
         if (Later==MAX_int64) { Error=TEXT("The exact remaining pulse count cannot be represented."); return false; }
         Count=Later+1; return true;
     }
-    if (State.ExecutionMode==EOGCombatExecutionMode::Turn)
+    if (State.ExecutionMode==EOGCombatExecutionMode::Turn || D.bUseOwnerActionClockInWorld)
     {
         if (I.RemainingActions<=0)
         { Error=TEXT("Remaining-schedule detonation needs a finite retained owner-action lifetime."); return false; }
-        Count=I.RemainingActions; return true;
+        const auto Interval=D.OwnerPulseInterval();
+        const auto Next=Interval==1?1:I.NextOwnerPulseActions;
+        if (Next<=0 || Next>Interval)
+        { Error=TEXT("The retained owner-action pulse phase is not valid."); return false; }
+        if (Next<=I.RemainingActions) Count=1+(I.RemainingActions-Next)/Interval;
+        return true;
     }
     if (I.ExpiresAtWorldMilliseconds<0)
     { Error=TEXT("An encounter-long effect needs an explicit detonation pulse count."); return false; }

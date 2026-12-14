@@ -770,7 +770,7 @@ bool FOGTurnBattle::ApplyResolvedActionMutating(
         auto& Count=NativeOwnerActions.FindOrAdd(Source->UnitEntityId);
         if (Count==MAX_int64) { OutError=TEXT("Native own-action clock exhausted."); return false; }
         ++Count;
-        if (!ProcessNativeEffectOwnerAction(Source->UnitEntityId,OutError)) return false;
+        if (!ProcessNativeEffectOwnerAction(Action,AcceptedVersion,true,OutError)) return false;
     }
 
     if (!bInterrupt)

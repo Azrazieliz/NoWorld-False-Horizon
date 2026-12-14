@@ -666,7 +666,8 @@ private:
         int32 Index,const FOGEntityId& Target,FOGDeterministicRng& Rng,FString& Error);
     bool ExecuteNativeEffectDetonation(const FOGResolvedCombatAction& Action,const FOGNativeAbilityEffectOperation& Operation,
         int32 Index,const FOGEntityId& Target,FOGDeterministicRng& Rng,FString& Error);
-    bool ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FString& Error);
+    bool ProcessNativeEffectOwnerAction(const FOGResolvedCombatAction& Action,const FOGContentId& AcceptedVersion,
+        bool bCompleted,FString& Error);
     bool InitializeNativeEffectClock(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,
         const FOGNativeAbilityEffectOperation& Operation,const FOGNativeEffectInstance* Inherited,FString& Error);
     bool ProjectNativeEffectClock(FOGNativeEffectInstance& Instance,const FOGNativeEffectDefinition& Definition,

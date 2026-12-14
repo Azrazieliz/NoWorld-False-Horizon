@@ -251,12 +251,19 @@ public:
         if (E.ClockUnitId!=ExpectedOwner || !B.FindUnit(E.SourceUnitId) ||
             !OGCheckedCombatClock::IsNextActionReady(B.NativeOwnerActions.FindRef(ExpectedOwner),E.AppliedAtOwnerAction))
             return false;
+        const bool Actions=B.State.ExecutionMode==EOGCombatExecutionMode::Turn || D.bUseOwnerActionClockInWorld;
+        if (Actions && !D.HasClockConversion() && D.OwnerPulseInterval()>1)
+        {
+            if (E.NextOwnerPulseActions<=0 || E.NextOwnerPulseActions>D.OwnerPulseInterval()) return false;
+        }
+        else if (E.NextOwnerPulseActions!=-1) return false;
         if (D.HasClockConversion() || E.bUsesExactClock)
         { FString Error; return B.ValidateNativeEffectClock(Target,E,D,Error); }
-        if (E.ExactClockRemainingUnits!=-1 || E.ExactClockNextPulseUnits!=-1 || E.ExactClockConversionSequence!=-1) return false;
+        if (E.ExactClockRemainingUnits!=-1 || E.ExactClockNextPulseUnits!=-1 ||
+            E.ExactClockConversionSequence!=-1 || E.ExactClockPulseCarryUnits!=0) return false;
         const auto Kind=D.Effect.Lifetime.Kind;
         const bool bTurnLifetime=Kind==EOGEffectLifetimeKind::Turns;
-        if (B.State.ExecutionMode==EOGCombatExecutionMode::Turn)
+        if (Actions)
             return (bTurnLifetime?(E.RemainingActions>0 && E.RemainingActions<=D.Effect.Lifetime.Magnitude):
                     (Kind==EOGEffectLifetimeKind::Encounter && E.RemainingActions==-1)) &&
                 E.ExpiresAtWorldMilliseconds==-1 && E.NextWorldTickMilliseconds==-1 && E.WorldTickIntervalMilliseconds==0;
@@ -1193,8 +1200,10 @@ public:
                     if (FOGLargeNumber::Compare(E.BarrierRemaining,Limit)>0) return Bad();
                 }
                 if ((D->Mechanic==EOGNativeEffectMechanic::OverflowHp || D->Mechanic==EOGNativeEffectMechanic::OverhealBarrier) &&
-                    (!U.IsAlive() || (S.ExecutionMode==EOGCombatExecutionMode::Turn && E.RemainingActions<=0) ||
-                        (S.ExecutionMode==EOGCombatExecutionMode::World && E.ExpiresAtWorldMilliseconds<S.WorldElapsedMilliseconds)))
+                    (!U.IsAlive() || ((S.ExecutionMode==EOGCombatExecutionMode::Turn || D->bUseOwnerActionClockInWorld) &&
+                        E.RemainingActions<=0) ||
+                        (S.ExecutionMode==EOGCombatExecutionMode::World && !D->bUseOwnerActionClockInWorld &&
+                            E.ExpiresAtWorldMilliseconds<S.WorldElapsedMilliseconds)))
                     return Bad();
             }
         }

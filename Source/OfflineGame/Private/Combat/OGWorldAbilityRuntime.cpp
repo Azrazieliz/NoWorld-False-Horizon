@@ -376,7 +376,7 @@ bool FOGTurnBattle::CompleteWorldOwnerAction(const FOGResolvedCombatAction& Root
     auto& Count=NativeOwnerActions.FindOrAdd(Root.SourceUnitId);
     if (Count==MAX_int64) { Error=TEXT("Owner action clock exhausted."); return false; }
     ++Count;
-    if (!ProcessNativeEffectOwnerAction(Root.SourceUnitId,Error)) return false;
+    if (!ProcessNativeEffectOwnerAction(Root,AcceptedVersion,bCompletedCast,Error)) return false;
     FOGCombatLogEvent Event; Event.Type=EOGCombatLogEventType::ActionResolved; Event.SourceUnitId=Root.SourceUnitId;
     Event.SkillId=Root.SkillId;
     if (bCompletedCast)
@@ -460,8 +460,23 @@ bool FOGTurnBattle::CancelWorldAbilityMutating(const FOGEntityId& Id,FString& Er
     if (Cast.Specification.bCancelledCastCountsAsOwnerAction && Owner && Owner->CanAct())
     {
         auto Activations=Cast.Activations;
-        if (!CompleteWorldOwnerAction(Cast.Root,Error,false,&Activations)) return false;
+        if (!CompleteWorldOwnerAction(Cast.Root,Error,false,&Activations,Cast.AcceptedVersion)) return false;
         if (auto* Retained=WorldDeliveryRoots.Find(Id)) Retained->Cast.Activations=MoveTemp(Activations);
+    }
+    else
+    {
+        // A start/impact application on this unique in-flight owner may
+        // have excluded the applying ordinary action. If that action did
+        // not count, the next real completion must not be excluded too.
+        const auto Frontier=NativeOwnerActions.FindRef(Cast.Root.SourceUnitId);
+        for (auto& Holder:State.Units)
+            for (auto& Instance:Holder.NativeEffects)
+                if (Instance.ClockUnitId==Cast.Root.SourceUnitId && Instance.AppliedAtOwnerAction>Frontier)
+                {
+                    if (Instance.AppliedAtOwnerAction-Frontier!=1)
+                    { Error=TEXT("The cancelled owner action left an inconsistent effect frontier."); return false; }
+                    Instance.AppliedAtOwnerAction=Frontier;
+                }
     }
     return SettleWorldDeliveryRoot(Id,Error) && ResolvePendingReplacementsMutating(Error);
 }

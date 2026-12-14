@@ -48,6 +48,7 @@ bool FOGTurnBattle::InitializeNativeEffectClock(FOGNativeEffectInstance& I,const
     const FOGNativeAbilityEffectOperation& Op,const FOGNativeEffectInstance* Inherited,FString& Error)
 {
     I.bUsesExactClock=false; I.ExactClockRemainingUnits=-1; I.ExactClockNextPulseUnits=-1;
+    I.ExactClockPulseCarryUnits=0;
     I.ExactClockConversionSequence=-1;
     const bool InheritLifetime=Inherited && Op.LifetimeInheritance==EOGNativeEffectLifetimeInheritance::SourceRemainingCapped;
     if (!D.HasClockConversion())
@@ -70,7 +71,7 @@ bool FOGTurnBattle::InitializeNativeEffectClock(FOGNativeEffectInstance& I,const
         { Error=TEXT("The actual inherited effect lifetime cannot be represented in its source clock."); return false; }
         I.ExactClockRemainingUnits=NativeRemaining*Scale;
     }
-    I.ExactClockNextPulseUnits=IsPeriodic(D)?ActionUnits:-1;
+    I.ExactClockNextPulseUnits=IsPeriodic(D)?ActionUnits*D.OwnerPulseInterval():-1;
     if (InheritLifetime && Inherited->bUsesExactClock)
     {
         const auto* Original=NativeEffectDefinitions.Find(Inherited->EffectId);
@@ -84,7 +85,13 @@ bool FOGTurnBattle::InitializeNativeEffectClock(FOGNativeEffectInstance& I,const
             { Error=TEXT("A finite effect cannot inherit an unbounded lifetime."); return false; }
             I.ExactClockRemainingUnits=FMath::Min(I.ExactClockRemainingUnits,Inherited->ExactClockRemainingUnits);
         }
-        if (Op.IsMovedApplication()) I.ExactClockNextPulseUnits=Inherited->ExactClockNextPulseUnits;
+        if (Op.IsMovedApplication())
+        {
+            if (D.OwnerPulseInterval()!=Original->OwnerPulseInterval())
+            { Error=TEXT("A moved status cannot silently change its retained pulse interval."); return false; }
+            I.ExactClockNextPulseUnits=Inherited->ExactClockNextPulseUnits;
+            I.ExactClockPulseCarryUnits=Inherited->ExactClockPulseCarryUnits;
+        }
     }
     else if (Inherited && Op.IsMovedApplication())
     { Error=TEXT("Moving a converted status requires its original exact periodic and duration snapshot."); return false; }
@@ -100,7 +107,10 @@ bool FOGTurnBattle::ValidateNativeEffectClock(const FOGCombatUnitState& Holder,c
     const bool Finite=D.Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Encounter;
     if ((Finite?(I.ExactClockRemainingUnits<0 || I.ExactClockRemainingUnits>D.Effect.Lifetime.Magnitude*ActionUnits):
             I.ExactClockRemainingUnits!=-1) ||
-        (IsPeriodic(D)?(I.ExactClockNextPulseUnits<0 || I.ExactClockNextPulseUnits>ActionUnits):I.ExactClockNextPulseUnits!=-1) ||
+        (IsPeriodic(D)?(I.ExactClockNextPulseUnits<0 || I.ExactClockNextPulseUnits>ActionUnits*D.OwnerPulseInterval()):
+            I.ExactClockNextPulseUnits!=-1) ||
+        I.ExactClockPulseCarryUnits<0 || I.ExactClockPulseCarryUnits>=WorldUnits ||
+        (I.ExactClockPulseCarryUnits>0 && (State.ExecutionMode!=EOGCombatExecutionMode::World || I.ExactClockNextPulseUnits!=0)) ||
         (State.ExecutionMode==EOGCombatExecutionMode::Turn &&
             ((Finite && I.ExactClockRemainingUnits==0) || I.ExactClockNextPulseUnits==0)) ||
         I.SourceAbilityKey.IsEmpty() || !I.SourceVersionId.IsValid() ||
@@ -133,6 +143,7 @@ bool FOGTurnBattle::ValidateNativeEffectClock(const FOGCombatUnitState& Holder,c
             !Matches(TEXT("source_ability_key"),I.SourceAbilityKey) || !Matches(TEXT("clock_owner_id"),I.ClockUnitId.ToString()) ||
             !Matches(TEXT("units_per_world_ms_exact"),LexToString(WorldUnits)) ||
             !Matches(TEXT("units_per_owner_action_exact"),LexToString(ActionUnits)) ||
+            (D.OwnerPulseInterval()>1 && !Matches(TEXT("pulse_interval_actions_exact"),LexToString(D.OwnerPulseInterval()))) ||
             !Matches(TEXT("after_mode"),State.ExecutionMode==EOGCombatExecutionMode::World?TEXT("world"):TEXT("turn")))
         { Error=TEXT("The effect clock conversion no longer matches its admitted rule or current mode."); return false; }
     }
@@ -158,6 +169,18 @@ bool FOGTurnBattle::ConvertNativeEffectClocks(EOGCombatExecutionMode Destination
             if (!D) { Error=TEXT("The changing effect clock lost its admitted source definition."); return false; }
             if (!D->HasClockConversion())
             {
+                if (D->bUseOwnerActionClockInWorld)
+                {
+                    // This status retains one owner-action clock through
+                    // either mode. A switch is not an eligible action.
+                    if (I.bUsesExactClock || I.ExpiresAtWorldMilliseconds!=-1 || I.NextWorldTickMilliseconds!=-1 ||
+                        I.WorldTickIntervalMilliseconds!=0 || I.AppliedAtOwnerAction>NativeOwnerActions.FindRef(I.ClockUnitId) ||
+                        (D->OwnerPulseInterval()>1 && (I.NextOwnerPulseActions<=0 || I.NextOwnerPulseActions>D->OwnerPulseInterval())))
+                    { Error=TEXT("The retained owner-action clock cannot be advanced by this mode change."); return false; }
+                    continue;
+                }
+                if (D->OwnerPulseInterval()>1)
+                { Error=TEXT("A multi-action phase requires the original timing rule before changing to another clock."); return false; }
                 if (D->Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Encounter)
                 { Error=TEXT("This finite status has no original rule for carrying its remaining time between combat modes."); return false; }
                 // The global due queue omits temporarily frozen effects. A
@@ -192,6 +215,8 @@ bool FOGTurnBattle::ConvertNativeEffectClocks(EOGCombatExecutionMode Destination
             Json->SetStringField(TEXT("next_pulse_units_exact"),LexToString(I.ExactClockNextPulseUnits));
             Json->SetStringField(TEXT("units_per_world_ms_exact"),LexToString(WorldUnits));
             Json->SetStringField(TEXT("units_per_owner_action_exact"),LexToString(ActionUnits));
+            if (D->OwnerPulseInterval()>1)
+                Json->SetStringField(TEXT("pulse_interval_actions_exact"),LexToString(D->OwnerPulseInterval()));
             Json->SetStringField(TEXT("world_frontier_exact"),LexToString(State.WorldElapsedMilliseconds));
             Json->SetStringField(TEXT("owner_frontier_exact"),LexToString(NativeOwnerActions.FindRef(I.ClockUnitId)));
             Json->SetStringField(TEXT("previous_sequence_exact"),LexToString(Previous));
@@ -214,13 +239,16 @@ bool FOGTurnBattle::AdvanceNativeEffectTurnClock(FOGNativeEffectInstance& I,cons
 {
     int64 WorldUnits=0,ActionUnits=0;
     if (!I.bUsesExactClock || !D.ReadClockUnits(WorldUnits,ActionUnits,Error) || ActionUnits<=0) return false;
-    Pulse=I.ExactClockNextPulseUnits>0 && I.ExactClockNextPulseUnits<=ActionUnits &&
-        (I.ExactClockRemainingUnits<0 || I.ExactClockNextPulseUnits<=I.ExactClockRemainingUnits);
+    if (I.ExactClockNextPulseUnits==0 || I.ExactClockPulseCarryUnits!=0)
+    { Error=TEXT("A due World phase has not settled before this owner action."); return false; }
+    const auto Consumed=I.ExactClockRemainingUnits<0?ActionUnits:FMath::Min(ActionUnits,I.ExactClockRemainingUnits);
+    Pulse=I.ExactClockNextPulseUnits>0 && I.ExactClockNextPulseUnits<=Consumed;
     if (I.ExactClockRemainingUnits>=0)
-        I.ExactClockRemainingUnits=I.ExactClockRemainingUnits>ActionUnits?I.ExactClockRemainingUnits-ActionUnits:0;
-    // The authored Turn cadence is one pulse per owner action. Preserve the
-    // fractional phase after that whole action; do not restart its interval.
-    if (I.ExactClockNextPulseUnits>ActionUnits) I.ExactClockNextPulseUnits-=ActionUnits;
+        I.ExactClockRemainingUnits-=Consumed;
+    if (Pulse)
+        I.ExactClockNextPulseUnits=ActionUnits*D.OwnerPulseInterval()-(Consumed-I.ExactClockNextPulseUnits);
+    else if (I.ExactClockNextPulseUnits>0)
+        I.ExactClockNextPulseUnits-=Consumed;
     return ProjectNativeEffectClock(I,D,EOGCombatExecutionMode::Turn,State.WorldElapsedMilliseconds,Error);
 }
 
@@ -235,7 +263,31 @@ bool FOGTurnBattle::AdvanceNativeEffectWorldClock(FOGNativeEffectInstance& I,con
         if (Elapsed>=NativeDelay(Remaining,WorldUnits)) Remaining=0;
         else Remaining-=Elapsed*WorldUnits; // Product is bounded by the retained amount.
     };
-    Consume(I.ExactClockRemainingUnits); Consume(I.ExactClockNextPulseUnits);
+    if (Elapsed>0 && I.ExactClockNextPulseUnits>=0)
+    {
+        const auto Phase=I.ExactClockNextPulseUnits;
+        if (Phase==0 || I.ExactClockPulseCarryUnits!=0)
+        { Error=TEXT("The World clock cannot pass an unresolved status pulse."); return false; }
+        if (I.ExactClockRemainingUnits>=0 && Phase>I.ExactClockRemainingUnits &&
+            Elapsed>=NativeDelay(I.ExactClockRemainingUnits,WorldUnits))
+        {
+            // A later pulse and an earlier expiry may round to the same
+            // native millisecond. Never turn that later pulse into a hit.
+            I.ExactClockNextPulseUnits-=I.ExactClockRemainingUnits;
+        }
+        else
+        {
+            const auto Due=NativeDelay(Phase,WorldUnits);
+            if (Elapsed>Due) { Error=TEXT("The World frontier passed a scheduled periodic event."); return false; }
+            if (Elapsed==Due)
+            {
+                I.ExactClockPulseCarryUnits=(WorldUnits-Phase%WorldUnits)%WorldUnits;
+                I.ExactClockNextPulseUnits=0;
+            }
+            else I.ExactClockNextPulseUnits-=Elapsed*WorldUnits; // strictly below the retained phase
+        }
+    }
+    Consume(I.ExactClockRemainingUnits);
     return ProjectNativeEffectClock(I,D,EOGCombatExecutionMode::World,Frontier,Error);
 }
 
@@ -245,6 +297,9 @@ bool FOGTurnBattle::ConsumeNativeEffectWorldPulse(FOGNativeEffectInstance& I,con
     if (!I.bUsesExactClock || !D.ReadClockUnits(WorldUnits,ActionUnits,Error) ||
         !IsPeriodic(D) || I.ExactClockNextPulseUnits!=0)
     { if (Error.IsEmpty()) Error=TEXT("The World pulse has no actual due exact phase."); return false; }
-    I.ExactClockNextPulseUnits=ActionUnits;
+    if (I.ExactClockPulseCarryUnits<0 || I.ExactClockPulseCarryUnits>=WorldUnits)
+    { Error=TEXT("The due status has no valid retained fractional carry."); return false; }
+    I.ExactClockNextPulseUnits=ActionUnits*D.OwnerPulseInterval()-I.ExactClockPulseCarryUnits;
+    I.ExactClockPulseCarryUnits=0;
     return ProjectNativeEffectClock(I,D,EOGCombatExecutionMode::World,State.WorldElapsedMilliseconds,Error);
 }

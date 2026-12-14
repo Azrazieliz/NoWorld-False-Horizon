@@ -204,11 +204,15 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
         Json->SetNumberField(TEXT("net_stack_delta"),Instance.Stacks-PriorStacks);
     }
     Json->SetStringField(TEXT("remaining_actions_exact"),LexToString(Instance.RemainingActions));
+    if (Instance.NextOwnerPulseActions>0)
+        Json->SetStringField(TEXT("next_owner_pulse_actions_exact"),LexToString(Instance.NextOwnerPulseActions));
     Json->SetStringField(TEXT("expires_world_ms_exact"),LexToString(Instance.ExpiresAtWorldMilliseconds));
     Json->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(Instance.NextWorldTickMilliseconds));
     Json->SetBoolField(TEXT("uses_exact_clock"),Instance.bUsesExactClock);
     Json->SetStringField(TEXT("clock_remaining_units_exact"),LexToString(Instance.ExactClockRemainingUnits));
     Json->SetStringField(TEXT("clock_next_pulse_units_exact"),LexToString(Instance.ExactClockNextPulseUnits));
+    if (Instance.ExactClockPulseCarryUnits)
+        Json->SetStringField(TEXT("clock_pulse_carry_units_exact"),LexToString(Instance.ExactClockPulseCarryUnits));
     Json->SetStringField(TEXT("clock_conversion_sequence_exact"),LexToString(Instance.ExactClockConversionSequence));
     Json->SetStringField(TEXT("barrier_remaining"),Instance.BarrierRemaining.ToDebugString());
     Json->SetStringField(TEXT("layer_balance_exact"),Instance.BarrierRemaining.ToExactString());
@@ -229,11 +233,15 @@ void FOGTurnBattle::RecordNativeEffect(EOGCombatLogEventType Type,const FOGEntit
         Parent->SetStringField(TEXT("magnitude_per_stack_exact"),CompositionSource->MagnitudePerStack.ToExactString());
         Parent->SetStringField(TEXT("remaining_layer_exact"),CompositionSource->BarrierRemaining.ToExactString());
         Parent->SetStringField(TEXT("remaining_actions_exact"),LexToString(CompositionSource->RemainingActions));
+        if (CompositionSource->NextOwnerPulseActions>0)
+            Parent->SetStringField(TEXT("next_owner_pulse_actions_exact"),LexToString(CompositionSource->NextOwnerPulseActions));
         Parent->SetStringField(TEXT("expires_world_ms_exact"),LexToString(CompositionSource->ExpiresAtWorldMilliseconds));
         Parent->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(CompositionSource->NextWorldTickMilliseconds));
         Parent->SetBoolField(TEXT("uses_exact_clock"),CompositionSource->bUsesExactClock);
         Parent->SetStringField(TEXT("clock_remaining_units_exact"),LexToString(CompositionSource->ExactClockRemainingUnits));
         Parent->SetStringField(TEXT("clock_next_pulse_units_exact"),LexToString(CompositionSource->ExactClockNextPulseUnits));
+        if (CompositionSource->ExactClockPulseCarryUnits)
+            Parent->SetStringField(TEXT("clock_pulse_carry_units_exact"),LexToString(CompositionSource->ExactClockPulseCarryUnits));
         Json->SetObjectField(TEXT("composition_source"),Parent);
     }
     if (DetonationEvidence) Json->SetObjectField(TEXT("detonation"),DetonationEvidence);
@@ -306,11 +314,18 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     I.RemainingActions=D.Effect.Lifetime.Kind==EOGEffectLifetimeKind::Turns?D.Effect.Lifetime.Magnitude:-1;
     const int64 Duration=D.Effect.Lifetime.Kind==EOGEffectLifetimeKind::RealTimeMilliseconds?
         D.Effect.Lifetime.Magnitude:D.WorldDurationMilliseconds;
-    const bool World=State.ExecutionMode==EOGCombatExecutionMode::World;
+    const bool World=State.ExecutionMode==EOGCombatExecutionMode::World && !D.bUseOwnerActionClockInWorld;
     const bool bFiniteWorld=World && D.Effect.Lifetime.Kind!=EOGEffectLifetimeKind::Encounter;
     const bool bHasWorldTick=World && D.WorldTickIntervalMilliseconds>0 &&
         (!bFiniteWorld || D.WorldTickIntervalMilliseconds<=Duration);
     const bool bMovingSnapshot=Inherited && Op.IsMovedApplication();
+    I.NextOwnerPulseActions=-1;
+    if (!World && !D.HasClockConversion() && D.OwnerPulseInterval()>1)
+    {
+        I.NextOwnerPulseActions=bMovingSnapshot?Inherited->NextOwnerPulseActions:D.OwnerPulseInterval();
+        if (I.NextOwnerPulseActions<=0 || I.NextOwnerPulseActions>D.OwnerPulseInterval())
+        { Error=TEXT("The transferred status lost its actual owner-action pulse phase."); return false; }
+    }
     if (!bMovingSnapshot && ((bFiniteWorld && Duration>MAX_int64-State.WorldElapsedMilliseconds) ||
         (bHasWorldTick && D.WorldTickIntervalMilliseconds>MAX_int64-State.WorldElapsedMilliseconds)))
     { Error=TEXT("World effect clock exhausted."); return false; }
@@ -339,7 +354,11 @@ bool FOGTurnBattle::ApplyNativeEffect(const FOGNativeEffectDefinition& D,const F
     if (Inherited && Op.LifetimeInheritance==EOGNativeEffectLifetimeInheritance::SourceRemainingCapped)
     {
         const auto* Original=NativeEffectDefinitions.Find(Inherited->EffectId);
-        if (!Original || Original->Effect.Lifetime.Kind!=D.Effect.Lifetime.Kind || Original->Clock!=D.Clock)
+        if (!Original || Original->Effect.Lifetime.Kind!=D.Effect.Lifetime.Kind || Original->Clock!=D.Clock ||
+            (State.ExecutionMode==EOGCombatExecutionMode::World &&
+              Original->bUseOwnerActionClockInWorld!=D.bUseOwnerActionClockInWorld) ||
+            (!World && (Original->OwnerActionSkills!=D.OwnerActionSkills || Original->OwnerActionVersions!=D.OwnerActionVersions ||
+             Original->bAdvanceOnCancelledWorldAction!=D.bAdvanceOnCancelledWorldAction)))
         { Error=TEXT("Remaining effect lifetime requires compatible authored clock domains; no conversion is inferred."); return false; }
         if (World)
         {
@@ -667,9 +686,12 @@ bool FOGTurnBattle::AllocateNativeOverhealing(const FOGEntityId& TargetId,const 
     }
     return true;
 }
-bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FString& Error)
+bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGResolvedCombatAction& Action,
+    const FOGContentId& AcceptedVersion,bool bCompleted,FString& Error)
 {
-    if (State.ExecutionMode==EOGCombatExecutionMode::World) return true;
+    const bool World=State.ExecutionMode==EOGCombatExecutionMode::World;
+    const auto Owner=Action.SourceUnitId;
+    const int64 Frontier=NativeOwnerActions.FindRef(Owner);
     struct FDue { FOGEntityId Target,Instance; };
     TArray<FDue> Due;
     for (const auto& Target:State.Units)
@@ -677,12 +699,19 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
         // Snapshot authored freeze scopes at this owner-action boundary.
         // Expiry order among siblings cannot turn a frozen clock into a due tick.
         TSet<FOGContentId> Frozen;
-        for (const auto& Active:Target.NativeEffects)
+        if (World) CollectNativeWorldFrozenEffects(Target,Frozen);
+        else for (const auto& Active:Target.NativeEffects)
             if (const auto* Freeze=NativeEffectDefinitions.Find(Active.EffectId))
                 for (const auto& Id:Freeze->FreezeOtherTurnEffectIds) Frozen.Add(Id);
         for (const auto& I:Target.NativeEffects)
-            if (I.ClockUnitId==Owner && NativeOwnerActions.FindRef(Owner)>I.AppliedAtOwnerAction && !Frozen.Contains(I.EffectId))
-            { FDue Entry; Entry.Target=Target.UnitEntityId; Entry.Instance=I.InstanceId; Due.Add(Entry); }
+        {
+            if (I.ClockUnitId!=Owner || Frontier<=I.AppliedAtOwnerAction || Frozen.Contains(I.EffectId)) continue;
+            const auto* Rule=NativeEffectDefinitions.Find(I.EffectId);
+            if (!Rule) { Error=TEXT("An owner-action status lost its admitted source."); return false; }
+            if ((World && !Rule->bUseOwnerActionClockInWorld) ||
+                !Rule->CountsOwnerAction(Action.SkillId,AcceptedVersion,bCompleted)) continue;
+            FDue Entry; Entry.Target=Target.UnitEntityId; Entry.Instance=I.InstanceId; Due.Add(Entry);
+        }
     }
     Due.Sort([](const FDue& A,const FDue& B)
     { return A.Target==B.Target?A.Instance.ToString()<B.Instance.ToString():A.Target.ToString()<B.Target.ToString(); });
@@ -690,13 +719,23 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
     {
         auto* Target=FindMutableUnit(Entry.Target); if (!Target) continue;
         auto* Stored=Target->NativeEffects.FindByPredicate([&](const auto& I){return I.InstanceId==Entry.Instance;});
-        if (!Stored) continue;
+        if (!Stored || Stored->ClockUnitId!=Owner || Stored->AppliedAtOwnerAction>=Frontier) continue;
         const auto Instance=*Stored; const auto* D=NativeEffectDefinitions.Find(Instance.EffectId);
         if (!D) { Error=TEXT("An active effect lost its admitted definition."); return false; }
         // Q.3 freezes a reserve's effects even when a different, active unit owns their clock.
-        if (Target->Presence==EOGCombatPresence::Reserve && !D->bAdvanceInTurnReserve) continue;
+        if (!World && Target->Presence==EOGCombatPresence::Reserve && !D->bAdvanceInTurnReserve) continue;
         bool Pulse=true;
-        if (Stored->bUsesExactClock && !AdvanceNativeEffectTurnClock(*Stored,*D,Pulse,Error)) return false;
+        if (Stored->bUsesExactClock)
+        {
+            if (World || !AdvanceNativeEffectTurnClock(*Stored,*D,Pulse,Error)) return false;
+        }
+        else if (D->OwnerPulseInterval()>1)
+        {
+            if (Stored->NextOwnerPulseActions<=0 || Stored->NextOwnerPulseActions>D->OwnerPulseInterval())
+            { Error=TEXT("The eligible owner action has no retained periodic phase."); return false; }
+            Pulse=--Stored->NextOwnerPulseActions==0;
+            if (Pulse) Stored->NextOwnerPulseActions=D->OwnerPulseInterval();
+        }
         if (Pulse && Target->IsAlive() && Target->Presence!=EOGCombatPresence::Removed &&
             (D->Mechanic==EOGNativeEffectMechanic::PeriodicDamage || D->Mechanic==EOGNativeEffectMechanic::PeriodicHealing))
         {
@@ -714,7 +753,8 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
                     D->Effect.RulePriority,Error,true,nullptr,true,Instance.EffectId)) return false;
             }
             else if (!ApplyHealingMutating(Instance.SourceUnitId,Entry.Target,Amount,Instance.SourceSkillId,Error)) return false;
-            RecordNativeEffect(EOGCombatLogEventType::EffectTicked,Instance.SourceUnitId,Entry.Target,Instance.SourceSkillId,Instance,TEXT("owner_action_end"));
+            RecordNativeEffect(EOGCombatLogEventType::EffectTicked,Instance.SourceUnitId,Entry.Target,Instance.SourceSkillId,Instance,
+                World?(bCompleted?TEXT("world_owner_action_end"):TEXT("world_cancelled_owner_action")):TEXT("owner_action_end"));
         }
         // Defeat/revival may have removed this exact instance. Never retain an invalid array pointer.
         Target=FindMutableUnit(Entry.Target);
@@ -727,7 +767,7 @@ bool FOGTurnBattle::ProcessNativeEffectOwnerAction(const FOGEntityId& Owner,FStr
             RecordNativeEffect(EOGCombatLogEventType::EffectRemoved,Expired.SourceUnitId,Entry.Target,Expired.SourceSkillId,Expired,TEXT("expired"));
         }
     }
-    return AdvanceNativeFieldOwnerAction(Owner,Error);
+    return World || AdvanceNativeFieldOwnerAction(Owner,Error);
 }
 void FOGTurnBattle::RemoveNativeEffectsOnDefeat(const FOGEntityId& TargetId)
 {

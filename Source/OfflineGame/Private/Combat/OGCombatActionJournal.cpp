@@ -111,6 +111,8 @@ bool AddUnitDelta(
             Row->SetStringField(TEXT("clock_unit_id"),I.ClockUnitId.ToString());
             Row->SetNumberField(TEXT("stacks"),I.Stacks);
             Row->SetStringField(TEXT("remaining_actions_exact"),LexToString(I.RemainingActions));
+            if (I.NextOwnerPulseActions>0)
+                Row->SetStringField(TEXT("next_owner_pulse_actions_exact"),LexToString(I.NextOwnerPulseActions));
             Row->SetStringField(TEXT("applied_at_owner_action_exact"),LexToString(I.AppliedAtOwnerAction));
             Row->SetStringField(TEXT("expires_world_ms_exact"),LexToString(I.ExpiresAtWorldMilliseconds));
             Row->SetStringField(TEXT("next_world_tick_ms_exact"),LexToString(I.NextWorldTickMilliseconds));
@@ -118,6 +120,8 @@ bool AddUnitDelta(
             Row->SetBoolField(TEXT("uses_exact_clock"),I.bUsesExactClock);
             Row->SetStringField(TEXT("clock_remaining_units_exact"),LexToString(I.ExactClockRemainingUnits));
             Row->SetStringField(TEXT("clock_next_pulse_units_exact"),LexToString(I.ExactClockNextPulseUnits));
+            if (I.ExactClockPulseCarryUnits)
+                Row->SetStringField(TEXT("clock_pulse_carry_units_exact"),LexToString(I.ExactClockPulseCarryUnits));
             Row->SetStringField(TEXT("clock_conversion_sequence_exact"),LexToString(I.ExactClockConversionSequence));
             Row->SetStringField(TEXT("magnitude_per_stack"),I.MagnitudePerStack.ToDebugString());
             Row->SetStringField(TEXT("barrier_remaining"),I.BarrierRemaining.ToDebugString());

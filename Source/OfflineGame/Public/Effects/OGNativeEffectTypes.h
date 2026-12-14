@@ -119,6 +119,20 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeEffectMechanic Mechanic=EOGNativeEffectMechanic::StatModifier;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeEffectStacking Stacking=EOGNativeEffectStacking::Refresh;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) EOGNativeEffectClock Clock=EOGNativeEffectClock::TargetActions;
+    /** A source may count only a particular kind of ordinary completed
+     * owner action. Empty lists accept any; when supplied both must match
+     * the action as it was accepted, not its owner's resulting form. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> OwnerActionSkills;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGContentId> OwnerActionVersions;
+    /** Zero preserves existing periodic definitions (once per eligible
+     * owner action). A larger interval keeps its unspent phase. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 TurnPulseIntervalActions=0;
+    /** Explicitly keep an action clock in World instead of elapsed time.
+     * No invented conversion or parallel World deadline. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bUseOwnerActionClockInWorld=false;
+    /** The cast must independently count its cancellation as an owner
+     * action. This switch never manufactures a completed skill. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bAdvanceOnCancelledWorldAction=false;
     /** Exact World counterpart for Turns. Zero requires source timing before World admission. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 WorldDurationMilliseconds=0;
     /** Required for periodic World packets; never inferred from turn count or frame rate. */
@@ -159,6 +173,13 @@ struct OFFLINEGAME_API FOGNativeEffectDefinition
     /** Periodic damage is an explicitly authored HP-loss packet, rank-scaled, then barriers. */
     bool Validate(FString& Error) const;
     bool HasClockConversion() const { return ClockWorldMillisecondsNumerator>0 && ClockOwnerActionsDenominator>0; }
+    int64 OwnerPulseInterval() const { return TurnPulseIntervalActions>0?TurnPulseIntervalActions:1; }
+    bool CountsOwnerAction(const FOGContentId& Skill,const FOGContentId& Version,bool bCompleted) const
+    {
+        return (bCompleted || bAdvanceOnCancelledWorldAction) &&
+            (OwnerActionSkills.IsEmpty() || OwnerActionSkills.Contains(Skill)) &&
+            (OwnerActionVersions.IsEmpty() || OwnerActionVersions.Contains(Version));
+    }
     bool ReadClockUnits(int64& UnitsPerWorldMillisecond,int64& UnitsPerOwnerAction,FString& Error) const;
     bool operator==(const FOGNativeEffectDefinition& V) const;
     bool MatchesSynergyFamily(const FOGContentId& Family) const;
@@ -301,6 +322,9 @@ struct OFFLINEGAME_API FOGNativeEffectInstance
     UPROPERTY() int32 LegacyUnattributedStacks=0;
     UPROPERTY(BlueprintReadOnly) int64 RemainingActions=-1;
     UPROPERTY(BlueprintReadOnly) int64 AppliedAtOwnerAction=0;
+    /** For non-converting multi-action intervals only. Legacy once-per-action
+     * pulses require no extra phase. Exact conversions retain their own units. */
+    UPROPERTY(BlueprintReadOnly) int64 NextOwnerPulseActions=-1;
     UPROPERTY(BlueprintReadOnly) int64 ExpiresAtWorldMilliseconds=-1;
     UPROPERTY(BlueprintReadOnly) int64 NextWorldTickMilliseconds=-1;
     UPROPERTY(BlueprintReadOnly) int64 WorldTickIntervalMilliseconds=0;
@@ -310,6 +334,10 @@ struct OFFLINEGAME_API FOGNativeEffectInstance
     UPROPERTY(BlueprintReadOnly) bool bUsesExactClock=false;
     UPROPERTY(BlueprintReadOnly) int64 ExactClockRemainingUnits=-1;
     UPROPERTY(BlueprintReadOnly) int64 ExactClockNextPulseUnits=-1;
+    /** A rationally timed World pulse can become due partway through
+     * the final millisecond. Its native boundary is still the next whole
+     * millisecond; the used fraction belongs to the successor period. */
+    UPROPERTY() int64 ExactClockPulseCarryUnits=0;
     UPROPERTY() int64 ExactClockConversionSequence=-1;
     UPROPERTY(BlueprintReadOnly) FOGLargeNumber MagnitudePerStack;
     /** Exact encounter-local layer balance. OverflowHp represents extra HP,

@@ -3,6 +3,12 @@
 
 bool FOGTurnBattle::ValidateNativeWorldEffectTiming(const FOGNativeEffectDefinition& D,FString& Error) const
 {
+    if (D.bUseOwnerActionClockInWorld)
+    {
+        if (D.Effect.Lifetime.Kind!=EOGEffectLifetimeKind::RealTimeMilliseconds &&
+            D.WorldDurationMilliseconds==0 && D.WorldTickIntervalMilliseconds==0 && !D.HasClockConversion()) return true;
+        Error=TEXT("A World owner-action effect cannot simultaneously run on elapsed time."); return false;
+    }
     const bool Periodic=D.Mechanic==EOGNativeEffectMechanic::PeriodicDamage || D.Mechanic==EOGNativeEffectMechanic::PeriodicHealing;
     if ((D.Effect.Lifetime.Kind==EOGEffectLifetimeKind::Turns && D.WorldDurationMilliseconds<=0) ||
         (Periodic && D.WorldTickIntervalMilliseconds<=0))
