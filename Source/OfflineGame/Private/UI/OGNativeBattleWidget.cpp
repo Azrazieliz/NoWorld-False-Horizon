@@ -20,12 +20,12 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Blueprint/WidgetTree.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Components/Border.h"
 #include "Components/ProgressBar.h"
 #include "Components/ButtonSlot.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
-#include "Components/EditableTextBox.h"
 #include "Components/SafeZone.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
@@ -55,33 +55,6 @@ float HealthFraction(const FOGLargeNumber& Current,const FOGLargeNumber& Maximum
     const double Ratio=(static_cast<double>(Current.Significand)/Maximum.Significand)*FMath::Pow(10.0,static_cast<double>(Difference));
     return FMath::IsFinite(Ratio)?static_cast<float>(FMath::Clamp(Ratio,0.0,1.0)):0.f;
 }
-const TCHAR* TurnPresetLabel(EOGPlayerTurnPreset Preset)
-{
-    switch (Preset)
-    {
-    case EOGPlayerTurnPreset::Pressure: return TEXT("Pressure");
-    case EOGPlayerTurnPreset::Recovery: return TEXT("Recovery");
-    default: return TEXT("Balanced");
-    }
-}
-const TCHAR* TurnFocusLabel(EOGPlayerTurnFocus Focus)
-{
-    switch (Focus)
-    {
-    case EOGPlayerTurnFocus::Self: return TEXT("Self");
-    case EOGPlayerTurnFocus::Ally: return TEXT("Living ally");
-    case EOGPlayerTurnFocus::Opponent: return TEXT("Living opponent");
-    case EOGPlayerTurnFocus::DefeatedAlly: return TEXT("Defeated ally");
-    default: return TEXT("Any target");
-    }
-}
-int32 CycleTurnHpThreshold(int32 Current)
-{
-    if (Current > 75) return 75;
-    if (Current > 50) return 50;
-    if (Current > 25) return 25;
-    return 100;
-}
 const FLinearColor Gold(.82f,.73f,.57f,1);
 const FLinearColor Pale(.93f,.91f,.95f,1);
 }
@@ -93,7 +66,7 @@ void UOGNativeBattleWidget::BindCharacter(AOGWorldPrototypeCharacter* InCharacte
     CloseTurnInspection();
     bShowingRulerCommands = false;
     RulerCommandFocus = RulerCommandBattle = FOGEntityId();
-    Character=InCharacter; bEditingTactics=false; Signature.Reset(); LastActionMessage.Reset(); Refresh();
+    Character=InCharacter; bEditingTactics=false; ResetTacticsEditor(); Signature.Reset(); LastActionMessage.Reset(); Refresh();
 }
 void UOGNativeBattleWidget::NativeConstruct()
 {
@@ -153,6 +126,7 @@ void UOGNativeBattleWidget::NativeConstruct()
 void UOGNativeBattleWidget::NativeDestruct()
 {
     CloseTurnInspection();
+    bEditingTactics=false; ResetTacticsEditor();
     bShowingRulerCommands = false;
     RulerCommandFocus = RulerCommandBattle = FOGEntityId();
     Super::NativeDestruct();
@@ -269,9 +243,19 @@ void UOGNativeBattleWidget::ApplyCombatLayout(bool WorldCombat)
     if (!ActionPanelSlot || !HeaderPanelSlot) return;
     const bool Portrait=ViewWidth<ViewHeight;
     const bool Compact=WorldCombat&&!Portrait;
-    if (bActionAnchorsApplied && bActionPortraitLayout==Portrait && bAppliedWorldLayout==Compact) return;
-    HeaderPanelSlot->SetAnchors(Compact?FAnchors(.02f,.02f,.64f,.30f):FAnchors(.02f,.02f,.98f,.25f));
-    ActionPanelSlot->SetAnchors(Compact?FAnchors(.58f,.48f,.98f,.98f):FAnchors(.02f,Portrait?.55f:.61f,.98f,.98f));
+    if (bActionAnchorsApplied && bActionPortraitLayout==Portrait && bAppliedWorldLayout==Compact &&
+        bAppliedTacticsLayout==bEditingTactics) return;
+    bAppliedTacticsLayout=bEditingTactics;
+    if (bEditingTactics)
+    {
+        HeaderPanelSlot->SetAnchors(FAnchors(.02f,.02f,.98f,Portrait?.16f:.24f));
+        ActionPanelSlot->SetAnchors(FAnchors(.02f,Portrait?.17f:.25f,.98f,.98f));
+    }
+    else
+    {
+        HeaderPanelSlot->SetAnchors(Compact?FAnchors(.02f,.02f,.64f,.30f):FAnchors(.02f,.02f,.98f,.25f));
+        ActionPanelSlot->SetAnchors(Compact?FAnchors(.58f,.48f,.98f,.98f):FAnchors(.02f,Portrait?.55f:.61f,.98f,.98f));
+    }
     bActionAnchorsApplied=true; bActionPortraitLayout=Portrait; bAppliedWorldLayout=Compact;
 }
 void UOGNativeBattleWidget::AddTargetCard(const FString& Name,const FString& Context,const FString& Vitality,
@@ -309,7 +293,8 @@ void UOGNativeBattleWidget::Refresh()
     ON_SCOPE_EXIT { if (Signature!=ThemeSignatureBefore) if (auto* Theme=UOGReactiveUiSubsystem::Find(this)) Theme->TrackTree(this); };
 
     if (!Heading) return;
-    if (!Character.IsValid()) { SetVisibility(ESlateVisibility::Collapsed); return; }
+    if (!Character.IsValid())
+    { bEditingTactics=false; ResetTacticsEditor(); SetVisibility(ESlateVisibility::Collapsed); return; }
     auto* Body=Character.Get();
     const auto* GI=Body->GetGameInstance();
     const auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
@@ -318,8 +303,11 @@ void UOGNativeBattleWidget::Refresh()
     if (!Core || !Core->IsCoreReady() || !Battle || !Session ||
         Core->GetOwnedBattleRulerId()!=Session->BoundRulerId ||
         Battle->GetState().Status==EOGTurnBattleStatus::NotStarted)
-    { CloseTurnInspection(); SetVisibility(ESlateVisibility::Collapsed); return; }
+    { bEditingTactics=false; ResetTacticsEditor(); CloseTurnInspection(); SetVisibility(ESlateVisibility::Collapsed); return; }
     const auto& State=Battle->GetState();
+    if (bEditingTactics && (State.ExecutionMode!=EOGCombatExecutionMode::Turn ||
+        State.Status!=EOGTurnBattleStatus::Running || (TacticsBattle.IsValid() && TacticsBattle!=State.BattleId)))
+    { bEditingTactics=false; ResetTacticsEditor(); Signature.Reset(); }
     RenderedSource=FOGEntityId();
     ApplyCombatLayout(State.ExecutionMode==EOGCombatExecutionMode::World && State.Status!=EOGTurnBattleStatus::Completed);
     if (RulerCommandBattle != State.BattleId || State.ExecutionMode != EOGCombatExecutionMode::Turn)
@@ -443,14 +431,19 @@ void UOGNativeBattleWidget::Refresh()
     }
     auto AddRecoveryControls=[&]()
     {
-        bEditingTactics=false;
+        if (bEditingTactics) { bEditingTactics=false; ResetTacticsEditor(); }
         if (TimelineFrame) TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
         const float Width=FMath::Max(200.f,ViewWidth*.96f-32.f);
         Commands->SetWrapSize(Width);
         if (State.ExecutionMode==EOGCombatExecutionMode::Turn)
+        {
             AddButton(Commands,Core->IsPlayerTurnAutoEnabled()?TEXT("Auto: On"):TEXT("Auto: Off"),
                 TEXT("Toggle native turn automation."),TEXT("screen_auto"),INDEX_NONE,
                 true,Core->IsPlayerTurnAutoEnabled(),Width);
+            if (RenderedSource.IsValid())
+                AddButton(Commands,TEXT("Tactics"),TEXT("Use an available teammate's kit."),
+                    TEXT("screen_tactics"),INDEX_NONE,true,false,Width);
+        }
         AddButton(Commands,TEXT("Pause"),TEXT("Open pause controls."),TEXT("screen_pause"),INDEX_NONE,true,false,Width);
         AddButton(Commands,TEXT("Settings"),TEXT("Open settings."),TEXT("screen_settings"),INDEX_NONE,true,false,Width);
     };
@@ -503,6 +496,11 @@ void UOGNativeBattleWidget::Refresh()
     const bool bRulerCommandInProgress = Core->IsRulerTurnCommandStaged();
     if (bRulerCommandInProgress) Key += TEXT("|RULER_CONTACT");
     Key+=FString::Printf(TEXT("|RATE:%d"), Core->GetPlayerTurnTactics().PlaybackRate);
+    if (bEditingTactics)
+    {
+        Key+=TEXT("|TACTICS:")+LexToString(Battle->GetNativeAbilityRevision());
+        if (!(DisplayedTactics==Core->GetPlayerTurnTactics())) Signature.Reset();
+    }
     Key+=Body->GetCinematicRepeatPolicy().ToString();
     if (bShowingRulerCommands) Key += TEXT("|RULER_COMMANDS|") + RulerCommandFocus.ToString();
     Key+=bPerformingAuthoredStrike ? TEXT("|AUTHORED_CONTACT_PENDING") :
@@ -510,6 +508,22 @@ void UOGNativeBattleWidget::Refresh()
     if (StagedIntent) Key += StagedIntent->ActionId.ToString();
     if (Key==Signature) return;
     Signature=Key;
+    if (bEditingTactics)
+    {
+        // The editor only reads actual owned kits; it needs neither an
+        // actor scan nor a valid command set on the currently shown body.
+        const float Offset=ActionScroll->GetScrollOffset();
+        LiveButtons.Reset(); Targets->ClearChildren(); Commands->ClearChildren();
+        if (TimelineFrame) TimelineFrame->SetVisibility(ESlateVisibility::Collapsed);
+        if (HealthBar) HealthBar->SetVisibility(ESlateVisibility::Collapsed);
+        if (UltimateBar) UltimateBar->SetVisibility(ESlateVisibility::Collapsed);
+        Resources->SetText(FText::FromString(TEXT("Auto off · changes apply when saved")));
+        const float PanelWidth=FMath::Max(180.f,ViewWidth*.96f-32.f);
+        Commands->SetWrapSize(PanelWidth);
+        ShowTurnTactics(*Battle,*Source,*Core,*Session,ViewWidth<ViewHeight?PanelWidth:FMath::Max(180.f,(PanelWidth-16.f)/3.f));
+        ActionScroll->SetScrollOffset(Offset);
+        return;
+    }
     FOGNativeBattleCommandSet Set; FString Error;
     if (!Body->ReadOwnedLuminousBattleCommands(Set,Error))
     { Heading->SetText(FText::FromString(TEXT("ENCOUNTER"))); Feedback->SetText(FText::FromString(CombatFailure(Error))); Resources->SetText(FText::GetEmpty()); LiveButtons.Reset(); Targets->ClearChildren(); Commands->ClearChildren(); AddRecoveryControls(); return; }
@@ -670,23 +684,6 @@ void UOGNativeBattleWidget::Refresh()
                 Offer && Offer->bAvailable && !bPerformingAuthoredStrike && !StagedIntent && !bRulerCommandInProgress, false, Width);
         }
         Targets->SetScrollOffset(TargetOffset);
-        ActionScroll->SetScrollOffset(ActionOffset);
-        return;
-    }
-    if (bEditingTactics)
-    {
-        Targets->ClearChildren();
-        Heading->SetText(FText::FromString(TEXT("TURN TACTICS")));
-        Feedback->SetText(FText::FromString(LastActionMessage.IsEmpty()
-            ? TEXT("Team policies take priority. Compatible global rules follow in order. The preset ranks the remaining legal actions.")
-            : LastActionMessage));
-        DisplayedTacticsForm = Source->SkillSet.CurrentForm;
-        DisplayedTactics = Core->GetPlayerTurnTactics();
-        DisplayedCommands = Set.Commands;
-        FString TeamError;
-        if (!Core->ReadOwnedBattleTeam(Source->TeamIndex, DisplayedTeam, TeamError))
-            Feedback->SetText(FText::FromString(CombatFailure(TeamError)));
-        ShowTurnTactics(Set, Width);
         ActionScroll->SetScrollOffset(ActionOffset);
         return;
     }
@@ -882,242 +879,10 @@ void UOGNativeBattleWidget::RefreshTurnTimeline(const FOGTurnBattle& Battle,
     TimelineFrame->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 }
 
-void UOGNativeBattleWidget::ShowTurnTactics(const FOGNativeBattleCommandSet& Set, float Width)
-{
-    auto Button = [&](const FString& Label, const FString& Hint, const TCHAR* Command,
-                      int32 Index = INDEX_NONE, bool Enabled = true, bool Selected = false)
-    {
-        AddButton(Commands, Label, Hint, FName(Command), Index, Enabled, Selected, Width);
-    };
-    Button(TEXT("Back to battle"), TEXT("Close tactics."), TEXT("screen_tactics"));
-    Button(FString::Printf(TEXT("Quick preset · %s"), TurnPresetLabel(DisplayedTactics.Preset)),
-        TEXT("Choose how Auto ranks legal actions when no rule applies."), TEXT("tactics_preset"));
-    Button(TEXT("New global policy"), TEXT("Use with any compatible character."),
-        TEXT("tactics_new_global"));
-    Button(TEXT("New policy for this team"), TEXT("Match the current owned lineup, including reserves."),
-        TEXT("tactics_new_team"), INDEX_NONE, !DisplayedTeam.IsEmpty());
-
-    const FOGPlayerTurnPolicy* Selected = nullptr;
-    int32 SelectedIndex = INDEX_NONE;
-    for (int32 Index = 0; Index < DisplayedTactics.Policies.Num(); ++Index)
-    {
-        const FOGPlayerTurnPolicy& Policy = DisplayedTactics.Policies[Index];
-        const bool bSelected = Policy.Id == SelectedTurnPolicy;
-        const TCHAR* Scope = Policy.Team.IsEmpty() ? TEXT("Global") :
-            Policy.Team == DisplayedTeam ? TEXT("This team") : TEXT("Other team");
-        Button(FString::Printf(TEXT("%s · %s"), *Policy.Label, Scope),
-            TEXT("Edit this policy and its ordered rules."), TEXT("tactics_select"), Index, true, bSelected);
-        if (bSelected)
-        {
-            Selected = &Policy;
-            SelectedIndex = Index;
-        }
-    }
-    if (!Selected) return;
-
-    auto* Bounds = WidgetTree->ConstructWidget<USizeBox>();
-    Bounds->SetWidthOverride(Width);
-    Bounds->SetMinDesiredHeight(48.f);
-    auto* Name = WidgetTree->ConstructWidget<UEditableTextBox>();
-    Name->SetText(FText::FromString(Selected->Label));
-    Name->SetHintText(FText::FromString(TEXT("Policy name")));
-    Name->OnTextCommitted.AddDynamic(this, &UOGNativeBattleWidget::CommitTurnPolicyName);
-    Bounds->AddChild(Name);
-    Commands->AddChildToWrapBox(Bounds);
-    Button(TEXT("Raise policy priority"), TEXT("Move this policy earlier in its scope."),
-        TEXT("tactics_policy_up"), INDEX_NONE, SelectedIndex > 0);
-    Button(TEXT("Delete policy"), TEXT("Remove this policy and its rules."), TEXT("tactics_policy_delete"));
-
-    Button(TacticHpPercent == 100 ? FString(TEXT("Own HP · any")) :
-        FString::Printf(TEXT("Own HP ≤ %d%%"), TacticHpPercent),
-        TEXT("Set the acting character’s HP condition."), TEXT("tactics_condition"));
-    Button(FString::Printf(TEXT("Target · %s"), TurnFocusLabel(TacticFocus)),
-        TEXT("Set the condition on the primary target."), TEXT("tactics_focus"));
-    Button(TacticFocusHpPercent == 100 ? FString(TEXT("Target HP · any")) :
-        FString::Printf(TEXT("Target HP ≤ %d%%"), TacticFocusHpPercent),
-        TEXT("Set the primary target’s HP condition."), TEXT("tactics_focus_hp"));
-
-    for (int32 Index = 0; Index < Selected->Rules.Num(); ++Index)
-    {
-        const FOGPlayerTurnRule& Rule = Selected->Rules[Index];
-        const auto* Compatible = Set.Commands.FindByPredicate([&](const auto& Entry) { return Rule.Matches(Entry); });
-        FString Label = FString::Printf(TEXT("%d. %s · %s"), Index+1,
-            Compatible ? *Compatible->Label : *Rule.Label, TurnFocusLabel(Rule.Focus));
-        if (Rule.MaximumOwnHpPercent < 100)
-            Label += FString::Printf(TEXT(" · own HP ≤ %d%%"), Rule.MaximumOwnHpPercent);
-        if (Rule.MaximumFocusHpPercent < 100)
-            Label += FString::Printf(TEXT(" · target HP ≤ %d%%"), Rule.MaximumFocusHpPercent);
-        if (!Compatible) Label += TEXT(" · other kit");
-        Button(Label, TEXT("Edit the conditions on this rule."), TEXT("tactics_edit"), Index, true,
-            EditedRuleIndex == Index);
-        Button(FString::Printf(TEXT("Raise rule %d"),Index+1), TEXT("Run this rule earlier."),
-            TEXT("tactics_up"), Index, Index > 0);
-        Button(FString::Printf(TEXT("Remove rule %d"),Index+1), TEXT("Remove this rule."),
-            TEXT("tactics_remove"), Index);
-    }
-    if (Selected->Rules.IsValidIndex(EditedRuleIndex))
-    {
-        Button(TEXT("Save rule conditions"), TEXT("Apply the displayed conditions to this rule."),
-            TEXT("tactics_update_rule"));
-        Button(TEXT("Cancel rule edit"), TEXT("Discard these rule condition changes."), TEXT("tactics_cancel_edit"));
-    }
-    else
-    {
-        for (int32 Index = 0; Index < Set.Commands.Num(); ++Index)
-        {
-            const FOGNativeBattleCommand& Candidate = Set.Commands[Index];
-            Button(TEXT("Add · ")+Candidate.Label, Candidate.Hint, TEXT("tactics_add"), Index);
-        }
-    }
-}
-
-void UOGNativeBattleWidget::SaveTurnTactics(const FOGPlayerTurnTactics& Replacement)
-{
-    if (FOGPlayerTurnTactics::Save(DisplayedTactics, Replacement, LastActionMessage))
-        LastActionMessage = TEXT("Tactics saved.");
-    else LastActionMessage=CombatFailure(LastActionMessage);
-}
-
-void UOGNativeBattleWidget::CommitTurnPolicyName(const FText& Name, ETextCommit::Type CommitMethod)
-{
-    if (!bEditingTactics || CommitMethod != ETextCommit::OnEnter) return;
-    auto Replacement = DisplayedTactics;
-    auto* Policy = Replacement.Policies.FindByPredicate([&](const auto& Entry) { return Entry.Id == SelectedTurnPolicy; });
-    const FString Label = Name.ToString().TrimStartAndEnd();
-    if (!Policy || Label.IsEmpty()) return;
-    Policy->Label = Label;
-    SaveTurnTactics(Replacement);
-    Signature.Reset();
-}
-
-void UOGNativeBattleWidget::EditTurnTactics(FName Command, int32 RuleIndex)
-{
-    LastActionMessage.Reset();
-    if (Command == TEXT("tactics_condition")) { TacticHpPercent = CycleTurnHpThreshold(TacticHpPercent); return; }
-    if (Command == TEXT("tactics_focus_hp")) { TacticFocusHpPercent = CycleTurnHpThreshold(TacticFocusHpPercent); return; }
-    if (Command == TEXT("tactics_focus"))
-    {
-        TacticFocus = TacticFocus == EOGPlayerTurnFocus::DefeatedAlly ? EOGPlayerTurnFocus::Any :
-            static_cast<EOGPlayerTurnFocus>(static_cast<uint8>(TacticFocus) + 1);
-        return;
-    }
-    if (Command == TEXT("tactics_cancel_edit")) { EditedRuleIndex = INDEX_NONE; return; }
-    if (Command == TEXT("tactics_select"))
-    {
-        if (DisplayedTactics.Policies.IsValidIndex(RuleIndex))
-            SelectedTurnPolicy = DisplayedTactics.Policies[RuleIndex].Id;
-        EditedRuleIndex = INDEX_NONE;
-        return;
-    }
-
-    auto Replacement = DisplayedTactics;
-    if (Command == TEXT("tactics_preset"))
-    {
-        Replacement.Preset = Replacement.Preset == EOGPlayerTurnPreset::Recovery ? EOGPlayerTurnPreset::Balanced :
-            static_cast<EOGPlayerTurnPreset>(static_cast<uint8>(Replacement.Preset) + 1);
-        SaveTurnTactics(Replacement);
-        return;
-    }
-    if (Command == TEXT("tactics_new_global") || Command == TEXT("tactics_new_team"))
-    {
-        FOGPlayerTurnPolicy Policy;
-        const bool bTeam = Command == TEXT("tactics_new_team");
-        if (bTeam && DisplayedTeam.IsEmpty()) return;
-
-        Policy.Id = FGuid::NewGuid();
-        Policy.Label = FString::Printf(TEXT("%s policy %d"), bTeam ? TEXT("Team") : TEXT("Global"),
-            Replacement.Policies.Num() + 1);
-        if (bTeam) Policy.Team = DisplayedTeam;
-        SelectedTurnPolicy = Policy.Id;
-        EditedRuleIndex = INDEX_NONE;
-        Replacement.Policies.Add(MoveTemp(Policy));
-        SaveTurnTactics(Replacement);
-        return;
-    }
-
-    const int32 PolicyIndex = Replacement.Policies.IndexOfByPredicate(
-        [&](const auto& Entry) { return Entry.Id == SelectedTurnPolicy; });
-    if (!Replacement.Policies.IsValidIndex(PolicyIndex)) return;
-    if (Command == TEXT("tactics_policy_delete") || Command == TEXT("tactics_policy_up"))
-    {
-        if (Command == TEXT("tactics_policy_delete"))
-        {
-            Replacement.Policies.RemoveAt(PolicyIndex);
-            SelectedTurnPolicy.Invalidate();
-        }
-        else if (PolicyIndex > 0)
-            Replacement.Policies.Swap(PolicyIndex, PolicyIndex - 1);
-        EditedRuleIndex = INDEX_NONE;
-        SaveTurnTactics(Replacement);
-        return;
-    }
-
-    auto& Rules = Replacement.Policies[PolicyIndex].Rules;
-    if (Command == TEXT("tactics_edit"))
-    {
-        if (!Rules.IsValidIndex(RuleIndex)) return;
-        const FOGPlayerTurnRule& Rule = Rules[RuleIndex];
-        TacticHpPercent = Rule.MaximumOwnHpPercent;
-        TacticFocus = Rule.Focus;
-        TacticFocusHpPercent = Rule.MaximumFocusHpPercent;
-        EditedRuleIndex = RuleIndex;
-        return;
-    }
-    if (Command == TEXT("tactics_up") || Command == TEXT("tactics_remove"))
-    {
-        if (!Rules.IsValidIndex(RuleIndex)) return;
-        if (Command == TEXT("tactics_remove")) Rules.RemoveAt(RuleIndex);
-        else if (RuleIndex > 0) Rules.Swap(RuleIndex, RuleIndex - 1);
-        EditedRuleIndex = INDEX_NONE;
-    }
-    else
-    {
-        FOGPlayerTurnRule Rule;
-        const bool bUpdate = Command == TEXT("tactics_update_rule");
-        if (bUpdate)
-        {
-            if (!Rules.IsValidIndex(EditedRuleIndex)) return;
-            Rule = Rules[EditedRuleIndex];
-        }
-        else
-        {
-            if (Command != TEXT("tactics_add") || !DisplayedCommands.IsValidIndex(RuleIndex)) return;
-            const FOGNativeBattleCommand& Displayed = DisplayedCommands[RuleIndex];
-            FOGNativeBattleCommandSet Set;
-            if (!Character->ReadOwnedLuminousBattleCommands(Set, LastActionMessage) ||
-                Set.ApprovedSkills.CurrentForm != DisplayedTacticsForm) return;
-            const auto* Candidate = Set.Commands.FindByPredicate(
-                [&](const auto& Entry) { return Entry.Id == Displayed.Id && Entry.SkillId == Displayed.SkillId; });
-            if (!Candidate) return;
-            Rule.Skill = Candidate->SkillId;
-            Rule.Command = Candidate->Id;
-            Rule.Label = Candidate->Label;
-        }
-        Rule.MaximumOwnHpPercent = TacticHpPercent;
-        Rule.Focus = TacticFocus;
-        Rule.MaximumFocusHpPercent = TacticFocusHpPercent;
-        for (int32 Index = 0; Index < Rules.Num(); ++Index)
-        {
-            if (bUpdate && Index == EditedRuleIndex) continue;
-            const FOGPlayerTurnRule& Entry = Rules[Index];
-            if (Entry.Skill == Rule.Skill && Entry.Command == Rule.Command && Entry.Focus == Rule.Focus &&
-                Entry.MaximumOwnHpPercent == Rule.MaximumOwnHpPercent &&
-                Entry.MaximumFocusHpPercent == Rule.MaximumFocusHpPercent)
-            {
-                LastActionMessage = TEXT("This condition is already in the policy.");
-                return;
-            }
-        }
-        if (bUpdate) Rules[EditedRuleIndex] = MoveTemp(Rule);
-        else Rules.Add(MoveTemp(Rule));
-        EditedRuleIndex = INDEX_NONE;
-    }
-    SaveTurnTactics(Replacement);
-}
-
 void UOGNativeBattleWidget::ActivatePresented(const UOGNativeBattleButton& Button)
 {
-    if (!Character.IsValid() || !IsVisible() || Button.PresentedSignature!=Signature) return;
+    if (!Character.IsValid() || !IsVisible() || Button.PresentedSignature!=Signature ||
+        !LiveButtons.ContainsByPredicate([&](const auto& Entry){return Entry.Get()==&Button;})) return;
     const auto* Game=GetGameInstance();
     const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
@@ -1131,6 +896,9 @@ void UOGNativeBattleWidget::ActivatePresented(const UOGNativeBattleButton& Butto
     if (State.BattleId!=Button.PresentedBattle ||
         static_cast<uint8>(State.ExecutionMode)!=Button.PresentedExecutionMode ||
         static_cast<uint8>(State.Status)!=Button.PresentedStatus) { Reject(); return; }
+    if (bEditingTactics && Button.Command.ToString().StartsWith(TEXT("tactics_")) &&
+        (Battle->GetLog().GetNextSequence()!=Button.PresentedTurnSequence || !HasCurrentTacticalView(*Core,*Battle)))
+    { Reject(); return; }
     const bool bTarget=Button.Command.IsNone() || Button.Command==TEXT("ruler_command_target") ||
         Button.Command==TEXT("formation_unit");
     if (bTarget && (!State.Units.IsValidIndex(Button.TargetIndex) ||
@@ -1224,17 +992,23 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
             Battle->GetState().ExecutionMode!=EOGCombatExecutionMode::Turn) return;
         Core->SetPlayerTurnAutoEnabled(false);
         bEditingTactics=!bEditingTactics;
-        EditedRuleIndex=INDEX_NONE;
-        if (bEditingTactics && !SelectedTurnPolicy.IsValid() && !Core->GetPlayerTurnTactics().Policies.IsEmpty())
-            SelectedTurnPolicy=Core->GetPlayerTurnTactics().Policies[0].Id;
+        ResetTacticsEditor();
+        SetIsFocusable(bEditingTactics);
         ActionScroll->SetScrollOffset(0);
         LastActionMessage.Reset();
-        Signature.Reset(); Refresh(); return;
+        Signature.Reset(); Refresh();
+        if (bEditingTactics) SetKeyboardFocus();
+        else UWidgetBlueprintLibrary::SetFocusToGameViewport();
+        return;
     }
     if (bEditingTactics && Command!=TEXT("screen_settings") && Command!=TEXT("screen_auto") && Command!=TEXT("screen_pause"))
     {
+        const ETacticsPage Previous=TacticsPage;
         EditTurnTactics(Command,TargetIndex);
-        Signature.Reset(); Refresh(); return;
+        if (Previous!=TacticsPage) ActionScroll->SetScrollOffset(0);
+        Signature.Reset(); Refresh();
+        if (bEditingTactics) SetKeyboardFocus();
+        return;
     }
     if (Command == TEXT("screen_cinematics"))
     {

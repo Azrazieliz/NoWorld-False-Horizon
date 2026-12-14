@@ -54,6 +54,7 @@ protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
     virtual void NativeTick(const FGeometry& Geometry,float DeltaSeconds) override;
+    virtual FReply NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key) override;
 private:
     void Refresh();
     void ApplyCombatLayout(bool WorldCombat);
@@ -72,23 +73,44 @@ private:
     bool bInspectDeepReserves = false;
     void RefreshTurnTimeline(const FOGTurnBattle& Battle, const UOGGate12RulerSessionSubsystem& Session,
         const FOGCombatUnitState& Source, int32 Rate);
-    void ShowTurnTactics(const FOGNativeBattleCommandSet& Set, float Width);
+    void ShowTurnTactics(const FOGTurnBattle& Battle,const FOGCombatUnitState& Source,
+        const UOGGameCoreSubsystem& Core,const UOGGate12RulerSessionSubsystem& Session,float Width);
     void EditTurnTactics(FName Command, int32 RuleIndex);
+    void ResetTacticsEditor();
+    void NavigateTacticsBack();
+    bool HasCurrentTacticalView(const UOGGameCoreSubsystem& Core,const FOGTurnBattle& Battle) const;
     bool bEditingTactics = false;
     bool bShowingRulerCommands = false;
     FOGEntityId RulerCommandFocus;
     FOGEntityId RulerCommandBattle;
-    int32 TacticHpPercent = 100;
-    EOGPlayerTurnFocus TacticFocus = EOGPlayerTurnFocus::Any;
-    int32 TacticFocusHpPercent = 100;
+    enum class ETacticsPage : uint8
+    {
+        Library, Policy, Member, Command, Rule, Outcome, OtherMember, OutcomeSkill,
+        Group, DeleteRule, DeletePolicy
+    };
+    struct FTacticMember
+    {
+        FOGEntityId Id;
+        FString Label;
+        FOGContentId Version;
+        TArray<FOGNativeBattleCommand> Commands;
+    };
+    ETacticsPage TacticsPage=ETacticsPage::Library;
+    TArray<FTacticMember> TacticsMembers;
+    FOGEntityId TacticsBattle,TacticsActor,TacticsAlly;
+    int32 TacticsTeamIndex=INDEX_NONE;
+    int64 TacticsKitRevision=-1;
+    FOGPlayerTurnRule TacticsDraft;
+    FOGPlayerTurnGroupCondition TacticsGroup;
+    int32 EditedGroupIndex=INDEX_NONE;
+    EOGNativeConsequenceKind TacticsOutcome=EOGNativeConsequenceKind::HpLost;
+    bool bOutcomeOnActor=false;
     int32 EditedRuleIndex = INDEX_NONE;
     FGuid SelectedTurnPolicy;
     FOGPlayerTurnTactics DisplayedTactics;
     TArray<FOGEntityId> DisplayedTeam;
-    TArray<FOGNativeBattleCommand> DisplayedCommands;
     UFUNCTION() void CommitTurnPolicyName(const FText& Name, ETextCommit::Type CommitMethod);
-    void SaveTurnTactics(const FOGPlayerTurnTactics& Replacement);
-    FOGContentId DisplayedTacticsForm;
+    bool SaveTurnTactics(const FOGPlayerTurnTactics& Replacement);
     void Activate(FName Command,int32 TargetIndex);
     void StampButton(UOGNativeBattleButton& Button);
     TArray<FOGEntityId> ReadSelection() const;
@@ -111,6 +133,7 @@ private:
     UPROPERTY(Transient) TObjectPtr<UCanvasPanelSlot> HeaderPanelSlot;
     bool bWorldCombatLayout=false;
     bool bAppliedWorldLayout=false;
+    bool bAppliedTacticsLayout=false;
     FOGEntityId DismissedResultReceipt;
     FString Signature;
     FString LastActionMessage;
