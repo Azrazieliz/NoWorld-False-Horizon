@@ -603,6 +603,7 @@ void UOGGate12NativeRulerWidget::BuildGachaPortrait()
         else if (bGachaHistoryExpanded)
         {
             AddMessage(Rows,TEXT("ACQUISITION HISTORY"),28,Main);
+            AddAction(Rows,TEXT("BROWSE SAVED DRAW PLANS"),TEXT("gacha-plan-history"));
             if (!Session->RefreshGachaHistory(Error)) AddMessage(Rows,AcquisitionFailure(Error),18,GachaMuted);
             else if (Session->GachaHistoryProjection.IsEmpty()) AddMessage(Rows,TEXT("No recorded acquisitions."),20,GachaMuted);
             else for (const auto& E:Session->GachaHistoryProjection)
@@ -667,17 +668,36 @@ void UOGGate12NativeRulerWidget::HandleGachaAction(const FString& Action,UOGGate
 {
     if (bGachaCommandInFlight||Session.CurrentDestination!=EOGRulerPrimaryDestination::Gacha||!Session.IsBoundToStoredRuler()) return;
     auto* Hud=AcquisitionHud(*this);FString Error;
-    if (!Hud) {GachaFeedback=TEXT("Acquisition is unavailable.");BuildCurrentPage();return;}
-    if (Action==TEXT("gacha-plan"))
+    const bool Archive=Action==TEXT("gacha-plan-history");
+    if (!Hud && !Archive && Action!=TEXT("gacha-history-toggle") && Action!=TEXT("gacha-overlay-close"))
+    {GachaFeedback=TEXT("Acquisition is unavailable.");BuildCurrentPage();return;}
+    if (Action==TEXT("gacha-plan") || Archive)
     {
-        if (!Hud->HasActiveGachaPresentation()) return;
+        // History is independent of today's installed schedules. For a new
+        // plan never expose locked Heroic rows from the unfiltered catalog.
+        FOGGachaBannerDefinition Offer;
+        if (!Archive)
+        {
+            if (!Hud->HasActiveGachaPresentation()) return;
+            auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
+            auto* Store=Core?Core->GetWorldStore():nullptr;
+            const auto& Source=Hud->GetActiveGachaBanner();
+            const int64 Tick=Core?Core->GetCanonicalWorldTick():-1;
+            TUniquePtr<FOGDefinitionConsumerLease> Lease;
+            FOGGachaBatchPreview Quote; TArray<FOGGachaEntryChance> Rates;
+            if (!Store || !FOGInstalledGachaBannerLibrary::AcquireDrawSource(Source,Tick,GetVisualPackageHost(),Lease,Error) ||
+                !FOGGachaService(*Store,GetVisualPackageHost()).PreviewBatch(Source,Session.BoundRulerId,Tick,1,Quote,Error) ||
+                !Quote.bAccessUnlocked ||
+                !FOGGachaService(*Store,GetVisualPackageHost()).PreviewOrdinaryRates(Source,Session.BoundRulerId,Tick,Offer,Rates,Error))
+            { GachaFeedback=AcquisitionFailure(Error); BuildCurrentPage(); return; }
+        }
         ClearGachaReview(); bGachaRatesExpanded=bGachaHistoryExpanded=bGachaResultsExpanded=false;
         if (AcquisitionPlanPanel) AcquisitionPlanPanel->Close();
         AcquisitionPlanPanel=CreateWidget<UOGNativeAcquisitionPlanWidget>(GetOwningPlayer(),UOGNativeAcquisitionPlanWidget::StaticClass());
         if (AcquisitionPlanPanel)
         {
             AcquisitionPlanPanel->AddToViewport(85);
-            AcquisitionPlanPanel->Open(Session.BoundRulerId,Hud->GetActiveGachaBanner());
+            AcquisitionPlanPanel->Open(Session.BoundRulerId,Offer);
         }
         return;
     }

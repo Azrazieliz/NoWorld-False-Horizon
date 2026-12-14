@@ -39,7 +39,8 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& SourceBa
     if (!Found || (Kind!=TEXT("ruler") && Kind!=TEXT("character_manifestation") && Kind!=TEXT("npc")))
     { Error=TEXT("Acquisition review requires the actual canonical Ruler."); return false; }
     FOGGachaBannerDefinition Banner;
-    if (!ResolveEligibleBanner(SourceBanner,Ruler,Tick,Banner,Error)) return false;
+    FString Bindings;
+    if (!ResolveEligibleBanner(SourceBanner,Ruler,Tick,Banner,Error,nullptr,&Bindings,BatchTicketId)) return false;
     Out.RulerId=Ruler; Out.BannerId=Banner.BannerId; Out.Count=Count;
     if (!FOGRulerGachaAccessService(Store).CanUseGacha(Ruler,Tick,Out.bAccessUnlocked,Error)) return false;
     if (!Out.bAccessUnlocked) Out.MissingRequirements.Add(TEXT("Acquisition access is not unlocked."));
@@ -122,6 +123,7 @@ bool FOGGachaService::BuildBatchPreview(const FOGGachaBannerDefinition& SourceBa
     TArray<FString> Parts={BannerText,Ruler.ToString(),State,LexToString(Revision),LexToString(Count),
         LexToString(Out.bAccessUnlocked),LexToString(PityFound),LexToString(Out.Pity.PullsSinceTopRarity),
         LexToString(Out.Pity.bFeaturedGuarantee),LexToString(Out.Pity.TotalPulls),LexToString(Out.Pity.UpdatedWorldTick)};
+    if (!Bindings.IsEmpty()) Parts.Add(Bindings);
     if (BatchTicketId.IsValid()) Parts.Add(BatchTicketId.ToString());
     if (Designation) Parts.Add(DesignatedVersionId.ToString());
     for (const auto& Line:Out.Payments) { Parts.Add(LexToString(Line.Balance)); Parts.Add(LexToString(Line.Spend)); }

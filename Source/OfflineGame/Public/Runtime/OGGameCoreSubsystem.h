@@ -318,7 +318,9 @@ public:
     bool ReadAcquisitionPlans(TArray<FOGAcquisitionPlanView>&,FString&) const;
     bool ReadAcquisitionResults(const FOGEntityId& Plan,int64 ThroughOrdinal,int32 Limit,
         FOGAcquisitionResultPage& Out,FString& Error) const;
-    bool ChangeAcquisitionPlanState(const FOGEntityId& Plan,bool bCancel,FOGAcquisitionPlanView&,FString&);
+    bool PreviewAcquisitionContinuation(const FOGEntityId& Plan,FOGAcquisitionPlanPreview& Out,FString& Error) const;
+    bool ChangeAcquisitionPlanState(const FOGEntityId& Plan,bool bCancel,FOGAcquisitionPlanView&,FString&,
+        const FString& ReviewedContinuation=FString());
 
     // The installation host supplies byte/provenance and external-residency authority.
     // Imported world/package metadata cannot authorize physical mounting.

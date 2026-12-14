@@ -29,6 +29,13 @@ bool Matches(const FOGAcquisitionPlanRequest& R,const FOGGachaPullResult& Result
         (R.MinimumRarity.IsNone() || RarityRank(Result.Rarity)>=RarityRank(R.MinimumRarity)) &&
         (!R.bRequireFeatured || Result.bFeatured);
 }
+bool MatchesOffer(const FOGAcquisitionPlanRequest& R,const FOGGachaPoolEntry& Entry)
+{
+    FOGGachaPullResult Candidate;
+    Candidate.IdentityId=Entry.IdentityId; Candidate.VersionId=Entry.VersionId;
+    Candidate.Rarity=Entry.Rarity; Candidate.bFeatured=Entry.bFeatured;
+    return Matches(R,Candidate);
+}
 TSharedPtr<FJsonObject> RequestJson(const FOGAcquisitionPlanRequest& R)
 {
     auto O=MakeShared<FJsonObject>();
@@ -92,7 +99,9 @@ bool DecodeState(const TSharedPtr<FJsonObject>& State,FOGAcquisitionPlanView& V,
         (V.CompletedPulls==0 && V.NextSeed!=V.Request.Seed))
     { if (Error.IsEmpty()) Error=TEXT("The retained acquisition plan is incomplete."); return false; }
     V.Status=FName(*Status);
-    const TSet<FName> Valid={TEXT("active"),TEXT("quantity_reached"),TEXT("target_reached"),TEXT("budget_reached"),TEXT("unavailable"),TEXT("cancelled")};
+    V.BlockCompleted=static_cast<int32>(Block); V.bBlockFloorMet=Floor;
+    const TSet<FName> Valid={TEXT("active"),TEXT("quantity_reached"),TEXT("target_reached"),TEXT("budget_reached"),
+        TEXT("unavailable"),TEXT("cancelled"),TEXT("offer_changed")};
     const bool Reached=HasTarget(V.Request) && V.MatchedResults>=V.Request.MatchingResults;
     if (!Valid.Contains(V.Status) || (!HasTarget(V.Request) && V.MatchedResults!=0) ||
         (V.Status==TEXT("target_reached"))!=Reached ||
@@ -174,6 +183,20 @@ bool SourcePin(const FOGGachaBannerDefinition& Banner,const FOGDefinitionConsume
     }
     Sources.Sort(); Sources.Insert(Text,0); Pin=HashParts(Sources); return true;
 }
+FString EligiblePoolPin(const FOGGachaBannerDefinition& Banner,const FString& HeroicBindings)
+{
+    // The source pin already covers the static banner definition and
+    // package closure. Availability of Heroic Patterns is instead a fact
+    // about this Ruler's actual World and can change between draws.
+    TArray<FString> Parts={TEXT("noworld.ordinary-eligible-pool.v1"),Banner.BannerId.ToString(),HeroicBindings};
+    for (const auto& Entry:Banner.Entries)
+    {
+        Parts.Add(Entry.IdentityId.ToString()); Parts.Add(Entry.VersionId.ToString());
+        Parts.Add(Entry.HeroicPatternId.ToString()); Parts.Add(Entry.Rarity.ToString().ToLower());
+        Parts.Add(LexToString(Entry.Weight)); Parts.Add(LexToString(Entry.bFeatured));
+    }
+    return HashParts(Parts);
+}
 int64 BudgetRemaining(const FOGAcquisitionPlanRequest& R,const TArray<FOGAcquisitionBudget>& Spent,const FOGContentId& Id)
 {
     const auto* Budget=R.Budgets.FindByPredicate([&](const auto& B){return B.ResourceId==Id;});
@@ -201,35 +224,54 @@ bool SelectPayment(IOGWorldStore& Store,const FOGGachaBannerDefinition& Banner,c
     return true;
 }
 bool Review(IOGWorldStore& Store,const FOGGachaBannerDefinition& Banner,const FOGAcquisitionPlanRequest& R,
-    int64 Tick,const FString& Pin,FOGAcquisitionPlanPreview& Out,FString& Error)
+    int64 Tick,const FString& Pin,const FString& PoolPin,FOGAcquisitionPlanPreview& Out,FString& Error,
+    const FOGAcquisitionPlanView* Existing=nullptr)
 {
     Out={}; Out.Request=R; FOGAcquisitionPlanRequest Checked;
+    if (Existing) { Out.ReviewedTransition=Existing->LastTransitionReceipt; Out.CompletedAtReview=Existing->CompletedPulls; }
     if (!DecodeRequest(RequestJson(R),Checked,Error) || Tick<0) return false;
     bool Found=false; FName Kind; FString OwnerState; int64 Revision=0;
     if (!Store.TryReadEntity(R.RulerId,Found,Kind,OwnerState,Revision,Error)) return false;
-    if (!Found || (Kind!=TEXT("ruler") && Kind!=TEXT("character_manifestation") && Kind!=TEXT("npc")))
+    if (!Found || OwnerState.Contains(TEXT("\"diagnosticFixture\"")) ||
+        (Kind!=TEXT("ruler") && Kind!=TEXT("character_manifestation") && Kind!=TEXT("npc")))
     { Error=TEXT("Acquisition requires the actual canonical Ruler."); return false; }
+    if (Kind==TEXT("character_manifestation"))
+    {
+        FOGCharacterManifestationRecord Sovereign;
+        if (!Store.TryReadCharacterManifestation(R.RulerId,Found,Sovereign,Error)) return false;
+        if (!Found || !Sovereign.IsLiveLifecycle() || Sovereign.AcquisitionWorldTick>Tick)
+        { Error=TEXT("This acquisition owner is not a current living Ruler."); return false; }
+    }
     bool Access=false;
     if (!FOGRulerGachaAccessService(Store).CanUseGacha(R.RulerId,Tick,Access,Error)) return false;
-    if (!Access) Out.MissingRequirements.Add(TEXT("Acquisition access is not available."));
-    bool TargetInPool=!HasTarget(R);
-    for (const auto& Entry:Banner.Entries)
-    {
-        FOGGachaPullResult Candidate; Candidate.IdentityId=Entry.IdentityId; Candidate.VersionId=Entry.VersionId;
-        Candidate.Rarity=Entry.Rarity; Candidate.bFeatured=Entry.bFeatured;
-        TargetInPool|=Matches(R,Candidate);
-    }
+    if (!Access) { Out.MissingRequirements.Add(TEXT("Acquisition access is not available.")); return true; }
+    const bool TargetInPool=!HasTarget(R) || Banner.Entries.ContainsByPredicate([&](const auto& Entry)
+    { return MatchesOffer(R,Entry); });
     if (!TargetInPool) Out.MissingRequirements.Add(TEXT("The selected target is not currently offered by this banner."));
-    TArray<FString> Witness={Write(RequestJson(R)),Pin,OwnerState,LexToString(Revision)};
+    const int32 Block=Existing?Existing->BlockCompleted:0;
+    const bool FloorMet=Existing && Existing->bBlockFloorMet;
+    Out.TopRarity=Banner.TopRarity; Out.FloorRarity=Banner.TenPullFloorRarity;
+    Out.bNextDrawUsesFloor=Block==9 && !FloorMet;
+    if (R.MaximumPulls>=10-Block && !Banner.Entries.ContainsByPredicate([&](const auto& Entry)
+        { return RarityRank(Entry.Rarity)>=RarityRank(Banner.TenPullFloorRarity); }))
+        Out.MissingRequirements.Add(TEXT("The offered entries cannot honor this banner's ten-draw floor."));
+    TArray<FString> Witness={Write(RequestJson(R)),Pin,PoolPin,OwnerState,LexToString(Revision)};
+    if (Existing)
+    {
+        Witness.Add(Out.ReviewedTransition.ToString()); Witness.Add(LexToString(Out.CompletedAtReview));
+        Witness.Add(LexToString(Block)); Witness.Add(LexToString(FloorMet));
+    }
     int64 Affordable=0;
-    for (const auto& Budget:R.Budgets)
+    for (const auto& Budget:Checked.Budgets)
     {
         if (Budget.ResourceId!=Banner.CurrencyId && !Banner.CompatibleTicketIds.Contains(Budget.ResourceId))
         { Error=TEXT("Bulk plans use compatible ordinary tickets and currency; special tickets retain their separate authored draw."); return false; }
         int64 Balance=0;
         if (!Store.TryReadResourceBalance(R.RulerId,Budget.ResourceId,Found,Balance,Error,Tick)) return false;
-        const int64 Available=FMath::Min(Budget.MaximumSpend,FMath::Max<int64>(0,Balance));
-        FOGAcquisitionBudget Row; Row.ResourceId=Budget.ResourceId; Row.MaximumSpend=Available; Out.Available.Add(Row);
+        if (!Found) Balance=0;
+        if (Balance<0) { Error=TEXT("This acquisition resource has an invalid balance."); return false; }
+        const int64 Available=FMath::Min(Budget.MaximumSpend,Balance);
+        FOGAcquisitionBudget Row; Row.ResourceId=Budget.ResourceId; Row.MaximumSpend=Balance; Out.Available.Add(Row);
         const int64 Quantity=Budget.ResourceId==Banner.CurrencyId?(Banner.PullCost==0?R.MaximumPulls:Available/Banner.PullCost):Available;
         Affordable+=FMath::Min(Quantity,R.MaximumPulls-Affordable);
         Witness.Add(Budget.ResourceId.ToString()); Witness.Add(LexToString(Balance));
@@ -239,8 +281,15 @@ bool Review(IOGWorldStore& Store,const FOGGachaBannerDefinition& Banner,const FO
     if (!SelectPayment(Store,Banner,R,{},Tick,Out.NextPaymentResource,Out.NextPaymentAmount,HasBudget,Error)) return false;
     if (!Out.NextPaymentResource.IsValid()) Out.MissingRequirements.Add(HasBudget?
         TEXT("No selected draw resource is currently available."):TEXT("The selected budget cannot pay for another draw."));
-    FOGGachaStateRecord Pity;
+    auto& Pity=Out.Pity;
     if (!Store.TryReadGachaState(R.RulerId,Banner.PityCategory,Found,Pity,Error)) return false;
+    if (!Found) { Pity.RulerId=R.RulerId; Pity.PityCategory=Banner.PityCategory; }
+    if (Pity.RulerId!=R.RulerId || Pity.PityCategory!=Banner.PityCategory || Pity.UpdatedWorldTick<0 ||
+        Pity.UpdatedWorldTick>Tick || Pity.TotalPulls<0 || Pity.TotalPulls==MAX_int64)
+    { Error=TEXT("This plan cannot continue from the current shared pity position."); return false; }
+    if (!FOGGachaService::CalculateOrdinaryRates(Banner,Pity,Out.NextDrawRates,Error,Out.bNextDrawUsesFloor)) return false;
+    for (const auto& Row:Out.NextDrawRates)
+        if (MatchesOffer(R,Row.Entry)) Out.NextTargetProbability+=Row.Probability;
     Witness.Add(LexToString(Found)); Witness.Add(LexToString(Pity.TotalPulls)); Witness.Add(LexToString(Pity.PullsSinceTopRarity));
     Witness.Add(LexToString(Pity.bFeaturedGuarantee)); Witness.Add(LexToString(Pity.UpdatedWorldTick));
     Out.bCanStart=Out.MissingRequirements.IsEmpty();
@@ -260,8 +309,9 @@ bool FOGGachaService::PreviewPlan(const FOGAcquisitionPlanRequest& R,int64 Tick,
     TUniquePtr<FOGDefinitionConsumerLease> Lease; FString Pin;
     if (!FOGInstalledGachaBannerLibrary::AcquireDrawSource(*Source,Tick,PackageHost,Lease,Error) || !SourcePin(*Source,Lease.Get(),Pin,Error)) return false;
     FOGGachaBannerDefinition Eligible;
-    if (!ResolveEligibleBanner(*Source,R.RulerId,Tick,Eligible,Error)) return false;
-    return Review(Store,Eligible,R,Tick,Pin,Out,Error);
+    FString Bindings;
+    if (!ResolveEligibleBanner(*Source,R.RulerId,Tick,Eligible,Error,nullptr,&Bindings)) return false;
+    return Review(Store,Eligible,R,Tick,Pin,EligiblePoolPin(Eligible,Bindings),Out,Error);
 }
 
 bool FOGGachaService::StartPlan(const FOGAcquisitionPlanRequest& R,int64 Tick,const FString& Token,FOGAcquisitionPlanView& Out,FString& Error)
@@ -285,10 +335,14 @@ bool FOGGachaService::StartPlan(const FOGAcquisitionPlanRequest& R,int64 Tick,co
     FString Pin; const auto* Lease=Sources.Find(R.BannerId);
     if (!SourcePin(*Source,Lease?Lease->Get():nullptr,Pin,Error)) return false;
     FOGGachaBannerDefinition Eligible; FOGAcquisitionPlanPreview ReviewResult;
-    if (!ResolveEligibleBanner(*Source,R.RulerId,Tick,Eligible,Error) || !Review(Store,Eligible,R,Tick,Pin,ReviewResult,Error)) return false;
+    FString Bindings;
+    if (!ResolveEligibleBanner(*Source,R.RulerId,Tick,Eligible,Error,nullptr,&Bindings)) return false;
+    const FString PoolPin=EligiblePoolPin(Eligible,Bindings);
+    if (!Review(Store,Eligible,R,Tick,Pin,PoolPin,ReviewResult,Error)) return false;
     if (!ReviewResult.bCanStart || ReviewResult.ConfirmationToken!=Token)
     { Error=TEXT("The acquisition offer or resources changed. Review the current plan again."); return false; }
     State->SetObjectField(TEXT("request"),RequestJson(R)); State->SetStringField(TEXT("source_pin"),Pin);
+    State->SetStringField(TEXT("eligible_pool_pin"),PoolPin);
     State->SetStringField(TEXT("status"),TEXT("active")); PutInteger(State,TEXT("completed"),0); PutInteger(State,TEXT("matched"),0);
     PutInteger(State,TEXT("next_seed"),R.Seed); PutInteger(State,TEXT("block_completed"),0);
     State->SetBoolField(TEXT("block_floor_met"),false); State->SetObjectField(TEXT("spent"),MakeShared<FJsonObject>());
@@ -408,7 +462,12 @@ bool FOGGachaService::AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Rul
     if (Expected>0 && !ReadCommittedPlanDraw(Out,Expected,Previous,Error)) return false;
     const auto R=Out.Request;
     auto Stop=[&](const TCHAR* Status)
-    { State->SetStringField(TEXT("status"),Status); return SavePlan(Store,R,State,Tick,TEXT("gacha.plan_changed"),Out,Error) && Transaction.Commit(); };
+    {
+        FOGAcquisitionPlanView Saved;
+        State->SetStringField(TEXT("status"),Status);
+        if (!SavePlan(Store,R,State,Tick,TEXT("gacha.plan_changed"),Saved,Error) || !Transaction.Commit()) return false;
+        Out=MoveTemp(Saved); return true;
+    };
     if (Out.CompletedPulls>=R.MaximumPulls) return Stop(TEXT("quantity_reached"));
     if (HasTarget(R) && Out.MatchedResults>=R.MatchingResults) return Stop(TEXT("target_reached"));
     TArray<FOGGachaBannerDefinition> Banners; TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>> Sources;
@@ -419,23 +478,40 @@ bool FOGGachaService::AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Rul
     if (!SourcePin(*Source,Lease?Lease->Get():nullptr,Pin,Error) || !State->TryGetStringField(TEXT("source_pin"),OriginalPin)) return false;
     if (Pin!=OriginalPin) return Stop(TEXT("unavailable"));
     FOGGachaBannerDefinition Banner;
-    if (!ResolveEligibleBanner(*Source,Ruler,Tick,Banner,Error)) return false;
+    bool IneligiblePool=false; FString Bindings;
+    if (!ResolveEligibleBanner(*Source,Ruler,Tick,Banner,Error,&IneligiblePool,&Bindings))
+    {
+        if (!IneligiblePool) return false;
+        Error.Reset(); return Stop(TEXT("unavailable"));
+    }
+    const FString CurrentPool=EligiblePoolPin(Banner,Bindings);
+    FString OfferedPool;
+    if (!State->TryGetStringField(TEXT("eligible_pool_pin"),OfferedPool))
+    {
+        // A pre-upgrade plan can prove its original pool from the same
+        // static source only when no ordinary entry was ever conditional.
+        if (State->HasField(TEXT("eligible_pool_pin")) || Source->Entries.ContainsByPredicate(
+            [](const auto& Entry){return Entry.HeroicPatternId.IsValid();})) return Stop(TEXT("offer_changed"));
+        OfferedPool=CurrentPool;
+        State->SetStringField(TEXT("eligible_pool_pin"),CurrentPool);
+    }
+    if (!CurrentPool.Equals(OfferedPool,ESearchCase::CaseSensitive) ||
+        (HasTarget(R) && !Banner.Entries.ContainsByPredicate([&](const auto& Entry){return MatchesOffer(R,Entry);})))
+        return Stop(TEXT("offer_changed"));
     bool Access=false;
     if (!FOGRulerGachaAccessService(Store).CanUseGacha(Ruler,Tick,Access,Error)) return false;
     if (!Access) return Stop(TEXT("unavailable"));
     FOGContentId Payment; int64 Amount=0; bool HasBudget=false;
     if (!SelectPayment(Store,Banner,R,Out.Spent,Tick,Payment,Amount,HasBudget,Error)) return false;
     if (!Payment.IsValid()) return Stop(HasBudget?TEXT("unavailable"):TEXT("budget_reached"));
-    int64 BlockCompleted=0; bool FloorMet=false;
-    if (!Integer(State,TEXT("block_completed"),BlockCompleted) || BlockCompleted<0 || BlockCompleted>9 ||
-        !State->TryGetBoolField(TEXT("block_floor_met"),FloorMet)) return false;
+    int64 BlockCompleted=Out.BlockCompleted; bool FloorMet=Out.bBlockFloorMet;
     FName Replacement;
     // A logical ten-draw group is conserved across interruption. Stopping early
     // never grants its unperformed final draw or fabricates a floor reward.
     const bool FullBlock=R.MaximumPulls-(Out.CompletedPulls-BlockCompleted)>=10;
     if (FullBlock && BlockCompleted==9 && !FloorMet && !ResolveTenPullReplacementRarity(Banner,Replacement,Error)) return false;
     FOGGachaPullResult Result;
-    if (!PullInternal(Banner,Ruler,Tick,Out.NextSeed,Result,Error,false,Replacement,{}, {},false,false,nullptr,Payment)) return false;
+    if (!PullInternal(Banner,Ruler,Tick,Out.NextSeed,Result,Error,false,Replacement,{}, {},false,false,nullptr,Payment,&Bindings)) return false;
     if (Result.PaymentResourceId!=Payment || Result.PaymentAmount!=Amount)
     { Error=TEXT("The acquisition payment differed from the retained budget authorization."); return false; }
     if (Expected>0 && (Previous.UpdatedState.PityCategory!=Result.UpdatedState.PityCategory ||
@@ -470,14 +546,83 @@ bool FOGGachaService::CancelPlan(const FOGEntityId& Plan,const FOGEntityId& Rule
     return SavePlan(Store,Out.Request,State,Tick,TEXT("gacha.plan_changed"),Out,Error) && Transaction.Commit();
 }
 
-bool FOGGachaService::ResumePlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,FOGAcquisitionPlanView& Out,FString& Error)
+bool FOGGachaService::ReviewContinuationOffer(const FOGAcquisitionPlanView& View,int64 Tick,const FString& OriginalPin,
+    FOGAcquisitionPlanPreview& Out,FString& EligiblePin,FString& Error) const
+{
+    Out={}; EligiblePin.Reset();
+    if (!View.NeedsOfferReview() || Tick<View.UpdatedWorldTick || OriginalPin.IsEmpty())
+    { Error=TEXT("The saved acquisition is not awaiting this offer review."); return false; }
+    TArray<FOGGachaBannerDefinition> Banners;
+    TMap<FOGContentId,TUniquePtr<FOGDefinitionConsumerLease>> Leases;
+    TUniquePtr<FOGDefinitionConsumerLease> PreviewLease;
+    if (Store.IsWriteTransactionActive())
+    {
+        if (!FOGInstalledGachaBannerLibrary::CollectForAction(Store,Tick,Banners,Error,PackageHost,Leases)) return false;
+    }
+    else if (!FOGInstalledGachaBannerLibrary::Collect(Tick,Banners,Error,nullptr,PackageHost)) return false;
+    const auto& R=View.Request;
+    const auto* Source=Banners.FindByPredicate([&](const auto& Entry){return Entry.BannerId==R.BannerId;});
+    if (!Source) { Error=TEXT("The original banner is not currently offered."); return false; }
+    if (!Store.IsWriteTransactionActive() &&
+        !FOGInstalledGachaBannerLibrary::AcquireDrawSource(*Source,Tick,PackageHost,PreviewLease,Error)) return false;
+    const auto* Current=Leases.Find(R.BannerId);
+    FString Pin;
+    if (!SourcePin(*Source,Current?Current->Get():PreviewLease.Get(),Pin,Error)) return false;
+    if (!Pin.Equals(OriginalPin,ESearchCase::CaseSensitive))
+    { Error=TEXT("The original banner terms have changed. This plan cannot substitute another offer."); return false; }
+    FOGGachaBannerDefinition Eligible;
+    FString Bindings;
+    if (!ResolveEligibleBanner(*Source,R.RulerId,Tick,Eligible,Error,nullptr,&Bindings)) return false;
+    FOGAcquisitionPlanRequest Remaining=R;
+    Remaining.MaximumPulls-=View.CompletedPulls;
+    if (HasTarget(R)) Remaining.MatchingResults-=View.MatchedResults;
+    Remaining.Seed=View.NextSeed;
+    for (auto& Budget:Remaining.Budgets) Budget.MaximumSpend=BudgetRemaining(R,View.Spent,Budget.ResourceId);
+    EligiblePin=EligiblePoolPin(Eligible,Bindings);
+    return Review(Store,Eligible,Remaining,Tick,Pin,EligiblePin,Out,Error,&View);
+}
+
+bool FOGGachaService::PreviewContinuation(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,
+    FOGAcquisitionPlanPreview& Out,FString& Error) const
+{
+    Out={}; Error.Reset();
+    TSharedPtr<FJsonObject> State; FOGAcquisitionPlanView View; FString Pin,EligiblePin;
+    FOGCanonicalReadStamp Begin,End; FOGAcquisitionPlanPreview Prepared;
+    if (Store.IsWriteTransactionActive() || !Store.TryGetCanonicalReadStamp(Begin) ||
+        !LoadPlan(Store,Plan,Ruler,State,View,Error) || !State->TryGetStringField(TEXT("source_pin"),Pin) ||
+        !ReviewContinuationOffer(View,Tick,Pin,Prepared,EligiblePin,Error) ||
+        !Store.TryGetCanonicalReadStamp(End) || Begin!=End)
+    { if (Error.IsEmpty()) Error=TEXT("The acquisition offer changed. Review the saved plan again."); return false; }
+    Out=MoveTemp(Prepared); return true;
+}
+
+bool FOGGachaService::ResumePlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,
+    FOGAcquisitionPlanView& Out,FString& Error,const FString& ReviewedContinuation)
 {
     if (Store.IsWriteTransactionActive()) { Error=TEXT("Resume acquisition outside another command."); return false; }
     FTransaction Transaction(Store,Error); if (!Transaction) return false;
     TSharedPtr<FJsonObject> State;
     if (!LoadPlan(Store,Plan,Ruler,State,Out,Error) || Tick<Out.UpdatedWorldTick) return false;
-    if (Out.CanAdvance()) return Transaction.Commit();
-    if (Out.Status!=TEXT("unavailable")) { Error=TEXT("This acquisition plan has reached its stopping condition."); return false; }
+    if (Out.NeedsOfferReview())
+    {
+        FOGAcquisitionPlanPreview Current; FString Pin,EligiblePin;
+        if (ReviewedContinuation.IsEmpty() || !State->TryGetStringField(TEXT("source_pin"),Pin) ||
+            !ReviewContinuationOffer(Out,Tick,Pin,Current,EligiblePin,Error) || !Current.bCanStart ||
+            !Current.ConfirmationToken.Equals(ReviewedContinuation,ESearchCase::CaseSensitive))
+        { if (Error.IsEmpty()) Error=TEXT("Review the current eligible entries and remaining limits before continuing."); return false; }
+        // Never replace request, original source, cursor, seed, floor group
+        // or already spent rows. This transition itself authorizes no debit.
+        State->SetStringField(TEXT("eligible_pool_pin"),EligiblePin);
+        State->SetStringField(TEXT("reviewed_transition_id"),Out.LastTransitionReceipt.ToString());
+        State->SetStringField(TEXT("continuation_review"),ReviewedContinuation);
+    }
+    else
+    {
+        if (!ReviewedContinuation.IsEmpty())
+        { Error=TEXT("The plan already moved beyond this offer review."); return false; }
+        if (Out.CanAdvance()) return Transaction.Commit();
+        if (Out.Status!=TEXT("unavailable")) { Error=TEXT("This acquisition plan has reached its stopping condition."); return false; }
+    }
     // The following AdvancePlan rechecks exact source, budget, access and owner.
     // Resuming cannot change the approved request or replace its banner revision.
     State->SetStringField(TEXT("status"),TEXT("active"));

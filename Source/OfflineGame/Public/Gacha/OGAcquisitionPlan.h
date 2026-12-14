@@ -35,7 +35,17 @@ struct OFFLINEGAME_API FOGAcquisitionPlanView
     TArray<FOGAcquisitionBudget> Spent;
     FOGEntityId LastResultReceipt;
     FOGEntityId LastTransitionReceipt;
+    int32 BlockCompleted=0;
+    bool bBlockFloorMet=false;
     bool CanAdvance() const { return Status==TEXT("active"); }
+    bool NeedsOfferReview() const { return Status==TEXT("offer_changed"); }
+};
+
+/** Read-only projection. The draw itself always consumes integer weights. */
+struct OFFLINEGAME_API FOGGachaEntryChance
+{
+    FOGGachaPoolEntry Entry;
+    double Probability=0.0;
 };
 
 /** Newest first. Use an explicit ordinal rather than filtering a mutable
@@ -54,6 +64,15 @@ struct OFFLINEGAME_API FOGAcquisitionPlanPreview
     FOGContentId NextPaymentResource;
     int64 NextPaymentAmount=0;
     int64 AffordablePulls=0;
+    /** A continuation describes only the unspent remainder. It cannot
+     * replace the committed request, reset pity or start a second plan. */
+    FOGEntityId ReviewedTransition;
+    int64 CompletedAtReview=0;
+    FOGGachaStateRecord Pity;
+    FName TopRarity,FloorRarity;
+    bool bNextDrawUsesFloor=false;
+    TArray<FOGGachaEntryChance> NextDrawRates;
+    double NextTargetProbability=0;
     bool bCanStart=false;
     FString ConfirmationToken;
     TArray<FString> MissingRequirements;

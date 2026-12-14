@@ -139,7 +139,7 @@ int32 FOGGachaService::CalculateTopRarityChanceBps(
 }
 
 bool FOGGachaService::CalculateOrdinaryRates(const FOGGachaBannerDefinition& Banner,
-    const FOGGachaStateRecord& State,TArray<FOGGachaEntryChance>& Rates,FString& Error)
+    const FOGGachaStateRecord& State,TArray<FOGGachaEntryChance>& Rates,FString& Error,bool bApplyGroupFloor)
 {
     Rates.Reset();
     if (!ValidateBanner(Banner,Error)) return false;
@@ -176,6 +176,32 @@ bool FOGGachaService::CalculateOrdinaryRates(const FOGGachaBannerDefinition& Ban
                 (Entry.bFeatured?Featured:Standard);
         }
         Rates.Add(MoveTemp(Row));
+    }
+    if (bApplyGroupFloor)
+    {
+        // The tenth ordinary slot is rolled first. Only the below-floor
+        // probability is redistributed onto the authored replacement pool;
+        // the featured redirect still happens after top rarity is selected.
+        FName Replacement;
+        if (!ResolveTenPullReplacementRarity(Banner,Replacement,Error)) { Rates.Reset(); return false; }
+        double Displaced=0; int64 ReplacementWeight=0;
+        for (auto& Row:Rates)
+        {
+            if (OriginRarityRank(Row.Entry.Rarity)<OriginRarityRank(Banner.TenPullFloorRarity))
+            { Displaced+=Row.Probability; Row.Probability=0; }
+            if (Row.Entry.Rarity==Replacement) ReplacementWeight+=Row.Entry.Weight;
+        }
+        for (auto& Row:Rates)
+        {
+            if (Row.Entry.Rarity!=Replacement) continue;
+            if (Replacement==Banner.TopRarity && Banner.bFeaturedGuaranteeAfterMiss)
+            {
+                const double PFeatured=State.bFeaturedGuarantee?1.0:0.5;
+                Row.Probability+=Displaced*(Row.Entry.bFeatured?PFeatured:1.0-PFeatured)*Row.Entry.Weight/
+                    (Row.Entry.bFeatured?Featured:Standard);
+            }
+            else Row.Probability+=Displaced*Row.Entry.Weight/ReplacementWeight;
+        }
     }
     return true;
 }
@@ -351,7 +377,8 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& SourceBa
         return false;
     }
     FOGGachaBannerDefinition Banner;
-    if (!ResolveEligibleBanner(SourceBanner,RulerId,WorldTick,Banner,OutError)) return false;
+    FString HeroicBindings;
+    if (!ResolveEligibleBanner(SourceBanner,RulerId,WorldTick,Banner,OutError,nullptr,&HeroicBindings,BatchTicketId)) return false;
     FName ReplacementRarity;
     if (Count == 10 && !ResolveTenPullReplacementRarity(Banner, ReplacementRarity, OutError))
         return false;
@@ -414,7 +441,7 @@ bool FOGGachaService::PullBatchInternal(const FOGGachaBannerDefinition& SourceBa
             !bAlreadyMetFloor;
         if (!PullInternal(Draw, RulerId, WorldTick, NextSeed, Result,
                 OutError, false, bApplyFloor ? ReplacementRarity : NAME_None, BatchTicketId, PaymentBatchId, Index==0,
-                GuaranteedPool.IsSet() || Designation != nullptr, Designation))
+                GuaranteedPool.IsSet() || Designation != nullptr,Designation,{},&HeroicBindings))
             return Fail();
         bAlreadyMetFloor |= OriginRarityRank(Result.Rarity) >= FloorRank;
         NextSeed=NextAcquisitionSeed(NextSeed,Result.RngDrawCount);
@@ -441,7 +468,7 @@ bool FOGGachaService::PullInternal(
     bool bOwnTransaction,
     FName FinalPullReplacementRarity,const FOGContentId& BatchTicketId,const FOGEntityId& PaymentBatchId,
     bool bFirstPrepaidPull,bool bPreserveBannerPity,const FOGGachaPoolEntry* Designation,
-    const FOGContentId& PreferredPaymentResource)
+    const FOGContentId& PreferredPaymentResource,const FString* ReviewedHeroicBindings)
 {
     OutResult = FOGGachaPullResult();
     OutError.Reset();
@@ -481,7 +508,13 @@ bool FOGGachaService::PullInternal(
     int64 RulerRevision = 0;
     FString Error;
     FOGGachaBannerDefinition Banner;
-    if (!ResolveEligibleBanner(SourceBanner,RulerId,WorldTick,Banner,Error)) return Fail(Error);
+    FString CurrentHeroicBindings;
+    if (!ResolveEligibleBanner(SourceBanner,RulerId,WorldTick,Banner,Error,nullptr,&CurrentHeroicBindings,
+        Designation?BatchTicketId:FOGContentId())) return Fail(Error);
+    if (ReviewedHeroicBindings && (!CurrentHeroicBindings.Equals(*ReviewedHeroicBindings,ESearchCase::CaseSensitive) ||
+        (!Designation && Banner.Entries.Num()!=SourceBanner.Entries.Num()) ||
+        (Designation && !Banner.FindDesignatedEntry(BatchTicketId,Designation->VersionId))))
+        return Fail(TEXT("The reviewed acquisition no longer has the same eligible Heroic sources."));
 
     if (!Store.TryReadEntity(
             RulerId,

@@ -65,12 +65,25 @@ bool UOGGameCoreSubsystem::ReadAcquisitionResults(const FOGEntityId& Plan,int64 
     return FOGGachaService(*WorldStore,OptionalPackageHost.Get()).ReadPlanResults(
         Plan,Session->BoundRulerId,GetCanonicalWorldTick(),ThroughOrdinal,Limit,Out,Error);
 }
-bool UOGGameCoreSubsystem::ChangeAcquisitionPlanState(const FOGEntityId& Plan,bool Cancel,FOGAcquisitionPlanView& Out,FString& Error)
+bool UOGGameCoreSubsystem::PreviewAcquisitionContinuation(const FOGEntityId& Plan,
+    FOGAcquisitionPlanPreview& Out,FString& Error) const
+{
+    Out={};
+    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore || !Session ||
+        !Session->IsBoundToStoredRuler() || bSubmittingAcquisitionPlan)
+    { Error=TEXT("Review the offer from your current Ruler."); return false; }
+    return FOGGachaService(*WorldStore,OptionalPackageHost.Get()).PreviewContinuation(
+        Plan,Session->BoundRulerId,GetCanonicalWorldTick(),Out,Error);
+}
+bool UOGGameCoreSubsystem::ChangeAcquisitionPlanState(const FOGEntityId& Plan,bool Cancel,
+    FOGAcquisitionPlanView& Out,FString& Error,const FString& ReviewedContinuation)
 {
     if (bSubmittingAcquisitionPlan) { Error=TEXT("Acquisition is already committing your previous action."); return false; }
     TGuardValue<bool> Guard(bSubmittingAcquisitionPlan,true); FOGEntityId Ruler;
     if (!PrepareAcquisitionCommand(Ruler,Error)) return false;
     FOGGachaService Service(*WorldStore,OptionalPackageHost.Get());
-    if (!(Cancel?Service.CancelPlan(Plan,Ruler,GetCanonicalWorldTick(),Out,Error):Service.ResumePlan(Plan,Ruler,GetCanonicalWorldTick(),Out,Error))) return false;
+    if (!(Cancel?Service.CancelPlan(Plan,Ruler,GetCanonicalWorldTick(),Out,Error):
+        Service.ResumePlan(Plan,Ruler,GetCanonicalWorldTick(),Out,Error,ReviewedContinuation))) return false;
     FlushCommittedWorldEvents(); return true;
 }

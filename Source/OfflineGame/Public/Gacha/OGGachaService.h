@@ -13,12 +13,6 @@ struct OFFLINEGAME_API FOGGachaPaymentPreview
 {
     FOGContentId ResourceId; int64 Balance=0,Spend=0; bool bTicket=false;
 };
-/** Ordinary next-draw outcome odds for the actual eligible pool. */
-struct OFFLINEGAME_API FOGGachaEntryChance
-{
-    FOGGachaPoolEntry Entry;
-    double Probability=0.0;
-};
 struct OFFLINEGAME_API FOGGachaBatchPreview
 {
     FOGEntityId RulerId; FOGContentId BannerId; int32 Count=0;
@@ -69,7 +63,7 @@ public:
     bool PreviewOrdinaryRates(const FOGGachaBannerDefinition& Source,const FOGEntityId& Ruler,
         int64 Tick,FOGGachaBannerDefinition& Eligible,TArray<FOGGachaEntryChance>& Rates,FString& Error) const;
     static bool CalculateOrdinaryRates(const FOGGachaBannerDefinition& Eligible,
-        const FOGGachaStateRecord& State,TArray<FOGGachaEntryChance>& Rates,FString& Error);
+        const FOGGachaStateRecord& State,TArray<FOGGachaEntryChance>& Rates,FString& Error,bool bApplyGroupFloor=false);
     /** Validate the reviewed quote in the same root transaction as the acquisition. */
     bool PullBatchReviewed(const FOGGachaBannerDefinition&,const FOGEntityId&,int64,int64,int32,
         const FString&,TArray<FOGGachaPullResult>&,FString&,const FOGContentId& BatchTicketId=FOGContentId(),
@@ -94,7 +88,10 @@ public:
     bool AdvancePlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,int64 ExpectedCompleted,
         FOGAcquisitionPlanView&,TArray<FOGGachaPullResult>&,FString&);
     bool CancelPlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,FOGAcquisitionPlanView&,FString&);
-    bool ResumePlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,FOGAcquisitionPlanView&,FString&);
+    bool PreviewContinuation(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,
+        FOGAcquisitionPlanPreview& Out,FString& Error) const;
+    bool ResumePlan(const FOGEntityId& Plan,const FOGEntityId& Ruler,int64 Tick,FOGAcquisitionPlanView&,FString&,
+        const FString& ReviewedContinuation=FString());
 
     static bool ValidateBanner(
         const FOGGachaBannerDefinition& Banner,
@@ -110,7 +107,10 @@ private:
     bool ReadCommittedPlanDraw(const FOGAcquisitionPlanView& View,int64 Ordinal,
         FOGGachaPullResult& Out,FString& Error) const;
     bool ResolveEligibleBanner(const FOGGachaBannerDefinition& Source,const FOGEntityId& Ruler,int64 Tick,
-        FOGGachaBannerDefinition& Out,FString& Error) const;
+        FOGGachaBannerDefinition& Out,FString& Error,bool* IneligiblePool=nullptr,
+        FString* HeroicBindings=nullptr,const FOGContentId& ReviewedTicket=FOGContentId()) const;
+    bool ReviewContinuationOffer(const FOGAcquisitionPlanView& View,int64 Tick,const FString& OriginalPin,
+        FOGAcquisitionPlanPreview& Out,FString& EligiblePin,FString& Error) const;
     static bool ResolveTenPullReplacementRarity(const FOGGachaBannerDefinition& Banner,
         FName& OutRarity, FString& OutError);
     bool BuildBatchPreview(const FOGGachaBannerDefinition&,const FOGEntityId&,int64,int32,
@@ -123,7 +123,8 @@ private:
         FString& OutError, bool bOwnTransaction,
         FName FinalPullReplacementRarity=NAME_None,const FOGContentId& BatchTicketId=FOGContentId(),
         const FOGEntityId& PaymentBatchId=FOGEntityId(),bool bFirstPrepaidPull=false,bool bPreserveBannerPity=false,
-        const FOGGachaPoolEntry* Designation=nullptr,const FOGContentId& PreferredPaymentResource=FOGContentId());
+        const FOGGachaPoolEntry* Designation=nullptr,const FOGContentId& PreferredPaymentResource=FOGContentId(),
+        const FString* ReviewedHeroicBindings=nullptr);
     IOGWorldStore& Store;
     FOGOptionalPackageHost* PackageHost=nullptr;
 };

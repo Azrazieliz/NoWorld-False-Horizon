@@ -11,6 +11,7 @@
 
 class UVerticalBox;
 class UTextBlock;
+class UScrollBox;
 class UOGGameCoreSubsystem;
 class IOGWorldStore;
 class UOGNativeAcquisitionPlanWidget;
@@ -67,9 +68,9 @@ protected:
     virtual FReply NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Key) override;
 private:
     UPROPERTY(Transient) TObjectPtr<UVerticalBox> Body;
+    UPROPERTY(Transient) TObjectPtr<UScrollBox> PageScroll;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> ProgressText;
     UPROPERTY(Transient) TObjectPtr<UTextBlock> SpendingText;
-    UPROPERTY(Transient) TObjectPtr<UTextBlock> ResultsText;
     TWeakObjectPtr<UOGGameCoreSubsystem> Core;
     const IOGWorldStore* BoundStore=nullptr;
     uint64 BoundDatabaseEpoch=0,ViewSerial=0;
@@ -79,13 +80,16 @@ private:
     FOGAcquisitionPlanRequest Draft;
     FOGAcquisitionPlanPreview Review;
     FOGAcquisitionPlanView Active;
+    FOGAcquisitionResultPage HistoryPage;
     TArray<FOGAcquisitionPlanView> Saved;
     TArray<FOGGachaPullResult> RecentResults;
     TMap<FString,FString> Inputs;
     TMap<FName,TMap<FString,FOGContentId>> Choices;
     TMap<FString,FName> Rarities;
     FString Feedback;
-    FDelegateHandle BackgroundHandle;
+    FDelegateHandle BackgroundHandle,ForegroundHandle;
+    int32 OfferStart=0,SavedStart=0;
+    bool bArchiveOnly=false,bSuspended=false,bResetScroll=false;
     double NextAdvance=0;
     bool bRevealEach=true,bReviewCancel=false,bReducedMotion=false;
     bool bManualDraw=false;
@@ -94,7 +98,15 @@ private:
     bool Resolve(FString& Error) const;
     void Release();
     void Background();
+    void Foreground();
     void ReadSaved();
+    void ReadResults(int64 ThroughOrdinal,bool bLatestOnly=false);
+    void ShowResults();
+    void ShowOffer();
+    void ReturnToList();
+    void ReviewChangedPool();
+    void ConfirmChangedPool();
+    bool HandleBack();
     void Rebuild();
     void RefreshProgress();
     void ReviewDraft();
