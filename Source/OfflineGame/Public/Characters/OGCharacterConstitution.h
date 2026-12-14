@@ -6,6 +6,8 @@
 #include "Runtime/OGFoundationCharacterRuntime.h"
 #include "OGCharacterConstitution.generated.h"
 
+class FJsonObject;
+
 class UOGTraversalCapabilityComponent;
 class UPrimitiveComponent;
 class UOGCharacterAppearanceComponent;
@@ -172,7 +174,7 @@ public:
     bool IsConstitutionActive() const;
     bool HasNativeParts() const { return !NativeParts.IsEmpty(); }
     bool CanPublishPartTransition(const FOGCommittedCharacterConstitution& Before,
-        const FOGCommittedCharacterConstitution& After) const;
+        const FOGCommittedCharacterConstitution& After,FJsonObject& Proof) const;
     bool ReadProjection(FOGCharacterConstitutionProjection& Out,FString& Error);
     bool HasProjectedCapability(FName Capability);
     TArray<FName> ReadCapabilities();

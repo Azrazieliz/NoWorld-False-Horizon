@@ -5,6 +5,7 @@
 #include "Animation/OGSharedAnimationRoutes.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Characters/OGCharacterConstitution.h"
+#include "World/OGSovereigntyService.h"
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
@@ -65,10 +66,22 @@ bool UOGCanonicalCombatActorBindingComponent::RefreshCanonicalEncounter(FString&
 
 bool UOGCanonicalCombatActorBindingComponent::HasNativeSkeletalBody(const AActor& Actor)
 {
+    if (Actor.IsA<AOGContentCharacterPreviewActor>()) return false;
+    TArray<UOGCharacterAppearanceComponent*> Appearances;
+    Actor.GetComponents(Appearances);
+    if (!Appearances.IsEmpty())
+    {
+        const auto* Body=Appearances.Num()==1?Appearances[0]:nullptr;
+        // Never accept a hidden template mesh, retired part or half-registered
+        // replacement as the owned participant during a canonical write.
+        return IsValid(Body) && Body->IsRegistered() && !Body->bInstalling && Body->bOwnedBound &&
+            Body->HasCompleteNativeAppearance();
+    }
     TArray<USkeletalMeshComponent*> Parts;
     Actor.GetComponents<USkeletalMeshComponent>(Parts);
     for (const USkeletalMeshComponent* Part:Parts)
-        if (IsValid(Part) && Part->GetSkeletalMeshAsset() && Part->GetSkeletalMeshAsset()->GetSkeleton())
+        if (IsValid(Part) && Part->IsRegistered() && Part->GetOwner()==&Actor &&
+            Part->GetSkeletalMeshAsset() && Part->GetSkeletalMeshAsset()->GetSkeleton())
             return true;
     return false;
 }
@@ -238,9 +251,10 @@ bool UOGCanonicalCombatActorBindingComponent::IsCurrentPhysicalBodyFor(
         if (!Source->IsWriteTransactionActive() && !Parts->ReadProjection(Projection,Reason)) return false;
     }
     const auto* OwnedBody=Cast<IOGGate12OwnedWorldCharacterBinding>(Owner);
-    if (!OwnedBody) return true; // Established generic native/NPC embodiment.
+    const auto* Appearance=Owner->FindComponentByClass<UOGCharacterAppearanceComponent>();
+    if (!OwnedBody && !Appearance) return HasNativeSkeletalBody(*Owner); // Established generic native/NPC embodiment.
     const auto* Core=BoundCore.Get();
-    const auto* Store=Core?Core->GetWorldStore():nullptr;
+    auto* Store=Core?Core->GetWorldStore():nullptr;
     const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
     if (!IsInGameThread() || !Core || !Core->IsCoreReady() || !Store || !Store->IsOpen() ||
         !Battle || Battle->GetState().BattleId!=BattleId || Core->GetOwnedBattleRulerId()!=BoundOwningRuler)
@@ -256,16 +270,28 @@ bool UOGCanonicalCombatActorBindingComponent::IsCurrentPhysicalBodyFor(
     if (Tick<0 || !Store->TryReadEntity(UnitId,Found,Kind,Json,Revision,Error) ||
         !Found || Kind!=TEXT("character_manifestation") ||
         !Store->TryReadCharacterManifestation(UnitId,Found,Copy,Error) || !Found ||
-        Copy.ManifestationId!=UnitId || Copy.OwningRulerId!=BoundOwningRuler ||
+        Copy.ManifestationId!=UnitId || !Copy.OwningRulerId.IsValid() ||
         Copy.IdentityId!=BoundIdentity || Copy.ActiveVersionId!=BoundVersion || !Copy.IsLiveLifecycle() ||
         Copy.AcquisitionWorldTick<0 || Copy.AcquisitionWorldTick>Tick)
         return false;
     if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(*Store,Copy,Tick,Error)) return false;
+    if (Appearance)
+    {
+        const auto& Binding=Appearance->OwnedBinding;
+        bool CanCommand=false;
+        if (Appearance->BoundCore.Get()!=Core || !Appearance->bOwnedBound || Appearance->bInstalling ||
+            Binding.Manifestation!=UnitId || Binding.Identity!=BoundIdentity || Binding.Version!=BoundVersion ||
+            Binding.Ruler!=BoundOwningRuler || Binding.ContractOwner!=Copy.OwningRulerId ||
+            !FOGSovereigntyService(*Store).CanCommandManifestation(BoundOwningRuler,UnitId,Tick,NAME_None,CanCommand,Error) ||
+            !CanCommand) return false;
+    }
+    else if (Copy.OwningRulerId!=BoundOwningRuler) return false;
     // The transaction's canonical geometry paths cannot ask presentation to
     // read uncommitted wardrobes. The retained exact binding and canonical
     // typed proof above still fence source/target geometry inside that scope.
-    return Store->IsWriteTransactionActive() ? HasNativeSkeletalBody(*Owner) :
-        OwnedBody->MatchesOwnedCombatBody(BoundOwningRuler,UnitId,BoundVersion);
+    if (Store->IsWriteTransactionActive()) return HasNativeSkeletalBody(*Owner);
+    return OwnedBody?OwnedBody->MatchesOwnedCombatBody(BoundOwningRuler,UnitId,BoundVersion):
+        Appearance->MatchesOwnedManifestation(BoundOwningRuler,UnitId);
 }
 
 AActor* UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(

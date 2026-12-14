@@ -598,9 +598,13 @@ bool FOGCharacterAdvancementService::ExecuteScoped(const FOGCharacterAdvancement
         if (!Compatible || PhysicalBefore.ProfileId!=PhysicalAfter.ProfileId ||
             PhysicalBefore.DefinitionId!=PhysicalAfter.DefinitionId ||
             PhysicalBefore.bHasConstitution!=PhysicalAfter.bHasConstitution ||
-            PhysicalBefore.Projection.BodyPlanId!=PhysicalAfter.Projection.BodyPlanId ||
-            (PhysicalBefore.Projection.PresentParts!=PhysicalAfter.Projection.PresentParts &&
-                (!Final.SupportsParts || !Final.SupportsParts(PhysicalBefore,PhysicalAfter)))) return Defer();
+            PhysicalBefore.Projection.BodyPlanId!=PhysicalAfter.Projection.BodyPlanId) return Defer();
+        if (PhysicalBefore.Projection.PresentParts!=PhysicalAfter.Projection.PresentParts)
+        {
+            auto Native=MakeShared<FJsonObject>();
+            if (!Final.SupportsParts || !Final.SupportsParts(PhysicalBefore,PhysicalAfter,*Native)) return Defer();
+            AfterProof->SetObjectField(TEXT("prepared_native_parts"),Native);
+        }
         TArray<FOGEquipmentBindingRecord> Worn;
         if (!Store.ListEquipmentBindings(Request.SubjectId,Worn,Error)) return false;
         TArray<TSharedPtr<FJsonValue>> Slots;

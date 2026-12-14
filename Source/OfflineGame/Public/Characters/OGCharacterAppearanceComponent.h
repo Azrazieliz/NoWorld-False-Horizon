@@ -108,6 +108,7 @@ protected:
 
 private:
     friend class UOGSystemBindingComponent;
+    friend class UOGCanonicalCombatActorBindingComponent;
     struct FOwnedBinding
     {
         FOGEntityId Ruler;

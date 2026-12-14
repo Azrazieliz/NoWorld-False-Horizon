@@ -16,6 +16,8 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/SkeletalMesh.h"
 #include "UObject/StrongObjectPtr.h"
 
 namespace
@@ -742,33 +744,88 @@ bool UOGCharacterConstitutionReceiver::PrepareParts(const UOGCharacterConstituti
 }
 
 bool UOGCharacterConstitutionReceiver::CanPublishPartTransition(const FOGCommittedCharacterConstitution& Before,
-    const FOGCommittedCharacterConstitution& After) const
+    const FOGCommittedCharacterConstitution& After,FJsonObject& Proof) const
 {
-    if (!IsConstitutionActive() || !Prepared || !bPartsInstalled ||
+    // This is a read of pre-action components inside the owning transaction.
+    // It may not read uncommitted state as an ordinary presentation or alter
+    // a primitive. Only committed events or the next physical witness publish.
+    const auto* Owner=GetOwner();
+    const auto* Runtime=Core.Get();
+    const auto* Library=UOGDefinitionLibrary::Get();
+    FString Error;
+    if (!IsInGameThread() || !IsValid(Owner) || Owner->IsActorBeingDestroyed() ||
+        !IsConstitutionActive() || !Prepared || !bPartsInstalled || !BoundContext.EntityId.IsValid() ||
+        !Runtime || CurrentCore(this)!=Runtime || !Runtime->IsCoreReady() ||
+        !Runtime->GetWorldStore() || !Runtime->GetWorldStore()->IsWriteTransactionActive() ||
+        !NativeAssetAuthority || !NativeAssetAuthority->ValidateResidency(Error) ||
+        !Library || Library->GetRevision()!=BoundContext.DefinitionLibraryRevision ||
+        !Before.bHasConstitution || !After.bHasConstitution || BoundDefinition.Get()!=Prepared.Get() ||
+        Before.EntityKind!=BoundContext.EntityKind || After.EntityKind!=Before.EntityKind ||
         Before.DefinitionId!=Prepared->DefinitionId || After.DefinitionId!=Before.DefinitionId ||
         Before.ProfileId!=BoundContext.ProfileId || After.ProfileId!=Before.ProfileId ||
-        Cached.PresentParts!=Before.Projection.PresentParts) return false;
+        Before.Projection.BodyPlanId!=Prepared->BodyPlanId || After.Projection.BodyPlanId!=Prepared->BodyPlanId ||
+        Cached.BodyPlanId!=Before.Projection.BodyPlanId || Cached.PresentParts!=Before.Projection.PresentParts) return false;
+
+    TArray<UPrimitiveComponent*> Primitives;
+    Owner->GetComponents(Primitives);
+    TArray<TSharedPtr<FJsonValue>> Rows;
+    int32 Observed=0;
     for (const auto& Part:Prepared->Parts)
     {
         const bool Present=Before.Projection.PresentParts.Contains(Part.PartId);
-        if (Present==After.Projection.PresentParts.Contains(Part.PartId)) continue;
+        const bool Next=After.Projection.PresentParts.Contains(Part.PartId);
         bool HasMesh=false;
-        for (const auto& Bound:NativeParts)
+        for (const auto& Tag:Part.NativePartTags)
         {
-            if (Bound.Id!=Part.PartId) continue;
-            if (Bound.bWithheld) return false;
-            const auto* Primitive=Bound.Component.Get();
-            if (!Primitive || !Primitive->IsRegistered() || Primitive->GetOwner()!=GetOwner() ||
-                !Primitive->ComponentHasTag(Bound.Tag) || !Primitive->GetAttachParent() ||
+            const auto* Bound=NativeParts.FindByPredicate([&](const auto& Row){return Row.Id==Part.PartId && Row.Tag==Tag;});
+            if (!Bound || Bound->bWithheld) return false;
+            const auto* Primitive=Bound->Component.Get();
+            if (!Primitive || !Primitive->IsRegistered() || Primitive->GetOwner()!=Owner ||
+                !Primitive->ComponentHasTag(Tag) || !Primitive->GetAttachParent() ||
                 Primitive->IsSimulatingPhysics() || Primitive->GetGenerateOverlapEvents() ||
-                Primitive->GetVisibleFlag()!=(Present && Bound.bVisible) ||
-                Primitive->GetCollisionEnabled()!=(Present?Bound.Collision:ECollisionEnabled::NoCollision)) return false;
+                Primitive->GetVisibleFlag()!=(Present && Bound->bVisible) ||
+                Primitive->GetCollisionEnabled()!=(Present?Bound->Collision:ECollisionEnabled::NoCollision) ||
+                Primitives.ContainsByPredicate([&](const auto* Candidate)
+                    {return IsValid(Candidate) && Candidate!=Primitive && Candidate->ComponentHasTag(Tag);})) return false;
+            ++Observed;
+            if (Present==Next) continue;
             const auto* Static=Cast<UStaticMeshComponent>(Primitive);
             const auto* Skeletal=Cast<USkeletalMeshComponent>(Primitive);
-            HasMesh|=Bound.bVisible && ((Static && Static->GetStaticMesh()) || (Skeletal && Skeletal->GetSkeletalMeshAsset()));
+            const UObject* Mesh=Static?static_cast<const UObject*>(Static->GetStaticMesh()):
+                Skeletal?static_cast<const UObject*>(Skeletal->GetSkeletalMeshAsset()):nullptr;
+            if ((Static || Skeletal) && !IsValid(Mesh)) return false;
+            HasMesh|=Bound->bVisible && IsValid(Mesh);
+            if (!Next)
+            {
+                // A dependent physical child cannot float, keep making
+                // contacts, or be silently detached when its support vanishes.
+                for (const USceneComponent* Child:Primitive->GetAttachChildren())
+                {
+                    if (!IsValid(Child)) continue;
+                    const auto* Managed=NativeParts.FindByPredicate([&](const auto& Row){return Row.Component.Get()==Child;});
+                    if (!Managed || After.Projection.PresentParts.Contains(Managed->Id)) return false;
+                }
+            }
+            auto Row=MakeShared<FJsonObject>();
+            Row->SetStringField(TEXT("part_id"),Part.PartId.ToString());
+            Row->SetStringField(TEXT("native_tag"),Tag.ToString());
+            if (IsValid(Mesh)) Row->SetStringField(TEXT("native_asset"),Mesh->GetPathName());
+            if (!Primitive->GetAttachSocketName().IsNone())
+                Row->SetStringField(TEXT("socket"),Primitive->GetAttachSocketName().ToString());
+            Row->SetBoolField(TEXT("present_before"),Present);
+            Row->SetBoolField(TEXT("present_after"),Next);
+            Row->SetBoolField(TEXT("visible_when_present"),Bound->bVisible);
+            Row->SetBoolField(TEXT("queries_when_present"),Bound->Collision==ECollisionEnabled::QueryOnly);
+            Rows.Add(MakeShared<FJsonValueObject>(Row));
         }
-        if (!HasMesh) return false;
+        if (Present!=Next && !HasMesh) return false;
     }
+    if (Rows.IsEmpty() || Observed!=NativeParts.Num()) return false;
+    Proof.SetStringField(TEXT("schema"),TEXT("noworld.prepared_native_anatomy.v1"));
+    Proof.SetStringField(TEXT("entity_id"),BoundContext.EntityId.ToString());
+    Proof.SetStringField(TEXT("definition_id"),Prepared->DefinitionId.ToString());
+    Proof.SetStringField(TEXT("body_plan_id"),Prepared->BodyPlanId.ToString());
+    Proof.SetArrayField(TEXT("parts"),MoveTemp(Rows));
     return true;
 }
 

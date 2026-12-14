@@ -13,7 +13,9 @@ struct OFFLINEGAME_API FOGCharacterKitBoundaryReadiness
     bool bAvailable=false;
     FString Reason;
     FOGEntityId BattleId,CombatReceiptId;
-    TFunction<bool(const FOGCommittedCharacterConstitution&,const FOGCommittedCharacterConstitution&)> SupportsParts;
+    /** Prepare the actual retained anatomy only. A successful result describes
+     * native admission, not a claim that the surrounding transaction committed. */
+    TFunction<bool(const FOGCommittedCharacterConstitution&,const FOGCommittedCharacterConstitution&,FJsonObject&)> SupportsParts;
     /** Only the encounter owner can project a staged transaction onto a
      * detached copy of its accepted combat state. Never publish from here. */
     TFunction<bool(const UOGCharacterAdvancementDefinition&,FJsonObject&,bool&,FString&)> InspectDevelopment;
