@@ -49,38 +49,38 @@ FString TrimFixedTwo(FString Value)
     return Value;
 }
 
+static const TCHAR* CombatSuffixes[] =
+{
+    TEXT(""),
+    TEXT("K"),
+    TEXT("M"),
+    TEXT("B"),
+    TEXT("T"),
+    TEXT("Qa"),
+    TEXT("Qi"),
+    TEXT("Sx"),
+    TEXT("Sp"),
+    TEXT("Oc"),
+    TEXT("No"),
+    TEXT("Dc"),
+    TEXT("Ud"),
+    TEXT("Dd"),
+    TEXT("Td"),
+    TEXT("Qad"),
+    TEXT("Qid"),
+    TEXT("Sxd"),
+    TEXT("Spd"),
+    TEXT("Ocd"),
+    TEXT("Nod"),
+    TEXT("Vg")
+};
+
 FString SuffixForGroup(int64 Group)
 {
-    static const TCHAR* Suffixes[] =
-    {
-        TEXT(""),
-        TEXT("K"),
-        TEXT("M"),
-        TEXT("B"),
-        TEXT("T"),
-        TEXT("Qa"),
-        TEXT("Qi"),
-        TEXT("Sx"),
-        TEXT("Sp"),
-        TEXT("Oc"),
-        TEXT("No"),
-        TEXT("Dc"),
-        TEXT("Ud"),
-        TEXT("Dd"),
-        TEXT("Td"),
-        TEXT("Qad"),
-        TEXT("Qid"),
-        TEXT("Sxd"),
-        TEXT("Spd"),
-        TEXT("Ocd"),
-        TEXT("Nod"),
-        TEXT("Vg")
-    };
-
     if (Group >= 0 &&
-        Group < UE_ARRAY_COUNT(Suffixes))
+        Group < UE_ARRAY_COUNT(CombatSuffixes))
     {
-        return FString(Suffixes[static_cast<int32>(Group)]);
+        return FString(CombatSuffixes[static_cast<int32>(Group)]);
     }
 
     // Scalable suffix namespace, deliberately not scientific notation.
@@ -111,6 +111,33 @@ bool IsCandidateLater(
         Current.ManifestationId.ToString(),
         ESearchCase::CaseSensitive) > 0;
 }
+}
+
+FString FOGUiNumberFormatter::CombatHpText(const FString& Display)
+{
+    // Match the native compact formatter; an id, diagnostic string or exponent
+    // must not be interpreted as measured health. Numbers are never re-rounded.
+    if (Display==TEXT("Exceed")) return Display;
+    if (Display.IsEmpty() || Display.Len()>10 || !FChar::IsDigit(Display[0])) return TEXT("Unknown");
+    int32 I=0;
+    while (I<Display.Len() && FChar::IsDigit(Display[I])) ++I;
+    if (I<Display.Len() && Display[I]==TEXT('.'))
+    {
+        const int32 At=++I;
+        while (I<Display.Len() && FChar::IsDigit(Display[I])) ++I;
+        if (I==At || I-At>2) return TEXT("Unknown");
+    }
+    const FString Suffix=Display.Mid(I);
+    if (Suffix.IsEmpty()) return Display;
+    for (const auto* Name:CombatSuffixes) if (Suffix.Equals(Name,ESearchCase::CaseSensitive)) return Display;
+    if (Suffix[0]==TEXT('X') && Suffix.Len()>=3 && Suffix.Len()<=4)
+    {
+        for (int32 J=1;J<Suffix.Len();++J) if (!FChar::IsDigit(Suffix[J])) return TEXT("Unknown");
+        const int32 Group=FCString::Atoi(*Suffix.Mid(1));
+        if (Group>=static_cast<int32>(UE_ARRAY_COUNT(CombatSuffixes)) && Group<=999 &&
+            SuffixForGroup(Group)==Suffix) return Display;
+    }
+    return TEXT("Unknown");
 }
 
 FString FOGUiNumberFormatter::Format(

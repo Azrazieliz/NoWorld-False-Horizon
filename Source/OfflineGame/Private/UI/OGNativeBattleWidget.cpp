@@ -491,6 +491,8 @@ void UOGNativeBattleWidget::Refresh()
     if (State.ExecutionMode==EOGCombatExecutionMode::World) Key+=LexToString(State.WorldElapsedMilliseconds/100);
     for (const auto& Id:Body->GetSelectedCanonicalTurnTargets()) Key+=Id.ToString();
     if (Body->HasTargetHudProjectionForHud()) Key+=Body->GetTargetHudProjectionForHud().TargetEntityId.ToString();
+    Key+=TEXT("|OBSERVED:")+LexToString(Body->TargetObservationRevisionForHud());
+    Key+=TEXT("|OBSERVER:")+Session->BoundRulerId.ToString();
     Key+=Core->NativeEncounterRecoveryStatus;
     Key+=Core->IsPlayerTurnAutoEnabled()?TEXT("|AUTO_ON"):TEXT("|AUTO_OFF");
     const bool bRulerCommandInProgress = Core->IsRulerTurnCommandStaged();
@@ -633,15 +635,8 @@ void UOGNativeBattleWidget::Refresh()
         // resolver. Use only the actual knowledge-scoped HUD projection.
         if (Unit.TeamIndex!=Source->TeamIndex)
         {
-            const FOGWorldTargetViewModel* Observed=nullptr;
-            if (Body->HasTargetHudProjectionForHud() &&
-                Body->GetTargetHudProjectionForHud().TargetEntityId==Unit.UnitEntityId)
-                Observed=&Body->GetTargetHudProjectionForHud();
-            if (!Observed)
-                for (const auto& Other:Body->GetSecondaryTargetHudProjectionsForHud())
-                    if (Other.TargetEntityId==Unit.UnitEntityId) { Observed=&Other;break; }
-            if (Observed && !Observed->HpDisplay.IsEmpty())
-                HpLine=Observed->HpDisplay;
+            if (const auto* Observed=Body->ObservedTargetForHud(State.BattleId,Unit.UnitEntityId))
+                HpLine=TEXT("HP ")+FOGUiNumberFormatter::CombatHpText(Observed->HpDisplay);
         }
         // Targetability is not turn eligibility: a living incapacitated or
         // stunned opponent is still a valid target for an authored ability.

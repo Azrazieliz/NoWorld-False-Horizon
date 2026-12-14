@@ -866,6 +866,12 @@ public:
     {
         return ControlledResourceMax;
     }
+    /** Player-facing values only. A selection id is not evidence that the unit's
+     * previous condition remains visible in a new encounter or after a relock. */
+    const FOGWorldTargetViewModel* ObservedTargetForHud(
+        const FOGEntityId& BattleId,const FOGEntityId& Subject) const;
+    const TArray<FOGWorldTargetViewModel>* ObservedSecondariesForHud(const FOGEntityId& BattleId) const;
+    uint64 TargetObservationRevisionForHud() const { return TargetObservationRevision; }
     bool HasTargetHudProjectionForHud() const
     {
         return bHasTargetHudProjection;
@@ -1117,6 +1123,23 @@ private:
     FName ControlledResourceLabel = NAME_None;
     float ControlledResourceCurrent = 0.0f;
     float ControlledResourceMax = 0.0f;
+    struct FObservationBinding
+    {
+        TWeakObjectPtr<AActor> ObserverController,LockedBody;
+        FOGEntityId Observer,Controlled,Battle;
+        int64 Sequence=-1;
+        int64 WorldTick=-1;
+        bool Matches(const FObservationBinding& Other) const
+        {
+            return ObserverController==Other.ObserverController && LockedBody==Other.LockedBody &&
+                Observer==Other.Observer && Controlled==Other.Controlled && Battle==Other.Battle &&
+                Sequence==Other.Sequence && WorldTick==Other.WorldTick;
+        }
+    };
+    uint64 TargetObservationRevision=0;
+    FObservationBinding CaptureObservation() const;
+    bool CanReadObservation(const FObservationBinding& Binding,const FOGEntityId& BattleId) const;
+    FObservationBinding PrincipalObservation,SecondaryObservation;
     bool bHasTargetHudProjection = false;
     FOGWorldTargetViewModel TargetHudProjection;
     TArray<FOGWorldTargetViewModel> SecondaryTargetHudProjections;

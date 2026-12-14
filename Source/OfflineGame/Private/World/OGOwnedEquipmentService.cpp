@@ -320,7 +320,7 @@ bool FOGOwnedEquipmentService::Preview(const FOGEntityId& Ruler,
             else
             {
                 Out.StorageContainerId=Stored.ContainerId;
-                const auto* Library=UOGDefinitionLibrary::Get();
+                auto* Library=UOGDefinitionLibrary::Get();
                 const auto* Storage=Library?Cast<UOGInventoryStorageDefinition>(
                     Library->Resolve(TEXT("inventory_storage"),Stored.ContainerTypeId)):nullptr;
                 Out.StorageContainerName=Storage?Storage->DisplayName.ToString():Stored.ContainerTypeId.ToString();

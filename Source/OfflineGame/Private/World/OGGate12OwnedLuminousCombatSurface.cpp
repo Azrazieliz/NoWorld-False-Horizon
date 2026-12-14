@@ -166,9 +166,8 @@ bool AOGWorldPrototypeCharacter::SelectOwnedLuminousBattleTarget(
     // Keep the established knowledge/privacy projection for an already
     // observed target; NEVER reveal undiscovered HP/identity from battle math.
     FOGWorldTargetViewModel Projection;
-    if (HasTargetHudProjectionForHud() &&
-        GetTargetHudProjectionForHud().TargetEntityId == Target.UnitEntityId)
-        Projection = GetTargetHudProjectionForHud();
+    if (const auto* Observed=ObservedTargetForHud(State.BattleId,Target.UnitEntityId))
+        Projection=*Observed;
     if (SelectedCanonicalTurnTargets.IsEmpty())
     { ClearTargetHudProjection(); return true; }
     Projection.TargetEntityId = SelectedCanonicalTurnTargets.Last();

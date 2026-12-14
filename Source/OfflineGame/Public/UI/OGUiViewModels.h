@@ -1394,6 +1394,8 @@ struct OFFLINEGAME_API FOGWarViewModel
 class OFFLINEGAME_API FOGUiNumberFormatter
 {
 public:
+    /** Accept only an already projected compact player-health number, never a raw id or exponent. */
+    static FString CombatHpText(const FString& Display);
     static FString Format(
         const FOGLargeNumber& Value,
         bool bPrecisionKnown,

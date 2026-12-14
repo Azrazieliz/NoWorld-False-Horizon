@@ -10,6 +10,7 @@
 #include "UI/OGNativeUiContent.h"
 #include "UI/OGNativeExplorationProjection.h"
 #include "UI/OGNativeWorldField.h"
+#include "UI/OGNativeTargetObservation.h"
 #include "UI/OGNativeVoiceLanguageWidget.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGWorldExplorationFocus.h"
@@ -3308,6 +3309,8 @@ void AOGWorldPrototypeCharacter::TouchReleased(
         const FVector Point = IOGWorldTargetable::Execute_GetTargetPoint(Candidate, this);
         if (!Point.ContainsNaN() && FVector::DistSquared(Point, GetActorLocation()) <= FMath::Square(5000.0))
         {
+            if (HardLockedTarget.Get()!=Candidate)
+            { PrincipalObservation.LockedBody.Reset(); SecondaryObservation.LockedBody.Reset(); }
             HardLockedTarget = Candidate;
             OnHardLockChanged(Candidate);
         }
@@ -3966,6 +3969,11 @@ void AOGWorldPrototypeCharacter::SetControlledResourcePresentation(
 void AOGWorldPrototypeCharacter::SetTargetHudProjection(
     const FOGWorldTargetViewModel& Projection)
 {
+    const auto Stamp=CaptureObservation();
+    if (PrincipalObservation.Matches(Stamp) &&
+        FOGNativeTargetObservation::SameView(TargetHudProjection,Projection)) return;
+    ++TargetObservationRevision;
+    PrincipalObservation=Stamp;
     TargetHudProjection = Projection;
     bHasTargetHudProjection =
         Projection.TargetEntityId.IsValid();
@@ -3974,15 +3982,20 @@ void AOGWorldPrototypeCharacter::SetTargetHudProjection(
 void AOGWorldPrototypeCharacter::SetSecondaryTargetHudProjections(
     const TArray<FOGWorldTargetViewModel>& Projections)
 {
+    const auto Stamp=CaptureObservation();
+    bool bSame=SecondaryObservation.Matches(Stamp) && Projections.Num()==SecondaryTargetHudProjections.Num();
+    for (int32 I=0;bSame && I<Projections.Num();++I)
+        bSame=FOGNativeTargetObservation::SameView(SecondaryTargetHudProjections[I],Projections[I]);
+    if (bSame) return;
+    ++TargetObservationRevision;
+    SecondaryObservation=Stamp;
     SecondaryTargetHudProjections = Projections;
-    if (SecondaryTargetHudProjections.Num() > 6)
-    {
-        SecondaryTargetHudProjections.SetNum(6);
-    }
 }
 
 void AOGWorldPrototypeCharacter::ClearTargetHudProjection()
 {
+    if (bHasTargetHudProjection || !SecondaryTargetHudProjections.IsEmpty()) ++TargetObservationRevision;
+    PrincipalObservation={}; SecondaryObservation={};
     bHasTargetHudProjection = false;
     TargetHudProjection = FOGWorldTargetViewModel();
     SecondaryTargetHudProjections.Reset();
@@ -4141,6 +4154,7 @@ void AOGWorldPrototypeCharacter::ToggleLockOn()
     if (!IsFoundationWorldInputAllowed()) return;
     if (HardLockedTarget.IsValid())
     {
+        PrincipalObservation.LockedBody.Reset(); SecondaryObservation.LockedBody.Reset();
         HardLockedTarget.Reset();
         OnHardLockChanged(nullptr);
         return;
@@ -4148,6 +4162,7 @@ void AOGWorldPrototypeCharacter::ToggleLockOn()
 
     if (AActor* Target = FindBestTarget())
     {
+        PrincipalObservation.LockedBody.Reset(); SecondaryObservation.LockedBody.Reset();
         HardLockedTarget = Target;
         OnHardLockChanged(Target);
     }
@@ -4501,6 +4516,7 @@ void AOGWorldPrototypeCharacter::UpdateHardLock(
             Target,
             this))
     {
+        PrincipalObservation.LockedBody.Reset(); SecondaryObservation.LockedBody.Reset();
         HardLockedTarget.Reset();
         OnHardLockChanged(nullptr);
         return;
@@ -4516,6 +4532,7 @@ void AOGWorldPrototypeCharacter::UpdateHardLock(
     if (ToTarget.SizeSquared() >
         FMath::Square(5000.0f))
     {
+        PrincipalObservation.LockedBody.Reset(); SecondaryObservation.LockedBody.Reset();
         HardLockedTarget.Reset();
         OnHardLockChanged(nullptr);
         return;
@@ -12265,6 +12282,8 @@ void AOGWorldPrototypeCharacter::RestoreDiagnosticHardLock(AActor* Target)
 {
     const bool bEligible = Target && Target->GetClass()->ImplementsInterface(UOGWorldTargetable::StaticClass()) &&
         IOGWorldTargetable::Execute_CanBeTargeted(Target, this);
+    if (!bEligible || HardLockedTarget.Get()!=Target)
+    { PrincipalObservation.LockedBody.Reset(); SecondaryObservation.LockedBody.Reset(); }
     HardLockedTarget = bEligible ? Target : nullptr;
     OnHardLockChanged(HardLockedTarget.Get());
 }
