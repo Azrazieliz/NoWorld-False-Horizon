@@ -4,6 +4,7 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGGroundedTurnSelection.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
 #include "Combat/OGTurnBattle.h"
 #include "Runtime/OGGameCoreSubsystem.h"
@@ -389,16 +390,18 @@ bool UOGTurnContactActionComponent::IsStagedAutoCurrent(const UOGGameCoreSubsyst
 
 bool UOGTurnContactActionComponent::StageLocalPlayerAutoTurnAction(
     const FOGResolvedCombatAction& Requested,FName ApprovedMotionSemantic,
-    const FOGTurnAutoSelectionBasis& Basis,FString& OutError,const FOGAdaptiveTurnDecisionWitness* Adaptive)
+    const FOGTurnAutoSelectionBasis& Basis,FString& OutError,const FOGAdaptiveTurnDecisionWitness* Adaptive,
+    const FOGGroundedTurnSelection* Grounded)
 {
-    return StageTurnAction(Requested,ApprovedMotionSemantic,EOGTurnCommandProvenance::LocalPlayerAutoContact,OutError,Adaptive,&Basis);
+    return StageTurnAction(Requested,ApprovedMotionSemantic,EOGTurnCommandProvenance::LocalPlayerAutoContact,OutError,
+        Adaptive,&Basis,nullptr,Grounded);
 }
 
 bool UOGTurnContactActionComponent::StageTurnAction(
     const FOGResolvedCombatAction& Requested,
     FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError,
     const FOGAdaptiveTurnDecisionWitness* Adaptive,const FOGTurnAutoSelectionBasis* AutoBasis,
-    const FOGOpponentTurnSelectionBasis* OpponentBasis)
+    const FOGOpponentTurnSelectionBasis* OpponentBasis,const FOGGroundedTurnSelection* Grounded)
 {
     OutError.Reset();
     if (bStaged || bResolving)
@@ -431,6 +434,8 @@ bool UOGTurnContactActionComponent::StageTurnAction(
     { OutError=TEXT("This contact lacks its original local selection authority."); return false; }
     if ((Provenance==EOGTurnCommandProvenance::NonPlayer)!=(OpponentBasis!=nullptr))
     { OutError=TEXT("The non-player command has no decision evidence."); return false; }
+    if (Grounded && (Adaptive || (!AutoBasis && !OpponentBasis)))
+    { OutError=TEXT("Only an independently authorized, unbound fallback may use an advisory preference."); return false; }
     if (OpponentBasis && !MatchesOpponentBasis(*Core,*Battle,*OpponentBasis,Requested,false,OutError)) return false;
     if (AutoBasis && !MatchesAutoBasis(*Core,*Battle,*AutoBasis,Requested,false,OutError)) return false;
     if (Adaptive && (!Core->IsPlayerTurnAutoEnabled() || !Adaptive->Matches(*Battle,Core->GetLastNativeBattleReceipt(),Requested)))
@@ -541,6 +546,9 @@ bool UOGTurnContactActionComponent::StageTurnAction(
     // that approved sequence has no source contact marker.
     const FOGEntityId OriginalAction=Expanded.ActionId;
     const FOGEntityId OriginalSource=Expanded.SourceUnitId;
+    FString Choice;
+    if (Grounded && !Grounded->Capture(*Core,*Battle,Expanded,Choice,OutError)) return false;
+    StagedGrounded=MoveTemp(Choice);
     StagedAction = MoveTemp(Expanded);
     BattleId = Battle->GetState().BattleId;
     SourceSemantic = ApprovedMotionSemantic;
@@ -727,6 +735,15 @@ void UOGTurnContactActionComponent::ResolveSourceMotionEvent(
     const bool bCommitted = Core->ApplyOwnedTurnActionTransaction(Expanded,this,Error);
     if (!bCommitted)
     {
+        // A canonical reconciliation may have discovered changes not yet
+        // reflected in this contact's published battle. Do not retry the
+        // same optional suggestion forever. The next selection still has
+        // to earn a fresh, independently legal contact through normal policy.
+        if (!StagedGrounded.IsEmpty() && (StagedAutoBasis.IsSet() || StagedOpponentBasis.IsSet()))
+        {
+            RejectedAdvisoryBoundary=StagedAutoBasis.IsSet()?StagedAutoBasis->PriorReceipt:StagedOpponentBasis->PriorReceipt;
+            RejectedAdvisor=Expanded.SourceUnitId;
+        }
         UE_LOG(LogTemp, Warning,
             TEXT("Authoritative contact had no game effect: %s"), *Error);
         DropStagedAction(true);
@@ -777,6 +794,7 @@ void UOGTurnContactActionComponent::DropStagedAction(bool bStopSourcePlayback)
     StagedAutoBasis.Reset();
     StagedOpponentBasis.Reset();
     StagedAdaptive.Reset();
+    StagedGrounded.Reset();
     bStagedRulerCommand = false;
     RulerCommandParticipant = RulerCommandFocus = FOGEntityId();
     bNaturalCompletionAuthorized = false;

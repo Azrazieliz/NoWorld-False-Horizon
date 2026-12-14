@@ -49,12 +49,14 @@ public:
     static bool BuildFor(const FOGCombatUnitState& Source, FOGNativeBattleCommandSet& Out, FString& Error);
 
     /** Read-only fallback ranking. Never rolls combat RNG or spends resources.
-     * Only actions validated by the live canonical battle can enter Out. */
+     * Only actions validated by the live canonical battle can enter Out.
+     * The optional boundary separates applicable explicit orders from
+     * unmatched alternatives. No advisory preference crosses it. */
     static void RankLegalAutoActions(const FOGTurnBattle& Battle,
         const FOGCombatUnitState& Source,const FOGNativeBattleCommandSet& Set,
         TArray<FOGResolvedCombatAction>& Out,
         const TArray<FOGPlayerTurnRule>& Rules = {},
-        EOGPlayerTurnPreset Preset = EOGPlayerTurnPreset::Balanced);
+        EOGPlayerTurnPreset Preset = EOGPlayerTurnPreset::Balanced,int32* FirstUnprioritized=nullptr);
 
     /** Exact branch/mode motion route for a resolved canonical action.
      * UnbranchedFallback is never applied to a different Ultimate branch. */

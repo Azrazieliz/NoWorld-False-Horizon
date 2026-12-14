@@ -6,6 +6,7 @@
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGGroundedTurnSelection.h"
 #include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "AIController.h"
 #include "Navigation/PathFollowingComponent.h"
@@ -354,16 +355,22 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
         }
         if (Applicable) Proposals.Add(MoveTemp(Proposal));
     }
+    const int32 AuthoredChoices=Proposals.Num();
+    FOGGroundedTurnSelection Grounded;
     FOGNativeBattleCommandSet Commands; FString FallbackError;
     if (FOGNativeBattleCommands::BuildFor(Battle->GetState().Units[Acting],Commands,FallbackError))
     {
         TArray<FOGResolvedCombatAction> Fallback;
         FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Battle->GetState().Units[Acting],Commands,Fallback);
-        Proposals.Append(MoveTemp(Fallback));
+        if (WorldMode || Grounded.Prioritize(*Core.Get(),*Battle,GetOwner(),BoundUnitId,Selection.PriorReceipt,Fallback,0,FallbackError))
+            Proposals.Append(MoveTemp(Fallback));
+        else if (!AuthoredChoices)
+        { Error=FallbackError; Status=Error; return false; }
     }
     TWeakObjectPtr<AActor> ApproachTarget; float ApproachRange=0.f;
-    for (auto Proposal:Proposals)
+    for (int32 Choice=0;Choice<Proposals.Num();++Choice)
     {
+        auto Proposal=Proposals[Choice];
         FOGResolvedCombatAction Action;
         if (!Proposal.ActionId.IsValid()) Proposal.ActionId=FOGEntityId::NewId();
         if (WorldMode)
@@ -445,7 +452,7 @@ bool UOGNativeTurnAgentComponent::StepOwnTurn(FString& Error)
             Staged->RegisterComponent();
         }
         if (!Staged->StageTurnAction(Action,OriginalSemantic,EOGTurnCommandProvenance::NonPlayer,
-            LastFailure,nullptr,nullptr,&Selection))
+            LastFailure,nullptr,nullptr,&Selection,Choice>=AuthoredChoices?Grounded.For(Action):nullptr))
         {
             if (!Core.IsValid() || Core->GetOwnedLuminousTurnBattle()!=Battle || TurnPolicyGrant!=Selection.PolicyGrant ||
                 Core->GetLastNativeBattleReceipt()!=Selection.PriorReceipt || Battle->GetLog().GetNextSequence()!=Selection.Sequence ||

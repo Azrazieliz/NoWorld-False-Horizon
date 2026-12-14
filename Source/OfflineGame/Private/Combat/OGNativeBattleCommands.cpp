@@ -252,9 +252,11 @@ bool WithinAutoHealth(const FOGLargeNumber& Current, const FOGLargeNumber& Maxim
 
 void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
     const FOGCombatUnitState& Source,const FOGNativeBattleCommandSet& Set,
-    TArray<FOGResolvedCombatAction>& Out, const TArray<FOGPlayerTurnRule>& Rules, EOGPlayerTurnPreset Preset)
+    TArray<FOGResolvedCombatAction>& Out, const TArray<FOGPlayerTurnRule>& Rules, EOGPlayerTurnPreset Preset,
+    int32* FirstUnprioritized)
 {
     Out.Reset();
+    if (FirstUnprioritized) *FirstUnprioritized=0;
     const auto& State=Battle.GetState();
     const bool World=State.ExecutionMode==EOGCombatExecutionMode::World;
     const int32 Next=World?INDEX_NONE:Battle.SelectNextActingUnitIndex();
@@ -315,5 +317,9 @@ void FOGNativeBattleCommands::RankLegalAutoActions(const FOGTurnBattle& Battle,
         const int32 Order=FOGNativeTacticalAssessment::Compare(A.Assessment,B.Assessment,Preset);
         return Order==0?A.Key<B.Key:Order>0;
     });
-    for (auto& Candidate:Ranked) Out.Add(MoveTemp(Candidate.Action));
+    for (auto& Candidate:Ranked)
+    {
+        if (FirstUnprioritized && Candidate.RuleIndex!=MAX_int32) ++*FirstUnprioritized;
+        Out.Add(MoveTemp(Candidate.Action));
+    }
 }

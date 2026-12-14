@@ -3,6 +3,8 @@
 #include "Combat/OGNativeBattlefieldSubsystem.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Combat/OGCombatIntentKnowledge.h"
+#include "Combat/OGGroundedTurnSelection.h"
+#include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Combat/OGTurnFormationPresets.h"
 #include "Combat/OGTurnContactActionComponent.h"
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
@@ -2316,6 +2318,18 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> EarnedConsumers;
     if (!PrepareOwnedEarnedKits(Candidate,EarnedKits,EarnedConsumers,OutError)) return false;
     const bool bEarnedKitsChanged=Candidate.GetNativeAbilityRevision()!=OwnedLuminousTurnBattle->GetNativeAbilityRevision();
+    const FString GroundedDecision=Contact?Contact->StagedGrounded:FString();
+    if (!GroundedDecision.IsEmpty())
+    {
+        if (bEarnedKitsChanged || !Contact || Contact->StagedAdaptive.IsSet() ||
+            (StagedProvenance!=EOGTurnCommandProvenance::LocalPlayerAutoContact &&
+             StagedProvenance!=EOGTurnCommandProvenance::NonPlayer))
+        { OutError=TEXT("The advisory preference no longer belongs to this exact autonomous contact."); return false; }
+        // The earned-kit read stamp encloses the same immutable committed
+        // source reads and must still match on entering the transaction.
+        if (!FOGGroundedTurnSelection::Revalidate(*this,*OwnedLuminousTurnBattle,Action,GroundedDecision,OutError))
+            return false;
+    }
     const auto& CommandConsumers=bEarnedKitsChanged?EarnedConsumers:ActiveEncounterDefinitionConsumers;
     const auto* CommandLibrary=UOGDefinitionLibrary::Get();
     const int64 CommandDefinitionRevision=CommandLibrary?CommandLibrary->GetRevision():-1;
@@ -2379,6 +2393,13 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
             !Contact->IsStagedAutoCurrent(*this,Candidate,CompleteAction,false,OutError)) return RollbackAction();
         if (StagedProvenance==EOGTurnCommandProvenance::NonPlayer &&
             !Contact->IsStagedNonPlayerCurrent(*this,Candidate,CompleteAction,false,OutError)) return RollbackAction();
+        if (!GroundedDecision.IsEmpty() &&
+            (!Contact->StagedGrounded.Equals(GroundedDecision,ESearchCase::CaseSensitive) ||
+             !FOGCombatCandidateEvaluation::MatchesReconciledFrontier(*OwnedLuminousTurnBattle,Candidate)))
+        {
+            OutError=TEXT("Reconciled combat facts changed the observed tactical decision. Choose again.");
+            return RollbackAction();
+        }
         auto ObservedReactions=MoveTemp(Candidate.LastNativeReactions); Candidate.LastNativeReactions.Reset();
         if (Contact && CompleteAction.TargetUnitIds!=Action.TargetUnitIds)
         {
@@ -2414,6 +2435,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
             !FJsonSerializer::Serialize(ActualPayload.ToSharedRef(),TJsonWriterFactory<>::Create(&ActionEvent.PayloadJson)))
         { OutError=TEXT("Could not bind the adaptive selection provenance to the actual committed action."); return RollbackAction(); }
     }
+    if (!GroundedDecision.IsEmpty() && !FOGGroundedTurnSelection::Annotate(ActionEvent,GroundedDecision,OutError))
+        return RollbackAction();
     if (Candidate.GetState().Status==EOGTurnBattleStatus::Completed)
         FOGCombatActionJournal::AnnotateManualTurnParticipation(*WorldStore,ActionEvent);
     FOGNativeBattleOutcome Outcome;

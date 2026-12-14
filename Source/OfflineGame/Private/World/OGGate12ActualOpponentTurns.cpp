@@ -8,6 +8,7 @@
 #include "Combat/OGCanonicalCombatActorBindingComponent.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeBattleCommands.h"
+#include "Combat/OGGroundedTurnSelection.h"
 #include "Combat/OGTurnContactActionComponent.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Characters/OGCharacterAppearanceComponent.h"
@@ -146,7 +147,8 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
         const auto& Team=AutoBasis.Team;
         TArray<FOGPlayerTurnRule> Rules;
         Tactics.CollectRules(Team, NativeCommands.Commands, Rules);
-        FOGNativeBattleCommands::RankLegalAutoActions(*Battle, Acting, NativeCommands, Ranked, Rules, Tactics.Preset);
+        int32 FirstUnprioritized=0;
+        FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Acting,NativeCommands,Ranked,Rules,Tactics.Preset,&FirstUnprioritized);
         FOGAdaptiveTurnDecisionWitness AdaptiveWitness;
         FOGResolvedCombatAction AdaptiveAction;
         FString AdaptiveError;
@@ -156,7 +158,14 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
             return; // A failed authority read is not permission to spend via fallback.
         // A missing subjective model is not a failure. The ordered native
         // policies and ordinary legal fallback remain available in that case.
+        FOGGroundedTurnSelection Grounded;
         if (AdaptiveAction.ActionId.IsValid()) Ranked.Insert(MoveTemp(AdaptiveAction),0);
+        else if (Tactics.Preset==EOGPlayerTurnPreset::Balanced &&
+            !Grounded.Prioritize(*Core,*Battle,ExistingSourceBody,ActingId,AutoBasis.PriorReceipt,Ranked,FirstUnprioritized,AdaptiveError))
+        {
+            if (!FirstUnprioritized) return;
+            Ranked.SetNum(FirstUnprioritized,EAllowShrinking::No); // Preserve independently authorized explicit orders.
+        }
         if (!IsValid(ExistingSourceBody) || Core->GetOwnedLuminousTurnBattle()!=Battle) return;
         auto* Motion=OpponentMotion(ExistingSourceBody);
         auto* Staging=ExistingSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
@@ -188,7 +197,7 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
                         Staging->StageLocalPlayerAutoTurnAction(Action,Semantic,AutoBasis,Error,&AdaptiveWitness);
                         return; // Reacquire the actual decision on the next tick, never reuse stale alternatives.
                     }
-                    if (Staging->StageLocalPlayerAutoTurnAction(Action,Semantic,AutoBasis,Error)) return;
+                    if (Staging->StageLocalPlayerAutoTurnAction(Action,Semantic,AutoBasis,Error,nullptr,Grounded.For(Action))) return;
                 }
         }
         // No empty actions or arbitrary turn skipping to conceal missing
@@ -203,6 +212,8 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
         Sequence,Revision,FGuid(),NAME_None,Acting.TeamIndex};
     TArray<FOGResolvedCombatAction> Choices;
     FOGNativeBattleCommands::RankLegalAutoActions(*Battle,Acting,NativeCommands,Choices);
+    FOGGroundedTurnSelection Grounded;
+    if (!Grounded.Prioritize(*Core,*Battle,ExistingSourceBody,ActingId,Selection.PriorReceipt,Choices,0,NativeCommandError)) return;
     for (const auto& Proposal:Choices)
     {
         if (!IsValid(ExistingSourceBody) || Core->GetOwnedLuminousTurnBattle()!=Battle ||
@@ -228,7 +239,7 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
         if (!IsValid(Staging) || !Staging->IsRegistered() || Staging->IsAwaitingAuthoredContact()) return;
         FString Error;
         if (Staging->StageTurnAction(Proposal,Semantic,EOGTurnCommandProvenance::NonPlayer,Error,
-            nullptr,nullptr,&Selection)) return; // Only the original source contact can settle it.
+            nullptr,nullptr,&Selection,Grounded.For(Proposal))) return; // Only original source contact can settle it.
     }
     // The real unit cannot use any of its current authored skills. Do not
     // invent an auto-basic, omit a cooldown or skip an authoritative turn.

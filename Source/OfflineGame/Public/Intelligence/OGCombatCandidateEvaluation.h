@@ -134,8 +134,14 @@ public:
         const FString& ModelFingerprint,int64 WorldTick,const FOGCombatCandidateGrant& Grant,
         bool& IsCurrent,FString& Error);
 
+    /** In the SAME source-stamped contact transaction, reject a previously
+     * admitted decision if canonical HP/rank, field or Domain reconciliation
+     * changed its boundary. Not a substitute for IsCurrentKnownModel. */
+    static bool MatchesReconciledFrontier(const FOGTurnBattle& Admitted,const FOGTurnBattle& Candidate);
+
 private:
     struct FModel;
+    static bool IsolatedProjection(const FOGTurnBattle& Battle);
     static bool AdmitKnownModel(IOGWorldStore& Store,const FOGTurnBattle& Battle,
         const FOGEntityId& Perspective,FName ModelFactKey,int64 WorldTick,
         const FOGCombatCandidateGrant& Grant,FModel& Model,FOGCombatCandidateEvaluationResult& Out,

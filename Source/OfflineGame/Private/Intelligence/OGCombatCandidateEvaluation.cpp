@@ -200,6 +200,31 @@ struct FOGCombatCandidateEvaluation::FModel
     int64 TriggerActions=0;
 };
 
+bool FOGCombatCandidateEvaluation::IsolatedProjection(const FOGTurnBattle& B)
+{
+    if (!B.MechanismStates.IsEmpty() || !B.WorldCasts.IsEmpty() || !B.WorldDeliveryRoots.IsEmpty() ||
+        !B.WorldProjectiles.IsEmpty() || !B.NativeFields.IsEmpty() || !B.FieldStatProjections.IsEmpty() ||
+        !B.FieldRuleProjections.IsEmpty() || !B.DomainStatProjections.IsEmpty() || !B.DomainRuleProjections.IsEmpty() ||
+        !B.DomainConditionEffectIds.IsEmpty() || !B.DomainConstructedPowerConsumers.IsEmpty()) return false;
+    if (B.DomainProjectionEvidenceJson.IsEmpty()) return true;
+    // ApplyCombatProjection emits its envelope even if not one participant
+    // received a Domain projection. Do not equate that case with either a
+    // real source, an unreadable receipt or an unknown future envelope.
+    FObject Receipt; FString Error;
+    const TArray<TSharedPtr<FJsonValue>>* Rows=nullptr;
+    return UOGDefinitionLibrary::ValidateUnambiguousJson(B.DomainProjectionEvidenceJson,Error) &&
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(B.DomainProjectionEvidenceJson),Receipt) &&
+        Receipt && Receipt->Values.Num()==1 && Receipt->TryGetArrayField(TEXT("domain_projections"),Rows) &&
+        Rows && Rows->IsEmpty();
+}
+
+bool FOGCombatCandidateEvaluation::MatchesReconciledFrontier(const FOGTurnBattle& Admitted,const FOGTurnBattle& Candidate)
+{
+    return IsolatedProjection(Candidate) && Admitted.GetNativeAbilityRevision()==Candidate.GetNativeAbilityRevision() &&
+        Admitted.GetLog().GetNextSequence()==Candidate.GetLog().GetNextSequence() &&
+        FOGTurnBattleState::StaticStruct()->CompareScriptStruct(&Admitted.GetState(),&Candidate.GetState(),0);
+}
+
 bool FOGCombatCandidateEvaluation::PrepareModel(const FOGTurnBattle& B,const FOGCombatCandidateGrant& G,
     FModel& Out,EOGCombatCandidateAvailability& Availability,FString& Error,const FThreadSafeBool* Cancellation)
 {
@@ -219,10 +244,7 @@ bool FOGCombatCandidateEvaluation::PrepareModel(const FOGTurnBattle& B,const FOG
         !B.PendingTriggeredActions.IsEmpty() || !B.OutstandingTriggeredActionSequences.IsEmpty() ||
         !B.PendingDefeatedUnitIds.IsEmpty() || B.TriggerRuntime.HasQueuedActions())
         return Unavailable(TEXT("A detached model requires a fully settled running Turn encounter."));
-    if (!B.MechanismStates.IsEmpty() || !B.WorldCasts.IsEmpty() || !B.WorldDeliveryRoots.IsEmpty() ||
-        !B.WorldProjectiles.IsEmpty() || !B.NativeFields.IsEmpty() || !B.FieldStatProjections.IsEmpty() ||
-        !B.FieldRuleProjections.IsEmpty() || !B.DomainStatProjections.IsEmpty() || !B.DomainRuleProjections.IsEmpty() ||
-        !B.DomainConditionEffectIds.IsEmpty() || !B.DomainConstructedPowerConsumers.IsEmpty() || !B.DomainProjectionEvidenceJson.IsEmpty())
+    if (!IsolatedProjection(B))
         return Unavailable(TEXT("The encounter contains specialized, World, field or canonical Domain state outside this detached model."));
     if (B.State.Units.IsEmpty()) return Unavailable(TEXT("The encounter has no complete admitted participants."));
     Out.BaseExpansion=B.State.Units.Num();
@@ -379,6 +401,7 @@ bool FOGCombatCandidateEvaluation::PrepareModel(const FOGTurnBattle& B,const FOG
                 RankRows.Add(MakeShared<FJsonValueObject>(Row));
             }
     Out.Detached=B;
+    Out.Detached.DomainProjectionEvidenceJson.Reset(); // Only a proven vacant envelope reaches here.
     // Use only the exact history represented in the observed checkpoint,
     // never an extra span of live diagnostics not held by this perspective.
     Out.Detached.CompactSettledHistory(true);

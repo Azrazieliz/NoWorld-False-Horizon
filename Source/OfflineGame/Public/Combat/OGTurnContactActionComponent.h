@@ -12,6 +12,7 @@ class AController;
 class AOGWorldPrototypeCharacter;
 class USkeletalMeshComponent;
 class UOGNativeTurnAgentComponent;
+struct FOGGroundedTurnSelection;
 
 /** Non-persistent selection evidence, never authority over a local character. */
 struct FOGOpponentTurnSelectionBasis
@@ -81,6 +82,7 @@ private:
     friend class UOGGameCoreSubsystem;
     friend class AOGWorldPrototypeCharacter;
     friend class UOGNativeTurnAgentComponent;
+    friend struct FOGGroundedTurnSelection;
     bool MatchesOpponentBasis(const UOGGameCoreSubsystem& Core,const FOGTurnBattle& Battle,
         const FOGOpponentTurnSelectionBasis& Selection,const FOGResolvedCombatAction& Requested,
         bool bReadCanonical,FString& Error) const;
@@ -96,11 +98,11 @@ private:
         const FOGResolvedCombatAction& Action,bool bReadTeam,FString& Error) const;
     bool StageLocalPlayerAutoTurnAction(const FOGResolvedCombatAction& Requested,
         FName ApprovedMotionSemantic,const FOGTurnAutoSelectionBasis& Basis,FString& OutError,
-        const FOGAdaptiveTurnDecisionWitness* Adaptive=nullptr);
+        const FOGAdaptiveTurnDecisionWitness* Adaptive=nullptr,const FOGGroundedTurnSelection* Grounded=nullptr);
     bool StageTurnAction(const FOGResolvedCombatAction& Requested,
         FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError,
         const FOGAdaptiveTurnDecisionWitness* Adaptive=nullptr,const FOGTurnAutoSelectionBasis* AutoBasis=nullptr,
-        const FOGOpponentTurnSelectionBasis* OpponentBasis=nullptr);
+        const FOGOpponentTurnSelectionBasis* OpponentBasis=nullptr,const FOGGroundedTurnSelection* Grounded=nullptr);
     bool OwnsResolvedPhysicalSettlement(const FOGEntityId& Encounter,const FOGResolvedCombatAction& Action) const
     {
         return bStaged && bResolving && !bStagedRulerCommand && BattleId==Encounter &&
@@ -139,6 +141,8 @@ private:
     TOptional<FOGTurnAutoSelectionBasis> StagedAutoBasis;
     TOptional<FOGOpponentTurnSelectionBasis> StagedOpponentBasis;
     TOptional<FOGAdaptiveTurnDecisionWitness> StagedAdaptive;
+    FString StagedGrounded;
+    FOGEntityId RejectedAdvisoryBoundary,RejectedAdvisor;
     bool bPhysicalMeleeContact = false;
     bool bNaturalCompletionAuthorized = false;
     bool bResolving = false;
