@@ -698,6 +698,41 @@ public:
         const FOGEntityId&, bool&, FOGReportRecord&, FString&) const = 0;
     virtual bool ListReportsByOwner(
         const FOGEntityId&, TArray<FOGReportRecord>&, FString&) const = 0;
+    // Counters describe reports visible to this exact owner as of AtTick.
+    // Failure is not an empty inbox. The native store streams metadata only.
+    virtual bool CountReportsByOwnerAt(const FOGEntityId& Owner,int64 AtTick,
+        int32& OutTotal,int32& OutUnread,FString& Error) const
+    {
+        OutTotal=OutUnread=0;
+        Error.Reset();
+        if (!Owner.IsValid() || AtTick<0)
+        { Error=TEXT("Report counts require an owner and observation time."); return false; }
+        TArray<FOGReportRecord> Rows;
+        if (!ListReportsByOwner(Owner,Rows,Error)) return false;
+        int32 Total=0,Unread=0;
+        for (const auto& Row:Rows)
+        {
+            if (Row.CreatedWorldTick>AtTick) continue;
+            if (Row.CreatedWorldTick<0 || Row.OwnerEntityId!=Owner || !Row.ReportId.IsValid() ||
+                Row.Category.IsNone() || (Row.bAcknowledged && Row.AcknowledgedWorldTick<Row.CreatedWorldTick))
+            { Error=TEXT("A delivered report has invalid ownership or chronology."); return false; }
+            if (Row.SourceWorldEventId.IsValid())
+            {
+                FName Type;
+                FOGEntityId Primary;
+                bool bFound=false;
+                int64 SourceTick=-1;
+                if (!TryReadWorldEventIdentity(Row.SourceWorldEventId,bFound,Type,Primary,SourceTick,Error)) return false;
+                if (!bFound || SourceTick<0 || SourceTick>Row.CreatedWorldTick)
+                { Error=TEXT("A delivered report has invalid source evidence."); return false; }
+            }
+            ++Total;
+            if (!Row.bAcknowledged || Row.AcknowledgedWorldTick>AtTick) ++Unread;
+        }
+        OutTotal=Total;
+        OutUnread=Unread;
+        return true;
+    }
     virtual bool ListUnreadReportsByOwner(const FOGEntityId& Owner, int32 MinimumPriority,
         TArray<FOGReportRecord>& Out, FString& Error) const
     {

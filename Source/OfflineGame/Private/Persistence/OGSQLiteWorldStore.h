@@ -424,6 +424,8 @@ public:
         const FOGEntityId&, bool&, FOGReportRecord&, FString&) const override;
     virtual bool ListReportsByOwner(
         const FOGEntityId&, TArray<FOGReportRecord>&, FString&) const override;
+    virtual bool CountReportsByOwnerAt(const FOGEntityId& Owner,int64 AtTick,
+        int32& OutTotal,int32& OutUnread,FString& Error) const override;
     virtual bool ListUnreadReportsByOwner(const FOGEntityId& Owner, int32 MinimumPriority,
         TArray<FOGReportRecord>& Out, FString& Error) const override;
     virtual bool UpsertReportDelivery(

@@ -7360,6 +7360,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
     bool bProjectionReady = false;
     bool bGachaUnlocked = false;
     int32 UnacknowledgedReports = 0;
+    bool bReportRowsReady=false;
     int32 RosterIdentityCount = 0;
     int32 TerritoryClaimCount = 0;
     TArray<FOGRosterIdentityViewModel> Roster;
@@ -7397,10 +7398,9 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
             {
                 FOGUiViewModelService Ui(*Store);
                 FOGRulerShellViewModel Shell;
-                if (Ui.BuildRulerShell(
-                        GetFoundationRulerPresentationOwner(),
-                        Shell,
-                        ProjectionError))
+                const auto Viewer=GetFoundationRulerPresentationOwner();
+                const int64 ViewedAt=Core->GetCanonicalWorldTick();
+                if (Ui.BuildRulerShell(Viewer,Shell,ProjectionError,ViewedAt,&RecordsHub))
                 {
                     bProjectionReady = true;
                     bGachaUnlocked = Shell.bGachaUnlocked;
@@ -7408,10 +7408,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                         Shell.UnacknowledgedReportCount;
 
                     FString RosterError;
-                    if (Ui.BuildRoster(
-                            GetFoundationRulerPresentationOwner(),
-                            Roster,
-                            RosterError))
+                    if (Ui.BuildRoster(Viewer,Roster,RosterError,ViewedAt))
                     {
                         RosterIdentityCount = Roster.Num();
                     }
@@ -7429,14 +7426,23 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                     }
 
                     FString RecordsError;
-                    Ui.BuildRecordsHub(
-                        GetFoundationRulerPresentationOwner(),
-                        RecordsHub,
-                        RecordsError);
-                    Store->ListReportsByOwner(
-                        GetFoundationRulerPresentationOwner(),
-                        Reports,
-                        RecordsError);
+                    if (RulerDestination==TEXT("records") && RecordsDestination==TEXT("reports"))
+                    {
+                        bReportRowsReady=Store->ListReportsByOwner(Viewer,Reports,RecordsError);
+                        if (bReportRowsReady)
+                        {
+                            Reports.RemoveAll([&](const auto& Report)
+                            {
+                                return Report.OwnerEntityId!=Viewer || !Report.ReportId.IsValid() ||
+                                    Report.CreatedWorldTick<0 || Report.CreatedWorldTick>ViewedAt;
+                            });
+                            for (auto& Report:Reports)
+                                if (Report.bAcknowledged && Report.AcknowledgedWorldTick>ViewedAt)
+                                    Report.bAcknowledged=false;
+                            bReportRowsReady=Reports.Num()==RecordsHub.ReportCount;
+                        }
+                        if (!bReportRowsReady) Reports.Reset();
+                    }
                     Ui.BuildChronicle(
                         GetFoundationRulerPresentationOwner(),
                         20,
@@ -7773,7 +7779,9 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 DrawGamePanel(FLinearColor(.04f,.075f,.12f,.95f),X,Y,CW,CH);
                 DrawGameIcon(I==2?TEXT("codex"):TEXT("records"),X+24*S,Y+24*S,64*S,Gold);
                 DrawGameText(Names[I],X+24*S,Y+CH-64*S,36*S,White,CW-48*S);
-                if(I==0)DrawGameText(FString::Printf(TEXT("%d unread"),UnacknowledgedReports),X+104*S,Y+42*S,28*S,Muted,CW-120*S);
+                if (I==0) DrawGameText(RecordsHub.bReportCountAvailable
+                    ? FString::Printf(TEXT("%d unread"),UnacknowledgedReports) : FString(TEXT("Unavailable")),
+                    X+104*S,Y+42*S,28*S,Muted,CW-120*S);
                 AddFoundationHitBox({X,Y},{CW,CH},FName(*FString::Printf(TEXT("OG.Records.%s"),Ids[I])),true,122);
             }
         }
@@ -7933,9 +7941,9 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
         }
         else
         {
-            Body = FString::Printf(
-                TEXT("%d unread reports / choose a record"),
-                UnacknowledgedReports);
+            Body = bReportRowsReady
+                ? FString::Printf(TEXT("%d unread reports"),UnacknowledgedReports)
+                : FString(TEXT("Reports are unavailable. Reopen Records to retry."));
         }
     }
 
@@ -8577,7 +8585,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
             if (Reports.IsEmpty())
             {
                 DrawFoundationText(
-                    TEXT("No reports yet."),
+                    bReportRowsReady ? TEXT("No reports yet.") : TEXT("Reports could not be loaded."),
                     SubText,
                     ContentX + 24.0f * Scale,
                     RecordY + 8.0f * Scale,

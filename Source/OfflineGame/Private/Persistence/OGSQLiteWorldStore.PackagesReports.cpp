@@ -895,6 +895,72 @@ bool FOGSQLiteWorldStore::ListReportsByOwner(
     return true;
 }
 
+bool FOGSQLiteWorldStore::CountReportsByOwnerAt(const FOGEntityId& Owner,int64 AtTick,
+    int32& OutTotal,int32& OutUnread,FString& Error) const
+{
+    OutTotal=OutUnread=0;
+    Error.Reset();
+    if (!Database || !Owner.IsValid() || AtTick<0)
+    { Error=TEXT("Report counts require a live store, owner and observation time."); return false; }
+
+    // One snapshot, no JSON, sorting, per-report lookups or materialized ID list.
+    // Preserve TryReadReport's exact identity, source and chronology checks rather
+    // than silently counting corrupt rows with COUNT(*) or numeric coercion.
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql=
+        "SELECT r.report_entity_id,r.source_world_event_id,r.category,r.priority,"
+        "r.created_world_tick,r.acknowledged_world_tick,e.world_tick "
+        "FROM reports r LEFT JOIN world_events e ON e.event_id=r.source_world_event_id "
+        "WHERE r.owner_entity_id=? AND (typeof(r.created_world_tick)<>'integer' OR r.created_world_tick<=?);";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare delivered report counts")); return false; }
+    if (!BindP14Text(Statement,1,Owner.ToString()) || sqlite3_bind_int64(Statement,2,AtTick)!=SQLITE_OK)
+    {
+        Error=LastError(TEXT("Bind delivered report counts"));
+        sqlite3_finalize(Statement);
+        return false;
+    }
+    int32 Total=0,Unread=0,Step;
+    while ((Step=sqlite3_step(Statement))==SQLITE_ROW)
+    {
+        const FString IdText=P14IdentityText(Statement,0);
+        const FOGEntityId Id=P14Entity(IdText);
+        const FString Category=P14IdentityText(Statement,2);
+        if (Total==MAX_int32 || !Id.IsValid() || !Id.ToString().Equals(IdText,ESearchCase::CaseSensitive) ||
+            Category.IsEmpty() || Category.Len()>=NAME_SIZE || Category.Equals(TEXT("None"),ESearchCase::IgnoreCase) ||
+            !OGSQLiteExactInteger::InRange(Statement,3,MIN_int32,MAX_int32) ||
+            !OGSQLiteExactInteger::InRange(Statement,4,0,AtTick))
+        {
+            Error=TEXT("A delivered report cannot be counted with its stored identity or chronology.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        const int64 Created=sqlite3_column_int64(Statement,4);
+        const bool bAcknowledged=sqlite3_column_type(Statement,5)!=SQLITE_NULL;
+        if ((bAcknowledged && !OGSQLiteExactInteger::InRange(Statement,5,Created,MAX_int64)) ||
+            (sqlite3_column_type(Statement,1)!=SQLITE_NULL &&
+                (!P14Entity(P14IdentityText(Statement,1)).IsValid() ||
+                 !OGSQLiteExactInteger::InRange(Statement,6,0,Created))))
+        {
+            Error=TEXT("A delivered report has inconsistent acknowledgement or source evidence.");
+            sqlite3_finalize(Statement);
+            return false;
+        }
+        ++Total;
+        if (!bAcknowledged || sqlite3_column_int64(Statement,5)>AtTick) ++Unread;
+    }
+    if (Step!=SQLITE_DONE) Error=LastError(TEXT("Read delivered report counts"));
+    const int32 Finalized=sqlite3_finalize(Statement);
+    if (Step!=SQLITE_DONE || Finalized!=SQLITE_OK)
+    {
+        if (Error.IsEmpty()) Error=TEXT("Could not finish reading report counts.");
+        return false;
+    }
+    OutTotal=Total;
+    OutUnread=Unread;
+    return true;
+}
+
 bool FOGSQLiteWorldStore::ListUnreadReportsByOwner(const FOGEntityId& Owner, int32 MinimumPriority,
     TArray<FOGReportRecord>& Out, FString& Error) const
 {

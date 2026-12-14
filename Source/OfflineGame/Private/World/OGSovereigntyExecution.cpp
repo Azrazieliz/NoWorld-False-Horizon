@@ -47,34 +47,72 @@ bool GrantCondition(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& Grant,co
 }
 }
 
+// One synchronous read, or one common World transaction, only. Index raw
+// authored links in their original key order, never an eligibility decision,
+// permission result, diplomacy observation or claim. Those are re-read below.
+struct FOGSovereigntyService::FGrantIndex
+{
+    struct FEdge { FOGEntityId ChildId; TSharedPtr<FJsonObject> Grant; };
+    TMap<FOGEntityId,TArray<FEdge>> Outgoing;
+
+    bool Read(IOGWorldStore& Source,int64 At,FString& Error,TSet<FOGEntityId>* Rulers=nullptr,
+        const TArray<FOGEntityId>* Ordered=nullptr)
+    {
+        TArray<FOGEntityId> Ids;
+        if (!Ordered && !Source.ListEntityIdsByKind(TEXT("sovereign_delegation"),Ids,Error)) return false;
+        for (const auto& GrantId:Ordered?*Ordered:Ids)
+        {
+            bool Found=false; TSharedPtr<FJsonObject> State;
+            if (!Load(Source,GrantId,TEXT("sovereign_delegation"),Found,State,Error)) return false;
+            if (!Found) continue;
+            const bool Enabled=GrantEnabled(State,At);
+            FOGEntityId Superior,Subordinate;
+            if (!Id(State,TEXT("superior_id"),Superior) || !Id(State,TEXT("subordinate_id"),Subordinate))
+            {
+                if (!Enabled) continue;
+                Error=TEXT("Sovereign delegation has invalid persistent identities."); return false;
+            }
+            // Disabled edges still identify Rulers whose previous recognition
+            // may need to be withdrawn at this boundary.
+            if (Rulers) { Rulers->Add(Superior); Rulers->Add(Subordinate); }
+            if (Enabled) Outgoing.FindOrAdd(Superior).Add(FEdge{Subordinate,MoveTemp(State)});
+        }
+        return true;
+    }
+};
+
 bool FOGSovereigntyService::BuildFacts(const FOGEntityId& RulerId,int64 WorldTick,
+    TSharedPtr<FJsonObject>& OutFacts,FString& OutError) const
+{
+    OutFacts.Reset(); FGrantIndex Index;
+    return Index.Read(Store,WorldTick,OutError) && BuildIndexedFacts(Index,RulerId,WorldTick,OutFacts,OutError);
+}
+
+bool FOGSovereigntyService::BuildIndexedFacts(const FGrantIndex& Links,const FOGEntityId& RulerId,int64 WorldTick,
     TSharedPtr<FJsonObject>& OutFacts,FString& OutError) const
 {
     OutFacts=MakeShared<FJsonObject>();
     auto Holdings=MakeShared<FJsonObject>(),Scope=MakeShared<FJsonObject>();
-    TArray<FOGEntityId> GrantIds;
-    if (!Store.ListEntityIdsByKind(TEXT("sovereign_delegation"),GrantIds,OutError)) return false;
-    TArray<TSharedPtr<FJsonObject>> Grants;
-    for (const auto& GrantId:GrantIds)
-    {
-        bool Found=false; TSharedPtr<FJsonObject> State;
-        if (!Load(Store,GrantId,TEXT("sovereign_delegation"),Found,State,OutError)) return false;
-        if (Found && GrantEnabled(State,WorldTick)) Grants.Add(State);
-    }
     TArray<FOGEntityId> Queue; Queue.Add(RulerId);
     TSet<FOGEntityId> Visited,Territories,Worlds,Dimensions,DomainHearts,EffectiveSubordinates,ContinuingSubordinates;
     TMap<FOGEntityId,TSet<FOGEntityId>> GrantedTerritories;
+    const auto Granted=[&](const FOGEntityId& Owner,const FOGEntityId& Territory)
+    {
+        const auto* Held=GrantedTerritories.Find(Owner);
+        return Held && Held->Contains(Territory);
+    };
     // Reach a finite closure over the exact granted holdings. A subordinate's
     // unrelated acquisitions never enlarge an ancestor's authored jurisdiction.
     for (int32 Index=0;Index<Queue.Num();++Index)
     {
         const auto Sovereign=Queue[Index];
-        for (const auto& Grant:Grants)
+        const auto* Outgoing=Links.Outgoing.Find(Sovereign);
+        if (!Outgoing) continue;
+        for (const auto& Edge:*Outgoing)
         {
-            FOGEntityId Superior,Subordinate;
-            if (!Id(Grant,TEXT("superior_id"),Superior) || !Id(Grant,TEXT("subordinate_id"),Subordinate))
-            { OutError=TEXT("Sovereign delegation has invalid persistent identities."); return false; }
-            if (Superior!=Sovereign || Subordinate==RulerId) continue;
+            const auto& Grant=Edge.Grant;
+            const auto Subordinate=Edge.ChildId;
+            if (Subordinate==RulerId) continue;
             const TArray<TSharedPtr<FJsonValue>>* Values=nullptr;
             if (!Grant->TryGetArrayField(TEXT("territory_ids"),Values)) continue;
             bool Expanded=false;
@@ -83,10 +121,10 @@ bool FOGSovereigntyService::BuildFacts(const FOGEntityId& RulerId,int64 WorldTic
                 FOGEntityId Territory;
                 if (!FGuid::Parse(Value->AsString(),Territory.Value) || !Territory.IsValid())
                 { OutError=TEXT("A sovereign jurisdiction contains an invalid Territory."); return false; }
-                if (Sovereign!=RulerId && !GrantedTerritories.FindRef(Sovereign).Contains(Territory)) continue;
+                if (Sovereign!=RulerId && !Granted(Sovereign,Territory)) continue;
                 bool Applies=false;
-                if (!GrantCondition(Store,Grant,Superior,Subordinate,Territory,WorldTick,Applies,OutError)) return false;
-                if (!Applies || GrantedTerritories.FindRef(Subordinate).Contains(Territory)) continue;
+                if (!GrantCondition(Store,Grant,Sovereign,Subordinate,Territory,WorldTick,Applies,OutError)) return false;
+                if (!Applies || Granted(Subordinate,Territory)) continue;
                 GrantedTerritories.FindOrAdd(Subordinate).Add(Territory); Expanded=true;
             }
             if (Expanded) Queue.Add(Subordinate);
@@ -111,7 +149,7 @@ bool FOGSovereigntyService::BuildFacts(const FOGEntityId& RulerId,int64 WorldTic
             if (Claim.UpdatedWorldTick>WorldTick || Claim.ClaimStartWorldTick>WorldTick) continue;
             const bool Active=Effective(Claim,WorldTick);
             const bool Grace=Claim.ControlState==TEXT("displaced") && Claim.bHasReclaimDeadline && WorldTick<=Claim.ReclaimDeadlineWorldTick;
-            if ((!Active && !Grace) || (Sovereign!=RulerId && !GrantedTerritories.FindRef(Sovereign).Contains(Claim.TerritoryId))) continue;
+            if ((!Active && !Grace) || (Sovereign!=RulerId && !Granted(Sovereign,Claim.TerritoryId))) continue;
             EffectiveSovereignty|=Active; GraceSovereignty|=Grace;
             if (Sovereign!=RulerId) ContinuingSubordinates.Add(Sovereign);
             if (Active && Sovereign!=RulerId) EffectiveSubordinates.Add(Sovereign);
@@ -190,9 +228,19 @@ bool FOGSovereigntyService::BuildFacts(const FOGEntityId& RulerId,int64 WorldTic
 bool FOGSovereigntyService::RefreshFromRules(const FOGEntityId& RulerId,int64 WorldTick,
     FOGRulerSovereigntyStateRecord& OutState,FString& OutError,FOGOptionalPackageHost* Host)
 {
+    return RefreshIndexed(nullptr,RulerId,WorldTick,OutState,OutError,Host);
+}
+
+bool FOGSovereigntyService::RefreshIndexed(const FGrantIndex* Links,const FOGEntityId& RulerId,int64 WorldTick,
+    FOGRulerSovereigntyStateRecord& OutState,FString& OutError,FOGOptionalPackageHost* Host)
+{
     FTransaction Transaction(Store,OutError); if (!Transaction) return false;
     FOGStrategicRuleContext Context; Context.ActorId=RulerId; Context.SubjectId=RulerId; Context.WorldTick=WorldTick; Context.PackageHost=Host;
-    if (!BuildFacts(RulerId,WorldTick,Context.Facts,OutError)) return false;
+    if (Links)
+    {
+        if (!BuildIndexedFacts(*Links,RulerId,WorldTick,Context.Facts,OutError)) return false;
+    }
+    else if (!BuildFacts(RulerId,WorldTick,Context.Facts,OutError)) return false;
     bool Overlord=false; TArray<TSharedPtr<FJsonValue>> SatisfiedRules,RuleProvenance;
     auto* Library=UOGDefinitionLibrary::Get(); TArray<UDataAsset*> Definitions;
     if (Library) Library->List(UOGSovereigntyRuleDefinition::SystemId(),UOGSovereigntyRuleDefinition::StaticClass(),Definitions);
@@ -405,20 +453,28 @@ bool FOGSovereigntyService::SetDelegation(const FOGSovereignDelegationRequest& R
 bool FOGSovereigntyService::HasDelegatedPermission(const FOGEntityId& Superior,const FOGEntityId& Subordinate,
     const FOGEntityId& TerritoryId,FName Permission,int64 WorldTick,bool& bOutAllowed,FString& OutError) const
 {
-    bOutAllowed=false; TArray<FOGEntityId> GrantIds;
-    if (!Store.ListEntityIdsByKind(TEXT("sovereign_delegation"),GrantIds,OutError)) return false;
-    TArray<FOGEntityId> Queue; Queue.Add(Superior); TSet<FOGEntityId> Visited;
+    bOutAllowed=false; FGrantIndex Links;
+    return Links.Read(Store,WorldTick,OutError) &&
+        CheckGrantPath(Links,Superior,Subordinate,TerritoryId,Permission,WorldTick,bOutAllowed,OutError);
+}
+
+bool FOGSovereigntyService::CheckGrantPath(const FGrantIndex& Links,const FOGEntityId& Superior,
+    const FOGEntityId& Subordinate,const FOGEntityId& TerritoryId,FName Permission,int64 WorldTick,
+    bool& bOutAllowed,FString& OutError) const
+{
+    bOutAllowed=false;
+    TArray<FOGEntityId> Queue; Queue.Add(Superior);
+    TSet<FOGEntityId> Discovered; Discovered.Add(Superior);
     for (int32 I=0;I<Queue.Num();++I)
     {
-        const auto Current=Queue[I]; if (Visited.Contains(Current)) continue; Visited.Add(Current);
-        for (const auto& GrantId:GrantIds)
+        const auto Current=Queue[I];
+        const auto* Outgoing=Links.Outgoing.Find(Current);
+        if (!Outgoing) continue;
+        for (const auto& Edge:*Outgoing)
         {
-            bool Found=false; TSharedPtr<FJsonObject> Grant;
-            if (!Load(Store,GrantId,TEXT("sovereign_delegation"),Found,Grant,OutError)) return false;
-            if (!Found || !GrantEnabled(Grant,WorldTick)) continue;
-            FOGEntityId Parent,ChildId;
-            if (!Id(Grant,TEXT("superior_id"),Parent) || !Id(Grant,TEXT("subordinate_id"),ChildId)) return false;
-            if (Parent!=Current || (TerritoryId.IsValid() && !ContainsId(Grant,TEXT("territory_ids"),TerritoryId))) continue;
+            const auto& Grant=Edge.Grant;
+            const auto ChildId=Edge.ChildId;
+            if (TerritoryId.IsValid() && !ContainsId(Grant,TEXT("territory_ids"),TerritoryId)) continue;
             if (!Permission.IsNone())
             {
                 const TArray<TSharedPtr<FJsonValue>>* Permissions=nullptr; bool Permitted=false;
@@ -426,7 +482,7 @@ bool FOGSovereigntyService::HasDelegatedPermission(const FOGEntityId& Superior,c
                     for (const auto& Value:*Permissions) if (FName(*Value->AsString())==Permission) Permitted=true;
                 if (!Permitted) continue;
                 bool EffectiveAuthority=false;
-                if (!GrantCondition(Store,Grant,Parent,ChildId,TerritoryId,WorldTick,EffectiveAuthority,OutError)) return false;
+                if (!GrantCondition(Store,Grant,Current,ChildId,TerritoryId,WorldTick,EffectiveAuthority,OutError)) return false;
                 if (!EffectiveAuthority) continue;
             }
             if (ChildId==Subordinate)
@@ -441,7 +497,7 @@ bool FOGSovereigntyService::HasDelegatedPermission(const FOGEntityId& Superior,c
                 else bOutAllowed=true;
                 return true;
             }
-            Queue.AddUnique(ChildId);
+            if (!Discovered.Contains(ChildId)) { Discovered.Add(ChildId); Queue.Add(ChildId); }
         }
     }
     return true;
@@ -463,8 +519,8 @@ bool FOGSovereigntyService::ListContractRulers(const FOGEntityId& RulerId,int64 
             !Integer(Clock,TEXT("world_tick"),WorldTick) || WorldTick<0)
         { if (OutError.IsEmpty()) OutError=TEXT("Contract hierarchy projection requires the existing canonical clock."); return false; }
     }
-    TSharedPtr<FJsonObject> Facts;
-    if (!BuildFacts(RulerId,WorldTick,Facts,OutError)) return false;
+    TSharedPtr<FJsonObject> Facts; FGrantIndex Links;
+    if (!Links.Read(Store,WorldTick,OutError,nullptr,&Grants) || !BuildIndexedFacts(Links,RulerId,WorldTick,Facts,OutError)) return false;
     const TArray<TSharedPtr<FJsonValue>>* Values=nullptr;
     if (!Facts->TryGetArrayField(TEXT("subordinate_ruler_ids"),Values)) return true;
     for (const auto& Value:*Values)
@@ -479,7 +535,7 @@ bool FOGSovereigntyService::ListContractRulers(const FOGEntityId& RulerId,int64 
             for (const auto& Claim:Claims)
             {
                 if (!Effective(Claim,WorldTick)) continue;
-                if (!HasDelegatedPermission(RulerId,Owner,Claim.TerritoryId,Permission,WorldTick,Allowed,OutError)) return false;
+                if (!CheckGrantPath(Links,RulerId,Owner,Claim.TerritoryId,Permission,WorldTick,Allowed,OutError)) return false;
                 if (Allowed) break;
             }
         }
@@ -527,20 +583,13 @@ bool FOGSovereigntyService::RefreshAll(IOGWorldStore& Store,int64 WorldTick,FStr
         if (!Store.TryReadTerritoryClaim(Id,Found,Claim,OutError)) return false;
         if (Found && Claim.ClaimStartWorldTick<=WorldTick) Rulers.Add(Claim.RulerId);
     }
-    TArray<FOGEntityId> Grants;
-    if (!Store.ListEntityIdsByKind(TEXT("sovereign_delegation"),Grants,OutError)) return false;
-    for (const auto& GrantId:Grants)
-    {
-        bool Found=false; TSharedPtr<FJsonObject> Grant;
-        if (!Load(Store,GrantId,TEXT("sovereign_delegation"),Found,Grant,OutError)) return false;
-        FOGEntityId Superior,Subordinate;
-        if (!Found || !Id(Grant,TEXT("superior_id"),Superior) || !Id(Grant,TEXT("subordinate_id"),Subordinate)) continue;
-        Rulers.Add(Superior); Rulers.Add(Subordinate);
-    }
+    FGrantIndex Links;
+    if (!Links.Read(Store,WorldTick,OutError,&Rulers)) return false;
+    const bool bSharedTransaction=Store.IsWriteTransactionActive();
     for (const auto& Ruler:Rulers)
     {
         FOGRulerSovereigntyStateRecord State;
-        if (!FOGSovereigntyService(Store).RefreshFromRules(Ruler,WorldTick,State,OutError,Host)) return false;
+        if (!FOGSovereigntyService(Store).RefreshIndexed(bSharedTransaction?&Links:nullptr,Ruler,WorldTick,State,OutError,Host)) return false;
     }
     return true;
 }

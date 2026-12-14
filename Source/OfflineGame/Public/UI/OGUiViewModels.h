@@ -363,6 +363,9 @@ struct OFFLINEGAME_API FOGRecordsHubViewModel
     TArray<FName> Destinations;
 
     UPROPERTY(BlueprintReadOnly)
+    bool bReportCountAvailable = false;
+
+    UPROPERTY(BlueprintReadOnly)
     int32 ReportCount = 0;
 
     UPROPERTY(BlueprintReadOnly)

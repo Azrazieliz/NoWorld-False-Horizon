@@ -1085,8 +1085,9 @@ void UOGGate12NativeRulerWidget::BuildHome()
     TextAt(FString::Printf(TEXT("%d TERRITORIES"),
         Session->TerritoryProjection.Territories.Num()),
         TEXT("HomeRealTerritoryCount"),.055f,.933f,.46f,.975f,18,Dim);
-    TextAt(FString::Printf(TEXT("%d UNREAD REPORTS"),
-        Session->HomeProjection.UnacknowledgedReportCount),
+    TextAt(Session->RecordsProjection.bReportCountAvailable
+        ? FString::Printf(TEXT("%d UNREAD REPORTS"),Session->HomeProjection.UnacknowledgedReportCount)
+        : FString(TEXT("REPORTS UNAVAILABLE")),
         TEXT("HomeActualReportCount"),.52f,.933f,.96f,.975f,18,Dim);
 }
 
@@ -1594,8 +1595,9 @@ void UOGGate12NativeRulerWidget::BuildRecords()
             UTextBlock::StaticClass());
         FString RealSummary;
         if (Index==0)
-            RealSummary=FString::Printf(TEXT("%d REPORTS"),
-                Session->RecordsProjection.ReportCount);
+            RealSummary=Session->RecordsProjection.bReportCountAvailable
+                ? FString::Printf(TEXT("%d REPORTS"),Session->RecordsProjection.ReportCount)
+                : FString(TEXT("COUNT UNAVAILABLE"));
         else if (Index==1)
             RealSummary=TEXT("EXPLORE YOUR HISTORY");
         else if (Index==2)

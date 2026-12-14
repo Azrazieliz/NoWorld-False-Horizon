@@ -266,6 +266,8 @@ bool UOGGate12RulerSessionSubsystem::RefreshCanonicalProjections(
     FString& OutError)
 {
     OutError.Reset();
+    // A failed replacement must not publish the previous World's totals as current.
+    RecordsProjection.bReportCountAvailable=false;
     if (!bRulerValidated || !BoundRulerId.IsValid())
     {
         OutError = TEXT("No stored Ruler selected. Cannot project a fictitious roster.");
@@ -306,10 +308,10 @@ bool UOGGate12RulerSessionSubsystem::RefreshCanonicalProjections(
     FOGTerritoryViewModel NewTerritory;
     FOGRecordsHubViewModel NewRecords;
 
-    if (!Ui.BuildRulerShell(BoundRulerId, NewShell, OutError) ||
-        !Ui.BuildRoster(BoundRulerId, NewRoster, OutError, Core->GetCanonicalWorldTick()) ||
-        !Ui.BuildTerritory(BoundRulerId, FOGEntityId(), NewTerritory, OutError, Core->GetCanonicalWorldTick()) ||
-        !Ui.BuildRecordsHub(BoundRulerId, NewRecords, OutError))
+    const int64 ObservationTick=Core->GetCanonicalWorldTick();
+    if (!Ui.BuildRulerShell(BoundRulerId,NewShell,OutError,ObservationTick,&NewRecords) ||
+        !Ui.BuildRoster(BoundRulerId,NewRoster,OutError,ObservationTick) ||
+        !Ui.BuildTerritory(BoundRulerId,FOGEntityId(),NewTerritory,OutError,ObservationTick))
     {
         UserFacingAvailability = OutError.IsEmpty()
             ? TEXT("Canonical Ruler projections unavailable.")

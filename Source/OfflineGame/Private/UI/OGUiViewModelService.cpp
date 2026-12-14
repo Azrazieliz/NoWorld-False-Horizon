@@ -262,8 +262,11 @@ FOGContentId FOGUiViewModelService::CharacterLastUsedContextId(
 bool FOGUiViewModelService::BuildRulerShell(
     const FOGEntityId& RulerId,
     FOGRulerShellViewModel& OutViewModel,
-    FString& OutError) const
+    FString& OutError,
+    int64 ObservationWorldTick,
+    FOGRecordsHubViewModel* OutRecords) const
 {
+    if (OutRecords) *OutRecords=FOGRecordsHubViewModel();
     OutViewModel =
         FOGRulerShellViewModel();
     OutError.Reset();
@@ -299,24 +302,10 @@ bool FOGUiViewModelService::BuildRulerShell(
         bAccessFound &&
         Access.bPermanentlyUnlocked;
 
-    TArray<FOGReportRecord> Reports;
-    if (!Store.ListReportsByOwner(
-            RulerId,
-            Reports,
-            OutError))
-    {
-        return false;
-    }
-
-    for (const FOGReportRecord& Report :
-         Reports)
-    {
-        if (!Report.bAcknowledged)
-        {
-            ++OutViewModel.UnacknowledgedReportCount;
-        }
-    }
-
+    FOGRecordsHubViewModel Hub;
+    if (!BuildRecordsHub(RulerId,Hub,OutError,ObservationWorldTick)) return false;
+    OutViewModel.UnacknowledgedReportCount=Hub.UnacknowledgedReportCount;
+    if (OutRecords) *OutRecords=MoveTemp(Hub);
     return true;
 }
 
@@ -1138,7 +1127,8 @@ bool FOGUiViewModelService::BuildTerritory(
 bool FOGUiViewModelService::BuildRecordsHub(
     const FOGEntityId& RulerId,
     FOGRecordsHubViewModel& OutViewModel,
-    FString& OutError) const
+    FString& OutError,
+    int64 ObservationWorldTick) const
 {
     OutViewModel =
         FOGRecordsHubViewModel();
@@ -1159,27 +1149,9 @@ bool FOGUiViewModelService::BuildRecordsHub(
         FName(TEXT("intelligence"))
     };
 
-    TArray<FOGReportRecord> Reports;
-    if (!Store.ListReportsByOwner(
-            RulerId,
-            Reports,
-            OutError))
-    {
-        return false;
-    }
-
-    OutViewModel.ReportCount =
-        Reports.Num();
-    for (const FOGReportRecord& Report :
-         Reports)
-    {
-        if (!Report.bAcknowledged)
-        {
-            ++OutViewModel.UnacknowledgedReportCount;
-        }
-    }
-
-    return true;
+    OutViewModel.bReportCountAvailable=Store.CountReportsByOwnerAt(RulerId,ObservationWorldTick,
+        OutViewModel.ReportCount,OutViewModel.UnacknowledgedReportCount,OutError);
+    return OutViewModel.bReportCountAvailable;
 }
 
 bool FOGUiViewModelService::BuildChronicle(

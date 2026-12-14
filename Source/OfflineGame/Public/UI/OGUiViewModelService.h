@@ -84,7 +84,9 @@ public:
     bool BuildRulerShell(
         const FOGEntityId& RulerId,
         FOGRulerShellViewModel& OutViewModel,
-        FString& OutError) const;
+        FString& OutError,
+        int64 ObservationWorldTick = MAX_int64,
+        FOGRecordsHubViewModel* OutRecords = nullptr) const;
 
     bool BuildRoster(
         const FOGEntityId& RulerId,
@@ -120,7 +122,8 @@ public:
     bool BuildRecordsHub(
         const FOGEntityId& RulerId,
         FOGRecordsHubViewModel& OutViewModel,
-        FString& OutError) const;
+        FString& OutError,
+        int64 ObservationWorldTick = MAX_int64) const;
 
     bool BuildChronicle(
         const FOGEntityId& RulerId,

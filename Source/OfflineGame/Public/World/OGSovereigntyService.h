@@ -51,6 +51,10 @@ public:
     static bool RefreshAll(IOGWorldStore& Store,int64 WorldTick,FString& OutError,FOGOptionalPackageHost* Host=nullptr);
 
 private:
+    struct FGrantIndex;
+    bool BuildIndexedFacts(const FGrantIndex&,const FOGEntityId&,int64,TSharedPtr<FJsonObject>&,FString&) const;
+    bool RefreshIndexed(const FGrantIndex*,const FOGEntityId&,int64,FOGRulerSovereigntyStateRecord&,FString&,FOGOptionalPackageHost*);
+    bool CheckGrantPath(const FGrantIndex&,const FOGEntityId&,const FOGEntityId&,const FOGEntityId&,FName,int64,bool&,FString&) const;
     static bool IsEffectiveState(FName ControlState);
 
     IOGWorldStore& Store;
