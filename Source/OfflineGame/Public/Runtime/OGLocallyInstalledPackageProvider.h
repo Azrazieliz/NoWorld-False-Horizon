@@ -110,6 +110,8 @@ public:
     static bool RollbackStorageMove(const FOGOptionalPackageStorageReceiptMove& Move, FString& OutError);
 private:
     struct FResidency;
+    static bool HashSelectedStorage(const FOGContentPackageRecord& Record,const FString& Filename,
+        FString& Hash,FString& Error);
     FString Root;
     TMap<FOGContentId, TSharedPtr<FResidency>> Residency;
     TMap<FOGContentId, TSet<FString>> VerifiedPaths;

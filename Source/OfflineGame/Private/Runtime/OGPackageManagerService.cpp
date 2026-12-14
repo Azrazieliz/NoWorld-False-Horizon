@@ -1,5 +1,6 @@
 #include "Runtime/OGPackageManagerService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Runtime/OGAndroidStorageMove.h"
 
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
@@ -267,6 +268,11 @@ bool FOGPackageManagerService::SetDependency(
     return true;
 }
 
+#if PLATFORM_ANDROID
+bool FOGAndroidStorageMove::Matches(const FOGContentPackageRecord& A,const FOGContentPackageRecord& B)
+{ return MatchesStorageSource(A,B); }
+#endif
+
 bool FOGPackageManagerService::MovePackageStorage(
     const FOGContentId& PackageId,
     const FString& DestinationRoot,
@@ -368,7 +374,18 @@ bool FOGPackageManagerService::MovePackageStorage(
     const bool bOccupied=FileManager.FileExists(*DestinationPath);
     const bool bReusingTransition=bOccupied && bSourceFile && ExpectedSource &&
         FOGLocallyInstalledPackageProvider::IsInterruptedMoveTarget(Package,DestinationPath,DestinationRoot);
-    if ((bOccupied && !bReusingTransition) || FileManager.DirectoryExists(*DestinationPath))
+    bool bPreparedCopy=false;
+#if PLATFORM_ANDROID
+    auto* const Move=FOGAndroidStorageMove::Current();
+    if (Move)
+    {
+        if (!ExpectedSource || !bSourceFile || !bOccupied ||
+            !Move->MatchCopy(Package,DestinationPath,DestinationStorageClass,bReusingTransition,OutError))
+        { if (OutError.IsEmpty()) OutError=TEXT("The prepared storage copy is no longer available."); return false; }
+        bPreparedCopy=true;
+    }
+#endif
+    if ((bOccupied && !bReusingTransition && !bPreparedCopy) || FileManager.DirectoryExists(*DestinationPath))
     {
         OutError = TEXT("Package move destination already exists; existing files were preserved.");
         return false;
@@ -388,7 +405,7 @@ bool FOGPackageManagerService::MovePackageStorage(
 
     const auto RemoveOwnedCopy = [&]()
     {
-        if (bReusingTransition) return; // It predates this attempt, even on rollback.
+        if (bReusingTransition || bPreparedCopy) return; // Not created by this synchronous command.
         if (ExpectedSource && bSourceFile && FileManager.FileExists(*DestinationPath))
         {
             FString Failure;
@@ -414,7 +431,7 @@ bool FOGPackageManagerService::MovePackageStorage(
 
     // Keep original storage untouched until a byte-verified copy is accepted by
     // the canonical store. Copy failure must never strand its old install URI.
-    const bool bCopied = bReusingTransition || (bSourceFile
+    const bool bCopied = bPreparedCopy || bReusingTransition || (bSourceFile
         ? FileManager.Copy(*DestinationPath, *SourcePath, false, false) == COPY_OK
         : PlatformFile.CopyDirectoryTree(*DestinationPath, *SourcePath, false));
     if (!bCopied)
@@ -455,9 +472,9 @@ bool FOGPackageManagerService::MovePackageStorage(
         }
         return !Original->IsError() && !Copied->IsError();
     };
-    bool bVerified = bSourceFile
+    bool bVerified = bPreparedCopy || (bSourceFile
         ? VerifyFileCopy(SourcePath, DestinationPath)
-        : PlatformFile.DirectoryExists(*DestinationPath);
+        : PlatformFile.DirectoryExists(*DestinationPath));
     if (bVerified && bSourceDirectory)
     {
         FString SourceRoot = SourcePath;
@@ -524,12 +541,22 @@ bool FOGPackageManagerService::MovePackageStorage(
     if (!Store.TryReadContentPackageRecord(PackageId,bStillFound,Current,OutError)) return RollbackMove();
     if (!bStillFound || !MatchesStorageSource(Package,Current))
     { OutError=TEXT("The canonical package source changed while its storage was copied."); return RollbackMove(); }
+#if PLATFORM_ANDROID
+    if (Move && !Move->BeforePublish(ReceiptMove,OutError)) return RollbackMove();
+#endif
     if (!FOGLocallyInstalledPackageProvider::PublishStorageMove(ReceiptMove,OutError)) return RollbackMove();
     bReceiptPublished=true;
     Package.InstallUri=DestinationPath;
     Package.StorageClass=DestinationStorageClass;
-    if (!Store.UpsertContentPackageRecord(Package,OutError) || !Store.CommitTransaction(OutError))
-        return RollbackMove();
+    if (!Store.UpsertContentPackageRecord(Package,OutError)) return RollbackMove();
+#if PLATFORM_ANDROID
+    if (Move && !Move->FilesCurrent())
+    { OutError=TEXT("The storage copy changed during publication."); return RollbackMove(); }
+#endif
+    if (!Store.CommitTransaction(OutError)) return RollbackMove();
+#if PLATFORM_ANDROID
+    if (Move) Move->Committed(Package);
+#endif
 
     OutNewInstallUri = DestinationPath;
     // The transitional receipt already authorizes either exact verified copy.
@@ -541,6 +568,9 @@ bool FOGPackageManagerService::MovePackageStorage(
         OutError=TEXT("Package destination committed; transitional receipt and original bytes retained: ")+FinalizeError;
         return false;
     }
+    // A prepared Android request separately rereads both files after
+    // commitment. The old copy stays until it finishes that proof.
+    if (bPreparedCopy) return true;
     if (!ReceiptMove.ReceiptFilename.IsEmpty())
     {
         FOGContentPackageRecord Committed;

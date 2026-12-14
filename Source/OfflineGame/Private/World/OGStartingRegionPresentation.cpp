@@ -91,6 +91,8 @@
 #include "Persistence/OGOpeningResumeValidation.h"
 #include "ProceduralMeshComponent.h"
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
+#include "Runtime/OGAndroidStorageMove.h"
+#include "Misc/ScopeExit.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGGate12LocalRulerBootstrap.h"
@@ -9054,6 +9056,41 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
         }
         else if (RecordsDestination == FName(TEXT("packages")))
         {
+#if PLATFORM_ANDROID
+            bHudStoragePresented=true;
+            if (const auto Move=HudStorageMove)
+            {
+                using EPhase=FOGAndroidStorageMove::EPhase;
+                auto* GI=GetGameInstance();
+                auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+                FString Failure;
+                if (!Core || !bProjectionReady || GetFoundationRulerPresentationOwner()!=HudStorageOwner)
+                    Move->Cancel();
+                const auto Phase=Core?Move->Pump(*Core,Failure):Move->Phase();
+                if (Move!=HudStorageMove) return;
+                if (Phase==EPhase::Copying || Phase==EPhase::Retiring)
+                {
+                    FoundationStatusMessage=Phase==EPhase::Copying?
+                        TEXT("Preparing and verifying the move. The original stays in place."):
+                        TEXT("New location selected. Checking both copies again.");
+                    DrawFoundationText(FoundationStatusMessage,MainText,ContentX+24.f*Scale,RecordY+6.f*Scale,
+                        nullptr,.42f*Scale,false);
+                    const FVector2D Position(ContentX+24.f*Scale,RecordY+42.f*Scale),Size(168.f*Scale,46.f*Scale);
+                    DrawRect(Button,Position.X,Position.Y,Size.X,Size.Y);
+                    DrawFoundationText(Phase==EPhase::Copying?TEXT("Stop move"):TEXT("Keep both copies"),
+                        MainText,Position.X+10.f*Scale,Position.Y+10.f*Scale,nullptr,.44f*Scale,false);
+                    AddFoundationHitBox(Position,Size,TEXT("OG.Package.StopMove"),true,124);
+                    return;
+                }
+                FoundationStatusMessage=Phase==EPhase::Complete?TEXT("Content moved. The new copy was verified."):
+                    Phase==EPhase::Deferred?TEXT("New location selected. Cleanup incomplete. Keep both copies."):
+                    Phase==EPhase::Unconfirmed?TEXT("Storage change unconfirmed. Keep both copies."):
+                    TEXT("Move stopped. The previous location was kept.");
+                HudStorageMove.Reset();
+                CachedPackageEntries.Reset();
+                return; // Re-read the canonical selection before presenting more actions.
+            }
+#endif
             int32 Visible = 0;
             for (const FOGPackageStorageEntryViewModel& Entry :
                  PackageStorage.Packages)
@@ -9090,9 +9127,7 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
                 DrawFoundationText(
                     Entry.InstallUri.IsEmpty()
                         ? TEXT("Location unavailable")
-                        : FString::Printf(
-                            TEXT("Location: %s"),
-                            *Entry.InstallUri),
+                        : Entry.StorageClass==TEXT("managed_external")?TEXT("Managed storage"):TEXT("Local storage"),
                     SubText,
                     ContentX + 36.0f * Scale,
                     RecordY + 27.0f * Scale,
@@ -9270,6 +9305,23 @@ void AOGWorldPresentationHud::DrawFoundationRuler(
 void AOGWorldPresentationHud::DrawHUD()
 {
     Super::DrawHUD();
+#if PLATFORM_ANDROID
+    // A native overlay, paused input or changing pages removes this exact
+    // fallback presentation. It may not publish work while hidden.
+    bHudStoragePresented=false;
+    ON_SCOPE_EXIT
+    {
+        if (HudStorageMove && !bHudStoragePresented)
+        {
+            HudStorageMove->Cancel();
+            FoundationStatusMessage=HudStorageMove->Phase()==FOGAndroidStorageMove::EPhase::Cancelled?
+                TEXT("Storage move stopped. The previous location was kept."):
+                TEXT("Storage review stopped. Keep both copies until the selection is confirmed.");
+            HudStorageMove.Reset();
+            CachedPackageEntries.Reset();
+        }
+    };
+#endif
     PresentedContextPawn.Reset();
     PresentedContextActor.Reset();
     bPresentedHarvest = false;
@@ -11643,13 +11695,21 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
         const FString ArchivePrefix(TEXT("OG.Package.Archive."));
         const bool bMove = Click.StartsWith(MovePrefix);
         const bool bArchive = Click.StartsWith(ArchivePrefix);
+#if PLATFORM_ANDROID
+        if (Click==TEXT("OG.Package.StopMove"))
+        {
+            if (HudStorageMove) HudStorageMove->Cancel();
+            return;
+        }
+        if ((bMove || bArchive) && (!bHudStoragePresented || HudStorageMove)) return;
+#endif
         if (bMove || bArchive)
         {
             const FString& Prefix =
                 bMove ? MovePrefix : ArchivePrefix;
             const int32 Index =
                 FCString::Atoi(*Click.Mid(Prefix.Len()));
-            if (!CachedPackageEntries.IsValidIndex(Index))
+            if (!CachedPackageEntries.IsValidIndex(Index) || Click!=Prefix+FString::FromInt(Index))
             {
                 FoundationStatusMessage =
                     TEXT("Package action target is no longer available.");
@@ -11671,7 +11731,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 // before invoking a package-ID-based storage operation.
                 if (!Entry.Actions.Contains(FName(bArchive?TEXT("archive"):TEXT("move"))) ||
                     !Store || !Store->TryReadContentPackageRecord(Entry.PackageId,bFound,Current,Error) ||
-                    !bFound || Current.Version!=Entry.Version || Current.InstallUri!=Entry.InstallUri ||
+                    !bFound || Current.Version!=Entry.Version || !Current.InstallUri.Equals(Entry.InstallUri,ESearchCase::CaseSensitive) ||
                     Current.StorageClass!=Entry.StorageClass || Current.DownloadState!=Entry.DownloadState ||
                     !Current.bInstalled || !Current.bValidated || Current.bActivated ||
                     !FOGWorldRegionManifest::IsPlayerVisible(Current,*Store,
@@ -11730,6 +11790,14 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                 {
                     if (IOGWorldStore* Store = Core->GetWorldStore())
                     {
+#if PLATFORM_ANDROID
+                        HudStorageOwner=GetFoundationRulerPresentationOwner();
+                        FString Error;
+                        if (HudStorageOwner.IsValid() && Store->IsOpen())
+                            HudStorageMove=FOGAndroidStorageMove::Start(*Core,Current,Error);
+                        FoundationStatusMessage=HudStorageMove?TEXT("Preparing the selected storage move."):
+                            TEXT("The selected revision is not available for a storage move.");
+#else
                         const bool bMoveToExternal =
                             Entry.StorageClass !=
                             FName(TEXT("managed_external"));
@@ -11772,6 +11840,7 @@ void AOGWorldPresentationHud::NotifyHitBoxClick(FName BoxName)
                                 ? TEXT("The package could not move. Check the selected storage and free space.")
                                 : TEXT("Storage selection changed; cleanup is incomplete. Keep both copies until verified.");
                         }
+#endif
                     }
                 }
             }

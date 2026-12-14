@@ -28,6 +28,7 @@ class UTouchInterface;
 class UOGObjectOfferDefinitionReceiver;
 class UOGDiagnosticCombatComponent;
 class UOGGameCoreSubsystem;
+class FOGAndroidStorageMove;
 class UOGDiagnosticAnimationPresentation;
 class UOGSemanticAudioRuntime;
 class UOGAdaptiveScoreComponent;
@@ -1478,6 +1479,9 @@ private:
         FLinearColor Surface,FLinearColor Ink,FLinearColor Subtle);
     void InspectFieldTarget(AOGWorldPrototypeCharacter& Character,FName Action);
     TArray<FOGPackageStorageEntryViewModel> CachedPackageEntries;
+    TSharedPtr<FOGAndroidStorageMove> HudStorageMove;
+    FOGEntityId HudStorageOwner;
+    bool bHudStoragePresented=false;
     bool bReviewedGachaDrawInFlight = false;
     bool bHasActiveGachaPresentation = false;
     FOGGachaBannerDefinition ActiveGachaBanner;

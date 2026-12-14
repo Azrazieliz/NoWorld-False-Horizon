@@ -1,17 +1,23 @@
 #include "Runtime/OGAndroidDeliveryCopy.h"
 
 #if PLATFORM_ANDROID
+#include "Runtime/OGAndroidStorageMove.h"
 #include "Runtime/OGAuthenticatedPackageDelivery.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGManagedCopySpace.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
+#include "Runtime/OGPhoneWorkPressure.h"
 #include "Runtime/OGPlayerRetainedContentRevision.h"
 #include "Runtime/OGSignedDeliverySet.h"
+#include "Persistence/OGWorldStore.h"
+#include "World/OGWorldRegionManifest.h"
 #include "Async/Async.h"
 #include "HAL/FileManager.h"
 #include "HAL/ThreadSafeBool.h"
 #include "IPlatformCrypto.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/Paths.h"
+#include "Misc/SecureHash.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/ScopeLock.h"
 #include "PlatformCryptoTypes.h"
@@ -30,6 +36,7 @@ namespace OGAndroidDelivery
 // Owned by the synchronous provider call only. This is not a registry of
 // verified files. No worker or later delivery can see a former approval.
 FOGAndroidDeliveryCopy* Committing=nullptr;
+FOGAndroidStorageMove* Moving=nullptr;
 FCriticalSection ClaimLock;
 TSet<FString> InFlight;
 
@@ -143,6 +150,12 @@ struct FFile
         return S_ISREG(Other.st_mode) && Other.st_nlink==1 && Other.st_dev==Stamp.st_dev &&
             Other.st_ino==Stamp.st_ino && Other.st_uid==Stamp.st_uid;
     }
+    bool Matches(const struct stat& Observed) const
+    {
+        return SameObject(Observed) && Observed.st_size==Stamp.st_size &&
+            Observed.st_mtim.tv_sec==Stamp.st_mtim.tv_sec && Observed.st_mtim.tv_nsec==Stamp.st_mtim.tv_nsec &&
+            Observed.st_ctim.tv_sec==Stamp.st_ctim.tv_sec && Observed.st_ctim.tv_nsec==Stamp.st_ctim.tv_nsec;
+    }
     bool Current() const
     {
         if (Logical.IsEmpty() || Physical.IsEmpty()) return false;
@@ -150,10 +163,7 @@ struct FFile
         char Real[PATH_MAX];
         struct stat Observed{};
         return !ReadName.IsEmpty() && ::realpath(TCHAR_TO_UTF8(*ReadName),Real) &&
-            Same(Physical,UTF8_TO_TCHAR(Real)) && ::lstat(Real,&Observed)==0 && SameObject(Observed) &&
-            Observed.st_size==Stamp.st_size && Observed.st_mtim.tv_sec==Stamp.st_mtim.tv_sec &&
-            Observed.st_mtim.tv_nsec==Stamp.st_mtim.tv_nsec && Observed.st_ctim.tv_sec==Stamp.st_ctim.tv_sec &&
-            Observed.st_ctim.tv_nsec==Stamp.st_ctim.tv_nsec;
+            Same(Physical,UTF8_TO_TCHAR(Real)) && ::lstat(Real,&Observed)==0 && Matches(Observed);
     }
     bool Capture()
     {
@@ -198,17 +208,18 @@ bool SameDecision(const FOGTrustedOptionalPackageInstall& A,const FOGTrustedOpti
 }
 }
 
-struct FOGAndroidDeliveryCopy::FData
+// Shared bytes only. No signed or retained grant crosses into a storage
+// move, and an installation can never see a relocation's active witness.
+namespace OGAndroidDelivery
 {
-    FString EnvelopeKey,Root,Failure;
-    FOGTrustedOptionalPackageInstall Expected;
-    OGAndroidDelivery::FFile Source,Candidate;
+struct FManagedTransfer
+{
+    FString EnvelopeKey,Failure;
+    FFile Source,Candidate;
     FThreadSafeBool Stop=false;
     bool bClaimed=false,bOwnsCandidate=false,bKeepCandidate=false;
-    bool bRetainedRepair=false;
-    bool bSourceVerified=false,bCandidateVerified=false;
 
-    ~FData()
+    ~FManagedTransfer()
     {
         // Only a new file opened exclusively by this operation can be
         // removed. Recovered files and any possible receipt target survive.
@@ -220,6 +231,16 @@ struct FOGAndroidDeliveryCopy::FData
             FScopeLock Scope(&OGAndroidDelivery::ClaimLock);
             OGAndroidDelivery::InFlight.Remove(EnvelopeKey);
         }
+    }
+
+    bool Claim(FString& Error)
+    {
+        FScopeLock Scope(&ClaimLock);
+        if (EnvelopeKey.IsEmpty() || bClaimed || InFlight.Contains(EnvelopeKey))
+        { Error=TEXT("A previous copy is still closing. Try again after it stops."); return false; }
+        InFlight.Add(EnvelopeKey);
+        bClaimed=true;
+        return true;
     }
 
     bool CopyFresh(const OGAndroidDelivery::FDirectory& Parent)
@@ -279,8 +300,17 @@ struct FOGAndroidDeliveryCopy::FData
         // Android storage layers do not all support directory fsync. An I/O
         // failure on one that does must not be reported as a durable copy.
         if (::fsync(Directory)!=0 && errno!=EINVAL && errno!=ENOTSUP) return false;
-        return Candidate.Verify(Expected.Sha256.ToLower(),Stop);
+        return !Stop && Source.Current() && Candidate.Current();
     }
+};
+}
+
+struct FOGAndroidDeliveryCopy::FData : OGAndroidDelivery::FManagedTransfer
+{
+    FString Root;
+    FOGTrustedOptionalPackageInstall Expected;
+    bool bRetainedRepair=false;
+    bool bSourceVerified=false,bCandidateVerified=false;
 
     bool Prepare()
     {
@@ -315,7 +345,7 @@ struct FOGAndroidDeliveryCopy::FData
             bCandidateVerified=true;
             return !Stop && Source.Current();
         }
-        bCandidateVerified=CopyFresh(Parent);
+        bCandidateVerified=CopyFresh(Parent) && Candidate.Verify(Expected.Sha256.ToLower(),Stop);
         if (!bCandidateVerified && Failure.IsEmpty()) Failure=TEXT("The managed installation copy could not be verified.");
         return !Stop && Source.Current();
     }
@@ -412,13 +442,7 @@ bool FOGAndroidDeliveryCopy::Launch(FString& Error)
     Task->Root=FOGLocallyInstalledPackageProvider::DefaultRoot();
     if (Task->Root.IsEmpty() || !Task->Source.Capture())
     { Error=TEXT("The selected staged archive is unavailable."); return false; }
-    {
-        FScopeLock Scope(&OGAndroidDelivery::ClaimLock);
-        if (OGAndroidDelivery::InFlight.Contains(Task->EnvelopeKey))
-        { Error=TEXT("A previous copy is still closing. Try again after it stops."); return false; }
-        OGAndroidDelivery::InFlight.Add(Task->EnvelopeKey);
-        Task->bClaimed=true;
-    }
+    if (!Task->Claim(Error)) return false;
     Worker=Async(EAsyncExecution::ThreadPool,[Task](){ return Task->Prepare(); });
     return true;
 }
@@ -508,5 +532,350 @@ bool FOGAndroidDeliveryCopy::PrepareReceipt(const FOGTrustedOptionalPackageInsta
     // Preserve the copy even if publication has an ambiguous result.
     Data->bKeepCandidate=true;
     return true;
+}
+
+namespace OGAndroidDelivery
+{
+bool BindManagedPak(const FString& Path,FFile& File)
+{
+    if (!Same(FPaths::GetCleanFilename(Path),TEXT("content.pak"))) return false;
+    const FString Folder=FPaths::GetPath(Path);
+    for (const FString& Directory:{FPaths::ProjectSavedDir(),FPaths::ProjectPersistentDownloadDir()})
+    {
+        FString Base=FPaths::ConvertRelativePathToFull(Directory);
+        FPaths::NormalizeDirectoryName(Base);
+        if (Base.IsEmpty() || !Folder.StartsWith(Base+TEXT("/"),ESearchCase::CaseSensitive)) continue;
+        const FString Relative=Folder.Mid(Base.Len()+1);
+        if (!Relative.StartsWith(TEXT("OfflineGameOptionalPackages/Artifacts/"),ESearchCase::CaseSensitive) &&
+            !Relative.StartsWith(TEXT("OfflineGame/Packages/Artifacts/"),ESearchCase::CaseSensitive)) continue;
+        FDirectory Parent;
+        if (!Parent.Bind(Base,Relative,false)) return false;
+        File.Bind(Parent);
+        return Same(File.Logical,Path) && File.Capture();
+    }
+    return false;
+}
+
+struct FRelocation : FManagedTransfer
+{
+    FString ExpectedHash,Base,Relative;
+    bool bReusingTransition=false;
+
+    bool PairCurrent() const
+    {
+        return !Stop && !Candidate.SameObject(Source.Stamp) &&
+            Candidate.Stamp.st_size==Source.Stamp.st_size && Source.Current() && Candidate.Current();
+    }
+
+    bool VerifyPair() const
+    {
+        // Preserve the storage service's byte-for-byte comparison, not just
+        // a digest comparison. Bind the readbacks to open OS file identities
+        // and the exact native receipt hash, both before and after the read.
+        if (!PairCurrent()) return false;
+        const int A=::open(TCHAR_TO_UTF8(*Source.Physical),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        if (A<0) return false;
+        ON_SCOPE_EXIT { ::close(A); };
+        const int B=::open(TCHAR_TO_UTF8(*Candidate.Physical),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        if (B<0) return false;
+        ON_SCOPE_EXIT { ::close(B); };
+        const auto Bound=[&]()
+        {
+            struct stat Left{},Right{};
+            return ::fstat(A,&Left)==0 && ::fstat(B,&Right)==0 && Source.Matches(Left) && Candidate.Matches(Right);
+        };
+        if (!Bound()) return false;
+        auto Context=IPlatformCrypto::Get().CreateContext();
+        if (!Context) return false;
+        auto Sha=Context->CreateSHA256Hasher();
+        if (Sha.Init()!=EPlatformCryptoResult::Success) return false;
+        TArray<uint8> Left,Right;
+        Left.SetNumUninitialized(128*1024);
+        Right.SetNumUninitialized(Left.Num());
+        const auto Read=[&](int File,uint8* Bytes,int32 Count)
+        {
+            int32 Total=0;
+            while (Total<Count)
+            {
+                if (Stop) return false;
+                const auto Taken=::read(File,Bytes+Total,static_cast<size_t>(Count-Total));
+                if (Taken<0 && errno==EINTR) continue;
+                if (Taken<=0) return false;
+                Total+=static_cast<int32>(Taken);
+            }
+            return true;
+        };
+        int64 Remaining=Source.Stamp.st_size;
+        while (Remaining>0)
+        {
+            const int32 Count=static_cast<int32>(FMath::Min<int64>(Remaining,Left.Num()));
+            if (!Read(A,Left.GetData(),Count) || !Read(B,Right.GetData(),Count) ||
+                FMemory::Memcmp(Left.GetData(),Right.GetData(),Count)!=0 ||
+                Sha.Update(MakeArrayView<const uint8>(Left.GetData(),Count))!=EPlatformCryptoResult::Success) return false;
+            Remaining-=Count;
+        }
+        uint8 Digest[32];
+        return !Stop && ::read(A,Left.GetData(),1)==0 && ::read(B,Right.GetData(),1)==0 && Bound() &&
+            Sha.Finalize(MakeArrayView(Digest))==EPlatformCryptoResult::Success &&
+            Same(ExpectedHash,BytesToHex(Digest,UE_ARRAY_COUNT(Digest)).ToLower()) && PairCurrent();
+    }
+
+    bool Prepare()
+    {
+        if (!Source.Verify(ExpectedHash,Stop))
+        { Failure=TEXT("The retained source could not be verified."); return false; }
+        if (!bReusingTransition)
+        {
+            FDirectory Parent;
+            if (Stop || !Parent.Bind(Base,Relative,true) || !CopyFresh(Parent)) return false;
+        }
+        return VerifyPair();
+    }
+};
+}
+
+struct FOGAndroidStorageMove::FState
+{
+    TWeakObjectPtr<UOGGameCoreSubsystem> Owner;
+    IOGWorldStore* Store=nullptr;
+    FOGOptionalPackageHost* Host=nullptr;
+    FOGContentPackageRecord Reviewed,Selected;
+    FOGOptionalPackageStorageReceiptMove Receipt;
+    FString OriginalJson,ApprovedRoot;
+    FName StorageClass;
+    TSharedPtr<OGAndroidDelivery::FRelocation,ESPMode::ThreadSafe> Bytes;
+    TFuture<bool> Worker;
+    FDelegateHandle Background,Deactivate;
+    EPhase Phase=EPhase::Copying;
+    bool bBytesReady=false,bMayHavePublished=false,bCommitted=false;
+};
+
+FOGAndroidStorageMove::FOGAndroidStorageMove() : State(MakeUnique<FState>())
+{
+    State->Bytes=MakeShared<OGAndroidDelivery::FRelocation,ESPMode::ThreadSafe>();
+    State->Background=FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddRaw(this,&FOGAndroidStorageMove::Cancel);
+    State->Deactivate=FCoreDelegates::ApplicationWillDeactivateDelegate.AddRaw(this,&FOGAndroidStorageMove::Cancel);
+}
+
+FOGAndroidStorageMove::~FOGAndroidStorageMove()
+{
+    FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(State->Background);
+    FCoreDelegates::ApplicationWillDeactivateDelegate.Remove(State->Deactivate);
+    Cancel();
+}
+
+FOGAndroidStorageMove::EPhase FOGAndroidStorageMove::Phase() const { return State->Phase; }
+
+void FOGAndroidStorageMove::Cancel()
+{
+    State->Bytes->Stop=true;
+    if (Phase()==EPhase::Retiring || Phase()==EPhase::Copying)
+        State->Phase=State->bCommitted?EPhase::Deferred:
+            State->bMayHavePublished?EPhase::Unconfirmed:EPhase::Cancelled;
+}
+
+FOGAndroidStorageMove* FOGAndroidStorageMove::Current()
+{ return IsInGameThread()?OGAndroidDelivery::Moving:nullptr; }
+
+TSharedPtr<FOGAndroidStorageMove> FOGAndroidStorageMove::Start(UOGGameCoreSubsystem& Core,
+    const FOGContentPackageRecord& Reviewed,FString& Error)
+{
+    check(IsInGameThread());
+    Error.Reset();
+    if (Current() || !Core.IsCoreReady() || !Core.GetWorldStore() || !Core.GetOptionalPackageHost() ||
+        !Reviewed.PackageId.IsValid() || Reviewed.bActivated || !Reviewed.bInstalled || !Reviewed.bValidated ||
+        Reviewed.DownloadState!=TEXT("installed") || Reviewed.Version<1)
+    { Error=TEXT("Choose an inactive, installed revision for storage management."); return {}; }
+    TSharedPtr<FOGAndroidStorageMove> Review=MakeShareable(new FOGAndroidStorageMove());
+    auto& S=*Review->State;
+    auto& Transfer=*S.Bytes;
+    S.Owner=&Core;
+    S.Store=Core.GetWorldStore();
+    S.Host=Core.GetOptionalPackageHost();
+    S.Reviewed=Reviewed;
+    FString Other,OtherRoot;
+    if (!Review->MatchLive(Core,Error) ||
+        !ReadAuthority(*S.Store,S.Reviewed,S.OriginalJson,Other,OtherRoot,Error) ||
+        !OGAndroidDelivery::BindManagedPak(Reviewed.InstallUri,Transfer.Source))
+    { if (Error.IsEmpty()) Error=TEXT("The native storage source could not be verified."); return {}; }
+    Transfer.ExpectedHash=Reviewed.ContentHash.Mid(7).ToLower();
+    const bool bExternal=Reviewed.StorageClass!=FName(TEXT("managed_external"));
+    S.StorageClass=bExternal?TEXT("managed_external"):TEXT("local_hot");
+    Transfer.Base=FPaths::ConvertRelativePathToFull(bExternal?FPaths::ProjectPersistentDownloadDir():FPaths::ProjectSavedDir());
+    FPaths::NormalizeDirectoryName(Transfer.Base);
+    S.ApprovedRoot=FPaths::Combine(Transfer.Base,TEXT("OfflineGame"),TEXT("Packages"));
+    const FString Key=Reviewed.PackageId.ToString()+TEXT("|")+FString::FromInt(Reviewed.Version)+TEXT("|")+Reviewed.ContentHash;
+    Transfer.Relative=FPaths::Combine(TEXT("OfflineGame"),TEXT("Packages"),TEXT("Artifacts"),FMD5::HashAnsiString(*Key));
+    const FString Parent=FPaths::Combine(Transfer.Base,Transfer.Relative);
+    if (!Other.IsEmpty() && (OGAndroidDelivery::Same(OtherRoot,Parent) ||
+        (OGAndroidDelivery::Same(FPaths::GetPath(OtherRoot),Parent) &&
+         OGAndroidDelivery::Slot(FPaths::GetCleanFilename(OtherRoot)))) &&
+        OGAndroidDelivery::Same(Other,FPaths::Combine(OtherRoot,TEXT("content.pak"))) &&
+        IFileManager::Get().FileExists(*Other))
+    {
+        if (!FOGLocallyInstalledPackageProvider::IsInterruptedMoveTarget(Reviewed,Other,OtherRoot) ||
+            !OGAndroidDelivery::BindManagedPak(Other,Transfer.Candidate))
+        { Error=TEXT("The interrupted storage selection needs review. Both copies were kept."); return {}; }
+        Transfer.bReusingTransition=true;
+    }
+    if (!OGAndroidDelivery::Key(TEXT("noworld.storage/1|")+Key,Transfer.EnvelopeKey) || !Transfer.Claim(Error))
+    { if (Error.IsEmpty()) Error=TEXT("This storage operation is unavailable."); return {}; }
+    return Review;
+}
+
+bool FOGAndroidStorageMove::MatchLive(UOGGameCoreSubsystem& Core,FString& Error) const
+{
+    const auto& S=*State;
+    const auto& Expected=S.bCommitted?S.Selected:S.Reviewed;
+    bool bFound=false;
+    FOGContentPackageRecord Record;
+    if (S.Bytes->Stop || S.Owner.Get()!=&Core || !Core.IsCoreReady() || Core.GetWorldStore()!=S.Store ||
+        Core.GetOptionalPackageHost()!=S.Host || !S.Store->IsOpen() || S.Store->IsWriteTransactionActive() ||
+        !S.Store->TryReadContentPackageRecord(Expected.PackageId,bFound,Record,Error) || !bFound ||
+        !Matches(Expected,Record) || !FOGWorldRegionManifest::IsPlayerVisible(Record,*S.Store,S.Host,Core.GetCanonicalWorldTick()))
+    { if (Error.IsEmpty()) Error=TEXT("This content or its World changed during the storage review."); return false; }
+    return true;
+}
+
+bool FOGAndroidStorageMove::FilesCurrent() const
+{
+    return Current()==this && State->bBytesReady &&
+        (Phase()==EPhase::Copying || Phase()==EPhase::Retiring) && State->Bytes->PairCurrent();
+}
+
+bool FOGAndroidStorageMove::ReadDigest(const FOGContentPackageRecord& Record,const FString& Filename,
+    FString& Hash,FString& Error) const
+{
+    const auto& Transfer=*State->Bytes;
+    if (!FilesCurrent() || !Matches(Record,State->bCommitted?State->Selected:State->Reviewed) ||
+        (!OGAndroidDelivery::Same(Filename,Transfer.Source.Logical) &&
+         !OGAndroidDelivery::Same(Filename,Transfer.Candidate.Logical)))
+    { Error=TEXT("This file is not the measured storage selection."); return false; }
+    Hash=Transfer.ExpectedHash;
+    return true;
+}
+
+bool FOGAndroidStorageMove::SelectRoot(const FOGContentPackageRecord& Record,FName StorageClass,
+    FString& ArtifactRoot,FString& Error) const
+{
+    const auto& Transfer=*State->Bytes;
+    const FString Slot=FPaths::GetPath(Transfer.Candidate.Logical);
+    if (!FilesCurrent() || State->bCommitted || Phase()!=EPhase::Copying ||
+        !Matches(Record,State->Reviewed) || StorageClass!=State->StorageClass ||
+        !OGAndroidDelivery::Same(ArtifactRoot,FPaths::Combine(Transfer.Base,Transfer.Relative)) ||
+        (!(Transfer.bReusingTransition && OGAndroidDelivery::Same(Slot,ArtifactRoot)) &&
+         !(OGAndroidDelivery::Same(FPaths::GetPath(Slot),ArtifactRoot) &&
+           OGAndroidDelivery::Slot(FPaths::GetCleanFilename(Slot)))))
+    { Error=TEXT("The managed storage destination changed."); return false; }
+    ArtifactRoot=Slot;
+    return true;
+}
+
+bool FOGAndroidStorageMove::MatchCopy(const FOGContentPackageRecord& Record,const FString& Destination,
+    FName StorageClass,bool bReusingTransition,FString& Error) const
+{
+    const auto& Transfer=*State->Bytes;
+    if (!FilesCurrent() || State->bCommitted || Phase()!=EPhase::Copying ||
+        !Matches(Record,State->Reviewed) || StorageClass!=State->StorageClass ||
+        !OGAndroidDelivery::Same(Transfer.Candidate.Logical,Destination) ||
+        Transfer.bReusingTransition!=bReusingTransition || (!bReusingTransition && !Transfer.bOwnsCandidate))
+    { Error=TEXT("Move authorization no longer covers the selected copy."); return false; }
+    return true;
+}
+
+bool FOGAndroidStorageMove::BeforePublish(const FOGOptionalPackageStorageReceiptMove& Receipt,FString& Error)
+{
+    if (!FilesCurrent() || State->bMayHavePublished || State->bCommitted || Phase()!=EPhase::Copying ||
+        !OGAndroidDelivery::Same(Receipt.OriginalJson,State->OriginalJson) || Receipt.ReceiptFilename.IsEmpty() ||
+        Receipt.DestinationJson.IsEmpty() || Receipt.TransitionJson.IsEmpty())
+    { Error=TEXT("The authorized installation changed before publication."); return false; }
+    State->Receipt=Receipt;
+    State->bMayHavePublished=true;
+    // Publication failure may be ambiguous. This is no longer scratch.
+    State->Bytes->bKeepCandidate=true;
+    return true;
+}
+
+void FOGAndroidStorageMove::Committed(const FOGContentPackageRecord& Selected)
+{
+    State->Selected=Selected;
+    State->bCommitted=true;
+    if (State->Bytes->Stop) State->Phase=EPhase::Deferred;
+}
+
+FOGAndroidStorageMove::EPhase FOGAndroidStorageMove::Pump(UOGGameCoreSubsystem& Core,FString& Error)
+{
+    check(IsInGameThread());
+    auto& S=*State;
+    const auto Transfer=S.Bytes;
+    Error.Reset();
+    if (Current() || (Phase()!=EPhase::Copying && Phase()!=EPhase::Retiring)) return Phase();
+    const auto Pressure=FOGPhoneWorkPressure::Current();
+    if (Pressure.bHold || Pressure.WorkBytes<256*1024)
+    {
+        if (!S.Worker.IsValid() && !S.bCommitted) return Phase();
+        Error=TEXT("Storage work stopped while the device needs to recover.");
+        Cancel();
+        return Phase();
+    }
+    if (!S.Worker.IsValid())
+    {
+        if (S.bCommitted || !MatchLive(Core,Error)) { Cancel(); return Phase(); }
+        S.Worker=Async(EAsyncExecution::ThreadPool,[Transfer](){ return Transfer->Prepare(); });
+        return Phase();
+    }
+    if (!S.Worker.IsReady()) return Phase();
+    S.bBytesReady=S.Worker.Get();
+    S.Worker=TFuture<bool>();
+    if (!S.bBytesReady || !Transfer->PairCurrent() || !MatchLive(Core,Error))
+    {
+        if (Error.IsEmpty()) Error=Transfer->Failure.IsEmpty()?
+            TEXT("The storage copies could not be independently verified."):Transfer->Failure;
+        Cancel();
+        return Phase();
+    }
+    if (!S.bCommitted)
+    {
+        FString Raw,Other,OtherRoot,NewUri;
+        if (!ReadAuthority(*S.Store,S.Reviewed,Raw,Other,OtherRoot,Error) ||
+            !OGAndroidDelivery::Same(S.OriginalJson,Raw))
+        {
+            if (Error.IsEmpty()) Error=TEXT("The installation receipt changed. Review this revision again.");
+            Cancel();
+            return Phase();
+        }
+        bool bOk=false;
+        {
+            TGuardValue<FOGAndroidStorageMove*> Scope(OGAndroidDelivery::Moving,this);
+            bOk=Core.MoveInstalledPackageStorage(S.Reviewed.PackageId,S.ApprovedRoot,S.StorageClass,NewUri,Error);
+        }
+        S.bBytesReady=false;
+        if (!bOk || !S.bCommitted || Transfer->Stop || !OGAndroidDelivery::Same(NewUri,Transfer->Candidate.Logical))
+        { Cancel(); return Phase(); }
+        // A successful transaction does not carry the earlier readback into
+        // deletion. Reopen, compare and hash both copies after finalization.
+        S.Phase=EPhase::Retiring;
+        S.Worker=Async(EAsyncExecution::ThreadPool,[Transfer](){ return Transfer->VerifyPair(); });
+        return Phase();
+    }
+
+    TGuardValue<FOGAndroidStorageMove*> Scope(OGAndroidDelivery::Moving,this);
+    if (Phase()!=EPhase::Retiring || !FOGLocallyInstalledPackageProvider::VerifyStorageRetirement(
+            *S.Store,S.Selected,Transfer->Source.Logical,FString(),&S.Receipt,Error) ||
+        !MatchLive(Core,Error) || !FilesCurrent())
+    { Cancel(); return Phase(); }
+
+    // Only the exact previously selected leaf is eligible. Keep the parent
+    // directory, any neighboring history and either copy on uncertainty.
+    const FString Directory=FPaths::GetPath(Transfer->Source.Physical);
+    const int Parent=::open(TCHAR_TO_UTF8(*Directory),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if (Parent<0) { Cancel(); return Phase(); }
+    ON_SCOPE_EXIT { ::close(Parent); };
+    struct stat Stamp{};
+    if (::fstatat(Parent,"content.pak",&Stamp,AT_SYMLINK_NOFOLLOW)!=0 || !Transfer->Source.Matches(Stamp) ||
+        !FilesCurrent() || ::unlinkat(Parent,"content.pak",0)!=0)
+    { Cancel(); return Phase(); }
+    S.Phase=EPhase::Complete;
+    return Phase();
 }
 #endif

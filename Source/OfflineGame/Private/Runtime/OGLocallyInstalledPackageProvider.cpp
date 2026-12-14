@@ -1,5 +1,6 @@
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Runtime/OGAndroidDeliveryCopy.h"
+#include "Runtime/OGAndroidStorageMove.h"
 #include "UObject/UObjectGlobals.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
@@ -1040,6 +1041,19 @@ bool FOGLocallyInstalledPackageProvider::Resolve(const FOGContentPackageRecord& 
         FString::FromInt(Package.Version) + TEXT("|") + Package.ContentHash + TEXT("|") + Json;
     return true;
 }
+bool FOGLocallyInstalledPackageProvider::HashSelectedStorage(const FOGContentPackageRecord& Record,
+    const FString& Filename,FString& Hash,FString& Error)
+{
+#if PLATFORM_ANDROID
+    // This scope exists only during the foreground storage publication
+    // or its independent, post-commit retirement. Never fall back on a
+    // stale operation and never expose its result to a general hash call.
+    if (const auto* Move=FOGAndroidStorageMove::Current())
+        return Move->ReadDigest(Record,Filename,Hash,Error);
+#endif
+    return HashFileSha256(Filename,Hash,Error);
+}
+
 bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& Package,
     FOGOptionalPackageContainer& Container, FString& Error)
 {
@@ -1051,7 +1065,7 @@ bool FOGLocallyInstalledPackageProvider::Verify(const FOGContentPackageRecord& P
     if (HasIoStoreCompanion(Container.Filename))
     { Error = TEXT("IoStore companions are unsupported by the optional pak host."); return false; }
     FString Hash;
-    if (!HashFileSha256(Container.Filename, Hash, Error)) return false;
+    if (!HashSelectedStorage(Package,Container.Filename,Hash,Error)) return false;
     if (Package.ContentHash != TEXT("sha256:") + Hash)
     { Error = TEXT("Optional artifact bytes no longer match the trusted installation SHA256."); return false; }
     TRefCountPtr<FPakFile> Pak = new FPakFile(&FPlatformFileManager::Get().GetPlatformFile(), *Container.Filename, false);
@@ -1933,6 +1947,30 @@ bool FOGLocallyInstalledPackageProvider::InstallVerifiedPak(IOGWorldStore& Store
     return true;
 }
 
+#if PLATFORM_ANDROID
+bool FOGAndroidStorageMove::ReadAuthority(IOGWorldStore& Store,const FOGContentPackageRecord& Record,
+    FString& Raw,FString& Other,FString& OtherRoot,FString& Error)
+{
+    TSharedPtr<FJsonObject> Source;
+    FString Stable;
+    Other.Reset();
+    OtherRoot.Reset();
+    if (!IsInGameThread() || Store.IsWriteTransactionActive() ||
+        !ReadReceipt(FOGLocallyInstalledPackageProvider::DefaultRoot(),Record,Source,Stable,Error,&Raw) ||
+        !Source->GetStringField(TEXT("path")).Equals(Record.InstallUri,ESearchCase::CaseSensitive) ||
+        !VerifyTrustedDependencies(Store,Record,Error)) return false;
+    TSharedPtr<FJsonObject> Snapshot;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Raw),Snapshot) || !Snapshot) return false;
+    if (Snapshot->HasField(TEXT("move_previous_path")))
+    {
+        const bool bPublished=Snapshot->GetStringField(TEXT("path")).Equals(Record.InstallUri,ESearchCase::CaseSensitive);
+        Other=Snapshot->GetStringField(bPublished?TEXT("move_previous_path"):TEXT("path"));
+        OtherRoot=Snapshot->GetStringField(bPublished?TEXT("move_previous_root"):TEXT("managed_root"));
+    }
+    return true;
+}
+#endif
+
 bool FOGLocallyInstalledPackageProvider::CheckStorageMovePaths(const FOGContentPackageRecord& Package,
     const FString& Destination,const FString& DestinationRoot,FString& Error)
 {
@@ -2009,7 +2047,7 @@ bool FOGLocallyInstalledPackageProvider::VerifyStorageRetirement(IOGWorldStore& 
         { Error=TEXT("The alternate path is retained by an existing installation receipt."); return false; }
     }
     FString Hash;
-    if (!HashFileSha256(Old,Hash,Error) || !Selected.ContentHash.Equals(TEXT("sha256:")+Hash,ESearchCase::CaseSensitive) ||
+    if (!HashSelectedStorage(Selected,Old,Hash,Error) || !Selected.ContentHash.Equals(TEXT("sha256:")+Hash,ESearchCase::CaseSensitive) ||
         !SafePath(Old,ManagedRoot,Error) || IsMountedNativePakPath(Old))
     { if (Error.IsEmpty()) Error=TEXT("The old storage copy changed; it was not removed."); return false; }
     return true;
@@ -2036,8 +2074,8 @@ bool FOGLocallyInstalledPackageProvider::PrepareStorageMove(const FOGContentPack
             { Error = TEXT("Unmount optional pak content before moving its trusted storage."); return false; }
     }
     FString Hash;
-    if (!HashFileSha256(Package.InstallUri, Hash, Error) || Package.ContentHash != TEXT("sha256:") + Hash ||
-        !HashFileSha256(Destination, Hash, Error) || Package.ContentHash != TEXT("sha256:") + Hash)
+    if (!HashSelectedStorage(Package,Package.InstallUri,Hash,Error) || Package.ContentHash != TEXT("sha256:") + Hash ||
+        !HashSelectedStorage(Package,Destination,Hash,Error) || Package.ContentHash != TEXT("sha256:") + Hash)
     { if (Error.IsEmpty()) Error = TEXT("Package move bytes do not match native installation provenance."); return false; }
     const FString OriginalRoot=Receipt->GetStringField(TEXT("managed_root"));
     Receipt->SetStringField(TEXT("path"), Normalize(Destination));

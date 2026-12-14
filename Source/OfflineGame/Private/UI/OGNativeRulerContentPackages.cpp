@@ -17,6 +17,7 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Runtime/OGAndroidBackupDocumentBridge.h"
+#include "Runtime/OGAndroidStorageMove.h"
 #include "Runtime/OGAuthenticatedPackageDelivery.h"
 #include "Runtime/OGDeliveryApplicationReview.h"
 #include "Runtime/OGSignedDeliverySet.h"
@@ -243,6 +244,10 @@ void UOGGate12NativeRulerWidget::HandleExternalContentSource(const FText& Source
 
 void UOGGate12NativeRulerWidget::ClearContentPackageReview()
 {
+#if PLATFORM_ANDROID
+    if (ContentMove) ContentMove->Cancel();
+#endif
+    ContentMove.Reset();
     ContentDeliveryDiscardToken.Invalidate();
     ClearExternalContentReview(); RetainedContentReviewToken.Invalidate();
     ContentDisableReview=FOGNativeContentDisableReview();
@@ -255,6 +260,14 @@ void UOGGate12NativeRulerWidget::SuspendContentDeliveryReview()
     if (ContentRepair) ClearExternalContentReview();
     ContentStorage.Reset();
 #if PLATFORM_ANDROID
+    if (ContentMove)
+    {
+        ContentMove->Cancel();
+        ContentPackageFeedback=ContentMove->Phase()==FOGAndroidStorageMove::EPhase::Cancelled?
+            TEXT("Storage move stopped. The previous location was kept."):
+            TEXT("Storage review stopped after publication began. Keep both copies until the selection is checked.");
+        ContentMove.Reset();
+    }
     // Drop the authorization context even when a synchronous callback
     // briefly retains the review. No worker owns a widget or WorldStore.
     if (ContentDeliveryApplication) ContentDeliveryApplication->Dismiss();
@@ -405,6 +418,18 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
     LastContentLibraryWidth=Width;
     const bool bTwoColumns=Width>=900.f;
     if (!ContentPackageFeedback.IsEmpty()) AddMessage(Rows,ContentPackageFeedback,17,ContentGold);
+#if PLATFORM_ANDROID
+    if (ContentMove)
+    {
+        const bool bRetiring=ContentMove->Phase()==FOGAndroidStorageMove::EPhase::Retiring;
+        AddMessage(Rows,bRetiring?
+            TEXT("The new location is selected. Checking both files again before retiring the old copy."):
+            TEXT("Preparing the move as the device allows. The old file stays in place during copying and verification."),
+            18,ContentMuted);
+        AddAction(Rows,bRetiring?TEXT("KEEP BOTH COPIES"):TEXT("STOP MOVE"),TEXT("package/cancel"));
+        return;
+    }
+#endif
     if (ContentDisableReview.IsSet())
     {
         const auto* Target=ContentLibrary.Find(ContentDisableReview.Target);
@@ -864,7 +889,50 @@ void UOGGate12NativeRulerWidget::RebuildContentPackageRows()
 
 void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
 {
+    const auto FocusAction=[this]()
+    {
+        if (ContentPackageFocusAction.IsEmpty() || !WidgetTree) return;
+        const FString Requested=MoveTemp(ContentPackageFocusAction);
+        WidgetTree->ForEachWidget([&](UWidget* Widget)
+        {
+            if (auto* Button=Cast<UOGGate12RulerActionButton>(Widget); Button && Button->ActionId==Requested)
+            {
+                if (auto* Player=GetOwningPlayer()) Button->SetUserFocus(Player);
+                else Button->SetKeyboardFocus();
+            }
+        });
+    };
 #if PLATFORM_ANDROID
+    if (const auto Move=ContentMove)
+    {
+        if (bContentPackageCommandInFlight) return;
+        auto* Instance=GetGameInstance();
+        auto* Session=Instance?Instance->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+        auto* Core=Instance?Instance->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        if (!Session || !Core || !Session->IsBoundToStoredRuler() || Session->BoundRulerId!=ContentPackageRulerId ||
+            Session->CurrentDestination!=EOGRulerPrimaryDestination::Records || RecordsSection!=4)
+        { SuspendContentDeliveryReview(); return; }
+        TGuardValue<bool> InFlight(bContentPackageCommandInFlight,true);
+        using EPhase=FOGAndroidStorageMove::EPhase;
+        FString Error;
+        const auto Before=Move->Phase();
+        const auto Phase=Move->Pump(*Core,Error);
+        if (Move!=ContentMove) return;
+        if (Phase==EPhase::Copying || Phase==EPhase::Retiring)
+        {
+            if (Before!=Phase) RebuildContentPackageRows();
+            FocusAction();
+            return;
+        }
+        ContentMove.Reset();
+        ContentStorage.Reset();
+        ContentPackageFeedback=Phase==EPhase::Complete?TEXT("Content moved. The new copy was verified."):
+            Phase==EPhase::Deferred?TEXT("The new location was selected. Old-file cleanup is incomplete. Keep both copies."):
+            Phase==EPhase::Unconfirmed?TEXT("The storage selection could not be confirmed. Keep both copies."):
+            TEXT("Storage move stopped. Check the original file and available space before trying again.");
+        RefreshContentPackages();
+        return;
+    }
     const auto Application=ContentDeliveryApplication;
     if ((Application && Application->Suspended()) || (ContentRepair && ContentRepair->Suspended())) return;
     if (ContentStorage && ContentStorage->Pump(!PendingContentTransferPath.IsEmpty() ||
@@ -1111,15 +1179,7 @@ void UOGGate12NativeRulerWidget::RestoreContentPackageFocus()
         (ContentPackageFocusAction==TEXT("package/delivery/use") ||
          ContentPackageFocusAction==TEXT("package/delivery/confirm"))) return;
 #endif
-    const FString Requested=MoveTemp(ContentPackageFocusAction);
-    WidgetTree->ForEachWidget([&](UWidget* Widget)
-    {
-        if (auto* Button=Cast<UOGGate12RulerActionButton>(Widget); Button && Button->ActionId==Requested)
-        {
-            if (auto* Player=GetOwningPlayer()) Button->SetUserFocus(Player);
-            else Button->SetKeyboardFocus();
-        }
-    });
+    FocusAction();
 }
 
 void UOGGate12NativeRulerWidget::HandleContentPackageReleaseEvents(const TArray<FOGWorldEvent>& Events)
@@ -1135,6 +1195,20 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     if (bContentPackageCommandInFlight || RecordsSection!=4 ||
         Session.CurrentDestination!=EOGRulerPrimaryDestination::Records ||
         !Session.IsBoundToStoredRuler() || Session.BoundRulerId!=ContentPackageRulerId) return;
+#if PLATFORM_ANDROID
+    if (ContentMove)
+    {
+        if (Action!=TEXT("package/cancel")) return;
+        ContentMove->Cancel();
+        ContentPackageFeedback=ContentMove->Phase()==FOGAndroidStorageMove::EPhase::Cancelled?
+            TEXT("Move stopped. The original location was kept."):
+            TEXT("Cleanup stopped. Both files were kept. Check the selected location.");
+        ContentMove.Reset();
+        ContentStorage.Reset();
+        RefreshContentPackages();
+        return;
+    }
+#endif
     if (Action==TEXT("package/cancel"))
     {
         ContentPackageFocusAction=RetainedContentTarget.IsValid()?TEXT("package/retained/")+RetainedContentTarget.ToString():
@@ -1575,6 +1649,20 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
     }
     else if (Verb==TEXT("move") && !Current.bActivated)
     {
+#if PLATFORM_ANDROID
+        if (!PendingContentTransferPath.IsEmpty() || DeliveryTransferPending() ||
+            !ContentDeliveryStage.IsEmpty() || (ContentDeliveryApplication && ContentDeliveryApplication->PreparingInstall()))
+        { ContentPackageFeedback=TEXT("Finish the current delivery before moving content."); RebuildContentPackageRows(); return; }
+        ContentStorage.Reset();
+        ContentMove=FOGAndroidStorageMove::Start(*Core,Current,Error);
+        if (ContentMove)
+        {
+            ContentPackageFeedback.Reset();
+            ContentPackageFocusAction=TEXT("package/cancel");
+            RebuildContentPackageRows();
+            return;
+        }
+#else
         const bool bManaged=Current.StorageClass!=FName(TEXT("managed_external"));
         const FString Root=FPaths::Combine(bManaged?FPaths::ProjectPersistentDownloadDir():FPaths::ProjectSavedDir(),
             TEXT("OfflineGame"),TEXT("Packages"));
@@ -1596,6 +1684,7 @@ void UOGGate12NativeRulerWidget::HandleContentPackageAction(const FString& Actio
                 TEXT("The storage selection changed but couldn’t be confirmed. Keep both copies and recheck this content.");
             RefreshContentPackages(); return;
         }
+#endif
     }
 #if PLATFORM_ANDROID
     else if (Verb==TEXT("archive") && !Current.bActivated)

@@ -39,6 +39,7 @@
 #include "World/OGOwnedEquipmentService.h"
 #include "Runtime/OGLocallyInstalledPackageProvider.h"
 #include "Runtime/OGAuthenticatedPackageDelivery.h"
+#include "Runtime/OGAndroidStorageMove.h"
 #include "Runtime/OGPackageManagerService.h"
 #include "World/OGWorldRegionManifest.h"
 #include "Combat/OGNativeCombatMechanism.h"
@@ -653,6 +654,11 @@ bool UOGGameCoreSubsystem::MoveInstalledPackageStorage(const FOGContentId& Id,co
     FName DestinationStorageClass,FString& NewUri,FString& Error)
 {
     NewUri.Reset(); Error.Reset();
+#if PLATFORM_ANDROID
+    auto* const Move=FOGAndroidStorageMove::Current();
+    if (!Move)
+    { Error=TEXT("Review the storage move before moving this content."); return false; }
+#endif
     if (!IsInGameThread() || !bCoreReady || bReleasingCanonicalRuntime || !WorldStore ||
         !WorldStore->IsOpen() || !OptionalPackageHost)
     { Error=TEXT("Package storage changes require the ready canonical content host."); return false; }
@@ -670,7 +676,10 @@ bool UOGGameCoreSubsystem::MoveInstalledPackageStorage(const FOGContentId& Id,co
     // Installers intentionally use content.pak for every artifact. Allocate a
     // package/revision-specific directory so independent artifacts cannot collide.
     const FString ArtifactKey=Id.ToString()+TEXT("|")+FString::FromInt(Record.Version)+TEXT("|")+Record.ContentHash;
-    const FString ArtifactRoot=FPaths::Combine(ApprovedRoot,TEXT("Artifacts"),FMD5::HashAnsiString(*ArtifactKey));
+    FString ArtifactRoot=FPaths::Combine(ApprovedRoot,TEXT("Artifacts"),FMD5::HashAnsiString(*ArtifactKey));
+#if PLATFORM_ANDROID
+    if (!Move->SelectRoot(Record,DestinationStorageClass,ArtifactRoot,Error)) return false;
+#endif
     return FOGPackageManagerService(*WorldStore).MovePackageStorage(Id,ArtifactRoot,DestinationStorageClass,NewUri,Error,&Record);
 }
 
