@@ -1,4 +1,5 @@
 #include "World/OGDispatchAuthored.h"
+#include "OGDispatchJourney.h"
 
 #include "Dom/JsonObject.h"
 #include "Progression/OGCharacterProgressionService.h"
@@ -374,6 +375,8 @@ bool OGDispatchAuthored::Prepare(IOGWorldStore& Store,const UOGGatheringDispatch
         Stages.Add(MakeShared<FJsonValueObject>(Row));
     }
     Plan->SetArrayField(TEXT("mission_stages"),Stages);
+    if (const auto* Journey=Cast<UOGDispatchJourneyDefinition>(&D))
+        if (!FOGDispatchJourney::Quote(Store,*Journey,Quote,Tick,Plan,Error)) return false;
     Quote.AuthoredPlanJson=WriteDispatchObject(Plan);
 
     for (const auto& Objective:D.Objectives)
@@ -486,6 +489,7 @@ bool OGDispatchAuthored::BindMissionEvidence(IOGWorldStore& Store,const FOGDispa
     }
     if (Aborted!=HasAbortReceipt || Verified->Values.Num()!=(*Saved)->Values.Num())
         return DispatchError(Error,TEXT("The mission contains an unissued outcome or an unproven return."));
+    if (Plan.HasField(TEXT("journey_v1")) && !FOGDispatchJourney::VerifyMilestones(Store,Order,Verified,Tick,Error)) return false;
     // The entity retains a lookup index; only the committed journal payload may
     // satisfy the next stage's fact predicate or a final objective.
     Mission->SetObjectField(TEXT("stage_outcomes"),Verified);

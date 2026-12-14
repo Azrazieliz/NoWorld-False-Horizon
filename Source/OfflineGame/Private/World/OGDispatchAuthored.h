@@ -30,7 +30,7 @@ bool BuildContext(IOGWorldStore& Store,const FOGEntityId& Issuer,const FOGEntity
     const FOGEntityId& Origin,const FOGEntityId& Target,const TArray<FOGEntityId>& Participants,
     int64 Tick,FOGStrategicRuleContext& Context,FString& Error);
 bool ReadIssuance(IOGWorldStore& Store,const FOGDispatchRecord& Order,
-    FOGWorldDirectorScheduleRecord& Schedule,FString& Error);
+    FOGWorldDirectorScheduleRecord& Schedule,FString& Error,FOGWorldEvent* Issuance=nullptr);
 bool ReadRecall(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGEntityId& ScheduleId,
     int64 Tick,FOGWorldEvent& Recall,int64& ReviewedRevision,FString& Error);
 bool SettleRecall(IOGWorldStore& Store,const FOGDispatchRecord& Order,const FOGDispatchResolutionContext& Policy,

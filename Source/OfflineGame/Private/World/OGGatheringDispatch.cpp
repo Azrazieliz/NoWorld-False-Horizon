@@ -1,4 +1,5 @@
 #include "World/OGGatheringDispatch.h"
+#include "OGDispatchJourney.h"
 #include "World/OGProjectService.h"
 
 #include "Dom/JsonObject.h"
@@ -445,9 +446,9 @@ bool RegisterOrder(IOGWorldStore& Store, FOGCanonicalClockRuntime& Clock, const 
 }
 
 bool OGDispatchAuthored::ReadIssuance(IOGWorldStore& Store,const FOGDispatchRecord& Order,
-    FOGWorldDirectorScheduleRecord& Schedule,FString& Error)
+    FOGWorldDirectorScheduleRecord& Schedule,FString& Error,FOGWorldEvent* Issuance)
 {
-    if (!FindIssuedDeadline(Store,Order,Schedule,Error)) return false;
+    if (!FindIssuedDeadline(Store,Order,Schedule,Error,Issuance)) return false;
     if (Schedule.ScheduleId.IsValid()) return true;
     Error=TEXT("This order does not have a matching launch and deadline.");
     return false;
@@ -516,7 +517,7 @@ bool FOGGatheringDispatch::ReadAssignedParticipants(IOGWorldStore& Store,TSet<FO
 }
 
 bool FOGGatheringDispatch::ReadAssignedExceptProject(IOGWorldStore& Store,const FOGEntityId& CurrentProject,
-    TSet<FOGEntityId>& Out,FString& Error)
+    TSet<FOGEntityId>& Out,FString& Error,const FOGEntityId& CurrentDispatch)
 {
     Out.Reset();
     TSet<FOGEntityId> Assigned;
@@ -533,6 +534,7 @@ bool FOGGatheringDispatch::ReadAssignedExceptProject(IOGWorldStore& Store,const 
             if (!Store.TryReadDispatch(Id,Found,Order,Error)) return false;
             if (!Found || Order.DispatchId!=Id)
             { Error=TEXT("A reserved Dispatch does not match its stored order."); return false; }
+            if (Id==CurrentDispatch && Order.Status==EOGDispatchStatus::Active) continue;
             bool Reserves=false;
             if (!FOGDispatchService::ReadOrderReservation(Store,Order,Reserves,Error)) return false;
             if (!Reserves) continue;
@@ -839,6 +841,13 @@ bool FOGGatheringDispatch::SelectParty(const UOGGatheringDispatchDefinition& Def
     {
         const auto& Participant=Member.EntityId;
         if (Member.bAssigned || Member.bLocked || Participant==ExcludedParticipant) continue;
+        if (Definition.IsA<UOGDispatchJourneyDefinition>())
+        {
+            bool Here=false; FOGWorldPresenceRecord Presence;
+            if (!Store.TryReadWorldPresence(Participant,Here,Presence,Error)) return false;
+            if (!Here || Presence.EntityId!=Participant || Presence.LocationId!=Definition.LocationId ||
+                Presence.UpdatedWorldTick<0 || Presence.UpdatedWorldTick>Tick) continue;
+        }
         bool Committed=false;
         if (!FOGProjectService::IsAssigneeCommitted(Store, Participant, Tick,
             Tick + Definition.DurationTicks + Definition.ParticipantRecoveryWorldTicks, {}, Committed, Error)) return false;
@@ -963,6 +972,7 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     Receipt->SetStringField(TEXT("dispatch_id"),DispatchId.ToString());
     Receipt->SetStringField(TEXT("deadline_schedule_id"),Deadline.ScheduleId.ToString());
     Receipt->SetStringField(TEXT("confirmation_token"),Fresh.Token);
+    if (Fresh.bHasJourney) Receipt->SetStringField(TEXT("journey_contract"),Fresh.AuthoredPlanJson);
     if (!bGathering)
     {
         TArray<FOGEntityId> BeforeLaunch;
@@ -980,6 +990,7 @@ bool FOGGatheringDispatch::Start(const FOGGatheringDispatchQuote& Quote,const FO
     // A visible, reserved Dispatch must also be runnable in this session.
     // The canonical clock publishes its registry with the originating World write.
     if (!Store.AppendWorldEvent(Event,Error) ||
+        (Fresh.bHasJourney && !FOGDispatchJourney::Depart(Store,DispatchId,Request,Tick,Error)) ||
         !(bNestedExecution ?
             Clock.CommitNestedTransactionWithDueActions({Deadline.ScheduleId},ResolverKey,Fresh.RulerId,Error) :
             Clock.CommitTransactionWithDueActions({Deadline.ScheduleId},ResolverKey,Fresh.RulerId,Error)))
@@ -1141,7 +1152,8 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
     const auto Resolver=[&](const FOGDispatchResolutionContext& Context,FOGDispatchResolutionResult& Result,FString& Failure)
     {
         if (RecallEvent.EventId.IsValid())
-            return OGDispatchAuthored::SettleRecall(Store,Order,Context,RecallEvent,bOffline,Result,Failure);
+            return OGDispatchAuthored::SettleRecall(Store,Order,Context,RecallEvent,bOffline,Result,Failure) &&
+                FOGDispatchJourney::Close(Store,Order,Tick,true,Result,Failure);
         if (!bGathering)
         {
             bool Access=false;
@@ -1149,7 +1161,8 @@ bool FOGGatheringDispatch::Resolve(IOGWorldStore& Store,const FOGWorldDirectorSc
             if (!OGDispatchAuthored::ReadAuthority(Store,Order,Plan.Territory,Plan.Origin,Tick,
                 Access,Unavailable,Failure)) return false;
             return OGDispatchAuthored::Evaluate(Store,Order,Context,Plan.Origin,Current.ScheduleId,Tick,bOffline,Access,Unavailable,Result,LocationDiscovery,KnowledgeFact,Failure,
-                LaunchBaseline.IsSet() ? &LaunchBaseline.GetValue() : nullptr);
+                LaunchBaseline.IsSet() ? &LaunchBaseline.GetValue() : nullptr) &&
+                FOGDispatchJourney::Close(Store,Order,Tick,false,Result,Failure);
         }
         if (Context.MandatoryObjectives.Num()!=1 || !Context.SecondaryObjectives.IsEmpty() || !Context.HardConstraints.IsEmpty() ||
             Context.MandatoryObjectives[0].ObjectiveId!=Plan.Definition ||

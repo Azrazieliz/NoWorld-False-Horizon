@@ -5,6 +5,7 @@
 #include "AIController.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "Engine/GameInstance.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
@@ -145,6 +146,43 @@ bool UOGWorldSimulationBodyRegistry::Owns(const FOGEntityId& Entity, const UOGWo
 {
     const auto* Existing = Bodies.Find(Entity);
     return Existing && Existing->Get() == Receiver;
+}
+bool UOGWorldSimulationBodyRegistry::CanCrossForDispatch(IOGWorldStore& Store,const FOGEntityId& Entity,
+    const FOGWorldPresenceRecord& Presence,const FOGEntityId& Destination,const FVector* MeasuredLocal)
+{
+    if (!IsInGameThread() || Presence.EntityId!=Entity || !Destination.IsValid()) return false;
+    if (!GEngine) return !MeasuredLocal;
+    bool Resident=false;
+    for (const FWorldContext& Context:GEngine->GetWorldContexts())
+    {
+        auto* World=Context.World();
+        auto* Game=World && World->IsGameWorld()?World->GetGameInstance():nullptr;
+        auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+        if (!Core || Core->GetWorldStore()!=&Store) continue;
+        const auto* Registry=World->GetSubsystem<UOGWorldSimulationBodyRegistry>();
+        const auto* Slot=Registry?Registry->Bodies.Find(Entity):nullptr;
+        if (!Slot || !Slot->IsValid()) continue;
+        const auto* Body=Slot->Get();
+        auto* Pawn=Cast<APawn>(Body->GetOwner());
+        if (Resident || !MeasuredLocal || !MeasuredLocal->IsFinite() || !Pawn || !Body->bActive ||
+            Body->BoundCore.Get()!=Core || Body->BoundContext.EntityId!=Entity || !Body->bHasAccepted ||
+            Body->bRestoreRequired || !Body->Prepared || Body->Accepted.bAbsent ||
+            Body->Accepted.bHasSchedule || Body->MoveRequestId || Body->bArrivalPending ||
+            Body->bControlledSuspended || Body->bControlledCheckpointing || !SamePosition(Body->Accepted.Presence,Presence) ||
+            HasExistingBodyActivity(Pawn,Core,Entity) ||
+            (Body->IsControlledPresence() && (!Pawn->IsLocallyControlled() || Body->HasControlledPreemption()))) return false;
+        UOGWorldSimulationLocationComponent* Frame=nullptr;
+        FString Ignored;
+        if (!Body->ResolveUniqueLocationFrame(Destination,Frame,Ignored) || !Frame || !Frame->IsRegistered() ||
+            !Frame->IsAvailableForWorldPlacement() || !Frame->GetComponentTransform().IsValid() ||
+            !Frame->GetComponentScale().Equals(FVector::OneVector) ||
+            !Frame->GetComponentTransform().InverseTransformPosition(Pawn->GetActorLocation()).Equals(*MeasuredLocal))
+            return false;
+        Resident=true;
+    }
+    // A contact recorded just before an unload cannot be transplanted to a
+    // different destination frame or substituted for a strategic crossing.
+    return Resident || !MeasuredLocal;
 }
 void UOGWorldSimulationBodyRegistry::Release(const FOGEntityId& Entity, const UOGWorldSimulationReceiver* Receiver)
 {
@@ -560,11 +598,32 @@ void UOGWorldSimulationReceiver::Refresh()
         const auto RehydratedFrame = LocationFrame;
         if (!RehydratedFrame.IsValid()) return;
         const FTransform RehydratedTransform = RehydratedFrame->GetComponentTransform();
-        if (!Pawn->SetActorLocation(RehydratedTransform.TransformPosition(Accepted.Presence.LocalPosition),
+        FOGEntityId Crossing;
+        if (!FOGWorldExplorationService(*Store).FindNativeHandoff(BoundContext.EntityId,Accepted.Presence,Crossing,Error,true))
+        { bHasAccepted=false; Status=Error; return; }
+        const FVector Landing=RehydratedTransform.TransformPosition(Accepted.Presence.LocalPosition);
+        if (Crossing.IsValid())
+        {
+            const auto* Shape=Cast<UPrimitiveComponent>(Pawn->GetRootComponent());
+            FCollisionQueryParams Query(SCENE_QUERY_STAT(DispatchRehydration),false,Pawn);
+            if (!Shape || !RehydratedFrame->IsAvailableForWorldPlacement() || !RehydratedTransform.IsValid() ||
+                !RehydratedTransform.GetScale3D().Equals(FVector::OneVector) || !Accepted.bAvailable ||
+                GetWorld()->OverlapBlockingTestByChannel(Landing,Pawn->GetActorQuat(),Shape->GetCollisionObjectType(),
+                    Shape->GetCollisionShape(),Query,FCollisionResponseParams(Shape->GetCollisionResponseToChannels())))
+            {
+                bHasAccepted=false; Status=TEXT("The participant's destination is physically obstructed or unavailable.");
+                FOGWorldExplorationService(*Store).RecordNativeHandoff(Crossing,BoundContext.EntityId,false,Status,Tick,Error);
+                return;
+            }
+        }
+        if (!Pawn->SetActorLocation(Landing,
             false, nullptr, ETeleportType::TeleportPhysics))
         {
             SetBodySuppressed(true); bHasAccepted = false;
-            Status = TEXT("Actual body could not restore its canonical physical checkpoint."); return;
+            Status = TEXT("Actual body could not restore its canonical physical checkpoint.");
+            if (Crossing.IsValid() && bActive && BoundCore.Get()==Core && Core->GetWorldStore()==Store)
+                FOGWorldExplorationService(*Store).RecordNativeHandoff(Crossing,BoundContext.EntityId,false,Status,Tick,Error);
+            return;
         }
         if (!bActive || !bHasAccepted || !RehydratedFrame.IsValid() || LocationFrame.Get()!=RehydratedFrame.Get())
             return;
@@ -572,6 +631,18 @@ void UOGWorldSimulationReceiver::Refresh()
         AcceptedNpcFrameTransform = RehydratedTransform;
         if (!OwnsNpcFrame(LocationFrame.Get())) return;
         bRestoreRequired=false; LastCheckpointTick = Accepted.Presence.UpdatedWorldTick;
+        if (Crossing.IsValid())
+        {
+            if (!Pawn->GetActorLocation().Equals(Landing) || !Registry->Owns(BoundContext.EntityId,this) ||
+                CurrentCore(this)!=Core || Core->GetWorldStore()!=Store || Core->GetCanonicalWorldTick()!=Tick ||
+                !RehydratedFrame->GetComponentTransform().Equals(RehydratedTransform))
+            { bHasAccepted=false; bRestoreRequired=true; return; }
+            // The handoff receipt can synchronously replace this actor. A
+            // subsequent refresh performs visibility and ordinary AI work.
+            if (!FOGWorldExplorationService(*Store).RecordNativeHandoff(Crossing,BoundContext.EntityId,true,{},Tick,Error))
+            { bHasAccepted=false; bRestoreRequired=true; Status=Error; }
+            return;
+        }
     }
     SetBodySuppressed(Accepted.bAbsent);
     if (!Accepted.bAvailable || !Accepted.bHasSchedule || Tick < Accepted.Schedule.ScheduledStartWorldTick ||

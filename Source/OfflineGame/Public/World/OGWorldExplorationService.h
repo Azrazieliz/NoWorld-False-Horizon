@@ -6,6 +6,7 @@
 
 class UOGWorldExplorationPoint;
 struct FOGLandmarkBinding;
+struct FOGDispatchPassage;
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGWorldExplorationOutcome
@@ -147,16 +148,18 @@ public:
     static bool WatchesEcologyEventType(FName Type);
 private:
     friend class UOGWorldExplorationPoint;
+    friend class FOGDispatchJourney;
     friend class FOGWorldStrategicRuntime;
     bool ApplyPopulationEffect(const TSharedPtr<FJsonObject>& Payload,const FOGStrategicRuleContext& Context,
         const FOGEntityId& Cause,TArray<FOGEntityId>& Results,FString& Error,FOGOptionalPackageHost* Host);
     friend class UOGWorldSimulationReceiver;
     bool FindNativeHandoff(const FOGEntityId& Actor,const FOGWorldPresenceRecord& Presence,
-        FOGEntityId& OutOperation,FString& Error) const;
+        FOGEntityId& OutOperation,FString& Error,bool bDispatchOnly=false) const;
     bool RecordNativeHandoff(const FOGEntityId& Operation,const FOGEntityId& Actor,
         bool bPlaced,const FString& BlockedReason,int64 Tick,FString& Error);
     bool BeginAt(const FOGWorldExplorationRequest&,int64 Tick,FOGEntityId& OutOperation,int64& OutNextDue,
-        FString& Error,FOGOptionalPackageHost* Host,const FOGLandmarkBinding* Landmark);
+        FString& Error,FOGOptionalPackageHost* Host,const FOGLandmarkBinding* Landmark,
+        FOGDispatchPassage* Passage=nullptr);
     bool FindNativeAction(const FOGEntityId& Owner,const FOGEntityId& Actor,const FOGContentId& Definition,
         const FOGEntityId& Site,FOGEntityId& OutOperation,TSharedPtr<FJsonObject>& State,int64& Created,FString& Error) const;
     bool AdmitNativeContact(const FOGEntityId& Owner,const FOGEntityId& Actor,const FOGContentId& Definition,

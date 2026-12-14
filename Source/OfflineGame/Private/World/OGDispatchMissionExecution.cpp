@@ -1,4 +1,5 @@
 #include "World/OGDispatchService.h"
+#include "OGDispatchJourney.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/LexFromString.h"
@@ -388,6 +389,7 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
             return AId < BId;
         });
         bool Aborted = false; Mission->TryGetBoolField(TEXT("aborted"), Aborted);
+        FOGEntityId LastReceipt;
         for (const auto& Stage : DueStages)
         {
             FString StageId, ObjectiveId, Requirements, AbortRule, Compatible, Exception;
@@ -415,18 +417,20 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
             if (!Store.TryReadLocation(Dispatch.TargetEntityId, TargetExists, Target, Error)) return false;
             TargetExists = TargetExists && Target.LocationId == Dispatch.TargetEntityId && Target.CreatedWorldTick <= Tick;
             const bool Available = Unavailable.IsEmpty();
+            bool AtSite=true; TArray<FOGEntityId> Arrivals;
+            if (!FOGDispatchJourney::AtObjective(Store,Dispatch,Plan,Tick,AtSite,Arrivals,Error)) return false;
             bool RequirementsMet = false, HardConstraints = true, AbortNow = false;
             FString Hard, GeneralAbort;
             Plan->TryGetStringField(TEXT("hard_constraints_json"), Hard);
             Plan->TryGetStringField(TEXT("abort_when_json"), GeneralAbort);
-            if (Available && Access && TargetExists && Qualified)
+            if (AtSite && Available && Access && TargetExists && Qualified)
             {
                 if (!Hard.IsEmpty() && !FOGStrategicRuleExecution::Evaluate(Store, Hard, Context, HardConstraints, Error)) return false;
                 if (!GeneralAbort.IsEmpty() && !FOGStrategicRuleExecution::Evaluate(Store, GeneralAbort, Context, AbortNow, Error)) return false;
                 if (!AbortNow && !AbortRule.IsEmpty() && !FOGStrategicRuleExecution::Evaluate(Store, AbortRule, Context, AbortNow, Error)) return false;
                 if (!AbortNow && HardConstraints && !FOGStrategicRuleExecution::Evaluate(Store, Requirements, Context, RequirementsMet, Error)) return false;
             }
-            HardConstraints &= Access && TargetExists && Qualified;
+            HardConstraints &= AtSite && Access && TargetExists && Qualified;
             TSharedPtr<FJsonObject> ObjectivePlan;
             if (!MissionObject(Objective->StateJson, ObjectivePlan)) return false;
             FString CapabilityPredicate;
@@ -470,6 +474,13 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
             auto Result = MakeShared<FJsonObject>();
             Result->SetStringField(TEXT("system"), TEXT("dispatch"));
             Result->SetStringField(TEXT("dispatch_id"), DispatchId.ToString());
+            if (Plan->HasField(TEXT("journey_v1")))
+            {
+                TArray<TSharedPtr<FJsonValue>> Proofs;
+                for (const auto& Proof:Arrivals) Proofs.Add(MakeShared<FJsonValueString>(Proof.ToString()));
+                Result->SetBoolField(TEXT("party_at_destination"),AtSite);
+                Result->SetArrayField(TEXT("crossing_receipts"),MoveTemp(Proofs));
+            }
             Result->SetBoolField(TEXT("holding_secured"), Access);
             Result->SetBoolField(TEXT("party_available"), Available);
             Result->SetBoolField(TEXT("target_available"), TargetExists);
@@ -490,13 +501,14 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
                 !Available ? TEXT("A party member is no longer available.") :
                 !TargetExists ? TEXT("The original destination is no longer available.") :
                 !Qualified ? TEXT("The party no longer has the required skills.") :
+                !AtSite ? TEXT("The whole party could not reach the destination in time.") :
                 !HardConstraints ? TEXT("The order's requirements no longer hold.") :
                 AbortNow ? TEXT("The return condition was met.") :
                 !WithinRisk ? TEXT("Conditions exceeded the permitted risk.") :
                 AttemptedTransfer ? TEXT("Stock or receiving capacity changed before delivery.") :
                 TEXT("The party could not meet this milestone's requirements.");
             FString Summary = Label.IsEmpty() ? FString(Reason) : Label + TEXT(": ") + Reason;
-            if (Aborted) Summary += TEXT(" The party is returning.");
+            if (Aborted) Summary += Plan->HasField(TEXT("journey_v1"))?TEXT(" Work has stopped."):TEXT(" The party is returning.");
             Result->SetStringField(TEXT("summary"), Summary);
             Event.PayloadJson = MissionJson(Result);
             if (!Store.AppendWorldEvent(Event, Error)) return false;
@@ -509,6 +521,7 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
             for (int32 Index = 0; Index < Facilities.Num(); ++Index)
             { FOGEntityId Receipt; if (!FOGProjectService(Store).ApplyFacilityOutcome(Event.EventId, Index, Tick, Receipt, Error)) return false; }
             Outcomes->SetObjectField(StageId, Result);
+            LastReceipt=Event.EventId;
             if (Aborted || (!Exception.IsEmpty() && Exception != TEXT("None")))
             {
                 FOGEntityId Report;
@@ -526,6 +539,8 @@ bool FOGDispatchService::AdvanceMission(const FOGEntityId& DispatchId, int64 Tic
                     !MissionExact(*Stage, TEXT("offset_world_ticks_exact"), Offset)) return false;
                 if (!Outcomes->HasField(StageId)) OutNextDue = FMath::Min(OutNextDue, Dispatch.StartWorldTick + Offset);
             }
+        if (OutNextDue==MAX_int64 && Plan->HasField(TEXT("journey_v1")) &&
+            !FOGDispatchJourney::Withdraw(Store,Dispatch,LastReceipt,Tick,Error)) return false;
     }
     Mission->SetStringField(TEXT("next_due_world_tick_exact"), LexToString(OutNextDue));
     Mission->SetStringField(TEXT("updated_world_tick_exact"), LexToString(Tick));

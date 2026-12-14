@@ -1,4 +1,5 @@
 #include "World/OGGatheringDispatch.h"
+#include "OGDispatchJourney.h"
 
 #include "Dom/JsonObject.h"
 #include "Events/OGWorldEvent.h"
@@ -118,6 +119,7 @@ bool ReadReturnReview(IOGWorldStore& Store, const FOGEntityId& Owner, const FOGE
     }
     if (Out.bReturning)
         Out.Outcome = TEXT("Returning. Expected at world tick ") + FText::AsNumber(Out.Deadline).ToString() + TEXT(".");
+    if (!FOGDispatchJourney::Review(Store,Order,Tick,Out,Error)) return false;
     if (!Active || Out.bReturning || Tick >= Out.Deadline || Tick >= Due || Schedule.Status != TEXT("scheduled"))
         return true;
     // Ending the owner's own order is not authority to redirect a former
@@ -230,6 +232,7 @@ bool FOGGatheringDispatch::Recall(const FOGEntityId& Ruler, const FOGEntityId& D
     if (!FJsonSerializer::Serialize(Entity.ToSharedRef(), TJsonWriterFactory<>::Create(&State)) ||
         !Store.AppendWorldEvent(Event, Error) ||
         !Store.UpsertEntity(DispatchId, TEXT("dispatch"), Order.StartWorldTick, State, Error) ||
+        !FOGDispatchJourney::Withdraw(Store,Order,Request,Tick,Error) ||
         !Store.CommitTransaction(Error)) return false;
     Committed = true;
     return true;

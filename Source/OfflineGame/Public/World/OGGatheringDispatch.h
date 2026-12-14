@@ -11,6 +11,13 @@ class IOGWorldStore;
 class FOGCanonicalClockRuntime;
 struct FOGWorldDirectorScheduleRecord;
 struct FOGWorldEvent;
+struct FOGDispatchFare
+{
+    FOGEntityId Participant;
+    FOGContentId Resource;
+    int64 Amount=0;
+    bool bSupply=false,bHomeward=false;
+};
 
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGAuthoredDispatchObjective
@@ -136,6 +143,8 @@ struct OFFLINEGAME_API FOGGatheringDispatchQuote
     TArray<FString> ObjectiveNames;
     TArray<FOGDispatchObjectiveRecord> Objectives;
     TArray<FOGDispatchConstraintRecord> Constraints;
+    TArray<FOGDispatchFare> JourneyTerms;
+    bool bHasJourney=false,bNeedsArrivalWitness=false;
     int32 Risk=0,RiskTolerance=0;
     int32 MinimumPartySize=1,MaximumPartySize=1;
 };
@@ -199,8 +208,9 @@ public:
         bool& Assigned,FString& Error);
 private:
     friend class FOGProjectService;
+    friend class FOGWorldExplorationService;
     static bool ReadAssignedExceptProject(IOGWorldStore& Store,const FOGEntityId& CurrentProject,
-        TSet<FOGEntityId>& Out,FString& Error);
+        TSet<FOGEntityId>& Out,FString& Error,const FOGEntityId& CurrentDispatch={});
     static bool Resolve(IOGWorldStore& Store,const FOGWorldDirectorScheduleRecord& Schedule,int64 Tick,
         bool bOffline,FString& Outcome,FString& Error);
     IOGWorldStore& Store;

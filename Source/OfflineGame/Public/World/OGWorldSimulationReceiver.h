@@ -74,6 +74,10 @@ public:
     bool CanClaim(const FOGEntityId&, const UOGWorldSimulationReceiver*) const;
     bool Claim(const FOGEntityId&, UOGWorldSimulationReceiver*);
     bool Owns(const FOGEntityId&, const UOGWorldSimulationReceiver*) const;
+    /** Synchronous read only. A strategic traveler may be off-screen; a
+     * resident body must instead have reached the exact measured endpoint. */
+    static bool CanCrossForDispatch(IOGWorldStore& Store,const FOGEntityId& Entity,
+        const FOGWorldPresenceRecord& Presence,const FOGEntityId& Destination,const FVector* MeasuredLocal);
     void Release(const FOGEntityId&, const UOGWorldSimulationReceiver*);
     /** Explicit save/backup boundary. False means at least one controlled body
      * could not safely contribute; the caller must report/handle that result. */

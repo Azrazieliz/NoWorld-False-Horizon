@@ -1,4 +1,6 @@
 #include "World/OGWorldExplorationService.h"
+#include "OGDispatchJourney.h"
+#include "World/OGWorldSimulationReceiver.h"
 #include "OGWorldLandmark.h"
 #include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
@@ -161,6 +163,8 @@ bool ExplorationContext(IOGWorldStore& Store,const UOGWorldExplorationDefinition
     { Error=TEXT("This landmark action has lost its exact initiating observation."); return false; }
     C.Facts->SetObjectField(TEXT("source"),Source); C.Facts->SetStringField(TEXT("source_event_type"),Cause.EventType.ToString());
     bool Witnessed=false; const auto WitnessId=Id(State,TEXT("native_witness_id"));
+    const auto Dispatch=Id(State,TEXT("dispatch_id"));
+    FVector MeasuredLocal=FVector::ZeroVector;
     if (WitnessId.IsValid())
     {
         FOGWorldEvent Witness; TSharedPtr<FJsonObject> Proof;
@@ -187,6 +191,38 @@ bool ExplorationContext(IOGWorldStore& Store,const UOGWorldExplorationDefinition
             // crossing with elapsed time needs a fresh actual body sample.
             if (D.ActionKind==TEXT("traverse")) Witnessed&=Witness.WorldTick==At;
         }
+        if (Dispatch.IsValid() && Witnessed)
+        {
+            int64 Earliest=0;
+            const TArray<TSharedPtr<FJsonValue>> *Measured=nullptr,*Retained=nullptr;
+            if (!Tick(State,TEXT("earliest_tick"),Earliest,Error)) return false;
+            Witnessed=Witness.PrimaryEntity==Id(State,TEXT("owner_id")) && Witness.WorldTick>=Earliest &&
+                Witness.WorldTick==At && Id(Proof,TEXT("operation_id"))==Operation &&
+                Proof->GetStringField(TEXT("contact"))==TEXT("arrival") &&
+                Proof->TryGetArrayField(TEXT("local_position"),Measured) && Measured && Measured->Num()==3 &&
+                State->TryGetArrayField(TEXT("native_local_position"),Retained) && Retained && Retained->Num()==3;
+            for (int32 Axis=0;Witnessed && Axis<3;++Axis)
+            {
+                double A=0,B=0;
+                Witnessed=(*Measured)[Axis]->TryGetNumber(A) && (*Retained)[Axis]->TryGetNumber(B) &&
+                    A==B && FMath::IsFinite(A);
+                if (Witnessed) MeasuredLocal[Axis]=A;
+            }
+        }
+    }
+    if (Dispatch.IsValid())
+    {
+        C.Bindings.Add(TEXT("dispatch"),Dispatch);
+        bool Current=true;
+        if (State->HasField(TEXT("definition_fingerprint")) &&
+            !FOGDispatchJourney::CheckOperation(Store,State,Operation,At,Current,Error)) return false;
+        C.Facts->SetBoolField(TEXT("dispatch_authorized"),Current && Departure.CanRealize() && Arrival.CanRealize() &&
+            Origin.bPhysicallyAccessible && Target.bPhysicallyAccessible);
+        // A registered body owns its pose. A non-resident crossing may be
+        // settled by the ordinary travel rules, never over live native work.
+        if (Current && State->HasField(TEXT("definition_fingerprint")))
+            C.Facts->SetBoolField(TEXT("dispatch_body_ready"),UOGWorldSimulationBodyRegistry::CanCrossForDispatch(
+                Store,C.ActorId,Presence,DestinationId,Witnessed?&MeasuredLocal:nullptr));
     }
     C.Facts->SetBoolField(TEXT("native_witnessed"),Witnessed);
     int64 Limit=-1; if (State->HasField(TEXT("deadline_tick")) && !Tick(State,TEXT("deadline_tick"),Limit,Error)) return false;
@@ -199,6 +235,13 @@ bool SelectExploration(IOGWorldStore& Store,const UOGWorldExplorationDefinition&
     Out=nullptr; Interrupted=!C.Facts->GetBoolField(TEXT("actor_available")) || !C.Facts->GetBoolField(TEXT("still_at_origin"));
     Interrupted|=D.ActionKind!=TEXT("exposure") && !C.Facts->GetBoolField(TEXT("owner_can_command"));
     Interrupted|=(D.bRequiresContinuousNativeContact || D.ActionKind==TEXT("exposure")) && !C.Facts->GetBoolField(TEXT("native_contact_present"));
+    if (C.Bindings.Contains(TEXT("dispatch")))
+    {
+        Interrupted|=!C.Facts->GetBoolField(TEXT("dispatch_authorized"));
+        // Expired assignments and unavailable physical writers cannot emit
+        // even conditional effects for an abandoned trip.
+        if (Interrupted || !C.Facts->GetBoolField(TEXT("dispatch_body_ready"))) return true;
+    }
     if (D.IsA<UOGWorldLandmarkDefinition>())
         Interrupted|=!C.Facts->GetBoolField(TEXT("landmark_current")) || !C.Facts->GetBoolField(TEXT("origin_supported")) ||
             !C.Facts->GetBoolField(TEXT("destination_supported")) || !C.Facts->GetBoolField(TEXT("origin_accessible")) ||
@@ -227,6 +270,11 @@ bool ExplorationPayload(const UOGWorldExplorationDefinition& D,const FOGWorldExp
     Out=MakeShared<FJsonObject>(); Put(Out,TEXT("actor_id"),C.ActorId); Put(Out,TEXT("operation_id"),C.SubjectId);
     Put(Out,TEXT("target_id"),C.TargetId); Put(Out,TEXT("origin_location_id"),C.Bindings.FindRef(TEXT("origin")));
     Put(Out,TEXT("destination_location_id"),C.Bindings.FindRef(TEXT("destination"))); Out->SetStringField(TEXT("definition_id"),D.DefinitionId.ToString());
+    if (C.Bindings.Contains(TEXT("dispatch")))
+    {
+        Put(Out,TEXT("dispatch_id"),C.Bindings.FindRef(TEXT("dispatch")));
+        Put(Out,TEXT("native_witness_id"),C.Bindings.FindRef(TEXT("physical_witness")));
+    }
     if (D.IsA<UOGWorldLandmarkDefinition>())
     {
         Put(Out,TEXT("landmark_location_id"),C.Bindings.FindRef(TEXT("landmark")));
@@ -313,7 +361,7 @@ bool FOGWorldExplorationService::Begin(const FOGWorldExplorationRequest& R,int64
 { return BeginAt(R,At,OutOperation,OutDue,Error,Host,nullptr); }
 
 bool FOGWorldExplorationService::BeginAt(const FOGWorldExplorationRequest& R,int64 At,FOGEntityId& OutOperation,
-    int64& OutDue,FString& Error,FOGOptionalPackageHost* Host,const FOGLandmarkBinding* Landmark)
+    int64& OutDue,FString& Error,FOGOptionalPackageHost* Host,const FOGLandmarkBinding* Landmark,FOGDispatchPassage* Passage)
 {
     OutOperation={}; OutDue=-1;
     auto* Library=UOGDefinitionLibrary::Get();
@@ -326,10 +374,17 @@ bool FOGWorldExplorationService::BeginAt(const FOGWorldExplorationRequest& R,int
     const auto DestinationId=Landmark?Landmark->Destination:Destination(*D);
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false; ON_SCOPE_EXIT { if (!Committed) { FString Ignored; Store.RollbackTransaction(Ignored); } };
+    const auto Denied=[&](const TCHAR* Reason)
+    {
+        if (!Passage) { Error=Reason; return false; }
+        if (!Store.RollbackTransaction(Error)) return false;
+        Committed=true; Passage->Blocked=Reason; return false;
+    };
     const auto Operation=ExplorationId(R.RequestId.ToString()+TEXT(":exploration")); bool Found=false; FOGWorldEvent Prior;
     if (!Store.TryReadWorldEvent(R.RequestId,Found,Prior,Error)) return false;
     if (Found)
     {
+        if (Passage) { Error=TEXT("This seat already has a passage request."); return false; }
         TSharedPtr<FJsonObject> P,State; int64 Created=0;
         if (Prior.EventType!=TEXT("world.exploration_started") || Prior.PrimaryEntity!=R.OwnerId || !Parse(Prior.PayloadJson,P,Error) ||
             Id(P,TEXT("actor_id"))!=R.ActorId || P->GetStringField(TEXT("definition_id"))!=R.DefinitionId.ToString() ||
@@ -340,32 +395,50 @@ bool FOGWorldExplorationService::BeginAt(const FOGWorldExplorationRequest& R,int
     }
     bool Commandable=false;
     if (!FOGCharacterWorldStateService(Store).CanCommandIndividual(R.OwnerId,R.ActorId,At,NAME_None,Commandable,Error)) return false;
-    if (!Commandable) { Error=TEXT("The actor is not available under the actual exploration command authority."); return false; }
+    if (!Commandable) return Denied(TEXT("The actor is not available under the actual exploration command authority."));
+    FOGDispatchRecord Order;
+    if (Passage)
+    {
+        if (!Store.TryReadDispatch(Passage->DispatchId,Found,Order,Error) || !Found ||
+            Order.Status!=EOGDispatchStatus::Active || At<Order.StartWorldTick || At>=Order.ResolveWorldTick ||
+            Order.OwnerEntityId!=R.OwnerId || !Order.ParticipantEntityIds.Contains(R.ActorId) ||
+            D->ActionKind!=TEXT("traverse") || !D->bRequiresUnassignedActor || !D->bReserveActor ||
+            R.TargetId!=DestinationId || (Passage->bReturning?Origin:DestinationId)!=Order.TargetEntityId)
+        { if (Error.IsEmpty()) Error=TEXT("The journey does not own this crossing."); return false; }
+    }
     if (D->bRequiresUnassignedActor)
     {
         TSet<FOGEntityId> Reserved; bool Project=false;
-        if (!FOGGatheringDispatch::ReadAssignedParticipants(Store,Reserved,Error) ||
-            !FOGProjectService::IsAssigneeCommitted(Store,R.ActorId,At,MAX_int64,{},Project,Error)) return false;
-        if (Reserved.Contains(R.ActorId) || Project) { Error=TEXT("The actor is committed to another actual assignment."); return false; }
+        if (!FOGGatheringDispatch::ReadAssignedExceptProject(Store,{},Reserved,Error,Order.DispatchId) ||
+            !FOGProjectService::IsAssigneeCommitted(Store,R.ActorId,At,Passage?Order.ResolveWorldTick:MAX_int64,{},Project,Error)) return false;
+        if (Reserved.Contains(R.ActorId) || Project) return Denied(TEXT("The actor is committed to another actual assignment."));
     }
     auto State=MakeShared<FJsonObject>(); State->SetStringField(TEXT("schema"),TEXT("exploration_operation.v1"));
     Put(State,TEXT("owner_id"),R.OwnerId); Put(State,TEXT("actor_id"),R.ActorId); Put(State,TEXT("request_id"),R.RequestId);
     Put(State,TEXT("cause_event_id"),R.CauseEventId); Put(State,TEXT("target_id"),D->TargetEntityId.IsValid()?D->TargetEntityId:R.TargetId);
     Put(State,TEXT("location_id"),Origin); Put(State,TEXT("destination_location_id"),DestinationId);
     if (Landmark) OGWorldLandmark::Attach(*Landmark,State);
+    if (Passage)
+    {
+        Put(State,TEXT("dispatch_id"),Order.DispatchId);
+        State->SetBoolField(TEXT("dispatch_homeward"),Passage->bReturning);
+    }
     State->SetStringField(TEXT("definition_id"),D->DefinitionId.ToString()); State->SetStringField(TEXT("status"),TEXT("active"));
-    State->SetBoolField(TEXT("reserves_actor"),D->bReserveActor); PutTick(State,TEXT("created_tick"),At); PutTick(State,TEXT("sequence"),0);
+    State->SetBoolField(TEXT("reserves_actor"),D->bReserveActor && !Passage); PutTick(State,TEXT("created_tick"),At); PutTick(State,TEXT("sequence"),0);
     FOGStrategicRuleContext C;
     if (!ExplorationContext(Store,*D,Operation,State,At,false,C,Error,Host)) return false;
     bool Source=false,Eligible=false;
     if (!Condition(Store,D->SourceRequirementsJson,C,Source,Error) || !Condition(Store,D->AdmissionRequirementsJson,C,Eligible,Error)) return false;
-    if (!Source || !Eligible || !C.Facts->GetBoolField(TEXT("still_at_origin")) || !C.Facts->GetBoolField(TEXT("crossing_permitted")))
-    { Error=TEXT("Actual source, traversal capabilities, geography or access requirements do not permit this action."); return false; }
+    if (!Source || !Eligible || !C.Facts->GetBoolField(TEXT("still_at_origin")) || !C.Facts->GetBoolField(TEXT("crossing_permitted")) ||
+        (Passage && !C.Facts->GetBoolField(TEXT("dispatch_authorized"))))
+        return Denied(TEXT("Actual source, traversal capabilities, geography or access requirements do not permit this action."));
     if (Landmark && (!C.Facts->GetBoolField(TEXT("landmark_current")) || !C.Facts->GetBoolField(TEXT("origin_supported")) ||
         !C.Facts->GetBoolField(TEXT("destination_supported")) || !C.Facts->GetBoolField(TEXT("origin_accessible")) ||
         !C.Facts->GetBoolField(TEXT("destination_accessible")) || !C.Facts->GetBoolField(TEXT("actor_available"))))
     { Error=TEXT("There is no longer a usable physical approach to this landmark."); return false; }
-    if (!Consume(Store,R.OwnerId,D->Costs,At,Error) || !Deadline(Store,Origin,At,D->DurationTicks,D->bLocalDuration,OutDue,Error)) return false;
+    if (!Deadline(Store,Origin,At,D->DurationTicks,D->bLocalDuration,OutDue,Error)) return false;
+    if (Passage && OutDue>=Order.ResolveWorldTick) return Denied(TEXT("The remaining assignment cannot cover that crossing."));
+    if (!Consume(Store,R.OwnerId,D->Costs,At,Error)) return false;
     PutTick(State,TEXT("earliest_tick"),OutDue); PutTick(State,TEXT("action_started_tick"),At);
     int64 Limit=-1;
     if (D->DeadlineTicks>0 && !Deadline(Store,Origin,At,D->DeadlineTicks,D->bLocalDuration,Limit,Error)) return false;
@@ -374,6 +447,8 @@ bool FOGWorldExplorationService::BeginAt(const FOGWorldExplorationRequest& R,int
     ExplorationTimer(State,At,D->DurationTicks,D->bLocalDuration,OutDue);
     FString Fingerprint;
     if (!ExplorationSource(*D,Fingerprint,Error)) return false;
+    if (Passage && Fingerprint!=Passage->Fingerprint)
+    { Error=TEXT("The issued crossing changed during admission."); return false; }
     State->SetStringField(TEXT("definition_fingerprint"),Fingerprint);
     TSharedPtr<FJsonObject> Provenance;
     if (!FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*D,Host,Provenance,Error)) return false;
@@ -381,6 +456,7 @@ bool FOGWorldExplorationService::BeginAt(const FOGWorldExplorationRequest& R,int
     State->SetNumberField(TEXT("maximum_loss_bps"),0); State->SetBoolField(TEXT("protected_collapse"),false); State->SetBoolField(TEXT("causally_locked"),false);
     FOGWorldEvent Receipt; Receipt.EventId=R.RequestId; Receipt.EventType=TEXT("world.exploration_started");
     Receipt.PrimaryEntity=R.OwnerId; Receipt.RelatedEntities={Operation,R.ActorId,Origin,DestinationId,R.CauseEventId}; Receipt.WorldTick=At;
+    if (Passage) Receipt.RelatedEntities.AddUnique(Order.DispatchId);
     Receipt.PayloadJson=Json(State); Receipt.bChronicleEligible=true;
     if (!Write(Store,Operation,TEXT("exploration_operation"),State,At,At,Error) || !Store.AppendWorldEvent(Receipt,Error) || !Store.CommitTransaction(Error)) return false;
     Committed=true; OutOperation=Operation; return true;
@@ -455,6 +531,7 @@ bool FOGWorldExplorationService::Advance(const FOGEntityId& Operation,int64 At,b
         FOGWorldEvent Event; Event.EventId=EventId; Event.EventType=TEXT("world.exploration_resolved"); Event.WorldTick=At;
         const auto DestinationId=C.Bindings.FindRef(TEXT("destination"));
         Event.PrimaryEntity=C.Bindings.FindRef(TEXT("owner")); Event.RelatedEntities={Operation,C.ActorId,C.Bindings.FindRef(TEXT("origin")),DestinationId,C.TargetId};
+        if (C.Bindings.Contains(TEXT("dispatch"))) Event.RelatedEntities.AddUnique(C.Bindings.FindRef(TEXT("dispatch")));
         Event.RelatedEntities.Remove(FOGEntityId()); Event.bChronicleEligible=true; Event.PayloadJson=Json(P);
         if (!Store.BeginTransaction(Error)) return false;
         bool ChildOpen=true; ON_SCOPE_EXIT { if (ChildOpen) { FString Ignored; Store.RollbackTransaction(Ignored); } };
@@ -489,7 +566,8 @@ bool FOGWorldExplorationService::Advance(const FOGEntityId& Operation,int64 At,b
                 FOGWorldPresenceRecord Presence; Presence.EntityId=C.ActorId; Presence.LocationId=DestinationId;
                 Presence.LocalPosition=D->ArrivalLocalPosition; Presence.MovementContext=D->ArrivalMovementContext; Presence.UpdatedWorldTick=At;
                 const TArray<TSharedPtr<FJsonValue>>* Position=nullptr;
-                if (D->bRequiresNativeWitness && State->TryGetArrayField(TEXT("native_local_position"),Position) && Position->Num()==3)
+                if ((D->bRequiresNativeWitness || (C.Bindings.Contains(TEXT("dispatch")) && C.Facts->GetBoolField(TEXT("native_witnessed")))) &&
+                    State->TryGetArrayField(TEXT("native_local_position"),Position) && Position->Num()==3)
                     Presence.LocalPosition=FVector((*Position)[0]->AsNumber(),(*Position)[1]->AsNumber(),(*Position)[2]->AsNumber());
                 if (!FOGSharedWorldStateService(Store).UpdatePhysicalPresence(Presence,Error)) return false;
             }
@@ -536,7 +614,9 @@ bool FOGWorldExplorationService::Advance(const FOGEntityId& Operation,int64 At,b
         }
     }
     PutTick(State,TEXT("sequence"),Sequence+1); State->SetBoolField(TEXT("effects_applied"),Applied);
-    if (!Write(Store,Operation,TEXT("exploration_operation"),State,Created,At,Error) || !Store.CommitTransaction(Error)) return false;
+    if (!Write(Store,Operation,TEXT("exploration_operation"),State,Created,At,Error) ||
+        !FOGDispatchJourney::InvalidateReview(Store,Id(State,TEXT("dispatch_id")),Operation,At,Error) ||
+        !Store.CommitTransaction(Error)) return false;
     Committed=true; OutcomeJson=Json(State); return true;
 }
 
@@ -610,7 +690,7 @@ bool FOGWorldExplorationService::RefreshDeadline(const FOGEntityId& Operation,in
 }
 
 bool FOGWorldExplorationService::FindNativeHandoff(const FOGEntityId& Actor,const FOGWorldPresenceRecord& Presence,
-    FOGEntityId& OutOperation,FString& Error) const
+    FOGEntityId& OutOperation,FString& Error,bool bDispatchOnly) const
 {
     OutOperation={};
     if (!Actor.IsValid() || Presence.EntityId!=Actor)
@@ -623,6 +703,7 @@ bool FOGWorldExplorationService::FindNativeHandoff(const FOGEntityId& Actor,cons
         if (!Operation.IsValid()) break;
         TSharedPtr<FJsonObject> State; int64 Created=0;
         if (!Read(Store,Operation,TEXT("exploration_operation"),State,Created,Error)) return false;
+        if (bDispatchOnly && !Id(State,TEXT("dispatch_id")).IsValid()) continue;
         FString Handoff;
         if (Id(State,TEXT("actor_id"))!=Actor || !State->TryGetStringField(TEXT("native_handoff_status"),Handoff) ||
             (Handoff!=TEXT("pending") && Handoff!=TEXT("blocked")) ||
@@ -683,6 +764,13 @@ bool FOGWorldExplorationService::RecordNativeHandoff(const FOGEntityId& Operatio
     Payload->SetBoolField(TEXT("effects_applied"),false);
     FOGWorldEvent Event; Event.EventId=FOGEntityId::NewId(); Event.EventType=TEXT("world.exploration_native_handoff");
     Event.PrimaryEntity=Id(State,TEXT("owner_id")); Event.RelatedEntities={Operation,Actor,Presence.LocationId};
+    if (const auto Dispatch=Id(State,TEXT("dispatch_id")); Dispatch.IsValid())
+    {
+        Put(Payload,TEXT("dispatch_id"),Dispatch);
+        Event.RelatedEntities.AddUnique(Dispatch);
+        Put(State,TEXT("native_handoff_receipt_id"),Event.EventId);
+        if (!FOGDispatchJourney::InvalidateReview(Store,Dispatch,Operation,At,Error)) return false;
+    }
     Event.WorldTick=At; Event.PayloadJson=Json(Payload);
     if (!Store.AppendWorldEvent(Event,Error) || !Write(Store,Operation,TEXT("exploration_operation"),State,Created,At,Error) ||
         !Store.CommitTransaction(Error)) return false;

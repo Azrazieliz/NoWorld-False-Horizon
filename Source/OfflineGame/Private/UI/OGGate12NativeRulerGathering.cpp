@@ -231,6 +231,24 @@ void UOGGate12NativeRulerWidget::BuildGathering(UOGGate12RulerSessionSubsystem& 
                         16,GatheringMuted);
                 for (const FString& Objective:Fresh.ObjectiveNames)
                     AddMessage(Content,Objective,16,GatheringText);
+                if (Fresh.bHasJourney)
+                {
+                    AddMessage(Content,TEXT("ROUND TRIP"),16,GatheringGold);
+                    AddMessage(Content,TEXT("The whole party must arrive before work begins. The last milestone or a recall starts the return. The deadline ends the assignment, not a guarantee of arrival."),16,GatheringMuted);
+                    if (Fresh.bNeedsArrivalWitness)
+                        AddMessage(Content,TEXT("A crossing requires a real arrival. Reach the marked passage with the assigned traveler after its travel time."),16,GatheringMuted);
+                    for (const auto& Term:Fresh.JourneyTerms)
+                    {
+                        const FString Name=UOGNativeUiContentDefinition::LabelOr(TEXT("resource"),Term.Resource,
+                            FText::FromString(TEXT("supplies"))).ToString();
+                        const FString What=Term.bSupply?TEXT("Loaded from the holding"):Term.bHomeward?
+                            TEXT("Return fare from your reserves"):TEXT("Outward fare from your reserves");
+                        AddMessage(Content,Labels.Name(Term.Participant)+TEXT(" · ")+What+TEXT(": ")+Name+
+                            TEXT(" × ")+FText::AsNumber(Term.Amount).ToString(),16,GatheringText);
+                    }
+                    if (!Fresh.JourneyTerms.IsEmpty())
+                        AddMessage(Content,TEXT("Fares are paid at each departure. A shortfall can prevent return. Loaded goods stay with their carrier until handed over."),16,GatheringMuted);
+                }
                 const auto StoreName=[&](FName Binding)->FString
                 {
                     if (Binding==TEXT("origin")) return TEXT("this holding");
