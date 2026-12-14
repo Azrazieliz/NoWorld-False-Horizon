@@ -416,16 +416,50 @@ bool FOGLargeNumber::TryToInt64Exact(int64& Out) const
 bool FOGLargeNumber::TryMultiplyByInt64Exact(const FOGLargeNumber& Value,int64 Multiplier,FOGLargeNumber& Out)
 {
     if (!Value.HasValidExactEncoding()) return false;
-    FOGLargeNumber Result,Term=Value;
-    uint64 Remaining=AbsMagnitude(Multiplier);
-    while (Remaining)
+    if (!Multiplier || Value.IsZero()) { Out=FOGLargeNumber(); return true; }
+    // Multiply in the signed balanced basis, not by doubling the magnitude
+    // and negating afterwards. The negative endpoint -base/2 exists where
+    // its positive counterpart would need one more (possibly absent) power.
+    const int64 Quotient=Multiplier/ExactBase,Remainder=Multiplier%ExactBase;
+    TArray<FOGExactDecimalDigit> Digits,Result;
+    Value.ReadDigits(Digits); Result.Reserve(Digits.Num());
+    int64 Carry=0,LastPower=0;
+    const auto Spill=[&]()
     {
-        if ((Remaining&1ull) && !TryAccumulate(Result,Term,Result)) return false;
-        Remaining>>=1;
-        if (Remaining && !TryAccumulate(Term,Term,Term)) return false;
+        int64 Local=Carry; BalanceDigit(Local,Carry);
+        AddDigit(Result,++LastPower,Local);
+    };
+    for (const auto& Digit:Digits)
+    {
+        // Only emit the carry's occupied limbs, never an exponent-sized gap.
+        while (Carry && LastPower<Digit.Power-1) Spill();
+        LastPower=Digit.Power;
+        // |coefficient| <= 5e8; |quotient| <= 9223372036. Carry fits
+        // 4.62e18 and |remainder * coefficient + carry| < 5.12e18,
+        // including MIN_int64. No unsigned magnitude or sign flip is needed.
+        int64 Local=Remainder*Digit.Coefficient+Carry;
+        BalanceDigit(Local,Carry);
+        Carry+=Quotient*Digit.Coefficient;
+        AddDigit(Result,LastPower,Local);
     }
-    if (Multiplier<0 && !TrySubtract(FOGLargeNumber(),Result,Result)) return false;
-    Out=MoveTemp(Result); return true;
+    while (Carry)
+    {
+        if (LastPower==MAX_int64) return false;
+        Spill();
+    }
+    return BuildExact(MoveTemp(Result),Out);
+}
+
+bool FOGLargeNumber::TryAccumulateUpTo(const FOGLargeNumber& Current,const FOGLargeNumber& Grant,
+    const FOGLargeNumber& Maximum,FOGLargeNumber& Out)
+{
+    if (!Current.HasValidExactEncoding() || !Grant.HasValidExactEncoding() || !Maximum.HasValidExactEncoding() ||
+        Current.GetSign()<0 || Grant.GetSign()<0 || Maximum.GetSign()<0) return false;
+    if (Compare(Current,Maximum)>=0 || Compare(Grant,Maximum)>=0) { Out=Maximum; return true; }
+    FOGLargeNumber Remaining;
+    if (!TrySubtract(Maximum,Current,Remaining)) return false;
+    if (Compare(Grant,Remaining)>=0) { Out=Maximum; return true; }
+    return TryAccumulate(Current,Grant,Out);
 }
 bool FOGLargeNumber::TryCompareIntegerScaled(const FOGLargeNumber& A,int64 AScale,
     const FOGLargeNumber& B,int64 BScale,int32& Out)

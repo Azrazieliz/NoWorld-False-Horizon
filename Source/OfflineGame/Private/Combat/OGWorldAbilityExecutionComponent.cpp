@@ -499,7 +499,8 @@ bool UOGWorldAbilityExecutionComponent::ReadAuthoredTargetApproach(const FOGWorl
         AcceptanceRange=0.f;
     return true;
 }
-bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedCombatAction& Request,bool FromAI,FString& Error)
+bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedCombatAction& Request,bool FromAI,
+    FString& Error,const FOGPlayerBattleChoiceReview* Review)
 {
     Error.Reset();
     if (bStartingNativeAction) { Error=TEXT("A native World start is already resolving."); return false; }
@@ -510,6 +511,8 @@ bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedComba
     { Error=TEXT("The canonical encounter is still committing its previous action."); return false; }
     const auto* Battle=Core->GetOwnedLuminousTurnBattle();
     const auto OriginalBattle=Battle->GetState().BattleId;
+    if (Review && (FromAI || !Review->bWorld || !Review->Matches(*Battle,GetOwner(),Request,true)))
+    { Error=TEXT("The displayed World action changed before it started."); return false; }
     const TWeakObjectPtr<AActor> OriginalBody(GetOwner());
     const auto OriginalCore=Core;
     const auto* OriginalBinding=GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>();
@@ -563,6 +566,8 @@ bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedComba
     { Error=TEXT("World command source differs from this actual connected actor."); return false; }
     if (!HasStartControl(Unit->UnitEntityId,FromAI))
     { Error=TEXT("World command does not belong to this local player or canonical AI body."); return false; }
+    if (Review && (Review->Cast!=ActiveCast || !Review->Matches(*Battle,GetOwner(),Request,true)))
+    { Error=TEXT("Your action changed while preparing the next ability."); return false; }
     const auto* Spec=Battle->FindWorldAbility(*Unit,Request.SkillId);
     if (!Spec) { Error=TEXT("This skill's original World staging is not installed."); return false; }
     const auto FrozenSpec=*Spec;
@@ -592,6 +597,7 @@ bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedComba
     auto Pending=Request; if (!Pending.ActionId.IsValid()) Pending.ActionId=FOGEntityId::NewId();
     FPendingWorldStart Witness;
     Witness.Action=&Pending; Witness.Specification=&FrozenSpec; Witness.Battle=OriginalBattle;
+    Witness.ReviewedChoice=Review;
     Witness.Controller=OriginalController; Witness.bHadController=bHadController; Witness.bFromAI=FromAI;
     // A held cast's owner-action-end reactions can perform canonical operations.
     // Evaluate those through the actual rollback-only owner before ending any
@@ -603,6 +609,12 @@ bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedComba
             if (!Core->PreviewOwnedWorldAbilityReplacement(*this,Pending,Error)) return false;
         }
         else if (!Battle->CanBeginWorldAbility(Pending,Error)) return false;
+    }
+    if (Review)
+    {
+        const auto* Current=Core.IsValid()?Core->GetOwnedLuminousTurnBattle():nullptr;
+        if (!Current || Review->Cast!=ActiveCast || !Review->Matches(*Current,GetOwner(),Pending,true))
+        { Error=TEXT("Your action changed. The current cast was not interrupted."); return false; }
     }
     auto* Actions=GetOwner()->FindComponentByClass<UOGWorldActionRuntimeComponent>();
     if (Actions && Actions->HasActiveAction())
@@ -616,6 +628,9 @@ bool UOGWorldAbilityExecutionComponent::BeginNativeAction(const FOGResolvedComba
     if (!Core.IsValid()) { Error=TEXT("World cast lost its canonical runtime."); return false; }
     TGuardValue<const FPendingWorldStart*> PendingProof(PendingStart,&Witness);
     if (!Core->BeginOwnedWorldAbility(*this,Pending,Error)) return false;
+    // From this point the accepted cast owns publication, even if an
+    // interaction handoff outlives the UI that requested the action.
+    Witness.ReviewedChoice=nullptr;
     if (Core.IsValid() && Core->IsNativeCombatHandoffPending())
     {
         if (!Core->DeferCommittedWorldStart(*this,Pending.ActionId,Error)) Status=Error;
@@ -664,6 +679,10 @@ bool UOGWorldAbilityExecutionComponent::OwnsPendingStart(const FOGTurnBattle& Ba
     if (!bStartingNativeAction || !PendingStart || PendingStart->Action!=&Action ||
         PendingStart->Battle!=Battle.GetState().BattleId || !PendingStart->Specification ||
         !HasStartControl(Action.SourceUnitId,PendingStart->bFromAI)) return false;
+    // The replacement preview deliberately cancels the old cast in its
+    // local candidate. Check skill/body/recipients, not that superseded cast.
+    if (PendingStart->ReviewedChoice &&
+        !PendingStart->ReviewedChoice->Matches(Battle,GetOwner(),Action,false)) return false;
     const auto* Binding=GetOwner()?GetOwner()->FindComponentByClass<UOGCanonicalCombatActorBindingComponent>():nullptr;
     if (!Binding || !Binding->IsCurrentPhysicalBodyFor(PendingStart->Battle,Action.SourceUnitId)) return false;
     const auto* Pawn=Cast<APawn>(GetOwner());

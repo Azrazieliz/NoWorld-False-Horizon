@@ -4,6 +4,25 @@
 #include "Combat/OGPlayerTurnTactics.h"
 
 class FOGTurnBattle;
+class AActor;
+
+/** Presentation-only tap witness. No action identity or mutable battle is
+ * retained. The command service reconstructs the proposed action itself. */
+struct OFFLINEGAME_API FOGPlayerBattleChoiceReview
+{
+    FOGEntityId Battle,Source,Cast;
+    FOGContentId Version,Skill;
+    FName Command,Branch,Mode;
+    bool bWorld=false;
+    int64 Revision=-1,TurnSequence=-1;
+    FString Choice;
+    TWeakObjectPtr<AActor> SourceBody;
+    TArray<FOGEntityId> Targets;
+    TArray<FOGContentId> TargetVersions;
+
+    bool Matches(const FOGTurnBattle& Encounter,const AActor* Body,
+        const FOGResolvedCombatAction& Request,bool bRequireOriginalCast) const;
+};
 
 /** Presentation choices for existing approved abilities; never a second executor. */
 struct OFFLINEGAME_API FOGNativeBattleCommand

@@ -8,6 +8,7 @@
 class UOGGameCoreSubsystem;
 class AController;
 class FOGTurnBattle;
+struct FOGPlayerBattleChoiceReview;
 class UOGCanonicalCombatActorBindingComponent;
 class UOGWorldAbilityExecutionComponent;
 class UOGNativeTurnAgentComponent;
@@ -227,7 +228,8 @@ class OFFLINEGAME_API UOGWorldAbilityExecutionComponent : public UActorComponent
 public:
     UOGWorldAbilityExecutionComponent();
     UPROPERTY(VisibleInstanceOnly,BlueprintReadOnly) FString Status;
-    bool BeginNativeAction(const FOGResolvedCombatAction& Root,bool FromCanonicalAI,FString& Error);
+    bool BeginNativeAction(const FOGResolvedCombatAction& Root,bool FromCanonicalAI,FString& Error,
+        const FOGPlayerBattleChoiceReview* Review=nullptr);
     bool HasActiveCast() const { return ActiveCast.IsValid(); }
     FOGEntityId GetActiveCastId() const { return ActiveCast; }
     void CancelActiveCast();
@@ -280,6 +282,7 @@ private:
     struct FPendingWorldStart
     {
         const FOGResolvedCombatAction* Action=nullptr;
+        const FOGPlayerBattleChoiceReview* ReviewedChoice=nullptr;
         const FOGWorldAbilitySpecification* Specification=nullptr;
         FOGEntityId Battle;
         TWeakObjectPtr<AController> Controller;

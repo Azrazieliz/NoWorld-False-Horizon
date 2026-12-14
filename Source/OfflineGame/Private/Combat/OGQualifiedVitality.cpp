@@ -73,14 +73,8 @@ bool Resolve(FOGStoredCombatVitality Saved,const FOGLargeNumber& Amount,int32 Ma
     {
         if (!FOGCombatVitalityService::TryResolveRestoredHealth(Saved,MaximumHealthBps,After,Error)) return false;
     }
-    else if (Saved.CurrentHp==Saved.MaximumHpAtCommit || FOGLargeNumber::Compare(Amount,Saved.MaximumHpAtCommit)>=0)
-        After=Saved.MaximumHpAtCommit; // no unbounded intermediate sum to throw away
-    else
-    {
-        if (!FOGLargeNumber::TryAccumulate(Saved.CurrentHp,Amount,After))
-        { Error=TEXT("Authored recovery cannot retain its exact health consequence."); return false; }
-        if (FOGLargeNumber::Compare(After,Saved.MaximumHpAtCommit)>0) After=Saved.MaximumHpAtCommit;
-    }
+    else if (!FOGLargeNumber::TryAccumulateUpTo(Saved.CurrentHp,Amount,Saved.MaximumHpAtCommit,After))
+    { Error=TEXT("Authored recovery cannot retain its exact health consequence."); return false; }
     if (After.GetSign()<=0)
     { Error=TEXT("The authored mechanism did not restore actual positive vitality."); return false; }
     return true;

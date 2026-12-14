@@ -46,6 +46,10 @@ struct OFFLINEGAME_API FOGLargeNumber
     bool TryToInt64Exact(int64& Out) const;
     /** Multiply retained persistent value by an integer without passing through formula rounding. */
     static bool TryMultiplyByInt64Exact(const FOGLargeNumber& Value,int64 Multiplier,FOGLargeNumber& Out);
+    /** Exact nonnegative min(Current + Grant, Maximum). A lawful capped
+     * result never depends on storage for an unused, uncapped intermediate. */
+    static bool TryAccumulateUpTo(const FOGLargeNumber& Current,const FOGLargeNumber& Grant,
+        const FOGLargeNumber& Maximum,FOGLargeNumber& Out);
     /** Compare exact integer-scaled values without projecting or storing the
      * scaled products. False leaves Out unchanged. */
     static bool TryCompareIntegerScaled(const FOGLargeNumber& A,int64 AScale,

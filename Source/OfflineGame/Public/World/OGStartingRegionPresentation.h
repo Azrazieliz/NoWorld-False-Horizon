@@ -56,6 +56,7 @@ struct FOGEcologyItemYield;
 struct FOGWorldEvent;
 class UOGTurnContactActionComponent;
 struct FOGNativeBattleCommandSet;
+struct FOGPlayerBattleChoiceReview;
 struct FOGBackupCatalogEntry;
 struct FOGRecoveryMenuReply;
 enum class EOGRecoveryIntent : uint8;
@@ -792,6 +793,8 @@ public:
     bool ReadOwnedLuminousBattleCommands(FOGNativeBattleCommandSet& Out,FString& Error) const;
     UFUNCTION(BlueprintCallable, Category="OfflineGame|World|Luminous")
     bool SubmitApprovedLuminousWorldCommand(FName CommandId,FString& Error);
+    bool SubmitPresentedBattleCommand(FName CommandId,FString& Error,const FOGPlayerBattleChoiceReview* Review);
+    TArray<FOGEntityId> ReadBattleCommandFocus(const FOGEntityId& BattleId) const;
     bool HasNativeOwnedLuminousEncounter() const;
     /** Flush the canonical Ruler's actual exploration before relinquishing
      * this possessed body, so another body cannot load a stale map journal. */

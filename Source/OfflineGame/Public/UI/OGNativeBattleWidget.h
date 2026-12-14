@@ -38,6 +38,7 @@ public:
     FOGContentId PresentedSkill, PresentedRulerCommand, PresentedVersion;
     int64 PresentedKitRevision=-1;
     TSharedPtr<const FOGWorldPartyChoiceReview> PresentedParty;
+    TSharedPtr<const FOGPlayerBattleChoiceReview> PresentedAction;
     FName PresentedBranch, PresentedMode;
     TArray<FOGEntityId> PresentedSelection;
     uint8 PresentedExecutionMode = 0, PresentedStatus = 0;

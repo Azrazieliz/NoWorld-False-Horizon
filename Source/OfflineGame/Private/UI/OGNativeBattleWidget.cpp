@@ -11,6 +11,7 @@
 #include "Combat/OGNativeBattleCommands.h"
 #include "Combat/OGNativeCombatAbility.h"
 #include "Combat/OGWorldAbilityDefinition.h"
+#include "Combat/OGWorldAbilityExecutionComponent.h"
 #include "Combat/OGWorldActionRuntime.h"
 #include "Combat/OGWorldPartyExecution.h"
 #include "Combat/OGRulerTurnCommand.h"
@@ -361,11 +362,11 @@ void UOGNativeBattleWidget::NativeDestruct()
 
 TArray<FOGEntityId> UOGNativeBattleWidget::ReadSelection() const
 {
-    if (!Character.IsValid()) return {};
-    TArray<FOGEntityId> Selection=Character->GetSelectedCanonicalTurnTargets();
-    if (Selection.IsEmpty() && Character->HasTargetHudProjectionForHud())
-        Selection.Add(Character->GetTargetHudProjectionForHud().TargetEntityId);
-    return Selection;
+    const auto* Game=GetGameInstance();
+    const auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    const auto* Battle=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!Character.IsValid() || !Battle) return {};
+    return Character->ReadBattleCommandFocus(Battle->GetState().BattleId);
 }
 
 void UOGNativeBattleWidget::StampButton(UOGNativeBattleButton& Button)
@@ -1152,8 +1153,11 @@ void UOGNativeBattleWidget::Refresh()
             Resource,Charge,static_cast<long long>(bEditingTactics ? 0 : Core->GetCanonicalWorldTick()/1000),
             FMath::RoundToInt(ViewWidth),FMath::RoundToInt(ViewHeight))+LastActionMessage;
     Key+=WorldMode?TEXT("|world|")+LexToString(State.WorldElapsedMilliseconds/100):FString(TEXT("|turn|"));
-    for (const auto& Id:Body->GetSelectedCanonicalTurnTargets()) Key+=Id.ToString();
-    if (Body->HasTargetHudProjectionForHud()) Key+=Body->GetTargetHudProjectionForHud().TargetEntityId.ToString();
+    const auto SelectedFocus=Body->ReadBattleCommandFocus(State.BattleId);
+    for (const auto& Id:SelectedFocus) Key+=Id.ToString();
+    const auto HeldCast=WorldMode?Battle->GetUnitWorldCast(Controlled):FOGEntityId();
+    if (HeldCast.IsValid()) Key+=TEXT("|HELD:")+HeldCast.ToString();
+    if (Core->IsNativeCombatHandoffPending()) Key+=TEXT("|HANDOFF");
     Key+=TEXT("|OBSERVED:")+LexToString(Body->TargetObservationRevisionForHud());
     Key+=TEXT("|OBSERVER:")+Session->BoundRulerId.ToString();
     Key+=bHasResources?TEXT("|METERS"):TEXT("|NO_METERS");
@@ -1240,7 +1244,7 @@ void UOGNativeBattleWidget::Refresh()
     }
     const bool Own=(WorldMode || (State.Units.IsValidIndex(Acting) && State.Units[Acting].UnitEntityId==Source->UnitEntityId)) &&
         Source->CanAct() && Body->IsFoundationWorldInputAllowed() &&
-        !Core->IsNativeEncounterAwaitingWorldRebind() &&
+        !Core->IsNativeEncounterAwaitingWorldRebind() && !Core->IsNativeCombatHandoffPending() &&
         !bPerformingAuthoredStrike && !bRulerCommandInProgress;
     const FString ActorName=OwnedCombatantName(*Source,*Session);
     FString Caption=bPerformingAuthoredStrike?TEXT("ACTION IN PROGRESS"):
@@ -1371,7 +1375,7 @@ void UOGNativeBattleWidget::Refresh()
             Unit.Presence == EOGCombatPresence::Reserve && Unit.IsAlive();
         if (Unit.Presence!=EOGCombatPresence::Active && !bDefeatedAlly && !bCommandReserve) continue;
         const bool Selected = bShowingRulerCommands ? RulerCommandFocus == Unit.UnitEntityId :
-            Body->IsOwnedBattleTargetSelected(Unit.UnitEntityId);
+            SelectedFocus.Contains(Unit.UnitEntityId);
         const bool Ally=Unit.TeamIndex==Source->TeamIndex;
         const FString Side=Unit.UnitEntityId==Source->UnitEntityId?TEXT("Controlled"):Ally?TEXT("Ally"):TEXT("Opponent");
         const bool Embodied=Bodies.Contains(Unit.UnitEntityId);
@@ -1471,8 +1475,9 @@ void UOGNativeBattleWidget::Refresh()
             Feedback->SetText(FText::FromString(WorldMode || Core->IsPlayerTurnAutoEnabled()?
                 TEXT("Read only · combat continues."):TEXT("Read only · return to actions to use an ability.")));
     }
-    TArray<FOGEntityId> Selected=Body->GetSelectedCanonicalTurnTargets();
-    if (Selected.IsEmpty() && Body->HasTargetHudProjectionForHud()) Selected.Add(Body->GetTargetHudProjectionForHud().TargetEntityId);
+    const auto& Selected=SelectedFocus;
+    const auto* WorldRunner=WorldMode?ActualSourceBody->FindComponentByClass<UOGWorldAbilityExecutionComponent>():nullptr;
+    const auto* Movement=WorldMode?ActualSourceBody->FindComponentByClass<UOGWorldActionRuntimeComponent>():nullptr;
     // BuildAction deliberately leaves the execution ID empty. The World
     // validator requires a well-formed ID even for a read-only proposal, so
     // use a local probe only. Never stamp it on a control or a real command.
@@ -1482,16 +1487,39 @@ void UOGNativeBattleWidget::Refresh()
     {
         FOGResolvedCombatAction Proposal,Expanded; Command.BuildAction(*Source,Selected,Proposal);
         FString Reason; bool Enabled=false;
+        const bool bReplacement=WorldMode && HeldCast.IsValid();
         if (WorldMode)
         {
             const auto* Timing=Battle->FindWorldAbility(*Source,Command.SkillId);
             Proposal.ActionId=WorldProbe;
-            Enabled=Own && Timing && Battle->CanBeginWorldAbility(Proposal,Reason);
+            if (bReplacement)
+            {
+                // A live cast is not a normal ready action. Only offer to
+                // REQUEST an interruption inside the actual cancel window.
+                // BeginNativeAction still needs a successful rollback-only
+                // replacement preview before it may cancel the held cast.
+                const auto Destination=Source->SkillSet.IsUltimate(Command.SkillId)?
+                    EOGActionCancelDestination::Ultimate:EOGActionCancelDestination::Skill;
+                TArray<FOGEntityId> GuidanceTargets;
+                const auto* Rule=Battle->ReadNativeAbilityDefinition(*Source,Command.SkillId);
+                const bool bNeedsFocus=Rule && (Rule->Targets==EOGNativeAbilityTargets::SingleAlly ||
+                    Rule->Targets==EOGNativeAbilityTargets::SingleEnemy);
+                Enabled=Own && Timing && WorldRunner && WorldRunner->GetActiveCastId()==HeldCast &&
+                    Movement && Movement->HasActiveAction() && Movement->CanCancelTo(Destination) &&
+                    (!bNeedsFocus || !Proposal.TargetUnitIds.IsEmpty()) &&
+                    Timing->ReadGuidanceTargets(Proposal.TargetUnitIds,GuidanceTargets,Reason);
+            }
+            else Enabled=Own && Timing && WorldRunner && Battle->CanBeginWorldAbility(Proposal,Reason);
             Expanded=Proposal;
             if (!Timing) Reason=TEXT("This ability is unavailable here.");
             else if (!Enabled && Reason.IsEmpty()) Reason=TEXT("Current action or cooldown is active.");
             const int64 Cooldown=Battle->GetWorldAbilityReadyAt(Source->UnitEntityId,Command.SkillId)-State.WorldElapsedMilliseconds;
-            if (Cooldown>0) Reason=FString::Printf(TEXT("Ready in %.1f s"),Cooldown/1000.0);
+            if (Cooldown>0)
+            {
+                Enabled=false;
+                Reason=Cooldown<100?FString(TEXT("Ready in under 0.1 s")):
+                    FString::Printf(TEXT("Ready in %.1f s"),Cooldown/1000.0);
+            }
         }
         else Enabled=Own && Battle->ValidateResolvedAction(Proposal,Expanded,Reason);
         // Keep internal validator diagnostics out of the action surface. Specific
@@ -1563,14 +1591,35 @@ void UOGNativeBattleWidget::Refresh()
                     Hint=BattleSkillCopy(Command,Label.Description.ToString());
             }
             AddAbilityReadout(CommandName,BattleCommandFacts(*Battle,*Source,Command,Hint),
-                Enabled?FString(TEXT("Available for this selection")):Reason,Available);
+                Enabled?(bReplacement?FString(TEXT("Interruption may be requested. The new action must be accepted.")):
+                    FString(TEXT("Available for this selection"))):Reason,Available);
             continue;
         }
-        const FString Label=CommandName+(Own && !Enabled?TEXT("\n")+Reason:FString());
+        const FString Label=CommandName+(Own && !Enabled?TEXT("\n")+Reason:
+            bReplacement && Enabled?FString(TEXT("\nTry instead · interrupts current action")):FString());
         auto* Control=AddButton(Commands,Label,Enabled?Hint:Reason,Command.Id,INDEX_NONE,Enabled,false,Width,&Command);
         Control->PresentedSkill=Command.SkillId;
         Control->PresentedBranch=Command.Branch;
         Control->PresentedMode=Command.Mode;
+        Control->PresentedAction.Reset();
+        if (Enabled)
+        {
+            auto View=MakeShared<FOGPlayerBattleChoiceReview>();
+            View->Battle=State.BattleId; View->Source=Controlled; View->SourceBody=ActualSourceBody;
+            View->Version=Source->SkillSet.CurrentForm; View->Skill=Command.SkillId;
+            View->Command=Command.Id; View->Branch=Command.Branch; View->Mode=Command.Mode;
+            View->Revision=Battle->GetNativeAbilityRevision(); View->TurnSequence=Control->PresentedTurnSequence;
+            View->bWorld=WorldMode; View->Cast=HeldCast;
+            View->Choice=Proposal.ResolutionJson; View->Targets=Proposal.TargetUnitIds;
+            for (const auto& Id:View->Targets)
+            {
+                const auto* Recipient=State.Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Id;});
+                if (!Recipient) break;
+                View->TargetVersions.Add(Recipient->SkillSet.CurrentForm);
+            }
+            if (View->TargetVersions.Num()==View->Targets.Num()) Control->PresentedAction=View;
+            else Control->SetIsEnabled(false);
+        }
     }
     if (Set.Commands.IsEmpty())
         AddAbilityReadout(TEXT("No available abilities"),TEXT("Check this character’s equipped skills."),FString(),Available);
@@ -1774,6 +1823,15 @@ void UOGNativeBattleWidget::ActivatePresented(const UOGNativeBattleButton& Butto
                     return Row.Id==Button.Command && Row.SkillId==Button.PresentedSkill &&
                         Row.Branch==Button.PresentedBranch && Row.Mode==Button.PresentedMode;
                 })) { Reject(); return; }
+            // Retain the immutable presentation across callbacks. The
+            // command owner reconstructs and checks the current request
+            // after synchronization and again inside the World start.
+            const auto Reviewed=Button.PresentedAction;
+            if (!Reviewed || Reviewed->Cast!=(Reviewed->bWorld?Battle->GetUnitWorldCast(Source):FOGEntityId()) ||
+                Reviewed->SourceBody.Get()!=Actual) { Reject(); return; }
+            const bool bAccepted=Character->SubmitPresentedBattleCommand(Reviewed->Command,Error,Reviewed.Get());
+            LastActionMessage=bAccepted?FString():CombatFailure(Error);
+            Signature.Reset(); Refresh(); return;
         }
     }
     if (bInspect)
@@ -1962,9 +2020,11 @@ void UOGNativeBattleWidget::Activate(FName Command,int32 TargetIndex)
             if (auto* Hud=Cast<AOGWorldPresentationHud>(Player->GetHUD())) Hud->NotifyHitBoxClick(TEXT("OG.World.Ruler"));
         return;
     }
-    FString Error; const bool Accepted=TargetIndex!=INDEX_NONE?
-        Character->SelectOwnedLuminousBattleTarget(TargetIndex,Error):
-        Character->SubmitApprovedLuminousWorldCommand(Command,Error);
+    // The action route above always requires a reviewed command. Never
+    // reinterpret an unrecognized menu action as a kit action or target.
+    if (!Command.IsNone() || TargetIndex==INDEX_NONE) return;
+    FString Error;
+    const bool Accepted=Character->SelectOwnedLuminousBattleTarget(TargetIndex,Error);
     LastActionMessage=Accepted?FString():CombatFailure(Error);
     Signature.Reset(); Refresh();
 }

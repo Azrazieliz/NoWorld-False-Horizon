@@ -470,11 +470,9 @@ bool FOGCombatVitalityService::TryResolveRestoredHealth(const FOGStoredCombatVit
     // A full restore is the authoritative stored maximum, not its combat
     // formula projection. Avoid forming an uncapped sum just to discard it.
     if (RestoreHealthBps==10000) { Out=Saved.MaximumHpAtCommit; return true; }
-    FOGLargeNumber Healed;
-    if (!FOGLargeNumber::TryAccumulate(Saved.CurrentHp,
-        FOGLargeNumber::ScaleByBasisPoints(Saved.MaximumHpAtCommit,RestoreHealthBps),Healed))
+    const auto Grant=FOGLargeNumber::ScaleByBasisPoints(Saved.MaximumHpAtCommit,RestoreHealthBps);
+    if (!FOGLargeNumber::TryAccumulateUpTo(Saved.CurrentHp,Grant,Saved.MaximumHpAtCommit,Out))
     { Error=TEXT("Cannot resolve exact consumable health restoration."); return false; }
-    Out=FOGLargeNumber::Compare(Healed,Saved.MaximumHpAtCommit)>0?Saved.MaximumHpAtCommit:Healed;
     return true;
 }
 bool FOGCombatVitalityService::CommitConsumableRestoration(const FOGEntityId& Recipient,int32 RestoreHealthBps,

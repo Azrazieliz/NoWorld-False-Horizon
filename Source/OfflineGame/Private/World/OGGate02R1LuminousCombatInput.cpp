@@ -134,7 +134,49 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldAction(int32 Slot,FN
     if (!Choice) { Error=TEXT("This form has no approved command for that skill or branch."); return false; }
     return SubmitApprovedLuminousWorldCommand(Choice->Id,Error);
 }
+bool FOGPlayerBattleChoiceReview::Matches(const FOGTurnBattle& Encounter,const AActor* Body,
+    const FOGResolvedCombatAction& Request,bool bRequireOriginalCast) const
+{
+    const auto& State=Encounter.GetState();
+    if (!IsValid(Body) || SourceBody.Get()!=Body || State.Status!=EOGTurnBattleStatus::Running ||
+        State.BattleId!=Battle || bWorld!=(State.ExecutionMode==EOGCombatExecutionMode::World) ||
+        Encounter.GetNativeAbilityRevision()!=Revision || Source!=Request.SourceUnitId ||
+        Skill!=Request.SkillId || Request.TargetUnitIds!=Targets || TargetVersions.Num()!=Targets.Num() ||
+        !Choice.Equals(Request.ResolutionJson,ESearchCase::CaseSensitive)) return false;
+    if (bWorld)
+    {
+        if (bRequireOriginalCast && Encounter.GetUnitWorldCast(Source)!=Cast) return false;
+    }
+    else if (Encounter.GetLog().GetNextSequence()!=TurnSequence) return false;
+    const auto* Unit=State.Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Source;});
+    if (!Unit || Unit->SkillSet.CurrentForm!=Version) return false;
+    for (int32 I=0;I<Targets.Num();++I)
+    {
+        const auto* Recipient=State.Units.FindByPredicate([&](const auto& Row){return Row.UnitEntityId==Targets[I];});
+        if (!Recipient || Recipient->SkillSet.CurrentForm!=TargetVersions[I]) return false;
+    }
+    return true;
+}
+
+TArray<FOGEntityId> AOGWorldPrototypeCharacter::ReadBattleCommandFocus(const FOGEntityId& BattleId) const
+{
+    if (!BattleId.IsValid()) return {};
+    if (SelectedCanonicalBattleId==BattleId && !SelectedCanonicalTurnTargets.IsEmpty())
+        return SelectedCanonicalTurnTargets;
+    if (HasTargetHudProjectionForHud())
+    {
+        const auto Id=GetTargetHudProjectionForHud().TargetEntityId;
+        if (ObservedTargetForHud(BattleId,Id)) return {Id};
+    }
+    return {};
+}
+
 bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldCommand(FName CommandId,FString& Error)
+{
+    return SubmitPresentedBattleCommand(CommandId,Error,nullptr);
+}
+bool AOGWorldPrototypeCharacter::SubmitPresentedBattleCommand(FName CommandId,FString& Error,
+    const FOGPlayerBattleChoiceReview* Review)
 {
     Error.Reset();
     if (IsLocallyControlled() && GetGameInstance())
@@ -146,25 +188,26 @@ bool AOGWorldPrototypeCharacter::SubmitApprovedLuminousWorldCommand(FName Comman
     if (!ReadOwnedLuminousBattleCommands(Set,Error)) return false;
     const auto* Command=Set.Commands.FindByPredicate([CommandId](const FOGNativeBattleCommand& C) { return C.Id==CommandId; });
     if (!Command) { Error=TEXT("The selected command is not part of this approved kit."); return false; }
-    auto* Core=GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>();
-    const auto* Encounter=Core->GetOwnedLuminousTurnBattle();
+    auto* Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    const auto* Encounter=Core?Core->GetOwnedLuminousTurnBattle():nullptr;
+    if (!Encounter) { Error=TEXT("The encounter has changed. Review your action again."); return false; }
     const FOGEntityId BattleId=Encounter->GetState().BattleId;
     FOGEntityId SourceId; AActor* SourceBody=nullptr;
     if (!ReadPlayerBattleCommandSource(SourceId,SourceBody,Error)) return false;
     const auto* Source=Encounter->GetState().Units.FindByPredicate(
         [&SourceId](const FOGCombatUnitState& U) { return U.UnitEntityId==SourceId; });
     if (!Source) { Error=TEXT("The owned battle participant is unavailable."); return false; }
-    TArray<FOGEntityId> Selected;
-    if (SelectedCanonicalBattleId==BattleId) Selected=SelectedCanonicalTurnTargets;
-    if (Selected.IsEmpty() && HasTargetHudProjectionForHud() && GetTargetHudProjectionForHud().TargetEntityId.IsValid())
-        Selected.Add(GetTargetHudProjectionForHud().TargetEntityId);
+    const TArray<FOGEntityId> Selected=ReadBattleCommandFocus(BattleId);
     FOGResolvedCombatAction Proposed,Action;
     Command->BuildAction(*Source,Selected,Proposed);
+    if (Review && (Command->Id!=Review->Command || Command->Branch!=Review->Branch || Command->Mode!=Review->Mode ||
+        !Review->Matches(*Encounter,SourceBody,Proposed,true)))
+    { Error=TEXT("The action or your targets changed. Review your choice again."); return false; }
     if (Encounter->GetState().ExecutionMode==EOGCombatExecutionMode::World)
     {
         auto* Execution=FindComponentByClass<UOGWorldAbilityExecutionComponent>();
         if (!Execution) { Error=TEXT("The actual character has no connected World executor."); return false; }
-        return Execution->BeginNativeAction(Proposed,false,Error);
+        return Execution->BeginNativeAction(Proposed,false,Error,Review);
     }
     if (!Encounter->ValidateResolvedAction(Proposed,Action,Error)) return false;
     for (const auto& Id:Action.TargetUnitIds)
