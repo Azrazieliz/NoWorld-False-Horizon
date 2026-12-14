@@ -267,6 +267,28 @@ TSharedRef<FJsonObject> FOGSystemicInteractionRuntime::MotionCursor(FName Type) 
     Cursor->SetNumberField(TEXT("pace"),Pacing);
     if (!Ended && !CurrentNode.IsNone() && !Participants.IsEmpty() && Participants[0].StagingSupport)
         Cursor->SetStringField(TEXT("support_binding"),Participants[0].StagingSupport->Identity);
+    TArray<TSharedPtr<FJsonValue>> Bodies;
+    if (!Ended) for (const auto& Participant:Participants)
+    {
+        if (!Participant.AdmittedLife.IsValid() || !Participant.Character.bHasManifestation) continue;
+        const auto& Copy=Participant.Character.Manifestation;
+        auto Body=MakeShared<FJsonObject>();
+        Body->SetStringField(TEXT("entity"),Copy.ManifestationId.ToString());
+        Body->SetStringField(TEXT("owner"),Copy.OwningRulerId.ToString());
+        Body->SetStringField(TEXT("identity"),Copy.IdentityId.ToString());
+        Body->SetStringField(TEXT("version"),Copy.ActiveVersionId.ToString());
+        Body->SetStringField(TEXT("rig"),Participant.Binding.RigFamilyId.ToString());
+        Body->SetStringField(TEXT("role"),Participant.Binding.Role.ToString());
+        Body->SetStringField(TEXT("life"),Participant.AdmittedLife.ToString());
+        Body->SetStringField(TEXT("location"),Participant.Character.bHasPresence?Participant.Character.Presence.LocationId.ToString():FString());
+        if (Participant.VerifiedVersionTransition.IsValid())
+        {
+            Body->SetStringField(TEXT("version_receipt"),Participant.VerifiedVersionTransition.ToString());
+            Body->SetBoolField(TEXT("retarget_pending"),Participant.bRetargetOriginal);
+        }
+        Bodies.Add(MakeShared<FJsonValueObject>(Body));
+    }
+    if (!Bodies.IsEmpty()) Cursor->SetArrayField(TEXT("bodies"),MoveTemp(Bodies));
     TArray<TSharedPtr<FJsonValue>> Tracks;
     if (!Ended && !CurrentNode.IsNone()) for (const auto& Participant:Participants)
     {
@@ -278,6 +300,7 @@ TSharedRef<FJsonObject> FOGSystemicInteractionRuntime::MotionCursor(FName Type) 
         Track->SetStringField(TEXT("clip"),Original.Clip.ToString());
         Track->SetStringField(TEXT("scene"),Original.Scene.IsNone()?FString():Original.Scene.ToString());
         Track->SetStringField(TEXT("source_binding"),Original.Signature);
+        if (!Original.ReferenceTake.IsEmpty()) Track->SetStringField(TEXT("measured_take"),Original.ReferenceTake);
         Tracks.Add(MakeShared<FJsonValueObject>(Track));
     }
     Cursor->SetArrayField(TEXT("tracks"),MoveTemp(Tracks));
@@ -344,6 +367,9 @@ bool FOGSystemicInteractionRuntime::RestoreMotionCursor(const FJsonObject& Recor
         auto& Original=Participant->OriginalMotion;
         Original.Clip=FName(*Clip); Original.Scene=Scene.IsEmpty()?NAME_None:FName(*Scene);
         Original.Signature=MoveTemp(Signature);
+        if (Row->HasField(TEXT("measured_take")) && (!Row->TryGetStringField(TEXT("measured_take"),Original.ReferenceTake) ||
+            Original.ReferenceTake.Len()!=40 || !IsMotionDigest(Original.ReferenceTake)))
+        { Error=TEXT("The measured original take is malformed."); return false; }
         if (!Original.IsSet() || (!Scene.IsEmpty() && Original.Scene.IsNone()) ||
             (!Group.IsNone() && !Original.Scene.IsNone() && Original.Scene!=Group))
         { Error=TEXT("The recovered native tracks disagree on their original scene."); return false; }
@@ -427,12 +453,11 @@ bool FOGSystemicInteractionRuntime::RestoreSavedCursor(const TSharedPtr<FJsonObj
         const auto Row=Value && Value->Type==EJson::Object?Value->AsObject():TSharedPtr<FJsonObject>();
         const auto& Character=P.Character;
         if (!Row || !SameText(*Row,TEXT("entity_id"),P.Binding.Character.EntityId.ToString()) ||
-            !SameText(*Row,TEXT("role"),P.Binding.Role.ToString()) || !SameText(*Row,TEXT("rig_family"),P.Binding.RigFamilyId.ToString()) ||
+            !SameText(*Row,TEXT("role"),P.Binding.Role.ToString()) ||
             !SameText(*Row,TEXT("entity_kind"),Character.EntityKind.ToString()) ||
             !SameText(*Row,TEXT("owner_id"),Character.Context.OwnerEntityId.ToString()) ||
             !SameText(*Row,TEXT("manifestation_id"),Character.Context.ManifestationId.ToString()) ||
             !SameText(*Row,TEXT("identity_id"),Character.bHasManifestation?Character.Manifestation.IdentityId.ToString():FString()) ||
-            !SameText(*Row,TEXT("version_id"),Character.bHasManifestation?Character.Manifestation.ActiveVersionId.ToString():FString()) ||
             !SameText(*Row,TEXT("location_id"),Character.bHasPresence?Character.Presence.LocationId.ToString():FString()))
         { Error=TEXT("A saved interaction role no longer has the same actual canonical participant/body context."); return false; }
     }
@@ -453,7 +478,7 @@ bool FOGSystemicInteractionRuntime::RestoreSavedCursor(const TSharedPtr<FJsonObj
         Sequence.Add(Next); Prior=Next;
     }
     Elapsed=SavedElapsed; Pacing=SavedPacing;
-    return RestoreMotionCursor(*Record,Error);
+    return RestoreMotionCursor(*Record,Error) && RestorePerformedBodies(*Record,Phase==TEXT("suspended"),Error);
 }
 bool FOGSystemicInteractionRuntime::Resume(const FOGEntityId& Saved,const FOGInteractionEntry& Request,
     const FOGInteractionActionGraph& Definition,int64 Tick,FString& Error)
@@ -494,7 +519,10 @@ bool FOGSystemicInteractionRuntime::InterruptCurrentAction(FName Reason,int64 Ti
 {
     if (CurrentNode.IsNone()) return true;
     if (!CommitEvent(TEXT("interaction.action_interrupted"),Reason,Tick,nullptr,Error)) return false;
-    StopActionPresentation(); CurrentNode=NAME_None; Elapsed=0; Sequence.Reset(); return true;
+    StopActionPresentation(); CurrentNode=NAME_None; Elapsed=0; Sequence.Reset();
+    for (auto& Participant:Participants)
+    { Participant.OriginalMotion={}; Participant.bRetargetOriginal=false; Participant.VerifiedVersionTransition={}; }
+    return true;
 }
 
 bool FOGSystemicInteractionRuntime::AbandonSavedSession(const FOGEntityId& Saved,int64 Tick,FString& Error)

@@ -16,8 +16,16 @@ struct OFFLINEGAME_API FOGSharedMotionSelection
 {
     FName Clip,Scene;
     FString Signature;
+    /** Independent of a destination rig only for measured original tracks.
+     * A cooked asset name or unverified declaration is never sufficient. */
+    FString ReferenceTake;
     bool IsSet() const { return !Clip.IsNone() && !Signature.IsEmpty(); }
-    bool IsEmpty() const { return Clip.IsNone() && Scene.IsNone() && Signature.IsEmpty(); }
+    bool IsEmpty() const { return Clip.IsNone() && Scene.IsNone() && Signature.IsEmpty() && ReferenceTake.IsEmpty(); }
+    bool SameMeasuredTake(const FOGSharedMotionSelection& Other) const
+    {
+        return IsSet() && Other.IsSet() && Clip==Other.Clip && Scene==Other.Scene &&
+            !ReferenceTake.IsEmpty() && ReferenceTake.Equals(Other.ReferenceTake,ESearchCase::CaseSensitive);
+    }
     bool operator==(const FOGSharedMotionSelection& Other) const
     { return Clip==Other.Clip && Scene==Other.Scene && Signature==Other.Signature; }
     static FOGSharedMotionSelection Reference(const FOGSharedMotionEntry& Entry,const FOGReferenceMotionClip& Source);

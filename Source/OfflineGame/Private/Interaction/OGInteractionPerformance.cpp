@@ -17,13 +17,17 @@ bool FOGSystemicInteractionRuntime::PrepareOriginalPerformance(const FOGInteract
     for (int32 I=0;I<Participants.Num();++I)
     {
         const auto& Before=Participants[I].OriginalMotion;
-        if (!Before.IsEmpty() && !(Before==Chosen[I]))
+        if (!Before.IsEmpty() && !(Before==Chosen[I]) && !(Participants[I].bRetargetOriginal &&
+            Participants[I].VerifiedVersionTransition.IsValid() && Before.SameMeasuredTake(Chosen[I])))
         { Error=TEXT("An original performed track cannot be replaced within an action occurrence."); return false; }
         Candidate[I].OriginalMotion=MoveTemp(Chosen[I]);
     }
     if (!Presentation->PrepareActionPresentation(Node,Candidate,false,Error)) return false;
     for (int32 I=0;I<Participants.Num();++I)
+    {
         Participants[I].OriginalMotion=MoveTemp(Candidate[I].OriginalMotion);
+        Participants[I].bRetargetOriginal=false;
+    }
     return true;
 }
 

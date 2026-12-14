@@ -21,6 +21,7 @@ class FJsonObject;
 class UAnimInstance;
 class UAnimMontage;
 struct FOGTurnBattleState;
+struct FOGWorldEvent;
 
 /** Read-only native control ownership, captured before combat's durable write.
  * Position and velocity always come from the actual current combat body. */
@@ -171,6 +172,10 @@ struct OFFLINEGAME_API FOGInteractionParticipantState
     TSharedPtr<const FOGInteractionSupportWitness> StagingSupport;
     /** Empty until this occurrence actually selects native presentation. */
     FOGSharedMotionSelection OriginalMotion;
+    /** Live canonical proof, never a request flag. Only the exact suspended
+     * occurrence may consume a new target route for the same measured take. */
+    FOGEntityId AdmittedLife,VerifiedVersionTransition;
+    bool bRetargetOriginal=false;
     bool bActionRelevant = false;
     bool bCameraRelevant = false;
     bool bAnimationCompatible = false;
@@ -323,6 +328,9 @@ private:
     bool ValidateSessionFrontier(bool bEntering,FString&) const;
     TSharedRef<FJsonObject> MotionCursor(FName Type) const;
     bool RestoreMotionCursor(const FJsonObject& Record,FString&);
+    bool RestorePerformedBodies(const FJsonObject& Record,bool Suspended,FString&);
+    bool ProvePerformedVersion(FOGInteractionParticipantState&,const FOGContentId& PreviousVersion,
+        const FOGContentId& PreviousRig,const FOGWorldEvent& Frontier,FString&);
     bool WriteSessionSnapshot(const FOGWorldEvent&,const TSharedRef<FJsonObject>& Cursor,FString&);
     bool RetainParticipantClaims(bool bActive,const FOGEntityId& Receipt,int64,FString&);
     static bool HasLiveSession(IOGWorldStore&,const FOGEntityId&);

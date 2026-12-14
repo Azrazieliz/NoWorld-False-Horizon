@@ -52,14 +52,26 @@ bool UOGFoundationInteractionHost::SelectNativeSources(const FOGInteractionActio
         if (!Binding || !IsValid(Actual) || Actual!=P.Binding.Actor.Get() || !IsValid(Motion) ||
             Motion->GetOwner()!=Actual || !Motion->IsRegistered() || Actual->GetWorld()!=GetWorld())
         { Error=TEXT("Original motion selection requires the exact participating body."); return false; }
+        auto Required=P.OriginalMotion;
+        if (P.bRetargetOriginal)
+        {
+            FOGSharedMotionSelection Compatible;
+            if (!P.VerifiedVersionTransition.IsValid() || !Required.IsSet() ||
+                !Motion->SelectPerformance(Shared?Node.SharedSceneAction:Binding->SharedGameplayAction,
+                    Shared?Node.SharedSceneContext:Binding->SharedGameplayContext,false,Shared?Node.RequiredRoles.Num():1,
+                    Shared?Binding->SharedSceneRole:NAME_None,Required.Clip,true,Compatible) ||
+                (!(Required==Compatible) && !Required.SameMeasuredTake(Compatible)))
+            { Error=TEXT("The current body cannot reproduce the original admitted source take."); return false; }
+            Required=MoveTemp(Compatible);
+        }
         if (Shared)
         {
             auto& Role=Roles.AddDefaulted_GetRef(); Role.Controller=Motion; Role.SourceRole=Binding->SharedSceneRole;
-            Role.Selection=P.OriginalMotion; Indices.Add(I);
+            Role.Selection=Required; Indices.Add(I);
         }
         else
         {
-            Selected[I]=P.OriginalMotion;
+            Selected[I]=Required;
             if (!Motion->SelectStagedPerformance(Binding->SharedGameplayAction,Binding->SharedGameplayContext,
                 false,1,NAME_None,Selected[I]))
             { Error=TEXT("The original individual performance cannot be reopened on this body."); return false; }

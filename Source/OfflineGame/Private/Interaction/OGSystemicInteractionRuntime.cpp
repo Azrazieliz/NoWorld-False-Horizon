@@ -2,6 +2,8 @@
 #include "Interaction/OGInteractionParticipantComponent.h"
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Combat/OGWorldPartyExecution.h"
+#include "Combat/OGCombatVitalityService.h"
+#include "Characters/OGCharacterVersionReceipts.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Persistence/OGWorldStore.h"
 #include "World/OGWorldSimulationReceiver.h"
@@ -377,6 +379,15 @@ bool FOGSystemicInteractionRuntime::Enter(const FOGInteractionEntry& Request,
         Participants.Add(MoveTemp(State));
     }
     if (!RefreshCharacters(Error) || !ValidateActualParticipants(Error)) { Participants.Reset(); return false; }
+    if (Entry.World.IsValid() && !Graph.SourceContractHash.IsEmpty())
+        for (auto& Participant:Participants)
+        {
+            if (!Participant.Character.bHasManifestation) continue;
+            bool Found=false;
+            if (!FOGCombatVitalityService::TryReadCurrentLife(Store,Participant.Binding.Character.EntityId,
+                Found,Participant.AdmittedLife,Error) || !Found)
+            { if (Error.IsEmpty()) Error=TEXT("A participant lost its current life witness."); Participants.Reset(); return false; }
+        }
     const bool Recovering=PendingRecovery.IsValid();
     if (Recovering && !RestoreSavedCursor(PendingRecovery,Error)) { Participants.Reset(); return false; }
     const auto* Start=FindNode(Recovering?CurrentNode:Graph.StartNode);
@@ -729,7 +740,10 @@ bool FOGSystemicInteractionRuntime::StartNode(FName Id,FString& Error,bool Resto
     const auto PreviousParticipants=Participants;
     if (!AdmittedPlacement && !SolveStaging(Entry.PreferredLocation,Node,Error)) return false;
     if (!RestoreOccurrence)
-        for (auto& Participant:Participants) Participant.OriginalMotion={};
+        for (auto& Participant:Participants)
+        {
+            Participant.OriginalMotion={}; Participant.bRetargetOriginal=false; Participant.VerifiedVersionTransition={};
+        }
     if (!PrepareOriginalPerformance(*Node,Error))
     { Participants=PreviousParticipants; return false; }
     if (!RestoreOccurrence && ActionOccurrence==MAX_int64)
@@ -828,7 +842,8 @@ bool FOGSystemicInteractionRuntime::Advance(double Delta, int64 Tick, FString& E
     if (Elapsed < Node->DurationSeconds || Pacing==0) return true;
     if (!CommitEvent(FName(TEXT("interaction.action_completed")), Node->NodeId, Tick, &Node->Consequences, Error)) return false;
     LastCompletedNode = CurrentNode; CurrentNode = NAME_None; Elapsed = 0;
-    for (auto& Participant:Participants) Participant.OriginalMotion={};
+    for (auto& Participant:Participants)
+    { Participant.OriginalMotion={}; Participant.bRetargetOriginal=false; Participant.VerifiedVersionTransition={}; }
     bCompletionRefreshPending = true;
     StopActionPresentation();
     if (!RefreshCharacters(Error)) return false;
@@ -1246,9 +1261,23 @@ bool FOGSystemicInteractionRuntime::CommitEvent(FName Type, FName Reason, int64 
         Binding->SetStringField(TEXT("entity_id"), Participant.Binding.Character.EntityId.ToString());
         Binding->SetStringField(TEXT("role"), Participant.Binding.Role.ToString());
         bool Found = false; FOGCharacterManifestationRecord Current;
-        if (bEntering || Consequences)
+        if (bEntering || Consequences || Type==TEXT("interaction.resumed") || Type==TEXT("interaction.action_started"))
         {
             if (!ValidateParticipantContinuity(Store,Participant,Tick,Found,Current,Error)) return Abort();
+            if (Participant.AdmittedLife.IsValid())
+            {
+                bool Present=false; FOGEntityId Life;
+                if (!Found || !FOGCombatVitalityService::TryReadCurrentLife(Store,Current.ManifestationId,Present,Life,Error) ||
+                    !Present || Life!=Participant.AdmittedLife)
+                { if (Error.IsEmpty()) Error=TEXT("The original participant's life changed before this action."); return Abort(); }
+                if (Participant.VerifiedVersionTransition.IsValid())
+                {
+                    FOGWorldEvent Receipt;
+                    if (!Store.TryReadWorldEvent(Participant.VerifiedVersionTransition,Present,Receipt,Error) ||
+                        !Present || Receipt.WorldTick>Tick || !OGCharacterVersionReceipts::IsCurrent(Store,
+                            Current.ManifestationId,Participant.VerifiedVersionTransition,Receipt.WorldTick,Error)) return Abort();
+                }
+            }
         }
         else if (!Store.TryReadCharacterManifestation(Participant.Binding.Character.EntityId, Found, Current, Error))
             return Abort();

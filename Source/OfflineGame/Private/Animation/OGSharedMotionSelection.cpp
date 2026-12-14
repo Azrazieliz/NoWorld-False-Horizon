@@ -27,14 +27,20 @@ struct FOriginalTake
     {
         uint32 Bits=0; FMemory::Memcpy(&Bits,&Value,sizeof(Bits)); Number(Bits);
     }
-    void Route(const FOGSharedMotionEntry& E)
+    void Route(const FOGSharedMotionEntry& E,bool Destination=true)
     {
         Name(E.MotionId); Name(E.SourceClipId); Text(E.SourceCatalogOwner.ToString());
         Text(E.SourceObjectHash); Text(E.SourceUnityBundle);
-        Name(E.GameplayAction); Name(E.GameplayContext); Name(E.MotionCategory); Name(E.CompatibleRigProfile);
-        Name(E.AnatomyProfile); Name(E.RetargetProfile); Name(E.AuthoredSceneId); Name(E.SceneRole); Name(E.OutfitProfile);
-        Number(E.RequiredParticipants); Number(E.RequiredCapabilities.Num());
-        for (const auto Capability:E.RequiredCapabilities) Name(Capability);
+        Name(E.GameplayAction); Name(E.GameplayContext); Name(E.MotionCategory);
+        if (Destination) { Name(E.CompatibleRigProfile); Name(E.AnatomyProfile); Name(E.RetargetProfile); }
+        Name(E.AuthoredSceneId); Name(E.SceneRole);
+        if (Destination) Name(E.OutfitProfile);
+        Number(E.RequiredParticipants);
+        if (Destination)
+        {
+            Number(E.RequiredCapabilities.Num());
+            for (const auto Capability:E.RequiredCapabilities) Name(Capability);
+        }
         Scalar(E.ContactSeconds); Name(E.ContactNotify); Number(E.bNaturalCompletionContact);
         Scalar(E.PlayRate); Scalar(E.MovementSpeedCmPerSecond); Number(E.bUsesRootMotion); Number(E.bLoop);
         Number(E.MorphTracks.Num());
@@ -48,7 +54,7 @@ struct FOriginalTake
     {
         Hash.Final();
         FSHAHash Signature; Hash.GetHash(Signature.Hash);
-        return {E.SourceClipId,E.AuthoredSceneId,Signature.ToString()};
+        return {E.SourceClipId,E.AuthoredSceneId,Signature.ToString(),FString()};
     }
 };
 }
@@ -60,7 +66,13 @@ FOGSharedMotionSelection FOGSharedMotionSelection::Reference(const FOGSharedMoti
     FOriginalTake Take; Take.Text(TEXT("reference.v1"));
     Take.Route(Entry); Take.Text(Source.PayloadDigest);
     Take.Scalar(Source.Rate); Take.Scalar(Source.Duration); Take.Number(Source.Frames);
-    return Take.Finish(Entry);
+    auto Selected=Take.Finish(Entry);
+    FOriginalTake Original;
+    Original.Text(TEXT("reference.measured.v1")); Original.Route(Entry,false);
+    Original.Text(Source.PayloadDigest); Original.Scalar(Source.Rate);
+    Original.Scalar(Source.Duration); Original.Number(Source.Frames);
+    Selected.ReferenceTake=Original.Finish(Entry).Signature;
+    return Selected;
 }
 
 FOGSharedMotionSelection FOGSharedMotionSelection::Cooked(const TArray<FOGSharedMotionEntry>& Entries,
