@@ -125,6 +125,27 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     }
     if (Type==TEXT("individual.objective_changed") && !Is(Raw,TEXT("individual_id"),Observer)) return false;
     Visible=MakeShared<FJsonObject>(); Visible->Values=Raw->Values;
+    if (Type==TEXT("individual.regressed") || Type==TEXT("individual.reincarnated") ||
+        Type==TEXT("individual.revived") || Type==TEXT("individual.state_changed"))
+    {
+        // RelatedEntities may contain hidden companions and a mechanism,
+        // not an audience list. The individual may react to the experienced
+        // change; no one acquires its source, rules, costs or a past-life
+        // identity from this internal handoff. Other perceptions must be
+        // established by a genuinely witnessed world consequence.
+        const TSharedPtr<FJsonObject>* Inputs=nullptr;
+        if (Raw->HasField(TEXT("continuity_activation_schema")) || Raw->HasField(TEXT("continuity_mechanism_id")) ||
+            Raw->HasField(TEXT("continuity_route_id")) || Raw->HasField(TEXT("continuity_roles")) ||
+            Raw->HasField(TEXT("continuity_source_bindings")) || (Raw->TryGetObjectField(TEXT("world_state_inputs"),Inputs) &&
+            Inputs && *Inputs && (*Inputs)->HasField(TEXT("existential_continuity"))))
+        {
+            if (!Principal || !Is(Raw,TEXT("entity_id"),Observer)) { Visible.Reset(); return false; }
+            Visible->Values.Reset();
+            for (const TCHAR* Field:{TEXT("entity_id"),TEXT("after_life_state")})
+                if (const auto* Value=Raw->Values.Find(Field)) Visible->SetField(Field,*Value);
+            return true;
+        }
+    }
     if (Type==TEXT("narrative.claim_disclosed"))
     {
         // The authorized meaning is in the viewer's live knowledge record;
