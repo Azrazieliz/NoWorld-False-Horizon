@@ -85,6 +85,12 @@ public:
         TArray<FOGEntityId>& OutRouteIds,FString& OutError);
 
 private:
+    friend class FOGObjectActionService;
+    /** A stock proposal, not a reservation. The departure still has to
+     * re-prove the real route, provider, custody and charges at EnterLeg. */
+    bool MerchantShipmentLimit(const FOGLogisticsRouteRecord& Route,const FOGTransportPlan& Plan,
+        const FOGEntityId& Provider,const FOGLargeNumber& UnitLoad,int32 Requested,int64 At,
+        int32& Units,FString& Error);
     friend class FOGWorldStrategicRuntime;
     /** Stage a due action within its owning command; never resolve cargo in a button handler. */
     bool ResumeShipment(const FOGEntityId& ShipmentId,const FOGEntityId& Owner,const FOGEntityId& ReceiptId,

@@ -372,11 +372,11 @@ bool ProviderCapacity(IOGWorldStore& Store,const FOGTransportPlan& Plan,const FO
     }
     return Capacity.HasValidExactEncoding() && Capacity.GetSign()>=0;
 }
-bool ReserveCapacity(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,const FOGTransportPlan& Plan,
-    const FOGEntityId& Provider,const FOGEntityId& Shipment,const FOGLargeNumber& Load,int64 At,bool& Available,FString& Error)
+bool ReadCapacityCommitments(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,const FOGTransportPlan& Plan,
+    const FOGEntityId& Provider,const FOGEntityId& Shipment,int64 At,FOGLargeNumber& UsedRoute,
+    FOGLargeNumber& UsedProvider,FOGLargeNumber& PhysicalCapacity,FString& Error)
 {
-    Available=false;
-    FOGLargeNumber UsedRoute,UsedProvider,PhysicalCapacity;
+    UsedRoute={}; UsedProvider={}; PhysicalCapacity={};
     if (!ProviderCapacity(Store,Plan,Provider,At,PhysicalCapacity,Error)) return false;
     FOGEntityId After;
     for (;;)
@@ -397,7 +397,8 @@ bool ReserveCapacity(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,c
         const bool SameProvider=OGMilitaryLogistics::Id(State,TEXT("provider_id"))==Provider && Pool==Plan.CapacityPoolId.ToString();
         if (!SameRoute && !SameProvider) continue;
         FString Exact; FOGLargeNumber Reserved,Total;
-        if (!State->TryGetStringField(TEXT("reserved_load"),Exact) || !FOGLargeNumber::TryParseExactString(Exact,Reserved))
+        if (!State->TryGetStringField(TEXT("reserved_load"),Exact) || !FOGLargeNumber::TryParseExactString(Exact,Reserved) ||
+            Reserved.GetSign()<0)
         { Error=TEXT("Shipment capacity reservation cannot be recovered exactly."); return false; }
         if (SameRoute)
         {
@@ -414,6 +415,14 @@ bool ReserveCapacity(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,c
         if (Next==After || Shipments.IsEmpty()) { Error=TEXT("Shipment capacity paging did not progress."); return false; }
         After=Next;
     }
+    return true;
+}
+bool ReserveCapacity(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,const FOGTransportPlan& Plan,
+    const FOGEntityId& Provider,const FOGEntityId& Shipment,const FOGLargeNumber& Load,int64 At,bool& Available,FString& Error)
+{
+    Available=false;
+    FOGLargeNumber UsedRoute,UsedProvider,PhysicalCapacity;
+    if (!ReadCapacityCommitments(Store,Route,Plan,Provider,Shipment,At,UsedRoute,UsedProvider,PhysicalCapacity,Error)) return false;
     FOGLargeNumber Required;
     if (!FOGLargeNumber::TryAccumulate(UsedRoute,Load,Required)) { Error=TEXT("Transport capacity cannot be accumulated exactly."); return false; }
     Available=FOGLargeNumber::Compare(Required,Route.Capacity)<=0;
@@ -706,6 +715,40 @@ bool SelectTransportOutcome(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& 
     }
     return true;
 }
+}
+
+bool FOGCivilizationLogisticsService::MerchantShipmentLimit(const FOGLogisticsRouteRecord& Route,
+    const FOGTransportPlan& Plan,const FOGEntityId& Provider,const FOGLargeNumber& UnitLoad,
+    int32 Requested,int64 At,int32& Units,FString& Error)
+{
+    Units=0;
+    if (!Store.IsWriteTransactionActive() || Requested<=0 || At<0 || !Provider.IsValid() ||
+        !UnitLoad.HasValidExactEncoding() || UnitLoad.GetSign()<=0 || !Route.Capacity.HasValidExactEncoding())
+    { Error=TEXT("Merchant cargo requires an exact positive load in its restock transaction."); return false; }
+    bool Found=false; FName Kind; FString State; int64 Revision=0;
+    if (!Store.TryReadEntity(Provider,Found,Kind,State,Revision,Error)) return false;
+    if (!Found) return true;
+    FOGLargeNumber OnRoute,InPool,Physical,RouteRoom,PoolRoom;
+    if (!ReadCapacityCommitments(Store,Route,Plan,Provider,{},At,OnRoute,InPool,Physical,Error)) return false;
+    // A reduced carrying capability can be below the outstanding commitments
+    // of an interrupted journey. It cannot authorize another departure.
+    if (FOGLargeNumber::Compare(Route.Capacity,OnRoute)<=0 || FOGLargeNumber::Compare(Physical,InPool)<=0) return true;
+    if (!FOGLargeNumber::TrySubtract(Route.Capacity,OnRoute,RouteRoom) ||
+        !FOGLargeNumber::TrySubtract(Physical,InPool,PoolRoom))
+    { Error=TEXT("The remaining transport capacity cannot be represented exactly."); return false; }
+    const auto& Room=FOGLargeNumber::Compare(RouteRoom,PoolRoom)<=0?RouteRoom:PoolRoom;
+    int64 Low=0,High=Requested;
+    while (Low<High)
+    {
+        const int64 Mid=Low+(High-Low+1)/2;
+        int32 Comparison=0;
+        if (!FOGLargeNumber::TryCompareIntegerScaled(UnitLoad,Mid,Room,1,Comparison))
+        { Error=TEXT("Merchant stock cannot be compared to the exact route capacity."); return false; }
+        if (Comparison<=0) Low=Mid;
+        else High=Mid-1;
+    }
+    Units=static_cast<int32>(Low);
+    return true;
 }
 
 bool FOGCivilizationLogisticsService::ObserveRestoredEndpoint(const FOGEntityId& Site,

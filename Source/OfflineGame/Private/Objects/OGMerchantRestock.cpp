@@ -207,32 +207,48 @@ bool FOGObjectActionService::RestockOffers(const UOGObjectOfferDefinition& Profi
         if (!CurrentStockProven) continue;
         const int32 Limit=FMath::Min(Rule.MaximumPerDelivery,Rule.MaximumOnHand-OnHand);
         if (Limit<=0) continue;
+        const FOGEntityId Provider=Rule.TransportProviderId.IsValid()?Rule.TransportProviderId:Rule.SupplierId;
+        int32 CanCarry=0;
+        if (!FOGCivilizationLogisticsService(Store).MerchantShipmentLimit(Route,Mechanism->Plan,Provider,
+            Load->LoadPerUnit,Limit,Tick,CanCarry,Error)) return Rollback();
+        if (!CanCarry) continue;
         TArray<FOGItemInstanceRecord> Supply;
         if (!Store.ListItemInstancesByOwner(Rule.SupplierId,Supply,Error)) return Rollback();
         Supply.Sort([](const auto& A,const auto& B){return A.ItemId.ToString()<B.ItemId.ToString();});
         FOGShipmentRequest Request; Request.OwnerId=Rule.SupplierId; Request.DestinationOwnerId=Merchant;
-        Request.ProviderId=Rule.TransportProviderId.IsValid()?Rule.TransportProviderId:Rule.SupplierId;
+        Request.ProviderId=Provider;
         Request.RouteIds={Rule.RouteId}; int32 Selected=0; FOGLargeNumber ReservedLoad;
         for (const auto& Item:Supply)
         {
-            if (Selected>=Limit) break;
+            if (Selected>=CanCarry) break;
             if (Item.OwnerEntityId!=Rule.SupplierId || !Matches(Item,Rule)) continue;
             bool Available=false,Equipped=false; FOGEquipmentBindingRecord Binding;
             if (!FOGPhysicalItemStack::ReadAvailableAt(Item,Tick,Available,Error) ||
                 !Store.TryReadEquipmentBindingByItem(Item.ItemId,Equipped,Binding,Error)) return Rollback();
             if (!Available || Equipped) continue;
+            FString Reason;
+            if (!FOGPhysicalItemStack::ReadCustodyAvailability(Store,Item,Available,Reason,Error)) return Rollback();
+            if (!Available) continue;
             FOGContainerContentRecord Placement;
             if (!FOGPhysicalItemStack::Read(Store,Item,Placement,Error)) return Rollback();
-            int32 Units=0;
-            const int64 AvailableUnits=FMath::Min<int64>(Placement.Amount,Limit-Selected);
-            while (Units<AvailableUnits)
+            const int32 Units=static_cast<int32>(FMath::Min<int64>(Placement.Amount,CanCarry-Selected));
+            if (Units<=0) continue;
+            FOGLargeNumber Next;
+            if (Units==1)
             {
-                FOGLargeNumber Next;
                 if (!FOGLargeNumber::TryAccumulate(ReservedLoad,Load->LoadPerUnit,Next)) return Rollback();
-                if (FOGLargeNumber::Compare(Next,Route.Capacity)>0) break;
-                ReservedLoad=MoveTemp(Next); ++Units;
             }
-            if (Units>0) { FOGShipmentPhysicalCargo Cargo; Cargo.ItemId=Item.ItemId; Cargo.Units=Units; Request.PhysicalCargo.Add(Cargo); Selected+=Units; }
+            else
+            {
+                FOGLargeNumber Batch;
+                if (!FOGLargeNumber::TryMultiplyByInt64Exact(Load->LoadPerUnit,Units,Batch) ||
+                    !FOGLargeNumber::TryAccumulate(ReservedLoad,Batch,Next)) return Rollback();
+            }
+            if (FOGLargeNumber::Compare(Next,Route.Capacity)>0)
+            { Error=TEXT("A merchant stock batch exceeded its actual carrying allowance."); return Rollback(); }
+            ReservedLoad=MoveTemp(Next);
+            FOGShipmentPhysicalCargo Cargo; Cargo.ItemId=Item.ItemId; Cargo.Units=Units;
+            Request.PhysicalCargo.Add(Cargo); Selected+=Units;
         }
         if (Request.PhysicalCargo.IsEmpty()) continue;
         FOGEntityId Shipment; int64 Due=0; FString Unavailable;

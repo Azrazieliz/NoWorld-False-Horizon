@@ -1258,7 +1258,7 @@ bool FOGObjectActionService::ReadActiveAuthoredAllocation(const FOGEntityId& Cou
     if (!Offer->TryGetStringField(TEXT("action_id"),Action) || Action!=Spec.ActionId.ToString() ||
         !Offer->TryGetStringField(TEXT("counterparty_id"),Merchant) || Merchant!=Counterparty.ToString() ||
         !Offer->TryGetStringField(TEXT("allowed_ruler_id"),Allowed) ||
-        Allowed!=(Spec.AllowedRuler.IsValid()?Spec.AllowedRuler.ToString():TEXT("")) ||
+        Allowed!=(Spec.AllowedRulerId.IsValid()?Spec.AllowedRulerId.ToString():TEXT("")) ||
         !Integer(Offer,TEXT("opens_tick_exact"),Opens) || Opens!=Spec.OpensTick ||
         !Integer(Offer,TEXT("closes_tick_exact"),Closes) || Closes!=Spec.ClosesTick ||
         !Integer(Offer,TEXT("remaining_uses_exact"),Remaining) ||
@@ -1296,7 +1296,7 @@ bool FOGObjectActionService::PublishOffers(const UOGObjectOfferDefinition& Profi
         const auto* Action = Cast<UOGObjectActionDefinition>(Library->Resolve(TEXT("object_action"), Offer.ActionId));
         // Keep the original publication identity so saved receipts still prevent stock refills.
         const FOGEntityId RequestId = AuthoredPublicationId(Counterparty,Offer.PublicationId,Offer.ActionId);
-        if (!Action || !PublishOfferInTransaction(*Action, Counterparty, Offer.AllowedRuler,
+        if (!Action || !PublishOfferInTransaction(*Action, Counterparty, Offer.AllowedRulerId,
                 Offer.RemainingUses, Offer.OpensTick, Offer.ClosesTick, RequestId, Tick, Error))
         {
             FString Ignored;
