@@ -375,46 +375,8 @@ bool UOGNarrativeSessionSubsystem::PrepareQuestCommand(IOGWorldStore& Store,
     Out.ContentId = QuestId;
     if (Kind == EOGNarrativeCommand::AdvanceQuest)
     {
-        TArray<TArray<FOGEntityId>> CandidateEvents;
-        const int64 Tick = BoundCore.IsValid() ? BoundCore->GetCanonicalWorldTick() : -1;
-        for (const FOGNarrativeObjective& Objective : Definition->Objectives)
-        {
-            const TArray<FOGEntityId>* Credits = State.CreditedEvents.Find(Objective.ObjectiveId);
-            if (Credits && Credits->Num() >= Objective.RequiredCount) continue;
-            const FOGEntityId Subject = Objective.Event.bSubjectIsRuler ? Context.RulerId : State.SubjectId;
-            if (!Subject.IsValid()) continue;
-            TArray<FOGEntityId> Eligible;
-            FOGWorldEventCursor Cursor;
-            const int32 Needed = FMath::Min(256, Objective.RequiredCount - (Credits ? Credits->Num() : 0));
-            bool bReachedStart = false;
-            while (Eligible.Num() < Needed && !bReachedStart)
-            {
-                TArray<FOGWorldEvent> Events;
-                FOGWorldEventCursor Next;
-                if (!Store.ListWorldEventsPage(Subject, Objective.Event.EventType, false, 256, Cursor, Events, Next, Error)) return false;
-                for (const FOGWorldEvent& Event : Events)
-                {
-                    if (Event.WorldTick > Tick) continue;
-                    if (!Objective.bAllowHistoricalEvents && Event.WorldTick < State.StartedWorldTick)
-                    { bReachedStart = true; break; }
-                    if ((Credits && Credits->Contains(Event.EventId)) ||
-                        !FOGNarrativeService::MatchesQuestObjectiveEvidence(Event,Objective,Context.RulerId,State,Tick)) continue;
-                    Eligible.Add(Event.EventId);
-                    if (Eligible.Num() >= Needed) break;
-                }
-                if (!Next.EventId.IsValid()) break;
-                if (Cursor.EventId.IsValid() && (Next.WorldTick > Cursor.WorldTick ||
-                    (Next.WorldTick == Cursor.WorldTick && Next.EventId.ToString() >= Cursor.EventId.ToString())))
-                { Error = TEXT("Canonical event history did not advance its page cursor."); return false; }
-                Cursor = Next;
-            }
-            if (!Eligible.IsEmpty()) CandidateEvents.Add(MoveTemp(Eligible));
-        }
-        // Each unfinished objective receives evidence before another consumes
-        // the shared batch. Subsequent reviews skip all already credited IDs.
-        for (int32 Round = 0; Round < 256 && Out.EvidenceEventIds.Num() < 256; ++Round)
-            for (const TArray<FOGEntityId>& Events : CandidateEvents)
-                if (Events.IsValidIndex(Round) && Out.EvidenceEventIds.Num() < 256) Out.EvidenceEventIds.AddUnique(Events[Round]);
+        const int64 Tick=BoundCore.IsValid()?BoundCore->GetCanonicalWorldTick():-1;
+        if (!FOGNarrativeService(Store).CollectQuestEvidence(*Definition,Context,State,Tick,false,Out.EvidenceEventIds,Error)) return false;
         if (Out.EvidenceEventIds.IsEmpty())
         { Error = TEXT("No new canonical progress is available for this quest."); return false; }
     }

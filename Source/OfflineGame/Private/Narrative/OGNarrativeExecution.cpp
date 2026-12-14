@@ -421,45 +421,25 @@ bool FOGNarrativeService::AdvanceLifecycle(const FOGEntityId& Id,int64 Tick,bool
         }
         else if (Quest->bAutomaticProgress)
         {
-            TMap<FOGEntityId,FOGWorldEvent> Candidates;
-            for (const auto& Objective:Quest->Objectives)
+            // One bounded commitment per clock phase. A changed active
+            // project already schedules its next phase at this exact tick;
+            // it can resume after interruption from its saved credits.
+            FOGNarrativeCommand Progress=Context;
+            Progress.Kind=EOGNarrativeCommand::AdvanceQuest; Progress.ChoiceId={};
+            if (!CollectQuestEvidence(*Quest,Progress.Context,State,Tick,true,Progress.EvidenceEventIds,Error)) return false;
+            if (!Progress.EvidenceEventIds.IsEmpty())
             {
-                if (State.CreditedEvents.FindRef(Objective.ObjectiveId).Num()>=Objective.RequiredCount) continue;
-                const auto Subject=Objective.Event.bSubjectIsRuler?Project.OwnerEntityId:State.SubjectId;
-                FOGWorldEventCursor Cursor;
-                do
+                FOGNarrativePreview ProgressQuote;
+                if (!Preview(Catalog,Progress,Tick,ProgressQuote,Error)) return false;
+                if (!ProgressQuote.bCanApply) Reason=FString::Join(ProgressQuote.MissingRequirements,TEXT("\n"));
+                else
                 {
-                    TArray<FOGWorldEvent> Events; FOGWorldEventCursor Next;
-                    if (!Store.ListWorldEventsPage(Subject,Objective.Event.EventType,false,256,Cursor,Events,Next,Error)) return false;
-                    bool BeforeAcceptance=false;
-                    for (const auto& Event:Events)
-                    {
-                        if (!Objective.bAllowHistoricalEvents && Event.WorldTick<State.StartedWorldTick) { BeforeAcceptance=true; break; }
-                        if (MatchesQuestObjectiveEvidence(Event,Objective,Project.OwnerEntityId,State,Tick) &&
-                            !State.CreditedEvents.FindRef(Objective.ObjectiveId).Contains(Event.EventId)) Candidates.Add(Event.EventId,Event);
-                    }
-                    Cursor=BeforeAcceptance?FOGWorldEventCursor():Next;
-                } while (Cursor.EventId.IsValid());
-            }
-            TArray<FOGWorldEvent> Ordered; Candidates.GenerateValueArray(Ordered);
-            Ordered.Sort([](const auto& A,const auto& B){return A.WorldTick!=B.WorldTick?A.WorldTick<B.WorldTick:A.EventId.ToString()<B.EventId.ToString();});
-            bool PassChanged=false;
-            do
-            {
-                PassChanged=false;
-                for (int32 Offset=0;Offset<Ordered.Num();Offset+=256)
-                {
-                    FOGNarrativeCommand Command=Context; Command.Kind=EOGNarrativeCommand::AdvanceQuest; Command.ChoiceId={};
-                    for (int32 Index=Offset;Index<FMath::Min(Offset+256,Ordered.Num());++Index) Command.EvidenceEventIds.Add(Ordered[Index].EventId);
-                    FOGNarrativePreview Quote;
-                    if (!Preview(Catalog,Command,Tick,Quote,Error)) return false;
-                    if (!Quote.bCanApply) { Reason=FString::Join(Quote.MissingRequirements,TEXT("\n")); continue; }
                     bool Already=false;
-                    if (!Apply(Catalog,Command,Quote.ConfirmationToken,AttemptId(Id,Command,Tick,Attempt,Quote.ConfirmationToken),
+                    if (!Apply(Catalog,Progress,ProgressQuote.ConfirmationToken,AttemptId(Id,Progress,Tick,Attempt,ProgressQuote.ConfirmationToken),
                         Tick,Already,Error,Gameplay,Clock)) return false;
-                    PassChanged|=!Already; Changed|=!Already;
+                    Changed=!Already;
                 }
-            } while (PassChanged);
+            }
         }
     }
     bool Selected=false; FOGNarrativeCommand Command; FOGNarrativePreview Quote; const FOGNarrativeEffects* Effects=nullptr;

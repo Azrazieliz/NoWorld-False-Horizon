@@ -43,7 +43,8 @@ FObject QuestFacts(const FOGNarrativeQuestDefinition& Q,const FOGNarrativeQuestS
     auto Facts=MakeShared<FJsonObject>(),Quest=MakeShared<FJsonObject>(),Counts=MakeShared<FJsonObject>(),Completed=MakeShared<FJsonObject>();
     for (const auto& Objective:Q.Objectives)
     {
-        const int32 Count=State.CreditedEvents.FindRef(Objective.ObjectiveId).Num();
+        const auto* Credits=State.CreditedEvents.Find(Objective.ObjectiveId);
+        const int32 Count=Credits?Credits->Num():0;
         Counts->SetNumberField(Objective.ObjectiveId.ToString(),Count);
         Completed->SetBoolField(Objective.ObjectiveId.ToString(),Count>=Objective.RequiredCount);
     }
@@ -57,7 +58,8 @@ bool ObjectivePrerequisites(const FOGNarrativeQuestDefinition& Q,const FOGNarrat
     for (const auto& Need:Objective.RequiredEarlierObjectives)
     {
         const auto* Required=Q.Objectives.FindByPredicate([&](const auto& O){return O.ObjectiveId==Need;});
-        if (!Required || State.CreditedEvents.FindRef(Need).Num()<Required->RequiredCount) return false;
+        const auto* Credits=State.CreditedEvents.Find(Need);
+        if (!Required || !Credits || Credits->Num()<Required->RequiredCount) return false;
     }
     return true;
 }
@@ -1399,6 +1401,105 @@ bool FOGNarrativeService::MatchesQuestObjectiveEvidence(const FOGWorldEvent& Eve
         (Objective.bAllowHistoricalEvents || Event.WorldTick>State.StartedWorldTick ||
             (Event.WorldTick==State.StartedWorldTick && Baseline && !Baseline->Contains(Event.EventId)));
 }
+namespace
+{
+// Shared by journal discovery, automatic review, and final confirmation.
+// An event matching a subject/type is not necessarily eligible; it must
+// satisfy this objective's predicates in the actual accepted quest state.
+bool QualifyObjective(IOGWorldStore& Store,const FOGNarrativeQuestDefinition& Quest,
+    const FOGNarrativeObjective& Objective,const FOGNarrativeContext& Context,
+    const FOGNarrativeQuestState& State,const FOGWorldEvent& Event,int64 Tick,
+    bool& bEligible,FString& Stamp,FString& Error)
+{
+    bEligible=false;
+    const auto* Credits=State.CreditedEvents.Find(Objective.ObjectiveId);
+    if (!Credits || Credits->Num()>=Objective.RequiredCount || Credits->Contains(Event.EventId) ||
+        !ObjectivePrerequisites(Quest,Objective,State) ||
+        !FOGNarrativeService::MatchesQuestObjectiveEvidence(Event,Objective,Context.RulerId,State,Tick)) return true;
+    if (Objective.EligibilityJson.IsEmpty()) { bEligible=true; return true; }
+    FObject Payload;
+    if (!ReadObject(Event.PayloadJson,Payload,Error)) return false;
+    auto Facts=QuestFacts(Quest,State,Tick);
+    Facts->SetObjectField(TEXT("event"),Payload);
+    return NarrativePredicate(Store,Objective.EligibilityJson,Context,Tick,Facts,bEligible,Stamp,Error);
+}
+}
+
+bool FOGNarrativeService::CollectQuestEvidence(const FOGNarrativeQuestDefinition& Quest,
+    const FOGNarrativeContext& Context,const FOGNarrativeQuestState& State,int64 Tick,bool bEarliestFirst,
+    TArray<FOGEntityId>& Out,FString& Error) const
+{
+    Out.Reset();
+    if (!State.bExists || State.bCompleted || State.bFailed || State.bResolvedByWorld ||
+        State.bAbandoned || State.UpdatedWorldTick>Tick || Tick<0 || !Context.RulerId.IsValid() ||
+        (State.SubjectId.IsValid() && State.SubjectId!=Context.SubjectId)) return true;
+    // This is the existing command envelope, not a limit on history or
+    // total credits. Retain only addresses, never all matching event bodies.
+    constexpr int32 Batch=256;
+    struct FCredit { FOGEntityId Id; int64 Tick=0; };
+    TArray<TArray<FCredit>> PerObjective;
+    for (const auto& Objective:Quest.Objectives)
+    {
+        const auto* Credits=State.CreditedEvents.Find(Objective.ObjectiveId);
+        if (!Credits || Credits->Num()>=Objective.RequiredCount || !ObjectivePrerequisites(Quest,Objective,State)) continue;
+        const auto Subject=Objective.Event.bSubjectIsRuler?Context.RulerId:State.SubjectId;
+        if (!Subject.IsValid()) continue;
+        const int32 Needed=FMath::Min(Batch,Objective.RequiredCount-Credits->Num());
+        TArray<FCredit> Eligible; int32 Replace=0; FOGWorldEventCursor Cursor;
+        for (;;)
+        {
+            TArray<FOGWorldEvent> Events; FOGWorldEventCursor Next;
+            if (!Store.ListWorldEventsPage(Subject,Objective.Event.EventType,false,Batch,Cursor,Events,Next,Error)) return false;
+            bool Finished=false;
+            for (const auto& Event:Events)
+            {
+                if (!Objective.bAllowHistoricalEvents && Event.WorldTick<State.StartedWorldTick) { Finished=true; break; }
+                bool Accepted=false; FString Uncommitted;
+                if (!QualifyObjective(Store,Quest,Objective,Context,State,Event,Tick,Accepted,Uncommitted,Error)) return false;
+                if (!Accepted) continue;
+                if (Eligible.Num()<Needed) Eligible.Add({Event.EventId,Event.WorldTick});
+                else
+                {
+                    Eligible[Replace]={Event.EventId,Event.WorldTick};
+                    Replace=(Replace+1)%Needed;
+                }
+                if (!bEarliestFirst && Eligible.Num()==Needed) { Finished=true; break; }
+            }
+            if (Finished || !Next.EventId.IsValid()) break;
+            if (Cursor.EventId.IsValid() && (Next.WorldTick>Cursor.WorldTick ||
+                (Next.WorldTick==Cursor.WorldTick && Next.EventId.ToString()>=Cursor.EventId.ToString())))
+            { Error=TEXT("Quest history lost its ordered continuation."); return false; }
+            Cursor=Next;
+        }
+        if (!Eligible.IsEmpty()) PerObjective.Add(MoveTemp(Eligible));
+    }
+    if (bEarliestFirst)
+    {
+        TArray<FCredit> Ordered;
+        for (const auto& Rows:PerObjective) Ordered.Append(Rows);
+        Ordered.Sort([](const auto& A,const auto& B)
+        { return A.Tick!=B.Tick?A.Tick<B.Tick:A.Id.ToString()<B.Id.ToString(); });
+        for (const auto& Row:Ordered) { Out.AddUnique(Row.Id); if (Out.Num()==Batch) break; }
+    }
+    else
+    {
+        // Preserve journal fairness: one per open objective before taking
+        // a second from any. A later review continues from committed credits.
+        for (int32 Round=0;Round<Batch && Out.Num()<Batch;++Round)
+        {
+            bool More=false;
+            for (const auto& Rows:PerObjective)
+            {
+                if (!Rows.IsValidIndex(Round)) continue;
+                More=true; Out.AddUnique(Rows[Round].Id);
+                if (Out.Num()==Batch) break;
+            }
+            if (!More) break;
+        }
+    }
+    return true;
+}
+
 bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGNarrativeCommand& Command,
     int64 Tick, FOGNarrativePreview& Out, FString& Error) const
 {
@@ -1495,14 +1596,9 @@ bool FOGNarrativeService::Preview(const FOGNarrativeCatalog& Catalog, const FOGN
                     if (!Out.Quest.bExists || Out.Quest.bCompleted) continue;
                     for (const auto& O : Q->Objectives)
                     {
-                        auto& Credits = Out.Quest.CreditedEvents.FindOrAdd(O.ObjectiveId);
-                        if (!ObjectivePrerequisites(*Q,O,Out.Quest)) continue;
-                        auto Facts=QuestFacts(*Q,Out.Quest,Tick); FObject EventPayload;
-                        if (!ReadObject(E.PayloadJson,EventPayload,Error)) return false;
-                        Facts->SetObjectField(TEXT("event"),EventPayload); bool Eligible=true;
-                        if (!NarrativePredicate(Store,O.EligibilityJson,C,Tick,Facts,Eligible,Stamp,Error)) return false;
-                        if (Eligible && MatchesQuestObjectiveEvidence(E,O,C.RulerId,Out.Quest,Tick) &&
-                            Credits.Num() < O.RequiredCount && !Credits.Contains(E.EventId)) { Credits.Add(E.EventId); ++Added; }
+                        bool Eligible=false;
+                        if (!QualifyObjective(Store,*Q,O,C,Out.Quest,E,Tick,Eligible,Stamp,Error)) return false;
+                        if (Eligible) { Out.Quest.CreditedEvents.FindChecked(O.ObjectiveId).Add(E.EventId); ++Added; }
                     }
                 }
                 if (Added == 0) Out.MissingRequirements.Add(TEXT("No new canonical objective evidence matched this accepted quest."));

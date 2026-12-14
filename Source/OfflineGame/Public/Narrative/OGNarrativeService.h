@@ -316,6 +316,10 @@ public:
     /** Same exact evidence rule for candidate discovery and canonical settlement. */
     static bool MatchesQuestObjectiveEvidence(const FOGWorldEvent& Event, const FOGNarrativeObjective& Objective,
         const FOGEntityId& Ruler, const FOGNarrativeQuestState& State, int64 AsOf);
+    /** One read-only, eligibility-checked batch. The command still goes
+     * through Preview and transactional revalidation before any credit. */
+    bool CollectQuestEvidence(const FOGNarrativeQuestDefinition& Quest,const FOGNarrativeContext& Context,
+        const FOGNarrativeQuestState& State,int64 Tick,bool bEarliestFirst,TArray<FOGEntityId>& Out,FString& Error) const;
     bool Preview(const FOGNarrativeCatalog& Catalog, const FOGNarrativeCommand& Command,
         int64 WorldTick, FOGNarrativePreview& Out, FString& Error) const;
     bool Apply(const FOGNarrativeCatalog& Catalog, const FOGNarrativeCommand& Command,
