@@ -4,6 +4,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "World/OGCivilizationLogisticsService.h"
+#include "World/OGSettlementCharter.h"
 #include "World/OGDomainCoreService.h"
 #include "World/OGDomainConceptSynthesis.h"
 #include "World/OGFactionWarService.h"
@@ -434,7 +435,11 @@ bool FOGWorldStrategicRuntime::ApplyEffect(const FOGWorldStrategicEventEffect& E
         { if (Error.IsEmpty()) Error=TEXT("Civilization formation needs actual civilization, Territory, program and settlement roles."); return false; }
         // An admitted source event may establish a society without a player
         // standing order. Enrollment grants no resources or sovereignty.
-        if (!FOGCivilizationLogisticsService(Store).BeginCivilizationDevelopment(Civilization,Territory,
+        if (P->HasField(TEXT("constructed_settlement_roles_v1")))
+        {
+            if (!OGSettlementCharter::Enroll(Store,C,Cause,P,Civilization,Territory,FOGContentId(Definition),Roles,Error)) return false;
+        }
+        else if (!FOGCivilizationLogisticsService(Store).BeginCivilizationDevelopment(Civilization,Territory,
             FOGContentId(Definition),C.WorldTick,Error,Roles)) return false;
         Created.Add(Civilization); return true;
     }

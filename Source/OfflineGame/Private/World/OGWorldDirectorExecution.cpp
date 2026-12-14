@@ -1,5 +1,6 @@
 #include "World/OGWorldDirectorService.h"
 #include "OGDirectorParticipants.h"
+#include "World/OGSettlementCharter.h"
 #include "Dom/JsonObject.h"
 #include "JsonObjectConverter.h"
 #include "Misc/SecureHash.h"
@@ -372,6 +373,7 @@ bool UOGWorldStrategicEventDefinition::ValidateDefinition_Implementation(FString
                     !Payload->TryGetStringField(TEXT("civilization_id"),Civilization) || Civilization.IsEmpty() ||
                     !Payload->TryGetStringField(TEXT("territory_id"),Territory) || Territory.IsEmpty())
                 { Error=TEXT("Civilization formation requires its canonical source and entity bindings."); return false; }
+                if (!OGSettlementCharter::ValidateSelectors(Payload,Error)) return false;
                 if (Payload->HasField(TEXT("settlement_roles")))
                 {
                     const TSharedPtr<FJsonObject>* Roles=nullptr;

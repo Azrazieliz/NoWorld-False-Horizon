@@ -1,4 +1,5 @@
 #include "World/OGWorldConstruction.h"
+#include "World/OGSettlementCharter.h"
 #include "OGWorldCatchment.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologySourceState.h"
@@ -519,6 +520,7 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
         if (!Emit(Store,ReceiptId,TEXT("world.construction_completed"),Request.RequestId,Context.WorldTick,Payload,
             {Request.CauseEventId,Request.ParentLocationId,Work.WorkId},Error)) return false;
         TMap<FOGContentId,TArray<FString>> EcologyGroups;
+        TMap<FString,int32> SettlementOrdinals;
         for (const auto& Node:Nodes)
         {
             const auto* Archetype=Definition->Archetypes.FindByPredicate([&](const auto& A){return A.Key==Node.Archetype;});
@@ -580,7 +582,8 @@ bool FOGWorldConstructionService::CheckpointWork(IOGWorldStore& Store,FOGOptiona
                     Population.Id,Tick,Ecology,{Node.LocationId,Population.Id,ReceiptId,Request.RequestId},Error)) return false;
                 EcologyGroups.FindOrAdd(Rule->DefinitionId).Add(Original);
             }
-            if (!Save(Store,StableId(TEXT("constructed_site"),Node.LocationId.ToString()),TEXT("constructed_site"),Context.WorldTick,Site,Error)) return false;
+            if (!Save(Store,StableId(TEXT("constructed_site"),Node.LocationId.ToString()),TEXT("constructed_site"),Context.WorldTick,Site,Error) ||
+                !OGSettlementCharter::Publish(Store,Request,ReceiptId,Node,Properties,SettlementOrdinals,Context.WorldTick,Error)) return false;
         }
         for (auto& Pair:EcologyGroups)
         {

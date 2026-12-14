@@ -82,6 +82,7 @@ public:
     virtual bool UpsertLocationTerritory(const FOGLocationTerritoryRecord&, FString&, TOptional<int64> = {}) override;
     virtual bool ReadLocationTerritoryCoverage(const FOGEntityId&,const FOGEntityId&,int64,
         bool&,int32&,FString&) const override;
+    virtual bool HasRecordedLocationCoverage(const FOGEntityId&,bool&,FString&) const override;
     virtual bool UpsertTerritoryClaim(const FOGTerritoryClaimRecord&, int64, FString&) override;
     virtual bool TryReadTerritoryClaim(const FOGEntityId&, bool&, FOGTerritoryClaimRecord&, FString&) const override;
     virtual bool ListTerritoryClaimsByTerritory(

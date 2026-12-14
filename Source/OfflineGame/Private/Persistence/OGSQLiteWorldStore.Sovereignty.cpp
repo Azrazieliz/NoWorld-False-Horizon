@@ -373,6 +373,26 @@ bool FOGSQLiteWorldStore::WriteLocationTerritoryCoverage(const FOGLocationTerrit
     return bAccepted;
 }
 
+bool FOGSQLiteWorldStore::HasRecordedLocationCoverage(const FOGEntityId& Location,bool& Any,FString& Error) const
+{
+    Any=false; Error.Reset();
+    if (!Database || !Location.IsValid())
+    { Error=TEXT("A geographic history lookup requires the exact site."); return false; }
+    sqlite3_stmt* Statement=nullptr;
+    const char* Sql=
+        "SELECT EXISTS(SELECT 1 FROM location_territories WHERE location_entity_id=?1) OR "
+        "EXISTS(SELECT 1 FROM location_territory_coverage_history WHERE location_entity_id=?1);";
+    if (sqlite3_prepare_v2(Database,Sql,-1,&Statement,nullptr)!=SQLITE_OK)
+    { Error=LastError(TEXT("Prepare first geographic admission")); return false; }
+    const bool Read=BindSovereigntyText(Statement,1,Location.ToString()) && sqlite3_step(Statement)==SQLITE_ROW &&
+        OGSQLiteExactInteger::InRange(Statement,0,0,1);
+    if (Read) Any=sqlite3_column_int(Statement,0)!=0;
+    const bool Valid=Read && sqlite3_step(Statement)==SQLITE_DONE;
+    sqlite3_finalize(Statement);
+    if (!Valid) Error=TEXT("First geographic admission cannot prove the site's coverage history.");
+    return Valid;
+}
+
 bool FOGSQLiteWorldStore::ReadLocationTerritoryCoverage(const FOGEntityId& Location,const FOGEntityId& Territory,
     int64 Tick,bool& bFound,int32& Coverage,FString& Error) const
 {

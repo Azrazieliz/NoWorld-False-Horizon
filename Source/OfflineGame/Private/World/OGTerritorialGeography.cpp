@@ -1,4 +1,5 @@
 #include "World/OGRealityGraphService.h"
+#include "World/OGSettlementCharter.h"
 #include "World/OGSovereigntyDefinitions.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "OGSovereigntyJson.h"
@@ -17,7 +18,8 @@ bool Provenance(IOGWorldStore& Store,const FOGEntityId& Id,int64 Tick,FOGWorldEv
 }
 bool GeographyProducer(FName Type)
 {
-    return Type==TEXT("war.engagement_resolved") || Type==TEXT("dispatch.resolved") ||
+    return Type==TEXT("civilization.settlement_admitted") ||
+        Type==TEXT("war.engagement_resolved") || Type==TEXT("dispatch.resolved") ||
         Type==TEXT("dispatch.authored_resolved") || Type==TEXT("dispatch.gathering_resolved") ||
         Type==TEXT("project.completed") || Type==TEXT("project.phase_resolved") || Type==TEXT("world.strategic_resolved") ||
         Type==TEXT("noworld.narrative.command_applied") || Type==TEXT("individual.action_resolved") ||
@@ -218,6 +220,10 @@ bool FOGRealityGraphService::ApplyGeographyOutcome(const FOGEntityId& SourceEven
     if (Replayed) return Transaction.Commit();
     bool Found=false; FOGTerritoryRecord Territory;
     if (!Store.TryReadTerritory(TerritoryId,Found,Territory,OutError)) return false;
+    if (Source.EventType==TEXT("civilization.settlement_admitted") &&
+        (!Found || OutcomeOrdinal!=0 || Outcomes->Num()!=1 ||
+         !OGSettlementCharter::ValidateGeography(Store,Source,SourceJson,Outcome,TerritoryId,WorldTick,OutError)))
+    { if (OutError.IsEmpty()) OutError=TEXT("A settlement may join only its already established Territory."); return false; }
     if (!Found)
     {
         Territory.TerritoryId=TerritoryId; Territory.ControlState=TEXT("neutral");

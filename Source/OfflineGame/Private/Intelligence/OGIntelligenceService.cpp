@@ -1134,7 +1134,20 @@ bool FOGIntelligenceService::Ingest(int64 Tick,int32 MaximumEvents,FString& Erro
             if (!Definition->ObservedEventTypes.Contains(Event.EventType) && !LegacySemanticSubscription) continue;
             if (!Definition->ValidateDefinition(Error)) return false;
             TArray<FOGEntityId> Perspectives=Definition->PerspectiveEntities;
-            if (UsesActionPrincipal(*Definition,Event))
+            if (Event.EventType==TEXT("world.settlement_site_built") || Event.EventType==TEXT("civilization.settlement_admitted") ||
+                Event.EventType==TEXT("world.site_ground_changed") || Event.EventType==TEXT("world.site_environment_changed"))
+            {
+                // Location creation, physical reflow and actual settlement are
+                // distinct causes. None of these receipts is personal sight.
+                FObject Site;
+                if (Definition->Perspective!=EOGIntelligencePerspective::WorldAuthor ||
+                    Definition->PerspectiveEntityKind!=TEXT("location") || !Event.PrimaryEntity.IsValid() ||
+                    (!Perspectives.IsEmpty() && !Perspectives.Contains(Event.PrimaryEntity))) continue;
+                if (!Parse(Event.PayloadJson,Site,Error)) return false;
+                if (Id(Site,TEXT("location_id"))!=Event.PrimaryEntity) continue;
+                Perspectives={Event.PrimaryEntity};
+            }
+            else if (UsesActionPrincipal(*Definition,Event))
             {
                 FOGEntityId Actor; FObject Feedback;
                 if (!ActionPrincipal(Store,Event,Tick,Actor,Feedback,Error)) return false;

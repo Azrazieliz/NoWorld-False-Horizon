@@ -224,6 +224,10 @@ public:
     virtual bool ReadLocationTerritoryCoverage(const FOGEntityId&,const FOGEntityId&,int64,
         bool& bFound,int32& Coverage,FString& Error) const
     { bFound=false; Coverage=0; Error=TEXT("This World store cannot prove geographic coverage."); return false; }
+    /** First-enrollment guard only. Includes zero, historical and future
+     * coverage; never infer public territorial knowledge or control from it. */
+    virtual bool HasRecordedLocationCoverage(const FOGEntityId&,bool& Any,FString& Error) const
+    { Any=false; Error=TEXT("This World store cannot prove an unused geographic site."); return false; }
     virtual bool UpsertTerritoryClaim(const FOGTerritoryClaimRecord&, int64, FString&) = 0;
     virtual bool TryReadTerritoryClaim(const FOGEntityId&, bool&, FOGTerritoryClaimRecord&, FString&) const = 0;
     virtual bool ListTerritoryClaimsByTerritory(

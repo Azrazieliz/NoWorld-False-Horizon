@@ -1,5 +1,6 @@
 #include "World/OGWorldConstruction.h"
 #include "World/OGEcologyActivity.h"
+#include "World/OGSettlementCharter.h"
 #include "OGWorldCatchment.h"
 #include "World/OGEcologyHarvest.h"
 #include "World/OGEcologyPopulation.h"
@@ -162,6 +163,7 @@ bool UOGWorldConstructionDefinition::ValidateDefinition_Implementation(FString& 
             return Failure(Error,TEXT("Geographic constituents require distinct identities, finite native transforms and unambiguous properties."));
         ArchetypeKeys.Add(Archetype.Key);
         if (!FOGEcologyPopulation::Validate(Archetype,Properties,nullptr,Error) ||
+            !OGSettlementCharter::Validate(Archetype,Properties,nullptr,Error) ||
             !FOGEcologyActivity::Validate(*this,Archetype,Properties,Error)) return false;
         const bool bSurface=Archetype.Surface.Topology!=EOGWorldSurfaceTopology::None;
         if (!FOGWorldSurfaceBuilder::Validate(Archetype.Surface,Archetype.Materials.Num(),Error)) return false;
@@ -262,14 +264,16 @@ void UOGWorldConstructionDefinition::CollectRequiredDefinitions(TArray<FOGDefini
 bool UOGWorldConstructionDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
 {
     if (!Super::ValidateResolvedReferences(Resolve,Error)) return false;
-    for (const auto& Archetype:Archetypes) if (Archetype.EcologyDefinitionId.IsValid())
+    for (const auto& Archetype:Archetypes)
     {
+        TSharedPtr<FJsonObject> Properties;
+        if (!OGSovereigntyJson::Read(Archetype.PropertiesJson,Properties,Error) ||
+            !OGSettlementCharter::Validate(Archetype,Properties,&Resolve,Error)) return false;
+        if (!Archetype.EcologyDefinitionId.IsValid()) continue;
         const auto* Rule=Cast<UOGEcologyHarvestDefinition>(Resolve(UOGEcologyHarvestDefinition::SystemId(),Archetype.EcologyDefinitionId));
         if (!Rule || !Rule->bAllowConstructedSites || Rule->SourceMesh.ToSoftObjectPath()!=Archetype.Mesh.ToSoftObjectPath())
             return Failure(Error,TEXT("Generated ecology requires explicit source permission and the original contact mesh."));
-        TSharedPtr<FJsonObject> Properties;
-        if (!OGSovereigntyJson::Read(Archetype.PropertiesJson,Properties,Error) ||
-            !FOGEcologyPopulation::Validate(Archetype,Properties,Rule,Error)) return false;
+        if (!FOGEcologyPopulation::Validate(Archetype,Properties,Rule,Error)) return false;
     }
     return true;
 }

@@ -1,4 +1,5 @@
 #include "World/OGCivilizationDevelopmentDefinition.h"
+#include "World/OGSettlementCharter.h"
 #include "OGWorldCatchment.h"
 #include "World/OGWorldSurface.h"
 
@@ -78,7 +79,8 @@ bool ReadSettlementGround(IOGWorldStore& Store,const FOGEntityId& Place,int64 Ti
     if (Settlement)
     {
         Settlement->SetBoolField(TEXT("site_supported"),Supported);
-        if (!OGWorldCatchment::Attach(Store,Place,Tick,Settlement,TEXT("terrain"),Error)) return false;
+        if (!OGWorldCatchment::Attach(Store,Place,Tick,Settlement,TEXT("terrain"),Error) ||
+            !OGSettlementCharter::Housing(Settlement,Error)) return false;
         if (Ground.Receipt.IsValid()) Settlement->SetStringField(TEXT("ground_receipt_id"),Ground.Receipt.ToString());
         else Settlement->RemoveField(TEXT("ground_receipt_id"));
     }
@@ -491,6 +493,8 @@ bool FOGCivilizationLogisticsService::BeginCivilizationDevelopment(const FOGEnti
         Settlement->SetStringField(TEXT("population_exact"), LexToString(Spec.InitialPopulation));
         Settlement->SetStringField(TEXT("state"), Spec.InitialState.ToString());
         Settlement->SetStringField(TEXT("specialization_id"), Spec.InitialSpecialization.ToString());
+        if (!OGSettlementCharter::Inspect(Store,Location,Civilization,TerritoryId,DefinitionId,Spec.LocationRole,
+            Tick,Settlement,Spec.InitialPopulation,Error)) return false;
         Settlements.Add(MakeShared<FJsonValueObject>(Settlement));
     }
     if (Allocated > Territory.Population)
@@ -626,6 +630,8 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
             {
                 bool Satisfied = Population == 0;
                 if (Population > 0 && Supported && !FOGStrategicRuleExecution::Evaluate(Store, Need.SatisfiedWhen, Context, Satisfied, Error)) return false;
+                if (Need.NeedId==TEXT("housing") && (*Settlement)->HasField(TEXT("charter_receipt_id")) &&
+                    !(*Settlement)->GetBoolField(TEXT("residents_housed"))) Satisfied=false;
                 if (Satisfied && Population > 0)
                 {
                     bool Consumed = false;
@@ -687,7 +693,8 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                 if (!CurrentSettlementSites.Contains(Place) || !Member) continue;
                 bool Supported=false;
                 if (!ReadSettlementGround(Store,Place,Tick,Settlement,Supported,Error)) return false;
-                if (!Supported && RequiresIntactSettlement(*Decision)) continue;
+                if ((!Supported && RequiresIntactSettlement(*Decision)) ||
+                    !OGSettlementCharter::HasRoom(Settlement,Decision->PopulationChange)) continue;
                 Facts->SetObjectField(TEXT("settlement"), Settlement);
                 Context.LocationId = Place;
                 Context.Bindings.Add(TEXT("settlement"),Place);
@@ -707,6 +714,7 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                 bool Supported=false;
                 if (!ReadSettlementGround(Store,Destination,Tick,DestinationSettlement,Supported,Error)) return false;
                 if (!Member || !Supported || !CurrentSettlementSites.Contains(Destination) ||
+                    !OGSettlementCharter::HasRoom(DestinationSettlement,Decision->PopulationTransfer) ||
                     Population<Decision->PopulationTransfer || DestinationPopulation>MAX_int64-Decision->PopulationTransfer) continue;
                 Context.Bindings.Add(TEXT("destination_settlement"),Destination);
                 Facts->SetObjectField(TEXT("destination_settlement"),DestinationSettlement);
@@ -760,8 +768,10 @@ bool FOGCivilizationLogisticsService::AdvanceCivilization(const FOGEntityId& Civ
                     DestinationPopulation+=Decision->PopulationTransfer;
                     DestinationSettlement->SetStringField(TEXT("population_exact"),LexToString(DestinationPopulation));
                     DestinationSettlement->SetStringField(TEXT("population_changed_world_tick_exact"),LexToString(Tick));
+                    if (!OGSettlementCharter::Housing(DestinationSettlement,Error)) return false;
                 }
                 Settlement->SetStringField(TEXT("population_exact"), LexToString(Population));
+                if (!OGSettlementCharter::Housing(Settlement,Error)) return false;
                 if (Decision->PopulationChange!=0 || Decision->PopulationTransfer!=0)
                     Settlement->SetStringField(TEXT("population_changed_world_tick_exact"),LexToString(Tick));
                 if (!Decision->ResultSettlementState.IsNone()) Settlement->SetStringField(TEXT("state"), Decision->ResultSettlementState.ToString());
