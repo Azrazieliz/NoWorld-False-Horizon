@@ -37,6 +37,7 @@ struct FOGTrustedOptionalPackageInstall;
 struct FOGPlayerProfileSettings;
 struct FOGRulerTurnCommandView;
 struct FOGPreparedEarnedKitBoundary;
+class FOGPreparedVersionTransition;
 class FOGNativeBattlefieldTransaction;
 class UOGNativeWorldProjectileSubsystem;
 class AOGWorldPrototypeCharacter;
@@ -357,6 +358,7 @@ private:
     bool PrepareAcquisitionCommand(FOGEntityId& Ruler,FString& Error);
     bool bSubmittingAcquisitionPlan=false;
     friend class UOGNativeWorldProjectileSubsystem;
+    friend class FOGPreparedVersionTransition;
     bool LaunchNativeWorldProjectile(UOGNativeWorldProjectileSubsystem& Owner,AOGNativeWorldProjectile& Actor,FString& Error);
     bool ResolveNativeWorldProjectileContact(UOGNativeWorldProjectileSubsystem& Owner,AOGNativeWorldProjectile& Actor,FString& Error);
     bool RetireNativeWorldProjectile(UOGNativeWorldProjectileSubsystem& Owner,AOGNativeWorldProjectile& Actor,FName Reason,FString& Error);
@@ -407,7 +409,8 @@ private:
     FString ActiveNativeRankRecovery;
     bool PersistNativeEncounter(const FOGTurnBattle& Candidate,const FOGEntityId& Ruler,
         const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error,
-        const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* PreparedConsumers=nullptr);
+        const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* PreparedConsumers=nullptr,
+        const FOGPreparedVersionTransition* VersionChange=nullptr);
     bool bSubmittingNativeAction=false;
     // True only while resolving a detached candidate in this Core's own
     // enclosing canonical action transaction; never an actor/UI permission.

@@ -1,4 +1,5 @@
 #include "Progression/OGCharacterVersionMechanics.h"
+#include "OGPreparedVersionTransition.h"
 #include "Progression/OGCharacterVersionTransitionDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
 #include "Combat/OGTurnBattle.h"
@@ -147,11 +148,14 @@ bool FOGCharacterVersionMechanics::Review(UOGGameCoreSubsystem& Core,const FOGCh
         { Out.ReasonKey=TEXT("Changed"); return false; }
         Out.Life=Prior.LifeId; Out.VitalityReceipt=Prior.ReceiptId;
     }
-    if (!Outside || OGVersionEquipment::HasParticipant(Core,Copy.ManifestationId))
-    { Out.ReasonKey=TEXT("InEncounter"); return false; }
     FOGEquipmentCatalog Catalog;
     if (!ReadEquipment(*Store,Copy,Rule,Tick,Catalog,Out.Equipment,Error))
     { Out.ReasonKey=TEXT("Equipment"); return false; }
+    if (!Outside || OGVersionEquipment::HasParticipant(Core,Copy.ManifestationId))
+    {
+        Out.ReasonKey=TEXT("InEncounter");
+        return !Outside && Found && FOGPreparedVersionTransition::Review(Core,Copy,Rule,Prior,Catalog,Tick,Out,Error);
+    }
     Out.ReasonKey=NAME_None;
     return true;
 }
@@ -159,7 +163,8 @@ bool FOGCharacterVersionMechanics::Review(UOGGameCoreSubsystem& Core,const FOGCh
 bool FOGCharacterVersionMechanics::MatchesBoundary(const UOGGameCoreSubsystem& Core,const FOGEntityId& Copy,
     const FOGVersionMechanicsReview& Review)
 {
-    return Review.ReasonKey.IsNone() && !Review.Battle.IsValid() && !OGVersionEquipment::HasParticipant(Core,Copy);
+    return Review.ReasonKey.IsNone() && (Review.Battle.IsValid()?
+        FOGPreparedVersionTransition::Matches(Core,Copy,Review):!OGVersionEquipment::HasParticipant(Core,Copy));
 }
 
 bool FOGCharacterVersionMechanics::VerifyEquipment(IOGWorldStore& Store,const FOGEntityId& Copy,

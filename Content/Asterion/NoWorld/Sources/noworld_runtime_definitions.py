@@ -18,17 +18,18 @@ SUBSCRIPTIONS = {
     "literary_author": ["world.strategic_resolved", "narrative.quest_opportunity_observed", "knowledge.communication_received", "individual.action_resolved", "narrative.claim_disclosed", "narrative.authored_choice_selected"],
     "cosmology_author": ["knowledge.belief_resolved", "world.exploration_resolved", "narrative.assertion_established"],
     "opening_author": ["ruler.created", "individual.regressed", "individual.reincarnated"],
-    "character_psychology": ["knowledge.belief_resolved", "memory.operation_resolved", "individual.action_resolved", "knowledge.communication_received", "narrative.claim_disclosed", "narrative.authored_choice_selected"],
+    "character_psychology": ["combat.turn_action_resolved", "combat.world_impact_resolved", "combat.world_projectile_contact",
+                             "knowledge.belief_resolved", "memory.operation_resolved", "individual.action_resolved", "knowledge.communication_received", "narrative.claim_disclosed", "narrative.authored_choice_selected"],
     "ruler_strategy": ["world.strategic_resolved", "dispatch.authored_resolved", "project.phase_resolved", "knowledge.belief_resolved"],
     "faction_strategy": ["world.strategic_resolved", "war.front_opened", "dispatch.authored_resolved"],
     "grand_succession": ["class.grand_competition_resolved", "class.grand_vacated", "class.grand_mandate_updated", "encounter.completed"],
     "dispatch_composition": ["dispatch.authored_resolved", "dispatch.participants_recovered", "knowledge.belief_resolved"],
-    "combat_tactics": ["combat.encounter_started", "combat.turn_action_resolved", "combat.world_impact_resolved",
+    "combat_tactics": ["knowledge.belief_resolved", "combat.encounter_started", "combat.turn_action_resolved", "combat.world_impact_resolved",
                        "combat.world_projectile_contact", "combat.canonical_operation", "encounter.completed"],
     "power_development": ["character.advancement_applied", "character.version_transition", "progression.transcended", "equipment.practice_applied"],
     "domain_construction": ["world.strategic_resolved", "knowledge.belief_resolved"],
-    "world_construction": ["world.site_ground_changed", "world.construction_completed", "world.exploration_resolved", "world.strategic_resolved"],
-    "world_ecology": ["world.site_ground_changed", "ecology.source_harvested", "ecology.source_reintroduced", "ecology.source_surveyed", "world.strategic_resolved"],
+    "world_construction": ["world.site_ground_changed", "world.site_environment_changed", "world.construction_completed", "world.exploration_resolved", "world.strategic_resolved"],
+    "world_ecology": ["world.site_ground_changed", "world.site_environment_changed", "ecology.source_harvested", "ecology.source_reintroduced", "ecology.source_surveyed", "world.strategic_resolved"],
     "environment_art": ["world.construction_completed", "world.surface_altered"],
     "character_art": ["character.version_transition", "equipment.transferred", "character.advancement_applied"],
     "motion_animation": ["character.advancement_applied", "interaction.action_completed"],
@@ -193,7 +194,7 @@ def definition_properties(methods, responsibility, entity_kind):
             " from actual NoWorld history, original operational law, current evidence and native source authority.",
         "Perspective": perspective, "PerspectiveEntityKind": entity_kind, "ObservedEventTypes": SUBSCRIPTIONS[responsibility],
         "EligibilityJson": TRUE, "GoalSatisfiedJson": FALSE, "PerspectiveEntities": [],
-        "ContextFactKeys": ["identity", "location", "relationship", "narrative.assertion", "combat.model", "intention", "capability", "territory.control"],
+        "ContextFactKeys": ["identity", "location", "relationship", "narrative.assertion", "intention", "capability", "territory.control"],
         "OwnStateFields": ["name", "identity", "origin", "life_state", "relationships", "goals", "personality", "rank", "class", "current_form"],
         "ContextContentSystems": sorted(systems), "Operators": operators, "DeterministicFallback": [],
         "AuthorshipScope": "noworld.continuous_world", "AuthorshipRules": authorship_rules(perspective, responsibility),
@@ -209,6 +210,7 @@ def definition_properties(methods, responsibility, entity_kind):
         properties.update(bIncludeOwnMilitaryContext=True)
     if responsibility == "combat_tactics":
         properties.update(CombatModelFactKeys=["combat.model"])
+        properties["ContextFactKeys"].extend(["combat.model", "combat.report"])
     if responsibility == "power_development":
         properties.update(bIncludeOwnLearnedTechniques=True, bAllowDevelopmentInquiries=True)
     if responsibility in ("dispatch_composition", "ruler_strategy"):

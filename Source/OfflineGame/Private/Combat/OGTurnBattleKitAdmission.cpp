@@ -1,6 +1,7 @@
 #include "Combat/OGNativeKitAdmission.h"
 #include "Combat/OGTurnBattle.h"
 #include "Combat/OGNativeCombatMechanism.h"
+#include "Progression/OGCharacterVersionTransitionDefinition.h"
 #include "UObject/Class.h"
 #include "UObject/SoftObjectPath.h"
 
@@ -84,6 +85,12 @@ bool FOGTurnBattle::AppendNativePassives(const TArray<FOGNativePassiveBinding>& 
 
 bool FOGTurnBattle::ApplyEarnedKitAdmission(const FOGNativeEarnedKitAdmission& Admission,FString& Error)
 {
+    return ApplyPreparedKitAdmission(Admission,nullptr,Error);
+}
+
+bool FOGTurnBattle::ApplyPreparedKitAdmission(const FOGNativeEarnedKitAdmission& Admission,
+    const UOGCharacterVersionTransitionDefinition* Change,FString& Error)
+{
     if (!CanApplyEarnedKitAdmission(Admission.OwnerUnitId,Error)) return false;
     const auto* Before=FindUnit(Admission.OwnerUnitId);
     if (!Before || !SameKitSnapshot(Before->SkillSet,Admission.ExpectedSkills) ||
@@ -91,10 +98,21 @@ bool FOGTurnBattle::ApplyEarnedKitAdmission(const FOGNativeEarnedKitAdmission& A
     { Error=TEXT("The earned-kit preparation no longer matches the exact committed source kit."); return false; }
     if (Before->EffectiveKitAuthorityJson.TrimStartAndEnd().IsEmpty())
     { Error=TEXT("A legacy kit without retained admission proof cannot fabricate historical grant authority."); return false; }
-    if (!ValidEarnedKit(Admission.Skills) || Admission.Skills.CurrentForm!=Before->SkillSet.CurrentForm ||
+    if (!ValidEarnedKit(Admission.Skills) || (!Change && Admission.Skills.CurrentForm!=Before->SkillSet.CurrentForm) ||
         Admission.AuthorityJson.TrimStartAndEnd().IsEmpty())
     { Error=TEXT("Earned admission requires canonical grant evidence for the same existing Identity and Version."); return false; }
-    if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(*Before))
+    if (Change)
+    {
+        if (!Change->ValidateDefinition(Error) || Before->IdentityId!=Change->IdentityId ||
+            Before->SkillSet.CurrentForm!=Change->FromVersionId || Admission.Skills.CurrentForm!=Change->ToVersionId ||
+            !Change->SettledEncounterTerms.ContainsByPredicate([&](const auto& Terms){return Terms.Mode==State.ExecutionMode;}))
+        { Error=TEXT("The prepared Version grant lost its exact acquired transition and mode."); return false; }
+        const auto* Prior=FOGNativeCombatMechanisms::Find(*Before);
+        const auto* Next=FOGNativeCombatMechanisms::Find(Before->IdentityId,Admission.Skills.CurrentForm);
+        if ((Prior?Prior->AuthorityId:NAME_None)!=(Next?Next->AuthorityId:NAME_None))
+        { Error=TEXT("This change needs an explicit conversion for the retained specialist encounter state."); return false; }
+    }
+    if (const auto* Mechanism=FOGNativeCombatMechanisms::Find(Before->IdentityId,Admission.Skills.CurrentForm))
         if (!Mechanism->ValidateKit(Admission.Skills,Error)) return false;
 
     FOGTurnBattle Candidate=*this;
@@ -105,6 +123,7 @@ bool FOGTurnBattle::ApplyEarnedKitAdmission(const FOGNativeEarnedKitAdmission& A
     {
         FOGNativeKitAdmissionSnapshot Previous; Previous.Skills=Owner->SkillSet;
         Previous.AuthorityJson=Owner->EffectiveKitAuthorityJson;
+        if (Change) Previous.VersionRuleId=Change->DefinitionId;
         Candidate.NativeKitAdmissionHistory.FindOrAdd(Admission.OwnerUnitId).Add(MoveTemp(Previous));
         Owner->SkillSet=Admission.Skills; Owner->EffectiveKitAuthorityJson=Admission.AuthorityJson;
         if (!Candidate.TryAdvanceNativeAbilityRevision())
@@ -228,7 +247,8 @@ bool FOGTurnBattle::ApplyEarnedKitAdmission(const FOGNativeEarnedKitAdmission& A
                 { if (Error.IsEmpty()) Error=TEXT("An earned passive requires its explicitly admitted owner resource."); return false; }
             }
     }
-    if (!Candidate.ValidateCombatSequenceAdmission(Error)) return false;
+    if (!Candidate.ValidateCombatSequenceAdmission(Error) ||
+        (Change && !Candidate.ValidateMechanismStateClosure(Error))) return false;
     // This source-only transaction deliberately emits no BattleStart, Entry,
     // resource-change or retroactive trigger event. The owning Core observes
     // fields and persists the resulting candidate in its normal transaction.

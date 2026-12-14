@@ -43,6 +43,14 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FName> SourceEventTypes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName FactKey;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FOGContentId BeliefPolicyId;
+    /** Optional exceptional perception. Requires an actual positive personal
+     * capability and this enrolled profile's perception predicate at the
+     * individual's own current decision. Never grants a historical replay. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) FName CompleteTurnPerceptionCapability;
+    /** Zero uses the ordinary detached computation grant. These are not limits
+     * on how many combatants or mechanics a live encounter may contain. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 TurnObservationBytes=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 TurnObservationExpansionUnits=0;
     /** Empty selects the real producer's primary entity. Otherwise an exact payload identity field. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString SubjectField;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString SourceValuePath;

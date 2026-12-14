@@ -487,6 +487,145 @@ def proposal_schema(context):
     })
 
 
+def tactical_proposal(inputs, producer, critic, laws):
+    """Compile the existing combat_tactics.propose export. Only the acquired
+    reasoner supplies goals, alternatives, assumptions and choices. The file
+    computes correspondence, admission and criticism; the host executes only
+    a detached inquiry and independently preflights any later live intent."""
+    ctx, contract, model = var("context"), var("contract"), var("model")
+    history, last, choice = var("history"), var("last"), var("choice")
+    step, sample, scenario = var("step"), var("sample"), var("scenario")
+    participant = get(ctx, "/perspective_id")
+    roles = get(ctx, "/operative_roles", {})
+    dimensions = ["evidence_custody", "goal_and_mechanics", "cooperation_and_assumptions",
+                  "alternative_coverage", "reconsideration", "uncertainty"]
+    missing = filter_(const([producer, critic]), "role", not_(compare("in", var("role"), keys(roles))))
+    models = filter_(get(ctx, "/knowledge", []), "fact", and_(
+        compare("in", get(var("fact"), "/key"), get(contract, "/model_fact_keys", [])),
+        compare("eq", get(var("fact"), "/source_event"), get(ctx, "/cause/event_id")),
+        compare("ne", get(var("fact"), "/subject", ""), const(""))))
+    personal = concat(array(get(ctx, "/cause/personal_combat_outcome", {})),
+                      map_(get(ctx, "/thread_memory/prior_work", []), "work",
+                           get(var("work"), "/personal_combat_outcome", {})))
+    actual = unique(filter_(personal, "outcome", and_(
+        get(var("outcome"), "/actual_settlement", False),
+        compare("eq", get(var("outcome"), "/participant_id", ""), participant))))
+    # Reconsider the actual first action and later effects in their original
+    # order of evidence. A succeeded simulation is never counted as a win.
+    correlations = map_(var("actual"), "outcome", record(
+        cause=get(var("outcome"), "/source_event_id"), battle=get(var("outcome"), "/battle_id"),
+        executed_action=get(var("outcome"), "/action_id"),
+        conditional_selection=get(var("outcome"), "/conditional_choice", {}),
+        changed_state=get(var("outcome"), "/own_change", {}),
+        acted=get(var("outcome"), "/acted"), attribution_proven=const(False)))
+    tactical_history = filter_(call("nw.current-inquiries", ctx), "trial", and_(
+        compare("eq", get(var("trial"), "/schema", ""), const("noworld.intelligence-combat-feedback.v1")),
+        compare("eq", get(var("trial"), "/request/battle_id", ""), get(model, "/subject", "missing")),
+        compare("eq", get(var("trial"), "/request/model_fact_key", ""), get(model, "/key", "missing")),
+        get(var("trial"), "/is_conditional_simulation", False), not_(get(var("trial"), "/canonical_truth", True))))
+    # Counterfactual families are formed by the *resolved* first decision,
+    # not requested skill labels. Failed, partial and unexamined branches
+    # remain distinct. The file does not convert counts into probabilities.
+    def intent(row):
+        return record(participant_id=get(row, "/participant_id"), skill_id=get(row, "/skill_id"),
+                      target_unit_ids=get(row, "/target_unit_ids"))
+    frontier = get(last, "/turn_frontier", [])
+    groups = map_(unique(map_(frontier, "step", intent(step))), "first", bind([
+        ("cases", filter_(frontier, "step", compare("eq", intent(step), var("first")))),
+    ], record(intent=var("first"), matched=map_(var("cases"), "step", record(
+        scenario=get(step, "/scenario_id"), sample=get(step, "/sample_id"),
+        steps=get(step, "/resolved_steps"), complete=get(step, "/whole_plan_resolved"))),
+        partial=map_(filter_(var("cases"), "step", not_(get(step, "/whole_plan_resolved"))), "step",
+                     get(step, "/sample_id")))))
+    rejected = flat(map_(get(last, "/conditional_evidence/scenarios", []), "sample",
+        map_(filter_(get(sample, "/considered_alternatives", []), "alternative",
+            not_(get(var("alternative"), "/legal_in_conditional_state"))), "alternative",
+            record(scenario=get(sample, "/scenario_id"), sample=get(sample, "/sample_id"),
+                   considered=var("alternative")))))
+    problem = record(schema=const("noworld.tactical-problem.v1"), captured_context=ctx,
+        evidence=var("evidence"), laws=const(laws), perspective_id=participant,
+        turn_model=model, inquiry_contract=contract, previous_effects=var("actual"),
+        reconsideration=correlations, current_trial_count=length(history),
+        alternatives=var("groups"), rejected_alternatives=rejected,
+        permitted_decisions=branch(compare("eq", length(var("models")), const(1)),
+            branch(compare("gt", length(frontier), const(0)), const(["inquire", "prefer", "abstain"]),
+                   const(["inquire", "abstain"])), const(["abstain"])),
+        disclose_hidden_state=const(False), gameplay_applied=const(False))
+    trials = get(choice, "/scenarios", [])
+    steps = flat(map_(trials, "scenario", get(scenario, "/plan", [])))
+    all_intents = flat(map_(steps, "step", get(step, "/alternatives", [])))
+    valid_trial = and_(
+        compare("lt", length(history), get(contract, "/maximum_inquiries_per_context", 0)),
+        compare("gt", length(trials), const(0)),
+        compare("le", length(trials), get(contract, "/maximum_scenarios", 0)),
+        compare("eq", length(trials), length(unique(map_(trials, "scenario", get(scenario, "/id"))))),
+        compare("eq", length(trials), length(unique(map_(trials, "scenario", get(scenario, "/sample_id"))))),
+        compare("le", length(all_intents), get(contract, "/maximum_actions", 0)),
+        all_(trials, "scenario", and_(
+            compare("gt", length(get(scenario, "/plan", [])), const(0)),
+            all_(get(scenario, "/plan", []), "step", compare("gt", length(get(step, "/alternatives", [])), const(0))),
+            all_(get(at(get(scenario, "/plan"), const(0)), "/alternatives"), "move",
+                 compare("eq", get(var("move"), "/source_unit_id"), participant)))),
+        all_(all_intents, "move", and_(
+            compare("ne", get(var("move"), "/source_unit_id", ""), const("")),
+            compare("ne", get(var("move"), "/skill_id", ""), const("")),
+            compare("eq", length(get(var("move"), "/target_unit_ids")), length(unique(get(var("move"), "/target_unit_ids")))))),
+        not_(compare("in", trials, map_(history, "trial", get(var("trial"), "/request/scenarios", [])))))
+    selected = filter_(frontier, "step", and_(
+        compare("eq", get(step, "/participant_id"), participant),
+        compare("eq", get(step, "/model_observation_receipt_id"), get(model, "/source_event", "missing")),
+        compare("eq", get(step, "/scenario_id"), get(choice, "/scenario_id", "")),
+        compare("eq", get(step, "/sample_id"), get(choice, "/sample_id", ""))))
+    bound = and_(
+        compare("eq", get(choice, "/problem_digest", ""), digest("noworld-tactical-problem", var("problem"))),
+        compare("in", get(choice, "/kind", ""), get(var("problem"), "/permitted_decisions")),
+        compare("ne", get(choice, "/reason", ""), const("")),
+        compare("gt", length(get(choice, "/evidence_event_ids", [])), const(0)),
+        all_(get(choice, "/evidence_event_ids", []), "id", compare("in", var("id"), var("evidence"))),
+        branch(compare("eq", get(choice, "/kind"), const("abstain")), const(True),
+            and_(compare("in", get(model, "/source_event"), get(choice, "/evidence_event_ids")),
+                 compare("ne", get(choice, "/goal", ""), const("")),
+                 branch(compare("eq", get(choice, "/kind"), const("inquire")), valid_trial,
+                     and_(compare("eq", length(selected), const(1)),
+                          compare("eq", get(last, "/availability", ""), const("conditional_results")),
+                          compare("eq", get(choice, "/inquiry_index_exact", ""), get(last, "/inquiry_index_exact", "missing")))))))
+    opinion = native_role(ctx, critic, record(schema=const("noworld.tactical-criticism.v1"), problem=var("problem"),
+        proposal=choice, required_dimensions=const(dimensions), canonical_write=const(False)))
+    accepted = and_(get(var("review"), "/accepted", False),
+        compare("eq", get(var("review"), "/problem_digest", ""), digest("noworld-tactical-problem", var("problem"))),
+        compare("eq", get(var("review"), "/proposal_digest", ""), digest("noworld-tactical-proposal", choice)),
+        all_(const(dimensions), "dimension", compare("eq", at(get(var("review"), "/dimensions", {}), var("dimension")), const("supported"))))
+    inquiry = record(schema=const("noworld.intelligence-combat-inquiry.v1"), job_id=get(ctx, "/job_id"),
+        context_stamp=get(ctx, "/context_stamp"), battle_id=get(model, "/subject"),
+        model_fact_key=get(model, "/key"), scenarios=trials)
+    abstain = record(schema=const("noworld.intelligence-proposal.v1"), job_id=get(ctx, "/job_id"),
+        context_stamp=get(ctx, "/context_stamp"), nodes=const([]),
+        reason=get(choice, "/reason"), uncertainties=get(choice, "/uncertainties", []))
+    suggestion = merge(abstain, record(turn_preference=record(
+        inquiry_index_exact=get(last, "/inquiry_index_exact"), scenario_id=get(choice, "/scenario_id"),
+        sample_id=get(choice, "/sample_id"), proposal_digest=digest("noworld-tactical-proposal", choice),
+        critic_digest=digest("noworld-tactical-criticism", var("review")))))
+    reviewed = bind([("review", opinion)], branch(accepted,
+        branch(compare("eq", get(choice, "/kind"), const("inquire")), inquiry,
+               branch(compare("eq", get(choice, "/kind"), const("prefer")), suggestion, abstain)),
+        empty_result(ctx, const("The independent tactical critique did not support this exact proposal."), const([]),
+                     record(proposal=choice, assessment=var("review")))))
+    deliberate = bind([("problem", problem), ("choice", native_role(ctx, producer, var("problem")))],
+        branch(bound, reviewed, empty_result(ctx, const("Tactical evidence, alternatives or decision custody did not match."),
+                                            const([]), choice)))
+    return bind([("context", call("nw.context", inputs)), ("contract", get(ctx, "/combat_inquiry_contract", {})),
+                 ("models", models), ("model", branch(compare("eq", length(var("models")), const(1)),
+                    at(var("models"), const(0)), const({}))), ("history", tactical_history),
+                 ("last", get(ctx, "/last_combat_inquiry", {})), ("actual", actual),
+                 ("groups", groups), ("evidence", call("nw.evidence", ctx)), ("missing", missing)],
+        branch(compare("gt", length(var("missing")), const(0)),
+            empty_result(ctx, const("The independent tactical sources are not installed."), var("missing"), correlations),
+            branch(and_(compare("eq", get(roles, "/tactical_reasoner/interface", ""), const("noworld.tactical-problem.v1")),
+                        compare("eq", get(roles, "/tactical_critic/interface", ""), const("noworld.tactical-criticism.v1"))),
+                deliberate, empty_result(ctx, const("The installed tactical sources do not implement this exact interface."),
+                                         const([]), correlations))))
+
+
 def creative_program(responsibility, operation="propose"):
     from noworld_native_inquiry import KINDS
     perspective, kind, producer, critic, obligations, events, systems = RESPONSIBILITIES[responsibility]
@@ -499,6 +638,8 @@ def creative_program(responsibility, operation="propose"):
         body = record(authority=const(AUTHORITY), responsibility=const(responsibility),
             laws=const(selected_laws), source_truth=const("operational-methods"),
             learned_competence_claimed=const(False), canonical_write=const(False))
+    elif operation == "propose" and responsibility == "combat_tactics":
+        body = tactical_proposal(inputs, producer, critic, selected_laws)
     elif operation == "analyze":
         body = bind([("context", call("nw.context", inputs))], analysis)
     elif operation == "construct":

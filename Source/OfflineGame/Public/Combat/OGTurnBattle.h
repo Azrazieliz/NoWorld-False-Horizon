@@ -184,12 +184,19 @@ class IOGWorldStore;
 struct FOGNativeTacticalAssessment;
 struct FOGWorldEvent;
 struct FOGNativeEarnedKitAdmission;
+class UOGCharacterVersionTransitionDefinition;
 USTRUCT()
 struct OFFLINEGAME_API FOGNativeKitAdmissionSnapshot
 {
     GENERATED_BODY()
     UPROPERTY() FOGResolvedSkillSet Skills;
     UPROPERTY() FString AuthorityJson;
+    // V31 checkpoint suffix. Keep the two original reflected properties
+    // unchanged for v18-v30 snapshots and serialize these links separately.
+    // Only the exact outgoing edge of a continuing Version owns this proof.
+    FOGContentId VersionRuleId;
+    FOGEntityId TransitionId,CombatReceiptId,PriorCombatReceiptId,TransitionLifeId;
+    int64 TransitionSequence=-1,TransitionRevision=-1;
 };
 /** Successful query distinguishes an absent capability from unavailable canonical authority. */
 using FOGCombatSourceCapabilityResolver=TFunction<bool(const FOGCombatUnitState&,const TArray<FName>&,bool&,FString&)>;
@@ -473,6 +480,9 @@ public:
 
 private:
     friend class FOGNativeCombatCheckpointCodec;
+    friend class FOGPreparedVersionTransition;
+    bool ApplyPreparedKitAdmission(const FOGNativeEarnedKitAdmission& Admission,
+        const UOGCharacterVersionTransitionDefinition* Change,FString& Error);
     void CompactSettledHistory(bool bCheckpoint);
     // Narrow read-only intelligence adapter; rejects external/native state
     // before copying and never publishes a candidate over this live battle.

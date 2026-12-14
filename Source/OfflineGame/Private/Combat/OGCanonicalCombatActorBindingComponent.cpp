@@ -38,6 +38,17 @@ void UOGCanonicalCombatActorBindingComponent::TickComponent(float Delta,ELevelTi
 {
     Super::TickComponent(Delta,Type,Function);
     if (bAutoConnectCanonicalEncounters) { FString Error; RefreshCanonicalEncounter(Error); }
+    else if (const auto* Core=BoundCore.Get(); Core && BoundBattleId.IsValid() && BoundUnitId.IsValid())
+    {
+        // An explicitly bound body may need to finish a committed Version
+        // handoff after its appearance recovered. Do not opt it in to new
+        // encounters or automatic discovery.
+        const auto* Battle=Core->GetOwnedNativeEncounter();
+        if (Battle && Battle->GetState().BattleId==BoundBattleId &&
+            Battle->GetState().Units.ContainsByPredicate([&](const auto& Unit)
+            {return Unit.UnitEntityId==BoundUnitId && Unit.IdentityId==BoundIdentity && Unit.SkillSet.CurrentForm!=BoundVersion;}))
+        { FString Error; RefreshCanonicalEncounter(Error); }
+    }
 }
 bool UOGCanonicalCombatActorBindingComponent::RefreshCanonicalEncounter(FString& Error)
 {
@@ -47,6 +58,25 @@ bool UOGCanonicalCombatActorBindingComponent::RefreshCanonicalEncounter(FString&
     if (!Core || !Core->IsCoreReady() || !Core->GetOwnedLuminousTurnBattle() ||
         Core->GetOwnedLuminousTurnBattle()->GetState().Status!=EOGTurnBattleStatus::Running) return false;
     const auto& State=Core->GetOwnedLuminousTurnBattle()->GetState();
+    if (BoundCore.Get()==Core && BoundBattleId==State.BattleId && BoundUnitId.IsValid() &&
+        BoundOwningRuler==Core->GetOwnedBattleRulerId())
+    {
+        const auto* Current=State.Units.FindByPredicate([&](const auto& Unit){return Unit.UnitEntityId==BoundUnitId;});
+        if (Current && Current->IdentityId==BoundIdentity && Current->SkillSet.CurrentForm!=BoundVersion)
+        {
+            const auto* Store=Core->GetWorldStore();
+            const auto* Appearance=GetOwner()->FindComponentByClass<UOGCharacterAppearanceComponent>();
+            if (!Store || Store->IsWriteTransactionActive() || !Appearance || !Appearance->bOwnedBound ||
+                Appearance->BoundCore.Get()!=Core || Appearance->OwnedBinding.Version!=Current->SkillSet.CurrentForm ||
+                !Appearance->MatchesOwnedManifestation(BoundOwningRuler,BoundUnitId))
+            { Error=TEXT("The acquired form has not yet published its actual native body."); return false; }
+            const bool Automatic=bAutomaticBinding;
+            const auto Id=BoundUnitId; const auto Identity=BoundIdentity;
+            if (!BindActualNativeUnit(Id,Identity,Error)) return false;
+            bAutomaticBinding=Automatic;
+            return IsCurrentPhysicalBodyFor(BoundBattleId,Id);
+        }
+    }
     // Existing owned-character adapters can bind without an interaction component.
     // Preserve their explicit, independently validated native binding.
     if (!bAutomaticBinding && BoundBattleId==State.BattleId && BoundUnitId.IsValid()) return true;

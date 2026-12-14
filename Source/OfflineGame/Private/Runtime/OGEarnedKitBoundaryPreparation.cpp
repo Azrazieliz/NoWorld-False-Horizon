@@ -1,5 +1,6 @@
 #include "Runtime/OGEarnedKitBoundaryPreparation.h"
 #include "Characters/OGCharacterEffectiveKit.h"
+#include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatResourceDefinition.h"
 #include "Combat/OGNativeCombatPassive.h"
@@ -208,6 +209,36 @@ bool Materialize(const FOGCombatUnitState& Before,const FOGCharacterEffectiveKit
     if (!MechanicalClosure(Sources,MoveTemp(Effects),MoveTemp(Fields),Out,Error)) return false;
     Ready=true; return true;
 }
+}
+
+bool FOGEarnedKitBoundaryPreparation::MaterializeVersion(IOGWorldStore& Store,const FOGCombatUnitState& Before,
+    const FOGContentId& Version,int64 Tick,FOGOptionalPackageHost* Host,
+    FOGNativeEarnedKitAdmission& Out,TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Leases,FString& Error)
+{
+    // The existing earned-kit resolver must see the actual provisional
+    // manifestation and its relocated equipment. Do not discover packages
+    // inside this transaction or accept a caller-constructed effective kit.
+    auto* Registry=UOGDefinitionLibrary::Get();
+    if (!IsInGameThread() || !Registry || !Store.IsWriteTransactionActive() ||
+        Version==Before.SkillSet.CurrentForm || !Version.IsValid() || Tick<0)
+    { Error=TEXT("A Version needs its owning transaction and already installed kit sources."); return false; }
+    const auto Revision=Registry->GetRevision();
+    FOGCharacterEffectiveKitProjection Effective;
+    if (!FOGCharacterEffectiveKit::Resolve(Store,Before.UnitEntityId,Before.IdentityId,Version,Tick,Host,Effective,Error)) return false;
+    const auto* Kit=Cast<UOGCharacterGameplayDefinition>(Registry->Resolve(TEXT("character"),Version));
+    if (!Kit || Kit->IdentityId!=Before.IdentityId || Kit->DefinitionId!=Version || !Kit->ValidateDefinition(Error))
+    { Error=TEXT("This acquired Version no longer owns its original installed character definition."); return false; }
+    // Include the base Version's meters as well as additions from equipment
+    // and earned skills. Unlike a battle opening, only explicit late amounts
+    // can initialize a meter that was not previously held by this body.
+    Effective.Resources.Append(Kit->BattleResources);
+    FSources Sources; Sources.Library=Registry; Sources.Host=Host;
+    bool Ready=false; FString Deferred;
+    if (!Materialize(Before,Effective,Sources,Out,Ready,Deferred,Error)) return false;
+    if (!Ready || Out.Skills.CurrentForm!=Version || Registry!=UOGDefinitionLibrary::Get() || Registry->GetRevision()!=Revision)
+    { Error=Deferred.IsEmpty()?TEXT("The Version's exact installed kit changed during preparation."):Deferred; return false; }
+    Leases=MoveTemp(Sources.Consumers);
+    return true;
 }
 
 bool FOGEarnedKitBoundaryPreparation::Prepare(IOGWorldStore& Store,const FOGTurnBattle& Committed,

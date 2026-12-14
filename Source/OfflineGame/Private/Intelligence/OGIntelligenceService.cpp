@@ -4,6 +4,7 @@
 #include "Intelligence/OGNarrativeAuthorshipService.h"
 #include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Combat/OGCombatIntentKnowledge.h"
+#include "OGGroundedTurnPreference.h"
 #include "Intelligence/OGDispatchCandidateEvaluation.h"
 #include "Intelligence/OGIntelligenceLearnedTechniqueContext.h"
 #include "Intelligence/OGIntelligenceMemoryContext.h"
@@ -80,7 +81,8 @@ bool Read(IOGWorldStore& Store,const FOGEntityId& Id,FName Wanted,FObject& State
 }
 bool TacticalSettlement(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event)
 {
-    return D.Perspective==EOGIntelligencePerspective::Individual && D.Responsibility==TEXT("combat_tactics") &&
+    return D.Perspective==EOGIntelligencePerspective::Individual &&
+        (D.Responsibility==TEXT("combat_tactics") || D.Responsibility==TEXT("character_psychology")) &&
         (Event.EventType==TEXT("combat.turn_action_resolved") || Event.EventType==TEXT("combat.world_impact_resolved") ||
          Event.EventType==TEXT("combat.world_projectile_contact"));
 }
@@ -319,6 +321,14 @@ bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,int64 
                 Results.Add(MakeShared<FJsonValueObject>(Result));
             }
             Item->SetArrayField(TEXT("actual_operation_receipts"),Results);
+            const FObject* Advice=nullptr;
+            if (!bWorldAuthor && Immutable->TryGetObjectField(TEXT("reviewed_turn_step"),Advice) &&
+                Id(*Advice,TEXT("participant_id"))==Perspective)
+            {
+                auto PriorChoice=MakeShared<FJsonObject>(); PriorChoice->Values=(*Advice)->Values;
+                PriorChoice->SetBoolField(TEXT("execution_proven"),false);
+                Item->SetObjectField(TEXT("conditional_turn_preference"),PriorChoice);
+            }
         }
         const FObject* Proposal=nullptr;
         if (PriorState->TryGetObjectField(TEXT("accepted_proposal"),Proposal))
@@ -618,7 +628,29 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         if (!D.ContextFactKeys.Contains(Fact.FactKey)) continue;
         if (Known.Num()>=D.MaximumContextFacts) { Truncated=true; continue; }
         auto F=MakeShared<FJsonObject>(); F->SetStringField(TEXT("key"),Fact.FactKey.ToString());
-        F->SetStringField(TEXT("subject"),Fact.SubjectEntityId.ToString()); F->SetStringField(TEXT("value_json"),Fact.ValueJson);
+        F->SetStringField(TEXT("subject"),Fact.SubjectEntityId.ToString());
+        if (Fact.FactKey==TEXT("combat.model") || D.CombatModelFactKeys.Contains(Fact.FactKey))
+        {
+            // The retained observation binds the complete native checkpoint.
+            // Neither RNG state nor an opaque replay blob is a planning input.
+            if (D.Perspective!=EOGIntelligencePerspective::Individual || !D.CombatModelFactKeys.Contains(Fact.FactKey) ||
+                (D.Responsibility==TEXT("combat_tactics") && Fact.SourceEventId!=Event.EventId)) continue;
+            FObject Model; FString Schema,Fingerprint,Ignored;
+            if (!Parse(Fact.ValueJson,Model,Ignored) || !Model->TryGetStringField(TEXT("schema"),Schema) ||
+                Schema!=TEXT("noworld.known-combat-model.v1") || Id(Model,TEXT("battle_id"))!=Fact.SubjectEntityId) continue;
+            if (!Hash(Canonical(Model),Fingerprint,Error)) return false;
+            auto Typed=MakeShared<FJsonObject>();
+            for (const TCHAR* Field:{TEXT("schema"),TEXT("battle_id"),TEXT("state"),TEXT("admitted_abilities"),TEXT("admitted_effects"),
+                TEXT("admitted_resources"),TEXT("admitted_passives"),TEXT("frozen_skill_authority"),TEXT("frozen_rank_authority"),
+                TEXT("owner_actions_exact"),TEXT("ability_ready_owner_actions_exact"),TEXT("owner_action_epochs_exact"),
+                TEXT("passive_owner_activation_counts"),TEXT("rule_budgets"),TEXT("completed_skill_sequences_exact"),
+                TEXT("integer_encoding"),TEXT("magnitude_encoding")})
+                if (const auto* Value=Model->Values.Find(Field)) Typed->SetField(Field,*Value);
+            auto Identity=MakeShared<FJsonObject>(); Identity->SetStringField(TEXT("model_fingerprint"),Fingerprint);
+            F->SetStringField(TEXT("value_json"),Json(Identity));
+            F->SetObjectField(TEXT("observed_mechanics"),Typed);
+        }
+        else F->SetStringField(TEXT("value_json"),Fact.ValueJson);
         F->SetStringField(TEXT("belief"),Fact.BeliefState.ToString()); F->SetNumberField(TEXT("confidence_bps"),Fact.ConfidenceBps);
         F->SetStringField(TEXT("source_event"),Fact.SourceEventId.ToString()); F->SetStringField(TEXT("source_entity"),Fact.SourceEntityId.ToString());
         F->SetStringField(TEXT("learned_tick"),LexToString(Fact.LearnedWorldTick)); F->SetStringField(TEXT("updated_tick"),LexToString(Fact.UpdatedWorldTick));
@@ -910,6 +942,22 @@ bool FOGIntelligenceService::Observe(UOGIntelligenceDefinition& D,const FOGWorld
     {
         FString Producer;
         if (SourcePayload->TryGetStringField(TEXT("intelligence_definition_id"),Producer) && Producer==D.DefinitionId.ToString()) return true;
+        if (Event.EventType==TEXT("knowledge.belief_resolved") && D.Responsibility!=TEXT("combat_tactics"))
+        {
+            const FObject* Proof=nullptr; FString Key;
+            if (SourcePayload->TryGetObjectField(TEXT("knowledge_fact"),Proof) && Proof &&
+                (*Proof)->TryGetStringField(TEXT("fact_key"),Key) && Key.Equals(TEXT("combat.model"),ESearchCase::IgnoreCase))
+                return true; // a private combat checkpoint is not an authorial or psychology trigger
+        }
+        if (D.Responsibility==TEXT("combat_tactics") && Event.EventType==TEXT("knowledge.belief_resolved"))
+        {
+            const FObject* Proof=nullptr; FString Key; bool Accessible=false;
+            if (D.Perspective!=EOGIntelligencePerspective::Individual || Event.PrimaryEntity!=Perspective ||
+                !SourcePayload->TryGetObjectField(TEXT("knowledge_fact"),Proof) || !Proof ||
+                !(*Proof)->TryGetStringField(TEXT("fact_key"),Key) || Key.IsEmpty() || Key.Len()>=NAME_SIZE ||
+                !D.CombatModelFactKeys.Contains(FName(*Key)) || !(*Proof)->TryGetBoolField(TEXT("accessible"),Accessible) ||
+                !Accessible || Id(*Proof,TEXT("owner_id"))!=Perspective) return true;
+        }
     }
     else Error.Reset(); // A causal event may legitimately have a non-object payload.
     FObject Snapshot; FString ContextError;
@@ -1188,7 +1236,7 @@ bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObje
     TArray<FPlanNode>& OrderedPlan,FString& Error)
 {
     OrderedPlan.Reset();
-    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity"),TEXT("authorship"),TEXT("formal_evidence")},Error)) return false;
+    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity"),TEXT("authorship"),TEXT("formal_evidence"),TEXT("turn_preference")},Error)) return false;
     FString Schema;
     if (!Proposal->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-proposal.v1"))
     { Error=TEXT("The intelligence result does not implement the installed NoWorld proposal contract."); return false; }
@@ -1857,6 +1905,9 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     }
     TArray<FPlanNode> Nodes;
     if (!Plan(Proposal,D,Current,Nodes,Error) || !ValidateFormalDecision(P,Proposal,Current,Nodes,Error)) return false;
+    if (Proposal->HasField(TEXT("turn_preference")) && (Deterministic || !Nodes.IsEmpty() || Proposal->HasField(TEXT("continuity")) ||
+        Proposal->HasField(TEXT("authorship")) || Proposal->HasField(TEXT("formal_evidence"))))
+    { Error=TEXT("An advisory Turn selection cannot also execute a plan or create an authorial fact."); return false; }
     auto C=RuleContext(P.PerspectiveId,Cause,Tick,Current); C.PackageHost=Host;
     FOGIntelligenceContinuityService Continuity(Store);
     bool Eligible=false;
@@ -1946,6 +1997,7 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         if (!Result.OperationalKnowledgeJson.IsEmpty()) State->SetStringField(TEXT("operational_knowledge_json"),Result.OperationalKnowledgeJson); }
     else State->SetStringField(TEXT("fallback_reason"),Result.Error);
     const auto Settlement=Stable(P.JobId.ToString()+TEXT(":settled")); State->SetStringField(TEXT("settlement_receipt_id"),Settlement.ToString());
+    if (!OGGroundedTurnPreference::Bind(Store,P,Current,Proposal,State,Tick,Error)) return false;
     FObject Thread; if (!Read(Store,P.ThreadId,TEXT("intelligence_thread"),Thread,Error)) return false;
     // A later concurrent cause keeps the thread open until its own goal is evaluated.
     if (Id(Thread,TEXT("last_job_id"))==P.JobId) Thread->SetStringField(TEXT("status"),Goal?TEXT("resolved"):TEXT("open"));
@@ -2086,6 +2138,7 @@ bool FOGIntelligenceService::EvaluateCombatInquiry(const FOGIntelligencePrepared
         if (!Parse(Evaluation.EvidenceJson,Evidence,Error)) return false;
         Feedback->SetObjectField(TEXT("conditional_evidence"),Evidence);
     }
+    if (Battle && !OGGroundedTurnPreference::AttachFrontier(Store,P,Cause,*Battle,Evaluation,Feedback,Error)) return false;
     if (!RecordInquiryFeedback(Store,P,Result,State,TEXT("combat"),Count,Tick,Request,Feedback,{BattleId},Error)) return false;
     // The final permitted inquiry still gets one real follow-up invocation to
     // consume its evidence. A subsequent inquiry is refused before simulation.

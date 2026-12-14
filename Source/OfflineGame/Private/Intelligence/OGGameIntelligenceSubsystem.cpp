@@ -9,6 +9,7 @@
 #include "Async/Async.h"
 #include "Containers/Queue.h"
 #include "Combat/OGTurnBattle.h"
+#include "World/OGCharacterWorldStateService.h"
 #include "HAL/PlatformMemory.h"
 #include "Misc/CoreDelegates.h"
 
@@ -23,6 +24,8 @@ struct FOGIntelligenceWorkSchedule
     TQueue<FOGEntityId> Ready[Ordinary+1];
     TQueue<FWaiter> Waiting,MissingSources;
     uint8 NextLane=Foreground;
+    FOGEntityId ObservedTurn,AttemptedTurn;
+    uint64 TurnSourceEpoch=0;
 
     void Discover(const FOGEntityId& Id,const FOGIntelligenceJobHint& Hint,const UOGGameCoreSubsystem& Core)
     {
@@ -281,6 +284,25 @@ void UOGGameIntelligenceSubsystem::Tick(float)
     }
     FOGIntelligenceService Service(*Store,C->GetOptionalPackageHost());
     auto* Runtime=C->GetWorldStrategicRuntime(); FString Error;
+    // Observe at most once per published decision boundary. This separate
+    // action cannot roll back a real command; a content/source change can
+    // retry a technical failure, but frames do not poll a pending profile.
+    const auto Boundary=C->GetLastNativeBattleReceipt();
+    if (Schedule && Boundary.IsValid() && Boundary!=Schedule->ObservedTurn &&
+        (Boundary!=Schedule->AttemptedTurn || Schedule->TurnSourceEpoch!=SourceEpoch) &&
+        !C->IsNativeCombatHandoffPending() && C->GetOwnedNativeEncounter() &&
+        C->GetOwnedNativeEncounter()->GetState().ExecutionMode==EOGCombatExecutionMode::Turn &&
+        C->GetOwnedNativeEncounter()->GetState().Status==EOGTurnBattleStatus::Running)
+    {
+        const auto Work=Schedule;
+        Work->AttemptedTurn=Boundary; Work->TurnSourceEpoch=SourceEpoch;
+        FString PerceptionError;
+        if (Runtime->ExecuteGameplayAction([&](int64 Tick,const auto&,FString& E)
+            { return FOGCharacterWorldStateService(*Store).ObserveCurrentTurn(*C,Boundary,Tick,E); },PerceptionError))
+            Work->ObservedTurn=Boundary;
+        else LastTechnicalStatus=PerceptionError;
+        if (Schedule!=Work || C->GetWorldStore()!=Store || C->GetWorldStrategicRuntime()!=Runtime) return;
+    }
     if (bNeedsContentReconciliation && MaximumSemanticAdmissionsPerPump>0)
     {
         FOGIntelligenceContentAdmissionService Admission(*Store,C->GetOptionalPackageHost());

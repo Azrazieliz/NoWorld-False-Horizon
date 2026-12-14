@@ -4,6 +4,7 @@
 #include "Combat/OGNativeCombatMechanism.h"
 #include "Combat/OGCombatActionJournal.h"
 #include "Progression/OGGrandCompetition.h"
+#include "../Progression/OGPreparedVersionTransition.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -149,7 +150,8 @@ bool VerifyCommittedWorldCastProjection(const FOGTurnBattle& Battle,const FOGWor
 }
 
 bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Ruler,
-    const FOGEntityId& Battle,const FOGWorldEvent& Latest,const TSet<FOGEntityId>& Saved,FString& Error)
+    const FOGEntityId& Battle,const FOGWorldEvent& Latest,const TSet<FOGEntityId>& Saved,
+    const FOGTurnBattle& Candidate,TMap<FOGEntityId,int32>& VersionHistory,FString& Error)
 {
     const auto Opening=FOGCombatActionJournal::EncounterOpeningReceiptId(Battle);
     auto Invalid=[&]()
@@ -241,6 +243,9 @@ bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Rule
                 CurrentBattle!=Battle || !Payload->HasTypedField<EJson::Number>(TEXT("combat_receipt_chain_version")) ||
                 !Payload->TryGetNumberField(TEXT("combat_receipt_chain_version"),Version) || Version!=1 ||
                 !AddReceiptActions(Current,*Payload) || !ReadTerminals(Current,*Payload)) return Invalid();
+            if (Payload->HasField(TEXT("version_transition")) &&
+                !FOGPreparedVersionTransition::VerifyHistoricalEdge(Store,Candidate,Current,*Payload,VersionHistory,Error))
+                return false;
             if (Current.EventType==TEXT("combat.world_cast_started"))
             {
                 FOGEntityId Cast;
@@ -259,7 +264,7 @@ bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Rule
             {
                 if (Current.EventType!=TEXT("combat.encounter_started") ||
                     Payload->HasField(TEXT("previous_combat_receipt_id"))) return Invalid();
-                if (!UnmatchedTerminals.IsEmpty()) return Invalid();
+                if (!UnmatchedTerminals.IsEmpty() || !VersionHistory.IsEmpty()) return Invalid();
                 return SameActions();
             }
             FOGEntityId PreviousId;
@@ -274,6 +279,7 @@ bool ValidateCommittedActionHistory(IOGWorldStore& Store,const FOGEntityId& Rule
 
     // Old openings have no exact sequence links; retain the earlier compatible
     // audit, but do not claim a same-tick predecessor proof for those saves.
+    if (!VersionHistory.IsEmpty()) return Invalid();
     bool HasOpening=false,HasLatest=false;
     FOGWorldEventCursor Cursor;
     do
@@ -566,9 +572,14 @@ bool OverlayInteractionControls(const FRetainedInteractionHandoff& Handoff,
 
 bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate,const FOGEntityId& Ruler,
     const FOGWorldEvent& Receipt,const FOGResolvedCombatAction* Root,bool Opening,FString& Error,
-    const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* PreparedConsumers)
+    const TArray<TUniquePtr<FOGDefinitionConsumerLease>>* PreparedConsumers,
+    const FOGPreparedVersionTransition* VersionChange)
 {
     const bool Supported=Opening?bPendingNativeRecovery:bActiveNativeRecovery;
+    if (VersionChange && (!Supported || Opening || Root || bNativeRecoveryAwaitingWorld ||
+        Receipt.EventType!=TEXT("combat.earned_kits_admitted") ||
+        Candidate.GetState().Status!=EOGTurnBattleStatus::Running || !PreparedConsumers))
+    { Error=TEXT("A form checkpoint requires the supported running encounter and its owning preparation."); return false; }
     if (!WorldStore || !WorldStore->IsWriteTransactionActive() || !Ruler.IsValid() ||
         !Receipt.EventId.IsValid() || Receipt.WorldTick<0)
     { Error=TEXT("Encounter recovery requires its exact committed owner and receipt."); return false; }
@@ -718,6 +729,12 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
         else
         {
             for (const auto& Unit:Candidate.GetState().Units)
+            {
+                if (VersionChange && Unit.UnitEntityId==VersionChange->Subject)
+                {
+                    if (!VersionChange->AppendPlacement(Candidate,Receipt,Physical,Error)) return false;
+                    continue;
+                }
                 if (const auto* Actor=UOGCanonicalCombatActorBindingComponent::FindActualWorldActor(
                     GetWorld(),Candidate.GetState().BattleId,Unit.UnitEntityId))
                 {
@@ -732,6 +749,7 @@ bool UOGGameCoreSubsystem::PersistNativeEncounter(const FOGTurnBattle& Candidate
                         }
                     Physical.Bodies.Add(Body);
                 }
+            }
             TArray<FOGWorldAbilityCastView> Casts; Candidate.GetWorldCasts(Casts);
             for (const auto& Cast:Casts)
             {
@@ -1286,7 +1304,11 @@ bool UOGGameCoreSubsystem::RestoreOwnedNativeEncounterForReceipt(const FOGEntity
         { Error=TEXT("Encounter request receipt is invalid or repeated."); return false; }
         Seen.Add(FOGEntityId(Id));
     }
-    if (HasOpeningLink && !ValidateCommittedActionHistory(*WorldStore,Ruler,BattleId,Committed,Seen,Error)) return false;
+    TMap<FOGEntityId,int32> VersionHistory;
+    FOGPreparedVersionTransition::GatherHistory(*Candidate,VersionHistory);
+    if (!HasOpeningLink && !VersionHistory.IsEmpty())
+    { Error=TEXT("A retained change of form cannot be recovered without its exact opening receipt."); return false; }
+    if (HasOpeningLink && !ValidateCommittedActionHistory(*WorldStore,Ruler,BattleId,Committed,Seen,*Candidate,VersionHistory,Error)) return false;
     if (!VerifyCommittedWorldCastProjection(*Candidate,Committed,Error)) return false;
     if (Candidate->GetState().ExecutionMode==EOGCombatExecutionMode::World &&
         !ValidateOwnedWorldParticipants(Candidate->GetState(),Ruler,Error)) return false;

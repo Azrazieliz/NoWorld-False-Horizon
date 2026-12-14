@@ -34,7 +34,10 @@ namespace
 // v28 retains exact solid traversal geometry and material capacity in the journal.
 // v29 retains body transfers. v30 folds older consequences without turning
 // the bounded diagnostic window into a gameplay memory limit.
-constexpr int32 CheckpointVersion=30;
+// v31 identifies a real permanent change of Version separately from a
+// same-Version earned kit refresh. No older record can imply that authority.
+constexpr int32 CheckpointVersion=31;
+constexpr int32 ContinuingVersionHistoryVersion=31;
 constexpr int32 NativeProjectileVersion=19;
 constexpr int32 EarnedKitAdmissionVersion=18;
 constexpr int32 NativeFieldVersion=17;
@@ -197,7 +200,19 @@ public:
         if (Version>=NativeFieldVersion)
         { F.Map(B.NativeFieldDefinitions); F.Map(B.NativeFields); }
         if (Version>=EarnedKitAdmissionVersion)
-            F.MapWith(B.NativeKitAdmissionHistory,[&](auto& History){ F.Array(History); });
+            F.MapWith(B.NativeKitAdmissionHistory,[&](auto& History)
+            {
+                F.ArrayWith(History,[&](auto& Snapshot)
+                {
+                    F.Field(Snapshot);
+                    if (Version>=ContinuingVersionHistoryVersion)
+                    {
+                        F.Field(Snapshot.VersionRuleId); F.Field(Snapshot.TransitionId);
+                        F.Field(Snapshot.CombatReceiptId); F.Field(Snapshot.PriorCombatReceiptId);
+                        F.Field(Snapshot.TransitionLifeId); F.Field(Snapshot.TransitionSequence); F.Field(Snapshot.TransitionRevision);
+                    }
+                });
+            });
         if (Version>=NativeProjectileVersion)
         {
             F.MapWith(B.WorldDeliveryRoots,[&](auto& V)
@@ -1233,7 +1248,7 @@ public:
             const FString& Json,int64& Tick)
         {
             TSharedPtr<FJsonObject> Data; FString Schema,Entity,Identity,VersionText,Exact;
-            return !Json.IsEmpty() && Skills.CurrentForm==Owner.SkillSet.CurrentForm && !Skills.HasDuplicateSkills() &&
+            return !Json.IsEmpty() && Skills.CurrentForm.IsValid() && !Skills.HasDuplicateSkills() &&
                 FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Data) && Data &&
                 Data->TryGetStringField(TEXT("schema"),Schema) && Schema==TEXT("noworld.effective_kit.v1") &&
                 Data->TryGetStringField(TEXT("entity_id"),Entity) && Entity==Owner.UnitEntityId.ToString() &&
@@ -1241,16 +1256,38 @@ public:
                 Data->TryGetStringField(TEXT("version_id"),VersionText) && VersionText==Skills.CurrentForm.ToString() &&
                 Data->TryGetStringField(TEXT("world_tick_exact"),Exact) && LexTryParseString(Tick,*Exact) && Tick>=0 && Exact==LexToString(Tick);
         };
+        TSet<FOGEntityId> VersionReceipts;
         for (const auto& Pair:B.NativeKitAdmissionHistory)
         {
             const auto* Owner=B.FindUnit(Pair.Key); int64 CurrentTick=-1,PreviousTick=-1;
+            int64 PriorChangeSequence=-1,PriorChangeRevision=-1;
             if (!Owner || Pair.Value.IsEmpty() || !ReadKitTick(*Owner,Owner->SkillSet,Owner->EffectiveKitAuthorityJson,CurrentTick))
             { Error=TEXT("Retained earned-kit history has no exact current owner/version proof."); return false; }
-            for (const auto& Snapshot:Pair.Value)
+            for (int32 Index=0;Index<Pair.Value.Num();++Index)
             {
+                const auto& Snapshot=Pair.Value[Index];
+                const auto& Next=Pair.Value.IsValidIndex(Index+1)?Pair.Value[Index+1].Skills:Owner->SkillSet;
                 int64 Tick=-1;
                 if (!ReadKitTick(*Owner,Snapshot.Skills,Snapshot.AuthorityJson,Tick) || Tick<PreviousTick || Tick>CurrentTick)
                 { Error=TEXT("Retained earned-kit admissions contradict their original source chronology."); return false; }
+                if (Snapshot.Skills.CurrentForm!=Next.CurrentForm)
+                {
+                    if (Version<ContinuingVersionHistoryVersion || !Snapshot.VersionRuleId.IsValid() ||
+                        !Snapshot.TransitionLifeId.IsValid() || Snapshot.TransitionSequence<0 ||
+                        Snapshot.TransitionSequence<PriorChangeSequence || Snapshot.TransitionSequence>B.Log.GetNextSequence() ||
+                        Snapshot.TransitionRevision<=PriorChangeRevision || Snapshot.TransitionRevision>B.NativeAbilityRevision ||
+                        !Snapshot.TransitionId.IsValid() || !Snapshot.CombatReceiptId.IsValid() || !Snapshot.PriorCombatReceiptId.IsValid() ||
+                        Snapshot.TransitionId==Snapshot.CombatReceiptId || Snapshot.TransitionId==Snapshot.PriorCombatReceiptId ||
+                        Snapshot.CombatReceiptId==Snapshot.PriorCombatReceiptId ||
+                        VersionReceipts.Contains(Snapshot.TransitionId) || VersionReceipts.Contains(Snapshot.CombatReceiptId))
+                    { Error=TEXT("A retained change of Version needs its own acquired transition and preceding combat receipt."); return false; }
+                    VersionReceipts.Add(Snapshot.TransitionId); VersionReceipts.Add(Snapshot.CombatReceiptId);
+                    PriorChangeSequence=Snapshot.TransitionSequence; PriorChangeRevision=Snapshot.TransitionRevision;
+                }
+                else if (!Snapshot.VersionRuleId.IsEmpty() || Snapshot.TransitionId.IsValid() ||
+                    Snapshot.TransitionLifeId.IsValid() || Snapshot.TransitionSequence!=-1 || Snapshot.TransitionRevision!=-1 ||
+                    Snapshot.CombatReceiptId.IsValid() || Snapshot.PriorCombatReceiptId.IsValid())
+                { Error=TEXT("An ordinary earned kit cannot claim a permanent change of Version."); return false; }
                 PreviousTick=Tick;
             }
         }
@@ -1275,7 +1312,22 @@ public:
             }
             for (const auto& Action:P.Rule.Trigger.ActionIds)
             {
-                if (!B.HasAdmittedReactionExecutor(*Owner,P.Rule,Action)) return Bad();
+                if (!B.HasAdmittedReactionExecutor(*Owner,P.Rule,Action))
+                {
+                    // A retired passive's budget and binding still belong
+                    // to the original form. Never use historical permission
+                    // to repair an invalid *current* reaction executor.
+                    if (Version<ContinuingVersionHistoryVersion || Owner->SkillSet.PassiveSkills.Contains(P.PassiveSkillId)) return Bad();
+                    const auto* History=B.NativeKitAdmissionHistory.Find(P.OwnerUnitId);
+                    if (!History || !History->ContainsByPredicate([&](const auto& Prior)
+                    {
+                        if (!Prior.Skills.PassiveSkills.Contains(P.PassiveSkillId) ||
+                            Prior.Skills.CurrentForm==Owner->SkillSet.CurrentForm) return false;
+                        auto Historical=*Owner; Historical.SkillSet=Prior.Skills;
+                        Historical.EffectiveKitAuthorityJson=Prior.AuthorityJson;
+                        return B.HasAdmittedReactionExecutor(Historical,P.Rule,Action);
+                    })) return Bad();
+                }
                 if (bExactPassiveBindings)
                     PassiveActionOwners.Add(FOGTurnBattle::NativePassiveKey(P.OwnerUnitId,Action));
             }

@@ -4,6 +4,7 @@
 #include "Characters/OGCharacterEffectiveKit.h"
 #include "Characters/OGCharacterConstitution.h"
 #include "Progression/OGCharacterProgressionService.h"
+#include "Progression/OGCharacterVersionTransitionDefinition.h"
 #include "Combat/OGNativeEncounterDefinition.h"
 #include "Combat/OGNativeTurnAgentComponent.h"
 #include "Combat/OGCombatVitalityService.h"
@@ -324,8 +325,21 @@ bool UOGGameCoreSubsystem::PinEncounterDefinitions(const FOGTurnBattle& Battle,
             };
             if (!PinEarnedKit(Unit)) return false;
             if (const auto* History=Battle.NativeKitAdmissionHistory.Find(Unit.UnitEntityId))
-                for (const auto& Admission:*History)
+                for (int32 Index=0;Index<History->Num();++Index)
                 {
+                    const auto& Admission=(*History)[Index];
+                    const auto& Next=History->IsValidIndex(Index+1)?(*History)[Index+1].Skills:Unit.SkillSet;
+                    if (Admission.Skills.CurrentForm!=Next.CurrentForm)
+                    {
+                        auto* Rule=Cast<UOGCharacterVersionTransitionDefinition>(
+                            Resolve(TEXT("character_version_transition"),Admission.VersionRuleId));
+                        if (!Rule || Rule->IdentityId!=Unit.IdentityId || Rule->FromVersionId!=Admission.Skills.CurrentForm ||
+                            Rule->ToVersionId!=Next.CurrentForm || Rule->DefinitionId!=Admission.VersionRuleId ||
+                            !Rule->ValidateResolvedReferences(ResolveDefinition,Error) ||
+                            !PinAsset(TEXT("character_version_transition"),Admission.VersionRuleId,Rule) ||
+                            !PinMechanicalClosure(*Rule))
+                        { if (Error.IsEmpty()) Error=TEXT("The retained Version edge lost its original definition or ownership."); return false; }
+                    }
                     auto Historical=Unit; Historical.SkillSet=Admission.Skills;
                     Historical.EffectiveKitAuthorityJson=Admission.AuthorityJson;
                     if (!PinEarnedKit(Historical)) return false;

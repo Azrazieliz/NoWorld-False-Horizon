@@ -38,4 +38,9 @@ public:
         FOGPreparedEarnedKitBoundary& Out,FString& Error);
     static bool ValidateTransaction(const IOGWorldStore& Store,const FOGTurnBattle& Committed,
         const FOGEntityId& LastReceipt,int64 Tick,const FOGPreparedEarnedKitBoundary& Prepared,FString& Error);
+private:
+    friend class FOGPreparedVersionTransition;
+    static bool MaterializeVersion(IOGWorldStore& Store,const FOGCombatUnitState& Before,
+        const FOGContentId& Version,int64 Tick,FOGOptionalPackageHost* Host,
+        FOGNativeEarnedKitAdmission& Out,TArray<TUniquePtr<FOGDefinitionConsumerLease>>& Leases,FString& Error);
 };

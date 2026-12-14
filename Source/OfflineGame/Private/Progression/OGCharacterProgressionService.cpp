@@ -1,6 +1,7 @@
 #include "Progression/OGCharacterProgressionService.h"
 #include "Progression/OGCharacterVersionTransitionDefinition.h"
 #include "Progression/OGCharacterVersionMechanics.h"
+#include "OGPreparedVersionTransition.h"
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "Combat/OGCombatVitalityService.h"
@@ -346,6 +347,15 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
         TargetKit.CurrentForm!=Rule.ToVersionId ||
         !UOGCharacterGameplayDefinition::ResolveInstalledBaseStats(Rule.IdentityId,Rule.ToVersionId,TargetStats,Error))
     { if (Error.IsEmpty()) Error=TEXT("Target Version has no exact installed kit and base statistics."); return false; }
+    // Keep the live encounter locked through rollback as well as publication.
+    // A direct/non-embodied caller cannot acquire this path.
+    TUniquePtr<FOGPreparedVersionTransition> Encounter;
+    if (Reviewed && Reviewed->Battle.IsValid())
+    {
+        if (!PublishPresentation || Store.IsWriteTransactionActive())
+        { Error=TEXT("An active form needs the original owning publication and an idle source boundary."); return false; }
+        Encounter.Reset(new FOGPreparedVersionTransition(*Core));
+    }
     if (!Store.BeginTransaction(Error)) return false;
     bool Committed=false;
     ON_SCOPE_EXIT { if (!Committed) { FString Failure; if (!Store.RollbackTransaction(Failure)) Error+=TEXT("; Version rollback failed: ")+Failure; } };
@@ -403,9 +413,16 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     { Error=TEXT("A slot change requires its exact equipment review and native preparation."); return false; }
     const auto* MechanicalCatalog=Authorized.Equipment.IsEmpty()?nullptr:&Catalog;
     FOGCombatVitalityService Vitality(Store); FOGOwnedVitalityTransition Before;
-    if (!Vitality.CaptureOwnedStatTransition(Copy,MechanicalCatalog,Before,Error,WorldTick)) return false;
-    if (Reviewed && (Before.Prior.LifeId!=Reviewed->Life || Before.Prior.ReceiptId!=Reviewed->VitalityReceipt))
-    { Error=TEXT("The character's prior vitality or life changed before the reviewed transition."); return false; }
+    if (Encounter)
+    {
+        if (!Encounter->Capture(M,Rule,*Reviewed,Catalog,WorldTick,Error)) return false;
+    }
+    else
+    {
+        if (!Vitality.CaptureOwnedStatTransition(Copy,MechanicalCatalog,Before,Error,WorldTick)) return false;
+        if (Reviewed && (Before.Prior.LifeId!=Reviewed->Life || Before.Prior.ReceiptId!=Reviewed->VitalityReceipt))
+        { Error=TEXT("The character's prior vitality or life changed before the reviewed transition."); return false; }
+    }
     if (!Store.UpsertManifestationWithVersionEvidence(Next,WorldTick,Error)) return false;
     FOGWorldEvent Event; Event.EventId=FOGEntityId::NewId(); Event.EventType=TEXT("character.version_transition");
     Event.WorldTick=WorldTick; Event.PrimaryEntity=Copy; Event.RelatedEntities={Copy,Owner}; Event.bChronicleEligible=true;
@@ -422,11 +439,16 @@ bool FOGCharacterProgressionService::TransitionResolved(const FOGEntityId& Owner
     if (!FOGCharacterVersionMechanics::ApplyEquipment(Store,Next,Authorized,Catalog,Event,*Payload,Error)) return false;
     if (PreparePresentation && !PreparePresentation(M,Next,*Payload,Error)) return false;
     if (!FOGCharacterVersionMechanics::VerifyEquipment(Store,Copy,Authorized,WorldTick,Error,&Event.EventId)) return false;
-    if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
-        !Vitality.AppendOwnedStatTransitionReceipt(Before,MechanicalCatalog,Event,Error) ||
-        !Store.CommitTransaction(Error)) return false;
+    if (Encounter)
+    {
+        if (!Encounter->Stage(Next,Rule,Catalog,Event,Payload,Error)) return false;
+    }
+    else if (!FJsonSerializer::Serialize(Payload,TJsonWriterFactory<>::Create(&Event.PayloadJson)) ||
+        !Vitality.AppendOwnedStatTransitionReceipt(Before,MechanicalCatalog,Event,Error)) return false;
+    if (!Store.CommitTransaction(Error)) return false;
     Committed=true;
-    if (PublishPresentation) PublishPresentation();
+    if (Encounter) Encounter->Publish(PublishPresentation);
+    else if (PublishPresentation) PublishPresentation();
     return true;
 }
 

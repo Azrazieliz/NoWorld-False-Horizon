@@ -7,6 +7,8 @@
 #include "World/OGKnowledgeExecutionDefinition.h"
 #include "World/OGWorldIndividualDefinitions.h"
 
+class UOGGameCoreSubsystem;
+
 class OFFLINEGAME_API FOGCharacterWorldStateService
 {
 public:
@@ -89,6 +91,8 @@ public:
     bool WatchesKnowledgeEventType(FName EventType,bool& OutWatches,FString& Error) const;
     bool ObserveKnowledge(const FOGEntityId& Observer,const FOGContentId& Definition,const FOGEntityId& SourceEvent,
         int64 Tick,bool& Changed,FString& Error,FOGOptionalPackageHost* Host=nullptr);
+    /** Separate post-publication action, never a dependency of combat settlement. */
+    bool ObserveCurrentTurn(UOGGameCoreSubsystem& Core,const FOGEntityId& ExpectedReceipt,int64 Tick,FString& Error);
     bool AdvanceKnowledgeBelief(const FOGEntityId& Belief,int64 Tick,int64& OutNextDue,FString& Error);
     bool AdvanceKnowledgeProfile(const FOGEntityId& Runtime,int64 Tick,int64& OutNextDue,FString& Error,
         FOGOptionalPackageHost* Host=nullptr);

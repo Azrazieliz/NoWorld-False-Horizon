@@ -2,6 +2,8 @@
 #include "World/OGSharedWorldStateService.h"
 #include "OGIndividualObservation.h"
 #include "OGIndividualProvenance.h"
+#include "Runtime/OGGameCoreSubsystem.h"
+#include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Dom/JsonObject.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/SecureHash.h"
@@ -109,6 +111,14 @@ bool Emit(IOGWorldStore& Store,const FOGEntityId& EventId,FName Type,const FOGEn
     Event.bChronicleEligible=Type==TEXT("knowledge.belief_resolved") || Type==TEXT("memory.operation_resolved") ||
         Type==TEXT("knowledge.communication_received") || Type==TEXT("knowledge.communication_interrupted") ||
         Type==TEXT("knowledge.communication_uncomprehended");
+    const TSharedPtr<FJsonObject>* Knowledge=nullptr; FString Key;
+    if (Payload->TryGetObjectField(TEXT("knowledge_fact"),Knowledge) && Knowledge &&
+        (*Knowledge)->TryGetStringField(TEXT("fact_key"),Key) &&
+        (Key.Equals(TEXT("combat.model"),ESearchCase::IgnoreCase) || Key.Equals(TEXT("combat.report"),ESearchCase::IgnoreCase)))
+        Event.bChronicleEligible=false;
+    if (Type==TEXT("knowledge.communication_received") && Payload->TryGetStringField(TEXT("fact_key"),Key) &&
+        (Key.Equals(TEXT("combat.model"),ESearchCase::IgnoreCase) || Key.Equals(TEXT("combat.report"),ESearchCase::IgnoreCase)))
+        Event.bChronicleEligible=false;
     return Store.AppendWorldEvent(Event,Error);
 }
 bool Bps(int32 Value) { return Value>=0 && Value<=10000; }
@@ -398,15 +408,26 @@ bool MemoryAccessible(IOGWorldStore& Store,const FOGEntityId& MemoryId,const FOG
     Accessible=Found && Event.WorldTick>=0 && Event.WorldTick<=Changed;
     return true;
 }
+bool TurnBoundary(FName Type)
+{
+    return Type==TEXT("combat.encounter_started") || Type==TEXT("combat.turn_action_resolved") ||
+        Type==TEXT("combat.ruler_command") || Type==TEXT("combat.native_fields_observed") ||
+        Type==TEXT("combat.earned_kits_admitted") || Type==TEXT("combat.world_mode_changed");
+}
+FOGEntityId TurnClaim(const FOGEntityId& Runtime,const FOGContentId& Rule,const FOGEntityId& Receipt)
+{
+    return Stable(TEXT("knowledge_turn_claim:")+Runtime.ToString()+TEXT(":")+Rule.ToString()+TEXT(":")+Receipt.ToString());
+}
 bool AddClaim(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& Subject,FName Key,
     const FOGEntityId& SourceEntity,const FOGEntityId& SourceEvent,const FOGEntityId& RootSource,const FOGContentId& Rule,
     const TSharedPtr<FJsonObject>& Value,FName Belief,int32 Confidence,int32 Priority,int64 Lifetime,
     const TSharedPtr<FJsonObject>& BeliefPolicy,const FOGContentId& MemoryType,int32 Salience,
-    const FOGContentId& Language,int64 Tick,bool& Changed,FString& Error)
+    const FOGContentId& Language,int64 Tick,bool& Changed,FString& Error,const FOGEntityId& TurnProfile=FOGEntityId())
 {
     Changed=false;
     const auto BeliefId=Stable(TEXT("knowledge_belief:")+Owner.ToString()+TEXT(":")+Key.ToString()+TEXT(":")+Subject.ToString());
-    const auto ClaimId=Stable(TEXT("knowledge_claim:")+BeliefId.ToString()+TEXT(":")+RootSource.ToString()+TEXT(":")+Rule.ToString()+TEXT(":")+Signature(MakeShared<FJsonValueObject>(Value)));
+    const auto ClaimId=TurnProfile.IsValid()?TurnClaim(TurnProfile,Rule,RootSource):
+        Stable(TEXT("knowledge_claim:")+BeliefId.ToString()+TEXT(":")+RootSource.ToString()+TEXT(":")+Rule.ToString()+TEXT(":")+Signature(MakeShared<FJsonValueObject>(Value)));
     bool Found=false; TSharedPtr<FJsonObject> Existing;
     if (!Read(Store,ClaimId,TEXT("knowledge_claim"),Found,Existing,Error)) return false;
     if (Found) return true; // Repeated reports of one source never create independent evidence.
@@ -421,6 +442,7 @@ bool AddClaim(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& S
     Claim->SetNumberField(TEXT("priority"),Priority); Claim->SetStringField(TEXT("source_entity_id"),SourceEntity.ToString());
     Claim->SetStringField(TEXT("source_event_id"),SourceEvent.ToString()); Claim->SetStringField(TEXT("root_source_event_id"),RootSource.ToString());
     Claim->SetStringField(TEXT("rule_id"),Rule.ToString()); Claim->SetStringField(TEXT("language_id"),Language.ToString());
+    if (TurnProfile.IsValid()) Claim->SetStringField(TEXT("turn_observer_id"),TurnProfile.ToString());
     Integer(Claim,TEXT("learned_tick"),Tick); Integer(Claim,TEXT("evidence_tick"),EvidenceTick);
     Integer(Claim,TEXT("expires_tick"),Lifetime>0?EvidenceTick+Lifetime:-1);
     if (MemoryType.IsValid())
@@ -430,7 +452,18 @@ bool AddClaim(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& S
         Memory.MemoryTypeId=MemoryType; Memory.SalienceBps=Salience;
         auto Meaning=MakeShared<FJsonObject>(); Meaning->SetStringField(TEXT("claim_id"),ClaimId.ToString());
         Meaning->SetStringField(TEXT("belief_id"),BeliefId.ToString()); Meaning->SetStringField(TEXT("fact_key"),Key.ToString());
-        Meaning->SetObjectField(TEXT("semantic_value"),Value); Meaning->SetStringField(TEXT("access_state"),TEXT("accessible"));
+        if (TurnProfile.IsValid())
+        {
+            // Remember the witnessed decision, not a second resident copy of
+            // the replay checkpoint or a backdoor around fact accessibility.
+            auto Personal=MakeShared<FJsonObject>();
+            Personal->SetStringField(TEXT("battle_id"),Subject.ToString());
+            Personal->SetStringField(TEXT("decision_receipt_id"),SourceEvent.ToString());
+            Personal->SetStringField(TEXT("observation_rule_id"),Rule.ToString());
+            Meaning->SetObjectField(TEXT("semantic_value"),Personal);
+        }
+        else Meaning->SetObjectField(TEXT("semantic_value"),Value);
+        Meaning->SetStringField(TEXT("access_state"),TEXT("accessible"));
         if (RootReceipt.EventType==TEXT("memory.operation_resolved"))
         {
             TSharedPtr<FJsonObject> Mechanic; TSet<FString> Lineage;
@@ -446,6 +479,31 @@ bool AddClaim(IOGWorldStore& Store,const FOGEntityId& Owner,const FOGEntityId& S
     if (!Read(Store,BeliefId,TEXT("knowledge_belief"),Found,Index,Error)) return false;
     TArray<TSharedPtr<FJsonValue>> Claims; const TArray<TSharedPtr<FJsonValue>>* Previous=nullptr;
     if (Index->TryGetArrayField(TEXT("claims"),Previous)) Claims=*Previous;
+    if (TurnProfile.IsValid())
+    {
+        // A newly perceived decision boundary supersedes this same source's
+        // live snapshot, not any other testimony or personal memory. Keeping
+        // all checkpoints in the active conflict set would compare unrelated
+        // turns as contradictory accounts, including multiple turns per tick.
+        const TSharedPtr<FJsonObject>* Earlier=nullptr;
+        auto Current=MakeShared<FJsonObject>();
+        if (Index->TryGetObjectField(TEXT("current_turn_views"),Earlier)) Current->Values=(*Earlier)->Values;
+        const FString Channel=TurnProfile.ToString()+TEXT(":")+Rule.ToString();
+        if (Current->HasField(Channel))
+        {
+            const auto OldId=Id(Current, *Channel);
+            bool PriorFound=false; TSharedPtr<FJsonObject> Prior;
+            if (!OldId.IsValid() || !Read(Store,OldId,TEXT("knowledge_claim"),PriorFound,Prior,Error) || !PriorFound ||
+                Id(Prior,TEXT("owner_id"))!=Owner || Id(Prior,TEXT("subject_id"))!=Subject ||
+                Id(Prior,TEXT("turn_observer_id"))!=TurnProfile || Prior->GetStringField(TEXT("rule_id"))!=Rule.ToString() ||
+                Prior->GetStringField(TEXT("fact_key"))!=Key.ToString() ||
+                TurnClaim(TurnProfile,Rule,Id(Prior,TEXT("root_source_event_id")))!=OldId ||
+                Claims.RemoveAll([&](const auto& Row){return Row && Row->Type==EJson::String && Row->AsString()==OldId.ToString();})!=1)
+            { if (Error.IsEmpty()) Error=TEXT("The previous Turn perception lost its original custody."); return false; }
+        }
+        Current->SetStringField(Channel,ClaimId.ToString());
+        Index->SetObjectField(TEXT("current_turn_views"),Current);
+    }
     Claims.Add(MakeShared<FJsonValueString>(ClaimId.ToString())); Index->SetArrayField(TEXT("claims"),Claims);
     Index->SetStringField(TEXT("owner_id"),Owner.ToString()); Index->SetStringField(TEXT("subject_id"),Subject.ToString());
     Index->SetStringField(TEXT("fact_key"),Key.ToString()); Index->SetObjectField(TEXT("policy"),BeliefPolicy);
@@ -470,6 +528,12 @@ bool UOGKnowledgeBeliefPolicyDefinition::ValidateDefinition_Implementation(FStri
 bool UOGKnowledgeObservationDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    if (TurnObservationBytes<0 || TurnObservationExpansionUnits<0 ||
+        (!CompleteTurnPerceptionCapability.IsNone() && (FactKey!=TEXT("combat.model") ||
+        SubjectField!=TEXT("battle_id") || !SourceValuePath.IsEmpty() || bUseAuthoredPerception ||
+        !bRequireDirectWitness || !WitnessEntityPath.IsEmpty() ||
+        SourceEventTypes.ContainsByPredicate([](FName Type){return !OGKnowledge::TurnBoundary(Type);}))))
+    { Error=TEXT("Complete Turn perception must be a personal, source-authorized current encounter observation."); return false; }
     TSharedPtr<FJsonObject> Perceived;
     if (System!=SystemId() || OriginalSourceReference.IsEmpty() || SourceEventTypes.IsEmpty() ||
         SourceEventTypes.Contains(NAME_None) || FactKey.IsNone() || !BeliefPolicyId.IsValid() || BeliefState.IsNone() ||
@@ -632,13 +696,17 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeBelief(const FOGEntityId& Be
     return Store.UpsertEntity(BeliefId,TEXT("knowledge_belief"),Tick,Json(Index),Error) && Tx.Commit();
 }
 
+#include "OGCurrentTurnObservation.inl"
+
 bool FOGCharacterWorldStateService::ObserveKnowledge(const FOGEntityId& Observer,const FOGContentId& DefinitionId,
     const FOGEntityId& SourceId,int64 Tick,bool& Changed,FString& Error,FOGOptionalPackageHost* Host)
 {
     Changed=false; Transaction Tx(Store,Error); if (!Tx || !Exists(Store,Observer,Error)) return false;
     auto* D=Definition<UOGKnowledgeObservationDefinition>(DefinitionId,Error); FOGWorldEvent Event;
     if (!D || !Source(Store,SourceId,Tick,Event,Error)) return false;
-    if (!D->SourceEventTypes.Contains(Event.EventType)) return Tx.Commit();
+    // A generic source path is not a substitute for the live observation
+    // grant. In particular it may never turn a combat journal into a model.
+    if (!D->CompleteTurnPerceptionCapability.IsNone() || !D->SourceEventTypes.Contains(Event.EventType)) return Tx.Commit();
     TSharedPtr<FJsonObject> Original,SourceValue;
     if (!Parse(Event.PayloadJson,Original,Error)) return false;
     if (!OGIndividualObservation::Project(Event,Observer,Original,SourceValue)) return Tx.Commit();
@@ -903,6 +971,14 @@ bool FOGCharacterWorldStateService::CommunicateKnowledge(const FOGKnowledgeCommu
     if (!Parse(D->bAuthorDistortedAssertion?D->DistortedAssertionJson:Fact.ValueJson,Value,Error) ||
         !Policy(Store,D->RecipientBeliefPolicyId,Host,PolicyState,Error) ||
         !FOGStrategicRuleExecution::CaptureDefinitionProvenance(Store,*D,Host,Provenance,Error)) return false;
+    // A communication can carry the speaker's interpretation of witnessed
+    // mechanics. It cannot confer their private complete observation or
+    // present a serialized native checkpoint as another actor's perception.
+    if (R.FactKey==TEXT("combat.model"))
+    {
+        Value->RemoveField(TEXT("checkpoint_base64"));
+        Value->SetStringField(TEXT("schema"),TEXT("noworld.reported-combat-mechanics.v1"));
+    }
     State->SetObjectField(TEXT("assertion"),Value); State->SetObjectField(TEXT("belief_policy"),PolicyState);
     State->SetObjectField(TEXT("sender_belief"),FactPayload(Fact,true)); State->SetObjectField(TEXT("provenance"),Provenance);
     FOGEntityId Root=Fact.SourceEventId; FOGWorldEvent FactReceipt;
@@ -1002,6 +1078,12 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeTransmission(const FOGEntity
     Receipt->SetStringField(TEXT("channel"),State->GetStringField(TEXT("channel")));
     if (Received)
     {
+        if (FName(*State->GetStringField(TEXT("fact_key")))==TEXT("combat.model"))
+        {
+            const auto Assertion=State->GetObjectField(TEXT("assertion"));
+            Assertion->RemoveField(TEXT("checkpoint_base64"));
+            Assertion->SetStringField(TEXT("schema"),TEXT("noworld.reported-combat-mechanics.v1"));
+        }
         Receipt->SetStringField(TEXT("subject_id"),Subject.ToString()); Receipt->SetStringField(TEXT("fact_key"),State->GetStringField(TEXT("fact_key")));
         Receipt->SetStringField(TEXT("root_source_event_id"),State->GetStringField(TEXT("root_source_event_id")));
         Receipt->SetObjectField(TEXT("assertion"),State->GetObjectField(TEXT("assertion")));
@@ -1022,7 +1104,8 @@ bool FOGCharacterWorldStateService::AdvanceKnowledgeTransmission(const FOGEntity
         // A report, even one repeated verbatim, is never the recipient's
         // own presentation witness. Keep both when the recipient was there.
         const FName OriginalKey(*State->GetStringField(TEXT("fact_key")));
-        const FName ReceivedKey=OriginalKey==TEXT("narrative.assertion")?FName(TEXT("narrative.report")):OriginalKey;
+        const FName ReceivedKey=OriginalKey==TEXT("narrative.assertion")?FName(TEXT("narrative.report")):
+            OriginalKey==TEXT("combat.model")?FName(TEXT("combat.report")):OriginalKey;
         if (!AddClaim(Store,Recipient,Subject,ReceivedKey,Sender,ReceiptId,
             Id(State,TEXT("root_source_event_id")),FOGContentId(State->GetStringField(TEXT("definition_id"))),
             State->GetObjectField(TEXT("assertion")),FName(*State->GetStringField(TEXT("received_belief"))),
