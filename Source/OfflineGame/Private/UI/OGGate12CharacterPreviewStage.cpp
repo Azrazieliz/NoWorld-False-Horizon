@@ -23,6 +23,7 @@ AOGGate12CharacterPreviewStage::AOGGate12CharacterPreviewStage()
 {
     PrimaryActorTick.bCanEverTick = true;
     PrimaryActorTick.bStartWithTickEnabled = false;
+    PrimaryActorTick.TickGroup = TG_PostUpdateWork;
     PrimaryActorTick.TickInterval = 1.f/30.f;
     StageRoot = CreateDefaultSubobject<USceneComponent>(TEXT("PresentationRoot"));
     RootComponent = StageRoot;
@@ -34,7 +35,7 @@ AOGGate12CharacterPreviewStage::AOGGate12CharacterPreviewStage()
     Capture->SetRelativeRotation(FRotator(-5.f, 0.f, 0.f));
     Capture->FOVAngle = 31.f;
     Capture->PrimitiveRenderMode = ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
-    Capture->bCaptureEveryFrame = true;
+    Capture->bCaptureEveryFrame = false;
     Capture->bCaptureOnMovement = false;
     // SceneColorHDR stores INVERSE opacity in alpha. A native UI material
     // converts it to ordinary premultiplied opacity, removing the black
@@ -50,23 +51,18 @@ AOGGate12CharacterPreviewStage::AOGGate12CharacterPreviewStage()
 }
 
 bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
-    const TSoftClassPtr<AActor>& PreviewSource,
-    const FOGEntityId& RulerId,
-    const FOGContentId& IdentityId,
-    const FOGContentId& VersionId,
-    const FOGEntityId& ManifestationId,
-    bool bSfwPresentation)
+    TSoftClassPtr<AActor> PreviewSource,FOGCharacterVisualPin Pin)
 {
     ReleasePreview();
-    UWorld* World = GetWorld();
-    if (!World || PreviewSource.IsNull() || !RulerId.IsValid() || !IdentityId.IsValid() ||
-        !VersionId.IsValid() || !ManifestationId.IsValid()) return false;
+    UWorld* World=GetWorld();
+    if (!World || PreviewSource.IsNull() || !Pin.bThreeDimensional ||
+        (Pin.Surface!=TEXT("Lobby") && Pin.Surface!=TEXT("Inspection") &&
+         Pin.Surface!=TEXT("Roster") && Pin.Surface!=TEXT("Acquisition"))) return false;
     const FSoftObjectPath ClassPath=PreviewSource.ToSoftObjectPath();
     auto* GI=World->GetGameInstance();
     auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
-    FOGEntityId ContractOwner;
-    if (!UOGCharacterAppearanceComponent::IsCurrentVisualCopy(Core,RulerId,IdentityId,VersionId,ManifestationId,&ContractOwner))
-        return false;
+    if (!Pin.Check(Core)) return false;
+    const auto IdentityId=Pin.Identity,VersionId=Pin.Version;
     TUniquePtr<FOGDefinitionConsumerLease> Lease;
     if (auto* Library=UOGDefinitionLibrary::Get())
         if (auto* Published=Cast<UOGGate12CharacterVisualCatalog>(Library->Resolve(TEXT("character_visual"),VersionId)))
@@ -82,7 +78,17 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
         }
 
     FString BaseError;
-    if (!Lease) Lease=FOGDefinitionConsumerLease::ForBase(Core->GetOptionalPackageHost(),ClassPath,BaseError);
+    if (!Lease)
+    {
+        // A base lease proves residency, not that this is the class assigned
+        // to the requested Version. Rejoin the exact catalog before loading.
+        auto* Host=Core->GetOptionalPackageHost();
+        const auto* Catalog=UOGGate12CharacterVisualCatalog::GetRuntimeCatalog(Host);
+        const auto* Exact=Catalog?Catalog->FindExact(IdentityId,VersionId,Host):nullptr;
+        if (!Exact || Exact->GenuineCharacterPreviewClass.ToSoftObjectPath()!=ClassPath ||
+            !Pin.Check(Core) || Host!=Core->GetOptionalPackageHost()) return false;
+        Lease=FOGDefinitionConsumerLease::ForBase(Host,ClassPath,BaseError);
+    }
     if (!Lease) return false;
 
     // Never load a package class without exact residency proof or spawn a
@@ -93,8 +99,7 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
         PreviewClass->IsChildOf(APawn::StaticClass()) ||
         !PreviewClass->ImplementsInterface(UOGGate12CharacterPreviewConfiguration::StaticClass()))
         return false;
-    if (!UOGCharacterAppearanceComponent::IsCurrentVisualCopy(Core,RulerId,IdentityId,VersionId,ManifestationId,&ContractOwner) ||
-        !Lease->ValidateResidency(BaseError) || !Lease->ValidateAsset(ClassPath,BaseError)) return false;
+    if (!Pin.Check(Core) || !Lease->ValidateResidency(BaseError) || !Lease->ValidateAsset(ClassPath,BaseError)) return false;
     PreviewClassPath=ClassPath;
     PreviewDefinitionLease=MoveTemp(Lease);
     PreviewCore=Core;
@@ -104,7 +109,8 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
     RenderTarget = NewObject<UTextureRenderTarget2D>(this, NAME_None, RF_Transient);
     if (!RenderTarget) { ReleasePreview(); return false; }
     RenderTarget->ClearColor = FLinearColor(0.f, 0.f, 0.f, 1.f);
-    RenderTarget->InitAutoFormat(512, 768);
+    const bool bCard=Pin.Surface==TEXT("Roster");
+    RenderTarget->InitAutoFormat(bCard?256:512,bCard?384:768);
     RenderTarget->UpdateResourceImmediate(true);
     Capture->TextureTarget = RenderTarget;
 
@@ -123,28 +129,23 @@ bool AOGGate12CharacterPreviewStage::InitializeApprovedPreview(
     // A blueprint must bind actual owned appearance and Privacy before
     // anything is captured, or we refuse to render an incorrect outfit.
     if (!IOGGate12CharacterPreviewConfiguration::Execute_ConfigureOwnedPreview(
-            PreviewActor, RulerId, IdentityId, VersionId, ManifestationId,
-            bSfwPresentation) || !IsValid(PreviewActor) || PreviewActor->GetActorEnableCollision() ||
-        !UOGCharacterAppearanceComponent::IsCurrentVisualCopy(Core,RulerId,IdentityId,VersionId,ManifestationId,&ContractOwner))
+            PreviewActor, Pin.Ruler, IdentityId, VersionId, Pin.Copy, Pin.bSafe) ||
+        !IsValid(PreviewActor) || PreviewActor->GetActorEnableCollision() ||
+        !PreviewActor->AttachToComponent(ModelTurntable,FAttachmentTransformRules::KeepWorldTransform) ||
+        !ValidatePreviewSource() || !Pin.Check(Core))
     {
         ReleasePreview();
         return false;
     }
-    PreviewActor->AttachToComponent(ModelTurntable,
-        FAttachmentTransformRules::KeepWorldTransform);
-    if (!ValidatePreviewSource()) return false;
-    Capture->ShowOnlyActorComponents(PreviewActor, true);
-    FitActualGeometry();
-    FOGPlayerProfileSettings InspectionProfile; FString InspectionError;
-    if (FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(),InspectionProfile,InspectionError))
-        ApplyInspectionProfile(InspectionProfile);
-    FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(InspectionProfileHandle);
+    FOGPlayerProfileSettings Profile; FString Error;
+    if (!FOGPlayerProfileSettingsService::Load(FOGPlayerProfileSettingsService::DefaultProfilePath(),Profile,Error))
+    { Profile.bSfwPresentation=true; Profile.bReducedMotion=true; }
+    if (Profile.bSfwPresentation!=Pin.bSafe) { ReleasePreview(); return false; }
+    bInspectionReducedMotion=Profile.bReducedMotion;
     InspectionProfileHandle=FOGPlayerProfileSettingsService::OnSettingsChanged().AddUObject(this,&ThisClass::ApplyInspectionProfile);
-    Capture->bCaptureEveryFrame=true;
-    SetActorTickInterval(1.f/30.f);
-    SetActorTickEnabled(PreviewDefinitionLease.IsValid());
-    Capture->CaptureScene();
-    return true;
+    if (BeginApprovedCapture(MoveTemp(Pin))) return true;
+    ReleasePreview();
+    return false;
 }
 
 bool AOGGate12CharacterPreviewStage::IsDevelopmentQaClassAllowed(
@@ -302,11 +303,14 @@ bool AOGGate12CharacterPreviewStage::ValidatePreviewSource()
 {
     FString Error;
     if (CutoutLease && !CutoutLease->ValidateResidency(Error)) { ReleasePreview(); return false; }
-    if (!PreviewDefinitionLease) return !PreviewActor;
+    if (!PreviewDefinitionLease) return !PreviewActor && !Session && RenderTarget && !DevelopmentQaMeshParts.IsEmpty();
+    const auto* Witness=PreviewDefinitionLease.Get();
+    const auto Path=PreviewClassPath;
     if (PreviewCore.IsValid() && PreviewCore->IsCoreReady() && IsValid(PreviewActor) &&
-        !PreviewActor->GetActorEnableCollision() && FSoftObjectPath(PreviewActor->GetClass())==PreviewClassPath &&
-        PreviewDefinitionLease->ValidateResidency(Error) &&
-        PreviewDefinitionLease->ValidateAsset(PreviewClassPath,Error)) return true;
+        !PreviewActor->GetActorEnableCollision() && FSoftObjectPath(PreviewActor->GetClass())==Path &&
+        Witness->ValidateResidency(Error) && Witness==PreviewDefinitionLease.Get() &&
+        Witness->ValidateAsset(Path,Error) && Witness==PreviewDefinitionLease.Get()) return true;
+    if (Witness!=PreviewDefinitionLease.Get()) return false;
     ReleasePreview();
     return false;
 }
@@ -314,6 +318,7 @@ bool AOGGate12CharacterPreviewStage::ValidatePreviewSource()
 void AOGGate12CharacterPreviewStage::SetLiveCapture(bool bLive)
 {
     if (!Capture || !RenderTarget || !ValidatePreviewSource()) return;
+    if (Session) { ConfigureApprovedCapture(bLive); return; }
     Capture->bCaptureEveryFrame = bLive;
     SetActorTickInterval(bLive?1.f/30.f:0.25f);
     // A frozen Slate brush still holds our texture. Keep only a lightweight
@@ -325,6 +330,12 @@ void AOGGate12CharacterPreviewStage::SetLiveCapture(bool bLive)
 void AOGGate12CharacterPreviewStage::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if (Session)
+    {
+        const auto Checked=Session;
+        if (!UpdateApprovedCapture(DeltaSeconds) && Checked==Session) ReleasePreview();
+        return;
+    }
     if (!ValidatePreviewSource()) return;
     if (Capture && Capture->bCaptureEveryFrame && ModelTurntable && RenderTarget &&
         (IsValid(PreviewActor) || !DevelopmentQaMeshParts.IsEmpty()))
@@ -339,11 +350,13 @@ void AOGGate12CharacterPreviewStage::Tick(float DeltaSeconds)
 
 void AOGGate12CharacterPreviewStage::ReleasePreview()
 {
+    EndApprovedCapture();
     if (auto* Core=PreviewCore.Get()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
     PreviewCore.Reset();
     FOGPlayerProfileSettingsService::OnSettingsChanged().Remove(InspectionProfileHandle);
     InspectionProfileHandle.Reset();
     InspectionRadius=0.; bManualInspection=false; InspectionZoom=1.f; InspectionYaw=180.f; InspectionPitch=0.f;
+    InspectionAspect=2.f/3.f; bInspectionReducedMotion=false;
     if (Capture)
     {
         Capture->bCaptureEveryFrame=false;
@@ -378,20 +391,6 @@ void AOGGate12CharacterPreviewStage::ReleasePreview()
     PreviewClassPath.Reset();
 }
 
-void AOGGate12CharacterPreviewStage::FitActualGeometry()
-{
-    if (!PreviewActor) return;
-    FBox Bounds(ForceInit);
-    TInlineComponentArray<UPrimitiveComponent*> Parts;
-    PreviewActor->GetComponents(Parts);
-    for (auto* Part:Parts)
-        if (Part && Part->IsVisible() && (Cast<USkinnedMeshComponent>(Part)||Cast<UStaticMeshComponent>(Part)))
-        { Part->UpdateBounds(); Bounds+=Part->Bounds.GetBox(); }
-    if (!Bounds.IsValid || Bounds.GetCenter().ContainsNaN()) return;
-    InspectionCenter=GetActorTransform().InverseTransformPosition(Bounds.GetCenter());
-    InspectionRadius=Bounds.GetExtent().Size();
-    UpdateInspectionCamera();
-}
 
 void AOGGate12CharacterPreviewStage::UpdateInspectionCamera()
 {
@@ -403,7 +402,8 @@ void AOGGate12CharacterPreviewStage::UpdateInspectionCamera()
     const FVector Offset=FRotator(InspectionPitch,InspectionYaw,0.f).Vector()*Distance;
     Capture->SetRelativeLocation(InspectionCenter+Offset);
     Capture->SetRelativeRotation((-Offset).Rotation());
-    if (!Capture->bCaptureEveryFrame && RenderTarget) Capture->CaptureScene();
+    if (Session) DirtyApprovedCapture();
+    else if (!Capture->bCaptureEveryFrame && RenderTarget) Capture->CaptureScene();
 }
 
 void AOGGate12CharacterPreviewStage::OrbitInspection(const FVector2D& Delta)
@@ -439,10 +439,6 @@ void AOGGate12CharacterPreviewStage::SetInspectionAspect(float Aspect)
     UpdateInspectionCamera();
 }
 
-void AOGGate12CharacterPreviewStage::ApplyInspectionProfile(const FOGPlayerProfileSettings& Profile)
-{
-    bInspectionReducedMotion=Profile.bReducedMotion;
-}
 
 void AOGGate12CharacterPreviewStage::EndPlay(
     const EEndPlayReason::Type EndPlayReason)

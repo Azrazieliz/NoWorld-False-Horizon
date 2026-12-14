@@ -207,9 +207,8 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
         {
             const auto Changed=[&](const FPresentedCharacter& Target)
             { return Target.Copy.IsValid() && Target.bSafe!=Profile.bSfwPresentation; };
-            if (!Changed(FrozenVisual) && !Changed(MainVisual) && !RosterVisuals.ContainsByPredicate(Changed)) return;
+            if (!Changed(MainVisual) && !RosterVisuals.ContainsByPredicate(Changed)) return;
             // Withdraw immediately, before the next Slate paint.
-            ReleaseFrozenSceneArtwork();
             ReleasePreviewStage();
             bRefreshCharacterPrivacy=true;
         });
@@ -228,7 +227,6 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::InvalidateRulerNavigation);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGachaUi);
-        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ReleaseFrozenSceneArtwork);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ReleasePreviewStage);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetDiplomacy);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGathering);
@@ -284,7 +282,6 @@ void UOGGate12NativeRulerWidget::NativeDestruct()
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
         Core->OnCanonicalWorldEventsCommitted.RemoveAll(this);
     }
-    ReleaseFrozenSceneArtwork();
     ReleasePreviewStage();
     Super::NativeDestruct();
 }
@@ -422,7 +419,15 @@ void UOGGate12NativeRulerWidget::ReleasePreviewStage()
 {
     MainVisual={};
     ReleaseRosterPreviewStages();
-    if (auto* Image=LeasedDetailArtwork.Get()) Image->SetBrush(FSlateBrush());
+    // Withdraw the actual Slate brush before releasing its stage or lease.
+    // A temporary UImage is not the image painted by the interactive view.
+    if (auto* Inspection=LiveInspection.Get()) Inspection->WithdrawPreview();
+    LiveInspection.Reset();
+    if (auto* Image=LeasedDetailArtwork.Get())
+    {
+        Image->SetVisibility(ESlateVisibility::Hidden);
+        Image->SetBrush(FSlateBrush());
+    }
     LeasedDetailArtwork.Reset();
     DetailArtworkLease.Reset();
     if (IsValid(PreviewStage)) PreviewStage->Destroy();
@@ -445,18 +450,12 @@ void UOGGate12NativeRulerWidget::BuildRoot()
     WidgetTree->RootWidget = Safe;
     Safe->AddChild(Background);
     Background->SetBrushColor(FLinearColor(.003f, .003f, .005f, 1.0f));
-    // Frozen Gate10's illustration is a non-interactive scene under a real
-    // session-bound widget tree. No currency, art character or menu label from
-    // the mock-up becomes game state or a fake hotspot.
+    // Character captures belong to the exact active page, never to this
+    // shared root behind inventory, navigation or another destination.
     UOverlay* Layers = WidgetTree->ConstructWidget<UOverlay>(
         UOverlay::StaticClass(), TEXT("Gate10RulerLiveLayers"));
     Background->AddChild(Layers);
-    FrozenSceneArtwork = WidgetTree->ConstructWidget<UImage>(
-        UImage::StaticClass(), TEXT("Gate10RulerSceneArtOnly"));
-    FrozenSceneArtwork->SetVisibility(ESlateVisibility::HitTestInvisible);
-    UOverlaySlot* BackSlot = Layers->AddChildToOverlay(FrozenSceneArtwork);
-    BackSlot->SetHorizontalAlignment(HAlign_Fill);
-    BackSlot->SetVerticalAlignment(VAlign_Fill);
+
     // The imported Figma layer contains ONLY approved-layout ornaments,
     // with a transparent center and no fictional art, buttons or player data.
     UOverlaySlot* UiSlot = Layers->AddChildToOverlay(Screen);
@@ -529,82 +528,6 @@ void UOGGate12NativeRulerWidget::BuildRoot()
     NavSlot->SetPadding(FMargin(5.0f, 5.0f, 5.0f, 6.0f));
 }
 
-void UOGGate12NativeRulerWidget::ReleaseFrozenSceneArtwork()
-{
-    FrozenVisual={};
-    if (FrozenSceneArtwork)
-    {
-        FrozenSceneArtwork->SetOpacity(0.f);
-        FrozenSceneArtwork->SetBrush(FSlateBrush());
-    }
-    LoadedSceneTexture=nullptr;
-    LoadedSceneSource.Reset();
-    FrozenSceneArtworkLease.Reset();
-}
-
-void UOGGate12NativeRulerWidget::RefreshFrozenScene(
-    EOGRulerPrimaryDestination Destination)
-{
-    if (!FrozenSceneArtwork) return;
-    // Gate10 corrected 2026-10-17 authority: every character, location and
-    // environment in the frozen mockups is illustrative and MUST be discarded.
-    // Never import cropped or retouched mockup screenshots as game art.
-    ReleaseFrozenSceneArtwork();
-
-
-    if (Destination != EOGRulerPrimaryDestination::Home || !VisualCatalog)
-        return;
-
-    const UGameInstance* GI = GetGameInstance();
-    const UOGGate12RulerSessionSubsystem* Session = GI
-        ? GI->GetSubsystem<UOGGate12RulerSessionSubsystem>() : nullptr;
-    if (!Session || !Session->IsBoundToStoredRuler())
-        return;
-
-    // Use only exact source/Registry bindings for an actually OWNED unit.
-    // Empty worlds intentionally retain the invariant black background.
-    for (const FOGRosterIdentityViewModel& Identity : Session->OwnedRoster)
-    {
-        const FOGRosterManifestationViewModel* Owned =
-            Identity.Manifestations.FindByPredicate(
-                [Session](const FOGRosterManifestationViewModel& Candidate)
-                { return Candidate.ManifestationId==Session->SelectedManifestationId; });
-        if (!Owned || !Owned->ManifestationId.IsValid())
-            continue;
-
-        const FOGGate12CharacterVisualEntry* Approved =
-            VisualCatalog->FindExact(Identity.IdentityId, Owned->ActiveVersionId,GetVisualPackageHost());
-        if (!Approved)
-            continue;
-
-        FOGPlayerProfileSettings Profile;
-        FString ProfileError;
-        if (!FOGPlayerProfileSettingsService::Load(
-                FOGPlayerProfileSettingsService::DefaultProfilePath(),
-                Profile, ProfileError))
-        {
-            // Fail closed: unknown privacy profile never exposes adult art.
-            Profile.bSfwPresentation = true;
-        }
-        auto* Core=GI?GI->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
-        FPresentedCharacter Witness{Session->BoundRulerId,{},Owned->ManifestationId,
-            Identity.IdentityId,Owned->ActiveVersionId,TEXT("Lobby"),false,Profile.bSfwPresentation};
-        if (!Witness.Check(Core)) return;
-        TUniquePtr<FOGDefinitionConsumerLease> Lease;
-        auto* Texture=UOGGate12CharacterVisualCatalog::LoadExactArtwork(*Approved,Witness.Identity,
-            Witness.Version,Witness.bSafe,Core->GetOptionalPackageHost(),Lease);
-        if (!Texture || !Witness.Check(Core) || Session->BoundRulerId!=Witness.Ruler ||
-            Session->SelectedManifestationId!=Witness.Copy) return;
-        FrozenVisual=Witness;
-        if (Lease) FrozenSceneArtworkLease=MakeShareable(Lease.Release());
-
-        // Art is purely visual and non-interactive; the approved 5-destination
-        // native UMG navigation and canonical state remain authoritative.
-        FrozenSceneArtwork->SetBrushFromTexture(Texture, true);
-        FrozenSceneArtwork->SetOpacity(.75f);
-        return;
-    }
-}
 
 void UOGGate12NativeRulerWidget::AddMessage(
     UVerticalBox* Parent, const FString& Value, int32 FontSize, FLinearColor Tint)
@@ -927,8 +850,6 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
         ResetGathering();
         ClearTerritoryStrategyReview();
     }
-    RefreshFrozenScene(Session ? Session->CurrentDestination
-                              : EOGRulerPrimaryDestination::Home);
 
     if (!Session || !Session->IsBoundToStoredRuler())
     {
@@ -1483,6 +1404,7 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
         if (!Card.Check(VisualCore)) Entry=nullptr;
         if (bCard3D && Entry && !Entry->GenuineCharacterPreviewClass.IsNull() && GetWorld())
         {
+            const auto PreviewClass=Entry->GenuineCharacterPreviewClass;
             FActorSpawnParameters Spawn;
             Spawn.SpawnCollisionHandlingOverride =
                 ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -1492,11 +1414,7 @@ void UOGGate12NativeRulerWidget::RebuildRosterGrid()
                     FVector(static_cast<float>(Position * 400),
                             0.0f, -200000.0f),
                     FRotator::ZeroRotator, Spawn);
-            if (IsValid(Stage) &&
-                Stage->InitializeApprovedPreview(Entry->GenuineCharacterPreviewClass,
-                    Session->BoundRulerId, Identity.IdentityId,
-                    Selected->ActiveVersionId, Selected->ManifestationId,
-                    bCardSfwPresentation))
+            if (IsValid(Stage) && Stage->InitializeApprovedPreview(PreviewClass,Card))
             {
                 Stage->SetLiveCapture(false);
                 CardCutout=Stage->CreatePreviewCutout(this);
@@ -1891,8 +1809,7 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
         PreviewStage = GetWorld()->SpawnActor<AOGGate12CharacterPreviewStage>(
             AOGGate12CharacterPreviewStage::StaticClass(),
             FVector(0.0f, 0.0f, -200000.0f), FRotator::ZeroRotator, Spawn);
-        if (!IsValid(PreviewStage) || !PreviewStage->InitializeApprovedPreview(
-                PreviewClass,Pin.Ruler,Pin.Identity,Pin.Version,Pin.Copy,Pin.bSafe) ||
+        if (!IsValid(PreviewStage) || !PreviewStage->InitializeApprovedPreview(PreviewClass,Pin) ||
             !IsValid(PreviewStage) || !Current())
         {
             ReleasePreviewStage();
@@ -1942,19 +1859,24 @@ void UOGGate12NativeRulerWidget::AddCharacterVisual(
     }
 
     // ScaleToFit displays the complete artwork/model without cropping or bars.
-    UImage* Image = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass());
-    Image->SetBrush(Brush);
-    LeasedDetailArtwork=Image;
     DetailArtworkLease=MoveTemp(ArtworkLease);
     UScaleBox* Fit = WidgetTree->ConstructWidget<UScaleBox>(UScaleBox::StaticClass());
     Fit->SetStretch(EStretch::ScaleToFit);
     if (bThreeDimensional && IsValid(PreviewStage))
     {
         auto* Inspection=WidgetTree->ConstructWidget<UOGNativeCharacterInspectionWidget>();
-        Inspection->BindPreview(PreviewStage,Image->GetBrush());
+        LiveInspection=Inspection;
+        Inspection->BindPreview(PreviewStage,Brush);
         Fit->AddChild(Inspection);
     }
-    else Fit->AddChild(Image);
+    else
+    {
+        auto* Image=WidgetTree->ConstructWidget<UImage>();
+        Image->SetBrush(Brush);
+        Image->SetVisibility(ESlateVisibility::HitTestInvisible);
+        LeasedDetailArtwork=Image;
+        Fit->AddChild(Image);
+    }
     USizeBox* Height = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
     // Character visuals belong at near-full-page scale in their own
     // detail card, not a 380-unit rotating side panel.

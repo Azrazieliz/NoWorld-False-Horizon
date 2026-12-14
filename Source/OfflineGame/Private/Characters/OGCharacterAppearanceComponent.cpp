@@ -777,7 +777,10 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         if (!Stage->bMotionPrepared || !Stage->CheckMotion(*this,Error)) return false;
         ContinuityStatus=Stage->Continuity;
     }
+    // An isolated preview has no in-world continuity owner. Its stage must
+    // select the new wardrobe's own surface cue, not inherit a prior reveal.
     else if ((SameProjection || SamePreview) && !bCanonicalWithheld && !bPrivacyWithheld &&
+        PhysicalAppearance(*Owner) &&
         IsValid(ActiveMotionController.Get()) && bSfw==bSfwPresentation)
     {
         if (CandidateController->StagePresentationContinuity(*ActiveMotionController,bResumed,ContinuityStatus))

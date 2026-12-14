@@ -25,6 +25,7 @@ struct FOGNativeCharacterSurface
         const FOGEntityId& Owner,const FOGContentId& Identity,const FOGContentId& Version,
         bool bPrivacy,bool bProvisional,FString& Error);
     int32 NumChannels() const;
+    uint64 GetAppearanceRevision() const { return AppearanceRevision; }
 private:
     struct FSlot
     {
@@ -41,8 +42,10 @@ private:
         TMap<FName,FSlot> Slots;
     };
     TArray<FPart> Parts;
+    TArray<float> AppliedValues;
+    uint64 AppearanceRevision=0;
     bool bUsesEquipment=false;
     bool bUsesOutfit=false;
     bool Apply(UOGSharedMotionControllerComponent& Motion,const FOGCharacterVisualState& State,
-        bool bPrivacy,FString& Error) const;
+        bool bPrivacy,FString& Error);
 };

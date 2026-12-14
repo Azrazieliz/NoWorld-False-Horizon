@@ -7,21 +7,27 @@
 #include "Runtime/OGGameCoreSubsystem.h"
 #include "Runtime/OGGate12RulerSessionSubsystem.h"
 
-struct UOGGate12NativeRulerWidget::FVisualStamp
+struct FOGCharacterVisualPin::FVisualStamp
 {
     const IOGWorldStore* Store=nullptr;
     FOGCanonicalReadStamp Read;
     int64 Tick=-1;
+    FOGEntityId Ruler,ContractOwner,Copy;
+    FOGContentId Identity,Version;
 };
 
-bool UOGGate12NativeRulerWidget::FPresentedCharacter::Check(UOGGameCoreSubsystem* Core)
+bool FOGCharacterVisualPin::Check(UOGGameCoreSubsystem* Core)
 {
+    if (!IsInGameThread() || !Ruler.IsValid() || !Copy.IsValid() || !Identity.IsValid() || !Version.IsValid())
+        return false;
     auto* Store=IsValid(Core) && Core->IsCoreReady()?Core->GetWorldStore():nullptr;
     if (!Store || !Store->IsOpen() || Store->IsWriteTransactionActive()) return false;
     const auto Tick=Core->GetCanonicalWorldTick();
     FOGCanonicalReadStamp Read;
     const bool bStamped=Store->TryGetCanonicalReadStamp(Read);
-    if (bStamped && LastCheck && LastCheck->Store==Store && LastCheck->Tick==Tick && LastCheck->Read==Read)
+    if (bStamped && LastCheck && LastCheck->Store==Store && LastCheck->Tick==Tick && LastCheck->Read==Read &&
+        Ruler==LastCheck->Ruler && ContractOwner==LastCheck->ContractOwner && Copy==LastCheck->Copy &&
+        Identity==LastCheck->Identity && Version==LastCheck->Version)
         return true;
     LastCheck.Reset();
     if (!UOGCharacterAppearanceComponent::IsCurrentVisualCopy(Core,Ruler,Identity,Version,Copy,&ContractOwner) ||
@@ -32,6 +38,8 @@ bool UOGGate12NativeRulerWidget::FPresentedCharacter::Check(UOGGameCoreSubsystem
         if (!Store->TryGetCanonicalReadStamp(After) || After!=Read) return false;
         LastCheck=MakeShared<FVisualStamp>();
         LastCheck->Store=Store; LastCheck->Tick=Tick; LastCheck->Read=Read;
+        LastCheck->Ruler=Ruler; LastCheck->ContractOwner=ContractOwner; LastCheck->Copy=Copy;
+        LastCheck->Identity=Identity; LastCheck->Version=Version;
     }
     return true;
 }
@@ -44,7 +52,7 @@ void UOGGate12NativeRulerWidget::CheckCharacterVisuals(const UOGGate12RulerSessi
         if (Session && Session->IsBoundToStoredRuler()) BuildCurrentPage();
         return;
     }
-    if (!MainVisual.Copy.IsValid() && !FrozenVisual.Copy.IsValid() && RosterVisuals.IsEmpty()) return;
+    if (!MainVisual.Copy.IsValid() && RosterVisuals.IsEmpty()) return;
     // Ruler/copy switches invalidate immediately. Never do a full roster or
     // canonical scan on every Slate frame. The stage separately fences each
     // live capture against its body generation and privacy state.
@@ -59,7 +67,6 @@ void UOGGate12NativeRulerWidget::CheckCharacterVisuals(const UOGGate12RulerSessi
             return Session->CurrentDestination==EOGRulerPrimaryDestination::Characters;
         return Visual.Surface==TEXT("Acquisition") && Session->CurrentDestination==EOGRulerPrimaryDestination::Gacha;
     };
-    if (!Selected(FrozenVisual)) ReleaseFrozenSceneArtwork();
     if (!Selected(MainVisual) || (!RosterVisuals.IsEmpty() && !Selected(RosterVisuals[0]))) ReleasePreviewStage();
     if (!bBound) return;
     const double Now=FPlatformTime::Seconds();
@@ -67,8 +74,6 @@ void UOGGate12NativeRulerWidget::CheckCharacterVisuals(const UOGGate12RulerSessi
     RecheckCharacterVisualsAt=Now+0.25;
     auto* Core=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
     FString Error;
-    if ((FrozenVisual.Copy.IsValid() && !FrozenVisual.Check(Core)) ||
-        (FrozenSceneArtworkLease && !FrozenSceneArtworkLease->ValidateResidency(Error))) ReleaseFrozenSceneArtwork();
     if ((MainVisual.Copy.IsValid() && !MainVisual.Check(Core)) ||
         (DetailArtworkLease && !DetailArtworkLease->ValidateResidency(Error)))
     { ReleasePreviewStage(); return; }

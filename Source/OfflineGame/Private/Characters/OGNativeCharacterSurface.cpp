@@ -208,10 +208,12 @@ int32 FOGNativeCharacterSurface::NumChannels() const
 }
 
 bool FOGNativeCharacterSurface::Apply(UOGSharedMotionControllerComponent& Motion,const FOGCharacterVisualState& State,
-    bool bPrivacy,FString& Error) const
+    bool bPrivacy,FString& Error)
 {
     const auto& Native=Motion.GetNativeParts();
     if (!IsInGameThread() || Parts.Num()!=Native.Num()) return false;
+    TArray<float> Values;
+    Values.Reserve(NumChannels());
     TArray<TMap<FName,float>> Weights;
     Weights.SetNum(Parts.Num());
     bool HasMorph=false;
@@ -223,6 +225,7 @@ bool FOGNativeCharacterSurface::Apply(UOGSharedMotionControllerComponent& Motion
         {
             const float Value=OGSurface::Value(Channel,State,bPrivacy);
             if (!FMath::IsFinite(Value)) return false;
+            Values.Add(Value);
             if (!Channel.Morph.IsNone())
             {
                 HasMorph=true;
@@ -240,6 +243,9 @@ bool FOGNativeCharacterSurface::Apply(UOGSharedMotionControllerComponent& Motion
     }
     if (HasMorph && !Motion.ReplacePartMorphLayer(TEXT("appearance.physical"),MoveTemp(Weights)))
     { Error=TEXT("A canonical deformation lost its native morph target."); return false; }
+    // Frozen appearances need a new frame on a real material or morph
+    // change, not on every unrelated world transaction.
+    if (AppliedValues!=Values) { AppliedValues=MoveTemp(Values); ++AppearanceRevision; }
     return true;
 }
 

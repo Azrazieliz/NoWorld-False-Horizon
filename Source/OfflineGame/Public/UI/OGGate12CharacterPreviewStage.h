@@ -5,6 +5,7 @@
 #include "Core/OGEntityId.h"
 #include "Content/OGContentId.h"
 #include "Content/OGDefinitionLibrary.h"
+#include "UI/OGCharacterVisualPin.h"
 #include "OGGate12CharacterPreviewStage.generated.h"
 
 class USceneComponent;
@@ -14,6 +15,7 @@ class USkeletalMeshComponent;
 class UPointLightComponent;
 class UMaterialInstanceDynamic;
 class UOGGameCoreSubsystem;
+class UOGSharedMotionControllerComponent;
 struct FOGPlayerProfileSettings;
 
 /** Off-map isolated presentation stage. Its input must be an authored
@@ -27,12 +29,17 @@ class OFFLINEGAME_API AOGGate12CharacterPreviewStage : public AActor
 public:
     AOGGate12CharacterPreviewStage();
 
+    bool InitializeApprovedPreview(TSoftClassPtr<AActor> PreviewSource,FOGCharacterVisualPin Pin);
     bool InitializeApprovedPreview(const TSoftClassPtr<AActor>& PreviewSource,
         const FOGEntityId& RulerId,
         const FOGContentId& IdentityId,
         const FOGContentId& VersionId,
         const FOGEntityId& ManifestationId,
-        bool bSfwPresentation);
+        bool bSfwPresentation)
+    {
+        return InitializeApprovedPreview(PreviewSource,
+            {RulerId,{},ManifestationId,IdentityId,VersionId,TEXT("Inspection"),true,bSfwPresentation});
+    }
 
     /** Development-only visual inspection of the exact existing imported
      * Luminous QA Blueprint. It is NEVER an owned character, never a Registry
@@ -62,6 +69,16 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+    struct FPreviewSession;
+    TSharedPtr<FPreviewSession> Session;
+    bool BeginApprovedCapture(FOGCharacterVisualPin Pin);
+    bool UpdateApprovedCapture(float DeltaSeconds);
+    void ConfigureApprovedCapture(bool bLive);
+    void EndApprovedCapture();
+    void DirtyApprovedCapture();
+    void AdvancePerformance(const TSharedPtr<FPreviewSession>& State);
+    void StopPerformance(const TSharedPtr<FPreviewSession>& State);
+    void OnPerformanceEnded(UOGSharedMotionControllerComponent* Controller,FName Action,FName MotionId);
     void FitActualGeometry();
     void UpdateInspectionCamera();
     void ApplyInspectionProfile(const FOGPlayerProfileSettings& Profile);

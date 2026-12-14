@@ -16,6 +16,7 @@ class OFFLINEGAME_API UOGNativeCharacterInspectionWidget : public UUserWidget
     GENERATED_BODY()
 public:
     void BindPreview(AOGGate12CharacterPreviewStage* InStage,const FSlateBrush& Brush);
+    void WithdrawPreview();
 protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeDestruct() override;

@@ -22,6 +22,7 @@
 #include "Combat/OGTurnFormationPresets.h"
 #include "Runtime/OGPackageReportManagementRecords.h"
 #include "Content/OGDefinitionLibrary.h"
+#include "UI/OGCharacterVisualPin.h"
 #include "OGGate12NativeRulerWidget.generated.h"
 
 class FOGOptionalPackageHost;
@@ -45,7 +46,7 @@ class UMaterialInstanceDynamic;
 class UScaleBox;
 class UOGGate12ExploredMapWidget;
 class UImage;
-class UTexture2D;
+class UOGNativeCharacterInspectionWidget;
 class FOGDefinitionConsumerLease;
 class UHorizontalBox;
 class UUniformGridPanel;
@@ -147,10 +148,6 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UVerticalBox> Screen;
 
-    UPROPERTY(Transient)
-    TObjectPtr<UImage> FrozenSceneArtwork;
-    TSharedPtr<FOGDefinitionConsumerLease> FrozenSceneArtworkLease;
-
     // Figma-authored interface chrome only; interactions remain native UMG.
     UPROPERTY(Transient)
     TObjectPtr<UImage> Gate10FigmaGachaChrome;
@@ -166,11 +163,6 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UCanvasPanel> Gate10PortraitGachaCanvas;
-
-    UPROPERTY(Transient)
-    TObjectPtr<UTexture2D> LoadedSceneTexture;
-
-    FString LoadedSceneSource;
 
     UPROPERTY(Transient)
     TObjectPtr<UVerticalBox> Content;
@@ -549,7 +541,6 @@ private:
     FString NarrativeFeedback;
 
     void BuildRoot();
-    void RefreshFrozenScene(EOGRulerPrimaryDestination Destination);
     void BuildCurrentPage();
     void BuildHome();
     void BuildGacha();
@@ -611,28 +602,20 @@ private:
     bool SynchronizeInventoryContext(const UOGGate12RulerSessionSubsystem* Session);
     void AddCharacterVisual(UVerticalBox* Parent, const FOGRosterIdentityViewModel& Identity, bool bThreeDimensional,
         FOGEntityId ExactCopy={},FName Surface=TEXT("Inspection"));
-    struct FVisualStamp;
-    struct FPresentedCharacter
-    {
-        FOGEntityId Ruler,ContractOwner,Copy;
-        FOGContentId Identity,Version;
-        FName Surface;
-        bool bThreeDimensional=false,bSafe=true;
-        bool Check(UOGGameCoreSubsystem* Core);
-        TSharedPtr<FVisualStamp> LastCheck;
-    };
-    FPresentedCharacter MainVisual,FrozenVisual;
+    using FPresentedCharacter=FOGCharacterVisualPin;
+    FPresentedCharacter MainVisual;
     TArray<FPresentedCharacter> RosterVisuals;
     FDelegateHandle VisualProfileHandle;
     bool bRefreshCharacterPrivacy=false;
     double RecheckCharacterVisualsAt=0.;
     void CheckCharacterVisuals(const UOGGate12RulerSessionSubsystem* Session);
-    void ReleaseFrozenSceneArtwork();
     void ReleasePreviewStage();
     void ReleaseRosterPreviewStages();
     TArray<TWeakObjectPtr<UImage>> LeasedRosterArtwork;
     TArray<TUniquePtr<FOGDefinitionConsumerLease>> RosterArtworkLeases;
+    // Home and detail cards share the one authorized character presentation.
     TWeakObjectPtr<UImage> LeasedDetailArtwork;
+    TWeakObjectPtr<UOGNativeCharacterInspectionWidget> LiveInspection;
     TUniquePtr<FOGDefinitionConsumerLease> DetailArtworkLease;
     void LoadSelectedPresentationPreference(const UOGGate12RulerSessionSubsystem* Session, FString& OutError);
     void BuildRecords();

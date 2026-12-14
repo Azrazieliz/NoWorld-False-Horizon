@@ -238,6 +238,25 @@ TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
                 }
                 Row->SetArrayField(TEXT("equipment_attachments"),Accessories);
             }
+            if (!Wardrobe.PreviewPerformances.IsEmpty())
+            {
+                FRows Performances;
+                for (const auto& Cue:Wardrobe.PreviewPerformances)
+                {
+                    auto Item=MakeShared<FJsonObject>();
+                    Item->SetStringField(TEXT("surface"),Cue.Surface.ToString());
+                    Item->SetStringField(TEXT("action"),Cue.Action.ToString());
+                    Item->SetStringField(TEXT("motion_context"),Cue.MotionContext.ToString());
+                    Item->SetStringField(TEXT("source_clip_id"),Cue.SourceClipId.ToString());
+                    if (!Cue.RestAction.IsNone())
+                    {
+                        Item->SetStringField(TEXT("rest_action"),Cue.RestAction.ToString());
+                        Item->SetStringField(TEXT("rest_source_clip_id"),Cue.RestSourceClipId.ToString());
+                    }
+                    Add(Performances,Item);
+                }
+                Row->SetArrayField(TEXT("preview_performances"),Performances);
+            }
             for (const auto& Expression:Wardrobe.Expressions)
             {
                 auto Item=MakeShared<FJsonObject>(); Item->SetStringField(TEXT("semantic"),Expression.Semantic.ToString()); FRows Morphs;

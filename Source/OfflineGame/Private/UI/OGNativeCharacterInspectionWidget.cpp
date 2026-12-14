@@ -16,8 +16,17 @@ void UOGNativeCharacterInspectionWidget::NativeOnInitialized()
 }
 void UOGNativeCharacterInspectionWidget::BindPreview(AOGGate12CharacterPreviewStage* InStage,const FSlateBrush& Brush)
 {
+    if (!IsValid(InStage) || !Image) { WithdrawPreview(); return; }
     Stage=InStage; ResetPointerOwnership(); LastTapAt=-1.0; LastTapUser=INDEX_NONE;
-    if (Image) Image->SetBrush(Brush);
+    Image->SetBrush(Brush);
+    SetVisibility(ESlateVisibility::Visible);
+}
+void UOGNativeCharacterInspectionWidget::WithdrawPreview()
+{
+    ResetPointerOwnership(); LastTapAt=-1.0; LastTapUser=INDEX_NONE;
+    Stage.Reset();
+    SetVisibility(ESlateVisibility::Hidden);
+    if (Image) Image->SetBrush(FSlateBrush());
 }
 void UOGNativeCharacterInspectionWidget::ResetPointerOwnership()
 {
@@ -25,14 +34,14 @@ void UOGNativeCharacterInspectionWidget::ResetPointerOwnership()
 }
 void UOGNativeCharacterInspectionWidget::NativeDestruct()
 {
-    ResetPointerOwnership(); LastTapAt=-1.0; LastTapUser=INDEX_NONE;
-    Stage.Reset();
+    WithdrawPreview();
     Super::NativeDestruct();
 }
 void UOGNativeCharacterInspectionWidget::NativeTick(const FGeometry& Geometry,float Delta)
 {
     Super::NativeTick(Geometry,Delta);
-    if (Stage.IsValid()&&Geometry.GetLocalSize().Y>UE_SMALL_NUMBER)
+    if (!Stage.IsValid()) { WithdrawPreview(); return; }
+    if (Geometry.GetLocalSize().Y>UE_SMALL_NUMBER)
         Stage->SetInspectionAspect(Geometry.GetLocalSize().X/Geometry.GetLocalSize().Y);
 }
 float UOGNativeCharacterInspectionWidget::PinchDistance() const

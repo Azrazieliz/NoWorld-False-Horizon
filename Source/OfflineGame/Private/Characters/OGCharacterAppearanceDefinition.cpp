@@ -158,6 +158,15 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
             }
             if (!FOGNativeCharacterSurface::Validate(Part,OutError)) return false;
         }
+        TSet<FName> PreviewSurfaces;
+        for (const auto& Cue:Row.PreviewPerformances)
+        {
+            if ((Cue.Surface!=TEXT("Lobby") && Cue.Surface!=TEXT("Inspection") && Cue.Surface!=TEXT("Acquisition")) ||
+                PreviewSurfaces.Contains(Cue.Surface) || Cue.Action.IsNone() || Cue.MotionContext.IsNone() ||
+                Cue.SourceClipId.IsNone() || Cue.RestAction.IsNone()!=Cue.RestSourceClipId.IsNone())
+                return FailAppearanceContract(OutError,TEXT("Each live preview surface requires one exact original action and an optional paired rest source."));
+            PreviewSurfaces.Add(Cue.Surface);
+        }
         for (int32 I=0;I<Row.Equipment.Num();++I)
         {
             const auto& Entry=Row.Equipment[I];

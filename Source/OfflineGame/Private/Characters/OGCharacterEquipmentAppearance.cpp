@@ -103,6 +103,29 @@ bool UOGCharacterAppearanceComponent::OwnsNativeAccessory(const USceneComponent*
         [Component](const auto& Row){return Row.Component.Get()==Component;});
 }
 
+bool UOGCharacterAppearanceComponent::AppendPublishedPreviewEquipment(TArray<TWeakObjectPtr<UPrimitiveComponent>>& Out) const
+{
+    if (!NativeEquipment) return true;
+    if (bUpdatingEquipment || !IsValid(GetOwner()) || GetOwner()->GetActorEnableCollision()) return false;
+    for (const auto& Row:NativeEquipment->Visible)
+    {
+        auto* Component=Row.Component.Get();
+        if (!Component || !Component->IsRegistered() || Component->GetOwner()!=GetOwner() ||
+            !ActiveWardrobeContract.Equipment.IsValidIndex(Row.Selection.Index)) return false;
+        if (!Component->IsVisible() || Component->bHiddenInGame) continue;
+        const auto& Rule=ActiveWardrobeContract.Equipment[Row.Selection.Index];
+        const int32 Index=ActiveWardrobeContract.Parts.IndexOfByPredicate(
+            [&](const auto& Part){return Part.PartId==Rule.PartId;});
+        auto* Parent=ActiveParts.IsValidIndex(Index)?ActiveParts[Index].Get():nullptr;
+        if (!IsValid(Parent) || !IsValid(Component->GetStaticMesh()) || Component->GetStaticMesh()!=Rule.Mesh.Get() ||
+            Component->GetAttachParent()!=Parent || Component->GetAttachSocketName()!=Rule.Socket ||
+            !Component->GetRelativeTransform().Equals(Rule.SocketTransform) || !Component->GetComponentTransform().IsValid() ||
+            Component->GetCollisionEnabled()!=ECollisionEnabled::NoCollision || Component->IsSimulatingPhysics()) return false;
+        if (Parent->IsVisible() && !Parent->bHiddenInGame) Out.Emplace(Component);
+    }
+    return true;
+}
+
 USceneComponent* UOGCharacterAppearanceComponent::FVersionCandidate::TransferAnchor(
     const UOGCharacterAppearanceComponent& Previous,USceneComponent* From,
     const FOGCharacterAppearanceWardrobe& Visual,FName Socket) const

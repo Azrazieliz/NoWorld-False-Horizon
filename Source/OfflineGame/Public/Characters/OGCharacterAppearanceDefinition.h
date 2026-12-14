@@ -330,6 +330,22 @@ struct OFFLINEGAME_API FOGCharacterEquipmentAppearance
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment") FOGCharacterAccessorySuspension Suspension;
 };
 
+/** A real bank performance on an isolated current-copy camera. Optional
+ * follow-through is entered only on natural completion, never interruption.
+ * Looping belongs to the authored clip, not a camera timer. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCharacterPreviewPerformance
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Preview") FName Surface=NAME_None;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Preview") FName Action=NAME_None;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Preview") FName MotionContext=NAME_None;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Preview") FName SourceClipId=NAME_None;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Preview") FName RestAction=NAME_None;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Preview") FName RestSourceClipId=NAME_None;
+};
+
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGCharacterAppearanceWardrobe
 {
@@ -348,6 +364,10 @@ struct OFFLINEGAME_API FOGCharacterAppearanceWardrobe
      * instance, a simulation body or permission to equip anything. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Equipment")
     TArray<FOGCharacterEquipmentAppearance> Equipment;
+
+    /** Exact sources for this rendered wardrobe, including Privacy fallback. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Preview")
+    TArray<FOGCharacterPreviewPerformance> PreviewPerformances;
 
     /** Presentation classification only; never defines canonical maturity/ownership. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Privacy")

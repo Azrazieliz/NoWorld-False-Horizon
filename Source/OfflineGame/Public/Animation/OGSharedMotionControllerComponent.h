@@ -291,6 +291,7 @@ protected:
 private:
     friend class UOGCharacterAppearanceComponent;
     friend class UOGNativeNarrativePresenter;
+    friend class AOGGate12CharacterPreviewStage;
     friend struct FOGNativeClimbExit;
     // A withdrawn native body cannot be restarted by a stale scene, combat
     // callback or content Blueprint. Its successor has its own controller.

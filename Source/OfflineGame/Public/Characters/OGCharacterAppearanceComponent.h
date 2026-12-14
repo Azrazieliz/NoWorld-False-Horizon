@@ -233,6 +233,7 @@ private:
     TSharedPtr<FNativeEquipment> NativeEquipment;
     bool bUpdatingEquipment=false;
     bool OwnsNativeAccessory(const USceneComponent* Component) const;
+    bool AppendPublishedPreviewEquipment(TArray<TWeakObjectPtr<UPrimitiveComponent>>& Out) const;
     bool AdoptPreparedAccessories(FVersionCandidate& Stage,FString& Error);
     void RefreshNativeEquipment();
     void UpdateNativeEquipmentDynamics();
