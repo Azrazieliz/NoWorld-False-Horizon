@@ -142,6 +142,9 @@ private:
         FString& OutError,
         TArray<FOGContentId>* OutParticipants = nullptr);
 
+    bool ReadStrategicParticipation(const FOGEntityId& Instance,const TSharedPtr<FJsonObject>& State,
+        TSharedPtr<FJsonObject>& Selection,FString& Error) const;
+
     bool ReadInitialComposition(
         const FOGWorldDirectorScheduleRecord& Schedule,
         FString& OutProvenance,

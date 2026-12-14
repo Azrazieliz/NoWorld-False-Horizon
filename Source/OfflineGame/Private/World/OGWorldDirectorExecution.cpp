@@ -1,4 +1,5 @@
 #include "World/OGWorldDirectorService.h"
+#include "OGDirectorParticipants.h"
 #include "Dom/JsonObject.h"
 #include "JsonObjectConverter.h"
 #include "Misc/SecureHash.h"
@@ -135,6 +136,7 @@ TSharedPtr<FJsonObject> PhaseSourceProjection(const FOGWorldStrategicEventPhase&
     Source->SetStringField(TEXT("summary"),Phase.Summary.ToString()); Source->SetStringField(TEXT("actor_id"),C.ActorId.ToString());
     Source->SetStringField(TEXT("subject_id"),C.SubjectId.ToString()); Source->SetStringField(TEXT("target_id"),C.TargetId.ToString());
     Source->SetStringField(TEXT("location_id"),C.LocationId.ToString()); Source->SetObjectField(TEXT("world_state_inputs"),C.Evidence?C.Evidence:MakeShared<FJsonObject>());
+    OGDirectorParticipants::Project(C,Source);
     return Source;
 }
 bool PhaseConsequences(IOGWorldStore& Store,const FOGWorldStrategicEventPhase& Phase,
@@ -225,7 +227,7 @@ FString DirectorAttemptOutcome(const FOGEntityId& Instance,const TSharedPtr<FJso
     return Write(Receipt);
 }
 bool SchedulePhase(IOGWorldStore& Store,const FOGEntityId& Instance,const TSharedPtr<FJsonObject>& State,
-    int64 Tick,int64 Due,const FOGWorldStrategicEventPhase& Phase,bool bOffline,const FOGStrategicScheduleSink& Sink,FString& Error)
+    const TSharedPtr<FJsonObject>& Selection,int64 Tick,int64 Due,const FOGWorldStrategicEventPhase& Phase,bool bOffline,const FOGStrategicScheduleSink& Sink,FString& Error)
 {
     if (Due<Tick) { Error=TEXT("Director phase cannot be scheduled before its causal predecessor."); return false; }
     FOGStrategicScheduleSpec S; S.SubjectId=Instance; S.OwnerId=ObjectId(State,TEXT("owner_id")); S.Kind=TEXT("director_event");
@@ -235,8 +237,14 @@ bool SchedulePhase(IOGWorldStore& Store,const FOGEntityId& Instance,const TShare
     // Causal locking is proven at execution against the retained active-session boundary, never assumed from a template flag.
     FOGStrategicRuleContext C;
     if (!ContextFor(Store,ObjectId(State,TEXT("scope_id")),Tick,C,Error)) return false;
+    C.Bindings.Add(TEXT("event"),Instance);
+    bool Ready=false; int64 Index=-1;
+    if (!Integer(State,TEXT("phase_index"),Index,Error) ||
+        !OGDirectorParticipants::Recheck(Store,Selection,Index==0,C,Ready,Error)) return false;
+    if (!Ready) { S.RequestedLossBps=0; S.bProtectedCollapse=false; }
     FOGStrategicRuleContext CauseContext=C; CauseContext.Evidence=MakeShared<FJsonObject>();
-    bool Locked=false; if (!FOGStrategicRuleExecution::Evaluate(Store,Phase.CausallyLockedPredicateJson,CauseContext,Locked,Error)) return false;
+    bool Locked=false;
+    if (Ready && !FOGStrategicRuleExecution::Evaluate(Store,Phase.CausallyLockedPredicateJson,CauseContext,Locked,Error)) return false;
     Locked &= !CauseContext.Evidence->Values.IsEmpty();
     C.Evidence->SetObjectField(TEXT("causal_evidence"),CauseContext.Evidence);
     bool HasBoundary=false; FOGOfflineSimulationStateRecord Boundary;
@@ -262,7 +270,7 @@ bool SchedulePhase(IOGWorldStore& Store,const FOGEntityId& Instance,const TShare
     Provenance->SetObjectField(TEXT("package_versions"),*Versions);
     Provenance->SetObjectField(TEXT("source_provenance"),*Sources);
     if (LockedAt>=0) SetInteger(Provenance,TEXT("causally_locked_at_world_tick"),LockedAt);
-    if (!PhaseConsequences(Store,Phase,C,Instance,Locked?LockedAt:-1,Provenance,Error)) return false;
+    if (Ready && !PhaseConsequences(Store,Phase,C,Instance,Locked?LockedAt:-1,Provenance,Error)) return false;
     S.ProvenanceJson=Write(Provenance);
     FOGWorldDirectorScheduleRecord Scheduled;
     if (!Sink(S,Scheduled,Error)) return false;
@@ -292,11 +300,12 @@ void UOGWorldStrategicEventDefinition::CollectRequiredDefinitions(TArray<FOGDefi
 bool UOGWorldStrategicEventDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    OGDirectorParticipants::FPlan Participation;
     if (System!=DefinitionSystem() || OriginalSourceReference.TrimStartAndEnd().IsEmpty() ||
         (ScopeEntityKind.IsNone() && ScopeEntityIds.IsEmpty()) || EarliestStartDelay<0 ||
         PreferredStartDelay<EarliestStartDelay || PreferredEndDelay<PreferredStartDelay || LatestStartDelay<PreferredEndDelay ||
         EligibilityRecheckWorldTicks<0 || (bRepeatable && CooldownWorldTicks<=0) || Phases.IsEmpty() ||
-        (TemplateId.IsValid() && Participants.IsEmpty()) || !FOGStrategicRuleExecution::ValidatePredicate(EligibilityJson,Error))
+        (TemplateId.IsValid() && Participants.IsEmpty()) || !OGDirectorParticipants::ReadPlan(*this,Participation,Error))
     { if (Error.IsEmpty()) Error=TEXT("World event requires a sourced scope, bounded authored window, phases and valid recurrence."); return false; }
     TSet<FName> Names;
     for (const auto& Phase:Phases)
@@ -410,7 +419,8 @@ bool FOGWorldDirectorService::DiscoverStrategicEvents(int64 Tick,FOGOptionalPack
     for (auto* Asset:Assets)
     {
         auto* D=CastChecked<UOGWorldStrategicEventDefinition>(Asset);
-        if (!D->ValidateDefinition(Error)) return false;
+        OGDirectorParticipants::FPlan Participation;
+        if (!D->ValidateDefinition(Error) || !OGDirectorParticipants::ReadPlan(*D,Participation,Error)) return false;
         if (!VisitDirectorScopes(Store,*D,[&](const FOGEntityId& Scope)
         {
             const FOGEntityId Candidate=Stable(TEXT("world_director_candidate:")+D->DefinitionId.ToString()+TEXT(":")+Scope.ToString());
@@ -441,11 +451,15 @@ bool FOGWorldDirectorService::DiscoverStrategicEvents(int64 Tick,FOGOptionalPack
             FOGStrategicRuleContext C;
             if (!ContextFor(Store,Scope,Tick,C,Error)) return false;
             C.PackageHost=Host;
-            bool Eligible=false;
-            if (!FOGStrategicRuleExecution::Evaluate(Store,D->EligibilityJson,C,Eligible,Error)) return false;
+            if (Ordinal<0 || NextCheck<0 || LastComplete< -1 || LastComplete>Tick)
+            { Error=TEXT("Director candidate has invalid retained chronology."); return false; }
+            const auto DecisionSeed=Seed(Candidate,Ordinal);
+            const auto InstanceId=Stable(Candidate.ToString()+TEXT(":instance:")+LexToString(Ordinal));
+            bool Eligible=false; TSharedPtr<FJsonObject> Selection;
             int64 CooldownEnd=0;
             if (LastComplete>=0)
             { if (D->CooldownWorldTicks>MAX_int64-LastComplete) { Error=TEXT("Director recurrence exceeds canonical time."); return false; } CooldownEnd=LastComplete+D->CooldownWorldTicks; }
+            if (Tick>=CooldownEnd && !OGDirectorParticipants::Select(Store,Participation,DecisionSeed,C,Eligible,Selection,Error)) return false;
             if (!Eligible || Tick<CooldownEnd)
             {
                 NextCheck=Tick<CooldownEnd?CooldownEnd:0;
@@ -473,7 +487,9 @@ bool FOGWorldDirectorService::DiscoverStrategicEvents(int64 Tick,FOGOptionalPack
             TArray<TSharedPtr<FJsonValue>> Participants;
             for (const auto& P:D->Participants) Participants.Add(MakeShared<FJsonValueString>(P.Id.ToString()));
             Provenance->SetArrayField(TEXT("participating_content_ids"),Participants);
-            auto Instance=MakeShared<FJsonObject>(); const auto InstanceId=Stable(Candidate.ToString()+TEXT(":instance:")+LexToString(Ordinal));
+            if (Selection) Provenance->SetObjectField(TEXT("participant_selection"),Selection);
+            C.Bindings.Add(TEXT("event"),InstanceId);
+            auto Instance=MakeShared<FJsonObject>();
             Instance->SetStringField(TEXT("definition_id"),D->DefinitionId.ToString()); Instance->SetStringField(TEXT("scope_id"),Scope.ToString());
             Instance->SetStringField(TEXT("owner_id"),C.ActorId.ToString()); Instance->SetStringField(TEXT("status"),TEXT("pending"));
             Instance->SetObjectField(TEXT("provenance"),Provenance); SetInteger(Instance,TEXT("phase_index"),-1); SetInteger(Instance,TEXT("created_tick"),Tick);
@@ -490,7 +506,11 @@ bool FOGWorldDirectorService::DiscoverStrategicEvents(int64 Tick,FOGOptionalPack
             Instance->SetArrayField(TEXT("phases"),PhaseData);
             FOGStrategicScheduleSpec S; S.SubjectId=InstanceId; S.OwnerId=C.ActorId; S.Kind=TEXT("director_event"); S.Tick=Tick;
             S.Earliest=Tick+D->EarliestStartDelay; S.PreferredStart=Tick+D->PreferredStartDelay; S.PreferredEnd=Tick+D->PreferredEndDelay; S.Latest=Tick+D->LatestStartDelay;
-            S.ContentId=D->ReleaseContentId.IsValid()?D->ReleaseContentId:D->DefinitionId; S.TemplateId=D->TemplateId; S.Seed=Seed(Candidate,Ordinal);
+            // The timer is not an entitlement to reveal content: present
+            // participants may cease to qualify before the event takes place.
+            S.ContentId=Selection?FOGContentId(TEXT("world_runtime:director_composition/")+InstanceId.ToString()):
+                (D->ReleaseContentId.IsValid()?D->ReleaseContentId:D->DefinitionId);
+            S.TemplateId=D->TemplateId; S.Seed=DecisionSeed;
             S.RequestedLossBps=D->Phases[0].DelayWorldTicks==0?D->Phases[0].RequestedIrreversibleLossBps:0;
             S.MaximumLossBps=D->Phases[0].MaximumOfflineLossBps; S.bProtectedCollapse=D->Phases[0].DelayWorldTicks==0 && D->Phases[0].bProtectedCatastrophicCollapse;
             int64 LockedAt=-1;
@@ -511,6 +531,7 @@ bool FOGWorldDirectorService::DiscoverStrategicEvents(int64 Tick,FOGOptionalPack
             S.ProvenanceJson=Write(Provenance);
             FOGWorldDirectorScheduleRecord Schedule;
             if (!Sink(S,Schedule,Error)) return false;
+            if (Selection) Instance->SetStringField(TEXT("participation_schedule_id"),Schedule.ScheduleId.ToString());
             Instance->SetStringField(TEXT("schedule_id"),Schedule.ScheduleId.ToString()); SetInteger(Instance,TEXT("next_due_tick"),Schedule.ScheduledStartWorldTick);
             State->SetStringField(TEXT("instance_id"),InstanceId.ToString()); State->SetStringField(TEXT("owner_id"),C.ActorId.ToString()); SetInteger(State,TEXT("ordinal"),Ordinal+1); SetInteger(State,TEXT("next_check_tick"),0);
             if (!Store.UpsertEntity(InstanceId,TEXT("director_event_instance"),Tick,Write(Instance),Error) || !Store.UpsertEntity(Candidate,TEXT("director_candidate"),Tick,Write(State),Error)) return false;
@@ -536,8 +557,10 @@ bool FOGWorldDirectorService::DescribeStrategicEventConsequences(const FOGEntity
     FOGStrategicRuleContext C;
     if (!ContextFor(Store,ObjectId(State,TEXT("scope_id")),Tick,C,Error)) return false;
     C.Bindings.Add(TEXT("event"),InstanceId);
-    bool Eligible=false;
-    if (!FOGStrategicRuleExecution::Evaluate(Store,Phase.EligibilityJson,C,Eligible,Error)) return false;
+    bool Ready=false,Eligible=false; TSharedPtr<FJsonObject> Selection;
+    if (!ReadStrategicParticipation(InstanceId,State,Selection,Error) ||
+        !OGDirectorParticipants::Recheck(Store,Selection,Index==0,C,Ready,Error) ||
+        (Ready && !FOGStrategicRuleExecution::Evaluate(Store,Phase.EligibilityJson,C,Eligible,Error))) return false;
     Out->SetObjectField(TEXT("due_state_inputs"),C.Evidence);
     if (!Eligible) return true;
     int64 LockedAt=-1; FString LockPhase;
@@ -566,13 +589,26 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
     if (!Integer(State,TEXT("next_due_tick"),Due,Error) || !Integer(State,TEXT("phase_index"),Index,Error) || Tick<Due)
     { if (Error.IsEmpty()) Error=TEXT("Director phase cannot resolve before its canonical deadline."); return false; }
     const TArray<TSharedPtr<FJsonValue>>* Phases=nullptr; if (!State->TryGetArrayField(TEXT("phases"),Phases)) return false;
+    TSharedPtr<FJsonObject> Selection;
+    if (!ReadStrategicParticipation(InstanceId,State,Selection,Error)) return false;
+    if (Selection)
+    {
+        const auto Current=ObjectId(State,TEXT("schedule_id"));
+        FOGWorldDirectorScheduleRecord Scheduled; FOGWorldEvent Activation; TSharedPtr<FJsonObject> Policy;
+        FString Kind;
+        if (!Current.IsValid() || !Store.TryReadWorldDirectorSchedule(Current,Found,Scheduled,Error) || !Found ||
+            !ReadCanonicalActivation(Scheduled,Tick,Activation,Error) || !Read(Scheduled.DecisionProvenanceJson,Policy,Error) ||
+            ObjectId(Policy,TEXT("subject_id"))!=InstanceId || ObjectId(Policy,TEXT("owner_id"))!=ObjectId(State,TEXT("owner_id")) ||
+            !Policy->TryGetStringField(TEXT("action_kind"),Kind) || Kind!=TEXT("director_event"))
+        { if (Error.IsEmpty()) Error=TEXT("Live Director participation requires this phase's canonical activation."); return false; }
+    }
     if (Index<0)
     {
         Index=0; State->SetStringField(TEXT("status"),TEXT("active")); SetInteger(State,TEXT("activated_tick"),Tick); SetInteger(State,TEXT("phase_index"),Index);
         FOGWorldStrategicEventPhase First; if (!PhaseAt(State,Index,First,Error) || First.DelayWorldTicks>MAX_int64-Tick) return false;
         if (First.DelayWorldTicks>0)
         {
-            if (!SchedulePhase(Store,InstanceId,State,Tick,Tick+First.DelayWorldTicks,First,bOffline,Sink,Error) || !Store.UpsertEntity(InstanceId,TEXT("director_event_instance"),Tick,Write(State),Error)) return false;
+            if (!SchedulePhase(Store,InstanceId,State,Selection,Tick,Tick+First.DelayWorldTicks,First,bOffline,Sink,Error) || !Store.UpsertEntity(InstanceId,TEXT("director_event_instance"),Tick,Write(State),Error)) return false;
             OutcomeJson=DirectorAttemptOutcome(InstanceId,State); return true;
         }
     }
@@ -580,12 +616,13 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
     if (!PhaseAt(State,Index,Phase,Error)) return false;
     FOGStrategicRuleContext C; if (!ContextFor(Store,ObjectId(State,TEXT("scope_id")),Tick,C,Error)) return false;
     C.Bindings.Add(TEXT("event"),InstanceId);
-    bool Eligible=false;
-    if (!FOGStrategicRuleExecution::Evaluate(Store,Phase.EligibilityJson,C,Eligible,Error)) return false;
+    bool Ready=false,Eligible=false;
+    if (!OGDirectorParticipants::Recheck(Store,Selection,Index==0,C,Ready,Error) ||
+        (Ready && !FOGStrategicRuleExecution::Evaluate(Store,Phase.EligibilityJson,C,Eligible,Error))) return false;
     if (!Eligible && Phase.bWaitForEligibility)
     {
         if (Phase.RetryWorldTicks<=0 || Phase.RetryWorldTicks>MAX_int64-Tick ||
-            !SchedulePhase(Store,InstanceId,State,Tick,Tick+Phase.RetryWorldTicks,Phase,bOffline,Sink,Error)) return false;
+            !SchedulePhase(Store,InstanceId,State,Selection,Tick,Tick+Phase.RetryWorldTicks,Phase,bOffline,Sink,Error)) return false;
         State->SetStringField(TEXT("phase_state"),TEXT("waiting"));
         State->SetBoolField(TEXT("effects_applied"),false);
     }
@@ -595,9 +632,13 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
         if (State->HasField(TEXT("phase_attempt")) && !Integer(State,TEXT("phase_attempt"),Attempt,Error)) return false;
         if (Attempt<0 || Attempt==MAX_int64) { Error=TEXT("Director phase attempt ordinal is not representable."); return false; }
         FOGWorldEvent Event; Event.EventId=Stable(InstanceId.ToString()+TEXT(":phase:")+LexToString(Index)+TEXT(":attempt:")+LexToString(Attempt));
-        Event.EventType=TEXT("world.strategic_resolved"); Event.WorldTick=Tick; Event.PrimaryEntity=InstanceId;
-        Event.RelatedEntities={C.ActorId,C.SubjectId}; Event.bChronicleEligible=true;
+        Event.EventType=Ready?TEXT("world.strategic_resolved"):TEXT("world.strategic_participants_unavailable");
+        Event.WorldTick=Tick; Event.PrimaryEntity=InstanceId;
+        const auto Recipient=Selection?ObjectId(State,TEXT("owner_id")):C.ActorId;
+        Event.RelatedEntities={Recipient,C.SubjectId}; Event.bChronicleEligible=true;
         auto Payload=PhaseSourceProjection(Phase,C); Payload->SetStringField(TEXT("phase_id"),Phase.PhaseId.ToString());
+        if (Eligible) OGDirectorParticipants::Project(C,Payload,&Event.RelatedEntities);
+        else Payload->RemoveField(TEXT("participants"));
         Payload->SetStringField(TEXT("summary"),Phase.Summary.ToString()); Payload->SetBoolField(TEXT("eligible"),Eligible); Payload->SetBoolField(TEXT("offline"),bOffline);
         Payload->SetObjectField(TEXT("world_state_inputs"),C.Evidence); Payload->SetObjectField(TEXT("definition_provenance"),State->GetObjectField(TEXT("provenance")));
         SetInteger(Payload,TEXT("attempt_ordinal"),Attempt);
@@ -606,7 +647,8 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
         if (!Eligible)
         {
             Payload->SetStringField(TEXT("authored_summary"),Phase.Summary.ToString());
-            Payload->SetStringField(TEXT("summary"),TEXT("This phase did not apply effects because its canonical eligibility conditions were not met."));
+            Payload->SetStringField(TEXT("summary"),Ready?TEXT("The event could not proceed under the current conditions."):
+                TEXT("The original participants were no longer available for this event."));
         }
         // All rows of a kind share this actual phase receipt and deterministic ordinals.
         if (Eligible) for (const auto& Effect:Phase.Effects)
@@ -642,6 +684,7 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
             // The producer and every partial effect were rolled back together.
             // This distinct receipt can never authorize unapplied consequences.
             for (const auto& Effect:Phase.Effects) if (ReceiptEffects(Effect.Kind)) Payload->RemoveField(ReceiptField(Effect.Kind));
+            Payload->RemoveField(TEXT("participants")); Event.RelatedEntities={C.ActorId,C.SubjectId};
             const bool Retry=Phase.bWaitForEffects;
             Event.EventType=Retry?TEXT("world.strategic_blocked"):TEXT("world.strategic_failed");
             if (FailureReason.IsEmpty()) FailureReason=TEXT("The phase's actual gameplay prerequisites could not be fulfilled.");
@@ -659,7 +702,7 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
             if (Retry)
             {
                 if (Phase.RetryWorldTicks<=0 || Phase.RetryWorldTicks>MAX_int64-Tick ||
-                    !SchedulePhase(Store,InstanceId,State,Tick,Tick+Phase.RetryWorldTicks,Phase,bOffline,Sink,Error)) return false;
+                    !SchedulePhase(Store,InstanceId,State,Selection,Tick,Tick+Phase.RetryWorldTicks,Phase,bOffline,Sink,Error)) return false;
             }
             else
             {
@@ -680,7 +723,7 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
             else
             {
                 FOGWorldStrategicEventPhase Next; if (!PhaseAt(State,Index,Next,Error) || Next.DelayWorldTicks>MAX_int64-Tick ||
-                    !SchedulePhase(Store,InstanceId,State,Tick,Tick+Next.DelayWorldTicks,Next,bOffline,Sink,Error)) return false;
+                    !SchedulePhase(Store,InstanceId,State,Selection,Tick,Tick+Next.DelayWorldTicks,Next,bOffline,Sink,Error)) return false;
             }
         }
         if (!Succeeded || !Phase.Summary.IsEmpty())
@@ -693,7 +736,7 @@ bool FOGWorldDirectorService::AdvanceStrategicEvent(const FOGEntityId& InstanceI
                 TEXT("effects_applied"),TEXT("eligible"),TEXT("offline")})
                 if (const auto* Value=Payload->Values.Find(Field)) Visible->SetField(Field,*Value);
             FOGEntityId Report;
-            if (!FOGReportService(Store).CreateReport(C.ActorId,Event.EventId,TEXT("world_evolution"),
+            if (!FOGReportService(Store).CreateReport(Recipient,Event.EventId,TEXT("world_evolution"),
                 Phase.ReportPriority,Tick,Write(Visible),Report,Error)) return false;
         }
         State->SetStringField(TEXT("last_event_id"),Event.EventId.ToString());

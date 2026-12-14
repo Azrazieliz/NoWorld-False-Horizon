@@ -51,11 +51,15 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
         // A release can be observed through an admitted perception rule;
         // the scheduler's concealed composition and later phases cannot.
         Visible->Values.Reset();
-        if (const auto* Content=Raw->Values.Find(TEXT("content"))) Visible->SetField(TEXT("content"),*Content);
+        FString Content;
+        if (!Raw->TryGetStringField(TEXT("content"),Content) || Content.StartsWith(TEXT("world_runtime:")))
+        { Visible.Reset(); return false; }
+        Visible->SetStringField(TEXT("content"),Content);
     }
     if (Type==TEXT("world.strategic_resolved") || Type==TEXT("world.strategic_blocked") ||
-        Type==TEXT("world.strategic_failed"))
+        Type==TEXT("world.strategic_failed") || Type==TEXT("world.strategic_participants_unavailable"))
     {
+        if (!Principal && !Event.RelatedEntities.Contains(Observer)) Visible->RemoveField(TEXT("participants"));
         for (const TCHAR* Field:{TEXT("world_state_inputs"),TEXT("definition_provenance"),TEXT("authored_summary"),
             TEXT("context_stamp"),TEXT("content_operands"),TEXT("party_operands"),TEXT("technique_operands"),TEXT("concept_operands")})
             Visible->RemoveField(Field);

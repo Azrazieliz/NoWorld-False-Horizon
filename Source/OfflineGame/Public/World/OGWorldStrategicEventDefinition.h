@@ -47,6 +47,12 @@ public:
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FString OriginalSourceReference;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FName ScopeEntityKind;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FOGEntityId> ScopeEntityIds;
+    /** A normal predicate, or for a systemic TemplateId with no ReleaseContentId:
+     * {scope_eligible: predicate, roles:[{binding:"role_<name>", system,
+     * content_id, eligible:predicate}]}. Each role names an exact Participants
+     * reference (individual_origin or character_version). Its predicate tests
+     * a present, available target. Phase rules see all bound roles; the resolved
+     * receipt identifies them under participants. No actor is created or owned. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(MultiLine=true)) FString EligibilityJson=TEXT("{\"constant\":false}");
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 EarliestStartDelay=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 PreferredStartDelay=0;
