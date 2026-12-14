@@ -483,6 +483,80 @@ def opening_functions():
         branch(compare("eq", get(doc, "/kind"), const("opening")), authorized, const(True))))}
 
 
+def agency_functions():
+    """Construct personally conceivable courses, not a view of World gates.
+
+    Reconcile each referenced belief with the actor's current perspective.
+    Group only completed, separately witnessed experiences with each option;
+    old forecasts and rejected work do not count as observations. Motives,
+    counterfactual tradeoffs and actual choices belong to the acquired roles.
+    """
+    ctx, option, fact = var("context"), var("option"), var("fact")
+    source = get(ctx, "/personal_agency", {})
+    target = get(option, "/target_id")
+    supports = filter_(get(ctx, "/knowledge", []), "fact", and_(
+        compare("eq", get(fact, "/subject"), target),
+        compare("eq", get(fact, "/key"), get(option, "/fact_key", "")),
+        compare("eq", get(fact, "/updated_tick"), get(option, "/fact_updated_tick", "")),
+        compare("eq", get(fact, "/source_event"), get(option, "/fact_source_event_id", ""))))
+    disclosed = branch(compare("eq", get(option, "/basis"), const("self")),
+        compare("eq", target, get(ctx, "/perspective_id")),
+        and_(compare("eq", get(option, "/basis"), const("belief")),
+             compare("eq", length(supports), const(1))))
+    prior = concat(array(get(ctx, "/cause/own_action_result/lived_comparison", {})),
+        map_(get(ctx, "/thread_memory/prior_work", []), "work",
+            get(var("work"), "/own_action_result/lived_comparison", {})))
+    case = var("case")
+    outcomes = unique(filter_(prior, "case", and_(
+        compare("ne", get(case, "/candidate_id", ""), const("")),
+        compare("ne", get(case, "/outcome_event_id", ""), const("")),
+        compare("in", get(case, "/actual", ""), const(["success", "failure", "abort"])),
+        compare("eq", get(case, "/matched", False),
+            compare("eq", get(case, "/actual", ""), get(case, "/forecast", ""))))))
+    def evidence(rows):
+        return map_(rows, "example", get(var("example"), "/outcome_event_id"))
+    considered = bind([
+        ("experienced", filter_(var("outcomes"), "case", compare("eq",
+            get(case, "/candidate_id"), get(option, "/candidate_id")))),
+        ("revised", filter_(var("experienced"), "case", not_(get(case, "/matched")))),
+        ("realized", unique(map_(var("experienced"), "case", get(case, "/actual")))),
+    ], record(activity=option, experienced_outcomes=var("realized"),
+        outcome_receipts=evidence(var("experienced")), counterexamples=evidence(var("revised")),
+        observed_variation=compare("gt", length(var("realized")), const(1)),
+        no_experience=compare("eq", length(var("experienced")), const(0)),
+        requires_reconsideration=compare("gt", length(var("revised")), const(0)),
+        causal_effect_established=const(False)))
+    eligible = and_(compare("eq", get(ctx, "/responsibility"), const("character_psychology")),
+        compare("eq", get(ctx, "/perspective"), const("individual_beliefs")),
+        compare("eq", get(source, "/schema", ""), const("noworld.personal-agency.v1")),
+        compare("eq", get(source, "/actor_id", ""), get(ctx, "/perspective_id")),
+        compare("eq", get(source, "/cause_event_id", ""), get(ctx, "/cause/event_id")),
+        not_(get(source, "/execution_qualified", True)), not_(get(source, "/override_permitted", True)))
+    possibilities = bind([
+        ("outcomes", outcomes),
+        ("conceivable", branch(eligible, filter_(get(source, "/activities", []), "option", disclosed), const([]))),
+    ], record(basis_id=get(source, "/basis_id", ""), activities=map_(var("conceivable"), "option", considered),
+        demonstrated_outcomes=var("outcomes"), gameplay_authority=const(False),
+        predictions_are_observations=const(False)))
+    proposal = var("proposal")
+    intention = get(proposal, "/personal_intent", {})
+    selected, alternative = get(intention, "/selected_id", ""), get(intention, "/alternative_id", "")
+    options = map_(get(var("analysis"), "/personal_possibilities/activities", []), "entry",
+        get(var("entry"), "/activity/candidate_id"))
+    admitted = branch(compare("in", const("personal_intent"), keys(proposal)), and_(
+        eligible, compare("ne", selected, alternative),
+        compare("eq", length(get(proposal, "/nodes")), const(0)),
+        not_(compare("in", const("authorship"), keys(proposal))),
+        compare("eq", get(intention, "/basis_id", ""), get(source, "/basis_id", "absent")),
+        compare("eq", get(intention, "/cause_event_id", ""), get(ctx, "/cause/event_id")),
+        compare("in", selected, options), compare("in", alternative, options),
+        compare("in", get(intention, "/forecast", ""), const(["success", "failure", "abort"])),
+        all_(const(["motivation", "anticipated_change", "tradeoff", "reconsider_if"]), "field",
+            compare("ne", at(intention, var("field")), const("")))), const(True))
+    return {"nw.personal-possibilities": function(["context"], possibilities),
+            "nw.intention-admitted": function(["context", "proposal", "analysis"], admitted)}
+
+
 def common_functions():
     """Finite compositional reasoning over actual admitted sources and evidence.
 
@@ -492,7 +566,7 @@ def common_functions():
     from noworld_native_construction import proof_functions
     from noworld_native_inquiry import inquiry_functions
     f = {**proof_functions(), **inquiry_functions(), **course_functions(), **character_functions(),
-         **development_functions(), **opening_functions()}
+         **development_functions(), **opening_functions(), **agency_functions()}
     f["nw.context"] = function(["context"], require(and_(
         compare("eq", get(var("context"), "/schema"), const("noworld.intelligence-context.v1")),
         compare("in", get(var("context"), "/perspective"), const(["world_author", "individual_beliefs"]))), var("context"),
@@ -682,6 +756,7 @@ def common_functions():
         perspective=get(var("context"), "/perspective"), perspective_id=get(var("context"), "/perspective_id"),
         evidence=call("nw.evidence", var("context")),
         identity_context=call("nw.identity-context", var("context")),
+        personal_possibilities=call("nw.personal-possibilities", var("context")),
         possible_actions=get(var("action_frontier"), "/values"),
         causal_courses=call("nw.course-options", var("context"), var("action_frontier")),
         action_frontier_complete=get(var("action_frontier"), "/complete"),
@@ -775,12 +850,14 @@ def evaluation_functions():
         ("composition", require(call("nw.development-admitted", ctx, get(proposal, "/authorship/documents", []),
             get(var("analysis"), "/composition", {})), const(True), "noworld-exact-thematic-return-and-knowledge-basis")),
         ("choices", require(choices, const(True), "noworld-original-choice-must-bind-actual-authorized-command")),
+        ("intention", require(call("nw.intention-admitted", ctx, proposal, var("analysis")),
+            const(True), "noworld-private-courses-require-two-personally-grounded-alternatives")),
     ], record(structurally_admissible=const(True), canonical_execution_performed=const(False),
         semantic_acceptance=const("requires-independent-acquired-critic"), ordered_nodes=var("nodes"), truth_conflicts=var("conflicts")))
     return {"nw.evaluate-proposal": function(["context", "proposal", "analysis"], body)}
 
 
-def proposal_schema(context):
+def proposal_schema(context, responsibility=None):
     """An actual constrained semantic value, not text containing JSON instructions."""
     token = {"type": "string", "minLength": 1, "maxLength": 256}
     text = {"type": "string", "minLength": 1, "maxLength": LIMITS["text_bytes"]}
@@ -838,11 +915,18 @@ def proposal_schema(context):
         "schema": record(const=const("noworld.intelligence-continuity.v1")),
         "entries": record(type=const("array"),
             maxItems=get(context, "/work_envelope/maximum_continuity_entries", 0), items=const(note))})
+    activity = schema_object({
+        "basis_id": record(const=get(context, "/personal_agency/basis_id", "")),
+        "cause_event_id": record(const=get(context, "/cause/event_id")),
+        "selected_id": const(token), "alternative_id": const(token), "motivation": const(text),
+        "anticipated_change": const(text), "tradeoff": const(text), "reconsider_if": const(text),
+        "forecast": const({"enum": ["success", "failure", "abort"]})})
     # schema_object requires every property by default. Deliberation need
     # not manufacture fiction, nor must an author issue a gameplay intention.
     return merge(schema_object({
         "schema": record(const=const("noworld.intelligence-proposal.v1")),
         "continuity": continuity,
+        **({"personal_intent": activity} if responsibility == "character_psychology" else {}),
         "job_id": record(const=get(context, "/job_id")), "context_stamp": record(const=get(context, "/context_stamp")),
         "nodes": record(type=const("array"), maxItems=get(context, "/work_envelope/maximum_plan_nodes"), items=const(node)),
         "reason": const(text), "uncertainties": const({"type": "array", "items": text, "maxItems": LIMITS["graph_nodes"]}),
@@ -1036,12 +1120,23 @@ def creative_program(responsibility, operation="propose"):
         produced = native_role(ctx, producer, record(
             schema=const("noworld.creative-problem.v1"), responsibility=const(responsibility),
             captured_context=ctx, analysis=var("analysis"), laws=const(selected_laws),
-            value_schema=proposal_schema(ctx), original_literal_authorship=const(True),
+            value_schema=proposal_schema(ctx, responsibility), original_literal_authorship=const(True),
             canonical_write=const(False)))
         dimensions = ["semantic_entailment", "perspective", "causality", "originality", "character_intent", "source_fidelity"]
         if responsibility in ("ruler_strategy", "faction_strategy", "grand_succession", "dispatch_composition",
                               "power_development", "domain_construction", "world_ecology", "character_psychology"):
             dimensions.extend(["objective_evidence", "counterfactual_alternatives", "delayed_consequences", "decision_reconsideration"])
+        accepted_proposal = var("proposal")
+        if responsibility == "character_psychology":
+            dimensions.extend(["private_endorsed_motivation", "personal_evidence_not_world_truth",
+                "meaningful_alternative_and_tradeoff", "reconsider_lived_counterexamples", "no_player_override"])
+            # The producer cannot mint review digests. Append them only on
+            # the branch accepted by an independently addressed critic.
+            accepted_proposal = branch(compare("in", const("personal_intent"), keys(var("proposal"))),
+                merge(var("proposal"), record(personal_intent=merge(get(var("proposal"), "/personal_intent"), record(
+                    proposal_digest=digest("noworld-original-proposal", var("proposal")),
+                    critic_digest=digest("noworld-psychology-critical-response", var("criticism")))))),
+                var("proposal"))
         if responsibility in ("literary_author", "cosmology_author", "opening_author"):
             dimensions.extend(["evidence_not_disclosure", "loss_and_replacement_lineage", "reinterpretation_not_retcon",
                                "preserve_ambiguity", "unforced_discovery",
@@ -1075,7 +1170,7 @@ def creative_program(responsibility, operation="propose"):
                         compare("eq", get(var("criticism"), "/proposal_digest", ""), digest("noworld-original-proposal", var("proposal"))),
                         all_(const(dimensions), "dimension",
                             compare("eq", at(get(var("criticism"), "/dimensions", {}), var("dimension")), const("supported")))),
-                        var("proposal"), empty_result(ctx,
+                        accepted_proposal, empty_result(ctx,
                             const("Original semantic development remains unresolved after actual independent criticism."), const([]),
                             record(analysis=var("analysis"), proposal=var("proposal"), criticism=var("criticism")))))))))
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": f, "body": body}

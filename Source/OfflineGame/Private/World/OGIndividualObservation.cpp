@@ -45,7 +45,7 @@ bool Project(const FOGWorldEvent& Event,const FOGEntityId& Observer,const TShare
     // presentation reports are never direct character perceptions. A real
     // action or a witnessed disclosure has its own receipt below.
     if (Type.ToString().StartsWith(TEXT("intelligence.")) ||
-        Type==TEXT("combat.personal_experience") ||
+        Type==TEXT("combat.personal_experience") || Type==TEXT("individual.objectives_admitted") ||
         Type==TEXT("world.site_ground_changed") || Type==TEXT("world.site_environment_changed") ||
         Type==TEXT("world.settlement_site_built") || Type==TEXT("civilization.settlement_admitted") ||
         Type==TEXT("civilization.workforce_changed") || Type==TEXT("ecology.population_changed") ||

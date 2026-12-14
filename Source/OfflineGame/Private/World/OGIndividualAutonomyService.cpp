@@ -10,6 +10,8 @@
 #include "Misc/ScopeExit.h"
 #include "OGMilitaryLogisticsInternal.h"
 #include "OGIndividualDecisionPolicy.h"
+#include "Intelligence/OGPersonalAgency.h"
+#include "Intelligence/OGIntelligenceDefinition.h"
 #include "OGIndividualObservation.h"
 #include "Narrative/OGNarrativeChronicle.h"
 #include "OGIndividualProvenance.h"
@@ -302,6 +304,8 @@ FString AttemptKey(FName Objective,FName Action,const FOGEntityId& Target)
 struct FChoice
 {
     int32 Objective=INDEX_NONE,Action=INDEX_NONE,Priority=0;
+    OGPersonalAgency::FConsideration Preference;
+    bool bPreferred=false;
     FOGEntityId Target;
     FOGStrategicRuleContext Context;
 };
@@ -311,7 +315,8 @@ bool SelectChoice(IOGWorldStore& Store,const UOGIndividualAutonomyDefinition& De
     Out={};
     const auto Goals=State->GetObjectField(TEXT("objectives")); const auto Attempts=State->GetObjectField(TEXT("action_results"));
     bool Unassigned=false;
-    if (!ActorUnassigned(Store,Context.ActorId,Context.WorldTick,Unassigned,Error)) return false;
+    if (!ActorUnassigned(Store,Context.ActorId,Context.WorldTick,Unassigned,Error) ||
+        !OGPersonalAgency::ReadPreference(Store,State,Context,Out.Preference,Error)) return false;
     for (int32 GoalIndex=0;GoalIndex<Definition.Objectives.Num();++GoalIndex)
     {
         const auto& Goal=Definition.Objectives[GoalIndex]; FString Status;
@@ -354,17 +359,22 @@ bool SelectChoice(IOGWorldStore& Store,const UOGIndividualAutonomyDefinition& De
                 if (!Allowed) return true;
                 int32 Priority=Action.Priority;
                 if (!Policy.Rank(Store,Specific,Action.Priority,Priority,Error)) return false;
+                bool Preferred=false;
+                if (!OGPersonalAgency::Matches(Store,Out.Preference,Action,Policy,Specific,Preferred,Error)) return false;
                 bool Better=Out.Objective==INDEX_NONE;
                 if (!Better)
                 {
                     const auto& CurrentGoal=Definition.Objectives[Out.Objective];
-                    Better=Goal.Priority>CurrentGoal.Priority || (Goal.Priority==CurrentGoal.Priority && Priority>Out.Priority) ||
-                        (GoalIndex==Out.Objective && ActionIndex==Out.Action && Priority==Out.Priority && Target.ToString()<Out.Target.ToString());
+                    // Acquired preference can only break an actual tie
+                    // after every native gate and personal priority rule.
+                    Better=Goal.Priority>CurrentGoal.Priority || (Goal.Priority==CurrentGoal.Priority &&
+                        (Priority>Out.Priority || (Priority==Out.Priority && (Preferred!=Out.bPreferred?Preferred:
+                            (GoalIndex==Out.Objective && ActionIndex==Out.Action && Target.ToString()<Out.Target.ToString())))));
                 }
                 if (Better)
                 {
                     Out.Objective=GoalIndex; Out.Action=ActionIndex; Out.Priority=Priority;
-                    Out.Target=Target; Out.Context=MoveTemp(Specific);
+                    Out.Target=Target; Out.Context=MoveTemp(Specific); Out.bPreferred=Preferred;
                 }
                 return true;
             };
@@ -418,6 +428,31 @@ bool NextAt(IOGWorldStore& Store,const FOGEntityId& Location,int64 At,int64 Dela
 }
 }
 
+bool OGPersonalAgency::OpenProfile(IOGWorldStore& Database,const UOGIntelligenceDefinition& Psychology,
+    const FOGEntityId& Actor,int64 At,FOGOptionalPackageHost* Host,UOGIndividualAutonomyDefinition*& Definition,
+    FDocument& State,FOGStrategicRuleContext& Context,FString& Error)
+{
+    State.Reset(); Context={}; Definition=nullptr;
+    const auto Runtime=FOGIndividualAutonomyService::RuntimeIdFor(Actor);
+    bool Exists=false; FName Kind; FString Raw; int64 Revision=0;
+    if (!Database.TryReadEntity(Runtime,Exists,Kind,Raw,Revision,Error)) return false;
+    if (!Exists) return true;
+    FDocument Stored; FString Channel,Status;
+    if (Kind!=TEXT("individual_autonomy") || !Parse(Raw,Stored,Error) ||
+        Id(Stored,TEXT("actor_id"))!=Actor || !Stored->TryGetStringField(TEXT("status"),Status)) return false;
+    if (!Stored->TryGetStringField(TEXT("personal_psychology_id"),Channel) ||
+        Channel!=Psychology.DefinitionId.ToString() || Status==TEXT("completed")) return true;
+    int64 Created=0,Updated=0;
+    UOGIndividualAutonomyDefinition* Current=nullptr;
+    if (!ReadProfile(Database,Runtime,State,Created,Current,Error,Host) ||
+        !Tick(State,TEXT("updated_tick"),Updated,Error) || Created<0 || Created>Updated || Updated>At ||
+        Channel!=State->GetStringField(TEXT("personal_psychology_id")) || Id(State,TEXT("actor_id"))!=Actor) return false;
+    bool CanAct=false;
+    if (!IndividualContext(Database,Runtime,State,At,false,Context,CanAct,Error,Host)) return false;
+    if (CanAct) Definition=Current;
+    return true;
+}
+
 bool UOGIndividualAutonomyDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error) || BlockedReconsiderationTicks<0 || Objectives.IsEmpty() ||
@@ -425,6 +460,8 @@ bool UOGIndividualAutonomyDefinition::ValidateDefinition_Implementation(FString&
         !FOGStrategicRuleExecution::ValidatePredicate(ReadinessRequirementsJson,Error) ||
         !FOGStrategicRuleExecution::ValidatePredicate(ObservedEventRequirementsJson,Error)) return false;
     TSet<FName> Goals;
+    TSet<FString> Activities;
+    FOGContentId Psychology;
     for (const auto& Goal:Objectives)
     {
         if (Goal.ObjectiveId.IsNone() || Goal.ObjectiveId.ToString().Contains(TEXT("|")) || Goals.Contains(Goal.ObjectiveId) || Goal.Actions.IsEmpty())
@@ -444,6 +481,14 @@ bool UOGIndividualAutonomyDefinition::ValidateDefinition_Implementation(FString&
             Actions.Add(Action.ActionId);
             OGIndividualDecision::FPolicy Policy;
             if (!Policy.Read(Action.RequirementsJson,Error)) return false;
+            if (Policy.Activity.Psychology.IsValid())
+            {
+                if ((Action.TargetSelection!=TEXT("self") && Action.TargetSelection!=TEXT("known")) ||
+                    (Psychology.IsValid() && Policy.Activity.Psychology!=Psychology) || Activities.Contains(Policy.Activity.Key))
+                { Error=TEXT("Private alternatives must have unique meanings, one personal authority and self or known targets."); return false; }
+                Psychology=Policy.Activity.Psychology;
+                Activities.Add(Policy.Activity.Key);
+            }
             for (const auto* Predicate:{&Action.PerceptionRequirementsJson,&Action.ContinuationRequirementsJson,
                 &Action.CompletionRequirementsJson,&Action.AbortRequirementsJson,&Action.AuthorityRequirementsJson})
                 if (!FOGStrategicRuleExecution::ValidatePredicate(*Predicate,Error)) return false;
@@ -553,9 +598,24 @@ bool FOGIndividualAutonomyService::BeginProfile(const FOGEntityId& Individual,co
     State->SetBoolField(TEXT("protected_collapse"),false); State->SetBoolField(TEXT("causally_locked"),false);
     auto Payload=MakeShared<FJsonObject>(); Put(Payload,TEXT("individual_id"),Individual); Put(Payload,TEXT("cause_event_id"),CauseEvent);
     Payload->SetStringField(TEXT("definition_id"),DefinitionId.ToString()); Payload->SetObjectField(TEXT("source_provenance"),Provenance);
-    FOGEntityId EventId;
+    FOGContentId PersonalSource;
+    for (const auto& Goal:Definition->Objectives) for (const auto& Action:Goal.Actions)
+    {
+        OGIndividualDecision::FPolicy Policy;
+        if (!Policy.Read(Action.RequirementsJson,Error)) return false;
+        if (Policy.Activity.Psychology.IsValid()) PersonalSource=Policy.Activity.Psychology;
+    }
+    FOGWorldEvent Admission;
+    Admission.EventId=FOGEntityId::NewId(); Admission.PrimaryEntity=Runtime; Admission.WorldTick=At;
+    Admission.EventType=TEXT("individual.objectives_admitted"); Admission.RelatedEntities={Individual,Initiator,CauseEvent};
+    Admission.PayloadJson=Json(Payload);
+    // The enrollment itself, unlike the ensuing deeds, is private. Older
+    // profiles keep their original decision policy without fabricated proof.
+    Admission.bChronicleEligible=false;
+    Put(State,TEXT("enrollment_receipt_id"),Admission.EventId);
+    if (PersonalSource.IsValid()) State->SetStringField(TEXT("personal_psychology_id"),PersonalSource.ToString());
     if (!Write(Store,Runtime,TEXT("individual_autonomy"),State,At,At,Error) ||
-        !Emit(Store,TEXT("individual.objectives_admitted"),Runtime,At,Payload,{Individual,Initiator,CauseEvent},EventId,Error) || !Store.CommitTransaction(Error)) return false;
+        !Store.AppendWorldEvent(Admission,Error) || !Store.CommitTransaction(Error)) return false;
     Committed=true; OutRuntimeId=Runtime; return true;
 }
 
@@ -764,6 +824,8 @@ bool FOGIndividualAutonomyService::Advance(const FOGEntityId& Runtime,int64 At,b
         Step.Choice.Context.Facts->SetStringField(TEXT("action_id"),Action.ActionId.ToString());
         FOGWorldEvent Result; bool Succeeded=false; FString Failure;
         if (!ApplyStep(Store,Runtime,State,Step,Execute,Sequence,Result,Succeeded,Failure,Error)) return false;
+        if (Step.bEvaluatedChoices && !OGPersonalAgency::Consume(Store,Step.Choice.Preference,At,
+            Succeeded && Step.Choice.bPreferred && Step.Stage==TEXT("start")?&Result:nullptr,Error)) return false;
         Put(State,TEXT("last_action_event_id"),Result.EventId);
         if ((!Succeeded && Step.Stage==TEXT("start")) || (Succeeded && Step.Stage!=TEXT("start")))
             Put(State,TEXT("decision_feedback_id"),Result.EventId);
@@ -828,6 +890,7 @@ bool FOGIndividualAutonomyService::Advance(const FOGEntityId& Runtime,int64 At,b
     }
     else
     {
+        if (Step.bEvaluatedChoices && !OGPersonalAgency::Consume(Store,Step.Choice.Preference,At,nullptr,Error)) return false;
         State->SetStringField(TEXT("status"),TEXT("waiting_context")); State->SetBoolField(TEXT("reserves_actor"),false);
         if (!IdleDeadline(Store,*Definition,State,Context,OutNextDue,Error)) return false;
     }

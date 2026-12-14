@@ -11,6 +11,7 @@
 #include "Intelligence/OGCombatCandidateEvaluation.h"
 #include "Combat/OGCombatIntentKnowledge.h"
 #include "OGGroundedTurnPreference.h"
+#include "OGPersonalAgency.h"
 #include "Intelligence/OGDispatchCandidateEvaluation.h"
 #include "Intelligence/OGIntelligenceLearnedTechniqueContext.h"
 #include "Intelligence/OGIntelligenceMemoryContext.h"
@@ -193,7 +194,8 @@ bool WitnessedDecision(IOGWorldStore& Store,const UOGIntelligenceDefinition& D,c
 bool UsesActionPrincipal(const UOGIntelligenceDefinition& D,const FOGWorldEvent& Event)
 {
     const FName Kind=D.PerspectiveEntityKind;
-    return D.PerspectiveEntities.IsEmpty() && Event.EventType==TEXT("individual.action_resolved") &&
+    return (D.PerspectiveEntities.IsEmpty() || (D.Perspective==EOGIntelligencePerspective::Individual &&
+        D.Responsibility==TEXT("character_psychology"))) && Event.EventType==TEXT("individual.action_resolved") &&
         (Kind==TEXT("ruler") || Kind==TEXT("npc") || Kind==TEXT("character_manifestation") || Kind==TEXT("protagonist"));
 }
 
@@ -372,6 +374,19 @@ bool ThreadMemory(IOGWorldStore& Store,const FObject& State,int32 Maximum,int64 
         { FString Value; if (PriorState->TryGetStringField(Key,Value)) Item->SetStringField(Key,Value); }
         for (const TCHAR* Key:{TEXT("applied_node_receipts"),TEXT("goal_satisfied"),TEXT("deterministic_fallback")})
             if (const auto* Value=PriorState->Values.Find(Key)) Item->SetField(Key,*Value);
+        if (!bWorldAuthor && PriorState->HasField(TEXT("personal_action_cause")))
+        {
+            FOGWorldEvent Actual; bool Exists=false;
+            if (!Store.TryReadWorldEvent(Id(PriorState,TEXT("source_event_id")),Exists,Actual,Error)) return false;
+            FOGEntityId Person; FObject Feedback;
+            if (Exists && !ActionPrincipal(Store,Actual,Tick,Person,Feedback,Error)) return false;
+            if (Feedback && Person==Id(State,TEXT("perspective_id")))
+            {
+                if (!OGPersonalAgency::Compare(Store,Actual,Person,Id(State,TEXT("thread_id")),Tick,Feedback,Error)) return false;
+                if (Feedback->HasField(TEXT("lived_comparison")))
+                    Item->SetObjectField(TEXT("own_action_result"),Feedback);
+            }
+        }
         if (!bWorldAuthor && PriorState->HasField(TEXT("issued_operation_cause")))
         {
             FOGWorldEvent Source; bool Exists=false; FOGEntityId Sponsor; FObject Realized;
@@ -534,6 +549,29 @@ bool SameClosure(const FObject& Provenance,const FOGDefinitionConsumerLease& Con
 }
 }
 
+bool OGPersonalAgency::CurrentSource(const FDocument& Settlement,FOGOptionalPackageHost* Host,bool& Current,FString& Error)
+{
+    Current=false;
+    FString DefinitionId,Expected,Source,Fingerprint;
+    const FDocument* Closure=nullptr;
+    if (!Settlement || !Settlement->TryGetStringField(TEXT("definition_id"),DefinitionId) ||
+        !Settlement->TryGetStringField(TEXT("definition_fingerprint"),Expected) ||
+        !Settlement->TryGetObjectField(TEXT("definition_provenance"),Closure) || !Closure) return true;
+    auto* Library=UOGDefinitionLibrary::Get();
+    auto* Definition=Library?Cast<UOGIntelligenceDefinition>(Library->Resolve(
+        UOGIntelligenceDefinition::DefinitionSystem(),FOGContentId(DefinitionId))):nullptr;
+    // The optional source may have been retired or replaced. Its absence
+    // cannot block the actor's existing independently executable policy.
+    FString Unavailable;
+    if (!Definition || !Definition->ValidateDefinition(Unavailable)) return true;
+    if (!DefinitionSource(*Definition,Source,Fingerprint,Error)) return false;
+    if (Fingerprint!=Expected) return true;
+    auto Consumer=Library->AcquireConsumer(UOGIntelligenceDefinition::DefinitionSystem(),
+        Definition->DefinitionId,Definition,Host,Unavailable);
+    Current=Consumer && Consumer->ValidateResidency(Unavailable) && SameClosure(*Closure,*Consumer,Unavailable);
+    return true;
+}
+
 bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntityId& Perspective,
     const FOGWorldEvent& Event,int64 Tick,FObject& Out,FString& Error,
     TArray<TUniquePtr<FOGDefinitionConsumerLease>>* ContentConsumers) const
@@ -660,11 +698,22 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     }
     TArray<FOGKnowledgeFactRecord> Facts;
     FOGEntityId ActionActor; FObject OwnResult;
-    if (UsesActionPrincipal(D,Event))
+    if (Event.EventType==TEXT("individual.objectives_admitted"))
     {
-        if (!ActionPrincipal(Store,Event,Tick,ActionActor,OwnResult,Error)) return false;
+        if (!OGPersonalAgency::Enrollment(Store,D,Event,Tick,ActionActor,Error)) return false;
         if (ActionActor!=Perspective)
         { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
+    }
+    else if (UsesActionPrincipal(D,Event))
+    {
+        if (!ActionPrincipal(Store,Event,Tick,ActionActor,OwnResult,Error)) return false;
+        if (ActionActor!=Perspective || (!D.PerspectiveEntities.IsEmpty() && !D.PerspectiveEntities.Contains(ActionActor)))
+        { Error=TEXT("The individual has no actual perspective evidence for this cause."); return false; }
+        if (D.Perspective==EOGIntelligencePerspective::Individual && D.Responsibility==TEXT("character_psychology"))
+        {
+            const auto Thread=Stable(TEXT("noworld:intelligence:thread:")+D.DefinitionId.ToString()+TEXT(":")+Perspective.ToString());
+            if (!OGPersonalAgency::Compare(Store,Event,Perspective,Thread,Tick,OwnResult,Error)) return false;
+        }
     }
     FObject Witnessed;
     if (D.Perspective==EOGIntelligencePerspective::Individual &&
@@ -1167,6 +1216,8 @@ bool FOGIntelligenceService::Observe(UOGIntelligenceDefinition& D,const FOGWorld
         State->SetBoolField(TEXT("personal_combat_cause"),true);
         if (D.Responsibility==TEXT("combat_tactics")) State->SetBoolField(TEXT("tactical_outcome_cause"),true);
     }
+    if (D.Perspective==EOGIntelligencePerspective::Individual && D.Responsibility==TEXT("character_psychology") &&
+        UsesActionPrincipal(D,Event)) State->SetBoolField(TEXT("personal_action_cause"),true);
     if (IssuedOutcome(D,Event)) State->SetBoolField(TEXT("issued_operation_cause"),true);
     if (HasThread) State->SetStringField(TEXT("previous_job_id"),Id(ThreadState,TEXT("last_job_id")).ToString());
     ThreadState->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-thread.v1"));
@@ -1233,11 +1284,19 @@ bool FOGIntelligenceService::Ingest(int64 Tick,int32 MaximumEvents,FString& Erro
                     !OGIndividualObservation::Project(Event,Subject,Body,Personal)) continue;
                 Perspectives={Subject};
             }
+            else if (Event.EventType==TEXT("individual.objectives_admitted"))
+            {
+                FOGEntityId Person;
+                if (!OGPersonalAgency::Enrollment(Store,*Definition,Event,Tick,Person,Error)) return false;
+                if (!Person.IsValid()) continue;
+                Perspectives={Person};
+            }
             else if (UsesActionPrincipal(*Definition,Event))
             {
                 FOGEntityId Actor; FObject Feedback;
                 if (!ActionPrincipal(Store,Event,Tick,Actor,Feedback,Error)) return false;
-                if (Actor.IsValid()) Perspectives.Add(Actor);
+                if (!Actor.IsValid() || (!Perspectives.IsEmpty() && !Perspectives.Contains(Actor))) continue;
+                Perspectives={Actor};
             }
             else if (EcologyPerspective::Handles(*Definition,Event))
             {
@@ -1339,6 +1398,7 @@ bool FOGIntelligenceService::Prepare(const FOGEntityId& Job,int64 Tick,int64 Pro
     FObject Memory; if (!ThreadMemory(Store,State,Definition->MaximumMemoryJobs,Tick,
         Definition->Perspective==EOGIntelligencePerspective::WorldAuthor,Cause,Memory,Error)) return false;
     Snapshot->SetObjectField(TEXT("thread_memory"),Memory);
+    if (!OGPersonalAgency::Project(Store,*Definition,Out.PerspectiveId,Tick,Host,Snapshot,Error)) return false;
     auto MemoryContext=RuleContext(Out.PerspectiveId,Cause,Tick,Snapshot); MemoryContext.PackageHost=Host;
     FOGIntelligenceContinuityService Continuity(Store); FObject Notes;
     if (!Continuity.Project(*Definition,Out.DefinitionFingerprint,Out.ThreadId,MemoryContext,Notes,Error)) return false;
@@ -1460,7 +1520,7 @@ bool Plan(const FObject& Proposal,const UOGIntelligenceDefinition& D,const FObje
     TArray<FPlanNode>& OrderedPlan,FString& Error)
 {
     OrderedPlan.Reset();
-    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity"),TEXT("authorship"),TEXT("formal_evidence"),TEXT("turn_preference")},Error)) return false;
+    if (!Keys(Proposal,{TEXT("schema"),TEXT("job_id"),TEXT("context_stamp"),TEXT("nodes"),TEXT("reason"),TEXT("uncertainties"),TEXT("continuity"),TEXT("authorship"),TEXT("formal_evidence"),TEXT("turn_preference"),TEXT("personal_intent")},Error)) return false;
     FString Schema;
     if (!Proposal->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-proposal.v1"))
     { Error=TEXT("The intelligence result does not implement the installed NoWorld proposal contract."); return false; }
@@ -2074,6 +2134,7 @@ bool FOGIntelligenceService::RevalidatePrepared(const FOGIntelligencePreparedJob
     if (!Context(D,P.PerspectiveId,Cause,Tick,Current,Error) || !ThreadMemory(Store,State,D.MaximumMemoryJobs,Tick,
         D.Perspective==EOGIntelligencePerspective::WorldAuthor,Cause,Memory,Error)) return false;
     Current->SetObjectField(TEXT("thread_memory"),Memory);
+    if (!OGPersonalAgency::Project(Store,D,P.PerspectiveId,Tick,Host,Current,Error)) return false;
     auto MemoryContext=RuleContext(P.PerspectiveId,Cause,Tick,Current); MemoryContext.PackageHost=Host;
     FOGIntelligenceContinuityService Continuity(Store); FObject Notes;
     if (!Continuity.Project(D,P.DefinitionFingerprint,P.ThreadId,MemoryContext,Notes,Error)) return false;
@@ -2131,6 +2192,10 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
     }
     TArray<FPlanNode> Nodes;
     if (!Plan(Proposal,D,Current,Nodes,Error) || !ValidateFormalDecision(P,Proposal,Current,Nodes,Error)) return false;
+    if (Proposal->HasField(TEXT("personal_intent")) && (Deterministic || !Nodes.IsEmpty() ||
+        Proposal->HasField(TEXT("turn_preference")) || Proposal->HasField(TEXT("formal_evidence")) ||
+        Proposal->HasField(TEXT("authorship"))))
+    { Error=TEXT("A personal intention cannot authorize gameplay or public narrative changes."); return false; }
     if (Proposal->HasField(TEXT("turn_preference")) && (Deterministic || !Nodes.IsEmpty() || Proposal->HasField(TEXT("continuity")) ||
         Proposal->HasField(TEXT("authorship")) || Proposal->HasField(TEXT("formal_evidence"))))
     { Error=TEXT("An advisory Turn selection cannot also execute a plan or create an authorial fact."); return false; }
@@ -2223,7 +2288,8 @@ bool FOGIntelligenceService::Settle(const FOGIntelligencePreparedJob& P,const FO
         if (!Result.OperationalKnowledgeJson.IsEmpty()) State->SetStringField(TEXT("operational_knowledge_json"),Result.OperationalKnowledgeJson); }
     else State->SetStringField(TEXT("fallback_reason"),Result.Error);
     const auto Settlement=Stable(P.JobId.ToString()+TEXT(":settled")); State->SetStringField(TEXT("settlement_receipt_id"),Settlement.ToString());
-    if (!OGGroundedTurnPreference::Bind(Store,P,Current,Proposal,State,Tick,Error)) return false;
+    if (!OGGroundedTurnPreference::Bind(Store,P,Current,Proposal,State,Tick,Error) ||
+        !OGPersonalAgency::Bind(Store,P,Current,Proposal,State,Tick,Error)) return false;
     FObject Thread; if (!Read(Store,P.ThreadId,TEXT("intelligence_thread"),Thread,Error)) return false;
     // A later concurrent cause keeps the thread open until its own goal is evaluated.
     if (Id(Thread,TEXT("last_job_id"))==P.JobId) Thread->SetStringField(TEXT("status"),Goal?TEXT("resolved"):TEXT("open"));

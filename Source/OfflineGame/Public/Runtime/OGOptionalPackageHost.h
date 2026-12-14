@@ -152,7 +152,7 @@ private:
     // Only the guarded public lifecycle operations and their rollback may change mounted residency.
     bool UnmountInternal(const FOGContentId&, FString&);
     bool CollectAffectedPackages(const FOGContentId&,TSet<FOGContentId>&,bool bRequireRegistered,FString&) const;
-    bool RestorePublication(const FOGContentId&,FString&);
+    bool RestorePublication(const FOGContentId&,int64 WorldTick,FString&);
     bool bMutatingResidency = false;
     void RollbackMounts(const TArray<FOGContentId>& NewlyMounted, FString& InOutError);
     void RollbackContent(const TArray<FOGContentId>& NewlyAdmitted,FString& InOutError);

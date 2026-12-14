@@ -45,21 +45,44 @@ bool Personal(const TSharedPtr<FJsonObject>& Node)
 bool FPolicy::Read(const FString& Source,FString& Error)
 {
     using namespace OGMilitaryLogistics;
-    Eligible.Reset(); Preferences.Reset();
+    Eligible.Reset(); Preferences.Reset(); Activity={};
     TSharedPtr<FJsonObject> Root;
     if (!UOGDefinitionLibrary::ValidateUnambiguousJson(Source,Error) || !Parse(Source,Root,Error)) return false;
-    if (!Root->HasField(TEXT("eligible")) && !Root->HasField(TEXT("priorities")))
+    const bool PersonalActivity=Root->HasField(TEXT("activity"));
+    if (!Root->HasField(TEXT("eligible")) && !Root->HasField(TEXT("priorities")) && !PersonalActivity)
     {
         Eligible=Root;
         return FOGStrategicRuleExecution::ValidatePredicate(Source,Error);
     }
     const TSharedPtr<FJsonObject>* Gate=nullptr;
     const TArray<TSharedPtr<FJsonValue>>* Rules=nullptr;
-    if (Root->Values.Num()!=2 || !Root->TryGetObjectField(TEXT("eligible"),Gate) ||
-        !Root->TryGetArrayField(TEXT("priorities"),Rules) || Rules->IsEmpty())
-    { Error=TEXT("Individual decision policy needs one eligibility rule and ordered personal priorities."); return false; }
+    const bool HasPriorities=Root->HasField(TEXT("priorities"));
+    if (Root->Values.Num()!=1+static_cast<int32>(PersonalActivity)+static_cast<int32>(HasPriorities) ||
+        !Root->TryGetObjectField(TEXT("eligible"),Gate) || !Gate || !*Gate ||
+        (!HasPriorities && !PersonalActivity) ||
+        (HasPriorities && (!Root->TryGetArrayField(TEXT("priorities"),Rules) || !Rules || Rules->IsEmpty())))
+    { Error=TEXT("Individual decision policy needs eligibility and explicit personal priorities or activity."); return false; }
     Eligible=*Gate;
     if (!FOGStrategicRuleExecution::ValidatePredicate(Json(Eligible),Error)) return false;
+    if (PersonalActivity)
+    {
+        const TSharedPtr<FJsonObject>* Row=nullptr;
+        const TSharedPtr<FJsonObject>* Awareness=nullptr;
+        FString Psychology,Window;
+        if (!Root->TryGetObjectField(TEXT("activity"),Row) || !Row || !*Row || (*Row)->Values.Num()!=6 ||
+            !(*Row)->TryGetStringField(TEXT("psychology"),Psychology) || !FOGContentId(Psychology).IsValid() ||
+            !(*Row)->TryGetStringField(TEXT("key"),Activity.Key) || Activity.Key.TrimStartAndEnd().IsEmpty() ||
+            !(*Row)->TryGetStringField(TEXT("aim"),Activity.Aim) || Activity.Aim.TrimStartAndEnd().IsEmpty() ||
+            !(*Row)->TryGetStringField(TEXT("approach"),Activity.Approach) || Activity.Approach.TrimStartAndEnd().IsEmpty() ||
+            !(*Row)->TryGetStringField(TEXT("valid_for_ticks"),Window) ||
+            !LexTryParseString(Activity.ValidForTicks,*Window) || Activity.ValidForTicks<=0 || LexToString(Activity.ValidForTicks)!=Window ||
+            !(*Row)->TryGetObjectField(TEXT("consider_when"),Awareness) || !Awareness || !*Awareness ||
+            !FOGStrategicRuleExecution::ValidatePredicate(Json(*Awareness),Error) || !Personal(*Awareness))
+        { if (Error.IsEmpty()) Error=TEXT("A contemplated activity needs an exact psychological source, meaning, personal awareness and a finite time horizon."); return false; }
+        Activity.Psychology=FOGContentId(Psychology);
+        Activity.ConsiderWhen=*Awareness;
+    }
+    if (!Rules) return true;
     for (const auto& Row:*Rules)
     {
         const TSharedPtr<FJsonObject>* When=nullptr;

@@ -119,23 +119,48 @@ bool FOGOptionalPackageHost::ResolveAndVerify(const FOGContentPackageRecord& Rec
     return Callbacks.VerifyArtifact(Record, Container, Error);
 }
 
-// Comparing complete file indexes also prevents unadvertised loose-file and sidecar
-// collisions. FName canonicalizes native package names; file paths are normalized
-// but retained with their actual case for the platform's filesystem.
-static bool HaveConflictingClaims(const FOGOptionalPackageContainer& A,
-    const FOGOptionalPackageContainer& B,FString& Error)
+namespace
 {
-    TSet<FName> Packages;
-    for (const auto& Key:A.ClaimedObjectPackages) Packages.Add(Key);
-    for (const auto& Key:B.ClaimedObjectPackages)
-        if (Packages.Contains(Key))
-        { Error=TEXT("Optional containers claim the same native package: ")+Key.ToString(); return true; }
-    TSet<FString> Files;
-    for (const auto& Path:A.ClaimedFiles) Files.Add(Path.ToLower());
-    for (const auto& Path:B.ClaimedFiles)
-        if (Files.Contains(Path.ToLower()))
-        { Error=TEXT("Optional containers claim the same native file: ")+Path; return true; }
-    return false;
+// Temporary, membership-only index over this request's inspected claims.
+// Borrow the immutable path strings until the first mount, rather than
+// repeatedly copying every file name for each pair of archives. A hash
+// collision is not a claim collision: always compare the complete keys.
+struct FScopedPakClaims
+{
+    struct FFileClaim { const FOGContentId* Owner; const FString* Path; };
+    TMap<FName,const FOGContentId*> Packages;
+    TMultiMap<uint32,FFileClaim> Files;
+
+    bool Check(const FOGContentId& Owner,const FOGOptionalPackageContainer& Container,bool bIndex,FString& Error)
+    {
+        for (const auto& Name:Container.ClaimedObjectPackages)
+        {
+            if (const auto* Existing=Packages.Find(Name))
+            {
+                if (**Existing!=Owner)
+                { Error=TEXT("Optional containers claim the same native package: ")+Name.ToString(); return false; }
+            }
+            else if (bIndex) Packages.Add(Name,&Owner);
+        }
+        for (const auto& Path:Container.ClaimedFiles)
+        {
+            const FString Canonical=Path.ToLower();
+            const uint32 Hash=GetTypeHash(Canonical);
+            bool bPresent=false;
+            for (auto It=Files.CreateConstKeyIterator(Hash);It;++It)
+            {
+                const auto& Other=It.Value();
+                if (Other.Path->ToLower()!=Canonical) continue;
+                if (*Other.Owner!=Owner)
+                { Error=TEXT("Optional containers claim the same native file: ")+Path; return false; }
+                bPresent=true;
+                break;
+            }
+            if (bIndex && !bPresent) Files.Add(Hash,FFileClaim{&Owner,&Path});
+        }
+        return true;
+    }
+};
 }
 
 bool FOGOptionalPackageHost::Acquire(const FOGContentId& Id, FGuid& OutLease, FString& Error, int64 WorldTick)
@@ -195,13 +220,11 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         {
             if (!Container.Filename.IsEmpty() && Existing.Key != Record.PackageId && FPaths::IsSamePath(Existing.Value.Container.Filename, Container.Filename))
             { Error = TEXT("Two package identities cannot own the same mounted container."); return false; }
-            if (Existing.Key!=Record.PackageId && HaveConflictingClaims(Existing.Value.Container,Container,Error)) return false;
         }
         for (const FOGOptionalPackageContainer& Previous : Containers)
         {
             if (!Container.Filename.IsEmpty() && FPaths::IsSamePath(Previous.Filename, Container.Filename))
             { Error = TEXT("Dependency closure assigns one container to multiple package identities."); return false; }
-            if (HaveConflictingClaims(Previous,Container,Error)) return false;
         }
         if (const FMounted* Existing = Mounted.Find(Record.PackageId))
         {
@@ -210,9 +233,7 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
             if (Existing->Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted &&
                 !Callbacks.StillPhysicallyMounted(Record.PackageId,Existing->Container.Filename))
             { Error=TEXT("Verified package mount is no longer present in the engine."); return false; }
-            if (Existing->Record.Version != Record.Version || !Existing->Record.ContentHash.Equals(Record.ContentHash,ESearchCase::CaseSensitive) ||
-                !Existing->Record.ManifestJson.Equals(Record.ManifestJson,ESearchCase::CaseSensitive) ||
-                !Existing->Record.InstallUri.Equals(Record.InstallUri,ESearchCase::CaseSensitive) ||
+            if (!FOGPackageDependencyOrder::SameInstallation(Existing->Record,Record) ||
                 !Existing->Container.VerificationIdentity.Equals(Container.VerificationIdentity,ESearchCase::CaseSensitive) ||
                 !FPaths::IsSamePath(Existing->Container.Filename, Container.Filename) ||
                 Existing->Container.Format != Container.Format ||
@@ -232,6 +253,15 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         }
         Containers.Add(MoveTemp(Container));
     }
+    {
+        FScopedPakClaims Claims;
+        for (int32 I=0;I<Containers.Num();++I)
+            if (!Claims.Check(Ordered[I].PackageId,Containers[I],true,Error)) return false;
+        // Unrelated resident packages do not grant this request any
+        // claims; only check for intersection with the selected closure.
+        for (const auto& Existing:Mounted)
+            if (!Claims.Check(Existing.Key,Existing.Value.Container,false,Error)) return false;
+    }
 #if PLATFORM_ANDROID
     if (Foreground && !Foreground->CanPublish(Error)) return false;
 #endif
@@ -247,7 +277,8 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
     for (int32 Index = 0; Index < Ordered.Num(); ++Index)
     {
         const auto& Record = Ordered[Index];
-        if (!Mounted.Contains(Record.PackageId))
+        const bool bAlreadyMounted=Mounted.Contains(Record.PackageId);
+        if (!bAlreadyMounted)
         {
         const auto& Dependencies=Graph.Edges(Record.PackageId);
         const bool bEmbedded = Containers[Index].Format == FName(TEXT("embedded"));
@@ -263,23 +294,24 @@ bool FOGOptionalPackageHost::AcquireInternal(const FOGContentId& Id,FGuid& OutLe
         { Error = TEXT("Engine rejected optional pak mount."); return Rollback(); }
         FMounted Entry;
         Entry.Record = Record;
-        Entry.Container = Containers[Index];
+        Entry.Container = MoveTemp(Containers[Index]);
         for (const auto& Dependency : Dependencies) Entry.Dependencies.Add(Dependency.DependencyPackageId,Dependency.MinimumVersion);
         Mounted.Add(Record.PackageId, MoveTemp(Entry));
         MountSequence.Add(Record.PackageId);
         NewlyMounted.Add(Record.PackageId);
         }
         auto& Entry=Mounted.FindChecked(Record.PackageId);
+        const auto& Admission=bAlreadyMounted?Containers[Index]:Entry.Container;
         if (Entry.Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted &&
             !Callbacks.StillPhysicallyMounted(Record.PackageId,Entry.Container.Filename))
         { Error=TEXT("The engine did not retain the exact newly mounted package."); return Rollback(); }
-        if (!Entry.bContentAdmitted && Callbacks.AdmitContent && Containers[Index].Format!=FName(TEXT("embedded")))
+        if (!Entry.bContentAdmitted && Callbacks.AdmitContent && Admission.Format!=FName(TEXT("embedded")))
         {
             if (!Callbacks.WithdrawContent)
             { Error=TEXT("Optional content publication requires a withdrawal callback."); return Rollback(); }
             TArray<FOGContentId> Allowed;
             if (!StillCurrent() || !Graph.ProvidersFor(Record.PackageId,Allowed,Error)) return Rollback();
-            if (!Callbacks.AdmitContent(Record,Containers[Index],Allowed,Error)) return Rollback();
+            if (!Callbacks.AdmitContent(Record,Admission,Allowed,Error)) return Rollback();
             Entry.bContentAdmitted=true;
             NewlyAdmitted.Add(Record.PackageId);
         }
@@ -360,9 +392,7 @@ bool FOGOptionalPackageHost::AcquirePublishedConsumerInternal(const FOGContentId
     for (const auto& Record:Ordered)
     {
         const auto* Existing=Mounted.Find(Record.PackageId);
-        if (!Existing || !Record.bActivated ||
-            Existing->Record.Version!=Record.Version || !Existing->Record.ContentHash.Equals(Record.ContentHash,ESearchCase::CaseSensitive) ||
-            !Existing->Record.ManifestJson.Equals(Record.ManifestJson,ESearchCase::CaseSensitive) || !Existing->Record.InstallUri.Equals(Record.InstallUri,ESearchCase::CaseSensitive) ||
+        if (!Existing || !Record.bActivated || !FOGPackageDependencyOrder::SameInstallation(Existing->Record,Record) ||
             (Existing->Container.Format!=TEXT("embedded") && !Existing->bContentAdmitted))
         { Error=TEXT("Published consumer does not have the exact active verified snapshot."); return false; }
         if (Existing->Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted &&
@@ -530,60 +560,79 @@ bool FOGOptionalPackageHost::CollectAffectedPackages(const FOGContentId& Id,
     return true;
 }
 
-bool FOGOptionalPackageHost::RestorePublication(const FOGContentId& Id,FString& Error)
+bool FOGOptionalPackageHost::RestorePublication(const FOGContentId& Id,int64 WorldTick,FString& Error)
 {
     auto* Entry=Mounted.Find(Id);
-    if (!Entry || Entry->bContentAdmitted) return Entry!=nullptr;
-    if (!Callbacks.AdmitContent)
-    { Error=TEXT("Missing optional registry restoration authority."); return false; }
-    const auto CanRestore=[&](const FOGContentId& PackageId,const FMounted& Resident)
+    if (!Entry) { Error=TEXT("The withdrawn native package disappeared."); return false; }
+    if (Entry->bContentAdmitted) return true;
+    if (!Callbacks.AdmitContent || !Callbacks.WithdrawContent || !Callbacks.ResolveContainer)
+    { Error=TEXT("Missing reversible optional registry restoration authority."); return false; }
+    FOGCanonicalReadStamp Before;
+    if (!Store.TryGetCanonicalReadStamp(Before))
+    { Error=TEXT("Registry restoration requires a confirmed committed canonical package snapshot."); return false; }
+    FOGPackageDependencyOrder Graph;
+    TArray<FOGContentId> Allowed;
+    if (!Graph.Read(Store,&Id,FOGPackageDependencyOrder::EPolicy::ActivePrerequisites,Error) ||
+        !Graph.ProvidersFor(Id,Allowed,Error)) return false;
+    if (WorldTick<0 && ReadCanonicalWorldTick) WorldTick=ReadCanonicalWorldTick();
+    FOGPackageManagerService Intent(Store);
+    // A failed withdrawal cannot publish over a changed receipt, grant an
+    // unrelated sibling, or promote a dependency which failed restoration.
+    // Use the same dependency-first order as the original admission.
+    const auto CanRestore=[&]()
     {
-        bool Found=false;
-        FOGContentPackageRecord Current;
-        if (!Store.TryReadContentPackageRecord(PackageId,Found,Current,Error)) return false;
-        if (!Found || !Current.bActivated || !Current.bInstalled || !Current.bValidated ||
-            Current.DownloadState!=FName(TEXT("installed")) || Current.Version!=Resident.Record.Version ||
-            !Current.ContentHash.Equals(Resident.Record.ContentHash,ESearchCase::CaseSensitive) ||
-            !Current.ManifestJson.Equals(Resident.Record.ManifestJson,ESearchCase::CaseSensitive) ||
-            !Current.InstallUri.Equals(Resident.Record.InstallUri,ESearchCase::CaseSensitive))
-        { Error=TEXT("Cannot restore publication over a different or inactive canonical package."); return false; }
-        if (Resident.Container.Format!=TEXT("embedded") && Callbacks.StillPhysicallyMounted &&
-            !Callbacks.StillPhysicallyMounted(PackageId,Resident.Container.Filename))
-        { Error=TEXT("Cannot restore publication without its exact native mount."); return false; }
-        TArray<FOGPackageDependencyRecord> Edges;
-        if (!Store.ListPackageDependencies(PackageId,Edges,Error)) return false;
-        if (Edges.Num()!=Resident.Dependencies.Num())
-        { Error=TEXT("Cannot restore publication across a changed package dependency graph."); return false; }
-        for (const auto& Edge:Edges)
+        for (const auto& Current:Graph.Records())
         {
-            const auto* Minimum=Resident.Dependencies.Find(Edge.DependencyPackageId);
-            if (!Minimum || *Minimum!=Edge.MinimumVersion)
-            { Error=TEXT("Cannot restore publication across changed package dependency requirements."); return false; }
+            const auto* Resident=Mounted.Find(Current.PackageId);
+            if (!Resident || !Current.bActivated ||
+                !FOGPackageDependencyOrder::SameInstallation(Current,Resident->Record))
+            { Error=TEXT("Cannot restore a different or inactive canonical installation."); return false; }
+            const auto& Edges=Graph.Edges(Current.PackageId);
+            if (Edges.Num()!=Resident->Dependencies.Num())
+            { Error=TEXT("Cannot restore publication across a changed dependency graph."); return false; }
+            for (const auto& Edge:Edges)
+            {
+                const int32* Minimum=Resident->Dependencies.Find(Edge.DependencyPackageId);
+                if (!Minimum || *Minimum!=Edge.MinimumVersion)
+                { Error=TEXT("Cannot restore changed package dependency requirements."); return false; }
+            }
+            bool Suppressed=false;
+            int64 DecisionTick=-1;
+            if (!Intent.ReadUserActivationCutoff(Current.PackageId,Suppressed,DecisionTick,Error)) return false;
+            if (Suppressed)
+            { Error=TEXT("A user-disabled dependency cannot be restored implicitly."); return false; }
+            const auto& Existing=Resident->Container;
+            if (Existing.Format==TEXT("embedded")) continue;
+            if ((Current.PackageId!=Id && !Resident->bContentAdmitted) ||
+                (RequiresProductionMountEvidence() && !Callbacks.StillPhysicallyMounted) ||
+                (Callbacks.StillPhysicallyMounted && !Callbacks.StillPhysicallyMounted(Current.PackageId,Existing.Filename)))
+            { Error=TEXT("Cannot restore publication without the exact resident dependency set."); return false; }
+            FOGOptionalPackageContainer Approved;
+            if (!Callbacks.ResolveContainer(Current,Approved,Error) ||
+                !Approved.VerificationIdentity.Equals(Existing.VerificationIdentity,ESearchCase::CaseSensitive) ||
+                !FPaths::IsSamePath(Approved.Filename,Existing.Filename) ||
+                Approved.Format!=Existing.Format || Approved.MountOrder!=Existing.MountOrder ||
+                Approved.DirectorFirstReleaseContentId!=Existing.DirectorFirstReleaseContentId ||
+                Approved.bRequireBaseClosure!=Existing.bRequireBaseClosure ||
+                !Approved.CookedRegistryFile.Equals(Existing.CookedRegistryFile,ESearchCase::CaseSensitive) ||
+                !Approved.CookedRegistrySha256.Equals(Existing.CookedRegistrySha256,ESearchCase::CaseSensitive) ||
+                !Approved.BaseRegistrySha256.Equals(Existing.BaseRegistrySha256,ESearchCase::CaseSensitive))
+            { if (Error.IsEmpty()) Error=TEXT("The retained installation receipt changed during withdrawal."); return false; }
+            if (!FOGWorldRegionManifest::HasCommittedFirstRelease(
+                    Store,Existing.DirectorFirstReleaseContentId,WorldTick,Error)) return false;
         }
+        FOGCanonicalReadStamp Now;
+        if (!Store.TryGetCanonicalReadStamp(Now) || Now!=Before)
+        { Error=TEXT("The canonical package snapshot changed during registry restoration."); return false; }
         return true;
     };
-    if (Store.IsWriteTransactionActive())
-    { Error=TEXT("Registry restoration requires a confirmed committed canonical package snapshot."); return false; }
-    if (!CanRestore(Id,*Entry)) return false;
-    TSet<FOGContentId> Seen;
-    TArray<FOGContentId> Pending,Allowed;
-    for (const auto& Edge:Entry->Dependencies) Pending.Add(Edge.Key);
-    while (!Pending.IsEmpty())
-    {
-        const auto Current=Pending.Pop();
-        if (Current==Id) { Error=TEXT("Resident dependency cycle during publication restoration."); return false; }
-        if (Seen.Contains(Current)) continue;
-        Seen.Add(Current); Allowed.Add(Current);
-        const auto* Dep=Mounted.Find(Current);
-        if (!Dep) { Error=TEXT("A resident dependency vanished during publication restoration."); return false; }
-        if (Dep->Container.Format!=TEXT("embedded") && !Dep->bContentAdmitted)
-        { Error=TEXT("A required native dependency could not restore its publication."); return false; }
-        if (!CanRestore(Current,*Dep)) return false;
-        for (const auto& Edge:Dep->Dependencies) Pending.Add(Edge.Key);
-    }
-    if (!Callbacks.AdmitContent(Entry->Record,Entry->Container,Allowed,Error)) return false;
+    if (!CanRestore() || !Callbacks.AdmitContent(Entry->Record,Entry->Container,Allowed,Error)) return false;
     Entry->bContentAdmitted=true;
-    return true;
+    if (CanRestore()) return true;
+    FString Failure;
+    if (Callbacks.WithdrawContent(Id,Failure)) Entry->bContentAdmitted=false;
+    else Error+=TEXT(" Could not withdraw the changed native publication: ")+Failure;
+    return false;
 }
 
 bool FOGOptionalPackageHost::Deactivate(const FOGContentId& Id,FString& Error)
@@ -627,7 +676,7 @@ bool FOGOptionalPackageHost::DeactivateInternal(const FOGContentId& Id,FString& 
         for (int32 I=Withdrawn.Num()-1;I>=0;--I)
         {
             Failure.Reset();
-            if (!RestorePublication(Withdrawn[I],Failure)) Error+=TEXT(" Registry restoration failed: ")+Failure;
+            if (!RestorePublication(Withdrawn[I],WorldTick,Failure)) Error+=TEXT(" Registry restoration failed: ")+Failure;
         }
         return false;
     };

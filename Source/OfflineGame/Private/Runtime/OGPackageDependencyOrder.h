@@ -18,6 +18,9 @@ public:
         ActivePrerequisites   // Embedded activation: every dependency must also be active.
     };
     bool Read(IOGWorldStore& Store,const FOGContentId* Root,EPolicy Policy,FString& Error);
+    /** Exact installation fields. The active bit is checked separately:
+     * the mounted pre-commit snapshot need not yet have been active. */
+    static bool SameInstallation(const FOGContentPackageRecord& A,const FOGContentPackageRecord& B);
     const TArray<FOGContentPackageRecord>& Records() const { return Ordered; }
     const TArray<FOGPackageDependencyRecord>& Edges(const FOGContentId& Id) const { return Direct.FindChecked(Id); }
     bool ProvidersFor(const FOGContentId& Id,TArray<FOGContentId>& Allowed,FString& Error) const;

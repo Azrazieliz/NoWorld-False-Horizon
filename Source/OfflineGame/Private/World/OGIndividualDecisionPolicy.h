@@ -1,6 +1,7 @@
 #pragma once
 
 #include "World/OGStrategicRuleExecution.h"
+#include "Content/OGContentId.h"
 
 namespace OGIndividualDecision
 {
@@ -15,6 +16,16 @@ struct FPolicy
         int32 Priority=0;
     };
 
+    // Author-approved descriptions of what the individual can consider.
+    // These are not a projection of success, target state, costs or effects.
+    struct FActivity
+    {
+        FOGContentId Psychology;
+        FString Key,Aim,Approach;
+        TSharedPtr<FJsonObject> ConsiderWhen;
+        int64 ValidForTicks=0;
+    };
+    FActivity Activity;
     TSharedPtr<FJsonObject> Eligible;
     TArray<FPreference> Preferences;
     bool Read(const FString& Source,FString& Error);

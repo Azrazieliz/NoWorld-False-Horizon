@@ -35,14 +35,7 @@ bool IsExternalInstallation(const FOGContentPackageRecord& Record)
 
 bool MatchesStorageSource(const FOGContentPackageRecord& A,const FOGContentPackageRecord& B)
 {
-    return A.PackageId==B.PackageId && A.Version==B.Version &&
-        A.ContentHash.Equals(B.ContentHash,ESearchCase::CaseSensitive) &&
-        A.ManifestJson.Equals(B.ManifestJson,ESearchCase::CaseSensitive) &&
-        A.InstallUri.Equals(B.InstallUri,ESearchCase::CaseSensitive) &&
-        A.CompatibilityJson.Equals(B.CompatibilityJson,ESearchCase::CaseSensitive) &&
-        A.Category==B.Category && A.StorageClass==B.StorageClass && A.SealedState==B.SealedState &&
-        A.DownloadState==B.DownloadState && A.bInstalled==B.bInstalled &&
-        A.bValidated==B.bValidated && A.bActivated==B.bActivated;
+    return A.bActivated==B.bActivated && FOGPackageDependencyOrder::SameInstallation(A,B);
 }
 
 bool MayInvalidateActivation(const FOGContentPackageRecord& Record,bool bNativeWithdrawal,FString& Error)
