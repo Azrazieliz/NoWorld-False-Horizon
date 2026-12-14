@@ -68,6 +68,9 @@ public:
         int64 WorldTick,FString& OutError);
     bool AdvanceShipment(const FOGEntityId& ShipmentId,int64 WorldTick,bool bOffline,
         int64& OutNextDueWorldTick,FString& OutOutcomeJson,FString& OutError);
+    /** Reconsider only existing endpoint waits. No arrival or custody
+     * mutation is authorized by the restoration receipt itself. */
+    bool ObserveRestoredEndpoint(const FOGEntityId& Site,const FOGEntityId& Receipt,int64 WorldTick,FString& OutError);
     bool RefreshShipmentDeadline(const FOGEntityId& ShipmentId,int64 WorldTick,FString& OutError);
     bool DescribeShipmentConsequences(const FOGEntityId& ShipmentId,int64 WorldTick,bool bOffline,
         TSharedPtr<FJsonObject>& Out,FString& OutError);

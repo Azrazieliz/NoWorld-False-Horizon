@@ -344,6 +344,13 @@ public:
     virtual bool ListDispatchReservationIdsPage(const FOGEntityId& After,int32 Limit,
         TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
     { Out.Reset(); Next={}; Error=TEXT("This World store cannot list Dispatch reservations."); return false; }
+    /** Internal dependency discovery, not shipment history or custody proof.
+     * Scope is a route and/or a provider, OR one waiting endpoint. Active
+     * reservations and waits have distinct statuses. Rejoin before use. */
+    virtual bool ListShipmentDependencyIdsPage(const FOGEntityId& Route,const FOGEntityId& Provider,
+        const FOGEntityId& Site,bool bWaiting,const FOGEntityId& After,int32 Limit,
+        TArray<FOGEntityId>& Out,FOGEntityId& Next,FString& Error) const
+    { Out.Reset(); Next={}; Error=TEXT("This World store cannot discover shipment dependencies."); return false; }
     virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
         const FOGDispatchWriteAuthority* Authority = nullptr) = 0;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const = 0;

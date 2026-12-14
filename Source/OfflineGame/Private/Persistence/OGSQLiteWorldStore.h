@@ -227,6 +227,8 @@ public:
     virtual bool ListDispatchIds(const FOGEntityId&,bool,TArray<FOGEntityId>&,FString&) const override;
     virtual bool ListDispatchReservationIdsPage(const FOGEntityId&,int32,
         TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
+    virtual bool ListShipmentDependencyIdsPage(const FOGEntityId&,const FOGEntityId&,const FOGEntityId&,bool,
+        const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString&) const override;
     virtual bool UpsertDispatch(const FOGDispatchRecord&, int64, FString&,
         const FOGDispatchWriteAuthority* Authority = nullptr) override;
     virtual bool TryReadDispatch(const FOGEntityId&, bool&, FOGDispatchRecord&, FString&) const override;
@@ -455,6 +457,7 @@ private:
         FOGWorldEvent& OutEvent, FString& OutError) const;
     bool TryReadDataVersion(int64& OutVersion) const;
     bool OwnsOpenedWorldFile(FString& OutError) const;
+    bool EnsureShipmentDependencyIndexes(FString& Error) const;
     bool OpenInternal(const FString& AbsoluteDatabasePath, bool bAllowCreate, FString& OutError,bool ReadOnly=false);
     // 0: imported unknown origin, 1: automatically derived root, 2: independent authored association.
     bool ReadLocationTerritoryCoverageOrigin(const FOGLocationTerritoryRecord&, bool&, int32&, TOptional<int64>&, FString&) const;

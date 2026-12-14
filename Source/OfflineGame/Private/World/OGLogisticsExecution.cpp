@@ -380,7 +380,7 @@ bool ReserveCapacity(IOGWorldStore& Store,const FOGLogisticsRouteRecord& Route,c
     {
         TArray<FOGEntityId> Shipments; FOGEntityId Next;
         // A storage work page is not a carrying or gameplay capacity limit.
-        if (!Store.ListEntityIdsByKindPage(TEXT("logistics_shipment"),After,128,Shipments,Next,Error)) return false;
+        if (!Store.ListShipmentDependencyIdsPage(Route.RouteId,Provider,{},false,After,128,Shipments,Next,Error)) return false;
         for (const auto& Id:Shipments)
         {
         if (Id==Shipment) continue;
@@ -508,6 +508,23 @@ bool EnterLeg(IOGWorldStore& Store,const FOGEntityId& Shipment,const TSharedPtr<
     State->SetBoolField(TEXT("causally_locked"),false);
     return true;
 }
+bool ReconsiderShipmentWait(IOGWorldStore& Store,const FOGEntityId& Shipment,
+    const TSharedPtr<FJsonObject>& State,int64 Created,const TCHAR* WakeKey,const FOGEntityId& Receipt,
+    int64 At,FString& Error)
+{
+    int64 Updated=0,Due=-1,Sequence=0;
+    if (!Tick(State,TEXT("updated_tick"),Updated,Error) ||
+        !Tick(State,TEXT("next_due_tick"),Due,Error) || !Tick(State,TEXT("sequence"),Sequence,Error)) return false;
+    if (Updated>At || (Due>=0 && Due<=At) || Id(State,WakeKey)==Receipt) return true;
+    if (Sequence==MAX_int64) { Error=TEXT("Transport dependency cannot represent another phase."); return false; }
+    State->SetStringField(TEXT("timer_kind"),TEXT("wait"));
+    PutTick(State,TEXT("wait_start_tick"),At); PutTick(State,TEXT("wait_duration_ticks"),0);
+    State->SetBoolField(TEXT("wait_local_duration"),false);
+    PutTick(State,TEXT("next_due_tick"),At); PutTick(State,TEXT("sequence"),Sequence+1);
+    Put(State,WakeKey,Receipt);
+    return Write(Store,Shipment,TEXT("logistics_shipment"),State,Created,At,Error);
+}
+
 // A release is observed inside the same canonical transaction as the
 // journey's resolution. It only schedules another existing wait; EnterLeg
 // must re-evaluate all actual provider, geometry, stock and reservation facts.
@@ -520,7 +537,8 @@ bool WakeCapacityWaiters(IOGWorldStore& Store,const FOGEntityId& ReleasingShipme
     for (;;)
     {
         TArray<FOGEntityId> Shipments; FOGEntityId Next;
-        if (!Store.ListEntityIdsByKindPage(TEXT("logistics_shipment"),After,128,Shipments,Next,Error)) return false;
+        if (!Store.ListShipmentDependencyIdsPage(RouteReleased?RouteId:FOGEntityId(),
+            ProviderReleased?Provider:FOGEntityId(),{},true,After,128,Shipments,Next,Error)) return false;
         for (const auto& Shipment:Shipments)
         {
             if (Shipment==ReleasingShipment) continue;
@@ -543,17 +561,7 @@ bool WakeCapacityWaiters(IOGWorldStore& Store,const FOGEntityId& ReleasingShipme
             if (!ResolveTransport(Route,Definition,Unavailable)) continue;
             if (!Definition->Plan.bWakeOnCapacityRelease ||
                 (!SameRoute && Definition->Plan.CapacityPoolId.ToString()!=Pool)) continue;
-            int64 Updated=0,Due=-1,Sequence=0;
-            if (!Tick(State,TEXT("updated_tick"),Updated,Error) ||
-                !Tick(State,TEXT("next_due_tick"),Due,Error) || !Tick(State,TEXT("sequence"),Sequence,Error)) return false;
-            if (Updated>At || (Due>=0 && Due<=At) || Id(State,TEXT("capacity_wake_receipt_id"))==Receipt) continue;
-            if (Sequence==MAX_int64) { Error=TEXT("Transport capacity notification cannot represent another phase."); return false; }
-            State->SetStringField(TEXT("timer_kind"),TEXT("wait"));
-            PutTick(State,TEXT("wait_start_tick"),At); PutTick(State,TEXT("wait_duration_ticks"),0);
-            State->SetBoolField(TEXT("wait_local_duration"),false);
-            PutTick(State,TEXT("next_due_tick"),At); PutTick(State,TEXT("sequence"),Sequence+1);
-            Put(State,TEXT("capacity_wake_receipt_id"),Receipt);
-            if (!Write(Store,Shipment,TEXT("logistics_shipment"),State,Created,At,Error)) return false;
+            if (!ReconsiderShipmentWait(Store,Shipment,State,Created,TEXT("capacity_wake_receipt_id"),Receipt,At,Error)) return false;
         }
         if (!Next.IsValid()) break;
         if (Next==After || Shipments.IsEmpty()) { Error=TEXT("Shipment dependency paging did not progress."); return false; }
@@ -695,6 +703,44 @@ bool SelectTransportOutcome(IOGWorldStore& Store,const TSharedPtr<FJsonObject>& 
     }
     return true;
 }
+}
+
+bool FOGCivilizationLogisticsService::ObserveRestoredEndpoint(const FOGEntityId& Site,
+    const FOGEntityId& Receipt,int64 At,FString& Error)
+{
+    FOGWorldSiteGround Ground;
+    if (!Store.IsWriteTransactionActive() || !Receipt.IsValid() ||
+        !FOGWorldSurfaceService::ReadSupportAt(Store,Site,At,Ground,Error) ||
+        Ground.Receipt!=Receipt || Ground.SupportEpoch!=Receipt || Ground.WorldTick!=At || !Ground.CanRealize())
+    { if (Error.IsEmpty()) Error=TEXT("Transport needs the actual restoration in its current World transaction."); return false; }
+    FOGEntityId After;
+    for (;;)
+    {
+        TArray<FOGEntityId> Shipments; FOGEntityId Next;
+        if (!Store.ListShipmentDependencyIdsPage({},{},Site,true,After,128,Shipments,Next,Error)) return false;
+        for (const auto& Shipment:Shipments)
+        {
+            TSharedPtr<FJsonObject> State; int64 Created=0;
+            if (!Read(Store,Shipment,TEXT("logistics_shipment"),State,Created,Error)) return false;
+            const auto Status=State->GetStringField(TEXT("status"));
+            FString WaitCause;
+            if ((Status!=TEXT("awaiting_route") && Status!=TEXT("awaiting_outcome")) ||
+                !State->TryGetStringField(TEXT("waiting_cause"),WaitCause) || WaitCause!=TEXT("ground")) continue;
+            const auto Origin=Id(State,TEXT("location_id"));
+            const auto Destination=Id(State,TEXT("leg_destination_id"));
+            if (Origin!=Site && Destination!=Site) continue;
+            bool Found=false; FOGLogisticsRouteRecord Route;
+            if (!Store.TryReadLogisticsRoute(Id(State,TEXT("current_route_id")),Found,Route,Error)) return false;
+            if (!Found || Route.OriginLocationId!=Origin || Route.DestinationLocationId!=Destination ||
+                !Id(State,TEXT("provider_id")).IsValid() || !Id(State,TEXT("owner_id")).IsValid()) continue;
+            // Keep the reservation for a departed leg. An inbound wait must
+            // re-evaluate the retained outcome; never re-charge departure.
+            if (!ReconsiderShipmentWait(Store,Shipment,State,Created,TEXT("ground_wake_receipt_id"),Receipt,At,Error)) return false;
+        }
+        if (!Next.IsValid()) return true;
+        if (Next==After || Shipments.IsEmpty()) { Error=TEXT("Restored endpoint discovery did not progress."); return false; }
+        After=Next;
+    }
 }
 
 bool FOGCivilizationLogisticsService::SaveAuthoredLogisticsRoute(const FOGLogisticsRouteRecord& Route,
@@ -1004,6 +1050,10 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     if (!Selected)
     {
         State->SetStringField(TEXT("status"),TEXT("awaiting_outcome"));
+        bool Origin=true,Destination=true;
+        Context.Facts->TryGetBoolField(TEXT("origin_supported"),Origin);
+        Context.Facts->TryGetBoolField(TEXT("destination_supported"),Destination);
+        State->SetStringField(TEXT("waiting_cause"),!Origin || !Destination?TEXT("ground"):TEXT("conditions"));
         State->SetStringField(TEXT("timer_kind"),TEXT("wait")); PutTick(State,TEXT("wait_start_tick"),WorldTick);
         PutTick(State,TEXT("wait_duration_ticks"),Plan.AvailabilityRetryTicks); State->SetBoolField(TEXT("wait_local_duration"),Plan.bLocalDuration);
         State->SetStringField(TEXT("waiting_reason"),TEXT("No authored transport outcome matches the actual route, capacity and interception state."));
@@ -1020,6 +1070,7 @@ bool FOGCivilizationLogisticsService::AdvanceShipment(const FOGEntityId& Shipmen
     }
     TArray<FOGProjectResourceCost> Cargo;
     if (!ReadCargo(State,Cargo,Error)) return false;
+    State->RemoveField(TEXT("waiting_cause")); State->RemoveField(TEXT("waiting_reason"));
     auto Payload=MakeShared<FJsonObject>(); Put(Payload,TEXT("shipment_id"),ShipmentId); Put(Payload,TEXT("route_id"),Route.RouteId);
     PutTick(Payload,TEXT("sequence"),Sequence); Payload->SetStringField(TEXT("outcome"),Selected->Outcome.ToString());
     Payload->SetBoolField(TEXT("offline"),bOffline); PutCargo(Payload,Cargo);

@@ -1,5 +1,6 @@
 #include "World/OGWorldSurface.h"
 #include "World/OGWorldConstruction.h"
+#include "World/OGCivilizationLogisticsService.h"
 #include "OGSovereigntyJson.h"
 
 using namespace OGSovereigntyJson;
@@ -273,7 +274,9 @@ bool WriteGround(IOGWorldStore& Store,const FOGWorldConstructionSnapshot& Constr
     return Store.UpsertLocation(Location,Tick,Error) &&
         Save(Store,GroundId(Construction.Request.RequestId,Node.LocationId),TEXT("constructed_site_ground"),Tick,State,Error) &&
         Emit(Store,Receipt,TEXT("world.site_ground_changed"),Node.LocationId,Tick,State,
-            {Cause,Surface,Construction.Request.RequestId,Node.ParentLocationId},Error);
+            {Cause,Surface,Construction.Request.RequestId,Node.ParentLocationId},Error) &&
+        (Before.CanRealize() || !After.CanRealize() ||
+            FOGCivilizationLogisticsService(Store).ObserveRestoredEndpoint(Node.LocationId,Receipt,Tick,Error));
 }
 
 // One walk of this construction's parent-first publication, not all World
