@@ -307,6 +307,10 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
             if (Role.Role.IsNone() || Roles.Contains(Role.Role) || Role.Operation.IsEmpty() || Role.Interface.IsEmpty() ||
                 !KnowledgeSources.ContainsByPredicate([&](const auto& S){return S.Namespace==Role.Namespace && S.Revision==Role.Revision;}))
             { Error=TEXT("An operative competence requires a distinct role and an exact retained external source/export contract."); return false; }
+            if (OperativeRoles.ContainsByPredicate([&](const auto& Other)
+                { return Other.Role!=Role.Role && Other.Namespace==Role.Namespace && Other.Revision==Role.Revision &&
+                    Other.Operation==Role.Operation; }))
+            { Error=TEXT("Independent operative roles cannot attest their own result through the same retained export."); return false; }
             Roles.Add(Role.Role);
         }
     }

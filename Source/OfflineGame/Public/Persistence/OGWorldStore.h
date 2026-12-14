@@ -590,6 +590,21 @@ public:
     virtual bool AppendWorldEvent(const FOGWorldEvent&, FString&) = 0;
     virtual bool TryReadWorldEvent(
         const FOGEntityId&, bool&, FOGWorldEvent&, FString&) const = 0;
+    /** Exact ledger identity only. Not a substitute for payload, related-party,
+     * knowledge or outcome proof. A construction receipt can contain an atlas. */
+    virtual bool TryReadWorldEventIdentity(const FOGEntityId& Id,bool& Found,FName& Type,
+        FOGEntityId& Primary,int64& Tick,FString& Error) const
+    {
+        Found=false; Type=NAME_None; Primary={}; Tick=-1;
+        FOGWorldEvent Event;
+        if (!TryReadWorldEvent(Id,Found,Event,Error)) return false;
+        if (Found)
+        {
+            if (Event.EventId!=Id) { Error=TEXT("Event identity mismatch."); return false; }
+            Type=Event.EventType; Primary=Event.PrimaryEntity; Tick=Event.WorldTick;
+        }
+        return true;
+    }
     virtual bool ListWorldEvents(
         const FOGEntityId&, FName, bool, int32,
         TArray<FOGWorldEvent>&, FString&) const = 0;

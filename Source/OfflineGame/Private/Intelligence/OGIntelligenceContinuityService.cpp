@@ -1,5 +1,6 @@
 #include "Intelligence/OGIntelligenceContinuityService.h"
 #include "Intelligence/OGIntelligenceService.h"
+#include "Intelligence/OGIntelligenceOutcomeFeedback.h"
 #include "Dom/JsonObject.h"
 #include "Misc/SecureHash.h"
 #include "Serialization/JsonSerializer.h"
@@ -22,15 +23,38 @@ bool Token(const FString& Text)
     for (TCHAR C:Text) if (!FChar::IsAlnum(C) && C!='_' && C!='-' && C!='.') return false;
     return true;
 }
-bool Read(IOGWorldStore& Store,const FOGEntityId& Id,FObject& Out,bool& Found,FString& Error,int64* Updated=nullptr)
+bool Read(IOGWorldStore& Store,const FOGEntityId& Entity,FObject& Out,bool& Found,FString& Error,
+    int64* Updated=nullptr,bool bVerify=true)
 {
-    FName Kind; FString Text; int64 Tick=0;
-    if (!Store.TryReadEntity(Id,Found,Kind,Text,Tick,Error)) return false;
-    if (Updated) *Updated=Tick;
+    FName Kind; FString Text; int64 EntityRevision=0;
+    if (!Store.TryReadEntity(Entity,Found,Kind,Text,EntityRevision,Error)) return false;
+    if (Updated) *Updated=0;
     if (!Found) { Out=MakeShared<FJsonObject>(); return true; }
     if (Kind!=TEXT("intelligence_continuity") || !UOGDefinitionLibrary::ValidateUnambiguousJson(Text,Error) ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),Out) || !Out)
     { if (Error.IsEmpty()) Error=TEXT("The intelligence continuity record lost its canonical identity."); return false; }
+    // The entity revision is an incrementing counter, not a World tick.
+    FString UpdatedTick; int64 Tick=0;
+    if (!Out->TryGetStringField(TEXT("updated_tick"),UpdatedTick) || !LexTryParseString(Tick,*UpdatedTick) ||
+        Tick<0 || UpdatedTick!=LexToString(Tick))
+    { Error=TEXT("Private continuity requires an exact retained update tick."); return false; }
+    if (Updated) *Updated=Tick;
+    if (!bVerify) return true;
+    const auto Thread=Id(Out,TEXT("thread_id")),Actor=Id(Out,TEXT("perspective_id"));
+    const auto Revision=Id(Out,TEXT("revision_id")),Job=Id(Out,TEXT("source_job_id"));
+    bool Truth=true,Disclosure=true,Exists=false; FString Schema,Key;
+    FOGWorldEvent Receipt;
+    if (!Thread.IsValid() || !Actor.IsValid() || !Revision.IsValid() || !Job.IsValid() ||
+        !Out->TryGetStringField(TEXT("schema"),Schema) || Schema!=TEXT("noworld.intelligence-continuity-note.v1") ||
+        !Out->TryGetStringField(TEXT("key"),Key) || !Token(Key) || NoteId(Thread,Key)!=Entity ||
+        !Out->TryGetBoolField(TEXT("canonical_truth"),Truth) || Truth ||
+        !Out->TryGetBoolField(TEXT("player_disclosure"),Disclosure) || Disclosure ||
+        !Store.TryReadWorldEvent(Revision,Exists,Receipt,Error) || !Exists ||
+        Receipt.EventType!=TEXT("intelligence.continuity_revised") || Receipt.PrimaryEntity!=Actor ||
+        Receipt.WorldTick!=Tick || Receipt.bChronicleEligible || !Receipt.RelatedEntities.Contains(Thread) ||
+        !Receipt.RelatedEntities.Contains(Entity) || !Receipt.RelatedEntities.Contains(Job) ||
+        Receipt.PayloadJson!=Text)
+    { if (Error.IsEmpty()) Error=TEXT("The private interpretation no longer matches its immutable revision receipt."); return false; }
     return true;
 }
 bool Keys(const FObject& Object,const TSet<FString>& Allowed,FString& Error)
@@ -66,26 +90,60 @@ FOGStrategicRuleContext NoteContext(const FOGStrategicRuleContext& Base,const FO
     Result.Bindings.Add(TEXT("subject"),Result.SubjectId); Result.Bindings.Add(TEXT("target"),Result.TargetId);
     Result.Evidence=MakeShared<FJsonObject>(); return Result;
 }
+#include "OGIntelligenceCausalCourse.inl"
 }
 
 bool FOGIntelligenceContinuityService::Project(const UOGIntelligenceDefinition& Definition,const FString& SourceFingerprint,
     const FOGEntityId& Thread,const FOGStrategicRuleContext& Context,FObject& Out,FString& Error) const
 {
-    Out=MakeShared<FJsonObject>(); TArray<FOGEntityId> Ids;
-    if (!Store.ListEntityIdsByKind(TEXT("intelligence_continuity"),Ids,Error)) return false;
-    struct FRow { FOGEntityId Id; FObject State; int64 Tick=0; };
-    TArray<FRow> Rows;
-    for (const auto& Entity:Ids)
+    Out=MakeShared<FJsonObject>();
+    if (!Thread.IsValid() || !Context.ActorId.IsValid() || Definition.MaximumContinuityEntries<=0)
+    { Error=TEXT("The private projection requires its actual thread, perspective and positive working allowance."); return false; }
+    // Page the persistent keys, retaining only this thread's highest-priority
+    // addresses. Reopen and verify full receipt contents only for those in view.
+    struct FRow { FOGEntityId Id; int64 Tick=0; bool bActiveCourse=false; };
+    const auto Older=[](const FRow& A,const FRow& B)
     {
-        FRow Row; Row.Id=Entity; bool Found=false;
-        if (!Read(Store,Entity,Row.State,Found,Error,&Row.Tick)) return false;
-        if (Found && Id(Row.State,TEXT("thread_id"))==Thread && Row.Tick<=Context.WorldTick) Rows.Add(MoveTemp(Row));
+        if (A.bActiveCourse!=B.bActiveCourse) return B.bActiveCourse;
+        return A.Tick==B.Tick ? A.Id.ToString()>B.Id.ToString() : A.Tick<B.Tick;
+    };
+    TArray<FRow> Rows; FOGEntityId Cursor; bool Truncated=false;
+    for (;;)
+    {
+        TArray<FOGEntityId> Page; FOGEntityId Next;
+        if (!Store.ListEntityIdsByKindPage(TEXT("intelligence_continuity"),Cursor,128,Page,Next,Error)) return false;
+        for (const auto& Entity:Page)
+        {
+            FRow Row; Row.Id=Entity; FObject State; bool Found=false;
+            if (!Read(Store,Entity,State,Found,Error,&Row.Tick,false)) return false;
+            if (!Found || Id(State,TEXT("thread_id"))!=Thread || Id(State,TEXT("perspective_id"))!=Context.ActorId ||
+                Row.Tick>Context.WorldTick) continue;
+            const FObject* CourseData=nullptr; FString Disposition,Fingerprint;
+            Row.bActiveCourse=State->TryGetStringField(TEXT("definition_fingerprint"),Fingerprint) &&
+                Fingerprint==SourceFingerprint && State->TryGetObjectField(TEXT("course"),CourseData) && CourseData &&
+                (*CourseData)->TryGetStringField(TEXT("disposition"),Disposition) && Disposition==TEXT("active");
+            if (Rows.Num()>=Definition.MaximumContinuityEntries)
+            {
+                Truncated=true;
+                if (!Older(Rows.HeapTop(),Row)) continue;
+                Rows.HeapPopDiscard(Older,EAllowShrinking::No);
+            }
+            Rows.HeapPush(MoveTemp(Row),Older);
+        }
+        if (!Next.IsValid()) break;
+        if (Page.IsEmpty() || Next!=Page.Last() || (Cursor.IsValid() && Next.ToString()<=Cursor.ToString()))
+        { Error=TEXT("The continuity page did not advance to its last retained identity."); return false; }
+        Cursor=Next;
     }
-    Rows.Sort([](const FRow& A,const FRow& B){return A.Tick==B.Tick?A.Id.ToString()<B.Id.ToString():A.Tick>B.Tick;});
+    Rows.Sort([&](const FRow& A,const FRow& B){return Older(B,A);});
     TArray<TSharedPtr<FJsonValue>> Notes;
-    for (int32 Index=0;Index<FMath::Min(Rows.Num(),Definition.MaximumContinuityEntries);++Index)
+    int32 RemainingStages=Definition.MaximumPlanNodes;
+    for (const auto& Row:Rows)
     {
-        auto Item=MakeShared<FJsonObject>(); const auto& State=Rows[Index].State;
+        auto Item=MakeShared<FJsonObject>(); FObject State; bool Found=false; int64 Tick=0;
+        if (!Read(Store,Row.Id,State,Found,Error,&Tick) || !Found || Tick!=Row.Tick ||
+            Id(State,TEXT("thread_id"))!=Thread || Id(State,TEXT("perspective_id"))!=Context.ActorId)
+        { if (Error.IsEmpty()) Error=TEXT("Private continuity changed during projection."); return false; }
         for (const TCHAR* Key:{TEXT("key"),TEXT("rule_id"),TEXT("kind"),TEXT("interpretation"),TEXT("revision_id"),
             TEXT("subject_id"),TEXT("target_id"),TEXT("evidence_event_ids"),TEXT("links"),TEXT("assessment"),TEXT("created_tick"),TEXT("updated_tick")})
             if (const auto* Value=State->Values.Find(Key)) Item->SetField(Key,*Value);
@@ -97,11 +155,24 @@ bool FOGIntelligenceContinuityService::Project(const UOGIntelligenceDefinition& 
             FObject Current;
             if (!Assessment(Store,Definition,*Rule,NoteContext(Context,State),Current,Error)) return false;
             Item->SetObjectField(TEXT("current_assessment"),Current);
+            const FObject* Stored=nullptr;
+            const TArray<TSharedPtr<FJsonValue>>* Stages=nullptr;
+            if (State->TryGetObjectField(TEXT("course"),Stored) && Stored && (*Stored)->TryGetArrayField(TEXT("stages"),Stages))
+            {
+                if (Stages->Num()>RemainingStages)
+                {
+                    Item->SetBoolField(TEXT("course_projection_deferred"),true);
+                    Truncated=true;
+                }
+                else RemainingStages-=Stages->Num();
+            }
+            if (!Item->HasField(TEXT("course_projection_deferred")) &&
+                !Course::Project(Store,Definition,State,Thread,Context.ActorId,Context.WorldTick,Item,Error)) return false;
         }
         else Item->SetBoolField(TEXT("historical_assessment_only"),true);
         Item->SetBoolField(TEXT("canonical_truth"),false); Notes.Add(MakeShared<FJsonValueObject>(Item));
     }
-    Out->SetArrayField(TEXT("notes"),Notes); Out->SetBoolField(TEXT("complete"),Rows.Num()<=Definition.MaximumContinuityEntries);
+    Out->SetArrayField(TEXT("notes"),Notes); Out->SetBoolField(TEXT("complete"),!Truncated);
     TArray<TSharedPtr<FJsonValue>> Rules;
     for (const auto& Rule:Definition.ContinuityRules)
     {
@@ -126,7 +197,8 @@ bool FOGIntelligenceContinuityService::Apply(const FOGIntelligencePreparedJob& P
     { if (Error.IsEmpty()) Error=TEXT("Continuity does not implement its admitted version and work envelope."); return false; }
     const FObject* Perspective=nullptr;
     if (!Context.Facts || !Context.Facts->TryGetObjectField(TEXT("perspective"),Perspective)) return false;
-    TSet<FString> Participants,AllowedEvidence,EntryKeys;
+    TSet<FString> Participants,AllowedEvidence,EntryKeys,ClaimedNodes;
+    int32 RemainingStages=P.Definition->MaximumPlanNodes;
     for (const auto& Value:(*Perspective)->GetArrayField(TEXT("participants")))
         Participants.Add(Value->AsObject()->GetStringField(TEXT("id")));
     AllowedEvidence.Add(P.SourceEventId.ToString());
@@ -158,16 +230,22 @@ bool FOGIntelligenceContinuityService::Apply(const FOGIntelligencePreparedJob& P
     {
         const auto Entry=Value->AsObject(); FString Key,RuleId,Meaning,Subject=P.PerspectiveId.ToString(),Target,Previous;
         if (!Keys(Entry,{TEXT("key"),TEXT("rule_id"),TEXT("interpretation"),TEXT("subject_id"),TEXT("target_id"),
-                TEXT("replaces_revision"),TEXT("evidence_event_ids"),TEXT("evidence_nodes"),TEXT("links")},Error) ||
+                TEXT("replaces_revision"),TEXT("evidence_event_ids"),TEXT("evidence_nodes"),TEXT("links"),TEXT("course")},Error) ||
             !Entry->TryGetStringField(TEXT("key"),Key) || !Entry->TryGetStringField(TEXT("rule_id"),RuleId) ||
             !Entry->TryGetStringField(TEXT("interpretation"),Meaning) || Meaning.IsEmpty()) return false;
         const auto* Rule=P.Definition->ContinuityRules.FindByPredicate([&](const auto& R){return R.RuleId==FName(*RuleId);});
-        if (!Rule) { Error=TEXT("The proposed continuity note has no installed epistemic rule."); return false; }
+        if (!Rule || Rule->RuleId.ToString()!=RuleId) { Error=TEXT("The proposed continuity note has no installed epistemic rule."); return false; }
         Entry->TryGetStringField(TEXT("subject_id"),Subject); Entry->TryGetStringField(TEXT("target_id"),Target);
         if (!Participants.Contains(Subject) || (!Target.IsEmpty() && !Participants.Contains(Target)))
         { Error=TEXT("A continuity note refers to a participant outside its actual perspective."); return false; }
         const auto Note=NoteId(P.ThreadId,Key); FObject State; bool Found=false;
-        if (!Read(Store,Note,State,Found,Error)) return false;
+        int64 Updated=0;
+        if (!Read(Store,Note,State,Found,Error,&Updated)) return false;
+        if (Found && (Updated>Context.WorldTick || Id(State,TEXT("thread_id"))!=P.ThreadId ||
+            Id(State,TEXT("perspective_id"))!=P.PerspectiveId || State->GetStringField(TEXT("key"))!=Key ||
+            (State->HasField(TEXT("course")) && (State->GetStringField(TEXT("subject_id"))!=Subject ||
+                State->GetStringField(TEXT("target_id"))!=Target))))
+        { Error=TEXT("A continuity interpretation cannot be reassigned to another perspective or course participant."); return false; }
         Entry->TryGetStringField(TEXT("replaces_revision"),Previous);
         FString Current; State->TryGetStringField(TEXT("revision_id"),Current);
         if ((Found && Previous!=Current) || (!Found && !Previous.IsEmpty()))
@@ -203,11 +281,36 @@ bool FOGIntelligenceContinuityService::Apply(const FOGIntelligencePreparedJob& P
             if (!EntryKeys.Contains(Other))
             {
                 FObject Existing; bool Exists=false;
-                if (!Read(Store,NoteId(P.ThreadId,Other),Existing,Exists,Error) || !Exists)
+                int64 RelatedTick=0;
+                if (!Read(Store,NoteId(P.ThreadId,Other),Existing,Exists,Error,&RelatedTick) || !Exists ||
+                    RelatedTick>Context.WorldTick || Id(Existing,TEXT("thread_id"))!=P.ThreadId ||
+                    Id(Existing,TEXT("perspective_id"))!=P.PerspectiveId || Existing->GetStringField(TEXT("key"))!=Other)
                 { if (Error.IsEmpty()) Error=TEXT("A continuity relationship requires an existing note in the same private thread."); return false; }
             }
             Links.Add(Source);
         }
+        const FObject* ProposedCourse=nullptr;
+        const TArray<TSharedPtr<FJsonValue>>* Stages=nullptr;
+        if (Entry->TryGetObjectField(TEXT("course"),ProposedCourse) && ProposedCourse &&
+            (*ProposedCourse)->TryGetArrayField(TEXT("stages"),Stages))
+        {
+            if (Stages->Num()>RemainingStages)
+            { Error=TEXT("These courses exceed this decision's admitted combined working graph."); return false; }
+            RemainingStages-=Stages->Num();
+            if (Found)
+            {
+                const FObject* Projected=nullptr; const TArray<TSharedPtr<FJsonValue>>* Notes=nullptr;
+                if (!(*Perspective)->TryGetObjectField(TEXT("continuity_memory"),Projected) || !Projected ||
+                    !(*Projected)->TryGetArrayField(TEXT("notes"),Notes) || !Notes->ContainsByPredicate([&](const auto& N)
+                    {
+                        const auto Prior=N->AsObject();
+                        return Prior->HasField(TEXT("course")) && Prior->GetStringField(TEXT("key"))==Key &&
+                            Prior->GetStringField(TEXT("revision_id"))==Current;
+                    }))
+                { Error=TEXT("A course cannot be revised without its current fully projected predecessor."); return false; }
+            }
+        }
+        if (!Course::Apply(Store,P,Entry,*Rule,AppliedNodes,SeenEvidence,ClaimedNodes,Context.WorldTick,State,Error)) return false;
         const auto Revision=Stable(Note.ToString()+TEXT(":revision:")+P.JobId.ToString()+TEXT(":")+P.ContextStamp);
         State->SetStringField(TEXT("schema"),TEXT("noworld.intelligence-continuity-note.v1"));
         State->SetStringField(TEXT("thread_id"),P.ThreadId.ToString()); State->SetStringField(TEXT("perspective_id"),P.PerspectiveId.ToString());

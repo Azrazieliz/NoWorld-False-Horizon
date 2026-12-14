@@ -169,12 +169,12 @@ bool FOGEcologySourceState::WriteInitialPopulation(IOGWorldStore& Store,const FS
     if (!Store.IsWriteTransactionActive() || !IsQualifiedSource(OriginalId) ||
         !Location.IsValid() || !Rule.IsValid() || !Cause.IsValid() || Tick<0)
     { Error=TEXT("Population establishment requires an exact qualified source and canonical phase."); return false; }
-    bool Found=false; FOGLocationRecord Place; FOGWorldEvent Event;
+    bool Found=false; FOGLocationRecord Place; FName CauseType; FOGEntityId Primary; int64 CauseTick=-1;
     if (!Store.TryReadLocation(Location,Found,Place,Error)) return false;
     if (!Found || Place.CreatedWorldTick>Tick || Place.LatestGeometryWorldTick>Tick)
     { Error=TEXT("Population establishment cannot precede its actual habitat."); return false; }
-    if (!Store.TryReadWorldEvent(Cause,Found,Event,Error)) return false;
-    if (!Found || Event.WorldTick!=Tick)
+    if (!Store.TryReadWorldEventIdentity(Cause,Found,CauseType,Primary,CauseTick,Error)) return false;
+    if (!Found || CauseTick!=Tick)
     { Error=TEXT("Population establishment requires the actual current causal event."); return false; }
     if (!Out.Read(Store,OriginalId,Error) || !Out.RequirePopulationStateAt(Tick,Error)) return false;
     if (Out.bReadFound)

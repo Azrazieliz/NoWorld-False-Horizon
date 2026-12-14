@@ -185,6 +185,22 @@ def authorship_rules(perspective, responsibility):
                 ("literary_author", "opening_author", "character_psychology") else []}]
 
 
+def continuity_rules(responsibility, operators):
+    """Private working interpretations; no new truth, command or reveal authority."""
+    if responsibility == "combat_tactics":
+        # Battle decisions are separately bound to a single live observation.
+        return []
+    def rule(key, kind, meaning):
+        return {"RuleId": key, "Kind": kind, "Meaning": meaning, "SupportedJson": FALSE,
+                "ContradictedJson": FALSE, "ResolvedJson": FALSE}
+    rules = [rule("revisable_interpretation", "interpretation",
+                  "An interpretation of observed evidence, revisable without rewriting the previous account.")]
+    if operators:
+        rules.append(rule("prospective_course", "causal_course",
+                          "An intention with revisable subgoals, real operation receipts and conditional alternatives."))
+    return rules
+
+
 def definition_properties(methods, responsibility, entity_kind):
     perspective = methods.RESPONSIBILITIES[responsibility][0]
     operators = actual_operators(responsibility, entity_kind)
@@ -199,6 +215,7 @@ def definition_properties(methods, responsibility, entity_kind):
         "ContextFactKeys": ["identity", "location", "relationship", "narrative.assertion", "intention", "capability", "territory.control"],
         "OwnStateFields": ["name", "identity", "origin", "life_state", "relationships", "goals", "personality", "rank", "class", "current_form"],
         "ContextContentSystems": sorted(systems), "Operators": operators, "DeterministicFallback": [],
+        "ContinuityRules": continuity_rules(responsibility, operators),
         "AuthorshipScope": "noworld.continuous_world", "AuthorshipRules": authorship_rules(perspective, responsibility),
         "MaximumAuthorshipRecords": 256, "MaximumAuthorshipBytes": 2097152,
         "MaximumPlanNodes": 128, "MaximumMemoryJobs": 64, "MaximumContextFacts": 512, "MaximumContextContent": 256,
@@ -260,6 +277,8 @@ def compilation_plan(methods, materialized, configuration):
                          "FormalDecisionJson", "ContextContentSystems", "CombatModelFactKeys"):
                 if name in configured:
                     properties[name] = configured[name]
+            if "ContinuityRules" not in configured:
+                properties["ContinuityRules"] = continuity_rules(responsibility, properties["Operators"])
             # Configured source-owned operators must be visible to the same actual admission service.
             systems = set(properties["ContextContentSystems"])
             systems.update(slot["DefinitionSystem"] for op in properties["Operators"] for slot in op.get("ContentSlots", []))

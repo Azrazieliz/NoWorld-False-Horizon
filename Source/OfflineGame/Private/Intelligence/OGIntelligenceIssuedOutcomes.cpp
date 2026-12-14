@@ -3,6 +3,7 @@
 #include "World/OGProjectService.h"
 #include "Content/OGDefinitionLibrary.h"
 #include "Serialization/JsonSerializer.h"
+#include "Misc/SecureHash.h"
 
 // A related character, route or location is not a join key for a plan.
 // Require the exact output object and its own terminal production receipt.
@@ -115,3 +116,59 @@ bool Read(IOGWorldStore& Store,const FOGWorldEvent& Cause,int64 Tick,FOGEntityId
 bool FOGIntelligenceOutcomeFeedback::ReadIssuedOutcome(IOGWorldStore& Store,const FOGWorldEvent& Cause,int64 Tick,
     FOGEntityId& Sponsor,TSharedPtr<FJsonObject>& Result,FString& Error)
 { return OGIssuedOutcomes::Read(Store,Cause,Tick,Sponsor,Result,Error); }
+
+namespace OGIssuedOutcomes
+{
+FOGEntityId OutcomeAddress(const FOGEntityId& Sponsor,const FString& Kind,const FOGEntityId& Issued)
+{
+    const FString Address=TEXT("noworld:issued_outcome:v1:")+Sponsor.ToString()+TEXT(":")+Kind+TEXT(":")+Issued.ToString();
+    FGuid G; FGuid::ParseExact(FMD5::HashAnsiString(*Address),EGuidFormats::Digits,G); return FOGEntityId(G);
+}
+}
+
+// A compact address, not a second completion authority. The corresponding
+// terminal ledger event is re-opened on every use. Only the canonical receipt
+// consumer can publish the address, in the same transaction as ingestion.
+bool FOGIntelligenceOutcomeFeedback::AddressIssuedOutcome(IOGWorldStore& Store,const FOGWorldEvent& Cause,
+    int64 Tick,FOGEntityId& Sponsor,FString& Error)
+{
+    TSharedPtr<FJsonObject> Result;
+    if (!Store.IsWriteTransactionActive() || !ReadIssuedOutcome(Store,Cause,Tick,Sponsor,Result,Error)) return false;
+    if (!Result) return true;
+    const auto Address=OGIssuedOutcomes::OutcomeAddress(Sponsor,Result->GetStringField(TEXT("effect_kind")),
+        OGIssuedOutcomes::Id(Result,TEXT("issued_entity_id")));
+    bool Found=false; FName Kind; FString Text; int64 Revision=0;
+    if (!Store.TryReadEntity(Address,Found,Kind,Text,Revision,Error)) return false;
+    if (Found)
+    {
+        TSharedPtr<FJsonObject> Existing;
+        if (Kind==TEXT("intelligence_issued_outcome") && OGIssuedOutcomes::Parse(Text,Existing) &&
+            OGIssuedOutcomes::Id(Existing,TEXT("terminal_receipt_id"))==Cause.EventId) return true;
+        Error=TEXT("The same issued operation cannot have two different terminal receipts."); return false;
+    }
+    auto Entry=MakeShared<FJsonObject>(); Entry->SetStringField(TEXT("terminal_receipt_id"),Cause.EventId.ToString());
+    return FJsonSerializer::Serialize(Entry,TJsonWriterFactory<>::Create(&Text)) &&
+        Store.UpsertEntity(Address,TEXT("intelligence_issued_outcome"),Tick,Text,Error);
+}
+
+bool FOGIntelligenceOutcomeFeedback::RecallIssuedOutcome(IOGWorldStore& Store,const FOGEntityId& Sponsor,
+    const FString& EffectKind,const FOGEntityId& Issued,int64 IssuedTick,int64 Tick,TSharedPtr<FJsonObject>& Result,FString& Error)
+{
+    Result.Reset();
+    const auto Address=OGIssuedOutcomes::OutcomeAddress(Sponsor,EffectKind,Issued);
+    bool Found=false; FName Kind; FString Text; int64 Revision=0;
+    if (!Store.TryReadEntity(Address,Found,Kind,Text,Revision,Error)) return false;
+    if (!Found) return true;
+    TSharedPtr<FJsonObject> Index;
+    if (Kind!=TEXT("intelligence_issued_outcome") || !OGIssuedOutcomes::Parse(Text,Index))
+    { Error=TEXT("The coarse address for an issued operation is unreadable."); return false; }
+    const auto Target=OGIssuedOutcomes::Id(Index,TEXT("terminal_receipt_id")); FOGWorldEvent Receipt;
+    if (!Target.IsValid() || !Store.TryReadWorldEvent(Target,Found,Receipt,Error)) return false;
+    if (!Found || Receipt.EventId!=Target || Receipt.WorldTick<IssuedTick || Receipt.WorldTick>Tick) return true;
+    FOGEntityId ActualOwner;
+    if (!ReadIssuedOutcome(Store,Receipt,Tick,ActualOwner,Result,Error)) return false;
+    if (Result && (ActualOwner!=Sponsor || OGIssuedOutcomes::Id(Result,TEXT("issued_entity_id"))!=Issued ||
+        Result->GetStringField(TEXT("effect_kind"))!=EffectKind ||
+        Result->GetStringField(TEXT("issued_tick_exact"))!=LexToString(IssuedTick))) Result.Reset();
+    return true;
+}

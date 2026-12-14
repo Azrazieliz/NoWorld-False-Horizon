@@ -476,6 +476,7 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     Out->SetObjectField(TEXT("operative_roles"),OperativeRoles);
     auto WorkEnvelope=MakeShared<FJsonObject>();
     WorkEnvelope->SetNumberField(TEXT("maximum_plan_nodes"),D.MaximumPlanNodes);
+    WorkEnvelope->SetNumberField(TEXT("maximum_continuity_entries"),D.MaximumContinuityEntries);
     WorkEnvelope->SetNumberField(TEXT("maximum_authorship_records"),D.MaximumAuthorshipRecords);
     WorkEnvelope->SetNumberField(TEXT("maximum_authorship_bytes"),D.MaximumAuthorshipBytes);
     Out->SetObjectField(TEXT("work_envelope"),WorkEnvelope);
@@ -1054,11 +1055,12 @@ bool FOGIntelligenceService::Ingest(int64 Tick,int32 MaximumEvents,FString& Erro
                 if (!ActionPrincipal(Store,Event,Tick,Actor,Feedback,Error)) return false;
                 if (Actor.IsValid()) Perspectives.Add(Actor);
             }
-            else if (Perspectives.IsEmpty() && IssuedOutcome(*Definition,Event))
+            else if (IssuedOutcome(*Definition,Event))
             {
-                FOGEntityId Sponsor; FObject Result;
-                if (!FOGIntelligenceOutcomeFeedback::ReadIssuedOutcome(Store,Event,Tick,Sponsor,Result,Error)) return false;
-                if (Result && Sponsor.IsValid()) Perspectives.Add(Sponsor);
+                FOGEntityId Sponsor;
+                if (!FOGIntelligenceOutcomeFeedback::AddressIssuedOutcome(Store,Event,Tick,Sponsor,Error)) return false;
+                if (!Sponsor.IsValid() || (!Perspectives.IsEmpty() && !Perspectives.Contains(Sponsor))) continue;
+                Perspectives={Sponsor};
             }
             else if (Perspectives.IsEmpty() && TacticalSettlement(*Definition,Event))
             {
@@ -2299,7 +2301,7 @@ bool FOGIntelligenceService::EvaluateDevelopmentInquiry(const FOGIntelligencePre
         FObject ContentEvidence,TechniqueEvidence;
         if (!ResolveOperands(Store,Host,D,P.PerspectiveId,Node,Current,Step,Content,ContentSequences,ContentEvidence,TechniqueEvidence,Error)) return false;
         auto Receipt=MakeShared<FJsonObject>(); TArray<FOGWorldStrategicEventEffect> Effects;
-        if (!ResolveEffects(Node,Step,Content,ContentSequences,Effects,Receipt,Error)) return false;
+        if (!ResolveEffects(Store,Node,Step,Content,ContentSequences,Effects,Receipt,Error)) return false;
         FObject Payload;
         if (!Parse(Effects[0].PayloadJson,Payload,Error)) return false;
         const auto Entity=[&](const TCHAR* Field)
@@ -2459,7 +2461,7 @@ bool FOGIntelligenceService::EvaluateDomainInquiry(const FOGIntelligencePrepared
         FObject ContentEvidence,TechniqueEvidence;
         if (!ResolveOperands(Store,Host,D,P.PerspectiveId,Node,Current,Step,Content,ContentSequences,ContentEvidence,TechniqueEvidence,Error)) return false;
         auto Receipt=MakeShared<FJsonObject>(); TArray<FOGWorldStrategicEventEffect> Effects;
-        if (!ResolveEffects(Node,Step,Content,ContentSequences,Effects,Receipt,Error)) return false;
+        if (!ResolveEffects(Store,Node,Step,Content,ContentSequences,Effects,Receipt,Error)) return false;
         FObject Payload; if (!Parse(Effects[0].PayloadJson,Payload,Error)) return false;
         const auto Entity=[&](const TCHAR* Field)
         {

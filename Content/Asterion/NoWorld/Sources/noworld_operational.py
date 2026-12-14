@@ -203,6 +203,119 @@ def native_role(ctx, role, inputs):
         operation=get(selected, "/operation"), inputs=inputs)}, "/result")
 
 
+def course_functions():
+    """Lowering terms for retaining, reconsidering and releasing real intentions.
+
+    The native program only proposes. Its results cannot assign past receipt
+    ids, elevate a belief or make an accepted order count as a realized goal.
+    """
+    f = {}
+    ctx, note, stage, plan = var("context"), var("note"), var("stage"), var("plan")
+    prior, actions, entries = var("prior"), var("actions"), var("entries")
+    pending = get(stage, "/eligible_to_propose", False)
+    accepted = compare("in", const("node_receipt_id"), keys(stage))
+    def ids(values):
+        return map_(values, "item", get(var("item"), "/id"))
+    def member(values, value):
+        return compare("in", value, values)
+    def present(key, source):
+        return member(keys(source), const(key))
+    def distinct(values):
+        return compare("eq", length(values), length(unique(values)))
+    def any_item(values):
+        return compare("gt", length(values), const(0))
+    def stage_set(predicate):
+        return ids(filter_(get(plan, "/stages"), "stage", predicate))
+
+    # Group action *references* once. An actor can have several intentions
+    # sharing a native operator; do not duplicate the entire action frontier
+    # in every intention, or commit a single result twice.
+    f["nw.course-options"] = function(["context", "frontier"], bind([
+        ("notes", filter_(get(ctx, "/continuity_memory/notes", []), "note",
+            compare("eq", get(note, "/course/disposition", ""), const("active")))),
+        ("ready", flat(map_(var("notes"), "note", filter_(get(note, "/course/stages"), "stage", pending)))),
+        ("by_operation", map_(unique(map_(var("ready"), "stage", get(stage, "/operator"))), "operator",
+            record(operator=var("operator"), alternatives=ids(filter_(get(var("frontier"), "/values"), "candidate",
+                compare("eq", get(var("candidate"), "/operator"), var("operator"))))))),
+    ], record(operator_alternatives=var("by_operation"),
+        alternative_coverage_complete=get(var("frontier"), "/complete"),
+        intention_coverage_complete=get(ctx, "/continuity_memory/complete", False),
+        active=map_(var("notes"), "note", bind([("plan", get(note, "/course"))], record(
+            key=get(note, "/key"), goal=get(plan, "/goal"), revision=get(note, "/revision_id"),
+            can_reconsider=stage_set(pending), observed_gate=stage_set(get(stage, "/gate_met", False)),
+            realized_shortfall=stage_set(get(stage, "/observed_shortfall", False)),
+            dependencies_outstanding=stage_set(and_(not_(accepted), not_(pending))),
+            accepted_awaiting_result=stage_set(and_(accepted, not_(get(stage, "/gate_met", False)),
+                not_(get(stage, "/observed_shortfall", False)))),
+            intention_is_execution=const(False), alternatives_are_estimates=const(True)))),
+        new_authority=const(False))))
+
+    # Re-opened stages are not copied as new actions. A commitment in this
+    # proposal can only rely on predecessors observed *before* this proposal.
+    old, candidate, entry = var("old"), var("candidate"), var("entry")
+    immutable = all_(const(["id", "meaning", "operator", "gate", "after", "after_shortfall"]), "field",
+        compare("eq", at(old, var("field")), at(candidate, var("field"))))
+    unchanged = all_(filter_(get(prior, "/course/stages", []), "old", present("node_receipt_id", old)), "old",
+        any_item(filter_(get(plan, "/stages"), "candidate", and_(immutable, not_(present("commit_node", candidate))))))
+    retained = and_(compare("eq", get(prior, "/course/disposition", ""), const("active")),
+        compare("eq", get(prior, "/course/goal", ""), get(plan, "/goal")),
+        compare("eq", get(prior, "/rule_id", ""), get(entry, "/rule_id")),
+        compare("eq", get(prior, "/subject_id", ""), get_or(entry, "/subject_id", get(ctx, "/perspective_id"))),
+        compare("eq", get(prior, "/target_id", ""), get(entry, "/target_id", "")), unchanged)
+    previous = get(prior, "/course/stages", [])
+    met = ids(filter_(previous, "old", get(old, "/gate_met", False)))
+    missed = ids(filter_(previous, "old", get(old, "/observed_shortfall", False)))
+    commit_id = get(stage, "/commit_node", "")
+    matches = and_(compare("eq", get(var("action"), "/operator"), get(stage, "/operator")),
+                   compare("eq", get(var("action"), "/id"), commit_id))
+    actually_ordered = and_(compare("eq", get(plan, "/disposition"), const("active")),
+        member(get(entry, "/evidence_nodes", []), commit_id),
+        any_item(filter_(actions, "action", matches)),
+        all_(get(stage, "/after"), "parent", member(var("met"), var("parent"))),
+        all_(get(stage, "/after_shortfall"), "parent", member(var("missed"), var("parent"))))
+    parents = concat(get(stage, "/after"), get(stage, "/after_shortfall"))
+    dag = map_(get(plan, "/stages"), "stage", record(id=get(stage, "/id"), after=parents))
+    check_stage = and_(member(ids(get(ctx, "/operators")), get(stage, "/operator")),
+        member(const(["accepted", "terminal", "fully_succeeded"]), get(stage, "/gate")),
+        distinct(parents), not_(present("origin_job_id", stage)), not_(present("node_receipt_id", stage)),
+        all_(get(stage, "/after_shortfall"), "parent", member(var("must_succeed"), var("parent"))),
+        branch(present("commit_node", stage), actually_ordered, const(True)))
+    f["nw.course-admitted"] = function(["context", "entry", "prior", "actions"], bind([
+        ("plan", get(entry, "/course")),
+        ("ordered", call("nw.graph-order", dag)),
+        ("met", met), ("missed", missed),
+        ("must_succeed", stage_set(compare("eq", get(stage, "/gate"), const("fully_succeeded")))),
+    ], and_(compare("eq", get(plan, "/schema"), const("noworld.causal-course.v1")),
+        any_item(var("ordered")), member(const(["active", "released"]), get(plan, "/disposition")),
+        branch(present("revision_id", prior), retained, compare("eq", get(plan, "/disposition"), const("active"))),
+        all_(get(plan, "/stages"), "stage", check_stage))))
+
+    stages = flat(map_(entries, "entry", get(entry, "/course/stages", [])))
+    claimed = map_(filter_(var("stages"), "stage", present("commit_node", stage)), "stage", commit_id)
+    rule = var("rule")
+    eligible_rule = and_(compare("eq", get(rule, "/id"), get(entry, "/rule_id")),
+        compare("eq", compare("eq", get(rule, "/kind"), const("causal_course")), present("course", entry)))
+    sources = get(entry, "/evidence_event_ids", [])
+    nodes = get(entry, "/evidence_nodes", [])
+    acceptable = bind([
+        ("matches", filter_(get(ctx, "/continuity_memory/notes", []), "note",
+            compare("eq", get(note, "/key"), get(entry, "/key")))),
+        ("prior", branch(any_item(var("matches")), at(var("matches"), const(0)), const({}))),
+    ], and_(any_item(filter_(get(ctx, "/continuity_memory/rules", []), "rule", eligible_rule)),
+        compare("eq", get(prior, "/revision_id", ""), get(entry, "/replaces_revision", "")),
+        or_(any_item(sources), any_item(nodes)),
+        all_(sources, "event", member(var("events"), var("event"))),
+        all_(nodes, "node", member(ids(actions), var("node"))),
+        branch(present("course", entry), call("nw.course-admitted", ctx, entry, prior, actions),
+            not_(or_(present("course", prior), present("course_projection_deferred", prior))))))
+    f["nw.continuity-admitted"] = function(["context", "entries", "actions", "events"], bind([
+        ("stages", bounded(stages, get(ctx, "/work_envelope/maximum_plan_nodes"), "noworld-course-stage-grant")),
+        ("claimed", claimed),
+    ], and_(distinct(map_(entries, "entry", get(entry, "/key"))), distinct(var("claimed")),
+        all_(entries, "entry", acceptable))))
+    return f
+
+
 def common_functions():
     """Finite compositional reasoning over actual admitted sources and evidence.
 
@@ -211,7 +324,7 @@ def common_functions():
     """
     from noworld_native_construction import proof_functions
     from noworld_native_inquiry import inquiry_functions
-    f = {**proof_functions(), **inquiry_functions()}
+    f = {**proof_functions(), **inquiry_functions(), **course_functions()}
     f["nw.context"] = function(["context"], require(and_(
         compare("eq", get(var("context"), "/schema"), const("noworld.intelligence-context.v1")),
         compare("in", get(var("context"), "/perspective"), const(["world_author", "individual_beliefs"]))), var("context"),
@@ -383,6 +496,7 @@ def common_functions():
         perspective=get(var("context"), "/perspective"), perspective_id=get(var("context"), "/perspective_id"),
         evidence=call("nw.evidence", var("context")),
         possible_actions=get(var("action_frontier"), "/values"),
+        causal_courses=call("nw.course-options", var("context"), var("action_frontier")),
         action_frontier_complete=get(var("action_frontier"), "/complete"),
         belief_conflicts=call("nw.known-conflicts", get(var("context"), "/knowledge")),
         unresolved_interpretations=filter_(get(var("context"), "/continuity_memory/notes", []), "note",
@@ -436,6 +550,13 @@ def evaluation_functions():
             compare("eq", get(proposal, "/context_stamp"), get(ctx, "/context_stamp"))), const(True), "noworld-source-bound-creative-result")),
         ("nodes", call("nw.graph-order", bounded(get(proposal, "/nodes"), get(ctx, "/work_envelope/maximum_plan_nodes"), "noworld-admitted-plan-work-envelope"))),
         ("native", require(all_(var("nodes"), "node", has_native), const(True), "noworld-only-actual-native-operands")),
+        ("intentions", bounded(get(proposal, "/continuity/entries", []), get(ctx, "/work_envelope/maximum_continuity_entries", 0),
+            "noworld-admitted-private-intentions")),
+        ("continuity", require(and_(
+            compare("eq", get(proposal, "/continuity/schema", "noworld.intelligence-continuity.v1"),
+                const("noworld.intelligence-continuity.v1")),
+            call("nw.continuity-admitted", ctx, var("intentions"), var("nodes"), call("nw.evidence", ctx))),
+            const(True), "noworld-grounded-revisable-separate-courses")),
         ("claims", get(proposal, "/authorship/claims", [])),
         ("conflicts", call("nw.existing-truth-conflicts", get(ctx, "/authorship_memory/claims", []), var("claims"))),
         ("truth", require(compare("eq", length(var("conflicts")), const(0)), const(True), "noworld-no-retcon-of-established-truth")),
@@ -475,8 +596,32 @@ def proposal_schema(context):
     node = {"type": "object", "additionalProperties": False, "required": ["id", "operator", "bindings", "after"], "properties": {
         "id": token, "operator": token, "bindings": bindings, "party_bindings": bindings, "content_bindings": bindings, "technique_bindings": bindings,
         "concept_bindings": bindings, "after": ids}}
-    return schema_object({
+    course_stage = {"type": "object", "additionalProperties": False,
+        "required": ["id", "meaning", "operator", "gate", "after", "after_shortfall"], "properties": {
+            "id": token, "meaning": text, "operator": token,
+            "gate": {"enum": ["accepted", "terminal", "fully_succeeded"]},
+            "after": ids, "after_shortfall": ids, "commit_node": token}}
+    course = {"type": "object", "additionalProperties": False,
+        "required": ["schema", "goal", "disposition", "stages"], "properties": {
+            "schema": {"const": "noworld.causal-course.v1"}, "goal": text,
+            "disposition": {"enum": ["active", "released"]},
+            "stages": {"type": "array", "minItems": 1, "maxItems": LIMITS["graph_nodes"], "items": course_stage}}}
+    note = {"type": "object", "additionalProperties": False,
+        "required": ["key", "rule_id", "interpretation"], "properties": {
+            "key": token, "rule_id": token, "interpretation": text, "subject_id": token,
+            "target_id": token, "replaces_revision": token, **evidence, "course": course,
+            "links": {"type": "array", "maxItems": LIMITS["graph_nodes"], "items": {
+                "type": "object", "additionalProperties": False, "required": ["key", "relationship"],
+                "properties": {"key": token, "relationship": token}}}}}
+    continuity = schema_object({
+        "schema": record(const=const("noworld.intelligence-continuity.v1")),
+        "entries": record(type=const("array"),
+            maxItems=get(context, "/work_envelope/maximum_continuity_entries", 0), items=const(note))})
+    # schema_object requires every property by default. Deliberation need
+    # not manufacture fiction, nor must an author issue a gameplay intention.
+    return merge(schema_object({
         "schema": record(const=const("noworld.intelligence-proposal.v1")),
+        "continuity": continuity,
         "job_id": record(const=get(context, "/job_id")), "context_stamp": record(const=get(context, "/context_stamp")),
         "nodes": record(type=const("array"), maxItems=get(context, "/work_envelope/maximum_plan_nodes"), items=const(node)),
         "reason": const(text), "uncertainties": const({"type": "array", "items": text, "maxItems": LIMITS["graph_nodes"]}),
@@ -484,7 +629,7 @@ def proposal_schema(context):
             "schema": {"const": "noworld.intelligence-authorship.v1"}, "claims": {"type": "array", "items": claim, "maxItems": LIMITS["graph_nodes"]},
             "documents": {"type": "array", "items": document, "maxItems": LIMITS["graph_nodes"]},
             "mysteries": {"type": "array", "items": mystery, "maxItems": LIMITS["graph_nodes"]}}}),
-    })
+    }), record(required=const(["schema", "job_id", "context_stamp", "nodes"])))
 
 
 def tactical_proposal(inputs, producer, critic, laws):
@@ -664,11 +809,15 @@ def creative_program(responsibility, operation="propose"):
             captured_context=ctx, analysis=var("analysis"), laws=const(selected_laws),
             value_schema=proposal_schema(ctx), original_literal_authorship=const(True),
             canonical_write=const(False)))
+        dimensions = ["semantic_entailment", "perspective", "causality", "originality", "character_intent", "source_fidelity"]
+        if responsibility in ("ruler_strategy", "faction_strategy", "grand_succession", "dispatch_composition",
+                              "power_development", "domain_construction", "world_ecology", "character_psychology"):
+            dimensions.extend(["objective_evidence", "counterfactual_alternatives", "delayed_consequences", "decision_reconsideration"])
         reviewed = native_role(ctx, critic, record(
             schema=const("noworld.creative-criticism.v1"), responsibility=const(responsibility),
             captured_context=ctx, analysis=var("analysis"), laws=const(selected_laws), proposal=var("proposal"),
             structural_evaluation=var("evaluation"),
-            required_dimensions=const(["semantic_entailment", "perspective", "causality", "originality", "character_intent", "source_fidelity"]),
+            required_dimensions=const(dimensions),
             canonical_write=const(False)))
         inquiry = call("nw.inquiry", ctx, const(KINDS[responsibility])) if responsibility in KINDS else record(available=const(False))
         formal = call("nw.formal-choice", ctx, const(KINDS[responsibility]), var("inquiry")) if responsibility in KINDS else record(configured=const(False))
@@ -684,7 +833,7 @@ def creative_program(responsibility, operation="propose"):
                       ("criticism", reviewed)],
                     branch(and_(get(var("criticism"), "/accepted", False),
                         compare("eq", get(var("criticism"), "/proposal_digest", ""), digest("noworld-original-proposal", var("proposal"))),
-                        all_(const(["semantic_entailment", "perspective", "causality", "originality", "character_intent", "source_fidelity"]), "dimension",
+                        all_(const(dimensions), "dimension",
                             compare("eq", at(get(var("criticism"), "/dimensions", {}), var("dimension")), const("supported")))),
                         var("proposal"), empty_result(ctx,
                             const("Original semantic development remains unresolved after actual independent criticism."), const([]),

@@ -121,12 +121,12 @@ bool UOGEcologyHarvestDefinition::ReadExactSite(IOGWorldStore& Store,const FStri
     if (!Site->TryGetStringField(TEXT("ecology_definition_id"),Rule) || Rule!=DefinitionId.ToString()) return true;
     if (!Site->TryGetStringField(TEXT("ecology_source_id"),Source) || Source!=Original)
     { Error=TEXT("Generated ecology source is not the admitted constituent identity."); return false; }
-    FOGWorldEvent Receipt; FOGLocationRecord Place;
-    if (!Store.TryReadWorldEvent(ReceiptId,Found,Receipt,Error) || !Found ||
-        Receipt.EventType!=TEXT("world.construction_completed") || Receipt.PrimaryEntity!=Build ||
-        !Store.TryReadLocation(Location,Found,Place,Error) || !Found || Place.CreatedWorldTick!=Receipt.WorldTick)
+    FName Type; FOGEntityId Primary; int64 Published=-1; FOGLocationRecord Place;
+    if (!Store.TryReadWorldEventIdentity(ReceiptId,Found,Type,Primary,Published,Error) || !Found ||
+        Type!=TEXT("world.construction_completed") || Primary!=Build ||
+        !Store.TryReadLocation(Location,Found,Place,Error) || !Found || Place.CreatedWorldTick!=Published)
     { if (Error.IsEmpty()) Error=TEXT("Generated ecology requires its actual completed construction and Location."); return false; }
-    if (Receipt.WorldTick>Tick) return true;
+    if (Published>Tick) return true;
     Out=Location; if (Construction) *Construction=Build; return true;
 }
 bool UOGEcologyHarvestDefinition::ReadConstructedGroup(IOGWorldStore& Store,const FOGEntityId& Construction,
@@ -146,10 +146,10 @@ bool UOGEcologyHarvestDefinition::ReadConstructedGroup(IOGWorldStore& Store,cons
         !Group->TryGetStringField(TEXT("definition_id"),Rule) || Rule!=DefinitionId.ToString() ||
         !Group->TryGetArrayField(TEXT("source_ids"),Rows) || !Rows)
     { Error=TEXT("Generated ecology group lost its exact construction membership."); return false; }
-    FOGWorldEvent Receipt;
-    if (!Store.TryReadWorldEvent(ReceiptId,Found,Receipt,Error) || !Found ||
-        Receipt.PrimaryEntity!=Build || Receipt.EventType!=TEXT("world.construction_completed")) return false;
-    if (Receipt.WorldTick>Tick) return true;
+    FName Type; FOGEntityId Primary; int64 Published=-1;
+    if (!Store.TryReadWorldEventIdentity(ReceiptId,Found,Type,Primary,Published,Error) || !Found ||
+        Primary!=Build || Type!=TEXT("world.construction_completed")) return false;
+    if (Published>Tick) return true;
     TSet<FString> Unique;
     for (const auto& Row:*Rows)
     {

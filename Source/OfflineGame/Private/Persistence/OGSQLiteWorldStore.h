@@ -435,6 +435,7 @@ public:
     virtual bool AppendWorldEvent(const FOGWorldEvent&, FString&) override;
     virtual bool TryReadWorldEvent(
         const FOGEntityId&, bool&, FOGWorldEvent&, FString&) const override;
+    virtual bool TryReadWorldEventIdentity(const FOGEntityId&,bool&,FName&,FOGEntityId&,int64&,FString&) const override;
     virtual bool ListWorldEvents(
         const FOGEntityId&, FName, bool, int32,
         TArray<FOGWorldEvent>&, FString&) const override;
