@@ -15,6 +15,7 @@ class UOGSharedMotionControllerComponent;
 class UOGSystemBindingComponent;
 class UPrimitiveComponent;
 struct FOGNativeArticulation;
+struct FOGNativeCharacterDetail;
 struct FOGNativeCharacterSurface;
 struct FStreamableHandle;
 
@@ -199,6 +200,8 @@ private:
         FOGSharedPoseFrame& Out,FString& Error);
     bool bExpressionRefreshPending=false;
     TArray<bool> ActiveClothEnabled;
+    TArray<int32> ActiveClothLevel;
+    TSharedPtr<FOGNativeCharacterDetail> ActiveDetail;
     TSharedPtr<FOGNativeArticulation> ActiveArticulation;
     TSharedPtr<FOGNativeCharacterSurface> ActiveSurface;
     bool OwnsArticulatedPart(const UPrimitiveComponent* Candidate) const;

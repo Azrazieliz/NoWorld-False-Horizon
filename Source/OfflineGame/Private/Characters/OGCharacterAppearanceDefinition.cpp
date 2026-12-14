@@ -1,5 +1,6 @@
 #include "Characters/OGCharacterAppearanceDefinition.h"
 #include "OGNativeArticulation.h"
+#include "OGNativeCharacterDetail.h"
 #include "OGNativeCharacterSurface.h"
 
 #include "Misc/PackageName.h"
@@ -118,7 +119,8 @@ bool UOGCharacterAppearanceDefinition::ValidateContract(FString& OutError) const
             }
             if (!Part.bUsePartSourceRig && (!Part.PartSourceBoneAliases.IsEmpty() || !Part.PartSourceSegmentLengths.IsEmpty() || !Part.ExcludedSourceTracks.IsEmpty()))
                 return FailAppearanceContract(OutError,TEXT("Part-scoped source metadata requires explicit activation."));
-            if (!FOGNativeArticulation::Validate(Part,nullptr,OutError)) return false;
+            if (!FOGNativeArticulation::Validate(Part,nullptr,OutError) ||
+                !FOGNativeCharacterDetail::Validate(Part,OutError)) return false;
             const auto& Aliases=Part.bUsePartSourceRig?Part.PartSourceBoneAliases:Row.SourceBoneAliases;
             const auto& Lengths=Part.bUsePartSourceRig?Part.PartSourceSegmentLengths:Row.SourceSegmentLengths;
             TSet<FName> Omitted,Targets;

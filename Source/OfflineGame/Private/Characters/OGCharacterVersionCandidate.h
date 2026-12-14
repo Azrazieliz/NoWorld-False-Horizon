@@ -21,6 +21,7 @@ struct UOGCharacterAppearanceComponent::FVersionCandidate
     TStrongObjectPtr<UOGSharedMotionLibrary> Library;
     TStrongObjectPtr<UOGSharedMotionControllerComponent> Controller;
     TSharedPtr<FOGNativeArticulation> Articulation;
+    TSharedPtr<FOGNativeCharacterDetail> Detail;
     TSharedPtr<FOGNativeCharacterSurface> Surface;
     TArray<TStrongObjectPtr<USkeletalMeshComponent>> Parts;
     struct FAccessory

@@ -108,6 +108,58 @@ TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
                     }
                     Item->SetArrayField(TEXT("surface_channels"),MoveTemp(Channels));
                 }
+                if (!Part.ImportedDetail.Levels.IsEmpty())
+                {
+                    const auto& Import=Part.ImportedDetail;
+                    const auto& Budget=Part.PhoneDetail;
+                    auto Detail=MakeShared<FJsonObject>();
+                    Detail->SetStringField(TEXT("scope"),TEXT("imported_native_render_data_not_android_cook"));
+                    Detail->SetArrayField(TEXT("attachment_offset_cm"),FacialVector(Part.ComponentTransform.GetTranslation()));
+                    Detail->SetArrayField(TEXT("attachment_scale"),FacialVector(Part.ComponentTransform.GetScale3D()));
+                    const auto Rotation=Part.ComponentTransform.GetRotation();
+                    Detail->SetArrayField(TEXT("attachment_xyzw"),{MakeShared<FJsonValueNumber>(Rotation.X),
+                        MakeShared<FJsonValueNumber>(Rotation.Y),MakeShared<FJsonValueNumber>(Rotation.Z),
+                        MakeShared<FJsonValueNumber>(Rotation.W)});
+                    Detail->SetArrayField(TEXT("bounds_origin_cm"),FacialVector(Import.BoundsOriginCm));
+                    Detail->SetArrayField(TEXT("bounds_extent_cm"),FacialVector(Import.BoundsExtentCm));
+                    FRows Materials,Textures,Levels;
+                    for (const auto& Source:Import.Materials) Materials.Add(MakeShared<FJsonValueString>(Source));
+                    for (const auto& Source:Import.Textures) Textures.Add(MakeShared<FJsonValueString>(Source));
+                    Detail->SetArrayField(TEXT("materials"),MoveTemp(Materials));
+                    Detail->SetArrayField(TEXT("textures"),MoveTemp(Textures));
+                    Detail->SetNumberField(TEXT("largest_texture_2d_side"),Import.LargestTexture2DSide);
+                    Detail->SetStringField(TEXT("unique_texture_2d_texels"),LexToString(Import.UniqueTexture2DTexels));
+                    for (const auto& MeshLevel:Import.Levels)
+                    {
+                        auto Source=MakeShared<FJsonObject>();
+                        Source->SetNumberField(TEXT("level"),MeshLevel.Level);
+                        Source->SetNumberField(TEXT("vertices"),MeshLevel.Vertices);
+                        Source->SetNumberField(TEXT("triangles"),MeshLevel.Triangles);
+                        Source->SetNumberField(TEXT("sections"),MeshLevel.Sections);
+                        Source->SetNumberField(TEXT("max_section_bones"),MeshLevel.BonesPerSection);
+                        Source->SetNumberField(TEXT("max_influences"),MeshLevel.Influences);
+                        Source->SetNumberField(TEXT("required_bones"),MeshLevel.RequiredBones);
+                        Source->SetNumberField(TEXT("cloth_sections"),MeshLevel.ClothSections);
+                        Source->SetNumberField(TEXT("morph_channels"),MeshLevel.MorphChannels);
+                        Source->SetBoolField(TEXT("retains_bindings"),MeshLevel.bRetainsBindings);
+                        Source->SetStringField(TEXT("layout_witness"),MeshLevel.LayoutDigest);
+                        Add(Levels,Source);
+                    }
+                    Detail->SetArrayField(TEXT("levels"),MoveTemp(Levels));
+                    if (Budget.HasBudget())
+                    {
+                        auto Limit=MakeShared<FJsonObject>();
+                        Limit->SetStringField(TEXT("max_vertices"),LexToString(Budget.MaximumVertices));
+                        Limit->SetStringField(TEXT("max_triangles"),LexToString(Budget.MaximumTriangles));
+                        Limit->SetNumberField(TEXT("max_sections"),Budget.MaximumSections);
+                        Limit->SetNumberField(TEXT("max_section_bones"),Budget.MaximumBonesPerSection);
+                        Limit->SetNumberField(TEXT("max_influences"),Budget.MaximumInfluences);
+                        Limit->SetBoolField(TEXT("reduce_offscreen"),Budget.bReduceOffscreen);
+                        Limit->SetNumberField(TEXT("recovery_seconds"),Budget.RecoverySeconds);
+                        Detail->SetObjectField(TEXT("pressure_budget"),Limit);
+                    }
+                    Item->SetObjectField(TEXT("measured_detail"),Detail);
+                }
                 if (Part.bRequireNativeCloth)
                 {
                     Item->SetBoolField(TEXT("requires_native_cloth"),true);

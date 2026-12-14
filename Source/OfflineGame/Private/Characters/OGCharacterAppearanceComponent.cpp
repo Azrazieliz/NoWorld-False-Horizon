@@ -1,6 +1,7 @@
 #include "Characters/OGCharacterAppearanceComponent.h"
 #include "OGCharacterVersionCandidate.h"
 #include "OGNativeArticulation.h"
+#include "OGNativeCharacterDetail.h"
 #include "OGNativeCharacterSurface.h"
 #include "UI/OGGate12CharacterPreviewConfiguration.h"
 #include "Characters/OGCharacterConstitution.h"
@@ -480,6 +481,10 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     TArray<TStrongObjectPtr<USkeletalMesh>> Meshes;
     TArray<TStrongObjectPtr<UPhysicsAsset>> Physics;
     TArray<TMap<int32,TStrongObjectPtr<UMaterialInterface>>> Materials;
+    TSharedPtr<FOGNativeCharacterDetail> Detail;
+    if (Rendered->Parts.ContainsByPredicate([](const auto& Part)
+        { return Part.bRequireNativeCloth || Part.PhoneDetail.HasBudget() || !Part.ImportedDetail.Levels.IsEmpty(); }))
+        Detail=MakeShared<FOGNativeCharacterDetail>();
     for (const FOGCharacterAppearancePart& Part : Rendered->Parts)
     {
         if (!CandidateLease->ValidateAsset(Part.Mesh.ToSoftObjectPath(),Error) ||
@@ -505,6 +510,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
             return AppearanceError(Error, TEXT("Leader-pose sharing requires identical actual topology and local rest poses for every part."));
         if (Part.bRequireNativeCloth && Mesh->GetMeshClothingAssets().IsEmpty())
             return AppearanceError(Error,TEXT("Native cloth requires an actual imported clothing simulation asset."));
+        if (Detail && !Detail->Prepare(Part,*Mesh.Get(),Error)) return false;
         auto& Overrides=Materials.AddDefaulted_GetRef();
         for (const auto& Pair:Part.MaterialOverrides)
         {
@@ -591,7 +597,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     if (bAdopting)
     {
         if (Stage->Parent.Get()!=Parent || Stage->Library.Get()!=Library.Get() ||
-            Stage->Rendered!=Rendered->WardrobeId || !Stage->IsIntact(*this,Error))
+            Stage->Rendered!=Rendered->WardrobeId || !Stage->IsIntact(*this,Error) ||
+            Stage->Detail.IsValid()!=Detail.IsValid() || (Detail && !Detail->SamePreparation(*Stage->Detail)))
             return AppearanceError(Error,TEXT("The prepared body no longer belongs to this attachment parent."));
         CandidateController=Stage->Controller.Get();
         Dynamics=Stage->Articulation;
@@ -711,6 +718,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         Stage->Library=MoveTemp(Library);
         Stage->Controller.Reset(CandidateController);
         Stage->Articulation=Dynamics;
+        Stage->Detail=Detail;
         Stage->Surface=Surface;
         for (auto* Part:Candidates) Stage->Parts.Emplace(Part);
         Stage->Parent=Parent;
@@ -911,6 +919,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     if (!StillOwned()) return AppearanceError(Error,TEXT("The staged appearance lost its publication boundary."));
     // The replacement is structurally ready. A changed canonical profile
     // will reacquire its ordinary receivers only after old parts retire.
+    if (ActiveDetail) ActiveDetail->Release();
     if (ActiveArticulation) ActiveArticulation->Stop();
     ClearNativeEquipment();
     if (!StillOwned()) return AppearanceError(Error,TEXT("The retiring body was released during accessory shutdown."));
@@ -952,6 +961,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     ActiveAttachmentParent=Parent;
     ActiveWardrobeContract = *Rendered;
     ActiveClothEnabled.Init(false,Rendered->Parts.Num());
+    ActiveClothLevel.Init(INDEX_NONE,Rendered->Parts.Num());
+    ActiveDetail=MoveTemp(Detail);
     ActiveArticulation=MoveTemp(Dynamics);
     ActiveSurface=MoveTemp(Surface);
     for (USkeletalMeshComponent* Candidate : Candidates) ActiveParts.Add(Candidate);
@@ -1003,6 +1014,8 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     }
     bAttachmentPublication=true;
     bPublished = true;
+    if (ActiveDetail)
+        ActiveDetail->Update(ActiveParts,Core?Core->GetPerformanceTelemetry():FOGPerformanceTelemetrySnapshot(),0.f,false);
     UpdateNativeCloth();
     DestroyAppearanceComponent(PreviousController);
     for (USkeletalMeshComponent* Previous : PreviousParts) DestroyAppearanceComponent(Previous);
@@ -1307,20 +1320,24 @@ bool UOGCharacterAppearanceComponent::UpdateNativeArticulation(float DeltaSecond
 
 void UOGCharacterAppearanceComponent::UpdateNativeCloth()
 {
-    if (ActiveClothEnabled.Num()!=ActiveParts.Num() || ActiveWardrobeContract.Parts.Num()!=ActiveParts.Num()) return;
+    if (!ActiveDetail || ActiveClothEnabled.Num()!=ActiveParts.Num() ||
+        ActiveClothLevel.Num()!=ActiveParts.Num() || ActiveWardrobeContract.Parts.Num()!=ActiveParts.Num()) return;
     const bool Thermal=BoundCore.IsValid() && BoundCore->GetPerformanceTelemetry().Profile==EOGPerformanceProfile::Thermal30;
     for (int32 I=0;I<ActiveParts.Num();++I)
     {
         const auto& Contract=ActiveWardrobeContract.Parts[I]; auto* Part=ActiveParts[I].Get();
         if (!Contract.bRequireNativeCloth || !IsValid(Part)) continue;
-        const bool bWithinLOD=Contract.NativeClothMaxLOD==INDEX_NONE || Part->GetPredictedLODLevel()<=Contract.NativeClothMaxLOD;
+        const int32 Predicted=Part->GetPredictedLODLevel();
+        const bool bWithinLOD=(Contract.NativeClothMaxLOD==INDEX_NONE || Predicted<=Contract.NativeClothMaxLOD) &&
+            ActiveDetail->SupportsCloth(I,Predicted);
         const bool bVisible=Part->IsVisible() && (!Contract.bSuspendClothOffscreen || Part->WasRecentlyRendered(0.5f));
         const bool bEnable=!bPrivacyWithheld && !bCanonicalWithheld && bWithinLOD && bVisible &&
             (!Thermal || !Contract.bSuspendClothInThermalProfile);
-        if (ActiveClothEnabled[I]==bEnable) continue;
-        Part->SetDisableClothSimulation(!bEnable);
-        if (bEnable) Part->ForceClothNextUpdateTeleportAndReset();
+        if (ActiveClothEnabled[I]!=bEnable) Part->SetDisableClothSimulation(!bEnable);
+        if (bEnable && (!ActiveClothEnabled[I] || ActiveClothLevel[I]!=Predicted))
+            Part->ForceClothNextUpdateTeleportAndReset();
         ActiveClothEnabled[I]=bEnable;
+        ActiveClothLevel[I]=bEnable?Predicted:INDEX_NONE;
     }
 }
 void UOGCharacterAppearanceComponent::HandleManifestationCommitted(const TArray<FOGWorldEvent>& Events)
@@ -1535,6 +1552,11 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
                 return;
             }
             if (bOwnedBound) PrepareCanonicalRefresh(Error);
+        }
+        if (ActiveDetail)
+        {
+            ActiveDetail->Update(ActiveParts,BoundCore.IsValid()?BoundCore->GetPerformanceTelemetry():
+                FOGPerformanceTelemetrySnapshot(),DeltaTime,bCanonicalWithheld || bPrivacyWithheld);
             UpdateNativeCloth();
         }
         if (ActiveArticulation && bOwnedBound && !bCanonicalWithheld && !bPrivacyWithheld)
@@ -1573,6 +1595,8 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
     ++PublicationSerial;
     StopCanonicalObservation();
     BoundCore.Reset();
+    if (ActiveDetail) ActiveDetail->Release();
+    ActiveDetail.Reset(); ActiveClothLevel.Reset();
     if (ActiveArticulation) ActiveArticulation->Stop();
     ActiveArticulation.Reset();
     ActiveSurface.Reset();

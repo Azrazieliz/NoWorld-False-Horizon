@@ -42,6 +42,8 @@ public class OfflineGame : ModuleRules
             "PlatformCrypto",
             "PlatformCryptoContext",
             "PlatformCryptoTypes",
+            "RenderCore",
+            "RHI",
             "SQLiteCore",
             "Slate",
             "SlateCore",

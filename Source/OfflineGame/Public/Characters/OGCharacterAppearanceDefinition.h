@@ -69,6 +69,76 @@ struct OFFLINEGAME_API FOGCharacterArticulatedBranch
     UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bSuspendInThermalProfile=false;
 };
 
+/** Authored allowances for actual skinned sections on a constrained phone.
+ * Zero leaves a dimension unconstrained. No replacement mesh, rig or motion
+ * is synthesized if the source cannot supply a compatible lower detail. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCharacterMobileDetail
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 MaximumVertices=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int64 MaximumTriangles=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumSections=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumBonesPerSection=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) int32 MaximumInfluences=0;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bReduceOffscreen=false;
+    /** Time at restored native frame budget before returning control to the renderer. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) float RecoverySeconds=0.f;
+    bool HasBudget() const
+    {
+        return MaximumVertices || MaximumTriangles || MaximumSections || MaximumBonesPerSection || MaximumInfluences;
+    }
+    bool operator==(const FOGCharacterMobileDetail& Other) const
+    {
+        return MaximumVertices==Other.MaximumVertices && MaximumTriangles==Other.MaximumTriangles &&
+            MaximumSections==Other.MaximumSections && MaximumBonesPerSection==Other.MaximumBonesPerSection &&
+            MaximumInfluences==Other.MaximumInfluences && bReduceOffscreen==Other.bReduceOffscreen &&
+            RecoverySeconds==Other.RecoverySeconds;
+    }
+};
+
+/** Source geometry measurements, not a claim about a cooked Android LOD.
+ * Runtime measurement may differ after platform section splitting or stripping. */
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCharacterMeshLevel
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int32 Level=INDEX_NONE;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int64 Vertices=0;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int64 Triangles=0;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int32 Sections=0;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int32 BonesPerSection=0;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int32 Influences=0;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int32 RequiredBones=0;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int32 ClothSections=0;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int32 MorphChannels=0;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) bool bRetainsBindings=false;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) FString LayoutDigest;
+    bool operator==(const FOGCharacterMeshLevel& Other) const
+    {
+        return Level==Other.Level && Vertices==Other.Vertices && Triangles==Other.Triangles &&
+            Sections==Other.Sections && BonesPerSection==Other.BonesPerSection && Influences==Other.Influences &&
+            RequiredBones==Other.RequiredBones && ClothSections==Other.ClothSections &&
+            MorphChannels==Other.MorphChannels && bRetainsBindings==Other.bRetainsBindings && LayoutDigest==Other.LayoutDigest;
+    }
+};
+
+USTRUCT(BlueprintType)
+struct OFFLINEGAME_API FOGCharacterImportedDetail
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) TArray<FOGCharacterMeshLevel> Levels;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) FVector BoundsOriginCm=FVector::ZeroVector;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) FVector BoundsExtentCm=FVector::ZeroVector;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) TArray<FString> Materials;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) TArray<FString> Textures;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int32 LargestTexture2DSide=0;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int64 UniqueTexture2DTexels=0;
+};
+
 /** Exact imported native contract, independently authored for each wardrobe part. */
 USTRUCT(BlueprintType)
 struct OFFLINEGAME_API FOGCharacterAppearancePart
@@ -146,6 +216,10 @@ struct OFFLINEGAME_API FOGCharacterAppearancePart
     int32 NativeClothMaxLOD=INDEX_NONE;
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance|Cloth")
     bool bSuspendClothOffscreen=true;
+    UPROPERTY(EditAnywhere,BlueprintReadOnly,Category="Appearance|Detail")
+    FOGCharacterMobileDetail PhoneDetail;
+    UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Appearance|Detail")
+    FOGCharacterImportedDetail ImportedDetail;
     /** Relative to the component's authored attachment root. No implicit yaw/offset. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance")
     FTransform ComponentTransform = FTransform::Identity;

@@ -31,6 +31,7 @@
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "Characters/OGCharacterAppearanceDefinition.h"
 #include "Characters/OGNativeArticulation.h"
+#include "Characters/OGNativeCharacterDetail.h"
 #include "Characters/OGNativeCharacterSurface.h"
 #include "Runtime/OGNarrativePresentation.h"
 #include "Sound/SoundWave.h"
@@ -340,8 +341,14 @@ struct FCompiler
 bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJsonObject>& Request,FString& Error)
 {
     auto* Appearance=Cast<UOGCharacterAppearanceDefinition>(&Asset);
-    if (!Appearance || !Request || !Fields(Request,{TEXT("source_segments")},Error))
+    if (!Appearance || !Request || !Fields(Request,{TEXT("source_segments"),TEXT("measure_mobile_detail")},Error))
         return Fail(Error,TEXT("Rig measurement requires a native appearance definition and exact options."));
+    bool bMeasureDetail=false;
+    if (Request->HasField(TEXT("measure_mobile_detail")) &&
+        (!Request->HasTypedField<EJson::Boolean>(TEXT("measure_mobile_detail")) ||
+         !Request->TryGetBoolField(TEXT("measure_mobile_detail"),bMeasureDetail)))
+        return Fail(Error,TEXT("Mobile render measurement is an explicit Boolean option."));
+    TSet<FString> SavedDependencies;
     for (auto& Wardrobe:Appearance->Wardrobes)
     {
         if (Wardrobe.ExpectedPartCount!=0 && Wardrobe.ExpectedPartCount!=Wardrobe.Parts.Num())
@@ -409,6 +416,21 @@ bool MeasureAppearance(FCompiler& Compiler,UDataAsset& Asset,const TSharedPtr<FJ
                 if (!Material || Material->GetPathName()!=Path || Material->GetOutermost()->IsDirty() || Slots!=1)
                     return Fail(Error,TEXT("Production material binding requires one actual named slot and pinned clean material."));
                 if (!FOGNativeCharacterSurface::ValidateMaterial(Part,Pair.Key,Material,Error)) return false;
+            }
+            if (bMeasureDetail || Part.PhoneDetail.HasBudget())
+            {
+                if (!FOGNativeCharacterDetail::MeasureImport(Part,*Mesh,Error)) return false;
+                for (const auto* Resources:{&Part.ImportedDetail.Materials,&Part.ImportedDetail.Textures})
+                    for (const auto& Resource:*Resources)
+                    {
+                        if (SavedDependencies.Contains(Resource)) continue;
+                        if (Resource.StartsWith(TEXT("/Game/"),ESearchCase::CaseSensitive))
+                        { if (!Compiler.Reference(Resource,Error)) return false; }
+                        else if (!Resource.StartsWith(TEXT("/Engine/"),ESearchCase::CaseSensitive) ||
+                            Resource.StartsWith(TEXT("/Engine/Transient")))
+                            return Fail(Error,TEXT("A measured material or texture lacks immutable native provenance."));
+                        SavedDependencies.Add(Resource);
+                    }
             }
             if (!Part.PhysicsAsset.IsNull())
             {
@@ -575,6 +597,17 @@ bool UOGNativeDefinitionCompiler::CompileCollection(const FString& PlanPath,cons
             }
         }
         const auto Row=(*Rows)[I]->AsObject();
+        if (const auto* Appearance=Cast<UOGCharacterAppearanceDefinition>(Definitions[I]))
+            for (const auto& Wardrobe:Appearance->Wardrobes) for (const auto& Part:Wardrobe.Parts)
+            {
+                const auto& Imported=Part.ImportedDetail;
+                if (!Imported.Levels.IsEmpty() || !Imported.Materials.IsEmpty() || !Imported.Textures.IsEmpty() ||
+                    !Imported.BoundsOriginCm.IsZero() || !Imported.BoundsExtentCm.IsZero() ||
+                    Imported.LargestTexture2DSide!=0 || Imported.UniqueTexture2DTexels!=0)
+                    return Fail(Error,TEXT("Native render evidence must be measured, not supplied by an author."));
+                if (Part.PhoneDetail.HasBudget() && !Row->HasField(TEXT("measure_appearance")))
+                    return Fail(Error,TEXT("A phone detail budget requires native appearance measurement."));
+            }
         if (Row->HasField(TEXT("measure_appearance")))
         {
             const TSharedPtr<FJsonObject>* Request=nullptr;
