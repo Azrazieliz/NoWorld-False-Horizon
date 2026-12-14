@@ -9,12 +9,15 @@ namespace OGStrategicDiscovery
 constexpr const TCHAR* Kinds[]={
     TEXT("military_operation"),TEXT("logistics_shipment"),TEXT("production_facility"),TEXT("dispatch"),
     TEXT("individual_autonomy"),TEXT("individual_transition"),TEXT("knowledge_runtime"),TEXT("knowledge_belief"),
-    TEXT("knowledge_transmission"),TEXT("exploration_operation"),TEXT("ecology_recovery"),TEXT("ruler_gacha_clock")
+    TEXT("knowledge_transmission"),TEXT("exploration_operation"),TEXT("ecology_recovery"),TEXT("ruler_gacha_clock"),
+    TEXT("project"),TEXT("territory_claim"),TEXT("war_order")
 };
 bool Tracked(FName Kind)
 {
     for (const TCHAR* Name:Kinds) if (Kind==Name) return true;
-    return false;
+    // Civilization may have been attached to a pre-existing typed entity.
+    // Its table, not the generic entity kind, owns the enrollment set.
+    return Kind==TEXT("civilization_state");
 }
 bool Bind(sqlite3_stmt* Statement,int32 Column,const FString& Text)
 {
@@ -29,9 +32,20 @@ FString ColumnText(sqlite3_stmt* Statement,int32 Column)
 constexpr const TCHAR* Dirty=
     TEXT("INSERT INTO nw_wake(kind,subject,dirty,wake,local_time) VALUES(NEW.kind,NEW.id,1,-1,0) ")
     TEXT("ON CONFLICT(kind,subject) DO UPDATE SET dirty=1 WHERE dirty=0;");
-constexpr const TCHAR* Dispatch=
-    TEXT("INSERT INTO nw_wake(kind,subject,dirty,wake,local_time) VALUES('dispatch',NEW.dispatch_entity_id,1,-1,0) ")
-    TEXT("ON CONFLICT(kind,subject) DO UPDATE SET dirty=1 WHERE dirty=0;");
+struct FTypedSubject
+{
+    const TCHAR* Table;
+    const TCHAR* Key;
+    const TCHAR* Kind;
+    bool bEntityScoped;
+};
+constexpr FTypedSubject Subjects[]={
+    {TEXT("dispatches"),TEXT("dispatch_entity_id"),TEXT("dispatch"),true},
+    {TEXT("projects"),TEXT("project_entity_id"),TEXT("project"),true},
+    {TEXT("territory_claims"),TEXT("claim_entity_id"),TEXT("territory_claim"),true},
+    {TEXT("war_orders"),TEXT("order_entity_id"),TEXT("war_order"),true},
+    {TEXT("civilization_state"),TEXT("civilization_entity_id"),TEXT("civilization_state"),false}
+};
 constexpr const TCHAR* Reproject=TEXT("UPDATE nw_wake_epoch SET invalidation=1 WHERE invalidation=0;");
 constexpr const TCHAR* Rebuild=TEXT("UPDATE nw_wake_epoch SET invalidation=2 WHERE invalidation<2;");
 struct FHook
@@ -51,9 +65,11 @@ constexpr FHook Hooks[]={
         TEXT("UPDATE nw_wake_epoch SET invalidation=1 WHERE invalidation=0 AND OLD.kind COLLATE NOCASE='location_reality_binding';")},
     {TEXT("identity_change"),TEXT("UPDATE OF id,kind,created_world_tick ON main.entities"),
         TEXT("OLD.id IS NOT NEW.id OR OLD.kind IS NOT NEW.kind OR OLD.created_world_tick IS NOT NEW.created_world_tick"),Rebuild},
-    {TEXT("dispatch_insert"),TEXT("INSERT ON main.dispatches"),TEXT(""),Dispatch},
-    {TEXT("dispatch_update"),TEXT("UPDATE ON main.dispatches"),TEXT(""),Dispatch},
-    {TEXT("dispatch_remove"),TEXT("DELETE ON main.dispatches"),TEXT(""),Rebuild},
+    // War orders additionally verify that any joined front still belongs to
+    // the same War. A transfer/rekey must not leave a stale terminal join.
+    {TEXT("front_rebound"),TEXT("UPDATE OF front_entity_id,war_entity_id ON main.war_fronts"),
+        TEXT("OLD.front_entity_id IS NOT NEW.front_entity_id OR OLD.war_entity_id IS NOT NEW.war_entity_id"),Rebuild},
+    {TEXT("front_removed"),TEXT("DELETE ON main.war_fronts"),TEXT(""),Rebuild},
     {TEXT("binding_insert"),TEXT("INSERT ON main.entities"),TEXT("NEW.kind COLLATE NOCASE='location_reality_binding'"),Reproject},
     {TEXT("binding_update"),TEXT("UPDATE OF state_json ON main.entities"),
         TEXT("NEW.kind COLLATE NOCASE='location_reality_binding' AND OLD.state_json IS NOT NEW.state_json"),Reproject},
@@ -77,8 +93,26 @@ FString Installation()
         TEXT("CREATE INDEX temp.nw_ready ON nw_wake(kind,subject) WHERE dirty=1;")
         TEXT("CREATE INDEX temp.nw_observation ON nw_wake(wake) WHERE dirty=0 AND wake>=0;")
         TEXT("CREATE INDEX temp.nw_local ON nw_wake(kind,subject) WHERE dirty=0 AND local_time=1;")
-        TEXT("CREATE TEMP TABLE nw_wake_epoch(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stamp TEXT NOT NULL,invalidation INTEGER NOT NULL);")
-        TEXT("INSERT INTO temp.nw_wake_epoch VALUES(1,'',2);");
+        TEXT("CREATE TEMP TABLE nw_wake_epoch(singleton INTEGER PRIMARY KEY CHECK(singleton=1),stamp TEXT NOT NULL,")
+        TEXT("invalidation INTEGER NOT NULL,observed INTEGER NOT NULL);")
+        TEXT("INSERT INTO temp.nw_wake_epoch VALUES(1,'',2,-1);");
+    // The typed tables can change independently of the entity's JSON.
+    for (const auto& Subject:Subjects)
+    {
+        FString Filter;
+        if (Subject.bEntityScoped)
+            Filter=FString::Printf(TEXT("WHEN EXISTS(SELECT 1 FROM main.entities WHERE id=NEW.%s AND kind COLLATE NOCASE='%s')"),
+                Subject.Key,Subject.Kind);
+        for (const TCHAR* Verb:{TEXT("INSERT"),TEXT("UPDATE")})
+            Sql+=FString::Printf(TEXT("CREATE TEMP TRIGGER nw_typed_%s_%s AFTER %s ON main.%s %s BEGIN ")
+                TEXT("INSERT INTO nw_wake(kind,subject,dirty,wake,local_time) VALUES('%s',NEW.%s,1,-1,0) ")
+                TEXT("ON CONFLICT(kind,subject) DO UPDATE SET dirty=1 WHERE dirty=0; END;"),
+                Subject.Table,Verb,Verb,Subject.Table,*Filter,Subject.Kind,Subject.Key);
+        Sql+=FString::Printf(TEXT("CREATE TEMP TRIGGER nw_typed_%s_rekey AFTER UPDATE OF %s ON main.%s ")
+            TEXT("WHEN OLD.%s IS NOT NEW.%s BEGIN %s END;"),Subject.Table,Subject.Key,Subject.Table,Subject.Key,Subject.Key,Rebuild);
+        Sql+=FString::Printf(TEXT("CREATE TEMP TRIGGER nw_typed_%s_remove AFTER DELETE ON main.%s BEGIN %s END;"),
+            Subject.Table,Subject.Table,Rebuild);
+    }
     FString Condition=TEXT("NEW.kind COLLATE NOCASE IN (");
     for (int32 I=0;I<static_cast<int32>(UE_ARRAY_COUNT(Kinds));++I)
     {
@@ -104,11 +138,14 @@ bool FOGSQLiteWorldStore::RetireStrategicDiscovery(FString& Error) const
     FString Sql;
     for (const auto& Hook:OGStrategicDiscovery::Hooks)
         Sql+=FString::Printf(TEXT("DROP TRIGGER IF EXISTS temp.nw_wake_%s;"),Hook.Name);
+    for (const auto& Subject:OGStrategicDiscovery::Subjects)
+        for (const TCHAR* Suffix:{TEXT("INSERT"),TEXT("UPDATE"),TEXT("rekey"),TEXT("remove")})
+            Sql+=FString::Printf(TEXT("DROP TRIGGER IF EXISTS temp.nw_typed_%s_%s;"),Subject.Table,Suffix);
     Sql+=TEXT("DROP TABLE IF EXISTS temp.nw_wake; DROP TABLE IF EXISTS temp.nw_wake_epoch;");
     return ExecuteSql(Sql,Error);
 }
 
-bool FOGSQLiteWorldStore::PrepareStrategicDiscovery(int64 At,bool bCompletePass,bool& bIncremental,FString& Error)
+bool FOGSQLiteWorldStore::PrepareStrategicDiscovery(int64 At,int64 DefinitionRevision,bool bCompletePass,bool& bIncremental,FString& Error)
 {
     bIncremental=false; Error.Reset();
     FOGCanonicalReadStamp Stamp;
@@ -128,27 +165,30 @@ bool FOGSQLiteWorldStore::PrepareStrategicDiscovery(int64 At,bool bCompletePass,
     }
     else if (Present!=SQLITE_ROW) { Error=LastError(TEXT("Read strategic discovery admission")); return false; }
 
-    // A backup replacement or another SQLite connection cannot have fired
-    // this connection's hooks. Rebuild, including every dormant/legacy row.
-    const FString Current=LexToString(Stamp.DatabaseEpoch)+TEXT(":")+LexToString(Stamp.DataVersion);
+    // A replacement, an external connection or a newly published content
+    // graph cannot have fired this connection's hooks. Rebuild also on an
+    // earlier observation, before treating a later recipe/receipt as visible.
+    const FString Current=LexToString(Stamp.DatabaseEpoch)+TEXT(":")+LexToString(Stamp.DataVersion)+TEXT(":")+LexToString(DefinitionRevision);
     sqlite3_stmt* Epoch=nullptr;
-    if (sqlite3_prepare_v2(Database,"SELECT stamp,invalidation FROM temp.nw_wake_epoch WHERE singleton=1;",-1,&Epoch,nullptr)!=SQLITE_OK)
+    if (sqlite3_prepare_v2(Database,"SELECT stamp,invalidation,observed FROM temp.nw_wake_epoch WHERE singleton=1;",-1,&Epoch,nullptr)!=SQLITE_OK)
     { Error=LastError(TEXT("Prepare strategic discovery epoch")); return false; }
-    if (sqlite3_step(Epoch)!=SQLITE_ROW || sqlite3_column_type(Epoch,1)!=SQLITE_INTEGER)
+    if (sqlite3_step(Epoch)!=SQLITE_ROW || sqlite3_column_type(Epoch,1)!=SQLITE_INTEGER || sqlite3_column_type(Epoch,2)!=SQLITE_INTEGER)
     { sqlite3_finalize(Epoch); Error=TEXT("Strategic discovery has lost its connection epoch."); return false; }
     const bool Same=Current==OGStrategicDiscovery::ColumnText(Epoch,0);
     const int32 Invalidation=sqlite3_column_int(Epoch,1);
+    const int64 Observed=sqlite3_column_int64(Epoch,2);
     sqlite3_finalize(Epoch);
-    if (!Same || (Invalidation!=0 && Invalidation!=1))
+    if (!Same || Observed>At || (Invalidation!=0 && Invalidation!=1))
     {
         // The second military/shipment/gacha pass cannot certify that the
-        // other nine kinds have been revisited. Leave full invalidation armed.
+        // remaining kinds have been revisited. Leave full invalidation armed.
         if (!bCompletePass) return true;
         if (!ExecuteSql(TEXT("DELETE FROM temp.nw_wake;"),Error)) return false;
         sqlite3_stmt* Reset=nullptr;
-        if (sqlite3_prepare_v2(Database,"UPDATE temp.nw_wake_epoch SET stamp=?1,invalidation=0 WHERE singleton=1;",-1,&Reset,nullptr)!=SQLITE_OK)
+        if (sqlite3_prepare_v2(Database,"UPDATE temp.nw_wake_epoch SET stamp=?1,invalidation=0,observed=?2 WHERE singleton=1;",-1,&Reset,nullptr)!=SQLITE_OK)
         { Error=LastError(TEXT("Prepare strategic epoch reset")); return false; }
-        const bool Recorded=OGStrategicDiscovery::Bind(Reset,1,Current) && sqlite3_step(Reset)==SQLITE_DONE && sqlite3_changes(Database)==1;
+        const bool Recorded=OGStrategicDiscovery::Bind(Reset,1,Current) && sqlite3_bind_int64(Reset,2,At)==SQLITE_OK &&
+            sqlite3_step(Reset)==SQLITE_DONE && sqlite3_changes(Database)==1;
         sqlite3_finalize(Reset);
         if (!Recorded) { Error=LastError(TEXT("Record strategic discovery epoch")); return false; }
         return true;
@@ -156,6 +196,15 @@ bool FOGSQLiteWorldStore::PrepareStrategicDiscovery(int64 At,bool bCompletePass,
     if (Invalidation==1 && !ExecuteSql(
         TEXT("UPDATE temp.nw_wake INDEXED BY nw_local SET dirty=1 WHERE dirty=0 AND local_time=1;")
         TEXT("UPDATE temp.nw_wake_epoch SET invalidation=0 WHERE singleton=1;"),Error)) return false;
+    if (At!=Observed)
+    {
+        sqlite3_stmt* Advance=nullptr;
+        if (sqlite3_prepare_v2(Database,"UPDATE temp.nw_wake_epoch SET observed=?1 WHERE singleton=1;",-1,&Advance,nullptr)!=SQLITE_OK)
+        { Error=LastError(TEXT("Prepare lifecycle observation chronology")); return false; }
+        const bool Written=sqlite3_bind_int64(Advance,1,At)==SQLITE_OK && sqlite3_step(Advance)==SQLITE_DONE && sqlite3_changes(Database)==1;
+        sqlite3_finalize(Advance);
+        if (!Written) { Error=LastError(TEXT("Record lifecycle observation chronology")); return false; }
+    }
     sqlite3_stmt* Due=nullptr;
     if (sqlite3_prepare_v2(Database,"UPDATE temp.nw_wake INDEXED BY nw_observation SET dirty=1 WHERE dirty=0 AND wake>=0 AND wake<=?1;",-1,&Due,nullptr)!=SQLITE_OK)
     { Error=LastError(TEXT("Prepare strategic observation frontier")); return false; }

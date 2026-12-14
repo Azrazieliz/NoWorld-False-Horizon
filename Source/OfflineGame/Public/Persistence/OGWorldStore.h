@@ -846,7 +846,7 @@ private:
     // gameplay producer may acknowledge another subject's dirty observation.
     // Stores without a transactional index retain the complete discovery path.
     friend class FOGWorldStrategicRuntime;
-    virtual bool PrepareStrategicDiscovery(int64,bool,bool& bIncremental,FString&)
+    virtual bool PrepareStrategicDiscovery(int64,int64,bool,bool& bIncremental,FString&)
     { bIncremental=false; return true; }
     virtual bool ListStrategicChangesPage(FName,const FOGEntityId&,int32,TArray<FOGEntityId>&,FOGEntityId&,FString& Error) const
     { Error=TEXT("This World store has no transactional lifecycle invalidation index."); return false; }

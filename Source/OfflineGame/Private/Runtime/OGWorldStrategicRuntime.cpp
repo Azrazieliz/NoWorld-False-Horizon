@@ -333,7 +333,12 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         HistoricalWork |= Due<Tick && Pending(Scheduled); return true;
     };
     bool bIncremental=false;
-    if (!Store.PrepareStrategicDiscovery(Tick,true,bIncremental,Error)) return false;
+    const auto DefinitionRevision=[]()->int64
+    {
+        const auto* Installed=UOGDefinitionLibrary::Get();
+        return Installed?Installed->GetRevision():INDEX_NONE;
+    };
+    if (!Store.PrepareStrategicDiscovery(Tick,DefinitionRevision(),true,bIncremental,Error)) return false;
     auto Observe=[&](FName Kind,const FOGEntityId& Subject,const TSharedPtr<FJsonObject>& State,int64 Due,bool bOutstanding)
     {
         // Continue looking at unresolved overdue subjects on *every* boundary.
@@ -444,16 +449,46 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         !Scan(TEXT("exploration_operation"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("ecology_recovery"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("ruler_gacha_clock"),nullptr,TEXT("next_due_tick"))) return false;
-    TArray<FOGEntityId> Projects;
-    if (!Store.ListEntityIdsByKind(TEXT("project"),Projects,Error)) return false;
-    for (const auto& ProjectId:Projects)
+    // The typed tables keep separate payloads. The cold path preserves their
+    // original identity scope (notably, a civilization need not be its own
+    // entity kind); the incremental path re-joins the typed record below.
+    const auto VisitTyped=[&](FName Kind,auto&& Visit)->bool
+    {
+        FOGEntityId After;
+        for (;;)
+        {
+            TArray<FOGEntityId> Ids; FOGEntityId Next;
+            if (bIncremental)
+            {
+                if (!Store.ListStrategicChangesPage(Kind,After,Clock.GetPolicy().MaxDueActionsPerPump,Ids,Next,Error)) return false;
+            }
+            else if (Kind==TEXT("civilization_state"))
+            {
+                if (!Store.ListCivilizationIds(Ids,Error)) return false;
+            }
+            else if (!Store.ListEntityIdsByKind(Kind,Ids,Error)) return false;
+            for (const auto& Subject:Ids) if (!Visit(Subject)) return false;
+            if (!Next.IsValid()) return true;
+            if (Next==After || Ids.IsEmpty())
+            { Error=TEXT("Typed lifecycle discovery did not advance."); return false; }
+            After=Next;
+        }
+    };
+    const auto ObserveTyped=[&](FName Kind,const FOGEntityId& Subject,int64 Wake)
+    {
+        return (!bIncremental && Wake<0) || Store.ObserveStrategicWake(Kind,Subject,Wake,false,Error);
+    };
+    if (!VisitTyped(TEXT("project"),[&](const FOGEntityId& ProjectId)
     {
         bool Found=false; FOGProjectRecord Project; TSharedPtr<FJsonObject> Root;
+        bool bDynamic=false;
         if (!Store.TryReadProject(ProjectId,Found,Project,Error) || !Found || !Parse(Project.PayloadJson,Root,Error)) return false;
         if (Root->HasField(TEXT("object_action_execution")))
         {
             if (!FOGObjectActionService(Store).RefreshWorkDeadline(ProjectId,Tick,Error) ||
                 !Store.TryReadProject(ProjectId,Found,Project,Error) || !Found || !Parse(Project.PayloadJson,Root,Error)) return false;
+            bDynamic=Project.Status!=EOGProjectStatus::Completed && Project.Status!=EOGProjectStatus::Cancelled &&
+                Project.Status!=EOGProjectStatus::Failed;
         }
         for (const FName Kind:{FName(TEXT("narrative_project")),FName(TEXT("object_work"))})
         {
@@ -461,6 +496,10 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
             if (!Root->TryGetObjectField(Kind==TEXT("object_work")?TEXT("object_action_execution"):TEXT("narrative_execution"),Execution)) continue;
             if (!Exact(*Execution,TEXT("next_due_world_tick_exact"),Due) || !Exact(*Execution,TEXT("attempt_ordinal_exact"),Sequence)) return false;
             if (Due<0 || Due==MAX_int64) continue;
+            // Prepared and active decisions can observe changing requirements
+            // outside the Project. Only explicitly parked/terminal decisions
+            // wait for the typed writer (or a content/chronology invalidation).
+            bDynamic=true;
             TSharedPtr<FJsonObject> Assessment;
             if (Kind==TEXT("object_work"))
             { if (!FOGObjectActionService(Store).DescribeWorkConsequences(ProjectId,FMath::Min(Tick,Due),Assessment,Error)) return false; }
@@ -468,27 +507,28 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
             Assessment->SetStringField(TEXT("sequence"),LexToString(Sequence));
             if (!Enqueue(Kind,ProjectId,Project.OwnerEntityId,Due,Assessment)) return false;
         }
-    }
-    TArray<FOGEntityId> Civilizations;
-    if (!Store.ListCivilizationIds(Civilizations,Error)) return false;
-    for (const auto& Civilization:Civilizations)
+        return ObserveTyped(TEXT("project"),ProjectId,bDynamic?0:INDEX_NONE);
+    })) return false;
+    if (!VisitTyped(TEXT("civilization_state"),[&](const FOGEntityId& Civilization)
     {
         bool Found=false; FOGCivilizationStateRecord Record; TSharedPtr<FJsonObject> State;
         if (!Store.TryReadCivilizationState(Civilization,Found,Record,Error) || !Found || !Parse(Record.StateJson,State,Error)) return false;
-        const TSharedPtr<FJsonObject>* Development=nullptr; int64 Due=-1;
+        const TSharedPtr<FJsonObject>* Development=nullptr; int64 Due=-1; bool bOutstanding=false;
         if (State->TryGetObjectField(TEXT("development"),Development) && Exact(*Development,TEXT("next_due_world_tick_exact"),Due))
-            if (!Enqueue(TEXT("civilization"),Civilization,Civilization,Due,*Development)) return false;
-    }
-    TArray<FOGEntityId> Claims;
-    if (!Store.ListEntityIdsByKind(TEXT("territory_claim"),Claims,Error)) return false;
-    for (const auto& ClaimId:Claims)
+            if (!Enqueue(TEXT("civilization"),Civilization,Civilization,Due,*Development,&bOutstanding)) return false;
+        return ObserveTyped(TEXT("civilization_state"),Civilization,bOutstanding?Due:INDEX_NONE);
+    })) return false;
+    if (!VisitTyped(TEXT("territory_claim"),[&](const FOGEntityId& ClaimId)
     {
-        bool Found=false; FOGTerritoryClaimRecord Claim;
+        bool Found=false,bOutstanding=false; FOGTerritoryClaimRecord Claim;
         if (!Store.TryReadTerritoryClaim(ClaimId,Found,Claim,Error)) return false;
-        if (!Found || !Claim.bHasReclaimDeadline || Claim.ControlState!=TEXT("displaced")) continue;
-        auto State=MakeShared<FJsonObject>(); State->SetStringField(TEXT("claim_id"),ClaimId.ToString());
-        if (!Enqueue(TEXT("reclamation"),ClaimId,Claim.RulerId,Claim.ReclaimDeadlineWorldTick,State)) return false;
-    }
+        if (Found && Claim.bHasReclaimDeadline && Claim.ControlState==TEXT("displaced"))
+        {
+            auto State=MakeShared<FJsonObject>(); State->SetStringField(TEXT("claim_id"),ClaimId.ToString());
+            if (!Enqueue(TEXT("reclamation"),ClaimId,Claim.RulerId,Claim.ReclaimDeadlineWorldTick,State,&bOutstanding)) return false;
+        }
+        return ObserveTyped(TEXT("territory_claim"),ClaimId,bOutstanding?Claim.ReclaimDeadlineWorldTick:INDEX_NONE);
+    })) return false;
     TArray<FOGEntityId> CoreRuntimes;
     if (!Store.ListEntityIdsByKind(TEXT("domain_core_runtime"),CoreRuntimes,Error)) return false;
     for (const auto& RuntimeId:CoreRuntimes)
@@ -499,7 +539,16 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
         if (!Store.TryReadDomainCore(CoreId,Found,Core,Error) || !Found || !FOGDomainCoreService(Store).NextAdvanceDeadline(CoreId,Tick,Due,Error)) return false;
         if (Due.IsSet() && !Enqueue(TEXT("domain_advance"),CoreId,Core.ControllerRulerId,Due.GetValue(),State)) return false;
     }
-    if (HistoricalWork) return true;
+    // The historical barrier intentionally postpones order admission, not
+    // enrollment. On the first pass there was no trigger at the time those
+    // orders were written. Keep the keys for the next eligible boundary
+    // without inspecting an intent or issuing anything out of chronology.
+    const auto RetainUnvisitedOrders=[&]()
+    {
+        return bIncremental || VisitTyped(TEXT("war_order"),[&](const FOGEntityId& OrderId)
+        { return ObserveTyped(TEXT("war_order"),OrderId,0); });
+    };
+    if (HistoricalWork) return RetainUnvisitedOrders();
     const auto Calendar=FOGStrategicRuleExecution::CalendarResolver(Clock.GetPolicy().MakeCalendarElapsedResolver());
     TArray<FOGEntityId> Affected;
     if (!FOGTerritoryControlService(Store).RefreshReclamationWindows(Tick,Calendar,Affected,Error) ||
@@ -523,19 +572,22 @@ bool FOGWorldStrategicRuntime::Synchronize(int64 Tick,bool bOffline,FString& Err
             }
             if (Ready && !FOGRealityGraphService(Store).AdmitTerritorialGeography(Definition->DefinitionId,Tick,Error)) return false;
         }
-        TArray<FOGEntityId> Orders;
-        if (!Store.ListEntityIdsByKind(TEXT("war_order"),Orders,Error)) return false;
-        for (const auto& OrderId:Orders)
+        if (!VisitTyped(TEXT("war_order"),[&](const FOGEntityId& OrderId)
         {
             bool Found=false; FOGWarOrderRecord Order;
             if (!Store.TryReadWarOrder(OrderId,Found,Order,Error)) return false;
-            if (!Found || Order.OutcomeState!=TEXT("pending") || Order.IssuedWorldTick>Tick ||
-                !Library->Resolve(TEXT("world.military_operation"),Order.IntentId)) continue;
+            if (!Found || Order.OutcomeState!=TEXT("pending"))
+                return ObserveTyped(TEXT("war_order"),OrderId,INDEX_NONE);
+            // Observe before beginning an operation: an order write made by the
+            // existing service must remain dirty for the next boundary.
+            if (!ObserveTyped(TEXT("war_order"),OrderId,Order.IssuedWorldTick>Tick?Order.IssuedWorldTick:0)) return false;
+            if (Order.IssuedWorldTick>Tick || !Library->Resolve(TEXT("world.military_operation"),Order.IntentId)) return true;
             FOGEntityId Operation; int64 Due=-1;
-            if (!FOGFactionWarService(Store).StartPendingMilitaryOrder(OrderId,Tick,Operation,Due,Error)) return false;
-        }
+            return FOGFactionWarService(Store).StartPendingMilitaryOrder(OrderId,Tick,Operation,Due,Error);
+        })) return false;
     }
-    if (!Store.PrepareStrategicDiscovery(Tick,false,bIncremental,Error) ||
+    else if (!RetainUnvisitedOrders()) return false;
+    if (!Store.PrepareStrategicDiscovery(Tick,DefinitionRevision(),false,bIncremental,Error) ||
         !Scan(TEXT("military_operation"),nullptr,TEXT("next_due_tick")) ||
         !Scan(TEXT("logistics_shipment"),nullptr,TEXT("next_due_tick"))) return false;
     if (!Scan(TEXT("ruler_gacha_clock"),nullptr,TEXT("next_due_tick"))) return false;
