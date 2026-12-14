@@ -67,7 +67,6 @@ private:
     FOGEntityId BoundManifestation;
     FOGEntityId BoundRuler;
     FOGContentId BoundIdentity;
-    FOGContentId BoundVersion;
     FName FailedTraversalAction = NAME_None;
     TOptional<uint64> FallbackFlightPlaybackGeneration;
     FOGEntityId LastPresentedActionId;

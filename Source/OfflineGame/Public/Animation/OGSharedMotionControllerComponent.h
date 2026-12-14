@@ -278,6 +278,11 @@ protected:
         FActorComponentTickFunction* ThisTickFunction) override;
 
 private:
+    friend class UOGCharacterAppearanceComponent;
+    // A withdrawn native body cannot be restarted by a stale scene, combat
+    // callback or content Blueprint. Its successor has its own controller.
+    bool bAppearanceRetired=false;
+    void RetireAppearance();
     friend struct FOGSharedSceneLifecycleTestAccess;
     friend struct FOGSharedAnimationRouteLifetimeTestAccess;
     friend class UOGSharedAnimationReceiver;

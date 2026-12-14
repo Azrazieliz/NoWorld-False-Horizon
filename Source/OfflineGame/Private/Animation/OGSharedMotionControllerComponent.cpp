@@ -145,7 +145,7 @@ FName UOGSharedMotionControllerComponent::ResolvePartSourceBone(const USkeletalM
 bool UOGSharedMotionControllerComponent::RegisterNativeParts(
     const TArray<USkeletalMeshComponent*>& Parts)
 {
-    if (Parts.IsEmpty() || RigProfile.IsNone()) return false;
+    if (bAppearanceRetired || Parts.IsEmpty() || RigProfile.IsNone()) return false;
     TArray<TObjectPtr<USkeletalMeshComponent>> Verified;
     TSet<USkeletalMeshComponent*> Unique;
     for (USkeletalMeshComponent* Part : Parts)
@@ -320,7 +320,7 @@ bool UOGSharedMotionControllerComponent::CanPlayAction(
 bool UOGSharedMotionControllerComponent::CanResolveTurnContactAction(FName Action) const
 {
     // Reuse the exact shared source/skeleton resolver; never generate damage.
-    if (Action.IsNone() || RigProfile.IsNone() || RegisteredParts.IsEmpty()) return false;
+    if (bAppearanceRetired || Action.IsNone() || RigProfile.IsNone() || RegisteredParts.IsEmpty()) return false;
     FOGSharedMotionEntry Shared;
     TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe> Reference;
     TArray<TArray<FOGReferenceBoneConnection>> Mapping;
@@ -561,7 +561,7 @@ bool UOGSharedMotionControllerComponent::CanPlayResolvedAction(
     int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,
     TOptional<bool> RootPolicy) const
 {
-    if (RigProfile.IsNone() || GameplayAction.IsNone() || Context.IsNone() ||
+    if (bAppearanceRetired || RigProfile.IsNone() || GameplayAction.IsNone() || Context.IsNone() ||
         RegisteredParts.IsEmpty() || ParticipantCount < 1)
         return false;
     FOGSharedMotionEntry Shared;
@@ -585,7 +585,7 @@ bool UOGSharedMotionControllerComponent::PreviewResolvedSource(
 {
     OutSourceClipId = NAME_None;
     OutAuthoredSceneId = NAME_None;
-    if (RigProfile.IsNone() || Action.IsNone() || Context.IsNone() ||
+    if (bAppearanceRetired || RigProfile.IsNone() || Action.IsNone() || Context.IsNone() ||
         RegisteredParts.IsEmpty() || ParticipantCount < 1)
     {
         return false;
@@ -736,7 +736,7 @@ bool UOGSharedMotionControllerComponent::SetExternalPacing(float Rate)
 bool UOGSharedMotionControllerComponent::SetMorphLayer(
     FName Layer, FName Morph, float Weight)
 {
-    if (Layer.IsNone() || Morph.IsNone() || !FMath::IsFinite(Weight) || RegisteredParts.IsEmpty()) return false;
+    if (bAppearanceRetired || Layer.IsNone() || Morph.IsNone() || !FMath::IsFinite(Weight) || RegisteredParts.IsEmpty()) return false;
     bool bHasNativeMorph = false;
     for (USkeletalMeshComponent* Part : RegisteredParts)
         if (Part && Part->GetSkeletalMeshAsset() &&
@@ -772,7 +772,7 @@ void UOGSharedMotionControllerComponent::ClearMorphLayer(FName Layer)
 
 bool UOGSharedMotionControllerComponent::ReplacePartMorphLayer(FName Layer,TArray<TMap<FName,float>>&& Weights)
 {
-    if (!IsInGameThread() || Layer.IsNone() || Weights.Num()!=RegisteredParts.Num()) return false;
+    if (bAppearanceRetired || !IsInGameThread() || Layer.IsNone() || Weights.Num()!=RegisteredParts.Num()) return false;
     bool HasChannels=false;
     for (int32 I=0;I<Weights.Num();++I)
     {
@@ -948,6 +948,7 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
     FName GameplayAction, FName Context, bool bAdultContextAuthorized,
     int32 ParticipantCount, FName ParticipantRole, FName RequiredSourceClip,bool bContinuityOnly)
 {
+    if (bAppearanceRetired) return false;
     FOGSharedMotionEntry Shared;
     TSharedPtr<const FOGReferenceMotionClip, ESPMode::ThreadSafe> Source;
     TArray<TArray<FOGReferenceBoneConnection>> Mapping; FString SharedError;
@@ -979,7 +980,7 @@ bool UOGSharedMotionControllerComponent::PlayResolvedAction(
         return false;
     }
 
-    if (Entries.IsEmpty() || (bContinuityOnly && Entries.ContainsByPredicate([](const auto& Entry){return !IsPortablePresentation(Entry);}))) return false;
+    if (bAppearanceRetired || Entries.IsEmpty() || (bContinuityOnly && Entries.ContainsByPredicate([](const auto& Entry){return !IsPortablePresentation(Entry);}))) return false;
     const bool UseSingleLeader=bUseIdenticalTopologyLeaderPose && RigDrivers.Num()==1;
     if (UseSingleLeader)
     {
@@ -1095,6 +1096,19 @@ UOGSharedMotionControllerComponent* UOGSharedMotionControllerComponent::ResolveS
         !Other->IsSceneTimeLocked() || Other->GetWorld()!=GetWorld() || Other->CurrentAction!=CurrentAction ||
         Other->GetPlaybackGeneration()!=Partner->Generation) return nullptr;
     return Other;
+}
+
+void UOGSharedMotionControllerComponent::RetireAppearance()
+{
+    if (bAppearanceRetired) return;
+    bAppearanceRetired=true;
+    // Restore while the lease and exact native meshes are still ours.
+    StopAction();
+    CombatQueue.Reset(); CombatReceipts.Reset(); CombatScope={};
+    RestoreMorphBaselines();
+    MorphOverlays.Reset(); PartMorphLayers.Reset();
+    SetComponentTickEnabled(false);
+    ReleaseMotionLifetime();
 }
 
 void UOGSharedMotionControllerComponent::StopAction()
@@ -1344,7 +1358,7 @@ TArray<FName> UOGSharedMotionControllerComponent::GetSharedSourceMotionIds() con
 }
 bool UOGSharedMotionControllerComponent::PlaySharedSourceMotion(FName Id,bool Loop)
 {
-    if (Id.IsNone()) return false;
+    if (bAppearanceRetired || Id.IsNone()) return false;
     FString Error;
     TUniquePtr<FOGDefinitionConsumerLease> ClipLease;
     auto Clip=FOGSharedReferenceLibrary::Load(Id,Error,GetMotionHost(),&ClipLease);
@@ -1387,7 +1401,7 @@ bool UOGSharedMotionControllerComponent::StartReference(const FOGSharedMotionEnt
     TSharedPtr<const FOGReferenceMotionClip,ESPMode::ThreadSafe> Clip,TArray<TArray<FOGReferenceBoneConnection>>&& Mapping,
     TArray<TUniquePtr<FOGDefinitionConsumerLease>>&& Leases,FMatchedStart* Match)
 {
-    if (!Clip || Mapping.Num()!=RegisteredParts.Num()) return false;
+    if (bAppearanceRetired || !Clip || Mapping.Num()!=RegisteredParts.Num()) return false;
     // Every native part is checked before interrupting the previous action.
     StopAction();
     ActiveMotionLeases=MoveTemp(Leases); ObserveMotionLifetime();

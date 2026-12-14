@@ -103,6 +103,12 @@ protected:
     virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 
 private:
+    friend class UOGCharacterAppearanceComponent;
+    // Refresh only an existing same-entity, same-Store binding from its actual
+    // successor. Not an entry point for creating or redirecting a participant.
+    bool AcceptOwnedRig(const UOGCharacterAppearanceComponent& Appearance,
+        const FOGEntityId& Entity,FString& Error);
+    void ApplyNativeSignificance(const TArray<USkeletalMeshComponent*>& Parts,bool bAction,bool bCamera);
     bool ValidateEmbodiment(const FOGFoundationCharacterProjection&, FString& Error) const;
     struct FPartSignificanceRestore
     {

@@ -71,7 +71,6 @@ bool AOGContentPlayableCharacter::BindOwnedWorldCharacter_Implementation(
     BoundManifestation = Manifestation;
     BoundRuler = Ruler;
     BoundIdentity = Identity;
-    BoundVersion = Version;
     FailedTraversalAction = NAME_None;
     LastPresentedActionId = FOGEntityId();
     LastMotionController.Reset();
@@ -82,7 +81,7 @@ bool AOGContentPlayableCharacter::BindOwnedWorldCharacter_Implementation(
 void AOGContentPlayableCharacter::ClearOwnedWorldBinding()
 {
     if (BoundCore.IsValid()) BoundCore->OnNativeCombatActionResolved.RemoveAll(this);
-    BoundCore.Reset(); BoundManifestation = {}; BoundRuler = {}; BoundIdentity = {}; BoundVersion = {};
+    BoundCore.Reset(); BoundManifestation = {}; BoundRuler = {}; BoundIdentity = {};
     if (CombatBody) CombatBody->UnbindVisual();
     if (auto* Participant = FindComponentByClass<UOGInteractionParticipantComponent>()) Participant->Unbind();
     if (SystemBindings) SystemBindings->ReleaseBinding();
@@ -94,8 +93,11 @@ void AOGContentPlayableCharacter::ClearOwnedWorldBinding()
 bool AOGContentPlayableCharacter::IsBoundToOwnedCombatUnit(const FOGEntityId& Ruler,
     const FOGEntityId& Manifestation, const FOGContentId& Version) const
 {
-    return Appearance && Appearance->MatchesOwnedManifestation(Ruler, Manifestation) &&
-        Ruler == BoundRuler && Manifestation == BoundManifestation && Version == BoundVersion;
+    // The bound appearance follows committed Version transitions. A copy of
+    // the initial Version here would permanently reject the new physical body.
+    const auto* Actual=Appearance?Appearance->GetActiveDefinition():nullptr;
+    return IsValid(Actual) && Actual->IdentityId==BoundIdentity && Actual->VersionId==Version &&
+        Ruler==BoundRuler && Manifestation==BoundManifestation && Appearance->MatchesOwnedManifestation(Ruler,Manifestation);
 }
 
 void AOGContentPlayableCharacter::HandleResolvedCombatAction(const FOGResolvedCombatAction& Action)
@@ -106,8 +108,9 @@ void AOGContentPlayableCharacter::HandleResolvedCombatAction(const FOGResolvedCo
     const FOGTurnBattle* Battle = BoundCore.IsValid() ? BoundCore->GetOwnedLuminousTurnBattle() : nullptr;
     const FOGCombatUnitState* Unit = Battle ? Battle->GetState().Units.FindByPredicate(
         [this](const FOGCombatUnitState& U) { return U.UnitEntityId == BoundManifestation; }) : nullptr;
-    if (!Unit || !Unit->IsAlive() || Unit->IdentityId != BoundIdentity ||
-        Unit->SkillSet.CurrentForm != BoundVersion) return;
+    const auto* Actual=Appearance->GetActiveDefinition();
+    if (!Unit || !Unit->IsAlive() || !IsValid(Actual) || Unit->IdentityId!=BoundIdentity ||
+        Actual->IdentityId!=BoundIdentity || Unit->SkillSet.CurrentForm!=Actual->VersionId) return;
     if (auto* Routes=FindComponentByClass<UOGSharedAnimationReceiver>())
     {
         bool Handled=false; FString Error;
@@ -160,7 +163,9 @@ void AOGContentPlayableCharacter::Tick(float DeltaSeconds)
     {
         const FOGCombatUnitState* Unit = Battle->GetState().Units.FindByPredicate(
             [this](const FOGCombatUnitState& U) { return U.UnitEntityId == BoundManifestation; });
-        if (Unit && Unit->CanAct() && !CombatBody->IsBoundTo(Battle->GetState().BattleId, BoundManifestation))
+        const auto* Actual=Appearance->GetActiveDefinition();
+        if (Unit && Unit->CanAct() && IsValid(Actual) && Unit->IdentityId==BoundIdentity &&
+            Unit->SkillSet.CurrentForm==Actual->VersionId && !CombatBody->IsBoundTo(Battle->GetState().BattleId, BoundManifestation))
         {
             FString Error;
             CombatBody->BindActualNativeUnit(BoundManifestation, BoundIdentity, Error);

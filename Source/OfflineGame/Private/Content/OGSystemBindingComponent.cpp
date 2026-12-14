@@ -1,5 +1,6 @@
 #include "Content/OGSystemBindingComponent.h"
 #include "Characters/OGCharacterConstitution.h"
+#include "Characters/OGCharacterAppearanceComponent.h"
 #include "Characters/OGCharacterGameplayDefinition.h"
 #include "World/OGTraversalFramework.h"
 #include "World/OGWorldSimulationReceiver.h"
@@ -188,6 +189,28 @@ void UOGSystemBindingComponent::ReleaseActiveReceivers()
     for (int32 I=Released.Num()-1;I>=0;--I) DestroyReceiver(Released[I]);
     ReleasedLease.Reset();
 }
+bool UOGSystemBindingComponent::SuspendForOwnedAppearance(const FOGEntityId& Entity,FString& Error)
+{
+    if (!IsInGameThread() || !Entity.IsValid() || Entity!=CanonicalEntityId || !bAutoRefreshEnabled)
+        return FailBinding(Error,TEXT("Only the same bound canonical entity can suspend its obsolete body composition."));
+    ++BindingGeneration;
+    if (bBinding)
+    {
+        QueueRefresh();
+        return FailBinding(Error,TEXT("A composition in progress must finish withdrawal before body replacement."));
+    }
+    TGuardValue<bool> Guard(bBinding,true);
+    RetainWorldBodyFlags();
+    ReleaseActiveReceivers();
+    // Keep ownership, observation and pre-projection flags. Do not prepare a
+    // new profile against the previous mesh while its replacement is loading.
+    if (bHoldingWorldBody && IsValid(GetOwner()))
+    {
+        GetOwner()->SetActorHiddenInGame(true);
+        GetOwner()->SetActorEnableCollision(false);
+    }
+    return bAutoRefreshEnabled && CanonicalEntityId==Entity;
+}
 void UOGSystemBindingComponent::RetainWorldBodyFlags()
 {
     for (const auto& Receiver:ActiveReceivers)
@@ -337,6 +360,21 @@ bool UOGSystemBindingComponent::BindCanonicalEntity(const FOGEntityId& Entity,FS
         return FailBinding(Error,TEXT("Canonical World state is unavailable."));
     if (Store->IsWriteTransactionActive())
         return FailBinding(Error,TEXT("Bind only committed canonical state, outside a write transaction."));
+    TArray<UOGCharacterAppearanceComponent*> Appearances;
+    GetOwner()->GetComponents(Appearances);
+    for (auto* Appearance:Appearances)
+        if (IsValid(Appearance) && Appearance->IsOwnedManifestationBound() &&
+            !Appearance->CanComposeAppearance(Entity,Error))
+        {
+            // Appearance refresh owns the ordering: committed Manifestation,
+            // actual body and rig, then the matching reusable receivers.
+            if (CanonicalEntityId==Entity)
+            {
+                bAwaitingCanonicalRuntime=true;
+                SetComponentTickEnabled(true);
+            }
+            return false;
+        }
     if (CanonicalEntityId==Entity) ObserveCanonicalEntity(*Core,Entity);
     bool Found=false; FString State; FOGDefinitionBindingContext Context; Context.EntityId=Entity;
     if (!Store->TryReadEntity(Entity,Found,Context.EntityKind,State,Context.EntityRevision,Error)) return false;

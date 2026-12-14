@@ -103,6 +103,10 @@ protected:
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 private:
+    friend class UOGCharacterAppearanceComponent;
+    // Called only when the old canonical body is no longer authorized. Keep
+    // the same entity and its World body claim policy for exact reacquisition.
+    bool SuspendForOwnedAppearance(const FOGEntityId& Entity,FString& Error);
     UPROPERTY(Transient) TArray<TObjectPtr<UOGDefinitionReceiverComponent>> ActiveReceivers;
     TUniquePtr<FOGDefinitionConsumerLease> ActiveDefinitionLease;
     TWeakObjectPtr<UOGGameCoreSubsystem> BoundCore;

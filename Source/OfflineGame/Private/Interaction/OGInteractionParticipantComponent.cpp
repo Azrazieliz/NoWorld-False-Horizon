@@ -230,6 +230,27 @@ bool UOGInteractionParticipantComponent::DiscoverNativeBinding(AActor* Actor,
     return true;
 }
 
+bool UOGInteractionParticipantComponent::AcceptOwnedRig(const UOGCharacterAppearanceComponent& Appearance,
+    const FOGEntityId& Entity,FString& Error)
+{
+    auto* Game=GetWorld()?GetWorld()->GetGameInstance():nullptr;
+    auto* Core=Game?Game->GetSubsystem<UOGGameCoreSubsystem>():nullptr;
+    if (!IsInGameThread() || bUnbinding || !BoundStore || !Core || !Core->IsCoreReady() ||
+        Core->GetWorldStore()!=BoundStore || (bUsesCoreLifetime && BoundCore.Get()!=Core) ||
+        BoundEntityId!=Entity || Appearance.GetOwner()!=GetOwner() ||
+        !Appearance.IsOwnedManifestationBound() || CanonicalPresentation.IsValid())
+        return Fail(Error,TEXT("A replacement rig requires the existing participant's exact canonical body and Store."));
+    TArray<USkeletalMeshComponent*> Parts;
+    UOGSharedMotionControllerComponent* Motion=nullptr;
+    if (!DiscoverNativeBinding(GetOwner(),Parts,Motion,Error) || !Motion || Motion!=Appearance.GetMotionController())
+        return Fail(Error,TEXT("Cannot transfer a participant rig to an unrelated or incomplete native body."));
+    const auto Current=NativeRigFamily(Parts,Motion);
+    if (!Current.IsValid()) return Fail(Error,TEXT("The replacement motion profile has no exact rig family."));
+    BoundRigFamilyId=Current;
+    if (bHasSignificance) ApplyNativeSignificance(Parts,bActionSignificant,bCameraSignificant);
+    return true;
+}
+
 bool UOGInteractionParticipantComponent::BindActualNativeParticipant(const FOGEntityId& Entity,
     const FOGContentId& Rig, FString& Error)
 {
@@ -482,6 +503,12 @@ void UOGInteractionParticipantComponent::SetInteractionSignificance(bool bAction
     TArray<USkeletalMeshComponent*> Parts;
     FString Error;
     if (!GetNativeParts(Parts, Error)) { RestoreSignificance(); return; }
+    ApplyNativeSignificance(Parts,bAction,bCamera);
+}
+
+void UOGInteractionParticipantComponent::ApplyNativeSignificance(
+    const TArray<USkeletalMeshComponent*>& Parts,bool bAction,bool bCamera)
+{
     // Restore any old part before forgetting it, including streamed/replaced parts.
     for (int32 Index = SignificanceRestore.Num() - 1; Index >= 0; --Index)
     {

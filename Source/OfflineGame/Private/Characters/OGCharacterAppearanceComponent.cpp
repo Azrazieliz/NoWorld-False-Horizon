@@ -3,6 +3,8 @@
 #include "World/OGSovereigntyService.h"
 #include "Progression/OGCharacterProgressionService.h"
 #include "Content/OGDefinitionLibrary.h"
+#include "Content/OGSystemBindingComponent.h"
+#include "Interaction/OGInteractionParticipantComponent.h"
 
 #include "Animation/OGSharedMotionControllerComponent.h"
 #include "Animation/OGSharedPoseAdaptation.h"
@@ -182,8 +184,9 @@ UOGCharacterAppearanceDefinition* UOGCharacterAppearanceComponent::FindDefinitio
 }
 
 bool UOGCharacterAppearanceComponent::ReadLiveCanonicalBody(
-    const FOwnedBinding& Binding, UOGGameCoreSubsystem*& Core, FString& Error) const
+    const FOwnedBinding& Binding, UOGGameCoreSubsystem*& Core, FString& Error,FOwnedBinding* Current) const
 {
+    if (Current) *Current={};
     Core = nullptr;
     if (!Binding.Ruler.IsValid() || !Binding.Manifestation.IsValid() ||
         !Binding.Identity.IsValid() || !Binding.Version.IsValid())
@@ -202,7 +205,7 @@ bool UOGCharacterAppearanceComponent::ReadLiveCanonicalBody(
     FString State;
     int64 Revision = 0;
     if (!Store->TryReadEntity(Binding.Ruler, bFound, Kind, State, Revision, Error)) return false;
-    if (!bFound || State.Contains(TEXT("\"diagnosticFixture\"")))
+    if (!bFound || Kind!=TEXT("ruler") || State.Contains(TEXT("\"diagnosticFixture\"")))
         return AppearanceError(Error, TEXT("Appearance owner must be an existing canonical Ruler, not a fixture."));
     if (!Store->TryReadEntity(Binding.Manifestation, bFound, Kind, State, Revision, Error)) return false;
     if (!bFound || Kind != TEXT("character_manifestation"))
@@ -211,11 +214,20 @@ bool UOGCharacterAppearanceComponent::ReadLiveCanonicalBody(
     if (!Store->TryReadCharacterManifestation(Binding.Manifestation, bFound, Record, Error)) return false;
     bool Commandable=false;
     if (!FOGSovereigntyService(*Store).CanCommandManifestation(Binding.Ruler,Binding.Manifestation,WorldTick,NAME_None,Commandable,Error)) return false;
-    if (!bFound || Record.ManifestationId != Binding.Manifestation || !Commandable ||
-        Record.IdentityId != Binding.Identity || Record.ActiveVersionId != Binding.Version ||
+    if (!bFound || Record.ManifestationId != Binding.Manifestation || !Commandable || !Record.OwningRulerId.IsValid() ||
+        (Binding.ContractOwner.IsValid() && Binding.ContractOwner!=Record.OwningRulerId) ||
+        Record.IdentityId != Binding.Identity || !Record.ActiveVersionId.IsValid() ||
+        (!Current && Record.ActiveVersionId != Binding.Version) ||
         !Record.IsLiveLifecycle() || Record.AcquisitionWorldTick < 0 || Record.AcquisitionWorldTick > WorldTick)
         return AppearanceError(Error, TEXT("Exact owner/Identity/Version and acquired active lifecycle binding no longer exist."));
-    return FOGCharacterProgressionService::ValidateCurrentVersionAt(*Store,Record,WorldTick,Error);
+    if (!FOGCharacterProgressionService::ValidateCurrentVersionAt(*Store,Record,WorldTick,Error)) return false;
+    if (Current)
+    {
+        *Current=Binding;
+        Current->ContractOwner=Record.OwningRulerId;
+        Current->Version=Record.ActiveVersionId;
+    }
+    return true;
 }
 
 bool UOGCharacterAppearanceComponent::ReadCanonicalWardrobe(
@@ -257,17 +269,29 @@ bool UOGCharacterAppearanceComponent::BindOwnedManifestation(
     const FOGEntityId& Manifestation, bool bSfw, FString& Error)
 {
     Error.Reset();
-    if (!IsInGameThread() || bInstalling)
+    if (!IsInGameThread() || bInstalling || bRefreshing || bReleasing)
         return AppearanceError(Error, TEXT("Appearance binding must run without reentry on the game thread."));
+    TGuardValue<bool> Resolving(bRefreshing,true);
+    const uint64 Revision=PublicationSerial;
+    ON_SCOPE_EXIT
+    {
+        if (bSfw && bOwnedBound && OwnedBinding.Manifestation==Manifestation && OwnedBinding.Ruler==Ruler &&
+            !bSfwPresentation && ActiveWardrobeContract.bMatureAppearance && Revision==PublicationSerial)
+            WithholdNativeAppearance(true);
+    };
     FOwnedBinding Binding;
     Binding.Ruler = Ruler;
     Binding.Identity = Identity;
     Binding.Version = Version;
     Binding.Manifestation = Manifestation;
     UOGGameCoreSubsystem* Core = nullptr;
-    if (!ReadLiveCanonicalBody(Binding, Core, Error)) return false;
+    FOwnedBinding Actual;
+    if (!ReadLiveCanonicalBody(Binding,Core,Error,&Actual)) return false;
+    if (Actual.Version!=Version)
+        return AppearanceError(Error,TEXT("Bind the exact current Version; the selected Version is no longer active."));
+    Binding=Actual;
     TStrongObjectPtr<UOGCharacterAppearanceDefinition> Definition(FindDefinition(Identity, Version, Error));
-    if (!Definition.IsValid() || !Definition->ValidateContract(Error)) return false;
+    if (Revision!=PublicationSerial || !Definition.IsValid() || !Definition->ValidateContract(Error)) return false;
     FName Wardrobe;
     if (!ReadCanonicalWardrobe(Binding, Definition.Get(), Wardrobe, Core, Error)) return false;
     return InstallAppearance(Definition.Get(), Wardrobe, bSfw, &Binding, Error);
@@ -285,7 +309,7 @@ bool UOGCharacterAppearanceComponent::InitializePreviewDefinition(
 bool UOGCharacterAppearanceComponent::ApplyWardrobe(FName Wardrobe, bool bSfw, FString& Error)
 {
     Error.Reset();
-    if (!ActiveDefinition || (!bOwnedBound && !bPreviewInitialized))
+    if (bRefreshing || !ActiveDefinition || (!bOwnedBound && !bPreviewInitialized))
         return AppearanceError(Error, TEXT("Bind a canonical Manifestation or explicitly initialize a real asset preview first."));
     return InstallAppearance(ActiveDefinition.Get(), Wardrobe, bSfw, bOwnedBound ? &OwnedBinding : nullptr, Error);
 }
@@ -293,16 +317,7 @@ bool UOGCharacterAppearanceComponent::ApplyWardrobe(FName Wardrobe, bool bSfw, F
 bool UOGCharacterAppearanceComponent::RefreshCanonicalAppearance(FString& Error)
 {
     Error.Reset();
-    if (!IsInGameThread() || bInstalling || !bOwnedBound || !ActiveDefinition)
-        return AppearanceError(Error, TEXT("Refresh requires a live owned appearance binding on the game thread."));
-    if (!ActiveDefinition->ValidateContract(Error)) return false;
-    FName Saved;
-    UOGGameCoreSubsystem* Core = nullptr;
-    if (!ReadCanonicalWardrobe(OwnedBinding, ActiveDefinition.Get(), Saved, Core, Error)) return false;
-    if (Core != BoundCore.Get())
-        return AppearanceError(Error, TEXT("Canonical Core lifetime changed; bind the owned Manifestation again."));
-    if (Saved == RequestedWardrobe && HasCompleteNativeAppearance()) return true;
-    return InstallAppearance(ActiveDefinition.Get(), Saved, bSfwPresentation, &OwnedBinding, Error);
+    return PrepareCanonicalRefresh(Error,false);
 }
 
 bool UOGCharacterAppearanceComponent::MatchesOwnedManifestation(
@@ -353,16 +368,7 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         {
             // A failed privacy escalation cannot leave the previously disallowed
             // native body visible. Keep the canonical binding for a legitimate retry.
-            bPrivacyWithheld=true; bSfwPresentation=true;
-            if (ActiveMotionController) ActiveMotionController->StopAction();
-            TArray<UOGCharacterConstitutionReceiver*> Receivers;
-            if (IsValid(GetOwner())) GetOwner()->GetComponents(Receivers);
-            for (USkeletalMeshComponent* Part:ActiveParts) if (IsValid(Part))
-            {
-                for (auto* Receiver:Receivers) if (IsValid(Receiver)) Receiver->WithholdNativePart(Part);
-                Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-                Part->SetVisibility(false,true); Part->SetHiddenInGame(true,true);
-            }
+            WithholdNativeAppearance(true);
         }
     };
     TStrongObjectPtr<UOGCharacterAppearanceDefinition> PinnedDefinition(Definition);
@@ -377,6 +383,13 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
         if (!ReadCanonicalWardrobe(*Binding, Definition, Saved, Core, Error)) return false;
         if (Saved != Wardrobe)
             return AppearanceError(Error, TEXT("UI must persist the authored wardrobe before read-only appearance application."));
+        if (bOwnedBound && OwnedBinding.Manifestation==Binding->Manifestation &&
+            (OwnedBinding.Version!=Binding->Version || OwnedBinding.ContractOwner!=Binding->ContractOwner || bCanonicalWithheld))
+        {
+            if (!SuspendCanonicalAppearance(Error) || !Current()) return false;
+        }
+        if (bRecomposeSystems && OwnedBinding.Manifestation!=Binding->Manifestation)
+            return AppearanceError(Error,TEXT("Release this actor's existing physical claim before changing its Manifestation."));
     }
     // Preview bodies also consume live content and must release it at Core shutdown.
     if (!Core)
@@ -603,9 +616,11 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     }
     FString ContinuityStatus; bool bResumed=false;
     const bool SameProjection=Binding && bOwnedBound && OwnedBinding.Manifestation==Binding->Manifestation &&
-        OwnedBinding.Identity==Binding->Identity && OwnedBinding.Ruler==Binding->Ruler;
+        OwnedBinding.Identity==Binding->Identity && OwnedBinding.Ruler==Binding->Ruler &&
+        OwnedBinding.ContractOwner==Binding->ContractOwner;
     const bool SamePreview=!Binding && bPreviewInitialized && ActiveDefinition && ActiveDefinition->IdentityId==Definition->IdentityId;
-    if ((SameProjection || SamePreview) && IsValid(ActiveMotionController.Get()) && bSfw==bSfwPresentation)
+    if ((SameProjection || SamePreview) && !bCanonicalWithheld && !bPrivacyWithheld &&
+        IsValid(ActiveMotionController.Get()) && bSfw==bSfwPresentation)
     {
         if (CandidateController->StagePresentationContinuity(*ActiveMotionController,bResumed,ContinuityStatus))
             ContinuityStatus=bResumed?TEXT("Original motion and source phase retained."):TEXT("No active presentation to transfer.");
@@ -749,16 +764,25 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
                     return AppearanceError(Error,TEXT("The committed body has no present part for the retained attachment."));
     }
     if (PoseReceiver && (!IsValid(PoseReceiver) || !PoseReceiver->ValidateNativeHandoff(ActiveMotionController.Get(),CandidateController,PoseHandoff,Error))) return false;
+    TWeakObjectPtr<UOGInteractionParticipantComponent> Participant;
+    TArray<UOGInteractionParticipantComponent*> Participants;
+    Owner->GetComponents(Participants);
+    for (auto* Existing:Participants)
+    {
+        if (!IsValid(Existing) || !Existing->GetBoundCanonicalEntityId().IsValid()) continue;
+        if (!Binding || Existing->GetBoundCanonicalEntityId()!=Binding->Manifestation || Participant.IsValid())
+            return AppearanceError(Error,TEXT("Another participant owns this Actor's native body."));
+        Participant=Existing;
+    }
     if (!StillOwned()) return AppearanceError(Error,TEXT("The staged appearance lost its publication boundary."));
     // All fallible checks are complete. Existing geometry/playback is untouched until this boundary.
     if (IsValid(ActiveMotionController.Get()))
     {
         RemoveTickPrerequisiteComponent(ActiveMotionController.Get());
-        ActiveMotionController->StopAction();
+        ActiveMotionController->RetireAppearance();
     }
     if (!StillOwned()) return AppearanceError(Error,TEXT("The retiring body was released during motion shutdown."));
-    if (UOGGameCoreSubsystem* PreviousCore = BoundCore.Get())
-        PreviousCore->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    StopCanonicalObservation();
     TArray<TObjectPtr<USkeletalMeshComponent>> PreviousParts = MoveTemp(ActiveParts);
     UOGSharedMotionControllerComponent* PreviousController = ActiveMotionController.Get();
     for (USkeletalMeshComponent* Previous : PreviousParts)
@@ -796,13 +820,19 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     RequestedWardrobe = Wardrobe;
     RenderedWardrobe = Rendered->WardrobeId;
     bSfwPresentation = bSfw;
-    bPrivacyWithheld=false;
+    bPrivacyWithheld=false; bCanonicalWithheld=false;
     OwnedBinding = Binding ? *Binding : FOwnedBinding();
     bOwnedBound = Binding != nullptr;
     bPreviewInitialized = !bOwnedBound;
     CanonicalRefreshElapsedSeconds = 0.f;
     BoundCore = Core;
     if (Core) Core->OnCanonicalRuntimeReleasing.AddUObject(this, &UOGCharacterAppearanceComponent::HandleCanonicalRuntimeReleasing);
+    if (Binding && Core)
+    {
+        CanonicalEntityFeed=Core->GetEntityEventFeed(Binding->Manifestation);
+        if (CanonicalEntityFeed)
+            EntityFeedHandle=CanonicalEntityFeed->AddUObject(this,&ThisClass::HandleManifestationCommitted);
+    }
     // Preserve only semantics actually authored on the new exact rendered wardrobe.
     for (auto It = SemanticWeights.CreateIterator(); It; ++It)
         if (!Rendered->Expressions.ContainsByPredicate(
@@ -837,15 +867,38 @@ bool UOGCharacterAppearanceComponent::InstallAppearance(
     PreviousLease.Reset();
     if (!StillOwned() || ActiveMotionController.Get()!=CandidateController || !IsValid(CandidateController))
         return AppearanceError(Error,TEXT("The replacement appearance was released before the handoff completed."));
+    // At a committed Version boundary the old systems cannot be re-used or
+    // rolled back. Compose against the real new parts, not the previous body
+    // or two same-tag assemblies. A failed acquisition stays non-playable and
+    // non-colliding until the same canonical selector succeeds on a later tick.
+    if (Binding && (bRecomposeSystems || Participant.IsValid()))
+    {
+        auto* Systems=SuspendedSystems.Get();
+        FName Saved;
+        const bool bRigCurrent=!Participant.IsValid() || Participant->AcceptOwnedRig(*this,Binding->Manifestation,Error);
+        const bool bComposed=bRigCurrent && (!bRecomposeSystems || (Systems && Systems->GetOwner()==Owner &&
+            Systems->CanonicalEntityId==Binding->Manifestation && Systems->bAutoRefreshEnabled &&
+            Systems->BindCanonicalEntity(Binding->Manifestation,Error)));
+        if (!bComposed || !StillOwned() || !ReadCanonicalWardrobe(*Binding,Definition,Saved,Core,Error) ||
+            Saved!=Wardrobe || !StillOwned() || !HasCompleteNativeAppearance())
+        {
+            if (Error.IsEmpty()) Error=TEXT("The replacement body has not acquired its matching native composition.");
+            FString Withdrawal;
+            if (Current() && !SuspendCanonicalAppearance(Withdrawal) && !Withdrawal.IsEmpty()) Error+=TEXT(" ")+Withdrawal;
+            return false;
+        }
+        SuspendedSystems.Reset(); bRecomposeSystems=false;
+    }
     return true;
 }
 
 bool UOGCharacterAppearanceComponent::HasCompleteNativeAppearance() const
 {
-    if (bPrivacyWithheld || bReleasing) return false;
+    if (bPrivacyWithheld || bCanonicalWithheld || bReleasing) return false;
     FString ResidencyError;
     if (!ActiveDefinitionLease || !ActiveDefinitionLease->ValidateResidency(ResidencyError)) return false;
-    if (!IsValid(ActiveMotionController.Get()) || ActiveMotionController->GetNativeParts()!=ActiveParts) return false;
+    if (!IsValid(ActiveMotionController.Get()) || ActiveMotionController->bAppearanceRetired ||
+        ActiveMotionController->GetNativeParts()!=ActiveParts) return false;
     return MatchesNativeAssembly(ActiveDefinition.Get(),ActiveWardrobeContract,ActiveMotionController.Get(),
         ActiveAttachmentParent.Get(),bOwnedBound,false);
 }
@@ -1037,48 +1090,179 @@ void UOGCharacterAppearanceComponent::UpdateNativeCloth()
         if (!Contract.bRequireNativeCloth || !IsValid(Part)) continue;
         const bool bWithinLOD=Contract.NativeClothMaxLOD==INDEX_NONE || Part->GetPredictedLODLevel()<=Contract.NativeClothMaxLOD;
         const bool bVisible=Part->IsVisible() && (!Contract.bSuspendClothOffscreen || Part->WasRecentlyRendered(0.5f));
-        const bool bEnable=bWithinLOD && bVisible;
+        const bool bEnable=!bPrivacyWithheld && !bCanonicalWithheld && bWithinLOD && bVisible;
         if (ActiveClothEnabled[I]==bEnable) continue;
         Part->SetDisableClothSimulation(!bEnable);
         if (bEnable) Part->ForceClothNextUpdateTeleportAndReset();
         ActiveClothEnabled[I]=bEnable;
     }
 }
+void UOGCharacterAppearanceComponent::HandleManifestationCommitted(const TArray<FOGWorldEvent>& Events)
+{
+    // Do not tear down receivers or touch assets inside WorldStore dispatch.
+    // Coalesce all events on this one Manifestation at the next game tick.
+    if (!Events.IsEmpty() && bOwnedBound) bRefreshRequested=true;
+}
+
+void UOGCharacterAppearanceComponent::StopCanonicalObservation()
+{
+    if (CanonicalEntityFeed) CanonicalEntityFeed->Remove(EntityFeedHandle);
+    CanonicalEntityFeed.Reset(); EntityFeedHandle.Reset();
+    if (auto* Core=BoundCore.Get()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    bRefreshRequested=false;
+}
+
+bool UOGCharacterAppearanceComponent::CanComposeAppearance(const FOGEntityId& Entity,FString& Error) const
+{
+    UOGGameCoreSubsystem* Core=nullptr;
+    if (bReleasing || bCanonicalWithheld || bPrivacyWithheld || Entity!=OwnedBinding.Manifestation ||
+        !IsValid(ActiveDefinition.Get()) || ActiveDefinition->IdentityId!=OwnedBinding.Identity ||
+        ActiveDefinition->VersionId!=OwnedBinding.Version || !ReadLiveCanonicalBody(OwnedBinding,Core,Error) ||
+        Core!=BoundCore.Get())
+        return AppearanceError(Error,TEXT("Wait for this entity's committed native body before composing its systems."));
+    return true;
+}
+
+void UOGCharacterAppearanceComponent::WithholdNativeAppearance(bool bPrivacy)
+{
+    if (bPrivacy) { bSfwPresentation=true; bPrivacyWithheld=true; }
+    else bCanonicalWithheld=true;
+    if (IsValid(ActiveMotionController.Get())) ActiveMotionController->RetireAppearance();
+    TArray<UOGCharacterConstitutionReceiver*> Receivers;
+    if (IsValid(GetOwner())) GetOwner()->GetComponents(Receivers);
+    const auto Parts=ActiveParts;
+    for (USkeletalMeshComponent* Part:Parts) if (IsValid(Part))
+    {
+        for (auto* Receiver:Receivers) if (IsValid(Receiver)) Receiver->WithholdNativePart(Part);
+        Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Part->SetVisibility(false,bPrivacy);
+        Part->SetHiddenInGame(true,bPrivacy);
+    }
+    UpdateNativeCloth();
+}
+
+bool UOGCharacterAppearanceComponent::SuspendCanonicalAppearance(FString& Error)
+{
+    if (!bOwnedBound || !IsValid(GetOwner())) return false;
+    const uint64 Before=PublicationSerial;
+    if (!bCanonicalWithheld) WithholdNativeAppearance(false);
+    if (Before!=PublicationSerial || !bOwnedBound || !IsValid(GetOwner())) return false;
+    UOGSystemBindingComponent* Systems=nullptr;
+    TArray<UOGSystemBindingComponent*> Bindings;
+    GetOwner()->GetComponents(Bindings);
+    for (auto* Bound:Bindings)
+        if (IsValid(Bound) && Bound->bAutoRefreshEnabled && Bound->CanonicalEntityId==OwnedBinding.Manifestation)
+        {
+            if (Systems) return AppearanceError(Error,TEXT("Multiple active compositions claim the same native body."));
+            Systems=Bound;
+        }
+    if (bRecomposeSystems && (!Systems || SuspendedSystems.Get()!=Systems))
+        return AppearanceError(Error,TEXT("The previous system owner was released; bind the character explicitly."));
+    if (!Systems) return true;
+    if (bRecomposeSystems && !Systems->bBinding && Systems->ActiveReceivers.IsEmpty()) return true;
+    bRecomposeSystems=true;
+    SuspendedSystems=Systems;
+    return Systems->SuspendForOwnedAppearance(OwnedBinding.Manifestation,Error) && Before==PublicationSerial;
+}
+
 void UOGCharacterAppearanceComponent::CancelAppearancePreload()
 {
-    if (PendingAppearanceLoad) PendingAppearanceLoad->CancelHandle();
-    PendingAppearanceLoad.Reset(); PendingWardrobe=NAME_None;
+    // Detach state before CancelHandle: a completion/cancellation callback may
+    // release the entire appearance. Keep its content lease through cancellation.
+    auto Handle=MoveTemp(PendingAppearanceLoad);
+    auto Lease=MoveTemp(PendingDefinitionLease);
+    PendingDefinition=nullptr; PendingWardrobe=NAME_None; PendingAssets.Reset();
+    if (Handle) Handle->CancelHandle();
+    Handle.Reset(); Lease.Reset();
 }
-bool UOGCharacterAppearanceComponent::PrepareCanonicalRefresh(FString& Error)
+
+bool UOGCharacterAppearanceComponent::PrepareCanonicalRefresh(FString& Error,bool bStream)
 {
-    if (!bOwnedBound || !IsValid(ActiveDefinition.Get()) || !ActiveDefinitionLease) { CancelAppearancePreload(); return false; }
-    FName Saved; UOGGameCoreSubsystem* Core=nullptr;
-    if (!ReadCanonicalWardrobe(OwnedBinding,ActiveDefinition.Get(),Saved,Core,Error) || Core!=BoundCore.Get())
-    { CancelAppearancePreload(); return false; }
-    if (Saved==RequestedWardrobe && HasCompleteNativeAppearance()) { CancelAppearancePreload(); return true; }
-    if (PendingAppearanceLoad && PendingWardrobe==Saved && bPendingPrivacy==bSfwPresentation)
+    if (!IsInGameThread() || bInstalling || bRefreshing || bReleasing || !bOwnedBound ||
+        !IsValid(ActiveDefinition.Get()) || !ActiveDefinitionLease)
+        return AppearanceError(Error,TEXT("Refresh requires a live owned appearance binding on the game thread."));
+    TGuardValue<bool> Refreshing(bRefreshing,true);
+    const uint64 Before=PublicationSerial;
+    auto* PreviousCore=BoundCore.Get();
+    auto* Store=PreviousCore?PreviousCore->GetWorldStore():nullptr;
+    if (Store && Store->IsWriteTransactionActive())
     {
-        if (!PendingAppearanceLoad->HasLoadCompleted()) return true;
-        // Keep the exact streamed objects pinned through the synchronous native
-        // publication, whose canonical and source lease checks still apply.
-        auto Loaded=MoveTemp(PendingAppearanceLoad); PendingWardrobe=NAME_None;
-        return RefreshCanonicalAppearance(Error);
+        // A tentative change is NOT a reason to withdraw a still valid body.
+        bRefreshRequested=true;
+        return AppearanceError(Error,TEXT("Appearance refresh waits for the current canonical transaction."));
     }
-    CancelAppearancePreload();
-    const auto* Wardrobe=ActiveDefinition->ResolveRenderedWardrobe(Saved,bSfwPresentation,Error);
-    if (!Wardrobe || !ActiveDefinitionLease->ValidateResidency(Error)) return false;
+    FOwnedBinding Next; UOGGameCoreSubsystem* Core=nullptr;
+    if (!ReadLiveCanonicalBody(OwnedBinding,Core,Error,&Next) || Core!=PreviousCore)
+    {
+        CancelAppearancePreload();
+        FString Withdrawal;
+        if (Before==PublicationSerial && !SuspendCanonicalAppearance(Withdrawal) && !Withdrawal.IsEmpty())
+            Error+=TEXT(" ")+Withdrawal;
+        return false;
+    }
+    const bool Changing=Next.Version!=OwnedBinding.Version;
+    if ((Changing || bCanonicalWithheld) && !SuspendCanonicalAppearance(Error)) return false;
+    if (Before!=PublicationSerial || !bOwnedBound) return false;
+    // The content pointer and its actual package lease travel with the async
+    // request. Identical wardrobe IDs in unrelated Versions do not identify it.
+    if (PendingAppearanceLoad && (!IsValid(PendingDefinition.Get()) || PendingDefinition->VersionId!=Next.Version ||
+        PendingDefinition->IdentityId!=Next.Identity || bPendingPrivacy!=bSfwPresentation ||
+        PendingAppearanceLoad->WasCanceled() || !PendingDefinitionLease || !PendingDefinitionLease->ValidateResidency(Error)))
+        CancelAppearancePreload();
+    if (Before!=PublicationSerial) return false;
+    auto* Target=Changing?(PendingAppearanceLoad?PendingDefinition.Get():FindDefinition(Next.Identity,Next.Version,Error)):
+        ActiveDefinition.Get();
+    TStrongObjectPtr<UOGCharacterAppearanceDefinition> Pin(Target);
+    if (Before!=PublicationSerial || !Pin.IsValid() || !Target->ValidateContract(Error)) return false;
+    FName Saved;
+    if (!ReadCanonicalWardrobe(Next,Target,Saved,Core,Error) || Core!=PreviousCore)
+    { CancelAppearancePreload(); return false; }
+    if (!Changing && Saved==RequestedWardrobe && HasCompleteNativeAppearance())
+    { CancelAppearancePreload(); return true; }
+    if (PendingAppearanceLoad && (PendingDefinition.Get()!=Target || PendingWardrobe!=Saved)) CancelAppearancePreload();
+    if (Before!=PublicationSerial) return false;
+    if (!bStream || PendingAppearanceLoad)
+    {
+        if (bStream && !PendingAppearanceLoad->HasLoadCompleted()) return true;
+        // Move the handle out so InstallAppearance cannot cancel the objects it
+        // is about to inspect. The old and candidate leases overlap only here.
+        auto Source=MoveTemp(PendingDefinitionLease);
+        auto Loaded=MoveTemp(PendingAppearanceLoad);
+        const auto Paths=MoveTemp(PendingAssets);
+        PendingDefinition=nullptr; PendingWardrobe=NAME_None;
+        if (bStream && (!Loaded || Loaded->WasCanceled() || !Source || !Source->ValidateResidency(Error))) return false;
+        if (bStream) for (const auto& Path:Paths)
+        {
+            const auto* Asset=Path.ResolveObject();
+            if (!IsValid(Asset) || Asset->GetPathName()!=Path.ToString())
+                return AppearanceError(Error,TEXT("An exact streamed appearance dependency is missing or redirected."));
+        }
+        return InstallAppearance(Target,Saved,bSfwPresentation,&Next,Error);
+    }
+    const auto* Wardrobe=Target->ResolveRenderedWardrobe(Saved,bSfwPresentation,Error);
+    if (!Wardrobe) return false;
+    auto* Host=Core->GetOptionalPackageHost();
+    auto* Registry=UOGDefinitionLibrary::Get();
+    auto Lease=Changing?(Registry?Registry->AcquireConsumer(TEXT("appearance"),Next.Version,Target,Host,Error,true):
+        FOGDefinitionConsumerLease::ForBase(Host,FSoftObjectPath(Target),Error)):ActiveDefinitionLease->Duplicate(Error);
+    if (!Lease || !Lease->ValidateResidency(Error)) return false;
     TArray<FSoftObjectPath> Paths;
-    Paths.AddUnique(ActiveDefinition->SharedMotionLibrary.ToSoftObjectPath());
+    Paths.AddUnique(Target->SharedMotionLibrary.ToSoftObjectPath());
     for (const auto& Part:Wardrobe->Parts)
     {
         Paths.AddUnique(Part.Mesh.ToSoftObjectPath()); Paths.AddUnique(Part.NativeSkeleton.ToSoftObjectPath());
         if (!Part.PhysicsAsset.IsNull()) Paths.AddUnique(Part.PhysicsAsset.ToSoftObjectPath());
         for (const auto& Pair:Part.MaterialOverrides) Paths.AddUnique(Pair.Value.ToSoftObjectPath());
     }
-    for (const auto& Path:Paths) if (!ActiveDefinitionLease->ValidateAsset(Path,Error)) return false;
-    PendingWardrobe=Saved; bPendingPrivacy=bSfwPresentation;
-    PendingAppearanceLoad=UAssetManager::GetStreamableManager().RequestAsyncLoad(Paths);
-    if (!PendingAppearanceLoad) { PendingWardrobe=NAME_None; return AppearanceError(Error,TEXT("Native asynchronous appearance preparation could not begin.")); }
+    for (const auto& Path:Paths) if (!Lease->ValidateAsset(Path,Error)) return false;
+    auto Handle=UAssetManager::GetStreamableManager().RequestAsyncLoad(Paths);
+    if (!Handle || Handle->WasCanceled() || Before!=PublicationSerial || !bOwnedBound || BoundCore.Get()!=Core)
+    {
+        if (Handle) Handle->CancelHandle();
+        return AppearanceError(Error,TEXT("Native asynchronous appearance preparation was interrupted."));
+    }
+    PendingDefinition=Target; PendingDefinitionLease=MoveTemp(Lease); PendingWardrobe=Saved;
+    PendingAssets=MoveTemp(Paths); bPendingPrivacy=bSfwPresentation; PendingAppearanceLoad=MoveTemp(Handle);
     return true;
 }
 
@@ -1090,10 +1274,11 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
     if ((bOwnedBound || bPreviewInitialized) && FMath::IsFinite(DeltaTime) && DeltaTime > 0.f)
     {
         CanonicalRefreshElapsedSeconds += FMath::Min(DeltaTime, CanonicalAppearanceRefreshIntervalSeconds);
-        if (CanonicalRefreshElapsedSeconds >= CanonicalAppearanceRefreshIntervalSeconds)
+        if (bRefreshRequested || CanonicalRefreshElapsedSeconds >= CanonicalAppearanceRefreshIntervalSeconds)
         {
             // One read-only refresh per interval, including on failure; never catch up in a loop.
             CanonicalRefreshElapsedSeconds = 0.f;
+            bRefreshRequested=false;
             FString Error;
             if (!ActiveDefinitionLease || !ActiveDefinitionLease->ValidateResidency(Error))
             {
@@ -1109,7 +1294,7 @@ void UOGCharacterAppearanceComponent::TickComponent(float DeltaTime, ELevelTick 
     }
     // The controller now owns the composed layers. Rebuild only after
     // an interrupted binding instead of rewriting every channel each frame.
-    if (bExpressionRefreshPending) ApplyExpressionWeights();
+    if (bExpressionRefreshPending && !bPrivacyWithheld && !bCanonicalWithheld) ApplyExpressionWeights();
 }
 
 void UOGCharacterAppearanceComponent::ReleaseOwnedManifestation()
@@ -1128,7 +1313,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
     if (bReleasing) return;
     TGuardValue<bool> Releasing(bReleasing,true);
     ++PublicationSerial;
-    if (UOGGameCoreSubsystem* Core = BoundCore.Get()) Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+    StopCanonicalObservation();
     BoundCore.Reset();
     CancelAppearancePreload(); ActiveClothEnabled.Reset();
     SetComponentTickEnabled(false);
@@ -1136,7 +1321,7 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
     if (IsValid(ActiveMotionController.Get()))
     {
         RemoveTickPrerequisiteComponent(ActiveMotionController.Get());
-        ActiveMotionController->StopAction();
+        ActiveMotionController->RetireAppearance();
         DestroyAppearanceComponent(ActiveMotionController.Get());
     }
     ActiveMotionController = nullptr;
@@ -1149,7 +1334,8 @@ void UOGCharacterAppearanceComponent::ReleaseAppearance(bool bRestoreAuthoredBod
     SemanticWeights.Reset(); bExpressionRefreshPending=false; MotionContinuityStatus.Reset();
     RequestedWardrobe = RenderedWardrobe = NAME_None;
     bSfwPresentation = true;
-    bPrivacyWithheld=false;
+    bPrivacyWithheld=false; bCanonicalWithheld=false;
+    bRecomposeSystems=false; SuspendedSystems.Reset();
     bOwnedBound = bPreviewInitialized = false;
     OwnedBinding = FOwnedBinding();
     if (bRestoreAuthoredBody)

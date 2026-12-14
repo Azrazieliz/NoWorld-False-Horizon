@@ -5,12 +5,14 @@
 #include "Content/OGDefinitionLibrary.h"
 #include "Components/ActorComponent.h"
 #include "Core/OGEntityId.h"
+#include "Persistence/OGWorldStore.h"
 #include "OGCharacterAppearanceComponent.generated.h"
 
 class USceneComponent;
 class USkeletalMeshComponent;
 class UOGGameCoreSubsystem;
 class UOGSharedMotionControllerComponent;
+class UOGSystemBindingComponent;
 struct FStreamableHandle;
 
 /** Read-only native presentation adapter; can be mounted on any authored Character/Actor. */
@@ -88,7 +90,8 @@ public:
     UOGCharacterAppearanceDefinition* GetActiveDefinition() const { return ActiveDefinition.Get(); }
 
     UFUNCTION(BlueprintPure, Category="Appearance|Motion")
-    UOGSharedMotionControllerComponent* GetMotionController() const { return bPrivacyWithheld?nullptr:ActiveMotionController.Get(); }
+    UOGSharedMotionControllerComponent* GetMotionController() const
+    { return bPrivacyWithheld || bCanonicalWithheld || bReleasing ? nullptr : ActiveMotionController.Get(); }
 
     /** Exact published native part/socket. No equipment ownership or slot admission. */
     USkeletalMeshComponent* ResolveNativeAttachment(FName PartId,FName Socket,FString& Error) const;
@@ -100,9 +103,13 @@ protected:
     virtual void OnComponentDestroyed(bool bDestroyingHierarchy) override;
 
 private:
+    friend class UOGSystemBindingComponent;
     struct FOwnedBinding
     {
         FOGEntityId Ruler;
+        // A lawful commander may differ from the actual contract owner.
+        // Never follow an ownership transfer just because both can command.
+        FOGEntityId ContractOwner;
         FOGContentId Identity;
         FOGContentId Version;
         FOGEntityId Manifestation;
@@ -139,21 +146,38 @@ private:
     bool bReleasing = false;
     uint64 PublicationSerial = 0;
     bool bPrivacyWithheld=false;
+    bool bCanonicalWithheld=false;
+    bool bRecomposeSystems=false;
+    TWeakObjectPtr<UOGSystemBindingComponent> SuspendedSystems;
+    bool bRefreshing=false;
+    bool bRefreshRequested=false;
+    TSharedPtr<FOGWorldStoreCommittedEvents> CanonicalEntityFeed;
+    FDelegateHandle EntityFeedHandle;
     float CanonicalRefreshElapsedSeconds = 0.f;
     TArray<FBodyVisibility> ReplacedBodyVisibility;
     TMap<FName, float> SemanticWeights;
     bool bExpressionRefreshPending=false;
     TArray<bool> ActiveClothEnabled;
     TSharedPtr<FStreamableHandle> PendingAppearanceLoad;
+    UPROPERTY(Transient)
+    TObjectPtr<UOGCharacterAppearanceDefinition> PendingDefinition;
+    TUniquePtr<FOGDefinitionConsumerLease> PendingDefinitionLease;
+    TArray<FSoftObjectPath> PendingAssets;
     FName PendingWardrobe=NAME_None;
     bool bPendingPrivacy=true;
     void CancelAppearancePreload();
-    bool PrepareCanonicalRefresh(FString& Error);
+    bool PrepareCanonicalRefresh(FString& Error,bool bStream=true);
+    void HandleManifestationCommitted(const TArray<FOGWorldEvent>& Events);
+    void StopCanonicalObservation();
+    void WithholdNativeAppearance(bool bPrivacy);
+    bool CanComposeAppearance(const FOGEntityId& Entity,FString& Error) const;
+    bool SuspendCanonicalAppearance(FString& Error);
     void UpdateNativeCloth();
 
     UOGCharacterAppearanceDefinition* FindDefinition(
         const FOGContentId& Identity, const FOGContentId& Version, FString& Error) const;
-    bool ReadLiveCanonicalBody(const FOwnedBinding& Binding, UOGGameCoreSubsystem*& Core, FString& Error) const;
+    bool ReadLiveCanonicalBody(const FOwnedBinding& Binding, UOGGameCoreSubsystem*& Core, FString& Error,
+        FOwnedBinding* Current=nullptr) const;
     bool ReadCanonicalWardrobe(const FOwnedBinding& Binding,
         const UOGCharacterAppearanceDefinition* Definition, FName& Wardrobe,
         UOGGameCoreSubsystem*& Core, FString& Error) const;
