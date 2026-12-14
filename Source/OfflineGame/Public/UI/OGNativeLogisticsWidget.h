@@ -55,6 +55,8 @@ class OFFLINEGAME_API UOGNativeLogisticsWidget : public UUserWidget
 public:
     void BindContext(const FOGEntityId& Ruler,const FOGTerritorySummaryViewModel& Holding);
     void ClearContext();
+    /** Back cancels only the visible draft review, never a submitted order. */
+    bool TryDismissReview();
     void Select(FName Field,const FString& Option);
     void SetUnits(const FOGEntityId& Item,const FText& Amount);
     void SetCargo(const FOGContentId& Resource,const FText& Amount);

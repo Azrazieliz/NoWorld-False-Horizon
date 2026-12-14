@@ -46,6 +46,8 @@ public:
         const FOGEntityId& Core,const FOGEntityId& Target,const FOGContentId& Operation);
     void SetAppliedCallback(FSimpleDelegate Callback) { OnApplied=MoveTemp(Callback); }
     void ClearContext();
+    /** Back cancels only the visible draft review, never a submitted order. */
+    bool TryDismissReview();
     /** Invalidate an open review while preserving unresolved submitted intents. */
     void CancelReview();
     void Invoke(const FString& Action,uint64 Generation);

@@ -135,6 +135,8 @@ bool FOGAdaptiveTurnDecisionWitness::Matches(const FOGTurnBattle& Live,const FOG
 {
     return Policy.IsValid() && Battle==Live.GetState().BattleId && Participant==Requested.SourceUnitId &&
         Action==Requested.ActionId && Action.IsValid() && PriorReceipt.IsValid() && PriorReceipt==Receipt &&
+        Skill.IsValid() && Skill==Requested.SkillId && Targets==Requested.TargetUnitIds &&
+        Resolution==Requested.ResolutionJson && Delay==Requested.ActionDelay && Requested.InterruptPriority==0 &&
         ObservationReceipt.IsValid() && Sample.IsValid() && !ModelFactKey.IsNone() && !Scenario.IsNone() &&
         !ModelFingerprint.IsEmpty() && Alternative>=0 && Sequence==Live.GetLog().GetNextSequence() &&
         AbilityRevision==Live.GetNativeAbilityRevision();
@@ -218,6 +220,8 @@ bool FOGPlayerTurnTactics::SelectKnownAdaptiveAction(IOGWorldStore& Store,const 
                     Expanded.TargetUnitIds!=Conditional.TargetUnitIds) continue;
                 Witness.Policy=Policy.Id; Witness.Battle=State.BattleId; Witness.Participant=Source.UnitEntityId;
                 Witness.Action=Expanded.ActionId; Witness.PriorReceipt=PriorReceipt;
+                Witness.Skill=Expanded.SkillId; Witness.Targets=Expanded.TargetUnitIds;
+                Witness.Resolution=Expanded.ResolutionJson; Witness.Delay=Expanded.ActionDelay;
                 Witness.ObservationReceipt=Evaluation.ModelKnowledge.SourceEventId;
                 Witness.ModelFactKey=Decision.ModelKey; Witness.ModelFingerprint=Evaluation.ModelFingerprint;
                 Witness.Scenario=Outcome.ScenarioId; Witness.Sample=Outcome.SampleId; Witness.Alternative=Selection->AlternativeIndex;

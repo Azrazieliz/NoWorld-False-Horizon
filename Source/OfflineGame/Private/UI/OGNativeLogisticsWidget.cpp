@@ -514,6 +514,15 @@ void UOGNativeLogisticsWidget::BuildRerouteReview(IOGWorldStore& Store,int64 Tic
     Button(Body,TEXT("CANCEL ROUTE REVIEW"),TEXT("reroute-cancel"));
 }
 
+bool UOGNativeLogisticsWidget::TryDismissReview()
+{
+    if (bBusy) return true;
+    if (RerouteRequest.IsValid()) { Invoke(TEXT("reroute-cancel")); return true; }
+    if (!RequestId.IsValid()) return false;
+    Invoke(TEXT("cancel"));
+    return true;
+}
+
 void UOGNativeLogisticsWidget::Invoke(const FString& Action)
 {
     if (bBusy) return;

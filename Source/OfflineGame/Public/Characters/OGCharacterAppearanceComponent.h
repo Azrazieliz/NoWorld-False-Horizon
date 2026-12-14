@@ -131,10 +131,13 @@ private:
     FOGCharacterAppearanceWardrobe ActiveWardrobeContract;
 
     TWeakObjectPtr<UOGGameCoreSubsystem> BoundCore;
+    TWeakObjectPtr<USceneComponent> ActiveAttachmentParent;
     FOwnedBinding OwnedBinding;
     bool bOwnedBound = false;
     bool bPreviewInitialized = false;
     bool bInstalling = false;
+    bool bReleasing = false;
+    uint64 PublicationSerial = 0;
     bool bPrivacyWithheld=false;
     float CanonicalRefreshElapsedSeconds = 0.f;
     TArray<FBodyVisibility> ReplacedBodyVisibility;
@@ -155,6 +158,9 @@ private:
         const UOGCharacterAppearanceDefinition* Definition, FName& Wardrobe,
         UOGGameCoreSubsystem*& Core, FString& Error) const;
     bool HasCompleteNativeAppearance() const;
+    bool MatchesNativeAssembly(const UOGCharacterAppearanceDefinition* Definition,
+        const FOGCharacterAppearanceWardrobe& Wardrobe, const UOGSharedMotionControllerComponent* Motion,
+        const USceneComponent* Parent, bool bOwned, bool bHidden) const;
     bool ValidateCurrentBinding(FString& Error) const;
     bool InstallAppearance(UOGCharacterAppearanceDefinition* Definition, FName Wardrobe,
         bool bSfw, const FOwnedBinding* Binding, FString& Error);

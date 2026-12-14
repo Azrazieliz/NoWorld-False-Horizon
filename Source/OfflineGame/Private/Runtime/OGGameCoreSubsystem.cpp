@@ -721,7 +721,7 @@ bool UOGGameCoreSubsystem::ReleaseCanonicalRuntime(FString* OutError)
     LastEarnedKitAttempt.Reset();
     TurnInspectionOwner.Reset();
     TurnInspectionBattleId = FOGEntityId();
-    PlayerTurnAutoBattleId=FOGEntityId();
+    SetPlayerTurnAutoEnabled(false);
     ActiveCombatRulerId = FOGEntityId();
     WorldStrategicRuntime.Reset();
     // The release remains pending if any residency cannot be retired. Do not
@@ -1667,7 +1667,7 @@ bool UOGGameCoreSubsystem::IsPlayerTurnAutoEnabled() const
     return bCoreReady && OwnedLuminousTurnBattle &&
         OwnedLuminousTurnBattle->GetState().Status==EOGTurnBattleStatus::Running &&
         OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn &&
-        PlayerTurnAutoBattleId.IsValid() &&
+        PlayerTurnAutoGrant.IsValid() && PlayerTurnAutoBattleId.IsValid() &&
         PlayerTurnAutoBattleId==OwnedLuminousTurnBattle->GetState().BattleId;
 }
 
@@ -1697,11 +1697,16 @@ void UOGGameCoreSubsystem::RefreshPlayerTurnRules(const FOGPlayerProfileSettings
 
 void UOGGameCoreSubsystem::SetPlayerTurnAutoEnabled(bool bEnabled)
 {
+    if (bEnabled && IsPlayerTurnAutoEnabled()) return;
+    PlayerTurnAutoGrant.Invalidate();
     PlayerTurnAutoBattleId=FOGEntityId();
     if (bEnabled && bCoreReady && OwnedLuminousTurnBattle &&
         OwnedLuminousTurnBattle->GetState().Status==EOGTurnBattleStatus::Running &&
         OwnedLuminousTurnBattle->GetState().ExecutionMode==EOGCombatExecutionMode::Turn)
+    {
+        PlayerTurnAutoGrant=FGuid::NewGuid();
         PlayerTurnAutoBattleId=OwnedLuminousTurnBattle->GetState().BattleId;
+    }
 }
 
 bool UOGGameCoreSubsystem::ReadOwnedBattleTeam(int32 TeamIndex, TArray<FOGEntityId>& Out, FString& Error) const
@@ -2152,7 +2157,7 @@ bool UOGGameCoreSubsystem::StartOwnedMechanismEncounter(
     LastNativeBattleOutcome=MoveTemp(OpeningOutcome);
     OwnedLuminousTurnBattle=MoveTemp(Candidate);
     ActiveEncounterDefinitionConsumers=MoveTemp(CandidateConsumers);
-    PlayerTurnAutoBattleId=FOGEntityId();
+    SetPlayerTurnAutoEnabled(false);
     ActiveCombatRulerId=RulerId; PendingNativeRecoveryRetry={};
     bActiveNativeRecovery=bPendingNativeRecovery; ActiveNativeRecoveryProvider=PendingNativeRecoveryProvider;
     ActiveNativeRankRecovery=PendingNativeRankRecovery;
@@ -2319,6 +2324,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         OutError=TEXT("The player-commanded Turn participant no longer belongs to the local player.");
         return RollbackAction();
     }
+    if (StagedProvenance==EOGTurnCommandProvenance::LocalPlayerAutoContact &&
+        !Contact->IsStagedAutoCurrent(*this,Candidate,Action,true,OutError)) return RollbackAction();
     if (Contact && Contact->StagedAdaptive.IsSet() &&
         (StagedProvenance!=EOGTurnCommandProvenance::LocalPlayerAutoContact || !bStillOwned || !IsPlayerTurnAutoEnabled() ||
         !Contact->StagedAdaptive->Matches(Candidate,LastNativeBattleReceipt,Action)))
@@ -2352,6 +2359,8 @@ bool UOGGameCoreSubsystem::ApplyOwnedTurnActionTransaction(const FOGResolvedComb
         Candidate.LastNativeReactions.Reset();
         if (!SettleNativeCombatFieldObservations(Candidate,OutError) ||
             !Candidate.ValidateResolvedAction(Action,CompleteAction,OutError)) return RollbackAction();
+        if (StagedProvenance==EOGTurnCommandProvenance::LocalPlayerAutoContact &&
+            !Contact->IsStagedAutoCurrent(*this,Candidate,CompleteAction,false,OutError)) return RollbackAction();
         auto ObservedReactions=MoveTemp(Candidate.LastNativeReactions); Candidate.LastNativeReactions.Reset();
         if (Contact && CompleteAction.TargetUnitIds!=Action.TargetUnitIds)
         {

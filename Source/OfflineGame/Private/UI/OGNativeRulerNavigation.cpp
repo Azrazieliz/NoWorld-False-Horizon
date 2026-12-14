@@ -1,5 +1,9 @@
 #include "UI/OGGate12NativeRulerWidget.h"
 #include "UI/OGNativeAcquisitionPlanWidget.h"
+#include "UI/OGNativeDomainConceptWidget.h"
+#include "UI/OGNativeMilitaryWidget.h"
+#include "UI/OGNativeLogisticsWidget.h"
+#include "Narrative/OGNarrativeSessionSubsystem.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/ButtonSlot.h"
@@ -17,71 +21,209 @@
 #include "Runtime/OGPlayerProfileSettings.h"
 #include "UI/OGNativeUiStyle.h"
 
+void UOGGate12NativeRulerWidget::InvalidateRulerNavigation()
+{
+    // A replacement world can contain the very same ruler and character IDs.
+    // Neither a queued tap nor an old scroll anchor belongs to the new world.
+    bAcceptsRulerInput=false;
+    PageScrollRecency.Reset();
+    PageScrollOffsets.Reset();
+    CurrentPageKey.Reset();
+    TerritorySectionAnchor.Reset();
+    bRestorePageScroll=false;
+    OpenIdentityIndex=INDEX_NONE;
+    OpenIdentityStableId={};
+    RecordsSection=-1;
+    LastUiError.Reset();
+    ResetTerritoryProjectOrders();
+}
+
+bool UOGGate12NativeRulerWidget::AcceptsActionFrom(const UWidget& Sender) const
+{
+    if (!bAcceptsRulerInput || bDispatchingRulerTap || !IsInViewport() || !WidgetTree ||
+        !IsVisible() || !GetIsEnabled()) return false;
+    // Both the portrait Canvas and regular scroll surface live under the
+    // same SafeZone. Rebuilt rows may still deliver a delayed pointer-up.
+    for (const UWidget* Node=&Sender; Node; Node=Node->GetParent())
+    {
+        if (!Node->GetIsEnabled() || !Node->IsVisible() ||
+            Node->GetVisibility()==ESlateVisibility::HitTestInvisible) return false;
+        if (Node==WidgetTree->RootWidget) return true;
+    }
+    return false;
+}
+
 FString UOGGate12NativeRulerWidget::NavigationKey() const
 {
-    const auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
-    if (!Session) return TEXT("unbound");
-    FString Key=Session->BoundRulerId.ToString()+TEXT("/")+LexToString(static_cast<int32>(Session->CurrentDestination));
-    if (bInventoryOpen) Key+=TEXT("/inventory/")+LexToString(InventorySection)+TEXT("/")+InventorySelectedItemId.ToString();
-    else if (bTurnFormationOpen) Key+=TEXT("/formation");
-    else if (Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&Session->OwnedRoster.IsValidIndex(OpenIdentityIndex))
-        Key+=TEXT("/identity/")+Session->OwnedRoster[OpenIdentityIndex].IdentityId.ToString()+
-            TEXT("/manifestation/")+Session->OwnedRoster[OpenIdentityIndex].SelectedManifestationId.ToString()+
-            TEXT("/section/")+LexToString(CharacterSection);
-    else if (Session->CurrentDestination==EOGRulerPrimaryDestination::Records)
-        Key+=TEXT("/records/")+LexToString(RecordsSection);
+    const auto* GI=GetGameInstance();
+    const auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!Session || !Session->IsBoundToStoredRuler()) return TEXT("unbound");
+    const auto Destination=Session->CurrentDestination;
+    FString Key=Session->BoundRulerId.ToString()+TEXT("/")+LexToString(static_cast<int32>(Destination));
+    if (bInventoryOpen)
+    {
+        Key+=TEXT("/inventory/")+LexToString(InventorySection)+TEXT("/")+InventorySelectedItemId.ToString()
+            +TEXT("/")+InventoryContextManifestationId.ToString()+TEXT("/")+ObjectActionCounterpartyId.ToString();
+        if (bInventoryTargetPicker) Key+=TEXT("/targets");
+    }
+    else if (Destination==EOGRulerPrimaryDestination::Characters)
+    {
+        if (bTurnFormationOpen) Key+=bEditingRulerCommandLoadout?TEXT("/formation/commands"):TEXT("/formation");
+        else if (Session->OwnedRoster.IsValidIndex(OpenIdentityIndex))
+        {
+            const auto& Identity=Session->OwnedRoster[OpenIdentityIndex];
+            Key+=TEXT("/identity/")+Identity.IdentityId.ToString()+TEXT("/manifestation/")+
+                Identity.SelectedManifestationId.ToString()+TEXT("/section/")+LexToString(CharacterSection);
+        }
+    }
+    else if (Destination==EOGRulerPrimaryDestination::Records)
+    {
+        const auto* Narrative=GI->GetSubsystem<UOGNarrativeSessionSubsystem>();
+        if (bNarrativeJournalOpen || (Narrative && Narrative->HasOpenSubject()))
+        {
+            Key+=TEXT("/journal");
+            if (bNarrativeCodexOpen) Key+=TEXT("/codex");
+            else if (OpenNarrativeQuestId.IsValid()) Key+=TEXT("/quest/")+OpenNarrativeQuestId.ToString();
+            else if (OpenNarrativeDialogueId.IsValid()) Key+=TEXT("/dialogue/")+OpenNarrativeDialogueId.ToString();
+            if (PendingNarrativeRequestId.IsValid()) Key+=TEXT("/review");
+        }
+        else Key+=TEXT("/records/")+LexToString(RecordsSection);
+    }
+    else if (Destination==EOGRulerPrimaryDestination::Territory)
+    {
+        Key+=TEXT("/holding/")+SelectedTerritoryId.ToString()+TEXT("/")+LexToString(TerritorySection);
+        if (bAtlasTrail) Key+=TEXT("/trail");
+        else Key+=TEXT("/atlas/")+AtlasReality.ToString()+TEXT("/")+AtlasSite.ToString();
+    }
     return Key;
 }
 
 void UOGGate12NativeRulerWidget::SavePageScroll()
 {
-    if (PageScroll&&!CurrentPageKey.IsEmpty()&&!bRestorePageScroll)
-        PageScrollOffsets.Add(CurrentPageKey,PageScroll->GetScrollOffset());
+    if (!PageScroll || CurrentPageKey.IsEmpty() || bRestorePageScroll) return;
+    // A presentation cache, not a limit on the roster, journal or inventory.
+    // Long sessions must not retain a key for every item ever inspected.
+    constexpr int32 SavedPositions=128;
+    PageScrollRecency.RemoveSingle(CurrentPageKey);
+    if (PageScrollRecency.Num()>=SavedPositions)
+    {
+        PageScrollOffsets.Remove(PageScrollRecency[0]);
+        PageScrollRecency.RemoveAt(0);
+    }
+    PageScrollRecency.Add(CurrentPageKey);
+    PageScrollOffsets.Add(CurrentPageKey,FMath::Max(0.f,PageScroll->GetScrollOffset()));
 }
 
 FReply UOGGate12NativeRulerWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Event)
 {
-    if (Event.GetKey()==EKeys::Escape||Event.GetKey()==EKeys::Android_Back||Event.GetKey()==EKeys::Gamepad_FaceButton_Right)
-    { NavigateBack(); return FReply::Handled(); }
+    if (Event.GetKey()==EKeys::Escape || Event.GetKey()==EKeys::Android_Back || Event.GetKey()==EKeys::Gamepad_FaceButton_Right)
+    {
+        if (!Event.IsRepeat() && bAcceptsRulerInput && !bDispatchingRulerTap) NavigateBack();
+        return FReply::Handled();
+    }
     return Super::NativeOnKeyDown(Geometry,Event);
 }
 
 void UOGGate12NativeRulerWidget::NavigateBack()
 {
     if (AcquisitionPlanPanel && AcquisitionPlanPanel->IsInViewport()) { AcquisitionPlanPanel->Close(); return; }
-    auto* Session=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
-    if (!Session) return;
-    if (PendingGachaRequestId.IsValid()||bGachaRatesExpanded||bGachaHistoryExpanded||bGachaResultsExpanded)
-    { InvokeAction(TEXT("gacha-overlay-close")); return; }
+    auto* GI=GetGameInstance();
+    auto* Session=GI?GI->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    if (!Session || !Session->IsBoundToStoredRuler()) return;
+    const auto Destination=Session->CurrentDestination;
+    // A dismissal always follows the button's existing cancellation path. No
+    // Back gesture is an authorization to confirm, submit or retry anything.
     if (bInventoryOpen)
     {
-        if (PendingStorageRequestId.IsValid() || PendingObjectRequestId.IsValid() || PendingEquipmentRequestId.IsValid())
-        { ClearInventoryReview(); BuildCurrentPage(); return; }
-        if (bInventoryTargetPicker) { bInventoryTargetPicker=false; BuildCurrentPage(); return; }
+        if (bInventoryCommandInFlight) return;
+        if (PendingStorageRequestId.IsValid() || PendingObjectRequestId.IsValid() ||
+            PendingEquipmentRequestId.IsValid() || PendingWorkRequestId.IsValid())
+        { InvokeAction(TEXT("inventory/cancel")); return; }
+        if (bInventoryTargetPicker) { InvokeAction(TEXT("inventory/targets")); return; }
         if (InventorySection!=0 && !ObjectActionCounterpartyId.IsValid())
         { InvokeAction(TEXT("inventory/section/0")); return; }
         InvokeAction(TEXT("inventory/close")); return;
     }
-    if (Session->CurrentDestination==EOGRulerPrimaryDestination::Territory && !AtlasTrail.IsEmpty())
-    { InvokeAction(TEXT("strategy/back-place")); return; }
-    if (bTurnFormationOpen) { InvokeAction(TEXT("formation/close")); return; }
-    if (PendingDevelopmentRequestId.IsValid())
-    { SavePageScroll(); ClearDevelopmentReview(); BuildCurrentPage(); return; }
-    if (Session->CurrentDestination==EOGRulerPrimaryDestination::Characters && ExpandedDevelopmentOption.IsValid())
-    { ExpandedDevelopmentOption=FOGContentId(); BuildCurrentPage(); return; }
-    if (Session->CurrentDestination==EOGRulerPrimaryDestination::Characters&&OpenIdentityIndex!=INDEX_NONE)
-    { InvokeAction(TEXT("back")); return; }
-    if (Session->CurrentDestination==EOGRulerPrimaryDestination::Records&&RecordsSection>=0)
+    if (Destination==EOGRulerPrimaryDestination::Gacha)
     {
-        if (RecordsSection==4 && RetainedContentTarget.IsValid() && PendingRetainedContentChoice!=INDEX_NONE)
-        { InvokeAction(TEXT("package/back-retained")); return; }
-        if (RecordsSection==4 && (ContentDisableReview.IsSet() || RetainedContentTarget.IsValid()))
-        { InvokeAction(TEXT("package/cancel")); return; }
-        if (OpenNativeSourceEvent.IsValid()) { InvokeAction(TEXT("record-view/close-source")); return; }
-        if (!OpenNativeRecordKey.IsEmpty()) { InvokeAction(TEXT("record-view/details/")+OpenNativeRecordKey); return; }
-        InvokeAction(TEXT("records/back")); return;
+        if (bGachaCommandInFlight) return;
+        if (PendingGachaRequestId.IsValid() || bGachaRatesExpanded || bGachaHistoryExpanded || bGachaResultsExpanded)
+        { InvokeAction(TEXT("gacha-overlay-close")); return; }
     }
-    if (Session->CurrentDestination!=EOGRulerPrimaryDestination::Home) InvokeAction(TEXT("nav/0"));
+    if (Destination==EOGRulerPrimaryDestination::Territory)
+    {
+        if (bTerritoryCommandBusy || bProjectOrderInFlight || bGatheringBusy || bDiplomacyBusy) return;
+        if (PendingTerritoryRequest.IsValid() || !PendingTerritoryAction.IsNone())
+        { InvokeAction(TEXT("strategy/cancel")); return; }
+        if (TerritorySection==1)
+        {
+            if (NativeDomainConceptPanel && NativeDomainConceptPanel->GetParent() &&
+                NativeDomainConceptPanel->TryDismissReview()) return;
+            if (SelectedDomainConstruction.IsValid()) { InvokeAction(TEXT("strategy/cancel")); return; }
+        }
+        if (TerritorySection==2 && bProjectOrdersOpen && PendingProjectReviewId.IsValid())
+        { InvokeAction(TEXT("project-orders/cancel")); return; }
+        if (TerritorySection==3 && bGatheringOpen && GatheringRequest.IsValid())
+        { InvokeAction(TEXT("gathering/cancel")); return; }
+        if (TerritorySection==4 && NativeMilitaryPanel && NativeMilitaryPanel->GetParent() &&
+            NativeMilitaryPanel->TryDismissReview()) return;
+        if (TerritorySection==5 && NativeLogisticsPanel && NativeLogisticsPanel->GetParent() &&
+            NativeLogisticsPanel->TryDismissReview()) return;
+        if ((TerritorySection==6 || TerritoryChoices.IsEmpty()) && bDiplomacyOpen)
+        {
+            if (DiplomacyRequest.IsValid()) { InvokeAction(TEXT("diplomacy/cancel")); return; }
+            if (TerritoryChoices.IsEmpty()) { InvokeAction(TEXT("diplomacy/toggle")); return; }
+        }
+        if (TerritorySection!=0) { InvokeAction(TEXT("strategy/section/0")); return; }
+        if (bAtlasTrail) { InvokeAction(TEXT("strategy/atlas")); return; }
+        if (!AtlasTrail.IsEmpty()) { InvokeAction(TEXT("strategy/back-place")); return; }
+        if (AtlasSite.IsValid()) { InvokeAction(TEXT("strategy/sites")); return; }
+        if (AtlasReality.IsValid()) { InvokeAction(TEXT("strategy/all-realities")); return; }
+    }
+    if (Destination==EOGRulerPrimaryDestination::Characters)
+    {
+        if (bDevelopmentCommandInFlight) return;
+        if (bTurnFormationOpen)
+        { InvokeAction(bEditingRulerCommandLoadout?TEXT("formation/commands/close"):TEXT("formation/close")); return; }
+        if (PendingDevelopmentRequestId.IsValid()) { InvokeAction(TEXT("development/cancel")); return; }
+        if (ExpandedDevelopmentOption.IsValid()) { ExpandedDevelopmentOption={}; BuildCurrentPage(); return; }
+        if (OpenIdentityIndex!=INDEX_NONE) { InvokeAction(TEXT("back")); return; }
+        if (bRosterFiltersOpen) { InvokeAction(TEXT("roster/filters")); return; }
+    }
+    if (Destination==EOGRulerPrimaryDestination::Records)
+    {
+        if (bContentPackageCommandInFlight || bNativeRecordCommandBusy) return;
+        const auto* Narrative=GI->GetSubsystem<UOGNarrativeSessionSubsystem>();
+        const bool bJournal=bNarrativeJournalOpen || (Narrative && Narrative->HasOpenSubject());
+        if (bJournal && PendingNarrativeRequestId.IsValid()) { InvokeAction(TEXT("narrative/cancel")); return; }
+        if ((bJournal?bNarrativeCodexOpen:RecordsSection==2) && ExpandedCodexEntry.IsValid())
+        { InvokeAction(TEXT("codex/detail/")+ExpandedCodexEntry.ToString()); return; }
+        if (bJournal)
+        {
+            if (!Narrative) { ResetNarrativePage(); BuildCurrentPage(); return; }
+            if (bNarrativeCodexOpen || OpenNarrativeQuestId.IsValid() || OpenNarrativeDialogueId.IsValid())
+            { InvokeAction(TEXT("narrative/list")); return; }
+            InvokeAction(TEXT("narrative/close")); return;
+        }
+        if (RecordsSection==4)
+        {
+            if (bExternalContentReview) { InvokeAction(TEXT("package/back-external")); return; }
+            if (RetainedContentTarget.IsValid() && PendingRetainedContentChoice!=INDEX_NONE)
+            { InvokeAction(TEXT("package/back-retained")); return; }
+            if (ContentDisableReview.IsSet() || RetainedContentTarget.IsValid())
+            { InvokeAction(TEXT("package/cancel")); return; }
+            if (!ContentDeliveryStage.IsEmpty()) { InvokeAction(TEXT("package/delivery/back")); return; }
+            if (ExpandedContentPackage.IsValid() && VisibleContentPackages.Contains(ExpandedContentPackage))
+            { InvokeAction(TEXT("package/details/")+ExpandedContentPackage.ToString()); return; }
+        }
+        if (RecordsSection>=0)
+        {
+            if (OpenNativeSourceEvent.IsValid()) { InvokeAction(TEXT("record-view/close-source")); return; }
+            if (!OpenNativeRecordKey.IsEmpty()) { InvokeAction(TEXT("record-view/details/")+OpenNativeRecordKey); return; }
+            InvokeAction(TEXT("records/back")); return;
+        }
+    }
+    if (Destination!=EOGRulerPrimaryDestination::Home) InvokeAction(TEXT("nav/0"));
 }
 
 void UOGGate12NativeRulerWidget::AddCompactAction(UWrapBox* Parent,const FString& Caption,const FString& Action,bool Selected)

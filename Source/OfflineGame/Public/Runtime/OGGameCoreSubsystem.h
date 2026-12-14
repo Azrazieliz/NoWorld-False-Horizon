@@ -525,6 +525,8 @@ private:
     void ReleaseCompletedEncounterDefinitions();
     FOGEntityId ActiveCombatRulerId;
     FOGEntityId PlayerTurnAutoBattleId;
+    // Transient authority for one uninterrupted use of Turn Auto. Never restored.
+    FGuid PlayerTurnAutoGrant;
     FOGEntityId TurnInspectionBattleId;
     TWeakObjectPtr<UObject> TurnInspectionOwner;
     bool HasStagedTurnMotion(const FOGTurnBattleState& State) const;

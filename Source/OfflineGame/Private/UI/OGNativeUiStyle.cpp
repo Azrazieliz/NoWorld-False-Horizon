@@ -90,6 +90,10 @@ FText FOGNativeUiStyle::ActionFailure(FName Context,const FString& Diagnostic)
     UE_LOG(LogTemp,Warning,TEXT("Player action [%s]: %s"),*Context.ToString(),*Diagnostic);
     if (Context==TEXT("world")) return NSLOCTEXT("NoWorld","WorldEntryUnavailable",
         "This journey cannot begin yet. Check the selected character and installed World content, then try again.");
+    if (Context==TEXT("missing-ruler")) return NSLOCTEXT("NoWorld","NoLocalRuler",
+        "No Ruler was found in this world. Create one to begin, or use Recovery if you expected a saved journey.");
+    if (Context==TEXT("create-ruler")) return NSLOCTEXT("NoWorld","CreateRulerUnavailable",
+        "Your Ruler could not be opened. Try Continue first. If the world is unavailable, check Recovery.");
     if (Context==TEXT("recovery")) return NSLOCTEXT("NoWorld","RecoveryUnavailable",
         "Your world could not be opened. Open Recovery to choose an available backup or restore missing content.");
     if (Context==TEXT("content")) return NSLOCTEXT("NoWorld","ContentUnavailable",

@@ -161,7 +161,14 @@ private:
     UPROPERTY(Transient) TObjectPtr<UScrollBox> PageScroll;
     UPROPERTY(Transient) TObjectPtr<USizeBox> HomeSceneBounds;
     UPROPERTY(Transient) TObjectPtr<UOGNativePresentationBackdrop> HomeScene;
+    friend class UOGGate12RulerActionButton;
+    bool AcceptsActionFrom(const UWidget& Sender) const;
+    bool bAcceptsRulerInput = false;
+    bool bDispatchingRulerTap = false;
+    void InvalidateRulerNavigation();
     TMap<FString,float> PageScrollOffsets;
+    TArray<FString> PageScrollRecency;
+    TWeakObjectPtr<UWidget> TerritorySectionAnchor;
     FString CurrentPageKey;
     bool bRestorePageScroll = false;
     bool bLastLayoutWide = false;

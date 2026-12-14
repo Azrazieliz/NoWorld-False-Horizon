@@ -138,7 +138,9 @@ UOGGate12RulerActionButton::UOGGate12RulerActionButton(
 
 void UOGGate12RulerActionButton::InvokeAction()
 {
-    if (RulerWidget) RulerWidget->InvokeAction(ActionId);
+    if (!IsValid(RulerWidget) || !RulerWidget->AcceptsActionFrom(*this)) return;
+    TGuardValue<bool> Dispatch(RulerWidget->bDispatchingRulerTap,true);
+    RulerWidget->InvokeAction(ActionId);
 }
 
 void UOGGate12NativeRulerWidget::NativeOnInitialized()
@@ -162,6 +164,7 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
             ? GetGameInstance()->GetSubsystem<UOGGameCoreSubsystem>() : nullptr)
     {
         Core->OnCanonicalRuntimeReleasing.RemoveAll(this);
+        Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::InvalidateRulerNavigation);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ResetGachaUi);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ReleaseFrozenSceneArtwork);
         Core->OnCanonicalRuntimeReleasing.AddUObject(this,&UOGGate12NativeRulerWidget::ReleasePreviewStage);
@@ -182,11 +185,15 @@ void UOGGate12NativeRulerWidget::NativeConstruct()
             this, &UOGGate12NativeRulerWidget::ResetNarrativePage);
     }
     RefreshFromCanonical();
+    if (auto* Player=GetOwningPlayer()) SetUserFocus(Player);
 }
 
 void UOGGate12NativeRulerWidget::NativeDestruct()
 {
+    bAcceptsRulerInput=false;
     SavePageScroll();
+    CurrentPageKey.Reset();
+    ResetTerritoryProjectOrders();
     ResetTurnFormationEditor();
     ResetGachaUi();
     ResetNarrativePage();
@@ -214,7 +221,9 @@ void UOGGate12NativeRulerWidget::NativeTick(
     Super::NativeTick(MyGeometry, InDeltaTime);
     if (bRestorePageScroll && PageScroll)
     {
-        PageScroll->SetScrollOffset(PageScrollOffsets.FindRef(CurrentPageKey));
+        if (TerritorySectionAnchor.IsValid() && !PageScrollOffsets.Contains(CurrentPageKey))
+            PageScroll->ScrollWidgetIntoView(TerritorySectionAnchor.Get(),false,EDescendantScrollDestination::TopOrLeft,12.f);
+        else PageScroll->SetScrollOffset(PageScrollOffsets.FindRef(CurrentPageKey));
         bRestorePageScroll = false;
     }
     SynchronizeGachaUi();
@@ -551,6 +560,10 @@ void UOGGate12NativeRulerWidget::BuildNav()
 {
     if (!NavigationBar || !WidgetTree) return;
     NavigationBar->ClearChildren();
+    const auto* NavigationSession=GetGameInstance()?GetGameInstance()->GetSubsystem<UOGGate12RulerSessionSubsystem>():nullptr;
+    const bool bCanNavigate=NavigationSession && NavigationSession->IsBoundToStoredRuler();
+    NavigationBar->SetVisibility(bCanNavigate?ESlateVisibility::SelfHitTestInvisible:ESlateVisibility::Collapsed);
+    if (!bCanNavigate) return;
     // Approved Gate10 five-column bottom nav: tall insignia, fine top/bottom
     // rails, actual clickable destinations, invariant black base. Sample
     // accents in the mockup are NOT a universal hard-coded violet theme.
@@ -684,6 +697,8 @@ void UOGGate12NativeRulerWidget::RefreshFromCanonical()
     ClearContentPackageReview();
     ClearTerritoryProjectReview();
     ClearTerritoryStrategyReview();
+    GatheringRequest={}; PendingGathering={};
+    DiplomacyRequest={}; PendingDiplomacy={};
     ResetNativeRecordPage();
     if (!Screen) BuildRoot();
     UGameInstance* GI = GetGameInstance();
@@ -697,7 +712,8 @@ void UOGGate12NativeRulerWidget::RefreshFromCanonical()
         {
             // Recovery/import can replace the canonical runtime after this
             // widget is constructed. Attempt a READ-ONLY restore.
-            Session->TryRestoreLocalRuler(Error);
+            PlayerActionContext=TEXT("recovery");
+            if (!Session->TryRestoreLocalRuler(Error) && Error.IsEmpty()) LastUiError.Reset();
         }
         if (Session->IsBoundToStoredRuler())
         {
@@ -720,6 +736,21 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     ReleaseTurnFormationArtwork();
     if (!Content) return;
     SavePageScroll();
+    // Rebuilding a focused button must not strand Android Back on a detached
+    // child. Don't steal focus from an independently mounted modal, either.
+    const bool bOwnedChildFocus=HasFocusedDescendants();
+    bAcceptsRulerInput=false;
+    TerritorySectionAnchor.Reset();
+    ON_SCOPE_EXIT
+    {
+        // A rebind can discard an unavailable copy, territory or journal entry.
+        // Store the page actually rendered, not the pre-refresh selection.
+        CurrentPageKey=NavigationKey();
+        bRestorePageScroll=true;
+        bAcceptsRulerInput=true;
+        if (bOwnedChildFocus && IsInViewport())
+            if (auto* Player=GetOwningPlayer()) SetUserFocus(Player);
+    };
     if (HomeScene) HomeScene->SetPresentationActive(false);
     HomeScene = nullptr;
     HomeSceneBounds = nullptr;
@@ -749,8 +780,6 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
         OpenIdentityIndex = Session->OwnedRoster.IndexOfByPredicate([&](const auto& I){return I.IdentityId==OpenIdentityStableId;});
         if (OpenIdentityIndex==INDEX_NONE) OpenIdentityStableId=FOGContentId();
     }
-    CurrentPageKey = NavigationKey();
-    bRestorePageScroll = true;
     SynchronizeDevelopmentContext(Session);
     SynchronizeInventoryContext(Session);
     if (!Session || !Session->IsBoundToStoredRuler() ||
@@ -767,11 +796,19 @@ void UOGGate12NativeRulerWidget::BuildCurrentPage()
     if (!Session || !Session->IsBoundToStoredRuler())
     {
         AddMessage(Content, TEXT("YOUR WORLD AWAITS"), 25, Gate12RulerGold);
-        AddMessage(Content,
-            TEXT("Continue your existing journey or create your Ruler to begin."),
-            18, TextMuted);
-        AddAction(Content, TEXT("CONTINUE YOUR JOURNEY"), TEXT("restore-ruler"));
-        AddAction(Content, TEXT("CREATE YOUR RULER"), TEXT("create-ruler"));
+        if (!Session)
+        {
+            AddMessage(Content,TEXT("Your world is not ready. Try opening it again."),18,TextMuted);
+            AddAction(Content,TEXT("TRY AGAIN"),TEXT("refresh-session"));
+        }
+        else
+        {
+            if (!LastUiError.IsEmpty())
+                AddMessage(Content,FOGNativeUiStyle::ActionFailure(PlayerActionContext,LastUiError).ToString(),18,TextMuted);
+            else AddMessage(Content,TEXT("Continue your existing journey or create your Ruler to begin."),18,TextMuted);
+            AddAction(Content,TEXT("CONTINUE YOUR JOURNEY"),TEXT("restore-ruler"));
+            AddAction(Content,TEXT("CREATE YOUR RULER"),TEXT("create-ruler"));
+        }
         BuildNav();
         return;
     }
@@ -1915,6 +1952,7 @@ void UOGGate12NativeRulerWidget::BuildCharacterDetail()
 void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
 {
     SavePageScroll();
+    if (Action==TEXT("refresh-session")) { RefreshFromCanonical(); return; }
     if (HandleRosterControl(Action) || HandleManifestationManagement(Action) || HandleCharacterSectionAction(Action)) return;
     PlayerActionContext = Action==TEXT("world") ? FName(TEXT("world")) :
         Action.StartsWith(TEXT("wardrobe/"))||Action.StartsWith(TEXT("presentation/")) ? FName(TEXT("appearance")) :
@@ -2006,23 +2044,21 @@ void UOGGate12NativeRulerWidget::InvokeAction(const FString& Action)
     bDevelopmentFeedbackError = false;
 
     FString Error;
-    if (Action == TEXT("restore-ruler"))
+    if (Action==TEXT("restore-ruler") || Action==TEXT("create-ruler"))
     {
-        if (!Session->TryRestoreLocalRuler(Error))
-            LastUiError = Error.IsEmpty()
-                ? TEXT("No saved local Ruler is available in this world.")
-                : Error;
-        else
-            LastUiError.Reset();
-        RefreshFromCanonical();
-        return;
-    }
-    if (Action == TEXT("create-ruler"))
-    {
-        if (!Session->CreateLocalRuler(Error))
-            LastUiError = Error;
-        else
-            LastUiError.Reset();
+        if (Session->IsBoundToStoredRuler()) { RefreshFromCanonical(); return; }
+        const bool bRestore=Action==TEXT("restore-ruler");
+        const bool bBound=bRestore?Session->TryRestoreLocalRuler(Error):Session->CreateLocalRuler(Error);
+        if (!bBound)
+        {
+            PlayerActionContext=bRestore?(Error.IsEmpty()?TEXT("missing-ruler"):TEXT("recovery")):TEXT("create-ruler");
+            LastUiError=Error.IsEmpty()?FString(TEXT("Local Ruler was not bound.")):Error;
+            // Do not immediately retry a failed operation or replace its
+            // message with the result of an unrelated automatic restore.
+            BuildCurrentPage();
+            return;
+        }
+        LastUiError.Reset();
         RefreshFromCanonical();
         return;
     }

@@ -1,4 +1,4 @@
-// Source-backed opponents and allies act on the REAL owned Luminous battle
+// Source-backed opponents and allies act on the actual owned battle
 // timeline. This does not spawn encounters, create units, assign skills,
 // invent world-level scaling, or use the diagnostic combat simulator.
 #include "World/OGStartingRegionPresentation.h"
@@ -140,19 +140,24 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
     {
         TArray<FOGResolvedCombatAction> Ranked;
         const FOGPlayerTurnTactics& Tactics = Core->GetPlayerTurnTactics();
-        TArray<FOGEntityId> Team;
+        FOGTurnAutoSelectionBasis AutoBasis;
         FString TeamError;
-        if (!Core->ReadOwnedBattleTeam(Acting.TeamIndex, Team, TeamError)) Team.Reset();
+        if (!UOGTurnContactActionComponent::CaptureLocalAutoBasis(*Core,*Battle,Acting,AutoBasis,TeamError)) return;
+        const auto& Team=AutoBasis.Team;
         TArray<FOGPlayerTurnRule> Rules;
         Tactics.CollectRules(Team, NativeCommands.Commands, Rules);
         FOGNativeBattleCommands::RankLegalAutoActions(*Battle, Acting, NativeCommands, Ranked, Rules, Tactics.Preset);
         FOGAdaptiveTurnDecisionWitness AdaptiveWitness;
         FOGResolvedCombatAction AdaptiveAction;
         FString AdaptiveError;
-        if (auto* Store=Core->GetWorldStore(); Store &&
-            Tactics.SelectKnownAdaptiveAction(*Store,*Battle,Acting,Team,NativeCommands,Core->GetCanonicalWorldTick(),
-                Core->GetLastNativeBattleReceipt(),AdaptiveAction,AdaptiveWitness,AdaptiveError) && AdaptiveAction.ActionId.IsValid())
-            Ranked.Insert(MoveTemp(AdaptiveAction),0);
+        auto* Store=Core->GetWorldStore();
+        if (!Store || !Tactics.SelectKnownAdaptiveAction(*Store,*Battle,Acting,Team,NativeCommands,
+            Core->GetCanonicalWorldTick(),AutoBasis.PriorReceipt,AdaptiveAction,AdaptiveWitness,AdaptiveError))
+            return; // A failed authority read is not permission to spend via fallback.
+        // A missing subjective model is not a failure. The ordered native
+        // policies and ordinary legal fallback remain available in that case.
+        if (AdaptiveAction.ActionId.IsValid()) Ranked.Insert(MoveTemp(AdaptiveAction),0);
+        if (!IsValid(ExistingSourceBody) || Core->GetOwnedLuminousTurnBattle()!=Battle) return;
         auto* Motion=OpponentMotion(ExistingSourceBody);
         auto* Staging=ExistingSourceBody->FindComponentByClass<UOGTurnContactActionComponent>();
         if (Motion && !Ranked.IsEmpty())
@@ -169,17 +174,21 @@ void AOGWorldPrototypeCharacter::AdvanceCanonicalNonPlayerBattleTurn()
             if (Staging)
                 for (const auto& Action:Ranked)
                 {
-                    if (!Core->IsPlayerTurnAutoEnabled()) return;
-                    const FName Semantic=FOGNativeBattleCommands::MotionForResolvedAction(
-                        Acting,Action,Battle->ResolveNativeAbilityMotion(Acting,Action.SkillId));
-                    if (Semantic.IsNone() || !Motion->CanResolveTurnContactAction(Semantic)) continue;
                     FString Error;
+                    // A previous attempt can synchronize kits or trigger a
+                    // callback. Reacquire both the actor and the decision.
+                    if (!IsValid(Motion) || !IsValid(Staging) || Core->GetOwnedLuminousTurnBattle()!=Battle ||
+                        !UOGTurnContactActionComponent::MatchesAutoBasis(*Core,*Battle,AutoBasis,Action,false,Error)) return;
+                    const auto& Current=Battle->GetState().Units[Battle->SelectNextActingUnitIndex()];
+                    const FName Semantic=FOGNativeBattleCommands::MotionForResolvedAction(
+                        Current,Action,Battle->ResolveNativeAbilityMotion(Current,Action.SkillId));
+                    if (Semantic.IsNone() || !Motion->CanResolveTurnContactAction(Semantic)) continue;
                     if (AdaptiveWitness.Action.IsValid() && AdaptiveWitness.Action==Action.ActionId)
                     {
-                        Staging->StageLocalPlayerAdaptiveTurnAction(Action,Semantic,AdaptiveWitness,Error);
+                        Staging->StageLocalPlayerAutoTurnAction(Action,Semantic,AutoBasis,Error,&AdaptiveWitness);
                         return; // Reacquire the actual decision on the next tick, never reuse stale alternatives.
                     }
-                    if (Staging->StageLocalPlayerAutoTurnAction(Action,Semantic,Error)) return;
+                    if (Staging->StageLocalPlayerAutoTurnAction(Action,Semantic,AutoBasis,Error)) return;
                 }
         }
         // No empty actions or arbitrary turn skipping to conceal missing

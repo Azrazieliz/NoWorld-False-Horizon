@@ -16,12 +16,26 @@ struct OFFLINEGAME_API FOGAdaptiveTurnDecisionWitness
 {
     FGuid Policy;
     FOGEntityId Battle,Participant,Action,PriorReceipt,ObservationReceipt,Sample;
+    FOGContentId Skill;
+    TArray<FOGEntityId> Targets;
+    FString Resolution;
+    int64 Delay=0;
     FName ModelFactKey,Scenario;
     FString ModelFingerprint;
     int64 Sequence=-1,AbilityRevision=-1;
     int32 Alternative=INDEX_NONE;
     bool Matches(const FOGTurnBattle& Live,const FOGEntityId& Receipt,const FOGResolvedCombatAction& Requested) const;
     bool Annotate(class FJsonObject& Payload) const;
+};
+
+/** Volatile read set for one local Auto decision, not a queued action or permission to play later. */
+struct OFFLINEGAME_API FOGTurnAutoSelectionBasis
+{
+    FGuid Grant,PolicyGeneration;
+    FOGEntityId Battle,Participant,PriorReceipt;
+    TArray<FOGEntityId> Team;
+    int32 TeamIndex=INDEX_NONE;
+    int64 Sequence=-1,AbilityRevision=-1;
 };
 
 enum class EOGPlayerTurnPreset : uint8

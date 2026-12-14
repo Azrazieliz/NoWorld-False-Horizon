@@ -223,6 +223,7 @@ void UOGGate12NativeRulerWidget::BuildTerritory()
     AddMessage(Content,TerritoryNames.FindRef(Holding->TerritoryId).ToString(),27,StrategyGold);
     auto* Sections=WidgetTree->ConstructWidget<UWrapBox>(); Sections->SetExplicitWrapSize(false);
     Content->AddChildToVerticalBox(Sections);
+    if (TerritorySection!=0) TerritorySectionAnchor=Sections;
     for (int32 I=0;I<UE_ARRAY_COUNT(StrategySections);++I)
     {
         auto* Cell=WidgetTree->ConstructWidget<UVerticalBox>(); Sections->AddChildToWrapBox(Cell);

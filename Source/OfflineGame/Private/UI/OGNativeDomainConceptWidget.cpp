@@ -303,6 +303,14 @@ void UOGNativeDomainConceptWidget::Submit()
     Feedback=TEXT("The new Concept and its source history are saved. The listed costs and input changes were applied together.");
     Rebuild();
 }
+bool UOGNativeDomainConceptWidget::TryDismissReview()
+{
+    if (bBusy) return true;
+    if (PendingSubmissions.Contains(SelectionKey()) || !RequestId.IsValid()) return false;
+    Invoke(TEXT("cancel"), ViewSerial);
+    return true;
+}
+
 void UOGNativeDomainConceptWidget::Invoke(const FString& Action,uint64 Generation)
 {
     if (bBusy || Generation!=ViewSerial) return;

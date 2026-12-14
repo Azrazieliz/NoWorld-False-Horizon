@@ -71,13 +71,18 @@ private:
     friend class AOGWorldPrototypeCharacter;
     bool StageLocalPlayerTurnAction(const FOGResolvedCombatAction& Requested,
         FName ApprovedMotionSemantic, FString& OutError);
+    static bool CaptureLocalAutoBasis(const UOGGameCoreSubsystem& Core,const FOGTurnBattle& Battle,
+        const FOGCombatUnitState& Participant,FOGTurnAutoSelectionBasis& Out,FString& Error);
+    static bool MatchesAutoBasis(const UOGGameCoreSubsystem& Core,const FOGTurnBattle& Battle,
+        const FOGTurnAutoSelectionBasis& Basis,const FOGResolvedCombatAction& Requested,bool bReadTeam,FString& Error);
+    bool IsStagedAutoCurrent(const UOGGameCoreSubsystem& Core,const FOGTurnBattle& Battle,
+        const FOGResolvedCombatAction& Action,bool bReadTeam,FString& Error) const;
     bool StageLocalPlayerAutoTurnAction(const FOGResolvedCombatAction& Requested,
-        FName ApprovedMotionSemantic, FString& OutError);
-    bool StageLocalPlayerAdaptiveTurnAction(const FOGResolvedCombatAction& Requested,
-        FName ApprovedMotionSemantic,const FOGAdaptiveTurnDecisionWitness& Decision,FString& OutError);
+        FName ApprovedMotionSemantic,const FOGTurnAutoSelectionBasis& Basis,FString& OutError,
+        const FOGAdaptiveTurnDecisionWitness* Adaptive=nullptr);
     bool StageTurnAction(const FOGResolvedCombatAction& Requested,
         FName ApprovedMotionSemantic, EOGTurnCommandProvenance Provenance, FString& OutError,
-        const FOGAdaptiveTurnDecisionWitness* Adaptive=nullptr);
+        const FOGAdaptiveTurnDecisionWitness* Adaptive=nullptr,const FOGTurnAutoSelectionBasis* AutoBasis=nullptr);
     bool OwnsResolvedPhysicalSettlement(const FOGEntityId& Encounter,const FOGResolvedCombatAction& Action) const
     {
         return bStaged && bResolving && !bStagedRulerCommand && BattleId==Encounter &&
@@ -113,6 +118,7 @@ private:
     bool bStaged = false;
     bool bStagedRulerCommand = false;
     EOGTurnCommandProvenance StagedProvenance = EOGTurnCommandProvenance::Unknown;
+    TOptional<FOGTurnAutoSelectionBasis> StagedAutoBasis;
     TOptional<FOGAdaptiveTurnDecisionWitness> StagedAdaptive;
     bool bPhysicalMeleeContact = false;
     bool bNaturalCompletionAuthorized = false;

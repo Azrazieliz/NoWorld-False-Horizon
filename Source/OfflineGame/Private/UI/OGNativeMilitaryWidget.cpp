@@ -266,6 +266,14 @@ void UOGNativeMilitaryWidget::Select(FName Field,const FString& Value)
     else return;
     ClearReview();Feedback.Reset();Rebuild();
 }
+bool UOGNativeMilitaryWidget::TryDismissReview()
+{
+    if (bBusy) return true;
+    if (!RequestId.IsValid()) return false;
+    Invoke(TEXT("cancel"));
+    return true;
+}
+
 void UOGNativeMilitaryWidget::Invoke(const FString& Action)
 {
     if(bBusy)return;
