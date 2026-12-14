@@ -40,7 +40,9 @@ TArray<FFormationCandidate> ListFormationCandidates(const UOGGate12RulerSessionS
         {
             const auto& Copy = Identity.Manifestations[Index];
             if (Copy.bLocked) continue;
-            FString Name = Identity.DisplayNameKey.IsEmpty() ? Identity.IdentityId.ToString() : Identity.DisplayNameKey;
+            FString Name = Identity.DisplayNameKey.IsEmpty() || Identity.DisplayNameKey==Identity.IdentityId.ToString()
+                ? FString(TEXT("Name unavailable")) : Identity.DisplayNameKey;
+            if (!Copy.BuildLabel.IsEmpty()) Name+=TEXT(" · ")+Copy.BuildLabel;
             if (Identity.Manifestations.Num() > 1)
                 Name += FString::Printf(TEXT(" · %d"), Index + 1);
             Rows.Add({Copy.ManifestationId, Identity.IdentityId, Copy.ActiveVersionId, MoveTemp(Name)});

@@ -1,4 +1,5 @@
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
+#include "OGIdentityPerspective.h"
 #include "World/OGStrategicRuleExecution.h"
 #include "World/OGCharacterWorldStateService.h"
 #include "Dom/JsonObject.h"
@@ -214,6 +215,7 @@ bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspect
     if (Systems.IsEmpty()) return true;
     if (MaximumEntries<=0 || Tick<0) { Error=TEXT("Semantic projection requires a positive work allowance."); return false; }
     auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return true;
+    FOGIdentityPerspective Identities(Store,Host,Tick);
     TArray<FOGKnowledgeFactRecord> Facts;
     if (!bWorldAuthor && !Store.ListKnowledgeFactsByOwner(Perspective,Facts,Error)) return false;
     TArray<FOGEntityId> Ids;
@@ -267,7 +269,12 @@ bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspect
         Entry->SetStringField(TEXT("perspective"),bWorldAuthor?TEXT("world_availability"):TEXT("individual_belief"));
         Entry->SetObjectField(TEXT("meaning"),Snapshot->GetObjectField(bWorldAuthor?TEXT("world_meaning"):TEXT("discovered_meaning")));
         Entry->SetArrayField(TEXT("semantic_tags"),bWorldAuthor?Snapshot->GetArrayField(TEXT("semantic_tags")):TArray<TSharedPtr<FJsonValue>>{});
-        if (bWorldAuthor) Entry->SetObjectField(TEXT("definition_provenance"),Snapshot->GetObjectField(TEXT("definition_provenance")));
+        if (bWorldAuthor)
+        {
+            Entry->SetObjectField(TEXT("definition_provenance"),Snapshot->GetObjectField(TEXT("definition_provenance")));
+            if (Systems.Contains(TEXT("character_identity")) &&
+                !Identities.ForDefinition(Descriptor->Subject.System,Descriptor->Subject.Id,Entry,Error)) return false;
+        }
         else Entry->SetArrayField(TEXT("discovery_evidence"),Evidence);
         Out.Add(MakeShared<FJsonValueObject>(Entry));
         if (RetainedConsumers) RetainedConsumers->Add(MoveTemp(Consumer));

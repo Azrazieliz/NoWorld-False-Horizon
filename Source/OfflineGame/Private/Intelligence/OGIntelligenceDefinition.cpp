@@ -33,6 +33,14 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
         ObservedEventTypes.IsEmpty() || MaximumPlanNodes<=0 || MaximumContextFacts<=0 || MaximumContextContent<=0 ||
         MaximumMemoryJobs<=0 || MaximumContinuityEntries<=0 || MaximumReplansPerContext<0)
     { Error=TEXT("Intelligence requires a grounded responsibility, actual perspective, event subscription and work envelope."); return false; }
+    const bool IdentityMapping=PerspectiveEntityKind==TEXT("canonical_identity_link");
+    if (PerspectiveEntityKind==TEXT("canonical_identity_local") ||
+        ((IdentityMapping || ObservedEventTypes.Contains(TEXT("content.canonical_identity_linked"))) &&
+        (!IdentityMapping || Perspective!=EOGIntelligencePerspective::WorldAuthor || Responsibility!=TEXT("independent_content") ||
+         !ContextContentSystems.Contains(TEXT("character_identity")) || ObservedEventTypes.Num()!=1 ||
+         !ObservedEventTypes.Contains(TEXT("content.canonical_identity_linked")) || !OwnStateFields.IsEmpty() ||
+         !Operators.IsEmpty() || !WorldContextScopes.IsEmpty() || !ContextFactKeys.IsEmpty() || !AuthorshipRules.IsEmpty())))
+    { Error=TEXT("Character mapping revisions need an isolated reference-only author without a character's powers or private state."); return false; }
     if (!FOGStrategicRuleExecution::ValidatePredicate(EligibilityJson,Error) ||
         !FOGStrategicRuleExecution::ValidatePredicate(GoalSatisfiedJson,Error)) return false;
     if (!FormalDecisionJson.IsEmpty())
@@ -139,6 +147,7 @@ bool UOGIntelligenceDefinition::ValidateDefinition_Implementation(FString& Error
     for (const auto& Scope:WorldContextScopes)
     {
         if (Scope.ScopeId.IsNone() || Scopes.Contains(Scope.ScopeId) || Scope.EntityKind.IsNone() ||
+            Scope.EntityKind==TEXT("canonical_identity_link") || Scope.EntityKind==TEXT("canonical_identity_local") ||
             Scope.MaximumExamined<=0 || Scope.MaximumResults<=0 || Scope.MaximumResults>Scope.MaximumExamined ||
             !FOGStrategicRuleExecution::ValidatePredicate(Scope.RequirementsJson,Error))
         { if (Error.IsEmpty()) Error=TEXT("A World context scope needs an actual entity kind, relevance predicate and bounded work grant."); return false; }

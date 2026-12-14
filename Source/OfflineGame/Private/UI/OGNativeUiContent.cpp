@@ -17,6 +17,21 @@ bool UOGNativeUiContentDefinition::ValidateDefinition_Implementation(FString& Er
     return true;
 }
 
+namespace
+{
+bool IsPlayerLabel(const FOGNativeUiLabel& Entry)
+{
+    const FString Value=Entry.Label.ToString().TrimStartAndEnd();
+    return !Value.IsEmpty() && !Value.Equals(Entry.ContentId.ToString(),ESearchCase::IgnoreCase);
+}
+
+bool SameUiLabel(const FOGNativeUiLabel& Left,const FOGNativeUiLabel& Right)
+{
+    return Left.Label.EqualTo(Right.Label) && Left.DisplayOrder==Right.DisplayOrder &&
+        Left.Description.EqualTo(Right.Description);
+}
+}
+
 bool UOGNativeUiContentDefinition::FindLabel(FName Kind,const FOGContentId& Id,FOGNativeUiLabel& Out)
 {
     Out=FOGNativeUiLabel();
@@ -32,12 +47,43 @@ bool UOGNativeUiContentDefinition::FindLabel(FName Kind,const FOGContentId& Id,F
         for (const auto& Entry:Definition->Labels)
             if (Entry.Kind==Kind&&Entry.ContentId==Id)
             {
-                if (Found&&(!Out.Label.EqualTo(Entry.Label)||Out.DisplayOrder!=Entry.DisplayOrder))
-                    return false; // Conflicting labels are never selected by installation order.
+                if (!IsPlayerLabel(Entry) || (Found && !SameUiLabel(Out,Entry)))
+                { Out=FOGNativeUiLabel(); return false; }
                 Out=Entry; Found=true;
             }
     }
     return Found;
+}
+
+void UOGNativeUiContentDefinition::FindVisibleLabels(FName Kind,const TSet<FOGContentId>& Visible,
+    TMap<FOGContentId,FOGNativeUiLabel>& Out)
+{
+    Out.Reset();
+    if (Kind.IsNone() || Visible.IsEmpty() || !IsInGameThread()) return;
+    auto* Library=UOGDefinitionLibrary::Get();
+    if (!Library) return;
+
+    TArray<UDataAsset*> Definitions;
+    Library->List(TEXT("ui_content"),StaticClass(),Definitions);
+    TSet<FOGContentId> Rejected;
+    for (auto* Asset:Definitions)
+    {
+        const auto* Definition=Cast<UOGNativeUiContentDefinition>(Asset);
+        if (!Definition) continue;
+        for (const auto& Entry:Definition->Labels)
+        {
+            const auto& Id=Entry.ContentId;
+            if (Entry.Kind!=Kind || !Visible.Contains(Id) || Rejected.Contains(Id) || !Id.IsValid()) continue;
+            const auto* Existing=Out.Find(Id);
+            if (!IsPlayerLabel(Entry) || (Existing && !SameUiLabel(*Existing,Entry)))
+            {
+                // A later matching copy cannot revive a disputed label.
+                Rejected.Add(Id);
+                Out.Remove(Id);
+            }
+            else if (!Existing) Out.Add(Id,Entry);
+        }
+    }
 }
 
 FText UOGNativeUiContentDefinition::LabelOr(FName Kind,const FOGContentId& Id,const FText& Fallback)

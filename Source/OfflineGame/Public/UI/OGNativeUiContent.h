@@ -26,5 +26,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FOGNativeUiLabel> Labels;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
     static bool FindLabel(FName Kind, const FOGContentId& Id, FOGNativeUiLabel& Out);
+    /** One pass over published labels for a caller-supplied set of visible
+     * entries. Never enumerate undiscovered entries into a player view. */
+    static void FindVisibleLabels(FName Kind, const TSet<FOGContentId>& Visible,
+        TMap<FOGContentId, FOGNativeUiLabel>& Out);
     static FText LabelOr(FName Kind, const FOGContentId& Id, const FText& Fallback);
 };

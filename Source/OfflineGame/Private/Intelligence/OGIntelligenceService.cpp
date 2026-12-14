@@ -1,5 +1,6 @@
 #include "Intelligence/OGIntelligenceService.h"
 #include "OGMaterializedSource.h"
+#include "OGIdentityPerspective.h"
 #include "Intelligence/OGIntelligenceContentAdmissionService.h"
 #include "Intelligence/OGIntelligenceContinuityService.h"
 #include "Intelligence/OGNarrativeAuthorshipService.h"
@@ -573,6 +574,14 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         Inquiry->SetNumberField(TEXT("maximum_log_events"),D.MaximumCombatLogEvents);
         Out->SetObjectField(TEXT("combat_inquiry_contract"),Inquiry);
     }
+    const bool IdentityEvent=Event.EventType==TEXT("content.canonical_identity_linked");
+    const bool IdentityScope=D.Perspective==EOGIntelligencePerspective::WorldAuthor &&
+        D.ContextContentSystems.Contains(TEXT("character_identity"));
+    if ((IdentityEvent || Kind==TEXT("canonical_identity_link")) &&
+        (!IdentityEvent || !IdentityScope || Event.PrimaryEntity!=Perspective || Kind!=TEXT("canonical_identity_link") ||
+         D.Responsibility!=TEXT("independent_content") || !D.OwnStateFields.IsEmpty()))
+    { Error=TEXT("A canonical mapping is input only to its own independent Character author."); return false; }
+    FOGIdentityPerspective Identities(Store,Host,Tick);
     auto Own=MakeShared<FJsonObject>(); TArray<FName> Fields=D.OwnStateFields;
     Fields.Sort([](FName A,FName B){return A.LexicalLess(B);});
     for (FName Field:Fields) if (const auto* Value=Entity->Values.Find(Field.ToString())) Own->SetField(Field.ToString(),*Value);
@@ -748,7 +757,11 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
     Cause->SetStringField(TEXT("event_type"),Event.EventType.ToString()); Cause->SetStringField(TEXT("world_tick"),LexToString(Event.WorldTick));
     if (D.Perspective==EOGIntelligencePerspective::WorldAuthor)
     {
-        Cause->SetStringField(TEXT("canonical_payload_json"),Event.PayloadJson);
+        if (IdentityEvent)
+        {
+            if (!Identities.ForLinkedEvent(Event,Cause,Error)) return false;
+        }
+        else Cause->SetStringField(TEXT("canonical_payload_json"),Event.PayloadJson);
         if (Event.PrimaryEntity.IsValid()) Participants.Add(Event.PrimaryEntity);
         for (const auto& Id:Event.RelatedEntities) if (Id.IsValid()) Participants.Add(Id);
     }
@@ -802,12 +815,16 @@ bool FOGIntelligenceService::Context(UOGIntelligenceDefinition& D,const FOGEntit
         if (!Store.TryReadEntity(Id,Exists,Type,Ignored,Rev,Error)) return false;
         if (!Exists) continue;
         auto P=MakeShared<FJsonObject>(); P->SetStringField(TEXT("id"),Id.ToString()); P->SetStringField(TEXT("kind"),Type.ToString());
+        if (IdentityScope && !Identities.ForParticipant(Id,Type,P,Error)) return false;
         People.Add(MakeShared<FJsonValueObject>(P));
     }
     Out->SetArrayField(TEXT("participants"),People);
     TArray<TSharedPtr<FJsonValue>> Content; bool ContentComplete=true;
     FOGIntelligenceContentAdmissionService Admission(Store,Host);
     TArray<FName> ContentSystems=D.ContextContentSystems;
+    // A K07 revision is a reference change, never blanket admission of
+    // somebody's installed content. Its exact prior coordinates are retained.
+    if (IdentityEvent) ContentSystems.Reset();
     FOGEntityId ExactAdmission;
     // The global semantic integration responsibility runs on the actual
     // admission identity, not a fictional person or all installed characters.

@@ -316,6 +316,60 @@ def course_functions():
     return f
 
 
+CHARACTER_AUTHORS = (
+    "literary_author", "cosmology_author", "opening_author", "independent_content",
+    "character_art", "motion_animation", "sound_voice",
+)
+
+
+def character_functions():
+    """Join only exact authority addresses. An identity cluster is not a
+    character's memory or a claim that two appearances are the same life."""
+    f = {}
+    here = var("context")
+    item = var("coordinate")
+    reference = get(item, "/authority/character_reference", {})
+    current = compare("eq", get(item, "/authority/state", ""), const("current"))
+    key = record(namespace=get(item, "/authority/authority_namespace"),
+                 canonical_namespace=get(item, "/authority/canonical_namespace"),
+                 canonical_id=get(item, "/authority/canonical_id"))
+    f["nw.identity-group"] = function(["address", "members"], bind([
+        ("matching", filter_(var("members"), "coordinate", compare("eq", key, var("address")))),
+        ("live", filter_(var("matching"), "coordinate", current)),
+        ("receipts", unique(map_(var("live"), "coordinate", get(item, "/authority/mapping_receipt_id")))),
+        ("unambiguous", compare("eq", length(var("receipts")), const(1))),
+    ], record(address=var("address"), coordinates=var("matching"),
+        current_mapping_receipts=var("receipts"),
+        competing_current_mappings=compare("gt", length(var("receipts")), const(1)),
+        current_character_references=branch(var("unambiguous"), unique(map_(
+            filter_(var("live"), "coordinate", and_(
+                compare("eq", get(item, "/authority/lifecycle"), const("active")),
+                compare("eq", get(item, "/authority/association_status"), const("associated")),
+                compare("ne", reference, const({})))), "coordinate", reference)), const([])))))
+    f["nw.identity-context"] = function(["context"], branch(
+        compare("eq", get(here, "/perspective"), const("world_author")),
+        bind([
+            ("all_layers", unique(filter_(concat(
+                array(get(here, "/cause/identity_link", {})),
+                map_(concat(get(here, "/participants", []), get(here, "/installed_content", [])), "row",
+                     get(var("row"), "/identity_coordinates", {}))),
+                "coordinate", compare("eq", get(item, "/schema", ""), const("noworld.character-coordinate.v1"))))),
+            ("linked", filter_(var("all_layers"), "coordinate", compare("in",
+                get(item, "/authority/state", ""), const(["current", "historical"])))),
+            ("addresses", unique(map_(var("linked"), "coordinate", key))),
+        ], record(authority_groups=map_(var("addresses"), "address",
+                call("nw.identity-group", var("address"), var("linked"))),
+            no_established_authority=filter_(var("all_layers"), "coordinate",
+                not_(compare("in", get(item, "/authority/state", ""), const(["current", "historical"])))),
+            distinct_lives=filter_(var("all_layers"), "coordinate", compare("in",
+                get(item, "/layer"), const(["manifestation", "world_individual"]))),
+            death_records=filter_(var("all_layers"), "coordinate", compare("eq",
+                get(item, "/layer"), const("heroic_record"))),
+            authority_is_not_identity_ownership_memory_revival_or_execution=const(True))),
+        const({})))
+    return f
+
+
 def common_functions():
     """Finite compositional reasoning over actual admitted sources and evidence.
 
@@ -324,7 +378,7 @@ def common_functions():
     """
     from noworld_native_construction import proof_functions
     from noworld_native_inquiry import inquiry_functions
-    f = {**proof_functions(), **inquiry_functions(), **course_functions()}
+    f = {**proof_functions(), **inquiry_functions(), **course_functions(), **character_functions()}
     f["nw.context"] = function(["context"], require(and_(
         compare("eq", get(var("context"), "/schema"), const("noworld.intelligence-context.v1")),
         compare("in", get(var("context"), "/perspective"), const(["world_author", "individual_beliefs"]))), var("context"),
@@ -495,6 +549,7 @@ def common_functions():
         schema=const("noworld.operational-analysis.v1"),
         perspective=get(var("context"), "/perspective"), perspective_id=get(var("context"), "/perspective_id"),
         evidence=call("nw.evidence", var("context")),
+        identity_context=call("nw.identity-context", var("context")),
         possible_actions=get(var("action_frontier"), "/values"),
         causal_courses=call("nw.course-options", var("context"), var("action_frontier")),
         action_frontier_complete=get(var("action_frontier"), "/complete"),
@@ -821,6 +876,8 @@ def creative_program(responsibility, operation="propose"):
         if responsibility in ("ruler_strategy", "faction_strategy", "grand_succession", "dispatch_composition",
                               "power_development", "domain_construction", "world_ecology", "character_psychology"):
             dimensions.extend(["objective_evidence", "counterfactual_alternatives", "delayed_consequences", "decision_reconsideration"])
+        if responsibility in CHARACTER_AUTHORS:
+            dimensions.extend(["identity_lineage", "distinct_individual_history", "version_and_reference_fidelity"])
         reviewed = native_role(ctx, critic, record(
             schema=const("noworld.creative-criticism.v1"), responsibility=const(responsibility),
             captured_context=ctx, analysis=var("analysis"), laws=const(selected_laws), proposal=var("proposal"),

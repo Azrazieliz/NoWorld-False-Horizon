@@ -25,6 +25,7 @@
 #include "Runtime/OGPackageReportManagementRecords.h"
 #include "Runtime/OGPresentationModeSubsystem.h"
 #include "UI/OGUiViewModelService.h"
+#include "UI/OGNativeUiContent.h"
 
 void UOGGate12RulerSessionSubsystem::Initialize(
     FSubsystemCollectionBase& Collection)
@@ -314,6 +315,27 @@ bool UOGGate12RulerSessionSubsystem::RefreshCanonicalProjections(
             ? TEXT("Canonical Ruler projections unavailable.")
             : OutError;
         return false;
+    }
+
+    // BuildRoster deliberately sees only the store. Resolve public UI labels
+    // here, after ownership/contract projection and before publishing the page.
+    // Never use a raw display key, private association or a hidden catalogue
+    // alias as a character name. Contracted copies do not grant ownership.
+    TSet<FOGContentId> VisibleIdentities,DirectIdentities;
+    for (const auto& Identity:NewRoster)
+    {
+        VisibleIdentities.Add(Identity.IdentityId);
+        if (Identity.Manifestations.ContainsByPredicate([this](const auto& Copy)
+            { return Copy.OwningRulerId==BoundRulerId; })) DirectIdentities.Add(Identity.IdentityId);
+    }
+    TMap<FOGContentId,FOGNativeUiLabel> Names,OwnedNames;
+    UOGNativeUiContentDefinition::FindVisibleLabels(TEXT("identity"),VisibleIdentities,Names);
+    UOGNativeUiContentDefinition::FindVisibleLabels(TEXT("character"),DirectIdentities,OwnedNames);
+    for (auto& Identity:NewRoster)
+    {
+        const auto* Name=Names.Find(Identity.IdentityId);
+        if (!Name) Name=OwnedNames.Find(Identity.IdentityId);
+        Identity.DisplayNameKey=Name?Name->Label.ToString():FString();
     }
 
     HomeProjection = MoveTemp(NewShell);

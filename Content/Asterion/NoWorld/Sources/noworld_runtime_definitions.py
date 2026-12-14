@@ -211,6 +211,8 @@ def definition_properties(methods, responsibility, entity_kind):
     systems = set(methods.RESPONSIBILITIES[responsibility][-1])
     systems.update(slot["DefinitionSystem"] for op in operators for slot in op["ContentSlots"])
     systems.add("narrative_presentation")
+    if perspective == "WorldAuthor" and responsibility in methods.CHARACTER_AUTHORS:
+        systems.update(("character_identity", "character_version"))
     properties = {
         "Responsibility": responsibility, "Objective": "Continuously reason, construct, evaluate and author " + responsibility.replace("_", " ") +
             " from actual NoWorld history, original operational law, current evidence and native source authority.",
@@ -259,7 +261,7 @@ def compilation_plan(methods, materialized, configuration):
         default_kind = methods.RESPONSIBILITIES[responsibility][1]
         default_kinds = CHARACTERS if default_kind == "character" else [default_kind]
         if responsibility == "independent_content":
-            default_kinds = [*default_kinds, "intelligence_content_admission"]
+            default_kinds = [*default_kinds, "intelligence_content_admission", "canonical_identity_link"]
         kinds = configured.get("perspective_kinds", default_kinds)
         for kind in kinds:
             properties = definition_properties(methods, responsibility, kind)
@@ -281,6 +283,14 @@ def compilation_plan(methods, materialized, configuration):
                          "FormalDecisionJson", "ContextContentSystems", "CombatModelFactKeys"):
                 if name in configured:
                     properties[name] = configured[name]
+            if responsibility == "independent_content" and kind == "canonical_identity_link":
+                # Mapping evidence is not a body, a newly acquired character,
+                # a licence, or permission to write a biography. An isolated
+                # reference-only interpretation has no gameplay operators.
+                properties.update(ObservedEventTypes=["content.canonical_identity_linked"],
+                    OwnStateFields=[], ContextContentSystems=["character_identity"], ContextFactKeys=[],
+                    WorldContextScopes=[], Operators=[], AuthorshipRules=[], AuthorshipScope="",
+                    ContinuityRules=continuity_rules(responsibility, []), FormalDecisionJson="")
             if "ContinuityRules" not in configured:
                 properties["ContinuityRules"] = continuity_rules(responsibility, properties["Operators"])
             # Configured source-owned operators must be visible to the same actual admission service.

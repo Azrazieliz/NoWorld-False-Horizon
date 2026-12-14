@@ -444,9 +444,11 @@ bool FOGUiViewModelService::BuildRoster(
                 Manifestation.CurrentRarity;
             ManifestationView.bWorldModeAnchored =
                 Manifestation.WorldModeAnchorTerritoryId.IsValid();
+            // Selected pointed into Owned before it was sorted. The saved
+            // entity, not the occupant of its former slot, is last used.
             ManifestationView.bLastUsed =
                 Manifestation.ManifestationId ==
-                    Selected->ManifestationId;
+                    IdentityView.SelectedManifestationId;
             ManifestationView.AcquisitionWorldTick =
                 Manifestation.AcquisitionWorldTick;
 
