@@ -74,7 +74,15 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly) float CameraOrbitPeriod = 30.f;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FVector CameraOrbitOrigin = FVector::ZeroVector;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGSemanticAudioEventDefinition Audio;
+    /** A standard image may expose its retained master and authored Android
+     * export edge. A separately installed larger edition names that exact
+     * standard definition; it is not another title, camera or audio scene. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FString BackgroundMasterSha256;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) int32 BackgroundMaxEdge = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FOGDefinitionReference StandardEdition;
     virtual bool ValidateDefinition_Implementation(FString& Error) const override;
+    virtual const FOGDefinitionReference* GetPinnedEditionBase(FName& Variant) const override;
+    virtual bool ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const override;
     void GatherNativeAssets(bool bPrivacy, TArray<FSoftObjectPath>& Out) const;
 };
 
@@ -160,6 +168,14 @@ private:
     EOGNativePresentationLoadState LoadState = EOGNativePresentationLoadState::Neutral;
     UPROPERTY(Transient) TObjectPtr<UImage> SceneImage;
     UPROPERTY(Transient) TObjectPtr<UOGNativePresentationDefinition> SelectedDefinition;
+    TWeakObjectPtr<UOGNativePresentationDefinition> HigherCandidate;
+    TSharedPtr<FOGDefinitionConsumerLease> HigherSource;
+    TSharedPtr<FStreamableHandle> HigherLoad;
+    uint64 HigherGeneration = 0;
+    bool bHigherFailed = false, bHigherShown = false;
+    void RefreshHigherBackground();
+    void CompleteHigherBackground(uint64 Generation);
+    void ReleaseHigherBackground();
     UPROPERTY(Transient) TObjectPtr<AOGNativePresentationStage> Stage;
     TSharedPtr<FOGDefinitionConsumerLease> Source;
     TSharedPtr<FStreamableHandle> PendingLoad;

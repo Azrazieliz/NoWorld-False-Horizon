@@ -20,6 +20,7 @@
 #include "Misc/CoreDelegates.h"
 #include "Rendering/DrawElements.h"
 #include "Runtime/OGGameCoreSubsystem.h"
+#include "Runtime/OGPhoneWorkPressure.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "Widgets/SWidget.h"
@@ -58,9 +59,44 @@ UOGNativePresentationDefinition::UOGNativePresentationDefinition()
     Audio.bUiEvent = true;
 }
 
+const FOGDefinitionReference* UOGNativePresentationDefinition::GetPinnedEditionBase(FName& Variant) const
+{
+    Variant=TEXT("ultra");
+    return StandardEdition.Id.IsValid()?&StandardEdition:nullptr;
+}
+
+bool UOGNativePresentationDefinition::ValidateResolvedReferences(const FOGDefinitionResolver& Resolve,FString& Error) const
+{
+    if (!StandardEdition.Id.IsValid()) return true;
+    const auto* Base=Cast<UOGNativePresentationDefinition>(Resolve(System,StandardEdition.Id));
+    if (!Base || Base==this || !Base->StandardEdition.Id.IsEmpty() ||
+        Base->Purpose!=Purpose || Base->Priority!=Priority || Base->Background.IsNull() ||
+        Base->bSafeForPrivacyPresentation!=bSafeForPrivacyPresentation ||
+        !Base->Geometry.IsEmpty() || !Base->AnimatedGeometry.IsEmpty() ||
+        !Base->BackgroundMasterSha256.Equals(BackgroundMasterSha256,ESearchCase::CaseSensitive) ||
+        Base->BackgroundMaxEdge<=0 || Base->BackgroundMaxEdge>=BackgroundMaxEdge ||
+        Base->Background.ToSoftObjectPath()==Background.ToSoftObjectPath())
+    { Error=TEXT("The larger background must be another export of the same installed standard artwork."); return false; }
+    return true;
+}
+
 bool UOGNativePresentationDefinition::ValidateDefinition_Implementation(FString& Error) const
 {
     if (!Super::ValidateDefinition_Implementation(Error)) return false;
+    const bool bSupplement=StandardEdition.Id.IsValid();
+    if (bSupplement ? (StandardEdition.System!=System || StandardEdition.Id==DefinitionId || StandardEdition.MinimumVersion<1 ||
+            !Geometry.IsEmpty() || !AnimatedGeometry.IsEmpty() || !Lights.IsEmpty() ||
+            !PrivacyBackground.IsNull() || OGInstalledPresentation::HasAudio(Audio)) :
+        (!StandardEdition.System.IsNone() || !StandardEdition.Id.IsEmpty() || StandardEdition.MinimumVersion!=1))
+    { Error=TEXT("A larger presentation texture cannot replace a scene or change its privacy alternatives."); return false; }
+    if (bSupplement || !BackgroundMasterSha256.IsEmpty() || BackgroundMaxEdge!=0)
+    {
+        bool bValid=BackgroundMasterSha256.Len()==64 &&
+            BackgroundMasterSha256.Equals(BackgroundMasterSha256.ToLower(),ESearchCase::CaseSensitive);
+        for (TCHAR C:BackgroundMasterSha256) if (!FChar::IsHexDigit(C)) { bValid=false; break; }
+        if (!bValid || Background.IsNull() || BackgroundMaxEdge<=0 || !FMath::IsPowerOfTwo(BackgroundMaxEdge))
+        { Error=TEXT("Presentation editions require an exact texture master and Android export size."); return false; }
+    }
     if (System != TEXT("native_presentation") || Purpose.IsNone() ||
         !FiniteTransform(Camera) || !FiniteColor(AtmosphericColor) ||
         !FMath::IsFinite(HorizontalFieldOfView) || HorizontalFieldOfView <= 0.f || HorizontalFieldOfView >= 179.f ||
@@ -379,6 +415,9 @@ void UOGNativePresentationBackdrop::NativeDestruct()
 
 void UOGNativePresentationBackdrop::ReleaseScene()
 {
+    ReleaseHigherBackground();
+    HigherCandidate.Reset();
+    bHigherFailed=false;
     ++LoadGeneration;
     if (PendingLoad) { PendingLoad->CancelHandle(); PendingLoad.Reset(); }
     if (SceneImage) { SceneImage->SetBrush(FSlateBrush()); SceneImage->SetOpacity(0.f); }
@@ -424,14 +463,31 @@ void UOGNativePresentationBackdrop::RefreshDefinition()
     UOGNativePresentationDefinition* Best = nullptr;
     bool bAmbiguous = false;
     for (auto* Asset : Definitions)
-        if (auto* Candidate = Cast<UOGNativePresentationDefinition>(Asset); Candidate && Candidate->Purpose == Purpose)
+        if (auto* Candidate = Cast<UOGNativePresentationDefinition>(Asset);
+            Candidate && Candidate->Purpose == Purpose && !Candidate->StandardEdition.Id.IsValid())
         {
             if (!Best || Candidate->Priority > Best->Priority) { Best = Candidate; bAmbiguous = false; }
             else if (Candidate->Priority == Best->Priority) bAmbiguous = true;
         }
     if (bAmbiguous) { RecordFailure(TEXT("Installed presentations have ambiguous selection priority.")); return; }
-    if (Best == SelectedDefinition && Source) return;
+    UOGNativePresentationDefinition* Higher=nullptr;
+    if (Best && Best->BackgroundMaxEdge>0)
+        for (auto* Asset:Definitions)
+            if (auto* Extra=Cast<UOGNativePresentationDefinition>(Asset);
+                Extra && Extra->StandardEdition.Id==Best->DefinitionId && Extra->Purpose==Purpose)
+            {
+                if (Higher) { Higher=nullptr; break; } // never arbitrate conflicting replacements
+                Higher=Extra;
+            }
+    if (Best == SelectedDefinition && Source)
+    {
+        if (HigherCandidate.Get()!=Higher) ReleaseHigherBackground();
+        HigherCandidate=Higher;
+        bHigherFailed=false;
+        return;
+    }
     ReleaseScene();
+    HigherCandidate=Higher;
     if (!Best) return; // A useful neutral application never requires optional individual content.
     FString Error;
     if (!Best->ValidateDefinition(Error)) { RecordFailure(Error); return; }
@@ -497,6 +553,100 @@ void UOGNativePresentationBackdrop::CompleteLoad(uint64 Expected)
     // Keep the handle as a residency reference until components and brushes are released.
 }
 
+void UOGNativePresentationBackdrop::ReleaseHigherBackground()
+{
+    if (!HigherLoad && !HigherSource && !bHigherShown) return;
+    ++HigherGeneration;
+    if (bHigherShown && SceneImage)
+    {
+        // The ordinary scene stays leased, including its audio and timing.
+        // Never replace a privacy image with the unredacted standard.
+        UTexture2D* Image=SelectedDefinition && (!bPrivacy || SelectedDefinition->bSafeForPrivacyPresentation)
+            ? SelectedDefinition->Background.Get():nullptr;
+        if (Image) SceneImage->SetBrushFromTexture(Image,true);
+        else SceneImage->SetBrush(FSlateBrush());
+    }
+    bHigherShown=false;
+    if (HigherLoad) { HigherLoad->CancelHandle(); HigherLoad.Reset(); }
+    HigherSource.Reset();
+}
+
+void UOGNativePresentationBackdrop::RefreshHigherBackground()
+{
+    auto* Extra=HigherCandidate.Get();
+    if (!MayPresent() || bHigherFailed || !Extra || !SelectedDefinition || !Source || !SceneImage ||
+        LoadState!=EOGNativePresentationLoadState::Ready || !Core.IsValid() ||
+        (bPrivacy && !SelectedDefinition->bSafeForPrivacyPresentation) ||
+        !SelectedDefinition->Geometry.IsEmpty() || !SelectedDefinition->AnimatedGeometry.IsEmpty() ||
+        !SelectedDefinition->Background.Get())
+    { ReleaseHigherBackground(); return; }
+    const auto Pressure=FOGPhoneWorkPressure::Current();
+    if (Pressure.bHold || Pressure.bConserve)
+    { ReleaseHigherBackground(); return; }
+    FString Error;
+    if (HigherSource)
+    {
+        if (!HigherSource->ValidateResidency(Error))
+        { ReleaseHigherBackground(); bHigherFailed=true; }
+        return;
+    }
+
+    // Reserve headroom in the decision for an uncompressed full texture,
+    // its mip chain, upload and transient decode. The measured export edge
+    // bounds this optional image only; it is not a fixed texture-size cap.
+    if (Extra->BackgroundMaxEdge<=0) return;
+    const uint64 Edge=static_cast<uint64>(Extra->BackgroundMaxEdge);
+    if (Edge>Pressure.WorkBytes/(16*Edge)) return;
+    auto* Library=UOGDefinitionLibrary::Get();
+    const FSoftObjectPath Path=Extra->Background.ToSoftObjectPath();
+    if (!Library || Path.IsNull() || !Extra->ValidateDefinition(Error) ||
+        Library->Resolve(Extra->System,Extra->DefinitionId)!=Extra ||
+        Library->Resolve(Extra->System,Extra->StandardEdition.Id)!=SelectedDefinition)
+    { bHigherFailed=true; return; }
+    auto Lease=Library->AcquireConsumer(Extra->System,Extra->DefinitionId,Extra,Core->GetOptionalPackageHost(),Error);
+    if (!Lease || !Lease->ValidateAsset(Path,Error)) { bHigherFailed=true; return; }
+    HigherSource=MakeShareable(Lease.Release());
+    const uint64 Expected=++HigherGeneration;
+    TArray<FSoftObjectPath> Request;
+    Request.Add(Path);
+    auto Handle=UAssetManager::GetStreamableManager().RequestAsyncLoad(Request,
+        FStreamableDelegate::CreateWeakLambda(this,[this,Expected]() { CompleteHigherBackground(Expected); }));
+    if (Expected!=HigherGeneration) { if (Handle) Handle->CancelHandle(); return; }
+    HigherLoad=MoveTemp(Handle);
+    if (!HigherLoad) { ReleaseHigherBackground(); bHigherFailed=true; }
+}
+
+void UOGNativePresentationBackdrop::CompleteHigherBackground(uint64 Expected)
+{
+    if (Expected!=HigherGeneration || !HigherSource) return;
+    const auto Pressure=FOGPhoneWorkPressure::Current();
+    if (!MayPresent() || Pressure.bHold || Pressure.bConserve)
+    { ReleaseHigherBackground(); return; }
+    const auto* Extra=HigherCandidate.Get();
+    auto* Standard=SelectedDefinition.Get();
+    auto* Original=Standard?Standard->Background.Get():nullptr;
+    auto* Replacement=Extra?Extra->Background.Get():nullptr;
+    auto* Library=UOGDefinitionLibrary::Get();
+    FString Error;
+    if (!Original || !Replacement || !Library || !SceneImage || !Source ||
+        LoadState!=EOGNativePresentationLoadState::Ready ||
+        (bPrivacy && !Standard->bSafeForPrivacyPresentation) ||
+        Library->Resolve(Extra->System,Extra->DefinitionId)!=Extra ||
+        Library->Resolve(Extra->System,Extra->StandardEdition.Id)!=Standard ||
+        !Source->ValidateResidency(Error) || !HigherSource->ValidateResidency(Error) ||
+        !HigherSource->ValidateAsset(Extra->Background.ToSoftObjectPath(),Error) ||
+        Replacement->GetPathName()!=Extra->Background.ToSoftObjectPath().ToString() ||
+        Original->GetSizeX()<1 || Original->GetSizeY()<1 ||
+        Replacement->GetSizeX()<=Original->GetSizeX() || Replacement->GetSizeY()<=Original->GetSizeY() ||
+        FMath::Max(Replacement->GetSizeX(),Replacement->GetSizeY())>Extra->BackgroundMaxEdge ||
+        int64(Original->GetSizeX())*Replacement->GetSizeY()!=int64(Original->GetSizeY())*Replacement->GetSizeX() ||
+        Original->SRGB!=Replacement->SRGB)
+    { ReleaseHigherBackground(); bHigherFailed=true; return; }
+    // Only swap the resource. Preserve the standard authored brush metrics.
+    SceneImage->SetBrushFromTexture(Replacement,false);
+    bHigherShown=true;
+}
+
 void UOGNativePresentationBackdrop::SetPresentationActive(bool bInActive)
 {
     if (bActive == bInActive) return;
@@ -506,6 +656,7 @@ void UOGNativePresentationBackdrop::SetPresentationActive(bool bInActive)
 
 void UOGNativePresentationBackdrop::RefreshStagePlayback()
 {
+    if (!MayPresent()) ReleaseHigherBackground();
     if (!Stage) return;
     const bool bPlay=MayPresent() && LoadState==EOGNativePresentationLoadState::Ready;
     FString Error;
@@ -534,6 +685,7 @@ void UOGNativePresentationBackdrop::NativeTick(const FGeometry& Geometry, float 
     if (bRefreshPending && MayPresent()) RefreshDefinition();
     FString Error;
     if (Source && !Source->ValidateResidency(Error)) { RecordFailure(Error); return; }
+    if (HigherSource || HigherCandidate.IsValid()) RefreshHigherBackground();
     if (Stage && Geometry.GetLocalSize().Y > UE_SMALL_NUMBER)
         Stage->SetViewportAspect(Geometry.GetLocalSize().X / Geometry.GetLocalSize().Y);
     if (MayPresent() && MayUseBundledPlate() && !bPlateRequested)

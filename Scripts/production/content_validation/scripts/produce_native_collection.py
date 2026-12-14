@@ -35,6 +35,43 @@ def add_pin(pins, name, value):
     pins[name] = value
 
 
+def bind_edition_backgrounds(compilation, source_plan, imported):
+    """An optional larger export is not a second, unrelated title.
+
+    Resolve both standard and larger authoring claims to real local
+    texture imports. A raw declaration cannot grant a new master identity.
+    """
+    selected = array(compilation.get('edition_backgrounds', []), 'edition backgrounds')
+    require(all(cid(item) for item in selected) and len(set(selected)) == len(selected),
+            'Edition backgrounds must name distinct stable definition IDs')
+    pending = set(selected)
+    actual = {row['asset']: row for row in imported.get('outputs', []) if row['kind'] == 'Texture2D'}
+    for definition in source_plan['definitions']:
+        if definition['system'] != 'native_presentation':
+            continue
+        key, fields = definition['definition_id'], definition['properties']
+        if key not in pending and not any(field in fields for field in
+                                          ('BackgroundMasterSha256', 'BackgroundMaxEdge', 'StandardEdition')):
+            continue
+        output = actual.get(fields.get('Background'))
+        require(output and 'android_observation' in output and 'android' in output,
+                'An edition background requires a measured native Android texture import in its owning package')
+        evidence = output['android_observation']
+        source = output['source']
+        pinned_file(source['path'], source['sha256'])
+        edge = evidence['max_edge']
+        require(type(edge) is int and edge > 0 and edge <= max(evidence['width'], evidence['height']) and
+                edge == output['android']['max_edge'] and evidence['stream_mips'] is True and
+                evidence['cooked'] is False and evidence['device_measured'] is False,
+                'Use an actual mip-streamed texture from the retained master, not a nominal upscale')
+        for name, value in (('BackgroundMasterSha256', source['sha256']), ('BackgroundMaxEdge', edge)):
+            require(name not in fields or (type(fields[name]) is type(value) and fields[name] == value),
+                    'Authored edition identity conflicts with the observed source or measured Android profile')
+            fields[name] = value
+        pending.discard(key)
+    require(not pending, 'An edition background was not found in its named native presentation definition')
+
+
 def pin_into_project(pins, source, project):
     path = pinned_file(source['path'], source['sha256'])
     require(path.is_relative_to(project.parent), 'A compiled dependency must be hydrated in this exact source project')
@@ -334,6 +371,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             add_pin(source_pins, str(media_receipt), media_stamp)
             add_pin(source_pins, str(media_tool), key_inputs['media_adapter'])
             import_evidence.append(media_receipt)
+        imported = {}
         if pid in import_plans:
             spec, import_file, import_plan, import_stamp = import_plans[pid]
             require(digest(import_file) == import_stamp == spec['plan']['sha256'], 'Original import template changed')
@@ -361,6 +399,7 @@ def prepare_collection(recipe_path, resolved_path, execute=False):
             retain_json({'path': str(import_file), 'sha256': import_stamp, 'sources': import_plan['sources']}, provenance)
             import_evidence += [import_receipt, import_receipt.with_suffix(import_receipt.suffix + '.command.json'), provenance]
             item.pop('asset_import')
+        bind_edition_backgrounds(compilation, source_plan, imported)
         source_plan['sources'] = [{'path': path, 'sha256': stamp} for path, stamp in sorted(source_pins.items())]
         compiled_plan = directory / 'resolved_native_plan.json'
         retain_json(source_plan, compiled_plan)

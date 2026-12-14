@@ -1,6 +1,8 @@
 #include "OGNativeDefinitionEvidence.h"
 #if WITH_EDITOR
 #include "Characters/OGCharacterAppearanceDefinition.h"
+#include "Runtime/OGNarrativePresentation.h"
+#include "UI/OGNativePresentationBackdrop.h"
 #include "UI/OGGate12CharacterVisualCatalog.h"
 #include "Dom/JsonObject.h"
 
@@ -28,6 +30,33 @@ TSharedPtr<FJsonObject> FacialLimit(FName PartId,const FOGSharedPoseJointLimit& 
 TSharedPtr<FJsonObject> Fields(const UDataAsset* Asset)
 {
     auto Out=MakeShared<FJsonObject>();
+    if (const auto* Definition=Cast<UOGReusableDefinition>(Asset))
+    {
+        FName Slot;
+        if (const auto* Base=Definition->GetPinnedEditionBase(Slot))
+        {
+            auto Projection=MakeShared<FJsonObject>();
+            Projection->SetStringField(TEXT("system"),Base->System.ToString().ToLower());
+            Projection->SetStringField(TEXT("id"),Base->Id.ToString());
+            Projection->SetNumberField(TEXT("version"),Base->MinimumVersion);
+            Projection->SetStringField(TEXT("slot"),Slot.ToString().ToLower());
+            Out->SetObjectField(TEXT("standard_edition"),Projection);
+        }
+    }
+    if (const auto* Scene=Cast<UOGNativePresentationDefinition>(Asset); Scene && !Scene->BackgroundMasterSha256.IsEmpty())
+    {
+        Out->SetStringField(TEXT("background"),Scene->Background.ToSoftObjectPath().ToString());
+        Out->SetStringField(TEXT("background_master_sha256"),Scene->BackgroundMasterSha256);
+        Out->SetNumberField(TEXT("background_max_edge"),Scene->BackgroundMaxEdge);
+        Out->SetStringField(TEXT("purpose"),Scene->Purpose.ToString().ToLower());
+        Out->SetNumberField(TEXT("priority"),Scene->Priority);
+        Out->SetBoolField(TEXT("privacy_safe"),Scene->bSafeForPrivacyPresentation);
+    }
+    if (const auto* Voice=Cast<UOGNarrativePresentationDefinition>(Asset); Voice && Voice->StandardEdition.Id.IsValid())
+    {
+        Out->SetStringField(TEXT("original_source_reference"),Voice->OriginalSourceReference);
+        Out->SetNumberField(TEXT("recorded_cues"),Voice->Cues.Num());
+    }
     if (const auto* Visual=Cast<UOGGate12CharacterVisualCatalog>(Asset))
     {
         FRows Rows;
