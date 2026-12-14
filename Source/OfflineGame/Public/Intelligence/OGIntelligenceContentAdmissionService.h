@@ -13,9 +13,10 @@ class OFFLINEGAME_API FOGIntelligenceContentAdmissionService
 public:
     FOGIntelligenceContentAdmissionService(IOGWorldStore& InStore,FOGOptionalPackageHost* InHost)
         :Store(InStore),Host(InHost) {}
-    /** Cursor is host work progress, not World time. Restart on registry changes.
+    /** Cursor is the last merged admission UUID, not a row number or World time.
+     * Restart on registry changes. Only advance after transaction publication.
      * Replaying completed entries is idempotent and preserves their first cause. */
-    bool Reconcile(int64 Tick,int32 MaximumEntries,int32& Cursor,bool& bMore,FString& Error);
+    bool Reconcile(int64 Tick,int32 MaximumEntries,FOGEntityId& Cursor,bool& bMore,FString& Error);
     /** Returned meanings are explicitly availability data or individual beliefs.
      * No ownership, instance, disclosure or historical fact is inferred. */
     bool Project(const FOGEntityId& Perspective,bool bWorldAuthor,const TArray<FName>& Systems,

@@ -75,7 +75,7 @@ private:
     bool bPendingScanComplete=false;
     uint64 Generation=1,ContextEpoch=1;
     int64 ProcessMemoryBytes=0;
-    int32 SemanticAdmissionCursor=0;
+    FOGEntityId SemanticAdmissionCursor;
     bool bInitialized=false,bBackground=false,bWorkPaused=false,bNeedsIngestion=true;
     bool bDeviceHold=true,bWaitingForDeviceIdentity=false;
     double NextDispatchAt=0;

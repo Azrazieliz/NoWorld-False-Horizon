@@ -87,7 +87,7 @@ bool VerifiedAdmission(IOGWorldStore& Store,const FOGEntityId& Admission,const F
     for (const auto& Pair:State->Values) if (Pair.Key!=TEXT("source")) Expected->SetField(Pair.Key,Pair.Value);
     Expected->SetBoolField(TEXT("installation_is_acquisition"),false);
     Expected->SetBoolField(TEXT("installation_is_world_presence"),false);
-    if (!Found || Event.PrimaryEntity!=Admission || Event.WorldTick!=Changed ||
+    if (!Found || Event.EventId!=FOGEntityId(Guid) || Event.PrimaryEntity!=Admission || Event.WorldTick!=Changed ||
         Event.EventType!=TEXT("content.semantic_available") ||
         !Decode(Event.PayloadJson,Actual,Error) || Canonical(Actual)!=Canonical(Expected))
     { if (Error.IsEmpty()) Error=TEXT("Semantic availability must retain its actual canonical receipt."); return false; }
@@ -97,9 +97,11 @@ bool VerifiedAdmission(IOGWorldStore& Store,const FOGEntityId& Admission,const F
     FString ActualRevision;
     if (!Digest(*Snapshot,ActualRevision,Error) || ActualRevision!=Revision)
     { if (Error.IsEmpty()) Error=TEXT("Semantic admission revision is inconsistent."); return false; }
-    FName Kind; FString Historical; int64 HistoricalTick=0;
-    if (!Store.TryReadEntity(Stable(Admission.ToString()+TEXT(":revision:")+Revision),Found,Kind,Historical,HistoricalTick,Error)) return false;
-    if (!Found || Kind!=TEXT("intelligence_content_revision") || HistoricalTick>Changed ||
+    FName Kind; FString Historical; int64 HistoricalRevision=0;
+    if (!Store.TryReadEntity(Stable(Admission.ToString()+TEXT(":revision:")+Revision),Found,Kind,Historical,HistoricalRevision,Error)) return false;
+    // TryReadEntity returns a mutation revision, never a creation tick.
+    // The verified availability receipt above supplies chronology instead.
+    if (!Found || Kind!=TEXT("intelligence_content_revision") || HistoricalRevision<0 ||
         Historical!=Canonical(*Snapshot))
     { Error=TEXT("Semantic admission lost its immutable source revision."); return false; }
     return true;
@@ -137,23 +139,38 @@ bool Source(IOGWorldStore& Store,FOGOptionalPackageHost* Host,UOGIntelligenceCon
 }
 }
 
-bool FOGIntelligenceContentAdmissionService::Reconcile(int64 Tick,int32 MaximumEntries,int32& Cursor,bool& bMore,FString& Error)
+bool FOGIntelligenceContentAdmissionService::Reconcile(int64 Tick,int32 MaximumEntries,FOGEntityId& Cursor,bool& bMore,FString& Error)
 {
     bMore=false;
-    if (!Store.IsWriteTransactionActive() || Tick<0 || MaximumEntries<=0 || Cursor<0)
+    if (!Store.IsWriteTransactionActive() || Tick<0 || MaximumEntries<=0)
     { Error=TEXT("Semantic admission requires canonical transaction ownership and bounded work."); return false; }
     auto* Library=UOGDefinitionLibrary::Get(); if (!Library) return true;
     TArray<UDataAsset*> Assets;
     Library->List(UOGIntelligenceContentDefinition::DefinitionSystem(),UOGIntelligenceContentDefinition::StaticClass(),Assets);
+    // Merge the installed catalogue with only the next historical window.
+    // Using an offset would skip withdrawals when new rows precede the cursor.
+    const int32 Limit=MaximumEntries<MAX_int32?MaximumEntries+1:MaximumEntries;
+    FOGEntityId After; TArray<FOGEntityId> Ids;
+    if (!Store.ListEntityIdsByKindPage(TEXT("intelligence_content_admission"),Cursor,Limit,Ids,After,Error)) return false;
+    if (After.IsValid() && (Ids.IsEmpty() || After!=Ids.Last() ||
+        (Cursor.IsValid() && !(Cursor.ToString()<After.ToString()))))
+    { Error=TEXT("The semantic catalogue lost its historical continuation."); return false; }
+    TSet<FOGEntityId> Registered;
+    for (const auto& Id:Ids) Registered.Add(Id);
     TMap<FOGEntityId,UOGIntelligenceContentDefinition*> Current;
     for (UDataAsset* Asset:Assets)
-    { auto* Definition=CastChecked<UOGIntelligenceContentDefinition>(Asset); Current.Add(AdmissionId(Definition->DefinitionId),Definition); }
-    TArray<FOGEntityId> Ids;
-    if (!Store.ListEntityIdsByKind(TEXT("intelligence_content_admission"),Ids,Error)) return false;
-    for (const auto& Pair:Current) Ids.AddUnique(Pair.Key);
+    {
+        auto* Definition=CastChecked<UOGIntelligenceContentDefinition>(Asset);
+        const auto Id=AdmissionId(Definition->DefinitionId);
+        if (Cursor.IsValid() && !(Cursor.ToString()<Id.ToString())) continue;
+        if (After.IsValid() && After.ToString()<Id.ToString()) continue;
+        if (Current.Contains(Id)) { Error=TEXT("Two semantic definitions share an admission identity."); return false; }
+        Current.Add(Id,Definition);
+        if (!Registered.Contains(Id)) Ids.Add(Id);
+    }
     Ids.Sort([](const auto& A,const auto& B){return A.ToString()<B.ToString();});
-    const int32 End=Cursor+FMath::Min(MaximumEntries,FMath::Max(0,Ids.Num()-Cursor));
-    for (int32 Index=Cursor;Index<End;++Index)
+    const int32 End=FMath::Min(MaximumEntries,Ids.Num());
+    for (int32 Index=0;Index<End;++Index)
     {
         const auto Id=Ids[Index]; FObject State; bool Found=false;
         if (!Read(Store,Id,State,Found,Error)) return false;
@@ -161,6 +178,7 @@ bool FOGIntelligenceContentAdmissionService::Reconcile(int64 Tick,int32 MaximumE
         FObject Snapshot; FString Revision;
         if (Installed && !Source(Store,Host,**Installed,Snapshot,Revision,Error)) return false;
         FString PreviousRevision; State->TryGetStringField(TEXT("semantic_revision"),PreviousRevision);
+        if (WasAvailable && !VerifiedAdmission(Store,Id,State,Tick,Error)) return false;
         if ((!Installed && !WasAvailable) || (Installed && WasAvailable && PreviousRevision==Revision)) continue;
         int64 Sequence=0;
         if (Found && !ExactTick(State,TEXT("sequence"),Sequence))
@@ -184,8 +202,8 @@ bool FOGIntelligenceContentAdmissionService::Reconcile(int64 Tick,int32 MaximumE
             State->SetObjectField(TEXT("source"),Snapshot);
             if (!PreviousRevision.IsEmpty() && PreviousRevision!=Revision) State->SetStringField(TEXT("previous_revision"),PreviousRevision);
             const auto HistoricalId=Stable(Id.ToString()+TEXT(":revision:")+Revision);
-            bool Exists=false; FName Kind; FString Historical; int64 HistoricalTick=0;
-            if (!Store.TryReadEntity(HistoricalId,Exists,Kind,Historical,HistoricalTick,Error)) return false;
+            bool Exists=false; FName Kind; FString Historical; int64 HistoricalRevision=0;
+            if (!Store.TryReadEntity(HistoricalId,Exists,Kind,Historical,HistoricalRevision,Error)) return false;
             if (Exists && (Kind!=TEXT("intelligence_content_revision") || Historical!=Canonical(Snapshot)))
             { Error=TEXT("An immutable semantic source revision conflicts with its retained history."); return false; }
             if (!Exists && !Store.UpsertEntity(HistoricalId,TEXT("intelligence_content_revision"),Tick,Canonical(Snapshot),Error)) return false;
@@ -203,7 +221,9 @@ bool FOGIntelligenceContentAdmissionService::Reconcile(int64 Tick,int32 MaximumE
         if (!Store.UpsertEntity(Id,TEXT("intelligence_content_admission"),Tick,Encode(State),Error) ||
             !Store.AppendWorldEvent(Event,Error)) return false;
     }
-    Cursor=End; bMore=End<Ids.Num(); return true;
+    if (End>0) Cursor=Ids[End-1];
+    bMore=End<Ids.Num() || After.IsValid();
+    return true;
 }
 
 bool FOGIntelligenceContentAdmissionService::Project(const FOGEntityId& Perspective,bool bWorldAuthor,

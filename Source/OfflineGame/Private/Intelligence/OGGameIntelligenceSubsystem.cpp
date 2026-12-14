@@ -186,13 +186,13 @@ void UOGGameIntelligenceSubsystem::Observe(const TArray<FOGWorldEvent>& Events)
     if (Changed) ++ContextEpoch;
 }
 void UOGGameIntelligenceSubsystem::DefinitionsChanged(int64)
-{ ++SourceEpoch; ++ContextEpoch; bIdentityCatalogueDirty=true; bNeedsIngestion=true; bNeedsContentReconciliation=true; SemanticAdmissionCursor=0; }
+{ ++SourceEpoch; ++ContextEpoch; bIdentityCatalogueDirty=true; bNeedsIngestion=true; bNeedsContentReconciliation=true; SemanticAdmissionCursor={}; }
 void UOGGameIntelligenceSubsystem::ReleaseWorld()
 {
     ++Generation; BoundStore=nullptr; Schedule.Reset(); bNeedsIngestion=true;
     IdentityCandidates.Reset(); DeferredIdentities.Reset(); IdentityCursor=0;
     bIdentityCatalogueDirty=true; bYieldToGameplay=false;
-    bNeedsContentReconciliation=true; SemanticAdmissionCursor=0;
+    bNeedsContentReconciliation=true; SemanticAdmissionCursor={};
     PendingScanAfter={}; bPendingScanComplete=false;
     for (const auto& Job:Running) Job->Cancellation->Cancel();
     for (const auto& Job:RunningIdentities) Job->Cancellation->Cancel();
@@ -351,7 +351,7 @@ void UOGGameIntelligenceSubsystem::Tick(float)
         Schedule=MakeShared<FOGIntelligenceWorkSchedule>();
         IdentityCandidates.Reset(); DeferredIdentities.Reset(); IdentityCursor=0;
         bIdentityCatalogueDirty=true; bYieldToGameplay=false; bNeedsIngestion=true;
-        bNeedsContentReconciliation=true; SemanticAdmissionCursor=0;
+        bNeedsContentReconciliation=true; SemanticAdmissionCursor={};
         PendingScanAfter={}; bPendingScanComplete=false;
     }
     FOGIntelligenceService Service(*Store,C->GetOptionalPackageHost());
@@ -378,10 +378,14 @@ void UOGGameIntelligenceSubsystem::Tick(float)
     if (bNeedsContentReconciliation && MaximumSemanticAdmissionsPerPump>0)
     {
         FOGIntelligenceContentAdmissionService Admission(*Store,C->GetOptionalPackageHost());
-        bool More=false; int32 Cursor=SemanticAdmissionCursor;
+        bool More=false; FOGEntityId Cursor=SemanticAdmissionCursor;
+        const uint64 Epoch=SourceEpoch;
         if (!Runtime->ExecuteGameplayAction([&](int64 Tick,const auto&,FString& E)
             { return Admission.Reconcile(Tick,MaximumSemanticAdmissionsPerPump,Cursor,More,E); },Error))
         { LastTechnicalStatus=Error; return; }
+        // A package callback can invalidate the catalogue during publication.
+        // Never overwrite its restart cursor with the old page frontier.
+        if (SourceEpoch!=Epoch || BoundStore!=Store) { SemanticAdmissionCursor={}; bNeedsContentReconciliation=true; return; }
         SemanticAdmissionCursor=Cursor; bNeedsContentReconciliation=More;
     }
     if (bNeedsIngestion)
